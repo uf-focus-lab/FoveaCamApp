@@ -101,6 +101,11 @@ double turnQuality(const LaneConfig &c) { return std::max(c.quality, 0.1); }
 
 } // namespace
 
+// The command line of axis `axis` through the command `c`.
+static Swing::Line lineOf(const Vec2 (&c)[5], int axis) {
+  return {axis ? c[0].y : c[0].x, axis ? c[1].y : c[1].x, 0};
+}
+
 double Reference::local(double t) const { return phase(t, phase_anchor_us, shape.period()); }
 
 void Lane::setQuality(double quality) { config_.quality = quality; }
@@ -221,8 +226,7 @@ double Lane::followedRunUp(Vec2 rate, double us) const {
       const Series along = eased(smooth_, Series::line(double(i) / SAMPLES, -1 / F));
       const Series2 y{along * (-rate.x * F), along * (-rate.y * F)};
       Vec2 c[5];
-      inverse(y, 0, c);
-      inverse(y, 1, c);
+      commandOf(y, c);
       if (peak(c[1]) > config_.slew_margin * l.slew() ||
           fittedAccel(c) > config_.accel_margin * l.accel() || peak(c[4]) > fitSnap())
         return false;
@@ -312,8 +316,8 @@ Series2 Lane::series(size_t i, double t) const {
     const double into = t - double(p.begin_us), gap = land - double(p.begin_us);
     const Swung &s = *p.swung;
     const Series2 before = Series2::line(s.from + s.rate * into, s.rate);
-    const Swing::Line from[2] = {{s.from.x + inverse_[0][1] * s.rate.x, s.rate.x, 0},
-                                 {s.from.y + inverse_[1][1] * s.rate.y, s.rate.y, 0}};
+    Swing::Line from[2];
+    fromLines(s, from);
     if (s.run_up > 0) {
       const double settled = s.turn.duration();
       const Series2 drawn = approachSeries(p.ref, t, land);
@@ -395,6 +399,16 @@ Series2 Lane::pointSeries(const Target &target, const Series2 &offset, double t)
   return {};
 }
 
+void Lane::commandOf(const Series2 &y, Vec2 (&c)[5]) const {
+  inverse(y, 0, c);
+  inverse(y, 1, c);
+}
+
+void Lane::fromLines(const Swung &s, Swing::Line (&out)[2]) const {
+  out[0] = {s.from.x + inverse_[0][1] * s.rate.x, s.rate.x, 0};
+  out[1] = {s.from.y + inverse_[1][1] * s.rate.y, s.rate.y, 0};
+}
+
 void Lane::inverse(const Series2 &y, int axis, Vec2 (&c)[5]) const {
   const Series &s = axis ? y.y : y.x;
   for (int j = 0; j < 5; j++) {
@@ -412,8 +426,7 @@ void Lane::command(double t, Vec2 (&c)[3]) {
   if (delay_[0] == delay_[1]) {
     const double m = t + delay_[0];
     const Series2 y = series(active(m), m);
-    inverse(y, 0, all);
-    inverse(y, 1, all);
+    commandOf(y, all);
   } else {
     for (int a = 0; a < 2; a++) {
       const double m = t + delay_[a];
@@ -532,8 +545,7 @@ bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t
       joined.push_back({from, to});
     const Series s = blendStep(smooth_, Series::line((t - t0) / T, 1.0 / T));
     const Series2 mirror = from + (to - from) * s;
-    for (int axis = 0; axis < 2; axis++)
-      inverse(mirror, axis, c);
+    commandOf(mirror, c);
     for (int j = 0; j < 5; j++)
       use[j] = std::max(use[j], peak(c[j]));
     // The mirror stays within the range, and so do a brake and a turn onto
@@ -584,10 +596,8 @@ bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t
   double own[5] = {};
   for (const auto &[from, to] : joined) {
     Vec2 a[5], b[5];
-    for (int axis = 0; axis < 2; axis++) {
-      inverse(from, axis, a);
-      inverse(to, axis, b);
-    }
+    commandOf(from, a);
+    commandOf(to, b);
     for (int j = 0; j < 5; j++)
       own[j] = std::max({own[j], peak(a[j]), peak(b[j])});
     if (config_.scan_turns)
@@ -897,8 +907,7 @@ Vec2 Lane::commanded(const Target &target, double t_us) const {
     return reference(centre, t_us);
   Vec2 c[5];
   const Series2 y = referenceSeries(centre, t_us);
-  inverse(y, 0, c);
-  inverse(y, 1, c);
+  commandOf(y, c);
   return c[0];
 }
 
@@ -929,8 +938,7 @@ Vec2 Lane::reach(const Track &track, const Shape &shape, double t_us) const {
     }
     Vec2 c[5];
     const Series2 y = referenceSeries(ref, t);
-    inverse(y, 0, c);
-    inverse(y, 1, c);
+    commandOf(y, c);
     widen(c[0]);
     widen(brakeRest(c[0], c[1] + drift));
   }
@@ -965,8 +973,7 @@ Fault Lane::coast(Track &track, const Shape &shape) const {
     }
     Vec2 c[5];
     const Series2 y = referenceSeries(centre, at);
-    inverse(y, 0, c);
-    inverse(y, 1, c);
+    commandOf(y, c);
     out[0] = c[0];
     out[1] = brakeRest(c[0], c[1]);
   };
@@ -1120,8 +1127,7 @@ Fault Lane::drawableNow(const Reference &ref, Vec2 drift) const {
   const auto at = [&](double k) {
     const Series2 y = series(k);
     Vec2 c[5];
-    inverse(y, 0, c);
-    inverse(y, 1, c);
+    commandOf(y, c);
     if (peak(c[0]) > l.range_d || peak(brakeRest(c[0], c[1] + drift)) > l.range_d)
       return Fault::Range;
     if (peak(c[1] + drift) > config_.turn_margin * l.slew())
@@ -1768,8 +1774,7 @@ double Lane::gapRoom(const Reference &ref, const Raster &r, unsigned row) const 
     const double u = std::min(std::max(double(i) / samples, INSIDE / gap), 1 - INSIDE / gap);
     const Series2 y = referenceSeries(probe, from + gap * u);
     Vec2 c[5];
-    inverse(y, 0, c);
-    inverse(y, 1, c);
+    commandOf(y, c);
     room = std::min({room, 1 - peak(c[0]) / l.range_d,
                      1 - peak(c[1]) / (config_.slew_margin * l.slew()),
                      1 - fittedAccel(c) / (config_.accel_margin * l.accel()),
@@ -2067,14 +2072,11 @@ void Lane::gapLines(const Reference &ref, const Raster &r, unsigned row, double 
   }
   const Series2 from = pointSeries(ref.target, Series2::line(o0, r0), t);
   const Series2 to = pointSeries(ref.target, Series2::line(o1, r1), t + gap);
-  for (int axis = 0; axis < 2; axis++) {
-    Vec2 c[5], d[5];
-    inverse(from, axis, c);
-    inverse(to, axis, d);
-    const double c0 = axis ? c[0].y : c[0].x, c1 = axis ? c[1].y : c[1].x;
-    const double d0 = axis ? d[0].y : d[0].x, d1 = axis ? d[1].y : d[1].x;
-    out[axis] = {{c0, c1, 0}, {d0, d1, 0}};
-  }
+  Vec2 c[5], d[5];
+  commandOf(from, c);
+  commandOf(to, d);
+  for (int axis = 0; axis < 2; axis++)
+    out[axis] = {lineOf(c, axis), lineOf(d, axis)};
 }
 
 bool Lane::swingSeries(const Reference &ref, double t, Series2 &out) const {
@@ -2150,8 +2152,8 @@ Series2 Lane::ringsLeft(size_t i, double since, double t) const {
     const Swung &s = *p.swung;
     const double end = s.run_up > 0 ? s.turn.duration() : land - begin;
     if (begin + end > since && begin + end <= t) {
-      const Swing::Line from[2] = {{s.from.x + inverse_[0][1] * s.rate.x, s.rate.x, 0},
-                                   {s.from.y + inverse_[1][1] * s.rate.y, s.rate.y, 0}};
+      Swing::Line from[2];
+      fromLines(s, from);
       out = out + ringOf(s.swing, from, s.onto, t - begin);
     }
   }
@@ -2401,12 +2403,11 @@ std::shared_ptr<const Lane::Swung> Lane::swungOnto(const Reference &ref, uint64_
       pointSeries(ref.target, Series2::line(o.value(), o.derivative(1)), double(begin));
   std::array<Swing::Ends, 2> pair;
   std::vector<double> key{double(gap)};
+  Vec2 c[5], d[5];
+  commandOf(a, c);
+  commandOf(b, d);
   for (int axis = 0; axis < 2; axis++) {
-    Vec2 c[5], d[5];
-    inverse(a, axis, c);
-    inverse(b, axis, d);
-    pair[size_t(axis)] = {{axis ? c[0].y : c[0].x, axis ? c[1].y : c[1].x, 0},
-                          {axis ? d[0].y : d[0].x, axis ? d[1].y : d[1].x, 0}};
+    pair[size_t(axis)] = {lineOf(c, axis), lineOf(d, axis)};
     const Swing::Ends &e = pair[size_t(axis)];
     key.insert(key.end(), {e.from.value, e.from.rate, e.to.value, e.to.rate});
   }
@@ -2437,11 +2438,10 @@ std::shared_ptr<const Lane::Swung> Lane::swungOnto(const Reference &ref, uint64_
     const Series2 rest = pointSeries(
         ref.target, Series2::line(o.value() - o.derivative(1) * (run_up / 2), Vec2{}), double(begin));
     std::array<Swing::Ends, 2> still = pair;
-    for (int axis = 0; axis < 2; axis++) {
-      Vec2 d[5];
-      inverse(rest, axis, d);
-      still[size_t(axis)].to = {axis ? d[0].y : d[0].x, 0, 0};
-    }
+    Vec2 d[5];
+    commandOf(rest, d);
+    for (int axis = 0; axis < 2; axis++)
+      still[size_t(axis)].to = {lineOf(d, axis).value, 0, 0};
     if (Turn settling; swingOf({still[0], still[1]}, 0, nullptr, settling, true)) {
       pair = still;
       turn = settling;

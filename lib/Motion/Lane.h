@@ -303,6 +303,8 @@ private:
     double run_up = 0;
     uint32_t duration_us = 0;
   };
+  // The command lines a commanded transfer leaves from, per axis.
+  void fromLines(const Swung &s, Swing::Line (&out)[2]) const;
   struct Piece {
     uint64_t begin_us;
     Reference ref;
@@ -379,8 +381,9 @@ private:
   static bool approaching(const Reference &ref, double t_us, double land_us);
   Series2 pointSeries(const Target &target, const Series2 &offset, double t_us) const;
   // Command and its first four derivatives for the mirror path `y` on
-  // `axis`.
+  // `axis`; commandOf() on both.
   void inverse(const Series2 &y, int axis, Vec2 (&c)[5]) const;
+  void commandOf(const Series2 &y, Vec2 (&c)[5]) const;
   // Acceleration bound of the quantised cubics fitted to the command,
   // from its acceleration and fourth derivative `c`.
   double fittedAccel(const Vec2 (&c)[5]) const;
