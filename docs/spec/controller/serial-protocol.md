@@ -102,7 +102,7 @@ GET requests carry an empty payload, except STORE.
 | Acceleration cap | 1,310 d/ms² |
 | Join velocity step | 65 d/ms |
 | Tick | 20 kHz; late after 25 µs |
-| Guard step per tick | 66 d |
+| Guard step per tick (baseline) | 66 d |
 | Lane capacity | 4,096 segments |
 | Segments per packet | 1–16 |
 | Minimum splice lead | 200 µs |
@@ -112,7 +112,7 @@ GET requests carry an empty payload, except STORE.
 | Strobe margin | 5,000 µs |
 | Baseline filter | 120 Hz, FCLK = 60 × filter |
 | Lifted filter | At most 5,000 Hz |
-| Lifted tilt derating | 0.8 of a Mirror record's tilt limit |
+| Lifted overshoot | 5 % past the static travel at a Mirror record's voltage limit |
 | ENABLE, BIAS, store commit, BIND | At most every 500, 100, 100, 100 ms |
 | Watchdog | 2 s, warning at 1.5 s; store ignored after 3 consecutive resets |
 | Store | 16 records of at most 512 bytes |
@@ -141,7 +141,7 @@ GET requests carry an empty payload, except STORE.
 | tx_dropped | u32 | Replies and pushes dropped because the host was not reading, since boot |
 | store_revision | u32 | Raised by every store change |
 | manifest_digest | u32 | CRC-32 of the manifest |
-| envelope_peak[2] | u16 each | Lifted profile: peak modelled envelope use per lane, in 1/1000 of the envelope; 0 in the baseline profile |
+| envelope_peak[2] | u16 each | Lifted profile: per lane, the largest bound of a rescue the guard relied on, in 1/1000 of the envelope; 0 in the baseline profile |
 | max_tick_busy_us | u32 | Longest tick interrupt, entry to exit |
 | max_tick_playback_us | u32 | Longest tick from entry to the end of playback (DAC write and guard model step) |
 | max_trigger_busy_us | u32 | Longest trigger alarm interrupt |
@@ -188,8 +188,9 @@ BIND (by COMMIT or reassignment) needs a new BIND. A BIND during an enabled
 session changes the grant of the next enable only.
 
 The guard can model a record when its lifted filter setting
-(`profile_hz[1]`) is at least the baseline 120 Hz, every axis delay is at most
-64 ticks (3.2 ms), and its envelope exceeds the pipeline term below. Both
+(`profile_hz[1]`) is at least the baseline 120 Hz and the driver filter at
+that setting forgets a write within 128 ticks (6.4 ms): writes older than
+that can add at most 1 d to the bound below. Both
 mirrors share one filter clock: the lifted setting is the lower of the two
 records' settings, capped at 5,000 Hz. The host models the filter at that
 setting.
@@ -263,8 +264,7 @@ segment  u16 duration_us, i16 p1x, p1y, p2x, p2y, p3x, p3y          // 14 bytes
 
 - A timer tick at 20 kHz evaluates both lanes at one sampled time and writes
   both mirrors in one paired DAC update.
-- Every DAC value passes the guard before it is written. The guard enforces
-  the range, the step per tick and the step per elapsed time. A tick later
+- Every DAC value passes the guard before it is written (see Clamp). A tick later
   than its tolerance raises FAULT LateTick and brakes.
 - The controller clock is the CPU cycle counter, so every reading is uniform
   whatever the interrupt load. The tick's phase is the earliest arrival of
@@ -287,39 +287,56 @@ segment  u16 duration_us, i16 p1x, p1y, p2x, p2y, p3x, p3y          // 14 bytes
 
 ### Lifted guard
 
-Per axis the guard steps three models of the mirror (filter at the lifted
-setting, recorded delay, highest recorded Q and gain, lowest, recorded and
-highest resonance) every tick from the value actually written. Before a write
-it bounds the tilt the mirror would reach if that value were held from then on:
+The rule: a command is written unchanged as long as the guard could still
+rescue the mirror afterwards, by holding the command, or by going back to its
+rest (the last value it could hold), from the next tick on, with the tilt
+never leaving the envelope.
+
+The envelope is the mirror's static travel at the record's voltage limit plus
+5 %, and never past the record's tilt limit at its highest gain. Tilt is
+counted in d of static travel (tilt over the mirror's own gain), so the
+gain's uncertainty cancels: a value held at the voltage limit sits inside
+the envelope whatever the gain. The delay only shifts the swing in time, so
+the guard models the mirror without it.
+
+Per axis the guard steps nine models (filter at the lifted setting, highest
+Q, resonances spread evenly over the record's bounds) every tick from the
+value written. With `u` written now and `r` held from the next tick on:
 
 ```
-bound(u) = g |u| + κ · max over models √((θ − g u)² + (θ̇ / ω)²) + p
+bound(u, r) = |r| + κ · (max over models √((θ − r)² + (θ̇ / ω)²) + ω_max · Σ_j |w_j − r| · T_j)
 ```
 
-with `g` the highest gain, `θ`, `θ̇` and `ω` each model's tilt, rate and
-resonance, `κ = √(1 + (Q_max · spread / f_min)²)` (the ringing of a resonance
-between two models over theirs; `spread` is the larger gap between the
-recorded resonance and a bound), and `p = ω_max · g · slew · S² / 2` (what the
-delay, filter and tick hold still carry, `S` = highest delay + one tick +
-1.25 × the filter's group delay). The bound also bounds the ringing about
-rest, so it covers a dropped rail.
+`θ`, `θ̇`, `ω`: each model's tilt, rate and resonance. `w_j`: the value
+written j ticks ago (`w_0 = u`). `T_j`: the µs of drive such a write has yet
+to deliver to the mirror through the driver filter (the integral of its
+pulse response from now on). `κ = √(1 + (Q_max · gap / f_min)²)`: the steady
+ringing of a resonance between two neighbouring models over theirs.
 
-A value is admitted when its bound lies within the envelope (0.8 × the
-record's tilt limit). Holding the previous value is always admitted: its
-bound was within the envelope when it was written.
+Why it holds: held at `r`, the mirror rings about `r`, and that ringing
+amplitude grows at most at `ω` times the gap between the drive reaching the
+mirror and `r`. The sum is all of that gap still to come, so `|r|` plus the
+ringing now plus the sum bounds the tilt from now on. It also bounds the
+ringing about 0, so it covers a dropped rail. Held at `r`, the bound only
+falls from tick to tick, so the rest stays admitted.
 
 ### Clamp
 
-Every tick the guard clamps each axis's command into the safe envelope, in
-this order: the lane's range, the step allowance from the previous write
-(the lane's slew over the elapsed tick time, at most one tick's worth), and in
-the lifted profile the admitted value nearest the command between the
-previous write and the clamped value (by bisection on the bound). Playback
-goes on; the next tick's step is measured from the value written. A clamped
-lane raises FAULT Clamp and marks the exposures whose strobe is open on its
-eye (`clamped` in EXPOSURE). Nothing is refused, braked or disarmed for a
-clamp. `envelope_peak` reports the largest tilt the guard guarantees while
-each write is held, so it stays at or below 1000.
+Every tick the guard clamps each axis's command to the lane's range. Then,
+in the baseline profile, to the step allowance from the previous write (the
+lane's slew over the elapsed tick time, at most one tick's worth). In the
+lifted profile, when holding the command fails the bound, to the value
+nearest the command from which going back to the rest still keeps it within
+the envelope (in closed form: the bound grows linearly in `|u − r|`). A
+written value the guard could hold becomes the new rest. Playback goes on. A
+clamped lane raises FAULT Clamp and marks the exposures whose strobe is open
+on its eye (`clamped` in EXPOSURE). Nothing is refused, braked or disarmed
+for a clamp. `envelope_peak` stays at or below 1000.
+
+What the rule does not cover: a resonance or Q outside the record's bounds,
+and a tick that stops (a firmware hang) right after a value written only
+because going back would rescue it. A late tick holds the previous write
+longer than the one tick the rescue counts.
 
 ### HALT
 

@@ -62,10 +62,11 @@ constexpr uint32_t STROBE_MARGIN_US = 5000;
 // Baseline hardware filter (FCLK = FCLK_PER_FILTER_HZ x filter).
 constexpr uint16_t BASELINE_FILTER_HZ = 120;
 constexpr uint16_t FCLK_PER_FILTER_HZ = 60;
-// Lifted profile: the widest filter setting the clock runs at, and the
-// fraction of a Mirror record's tilt limit the guard envelope spans.
+// Lifted profile: the widest filter setting the clock runs at, and how far
+// past its static travel at the record's voltage limit the guard lets the
+// mirror swing, as a fraction of that travel.
 constexpr uint16_t LIFTED_FILTER_HZ_MAX = 5000;
-constexpr float LIFTED_TILT_DERATING = 0.8f;
+constexpr float LIFTED_OVERSHOOT = 0.05f;
 
 // Minimum interval between commands with physical or wear cost.
 constexpr uint32_t ENABLE_INTERVAL_US = 500'000;

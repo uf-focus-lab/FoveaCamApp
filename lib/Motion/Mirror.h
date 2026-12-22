@@ -421,7 +421,7 @@ private:
 // driven by the shared filter. Each model is the Forward of its plant.
 class Bank {
 public:
-  static constexpr int MODELS = 3;
+  static constexpr int MODELS = 9;
   static constexpr int FILTER = Forward::STATES - 2;
 
   // False when a resonance is not positive or the delay exceeds

@@ -20,13 +20,14 @@
 
 // The only path to the mirror DACs while the drivers are enabled.
 //
-// Every command is clamped into the safe envelope: the range, the step
-// allowance from the previous write and, in the lifted profile, the tilt
-// envelope. Lifted: every axis carries a bank of mirror models stepped every
-// tick from the value actually written; a value is admitted when the mirror
-// would stay inside the envelope if it were then held for good. Holding is
-// always safe, so the admitted value nearest the command lies between the
-// previous write and the command.
+// Every command is clamped to the lane's range. Baseline: then to the step
+// allowance from the previous write. Lifted: every axis carries a bank of
+// mirror models stepped every tick from the value actually written, and a
+// command is written unchanged while the guard could still rescue the
+// mirror afterwards: hold the command, or go back to the last value it could
+// hold (its rest), from the next tick on, with the tilt never leaving the
+// envelope. Otherwise the guard writes the value nearest the command from
+// which going back to the rest still rescues it.
 namespace Guard {
 
 struct Decision {
@@ -64,24 +65,39 @@ void advance();
 // The value last admitted per lane.
 const Dac::Pair &last();
 // Peak envelope use of a lane since the previous call with `reset`, 1/1000:
-// the largest |tilt| guaranteed while each write was held.
+// the largest bound of a rescue the guard relied on.
 uint16_t peak(uint8_t lane, bool reset);
 
 namespace Lifted {
 
-// Models per axis: the record's lowest, recorded and highest resonance.
+// Models per axis, their resonances spread evenly over the record's bounds.
 constexpr int MODELS = Motion::Mirror::Bank::MODELS;
+// Writes the bound looks back over: the driver filter must forget a write
+// within them.
+constexpr int SPAN_MAX = 128;
 
+// Tilt is in d of static travel (tilt over the mirror's own gain), without
+// the delay: the delay only shifts the swing in time.
 struct Axis {
   Motion::Mirror::Bank models;
-  float gain;     // highest recorded gain, rad per d
-  float envelope; // derated tilt limit, rad
-  float detuning; // ringing of a resonance between two models over theirs
-  float pipeline; // tilt the delay and filter content can still add, rad
+  float envelope;        // largest |tilt|, d
+  float detuning;        // ringing of a resonance between two models over theirs
+  float omega;           // highest resonance, rad/µs
+  float tail[SPAN_MAX];  // µs of drive a write j ticks old has yet to deliver
+  int span;              // writes the bound looks back over
+  float forgotten;       // what older writes can still deliver, d·µs
+  float history[SPAN_MAX]; // past writes, newest at `newest`
+  int newest;
+  float rest;            // the value the guard can hold from the next tick on
   Brake brake;
 
-  // Largest |tilt| from now on if `u` is written now and then held.
-  float bound(float u) const;
+  // Largest |tilt| from now on if `u` is written now and `r` held after it.
+  float bound(float u, float r) const;
+  // The written value nearest `command` the guard can still rescue; `used`
+  // returns the bound of that rescue.
+  int32_t admit(int32_t command, float &used);
+  void advance(float written);
+  void reset();
 };
 
 const Axis &axis(uint8_t lane, uint8_t axis);

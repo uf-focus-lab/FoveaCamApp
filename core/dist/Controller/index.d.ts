@@ -256,7 +256,7 @@ declare module "core/Controller" {
         | "BASELINE_FILTER_HZ"
         | "FCLK_PER_FILTER_HZ"
         | "LIFTED_FILTER_HZ_MAX"
-        | "LIFTED_TILT_DERATING"
+        | "LIFTED_OVERSHOOT"
         | "ENABLE_INTERVAL_US"
         | "BIAS_INTERVAL_US"
         | "STORE_COMMIT_INTERVAL_US"

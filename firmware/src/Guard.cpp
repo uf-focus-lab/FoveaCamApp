@@ -33,9 +33,6 @@ Decision current{Profile::Baseline, Grant::NotRequested};
 uint16_t setting = L::BASELINE_FILTER_HZ;
 Motion::Limits laneLimits[Packet::LANES] = {BASELINE, BASELINE};
 Lifted::Axis axes[Packet::LANES][2];
-// Per axis, the largest |tilt| the guard guarantees while the last write is
-// held: its bound when written, then the least of the bounds since.
-float guaranteed[Packet::LANES][2];
 Dac::Pair admitted{};
 bool written = false;
 volatile uint16_t peaks[Packet::LANES] = {};
@@ -70,36 +67,57 @@ Motion::Limits limitsOf(const Calibration::Mirror &m) {
   return l;
 }
 
-// Frozen after a write, the deviation of the mirror input from the held
-// value is at most the slew times its age, for as long as the delay, the
-// filter and one tick of hold take to pass it. Its integral bounds the
-// ringing it adds: d|amplitude|/dt <= omega * gain * |deviation|.
-float pipeline(const Mirror::Plant &p, double delay_us, double omega,
-               double slew_d_per_us) {
-  const double filter =
-      p.filtered() ? Mirror::BESSEL_CORNER / (TURN * p.filter_corner_hz * 1e-6)
-                   : 0;
-  const double span = delay_us + TICK_US + 1.25 * filter;
-  return float(omega * p.gain * slew_d_per_us * span * span / 2);
+// The driver filter's pulse response for one tick of unit drive, sampled
+// finely: tail[j] is the integral of its magnitude from j ticks after the
+// pulse began on. Older writes than the span may deliver at most `forgotten`
+// of the widest swing (2 range) in all, and that adds at most FORGOTTEN_D.
+bool carried(Mirror::Plant p, Lifted::Axis &a, float range) {
+  constexpr int SUB = 16, LENGTH = 4 * Lifted::SPAN_MAX;
+  constexpr float FORGOTTEN_D = 1;
+  p.resonance_hz = 0;
+  Mirror::Forward filter;
+  if (!filter.configure(p, TICK_US / SUB)) return false;
+  float area[LENGTH];
+  float before = 0;
+  for (int j = 0; j < LENGTH; j++) {
+    double sum = 0;
+    for (int k = 0; k < SUB; k++) {
+      const float after = std::fabs(filter.step(j == 0 ? 1.0f : 0.0f));
+      sum += std::fmax(before, after) * (TICK_US / SUB);
+      before = after;
+    }
+    area[j] = float(sum);
+  }
+  float older[Lifted::SPAN_MAX + 1];
+  double tail = 0, sum = 0;
+  for (int j = LENGTH - 1; j >= 0; j--) {
+    tail += area[j];
+    sum += tail;
+    if (j < Lifted::SPAN_MAX) a.tail[j] = float(tail);
+    if (j <= Lifted::SPAN_MAX) older[j] = float(sum);
+  }
+  for (a.span = 1; a.span <= Lifted::SPAN_MAX; a.span++) {
+    a.forgotten = 2 * range * older[a.span];
+    if (a.omega * a.forgotten <= FORGOTTEN_D) return true;
+  }
+  return false;
 }
 
 bool configure(Lifted::Axis &a, const Calibration::Mirror &m,
                const Calibration::MirrorAxis &r, const Motion::Limits &l) {
   Mirror::Plant p = Mirror::plant(m, r, setting);
   p.q = r.q.max;
-  p.gain = r.gain_rad_per_volt.max / L::D_PER_VOLT;
-  const float resonances[Lifted::MODELS] = {r.resonance_hz.min,
-                                            r.resonance_hz.value,
-                                            r.resonance_hz.max};
+  p.gain = 1;
+  p.delay_us = 0;
+  const float gap = (r.resonance_hz.max - r.resonance_hz.min) / (Lifted::MODELS - 1);
+  float resonances[Lifted::MODELS];
+  for (int k = 0; k < Lifted::MODELS; k++) resonances[k] = r.resonance_hz.min + gap * k;
   if (!a.models.configure(p, resonances, TICK_US)) return false;
-  const double spread = std::fmax(r.resonance_hz.value - r.resonance_hz.min,
-                                  r.resonance_hz.max - r.resonance_hz.value);
-  const double detuned = double(r.q.max) * spread / r.resonance_hz.min;
-  a.gain = p.gain;
-  a.envelope = L::LIFTED_TILT_DERATING * r.tilt_limit_rad;
+  const double detuned = double(r.q.max) * gap / r.resonance_hz.min;
   a.detuning = float(std::sqrt(1 + detuned * detuned));
-  a.pipeline = pipeline(p, r.delay_us.max, TURN * r.resonance_hz.max * 1e-6,
-                        l.slew());
+  a.omega = float(TURN * r.resonance_hz.max * 1e-6);
+  a.envelope = std::fmin(l.range_d * (1 + L::LIFTED_OVERSHOOT),
+                         r.tilt_limit_rad / r.gain_rad_per_volt.max * L::D_PER_VOLT);
   const double zeta = 0.5 / r.q.value;
   if (zeta < 1) {
     const double damped = std::sqrt(1 - zeta * zeta);
@@ -109,7 +127,7 @@ bool configure(Lifted::Axis &a, const Calibration::Mirror &m,
   } else {
     a.brake = {0, 0};
   }
-  return a.pipeline < a.envelope;
+  return carried(p, a, l.range_d);
 }
 
 // Configures the lifted models; false when a record cannot be modelled.
@@ -150,27 +168,51 @@ void hold(uint32_t ticks) {
   for (uint32_t k = 0; k < ticks; k++) advance();
 }
 
-// The admitted value nearest `to` on the way from the admitted `from`.
-int32_t inside(const Lifted::Axis &a, int32_t from, int32_t to) {
-  while (to - from > 1 || from - to > 1) {
-    const int32_t mid = from + (to - from) / 2;
-    if (a.bound(float(mid)) <= a.envelope)
-      from = mid;
-    else
-      to = mid;
-  }
-  return from;
-}
-
 } // namespace
 
-float Lifted::Axis::bound(float u) const {
-  float worst = 0;
-  for (int k = 0; k < MODELS; k++) {
-    const float e = models.energy(k, u);
-    if (e > worst) worst = e;
+// Rescue holding `r` from the next tick on. The ringing about `r` grows at
+// most at omega times the gap between the drive reaching the mirror and `r`,
+// and that gap is the writes still in the filter, each off `r` by |w - r|,
+// weighted by what of it is yet to arrive.
+float Lifted::Axis::bound(float u, float r) const {
+  float ring = 0;
+  for (int k = 0; k < MODELS; k++) ring = std::fmax(ring, models.energy(k, r));
+  float carry = std::fabs(u - r) * tail[0] + forgotten;
+  for (int j = 1, i = newest; j < span; j++, i = i + 1 == SPAN_MAX ? 0 : i + 1)
+    carry += std::fabs(history[i] - r) * tail[j];
+  return std::fabs(r) + detuning * (std::sqrt(ring) + omega * carry);
+}
+
+int32_t Lifted::Axis::admit(int32_t command, float &used) {
+  used = bound(float(command), float(command));
+  if (used <= envelope) {
+    rest = float(command);
+    return command;
   }
-  return gain * std::fabs(u) + detuning * std::sqrt(worst) + pipeline;
+  const float back = bound(rest, rest), slope = detuning * omega * tail[0];
+  const float reach = std::fmax(0.0f, (envelope - back) / slope);
+  const float off = std::fmin(std::fmax(float(command) - rest, -reach), reach);
+  const int32_t value = int32_t(rest) + int32_t(off);
+  used = back + slope * std::fabs(off);
+  const float held = bound(float(value), float(value));
+  if (held <= envelope) {
+    rest = float(value);
+    used = held;
+  }
+  return value;
+}
+
+void Lifted::Axis::advance(float value) {
+  models.step(value);
+  newest = newest == 0 ? SPAN_MAX - 1 : newest - 1;
+  history[newest] = value;
+}
+
+void Lifted::Axis::reset() {
+  models.reset(0);
+  for (float &w : history) w = 0;
+  newest = 0;
+  rest = 0;
 }
 
 const Lifted::Axis &Lifted::axis(uint8_t lane, uint8_t axis) {
@@ -191,10 +233,7 @@ void arm(Decision decision) {
   written = false;
   for (auto &lane : axes)
     for (auto &a : lane)
-      a.models.reset(0);
-  for (auto &lane : guaranteed)
-    for (auto &g : lane)
-      g = INFINITY;
+      a.reset();
   peaks[0] = peaks[1] = 0;
 }
 
@@ -231,17 +270,13 @@ uint8_t admit(Dac::Pair &next, uint32_t elapsed_us,
     int32_t excess = 0;
     for (int axis = 0; axis < 2; axis++) {
       const int32_t requested = *values[axis];
-      int32_t value = from[axis] + clamp(clamp(requested, l.range_d) - from[axis], step);
+      int32_t value = clamp(requested, l.range_d);
       if (guarded) {
-        const Lifted::Axis &a = axes[lane][axis];
-        float bound = a.bound(float(value));
-        if (bound > a.envelope && value != from[axis]) {
-          value = inside(a, from[axis], value);
-          bound = a.bound(float(value));
-        }
-        float &g = guaranteed[lane][axis];
-        g = value == from[axis] ? std::fmin(g, bound) : bound;
-        raise(lane, permille(g, a.envelope));
+        float used;
+        value = axes[lane][axis].admit(value, used);
+        raise(lane, permille(used, axes[lane][axis].envelope));
+      } else {
+        value = from[axis] + clamp(value - from[axis], step);
       }
       const int32_t off = requested > value ? requested - value : value - requested;
       if (off > excess) excess = off;
@@ -268,7 +303,7 @@ void advance() {
     const float values[2] = {float(admitted.lane[lane].x),
                              float(admitted.lane[lane].y)};
     for (int axis = 0; axis < 2; axis++)
-      axes[lane][axis].models.step(values[axis]);
+      axes[lane][axis].advance(values[axis]);
   }
 }
 

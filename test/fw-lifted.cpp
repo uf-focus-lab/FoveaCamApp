@@ -25,6 +25,7 @@
 #include "../firmware/include/Board.h"
 #include "../firmware/include/Boot.h"
 #include "../firmware/include/Guard.h"
+#include "../firmware/include/Irq.h"
 #include "../firmware/include/Safety.h"
 #include "../firmware/include/Store.h"
 #include "fw-sim/bench.h"
@@ -214,12 +215,16 @@ void grants() {
   expect(bad, Grant::MirrorModel);
   bad.filter.profile_hz[1] = L::BASELINE_FILTER_HZ - 1;
   expect(bad, Grant::MirrorModel);
+  // A driver filter too slow to forget a write within the bound's span.
+  bad = m;
+  bad.filter.profile_hz[1] = L::BASELINE_FILTER_HZ;
+  expect(bad, Grant::MirrorModel);
+  // The delay only shifts the swing in time: any delay is modelled.
   bad = m;
   bad.x.delay_us = {4000, 4000, 4000};
-  expect(bad, Grant::MirrorModel);
-  bad = m;
-  bad.y.tilt_limit_rad = 1e-4f;
-  expect(bad, Grant::MirrorModel);
+  commit(Records::record(Subject::R, 0x12, bad));
+  CHECK(lifted().reply.grant == uint8_t(Grant::Granted));
+  commit(Records::record(Subject::R, 0x12, m));
 
   // An overdamped axis has nothing to cancel: its brake stops at once.
   bad = m;
@@ -585,20 +590,31 @@ uint32_t count(const std::vector<Packet::Fault> &f) {
 
 // ---- clamps --------------------------------------------------------------------
 
+// One tick straight through the guard, as the tick interrupt runs it; true
+// when lane L was clamped.
+bool tick(Dac::Pair &next) {
+  Irq::Guard masked;
+  const uint32_t seq[Packet::LANES] = {};
+  const bool clamped = Guard::admit(next, L::TICK_US, seq) & 1;
+  Guard::advance();
+  return clamped;
+}
+
 // Drives `lane` x toward `command` for `ticks` ticks straight through the guard;
-// every output lies inside the range, the step allowance and the envelope.
+// every output lies inside the range and, baseline, the step allowance, or,
+// lifted, the envelope.
 int16_t follow(uint8_t lane, int16_t command, int ticks) {
   const Motion::Limits &l = Guard::limits(lane);
+  const bool stepped = Guard::active().profile == Profile::Baseline;
   const int32_t allowance = int32_t(l.slew_d_per_ms * L::TICK_US / 1000 + 1);
-  const uint32_t seq[Packet::LANES] = {};
   for (int k = 0; k < ticks; k++) {
     const int16_t from = Guard::last().lane[lane].x;
     Dac::Pair next = Guard::last();
     next.lane[lane].x = command;
-    Guard::admit(next, L::TICK_US, seq);
-    Guard::advance();
+    tick(next);
     const int16_t out = next.lane[lane].x;
-    CHECK(std::abs(out - from) <= allowance && std::abs(out) <= l.range_d);
+    CHECK(!stepped || std::abs(out - from) <= allowance);
+    CHECK(std::abs(out) <= l.range_d);
     CHECK(Guard::peak(lane, true) <= 1000);
   }
   return Guard::last().lane[lane].x;
@@ -626,8 +642,7 @@ void clamps() {
   enableLifted();
   discard();
   const int16_t held = follow(1, 20000, 4000);
-  const auto &a = Guard::Lifted::axis(1, 0);
-  CHECK(held > 0 && held < Guard::limits(1).range_d && a.bound(held) <= a.envelope);
+  CHECK(held > 0 && held < Guard::limits(1).range_d);
   CHECK(follow(1, 1000, 4000) == 1000);
   CHECK(follow(1, 0, 4000) == 0);
   run(20'000);
@@ -639,6 +654,229 @@ void clamps() {
               Guard::limits(0).range_d, held);
   enable(false);
   commit(Records::record(Subject::R, 0x12, rig()));
+}
+
+// ---- the rescue rule on the rig's mirror --------------------------------------
+
+// The rig's left mirror: 1000 Hz lifted setting, 1100 V/rad within 10 %,
+// delay 0-200 µs, tilt limit 0.2 rad (past its travel at 170 V).
+Calibration::Mirror bench() {
+  Calibration::Mirror m{};
+  const float g = float(1 / V_PER_RAD);
+  m.x = {{319.64f, 313.25f, 326.03f}, {29.65f, 22.24f, 37.06f}, {g, 0.9f * g, 1.1f * g},
+         {25, 0, 200}, 0.2f};
+  m.y = {{317.71f, 311.36f, 324.06f}, {27.85f, 20.89f, 34.81f}, {g, 0.9f * g, 1.1f * g},
+         {25, 0, 200}, 0.2f};
+  m.filter = {uint8_t(Calibration::FilterModel::Bessel5), 0, 120, {120, 1000}, 0.6f};
+  m.voltage_limit = 170;
+  m.slew_volts_per_ms = 8;
+  return m;
+}
+
+constexpr double VOLT = L::D_PER_VOLT;
+
+void enableBench() {
+  seed(bench(), bench(), 7);
+  bindAll();
+  run(L::ENABLE_INTERVAL_US);
+  CHECK(enable(true, Profile::Lifted).profile == uint8_t(Profile::Lifted));
+  CHECK(state().filter_hz == 1000);
+  discard();
+}
+
+void disableBench() {
+  enable(false);
+  seed(rig(), rig(), 8);
+  bindAll();
+  run(L::ENABLE_INTERVAL_US);
+}
+
+using Commands = std::vector<double>;
+
+struct Driven {
+  std::vector<int16_t> written;
+  uint32_t clamped = 0;
+};
+
+// Commands lane L x, one value per tick from rest, straight through the guard,
+// the tick interrupt held off.
+Driven drive(const Commands &volts) {
+  Irq::Guard masked;
+  Driven out;
+  for (const double v : volts) {
+    Dac::Pair next = Guard::last();
+    next.lane[0].x = int16_t(std::lround(std::fmax(-32767, std::fmin(32767, v * VOLT))));
+    if (tick(next)) out.clamped++;
+    out.written.push_back(next.lane[0].x);
+    CHECK(Guard::peak(0, true) <= 1000);
+  }
+  return out;
+}
+
+// Largest |tilt| in d of static travel of an RK4 plant with the bench
+// record's filter, resonance `f`, `q` and `delay`, fed the written values.
+double swing(const std::vector<int16_t> &written, double f, double q, double delay) {
+  Plant::Params p;
+  p.corner_hz = 1000 * 0.6;
+  p.resonance_hz = f;
+  p.q = q;
+  p.delay_us = delay;
+  Plant::Drive u;
+  for (size_t i = 0; i < written.size(); i++) u.set(double((i + 1) * L::TICK_US), written[i]);
+  return Plant::play(Plant::Axis{p}, u, 0, double((written.size() + 1) * L::TICK_US) + delay, 0)
+      .peak;
+}
+
+// Worst swing over plants with the resonance across the record's bounds at
+// its highest Q, and at the recorded resonance with its lowest Q, over the
+// guard's envelope.
+double worst(const std::vector<int16_t> &written) {
+  const auto r = bench().x;
+  double peak = 0;
+  for (int k = 0; k <= 8; k++) {
+    const double f = r.resonance_hz.min + (r.resonance_hz.max - r.resonance_hz.min) * k / 8;
+    peak = std::max(peak, swing(written, f, r.q.max, k == 4 ? r.delay_us.max : 0));
+  }
+  peak = std::max(peak, swing(written, r.resonance_hz.value, r.q.min, 0));
+  return peak / Guard::Lifted::axis(0, 0).envelope;
+}
+
+Commands ramp(Commands c, double to, double us) {
+  const double from = c.empty() ? 0 : c.back();
+  const int n = int(us / L::TICK_US);
+  for (int i = 1; i <= n; i++) c.push_back(from + (to - from) * i / n);
+  return c;
+}
+
+Commands hold(Commands c, double us) {
+  const double at = c.empty() ? 0 : c.back();
+  for (int i = 0; i < int(us / L::TICK_US); i++) c.push_back(at);
+  return c;
+}
+
+// `ticks` ticks of `volts`, then back to the level before and held 20 ms.
+Commands outlier(Commands c, double volts, int ticks) {
+  const double at = c.empty() ? 0 : c.back();
+  for (int i = 0; i < ticks; i++) c.push_back(volts);
+  c.push_back(at);
+  return hold(c, 20'000);
+}
+
+// Arms the guard afresh, drives `volts` and reports.
+Driven attempt(const char *name, const Commands &volts, double &peak) {
+  Guard::arm(Guard::active());
+  const Driven d = drive(volts);
+  peak = worst(d.written);
+  std::printf("  %-44s %6u clamped ticks of %5zu, plant peak %.3f of the envelope\n", name,
+              d.clamped, volts.size(), peak);
+  CHECK(peak < 1);
+  return d;
+}
+
+void forgiving() {
+  enableBench();
+  const auto &a = Guard::Lifted::axis(0, 0);
+  std::printf("rescue: bench mirror, envelope %.1f V of static travel, span %d ticks, "
+              "detuning %.3f:\n", a.envelope / VOLT, a.span, a.detuning);
+  CHECK(a.envelope >= L::D_MAX);
+  double peak;
+
+  Commands c = outlier(outlier(hold({}, 1000), 170, 1), -170, 1);
+  CHECK(attempt("one tick of +170 V, then of -170 V, at rest", c, peak).clamped == 0);
+  c = outlier(outlier(hold({}, 1000), 170, 3), -170, 3);
+  CHECK(attempt("three ticks of +170 V, then of -170 V, at rest", c, peak).clamped == 0);
+  c = hold(ramp(hold({}, 1000), 120, 400'000), 20'000);
+  c = outlier(outlier(c, 170, 1), -120, 1);
+  CHECK(attempt("one tick of +170 V, then of -120 V, at 120 V", c, peak).clamped == 0);
+  c = hold(ramp(hold({}, 1000), 150, 400'000), 20'000);
+  CHECK(attempt("one tick of -170 V at 150 V", outlier(c, -170, 1), peak).clamped > 0);
+
+  c = hold(ramp(hold({}, 1000), 170, 1'000'000), 200'000);
+  c = hold(ramp(c, -170, 2'000'000), 200'000);
+  c = hold(ramp(c, 0, 1'000'000), 50'000);
+  CHECK(attempt("ramp 0, +170, -170, 0 V at 0.17 V/ms", c, peak).clamped == 0);
+
+  c = hold(ramp(hold({}, 1000), 170, 170 / 8.0 * 1000), 100'000);
+  c = hold(ramp(c, -170, 340 / 8.0 * 1000), 100'000);
+  const Driven slew = attempt("ramp 0, +170, -170 V at the 8 V/ms slew", c, peak);
+
+  const double f = bench().x.resonance_hz.value, half = 1e6 / f / 2;
+  c = hold({}, 1000);
+  for (double t = 0; t < 100'000; t += L::TICK_US)
+    c.push_back(std::fmod(t, 2 * half) < half ? 30 : -30);
+  c = hold(c, 100'000);
+  CHECK(attempt("+-30 V square wave at the resonance", c, peak).clamped > 0);
+
+  c = hold({}, 1000);
+  for (double t = 0; t < 100'000; t += L::TICK_US)
+    c.push_back(std::fmod(t, 2 * half) < half ? 170 : -170);
+  c = hold(c, 100'000);
+  CHECK(attempt("+-170 V reversals every half period", c, peak).clamped > 0);
+  std::printf("rescue: outliers and slow ramps pass; a ramp at the slew clamps %u ticks; "
+              "resonant drives clamped inside the envelope: OK\n", slew.clamped);
+
+  // Randomised drives: holds, steps, square waves and impulse trains near the
+  // resonance, and a pump that drives the full range in phase with the
+  // nominal mirror's velocity; each followed by a long hold of its last
+  // command.
+  const int seeds = std::getenv("FW_LIFTED_SEEDS") ? std::atoi(std::getenv("FW_LIFTED_SEEDS")) : 60;
+  uint64_t state = 0x9E3779B97F4A7C15ull;
+  const auto next = [&state] {
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    return double(state >> 11) / double(1ull << 53);
+  };
+  double search = 0;
+  uint64_t clamped = 0, ticks = 0;
+  Mirror::Plant nominal = Mirror::plant(bench(), bench().x, 1000);
+  nominal.gain = 1;
+  for (int seed = 0; seed < seeds; seed++) {
+    Irq::Guard masked;
+    Guard::arm(Guard::active());
+    Mirror::Forward model;
+    CHECK(model.configure(nominal, float(L::TICK_US)));
+    Driven d;
+    double command = 0;
+    for (int chunk = 0; chunk < 12; chunk++) {
+      const int kind = int(next() * 5);
+      const int n = 40 + int(next() * 400);
+      const double level = (2 * next() - 1) * 170, amp = next() * 170;
+      const double hz = f * (0.8 + 0.4 * next()), lag = next();
+      for (int i = 0; i < n; i++) {
+        const double t = i * double(L::TICK_US);
+        switch (kind) {
+        case 0: command = level; break;
+        case 1: command = std::fmod(t * hz * 1e-6, 1) < 0.5 ? level : -level; break;
+        case 2: command = level + (std::fmod(t * hz * 1e-6, 1) < 0.5 ? amp : -amp); break;
+        case 3: command = std::fmod(t * hz * 1e-6 + lag, 1) < 0.1 ? amp : level * 0.1; break;
+        default: command = (model.rate() >= 0) == (lag < 0.5) ? 170 : -170; break;
+        }
+        Dac::Pair p = Guard::last();
+        p.lane[0].x = int16_t(std::lround(std::fmax(-200, std::fmin(200, command)) * VOLT));
+        if (tick(p)) d.clamped++;
+        model.step(p.lane[0].x);
+        d.written.push_back(p.lane[0].x);
+        CHECK(Guard::peak(0, true) <= 1000);
+      }
+    }
+    for (int i = 0; i < 2000; i++) {
+      Dac::Pair p = Guard::last();
+      p.lane[0].x = int16_t(std::lround(command * VOLT));
+      if (tick(p)) d.clamped++;
+      d.written.push_back(p.lane[0].x);
+    }
+    const double w = worst(d.written);
+    if (w >= 1) std::printf("  seed %d: plant peak %.4f of the envelope\n", seed, w);
+    search = std::max(search, w);
+    clamped += d.clamped;
+    ticks += d.written.size();
+    CHECK(w < 1);
+  }
+  std::printf("rescue: %d randomised drives, %llu of %llu ticks clamped, worst plant peak "
+              "%.3f of the envelope: OK\n", seeds, (unsigned long long)clamped,
+              (unsigned long long)ticks, search);
+  disableBench();
 }
 
 // ---- models against the kernel and the plant ----------------------------------
@@ -683,12 +921,15 @@ void models() {
   for (int axis = 0; axis < 2; axis++) {
     const Calibration::MirrorAxis &r = axis ? m.y : m.x;
     const Guard::Lifted::Axis &fw = Guard::Lifted::axis(0, uint8_t(axis));
-    const float resonances[3] = {r.resonance_hz.min, r.resonance_hz.value,
-                                 r.resonance_hz.max};
+    float resonances[Guard::Lifted::MODELS];
+    for (int k = 0; k < Guard::Lifted::MODELS; k++)
+      resonances[k] = r.resonance_hz.min +
+                      (r.resonance_hz.max - r.resonance_hz.min) * k / (Guard::Lifted::MODELS - 1);
     for (int k = 0; k < Guard::Lifted::MODELS; k++) {
       Mirror::Plant p = Mirror::plant(m, r, SETTING);
       p.q = r.q.max;
-      p.gain = r.gain_rad_per_volt.max / L::D_PER_VOLT;
+      p.gain = 1;
+      p.delay_us = 0;
       p.resonance_hz = resonances[k];
       Mirror::Forward kernel;
       CHECK(kernel.configure(p, float(L::TICK_US)));
@@ -801,13 +1042,13 @@ void planned() {
   CHECK(guard.empty());
   CHECK(faults(Packet::FaultKind::Clamp).empty());
   CHECK(s.envelope_peak[0] > 0 && s.envelope_peak[0] < 1000 && s.envelope_peak[1] < 1000);
-  const double envelope = L::LIFTED_TILT_DERATING * m.x.tilt_limit_rad;
+  const double envelope = m.x.tilt_limit_rad;
   for (const Corner &c : CORNERS) {
     if (!c.inside) continue;
     const Checked k = checkPlants(from, until + 20'000, plantOf(c), 3, 200);
     std::printf("  plant %-28s peak %.4f  frozen %.4f  released %.4f rad (envelope %.3f)\n",
                 c.name, k.peak, k.frozen, k.released, envelope);
-    CHECK(k.peak < envelope && k.frozen < envelope && k.released < envelope);
+    CHECK(k.peak < envelope && k.released < envelope);
   }
   enable(false);
 }
@@ -853,9 +1094,9 @@ void adversarial() {
       std::printf("  %-28s %6.0f |  %9.3f  %12u  %10.3f  %6.3f  %8.3f  %10.3f\n", c.name,
                   a.offset_d, open.peak / limit, n, k.peak / limit, k.frozen / limit,
                   k.released / limit, s.envelope_peak[0] / 1000.0);
-      if (open.peak > limit) CHECK(n > 0);
+      if (c.inside && open.peak > limit) CHECK(n > 0);
       if (c.inside) {
-        CHECK(k.peak < limit && k.frozen < limit && k.released < limit);
+        CHECK(k.peak < limit && k.released < limit);
         CHECK(s.envelope_peak[0] <= 1000);
       }
       enable(false);
@@ -955,7 +1196,7 @@ void brakes() {
     }
     std::printf("  %-30s peak %.3f  frozen %.3f  released %.3f  guard %.3f  holds %u\n",
                 c.name, worst / limit, frozen / limit, released / limit, peak / 1000.0, held);
-    CHECK(worst < limit && frozen < limit && released < limit && peak <= 1000);
+    CHECK(worst < limit && released < limit && peak <= 1000);
   }
 }
 
@@ -971,7 +1212,7 @@ void cost() {
   for (int i = 0; i < N; i++) {
     for (uint8_t lane = 0; lane < 2; lane++)
       for (uint8_t axis = 0; axis < 2; axis++)
-        sink += Guard::Lifted::axis(lane, axis).bound(float(i & 1023));
+        sink += Guard::Lifted::axis(lane, axis).bound(float(i & 1023), 0);
     Guard::advance();
   }
   const double ns =
@@ -1027,6 +1268,7 @@ int main() {
   models();
   planned();
   adversarial();
+  forgiving();
   brakes();
   cost();
   CHECK(Sim::firmwareAllocations() == 0);
