@@ -11,8 +11,8 @@ import { report } from "@orchestrator/diagnostics";
 import type { CaptureTelemetryResource } from "@orchestrator/external-telemetry";
 import { writeFramePng } from "@orchestrator/frame-png";
 import { MAX_CHECKER_SAMPLES } from "./contract";
+import type { Eye } from "@lib/eyes";
 
-type Eye = "L" | "R";
 type CheckerCollectionFrame = CheckerCapture & {
   externalTelemetry?: CaptureTelemetryResource["snapshot"];
 };

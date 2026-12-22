@@ -36,7 +36,7 @@ import {
   type CalibratedTriple,
 } from "@orchestrator/calibration";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
-import { motionNode, type LeaseFault, type MotionLease } from "@orchestrator/motion-node";
+import { motionNode, type LeaseFault } from "@orchestrator/motion-node";
 import { openMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { MotionStatusError, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
 import {
@@ -158,8 +158,10 @@ import type { TemplateMatchValues } from "@orchestrator/template-match-kernel";
 import { hostNowNs } from "@orchestrator/time-align";
 import { PID, PID2D } from "@lib/pid";
 import { deg } from "@lib/util/math";
+import { errorLine } from "@lib/util/errors";
+import { usToNs } from "@lib/util/time";
 import type { Point2d, Rect, Size } from "core/Geometry";
-import type { Pos } from "@lib/eyes";
+import { EYES, type Eye, type Pos } from "@lib/eyes";
 import {
   MAX_CHECKER_SAMPLES,
   mirrorLink,
@@ -204,8 +206,6 @@ import {
 } from "./gain";
 import { cameraSettingsRestored, holdTriggeredCameras, recordCameraSettings, type TriggeredHold } from "@orchestrator/camera-settings";
 
-const SIDES = ["L", "R"] as const;
-type Side = (typeof SIDES)[number];
 type EyeAngles = { l: Point2d; r: Point2d };
 
 /** A window from whatever a client wrote, clamped (spec §exposure-windows). */
@@ -242,9 +242,6 @@ const DT_MAX_FRAMES = 4;
 const SEED_PARALLEL_EPS = 1e-9;
 /** Below this a `verge`/`shift` write is the loop's own mirror, not a slider move. */
 const DOF_EPS = 1e-9;
-
-const errorLine = (e: unknown): string =>
-  (e instanceof Error ? e.message : String(e)).split("\n", 1)[0];
 
 export default function mirrorLinkSession(
   broker: PipeBroker,
@@ -328,7 +325,7 @@ export default function mirrorLinkSession(
 
     const centerAngles = (): { l: Point2d; r: Point2d } => anglesAt({ x: 0, y: 0 });
     const centerVolts = () => voltsFor(centerAngles());
-    const eyeCenter = (side: Side): Point2d => centerAngles()[side === "L" ? "l" : "r"];
+    const eyeCenter = (side: Eye): Point2d => centerAngles()[side === "L" ? "l" : "r"];
 
     /** The scan's center ray in the wide angular frame, `A0 + pan`. */
     function scanCenterAngle(): Point2d {
@@ -340,7 +337,7 @@ export default function mirrorLinkSession(
       isScanMode(s.state.scan_mode) ? s.state.scan_mode : "ellipse";
 
     let amplitudeMax: number = SCAN_AMP_RANGE.max;
-    let scanMaxRates: Record<Side, number | null> | null = null;
+    let scanMaxRates: Record<Eye, number | null> | null = null;
 
     function patternParams(): { axis: number; amp: number; ratio: number } {
       const amp = Number.isFinite(s.state.scan_amp) ? s.state.scan_amp : 0;
@@ -353,7 +350,7 @@ export default function mirrorLinkSession(
     }
 
     /** Wide-px projection of an eye's angle; {0,0} uncalibrated. */
-    function projectPx(side: Side, angle: Point2d): Point2d {
+    function projectPx(side: Eye, angle: Point2d): Point2d {
       if (!triple?.undistort) return { x: 0, y: 0 };
       return triple.conv.A2P.C(angle, false);
     }
@@ -364,51 +361,42 @@ export default function mirrorLinkSession(
     // steering calibration in the motion thread, so nothing is sent before
     // it lands, and the pose is re-sent when the bound controller changes.
 
-    let lease: MotionLease | null = null;
     let motion: MotionSession | null = null;
     const calibrated = () => motion?.calibrated ?? false;
+
     /** A drag past the range reports once; the mirrors stay on the last
      *  accepted pose until a target is accepted again. */
-    let aimRefused = false;
-
     function aim(): void {
-      const bound = motionNode().bound;
-      if (!lease || !triple || !calibrated() || !bound?.connected || scanActive) return;
+      if (!motion || !triple || scanActive) return;
       const h = heldDof();
-      const trimmed = SIDES.some(side => eyeTrim[side].x !== 0 || eyeTrim[side].y !== 0);
-      try {
-        if (!trimmed && Math.abs(h.v_shift) < DOF_EPS)
-          lease.follow("both", { angles: scanCenterAngle(), ...fixation(vergeToDistance(h.verge, s.state.baseline)) });
-        else {
-          const A = centerAngles();
-          lease.follow("both", { angles: [A.l, A.r] });
-        }
-        aimRefused = false;
-      } catch (e) {
-        if (!aimRefused) report("mirror-link", `mirror target refused: ${errorLine(e)}`, "warning");
-        aimRefused = true;
+      const trimmed = EYES.some(side => eyeTrim[side].x !== 0 || eyeTrim[side].y !== 0);
+      if (!trimmed && Math.abs(h.v_shift) < DOF_EPS)
+        motion.follow("both", { angles: scanCenterAngle(), ...fixation(vergeToDistance(h.verge, s.state.baseline)) });
+      else {
+        const A = centerAngles();
+        motion.follow("both", { angles: [A.l, A.r] });
       }
     }
 
     // --- scan geometry (spec §views) ----------------------------------------
 
-    function profileOf(side: Side): ScanProfile {
+    function profileOf(side: Eye): ScanProfile {
       return normalizeScanProfile(s.state.scan_profiles[side], scanProfileFromState(s.state));
     }
 
-    function planFor(side: Side): EyeScanPlan {
+    function planFor(side: Eye): EyeScanPlan {
       return eyeScanPlan(profileOf(side));
     }
 
     /** The scan the planner drew for the eye while running, else the plan on its nominal timing. */
-    function drawnScan(side: Side, plan: EyeScanPlan): { scan: AppliedScan; applied: boolean } {
+    function drawnScan(side: Eye, plan: EyeScanPlan): { scan: AppliedScan; applied: boolean } {
       const eye = run?.eyes[side];
       if (eye && JSON.stringify(eye.plan.profile) === JSON.stringify(plan.profile)) return { scan: eye.applied, applied: true };
       return { scan: nominalScan(plan), applied: false };
     }
 
-    const refusals: Record<Side, ScanRefusal | null> = { L: null, R: null };
-    function setRefusal(side: Side, refusal: ScanRefusal | null): void {
+    const refusals: Record<Eye, ScanRefusal | null> = { L: null, R: null };
+    function setRefusal(side: Eye, refusal: ScanRefusal | null): void {
       if (JSON.stringify(refusals[side]) === JSON.stringify(refusal)) return;
       refusals[side] = refusal;
       s.telemetry({ scan_refused: { ...refusals } });
@@ -438,9 +426,9 @@ export default function mirrorLinkSession(
       pushNominalH();
       const plans = { L: planFor("L"), R: planFor("R") };
       const drawn = { L: drawnScan("L", plans.L), R: drawnScan("R", plans.R) };
-      const paths: Record<Side, Pos[]> = { L: [], R: [] };
-      const zones: Record<Side, Pos[] | null> = { L: null, R: null };
-      for (const side of SIDES) {
+      const paths: Record<Eye, Pos[]> = { L: [], R: [] };
+      const zones: Record<Eye, Pos[] | null> = { L: null, R: null };
+      for (const side of EYES) {
         const plan = plans[side];
         const path = planPath(plan, SCAN_PATH_SAMPLES);
         const projected = path.offsets.map(o => voltsFor(anglesAt(o))[side === "L" ? "l" : "r"]);
@@ -522,10 +510,10 @@ export default function mirrorLinkSession(
     let stalled = false;
     let warnedNoOk = false;
     let warnedMismatch = false;
-    const lastOkNs: Partial<Record<Side, bigint>> = {};
+    const lastOkNs: Partial<Record<Eye, bigint>> = {};
     /** The run's first record per eye: an exposure was due by then. */
-    const firstRecordNs: Partial<Record<Side, bigint>> = {};
-    const lastRecord: Partial<Record<Side, object>> = {};
+    const firstRecordNs: Partial<Record<Eye, bigint>> = {};
+    const lastRecord: Partial<Record<Eye, object>> = {};
 
     function resetRunStats(): void {
       exposures.ok = exposures.late = exposures.missed = exposures.other = 0;
@@ -551,7 +539,7 @@ export default function mirrorLinkSession(
     }
 
     function onExposure(record: ExposureRecord): void {
-      const side = record.cameras.find((c): c is Side => c === "L" || c === "R");
+      const side = record.cameras.find((c): c is Eye => c === "L" || c === "R");
       if (!run || !side || record.origin !== "request") return;
       lastRecord[side] = {
         id: record.id, request_id: record.requestId, occurrence: record.occurrence, status: record.status,
@@ -575,10 +563,10 @@ export default function mirrorLinkSession(
     function watchNoOk(): void {
       if (!scanActive || !run) return;
       const host = hostNowNs();
-      const missing = SIDES.filter(side => {
+      const missing = EYES.filter(side => {
         const eye = run!.eyes[side];
         const since = lastOkNs[side] ?? firstRecordNs[side];
-        return since !== undefined && host - since > BigInt(NO_OK_PERIODS * eye.applied.periodUs) * 1000n + EXPOSE_LEAD_NS;
+        return since !== undefined && host - since > usToNs(NO_OK_PERIODS * eye.applied.periodUs) + EXPOSE_LEAD_NS;
       });
       stalled = missing.length > 0;
       if (stalled && !warnedNoOk) {
@@ -589,13 +577,13 @@ export default function mirrorLinkSession(
 
     // -- scan-specific preview and decoder pipes ----------------------------
     type ScanPipe = Brick & { pattern: string; unlink: () => void };
-    const rasterPipes: Partial<Record<Side, ScanPipe>> = {};
-    const alternatingPipes: Partial<Record<Side, ScanPipe>> = {};
+    const rasterPipes: Partial<Record<Eye, ScanPipe>> = {};
+    const alternatingPipes: Partial<Record<Eye, ScanPipe>> = {};
 
     /** The brick, fed each of the eye's fired exposures; unlinked before it retires. */
-    function linkedPipe(side: Side, brick: Brick, pattern: string): ScanPipe {
+    function linkedPipe(side: Eye, brick: Brick, pattern: string): ScanPipe {
       try {
-        return Object.assign(brick, { pattern, unlink: lease!.linkExposures(side, brick.pipeId) });
+        return Object.assign(brick, { pattern, unlink: motion!.lease.linkExposures(side, brick.pipeId) });
       } catch (e) {
         brick.retire();
         throw e;
@@ -628,8 +616,8 @@ export default function mirrorLinkSession(
 
     /** Move views and decoders off the scan pipes, then retire them. */
     function retireScanPipes(): void {
-      for (const side of SIDES) stopPhase(side);
-      if (!SIDES.some(side => alternatingPipes[side] || rasterPipes[side])) return;
+      for (const side of EYES) stopPhase(side);
+      if (!EYES.some(side => alternatingPipes[side] || rasterPipes[side])) return;
       const failures: string[] = [];
       const step = (what: string, fn: () => void): void => {
         try { fn(); } catch (e) { failures.push(`${what}: ${errorLine(e)}`); }
@@ -637,7 +625,7 @@ export default function mirrorLinkSession(
       step("views", () => s.setState("scanPipes", { L: null, R: null }));
       const hadRing = ringNode !== null;
       if (hadRing) step("ring reader", disposeRingNode);
-      for (const side of SIDES) {
+      for (const side of EYES) {
         const raster = rasterPipes[side];
         delete rasterPipes[side];
         if (raster) step(`${side} raster retire`, () => retirePipe(raster));
@@ -654,9 +642,9 @@ export default function mirrorLinkSession(
     function syncScanPipes(): void {
       const t = triple;
       if (!t || !run) return;
-      const changed: Side[] = [];
+      const changed: Eye[] = [];
       try {
-        for (const side of SIDES) {
+        for (const side of EYES) {
           const { plan, applied } = run.eyes[side];
           const p = plan.profile;
           const pattern = JSON.stringify([applied.periodUs, applied.windows]);
@@ -674,7 +662,7 @@ export default function mirrorLinkSession(
             const source = foveaSource(t, side);
             const pipeId = `${nodeId.convert(camera.serial)}/alternating/${++previewPipeRevision}`;
             alternatingPipes[side] = linkedPipe(side, createAlternatingPipe(alternatingSeam, source,
-              sourcePipeSpec(source, camera), pipeId, BigInt(applied.periodUs) * 1000n), pattern);
+              sourcePipeSpec(source, camera), pipeId, usToNs(applied.periodUs)), pattern);
             changed.push(side);
           }
           const wantRaster = p.scan_mode === "zigzag" && (applied.windows.length > 1 || p.zigzag_ambient);
@@ -691,7 +679,7 @@ export default function mirrorLinkSession(
             const windows = applied.windows;
             const intervalsNs = windows.map((w, i) => {
               const gap = (windows[(i + 1) % windows.length]!.tOffsetUs - w.tOffsetUs) % applied.periodUs;
-              return BigInt(gap > 0 ? gap : gap + applied.periodUs) * 1000n;
+              return usToNs(gap > 0 ? gap : gap + applied.periodUs);
             });
             rasterPipes[side] = linkedPipe(side, createRasterStackPipe(rasterStackSeam, source, sourcePipeSpec(source, camera), id, {
               intervalsNs, pulseWidthsUs: windows.map(w => w.pulseUs), ambient: p.zigzag_ambient,
@@ -722,10 +710,10 @@ export default function mirrorLinkSession(
     // -- camera programming (spec §exposure-windows) -------------------------
     /** The fovea cameras in trigger mode while a scan runs. */
     let cameras: TriggeredHold | null = null;
-    const limitsOf = (side: Side): TimingLimits => cameras?.limits(side) ?? UNKNOWN_LIMITS;
+    const limitsOf = (side: Eye): TimingLimits => cameras?.limits(side) ?? UNKNOWN_LIMITS;
 
     /** Arms `side` for `pulseUs`; the armed camera's rate limit is the scan's. */
-    async function armEye(side: Side, t: CalibratedTriple, pulseUs: number): Promise<TriggeredTiming> {
+    async function armEye(side: Eye, t: CalibratedTriple, pulseUs: number): Promise<TriggeredTiming> {
       cameras ??= holdTriggeredCameras(t.leases);
       const timing = await cameras.arm(side, pulseUs);
       const max = limitsOf(side).frame_rate_max;
@@ -759,32 +747,32 @@ export default function mirrorLinkSession(
       revision: number;
       startedAtNs: bigint;
     };
-    let run: { id: number; referenceNs: bigint; eyes: Record<Side, EyeRun> } | null = null;
+    let run: { id: number; referenceNs: bigint; eyes: Record<Eye, EyeRun> } | null = null;
     let runIds = 0;
     let revisions = 0;
     /** Labels each phase anchor's exposures for the scan pipes. */
     let exposurePrograms = 0;
     /** Optical-lock offset of each eye's phase anchor (ns). */
-    const lockOffsetNs: Record<Side, number> = { L: 0, R: 0 };
+    const lockOffsetNs: Record<Eye, number> = { L: 0, R: 0 };
 
-    function anchorFor(side: Side, plan: EyeScanPlan, referenceNs: bigint): bigint {
+    function anchorFor(side: Eye, plan: EyeScanPlan, referenceNs: bigint): bigint {
       return referenceNs + BigInt(Math.round(plan.phaseUs * 1000 + lockOffsetNs[side]));
     }
 
     /** The readout each camera needs from a close to its next open, as the
      *  motion stream holds the eye's exposures to it. */
-    function readoutUs(side: Side): number {
+    function readoutUs(side: Eye): number {
       return readoutSpacingUs(limitsOf(side));
     }
 
     /** Stream `plan` on `side`: the planner's drawing of it, or the refusal
      *  that leaves the running program untouched. A snake whose turns cannot
      *  keep its period flies at the shortest period they can. */
-    async function playEye(side: Side, plan: EyeScanPlan, center: Point2d, anchorNs: bigint, accepted: ScanProfile | null):
+    async function playEye(side: Eye, plan: EyeScanPlan, center: Point2d, anchorNs: bigint, accepted: ScanProfile | null):
         Promise<{ applied: AppliedScan; refusal: null } | { applied: null; refusal: ScanRefusal }> {
-      lease!.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
+      motion!.lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
       try {
-        const drawn = lease!.scan(side, scanProgram(plan, center), { phaseAnchorNs: anchorNs });
+        const drawn = motion!.lease.scan(side, scanProgram(plan, center), { phaseAnchorNs: anchorNs });
         const timing = side === "L" ? drawn.left : drawn.right;
         if (!timing) throw new Error(`the planner drew no ${side} scan`);
         return { applied: appliedScan(plan, timing, readoutUs(side)), refusal: null };
@@ -821,27 +809,27 @@ export default function mirrorLinkSession(
      *  offset from the phase anchor, from the next slot that can still be met,
      *  labelled with its window (`slot`) and this anchor (`program`). The
      *  controller fires a slot only while the eye is on the scan path. */
-    function exposeEye(side: Side, eye: EyeRun): void {
+    function exposeEye(side: Eye, eye: EyeRun): void {
       cancelEye(eye);
       const fromNs = hostNowNs() + EXPOSE_LEAD_NS;
       const { windows, periodUs } = eye.applied;
-      const periodNs = BigInt(periodUs) * 1000n;
+      const periodNs = usToNs(periodUs);
       const program = ++exposurePrograms;
-      const opens = windows.map(w => nextSlotNs(eye.anchorNs + BigInt(w.tOffsetUs) * 1000n, periodNs, fromNs));
+      const opens = windows.map(w => nextSlotNs(eye.anchorNs + usToNs(w.tOffsetUs), periodNs, fromNs));
       eye.requests = windows.map((w, slot) =>
-        lease!.expose({ cameras: [side], pulseUs: w.pulseUs, atNs: opens[slot]!, everyUs: periodUs, slot, program }));
+        motion!.lease.expose({ cameras: [side], pulseUs: w.pulseUs, atNs: opens[slot]!, everyUs: periodUs, slot, program }));
       eye.settledAtNs = opens.reduce((a, b) => (b < a ? b : a));
     }
 
     function cancelEye(eye: EyeRun): void {
-      for (const id of eye.requests) lease?.cancelExposure(id);
+      for (const id of eye.requests) motion?.lease.cancelExposure(id);
       eye.requests = [];
     }
 
     /** A scan faster than the camera never starts; a Snake, whose rows are
      *  its data, and a Ring that cannot expose one orbit never start either.
      *  Any other reason runs with a warning. */
-    function validateTiming(side: Side, scan: AppliedScan, timing: TriggeredTiming): void {
+    function validateTiming(side: Eye, scan: AppliedScan, timing: TriggeredTiming): void {
       const mode = scan.plan.mode;
       const refused = exposureFeasibility(scan.windows, scan.periodUs, timing, limitsOf(side))
         .find(r => r.kind === "cameraRate" || mode === "zigzag" || mode === "ellipse" && r.kind === "exposure");
@@ -851,7 +839,7 @@ export default function mirrorLinkSession(
     async function startScanNow(): Promise<boolean> {
       if (scanActive) return true;
       const t = triple;
-      if (!scanAllowed || !t || !lease) {
+      if (!scanAllowed || !t || !motion) {
         publishScanBlocked({ kind: "noCameras" });
         return false;
       }
@@ -869,8 +857,8 @@ export default function mirrorLinkSession(
       let streamed = false;
       try {
         const referenceNs = hostNowNs() + START_LEAD_NS;
-        const drawn = {} as Record<Side, { applied: AppliedScan; center: Point2d; anchorNs: bigint }>;
-        for (const side of SIDES) {
+        const drawn = {} as Record<Eye, { applied: AppliedScan; center: Point2d; anchorNs: bigint }>;
+        for (const side of EYES) {
           const plan = plans[side];
           const center = eyeCenter(side);
           const anchorNs = anchorFor(side, plan, referenceNs);
@@ -880,20 +868,20 @@ export default function mirrorLinkSession(
           streamed = true;
           drawn[side] = { applied: played.applied, center, anchorNs };
         }
-        const timings = {} as Record<Side, TriggeredTiming>;
-        for (const side of SIDES)
+        const timings = {} as Record<Eye, TriggeredTiming>;
+        for (const side of EYES)
           timings[side] = await armEye(side, t, drawn[side].applied.windows[0]!.pulseUs).catch(e => {
             throw new MotionStatusError({ kind: "exposure", eye: side, detail: errorLine(e) });
           });
         // The armed cameras' readouts space the windows.
-        lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
-        for (const side of SIDES) {
+        motion.lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
+        for (const side of EYES) {
           drawn[side].applied = appliedScan(plans[side], drawn[side].applied.timing, readoutUs(side));
           validateTiming(side, drawn[side].applied, timings[side]);
         }
         if (cancelled()) throw new MotionStatusError({ kind: "cancelled" });
-        const eyes = {} as Record<Side, EyeRun>;
-        for (const side of SIDES) {
+        const eyes = {} as Record<Eye, EyeRun>;
+        for (const side of EYES) {
           eyes[side] = {
             plan: plans[side], ...drawn[side], timing: timings[side], previous: null,
             requests: [], settledAtNs: 0n, revision: ++revisions, startedAtNs: referenceNs,
@@ -903,7 +891,7 @@ export default function mirrorLinkSession(
         run = { id: ++runIds, referenceNs, eyes };
         scanActive = true;
         syncScanPipes();
-        for (const side of SIDES) await applyEyeGain(side, plans[side].mode);
+        for (const side of EYES) await applyEyeGain(side, plans[side].mode);
         publishScanBlocked(null);
         publishReadouts();
         publishScanGeometry();
@@ -915,7 +903,7 @@ export default function mirrorLinkSession(
         run = null;
         scanActive = false;
         try {
-          if (current) for (const side of SIDES) cancelEye(current.eyes[side]);
+          if (current) for (const side of EYES) cancelEye(current.eyes[side]);
           if (streamed) aim();
           retireScanPipes();
         } finally {
@@ -933,10 +921,10 @@ export default function mirrorLinkSession(
      *  windows changed; the scan never stops. */
     async function updateScanNow(): Promise<void> {
       const t = triple;
-      if (!scanActive || !run || !t || !lease) return;
+      if (!scanActive || !run || !t || !motion) return;
       const current = run;
       let changed = false;
-      for (const side of SIDES) {
+      for (const side of EYES) {
         const eye = current.eyes[side];
         const plan = planFor(side);
         const center = eyeCenter(side);
@@ -960,7 +948,7 @@ export default function mirrorLinkSession(
         if (applied.windows[0]!.pulseUs !== eye.applied.windows[0]!.pulseUs) {
           try {
             timing = await armEye(side, t, applied.windows[0]!.pulseUs);
-            lease!.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
+            motion!.lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
             applied = appliedScan(plan, applied.timing, readoutUs(side));
             validateTiming(side, applied, timing);
           } catch (e) {
@@ -990,7 +978,7 @@ export default function mirrorLinkSession(
       cancelReplace();
       const t = triple;
       try {
-        for (const side of SIDES) if (current) cancelEye(current.eyes[side]);
+        for (const side of EYES) if (current) cancelEye(current.eyes[side]);
         aim();
         retireScanPipes();
         if (t) await disarmCameras();
@@ -1028,7 +1016,7 @@ export default function mirrorLinkSession(
     function publishReadouts(): void {
       if (!run) return;
       const current = run;
-      const readout = (side: Side): ScanTelemetry => {
+      const readout = (side: Eye): ScanTelemetry => {
         const { plan, applied, timing } = current.eyes[side];
         const p = plan.profile;
         const reasons = exposureFeasibility(applied.windows, applied.periodUs, timing, limitsOf(side))
@@ -1069,10 +1057,10 @@ export default function mirrorLinkSession(
     // exposures shift together. A sample counts once every exposure taken at
     // the previous offset has drained.
 
-    const phaseWorkers: Partial<Record<Side, { revision: number; dispose(): void }>> = {};
+    const phaseWorkers: Partial<Record<Eye, { revision: number; dispose(): void }>> = {};
     const phaseFeedback: typeof mirrorLink.telemetry.snake_feedback = { L: null, R: null };
 
-    function stopPhase(side: Side): void {
+    function stopPhase(side: Eye): void {
       const worker = phaseWorkers[side];
       delete phaseWorkers[side];
       worker?.dispose();
@@ -1083,7 +1071,7 @@ export default function mirrorLinkSession(
     }
 
     function syncPhaseWorkers(): void {
-      for (const side of SIDES) {
+      for (const side of EYES) {
         const eye = run?.eyes[side];
         if (!triple || !eye || !s.state.snake_lock[side] || eye.plan.mode !== "zigzag") {
           stopPhase(side);
@@ -1104,7 +1092,7 @@ export default function mirrorLinkSession(
           const pipeLease = leasePipe(broker, source);
           attached = pipeLease;
           const pipe = visionPipeInput(side, pipeLease.handle);
-          let gateNs = eye.settledAtNs + BigInt(2 * eye.applied.periodUs) * 1000n;
+          let gateNs = eye.settledAtNs + usToNs(2 * eye.applied.periodUs);
           const handle = {
             revision: eye.revision,
             dispose() {
@@ -1130,7 +1118,7 @@ export default function mirrorLinkSession(
                 }
                 eye.anchorNs = anchorNs;
                 exposeEye(side, eye);
-                gateNs = eye.settledAtNs + BigInt(2 * eye.applied.periodUs) * 1000n;
+                gateNs = eye.settledAtNs + usToNs(2 * eye.applied.periodUs);
                 publish(loop.state, cost);
               }, (e) => {
                 lockOffsetNs[side] -= delta;
@@ -1184,10 +1172,10 @@ export default function mirrorLinkSession(
       try { return readGain(); } catch { return fallback; }
     }
 
-    const gainSnapshots: Partial<Record<Side, GainSnapshot>> = {};
+    const gainSnapshots: Partial<Record<Eye, GainSnapshot>> = {};
     let gainRange = { min: 0, max: 0 };
     const eyeGainRanges = { L: { min: 0, max: 0 }, R: { min: 0, max: 0 } };
-    const cameraIntrinsics: Record<Side, unknown> = { L: null, R: null };
+    const cameraIntrinsics: Record<Eye, unknown> = { L: null, R: null };
     let amplitudeManual = false;
     let firstActivation = true;
     let zigzagAmplitudeManual: ZigzagAmplitudeManual = {
@@ -1197,9 +1185,9 @@ export default function mirrorLinkSession(
     let linkedZigzagDefaults = mirrorLink.telemetry.scan_zigzag_amp_default;
     let eyeZigzagDefaults = mirrorLink.telemetry.scan_zigzag_amp_default_eyes;
 
-    function withZigzagDefaults(profiles: Record<Side, ScanProfile>, linked: boolean): Record<Side, ScanProfile> {
+    function withZigzagDefaults(profiles: Record<Eye, ScanProfile>, linked: boolean): Record<Eye, ScanProfile> {
       const next = { L: { ...profiles.L }, R: { ...profiles.R } };
-      for (const side of SIDES) {
+      for (const side of EYES) {
         const defaults = linked ? linkedZigzagDefaults : eyeZigzagDefaults[side];
         for (const [axis, key] of ZIGZAG_AMPLITUDE_KEYS.entries())
           if (!zigzagAmplitudeManual[side][key]) next[side][key] = defaults[axis];
@@ -1207,12 +1195,12 @@ export default function mirrorLinkSession(
       return next;
     }
 
-    const readZigzagAmplitudes = (profiles: Record<Side, ScanProfile>) => ({
+    const readZigzagAmplitudes = (profiles: Record<Eye, ScanProfile>) => ({
       L: { zigzag_amp_x: profiles.L.zigzag_amp_x, zigzag_amp_y: profiles.L.zigzag_amp_y },
       R: { zigzag_amp_x: profiles.R.zigzag_amp_x, zigzag_amp_y: profiles.R.zigzag_amp_y },
     });
     let profileZigzagAmplitudes = readZigzagAmplitudes(s.state.scan_profiles);
-    const readZigzagTiming = (profiles: Record<Side, ScanProfile>) => {
+    const readZigzagTiming = (profiles: Record<Eye, ScanProfile>) => {
       const timing = (profile: ScanProfile) => ({
         zigzag_period_us: profile.zigzag_period_us,
         zigzag_row_duration_us: profile.zigzag_row_duration_us,
@@ -1234,9 +1222,9 @@ export default function mirrorLinkSession(
 
     let profileAmplitudes = { L: s.state.scan_profiles.L.scan_amp, R: s.state.scan_profiles.R.scan_amp };
 
-    function acceptScanProfiles(requested: Record<Side, ScanProfile>): boolean {
+    function acceptScanProfiles(requested: Record<Eye, ScanProfile>): boolean {
       const rates = scanMaxRates;
-      const limit = (side: Side) => rates
+      const limit = (side: Eye) => rates
         ? clampScanProfileHz(requested[side], scanMaxHz(rates, s.state.scan_synced, side))
         : requested[side];
       const L = limit("L"), R = limit("R");
@@ -1259,7 +1247,7 @@ export default function mirrorLinkSession(
       return acceptScanProfiles(s.state.scan_synced ? splitScanProfiles(left) : { ...profiles, L: left });
     }
 
-    function syncScanProfiles(linked: boolean, source: Side): void {
+    function syncScanProfiles(linked: boolean, source: Eye): void {
       if (linked) {
         zigzagAmplitudeManual = { L: { ...zigzagAmplitudeManual[source] }, R: { ...zigzagAmplitudeManual[source] } };
         const profile = normalizeScanProfile(s.state.scan_profiles[source], scanProfileFromState(s.state));
@@ -1281,7 +1269,7 @@ export default function mirrorLinkSession(
         }),
         scan_profiles: {
           get: () => s.state.scan_profiles,
-          set: (profiles: Record<Side, ScanProfile>) => {
+          set: (profiles: Record<Eye, ScanProfile>) => {
             profileZigzagAmplitudes = readZigzagAmplitudes(profiles);
             previousZigzagTiming = readZigzagTiming(profiles);
             s.setState("scan_profiles", profiles);
@@ -1309,7 +1297,7 @@ export default function mirrorLinkSession(
             L: s.state.decoder_eyes.L.algorithm ?? "adaptive",
             R: s.state.decoder_eyes.R.algorithm ?? "adaptive",
           }),
-          set: (algorithms: Record<Side, LinearDecoderAlgorithm>) => {
+          set: (algorithms: Record<Eye, LinearDecoderAlgorithm>) => {
             const { L, R } = s.state.decoder_eyes;
             s.setState("decoder_eyes", { L: { ...L, algorithm: algorithms.L }, R: { ...R, algorithm: algorithms.R } });
           },
@@ -1323,12 +1311,12 @@ export default function mirrorLinkSession(
 
     type GainContext = "preview" | ScanMode;
     const gainContext = (): GainContext => scanActive ? run?.eyes.L.plan.mode ?? "preview" : "preview";
-    const gainFor = (context: GainContext, side: Side): number | null => {
+    const gainFor = (context: GainContext, side: Eye): number | null => {
       const profile = s.state.display_profiles[side];
       return context === "preview" ? profile.preview_gain : profile.scan_gains[context];
     };
 
-    function setDisplayProfiles(profiles: Record<Side, EyeDisplayProfile>): void {
+    function setDisplayProfiles(profiles: Record<Eye, EyeDisplayProfile>): void {
       s.setState("display_profiles", profiles);
       const left = profiles.L;
       s.setState("preview_gain", left.preview_gain);
@@ -1337,14 +1325,14 @@ export default function mirrorLinkSession(
       s.setState("rectify", left.rectify);
     }
 
-    function patchDisplay(side: Side, patch: EyeDisplayPatch, linked = s.state.display_synced): void {
+    function patchDisplay(side: Eye, patch: EyeDisplayPatch, linked = s.state.display_synced): void {
       const before = s.state.display_profiles;
       const profile = normalizeDisplayProfile(patch, before[side]);
       const profiles = linked ? { L: profile, R: structuredClone(profile) } : { ...before, [side]: profile };
       setDisplayProfiles(profiles);
       saveDisplay();
-      const rectifyChanged = SIDES.some(eye => before[eye].rectify !== profiles[eye].rectify);
-      const gainsChanged = SIDES.some(eye => before[eye].preview_gain !== profiles[eye].preview_gain ||
+      const rectifyChanged = EYES.some(eye => before[eye].rectify !== profiles[eye].rectify);
+      const gainsChanged = EYES.some(eye => before[eye].preview_gain !== profiles[eye].preview_gain ||
         Object.keys(before[eye].scan_gains).some(mode => before[eye].scan_gains[mode as ScanMode] !== profiles[eye].scan_gains[mode as ScanMode]));
       if (rectifyChanged || gainsChanged) void queueScanOp(async () => {
         if (rectifyChanged) {
@@ -1355,7 +1343,7 @@ export default function mirrorLinkSession(
       });
     }
 
-    async function applyEyeGain(side: Side, context: GainContext): Promise<void> {
+    async function applyEyeGain(side: Eye, context: GainContext): Promise<void> {
       const lease = triple?.leases[side];
       const range = s.state.display_synced ? gainRange : eyeGainRanges[side];
       const value = gainFor(context, side);
@@ -1379,7 +1367,7 @@ export default function mirrorLinkSession(
     /** Runs on the timing queue so gain changes cannot interleave with
      * camera arming or with restoring the preview profile. */
     async function applyProfileGainNow(context: GainContext = gainContext()): Promise<void> {
-      for (const side of SIDES) {
+      for (const side of EYES) {
         const applied = context === "preview" ? context : run?.eyes[side].plan.mode ?? context;
         try {
           await applyEyeGain(side, applied);
@@ -1393,7 +1381,7 @@ export default function mirrorLinkSession(
      *  releasing). Runs AFTER the exposure restore. */
     async function restoreGainNow(): Promise<void> {
       const t = triple;
-      for (const side of SIDES) {
+      for (const side of EYES) {
         const snap = gainSnapshots[side];
         if (!snap) continue;
         if (t)
@@ -1424,32 +1412,32 @@ export default function mirrorLinkSession(
       worker: VisionWorkerHandle;
       dispose(): void;
     };
-    const decoderNodes: Partial<Record<Side, DecoderNode>> = {};
-    const checker: Record<Side, CheckerReadout | null> = { L: null, R: null };
-    const checkerContext: Partial<Record<Side, { signature: string; id: string }>> = {};
+    const decoderNodes: Partial<Record<Eye, DecoderNode>> = {};
+    const checker: Record<Eye, CheckerReadout | null> = { L: null, R: null };
+    const checkerContext: Partial<Record<Eye, { signature: string; id: string }>> = {};
     let nextCheckerContext = 0;
     let nextInspectionId = 0;
-    const inspectionIds: Record<Side, number | null> = { L: null, R: null };
-    const inspections: Partial<Record<Side, {
+    const inspectionIds: Record<Eye, number | null> = { L: null, R: null };
+    const inspections: Partial<Record<Eye, {
       frame: DecoderInspection;
       external?: Promise<CaptureTelemetryResource>;
     }>> = {};
     let decoderPsfVisible = false;
-    const psfFocus: Record<Side, DecoderPsfFocus | null> = { L: null, R: null };
+    const psfFocus: Record<Eye, DecoderPsfFocus | null> = { L: null, R: null };
     const checkerCollections = createCheckerCollections(progress =>
       s.telemetry({ checker_collecting: progress }));
     closeCheckerCollections = checkerCollections.close;
 
-    function decoderKind(side: Side): DecoderKind | null {
+    function decoderKind(side: Eye): DecoderKind | null {
       const options = s.state.decoder_eyes[side];
       return options.enabled ? options.kind === "checker" ? "checker" : "pixels" : null;
     }
 
-    function checkerActive(side: Side): boolean {
+    function checkerActive(side: Eye): boolean {
       return scanActive && decoderKind(side) === "checker" && run?.eyes[side].plan.mode === "sawtooth";
     }
 
-    function checkerSignature(side: Side): string {
+    function checkerSignature(side: Eye): string {
       const node = decoderNodes[side];
       return JSON.stringify({
         scan: run?.eyes[side].revision, active: checkerActive(side),
@@ -1457,13 +1445,13 @@ export default function mirrorLinkSession(
       });
     }
 
-    function clearChecker(side: Side): void {
+    function clearChecker(side: Eye): void {
       checker[side] = null;
       checkerCollections.cancel(side);
       s.telemetry({ checker: { ...checker } });
     }
 
-    const axisCache: Partial<Record<Side, {
+    const axisCache: Partial<Record<Eye, {
       plan: EyeScanPlan;
       center: Point2d;
       rectified: boolean;
@@ -1473,7 +1461,7 @@ export default function mirrorLinkSession(
     }>> = {};
     /** The sawtooth's sweep direction in the decoder's image, from its path
      *  projected through the nominal pose. */
-    function linearDecoderAxes(side: Side, spec?: PipeSpec): { primary: Point2d } | undefined {
+    function linearDecoderAxes(side: Eye, spec?: PipeSpec): { primary: Point2d } | undefined {
       const t = triple;
       const eye = run?.eyes[side];
       if (!t?.undistort || !spec || !eye || eye.plan.mode !== "sawtooth") return;
@@ -1496,7 +1484,7 @@ export default function mirrorLinkSession(
       return axes;
     }
 
-    function checkerParams(side: Side): Record<string, unknown> {
+    function checkerParams(side: Eye): Record<string, unknown> {
       const signature = checkerSignature(side);
       let context = checkerContext[side];
       if (context?.signature !== signature) {
@@ -1512,7 +1500,7 @@ export default function mirrorLinkSession(
       return { kind: "mirror-checker", enabled: options.enabled, psf: decoderPsfVisible, psfFocus: { ...psfFocus }, roles: { [side]: options } };
     }
 
-    function onCheckerResult(result: VisionResult, side: Side): void {
+    function onCheckerResult(result: VisionResult, side: Eye): void {
       const value = result.values[side] as CheckerReadout | undefined;
       if (!checkerActive(side) || !value || value.source.contextId !== checkerContext[side]?.id) return;
       checker[side] = value;
@@ -1526,7 +1514,7 @@ export default function mirrorLinkSession(
 
     /** Carry the last SUCCESSFUL read through failures so the decoded value
      *  stays on screen while frames drop (spec ring-code.md §error recovery). */
-    function mergeReadout(side: Side, next: RingReadout): RingReadout {
+    function mergeReadout(side: Eye, next: RingReadout): RingReadout {
       if (next.ok) return next;
       const prev = ring[side];
       const last = prev?.ok
@@ -1535,7 +1523,7 @@ export default function mirrorLinkSession(
       return last ? { ...next, last } : next;
     }
 
-    function onRingResult(r: VisionResult, owner:Side): void {
+    function onRingResult(r: VisionResult, owner:Eye): void {
       if (!scanActive) return;
       // The per-eye debug strips (spec §ring-views) ride the session frame
       // channels; the worker only emits them while a histogram is on screen.
@@ -1548,7 +1536,7 @@ export default function mirrorLinkSession(
         );
       }
       let changed = false;
-      for (const side of SIDES) {
+      for (const side of EYES) {
         const value = r.values[side] as RingReadout | undefined;
         if (side!==owner||!currentDecoderResult(side,value)) continue;
         ring[side] = mergeReadout(side, value!);
@@ -1560,15 +1548,15 @@ export default function mirrorLinkSession(
     /** The reader only runs while the scan does, and only builds debug strips
      *  while a histogram stage is selected; no node ⇒ nothing to push. */
     const decoderEpoch = new DecoderEpoch();
-    const decoderModes: Record<Side,string>={L:"ring",R:"ring"};
-    function currentDecoderResult(side:Side,value:RingReadout|undefined):boolean {
+    const decoderModes: Record<Eye,string>={L:"ring",R:"ring"};
+    function currentDecoderResult(side:Eye,value:RingReadout|undefined):boolean {
       const profile = run?.eyes[side].plan.profile ?? s.state.scan_profiles[side];
       return profile.scan_mode !== "zigzag" && decoderKind(side) === "pixels" && decoderEpoch.accepts(side,value,decoderModes[side]);
     }
     function decoderParams(): Record<string, unknown> {
-      const profiles = Object.fromEntries(SIDES.map(side => [side, run?.eyes[side].plan.profile ?? s.state.scan_profiles[side]]));
+      const profiles = Object.fromEntries(EYES.map(side => [side, run?.eyes[side].plan.profile ?? s.state.scan_profiles[side]]));
       let changed=false;
-      const roles=Object.fromEntries(SIDES.map(side => {
+      const roles=Object.fromEntries(EYES.map(side => {
         const profile=profiles[side], mode=splitReadouts[side]?.mode ?? profile.scan_mode;
         const options=s.state.decoder_eyes[side];
         const unsupported = mode === "zigzag";
@@ -1596,12 +1584,12 @@ export default function mirrorLinkSession(
       if(changed)s.telemetry({ring:{L:ring.L,R:ring.R}});
       return { enabled: scanActive, roles };
     }
-    function decoderEnabled(): boolean { return SIDES.some(side=>s.state.decoder_eyes[side].enabled); }
+    function decoderEnabled(): boolean { return EYES.some(side=>s.state.decoder_eyes[side].enabled); }
     function pushRingEnabled(): void {
       const params=decoderParams();
       const roles=params.roles as Record<string,unknown>;
       const failures:unknown[]=[];
-      for (const side of SIDES) {
+      for (const side of EYES) {
         const node = decoderNodes[side];
         try {
           node?.worker.sendParams(node.kind === "checker" ? checkerParams(side) : { ...params, roles: { [side]: roles[side] } });
@@ -1610,13 +1598,13 @@ export default function mirrorLinkSession(
       if(failures.length)throw failures[0];
     }
     function syncDecoderNode(): void {
-      for (const side of SIDES) {
+      for (const side of EYES) {
         const node = decoderNodes[side];
         if (node && (node.kind !== decoderKind(side) ||
             (triple && node.pipeId !== decoderSource(triple, side, node.kind)))) disposeDecoderEye(side);
       }
       if(decoderEnabled()) buildRingNode(); else disposeRingNode();
-      for(const side of SIDES) if(!s.state.decoder_eyes[side].enabled) ring[side]=null;
+      for(const side of EYES) if(!s.state.decoder_eyes[side].enabled) ring[side]=null;
       s.telemetry({ring:{L:ring.L,R:ring.R}});
       pushRingEnabled();
     }
@@ -1632,7 +1620,7 @@ export default function mirrorLinkSession(
 
     /** Each enabled eye owns its selected view pipe, worker and profiler row.
      * Consumer disposal always precedes source retirement. */
-    function disposeDecoderEye(side:Side): void {
+    function disposeDecoderEye(side:Eye): void {
       const node=decoderNodes[side];
       if (node?.kind === "checker") {
         delete checkerContext[side];
@@ -1642,7 +1630,7 @@ export default function mirrorLinkSession(
       decoderEpoch.invalidate(side);
       ring[side]=null;
       try {node?.dispose();} finally {
-        if(!SIDES.some(s=>decoderNodes[s]))ringNode=null;
+        if(!EYES.some(s=>decoderNodes[s]))ringNode=null;
         s.telemetry({ring:{L:ring.L,R:ring.R}});
       }
     }
@@ -1650,8 +1638,8 @@ export default function mirrorLinkSession(
     function buildRingNode(): void {
       const t=triple;
       if(!t)return;
-      const created:Side[]=[];
-      try {for(const side of SIDES){
+      const created:Eye[]=[];
+      try {for(const side of EYES){
         const kind = decoderKind(side);
         if (!kind || decoderNodes[side]) continue;
         const graphKind = kind === "checker" ? "checker-decoder" : "chip-decoder";
@@ -1697,13 +1685,13 @@ export default function mirrorLinkSession(
 
     function disposeRingNode(): void {
       const failures:unknown[]=[];
-      for(const side of SIDES)try {disposeDecoderEye(side);}catch(e){failures.push(e);}
+      for(const side of EYES)try {disposeDecoderEye(side);}catch(e){failures.push(e);}
       ringNode=null;
       if(failures.length)throw failures[0];
     }
 
     /** Rebind only affected eye workers; a healthy peer keeps its pump/credit. */
-    function rebindRingNode(sides:readonly Side[]=SIDES): void {
+    function rebindRingNode(sides:readonly Eye[]=EYES): void {
       if(!ringNode)return;
       for(const side of sides)disposeDecoderEye(side);
       buildRingNode();
@@ -1715,16 +1703,16 @@ export default function mirrorLinkSession(
     // moves. The brick's ParamRing holds the newest sample for every later
     // frame, so there is no feeder.
 
-    const rectifyIds: Partial<Record<Side, string>> = {};
+    const rectifyIds: Partial<Record<Eye, string>> = {};
     /** The H last pushed per eye — an input that leaves the center pose
      *  where it was (a pattern-shape edit) pushes nothing. */
-    const pushedH: Partial<Record<Side, Float64Array>> = {};
+    const pushedH: Partial<Record<Eye, Float64Array>> = {};
     /** Rectify pipes may be built: from the lease until teardown begins. */
     let rectifyAllowed = false;
 
     /** The fovea pipe the scan pipes and the ring reader chain on: the
      *  rectify pipe while it exists, else the raw convert pipe. */
-    function decoderSource(t: CalibratedTriple, side: Side, kind: DecoderKind): string {
+    function decoderSource(t: CalibratedTriple, side: Eye, kind: DecoderKind): string {
       // The signed reader needs both exposures, including saturation. The original
       // algorithm still consumes the centered difference shared with the preview.
       return (kind === "pixels" && s.state.decoder_eyes[side].algorithm === "original"
@@ -1732,7 +1720,7 @@ export default function mirrorLinkSession(
         ?? foveaSource(t, side);
     }
 
-    function foveaSource(t: CalibratedTriple, side: Side): string {
+    function foveaSource(t: CalibratedTriple, side: Eye): string {
       return rectifyIds[side] ?? nodeId.convert(t.leases[side].camera.serial);
     }
 
@@ -1744,7 +1732,7 @@ export default function mirrorLinkSession(
       if (!t || (!rectifyIds.L && !rectifyIds.R)) return;
       const a = centerAngles();
       const at = hostNowNs();
-      for (const side of SIDES) {
+      for (const side of EYES) {
         const id = rectifyIds[side];
         if (!id) continue;
         const H = (side === "L"
@@ -1768,7 +1756,7 @@ export default function mirrorLinkSession(
      *  failure (null when none). */
     function rebindFoveaConsumers(swap: () => void): unknown {
       const hadRing = ringNode !== null;
-      const hadScanPipes = SIDES.some(side => alternatingPipes[side] || rasterPipes[side]);
+      const hadScanPipes = EYES.some(side => alternatingPipes[side] || rasterPipes[side]);
       if (hadRing) disposeRingNode();
       if (hadScanPipes) retireScanPipes();
       swap();
@@ -1790,10 +1778,10 @@ export default function mirrorLinkSession(
     function buildRectify(): unknown {
       const t = triple;
       if (!t?.undistort || !rectifyAllowed) return null;
-      const enable = SIDES.filter(side => s.state.display_profiles[side].rectify && !rectifyIds[side]);
-      const disable = SIDES.filter(side => !s.state.display_profiles[side].rectify && rectifyIds[side]);
+      const enable = EYES.filter(side => s.state.display_profiles[side].rectify && !rectifyIds[side]);
+      const disable = EYES.filter(side => !s.state.display_profiles[side].rectify && rectifyIds[side]);
       if (!enable.length && !disable.length) return null;
-      const built: Partial<Record<Side, string>> = {};
+      const built: Partial<Record<Eye, string>> = {};
       try {
         for (const side of enable)
           built[side] = advertiseHomographyUndistortPipe(undistortSeam, t.leases[side].camera);
@@ -1834,7 +1822,7 @@ export default function mirrorLinkSession(
      *  and — outside the teardown drain — the consumers re-attach to the raw
      *  pipes. Best-effort per pipe. Returns the scan-pipe rebuild's failure. */
     function retireRectify(): unknown {
-      const ids = SIDES.flatMap((side) => rectifyIds[side] ?? []);
+      const ids = EYES.flatMap((side) => rectifyIds[side] ?? []);
       if (ids.length === 0) return null;
       delete rectifyIds.L;
       delete rectifyIds.R;
@@ -1862,7 +1850,7 @@ export default function mirrorLinkSession(
     // undistorted center, with the scan/reader state alongside them.
 
     let captureHelper: CaptureHelper | null = null;
-    function checkerCollectionSource(side: Side): CheckerCollectionSource | null {
+    function checkerCollectionSource(side: Eye): CheckerCollectionSource | null {
       const { armed, count } = s.state.checker_capture[side];
       if (!armed) return null;
       const t = triple;
@@ -1961,7 +1949,7 @@ export default function mirrorLinkSession(
 
     /** One eye's running program: what the kernel plays, its phase anchor,
      *  its exposures and the last exposure record. */
-    function eyeProgramMetadata(side: Side): Record<string, Serializable> {
+    function eyeProgramMetadata(side: Eye): Record<string, Serializable> {
       const current = run;
       if (!current) return {};
       const eye = current.eyes[side];
@@ -2033,7 +2021,7 @@ export default function mirrorLinkSession(
       } as Serializable;
     }
 
-    function freezeInspection(side: Side, request: DecoderInspectionRequest): DecoderInspection {
+    function freezeInspection(side: Eye, request: DecoderInspectionRequest): DecoderInspection {
       const { frame, kind, previewInverted, cells, selectedCell, decoderSource, decoderReadout } = request;
       const [height, width] = frame.shape;
       if ((kind !== "pixels" && kind !== "checker") || frame.dtype !== "U8" ||
@@ -2148,7 +2136,7 @@ export default function mirrorLinkSession(
 
     let stripSlice: SliceHandle | null = null;
     let stripScale: ScaleHandle | null = null;
-    const needleScales: Partial<Record<Side, ScaleHandle>> = {};
+    const needleScales: Partial<Record<Eye, ScaleHandle>> = {};
     let vergeNode: PidNodeHandle<EyeAngles> | null = null;
     let vergenceNode: { dispose(): void } | null = null;
     let vergenceStatus = "off";
@@ -2281,7 +2269,7 @@ export default function mirrorLinkSession(
 
     // --- the join + the control step (spec disparity-scope §match-join) ------
 
-    function onMatch(side: Side, r: VisionResult): void {
+    function onMatch(side: Eye, r: VisionResult): void {
       if (
         !vergenceEngaged ||
         (vergenceOwner === "automatic" &&
@@ -2413,18 +2401,18 @@ export default function mirrorLinkSession(
         return visionPipeInput(role, lease.handle);
       };
 
-      const workers: Partial<Record<Side, VisionWorkerHandle>> = {};
+      const workers: Partial<Record<Eye, VisionWorkerHandle>> = {};
       let unregister = () => {};
       const node = {
         dispose() {
           // Stop reading BEFORE the consumer gate drops (FIFO teardown).
-          for (const side of SIDES) workers[side]?.terminate();
+          for (const side of EYES) workers[side]?.terminate();
           matchLoop.reset();
           vergeNode?.dispose();
           vergeNode = null;
           unregister();
           for (const lease of leases) lease.release();
-          for (const side of SIDES) {
+          for (const side of EYES) {
             needleScales[side]?.retire();
             delete needleScales[side];
           }
@@ -2460,7 +2448,7 @@ export default function mirrorLinkSession(
         // The needle source is the RAW fovea CONVERT pipe (spec §needle-geometry):
         // a homography-warped fovea has already divided by the magnification once,
         // and the needle scaler's dsize divides again.
-        for (const side of SIDES) {
+        for (const side of EYES) {
           const cam = t.leases[side].camera;
           const src = nodeId.convert(cam.serial);
           needleScales[side] = createScalePipe(
@@ -2481,14 +2469,14 @@ export default function mirrorLinkSession(
         } as const;
         const analysis = { kind: "analysis", schema: "template-match" } as const;
         unregister = registerGraphWiring({
-          nodes: SIDES.map((side) => ({
+          nodes: EYES.map((side) => ({
             id: MATCH_IDS[side],
             kind: "template-match",
             owner: "win/mirror-link",
             output: analysis,
             transport: "worker" as const,
           })),
-          edges: SIDES.flatMap((side) => [
+          edges: EYES.flatMap((side) => [
             {
               from: needleScales[side]!.pipeId,
               to: MATCH_IDS[side],
@@ -2503,7 +2491,7 @@ export default function mirrorLinkSession(
             },
           ]),
         });
-        for (const side of SIDES)
+        for (const side of EYES)
           workers[side] = createVisionWorker(
             {
               pipes: [
@@ -2626,13 +2614,13 @@ export default function mirrorLinkSession(
       // Active intrinsic records describe their calibrated sensor frame; legacy
       // records lack ROI origin/binning, so do not mix in current ROI offsets.
       const intrinsic = await Promise.allSettled(
-        SIDES.map((side) => loadIntrinsic(t.leases[side].camera)),
+        EYES.map((side) => loadIntrinsic(t.leases[side].camera)),
       );
       if (scope.cancelled) return;
       reconcileScanProfiles();
       let defaultAmplitude = mirrorLink.state.scan_amp;
       let intrinsicAmplitudeMax = SCAN_AMP_RANGE.max as number;
-      const fov = SIDES.map((side, i) => {
+      const fov = EYES.map((side, i) => {
         const result = intrinsic[i];
         cameraIntrinsics[side] = result.status === "fulfilled" ? result.value.undistort?.calibration ?? null : null;
         const direct = result.status === "fulfilled" ? result.value.undistort?.fov : undefined;
@@ -2715,12 +2703,12 @@ export default function mirrorLinkSession(
       const ZERO_RANGE = { min: 0, max: 0 };
       // A camera with no gain surface records NO snapshot — restore then skips
       // it rather than writing a value we never read.
-      for (const side of SIDES) {
+      for (const side of EYES) {
         const snap = safeGain(() => snapshotGain(t.leases[side].camera), null);
         if (snap) gainSnapshots[side] = snap;
       }
       scope.defer(() => queueScanOp(restoreGainNow));
-      for (const side of SIDES)
+      for (const side of EYES)
         eyeGainRanges[side] = safeGain(() => t.leases[side].camera.gain_range, ZERO_RANGE);
       gainRange = intersectRanges(eyeGainRanges.L, eyeGainRanges.R);
       s.telemetry({ gain_range: gainRange, eye_gain_ranges: { ...eyeGainRanges } });
@@ -2729,7 +2717,7 @@ export default function mirrorLinkSession(
         R: safeGain(() => t.leases.R.camera.gain, undefined),
       };
       const profiles = structuredClone(s.state.display_profiles);
-      for (const side of SIDES) {
+      for (const side of EYES) {
         const seed = seeds[s.state.display_synced ? "L" : side];
         if (!validGain(seed)) continue;
         profiles[side].preview_gain ??= seed;
@@ -2739,7 +2727,7 @@ export default function mirrorLinkSession(
       setDisplayProfiles(profiles);
       s.setState("gain", profiles.L.preview_gain);
       // A fresh profile using the current gain need not disable auto gain.
-      if (SIDES.some(side => validGain(profiles[side].preview_gain) && profiles[side].preview_gain !== seeds[side]))
+      if (EYES.some(side => validGain(profiles[side].preview_gain) && profiles[side].preview_gain !== seeds[side]))
         await queueScanOp(() => applyProfileGainNow("preview"));
       if (scope.cancelled) return;
       reconcileScanProfiles();
@@ -2819,7 +2807,7 @@ export default function mirrorLinkSession(
       // producers stay PARKED until that gate opens, so this costs nothing
       // while idle and touches no camera setting (attach subscribes to the
       // existing Arv::Stream).
-      for (const side of SIDES) {
+      for (const side of EYES) {
         const camera = t.leases[side].camera;
         const pipeId = `camera/${camera.serial}/raw`;
         const held = rawPipes.acquire({
@@ -2861,8 +2849,8 @@ export default function mirrorLinkSession(
             triple ? captureSnapshot(reset, indexed) : null,
           recordingActive: () => recording.active,
           externalTelemetry: blinkCodeTelemetry,
-          png16: () => SIDES.some(side => decoderKind(side) === "checker"),
-          attachments: signal => checkerCollections.collect(SIDES.flatMap(side => {
+          png16: () => EYES.some(side => decoderKind(side) === "checker"),
+          attachments: signal => checkerCollections.collect(EYES.flatMap(side => {
             const source = checkerCollectionSource(side);
             return source ? [source] : [];
           }), signal),
@@ -2897,9 +2885,8 @@ export default function mirrorLinkSession(
           if (scanActive) scheduleReplace();
         },
       });
-      lease = motion.lease;
-      const unsubscribeExposure = lease.onExposure(onExposure);
-      const unsubscribeFault = lease.onFault(onFault);
+      const unsubscribeExposure = motion.lease.onExposure(onExposure);
+      const unsubscribeFault = motion.lease.onFault(onFault);
       // --- teardown (LIFO — the LAST registered drains FIRST; spec §teardown)
       // (1) stop the scan while the leases are live, (2) release the
       // mirrors, (3) drop the triple — then the earlier registrations
@@ -2914,13 +2901,12 @@ export default function mirrorLinkSession(
         unsubscribeFault();
         const held = motion;
         motion = null;
-        lease = null;
         await held?.release();
       });
       scope.defer(async () => {
         scanAllowed = false;
         decoderPsfVisible = false;
-        for (const side of SIDES) {
+        for (const side of EYES) {
           psfFocus[side] = null;
           delete inspections[side];
           inspectionIds[side] = null;
@@ -3088,7 +3074,7 @@ export default function mirrorLinkSession(
         },
         snake_lock() {
           void queueScanOp(async () => {
-            for (const side of SIDES) if (!s.state.snake_lock[side]) stopPhase(side);
+            for (const side of EYES) if (!s.state.snake_lock[side]) stopPhase(side);
             syncPhaseWorkers();
           });
         },
@@ -3111,20 +3097,20 @@ export default function mirrorLinkSession(
         zigzag_row_phase() { publishScanGeometry(); saveScan(); },
         zigzag_phase() { publishScanGeometry(); saveScan(); },
         scan_profiles(profiles) {
-          for (const side of SIDES) {
+          for (const side of EYES) {
             for (const key of ZIGZAG_AMPLITUDE_KEYS) {
               if (validGain(profiles?.[side]?.[key]) && profiles[side][key] !== profileZigzagAmplitudes[side][key])
                 zigzagAmplitudeManual[side][key] = true;
             }
           }
           if (s.state.scan_synced) zigzagAmplitudeManual.R = { ...zigzagAmplitudeManual.L };
-          if (SIDES.some(side => profiles?.[side]?.scan_amp !== profileAmplitudes[side])) amplitudeManual = true;
+          if (EYES.some(side => profiles?.[side]?.scan_amp !== profileAmplitudes[side])) amplitudeManual = true;
           const fallback = scanProfileFromState(s.state);
           const normalized = {
             L: normalizeScanProfile(profiles?.L, { ...fallback, ...previousZigzagTiming.L }),
             R: normalizeScanProfile(profiles?.R, { ...fallback, ...previousZigzagTiming.R }),
           };
-          for (const side of SIDES)
+          for (const side of EYES)
             if (!isScanMode(normalized[side].scan_mode)) normalized[side].scan_mode = "ellipse";
           if (s.state.scan_synced) normalized.R = scanProfileFromState(normalized.L);
           acceptScanProfiles(normalized);
@@ -3171,12 +3157,12 @@ export default function mirrorLinkSession(
       commands: {
         async inspectDecoder({ requests }) {
           if (!scanAllowed) return {};
-          const frozen = SIDES.flatMap(side => {
+          const frozen = EYES.flatMap(side => {
             const request = requests[side];
             return request ? [[side, freezeInspection(side, request)] as const] : [];
           });
           const external = frozen.length ? captureTelemetryResource(blinkCodeTelemetry, "inspection") : undefined;
-          const result: Partial<Record<Side, number>> = {};
+          const result: Partial<Record<Eye, number>> = {};
           for (const [side, inspection] of frozen) {
             inspections[side] = { frame: inspection, external };
             result[side] = inspectionIds[side] = inspection.id;
@@ -3185,12 +3171,12 @@ export default function mirrorLinkSession(
           return result;
         },
         async getDecoderInspection({ side, id }) {
-          if (!SIDES.includes(side)) return null;
+          if (!EYES.includes(side)) return null;
           const inspection = inspections[side]?.frame;
           return inspection?.id === id ? inspection : null;
         },
         async saveDecoderInspection({ side, id, path, selectedCell }) {
-          const frozen = SIDES.includes(side) ? inspections[side] : undefined;
+          const frozen = EYES.includes(side) ? inspections[side] : undefined;
           const inspection = frozen?.frame;
           if (inspection?.id !== id) throw new Error("The frozen frame changed while the save dialog was open");
           if (!isAbsolute(path)) throw new Error("Choose an absolute image path");
@@ -3230,7 +3216,7 @@ export default function mirrorLinkSession(
           pushRingEnabled();
         },
         async setDecoderPsfFocus({ side, selectedCell, requestId }) {
-          if (!SIDES.includes(side)) return;
+          if (!EYES.includes(side)) return;
           if (selectedCell && (!Number.isInteger(selectedCell.row) || !Number.isInteger(selectedCell.column))) return;
           if (requestId !== undefined && !Number.isSafeInteger(requestId)) return;
           const current = psfFocus[side];
@@ -3240,7 +3226,7 @@ export default function mirrorLinkSession(
           if (decoderPsfVisible && node?.kind === "checker") node.worker.sendParams({ psfFocus: { ...psfFocus } });
         },
         async setCheckerCapture({ side, armed, count }) {
-          if (!SIDES.includes(side)) throw new Error("Unknown checker eye");
+          if (!EYES.includes(side)) throw new Error("Unknown checker eye");
           const current = s.state.checker_capture[side];
           if (count !== undefined && (!Number.isInteger(count) || count < 1 || count > MAX_CHECKER_SAMPLES))
             throw new Error(`Checker sample count must be 1–${MAX_CHECKER_SAMPLES}`);
@@ -3270,7 +3256,7 @@ export default function mirrorLinkSession(
           syncScanProfiles(linked, source);
         },
         async resetZigzagAmplitude({ side, axis }) {
-          if (!SIDES.includes(side)) throw new Error("Unknown scan eye");
+          if (!EYES.includes(side)) throw new Error("Unknown scan eye");
           if (axis !== 0 && axis !== 1) throw new Error("Unknown Zigzag axis");
           const key = ZIGZAG_AMPLITUDE_KEYS[axis];
           if (s.state.scan_synced) {

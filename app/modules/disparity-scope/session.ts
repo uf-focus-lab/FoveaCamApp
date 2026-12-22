@@ -15,7 +15,7 @@ import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration"
 import { createLeaseStatus, openMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { read } from "@orchestrator/store-hub";
 import { activeController } from "@orchestrator/controller";
-import { motionNode, type LeaseFault, type MotionLease } from "@orchestrator/motion-node";
+import { modelledVolts, type LeaseFault, type MotionLease } from "@orchestrator/motion-node";
 import { guarded, guardedAsync, report } from "@orchestrator/diagnostics";
 import { createTriggerSync, type PairExposureRequest } from "@orchestrator/trigger-sync";
 import { readAnaglyphStyle, subscribeAnaglyphStyle } from "@orchestrator/anaglyph-style";
@@ -95,7 +95,7 @@ import { PID, PID2D } from "@lib/pid";
 import { distanceToVerge, fixation, vergeToDistance, vergenceToDistance } from "@lib/stereo";
 import { RECT, VEC } from "@lib/util/geometry";
 import type { Point2d, Rect, Size } from "core/Geometry";
-import type { Pos } from "@lib/eyes";
+import type { Eye, Pos } from "@lib/eyes";
 // Direct core import in a session — accepted precedent; PURE logic lives in
 // tracker-feed.ts/vergence.ts so vitest never loads the native addon.
 import {
@@ -195,7 +195,6 @@ export default function disparityScopeSession(
       telemetry: (patch) => s.telemetry(patch),
     });
     const disposers = new DisposerBag();
-    let lease: MotionLease | null = null;
     let motion: MotionSession | null = null;
     const calibrated = () => motion?.calibrated ?? false;
     /** The two per-side template-match workers. */
@@ -233,7 +232,7 @@ export default function disparityScopeSession(
     let pidNode: PidNodeHandle<PidReadout> | null = null;
     /** Per-eye native IMM bricks fed by the tracker; each `motion_out` feeds
      *  that eye's track while the tracker follows (spec §actuation). */
-    const imm: Record<"L" | "R", ImmPredictor | null> = { L: null, R: null };
+    const imm: Record<Eye, ImmPredictor | null> = { L: null, R: null };
     /** The wide camera's undistorted pinhole, the IMM direction map. */
     let pinhole: Pinhole | null = null;
     /** The IMM bricks drive the tracks (spec §actuation). */
@@ -834,9 +833,8 @@ export default function disparityScopeSession(
 
     // --- per-side match results → the pid JOIN (spec §match-join) ----------
 
-    type SideKey = "L" | "R";
 
-    function onMatch(side: SideKey, r: VisionResult): void {
+    function onMatch(side: Eye, r: VisionResult): void {
       const v = r.values as unknown as TemplateMatchValues;
       pidNode?.ingest(side === "L" ? "l" : "r"); // meter the match → pid edge
       // The correlation heatmap → this side's session frame channel.
@@ -940,7 +938,7 @@ export default function disparityScopeSession(
     }
 
     function runMotion(action: string, fn: (lease: MotionLease) => void): boolean {
-      const l = lease;
+      const l = motion?.lease;
       return !!l && motionStatus.run(action, () => fn(l));
     }
 
@@ -995,24 +993,23 @@ export default function disparityScopeSession(
       syncFollow();
       placeTracks(command);
       aimed = true;
-      if (follow() || !lease) return;
-      const l = lease;
-      void l.energize().then(() => { if (lease === l && !following) follow(); }, () => {});
+      const l = motion?.lease;
+      if (follow() || !l) return;
+      void l.energize().then(() => { if (motion?.lease === l && !following) follow(); }, () => {});
     }
 
     /** Pose telemetry from the planner's modelled mirror. */
     function publishPose(): void {
-      const pose = lease?.poseAt(hostNowNs());
-      const side = (p: typeof pose, eye: "L" | "R"): Pos => {
-        const e = eye === "L" ? p?.left : p?.right;
-        const v = e?.mirror?.volts ?? e?.volts;
+      const pose = motion?.lease.poseAt(hostNowNs());
+      const side = (p: typeof pose, eye: Eye): Pos => {
+        const v = modelledVolts(p, eye);
         return v ? { x: v.x, y: v.y } : { ...ORIGIN_POS };
       };
       const volt = { L: side(pose, "L"), R: side(pose, "R") };
       const conv = triple?.conv;
       const vergence = conv ? conv.V2A.L(volt.L).x - conv.V2A.R(volt.R).x : 0;
       // A2P.C throws on an uncalibrated wide camera (spec §teardown).
-      const PX = (eye: "L" | "R"): Point2d =>
+      const PX = (eye: Eye): Point2d =>
         triple?.undistort ? triple.conv.A2P.C(triple.conv.V2A[eye](volt[eye]), false) : ZERO;
       s.telemetry({
         volt,
@@ -1027,8 +1024,8 @@ export default function disparityScopeSession(
     }
 
     function exposePairs(request: PairExposureRequest): () => void {
-      if (!lease) return () => {};
-      const held = lease;
+      const held = motion?.lease;
+      if (!held) return () => {};
       let id: number | null = null;
       runMotion("Exposure", (l) => {
         id = l.expose({
@@ -1046,7 +1043,7 @@ export default function disparityScopeSession(
     const triggerSync = createTriggerSync({
       triple: () => triple,
       controller: activeController,
-      motion: () => lease,
+      motion: () => motion?.lease ?? null,
       expose: exposePairs,
       poseReady: calibrated,
       intent: () => s.state.trigger_sync,
@@ -1207,7 +1204,7 @@ export default function disparityScopeSession(
       // The NEEDLE scaler source is the RAW fovea CONVERT pipe, NOT the L/R
       // homography-undistort pipe — else the warp's ÷magnification and the
       // needle scaler's double up (the too-small-needle defect; spec §needle-geometry).
-      const needleSources: Record<"L" | "R", string> = {
+      const needleSources: Record<Eye, string> = {
         L: nodeId.convert(t.leases.L.camera.serial),
         R: nodeId.convert(t.leases.R.camera.serial),
       };
@@ -1228,7 +1225,7 @@ export default function disparityScopeSession(
       // The L/R homography-warped undistort pipes — the wide-aligned sources
       // the STEREO + COMPOSITE bricks want (NOT the needle source; spec
       // §needle-geometry). Convert fallback on an uncalibrated fovea cam.
-      const warpedSources: Record<"L" | "R", string> = {
+      const warpedSources: Record<Eye, string> = {
         L: undistortIds.L ?? nodeId.convert(t.leases.L.camera.serial),
         R: undistortIds.R ?? nodeId.convert(t.leases.R.camera.serial),
       };
@@ -1288,7 +1285,7 @@ export default function disparityScopeSession(
 
       // Worker inputs: pre-sized needle + the SHARED pre-sized strip (refcount++
       // per connect keeps the whole slice/scale/undistort chain awake).
-      const matchInputs: Record<"L" | "R", PipeInput[]> = {
+      const matchInputs: Record<Eye, PipeInput[]> = {
         L: [
           connectPipe("needle", needleScales.L!.pipeId),
           connectPipe("haystack", stripScale.pipeId),
@@ -1525,7 +1522,7 @@ export default function disparityScopeSession(
         aim,
         adjust: (c) => ({ ...c, geometry: { ...c.geometry, baselineMm: s.state.baseline } }),
       });
-      lease = motion.lease;
+      const lease = motion.lease;
       disposers.add(lease.onFault(f => motionStatus.fault(f)));
       for (const eye of EYES) {
         const brick = imm[eye];
@@ -1652,7 +1649,6 @@ export default function disparityScopeSession(
       captureCenter = null;
       const held = motion;
       motion = null;
-      lease = null;
       aimed = following = false;
       await held?.release();
       followingNatively = false;
