@@ -203,10 +203,13 @@ the clock to 120 Hz before the next enable.
 In the lifted profile the arrival range is the lower of ±27,852 and the
 record's `voltage_limit`, per lane, and the slew and acceleration caps the
 fastest measured caps at which no hop on any axis rings more than 2 px rms
-2-10 ms after landing: 16 V/ms, 6 V/ms². The join limit is that acceleration
-over one tick. A record's `slew_volts_per_ms` is not read. A record's
-headroom (see Transient headroom) lets a segment's controls pass that range by
-up to the headroom.
+2-10 ms after landing: 16 V/ms, 6 V/ms². Faster moves ring at the mirror's
+own resonance by more than the model predicts, growing steeply with speed;
+the driver is not the limit (unplanned constant-rate ramps track the model up
+to 37 V/ms) and neither is its filter (the same ring at lifted settings 1,000,
+2,000 and 4,000 Hz). The join limit is that acceleration over one tick. A
+record's `slew_volts_per_ms` is not read. A record's headroom (see Transient
+headroom) lets a segment's controls pass that range by up to the headroom.
 
 An ENABLE that changes nothing is answered at once with the active profile
 and grant and is never throttled: ENABLE on while enabled, whatever profile
