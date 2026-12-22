@@ -4025,21 +4025,7 @@ std::optional<std::vector<double>> scanKey(int e, uint64_t generation, Profile p
                         toleranceD, quality, double(scanTurns), double(t.kind)};
   if (t.kind != Target::Kind::Volts && t.kind != Target::Kind::Code)
     k.insert(k.end(), {t.value.x, t.value.y, t.distance_mm});
-  const Shape &s = ref.shape;
-  k.push_back(double(s.kind));
-  if (s.kind == Shape::Kind::Ring) {
-    const Ring &g = s.ring;
-    k.insert(k.end(), {double(g.period_us), g.amp_rad, g.ratio, g.axis_rad, double(g.invert),
-                       double(g.cycles_x), double(g.cycles_y), g.phase_rad});
-  } else if (s.kind == Shape::Kind::Raster) {
-    const Raster &r = s.raster;
-    k.insert(k.end(), {double(r.rows), double(r.row_us), double(r.blank_us), double(r.flyback_us),
-                       r.amp_x_rad, r.amp_y_rad, r.axis_rad, double(r.bidirectional), double(r.ramp_us)});
-    for (const Turn &turn : {r.turn, r.back})
-      k.insert(k.end(), {double(turn.ramp_us), double(turn.coast_us), double(turn.parabola),
-                         double(turn.smooth), double(turn.commanded), double(turn.shaper.taps),
-                         turn.shaper.length(), double(turn.settle_us)});
-  }
+  ref.shape.appendKey(k);
   return k;
 }
 

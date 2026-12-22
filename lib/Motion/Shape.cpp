@@ -524,4 +524,25 @@ const char *Shape::invalid() const {
   }
 }
 
+void Shape::appendKey(std::vector<double> &k) const {
+  k.push_back(double(kind));
+  if (kind == Shape::Kind::Ring) {
+    const Ring &g = ring;
+    k.insert(k.end(), {double(g.period_us), g.amp_rad, g.ratio, g.axis_rad, double(g.invert),
+                       double(g.cycles_x), double(g.cycles_y), g.phase_rad});
+  } else if (kind == Shape::Kind::Raster) {
+    const Raster &r = raster;
+    k.insert(k.end(), {double(r.rows), double(r.row_us), double(r.blank_us), double(r.flyback_us),
+                       r.amp_x_rad, r.amp_y_rad, r.axis_rad, double(r.bidirectional),
+                       double(r.ramp_us)});
+    for (const Turn &turn : {r.turn, r.back}) {
+      k.insert(k.end(), {double(turn.ramp_us), double(turn.coast_us), double(turn.parabola),
+                         double(turn.smooth), double(turn.commanded), double(turn.settle_us),
+                         double(turn.shaper.taps)});
+      for (int i = 0; i < turn.shaper.taps; i++)
+        k.insert(k.end(), {turn.shaper.at_us[i], turn.shaper.weight[i]});
+    }
+  }
+}
+
 } // namespace Motion

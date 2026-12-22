@@ -135,6 +135,8 @@ struct Shape {
   std::vector<Sweep> sweeps() const;
   // Null when the shape is drawable.
   const char *invalid() const;
+  // Appends what tells this shape from any other to a memo key.
+  void appendKey(std::vector<double> &key) const;
 };
 
 // `r` with every blank at its minimum duration under `l`. A nonzero

@@ -1009,27 +1009,6 @@ Fault Lane::coast(Track &track, const Shape &shape) const {
   return Fault::None;
 }
 
-void appendShapeKey(const Shape &shape, std::vector<double> &k) {
-  k.push_back(double(shape.kind));
-  if (shape.kind == Shape::Kind::Ring) {
-    const Ring &g = shape.ring;
-    k.insert(k.end(), {double(g.period_us), g.amp_rad, g.ratio, g.axis_rad, double(g.invert),
-                       double(g.cycles_x), double(g.cycles_y), g.phase_rad});
-  } else if (shape.kind == Shape::Kind::Raster) {
-    const Raster &r = shape.raster;
-    k.insert(k.end(), {double(r.rows), double(r.row_us), double(r.blank_us), double(r.flyback_us),
-                       r.amp_x_rad, r.amp_y_rad, r.axis_rad, double(r.bidirectional),
-                       double(r.ramp_us)});
-    for (const Turn &turn : {r.turn, r.back}) {
-      k.insert(k.end(), {double(turn.ramp_us), double(turn.coast_us), double(turn.parabola),
-                         double(turn.smooth), double(turn.commanded), double(turn.settle_us),
-                         double(turn.shaper.taps)});
-      for (int i = 0; i < turn.shaper.taps; i++)
-        k.insert(k.end(), {turn.shaper.at_us[i], turn.shaper.weight[i]});
-    }
-  }
-}
-
 // What drawable() depends on: the target and the shape, not the anchor;
 // none for a track, which moves.
 std::optional<std::vector<double>> drawnKey(const Reference &ref) {
@@ -1037,7 +1016,7 @@ std::optional<std::vector<double>> drawnKey(const Reference &ref) {
   if (t.kind == Target::Kind::Track)
     return std::nullopt;
   std::vector<double> k{double(t.kind), t.value.x, t.value.y, t.distance_mm};
-  appendShapeKey(ref.shape, k);
+  ref.shape.appendKey(k);
   return k;
 }
 
@@ -1109,7 +1088,7 @@ Fault Lane::drawableNow(const Reference &ref, Vec2 drift) const {
     return Fault::None;
   }
   std::vector<double> key{double(ref.phase_anchor_us)};
-  appendShapeKey(ref.shape, key);
+  ref.shape.appendKey(key);
   ShapeSamples &samples = shapeSamples_->put(key, 15);
   // referenceSeries() at k into the period, the shape's own series kept.
   const auto series = [&](double k) {
