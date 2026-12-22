@@ -25,6 +25,7 @@
 #include <pty.h>
 #endif
 
+#include <Protocol/Names.h>
 #include <Protocol/Version.h>
 #include <convert.h>
 
@@ -43,10 +44,9 @@ using Protocol::Property;
 
 namespace {
 
-template <size_t N>
-const char *nameOf(const std::array<const char *, N> &names, unsigned value) {
-  return value < N ? names[value] : "unknown";
-}
+using Protocol::Names::FAULT;
+using Protocol::Names::nameOf;
+using Protocol::Names::STATUS;
 
 constexpr std::array<const char *, 6> DISARM = {
     "none", "host", "lease", "crash", "watchdog", "fault"};
@@ -54,14 +54,6 @@ constexpr std::array<const char *, 2> PROFILE = {"baseline", "lifted"};
 constexpr std::array<const char *, 8> GRANT = {
     "granted",      "notRequested", "noMirrorRecord", "noBind",
     "bindMismatch", "storeIgnored", "unsupported",    "mirrorModel"};
-constexpr std::array<const char *, 19> STATUS = {
-    "Ok",       "Malformed", "Unknown",   "Disabled",     "Busy",
-    "Range",    "Late",      "Full",      "Timeout",      "Stale",
-    "Slew",     "Acceleration", "Join",   "Gap",          "Cancelled",
-    "Throttled", "SafeMode", "Storage",   "Overlap"};
-constexpr std::array<const char *, Packet::FAULT_KINDS> FAULT = {
-    "unknown",  "underrun", "lateSplice",  "guardClamped", "lateTick",
-    "unknown",  "storeRecord", "txDropped", "logDropped"};
 constexpr std::array<const char *, 7> STORE_OP = {
     "list", "read", "write", "commit", "delete", "format", "reload"};
 constexpr std::array<const char *, 4> RECORD_STATUS = {

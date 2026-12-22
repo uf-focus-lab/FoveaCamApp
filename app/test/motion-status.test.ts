@@ -20,6 +20,8 @@ describe("statusView", () => {
     expect(statusView({ kind: "stream", fault: "underrun" }))
       .toMatchObject({ text: "underrun", title: "Underrun · the mirror ran out of planned path" });
     expect(statusView({ kind: "stream", eye: "R", fault: "lateSplice" })).toMatchObject({ text: "R late splice" });
+    expect(statusView({ kind: "stream", fault: "logDropped" }))
+      .toMatchObject({ text: "dropped log", title: "Dropped log · the controller dropped log lines over its rate limit" });
     expect(statusView({ kind: "stream", fault: "lead", detail: "planning outlasts the lead and reserve" }))
       .toMatchObject({ title: "Lead · planning outlasts the lead and reserve" });
     expect(statusView({ kind: "output", detail: "drivers off" })).toMatchObject({ state: "fault", text: "output refused" });

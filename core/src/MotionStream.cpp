@@ -25,6 +25,7 @@
 #endif
 
 #include <Aravis/ClockCalibration.h>
+#include <Protocol/Names.h>
 
 #include "utils/debug.h"
 
@@ -133,26 +134,9 @@ void raisePriority() {
 
 int64_t hostNow() { return Arv::steadyNowNs(); }
 
-std::string statusName(Status s) {
-  static const char *names[] = {
-      "Ok",        "Malformed", "Unknown",  "Disabled",     "Busy",
-      "Range",     "Late",      "Full",     "Timeout",      "Stale",
-      "Slew",      "Acceleration", "Join",  "Gap",          "Cancelled",
-      "Throttled", "SafeMode",  "Storage",  "Overlap"};
-  const auto i = size_t(s);
-  return i < sizeof(names) / sizeof(*names) ? names[i] : "Unknown";
-}
-
-std::string faultName(uint8_t kind) {
-  static const char *names[] = {"unknown",  "underrun", "lateSplice",
-                                "guardClamped", "lateTick", "unknown",
-                                "storeRecord", "txDropped"};
-  return kind < 8 ? names[kind] : "unknown";
-}
-
 std::string refusal(const Controller::Response &r) {
   if (r.failure == Failure::Rejected)
-    return statusName(r.status) + (r.reason.empty() ? "" : ": " + r.reason);
+    return Protocol::Names::status(r.status) + (r.reason.empty() ? "" : ": " + r.reason);
   return r.reason.empty() ? "request failed" : r.reason;
 }
 
@@ -1796,7 +1780,7 @@ struct Stream::Planner {
   void onFault(const Packet::Fault &f, int64_t received) {
     FaultRecord rec;
     rec.source = FaultRecord::Source::Controller;
-    rec.kind = faultName(f.kind);
+    rec.kind = Protocol::Names::fault(f.kind);
     rec.lane = f.lane < Packet::LANES ? f.lane : -1;
     rec.count = f.count;
     rec.atUs = f.at;

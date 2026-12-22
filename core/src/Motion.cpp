@@ -24,6 +24,7 @@
 #include "napi-helper.h"
 #include "utils/debug.h"
 #include <Aravis/ClockCalibration.h>
+#include <Protocol/Names.h>
 
 using namespace Napi;
 
@@ -493,15 +494,6 @@ Napi::Array cameraNames(Napi::Env env, uint8_t mask) {
   return out;
 }
 
-const char *statusName(Protocol::Status s) {
-  static const char *names[] = {
-      "Ok",        "Malformed", "Unknown",  "Disabled", "Busy",  "Range",   "Late",
-      "Full",      "Timeout",   "Stale",    "Slew",     "Acceleration", "Join",
-      "Gap",       "Cancelled", "Throttled", "SafeMode", "Storage", "Overlap"};
-  const auto i = size_t(s);
-  return i < sizeof(names) / sizeof(*names) ? names[i] : "unknown";
-}
-
 Object encodeEye(Napi::Env env, const EyeExposure &e) {
   auto o = Object::New(env);
   o.Set("pulseUs", Number::New(env, e.pulseUs));
@@ -571,7 +563,7 @@ Object encodeExposure(Napi::Env env, const ExposureRecord &r) {
                                     : r.offPath                                ? "OffPath"
                                     : r.strobe == ExposureRecord::Strobe::Late  ? "Late"
                                     : r.strobe == ExposureRecord::Strobe::Short ? "Short"
-                                                                               : statusName(r.status)));
+                                                                               : Protocol::Names::status(r.status)));
   o.Set("reason", r.reason.empty() ? env.Null() : Napi::Value(String::New(env, r.reason)));
   o.Set("cameras", cameraNames(env, r.cameras));
   const bool visit = r.origin == ExposureRecord::Origin::Visit;

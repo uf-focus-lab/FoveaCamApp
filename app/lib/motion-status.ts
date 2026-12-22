@@ -50,6 +50,7 @@ export const STREAM_FAULT: Record<string, { text: string; reason: string }> = {
   guardClamped: { text: "guard clamped", reason: "the controller clamped the mirror command into its safe envelope" },
   storeRecord: { text: "store record", reason: "a stored mirror record was skipped" },
   txDropped: { text: "dropped packet", reason: "the controller dropped packets" },
+  logDropped: { text: "dropped log", reason: "the controller dropped log lines over its rate limit" },
   hostStale: { text: "host stale", reason: "the planner loop stalled" },
   lead: { text: "lead", reason: "planning outlasts the lead and reserve" },
   refused: { text: "controller refused", reason: "the controller refused a program write" },
