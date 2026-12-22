@@ -46,6 +46,13 @@ bool shaped(const Reference &r) {
          r.shape.period() > 0;
 }
 
+bool rastered(const Reference &r) { return shaped(r) && r.shape.kind == Shape::Kind::Raster; }
+
+// A raster on a still target: its gaps may be commanded turns.
+bool stillRaster(const Reference &r) {
+  return rastered(r) && r.target.kind != Target::Kind::Track;
+}
+
 Series2 cubic(const Cubic2 &m, const Series2 &p) {
   const Series &x = p.x, &y = p.y;
   const Series xx = x * x, yy = y * y, xy = x * y;
@@ -93,6 +100,8 @@ constexpr double SWING_RINGING_D = 0.5, SWING_SETTLED_D = 1.0;
 double turnQuality(const LaneConfig &c) { return std::max(c.quality, 0.1); }
 
 } // namespace
+
+double Reference::local(double t) const { return phase(t, phase_anchor_us, shape.period()); }
 
 void Lane::setQuality(double quality) { config_.quality = quality; }
 
@@ -144,7 +153,7 @@ void Lane::reset(Point16 held, uint64_t t_us, uint32_t next_seq) {
 
 Vec2 Lane::reference(const Reference &r, double t) const {
   return point(r.target,
-               shaped(r) ? r.shape.offset(phase(t, r.phase_anchor_us, r.shape.period()))
+               shaped(r) ? r.shape.offset(r.local(t))
                          : Vec2{},
                t);
 }
@@ -186,7 +195,7 @@ double alongCurvature(int order) {
 } // namespace
 
 double Lane::runUp(const Reference &r, double land) const {
-  const double local = phase(land, r.phase_anchor_us, r.shape.period());
+  const double local = r.local(land);
   const Vec2 from = point(r.target, r.shape.offset(local), land);
   const Vec2 rate = point(r.target, r.shape.offset(local + 1), land) - from;
   // Long enough to leave little resonance energy in a mirror off its record,
@@ -230,10 +239,9 @@ double Lane::followedRunUp(Vec2 rate, double us) const {
 }
 
 Vec2 Lane::approach(const Reference &r, double t, double land) const {
-  if (!shaped(r) || r.shape.kind != Shape::Kind::Raster || t >= land ||
-      r.shape.raster.blank_us + r.shape.raster.flyback_us == 0)
+  if (!approaching(r, t, land))
     return reference(r, t);
-  const double local = phase(land, r.phase_anchor_us, r.shape.period());
+  const double local = r.local(land);
   const Vec2 from = r.shape.offset(local), rate = r.shape.offset(local + 1) - from;
   // An ideal lane decays onto the row's line itself.
   if (!model_)
@@ -332,18 +340,17 @@ Series2 Lane::referenceSeries(const Reference &r, double t) const {
   if (Series2 swung; model_ && swingSeries(r, t, swung))
     return swung;
   return pointSeries(r.target,
-                     shaped(r) ? r.shape.series(phase(t, r.phase_anchor_us, r.shape.period()))
+                     shaped(r) ? r.shape.series(r.local(t))
                                : Series2{},
                      t);
 }
 
 bool Lane::approaching(const Reference &r, double t, double land) {
-  return shaped(r) && r.shape.kind == Shape::Kind::Raster && t < land &&
-         r.shape.raster.blank_us + r.shape.raster.flyback_us != 0;
+  return rastered(r) && t < land && r.shape.raster.blank_us + r.shape.raster.flyback_us != 0;
 }
 
 Lane::Landing Lane::landingOn(const Reference &r, double land) const {
-  return {r.shape.series(phase(land, r.phase_anchor_us, r.shape.period())),
+  return {r.shape.series(r.local(land)),
           model_ ? runUp(r, land) : 1};
 }
 
@@ -768,7 +775,7 @@ double Lane::tolerance(double t) const {
   if (t < double(p.begin_us) + p.transfer_us)
     return config_.tolerance.blank_d;
   if (shaped(p.ref) &&
-      p.ref.shape.blank(phase(t, p.ref.phase_anchor_us, p.ref.shape.period())))
+      p.ref.shape.blank(p.ref.local(t)))
     return config_.tolerance.blank_d;
   return config_.tolerance.exposed_d;
 }
@@ -876,7 +883,7 @@ Fault Lane::visit(const Reference &ref, uint64_t leave, uint64_t land) {
     return f;
   leave = std::max(leave, earliest());
   Piece p{leave, r, true, uint32_t(land > leave ? land - leave : 0)};
-  if (model_ && p.transfer_us && phase(double(land), r.phase_anchor_us, r.shape.period()) < 1) {
+  if (model_ && p.transfer_us && r.local(double(land)) < 1) {
     primeUntil(double(leave));
     p.swung = swungOnto(r, leave, p.transfer_us);
   }
@@ -1107,7 +1114,7 @@ Fault Lane::drawableNow(const Reference &ref, Vec2 drift) const {
       return pointSeries(ref.target, Series2{}, t);
     const auto [it, fresh] = samples.try_emplace(k);
     if (fresh)
-      it->second = ref.shape.series(phase(t, ref.phase_anchor_us, ref.shape.period()));
+      it->second = ref.shape.series(ref.local(t));
     return pointSeries(ref.target, it->second, t);
   };
   const auto at = [&](double k) {
@@ -1132,10 +1139,8 @@ Fault Lane::drawableNow(const Reference &ref, Vec2 drift) const {
     return Fault::None;
   // The gaps, however short against the period.
   const Raster &r = ref.shape.raster;
-  const double stride = double(r.row_us) + r.blank_us;
   for (const unsigned row : {0u, r.rows - 1u}) {
-    const double gap = r.blank_us + (row + 1u == r.rows ? r.flyback_us : 0);
-    const double from = row * stride + r.row_us;
+    const double gap = r.gap(row), from = r.gapStart(row);
     for (int i = 1; i < 64; i++)
       if (const Fault f = at(from + gap * i / 64); f != Fault::None)
         return f;
@@ -1236,16 +1241,14 @@ std::vector<Shape::Sweep> Lane::sweeps(const Reference &ref, uint32_t lead_us,
     return point(r.target, o, double(r.phase_anchor_us) + phi);
   };
   const Raster &q = r.shape.raster;
-  const double stride = double(q.row_us) + q.blank_us;
   // Past half its gap, a phase belongs to the next row; past half the back
   // gap, to the first row of the next period.
-  const double wrap =
-      ring ? P : (q.rows - 1) * stride + q.row_us + (double(q.blank_us) + q.flyback_us) / 2;
+  const double wrap = ring ? P : q.gapStart(q.rows - 1u) + q.gap(q.rows - 1u) / 2.0;
   const auto rowOf = [&](double phi) {
     if (ring || phi > wrap)
       return 0u;
-    const unsigned row = unsigned(std::min<double>(q.rows - 1, std::floor(phi / stride)));
-    return row + 1u < q.rows && phi > row * stride + q.row_us + q.blank_us / 2.0 ? row + 1u : row;
+    const unsigned row = unsigned(std::min<double>(q.rows - 1, std::floor(phi / q.stride())));
+    return row + 1u < q.rows && phi > q.gapStart(row) + q.blank_us / 2.0 ? row + 1u : row;
   };
   // The modelled plant is judged against the scan; every other plant the
   // record allows, against the modelled one, less its steady response to the
@@ -1545,7 +1548,7 @@ bool Lane::transferFits(const Reference &ref, uint64_t at, uint32_t T, bool roug
   primeUntil(double(at));
   Reference r = ref;
   smoothGaps(r.shape);
-  if (phase(double(at) + T, r.phase_anchor_us, r.shape.period()) < 1 && swungOnto(r, at, T))
+  if (r.local(double(at) + T) < 1 && swungOnto(r, at, T))
     return true;
   return blendFits(r, at, preceding(double(at)), T, rough);
 }
@@ -1580,9 +1583,9 @@ uint64_t Lane::onLine(uint64_t at) {
   primeUntil(double(at));
   const Piece &p = pieces_[preceding(double(at))];
   at = std::max(at, p.begin_us + p.transfer_us);
-  if (!shaped(p.ref) || p.ref.shape.kind != Shape::Kind::Raster)
+  if (!rastered(p.ref))
     return at;
-  const double local = phase(double(at), p.ref.phase_anchor_us, p.ref.shape.period());
+  const double local = p.ref.local(double(at));
   return at + uint64_t(std::ceil(p.ref.shape.rowStart(local) - local));
 }
 
@@ -1596,9 +1599,9 @@ uint64_t Lane::landed(uint64_t at) {
     return at;
   if (settling)
     return std::max(at, land);
-  if (!shaped(p.ref) || p.ref.shape.kind != Shape::Kind::Raster)
+  if (!rastered(p.ref))
     return at;
-  const double local = phase(double(at), p.ref.phase_anchor_us, p.ref.shape.period());
+  const double local = p.ref.local(double(at));
   return at + uint64_t(std::ceil(p.ref.shape.rowStart(local, rowEndRoom()) - local));
 }
 
@@ -1606,7 +1609,7 @@ uint32_t Lane::onRow(const Reference &ref, uint64_t begin, uint32_t transfer) co
   if (!transfer || !shaped(ref))
     return transfer;
   const double land = double(begin) + transfer;
-  const double local = phase(land, ref.phase_anchor_us, ref.shape.period());
+  const double local = ref.local(land);
   return transfer + uint32_t(std::ceil(ref.shape.rowStart(local, rowEndRoom()) - local));
 }
 
@@ -1616,12 +1619,11 @@ void Lane::turnUse(const Reference &ref, const Shape &shape, const TurnLimits &l
   const double t = double(ref.phase_anchor_us);
   const auto at = [&](double tau) { return point(ref.target, shape.offset(tau), t); };
   slew = accel = 0;
-  const uint32_t stride = r.row_us + r.blank_us;
   for (unsigned row = 0; row < r.rows; row++) {
-    const Turn &turn = row + 1u == r.rows ? r.back : r.turn;
+    const Turn &turn = r.turnAfter(row);
     if (!turn.active())
       continue;
-    const double from = double(row) * stride + r.row_us;
+    const double from = r.gapStart(row);
     const double ramp = turn.ramp_us, coast = turn.coast_us;
     const double segment = turn.parabola ? 2 * ramp : ramp;
     const double S = l.slew_d_per_us - l.slew_rounding_d / turn.shortest();
@@ -1756,9 +1758,8 @@ double Lane::gapRoom(const Reference &ref, const Raster &r, unsigned row) const 
   const Limits &l = config_.limits;
   Reference probe = ref;
   probe.shape = Shape::grid(r);
-  const double stride = double(r.row_us) + r.blank_us;
-  const double gap = r.blank_us + (row + 1u == r.rows ? r.flyback_us : 0);
-  const double from = double(ref.phase_anchor_us) + row * stride + r.row_us;
+  const double gap = r.gap(row);
+  const double from = double(ref.phase_anchor_us) + r.gapStart(row);
   // Just inside both ends too: the command's acceleration is one-sided there.
   constexpr double INSIDE = 1e-3;
   const int samples = std::clamp(int(gap / 40), 24, 160);
@@ -2057,9 +2058,7 @@ void Lane::gapLines(const Reference &ref, const Raster &r, unsigned row, double 
                     Swing::Ends (&out)[2], Vec2 *rowLine) const {
   const Shape shape = Shape::grid(r);
   const bool last = row + 1u == r.rows;
-  const double stride = double(r.row_us) + r.blank_us;
-  const double gap = r.blank_us + (last ? r.flyback_us : 0);
-  const double end = row * stride + r.row_us;
+  const double gap = r.gap(row), end = r.gapStart(row);
   const Series2 a = shape.series(end), b = shape.series(last ? 0 : end + gap);
   const Vec2 o0 = a.value(), r0 = a.derivative(1), o1 = b.value(), r1 = b.derivative(1);
   if (rowLine) {
@@ -2079,19 +2078,16 @@ void Lane::gapLines(const Reference &ref, const Raster &r, unsigned row, double 
 }
 
 bool Lane::swingSeries(const Reference &ref, double t, Series2 &out) const {
-  if (!shaped(ref) || ref.shape.kind != Shape::Kind::Raster ||
-      ref.target.kind == Target::Kind::Track)
+  if (!stillRaster(ref))
     return false;
   const Raster &r = ref.shape.raster;
-  const double phi = phase(t, ref.phase_anchor_us, ref.shape.period());
-  const double stride = double(r.row_us) + r.blank_us;
-  const unsigned row = unsigned(std::min<double>(r.rows - 1, std::floor(phi / stride)));
-  const double into = phi - row * stride - r.row_us;
+  const double phi = ref.local(t);
+  const unsigned row = unsigned(std::min<double>(r.rows - 1, std::floor(phi / r.stride())));
+  const double into = phi - r.gapStart(row);
   const bool last = row + 1u == r.rows;
-  const Turn &turn = last ? r.back : r.turn;
-  if (into < 0 || !turn.commanded)
+  if (into < 0 || !r.turnAfter(row).commanded)
     return false;
-  const double gap = r.blank_us + (last ? r.flyback_us : 0);
+  const double gap = r.gap(row);
   Swing::Line from[2], to[2];
   Vec2 line[2];
   const Swing &swing = gapSwing(ref, row, t - into, from, to, line);
@@ -2106,9 +2102,8 @@ bool Lane::swingSeries(const Reference &ref, double t, Series2 &out) const {
 Swing &Lane::gapSwing(const Reference &ref, unsigned row, double start, Swing::Line (&from)[2],
                       Swing::Line (&to)[2], Vec2 (&line)[2]) const {
   const Raster &r = ref.shape.raster;
-  const bool last = row + 1u == r.rows;
-  const Turn &turn = last ? r.back : r.turn;
-  const double gap = r.blank_us + (last ? r.flyback_us : 0);
+  const Turn &turn = r.turnAfter(row);
+  const double gap = r.gap(row);
   Swing::Ends ends[2];
   gapLines(ref, r, row, start, ends, line);
   for (int a = 0; a < 2; a++) {
@@ -2161,18 +2156,16 @@ Series2 Lane::ringsLeft(size_t i, double since, double t) const {
     }
   }
   const Reference &ref = p.ref;
-  if (!shaped(ref) || ref.shape.kind != Shape::Kind::Raster ||
-      ref.target.kind == Target::Kind::Track)
+  if (!stillRaster(ref))
     return out;
   const Raster &r = ref.shape.raster;
-  const double P = ref.shape.period(), stride = double(r.row_us) + r.blank_us;
+  const double P = ref.shape.period();
   const double anchor = double(ref.phase_anchor_us), lo = std::max(since, land);
   for (double base = anchor + (std::floor((lo - anchor) / P) - 1) * P; base <= t; base += P)
     for (unsigned row = 0; row < r.rows; row++) {
-      const bool last = row + 1u == r.rows;
-      const double gap = r.blank_us + (last ? r.flyback_us : 0);
-      const double start = base + row * stride + r.row_us, end = start + gap;
-      if (!(last ? r.back : r.turn).commanded || gap <= 0 || start < land || end <= lo ||
+      const double gap = r.gap(row);
+      const double start = base + r.gapStart(row), end = start + gap;
+      if (!r.turnAfter(row).commanded || gap <= 0 || start < land || end <= lo ||
           end > t)
         continue;
       Swing::Line from[2], to[2];
@@ -2387,17 +2380,14 @@ bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
 
 std::shared_ptr<const Lane::Swung> Lane::swungOnto(const Reference &ref, uint64_t begin,
                                                    uint32_t gap) const {
-  if (!model_ || !shaped(ref) || ref.shape.kind != Shape::Kind::Raster ||
-      ref.target.kind == Target::Kind::Track)
+  if (!model_ || !stillRaster(ref))
     return nullptr;
   // The lane leaves on a line: landed, held or inside a raster's row.
   const size_t i = preceding(double(begin));
   const Piece &p = pieces_[i];
   if (double(begin) < double(p.begin_us) + p.transfer_us)
     return nullptr;
-  if (shaped(p.ref) && (p.ref.shape.kind != Shape::Kind::Raster ||
-                        p.ref.shape.blank(phase(double(begin), p.ref.phase_anchor_us,
-                                                p.ref.shape.period()))))
+  if (shaped(p.ref) && (!rastered(p.ref) || p.ref.shape.blank(p.ref.local(double(begin)))))
     return nullptr;
   const Series2 y = series(i, double(begin));
   const Vec2 from = y.value(), rate = y.derivative(1);

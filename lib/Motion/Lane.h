@@ -52,6 +52,8 @@ struct Reference {
   Target target;
   Shape shape;
   uint64_t phase_anchor_us = 0;
+  // `t_us` within the shape's period, counted from the phase anchor.
+  double local(double t_us) const;
 };
 
 struct Tolerance {

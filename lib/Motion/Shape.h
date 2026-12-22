@@ -72,6 +72,13 @@ struct Raster {
   bool bidirectional;
   uint32_t ramp_us = 3000;
   Turn turn, back;
+
+  uint32_t stride() const { return row_us + blank_us; }
+  // The gap after `row`: its blank, and the flyback after the last row.
+  uint32_t gap(unsigned row) const { return blank_us + (row + 1u == rows ? flyback_us : 0); }
+  // Where the gap after `row` starts, from the period start.
+  double gapStart(unsigned row) const { return double(row) * stride() + row_us; }
+  const Turn &turnAfter(unsigned row) const { return row + 1u == rows ? back : turn; }
 };
 
 // Bounds for minimum-time turns. `gain[i][j]` bounds |∂d_i/∂u_j| over the
