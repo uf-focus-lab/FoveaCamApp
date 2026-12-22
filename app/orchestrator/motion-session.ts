@@ -10,10 +10,11 @@
 // spec: docs/spec/orchestration/controller.md#motion-session
 
 import { loadMotionCalibration, type CalibratedTriple } from "./calibration.js";
-import type { Calibration } from "core/Motion";
+import type { Calibration, Eye as EyeOrBoth, Target } from "core/Motion";
 import { activeController, type Controller } from "./controller.js";
 import { motionNode, type AcquireOptions, type LeaseFault, type MotionLease } from "./motion-node.js";
 import { statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
+import { eyeRefusals, type EyeRefusals } from "@lib/mirror-refusal";
 import { report } from "./diagnostics.js";
 import type { Eye } from "@lib/eyes";
 
@@ -97,6 +98,32 @@ export function keepLeaseCalibrated(opts: LeaseCalibrationOptions): LeaseCalibra
   };
 }
 
+export type RefusalFollower = ReturnType<typeof eyeRefusals> & {
+  /** Follows on `lease`; false when refused. */
+  follow(lease: MotionLease, eye: EyeOrBoth, target: Target): boolean;
+};
+
+/** Tracks refused follows per eye: `refused` gets every change, and an eye's
+ *  first refusal is reported once under `owner`. */
+export function followWithRefusals(owner: string, refused?: (refused: EyeRefusals) => void): RefusalFollower {
+  const refusals = eyeRefusals(
+    refused ?? (() => {}),
+    (r) => report(owner, `Mirror target refused: ${r.detail ?? r.fault}`, "warning"),
+  );
+  return Object.assign(refusals, {
+    follow(lease: MotionLease, eye: EyeOrBoth, target: Target): boolean {
+      try {
+        lease.follow(eye, target);
+        refusals.accept(eye);
+        return true;
+      } catch (error) {
+        refusals.refuse(eye, error);
+        return false;
+      }
+    },
+  });
+}
+
 /** How often a motion session looks for a new controller or a lost calibration. */
 const REFRESH_MS = 33;
 
@@ -104,12 +131,18 @@ export interface MotionSessionOptions extends Omit<LeaseCalibrationOptions, "lea
   from?: AcquireOptions["from"];
   /** Undistort pipes the lease's per-eye pose follows; unlinked before release. */
   poseLinks?: Partial<Record<Eye, string | null>>;
+  /** Publishes the refused eyes on every change; cleared on release. */
+  refused?: (refused: EyeRefusals) => void;
 }
 
 export interface MotionSession {
   readonly lease: MotionLease;
   /** A calibration of the triple is on the lease. */
   readonly calibrated: boolean;
+  /** Calibrated with a connected controller bound: a follow can be planned. */
+  readonly aimable: boolean;
+  /** Follows when aimable; false when not aimable or refused. */
+  follow(eye: EyeOrBoth, target: Target): boolean;
   /** Resolves once calibrated; rejects "Mirror calibration unavailable" after `waitMs`. */
   ready(waitMs: number): Promise<void>;
   release(): Promise<void>;
@@ -125,11 +158,19 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
   const calibration = keepLeaseCalibrated({ ...opts, lease });
   const timer = setInterval(() => calibration.refresh(), REFRESH_MS);
   calibration.refresh();
+  const follower = followWithRefusals(opts.owner, opts.refused);
+  const aimable = () => calibration.ready && !!motionNode().bound?.connected;
   let released: Promise<void> | null = null;
   return {
     lease,
     get calibrated() {
       return calibration.ready;
+    },
+    get aimable() {
+      return aimable();
+    },
+    follow(eye, target) {
+      return aimable() && follower.follow(lease, eye, target);
     },
     async ready(waitMs) {
       for (const deadline = performance.now() + waitMs; !calibration.ready && performance.now() < deadline;)
@@ -141,6 +182,7 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
         clearInterval(timer);
         calibration.dispose();
         for (const unlink of unlinks) unlink();
+        follower.reset();
         await lease.release();
       })();
     },

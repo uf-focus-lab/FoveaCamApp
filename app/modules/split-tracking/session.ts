@@ -24,7 +24,7 @@ import {
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
 import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { activeController } from "@orchestrator/controller";
-import { motionNode, type MotionLease } from "@orchestrator/motion-node";
+import { type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
 import { guarded, report } from "@orchestrator/diagnostics";
 import {
@@ -54,7 +54,6 @@ import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
 import { deriveFoveaIntrinsics } from "@lib/stereo";
 import { matchMagnification } from "@lib/vergence/vergence";
-import { eyeRefusals } from "@lib/mirror-refusal";
 import { RECT } from "@lib/util/geometry";
 import type { Point2d, Rect, Size } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
@@ -201,20 +200,8 @@ export default function splitTrackingSession(
     // for the triple's motion calibration; a reconnect or a new calibration
     // re-sends both targets.
 
-    const refusals = eyeRefusals(
-      (refused) => s.telemetry({ refused }),
-      (r) => report("split-tracking", `Mirror target refused: ${r.detail ?? r.fault}`, "warning"),
-    );
-
     function aim(eye: Eye): void {
-      if (!lease || !motion?.calibrated || !motionNode().bound?.connected) return;
-      try {
-        lease.follow(eye, target[eye]);
-        refusals.accept(eye);
-      } catch (error) {
-        refusals.refuse(eye, error);
-        reseed(eye);
-      }
+      if (motion?.aimable && !motion.follow(eye, target[eye])) reseed(eye);
     }
 
     /** Restarts the eye's angle from its modelled mirror pose, so a refused
@@ -512,6 +499,7 @@ export default function splitTrackingSession(
         aim: () => {
           for (const eye of EYES) aim(eye);
         },
+        refused: (refused) => s.telemetry({ refused }),
       });
       lease = motion.lease;
       scope.defer(() => {
@@ -613,7 +601,6 @@ export default function splitTrackingSession(
         trackingState = { L: false, R: false };
         motionStatus.set(null);
         s.resetTelemetry(["ready", "tracked", "tracking", "volt", "blocked"]);
-        refusals.reset();
       },
       commands: {
         async steerEye({ eye, volt: v }) {

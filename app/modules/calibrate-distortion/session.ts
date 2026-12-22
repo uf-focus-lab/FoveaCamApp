@@ -14,9 +14,9 @@ import { defineResourceSession, type ResourceScope } from "@orchestrator/resourc
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
 import { useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
-import { motionNode, type MotionLease } from "@orchestrator/motion-node";
+import { type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
-import { guarded, report } from "@orchestrator/diagnostics";
+import { guarded } from "@orchestrator/diagnostics";
 import { findHomography } from "core/Vision";
 import type { EyePose } from "core/Motion";
 import { area, type Point2d } from "core/Geometry";
@@ -47,7 +47,6 @@ import {
 } from "@lib/marker";
 import { createTrackerTriple, stopTriple } from "@orchestrator/marker-calibration";
 import type { Pos } from "@lib/eyes";
-import { eyeRefusals } from "@lib/mirror-refusal";
 import { calibrateDistortion, type ProjectionView } from "./contract";
 
 type Role = "L" | "C" | "R";
@@ -105,19 +104,9 @@ export default function calibrateDistortionSession(
     /** Point both mirrors along the center marker's angle (origin volts when
      *  lost), once per center detection — the only place `centerAngle` changes.
      *  Angles wait for the triple's motion calibration. */
-    const refusals = eyeRefusals(
-      (refused) => s.telemetry({ refused }),
-      (r) => report("calibrate-distortion", `Mirror target refused: ${r.detail ?? r.fault}`, "warning"),
-    );
-
     function pushTarget(): void {
-      if (!lease || !motion?.calibrated || !motionNode().connected) return;
-      try {
-        lease.follow("both", centerAngle ? { angles: centerAngle } : { volts: ORIGIN });
-        refusals.accept("both");
-      } catch (error) {
-        refusals.refuse("both", error);
-      }
+      if (!lease || !motion?.aimable) return;
+      motion.follow("both", centerAngle ? { angles: centerAngle } : { volts: ORIGIN });
       const pose = lease.poseAt(hostNowNs());
       const volts = (eye: EyePose | null) => eye?.mirror?.volts ?? eye?.volts ?? ORIGIN;
       s.telemetry({ mirror: pose ? { left: volts(pose.left), right: volts(pose.right) } : null });
@@ -242,6 +231,7 @@ export default function calibrateDistortionSession(
       // Park at origin until the first center detection retargets the mirrors.
       motion = useMotionLease(scope, {
         owner: "calibrate-distortion", from: nodeId.detect(t.leases.C.camera.serial), triple: t, aim: pushTarget,
+        refused: (refused) => s.telemetry({ refused }),
       });
       lease = motion.lease;
       scope.defer(() => {
@@ -305,7 +295,6 @@ export default function calibrateDistortionSession(
       idle() {
         centerAngle = null;
         s.resetTelemetry(["ready", "detection", "projection", "mirror"]);
-        refusals.reset();
       },
       commands: {
         async setTargetId({ role, id }) {

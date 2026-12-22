@@ -18,6 +18,7 @@ import {
 } from "@orchestrator/calibration";
 import { identityCalibration } from "@lib/motion-calibration";
 import { motionNode, type MotionLease } from "@orchestrator/motion-node";
+import { followWithRefusals } from "@orchestrator/motion-session";
 import { hostNowNs } from "@orchestrator/time-align";
 import { report } from "@orchestrator/diagnostics";
 import { startServo, type MarkerTracker, type Servo } from "@orchestrator/marker-tracker";
@@ -60,7 +61,6 @@ import { type Undistort } from "core/Vision";
 import type { EyePose, Pose } from "core/Motion";
 import type { Point2d } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
-import { eyeRefusals } from "@lib/mirror-refusal";
 import { calibrateExtrinsic, type ExtrinsicRecord } from "./contract";
 import { computeFinStats, createDataSet, MIN_FIT_SAMPLES } from "./dataset";
 
@@ -189,19 +189,10 @@ export default function calibrateExtrinsicSession(
       if (s.state.step === "PRV") follow(previewVolt);
     }
 
-    const refusals = eyeRefusals(
-      (refused) => s.telemetry({ refused }),
-      (r) => report("calibrate-extrinsic", `Mirror target refused: ${r.detail ?? r.fault}`, "warning"),
-    );
+    const refusals = followWithRefusals("calibrate-extrinsic", (refused) => s.telemetry({ refused }));
 
     function follow(target: { l: Pos; r: Pos }): void {
-      if (!motion || !motionNode().connected) return;
-      try {
-        motion.follow("both", { volts: [target.l, target.r] });
-        refusals.accept("both");
-      } catch (error) {
-        refusals.refuse("both", error);
-      }
+      if (motion && motionNode().connected) refusals.follow(motion, "both", { volts: [target.l, target.r] });
     }
 
     function mirrorVolts(eye: EyePose | null | undefined): Pos | null {

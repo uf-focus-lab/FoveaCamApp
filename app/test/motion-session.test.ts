@@ -23,7 +23,7 @@ vi.mock("@orchestrator/calibration", () => ({
   },
 }));
 
-import { keepLeaseCalibrated } from "@orchestrator/motion-session";
+import { followWithRefusals, keepLeaseCalibrated } from "@orchestrator/motion-session";
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
@@ -127,5 +127,19 @@ describe("keepLeaseCalibrated", () => {
     expect(lease.setCalibration).not.toHaveBeenCalled();
     expect(h.loads[0]!.dispose).toHaveBeenCalled();
     expect(cal.ready).toBe(false);
+  });
+});
+
+describe("followWithRefusals", () => {
+  it("publishes a refused eye once and clears it on the next accepted follow", () => {
+    const published: unknown[] = [];
+    const follower = followWithRefusals("test", (refused) => published.push(refused));
+    let refuse = true;
+    const lease = { follow: vi.fn(() => { if (refuse) throw Object.assign(new Error("out"), { code: "Range" }); }) };
+    expect(follower.follow(lease as never, "L", { volts: { x: 0, y: 0 } })).toBe(false);
+    expect(follower.follow(lease as never, "L", { volts: { x: 0, y: 0 } })).toBe(false);
+    refuse = false;
+    expect(follower.follow(lease as never, "L", { volts: { x: 0, y: 0 } })).toBe(true);
+    expect(published).toEqual([{ L: { fault: "Range", detail: null }, R: null }, { L: null, R: null }]);
   });
 });
