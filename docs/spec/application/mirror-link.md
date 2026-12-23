@@ -173,17 +173,17 @@ Every offset is in radians in the WIDE angular frame, around the center ray `A0 
 Sawtooth and Snake ask for the kernel's minimum-time turns at a fixed period: the planner
 lengthens the rows to fill it, so the valid window is as large as the mirror allows.
 The sawtooth's row is sent with a placeholder flyback (`SAW_FLYBACK_US`, at most half
-the period) that the minimum-time return replaces. The sawtooth keeps its period exactly
-(`fastest: {periodUs, exact: true}`): a code read along the sweep holds still only at the
-emitter's period, so a sawtooth whose return cannot fit is refused, naming the period its
-turns take. Together a scan's repeated turns may leave no more ringing than half a
+the period) that the minimum-time return replaces. The planner keeps the period exactly:
+a code read along the sweep holds still only at the emitter's period. Together a scan's
+repeated turns may leave no more ringing than half a
 fovea pixel (`Tolerance::scan_d`, 3 d), below the mirror's jitter at rest, at every
 resonance its record allows; each sweep is exposed where the mirror is within that of its
-line. A snake whose turns cannot keep its
-period flies at the closest one the planner accepts, its quickest; the shape is
-unchanged and the readout shows the flown period and valid window. `scan()` is one call
-per eye: the planner finds the quickest period once per shape, calibration and profile.
-`scan()` returns each eye's `ScanTiming` (`sweeps`, `validFraction`, `fastest`).
+line. Where the turns do not fit the period, the planner
+flies the closest path the mirror's limits allow in it: turns that ring more, then a
+smaller amplitude about the same center. Neither is refused; both are reported.
+`scan()` returns each eye's `ScanTiming` (`sweeps`, `validFraction`, `fastest`, `reach`,
+`residualRad`), published as `scan_eyes[eye].residual` and `scan_scope[eye].residual`
+(§views).
 `appliedScan` takes the frame period, the sweeps, the exposure windows and the valid
 fraction from it; nothing is derived from the authored blanks.
 
@@ -248,15 +248,15 @@ other eye is untouched.
 
 ### Refusals {#refusals}
 
-A refusal from rest (Start) throws with a planner fault code
-and latches `scan_blocked` with the eye and fault. A refusal while running leaves the running
-scan untouched: a shape refused at once is never sent, and a transition the planner
-refuses later (`onFault`, kind `plan`, `detail` the fault) only takes the session's
-exposures and scan pipes back to the accepted scan. Both publish `scan_refused[eye] = {fault, keys}`, where `keys` are the
-shape keys edited since the accepted program. With no edited keys, Range marks the
-amplitude keys, Shape marks every shape key, and other faults mark the timing keys. The
-next accepted program clears it. A ring refused as Slew or Acceleration names in its
-detail the largest amplitude that eye draws (the planner's `largestAmpRad`).
+Only a path leaving the mirror's range (Range) or a malformed shape (Shape) is refused; a
+scan faster than the mirror can follow flies with a residual (§scan-patterns). A refusal
+from rest (Start) throws with the fault code and latches `scan_blocked` with the eye and
+fault. A refusal while running leaves the running scan untouched: a shape refused at once is
+never sent, and a transition the planner refuses later (`onFault`, kind `plan`, `detail` the
+fault) only takes the session's exposures and scan pipes back to the accepted scan. Both
+publish `scan_refused[eye] = {fault, keys}`, where `keys` are the shape keys edited since the
+accepted program, else the amplitude keys for Range and every shape key for Shape. The next
+accepted program clears it.
 
 Stop cancels the exposures, returns the eyes to `follow`, and restores the cameras.
 Failures in one eye never skip cleanup of the other eye or the camera restore. Losing
@@ -760,11 +760,14 @@ background suppression. Sawtooth's scope supports resizing or translating the no
 window within the sweep: ←/→ steps by 0.1% of the period (1% with Shift).
 Its commanded voltage trace and the applied timing remain available alongside
 the nominal window. Sawtooth has an axis dial like Ring, and no return control (the
-planner's turn is minimum-time). The timing row ends with the planner's valid fraction in %
-(`title` "Valid window"); idle it reads "—" (`title` "Valid window · planned when the scan
-starts"). The scope's applied band is the planner's sweeps. A refused
-program outlines the causing controls in `--danger`, and their `title` is the fault
-name (§refusals).
+planner's turn is minimum-time). The timing row ends with three readouts, each "—" while
+idle: **Valid** (the planner's valid fraction), **Ringing** (the largest predicted path
+error in the valid window, in fovea pixels, or mdeg without a fovea focal length) and
+**Amplitude** (flown as a share of the amplitude asked). Ringing is amber (`--warn`) past
+the planner's scan tolerance, Amplitude below 100 %. The scope draws the path as flown and
+its applied band is the planner's sweeps. A program leaving the mirror's range outlines the
+causing controls in `--danger`, and their `title` is the fault name
+(§refusals).
 
 **Alternating.** The boolean `alternating` defaults to false and applies only to
 named Sawtooth scans. A per-eye native stream computes signed contrast from
@@ -824,7 +827,8 @@ commanded angles for display only, over the controller's `differentialVolts` ran
 
 **Scanning.** Each eye runs `lease.scan(eye, {shape, center: {angles}}, {phaseAnchorNs})`.
 The center is that eye's own angles for the aimed ray. The kernel plans the path, its
-flyback and transitions, and refuses what the mirror cannot do (§refusals). The anchor
+flyback and transitions, flies them as near as the mirror can and refuses only what
+leaves its range (§refusals). The anchor
 is `reference + phaseUs × 1000 + lockOffsetNs`. Optical lock changes only
 `lockOffsetNs`, so the path and its exposures move together.
 
@@ -961,8 +965,8 @@ Hardware-gated checks (`docs/spec/controller/rig.md` "MirrorLink scan pass"):
   give, and each exposure window sits inside a constant-speed sweep on the scope.
 - **Sawtooth axis.** Turning the axis dial rotates the sweep on the wide view.
 - **Optical lock.** The Snake stack stays assembled (no restart) through lock steps.
-- **Refusals.** Push amplitude or frequency past the planner's limit. The
-  causing control shows the fault, and the previous scan keeps running.
+- **Residual.** Push amplitude or frequency past what the mirror can follow. The scan
+  keeps running at its period; Ringing and Amplitude turn amber.
 - **Exposure window.** On a scope, the strobe width matches each window's pulse and
   starts at its offset into the period.
 - **Live edits.** A burst of edits never stops the scan and replans at most once per

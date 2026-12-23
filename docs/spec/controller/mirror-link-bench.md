@@ -32,8 +32,8 @@ Stop as soon as a step disagrees, and keep the tray warnings and the controller 
 2. **Sawtooth.** Switch to Sawtooth. The sweep follows the axis dial, the valid
    percentage is the planner's (fastest return), and the window sits inside the sweep.
 3. **Snake + optical lock** on the LED-strip checker. The lock reaches `locked`.
-4. **Refusals.** Raise the amplitude until the control turns red. The tooltip names
-   the fault, and the scan keeps running the previous program.
+4. **Residual.** Raise the amplitude at 50 Hz to 2°. The scan keeps running at its
+   period, and **Ringing** and **Amplitude** turn amber.
 5. **Live edits.** Drag every control for a minute. There are no stops and no
    exposure gaps.
 6. **Stall, restore, capture**, as in `rig.md`.

@@ -20,7 +20,7 @@ import type { RingReadout } from "@lib/ring-code";
 import { createDecoderEyeMerger, createDecoderEyePacker } from "@lib/decoder-transport";
 import { DEFAULT_AUTO_VERGENCE_TIMEOUT_S } from "./vergence-timeout";
 import type { PreviewCapture } from "@lib/capture-preview";
-import type { ScanScope } from "./scan-program";
+import type { ScanResidual, ScanScope } from "./scan-program";
 import type { CheckerReadout } from "@lib/checker-decoder";
 import type { DecoderCellId, DecoderInspection, DecoderInspectionRequest } from "@lib/decoder-inspection";
 import type { CheckerCollectionProgress } from "./checker-collections";
@@ -63,6 +63,8 @@ export type ScanTelemetry = {
   valid_fraction: number;
   /** The planner's minimum-time turns drew the sweeps. */
   fastest: boolean;
+  /** What the planner's drawing leaves of the scan asked for. */
+  residual: ScanResidual;
   exposure_mode: "TriggerWidth" | "Timed";
   exposure_us: { L: number; R: number };
   frame_rate: { L: number; R: number };
@@ -70,8 +72,8 @@ export type ScanTelemetry = {
   mismatch_reason: string | null;
 };
 
-/** A program the planner refused, and the profile keys whose edit caused it.
- *  The previous program keeps running. */
+/** A program leaving the mirror's range, and the profile keys whose edit
+ *  caused it. The previous program keeps running. */
 /** `fault`: the planner fault name; `detail`: a readable reason when the host knows one. */
 export type ScanRefusal = { fault: string; keys: string[]; detail?: string };
 

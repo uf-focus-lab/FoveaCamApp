@@ -38,25 +38,26 @@ import { createDecoderEyeMerger } from "../lib/decoder-transport";
 
 // --- controllable seams (hoisted for the vi.mock factories) -----------------
 
-type Program = { shape: Record<string, any>; center?: { angles: Point2d }; fastest?: { periodUs: number; exact?: boolean } };
+type Program = { shape: Record<string, any>; center?: { angles: Point2d }; fastest?: { periodUs: number } };
 type ScanCall = { eye: string; program: Program; phaseAnchorNs: bigint };
 type ExposeCall = { id: number; cameras: string[]; pulseUs: number; atNs: bigint; everyUs: number; slot?: number; program?: number };
 
 /** The fake planner's minimum-time turns. */
 const TURN_US = 1000, BACK_US = 3000;
 /** What the fake planner draws: a ring sweeps its whole orbit; fastest rows fill the period between fixed turns. */
+const LEFT = { reach: .9, toleranceD: 60, residualD: 55, residualRad: 4e-4 };
 function fakeTiming(program: Program) {
   const shape = program.shape;
   if (shape.kind === "ring")
     return { periodUs: shape.periodUs, rows: 0, rowUs: shape.periodUs, turnUs: 0, backUs: 0,
-      sweeps: [{ startUs: 0, lengthUs: shape.periodUs }], validFraction: 1, fastest: false };
+      sweeps: [{ startUs: 0, lengthUs: shape.periodUs }], validFraction: 1, fastest: false, ...LEFT };
   const rows = shape.rows as number;
   const periodUs = program.fastest?.periodUs ?? rows * (shape.rowUs + shape.blankUs) + shape.flybackUs;
   const turnUs = program.fastest ? TURN_US : shape.blankUs;
   const rowUs = program.fastest ? Math.floor((periodUs - (rows - 1) * TURN_US - BACK_US) / rows) : shape.rowUs;
   return { periodUs, rows, rowUs, turnUs, backUs: periodUs - rows * rowUs - (rows - 1) * turnUs,
     sweeps: Array.from({ length: rows }, (_, k) => ({ startUs: k * (rowUs + turnUs), lengthUs: rowUs })),
-    validFraction: rows * rowUs / periodUs, fastest: !!program.fastest };
+    validFraction: rows * rowUs / periodUs, fastest: !!program.fastest, ...LEFT };
 }
 
 const ctl = vi.hoisted(() => ({
@@ -72,7 +73,7 @@ const ctl = vi.hoisted(() => ({
     calibrations: 0,
     links: [] as Array<{ camera: string; sink: string; unlinked: boolean }>,
     /** A planner refusal code for the next scan calls (thrown synchronously). */
-    refuse: null as null | ((call: ScanCall) => string | { code: string; shortestPeriodUs?: number; largestAmpRad?: number } | null),
+    refuse: null as null | ((call: ScanCall) => string | null),
     /** The period the planner flies a `fastest` call at, when not the one asked. */
     flies: null as null | ((call: ScanCall) => number | null),
     readouts: [] as unknown[],
@@ -113,11 +114,8 @@ vi.mock("@orchestrator/motion-node", () => {
     follow: (eye: string, target: Record<string, any>) => void m.follows.push({ eye, target: structuredClone(target) }),
     scan: (eye: string, program: Program, opts: { phaseAnchorNs: bigint }) => {
       const call = { eye, program: structuredClone(program), phaseAnchorNs: opts.phaseAnchorNs };
-      const refusal = m.refuse?.(call);
-      if (refusal) {
-        const { code, ...named } = typeof refusal === "string" ? { code: refusal } : refusal;
-        throw Object.assign(new Error(`planner refused: ${code}`), { code, ...named });
-      }
+      const code = m.refuse?.(call);
+      if (code) throw Object.assign(new Error(`planner refused: ${code}`), { code });
       m.scans.push(call);
       const flown = m.flies?.(call);
       const timing = fakeTiming(flown ? { ...program, fastest: { periodUs: flown } } : program);
@@ -739,20 +737,23 @@ describe("streamed scans", () => {
 
   it("refuses with no camera armed when the planner refuses the start", async () => {
     const h = await harness();
-    ctl.motion.refuse = call => call.eye === "R" ? "Slew" : null;
+    ctl.motion.refuse = call => call.eye === "R" ? "Range" : null;
     expect(await h.call("startScan")).toBe(false);
     await settle();
-    expect(h.tele.scan_blocked).toMatchObject({ kind: "refused", text: "R Slew" });
-    expect(h.tele.scan_refused.R).toEqual({ fault: "Slew", keys: ["scan_hz", "scan_ratio", "scan_axis_deg"], detail: "planner refused: Slew" });
+    expect(h.tele.scan_blocked).toMatchObject({ kind: "refused", text: "R Range" });
+    expect(h.tele.scan_refused.R).toEqual({ fault: "Range", keys: ["scan_amp"], detail: "planner refused: Range" });
     expect(h.triple.leases.R.camera.features.TriggerMode).toBe("Off");
   });
 
-  it("names the largest ring the refused eye draws", async () => {
-    const h = await harness({ state: { scan_mode: "ellipse" } });
-    ctl.motion.refuse = call => call.eye === "L" ? { code: "Slew", largestAmpRad: 1.41 * Math.PI / 180 } : null;
-    expect(await h.call("startScan")).toBe(false);
-    expect(h.tele.scan_refused.L.detail).toBe("planner refused: Slew · largest 1.41°");
-    expect(h.tele.scan_blocked.title).toContain("largest 1.41°");
+  it("reports what the planner's drawing leaves of the scan, per eye", async () => {
+    const h = await harness({ state: { scan_mode: "sawtooth" } });
+    expect(await h.call("startScan")).toBe(true);
+    await settle(30);
+    for (const eye of ["L", "R"]) {
+      expect(h.tele.scan_refused[eye]).toBeNull();
+      expect(h.tele.scan_eyes[eye].residual).toMatchObject({ reach: .9, errorRad: 4e-4, clean: false });
+      expect(h.tele.scan_scope[eye].residual).toEqual(h.tele.scan_eyes[eye].residual);
+    }
   });
 
   it("replans a live edit without a stop: coalesced, same reference, new exposures", async () => {
@@ -801,11 +802,11 @@ describe("streamed scans", () => {
     await settle(30);
     expect(h.lastScan("L")!.program.shape.periodUs).toBe(50_000);
     const scans = ctl.motion.scans.length;
-    h.fault({ source: "planner", kind: "plan", lane: "L", detail: "Accel", index: null });
+    h.fault({ source: "planner", kind: "plan", lane: "L", detail: "Range", index: null });
     await settle(30);
     expect(ctl.motion.scans).toHaveLength(scans);
     expect(ctl.motion.exposes.filter(e => e.cameras[0] === "L").at(-1)).toMatchObject({ everyUs: 200_000, pulseUs: 100_000 });
-    expect(h.tele.scan_refused.L).toEqual({ fault: "Accel", keys: ["scan_hz"] });
+    expect(h.tele.scan_refused.L).toEqual({ fault: "Range", keys: ["scan_hz"] });
     expect(h.tele.scan_eyes.L.hz).toBe(10);
     expect(h.tele.scan_eyes.R.hz).toBe(20);
   });
@@ -815,7 +816,7 @@ describe("streamed scans", () => {
     expect(h.tele.scan_scope.L.validFraction).toBeNull();
     expect(await h.call("startScan")).toBe(true);
     const program = h.lastScan("L")!.program;
-    expect(program.fastest).toEqual({ periodUs: 100_000, exact: true });
+    expect(program.fastest).toEqual({ periodUs: 100_000 });
     expect(program.shape).toMatchObject({ kind: "raster", rows: 1, ampXRad: DEG, ampYRad: 0 });
     expect(program.shape.axisRad).toBeCloseTo(30 * DEG);
     const sweepUs = 100_000 - BACK_US;

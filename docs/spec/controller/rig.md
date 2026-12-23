@@ -186,11 +186,11 @@ pulse is the exposure window (`ExposureMode = TriggerWidth`, else Timed).
   mirror path and the exposures stay in step.
 - **Path vs. amplitude across frequency.** With a point source, run the Ring
   at ratio 1 at 5 / 20 / 50 / 100 Hz with fixed amplitude and measure the
-  realized radius. Above the planner's limits the scan is refused rather than
-  attenuated.
-- **Refusals.** Push the amplitude or frequency up until the planner refuses. The causing control turns red, its tooltip names
-  the fault (Range / Slew / Accel / Shape), and the previous scan keeps running
-  with no pause. The next accepted edit clears the outline.
+  realized radius. Above the planner's limits the radius shrinks to
+  the **Amplitude** share the timing row shows.
+- **Residual.** Push the amplitude or frequency past what the mirror can follow.
+  The scan keeps running at its exact period, and **Ringing** and **Amplitude**
+  turn amber with what is left.
 - **Live edits.** Drag steer, amplitude, ratio and axis for a minute while
   scanning. The scan never stops, replans are at most one per 100 ms, and
   exposures keep their phase.

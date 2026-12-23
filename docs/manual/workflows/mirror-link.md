@@ -186,10 +186,11 @@ The camera closes for the final row blank and flyback.
   separate clocks.
 
 The scope shows the mirror's angular offset in degrees and the camera exposures.
-The motion planner plans the path between rows, the turns and the flyback. If a setting
-is beyond what the mirror can do, the control that caused it turns red. Its tooltip
-names the reason (**Range**, **Slew**, **Accel** or **Shape**), and the previous scan
-keeps running. Check optical speed using evenly spaced flashes. If their spacing
+The motion planner plans the path between rows, the turns and the flyback. A scan faster than
+the mirror can follow still runs at its period, as close to the plan as the mirror gets:
+**Ringing** gives the largest path error left in the valid window and **Amplitude** the
+share of the asked amplitude flown, both amber when the plan is not met. A path beyond the
+mirror's range turns its control red, and the previous scan keeps running. Check optical speed using evenly spaced flashes. If their spacing
 shrinks at the edges, shorten the illuminated interval and give that time to the
 blank. Snake is available in MirrorLink only. The Pixels and Checker decoders stay
 inactive for this pattern.
@@ -244,13 +245,14 @@ For the other patterns, follow these steps.
    the button shows the running mode, frequency, windows and valid percentage. Hover
    it for the exposure counts.
 6. Adjust settings while it runs. The scan never pauses for an edit: the planner
-   moves the mirror smoothly onto the new path, and the other eye is untouched. A setting the
-   mirror cannot reach turns its control red and leaves the running scan as it was.
+   moves the mirror smoothly onto the new path, and the other eye is untouched. A setting beyond
+   the mirror's range turns its control red and leaves the running scan as it was.
 7. Press **Stop Scan** to end both eyes' scans. The cameras return to preview and
    the mirrors return to the aiming center.
 
-At high frequency the planner refuses a path the mirror cannot follow, instead
-of letting it shrink. Pick the highest frequency that is accepted.
+At high frequency the mirror flies a path it cannot follow in full with more ringing or
+at a smaller amplitude. Pick the highest frequency whose **Ringing** and **Amplitude**
+you accept.
 
 The position pads under the fovea views draw the commanded path in volt space. The
 path is faint before the scan and solid while it runs. The round marker marks the

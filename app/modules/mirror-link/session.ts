@@ -73,6 +73,7 @@ import {
   nominalScan,
   planPath,
   refusalFor,
+  scanResidual,
   scanProgram,
   scanScope,
   scanWindowPaths,
@@ -388,6 +389,9 @@ export default function mirrorLinkSession(
       return { scan: nominalScan(plan), applied: false };
     }
 
+    /** Focal length of each fovea at neutral aim, in its frame's pixels. */
+    const foveaFocalPx: Record<Eye, number | null> = { L: null, R: null };
+
     const refusals: Record<Eye, ScanRefusal | null> = { L: null, R: null };
     function setRefusal(side: Eye, refusal: ScanRefusal | null): void {
       if (JSON.stringify(refusals[side]) === JSON.stringify(refusal)) return;
@@ -450,7 +454,10 @@ export default function mirrorLinkSession(
         scan_zone_px: zonePx,
         scan_window_px: windowPx,
         scan_center_px: centerPx,
-        scan_scope: { L: scanScope(drawn.L.scan, drawn.L.applied), R: scanScope(drawn.R.scan, drawn.R.applied) },
+        scan_scope: {
+          L: scanScope(drawn.L.scan, drawn.L.applied, foveaFocalPx.L),
+          R: scanScope(drawn.R.scan, drawn.R.applied, foveaFocalPx.R),
+        },
       });
       aim();
       scheduleReplace();
@@ -759,8 +766,8 @@ export default function mirrorLinkSession(
     }
 
     /** Stream `plan` on `side`: the planner's drawing of it, or the refusal
-     *  that leaves the running program untouched. A snake whose turns cannot
-     *  keep its period flies at the shortest period they can. */
+     *  of a path leaving the mirror's range, which leaves the running program
+     *  untouched. */
     async function playEye(side: Eye, plan: EyeScanPlan, center: Point2d, anchorNs: bigint, accepted: ScanProfile | null):
         Promise<{ applied: AppliedScan; refusal: null } | { applied: null; refusal: ScanRefusal }> {
       motion!.lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
@@ -770,10 +777,9 @@ export default function mirrorLinkSession(
         if (!timing) throw new Error(`the planner drew no ${side} scan`);
         return { applied: appliedScan(plan, timing, readoutUs(side)), refusal: null };
       } catch (e) {
-        const error = e as { code?: unknown; message?: unknown; largestAmpRad?: unknown };
+        const error = e as { code?: unknown; message?: unknown };
         if (typeof error.code !== "string") throw e;
-        const largest = typeof error.largestAmpRad === "number" ? ` · largest ${(error.largestAmpRad * 180 / Math.PI).toFixed(2)}°` : "";
-        return { applied: null, refusal: { ...refusalFor(error.code, plan.profile, accepted), detail: String(error.message ?? "") + largest } };
+        return { applied: null, refusal: { ...refusalFor(error.code, plan.profile, accepted), detail: String(error.message ?? "") } };
       }
     }
 
@@ -1022,6 +1028,7 @@ export default function mirrorLinkSession(
           windows: applied.windows.map(w => ({ t_offset_us: w.tOffsetUs, pulse_us: w.pulseUs })),
           valid_fraction: applied.validFraction,
           fastest: applied.timing.fastest,
+          residual: scanResidual(applied.timing, foveaFocalPx[side]),
           exposure_mode: timing.exposure_mode,
           exposure_us: { L: side === "L" ? timing.exposure_us : 0, R: side === "R" ? timing.exposure_us : 0 },
           frame_rate: { L: side === "L" ? timing.frame_rate : 0, R: side === "R" ? timing.frame_rate : 0 },
@@ -2294,6 +2301,7 @@ export default function mirrorLinkSession(
             const camera = t.leases[side].camera;
             const size = { width: camera.getFeatureInt("Width"), height: camera.getFeatureInt("Height") };
             const model = deriveFoveaIntrinsics(t.undistort, { x: 0, y: 0 }, zoom, size);
+            foveaFocalPx[side] = model.f.x;
             fallback = {
               x: verticalScanFov(model.f.x, size.width) ?? NaN,
               y: verticalScanFov(model.f.y, size.height) ?? NaN,

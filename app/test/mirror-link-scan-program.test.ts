@@ -14,7 +14,7 @@ import {
 const DEG = Math.PI / 180;
 const profile = (patch: Partial<ScanProfile> = {}): ScanProfile => ({ ...DEFAULT_SCAN_PROFILE, ...patch });
 const timing = (patch: Partial<ScanTiming>): ScanTiming => ({
-  periodUs: 0, rows: 1, rowUs: 0, turnUs: 0, backUs: 0, sweeps: [], validFraction: 0, fastest: true, ...patch,
+  periodUs: 0, rows: 1, rowUs: 0, turnUs: 0, backUs: 0, sweeps: [], validFraction: 0, fastest: true, reach: 1, toleranceD: 3, residualD: 0, residualRad: 0, ...patch,
 });
 
 describe("ring", () => {
@@ -36,7 +36,7 @@ describe("sawtooth", () => {
   const drawn = appliedScan(plan, timing({ periodUs: 100_000, rowUs: 96_000, backUs: 4000, sweeps: [{ startUs: 1000, lengthUs: 94_000 }], validFraction: .94 }));
 
   it("asks for the fastest return at the frame period, along its axis", () => {
-    expect(scanProgram(plan, { x: 0, y: 0 }).fastest).toEqual({ periodUs: 100_000, exact: true });
+    expect(scanProgram(plan, { x: 0, y: 0 }).fastest).toEqual({ periodUs: 100_000 });
     expect(plan.shape).toMatchObject({ kind: "raster", rows: 1, ampXRad: 2 * DEG, ampYRad: 0, axisRad: 90 * DEG });
   });
 
@@ -91,13 +91,26 @@ describe("programs and scope", () => {
 });
 
 describe("refusals", () => {
-  it("names the edited shape controls, else the fault's own controls", () => {
+  it("names the edited shape controls, else the amplitudes of a path out of range or the whole shape", () => {
     const accepted = profile({ scan_mode: "ellipse" });
-    expect(refusalFor("Slew", { ...accepted, scan_hz: 300 }, accepted)).toEqual({ fault: "Slew", keys: ["scan_hz"] });
+    expect(refusalFor("Range", { ...accepted, scan_axis_deg: 45 }, accepted)).toEqual({ fault: "Range", keys: ["scan_axis_deg"] });
     expect(refusalFor("Range", accepted, null)).toEqual({ fault: "Range", keys: ["scan_amp"] });
-    expect(refusalFor("Accel", profile({ scan_mode: "sawtooth" }), null))
-      .toEqual({ fault: "Accel", keys: ["scan_hz", "scan_axis_deg"] });
     expect(refusalFor("Shape", profile({ scan_mode: "zigzag" }), null).keys).toContain("zigzag_rows");
+  });
+});
+
+describe("residual", () => {
+  const plan = eyeScanPlan(profile({ scan_mode: "sawtooth", scan_hz: 50, scan_amp: 2 }));
+  const flown = (patch: Partial<ScanTiming>) =>
+    appliedScan(plan, timing({ periodUs: 20_000, rowUs: 11_400, backUs: 8600, sweeps: [{ startUs: 0, lengthUs: 10_000 }], validFraction: .5, ...patch }));
+
+  it("draws the size the planner flew and reports it with the path error in pixels", () => {
+    const full = flown({}), part = flown({ reach: .9, toleranceD: 500, residualD: 480, residualRad: 3e-3 });
+    const peak = (scan: typeof full) => Math.max(...scanScope(scan, true).points.map(p => Math.hypot(p.x, p.y)));
+    expect(peak(part) / peak(full)).toBeCloseTo(.9, 6);
+    expect(scanScope(part, true, 10_000).residual).toEqual({ reach: .9, errorRad: 3e-3, errorPx: 30, clean: false });
+    expect(scanScope(full, true).residual).toEqual({ reach: 1, errorRad: 0, errorPx: null, clean: true });
+    expect(scanScope(full, false).residual).toBeNull();
   });
 });
 

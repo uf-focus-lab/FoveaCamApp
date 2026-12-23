@@ -33,6 +33,12 @@ const ring = computed(() => state.value.scan_mode === 'ellipse');
 const sawtooth = computed(() => state.value.scan_mode === 'sawtooth');
 const cameraRate = computed(() => 1e6 / (2 * sweepUs(frequency.value)));
 const validFraction = computed(() => props.scope?.validFraction ?? null);
+const residual = computed(() => props.scope?.residual ?? null);
+const ringing = computed(() => {
+  const r = residual.value;
+  if (!r) return '—';
+  return r.errorPx === null ? `${(r.errorRad * 180_000 / Math.PI).toFixed(1)} mdeg` : `${r.errorPx.toFixed(1)} px`;
+});
 const refusal = computed(() => props.refused ? refusedTitle(props.refused.fault, props.refused.detail) : null);
 const refusedKey = (key: string) => props.refused?.keys.includes(key) ? refusal.value : null;
 const invalid = (key: string) => refusedKey(key) ? 'true' : undefined;
@@ -76,7 +82,9 @@ const frequencyHint = computed(() => {
     <div class="timing-row">
       <span v-if="ring">Camera {{ Number(cameraRate.toFixed(SCAN_HZ_DIGITS)) }} fps · Exposure 1 orbit</span>
       <StateGlyph class="refusal" :class="{ hidden: !refusal }" state="warning" :title="refusal ?? undefined" />
-      <span class="valid" :class="{ 'ui-refused': refused }" :title="refusal ?? (validFraction === null ? 'Valid window · planned when the scan starts' : 'Valid window')">{{ validFraction === null ? '—' : `${(validFraction * 100).toFixed(1)}%` }}</span>
+      <span class="readout" :class="{ 'ui-refused': refused }" :title="refusal ?? (validFraction === null ? 'Valid window · planned when the scan starts' : 'Valid window')">Valid <b>{{ validFraction === null ? '—' : `${(validFraction * 100).toFixed(1)}%` }}</b></span>
+      <span class="readout ringing" :class="{ loose: residual && !residual.clean }" title="Largest predicted path error in the valid window, ringing included">Ringing <b>{{ ringing }}</b></span>
+      <span class="readout" :class="{ loose: residual && residual.reach < 1 }" title="Amplitude flown, of the amplitude asked">Amplitude <b>{{ residual ? `${(residual.reach * 100).toFixed(0)}%` : '—' }}</b></span>
     </div>
     <ScanScope :state="state" :scope="scope" :timed="timed" :eye="eye" :fixed-window="zigzag || ring" @patch="emit('patch', $event)" />
   </div>
@@ -88,8 +96,11 @@ const frequencyHint = computed(() => {
 .direction-options { display:flex; flex-wrap:wrap; align-items:center; gap:.4em .65em; margin-inline-start:auto; }
 .check-row { display:flex; align-items:center; gap:.4em; font-size:.75em; white-space:nowrap; }
 .frequency-value { font-variant-numeric:tabular-nums; }
-.timing-row { display:flex; gap:.65em; font-size:.75em; color:var(--text-muted); font-variant-numeric:tabular-nums; }
+.timing-row { display:flex; flex-wrap:wrap; gap:.2em .65em; font-size:.75em; color:var(--text-muted); font-variant-numeric:tabular-nums; }
 .refusal { margin-inline-start:auto; }
+.readout { white-space:nowrap; b { display:inline-block; min-width:4ch; font-weight:inherit; text-align:end; color:var(--text); } }
+.ringing b { min-width:8ch; }
+.loose b { color:var(--warn); }
 .hidden { visibility:hidden; }
 .parameters :deep(.range-slider-control) { margin:0; --range-slider-hit:2px; font-size:.78em; }
 @media (max-width: 520px) {

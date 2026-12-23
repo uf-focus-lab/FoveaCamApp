@@ -28,7 +28,8 @@ export type StatusView = {
   title: string;
 };
 
-/** Planner refusals: the `code` of a refused command, the `detail` of a plan fault. */
+/** Planner faults: the `code` of a refused command (a path out of range or a
+ *  malformed shape), the `detail` of a plan fault. */
 export type PlannerFaultName = "Range" | "Slew" | "Accel" | "Shape" | "Join" | "Duration" | "Accuracy" | "Late";
 
 export const FAULT_REASON: Record<PlannerFaultName, string> = {

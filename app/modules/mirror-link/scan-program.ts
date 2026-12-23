@@ -23,8 +23,8 @@ export type EyeScanPlan = {
   profile: ScanProfile;
   mode: ScanMode;
   shape: Shape;
-  /** Snake/raster: minimum-time turns that keep `periodUs`; `exact` refuses any other. */
-  fastest?: { periodUs: number; exact?: boolean };
+  /** Snake/raster: minimum-time turns that keep `periodUs`. */
+  fastest?: { periodUs: number };
   /** Frame period: the exposure pattern repeats every `periodUs`. */
   periodUs: number;
   /** Shape phase zero, after the run's phase reference. */
@@ -46,6 +46,28 @@ export type AppliedScan = {
   validFraction: number;
 };
 
+/** What the planner's drawing leaves of the scan asked for. */
+export type ScanResidual = {
+  /** Size drawn as a part of the size asked for. */
+  reach: number;
+  /** The mirror's largest predicted departure from its path inside the sweeps. */
+  errorRad: number;
+  /** In fovea pixels; null without a fovea focal length. */
+  errorPx: number | null;
+  /** At its size and within the planner's own tolerance (SCAN_TOLERANCE_D). */
+  clean: boolean;
+};
+
+/** The planner's scan tolerance, d (kernel `Tolerance::scan_d`): half a fovea pixel. */
+export const SCAN_TOLERANCE_D = 3;
+
+export function scanResidual({ reach, residualRad, toleranceD }: ScanTiming, focalPx: number | null): ScanResidual {
+  return {
+    reach, errorRad: residualRad, errorPx: focalPx === null ? null : residualRad * focalPx,
+    clean: reach === 1 && toleranceD <= SCAN_TOLERANCE_D,
+  };
+}
+
 /** The offset path over one frame period, in degrees, with its windows; `applied` once the planner drew it. */
 export type ScanScope = {
   periodUs: number;
@@ -53,6 +75,7 @@ export type ScanScope = {
   markers: WindowMarker[];
   sweeps: Sweep[];
   validFraction: number | null;
+  residual: ScanResidual | null;
 };
 
 /** The sawtooth's placeholder flyback: `fastest` replaces it with the
@@ -84,7 +107,7 @@ export function eyeScanPlan(p: ScanProfile): EyeScanPlan {
         kind: "raster", rows: 1, rowUs: periodUs - flybackUs, blankUs: 0, flybackUs,
         ampXRad: p.scan_amp * DEG, ampYRad: 0, axisRad: p.scan_axis_deg * DEG,
       },
-      fastest: { periodUs, exact: true },
+      fastest: { periodUs },
       periodUs,
       phaseUs: phaseShiftUs(periodUs, p.scan_phase),
       hz: p.scan_hz,
@@ -163,6 +186,8 @@ export function appliedScan(plan: EyeScanPlan, timing: ScanTiming, readoutUs = 0
   return { plan, timing, periodUs, sweeps, windows, validFraction: timing.validFraction * timing.periodUs / periodUs };
 }
 
+const EXACT = { fastest: false, reach: 1, toleranceD: 0, residualD: 0, residualRad: 0 };
+
 /** What the drawing assumes before the planner answers: the authored rows,
  *  an instant sawtooth return, a whole-orbit ring sweep. */
 export function nominalTiming(plan: EyeScanPlan): ScanTiming {
@@ -173,26 +198,26 @@ export function nominalTiming(plan: EyeScanPlan): ScanTiming {
     return {
       periodUs, rows, rowUs, turnUs: p.zigzag_row_blank_us, backUs: periodUs - rows * strideUs + p.zigzag_row_blank_us,
       sweeps: Array.from({ length: rows }, (_, k) => ({ startUs: k * strideUs, lengthUs: rowUs })),
-      validFraction: rows * rowUs / periodUs, fastest: false,
+      validFraction: rows * rowUs / periodUs, ...EXACT,
     };
   }
   const periodUs = plan.mode === "ellipse" ? plan.periodUs / 2 : plan.periodUs;
   return {
     periodUs, rows: plan.mode === "ellipse" ? 0 : 1, rowUs: periodUs, turnUs: 0, backUs: 0,
-    sweeps: [{ startUs: 0, lengthUs: periodUs }], validFraction: 1, fastest: false,
+    sweeps: [{ startUs: 0, lengthUs: periodUs }], validFraction: 1, ...EXACT,
   };
 }
 
 /** The offset (rad) at `tUs` into the frame period of a drawn scan. */
 export function scanOffsetAt(scan: AppliedScan, tUs: number): Point2d {
-  const { plan, sweeps } = scan;
+  const { plan, sweeps, timing: { reach } } = scan;
   const p = plan.profile;
   const t = ((tUs % scan.periodUs) + scan.periodUs) % scan.periodUs;
   if (plan.mode === "ellipse")
-    return patternOffset("ellipse", t / scan.timing.periodUs, p.scan_axis_deg, p.scan_amp, p.scan_ratio);
+    return patternOffset("ellipse", t / scan.timing.periodUs, p.scan_axis_deg, p.scan_amp * reach, p.scan_ratio);
   const snake = plan.mode === "zigzag";
-  const ax = (snake ? p.zigzag_amp_x : p.scan_amp) * DEG;
-  const ay = snake ? p.zigzag_amp_y * DEG : 0;
+  const ax = (snake ? p.zigzag_amp_x : p.scan_amp) * reach * DEG;
+  const ay = snake ? p.zigzag_amp_y * reach * DEG : 0;
   const rows = sweeps.length;
   const startX = (k: number) => (snake && k % 2 ? ax : -ax);
   const rowY = (k: number) => (rows === 1 ? 0 : ay * (2 * k / (rows - 1) - 1));
@@ -247,8 +272,8 @@ export function scanWindowPaths(scan: AppliedScan, n: number): Point2d[][] {
   });
 }
 
-/** The scope of a drawn scan; `applied` false draws the nominal timing with no valid fraction. */
-export function scanScope(scan: AppliedScan, applied: boolean, samples = 96): ScanScope {
+/** The scope of a drawn scan; `applied` false draws the nominal timing with no valid fraction or residual. */
+export function scanScope(scan: AppliedScan, applied: boolean, focalPx: number | null = null, samples = 96): ScanScope {
   const knots = scan.sweeps.flatMap(s => [s.startUs, s.startUs + s.lengthUs]);
   const times = [...new Set([
     ...Array.from({ length: samples }, (_, k) => (k * scan.periodUs) / samples),
@@ -263,6 +288,7 @@ export function scanScope(scan: AppliedScan, applied: boolean, samples = 96): Sc
     markers: scan.windows.map((w) => ({ ...w })),
     sweeps: applied ? scan.sweeps : [],
     validFraction: applied ? scan.validFraction : null,
+    residual: applied ? scanResidual(scan.timing, focalPx) : null,
   };
 }
 
@@ -271,29 +297,27 @@ export function nominalScan(plan: EyeScanPlan): AppliedScan {
   return appliedScan(plan, nominalTiming(plan));
 }
 
-const MODE_KEYS: Record<ScanMode, { range: string[]; timing: string[] }> = {
-  ellipse: { range: ["scan_amp"], timing: ["scan_hz", "scan_ratio", "scan_axis_deg"] },
-  sawtooth: { range: ["scan_amp"], timing: ["scan_hz", "scan_axis_deg"] },
+const MODE_KEYS: Record<ScanMode, { range: string[]; shape: string[] }> = {
+  ellipse: { range: ["scan_amp"], shape: ["scan_hz", "scan_ratio", "scan_axis_deg"] },
+  sawtooth: { range: ["scan_amp"], shape: ["scan_hz", "scan_axis_deg"] },
   zigzag: {
     range: ["zigzag_amp_x", "zigzag_amp_y"],
-    timing: ["zigzag_rows", "zigzag_row_duration_us", "zigzag_row_blank_us", "zigzag_flyback_blank_us"],
+    shape: ["zigzag_rows", "zigzag_row_duration_us", "zigzag_row_blank_us", "zigzag_flyback_blank_us"],
   },
 };
 
 /**
  * The controls a refusal belongs to: the shape keys edited since the
- * accepted program, else the keys the fault kind names for this pattern.
+ * accepted program, else the amplitudes of a path leaving the mirror's range
+ * or every shape key.
  */
 export function refusalFor(fault: string, next: ScanProfile, accepted: ScanProfile | null): ScanRefusal {
-  const { range, timing } = MODE_KEYS[next.scan_mode];
-  const shapeKeys = [...range, ...timing];
+  const { range, shape } = MODE_KEYS[next.scan_mode];
+  const keys = [...range, ...shape];
   const changed = accepted && accepted.scan_mode === next.scan_mode
-    ? shapeKeys.filter((key) => (accepted as Record<string, unknown>)[key] !== (next as Record<string, unknown>)[key])
+    ? keys.filter((key) => (accepted as Record<string, unknown>)[key] !== (next as Record<string, unknown>)[key])
     : [];
-  if (changed.length) return { fault, keys: changed };
-  if (fault === "Range") return { fault, keys: range };
-  if (fault === "Shape") return { fault, keys: shapeKeys };
-  return { fault, keys: timing };
+  return { fault, keys: changed.length ? changed : fault === "Range" ? range : keys };
 }
 
 /** The earliest instant of the series `firstNs + k·periodNs` (any integer k) at or after `fromNs`. */
