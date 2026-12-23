@@ -538,11 +538,22 @@ bool Lane::decayFits(const Reference &ref, uint64_t begin, Vec2 x, Vec2 v, bool 
   return own && slew <= slewCap && accel <= accelCap;
 }
 
+// A blend waits this long for one that keeps the margins.
+constexpr uint32_t PATIENCE_US = 64'000;
+// What a longer blend may use of what the paths it joins use.
+constexpr double EXCESS = 1.05;
+
+bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t T) const {
+  return blendKeeps(ref, begin, prev, T, false) ||
+         (model_ && T >= PATIENCE_US && blendKeeps(ref, begin, prev, T, true));
+}
+
 // The command of a blend from piece `prev` onto `ref` keeps within the
 // margins, or within what the two paths it joins use themselves up to the
-// turn margin.
-bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t nominal,
-                     bool rough, double excess) const {
+// turn margin. A `loose` one keeps, at every sample, within the margins or
+// EXCESS of what the paths use there: a long enough one always does.
+bool Lane::blendKeeps(const Reference &ref, uint64_t begin, size_t prev, uint32_t nominal,
+                      bool loose) const {
   const Limits &l = config_.limits;
   const uint32_t T = onRow(ref, begin, nominal);
   const double t0 = double(begin), land = t0 + T;
@@ -550,7 +561,7 @@ bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t
   const auto at = [&](int i) { return t0 + double(T) * i / n; };
   // A blend may use what the paths it joins use, which may be the turn
   // margin itself: their inverted mix overshoots that by a hair.
-  const double hair = model_ ? 1.005 : 1.0, cap = (1 + config_.turn_margin) / 2 * excess;
+  const double hair = model_ ? 1.005 : 1.0, cap = (1 + config_.turn_margin) / 2;
   double use[5] = {}, rest = 0;
   // From outside the range, a blend may come back.
   double range = l.range_d;
@@ -576,6 +587,18 @@ bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t
     use[2] = std::max(use[2], fittedAccel(c));
     if (t == t0)
       range = std::max({range, use[0] + 1, rest + 1});
+    if (loose) {
+      Vec2 a[5], b[5];
+      commandOf(from, a);
+      commandOf(to, b);
+      const auto room = [](double limit, double x, double y) { return std::max({limit, x, y}); };
+      return peak(c[0]) <= range + l.headroom_d && peak(mirror.value()) <= range &&
+             peak(brakeRest(c[0], c[1])) <= range &&
+             peak(turnRest(c[0], c[1])) <=
+                 room(range, peak(turnRest(a[0], a[1])), peak(turnRest(b[0], b[1]))) &&
+             peak(c[1]) <= room(config_.slew_margin * l.slew(), EXCESS * peak(a[1]), EXCESS * peak(b[1])) &&
+             fittedAccel(c) <= room(config_.accel_margin * l.accel(), EXCESS * fittedAccel(a), EXCESS * fittedAccel(b));
+    }
     return use[0] <= range + l.headroom_d && rest <= range && use[1] <= cap * l.slew() &&
            use[2] <= cap * l.accel();
   };
@@ -598,8 +621,10 @@ bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t
   int before = 1;
   for (int i = 0; i <= n; i++) {
     Vec2 c[5];
-    if (!within(at(i), c, true))
+    if (!within(at(i), c, !loose))
       return false;
+    if (loose)
+      continue;
     const int finer = std::max(before, steps(c));
     before = steps(c);
     for (int k = 1; i > 0 && k < finer; k++) {
@@ -609,7 +634,7 @@ bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t
         return false;
     }
   }
-  if (rough || (use[1] <= config_.slew_margin * l.slew() && use[2] <= config_.accel_margin * l.accel() &&
+  if (loose || (use[1] <= config_.slew_margin * l.slew() && use[2] <= config_.accel_margin * l.accel() &&
                 use[4] <= fitSnap()))
     return true;
   // What the joined paths use themselves, only when the blend needs it.
@@ -658,20 +683,6 @@ uint32_t Lane::blendTime(const Reference &ref, uint64_t begin, size_t prev,
   const uint32_t first = std::max<uint32_t>(min_blend_us_, 4u * config_.fit.min_us);
   const uint32_t T =
       shortest(first, [&](uint32_t T) { return blendFits(ref, begin, prev, T); }, longest);
-  return T ? T : config_.max_transfer_us;
-}
-
-uint32_t Lane::leaveTime(const Reference &ref, uint64_t begin, size_t prev) const {
-  constexpr uint32_t LEAVE_US = 128'000;
-  constexpr double EXCESS = 1.05;
-  if (!rastered(pieces_[prev].ref))
-    return blendTime(ref, begin, prev);
-  const uint32_t strict = blendTime(ref, begin, prev, LEAVE_US);
-  if (strict <= LEAVE_US)
-    return strict;
-  const uint32_t first = std::max<uint32_t>(min_blend_us_, 4u * config_.fit.min_us);
-  const uint32_t T = shortest(
-      first, [&](uint32_t T) { return blendFits(ref, begin, prev, T, true, EXCESS); });
   return T ? T : config_.max_transfer_us;
 }
 
@@ -736,7 +747,7 @@ void Lane::prime(size_t i) {
     }
     p.blend = true;
     if (!p.sized)
-      p.transfer_us = leaveTime(p.ref, p.begin_us, i - 1);
+      p.transfer_us = blendTime(p.ref, p.begin_us, i - 1);
     p.transfer_us = onRow(p.ref, p.begin_us, p.transfer_us);
     p.primed = true;
     return;
@@ -860,7 +871,7 @@ Vec2 Lane::stopBlend(size_t prev, uint64_t at) const {
   const Vec2 standing{double(tail_.p.x), double(tail_.p.y)};
   Vec2 point = inRange(series(prev, double(at)).value(), standing);
   for (int i = 0; i < 2; i++) {
-    const uint32_t T = leaveTime({Target::code(point)}, at, prev);
+    const uint32_t T = blendTime({Target::code(point)}, at, prev);
     if (T >= config_.max_transfer_us)
       break;
     point = inRange(carried(T), standing);
@@ -1585,7 +1596,7 @@ uint32_t Lane::transferBelow(const Reference &ref, uint64_t at, uint32_t below) 
   return T < below ? T : 0;
 }
 
-bool Lane::transferFits(const Reference &ref, uint64_t at, uint32_t T, bool rough) {
+bool Lane::transferFits(const Reference &ref, uint64_t at, uint32_t T) {
   if (!model_ || !T)
     return true;
   at = primedFrom(at);
@@ -1593,7 +1604,7 @@ bool Lane::transferFits(const Reference &ref, uint64_t at, uint32_t T, bool roug
   smoothGaps(r.shape);
   if (r.local(double(at) + T) < 1 && swungOnto(r, at, T))
     return true;
-  return blendFits(r, at, preceding(double(at)), T, rough);
+  return blendFits(r, at, preceding(double(at)), T);
 }
 
 uint32_t Lane::transferTo(const Reference &ref, uint64_t at, bool row) {

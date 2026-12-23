@@ -204,7 +204,7 @@ int main() {
   printf("HASH %016llx\n", (unsigned long long)h);
 #ifndef NO_HEADROOM
   // The digest of this file built with -DNO_HEADROOM at the lifted caps.
-  EXPECT(h == 0x6069a8f2f1a6ca11ull);
+  EXPECT(h == 0x19bae5550ac4bfdbull);
   holds();
   table();
 #endif

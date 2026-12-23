@@ -223,10 +223,8 @@ public:
   // transferTo(), or none (0) when no transfer is shorter than `below_us`.
   uint32_t transferBelow(const Reference &ref, uint64_t at_us, uint32_t below_us);
   // Whether a visit leaving at `at_us` lands on `ref` in exactly
-  // `transfer_us` within the caps. A `rough` transfer keeps only the caps
-  // and the range: its command may be too sharp for the fitted cubics to
-  // follow, leaving the mirror off its path after landing.
-  bool transferFits(const Reference &ref, uint64_t at_us, uint32_t transfer_us, bool rough = false);
+  // `transfer_us`, as blendFits() judges it.
+  bool transferFits(const Reference &ref, uint64_t at_us, uint32_t transfer_us);
   // First time from `at_us` the lane is on a line a commanded transfer can
   // leave from: landed, and inside a raster's row.
   uint64_t onLine(uint64_t at_us);
@@ -461,14 +459,16 @@ private:
   // Largest fourth derivative of the command a cubic of the shortest
   // segment follows within the tolerance left after rounding.
   double fitSnap() const;
-  bool blendFits(const Reference &ref, uint64_t begin_us, size_t prev, uint32_t transfer_us,
-                 bool rough = false, double excess = 1) const;
+  // Whether a blend of `transfer_us` from piece `prev` lands on `ref`: within
+  // the margins, or, where it lasts long already, a little over what the paths
+  // it joins use. A shape drawn at the caps leaves a blend across it no margin
+  // at any length; the fitted segments keep the caps and fly such a blend as
+  // near as they allow.
+  bool blendFits(const Reference &ref, uint64_t begin_us, size_t prev, uint32_t transfer_us) const;
+  bool blendKeeps(const Reference &ref, uint64_t begin_us, size_t prev, uint32_t transfer_us,
+                  bool loose) const;
   uint32_t blendTime(const Reference &ref, uint64_t begin_us, size_t prev,
                      uint32_t longest = UINT32_MAX) const;
-  // blendTime() onto a target asked for now. Turns at the caps leave a blend
-  // across them no room of its own: a raster no blend leaves soon is left by
-  // the shortest a little over the caps, which the fitted segments keep.
-  uint32_t leaveTime(const Reference &ref, uint64_t begin_us, size_t prev) const;
   bool decayFits(const Reference &ref, uint64_t begin_us, Vec2 x, Vec2 v, bool smooth,
                  uint32_t transfer_us, bool alone) const;
   template <class Fits>

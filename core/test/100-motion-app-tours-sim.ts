@@ -25,9 +25,8 @@
 // Nothing faults or restarts, every visit keeps a bounded gap and a tracked
 // visit flies again soon after each return. A list kept through a loss flies
 // the track's held aim. Every case is accepted in both profiles and flies
-// under the same bounds, except a tracked strip in the baseline profile: its
-// caps leave it a slower tour whose replans may outlast the lead, so it only
-// has to keep flying (no refusal, plan fault or starved visit).
+// under the same bounds; the baseline caps only pace the tracked strip's tour
+// slower.
 // PROFILE=lifted,baseline (default both), ONLY=<case>, SECONDS=<per case>,
 // VERBOSE=1.
 import assert from "node:assert/strict";
@@ -80,7 +79,7 @@ type Member = { name: Name; eye: "L" | "R" | "both"; at?: { x: number; y: number
 // `restart`: midway the tour is stopped and started. A `steady` case's
 // tracker never loses the dot, and each visit holds the static tour's pace:
 // at least `minHz`, no gap past `gapMs`.
-type Steady = { minHz: number; gapMs: number };
+type Steady = { minHz: { lifted: number; baseline: number }; gapMs: number };
 type Case = { name: string; members: Member[]; seconds: number; editsFromS: number; restart: boolean; steady?: Steady };
 const CASES: Case[] = [
   { name: "default", seconds: 180, editsFromS: 60, restart: false, members: [
@@ -97,11 +96,12 @@ const CASES: Case[] = [
   // Rig runs 33/34: the tracked strip beside the ring and the fixed strip
   // starved them (30–46 gaps > 250 ms a minute, 63 replans/s). The samples
   // are bound into the planned tour, never restarting it, at a share of the
-  // planner thread. Aimed at a fixed point the same roster flies 9.4–10 Hz,
+  // planner thread. Aimed at a fixed point the same roster flies 9.4–10 Hz
+  // (7.7 Hz tracked within the baseline caps),
   // every gap 120 ms (two 20 ms windows on both cameras and their readouts);
   // a landing the moved track no longer fits in its time lands up to three
   // code periods later (and triggers sharing an open move on by 1 µs each).
-  { name: "tracked-strip", seconds: 40, editsFromS: Infinity, restart: false, steady: { minHz: 9, gapMs: 120 + 3 * CODE_US / 1000 + 1 }, members: [
+  { name: "tracked-strip", seconds: 40, editsFromS: Infinity, restart: false, steady: { minHz: { lifted: 9, baseline: 7 }, gapMs: 120 + 3 * CODE_US / 1000 + 1 }, members: [
     { name: "strip", eye: "both", tracked: true },
     { name: "ring", eye: "L", at: { x: 0, y: 0 } },
     { name: "strip", eye: "R", at: { x: 0.004, y: 0 } },
@@ -261,7 +261,7 @@ for (const profile of PROFILES) {
         const hz = times.length > 1 ? (times.length - 1) / (Number(times.at(-1)! - times[0]) / 1e9) : 0;
         if (times.length < seconds * 2) fail.push(`${x.name} starved (${times.length})`);
         if (gapMax > (c.steady?.gapMs ?? GAP_MS)) fail.push(`${x.name} gap ${gapMax.toFixed(0)} ms`);
-        if (c.steady && hz < c.steady.minHz) fail.push(`${x.name} ${hz.toFixed(1)} Hz`);
+        if (c.steady && hz < c.steady.minHz[profile]) fail.push(`${x.name} ${hz.toFixed(1)} Hz`);
         const resumed = stopStart && (!x.tracked || startedLive) ? Number((times.find((t) => t > startedNs) ?? tEnd) - startedNs) / 1e6 : null;
         if (resumed !== null && resumed > REACQUIRE_MS) fail.push(`${x.name} back ${resumed.toFixed(0)} ms after the restart`);
         if (x.tracked) {
@@ -289,10 +289,8 @@ for (const profile of PROFILES) {
         } else rows.push(`${x.name} ${hz.toFixed(1)} Hz gap med ${med(gaps).toFixed(0)} p95 ${p95(gaps).toFixed(0)} max ${gapMax.toFixed(0)} ms${resumed !== null ? ` restarted ${resumed.toFixed(0)} ms` : ""}`);
       }
       const name = `${profile}/${c.name}`;
-      const slow = profile === "baseline" && c.members.some((x) => x.tracked && x.name === "strip");
-      const failed = slow ? fail.filter((f) => /refused|plan faults|starved/.test(f)) : fail;
-      if (failed.length) failures.push(`${name}: ${failed.join("; ")}`);
-      console.log(`${failed.length ? "FAIL" : "pass"} ${name.padEnd(16)} ${rows.join(" | ")} | ${JSON.stringify(statuses)} ${JSON.stringify(kinds)} underruns ${underruns} restarts ${restarts} replans ${p1.replans - p0.replans} (${((p1.replans - p0.replans) / Number((tEnd - tStart) / 1_000_000n) * 1000).toFixed(1)}/s) late ${p1.lateRetries - p0.lateRetries} states ${[...states].join(",")}${fail.length ? ` | ${fail.join("; ")}` : ""}`);
+      if (fail.length) failures.push(`${name}: ${fail.join("; ")}`);
+      console.log(`${fail.length ? "FAIL" : "pass"} ${name.padEnd(16)} ${rows.join(" | ")} | ${JSON.stringify(statuses)} ${JSON.stringify(kinds)} underruns ${underruns} restarts ${restarts} replans ${p1.replans - p0.replans} (${((p1.replans - p0.replans) / Number((tEnd - tStart) / 1_000_000n) * 1000).toFixed(1)}/s) late ${p1.lateRetries - p0.lateRetries} states ${[...states].join(",")}${fail.length ? ` | ${fail.join("; ")}` : ""}`);
     }
   } finally {
     const worst = rig.worst();
