@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { expect, it } from "vitest";
 import { inField, steeringField } from "@modules/multi-fovea/planner/field";
-import { rigTargets } from "@modules/multi-fovea/planner/defaults";
+import { rigTargets } from "./helpers/rig-targets";
 import { targetConnector, aimRange, monoEye, foveaBox, badgePositions, targetBadges, calloutPosition, centerOf, cropWide, fixedAim, seedBox, trackAim, widePoint } from "@modules/multi-fovea/rolling-view";
 
 const frame = { width: 1440, height: 1080 };

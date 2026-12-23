@@ -3,7 +3,7 @@ import { effectScope, reactive, shallowRef } from "vue";
 import { expect, it, vi } from "vitest";
 import type { Session, StreamPayload } from "@lib/orchestrator/client";
 import { idleRolling, type MultiFoveaContract, type TargetExposure } from "@modules/multi-fovea/contract";
-import { rigTargets } from "@modules/multi-fovea/planner/defaults";
+import { rigTargets } from "./helpers/rig-targets";
 import { useStereoAdjustment } from "@modules/multi-fovea/stereo-adjust";
 
 const { postMessage } = vi.hoisted(() => ({ postMessage: vi.fn() }));

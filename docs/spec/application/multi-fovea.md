@@ -4,6 +4,10 @@
 
 **Tracking - Multi** starts a rolling tour as soon as the calibrated cameras
 and controller are ready. A second workspace adopts the running tour.
+A new workspace starts with one stereo object target at the center of the
+wide view. A target switched to a ring or strip, and an automatic one, scans
+at 50 Hz over 80 % of the smaller vertical field of the foveas: `scan_amp` is
+the half-extent, 0.4 of `rollingRegion.foveaFov`'s y (0.5° without one).
 Motion tracking is a property of each target and can be changed during a tour.
 
 **Center Wide** always shows the full center image. The desktop settings
@@ -95,7 +99,7 @@ views.
 Release commits the final position or patch in one roster edit. Cancellation
 or 750 ms without a refresh restores automatic operation at the saved position.
 Numbers and colors stay with targets through reordering. **Reset** restores
-the example targets in the slots left free by automatic selection. Removing or disabling the last active target lets
+the default target in a slot left free by automatic selection. Removing or disabling the last active target lets
 accepted visits finish and suspends new exposures until a target is enabled.
 The wide feed and recording stay active. The floating toolbar and
 the editor share motion tracking and program selection. The toolbar fades

@@ -4,7 +4,7 @@
 // rig run 32 (2026-12-20) underran the untouched default tour after a minute,
 // faulted a tracked object beside a ring and a strip with Accuracy, and
 // restarted a tracked strip whose tracker kept losing its dot.
-//  - default: the default roster (planner/defaults.ts rigTargets): a stereo
+//  - default: one target of each program: a stereo
 //    object at x −0.004 rad (2 ms pulse), a ring on L at 0 and a one-row
 //    strip on R at +0.004 rad with fastest turns, both on the shared 50 Hz
 //    code clock with a one-period deadline, for three minutes: untouched for

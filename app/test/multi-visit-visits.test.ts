@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { describe, expect, it, vi } from "vitest";
-import { rigTargets } from "@modules/multi-fovea/planner/defaults";
+import { rigTargets } from "./helpers/rig-targets";
 import { TargetRoster } from "@modules/multi-fovea/planner/targets";
 import { scanWindowUs, scheduledProfile } from "@modules/multi-fovea/planner/scan";
 import { CODE_DEADLINE_PERIODS, targetVisit, type VisitContext } from "@modules/multi-fovea/planner/visits";

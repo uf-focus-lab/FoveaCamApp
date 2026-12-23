@@ -7,11 +7,11 @@ import "@src/ui/native-controls.css";
 import Recording from "@src/record";
 import RollingPanel from "./RollingPanel.vue";
 import { multiFovea } from "./contract";
-import { rigTargets } from "./planner/defaults";
+import { defaultTarget } from "./planner/defaults";
 
 const session = useSession(multiFovea, "multi-fovea");
 const { state, telemetry } = session;
-const targets = ref(rigTargets());
+const targets = ref([defaultTarget()]);
 const center = usePipeFrame(() =>
   state.undistortPipe ?? (state.serials.C ? nodeId.convert(state.serials.C) : null),
 );

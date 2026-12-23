@@ -76,7 +76,7 @@ tile to transfer the target directly to that eye. Turning off one eye in
 **Auto reorder** is on by default. With three or more targets the tour
 visits the nearest remaining target next. The cards stay in place. Turn it
 off to follow the list exactly. Remove a target with
-its close button. **Reset** restores the three examples. Disabling or removing
+its close button. **Reset** restores the default target. Disabling or removing
 all targets pauses new visits while the wide feed stays live. Enable or add
 a target to resume.
 

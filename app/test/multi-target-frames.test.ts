@@ -2,7 +2,7 @@
 import { expect, it, vi } from "vitest";
 import { idleRolling, type RollingTelemetry, type TargetExposure } from "@modules/multi-fovea/contract";
 import { TargetFrames } from "@modules/multi-fovea/frame-routing";
-import { rigTargets } from "@modules/multi-fovea/planner/defaults";
+import { rigTargets } from "./helpers/rig-targets";
 
 const PULSE_US = 2_000;
 

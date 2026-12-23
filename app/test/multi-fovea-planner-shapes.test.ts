@@ -5,7 +5,8 @@
 // so the shapes are pinned to the core tests' own literals.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { MAX_TRACK_AGE_US, rigTargets } from "@modules/multi-fovea/planner/defaults";
+import { MAX_TRACK_AGE_US } from "@modules/multi-fovea/planner/defaults";
+import { rigTargets } from "./helpers/rig-targets";
 import { TargetRoster, type TargetDefinition } from "@modules/multi-fovea/planner/targets";
 import { targetVisit, type VisitContext } from "@modules/multi-fovea/planner/visits";
 

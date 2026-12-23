@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { rigTargets } from "@modules/multi-fovea/planner/defaults";
+import { rigTargets } from "./helpers/rig-targets";
 import { refusedKeys } from "@modules/multi-fovea/planner/refusal";
 import type { TargetDefinition } from "@modules/multi-fovea/planner/targets";
 

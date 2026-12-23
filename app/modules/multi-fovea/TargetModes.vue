@@ -3,24 +3,22 @@
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import TargetSymbol from "./TargetSymbol.vue";
-import { rigTargets } from "./planner/defaults";
+import { changeProgram } from "./planner/defaults";
+import type { RollingField } from "./planner/field";
 import type { TargetDefinition } from "./planner/targets";
 
 const props = defineProps<{
-  target: TargetDefinition; compact?: boolean; canTrack: boolean;
+  target: TargetDefinition; compact?: boolean; canTrack: boolean; field?: RollingField | null;
 }>();
 const emit = defineEmits<{ motion: [mode: "track" | "fixed"]; programChanged: [] }>();
 const programs = [
   { label: "Object", value: "object" }, { label: "1D ring", value: "ring" }, { label: "2D strip", value: "strip" },
 ] as const;
 
-function changeProgram(kind: TargetDefinition["program"]["kind"] | null) {
+function selectProgram(kind: TargetDefinition["program"]["kind"] | null) {
   const target = props.target;
   if (!kind || kind === target.program.kind) return;
-  const templates = rigTargets();
-  const source = templates.find(t => t.program.kind === kind)!;
-  if (templates.some(t => t.label === target.label)) target.label = source.label;
-  target.program = source.program;
+  changeProgram(target, kind, props.field);
   if (kind !== "object" && target.eyes !== "stereo") target.autoVergence = false;
   emit("programChanged");
 }
@@ -33,7 +31,7 @@ function changeProgram(kind: TargetDefinition["program"]["kind"] | null) {
       <TargetSymbol mode="track" /><span v-if="!compact">Track</span>
     </UiButton>
     <UiSegmented :options="programs" class="programs" label="Content" :model-value="target.program.kind"
-      @update:model-value="changeProgram">
+      @update:model-value="selectProgram">
       <template #option="{ option }">
         <TargetSymbol :mode="option.value" :title="option.label" />
         <span v-if="!compact">{{ option.label }}</span>

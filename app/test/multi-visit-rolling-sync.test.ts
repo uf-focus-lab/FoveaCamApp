@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { effectScope, nextTick, reactive, ref } from "vue";
 import { idleRolling, multiFovea, type MultiFoveaResult, type RollingTelemetry } from "@modules/multi-fovea/contract";
-import { rigTargets } from "@modules/multi-fovea/planner/defaults";
+import { rigTargets } from "./helpers/rig-targets";
 import type { TargetDefinition } from "@modules/multi-fovea/planner/targets";
 import { useRollingSync } from "@modules/multi-fovea/rolling-sync";
 

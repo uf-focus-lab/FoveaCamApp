@@ -8,8 +8,8 @@ import UiToggle from "@src/ui/UiToggle.vue";
 import ScanDial from "@modules/mirror-link/ScanDial.vue";
 import VisitSlider from "./VisitSlider.vue";
 import { SCAN_HZ_RANGE } from "@modules/mirror-link/scan";
-import { MAX_MULTI_FOVEA_SCAN_HZ } from "./contract";
-import { DEFAULT_ROLLING_SCAN, rigTargets, ROLLING_LIMITS as limits } from "./planner/defaults";
+import { DEFAULT_MULTI_FOVEA_SCAN_HZ, MAX_MULTI_FOVEA_SCAN_HZ } from "./contract";
+import { changeProgram, defaultScanAmp, ROLLING_LIMITS as limits } from "./planner/defaults";
 import { scheduledProfile } from "./planner/scan";
 import { aimRange } from "./rolling-view";
 import { targetFaultTitle } from "./fault-title";
@@ -45,16 +45,14 @@ const programs = [
 ] as const;
 const profile = computed(() => target.value.program.kind === "object" ? null : target.value.program.profile);
 
-function changeProgram(kind: TargetDefinition["program"]["kind"] | null) {
+function selectProgram(kind: TargetDefinition["program"]["kind"] | null) {
   if (!kind || kind === target.value.program.kind) return;
-  const templates = rigTargets();
-  const source = templates.find(t => t.program.kind === kind)!;
-  if (templates.some(t => t.label === target.value.label)) target.value.label = source.label;
-  target.value.program = source.program;
+  changeProgram(target.value, kind, props.field);
 }
 
 const scan = computed(() => target.value.program.kind === "object" ? null : target.value.program);
-const defaultHz = computed(() => target.value.autoSelected && props.baseHz != null ? props.baseHz : DEFAULT_ROLLING_SCAN.scan_hz);
+const defaultHz = computed(() => target.value.autoSelected && props.baseHz != null ? props.baseHz : DEFAULT_MULTI_FOVEA_SCAN_HZ);
+const defaultAmp = computed(() => defaultScanAmp(props.field));
 
 function setFrequency(hz: number) {
   const p = profile.value;
@@ -65,7 +63,7 @@ function setFrequency(hz: number) {
 
 function setAmplitude(amplitude: number) {
   if (!profile.value || profile.value.scan_amp === amplitude) return;
-  if (target.value.autoSelected) target.value.amplitudeOverride = amplitude !== DEFAULT_ROLLING_SCAN.scan_amp;
+  if (target.value.autoSelected) target.value.amplitudeOverride = amplitude !== defaultAmp.value;
   profile.value.scan_amp = amplitude;
 }
 
@@ -131,7 +129,7 @@ function setWindow(i: number, percent: number) {
       </div>
     </template>
     <UiSegmented v-if="!rolling" class="program" :options="programs" label="Content" :model-value="target.program.kind"
-      @update:model-value="changeProgram" />
+      @update:model-value="selectProgram" />
     <VisitSlider v-if="!rolling && target.program.kind === 'object'" v-model="target.program.exposureUs" label="Exposure"
       :min="10" :max="100000" :digits="0"
       :step="100" :neutral="2000" unit="µs" v-bind="refused('exposureUs')" />
@@ -148,7 +146,7 @@ function setWindow(i: number, percent: number) {
         <VisitSlider :model-value="profile.scan_amp" @update:model-value="setAmplitude"
           label="Amplitude" :min="0.01" :max="limits.maxAmplitude" title="Half of the full scan sweep"
           :digits="2" :step="rolling ? 0.01 : 0.1"
-          :neutral="rolling ? DEFAULT_ROLLING_SCAN.scan_amp : 0.5" unit="°" v-bind="refused('scan_amp')" />
+          :neutral="defaultAmp" unit="°" v-bind="refused('scan_amp')" />
         <VisitSlider v-if="profile.scan_mode === 'ellipse' && !target.autoSelected" v-model="profile.scan_ratio" label="Axis ratio"
           :min="0.01" :max="1" :digits="2" :step="0.05" :neutral="1" v-bind="refused('scan_ratio')" />
 </div>

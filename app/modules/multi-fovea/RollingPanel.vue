@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, shallowRef, toRefs, watch, watchEffect } from "vue";
 import type { TrackingKernel } from "core/Tracker";
-import type { Rect } from "core/Geometry";
+import type { Point2d, Rect } from "core/Geometry";
 import { payloadToMat, type Session, type StreamPayload } from "@lib/orchestrator/client";
 import { deepEqual } from "@lib/store-patch";
 import UiButton from "@src/ui/UiButton.vue";
@@ -31,7 +31,7 @@ import { StripOrientation, stripAxis } from "./strip-axis";
 import { useRollingSteering, useRollingSync } from "./rolling-sync";
 import { targetConnector, centeredBox, centerOf, fixedAim, foveaBox, monoEye, trackAim, widePoint, targetBadges, type TargetBadge } from "./rolling-view";
 import type { MultiFoveaContract } from "./contract";
-import { rigTargets, ROLLING_LIMITS } from "./planner/defaults";
+import { defaultTarget, PROGRAM_LABEL, ROLLING_LIMITS } from "./planner/defaults";
 import { loopRate } from "./tour-rates";
 import { useFreshExposures } from "./fresh-exposures";
 import type { TargetDefinition } from "./planner/targets";
@@ -49,12 +49,11 @@ watchEffect(() => {
   if (!autoSelect.value) return;
   for (const t of targets.value) {
     if (!t.autoSelected) continue;
-    selector.tune(t, baseHz.value);
+    selector.tune(t, baseHz.value, telemetry.rollingRegion);
   }
 });
 const reseeding = ref(false);
 const EYE_TITLE: Record<string, string> = { stereo: "Stereo", L: "Left fovea", R: "Right fovea" };
-const PROGRAM_TITLE: Record<TargetDefinition["program"]["kind"], string> = { object: "Object", ring: "1D ring", strip: "2D strip" };
 const tour = computed(() => {
   const { phase, available, error: failed, fault, faultDetail } = status.value;
   const reason = error.value || failed;
@@ -294,21 +293,16 @@ function place(box: Rect) {
   else add(angle);
 }
 
-function add(angle = { x: 0, y: 0 }) {
+function add(angle?: Point2d) {
   if (!canAdd.value) return;
-  const target = rigTargets()[0];
-  target.id = crypto.randomUUID();
-  target.location = { kind: "fixed", angle };
+  const target = defaultTarget(angle);
   targets.value.push(target);
   select(target.id);
 }
 
-
 function reset() {
-  const defaults = rigTargets();
-  defaults.forEach(t => { t.id = crypto.randomUUID(); });
   const managed = autoSelect.value ? targets.value.filter(t => t.autoSelected) : [];
-  const manual = defaults.slice(0, ROLLING_LIMITS.maxTargets - managed.length);
+  const manual = [defaultTarget()].slice(0, ROLLING_LIMITS.maxTargets - managed.length);
   targets.value.splice(0, targets.value.length, ...manual, ...managed);
   select(targets.value[0].id);
 }
@@ -351,7 +345,7 @@ async function reseed() {
             </UiButton>
           </template>
           <template #tooltip>
-            <TargetModes v-if="current" :key="current.id" compact :target="current" :can-track="!!region"
+            <TargetModes v-if="current" :key="current.id" compact :target="current" :can-track="!!region" :field="region"
               @motion="setMotion" />
           </template>
         </RollingWide>
@@ -366,7 +360,7 @@ async function reseed() {
           <TourJumpControls v-model:jump-ms="session.state.tour_jump_ms" v-model:quality="session.state.tour_quality"
             :hops="status.hops" :running="running" />
           <UiButton icon="plus" aria-label="Add target" title="Add target" :disabled="!canAdd" @click="add()">Add</UiButton>
-          <UiButton icon="reset" aria-label="Reset targets" title="Restore the three default targets" @click="reset">Reset</UiButton>
+          <UiButton icon="reset" aria-label="Reset targets" title="Restore the default target" @click="reset">Reset</UiButton>
         </div>
         <div ref="list" class="targets">
           <div v-for="(row, i) in rows" :key="row.id" class="tile"
@@ -381,7 +375,7 @@ async function reseed() {
                 :size="11" :title="status.faults[row.id] ? targetFaultTitle(status.faults[row.id]) : undefined" /></b>
               <span class="summary">
                 <TargetSymbol :mode="row.enabled ? row.eyes : 'off'" :title="row.enabled ? EYE_TITLE[row.eyes] : 'Off'" />
-                <TargetSymbol :mode="targets[i].program.kind" :title="PROGRAM_TITLE[targets[i].program.kind]" />
+                <TargetSymbol :mode="targets[i].program.kind" :title="PROGRAM_LABEL[targets[i].program.kind]" />
                 <TargetSymbol v-if="marks[i].tracked" mode="track" title="Track motion" />
                 <StateGlyph v-if="row.pending" :state="error ? 'warning' : 'pending'" :size="11"
                   :title="error ? 'Not applied · ' + error : 'Updating'" />
@@ -425,7 +419,7 @@ async function reseed() {
       <div class="config-scroll">
         <TourMonitors :session="session" :target="rows[selected]" :definition="current" :foveas="foveas" />
         <fieldset v-if="current" :key="current.id" class="details">
-          <TargetModes :target="current" :can-track="!!region" @motion="setMotion" />
+          <TargetModes :target="current" :can-track="!!region" :field="region" @motion="setMotion" />
           <TargetVergence :target="current" :reason="vergence?.reason ?? undefined"
             :status="vergenceLabel" :distance-mm="vergence?.distanceMm" />
           <VisitInspector v-model="targets[selected]" :base-hz="baseHz" rolling :field="region"

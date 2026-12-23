@@ -3,7 +3,7 @@ import type { Size } from "core/Geometry";
 import type { AutoDetection } from "./auto-detect";
 import type { RollingTrackTelemetry } from "./contract";
 import { inField, type RollingField } from "./planner/field";
-import { DEFAULT_ROLLING_SCAN, rigTargets, ROLLING_LIMITS } from "./planner/defaults";
+import { defaultProgram, defaultScanAmp, defaultTarget, ROLLING_LIMITS } from "./planner/defaults";
 import type { TargetDefinition } from "./planner/targets";
 import { centerOf, centeredBox, monoEye, trackAim, widePoint } from "./rolling-view";
 import { angularAxis } from "./strip-axis";
@@ -31,12 +31,12 @@ export class AutoSelector {
 
   /** Rate and amplitude are independent; the planner keeps the amplitude
    *  true at any rate. */
-  tune(target: TargetDefinition, baseHz: number) {
+  tune(target: TargetDefinition, baseHz: number, field: RollingField | null) {
     const { program } = target;
     if (!target.autoSelected || program.kind === "object") return;
     const { profile } = program;
     if (!target.frequencyOverride) profile.scan_hz = baseHz;
-    if (!target.amplitudeOverride) profile.scan_amp = DEFAULT_ROLLING_SCAN.scan_amp;
+    if (!target.amplitudeOverride) profile.scan_amp = defaultScanAmp(field);
   }
 
   resetBindings() {
@@ -106,8 +106,7 @@ export class AutoSelector {
       const aim = trackAim(d, { x: 0, y: 0 }, field);
       if (!inField(field, ctx.stereo ? "stereo" : "either", aim)) continue;
       if (targets.some(t => distance(t, d, ctx) < 12)) continue;
-      const target = rigTargets().find(t => t.program.kind === d.kind)!;
-      target.id = crypto.randomUUID();
+      const target = { ...defaultTarget(), ...defaultProgram(d.kind, field) };
       target.autoSelected = true;
       target.location = { kind: "track", kernel: d.kind === "strip" ? "strip" : "kcf",
         roi, aimOffset: { x: 0, y: 0 }, maxAgeUs: 150_000, maxSpeedRadS: ROLLING_LIMITS.maxSpeedRadS };
@@ -117,7 +116,7 @@ export class AutoSelector {
       const { program } = target;
       if (program.kind === "object") continue;
       if (program.kind === "strip") program.profile.scan_axis_deg = Math.round(angle * 2) / 2;
-      this.tune(target, ctx.baseHz);
+      this.tune(target, ctx.baseHz, field);
       targets.push(target);
       this.matches.set(d.id, { id: target.id, retryAt: 0 });
     }
