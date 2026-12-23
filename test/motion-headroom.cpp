@@ -110,7 +110,7 @@ static uint64_t programs() {
       Reference line{Target::volts({-40, 30})};
       line.shape = Shape::rasterScan(1, 12'000, 0, 8000, 60, 0);
       line.phase_anchor_us = at;
-      f = lane.fastest(line);
+      f = lane.closest(line, 0);
       d.add(&f, sizeof f);
       if (f == Fault::None)
         f = draw(lane, line, at, 40'000, &d);
@@ -204,7 +204,7 @@ int main() {
   printf("HASH %016llx\n", (unsigned long long)h);
 #ifndef NO_HEADROOM
   // The digest of this file built with -DNO_HEADROOM at the lifted caps.
-  EXPECT(h == 0x19cfc29f0fbacd8eull);
+  EXPECT(h == 0x6069a8f2f1a6ca11ull);
   holds();
   table();
 #endif

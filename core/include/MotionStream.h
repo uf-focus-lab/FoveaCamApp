@@ -49,20 +49,23 @@ constexpr int PROFILES = 2;
 const char *faultName(Fault f);
 
 // What one eye looks at. A named track replaces `target` when it is applied.
-// A request the planner refuses: its fault, the lane and the visit index
-// (-1: none); for a raster, the period its fastest turns take (0: none); for
-// a ring too fast for the mirror, the largest amplitude that draws (0: none).
+// A request the planner refuses, for leaving the range or for a malformed
+// shape: its fault, the lane and the visit index (-1: none).
 struct Refusal {
   Fault fault = Fault::None;
   int lane = -1;
   int32_t index = -1;
-  uint32_t shortestPeriodUs = 0;
-  double largestAmpRad = 0;
 };
 
 struct Aim {
   Target target = Target::code({});
   std::optional<uint32_t> track;
+};
+
+// How a sweep's tolerance is chosen (Lane::sweeps).
+struct SweepRule {
+  double toleranceD = 0;
+  uint32_t leastUs = 0;
 };
 
 // One period of a scan as the planner draws it. Times are from the period
@@ -77,6 +80,11 @@ struct ScanTiming {
   uint32_t turnUs = 0, backUs = 0;
   std::vector<Shape::Sweep> sweeps;
   double validFraction = 0;
+  // The size drawn, as a part of the size asked for.
+  double reach = 1;
+  // The tolerance the sweeps hold and the largest predicted departure of the
+  // mirror from the rows' lines inside them.
+  Lane::Residual residual;
   // The turns are the kernel's minimum-time turns.
   bool fastest = false;
 };
@@ -87,14 +95,13 @@ struct Program {
   Aim aim;
   Shape shape;
   int64_t phaseAnchorNs = 0;
-  // Raster turns at the lane's limits; a nonzero period is kept, or, where
-  // the turns cannot keep it, the quickest one is flown unless `exactPeriod`.
+  // Raster turns at the lane's limits; a nonzero period is kept.
   std::optional<uint32_t> fastestPeriodUs;
-  bool exactPeriod = false;
   // How far the mirror may be from a row's line inside its sweep, d; 0: the
-  // lane's.
+  // least that holds half of every row.
   double sweepToleranceD = 0;
-  // `shape` with those turns, valid for one calibration and profile.
+  // What is drawn of `shape` (Lane::closest), valid for one calibration and
+  // profile.
   struct Prepared {
     uint64_t generation;
     Profile profile;
@@ -132,18 +139,20 @@ struct VisitRequest {
   // A raster's minimum-time turns at each lane's limits.
   bool fastest = false;
   double sweepToleranceD = 0;
-  // Per eye (L, R): what a raster visit draws, valid for one calibration and
-  // profile: the shape with its turns and its first row's sweep.
+  // Per eye (L, R): what a visit draws (Lane::closest), valid for one
+  // calibration and profile, and a raster's timing.
   struct Drawn {
     uint64_t generation;
     Profile profile;
     Shape shape;
-    Shape::Sweep sweep;
-    // The sweep tolerance its window opens on, d.
-    double toleranceD;
+    ScanTiming timing;
   };
   // Found again by the planner after a recalibration.
   mutable std::optional<Drawn> drawn[2];
+
+  std::optional<uint32_t> turns() const { return fastest ? std::optional<uint32_t>(0) : std::nullopt; }
+  // A coded visit's window holds one code period.
+  SweepRule sweepRule() const { return {sweepToleranceD, codePeriodUs}; }
 };
 
 // One trigger, or with `everyUs` one every `everyUs` from the first until
@@ -193,10 +202,10 @@ LaneConfig laneConfig(const CalibrationInput &calibration, Profile profile, int 
                       double quality = 1, bool scanTurns = true);
 // How far the command of an unmodelled profile leads the mirror.
 uint32_t leadOf(const CalibrationInput &calibration, Profile profile);
-// `toleranceD`: the sweep tolerance, 0 for the lane's. The fault of the lane
-// drawing `ref` when it cannot.
-Fault scanTiming(const Lane &lane, const Reference &ref, uint32_t leadUs, bool fastest,
-                 double toleranceD, ScanTiming &out);
+// The timing of `ref`, drawn for `asked`. The fault of the lane drawing it
+// when it cannot.
+Fault scanTiming(const Lane &lane, const Reference &ref, const Shape &asked, uint32_t leadUs,
+                 bool fastest, SweepRule rule, ScanTiming &out);
 
 struct SentSegment {
   uint32_t seq;
@@ -229,6 +238,11 @@ struct EyeExposure {
   Vec2 lagUs;
   // A raster visit's sweep tolerance, d; 0 otherwise.
   double sweepToleranceD = 0;
+  // The size drawn, as a part of the size asked for.
+  double reach = 1;
+  // The modelled mirror's largest departure from the path planned over the
+  // window; negative: not modelled.
+  double residualD = -1, residualRad = -1;
   bool intended = false;
   Vec2 intendedAngle, intendedVolts;
   std::vector<uint64_t> trackUpdates;
@@ -486,13 +500,12 @@ private:
   LinkPtr link(const PortPipe::OutPort &source, const char *tag, const std::string &port,
                std::function<void(Stream &, const P &)> deliver);
   void run();
-  // The planner's refusal of `ref` on eye `e`; fills `prepared` with the
-  // fastest turns when asked for.
-  Fault timed(int e, const Reference &ref, bool fastest, double toleranceD, double quality,
-              bool scanTurns, Program::Timed &out) const;
+  Fault timed(int e, const Reference &ref, const Shape &asked, bool fastest, SweepRule rule,
+              double quality, bool scanTurns, Program::Timed &out) const;
+  // The planner's refusal of `ref` on eye `e`; fills `prepared` with what is
+  // drawn of it.
   Refusal check(int e, Reference ref, std::optional<uint32_t> fastest,
-                std::optional<Program::Prepared> *prepared, double quality = 1,
-                bool scanTurns = true, bool exact = false) const;
+                std::optional<Program::Prepared> &prepared, double quality, bool scanTurns) const;
   Target resolve(const Aim &aim) const;
   // The lane's refusal of a target outside its range.
   Fault reach(int e, const Target &target) const;
@@ -504,7 +517,7 @@ private:
   ClockModel clock_;
 
   // What scan() found for an eye, calibration, profile, requested period and
-  // shape: the fastest turns or their refusal, and the timing. Keyed without
+  // shape: what is drawn of it or its refusal, and the timing. Keyed without
   // a Volts centre, which moves the drawn path without changing its turns or
   // sweeps.
   struct ScanMemo {

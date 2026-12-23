@@ -441,11 +441,7 @@ struct Refused : std::runtime_error {
   Refused(const char *what, Refusal r)
       : std::runtime_error(std::string(what) + " refused: " + faultName(r.fault) +
                            (r.lane < 0 ? "" : r.lane ? " (R)" : " (L)") +
-                           (r.index < 0 ? "" : " at visit " + std::to_string(r.index)) +
-                           (r.shortestPeriodUs ? "; fastest turns take a " +
-                                                     std::to_string(r.shortestPeriodUs) +
-                                                     " µs period"
-                                               : "")),
+                           (r.index < 0 ? "" : " at visit " + std::to_string(r.index))),
         refusal(r) {}
 };
 
@@ -528,6 +524,8 @@ Object encodeEye(Napi::Env env, const EyeExposure &e) {
   o.Set("mirror", mirror);
   o.Set("lagUs", point(env, e.lagUs.x, e.lagUs.y));
   o.Set("sweepToleranceD", e.sweepToleranceD > 0 ? Napi::Value(Number::New(env, e.sweepToleranceD)) : env.Null());
+  o.Set("reach", Number::New(env, e.reach));
+  o.Set("residualRad", e.residualRad >= 0 ? Napi::Value(Number::New(env, e.residualRad)) : env.Null());
   if (e.intended) {
     auto intended = Object::New(env);
     intended.Set("angles", point(env, e.intendedAngle.x, e.intendedAngle.y));
@@ -614,6 +612,10 @@ Object encodeTiming(Napi::Env env, const ScanTiming &t) {
   o.Set("sweeps", sweeps);
   o.Set("validFraction", Number::New(env, t.validFraction));
   o.Set("fastest", Boolean::New(env, t.fastest));
+  o.Set("reach", Number::New(env, t.reach));
+  o.Set("toleranceD", Number::New(env, t.residual.tolerance_d));
+  o.Set("residualD", Number::New(env, t.residual.error_d));
+  o.Set("residualRad", Number::New(env, t.residual.error_rad));
   return o;
 }
 
@@ -784,12 +786,6 @@ Isolated<Napi::FunctionReference> motionConstructor;
                                          : String::New(env, r.refusal.lane ? "R" : "L")); \
     error.Set("index", r.refusal.index < 0 ? env.Null()                       \
                                            : Number::New(env, r.refusal.index)); \
-    error.Set("shortestPeriodUs", r.refusal.shortestPeriodUs                  \
-                                      ? Number::New(env, r.refusal.shortestPeriodUs) \
-                                      : env.Null());                          \
-    error.Set("largestAmpRad", r.refusal.largestAmpRad > 0                    \
-                                   ? Number::New(env, r.refusal.largestAmpRad) \
-                                   : env.Null());                             \
     error.ThrowAsJavaScriptException();                                        \
     return __VA_ARGS__;                                                        \
   }
@@ -1012,18 +1008,16 @@ private:
       if (info[2].IsObject() && info[2].As<Object>().Has("phaseAnchorNs"))
         anchor = nanos(info[2].As<Object>().Get("phaseAnchorNs"), "phaseAnchorNs");
       std::optional<uint32_t> fastest;
-      bool exact = false;
       const auto turns = program.Get("fastest");
-      if (turns.IsObject()) {
+      if (turns.IsObject())
         fastest = micros(turns.As<Object>(), "periodUs", 0);
-        exact = turns.As<Object>().Get("exact").ToBoolean().Value();
-      } else if (turns.ToBoolean().Value())
+      else if (turns.ToBoolean().Value())
         fastest = 0;
       if (fastest && shape.kind != Shape::Kind::Raster)
         fail("fastest applies to snake and raster shapes");
       const double tolerance = sweepTolerance(program);
       for (int e = 0; e < 2; e++) {
-        programs[e] = {Program::Kind::Scan, aim[e], shape, anchor, fastest, exact};
+        programs[e] = {Program::Kind::Scan, aim[e], shape, anchor, fastest};
         programs[e].sweepToleranceD = tolerance;
       }
       refuse("scan", stream().scan(eyes, programs));

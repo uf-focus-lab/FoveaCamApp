@@ -98,17 +98,21 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
 - Each lane runs one program: `follow`, `scan`, or both lanes on one tour
   (`visits`). Probe `lanes[].program` gives `kind`, `revision` (programs the
   lane accepted) and, for a scan, its `timing`.
-- Range: every target is checked against the lane's range before it is
-  accepted, never clamped. `follow`, `scan` and `visits` throw with a
-  `PlannerFault` `code`, the `lane` and, for visits, the offending `index`;
-  `scan` and `visits` also check shapes from rest, and a raster refusal
-  carries `shortestPeriodUs`, the period its fastest turns take, a period
-  the planner then accepts. A `fastest` raster whose turns cannot keep the
-  asked period is not refused: on a modelled lane it flies at its quickest
-  period (`Lane::QUICKEST`, the rows as short as their turns and the caps
-  allow while the mirror still holds a sweep), and its timing shows the
-  period flown. Linked
-  setpoints are refused like a follow the planner refuses (below).
+- The plan fixes geometry and timing; the planner flies the closest path the
+  lane's caps allow in that time; what it could not achieve is reported as a
+  residual, never refused. One rule (`Lane::closest`) draws a scan or a visit's
+  shape: as asked where that holds its tolerance; else with turns that may
+  leave more ringing, up to bang-bang arcs at the caps; else, where those do
+  not fit the time, at the largest size that does, about the same centre. The
+  turns are the ones that ring least at that size.
+  `ScanTiming` and the exposure records carry what is left: `reach`, the size
+  drawn as a part of the size asked, and the mirror's predicted path error.
+- What still stops a program is physical or malformed. Every target is
+  checked against the lane's range before it is accepted, never clamped:
+  `follow`, `scan` and `visits` throw with a `PlannerFault` `code` (Range, or
+  Shape for a malformed one), the `lane` and, for visits, the offending
+  `index`. A lane without a mirror record also refuses (Slew) a ring it could
+  never catch up with. Linked setpoints are refused like a follow (below).
 - Tracks: a track's coast (`maxAgeUs`, then the brake) is shortened, on
   every lane, so the command, and the controller's brake from it moving,
   stays a stop's room (2 %) plus the exposed tolerance inside the range
@@ -184,8 +188,9 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   with the track still at the wide camera's centre and waits for the first
   sample, which brings it into the tour. Each exposure on a track reports
   the latest sample bound before the
-  window's middle (direction there and age). OffPath on a modelled lane
-  compares the modelled mirror with the path planned when it was sent.
+  window's middle (direction there and age). `residualRad`
+  on a modelled lane compares the modelled mirror with the path planned when it
+  was sent.
 - Brakes: no accepted segment commands outside the range or lets the
   controller's underrun or halt brake (shaped lifted, capped baseline) rest
   outside it, and a blend's modelled mirror stays inside it too, as does a
@@ -231,11 +236,11 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   starts on the row's line, not between the turn's corners (the lifted
   default tour left a swung row 1 ms into its back turn, 228 µs before its
   next corner, and faulted with Accel at 2 s).
-- Baseline: a raster on a track is refused at the call (Shape) in the
-  baseline profile: behind its filter the fitted cubics cannot follow the
-  blended turns and landings of a row on a moving frame. Points and rings on
-  a track, and rasters on volts or angles, are checked as in the lifted
-  profile.
+- Curves too bent for the fitted cubics (the baseline profile's rows and
+  landings on a moving track): where no fit holds the tolerance inside the
+  caps, the segment flies as near to the path as they allow and returns to it
+  at the soonest (`FitOptions::nearest`). The lane plans on; the departure
+  shows in the visit's `residualRad`.
 - Stops: a stop rests where a blend of its length carries the path it
   leaves, the path's mean under the blend's rate: half the rate times the
   blend on a line, toward a curve (a ring) rather than along its tangent. It
@@ -338,15 +343,17 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
 `rows`, `rowUs`, `turnUs` (between rows), `backUs` (after the last row),
 `sweeps`, `validFraction` and `fastest`. Each sweep (`{startUs, lengthUs}`,
 mirror time from the period start) is where the modelled mirror holds its
-row's line within 2 d, in the steady state the command settles into: on a
+row's line within `toleranceD`, in the steady state the command settles into: on a
 lane with a mirror record, the record's response to the command as fitted,
 across its resonance and Q range; without one, the datasheet mirror's
 response to the uncompensated command, sampled on the controller's tick
 grid. Without a record the sweeps describe the datasheet mirror, not the
 rig's: they hold for it only as far as its resonance, Q and delay match. A
-rate or amplitude the mirror
-cannot sweep linearly gives sweeps of length 0. A scan the lane cannot draw
-from rest, as the sweeps are judged, is refused with the planner's fault. The first row's sweep may
+scan's sweeps hold the least tolerance from the planner's
+(`Tolerance::scan_d`, 3 d) up that keeps half of every row, a ring's its whole
+period; `toleranceD` is that tolerance, and `residualD` and `residualRad` the
+mirror's largest departure from the rows' lines inside the sweeps, ringing
+included. `reach` is the size drawn as a part of the size asked. The first row's sweep may
 start before the period; a sweep may run past its end. A ring is one sweep.
 `validFraction` sums the sweeps over the period. The 2 d tolerance is the
 planner's (`Tolerance::sweep_d`); at the rig's 31 px/V it is about 0.4 px.
@@ -359,8 +366,8 @@ The record's spread covers resonance and Q, not delay: a mirror whose delay
 differs from the record's by δ sits δ × the row speed along its row from
 where the sweep expects it (20 µs at a 3 V, 40 Hz sawtooth: about 1.1 d).
 `fastest` replaces the raster gaps with minimum-time turns at the lane's
-limits; `{periodUs}` keeps that period by lengthening the rows, or, where
-even the shortest rows the turns leave cannot, flies the quickest period. On a lane
+limits; `{periodUs}` keeps exactly that period by lengthening the rows, or,
+where the turns do not fit it, by closer turns and then a smaller shape. On a lane
 with a mirror record a fastest turn is the command's own: a time-optimal
 parabolic bang-bang between the rows' command lines under the slew,
 acceleration and range caps (less the fitted cubics' rounding), convolved
@@ -411,7 +418,7 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
 | `codePeriodUs`, `codeAnchorNs` | The window opens on the first boundary `codeAnchorNs + k·codePeriodUs` (host ns; default anchor `phaseAnchorNs`) after the eyes have settled and the cameras are free. |
 | `deadlineUs` | Longest wait for that boundary. Past it the visit is skipped this round. Without it the visit waits. Needs `codePeriodUs`. |
 | `fastest` | Raster only: minimum-time turns, as `scan`'s `fastest`. |
-| `sweepToleranceD` | Raster only: distance from the drawn path (d, default 2) within which the row's sweep is declared, as `scan`'s. |
+| `sweepToleranceD` | Raster only: distance from the drawn path, d, within which the row's sweep is declared. Without it, the least from 2 d up whose sweep holds one code period, or half the row of an uncoded visit. |
 
 - The eyes of a visit land together; an eye free earlier leaves earlier, and a
   mono visit leaves the other eye free.
@@ -459,7 +466,7 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   intended path inside the window, less its steady lag, in rad; predicted
   every eighth round of the tour (null in the others, and where the
   prediction passes 1 rad). A window flown off its target this way stays
-  `Ok`; `OffPath` keeps its rule below (the mirror leaving its planned path).
+  `Ok`; `OffPath` keeps its rule below (the lane leaving its plan).
 - A tour whose lanes restart 5 times in a row, each within 2 s of the last,
   stops with fault `restart` naming the cause.
 - `setReadout({C, L, R})` sets each camera's shortest time from close to next
@@ -471,9 +478,8 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   reported with status `Unpaced`, `reason` `"readout"`: the camera was most
   likely still reading out. Probe `unpaced` counts them.
 - A reported `Ok` record on a lane that inverts its mirror record turns
-  `OffPath` when the modelled mirror inside the window leaves the reference
-  by more than 32 d (`reason` gives how far); an uncompensated lane never
-  promised the path, and its shortfall shows in the record's mirror samples;
+  `OffPath` when the guard clamped its command; how far the modelled mirror
+  leaves its planned path is the record's residual, never a status;
   a window that overlaps a time its lane was off its plan (from a resync to
   the restart's first command) is `OffPath` on any lane. A resync withdraws
 - A trigger the controller took whose record never arrives (its packet lost
@@ -487,9 +493,10 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   `Ok` record turns `Late` or `Short` when a strobe rises more than 250 µs after its
   trigger or stays open 250 µs less than the pulse (`reason` gives both).
   Probe `offPath` and `strobeLate` count them.
-- A raster visit with `codePeriodUs` and no `sweepToleranceD` opens within
-  the tightest of 2, 3, 4, 6, 8, 12, 16, 24, 32 d whose first sweep holds one
-  code period; records report the tolerance per eye as `sweepToleranceD`.
+- Records report per eye the sweep tolerance (`sweepToleranceD`), the size
+  flown as a part of the size asked (`reach`) and the modelled mirror's largest
+  departure from its planned path in the window (`residualRad`; null without a
+  mirror record).
 - A skipped visit gives one record with status `Skipped`, `reason`
   `"deadline"`, no trigger, and `plannedOpenUs` at the boundary it would have
   used; it is reported once the replan can no longer change it. Probe

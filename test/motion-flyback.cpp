@@ -108,7 +108,7 @@ static Result run(const EyeModel &model, Shape shape, uint32_t period_us) {
   Lane lane(c);
   Reference ref{Target::angle({0, 0}), shape, T0};
   Result out{};
-  if (lane.fastest(ref, period_us) != Fault::None)
+  if (lane.closest(ref, period_us) != Fault::None)
     return out;
   const Raster &r = ref.shape.raster;
   const uint32_t P = ref.shape.period();
@@ -148,10 +148,10 @@ static Result run(const EyeModel &model, Shape shape, uint32_t period_us) {
   return out;
 }
 
-// Valid fraction of the mirror's period with the kinematics stage for a
-// filter corner (0 none, < 0 the ideal lane), flown for two periods; 0 when
-// refused.
-static double modelled(Shape shape, uint32_t period_us, double corner_hz, Fault &fault) {
+// Rows' fraction of the mirror's period with the kinematics stage for a
+// filter corner (0 none, < 0 the ideal lane), flown for two periods; 0 at a
+// fault. `clean`: at its size and within 3 d.
+static double modelled(Shape shape, uint32_t period_us, double corner_hz, Fault &fault, bool &clean) {
   LaneConfig c;
   c.model = linearModel();
   if (corner_hz >= 0)
@@ -163,10 +163,15 @@ static double modelled(Shape shape, uint32_t period_us, double corner_hz, Fault 
     }
   Lane lane(c);
   Reference ref{Target::angle({0, 0}), shape, T0 + 100'000};
-  fault = lane.fastest(ref, period_us);
+  fault = lane.closest(ref, period_us);
   if (fault != Fault::None)
     return 0;
   const uint32_t P = ref.shape.period();
+  EXPECT(P == period_us);
+  std::vector<Shape::Sweep> sweeps;
+  Lane::Residual residual;
+  fault = lane.sweeps(ref, sweeps, 0, 0, 0, &residual);
+  clean = ref.shape.size() == shape.size() && residual.error_d < 3;
   lane.reset({0, 0}, T0, 1);
   fault = lane.visit(ref, T0, ref.phase_anchor_us);
   for (uint64_t t = T0 + 977; t < ref.phase_anchor_us + 2 * P && fault == Fault::None; t += 977)
@@ -196,22 +201,21 @@ static void profiles() {
     const bool saw = k.kind[0] == 's';
     printf("  %-8s %5.2f %6.1f |", k.kind, k.amp, k.hz);
     double valid[4];
+    bool clean[4];
     for (int i = 0; i < 4; i++) {
       Fault f;
       const Shape shape = saw ? Shape::rasterScan(1, P / 2, 0, 1, k.amp * DEG, 0)
                               : Shape::line(k.amp * DEG, P / 4, 1, 0);
-      valid[i] = modelled(shape, P, corners[i], f);
-      if (f == Fault::None)
-        printf("  %6.2f%%", 100 * valid[i]);
-      else
-        printf("  refused %d", int(f));
-      EXPECT(f == Fault::None || f == Fault::Accel || f == Fault::Slew);
+      valid[i] = modelled(shape, P, corners[i], f, clean[i]);
+      printf("  %6.2f%%%c", 100 * valid[i], clean[i] ? ' ' : '*');
+      EXPECT(f == Fault::None);
     }
     printf("\n");
     // Filter-free is never worse than lifted, lifted never worse than baseline,
-    // but for the steps the turns are searched in.
+    // but for the steps the turns are searched in, where none is loosened (*).
     EXPECT(valid[0] > 0);
-    EXPECT(valid[3] >= 0.93 * valid[2] && valid[2] >= 0.97 * valid[1]);
+    EXPECT(!clean[2] || (clean[3] && valid[3] >= 0.93 * valid[2]));
+    EXPECT(!clean[1] || (clean[2] && valid[2] >= 0.97 * valid[1]));
   }
 }
 

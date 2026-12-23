@@ -3,22 +3,19 @@
 // app/modules/mirror-link/scan-program.ts sends them, on the simulated rig's
 // lifted profile (support/rig-tracked-tour.ts) with the rig's calibrated eye
 // models (fixtures/mirror-link-rig-eye-models.json) and its 8116 µs sensor
-// readout: rings and sawtooths at 50 and 20 Hz from 0.4° to the 2° limit, and
+// readout: rings and sawtooths at 50 and 20 Hz from 0.4° to 2°, and
 // an operator's saved 256-row snake (fixtures/mirror-link-owner-scan.json) and
 // a 2° × 2° one. Each starts on both eyes and its windows, exposed as
 // session.ts exposes them, come back Ok with no underrun. The saved settings
 // also fly with the eyes alternating.
 //
-// A ring faster than the mirror's slew is refused naming the largest
-// amplitude that draws on the refused eye; that eye then flies it.
-//
-// A sawtooth is one row with the planner's minimum-time flyback inside the
-// period, which it keeps exactly or is refused naming the period its turns
-// take: a code read along the sweep scrolls at any other period. At 50 Hz one of
-// up to 1° sweeps at least half its period.
-// A snake asks to keep its authored period; where its turns cannot,
-// the planner flies it at the shortest period they can and the test reports
-// the period and valid share it reached. Snake batches that open within the
+// None is refused and each keeps the period asked for exactly: a code read
+// along a sweep scrolls at any other. What the caps cannot follow in that time
+// is flown as near as they allow and reported as each eye's reach (size flown
+// of the size asked for) and residual (the mirror's path error inside the
+// sweeps). At 50 Hz a sawtooth of up to 1° sweeps at least half its period
+// within the scan tolerance at full size; from there the residual grows with
+// the amplitude and the reach falls. Snake batches that open within the
 // cameras' readout of the previous close alternate frames.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -32,15 +29,14 @@ const DEG = Math.PI / 180;
 const SECONDS = Number(process.env.SECONDS ?? 2);
 const READOUT_US = 8116;
 const RIG_EYES = JSON.parse(readFileSync(new URL("./fixtures/mirror-link-rig-eye-models.json", import.meta.url), "utf8"));
-// The snake's first call plans from scratch; repeats are memoised. At the
-// lifted 6 V/ms² the owner's snake turns in about 2.9 s, and a 2° × 2° one
-// plans a raster of about 4 s, whose first call takes longer.
+// The snake's first call plans from scratch; repeats are memoised.
 const SCAN_CALL_MS = 1000;
 const WIDE_SNAKE_CALL_MS = 1300;
-const SNAKE_PERIOD_US = 3.0e6;
+// The planner's scan tolerance, d: half a fovea pixel.
+const TOLERANCE_D = 3;
 type Eye = "L" | "R";
 type Mode = "ellipse" | "sawtooth" | "zigzag";
-type Case = { mode: Mode; hz?: number; amp: number; ampY?: number; alternating?: boolean; largestOf?: Eye };
+type Case = { mode: Mode; hz?: number; amp: number; ampY?: number; alternating?: boolean };
 
 const SAW_FLYBACK_US = 8000;
 const snakePeriod = (p: typeof OWNER) => p.zigzag_rows * (p.zigzag_row_duration_us + p.zigzag_row_blank_us) + p.zigzag_flyback_blank_us;
@@ -53,7 +49,7 @@ function program(c: Case, center: { x: number; y: number }): ScanProgram {
   if (c.mode === "sawtooth") {
     const period = Math.round(1e6 / c.hz!);
     return {
-      center: at, fastest: { periodUs: period, exact: true },
+      center: at, fastest: { periodUs: period },
       shape: { kind: "raster", rows: 1, rowUs: period - SAW_FLYBACK_US, blankUs: 0, flybackUs: SAW_FLYBACK_US, ampXRad: c.amp * DEG, ampYRad: 0, axisRad: p.scan_axis_deg * DEG },
     };
   }
@@ -108,7 +104,7 @@ const nextSlotNs = (firstNs: bigint, periodNs: bigint, fromNs: bigint) =>
 const cases: Case[] = [];
 for (const mode of ["ellipse", "sawtooth"] as const)
   for (const hz of [50, 20])
-    for (const amp of [0.4, 1, 2]) cases.push({ mode, hz, amp });
+    for (const amp of mode === "sawtooth" && hz === 50 ? [0.4, 1, 1.22, 1.5, 2] : [0.4, 1, 2]) cases.push({ mode, hz, amp });
 cases.push({ mode: "zigzag", amp: OWNER.zigzag_amp_x, ampY: OWNER.zigzag_amp_y }, { mode: "zigzag", amp: 2, ampY: 2 });
 cases.push(
   { mode: "ellipse", hz: OWNER.scan_hz, amp: OWNER.scan_amp, alternating: true },
@@ -116,14 +112,16 @@ cases.push(
   { mode: "zigzag", amp: OWNER.zigzag_amp_x, ampY: OWNER.zigzag_amp_y, alternating: true },
 );
 const only = process.env.ONLY ? new RegExp(process.env.ONLY) : null;
-const nameOf = (c: Case) => `${c.mode}${c.hz ? ` ${c.hz} Hz` : ""} ${+c.amp.toFixed(3)}°${c.ampY !== undefined ? ` × ${c.ampY}°` : ""}${c.alternating ? " alternating" : ""}${c.largestOf ? ` (${c.largestOf} largest)` : ""}`;
+const nameOf = (c: Case) => `${c.mode}${c.hz ? ` ${c.hz} Hz` : ""} ${+c.amp.toFixed(3)}°${c.ampY !== undefined ? ` × ${c.ampY}°` : ""}${c.alternating ? " alternating" : ""}`;
 
 const rig = await openRig("lifted", RIG_EYES);
 const { m, sim } = rig;
 m.setReadout({ L: READOUT_US, R: READOUT_US });
 const center = dirOf({ x: 765, y: 590 });
-const table: string[] = ["| scan | period ms | valid % | exposures L / R (Ok / all) | scan() ms L / R |", "|---|---|---|---|---|"];
+const table: string[] = ["| scan | period ms | valid % L / R | reach % L / R | residual px L / R | exposures L / R (Ok / all) | scan() ms L / R |", "|---|---|---|---|---|---|---|"];
 const failures: string[] = [];
+/** The 50 Hz sawtooths flown so far, by growing amplitude. */
+const saws: Record<Eye, ScanTiming[]> = { L: [], R: [] };
 try {
   for (const c of cases) {
     const name = nameOf(c);
@@ -143,17 +141,13 @@ try {
         drawn[eye] = { ...windowsOf(c, (eye === "L" ? t.left : t.right)!), timing: (eye === "L" ? t.left : t.right)!, ms };
       } catch (e: any) {
         refused = `${eye} ${e.code} ${e.message}`;
-        const largest = e.largestAmpRad / DEG;
-        if (c.mode === "ellipse" && c.largestOf !== eye && (e.code === "Slew" || e.code === "Acceleration") && largest > 0 && largest < c.amp) {
-          refused += ` · largest ${largest.toFixed(3)}°`;
-          cases.push({ ...c, amp: largest, largestOf: eye });
-        } else if (!(c.mode === "sawtooth" && /fastest turns take a/.test(e.message))) failures.push(`${name}: refused ${refused}`);
+        failures.push(`${name}: refused ${refused}`);
         break;
       }
       await sleep(0);
     }
     if (refused) {
-      table.push(`| ${name} | refused: ${refused} | | | |`);
+      table.push(`| ${name} | refused: ${refused} | | | | | |`);
       console.log(`${name}: REFUSED ${refused}`);
       continue;
     }
@@ -190,17 +184,26 @@ try {
     const underruns = p1.underruns - p0.underruns, restarts = p1.restarts - p0.restarts;
     const total = (e: Eye) => Object.values(counts[e]).reduce((a, b) => a + b, 0);
     const t = drawn.L.timing;
-    table.push(`| ${name} | ${(t.periodUs / 1000).toFixed(1)} | ${(t.validFraction * 100).toFixed(0)} | ${counts.L.Ok ?? 0}/${total("L")} · ${counts.R.Ok ?? 0}/${total("R")} | ${drawn.L.ms.toFixed(0)} / ${drawn.R.ms.toFixed(0)} |`);
-    console.log(`${name}: L ${(drawn.L.timing.periodUs / 1000).toFixed(1)} ms valid ${(drawn.L.timing.validFraction * 100).toFixed(0)}% ${JSON.stringify(counts.L)}; R ${(drawn.R.timing.periodUs / 1000).toFixed(1)} ms ${JSON.stringify(counts.R)}; scan ${drawn.L.ms.toFixed(0)}/${drawn.R.ms.toFixed(0)} ms${underruns ? ` underruns ${underruns}` : ""}${faults.length ? ` faults ${faults.join(" | ")}` : ""}${reasons.size ? ` ${[...reasons].slice(0, 3).join("; ")}` : ""}`);
+    const both = (f: (t: ScanTiming) => string) => `${f(drawn.L.timing)} / ${f(drawn.R.timing)}`;
+    const left = [both((t) => (t.validFraction * 100).toFixed(0)), both((t) => (t.reach * 100).toFixed(0)), both((t) => (t.residualD / 6).toFixed(1))];
+    table.push(`| ${name} | ${(t.periodUs / 1000).toFixed(1)} | ${left.join(" | ")} | ${counts.L.Ok ?? 0}/${total("L")} · ${counts.R.Ok ?? 0}/${total("R")} | ${drawn.L.ms.toFixed(0)} / ${drawn.R.ms.toFixed(0)} |`);
+    console.log(`${name}: L ${(drawn.L.timing.periodUs / 1000).toFixed(1)} ms valid ${left[0]} % reach ${left[1]} % residual ${left[2]} px ${JSON.stringify(counts.L)}; R ${(drawn.R.timing.periodUs / 1000).toFixed(1)} ms ${JSON.stringify(counts.R)}; scan ${drawn.L.ms.toFixed(0)}/${drawn.R.ms.toFixed(0)} ms${underruns ? ` underruns ${underruns}` : ""}${faults.length ? ` faults ${faults.join(" | ")}` : ""}${reasons.size ? ` ${[...reasons].slice(0, 3).join("; ")}` : ""}`);
     for (const eye of ["L", "R"] as Eye[]) {
       const frames = c.mode === "zigzag" ? (counts[eye].Ok ?? 0) / drawn[eye].windows.length * (drawn[eye].periodUs / drawn[eye].timing.periodUs) : 1;
       if (!(total(eye) > 0 && counts[eye].Ok === total(eye) && frames >= (c.mode === "zigzag" && !c.alternating ? 2 : 1 / 2)))
         failures.push(`${name} ${eye}: ${JSON.stringify(counts[eye])}`);
       const callMs = c.mode === "zigzag" && c.amp > OWNER.zigzag_amp_x ? WIDE_SNAKE_CALL_MS : SCAN_CALL_MS;
       if (drawn[eye].ms > callMs) failures.push(`${name} ${eye}: scan() took ${drawn[eye].ms.toFixed(0)} ms`);
-      if (c.mode === "sawtooth" && drawn[eye].timing.periodUs !== Math.round(1e6 / c.hz!)) failures.push(`${name} ${eye}: period ${drawn[eye].timing.periodUs} µs`);
-      if (c.mode === "sawtooth" && c.hz === 50 && c.amp <= 1 && drawn[eye].timing.validFraction < 0.5) failures.push(`${name} ${eye}: sweeps ${(drawn[eye].timing.validFraction * 100).toFixed(1)} % of its period`);
-      if (c.mode === "zigzag" && c.amp === OWNER.zigzag_amp_x && drawn[eye].timing.periodUs > SNAKE_PERIOD_US) failures.push(`${name} ${eye}: period ${drawn[eye].timing.periodUs} µs`);
+      const { periodUs, validFraction, reach, residualD } = drawn[eye].timing;
+      const asked = c.mode === "zigzag" ? snakePeriod(OWNER) : Math.round(1e6 / c.hz!);
+      if (periodUs !== asked) failures.push(`${name} ${eye}: period ${periodUs} µs of ${asked}`);
+      if (c.mode !== "sawtooth" || c.hz !== 50 || c.alternating) continue;
+      if (c.amp <= 1 && !(validFraction >= 0.5 && reach === 1 && residualD <= TOLERANCE_D))
+        failures.push(`${name} ${eye}: sweeps ${(validFraction * 100).toFixed(1)} % at ${reach} of its size within ${residualD.toFixed(1)} d`);
+      const smaller = saws[eye].at(-1);
+      if (smaller && !(residualD >= smaller.residualD - 0.5 && reach <= smaller.reach))
+        failures.push(`${name} ${eye}: residual ${residualD.toFixed(1)} d at reach ${reach} after ${smaller.residualD.toFixed(1)} d at ${smaller.reach}`);
+      saws[eye].push(drawn[eye].timing);
     }
     if (underruns || restarts) failures.push(`${name}: ${underruns} underruns, ${restarts} restarts`);
     if (faults.length) failures.push(`${name}: faults ${faults.join(" | ")}`);
@@ -210,4 +213,4 @@ try {
 }
 console.log(table.join("\n"));
 assert.deepEqual(failures, []);
-console.log("103-mirror-link-scans-sim: rings, sawtooths and snakes across the amplitude range fly Ok on both eyes, or the ring names the largest that does OK.");
+console.log("103-mirror-link-scans-sim: rings, sawtooths and snakes across the amplitude range fly Ok on both eyes at the period asked OK.");

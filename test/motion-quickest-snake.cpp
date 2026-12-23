@@ -3,9 +3,9 @@
 // This source code is licensed under the MIT license.
 // You may find the full license in project root directory.
 // -------------------------------------------------------
-// An operator's 256-row Mirror Link snake on the rig's lifted lane: its
-// quickest period is one the lane then accepts, its turns quiet the mirror
-// across the record's spread, and its rows hold a sweep. An extra-insensitive
+// An operator's 256-row Mirror Link snake on the rig's lifted lane keeps the
+// period asked, whatever that leaves of its turns, and a longer one rings
+// less. An extra-insensitive
 // shaper keeps the residual it is designed for and widens the band it keeps
 // still.
 #include "motion-rig.h"
@@ -24,13 +24,6 @@ static int failures = 0, checks = 0;
     }                                                                          \
   } while (0)
 
-static std::vector<Shape::Sweep> sweepsOf(const Lane &lane, const Reference &ref, uint32_t lead_us = 0,
-                                          double tolerance_d = 0) {
-  std::vector<Shape::Sweep> out;
-  EXPECT(lane.sweeps(ref, out, lead_us, tolerance_d) == Fault::None);
-  return out;
-}
-
 constexpr double DEG = 3.14159265358979323846 / 180;
 constexpr uint64_t T0 = 7'000'000'000;
 
@@ -39,29 +32,25 @@ static Reference ownerSnake() {
   return {Target::angle(c), Shape::snake(256, 5120, 2464, 22571, 1.1 * DEG, 0.97 * DEG), T0};
 }
 
-static double validShare(const Lane &lane, const Reference &ref) {
-  double drawn = 0;
-  for (const Shape::Sweep &s : sweepsOf(lane, ref))
-    drawn += s.length_us;
-  return drawn / ref.shape.period();
-}
-
-static void quickest() {
+static void kept() {
   const Lane lane(Rig::rigConfig(0, true));
-  Reference fastest = ownerSnake();
-  EXPECT(lane.fastest(fastest, Lane::QUICKEST) == Fault::None);
-  const uint32_t P = fastest.shape.period();
-  const double valid = validShare(lane, fastest);
-  printf("  quickest: period %u µs, row %u µs, valid %.1f%%\n", P, fastest.shape.raster.row_us,
-         100 * valid);
-  EXPECT(P < 2'400'000);
-  EXPECT(valid > 0.3);
-  // The quickest period is one the lane then accepts, and so is a longer one.
-  for (const uint32_t period : {P, P + 100'000, 3'200'000u}) {
-    Reference asked = ownerSnake();
-    const Fault f = lane.fastest(asked, period);
-    printf("  period %u µs: fault %d, period %u µs\n", period, int(f), asked.shape.period());
-    EXPECT(f == Fault::None && asked.shape.period() == period);
+  double before = 1e300;
+  for (const uint32_t period : {ownerSnake().shape.period(), 2'400'000u, 3'200'000u}) {
+    Reference ref = ownerSnake();
+    const double asked = ref.shape.size();
+    EXPECT(lane.closest(ref, period) == Fault::None && ref.shape.period() == period);
+    std::vector<Shape::Sweep> sweeps;
+    Lane::Residual residual;
+    EXPECT(lane.sweeps(ref, sweeps, 0, 0, 0, &residual) == Fault::None);
+    double valid = 0;
+    for (const Shape::Sweep &s : sweeps)
+      valid += s.length_us;
+    printf("  period %u µs: %.1f %% of its size, row %u µs, valid %.1f %% within %.1f d\n", period,
+           100 * ref.shape.size() / asked, ref.shape.raster.row_us, 100 * valid / period,
+           residual.error_d);
+    EXPECT(valid > 0.3 * period);
+    EXPECT(residual.error_d <= std::max(before, 3.0));
+    before = residual.error_d;
   }
 }
 
@@ -84,7 +73,7 @@ static void insensitive() {
 }
 
 int main() {
-  quickest();
+  kept();
   insensitive();
   printf("motion-quickest-snake: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;

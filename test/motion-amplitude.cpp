@@ -178,7 +178,7 @@ static Scan line(double amp, double hz, uint32_t lead) {
   Reference ref{Target::angle({amp * DEG * lead / P, 0}),
                 Shape::rasterScan(1, P + lead, 0, 1, reach, 0), land};
   const Vec2 center = lane.reference({Target::angle({0, 0})}, double(T0));
-  if (lane.fastest(ref) != Fault::None)
+  if (lane.closest(ref, 0) != Fault::None)
     return {Command(Replacement{0, T0, {}, {Segment{1000}}}), {}, center, 0, Fault::Slew};
   lane.reset(ahead(lane, ref, double(land)), T0, 1);
   lane.visit(ref, T0, land);

@@ -34,7 +34,7 @@ struct Visit {
   uint32_t code_period_us = 0;
   uint64_t code_anchor_us = 0;
   uint32_t deadline_us = NO_DEADLINE;
-  // Per eye (L, R), what a raster visit draws: the shape with its turns
+  // Per eye (L, R), what a visit draws: the shape with its turns
   // (none: `ref.shape`) and its first row's sweep, in mirror time from the
   // period start.
   Shape shape[2];

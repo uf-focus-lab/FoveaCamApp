@@ -13,7 +13,7 @@ declare module "core/Motion" {
   export type Eye = "L" | "R" | "both";
   export type CameraName = "C" | "L" | "R";
   export type Profile = "baseline" | "lifted";
-  /** Kernel refusals, the `code` of the Error thrown by follow, scan and visits. */
+  /** Kernel refusals, the `code` of the Error thrown by follow, scan and visits: "Range" for a path leaving the lane's range, "Shape" for a malformed one. What the caps cannot follow is flown as near as they allow and reported (ScanTiming, ExposureEye). "Slew" only where a lane without a mirror record never catches up with a shape; the rest name internal faults. */
   export type PlannerFault = "Range" | "Slew" | "Accel" | "Shape" | "Join" | "Duration" | "Accuracy" | "Late";
 
   /** A 10-term cubic in x and y (terms x³ x²y xy² y³ x² xy y² x y 1) per output axis. */
@@ -172,27 +172,33 @@ declare module "core/Motion" {
     backUs: number;
     /**
      * Per row, in mirror time: where the modelled mirror holds the row's line
-     * within 2 d (on a lane with a mirror record, across the record's range of
-     * resonance and Q; without one, the datasheet mirror under the
+     * within `toleranceD` (on a lane with a mirror record, across the record's
+     * range of resonance and Q; without one, the datasheet mirror under the
      * uncompensated command, which holds for the rig's mirror only as far as
-     * it matches the datasheet). Length 0 where
-     * it never does at that rate and amplitude. The first row's may start
-     * before the period (negative). A ring is one sweep over the period.
+     * it matches the datasheet). The first row's may start before the period
+     * (negative). A ring is one sweep over the period.
      */
     sweeps: { startUs: number; lengthUs: number }[];
     /** Sum of the sweeps over the period. */
     validFraction: number;
     /** The turns are the kernel's minimum-time turns at the lane's limits. */
     fastest: boolean;
+    /** Size drawn as a part of the size asked for: below 1 where turns at the caps do not fit the period, or a ring is too fast for them. */
+    reach: number;
+    /** The tolerance the sweeps hold, d: the least from 3 d (half a fovea pixel) for a scan, 2 d for a visit, that keeps half of every row (a ring's whole period, a coded visit's code period), or the caller's. */
+    toleranceD: number;
+    /** The mirror's largest predicted departure from the rows' lines inside the sweeps, ringing included. */
+    residualD: number;
+    residualRad: number;
   }
 
   export interface ScanProgram {
     shape: Shape;
     /** Volts, angles or a track; default the origin. */
     center?: Target;
-    /** Snake/raster only: replaces blankUs/flybackUs/rampUs with minimum-time turns at the lane's limits (with a mirror record, input-shaped against its resonance); `periodUs` keeps that period by lengthening the rows; where the turns cannot keep it, the quickest period flies instead, or with `exact` the scan is refused. */
-    fastest?: boolean | { periodUs: number; exact?: boolean };
-    /** Distance from the drawn path, d, within which timing() declares a sweep; default 2 d (≈ 0.012 V). Larger values declare more of a fast row whose turns lag along it. */
+    /** Snake/raster only: replaces blankUs/flybackUs/rampUs with minimum-time turns at the lane's limits (with a mirror record, input-shaped against its resonance); `periodUs` keeps exactly that period by lengthening the rows. Turns that do not fit it settle less and ring more, down to bang-bang arcs at the caps; where those do not fit either, the shape shrinks about its centre (ScanTiming.reach). */
+    fastest?: boolean | { periodUs: number };
+    /** Distance from the drawn path, d, within which the sweeps are declared; default ScanTiming.toleranceD's rule. */
     sweepToleranceD?: number;
   }
 
@@ -281,8 +287,12 @@ declare module "core/Motion" {
     lagUs: Vec2;
     /** The reference (target plus shape) at the window's middle. */
     intended: { angles: Vec2; volts: Vec2 } | null;
-    /** A raster visit's sweep tolerance, d, its window opened within: its `sweepToleranceD`, or for a coded visit without one the tightest of 2, 3, 4, 6, 8, 12, 16, 24, 32 d whose sweep holds one code period (else 2 d); null otherwise. */
+    /** A raster visit's sweep tolerance, d, its window opened within: its `sweepToleranceD`, or without one the least whose sweep holds one code period, or half the row of an uncoded visit; null otherwise. */
     sweepToleranceD: number | null;
+    /** A visit's size drawn as a part of the size asked for; 1 for a request. */
+    reach: number;
+    /** The modelled mirror's largest departure from its planned path over the window, rad; null without a mirror record or strobe. */
+    residualRad: number | null;
     /** IDs returned by setTrack for the track updates that shaped this exposure. */
     trackUpdates: number[];
     /** On a track: its direction (rad) as predicted at the window's middle, the centre the shape was drawn around, and the age of the sample that prediction came from, µs. `shiftRad`: for a sample moved inward because its path or shape would leave the range, where it was measured less where it was drawn, at the window's middle (rad; the scan is off the target's centre by this); null for a sample drawn as measured. Null otherwise. */
@@ -302,7 +312,7 @@ declare module "core/Motion" {
     id: number;
     frameId: number;
     status: ExposureStatus;
-    /** Why a visit was skipped ("deadline"), a trigger went "Unpaced" ("readout"), "OffPath" (how far the modelled mirror left its path inside the window; judged only on a lane that inverts its mirror record, never on an uncompensated one) or "Late"/"Short" (a strobe opened more than 250 µs after its trigger, or stayed open 250 µs less than its pulse); null otherwise. A skipped record never reached the controller: `plannedOpenUs` is the boundary it would have opened on. "Unpaced" is a Timeout of a trigger opening within 10 ms of its camera's previous close while setReadout gave that camera none: the camera was most likely still reading out. "Unrecorded" is a trigger the controller took whose record never arrived (its push lost on the wire), reported a second past its strobe deadline with reason "no record from the controller". */
+    /** Why a visit was skipped ("deadline"), a trigger went "Unpaced" ("readout"), "OffPath" (the guard clamped the command, or the lane was off its plan inside the window; how closely the mirror kept to its planned path is `residualRad`) or "Late"/"Short" (a strobe opened more than 250 µs after its trigger, or stayed open 250 µs less than its pulse); null otherwise. A skipped record never reached the controller: `plannedOpenUs` is the boundary it would have opened on. "Unpaced" is a Timeout of a trigger opening within 10 ms of its camera's previous close while setReadout gave that camera none: the camera was most likely still reading out. "Unrecorded" is a trigger the controller took whose record never arrived (its push lost on the wire), reported a second past its strobe deadline with reason "no record from the controller". */
     reason: string | null;
     cameras: CameraName[];
     origin: "visit" | "request";
@@ -546,12 +556,12 @@ declare module "core/Motion" {
      * untouched.
      */
     follow(eye: Eye, target: Target): void;
-    /** Periodic until replaced, refused like follow. Throws an Error with a PlannerFault `code` and its `lane` when the planner refuses it from rest; for a snake or raster also `shortestPeriodUs`, the period its fastest turns take (null when none fit); for a ring refused as Slew or Acceleration also `largestAmpRad`, the largest amplitude that draws (null otherwise). Returns the timing of each requested eye's period as planned now (null for the other eye); probe() reports the one drawn. */
+    /** Periodic until replaced, refused like follow: throws an Error with a PlannerFault `code` and its `lane` for a shape leaving the range or a malformed one. Any other shape flies as near to what is asked as the lane's caps allow in the period asked. Returns the timing of each requested eye's period as planned now, with what is left of it (null for the other eye); probe() reports the one drawn. */
     scan(eye: Eye, program: ScanProgram, options?: { phaseAnchorNs?: bigint | number }): { left: ScanTiming | null; right: ScanTiming | null };
     /**
      * Ordered visits; a new list replaces the unplanned tail and its queued
      * triggers. Throws like scan, with the offending visit's `index`, for a
-     * target out of range or an undrawable shape. The planner plans
+     * target or shape out of range or a malformed shape. The planner plans
      * one round of the list from the current motion before accepting it; a
      * list it refuses is reported through onFault with the visit's `index`,
      * and the accepted program (the previous tour) goes on untouched.

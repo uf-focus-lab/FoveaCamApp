@@ -119,7 +119,7 @@ static Flown fly(int eye, Vec2 aim, double axis) {
   const Point16 from{int16_t(std::lround(lane.reference(ref, double(T0)).x)),
                      int16_t(std::lround(lane.reference(ref, double(T0)).y))};
   lane.reset(from, T0, 1);
-  if ((out.fault = lane.fastest(ref)) != Fault::None)
+  if ((out.fault = lane.closest(ref, 0)) != Fault::None)
     return out;
   const uint32_t P = out.period_us = ref.shape.period();
   if ((out.fault = lane.follow(ref, T0)) != Fault::None)

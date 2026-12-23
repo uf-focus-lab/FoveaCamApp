@@ -15,6 +15,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace Motion {
@@ -92,6 +93,9 @@ struct LaneConfig {
   // lower than 0.1), and settle that much less: 1 turns cleanly, lower ones
   // turn sooner.
   double quality = 1;
+  // How many times the ringing a turn may leave, and how early it may settle:
+  // fastest() raises it until the turns fit the time they are given.
+  double loosening = 1;
   // A repeating scan searches its turns finer (a second-order shaper tuned
   // across the record's spread, the ramps that ring least, quieter longer
   // arcs, the shortest settling), lets them ring to `tolerance.scan_d`
@@ -190,8 +194,9 @@ public:
   // now + lead; `at_us` receives the splice time.
   Fault splice(uint64_t now_us, uint32_t lead_us, uint64_t &at_us);
 
-  // Replace the plan from `at_us` (not before the tail). An undrawable shape
-  // is refused with Fault::Shape.
+  // Replace the plan from `at_us` (not before the tail). Fault::Shape for a
+  // malformed shape, Fault::Range for one leaving the range, Fault::Slew
+  // where an ideal lane never catches up with it.
   Fault follow(const Reference &ref, uint64_t at_us);
   // Transfer from `leave_us` to land on `ref` at `land_us`, or on a raster
   // at the first row start from then.
@@ -237,17 +242,19 @@ public:
   std::vector<bool> landedWindows(uint64_t after_us, uint32_t track);
   // The reference the lane follows at `at_us`.
   const Reference &following(uint64_t at_us);
-  // Give the raster of `ref` minimum-time turns under this lane's limits
-  // around its target at the phase anchor. A nonzero `period_us` keeps that
-  // period and lengthens the rows; QUICKEST takes the shortest period, its
-  // rows as short as their turns allow on a modelled lane while the mirror
-  // still holds a sweep. Fault::Shape for
-  // a non-raster, Fault::Slew when the rows alone are too fast.
-  static constexpr uint32_t QUICKEST = UINT32_MAX;
-  Fault fastest(Reference &ref, uint32_t period_us = 0) const;
+  // Give `ref` the closest shape this lane's limits draw in the time asked
+  // for. With `period_us`, a raster gets minimum-time turns around its target
+  // at the phase anchor; a nonzero one keeps that period and lengthens the
+  // rows.
+  // Turns that do not fit ring more, as little more as fits; where turns at
+  // the caps do not fit either, or a ring is too fast for them, the shape
+  // shrinks about its centre. Fault::Range when `ref` itself leaves the
+  // range.
+  Fault closest(Reference &ref, std::optional<uint32_t> period_us = {}) const;
 
-  // Fit segments up to at least `until_us`. A segment the limits refuse
-  // brakes the lane to rest and the first such fault is returned.
+  // Fit segments up to at least `until_us`. Where the caps cannot follow the
+  // plan the command flies as near to it as they allow (departure()). A
+  // plan leaving the range brakes the lane to rest: Fault::Range.
   Fault extend(uint64_t until_us);
   // Segments emitted since the last take, as one SEGMENTS write.
   Replacement take();
@@ -266,18 +273,27 @@ public:
   // Where the modelled mirror holds each row's line within the sweep
   // tolerance, in mirror time from the period start: on a modelled lane,
   // across the plant's spread; on a judged one, under the nominal plant,
-  // whose command leads by `lead_us`. A row without one has a sweep of no
-  // length at its middle; the first row's may begin before the period. A
+  // whose command leads by `lead_us`. The first row's may begin before the period. A
   // ring is one sweep, where the mirror holds the ring itself: the whole
-  // period when it does throughout. A nonzero `tolerance_d` replaces the
-  // configured sweep tolerance. The fault of a lane drawing `ref` from rest
+  // period when it does throughout. The tolerance is the configured one,
+  // raised until every sweep lasts `least_us` (0: half its row, a ring's
+  // whole period); a nonzero
+  // `tolerance_d` replaces it. The fault of a lane drawing `ref` from rest
   // when it cannot.
+  struct Residual {
+    // The tolerance the sweeps hold, and the mirror's largest predicted
+    // departure from the rows' lines inside them.
+    double tolerance_d = 0, error_d = 0, error_rad = 0;
+  };
   Fault sweeps(const Reference &ref, std::vector<Shape::Sweep> &out, uint32_t lead_us = 0,
-               double tolerance_d = 0) const;
+               double tolerance_d = 0, uint32_t least_us = 0, Residual *residual = nullptr) const;
   // Fault::None when one period of `ref` keeps the command within the caps
   // and its target, a track where measured, within the range, and a brake
   // from the command, carrying a track's own rate too, rests inside it.
   Fault drawable(const Reference &ref) const;
+  // Whether `ref` takes the command, or a brake from it, out of the range:
+  // the one thing a lane does not fly.
+  bool leavesRange(const Reference &ref) const { return drawable(ref) == Fault::Range; }
 private:
   // `drift`: the rate, d/µs, a track adds to the shape drawn in its frame.
   Fault drawableNow(const Reference &ref, Vec2 drift = {}) const;
@@ -303,6 +319,9 @@ public:
   // one.
   std::complex<double> mode(int axis) const;
   Fault lastFault() const { return fault_; }
+  // The farthest the command has left the plan where the caps could not
+  // follow it, d.
+  double departure() const { return departure_; }
   // Transfers onto a track that landed later than planned.
   uint64_t relands() const { return relands_; }
   // Times a shape on a track too fast for the lane drew on a slower frame.
@@ -403,6 +422,8 @@ private:
   // position at `t_us`, and a brake from it, reach from the command there.
   Vec2 reach(const Track &track, const Shape &shape, double t_us) const;
   Fault reachable(const Reference &ref) const;
+  // Whether the poses of `ref`, its gaps' aside, lie within the range.
+  bool shapeReachable(const Reference &ref) const;
   void schedule(Piece p);
   void insert(Piece p);
   void prime(size_t i);
@@ -477,9 +498,12 @@ private:
   // Give `r` the smoothed turn of `duration` with the most headroom, for
   // the row gaps or the back gap; false when none fits.
   bool turnFor(const Reference &ref, Raster &r, bool back, uint32_t duration) const;
+  // The turns of closest(), at this lane's loosening and `ref`'s size: false
+  // when they do not fit.
+  bool turned(Reference &ref, uint32_t period_us) const;
   // Fastest turns on a modelled lane: blends of the mirror path, or
   // commanded turns when `swung`.
-  Fault fastestBlend(Reference &ref, uint32_t period_us, bool swung) const;
+  bool fastestBlend(Reference &ref, uint32_t period_us, bool swung) const;
   // The commanded turn of a gap after `row` with the fewest microseconds
   // whose ringing stays within the tolerance at every plant the record
   // allows; `floor_us` the shortest gap. False when none fits.
@@ -573,6 +597,7 @@ private:
   uint32_t unsent_ = 0;
   uint16_t hint_ = 0;
   Fault fault_ = Fault::None;
+  double departure_ = 0;
   uint64_t relands_ = 0;
   uint64_t slows_ = 0;
   uint64_t holds_ = 0;

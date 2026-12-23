@@ -115,6 +115,16 @@ struct Shape {
                           uint32_t flyback_us, double amp_x_rad,
                           double amp_y_rad, uint32_t ramp_us = 3000);
 
+  // Resizes the shape about its centre.
+  void scale(double part) {
+    ring.amp_rad *= part;
+    raster.amp_x_rad *= part;
+    raster.amp_y_rad *= part;
+  }
+  double size() const {
+    return kind == Kind::Ring ? ring.amp_rad : std::hypot(raster.amp_x_rad, raster.amp_y_rad);
+  }
+
   uint32_t period() const;
   // `t` within one period.
   Vec2 offset(double t) const;

@@ -50,6 +50,9 @@ struct Tail {
   // Per axis, the lightly damped mode the command error so far drives:
   // ∫ e(τ) exp(pole (t − τ)) dτ, d·µs.
   std::complex<double> ring[2] = {};
+  // How far the segments of the last fit() leave a path the caps cannot
+  // follow (FitOptions::nearest), d.
+  double off_d = 0;
 
   Vec2 velocity() const {
     return Vec2{double(join.dx), double(join.dy)} * (3.0 / join.duration_us);
@@ -62,6 +65,9 @@ struct FitOptions {
   // Inner controls from least squares against the path rather than along
   // its tangents, for segments of at least `min_us`.
   bool precise = false;
+  // Where no segment follows the path within the tolerance and the caps, fly
+  // the one within the caps that returns to it soonest.
+  bool nearest = false;
 };
 
 namespace detail {
@@ -235,6 +241,15 @@ inline bool steer(const Axis &x, const double (&candidates)[2][2], double end, d
   return best < 1e300;
 }
 
+// `l` for a segment from `p`: one starting outside the range may return from
+// there.
+inline Limits widened(Limits l, Point16 p) {
+  const int32_t from = std::max(std::abs(int32_t(p.x)), std::abs(int32_t(p.y)));
+  if (from > l.peak_d())
+    l.range_d = int16_t(std::min<int32_t>(INT16_MAX, from - l.headroom_d));
+  return l;
+}
+
 // Hermite cubic from the tail state to the path at tail + T, quantised. The
 // inner controls round to the smoothest join that keeps the segment within
 // the tolerance and the caps, falling back to the least-squares controls
@@ -304,12 +319,68 @@ Fault hermite(const Path &path, const Tail &tail, uint16_t T, const Limits &l,
         return Fault::Accuracy;
     }
   }
-  // A segment starting outside the range may return from there.
-  Limits back = l;
-  const int32_t from = std::max(std::abs(int32_t(tail.p.x)), std::abs(int32_t(tail.p.y)));
-  if (from > l.peak_d())
-    back.range_d = int16_t(std::min<int32_t>(INT16_MAX, from - l.headroom_d));
-  return fault(check(back, tail.p, tail.join, s));
+  return fault(check(widened(l, tail.p), tail.p, tail.join, s));
+}
+
+// The shortest time in which a mass accelerating at most at `accel` comes to
+// rest at 0 from `x` moving at `v`.
+inline double returning(double x, double v, double accel) {
+  const double s = x + v * std::fabs(v) / (2 * accel), side = s < 0 ? -1 : 1;
+  return side * v / accel + 2 * std::sqrt(std::max(0.0, (v * v / 2 + side * accel * x) / accel / accel));
+}
+
+// The segment of `T` within the caps from the tail that returns to the path
+// soonest. The control polygon's legs step by at most the acceleration cap:
+// every such polygon is tried. Fault::Range when all leave the range.
+template <class Path>
+Fault nearest(const Path &path, const Tail &tail, uint16_t T, const Limits &l, Segment &s,
+              std::complex<double> (&ring)[2], double &off) {
+  const double t0 = double(tail.t_us), t1 = t0 + T, h = std::min(1.0, T / 4.0);
+  const Vec2 end = path.at(t1), arrive = rate(path, t1, h);
+  const Vec2 bend = (arrive - rate(path, t0, h)) / double(T);
+  const double leg = std::floor(l.slew() * T / 3), Tp = std::max<double>(tail.join.duration_us, 1);
+  const int turn = int(l.accel() * T * T / 6);
+  Vec2 truth[17];
+  for (int k = 0; k <= 16; k++)
+    truth[k] = path.at(t0 + k / 16.0 * T);
+  s.duration_us = T;
+  for (int a = 0; a < 2; a++) {
+    const int32_t from = a ? tail.p.y : tail.p.x, back = a ? tail.join.dy : tail.join.dx;
+    const double to = a ? end.y : end.x, speed = a ? arrive.y : arrive.x;
+    // What the path itself turns with is not left to return with.
+    const double spare = std::max(l.accel() - std::fabs(a ? bend.y : bend.x), l.accel() / 10);
+    const int32_t bound = std::max<int32_t>(l.peak_d(), std::abs(from));
+    const double carried = back * T / Tp;
+    double best = 1e300;
+    int32_t c1 = 0, c2 = 0, c3 = 0;
+    for (const double first : {std::floor(carried), std::ceil(carried)}) {
+      const int32_t leg1 = int32_t(std::clamp(first, -leg, leg));
+      if (steps(leg1, back, T, int64_t(Tp), l.join_d_per_ms))
+        continue;
+      for (int32_t leg2 = leg1 - turn; leg2 <= leg1 + turn; leg2++)
+        for (int32_t leg3 = leg2 - turn; leg3 <= leg2 + turn; leg3++) {
+          const int32_t p1 = from + leg1, p2 = p1 + leg2, p3 = p2 + leg3;
+          if (std::abs(leg2) > leg || std::abs(leg3) > leg || std::abs(p1) > bound ||
+              std::abs(p2) > bound || std::abs(p3) > bound)
+            continue;
+          if (const double t = returning(p3 - to, 3.0 * leg3 / T - speed, spare); t < best)
+            best = t, c1 = p1, c2 = p2, c3 = p3;
+        }
+    }
+    if (best == 1e300)
+      return Fault::Range;
+    (a ? s.p1y : s.p1x) = int16_t(c1);
+    (a ? s.p2y : s.p2x) = int16_t(c2);
+    (a ? s.p3y : s.p3x) = int16_t(c3);
+    double error[17];
+    for (int k = 0; k <= 16; k++) {
+      error[k] = bezier(from, c1, c2, c3, k / 16.0) - (a ? truth[k].y : truth[k].x);
+      off = std::max(off, std::fabs(error[k]));
+    }
+    if (const std::complex<double> pole = path.pole(a); pole != 0.0)
+      ring[a] = ring[a] * std::exp(pole * double(T)) + drive(error, T, Decays(T, pole));
+  }
+  return fault(check(widened(l, tail.p), tail.p, tail.join, s));
 }
 
 } // namespace detail
@@ -320,6 +391,7 @@ template <class Path>
 Fault fit(const Path &path, Tail &tail, uint64_t end_us, const Limits &l,
           const FitOptions &o, std::vector<Segment> &out, uint16_t &hint) {
   const uint16_t longest = std::min(o.max_us, l.max_duration_us);
+  tail.off_d = 0;
   while (tail.t_us < end_us) {
     const uint64_t remaining = end_us - tail.t_us;
     const uint16_t floor = uint16_t(std::min<uint64_t>(o.min_us, remaining));
@@ -339,8 +411,17 @@ Fault fit(const Path &path, Tail &tail, uint64_t end_us, const Limits &l,
       }
       if (f == Fault::None)
         break;
-      if (T <= floor)
-        return f;
+      if (T <= floor) {
+        if (!o.nearest)
+          return f;
+        // Rounding leaves a shorter segment no room to return: it may run on
+        // past `end_us`.
+        T = std::max<uint64_t>(T, o.min_us);
+        if (const Fault g = detail::nearest(path, tail, uint16_t(T), l, s, tail.ring, tail.off_d);
+            g != Fault::None)
+          return g;
+        break;
+      }
       // Shorter, leaving no remainder shorter than the shortest segment
       // where the span allows: quantisation dominates such a segment.
       uint64_t next = std::max<uint64_t>(T / 2, floor);

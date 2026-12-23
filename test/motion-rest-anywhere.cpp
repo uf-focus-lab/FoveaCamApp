@@ -131,7 +131,7 @@ static Fault call(const Case &c, Reference &ref) {
   if (c.shape == Case::Point)
     return Fault::None;
   if (c.shape >= Case::LineX)
-    if (const Fault f = lane.fastest(ref); f != Fault::None)
+    if (const Fault f = lane.closest(ref, 0); f != Fault::None)
       return f;
   if (const Fault f = lane.follow(ref, T0); f != Fault::None)
     return f;

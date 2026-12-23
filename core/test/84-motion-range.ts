@@ -91,9 +91,11 @@ for (const profile of ["baseline", "lifted"] as const) {
       ),
     ];
     const snake = { kind: "snake" as const, rows: 4, rowUs: 4000, blankUs: 1000, flybackUs: 3000, ampXRad: 0.5, ampYRad: 0.25 };
-    const quick = motion.scan("R", { shape: snake, fastest: { periodUs: 10_000 } }).right!.periodUs;
-    const authored = motion.scan("R", { shape: snake, fastest: true }).right!.periodUs;
-    assert(quick > 10_000 && quick <= authored, `a period quicker than the caps allow flies the quickest (${quick} µs)`);
+    const quick = motion.scan("R", { shape: snake, fastest: { periodUs: 10_000 } }).right!;
+    const authored = motion.scan("R", { shape: snake, fastest: true }).right!;
+    assert.equal(quick.periodUs, 10_000, "a period quicker than the caps allow is kept");
+    assert(authored.reach === 1 && (quick.reach < 1 || quick.residualD > authored.residualD),
+      `with what it lacks reported: ${json([quick.reach, quick.residualD, authored.residualD])}`);
     motion.scan("both", { shape: { kind: "ring", periodUs: 50_000, ampRad: RING_V } });
     await sleep(200);
     assert.deepEqual(
@@ -146,7 +148,7 @@ for (const profile of ["baseline", "lifted"] as const) {
     const after = (await fake.query()).lanes.map((l) => l.underruns);
     assert.deepEqual(after, underruns, `${profile}: no underrun`);
     report.push(
-      `${profile}: range ${limits.map((v) => v.toFixed(2)).join("/")} V, a 10 ms snake flown at ${quick} µs, ${calls.length} calls and ${linked.length} linked setpoints refused, coast braked at ${coasted.x.toFixed(2)} V`,
+      `${profile}: range ${limits.map((v) => v.toFixed(2)).join("/")} V, a 10 ms snake flown at ${(quick.reach * 100).toFixed(0)} % of its size within ${quick.residualD.toFixed(0)} d, ${calls.length} calls and ${linked.length} linked setpoints refused, coast braked at ${coasted.x.toFixed(2)} V`,
     );
   } finally {
     sampling = false;

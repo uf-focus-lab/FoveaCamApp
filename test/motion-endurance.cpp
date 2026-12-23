@@ -111,7 +111,9 @@ static Run stream(const Profile &profile, double seconds, unsigned seed, const P
     uint64_t at = 0;
     if (lane.splice(uint64_t(now), uint32_t(uniform(2000, 9000)), at) != Fault::None)
       return Fault::Late;
-    const Fault f = lane.follow(pick(rng, uint64_t(now)), at);
+    Reference ref = pick(rng, uint64_t(now));
+    lane.closest(ref);
+    const Fault f = lane.follow(ref, at);
     if (f != Fault::None)
       run.refused++;
     run.changes++;
@@ -139,14 +141,12 @@ static Run stream(const Profile &profile, double seconds, unsigned seed, const P
   return run;
 }
 
-// Largest ring the lane accepts at `hz`, in volts.
+// Largest ring the lane draws at its size at `hz`, in volts.
 static double accepted(const Profile &p, double hz) {
   double lo = 0, hi = 200;
   for (int i = 0; i < 40; i++) {
-    Lane lane(config(p));
-    lane.reset({0, 0}, T0, 0);
     const double mid = (lo + hi) / 2;
-    (lane.follow(ring(mid, hz, T0), T0) == Fault::None ? lo : hi) = mid;
+    (Lane(config(p)).drawable(ring(mid, hz, T0)) == Fault::None ? lo : hi) = mid;
   }
   return lo;
 }

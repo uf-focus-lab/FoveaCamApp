@@ -185,7 +185,7 @@ struct Stream {
       if (m.eyes & (1 << e)) {
         Reference ref = v.ref;
         const Lane lane(lanes[e].config());
-        if (lane.fastest(ref) != Fault::None)
+        if (lane.closest(ref, 0) != Fault::None)
           ref.shape = v.ref.shape;
         v.shape[e] = ref.shape;
         std::vector<Shape::Sweep> sweeps;

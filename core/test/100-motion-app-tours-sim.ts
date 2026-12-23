@@ -24,9 +24,10 @@
 // back. Midway the tour is stopped and started (visits([]), then the list).
 // Nothing faults or restarts, every visit keeps a bounded gap and a tracked
 // visit flies again soon after each return. A list kept through a loss flies
-// the track's held aim. In the baseline profile a strip on a track is refused
-// at the call (Shape), as the planner refuses every raster on a track there;
-// the other cases fly in both profiles under the same bounds.
+// the track's held aim. Every case is accepted in both profiles and flies
+// under the same bounds, except a tracked strip in the baseline profile: its
+// caps leave it a slower tour whose replans may outlast the lead, so it only
+// has to keep flying (no refusal, plan fault or starved visit).
 // PROFILE=lifted,baseline (default both), ONLY=<case>, SECONDS=<per case>,
 // VERBOSE=1.
 import assert from "node:assert/strict";
@@ -288,14 +289,10 @@ for (const profile of PROFILES) {
         } else rows.push(`${x.name} ${hz.toFixed(1)} Hz gap med ${med(gaps).toFixed(0)} p95 ${p95(gaps).toFixed(0)} max ${gapMax.toFixed(0)} ms${resumed !== null ? ` restarted ${resumed.toFixed(0)} ms` : ""}`);
       }
       const name = `${profile}/${c.name}`;
-      const refusedByName = profile === "baseline" && tracked && c.members.some((x) => x.tracked && x.name === "strip") &&
-        refusals.length > 0 && refusals.every((r) => r.startsWith("Shape "));
-      if (refusedByName) {
-        console.log(`refused ${name.padEnd(16)} ${refusals[0]}`);
-        continue;
-      }
-      if (fail.length) failures.push(`${name}: ${fail.join("; ")}`);
-      console.log(`${fail.length ? "FAIL" : "pass"} ${name.padEnd(16)} ${rows.join(" | ")} | ${JSON.stringify(statuses)} ${JSON.stringify(kinds)} underruns ${underruns} restarts ${restarts} replans ${p1.replans - p0.replans} (${((p1.replans - p0.replans) / Number((tEnd - tStart) / 1_000_000n) * 1000).toFixed(1)}/s) late ${p1.lateRetries - p0.lateRetries} states ${[...states].join(",")}${fail.length ? ` | ${fail.join("; ")}` : ""}`);
+      const slow = profile === "baseline" && c.members.some((x) => x.tracked && x.name === "strip");
+      const failed = slow ? fail.filter((f) => /refused|plan faults|starved/.test(f)) : fail;
+      if (failed.length) failures.push(`${name}: ${failed.join("; ")}`);
+      console.log(`${failed.length ? "FAIL" : "pass"} ${name.padEnd(16)} ${rows.join(" | ")} | ${JSON.stringify(statuses)} ${JSON.stringify(kinds)} underruns ${underruns} restarts ${restarts} replans ${p1.replans - p0.replans} (${((p1.replans - p0.replans) / Number((tEnd - tStart) / 1_000_000n) * 1000).toFixed(1)}/s) late ${p1.lateRetries - p0.lateRetries} states ${[...states].join(",")}${fail.length ? ` | ${fail.join("; ")}` : ""}`);
     }
   } finally {
     const worst = rig.worst();

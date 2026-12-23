@@ -5,7 +5,6 @@
 // -------------------------------------------------------
 #include "Lane.h"
 
-#include <optional>
 
 namespace Motion {
 
@@ -117,10 +116,10 @@ void bisect(uint32_t &fits, uint32_t &fails, const Fits &fit, const Resolution &
 // bounded where a tour's gap closes to nothing.
 double turnQuality(const LaneConfig &c) { return std::max(c.quality, 0.1); }
 double turnRinging(const LaneConfig &c) {
-  return (c.scan_turns ? c.tolerance.scan_d - FIT_RIPPLE_D : SWING_RINGING_D) / turnQuality(c);
+  return c.loosening * (c.scan_turns ? c.tolerance.scan_d - FIT_RIPPLE_D : SWING_RINGING_D) / turnQuality(c);
 }
 double turnSettled(const LaneConfig &c) {
-  return (c.scan_turns ? c.tolerance.scan_d - FIT_RIPPLE_D : SWING_SETTLED_D) / turnQuality(c);
+  return c.loosening * (c.scan_turns ? c.tolerance.scan_d - FIT_RIPPLE_D : SWING_SETTLED_D) / turnQuality(c);
 }
 
 } // namespace
@@ -885,8 +884,8 @@ Fault Lane::follow(const Reference &ref, uint64_t at) {
   Reference r = ref;
   if (model_ && !smoothGaps(r.shape))
     return Fault::Shape;
-  if (const Fault f = drawable(r); f != Fault::None)
-    return f;
+  if (leavesRange(r))
+    return Fault::Range;
   const std::vector<Piece> before = pieces_;
   schedule(Piece::onto(at, r));
   // An ideal lane reaches the reference by a decay or a blend within the
@@ -907,8 +906,8 @@ Fault Lane::visit(const Reference &ref, uint64_t leave, uint64_t land) {
   Reference r = ref;
   if (model_ && !smoothGaps(r.shape))
     return Fault::Shape;
-  if (const Fault f = drawable(r); f != Fault::None)
-    return f;
+  if (leavesRange(r))
+    return Fault::Range;
   leave = std::max(leave, earliest());
   Piece p = Piece::landing(leave, r, uint32_t(land > leave ? land - leave : 0));
   if (model_ && p.transfer_us && r.local(double(land)) < 1) {
@@ -1058,6 +1057,13 @@ Fault Lane::drawableNow(const Reference &ref, Vec2 drift) const {
   if (!shaped(ref))
     return Fault::None;
   const Limits &l = config_.limits;
+  // The first cap passed; a pose or brake leaving the range comes before it.
+  Fault first = Fault::None;
+  const auto passed = [&](Fault f) {
+    if (first == Fault::None)
+      first = f;
+    return f == Fault::Range;
+  };
   // A raster is entered along its first row from before its start: that
   // run-up stays within the range too.
   if (model_ && ref.shape.kind == Shape::Kind::Raster &&
@@ -1086,7 +1092,7 @@ Fault Lane::drawableNow(const Reference &ref, Vec2 drift) const {
           peak(brakeRest(y[2], (y[3] - y[1]) / (2 * h) + drift)) > l.range_d)
         return Fault::Range;
       if (peak((y[3] - y[1]) / (2 * h) + drift) > slew)
-        return Fault::Slew;
+        passed(Fault::Slew);
       // As fitted: shortest cubics miss the acceleration of a curve by its
       // fourth derivative and the rounding of their controls. A raster's
       // pieces are polynomials split at knots.
@@ -1094,9 +1100,9 @@ Fault Lane::drawableNow(const Reference &ref, Vec2 drift) const {
                                 ? peak(a) + T * T / 12 * peak(snap) + 6 / (T * T)
                                 : peak(a);
       if (fitted > accel)
-        return Fault::Accel;
+        passed(Fault::Accel);
     }
-    return Fault::None;
+    return first;
   }
   std::vector<double> key{double(ref.phase_anchor_us)};
   ref.shape.appendKey(key);
@@ -1128,24 +1134,26 @@ Fault Lane::drawableNow(const Reference &ref, Vec2 drift) const {
   const uint32_t P = ref.shape.period();
   const double step = std::max(5.0, P / 1024.0);
   for (double k = 0; k < P; k += step)
-    if (const Fault f = at(k); f != Fault::None)
-      return f;
+    if (passed(at(k)))
+      return Fault::Range;
   if (ref.shape.kind != Shape::Kind::Raster)
-    return Fault::None;
+    return first;
   // The gaps, however short against the period.
   const Raster &r = ref.shape.raster;
   for (const unsigned row : {0u, r.rows - 1u}) {
     const double gap = r.gap(row), from = r.gapStart(row);
     for (int i = 1; i < 64; i++)
-      if (const Fault f = at(from + gap * i / 64); f != Fault::None)
-        return f;
+      if (passed(at(from + gap * i / 64)))
+        return Fault::Range;
   }
-  return Fault::None;
+  return first;
 }
 
 Fault Lane::sweeps(const Reference &ref, std::vector<Shape::Sweep> &out, uint32_t lead_us,
-                   double tolerance_d) const {
+                   double tolerance_d, uint32_t least_us, Residual *residual) const {
   out.clear();
+  if (residual)
+    *residual = {};
   const uint32_t P = ref.shape.period();
   if (ref.shape.kind == Shape::Kind::None)
     return Fault::None;
@@ -1291,37 +1299,62 @@ Fault Lane::sweeps(const Reference &ref, std::vector<Shape::Sweep> &out, uint32_
     }
   }
   std::rotate(worst.begin(), std::min_element(worst.begin(), worst.end()), worst.end());
-  // The longest run within tolerance about each row's constant-speed part.
-  const double tol = (tolerance_d > 0        ? tolerance_d
-                      : config_.scan_turns ? config_.tolerance.scan_d
-                                           : config_.tolerance.sweep_d) -
-                     (model_ ? FIT_RIPPLE_D : FILTERED_RIPPLE_D);
+  // The longest run within `tolerance` about each row's constant-speed part.
+  const double ripple = model_ ? FIT_RIPPLE_D : FILTERED_RIPPLE_D;
   std::vector<std::pair<double, double>> best(rows.size());
-  for (unsigned row = 0; row < rows.size(); row++) {
-    const double mid = rows[row].start_us + rows[row].length_us / 2.0;
-    best[row] = {mid, mid};
-  }
-  // Twice round the period, so a run across its start is whole.
-  double runFrom = -1;
-  unsigned runRow = 0;
-  for (size_t i = 0; i < 2 * worst.size(); i++) {
-    const auto &[phi0, dev] = worst[i % worst.size()];
-    const double phi = phi0 + (i >= worst.size() ? double(P) : 0);
-    const unsigned row = rowOf(phi0);
-    const bool ok = dev <= tol;
-    const bool last = i + 1 == 2 * worst.size();
-    const bool ours = ok && runFrom >= 0 && row == runRow;
-    if (runFrom >= 0 && (!ours || last)) {
-      const double runTo = ours ? phi : phi - tick;
-      auto &[bestFrom, bestTo] = best[runRow];
-      if (runTo - runFrom > bestTo - bestFrom)
-        bestFrom = runFrom, bestTo = runTo;
-      runFrom = -1;
+  const auto hold = [&](double tolerance) {
+    for (unsigned row = 0; row < rows.size(); row++) {
+      const double mid = rows[row].start_us + rows[row].length_us / 2.0;
+      best[row] = {mid, mid};
     }
-    if (ok && runFrom < 0 && !last) {
-      runFrom = phi;
-      runRow = row;
+    // Twice round the period, so a run across its start is whole.
+    double runFrom = -1;
+    unsigned runRow = 0;
+    for (size_t i = 0; i < 2 * worst.size(); i++) {
+      const auto &[phi0, dev] = worst[i % worst.size()];
+      const double phi = phi0 + (i >= worst.size() ? double(P) : 0);
+      const unsigned row = rowOf(phi0);
+      const bool ok = dev <= tolerance - ripple;
+      const bool last = i + 1 == 2 * worst.size();
+      const bool ours = ok && runFrom >= 0 && row == runRow;
+      if (runFrom >= 0 && (!ours || last)) {
+        const double runTo = ours ? phi : phi - tick;
+        auto &[bestFrom, bestTo] = best[runRow];
+        if (runTo - runFrom > bestTo - bestFrom)
+          bestFrom = runFrom, bestTo = runTo;
+        runFrom = -1;
+      }
+      if (ok && runFrom < 0 && !last) {
+        runFrom = phi;
+        runRow = row;
+      }
     }
+  };
+  const auto held = [&] {
+    for (unsigned row = 0; row < rows.size(); row++) {
+      const double length = rows[row].length_us;
+      const double least = std::min(least_us ? double(least_us) : ring ? length : length / 2, length);
+      if (best[row].second - best[row].first - 2 * tick < least)
+        return false;
+    }
+    return true;
+  };
+  double tolerance = tolerance_d > 0      ? tolerance_d
+                     : config_.scan_turns ? config_.tolerance.scan_d
+                                          : config_.tolerance.sweep_d;
+  hold(tolerance);
+  if (!tolerance_d)
+    while (!held() && tolerance < config_.limits.range_d)
+      hold(tolerance *= 1.25);
+  if (residual) {
+    residual->tolerance_d = tolerance;
+    for (const auto &[phi, dev] : worst)
+      for (const auto &[from, to] : best)
+        if ((phi >= from && phi <= to) || (phi + P >= from && phi + P <= to))
+          residual->error_d = std::max(residual->error_d, dev);
+    const Vec2 at = config_.model.angle(rest / D_PER_VOLT);
+    for (const Vec2 e : {Vec2{residual->error_d, 0}, Vec2{0, residual->error_d}})
+      residual->error_rad = std::max(residual->error_rad, peak(config_.model.angle((rest + e) / D_PER_VOLT) - at));
   }
   for (unsigned row = 0; row < rows.size(); row++) {
     auto [bestFrom, bestTo] = best[row];
@@ -1636,9 +1669,90 @@ void Lane::turnUse(const Reference &ref, const Shape &shape, const TurnLimits &l
   }
 }
 
-Fault Lane::fastest(Reference &ref, uint32_t period_us) const {
-  if (ref.shape.kind != Shape::Kind::Raster)
-    return Fault::Shape;
+// How far the turns' ringing tolerance is raised before the shape shrinks:
+// past it a turn is the bang-bang arc at the caps.
+constexpr double LOOSEST = 4096;
+// A shape that has to shrink stays this part of the largest size: at its very
+// edge only turns that ring many times more draw.
+constexpr double EDGE_ROOM = 0.98;
+// A shape smaller than this part of the asked one is none.
+constexpr double SMALLEST = 1e-6;
+
+Fault Lane::closest(Reference &ref, std::optional<uint32_t> period_us) const {
+  const bool raster = period_us && ref.shape.kind == Shape::Kind::Raster;
+  Reference framed = ref;
+  framed.target = ref.target.framed();
+  if (!shapeReachable(framed))
+    return Fault::Range;
+  // The shape `part` of its size, its turns' tolerance raised `loosening` times.
+  const auto draws = [&](double part, double loosening, Reference &out) {
+    LaneConfig c = config_;
+    c.loosening *= loosening;
+    out = ref;
+    out.shape.scale(part);
+    const Lane lane(c);
+    return raster ? lane.turned(out, *period_us) : lane.drawable(out) == Fault::None;
+  };
+  Reference out;
+  if (draws(1, 1, out)) {
+    ref = out;
+    return Fault::None;
+  }
+  const auto keeps = [&](double part, double loosening) {
+    Reference trial;
+    if (!draws(part, loosening, trial))
+      return false;
+    out = trial;
+    return true;
+  };
+  // Between a value that fits and one that does not, to within `resolution`
+  // of their ratio.
+  const auto between = [](double fits, double fails, double resolution, const auto &fit) {
+    while (std::fabs(std::log(fits / fails)) > resolution) {
+      const double mid = std::sqrt(fits * fails);
+      (fit(mid) ? fits : fails) = mid;
+    }
+    return fits;
+  };
+  // The largest size turns at the caps draw, then the closest turns there. A
+  // looser tolerance may turn sooner and draw where a closer one does not, and
+  // the other way round, so the closest is found from below.
+  const double loosest = raster && model_ ? LOOSEST : 1;
+  double part = 1;
+  while (!keeps(part, loosest))
+    if ((part /= 2) < SMALLEST)
+      return Fault::Range;
+  if (part < 1)
+    part = EDGE_ROOM * between(part, 2 * part, 0.01, [&](double k) { return keeps(k, loosest); });
+  double loosening = part < 1 ? 1 : 2;
+  while (loosening < loosest && !keeps(part, loosening))
+    loosening *= 2;
+  if (loosening > 1 && loosening < loosest)
+    between(loosening, loosening / 2, 0.1, [&](double l) { return keeps(part, l); });
+  ref = out;
+  return Fault::None;
+}
+
+bool Lane::shapeReachable(const Reference &ref) const {
+  if (reachable(ref) != Fault::None)
+    return false;
+  if (!shaped(ref))
+    return true;
+  constexpr int SAMPLES = 64;
+  const double t = double(ref.phase_anchor_us), P = ref.shape.period();
+  const auto within = [&](Vec2 offset) {
+    return peak(point(ref.target, offset, t)) <= config_.limits.range_d;
+  };
+  for (int k = 0; k < SAMPLES; k++)
+    if (!ref.shape.blank(P * k / SAMPLES) && !within(ref.shape.offset(P * k / SAMPLES)))
+      return false;
+  for (const Shape::Sweep &w : ref.shape.sweeps())
+    if (!within(ref.shape.offset(w.start_us)) || !within(ref.shape.offset(w.start_us + double(w.length_us) - 1)))
+      return false;
+  return true;
+}
+
+bool Lane::turned(Reference &ref, uint32_t period_us) const {
   if (ref.target.kind == Target::Kind::Track) {
     // Commanded turns are built for a still target: a moving one blends,
     // within margins that leave the track's own motion room.
@@ -1648,8 +1762,7 @@ Fault Lane::fastest(Reference &ref, uint32_t period_us) const {
     c.turn_margin *= TRACK_HEADROOM;
     const Lane framing(c);
     // The track may carry the shape anywhere in the range: its turns are
-    // found again where the ones found so far draw too fast, so that a
-    // sample is refused only where the shape leaves the range.
+    // found again where the ones found so far draw too fast.
     std::vector<Target> frames;
     constexpr int GRID = 5;
     for (int i = 0; i < GRID; i++)
@@ -1662,33 +1775,24 @@ Fault Lane::fastest(Reference &ref, uint32_t period_us) const {
     framed.target = ref.target.framed();
     for (int attempt = 0; attempt < 4; attempt++) {
       Reference trial = framed;
-      const Fault f =
-          model_ ? framing.fastestBlend(trial, period_us, false) : framing.fastest(trial, period_us);
-      if (f != Fault::None)
-        return attempt ? Fault::None : f;
+      if (!(model_ ? framing.fastestBlend(trial, period_us, false) : framing.turned(trial, period_us)))
+        return attempt > 0;
       ref.shape = trial.shape;
       const auto tooFast = std::find_if(frames.begin(), frames.end(), [&](const Target &g) {
         const Fault d = framing.drawable({g, ref.shape, ref.phase_anchor_us});
         return d == Fault::Slew || d == Fault::Accel;
       });
       if (tooFast == frames.end())
-        return Fault::None;
+        return true;
       framed.target = *tooFast;
       frames.erase(tooFast);
     }
-    return Fault::None;
+    return true;
   }
-  if (model_) {
-    // Commanded turns where they fit, blends of the mirror path otherwise.
-    Reference swung = ref;
-    if (fastestBlend(swung, period_us, true) == Fault::None) {
-      ref = swung;
-      return Fault::None;
-    }
-    return fastestBlend(ref, period_us, false);
-  }
-  if (period_us == QUICKEST)
-    period_us = 0;
+  // Commanded turns where they fit, blends of the mirror path otherwise.
+  if (model_)
+    return fastestBlend(ref, period_us, true) ||
+           (config_.loosening <= 1 && fastestBlend(ref, period_us, false));
   const Raster &r = ref.shape.raster;
   const double t = double(ref.phase_anchor_us), h = 1e-6;
   const double reach = 1.5 * r.amp_x_rad, rise = r.amp_y_rad;
@@ -1719,7 +1823,7 @@ Fault Lane::fastest(Reference &ref, uint32_t period_us) const {
     Raster out = r;
     if (!fastestTurns(out, l, period_us)) {
       if (attempt == 0)
-        return Fault::Slew;
+        return false;
       slewScale = std::min(slewScale, 1.0);
       accelScale = std::min(accelScale, 1.0) * 0.98;
       continue;
@@ -1742,9 +1846,9 @@ Fault Lane::fastest(Reference &ref, uint32_t period_us) const {
     accelScale *= step(accel);
   }
   if (!found)
-    return Fault::Accel;
+    return false;
   ref.shape = best;
-  return Fault::None;
+  return true;
 }
 
 double Lane::gapRoom(const Reference &ref, const Raster &r, unsigned row) const {
@@ -1827,7 +1931,7 @@ bool Lane::smoothGaps(Shape &shape) const {
   return true;
 }
 
-Fault Lane::fastestBlend(Reference &ref, uint32_t period_us, bool swung) const {
+bool Lane::fastestBlend(Reference &ref, uint32_t period_us, bool swung) const {
   const Raster base = ref.shape.raster;
   const unsigned rows = base.rows;
   // Shortest duration from 2 µs on that fits, searched outward from `from`.
@@ -1886,115 +1990,44 @@ Fault Lane::fastestBlend(Reference &ref, uint32_t period_us, bool swung) const {
   const auto length = [&](const Raster &r) {
     return uint64_t(rows) * r.row_us + uint64_t(rows) * r.blank_us + r.flyback_us;
   };
-  // The shortest rows whose turns fit, searched from the authored rows.
-  const auto shortestRow = [&]() -> uint32_t {
-    Raster probe;
-    uint32_t hi = std::max<uint32_t>(base.row_us, 2);
-    while (!turns(hi, 0, probe))
-      if ((hi *= 2) >= (1u << 21))
-        return 0;
-    uint32_t lo = hi / 2;
-    while (lo > 1 && turns(lo, 0, probe))
-      hi = lo, lo /= 2;
-    bisect(hi, lo, [&](uint32_t row) { return turns(row, 0, probe); },
-           [](uint32_t lo, uint32_t) { return std::max<uint32_t>(1, lo / 2000); });
-    return hi;
-  };
-  // The raster of the shortest period that draws and holds a sweep, as
-  // judged: near the shortest rows the turns lengthen faster than the rows
-  // shorten. False when none.
-  const auto quickest = [&](Raster &held) {
-    std::vector<std::pair<uint64_t, uint32_t>> rows_by_length;
-    uint32_t row = shortestRow();
-    for (int k = 0; row && k < 12; k++, row = uint32_t(row * 1.08) + 1)
-      if (Raster probe; turns(row, 0, probe))
-        rows_by_length.push_back({length(probe), row});
-    std::sort(rows_by_length.begin(), rows_by_length.end());
-    const auto holds = [&](uint32_t row) {
-      if (!turns(row, 0, held))
-        return false;
-      const Reference r{ref.target, Shape::grid(held), ref.phase_anchor_us};
-      std::vector<Shape::Sweep> drawn;
-      if (drawable(r) != Fault::None || sweeps(r, drawn) != Fault::None)
-        return false;
-      return std::any_of(drawn.begin(), drawn.end(),
-                         [](const Shape::Sweep &w) { return w.length_us > 0; });
-    };
-    for (const auto &[_, row] : rows_by_length)
-      if (holds(row))
-        return true;
-    // Longer rows give the turns' ringing time to die down.
-    for (int k = 0; row && k < 36; k++, row = uint32_t(row * 1.08) + 1)
-      if (holds(row))
-        return true;
-    return false;
-  };
   Raster out;
-  if (period_us == QUICKEST) {
-    if (!quickest(out))
-      return Fault::Accel;
-  } else if (!period_us) {
-    if (!turns(base.row_us, 0, out)) {
-      Raster gentle = base;
-      gentle.blank_us = rows > 1 ? 1u << 20 : 0;
-      gentle.turn = Turn::smoothed(1u << 18, (1u << 20) - (1u << 19), smooth_);
-      gentle.flyback_us = 1u << 20;
-      gentle.back = Turn::smoothed(1u << 18, gentle.blank_us + gentle.flyback_us - (1u << 19),
-                                   smooth_);
-      return drawable({ref.target, Shape::grid(gentle), ref.phase_anchor_us}) == Fault::Slew
-                 ? Fault::Slew
-                 : Fault::Accel;
-    }
+  if (!period_us) {
+    if (!turns(base.row_us, 0, out))
+      return false;
   } else {
-    uint32_t row_us = period_us / rows;
-    // Turns lengthen as the rows shorten: the first estimate is the
-    // longest the rows can be.
-    uint32_t longest = 0;
-    for (int k = 0; k < 4; k++) {
-      if (!turns(row_us, 0, out)) {
-        if (!k)
-          return Fault::Slew;
-        row_us = longest;
-        break;
-      }
-      const uint64_t used = length(out) - uint64_t(rows) * row_us;
-      if (used >= period_us) {
-        if (!k)
-          return Fault::Accel;
-        row_us = longest;
-        break;
-      }
-      row_us = uint32_t((period_us - used) / rows);
-      if (!k)
-        longest = row_us;
-    }
-    const auto fits = [&](uint32_t row) {
+    const auto fits = [&](uint32_t row, uint64_t &used) {
       Raster probe;
-      return turns(row, 0, probe) && length(probe) <= period_us;
+      if (!turns(row, 0, probe))
+        return false;
+      used = length(probe);
+      return used <= period_us;
     };
-    if (!fits(row_us)) {
-      // Down from `row_us` to the first rows whose turns leave them the
-      // period.
-      uint32_t lo = row_us, hi = row_us;
-      while (lo > 1 && !fits(lo)) {
-        hi = lo;
-        lo -= std::max<uint32_t>(1, lo / 16);
-      }
-      if (Raster held; lo <= 1) {
-        if (!quickest(held) || held.row_us >= row_us || !fits(held.row_us))
-          return Fault::Accel;
-        lo = held.row_us;
-        hi = row_us;
-      }
-      bisect(lo, hi, fits, [](uint32_t lo, uint32_t) { return std::max<uint32_t>(1, lo / 2000); });
-      row_us = lo;
+    // Turns lengthen as the rows shorten: the first estimate is the longest
+    // the rows can be. Shorter rows shorten the period until their turns
+    // lengthen more than the rows shorten.
+    uint32_t row_us = period_us / rows, over = 0;
+    uint64_t used = 0, shortest = UINT64_MAX;
+    while (!fits(row_us, used)) {
+      if (!used || used > shortest + shortest / 50 || row_us < 16)
+        return false;
+      shortest = std::min(shortest, used);
+      over = row_us;
+      const uint64_t turning = used - uint64_t(rows) * row_us;
+      const uint32_t estimate = turning < period_us ? uint32_t((period_us - turning) / rows) : 0;
+      row_us -= std::max<uint32_t>(row_us / 16, 1);
+      if (over == period_us / rows && estimate)
+        row_us = std::min(row_us, estimate);
+      used = 0;
     }
+    if (over)
+      bisect(row_us, over, [&](uint32_t row) { return fits(row, used); },
+             [](uint32_t lo, uint32_t) { return std::max<uint32_t>(1, lo / 2000); });
     // The flyback takes up what the rows and turns leave of the period;
     // rows shorten while a commanded flyback cannot settle within it.
     bool exact = false;
     for (int k = 0; k < 8 && !exact && row_us > 1; k++) {
       if (!turns(row_us, 0, out))
-        return Fault::Accel;
+        return false;
       if (const uint64_t over = length(out); over > period_us) {
         row_us -= std::min<uint32_t>(row_us - 1, uint32_t((over - period_us + rows - 1) / rows) + 1);
         continue;
@@ -2003,22 +2036,24 @@ Fault Lane::fastestBlend(Reference &ref, uint32_t period_us, bool swung) const {
         break;
       const uint32_t back = uint32_t(period_us - length(out) + out.blank_us + out.flyback_us);
       if (swung ? !swingFor(ref, out, true, back, &settled[1]) : !turnFor(ref, out, true, back))
-        return Fault::Accel;
+        return false;
       const uint64_t total = length(out);
       exact = total == period_us;
       if (total < period_us)
-        return Fault::Accel;
+        return false;
       if (!exact)
         row_us -= std::min<uint32_t>(row_us - 1, uint32_t((total - period_us + rows - 1) / rows) + 1);
     }
     if (length(out) != period_us)
-      return Fault::Accel;
+      return false;
   }
   const Reference result{ref.target, Shape::grid(out), ref.phase_anchor_us};
-  if (const Fault f = drawable(result); f != Fault::None)
-    return f;
+  // Loosened turns are flown as near as the caps allow, whatever drawing them
+  // to the letter would take.
+  if (const Fault f = drawable(result); config_.loosening > 1 ? f == Fault::Range : f != Fault::None)
+    return false;
   ref.shape = result.shape;
-  return Fault::None;
+  return true;
 }
 
 // Without a record's range: this fraction of the resonance either way, and Q
@@ -2261,6 +2296,10 @@ bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
     q += config_.plant[a].q * double(plants.size());
   }
   const double hz = (lo + hi) / 2 * tuned;
+  // The mirror rings no farther than the range either.
+  double quiet = turnRinging(config_);
+  for (const Swing::Ends &e : ends)
+    quiet = std::min(quiet, caps.range_d - std::max(std::fabs(e.from.value), std::fabs(e.to.value)));
   // What a scan's repeated turn adds up to in the mode of `p`: each rings on
   // into the next, which is the opposite one where the rate reverses.
   const auto buildUp = [&](const Swing::Ends &e, const Mirror::Plant &p, double gap) {
@@ -2307,7 +2346,7 @@ bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
   if (config_.scan_turns && best.commanded && floor >= best.duration()) {
     const uint32_t length = 2 * best.ramp_us + best.coast_us, settle = floor - length;
     if (Swing::fits(ends, best.shaper, l, length, best.ramp_us, settle - best.shaper.length()) &&
-        ringing(best.shaper, length, best.ramp_us, floor) <= turnRinging(config_) &&
+        ringing(best.shaper, length, best.ramp_us, floor) <= quiet &&
         settling(best.shaper, length, best.ramp_us, floor) <= settle) {
       best.settle_us = settle;
       return true;
@@ -2344,7 +2383,7 @@ bool Lane::swingOf(const std::vector<Swing::Ends> &ends, uint32_t floor,
       };
       const auto rings = [&] {
         const double gap = unbounded ? double(length) + settle : double(floor);
-        return ringing(shaper, length, ramp, gap) > turnRinging(config_);
+        return ringing(shaper, length, ramp, gap) > quiet;
       };
       if (placed && !unbounded)
         placed = place(0);
@@ -2534,6 +2573,7 @@ Fault Lane::extend(uint64_t until) {
   // A tracked shape the lane cannot follow is rescued a bounded number of
   // times per call: holding a sample back, landing later, slowing its frame.
   unsigned rescues = 0;
+  bool nearest = false;
   for (;;) {
     while (tail_.t_us < until) {
       const LanePath path{this};
@@ -2560,7 +2600,9 @@ Fault Lane::extend(uint64_t until) {
         FitOptions options = config_.fit;
         if (tail_.t_us < refitUntil_)
           options.max_us = std::min(options.max_us, refitMaxUs_);
+        options.nearest = nearest;
         f = fit(path, tail_, k, config_.limits, options, out, hint_);
+        departure_ = std::max(departure_, tail_.off_d);
         // Once a fault pins the stop, a brake from it is no farther out.
         if (f == Fault::None && first == Fault::None && !brakesWithin(start.p, out)) {
           out.clear();
@@ -2589,6 +2631,12 @@ Fault Lane::extend(uint64_t until) {
            holding(tail_.t_us) || relanding(tail_.t_us) || slowing(tail_.t_us)))
         continue;
       stuck_ = tail_.t_us;
+      // What the caps cannot follow of a plan within the range is flown as
+      // near as they allow.
+      if (!nearest && peak(path.at(double(tail_.t_us) + config_.fit.min_us)) <= config_.limits.peak_d()) {
+        nearest = true;
+        continue;
+      }
       fault_ = f;
       if (first == Fault::None)
         first = f;

@@ -5,12 +5,10 @@
 // -------------------------------------------------------
 // The planner on the rig's lifted lanes at a few slew and acceleration caps:
 // a tour of two points, a tour of a moving tracked object and a fixed point
-// replanned on every sample, and a raster at its quickest period, which the
-// lane then accepts and draws, and MirrorLink's zigzag on the MirrorLink rig's
-// eyes, whose quickest period holds sweeps, all without a fault. A segment
-// the caps admit
-// only between the roundings of its tangent and least-squares controls is
-// fitted.
+// replanned on every sample, a raster, and MirrorLink's zigzag on the
+// MirrorLink rig's eyes, both at exactly the period asked, all without a
+// fault. A segment the caps admit only between the roundings of its tangent
+// and least-squares controls is fitted.
 #include "motion-rig.h"
 #include <Motion/Fit.h>
 #include <Motion/Tour.h>
@@ -130,15 +128,10 @@ static Fault raster(Caps caps, uint32_t &period) {
   Lane lane(config(0, caps));
   const Reference snake{Target::angle({0.02, 0.025}),
                         Shape::snake(64, 5120, 2464, 22571, 1.1 * DEG, 0.97 * DEG), T0};
-  Reference quickest = snake;
-  if (const Fault f = lane.fastest(quickest, Lane::QUICKEST); f != Fault::None)
-    return f;
-  period = quickest.shape.period();
   Reference asked = snake;
-  if (const Fault f = lane.fastest(asked, period); f != Fault::None)
+  if (const Fault f = lane.closest(asked, snake.shape.period()); f != Fault::None)
     return f;
-  if (asked.shape.period() != period)
-    return Fault::Shape;
+  period = asked.shape.period();
   const Vec2 start = lane.reference(asked, double(T0));
   lane.reset({int16_t(std::lround(start.x)), int16_t(std::lround(start.y))}, T0, 1);
   if (const Fault f = lane.follow(asked, T0); f != Fault::None)
@@ -167,23 +160,21 @@ static EyeModel mirrorLinkEye(int eye) {
   return m;
 }
 
-// MirrorLink's zigzag on the rig's eye at its scan call: the owner's snake,
-// no faster than asked, then its sweeps judged.
-static Fault zigzag(Caps caps, int eye, double amp_deg, double amp_y_deg, uint32_t &period) {
+constexpr uint32_t OWNER_PERIOD_US = 256 * (5120 + 2464) + 22571;
+
+// MirrorLink's zigzag on the rig's eye at its scan call: the owner's snake at
+// the period asked, then its sweeps judged.
+static Fault zigzag(Caps caps, int eye, double amp_deg, double amp_y_deg, uint32_t &period, double &reach) {
   LaneConfig c = config(eye, caps);
   c.model = mirrorLinkEye(eye);
   const Lane lane(c);
-  constexpr uint32_t OWNER_PERIOD_US = 256 * (5120 + 2464) + 22571;
   Reference ref{Target::angle({std::atan(45.0 / 2000), std::atan(50.0 / 2000)}),
                 Shape::snake(256, 5120, 2464, 22571, amp_deg * DEG, amp_y_deg * DEG), T0};
-  Reference quickest = ref;
-  if (const Fault f = lane.fastest(quickest, Lane::QUICKEST); f != Fault::None)
-    return f;
-  if (quickest.shape.period() >= OWNER_PERIOD_US)
-    ref = quickest;
-  else if (const Fault f = lane.fastest(ref, OWNER_PERIOD_US); f != Fault::None)
+  const double asked = ref.shape.size();
+  if (const Fault f = lane.closest(ref, OWNER_PERIOD_US); f != Fault::None)
     return f;
   period = ref.shape.period();
+  reach = ref.shape.size() / asked;
   std::vector<Shape::Sweep> sweeps;
   return lane.sweeps(ref, sweeps);
 }
@@ -222,13 +213,14 @@ int main() {
            int(r), period);
     EXPECT(p == Fault::None && pointWindows > 20);
     EXPECT(o == Fault::None && objectWindows > 20);
-    EXPECT(r == Fault::None && period > 0);
+    EXPECT(r == Fault::None && period == 64 * (5120 + 2464) + 22571);
     for (int eye = 0; eye < 2; eye++)
       for (const double amp : {1.1, 2.0}) {
         uint32_t zigzagPeriod = 0;
-        const Fault z = zigzag(caps, eye, amp, amp == 2.0 ? 2.0 : 0.97, zigzagPeriod);
-        printf("    %s zigzag %.1f°: fault %d (period %u µs)\n", eye ? "R" : "L", amp, int(z), zigzagPeriod);
-        EXPECT(z == Fault::None);
+        double reach = 0;
+        const Fault z = zigzag(caps, eye, amp, amp == 2.0 ? 2.0 : 0.97, zigzagPeriod, reach);
+        printf("    %s zigzag %.1f°: fault %d, %.0f %% of its size\n", eye ? "R" : "L", amp, int(z), 100 * reach);
+        EXPECT(z == Fault::None && zigzagPeriod == OWNER_PERIOD_US && reach > 0.1);
       }
   }
   printf("motion-cap-pairs: %d checks, %d failures\n", checks, failures);

@@ -99,8 +99,8 @@ Fault Tour::start(std::vector<Visit> visits, bool repeat, uint64_t at) {
     // A raster visit's period is drawn once here, where its target holds.
     if (v.ref.shape.kind == Shape::Kind::Raster && v.ref.target.kind != Target::Kind::Track)
       for (int e : eyes(v.eyes))
-        if (const Fault f = lane(e).drawable(refOf(v, e, v.ref.phase_anchor_us)); f != Fault::None)
-          return f;
+        if (lane(e).leavesRange(refOf(v, e, v.ref.phase_anchor_us)))
+          return Fault::Range;
   }
   visits.erase(std::remove_if(visits.begin(), visits.end(),
                               [](const Visit &v) { return !(v.eyes & (LEFT | RIGHT)); }),

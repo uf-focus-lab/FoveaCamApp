@@ -208,6 +208,8 @@ static Physical nominal(const Profile &p) { return {p.corner_hz}; }
 struct RingRun {
   Fault fault;
   double drive, amplitude, phase_us, error, residual;
+  // The part of the asked amplitude drawn.
+  double reach = 1;
 };
 
 static double driveRatio(const Profile &p, double hz) {
@@ -223,9 +225,13 @@ static double driveRatio(const Profile &p, double hz) {
 static RingRun ring(const Profile &profile, double amp, double hz, const Physical &plant) {
   Lane lane(config(profile));
   const uint32_t P = uint32_t(std::lround(1e6 / hz));
-  const Reference ref{Target::angle({0, 0}), Shape::ellipse({P, amp * DEG, 1, 0, false}), T0};
+  Reference ref{Target::angle({0, 0}), Shape::ellipse({P, amp * DEG, 1, 0, false}), T0};
+  RingRun out{lane.closest(ref), driveRatio(profile, hz)};
+  out.reach = ref.shape.ring.amp_rad / (amp * DEG);
+  amp *= out.reach;
   lane.reset({0, 0}, T0, 1);
-  RingRun out{lane.follow(ref, T0), driveRatio(profile, hz)};
+  if (out.fault == Fault::None)
+    out.fault = lane.follow(ref, T0);
   if (out.fault != Fault::None)
     return out;
   const double open = double(lane.landing(double(lane.earliest()) + 1)), close = open + 2.0 * P;
@@ -252,19 +258,15 @@ static void rings() {
   const double rates[] = {5, 20, 50, 100, 150, 200, 300, 400};
   for (const double amp : {0.1, 0.5}) {
     printf("  ring %.1f deg from rest, two periods exposed after landing:\n", amp);
-    printf("    profile        Hz |  drive  amplitude  phase us  error d  ring d\n");
+    printf("    profile        Hz |  drive  drawn  amplitude  phase us  error d  ring d\n");
     for (const Profile &p : PROFILES) {
       for (const double hz : rates) {
         const RingRun r = ring(p, amp, hz, nominal(p));
-        if (r.fault != Fault::None) {
-          printf("    %-12s %4.0f |  %5.2f  refused (fault %d)\n", p.name, hz, r.drive,
-                 int(r.fault));
-          continue;
-        }
-        printf("    %-12s %4.0f |  %5.2f  %9.4f  %8.2f  %7.3f  %6.3f\n", p.name, hz, r.drive,
-               r.amplitude, r.phase_us, r.error, r.residual);
+        EXPECT(r.fault == Fault::None);
+        printf("    %-12s %4.0f |  %5.2f  %4.0f%%  %9.4f  %8.2f  %7.3f  %6.3f\n", p.name, hz, r.drive,
+               100 * r.reach, r.amplitude, r.phase_us, r.error, r.residual);
         EXPECT(r.error <= WINDOW_ERROR_D);
-        EXPECT(std::fabs(r.amplitude - 1) <= WINDOW_ERROR_D / toD(amp * DEG));
+        EXPECT(std::fabs(r.amplitude - 1) <= WINDOW_ERROR_D / toD(r.reach * amp * DEG));
         EXPECT(r.residual <= RESIDUAL_D);
       }
     }
@@ -289,7 +291,7 @@ static Fault fastest(const Profile &profile, Lane &lane, Reference &ref, uint32_
   auto it = plans.find(key);
   if (it == plans.end()) {
     Reference planned = ref;
-    const Fault f = P ? lane.fastest(planned, P) : lane.fastest(planned);
+    const Fault f = P ? lane.closest(planned, P) : lane.closest(planned, 0);
     it = plans.emplace(key, std::make_pair(f, planned.shape)).first;
   }
   ref.shape = it->second.second;
@@ -714,18 +716,18 @@ static SawRun saw(const Rig &rig, LaneConfig c, double amp_v, double hz, const P
   Reference ref{Target::volts({0, 0}),
                 Shape::rasterScan(1, uint32_t(0.7 * P), 0, uint32_t(0.3 * P), amp_v, 0), anchor};
   SawRun out;
-  out.fault = lane.fastest(ref, P);
+  out.fault = lane.closest(ref, P);
   if (out.fault != Fault::None)
     return out;
   out.rate = 2 * amp_v * D_PER_VOLT / ref.shape.raster.row_us;
   std::vector<Shape::Sweep> spread, declared;
-  if ((out.fault = lane.sweeps(ref, spread, lead)) != Fault::None)
+  if ((out.fault = lane.sweeps(ref, spread, lead, tolerance_d)) != Fault::None)
     return out;
   out.spread = {double(spread[0].start_us), double(spread[0].length_us)};
   LaneConfig alone = c;
   for (Mirror::Spread &w : alone.spread)
     w = {};
-  if ((out.fault = Lane(alone).sweeps(ref, declared, lead)) != Fault::None)
+  if ((out.fault = Lane(alone).sweeps(ref, declared, lead, tolerance_d)) != Fault::None)
     return out;
   out.declared = {double(declared[0].start_us), double(declared[0].length_us)};
   Reference drawn = ref;
@@ -828,8 +830,9 @@ static void sawWindows() {
                rig.name, amp, hz, ds, s.declared.length, s.truth.start, s.truth.length,
                s.declared.length / P, s.truth.length / P, s.spread.length / P, s.reported);
         EXPECT(s.spread.length <= s.declared.length);
-        // Declared within the truth, give or take the sampling of each.
-        EXPECT(s.declared.length == 0 ||
+        // Declared within the truth, give or take the sampling of each; a
+        // mirror ringing through the line crosses it at several places.
+        EXPECT(s.declared.length < 0.05 * P ||
                (ds >= s.truth.start - 60 &&
                 ds + s.declared.length <= s.truth.start + s.truth.length + 60));
         EXPECT(s.worst <= SCAN_D || s.declared.length == 0);
@@ -855,7 +858,7 @@ static void scanLandings() {
       Reference ref{centre, s, T0 + 40'000};
       const Vec2 at = lane.reference({centre}, double(T0));
       lane.reset({int16_t(std::lround(at.x)), int16_t(std::lround(at.y))}, T0, 0);
-      EXPECT(lane.fastest(ref, P) == Fault::None);
+      EXPECT(lane.closest(ref, P) == Fault::None);
       int refused = 0, tried = 0;
       for (uint32_t off = 0; off < P + 40'000; off += rig->record ? 499 : 97, tried++) {
         Lane run = lane;
@@ -959,7 +962,7 @@ static void eyeRecords() {
         shape.raster.axis_rad = along ? PI / 2 : 0;
         Reference ref{Target::volts({eye.cx, eye.cy}), shape, anchor};
         printf("    %s   %c  %4g  %3g |", eye.name, along ? 'y' : 'x', k.amp, k.hz);
-        if (const Fault f = lane.fastest(ref, P); f != Fault::None) {
+        if (const Fault f = lane.closest(ref, P); f != Fault::None) {
           printf(" refused (fault %d)\n", int(f));
           EXPECT(false);
           continue;
@@ -1069,15 +1072,14 @@ static void stage() {
                       peak(a.derivative(1) - rate) / peak(rate + Vec2{1e-12, 1e-12}) * 1e-2});
   }
   EXPECT(worst < 1e-3);
-  // The ideal lane refuses the undrawable 300 µs snake turns, and a fastest
-  // snake no longer runs out of range catching its first row from rest.
+  // The ideal lane cannot follow 300 µs snake turns, and a fastest snake no
+  // longer runs out of range catching its first row from rest.
   LaneConfig raw;
   Lane lane(raw);
   lane.reset({0, 0}, T0, 1);
   Reference snake{Target::direction({}), Shape::snake(64, 3000, 300, 15000, 10, 8, 600), T0};
-  EXPECT(lane.follow(snake, T0) == Fault::Accel);
-  lane.reset({0, 0}, T0, 1);
-  EXPECT(lane.fastest(snake) == Fault::None);
+  EXPECT(lane.drawable(snake) == Fault::Accel);
+  EXPECT(lane.closest(snake, 0) == Fault::None);
   lane.follow(snake, T0);
   Fault f = Fault::None;
   for (uint64_t t = T0 + 977; t < T0 + 400'000 && f == Fault::None; t += 977)
@@ -1106,7 +1108,7 @@ static FigureRun figure(const Rig &rig, double amp_v, double hz) {
   const Reference ref{Target::volts({0, 0}), Shape::ellipse(eight), anchor};
   FigureRun out;
   std::vector<Shape::Sweep> declared;
-  if ((out.fault = lane.sweeps(ref, declared, lead)) != Fault::None)
+  if ((out.fault = lane.sweeps(ref, declared, lead, SCAN_D)) != Fault::None)
     return out;
   out.declared = {double(declared[0].start_us), double(declared[0].length_us)};
   Reference drawn = ref;
@@ -1218,7 +1220,7 @@ static Steady steady(const Rig &rig, bool ring, double amp_v, double hz, const s
   Reference ref = requireRef(ring, amp_v, hz, anchor);
   Steady out;
   out.P = ref.shape.period();
-  if (!ring && (out.fault = lane.fastest(ref, out.P)) != Fault::None)
+  if (!ring && (out.fault = lane.closest(ref, out.P)) != Fault::None)
     return out;
   lane.reset({0, 0}, T0, 1);
   if ((out.fault = lane.follow(ref, T0)) == Fault::None)
@@ -1365,7 +1367,7 @@ static void shapedFlyback() {
       Lane lane(c);
       Reference ref = requireRef(false, amp, hz, T0);
       const uint32_t P = ref.shape.period();
-      if (lane.fastest(ref, P) != Fault::None)
+      if (lane.closest(ref, P) != Fault::None)
         continue;
       const Shape::Sweep row = ref.shape.sweeps()[0];
       const double ra = row.start_us, rb = double(row.start_us) + row.length_us;
@@ -1466,7 +1468,7 @@ static void flybackSpeed() {
       const uint64_t anchor = T0 + 400'000;
       Reference ref = requireRef(false, amp, hz, anchor);
       const uint32_t P = ref.shape.period();
-      if (lane.fastest(ref, P) != Fault::None)
+      if (lane.closest(ref, P) != Fault::None)
         continue;
       lane.reset({0, 0}, T0, 1);
       if (lane.follow(ref, T0) != Fault::None || lane.extend(anchor + 3 * P) != Fault::None)
@@ -1510,7 +1512,7 @@ static void turnCost() {
       const auto fits = [&](double hz, Reference &out) {
         Lane lane(c);
         out = requireRef(false, amp, hz, T0);
-        return lane.fastest(out, out.shape.period()) == Fault::None;
+        return lane.closest(out, out.shape.period()) == Fault::None;
       };
       double lo = 1, hi = 1000;
       Reference ref;
@@ -1535,7 +1537,7 @@ static void turnCost() {
     for (const double hz : {40.0, 80.0}) {
       const LaneConfig c = rigConfig(lifted);
       Reference ref = requireRef(false, amp, hz, T0);
-      if (Lane(c).fastest(ref, ref.shape.period()) != Fault::None) {
+      if (Lane(c).closest(ref, ref.shape.period()) != Fault::None) {
         printf("    %g  %3g | refused\n", amp, hz);
         continue;
       }
@@ -1594,7 +1596,7 @@ static size_t lineTour(Fault &fault, bool code) {
       shape.raster.axis_rad = PI / 2;
       v.ref = {Target::volts({xs[e][k], 15}), shape, 0};
       Reference r = v.ref;
-      const Fault f = Lane(cfg[e]).fastest(r);
+      const Fault f = Lane(cfg[e]).closest(r, 0);
       const auto sw = sweepsOf(Lane(cfg[e]), r, 0, 8);
       v.shape[e] = r.shape;
       v.sweep[e] = sw[0];
