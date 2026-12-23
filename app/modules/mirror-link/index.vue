@@ -406,6 +406,8 @@ const scanning = computed(() => telemetry.scan !== null);
 /** One exposure window as `start–end` (ms) within the scan period. */
 const windowText = (w: { t_offset_us: number; pulse_us: number }) =>
   `${ms(w.t_offset_us)}–${ms(w.t_offset_us + w.pulse_us)}`;
+const windowsText = (windows: { t_offset_us: number; pulse_us: number }[]) =>
+  windows.length > 2 ? `${windows.length} windows` : `${windows.map(windowText).join(" + ")} ms`;
 
 const flying = computed(() => eyes.flatMap(side => {
   const eye = telemetry.scan_eyes[side];
@@ -438,7 +440,7 @@ const scanStatus = computed<{ text: string; tone: string; title: string }>(
       const timed = t.exposure_mode === "Timed";
       const text =
         `${scanModeLabel(t)} · ${t.hz.toFixed(SCAN_HZ_DIGITS)} Hz · ${ms(t.period_us)} ms · ` +
-        `${t.windows.map(windowText).join(" + ")} ms · ${(t.valid_fraction * 100).toFixed(1)}%` +
+        `${windowsText(t.windows)} · ${(t.valid_fraction * 100).toFixed(1)}%` +
         (timed ? " · timed" : "");
       const motion = telemetry.perf.motion;
       const p = motion.exposures;

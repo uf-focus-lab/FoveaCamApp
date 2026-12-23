@@ -14,8 +14,8 @@ withDefaults(defineProps<{ residual?: ScanResidual | null; amplitude?: boolean }
   </span>
 </template>
 <style scoped>
-.residual { display:inline-flex; align-items:center; gap:.65em; white-space:nowrap; font-variant-numeric:tabular-nums; }
-b { display:inline-block; font-weight:inherit; text-align:end; color:var(--text); }
+.residual { display:inline-flex; align-items:center; gap:1em; white-space:nowrap; font-variant-numeric:tabular-nums; }
+b { display:inline-block; font-weight:inherit; color:var(--text); }
 .ringing { width:11ch; }
 .reach { width:5ch; }
 .loose b { color:var(--warn); }
