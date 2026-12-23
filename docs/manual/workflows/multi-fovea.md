@@ -103,6 +103,10 @@ or quantization.
 long. It starts with a sweep of 80 % of the fovea's height. **1D ring** and
 **2D strip** become available once the wide camera delivers images.
 
+**Ringing** gives the largest path error predicted in the target's last visit,
+in fovea pixels, and turns amber past half a pixel. The **Amplitude** percentage
+beside it gives the share of the asked amplitude flown, amber below 100%.
+
 **1D ring** exposes during one turn of an orbit. Leave **Axis ratio** at 1
 for a circle. **Orbit phase** sets where on the orbit the turn starts.
 

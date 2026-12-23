@@ -20,7 +20,8 @@ import type { RingReadout } from "@lib/ring-code";
 import { createDecoderEyeMerger, createDecoderEyePacker } from "@lib/decoder-transport";
 import { DEFAULT_AUTO_VERGENCE_TIMEOUT_S } from "./vergence-timeout";
 import type { PreviewCapture } from "@lib/capture-preview";
-import type { ScanResidual, ScanScope } from "./scan-program";
+import type { ScanResidual } from "./residual";
+import type { ScanScope } from "./scan-program";
 import type { CheckerReadout } from "@lib/checker-decoder";
 import type { DecoderCellId, DecoderInspection, DecoderInspectionRequest } from "@lib/decoder-inspection";
 import type { CheckerCollectionProgress } from "./checker-collections";
@@ -63,7 +64,6 @@ export type ScanTelemetry = {
   valid_fraction: number;
   /** The planner's minimum-time turns drew the sweeps. */
   fastest: boolean;
-  /** What the planner's drawing leaves of the scan asked for. */
   residual: ScanResidual;
   exposure_mode: "TriggerWidth" | "Timed";
   exposure_us: { L: number; R: number };
@@ -256,7 +256,7 @@ export const mirrorLink = defineContract({
      *  scan path's CENTER — the PosView crosshair stays put instead of flickering at
      *  the telemetry throttle (spec §views). */
     volt: { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } } as { L: Pos; R: Pos },
-    /** The commanded scan PATH in VOLT space, one polyline per eye
+    /** The scan PATH asked for in VOLT space, one polyline per eye
      *  (`SCAN_PATH_SAMPLES` points; the renderer closes the ellipse, draws the
      *  sawtooth as an open segment) — the PosViews draw the path itself.
      *  Empty uncalibrated; republished on every geometry change, never per
@@ -271,6 +271,11 @@ export const mirrorLink = defineContract({
     /** Snake's outer row endpoints projected into each mirror pad and the wide view. */
     scan_zone: { L: null, R: null } as Record<"L" | "R", Pos[] | null>,
     scan_zone_px: null as Point2d[] | null,
+    /** The running path where it is not the one asked for (drawn smaller, or
+     *  kept after a refused edit): volts per eye, and the left eye's in wide
+     *  px. Closed onto its first point where it is a loop. */
+    scan_flown: { L: null, R: null } as Record<"L" | "R", Pos[] | null>,
+    scan_flown_px: null as Point2d[] | null,
     /** The EXPOSED portions of the path in wide px, one polyline per marker
      *  window (drawn emphasized; the rest of the path dim). */
     scan_window_px: [] as Point2d[][],

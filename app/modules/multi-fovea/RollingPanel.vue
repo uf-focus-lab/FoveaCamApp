@@ -24,6 +24,7 @@ import RollingWideControls from "./RollingWideControls.vue";
 import TargetThumb from "./TargetThumb.vue";
 import TargetSymbol from "./TargetSymbol.vue";
 import TargetModes from "./TargetModes.vue";
+import { residualTitle } from "@modules/mirror-link/residual";
 import { mirrors, useMirrorPaths } from "./mirror-paths";
 import { useGallery } from "./gallery";
 import { useTargetFrames } from "./target-frames";
@@ -186,6 +187,14 @@ const rows = computed(() => targets.value.map((target, i) => ({
   steering: !!drag.value && i === selected.value,
   pending: running.value && pending(target),
 })));
+type TileMark = { state: "fault" | "warning"; title: string };
+/** A target's fault, else what its last visit left. */
+const tileMarks = computed(() => targets.value.map(({ id, enabled }): TileMark | undefined => {
+  const fault = status.value.faults[id];
+  if (fault) return { state: "fault", title: targetFaultTitle(fault) };
+  const residual = running.value && enabled ? status.value.hops?.[id]?.residual : null;
+  if (residual && !residual.clean) return { state: "warning", title: residualTitle(residual) };
+}));
 const list = ref<HTMLElement>();
 function select(id: string | null) {
   selectedId.value = id;
@@ -367,12 +376,12 @@ async function reseed() {
             @mouseenter="hover = { id: row.id, tile: $event.currentTarget as HTMLElement }" @mouseleave="hover = undefined"
             :class="{ selected: row.id === selectedId, off: !row.enabled }" :style="{ '--tint': row.color }">
             <button type="button" class="choose" :aria-pressed="row.id === selectedId"
-              :aria-label="['Target ' + row.number, status.faults[row.id] && targetFaultTitle(status.faults[row.id])].filter(Boolean).join(' · ')"
-              :title="status.faults[row.id] ? targetFaultTitle(status.faults[row.id]) : undefined"
+              :aria-label="['Target ' + row.number, tileMarks[i]?.title].filter(Boolean).join(' · ')"
+              :title="tileMarks[i]?.title"
               @click="select(row.id === selectedId ? null : row.id)">
               <TargetThumb :payload="center" :box="marks[i].box" />
-              <b class="target-id">#{{ row.number }}<StateGlyph :class="{ hidden: !status.faults[row.id] }" state="warning"
-                :size="11" :title="status.faults[row.id] ? targetFaultTitle(status.faults[row.id]) : undefined" /></b>
+              <b class="target-id">#{{ row.number }}<StateGlyph :class="{ hidden: !tileMarks[i] }" :state="tileMarks[i]?.state ?? 'warning'"
+                :size="11" :title="tileMarks[i]?.title" /></b>
               <span class="summary">
                 <TargetSymbol :mode="row.enabled ? row.eyes : 'off'" :title="row.enabled ? EYE_TITLE[row.eyes] : 'Off'" />
                 <TargetSymbol :mode="targets[i].program.kind" :title="PROGRAM_LABEL[targets[i].program.kind]" />

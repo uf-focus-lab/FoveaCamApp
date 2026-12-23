@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ExposureRecord, Visit } from "core/Motion";
 import type { MultiTrackResult } from "core/Tracker";
+import { Protocol } from "core/Controller";
 import { RollingSession, type LiveRig } from "@modules/multi-fovea/planner/live";
 import { MAX_TRACK_AGE_US } from "@modules/multi-fovea/planner/defaults";
 import { rigTargets } from "./helpers/rig-targets";
@@ -121,7 +122,11 @@ describe("multi-fovea tour on the motion lease", () => {
     const ring = lease.lists[0][1];
     const eyes = { left: { reach: 1, residualRad: 1e-5 }, right: { reach: .94, residualRad: 4e-4 } };
     lease.emit({ ...record(ring.id!, ["L", "R"]), ...eyes, jumpUs: 1500, strayRad: 2e-5, jumpBound: "code" } as unknown as ExposureRecord);
-    expect(last().hops?.B).toEqual({ jumpUs: 1500, strayRad: 2e-5, bound: "code", reach: .94, residualRad: 4e-4 });
+    expect(last().hops?.B).toEqual({ jumpUs: 1500, strayRad: 2e-5, bound: "code",
+      residual: { reach: .94, errorRad: 4e-4, errorPx: null, settled: true, clean: false } });
+    const loose = { reach: 1, residualRad: 5 / Protocol.Limits.D_PER_VOLT };
+    lease.emit({ ...record(ring.id!, ["L", "R"]), left: eyes.left, right: loose, jumpUs: 1500 } as unknown as ExposureRecord);
+    expect(last().hops?.B?.residual).toMatchObject({ reach: 1, settled: false, clean: false });
     await session.stop();
   });
 

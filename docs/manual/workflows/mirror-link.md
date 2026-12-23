@@ -189,7 +189,8 @@ The scope shows the mirror's angular offset in degrees and the camera exposures.
 The motion planner plans the path between rows, the turns and the flyback. A scan faster than
 the mirror can follow still runs at its period, as close to the plan as the mirror gets:
 **Ringing** gives the largest path error left in the valid window and **Amplitude** the
-share of the asked amplitude flown, both amber when the plan is not met. A path beyond the
+share of the asked amplitude flown. Ringing turns amber past half a fovea pixel, Amplitude
+below 100%. Dashed lines in the scope mark the asked amplitude. A path beyond the
 mirror's range turns its control red, and the previous scan keeps running. Check optical speed using evenly spaced flashes. If their spacing
 shrinks at the edges, shorten the illuminated interval and give that time to the
 blank. Snake is available in MirrorLink only. The Pixels and Checker decoders stay

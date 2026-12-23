@@ -69,17 +69,18 @@ import { clampAutoVergenceTimeout } from "./vergence-timeout";
 import {
   appliedScan,
   eyeScanPlan,
+  flownPath,
   nextSlotNs,
   nominalScan,
   planPath,
   refusalFor,
-  scanResidual,
   scanProgram,
   scanScope,
   scanWindowPaths,
   type AppliedScan,
   type EyeScanPlan,
 } from "./scan-program";
+import { scanResidual } from "./residual";
 import {
   advertiseHomographyUndistortPipe,
   advertiseUndistortPipe,
@@ -389,6 +390,12 @@ export default function mirrorLinkSession(
       return { scan: nominalScan(plan), applied: false };
     }
 
+    /** The running path's offsets where they differ from the ones asked for; null otherwise. */
+    function flownOffsetsOf(side: Eye): Point2d[] | null {
+      const applied = run?.eyes[side].applied;
+      return applied && (applied.timing.reach < 1 || refusals[side]) ? flownPath(applied, SCAN_PATH_SAMPLES) : null;
+    }
+
     /** Focal length of each fovea at neutral aim, in its frame's pixels. */
     const foveaFocalPx: Record<Eye, number | null> = { L: null, R: null };
 
@@ -399,11 +406,19 @@ export default function mirrorLinkSession(
       s.telemetry({ scan_refused: { ...refusals } });
     }
 
-    /** The drawable scan geometry: the path per eye in volts (PosPads) and,
-     *  calibrated, in wide px with its exposed windows. Republished on every
-     *  input that moves or reshapes the pattern; while scanning, the same
-     *  inputs schedule the throttled replan. */
+    /** Republishes the drawn geometry on every input that moves or reshapes
+     *  the pattern; while scanning, the same inputs schedule the throttled
+     *  replan. */
     function publishScanGeometry(): void {
+      drawScanGeometry();
+      if (!triple) return;
+      aim();
+      scheduleReplace();
+    }
+
+    /** The drawable scan geometry: the path per eye in volts (PosPads) and,
+     *  calibrated, in wide px with its exposed windows. */
+    function drawScanGeometry(): void {
       if (reconcileScanProfiles()) saveScan();
       profileAmplitudes = { L: s.state.scan_profiles.L.scan_amp, R: s.state.scan_profiles.R.scan_amp };
       const t = triple;
@@ -414,6 +429,8 @@ export default function mirrorLinkSession(
           scan_path_closed: false,
           scan_zone: { L: null, R: null },
           scan_zone_px: null,
+          scan_flown: { L: null, R: null },
+          scan_flown_px: null,
           scan_window_px: [],
           scan_center_px: { x: 0, y: 0 },
           scan_scope: { L: null, R: null },
@@ -425,10 +442,14 @@ export default function mirrorLinkSession(
       const drawn = { L: drawnScan("L", plans.L), R: drawnScan("R", plans.R) };
       const paths: Record<Eye, Pos[]> = { L: [], R: [] };
       const zones: Record<Eye, Pos[] | null> = { L: null, R: null };
+      const flown: Record<Eye, Pos[] | null> = { L: null, R: null };
+      const flownOffsets = { L: flownOffsetsOf("L"), R: flownOffsetsOf("R") };
       for (const side of EYES) {
         const plan = plans[side];
         const path = planPath(plan, SCAN_PATH_SAMPLES);
-        const projected = path.offsets.map(o => voltsFor(anglesAt(o))[side === "L" ? "l" : "r"]);
+        const toVolts = (o: Point2d): Pos => voltsFor(anglesAt(o))[side === "L" ? "l" : "r"];
+        const projected = path.offsets.map(toVolts);
+        flown[side] = flownOffsets[side]?.map(toVolts) ?? null;
         if (path.zone) zones[side] = projected;
         else paths[side] = projected;
       }
@@ -436,6 +457,7 @@ export default function mirrorLinkSession(
       const primaryPath = planPath(primary, SCAN_PATH_SAMPLES);
       let pathPx: Point2d[] = [];
       let zonePx: Point2d[] | null = null;
+      let flownPx: Point2d[] | null = null;
       let windowPx: Point2d[][] = [];
       let centerPx: Point2d = { x: 0, y: 0 };
       if (t.undistort) {
@@ -443,6 +465,7 @@ export default function mirrorLinkSession(
         const px = (o: Point2d): Point2d => t.conv.A2P.C({ x: c.x + o.x, y: c.y + o.y }, false);
         if (primaryPath.zone) zonePx = primaryPath.offsets.map(px);
         else pathPx = primaryPath.offsets.map(px);
+        flownPx = flownOffsets.L?.map(px) ?? null;
         windowPx = scanWindowPaths(drawn.L.scan, SCAN_PATH_SAMPLES).map(seg => seg.map(px));
         centerPx = px({ x: 0, y: 0 });
       }
@@ -452,15 +475,15 @@ export default function mirrorLinkSession(
         scan_path_closed: primaryPath.closed && !primaryPath.zone,
         scan_zone: zones,
         scan_zone_px: zonePx,
+        scan_flown: flown,
+        scan_flown_px: flownPx,
         scan_window_px: windowPx,
         scan_center_px: centerPx,
         scan_scope: {
-          L: scanScope(drawn.L.scan, drawn.L.applied, foveaFocalPx.L),
-          R: scanScope(drawn.R.scan, drawn.R.applied, foveaFocalPx.R),
+          L: scanScope(drawn.L.scan, drawn.L.applied),
+          R: scanScope(drawn.R.scan, drawn.R.applied),
         },
       });
-      aim();
-      scheduleReplace();
     }
 
     function setTargetFromPixel(px: Point2d): void {
@@ -937,7 +960,10 @@ export default function mirrorLinkSession(
         } else {
           const played = await playEye(side, plan, center, anchorNs, eye.plan.profile);
           setRefusal(side, played.refusal);
-          if (played.refusal) continue;
+          if (played.refusal) {
+            drawScanGeometry();
+            continue;
+          }
           applied = played.applied;
           eye.previous = { plan: eye.plan, applied: eye.applied, center: eye.center, anchorNs: eye.anchorNs };
         }
@@ -1028,7 +1054,9 @@ export default function mirrorLinkSession(
           windows: applied.windows.map(w => ({ t_offset_us: w.tOffsetUs, pulse_us: w.pulseUs })),
           valid_fraction: applied.validFraction,
           fastest: applied.timing.fastest,
-          residual: scanResidual(applied.timing, foveaFocalPx[side]),
+          residual: scanResidual({
+            reach: applied.timing.reach, errorRad: applied.timing.residualRad, errorD: applied.timing.toleranceD, focalPx: foveaFocalPx[side],
+          }),
           exposure_mode: timing.exposure_mode,
           exposure_us: { L: side === "L" ? timing.exposure_us : 0, R: side === "R" ? timing.exposure_us : 0 },
           frame_rate: { L: side === "L" ? timing.frame_rate : 0, R: side === "R" ? timing.frame_rate : 0 },
@@ -2648,6 +2676,8 @@ export default function mirrorLinkSession(
           "scan_path_closed",
           "scan_zone",
           "scan_zone_px",
+          "scan_flown",
+          "scan_flown_px",
           "scan_window_px",
           "scan_center_px",
           "perf",

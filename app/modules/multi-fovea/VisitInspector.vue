@@ -5,13 +5,14 @@ import UiButton from "@src/ui/UiButton.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
+import ResidualReadout from "@modules/mirror-link/ResidualReadout.vue";
 import ScanDial from "@modules/mirror-link/ScanDial.vue";
 import VisitSlider from "./VisitSlider.vue";
 import { SCAN_HZ_RANGE } from "@modules/mirror-link/scan";
 import { DEFAULT_MULTI_FOVEA_SCAN_HZ, MAX_MULTI_FOVEA_SCAN_HZ, type TourHop } from "./contract";
 import { changeProgram, defaultScanAmp, maxScanAmp, ROLLING_LIMITS as limits } from "./planner/defaults";
 import { scheduledProfile } from "./planner/scan";
-import { aimRange, mdeg } from "./rolling-view";
+import { aimRange } from "./rolling-view";
 import { targetFaultTitle } from "./fault-title";
 import type { RefusalKey, TargetRefusal } from "./planner/refusal";
 import type { RollingField } from "./planner/field";
@@ -133,11 +134,7 @@ function setWindow(i: number, percent: number) {
     </template>
     <UiSegmented v-if="!rolling" class="program" :options="programs" label="Content" :model-value="target.program.kind"
       @update:model-value="selectProgram" />
-    <div v-if="rolling" class="row flown">
-      <span title="Largest predicted path error in the last window, ringing included">Error <b>{{ hop?.residualRad == null ? "—" : mdeg(hop.residualRad) }}</b> mdeg</span>
-      <span v-if="target.program.kind !== 'object'" :class="{ loose: hop && hop.reach < 1 }"
-        title="Amplitude flown, of the amplitude asked">Amplitude <b>{{ hop ? (hop.reach * 100).toFixed(0) : "—" }}</b> %</span>
-    </div>
+    <ResidualReadout v-if="rolling" class="flown" :residual="hop?.residual" :amplitude="target.program.kind !== 'object'" />
     <VisitSlider v-if="!rolling && target.program.kind === 'object'" v-model="target.program.exposureUs" label="Exposure"
       :min="10" :max="100000" :digits="0"
       :step="100" :neutral="2000" unit="µs" v-bind="refused('exposureUs')" />
@@ -197,9 +194,7 @@ label { display: flex; align-items: center; gap: 5px; justify-content: space-bet
 .row > .number { width: 106px; }
 .pair .number { max-width: 106px; flex: 1; }
 .row > .pair:last-child { width: 68%; justify-content: flex-end; }
-.flown { font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.flown b { display: inline-block; min-width: 4ch; font-weight: inherit; text-align: end; color: var(--text); }
-.flown .loose b { color: var(--warn); }
+.flown { font-size: 12px; color: var(--text-muted); }
 .infinity { font-size: 18px; color: var(--text-muted); }
 .settings .program { width: 100%; margin: 5px 0; }
 .program :deep(button) { flex: 1; }

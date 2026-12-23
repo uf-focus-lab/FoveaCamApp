@@ -5,11 +5,12 @@ import UiToggle from '@src/ui/UiToggle.vue';
 import RangeSlider from '@src/ui/RangeSlider.vue';
 import StateGlyph from '@src/components/StateGlyph.vue';
 import { refusedTitle } from '@lib/motion-status';
-import { DEFAULT_SCAN_PROFILE, type ScanProfile, type ScanRefusal, type ScanScopeTelemetry } from './contract';
+import { DEFAULT_SCAN_PROFILE, type ScanProfile, type ScanRefusal, type ScanScopeTelemetry, type ScanTelemetry } from './contract';
 import { SCAN_AMP_RANGE, SCAN_HZ_DIGITS, sweepUs } from './scan';
 import { scanFrequency, scanFrequencyPatch, scanFrequencyRange } from './scan-controls';
 import ScanDial from './ScanDial.vue';
 import ScanScope from './ScanScope.vue';
+import ResidualReadout from './ResidualReadout.vue';
 import ZigzagControls from './ZigzagControls.vue';
 import type { ScopePatch } from './scope-interaction';
 const props = defineProps<{
@@ -17,6 +18,8 @@ const props = defineProps<{
   locked?: boolean;
   feedback?: string;
   scope?: ScanScopeTelemetry | null;
+  /** The eye's running scan. */
+  flying?: ScanTelemetry | null;
   eye?: 'L' | 'R';
   timed?: boolean;
   refused?: ScanRefusal | null;
@@ -32,13 +35,7 @@ const zigzag = computed(() => state.value.scan_mode === 'zigzag');
 const ring = computed(() => state.value.scan_mode === 'ellipse');
 const sawtooth = computed(() => state.value.scan_mode === 'sawtooth');
 const cameraRate = computed(() => 1e6 / (2 * sweepUs(frequency.value)));
-const validFraction = computed(() => props.scope?.validFraction ?? null);
-const residual = computed(() => props.scope?.residual ?? null);
-const ringing = computed(() => {
-  const r = residual.value;
-  if (!r) return '—';
-  return r.errorPx === null ? `${(r.errorRad * 180_000 / Math.PI).toFixed(1)} mdeg` : `${r.errorPx.toFixed(1)} px`;
-});
+const validFraction = computed(() => props.flying?.valid_fraction ?? null);
 const refusal = computed(() => props.refused ? refusedTitle(props.refused.fault, props.refused.detail) : null);
 const refusedKey = (key: string) => props.refused?.keys.includes(key) ? refusal.value : null;
 const invalid = (key: string) => refusedKey(key) ? 'true' : undefined;
@@ -79,12 +76,11 @@ const frequencyHint = computed(() => {
         </div>
       </div>
     </template>
+    <div v-if="ring" class="timing-row">Camera {{ Number(cameraRate.toFixed(SCAN_HZ_DIGITS)) }} fps · Exposure 1 orbit</div>
     <div class="timing-row">
-      <span v-if="ring">Camera {{ Number(cameraRate.toFixed(SCAN_HZ_DIGITS)) }} fps · Exposure 1 orbit</span>
-      <StateGlyph class="refusal" :class="{ hidden: !refusal }" state="warning" :title="refusal ?? undefined" />
+      <StateGlyph class="refusal" :class="{ hidden: !refusal }" state="fault" :title="refusal ?? undefined" />
       <span class="readout" :class="{ 'ui-refused': refused }" :title="refusal ?? (validFraction === null ? 'Valid window · planned when the scan starts' : 'Valid window')">Valid <b>{{ validFraction === null ? '—' : `${(validFraction * 100).toFixed(1)}%` }}</b></span>
-      <span class="readout ringing" :class="{ loose: residual && !residual.clean }" title="Largest predicted path error in the valid window, ringing included">Ringing <b>{{ ringing }}</b></span>
-      <span class="readout" :class="{ loose: residual && residual.reach < 1 }" title="Amplitude flown, of the amplitude asked">Amplitude <b>{{ residual ? `${(residual.reach * 100).toFixed(0)}%` : '—' }}</b></span>
+      <ResidualReadout :residual="flying?.residual" />
     </div>
     <ScanScope :state="state" :scope="scope" :timed="timed" :eye="eye" :fixed-window="zigzag || ring" @patch="emit('patch', $event)" />
   </div>
@@ -98,9 +94,8 @@ const frequencyHint = computed(() => {
 .frequency-value { font-variant-numeric:tabular-nums; }
 .timing-row { display:flex; flex-wrap:wrap; gap:.2em .65em; font-size:.75em; color:var(--text-muted); font-variant-numeric:tabular-nums; }
 .refusal { margin-inline-start:auto; }
-.readout { white-space:nowrap; b { display:inline-block; min-width:4ch; font-weight:inherit; text-align:end; color:var(--text); } }
-.ringing b { min-width:8ch; }
-.loose b { color:var(--warn); }
+.readout { white-space:nowrap; b { display:inline-block; width:7ch; font-weight:inherit; text-align:end; color:var(--text); } }
+.ui-refused b { color:inherit; }
 .hidden { visibility:hidden; }
 .parameters :deep(.range-slider-control) { margin:0; --range-slider-hit:2px; font-size:.78em; }
 @media (max-width: 520px) {

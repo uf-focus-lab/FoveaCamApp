@@ -46,8 +46,9 @@ and no programmatic angle mode.
 
 `A2V` per eye turns them into volts. At `offset = 0` this IS `followTarget`'s forward map
 (`@lib/vergence`) — the auto-vergence loop's output and the scan ride the SAME chain, which
-is why `scan_path` and each scan program center are the exact commanded pose, never a
-linearization (§actuation). `mirror-link-vergence.test.ts` pins both facts. The pattern's
+is why each scan program center is the exact commanded pose, never a linearization
+(§actuation). `scan_path` is the path asked for through the same chain; a scan flown
+smaller (`reach` below 1) commands `scan_flown` instead. `mirror-link-vergence.test.ts` pins both facts. The pattern's
 center ray is `A0 + pan` — the same point the overlay geometry is
 projected from (§scan-patterns).
 
@@ -182,7 +183,7 @@ line. Where the turns do not fit the period, the planner
 flies the closest path the mirror's limits allow in it: turns that ring more, then a
 smaller amplitude about the same center. Neither is refused; both are reported.
 `scan()` returns each eye's `ScanTiming` (`sweeps`, `validFraction`, `fastest`, `reach`,
-`residualRad`), published as `scan_eyes[eye].residual` and `scan_scope[eye].residual`
+`residualRad`), published as `scan_eyes[eye].residual`
 (§views).
 `appliedScan` takes the frame period, the sweeps, the exposure windows and the valid
 fraction from it; nothing is derived from the authored blanks.
@@ -219,7 +220,10 @@ from manual edits. Right-click restores `scan_amp_default`.
 
 **Drawn geometry.** `planPath` samples each eye's program offsets (48 points). They
 are projected through the exact pose chain into `scan_path` (volts per eye, for display
-only) and, through `A2P.C` of the center ray, into `scan_path_px`. `planWindowPaths`
+only) and, through `A2P.C` of the center ray, into `scan_path_px`. While the running scan
+flies smaller than asked, or keeps its path after a refused edit, `scan_flown` and
+`scan_flown_px` (the left eye's) carry the flown path beside the asked one; otherwise they
+are null. `planWindowPaths`
 gives the exposed stretch of each window (`scan_window_px`). `scan_center_px` is
 `A2P.C(A0 + pan)`. `scan_path_closed` is true for a nondegenerate Ring. Geometry is
 republished when aiming, vergence, profiles, windows or activation change, and never
@@ -249,7 +253,9 @@ other eye is untouched.
 ### Refusals {#refusals}
 
 Only a path leaving the mirror's range (Range) or a malformed shape (Shape) is refused; a
-scan faster than the mirror can follow flies with a residual (§scan-patterns). A refusal
+scan faster than the mirror can follow flies with a residual (§scan-patterns). A lane
+without a mirror record can also refuse with Slew, where it never catches up with the
+shape. A refusal
 from rest (Start) throws with the fault code and latches `scan_blocked` with the eye and
 fault. A refusal while running leaves the running scan untouched: a shape refused at once is
 never sent, and a transition the planner refuses later (`onFault`, kind `plan`, `detail` the
@@ -686,11 +692,11 @@ stereo/composite/heatmap bricks. Overlays on the center view, all in wide px:
 The position pads draw the scan path with a stable center marker. `telemetry.volt` is
 the commanded pose while idle and the path's CENTER while scanning (sampling the path at
 the 30 Hz telemetry throttle reads as random flicker, not motion), and
-`telemetry.scan_path = { L, R }` carries the commanded path in VOLT space —
+`telemetry.scan_path = { L, R }` carries the asked path in VOLT space —
 `SCAN_PATH_SAMPLES` points per eye through the scan's own pose chain (offset →
 `inverseTriangulate` + shift → `A2V`), which the renderer closes into a loop iff
 `telemetry.scan_path_closed` (the center view's rule), drawn with `Line2D` (faint idle,
-solid while active). It is republished on
+solid while active, faint under `scan_flown` where that is set). It is republished on
 every input that moves or reshapes the path (steer, every pattern key,
 `verge`, `baseline`, `shift`, a vergence step's write-back, activation) and
 never per tick. The path is empty without a leased triple. Each pad steers its
@@ -763,9 +769,12 @@ the nominal window. Sawtooth has an axis dial like Ring, and no return control (
 planner's turn is minimum-time). The timing row ends with three readouts, each "—" while
 idle: **Valid** (the planner's valid fraction), **Ringing** (the largest predicted path
 error in the valid window, in fovea pixels, or mdeg without a fovea focal length) and
-**Amplitude** (flown as a share of the amplitude asked). Ringing is amber (`--warn`) past
-the planner's scan tolerance, Amplitude below 100 %. The scope draws the path as flown and
-its applied band is the planner's sweeps. A program leaving the mirror's range outlines the
+**Amplitude** (flown as a share of the amplitude asked, rounded down). They read the
+running scan (`scan_eyes`), also while an edit is pending or refused. Ringing is amber
+(`--warn`) past the planner's scan tolerance and bold past 5 px, Amplitude amber below
+100%; either shows a warning glyph and turns the scan status amber, whose `title` carries
+both per eye. The scope draws the path as flown on the scale of the asked amplitude, marked
+by faint dashed lines, and its applied band is the planner's sweeps. A program leaving the mirror's range outlines the
 causing controls in `--danger`, and their `title` is the fault name
 (§refusals).
 

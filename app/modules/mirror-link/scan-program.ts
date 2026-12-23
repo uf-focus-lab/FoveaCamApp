@@ -46,28 +46,6 @@ export type AppliedScan = {
   validFraction: number;
 };
 
-/** What the planner's drawing leaves of the scan asked for. */
-export type ScanResidual = {
-  /** Size drawn as a part of the size asked for. */
-  reach: number;
-  /** The mirror's largest predicted departure from its path inside the sweeps. */
-  errorRad: number;
-  /** In fovea pixels; null without a fovea focal length. */
-  errorPx: number | null;
-  /** At its size and within the planner's own tolerance (SCAN_TOLERANCE_D). */
-  clean: boolean;
-};
-
-/** The planner's scan tolerance, d (kernel `Tolerance::scan_d`): half a fovea pixel. */
-export const SCAN_TOLERANCE_D = 3;
-
-export function scanResidual({ reach, residualRad, toleranceD }: ScanTiming, focalPx: number | null): ScanResidual {
-  return {
-    reach, errorRad: residualRad, errorPx: focalPx === null ? null : residualRad * focalPx,
-    clean: reach === 1 && toleranceD <= SCAN_TOLERANCE_D,
-  };
-}
-
 /** The offset path over one frame period, in degrees, with its windows; `applied` once the planner drew it. */
 export type ScanScope = {
   periodUs: number;
@@ -75,7 +53,6 @@ export type ScanScope = {
   markers: WindowMarker[];
   sweeps: Sweep[];
   validFraction: number | null;
-  residual: ScanResidual | null;
 };
 
 /** The sawtooth's placeholder flyback: `fastest` replaces it with the
@@ -262,6 +239,13 @@ export function planPath(plan: EyeScanPlan, n: number): { offsets: Point2d[]; cl
   };
 }
 
+/** The path a drawn scan flies: its plan's path at the size drawn, closed onto its first point. */
+export function flownPath({ plan, timing: { reach } }: AppliedScan, n: number): Point2d[] {
+  const { offsets, closed } = planPath(plan, n);
+  const flown = offsets.map(o => ({ x: o.x * reach, y: o.y * reach }));
+  return closed && flown[0] ? [...flown, flown[0]] : flown;
+}
+
 /** The exposed stretches of the path, one polyline per window. */
 export function scanWindowPaths(scan: AppliedScan, n: number): Point2d[][] {
   if (scan.plan.mode === "zigzag") return [];
@@ -272,8 +256,8 @@ export function scanWindowPaths(scan: AppliedScan, n: number): Point2d[][] {
   });
 }
 
-/** The scope of a drawn scan; `applied` false draws the nominal timing with no valid fraction or residual. */
-export function scanScope(scan: AppliedScan, applied: boolean, focalPx: number | null = null, samples = 96): ScanScope {
+/** The scope of a drawn scan; `applied` false draws the nominal timing with no valid fraction. */
+export function scanScope(scan: AppliedScan, applied: boolean, samples = 96): ScanScope {
   const knots = scan.sweeps.flatMap(s => [s.startUs, s.startUs + s.lengthUs]);
   const times = [...new Set([
     ...Array.from({ length: samples }, (_, k) => (k * scan.periodUs) / samples),
@@ -288,7 +272,6 @@ export function scanScope(scan: AppliedScan, applied: boolean, focalPx: number |
     markers: scan.windows.map((w) => ({ ...w })),
     sweeps: applied ? scan.sweeps : [],
     validFraction: applied ? scan.validFraction : null,
-    residual: applied ? scanResidual(scan.timing, focalPx) : null,
   };
 }
 

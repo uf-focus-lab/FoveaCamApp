@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import type { ScanTiming } from "core/Motion";
 import { DEFAULT_SCAN_PROFILE, type ScanProfile } from "@modules/mirror-link/contract";
 import {
-  appliedScan, eyeScanPlan, nextSlotNs, nominalScan, refusalFor, scanOffsetAt, scanProgram, scanScope,
+  appliedScan, eyeScanPlan, flownPath, nextSlotNs, nominalScan, planPath, refusalFor, scanOffsetAt, scanProgram, scanScope,
 } from "@modules/mirror-link/scan-program";
 
 const DEG = Math.PI / 180;
@@ -104,13 +104,15 @@ describe("residual", () => {
   const flown = (patch: Partial<ScanTiming>) =>
     appliedScan(plan, timing({ periodUs: 20_000, rowUs: 11_400, backUs: 8600, sweeps: [{ startUs: 0, lengthUs: 10_000 }], validFraction: .5, ...patch }));
 
-  it("draws the size the planner flew and reports it with the path error in pixels", () => {
+  it("draws the size the planner flew", () => {
     const full = flown({}), part = flown({ reach: .9, toleranceD: 500, residualD: 480, residualRad: 3e-3 });
     const peak = (scan: typeof full) => Math.max(...scanScope(scan, true).points.map(p => Math.hypot(p.x, p.y)));
     expect(peak(part) / peak(full)).toBeCloseTo(.9, 6);
-    expect(scanScope(part, true, 10_000).residual).toEqual({ reach: .9, errorRad: 3e-3, errorPx: 30, clean: false });
-    expect(scanScope(full, true).residual).toEqual({ reach: 1, errorRad: 0, errorPx: null, clean: true });
-    expect(scanScope(full, false).residual).toBeNull();
+    expect(flownPath(part, 48)[1]!.x / planPath(plan, 48).offsets[1]!.x).toBeCloseTo(.9, 6);
+    const ring = eyeScanPlan(profile({ scan_mode: "ellipse", scan_ratio: 1 }));
+    const loop = flownPath(appliedScan(ring, timing({ periodUs: 20_000 })), 48);
+    expect(loop).toHaveLength(49);
+    expect(loop[48]).toEqual(loop[0]);
   });
 });
 

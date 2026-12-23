@@ -10,6 +10,8 @@ export type RollingField = {
   footprint: Record<Eye, Size>;
   /** Full angular field of view of each fovea sensor, in radians. */
   foveaFov?: Partial<Record<Eye, Point2d>>;
+  /** Horizontal focal length of each fovea, in its frame's pixels. */
+  foveaFocalPx?: Partial<Record<Eye, number>>;
   radii: Record<Eye, number[]>;
 };
 

@@ -204,16 +204,19 @@ as `visits`' `jumpUs` and `quality` (controller spec, visits); a change
 re-sends a sent tour at once. Beside them the roster shows the
 mean gap flown and the largest predicted distortion across targets, from
 telemetry `hops` (per target: the latest `jumpUs`, `strayRad`,
-`bound`, `reach` and `residualRad`), as `12.3 ms · 0.4 mdeg` in a fixed-width slot; a distortion
+`bound` and `residual`), as `12.3 ms · 0.4 mdeg` in a fixed-width slot; a distortion
 under 0.1 mdeg reads `<0.1`, over 999 `>999`, and the slot reads `—` while
 the tour is stopped. Its tooltip names what held a gap past the one asked
 (camera readout, code clock, row transfer, code deadline). Ring and strip
 visits open on their code boundaries, so their gaps are whole code periods
 and Q shortens them only where a period's worth of gap is saved.
 
-The inspector shows the selected target's last visit: **Error**, the
-largest predicted path error in its window (mdeg), and for a scan
-**Amplitude**, the size flown of the size asked, amber below 100 %.
+The inspector shows the selected target's last visit as Mirror Link shows a
+scan (`ResidualReadout`): **Ringing**, the largest predicted path error in its
+window in fovea pixels (mdeg without a fovea focal length), amber past 3 d
+(half a fovea pixel) and bold past 5 px, and for a scan **Amplitude**, the size
+flown of the size asked, rounded down, amber below 100%. Either marks the target's
+roster tile with a warning glyph; a refused or starved target shows a red one.
 
 An object opens when settled, and a host stall brakes and holds.
 

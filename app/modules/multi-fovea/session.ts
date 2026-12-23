@@ -282,6 +282,11 @@ export default function multiFoveaSession(
         field.foveaFov = {};
         if (leftFov.x && leftFov.y) field.foveaFov.L = { x: leftFov.x, y: leftFov.y };
         if (rightFov.x && rightFov.y) field.foveaFov.R = { x: rightFov.x, y: rightFov.y };
+        field.foveaFocalPx = {};
+        for (const eye of ["L", "R"] as const) {
+          const magnification = zoom(eye);
+          if (magnification && magnification > 0) field.foveaFocalPx[eye] = field.focal.x * magnification;
+        }
         if (scope.cancelled) return;
         const gains = foveaGains(t.leases);
         s.telemetry({ rollingRegion: field, foveaGains: gains });

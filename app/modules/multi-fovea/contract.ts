@@ -8,6 +8,7 @@ import { cmd, defineContract } from "@lib/orchestrator/protocol";
 import type { Point2d, Rect, Size } from "core/Geometry";
 import type { ExposureRecord } from "core/Motion";
 import type { Stat } from "@lib/orchestrator/contracts";
+import type { ScanResidual } from "@modules/mirror-link/residual";
 import type { RollingField } from "./planner/field";
 import type { TargetDefinition } from "./planner/targets";
 import type { TargetRefusal } from "./planner/refusal";
@@ -134,10 +135,8 @@ export type TourHop = {
   bound?: string | null;
   /** The distortion predicted for the window over the mirror record's spread, rad. */
   strayRad: number;
-  /** Size flown as a part of the size asked for, of the smaller eye. */
-  reach: number;
-  /** The modelled mirror's largest departure from its planned path in the window, of the worse eye, rad; null without a mirror record. */
-  residualRad: number | null;
+  /** What the mirror left of the visit, of the worse eye; null for a visit not flown. */
+  residual: ScanResidual | null;
 };
 
 export function idleRolling(): RollingTelemetry {

@@ -59,6 +59,7 @@ import CheckerCaptureControls from "./CheckerCaptureControls.vue";
 import SampleGridOverlay from "./SampleGridOverlay.vue";
 import RingHistogram from "./RingHistogram.vue";
 import ScanPatternPane from "./ScanPatternPane.vue";
+import { residualTitle } from "./residual";
 import { scanMaxHz } from "./scan-controls";
 import { eyeScanPlan, nominalScan } from "./scan-program";
 import { mirrorDragInteraction } from "./interaction";
@@ -406,12 +407,18 @@ const scanning = computed(() => telemetry.scan !== null);
 const windowText = (w: { t_offset_us: number; pulse_us: number }) =>
   `${ms(w.t_offset_us)}–${ms(w.t_offset_us + w.pulse_us)}`;
 
-/** The run's exposure records, for the status hover (spec §actuation). */
+const flying = computed(() => eyes.flatMap(side => {
+  const eye = telemetry.scan_eyes[side];
+  return eye ? [{ side, residual: eye.residual }] : [];
+}));
+
+/** The run's exposure records and residuals, for the status hover (spec §actuation). */
 const exposureDetail = computed(() => {
   const m = telemetry.perf.motion;
   const n = m.exposures;
   return `Exposures: ${n.ok} ok · ${n.late} late · ${n.missed} missed · ${n.other} other; ` +
-    `last lateness ${m.lateness_us.toFixed(0)} µs.`;
+    `last lateness ${m.lateness_us.toFixed(0)} µs. ` +
+    flying.value.map(({ side, residual }) => `${side}: ${residualTitle(residual)}.`).join(" ");
 });
 
 /** One eye's applied exposure for the scan hovers (spec §views): on
@@ -473,7 +480,7 @@ const scanStatus = computed<{ text: string; tone: string; title: string }>(
         };
       return {
         text,
-        tone: "ok",
+        tone: flying.value.every(({ residual }) => residual.clean) ? "ok" : "warn",
         title:
           (timed
             ? `Timed fallback, per trigger: L ${eyeExposure(t, "L")} · R ${eyeExposure(t, "R")}. `
@@ -507,7 +514,7 @@ const scanStatusText = computed(() => {
   return scanStatus.value.text;
 });
 
-// The commanded path in volt space, closed back onto its first point for the
+// The path asked for in volt space, closed back onto its first point for the
 // ellipse so the PosView polyline reads as a loop; the sawtooth and snake
 // stay open (spec §views). Whether to close comes from the session WITH the
 // path (`scan_path_closed`), so a mode/ratio write in flight never pairs the
@@ -524,6 +531,7 @@ const scanPath = computed(() => ({
 const pathD = computed(() =>
   polylinePath(telemetry.scan_path_px, closedPath.value),
 );
+const flownD = computed(() => polylinePath(telemetry.scan_flown_px ?? [], false));
 const windowDs = computed(() =>
   telemetry.scan_window_px.map((w) => polylinePath(w, false)),
 );
@@ -869,7 +877,7 @@ const statusR = computed(() => ringStatus("R"));
                full opacity — and dashed with it while idle (spec §views). Empty
                uncalibrated. -->
           <ScanZone v-if="telemetry.scan_zone_px" :corners="telemetry.scan_zone_px"
-            :color="THEME.C" :stroke="stroke" :active="scanning" />
+            :color="THEME.C" :stroke="stroke" :active="scanning" :faint="!!flownD" />
           <path
             v-if="pathD"
             :d="pathD"
@@ -877,9 +885,11 @@ const statusR = computed(() => ringStatus("R"));
             :stroke="THEME.C"
             :stroke-width="stroke"
             stroke-linejoin="round"
-            :stroke-dasharray="scanning ? undefined : stroke * 4"
-            :opacity="scanning ? 0.6 : 0.4"
+            :stroke-dasharray="scanning && !flownD ? undefined : stroke * 4"
+            :opacity="scanning && !flownD ? 0.6 : 0.4"
           />
+          <path v-if="flownD" :d="flownD" fill="none" :stroke="THEME.C" :stroke-width="stroke"
+            stroke-linejoin="round" opacity="0.8" />
           <path
             v-for="(d, i) in windowDs"
             :key="'w' + i"
@@ -973,19 +983,20 @@ const statusR = computed(() => ringStatus("R"));
           aria-label="Left mirror position"
           class="position-pad"
         >
-          <!-- The commanded scan path in volt space (closed for the ellipse,
-               open otherwise); the crosshair marks its CENTER (spec §views). An
-               empty path draws nothing. -->
+          <!-- The scan path asked for in volt space, faint under the flown one
+               where they differ; the crosshair marks its CENTER (spec §views). -->
           <ScanZone v-if="telemetry.scan_zone.L" :corners="telemetry.scan_zone.L"
-            :color="THEME.L" :stroke="voltRange * 0.012" :active="scanning" />
+            :color="THEME.L" :stroke="voltRange * 0.012" :active="scanning" :faint="!!telemetry.scan_flown.L" />
           <Line2D
             v-else
             :data="scanPath.L"
             :color="THEME.L"
             :marker="null"
             :line-width="voltRange * 0.012"
-            :style="{ opacity: scanning ? 1 : 0.7 }"
+            :style="{ opacity: telemetry.scan_flown.L ? 0.35 : scanning ? 1 : 0.7 }"
           />
+          <Line2D v-if="telemetry.scan_flown.L" :data="telemetry.scan_flown.L" :color="THEME.L" :marker="null"
+            :line-width="voltRange * 0.012" />
         </PosPad>
       </section>
       <div class="workspace-actions">
@@ -1061,19 +1072,20 @@ const statusR = computed(() => ringStatus("R"));
           aria-label="Right mirror position"
           class="position-pad"
         >
-          <!-- The commanded scan path in volt space (closed for the ellipse,
-               open otherwise); the crosshair marks its CENTER (spec §views). An
-               empty path draws nothing. -->
+          <!-- The scan path asked for in volt space, faint under the flown one
+               where they differ; the crosshair marks its CENTER (spec §views). -->
           <ScanZone v-if="telemetry.scan_zone.R" :corners="telemetry.scan_zone.R"
-            :color="THEME.R" :stroke="voltRange * 0.012" :active="scanning" />
+            :color="THEME.R" :stroke="voltRange * 0.012" :active="scanning" :faint="!!telemetry.scan_flown.R" />
           <Line2D
             v-else
             :data="scanPath.R"
             :color="THEME.R"
             :marker="null"
             :line-width="voltRange * 0.012"
-            :style="{ opacity: scanning ? 1 : 0.7 }"
+            :style="{ opacity: telemetry.scan_flown.R ? 0.35 : scanning ? 1 : 0.7 }"
           />
+          <Line2D v-if="telemetry.scan_flown.R" :data="telemetry.scan_flown.R" :color="THEME.R" :marker="null"
+            :line-width="voltRange * 0.012" />
         </PosPad>
       </section>
     </div>
@@ -1130,7 +1142,7 @@ const statusR = computed(() => ringStatus("R"));
           <div v-for="side in eyes" :key="side" class="scan-profile">
             <ScanPatternPane :locked="state.snake_lock[side]" :feedback="telemetry.snake_feedback[side]?.status"
               @lock="state.snake_lock = state.scan_synced ? { L: $event, R: $event } : { ...state.snake_lock, [side]: $event }"
-              :state="profiles[side]" :eye="side" :scope="telemetry.scan_scope?.[side]"
+              :state="profiles[side]" :eye="side" :scope="telemetry.scan_scope?.[side]" :flying="telemetry.scan_eyes[side]"
               :refused="telemetry.scan_refused[side]"
               :amplitude-default="telemetry.scan_amp_default" :amplitude-max="telemetry.scan_amp_max"
               :zigzag-amplitude-default="state.scan_synced ? telemetry.scan_zigzag_amp_default : telemetry.scan_zigzag_amp_default_eyes[side]" :zigzag-amplitude-max="telemetry.scan_zigzag_amp_max"

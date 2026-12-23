@@ -17,9 +17,10 @@ import { hostNowNs } from "@orchestrator/time-align";
 import {
   idleRolling, STEERING_TIMEOUT_MS, type FixedStripAxisInput, type FoveaGains, type GainObservation, type MirrorPaths,
   type MotionHealth, type MultiFoveaResult, type RollingTelemetry, type SteeringInput, type StereoObservation,
-  type TargetExposure, type TourHop,
+  type TargetExposure,
 } from "../contract";
 import type { RecordedRoster } from "../../../../docs/schema/fovea";
+import { scanResidual, type ScanResidual } from "@modules/mirror-link/residual";
 import { ROLLING_LIMITS } from "./defaults";
 import { checkGains, foveaGains, RollingGains } from "./gains";
 import { FaultLog } from "./fault-log";
@@ -124,11 +125,26 @@ function refusalName(error: unknown) {
   return typeof code === "string" ? code : error instanceof Error ? error.message : String(error);
 }
 
-/** What the eyes of a visit flew of it: the smaller size and the larger residual. */
-function flown(record: ExposureRecord, eyes: Eye[]): Pick<TourHop, "reach" | "residualRad"> {
-  const seen = eyes.map(eye => eyeRecord(record, eye)).filter(e => !!e);
-  const residuals = seen.flatMap(e => e.residualRad ?? []);
-  return { reach: Math.min(1, ...seen.map(e => e.reach)), residualRad: residuals.length ? Math.max(...residuals) : null };
+/** Radians one d of drive turns the mirror by. */
+function radPerD(V2A: (volts: Point2d) => Point2d): number {
+  const rest = V2A({ x: 0, y: 0 }), volt = V2A({ x: 1, y: 0 });
+  return Math.hypot(volt.x - rest.x, volt.y - rest.y) / Protocol.Limits.D_PER_VOLT;
+}
+
+/** What the mirrors left of a visit: the smaller size and the larger ringing of its eyes. */
+function visitResidual(record: ExposureRecord, eyes: Eye[], { V2A, wide }: Pick<LiveRig, "V2A" | "wide">): ScanResidual | null {
+  const residuals = eyes.flatMap(eye => {
+    const e = eyeRecord(record, eye);
+    return e ? scanResidual({
+      reach: e.reach, errorRad: e.residualRad, errorD: (e.residualRad ?? 0) / radPerD(V2A[eye]),
+      focalPx: wide?.field?.foveaFocalPx?.[eye] ?? null,
+    }) : [];
+  });
+  if (!residuals.length) return null;
+  const worst = residuals.reduce((a, b) => (b.errorRad ?? 0) > (a.errorRad ?? 0) ? b : a);
+  const reach = Math.min(...residuals.map(r => r.reach));
+  const settled = residuals.every(r => r.settled);
+  return { ...worst, reach, settled, clean: settled && reach >= 1 };
 }
 
 /** A tracked visit flown on a sample older than the target's max age: the
@@ -724,7 +740,7 @@ export class RollingSession {
     };
     if (typeof record.jumpUs === "number") {
       const strayRad = record.strayRad ?? this.state.hops?.[binding.id]?.strayRad ?? 0;
-      update.hops = { ...this.state.hops, [binding.id]: { jumpUs: record.jumpUs, strayRad, bound: record.jumpBound, ...flown(record, eyes) } };
+      update.hops = { ...this.state.hops, [binding.id]: { jumpUs: record.jumpUs, strayRad, bound: record.jumpBound, residual: visitResidual(record, eyes, this.deps) } };
     }
     if (target && target.revision !== binding.revision) {
       // A refused edit flies the target's last applied visit: its rate and

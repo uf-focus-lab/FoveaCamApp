@@ -752,7 +752,8 @@ describe("streamed scans", () => {
     for (const eye of ["L", "R"]) {
       expect(h.tele.scan_refused[eye]).toBeNull();
       expect(h.tele.scan_eyes[eye].residual).toMatchObject({ reach: .9, errorRad: 4e-4, clean: false });
-      expect(h.tele.scan_scope[eye].residual).toEqual(h.tele.scan_eyes[eye].residual);
+      const [asked, flown] = [h.tele.scan_path[eye], h.tele.scan_flown[eye]];
+      expect(flown[1].x - flown[0].x).toBeCloseTo(.9 * (asked[1].x - asked[0].x), 4);
     }
   });
 
@@ -786,6 +787,9 @@ describe("streamed scans", () => {
     expect(h.lastScan("L")!.program.shape).toEqual(before);
     expect(h.tele.scan_refused).toMatchObject({ L: { fault: "Range", keys: ["scan_amp"] }, R: { fault: "Range", keys: ["scan_amp"] } });
     expect(h.tele.scan).not.toBeNull();
+    expect(h.tele.scan_eyes.L).toMatchObject({ valid_fraction: .5, residual: { reach: .9, errorRad: 4e-4 } });
+    expect(h.tele.scan_flown.L).toHaveLength(49);
+    expect(h.tele.scan_flown.L[0]).not.toEqual(h.tele.scan_path.L[0]);
     ctl.motion.refuse = null;
     await h.setState("scan_amp", 1);
     await vi.advanceTimersByTimeAsync(200);

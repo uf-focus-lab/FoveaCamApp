@@ -11,12 +11,13 @@ const clipId = `scope-plot-${getCurrentInstance()!.uid}`;
 const dragging = ref(false);
 const activeHandle = ref<string | null>(null);
 const handleKey = (index: number, cycle: number, edge: ScopeEdge) => `${index}:${cycle}:${edge}`;
-const local = computed<{ scope: ScanScopeTelemetry | null; error: string | null }>(() => {
-  if (props.scope) return { scope: props.scope, error: null };
+const asked = computed<{ scope: ScanScopeTelemetry | null; error: string | null }>(() => {
   try { return { scope: scanScope(nominalScan(eyeScanPlan(props.state)), false), error: null }; } catch (e) { return { scope: null, error: e instanceof Error ? e.message : null }; }
 });
-const shown = computed(() => local.value.scope);
-const shapeError = computed(() => local.value.error);
+const shown = computed(() => props.scope ?? asked.value.scope);
+const shapeError = computed(() => props.scope ? null : asked.value.error);
+const peak = (scope: ScanScopeTelemetry | null, axis: 'x' | 'y') => Math.max(0, ...(scope?.points ?? []).map(p => Math.abs(p[axis])));
+const askedPeaks = computed(() => (['x', 'y'] as const).map(axis => ({ axis, peak: peak(asked.value.scope, axis) })));
 const period = computed(() => shown.value?.periodUs ?? 1);
 const x = (t: number) => 34 + (t / period.value + .5) * 154;
 const requested = computed(() => props.readonly ? shown.value?.markers ?? [] : scopeMarkers(shown.value, props.timed));
@@ -24,7 +25,7 @@ const sweepUs = computed(() => shown.value?.sweeps[0]?.lengthUs ?? period.value)
 const windows = computed(() => repeatScopeWindows(requested.value, period.value));
 const applied = computed(() => repeatScopeWindows((shown.value?.sweeps ?? []).map(s => ({ tOffsetUs: s.startUs, pulseUs: s.lengthUs })), period.value));
 const available = computed(() => !!shown.value?.points.length);
-const extent = computed(() => Math.max(.01, ...((shown.value?.points ?? []).flatMap(p => [Math.abs(p.x), Math.abs(p.y)]))) * 1.12);
+const extent = computed(() => Math.max(.01, peak(shown.value, 'x'), peak(shown.value, 'y'), ...askedPeaks.value.map(a => a.peak)) * 1.12);
 const y = (v: number) => 66 - v / extent.value * 46;
 const trace = (axis: 'x' | 'y') => {
   const points = shown.value?.points ?? [];
@@ -74,6 +75,9 @@ onUnmounted(() => stop());
       <text v-if="available" x="29" y="22" text-anchor="end">+{{ extent.toPrecision(2) }}</text><text x="29" y="69" text-anchor="end">0</text><text v-if="available" x="29" y="115" text-anchor="end">−{{ extent.toPrecision(2) }}</text>
       <g :clip-path="`url(#${clipId})`">
         <rect v-for="(w, i) in applied" :key="`applied${i}`" :x="x(w.start)" y="10" :width="Math.max(0, x(w.end)-x(w.start))" height="108" class="applied" :class="{ adjacent: w.cycle !== 0 }" />
+        <template v-for="a in askedPeaks" :key="a.axis">
+          <path v-if="available && a.peak > .02 * extent" :d="`M34 ${y(a.peak)}h308M34 ${y(-a.peak)}h308`" class="asked" :class="`trace-${a.axis}`" />
+        </template>
         <path v-if="available" :d="trace('x')" class="trace trace-x" /><path v-if="available" :d="trace('y')" class="trace trace-y" />
         <template v-if="fixedWindow">
           <rect v-for="(w, i) in windows" :key="`requested${i}`" :x="x(w.start)" y="12"
@@ -103,7 +107,7 @@ svg { display:block; width:100%; touch-action:none; overflow:visible; user-selec
 .readonly svg { touch-action: pan-y; }
 .readonly .applied:not(.adjacent) { opacity: .2; }
 text { fill:var(--text-muted,#91a0af); font-size:8px; font-family:var(--font-mono,monospace); pointer-events:none; }.plot { fill:var(--bg-canvas,#111820); stroke:var(--border,#36414b); }.grid { stroke:var(--border,#36414b); stroke-width:.5; }.zero { stroke:var(--text-muted,#81909d); stroke-dasharray:3 3; opacity:.7; }
-.applied { fill:#ffce00; opacity:.10; pointer-events:none; }.applied.adjacent { fill:#8793a0; opacity:.06; }.trace { fill:none; stroke-width:1.5; pointer-events:none; }.trace-x { stroke:#68b8f7; }.trace-y { stroke:#efb763; }
+.applied { fill:#ffce00; opacity:.10; pointer-events:none; }.applied.adjacent { fill:#8793a0; opacity:.06; }.trace { fill:none; stroke-width:1.5; pointer-events:none; }.asked { fill:none; stroke-width:.8; stroke-dasharray:4 4; opacity:.5; pointer-events:none; }.trace-x { stroke:#68b8f7; }.trace-y { stroke:#efb763; }
 .fixed-window { fill:#ffce00; fill-opacity:.08; stroke:#ffce00; stroke-opacity:.4; stroke-width:.6; }
 .fixed-window.adjacent { fill:#8793a0; stroke:#8793a0; }
 .window { fill:#ffce00; fill-opacity:.04; stroke:transparent; stroke-width:.6; cursor:grab; }.adjacent .window { fill:#8793a0; }.dragging .window { cursor:grabbing; }
