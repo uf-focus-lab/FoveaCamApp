@@ -151,9 +151,13 @@ deadline.
   to core/test). A strip re-plans when its axis moves 2° or more, at most
   every 250 ms.
 
-Ring and strip phases anchor to the tour's host origin plus the profile's
-phase. Their window opens on a code boundary: `codePeriodUs` is the scan
-period and `codeAnchorNs` the phase anchor plus the window start. The
+Ring and strip windows open on a code boundary: `codePeriodUs` is the scan
+period and `codeAnchorNs` the tour's host origin plus the profile's phase and
+the window start. A ring's phase anchors to the same origin; its period is
+the code's. A strip's sweep anchors to its window: with its turns the period
+is longer than the code's, so every visit to a target opens at the same place
+on the sweep and draws the same path, and a fixed list of fixed targets
+repeats at a constant interval (`core/test/106-motion-visit-phase-sim.ts`). The
 deadline is one code period (`CODE_DEADLINE_PERIODS`); past it the planner
 skips the visit that round with a `Skipped` record. Five skips in a row mark
 the target **Starved** (a fault on its row and its phase and code-rate

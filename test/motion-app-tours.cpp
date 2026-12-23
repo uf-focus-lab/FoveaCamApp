@@ -178,6 +178,7 @@ struct Stream {
       v.ref.shape = Shape::ellipse({CODE_US, AMP_RAD, 1, 0, false});
       return v;
     }
+    v.free_phase = true;
     v.ref.shape = Shape::rasterScan(1, CODE_US, 0, 8000, AMP_RAD, 0);
     v.ref.shape.raster.axis_rad = (axis_deg + 90) * DEG;
     for (int e = 0; e < 2; e++)

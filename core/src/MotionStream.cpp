@@ -2380,7 +2380,7 @@ struct Stream::Planner {
       visit.code_anchor_us =
           anchorFrom(v.codeAnchorNs ? v.codeAnchorNs : v.phaseAnchorNs, s.clock_);
       visit.deadline_us = v.deadlineUs;
-      visit.free_phase = !v.phaseAnchorNs;
+      visit.free_phase = !v.phaseAnchorNs || (v.shape.kind == Shape::Kind::Raster && v.codePeriodUs);
       if (v.shape.kind == Shape::Kind::Raster) {
         for (int e = 0; e < 2; e++)
           if (v.eyes & (1 << e)) {

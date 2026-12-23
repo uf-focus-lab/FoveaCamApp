@@ -524,14 +524,15 @@ bool Tour::plan(const Visit &v) {
       x.pulse_us[c] = v.pulse_us[c] ? v.pulse_us[c] : dwell;
       hold(busy_[c], Bound::Readout);
     }
-  const uint64_t ready = open;
+  uint64_t ready = open;
   if (v.code_period_us)
     hold(boundary(open, v.code_anchor_us, v.code_period_us), Bound::Code);
   if (row) {
     const uint64_t asked = open;
     anchorRow(v, l, open);
+    // The eyes land past the boundary asked for: they wait only from there.
     if (open > asked)
-      x.bound = Bound::Transfer;
+      x.bound = Bound::Transfer, ready = asked;
   }
   x.window = {open, open + dwell};
   x.phase_anchor_us = l.ref[0].phase_anchor_us;

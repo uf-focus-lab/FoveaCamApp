@@ -415,6 +415,11 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
 
 - The eyes of a visit land together; an eye free earlier leaves earlier, and a
   mono visit leaves the other eye free.
+- A raster visit with `codePeriodUs` opens every window at the same phase of
+  its sweep: the row starts a fixed time before the window's boundary, and the
+  transfer lands on the moving row. `phaseAnchorNs` then only stands in for a
+  missing `codeAnchorNs`. A row its transfer cannot reach by one boundary
+  waits for the next, which does not count against `deadlineUs`.
 - Without `phaseAnchorNs` a periodic shape is entered at a free phase: the
   first plan of a visit tries eight phases of its period, counted from the
   shape the lane leaves, and lands on the soonest; later rounds try the phase

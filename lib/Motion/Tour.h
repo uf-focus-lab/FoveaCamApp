@@ -39,8 +39,8 @@ struct Visit {
   // period start.
   Shape shape[2];
   Shape::Sweep sweep[2] = {};
-  // The raster's period starts where the tour lands it, not on `ref`'s
-  // anchor.
+  // A periodic shape is entered where the tour lands it, not on `ref`'s
+  // anchor: a raster's period starts a fixed time before its window opens.
   bool free_phase = false;
 };
 
