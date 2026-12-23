@@ -656,16 +656,22 @@ uint32_t Lane::blendTime(const Reference &ref, uint64_t begin, size_t prev,
       peak(series(prev, double(begin)).derivative(1)) < 1e-6)
     return 0;
   const uint32_t first = std::max<uint32_t>(min_blend_us_, 4u * config_.fit.min_us);
-  // Turns at the caps leave a blend across them no room of its own: a raster
-  // not left within this time is left by a blend a little over the caps,
-  // which the fitted segments keep.
+  const uint32_t T =
+      shortest(first, [&](uint32_t T) { return blendFits(ref, begin, prev, T); }, longest);
+  return T ? T : config_.max_transfer_us;
+}
+
+uint32_t Lane::leaveTime(const Reference &ref, uint64_t begin, size_t prev) const {
   constexpr uint32_t LEAVE_US = 128'000;
   constexpr double EXCESS = 1.05;
-  uint32_t T = shortest(first, [&](uint32_t T) { return blendFits(ref, begin, prev, T); },
-                        rastered(pieces_[prev].ref) ? std::min(longest, LEAVE_US) : longest);
-  if (!T)
-    T = shortest(first, [&](uint32_t T) { return blendFits(ref, begin, prev, T, true, EXCESS); },
-                 longest);
+  if (!rastered(pieces_[prev].ref))
+    return blendTime(ref, begin, prev);
+  const uint32_t strict = blendTime(ref, begin, prev, LEAVE_US);
+  if (strict <= LEAVE_US)
+    return strict;
+  const uint32_t first = std::max<uint32_t>(min_blend_us_, 4u * config_.fit.min_us);
+  const uint32_t T = shortest(
+      first, [&](uint32_t T) { return blendFits(ref, begin, prev, T, true, EXCESS); });
   return T ? T : config_.max_transfer_us;
 }
 
@@ -730,7 +736,7 @@ void Lane::prime(size_t i) {
     }
     p.blend = true;
     if (!p.sized)
-      p.transfer_us = blendTime(p.ref, p.begin_us, i - 1);
+      p.transfer_us = leaveTime(p.ref, p.begin_us, i - 1);
     p.transfer_us = onRow(p.ref, p.begin_us, p.transfer_us);
     p.primed = true;
     return;
@@ -854,7 +860,7 @@ Vec2 Lane::stopBlend(size_t prev, uint64_t at) const {
   const Vec2 standing{double(tail_.p.x), double(tail_.p.y)};
   Vec2 point = inRange(series(prev, double(at)).value(), standing);
   for (int i = 0; i < 2; i++) {
-    const uint32_t T = blendTime({Target::code(point)}, at, prev);
+    const uint32_t T = leaveTime({Target::code(point)}, at, prev);
     if (T >= config_.max_transfer_us)
       break;
     point = inRange(carried(T), standing);

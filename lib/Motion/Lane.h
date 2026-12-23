@@ -465,6 +465,10 @@ private:
                  bool rough = false, double excess = 1) const;
   uint32_t blendTime(const Reference &ref, uint64_t begin_us, size_t prev,
                      uint32_t longest = UINT32_MAX) const;
+  // blendTime() onto a target asked for now. Turns at the caps leave a blend
+  // across them no room of its own: a raster no blend leaves soon is left by
+  // the shortest a little over the caps, which the fitted segments keep.
+  uint32_t leaveTime(const Reference &ref, uint64_t begin_us, size_t prev) const;
   bool decayFits(const Reference &ref, uint64_t begin_us, Vec2 x, Vec2 v, bool smooth,
                  uint32_t transfer_us, bool alone) const;
   template <class Fits>
