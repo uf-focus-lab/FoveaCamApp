@@ -197,17 +197,15 @@ async function planning(profile: "baseline" | "lifted") {
 }
 
 try {
-  // ---- refusals, synchronously and with the kernel's fault name ----
+  // ---- a ring too fast for the caps flies smaller; one past the range is refused ----
   {
     const fast = { kind: "ring" as const, periodUs: 2500, ampRad: 30 };
-    assert.throws(
-      () => motion.scan("both", { shape: fast }),
-      (e: Error & { code?: string }) => ["Range", "Slew", "Accel"].includes(e.code!) && /scan refused/.test(e.message),
-    );
-    assert.throws(
-      () => motion.visits([{ target: { angles: { x: 0, y: 0 } }, shape: fast, dwellUs: 1000 }]),
-      (e: Error & { code?: string }) => ["Range", "Slew", "Accel"].includes(e.code!),
-    );
+    const flown = motion.scan("both", { shape: fast });
+    assert([flown.left!, flown.right!].every((t) => t.reach > 0 && t.reach < 1), "a ring past the caps flies smaller");
+    const range = (e: Error & { code?: string }) => e.code === "Range";
+    const wide = { ...fast, ampRad: 400 };
+    assert.throws(() => motion.scan("both", { shape: wide }), range);
+    assert.throws(() => motion.visits([{ target: { angles: { x: 0, y: 0 } }, shape: wide, dwellUs: 1000 }]), range);
     assert.throws(() => motion.setCalibration({ ...modelled, lagUs: 1000 }), /lagUs/);
   }
 
