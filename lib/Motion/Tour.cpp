@@ -280,7 +280,7 @@ uint64_t Tour::gapped(const Visit &v, uint64_t left, uint64_t autoOpen) const {
   return from + uint64_t(std::llround(jumps_.quality * double(autoOpen - std::min(autoOpen, left))));
 }
 
-uint64_t Tour::quickest(const Visit &v, const Reference &ref, const uint64_t (&leave)[2],
+uint64_t Tour::quickest(const Visit &v, const std::array<Reference, 2> &ref, const uint64_t (&leave)[2],
                         uint64_t wanted, uint64_t latest) {
   const auto fits = [&](uint64_t land) {
     for (int e : eyes(v.eyes)) {
@@ -288,8 +288,8 @@ uint64_t Tour::quickest(const Visit &v, const Reference &ref, const uint64_t (&l
         return false;
       const uint64_t T = land - leave[e];
       if (T < lane(e).config().max_transfer_us &&
-          !(lane(e).modelled() ? lane(e).transferFits(ref, leave[e], uint32_t(T))
-                               : T >= lane(e).transferTo(ref, leave[e])))
+          !(lane(e).modelled() ? lane(e).transferFits(ref[size_t(e)], leave[e], uint32_t(T))
+                               : T >= lane(e).transferTo(ref[size_t(e)], leave[e])))
         return false;
     }
     return true;
@@ -299,7 +299,7 @@ uint64_t Tour::quickest(const Visit &v, const Reference &ref, const uint64_t (&l
   // Short of that, each eye's shortest transfer, where they land together.
   uint64_t shortest = 0;
   for (int e : eyes(v.eyes))
-    shortest = std::max(shortest, leave[e] + lane(e).transferTo(ref, leave[e]));
+    shortest = std::max(shortest, leave[e] + lane(e).transferTo(ref[size_t(e)], leave[e]));
   if (shortest < latest && fits(shortest))
     return shortest;
   return fits(latest) ? latest : 0;
@@ -421,17 +421,20 @@ Tour::Landing Tour::pointLanding(const Visit &v, uint32_t dwell) {
   uint64_t leave[2] = {};
   for (int e : eyes(v.eyes))
     leave[e] = lane(e).landed(free_[e]);
+  // What the eyes draw with the shape's phase at `anchor`.
+  using Refs = std::array<Reference, 2>;
+  const auto drawn = [&](uint64_t anchor) { return Refs{refOf(v, 0, anchor), refOf(v, 1, anchor)}; };
   // The landing on `ref`, or none (0) when it is no sooner than `before`.
-  const auto landing = [&](const Reference &ref, uint64_t before = 0) {
+  const auto landing = [&](const Refs &ref, uint64_t before = 0) {
     uint64_t land = 0;
     for (int e : eyes(v.eyes)) {
       if (!before) {
-        land = std::max(land, leave[e] + lane(e).transferTo(ref, leave[e]));
+        land = std::max(land, leave[e] + lane(e).transferTo(ref[size_t(e)], leave[e]));
         continue;
       }
       if (before <= leave[e])
         return uint64_t(0);
-      const uint32_t T = lane(e).transferBelow(ref, leave[e], uint32_t(before - leave[e]));
+      const uint32_t T = lane(e).transferBelow(ref[size_t(e)], leave[e], uint32_t(before - leave[e]));
       if (!T)
         return uint64_t(0);
       land = std::max(land, leave[e] + T);
@@ -440,20 +443,16 @@ Tour::Landing Tour::pointLanding(const Visit &v, uint32_t dwell) {
   };
   // A periodic shape entered at a free phase lands where the transfer onto
   // it is shortest: its anchor is searched over the period.
-  Reference ref = v.ref;
+  Refs ref = drawn(v.ref.phase_anchor_us);
   uint64_t land = landing(ref);
-  const uint32_t period = ref.shape.kind == Shape::Kind::None ? 0 : ref.shape.period();
+  const uint32_t period = v.ref.shape.kind == Shape::Kind::None ? 0 : v.ref.shape.period();
   if (v.free_phase && period && search_) {
     // Phases are counted from the shape the lane leaves, so a repeating
     // tour meets the same entry again.
     const int e = v.eyes & 1 ? 0 : 1;
     const Reference &left = lane(e).following(leave[e]);
     const uint64_t from = left.shape.kind == Shape::Kind::None ? leave[e] : left.phase_anchor_us;
-    const auto entered = [&](unsigned k) {
-      Reference r = v.ref;
-      r.phase_anchor_us = from + uint64_t(period) * k / FREE_PHASES;
-      return r;
-    };
+    const auto entered = [&](unsigned k) { return drawn(from + uint64_t(period) * k / FREE_PHASES); };
     // The first plan of a visit tries opposite phases; later ones the
     // phase found and its neighbours, which walk to the shortest entry as
     // the tour repeats.
@@ -466,14 +465,14 @@ Tour::Landing Tour::pointLanding(const Visit &v, uint32_t dwell) {
       if (known != entry_.end() ? k != 1 && k != FREE_PHASES - 1 : k != FREE_PHASES / 2)
         continue;
       const unsigned phase = (found + k) % FREE_PHASES;
-      const Reference r = entered(phase);
+      const Refs r = entered(phase);
       if (const uint64_t l = landing(r, land); l && l < land)
         ref = r, land = l, best = phase;
     }
     entry_[v.id] = best;
   }
   // Every eye lands then: a longer transfer than an eye's own must fit too.
-  for (uint64_t step = 250; !landsWithin(v, leave, land, {ref, ref}); step *= 2)
+  for (uint64_t step = 250; !landsWithin(v, leave, land, ref); step *= 2)
     land += step;
   uint64_t lead = 0;
   for (int e : eyes(held(v.ref) ? 0 : v.eyes))
@@ -500,7 +499,7 @@ Tour::Landing Tour::pointLanding(const Visit &v, uint32_t dwell) {
       land = landed;
     }
   }
-  return {{ref, ref}, {leave[0], leave[1]}, land, open};
+  return {{ref[0], ref[1]}, {leave[0], leave[1]}, land, open};
 }
 
 bool Tour::plan(const Visit &v) {

@@ -168,8 +168,8 @@ private:
   // A landing by `latest` at which every eye's fitted transfer onto `ref`
   // from `leave` keeps the caps and the range: `wanted`, else the eyes'
   // shortest transfer, else `latest`; 0 when none fits.
-  uint64_t quickest(const Visit &v, const Reference &ref, const uint64_t (&leave)[2], uint64_t wanted,
-                    uint64_t latest);
+  uint64_t quickest(const Visit &v, const std::array<Reference, 2> &ref,
+                    const uint64_t (&leave)[2], uint64_t wanted, uint64_t latest);
   // The farthest the record's spread draws eye `e` from `ref` through
   // window `w`, rad, the eye leaving at `leave` and landing at `land`.
   double strays(int e, const Reference &ref, uint64_t leave, uint64_t land, const Window &w);

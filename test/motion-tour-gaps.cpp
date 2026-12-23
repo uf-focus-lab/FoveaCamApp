@@ -6,7 +6,9 @@
 // A tour's gap rule on the rig's lifted lanes: each window opens `quality`
 // times the auto gap, or the manual gap, after the one before closes; at
 // quality 0 the windows are back to back, a readout holds them apart and
-// names itself, and the predicted distortion grows as the gap shrinks.
+// names itself, and the predicted distortion grows as the gap shrinks. A ring
+// larger than the caps fly is entered and left at the size drawn: its windows
+// follow each other within a period and a readout.
 #include "motion-rig.h"
 #include <Motion/Tour.h>
 #include <cstdio>
@@ -57,7 +59,35 @@ static Flown fly(Jumps jumps, uint64_t readout = 0) {
   return out;
 }
 
+static void ringPastCaps() {
+  constexpr uint32_t P = 10'000, READOUT = 9000;
+  Lane left(Rig::rigConfig(0, true)), right(Rig::rigConfig(1, true));
+  Visit v;
+  v.ref = {Target::direction({0, 0}), Shape::ellipse({P, 1.5 * 3.14159265358979323846 / 180, 1, 0, false}), T0};
+  v.eyes = LEFT | RIGHT;
+  v.dwell_us = P;
+  v.free_phase = true;
+  for (Lane *lane : {&left, &right}) {
+    lane->reset({0, 0}, T0, 1);
+    Reference drawn = v.ref;
+    EXPECT(lane->closest(drawn) == Fault::None);
+    EXPECT(drawn.shape.size() < 0.9 * v.ref.shape.size());
+    v.shape[lane == &right] = drawn.shape;
+  }
+  Tour tour(left, right);
+  tour.setReadout({0, READOUT, READOUT});
+  tour.start({v}, true, T0);
+  for (uint64_t t = T0; t < T0 + 400'000; t += 10'000)
+    EXPECT(tour.extend(t + 60'000) == Fault::None);
+  const std::vector<Exposure> x = tour.take();
+  EXPECT(x.size() > 10);
+  for (size_t i = 1; i < x.size(); i++)
+    EXPECT(x[i].jump_us <= P + READOUT);
+  printf("  ring past the caps: %zu windows, last gap %u µs\n", x.size(), x.back().jump_us);
+}
+
 int main() {
+  ringPastCaps();
   const Flown full = fly({});
   EXPECT(full.gaps.size() > 8);
   const uint64_t settled = full.gaps.back();
