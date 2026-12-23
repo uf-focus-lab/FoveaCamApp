@@ -147,7 +147,7 @@ struct VisitRequest {
     Shape shape;
     ScanTiming timing;
   };
-  // Found again by the planner after a recalibration.
+  // Found again for a recalibration.
   mutable std::optional<Drawn> drawn[2];
 
   std::optional<uint32_t> turns() const { return fastest ? std::optional<uint32_t>(0) : std::nullopt; }
@@ -471,7 +471,7 @@ public:
   onFault(Controller::Listeners<FaultRecord>::Handler handler);
 
   // Called on the stream thread every HOST_PROBE_NS; it must arrange for
-  // hostAlive(). A host silent for HOST_STALE_NS halts the stream, so the
+  // hostAlive(). A host silent for HOST_STALE_NS outside a call halts the stream, so the
   // controller lease lapses with it.
   void setHostProbe(std::function<void()> probe);
   void hostAlive();
@@ -554,6 +554,8 @@ private:
   std::atomic<uint64_t> nextTrackUpdate_{1}, nextRequest_{1};
   mutable std::atomic<bool> planningProbed_{false};
   std::atomic<int64_t> hostAliveNs_;
+  struct Searching;
+  std::atomic<int> searching_{0};
   struct Stalls {
     uint32_t ms = 0, times = 0;
     int64_t everyNs = 0, nextNs = 0;

@@ -226,10 +226,13 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   segment: one there pushed the turn corner after it out of the fit (the
   baseline default tour, a strip window closing 1.4 ms into the back turn
   165 µs before its next corner, faulted with Accel after 61 s).
-- Leaving a raster turned at the caps: a blend across such turns has no room of its
-  own. Where none fits within 128 ms, the blend is judged 5 % over the caps and the
-  fitted segments, which keep the caps, fly it as closely as they can. A tour
-  plans its visits' transfers without that allowance.
+- A transfer takes the shortest blend that keeps the margins. From 64 ms on, one
+  may instead use 5 % more than the paths it joins do: the fitted segments keep
+  the caps and fly it as closely as they can. A shape drawn at the
+  caps leaves a blend across it no margin at any length; judged by the margins
+  alone each transfer onto or off it took its longest, 2 s, and a replan drew
+  seconds of motion. The same rule judges every transfer: a tour's, a retracked
+  landing's and a stop's.
 - A tour leaves a modelled lane for a point visit only once a run-up onto a
   row or a blend onto a point has landed: a blend leaving either midway
   compounds its curvature past the caps and the fitted cubics' snap. The visit's landing would wait up to a second for one that can
@@ -318,9 +321,9 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
 - Inputs that hold the loop for more than 4 ms are interleaved with
   top-ups. A track sample followed by a later one of its track, with no
   other input between them, is superseded unplanned; it still counts as an
-  input. A new calibration during a tour of raster visits draws the queues
-  past what finding the visits' shapes under it last took (60 ms before it
-  has been timed), then finds them at once.
+  input. A new calibration under shapes takes effect once what the lanes draw
+  of them under it has been found, off the loop: up to about 3 s in the
+  baseline profile, through which the old one keeps flying.
 - Restarts after a resync closer together than 2 s wait a backoff doubling
   from 50 ms to 1 s, so a lane that keeps faulting never restarts in a
   storm. A halt is no fault: the program after it starts without the

@@ -54,9 +54,6 @@ constexpr uint64_t RING_KEEP_US = 5'000'000;
 constexpr uint64_t WARM_US = 250'000, KEEP_US = 300'000;
 // A first guess of what a recalibrating replan takes, µs.
 constexpr double RECALIBRATE_COST_US = 10'000;
-// What finding a tour's raster shapes under a new calibration is assumed
-// to take before it has been timed.
-constexpr double SHAPES_COST_US = 60'000;
 // How close a track sample moved inward comes to where the lanes stop
 // taking it: 0.04 px of the wide camera.
 constexpr double SHIFT_RESOLUTION_RAD = 2e-5;
@@ -606,8 +603,6 @@ struct Stream::Planner {
   uint64_t headEndUs = 0;
   // What a trial took, decaying slowly: the queues are drawn past it first.
   double trialEstimateUs = 0;
-  // What finding a tour's raster shapes took, decaying slowly.
-  double shapesCostUs = SHAPES_COST_US;
   struct VisitTrial {
     std::unique_ptr<Lane> left, right;
     std::vector<Visit> visits;
@@ -626,6 +621,19 @@ struct Stream::Planner {
     std::shared_ptr<VisitTrial> job;
   };
   std::optional<PendingVisits> pendingVisits;
+  // A calibration waiting for what the lanes draw under it.
+  struct Recalibration {
+    CalibrationInput calibration;
+    Profile profile;
+    LaneConfig lanes[2];
+    uint64_t visitGen = 0;
+    std::vector<VisitRequest> visits;
+    std::vector<std::array<Reference, 2>> aims;
+    Program programs[2];
+    Reference refs[2];
+    std::atomic<bool> done{false};
+  };
+  std::shared_ptr<Recalibration> recalibration;
   // A truncation from ID 0 is on its way to learn the controller's queue.
   bool triggerResync = false;
   // A replan that recalibrates a lane brakes it under the old plant and
@@ -916,22 +924,75 @@ struct Stream::Planner {
     }
   }
 
+  // The lanes fly the old calibration while the shapes they draw are found
+  // under the new one, off this thread.
   void setCalibration(CalibrationInput c) {
-    const bool shapes = touring && std::any_of(visitTable.begin(), visitTable.end(),
-                                               [](const VisitRequest &v) {
-                                                 return v.shape.kind != Shape::Kind::None;
-                                               });
-    // Finding the shapes of a tour's visits under the new calibration
-    // takes long: the queues are drawn past it first, under the old one.
-    const bool drawn = shapes && drawPast(shapesCostUs);
+    recalibration.reset();
+    const auto shaped = [](const auto &x) { return x.shape.kind != Shape::Kind::None; };
+    if (!std::any_of(std::begin(lanes), std::end(lanes),
+                     [&](const LaneCtl &l) { return shaped(l.program); }) &&
+        !(touring && std::any_of(visitTable.begin(), visitTable.end(), shaped)))
+      return calibrate(std::move(c));
+    auto job = std::make_shared<Recalibration>();
+    job->profile = profile;
+    job->visitGen = visitGen;
+    if (touring)
+      job->visits = visitTable;
+    for (const VisitRequest &v : job->visits)
+      job->aims.push_back({referenceOf(v), referenceOf(v)});
+    for (int e = 0; e < 2; e++) {
+      job->lanes[e] = laneConfig(c, profile, e, jumps.quality, !touring);
+      job->programs[e] = lanes[e].program;
+      job->refs[e] = referenceOf(lanes[e].program);
+    }
+    job->calibration = std::move(c);
+    recalibration = job;
+    std::thread([job] {
+      const uint64_t generation = job->calibration.generation;
+      const uint32_t lead = leadOf(job->calibration, job->profile);
+      for (int e = 0; e < 2; e++) {
+        const Lane lane(job->lanes[e]);
+        for (size_t i = 0; i < job->visits.size(); i++)
+          if (job->visits[i].eyes & (1 << e))
+            job->visits[i].drawn[e] =
+                drawnBy(lane, job->aims[i][size_t(e)], job->visits[i], lead, generation, job->profile);
+        Program &p = job->programs[e];
+        if (p.shape.kind != Shape::Kind::None &&
+            lane.closest(job->refs[e], p.fastestPeriodUs) == Fault::None)
+          p.prepared = Program::Prepared{generation, job->profile, job->refs[e].shape};
+      }
+      job->done.store(true, std::memory_order_release);
+    }).detach();
+  }
+
+  void foundShapes() {
+    if (!recalibration || !recalibration->done.load(std::memory_order_acquire))
+      return;
+    const auto job = std::move(recalibration);
+    recalibration.reset();
+    const uint64_t generation = job->calibration.generation;
+    if (touring && visitGen == job->visitGen && !job->visits.empty())
+      visitTable = std::move(job->visits);
+    // A program set since then came with its shape.
+    for (int e = 0; e < 2; e++)
+      if (auto &p = lanes[e].program.prepared; p && p->generation < generation)
+        p = job->programs[e].prepared;
+    calibrate(std::move(job->calibration));
+  }
+
+  void calibrate(CalibrationInput c) {
     calibration = std::move(c);
     for (auto &l : lanes) {
       clearFault(l);
       l.recalibrate = l.replan = l.reapply = true;
       retrackOnly = false;
     }
-    if (shapes)
-      findShapes(drawn);
+  }
+
+  // Whether what a call or a recalibration found holds: it may have been
+  // found for a calibration the lanes are about to take.
+  template <class T> bool holds(const T &found) const {
+    return found.generation >= calibration.generation && found.profile == profile;
   }
 
   // Work expected to take `costUs` holds the planner: the queues are drawn
@@ -949,17 +1010,6 @@ struct Stream::Planner {
         enqueue(e, lanes[e].lane->take(), false);
     flush();
     return true;
-  }
-
-  void findShapes(bool drawn) {
-    const int64_t start = hostNow();
-    for (const VisitRequest &v : visitTable)
-      for (int e = 0; e < 2; e++)
-        if (v.eyes & (1 << e))
-          drawnOf(v, e);
-    if (drawn)
-      drawnPast(start, shapesCostUs);
-    shapesCostUs = std::max(elapsedUs(start), shapesCostUs * 0.9);
   }
 
   void setProfile(Profile p) {
@@ -1865,6 +1915,7 @@ struct Stream::Planner {
     flush();
     syncTriggers();
     timeDue();
+    foundShapes();
     triedVisits();
     sampleDepth(n);
   }
@@ -1974,7 +2025,7 @@ struct Stream::Planner {
     if (ref.shape.kind == Shape::Kind::None)
       return ref;
     const auto &p = program.prepared;
-    if (p && p->generation == calibration.generation && p->profile == profile)
+    if (p && holds(*p))
       ref.shape = p->shape;
     else
       f = lane.closest(ref, program.fastestPeriodUs);
@@ -2202,7 +2253,7 @@ struct Stream::Planner {
     l.timingJob.reset();
     if (l.program.kind == Program::Kind::Scan) {
       const auto &t = l.program.timed;
-      if (t && t->generation == calibration.generation && t->profile == profile)
+      if (t && holds(*t))
         l.timing = t->timing;
       else
         startTiming(l, ref);
@@ -2313,20 +2364,27 @@ struct Stream::Planner {
   // What eye `e` draws of visit `v`: as the call found it, or found again
   // here, once, after a recalibration.
   VisitRequest::Drawn drawnOf(const VisitRequest &v, int e) const {
-    if (const auto &d = v.drawn[e]; d && d->generation == calibration.generation && d->profile == profile)
+    if (const auto &d = v.drawn[e]; d && holds(*d))
       return *d;
-    VisitRequest::Drawn d{calibration.generation, profile, v.shape, {}};
+    return *(v.drawn[e] = drawnBy(Lane(config(e)), referenceOf(v), v, commandLead(),
+                                  calibration.generation, profile));
+  }
+
+  static VisitRequest::Drawn drawnBy(const Lane &lane, Reference ref, const VisitRequest &v,
+                                     uint32_t lead, uint64_t generation, Profile profile) {
+    VisitRequest::Drawn d{generation, profile, v.shape, {}};
     if (v.shape.kind != Shape::Kind::None) {
-      const Lane lane(config(e));
-      const Target target = targetOf(v.aim);
-      Reference ref{v.aim.track && target.kind != Target::Kind::Track ? unsampled(*v.aim.track) : target,
-                    v.shape, anchorUs(v.phaseAnchorNs)};
       lane.closest(ref, v.turns());
       d.shape = ref.shape;
-      scanTiming(lane, ref, v.shape, commandLead(), v.fastest, v.sweepRule(), d.timing);
+      scanTiming(lane, ref, v.shape, lead, v.fastest, v.sweepRule(), d.timing);
     }
-    v.drawn[e] = d;
     return d;
+  }
+
+  Reference referenceOf(const VisitRequest &v) const {
+    const Target target = targetOf(v.aim);
+    return {v.aim.track && target.kind != Target::Kind::Track ? unsampled(*v.aim.track) : target,
+            v.shape, anchorUs(v.phaseAnchorNs)};
   }
 
   std::vector<Visit> visitsOf(const std::vector<VisitRequest> &table, size_t from,
@@ -3725,7 +3783,7 @@ struct Stream::Planner {
       lastProbeNs = host;
       probe();
     }
-    const bool stale = host - s.hostAliveNs_.load() > HOST_STALE_NS;
+    const bool stale = !s.searching_ && host - s.hostAliveNs_.load() > HOST_STALE_NS;
     if (stale && !hostStale) {
       hostStale = true;
       fault("hostStale", -1, "host unresponsive; motion halted");
@@ -4118,13 +4176,18 @@ void Stream::submitFollow(uint8_t eyes, const Aim (&aim)[2], Source source) {
       source);
 }
 
+// While a call finds what the lanes draw, the host is busy, not unresponsive.
+struct Stream::Searching {
+  Stream &stream;
+  explicit Searching(Stream &s) : stream(s) { stream.searching_++; }
+  ~Searching() {
+    stream.hostAlive();
+    stream.searching_--;
+  }
+};
+
 Refusal Stream::scan(uint8_t eyes, Program (&programs)[2]) {
-  // The host is busy here, not unresponsive.
-  hostAlive();
-  struct Answered {
-    Stream &s;
-    ~Answered() { s.hostAlive(); }
-  } answered{*this};
+  const Searching searching(*this);
   for (int e = 0; e < 2; e++) {
     Program &p = programs[e];
     if (!(eyes & (1 << e)) || p.kind != Program::Kind::Scan)
@@ -4150,6 +4213,7 @@ Refusal Stream::scan(uint8_t eyes, Program (&programs)[2]) {
 }
 
 Refusal Stream::visits(std::vector<VisitRequest> list, bool repeat, Jumps jumps) {
+  const Searching searching(*this);
   jumps.quality = std::clamp(jumps.quality, 0.0, 1.0);
   for (size_t i = 0; i < list.size(); i++)
     for (int e = 0; e < 2; e++) {
