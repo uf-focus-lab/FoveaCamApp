@@ -531,6 +531,7 @@ Object encodeEye(Napi::Env env, const EyeExposure &e) {
     auto intended = Object::New(env);
     intended.Set("angles", point(env, e.intendedAngle.x, e.intendedAngle.y));
     intended.Set("volts", point(env, e.intendedVolts.x, e.intendedVolts.y));
+    intended.Set("center", point(env, e.centerAngle.x, e.centerAngle.y));
     o.Set("intended", intended);
   } else {
     o.Set("intended", env.Null());

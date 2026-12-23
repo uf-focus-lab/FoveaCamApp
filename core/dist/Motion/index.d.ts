@@ -285,8 +285,8 @@ declare module "core/Motion" {
     mirror: (Vec2 & { tUs: bigint })[];
     /** Mirror behind command on a constant-velocity path, µs per d axis. */
     lagUs: Vec2;
-    /** The reference (target plus shape) at the window's middle. */
-    intended: { angles: Vec2; volts: Vec2 } | null;
+    /** The reference (target plus shape) at the window's middle, and the target alone there, the shape's centre, as angles. */
+    intended: { angles: Vec2; volts: Vec2; center: Vec2 } | null;
     /** A raster visit's sweep tolerance, d, its window opened within: its `sweepToleranceD`, or without one the least whose sweep holds one code period, or half the row of an uncoded visit; null otherwise. */
     sweepToleranceD: number | null;
     /** A visit's size drawn as a part of the size asked for; 1 for a request. */

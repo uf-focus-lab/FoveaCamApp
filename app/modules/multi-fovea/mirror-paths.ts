@@ -15,7 +15,7 @@ export const OVERLAY_PINNED: Readonly<Record<keyof MirrorPaths, boolean>> = { L:
 const SCOPE_REFRESH_MS = 250;
 
 export type OverlayPath = {
-  eye: keyof MirrorPaths; color: string; id: string; points: string; exposure: string; stationary?: Point2d;
+  eye: keyof MirrorPaths; color: string; id: string; points: string; exposure: string; stationary?: Point2d; asked?: string;
 };
 
 export function useMirrorPaths(session: Session<MultiFoveaContract>) {
@@ -24,11 +24,12 @@ export function useMirrorPaths(session: Session<MultiFoveaContract>) {
   const paths = shallowRef<MirrorPaths>();
   const visible = computed(() => mirrors.filter(({ eye }) => pinned[eye] || preview.value === eye));
   const overlay = computed<OverlayPath[]>(() => visible.value.flatMap(({ eye, color }) =>
-    paths.value?.[eye].map(({ id, points, exposure: [open, close] }) => {
+    paths.value?.[eye].map(({ id, points, exposure: [open, close], asked }) => {
       const coords = points.map(p => p.x + "," + p.y);
       const exposed = coords.slice(open, close + 1);
       const stationary = exposed.every(p => p === coords[open]) ? points[open] : undefined;
-      return { eye, color, id, points: coords.join(" "), exposure: exposed.join(" "), stationary };
+      return { eye, color, id, points: coords.join(" "), exposure: exposed.join(" "), stationary,
+        asked: asked?.map(p => p.x + "," + p.y).join(" ") };
     }) ?? []));
 
   let refreshing = false;

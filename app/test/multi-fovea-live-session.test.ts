@@ -139,6 +139,13 @@ describe("multi-fovea tour on the motion lease", () => {
     for (const visit of lease.lists[0]) lease.emit({ ...record(visit.id!, ["L", "R"]), left: eye, right: eye } as unknown as ExposureRecord);
     const drawn = () => session.mirrorPaths((_, angles) => angles).L.map(p => p.id);
     expect(drawn()).toEqual(["A", "B"]);
+    expect(session.mirrorPaths((_, angles) => angles).L.every(p => !p.asked)).toBe(true);
+    const small = { ...eye, reach: .5, intended: { angles: { x: 0, y: 0 }, volts: { x: 0, y: 0 }, center: { x: .1, y: .2 } } };
+    const ring = targets.find(t => t.program.kind !== "object")!;
+    for (const visit of lease.lists[0]) lease.emit({ ...record(visit.id!, ["L", "R"]), left: small, right: small } as unknown as ExposureRecord);
+    const asked = session.mirrorPaths((_, angles) => angles).L.find(p => p.id === ring.id)!.asked!;
+    expect(asked[0].x + asked[Math.floor(asked.length / 2)].x).toBeCloseTo(.2);
+    expect(Math.hypot(asked[0].x - .1, asked[0].y - .2)).toBeCloseTo((ring.program as { profile: { scan_amp: number } }).profile.scan_amp * Math.PI / 180);
     session.update(targets.map(t => ({ ...t, enabled: t.id !== "B" })));
     expect(drawn()).toEqual(["A"]);
     session.update(targets.filter(t => t.id !== "A"));

@@ -53,8 +53,9 @@ roster changes, with at most one request in flight. The session keeps the
 newest full exposure record per target and eye. Each path is the record's
 commanded Bézier segments, converted to angles and projected into the
 undistorted wide camera model. A stationary exposure is marked with a
-circle. Dashes march in command order. Hovering a card temporarily
-overrides the selected target for highlighting.
+circle. Where a shape flies smaller than asked, the one asked for lies faint and
+dotted under it, about the record's `intended.center`. Dashes march in command
+order. Hovering a card temporarily overrides the selected target for highlighting.
 
 Hovering a target tile highlights the box and its gallery group by ID.
 The connector follows horizontal, vertical and 45° segments. Hover does

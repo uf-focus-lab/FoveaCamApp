@@ -133,6 +133,10 @@ function place(point: Point2d | null) {
       <g v-if="region && area.width" fill="none">
         <polygon :points="outline ?? undefined" stroke="#ffffff70" stroke-width="1" stroke-dasharray="3 4" vector-effect="non-scaling-stroke" />
         <g stroke-linecap="round" stroke-linejoin="round">
+          <template v-for="path in paths" :key="'asked:' + path.eye + path.id">
+            <polyline v-if="path.asked" class="asked" :data-eye="path.eye" :points="path.asked" :stroke="path.color"
+              stroke-width="1.4" stroke-opacity=".5" stroke-dasharray="2 5" vector-effect="non-scaling-stroke" />
+          </template>
           <template v-for="path in exposures" :key="'exposed:' + path.eye">
             <circle v-if="path.stationary" class="exposed" :data-eye="path.eye" :stroke="path.color"
               :cx="path.stationary.x" :cy="path.stationary.y" :r="unit * (path.eye === 'L' ? 4.5 : 7)"

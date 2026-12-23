@@ -88,7 +88,11 @@ export type StereoObservation = ExposureIdentity & {
   wide?: { atUs: number; matches: Partial<Record<"L" | "R", StereoObservation["match"]>> };
 };
 
-export type MirrorPath = { id: string; points: Point2d[]; exposure: [openIndex: number, closeIndex: number] };
+export type MirrorPath = {
+  id: string; points: Point2d[]; exposure: [openIndex: number, closeIndex: number];
+  /** The shape asked for, where the flown one is smaller. */
+  asked?: Point2d[];
+};
 export type MirrorPaths = Record<"L" | "R", MirrorPath[]>;
 
 /** The motion thread's health, from its probe. */

@@ -245,6 +245,8 @@ struct EyeExposure {
   double residualD = -1, residualRad = -1;
   bool intended = false;
   Vec2 intendedAngle, intendedVolts;
+  // The target alone, the shape's centre.
+  Vec2 centerAngle;
   std::vector<uint64_t> trackUpdates;
   // On a track: the direction it was predicted at the window's middle, and
   // how old its sample was then.

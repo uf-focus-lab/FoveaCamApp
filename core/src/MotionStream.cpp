@@ -3660,6 +3660,7 @@ struct Stream::Planner {
         eye.intended = true;
         eye.intendedVolts = dToVolts(lane.reference(*ref, mid));
         eye.intendedAngle = lane.config().model.angle(eye.intendedVolts);
+        eye.centerAngle = lane.config().model.angle(dToVolts(lane.reference({ref->target}, mid)));
         if (ref->target.kind == Target::Kind::Track) {
           eye.tracked = true;
           eye.trackDirection = ref->target.track.at(mid);

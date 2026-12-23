@@ -50,6 +50,24 @@ export function visitShape(program: TargetDefinition["program"], stripAxisDeg?: 
   return { shape: stripSweep(ampRad, periodUs, axisDeg * DEG), dwellUs: pulseUs };
 }
 
+const RING_POINTS = 48;
+
+/** The outline of a program's shape at the size asked for, rad about its centre; none for an object. */
+export function shapeOutline(program: TargetDefinition["program"], stripAxisDeg?: number): Point2d[] {
+  const { shape } = visitShape(program, stripAxisDeg);
+  if (!shape) return [];
+  const cos = Math.cos(shape.axisRad ?? 0), sin = Math.sin(shape.axisRad ?? 0);
+  const at = (x: number, y: number) => ({ x: x * cos - y * sin, y: x * sin + y * cos });
+  if (shape.kind !== "ring") {
+    const amp = shape.kind === "line" ? shape.ampRad : shape.ampXRad;
+    return [at(-amp, 0), at(amp, 0)];
+  }
+  return Array.from({ length: RING_POINTS + 1 }, (_, k) => {
+    const phase = 2 * Math.PI * k / RING_POINTS;
+    return at(shape.ampRad * Math.cos(phase), shape.ampRad * (shape.ratio ?? 1) * Math.sin(phase));
+  });
+}
+
 /** The placeholder flyback of a one-row sweep; `fastest` replaces it with the
  *  planner's minimum-time turns. */
 export const STRIP_FLYBACK_US = 8000;

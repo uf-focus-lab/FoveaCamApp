@@ -29,8 +29,11 @@ const rig = await openRig("lifted");
 const { m, sim } = rig;
 const failures: string[] = [];
 /** The modelled mirror of one eye at `us`, between its samples. */
+// The path covers the strobe, which falls a little before the release: past
+// its last sample it carries on at the last rate.
 function mirrorAt({ mirror }: NonNullable<ExposureRecord["left"]>, us: bigint) {
-  const next = Math.max(1, mirror.findIndex((p) => p.tUs > us)), a = mirror[next - 1], b = mirror[next];
+  const after = mirror.findIndex((p) => p.tUs > us);
+  const next = after < 0 ? mirror.length - 1 : Math.max(1, after), a = mirror[next - 1], b = mirror[next];
   const f = Number(us - a.tUs) / Number(b.tUs - a.tUs);
   return { x: a.x + f * (b.x - a.x), y: a.y + f * (b.y - a.y) };
 }

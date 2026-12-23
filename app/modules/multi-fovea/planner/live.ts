@@ -33,7 +33,7 @@ import { checkTrack, RollingTracks, type TrackFeedParams, type WideSource } from
 import { RollingVergence, type ExposureContext, type StereoProjection } from "./vergence";
 import { wideVergenceCrop } from "./vergence-crop";
 import { buildScope, type MirrorScope } from "../mirror-scope";
-import { targetVisit, tourOrder, type VisitAim, type VisitContext } from "./visits";
+import { shapeOutline, targetVisit, tourOrder, type VisitAim, type VisitContext } from "./visits";
 import type { Eye } from "@lib/eyes";
 import { nsToUs } from "@lib/util/time";
 
@@ -465,8 +465,11 @@ export class RollingSession {
       const angles = e.mirror.map(s => this.deps.V2A[eye]({ x: s.x / scale, y: s.y / scale }));
       const open = e.mirror.findIndex(s => s.tUs >= e.riseUs);
       const close = e.mirror.findLastIndex(s => s.tUs <= e.fallUs);
+      const center = e.reach < 1 ? e.intended?.center : undefined;
       paths[eye].push({ id, points: project(eye, angles),
-        exposure: [Math.max(0, open), close < 0 ? e.mirror.length - 1 : close] });
+        exposure: [Math.max(0, open), close < 0 ? e.mirror.length - 1 : close],
+        ...(center && { asked: project(eye, shapeOutline(target.program, this.stripAxisDeg(target))
+          .map(p => ({ x: center.x + p.x, y: center.y + p.y }))) }) });
     }
     return paths;
   }
