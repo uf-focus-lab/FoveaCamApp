@@ -798,6 +798,23 @@ describe("streamed scans", () => {
     expect(h.tele.scan_refused).toEqual({ L: null, R: null });
   });
 
+  it("clears a refused edit when the control returns to the running value", async () => {
+    const h = await harness();
+    await h.setState("scan_amp", 1);
+    await h.call("startScan");
+    const scans = ctl.motion.scans.length;
+    ctl.motion.refuse = () => "Range";
+    await h.setState("scan_amp", 1.5);
+    await vi.advanceTimersByTimeAsync(200);
+    await settle(30);
+    expect(h.tele.scan_refused.L).toEqual({ fault: "Range", keys: ["scan_amp"], detail: "planner refused: Range" });
+    await h.setState("scan_amp", 1);
+    await vi.advanceTimersByTimeAsync(200);
+    await settle(30);
+    expect(h.tele.scan_refused).toEqual({ L: null, R: null });
+    expect(ctl.motion.scans).toHaveLength(scans);
+  });
+
   it("a replan the planner refuses later leaves the lane on its scan; only the exposures follow it back", async () => {
     const h = await harness();
     await h.call("startScan");

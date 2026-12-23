@@ -84,12 +84,12 @@ function windowsOf(c: Case, t: ScanTiming) {
   if (closeToOpen(periodUs, windows) < READOUT_US) {
     windows = windows.map((w, k) => (k % 2 ? { ...w, tOffsetUs: w.tOffsetUs + periodUs } : w));
     periodUs *= 2;
-    // Each window closes a readout, and 20 µs for the clock mapping, before the next opens.
+    // Each window closes a readout, and room for the clock mapping, before the next opens.
     const opens = windows.map((w) => ((w.tOffsetUs % periodUs) + periodUs) % periodUs);
     const order = opens.map((_, i) => i).sort((a, b) => opens[a]! - opens[b]!);
     order.forEach((i, k) => {
       const next = k + 1 < order.length ? opens[order[k + 1]!]! : opens[order[0]!]! + periodUs;
-      const over = opens[i]! + windows[i]!.pulseUs + READOUT_US + 20 - next;
+      const over = opens[i]! + windows[i]!.pulseUs + READOUT_US + 20 + 1e-4 * periodUs - next;
       if (over > 0) windows[i] = { ...windows[i]!, pulseUs: Math.max(1, windows[i]!.pulseUs - Math.ceil(over)) };
     });
   }

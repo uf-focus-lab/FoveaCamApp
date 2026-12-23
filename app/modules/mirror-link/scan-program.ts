@@ -112,8 +112,10 @@ export function scanProgram(plan: EyeScanPlan, center: Point2d): ScanProgram {
   };
 }
 
-/** Room left past the readout for the host-to-controller clock mapping (µs). */
+/** Room left past the readout for the host-to-controller clock mapping: a
+ *  fixed part (µs), and the clocks' drift apart over the frame. */
 const READOUT_ROOM_US = 20;
+const CLOCK_DRIFT = 1e-4;
 
 /** `windows` with each one closing `readoutUs` before the next opens,
  *  shortened at its end where it would not. */
@@ -121,9 +123,10 @@ function clearReadout(windows: WindowMarker[], periodUs: number, readoutUs: numb
   const opens = windows.map(w => ((w.tOffsetUs % periodUs) + periodUs) % periodUs);
   const order = opens.map((_, i) => i).sort((a, b) => opens[a]! - opens[b]!);
   const out = windows.map(w => ({ ...w }));
+  const roomUs = READOUT_ROOM_US + CLOCK_DRIFT * periodUs;
   order.forEach((i, k) => {
     const next = k + 1 < order.length ? opens[order[k + 1]!]! : opens[order[0]!]! + periodUs;
-    const over = opens[i]! + out[i]!.pulseUs + readoutUs + READOUT_ROOM_US - next;
+    const over = opens[i]! + out[i]!.pulseUs + readoutUs + roomUs - next;
     if (over > 0) out[i]!.pulseUs = Math.max(1, out[i]!.pulseUs - Math.ceil(over));
   });
   return out;
@@ -187,7 +190,7 @@ export function nominalTiming(plan: EyeScanPlan): ScanTiming {
 
 /** The offset (rad) at `tUs` into the frame period of a drawn scan. */
 export function scanOffsetAt(scan: AppliedScan, tUs: number): Point2d {
-  const { plan, sweeps, timing: { reach } } = scan;
+  const { plan, sweeps, timing: { reach, rowUs, turnUs } } = scan;
   const p = plan.profile;
   const t = ((tUs % scan.periodUs) + scan.periodUs) % scan.periodUs;
   if (plan.mode === "ellipse")
@@ -198,13 +201,16 @@ export function scanOffsetAt(scan: AppliedScan, tUs: number): Point2d {
   const rows = sweeps.length;
   const startX = (k: number) => (snake && k % 2 ? ax : -ax);
   const rowY = (k: number) => (rows === 1 ? 0 : ay * (2 * k / (rows - 1) - 1));
-  const speed = (k: number) => -2 * startX(k) / Math.max(1, sweeps[k]!.lengthUs);
+  // Row `k` crosses its amplitude in `rowUs`; its sweep, where the mirror
+  // holds that line, may run past either end of it.
+  const speed = (k: number) => -2 * startX(k) / Math.max(1, rowUs);
+  const lineX = (k: number, at: number) => startX(k) + speed(k) * (at - k * (rowUs + turnUs));
   const axis = snake ? 0 : p.scan_axis_deg;
   for (let k = 0; k < rows; k++) {
     const s = sweeps[k]!;
-    const elapsed = t - s.startUs;
-    if (elapsed >= 0 && elapsed <= s.lengthUs)
-      return rotate({ x: startX(k) + speed(k) * elapsed, y: rowY(k) }, axis);
+    const at = t > s.startUs + s.lengthUs ? t - scan.periodUs : t;
+    if (at >= s.startUs && at <= s.startUs + s.lengthUs)
+      return rotate({ x: lineX(k, at), y: rowY(k) }, axis);
   }
   // In a turn: from the end of the sweep before `t` to the start of the next.
   let k = rows - 1;
@@ -215,7 +221,7 @@ export function scanOffsetAt(scan: AppliedScan, tUs: number): Point2d {
   const gap = ((sweeps[next]!.startUs - endUs) % scan.periodUs + scan.periodUs) % scan.periodUs || scan.periodUs;
   const f = Math.min(1, ((t - endUs) % scan.periodUs + scan.periodUs) % scan.periodUs / gap);
   return rotate({
-    x: transfer(-startX(k), startX(next), speed(k), speed(next), gap, f),
+    x: transfer(lineX(k, endUs), lineX(next, sweeps[next]!.startUs), speed(k), speed(next), gap, f),
     y: transfer(rowY(k), rowY(next), 0, 0, gap, f),
   }, axis);
 }

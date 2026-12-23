@@ -185,6 +185,9 @@ smaller amplitude about the same center. Neither is refused; both are reported.
 `scan()` returns each eye's `ScanTiming` (`sweeps`, `validFraction`, `fastest`, `reach`,
 `residualRad`), published as `scan_eyes[eye].residual`
 (§views).
+A sweep is where the mirror holds its row's line: it may end inside the row or run past
+either end, so the exposed span is not `2 × amplitude` in general. The scope and overlay
+draw that line across `rowUs`.
 `appliedScan` takes the frame period, the sweeps, the exposure windows and the valid
 fraction from it; nothing is derived from the authored blanks.
 
@@ -262,7 +265,7 @@ never sent, and a transition the planner refuses later (`onFault`, kind `plan`, 
 fault) only takes the session's exposures and scan pipes back to the accepted scan. Both
 publish `scan_refused[eye] = {fault, keys}`, where `keys` are the shape keys edited since the
 accepted program, else the amplitude keys for Range and every shape key for Shape. The next
-accepted program clears it.
+accepted program clears it, as does setting the controls back to the running one.
 
 Stop cancels the exposures, returns the eyes to `follow`, and restores the cameras.
 Failures in one eye never skip cleanup of the other eye or the camera restore. Losing

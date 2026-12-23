@@ -955,6 +955,7 @@ export default function mirrorLinkSession(
           center.x === eye.center.x && center.y === eye.center.y && anchorNs === eye.anchorNs;
         let applied = eye.applied;
         if (sameProgram) {
+          setRefusal(side, null);
           if (JSON.stringify(plan.profile) === JSON.stringify(eye.plan.profile)) continue;
           applied = appliedScan(plan, eye.applied.timing, readoutUs(side));
         } else {

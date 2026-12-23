@@ -48,17 +48,23 @@ describe("sawtooth", () => {
   it("closes the window a readout before the next one opens", () => {
     const t = timing({ periodUs: 20_000, rowUs: 11_400, backUs: 8600, sweeps: [{ startUs: -50, lengthUs: 12_300 }], validFraction: .615 });
     const whole = eyeScanPlan(profile({ scan_mode: "sawtooth", scan_hz: 50, saw_window: [0, 1] }));
-    expect(appliedScan(whole, t, 8116).windows).toEqual([{ tOffsetUs: -50, pulseUs: 20_000 - 8116 - 20 }]);
+    expect(appliedScan(whole, t, 8116).windows).toEqual([{ tOffsetUs: -50, pulseUs: 20_000 - 8116 - 22 }]);
     expect(appliedScan(whole, t, 7000).windows).toEqual([{ tOffsetUs: -50, pulseUs: 12_300 }]);
     expect(appliedScan(whole, t, 8116).validFraction).toBe(.615);
   });
 
-  it("is linear across the sweep, along the axis, and returns in the rest", () => {
-    expect(scanOffsetAt(drawn, 1000).y).toBeCloseTo(-2 * DEG);
-    expect(scanOffsetAt(drawn, 48_000).y).toBeCloseTo(0);
-    expect(scanOffsetAt(drawn, 95_000).y).toBeCloseTo(2 * DEG);
+  it("crosses the amplitude in a row, along the axis, and returns in the rest", () => {
+    expect(scanOffsetAt(drawn, 48_000).y).toBeCloseTo(0, 9);
+    expect(scanOffsetAt(drawn, 72_000).y).toBeCloseTo(DEG, 9);
     expect(scanOffsetAt(drawn, 30_000).x).toBeCloseTo(0);
     expect(Math.abs(scanOffsetAt(drawn, 97_500).y)).toBeLessThan(2 * DEG);
+  });
+
+  it("follows the row's line past its ends where the sweep does", () => {
+    const wide = appliedScan(plan, timing({ periodUs: 20_000, rowUs: 9000, backUs: 11_000, sweeps: [{ startUs: -450, lengthUs: 9900 }], validFraction: .5 }));
+    expect(scanOffsetAt(wide, 0).y).toBeCloseTo(-2 * DEG, 9);
+    expect(scanOffsetAt(wide, 19_550).y).toBeCloseTo(-2.2 * DEG, 9);
+    expect(scanOffsetAt(wide, 9450).y).toBeCloseTo(2.2 * DEG, 9);
   });
 });
 

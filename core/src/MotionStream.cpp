@@ -1301,7 +1301,8 @@ struct Stream::Planner {
 
   // Whether every lane of `cameras` has landed `settleUs` before the window
   // opens and stays on that piece through it; nullopt while a lane's plan
-  // does not reach the window yet.
+  // does not reach its opening yet. A tour plans further moves behind its
+  // tail: its plan reaches the close.
   std::optional<bool> onPath(uint8_t cameras, uint64_t open, uint32_t pulse, uint32_t settleUs) {
     const Window w = commandWindow(open, pulse);
     for (int e = 0; e < 2; e++) {
@@ -1315,7 +1316,7 @@ struct Stream::Planner {
         continue;
       if (l.faulted)
         return false;
-      if (w.close_us > lane.tail().t_us)
+      if ((touring ? w.close_us : w.open_us) > lane.tail().t_us)
         return std::nullopt;
       const uint64_t landed = std::max(lane.landing(double(w.open_us)), lane.landing(double(w.close_us)));
       if (landed + settleUs > w.open_us)
