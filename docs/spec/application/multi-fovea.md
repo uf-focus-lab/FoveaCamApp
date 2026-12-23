@@ -40,7 +40,8 @@ A median over three axis estimates and a one-degree dead band suppress jitter.
 The selector owns movement, program choice and deletion. Each tile starts
 with phase set to zero. Operators can adjust phase, code rate, amplitude,
 camera settings and vergence. The code rate and amplitude are independent;
-the motion planner refuses a scan it cannot fly. Recording preserves the
+the motion planner flies a scan as near as the mirror can and reports the
+residual. Recording preserves the
 resolved program and managed status.
 
 ### Mirror paths
@@ -108,8 +109,8 @@ when the pointer leaves and contains no frame previews.
 Use the title-bar recorder for any part of the run. Placement, ordering,
 program changes and inspector values all update the same live target list.
 While the app is submitting an edit, later changes coalesce into the next
-update. When the planner refuses a target's visit (at the call, or later
-with the visit's index) the session sends the list again with that target
+update. When a target's visit leaves the mirror's range the planner refuses it (at the call, or later
+with the visit's index): the session sends the list again with that target
 on its last applied visit, or without it when it has none, so the other
 targets fly their new versions; a refusal that names no visit keeps the
 running tour. A tour starts without a target refused from rest. The
@@ -118,9 +119,7 @@ reserved) whose tooltip, also on the row button and its accessible name,
 names the fault and whether the target keeps flying its last applied
 version or is not in the tour; the tour button stays green. A tracked
 target whose program changes keeps its planner track and estimate while
-its tracker is re-armed, so its last applied visit flies on meanwhile. A
-tracked ring or strip refused on the baseline profile (Shape, Slew or
-Accel) says in its tooltip that it needs the lifted profile. The session
+its tracker is re-armed, so its last applied visit flies on meanwhile. The session
 does not try a refused target revision again on its own (track joins,
 strip axes, vergence distances): an edit of that target, steering it,
 reseeding it, a recalibration or a change of motion profile does.
@@ -204,13 +203,17 @@ default 1) are persisted under `multi-fovea/tour` (`persistState`) and sent with
 as `visits`' `jumpUs` and `quality` (controller spec, visits); a change
 re-sends a sent tour at once. Beside them the roster shows the
 mean gap flown and the largest predicted distortion across targets, from
-telemetry `hops` (per target: the latest `jumpUs`, `strayRad` and
-`jumpBound`), as `12.3 ms · 0.4 mdeg` in a fixed-width slot; a distortion
+telemetry `hops` (per target: the latest `jumpUs`, `strayRad`,
+`bound`, `reach` and `residualRad`), as `12.3 ms · 0.4 mdeg` in a fixed-width slot; a distortion
 under 0.1 mdeg reads `<0.1`, over 999 `>999`, and the slot reads `—` while
 the tour is stopped. Its tooltip names what held a gap past the one asked
 (camera readout, code clock, row transfer, code deadline). Ring and strip
 visits open on their code boundaries, so their gaps are whole code periods
 and Q shortens them only where a period's worth of gap is saved.
+
+The inspector shows the selected target's last visit: **Error**, the
+largest predicted path error in its window (mdeg), and for a scan
+**Amplitude**, the size flown of the size asked, amber below 100 %.
 
 An object opens when settled, and a host stall brakes and holds.
 

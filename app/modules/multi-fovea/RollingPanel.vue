@@ -423,7 +423,7 @@ async function reseed() {
           <TargetVergence :target="current" :reason="vergence?.reason ?? undefined"
             :status="vergenceLabel" :distance-mm="vergence?.distanceMm" />
           <VisitInspector v-model="targets[selected]" :base-hz="baseHz" rolling :field="region"
-            :refusal="status.faults[current.id]">
+            :refusal="status.faults[current.id]" :hop="running ? status.hops?.[current.id] : undefined">
             <template #tracking>
               <UiSegmented v-if="current.location.kind === 'track'" label="Tracking kernel" class="kernels"
                 :options="kernels" :model-value="current.location.kernel ?? 'auto'" @update:model-value="setKernel" />

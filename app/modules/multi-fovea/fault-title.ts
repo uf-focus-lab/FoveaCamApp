@@ -6,8 +6,7 @@ import { STARVED, TOUR_STOPPED, type TargetRefusal } from "./planner/refusal";
  *  missing its code boundary. */
 export function targetFaultTitle(fault: TargetRefusal): string {
   if (fault.fault === STARVED.fault) return "Skipped every round · lands past its code boundary";
-  return [refusedTitle(fault.fault), fault.flyingPrevious ? "flying the last applied" : "not in the tour",
-    fault.needsLifted && "tracked scans need the lifted profile"].filter(Boolean).join(" · ");
+  return [refusedTitle(fault.fault), fault.flyingPrevious ? "flying the last applied" : "not in the tour"].join(" · ");
 }
 
 /** Tooltip of a fault not tied to one target: a planner refusal, or a

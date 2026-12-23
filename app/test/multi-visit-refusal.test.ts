@@ -11,14 +11,13 @@ it("names the controls edited since the accepted target", () => {
   const next = structuredClone(accepted);
   next.program.profile.scan_hz += 1;
   next.program.profile.scan_amp *= 2;
-  expect(refusedKeys(next, accepted, "Slew")).toEqual(["scan_hz", "scan_amp"]);
+  expect(refusedKeys(next, accepted, "Range")).toEqual(["scan_hz", "scan_amp"]);
 });
 
 it("falls back to the controls the fault kind names", () => {
   const target = scanned();
   expect(refusedKeys(target, target, "Range")).toEqual([target.location.kind === "fixed" ? "aim" : "aimOffset", "scan_amp"]);
   expect(refusedKeys(target, undefined, "Shape")).toContain("scan_window");
-  expect(refusedKeys(target, undefined, "Late")).toEqual(["scan_hz", "scan_amp"]);
   const object = rigTargets().find(t => t.program.kind === "object");
-  if (object) expect(refusedKeys(object, undefined, "Accel")).toEqual(["exposureUs"]);
+  if (object) expect(refusedKeys(object, undefined, "Shape")).toEqual(["exposureUs"]);
 });

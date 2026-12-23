@@ -8,8 +8,8 @@ Each target can hold a fixed position or follow a moving feature.
 The tour button at the top left of the controls panel stops the tour and starts it again. A
 stopped tour stays stopped through edits and reconnects until you press it.
 The button turns red when the tour is unavailable; hover it for the reason.
-A warning mark beside a target number shows that the motion planner refused
-its last edit, or that a ring or strip keeps missing its code boundary;
+A warning mark beside a target number shows that its last edit leaves the
+mirror's range, or that a ring or strip keeps missing its code boundary;
 hover it for the reason. The previous tour keeps running.
 
 ## Inspect the tour

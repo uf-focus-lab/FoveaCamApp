@@ -123,12 +123,22 @@ export type RollingTelemetry = {
   /** A refusal or fault not tied to one target, and its producer's detail. */
   fault: string | null;
   faultDetail?: string | null;
-  /** Per target, its latest gap in µs, what held it past the gap asked for, and the distortion predicted for it, rad. */
+  /** Per target, its latest visit: what the hop to it was and what the mirror left of it. */
   hops?: Record<string, TourHop>;
   motion?: MotionHealth;
 };
 
-export type TourHop = { jumpUs: number; strayRad: number; bound?: string | null };
+export type TourHop = {
+  /** The gap before the window, µs, and what held it past the gap asked for. */
+  jumpUs: number;
+  bound?: string | null;
+  /** The distortion predicted for the window over the mirror record's spread, rad. */
+  strayRad: number;
+  /** Size flown as a part of the size asked for, of the smaller eye. */
+  reach: number;
+  /** The modelled mirror's largest departure from its planned path in the window, of the worse eye, rad; null without a mirror record. */
+  residualRad: number | null;
+};
 
 export function idleRolling(): RollingTelemetry {
   return { available: false, phase: "idle", error: null, targets: [], revisions: {}, eyeEnabledSince: {}, exposures: [],

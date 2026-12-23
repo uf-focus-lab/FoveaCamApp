@@ -8,22 +8,14 @@ export type RefusalKey =
   | "aim" | "aimOffset" | "exposureUs"
   | "scan_hz" | "scan_amp" | "scan_ratio" | "scan_axis_deg" | "scan_phase" | "scan_window";
 
-/** `flyingPrevious`: the target's last applied version keeps flying;
- *  `needsLifted`: refused on the baseline profile, the lifted one draws it. */
-export type TargetRefusal = { fault: string; keys: RefusalKey[]; flyingPrevious?: true; needsLifted?: true };
+/** `flyingPrevious`: the target's last applied version keeps flying. */
+export type TargetRefusal = { fault: string; keys: RefusalKey[]; flyingPrevious?: true };
 
 /** A target whose visits keep missing their code-boundary deadline. */
 export const STARVED: TargetRefusal = { fault: "Starved", keys: ["scan_phase", "scan_hz"] };
 
 /** The planner stopped a tour it cannot plan within its lead. */
 export const TOUR_STOPPED = "lead";
-
-const PROFILE_LIMITED = new Set(["Shape", "Slew", "Accel"]);
-
-/** A tracked scan the baseline mirror limits refuse. */
-export function needsLifted(target: TargetDefinition, fault: string): boolean {
-  return target.location.kind === "track" && target.program.kind !== "object" && PROFILE_LIMITED.has(fault);
-}
 
 const SCAN_KEYS = ["scan_hz", "scan_amp", "scan_ratio", "scan_axis_deg", "scan_phase", "scan_window"] as const;
 
@@ -46,7 +38,5 @@ export function refusedKeys(next: TargetDefinition, accepted: TargetDefinition |
   if (edited.length) return edited;
   const scan = next.program.kind !== "object";
   if (fault === "Range") return [next.location.kind === "fixed" ? "aim" : "aimOffset", ...(scan ? ["scan_amp" as const] : [])];
-  if (!scan) return ["exposureUs"];
-  if (fault === "Shape") return [...SCAN_KEYS];
-  return ["scan_hz", "scan_amp"];
+  return scan ? [...SCAN_KEYS] : ["exposureUs"];
 }

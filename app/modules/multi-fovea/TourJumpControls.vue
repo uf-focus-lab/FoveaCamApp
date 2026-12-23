@@ -2,6 +2,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import type { TourHop } from "./contract";
+import { mdeg } from "./rolling-view";
 import { TOUR_JUMP_MAX_MS, TOUR_QUALITY } from "./planner/jumps";
 
 const props = defineProps<{ hops?: Record<string, TourHop>; running: boolean }>();
@@ -14,12 +15,6 @@ const jump = computed({
 });
 
 const BOUNDS: Record<string, string> = { readout: "camera readout", code: "code clock", transfer: "row transfer", deadline: "code deadline" };
-
-/** A predicted distortion in mdeg, coarse: a prediction, not a measurement. */
-function mdeg(rad: number): string {
-  const m = rad * 180e3 / Math.PI;
-  return !(m >= 0) ? "—" : m < 0.1 ? "<0.1" : m < 10 ? m.toFixed(1) : m <= 999 ? m.toFixed(0) : ">999";
-}
 
 const hops = computed(() => props.running ? Object.values(props.hops ?? {}) : []);
 const achieved = computed(() => {

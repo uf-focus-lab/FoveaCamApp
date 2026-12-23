@@ -119,8 +119,9 @@ describe("multi-fovea tour on the motion lease", () => {
     session.retune();
     expect(lease.options).toHaveLength(2);
     const ring = lease.lists[0][1];
-    lease.emit({ ...record(ring.id!, ["L"]), jumpUs: 1500, strayRad: 2e-5, jumpBound: "code" } as ExposureRecord);
-    expect(last().hops?.B).toEqual({ jumpUs: 1500, strayRad: 2e-5, bound: "code" });
+    const eyes = { left: { reach: 1, residualRad: 1e-5 }, right: { reach: .94, residualRad: 4e-4 } };
+    lease.emit({ ...record(ring.id!, ["L", "R"]), ...eyes, jumpUs: 1500, strayRad: 2e-5, jumpBound: "code" } as unknown as ExposureRecord);
+    expect(last().hops?.B).toEqual({ jumpUs: 1500, strayRad: 2e-5, bound: "code", reach: .94, residualRad: 4e-4 });
     await session.stop();
   });
 
@@ -362,10 +363,10 @@ describe("multi-fovea tour on the motion lease", () => {
       lease.refuse = "Shape";
       for (let k = 0; k < 40; k++) session.onTrackBatch(trackBatch(armed.at(-1)!, k), null);
       expect(lease.attempts).toBe(1);
-      expect(last().faults.M).toMatchObject({ fault: "Shape", needsLifted: true });
+      expect(last().faults.M).toMatchObject({ fault: "Shape" });
       expect(last().faults.M.flyingPrevious).toBeUndefined();
       expect(targetFaultTitle(last().faults.M))
-        .toBe("Refused · Shape · no drawable shape · not in the tour · tracked scans need the lifted profile");
+        .toBe("Refused · Shape · no drawable shape · not in the tour");
       expect(last().phase).toBe("running");
 
       vi.advanceTimersByTime(3_000);

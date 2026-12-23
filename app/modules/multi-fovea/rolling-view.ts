@@ -193,3 +193,9 @@ export function calloutPosition(box: Rect, frame: Size, area: Size, panel: Size,
   }
   return best;
 }
+
+/** A predicted path error in mdeg, coarse: a prediction, not a measurement. */
+export function mdeg(rad: number): string {
+  const m = rad * 180e3 / Math.PI;
+  return !(m >= 0) ? "—" : m < 0.1 ? "<0.1" : m < 10 ? m.toFixed(1) : m <= 999 ? m.toFixed(0) : ">999";
+}

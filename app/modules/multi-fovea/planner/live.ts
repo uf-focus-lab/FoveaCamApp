@@ -17,7 +17,7 @@ import { hostNowNs } from "@orchestrator/time-align";
 import {
   idleRolling, STEERING_TIMEOUT_MS, type FixedStripAxisInput, type FoveaGains, type GainObservation, type MirrorPaths,
   type MotionHealth, type MultiFoveaResult, type RollingTelemetry, type SteeringInput, type StereoObservation,
-  type TargetExposure,
+  type TargetExposure, type TourHop,
 } from "../contract";
 import type { RecordedRoster } from "../../../../docs/schema/fovea";
 import { ROLLING_LIMITS } from "./defaults";
@@ -27,7 +27,7 @@ import { assignMonoEyes } from "./mono";
 import { predictedAngle, predictedStripAxis, TargetPredictor, type Estimate } from "./prediction";
 import { armVisitCameras, holdTriggeredCameras } from "@orchestrator/camera-settings";
 import { TargetRoster, type Target, type TargetDefinition } from "./targets";
-import { needsLifted, refusedKeys, STARVED, TOUR_STOPPED, type TargetRefusal } from "./refusal";
+import { refusedKeys, STARVED, TOUR_STOPPED, type TargetRefusal } from "./refusal";
 import { checkTrack, RollingTracks, type TrackFeedParams, type WideSource } from "./tracking";
 import { RollingVergence, type ExposureContext, type StereoProjection } from "./vergence";
 import { wideVergenceCrop } from "./vergence-crop";
@@ -122,6 +122,13 @@ function failure(e: unknown, level?: ReportLevel): MultiFoveaResult {
 function refusalName(error: unknown) {
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === "string" ? code : error instanceof Error ? error.message : String(error);
+}
+
+/** What the eyes of a visit flew of it: the smaller size and the larger residual. */
+function flown(record: ExposureRecord, eyes: Eye[]): Pick<TourHop, "reach" | "residualRad"> {
+  const seen = eyes.map(eye => eyeRecord(record, eye)).filter(e => !!e);
+  const residuals = seen.flatMap(e => e.residualRad ?? []);
+  return { reach: Math.min(1, ...seen.map(e => e.reach)), residualRad: residuals.length ? Math.max(...residuals) : null };
 }
 
 /** A tracked visit flown on a sample older than the target's max age: the
@@ -645,11 +652,9 @@ export class RollingSession {
   }
 
   private hold(target: Target, name: string) {
-    const profile = this.deps.probe?.()?.profile;
     this.refusals.set(target.id, { revision: target.revision, refusal: {
       fault: name, keys: refusedKeys(target, this.accepted?.targets.get(target.id), name),
       ...(this.previousVisit(target.id) && { flyingPrevious: true }),
-      ...(profile === "baseline" && needsLifted(target, name) && { needsLifted: true }),
     } });
   }
 
@@ -719,7 +724,7 @@ export class RollingSession {
     };
     if (typeof record.jumpUs === "number") {
       const strayRad = record.strayRad ?? this.state.hops?.[binding.id]?.strayRad ?? 0;
-      update.hops = { ...this.state.hops, [binding.id]: { jumpUs: record.jumpUs, strayRad, bound: record.jumpBound } };
+      update.hops = { ...this.state.hops, [binding.id]: { jumpUs: record.jumpUs, strayRad, bound: record.jumpBound, ...flown(record, eyes) } };
     }
     if (target && target.revision !== binding.revision) {
       // A refused edit flies the target's last applied visit: its rate and
