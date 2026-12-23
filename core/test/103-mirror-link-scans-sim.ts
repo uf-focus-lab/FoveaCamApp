@@ -29,9 +29,9 @@ const DEG = Math.PI / 180;
 const SECONDS = Number(process.env.SECONDS ?? 2);
 const READOUT_US = 8116;
 const RIG_EYES = JSON.parse(readFileSync(new URL("./fixtures/mirror-link-rig-eye-models.json", import.meta.url), "utf8"));
-// The snake's first call plans from scratch; repeats are memoised.
-const SCAN_CALL_MS = 1000;
-const WIDE_SNAKE_CALL_MS = 1300;
+// The turns are found off this thread first, on both eyes at once.
+const PREPARE_MS = 1500;
+const SCAN_CALL_MS = 100;
 // The planner's scan tolerance, d: half a fovea pixel.
 const TOLERANCE_D = 3;
 type Eye = "L" | "R";
@@ -118,7 +118,7 @@ const rig = await openRig("lifted", RIG_EYES);
 const { m, sim } = rig;
 m.setReadout({ L: READOUT_US, R: READOUT_US });
 const center = dirOf({ x: 765, y: 590 });
-const table: string[] = ["| scan | period ms | valid % L / R | reach % L / R | residual px L / R | exposures L / R (Ok / all) | scan() ms L / R |", "|---|---|---|---|---|---|---|"];
+const table: string[] = ["| scan | period ms | valid % L / R | reach % L / R | residual px L / R | exposures L / R (Ok / all) | turns ms | scan() ms L / R |", "|---|---|---|---|---|---|---|---|"];
 const failures: string[] = [];
 /** The 50 Hz sawtooths flown so far, by growing amplitude. */
 const saws: Record<Eye, ScanTiming[]> = { L: [], R: [] };
@@ -130,6 +130,10 @@ try {
     const p0 = m.probe(), f0 = rig.faults.length;
     for (const eye of ["L", "R"] as Eye[]) m.follow(eye, { angles: center });
     await sleep(300);
+    const s0 = performance.now();
+    await Promise.all((["L", "R"] as Eye[]).map((eye) => m.prepareScan(eye, program(c, center))));
+    const prepareMs = performance.now() - s0;
+    if (prepareMs > PREPARE_MS) failures.push(`${name}: the turns took ${prepareMs.toFixed(0)} ms`);
     const anchorNs = steadyNowNs() + 30_000_000n;
     const drawn = {} as Record<Eye, { periodUs: number; windows: { tOffsetUs: number; pulseUs: number }[]; timing: ScanTiming; ms: number }>;
     let refused: string | null = null;
@@ -147,7 +151,7 @@ try {
       await sleep(0);
     }
     if (refused) {
-      table.push(`| ${name} | refused: ${refused} | | | | | |`);
+      table.push(`| ${name} | refused: ${refused} | | | | | | |`);
       console.log(`${name}: REFUSED ${refused}`);
       continue;
     }
@@ -186,14 +190,13 @@ try {
     const t = drawn.L.timing;
     const both = (f: (t: ScanTiming) => string) => `${f(drawn.L.timing)} / ${f(drawn.R.timing)}`;
     const left = [both((t) => (t.validFraction * 100).toFixed(0)), both((t) => (t.reach * 100).toFixed(0)), both((t) => (t.residualD / 6).toFixed(1))];
-    table.push(`| ${name} | ${(t.periodUs / 1000).toFixed(1)} | ${left.join(" | ")} | ${counts.L.Ok ?? 0}/${total("L")} · ${counts.R.Ok ?? 0}/${total("R")} | ${drawn.L.ms.toFixed(0)} / ${drawn.R.ms.toFixed(0)} |`);
+    table.push(`| ${name} | ${(t.periodUs / 1000).toFixed(1)} | ${left.join(" | ")} | ${counts.L.Ok ?? 0}/${total("L")} · ${counts.R.Ok ?? 0}/${total("R")} | ${prepareMs.toFixed(0)} | ${drawn.L.ms.toFixed(0)} / ${drawn.R.ms.toFixed(0)} |`);
     console.log(`${name}: L ${(drawn.L.timing.periodUs / 1000).toFixed(1)} ms valid ${left[0]} % reach ${left[1]} % residual ${left[2]} px ${JSON.stringify(counts.L)}; R ${(drawn.R.timing.periodUs / 1000).toFixed(1)} ms ${JSON.stringify(counts.R)}; scan ${drawn.L.ms.toFixed(0)}/${drawn.R.ms.toFixed(0)} ms${underruns ? ` underruns ${underruns}` : ""}${faults.length ? ` faults ${faults.join(" | ")}` : ""}${reasons.size ? ` ${[...reasons].slice(0, 3).join("; ")}` : ""}`);
     for (const eye of ["L", "R"] as Eye[]) {
       const frames = c.mode === "zigzag" ? (counts[eye].Ok ?? 0) / drawn[eye].windows.length * (drawn[eye].periodUs / drawn[eye].timing.periodUs) : 1;
       if (!(total(eye) > 0 && counts[eye].Ok === total(eye) && frames >= (c.mode === "zigzag" && !c.alternating ? 2 : 1 / 2)))
         failures.push(`${name} ${eye}: ${JSON.stringify(counts[eye])}`);
-      const callMs = c.mode === "zigzag" && c.amp > OWNER.zigzag_amp_x ? WIDE_SNAKE_CALL_MS : SCAN_CALL_MS;
-      if (drawn[eye].ms > callMs) failures.push(`${name} ${eye}: scan() took ${drawn[eye].ms.toFixed(0)} ms`);
+      if (drawn[eye].ms > SCAN_CALL_MS) failures.push(`${name} ${eye}: scan() took ${drawn[eye].ms.toFixed(0)} ms`);
       const { periodUs, validFraction, reach, residualD } = drawn[eye].timing;
       const asked = c.mode === "zigzag" ? snakePeriod(OWNER) : Math.round(1e6 / c.hz!);
       if (periodUs !== asked) failures.push(`${name} ${eye}: period ${periodUs} µs of ${asked}`);

@@ -18,6 +18,7 @@
 #include "ControllerLink.h"
 #include "CoreObject.h"
 #include "Dispatcher.h"
+#include "AsyncTask.h"
 #include "MotionStream.h"
 #include "PortPipe.h"
 #include "Topology.h"
@@ -803,6 +804,7 @@ public:
                                INSTANCE_METHOD(MotionObject, dropTrack),
                                INSTANCE_METHOD(MotionObject, follow),
                                INSTANCE_METHOD(MotionObject, scan),
+                               INSTANCE_METHOD(MotionObject, prepareScan),
                                INSTANCE_METHOD(MotionObject, visits),
                                INSTANCE_METHOD(MotionObject, expose),
                                INSTANCE_METHOD(MotionObject, cancelExposure),
@@ -990,36 +992,42 @@ private:
     JS_EXCEPT(env.Undefined())
   }
 
+  // The scan both calls take: (eye, program, {phaseAnchorNs}).
+  uint8_t scanOf(const CallbackInfo &info, Program (&programs)[2]) {
+    const uint8_t eyes = eyesOf(info[0]);
+    const auto program = object(info[1], "program");
+    Aim aim[2];
+    const auto center = program.Get("center");
+    if (center.IsUndefined() || center.IsNull())
+      aim[0].target = aim[1].target =
+          eyes == (LEFT | RIGHT) ? Target::direction({}) : Target::angle({});
+    else
+      aimsOf(eyes, center, aim);
+    const Shape shape = shapeOf(program.Get("shape"));
+    int64_t anchor = 0;
+    if (info[2].IsObject() && info[2].As<Object>().Has("phaseAnchorNs"))
+      anchor = nanos(info[2].As<Object>().Get("phaseAnchorNs"), "phaseAnchorNs");
+    std::optional<uint32_t> fastest;
+    const auto turns = program.Get("fastest");
+    if (turns.IsObject())
+      fastest = micros(turns.As<Object>(), "periodUs", 0);
+    else if (turns.ToBoolean().Value())
+      fastest = 0;
+    if (fastest && shape.kind != Shape::Kind::Raster)
+      fail("fastest applies to snake and raster shapes");
+    const double tolerance = sweepTolerance(program);
+    for (int e = 0; e < 2; e++) {
+      programs[e] = {Program::Kind::Scan, aim[e], shape, anchor, fastest};
+      programs[e].sweepToleranceD = tolerance;
+    }
+    return eyes;
+  }
+
   FN(scan) {
     auto env = info.Env();
     try {
-      const uint8_t eyes = eyesOf(info[0]);
-      const auto program = object(info[1], "program");
       Program programs[2];
-      Aim aim[2];
-      const auto center = program.Get("center");
-      if (center.IsUndefined() || center.IsNull())
-        aim[0].target = aim[1].target =
-            eyes == (LEFT | RIGHT) ? Target::direction({}) : Target::angle({});
-      else
-        aimsOf(eyes, center, aim);
-      const Shape shape = shapeOf(program.Get("shape"));
-      int64_t anchor = 0;
-      if (info[2].IsObject() && info[2].As<Object>().Has("phaseAnchorNs"))
-        anchor = nanos(info[2].As<Object>().Get("phaseAnchorNs"), "phaseAnchorNs");
-      std::optional<uint32_t> fastest;
-      const auto turns = program.Get("fastest");
-      if (turns.IsObject())
-        fastest = micros(turns.As<Object>(), "periodUs", 0);
-      else if (turns.ToBoolean().Value())
-        fastest = 0;
-      if (fastest && shape.kind != Shape::Kind::Raster)
-        fail("fastest applies to snake and raster shapes");
-      const double tolerance = sweepTolerance(program);
-      for (int e = 0; e < 2; e++) {
-        programs[e] = {Program::Kind::Scan, aim[e], shape, anchor, fastest};
-        programs[e].sweepToleranceD = tolerance;
-      }
+      const uint8_t eyes = scanOf(info, programs);
       refuse("scan", stream().scan(eyes, programs));
       auto timing = Object::New(env);
       const char *names[2] = {"left", "right"};
@@ -1032,6 +1040,20 @@ private:
       return timing;
     }
     REFUSED(env.Undefined())
+    JS_EXCEPT(env.Undefined())
+  }
+
+  FN(prepareScan) {
+    auto env = info.Env();
+    try {
+      Program programs[2];
+      const uint8_t eyes = scanOf(info, programs);
+      stream();
+      return AsyncTask<bool>::run(env, [stream = stream_, eyes, left = programs[0], right = programs[1]] {
+        Program both[2] = {left, right};
+        return stream->prepareScan(eyes, both).fault == Fault::None;
+      });
+    }
     JS_EXCEPT(env.Undefined())
   }
 

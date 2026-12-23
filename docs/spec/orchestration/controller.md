@@ -346,6 +346,12 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
 
 ### Scan timing {#motion-scan-timing}
 
+`prepareScan(eye, program)` finds what `scan()` draws of a program on a worker
+thread and keeps it; `scan()` of the same program then answers without a
+search. A stream halts once its host has been silent for `HOST_STALE_NS`, or
+once a call into it has lasted a whole controller lease (3 s): a hung search
+cannot keep the mirrors driven.
+
 `scan()` returns `{left, right}` `ScanTiming` per requested eye: `periodUs`,
 `rows`, `rowUs`, `turnUs` (between rows), `backUs` (after the last row),
 `sweeps`, `validFraction` and `fastest`. Each sweep (`{startUs, lengthUs}`,
@@ -576,9 +582,9 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   triggers the controller holds. A trigger in flight is never reported Late
   for opening before its reply, and its exposure record, when it comes
   first, is matched to it.
-- A plan that took longer than its lead is not sent: the tour is planned
-  again from the lanes as they were with the lead doubled (`lateRetries`),
-  as for a head the controller refuses as late. A binding of track samples
+- A plan that took longer than its lead is not sent: the follow, scan or tour
+  is planned again from the lanes as they were with the lead doubled
+  (`lateRetries`), as for a head the controller refuses as late. A binding of track samples
   is bound again from the tour as it stood, keeping its timing: restarting
   the tour there cost a round of every visit (gaps of 200–400 ms on the
   simulated rig's tracked strip toured with a ring and a fixed strip). A tour's replan waits until

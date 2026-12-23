@@ -72,6 +72,8 @@ const ctl = vi.hoisted(() => ({
     cancelled: [] as number[],
     calibrations: 0,
     links: [] as Array<{ camera: string; sink: string; unlinked: boolean }>,
+    /** Holds the planner's search; null finds at once. */
+    searching: null as Promise<void> | null,
     /** A planner refusal code for the next scan calls (thrown synchronously). */
     refuse: null as null | ((call: ScanCall) => string | null),
     /** The period the planner flies a `fastest` call at, when not the one asked. */
@@ -112,6 +114,7 @@ vi.mock("@orchestrator/motion-node", () => {
     energize: () => {},
     setCalibration: () => void m.calibrations++,
     follow: (eye: string, target: Record<string, any>) => void m.follows.push({ eye, target: structuredClone(target) }),
+    prepareScan: async () => { await m.searching; return true; },
     scan: (eye: string, program: Program, opts: { phaseAnchorNs: bigint }) => {
       const call = { eye, program: structuredClone(program), phaseAnchorNs: opts.phaseAnchorNs };
       const code = m.refuse?.(call);
@@ -472,7 +475,7 @@ async function harness(
   ctl.controller = { connected: true, serialNumber: opts.controllerSerial };
   ctl.hostNs = 1_000_000_000n;
   Object.assign(ctl.motion, {
-    follows: [], scans: [], exposes: [], cancelled: [], calibrations: 0, links: [], refuse: null, flies: null, readouts: [],
+    follows: [], scans: [], exposes: [], cancelled: [], calibrations: 0, links: [], searching: null, refuse: null, flies: null, readouts: [],
     exposureCbs: [], faultCbs: [], acquired: 0, released: 0, nextRequest: 1,
   });
   ctl.captureSnapshot = null;
@@ -796,6 +799,21 @@ describe("streamed scans", () => {
     await settle(30);
     expect(h.lastScan("L")!.program.shape.ampRad).toBeCloseTo(DEG);
     expect(h.tele.scan_refused).toEqual({ L: null, R: null });
+  });
+
+  it("a stop ends the wait for the planner's turns, and the scan never flies", async () => {
+    const h = await harness();
+    let found!: () => void;
+    ctl.motion.searching = new Promise(resolve => { found = resolve; });
+    const starting = h.call("startScan");
+    await settle(30);
+    expect(ctl.motion.scans).toHaveLength(0);
+    await h.call("stopScan");
+    await starting;
+    found();
+    await settle(30);
+    expect(ctl.motion.scans).toHaveLength(0);
+    expect(h.tele.scan).toBeNull();
   });
 
   it("clears a refused edit when the control returns to the running value", async () => {

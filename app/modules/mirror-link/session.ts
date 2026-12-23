@@ -515,6 +515,8 @@ export default function mirrorLinkSession(
     let scanAllowed = false;
     /** `stopScan` commands whose stop op has not run yet. */
     let stopsPending = 0;
+    /** Ends the wait for the planner's turns. */
+    let stopWaiting: (() => void) | null = null;
 
     /** FIFO over camera timing and the scan: a fast toggle must not
      *  interleave an apply with an in-flight restore. */
@@ -806,6 +808,19 @@ export default function mirrorLinkSession(
       }
     }
 
+    /** Finds the turns of these eyes' scans off this thread, both at once,
+     *  until a stop: `playEye` then answers at once. */
+    async function findTurns(eyes: { side: Eye; plan: EyeScanPlan; center: Point2d }[]): Promise<void> {
+      if (!eyes.length) return;
+      const stopped = new Promise<void>(resolve => { stopWaiting = resolve; });
+      try {
+        await Promise.race([stopped,
+          Promise.all(eyes.map(({ side, plan, center }) => motion!.lease.prepareScan(side, scanProgram(plan, center))))]);
+      } finally {
+        stopWaiting = null;
+      }
+    }
+
     /** The planner refused a replan after accepting its shape: the lane keeps
      *  the previous scan, so its exposures and pipes go back to it. */
     function onFault(fault: LeaseFault): void {
@@ -878,6 +893,8 @@ export default function mirrorLinkSession(
       resetRunStats();
       let streamed = false;
       try {
+        await findTurns(EYES.map(side => ({ side, plan: plans[side], center: eyeCenter(side) })));
+        if (cancelled()) throw new MotionStatusError({ kind: "cancelled" });
         const referenceNs = hostNowNs() + START_LEAD_NS;
         const drawn = {} as Record<Eye, { applied: AppliedScan; center: Point2d; anchorNs: bigint }>;
         for (const side of EYES) {
@@ -945,14 +962,20 @@ export default function mirrorLinkSession(
       const t = triple;
       if (!scanActive || !run || !t || !motion) return;
       const current = run;
-      let changed = false;
-      for (const side of EYES) {
-        const eye = current.eyes[side];
+      const next = EYES.map((side) => {
         const plan = planFor(side);
         const center = eyeCenter(side);
+        const eye = current.eyes[side];
+        const samePath = JSON.stringify([plan.shape, plan.fastest, center]) ===
+          JSON.stringify([eye.plan.shape, eye.plan.fastest, eye.center]);
+        return { side, eye, plan, center, samePath };
+      });
+      await findTurns(next.filter(n => !n.samePath));
+      if (run !== current || stopsPending > 0) return;
+      let changed = false;
+      for (const { side, eye, plan, center, samePath } of next) {
         const anchorNs = anchorFor(side, plan, current.referenceNs);
-        const sameProgram = JSON.stringify([plan.shape, plan.fastest]) === JSON.stringify([eye.plan.shape, eye.plan.fastest]) &&
-          center.x === eye.center.x && center.y === eye.center.y && anchorNs === eye.anchorNs;
+        const sameProgram = samePath && anchorNs === eye.anchorNs;
         let applied = eye.applied;
         if (sameProgram) {
           setRefusal(side, null);
@@ -2601,6 +2624,7 @@ export default function mirrorLinkSession(
       });
       scope.defer(async () => {
         scanAllowed = false;
+        stopWaiting?.();
         decoders.psfVisible = false;
         for (const side of EYES) {
           psfFocus[side] = null;
@@ -3048,6 +3072,7 @@ export default function mirrorLinkSession(
           // must not send its START); it clears when this stop op runs, so a
           // start commanded after it proceeds normally.
           stopsPending++;
+          stopWaiting?.();
           await queueScanOp(async () => {
             stopsPending--;
             await stopScanNow();

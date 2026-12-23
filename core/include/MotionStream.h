@@ -436,6 +436,9 @@ public:
   // nothing.
   Refusal follow(uint8_t eyes, const Aim (&aim)[2]);
   Refusal scan(uint8_t eyes, Program (&program)[2]);
+  // Finds what scan() draws of the programs and keeps it, on any thread: a
+  // scan() of the same then answers without a search.
+  Refusal prepareScan(uint8_t eyes, Program (&program)[2]) const;
   Refusal visits(std::vector<VisitRequest> list, bool repeat, Jumps jumps = {});
   // Returns the request ID carried by the exposure records.
   uint64_t expose(const ExposeRequest &request);
@@ -471,8 +474,8 @@ public:
   onFault(Controller::Listeners<FaultRecord>::Handler handler);
 
   // Called on the stream thread every HOST_PROBE_NS; it must arrange for
-  // hostAlive(). A host silent for HOST_STALE_NS outside a call halts the stream, so the
-  // controller lease lapses with it.
+  // hostAlive(). A host silent for HOST_STALE_NS, or inside a call for a
+  // whole controller lease, halts the stream, so the lease lapses with it.
   void setHostProbe(std::function<void()> probe);
   void hostAlive();
   static constexpr int64_t HOST_PROBE_NS = 250'000'000;

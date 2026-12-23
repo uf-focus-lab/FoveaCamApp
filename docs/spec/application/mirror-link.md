@@ -182,6 +182,8 @@ resonance its record allows; each sweep is exposed where the mirror is within th
 line. Where the turns do not fit the period, the planner
 flies the closest path the mirror's limits allow in it: turns that ring more, then a
 smaller amplitude about the same center. Neither is refused; both are reported.
+Finding the path may take seconds past the caps, so `prepareScan` finds both eyes' on
+worker threads before Start or an edit calls `scan()`; a Stop meanwhile ends the wait.
 `scan()` returns each eye's `ScanTiming` (`sweeps`, `validFraction`, `fastest`, `reach`,
 `residualRad`), published as `scan_eyes[eye].residual`
 (§views).

@@ -2550,7 +2550,7 @@ struct Stream::Planner {
   }
 
   // Whether a plan took so long that its heads would reach the controller
-  // after they start: the tour is planned again from the lanes as they were,
+  // after they start: it is planned again from the lanes as they were,
   // with a longer lead, without the controller refusing it.
   bool missedHead(const bool (&affected)[2], const uint64_t (&at)[2]) const {
     const double arrives = now() + leadUs;
@@ -2696,7 +2696,7 @@ struct Stream::Planner {
     // A tour's head holds past the first plans of its visits, which take
     // longer than a head horizon: what follows it is quick to plan.
     extend(n, std::max(at[0], at[1]) + (touring && !binding ? TOUR_HEAD_US : HEAD_HORIZON_US));
-    if (touring && missedHead(affected, heads)) {
+    if (missedHead(affected, heads) && (touring || leadUs < MAX_LEAD_US)) {
       for (int e = 0; e < 2; e++)
         if (affected[e] && lanes[e].snapshot) {
           restore(e);
@@ -2709,8 +2709,11 @@ struct Stream::Planner {
         rebuildTour();
       if (leadUs >= MAX_LEAD_US)
         return cannotMeetLead(elapsedUs(stamped));
-      (binding ? bindCostUs : tourCostUs) =
-          std::max(elapsedUs(stamped) * 1.5, binding ? bindCostUs : tourCostUs);
+      double &costUs = binding         ? bindCostUs
+                       : touring       ? tourCostUs
+                       : recalibrating ? recalibrateCostUs
+                                       : planCostUs;
+      costUs = std::max(elapsedUs(stamped) * 1.5, costUs);
       leadUs = std::min(leadUs * 2, MAX_LEAD_US);
       count(&Metrics::lateRetries);
       for (auto &l : lanes)
@@ -3784,7 +3787,8 @@ struct Stream::Planner {
       lastProbeNs = host;
       probe();
     }
-    const bool stale = !s.searching_ && host - s.hostAliveNs_.load() > HOST_STALE_NS;
+    const int64_t patience = s.searching_ ? int64_t(L::LEASE_US) * 1000 : HOST_STALE_NS;
+    const bool stale = host - s.hostAliveNs_.load() > patience;
     if (stale && !hostStale) {
       hostStale = true;
       fault("hostStale", -1, "host unresponsive; motion halted");
@@ -4177,18 +4181,21 @@ void Stream::submitFollow(uint8_t eyes, const Aim (&aim)[2], Source source) {
       source);
 }
 
-// While a call finds what the lanes draw, the host is busy, not unresponsive.
+// While a call finds what the lanes draw, the host is busy, not unresponsive,
+// for up to a controller lease.
 struct Stream::Searching {
   Stream &stream;
-  explicit Searching(Stream &s) : stream(s) { stream.searching_++; }
+  explicit Searching(Stream &s) : stream(s) {
+    stream.hostAlive();
+    stream.searching_++;
+  }
   ~Searching() {
     stream.hostAlive();
     stream.searching_--;
   }
 };
 
-Refusal Stream::scan(uint8_t eyes, Program (&programs)[2]) {
-  const Searching searching(*this);
+Refusal Stream::prepareScan(uint8_t eyes, Program (&programs)[2]) const {
   for (int e = 0; e < 2; e++) {
     Program &p = programs[e];
     if (!(eyes & (1 << e)) || p.kind != Program::Kind::Scan)
@@ -4205,6 +4212,13 @@ Refusal Stream::scan(uint8_t eyes, Program (&programs)[2]) {
       return {f, e};
     p.timed = t;
   }
+  return {};
+}
+
+Refusal Stream::scan(uint8_t eyes, Program (&programs)[2]) {
+  const Searching searching(*this);
+  if (const Refusal r = prepareScan(eyes, programs); r.fault != Fault::None)
+    return r;
   std::array<Program, 2> copy{programs[0], programs[1]};
   post([eyes, copy](Planner &p) {
     const Program both[2] = {copy[0], copy[1]};

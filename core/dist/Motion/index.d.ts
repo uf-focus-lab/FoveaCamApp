@@ -558,6 +558,8 @@ declare module "core/Motion" {
     follow(eye: Eye, target: Target): void;
     /** Periodic until replaced, refused like follow: throws an Error with a PlannerFault `code` and its `lane` for a shape leaving the range or a malformed one. Any other shape flies as near to what is asked as the lane's caps allow in the period asked. Returns the timing of each requested eye's period as planned now, with what is left of it (null for the other eye); probe() reports the one drawn. */
     scan(eye: Eye, program: ScanProgram, options?: { phaseAnchorNs?: bigint | number }): { left: ScanTiming | null; right: ScanTiming | null };
+    /** Finds, off the calling thread, what scan() with the same arguments draws; scan() then answers at once, refusal included. False when it will refuse. */
+    prepareScan(eye: Eye, program: ScanProgram, options?: { phaseAnchorNs?: bigint | number }): Promise<boolean>;
     /**
      * Ordered visits; a new list replaces the unplanned tail and its queued
      * triggers. Throws like scan, with the offending visit's `index`, for a

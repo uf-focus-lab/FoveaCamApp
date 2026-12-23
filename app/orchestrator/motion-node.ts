@@ -131,6 +131,8 @@ export interface MotionLease {
   follow(eye: Eye, target: Target): void;
   /** Throws with a PlannerFault `code` when refused from rest; returns the planned timing of each requested eye. */
   scan(eye: Eye, program: ScanProgram, options?: { phaseAnchorNs?: bigint | number }): ScanResult;
+  /** Finds what `scan` draws of `program` off this thread, up to seconds for a scan past the caps; `scan` then answers at once. */
+  prepareScan(eye: Eye, program: ScanProgram): Promise<boolean>;
   /** Throws like follow, with the offending visit's `index`. */
   visits(list: Visit[], options?: VisitsOptions): void;
   /** Each lane's range and slew in the active profile; null without a stream. */
@@ -613,6 +615,10 @@ class MotionLeaseImpl implements MotionLease {
     const drawn = motion.scan(eye, program, options);
     this.drive();
     return drawn;
+  }
+
+  prepareScan(eye: Eye, program: ScanProgram): Promise<boolean> {
+    return this.live().prepareScan(eye, program);
   }
 
   visits(list: Visit[], options?: VisitsOptions): void {
