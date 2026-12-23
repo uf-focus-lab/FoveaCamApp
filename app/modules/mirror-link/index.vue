@@ -41,6 +41,7 @@ import UiToggle from "@src/ui/UiToggle.vue";
 import "@src/ui/native-controls.css";
 import RangeSlider from "@src/ui/RangeSlider.vue";
 import Drawer from "@src/components/Drawer.vue";
+import StateGlyph from "@src/components/StateGlyph.vue";
 import { distanceToVerge, vergeToDistance } from "@lib/stereo";
 import {
   DEFAULT_VERGENCE_TUNING,
@@ -403,6 +404,12 @@ function gainModes(side: Eye): [GainMode, GainMode] {
 }
 // --- scan (spec §lifecycle, §scan-patterns) ---------------------------------
 const scanning = computed(() => telemetry.scan !== null);
+/** The scan command in flight. */
+const scanCall = ref<"startScan" | "stopScan" | null>(null);
+const starting = computed(() => !scanning.value && scanCall.value !== "stopScan" &&
+  (scanCall.value === "startScan" || telemetry.scan_preparing));
+const stoppable = computed(() => scanning.value || starting.value);
+const preparing = computed(() => starting.value || telemetry.scan_preparing);
 /** One exposure window as `start–end` (ms) within the scan period. */
 const windowText = (w: { t_offset_us: number; pulse_us: number }) =>
   `${ms(w.t_offset_us)}–${ms(w.t_offset_us + w.pulse_us)}`;
@@ -435,6 +442,7 @@ const scanModeLabel = (t: ScanTelemetry) => patternLabel(t.mode);
 
 const scanStatus = computed<{ text: string; tone: string; title: string }>(
   () => {
+    if (starting.value) return { text: "preparing", tone: "muted", title: "Planning the mirror path" };
     const t = telemetry.scan;
     if (t) {
       const timed = t.exposure_mode === "Timed";
@@ -538,17 +546,15 @@ const windowDs = computed(() =>
   telemetry.scan_window_px.map((w) => polylinePath(w, false)),
 );
 
-// The button label stays telemetry-truthful (`scanning`); `busy` only disables
-// it while a start/stop round-trip is in flight.
-const busy = ref(false);
-async function toggleScan(): Promise<void> {
-  if (busy.value) return;
-  busy.value = true;
+/** A Stop during a start cancels it; the second click of a double click does nothing. */
+async function toggleScan(event: MouseEvent): Promise<void> {
+  if (scanCall.value === "stopScan" || event.detail > 1) return;
+  const call = scanning.value || starting.value ? "stopScan" : "startScan";
+  scanCall.value = call;
   try {
-    if (scanning.value) await session.call("stopScan", undefined);
-    else await session.call("startScan", undefined);
+    await session.call(call, undefined);
   } finally {
-    busy.value = false;
+    if (scanCall.value === call) scanCall.value = null;
   }
 }
 
@@ -556,7 +562,7 @@ async function toggleScan(): Promise<void> {
 // ROW instead.
 const scanHint = computed(() => {
   if (!telemetry.ready) return "Waiting for the camera triple to be leased.";
-  return scanning.value
+  return stoppable.value
     ? "Stop the scan and restore both fovea cameras' trigger and exposure settings."
     : "Start the scan pattern and trigger both fovea cameras at its exposure windows.";
 });
@@ -1007,35 +1013,30 @@ const statusR = computed(() => ringStatus("R"));
              hardware exposure override. -->
         <div class="scan-row ui-controls native-controls">
           <span class="action-hint" :title="scanHint">
-            <UiButton class="scan-button" :variant="scanning ? 'default' : 'primary'" :pressed="scanning"
-              :disabled="!telemetry.ready || verging" :pending="busy" :icon="scanning ? 'stop' : 'play'"
+            <UiButton class="scan-button" :variant="stoppable ? 'default' : 'primary'" :pressed="stoppable"
+              :disabled="!telemetry.ready || verging" :pending="scanCall === 'stopScan'" :icon="stoppable ? 'stop' : 'play'"
               :title="scanHint" @click="toggleScan">
-              {{ scanning ? "Stop Scan" : "Start Scan" }}
+              {{ stoppable ? "Stop Scan" : "Start Scan" }}
             </UiButton>
           </span>
           <span class="action-hint" :title="vergenceHint">
             <UiButton class="scan-button" :pressed="engaged"
-              :disabled="!telemetry.ready || busy" :pending="verging" icon="crosshair"
+              :disabled="!telemetry.ready || scanCall !== null || starting" :pending="verging" icon="crosshair"
               :title="vergenceHint" @click="toggleVergence">
               {{ engaged ? "Stop Vergence" : "Auto Vergence" }}
             </UiButton>
             <UiButton ref="vergenceSettingsButton" class="settings-button" icon="sliders"
               title="Auto Vergence settings" aria-label="Auto Vergence settings" @click="openVergenceSettings" />
           </span>
-          <span
-            class="scan-status"
-            :class="scanStatus.tone"
-            :title="scanStatus.title"
-          >
-            {{ scanStatusText }}
-          </span>
-          <span
-            class="vergence-status"
-            :class="vergenceStatus.tone"
-            :title="vergenceStatus.title"
-          >
-            Vergence: {{ vergenceStatus.text }}
-          </span>
+          <div class="scan-status" :class="scanStatus.tone" :title="scanStatus.title">
+            <span class="status-text">{{ scanStatusText }}</span>
+            <StateGlyph :class="{ hidden: !preparing && scanStatus.tone !== 'warn' }" :state="preparing ? 'pending' : 'warning'"
+              :title="preparing ? 'Planning the mirror path' : scanStatus.title" />
+          </div>
+          <div class="vergence-status" :class="vergenceStatus.tone" :title="vergenceStatus.title">
+            <span class="status-text">Vergence: {{ vergenceStatus.text }}</span>
+            <StateGlyph :class="{ hidden: vergenceStatus.tone !== 'warn' }" state="warning" :title="vergenceStatus.title" />
+          </div>
         </div>
         <div class="display-controls ui-controls native-controls" aria-label="Gain and display controls">
           <div v-for="side in eyes" :key="side" class="options display-eye" :aria-label="`${side} gain and display`">
@@ -1414,9 +1415,17 @@ const statusR = computed(() => ringStatus("R"));
   }
   .scan-status, .vergence-status {
     height: 2.6em;
-    text-align: start;
     font-size: .75em;
     line-height: 1.3;
+    display: flex;
+    gap: .4em;
+    .hidden { visibility: hidden; }
+  }
+  .status-text {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    overflow: hidden;
     white-space: pre-line;
     overflow-wrap: anywhere;
     display: -webkit-box;
@@ -1441,13 +1450,7 @@ const statusR = computed(() => ringStatus("R"));
 .scan-status,
 .vergence-status {
   font-family: var(--font-mono);
-  // Confined to its grid cell so the declared ellipsis engages instead of
-  // widening the row (and with it, the button's column).
   min-width: 0;
-  text-align: end;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   color: var(--text-muted);
   &.ok {
     color: var(--text-bright);

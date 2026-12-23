@@ -94,7 +94,7 @@ const frequencyHint = computed(() => {
 .frequency-value { font-variant-numeric:tabular-nums; }
 .timing-row { display:flex; flex-wrap:wrap; gap:.2em .65em; font-size:.75em; color:var(--text-muted); font-variant-numeric:tabular-nums; }
 .refusal { margin-inline-start:auto; }
-.readout { white-space:nowrap; b { display:inline-block; width:7ch; font-weight:inherit; text-align:end; color:var(--text); } }
+.readout { white-space:nowrap; b { display:inline-block; width:6ch; font-weight:inherit; color:var(--text); } }
 .ui-refused b { color:inherit; }
 .hidden { visibility:hidden; }
 .parameters :deep(.range-slider-control) { margin:0; --range-slider-hit:2px; font-size:.78em; }

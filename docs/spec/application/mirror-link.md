@@ -184,6 +184,8 @@ flies the closest path the mirror's limits allow in it: turns that ring more, th
 smaller amplitude about the same center. Neither is refused; both are reported.
 Finding the path may take seconds past the caps, so `prepareScan` finds both eyes' on
 worker threads before Start or an edit calls `scan()`; a Stop meanwhile ends the wait.
+`scan_preparing` is true once such a search has lasted 150 ms. An edit made during a
+start's search is planned as soon as the scan runs.
 `scan()` returns each eye's `ScanTiming` (`sweeps`, `validFraction`, `fastest`, `reach`,
 `residualRad`), published as `scan_eyes[eye].residual`
 (§views).
@@ -710,17 +712,19 @@ aim in place.
 
 Below the center tile, after the ring controls: ONE button whose label swaps Start Scan / Stop Scan (the row is a
 GRID with a fixed 9em first track, so neither the label nor the status text can move or
-resize it; label tracks `telemetry.scan`; disabled until `ready`, dimmed in place while a
-start/stop round-trip is in flight; solid `--accent` fill idle, solid `--danger` while
+resize it; label tracks `telemetry.scan`; disabled until `ready`; reads Stop Scan from the click on
+Start, so a Stop cancels a start still preparing; pending while a stop is in flight; the
+second click of a double click is ignored; solid `--accent` fill idle, solid `--danger` while
 scanning — emphasis is a FILL, never a border, and both pairs clear AA) and
 a compact status span — `mode · hz · period · windows` while active (the period is the
 frame period, T or 2T; each `ScanTelemetry.windows` entry as `start–end` ms within
 it, joined by `+`, then the valid fraction in %; a trailing `· timed` on the `Timed`
-exposure fallback), `idle` /
+exposure fallback), `preparing` from Start until the scan runs, `idle` /
 `idle — <status>` (`scan_blocked`, rendered by `app/lib/motion-status.ts`: the eye and
 planner fault, e.g. `idle — L Accel`, or the failed precondition: `no controller`,
 `uncalibrated`, `no cameras`, `L camera rate`, `L readout`, `L exposure`; `idle — stopped`
-for a stopped run, §lifecycle) otherwise. Warn-toned on `mismatch`, on a run whose
+for a stopped run, §lifecycle) otherwise. A glyph slot at its end, always reserved, holds a
+spinner while a start or an edit is prepared, and a warning icon with the warn tone. Warn-toned on `mismatch`, on a run whose
 `perf.motion.exposures` show failures and no OK record, on `perf.motion.stalled` (no
 OK record for two periods — a trigger that stops answering mid-run, after good exposures;
 the `title` then says no exposure has completed for two scan periods — or, for a run with no OK push at all, that none has completed this run), or on a refusal or a stop. The `title`

@@ -214,6 +214,8 @@ const SCAN_PATH_SAMPLES = 48;
 
 /** Live replan throttle: at most one replan per this, latest geometry wins. */
 const REPLACE_INTERVAL_MS = 100;
+/** A search for a scan's turns shorter than this is not shown. */
+const PREPARING_AFTER_MS = 150;
 
 /** Phase reference lead: the first program must reach the controller before
  *  its phase zero. */
@@ -813,11 +815,14 @@ export default function mirrorLinkSession(
     async function findTurns(eyes: { side: Eye; plan: EyeScanPlan; center: Point2d }[]): Promise<void> {
       if (!eyes.length) return;
       const stopped = new Promise<void>(resolve => { stopWaiting = resolve; });
+      const slow = setTimeout(() => s.telemetry({ scan_preparing: true }), PREPARING_AFTER_MS);
       try {
         await Promise.race([stopped,
           Promise.all(eyes.map(({ side, plan, center }) => motion!.lease.prepareScan(side, scanProgram(plan, center))))]);
       } finally {
         stopWaiting = null;
+        clearTimeout(slow);
+        s.telemetry({ scan_preparing: false });
       }
     }
 
@@ -936,6 +941,8 @@ export default function mirrorLinkSession(
         publishScanGeometry();
         pushRingEnabled();
         publishPerf();
+        // An edit made while the start was preparing.
+        scheduleReplace();
         return true;
       } catch (e) {
         const current = run;
@@ -978,7 +985,10 @@ export default function mirrorLinkSession(
         const sameProgram = samePath && anchorNs === eye.anchorNs;
         let applied = eye.applied;
         if (sameProgram) {
-          setRefusal(side, null);
+          if (refusals[side]) {
+            setRefusal(side, null);
+            drawScanGeometry();
+          }
           if (JSON.stringify(plan.profile) === JSON.stringify(eye.plan.profile)) continue;
           applied = appliedScan(plan, eye.applied.timing, readoutUs(side));
         } else {
@@ -2694,6 +2704,7 @@ export default function mirrorLinkSession(
           "eye_gain_ranges",
           "scan",
           "scan_max_hz",
+          "scan_preparing",
           "scan_blocked",
           "scan_refused",
           "scan_path",

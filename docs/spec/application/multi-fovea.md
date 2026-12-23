@@ -130,7 +130,9 @@ flies it again (not an edit, steering, reseed, recalibration or profile
 change) until Stop, then Start. A global fault the tour flies on through
 (a plan fault with no list waiting, a controller fault) shows an amber
 warning icon on the same button until the next Ok exposure, and adds one to
-its count in the health tooltip. Use the recorded target ID and revision for attribution.
+its count in the health tooltip. The same icon shows while the tour runs and
+no Ok exposure (with a target enabled) or no wide frame has arrived for 3 s,
+with **No exposures** or **No wide frames** in its tooltip. Use the recorded target ID and revision for attribution.
 Display numbers can be reused.
 
 ### Tour {#tour}

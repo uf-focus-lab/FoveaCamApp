@@ -322,6 +322,8 @@ export const mirrorLink = defineContract({
       status: string; offsetUs: number; driftUs: number; cost: number | null;
     } | null>,
     scan_scope: { L: null, R: null } as { L: ScanScope | null; R: ScanScope | null },
+    /** A search for the turns of a start or an edit has lasted a moment (spec §actuation). */
+    scan_preparing: false as boolean,
     /** Why the last `startScan` was refused, or why a running scan was
      *  stopped under the operator (kind `stopped`). Latched until the next
      *  Start or Stop — never re-evaluated (spec §lifecycle). */

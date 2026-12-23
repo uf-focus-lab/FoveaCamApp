@@ -108,4 +108,35 @@ describe("tour rates", () => {
       vi.useRealTimers();
     }
   });
+
+  it("stalls a running tour with no Ok exposure in the window, until the next one", async () => {
+    vi.useFakeTimers();
+    try {
+      const { effectScope, ref, nextTick } = await import("vue");
+      const { lastOk, useStalled } = await import("@modules/multi-fovea/fresh-exposures");
+      const { RATE_WINDOW_MS } = await import("@modules/multi-fovea/tour-rates");
+      const at = (visitId: number, status: string) => ({ id: "A", record: { status, visitId, triggerNs: BigInt(visitId) } });
+      const running = ref(false), exposures = ref<unknown[]>([]);
+      const scope = effectScope();
+      const stalled = scope.run(() => useStalled(() => running.value, () => lastOk(exposures.value as never)))!;
+      vi.advanceTimersByTime(RATE_WINDOW_MS);
+      expect(stalled.value).toBe(false);
+      running.value = true;
+      await nextTick();
+      exposures.value = [at(1, "Timeout")];
+      await nextTick();
+      vi.advanceTimersByTime(RATE_WINDOW_MS);
+      expect(stalled.value).toBe(true);
+      exposures.value = [at(1, "Timeout"), at(2, "Ok")];
+      await nextTick();
+      expect(stalled.value).toBe(false);
+      vi.advanceTimersByTime(RATE_WINDOW_MS);
+      running.value = false;
+      await nextTick();
+      expect(stalled.value).toBe(false);
+      scope.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

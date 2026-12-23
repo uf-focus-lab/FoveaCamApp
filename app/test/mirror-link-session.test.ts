@@ -74,6 +74,8 @@ const ctl = vi.hoisted(() => ({
     links: [] as Array<{ camera: string; sink: string; unlinked: boolean }>,
     /** Holds the planner's search; null finds at once. */
     searching: null as Promise<void> | null,
+    /** The amplitude flown, of the one asked; null keeps the fake planner's. */
+    reach: null as number | null,
     /** A planner refusal code for the next scan calls (thrown synchronously). */
     refuse: null as null | ((call: ScanCall) => string | null),
     /** The period the planner flies a `fastest` call at, when not the one asked. */
@@ -121,7 +123,10 @@ vi.mock("@orchestrator/motion-node", () => {
       if (code) throw Object.assign(new Error(`planner refused: ${code}`), { code });
       m.scans.push(call);
       const flown = m.flies?.(call);
-      const timing = fakeTiming(flown ? { ...program, fastest: { periodUs: flown } } : program);
+      const timing = {
+        ...fakeTiming(flown ? { ...program, fastest: { periodUs: flown } } : program),
+        ...(m.reach !== null && { reach: m.reach }),
+      };
       return { left: eye === "R" ? null : timing, right: eye === "L" ? null : timing };
     },
     expose: (req: Omit<ExposeCall, "id">) => {
@@ -475,7 +480,7 @@ async function harness(
   ctl.controller = { connected: true, serialNumber: opts.controllerSerial };
   ctl.hostNs = 1_000_000_000n;
   Object.assign(ctl.motion, {
-    follows: [], scans: [], exposes: [], cancelled: [], calibrations: 0, links: [], searching: null, refuse: null, flies: null, readouts: [],
+    follows: [], scans: [], exposes: [], cancelled: [], calibrations: 0, links: [], searching: null, reach: null, refuse: null, flies: null, readouts: [],
     exposureCbs: [], faultCbs: [], acquired: 0, released: 0, nextRequest: 1,
   });
   ctl.captureSnapshot = null;
@@ -808,16 +813,34 @@ describe("streamed scans", () => {
     const starting = h.call("startScan");
     await settle(30);
     expect(ctl.motion.scans).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(h.tele.scan_preparing).toBe(true);
     await h.call("stopScan");
     await starting;
+    expect(h.tele.scan_preparing).toBe(false);
     found();
     await settle(30);
     expect(ctl.motion.scans).toHaveLength(0);
     expect(h.tele.scan).toBeNull();
   });
 
+  it("flies an edit made while the start was preparing", async () => {
+    const h = await harness();
+    let found!: () => void;
+    ctl.motion.searching = new Promise(resolve => { found = resolve; });
+    const starting = h.call("startScan");
+    await settle(30);
+    await h.setState("scan_hz", 20);
+    found();
+    expect(await starting).toBe(true);
+    await vi.advanceTimersByTimeAsync(200);
+    await settle(30);
+    expect(h.tele.scan.hz).toBe(20);
+  });
+
   it("clears a refused edit when the control returns to the running value", async () => {
     const h = await harness();
+    ctl.motion.reach = 1;
     await h.setState("scan_amp", 1);
     await h.call("startScan");
     const scans = ctl.motion.scans.length;
@@ -826,9 +849,11 @@ describe("streamed scans", () => {
     await vi.advanceTimersByTimeAsync(200);
     await settle(30);
     expect(h.tele.scan_refused.L).toEqual({ fault: "Range", keys: ["scan_amp"], detail: "planner refused: Range" });
+    expect(h.tele.scan_flown.L).not.toBeNull();
     await h.setState("scan_amp", 1);
     await vi.advanceTimersByTimeAsync(200);
     await settle(30);
+    expect(h.tele.scan_flown.L).toBeNull();
     expect(h.tele.scan_refused).toEqual({ L: null, R: null });
     expect(ctl.motion.scans).toHaveLength(scans);
   });
