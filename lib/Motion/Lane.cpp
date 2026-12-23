@@ -542,7 +542,7 @@ bool Lane::decayFits(const Reference &ref, uint64_t begin, Vec2 x, Vec2 v, bool 
 // margins, or within what the two paths it joins use themselves up to the
 // turn margin.
 bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t nominal,
-                     bool rough) const {
+                     bool rough, double excess) const {
   const Limits &l = config_.limits;
   const uint32_t T = onRow(ref, begin, nominal);
   const double t0 = double(begin), land = t0 + T;
@@ -550,7 +550,7 @@ bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t
   const auto at = [&](int i) { return t0 + double(T) * i / n; };
   // A blend may use what the paths it joins use, which may be the turn
   // margin itself: their inverted mix overshoots that by a hair.
-  const double hair = model_ ? 1.005 : 1.0, cap = (1 + config_.turn_margin) / 2;
+  const double hair = model_ ? 1.005 : 1.0, cap = (1 + config_.turn_margin) / 2 * excess;
   double use[5] = {}, rest = 0;
   // From outside the range, a blend may come back.
   double range = l.range_d;
@@ -656,8 +656,16 @@ uint32_t Lane::blendTime(const Reference &ref, uint64_t begin, size_t prev,
       peak(series(prev, double(begin)).derivative(1)) < 1e-6)
     return 0;
   const uint32_t first = std::max<uint32_t>(min_blend_us_, 4u * config_.fit.min_us);
-  const uint32_t T =
-      shortest(first, [&](uint32_t T) { return blendFits(ref, begin, prev, T); }, longest);
+  // Turns at the caps leave a blend across them no room of its own: a raster
+  // not left within this time is left by a blend a little over the caps,
+  // which the fitted segments keep.
+  constexpr uint32_t LEAVE_US = 128'000;
+  constexpr double EXCESS = 1.05;
+  uint32_t T = shortest(first, [&](uint32_t T) { return blendFits(ref, begin, prev, T); },
+                        rastered(pieces_[prev].ref) ? std::min(longest, LEAVE_US) : longest);
+  if (!T)
+    T = shortest(first, [&](uint32_t T) { return blendFits(ref, begin, prev, T, true, EXCESS); },
+                 longest);
   return T ? T : config_.max_transfer_us;
 }
 

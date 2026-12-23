@@ -226,6 +226,9 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   segment: one there pushed the turn corner after it out of the fit (the
   baseline default tour, a strip window closing 1.4 ms into the back turn
   165 µs before its next corner, faulted with Accel after 61 s).
+- Leaving a raster turned at the caps: a blend across such turns has no room of its
+  own. Where none fits within 128 ms, the blend is judged 5 % over the caps and the
+  fitted segments, which keep the caps, fly it as closely as they can.
 - A tour leaves a modelled lane for a point visit only once a run-up onto a
   row or a blend onto a point has landed: a blend leaving either midway
   compounds its curvature past the caps and the fitted cubics' snap. The visit's landing would wait up to a second for one that can

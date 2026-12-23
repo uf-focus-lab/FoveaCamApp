@@ -462,7 +462,7 @@ private:
   // segment follows within the tolerance left after rounding.
   double fitSnap() const;
   bool blendFits(const Reference &ref, uint64_t begin_us, size_t prev, uint32_t transfer_us,
-                 bool rough = false) const;
+                 bool rough = false, double excess = 1) const;
   uint32_t blendTime(const Reference &ref, uint64_t begin_us, size_t prev,
                      uint32_t longest = UINT32_MAX) const;
   bool decayFits(const Reference &ref, uint64_t begin_us, Vec2 x, Vec2 v, bool smooth,
