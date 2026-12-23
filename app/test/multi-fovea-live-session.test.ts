@@ -124,6 +124,22 @@ describe("multi-fovea tour on the motion lease", () => {
     await session.stop();
   });
 
+  it("draws the mirror paths of the enabled targets only", async () => {
+    const lease = fakeLease();
+    const session = new RollingSession(rig(lease).deps);
+    const targets = rigTargets();
+    await session.start(targets);
+    const eye = { riseUs: 0n, fallUs: 2n, mirror: [{ tUs: 0n, x: 0, y: 0 }, { tUs: 2n, x: 1, y: 1 }] };
+    for (const visit of lease.lists[0]) lease.emit({ ...record(visit.id!, ["L", "R"]), left: eye, right: eye } as unknown as ExposureRecord);
+    const drawn = () => session.mirrorPaths((_, angles) => angles).L.map(p => p.id);
+    expect(drawn()).toEqual(["A", "B"]);
+    session.update(targets.map(t => ({ ...t, enabled: t.id !== "B" })));
+    expect(drawn()).toEqual(["A"]);
+    session.update(targets.filter(t => t.id !== "A"));
+    expect(drawn()).toEqual(["B"]);
+    await session.stop();
+  });
+
   it("sets each fovea camera's readout once per tour and leaves settle to the planner", async () => {
     const lease = fakeLease();
     const session = new RollingSession(rig(lease).deps);

@@ -1,5 +1,6 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
+import { computed } from "vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import TargetSymbol from "./TargetSymbol.vue";
@@ -11,9 +12,12 @@ const props = defineProps<{
   target: TargetDefinition; compact?: boolean; canTrack: boolean; field?: RollingField | null;
 }>();
 const emit = defineEmits<{ motion: [mode: "track" | "fixed"]; programChanged: [] }>();
-const programs = [
-  { label: "Object", value: "object" }, { label: "1D ring", value: "ring" }, { label: "2D strip", value: "strip" },
-] as const;
+// A scan's default size comes from the calibrated field.
+const programs = computed(() => [
+  { label: "Object", value: "object" },
+  { label: "1D ring", value: "ring", disabled: !props.field },
+  { label: "2D strip", value: "strip", disabled: !props.field },
+] as const);
 
 function selectProgram(kind: TargetDefinition["program"]["kind"] | null) {
   const target = props.target;
@@ -33,7 +37,7 @@ function selectProgram(kind: TargetDefinition["program"]["kind"] | null) {
     <UiSegmented :options="programs" class="programs" label="Content" :model-value="target.program.kind"
       @update:model-value="selectProgram">
       <template #option="{ option }">
-        <TargetSymbol :mode="option.value" :title="option.label" />
+        <TargetSymbol :mode="option.value" :title="option.disabled ? option.label + ' · No wide region' : option.label" />
         <span v-if="!compact">{{ option.label }}</span>
       </template>
     </UiSegmented>

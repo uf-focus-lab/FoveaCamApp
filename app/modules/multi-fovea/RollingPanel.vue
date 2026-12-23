@@ -446,7 +446,7 @@ async function reseed() {
 
 <style scoped>
 .desk { background: var(--bg-panel-alt); color: var(--text-strong); font-size: 13px;
-  height: 100%; min-height: 440px; display: flex; container-type: size; }
+  height: 100%; min-height: 440px; display: flex; container: desk / size; }
 .scene {
   --header: 43px;
   --gutter: 14px;
@@ -462,7 +462,7 @@ async function reseed() {
 }
 .stage, .roster { grid-column: 1; justify-self: center; width: var(--row-width); min-width: 0; padding-inline: var(--gutter); }
 .stage { padding-top: var(--header); }
-.roster { display: flex; flex-direction: column; min-height: 0; padding-bottom: var(--footer); }
+.roster { container: roster / inline-size; display: flex; flex-direction: column; min-height: 0; padding-bottom: var(--footer); }
 .connector { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;
   fill: none; stroke-width: 1.5; stroke-linejoin: round; filter: drop-shadow(0 1px 1px #000a); }
 .path-toggle { flex: none; margin-left: 5px; width: 32px; padding-inline: 0; }
@@ -534,8 +534,15 @@ b { color: var(--tint); }
 .details { border: 0; margin: 0; padding: 9px 0; min-width: 0; display: grid; gap: 6px; }
 .empty { color: var(--text-muted); text-align: center; padding: 2rem; }
 .warning { color: var(--warn); }
-@container scene (width < 540px) {
-  .target-actions :deep(.button-label) { display: none; }
+@container roster (width < 850px) {
+  .target-actions > .ui-button { padding-inline: 0; width: var(--ui-control-height); flex: none; }
+  .target-actions > .ui-button :deep(.button-label) { display: none; }
+}
+@container roster (width < 600px) {
+  .target-actions { flex-wrap: wrap; align-content: center; row-gap: 4px; }
+}
+@container desk (width < 1050px) {
+  .scene { --actions: 72px; }
 }
 @container scene (aspect-ratio >= 4/3) {
   .stage { grid-row: 1 / -1; width: min(100%, var(--frame-height) * var(--frame-ratio) + 2 * var(--gutter)); }
@@ -544,8 +551,6 @@ b { color: var(--tint); }
   .target-actions { height: auto; flex-wrap: wrap; gap: 4px; padding-block: 8px; }
   .auto-order { order: 1; width: 100%; justify-content: space-between; }
   .target-actions strong { font-size: 13px; }
-  .target-actions :deep(.button-label) { display: none; }
-  .target-actions .ui-button { padding-inline: 0; width: var(--ui-control-height); flex: none; }
   .targets { grid-auto-flow: row; grid-auto-columns: minmax(0, 1fr); min-height: 0; }
 }
 @media (max-width: 820px) {

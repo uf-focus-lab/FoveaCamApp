@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import type { Point2d } from "core/Geometry";
-import { defaultZigzagAmplitude } from "@modules/mirror-link/amplitude";
+import { defaultZigzagAmplitude, maximumScanAmplitude } from "@modules/mirror-link/amplitude";
 import { MAX_MULTI_FOVEA_SCAN_HZ, MAX_MULTI_FOVEA_TARGETS } from "../contract";
 import type { RollingField } from "./field";
 import { DEFAULT_VISIT_SCAN } from "./scan";
@@ -24,6 +24,12 @@ export function defaultScanAmp(field?: Pick<RollingField, "foveaFov"> | null): n
   const fovs = Object.values(field?.foveaFov ?? {}).map(fov => fov.y);
   const amp = fovs.length ? defaultZigzagAmplitude(Math.min(...fovs)) : null;
   return amp === null ? DEFAULT_VISIT_SCAN.scan_amp : Math.round(amp * 100) / 100;
+}
+
+/** Largest half-extent a scan offers, in degrees: twice the larger vertical field. */
+export function maxScanAmp(field?: Pick<RollingField, "foveaFov"> | null): number {
+  const { L, R } = field?.foveaFov ?? {};
+  return (L && R && maximumScanAmplitude(L.y, R.y)) || ROLLING_LIMITS.maxAmplitude;
 }
 
 export function defaultProgram(kind: ProgramKind, field?: RollingField | null): Pick<TargetDefinition, "label" | "program"> {

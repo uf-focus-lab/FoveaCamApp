@@ -76,7 +76,7 @@ tile to transfer the target directly to that eye. Turning off one eye in
 **Auto reorder** is on by default. With three or more targets the tour
 visits the nearest remaining target next. The cards stay in place. Turn it
 off to follow the list exactly. Remove a target with
-its close button. **Reset** restores the default target. Disabling or removing
+its close button. **Reset** restores one object at the centre. Disabling or removing
 all targets pauses new visits while the wide feed stays live. Enable or add
 a target to resume.
 
@@ -98,6 +98,10 @@ make sensor noise more visible and cannot restore signal lost to clipping
 or quantization.
 
 ### Setting up a scan
+
+**Amplitude** is measured from the centre, so the full sweep is twice as
+long. It starts with a sweep of 80 % of the fovea's height. **1D ring** and
+**2D strip** become available once the wide camera delivers images.
 
 **1D ring** exposes during one turn of an orbit. Leave **Axis ratio** at 1
 for a circle. **Orbit phase** sets where on the orbit the turn starts.

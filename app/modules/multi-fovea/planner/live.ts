@@ -431,13 +431,13 @@ export class RollingSession {
     return { ok: true };
   }
 
-  /** Mirror paths of each target's newest exposure, in wide pixels. */
+  /** Mirror paths of each enabled target's newest exposure, in wide pixels. */
   mirrorPaths(project: (eye: Eye, angles: Point2d[]) => Point2d[]): MirrorPaths {
     const paths: MirrorPaths = { L: [], R: [] };
     for (const [key, record] of this.latest) {
       const eye = key[0] as Eye, id = key.slice(1);
-      const e = eyeRecord(record, eye);
-      if (!e?.mirror.length) continue;
+      const target = this.plan?.roster.get(id), e = eyeRecord(record, eye);
+      if (!target?.enabled || (target.eyes !== "stereo" && target.eyes !== eye) || !e?.mirror.length) continue;
       const scale = Protocol.Limits.D_PER_VOLT;
       const angles = e.mirror.map(s => this.deps.V2A[eye]({ x: s.x / scale, y: s.y / scale }));
       const open = e.mirror.findIndex(s => s.tUs >= e.riseUs);

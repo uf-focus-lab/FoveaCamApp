@@ -9,7 +9,7 @@ import ScanDial from "@modules/mirror-link/ScanDial.vue";
 import VisitSlider from "./VisitSlider.vue";
 import { SCAN_HZ_RANGE } from "@modules/mirror-link/scan";
 import { DEFAULT_MULTI_FOVEA_SCAN_HZ, MAX_MULTI_FOVEA_SCAN_HZ } from "./contract";
-import { changeProgram, defaultScanAmp, ROLLING_LIMITS as limits } from "./planner/defaults";
+import { changeProgram, defaultScanAmp, maxScanAmp, ROLLING_LIMITS as limits } from "./planner/defaults";
 import { scheduledProfile } from "./planner/scan";
 import { aimRange } from "./rolling-view";
 import { targetFaultTitle } from "./fault-title";
@@ -53,6 +53,9 @@ function selectProgram(kind: TargetDefinition["program"]["kind"] | null) {
 const scan = computed(() => target.value.program.kind === "object" ? null : target.value.program);
 const defaultHz = computed(() => target.value.autoSelected && props.baseHz != null ? props.baseHz : DEFAULT_MULTI_FOVEA_SCAN_HZ);
 const defaultAmp = computed(() => defaultScanAmp(props.field));
+const maxAmp = computed(() => maxScanAmp(props.field));
+const amplitudeTitle = computed(() => [`± from centre · full sweep ${(2 * (profile.value?.scan_amp ?? 0)).toFixed(2)}°`,
+  props.field?.foveaFov && "default 80 % of fovea height"].filter(Boolean).join(" · "));
 
 function setFrequency(hz: number) {
   const p = profile.value;
@@ -144,7 +147,7 @@ function setWindow(i: number, percent: number) {
             @click="setFrequency(defaultHz)" />
         </div>
         <VisitSlider :model-value="profile.scan_amp" @update:model-value="setAmplitude"
-          label="Amplitude" :min="0.01" :max="limits.maxAmplitude" title="Half of the full scan sweep"
+          label="Amplitude" :min="0.01" :max="maxAmp" :title="amplitudeTitle"
           :digits="2" :step="rolling ? 0.01 : 0.1"
           :neutral="defaultAmp" unit="°" v-bind="refused('scan_amp')" />
         <VisitSlider v-if="profile.scan_mode === 'ellipse' && !target.autoSelected" v-model="profile.scan_ratio" label="Axis ratio"

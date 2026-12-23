@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { expect, it } from "vitest";
-import { changeProgram, defaultProgram, defaultScanAmp, defaultTarget } from "@modules/multi-fovea/planner/defaults";
+import { changeProgram, defaultProgram, defaultScanAmp, defaultTarget, maxScanAmp } from "@modules/multi-fovea/planner/defaults";
 import { TargetRoster } from "@modules/multi-fovea/planner/targets";
 
 it("starts from one object at the centre of the wide view", () => {
@@ -18,6 +18,8 @@ it("sweeps 80 % of the smaller vertical fovea field, end to end", () => {
   for (const kind of ["ring", "strip"] as const)
     expect(defaultProgram(kind, { foveaFov } as never).program).toMatchObject({ kind, profile: { scan_amp: amp, scan_hz: 50 } });
   expect(defaultScanAmp(null)).toBe(0.5);
+  expect(maxScanAmp({ foveaFov })).toBe(5);
+  expect(maxScanAmp(null)).toBe(10);
 });
 
 it("keeps a label the operator chose across a change of program", () => {
