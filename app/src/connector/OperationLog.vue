@@ -9,7 +9,8 @@ import type { Operation } from "@lib/connector/types";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import CopyButton from "./CopyButton.vue";
-import { formatDuration, formatElapsed, involves, OPERATION_STATUS, participants } from "./model";
+import StopButton from "./StopButton.vue";
+import { formatDuration, formatElapsed, involves, operationStatus, participants, stoppable } from "./model";
 import { useClock, useConnectorState, useOperations } from "./use-connector";
 
 defineProps<{ windowButton?: boolean }>();
@@ -24,7 +25,7 @@ const names = computed(() => [...new Set([...participants(state.value, operation
 const clearedThrough = ref(0);
 const matching = computed(() => operations.value
   .filter(operation => operation.seq > clearedThrough.value && (!filter.value || involves(operation, filter.value))));
-const faults = computed(() => matching.value.filter(({ status }) => status === "error"));
+const faults = computed(() => matching.value.filter(operation => operationStatus(operation) === "fault"));
 const faultsOnly = ref(false);
 const rows = computed(() => faultsOnly.value ? faults.value : matching.value);
 
@@ -99,7 +100,7 @@ function details({ args, progress, result, error, status }: Operation) {
     </div>
     <div class="scroller">
       <div ref="list" class="list" tabindex="0" role="log" @scroll.passive="measure">
-        <div v-for="op in rows" :key="op.seq" v-memo="[op, expanded.has(op.seq), op.status === 'running' && now]" class="entry" :class="op.status">
+        <div v-for="op in rows" :key="op.seq" v-memo="[op, expanded.has(op.seq), op.status === 'running' && now]" class="entry" :class="operationStatus(op)">
           <button type="button" class="row" :aria-expanded="expanded.has(op.seq)" @click="toggle(op.seq, $event.currentTarget as HTMLElement)">
             <span class="time">{{ clock.format(op.t) }}</span>
             <span class="who" :title="op.who">{{ op.who }}</span>
@@ -108,8 +109,9 @@ function details({ args, progress, result, error, status }: Operation) {
             <span v-if="op.error" class="note" :title="op.error.message">{{ op.error.code }}</span>
             <span v-else class="note">{{ brief(op.status === "running" && op.progress !== undefined ? op.progress : op.args) }}</span>
             <span class="duration">{{ duration(op, now) }}</span>
-            <StateGlyph :state="OPERATION_STATUS[op.status]" :size="12" :title="op.error?.message ?? op.status" />
+            <StateGlyph v-if="!stoppable(op)" :state="operationStatus(op)" :size="12" :title="op.error?.message ?? op.status" />
           </button>
+          <StopButton v-if="stoppable(op)" class="stop" :operation="op" />
           <div v-if="expanded.has(op.seq)" class="details">
             <div v-for="part in details(op)" :key="part.label" class="part">
               <span>{{ part.label }}</span>
@@ -139,12 +141,13 @@ function details({ args, progress, result, error, status }: Operation) {
 .list { position: absolute; inset: 0; overflow-y: scroll; }
 .list:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
 .newest:not(:disabled) { color: var(--ui-accent); }
-.entry { content-visibility: auto; contain-intrinsic-size: auto 20px; }
+.entry { position: relative; content-visibility: auto; contain-intrinsic-size: auto 20px; }
 .row {
   display: grid; grid-template-columns: 12ch var(--who, 15ch) 1ch minmax(0, max-content) minmax(0, 1fr) 7ch 14px;
   align-items: center; gap: 6px; box-sizing: border-box; inline-size: 100%; block-size: 20px; padding: 0 8px; border: 0;
   background: none; color: var(--text-dim); font: 11px/20px var(--ui-mono); text-align: start; white-space: nowrap; cursor: pointer;
 }
+.stop { position: absolute; inset: 1px 6px auto auto; }
 .row:hover { background: var(--ui-hover); }
 .row[aria-expanded="true"] { background: var(--ui-surface); }
 .row:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
@@ -153,9 +156,10 @@ function details({ args, progress, result, error, status }: Operation) {
 .duration { text-align: end; }
 .command { color: var(--text); }
 .note { color: var(--ui-muted); }
-.error .row { grid-template-columns: 12ch var(--who, 15ch) 1ch minmax(0, max-content) minmax(max-content, 1fr) 7ch 14px; box-shadow: inset 2px 0 var(--danger-text); }
-.error .row:not(:hover, [aria-expanded="true"]) { background: var(--danger-bg); }
-.error .note { color: var(--danger-text); }
+.fault .row { grid-template-columns: 12ch var(--who, 15ch) 1ch minmax(0, max-content) minmax(max-content, 1fr) 7ch 14px; box-shadow: inset 2px 0 var(--danger-text); }
+.fault .row:not(:hover, [aria-expanded="true"]) { background: var(--danger-bg); }
+.warning .note { color: var(--warn); }
+.fault .note { color: var(--danger-text); }
 @container (max-width: 520px) { .row { --who: 11ch; } }
 .details { padding: 2px 8px 6px calc(12ch + 6px); font-size: 11px; }
 .part { display: grid; grid-template-columns: 52px minmax(0, 1fr) 24px; align-items: start; }

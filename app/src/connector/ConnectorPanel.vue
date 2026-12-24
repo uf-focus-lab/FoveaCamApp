@@ -8,9 +8,12 @@ import UiIcon from "@src/ui/UiIcon.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
+import { useArmed } from "./arm";
 import CopyButton from "./CopyButton.vue";
-import { commandGroups, connectUrls, formatAge, lastOperationOf, OPERATION_STATUS, seenBy } from "./model";
+import { commandGroups, connectUrls, formatAge, heldCommands, lastOperationOf, operationStatus, seenBy, stoppable } from "./model";
 import OperationLog from "./OperationLog.vue";
+import RowScroller from "./RowScroller.vue";
+import StopButton from "./StopButton.vue";
 import { useClock, useConnectorState, useOperations } from "./use-connector";
 
 const bridge = window.foveaBridge;
@@ -73,7 +76,7 @@ const KIND_MARKS: [RegExp, string][] = [[/strip|led/i, "pattern-saw"], [/platfor
 const filter = ref("");
 const participant = (name: string, title: string, mark?: string, connectedAt?: number) => {
   const last = lastOperationOf(operations.value, name);
-  return { name, title, mark, connectedAt, last: last && { ...last, ...seenBy(last, name), title: `${last.who} → ${last.command}` } };
+  return { name, title, mark, connectedAt, last: last && { operation: last, ...seenBy(last, name), title: `${last.who} → ${last.command}` } };
 };
 const peers = computed(() => {
   const rows = state.value.peers.map(({ name, kind, address, connectedAt }) =>
@@ -83,10 +86,17 @@ const peers = computed(() => {
   if (agent.last || state.value.activity === "active" && !rows.length) rows.push(agent);
   return rows;
 });
-const groups = computed(() => commandGroups(state.value));
+const groups = computed(() => commandGroups(state.value).map(group => ({ ...group, commands: group.commands.map(command => {
+  const busy = held.value.get(command.id);
+  if (busy) return { ...command, available: false, title: busy };
+  return armed.value === command.id ? { ...command, title: "Moves hardware · click again to run" } : command;
+}) })));
 const running = computed(() => new Set(operations.value.filter(({ status }) => status === "running").map(({ command }) => command)));
 
-function run(command: string) {
+const held = computed(() => heldCommands(operations.value, now.value));
+const { armed, press } = useArmed();
+function run(command: string, moves: boolean) {
+  if (!press(command, moves)) return;
   refused.value = "";
   // The log carries the outcome.
   bridge.invokeConnectorCommand(command).catch(() => {});
@@ -120,36 +130,39 @@ function run(command: string) {
       </div>
     </header>
 
-    <div class="directory">
-      <section class="peers" aria-label="Accessories">
-        <button v-for="peer in peers" :key="peer.name" type="button" class="peer" :title="peer.title"
+    <RowScroller class="peers" label="Accessories">
+      <div v-for="peer in peers" :key="peer.name" class="peer-row">
+        <button type="button" class="peer" :title="peer.title"
           :aria-pressed="filter === peer.name" @click="filter = filter === peer.name ? '' : peer.name">
           <span class="kind"><UiIcon v-if="peer.mark" :name="peer.mark" :size="13" /><b v-else>{{ peer.title[0].toUpperCase() }}</b></span>
           <span class="name">{{ peer.name }}</span>
           <span class="age" title="Connected for">{{ peer.connectedAt === undefined ? "" : formatAge(now - peer.connectedAt) }}</span>
           <template v-if="peer.last">
-            <StateGlyph :state="OPERATION_STATUS[peer.last.status]" :size="12" :title="peer.last.error?.code ?? peer.last.status" />
+            <span class="outcome"><StateGlyph v-if="!stoppable(peer.last.operation)" :state="operationStatus(peer.last.operation)" :size="12"
+              :title="peer.last.operation.error?.code ?? peer.last.operation.status" /></span>
             <span class="last" :title="peer.last.title"><i>{{ peer.last.arrow }}</i> {{ peer.last.command }}</span>
-            <span class="age" title="Last operation">{{ formatAge(now - peer.last.t) }}</span>
+            <span class="age" title="Last operation">{{ formatAge(now - peer.last.operation.t) }}</span>
           </template>
         </button>
-        <div v-if="fault" class="none fault" role="alert" :title="fault"><StateGlyph state="fault" :size="14" /><span>{{ fault }}</span></div>
-        <div v-else-if="!peers.length" class="none">No accessories</div>
-      </section>
-      <section class="commands" aria-label="Commands">
-        <template v-for="group in groups" :key="group.owner">
-          <span class="owner" :title="group.owner">{{ group.owner }}</span>
-          <span class="list">
-            <template v-for="command in group.commands" :key="command.id">
-              <UiButton v-if="command.runnable" class="run" icon="play" :title="command.title" :aria-label="`Run ${command.id}`"
-                :class="{ unavailable: !command.available }"
-                :disabled="!command.available" :pending="running.has(command.id)" @click="run(command.id)">{{ command.name }}</UiButton>
-              <span v-else class="command" :class="{ unavailable: !command.available }" :title="command.title">{{ command.name }}</span>
-            </template>
-          </span>
-        </template>
-      </section>
-    </div>
+        <StopButton v-if="peer.last && stoppable(peer.last.operation)" :key="peer.last.operation.seq" class="stop" :operation="peer.last.operation" />
+      </div>
+      <div v-if="fault" class="none fault" role="alert" :title="fault"><StateGlyph state="fault" :size="14" /><span>{{ fault }}</span></div>
+      <div v-else-if="!peers.length" class="none">No accessories</div>
+    </RowScroller>
+    <RowScroller class="commands" label="Commands">
+      <div v-for="group in groups" :key="group.owner" class="group">
+        <span class="owner" :title="group.owner">{{ group.owner }}</span>
+        <span class="list">
+          <template v-for="command in group.commands" :key="command.id">
+            <UiButton v-if="command.runnable" class="run" :icon="armed === command.id ? 'play-armed' : 'play'" :title="command.title"
+              :aria-label="armed === command.id ? `Run ${command.id}, armed` : `Run ${command.id}`"
+              :class="{ unavailable: !command.available, armed: armed === command.id }"
+              :disabled="!command.available" :pending="running.has(command.id)" @click="run(command.id, command.moves)">{{ command.name }}</UiButton>
+            <span v-else class="command" :class="{ unavailable: !command.available }" :title="command.title">{{ command.name }}</span>
+          </template>
+        </span>
+      </div>
+    </RowScroller>
 
     <OperationLog v-model:filter="filter" window-button />
   </div>
@@ -164,16 +177,19 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding:
 .port { flex: none; inline-size: 64px; margin-inline: 2px; }
 .code { display: flex; align-items: center; gap: 4px; padding-inline-start: 8px; border-inline-start: 1px solid var(--ui-divider); color: var(--ui-muted); }
 
-.directory { flex: 0 1 172px; min-block-size: 66px; overflow-y: auto; border-block-end: 1px solid var(--ui-divider); }
 /* Three rows are reserved, so arriving accessories do not move the run buttons. */
-.peers { box-sizing: border-box; min-block-size: 73px; padding: 3px 4px; border-block-end: 1px solid var(--ui-divider); }
-.peer, .none { box-sizing: border-box; block-size: 22px; padding: 0 4px; }
+.peers { --least-rows: 3; --most-rows: 5; }
+.commands { --least-rows: 4; --most-rows: 4; }
+.peer-row, .none { box-sizing: border-box; block-size: 20px; margin-block-end: 2px; scroll-snap-align: start; }
+.peer-row:last-child, .none, .group:last-child { margin-block-end: 0; }
+.peer, .none { padding: 0 4px; }
 .none { display: flex; align-items: center; gap: 6px; color: var(--text-faint); white-space: nowrap; }
 .none.fault { color: var(--danger-text); }
 .fault > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.peer-row { display: grid; grid-template-columns: 20px minmax(0, 130px) 36px 18px minmax(0, 1fr) 40px; column-gap: 5px; align-items: center; }
+.peer-row > .stop { grid-area: 1 / 4; }
 .peer {
-  display: grid; grid-template-columns: 16px minmax(0, 130px) 36px 14px minmax(0, 1fr) 36px; align-items: center; gap: 6px;
-  inline-size: 100%; border: 0; border-radius: 3px; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer;
+  grid-area: 1 / 1 / 2 / -1; display: grid; grid-template-columns: subgrid; align-items: center; block-size: 20px; margin: 0; border: 0; border-radius: 3px; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer;
 }
 .peer:hover { background: var(--ui-hover); }
 .peer[aria-pressed="true"] { background: var(--ui-selected); box-shadow: inset 2px 0 var(--ui-accent); }
@@ -184,13 +200,15 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding:
 .last i { color: var(--ui-muted); font-style: normal; }
 .last { font-family: var(--ui-mono); font-size: 11px; color: var(--text-dim); }
 
-.commands { display: grid; grid-template-columns: minmax(0, 110px) minmax(0, 1fr); gap: 3px 10px; padding: 5px 8px; }
+.outcome { display: grid; place-items: center; }
+.group { display: grid; grid-template-columns: minmax(0, 110px) minmax(0, 1fr); column-gap: 10px; margin-block-end: 2px; padding-inline-start: 4px; }
 .owner { line-height: 20px; }
 .list { display: flex; flex-wrap: wrap; gap: 2px 10px; }
-.command, .commands .run { font-family: var(--ui-mono); font-size: 11px; line-height: 20px; }
+.command, .commands .run { font-family: var(--ui-mono); font-size: 11px; line-height: 20px; scroll-snap-align: start; }
 .command { color: var(--text-dim); }
 .command.unavailable { color: var(--text-disabled); }
 .unavailable { text-decoration: line-through; }
 .commands .run { --ui-control-height: 20px; gap: 3px; padding: 0 6px 0 3px; font-weight: normal; }
-@media (max-height: 420px) { .peers { min-block-size: 0; } }
+.commands .run.armed { border-color: var(--ui-accent); background: var(--ui-selected); color: var(--ui-accent); }
+@media (max-height: 420px) { .peers { --least-rows: 1; --most-rows: 2; } .commands { --least-rows: 2; --most-rows: 2; } }
 </style>

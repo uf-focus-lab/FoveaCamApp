@@ -30,6 +30,7 @@ const outlineStyle = {
     :viewBox="codiconPaths[name] ? '0 0 300 300' : lucideNames.has(name) ? '0 0 24 24' : '0 0 20 20'"
     fill="currentColor" aria-hidden="true" focusable="false">
     <path v-if="codiconPaths[name]" :d="codiconPaths[name]" transform="translate(0 300) scale(1 -1)" />
+    <path v-else-if="name === 'play-armed'" d="M5.5 3.5v13L16.5 10Z" />
     <path v-else-if="outlinePaths[name]" :d="outlinePaths[name]" v-bind="outlineStyle" />
     <g v-else-if="name === 'gallery'" v-bind="outlineStyle">
       <rect x="5" y="2.5" width="13" height="12" rx="1.5" />

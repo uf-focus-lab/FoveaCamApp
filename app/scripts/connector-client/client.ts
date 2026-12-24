@@ -132,8 +132,8 @@ class ConnectorClient {
 
   private announce(): void {
     if (!this.endpoint) return;
-    const list = [...this.commands].map(([name, { description, args, result, unavailable = null }]) =>
-      ({ name, description, args, result, unavailable }));
+    const list = [...this.commands].map(([name, { description, args, result, unavailable = null, moves }]) =>
+      ({ name, description, args, result, unavailable, moves }));
     this.socket!.send(connectorJson({ type: "commands", peer: this.options.name, list }));
   }
 

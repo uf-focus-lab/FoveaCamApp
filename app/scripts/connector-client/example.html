@@ -83,7 +83,7 @@
       limits: { description: "Travel of each axis", args: nothing, handler: () => range },
       stop: { description: "Stop now", args: nothing, handler: () => { move?.abort({ code: "stopped", message: "Stopped by stop()." }); return { ...pose }; } },
       moveTo: {
-        description: "Move and answer once still",
+        description: "Move and answer once still", moves: true,
         args: { type: "object", properties: { pan: degrees, tilt: degrees }, required: ["pan", "tilt"], additionalProperties: false },
         handler: moveTo,
       },

@@ -1,7 +1,7 @@
 // Generated from client.ts by build.mjs. MIT license, Copyright (c) 2026 Yuxuan Zhang.
 "use strict";
 (() => {
-  // lib/connector/types.ts
+  // app/lib/connector/types.ts
   var ConnectorError = class extends Error {
     constructor(code, message) {
       super(message);
@@ -15,7 +15,7 @@
     return new ConnectorError(typeof code === "string" ? code : "failed", typeof message === "string" ? message : String(error));
   }
 
-  // lib/connector/endpoint.ts
+  // app/lib/connector/endpoint.ts
   var ConnectorEndpoint = class {
     constructor(post, handler) {
       this.post = post;
@@ -99,12 +99,12 @@
     return signal.reason instanceof ConnectorError ? signal.reason : new ConnectorError("cancelled", "The call was cancelled.");
   }
 
-  // lib/connector/log.ts
+  // app/lib/connector/log.ts
   function connectorJson(value) {
     return JSON.stringify(value ?? null, (_key, v) => typeof v === "bigint" ? { $bigint: String(v) } : v);
   }
 
-  // scripts/connector-client/client.ts
+  // app/scripts/connector-client/client.ts
   var FIRST_RETRY_MS = 500;
   var MAX_RETRY_MS = 5e3;
   var REPLACED = 4e3;
@@ -196,7 +196,7 @@
     }
     announce() {
       if (!this.endpoint) return;
-      const list = [...this.commands].map(([name, { description, args, result, unavailable = null }]) => ({ name, description, args, result, unavailable }));
+      const list = [...this.commands].map(([name, { description, args, result, unavailable = null, moves }]) => ({ name, description, args, result, unavailable, moves }));
       this.socket.send(connectorJson({ type: "commands", peer: this.options.name, list }));
     }
     emit(event, value) {

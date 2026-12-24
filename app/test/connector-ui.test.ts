@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { effectScope } from "vue";
 import type { ConnectorPeer, ConnectorState, Operation } from "@lib/connector/types";
 import { LOG_CAPACITY } from "@lib/connector/log";
 import {
-  commandGroups, connectUrls, formatDuration, formatElapsed, involves, lastOperationOf, mergeOperations, NO_CONNECTOR, participants, plugGlyph, seenBy,
+  commandGroups, connectUrls, formatDuration, formatElapsed, heldCommands, involves, lastOperationOf, mergeOperations, NO_CONNECTOR, operationStatus, participants,
+  plugGlyph, seenBy, stoppable,
 } from "@src/connector/model";
+import { ARMED_MS, useArmed } from "@src/connector/arm";
 
 const peer = (name: string, commands: ConnectorPeer["commands"] = []): ConnectorPeer =>
   ({ name, kind: "strip", address: "10.0.0.2", connectedAt: 0, commands });
@@ -85,5 +88,60 @@ describe("command groups", () => {
     expect(groups.map(({ owner, peer }) => [owner, peer])).toEqual([["mirror-link", false], ["strip", true]]);
     expect(groups[0].commands[0]).toMatchObject({ id: "mirror-link.capture", available: false, title: "The controller is off" });
     expect(groups[1].commands[0]).toMatchObject({ id: "strip.describe", available: true, title: "Shown pattern", runnable: true });
+  });
+});
+
+describe("arm, then run", () => {
+  afterEach(() => { vi.useRealTimers(); });
+  const setup = () => {
+    vi.useFakeTimers();
+    const scope = effectScope();
+    return { scope, ...scope.run(useArmed)! };
+  };
+
+  it("runs a command that moves nothing at once", () => {
+    const { armed, press } = setup();
+    expect([press("strip.describe", false), armed.value]).toEqual([true, null]);
+  });
+
+  it("runs a moving command on the second click within 3 s", () => {
+    const { armed, press } = setup();
+    expect([press("controller.enable", true), armed.value]).toEqual([false, "controller.enable"]);
+    vi.advanceTimersByTime(ARMED_MS - 1);
+    expect([press("controller.enable", true), armed.value]).toEqual([true, null]);
+  });
+
+  it("forgets the first click after 3 s, and when another command is clicked", () => {
+    const { armed, press } = setup();
+    press("controller.enable", true);
+    vi.advanceTimersByTime(ARMED_MS);
+    expect(armed.value).toBeNull();
+    expect(press("controller.enable", true)).toBe(false);
+    expect(press("table.home", true)).toBe(false);
+    expect(armed.value).toBe("table.home");
+    press("strip.describe", false);
+    expect(armed.value).toBeNull();
+  });
+
+  it("leaves no timer behind when the popup closes", () => {
+    const { scope, press } = setup();
+    press("controller.enable", true);
+    scope.stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("stop and busy", () => {
+  it("offers Stop for running commands, never for Agent operations", () => {
+    expect([operation(1, { status: "running" }), operation(2), operation(3, { status: "running", command: "agent:execute" })].map(stoppable)).toEqual([true, false, false]);
+  });
+
+  it("shows a command that has not returned as unavailable for a while, not as a fault", () => {
+    const error = { code: "busy", message: "strip.show was stopped but has not returned yet." };
+    const busy = operation(1, { t: 1000, command: "strip.show", status: "error", error });
+    expect(operationStatus(busy)).toBe("warning");
+    expect(operationStatus({ status: "error", error: { code: "cancelled", message: "" } })).toBe("fault");
+    expect([...heldCommands([busy], 3000)]).toEqual([["strip.show", error.message]]);
+    expect(heldCommands([busy], 4000).size).toBe(0);
   });
 });

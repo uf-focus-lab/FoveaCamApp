@@ -60,11 +60,11 @@ The plug pulses when traffic arrives, at most once a second and never with reduc
 The popup has a fixed size and keeps room for three participants, so up to three can come and go without moving a control. Its parts:
 
 - **Header**: connector switch, scope, address with an editable port, copy. A refused setting returns to its old value; the reason stands in red under the accessories. **Code** switches the token-guarded part of the Agent API (JavaScript, patches, hooks) for this launch; changing the scope or port switches it off again.
-- **Accessories**: kind, name, time connected, last operation and its age. `→` is a command it called, `←` one called on it. HTTP clients share the row `agent`, shown while they are active alone or once they are in the log. A click filters the log.
-- **Commands**: by owner, open sessions first. A struck-through name cannot be called now; its tooltip gives the reason. Only commands that need no arguments have a run button.
-- **Log**: `OperationLog.vue`, also the whole content of the log window. It follows the newest row until scrolled away or a row is opened; the chevron closes the rows and follows again. Failed rows are red and the fault count filters to them. A row expands to its arguments and its result, fault or progress. Clearing empties the view, not the log.
+- **Accessories**: kind, name, time connected, last operation and its age. `→` is a command it called, `←` one called on it. A running call shows Stop, a square inside its spinner. HTTP clients share the row `agent`, shown while they are active alone or once they are in the log. A click filters the log.
+- **Commands**: by owner, open sessions first. A struck-through name cannot be called now; its tooltip gives the reason. Only commands that need no arguments have a run button. One marked `moves` is armed by the first click and runs on the second within 3 s (`arm.ts`). A command that answers `busy` is struck through with that reason for 3 s. The section shows four whole lines; chevrons at its edge page through more.
+- **Log**: `OperationLog.vue`, also the whole content of the log window. It follows the newest row until scrolled away or a row is opened; the chevron closes the rows and follows again. Failed rows are red and the fault count filters to them; a `busy` answer is amber and not counted. A running row shows Stop, except `agent:*` operations, which main cannot cancel. A row expands to its arguments and its result, fault or progress. Clearing empties the view, not the log.
 
-`?connector=disabled|idle|error|agent|one|three|burst` on the virtual page (`app/scripts/virtual-mirror-link`) shows the popup without the app or hardware; add `&view=window` for the log window.
+`?connector=disabled|idle|error|agent|one|three|burst|platform|platforms` on the virtual page (`app/scripts/virtual-mirror-link`) shows the popup without the app or hardware; add `&view=window` for the log window. `?app=calibrate-extrinsic&sequence=absent|ambiguous|idle|limits|running|done` shows the [sequence strip](./calibrate-extrinsic.md#sequence-strip).
 
 ## Browser demo windows
 

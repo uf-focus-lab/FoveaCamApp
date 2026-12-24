@@ -73,20 +73,35 @@ export function participants({ apps, peers }: ConnectorState, log: readonly Oper
 export interface CommandGroup {
   owner: string;
   peer: boolean;
-  commands: { id: string; name: string; title: string; available: boolean; runnable: boolean }[];
+  commands: { id: string; name: string; title: string; available: boolean; runnable: boolean; moves: boolean }[];
 }
 
 export function commandGroups({ apps, peers }: ConnectorState): CommandGroup[] {
   const group = (peer: boolean) => ({ name: owner, commands }: { name: string; commands: CommandSummary[] }): CommandGroup => ({
     owner, peer,
-    commands: commands.map(({ name, description, unavailable, runnable }) => ({
-      id: `${owner}.${name}`, name, title: unavailable ?? description ?? "", available: unavailable === null, runnable,
+    commands: commands.map(({ name, description, unavailable, runnable, moves = false }) => ({
+      id: `${owner}.${name}`, name, title: unavailable ?? description ?? "", available: unavailable === null, runnable, moves,
     })),
   });
   return [...apps.map(group(false)), ...peers.map(group(true))].filter(({ commands }) => commands.length);
 }
 
-export const OPERATION_STATUS: Record<Operation["status"], Status> = { running: "pending", ok: "ok", error: "fault" };
+/** A call refused as busy ran nothing: worth a retry, not a fault. */
+export function operationStatus({ status, error }: Pick<Operation, "status" | "error">): Status {
+  if (status === "running") return "pending";
+  return status === "ok" ? "ok" : error?.code === "busy" ? "warning" : "fault";
+}
+
+/** Agent operations are logged but main cannot cancel them. */
+export const stoppable = ({ status, command }: Pick<Operation, "status" | "command">) => status === "running" && !command.startsWith("agent:");
+
+const HOLD_MS = 3000;
+/** Commands that just answered busy, with the reason; nothing tells when they are free again. */
+export function heldCommands(log: readonly Operation[], now: number): Map<string, string> {
+  return new Map(log.slice(-50)
+    .filter(({ t, error }) => error?.code === "busy" && now - t < HOLD_MS)
+    .map(({ command, error }) => [command, error!.message]));
+}
 
 export function formatDuration(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)} ms`;
