@@ -412,7 +412,12 @@ The limit at 80 Hz is the resonance itself. The sawtooth's fourth harmonic
 a 3 V, 80 Hz sawtooth varies by eye, axis and centre between about 0.07
 and 0.37 of the period. At 1 V it is 0.53 to 0.67. `scan()` keeps the fastest turns and the timing it
 found per eye, calibration, profile, requested period and shape, so a scan
-that moves only a volts centre reuses them. `axisRad` rotates a snake or raster.
+that moves only a volts centre reuses them. With `keepTurns` a raster of a kept period is
+drawn on the rows and turns last found for its rows and period, at any centre, size or
+axis, where the caps allow it: an edit in progress costs no search, and its residual
+reports what its own turns would leave less of. One such scan blends into the next with
+both running on (`Lane::inStep`), when they have one period, or two periods and one phase
+as the blend begins; other scans are joined at the start of a row. `axisRad` rotates a snake or raster.
 A ring's `cycles: [x, y]` (integers 1–16, default `[1, 1]`) and `phaseRad`
 make it a Lissajous figure, x `cos 2π·x·φ`, y `sin(2π·y·φ + phase)`; `[1, 2]`
 is a figure eight.
@@ -528,6 +533,11 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   `pulseUs` and strobe edges, `status`, and labels `slot` / `program`: a
   request's own labels, or for a visit its list index and the list's
   generation.
+- A repeating request starts once its lanes are on their path. By default it
+  skips each slot a transfer would cross; with `throughTransfers` it fires
+  through them until a lane faults, and `residualRad` is measured from the
+  path asked for instead of the planned transfer. Such a request beside
+  another of its cameras that has started, starts at once.
 - Per eye, `segments` is the commanded path and `atRise` / `atFall` the
   command at the strobe edges; `intended` is the reference, target plus
   shape, at the window's middle.

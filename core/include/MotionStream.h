@@ -100,6 +100,9 @@ struct Program {
   // How far the mirror may be from a row's line inside its sweep, d; 0: the
   // least that holds half of every row.
   double sweepToleranceD = 0;
+  // Draws `shape` on the rows and turns last found for its raster, at any
+  // centre, size or axis, where they draw it: nothing is searched.
+  bool keepTurns = false;
   // What is drawn of `shape` (Lane::closest), valid for one calibration and
   // profile.
   struct Prepared {
@@ -157,7 +160,9 @@ struct VisitRequest {
 
 // One trigger, or with `everyUs` one every `everyUs` from the first until
 // `count` have fired (0: until cancelled). A repeating trigger fires only
-// while its lanes are on their path, unless `always`.
+// while its lanes are on their path, unless `always`; with `throughTransfers`
+// it starts there, or at once beside such a request of its cameras that has,
+// and then fires on through the transfers between scans.
 struct ExposeRequest {
   uint8_t cameras = 0;
   uint32_t pulseUs = 0;
@@ -165,7 +170,7 @@ struct ExposeRequest {
   uint32_t afterSettleUs = 0;
   uint32_t everyUs = 0;
   uint32_t count = 0;
-  bool always = false;
+  bool always = false, throughTransfers = false;
   // The caller's labels, carried by its exposure records and events.
   uint32_t slot = ExposureEvent::UNLABELLED, program = ExposureEvent::UNLABELLED;
 };
@@ -510,7 +515,8 @@ private:
   // The planner's refusal of `ref` on eye `e`; fills `prepared` with what is
   // drawn of it.
   Refusal check(int e, Reference ref, std::optional<uint32_t> fastest,
-                std::optional<Program::Prepared> &prepared, double quality, bool scanTurns) const;
+                std::optional<Program::Prepared> &prepared, double quality, bool scanTurns,
+                bool keepTurns = false) const;
   Target resolve(const Aim &aim) const;
   // The lane's refusal of a target outside its range.
   Fault reach(int e, const Target &target) const;
@@ -532,6 +538,8 @@ private:
   };
   mutable std::mutex scansMtx_;
   mutable std::map<std::vector<double>, ScanMemo> scans_;
+  // The shape last found per eye, raster and period, wherever it was centred.
+  mutable std::map<std::vector<double>, Shape> turns_;
 
   mutable std::mutex configMtx_;
   CalibrationInput calibration_;

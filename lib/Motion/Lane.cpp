@@ -350,7 +350,8 @@ Series2 Lane::series(size_t i, double t) const {
     return swungThrough(s.swing, before, pointSeries(p.ref.target, row, t), from, s.onto, into,
                         gap);
   }
-  const Series2 next = approachSeries(p.ref, t, land);
+  const bool onward = p.blend && i > 0 && inStep(pieces_[i - 1].ref, p.ref, p.begin_us);
+  const Series2 next = onward ? referenceSeries(p.ref, t) : approachSeries(p.ref, t, land);
   if (!p.blend || i == 0 || t >= land)
     return next;
   const Series2 prev = series(i - 1, t) + ringsLeft(i - 1, double(p.begin_us), t);
@@ -538,6 +539,19 @@ bool Lane::decayFits(const Reference &ref, uint64_t begin, Vec2 x, Vec2 v, bool 
   return own && slew <= slewCap && accel <= accelCap;
 }
 
+// Scans of two periods are in step within this part of a period.
+constexpr double IN_STEP = 0.05;
+
+bool Lane::inStep(const Reference &from, const Reference &to, uint64_t begin) const {
+  if (!model_ || !config_.scan_turns || !stillRaster(from) || !stillRaster(to))
+    return false;
+  const double P = from.shape.period(), Q = to.shape.period();
+  if (P == Q)
+    return true;
+  const double apart = from.local(double(begin)) / P - to.local(double(begin)) / Q;
+  return from.shape.raster.rows == to.shape.raster.rows && std::fabs(std::remainder(apart, 1.0)) <= IN_STEP;
+}
+
 // A blend waits this long for one that keeps the margins.
 constexpr uint32_t PATIENCE_US = 64'000;
 // What a longer blend may use of what the paths it joins use.
@@ -555,7 +569,8 @@ bool Lane::blendFits(const Reference &ref, uint64_t begin, size_t prev, uint32_t
 bool Lane::blendKeeps(const Reference &ref, uint64_t begin, size_t prev, uint32_t nominal,
                       bool loose) const {
   const Limits &l = config_.limits;
-  const uint32_t T = onRow(ref, begin, nominal);
+  const bool onward = inStep(pieces_[prev].ref, ref, begin);
+  const uint32_t T = onward ? nominal : onRow(ref, begin, nominal);
   const double t0 = double(begin), land = t0 + T;
   const int n = std::min(300, std::max(32, int(T / 200)));
   const auto at = [&](int i) { return t0 + double(T) * i / n; };
@@ -565,13 +580,13 @@ bool Lane::blendKeeps(const Reference &ref, uint64_t begin, size_t prev, uint32_
   double use[5] = {}, rest = 0;
   // From outside the range, a blend may come back.
   double range = l.range_d;
-  const Landing landing = approaching(ref, t0, land) ? landingOn(ref, land) : Landing{};
+  const Landing landing = !onward && approaching(ref, t0, land) ? landingOn(ref, land) : Landing{};
   // The joined paths at each sample, which the second pass judges alone.
   std::vector<std::pair<Series2, Series2>> joined;
   joined.reserve(size_t(n) + 1);
   const auto within = [&](double t, Vec2 (&c)[5], bool sample) {
     const Series2 from = series(prev, t) + ringsLeft(prev, t0, t),
-                  to = approachSeries(ref, t, land, landing);
+                  to = onward ? referenceSeries(ref, t) : approachSeries(ref, t, land, landing);
     if (sample)
       joined.push_back({from, to});
     const Series s = blendStep(smooth_, Series::line((t - t0) / T, 1.0 / T));
@@ -748,7 +763,8 @@ void Lane::prime(size_t i) {
     p.blend = true;
     if (!p.sized)
       p.transfer_us = blendTime(p.ref, p.begin_us, i - 1);
-    p.transfer_us = onRow(p.ref, p.begin_us, p.transfer_us);
+    if (!inStep(pieces_[i - 1].ref, p.ref, p.begin_us))
+      p.transfer_us = onRow(p.ref, p.begin_us, p.transfer_us);
     p.primed = true;
     return;
   }

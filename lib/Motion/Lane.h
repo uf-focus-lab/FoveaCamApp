@@ -569,6 +569,10 @@ private:
   // raster, the landing row extended back in time, so no blank is inherited.
   Vec2 approach(const Reference &ref, double t_us, double land_us) const;
   Vec2 approachRate(const Reference &ref, double t_us, double land_us) const;
+  // Two scans in step at `begin_us`, of one period or at one phase of theirs:
+  // the lane blends from one to the other as both run on, with no approach to
+  // a row's start.
+  bool inStep(const Reference &from, const Reference &to, uint64_t begin_us) const;
   uint32_t onRow(const Reference &ref, uint64_t begin_us, uint32_t transfer_us) const;
   // How near a row's end a lane neither lands nor leaves: the fitted
   // segment there would span the turn too.

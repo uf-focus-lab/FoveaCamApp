@@ -198,6 +198,8 @@ declare module "core/Motion" {
     center?: Target;
     /** Snake/raster only: replaces blankUs/flybackUs/rampUs with minimum-time turns at the lane's limits (with a mirror record, input-shaped against its resonance); `periodUs` keeps exactly that period by lengthening the rows. Turns that do not fit it settle less and ring more, down to bang-bang arcs at the caps; where those do not fit either, the shape shrinks about its centre (ScanTiming.reach). */
     fastest?: boolean | { periodUs: number };
+    /** With a kept `fastest` period: draws the shape on the rows and turns last found for its raster, at any centre, size or axis, where the caps allow, and searches for its own otherwise. For an edit in progress: the timing stays, the residual reports the rest. */
+    keepTurns?: boolean;
     /** Distance from the drawn path, d, within which the sweeps are declared; default ScanTiming.toleranceD's rule. */
     sweepToleranceD?: number;
   }
@@ -228,12 +230,13 @@ declare module "core/Motion" {
     deadlineUs?: number;
   }
 
-  /** A repeating exposure: one trigger every `everyUs` (or at `rateHz`) from the first open until `count` have fired (default: until cancelled). It fires only while the lanes of its cameras have landed `afterSettleUs` before opening and stay on that path through the pulse; a slot that misses is skipped and does not count. `always` fires on every slot. */
+  /** A repeating exposure: one trigger every `everyUs` (or at `rateHz`) from the first open until `count` have fired (default: until cancelled). It fires only while the lanes of its cameras have landed `afterSettleUs` before opening and stay on that path through the pulse; a slot that misses is skipped and does not count. `throughTransfers` waits for that path only to start, not at all beside another such request of its cameras: from then on it fires through the transfers from one scan to the next, `residualRad` measured from the path asked for, until a lane faults. `always` fires on every slot. */
   export interface Repeating {
     everyUs?: number;
     rateHz?: number;
     count?: number;
     always?: boolean;
+    throughTransfers?: boolean;
     /** Labels carried by the records and exposure events, e.g. a raster batch (`slot`) of one plan (`program`); a new phase anchor is a new program. */
     slot?: number;
     program?: number;

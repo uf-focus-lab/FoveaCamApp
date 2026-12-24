@@ -1020,6 +1020,7 @@ private:
     for (int e = 0; e < 2; e++) {
       programs[e] = {Program::Kind::Scan, aim[e], shape, anchor, fastest};
       programs[e].sweepToleranceD = tolerance;
+      programs[e].keepTurns = program.Get("keepTurns").ToBoolean().Value();
     }
     return eyes;
   }
@@ -1146,8 +1147,9 @@ private:
         fail("count must be a whole number");
       r.count = uint32_t(count);
       r.always = o.Get("always").ToBoolean().Value();
-      if (!r.everyUs && (r.count || r.always))
-        fail("count and always apply to a repeating exposure");
+      r.throughTransfers = o.Get("throughTransfers").ToBoolean().Value();
+      if (!r.everyUs && (r.count || r.always || r.throughTransfers))
+        fail("count, always and throughTransfers apply to a repeating exposure");
       r.slot = labelOf(o, "slot");
       r.program = labelOf(o, "program");
       return Number::New(env, double(stream().expose(r)));

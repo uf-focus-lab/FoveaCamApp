@@ -515,6 +515,8 @@ struct Stream::Planner {
     bool unpaced = false;
     // A repeating trigger that may fire only while its lanes are on path.
     bool onPath = false;
+    // It fires through a transfer: its residual is from the path asked for.
+    bool through = false;
     // Its record arrived while it was still queued or in flight.
     bool recorded = false;
     uint32_t settleUs = 0;
@@ -545,6 +547,8 @@ struct Stream::Planner {
     uint32_t nextSlot = 0;
     // Triggers scheduled and not dropped since.
     uint32_t issued = 0;
+    // Its lanes were on their path at a slot, and have not faulted since.
+    bool started = false;
   };
 
   Stream &s;
@@ -1249,7 +1253,12 @@ struct Stream::Planner {
 
   void expose(const ExposeRequest &r, uint64_t requestId) {
     if (r.everyUs) {
-      repeats[requestId] = {r};
+      const bool beside = r.throughTransfers &&
+                          std::any_of(repeats.begin(), repeats.end(), [&](const auto &other) {
+                            return other.second.started && other.second.request.cameras == r.cameras;
+                          });
+      Repeat &repeat = repeats[requestId] = {r};
+      repeat.started = beside;
       return;
     }
     Trigger t;
@@ -1302,8 +1311,9 @@ struct Stream::Planner {
   // Whether every lane of `cameras` has landed `settleUs` before the window
   // opens and stays on that piece through it; nullopt while a lane's plan
   // does not reach its opening yet. A tour plans further moves behind its
-  // tail: its plan reaches the close.
-  std::optional<bool> onPath(uint8_t cameras, uint64_t open, uint32_t pulse, uint32_t settleUs) {
+  // tail: its plan reaches the close. `through` asks only for lanes that fly.
+  std::optional<bool> onPath(uint8_t cameras, uint64_t open, uint32_t pulse, uint32_t settleUs,
+                             bool through) {
     const Window w = commandWindow(open, pulse);
     for (int e = 0; e < 2; e++) {
       if (!(eyesOf(cameras) & (1 << e)))
@@ -1318,6 +1328,8 @@ struct Stream::Planner {
         return false;
       if ((touring ? w.close_us : w.open_us) > lane.tail().t_us)
         return std::nullopt;
+      if (through)
+        continue;
       const uint64_t landed = std::max(lane.landing(double(w.open_us)), lane.landing(double(w.close_us)));
       if (landed + settleUs > w.open_us)
         return false;
@@ -1343,9 +1355,10 @@ struct Stream::Planner {
           continue;
         }
         if (!q.always) {
-          const std::optional<bool> ok = onPath(q.cameras, open, q.pulseUs, q.afterSettleUs);
+          const std::optional<bool> ok = onPath(q.cameras, open, q.pulseUs, q.afterSettleUs, r.started);
           if (!ok)
             break;
+          r.started = *ok && q.throughTransfers;
           if (!*ok) {
             r.nextSlot++;
             continue;
@@ -1361,6 +1374,7 @@ struct Stream::Planner {
         t.program = q.program;
         t.openUs = open;
         t.onPath = !q.always;
+        t.through = r.started;
         t.settleUs = q.afterSettleUs;
         if (schedule(std::move(t)))
           r.issued++;
@@ -1377,7 +1391,7 @@ struct Stream::Planner {
     const double cut = now() + leadUs + TRIGGER_FREEZE_US;
     for (auto it = triggerPlan.begin(); it != triggerPlan.end();) {
       if (!it->onPath || double(it->openUs) < cut ||
-          onPath(it->cameras, it->openUs, it->pulseUs, it->settleUs).value_or(true)) {
+          onPath(it->cameras, it->openUs, it->pulseUs, it->settleUs, it->through).value_or(true)) {
         ++it;
         continue;
       }
@@ -3675,7 +3689,7 @@ struct Stream::Planner {
         if (rec.status == Status::Ok && reported && lane.modelled())
           for (const MirrorSample &m : eye.mirror)
             if (m.tUs >= open && m.tUs <= close) {
-              const Vec2 planned = std::isfinite(m.planned.x)
+              const Vec2 planned = std::isfinite(m.planned.x) && !t.through
                                        ? m.planned
                                        : lane.reference(*ref, double(m.tUs) - t.commandLeadUs);
               const auto angle = [&](Vec2 d) { return lane.config().model.angle(d / D_PER_VOLT); };
@@ -4052,12 +4066,23 @@ std::optional<std::vector<double>> scanKey(int e, uint64_t generation, Profile p
   return k;
 }
 
+// What the turns of a still raster belong to, whatever its centre, size and
+// axis.
+std::optional<std::vector<double>> turnsKey(int e, uint64_t generation, Profile profile,
+                                            const Reference &ref, std::optional<uint32_t> period) {
+  if (!period || !*period || ref.shape.kind != Shape::Kind::Raster || ref.target.kind == Target::Kind::Track)
+    return std::nullopt;
+  const Raster &r = ref.shape.raster;
+  return std::vector<double>{double(e), double(generation), double(profile), double(*period),
+                             double(r.rows), double(r.bidirectional)};
+}
+
 // Memo entries kept before the memo starts over.
 constexpr size_t SCAN_MEMOS = 256;
 
 Refusal Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
                       std::optional<Program::Prepared> &prepared, double quality,
-                      bool scanTurns) const {
+                      bool scanTurns, bool keepTurns) const {
   CalibrationInput calibration;
   Profile profile;
   {
@@ -4084,7 +4109,31 @@ Refusal Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
         return it->second.fault;
       }
     }
+    const auto turns = turnsKey(e, calibration.generation, profile, ref, fastest);
+    if (turns && keepTurns) {
+      std::optional<Shape> found;
+      {
+        std::scoped_lock lk(scansMtx_);
+        if (const auto it = turns_.find(*turns); it != turns_.end())
+          found = it->second;
+      }
+      if (found) {
+        Reference kept = ref;
+        kept.shape = *found;
+        kept.shape.raster.amp_x_rad = ref.shape.raster.amp_x_rad;
+        kept.shape.raster.amp_y_rad = ref.shape.raster.amp_y_rad;
+        kept.shape.raster.axis_rad = ref.shape.raster.axis_rad;
+        if (lane.drawable(kept) == Fault::None) {
+          ref.shape = kept.shape;
+          return Fault::None;
+        }
+      }
+    }
     const Fault f = lane.closest(ref, fastest);
+    if (turns && f == Fault::None) {
+      std::scoped_lock lk(scansMtx_);
+      turns_.insert_or_assign(*turns, ref.shape);
+    }
     if (key) {
       std::scoped_lock lk(scansMtx_);
       if (scans_.size() >= SCAN_MEMOS)
@@ -4202,7 +4251,7 @@ Refusal Stream::prepareScan(uint8_t eyes, Program (&programs)[2]) const {
     if (!(eyes & (1 << e)) || p.kind != Program::Kind::Scan)
       continue;
     const Reference ref{resolve(p.aim), p.shape, anchorFrom(p.phaseAnchorNs, clock_)};
-    if (const Refusal r = check(e, ref, p.fastestPeriodUs, p.prepared, 1, true);
+    if (const Refusal r = check(e, ref, p.fastestPeriodUs, p.prepared, 1, true, p.keepTurns);
         r.fault != Fault::None)
       return r;
     Program::Timed t;
