@@ -41,6 +41,9 @@ export function coerceRecordCompression(value: unknown): RecordCompression {
  *  (renderer-only consumer). */
 export const DEFAULT_PROJECTION_AUTO_CLOSE = true;
 
+/** Look for a newer release on GitHub daily (read by MAIN, packaged app only). */
+export const DEFAULT_UPDATE_CHECK = true;
+
 // --- profiler hover-card mode (GLOBAL; renderer-only, profiler graph panel) ---
 // The profiler node graph's hover-detail card behavior.
 

@@ -111,6 +111,8 @@ const projection_auto_close = await useConfigRef("projection_auto_close");
 // Profiler node-graph hover-card behavior. Same doc key the profiler window
 // reads live over the shared config doc.
 const profiler_hover_card = await useConfigRef("profiler_hover_card");
+// The packaged app looks for a newer release on GitHub daily.
+const update_check = await useConfigRef("update_check");
 const anaglyphCardList = computed(() => anaglyphCards(anaglyph_style.value));
 function selectAnaglyph(style: AnaglyphStyle): void {
   anaglyph_style.value = style;
@@ -803,6 +805,13 @@ onUnmounted(() => {
             <option value="follow">Follow cursor</option>
             <option value="corner">Snap to corner</option>
           </select>
+        </span>
+      </label>
+
+      <label class="row" title="Asks GitHub for the latest release once a day; sends only the app version. Nothing is downloaded. Applies live.">
+        <span class="label">Check for updates</span>
+        <span class="field">
+          <input type="checkbox" v-model="update_check" />
         </span>
       </label>
       </section>

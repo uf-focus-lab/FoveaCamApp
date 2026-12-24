@@ -1,5 +1,5 @@
 // A bridge that plays the connector hub: `?connector=disabled|idle|error|agent|one|three|burst|platform|platforms`,
-// with `&view=window` for the log window. Settings, code access and run buttons answer.
+// with `&view=window` for the log window and `&update=X.Y.Z` for the release mark. Settings, code access and run buttons answer.
 import type { FoveaBridge } from "../../electron/bridge";
 import type { AgentStatus } from "../../lib/agent/types";
 import { isRunning, NO_CONNECTOR } from "../../src/connector/model";
@@ -90,7 +90,11 @@ export function installConnectorFixture(bridge: FoveaBridge, name: string | null
   }
   if (scenario === "burst") setInterval(() => simulate("strip-1", "mirror-link.capture", 250), 400);
 
+  const update = new URLSearchParams(location.search).get("update");
   Object.assign(bridge, {
+    getAvailableUpdate: async () => update ? { version: update, url: "" } : null,
+    onUpdateAvailable: () => () => {},
+    openUpdatePage: async () => {},
     getConnectorState: async () => state,
     applyConnectorSettings: async patch => {
       if (patch.port === 1) {

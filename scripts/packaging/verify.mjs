@@ -64,12 +64,14 @@ for (const item of manifest.libraries) {
         const edges = execFileSync('otool', ['-arch', process.arch === 'arm64' ? 'arm64' : 'x86_64', '-L', physical], { encoding: 'utf8' });
         if (/^\s+\/(opt\/homebrew|usr\/local|Users)\//m.test(edges)) throw new Error(`External library reference: ${physical}\n${edges}`);
     } else if (process.platform === 'linux') {
-        const edges = execFileSync('ldd', [physical], { encoding: 'utf8' });
+        const needed = [...execFileSync('readelf', ['-d', physical], { encoding: 'utf8' }).matchAll(/\(NEEDED\).*?\[(.+?)\]/g)].map(m => m[1]);
+        const edges = execFileSync('ldd', [physical], { encoding: 'utf8', env: { ...process.env, LD_LIBRARY_PATH: '' } });
         if (edges.includes('not found')) throw new Error(edges);
         for (const line of edges.split('\n')) {
             const edge = line.match(/^\s*(\S+) => (\/\S+)/);
-            if (!edge) continue;
-            const system = /^(linux-vdso|ld-linux|ld64|lib(c|m|dl|pthread|rt|resolv|util|anl|nss_[a-z]+)\.so)/.test(edge[1]);
+            if (!edge || !needed.includes(edge[1])) continue;
+            // The same list as native-deps.py's system_library.
+            const system = /^(linux-vdso|ld-linux|ld64|lib(c|m|dl|pthread|rt|resolv|util|anl|nss_[a-z]+)\.so|lib(glib|gobject|gio|gmodule|gthread)-2\.0\.so)/.test(edge[1]);
             if (!system && !edge[2].startsWith(resolve(resources, 'app.asar.unpacked') + '/')) throw new Error(`Dependency escaped package: ${line}`);
         }
     }

@@ -44,7 +44,7 @@ for prebuilds in stage.rglob('prebuilds'):
             if entry.is_dir() and (not entry.name.startswith(node_platform + '-') or arch not in entry.name.split('-', 1)[1].split('+')):
                 shutil.rmtree(entry)
 
-# Supported Linux packages use the Ubuntu glibc baseline. Musl prebuilds in
+# Linux packages target glibc (floor: glibc-floor.py). Musl prebuilds in
 # the same npm package are incompatible and must not enter the linker scan.
 if system == 'Linux':
     for binary in stage.rglob('*.musl.node'):
@@ -65,7 +65,9 @@ def system_library(name):
     if system == 'Darwin':
         return name.startswith(('/System/Library/', '/usr/lib/'))
     if system == 'Linux':
-        return bool(re.match(r'^(linux-vdso|ld-linux|ld64|lib(c|m|dl|pthread|rt|resolv|util|anl|nss_[a-z]+)\.so)', Path(name).name))
+        # GLib too: Electron itself links the system one, and a second copy in the
+        # same process would have its own GObject type system. Keep verify.mjs in step.
+        return bool(re.match(r'^(linux-vdso|ld-linux|ld64|lib(c|m|dl|pthread|rt|resolv|util|anl|nss_[a-z]+)\.so|lib(glib|gobject|gio|gmodule|gthread)-2\.0\.so)', Path(name).name))
     return name.lower() in WINDOWS_SYSTEM or name.lower().startswith(('api-ms-win-', 'ext-ms-win-'))
 
 WINDOWS_SYSTEM = set('kernel32.dll user32.dll advapi32.dll shell32.dll ole32.dll oleaut32.dll uuid.dll ws2_32.dll bcrypt.dll ntdll.dll msvcrt.dll ucrtbase.dll version.dll setupapi.dll cfgmgr32.dll rpcrt4.dll shlwapi.dll gdi32.dll comdlg32.dll winmm.dll imm32.dll crypt32.dll secur32.dll dnsapi.dll iphlpapi.dll normaliz.dll powrprof.dll propsys.dll dwmapi.dll'.split())
@@ -96,13 +98,15 @@ def dependencies(source):
             result.append((name, found))
         return result
     if system == 'Linux':
-        if '(NEEDED)' not in run('readelf', '-d', source):
+        # Direct edges only: ldd also lists what the system libraries load.
+        needed = set(re.findall(r'\(NEEDED\).*?\[(.+?)\]', run('readelf', '-d', source)))
+        if not needed:
             return []
         output = run('ldd', source)
         if 'not found' in output:
             raise RuntimeError(f'Unresolved dependencies for {source}:\n{output}')
         return [(m.group(1), Path(m.group(2)).resolve()) for line in output.splitlines()
-                if (m := re.match(r'\s*(\S+) => (/\S+)', line)) and not system_library(m.group(1))]
+                if (m := re.match(r'\s*(\S+) => (/\S+)', line)) and m.group(1) in needed and not system_library(m.group(1))]
     output = run('dumpbin', '/dependents', source)
     result = []
     search = [source.parent] + [Path(p) for p in os.environ.get('PATH', '').split(os.pathsep) if p]
@@ -139,10 +143,16 @@ while queue:
     records[key] = {'source': key, 'sha256': digest(source), 'bundled': dest.relative_to(stage).as_posix(), 'dependencies': []}
     source_for[dest] = source
     # Homebrew's keg contains license files and package receipts. Debian has
-    # copyright notices under /usr/share/doc/<binary-package>/copyright.
+    # copyright notices under /usr/share/doc/<binary-package>/copyright, RPM
+    # distributions license files under /usr/share/licenses/<package>.
     if '/Cellar/' in key:
         keg = Path(key.split('/Cellar/')[0] + '/Cellar/' + '/'.join(key.split('/Cellar/')[1].split('/')[:2]))
         license_roots.add(keg)
+    elif system == 'Linux' and shutil.which('rpm') and not shutil.which('dpkg-query'):
+        try:
+            license_roots.add(Path('/usr/share/licenses') / run('rpm', '-qf', '--qf', '%{NAME}', source))
+        except subprocess.CalledProcessError:
+            pass
     elif system == 'Linux':
         try:
             owner = run('dpkg-query', '-S', source).split(': ', 1)[0].split(':')[0]
@@ -167,7 +177,7 @@ while queue:
             subprocess.run(['patchelf', '--replace-needed', name, target.name, str(dest)], check=True)
     if system == 'Darwin' and (dest.suffix == '.dylib' or dest.suffix == '.node'):
         subprocess.run(['install_name_tool', '-id', '@rpath/' + dest.name, str(dest)], check=True, stdout=subprocess.DEVNULL)
-    if system == 'Linux' and '(NEEDED)' in run('readelf', '-d', dest):
+    if system == 'Linux' and edges:
         relative = os.path.relpath(projected(libdir), projected(dest).parent)
         subprocess.run(['patchelf', '--set-rpath', '$ORIGIN' + ('/' + relative if relative != '.' else ''), str(dest)], check=True)
 

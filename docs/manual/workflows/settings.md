@@ -35,6 +35,7 @@ takes effect — **live**, or read once when an app starts.
 | **Calibration marker size** | Physical marker size, in millimetres, used by the calibration tools. | Live — a running **Extrinsic** or **Drift** window's marker-size slider moves with it |
 | **Calibration marker ratio** | Inner/outer marker ratio for calibration. | Live |
 | **Anaglyph style** | The left-eye / right-eye colors used for anaglyph 3D — pick one of four cards, see below. | Live — Disparity Scope's Anaglyph view and the recording Viewer's 3D mode |
+| **Check for updates** | Looks for a newer release on GitHub shortly after start and then once a day. When there is one, a download arrow appears in the title bar; click it to open the release page. Nothing is downloaded or installed for you, and only the app version is sent. | Live — installed app only |
 
 ### Anaglyph style
 

@@ -56,6 +56,7 @@ The title bar shows **FoveaCam Duo** followed by the app's name (for example, `F
 
 On the right side of the bar are these controls (present in every app, though some are inactive where an app does not support them):
 
+- **Update** arrow — appears only when a newer release exists; the tooltip names its version. Click it to open the release page in your browser.
 - **Connector** plug — accessories and other programs that control the app. Hollow is off, solid is on, blue with a number means that many accessories are connected. Click it to switch the connector on, copy its address, see what is connected and read the log of every operation. See [Connector](../workflows/connector.md).
 - **Record** button — a circle outline. See [Recording](#recording).
 - **Capture** button (camera icon, tooltip **Capture preview**) — opens or closes the app's capture-preview sub-window. It is greyed out and unclickable in apps that do not offer single-shot capture. See [Capture](#capture).
@@ -108,6 +109,7 @@ Press `Cmd/Ctrl-O`, or use **File ▸ Open Recording…**, to open a saved `.fca
 
 The application menu bar carries:
 
+- **Check for Updates…** (the **FoveaCam Duo** menu on macOS, the **File** menu on Windows/Linux) — looks for a newer release now. The daily check is a [setting](../workflows/settings.md#application-settings).
 - **File ▸ Open Recording…** (`Cmd/Ctrl-O`) and **Close** (`Cmd/Ctrl-W`, closes the current window).
 - **Edit** — standard editing commands.
 - **View ▸ Toggle Full Screen**. The title bar stays visible in full screen.

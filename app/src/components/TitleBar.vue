@@ -9,6 +9,7 @@ import { demoChromeHeight, demoChromeMode } from "../ui/window-chrome";
 import WindowChrome from "../ui/WindowChrome.vue";
 import ConnectorItem from "../connector/ConnectorItem.vue";
 import { overlay } from "./Overlay.vue";
+import UpdateItem from "./UpdateItem.vue";
 
 const props = defineProps<{
   title: string;
@@ -139,6 +140,7 @@ onUnmounted(() => {
     :home-button="!demoChrome && props.homeButton"
     @back-to-home="emit('back-to-home')"
   >
+    <UpdateItem />
     <ConnectorItem v-if="!hideConnector" />
     <slot />
     <template #overlay>

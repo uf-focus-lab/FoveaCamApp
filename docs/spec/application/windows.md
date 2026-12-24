@@ -203,6 +203,38 @@ instances. Settings / TeleCanvas windows are singleton, UNBOUND, orchestrator-fr
 window with no instance to back it. Main itself sets `FOVEA_DATA_PATH` for its own
 process (not just children) so its reused fs primitives resolve the store root.
 
+## Update check {#update-check}
+
+Sources: `app/lib/update-check.ts` (rules), `app/electron/update-check.ts` (MAIN),
+`app/src/components/UpdateItem.vue` (titlebar).
+
+The packaged app asks GitHub for the latest release 15 s after start and then every
+24 h. A dev run never asks. A launch with `--agent-api` asks only when
+`["config"].update_check` is stored as `true`; otherwise unset means on. Turning the
+setting off stops the timer; the menu's **Check for Updates…** works either way.
+
+What leaves the machine is one unauthenticated request, with no body, token, cookie,
+machine or user identifier:
+
+| Part | Value |
+| --- | --- |
+| Request | `GET https://api.github.com/repos/uf-focus-lab/FoveaCamApp/releases/latest`; a prerelease build reads `/releases?per_page=20` |
+| `User-Agent` | `FoveaCam-Duo/<app version>` |
+| `Accept` | `application/vnd.github+json` |
+| `If-None-Match` | the ETag of this run's previous answer, if any |
+
+The runtime adds only generic fetch headers (`accept-encoding`, `accept-language: *`,
+`sec-fetch-mode`). GitHub sees the IP address, as with any request.
+
+- Versions compare by semver precedence. A full release ignores prereleases; a
+  prerelease build is offered newer prereleases and full releases.
+- Offline, a 10 s timeout, a rate limit (403/429) or a malformed answer is
+  *unreachable*: silent for the daily check, a message for the menu's, and an update
+  found earlier stays shown. A 404 means nothing is released yet, so the app is current.
+- The page opens in the system browser only if it is under
+  `https://github.com/uf-focus-lab/FoveaCamApp/releases/`. Nothing is downloaded or
+  installed: the bundles are unsigned, so the user replaces the app.
+
 ## Push safety {#push-safety}
 
 A push to a dying window is correct to DROP, never fatal: `orchestrator:down` can

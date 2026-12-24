@@ -6,6 +6,10 @@ This workflow applies to local production desktop builds only. Docs previews and
 
 Stage in a private directory created with Python's `tempfile.mkdtemp(dir="/private/tmp", prefix="FoveaCam-install-")` and name the old bundle `previous.rollback`. After replacement always run `npm run package:verify -- --installed --prune-rollbacks`. This checks the installed copy against the packaged app and retains the two newest rollback builds. On verification failure restore the prior app.
 
+# Releases
+
+Only the owner releases. Set `version` in `app/package.json`, commit, tag that commit `vX.Y.Z` and push the tag; `.github/workflows/release.yml` builds, verifies and publishes every bundle. Never create or push a tag yourself. Follow `docs/spec/arch/releasing.md`.
+
 # Temporary rig data
 
 Run automated rig tests with `python3 scripts/rig-artifacts.py run COMMAND [ARGS...]`. Direct test recordings, frame dumps and scratch data to the absolute directory in `FOVEACAM_TEST_OUTPUT`. Finish recording and analysis before the command exits. The directory is deleted on success or failure. Keep only concise reports and requested deliverables outside it. For interactive tests remove your own dumps immediately after use. Never prune user recordings, calibration files, or handoff fixtures.

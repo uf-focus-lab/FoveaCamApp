@@ -14,6 +14,7 @@ import type { AgentStatus, AgentEnableOptions } from "../lib/agent/types";
 import type { OrchestratorDownReport } from "@lib/orchestrator/client";
 import type { ProbeCamera } from "@lib/orchestrator/probe";
 import type { TeleCanvasMode, TeleCanvasStatus, TeleCanvasTarget } from "@lib/telecanvas";
+import type { AvailableUpdate } from "@lib/update-check";
 import type { DecoderInspectorLayout } from "@lib/windows";
 export type { OrchestratorDownReport };
 export type { ProbeCamera };
@@ -78,6 +79,10 @@ export const bridgeInvokes = {
   exportJson: "dialog:export-json",
   /** Open dialog; the chosen file's text, or null when cancelled. */
   importJson: "dialog:import-json",
+  /** The newer release the last check found, or null. */
+  getAvailableUpdate: "update:get",
+  /** Open that release's page in the system browser. */
+  openUpdatePage: "update:open",
 } as const satisfies Record<string, keyof InvokeChannels>;
 
 export const bridgeSends = {
@@ -128,6 +133,7 @@ export const bridgeListens = {
   onViewerConfirmClose: "viewer:confirm-close",
   /** Wire-encoded document changes for this window's subscriptions. */
   onStoreChanged: "store:changed",
+  onUpdateAvailable: "update:available",
 } as const satisfies Record<string, keyof PushChannels>;
 
 type Invokers = {
@@ -182,6 +188,8 @@ export interface InvokeChannels {
   "store:trash": { args: [path: string[]]; ret: void };
   "dialog:export-json": { args: [defaultName: string, text: string]; ret: boolean };
   "dialog:import-json": { args: []; ret: string | null };
+  "update:get": { args: []; ret: AvailableUpdate | null };
+  "update:open": { args: []; ret: void };
 }
 
 /** Renderer→main signals; value is the argument tuple. */
@@ -218,4 +226,5 @@ export interface PushChannels {
   "app-session:active": [active: boolean];
   "viewer:confirm-close": [];
   "store:changed": [path: string[], value: string];
+  "update:available": [update: AvailableUpdate | null];
 }

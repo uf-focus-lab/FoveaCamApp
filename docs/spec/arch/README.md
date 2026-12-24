@@ -44,6 +44,7 @@ Keep the launcher responsive, isolate hardware ownership to the active app's eng
 6. [`recorder.md`](../orchestration/recorder.md) — the `.fcap` MCAP container (legacy `.fovea` readable), the standalone viewer, Python access.
 7. [`serial-protocol.md`](../controller/serial-protocol.md) — MEMS controller serial protocol 4.4.0.
 8. [Desktop packaging](./packaging.md) — package targets, dependencies and release verification.
+9. [Releasing](./releasing.md) — the tag that publishes a release, its assets and signing.
 
 ## Invariant glossary
 

@@ -17,6 +17,8 @@ export function installAppMenu(actions: {
   openSettings(): void;
   openConnector(): void;
   openRecording(): void;
+  /** Absent in an unpackaged app, which has no releases to compare with. */
+  checkForUpdates?(): void;
 }): void {
   app.setName("FoveaCam Duo");
   const appItem = (a: AppMeta): Electron.MenuItemConstructorOptions => ({
@@ -31,6 +33,10 @@ export function installAppMenu(actions: {
     accelerator: "CmdOrCtrl+,",
     click: () => actions.openSettings(),
   };
+  const { checkForUpdates } = actions;
+  const updateItem: Electron.MenuItemConstructorOptions[] = checkForUpdates
+    ? [{ label: "Check for Updates…", click: () => checkForUpdates() }]
+    : [];
   const template: Electron.MenuItemConstructorOptions[] = [
     ...(isMac
       ? [
@@ -38,6 +44,7 @@ export function installAppMenu(actions: {
             label: app.name,
             submenu: [
               { role: "about" },
+              ...updateItem,
               { type: "separator" },
               settingsItem,
               { type: "separator" },
@@ -56,7 +63,7 @@ export function installAppMenu(actions: {
       label: "File",
       submenu: [
         { label: "Open Recording…", accelerator: "CmdOrCtrl+O", click: () => actions.openRecording() },
-        ...(!isMac ? [{ type: "separator" as const }, settingsItem] : []),
+        ...(!isMac ? [{ type: "separator" as const }, settingsItem, ...updateItem] : []),
         { type: "separator" },
         { role: "close", accelerator: "CmdOrCtrl+W" },
       ],
