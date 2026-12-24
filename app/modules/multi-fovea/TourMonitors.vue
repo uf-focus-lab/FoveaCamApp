@@ -18,6 +18,7 @@ import type { MultiFoveaContract } from "./contract";
 import type { GalleryTarget } from "./gallery";
 import { mirrors } from "./mirror-paths";
 import { tourRates } from "./tour-rates";
+import { steadyFields } from "@src/composables/steady";
 import { useFreshExposures } from "./fresh-exposures";
 import { assignment, isAutoMono, toggleEye, transferEye } from "./target-assignment";
 
@@ -43,14 +44,14 @@ const scanPulse = computed(() => {
   try { return scanWindowUs(scheduledProfile(scan)).pulseUs; }
   catch { return 0; }
 });
-const rolling = computed(() => props.session.telemetry.rolling);
-const fresh = useFreshExposures(() => rolling.value.exposures);
+const rolling = steadyFields(() => props.session.telemetry.rolling);
+const fresh = useFreshExposures(() => rolling.exposures);
 const rates = computed(() => {
-  if (!props.definition || rolling.value.phase !== "running") return null;
-  const own = tourRates(rolling.value.exposures, props.definition.id);
+  if (!props.definition || rolling.phase !== "running") return null;
+  const own = tourRates(rolling.exposures, props.definition.id);
   return fresh.value ? own : { ...own, hz: null, maxGapMs: null };
 });
-const health = computed(() => rolling.value.motion);
+const health = computed(() => rolling.motion);
 const grant = useControllerGrant();
 const gains = computed(() => props.session.telemetry.foveaGains);
 const feeds = computed(() => mirrors.map(({ eye, color }) => {

@@ -36,6 +36,7 @@ import { defaultTarget, PROGRAM_LABEL, ROLLING_LIMITS } from "./planner/defaults
 import { loopRate } from "./tour-rates";
 import { lastOk, useFreshExposures } from "./fresh-exposures";
 import { useStalled } from "@src/composables/useStalled";
+import { steady, steadyFields } from "@src/composables/steady";
 import { streamFaultLines } from "@lib/orchestrator/stream-faults";
 import type { TargetDefinition } from "./planner/targets";
 import { assignment, isAutoMono, setAssignment, setAutoMono, type Assignment } from "./target-assignment";
@@ -44,10 +45,10 @@ import { assignMonoEyes } from "./planner/mono";
 const props = defineProps<{ session: Session<MultiFoveaContract>; center?: StreamPayload | null }>();
 const targets = defineModel<TargetDefinition[]>({ required: true });
 const { state, telemetry } = props.session;
-const status = computed(() => telemetry.rolling);
-const running = computed(() => status.value.phase === "running");
+const status = steadyFields(() => telemetry.rolling);
+const running = computed(() => status.phase === "running");
 const wideStalled = useStalled(() => running.value, () => props.center);
-const exposuresStalled = useStalled(() => running.value && targets.value.some(t => t.enabled), () => lastOk(status.value.exposures));
+const exposuresStalled = useStalled(() => running.value && targets.value.some(t => t.enabled), () => lastOk(status.exposures));
 const cameraFaults = computed(() => streamFaultLines(telemetry.streamFaults).map(f => f.title));
 const stalls = computed(() => [wideStalled.value && "No wide frames", exposuresStalled.value && "No exposures"].filter(Boolean));
 const { auto_select: autoSelect, auto_select_base_hz: baseHz, auto_select_stereo: stereo } = toRefs(state);
@@ -62,7 +63,7 @@ watchEffect(() => {
 const reseeding = ref(false);
 const EYE_TITLE: Record<string, string> = { stereo: "Stereo", L: "Left fovea", R: "Right fovea" };
 const tour = computed(() => {
-  const { phase, available, error: failed, fault, faultDetail } = status.value;
+  const { phase, available, error: failed, fault, faultDetail } = status;
   const reason = error.value || failed;
   if (!telemetry.ready && !reason && phase !== "fault")
     return { icon: "play", tone: "", title: "Starting", pending: true, run: undefined };
@@ -99,14 +100,14 @@ const dragAngle = computed(() => {
 const steeringInput = computed(() => {
   if (!dragAngle.value || !running.value || !current.value?.enabled || pending(current.value)) return;
   const id = current.value.id;
-  return { id, revision: status.value.revisions[id], angle: dragAngle.value };
+  return { id, revision: status.revisions[id], angle: dragAngle.value };
 });
 const seed = computed(() => current.value?.location.kind === "track" ? current.value.location.roi : null);
 const tracks = computed(() => targets.value.map(({ id, location, enabled }) => {
   if (!running.value || !enabled || location.kind !== "track") return;
-  const applied = status.value.targets.find(t => t.id === id);
+  const applied = status.targets.find(t => t.id === id);
   if (applied?.location.kind === "track" && applied.enabled && applied.location.kernel === location.kernel && deepEqual(applied.location.roi, location.roi))
-    return status.value.tracks.find(t => t.id === id);
+    return status.tracks.find(t => t.id === id);
 }));
 const track = computed(() => tracks.value[selected.value]);
 const reseedTitle = computed(() => !track.value ? "No applied track" : reseeding.value ? "Reseeding"
@@ -151,9 +152,9 @@ function setKernel(kernel: TrackingKernel | null) {
   if (track.value?.bbox) loc.roi = centeredBox(centerOf(track.value.bbox), loc.roi, frame.value);
   loc.kernel = kernel;
 }
-const vergence = computed(() => status.value.vergence?.find(v => v.id === selectedId.value));
-const freshExposures = useFreshExposures(() => status.value.exposures);
-const loopHz = computed(() => running.value && freshExposures.value ? loopRate(status.value.exposures) : null);
+const vergence = computed(() => status.vergence?.find(v => v.id === selectedId.value));
+const freshExposures = useFreshExposures(() => status.exposures);
+const loopHz = computed(() => running.value && freshExposures.value ? loopRate(status.exposures) : null);
 const vergenceLabel = computed(() => {
   if (drag.value) return "Hold";
   const status = vergence.value?.status;
@@ -188,7 +189,7 @@ watch(hover, (link, _, invalidate) => {
   raf = requestAnimationFrame(draw);
   invalidate(() => cancelAnimationFrame(raf));
 }, { flush: "post" });
-const rows = computed(() => targets.value.map((target, i) => ({
+const rows = steady(() => targets.value.map((target, i) => ({
   ...badges.value[i],
   label: target.label, eyes: target.eyes, enabled: target.enabled,
   hovered: hover.value?.id === target.id,
@@ -197,10 +198,10 @@ const rows = computed(() => targets.value.map((target, i) => ({
 })));
 type TileMark = { state: "fault" | "warning"; title: string };
 /** A target's fault, else what its last visit left. */
-const tileMarks = computed(() => targets.value.map(({ id, enabled }): TileMark | undefined => {
-  const fault = status.value.faults[id];
+const tileMarks = steady(() => targets.value.map(({ id, enabled }): TileMark | undefined => {
+  const fault = status.faults[id];
   if (fault) return { state: "fault", title: targetFaultTitle(fault) };
-  const residual = running.value && enabled ? status.value.hops?.[id]?.residual : null;
+  const residual = running.value && enabled ? status.hops?.[id]?.residual : null;
   if (residual && !residual.clean) return { state: "warning", title: residualTitle(residual) };
 }));
 const list = ref<HTMLElement>();
@@ -236,7 +237,7 @@ watch(detectorActive, () => selector.resetBindings(), { flush: "sync" });
 useAutoDetection(detectorActive, () => region.value ? props.center : null, found => {
   if (!region.value) return;
   selector.update(targets.value, found, {
-    frame: frame.value, field: region.value, tracks: status.value.tracks,
+    frame: frame.value, field: region.value, tracks: status.tracks,
     reseed: id => { void props.session.call("reseedRolling", { id }).catch(() => {}); },
     stereo: stereo.value, baseHz: baseHz.value,
   });
@@ -259,7 +260,7 @@ watch(() => props.center, payload => {
   if (!image) return;
   targets.value.forEach((t, i) => {
     const p = t.program;
-    const revision = status.value.revisions[t.id];
+    const revision = status.revisions[t.id];
     if (t.location.kind !== "fixed" || !t.enabled || revision === undefined || pending(t) ||
         p.kind !== "strip" || !p.autoAxis || (i === selected.value && drag.value)) {
       orientations.delete(t);

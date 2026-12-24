@@ -2,6 +2,7 @@
 import { computed, onScopeDispose, ref, shallowRef, toRaw, watch, type Ref } from "vue";
 import type { Session } from "@lib/orchestrator/client";
 import { deepEqual } from "@lib/store-patch";
+import { steady } from "@src/composables/steady";
 import { STEERING_TIMEOUT_MS, type SteeringInput, type MultiFoveaContract } from "./contract";
 import type { TargetDefinition } from "./planner/targets";
 
@@ -27,8 +28,9 @@ export function useRollingSync(
   let closed = false;
   onScopeDispose(() => { closed = true; clearTimeout(timer); });
 
+  const applied = steady(() => telemetry.rolling.targets);
   function pending(target: TargetDefinition) {
-    return [telemetry.rolling.targets, sending.value, awaiting.value?.sent, awaiting.value?.previous].some(roster =>
+    return [applied.value, sending.value, awaiting.value?.sent, awaiting.value?.previous].some(roster =>
       roster && !deepEqual(target, roster.find(t => t.id === target.id)));
   }
 

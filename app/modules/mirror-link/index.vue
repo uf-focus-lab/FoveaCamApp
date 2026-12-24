@@ -31,6 +31,7 @@ import { nodeId } from "@lib/orchestrator/graph-contract";
 import { streamFaultLines } from "@lib/orchestrator/stream-faults";
 import { useStalled } from "@src/composables/useStalled";
 import { useLocalEcho, withinPixel } from "@src/composables/liveInput";
+import { steadyFields } from "@src/composables/steady";
 import { useMirrorVoltRange } from "@src/components/controller-session";
 import Capture from "@src/capture";
 import Recording from "@src/record";
@@ -84,6 +85,8 @@ import {
 
 const session = useSession(mirrorLink, "mirror-link");
 const { state, telemetry } = session;
+/** Scan geometry, republished whole while a drag or an edit moves only part of it. */
+const geometry = steadyFields(() => telemetry);
 const eyes = ["L", "R"] as const;
 type Eye = typeof eyes[number];
 let lastScanEye: Eye = "L";
@@ -559,21 +562,21 @@ const scanStatusText = computed(() => {
 // stay open (spec §views). Whether to close comes from the session WITH the
 // path (`scan_path_closed`), so a mode/ratio write in flight never pairs the
 // old path with the new rule. Empty stays empty.
-const closedPath = computed(() => telemetry.scan_path_closed);
+const closedPath = computed(() => geometry.scan_path_closed);
 const closeIf = (path: readonly Pos[]): Pos[] =>
   closedPath.value && path.length > 1 ? [...path, path[0]] : [...path];
 const scanPath = computed(() => ({
-  L: closeIf(telemetry.scan_path.L),
-  R: closeIf(telemetry.scan_path.R),
+  L: closeIf(geometry.scan_path.L),
+  R: closeIf(geometry.scan_path.R),
 }));
 
 // The same path and its exposed windows in wide px, for the center view.
 const pathD = computed(() =>
-  polylinePath(telemetry.scan_path_px, closedPath.value),
+  polylinePath(geometry.scan_path_px, closedPath.value),
 );
-const flownD = computed(() => polylinePath(telemetry.scan_flown_px ?? [], false));
+const flownD = computed(() => polylinePath(geometry.scan_flown_px ?? [], false));
 const windowDs = computed(() =>
-  telemetry.scan_window_px.map((w) => polylinePath(w, false)),
+  geometry.scan_window_px.map((w) => polylinePath(w, false)),
 );
 
 /** A Stop during a start cancels it; the second click of a double click does nothing. */
@@ -916,7 +919,7 @@ const statusR = computed(() => ringStatus("R"));
                snake. The EXPOSED windows ride on top, emphasized — thicker,
                full opacity — and dashed with it while idle (spec §views). Empty
                uncalibrated. -->
-          <ScanZone v-if="telemetry.scan_zone_px" :corners="telemetry.scan_zone_px"
+          <ScanZone v-if="geometry.scan_zone_px" :corners="geometry.scan_zone_px"
             :color="THEME.C" :stroke="stroke" :active="scanning" :faint="!!flownD" />
           <path
             v-if="pathD"
@@ -1026,17 +1029,17 @@ const statusR = computed(() => ringStatus("R"));
         >
           <!-- The scan path asked for in volt space, faint under the flown one
                where they differ; the crosshair marks its CENTER (spec §views). -->
-          <ScanZone v-if="telemetry.scan_zone.L" :corners="telemetry.scan_zone.L"
-            :color="THEME.L" :stroke="voltRange * 0.012" :active="scanning" :faint="!!telemetry.scan_flown.L" />
+          <ScanZone v-if="geometry.scan_zone.L" :corners="geometry.scan_zone.L"
+            :color="THEME.L" :stroke="voltRange * 0.012" :active="scanning" :faint="!!geometry.scan_flown.L" />
           <Line2D
             v-else
             :data="scanPath.L"
             :color="THEME.L"
             :marker="null"
             :line-width="voltRange * 0.012"
-            :style="{ opacity: telemetry.scan_flown.L ? 0.35 : scanning ? 1 : 0.7 }"
+            :style="{ opacity: geometry.scan_flown.L ? 0.35 : scanning ? 1 : 0.7 }"
           />
-          <Line2D v-if="telemetry.scan_flown.L" :data="telemetry.scan_flown.L" :color="THEME.L" :marker="null"
+          <Line2D v-if="geometry.scan_flown.L" :data="geometry.scan_flown.L" :color="THEME.L" :marker="null"
             :line-width="voltRange * 0.012" />
         </PosPad>
       </section>
@@ -1110,17 +1113,17 @@ const statusR = computed(() => ringStatus("R"));
         >
           <!-- The scan path asked for in volt space, faint under the flown one
                where they differ; the crosshair marks its CENTER (spec §views). -->
-          <ScanZone v-if="telemetry.scan_zone.R" :corners="telemetry.scan_zone.R"
-            :color="THEME.R" :stroke="voltRange * 0.012" :active="scanning" :faint="!!telemetry.scan_flown.R" />
+          <ScanZone v-if="geometry.scan_zone.R" :corners="geometry.scan_zone.R"
+            :color="THEME.R" :stroke="voltRange * 0.012" :active="scanning" :faint="!!geometry.scan_flown.R" />
           <Line2D
             v-else
             :data="scanPath.R"
             :color="THEME.R"
             :marker="null"
             :line-width="voltRange * 0.012"
-            :style="{ opacity: telemetry.scan_flown.R ? 0.35 : scanning ? 1 : 0.7 }"
+            :style="{ opacity: geometry.scan_flown.R ? 0.35 : scanning ? 1 : 0.7 }"
           />
-          <Line2D v-if="telemetry.scan_flown.R" :data="telemetry.scan_flown.R" :color="THEME.R" :marker="null"
+          <Line2D v-if="geometry.scan_flown.R" :data="geometry.scan_flown.R" :color="THEME.R" :marker="null"
             :line-width="voltRange * 0.012" />
         </PosPad>
       </section>
@@ -1178,12 +1181,12 @@ const statusR = computed(() => ringStatus("R"));
           <div v-for="side in eyes" :key="side" class="scan-profile">
             <ScanPatternPane :locked="state.snake_lock[side]" :feedback="telemetry.snake_feedback[side]?.status"
               @lock="state.snake_lock = state.scan_synced ? { L: $event, R: $event } : { ...state.snake_lock, [side]: $event }"
-              :state="profiles[side]" :eye="side" :scope="telemetry.scan_scope?.[side]" :flying="telemetry.scan_eyes[side]"
-              :refused="telemetry.scan_refused[side]"
+              :state="profiles[side]" :eye="side" :scope="geometry.scan_scope?.[side]" :flying="geometry.scan_eyes[side]"
+              :refused="geometry.scan_refused[side]"
               :amplitude-default="telemetry.scan_amp_default" :amplitude-max="telemetry.scan_amp_max"
               :zigzag-amplitude-default="state.scan_synced ? telemetry.scan_zigzag_amp_default : telemetry.scan_zigzag_amp_default_eyes[side]" :zigzag-amplitude-max="telemetry.scan_zigzag_amp_max"
               :max-hz="scanControlLimit(side)"
-              :timed="telemetry.scan_eyes?.[side]?.exposure_mode === 'Timed'" @patch="patchScanProfile(side, $event)"
+              :timed="geometry.scan_eyes[side]?.exposure_mode === 'Timed'" @patch="patchScanProfile(side, $event)"
               @reset-amplitude="resetZigzagAmplitude(side, $event)" />
           </div>
           <div class="scan-divider">

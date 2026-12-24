@@ -35,6 +35,10 @@ A control shows its own value at once and sends the newest value once per animat
 
 A value written by a command and owned by the session goes through `useLocalEcho`: it reads as the newest edit until the session has answered it and the live value agrees. A value the session corrected shows once the edit is answered and its settle time has passed. State fields need no echo, since the client [drops older values](../orchestration/orchestrator-protocol.md#client).
 
+### Views of republished telemetry
+
+A session republishes a whole field when any part of it changes, and each message arrives as new objects. A view of a large field (MirrorLink's scan geometry, Multi Tracking's `rolling`) reads it through `steadyFields` from `app/src/composables/steady.ts`: equal parts keep their identity, so only the views of the parts that changed render again.
+
 ## Browser demo windows
 
 A demo starts in its document slot. Pointer or keyboard activation gives the root window ownership of its controls. Before activation, a transparent interaction layer catches the first click. When one root is active, other roots visibly prompt for activation. Activating a different root resets the previous root and closes its children.
