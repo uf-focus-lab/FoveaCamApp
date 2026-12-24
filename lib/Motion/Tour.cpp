@@ -105,8 +105,6 @@ void Tour::adopt(std::vector<Visit> visits) {
 void Tour::succeed(std::vector<Visit> visits) {
   const size_t place = visits_.empty() ? 0 : next_ % visits_.size();
   adopt(std::move(visits));
-  // Counted from the second round: its distortion is predicted once the
-  // edits rest, not for each of them (strayRound).
   next_ = visits_.size() + (place < visits_.size() ? place : 0);
 }
 
@@ -122,7 +120,7 @@ Fault Tour::start(std::vector<Visit> visits, bool repeat, uint64_t at) {
   }
   adopt(std::move(visits));
   repeat_ = repeat;
-  next_ = 0;
+  next_ = round_ = 0;
   dropped_ = next_id_;
   const uint64_t lag = std::max(trail(0), trail(1));
   // The eyes plan apart: a window planned later may open earlier, and only
@@ -183,7 +181,7 @@ void Tour::warm(int e) {
 }
 
 bool Tour::strayRound() const {
-  return visits_.empty() || (next_ - 1) / visits_.size() % STRAY_ROUNDS == 0;
+  return round_ % STRAY_ROUNDS == 0;
 }
 
 void Tour::Judge::start(const Mirror::Plant (&plant)[2], Vec2 rest, uint64_t from) {
@@ -582,6 +580,8 @@ Fault Tour::extend(uint64_t until) {
       leave = std::min(leave, std::max(free_[e], lane(e).earliest()));
     if (leave > until + ahead)
       break;
+    if (next_ && next_ % visits_.size() == 0)
+      round_++;
     next_++;
     if (plan(v)) {
       skips_ = 0;

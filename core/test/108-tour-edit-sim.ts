@@ -1,6 +1,6 @@
 // A target's strip edited while a two-strip tour runs, on the simulated rig's
-// lifted profile: its size changes 25 times a second for two seconds, then the
-// list loses a target and gets it back.
+// lifted profile: its size changes 25 times a second for four seconds, then
+// rests; then the list loses a target and gets it back.
 //
 // The tour goes on with each list behind the visits it has planned: every
 // visit opens Ok, no two are farther apart than in the tour left alone, and a
@@ -13,7 +13,7 @@ import { sleep } from "./support/sim.ts";
 
 const DEG = Math.PI / 180;
 const CODE_US = 20_000, READOUT_US = 9000;
-const EDITS = 50, EDIT_MS = 40, FLOWN_WITHIN_MS = 500;
+const EDITS = 100, REST_MS = 1500, EDIT_MS = 40, FLOWN_WITHIN_MS = 500;
 
 const rig = await openRig("lifted");
 const { m, sim } = rig;
@@ -51,6 +51,7 @@ try {
       sent.set(first, steadyNowNs());
       await sleep(Math.max(0, EDIT_MS - (performance.now() - t0)));
     }
+    await sleep(REST_MS);
   });
   const relisted = await during(async () => {
     await send([strip(B, 1)]);
@@ -58,7 +59,10 @@ try {
     await send([strip(A, 1), strip(B, 1)]);
     await sleep(1000);
   });
-  const waits = edited.records.filter(r => sent.has(r.visitId!)).map(r => Number(r.triggerNs! - sent.get(r.visitId!)!) / 1e6);
+  const waits = [...sent].flatMap(([visit, atNs]) => {
+    const flown = edited.records.find(r => r.visitId === visit);
+    return flown ? [Number(flown.triggerNs! - atNs) / 1e6] : [];
+  });
   for (const [name, d] of Object.entries({ still, edited, relisted }))
     console.log(`${name}: ${d.records.length} visits, ${d.perS.toFixed(1)}/s, longest gap ${d.longest.toFixed(1)} ms, ${d.records.filter(r => r.status !== "Ok").map(r => `${r.status} ${r.reason}`)}`);
   console.log(`${waits.length} sizes flown, ${Math.min(...waits).toFixed(0)}–${Math.max(...waits).toFixed(0)} ms after their edits; faults ${rig.faults.map(f => `${f.kind} ${f.detail}`)}`);

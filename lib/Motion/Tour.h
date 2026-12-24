@@ -188,6 +188,8 @@ private:
   bool search_ = true;
   bool repeat_ = false;
   size_t next_ = 0;
+  // Rounds since the tour started, its later lists' included.
+  size_t round_ = 0;
   uint64_t free_[2] = {0, 0};
   PerCamera readout_{}, seed_{}, busy_{};
   // Skips in a row, and the earliest ready time that would have kept one.
