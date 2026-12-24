@@ -1033,7 +1033,8 @@ Source: `app/modules/mirror-link/connector-commands.ts`. MirrorLink offers these
   flying, and sending its settings again takes the refusal back. While the eyes are linked both fly `L`, and an `R` patch is `eyes_linked`.
   `timeout` comes after 15 s.
 - **`startScan`** cancelled before the mirrors move, also during the planner's search, does
-  nothing; cancelled after, it stops the scan it started.
+  nothing; cancelled after, it stops the scan it started. The start listens between its
+  camera writes, so a cancel sent during them counts too.
 - **`capture`** uses only exposures that start after the call arrives, so a pattern shown
   before the call is in every frame. It does not wait for an edit: while one settles, or
   when one arrives during the shot, it fails with `settling` and saves nothing. The

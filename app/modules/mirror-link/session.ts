@@ -17,6 +17,7 @@ import { createAlternatingPipe, type AlternatingPipeSeam } from "@orchestrator/a
 import type { Brick } from "@orchestrator/brick";
 import { captureJsonReplacer } from "@lib/capture-preview";
 import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { setImmediate as yieldTurn } from "node:timers/promises";
 import { dirname, extname, isAbsolute, join } from "node:path";
 import type { DecoderInspection, DecoderInspectionRequest } from "@lib/decoder-inspection";
 import { samePsfSelection } from "@lib/decoder-psf";
@@ -981,11 +982,17 @@ export default function mirrorLinkSession(
       }
       const plans = { L: planFor("L"), R: planFor("R") };
       const cancelled = () => !scanAllowed || triple !== t || stopsPending > 0 || !!signal?.aborted;
+      // A Stop or a cancel sent during the synchronous register writes is
+      // received only once the event loop turns.
+      const leaveIfCancelled = async () => {
+        await yieldTurn();
+        if (cancelled()) throw new MotionStatusError({ kind: "cancelled" });
+      };
       resetRunStats();
       let streamed = false;
       try {
         await findTurns(EYES.map(side => ({ side, plan: plans[side], center: eyeCenter(side) })), { signal });
-        if (cancelled()) throw new MotionStatusError({ kind: "cancelled" });
+        await leaveIfCancelled();
         const referenceNs = hostNowNs() + START_LEAD_NS;
         const drawn = {} as Record<Eye, { applied: AppliedScan; center: Point2d; anchorNs: bigint }>;
         for (const side of EYES) {
@@ -1003,7 +1010,7 @@ export default function mirrorLinkSession(
           timings[side] = await armEye(side, t, drawn[side].applied.windows[0]!.pulseUs).catch(e => {
             throw new MotionStatusError({ kind: "exposure", eye: side, detail: errorLine(e) });
           });
-          if (cancelled()) throw new MotionStatusError({ kind: "cancelled" });
+          await leaveIfCancelled();
         }
         // The armed cameras' readouts space the windows.
         motion.lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
@@ -1024,7 +1031,7 @@ export default function mirrorLinkSession(
         syncScanPipes();
         for (const side of EYES) {
           await applyEyeGain(side, plans[side].mode);
-          if (cancelled()) throw new MotionStatusError({ kind: "cancelled" });
+          await leaveIfCancelled();
         }
         publishScanBlocked(null);
         publishReadouts();
