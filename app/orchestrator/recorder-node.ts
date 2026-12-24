@@ -17,7 +17,6 @@ import { resolve } from "node:path";
 import { registerWorkload, type WorkloadHandle } from "./metering.js";
 import { registerGraphWiring, type GraphWiring } from "./graph-topology.js";
 import { report } from "./diagnostics.js";
-import { FreqMeter } from "@lib/util/rolling";
 import type { StreamType, ContainerDtype } from "@lib/orchestrator/graph-contract.js";
 import type { StreamStats, FinalizeStats } from "./recorder/types.js";
 import type { ExposureRecord } from "core/Motion";
@@ -112,10 +111,22 @@ export interface StreamCounters {
   bytes: number;
 }
 
-/** Per-stream folding state kept on the main side (last-seen totals + fps). */
+/** Span the written-frame rate is averaged over. */
+export const FPS_WINDOW_MS = 2000;
+
+/** Per-stream folding state kept on the main side: last-seen totals, and the
+ *  written totals at the polls inside {@link FPS_WINDOW_MS}. */
 export interface StreamFold {
   prev: StreamCounters;
-  fps: FreqMeter;
+  polls: { atMs: number; written: number }[];
+}
+
+/** Written frames per second between the oldest and newest poll of the window. */
+function writtenRate(polls: StreamFold["polls"], atMs: number, written: number): number {
+  polls.push({ atMs, written });
+  while (polls.length > 2 && atMs - polls[0]!.atMs > FPS_WINDOW_MS) polls.shift();
+  const elapsedMs = atMs - polls[0]!.atMs;
+  return elapsedMs > 0 ? ((written - polls[0]!.written) * 1000) / elapsedMs : 0;
 }
 
 /** The recording-telemetry row shape the UI expects. */
@@ -128,6 +139,7 @@ export function foldStreamStats(
   meter: Pick<WorkloadHandle, "ingest" | "emit" | "drop">,
   folds: Map<string, StreamFold>,
   incoming: Record<string, StreamCounters>,
+  atMs: number = performance.now(),
 ): Record<string, RecorderStreamStats> {
   const out: Record<string, RecorderStreamStats> = {};
   for (const [name, next] of Object.entries(incoming)) {
@@ -135,7 +147,7 @@ export function foldStreamStats(
     if (!fold) {
       fold = {
         prev: { ingested: 0, dropped: 0, droppedQueue: 0, droppedRing: 0, written: 0, bytes: 0 },
-        fps: new FreqMeter(),
+        polls: [],
       };
       folds.set(name, fold);
     }
@@ -152,7 +164,6 @@ export function foldStreamStats(
     if (dDropRing) meter.drop("ring-recycled", dDropRing);
     if (dWritten) meter.emit("written", dWritten);
     if (dBytes) meter.emit("bytes", dBytes);
-    for (let i = 0; i < dWritten; i++) fold.fps.tick();
     fold.prev = next;
     out[name] = {
       frames: next.written,
@@ -160,7 +171,7 @@ export function foldStreamStats(
       droppedQueue: next.droppedQueue,
       droppedRing: next.droppedRing,
       bytes: next.bytes,
-      fps: fold.fps.value,
+      fps: writtenRate(fold.polls, atMs, next.written),
     };
   }
   return out;

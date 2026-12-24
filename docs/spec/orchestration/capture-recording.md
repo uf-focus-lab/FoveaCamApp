@@ -68,8 +68,9 @@ didn't restart it) leaves `read` forever NotYet — without the deadline the bur
 hangs and starves the single-threaded worker (Save never enables). On expiry the
 run is abandoned and rejected WITH per-port delivered counts (the stalled port is
 named), the host releases the acquired pipes, and `captureBusy` clears. Per-port
-progress posts are rate-limited (`PROGRESS_INTERVAL_MS`, 250ms) so a rig watcher
-sees which port stalls before the timeout.
+progress posts are rate-limited (`PROGRESS_INTERVAL_MS`, 250ms) and go to the
+orchestrator console only, never the alert tray, so a rig watcher sees which port
+stalls before the timeout.
 
 ### Accumulation semantics
 
@@ -127,7 +128,8 @@ stream while an `onWritten` listener is attached.
   immediately — no async stream-ended dance).
 - The `recorder/<session>` graph row + workload meter, fed by `foldStreamStats` over
   the brick's cumulative counters (same `StreamCounters` shape, same drop
-  attribution).
+  attribution). Each stream's `fps` is its own written frames over the elapsed time
+  of the last `FPS_WINDOW_MS`; streams are never summed.
 - The drained frame notices, fed to the [exposure join](#exposure-records) and `onWritten`.
 - The container-layout inputs (`schema.ts` constants + advert-verbatim channel
   metadata) — passed into the brick so `docs/schema` stays the single source of truth.

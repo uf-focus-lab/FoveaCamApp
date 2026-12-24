@@ -170,7 +170,7 @@ export function createCaptureNode(options: CaptureNodeOptions): CaptureNodeHandl
         const parts = Object.entries(msg.delivered)
           .map(([port, n]) => `${port} ${n ?? 0}/${port === "center" ? 1 : msg.expected}`)
           .join(", ");
-        return report("capture-node", `capture ${msg.runId} progress — ${parts}`);
+        return console.info(`[capture-node] capture ${msg.runId} progress — ${parts}`);
       }
       case "staged":
       case "published":

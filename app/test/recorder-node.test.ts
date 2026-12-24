@@ -110,6 +110,24 @@ describe("foldStreamStats (brick counters → meter deltas + UI stats)", () => {
     expect(out.a).toMatchObject({ frames: 5, bytes: 50 }); // retained truthfully
     expect(out.b).toMatchObject({ frames: 2, dropped: 1, bytes: 20 });
   });
+
+  it("reports each stream's own rate from frames that arrive a poll at a time", () => {
+    const folds = new Map<string, StreamFold>();
+    const written = (n: number): StreamCounters =>
+      ({ ingested: n, dropped: 0, droppedQueue: 0, droppedRing: 0, written: n, bytes: n });
+    const poll = (atMs: number, left: number, center: number) =>
+      foldStreamStats(fakeMeter(), folds, { left: written(left), center: written(center) }, atMs);
+
+    let out = poll(0, 0, 0);
+    expect(out.left!.fps).toBe(0);
+    for (let t = 250; t <= 5000; t += 250) out = poll(t, Math.floor(t * 0.05), Math.floor(t * 0.12));
+    expect(Math.abs(out.left!.fps - 50)).toBeLessThan(1);
+    expect(Math.abs(out.center!.fps - 120)).toBeLessThan(1);
+
+    for (let t = 5250; t <= 7500; t += 250) out = poll(t, 250, Math.floor(t * 0.12));
+    expect(out.left!.fps).toBe(0);
+    expect(Math.abs(out.center!.fps - 120)).toBeLessThan(1);
+  });
 });
 
 describe("channelMetadata (advert → VERBATIM channel metadata)", () => {
