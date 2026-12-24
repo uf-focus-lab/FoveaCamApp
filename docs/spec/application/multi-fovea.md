@@ -205,9 +205,9 @@ frames are shown as lost and feed no gain, vergence or object measurement.
 On the track's return its visits pick the samples up with no new list.
 
 An edited target's shapes are found off the orchestrator thread while the
-running tour flies on (`prepareVisits`). The tour in hand is sent first, then
-the newest one asked for meanwhile, so a drag faster than the search still
-moves the mirrors at the search's own rate.
+running tour flies on (`prepareVisits`). Each tour sent flies at least one
+visit (or 250 ms pass) before the newest one asked for meanwhile replaces it,
+so an edit in progress never starves the cameras.
 
 `auto_reorder` defaults to true. With three or more targets, the tour
 starts at the first target and visits the nearest remaining aim next. Off

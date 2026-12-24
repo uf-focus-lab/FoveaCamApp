@@ -40,6 +40,7 @@ import { nsToUs } from "@lib/util/time";
 const EYES = ["L", "R"] as const;
 const RECENT_EXPOSURES = 24;
 const TRACK_TELEMETRY_MS = 33;
+const FIRST_VISIT_MS = 250;
 const HEALTH_MS = 1_000;
 /** Deadline skips in a row that mark a target starved: its landing phase
  *  keeps missing the code boundary. */
@@ -64,6 +65,8 @@ export interface LiveRig {
   autoReorder?(): boolean;
   /** The tour's jump and quality, as sent with its visits. */
   tourJumps?(): Jumps;
+  /** How long an edit waits for the tour before it to fly a visit. */
+  firstVisitMs?: number;
   probe?(): MotionProbe | null;
   busy(): string | null;
   acquirePreviews(): Promise<void>;
@@ -230,6 +233,7 @@ export class RollingSession {
   private sentJumps?: Jumps;
   private sending?: Promise<void>;
   private tourDue = false;
+  private visitFlown = () => {};
   /** The newest full record per target and eye, for mirror paths. */
   private readonly latest = new Map<string, ExposureRecord>();
   /** Rounds in a row each target missed its code-boundary deadline. */
@@ -576,7 +580,8 @@ export class RollingSession {
     return { kind: "track", trackId: this.trackIdOf(target) };
   }
 
-  /** Sends the tour in hand, then the newest one asked for meanwhile. */
+  /** Sends the newest tour once the one before it has flown a visit: an edit
+   *  in progress never starves the cameras. */
   private sendTour(): Promise<void> {
     this.tourDue = true;
     return this.sending ??= this.sendTours();
@@ -584,11 +589,20 @@ export class RollingSession {
 
   private async sendTours() {
     while (this.tourDue) {
+      if (this.pending) await this.firstVisit();
       this.tourDue = false;
       try { await this.flyTour(); }
       catch (error) { report("multi-fovea", `Could not plan the tour (${String(error)})`, "error"); }
     }
     this.sending = undefined;
+  }
+
+  /** Until the sent tour's first visit, a fault, a stop, or `firstVisitMs`. */
+  private firstVisit(): Promise<void> {
+    return new Promise(resolve => {
+      const timer = setTimeout(resolve, this.deps.firstVisitMs ?? FIRST_VISIT_MS);
+      this.visitFlown = () => { clearTimeout(timer); resolve(); };
+    });
   }
 
   /** The steered and the tracked targets' tracks. */
@@ -754,6 +768,7 @@ export class RollingSession {
     if (pending && record.visitId >= pending.firstId) {
       this.accepted = pending;
       this.pending = undefined;
+      this.visitFlown();
       faults = this.refusalFaults();
       fault = null;
     }
@@ -834,6 +849,7 @@ export class RollingSession {
   }
 
   private faulted(fault: LeaseFault) {
+    this.visitFlown();
     const name = fault.source === "actuation" ? fault.detail
       : fault.source === "controller" ? fault.kind : fault.detail || fault.kind;
     const pending = this.pending;
@@ -960,6 +976,7 @@ export class RollingSession {
       this.latest.clear();
       this.skipStreaks.clear();
       this.accepted = this.pending = undefined;
+      this.visitFlown();
       this.refusals.clear();
       this.joined.clear();
       this.stopped = false;
