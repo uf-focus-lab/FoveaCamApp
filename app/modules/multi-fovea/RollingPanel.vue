@@ -76,7 +76,8 @@ const tour = computed(() => {
       : fault || stalls.value.length ? { icon: STATUS_ICON.warning!, tone: "warn" } : { icon: "stop", tone: "ok" }),
       title: [phase === "starting" ? "Starting · Stop tour" : "Stop tour", ...cameraFaults.value, ...stalls.value, fault && tourFaultTitle(fault, faultDetail)]
         .filter(Boolean).join(" · "), run: stop };
-  return { icon: "play", tone: reason && !held.value ? "warn" : "", title: reason ? "Start tour · " + reason : "Start tour", run: play };
+  return { icon: "play", tone: cameraFaults.value.length ? "danger" : reason && !held.value ? "warn" : "",
+    title: ["Start tour", ...cameraFaults.value, reason].filter(Boolean).join(" · "), run: play };
 });
 const frameWidth = computed(() => props.center?.shape[1] ?? 0);
 const frameHeight = computed(() => props.center?.shape[0] ?? 0);
@@ -343,7 +344,7 @@ async function reseed() {
   <section class="ui-controls native-controls desk">
     <div ref="scene" class="scene" :style="{ '--frame-ratio': frameRatio }">
       <div class="stage">
-        <RollingWide :payload="center" :frame="frame" :region="region" :steering-eyes="steeringEyes" :marks="marks" :selected="selected"
+        <RollingWide :payload="center" :faults="telemetry.streamFaults" :frame="frame" :region="region" :steering-eyes="steeringEyes" :marks="marks" :selected="selected"
           :paths="overlay" :hovered="hover?.id" :can-add="canAdd" @select="select" @place="place" @drag="drag = $event">
           <template #header>
             <UiButton icon="gallery" aria-label="Target gallery" title="Open target gallery" class="gallery" @click="gallery.open()" />

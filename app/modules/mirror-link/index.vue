@@ -62,6 +62,7 @@ import CheckerCaptureControls from "./CheckerCaptureControls.vue";
 import SampleGridOverlay from "./SampleGridOverlay.vue";
 import RingHistogram from "./RingHistogram.vue";
 import ScanPatternPane from "./ScanPatternPane.vue";
+import CameraFault from "./CameraFault.vue";
 import { residualTitle } from "./residual";
 import { scanMaxHz } from "./scan-controls";
 import { eyeScanPlan, nominalScan } from "./scan-program";
@@ -412,9 +413,9 @@ const starting = computed(() => !scanning.value && scanCall.value !== "stopScan"
   (scanCall.value === "startScan" || telemetry.scan_preparing));
 const stoppable = computed(() => scanning.value || starting.value);
 const preparing = computed(() => starting.value || telemetry.scan_preparing);
-/** One exposure window as `start–end` (ms) within the scan period. */
+/** One exposure window as `start…end` (ms) within the scan period. */
 const windowText = (w: { t_offset_us: number; pulse_us: number }) =>
-  `${ms(w.t_offset_us)}–${ms(w.t_offset_us + w.pulse_us)}`;
+  `${ms(w.t_offset_us)}…${ms(w.t_offset_us + w.pulse_us)}`;
 const windowsText = (windows: { t_offset_us: number; pulse_us: number }[]) =>
   windows.length > 2 ? `${windows.length} windows` : `${windows.map(windowText).join(" + ")} ms`;
 
@@ -442,6 +443,14 @@ const eyeExposure = (t: ScanTelemetry, side: "L" | "R") =>
     : `exposure ${ms(t.exposure_us[side])} ms`;
 const scanModeLabel = (t: ScanTelemetry) => patternLabel(t.mode);
 
+const percent = (fraction: number) => `${(fraction * 100).toFixed(1)}%`;
+const validText = (t: ScanTelemetry) => {
+  const { L, R } = telemetry.scan_eyes;
+  return L && R && percent(L.valid_fraction) !== percent(R.valid_fraction)
+    ? `L ${percent(L.valid_fraction)} R ${percent(R.valid_fraction)}`
+    : percent(t.valid_fraction);
+};
+
 const scanSummary = computed<{ text: string; tone: string; title: string }>(
   () => {
     if (starting.value) return { text: "preparing", tone: "muted", title: "Planning the mirror path" };
@@ -450,7 +459,7 @@ const scanSummary = computed<{ text: string; tone: string; title: string }>(
       const timed = t.exposure_mode === "Timed";
       const text =
         `${scanModeLabel(t)} · ${t.hz.toFixed(SCAN_HZ_DIGITS)} Hz · ${ms(t.period_us)} ms · ` +
-        `${windowsText(t.windows)} · ${(t.valid_fraction * 100).toFixed(1)}%` +
+        `${windowsText(t.windows)} · ${validText(t)}` +
         (timed ? " · timed" : "");
       const motion = telemetry.perf.motion;
       const p = motion.exposures;
@@ -868,6 +877,7 @@ const statusR = computed(() => ringStatus("R"));
           :invert="state.display_profiles.L.output_invert"
           :theme="THEME.L"
         >
+          <template #suffix><CameraFault role="L" :faults="telemetry.stream_faults" /></template>
           <CheckerSpots v-if="checkerReadouts.L?.ok" :readout="checkerReadouts.L" :hovered="hoveredL" />
           <SampleGridOverlay v-if="scanning && decoderKind('L') === 'pixels'" :readout="sampleReadoutL" :show-grid="eyeMode('L') !== 'ellipse' && sampleGridL" :hovered="hoveredL" :color="THEME.L" />
           <RingOverlay v-if="decoderKind('L') === 'pixels' && eyeMode('L') === 'ellipse'" :view="ringL" :color="THEME.L" />
@@ -893,6 +903,7 @@ const statusR = computed(() => ringStatus("R"));
           @update:model-value="dragInteraction.update"
           @pointercancel="dragInteraction.cancel"
         >
+          <template #suffix><CameraFault role="C" :faults="telemetry.stream_faults" /></template>
           <!-- Scan path: dashed + faint while idle (a preview), solid while
                active; closed for the ellipse, open for the sawtooth and the
                snake. The EXPOSED windows ride on top, emphasized — thicker,
@@ -979,6 +990,7 @@ const statusR = computed(() => ringStatus("R"));
           :invert="state.display_profiles.R.output_invert"
           :theme="THEME.R"
         >
+          <template #suffix><CameraFault role="R" :faults="telemetry.stream_faults" /></template>
           <CheckerSpots v-if="checkerReadouts.R?.ok" :readout="checkerReadouts.R" :hovered="hoveredR" />
           <SampleGridOverlay v-if="scanning && decoderKind('R') === 'pixels'" :readout="sampleReadoutR" :show-grid="eyeMode('R') !== 'ellipse' && sampleGridR" :hovered="hoveredR" :color="THEME.R" />
           <RingOverlay v-if="decoderKind('R') === 'pixels' && eyeMode('R') === 'ellipse'" :view="ringR" :color="THEME.R" />
@@ -1333,7 +1345,7 @@ const statusR = computed(() => ringStatus("R"));
     height: calc(var(--tile-width) * 3 / 4 + var(--camera-chrome));
     padding-top: var(--title-space);
   }
-  .stream { width: 100%; aspect-ratio: 4 / 3; margin-top: 0 !important; }
+  .stream { width: 100%; aspect-ratio: 4 / 3; margin-top: 0 !important; isolation: isolate; }
   .stream :deep(.title) {
     height: var(--title-space);
     line-height: var(--title-space);
@@ -1460,8 +1472,7 @@ const statusR = computed(() => ringStatus("R"));
 
 // ONE status vocabulary across the drawer (scan + vergence): `muted` = nothing
 // running, `ok` = healthy, `warn` = the operator must look, `fault` = a camera
-// is out; `dim` rides `ok`
-// for a deliberate, expected pause.
+// is out; `dim` rides `ok` for a deliberate, expected pause.
 .scan-status,
 .vergence-status {
   font-family: var(--font-mono);

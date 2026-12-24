@@ -856,7 +856,9 @@ When no OK record arrives for two periods, the session warns once per run; it na
 the trigger/strobe cabling only for an eye whose camera stream did start.
 `stream_faults[role]` is the device error of a camera whose stream failed
 ([stream faults](../orchestration/orchestrator-runtime.md#stream-faults)): the scan
-status turns into a red fault that names the camera, with the error in its tooltip.
+status turns into a red fault that names the camera, and a red error glyph covers that
+camera's view; both carry the error in their tooltip. When the eyes' valid windows differ
+the status gives both fractions.
 With no wide frame for 3 s the status is amber, **No wide frames** in its tooltip.
 `scan_eyes[eye].valid_fraction` and `scan_scope[eye].validFraction` are the planner's
 constant-speed share of the frame period (`fastest` says its turns are minimum-time).

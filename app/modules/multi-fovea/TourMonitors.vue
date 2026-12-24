@@ -7,6 +7,7 @@ import { payloadToMat, type Session, type StreamPayload } from "@lib/orchestrato
 import FrameView from "@src/components/FrameView.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
+import CameraFault from "@modules/mirror-link/CameraFault.vue";
 import VisitSlider from "./VisitSlider.vue";
 import TourScope from "./TourScope.vue";
 import { tourFaultTitle } from "./fault-title";
@@ -140,6 +141,7 @@ function toggleLink() {
       <div v-for="{ eye, color, enabled, unused, image, payload } in feeds" :key="eye" :data-eye="eye">
         <div class="feed" :data-eye="eye">
           <FrameView :mat="image" :snapshot-source="payload" :fullscreen="false" :overlay="false">
+            <template #suffix><CameraFault :role="eye" :faults="session.telemetry.streamFaults" /></template>
             <template #empty>
               <div v-if="unused" class="unused">Fovea unused</div>
             </template>

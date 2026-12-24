@@ -4,6 +4,9 @@ import { registerNodeReports } from "@orchestrator/native-probes";
 import { onReport } from "@orchestrator/diagnostics";
 import { watchStreamFaults } from "@orchestrator/stream-faults";
 import { streamFaultLines } from "@lib/orchestrator/stream-faults";
+import { createSSRApp, h } from "vue";
+import { renderToString } from "vue/server-renderer";
+import CameraFault from "@modules/mirror-link/CameraFault.vue";
 import type { NodeReport } from "@lib/orchestrator/graph-contract";
 
 const DEVICE = "[Aravis] arv_camera_start_acquisition: [AcquisitionStart] USB3Vision write_memory error (access-denied)";
@@ -38,5 +41,11 @@ describe("stream faults", () => {
     disposers.forEach(d => d());
     expect(published.at(-1)).toEqual({});
     unregister();
+  });
+
+  it("covers only the failed camera's view, with the device error in the tooltip", async () => {
+    const cover = (role: "L" | "R") => renderToString(createSSRApp({ render: () => h(CameraFault, { role, faults: { R: DEVICE } }) }));
+    expect(await cover("L")).not.toContain("camera-fault");
+    expect(await cover("R")).toContain(`title="Right camera failed: ${DEVICE}"`);
   });
 });

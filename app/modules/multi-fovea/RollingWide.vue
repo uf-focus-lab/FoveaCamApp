@@ -4,7 +4,9 @@ import { computed, onMounted, onUnmounted, ref, useTemplateRef, watch } from "vu
 import type { Point2d, Rect, Size } from "core/Geometry";
 import type { StreamPayload } from "@lib/orchestrator/client";
 import ElementSize from "@lib/element-size";
+import type { StreamFaults } from "@lib/orchestrator/stream-faults";
 import StreamView from "@src/components/StreamView.vue";
+import CameraFault from "@modules/mirror-link/CameraFault.vue";
 import type { RollingField } from "./planner/field";
 import type { OverlayPath } from "./mirror-paths";
 import { fieldOutline, badgePositions, calloutPosition, centerOf, centeredBox, fixedAim, foveaBox, seedBox, widePoint,
@@ -12,6 +14,7 @@ import { fieldOutline, badgePositions, calloutPosition, centerOf, centeredBox, f
 
 const props = defineProps<{
   payload?: StreamPayload | null;
+  faults: StreamFaults;
   region: RollingField | null;
   steeringEyes?: "L" | "R" | "stereo" | "either";
   frame: Size;
@@ -121,6 +124,7 @@ function place(point: Point2d | null) {
     @mousedown.capture="begin" @update:model-value="place">
     <template #title><slot name="header" /></template>
     <template #suffix>
+      <CameraFault role="C" :faults="faults" />
       <div ref="boundsNode" class="bounds">
         <div v-if="selectedBox && payload && !current.autoSelected" ref="tipNode" class="callout"
           :style="{ left: position.left + 'px', top: position.top + 'px', '--tint': current.color }"

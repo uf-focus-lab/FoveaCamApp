@@ -135,7 +135,8 @@ no Ok exposure (with a target enabled) or no wide frame has arrived for 3 s,
 with **No exposures** or **No wide frames** in its tooltip. A camera whose
 stream failed ([stream faults](../orchestration/orchestrator-runtime.md#stream-faults))
 turns the button into the red error icon, the camera and its device error in the
-tooltip; the tour flies on and Stop still works. Use the recorded target ID and revision for attribution.
+tooltip, and covers that camera's view with the same icon; the tour flies on and
+Stop still works. While stopped, the Start button is red with the same tooltip. Use the recorded target ID and revision for attribution.
 Display numbers can be reused.
 
 ### Tour {#tour}
