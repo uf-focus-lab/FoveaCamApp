@@ -16,8 +16,9 @@ import { DEFAULT_STEP_DEG, MIN_STEP_DEG, serpentine, steps, stepsWithin, type Bl
 /** An arm ends here when the platform names no limit of its own. */
 const MAX_ANGLE_DEG = 45;
 const STOP_TIMEOUT_MS = 2_000;
+const MOVE_LIMITS = { ackMs: 1_000, doneMs: 60_000 };
 /** Faults of a move after which the platform cannot be relied on for the next one. */
-const PLATFORM_LOST: readonly string[] = ["timeout", "busy", "peer_gone"];
+const PLATFORM_LOST: readonly string[] = ["no_ack", "timeout", "busy", "peer_gone"];
 const HOME: PlatformAngles = { pan: 0, tilt: 0 };
 
 type Axis = keyof PlatformAngles;
@@ -92,7 +93,7 @@ export function createPlatformSequence(deps: PlatformSequenceDeps) {
     const go = async (to: PlatformAngles) => {
       signal.throwIfAborted();
       try {
-        await deps.connectors().invoke(`${platform.name}.moveTo`, to, { signal });
+        await deps.connectors().invoke(`${platform.name}.moveTo`, to, { ...MOVE_LIMITS, signal });
       } catch (error) {
         const fault = connectorError(error);
         if (PLATFORM_LOST.includes(fault.code)) lost = fault;
@@ -109,7 +110,7 @@ export function createPlatformSequence(deps: PlatformSequenceDeps) {
         const fault = ending() ?? connectorError(error);
         report({ lastFault: { code: fault.code, message: fault.message } });
         if (platform.offers("stop") && connected())
-          await deps.connectors().invoke(`${platform.name}.stop`, undefined, { timeoutMs: STOP_TIMEOUT_MS }).catch(() => {});
+          await deps.connectors().invoke(`${platform.name}.stop`, undefined, { doneMs: STOP_TIMEOUT_MS }).catch(() => {});
         throw fault;
       } finally {
         running = null;
@@ -131,7 +132,7 @@ export function createPlatformSequence(deps: PlatformSequenceDeps) {
       return run("limits", ctx, async ({ platform, signal, go, pointFault, report }) => {
         report({ box: null });
         const limits = platform.offers("limits")
-          ? await deps.connectors().invoke<PlatformBox>(`${platform.name}.limits`, undefined, { timeoutMs: STOP_TIMEOUT_MS, signal })
+          ? await deps.connectors().invoke<PlatformBox>(`${platform.name}.limits`, undefined, { doneMs: STOP_TIMEOUT_MS, signal })
           : null;
         const box: PlatformBox = { pan: [0, 0], tilt: [0, 0] };
         let index = 0;

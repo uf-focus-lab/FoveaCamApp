@@ -98,7 +98,8 @@ platform with other signs works but its box reads mirrored.
 - **`stopSequence`** ends the running sequence and stops the platform.
 
 A sequence ends with `stopped`, `cancelled` when its caller leaves, or `peer_gone` when
-the platform disconnects. A `moveTo` that answers `timeout` or `busy` ends it too, since the
+the platform disconnects. A `moveTo` that is not acknowledged within 1 s (`no_ack`),
+not done 60 s later (`timeout`) or refused as `busy` ends it too, since the
 platform cannot be relied on for the next move; any other failed move, a lost marker or a
 failed capture ends only that arm or point. Samples taken so far stay, and a platform that
 offers `stop` is asked to stop. It does not start with `invalid_args`,
@@ -110,7 +111,7 @@ Progress goes to the caller as `{ phase, index, total, lastFault, box }`. `telem
 has `grid: { cols, rows, points }` in place of `total`: each point is
 `{ pan, tilt, state: "pending" | "sampled" | "skipped", fault? }` in the order walked, at most
 400, published when a point is done. A sequence takes minutes: call it with a
-`timeoutMs` that covers it, since a call that times out ends the sequence.
+`doneMs` that covers it (0 = no limit), since a call that times out ends the sequence.
 
 ### Sequence strip {#sequence-strip}
 

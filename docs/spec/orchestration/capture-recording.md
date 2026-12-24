@@ -281,14 +281,15 @@ drops the shot by throwing; an aborted `signal` drops it until the files are bei
 Source: `app/orchestrator/accessories.ts`
 
 At each capture and at recording start, the app asks every connected accessory that
-offers `describe` (in parallel, 500 ms each) and saves the answers keyed by accessory
+offers `describe` (in parallel, at most 500 ms each: 250 to acknowledge, 250 more to
+answer) and saves the answers keyed by accessory
 name. An accessory that fails is recorded as its fault:
 
 ```json
 { "version": 1, "mode": "shot", "tag": null, "note": "{\"seed\":7}",
   "requestedAt": 1798115000000, "requestedAtSteadyNs": "81234567890",
   "peers": { "strip": { "answer": { "seed": 7 } },
-             "table": { "fault": { "code": "timeout", "message": "No answer within 500 ms." } } } }
+             "table": { "fault": { "code": "timeout", "message": "Acknowledged but not completed within 250 ms." } } } }
 ```
 
 - **Capture**: `accessories.json` beside the images; a tagged raster shot saves one per

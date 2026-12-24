@@ -5,6 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Motion, Pose } from "core/Motion";
+import { ConnectorError } from "@lib/connector/types";
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import { MotionNode, setMotionNodeForTest, type MotionLease } from "@orchestrator/motion-node";
 import { setActiveController } from "@orchestrator/controller";
@@ -341,6 +342,21 @@ describe("platform sequences", () => {
     expect(stop).toHaveBeenCalledOnce();
     expect(telemetry.sequence).toMatchObject({ phase: "idle", lastFault: { code: "timeout" } });
     expect(telemetry.sequence.grid.points.every((p: any) => p.state === "pending")).toBe(true);
+  });
+
+  it("ends when the platform does not acknowledge a move", async () => {
+    const { run, accessories, stop } = await rig({ reach: 1 });
+    await run("findLimits", {});
+    const invoke = accessories.connectors.invoke;
+    const moves: unknown[] = [];
+    accessories.connectors.invoke = ((command: string, args: unknown, options: any) => {
+      if (command !== "table.moveTo") return invoke(command, args, options);
+      moves.push(options);
+      return Promise.reject(new ConnectorError("no_ack", "No acknowledgement."));
+    }) as typeof invoke;
+    expect(await run("runZigzag", { cols: 3, rows: 3 })).toEqual({ code: "no_ack" });
+    expect(moves).toEqual([expect.objectContaining({ ackMs: 1_000, doneMs: 60_000 })]);
+    expect(stop).toHaveBeenCalledOnce();
   });
 
   it("refuses a step too small to walk", async () => {

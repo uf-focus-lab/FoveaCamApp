@@ -12,7 +12,9 @@ import type { Serializable } from "../lib/orchestrator/protocol.js";
 import { hostNowNs } from "./time-align.js";
 
 export const DESCRIBE_COMMAND = "describe";
+/** To acknowledge and to answer together: half each. */
 export const DESCRIBE_TIMEOUT_MS = 500;
+const DESCRIBE_LIMITS = { ackMs: DESCRIBE_TIMEOUT_MS / 2, doneMs: DESCRIBE_TIMEOUT_MS / 2 };
 
 export type AccessoryAnswer = { answer: Serializable } | { fault: { code: string; message: string } };
 
@@ -31,7 +33,7 @@ export async function askAccessories(connectors: SessionConnectors): Promise<Acc
   const asked = { requestedAt: Date.now(), requestedAtSteadyNs: hostNowNs().toString() };
   const answers = await Promise.all(names.map(async (name): Promise<[string, AccessoryAnswer]> => {
     try {
-      return [name, { answer: await connectors.invoke<Serializable>(`${name}.${DESCRIBE_COMMAND}`, undefined, { timeoutMs: DESCRIBE_TIMEOUT_MS }) }];
+      return [name, { answer: await connectors.invoke<Serializable>(`${name}.${DESCRIBE_COMMAND}`, undefined, DESCRIBE_LIMITS) }];
     } catch (error) {
       const { code, message } = connectorError(error);
       return [name, { fault: { code, message } }];
