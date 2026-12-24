@@ -8,6 +8,8 @@ import type { Motion, Pose } from "core/Motion";
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import { MotionNode, setMotionNodeForTest, type MotionLease } from "@orchestrator/motion-node";
 import { setActiveController } from "@orchestrator/controller";
+import { hostNowNs } from "@orchestrator/time-align";
+import { fakeConnectors } from "./helpers/fake-connectors";
 import { createEndpointPair, flush } from "./fake-endpoint";
 import { makeFakeDevice, makeFakeMotion, settle, type FakeMotion } from "./helpers/fake-device";
 
@@ -16,8 +18,11 @@ type P = { x: number; y: number };
 const h = vi.hoisted(() => ({
   servo: null as null | { motion: unknown; stopped: boolean },
   writes: [] as Array<{ path: string; value: unknown }>,
-  frameTs: { L: 7_000n as bigint | null, R: null as bigint | null },
+  frameTs: { L: 5_000n, R: null } as Record<"L" | "R", bigint | null | undefined>,
   fit: null as unknown,
+  /** Where the platform holds the rig, how far the mirrors reach, and where the marker is hidden. */
+  world: { pan: 0, tilt: 0, reach: Infinity, hidden: (_pan: number, _tilt: number) => false },
+  detected: null as null | (() => void),
   saved: vi.fn(async (_results: unknown[]) => ({})),
 }));
 
@@ -32,12 +37,15 @@ vi.mock("@orchestrator/calibration", () => ({
   fitExtrinsicRegression: async () => h.fit,
   tripleConfigPath: async () => ["triples", "hash"],
 }));
+const beyondReach = () => Math.max(0, Math.max(Math.abs(h.world.pan), Math.abs(h.world.tilt)) - h.world.reach);
+
 vi.mock("@orchestrator/marker-tracker", () => ({
   startServo: (_l: unknown, _r: unknown, o: { motion: unknown }) => {
     const servo = { motion: o.motion, stopped: false };
     h.servo = servo;
     return {
       override: { left: null, right: null },
+      atLimit: () => beyondReach() > 0,
       stop: () => {
         servo.stopped = true;
       },
@@ -46,17 +54,23 @@ vi.mock("@orchestrator/marker-tracker", () => ({
 }));
 vi.mock("@orchestrator/marker-calibration", () => {
   const tracker = (role: string) => ({
-    target: { img_pts: [{ x: 1, y: 1 }], obj_pts: [{ x: 0, y: 0, z: 0 }] },
+    get target() {
+      return h.world.hidden(h.world.pan, h.world.tilt) ? null : { img_pts: [{ x: 1, y: 1 }], obj_pts: [{ x: 0, y: 0, z: 0 }] };
+    },
+    /** The simulated servo centres the marker as far as the mirrors reach. */
+    get centerRelative() {
+      return { x: beyondReach() / 10, y: 0 };
+    },
     centerAbsolute: { x: 0.1, y: 0.2 },
     otherTargets: [],
-    get frame() {
+    get detectedAtNs() {
       const ts = h.frameTs[role as "L" | "R"];
-      return ts === undefined ? null : { deviceTimestamp: ts, exposureMidpoint: ts === null ? null : ts - 2_000n };
+      return ts === undefined ? hostNowNs() : ts;
     },
   });
   return {
     createTrackerTriple: () => ({ L: tracker("L"), C: tracker("C"), R: tracker("R") }),
-    bindDetections: (_t: unknown, _taps: unknown, cb: () => void) => cb(),
+    bindDetections: (_t: unknown, _taps: unknown, cb: () => void) => { h.detected = cb; cb(); },
     detectionViews: () => ({ L: {}, C: {}, R: {} }),
     retarget: () => {},
     stopTriple: () => null,
@@ -132,7 +146,11 @@ async function setup() {
   };
   for (let i = 0; i < 10; i++) await flush();
   await settle();
+  const telemetry: Record<string, any> = {};
+  client.on(topic.telemetry("calibrate-extrinsic"), patch => Object.assign(telemetry, patch));
   return {
+    session,
+    telemetry,
     call: (cmd: string, arg?: unknown) => client.request(topic.command("calibrate-extrinsic", cmd), arg),
   };
 }
@@ -202,5 +220,119 @@ describe("calibrate-extrinsic actuation", () => {
     expect(h.writes.some((w) => w.path.endsWith(`/${results[0]!.id}`))).toBe(true);
     expect(results[0]!.fit).toBe(h.fit);
     expect(results[0]!.magnification).toBe(6);
+  });
+});
+
+describe("platform sequences", () => {
+  type Moves = Array<[number, number]>;
+  const HOME: [number, number] = [0, 0];
+
+  async function rig(options: { reach?: number; hidden?: (pan: number, tilt: number) => boolean; peers?: Record<string, Record<string, (args: any) => unknown>> } = {}) {
+    h.world = { pan: 0, tilt: 0, reach: options.reach ?? Infinity, hidden: options.hidden ?? (() => false) };
+    h.frameTs = { L: undefined, R: undefined };
+    const { session, telemetry, call } = await setup();
+    motion.setPose({ controllerUs: 0, left: eye({ x: 0, y: 0 }, { x: 0, y: 0 }), right: eye({ x: 0, y: 0 }, { x: 0, y: 0 }) });
+    const moves: Moves = [];
+    const stop = vi.fn();
+    const table = {
+      moveTo: ({ pan, tilt }: { pan: number; tilt: number }) => {
+        moves.push([pan, tilt]);
+        Object.assign(h.world, { pan, tilt });
+      },
+      stop,
+    };
+    const accessories = fakeConnectors(options.peers ?? { table });
+    session.connectors = accessories.connectors;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    setInterval(() => h.detected!(), 50);
+    /** Runs a command to its end over simulated time. */
+    const run = async (command: string, args?: unknown) => {
+      let outcome: { value?: any; code?: string } | null = null;
+      session.invokeCommand(command, args, { signal: new AbortController().signal, progress: () => {} }).then(
+        value => { outcome = { value }; }, error => { outcome = { code: error.code }; });
+      while (!outcome) await vi.advanceTimersByTimeAsync(50);
+      return outcome as { value?: any; code?: string };
+    };
+    const samples = () => (h.writes.at(-1)?.value as unknown[] | undefined)?.length ?? 0;
+    return { accessories, table, moves, stop, run, samples, session, telemetry, call };
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    h.world = { pan: 0, tilt: 0, reach: Infinity, hidden: () => false };
+    h.frameTs = { L: 5_000n, R: null };
+  });
+
+  it("names why a sample was not taken", async () => {
+    const { run, samples } = await rig({ reach: 3 });
+    expect(await run("capture")).toEqual({ value: { samples: 1 } });
+    h.world.pan = 4;
+    expect(await run("capture")).toEqual({ code: "servo_at_limit" });
+    h.world.hidden = () => true;
+    expect(await run("capture")).toEqual({ code: "no_marker" });
+    expect(samples()).toBe(1);
+  });
+
+  it("finds the box from the servo limit, a lost marker and the platform's own limit", async () => {
+    const { table, run, moves, accessories, telemetry } = await rig({ reach: 3, hidden: (pan) => pan < -2 });
+    accessories.join("table", { ...table, limits: () => ({ pan: [-10, 10], tilt: [-1, 10] }) });
+    expect(await run("findLimits", {})).toEqual({ value: { pan: [-2, 3], tilt: [-1, 3] } });
+    expect(moves.at(-1)).toEqual(HOME);
+    expect(telemetry.sequence).toMatchObject({ phase: "idle", box: { pan: [-2, 3], tilt: [-1, 3] } });
+  });
+
+  it("captures a serpentine grid in small moves and skips the point where the marker is lost", async () => {
+    const { run, moves, samples } = await rig({ reach: 2 });
+    await run("findLimits", {});
+    h.world.hidden = (pan, tilt) => pan === 0 && tilt === 2;
+    moves.length = 0;
+    const { value } = await run("runZigzag", { cols: 3, rows: 2 });
+    expect(value).toEqual({
+      captured: 5,
+      skipped: [{ index: 5, pan: 0, tilt: 2, fault: { code: "no_marker", message: expect.any(String) } }],
+    });
+    expect(samples()).toBe(5);
+    let from = HOME;
+    for (const to of moves) {
+      const home = to[0] === 0 && to[1] === 0;
+      if (!home) expect(Math.max(Math.abs(to[0] - from[0]), Math.abs(to[1] - from[1]))).toBeLessThanOrEqual(1);
+      from = to;
+    }
+  });
+
+  it("ends with peer_gone when the platform drops and keeps the samples", async () => {
+    const { run, samples, accessories, telemetry, moves, table } = await rig({ reach: 1 });
+    await run("findLimits", {});
+    moves.length = 0;
+    const { moveTo } = table;
+    accessories.join("table", { moveTo: (args) => {
+      if (samples() === 2) return new Promise(() => accessories.leave("table"));
+      return moveTo(args);
+    } });
+    expect(await run("runZigzag", { cols: 2, rows: 2 })).toEqual({ code: "peer_gone" });
+    expect(samples()).toBe(2);
+    expect(telemetry.sequence).toMatchObject({ phase: "idle", lastFault: { code: "peer_gone" } });
+  });
+
+  it("stops on request: the platform is stopped, samples stay and a second sequence was refused meanwhile", async () => {
+    const { run, samples, stop, session } = await rig({ reach: 1 });
+    expect(await run("runZigzag", { cols: 2, rows: 2 })).toEqual({ code: "no_box" });
+    await run("findLimits", {});
+    const zigzag = run("runZigzag", { cols: 4, rows: 4 });
+    while (samples() < 3) await vi.advanceTimersByTimeAsync(20);
+    await expect(session.invokeCommand("findLimits", {})).rejects.toMatchObject({ code: "busy" });
+    const stopping = run("stopSequence");
+    expect(await zigzag).toEqual({ code: "stopped" });
+    await stopping;
+    expect(stop).toHaveBeenCalledOnce();
+    expect(samples()).toBeLessThan(6);
+  });
+
+  it("needs exactly one platform", async () => {
+    const { run, accessories, table } = await rig({ peers: { strip: { show: () => null } } });
+    expect(await run("findLimits", {})).toEqual({ code: "no_platform" });
+    accessories.join("a", table);
+    accessories.join("b", table);
+    expect(await run("findLimits", {})).toEqual({ code: "ambiguous_platform" });
   });
 });

@@ -62,10 +62,18 @@ import type { Pose } from "core/Motion";
 import type { Point2d } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
 import { calibrateExtrinsic, type ExtrinsicRecord } from "./contract";
+import { ConnectorError } from "@lib/connector/types";
+import { until } from "@orchestrator/until";
+import { createPlatformSequence } from "./platform-sequence";
 import { computeFinStats, createDataSet, MIN_FIT_SAMPLES } from "./dataset";
 
 type Role = "L" | "C" | "R";
 const ORIGIN: Pos = { x: 0, y: 0 };
+/** Marker offset from the eye's image centre, as a fraction of the image, that counts as centred. */
+const CENTRED_OFFSET = 0.01;
+/** How long both markers stay centred before a platform move counts as settled. */
+const CENTRED_MS = 150;
+const SETTLE_TIMEOUT_MS = 5_000;
 const SCRATCH_PATH = ["tmp", "calibrate-extrinsic"];
 
 type Fit = Awaited<ReturnType<typeof fitExtrinsicRegression>>;
@@ -115,6 +123,7 @@ export default function calibrateExtrinsicSession(
 
     // Recording — the raw L/C/R sensor streams (spec §capture).
     const recording = createRawRecording({
+      connectors: () => s.connectors,
       id: "recorder/calibrate-extrinsic",
       broker,
       rawPipes,
@@ -179,6 +188,53 @@ export default function calibrateExtrinsicSession(
       servo = null;
     }
 
+    /** Why the markers are not a sample now: every one seen at or after `sinceNs`, both eyes centred. */
+    function sampleFault(sinceNs = 0n): ConnectorError | null {
+      if (!trackers || !servo) return new ConnectorError("not_ready", "The marker servo runs only in the Calibrate step.");
+      const { L, C, R } = trackers;
+      const fresh = detectionFresh();
+      const missing = (["L", "C", "R"] as const).filter(role => {
+        const { target, detectedAtNs } = trackers![role];
+        return !target || !fresh[role] || (sinceNs > 0n && (detectedAtNs ?? 0n) < sinceNs);
+      });
+      if (missing.length) return new ConnectorError("no_marker", `No marker on ${missing.join(", ")}.`);
+      const offsets = { L: L.centerRelative!, R: R.centerRelative! };
+      const off = (["L", "R"] as const).filter(eye => Math.hypot(offsets[eye].x, offsets[eye].y) > CENTRED_OFFSET);
+      if (!off.length) return null;
+      const limited = off.filter(eye => servo!.atLimit(eye));
+      return limited.length
+        ? new ConnectorError("servo_at_limit", `${limited.join(", ")} cannot turn far enough to centre the marker.`)
+        : new ConnectorError("not_settled", `The marker is not centred on ${off.join(", ")}.`);
+    }
+
+    /** Resolves once the markers, seen after this call, stayed centred; else rejects with why not. */
+    async function settle(signal: AbortSignal): Promise<void> {
+      const sinceNs = hostNowNs();
+      let centredAt: number | null = null;
+      let fault: ConnectorError | null = null;
+      try {
+        await until(() => {
+          const now = sampleFault(sinceNs);
+          if (now) {
+            fault = now;
+            centredAt = null;
+            return false;
+          }
+          return Date.now() - (centredAt ??= Date.now()) >= CENTRED_MS;
+        }, { timeoutMs: SETTLE_TIMEOUT_MS, waitingFor: "centred markers", signal });
+      } catch (error) {
+        throw signal.aborted ? error : fault ?? error;
+      }
+    }
+
+    const sequence = createPlatformSequence({
+      connectors: () => s.connectors,
+      blocked: () => trackers && servo ? null : "The marker servo runs only in the Calibrate step.",
+      settle,
+      capture: async () => void (await captureSample()),
+      publish: (sequence) => s.telemetry({ sequence }),
+    });
+
     /** Raw volts: the fit does not exist yet. The rig's lag comes with the
      *  controller, so a newly active controller re-applies it. */
     function calibrate(): void {
@@ -206,6 +262,7 @@ export default function calibrateExtrinsicSession(
      *  `step` call it directly since `s.setState` doesn't fire `watch` server-side. */
     function enterStep(step: "CAL" | "FIN" | "PRV"): void {
       stopServo();
+      if (step !== "CAL") void sequence.stop("The app left the Calibrate step.");
       if (!trackers || !motion) return;
       if (step === "CAL") {
         servo = startServo(trackers.L, trackers.R, {
@@ -259,6 +316,59 @@ export default function calibrateExtrinsicSession(
       fit = null;
       await write(SCRATCH_PATH, records);
       s.telemetry({ records, saved: false });
+    }
+
+    async function captureSample(): Promise<{ samples: number }> {
+      const fault = sampleFault();
+      if (fault) throw fault;
+      const { L, C, R } = trackers!;
+      // TOCTOU: SNAPSHOT every tracker-derived value BEFORE any await —
+      // the store read below yields, and the trackers keep ticking, so a
+      // mid-await retarget/loss would mix two frames into one record.
+      const targetL = L.target;
+      const targetC = C.target;
+      const targetR = R.target;
+      const centerAbsolute = C.centerAbsolute;
+      const otherTargets = [...C.otherTargets];
+      const targetIds = { ...s.state.targetId };
+      if (!undistort || !targetL || !targetC || !targetR || !centerAbsolute)
+        throw new ConnectorError("no_marker", "The markers were lost.");
+      // Pair the recorded image with the modelled mirror pose at the
+      // middle of the detection frame's exposure, falling back to the
+      // pose now when the motion thread has no pose for it.
+      const live = mirrorPose(motionNode().poseAt(hostNowNs()));
+      if (!live) throw new ConnectorError("no_pose", "The mirrors report no pose.");
+      const alignedVolt = (frameTs: bigint | null, side: "left" | "right"): Pos => {
+        const at = frameTs === null ? null : mirrorPose(motionNode().poseAt(frameTs));
+        return (at ?? live)[side];
+      };
+      const voltageL = alignedVolt(L.detectedAtNs, "left");
+      const voltageR = alignedVolt(R.detectedAtNs, "right");
+      const angle = undistort.angular([centerAbsolute], true)[0];
+      // The wide camera's view of the side markers (spec §capture-measurements),
+      // matched by per-eye target id; absent → center fallback.
+      const sideQuad = (id: number): Point2d[] | undefined => {
+        const d = otherTargets.find((o) => o.id === id);
+        return d ? d.slice(0, 4).map((p) => ({ x: p.x, y: p.y })) : undefined;
+      };
+      const side_pts = {
+        L: sideQuad(targetIds.L),
+        R: sideQuad(targetIds.R),
+      };
+      // The independently-adjustable marker sizes at capture.
+      const cfg = await read<MarkerConfig>(CONFIG_PATH, {});
+      const side_mm = cfg.cal_marker_size_mm ?? 60.0;
+      const marker = { side_mm, center_mm: side_mm * (cfg.cal_marker_ratio ?? 1.0) };
+      records = [
+        ...records,
+        {
+          L: { img_pts: targetL.img_pts, obj_pts: targetL.obj_pts, voltage: voltageL },
+          C: { img_pts: targetC.img_pts, obj_pts: targetC.obj_pts, angle, side_pts, marker },
+          R: { img_pts: targetR.img_pts, obj_pts: targetR.obj_pts, voltage: voltageR },
+        },
+      ];
+      await persistRecords();
+      return { samples: records.length };
     }
 
     // Resource-scoped activation (spec §teardown): two-stage acquire releases
@@ -421,6 +531,7 @@ export default function calibrateExtrinsicSession(
       scope.defer(() => taps.dispose());
       // Stops the servo before the trackers and the motion lease go.
       scope.defer(() => stopServo());
+      scope.defer(() => sequence.stop("The app closed."));
       monitor.done("trackers");
 
       enterStep(s.state.step);
@@ -438,6 +549,7 @@ export default function calibrateExtrinsicSession(
         captureCenter = null;
       });
       captureHelper = createCaptureHelper({
+        connectors: () => s.connectors,
         id: nodeId.win("calibrate-extrinsic", "capture"),
         broker,
         rawPipes,
@@ -484,6 +596,7 @@ export default function calibrateExtrinsicSession(
       activate: (scope) => activateSession(scope),
       idle() {
         fit = null;
+        sequence.reset();
         refusals.reset();
         s.resetTelemetry([
           "ready",
@@ -494,6 +607,7 @@ export default function calibrateExtrinsicSession(
           "mirror",
           "finalized",
           "fin",
+          "sequence",
         ]);
       },
       commands: {
@@ -510,57 +624,16 @@ export default function calibrateExtrinsicSession(
           s.setState("pidOverrideR", applyPidOverride(servo.override.right, command));
         },
         async capture() {
-          if (!trackers || !undistort) return;
-          const { L, C, R } = trackers;
-          // Frozen detections (camera loss) must not be capturable — every
-          // role's LAST detection must be fresh.
-          const fresh = detectionFresh();
-          if (!fresh.L || !fresh.C || !fresh.R) return;
-          // TOCTOU: SNAPSHOT every tracker-derived value BEFORE any await —
-          // the store read below yields, and the trackers keep ticking, so a
-          // mid-await retarget/loss would mix two frames into one record.
-          const targetL = L.target;
-          const targetC = C.target;
-          const targetR = R.target;
-          const centerAbsolute = C.centerAbsolute;
-          const otherTargets = [...C.otherTargets];
-          const targetIds = { ...s.state.targetId };
-          if (!targetL || !targetC || !targetR || !centerAbsolute) return;
-          // Pair the recorded image with the modelled mirror pose at the
-          // middle of the detection frame's exposure, falling back to the
-          // pose now when the motion thread has no pose for it.
-          const live = mirrorPose(motionNode().poseAt(hostNowNs()));
-          if (!live) return;
-          const alignedVolt = (frameTs: bigint | null, side: "left" | "right"): Pos => {
-            const at = frameTs === null ? null : mirrorPose(motionNode().poseAt(frameTs));
-            return (at ?? live)[side];
-          };
-          const voltageL = alignedVolt(L.frame?.exposureMidpoint ?? null, "left");
-          const voltageR = alignedVolt(R.frame?.exposureMidpoint ?? null, "right");
-          const angle = undistort.angular([centerAbsolute], true)[0];
-          // The wide camera's view of the side markers (spec §capture-measurements),
-          // matched by per-eye target id; absent → center fallback.
-          const sideQuad = (id: number): Point2d[] | undefined => {
-            const d = otherTargets.find((o) => o.id === id);
-            return d ? d.slice(0, 4).map((p) => ({ x: p.x, y: p.y })) : undefined;
-          };
-          const side_pts = {
-            L: sideQuad(targetIds.L),
-            R: sideQuad(targetIds.R),
-          };
-          // The independently-adjustable marker sizes at capture.
-          const cfg = await read<MarkerConfig>(CONFIG_PATH, {});
-          const side_mm = cfg.cal_marker_size_mm ?? 60.0;
-          const marker = { side_mm, center_mm: side_mm * (cfg.cal_marker_ratio ?? 1.0) };
-          records = [
-            ...records,
-            {
-              L: { img_pts: targetL.img_pts, obj_pts: targetL.obj_pts, voltage: voltageL },
-              C: { img_pts: targetC.img_pts, obj_pts: targetC.obj_pts, angle, side_pts, marker },
-              R: { img_pts: targetR.img_pts, obj_pts: targetR.obj_pts, voltage: voltageR },
-            },
-          ];
-          await persistRecords();
+          return captureSample();
+        },
+        async findLimits(options, ctx) {
+          return sequence.findLimits(options, ctx);
+        },
+        async runZigzag(options, ctx) {
+          return sequence.runZigzag(options, ctx);
+        },
+        async stopSequence() {
+          await sequence.stop();
         },
         async removeRecord({ index }) {
           records = records.filter((_, i) => i !== index);
@@ -685,7 +758,18 @@ export default function calibrateExtrinsicSession(
           retuneServo(); // debounced live restart
         },
       },
+      expose(state, telemetry) {
+        const calibrating = !telemetry.ready ? "the app is not ready" : state.step !== "CAL" ? "the app is not in the Calibrate step" : null;
+        const running = telemetry.sequence.phase !== "idle" ? "a calibration sequence is running" : null;
+        return {
+          capture: calibrating ?? running,
+          findLimits: calibrating ?? running,
+          runZigzag: calibrating ?? running ?? (telemetry.sequence.box ? null : "run findLimits first"),
+          stopSequence: null,
+        };
+      },
       busy() {
+        if (sequence.active) return "calibration sequence in progress";
         if (captureHelper?.capturing) return "capture in progress";
         if (recording.active) return "recording in progress";
         return null;

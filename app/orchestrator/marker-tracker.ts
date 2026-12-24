@@ -52,6 +52,7 @@ export class MarkerTracker {
   /** First-failure latch for the fitSubPix degradation report (per tracker). */
   private fitFailed = false;
   private _target: TrackerTarget | null = null;
+  private _detectedAtNs: bigint | null = null;
   private _otherTargets: MarkerDetectResult[] = [];
   // Implicit per-yield ref, released when superseded or on `stop()` — same
   // bookkeeping as calibrate-intrinsic's `latestMarker` (see that file's
@@ -69,6 +70,10 @@ export class MarkerTracker {
   }
   get target(): TrackerTarget | null {
     return this._target;
+  }
+  /** Middle of the exposure `target` was found in; null when the frame has no such time. */
+  get detectedAtNs(): bigint | null {
+    return this._detectedAtNs;
   }
   get otherTargets(): readonly MarkerDetectResult[] {
     return this._otherTargets;
@@ -210,6 +215,7 @@ export class MarkerTracker {
     }
     if (target !== null) {
       this._target = target;
+      this._detectedAtNs = detections.frame.exposureMidpoint;
       this.lostCount = 0;
     } else {
       this.lostCount++;
@@ -291,6 +297,8 @@ export interface Servo {
     left: PidNodeHandle<Pos> | null;
     right: PidNodeHandle<Pos> | null;
   };
+  /** The eye's last setpoint was held at the lane's range, or refused. */
+  atLimit(eye: "L" | "R"): boolean;
   /** Shortcut to each node's override slot (null for an absent eye). */
   readonly override: {
     left: OverrideSlot<Pos> | null;
@@ -389,7 +397,8 @@ export function startServo(
     const origin = originThunk?.() ?? { x: 0, y: 0 };
     const base = setpoint[side];
     const eye = side === "left" ? "L" : "R";
-    const next = stopAtRange(eye, outputOf(pidNode.step(() => control(base, error(side, tracker, base), origin, pid))));
+    const wanted = outputOf(pidNode.step(() => control(base, error(side, tracker, base), origin, pid)));
+    const next = stopAtRange(eye, wanted);
     if (!Number.isFinite(next.x) || !Number.isFinite(next.y)) return;
     try {
       motion.follow(eye, space === "angles" ? { angles: next } : { volts: next });
@@ -398,6 +407,7 @@ export function startServo(
       return;
     }
     setpoint[side] = next;
+    limited[eye] = next.x !== wanted.x || next.y !== wanted.y;
     if (refusing[eye]) {
       refusing[eye] = false;
       opts.onRefusal?.(eye, null);
@@ -411,6 +421,7 @@ export function startServo(
   }
 
   const refusing = { L: false, R: false };
+  const limited = { L: false, R: false };
   function refused(eye: "L" | "R", error: unknown): void {
     const first = !refusing[eye];
     refusing[eye] = true;
@@ -429,6 +440,7 @@ export function startServo(
 
   return {
     nodes: { left: nodeLeft, right: nodeRight },
+    atLimit: (eye) => limited[eye] || refusing[eye],
     override: {
       left: nodeLeft?.override ?? null,
       right: nodeRight?.override ?? null,

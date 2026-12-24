@@ -45,6 +45,24 @@ export type FinStats = {
   rmsR: number | null;
 };
 
+/** Degrees of the pan-tilt accessory that carries the rig, 0/0 where the operator zeroed it. */
+export type PlatformAngles = { pan: number; tilt: number };
+/** `[lowest, highest]` per axis. */
+export type PlatformBox = { pan: [number, number]; tilt: [number, number] };
+export type SequenceFault = { code: string; message: string };
+export type SkippedPoint = PlatformAngles & { index: number; fault: SequenceFault };
+export type PlatformSequence = {
+  phase: "idle" | "limits" | "zigzag";
+  /** Moves tried, or the grid point, from 1. */
+  index: number;
+  /** Grid points; null while the count is not known. */
+  total: number | null;
+  /** Of the last failed point or the sequence itself. */
+  lastFault: SequenceFault | null;
+  /** The angles both mirrors can follow; null until `findLimits` found them. */
+  box: PlatformBox | null;
+};
+
 export const calibrateExtrinsic = defineContract({
   state: {
     step: "CAL" as "CAL" | "FIN" | "PRV",
@@ -104,6 +122,7 @@ export const calibrateExtrinsic = defineContract({
       cursor_l: null as Point2d | null,
       cursor_r: null as Point2d | null,
     },
+    sequence: { phase: "idle", index: 0, total: null, lastFault: null, box: null } as PlatformSequence,
     // Recording.
     ...captureTelemetry(),
     ...recordingTelemetry(),
@@ -119,9 +138,15 @@ export const calibrateExtrinsic = defineContract({
      *  only meaningful in the CAL step (the only step running `startServo`). */
     pidOverrideL: pidOverrideCmd<Pos>(),
     pidOverrideR: pidOverrideCmd<Pos>(),
-    /** Record the currently-tracked L/C/R detections as one data point
-     *  (requires all three trackers to have a target). */
-    capture: cmd(),
+    /** Record the tracked L/C/R markers as one sample; `samples` counts it. Fails with
+     *  `no_marker`, `not_settled` or `servo_at_limit` instead of recording a bad one. */
+    capture: cmd<void, { samples: number }>(),
+    /** Move the platform out from centre along each axis until an eye cannot follow. `step` in degrees, default 1. */
+    findLimits: cmd<{ step?: number }, PlatformBox>(),
+    /** Capture a grid inside the box `findLimits` found; failed points are skipped. */
+    runZigzag: cmd<{ cols: number; rows: number; step?: number }, { captured: number; skipped: SkippedPoint[] }>(),
+    /** End the running sequence and stop the platform; the samples stay. */
+    stopSequence: cmd(),
     removeRecord: cmd<{ index: number }>(),
     clearRecords: cmd(),
     /** CAL -> FIN: also kicks off the L/R regression fit. */

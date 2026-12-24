@@ -54,6 +54,58 @@ magnification" for that record.
 The PRV preview maps angle → volt via `A2V.predict` (NOT the reverse), then round-trips
 each predicted volt back through V2A → angle → pixel for the wide-view overlay.
 
+A sample is recorded only when all three cameras see their marker and both eyes hold it
+centred (within 1 % of the image). `capture` otherwise fails and records nothing:
+
+| Fault | Meaning |
+| --- | --- |
+| `no_marker` | a camera sees no marker, or none seen recently enough |
+| `servo_at_limit` | the marker is off centre and the mirror cannot turn further |
+| `not_settled` | the marker is off centre |
+| `not_ready` | the app is not in the CAL step |
+| `no_pose` | the mirrors report no pose |
+
+## Platform sequences {#platform-sequences}
+
+Source: `app/modules/calibrate-extrinsic/platform-sequence.ts`
+
+A pan-tilt accessory that carries the rig can collect the samples. The markers stay
+still. The operator turns the platform until the markers are centred with the mirrors at
+rest, zeroes it there, and that is centre.
+
+The platform is the one connected accessory that offers `moveTo`:
+
+| Platform command | Meaning |
+| --- | --- |
+| `moveTo { pan, tilt }` | go to these angles, resolve at standstill, stop when cancelled |
+| `limits` (optional) | `{ pan: [min, max], tilt: [min, max] }` |
+| `stop` (optional) | stop now |
+
+Angles are degrees of the platform from its zero. Positive pan turns the rig to its own
+right, positive tilt turns it up. The app only hands angles back to the platform, so a
+platform with other signs works but its box reads mirrored.
+
+- **After each move** the app waits until the markers, seen in frames exposed after the
+  platform stopped, are centred for 150 ms. After 5 s the move fails with the capture
+  fault that holds then.
+- **`findLimits { step? }`** steps out from centre along +pan, -pan, +tilt and -tilt
+  (1 degree per step by default). An arm ends where a move fails or at the platform's
+  limit (45 degrees when it names none). The box is the last good angle of each arm.
+- **`runZigzag { cols, rows, step? }`** captures a grid over that box, rows alternating in
+  direction, in moves of at most `step` per axis so the eyes never lose the markers. A
+  point that fails is skipped with its fault. The next one starts from centre, where the
+  eyes find the markers again. It answers `{ captured, skipped: [{ index, pan, tilt, fault }] }`.
+- **`stopSequence`** ends the running sequence and stops the platform.
+
+A sequence ends with `stopped`, `cancelled` when its caller leaves, or `peer_gone` when
+the platform disconnects; samples taken so far stay. It does not start with
+`no_platform`, `ambiguous_platform`, `busy`, `not_ready`, or `no_box` for a grid before
+`findLimits`. Leaving CAL ends it. The fit stays with the operator.
+
+Progress goes to the caller and to `telemetry.sequence`
+`{ phase, index, total, lastFault, box }`. A sequence takes minutes: call it with a
+`timeoutMs` that covers it, since a call that times out ends the sequence.
+
 ## Persistence {#persistence}
 
 CAL records live in a scratch doc (`tmp/calibrate-extrinsic`) during the wizard. `confirm`
