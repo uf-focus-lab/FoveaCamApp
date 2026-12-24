@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 // Continuous input: every control shows its own value at once and sends the newest one once per frame.
 // spec: docs/spec/application/shared-ui.md#continuous-input
-import { computed, getCurrentScope, onScopeDispose, readonly, ref, shallowRef, watch, type WatchSource, type WritableComputedRef } from "vue";
+import { computed, getCurrentScope, onScopeDispose, shallowRef, watch, type WritableComputedRef } from "vue";
 
 /** A window that is hidden or covered mid-gesture stops its frames: the pending value leaves by then. */
 const FRAME_TIMEOUT_MS = 100;
@@ -98,17 +98,4 @@ export function useLocalEcho<T>(
       void submit(mine);
     },
   });
-}
-
-/** True from a change of `source` until it has rested for `restMs`. */
-export function useUnsettled(source: WatchSource | WatchSource[], restMs: number) {
-  const unsettled = ref(false);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  watch(source, () => {
-    clearTimeout(timer);
-    unsettled.value = true;
-    timer = setTimeout(() => { unsettled.value = false; }, restMs);
-  });
-  onScopeDispose(() => clearTimeout(timer));
-  return readonly(unsettled);
 }

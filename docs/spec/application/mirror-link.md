@@ -800,13 +800,13 @@ background suppression. Sawtooth's scope supports resizing or translating the no
 window within the sweep: ←/→ steps by 0.1% of the period (1% with Shift).
 Its commanded voltage trace and the applied timing remain available alongside
 the nominal window. Sawtooth has an axis dial like Ring, and no return control (the
-planner's turn is minimum-time). The timing row ends with three readouts, each "—" while
+planner's turn is minimum-time). The timing row ends with four readouts, each "—" while
 idle: **Valid** (the planner's valid fraction), **Ringing** (the largest predicted path
-error in the valid window, in fovea pixels, or mdeg without a fovea focal length) and
-**Amplitude** (flown as a share of the amplitude asked, rounded down). They read the
+error in the valid window, in fovea pixels, or mdeg without a fovea focal length),
+**Amplitude** (flown as a share of the amplitude asked, rounded down) and **Span** (the part
+of that amplitude the windows expose; never a warning by itself). They read the
 running scan (`scan_eyes`), also while an edit is pending or refused. From an edit until
-the settled scan flies (half a second after the last change, or while its turns are searched)
-the numbers are muted, a pending glyph takes the warning glyph's place, and the scan
+the settled scan flies (`scan_settling`) the numbers are muted, a pending glyph takes the warning glyph's place, and the scan
 status is muted with the same glyph. Ringing is amber
 (`--warn`) past the planner's scan tolerance and bold past 5 px, Amplitude amber below
 100%; either shows a warning glyph and turns the scan status amber, whose `title` carries

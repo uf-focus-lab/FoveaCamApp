@@ -173,7 +173,7 @@ function scanState(side) {
       mode: plan.mode, hz: plan.hz, amp_deg: profile.scan_amp, period_us: drawn.periodUs,
       windows: drawn.windows.map(m => ({ t_offset_us: m.tOffsetUs, pulse_us: m.pulseUs })),
       valid_fraction: drawn.validFraction, fastest: false,
-      residual: { reach: 1, errorRad: 0, errorPx: 0, settled: true, clean: true },
+      residual: { reach: 1, span: 1, errorRad: 0, errorPx: 0, settled: true, clean: true },
       exposure_mode: "TriggerWidth", exposure_us: { L: 0, R: 0 },
       frame_rate: { L: plan.hz, R: plan.hz }, mismatch: false, mismatch_reason: null,
     },
@@ -297,6 +297,8 @@ function currentSnapshot(side = inspectSide) {
 /** `?fault=LR`: the cameras whose streams failed. */
 const streamFaults = Object.fromEntries([...(params.get("fault") ?? "")].map(role => [role, "[Aravis] sample device error"]));
 
+let settling;
+
 function summary() {
   if (telemetry) return {
     ...telemetry,
@@ -312,6 +314,7 @@ function summary() {
     vergence_status: state.auto_vergence ? (scanning ? "paused: scanning" : "no calibration") : "off",
     target,
     stream_faults: streamFaults,
+    scan_settling: scanning && settling !== undefined,
     scan: scanning ? L.scan : null,
     scan_eyes: { L: scanning ? L.scan : null, R: scanning ? R.scan : null },
     scan_max_hz: connected ? { L: 120, R: 83.237 } : mirrorLink.telemetry.scan_max_hz,
@@ -405,7 +408,7 @@ window.foveaBridge = new Proxy({
     const { port1, port2 } = new MessageChannel();
     const ch = new Channel({ post: (data, transfer) => port1.postMessage(data, transfer ?? []),
       onMessage: fn => port1.onmessage = event => fn(event.data), close: () => port1.close() });
-    const fixture = sessionChannel(ch, name, { state, contract: mirrorLink, onWrite: () => emitTelemetry() });
+    const fixture = sessionChannel(ch, name, { state, contract: mirrorLink, onWrite: key => { if (key === "scan_profiles") settle(); emitTelemetry(); } });
     ch.on(topic.subscribe, ({ name: session }) => {
       if (session === name) {
         for (const [key, value] of Object.entries(state)) ch.emit(topic.state(name), { key, value });
@@ -429,6 +432,12 @@ window.foveaBridge = new Proxy({
       };
     }
     const { setState } = fixture;
+    /** An edit of a running scan settles as the session's does. */
+    const settle = () => {
+      if (!scanning || params.has("capture")) return;
+      clearTimeout(settling);
+      settling = setTimeout(() => { settling = undefined; emitTelemetry(); }, 300);
+    };
     const handle = (command, callback, preserveReplay = false) => ch.handle(topic.command(name, command), async arg => {
       const result = await callback(arg);
       emitTelemetry(preserveReplay);
@@ -478,8 +487,8 @@ window.foveaBridge = new Proxy({
       }
       setState("display_profiles", profiles);
     });
-    handle("steer", position => { target = position; });
-    handle("steerEye", ({ side, pos }) => { volt[side] = pos; });
+    handle("steer", position => { target = position; settle(); });
+    handle("steerEye", ({ side, pos }) => { volt[side] = pos; settle(); });
     handle("finishSteer", () => false);
     handle("setDecoderPsfVisible", ({ visible }) => {
       psfVisible = visible;

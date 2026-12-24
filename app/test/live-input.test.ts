@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { effectScope, nextTick, shallowRef } from "vue";
-import { frameLatest, useLocalEcho, useUnsettled } from "@src/composables/liveInput";
+import { frameLatest, useLocalEcho } from "@src/composables/liveInput";
 
 let frames: Map<number, () => void>;
 function runFrame() {
@@ -176,21 +176,5 @@ describe("useLocalEcho", () => {
     control.value = 2;
     await vi.runAllTimersAsync();
     expect(control.value).toBe(1);
-  });
-});
-
-describe("useUnsettled", () => {
-  it("holds from the first change until the source has rested", async () => {
-    vi.useFakeTimers();
-    const source = shallowRef(0);
-    const unsettled = effectScope().run(() => useUnsettled(source, 500))!;
-    expect(unsettled.value).toBe(false);
-    for (let i = 1; i <= 3; i++) {
-      source.value = i;
-      await vi.advanceTimersByTimeAsync(400);
-      expect(unsettled.value).toBe(true);
-    }
-    await vi.advanceTimersByTimeAsync(100);
-    expect(unsettled.value).toBe(false);
   });
 });

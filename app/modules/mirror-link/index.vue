@@ -30,7 +30,7 @@ import { useFrames, useSession, usePipeFrame } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { streamFaultLines } from "@lib/orchestrator/stream-faults";
 import { useStalled } from "@src/composables/useStalled";
-import { useLocalEcho, useUnsettled, withinPixel } from "@src/composables/liveInput";
+import { useLocalEcho, withinPixel } from "@src/composables/liveInput";
 import { steadyFields } from "@src/composables/steady";
 import { useMirrorVoltRange } from "@src/components/controller-session";
 import Capture from "@src/capture";
@@ -146,10 +146,8 @@ const dragInteraction = mirrorDragInteraction({
   finishSteer: () => { void session.call("finishSteer", undefined); },
 });
 onBeforeUnmount(dragInteraction.cancel);
-const padEdits = ref({ L: 0, R: 0 });
 function steerEye(side: "L" | "R", pos: { x: number; y: number } | null) {
   if (!pos) return;
-  padEdits.value[side]++;
   void session.call("steerEye", { side, pos });
 }
 
@@ -378,13 +376,8 @@ const checkerCounts = { L: checkerCount("L"), R: checkerCount("R") };
 const profileL = profileProxy("L");
 const profileR = profileProxy("R");
 const profiles = { L: profileL, R: profileR };
-/** Longer than the session's 300 ms settle, for the settled scan to be planned and published. */
-const SETTLED_MS = 500;
-const edited = (side: Eye) => useUnsettled([() => state.scan_profiles[side], () => target.value.x, () => target.value.y,
-  () => state.verge, () => state.shift, () => padEdits.value[side]], SETTLED_MS);
-const editedEyes = { L: edited("L"), R: edited("R") };
 /** The eye's scan follows an edit: its residual and valid window are not final. */
-const settling = (side: Eye) => !!telemetry.scan_eyes[side] && (editedEyes[side].value || telemetry.scan_preparing);
+const settling = (side: Eye) => !!telemetry.scan_eyes[side] && telemetry.scan_settling;
 function toggleScanSync() { void session.call("setScanLinked", { linked: !state.scan_synced, source: lastScanEye }); }
 
 const distance = computed(() => vergeToDistance(state.verge, state.baseline));

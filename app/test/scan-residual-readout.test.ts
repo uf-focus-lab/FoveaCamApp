@@ -56,6 +56,18 @@ describe("scan residual readout", () => {
   });
 });
 
+describe("scan span", () => {
+  const span = (value: number | null) => ({ ...residual(.4), span: value });
+  it("reads the exposed part without judging it, and a dash where it is not known", async () => {
+    const html = await render(span(.527), { span: true });
+    expect(html).toContain("52%");
+    expect(html).toMatch(/<span title="Exposed part of the sweep asked"/);
+    expect(await marks(span(.527))).toMatchObject({ glyph: false });
+    expect(await render(span(null), { span: true })).toMatch(/Span <b[^>]*>—</);
+    expect(await render(span(.5))).not.toContain("Exposed part");
+  });
+});
+
 describe("scan pattern pane", () => {
   const state = { ...DEFAULT_SCAN_PROFILE, scan_mode: "ellipse" as const };
   const pane = (props: object) => renderToString(createSSRApp({ render: () =>
@@ -70,7 +82,7 @@ describe("scan pattern pane", () => {
 
   it("reads nothing while idle", async () => {
     const html = await pane({});
-    expect(html.match(/<b[^>]*>—<\/b>/g)).toHaveLength(3);
+    expect(html.match(/<b[^>]*>—<\/b>/g)).toHaveLength(4);
     expect(html).toMatch(/state-glyph fault refusal hidden"/);
   });
 });
