@@ -82,6 +82,9 @@ underrun or a restart. Each underrun, restart and fault also reaches the
 orchestrator log: the first of a kind at once, later ones folded into one
 line per 10 s.
 
+`rolling` is a credited stream (`contract.streams`): a view receives each exposure record
+once, and after that its place in the list.
+
 ### Editing the roster
 
 **Add** creates a selected target at optical center. Click a numbered box or

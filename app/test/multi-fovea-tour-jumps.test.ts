@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { normalizeJumpMs, normalizeQuality, TOUR_PREFERENCES, tourJumps } from "@modules/multi-fovea/planner/jumps";
 import { persistState } from "@orchestrator/persist-keys";
 
@@ -32,15 +32,21 @@ describe("multi-fovea tour jump", () => {
     expect(normalizeQuality("x")).toBe(1);
   });
 
-  it("restores the saved jump and quality and saves each edit normalized", async () => {
+  it("restores the saved jump and quality and saves the edits normalized, once", async () => {
+    vi.useFakeTimers();
     const s = fakeSession();
     const store = fakeStore({ tour_jump_ms: 3, tour_quality: 0.4 });
-    await persistState(s, store, TOUR_PREFERENCES, { tour_jump_ms: normalizeJumpMs, tour_quality: normalizeQuality }).load();
+    const update = vi.spyOn(store, "update");
+    const persisted = persistState(s, store, TOUR_PREFERENCES, { tour_jump_ms: normalizeJumpMs, tour_quality: normalizeQuality });
+    await persisted.load();
     expect(s.state).toEqual({ tour_jump_ms: 3, tour_quality: 0.4 });
     s.edit("tour_quality", 5);
     s.edit("tour_jump_ms", 0);
-    await Promise.resolve();
     expect(s.state).toEqual({ tour_jump_ms: 0, tour_quality: 1 });
+    expect(update).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(300);
+    expect(update).toHaveBeenCalledTimes(1);
     expect(store.saved).toEqual({ tour_jump_ms: 0, tour_quality: 1 });
+    vi.useRealTimers();
   });
 });

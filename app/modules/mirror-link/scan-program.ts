@@ -166,6 +166,18 @@ export function appliedScan(plan: EyeScanPlan, timing: ScanTiming, readoutUs = 0
   return { plan, timing, periodUs, sweeps, windows, validFraction: timing.validFraction * timing.periodUs / periodUs };
 }
 
+/** One controller tick: windows closer than this are the same window. */
+const TICK_US = 50;
+
+/** `next` with the windows of `previous` where they are the same, so an edit
+ *  that leaves the exposures alone leaves their requests, arming and pipes. */
+export function keepWindows(previous: AppliedScan, next: AppliedScan): AppliedScan {
+  const kept = previous.periodUs === next.periodUs && previous.windows.length === next.windows.length &&
+    previous.windows.every((w, i) => Math.abs(w.tOffsetUs - next.windows[i]!.tOffsetUs) <= TICK_US &&
+      Math.abs(w.pulseUs - next.windows[i]!.pulseUs) <= TICK_US);
+  return kept ? { ...next, windows: previous.windows } : next;
+}
+
 const EXACT = { fastest: false, reach: 1, toleranceD: 0, residualD: 0, residualRad: 0 };
 
 /** What the drawing assumes before the planner answers: the authored rows,

@@ -62,6 +62,7 @@ function fakeTiming(program: Program) {
 
 const ctl = vi.hoisted(() => ({
   preferences: {} as Record<string, unknown>,
+  saves: 0,
   intrinsicFov: {} as Record<string, number>,
   controller: null as null | { connected: boolean; serialNumber?: string },
   /** Every lease call, in order: follow / scan / expose / release. */
@@ -307,6 +308,7 @@ vi.mock("@orchestrator/raw-pipe", () => ({
 vi.mock("@orchestrator/store-hub", () => ({
   read: async () => structuredClone(ctl.preferences),
   update: async (_path: unknown, patch: Record<string, unknown>) => {
+    ctl.saves++;
     Object.assign(ctl.preferences, structuredClone(patch));
   },
 }));
@@ -602,10 +604,22 @@ async function harness(
     (session.state as Record<string, unknown>)[k] = v;
   session.subscribe(server);
   await settle(30);
+  /** The drawing an edit asked for, published by its interval. */
+  const drawn = async () => {
+    vi.advanceTimersByTime(33);
+    await settle();
+  };
+  await drawn();
   const call = <T = unknown>(cmd: string, arg?: unknown) =>
     client.request<T>(topic.command("mirror-link", cmd), arg);
   const setState = async (key: string, value: unknown) => {
     client.emit(topic.setState("mirror-link"), { key, value });
+    await settle();
+    await drawn();
+  };
+  /** The save that follows the last edit. */
+  const saved = async () => {
+    vi.advanceTimersByTime(300);
     await settle();
   };
   /** Advance host time and the session's telemetry/feed ticker. */
@@ -633,6 +647,7 @@ async function harness(
     state,
     call,
     setState,
+    saved,
     tick,
     record,
     fault,
@@ -753,10 +768,45 @@ describe("streamed scans", () => {
     expect(h.triple.leases.R.camera.features.TriggerMode).toBe("Off");
   });
 
+  it("keeps the exposures, the arming and the pipes through a target drag", async () => {
+    const h = await harness({ state: { scan_mode: "sawtooth", alternating: true } });
+    expect(await h.call("startScan")).toBe(true);
+    await settle(30);
+    const { exposes, cancelled, scans } = ctl.motion;
+    const before = [exposes.length, cancelled.length, ctl.triggerOn.length, h.alternatingSeam.advertise.mock.calls.length, ctl.workers.length];
+    const pipes = h.state.scanPipes, flown = scans.length;
+    for (let k = 1; k <= 10; k++) {
+      await h.call("steer", { x: 2 * k, y: 0 });
+      await h.tick(50);
+    }
+    await h.tick(400);
+    expect(scans.length).toBeGreaterThan(flown + 2);
+    close(h.lastScan("L")!.program.center.angles, { x: 0.02, y: 0 });
+    expect([exposes.length, cancelled.length, ctl.triggerOn.length, h.alternatingSeam.advertise.mock.calls.length, ctl.workers.length]).toEqual(before);
+    expect(h.state.scanPipes).toBe(pipes);
+  });
+
+  it("writes the newest of a gain drag, saves it once, and echoes nothing the writer sent", async () => {
+    const h = await harness();
+    const echoes: string[] = [];
+    h.client.on(topic.state("mirror-link"), ({ key }: { key: string }) => { echoes.push(key); });
+    const saves = ctl.saves;
+    const { camera } = h.triple.leases.L;
+    let gain = camera.gain, writes = 0;
+    Object.defineProperty(camera, "gain", { get: () => gain, set: (v: number) => { gain = v; writes++; } });
+    for (let dB = 4; dB <= 13; dB++) h.client.emit(topic.setState("mirror-link"), { key: "preview_gain", value: dB });
+    await settle(30);
+    expect(gain).toBe(13);
+    expect(writes).toBeLessThan(5);
+    expect(echoes).not.toContain("preview_gain");
+    await h.saved();
+    expect(ctl.saves).toBe(saves + 1);
+  });
+
   it("reports what the planner's drawing leaves of the scan, per eye", async () => {
     const h = await harness({ state: { scan_mode: "sawtooth" } });
     expect(await h.call("startScan")).toBe(true);
-    await settle(30);
+    await h.tick();
     for (const eye of ["L", "R"]) {
       expect(h.tele.scan_refused[eye]).toBeNull();
       expect(h.tele.scan_eyes[eye].residual).toMatchObject({ reach: .9, errorRad: 4e-4, clean: false });
@@ -770,7 +820,7 @@ describe("streamed scans", () => {
     const start = ctl.hostNs;
     await h.call("startScan");
     const scans = ctl.motion.scans.length;
-    for (const hz of [11, 12, 13]) await h.setState("scan_hz", hz);
+    for (const hz of [11, 12, 13]) h.client.emit(topic.setState("mirror-link"), { key: "scan_hz", value: hz });
     await vi.advanceTimersByTimeAsync(200);
     await settle(30);
     const replans = ctl.motion.scans.slice(scans);
@@ -887,6 +937,7 @@ describe("streamed scans", () => {
     expect(ctl.motion.exposes.find(e => e.cameras[0] === "L")).toMatchObject({ pulseUs: sweepUs / 2, everyUs: 100_000, slot: 0 });
     expect(h.tele.scan.valid_fraction).toBeCloseTo(sweepUs / 100_000);
     expect(h.tele.scan.fastest).toBe(true);
+    await h.tick();
     expect(h.tele.scan_scope.L).toMatchObject({ validFraction: sweepUs / 100_000, sweeps: [{ startUs: 0, lengthUs: sweepUs }] });
     expect(h.tele.scan_scope.L.markers).toEqual([{ tOffsetUs: sweepUs / 4, pulseUs: sweepUs / 2 }]);
   });
@@ -1166,7 +1217,7 @@ describe("telemetry", () => {
   it("publishes the demanded scan center even at amplitude 0", async () => {
     const h = await harness();
     await h.call("steer", { x: 20, y: -10 });
-    await settle();
+    await h.tick();
     expect(h.tele.scan_center_px.x).toBeCloseTo(20, 9);
     expect(h.tele.scan_center_px.y).toBeCloseTo(-10, 9);
     await h.setState("scan_axis_deg", 90);
@@ -1247,6 +1298,7 @@ describe("sawtooth + schedule phase", () => {
     expect(h.session.state.scan_phase).toBe(2 * Math.PI - 1);
     await h.setState("scan_phase", 2 * Math.PI);
     expect(h.session.state.scan_phase).toBe(0);
+    await h.saved();
     expect((ctl.preferences.scan_profiles as any).L.scan_phase).toBe(0);
   });
 });
@@ -1279,7 +1331,7 @@ describe("rectification", () => {
     expect(ctl.hPushes).toHaveLength(2);
     // A steer moves it: re-pushed from the new center.
     await h.call("steer", { x: 20, y: -10 });
-    await settle();
+    await h.tick();
     expect(ctl.hPushes).toHaveLength(4);
     expect(ctl.hPushes[2]!.h).toEqual(nominalH("L", { x: 0.02, y: -0.01 }));
     expect(ctl.hPushes[3]!.h).toEqual(nominalH("R", { x: 0.02, y: -0.01 }));
@@ -1349,6 +1401,7 @@ describe("gain profiles, persistence and drag release", () => {
     } });
     expect(h.session.state.scan_profiles).toEqual(saved.scan_profiles);
     expect(h.session.state.display_profiles).toEqual(saved.display_profiles);
+    await h.saved();
     expect(ctl.preferences).toEqual(saved);
   });
 
@@ -1374,6 +1427,7 @@ describe("gain profiles, persistence and drag release", () => {
     h.session.unsubscribe(h.server);
     await h.session.drained();
     expect(cam.gain).toBe(3);
+    await h.saved();
     expect(ctl.preferences).toMatchObject({
       scan_profiles: { L: { scan_mode: "zigzag" } },
       display_profiles: { L: { preview_gain: 7, scan_gains: { ellipse: 11, zigzag: 17, sawtooth: 8 } } },
@@ -1479,6 +1533,7 @@ describe("FoV-derived amplitude", () => {
       ...h.state.scan_profiles,
       R: { ...h.state.scan_profiles.R, zigzag_amp_x: 1.7 },
     });
+    await h.saved();
     expect(ctl.preferences.zigzag_amp_manual).toEqual({
       L: { zigzag_amp_x: false, zigzag_amp_y: false },
       R: { zigzag_amp_x: true, zigzag_amp_y: false },
@@ -1492,6 +1547,7 @@ describe("FoV-derived amplitude", () => {
     expect(next.state.scan_profiles.R.zigzag_amp_y).toBeCloseTo(halfSpan(48, 720));
     await next.call("resetZigzagAmplitude", { side: "R", axis: 0 });
     expect(next.state.scan_profiles.R.zigzag_amp_x).toBeCloseTo(halfSpan(64, 720));
+    await h.saved();
     expect(ctl.preferences.zigzag_amp_manual.R.zigzag_amp_x).toBe(false);
     next.session.unsubscribe(next.server);
     await next.session.drained();
@@ -1532,11 +1588,13 @@ describe("FoV-derived amplitude", () => {
     const h=await harness({optical:{focalY:120,L:2,R:3}});
     await h.setState("scan_synced",false);
     await h.setState("scan_profiles",{...h.state.scan_profiles,R:{...h.state.scan_profiles.R,scan_hz:70}});
+    await h.saved();
     expect(ctl.preferences.scan_amp_manual).toBe(false);
     h.session.unsubscribe(h.server);await h.session.drained();
     const next=await harness({optical:{focalY:240,L:2,R:3}});
     expect(next.state.scan_profiles.L.scan_amp).toBe(1.5);expect(next.state.scan_profiles.R.scan_amp).toBe(1.5);
     await next.setState("scan_profiles",{...next.state.scan_profiles,R:{...next.state.scan_profiles.R,scan_amp:4}});
+    await h.saved();
     expect(ctl.preferences.scan_amp_manual).toBe(true);
     next.session.unsubscribe(next.server);await next.session.drained();
     const restored=await harness({optical:{focalY:120,L:2,R:3}});
@@ -1554,10 +1612,12 @@ describe("FoV-derived amplitude", () => {
     await h.call("steer", { x: 20, y: -15 });
     await h.tick();
     expect(h.session.state.scan_amp).toBe(4.5);
+    await h.saved();
     expect(ctl.preferences.scan_amp_manual).toBe(false);
     await h.setState("scan_amp", 0.7);
     await h.call("steer", { x: -10, y: 10 });
     expect(h.session.state.scan_amp).toBe(0.7);
+    await h.saved();
     expect(ctl.preferences).toMatchObject({ scan_amp_manual: true, scan_profiles: { L: { scan_amp: 0.7 } } });
   });
 
@@ -1569,6 +1629,7 @@ describe("FoV-derived amplitude", () => {
     expect(h.session.state.scan_amp).toBe(25);
     await h.setState("scan_amp", 30);
     expect(h.session.state.scan_amp).toBe(27);
+    await h.saved();
     expect((ctl.preferences.scan_profiles as any).L.scan_amp).toBe(27);
   });
 
@@ -1582,6 +1643,7 @@ describe("FoV-derived amplitude", () => {
     h.session.subscribe(h.server);
     await settle(45);
     expect(h.session.state.scan_amp).toBe(2.5);
+    await h.saved();
     expect(ctl.preferences.scan_amp_manual).toBe(false);
     await h.setState("scan_amp", 1.4);
     h.session.unsubscribe(h.server);
@@ -1624,6 +1686,7 @@ describe("automatic vergence timeout", () => {
     await h.setState("auto_vergence_timeout_s", 1.5);
     await vi.advanceTimersByTimeAsync(500);
     expect(h.session.state.auto_vergence).toBe(false);
+    await h.saved();
     expect(ctl.preferences.auto_vergence_timeout_s).toBe(1.5);
     await h.call("steer", { x: 25, y: 15 });
     await h.call("finishSteer");
@@ -1739,6 +1802,7 @@ describe("independent scan profiles", () => {
     expect(h.session.state.scan_hz).toBe(37.12);
     await h.setState("scan_hz",42.9876543);
     expect(h.session.state.scan_hz).toBe(42.99);
+    await h.saved();
     expect((ctl.preferences.scan_profiles as any).L.scan_hz).toBe(42.99);
   });
   it("splits by copying the current shared profile, persists independent settings and rejoins from Left", async () => {
@@ -1752,6 +1816,7 @@ describe("independent scan profiles", () => {
     await h.setState("scan_profiles",profiles);
     expect(h.session.state.scan_profiles.L.scan_hz).toBe(31.23);
     expect(h.session.state.scan_profiles.R.scan_mode).toBe("sawtooth");
+    await h.saved();
     expect((ctl.preferences.scan_profiles as any).R.scan_hz).toBe(67.8);
     await h.setState("scan_synced",true);
     expect(h.session.state.scan_hz).toBe(31.23);
@@ -1810,6 +1875,7 @@ describe("independent per-eye chip decoders",()=>{
     expect(h.tele.ring.L).toBeNull();
     expect(left.params!.roles.L.algorithm).toBe("adaptive");
     expect(right.params!.roles.R.profileRevision).toBe(peer);
+    await h.saved();
     expect(ctl.preferences.linear_algorithms).toEqual({ L: "adaptive", R: "adaptive" });
     expect(ctl.preferences).not.toHaveProperty("decoder_eyes");
     h.session.unsubscribe(h.server);
@@ -1948,6 +2014,7 @@ describe("linked eye controls", () => {
     await h.call("setScanLinked", { linked: true, source: "R" });
     expect(h.session.state.scan_profiles).toEqual({ L: right, R: right });
     expect(h.session.state.scan_phase).toBe(1.7);
+    await h.saved();
     expect(ctl.preferences.scan_profiles).toEqual({ L: right, R: right });
   });
 
@@ -1971,6 +2038,7 @@ describe("linked eye controls", () => {
     expect(h.session.state.display_profiles).toEqual({ L: right, R: right });
     expect(h.session.state.rectifyPipes).toEqual({ L: null, R: null });
     expect(h.triple.leases.L.camera.gain).toBe(7.5);
+    await h.saved();
     expect(ctl.preferences.display_profiles).toEqual({ L: right, R: right });
     expect(ctl.preferences.display_synced).toBe(true);
   });
@@ -2029,6 +2097,7 @@ describe("checker capture session", () => {
     try {
       expect(await h.call("startScan")).toBe(true);
       const program = h.lastScan("L")!;
+      await h.tick();
       const leftScope = structuredClone(h.tele.scan_scope.L);
       const cell = { row: 1, column: 2, center: { x: 0, y: 0 }, polygon: [] };
       const request = async (kind: "checker" | "pixels", intensity: number, seq: string): Promise<DecoderInspectionRequest> => ({
@@ -2172,6 +2241,7 @@ describe("checker capture session", () => {
       expect(collection.context.calibration.nominal_raw_to_rectified).toEqual(Array.from(conv.A2H.L(angle_rad)));
       expect(collection.context.scan.exact_trigger_join).toBe(false);
       await h.call("setCheckerCapture", { side: "L", armed: false });
+      await h.saved();
       expect(ctl.preferences.checker_capture).toEqual({ L: { armed: false, count: 2 }, R: { armed: true, count: 16 } });
       await h.session.closeCheckerCollections();
       await settle();

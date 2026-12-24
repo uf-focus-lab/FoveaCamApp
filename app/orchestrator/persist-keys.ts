@@ -2,8 +2,8 @@
 // This source code is licensed under the MIT license.
 //
 // One preference document per app: a fixed set of named keys, each read back
-// through its normalizer and saved whole on every change. A key edited before
-// the document loads keeps the edit.
+// through its normalizer and saved whole, once, 300 ms after the last change.
+// A key edited before the document loads keeps the edit.
 
 /** One persisted key: how to read it, write it, and clean a stored value. */
 export type PersistedKey<T = any> = {
@@ -20,8 +20,10 @@ export interface PreferenceStore {
 export interface Persisted<K extends string> {
   /** Applies the stored document; the first call reads it, later calls share that read. */
   load(): Promise<void>;
-  /** Saves these keys, or every key. */
+  /** Saves these keys, or every key, once the edits pause. */
   save(...keys: K[]): void;
+  /** Writes what is still waiting to be saved. */
+  flush(): void;
 }
 
 interface StateSession<S> {
@@ -30,7 +32,8 @@ interface StateSession<S> {
   onState(fn: (key: string, value: unknown) => void): unknown;
 }
 
-const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+/** Whether two plain values are the same data. */
+export const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 /** Session state keys as persisted keys. */
 export function stateKeys<S, K extends keyof S & string>(
@@ -44,6 +47,9 @@ export function stateKeys<S, K extends keyof S & string>(
   }])) as unknown as { [P in K]: PersistedKey<S[P]> };
 }
 
+/** Quiet time after the last edit before it is written. */
+const SAVE_DELAY_MS = 300;
+
 export function persistKeys<K extends string>(
   store: PreferenceStore,
   path: string[],
@@ -52,10 +58,23 @@ export function persistKeys<K extends string>(
 ): Persisted<K> {
   const edited = new Set<K>();
   const names = Object.keys(keys) as K[];
+  const unsaved = new Set<K>();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const flush = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    if (!unsaved.size) return;
+    const fields = Object.fromEntries([...unsaved].map(key => [key, keys[key].get()]));
+    unsaved.clear();
+    void store.update(path, fields).catch(onError);
+  };
   const save = (...which: K[]) => {
-    const list = which.length ? which : names;
-    for (const key of list) edited.add(key);
-    void store.update(path, Object.fromEntries(list.map(key => [key, keys[key].get()]))).catch(onError);
+    for (const key of which.length ? which : names) {
+      edited.add(key);
+      unsaved.add(key);
+    }
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(flush, SAVE_DELAY_MS);
   };
   let loaded: Promise<void> | null = null;
   const apply = (doc: unknown) => {
@@ -65,7 +84,7 @@ export function persistKeys<K extends string>(
       keys[key].set(keys[key].normalize(stored[key], keys[key].get()));
     }
   };
-  return { load: () => loaded ??= store.read(path, {}).then(apply, onError), save };
+  return { load: () => loaded ??= store.read(path, {}).then(apply, onError), save, flush };
 }
 
 /** Persists session state keys, saving each client edit normalized. */

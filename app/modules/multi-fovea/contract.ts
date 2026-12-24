@@ -149,6 +149,32 @@ export function idleRolling(): RollingTelemetry {
     visits: 0, skipped: 0, targetId: null, tracks: [], faults: {}, fault: null };
 }
 
+/** `rolling` as sent: an exposure the view already holds is its index there. */
+type RollingWire = Partial<Omit<RollingTelemetry, "exposures">> & { exposures?: (number | TargetExposure)[] };
+
+export function rollingPacker(): (patch: Partial<RollingTelemetry>) => RollingWire {
+  let held: readonly TargetExposure[] = [];
+  return patch => {
+    if (!patch.exposures) return patch as RollingWire;
+    const at = new Map(held.map((exposure, index) => [exposure, index]));
+    held = patch.exposures;
+    return { ...patch, exposures: patch.exposures.map(exposure => at.get(exposure) ?? exposure) };
+  };
+}
+
+export function rollingMerger(): (previous: RollingTelemetry, wire: RollingWire) => RollingTelemetry {
+  return (previous, { exposures, ...rest }) => ({
+    ...previous, ...rest,
+    ...(exposures && {
+      exposures: exposures.map(exposure => {
+        const held = typeof exposure === "number" ? previous.exposures[exposure] : exposure;
+        if (!held) throw new Error("an exposure this view does not hold");
+        return held;
+      }),
+    }),
+  });
+}
+
 export const multiFovea = defineContract({
   state: {
     auto_reorder: true as boolean,
@@ -183,6 +209,7 @@ export const multiFovea = defineContract({
     >,
   },
   frames: [] as const,
+  streams: { rolling: { packer: rollingPacker, merger: rollingMerger } },
   commands: {
     mirrorPaths: cmd<void, MirrorPaths>(),
     mirrorScope: cmd<void, MirrorScope | null>(),

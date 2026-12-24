@@ -253,9 +253,18 @@ Start snapshots and arms each camera (§exposure-windows). It then sets
 so linked identical profiles start aligned.
 
 A parameter change is another `scan` call for the changed eye, throttled to one per
-100 ms (the latest edit wins), with the same reference. The eye's exposures are
-cancelled and reissued on the new period. The scan never stops for an edit, and the
-other eye is untouched.
+100 ms, with the same reference. A session finishes the change in hand, then takes the
+newest. The scan never stops for an edit, and the other eye is untouched.
+
+An edit that leaves the exposure windows the same, each within one controller tick
+(50 µs), keeps the eye's exposure requests, camera arming, scan pipe, decoder and
+optical lock. Only an edit that moves a window reissues that eye's requests, and only a
+`Timed` camera is armed again, for a new pulse. Each edit is answered progressively:
+
+- The drawn geometry is published at most 30 times a second, the newest always last.
+- A gain edit takes the newest gain when its camera write comes up.
+- Preferences are written once, 300 ms after the last edit.
+- A value is sent back to its writer only when it is not the one written.
 
 ### Refusals {#refusals}
 
@@ -996,6 +1005,8 @@ Hardware-gated checks (`docs/spec/controller/rig.md` "MirrorLink scan pass"):
   starts at its offset into the period.
 - **Live edits.** A burst of edits never stops the scan and replans at most once per
   100 ms.
+- **Target drag.** Dragging the target through a running scan keeps both fovea views,
+  the decoders and an alternating pair of views going.
 - **Rectify.** A fovea view aimed at a wide-view feature overlays it in orientation and
   scale. Toggling is glitch-free while scanning.
 - **Teardown.** Leaving the app mid-scan restores every camera setting and returns the

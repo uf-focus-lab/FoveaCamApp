@@ -63,7 +63,7 @@ export default function multiFoveaSession(
   seams: MultiFoveaSessionSeams,
 ): ServerSession<typeof multiFovea> {
   return defineResourceSession("multi-fovea", multiFovea, (s) => {
-    persistState(s, { read, update }, TOUR_PREFERENCES, { tour_jump_ms: normalizeJumpMs, tour_quality: normalizeQuality });
+    const preferences = persistState(s, { read, update }, TOUR_PREFERENCES, { tour_jump_ms: normalizeJumpMs, tour_quality: normalizeQuality });
     let triple: CalibratedTriple | null = null;
     let rolling: RollingSession | null = null;
     let wideControls: WideCameraControls | null = null;
@@ -425,6 +425,7 @@ export default function multiFoveaSession(
       activate: (scope) => activateSession(scope),
       idle() {
         trackingFailure = null;
+        preferences.flush();
         s.resetTelemetry(["ready", "perf", "rolling", "rollingRegion", "wideControls", "foveaGains", "rawFoveaPreview", "size"]);
       },
       commands: {

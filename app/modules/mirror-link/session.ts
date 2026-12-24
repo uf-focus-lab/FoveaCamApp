@@ -50,7 +50,7 @@ import { guarded, report } from "@orchestrator/diagnostics";
 import { watchStreamFaults } from "@orchestrator/stream-faults";
 import type { StreamFaults } from "@lib/orchestrator/stream-faults";
 import { read, update } from "@orchestrator/store-hub";
-import { persistKeys, stateKeys } from "@orchestrator/persist-keys";
+import { persistKeys, same, stateKeys } from "@orchestrator/persist-keys";
 import type { LinearDecoderAlgorithm } from "@lib/chip-grid";
 import {
   MIRROR_LINK_PREFERENCES,
@@ -70,6 +70,7 @@ import { clampScanProfileHz, scanMaxHz } from "./scan-controls";
 import { clampAutoVergenceTimeout } from "./vergence-timeout";
 import {
   appliedScan,
+  keepWindows,
   eyeScanPlan,
   flownPath,
   nextSlotNs,
@@ -216,6 +217,8 @@ const SCAN_PATH_SAMPLES = 48;
 
 /** Live replan throttle: at most one replan per this, latest geometry wins. */
 const REPLACE_INTERVAL_MS = 100;
+/** The drawn geometry is published at most 30 times a second. */
+const DRAW_INTERVAL_MS = 33;
 /** A search for a scan's turns shorter than this is not shown. */
 const PREPARING_AFTER_MS = 150;
 
@@ -414,17 +417,34 @@ export default function mirrorLinkSession(
      *  the pattern; while scanning, the same inputs schedule the throttled
      *  replan. */
     function publishScanGeometry(): void {
-      drawScanGeometry();
+      if (reconcileScanProfiles()) saveScan();
+      profileAmplitudes = { L: s.state.scan_profiles.L.scan_amp, R: s.state.scan_profiles.R.scan_amp };
+      drawSoon();
       if (!triple) return;
       aim();
       scheduleReplace();
     }
 
+    let drawTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastDrawAt = -Infinity;
+    /** Draws now, or when the last drawing is `DRAW_INTERVAL_MS` old. */
+    function drawSoon(): void {
+      if (drawTimer) return;
+      const wait = lastDrawAt + DRAW_INTERVAL_MS - now();
+      if (wait <= 0) return drawScanGeometry();
+      drawTimer = setTimeout(drawScanGeometry, wait);
+    }
+
+    function cancelDraw(): void {
+      if (drawTimer) clearTimeout(drawTimer);
+      drawTimer = null;
+    }
+
     /** The drawable scan geometry: the path per eye in volts (PosPads) and,
      *  calibrated, in wide px with its exposed windows. */
     function drawScanGeometry(): void {
-      if (reconcileScanProfiles()) saveScan();
-      profileAmplitudes = { L: s.state.scan_profiles.L.scan_amp, R: s.state.scan_profiles.R.scan_amp };
+      cancelDraw();
+      lastDrawAt = now();
       const t = triple;
       if (!t) {
         s.telemetry({
@@ -680,10 +700,9 @@ export default function mirrorLinkSession(
         for (const side of EYES) {
           const { plan, applied } = run.eyes[side];
           const p = plan.profile;
-          const pattern = JSON.stringify([applied.periodUs, applied.windows]);
           const wantAlternating = p.scan_mode === "sawtooth" && p.alternating;
           const previous = alternatingPipes[side];
-          if (previous && (!wantAlternating || previous.pattern !== pattern)) {
+          if (previous && (!wantAlternating || previous.pattern !== String(applied.periodUs))) {
             if (decoderNodes[side]?.pipeId === previous.pipeId) disposeDecoderEye(side);
             delete alternatingPipes[side];
             retirePipe(previous);
@@ -695,10 +714,11 @@ export default function mirrorLinkSession(
             const source = foveaSource(t, side);
             const pipeId = `${nodeId.convert(camera.serial)}/alternating/${++previewPipeRevision}`;
             alternatingPipes[side] = linkedPipe(side, createAlternatingPipe(alternatingSeam, source,
-              sourcePipeSpec(source, camera), pipeId, usToNs(applied.periodUs)), pattern);
+              sourcePipeSpec(source, camera), pipeId, usToNs(applied.periodUs)), String(applied.periodUs));
             changed.push(side);
           }
           const wantRaster = p.scan_mode === "zigzag" && (applied.windows.length > 1 || p.zigzag_ambient);
+          const pattern = JSON.stringify([applied.periodUs, applied.windows, p.zigzag_ambient]);
           const stack = rasterPipes[side];
           if (stack && (!wantRaster || stack.pattern !== pattern)) {
             delete rasterPipes[side];
@@ -969,8 +989,10 @@ export default function mirrorLinkSession(
       }
     }
 
+    const pathOf = (plan: EyeScanPlan, center: Point2d) => JSON.stringify([plan.shape, plan.fastest, center]);
+
     /** Replan the eyes whose program changed, re-expose the eyes whose
-     *  windows changed; the scan never stops. */
+     *  windows changed by more than a controller tick; the scan never stops. */
     async function updateScanNow(): Promise<void> {
       const t = triple;
       if (!scanActive || !run || !t || !motion) return;
@@ -979,14 +1001,17 @@ export default function mirrorLinkSession(
         const plan = planFor(side);
         const center = eyeCenter(side);
         const eye = current.eyes[side];
-        const samePath = JSON.stringify([plan.shape, plan.fastest, center]) ===
-          JSON.stringify([eye.plan.shape, eye.plan.fastest, eye.center]);
+        const samePath = pathOf(plan, center) === pathOf(eye.plan, eye.center);
         return { side, eye, plan, center, samePath };
       });
       await findTurns(next.filter(n => !n.samePath));
       if (run !== current || stopsPending > 0) return;
       let changed = false;
-      for (const { side, eye, plan, center, samePath } of next) {
+      for (const { side, eye, plan: searched, center, samePath } of next) {
+        // The rest of a newer edit flies with the path in hand; its own path
+        // is the next replan's.
+        const newest = planFor(side);
+        const plan = pathOf(newest, eyeCenter(side)) === pathOf(searched, center) ? newest : searched;
         const anchorNs = anchorFor(side, plan, current.referenceNs);
         const sameProgram = samePath && anchorNs === eye.anchorNs;
         let applied = eye.applied;
@@ -995,7 +1020,7 @@ export default function mirrorLinkSession(
             setRefusal(side, null);
             drawScanGeometry();
           }
-          if (JSON.stringify(plan.profile) === JSON.stringify(eye.plan.profile)) continue;
+          if (same(plan.profile, eye.plan.profile)) continue;
           applied = appliedScan(plan, eye.applied.timing, readoutUs(side));
         } else {
           const played = await playEye(side, plan, center, anchorNs, eye.plan.profile);
@@ -1007,14 +1032,18 @@ export default function mirrorLinkSession(
           applied = played.applied;
           eye.previous = { plan: eye.plan, applied: eye.applied, center: eye.center, anchorNs: eye.anchorNs };
         }
-        const rewindowed = JSON.stringify([applied.periodUs, applied.windows]) !== JSON.stringify([eye.applied.periodUs, eye.applied.windows]) ||
-          anchorNs !== eye.anchorNs;
+        applied = keepWindows(eye.applied, applied);
+        const rewindowed = applied.windows !== eye.applied.windows || anchorNs !== eye.anchorNs;
         let timing = eye.timing;
-        if (applied.windows[0]!.pulseUs !== eye.applied.windows[0]!.pulseUs) {
+        const { pulseUs } = applied.windows[0]!;
+        if (pulseUs !== eye.applied.windows[0]!.pulseUs) {
           try {
-            timing = await armEye(side, t, applied.windows[0]!.pulseUs);
-            motion!.lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
-            applied = appliedScan(plan, applied.timing, readoutUs(side));
+            // A TriggerWidth camera exposes for the pulse: only a Timed one is armed for it.
+            if (timing.exposure_mode === "Timed") {
+              timing = await armEye(side, t, pulseUs);
+              motion!.lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
+              applied = appliedScan(plan, applied.timing, readoutUs(side));
+            }
             validateTiming(side, applied, timing);
           } catch (e) {
             return abortScanNow(`${side} scan update failed: ${errorLine(e)}`);
@@ -1033,7 +1062,7 @@ export default function mirrorLinkSession(
       }
       await applyProfileGainNow();
       publishReadouts();
-      publishScanGeometry();
+      drawSoon();
     }
 
     async function stopScanNow(): Promise<void> {
@@ -1290,6 +1319,11 @@ export default function mirrorLinkSession(
 
     let profileAmplitudes = { L: s.state.scan_profiles.L.scan_amp, R: s.state.scan_profiles.R.scan_amp };
 
+    /** Sets a state key, telling its writer only when the value is not the one written. */
+    function tell<K extends keyof typeof s.state>(key: K, value: (typeof s.state)[K]): void {
+      if (!same(value, s.state[key])) s.setState(key, value);
+    }
+
     function acceptScanProfiles(requested: Record<Eye, ScanProfile>): boolean {
       const rates = scanMaxRates;
       const limit = (side: Eye) => rates
@@ -1298,14 +1332,11 @@ export default function mirrorLinkSession(
       const L = limit("L"), R = limit("R");
       const profiles = L === requested.L && R === requested.R ? requested : { L, R };
       const previous = s.state.scan_profiles;
-      if (profiles === previous) return false;
       profileZigzagAmplitudes = readZigzagAmplitudes(profiles);
       previousZigzagTiming = readZigzagTiming(profiles);
-      s.setState("scan_profiles", profiles);
-      for (const key of SCAN_PROFILE_KEYS) {
-        if (JSON.stringify(L[key]) !== JSON.stringify(s.state[key])) s.setState(key, L[key] as never);
-      }
-      return true;
+      tell("scan_profiles", profiles);
+      for (const key of SCAN_PROFILE_KEYS) tell(key, L[key] as never);
+      return !same(profiles, previous);
     }
 
     function reconcileScanProfiles(): boolean {
@@ -1340,8 +1371,8 @@ export default function mirrorLinkSession(
           set: (profiles: Record<Eye, ScanProfile>) => {
             profileZigzagAmplitudes = readZigzagAmplitudes(profiles);
             previousZigzagTiming = readZigzagTiming(profiles);
-            s.setState("scan_profiles", profiles);
-            for (const key of SCAN_PROFILE_KEYS) s.setState(key, profiles.L[key] as never);
+            tell("scan_profiles", profiles);
+            for (const key of SCAN_PROFILE_KEYS) tell(key, profiles.L[key] as never);
           },
           normalize: readScanProfiles,
         },
@@ -1385,12 +1416,12 @@ export default function mirrorLinkSession(
     };
 
     function setDisplayProfiles(profiles: Record<Eye, EyeDisplayProfile>): void {
-      s.setState("display_profiles", profiles);
+      tell("display_profiles", profiles);
       const left = profiles.L;
-      s.setState("preview_gain", left.preview_gain);
-      s.setState("scan_gains", left.scan_gains);
-      s.setState("output_invert", left.output_invert);
-      s.setState("rectify", left.rectify);
+      tell("preview_gain", left.preview_gain);
+      tell("scan_gains", left.scan_gains);
+      tell("output_invert", left.output_invert);
+      tell("rectify", left.rectify);
     }
 
     function patchDisplay(side: Eye, patch: EyeDisplayPatch, linked = s.state.display_synced): void {
@@ -1402,14 +1433,21 @@ export default function mirrorLinkSession(
       const rectifyChanged = EYES.some(eye => before[eye].rectify !== profiles[eye].rectify);
       const gainsChanged = EYES.some(eye => before[eye].preview_gain !== profiles[eye].preview_gain ||
         Object.keys(before[eye].scan_gains).some(mode => before[eye].scan_gains[mode as ScanMode] !== profiles[eye].scan_gains[mode as ScanMode]));
-      if (rectifyChanged || gainsChanged) void queueScanOp(async () => {
-        if (rectifyChanged) {
-          const failure = buildRectify();
-          if (failure !== null) await abortScanNow(`scan pipe rebuild failed: ${errorLine(failure)}`);
-        }
-        if (gainsChanged) await applyProfileGainNow();
+      if (rectifyChanged) void queueScanOp(async () => {
+        const failure = buildRectify();
+        if (failure !== null) await abortScanNow(`scan pipe rebuild failed: ${errorLine(failure)}`);
+      });
+      if (!gainsChanged || gainQueued) return;
+      gainQueued = true;
+      void queueScanOp(async () => {
+        gainQueued = false;
+        await applyProfileGainNow();
       });
     }
+
+    /** A queued gain write takes the newest gain when its turn comes. */
+    let gainQueued = false;
+    const writtenGains: Partial<Record<Eye, number>> = {};
 
     async function applyEyeGain(side: Eye, context: GainContext): Promise<void> {
       const lease = triple?.leases[side];
@@ -1424,12 +1462,13 @@ export default function mirrorLinkSession(
         setDisplayProfiles(s.state.display_synced ? { L: bounded, R: structuredClone(bounded) } : { ...before, [side]: bounded });
         saveDisplay();
       }
-      await lease.reconfigure(() => {
+      if (writtenGains[side] !== want) await lease.reconfigure(() => {
         if (!gainSnapshots[side]) gainSnapshots[side] = snapshotGain(lease.camera);
         recordCameraSettings(lease.camera.serial, gainSettings(gainSnapshots[side]!));
         applyGain(lease.camera, want);
+        writtenGains[side] = want;
       });
-      if (side === "L") s.setState("gain", want);
+      if (side === "L") tell("gain", want);
     }
 
     /** Runs on the timing queue so gain changes cannot interleave with
@@ -1451,6 +1490,7 @@ export default function mirrorLinkSession(
       const t = triple;
       for (const side of EYES) {
         const snap = gainSnapshots[side];
+        delete writtenGains[side];
         if (!snap) continue;
         if (t)
           try {
@@ -2695,6 +2735,8 @@ export default function mirrorLinkSession(
       idle() {
         // After the full drain (leases released, timing restored). Scan intent
         // is session-local — a re-entry starts idle.
+        cancelDraw();
+        preferences.flush();
         eyeTrim.L = { x: 0, y: 0 };
         eyeTrim.R = { x: 0, y: 0 };
         target = { x: 0, y: 0 };
