@@ -378,18 +378,32 @@ export default function mirrorLinkSession(
     let motion: MotionSession | null = null;
     const calibrated = () => motion?.calibrated ?? false;
 
+    /** The DOF of the last pose the mirrors took. */
+    let flown: VergenceSeed | null = null;
+    /** The mirrors took the newest vergence step. */
+    let stepTaken = true;
+
     /** A drag past the range reports once; the mirrors stay on the last
-     *  accepted pose until a target is accepted again. */
-    function aim(): void {
-      if (!motion || !triple || scanActive) return;
+     *  accepted pose until a target is accepted again. Only a steering action
+     *  ends a halt, so nothing is sent during one. False when refused. */
+    function aim(): boolean {
+      if (!motion || !triple || scanActive || motion.halted) return true;
       const h = heldDof();
+      let taken: boolean;
       const trimmed = EYES.some(side => eyeTrim[side].x !== 0 || eyeTrim[side].y !== 0);
       if (!trimmed && Math.abs(h.v_shift) < DOF_EPS)
-        motion.follow("both", { angles: scanCenterAngle(), ...fixation(vergeToDistance(h.verge, s.state.baseline)) });
+        taken = motion.follow("both", { angles: scanCenterAngle(), ...fixation(vergeToDistance(h.verge, s.state.baseline)) });
       else {
         const A = centerAngles();
-        motion.follow("both", { angles: [A.l, A.r] });
+        taken = motion.follow("both", { angles: [A.l, A.r] });
       }
+      if (taken) flown = h;
+      else if (vergenceEngaged && flown) {
+        pan.value = flown.pan;
+        verge.value = flown.verge;
+        v_shift.value = flown.v_shift;
+      }
+      return taken;
     }
 
     // --- scan geometry (spec §views) ----------------------------------------
@@ -2149,6 +2163,7 @@ export default function mirrorLinkSession(
     let vergeNode: PidNodeHandle<EyeAngles> | null = null;
     let vergenceNode: { dispose(): void } | null = null;
     let vergenceStatus = "off";
+    const NOT_FOLLOWING = "hold: mirrors not following";
     let vergenceOwner: "manual" | "automatic" | null = null;
     type AutomaticVergenceRun = {
       targetEpoch: number;
@@ -2256,6 +2271,7 @@ export default function mirrorLinkSession(
       const t = now();
       if (!force && t - lastDofWrite < DOF_WRITE_INTERVAL_MS) return;
       lastDofWrite = t;
+      stepTaken = aim(); // a refused pose returns the integrators before the sliders show them
       s.setState("verge", verge.value);
       s.setState("shift", deg(v_shift.value));
       publishScanGeometry(); // `pan` moves the pattern without touching state
@@ -2334,18 +2350,22 @@ export default function mirrorLinkSession(
         return held;
       }
       lastVergeStep = t;
-      vergenceStatus = "tracking";
+      vergenceStatus = stepTaken ? "tracking" : NOT_FOLLOWING;
       // The step moved the integrators and `heldDof` reads them, so the pose
       // chain IS the reconstruction — evaluated against the LIVE target (only
       // the PID ERROR uses the capture-epoch one; spec §capture-epoch-target).
       return centerAngles();
     }
 
+    /** Steps only while the mirrors follow: a step they refuse is undone. */
     function runVergence(projection: ScopeProjection): void {
       if (!vergeNode) return;
-      outputOf(vergeNode.step(() => vergenceStep(projection)));
+      if (motion?.halted) vergenceStatus = NOT_FOLLOWING;
+      else {
+        outputOf(vergeNode.step(() => vergenceStep(projection)));
+        writeBackDof(); // republishes the geometry → the idle pose + any restart
+      }
       publishVergenceStatus();
-      writeBackDof(); // republishes the geometry → the idle pose + any restart
     }
 
     /** Seed the integrators from the CURRENT commanded pose — ANGLES, never a
@@ -2478,6 +2498,8 @@ export default function mirrorLinkSession(
         throw e;
       }
       vergenceEngaged = true;
+      flown = heldDof();
+      stepTaken = true;
       vergenceOwner = owner;
       lastVergeStep = now();
       vergenceStatus = scanActive ? "paused: scanning" : "tracking";
@@ -2984,20 +3006,16 @@ export default function mirrorLinkSession(
         // ARE the loop's DOF: while engaged a MANUAL write re-seeds that
         // controller (the write-back's own values compare equal and no-op).
         verge() {
-          if (
-            vergenceEngaged &&
-            Math.abs(s.state.verge - verge.value) > DOF_EPS
-          )
-            verge.value = s.state.verge;
+          const byHand = !vergenceEngaged || Math.abs(s.state.verge - verge.value) > DOF_EPS;
+          if (vergenceEngaged && byHand) verge.value = s.state.verge;
           publishScanGeometry();
+          if (byHand) motion?.steerable();
         },
         shift() {
-          if (
-            vergenceEngaged &&
-            Math.abs(radians(s.state.shift) - v_shift.value) > DOF_EPS
-          )
-            v_shift.value = radians(s.state.shift);
+          const byHand = !vergenceEngaged || Math.abs(radians(s.state.shift) - v_shift.value) > DOF_EPS;
+          if (vergenceEngaged && byHand) v_shift.value = radians(s.state.shift);
           publishScanGeometry();
+          if (byHand) motion?.steerable();
         },
         baseline(mm) {
           if (typeof mm === "number") verge.setLimits([0, vergeLimit()]);
@@ -3248,10 +3266,12 @@ export default function mirrorLinkSession(
             y: eyeTrim[side].y + desired.y - current.y,
           };
           publishScanGeometry();
+          motion?.steerable();
         },
         async steer(px) {
           targetingEpoch++;
           setTargetFromPixel(px);
+          motion?.steerable();
         },
         async finishSteer() {
           if (!scanAllowed || scanActive || startsPending || !triple)
@@ -3275,6 +3295,7 @@ export default function mirrorLinkSession(
         },
         async startVergence() {
           requestManualVergence();
+          motion?.steerable();
           // On the scan ops' FIFO chain: engaging must not interleave with a
           // start/stop that is re-arming the same leases.
           let ok = false;

@@ -95,7 +95,9 @@ triple's stored `zoom_override`, then the calibration-measured fovea↔wide rati
 app-specific hold is `paused: scanning`: while the scan runs each fovea frame is a RING,
 not the dot the needle was cut from, so a step would servo on noise — the integrators keep
 their values and the loop resumes the moment the scan stops. Engagement is allowed at any
-time, scanning or not.
+time, scanning or not. `hold: mirrors not following`: the loop steps only while the
+mirrors follow. Halted, it does not step; a step the mirrors refuse returns the integrators
+to the last pose they took.
 
 **Seams with the sliders.** On ENGAGE the controllers are seeded with `seedVergence` from
 the current commanded ANGLES (never a volts round-trip —
