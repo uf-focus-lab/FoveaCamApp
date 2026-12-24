@@ -6,11 +6,9 @@
 //
 // App id → module component loaders for the per-app window shell.
 // Dynamic imports keep each entry's initial chunk lean (renderer entries MAY
-// share chunks — only preloads must bundle standalone). Playground is dev-gated:
-// under `import.meta.env.DEV ? … : {}` the
-// production build constant-folds the branch away, so the playground module
-// (the last renderer code importing `core` directly) never reaches a
-// production bundle — the renderer stays zero-core.
+// share chunks — only preloads must bundle standalone). Playground is a developer
+// page: under `import.meta.env.DEV ? … : {}` the production build constant-folds
+// the branch away, so it never reaches a production bundle.
 
 import type { Component } from "vue";
 import { APPS, APP_REGISTRY, type AppId, type AppMeta } from "@lib/windows";

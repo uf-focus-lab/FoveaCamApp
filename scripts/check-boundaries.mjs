@@ -16,8 +16,7 @@
 //      See architecture/processes.md.
 //   2. Renderer zero-core     — nothing reachable from a renderer file (every
 //      `.vue` + `app/src/**`) may RUNTIME-import `core` (the native addon).
-//      `import type` is fine (type-only erases). Sole exception: the dev-only
-//      `modules/playground` scratch module (App Patterns, AGENTS.md).
+//      `import type` is fine (type-only erases). There are no exceptions.
 //
 // Zero dependencies, plain Node. Exits non-zero (and prints each violation with
 // the import chain that reaches it) on any breach.
@@ -37,7 +36,6 @@ const ALIASES = {
   "@": join(APP, "src"),
 };
 
-const PLAYGROUND = join(APP, "modules", "playground") + "/";
 
 // --- fs helpers -------------------------------------------------------------
 
@@ -128,9 +126,9 @@ function resolveFile(base) {
 /**
  * BFS the runtime-import graph from `roots`. `hit(spec)` decides if a raw
  * specifier is a forbidden LEAF (e.g. `vue`, `core`). Returns violations as
- * `{ file, spec, chain }`. `exempt(file)` skips a file (the playground carve-out).
+ * `{ file, spec, chain }`.
  */
-function scan(roots, hit, exempt) {
+function scan(roots, hit) {
   const seen = new Set();
   const violations = [];
   const queue = roots.map((f) => ({ file: f, chain: [f] }));
@@ -141,7 +139,7 @@ function scan(roots, hit, exempt) {
     for (const { spec, typeOnly } of extractImports(file)) {
       if (typeOnly) continue; // type-only imports erase — never cross at runtime
       if (hit(spec)) {
-        if (!exempt || !exempt(file)) violations.push({ file, spec, chain });
+        violations.push({ file, spec, chain });
         continue;
       }
       const next = resolveSpec(spec, file);
@@ -176,18 +174,14 @@ const orchestratorRoots = [
 const vueViolations = scan(
   orchestratorRoots,
   (spec) => spec === "vue" || spec.startsWith("vue/"),
-  null,
 );
 
 // --- gate 2: renderer zero-core --------------------------------------------
 
-// The dev-only `modules/playground` is the documented carve-out (it is the last
-// renderer code allowed to import `core` directly, dev-gated out of production
-// by app-registry.ts) — exclude it from the roots so the walk never enters it.
 const rendererRoots = [
   ...walkDir(join(APP, "src"), [".ts", ".tsx", ".vue"]),
   ...walkDir(join(APP, "modules"), [".vue"]),
-].filter((f) => !f.startsWith(PLAYGROUND));
+];
 
 // `core/types` is a pure `.d.ts` (shared type aliases — TypedArray, Stream, …)
 // with NO runtime module: importing it never loads the native addon, so it is
@@ -196,7 +190,6 @@ const rendererRoots = [
 const coreViolations = scan(
   rendererRoots,
   (spec) => (spec === "core" || spec.startsWith("core/")) && spec !== "core/types",
-  (file) => file.startsWith(PLAYGROUND),
 );
 
 // --- verdict ----------------------------------------------------------------
@@ -204,7 +197,7 @@ const coreViolations = scan(
 console.log("Process-boundary gates:");
 const failed =
   report("orchestrator zero-Vue", vueViolations) |
-  report("renderer zero-core (type-only OK; playground exempt)", coreViolations);
+  report("renderer zero-core (type-only OK)", coreViolations);
 
 if (failed) {
   console.error("\nBoundary gate FAILED — see violations above.");

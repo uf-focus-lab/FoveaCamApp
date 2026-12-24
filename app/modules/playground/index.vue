@@ -7,9 +7,9 @@ import {
   CORNER_OBJ_POINTS,
   getInternalObjectPoints,
   transformPoints,
-} from "@lib/marker.js";
-import { MarkerDetector } from "core/Vision";
-import { Point2d } from "core/Geometry";
+} from "@lib/projection-geom.js";
+import { MARKER_PATTERNS } from "@lib/marker-patterns.generated";
+import type { Point2d } from "core/Geometry";
 import { radians } from "@lib/util";
 import Drawer from "@src/components/Drawer.vue";
 import HorizontalDivision from "@src/layouts/HorizontalDivision.vue";
@@ -24,11 +24,13 @@ const marker_id = ref(0);
 const rx = ref(0);
 const ry = ref(0);
 const d = ref(1);
-const detector = new MarkerDetector("4X4_50");
 const corners = CORNER_OBJ_POINTS;
-const obj_points = computed(() =>
-  Array.from(getInternalObjectPoints(detector.pattern(marker_id.value))),
-);
+const obj_points = computed(() => {
+  const rows = MARKER_PATTERNS["4X4_50"]![marker_id.value];
+  if (!rows) return [];
+  const pattern = Object.assign(rows.map((row) => [...row]), { width: rows[0]!.length, height: rows.length });
+  return Array.from(getInternalObjectPoints(pattern));
+});
 function project(corners: Point2d[], internals: Point2d[]) {
   return [...corners, ...bilinearInterpolate(corners, internals)];
 }
