@@ -21,8 +21,10 @@ You may find the full license in project root directory.
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from "vue";
 import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
+import StateGlyph from "./StateGlyph.vue";
+import UiIcon from "@src/ui/UiIcon.vue";
+import { STATUS_ICON } from "@src/ui/status";
 import {
-  faTriangleExclamation,
   faTrashCan,
   faXmark,
   faCopy,
@@ -117,7 +119,7 @@ function clearAll(): void {
       :title="count > 0 ? `${count} report(s)` : 'No recent errors'"
       @click="toggle"
     >
-      <Icon :icon="faTriangleExclamation" />
+      <UiIcon :name="STATUS_ICON[hasError ? 'fault' : 'warning']!" :size="16" />
       <span
         v-if="count > 0"
         class="badge"
@@ -146,6 +148,7 @@ function clearAll(): void {
           :class="report.level"
         >
           <div class="row-main">
+            <StateGlyph :state="report.level === 'error' ? 'fault' : 'warning'" :size="12" />
             <span class="scope">{{ report.scope }}</span>
             <span v-if="report.count > 1" class="times">×{{ report.count }}</span>
             <span class="age">{{ ago(report.lastAt) }}</span>
@@ -330,12 +333,12 @@ function clearAll(): void {
 }
 
 .scope {
-  color: var(--warn);
+  color: var(--text);
   white-space: nowrap;
 }
 
 .times {
-  color: var(--danger-text);
+  color: var(--text-muted);
   white-space: nowrap;
 }
 

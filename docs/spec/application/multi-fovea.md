@@ -127,19 +127,21 @@ its tracker is re-armed, so its last applied visit flies on meanwhile. The sessi
 does not try a refused target revision again on its own (track joins,
 strip axes, vergence distances): an edit of that target, steering it,
 reseeding it, a recalibration or a change of motion profile does.
-A tour the planner stops because it cannot plan within its lead turns the
-tour button into a red error icon, **Tour stopped** in its tooltip; nothing
+The tour button is Start or Stop and nothing else; what is wrong is a mark
+in a fixed slot beside it. A tour the planner stops because it cannot plan
+within its lead shows a red error icon there, **Tour stopped** in its tooltip; nothing
 flies it again (not an edit, steering, reseed, recalibration or profile
 change) until Stop, then Start. A global fault the tour flies on through
 (a plan fault with no list waiting, a controller fault) shows an amber
-warning icon on the same button until the next Ok exposure, and adds one to
+warning icon in the same slot until the next Ok exposure, and adds one to
 its count in the health tooltip. The same icon shows while the tour runs and
 no Ok exposure (with a target enabled) or no wide frame has arrived for 3 s,
 with **No exposures** or **No wide frames** in its tooltip. A camera whose
 stream failed ([stream faults](../orchestration/orchestrator-runtime.md#stream-faults))
-turns the button into the red error icon, the camera and its device error in the
+shows the red error icon, the camera and its device error in the
 tooltip, and covers that camera's view with the same icon; the tour flies on and
-Stop still works. While stopped, the Start button is red with the same tooltip. Use the recorded target ID and revision for attribution.
+Stop still works. The mark stays while stopped. An edit still waiting when the
+window closes is sent as it closes. Use the recorded target ID and revision for attribution.
 Display numbers can be reused.
 
 ### Tour {#tour}
@@ -205,9 +207,10 @@ frames are shown as lost and feed no gain, vergence or object measurement.
 On the track's return its visits pick the samples up with no new list.
 
 An edited target's shapes are found off the orchestrator thread while the
-running tour flies on (`prepareVisits`). Each tour sent flies at least one
-visit (or 250 ms pass) before the newest one asked for meanwhile replaces it,
-so an edit in progress never starves the cameras.
+running tour flies on (`prepareVisits`). An edit replaces one visit's program at
+that visit's next turn; every other visit and the tour's clock are untouched. The
+planner has up to 200 ms of visits queued, so an edit is on the mirror 0.2–0.3 s
+after it. Enabling, removing and reordering targets take the same way.
 
 `auto_reorder` defaults to true. With three or more targets, the tour
 starts at the first target and visits the nearest remaining aim next. Off

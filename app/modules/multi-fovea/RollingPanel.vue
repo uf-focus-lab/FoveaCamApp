@@ -7,9 +7,8 @@ import { payloadToMat, type Session, type StreamPayload } from "@lib/orchestrato
 import { deepEqual } from "@lib/store-patch";
 import UiButton from "@src/ui/UiButton.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
-import { targetFaultTitle, tourFaultTitle } from "./fault-title";
-import { TOUR_STOPPED } from "./planner/refusal";
-import { STATUS_ICON } from "@src/ui/status";
+import { targetFaultTitle } from "./fault-title";
+import { tourState } from "./tour-state";
 import UiToggle from "@src/ui/UiToggle.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import AutoSelectControls from "./AutoSelectControls.vue";
@@ -50,7 +49,7 @@ const running = computed(() => status.phase === "running");
 const wideStalled = useStalled(() => running.value, () => props.center);
 const exposuresStalled = useStalled(() => running.value && targets.value.some(t => t.enabled), () => lastOk(status.exposures));
 const cameraFaults = computed(() => streamFaultLines(telemetry.streamFaults).map(f => f.title));
-const stalls = computed(() => [wideStalled.value && "No wide frames", exposuresStalled.value && "No exposures"].filter(Boolean));
+const stalls = computed(() => [wideStalled.value && "No wide frames", exposuresStalled.value && "No exposures"].filter(s => s !== false));
 const { auto_select: autoSelect, auto_select_base_hz: baseHz, auto_select_stereo: stereo } = toRefs(state);
 const selector = new AutoSelector();
 watchEffect(() => {
@@ -62,24 +61,8 @@ watchEffect(() => {
 });
 const reseeding = ref(false);
 const EYE_TITLE: Record<string, string> = { stereo: "Stereo", L: "Left fovea", R: "Right fovea" };
-const tour = computed(() => {
-  const { phase, available, error: failed, fault, faultDetail } = status;
-  const reason = error.value || failed;
-  if (!telemetry.ready && !reason && phase !== "fault")
-    return { icon: "play", tone: "", title: "Starting", pending: true, run: undefined };
-  if (!telemetry.ready || !available || phase === "fault")
-    return { icon: "error", tone: "danger", title: reason || "Tour unavailable", run: undefined };
-  if (phase === "stopping") return { icon: "stop", tone: "", title: "Stopping", pending: true, run: undefined };
-  if (fault === TOUR_STOPPED && (phase === "running" || phase === "starting"))
-    return { icon: STATUS_ICON.fault!, tone: "danger", title: tourFaultTitle(fault), run: stop };
-  if (phase === "running" || phase === "starting")
-    return { ...(cameraFaults.value.length ? { icon: STATUS_ICON.fault!, tone: "danger" }
-      : fault || stalls.value.length ? { icon: STATUS_ICON.warning!, tone: "warn" } : { icon: "stop", tone: "ok" }),
-      title: [phase === "starting" ? "Starting · Stop tour" : "Stop tour", ...cameraFaults.value, ...stalls.value, fault && tourFaultTitle(fault, faultDetail)]
-        .filter(Boolean).join(" · "), run: stop };
-  return { icon: "play", tone: cameraFaults.value.length ? "danger" : reason && !held.value ? "warn" : "",
-    title: ["Start tour", ...cameraFaults.value, reason].filter(Boolean).join(" · "), run: play };
-});
+const tour = computed(() => tourState({ rolling: status, ready: telemetry.ready, refused: error.value, held: held.value,
+  cameraFaults: cameraFaults.value, stalls: stalls.value }));
 const frameWidth = computed(() => props.center?.shape[1] ?? 0);
 const frameHeight = computed(() => props.center?.shape[0] ?? 0);
 const frame = computed(() => ({ width: frameWidth.value, height: frameHeight.value }));
@@ -413,8 +396,10 @@ async function reseed() {
 
     <aside class="config" aria-label="Multi Tracking controls">
       <header class="config-title">
-        <UiButton class="tour" :class="tour.tone" :icon="tour.icon" variant="quiet" :pending="tour.pending"
-          :aria-disabled="!tour.run || undefined" :aria-label="tour.title" :title="tour.title" @click="tour.run?.()" />
+        <UiButton class="tour" :class="{ running: tour.button.running }" :icon="tour.button.icon" variant="quiet" :pending="tour.button.pending"
+          :disabled="!tour.button.action && !tour.button.pending" :aria-label="tour.button.title" :title="tour.button.title"
+          @click="tour.button.action === 'stop' ? stop() : tour.button.action && play()" />
+        <StateGlyph :class="{ hidden: !tour.mark }" :state="tour.mark?.state ?? 'warning'" :title="tour.mark?.title" />
         <span class="recovery" :class="{ hidden: !recovering }">
           <UiButton icon="reset" variant="quiet" aria-label="Revert" title="Restore the last applied targets"
             :disabled="!recovering" @click="revert" />
@@ -527,10 +512,7 @@ b { color: var(--tint); }
 .config-title { flex: none; min-height: 38px; padding-inline: 16px; white-space: nowrap;
   border-bottom: 1px solid var(--border); background: var(--bg-panel-alt); }
 .tour { flex: none; --ui-control-height: 24px; width: 24px; padding-inline: 0; margin-left: -6px; }
-.tour.ok { color: var(--ok); }
-.tour.warn { color: var(--warn); }
-.tour.danger { color: var(--danger-text); }
-.tour[aria-disabled="true"] { cursor: default; }
+.tour.running { color: var(--ok); }
 .target-id { display: flex; align-items: center; gap: 3px; }
 .recovery { flex: none; gap: 0; --ui-control-height: 24px; }
 .recovery > * { width: 24px; padding-inline: 0; }

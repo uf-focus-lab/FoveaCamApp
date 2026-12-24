@@ -38,7 +38,6 @@ export {
   faPause,
   faPowerOff,
   faArrowRotateLeft,
-  faTriangleExclamation,
   faTrashCan,
   faBug,
   faCopy,

@@ -119,6 +119,24 @@ describe("error tray ring (value-sweep)", () => {
   });
 });
 
+describe("header alert", () => {
+  it("shows the fault glyph once an error is held, the warning glyph otherwise", async () => {
+    const { createSSRApp } = await import("vue");
+    const { renderToString } = await import("vue/server-renderer");
+    const { codiconPaths } = await import("@src/ui/codicon-paths");
+    const { default: ErrorTray } = await import("@src/components/ErrorTray.vue");
+    const glyph = async () => {
+      const html = await renderToString(createSSRApp(ErrorTray));
+      return (["error", "warning"] as const).filter(name => html.includes(codiconPaths[name]!));
+    };
+    expect(await glyph()).toEqual(["warning"]);
+    client.reportToTray("trigger-sync", "waiting", "warning");
+    expect(await glyph()).toEqual(["warning"]);
+    client.reportToTray("cam", "boom");
+    expect(await glyph()).toEqual(["error"]);
+  });
+});
+
 describe("useSession().call() default rejection surface (value-sweep)", () => {
   it("surfaces a command rejection to the tray AND still rejects for an explicit catch", async () => {
     const contract = defineContract({

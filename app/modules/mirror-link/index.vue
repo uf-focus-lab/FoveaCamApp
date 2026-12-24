@@ -66,6 +66,7 @@ import RingHistogram from "./RingHistogram.vue";
 import ScanPatternPane from "./ScanPatternPane.vue";
 import CameraFault from "./CameraFault.vue";
 import { residualTitle } from "./residual";
+import { failedCameras, flightTitle, scanRows } from "./scan-status";
 import { scanMaxHz } from "./scan-controls";
 import { eyeScanPlan, nominalScan } from "./scan-program";
 import { mirrorDragInteraction } from "./interaction";
@@ -78,7 +79,6 @@ import {
 import type { LinearDecoderAlgorithm } from "@lib/chip-grid";
 import { mirrorLink, MAX_CHECKER_SAMPLES, type DecoderKind, type EyeDisplayPatch, type ScanMode, type ScanProfile, type ScanTelemetry } from "./contract";
 import {
-  SCAN_HZ_DIGITS,
   SCAN_PHASE_RANGE,
   SHIFT_RANGE_DEG,
 } from "./scan";
@@ -435,12 +435,6 @@ const starting = computed(() => !scanning.value && scanCall.value !== "stopScan"
   (scanCall.value === "startScan" || telemetry.scan_preparing));
 const stoppable = computed(() => scanning.value || starting.value);
 const preparing = computed(() => starting.value || telemetry.scan_preparing);
-/** One exposure window as `start…end` (ms) within the scan period. */
-const windowText = (w: { t_offset_us: number; pulse_us: number }) =>
-  `${ms(w.t_offset_us)}…${ms(w.t_offset_us + w.pulse_us)}`;
-const windowsText = (windows: { t_offset_us: number; pulse_us: number }[]) =>
-  windows.length > 2 ? `${windows.length} windows` : `${windows.map(windowText).join(" + ")} ms`;
-
 const flying = computed(() => eyes.flatMap(side => {
   const eye = telemetry.scan_eyes[side];
   return eye ? [{ side, residual: eye.residual }] : [];
@@ -450,7 +444,7 @@ const flying = computed(() => eyes.flatMap(side => {
 const exposureDetail = computed(() => {
   const m = telemetry.perf.motion;
   const n = m.exposures;
-  return `Exposures: ${n.ok} ok · ${n.late} late · ${n.missed} missed · ${n.other} other; ` +
+  return `${flightTitle(telemetry.scan_eyes, scanModeLabel)}. Exposures: ${n.ok} ok · ${n.late} late · ${n.missed} missed · ${n.other} other; ` +
     `last lateness ${m.lateness_us.toFixed(0)} µs. ` +
     flying.value.map(({ side, residual }) => `${side}: ${residualTitle(residual)}.`).join(" ");
 });
@@ -465,14 +459,7 @@ const eyeExposure = (t: ScanTelemetry, side: "L" | "R") =>
     : `exposure ${ms(t.exposure_us[side])} ms`;
 const scanModeLabel = (t: ScanTelemetry) => patternLabel(t.mode);
 
-const percent = (fraction: number) => `${(fraction * 100).toFixed(1)}%`;
-const validText = (t: ScanTelemetry) => {
-  const { L, R } = telemetry.scan_eyes;
-  return L && R && percent(L.valid_fraction) !== percent(R.valid_fraction)
-    ? `L ${percent(L.valid_fraction)} R ${percent(R.valid_fraction)}`
-    : percent(t.valid_fraction);
-};
-
+const flightRows = computed(() => scanRows(telemetry.scan_eyes, scanModeLabel));
 const scanSettling = computed(() => eyes.some(settling));
 const scanSummary = computed<{ text: string; tone: string; title: string }>(
   () => {
@@ -480,10 +467,7 @@ const scanSummary = computed<{ text: string; tone: string; title: string }>(
     const t = telemetry.scan;
     if (t) {
       const timed = t.exposure_mode === "Timed";
-      const text =
-        `${scanModeLabel(t)} · ${t.hz.toFixed(SCAN_HZ_DIGITS)} Hz · ${ms(t.period_us)} ms · ` +
-        `${windowsText(t.windows)} · ${validText(t)}` +
-        (timed ? " · timed" : "");
+      const text = flightRows.value.map(row => row.join(" ")).join("\n");
       const motion = telemetry.perf.motion;
       const p = motion.exposures;
       const failed = p.late + p.missed + p.other;
@@ -557,19 +541,13 @@ const scanStatus = computed(() => {
   const summary = scanSummary.value;
   const faults = streamFaultLines(telemetry.stream_faults);
   if (faults.length)
-    return { text: faults.map(f => f.text).join("\n"), tone: "fault", title: [...faults.map(f => f.title), wideStalled.value && "No wide frames", summary.text].filter(Boolean).join(" · ") };
+    return { text: failedCameras(telemetry.stream_faults), tone: "fault", title: [...faults.map(f => f.title), wideStalled.value && "No wide frames", summary.text].filter(Boolean).join(" · ") };
   if (wideStalled.value)
     return { text: telemetry.scan ? summary.text : "No wide frames", tone: "warn", title: `No wide frames · ${summary.title}` };
   return summary;
 });
 const scanGlyph = computed(() => preparing.value || scanStatus.value.tone === "muted" ? "pending" : scanStatus.value.tone === "fault" ? "fault" : "warning");
-const scanStatusText = computed(() => {
-  if (scanStatus.value.tone === "fault") return scanStatus.value.text;
-  const { L, R } = telemetry.scan_eyes;
-  if (L && R && (scanModeLabel(L) !== scanModeLabel(R) || L.hz !== R.hz))
-    return `L ${scanModeLabel(L)} · ${L.hz.toFixed(SCAN_HZ_DIGITS)} Hz\nR ${scanModeLabel(R)} · ${R.hz.toFixed(SCAN_HZ_DIGITS)} Hz`;
-  return scanStatus.value.text;
-});
+const flightShown = computed(() => scanStatus.value.tone !== "fault" && !starting.value && telemetry.scan !== null);
 
 // The path asked for in volt space, closed back onto its first point for the
 // ellipse so the PosView polyline reads as a loop; the sawtooth and snake
@@ -639,6 +617,7 @@ function releaseDof(): void {
   dofHeld = false;
   window.removeEventListener("pointerup", releaseDof);
   window.removeEventListener("pointercancel", releaseDof);
+  window.removeEventListener("blur", releaseDof);
   void session.call("holdDof", false);
 }
 function holdDof(): void {
@@ -646,6 +625,7 @@ function holdDof(): void {
   dofHeld = true;
   window.addEventListener("pointerup", releaseDof);
   window.addEventListener("pointercancel", releaseDof);
+  window.addEventListener("blur", releaseDof);
   void session.call("holdDof", true);
 }
 onUnmounted(releaseDof);
@@ -1079,7 +1059,10 @@ const statusR = computed(() => ringStatus("R"));
               title="Auto Vergence settings" aria-label="Auto Vergence settings" @click="openVergenceSettings" />
           </span>
           <div class="scan-status" :class="scanStatus.tone" :title="scanStatus.title">
-            <span class="status-text">{{ scanStatusText }}</span>
+            <span v-if="flightShown" class="flight" :class="{ split: flightRows.length > 1 }">
+              <template v-for="row in flightRows"><span v-for="(value, i) in row" :key="row[0] + i" :class="{ window: i === row.length - 2, valid: i === row.length - 1 }">{{ value }}</span></template>
+            </span>
+            <span v-else class="status-text">{{ scanStatus.text }}</span>
             <StateGlyph :class="{ hidden: !preparing && !scanSettling && scanStatus.tone !== 'warn' && scanStatus.tone !== 'fault' }" :state="scanGlyph"
               :title="preparing ? 'Planning the mirror path' : scanStatus.title" />
           </div>
@@ -1471,8 +1454,28 @@ const statusR = computed(() => ringStatus("R"));
     gap: .4em;
     .hidden { visibility: hidden; }
   }
+  .flight {
+    min-width: 0;
+    overflow: hidden;
+    display: grid;
+    --cells: 4;
+    grid-template-columns: repeat(var(--cells), max-content);
+    align-content: start;
+    column-gap: 1ch;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    &.split { --cells: 5; }
+  }
+  // Whole values leave a narrow status, never parts of one; the hover keeps them.
+  .scan-status { container: scan-status / inline-size; }
+  @container scan-status (max-width: 270px) {
+    .flight { --cells: 3; &.split { --cells: 4; } .window { display: none; } }
+  }
+  @container scan-status (max-width: 190px) {
+    .flight { --cells: 2; &.split { --cells: 3; } .valid { display: none; } }
+  }
+  .fault .state-glyph { order: -1; }
   .status-text {
-    flex: 1;
     min-width: 0;
     height: 100%;
     overflow: hidden;

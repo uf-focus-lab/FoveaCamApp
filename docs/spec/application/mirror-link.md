@@ -740,10 +740,11 @@ resize it; label tracks `telemetry.scan`; disabled until `ready`; reads Stop Sca
 Start, so a Stop cancels a start still preparing; pending while a stop is in flight; the
 second click of a double click is ignored; solid `--accent` fill idle, solid `--danger` while
 scanning — emphasis is a FILL, never a border, and both pairs clear AA) and
-a compact status span — `mode · hz · period · windows` while active (the period is the
-frame period, T or 2T; each `ScanTelemetry.windows` entry as `start–end` ms within
-it, joined by `+`, then the valid fraction in %; a trailing `· timed` on the `Timed`
-exposure fallback), `preparing` from Start until the scan runs, `idle` /
+a compact status span — pattern, rate, exposure window and valid share while active, as
+cells of one row, or a row per eye led by its letter when any of them differs. The window
+is `start…end` ms within the frame period (T or 2T), or a count of several; the period,
+every window, the exact share and the `Timed` fallback are in the `title`. A narrow window
+drops the window cell, then the share, whole. `preparing` from Start until the scan runs, `idle` /
 `idle — <status>` (`scan_blocked`, rendered by `app/lib/motion-status.ts`: the eye and
 planner fault, e.g. `idle — L Accel`, or the failed precondition: `no controller`,
 `uncalibrated`, `no cameras`, `L camera rate`, `L readout`, `L exposure`; `idle — stopped`
@@ -883,9 +884,8 @@ When no OK record arrives for two periods, the session warns once per run; it na
 the trigger/strobe cabling only for an eye whose camera stream did start.
 `stream_faults[role]` is the device error of a camera whose stream failed
 ([stream faults](../orchestration/orchestrator-runtime.md#stream-faults)): the scan
-status turns into a red fault that names the camera, and a red error glyph covers that
-camera's view; both carry the error in their tooltip. When the eyes' valid windows differ
-the status gives both fractions.
+status turns into a red fault with the letters of the failed cameras, and a red error glyph covers that
+camera's view; both carry the error in their tooltip.
 With no wide frame for 3 s the status is amber, **No wide frames** in its tooltip.
 `scan_eyes[eye].valid_fraction` and `scan_scope[eye].validFraction` are the planner's
 constant-speed share of the frame period (`fastest` says its turns are minimum-time).

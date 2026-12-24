@@ -220,7 +220,7 @@ const drawer_height = ref(0);
       </div>
       <div class="status" :class="L.status.tone" :title="servoTitle('L')">
         <span class="dot"></span><span class="text">{{ ROLE.L }} — {{ L.status.text }}</span>
-        <StateGlyph class="blocked" :class="{ hidden: !blockedFor('L') }" state="warning" :title="blockedFor('L')?.title" />
+        <StateGlyph class="blocked" :class="{ hidden: !blockedFor('L') }" :state="blockedFor('L')?.state ?? 'warning'" :title="blockedFor('L')?.title" />
       </div>
     </div>
 
@@ -265,7 +265,7 @@ const drawer_height = ref(0);
       </div>
       <div class="status" :class="R.status.tone" :title="servoTitle('R')">
         <span class="dot"></span><span class="text">{{ ROLE.R }} — {{ R.status.text }}</span>
-        <StateGlyph class="blocked" :class="{ hidden: !blockedFor('R') }" state="warning" :title="blockedFor('R')?.title" />
+        <StateGlyph class="blocked" :class="{ hidden: !blockedFor('R') }" :state="blockedFor('R')?.state ?? 'warning'" :title="blockedFor('R')?.title" />
       </div>
     </div>
   </div>
@@ -281,7 +281,7 @@ const drawer_height = ref(0);
       <div class="field">
         <span class="label">Tile Size</span>
         <label class="num">
-          <input type="number" v-model.number="tileSize" :min="MIN_TILE" :max="MAX_TILE" step="16" />
+          <input type="number" v-model.lazy.number="tileSize" :min="MIN_TILE" :max="MAX_TILE" step="16" />
           <span class="unit">px ({{ MIN_TILE }}–{{ MAX_TILE }})</span>
         </label>
       </div>
@@ -289,9 +289,9 @@ const drawer_height = ref(0);
       <div class="field">
         <span class="label">PID Gains</span>
         <div class="gains">
-          <label><span>Kp</span><input type="number" v-model.number="kp" step="0.05" /></label>
-          <label><span>Ki</span><input type="number" v-model.number="ki" step="0.01" /></label>
-          <label><span>Kd</span><input type="number" v-model.number="kd" step="0.01" /></label>
+          <label><span>Kp</span><input type="number" v-model.lazy.number="kp" step="0.05" /></label>
+          <label><span>Ki</span><input type="number" v-model.lazy.number="ki" step="0.01" /></label>
+          <label><span>Kd</span><input type="number" v-model.lazy.number="kd" step="0.01" /></label>
         </div>
       </div>
 

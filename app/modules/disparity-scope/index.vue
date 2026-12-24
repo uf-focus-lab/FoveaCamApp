@@ -525,7 +525,7 @@ const statusText = computed(() => telemetry.fault ? `${telemetry.status} — ${t
           telemetry.realized_distance === Infinity ? "&#x221E;" : telemetry.realized_distance.toFixed(4)
         }}</span>m
         |
-        <StateGlyph class="fault-glyph" :class="{ hidden: !telemetry.fault }" state="warning" :title="faultTitle" />
+        <StateGlyph class="fault-glyph" :class="{ hidden: !telemetry.fault }" :state="telemetry.fault?.state ?? 'warning'" :title="faultTitle" />
         <span class="value" :title="faultTitle">{{ statusText }}</span>
         <!-- Drags ride the tracker override (spec §drag); this badge mirrors
              the propagated flag, NOT the programmatic-only PID slot. -->
@@ -632,7 +632,7 @@ const statusText = computed(() => telemetry.fault ? `${telemetry.status} — ${t
               }"
               >{{ auto_hint }}</span
             >
-            <input type="number" min="0" step="0.1" v-model.number="state.zoom" />
+            <input type="number" min="0" step="0.1" v-model.lazy.number="state.zoom" />
           </span>
         </label>
         <h4><span>Capture Mode</span></h4>
@@ -719,7 +719,7 @@ const statusText = computed(() => telemetry.fault ? `${telemetry.status} — ${t
           <legend>PID Debug</legend>
           <div>
             <span>Status</span>
-            <span :title="faultTitle"><StateGlyph class="fault-glyph" :class="{ hidden: !telemetry.fault }" state="warning"
+            <span :title="faultTitle"><StateGlyph class="fault-glyph" :class="{ hidden: !telemetry.fault }" :state="telemetry.fault?.state ?? 'warning'"
               :title="faultTitle" />{{ statusText }}</span>
           </div>
           <div>
@@ -766,9 +766,9 @@ const statusText = computed(() => telemetry.fault ? `${telemetry.status} — ${t
         <label class="entry">
           <span>Kernel</span>
           <span class="kernel-size">
-            <input type="number" v-model.number="kernel_w" min="8" />
+            <input type="number" v-model.lazy.number="kernel_w" min="8" />
             <span>&times;</span>
-            <input type="number" v-model.number="kernel_h" min="8" />
+            <input type="number" v-model.lazy.number="kernel_h" min="8" />
           </span>
         </label>
         <div class="entry">

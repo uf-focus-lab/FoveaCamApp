@@ -20,10 +20,10 @@ export const snapshotResult = ref<SnapshotResult | null>(null);
 <script setup lang="ts">
 import { computed } from "vue";
 import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
+import StateGlyph from "@src/components/StateGlyph.vue";
 import {
   faFileExport,
   faFolderOpen,
-  faTriangleExclamation,
   faXmark,
 } from "@fortawesome/free-solid-svg-icons";
 
@@ -60,7 +60,7 @@ function reveal(): void {
     </template>
     <template v-else>
       <div class="title error">
-        <Icon :icon="faTriangleExclamation" /> Snapshot export failed
+        <StateGlyph state="fault" /> Snapshot export failed
       </div>
       <div class="path-row error">{{ error ?? "unknown error" }}</div>
       <div class="buttons">

@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+import type { RollingTelemetry } from "./contract";
+import { tourFaultTitle } from "./fault-title";
+import { TOUR_STOPPED } from "./planner/refusal";
+
+export type TourButton = { icon: "play" | "stop"; running?: boolean; pending?: boolean; title: string; action?: "play" | "stop" };
+export type TourMark = { state: "fault" | "warning"; title: string };
+
+export type TourInputs = {
+  rolling: Pick<RollingTelemetry, "phase" | "available" | "error" | "fault" | "faultDetail">;
+  ready: boolean;
+  /** An edit or start the session refused. */
+  refused: string;
+  /** The operator stopped the tour. */
+  held: boolean;
+  cameraFaults: string[];
+  stalls: string[];
+};
+
+/** Start/Stop says what a press does; what is wrong is a mark of its own beside it. */
+export function tourState({ rolling, ready, refused, held, cameraFaults, stalls }: TourInputs): { button: TourButton; mark?: TourMark } {
+  const { phase, available, error, fault, faultDetail } = rolling;
+  const reason = refused || error;
+  const mark = (state: TourMark["state"], ...lines: (string | null | undefined | false)[]): TourMark | undefined => {
+    const title = lines.filter(Boolean).join(" · ");
+    return title ? { state, title } : undefined;
+  };
+  if (!ready && !reason && phase !== "fault")
+    return { button: { icon: "play", pending: true, title: "Starting" }, mark: mark("fault", ...cameraFaults) };
+  if (!ready || !available || phase === "fault")
+    return { button: { icon: "play", title: "Tour unavailable" }, mark: mark("fault", ...cameraFaults, reason || "Tour unavailable") };
+  if (phase === "stopping")
+    return { button: { icon: "stop", pending: true, title: "Stopping" }, mark: mark("fault", ...cameraFaults) };
+  if (phase === "idle")
+    return { button: { icon: "play", title: "Start tour", action: "play" },
+      mark: mark("fault", ...cameraFaults) ?? (held ? undefined : mark("warning", reason)) };
+  return {
+    button: { icon: "stop", running: true, title: phase === "starting" ? "Starting · Stop tour" : "Stop tour", action: "stop" },
+    mark: mark(cameraFaults.length || fault === TOUR_STOPPED ? "fault" : "warning",
+      ...cameraFaults, ...stalls, fault && tourFaultTitle(fault, faultDetail)),
+  };
+}
