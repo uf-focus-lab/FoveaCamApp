@@ -23,6 +23,7 @@ import { createShutdown } from "./shutdown";
 import { StoreMain } from "./store-main";
 import { migrateStoreOnBoot } from "./store-migrate";
 import { createTeleCanvasService } from "./telecanvas-service";
+import { createUpdateCheck } from "./update-check";
 import { createViewers } from "./viewers";
 import { consumeManifest, planFromManifest, saveManifest } from "./window-manifest";
 import { createWindows } from "./windows";
@@ -194,6 +195,7 @@ const { registry } = instances;
 handle("app-session:active", () => registry.hardwareAlive());
 const viewers = createViewers({ dir: DIR, data: DATA, shuttingDown: () => shuttingDown });
 const telecanvas = createTeleCanvasService({ dir: DIR, storeMain });
+const updates = createUpdateCheck({ storeMain });
 const windows: ReturnType<typeof createWindows> = createWindows({
   isDev: IS_DEV,
   devUrl: VITE_DEV_SERVER_URL,
@@ -299,6 +301,7 @@ app
     openSettings: () => void manager.open("config"),
     openConnector: () => void manager.open("connector"),
     openRecording: () => void openRecordingDialog(),
+    checkForUpdates: app.isPackaged ? () => void updates.checkNow() : undefined,
   }))
   // Migrations run before any reader, so no client sees a half-migrated store.
   .then(migrateStoreOnBoot)
@@ -311,6 +314,7 @@ app
   .then(async (options) => {
     await createInitialWindows();
     if (options) await services.enableAgent(options);
+    await updates.start();
   })
   .catch(error => console.error("Startup failed:", error));
 

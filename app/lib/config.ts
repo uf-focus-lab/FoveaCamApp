@@ -16,6 +16,7 @@ import {
   DEFAULT_PROFILER_HOVER_CARD_MODE,
   DEFAULT_PROJECTION_AUTO_CLOSE,
   DEFAULT_RECORD_COMPRESSION,
+  DEFAULT_UPDATE_CHECK,
   type ProfilerHoverCardMode,
   type RecordCompression,
 } from "./config-schema.js";
@@ -92,6 +93,9 @@ export interface AppConfig {
   // corner that does not cover the hovered node/edge. Renderer-only; the
   // profiler window (its own BrowserWindow) reads it live over this shared doc.
   profiler_hover_card?: ProfilerHoverCardMode;
+  // ---- Updates ---------------------------------------------------------
+  // Look for a newer release on GitHub shortly after start and then daily.
+  update_check?: boolean;
 }
 
 /** The declared defaults for every AppConfig key — exported so the values are
@@ -109,6 +113,7 @@ export const APP_CONFIG_DEFAULTS: Readonly<AppConfig> = {
   export_parallel: false,
   projection_auto_close: DEFAULT_PROJECTION_AUTO_CLOSE,
   profiler_hover_card: DEFAULT_PROFILER_HOVER_CARD_MODE,
+  update_check: DEFAULT_UPDATE_CHECK,
 };
 
 export async function useAppConfig() {

@@ -11,6 +11,7 @@ const outlinePaths: Readonly<Record<string, string | undefined>> = {
   'pattern-triangle': 'M10 4.5 17 15H3Z',
   'pattern-saw': 'M3 14 10 6v8l7-8',
   'copy': 'M7.5 7h9v10h-9ZM4 13V3h9',
+  'update': 'M10 3v9.5M6 9l4 4 4-4M4 16.5h12',
   'clear-list': 'M3 5h14M3 10h6M3 15h5M12 10.5l5 5M17 10.5l-5 5',
 };
 const lucideNames = new Set(['sun', 'moon', 'unlink', 'monitor', 'sliders']);
