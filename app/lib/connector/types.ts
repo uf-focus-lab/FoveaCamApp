@@ -1,0 +1,146 @@
+// ------------------------------------------------------
+// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+// This source code is licensed under the MIT license.
+// You may find the full license in project root directory.
+// -------------------------------------------------------
+//
+// The connector's wire messages, command lists, faults, settings and UI state.
+// spec: docs/spec/orchestration/connector.md
+
+import type { JsonSchema } from "../agent/types.js";
+
+export const CONNECTOR_PATH = "/connect";
+export const DEFAULT_CALL_TIMEOUT_MS = 60_000;
+
+/** One command as its provider lists it, under its local name. */
+export interface ConnectorCommand {
+  name: string;
+  description?: string;
+  /** Checked before the call reaches the provider; omit to accept anything. */
+  args?: JsonSchema;
+  /** Documentation only; results are not checked. */
+  result?: JsonSchema;
+  /** null = callable now; otherwise the reason it is not. */
+  unavailable: string | null;
+}
+
+/** A provider's whole list; an empty list means the provider is gone. */
+export interface CommandList {
+  /** Session or accessory name; commands are called as `<peer>.<command>`. */
+  peer: string;
+  list: ConnectorCommand[];
+}
+
+export type ConnectorFaultCode =
+  | "unknown_command" | "unavailable" | "invalid_args" | "busy" | "timeout"
+  | "cancelled" | "peer_gone" | "app_closed" | "bad_message" | "bad_name" | "failed";
+
+/** `code` is a `ConnectorFaultCode` or the handler's own code. */
+export interface ConnectorFault {
+  code: string;
+  message: string;
+}
+
+export class ConnectorError extends Error implements ConnectorFault {
+  constructor(readonly code: ConnectorFaultCode | (string & {}), message: string) {
+    super(message);
+    this.name = "ConnectorError";
+  }
+}
+
+export function connectorError(error: unknown): ConnectorError {
+  if (error instanceof ConnectorError) return error;
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  return new ConnectorError(typeof code === "string" ? code : "failed", typeof message === "string" ? message : String(error));
+}
+
+/** One JSON object per WebSocket message; both directions use the same set. */
+export type ConnectorMessage =
+  | { type: "hello"; name: string; kind: string }
+  | ({ type: "commands" } & CommandList)
+  | CallMessage
+  /** A message that belongs to no call was refused. */
+  | ({ type: "error"; id: null } & ConnectorFault);
+
+export type CallMessage =
+  | { type: "invoke"; id: number; command: string; args?: unknown; timeoutMs?: number }
+  | { type: "cancel"; id: number }
+  | { type: "progress"; id: number; value: unknown }
+  | { type: "result"; id: number; value: unknown }
+  | ({ type: "error"; id: number } & ConnectorFault);
+
+export interface InvokeOptions {
+  /** Default 60 s. */
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  onProgress?(value: unknown): void;
+}
+
+/** What a command handler receives beside its arguments. */
+export interface CallContext {
+  /** Aborted when the caller cancels, times out or leaves. */
+  signal: AbortSignal;
+  progress(value: unknown): void;
+}
+
+/** A session's view of the connector (`session.connectors`). */
+export interface SessionConnectors {
+  /** Call `<peer>.<command>`; rejects with a `ConnectorError`. */
+  invoke<R = unknown>(command: string, args?: unknown, options?: InvokeOptions): Promise<R>;
+  /** Accessories and their current command lists. */
+  peers(): readonly CommandList[];
+  /** Fires after any accessory's list changed. */
+  onPeers(listener: (peers: readonly CommandList[]) => void): () => void;
+}
+
+export interface ConnectorConfig {
+  enabled: boolean;
+  /** `local` = this Mac only (127.0.0.1); `lan` = every interface (0.0.0.0). */
+  scope: "local" | "lan";
+  port: number;
+}
+
+export const DEFAULT_CONNECTOR_CONFIG: ConnectorConfig = { enabled: false, scope: "local", port: 17420 };
+
+export type ConnectorActivity = "disabled" | "idle" | "active";
+
+export type CommandSummary = Pick<ConnectorCommand, "name" | "description" | "unavailable">;
+
+export interface ConnectorPeer {
+  name: string;
+  kind: string;
+  address: string;
+  connectedAt: number;
+  commands: CommandSummary[];
+}
+
+/** Everything the titlebar item and its popup show; pushed whole on change. */
+export interface ConnectorState {
+  config: ConnectorConfig;
+  activity: ConnectorActivity;
+  /** Last message or HTTP request, epoch ms. */
+  lastTrafficAt: number | null;
+  /** WebSocket URLs an accessory can use; empty while disabled. */
+  urls: string[];
+  /** Why the listener is not running although enabled. */
+  error: string | null;
+  peers: ConnectorPeer[];
+  apps: { name: string; commands: CommandSummary[] }[];
+}
+
+export interface Operation {
+  seq: number;
+  /** Start, epoch ms. */
+  t: number;
+  /** Accessory name, session name, or `agent`. */
+  who: string;
+  /** `<provider>.<command>`, or an Agent operation such as `agent:execute`. */
+  command: string;
+  /** Values over 4 KiB of JSON are replaced by `{ omittedBytes }`. */
+  args: unknown;
+  status: "running" | "ok" | "error";
+  progress?: unknown;
+  result?: unknown;
+  error?: ConnectorFault;
+  durationMs?: number;
+}

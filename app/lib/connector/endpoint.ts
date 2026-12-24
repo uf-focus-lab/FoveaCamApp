@@ -1,0 +1,106 @@
+// ------------------------------------------------------
+// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+// This source code is licensed under the MIT license.
+// You may find the full license in project root directory.
+// -------------------------------------------------------
+//
+// One end of a connection that carries calls both ways. The hub, every app process and
+// every accessory client use this same class.
+// spec: docs/spec/orchestration/connector.md#calls
+
+import {
+  ConnectorError, connectorError,
+  type CallContext, type CallMessage, type ConnectorMessage, type InvokeOptions,
+} from "./types.js";
+
+type InvokeMessage = Extract<CallMessage, { type: "invoke" }>;
+export type InvokeHandler = (call: InvokeMessage, context: CallContext) => unknown;
+
+interface Outgoing {
+  settle(): void;
+  resolve(value: unknown): void;
+  reject(error: unknown): void;
+  onProgress?(value: unknown): void;
+}
+
+export class ConnectorEndpoint {
+  private nextId = 0;
+  private readonly outgoing = new Map<number, Outgoing>();
+  private readonly incoming = new Map<number, AbortController>();
+  private closed: ConnectorError | null = null;
+
+  constructor(
+    private readonly post: (message: ConnectorMessage) => void,
+    private readonly handler: InvokeHandler,
+  ) {}
+
+  invoke(command: string, args?: unknown, options: InvokeOptions = {}): Promise<unknown> {
+    const { timeoutMs, signal, onProgress } = options;
+    if (this.closed) return Promise.reject(this.closed);
+    if (signal?.aborted) return Promise.reject(abortFault(signal));
+    return new Promise((resolve, reject) => {
+      const id = ++this.nextId;
+      const abort = () => {
+        this.settle(id)?.reject(abortFault(signal!));
+        this.post({ type: "cancel", id });
+      };
+      signal?.addEventListener("abort", abort, { once: true });
+      this.outgoing.set(id, { resolve, reject, onProgress, settle: () => signal?.removeEventListener("abort", abort) });
+      try {
+        this.post({ type: "invoke", id, command, args, ...(timeoutMs === undefined ? {} : { timeoutMs }) });
+      } catch (error) {
+        this.settle(id)?.reject(error);
+      }
+    });
+  }
+
+  /** Every `invoke` is answered by exactly one `result` or `error`; late answers are ignored. */
+  receive(message: CallMessage): void {
+    switch (message.type) {
+      case "invoke": return void this.serve(message);
+      case "cancel": return this.incoming.get(message.id)?.abort(new ConnectorError("cancelled", "The caller cancelled."));
+      case "progress": return this.outgoing.get(message.id)?.onProgress?.(message.value);
+      case "result": return this.settle(message.id)?.resolve(message.value);
+      case "error": return this.settle(message.id)?.reject(connectorError(message));
+    }
+  }
+
+  close(fault: ConnectorError): void {
+    if (this.closed) return;
+    this.closed = fault;
+    for (const id of [...this.outgoing.keys()]) this.settle(id)?.reject(fault);
+    for (const controller of this.incoming.values()) controller.abort(new ConnectorError("cancelled", "The caller left."));
+    this.incoming.clear();
+  }
+
+  private settle(id: number): Outgoing | undefined {
+    const call = this.outgoing.get(id);
+    this.outgoing.delete(id);
+    call?.settle();
+    return call;
+  }
+
+  private async serve(message: InvokeMessage): Promise<void> {
+    const { id } = message;
+    if (this.incoming.has(id)) return;
+    const controller = new AbortController();
+    this.incoming.set(id, controller);
+    const reply = (answer: ConnectorMessage) => { if (this.incoming.get(id) === controller) this.post(answer); };
+    try {
+      const value = await this.handler(message, {
+        signal: controller.signal,
+        progress: (value) => reply({ type: "progress", id, value }),
+      });
+      reply({ type: "result", id, value: value ?? null });
+    } catch (error) {
+      const { code, message: text } = connectorError(error);
+      try { reply({ type: "error", id, code, message: text }); } catch { /* the connection is gone */ }
+    } finally {
+      if (this.incoming.get(id) === controller) this.incoming.delete(id);
+    }
+  }
+}
+
+function abortFault(signal: AbortSignal): ConnectorError {
+  return signal.reason instanceof ConnectorError ? signal.reason : new ConnectorError("cancelled", "The call was cancelled.");
+}
