@@ -12,6 +12,7 @@ import ScanDial from './ScanDial.vue';
 import ScanScope from './ScanScope.vue';
 import ResidualReadout from './ResidualReadout.vue';
 import ZigzagControls from './ZigzagControls.vue';
+import { validText } from './scan-status';
 import type { ScopePatch } from './scope-interaction';
 const props = defineProps<{
   state: ScanProfile;
@@ -41,6 +42,7 @@ const validFraction = computed(() => props.flying?.valid_fraction ?? null);
 const refusal = computed(() => props.refused ? refusedTitle(props.refused.fault, props.refused.detail) : null);
 const refusedKey = (key: string) => props.refused?.keys.includes(key) ? refusal.value : null;
 const invalid = (key: string) => refusedKey(key) ? 'true' : undefined;
+const ALTERNATING_TITLE = 'Subtract consecutive frames · for emitters that invert every frame';
 const frequencyRange = computed(() => scanFrequencyRange(state.value, props.maxHz));
 const frequencyReset = computed(() => Math.min(DEFAULT_SCAN_PROFILE.scan_hz, frequencyRange.value.max));
 const frequencyDetents = computed(() => [frequencyRange.value.max]);
@@ -72,15 +74,15 @@ const frequencyHint = computed(() => {
       <div class="direction-row">
         <ScanDial v-model="state.scan_axis_deg" :refusal="refusedKey('scan_axis_deg')" :mode="state.scan_mode" />
         <ScanDial v-model="state.scan_phase" />
-        <div v-if="sawtooth" class="check-row direction-options" title="Subtract consecutive frames for an emitter that inverts its chips every frame.">
+        <div v-if="sawtooth" class="check-row direction-options" :title="ALTERNATING_TITLE">
           <span>Alternating</span>
-          <UiToggle label="Alternating" :model-value="state.alternating" @update:model-value="emit('patch', { alternating: $event })" />
+          <UiToggle label="Alternating" :title="ALTERNATING_TITLE" :model-value="state.alternating" @update:model-value="emit('patch', { alternating: $event })" />
         </div>
       </div>
     </template>
     <div v-if="ring" class="timing-row">Camera {{ Number(cameraRate.toFixed(SCAN_HZ_DIGITS)) }} fps · Exposure 1 orbit</div>
     <div class="flight-row" :class="{ refused: refusal }">
-      <span class="readout" :class="{ 'ui-refused': refused, settling: settling && flying }" :title="refusal ?? (validFraction === null ? 'Valid window · planned when the scan starts' : settling ? 'Settling · Valid window' : 'Valid window')">Valid <b>{{ validFraction === null ? '—' : `${(validFraction * 100).toFixed(1)}%` }}</b></span>
+      <span class="readout" :class="{ 'ui-refused': refused, settling: settling && flying }" :title="refusal ?? (validFraction === null ? 'Valid window · planned when the scan starts' : `${settling ? 'Settling · ' : ''}Valid window ${(validFraction * 100).toFixed(1)}%`)">Valid <b>{{ validFraction === null ? '—' : validText(validFraction) }}</b></span>
       <ResidualReadout class="flown" span :residual="flying?.residual" :settling="settling" />
       <StateGlyph class="refusal" :class="{ hidden: !refusal }" state="fault" :size="12" :title="refusal ?? undefined" />
     </div>

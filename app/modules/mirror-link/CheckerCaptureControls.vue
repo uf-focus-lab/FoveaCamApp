@@ -23,7 +23,8 @@ const armed = defineModel<boolean>("armed", { required: true });
       </RangeSlider>
       <div class="arm-checker" title="Collect checker frames when saving a capture">
         <span>Armed</span>
-        <UiToggle v-model="armed" :label="`Arm ${eye} checker collection`" />
+        <UiToggle v-model="armed" :label="`Arm ${eye} checker collection`"
+          title="Collect checker frames when saving a capture" />
       </div>
     </div>
     <div v-if="progress" role="status">{{ progress.count }} / {{ progress.total }} frames</div>

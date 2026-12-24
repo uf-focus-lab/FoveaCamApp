@@ -40,12 +40,12 @@ function commit(event: Event) {
 </script>
 <template>
   <div class="range-select" @keydown="onKey">
-    <button type="button" class="arrow" aria-label="Previous" @click="update(modelValue - 1)">
+    <button type="button" class="arrow" title="Previous" aria-label="Previous" @click="update(modelValue - 1)">
       <Icon :icon="LArrow" />
     </button>
     <span class="label"><input :value="modelValue + 1" inputmode="numeric" aria-label="Index"
       @change="commit" @keydown.enter="commit" /> / {{ count }}</span>
-    <button type="button" class="arrow" aria-label="Next" @click="update(modelValue + 1)">
+    <button type="button" class="arrow" title="Next" aria-label="Next" @click="update(modelValue + 1)">
       <Icon :icon="RArrow" />
     </button>
   </div>

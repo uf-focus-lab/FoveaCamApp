@@ -6,7 +6,7 @@ import { watchStreamFaults } from "@orchestrator/stream-faults";
 import { streamFaultLines } from "@lib/orchestrator/stream-faults";
 import { createSSRApp, h } from "vue";
 import { renderToString } from "vue/server-renderer";
-import CameraFault from "@modules/mirror-link/CameraFault.vue";
+import CameraFault from "@src/components/CameraFault.vue";
 import type { NodeReport } from "@lib/orchestrator/graph-contract";
 
 const DEVICE = "[Aravis] arv_camera_start_acquisition: [AcquisitionStart] USB3Vision write_memory error (access-denied)";

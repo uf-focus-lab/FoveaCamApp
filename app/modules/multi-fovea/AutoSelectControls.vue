@@ -16,15 +16,15 @@ const settingsId = useId();
 <template>
   <div class="auto-select">
     <label title="Detect LED spots and strips in Center Wide">
-      Auto select <UiToggle v-model="enabled" label="Auto select targets" />
+      Auto select <UiToggle v-model="enabled" label="Auto select targets" title="Detect LED spots and strips in Center Wide" />
     </label>
     <UiButton variant="quiet" icon="sliders" title="Auto selection settings" aria-label="Auto selection settings"
       :popovertarget="settingsId" />
     <div :id="settingsId" popover="auto" class="defaults" role="group" aria-label="Auto selection defaults">
       <VisitSlider v-model="baseHz" label="Base code rate" :min="ROLLING_LIMITS.minHz" :max="ROLLING_LIMITS.maxHz"
         :neutral="DEFAULT_MULTI_FOVEA_SCAN_HZ" :step="0.1" :digits="2" unit="Hz" />
-      <label title="Disable to use one camera chosen automatically">
-        Stereo for new targets <UiToggle v-model="stereo" label="Stereo for new targets" />
+      <label title="Off · one camera, chosen automatically">
+        Stereo for new targets <UiToggle v-model="stereo" label="Stereo for new targets" title="Off · one camera, chosen automatically" />
       </label>
     </div>
   </div>

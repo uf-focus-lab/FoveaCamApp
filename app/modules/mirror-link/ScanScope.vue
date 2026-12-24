@@ -1,6 +1,7 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
-import { computed, getCurrentInstance, onUnmounted, ref } from 'vue';
+import ElementSize from '@lib/element-size';
+import { computed, getCurrentInstance, onUnmounted, ref, shallowRef } from 'vue';
 import type { ScanProfile, ScanScopeTelemetry } from './contract';
 import { frameLatest, useLocalEcho } from '@src/composables/liveInput';
 import type { WindowMarker } from './scan';
@@ -8,7 +9,10 @@ import { eyeScanPlan, nominalScan, scanScope } from './scan-program';
 import { movedMarkers, repeatScopeWindows, scopeDragPatch, scopeMarkers, snapshotScopeProfile, type ScopeEdge, type ScopePatch } from './scope-interaction';
 const props = defineProps<{ state: ScanProfile; scope?: ScanScopeTelemetry | null; timed?: boolean; eye?: string; readonly?: boolean; fixedWindow?: boolean }>();
 const emit = defineEmits<{ patch: [ScopePatch] }>();
-const svg = ref<SVGSVGElement>();
+const svg = shallowRef<SVGSVGElement | null>(null);
+const drawn = new ElementSize(svg);
+/** The labels stay 10 px high at any width of the drawing. */
+const labelSize = computed(() => `${10 * 360 / (drawn.width || 360)}px`);
 const clipId = `scope-plot-${getCurrentInstance()!.uid}`;
 const dragging = ref(false);
 const activeHandle = ref<string | null>(null);
@@ -74,7 +78,7 @@ onUnmounted(() => stop());
 </script>
 <template>
   <div class="scope" :class="{ dragging, readonly }">
-    <svg ref="svg" viewBox="0 0 360 137" :role="readonly || fixedWindow ? 'img' : undefined" :aria-label="`${eye ? `${eye} · ` : ''}Mirror angle offset and exposure timing`" @pointermove="move" @pointerup="stop" @pointercancel="stop" @lostpointercapture="stop">
+    <svg ref="svg" viewBox="0 0 360 137" :style="{ '--label-size': labelSize }" :role="readonly || fixedWindow ? 'img' : undefined" :aria-label="`${eye ? `${eye} · ` : ''}Mirror angle offset and exposure timing`" @pointermove="move" @pointerup="stop" @pointercancel="stop" @lostpointercapture="stop">
       <defs><clipPath :id="clipId"><rect x="34" y="10" width="308" height="108" /></clipPath></defs>
       <text x="29" y="8" text-anchor="end">°</text>
       <path d="M37 5h8" class="trace trace-x" /><text x="48" y="8">X</text>
@@ -117,10 +121,10 @@ onUnmounted(() => stop());
 svg { display:block; width:100%; touch-action:none; overflow:visible; user-select:none; }
 .readonly svg { touch-action: pan-y; }
 .readonly .applied:not(.adjacent) { opacity: .2; }
-text { fill:var(--text-muted,#91a0af); font-size:8px; font-family:var(--font-mono,monospace); pointer-events:none; }.plot { fill:var(--bg-canvas,#111820); stroke:var(--border,#36414b); }.grid { stroke:var(--border,#36414b); stroke-width:.5; }.zero { stroke:var(--text-muted,#81909d); stroke-dasharray:3 3; opacity:.7; }
+text { fill:var(--text-muted,#91a0af); font-size:var(--label-size); font-family:var(--font-mono,monospace); pointer-events:none; }.plot { fill:var(--bg-canvas,#111820); stroke:var(--border,#36414b); }.grid { stroke:var(--border,#36414b); stroke-width:.5; }.zero { stroke:var(--text-muted,#81909d); stroke-dasharray:3 3; opacity:.7; }
 .applied { fill:#ffce00; opacity:.10; pointer-events:none; }.applied.adjacent { fill:#8793a0; opacity:.06; }.trace { fill:none; stroke-width:1.5; pointer-events:none; }.asked { fill:none; stroke-width:.8; stroke-dasharray:4 4; opacity:.5; pointer-events:none; }.trace-x { stroke:#68b8f7; }.trace-y { stroke:#efb763; }
 .fixed-window { fill:#ffce00; fill-opacity:.08; stroke:#ffce00; stroke-opacity:.4; stroke-width:.6; }
 .fixed-window.adjacent { fill:#8793a0; stroke:#8793a0; }
 .window { fill:#ffce00; fill-opacity:.04; stroke:transparent; stroke-width:.6; cursor:grab; }.adjacent .window { fill:#8793a0; }.dragging .window { cursor:grabbing; }
-.handle { cursor:ew-resize; outline:none; }.handle-hit { fill:none; stroke:transparent; stroke-width:10; pointer-events:stroke; }.handle-mark { fill:none; stroke:#ffce00; stroke-width:1.5; opacity:0; pointer-events:none; }.adjacent .handle-mark { stroke:#8793a0; }.handle:hover .handle-mark,.handle:focus-visible .handle-mark,.handle.active .handle-mark { opacity:1; }.window:focus-visible { stroke:#ffce00; stroke-width:2; outline:none; }.adjacent .window:focus-visible { stroke:#8793a0; }.unavailable { fill:var(--danger-text); font-size:9px; pointer-events:auto; }
+.handle { cursor:ew-resize; outline:none; }.handle-hit { fill:none; stroke:transparent; stroke-width:10; pointer-events:stroke; }.handle-mark { fill:none; stroke:#ffce00; stroke-width:1.5; opacity:0; pointer-events:none; }.adjacent .handle-mark { stroke:#8793a0; }.handle:hover .handle-mark,.handle:focus-visible .handle-mark,.handle.active .handle-mark { opacity:1; }.window:focus-visible { stroke:#ffce00; stroke-width:2; outline:none; }.adjacent .window:focus-visible { stroke:#8793a0; }.unavailable { fill:var(--danger-text); pointer-events:auto; }
 </style>

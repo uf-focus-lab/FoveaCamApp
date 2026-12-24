@@ -4,6 +4,8 @@ This source code is licensed under the MIT license.
 You may find the full license in project root directory.
 --------------------------------------------------- -->
 <script setup lang="ts">
+import UiNumberField from "@src/ui/UiNumberField.vue";
+import "@src/ui/native-controls.css";
 import ConfigEntry from "./ConfigEntry.vue";
 import type { Session } from "@lib/orchestrator/client";
 
@@ -11,25 +13,20 @@ type Role = "L" | "C" | "R";
 
 const props = defineProps<{ session: Session<any>; role: Role; detected?: boolean }>();
 
-function setTargetId(e: Event): void {
-  const id = Number((e.target as HTMLInputElement).value);
+function setTargetId(id: number): void {
   void props.session.call("setTargetId", { role: props.role, id });
 }
 </script>
 
 <template>
-  <ConfigEntry class="marker-target" title="Marker ID to track">
+  <ConfigEntry class="marker-target ui-controls native-controls" title="Marker ID to track">
     <span>{{ detected ? "✓" : "✗" }} Marker</span>
-    <input
-      type="number"
-      step="1"
-      :value="session.state.targetId[role]"
-      @change="setTargetId"
-    />
+    <UiNumberField class="id" :label="`${role} marker ID`" :model-value="session.state.targetId[role]"
+      :min="0" :max="999" :step="1" :digits="0" @update:model-value="setTargetId" />
   </ConfigEntry>
 </template>
 
 <style scoped>
 .marker-target { inline-size: 100%; }
-.marker-target input { flex: 0 1 8ch; min-inline-size: 0; }
+.id { inline-size: 9ch; }
 </style>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, useTemplateRef, watch } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, useTemplateRef, watch } from "vue";
 import { placeBelow } from "./placement";
 
 const props = defineProps<{ anchor: HTMLElement | null | undefined; label: string }>();
@@ -7,7 +7,7 @@ const open = defineModel<boolean>("open", { default: false });
 const panel = useTemplateRef<HTMLElement>("panel");
 
 watch(() => [props.anchor, panel.value] as const, ([anchor, el]) => {
-  if (anchor instanceof HTMLButtonElement && el) {
+  if (el && anchor instanceof HTMLButtonElement) {
     anchor.popoverTargetElement = el;
     anchor.setAttribute("aria-haspopup", "dialog");
   }
@@ -41,7 +41,7 @@ async function toggled(event: Event) {
   }
 }
 
-addEventListener("resize", place);
+onMounted(() => addEventListener("resize", place));
 onBeforeUnmount(() => removeEventListener("resize", place));
 </script>
 

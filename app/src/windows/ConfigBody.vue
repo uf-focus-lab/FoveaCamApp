@@ -11,6 +11,8 @@ You may find the full license in project root directory.
   disconnected rigs stay reachable; the connected rig is selected by default).
 -->
 <script setup lang="ts">
+import UiNumberField from "@src/ui/UiNumberField.vue";
+import "@src/ui/native-controls.css";
 import { computed, onMounted, onUnmounted, ref, toRaw, watch } from "vue";
 import Store from "@lib/store";
 import { wireEncode } from "@lib/store-codec";
@@ -682,7 +684,7 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <div class="tab-content" ref="tabContent">
+    <div class="tab-content ui-controls native-controls" ref="tabContent">
       <!-- ============ GLOBAL config ============ -->
       <section v-show="activeTab === 'global'">
       <h2>Application</h2>
@@ -731,7 +733,7 @@ onUnmounted(() => {
       <label v-else class="row" title="Open a listed URL on a TV or tablet on the same network to see the live projection. Applies live.">
         <span class="label">TeleCanvas server port</span>
         <span class="field">
-          <input type="number" step="1" min="1" max="65535" v-model.lazy.number="tele_canvas_port" />
+          <UiNumberField v-model="tele_canvas_port" label="TeleCanvas server port" :min="1" :max="65535" :step="1" :digits="0" />
         </span>
       </label>
       <ul v-if="teleIsHost && teleStatus.listening && teleStatus.urls.length" class="tele-urls">
@@ -751,22 +753,14 @@ onUnmounted(() => {
       <label class="row" title="Applies live to open Extrinsic / Drift calibration windows.">
         <span class="label">Calibration marker size</span>
         <span class="field">
-          <input type="number" step="1" min="1" v-model.lazy.number="cal_marker_size_mm" />
-          <span class="unit">mm</span>
+          <UiNumberField v-model="cal_marker_size_mm" label="Calibration marker size" unit="mm" :min="1" :max="1000" :step="1" :digits="1" />
         </span>
       </label>
 
       <label class="row" title="Inner/outer marker diameter ratio. Applies live.">
         <span class="label">Calibration marker ratio</span>
         <span class="field">
-          <input
-            type="number"
-            step="0.01"
-            min="0.1"
-            max="2"
-            v-model.lazy.number="cal_marker_ratio"
-          />
-          <span class="unit">×</span>
+          <UiNumberField v-model="cal_marker_ratio" label="Calibration marker ratio" unit="×" :min="0.1" :max="2" :step="0.01" :digits="2" />
         </span>
       </label>
 
@@ -864,65 +858,24 @@ onUnmounted(() => {
           <label class="row" title="0 uses the calibration-measured magnification. Drives Disparity Scope's Auto match zoom at the next session start.">
             <span class="label">Zoom override</span>
             <span class="field">
-              <span v-if="zoomOf(selectedTripleKey) === 0" class="none-hint">none</span>
-              <input
-                type="number"
-                step="0.1"
-                min="0"
-                :value="zoomOf(selectedTripleKey)"
-                @change="
-                  (ev) =>
-                    setZoom(selectedTripleKey!, Number((ev.target as HTMLInputElement).value))
-                "
-              />
-              <span class="unit">×</span>
+              <UiNumberField :model-value="zoomOf(selectedTripleKey)" label="Zoom override" unit="×" :empty-value="0" placeholder="none"
+                :min="0" :max="100" :step="0.1" :digits="2" @update:model-value="setZoom(selectedTripleKey!, $event)" />
             </span>
           </label>
 
           <label class="row" title="Physical stereo baseline. Empty uses the app default. Sets Disparity Scope verge limits (next session) and calibration marker spacing (live).">
             <span class="label">Baseline</span>
             <span class="field">
-              <span v-if="baselineOf(selectedTripleKey) === 0" class="none-hint"
-                >app default: {{ DEFAULT_BASELINE_MM }} mm</span
-              >
-              <input
-                type="number"
-                step="1"
-                min="0"
-                :value="baselineOf(selectedTripleKey)"
-                @change="
-                  (ev) =>
-                    setBaseline(
-                      selectedTripleKey!,
-                      Number((ev.target as HTMLInputElement).value),
-                    )
-                "
-              />
-              <span class="unit">mm</span>
+              <UiNumberField :model-value="baselineOf(selectedTripleKey)" label="Baseline" unit="mm" :empty-value="0" :placeholder="String(DEFAULT_BASELINE_MM)"
+                :min="0" :max="10000" :step="1" :digits="1" @update:model-value="setBaseline(selectedTripleKey!, $event)" />
             </span>
           </label>
 
           <label class="row" title="Trigger delay after a stream switch in Manual Control and Disparity Scope. Applies next session.">
             <span class="label">Settle time</span>
             <span class="field">
-              <span v-if="settleMsOf(selectedTripleKey) === 0" class="none-hint"
-                >none</span
-              >
-              <input
-                type="number"
-                step="0.1"
-                min="0"
-                max="20"
-                :value="settleMsOf(selectedTripleKey)"
-                @change="
-                  (ev) =>
-                    setSettleMs(
-                      selectedTripleKey!,
-                      Number((ev.target as HTMLInputElement).value),
-                    )
-                "
-              />
-              <span class="unit">ms</span>
+              <UiNumberField :model-value="settleMsOf(selectedTripleKey)" label="Settle time" unit="ms" :empty-value="0" placeholder="none"
+                :min="0" :max="20" :step="0.1" :digits="3" @update:model-value="setSettleMs(selectedTripleKey!, $event)" />
             </span>
           </label>
 
@@ -951,11 +904,6 @@ onUnmounted(() => {
             </span>
           </div>
         </template>
-        <p v-else class="empty">
-          No triples configured yet. Assign camera roles in Manage Cameras and
-          calibrate a rig to create one.
-        </p>
-
         <!-- ===== Calibration records (selected triple) ===================== -->
         <div v-if="selectedTripleKey" class="records">
           <h3 class="rec-head">
@@ -990,10 +938,7 @@ onUnmounted(() => {
             </span>
           </h3>
 
-          <p v-if="recordRows.length === 0" class="empty small">
-            No calibration records for this rig yet. Run <em>Extrinsic</em>
-            calibration, or import a record with the button above.
-          </p>
+          <p v-if="recordRows.length === 0" class="empty small">No calibration records</p>
 
           <div v-for="row in recordRows" :key="row.id" class="rec-entry">
             <div class="rec-row">
@@ -1346,9 +1291,8 @@ section {
     color: var(--text-faint);
     min-width: 2ch;
   }
-  input[type="number"] {
-    width: 9ch;
-    text-align: right;
+  .number {
+    width: 13ch;
   }
 }
 
@@ -1561,12 +1505,6 @@ select {
 }
 
 // Inline "none" hint shared by the per-triple number fields (Device tab).
-.none-hint {
-  font-size: var(--fs-sm);
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
 // ---- Device-config triple selector -----------------------------------------
 .selector-row {
   min-height: 2.4em;

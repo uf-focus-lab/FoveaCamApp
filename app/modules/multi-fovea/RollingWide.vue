@@ -6,7 +6,7 @@ import type { StreamPayload } from "@lib/orchestrator/client";
 import ElementSize from "@lib/element-size";
 import type { StreamFaults } from "@lib/orchestrator/stream-faults";
 import StreamView from "@src/components/StreamView.vue";
-import CameraFault from "@modules/mirror-link/CameraFault.vue";
+import CameraFault from "@src/components/CameraFault.vue";
 import type { RollingField } from "./planner/field";
 import type { OverlayPath } from "./mirror-paths";
 import { fieldOutline, badgePositions, calloutPosition, centerOf, centeredBox, fixedAim, foveaBox, seedBox, widePoint,
@@ -196,8 +196,15 @@ function place(point: Point2d | null) {
   .trajectory { animation-play-state: paused; }
 }
 @container wide (width < 625px) {
+  .wide :deep(.loop-rate) { display: none; }
   .wide :deep(.wide-tools) { gap: 3px; font-size: 12px; }
-  .wide :deep(.wide-tools .well) { padding-inline: 3px; gap: 3px; }
+  .wide :deep(.wide-tools .well) { padding-inline: 3px; gap: 1px; }
+}
+@container wide (width < 520px) {
+  .wide :deep(.wide-tools .number) { max-width: 74px; }
+}
+@container wide (width < 470px) {
+  .wide :deep(> .title > span:first-child) { display: none; }
 }
 .bounds { pointer-events: none; position: absolute; inset: 0; z-index: 2; }
 .callout { position: absolute; width: fit-content; display: grid; gap: 4px;

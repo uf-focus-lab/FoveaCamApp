@@ -23,6 +23,11 @@ const props = defineProps<{
   boundsUnit?: AngleUnit;
   /** Emit every valid keystroke, so the model never lags what the field shows. */
   live?: boolean;
+  /** Commit an out-of-range number as the nearest bound instead of refusing it. */
+  bounded?: boolean;
+  /** The value an empty field stands for, shown as `placeholder`. */
+  emptyValue?: number;
+  placeholder?: string;
 }>();
 const unit = defineModel<string>('unit');
 const emit = defineEmits<{ 'update:modelValue': [number] }>();
@@ -68,13 +73,17 @@ const valueCapacity = computed(() => {
 });
 
 function format(value: number) {
+  return value === props.emptyValue ? '' : numeral(value);
+}
+
+function numeral(value: number) {
   return clamp(value, min.value, displayMax.value).toFixed(displayDigits.value);
 }
 
 const displayedModel = computed(() => props.showOutOfRange
   ? props.modelValue.toFixed(displayDigits.value) : format(props.modelValue));
 const isEdited = computed(() => draft.value !== displayedModel.value);
-const valueText = computed(() => unit.value ? `${displayedModel.value} ${unit.value}` : displayedModel.value);
+const valueText = computed(() => !displayedModel.value ? props.placeholder : unit.value ? `${displayedModel.value} ${unit.value}` : displayedModel.value);
 
 function restore() {
   draft.value = displayedModel.value;
@@ -84,11 +93,11 @@ function restore() {
 function validate(next: number | undefined) {
   if (next === undefined) return 'Enter a number.';
   const converted = isAngleUnit(sourceUnit.value) && isAngleUnit(unit.value) && sourceUnit.value !== unit.value;
-  const lower = converted ? Math.min(min.value, Number(format(min.value))) : min.value;
-  const upper = converted ? Math.max(displayMax.value, Number(format(displayMax.value))) : displayMax.value;
+  const lower = converted ? Math.min(min.value, Number(numeral(min.value))) : min.value;
+  const upper = converted ? Math.max(displayMax.value, Number(numeral(displayMax.value))) : displayMax.value;
   if (next < lower || next > upper) {
     const suffix = unit.value ? ` ${unit.value}` : '';
-    return `Use ${format(min.value)}–${format(displayMax.value)}${suffix}.`;
+    return `Use ${numeral(min.value)}–${numeral(displayMax.value)}${suffix}.`;
   }
   return '';
 }
@@ -124,6 +133,11 @@ function parsedEdit() {
 
 function commit() {
   if (editingDisabled.value || !isEdited.value) return;
+  if (props.emptyValue !== undefined && !draft.value.trim()) return accept(props.emptyValue);
+  if (props.bounded) {
+    const wanted = parseDecimal(draft.value);
+    return wanted === undefined ? restore() : update(inSourceUnit(wanted));
+  }
   const next = parsedEdit();
   if (next !== undefined) update(inSourceUnit(next));
 }
@@ -132,7 +146,10 @@ function update(next: number) {
   const bounded = props.wrap
     ? wrap(round(next, props.digits), props.min, round(sourceMax.value + 10 ** -props.digits, props.digits))
     : clamp(next, props.min, props.max);
-  const value = inDisplayUnit(clamp(round(bounded, props.digits), props.min, sourceMax.value));
+  accept(inDisplayUnit(clamp(round(bounded, props.digits), props.min, sourceMax.value)));
+}
+
+function accept(value: number) {
   draft.value = format(value);
   error.value = '';
   emit('update:modelValue', value);
@@ -179,6 +196,7 @@ function keydown(event: KeyboardEvent) {
         type="text"
         role="spinbutton"
         inputmode="decimal"
+        :placeholder="placeholder"
         autocomplete="off"
         spellcheck="false"
         :aria-label="label"
@@ -233,4 +251,5 @@ input {
   text-align: right;
 }
 input:focus-visible { outline: none; }
+input::placeholder { color: var(--ui-muted); opacity: 1; }
 </style>

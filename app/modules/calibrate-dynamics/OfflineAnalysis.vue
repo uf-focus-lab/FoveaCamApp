@@ -224,14 +224,14 @@ function download(data: unknown, name: string) {
       <UiSegmented :model-value="eye" :options="eyes" label="Fovea" @update:model-value="switchEye"
         :title="counterpart < 0 ? 'One eye recorded this exposure. Select another from the list.' : 'Same exposure on the other eye'" />
       <div class="row visits">
-        <UiButton icon="chevron-right" class="prev" aria-label="Previous exposure" :disabled="ordinal === 0"
+        <UiButton icon="chevron-right" class="prev" title="Previous exposure" aria-label="Previous exposure" :disabled="ordinal === 0"
           @click="index = frames[ordinal - 1]" />
         <select v-model="index" aria-label="Recorded exposure">
           <option v-for="(f, i) in source.frames" :key="i" :value="i">
             {{ f.eye }} · Exposure {{ f.exposureId }} · {{ f.targetId }} · #{{ f.frameSeq }}
           </option>
         </select>
-        <UiButton icon="chevron-right" aria-label="Next exposure" :disabled="ordinal === frames.length - 1"
+        <UiButton icon="chevron-right" title="Next exposure" aria-label="Next exposure" :disabled="ordinal === frames.length - 1"
           @click="index = frames[ordinal + 1]" />
       </div>
       <UiButton icon="file-export" aria-label="Export measurement" title="Export JSON" :disabled="!raster" @click="save" />
@@ -241,7 +241,7 @@ function download(data: unknown, name: string) {
       <div class="row">
         <strong>{{ draft.source }} · {{ draft.lpfHz }} Hz · {{ draft.measured }}</strong>
         <UiButton class="push" icon="file-export" @click="download(draft, 'mirror-dynamics-draft-' + draft.controllerSerial)">Export draft</UiButton>
-        <UiButton icon="close" aria-label="Dismiss response" @click="draft = undefined" />
+        <UiButton icon="close" title="Dismiss response" aria-label="Dismiss response" @click="draft = undefined" />
       </div>
       <table>
         <thead><tr><th>Axis</th><th>Samples</th><th>Optical lag (µs)</th><th>Speed (px/ms)</th><th>RMS (px)</th>
@@ -277,9 +277,9 @@ function download(data: unknown, name: string) {
         </div>
         <div class="row readout">
           <template v-if="selected">
-            <UiButton icon="chevron-right" class="prev" aria-label="Previous spot" :disabled="!probe" @click="probe--" />
+            <UiButton icon="chevron-right" class="prev" title="Previous spot" aria-label="Previous spot" :disabled="!probe" @click="probe--" />
             <input type="range" aria-label="Spot" v-model.number="probe" min="0" :max="samples.length - 1" step="1" />
-            <UiButton icon="chevron-right" aria-label="Next spot" :disabled="probe >= samples.length - 1" @click="probe++" />
+            <UiButton icon="chevron-right" title="Next spot" aria-label="Next spot" :disabled="probe >= samples.length - 1" @click="probe++" />
             <output>{{ probe + 1 }} / {{ samples.length }}</output>
             <output>{{ selected.x.toFixed(1) }}, {{ selected.y.toFixed(1) }} px</output>
             <output>{{ (selected.peak * 100 / raster!.max).toFixed(0) }}%</output>
@@ -301,7 +301,7 @@ function download(data: unknown, name: string) {
             <span v-if="synthetic" class="push">Simulated lag {{ demoDelay[eye] }} µs</span>
             <template v-else-if="batch">
               <output class="push" :title="batch.clock.mismatches + ' mismatches / ' + batch.clock.observations + ' frames'">{{ batch.clock.hz.toFixed(4) }} Hz · {{ batch.samples.length }} pulses</output>
-              <UiButton icon="file-export" aria-label="Export timed pulse observations" @click="download(batch, 'mirror-pulses')" />
+              <UiButton icon="file-export" title="Export timed pulse observations" aria-label="Export timed pulse observations" @click="download(batch, 'mirror-pulses')" />
             </template>
             <UiButton v-else class="push" icon="chart" :pending="recovering" @click="recoverClock"
               title="Fit a free-running LED clock across a short-exposure recording">Fit PWM clock</UiButton>

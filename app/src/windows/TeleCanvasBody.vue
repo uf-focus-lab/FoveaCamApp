@@ -19,6 +19,8 @@ You may find the full license in project root directory.
   host process and push target.
 -->
 <script setup lang="ts">
+import UiNumberField from "@src/ui/UiNumberField.vue";
+import "@src/ui/native-controls.css";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { mountView, type ViewHandle } from "telecanvas/view";
 import { useConfigRef } from "@lib/config";
@@ -122,7 +124,7 @@ async function copy(u: string) {
 </script>
 
 <template>
-  <div class="scroll">
+  <div class="scroll ui-controls native-controls">
     <!-- Live preview (the div is the fixed 16:9 box; mountView appends its own
          svg for the host stream, the v-if svg is the local-provider mirror) -->
     <div
@@ -152,7 +154,7 @@ async function copy(u: string) {
       <label class="row" title="Open a listed URL in a browser on a TV or tablet on the same network to see the live projection.">
         <span class="label">Server port</span>
         <span class="field">
-          <input type="number" step="1" min="1" max="65535" v-model.lazy.number="port" />
+          <UiNumberField v-model="port" label="Server port" :min="1" :max="65535" :step="1" :digits="0" />
         </span>
       </label>
       <div class="status-row">
@@ -255,9 +257,8 @@ section {
     min-width: 20ch;
     max-width: 42ch;
   }
-  input[type="number"] {
-    width: 10ch;
-    text-align: right;
+  .number {
+    width: 13ch;
   }
 }
 

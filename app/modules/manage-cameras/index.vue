@@ -45,7 +45,6 @@ onMounted(() => session.call("refresh", undefined));
     </div>
     <section v-else class="empty-state" role="status">
       <h2>No cameras connected</h2>
-      <p>Connect a camera, then refresh to discover it.</p>
       <button @click="session.call('refresh', undefined)">Refresh cameras</button>
     </section>
   </main>

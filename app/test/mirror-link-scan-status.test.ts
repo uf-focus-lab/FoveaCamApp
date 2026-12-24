@@ -27,8 +27,15 @@ describe("scan status", () => {
     expect(flightTitle(eyes, label)).toBe("L Sawtooth 47.25 Hz, 21.2 ms, exposed 0.0…1.0 + 2.0…3.0 ms, 70.4% valid");
   });
 
-  it("lists failed cameras by letter", () => {
-    expect(failedCameras({ R: "x", L: "y", C: "z" })).toBe("L C R");
-    expect(failedCameras({ C: "z" })).toBe("C");
+  it("names each failed camera with its own error", () => {
+    expect(failedCameras({ R: "x", L: "y", C: "z" }).map(({ role }) => role)).toEqual(["L", "C", "R"]);
+    expect(failedCameras({ C: "z" })).toEqual([{ role: "C", title: "Center camera failed: z" }]);
+  });
+
+  it("keeps the healthy eye's row, led by its letter, when the other camera failed", () => {
+    const eyes = { L: scan(), R: scan() };
+    expect(scanRows(eyes, label, { L: "x" })).toEqual([["R", "Sawtooth", "47.25 Hz", "3.2…18.1 ms", "70%"]]);
+    expect(scanRows(eyes, label, { C: "x" })).toEqual(scanRows(eyes, label));
+    expect(scanRows(eyes, label, { L: "x", R: "y" })).toEqual([]);
   });
 });

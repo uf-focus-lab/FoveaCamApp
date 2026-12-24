@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
-import type { StreamFaults } from "@lib/orchestrator/stream-faults";
+import { streamFaultLines, type StreamFaults } from "@lib/orchestrator/stream-faults";
 import type { ScanTelemetry } from "./contract";
 import { SCAN_HZ_DIGITS } from "./scan";
 
@@ -11,19 +11,24 @@ const windowText = (w: ScanTelemetry["windows"][number]) => `${ms(w.t_offset_us)
 const flying = (eyes: Eyes) => (["L", "R"] as const).flatMap(side => eyes[side] ? [{ side, scan: eyes[side] }] : []);
 
 /** The running scan as cells of pattern, rate, exposure window and valid share:
- *  one row while both eyes read the same, else a row per eye led by its letter. */
-export function scanRows(eyes: Eyes, label: Label): string[][] {
-  const rows = flying(eyes).map(({ side, scan }) => [side, label(scan), `${scan.hz.toFixed(SCAN_HZ_DIGITS)} Hz`,
+ *  one row while both eyes read the same, else a row per eye led by its letter.
+ *  An eye whose camera failed has no row. */
+export function scanRows(eyes: Eyes, label: Label, faults: StreamFaults = {}): string[][] {
+  const rows = flying(eyes).filter(({ side }) => !faults[side]).map(({ side, scan }) => [side, label(scan), `${scan.hz.toFixed(SCAN_HZ_DIGITS)} Hz`,
     scan.windows.length > 1 ? `${scan.windows.length} windows` : `${scan.windows.map(windowText).join("")} ms`,
-    `${Math.round(scan.valid_fraction * 100)}%`]);
+    validText(scan.valid_fraction)]);
   const shared = rows.map(([, ...cells]) => cells);
-  return shared.every(cells => cells.join() === shared[0].join()) ? shared.slice(0, 1) : rows;
+  return !faults.L && !faults.R && shared.every(cells => cells.join() === shared[0].join()) ? shared.slice(0, 1) : rows;
 }
+
+/** Whole percent: the status and the drawer read the same. */
+export const validText = (fraction: number) => `${Math.round(fraction * 100)}%`;
 
 /** Each eye's period, windows and valid share in full, for the hover. */
 export const flightTitle = (eyes: Eyes, label: Label) => flying(eyes).map(({ side, scan }) =>
   `${side} ${label(scan)} ${scan.hz.toFixed(SCAN_HZ_DIGITS)} Hz, ${ms(scan.period_us)} ms, ` +
   `exposed ${scan.windows.map(windowText).join(" + ")} ms, ${(scan.valid_fraction * 100).toFixed(1)}% valid`).join("; ");
 
-/** The letters of the cameras whose streams failed. */
-export const failedCameras = (faults: StreamFaults) => (["L", "C", "R"] as const).filter(role => faults[role]).join(" ");
+/** The cameras whose streams failed, each with its device error. */
+export const failedCameras = (faults: StreamFaults) => (["L", "C", "R"] as const).flatMap(role =>
+  faults[role] ? [{ role, title: streamFaultLines({ [role]: faults[role] })[0].title }] : []);

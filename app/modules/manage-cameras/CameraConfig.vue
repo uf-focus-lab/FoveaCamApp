@@ -460,13 +460,7 @@ function cancelEdit(e?: Event) {
     />
     <header v-if="variant === 'pair'" class="pair-heading">
       <h3>Fovea Pair</h3>
-      <span class="pair-badge">Linked controls · L + R</span>
-      <p
-        class="hint"
-        title="Both fovea cameras share one config: every edit here applies to the left and right camera together, and is saved into both cameras' configs. Change either camera's Role to unlink."
-      >
-        Shared controls for both fovea cameras. Change a camera’s role to unlink.
-      </p>
+      <span class="pair-badge" title="Edits apply to both cameras · a change of role unlinks">Linked · L + R</span>
     </header>
 
     <!-- Linked L/R column: read-only values + Role (editing Role unlinks). -->
@@ -888,7 +882,7 @@ input.value {
 .camera-heading { h3 { margin: 0 0 4px; font-size: 1em; } p { margin: 3px 0; font-size: .82em; } .serial { opacity: .65; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; } }
 .stream { width: 100%; min-width: 0; }
 .linked-note { margin: 12px 0; color: var(--accent); font-size: .82em; }
-.pair-heading { display: flex; gap: 8px 16px; flex-wrap: wrap; align-items: center; .hint { flex-basis: 100%; } }
+.pair-heading { display: flex; gap: 8px 16px; flex-wrap: wrap; align-items: center; }
 .pair-badge { font-size: .75em; color: var(--accent); }
 .pair-panel .options { display: grid; grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr); gap: 12px 28px; }
 .pair-panel .options > h4 { grid-column: 1 / -1; max-width: 480px; width: 100%; }

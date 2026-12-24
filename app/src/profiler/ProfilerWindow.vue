@@ -451,10 +451,6 @@ watch(activeTab, (t) => {
       <!-- ============ WORKLOADS ============ -->
       <section v-show="activeTab === 'workloads'">
         <h2>Workloads ({{ workloads.length }})</h2>
-        <p class="hint" v-if="workloads.length === 0">
-          No workload meters registered yet — camera preview loops, processing
-          gates, and recorders appear here while live.
-        </p>
         <div
           class="workload"
           :class="{ saturated: isSaturated(w.utilization) }"

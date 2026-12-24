@@ -355,8 +355,8 @@ async function reseed() {
         <div class="target-actions">
           <strong>Targets</strong><span class="count">{{ targets.length }}/{{ ROLLING_LIMITS.maxTargets }}</span>
           <AutoSelectControls v-model:enabled="autoSelect" v-model:base-hz="baseHz" v-model:stereo="stereo" />
-          <label class="auto-order" title="Optimize each pass for phase, camera readiness and angular travel. Off follows the list.">
-            Auto reorder <UiToggle v-model="session.state.auto_reorder" label="Auto reorder" />
+          <label class="auto-order" title="Reorder each pass for the fastest tour · off follows the list">
+            Auto reorder <UiToggle v-model="session.state.auto_reorder" label="Auto reorder" title="Reorder each pass for the fastest tour · off follows the list" />
           </label>
           <TourJumpControls v-model:jump-ms="session.state.tour_jump_ms" v-model:quality="session.state.tour_quality"
             :hops="status.hops" :running="running" />
@@ -413,7 +413,7 @@ async function reseed() {
             <UiSegmented label="Fovea assignment" :options="assignmentOptions" :model-value="assignment(current)"
               @update:model-value="selectAssignment" />
             <label class="assignment-auto" title="Let the tour choose the fovea for this target">
-              Auto <UiToggle label="Automatic mono fovea assignment" :model-value="isAutoMono(current)"
+              Auto <UiToggle label="Automatic mono fovea assignment" title="Let the tour choose the fovea for this target" :model-value="isAutoMono(current)"
                 :disabled="assignment(current) !== 'mono'" @update:model-value="setAutoMono(current, $event)" />
             </label>
           </div>

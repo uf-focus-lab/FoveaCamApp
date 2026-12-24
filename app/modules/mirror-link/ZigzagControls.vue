@@ -32,6 +32,8 @@ const raster = computed(() => rasterTiming(props.state));
 const periodMs = computed(() => raster.value.periodUs / 1000);
 const cadenceWarning = computed(() => zigzagCadenceWarning(props.state, props.maxHz, props.timed));
 const defaultBatchRows = computed(() => defaultZigzagBatchRows(props.state, props.maxHz, props.timed));
+const batchTitle = computed(() => defaultBatchRows.value === null ? 'No batch size fits this timing' : 'Batch rows');
+const LOCK_TITLE = 'Optical lock near the dial setting · needs 4 batches and 18 ms flyback';
 const minBatchRows = computed(() => defaultBatchRows.value ?? props.state.zigzag_rows);
 const maxRows = computed(() => Math.min(ZIGZAG_ROWS_RANGE.max,
   Math.floor((ZIGZAG_PERIOD_US_RANGE.max - props.state.zigzag_flyback_blank_us) /
@@ -118,9 +120,9 @@ const axes = [
     <div class="phase-row">
       <span class="frame-timing">Frame period {{ periodMs.toFixed(3) }} ms</span>
       <StateGlyph :class="{ hidden: !cadenceWarning }" state="warning" :title="cadenceWarning ?? undefined" />
-      <label class="option" :title="defaultBatchRows === null ? 'No batch size fits the current timing and camera cadence.' : undefined">
+      <label class="option" :title="batchTitle">
         <span>Batch rows</span>
-        <UiToggle label="Batch rows" :model-value="state.zigzag_batch_rows > 0" :disabled="state.zigzag_batch_rows === 0 && defaultBatchRows === null"
+        <UiToggle label="Batch rows" :title="batchTitle" :model-value="state.zigzag_batch_rows > 0" :disabled="state.zigzag_batch_rows === 0 && defaultBatchRows === null"
           @update:model-value="emit('patch', { zigzag_batch_rows: $event ? (defaultBatchRows ?? 0) : 0 })" />
       </label>
       <label class="option">
@@ -130,8 +132,8 @@ const axes = [
       </label>
     </div>
     <div class="phase-row">
-      <label class="option" title="Fine optical lock near the dial setting. Use at least four batches and 18 ms of clear flyback.">
-        <UiToggle label="Optical lock" :model-value="!!locked" @update:model-value="emit('lock', $event)" />
+      <label class="option" :title="LOCK_TITLE">
+        <UiToggle label="Optical lock" :title="LOCK_TITLE" :model-value="!!locked" @update:model-value="emit('lock', $event)" />
         <span class="lock-label">{{ locked ? (feedback ?? 'Armed') : 'Optical lock' }}</span>
       </label>
       <ScanDial :model-value="state.zigzag_phase" phase-label="Fine phase"

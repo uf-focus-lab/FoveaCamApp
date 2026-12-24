@@ -25,11 +25,11 @@ describe("platform presence", () => {
 describe("why a button is off", () => {
   const all = { platform: present, sequence: { ...idle, box }, notReady: null, untracked: [] as string[] };
   it("names the first thing in the way", () => {
-    expect(blocks(all)).toEqual({ limits: null, grid: null, capture: null });
-    expect(blocks({ ...all, sequence: idle })).toEqual({ limits: null, grid: "Find the limits first", capture: null });
-    expect(blocks({ ...all, platform: platformOf(on) })).toMatchObject({ limits: "No connected accessory offers moveTo", grid: "No connected accessory offers moveTo", capture: null });
-    expect(blocks({ ...all, sequence: { phase: "zigzag", box } })).toEqual({ limits: "A sequence is running", grid: "A sequence is running", capture: "A sequence is running" });
-    expect(blocks({ ...all, untracked: ["L", "R"] })).toEqual({ limits: null, grid: null, capture: "No marker on L, R" });
+    expect(blocks(all)).toEqual({ limits: null, grid: null, capture: null, samples: null });
+    expect(blocks({ ...all, sequence: idle })).toEqual({ limits: null, grid: "Find the limits first", capture: null, samples: null });
+    expect(blocks({ ...all, platform: platformOf(on) })).toMatchObject({ limits: "No connected accessory offers moveTo", grid: "No connected accessory offers moveTo", capture: null, samples: null });
+    expect(blocks({ ...all, sequence: { phase: "zigzag", box } })).toEqual({ limits: "A sequence is running", grid: "A sequence is running", capture: "A sequence is running", samples: "A sequence is running" });
+    expect(blocks({ ...all, untracked: ["L", "R"] })).toEqual({ limits: null, grid: null, capture: "No marker on L, R", samples: null });
     expect(blocks({ ...all, notReady: "The controller is not connected" }).limits).toBe("The controller is not connected");
   });
 });

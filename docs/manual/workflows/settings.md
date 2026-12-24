@@ -138,7 +138,7 @@ magnification → 1*, so this drives Auto matching **on the next Disparity Scope
 session start** — the window's own zoom knob still overrides it live.
 
 **Baseline.** The physical stereo baseline, in millimetres. Empty = the app
-default (shown inline as *app default: N mm*). Applies to Disparity Scope's
+default (shown greyed in the empty field). Applies to Disparity Scope's
 vergence limits **on the next session start**, and to the **Extrinsic / Drift /
 Distortion** marker spacing **live**.
 

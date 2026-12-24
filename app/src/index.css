@@ -1,6 +1,7 @@
 @import "./tokens.css";
 
 :root {
+    color-scheme: dark;
     font-family: var(--font-mono);
     color: var(--text);
 }

@@ -744,7 +744,7 @@ scanning — emphasis is a FILL, never a border, and both pairs clear AA) and
 a compact status span — pattern, rate, exposure window and valid share while active, as
 cells of one row, or a row per eye led by its letter when any of them differs. The window
 is `start…end` ms within the frame period (T or 2T), or a count of several; the period,
-every window, the exact share and the `Timed` fallback are in the `title`. A narrow window
+every window, the share and the `Timed` fallback are in the `title`. A narrow window
 drops the window cell, then the share, whole. `preparing` from Start until the scan runs, `idle` /
 `idle — <status>` (`scan_blocked`, rendered by `app/lib/motion-status.ts`: the eye and
 planner fault, e.g. `idle — L Accel`, or the failed precondition: `no controller`,
@@ -892,9 +892,9 @@ lateness_us, stalled}` counts `lease.onExposure` records (Cancelled is ignored).
 When no OK record arrives for two periods, the session warns once per run; it names
 the trigger/strobe cabling only for an eye whose camera stream did start.
 `stream_faults[role]` is the device error of a camera whose stream failed
-([stream faults](../orchestration/orchestrator-runtime.md#stream-faults)): the scan
-status turns into a red fault with the letters of the failed cameras, and a red error glyph covers that
-camera's view; both carry the error in their tooltip.
+([stream faults](../orchestration/orchestrator-runtime.md#stream-faults)): a red
+error glyph with the camera's letter leads the scan status, and one covers that camera's view; both carry
+the error in their tooltip. A healthy eye keeps its row, led by its letter; a failed eye has none.
 With no wide frame for 3 s the status is amber, **No wide frames** in its tooltip.
 `scan_eyes[eye].valid_fraction` and `scan_scope[eye].validFraction` are the planner's
 constant-speed share of the frame period (`fastest` says its turns are minimum-time).

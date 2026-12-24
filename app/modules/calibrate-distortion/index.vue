@@ -9,6 +9,8 @@ You may find the full license in project root directory.
   point-at-marker loop, live per-fovea homography previews).
 -->
 <script setup lang="ts">
+import UiNumberField from "@src/ui/UiNumberField.vue";
+import "@src/ui/native-controls.css";
 import { computed, ref } from "vue";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useAppConfig } from "@lib/config";
@@ -122,13 +124,13 @@ function toMat(H: number[]) {
         />
       </StreamView>
       <MarkerTargetInputs :session="session" role="C" :detected="!!telemetry.detection.C" />
-      <ConfigEntry>
-        <span>Marker Size (mm):</span>
-        <input type="number" step="1" style="width: 8ch" v-model.lazy.number="app_config.cal_marker_size_mm" />
+      <ConfigEntry class="ui-controls native-controls">
+        <span>Marker Size</span>
+        <UiNumberField v-model="app_config.cal_marker_size_mm" class="marker-field" label="Marker size" unit="mm" :min="1" :max="1000" :step="1" :digits="1" />
       </ConfigEntry>
-      <ConfigEntry>
-        <span>Marker Zoom:</span>
-        <input type="number" step="0.1" style="width: 8ch" v-model.lazy.number="marker_zoom" />
+      <ConfigEntry class="ui-controls native-controls">
+        <span>Marker Zoom</span>
+        <UiNumberField v-model="marker_zoom" class="marker-field" label="Marker zoom" unit="×" :min="0.1" :max="10" :step="0.1" :digits="1" />
       </ConfigEntry>
     </div>
     <div class="view">
@@ -173,6 +175,7 @@ function toMat(H: number[]) {
 </template>
 
 <style scoped lang="scss">
+.marker-field { inline-size: 14ch; }
 .cameras {
   position: relative;
   display: flex;

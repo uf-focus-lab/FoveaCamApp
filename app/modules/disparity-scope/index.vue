@@ -9,6 +9,8 @@ You may find the full license in project root directory.
   camera / calibration access). Behavior spec: docs/spec/application/disparity-scope.md.
 -->
 <script setup lang="ts">
+import UiNumberField from "@src/ui/UiNumberField.vue";
+import "@src/ui/native-controls.css";
 import { computed, ref, watch } from "vue";
 import type { Point2d, Size } from "core/Geometry";
 import { ROLE, THEME } from "@lib/camera-config";
@@ -545,7 +547,7 @@ const statusText = computed(() => telemetry.fault ? `${telemetry.status} — ${t
   </div>
 
   <Drawer v-model="drawer_height">
-    <div class="drawer-columns">
+    <div class="drawer-columns ui-controls native-controls">
       <!-- Column 1: Global Parameters -->
       <div class="options">
         <h4>
@@ -632,7 +634,7 @@ const statusText = computed(() => telemetry.fault ? `${telemetry.status} — ${t
               }"
               >{{ auto_hint }}</span
             >
-            <input type="number" min="0" step="0.1" v-model.lazy.number="state.zoom" />
+            <UiNumberField v-model="state.zoom" class="zoom" label="Zoom, 0 is auto" :min="0" :max="100" :step="0.1" :digits="2" />
           </span>
         </label>
         <h4><span>Capture Mode</span></h4>
@@ -766,9 +768,9 @@ const statusText = computed(() => telemetry.fault ? `${telemetry.status} — ${t
         <label class="entry">
           <span>Kernel</span>
           <span class="kernel-size">
-            <input type="number" v-model.lazy.number="kernel_w" min="8" />
+            <UiNumberField v-model="kernel_w" label="Kernel width" bounded :min="8" :max="4096" :step="1" :digits="0" />
             <span>&times;</span>
-            <input type="number" v-model.lazy.number="kernel_h" min="8" />
+            <UiNumberField v-model="kernel_h" label="Kernel height" bounded :min="8" :max="4096" :step="1" :digits="0" />
           </span>
         </label>
         <div class="entry">
@@ -984,14 +986,8 @@ const statusText = computed(() => telemetry.fault ? `${telemetry.status} — ${t
     margin: 0.35em 0;
     font-size: 0.9em;
 
-    input[type="number"] {
-      width: 5ch;
-      font: inherit;
-      color: inherit;
-      background: var(--tint-1);
-      border: 1px solid var(--tint-3);
-      border-radius: 4px;
-      padding: 0.1em 0.4em;
+    .number {
+      width: 8ch;
     }
 
     input[type="checkbox"] {
@@ -1024,11 +1020,9 @@ const statusText = computed(() => telemetry.fault ? `${telemetry.status} — ${t
     .kernel-size {
       display: inline-flex;
       align-items: center;
-      gap: 0.5ch;
-
-      input[type="number"] {
-        width: 6ch;
-      }
+      gap: 2px;
+      .number { width: 46px; }
+      :deep(.well) { gap: 0; padding-inline: 3px; }
     }
 
     .zoom-value {

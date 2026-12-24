@@ -38,7 +38,7 @@ function setParameter(key: keyof VergenceSettings, value: number) {
       </button>
       <label>Auto
         <UiToggle label="Auto vergence" :model-value="!!target.autoVergence" :disabled="!!autoBlocked && !target.autoVergence"
-          :title="!target.autoVergence ? autoBlocked : undefined" @update:model-value="target.autoVergence = $event" />
+          :title="!target.autoVergence && autoBlocked || 'Auto vergence'" @update:model-value="target.autoVergence = $event" />
       </label>
       <UiButton icon="sliders" variant="quiet" aria-label="Auto vergence settings" title="Auto vergence settings"
         :disabled="!!autoBlocked" :popovertarget="settingsId" />

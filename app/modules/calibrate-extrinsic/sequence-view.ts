@@ -30,6 +30,8 @@ export interface Blocks {
   limits: string | null;
   grid: string | null;
   capture: string | null;
+  /** Deleting and fitting samples: a running sequence adds rows, so a click could hit another one. */
+  samples: string | null;
 }
 
 export function blocks({ platform, sequence, notReady, untracked }: {
@@ -45,6 +47,7 @@ export function blocks({ platform, sequence, notReady, untracked }: {
     limits: start,
     grid: start ?? (sequence.box ? null : "Find the limits first"),
     capture: running ?? notReady ?? (untracked.length ? `No marker on ${untracked.join(", ")}` : null),
+    samples: running,
   };
 }
 

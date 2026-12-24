@@ -27,7 +27,7 @@ import StateGlyph from "@src/components/StateGlyph.vue";
 import Recording from "@src/record";
 import Capture from "@src/capture";
 import StreamView from "@src/components/StreamView.vue";
-import "@src/ui/controls.css";
+import "@src/ui/native-controls.css";
 import { refusalTitle } from "@src/components/controller-status";
 import CalibrationMarks from "@src/components/CalibrationMarks.vue";
 import Store from "@lib/store";
@@ -52,8 +52,7 @@ import CrossHair from "@src/graphics/CrossHair.vue";
 import FrameCursor from "@src/components/FrameCursor.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
 import Drawer from "@src/components/Drawer.vue";
-import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
-import { faTrashCan } from "@fortawesome/free-regular-svg-icons";
+import UiButton from "@src/ui/UiButton.vue";
 
 const app_config = await useAppConfig();
 const drawer_height = ref(0);
@@ -150,6 +149,7 @@ const overrideR = usePidOverride<typeof calibrateExtrinsic, Pos>(session, {
   stateKey: "pidOverrideR",
   command: "pidOverrideR",
 });
+const sampleNumber = (index: number) => index.toString().padStart(2, "0");
 function printAngle(a: Point2d): string {
   return `X ${degrees(a.x).toFixed(2)}°, Y ${degrees(a.y).toFixed(2)}°`;
 }
@@ -230,24 +230,12 @@ function bbox(points: Point2d[]): string {
           />
         </StreamView>
         <MarkerTargetInputs :session="session" role="C" :detected="!!telemetry.detection.C" />
-        <div class="actions">
-          <button style="--color: var(--ok)" :disabled="!!blocked.capture" :title="blocked.capture ?? undefined" @click="capture">
-            Capture
-          </button>
-          <button
-            style="--color: var(--danger)"
-            :disabled="running || telemetry.records.length === 0"
-            @click="session.call('clearRecords', undefined)"
-          >
-            Clear
-          </button>
-          <button
-            style="--color: var(--accent)"
-            :disabled="running || telemetry.records.length === 0"
-            @click="session.call('finalize', undefined)"
-          >
-            Finalize
-          </button>
+        <div class="actions ui-controls native-controls">
+          <UiButton variant="primary" :disabled="!!blocked.capture" :title="blocked.capture ?? 'Capture a sample'" @click="capture">Capture</UiButton>
+          <UiButton variant="danger" :disabled="!!blocked.samples || !telemetry.records.length" :title="blocked.samples ?? 'Delete all samples'"
+            @click="session.call('clearRecords', undefined)">Clear</UiButton>
+          <UiButton :disabled="!!blocked.samples || !telemetry.records.length" :title="blocked.samples ?? 'Fit the samples'"
+            @click="session.call('finalize', undefined)">Finalize</UiButton>
         </div>
         <PlatformStrip :session="session" :platform="platform" :blocks="blocked" />
         <div class="samples monospace">
@@ -256,17 +244,16 @@ function bbox(points: Point2d[]): string {
             <StateGlyph state="fault" :size="12" :title="captureFault.message" />{{ captureFault.code }}
           </span>
         </div>
-        <div class="records monospace">
+        <div class="records monospace ui-controls native-controls">
           <div
-            v-for="(r, i) in [...telemetry.records.entries()].reverse()"
-            :key="i"
-            @mouseenter="hover_record = r[0]"
+            v-for="[index, record] in [...telemetry.records.entries()].reverse()"
+            :key="index"
+            @mouseenter="hover_record = index"
             @mouseleave="hover_record = null"
           >
-            <div style="padding-left: 1ch">[{{ r[0].toString().padStart(2, "0") }}] {{ printAngle(r[1].C.angle) }}</div>
-            <button @click="session.call('removeRecord', { index: r[0] })">
-              <Icon :icon="faTrashCan" />
-            </button>
+            <span>[{{ sampleNumber(index) }}] {{ printAngle(record.C.angle) }}</span>
+            <UiButton variant="quiet" icon="close" :disabled="!!blocked.samples" :title="blocked.samples ?? `Delete sample ${sampleNumber(index)}`"
+              :aria-label="`Delete sample ${sampleNumber(index)}`" @click="session.call('removeRecord', { index })" />
           </div>
         </div>
       </div>
@@ -456,8 +443,10 @@ function bbox(points: Point2d[]): string {
   justify-content: space-evenly;
   flex-wrap: wrap;
   flex-direction: row;
+  box-sizing: border-box;
   width: 100%;
-  padding: 0.5em 0 calc(0.5em + var(--p)) 0;
+  min-height: 100%;
+  padding: 0.5em 0 calc(30px + var(--p)) 0; // the closed drawer's handle stays clear
   margin: 0;
 
   & > * {
@@ -476,32 +465,10 @@ function bbox(points: Point2d[]): string {
 
 .actions {
   display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 1rem;
+  gap: 6px;
   width: 100%;
-
-  & > * {
-    display: block;
-    width: 0;
-    flex-grow: 1;
-    height: 2rem;
-    background-color: var(--color, var(--text-faint));
-    border-radius: 0.2em;
-    border: none;
-    color: var(--text);
-    &:not(:disabled) {
-      cursor: pointer;
-      &:hover {
-        filter: brightness(1.2);
-      }
-    }
-    &:disabled {
-      opacity: 0.5;
-      filter: saturate(0.2);
-      cursor: not-allowed;
-    }
-  }
+  font-size: 12px;
+  & > * { flex: 1 1 0; min-width: 0; }
 }
 
 .samples {
@@ -521,38 +488,28 @@ function bbox(points: Point2d[]): string {
   }
 }
 
+// The rest of the window's height, whole rows.
 .records {
   width: 100%;
-  flex-grow: 1;
+  flex: 1 0 calc(4 * 24px);
+  height: 0;
   overflow-y: scroll;
-  margin: 2px 0 0.5em;
-  max-height: 25vw;
+  scrollbar-width: thin;
+  margin: 2px 0 0;
   font-size: 12px;
   white-space: nowrap;
   & > * {
+    box-sizing: border-box;
     height: 24px;
+    padding-inline: 1ch 2px;
     display: flex;
-    flex-direction: row;
     justify-content: space-between;
     align-items: center;
+    --ui-control-height: 22px;
+    border-top: 1px solid var(--border);
     &:hover {
       background-color: var(--tint-1);
     }
-    button {
-      background: none;
-      border: none;
-      color: var(--danger-text);
-      cursor: pointer;
-      font-size: 14px;
-      padding: 0;
-      height: 24px;
-      width: 32px;
-    }
-  }
-  &,
-  & > * {
-    border-top: 1px solid var(--tint-4);
-    border-bottom: 1px solid var(--tint-4);
   }
 }
 

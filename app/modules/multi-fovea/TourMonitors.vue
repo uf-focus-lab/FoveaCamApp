@@ -7,7 +7,7 @@ import { payloadToMat, type Session, type StreamPayload } from "@lib/orchestrato
 import FrameView from "@src/components/FrameView.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
-import CameraFault from "@modules/mirror-link/CameraFault.vue";
+import CameraFault from "@src/components/CameraFault.vue";
 import VisitSlider from "./VisitSlider.vue";
 import TourScope from "./TourScope.vue";
 import { tourFaultTitle } from "./fault-title";

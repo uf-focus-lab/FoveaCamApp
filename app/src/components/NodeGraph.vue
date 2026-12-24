@@ -718,7 +718,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="nodeEls.length === 0" class="empty">
-      No pipeline nodes yet — camera pipes and workload meters appear here while live.
+      No pipeline nodes
     </div>
   </div>
 </template>

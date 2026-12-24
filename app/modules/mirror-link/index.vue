@@ -28,7 +28,6 @@ import type { Pos } from "@lib/eyes";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useFrames, useSession, usePipeFrame } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import { streamFaultLines } from "@lib/orchestrator/stream-faults";
 import { useStalled } from "@src/composables/useStalled";
 import { useLocalEcho, withinPixel } from "@src/composables/liveInput";
 import { steadyFields } from "@src/composables/steady";
@@ -64,7 +63,7 @@ import CheckerCaptureControls from "./CheckerCaptureControls.vue";
 import SampleGridOverlay from "./SampleGridOverlay.vue";
 import RingHistogram from "./RingHistogram.vue";
 import ScanPatternPane from "./ScanPatternPane.vue";
-import CameraFault from "./CameraFault.vue";
+import CameraFault from "@src/components/CameraFault.vue";
 import { residualTitle } from "./residual";
 import { failedCameras, flightTitle, scanRows } from "./scan-status";
 import { scanMaxHz } from "./scan-controls";
@@ -437,9 +436,9 @@ const flying = computed(() => eyes.flatMap(side => {
 const exposureDetail = computed(() => {
   const m = telemetry.perf.motion;
   const n = m.exposures;
-  return `${flightTitle(telemetry.scan_eyes, scanModeLabel)}. Exposures: ${n.ok} ok · ${n.late} late · ${n.missed} missed · ${n.other} other; ` +
-    `last lateness ${m.lateness_us.toFixed(0)} µs. ` +
-    flying.value.map(({ side, residual }) => `${side}: ${residualTitle(residual)}.`).join(" ");
+  return [flightTitle(telemetry.scan_eyes, scanModeLabel),
+    `Exposures ${n.ok} ok · ${n.late} late · ${n.missed} missed · ${n.other} other · lateness ${m.lateness_us.toFixed(0)} µs`,
+    ...flying.value.map(({ side, residual }) => `${side} ${residualTitle(residual)}`)].join("\n");
 });
 
 /** One eye's applied exposure for the scan hovers (spec §views): on
@@ -448,66 +447,39 @@ const exposureDetail = computed(() => {
  *  0 — and Timed prints the applied ms. */
 const eyeExposure = (t: ScanTelemetry, side: "L" | "R") =>
   t.exposure_mode === "TriggerWidth" || t.exposure_us[side] === 0
-    ? "exposure = trigger pulse"
-    : `exposure ${ms(t.exposure_us[side])} ms`;
+    ? "trigger pulse"
+    : `${ms(t.exposure_us[side])} ms`;
 const scanModeLabel = (t: ScanTelemetry) => patternLabel(t.mode);
 
-const flightRows = computed(() => scanRows(telemetry.scan_eyes, scanModeLabel));
+const flightRows = computed(() => scanRows(telemetry.scan_eyes, scanModeLabel, telemetry.stream_faults));
 const scanSettling = computed(() => eyes.some(settling));
 const scanSummary = computed<{ text: string; tone: string; title: string }>(
   () => {
     if (starting.value) return { text: "preparing", tone: "muted", title: "Planning the mirror path" };
     const t = telemetry.scan;
     if (t) {
-      const timed = t.exposure_mode === "Timed";
       const text = flightRows.value.map(row => row.join(" ")).join("\n");
       const motion = telemetry.perf.motion;
       const p = motion.exposures;
-      const failed = p.late + p.missed + p.other;
       // `stalled` = no OK exposure for two periods (a cable coming loose after
       // N good exposures); a run that never answered says so instead.
-      const stall = motion.stalled
-        ? p.ok > 0
-          ? "No exposure has completed for two scan periods — the cameras stopped answering the trigger. "
-          : "No exposure has completed this run — the cameras are not answering the trigger. "
-        : "";
+      const silent = motion.stalled || (p.ok === 0 && p.late + p.missed + p.other > 0);
+      const stall = silent && (p.ok > 0 ? "No exposure for two periods" : "No exposure this run");
+      const exposure = `${t.exposure_mode === "Timed" ? "Timed exposure" : "Exposure"} L ${eyeExposure(t, "L")} · R ${eyeExposure(t, "R")}`;
+      const lines = (...first: (string | false)[]) => [...first, exposure, exposureDetail.value].filter(Boolean).join("\n");
       if (t.mismatch)
         return {
           text,
           tone: "warn",
-          title:
-            "Exposure mismatch — " +
-            (t.mismatch_reason
-              ? t.mismatch_reason.replace(/\.\s*$/, "")
-              : "the cameras cannot take the requested windows") +
-            (timed
-              ? " (Timed fallback: no TriggerWidth exposure on this model)"
-              : "") +
-            ". " +
-            `Applied: L ${eyeExposure(t, "L")} · R ${eyeExposure(t, "R")}; ` +
-            `max frame rate L ${t.frame_rate.L.toFixed(1)} Hz · R ${t.frame_rate.R.toFixed(1)} Hz. ` +
-            stall +
-            exposureDetail.value,
+          title: lines(`Exposure mismatch · ${t.mismatch_reason?.replace(/\.\s*$/, "") || "windows not supported"}`, stall,
+            `Max frame rate L ${t.frame_rate.L.toFixed(1)} Hz · R ${t.frame_rate.R.toFixed(1)} Hz`),
         };
-      // Amber also mid-run (stalled), not only when none ever succeeded.
-      if (motion.stalled || (p.ok === 0 && failed > 0))
-        return {
-          text,
-          tone: "warn",
-          title:
-            (stall ||
-              "No exposure has completed this run — the cameras are not answering the trigger. ") +
-            exposureDetail.value,
-        };
+      if (stall) return { text, tone: "warn", title: lines(stall) };
+      const healthy = flying.value.filter(({ side }) => !telemetry.stream_faults[side]);
       return {
         text,
-        tone: scanSettling.value ? "muted" : flying.value.every(({ residual }) => residual.clean) ? "ok" : "warn",
-        title:
-          (scanSettling.value ? "Settling · " : "") +
-          (timed
-            ? `Timed fallback, per trigger: L ${eyeExposure(t, "L")} · R ${eyeExposure(t, "R")}. `
-            : "Each trigger pulse is the exposure: every fovea frame covers exactly its window of the path. ") +
-          exposureDetail.value,
+        tone: scanSettling.value ? "muted" : healthy.every(({ residual }) => residual.clean) ? "ok" : "warn",
+        title: lines(scanSettling.value && "Settling"),
       };
     }
     // A latched block (spec §lifecycle): a Start refusal or a scan stopped
@@ -517,30 +489,28 @@ const scanSummary = computed<{ text: string; tone: string; title: string }>(
       const p = state.scan_profiles[side];
       const plan = nominalScan(eyeScanPlan(p));
       const count = plan.windows.length;
-      return `${side}: ${patternLabel(p.scan_mode)}, ${count} trigger${count === 1 ? '' : 's'} per ${(plan.periodUs / 1000).toFixed(1)} ms`;
+      return `${side} ${patternLabel(p.scan_mode)} · ${count} trigger${count === 1 ? '' : 's'} per ${(plan.periodUs / 1000).toFixed(1)} ms`;
     };
     if (reason)
       return { text: `idle — ${reason.text}`, tone: "warn", title: `${reason.title} · Start re-checks` };
     return {
       text: "idle",
       tone: "muted",
-      title:
-        `Start scans — ${requestedSummary('L')}; ${requestedSummary('R')}. Manage Cameras' settings are restored on stop.`,
+      title: `${requestedSummary('L')}\n${requestedSummary('R')}`,
     };
   },
 );
 const wideStalled = useStalled(() => telemetry.ready, () => frameC.value);
 const scanStatus = computed(() => {
   const summary = scanSummary.value;
-  const faults = streamFaultLines(telemetry.stream_faults);
-  if (faults.length)
-    return { text: failedCameras(telemetry.stream_faults), tone: "fault", title: [...faults.map(f => f.title), wideStalled.value && "No wide frames", summary.text].filter(Boolean).join(" · ") };
-  if (wideStalled.value)
-    return { text: telemetry.scan ? summary.text : "No wide frames", tone: "warn", title: `No wide frames · ${summary.title}` };
+  if (wideStalled.value && !telemetry.stream_faults.C)
+    return { text: telemetry.scan ? summary.text : "No wide frames", tone: "warn", title: `No wide frames\n${summary.title}` };
   return summary;
 });
-const scanGlyph = computed(() => preparing.value || scanStatus.value.tone === "muted" ? "pending" : scanStatus.value.tone === "fault" ? "fault" : "warning");
-const flightShown = computed(() => scanStatus.value.tone !== "fault" && !starting.value && telemetry.scan !== null);
+const failed = computed(() => failedCameras(telemetry.stream_faults));
+const scanGlyph = computed(() => preparing.value || scanStatus.value.tone === "muted" ? "pending" : "warning");
+const scanMarked = computed(() => preparing.value || scanSettling.value || scanStatus.value.tone === "warn");
+const flightShown = computed(() => !starting.value && telemetry.scan !== null);
 
 // The path asked for in volt space, closed back onto its first point for the
 // ellipse so the PosView polyline reads as a loop; the sawtooth and snake
@@ -579,10 +549,10 @@ async function toggleScan(event: MouseEvent): Promise<void> {
 // Chromium suppresses hover on a DISABLED button, so the explanation rides the
 // ROW instead.
 const scanHint = computed(() => {
-  if (!telemetry.ready) return "Waiting for the camera triple to be leased.";
+  if (!telemetry.ready) return "Waiting for the cameras";
   return stoppable.value
-    ? "Stop the scan and restore both fovea cameras' trigger and exposure settings."
-    : "Start the scan pattern and trigger both fovea cameras at its exposure windows.";
+    ? "Stop the scan and restore the camera settings"
+    : "Start the scan";
 });
 // --- auto vergence (spec §targeting) ----------------------------------------
 // The SAME fovea-into-wide template-match loop Disparity Scope runs: engage it
@@ -627,17 +597,14 @@ onUnmounted(releaseDof);
 const dofSliderColor = computed(() =>
   engaged.value ? "var(--accent-bright)" : "currentColor",
 );
-const DOF_SLIDER_TITLE =
-  "Auto Vergence drives this; drag to hand it a new starting point — " +
-  "the loop carries on from there.";
+const DOF_SLIDER_TITLE = "Auto Vergence continues from a drag";
 
 const vergenceHint = computed(() =>
   !telemetry.ready
-    ? "Waiting for the camera triple to be leased."
+    ? "Waiting for the cameras"
     : engaged.value
-      ? "Stop the loop — the mirrors hold the verge and shift it reached."
-      : "Converge both foveas on the wide view's target by matching each fovea " +
-        "into the wide frame, driving Verge Distance and Vertical Shift.",
+      ? "Stop and hold the verge and shift reached"
+      : "Converge both foveas on the wide view's target",
 );
 
 const vergenceStatus = computed<{ text: string; tone: string; title: string }>(
@@ -660,16 +627,14 @@ const vergenceStatus = computed<{ text: string; tone: string; title: string }>(
         // Its own tone: a deliberate, expected pause — not a fault, not "off".
         tone: "ok dim",
         title:
-          "Held while the scan runs: each fovea frame is the scanned PATH, not the patch the " +
-          "match needs. Stop the scan to converge, then start it again.",
+          "Held while the scan runs",
       };
     if (text === "no calibration")
       return {
         text,
         tone: "warn",
         title:
-          "The wide camera has no undistort calibration, so the loop has no " +
-          "pixel→angle map to steer with. Calibrate it first.",
+          "The wide camera has no undistort calibration",
       };
     return {
       text,
@@ -1052,11 +1017,14 @@ const statusR = computed(() => ringStatus("R"));
               title="Auto Vergence settings" aria-label="Auto Vergence settings" @click="openVergenceSettings" />
           </span>
           <div class="scan-status" :class="scanStatus.tone" :title="scanStatus.title">
-            <span v-if="flightShown" class="flight" :class="{ split: flightRows.length > 1 }">
+            <span v-if="failed.length" class="failed">
+              <span v-for="{ role, title } in failed" :key="role" :title="title"><StateGlyph state="fault" :title="title" />{{ role }}</span>
+            </span>
+            <span v-if="flightShown" class="flight" :class="{ split: flightRows[0]?.length === 5 }">
               <template v-for="row in flightRows"><span v-for="(value, i) in row" :key="row[0] + i" :class="{ window: i === row.length - 2, valid: i === row.length - 1 }">{{ value }}</span></template>
             </span>
             <span v-else class="status-text">{{ scanStatus.text }}</span>
-            <StateGlyph :class="{ hidden: !preparing && !scanSettling && scanStatus.tone !== 'warn' && scanStatus.tone !== 'fault' }" :state="scanGlyph"
+            <StateGlyph v-if="scanMarked || !failed.length" :class="{ hidden: !scanMarked }" :state="scanGlyph"
               :title="preparing ? 'Planning the mirror path' : scanStatus.title" />
           </div>
           <div class="vergence-status" :class="vergenceStatus.tone" :title="vergenceStatus.title">
@@ -1081,7 +1049,7 @@ const statusR = computed(() => ringStatus("R"));
             </div>
             <div class="toggle-row" :title="rectifyTitle(side)">
               <span>Rectify</span>
-              <UiToggle :model-value="state.display_profiles[side].rectify" :label="`${side} rectify`"
+              <UiToggle :model-value="state.display_profiles[side].rectify" :label="`${side} rectify`" :title="rectifyTitle(side)"
                 @update:model-value="patchDisplay(side, { rectify: $event })" />
             </div>
           </div>
@@ -1230,7 +1198,7 @@ const statusR = computed(() => ringStatus("R"));
         <div @pointerdown="holdDof">
           <RangeSlider
             v-model="state.verge" tick-marks="both" aria-label="Verge Distance"
-            :title="`Depth both foveas converge on — far end is ∞ (parallel gaze). ${DOF_SLIDER_TITLE} Right-click resets to neutral.`"
+            :title="`Convergence depth · far end is ∞ · ${DOF_SLIDER_TITLE}`"
             :min="vergeLimit"
             :max="0"
             :neutral="0"
@@ -1247,7 +1215,7 @@ const statusR = computed(() => ringStatus("R"));
           </RangeSlider>
           <RangeSlider
             v-model="state.shift" tick-marks="both" aria-label="Vertical Shift"
-            :title="`Vertical toe between the foveas: raises the LEFT eye and lowers the RIGHT by this much. ${DOF_SLIDER_TITLE} Right-click resets to neutral.`"
+            :title="`Raises the left eye, lowers the right · ${DOF_SLIDER_TITLE}`"
             :min="SHIFT_RANGE_DEG.min"
             :max="SHIFT_RANGE_DEG.max"
             :neutral="0"
@@ -1446,8 +1414,18 @@ const statusR = computed(() => ringStatus("R"));
     display: flex;
     gap: .4em;
     // First, where no change of the text moves it.
-    .state-glyph { order: -1; }
+    > .state-glyph { order: -1; }
     .hidden { visibility: hidden; }
+  }
+  // Two lines, then a second column; the failure title belongs to its camera alone.
+  .failed {
+    flex: none;
+    display: grid;
+    grid: repeat(2, 1.3em) / auto-flow max-content;
+    column-gap: 1ch;
+    margin-inline-end: 1ch;
+    color: var(--danger-text);
+    > span { display: flex; align-items: center; gap: .3em; }
   }
   .flight {
     min-width: 0;
@@ -1468,6 +1446,14 @@ const statusR = computed(() => ringStatus("R"));
   }
   @container scan-status (max-width: 194px) {
     .flight { --cells: 2; &.split { --cells: 3; } .valid { display: none; } }
+  }
+  // A failed camera's mark takes 3.5em of the same width.
+  @container scan-status (max-width: 330px) {
+    .failed + .flight { --cells: 4; .window { display: none; } }
+  }
+  @container scan-status (max-width: 240px) {
+    .failed { margin-inline-end: 0; }
+    .failed + .flight { --cells: 3; .valid { display: none; } }
   }
   .status-text {
     min-width: 0;
@@ -1492,8 +1478,8 @@ const statusR = computed(() => ringStatus("R"));
 }
 
 // ONE status vocabulary across the drawer (scan + vergence): `muted` = nothing
-// running, `ok` = healthy, `warn` = the operator must look, `fault` = a camera
-// is out; `dim` rides `ok` for a deliberate, expected pause.
+// running, `ok` = healthy, `warn` = the operator must look, `dim`
+// rides `ok` for a deliberate, expected pause.
 .scan-status,
 .vergence-status {
   font-family: var(--font-mono);
@@ -1507,9 +1493,6 @@ const statusR = computed(() => ringStatus("R"));
   }
   &.warn {
     color: var(--warn);
-  }
-  &.fault {
-    color: var(--danger-text);
   }
 }
 

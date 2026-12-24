@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createSSRApp, h } from "vue";
 import { renderToString } from "vue/server-renderer";
 import ResidualReadout from "@modules/mirror-link/ResidualReadout.vue";
@@ -7,6 +7,8 @@ import ScanPatternPane from "@modules/mirror-link/ScanPatternPane.vue";
 import { DEFAULT_SCAN_PROFILE, type ScanTelemetry } from "@modules/mirror-link/contract";
 import { eyeScanPlan, nominalScan, scanScope } from "@modules/mirror-link/scan-program";
 import { reachText, ringingText, scanResidual, type ScanResidual } from "@modules/mirror-link/residual";
+
+vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
 
 const FOCAL_PX = 30_000;
 const residual = (px: number, reach = 1, focalPx: number | null = FOCAL_PX) =>
@@ -89,7 +91,7 @@ describe("scan pattern pane", () => {
   it("reads the running scan while an edit or a refusal leaves the scope unplanned", async () => {
     const flying = { valid_fraction: .5, residual: residual(.4, .92) } as ScanTelemetry;
     const html = await pane({ flying, refused: { fault: "Range", keys: ["scan_amp"] } });
-    for (const text of ["50.0%", "0.4 px", "92%"]) expect(html).toContain(text);
+    for (const text of ["50%", "0.4 px", "92%"]) expect(html).toContain(text);
     expect(html).toMatch(/state-glyph fault refusal"/);
   });
 

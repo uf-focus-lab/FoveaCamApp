@@ -167,7 +167,7 @@ const FOCAL_PX = 20_000, PX_D = 6;
 const share = key => Number(params.get(key) ?? 1);
 const ringingPx = Number(params.get("ringing")) || 0;
 const flownResidual = scanResidual({
-  reach: share("reach"), span: share("span"), errorRad: ringingPx / FOCAL_PX, errorD: ringingPx * PX_D, focalPx: FOCAL_PX,
+  reach: share("reach"), span: share("span"), departures: [{ rad: ringingPx / FOCAL_PX, d: ringingPx * PX_D }], focalPx: FOCAL_PX,
 });
 function scanState(side) {
   const profile = state.scan_profiles[side];

@@ -16,6 +16,8 @@ You may find the full license in project root directory.
   Renderer-zero-core: every `core` import here is TYPE-ONLY (erased at build).
 -->
 <script setup lang="ts">
+import UiNumberField from "@src/ui/UiNumberField.vue";
+import "@src/ui/native-controls.css";
 import { useMirrorVoltRange } from "@src/components/controller-session";
 import { computed, reactive, ref } from "vue";
 import { ROLE, THEME } from "@lib/camera-config";
@@ -271,7 +273,7 @@ const drawer_height = ref(0);
   </div>
 
   <Drawer v-model="drawer_height">
-    <div class="controls">
+    <div class="controls ui-controls native-controls">
 
       <div class="field">
         <span class="label">Tracker</span>
@@ -281,17 +283,16 @@ const drawer_height = ref(0);
       <div class="field">
         <span class="label">Tile Size</span>
         <label class="num">
-          <input type="number" v-model.lazy.number="tileSize" :min="MIN_TILE" :max="MAX_TILE" step="16" />
-          <span class="unit">px ({{ MIN_TILE }}–{{ MAX_TILE }})</span>
+          <UiNumberField v-model="tileSize" label="Tile size" :title="`${MIN_TILE}–${MAX_TILE} px`" unit="px" bounded :min="MIN_TILE" :max="MAX_TILE" :step="16" :digits="0" />
         </label>
       </div>
 
       <div class="field">
         <span class="label">PID Gains</span>
         <div class="gains">
-          <label><span>Kp</span><input type="number" v-model.lazy.number="kp" step="0.05" /></label>
-          <label><span>Ki</span><input type="number" v-model.lazy.number="ki" step="0.01" /></label>
-          <label><span>Kd</span><input type="number" v-model.lazy.number="kd" step="0.01" /></label>
+          <label><span>Kp</span><UiNumberField v-model="kp" label="Kp" :min="0" :max="100" :step="0.05" :digits="3" /></label>
+          <label><span>Ki</span><UiNumberField v-model="ki" label="Ki" :min="0" :max="100" :step="0.01" :digits="3" /></label>
+          <label><span>Kd</span><UiNumberField v-model="kd" label="Kd" :min="0" :max="100" :step="0.01" :digits="3" /></label>
         </div>
       </div>
 
@@ -410,26 +411,12 @@ const drawer_height = ref(0);
     }
   }
 
-  // Borderless-inline inputs — faint bg, a border only on focus.
-  input {
-    background: var(--tint-1);
-    border: 1px solid transparent;
-    border-radius: 0.3em;
-    color: inherit;
-    font: inherit;
-    padding: 0.3em 0.5em;
-    width: 8ch;
-    &:focus {
-      outline: none;
-      border-color: var(--accent);
-    }
-  }
+  .number { width: 11ch; }
 
   .num {
     display: flex;
     align-items: center;
     gap: 1ch;
-    .unit { color: var(--text-muted); font-size: 0.85em; }
   }
 
   .gains {
@@ -440,7 +427,6 @@ const drawer_height = ref(0);
       align-items: center;
       gap: 0.6ch;
       span { color: var(--text-muted); font-size: 0.85em; }
-      input { width: 6ch; }
     }
   }
 

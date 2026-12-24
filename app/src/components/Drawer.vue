@@ -135,8 +135,7 @@ function activate(e: MouseEvent) {
 .drawer {
   position: fixed;
   inset: auto 0 0;
-  background: var(--shadow);
-  backdrop-filter: blur(4px);
+  background: var(--bg-chrome);
 }
 
 .drawer-scroll {
@@ -187,7 +186,7 @@ function activate(e: MouseEvent) {
   cursor: ns-resize;
   width: 100%;
   height: 1em;
-  background: #2228;
+  background: var(--bg-app);
   border-block: 0.5px solid var(--tint-8);
   user-select: none;
 

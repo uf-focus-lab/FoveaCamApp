@@ -6,7 +6,7 @@ const props = withDefaults(defineProps<{
   icon: string;
   /** The action; the button's only label. */
   title: string;
-  state?: "idle" | "active" | "pending" | "error";
+  state?: "idle" | "active" | "pending" | "warning" | "error";
   /** A count shown on the icon, such as unread errors. */
   badge?: number;
   /** Set while the action is temporarily unavailable; shown in the tooltip. */
@@ -41,16 +41,18 @@ const tooltip = computed(() => (props.disabledReason ? `${props.title} · ${prop
   border: 0;
   border-radius: 4px;
   background: none;
-  color: var(--text-muted);
+  color: var(--text);
   font: inherit;
   cursor: pointer;
   -webkit-app-region: no-drag;
 }
-.title-bar-button:hover:not([aria-disabled="true"]) { background: var(--tint-2); color: var(--text); }
+.title-bar-button:hover:not([aria-disabled="true"]) { background: var(--tint-2); }
+.title-bar-button[aria-expanded="true"] { background: var(--tint-2); }
 .title-bar-button:active:not([aria-disabled="true"]) { background: var(--tint-3); }
 .title-bar-button:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: 1px; }
 .title-bar-button.active { color: var(--accent-bright); }
 .title-bar-button.error { color: var(--danger-text); }
+.title-bar-button.warning { color: var(--warn); }
 .title-bar-button.pending { cursor: progress; }
 .title-bar-button[aria-disabled="true"] { opacity: .4; cursor: not-allowed; }
 .spinner {
@@ -71,4 +73,5 @@ const tooltip = computed(() => (props.disabledReason ? `${props.title} · ${prop
   text-align: center;
   pointer-events: none;
 }
+.warning .badge { background: var(--warn); color: var(--bg-chrome); }
 </style>

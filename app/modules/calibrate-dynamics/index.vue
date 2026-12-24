@@ -99,6 +99,11 @@ const auto = computed(() => shown.value.autoAlign !== false);
 const DEV = import.meta.env.DEV;
 const sim = computed(() => (telemetry.result?.settings ?? shown.value).source === "sim");
 const LOCKED = "Locked while running";
+const switchTitle = computed(() => running.value ? { autoGain: LOCKED, autoAlign: LOCKED, sim: LOCKED } : {
+  autoGain: "Aim sets the gain for an unclipped spot",
+  autoAlign: "The wide camera finds the LED and the mirrors centre it",
+  sim: "Run on a simulated rig",
+});
 
 const viewed = ref<StepId | null>(null);
 watch(() => telemetry.step, () => { viewed.value = null; });
@@ -284,16 +289,16 @@ function exportDraft() {
             :digits="field.digits" :unit="field.unit" live :disabled="running || !!pending" @update:model-value="settings[field.key] = $event" />
         </label>
         <div class="switches">
-        <label class="field" :title="running ? LOCKED : 'Aim sets the fovea gain for an unclipped spot'">Auto gain
-          <UiToggle :model-value="shown.autoGain !== false" label="Auto gain" :disabled="running || !!pending"
+        <label class="field" :title="switchTitle.autoGain">Auto gain
+          <UiToggle :model-value="shown.autoGain !== false" label="Auto gain" :title="switchTitle.autoGain" :disabled="running || !!pending"
             @update:model-value="settings.autoGain = $event" />
         </label>
-        <label class="field" :title="running ? LOCKED : 'The wide camera finds the LED and the mirrors centre it'">Auto-align
-          <UiToggle :model-value="auto" label="Auto-align" :disabled="running || !!pending"
+        <label class="field" :title="switchTitle.autoAlign">Auto-align
+          <UiToggle :model-value="auto" label="Auto-align" :title="switchTitle.autoAlign" :disabled="running || !!pending"
             @update:model-value="settings.autoAlign = $event" />
         </label>
-        <label v-if="DEV" class="field" :title="running ? LOCKED : 'Runs the procedure on a simulated rig'">Simulated
-          <UiToggle :model-value="shown.source === 'sim'" label="Simulated rig" :disabled="running || !!pending"
+        <label v-if="DEV" class="field" :title="switchTitle.sim">Simulated
+          <UiToggle :model-value="shown.source === 'sim'" label="Simulated rig" :title="switchTitle.sim" :disabled="running || !!pending"
             @update:model-value="settings.source = $event ? 'sim' : 'rig'" />
         </label>
         </div>

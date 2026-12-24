@@ -11,11 +11,11 @@ const size = new ElementSize(bar);
 
 <template>
     <div class="nav-back" ref="nav-back">
-        <button class="nav-back-button">
+        <button type="button" class="nav-back-button" title="Back" aria-label="Back" @click="emit('back')">
             <svg
                 viewBox="0 0 32 32"
                 style="width: 1em; height: 1em"
-                @click="emit('back')"
+                aria-hidden="true"
             >
                 <path
                     d="M4 16h24M16 4l-12 12 12 12"

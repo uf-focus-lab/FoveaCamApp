@@ -18,7 +18,7 @@ window.addEventListener("keydown", (e) => {
 
 <script setup lang="ts">
 import { computed } from "vue";
-const props = defineProps<{ overlay: Component; disabled?: boolean }>();
+const props = defineProps<{ overlay: Component; title: string; disabled?: boolean }>();
 const active = computed(() => overlay.value === props);
 function toggle() {
   if (active.value) {
@@ -36,6 +36,7 @@ const disabled = computed(() => {
 <template>
   <button
     class="overlay-toggle"
+    :title="title"
     :class="{ active }"
     @click="toggle"
     :disabled="disabled"
