@@ -440,9 +440,9 @@ export default function multiFoveaSession(
           if (snapshot) s.telemetry({ wideControls: snapshot });
           return result;
         },
-        startRolling: ({ targets }) => {
+        startRolling: ({ targets }, ctx) => {
           if (trackingFailure) return { ok: false, reason: trackingFailure };
-          return ready && rolling ? rolling.start(targets) : unavailable;
+          return ready && rolling ? rolling.start(targets, ctx?.signal) : unavailable;
         },
         observeGain: input => rolling?.observeGain(input) ?? unavailable,
         observeStereo: input => rolling?.observeStereo(input) ?? unavailable,

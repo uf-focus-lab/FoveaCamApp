@@ -578,6 +578,47 @@ describe("multi-fovea tour on the motion lease", () => {
     await session.stop();
   });
 
+  it("holds a drag that reaches a refused place where the drag had got to", async () => {
+    const lease = fakeLease();
+    const session = new RollingSession(rig(lease).deps);
+    await session.start(rigTargets());
+    lease.emit(record(lease.lists[0][0].id!, ["L", "R"]));
+    lease.refuseVisit = v => "angles" in v.target! && (v.target.angles as { x: number }).x > 0.05;
+    const drag = async (x: number) => {
+      session.update(rigTargets().map(t => t.id === "B" ? { ...t, location: { kind: "fixed" as const, angle: { x, y: 0 } } } : t));
+      await toured();
+    };
+    // Every list flies three edits after it was sent.
+    for (let k = 1; k <= 100; k++) {
+      await drag(k * 1e-4);
+      if (k > 3) lease.emit(record(lease.lists[k - 3][0].id!, ["L", "R"]));
+    }
+    lease.emit(record(lease.lists[98][0].id!, ["L", "R"]));
+    session.update(rigTargets().map(t => t.id === "B" ? { ...t, location: { kind: "fixed" as const, angle: { x: 0.06, y: 0 } } }
+      : t.id === "A" ? { ...t, program: { kind: "object" as const, exposureUs: 3_000 } } : t));
+    await toured();
+    const held = lease.lists.at(-1)!.map(v => (v.target as { angles: { x: number } }).angles.x);
+    expect(held).toContain(98e-4);
+    expect(held).toHaveLength(3);
+    await session.stop();
+  });
+
+  it("flies nothing when the call that started it is cancelled while the tour is prepared", async () => {
+    const lease = fakeLease();
+    const { deps, last } = rig(lease);
+    const search = Promise.withResolvers<boolean>();
+    lease.prepareVisits = () => search.promise;
+    const call = new AbortController();
+    const started = new RollingSession(deps).start(rigTargets(), call.signal);
+    await toured();
+    call.abort();
+    search.resolve(true);
+    expect((await started).ok).toBe(false);
+    expect(lease.lists).toHaveLength(0);
+    expect(lease.released).toBe(true);
+    expect(last()).toMatchObject({ phase: "idle", error: null });
+  });
+
   it("keeps a tracked target's planner track when its program changes, so its last visit flies on", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
