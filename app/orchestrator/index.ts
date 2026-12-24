@@ -259,7 +259,9 @@ const calibrateIntrinsic = hub.add(
 const calibrateDynamics = hub.add(calibrateDynamicsSession(asBroker(Pipe), rawPipes));
 
 // --- calibrate-drift: per-fovea drift measurement -------------------------
-const calibrateDrift = hub.add(calibrateDriftSession(asBroker(Pipe), rawPipes, compressSeam));
+const calibrateDrift = hub.add(calibrateDriftSession(asBroker(Pipe), rawPipes, compressSeam, {
+  undistort: undistortSeam, slice: sliceSeam, scale: scaleSeam,
+}));
 
 // --- calibrate-distortion: projector-alignment/homography check -----------
 const calibrateDistortion = hub.add(

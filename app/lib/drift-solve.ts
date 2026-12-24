@@ -424,7 +424,8 @@ export function appliedParameters({ parameters }: DriftEstimate): DriftParameter
   return DRIFT_PARAMETERS.filter(name => name !== "vergence" || parameters.vergence.verdict === "pinned");
 }
 
-function parametersOf({ L, R }: EyeDrifts): Record<DriftParameter, number> {
+/** The stored drift of both eyes in the solver's parameters. */
+export function parametersOf({ L, R }: EyeDrifts): Record<DriftParameter, number> {
   const l = L ?? { x: 0, y: 0 }, r = R ?? { x: 0, y: 0 };
   return { gaze: (l.x + r.x) / 2, vergence: l.x - r.x, tiltL: l.y, tiltR: r.y, rollL: l.roll ?? 0, rollR: r.roll ?? 0 };
 }
