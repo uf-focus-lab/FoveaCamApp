@@ -7,27 +7,20 @@ import { computed, ref, shallowRef, watch } from "vue";
 import type { Session } from "@lib/orchestrator/client";
 import { connectorError } from "@lib/connector/types";
 import StateGlyph from "@src/components/StateGlyph.vue";
-import { useOperations } from "@src/connector/use-connector";
 import UiButton from "@src/ui/UiButton.vue";
 import UiIcon from "@src/ui/UiIcon.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import type { Status } from "@src/ui/status";
 import "@src/ui/native-controls.css";
 import type { CalibrateExtrinsicContract, SequenceFault } from "./contract";
-import {
-  endFault, follow, loggedGrid, mapPoints, NO_TRACK, outcome, rangeText,
-  type Blocks, type LoggedGrid, type Platform,
-} from "./sequence-view";
+import { endFault, mapPoints, plannedGrid, rangeText, STOPPED, type Blocks, type Platform } from "./sequence-view";
 import SequenceMap from "./SequenceMap.vue";
 
 const props = defineProps<{ session: Session<CalibrateExtrinsicContract>; platform: Platform; blocks: Blocks }>();
-const operations = useOperations();
 const sequence = computed(() => props.session.telemetry.sequence);
 
 const cols = ref(5), rows = ref(5), step = ref(1);
 const refused = shallowRef<SequenceFault | null>(null);
-/** The newest grid started here; the connector's log does not hold it. */
-const own = shallowRef<LoggedGrid | null>(null);
 const stopping = ref(false);
 watch(() => sequence.value.phase, () => { stopping.value = false; });
 
@@ -40,53 +33,34 @@ async function start(run: () => Promise<unknown>) {
     refused.value = { code, message };
   }
 }
-const findLimits = () => start(() => props.session.call("findLimits", { step: step.value }));
-const runGrid = () => start(async () => {
-  const run = { t: Date.now(), grid: { cols: cols.value, rows: rows.value }, skipped: null };
-  own.value = run;
-  const { skipped } = await props.session.call("runZigzag", { ...run.grid, step: step.value });
-  if (own.value === run) own.value = { ...run, skipped };
-});
+const findLimits = () => start(() => props.session.call("findLimits", { step: step.value }, { expected: STOPPED }));
+const runGrid = () => start(() =>
+  props.session.call("runZigzag", { cols: cols.value, rows: rows.value, step: step.value }, { expected: STOPPED }));
 async function stop() {
   stopping.value = true;
   await props.session.call("stopSequence", undefined).catch(() => { stopping.value = false; });
 }
 
-const track = shallowRef(NO_TRACK);
-watch([sequence, () => props.session.telemetry.records.length], ([now, samples]) => {
-  track.value = follow(track.value, now, samples);
-}, { immediate: true });
-
+/** The last grid, whoever started it; before one, the grid these numbers would walk. */
 const grid = computed(() => {
-  const { total } = sequence.value;
-  if (total === null) return { grid: { cols: cols.value, rows: rows.value }, skipped: null };
-  const logged = loggedGrid(operations.value);
-  const newest = [own.value, logged].filter(run => run !== null).sort((a, b) => b.t - a.t)[0];
-  // Another count belongs to a grid this window knows nothing about.
-  return newest && newest.grid.cols * newest.grid.rows === total ? newest : null;
+  const { box, grid } = sequence.value;
+  return grid ?? (box && plannedGrid(box, cols.value, rows.value));
 });
-/** A running grid shows its own size, whoever started it. */
-const shown = computed(() => sequence.value.phase === "zigzag" && grid.value ? grid.value.grid : { cols: cols.value, rows: rows.value });
-const marks = computed(() => {
-  const { phase, total } = sequence.value;
-  return phase === "idle" && total !== null && grid.value?.skipped ? outcome(total, grid.value.skipped) : track.value.marks;
-});
-const points = computed(() => sequence.value.box && grid.value
-  ? mapPoints(sequence.value.box, grid.value.grid, sequence.value, marks.value) : []);
-
-const skipped = computed(() => Object.values(marks.value).filter(({ state }) => state === "skipped").length);
+const shown = computed(() => sequence.value.phase === "zigzag" && grid.value ? grid.value : { cols: cols.value, rows: rows.value });
+const points = computed(() => grid.value ? mapPoints(grid.value, sequence.value) : []);
+const skipped = computed(() => points.value.filter(({ state }) => state === "skipped").length);
 const fault = computed(() => sequence.value.phase === "idle" ? refused.value ?? endFault(sequence.value) : null);
 const status = computed<{ state: Status; title: string }>(() => {
-  const { phase, box, total } = sequence.value;
+  const { phase, box, grid } = sequence.value;
   if (phase !== "idle") return { state: "pending", title: phase === "limits" ? "Finding the limits" : "Sampling the grid" };
-  if (fault.value) return { state: "fault", title: fault.value.message };
+  if (fault.value) return { state: STOPPED.includes(fault.value.code) ? "idle" : "fault", title: fault.value.message };
   if (skipped.value) return { state: "warning", title: `${skipped.value} points skipped` };
-  if (box) return { state: "ok", title: total === null ? "Limits found" : "Grid sampled" };
+  if (box) return { state: "ok", title: grid ? "Grid sampled" : "Limits found" };
   return { state: "idle", title: "No limits yet" };
 });
 const progress = computed(() => {
-  const { index, total } = sequence.value;
-  return `${index || "—"}`.padStart(3) + "/" + `${total ?? "—"}`.padEnd(3);
+  const { index, grid } = sequence.value;
+  return `${index || "—"}`.padStart(3) + "/" + `${grid?.points.length ?? "—"}`.padEnd(3);
 });
 const ranges = computed(() => {
   const { box } = sequence.value;
@@ -97,31 +71,32 @@ const ranges = computed(() => {
 <template>
   <section class="platform-strip ui-controls native-controls" aria-label="Pan-tilt platform">
     <div class="strip">
-      <SequenceMap class="map" :box="sequence.box" :points="points" :cols="grid?.grid.cols ?? 1" :rows="grid?.grid.rows ?? 1" />
+      <SequenceMap class="map" :box="sequence.box" :points="points" :cols="grid?.cols ?? 1" :rows="grid?.rows ?? 1" />
       <div class="side">
+        <div class="line platform" :class="platform.state" :title="platform.title">
+          <StateGlyph v-if="platform.state === 'ambiguous'" state="warning" :title="platform.title" />
+          <UiIcon v-else name="crosshair" />
+          <span>{{ platform.name }}</span>
+        </div>
         <div class="line">
-          <UiButton v-if="sequence.phase === 'limits'" class="run" icon="stop" title="Stop" :pending="stopping" @click="stop">Limits</UiButton>
+          <UiButton v-if="sequence.phase === 'limits'" class="run active" icon="stop" title="Stop finding the limits" :pending="stopping" @click="stop">Stop</UiButton>
           <UiButton v-else class="run" icon="crosshair" :title="blocks.limits ?? 'Find the angles both mirrors can follow'" :disabled="!!blocks.limits"
             @click="findLimits">Limits</UiButton>
           <UiNumberField v-model="step" class="step" label="Largest move" title="Largest move" unit="°" :min="0.1" :max="10" :step="0.5" :digits="1"
             :disabled="sequence.phase !== 'idle'" />
         </div>
         <div class="line">
-          <UiButton v-if="sequence.phase === 'zigzag'" class="run" icon="stop" title="Stop" :pending="stopping" @click="stop">Grid</UiButton>
+          <UiButton v-if="sequence.phase === 'zigzag'" class="run active" icon="stop" title="Stop sampling the grid" :pending="stopping" @click="stop">Stop</UiButton>
           <UiButton v-else class="run" icon="play" :title="blocks.grid ?? 'Sample the grid'" :disabled="!!blocks.grid" @click="runGrid">Grid</UiButton>
           <UiNumberField :model-value="shown.cols" @update:model-value="cols = $event" class="count" label="Columns" title="Columns" :min="1" :max="20" :step="1" :digits="0" :disabled="sequence.phase !== 'idle'" />
           <span class="times">×</span>
           <UiNumberField :model-value="shown.rows" @update:model-value="rows = $event" class="count" label="Rows" title="Rows" :min="1" :max="20" :step="1" :digits="0" :disabled="sequence.phase !== 'idle'" />
         </div>
         <div class="line status">
-          <span class="platform" :class="platform.state" role="img" :title="platform.title" :aria-label="platform.title">
-            <StateGlyph v-if="platform.state === 'ambiguous'" state="warning" :title="platform.title" />
-            <UiIcon v-else name="crosshair" />
-          </span>
           <StateGlyph :state="status.state" :title="status.title" />
           <span class="progress" title="Point">{{ progress }}</span>
           <span class="skips" :title="`${skipped} points skipped`">{{ skipped ? `×${skipped}` : "" }}</span>
-          <span class="code" :title="fault?.message">{{ fault?.code }}</span>
+          <span class="code" :class="{ failed: status.state === 'fault' }" :title="fault?.message">{{ fault?.code }}</span>
         </div>
         <div v-for="range in ranges" :key="range.name" class="range" :title="range.name">
           <span>{{ range.arrow }}</span><span v-for="(end, i) in range.text" :key="i">{{ end }}</span>
@@ -142,14 +117,17 @@ const ranges = computed(() => {
 .line :deep(.well) { gap: 1px; padding-inline: 5px; }
 .times { color: var(--ui-muted); }
 .status, .range { font: 11px/16px var(--ui-mono); white-space: pre; }
-.platform { display: grid; color: var(--text-faint); }
-.platform.present { color: var(--accent-bright); }
-.platform.absent { opacity: .5; }
+.platform { font: 11px/16px var(--ui-mono); color: var(--text-dim); }
+.platform > span:last-child { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.platform.present > :first-child { color: var(--accent-bright); }
+.platform.absent { color: var(--text-faint); }
+.run.active { border-color: var(--text); }
 .progress { inline-size: 7ch; }
 .skips { inline-size: 4ch; color: var(--danger-text); }
-.code { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; color: var(--danger-text); }
+.code { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ui-muted); }
+.code.failed { color: var(--danger-text); }
 .range { display: grid; grid-template-columns: 2ch 6ch 6ch; gap: 1ch; line-height: 14px; font-variant-numeric: tabular-nums; }
-.range span:first-child { color: var(--ui-muted); }
+.range span:first-child { color: var(--text-dim); font-size: 15px; }
 .range span + span { text-align: end; }
 @container (max-width: 270px) {
   .strip { grid-template-columns: 84px minmax(0, 1fr); gap: 6px; }

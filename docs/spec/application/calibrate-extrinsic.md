@@ -102,8 +102,10 @@ the platform disconnects; samples taken so far stay. It does not start with
 `no_platform`, `ambiguous_platform`, `busy`, `not_ready`, or `no_box` for a grid before
 `findLimits`. Leaving CAL ends it. The fit stays with the operator.
 
-Progress goes to the caller and to `telemetry.sequence`
-`{ phase, index, total, lastFault, box }`. A sequence takes minutes: call it with a
+Progress goes to the caller as `{ phase, index, total, lastFault, box }`. `telemetry.sequence`
+has `grid: { cols, rows, points }` in place of `total`: each point is
+`{ pan, tilt, state: "pending" | "sampled" | "skipped", fault? }` in the order walked, at most
+400, published when a point is done. A sequence takes minutes: call it with a
 `timeoutMs` that covers it, since a call that times out ends the sequence.
 
 ### Sequence strip {#sequence-strip}
@@ -113,20 +115,16 @@ Source: `PlatformStrip.vue`, `SequenceMap.vue` and `sequence-view.ts` in the mod
 The strip under the capture buttons runs both sequences. Its size and the place of every
 control are the same in all states.
 
-- **Platform**: the target symbol is blue when one accessory offers `moveTo`, dim when none
-  does, a warning when several do. It comes from the connector state of the bridge.
-- **Buttons**: the one that started the running sequence becomes its Stop, also when an
-  accessory started it. A disabled button names the reason in its tooltip.
+- **Platform**: the name of the one accessory that offers `moveTo` beside a blue target; dim
+  with a dash when none does, a warning when several do. It comes from the connector state of the bridge.
+- **Buttons**: the one that started the running sequence becomes Stop, also when an
+  accessory started it. A sequence ended that way raises no error. A disabled button names the reason in its tooltip.
 - **Status**: running, limits found or grid done, done with skipped points (amber), ended
-  early (red, with the fault code). The faults that end an arm of `findLimits` are its normal
+  early (red, with the fault code), stopped (grey). The faults that end an arm of `findLimits` are its normal
   result and are not shown.
-- **Map**: the box and the grid as seen from the rig. Before a run it previews the columns and
-  rows entered.
-
-`telemetry.sequence` has neither the grid size nor the outcome of each point. The size of a grid
-an accessory started comes from its arguments in the connector log. A point counts as sampled
-when the records grew while it was current, otherwise as skipped with the last fault; when the
-grid ends its answer replaces this. A window opened during a run shows earlier points in grey.
+- **Map**: the box and the grid as seen from the rig: hollow = to do, ring with a dot = in
+  work, filled = sampled, cross = skipped. Before a run it previews the columns and rows
+  entered. It is drawn from `telemetry.sequence` alone, so a reloaded window shows the whole run.
 
 ## Persistence {#persistence}
 

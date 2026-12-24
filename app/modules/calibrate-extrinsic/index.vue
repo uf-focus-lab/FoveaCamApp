@@ -249,13 +249,13 @@ function bbox(points: Point2d[]): string {
             Finalize
           </button>
         </div>
+        <PlatformStrip :session="session" :platform="platform" :blocks="blocked" />
         <div class="samples monospace">
-          <span title="Samples">{{ telemetry.records.length }}</span>
+          <span>Samples {{ telemetry.records.length }}</span>
           <span v-if="captureFault" class="fault" role="alert" :title="captureFault.message">
             <StateGlyph state="fault" :size="12" :title="captureFault.message" />{{ captureFault.code }}
           </span>
         </div>
-        <PlatformStrip :session="session" :platform="platform" :blocks="blocked" />
         <div class="records monospace">
           <div
             v-for="(r, i) in [...telemetry.records.entries()].reverse()"
@@ -525,10 +525,12 @@ function bbox(points: Point2d[]): string {
   width: 100%;
   flex-grow: 1;
   overflow-y: scroll;
-  margin: 0.5em 0;
+  margin: 2px 0 0.5em;
   max-height: 25vw;
+  font-size: 12px;
+  white-space: nowrap;
   & > * {
-    height: 3em;
+    height: 24px;
     display: flex;
     flex-direction: row;
     justify-content: space-between;
@@ -541,10 +543,10 @@ function bbox(points: Point2d[]): string {
       border: none;
       color: var(--danger-text);
       cursor: pointer;
-      font-size: 1.2em;
-      padding: 0.2em;
-      height: 3em;
-      width: 3em;
+      font-size: 14px;
+      padding: 0;
+      height: 24px;
+      width: 32px;
     }
   }
   &,

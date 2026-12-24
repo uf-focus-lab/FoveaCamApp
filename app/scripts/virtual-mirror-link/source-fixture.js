@@ -10,6 +10,7 @@ import { parsePane } from '@lib/projection/descriptor';
 import { appById } from '@lib/windows';
 import { openSampleViewer } from './viewer-fixture';
 import { sessionChannel } from './session-channel';
+import { plannedGrid } from '@modules/calibrate-extrinsic/sequence-view';
 
 const query = new URLSearchParams(location.search);
 const generation = query.get('demoGeneration');
@@ -155,15 +156,17 @@ async function playSequence(publish, record) {
   const set = patch => { telemetry.sequence = { ...telemetry.sequence, ...patch }; publish(); };
   if (sequence === 'limits') set({ phase: 'limits', index: 12 });
   if (!sequenceLog.length) return;
-  const total = sequenceGrid.cols * sequenceGrid.rows;
-  set({ phase: 'zigzag', box: sequenceBox, total });
+  const { points } = plannedGrid(sequenceBox, sequenceGrid.cols, sequenceGrid.rows), total = points.length;
+  const grid = () => ({ ...sequenceGrid, points: [...points] });
+  set({ phase: 'zigzag', box: sequenceBox, index: 1, grid: grid() });
   for (let index = 1; index <= (sequence === 'done' ? total : 13); index++) {
     set({ index });
     await new Promise(resolve => setTimeout(resolve, 20));
     if (sequence === 'running' && index === 13) return;
     const [code, message] = sequenceFaults[index] ?? [];
-    if (code) set({ lastFault: { code, message } });
-    else record();
+    points[index - 1] = { ...points[index - 1], state: code ? 'skipped' : 'sampled', ...(code && { fault: { code, message } }) };
+    set({ grid: grid(), ...(code && { lastFault: { code, message } }) });
+    if (!code) record();
   }
   set({ phase: 'idle' });
 }
@@ -345,7 +348,7 @@ function connectOrchestrator() {
       }
     };
     const findLimits = async () => {
-      telemetry.sequence = { ...telemetry.sequence, phase: 'limits', index: 0, total: null, lastFault: null, box: null };
+      telemetry.sequence = { ...telemetry.sequence, phase: 'limits', index: 0, grid: null, lastFault: null, box: null };
       for (let index = 1; index <= 8; index++) {
         telemetry.sequence = { ...telemetry.sequence, index };
         updateTelemetry();

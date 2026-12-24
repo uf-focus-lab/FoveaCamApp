@@ -172,5 +172,13 @@ describe("useSession().call() default rejection surface (value-sweep)", () => {
     expect(client.errorTray).toHaveLength(1);
     expect(client.errorTray[0].scope).toBe("sess");
     expect(client.errorTray[0].message).toMatch(/boom:.*kaboom/);
+
+    // An outcome the call site expects rejects without an entry.
+    client.clearErrors();
+    server.handle(topic.command("sess", "boom"), () => { throw Object.assign(new Error("Stopped."), { code: "stopped" }); });
+    await expect(session.call("boom", undefined, { expected: ["stopped"] })).rejects.toMatchObject({ code: "stopped" });
+    expect(client.errorTray).toHaveLength(0);
+    await expect(session.call("boom", undefined)).rejects.toThrow("Stopped.");
+    expect(client.errorTray).toHaveLength(1);
   });
 });

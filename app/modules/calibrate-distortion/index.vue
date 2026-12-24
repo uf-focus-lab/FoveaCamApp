@@ -97,7 +97,7 @@ function toMat(H: number[]) {
           :fill="THEME.L"
         />
       </StreamView>
-      <MarkerTargetInputs :session="session" role="L" :detected="!!telemetry.detection.L" width="8ch" />
+      <MarkerTargetInputs :session="session" role="L" :detected="!!telemetry.detection.L" />
       <StreamView class="stream" title="Homography Projection" :payload="frameProjL" :theme="THEME.L">
         <circle
           v-for="(p, i) in telemetry.projection.L?.points ?? []"
@@ -121,7 +121,7 @@ function toMat(H: number[]) {
           :fill="THEME.C"
         />
       </StreamView>
-      <MarkerTargetInputs :session="session" role="C" :detected="!!telemetry.detection.C" width="8ch" />
+      <MarkerTargetInputs :session="session" role="C" :detected="!!telemetry.detection.C" />
       <ConfigEntry>
         <span>Marker Size (mm):</span>
         <input type="number" step="1" style="width: 8ch" v-model.lazy.number="app_config.cal_marker_size_mm" />
@@ -151,7 +151,7 @@ function toMat(H: number[]) {
           :fill="THEME.R"
         />
       </StreamView>
-      <MarkerTargetInputs :session="session" role="R" :detected="!!telemetry.detection.R" width="8ch" />
+      <MarkerTargetInputs :session="session" role="R" :detected="!!telemetry.detection.R" />
       <StreamView class="stream" title="Homography Projection" :payload="frameProjR" :theme="THEME.R">
         <circle
           v-for="(p, i) in telemetry.projection.R?.points ?? []"

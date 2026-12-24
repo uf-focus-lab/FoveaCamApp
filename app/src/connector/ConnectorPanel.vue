@@ -10,7 +10,7 @@ import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import { useArmed } from "./arm";
 import CopyButton from "./CopyButton.vue";
-import { commandGroups, connectUrls, formatAge, heldCommands, lastOperationOf, operationStatus, seenBy, stoppable } from "./model";
+import { commandGroups, connectUrls, formatAge, lastOperationOf, operationStatus, seenBy, stoppable } from "./model";
 import OperationLog from "./OperationLog.vue";
 import RowScroller from "./RowScroller.vue";
 import StopButton from "./StopButton.vue";
@@ -86,14 +86,10 @@ const peers = computed(() => {
   if (agent.last || state.value.activity === "active" && !rows.length) rows.push(agent);
   return rows;
 });
-const groups = computed(() => commandGroups(state.value).map(group => ({ ...group, commands: group.commands.map(command => {
-  const busy = held.value.get(command.id);
-  if (busy) return { ...command, available: false, title: busy };
-  return armed.value === command.id ? { ...command, title: "Moves hardware · click again to run" } : command;
-}) })));
+const groups = computed(() => commandGroups(state.value).map(group => ({ ...group, commands: group.commands.map(command =>
+  armed.value === command.id ? { ...command, title: "Moves hardware · click again to run" } : command) })));
 const running = computed(() => new Set(operations.value.filter(({ status }) => status === "running").map(({ command }) => command)));
 
-const held = computed(() => heldCommands(operations.value, now.value));
 const { armed, press } = useArmed();
 function run(command: string, moves: boolean) {
   if (!press(command, moves)) return;
@@ -209,6 +205,6 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding:
 .command.unavailable { color: var(--text-disabled); }
 .unavailable { text-decoration: line-through; }
 .commands .run { --ui-control-height: 20px; gap: 3px; padding: 0 6px 0 3px; font-weight: normal; }
-.commands .run.armed { border-color: var(--ui-accent); background: var(--ui-selected); color: var(--ui-accent); }
+.commands .run.armed { border-color: var(--ui-accent); background: var(--ui-accent); color: var(--bg-panel-alt); }
 @media (max-height: 420px) { .peers { --least-rows: 1; --most-rows: 2; } .commands { --least-rows: 2; --most-rows: 2; } }
 </style>

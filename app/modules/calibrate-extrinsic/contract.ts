@@ -51,12 +51,16 @@ export type PlatformAngles = { pan: number; tilt: number };
 export type PlatformBox = { pan: [number, number]; tilt: [number, number] };
 export type SequenceFault = { code: string; message: string };
 export type SkippedPoint = PlatformAngles & { index: number; fault: SequenceFault };
+/** In the order they are walked. `pending` also names the current one and one a stop interrupted. */
+export type SequencePoint = PlatformAngles & { state: "pending" | "sampled" | "skipped"; fault?: SequenceFault };
+export type SequenceGrid = { cols: number; rows: number; points: SequencePoint[] };
+export const MAX_GRID_POINTS = 400;
 export type PlatformSequence = {
   phase: "idle" | "limits" | "zigzag";
   /** Moves tried, or the grid point, from 1. */
   index: number;
-  /** Grid points; null while the count is not known. */
-  total: number | null;
+  /** The last grid since `findLimits`. */
+  grid: SequenceGrid | null;
   /** Of the last failed point or the sequence itself. */
   lastFault: SequenceFault | null;
   /** The angles both mirrors can follow; null until `findLimits` found them. */
@@ -122,7 +126,7 @@ export const calibrateExtrinsic = defineContract({
       cursor_l: null as Point2d | null,
       cursor_r: null as Point2d | null,
     },
-    sequence: { phase: "idle", index: 0, total: null, lastFault: null, box: null } as PlatformSequence,
+    sequence: { phase: "idle", index: 0, grid: null, lastFault: null, box: null } as PlatformSequence,
     // Recording.
     ...captureTelemetry(),
     ...recordingTelemetry(),

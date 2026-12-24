@@ -393,7 +393,13 @@ export type Session<C extends Contract> = {
   call<K extends keyof CommandsOf<C>>(
     name: K,
     arg: CommandsOf<C>[K]["arg"],
+    options?: CallOptions,
   ): Promise<CommandsOf<C>[K]["ret"]>;
+};
+
+export type CallOptions = {
+  /** Fault codes that are an outcome of this call, not an error for the tray. It still rejects. */
+  expected?: readonly string[];
 };
 
 export function useFrames<C extends Contract, K extends string>(
@@ -823,20 +829,22 @@ export function useSession<C extends Contract>(
     telemetry,
     status,
     frame,
-    call(cname, arg) {
+    call(cname, arg, { expected = [] } = {}) {
       const p = ready.then((ch) =>
         ch.request(topic.command(name, String(cname)), arg),
       );
       // Default rejection surface: bare `session.call()` sites would otherwise
       // drop command rejections — the "clicked and nothing happened" class.
       // Route EVERY rejection to the error tray at this ONE chokepoint.
-      // DOUBLE-SURFACE semantics: the tray entry ALWAYS lands, on a DETACHED
+      // DOUBLE-SURFACE semantics: the tray entry lands (unless `expected`), on a DETACHED
       // `.catch` branch, so `p` itself still rejects — a caller that adds its
       // own `.catch(...)` runs additionally (for local UI / control flow) and
       // does NOT suppress the tray. The detached branch also means
       // `void session.call(...)` never becomes an unhandled rejection.
       // `bindField`/`usePidOverride` (`void session.call`) inherit this for free.
-      p.catch((err) => reportToTray(name, `${String(cname)}: ${errMessage(err)}`));
+      p.catch((err) => {
+        if (!expected.includes(err?.code)) reportToTray(name, `${String(cname)}: ${errMessage(err)}`);
+      });
       return p;
     },
   };

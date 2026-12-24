@@ -3,7 +3,7 @@ import { effectScope } from "vue";
 import type { ConnectorPeer, ConnectorState, Operation } from "@lib/connector/types";
 import { LOG_CAPACITY } from "@lib/connector/log";
 import {
-  commandGroups, connectUrls, formatDuration, formatElapsed, heldCommands, involves, lastOperationOf, mergeOperations, NO_CONNECTOR, operationStatus, participants,
+  commandGroups, connectUrls, formatDuration, formatElapsed, involves, lastOperationOf, mergeOperations, NO_CONNECTOR, operationStatus, participants,
   plugGlyph, seenBy, stoppable,
 } from "@src/connector/model";
 import { ARMED_MS, useArmed } from "@src/connector/arm";
@@ -136,12 +136,10 @@ describe("stop and busy", () => {
     expect([operation(1, { status: "running" }), operation(2), operation(3, { status: "running", command: "agent:execute" })].map(stoppable)).toEqual([true, false, false]);
   });
 
-  it("shows a command that has not returned as unavailable for a while, not as a fault", () => {
+  it("counts neither a busy answer nor a call stopped on purpose as a fault", () => {
     const error = { code: "busy", message: "strip.show was stopped but has not returned yet." };
     const busy = operation(1, { t: 1000, command: "strip.show", status: "error", error });
     expect(operationStatus(busy)).toBe("warning");
-    expect(operationStatus({ status: "error", error: { code: "cancelled", message: "" } })).toBe("fault");
-    expect([...heldCommands([busy], 3000)]).toEqual([["strip.show", error.message]]);
-    expect(heldCommands([busy], 4000).size).toBe(0);
+    expect(operationStatus({ status: "error", error: { code: "cancelled", message: "" } })).toBe("idle");
   });
 });

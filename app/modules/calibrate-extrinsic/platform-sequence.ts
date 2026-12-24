@@ -10,7 +10,7 @@
 
 import { ConnectorError, connectorError, type SessionConnectors } from "@lib/connector/types";
 import type { CommandContext } from "@orchestrator/runtime";
-import type { PlatformAngles, PlatformBox, PlatformSequence, SkippedPoint } from "./contract";
+import { MAX_GRID_POINTS, type PlatformAngles, type PlatformBox, type PlatformSequence, type SequenceFault, type SequencePoint, type SkippedPoint } from "./contract";
 
 const DEFAULT_STEP_DEG = 1;
 /** An arm ends here when the platform names no limit of its own. */
@@ -35,7 +35,7 @@ export interface PlatformSequenceDeps {
 }
 
 export function createPlatformSequence(deps: PlatformSequenceDeps) {
-  let status: PlatformSequence = { phase: "idle", index: 0, total: null, lastFault: null, box: null };
+  let status: PlatformSequence = { phase: "idle", index: 0, grid: null, lastFault: null, box: null };
   let running: { stop: AbortController; done: Promise<unknown> } | null = null;
 
   function findPlatform(): { name: string; offers(command: string): boolean } {
@@ -71,7 +71,8 @@ export function createPlatformSequence(deps: PlatformSequenceDeps) {
     const report = (patch: Partial<PlatformSequence>) => {
       status = { ...status, ...patch };
       deps.publish(status);
-      ctx?.progress?.(status);
+      const { grid, ...progress } = status;
+      ctx?.progress?.({ ...progress, total: grid?.points.length ?? null });
     };
     const ending = () => !connected()
       ? new ConnectorError("peer_gone", `${platform.name} disconnected.`)
@@ -88,7 +89,7 @@ export function createPlatformSequence(deps: PlatformSequenceDeps) {
     };
 
     const work = (async () => {
-      report({ phase, index: 0, total: null, lastFault: null });
+      report({ phase, index: 0, grid: null, lastFault: null });
       try {
         return await body({ platform, go, pointFault, report });
       } catch (error) {
@@ -150,15 +151,17 @@ export function createPlatformSequence(deps: PlatformSequenceDeps) {
     ): Promise<{ captured: number; skipped: SkippedPoint[] }> {
       if (![cols, rows].every(n => Number.isInteger(n) && n >= 1) || !(step > 0))
         throw new ConnectorError("invalid_args", "cols and rows must be whole numbers from 1; step must be above 0 degrees.");
+      if (cols * rows > MAX_GRID_POINTS) throw new ConnectorError("invalid_args", `A grid has at most ${MAX_GRID_POINTS} points.`);
       const { box } = status;
       if (!box) throw new ConnectorError("no_box", "Run findLimits first.");
       return run("zigzag", ctx, async ({ go, pointFault, report }) => {
-        const points = serpentine(box, cols, rows);
+        const points: SequencePoint[] = serpentine(box, cols, rows).map(at => ({ ...at, state: "pending" }));
         const skipped: SkippedPoint[] = [];
-        report({ total: points.length });
+        report({ index: 1, grid: { cols, rows, points } });
         let at: PlatformAngles | null = null;
-        for (const [i, point] of points.entries()) {
-          report({ index: i + 1 });
+        for (const [i, { pan, tilt }] of points.entries()) {
+          const point = { pan, tilt };
+          let fault: SequenceFault | undefined;
           try {
             // The eyes find a lost marker again only at centre, and lose one that jumps.
             if (!at) await go(at = HOME);
@@ -166,11 +169,16 @@ export function createPlatformSequence(deps: PlatformSequenceDeps) {
             await deps.capture();
           } catch (error) {
             const { code, message } = pointFault(error);
-            const fault = { code, message };
+            fault = { code, message };
             skipped.push({ index: i + 1, ...point, fault });
-            report({ lastFault: fault });
             at = null;
           }
+          points[i] = fault ? { ...point, state: "skipped", fault } : { ...point, state: "sampled" };
+          report({
+            index: Math.min(i + 2, points.length),
+            grid: { cols, rows, points: [...points] },
+            ...(fault && { lastFault: fault }),
+          });
         }
         return { captured: points.length - skipped.length, skipped };
       });
@@ -183,7 +191,7 @@ export function createPlatformSequence(deps: PlatformSequenceDeps) {
     },
 
     reset(): void {
-      status = { ...status, phase: "idle", index: 0, total: null, lastFault: null, box: null };
+      status = { ...status, phase: "idle", index: 0, grid: null, lastFault: null, box: null };
     },
   };
 }

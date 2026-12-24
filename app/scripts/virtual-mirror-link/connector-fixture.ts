@@ -21,20 +21,25 @@ const platform: ConnectorPeer = {
 const bench: ConnectorPeer = {
   name: "bench-notebook-with-a-long-name", kind: "notebook", address: "192.168.1.50", connectedAt: Date.now() - 4_000, commands: [],
 };
+const controller = { name: "controller", commands: [command("enable", null, true, "", true), command("disable", null, true)] };
 const apps: ConnectorState["apps"] = [{ name: "mirror-link", commands: [
-  command("startScan", "The controller is off", false, "", true), command("stopScan", null, true), command("captureSample", "The controller is off"),
-  command("setProfile"), command("steer", null, false, "", true), command("configs", null, true),
-] }, { name: "controller", commands: [command("enable", null, true, "Drive the mirrors", true), command("disable", null, true), command("status", null, true)] }];
+  command("getConfig", null, true), command("setConfig", null, false, "", true), command("startScan", null, true, "", true),
+  command("stopScan", null, true), command("capture", "scan stopped"), command("annotate", "no recording is running"),
+] }, controller];
+const extrinsicApps: ConnectorState["apps"] = [controller, { name: "calibrate-extrinsic", commands: [
+  command("capture", "a calibration sequence is running", true), command("findLimits", "a calibration sequence is running", false, "", true),
+  command("runZigzag", "a calibration sequence is running", false, "", true), command("stopSequence", null, true),
+] }];
 
 function sampleOperations(count: number): Operation[] {
   const start = Date.now() - count * 420;
   return Array.from({ length: count }, (_, i): Operation => {
     const base = { seq: i + 1, t: start + i * 420 };
     if (i === count - 1) return { ...base, who: "mirror-link", command: "tristepper.moveTo", args: { pan: 12.5, tilt: -3 }, status: "running", progress: { pan: 8.1, tilt: -2.2 } };
-    if (i % 17 === 9) return { ...base, who: "strip-1", command: "mirror-link.captureSample", args: { config: "saw-60", label: "p" + i }, status: "error", durationMs: 2, error: { code: "unavailable", message: "The controller is off" } };
+    if (i % 17 === 9) return { ...base, who: "strip-1", command: "mirror-link.capture", args: { note: `{"seed":${4711 + i}}` }, status: "error", durationMs: 2, error: { code: "unavailable", message: "scan stopped" } };
     if (i % 23 === 5) return { ...base, who: "agent", command: "agent:execute", args: { code: "return session.telemetry" }, status: "ok", durationMs: 14, result: { omittedBytes: 18_233 } };
     return i % 2
-      ? { ...base, who: "strip-1", command: "mirror-link.captureSample", args: { config: "saw-60", pattern: { kind: "random", seed: 4711 + i, leds: 32 } }, status: "ok", durationMs: 180 + i % 40, result: { sample: i, path: `/runs/2026-12-24/saw-60/${i}.fcap` } }
+      ? { ...base, who: "strip-1", command: "mirror-link.capture", args: { note: `{"seed":${4711 + i}}` }, status: "ok", durationMs: 180 + i % 40, result: { sample: i, path: `/runs/2026-12-24/saw-60/${i}.fcap` } }
       : { ...base, who: "mirror-link", command: "strip-1.describe", args: null, status: "ok", durationMs: 6 + i % 5, result: { kind: "random", seed: 4711 + i } };
   });
 }
@@ -55,13 +60,13 @@ function listen(state: ConnectorState, http = false): ConnectorState {
 
 export function installConnectorFixture(bridge: FoveaBridge, name: string | null, logged?: Operation[]) {
   const scenario = SCENARIOS.find(known => known === name) ?? "disabled";
-  let state = scenarioState(scenario);
+  let state = { ...scenarioState(scenario), ...(logged && { apps: extrinsicApps }) };
   let agent: AgentStatus = { enabled: false, host: null, port: null, lan: false, connections: 0 };
   let watching = false;
   const operations = logged ?? (state.peers.length ? sampleOperations(scenario === "one" ? 5 : 320) : []);
   if (scenario === "agent") operations.push(
     { seq: 1, t: Date.now() - 9000, who: "agent", command: "agent:launch", args: { app: "mirror-link" }, status: "ok", durationMs: 2140, result: null },
-    { seq: 2, t: Date.now() - 4000, who: "agent", command: "controller.status", args: null, status: "ok", durationMs: 3, result: { connected: false } });
+    { seq: 2, t: Date.now() - 4000, who: "agent", command: "mirror-link.getConfig", args: null, status: "ok", durationMs: 3, result: { linked: true } });
   const listeners = {
     state: new Set<(state: ConnectorState) => void>(), log: new Set<(batch: Operation[]) => void>(), agent: new Set<(status: AgentStatus) => void>(),
   };
@@ -75,11 +80,11 @@ export function installConnectorFixture(bridge: FoveaBridge, name: string | null
   function simulate(who: string, command: string, ms: number) {
     const started: Operation = { seq: operations.length + 1, t: Date.now(), who, command, args: null, status: "running" };
     record(started);
-    setTimeout(() => operations[started.seq - 1]?.status === "running" && record({ ...started, durationMs: ms, ...(command.endsWith("captureSample") && started.seq % 9 === 0
+    setTimeout(() => operations[started.seq - 1]?.status === "running" && record({ ...started, durationMs: ms, ...(command.endsWith("mirror-link.capture") && started.seq % 9 === 0
       ? { status: "error", error: { code: "timeout", message: "No answer within 60000 ms." } }
       : { status: "ok", result: { seq: started.seq } }) }), ms);
   }
-  if (scenario === "burst") setInterval(() => simulate("strip-1", "mirror-link.captureSample", 250), 400);
+  if (scenario === "burst") setInterval(() => simulate("strip-1", "mirror-link.capture", 250), 400);
 
   Object.assign(bridge, {
     getConnectorState: async () => state,

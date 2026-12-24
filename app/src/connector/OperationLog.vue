@@ -138,7 +138,8 @@ function details({ args, progress, result, error, status }: Operation) {
 .faults.some { color: var(--danger-text); }
 .fill { flex: 1; }
 .scroller { container-type: inline-size; position: relative; flex: 1 1 0; min-block-size: 0; background: var(--bg-panel-alt); }
-.list { position: absolute; inset: 0; overflow-y: scroll; }
+/* Whole rows: the newest stays at the bottom and the oldest is never cut. */
+.list { position: absolute; inset: auto 0 0; block-size: round(down, 100%, 20px); overflow-y: scroll; }
 .list:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
 .newest:not(:disabled) { color: var(--ui-accent); }
 .entry { position: relative; content-visibility: auto; contain-intrinsic-size: auto 20px; }

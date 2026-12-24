@@ -27,7 +27,8 @@ const track = computed(() => props.points.map(({ pan, tilt }) => `${pan},${-tilt
       <title>{{ point.title }}</title>
       <circle class="reach" :r="pitch / 2" />
       <path v-if="point.state === 'skipped'" :d="`M${-r} ${-r}L${r} ${r}M${r} ${-r}L${-r} ${r}`" />
-      <circle v-else :r="point.state === 'current' ? r * 1.35 : r" />
+      <circle v-else :r="point.state === 'current' ? r * 1.5 : r" />
+      <circle v-if="point.state === 'current'" class="dot" :r="r * 0.6" />
     </g>
   </svg>
 </template>
@@ -40,8 +41,8 @@ const track = computed(() => props.points.map(({ pan, tilt }) => `${pan},${-tilt
 .track { stroke: var(--tint-4); }
 .reach { stroke: none; pointer-events: all; }
 .pending circle:not(.reach) { stroke: var(--text-faint); fill: var(--bg-panel-alt); }
-.passed circle:not(.reach) { fill: var(--text-faint); }
 .sampled circle:not(.reach) { fill: var(--ok); }
 .skipped path { stroke: var(--danger-text); stroke-width: 2px; }
 .current circle:not(.reach) { stroke: var(--accent-bright); stroke-width: 2px; fill: var(--bg-panel-alt); }
+.current circle.dot { stroke: none; fill: var(--accent-bright); }
 </style>

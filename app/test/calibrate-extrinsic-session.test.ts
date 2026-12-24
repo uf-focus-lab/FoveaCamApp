@@ -282,7 +282,7 @@ describe("platform sequences", () => {
   });
 
   it("captures a serpentine grid in small moves and skips the point where the marker is lost", async () => {
-    const { run, moves, samples } = await rig({ reach: 2 });
+    const { run, moves, samples, telemetry } = await rig({ reach: 2 });
     await run("findLimits", {});
     h.world.hidden = (pan, tilt) => pan === 0 && tilt === 2;
     moves.length = 0;
@@ -292,6 +292,9 @@ describe("platform sequences", () => {
       skipped: [{ index: 5, pan: 0, tilt: 2, fault: { code: "no_marker", message: expect.any(String) } }],
     });
     expect(samples()).toBe(5);
+    expect(telemetry.sequence.grid).toMatchObject({ cols: 3, rows: 2 });
+    expect(telemetry.sequence.grid.points.map((p: any) => p.fault?.code ?? p.state)).toEqual(["sampled", "sampled", "sampled", "sampled", "no_marker", "sampled"]);
+    expect(await run("runZigzag", { cols: 21, rows: 20 })).toEqual({ code: "invalid_args" });
     let from = HOME;
     for (const to of moves) {
       const home = to[0] === 0 && to[1] === 0;

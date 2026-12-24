@@ -86,22 +86,15 @@ export function commandGroups({ apps, peers }: ConnectorState): CommandGroup[] {
   return [...apps.map(group(false)), ...peers.map(group(true))].filter(({ commands }) => commands.length);
 }
 
-/** A call refused as busy ran nothing: worth a retry, not a fault. */
+/** Refused as busy: it ran nothing, worth a retry. Cancelled or stopped: someone wanted it so. */
+const NO_FAULT: Record<string, Status> = { busy: "warning", cancelled: "idle", stopped: "idle" };
 export function operationStatus({ status, error }: Pick<Operation, "status" | "error">): Status {
   if (status === "running") return "pending";
-  return status === "ok" ? "ok" : error?.code === "busy" ? "warning" : "fault";
+  return status === "ok" ? "ok" : NO_FAULT[error?.code ?? ""] ?? "fault";
 }
 
 /** Agent operations are logged but main cannot cancel them. */
 export const stoppable = ({ status, command }: Pick<Operation, "status" | "command">) => status === "running" && !command.startsWith("agent:");
-
-const HOLD_MS = 3000;
-/** Commands that just answered busy, with the reason; nothing tells when they are free again. */
-export function heldCommands(log: readonly Operation[], now: number): Map<string, string> {
-  return new Map(log.slice(-50)
-    .filter(({ t, error }) => error?.code === "busy" && now - t < HOLD_MS)
-    .map(({ command, error }) => [command, error!.message]));
-}
 
 export function formatDuration(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)} ms`;
