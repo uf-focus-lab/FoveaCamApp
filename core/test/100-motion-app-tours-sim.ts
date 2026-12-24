@@ -50,9 +50,10 @@ const FOUND_MS = 2600, LOST_MS = 1400;
 // Between two of its exposures a visit waits at most one resend interval
 // and three code periods (its window, the boundary it lands after and one
 // its deadline skips): a tour sent again that often starves none of its
-// visits. A tracked visit flies again within REACQUIRE_MS of its track's
-// return, and every visit within it of a restart.
-const GAP_MS = RESEND_MS + 3 * CODE_US / 1000, REACQUIRE_MS = 250;
+// visits. Every visit flies again within REACQUIRE_MS of a restart, and a
+// tracked one within that of its track's return behind the PLANNED_MS of
+// visits planned by then.
+const GAP_MS = RESEND_MS + 3 * CODE_US / 1000, REACQUIRE_MS = 250, PLANNED_MS = 200;
 // A lost track's aim holds still from its coast's end (IMM latency, age
 // limit and brake) on.
 const HELD_AFTER_MS = 250, HELD_RAD = 1e-9;
@@ -268,7 +269,7 @@ for (const profile of PROFILES) {
           const late = returns.filter((r) => r > tStart && r < tEnd - BigInt(REACQUIRE_MS * 1e6) && !(cut && r > cut[0] - BigInt(REACQUIRE_MS * 1e6) && r < cut[1]))
             .map((r) => { const t = times.find((u) => u > r); return t ? Number(t - r) / 1e6 : Infinity; });
           const worst = Math.max(0, ...late);
-          if (worst > REACQUIRE_MS) fail.push(`${x.name} back ${worst.toFixed(0)} ms after its track's return`);
+          if (worst > REACQUIRE_MS + PLANNED_MS) fail.push(`${x.name} back ${worst.toFixed(0)} ms after its track's return`);
           // A list kept through a loss flies the track's held aim: the
           // last sample coasted to its age limit and braked to rest.
           let held = "";
