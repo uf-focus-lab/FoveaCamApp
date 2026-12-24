@@ -11,6 +11,7 @@ export type AgentOperation =
   | { kind: "sessions" }
   | { kind: "snapshot"; session: string }
   | { kind: "patch-state"; session: string; patch: Record<string, unknown>; revision?: number }
+  | { kind: "command"; session: string; command: string; argument?: unknown }
   | { kind: "execute"; code: string }
   | { kind: "patch-command"; session: string; command: string; code: string; revision?: number }
   | { kind: "remove-patch"; session: string; command: string; revision?: number }

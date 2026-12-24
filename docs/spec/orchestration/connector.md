@@ -75,7 +75,17 @@ popup ─────── bridge ────┘       (main)     └─ WebSo
 
 ## App commands
 
-A session offers every command of its contract while it is open. `expose(state, telemetry)` in the session definition narrows that: it returns `null` for a callable command, a reason for an unavailable one, and leaves out what it does not offer. The `pipes` session offers nothing, because a pipe connection belongs to a window. It is evaluated at most every 100 ms after a state or telemetry change, so it must depend on nothing else. Schemas come from the contract's types. `moves` in the session definition names the commands that move hardware.
+**A session offers only what it lists, and never lists a command that erases, writes a store or takes a file path.** `expose(state, telemetry)` in the session definition is that list: it returns `null` for a callable command and a reason for an unavailable one. A session without it offers nothing. It is evaluated at most every 100 ms after a state or telemetry change, so it must depend on nothing else. Schemas come from the contract's types. `moves` in the session definition names the commands that move hardware.
+
+| Session | Offers | `moves` |
+| --- | --- | --- |
+| `calibrate-extrinsic` | `capture`, `findLimits`, `runZigzag`, `stopSequence` | `findLimits`, `runZigzag` |
+| `controller` | `enable`, `disable` | `enable` |
+| `manual-control` | `steer` | `steer` |
+| `mirror-link` | `getConfig`, `setConfig`, `startScan`, `stopScan`, `capture`, `annotate` | `setConfig`, `startScan` |
+| `multi-fovea` | `startRolling`, `updateRolling`, `stopRolling` | `startRolling`, `updateRolling` |
+
+The app's own windows reach every command. So does an HTTP client with the bearer token on the [instance route](./agent-api.md#routes).
 
 A handler's second argument carries `signal` and `progress` for connector calls. A session calls accessories with `s.connectors.invoke("strip.show", { seed: 7 }, { timeoutMs, signal, onProgress })`; `peers()` and `onPeers()` tell it what is connected. `s.connectors` is attached after sessions are built, so read it when it is used.
 
@@ -101,12 +111,12 @@ The connector trusts the network it listens on.
 
 | Access | What |
 | --- | --- |
-| Open to everyone who reaches the listener: no token, pairing, Host or Origin check | The WebSocket at `/connect`: calling and offering commands. Agent API discovery (`/agent/v1`, `openapi.json`, `apps`, `contracts`, `instances`, `commands`). Session state: snapshots, the event stream, and writing state (`PATCH …/state`). Commands. App launch. |
-| Needs the Agent API's bearer token, an expected Host and an allowed Origin | `POST /agent/v1/execute/main` (JavaScript in main) and `POST /agent/v1/instances/{id}/request` (JavaScript in the app process, command patches, event hooks and the other low-level operations). |
+| Open to everyone who reaches the listener: no token, pairing, Host or Origin check | The WebSocket at `/connect`: calling and offering commands. Agent API discovery (`/agent/v1`, `openapi.json`, `apps`, `contracts`, `instances`, `commands`). Session state: snapshots, the event stream, and writing state (`PATCH …/state`). Commands a session or accessory lists. App launch. |
+| Needs the Agent API's bearer token, an expected Host and an allowed Origin | Commands a session does not list, on the instance route only. `POST /agent/v1/execute/main` (JavaScript in main) and `POST /agent/v1/instances/{id}/request` (JavaScript in the app process, command patches, event hooks and the other low-level operations). |
 
 Two risks remain while the connector is on:
 
-1. **Any web page open in a browser on this Mac can use it, also with scope This Mac.** A page from the internet can try `127.0.0.1:17420`, and nothing here tells it apart from an accessory page. It could move the mirrors, change settings, write captures and other files where commands accept a path, and read what the app reports.
+1. **Any web page open in a browser on this Mac can use it, also with scope This Mac.** A page from the internet can try `127.0.0.1:17420`, and nothing here tells it apart from an accessory page. It could move the mirrors, change settings, save captures into the default save folder, and read what the app reports.
 2. **With scope LAN, everyone on the network can do the same**, and the traffic is not encrypted.
 
 Turn the connector off when no accessory is in use, and choose LAN only on a network where every device is trusted.

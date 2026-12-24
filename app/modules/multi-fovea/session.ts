@@ -459,6 +459,15 @@ export default function multiFoveaSession(
           await recording?.stop();
         },
       },
+      moves: ["startRolling", "updateRolling"],
+      expose(_state, { ready, rolling }) {
+        const { available, phase } = rolling;
+        return {
+          startRolling: !ready || !available ? "the app is not ready" : phase === "idle" ? null : `tour ${phase}`,
+          updateRolling: phase === "running" ? null : `tour ${phase}`,
+          stopRolling: null,
+        };
+      },
       watch: {
         tour_jump_ms: () => rolling?.retune(),
         tour_quality: () => rolling?.retune(),

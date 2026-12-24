@@ -16,8 +16,8 @@ const FAULT_STATUS: Record<string, number> = {
 const READ_OPERATIONS = ["sessions", "snapshot", "patches", "events"];
 export const AGENT_API_VERSION = "2.0.0";
 export const AGENT_API_PATH = "/agent/v1";
-/** Discovery, state and commands are open to whoever reaches the listener. Trusted
- *  execution (`execute/main`, `request`) needs the per-launch bearer token.
+/** Discovery, state and listed commands are open to whoever reaches the listener. Trusted
+ *  execution (`execute/main`, `request`) and unlisted commands need the per-launch bearer token.
  *  spec: docs/spec/orchestration/agent-api.md */
 export class AgentHttpServer {
   private token: string | null = null;
@@ -152,7 +152,7 @@ export class AgentHttpServer {
           throw new AgentError("not_found", "Expected " + AGENT_API_PATH, 404);
         }
         const method = req.method ?? "GET";
-        if (method === "GET" && parts.length === 1) return this.reply(res, 200, { version: AGENT_API_VERSION, apps: "/agent/v1/apps", contracts: "/agent/v1/contracts", instances: "/agent/v1/instances", commands: "/agent/v1/commands", openapi: "/agent/v1/openapi.json", executionContexts: ["main", "orchestrator"], authentication: "None, except /execute/main and /instances/{id}/request: Authorization: Bearer <private token>", activation: "Discovery, snapshots, events and contracts are passive; launching apps and commands may acquire hardware", limits: { bodyBytes: MAX_BODY, resultBytes: MAX_RESULT, pending: 16, sse: MAX_EVENTS, deadlineMs: 10000 } });
+        if (method === "GET" && parts.length === 1) return this.reply(res, 200, { version: AGENT_API_VERSION, apps: "/agent/v1/apps", contracts: "/agent/v1/contracts", instances: "/agent/v1/instances", commands: "/agent/v1/commands", openapi: "/agent/v1/openapi.json", executionContexts: ["main", "orchestrator"], authentication: "None, except /execute/main, /instances/{id}/request and commands no list offers: Authorization: Bearer <private token>", activation: "Discovery, snapshots, events and contracts are passive; launching apps and commands may acquire hardware", limits: { bodyBytes: MAX_BODY, resultBytes: MAX_RESULT, pending: 16, sse: MAX_EVENTS, deadlineMs: 10000 } });
         if (method === "GET" && parts[1] === "openapi.json") return this.reply(res, 200, agentOpenApi);
         if (method === "GET" && parts[1] === "contracts" && parts.length === 2) return this.reply(res, 200, agentContracts());
         if (method === "GET" && parts[1] === "apps" && parts.length === 2) return this.reply(res, 200, this.adapter.apps());
@@ -188,7 +188,12 @@ export class AgentHttpServer {
               this.request(id, { kind: "patch-state", session: parts[4], patch, revision })));
           }
           if (method === "POST" && parts[3] === "sessions" && parts[4] && parts[5] === "commands" && parts[6] && parts.length === 7) {
-            return this.reply(res, 200, await this.invoke(req, res, `${parts[4]}.${parts[6]}`, await this.body(req)));
+            const name = `${parts[4]}.${parts[6]}`;
+            if (this.connector.dispatcher.offers(name)) return this.reply(res, 200, await this.invoke(req, res, name, await this.body(req)));
+            this.authenticate(req);
+            const { argument } = await this.body(req, true);
+            return this.reply(res, 200, await this.track(name, argument, () =>
+              this.request(id, { kind: "command", session: parts[4], command: parts[6], argument })));
           }
         }
         throw new AgentError("not_found", "Unknown endpoint", 404);
@@ -248,7 +253,7 @@ export class AgentHttpServer {
 
   }
 }
-const operationSchema = { type: "object", required: ["kind"], properties: { kind: { type: "string", enum: ["sessions", "snapshot", "patch-state", "execute", "patch-command", "remove-patch", "patch-hook", "remove-hook", "patches", "events", "cleanup"] }, session: { type: "string" }, command: { type: "string" }, code: { type: "string", maxLength: 65536 }, name: { type: "string" }, revision: { type: "integer", minimum: 0 }, argument: {}, patch: { type: "object" }, after: { type: "integer", minimum: 0 } } };
+const operationSchema = { type: "object", required: ["kind"], properties: { kind: { type: "string", enum: ["sessions", "snapshot", "patch-state", "command", "execute", "patch-command", "remove-patch", "patch-hook", "remove-hook", "patches", "events", "cleanup"] }, session: { type: "string" }, command: { type: "string" }, code: { type: "string", maxLength: 65536 }, name: { type: "string" }, revision: { type: "integer", minimum: 0 }, argument: {}, patch: { type: "object" }, after: { type: "integer", minimum: 0 } } };
 const response = { "200": { description: "Successful result; commands return their actual handler result" }, "400": { description: "Validation error" }, "401": { description: "Trusted execution: bearer token required" }, "403": { description: "Trusted execution: unexpected Host or Origin" }, "404": { description: "Unknown endpoint or command" }, "409": { description: "Command unavailable or state revision conflict" }, "429": { description: "Command already running" }, "410": { description: "Stale immutable instance id" }, "422": { description: "Handler failed; side effects may have occurred" }, "504": { description: "Stopped waiting; work may still run" } };
 export const agentOpenApi = {
   openapi: "3.1.0", info: { title: "FoveaCam trusted local Agent API", version: AGENT_API_VERSION },
@@ -263,7 +268,7 @@ export const agentOpenApi = {
     ["/agent/v1/instances/{instanceId}/sessions", "get", "Passive session snapshots"],
     ["/agent/v1/instances/{instanceId}/sessions/{session}", "get", "Passive authoritative snapshot"],
     ["/agent/v1/instances/{instanceId}/sessions/{session}/state", "patch", "Validated state patch with revision acknowledgement"],
-    ["/agent/v1/instances/{instanceId}/sessions/{session}/commands/{command}", "post", "Invoke command with argument"],
+    ["/agent/v1/instances/{instanceId}/sessions/{session}/commands/{command}", "post", "Invoke command with argument; one the session does not list needs the bearer token"],
     ["/agent/v1/instances/{instanceId}/events", "get", "Passive bounded SSE stream"],
     ["/agent/v1/instances/{instanceId}/request", "post", "Orchestrator operations including trusted JS, named command and event-hook patches"],
     ["/agent/v1/execute/main", "post", "Execute trusted JavaScript with full main-process authority"],

@@ -1,6 +1,7 @@
 import { once } from "node:events";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { agentContracts } from "@lib/agent/contracts";
+import type { AgentOperation } from "@lib/agent/types";
 import type { ConnectorHub } from "../electron/connector-hub";
 import { UtilityHttpServer } from "../electron/utility-http";
 import { ConnectorEndpoint, type InvokeHandler } from "../lib/connector/endpoint";
@@ -9,6 +10,7 @@ import { ConnectorError, type CommandList, type ConnectorCommand, type Connector
 import { Channel } from "../lib/orchestrator/protocol";
 import { manualControl } from "../modules/manual-control/contract";
 import { attachConnector } from "../orchestrator/connector-link";
+import { AgentRuntime } from "../orchestrator/agent-runtime";
 import { Hub, ServerSession } from "../orchestrator/runtime";
 import { createEndpointPair } from "./fake-endpoint";
 
@@ -20,8 +22,8 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map(s => s.stop()));
 });
 
-async function launch() {
-  const server = new UtilityHttpServer({ apps: () => [], instances: () => [{ id: "hw-1", phase: "live" }], request: async () => null });
+async function launch(request: (operation: AgentOperation) => Promise<unknown> = async () => null) {
+  const server = new UtilityHttpServer({ apps: () => [], instances: () => [{ id: "hw-1", phase: "live" }], request: (_id, operation) => request(operation) });
   servers.push(server);
   await server.listen({ port: 0, lan: false });
   return { server, hub: server.connector, port: server.binding!.port };
@@ -63,11 +65,14 @@ function app(hub: ConnectorHub) {
   const sessions = new Hub();
   const session = sessions.add(new ServerSession("manual-control", manualControl));
   session.command("steer", async () => {});
+  session.command("previewVolts", async () => []);
+  session.onExpose(() => ({ steer: null }));
+  const agent = new AgentRuntime(sessions);
   const link = hub.attachApp(message => queueMicrotask(() => receive(structuredClone(message))));
   const receive = attachConnector(sessions, message => { link.receive(structuredClone(message)); });
   const [, far] = createEndpointPair();
   const channel = new Channel(far);
-  return { session, link, open: () => session.subscribe(channel), close: () => session.unsubscribe(channel) };
+  return { session, agent, link, open: () => session.subscribe(channel), close: () => session.unsubscribe(channel) };
 }
 const target = { mode: "pixel", value: { x: 1, y: 2 } };
 const operations = (hub: ConnectorHub) => hub.log.all().map(({ who, command, status, error }) => ({ who, command, status, code: error?.code }));
@@ -127,7 +132,10 @@ describe("accessories", () => {
     await expect(invoke(20)).rejects.toMatchObject({ code: "timeout" });
     await expect(invoke()).rejects.toMatchObject({ code: "busy", message: "strip.show was stopped but has not returned yet." });
     await vi.waitFor(() => expect(finish).toHaveLength(1));
+    const reason = () => hub.state().peers[0].commands[0].unavailable;
+    expect(reason()).toBe("stopped, has not returned yet");
     finish[0]();
+    await vi.waitFor(() => expect(reason()).toBeNull());
     await vi.waitFor(async () => expect(await invoke(20).catch(error => error.code)).toBe("timeout"));
     expect(finish).toHaveLength(2);
     expect(hub.log.all()[0]).toMatchObject({ status: "error", error: { code: "timeout" } });
@@ -194,6 +202,17 @@ describe("app sessions", () => {
     await vi.waitFor(() => expect(table.lists.get("manual-control")).toEqual([]));
   });
 
+  it("offers nothing unless the session lists it", async () => {
+    const { hub, port } = await launch();
+    const { session, open } = app(hub);
+    session.onExpose(undefined);
+    const table = await accessory(port, "table");
+    open();
+    expect(session.commandList()).toEqual([]);
+    await expect(table.invoke("manual-control.steer", target)).rejects.toMatchObject({ code: "unknown_command" });
+    expect(hub.state().apps).toEqual([]);
+  });
+
   it("ends a call with app_closed when the session or its process closes", async () => {
     const { hub } = await launch();
     const { session, link, open, close } = app(hub);
@@ -223,9 +242,9 @@ describe("app sessions", () => {
 });
 
 describe("HTTP clients", () => {
-  const post = async (port: number, path: string, body: unknown) => {
+  const post = async (port: number, path: string, body: unknown, headers: Record<string, string> = { Origin: "https://anywhere.example" }) => {
     const res = await fetch(`http://127.0.0.1:${port}/agent/v1/${path}`, {
-      method: "POST", headers: { "Content-Type": "application/json", Origin: "https://anywhere.example" }, body: JSON.stringify(body),
+      method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body),
     });
     return { status: res.status, cors: res.headers.get("access-control-allow-origin"), body: await res.json() };
   };
@@ -245,6 +264,24 @@ describe("HTTP clients", () => {
       { who: "agent", command: "strip.show", status: "ok" },
       { who: "agent", command: "strip.show", status: "error", code: "invalid_args" },
     ]);
+  });
+
+  it("reaches a command the session does not list only on the instance route with the token", async () => {
+    let agent: AgentRuntime;
+    const { server, hub, port } = await launch(operation => agent.request(operation));
+    const session = app(hub);
+    agent = session.agent;
+    session.open();
+    await listed(hub, "manual-control");
+    const pinned = "instances/hw-1/sessions/manual-control/commands/previewVolts";
+    expect(await post(port, "commands/manual-control.previewVolts", { argument: [] })).toMatchObject({ status: 404 });
+    expect(await post(port, pinned, { argument: [] }, {})).toMatchObject({ status: 503 });
+    await server.agent.enable();
+    expect(await post(port, pinned, { argument: [] }, {})).toMatchObject({ status: 401 });
+    const Authorization = `Bearer ${server.agent.connection()!.token}`;
+    expect(await post(port, pinned, { argument: [] }, { Authorization })).toMatchObject({ status: 200, body: [] });
+    expect(await post(port, pinned, { argument: 3 }, { Authorization })).toMatchObject({ status: 400 });
+    expect(operations(hub).at(-2)).toMatchObject({ who: "agent", command: "agent:manual-control.previewVolts", status: "ok" });
   });
 
   it("keeps trusted execution behind the token", async () => {

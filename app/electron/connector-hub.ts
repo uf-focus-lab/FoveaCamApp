@@ -81,13 +81,13 @@ interface Peer {
 
 type AppPost = (message: AppConnectorMessage) => void;
 
-const summarize = (list: ConnectorCommand[]) =>
+const summarize = ({ peer, list }: CommandList, stopping: Set<string>) =>
   list.map(({ name, description, unavailable, moves, args }) =>
-    ({ name, description, unavailable, moves, runnable: validateSchema(args ?? true, undefined) === null }));
+    ({ name, description, unavailable: stopping.has(`${peer}.${name}`) ? "stopped, has not returned yet" : unavailable, moves, runnable: validateSchema(args ?? true, undefined) === null }));
 
 export class ConnectorHub {
   readonly log = new OperationLog();
-  readonly dispatcher = new ConnectorDispatcher(this.log, (list, route) => this.publish(list, route));
+  readonly dispatcher = new ConnectorDispatcher(this.log, (list, route) => this.publish(list, route), () => this.changed());
   private readonly wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES, perMessageDeflate: false });
   private readonly peers = new Map<string, Peer>();
   private readonly apps = new Set<AppPost>();
@@ -111,7 +111,8 @@ export class ConnectorHub {
   state(): ConnectorState {
     const { config, binding, error } = this.listener;
     const active = this.peers.size > 0 || Date.now() - this.lastHttpAt < HTTP_ACTIVE_MS;
-    const commands = new Map(this.dispatcher.lists().map(({ peer, list }) => [peer, summarize(list)]));
+    const stopping = this.dispatcher.stopping();
+    const commands = new Map(this.dispatcher.lists().map(list => [list.peer, summarize(list, stopping)]));
     return {
       config, error,
       activity: !binding ? "disabled" : active ? "active" : "idle",

@@ -44,6 +44,7 @@ export class ConnectorDispatcher {
   constructor(
     private readonly log: OperationLog,
     private readonly onList: (changed: CommandList, route: ProviderRoute) => void = () => {},
+    private readonly onReturned: () => void = () => {},
   ) {}
 
   /** The provider's whole list, replacing its previous one. */
@@ -72,8 +73,18 @@ export class ConnectorDispatcher {
     call.stop.abort(new ConnectorError("cancelled", `Cancelled by ${who}.`));
   }
 
+  /** Whether this `<provider>.<command>` is listed, callable now or not. */
+  offers(command: string): boolean {
+    return [...this.providers].some(([peer, p]) => p.commands.some(c => `${peer}.${c.name}` === command));
+  }
+
   lists(except?: ProviderRoute): CommandList[] {
     return [...this.providers].filter(([, p]) => p.route !== except).map(([peer, p]) => ({ peer, list: p.commands }));
+  }
+
+  /** Commands that were stopped and whose handler has not returned: a call now gets `busy`. */
+  stopping(): Set<string> {
+    return new Set([...this.calls].filter(([, { stop }]) => stop.signal.aborted).map(([command]) => command));
   }
 
   async invoke(who: string, command: string, args: unknown, options: InvokeOptions = {}): Promise<unknown> {
@@ -118,7 +129,7 @@ export class ConnectorDispatcher {
     const answer = target.route.call(local, args, {
       signal: stop.signal,
       onProgress: (value) => { if (!stop.signal.aborted) onProgress?.(value); },
-    }).finally(() => this.calls.delete(command));
+    }).finally(() => { this.calls.delete(command); this.onReturned(); });
     try {
       return await Promise.race([stopped, answer]);
     } finally {

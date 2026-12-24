@@ -235,9 +235,8 @@ export class ServerSession<C extends Contract> {
   commandList(): ConnectorCommand[] {
     if (!this.activeSubscribers.size) return [];
     const schemas = this.metadata?.commands ?? {};
-    const exposed: Record<string, string | null | undefined> = this.exposeFn
-      ? this.exposeFn(this.state, this.telemetrySnapshot as TelemetryOf<C>)
-      : Object.fromEntries([...this.commands.keys()].map((name) => [name, null]));
+    const exposed: Record<string, string | null | undefined> =
+      this.exposeFn?.(this.state, this.telemetrySnapshot as TelemetryOf<C>) ?? {};
     return Object.entries(exposed).flatMap(([name, unavailable]) => {
       const schema = schemas[name];
       if (!schema || unavailable === undefined) return [];
@@ -456,6 +455,15 @@ export class ServerSession<C extends Contract> {
     return this.agentSnapshot();
   }
 
+  /** A trusted Agent call; reaches every command, offered or not. */
+  agentCommand(name: string, argument: unknown): unknown {
+    const command = this.metadata?.commands[name];
+    if (!command) throw new AgentError("unknown_command", `Unknown command ${name}`, 404);
+    const mismatch = validateSchema(command.argument, argument);
+    if (mismatch) throw new AgentError("invalid_argument", mismatch);
+    return this.invokeCommand(name, argument);
+  }
+
   invokeCommand(name: string, argument: unknown, context?: CommandContext): unknown {
     const handler = this.commands.get(name);
     if (!handler) throw new AgentError("unknown_command", `Unknown command ${name}`, 404);
@@ -661,7 +669,8 @@ export interface SessionDefinition<C extends Contract> {
   };
   /** Connector availability per command: null = callable, a string = why not,
    *  a missing key = not offered. Read only `state` and `telemetry`: a change to
-   *  either is what refreshes it. Omit to offer every command. */
+   *  either is what refreshes it. Omit to offer nothing. Never list a command that
+   *  erases, writes a store, or takes a file path. */
   expose?(
     state: StateOf<C>,
     telemetry: TelemetryOf<C>,

@@ -137,6 +137,9 @@ describe("perf substrate timers and snapshots", () => {
     const client = new Channel(clientEp);
     session.attach(server);
     session.subscribe(server);
+    expect(session.commandList()).toMatchObject([
+      { name: "enable", unavailable: "no controller is connected", moves: true }, { name: "disable", unavailable: null },
+    ]);
 
     const telemetry: any[] = [];
     client.on(topic.telemetry("controller"), (patch) => telemetry.push(patch));

@@ -729,6 +729,8 @@ export default function manualControlSession(
           await recording.stop();
         },
       },
+      moves: ["steer"],
+      expose: (_state, { ready }) => ({ steer: ready ? null : "the app is not ready" }),
       busy() {
         if (captureHelper?.capturing) return "capture in progress";
         if (recording.active) return "recording in progress";

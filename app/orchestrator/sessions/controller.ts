@@ -336,6 +336,7 @@ export function controllerSession(
 
     return {
       moves: ["enable"],
+      expose: (_state, { connected }) => ({ enable: connected ? null : "no controller is connected", disable: null }),
       commands: {
         async connect() {
           // Do not open the exclusive serial port before main confirms the
