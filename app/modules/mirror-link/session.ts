@@ -47,6 +47,8 @@ import {
   VOLT_TELEMETRY_INTERVAL_MS,
 } from "@orchestrator/fovea-pipeline";
 import { guarded, report } from "@orchestrator/diagnostics";
+import { watchStreamFaults } from "@orchestrator/stream-faults";
+import type { StreamFaults } from "@lib/orchestrator/stream-faults";
 import { read, update } from "@orchestrator/store-hub";
 import { persistKeys, stateKeys } from "@orchestrator/persist-keys";
 import type { LinearDecoderAlgorithm } from "@lib/chip-grid";
@@ -536,6 +538,7 @@ export default function mirrorLinkSession(
     let latenessUs = 0;
     let stalled = false;
     let warnedNoOk = false;
+    let readStreamFaults = (): StreamFaults => ({});
     let warnedMismatch = false;
     const lastOkNs: Partial<Record<Eye, bigint>> = {};
     /** The run's first record per eye: an exposure was due by then. */
@@ -598,7 +601,10 @@ export default function mirrorLinkSession(
       stalled = missing.length > 0;
       if (stalled && !warnedNoOk) {
         warnedNoOk = true;
-        report("mirror-link", `no fovea exposure confirmed for ${NO_OK_PERIODS} periods on ${missing.join(" and ")} — check trigger/strobe cabling`, "warning");
+        const faults = readStreamFaults();
+        const silent = missing.filter(side => !faults[side]);
+        if (silent.length)
+          report("mirror-link", `no fovea exposure confirmed for ${NO_OK_PERIODS} periods on ${silent.join(" and ")} — check trigger/strobe cabling`, "warning");
       }
     }
 
@@ -2478,6 +2484,7 @@ export default function mirrorLinkSession(
       monitor.start("pipes");
       const taps = new DisposerBag();
       publishSerials(t.leases, taps, s);
+      readStreamFaults = watchStreamFaults("mirror-link", t.leases, taps, stream_faults => s.telemetry({ stream_faults }));
       scope.defer(() => taps.dispose());
       // The center intrinsic undistort pipe — the steering surface (spec
       // §views). The L/R views bind scan ?? rectify ?? raw convert: a frame
@@ -2674,6 +2681,8 @@ export default function mirrorLinkSession(
           perf: { motion: motionPerf() },
         });
       }, VOLT_TELEMETRY_INTERVAL_MS);
+      if (t.undistort) target = t.conv.A2P.C(targetAngle, false);
+      s.telemetry({ target, target_angle: targetAngle });
       publishScanGeometry();
 
       monitor.done("controller");

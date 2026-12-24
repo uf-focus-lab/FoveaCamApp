@@ -5,6 +5,7 @@
 // -------------------------------------------------------
 
 import { cmd, defineContract } from "@lib/orchestrator/protocol";
+import type { StreamFaults } from "@lib/orchestrator/stream-faults";
 import type { Point2d, Rect, Size } from "core/Geometry";
 import type { ExposureRecord } from "core/Motion";
 import type { Stat } from "@lib/orchestrator/contracts";
@@ -173,6 +174,7 @@ export const multiFovea = defineContract({
     foveaGains: null as FoveaGains | null,
     rawFoveaPreview: null as Partial<Record<"L" | "R", RawFoveaPreview>> | null,
     wideControls: null as WideControls | null,
+    streamFaults: {} as StreamFaults,
     perf: { trackMs: { mean: 0, max: 0 } as Stat },
     recording_active: false as boolean,
     recordingStreams: {} as Record<

@@ -12,6 +12,7 @@ import { activeController } from "@orchestrator/controller";
 import { motionNode } from "@orchestrator/motion-node";
 import { openMotionLease } from "@orchestrator/motion-session";
 import { publishSerials, releaseLeases } from "@orchestrator/session-resources";
+import { watchStreamFaults } from "@orchestrator/stream-faults";
 import {
   advertiseUndistortPipe,
   retireUndistortPipe,
@@ -240,6 +241,7 @@ export default function multiFoveaSession(
       };
       s.telemetry({ size });
       publishSerials(t.leases, scope, s);
+      watchStreamFaults("multi-fovea", t.leases, scope, streamFaults => s.telemetry({ streamFaults }));
 
       monitor.start("trackers");
       const name = nodeId.kcfMulti(serialC);

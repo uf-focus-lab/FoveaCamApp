@@ -113,7 +113,8 @@ describe("tour rates", () => {
     vi.useFakeTimers();
     try {
       const { effectScope, ref, nextTick } = await import("vue");
-      const { lastOk, useStalled } = await import("@modules/multi-fovea/fresh-exposures");
+      const { lastOk } = await import("@modules/multi-fovea/fresh-exposures");
+      const { useStalled } = await import("@src/composables/useStalled");
       const { RATE_WINDOW_MS } = await import("@modules/multi-fovea/tour-rates");
       const at = (visitId: number, status: string) => ({ id: "A", record: { status, visitId, triggerNs: BigInt(visitId) } });
       const running = ref(false), exposures = ref<unknown[]>([]);

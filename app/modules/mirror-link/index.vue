@@ -28,6 +28,8 @@ import type { Pos } from "@lib/eyes";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useFrames, useSession, usePipeFrame } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
+import { streamFaultLines } from "@lib/orchestrator/stream-faults";
+import { useStalled } from "@src/composables/useStalled";
 import { useMirrorVoltRange } from "@src/components/controller-session";
 import Capture from "@src/capture";
 import Recording from "@src/record";
@@ -440,7 +442,7 @@ const eyeExposure = (t: ScanTelemetry, side: "L" | "R") =>
     : `exposure ${ms(t.exposure_us[side])} ms`;
 const scanModeLabel = (t: ScanTelemetry) => patternLabel(t.mode);
 
-const scanStatus = computed<{ text: string; tone: string; title: string }>(
+const scanSummary = computed<{ text: string; tone: string; title: string }>(
   () => {
     if (starting.value) return { text: "preparing", tone: "muted", title: "Planning the mirror path" };
     const t = telemetry.scan;
@@ -517,7 +519,19 @@ const scanStatus = computed<{ text: string; tone: string; title: string }>(
     };
   },
 );
+const wideStalled = useStalled(() => telemetry.ready, () => frameC.value);
+const scanStatus = computed(() => {
+  const summary = scanSummary.value;
+  const faults = streamFaultLines(telemetry.stream_faults);
+  if (faults.length)
+    return { text: faults.map(f => f.text).join("\n"), tone: "fault", title: [...faults.map(f => f.title), wideStalled.value && "No wide frames", summary.text].filter(Boolean).join(" · ") };
+  if (wideStalled.value)
+    return { text: telemetry.scan ? summary.text : "No wide frames", tone: "warn", title: `No wide frames · ${summary.title}` };
+  return summary;
+});
+const scanGlyph = computed(() => preparing.value ? "pending" : scanStatus.value.tone === "fault" ? "fault" : "warning");
 const scanStatusText = computed(() => {
+  if (scanStatus.value.tone === "fault") return scanStatus.value.text;
   const { L, R } = telemetry.scan_eyes;
   if (L && R && (scanModeLabel(L) !== scanModeLabel(R) || L.hz !== R.hz))
     return `L ${scanModeLabel(L)} · ${L.hz.toFixed(SCAN_HZ_DIGITS)} Hz\nR ${scanModeLabel(R)} · ${R.hz.toFixed(SCAN_HZ_DIGITS)} Hz`;
@@ -1030,7 +1044,7 @@ const statusR = computed(() => ringStatus("R"));
           </span>
           <div class="scan-status" :class="scanStatus.tone" :title="scanStatus.title">
             <span class="status-text">{{ scanStatusText }}</span>
-            <StateGlyph :class="{ hidden: !preparing && scanStatus.tone !== 'warn' }" :state="preparing ? 'pending' : 'warning'"
+            <StateGlyph :class="{ hidden: !preparing && scanStatus.tone !== 'warn' && scanStatus.tone !== 'fault' }" :state="scanGlyph"
               :title="preparing ? 'Planning the mirror path' : scanStatus.title" />
           </div>
           <div class="vergence-status" :class="vergenceStatus.tone" :title="vergenceStatus.title">
@@ -1445,7 +1459,8 @@ const statusR = computed(() => ringStatus("R"));
 }
 
 // ONE status vocabulary across the drawer (scan + vergence): `muted` = nothing
-// running, `ok` = healthy, `warn` = the operator must look; `dim` rides `ok`
+// running, `ok` = healthy, `warn` = the operator must look, `fault` = a camera
+// is out; `dim` rides `ok`
 // for a deliberate, expected pause.
 .scan-status,
 .vergence-status {
@@ -1460,6 +1475,9 @@ const statusR = computed(() => ringStatus("R"));
   }
   &.warn {
     color: var(--warn);
+  }
+  &.fault {
+    color: var(--danger-text);
   }
 }
 

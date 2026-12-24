@@ -222,3 +222,15 @@ meters WITHOUT `system.ts` touching `core`: the orchestrator index injects `Pipe
 the tracking session injects its tracker's probe, and `system.ts` merges them. Keeps the
 snapshot builder native-free (so its vitest keeps running) and lets the profiler render a
 native producer/tracker stream identically to a JS one.
+
+## Stream faults {#stream-faults}
+
+A camera stream that throws at its start or in its loop stays failed until the camera
+is reopened, and every node reading from it reports `state: "failed"` with the nested
+error. `watchStreamFaults(app, leases, scope, publish)` polls those reports once a
+second, publishes `{L?, C?, R?}` with the device's own line, and reports each camera
+once. A stream that runs without delivering frames is not a fault here: views show it
+as stalled.
+
+A camera's serial is read once at open, so `camera.serial` and `clockCalibration` never
+touch the bus and still answer after the device drops off it.

@@ -11,6 +11,7 @@
 
 import type { StatusView } from "@lib/motion-status";
 import { cmd, defineContract } from "@lib/orchestrator/protocol";
+import type { StreamFaults } from "@lib/orchestrator/stream-faults";
 import { captureCommands, captureTelemetry } from "@lib/orchestrator/contracts";
 import type { Point2d, Rect } from "core/Geometry";
 import { DEFAULT_VERGENCE_TUNING } from "@lib/vergence/tuning";
@@ -324,6 +325,7 @@ export const mirrorLink = defineContract({
     scan_scope: { L: null, R: null } as { L: ScanScope | null; R: ScanScope | null },
     /** A search for the turns of a start or an edit has lasted a moment (spec §actuation). */
     scan_preparing: false as boolean,
+    stream_faults: {} as StreamFaults,
     /** Why the last `startScan` was refused, or why a running scan was
      *  stopped under the operator (kind `stopped`). Latched until the next
      *  Start or Stop — never re-evaluated (spec §lifecycle). */

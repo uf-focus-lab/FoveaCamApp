@@ -34,7 +34,9 @@ import { targetConnector, centeredBox, centerOf, fixedAim, foveaBox, monoEye, tr
 import type { MultiFoveaContract } from "./contract";
 import { defaultTarget, PROGRAM_LABEL, ROLLING_LIMITS } from "./planner/defaults";
 import { loopRate } from "./tour-rates";
-import { lastOk, useFreshExposures, useStalled } from "./fresh-exposures";
+import { lastOk, useFreshExposures } from "./fresh-exposures";
+import { useStalled } from "@src/composables/useStalled";
+import { streamFaultLines } from "@lib/orchestrator/stream-faults";
 import type { TargetDefinition } from "./planner/targets";
 import { assignment, isAutoMono, setAssignment, setAutoMono, type Assignment } from "./target-assignment";
 import { assignMonoEyes } from "./planner/mono";
@@ -46,6 +48,7 @@ const status = computed(() => telemetry.rolling);
 const running = computed(() => status.value.phase === "running");
 const wideStalled = useStalled(() => running.value, () => props.center);
 const exposuresStalled = useStalled(() => running.value && targets.value.some(t => t.enabled), () => lastOk(status.value.exposures));
+const cameraFaults = computed(() => streamFaultLines(telemetry.streamFaults).map(f => f.title));
 const stalls = computed(() => [wideStalled.value && "No wide frames", exposuresStalled.value && "No exposures"].filter(Boolean));
 const { auto_select: autoSelect, auto_select_base_hz: baseHz, auto_select_stereo: stereo } = toRefs(state);
 const selector = new AutoSelector();
@@ -69,8 +72,9 @@ const tour = computed(() => {
   if (fault === TOUR_STOPPED && (phase === "running" || phase === "starting"))
     return { icon: STATUS_ICON.fault!, tone: "danger", title: tourFaultTitle(fault), run: stop };
   if (phase === "running" || phase === "starting")
-    return { icon: fault || stalls.value.length ? STATUS_ICON.warning! : "stop", tone: fault || stalls.value.length ? "warn" : "ok",
-      title: [phase === "starting" ? "Starting · Stop tour" : "Stop tour", ...stalls.value, fault && tourFaultTitle(fault, faultDetail)]
+    return { ...(cameraFaults.value.length ? { icon: STATUS_ICON.fault!, tone: "danger" }
+      : fault || stalls.value.length ? { icon: STATUS_ICON.warning!, tone: "warn" } : { icon: "stop", tone: "ok" }),
+      title: [phase === "starting" ? "Starting · Stop tour" : "Stop tour", ...cameraFaults.value, ...stalls.value, fault && tourFaultTitle(fault, faultDetail)]
         .filter(Boolean).join(" · "), run: stop };
   return { icon: "play", tone: reason && !held.value ? "warn" : "", title: reason ? "Start tour · " + reason : "Start tour", run: play };
 });

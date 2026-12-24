@@ -852,7 +852,12 @@ is `reference + phaseUs × 1000 + lockOffsetNs`. Optical lock changes only
 
 **Telemetry.** `perf.motion = {running, exposures: {ok, late, missed, other},
 lateness_us, stalled}` counts `lease.onExposure` records (Cancelled is ignored).
-When no OK record arrives for two periods, the session warns once per run.
+When no OK record arrives for two periods, the session warns once per run; it names
+the trigger/strobe cabling only for an eye whose camera stream did start.
+`stream_faults[role]` is the device error of a camera whose stream failed
+([stream faults](../orchestration/orchestrator-runtime.md#stream-faults)): the scan
+status turns into a red fault that names the camera, with the error in its tooltip.
+With no wide frame for 3 s the status is amber, **No wide frames** in its tooltip.
 `scan_eyes[eye].valid_fraction` and `scan_scope[eye].validFraction` are the planner's
 constant-speed share of the frame period (`fastest` says its turns are minimum-time).
 Idle, the scope draws the nominal timing with no valid band and `validFraction: null`.
