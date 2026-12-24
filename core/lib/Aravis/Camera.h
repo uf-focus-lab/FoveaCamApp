@@ -33,6 +33,8 @@ public:
 
 public:
   const std::string id;
+  /** Read once at open: it never changes, and stays readable when the device drops off the bus. */
+  const std::string serial;
   // Construct from device ID. Spawns the camera's OWNER-THREAD clock
   // calibrator (initial latch pass + periodic drift re-runs — see
   // ClockCalibration.h); a latch-unsupported model stays uncalibrated (dt 0).
@@ -113,7 +115,7 @@ public:
   ARV_CAMERA_GET(const char *, device_id, device_id);
   ARV_CAMERA_GET(const char *, vendor, vendor_name);
   ARV_CAMERA_GET(const char *, model, model_name);
-  ARV_CAMERA_GET(const char *, serial, device_serial_number);
+  inline const std::string &get_serial() const { return serial; }
   ARV_CAMERA_GET(ArvPixelFormat, pixel_format, pixel_format);
   ARV_CAMERA_SET(ArvPixelFormat, pixel_format, pixel_format);
   inline std::vector<std::string> get_pixel_format_options() const {

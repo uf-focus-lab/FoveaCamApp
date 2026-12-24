@@ -43,6 +43,12 @@ inline ArvCamera *initCamera(std::string id) {
   return checkCamera(cam);
 }
 
+static std::string readSerial(ArvCamera *cam) {
+  const char *serial = arv_camera_get_device_serial_number(cam, &Error::error);
+  Error::check("arv_camera_get_device_serial_number");
+  return serial ? serial : "";
+}
+
 static inline std::string getTag(Camera *camera) {
   std::stringstream ss;
   try {
@@ -55,7 +61,7 @@ static inline std::string getTag(Camera *camera) {
 }
 
 Camera::Camera(std::string id)
-    : Object(initCamera(id)), id(id), tag(getTag(this)),
+    : Object(initCamera(id)), id(id), serial(readSerial(get())), tag(getTag(this)),
       // Device initialization complete → spawn the owner-thread clock
       // calibrator (initial latch pass + 30 s drift loop; unsupported models
       // fail the first pass once and the thread exits — dt stays 0).
