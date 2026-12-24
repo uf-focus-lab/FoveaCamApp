@@ -30,6 +30,7 @@ import type {
   VisionWorkerIn,
 } from "./vision-worker-protocol.js";
 import { createTemplateMatchKernel } from "./template-match-kernel.js";
+import { createTileMatchKernel } from "./tile-match-kernel.js";
 import { createDisplayKernel } from "./display-kernel.js";
 import { createRingKernel } from "./ring-kernel.js";
 import { createCheckerKernel } from "@modules/calibrate-intrinsic/vision";
@@ -43,9 +44,11 @@ import type { VisionShmReader } from "./vision-shm-reader.js";
  *  needle-into-haystack correlator (disparity-scope spawns two); `display`
  *  serves manual-control; `checker` serves intrinsic calibration; `ring` reads
  *  mirror-link's optical ring code (mirror-link spawns two `template-match`
- *  workers of its own for the shared vergence loop). */
+ *  workers of its own for the shared vergence loop); `tile-match` finds a fovea
+ *  and its tiles in the wide view for calibrate-drift. */
 const KERNELS: Record<string, KernelFactory> = {
   "template-match": createTemplateMatchKernel,
+  "tile-match": createTileMatchKernel,
   display: createDisplayKernel,
   checker: createCheckerKernel,
   ring: createRingKernel,
