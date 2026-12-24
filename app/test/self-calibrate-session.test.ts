@@ -157,7 +157,6 @@ describe("self-calibration in the drift app", () => {
     const h = await open();
     expect(ctl.servo.running).toBe(1);
     expect(h.listed().selfCalibrate).toMatchObject({ unavailable: null, moves: true });
-    expect(h.listed().applyDrift!.unavailable).toBe("Nothing measured yet.");
 
     let release!: () => void;
     ctl.gate = new Promise(resolve => (release = resolve));
@@ -165,13 +164,14 @@ describe("self-calibration in the drift app", () => {
     await vi.waitFor(() => expect(h.cal()?.phase).toBe("running"));
     expect(ctl.servo.running).toBe(0);
     await expect(h.call("updateDrift", { role: "ALL" })).rejects.toThrow("self-calibration");
+    await expect(h.call("clearDrift", { role: "ALL" })).rejects.toThrow("self-calibration");
     release();
     expect(await run).toMatchObject({ sampled: 9, skipped: 0, fault: null });
     expect(ctl.servo.running).toBe(1);
     expect(ctl.closed).toBe(1);
     expect(ctl.updates).toEqual([]);
-    expect(h.listed().applyDrift).toMatchObject({ unavailable: null });
-    expect(h.listed().applyDrift!.moves).toBeUndefined();
+    // An accessory may measure and read, but only the operator changes how the apps steer.
+    expect(Object.keys(h.listed()).sort()).toEqual(["getDrift", "selfCalibrate", "stopSequence"]);
 
     const applied = await h.call("applyDrift") as Record<Eye, P & { roll: number }>;
     expect((applied.L.x + applied.R.x) / 2).toBeCloseTo(1.5e-3, 5);

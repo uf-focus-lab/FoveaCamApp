@@ -227,8 +227,8 @@ export default function calibrateDriftSession(
     }
 
     async function storeDrift(t: CalibratedTriple, next: EyeDrifts, applied = false): Promise<void> {
+      await update(t.configPath, { drift_l: next.L, drift_r: next.R });
       saved = next;
-      await update(t.configPath, { drift_l: saved.L, drift_r: saved.R });
       await saveDriftToController(t, saved).catch((error) =>
         report("calibrate-drift", `Saved locally; controller copy not written: ${(error as Error)?.message ?? error}`, "warning"),
       );
@@ -428,6 +428,7 @@ export default function calibrateDriftSession(
         },
         async clearDrift({ role }) {
           if (!triple) return;
+          if (selfCalibration.active) throw new ConnectorError("busy", "A self-calibration is running.");
           await storeDrift(triple, { L: role !== "R" ? null : saved.L, R: role !== "L" ? null : saved.R });
         },
         async selfCalibrate(options, ctx) {
@@ -458,11 +459,10 @@ export default function calibrateDriftSession(
       },
       moves: ["selfCalibrate"],
       expose(_state, telemetry) {
-        const { phase, estimate, applyFault } = telemetry.selfCalibration;
+        // `applyDrift` changes how every app steers, so only the app itself offers it.
         return {
           selfCalibrate: startBlock(telemetry)?.message ?? null,
           stopSequence: null,
-          applyDrift: phase !== "idle" ? "A self-calibration is running." : !estimate ? "Nothing measured yet." : applyFault?.message ?? null,
           getDrift: telemetry.ready ? null : "The app is not ready.",
         };
       },

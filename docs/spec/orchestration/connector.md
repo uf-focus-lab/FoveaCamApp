@@ -111,6 +111,7 @@ popup ─────── bridge ────┘       (main)     └─ WebSo
 
 | Session | Offers | `moves` |
 | --- | --- | --- |
+| `calibrate-drift` | `selfCalibrate`, `stopSequence`, `getDrift` | `selfCalibrate` |
 | `calibrate-extrinsic` | `capture`, `findLimits`, `runZigzag`, `stopSequence` | `findLimits`, `runZigzag` |
 | `controller` | `enable`, `disable` | `enable` |
 | `manual-control` | `steer` | `steer` |
