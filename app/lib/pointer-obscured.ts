@@ -21,7 +21,7 @@
 //    must keep working.
 //
 // Cost discipline: `document.elementFromPoint` + `getBoundingClientRect` are
-// layout hit-tests that may run per pointerrawupdate event (up to ~1 kHz) —
+// layout hit-tests that may run per pointer event —
 // both are memoized on the ROUNDED pointer coordinates, so a burst of
 // sub-pixel raw updates costs one lookup per screen pixel actually crossed.
 // (The one blind spot of that memo — DOM changing under a MOTIONLESS pointer

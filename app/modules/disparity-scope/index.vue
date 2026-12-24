@@ -44,6 +44,7 @@ import StateGlyph from "@src/components/StateGlyph.vue";
 import InlineSelect from "@src/components/InlineSelect.vue";
 import Drawer from "@src/components/Drawer.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
+import { useLocalEcho, withinPixel } from "@src/composables/liveInput";
 import SingleSelect, {
   type SingleSelectOption,
 } from "@src/inputs/single-select.vue";
@@ -261,35 +262,12 @@ const vergeLimits = computed<[number, number]>(() => [
   distanceToVerge(VERGE_MIN_DISTANCE_MM, state.baseline),
 ]);
 // Two-way sliders (manual vergence override): a write freezes auto-vergence
-// corrections server-side (the tracker keeps following) and actuates
-// immediately. The knob follows a LOCAL ECHO of the
-// last write instead of the ~30 Hz `pids` readout, so a drag isn't yanked
-// around by in-flight telemetry. The echo releases on CONFIRMATION — the
-// readout matching the written value — not on a timer (a loaded IPC lane
-// could outlive any fixed window and snap the knob back); the
-// hard cap only covers a write the server clamped and will never echo back.
-const PID_ECHO_EPS = 1e-6;
-const PID_ECHO_MAX_MS = 1000;
-function pidRef(dof: Dof) {
-  const echo = ref<{ v: number; at: number } | null>(null);
-  watch(
-    () => telemetry.pids[dof],
-    (live) => {
-      const e = echo.value;
-      if (!e) return;
-      const confirmed = Math.abs(live - e.v) < PID_ECHO_EPS;
-      if (confirmed || performance.now() - e.at > PID_ECHO_MAX_MS)
-        echo.value = null;
-    },
-  );
-  return computed<number>({
-    get: () => echo.value?.v ?? telemetry.pids[dof],
-    set: (v) => {
-      echo.value = { v, at: performance.now() };
-      session.call("setPid", { dof, value: v });
-    },
-  });
-}
+// corrections server-side (the tracker keeps following) and actuates immediately.
+const pidRef = (dof: Dof) => useLocalEcho(
+  () => telemetry.pids[dof],
+  (value) => session.call("setPid", { dof, value }),
+  { same: (a, b) => Math.abs(a - b) < 1e-6, settleMs: 1000 },
+);
 const pidVerge = pidRef("verge");
 const pidPanX = pidRef("panX");
 const pidPanY = pidRef("panY");
@@ -464,13 +442,18 @@ const captureStatus = computed<{ text: string; tone: string; title?: string }>(
 // Synthesize down/move/up phases from StreamView's plain (un-phased) mouse stream.
 let wasDown = false;
 let lastP: Point2d = { x: 0, y: 0 };
+const target = useLocalEcho<Point2d>(
+  () => state.target,
+  (p) => session.call("pointer", { p, buttons: 1, phase: "move" }),
+  { same: withinPixel, settleMs: 100 },
+);
 function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
   const down = c !== null && (c.buttons & 1) !== 0;
   if (c) lastP = { x: c.x, y: c.y };
   if (down && !wasDown) {
     session.call("pointer", { p: lastP, buttons: c!.buttons, phase: "down" });
   } else if (down && wasDown) {
-    session.call("pointer", { p: lastP, buttons: c!.buttons, phase: "move" });
+    target.value = lastP;
   } else if (!down && wasDown) {
     session.call("pointer", { p: lastP, buttons: 0, phase: "up" });
   }
@@ -505,7 +488,7 @@ const statusText = computed(() => telemetry.fault ? `${telemetry.status} — ${t
       </StreamView>
       <StreamView class="stream" :title="ROLE.C" :payload="frameC" :theme="THEME.C" @mouse="onCursor">
         <!-- Target center. -->
-        <circle :cx="state.target.x" :cy="state.target.y" :r="stroke * 3" :fill="THEME.C" />
+        <circle :cx="target.x" :cy="target.y" :r="stroke * 3" :fill="THEME.C" />
         <!-- Per-eye projected pose (fovea footprint = wide size / zoom). -->
         <rect
           :x="telemetry.L_PX.x - foveaFootprint.width / 2"

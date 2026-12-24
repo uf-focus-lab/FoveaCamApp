@@ -30,6 +30,7 @@ import { useFrames, useSession, usePipeFrame } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { streamFaultLines } from "@lib/orchestrator/stream-faults";
 import { useStalled } from "@src/composables/useStalled";
+import { useLocalEcho, withinPixel } from "@src/composables/liveInput";
 import { useMirrorVoltRange } from "@src/components/controller-session";
 import Capture from "@src/capture";
 import Recording from "@src/record";
@@ -134,9 +135,11 @@ const size = computed(() => ({
 const stroke = computed(() => strokeFor(frameC.value?.shape));
 
 // Wide-view drags place the shared target; each voltage pad aims its own eye.
+const target = useLocalEcho<Pos>(() => telemetry.target, px => session.call("steer", px),
+  { same: withinPixel, settleMs: 100 });
 const dragInteraction = mirrorDragInteraction({
   isScanning: () => telemetry.scan !== null,
-  steer: (px) => { void session.call("steer", px); },
+  steer: (px) => { target.value = px; },
   finishSteer: () => { void session.call("finishSteer", undefined); },
 });
 onUnmounted(dragInteraction.cancel);
@@ -378,7 +381,7 @@ type GainMode = "preview" | ScanMode;
 let lastDisplayEye: Eye = "L";
 function patchDisplay(side: Eye, patch: EyeDisplayPatch) {
   lastDisplayEye = side;
-  void session.call("patchDisplayProfile", { side, patch });
+  return session.call("patchDisplayProfile", { side, patch });
 }
 function toggleDisplaySync() {
   void session.call("setDisplayLinked", { linked: !state.display_synced, source: lastDisplayEye });
@@ -394,14 +397,18 @@ function gainDisabled(side: Eye, mode: GainMode) {
   const range = gainRange(side);
   return !telemetry.ready || range.min === range.max || gainValue(side, mode) === null;
 }
-function boundedGain(side: Eye, mode: GainMode) {
-  const { min, max } = gainRange(side);
-  return Math.min(max, Math.max(min, gainValue(side, mode) ?? min));
+function gainModel(side: Eye, mode: GainMode) {
+  return useLocalEcho(() => {
+    const { min, max } = gainRange(side);
+    return Math.min(max, Math.max(min, gainValue(side, mode) ?? min));
+  }, value => gainDisabled(side, mode) ? undefined
+    : patchDisplay(side, mode === "preview" ? { preview_gain: value } : { scan_gains: { [mode]: value } }));
 }
-function setGain(side: Eye, mode: GainMode, value: number) {
-  if (gainDisabled(side, mode)) return;
-  patchDisplay(side, mode === "preview" ? { preview_gain: value } : { scan_gains: { [mode]: value } });
-}
+const gainModels = (side: Eye) => ({
+  preview: gainModel(side, "preview"), ellipse: gainModel(side, "ellipse"),
+  zigzag: gainModel(side, "zigzag"), sawtooth: gainModel(side, "sawtooth"),
+} satisfies Record<GainMode, unknown>);
+const gains = { L: gainModels("L"), R: gainModels("R") };
 function gainModes(side: Eye): [GainMode, GainMode] {
   return ["preview", state.scan_profiles[side].scan_mode];
 }
@@ -971,7 +978,7 @@ const statusR = computed(() => ringStatus("R"));
           </template>
           <FrameCursor
             :cursor="{
-              ...telemetry.target,
+              ...target,
               width: size.width,
               height: size.height,
             }"
@@ -1068,11 +1075,11 @@ const statusR = computed(() => ringStatus("R"));
           <div v-for="side in eyes" :key="side" class="options display-eye" :aria-label="`${side} gain and display`">
             <h4>{{ side === "L" ? "Left" : "Right" }}</h4>
             <RangeSlider v-for="mode in gainModes(side)" :key="mode" class="gain-slider"
-              :model-value="boundedGain(side, mode)" @update:model-value="setGain(side, mode, $event)"
+              :model-value="gains[side][mode].value" @update:model-value="gains[side][mode].value = $event"
               :aria-label="`${side} ${mode === 'preview' ? 'Preview Gain' : 'Scan Gain'}`"
               tick-marks="both" :min="gainRange(side).min" :max="gainRange(side).max" :step="0.1" :disabled="gainDisabled(side, mode)" :title="mode === 'preview' ? 'Gain while previewing' : 'Gain during ' + patternLabel(mode) + ' scans'">
               <span>{{ mode === "preview" ? "Preview Gain" : "Scan Gain" }}</span>
-              <span>{{ gainDisabled(side, mode) ? "—" : boundedGain(side, mode).toFixed(1) + " dB" }}</span>
+              <span>{{ gainDisabled(side, mode) ? "—" : gains[side][mode].value.toFixed(1) + " dB" }}</span>
             </RangeSlider>
             <div class="toggle-row">
               <span>Invert brightness</span>

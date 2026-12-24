@@ -38,6 +38,7 @@ import FrameCursor from "@src/components/FrameCursor.vue";
 import ConfigEntry from "@src/components/ConfigEntry.vue";
 import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
+import { useLocalEcho, withinPixel } from "@src/composables/liveInput";
 import Drawer from "@src/components/Drawer.vue";
 import HorizontalDivision from "@src/layouts/HorizontalDivision.vue";
 import SetPoints from "@src/set-points";
@@ -130,13 +131,19 @@ function interactOverride(flag: boolean = true) {
   if (flag) setpoint_select.value = null;
 }
 
+const target = useLocalEcho<Point2d>(
+  () => telemetry.target,
+  (value) => session.call("steer", { mode: "pixel", value }),
+  { same: withinPixel, settleMs: 100 },
+);
+// Synchronous: a release sends the final position and the null in one go.
 watch(cursor, (c) => {
   if (c) {
     target_loc.value = { x: c.x, y: c.y };
     interactOverride();
-    void session.call("steer", { mode: "pixel", value: target_loc.value });
+    target.value = target_loc.value;
   }
-});
+}, { flush: "sync" });
 
 // Verge/shift deselect a set-point only if it doesn't already override that axis
 // (the global slider shouldn't fight a set-point's own pinned distance/shift).
@@ -373,8 +380,8 @@ window.addEventListener("keydown", (e) => {
         v-model="cursor"
       >
         <circle
-          :cx="telemetry.target.x"
-          :cy="telemetry.target.y"
+          :cx="target.x"
+          :cy="target.y"
           :r="stroke * 3"
           :fill="THEME.C"
         />
@@ -403,7 +410,7 @@ window.addEventListener("keydown", (e) => {
           />
         </template>
         <FrameCursor
-          :cursor="{ ...telemetry.target, width: telemetry.size.width, height: telemetry.size.height }"
+          :cursor="{ ...target, width: telemetry.size.width, height: telemetry.size.height }"
           :angle="telemetry.target_angle"
           box="dot"
           :color="THEME.C"

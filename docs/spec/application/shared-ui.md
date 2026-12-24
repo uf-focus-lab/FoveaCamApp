@@ -27,6 +27,14 @@ Set `tickMarks` to `major` for major marks or `both` for major and minor marks. 
 
 Clicking the area immediately above or below the track focuses the slider without changing the value. Keyboard focus adds an outline against the existing track edge. Small cursor markers fit in the shared space between stacked tracks. [WAI-ARIA slider pattern](https://www.w3.org/WAI/ARIA/apg/patterns/slider/) · [WCAG focus-visible technique](https://www.w3.org/WAI/WCAG22/Techniques/css/C45.html)
 
+## Continuous input {#continuous-input}
+
+Source: `app/src/composables/liveInput.ts`
+
+A control shows its own value at once and sends the newest value once per animation frame. Every pointer surface (`FrameView`, `UiPosView`, `PosView`, `RangeSlider`, `UiDial`, the scan scope's handles) sends through `frameLatest`: the first value leaves at once, later ones collapse to the newest per frame, and the pending value leaves before the release. A handler of a release therefore already has the exact final value; a consumer that watches a two-way binding for the release watches synchronously.
+
+A value written by a command and owned by the session goes through `useLocalEcho`: it reads as the newest edit until the session has answered it and the live value agrees. A value the session corrected shows once the edit is answered and its settle time has passed. State fields need no echo, since the client [drops older values](../orchestration/orchestrator-protocol.md#client).
+
 ## Browser demo windows
 
 A demo starts in its document slot. Pointer or keyboard activation gives the root window ownership of its controls. Before activation, a transparent interaction layer catches the first click. When one root is active, other roots visibly prompt for activation. Activating a different root resets the previous root and closes its children.

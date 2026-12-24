@@ -19,6 +19,7 @@ import { faExpand, faUpRightFromSquare } from "@fortawesome/free-solid-svg-icons
 import ElementSize from "@lib/element-size";
 import { NoCheck } from "@lib/util/vue";
 import { pointerObscured } from "@lib/pointer-obscured";
+import { frameLatest } from "@src/composables/liveInput";
 import { snapshotPreviewFrame, type PreviewCaptureFrame } from "@lib/capture-preview";
 import type { StreamPayload } from "@lib/orchestrator/client";
 import FrameOverlay from "./FrameOverlay.vue";
@@ -371,10 +372,9 @@ function translatePos(
 }
 
 const drag = ref(false);
-// Chromium coalesces `mousemove` to the display refresh (~60 Hz);
-// `pointerrawupdate` delivers input at the device's polling rate (125 Hz–1
-// kHz). `mousemove` stays as the fallback where the raw event isn't supported.
-const MOVE_EVENT = "onpointerrawupdate" in window ? "pointerrawupdate" : "mousemove";
+type FramePointer = Point & Size & { buttons: number };
+const steer = frameLatest((point: FramePointer) => emit("update:modelValue", point));
+const hover = frameLatest((point: FramePointer | null) => emit("mouse", point));
 function trackUntilRelease(e: MouseEvent) {
   if (!(e.buttons & 1)) return untrack();
   // Obscuration gate: a drag that wanders
@@ -384,19 +384,20 @@ function trackUntilRelease(e: MouseEvent) {
   // resumes the moment the pointer re-emerges. Off-edge drags (outside the
   // container box) are NOT obscured — the clamped-steer gesture keeps working.
   if (pointerObscured(container.value, e)) return;
-  return emit("update:modelValue", translatePos(e));
+  steer.push(translatePos(e));
 }
 
 function untrack() {
   drag.value = false;
-  window.removeEventListener(MOVE_EVENT, trackUntilRelease as EventListener);
+  window.removeEventListener("mousemove", trackUntilRelease);
   window.removeEventListener("mouseup", trackUntilRelease);
-  return emit("update:modelValue", null);
+  steer.flush();
+  emit("update:modelValue", null);
 }
 
 function track(e: MouseEvent) {
   drag.value = true;
-  window.addEventListener(MOVE_EVENT, trackUntilRelease as EventListener);
+  window.addEventListener("mousemove", trackUntilRelease);
   window.addEventListener("mouseup", trackUntilRelease);
   trackUntilRelease(e);
 }
@@ -405,8 +406,11 @@ function track(e: MouseEvent) {
 // tops the pointer inside our box, the
 // cursor handler must read "not over the frame" — emit null (the mouseleave
 // shape), never a translated position through the drawer.
-function gatedMouse(e: MouseEvent) {
-  emit("mouse", pointerObscured(container.value, e) ? null : translatePos(e));
+const pointerAt = (e: MouseEvent) => pointerObscured(container.value, e) ? null : translatePos(e);
+/** Presses, releases and boundary crossings are never coalesced away. */
+function mouseEdge(point: FramePointer | null) {
+  hover.flush();
+  emit("mouse", point);
 }
 
 function mix<T, P>(t: T, p: P): T & P {
@@ -462,11 +466,11 @@ function mix<T, P>(t: T, p: P): T & P {
         :width="image?.width"
         :height="image?.height"
         :style="canvasStyle"
-        @mousedown="(e) => [track(e), gatedMouse(e)]"
-        @mousemove="gatedMouse"
-        @mouseleave="() => emit('mouse', null)"
-        @mouseenter="gatedMouse"
-        @mouseup="gatedMouse"
+        @mousedown="(e) => [track(e), mouseEdge(pointerAt(e))]"
+        @mousemove="(e) => hover.push(pointerAt(e))"
+        @mouseleave="mouseEdge(null)"
+        @mouseenter="(e) => mouseEdge(pointerAt(e))"
+        @mouseup="(e) => mouseEdge(pointerAt(e))"
       ></canvas>
       <FrameOverlay
         v-if="overlay && overlayToggle"

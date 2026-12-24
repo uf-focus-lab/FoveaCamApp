@@ -283,7 +283,7 @@ not shared.
   (ErrorBoundary), `filter: brightness(1.2)` (action buttons), `background: #fff2`
   (ConfigEntry). Four idioms.
 - **Drag surfaces:** `PosView` (XY pad, `mousedown`→window `mousemove` until release);
-  `FrameView` (`pointerrawupdate` for high-rate MEMS, `FrameView.vue:263`);
+  `FrameView`; both send [once per frame](./shared-ui.md#continuous-input);
   `HorizontalDivision` splitter; TitleBar `-webkit-app-region: drag` strips.
 - **Keyboard accelerators:** Cmd/Ctrl-R → recorder trigger (`RecordButton.vue:20-48`);
   Cmd/Ctrl-S → toggle capture window (`AppWindow.vue:80-85`); Enter → start/save in

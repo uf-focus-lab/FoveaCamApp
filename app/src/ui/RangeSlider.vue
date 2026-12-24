@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, useAttrs, useTemplateRef, watch, type HTMLAttributes, type PropType } from "vue";
+import { frameLatest } from "../composables/liveInput";
 import { isFocusedControlKey } from "./control-keys";
 import { arrowSlider, modifierScale, parseSliderEntry, readoutWidth, sliderStep, sliderTicks, snapSlider, stepDigits } from "./slider-step";
 
@@ -183,6 +184,7 @@ const dragging = ref(false);
 const pointerFocused = ref(false);
 const keyboardActive = ref(false);
 let activePointer: number | undefined;
+const slide = frameLatest((value: number) => emit("update:modelValue", value));
 
 function updateFromPointer(e: PointerEvent) {
   const rect = element.value?.getBoundingClientRect();
@@ -191,7 +193,7 @@ function updateFromPointer(e: PointerEvent) {
   const ratio = (e.clientX - rect.left) / rect.width;
   const step = sliderStep(props.step, modifierScale(e), props.maxFractionDigits);
   const value = snapSlider(min + ratio * (max - min), step);
-  emit("update:modelValue", clamp(snap(value)));
+  slide.push(clamp(snap(value)));
 }
 
 function trackMove(e: PointerEvent) {
@@ -214,6 +216,7 @@ function endDrag() {
   const el = element.value;
   if (el?.hasPointerCapture(pointer)) el.releasePointerCapture(pointer);
   dragging.value = false;
+  slide.flush();
   window.removeEventListener("pointermove", trackMove);
   window.removeEventListener("pointerup", trackEnd);
   window.removeEventListener("pointercancel", trackEnd);

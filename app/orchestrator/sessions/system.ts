@@ -13,6 +13,7 @@ import { system, type PerfSnapshot } from "@lib/orchestrator/contracts";
 import type { GraphTopology } from "@lib/orchestrator/graph-contract";
 import type { WorkloadSnapshot } from "@lib/orchestrator/stats";
 import type { FrameTopicStats } from "@lib/orchestrator/protocol";
+import type { ControlStats } from "@lib/orchestrator/control-meter";
 import { listCameraInfo } from "../camera.js";
 import { workloadsSnapshot } from "../metering.js";
 import { nativeProbes } from "../native-probes.js";
@@ -40,6 +41,7 @@ export function systemSession(
    *  Optional so existing tests/callers stay valid; index.ts injects
    *  `buildTopology` over `Pipe.list()` + the workloads map. */
   graph?: (workloads: Record<string, WorkloadSnapshot>) => GraphTopology,
+  control?: () => ControlStats,
 ): ServerSession<typeof system> {
   return defineSession("system", system, (s) => {
     // Never stopped: `system` is the always-on session (no `activate`/`idle`)
@@ -89,6 +91,7 @@ export function systemSession(
               loopLag: { mean: loopLag.stats.mean, max: loopLag.stats.max },
             },
             frames: frameStats(),
+            ...(control ? { control: control() } : {}),
             workloads,
             storeHub: writeCounts(),
             spans: [...spans()],

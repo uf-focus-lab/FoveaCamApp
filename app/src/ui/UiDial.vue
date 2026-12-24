@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { angleDisplayDigits, convertAngle, type AngleUnit } from './angle-units';
+import { frameLatest } from '../composables/liveInput';
 import { isFocusedControlKey } from './control-keys';
 import { arrowDelta, clamp, round, wrap } from './precision';
 import UiIcon from './UiIcon.vue';
@@ -64,20 +65,21 @@ function point(event: PointerEvent) {
   return { x, y, radius: Math.hypot(x, y) };
 }
 
+const turn = frameLatest((value: number) => emit('update:modelValue', value));
 function setAngle(event: PointerEvent) {
   const { x, y, radius } = point(event);
   if (radius < 5) return;
   const degrees = Math.atan2(y, x) * 180 / Math.PI - zeroAngle.value;
   if (props.cyclicUnit) {
     const next = round(props.min + cycle.value * degrees / 360, props.digits);
-    emit('update:modelValue', wrap(next, props.min, props.max));
+    turn.push(wrap(next, props.min, props.max));
     return;
   }
   const nativeAngle = phase.value
     ? convertAngle(degrees, 'deg', 'rad')
     : event.ctrlKey || event.metaKey ? degrees : Math.round(degrees);
   const angle = wrap(nativeAngle, props.min, props.max);
-  emit('update:modelValue', convertAngle(
+  turn.push(convertAngle(
     phase.value && !props.continuousPointer ? clamp(round(angle, props.digits), props.min, sourceMax.value) : angle,
     nativeUnit.value, unit.value,
   ));
@@ -116,11 +118,14 @@ function release(event: PointerEvent) {
   } else if (radius <= outerRadius) {
     setAngle(event);
   }
+  turn.flush();
   gesture.value = undefined;
 }
 
 function cancel(event: PointerEvent) {
-  if (gesture.value?.id === event.pointerId) gesture.value = undefined;
+  if (gesture.value?.id !== event.pointerId) return;
+  turn.flush();
+  gesture.value = undefined;
 }
 
 function updateUnit(next: string | undefined) {

@@ -11,6 +11,7 @@
 
 import { cmd, defineContract } from "./protocol.js";
 import type { Command, FramePayload, FrameTopicStats, Serializable } from "./protocol.js";
+import type { ControlStats } from "./control-meter.js";
 import type { GraphTopology } from "./graph-contract.js";
 import type { PreviewCapture } from "../capture-preview";
 
@@ -169,6 +170,8 @@ export type PerfSnapshot = {
   };
   /** Per-topic frame counters/timing, summed across every connected channel. */
   frames: Record<string, FrameTopicStats>;
+  /** Control messages per topic, summed across every connected channel. */
+  control?: ControlStats;
   /** Per-name workload meters (native tracker/pipe thread probes, recorder
    *  workers). */
   workloads: Record<string, WorkloadSnapshot>;

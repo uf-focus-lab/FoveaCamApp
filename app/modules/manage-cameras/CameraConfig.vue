@@ -17,23 +17,20 @@ You may find the full license in project root directory.
                 camera's snapshot as the representative readback, gated behind
                 the unify prompt while the two configs diverge.
 
-  Slider writes go through a local echo + rAF throttle (the disparity-scope
-  `pidRef` pattern): at most one `set` per animation frame, latest value wins,
-  and the knob follows the last written value instead of the ~1 Hz snapshot so
-  an in-flight stale readout can't yank it mid-drag.
+  Sliders follow the last written value rather than the ~1 Hz snapshot
+  (`useLocalEcho`).
 -->
 <script setup lang="ts">
 import {
   computed,
-  onScopeDispose,
   ref,
   shallowRef,
-  watch,
   type Directive,
   type WritableComputedRef,
 } from "vue";
 import StreamView from "@src/components/StreamView.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
+import { useLocalEcho } from "@src/composables/liveInput";
 import { CAMERA_CONTROLS, TRIGGER_FRAME_MARGIN_US } from "@lib/camera-config";
 import { bindField, usePipeFrame, type Session } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
@@ -91,54 +88,14 @@ const field = <K extends keyof CameraView>(key: K) =>
 
 const send = (key: string, value: number) =>
   variant === "pair"
-    ? void session.call("setPair", { key, value })
-    : void session.call("set", { serial: camSerial.value, key, value });
+    ? session.call("setPair", { key, value })
+    : session.call("set", { serial: camSerial.value, key, value });
 
-// Echo releases on CONFIRMATION — the readout within EPS (0.5% of the slider
-// span, below a visible knob jump) of the write; the hard cap only covers a
-// write the camera clamped or quantized past EPS. Cap > one snapshot period,
-// so a clean confirm normally lands first.
 const ECHO_EPS_SPAN = 0.005;
-const ECHO_MAX_MS = 1200;
-function echoNum(
-  live: () => number,
-  span: () => number,
-  write: (v: number) => void,
-) {
-  const echo = ref<number | null>(null);
-  let cap: ReturnType<typeof setTimeout> | undefined;
-  let pending: number | null = null;
-  let scheduled = 0;
-  const flush = () => {
-    scheduled = 0;
-    if (pending === null) return;
-    const v = pending;
-    pending = null;
-    write(v);
-  };
-  watch(live, (v) => {
-    if (echo.value === null) return;
-    if (Math.abs(v - echo.value) < ECHO_EPS_SPAN * span()) {
-      echo.value = null;
-      clearTimeout(cap);
-    }
-  });
-  onScopeDispose(() => {
-    clearTimeout(cap);
-    cancelAnimationFrame(scheduled);
-    flush(); // the final drag value must land even on unmount mid-drag
-  });
-  return computed<number>({
-    get: () => echo.value ?? live(),
-    set: (v) => {
-      echo.value = v;
-      clearTimeout(cap);
-      cap = setTimeout(() => (echo.value = null), ECHO_MAX_MS);
-      pending = v;
-      if (!scheduled) scheduled = requestAnimationFrame(flush);
-    },
-  });
-}
+/** Longer than one snapshot period, so a quantized readout has arrived. */
+const ECHO_SETTLE_MS = 1200;
+const echoNum = (live: () => number, span: () => number, write: (v: number) => unknown) =>
+  useLocalEcho(live, write, { same: (a, b) => Math.abs(a - b) < ECHO_EPS_SPAN * span(), settleMs: ECHO_SETTLE_MS });
 
 const spanOf = (r?: Range) => (r ? r.max - r.min : 0);
 const clampTo = (v: number, r?: Range) =>

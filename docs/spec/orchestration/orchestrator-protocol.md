@@ -80,6 +80,11 @@ authoritative state lives in the orchestrator; the renderer holds only echoes, s
 windows stay consistent for free. `state`/`telemetry` keys are enumerated once from the
 contract's default POJOs at `useSession()` time, so every key is live immediately.
 
+An echo never overwrites a newer local edit. Each state write carries an `edit` number that
+grows with every edit in the window; the session stamps every state value it sends a window
+with the newest `edit` it had seen for that key, and the client drops a value stamped older
+than its own last edit. A correction of the last edit carries that edit's number and shows.
+
 ## Spin-up progress model {#progress}
 
 Source: `app/lib/orchestrator/progress.ts`

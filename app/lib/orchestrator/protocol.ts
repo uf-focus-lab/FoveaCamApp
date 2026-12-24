@@ -14,6 +14,7 @@
 import { RollingStats } from "../util/rolling.js";
 import { ratePerSec, snapshotWindow, type SampleStats } from "./stats.js";
 import { withFrameMeta } from "./frame-payload.js";
+import type { ControlMeter } from "./control-meter.js";
 import type { ProgressItem } from "./progress.js";
 
 export type Serializable =
@@ -236,8 +237,13 @@ export class Channel {
   // Local readers per topic this side holds open on the peer.
   private readonly frameReaders = new Map<string, number>();
 
-  constructor(private readonly endpoint: Endpoint) {
+  constructor(private readonly endpoint: Endpoint, private readonly meter?: ControlMeter) {
     endpoint.onMessage((msg) => this.dispatch(msg));
+  }
+
+  private reply(method: string, response: Res): void {
+    this.meter?.record("out", method, response);
+    this.endpoint.post(response);
   }
 
   /** Hold a frame topic open on the peer; the returned release drops this
@@ -351,6 +357,7 @@ export class Channel {
   }
 
   emit(topic: string, data: any): void {
+    this.meter?.record("out", topic, data);
     this.endpoint.post({ k: "evt", t: topic, d: data });
   }
 
@@ -423,9 +430,10 @@ export class Channel {
   private async dispatch(msg: Wire): Promise<void> {
     switch (msg.k) {
       case "req": {
+        this.meter?.record("in", msg.m, msg.p);
         const fn = this.handlers.get(msg.m);
         if (!fn) {
-          this.endpoint.post({
+          this.reply(msg.m, {
             k: "res",
             id: msg.id,
             ok: false,
@@ -435,9 +443,9 @@ export class Channel {
         }
         try {
           const v = await fn(msg.p);
-          this.endpoint.post({ k: "res", id: msg.id, ok: true, v });
+          this.reply(msg.m, { k: "res", id: msg.id, ok: true, v });
         } catch (e) {
-          this.endpoint.post({
+          this.reply(msg.m, {
             k: "res",
             id: msg.id,
             ok: false,
@@ -455,6 +463,7 @@ export class Channel {
         return;
       }
       case "evt": {
+        this.meter?.record("in", msg.t, msg.d);
         this.listeners.get(msg.t)?.forEach((fn) => fn(msg.d));
         return;
       }
@@ -491,6 +500,11 @@ export type SessionStatus = {
   error: string | null;
   progress: ProgressItem[] | null;
 };
+
+/** A renderer's state write. `edit` grows with every local edit in the window. */
+export type StateWrite = { key: string; value: any; edit?: number };
+/** A state value for one window; `edit` is the newest of its writes to `key` the session had seen. */
+export type StatePatch = StateWrite;
 
 export const topic = {
   state: (session: string) => `st:${session}`,

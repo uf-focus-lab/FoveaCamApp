@@ -41,6 +41,18 @@ ThreadMeter and expose it in the SAME plain-data shape.
 **out-of-loop** (never per-frame), and `system.ts` stays core-free because
 probes are injected at wiring sites (`orchestrator/index.ts`, sessions).
 
+## Control messages {#control-meter}
+
+Source: `app/lib/orchestrator/control-meter.ts`
+
+`perfSnapshot.control` counts requests, replies, state, telemetry and stream messages on every
+renderer port, per wire topic: `in` is renderer → orchestrator (`cmd:<session>:<command>`,
+`set:<session>`), `out` the reverse (`st:`, `tel:`, `cs:`; replies count under their
+command). `messages` and `bytes` are totals since the instance started, so two snapshots give
+an interval; `messagesPerSec` and `bytesPerSec` cover the last 5 whole seconds. Bytes are
+approximate: 8 per number, a string's length, buffers whole. Frames keep their own counters
+under `frames`.
+
 ## 4. Meter naming
 
 Pipe-backed meters are named by their **node id** (`stream-graph.md`), so

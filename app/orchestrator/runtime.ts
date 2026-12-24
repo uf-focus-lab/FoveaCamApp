@@ -23,6 +23,8 @@ import {
   type SessionStatus,
   type SessionSubscriptionPayload,
   type StateOf,
+  type StatePatch,
+  type StateWrite,
   type TelemetryOf,
 } from "../lib/orchestrator/protocol.js";
 import {
@@ -32,6 +34,7 @@ import {
   type ProgressMonitor,
   type ProgressStep,
 } from "../lib/orchestrator/progress.js";
+import { ControlMeter } from "../lib/orchestrator/control-meter.js";
 import { report, span, type ReportLevel, type Span } from "./diagnostics.js";
 import type {
   FrameTransport,
@@ -109,6 +112,8 @@ export class ServerSession<C extends Contract> {
   private readonly subscribers = new Set<Channel>(); // observers (state/telemetry/frames)
   private readonly activeSubscribers = new Set<Channel>(); // activation interest
   private readonly wireScopes = new Map<Channel, Map<number, boolean>>();
+  /** Newest `edit` of each state key a channel has written. */
+  private readonly edits = new WeakMap<Channel, Map<string, number>>();
   // Last payload per frame topic, so a one-shot resource (e.g. a capture
   // preview, published exactly once) still reaches a channel that only opens
   // its `frame(name)` ref *after* the publish — otherwise it's silently
@@ -218,8 +223,14 @@ export class ServerSession<C extends Contract> {
     this.state[key] = value;
     this.revision++;
     this.agentEmit({ kind: "state", revision: this.revision, key, value });
-    const patch = { key: String(key), value };
-    for (const ch of this.subscribers) ch.emit(topic.state(this.name), patch);
+    for (const ch of this.subscribers) this.emitState(ch, String(key), value);
+  }
+
+  private emitState(ch: Channel, key: string, value: unknown): void {
+    const patch: StatePatch = { key, value };
+    const edit = this.edits.get(ch)?.get(key);
+    if (edit !== undefined) patch.edit = edit;
+    ch.emit(topic.state(this.name), patch);
   }
 
   telemetry(patch: Partial<TelemetryOf<C>>): void {
@@ -458,10 +469,15 @@ export class ServerSession<C extends Contract> {
     });
     // setState is a fire-and-forget event from the client (the value echoes
     // back via the `state` topic), so listen with `on`, not `handle`.
-    ch.on(topic.setState(this.name), ({ key, value }) => {
+    ch.on(topic.setState(this.name), ({ key, value, edit }: StateWrite) => {
       if (!Object.hasOwn(this.state, key)) {
         report(this.name, `setState: unknown key ${String(key)}`);
         return;
+      }
+      if (edit !== undefined) {
+        let seen = this.edits.get(ch);
+        if (!seen) this.edits.set(ch, seen = new Map());
+        seen.set(key, edit);
       }
       (this.state as any)[key] = value;
       this.revision++;
@@ -474,7 +490,7 @@ export class ServerSession<C extends Contract> {
       // after a newer local write and transiently clobber it back to the
       // stale value.
       for (const peer of this.subscribers)
-        if (peer !== ch) peer.emit(topic.state(this.name), { key, value });
+        if (peer !== ch) this.emitState(peer, key, value);
     });
   }
 
@@ -492,7 +508,7 @@ export class ServerSession<C extends Contract> {
       // without the telemetry seed, one-shot keys (`ready`, `list`, `connected`)
       // published before this subscriber arrived would never reach it.
       for (const key of Object.keys(this.state))
-        ch.emit(topic.state(this.name), { key, value: (this.state as any)[key] });
+        this.emitState(ch, key, (this.state as any)[key]);
       const seed = { ...this.telemetrySnapshot };
       for (const key of this.streams.keys()) delete seed[key];
       ch.emit(topic.telemetry(this.name), seed);
@@ -637,6 +653,7 @@ export class Hub {
   private readonly sessions: ServerSession<any>[] = [];
   private readonly byName = new Map<string, ServerSession<any>>();
   private readonly channels = new Set<Channel>();
+  readonly controlMeter = new ControlMeter();
   // Channel → stable windowId (from the main-process connect handshake).
   // The composition validation keys `win/<windowId>/...` requests on it.
   private readonly channelWindows = new Map<Channel, string>();
@@ -701,7 +718,7 @@ export class Hub {
 
   attach(port: MessagePortMain, meta?: { windowId?: string | null }): void {
     port.start();
-    const ch = new Channel(mainEndpoint(port));
+    const ch = new Channel(mainEndpoint(port), this.controlMeter);
     this.channels.add(ch);
     if (meta?.windowId) this.channelWindows.set(ch, meta.windowId);
     for (const s of this.sessions) s.attach(ch);

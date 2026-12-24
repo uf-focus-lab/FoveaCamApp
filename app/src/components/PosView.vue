@@ -7,6 +7,7 @@
 <script setup lang="ts">
 import { ref, computed, getCurrentInstance, useTemplateRef } from "vue";
 import { pointerObscured } from "@lib/pointer-obscured";
+import { frameLatest, useLocalEcho } from "@src/composables/liveInput";
 
 export type Pos = { x: number; y: number };
 /** Per-instance id for the slot clip (several pads share a document). */
@@ -34,7 +35,11 @@ const props = defineProps<{
   /** Fraction digits of the readouts. */
   digits?: number;
 }>();
-const head = computed<Pos>(() => props.pos ?? { x: 0, y: 0 });
+const select = frameLatest((pos: Pos) => emit("select", pos));
+/** The marker follows the pointer, then hands over once the mirror is there. */
+const head = useLocalEcho<Pos>(() => props.pos ?? { x: 0, y: 0 }, select.push, {
+  same: (a, b) => Math.hypot(a.x - b.x, a.y - b.y) < 0.01 * lim.value, settleMs: 250,
+});
 const interactive = computed(() => listening.value && props.pos !== null);
 const hover = ref(false);
 const drag = ref(false);
@@ -98,13 +103,6 @@ function format(v: number, unit: string, radix: number = 1) {
   return " " + s;
 }
 
-// Device-rate drag: `mousemove` is coalesced to the display refresh (~60 Hz),
-// which capped the
-// split-eye voltage drag at 60 wire updates/s; `pointerrawupdate` delivers at
-// the device's polling rate (125 Hz–1 kHz) — the same MOVE_EVENT pattern
-// FrameView uses. `mousemove` stays the fallback where unsupported.
-const MOVE_EVENT = "onpointerrawupdate" in window ? "pointerrawupdate" : "mousemove";
-
 function trackUntilRelease(e: MouseEvent) {
   if (!(e.buttons & 1)) return untrack();
   // Obscuration gate: a drag under
@@ -128,21 +126,21 @@ function trackUntilRelease(e: MouseEvent) {
     else if (v > l) return l;
     else return v;
   }
-  const pos = { x: clamp(dx * kx), y: clamp(dy * ky) };
-  emit("select", pos);
+  head.value = { x: clamp(dx * kx), y: clamp(dy * ky) };
 }
 
 function untrack() {
   drag.value = false;
-  window.removeEventListener(MOVE_EVENT, trackUntilRelease as EventListener);
+  window.removeEventListener("mousemove", trackUntilRelease);
   window.removeEventListener("mouseup", trackUntilRelease);
+  select.flush();
   emit("select", null);
 }
 
 function track(e: MouseEvent) {
   if (!interactive.value) return; // display-only consumer: no phantom drag
   drag.value = true;
-  window.addEventListener(MOVE_EVENT, trackUntilRelease as EventListener);
+  window.addEventListener("mousemove", trackUntilRelease);
   window.addEventListener("mouseup", trackUntilRelease);
   trackUntilRelease(e);
 }

@@ -2,6 +2,7 @@
 <script setup lang="ts">
 import { computed, getCurrentInstance, onUnmounted, ref } from 'vue';
 import type { ScanProfile, ScanScopeTelemetry } from './contract';
+import { frameLatest } from '@src/composables/liveInput';
 import { eyeScanPlan, nominalScan, scanScope } from './scan-program';
 import { repeatScopeWindows, scopeDragPatch, scopeMarkers, snapshotScopeProfile, type ScopeEdge, type ScopePatch } from './scope-interaction';
 const props = defineProps<{ state: ScanProfile; scope?: ScanScopeTelemetry | null; timed?: boolean; eye?: string; readonly?: boolean; fixedWindow?: boolean }>();
@@ -34,6 +35,7 @@ const trace = (axis: 'x' | 'y') => {
   return data.map((p, i) => `${i ? 'L' : 'M'}${x(p.t).toFixed(2)} ${y(p.v).toFixed(2)}`).join(' ');
 };
 const ticks = [-.5, 0, .5, 1, 1.5];
+const reshape = frameLatest((patch: ScopePatch) => emit('patch', patch));
 let held: { pointer: number; startX: number; width: number; period: number; sweep: number; profile: ScanProfile; index: number; edge: ScopeEdge } | null = null;
 function start(e: PointerEvent, index: number, edge: ScopeEdge, cycle: number) {
   if (props.readonly || e.button !== 0 || held || !svg.value) return;
@@ -45,10 +47,11 @@ function start(e: PointerEvent, index: number, edge: ScopeEdge, cycle: number) {
 }
 function move(e: PointerEvent) {
   if (!held || e.pointerId !== held.pointer || !held.width) return;
-  emit('patch', scopeDragPatch(held.profile, held.index, held.edge, (e.clientX - held.startX) / held.width * 360 / 308 * 2 * held.period, held.sweep));
+  reshape.push(scopeDragPatch(held.profile, held.index, held.edge, (e.clientX - held.startX) / held.width * 360 / 308 * 2 * held.period, held.sweep));
 }
 function stop(e?: PointerEvent) {
   if (e && held?.pointer !== e.pointerId) return;
+  reshape.flush();
   const id = held?.pointer; held = null; dragging.value = false; activeHandle.value = null;
   if (id !== undefined && svg.value?.hasPointerCapture(id)) svg.value.releasePointerCapture(id);
 }

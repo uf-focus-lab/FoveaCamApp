@@ -41,6 +41,8 @@ import {
   type FrameTimingStats,
   type SessionStatus,
   type StateOf,
+  type StatePatch,
+  type StateWrite,
   type TelemetryOf,
 } from "./protocol.js";
 import { createShmClient } from "./shm-client.js";
@@ -627,6 +629,7 @@ function observeStream(
 }
 
 let nextSessionScope = 0;
+let lastEdit = 0;
 function useSessionConnection(name: string, passive?: boolean) {
   const ready = connect();
   const subscription = { name, passive, scope: ++nextSessionScope };
@@ -676,6 +679,7 @@ export function useSession<C extends Contract>(
   for (const k of Object.keys(contract.state)) {
     let value = (contract.state as any)[k];
     let trigger = () => {};
+    let edited = 0;
     const r = customRef((tr, tg) => {
       trigger = tg;
       return {
@@ -683,13 +687,15 @@ export function useSession<C extends Contract>(
         set: (v) => {
           value = v;
           tg();
-          ready.then((ch) => ch.emit(topic.setState(name), { key: k, value: v }));
+          const write: StateWrite = { key: k, value: v, edit: edited = ++lastEdit };
+          ready.then((ch) => ch.emit(topic.setState(name), write));
         },
       };
     });
     stateRefs[k] = r;
-    track(ch => ch.on(topic.state(name), (patch: { key: string; value: any }) => {
-      if (patch.key === k && patch.value !== value) {
+    track(ch => ch.on(topic.state(name), (patch: StatePatch) => {
+      // A value from before the newest local edit is stale.
+      if (patch.key === k && patch.value !== value && (patch.edit ?? 0) >= edited) {
         value = patch.value;
         trigger();
       }

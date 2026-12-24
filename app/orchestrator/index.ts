@@ -307,6 +307,7 @@ const system = hub.add(
         workloads: () => workloads,
         reports: nodeReports,
       }),
+    () => hub.controlMeter.snapshot(),
   ),
 );
 

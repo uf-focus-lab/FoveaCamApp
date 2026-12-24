@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue';
 import { pointerObscured } from '../../lib/pointer-obscured';
+import { frameLatest, useLocalEcho } from '../composables/liveInput';
 import { arrowDelta, clamp, round } from './precision';
 import { beginRelativeDrag, moveRelativeDrag, type Position, type RelativeDrag } from './pos-view-gesture';
 
@@ -49,7 +50,13 @@ const fineRatio = computed(() => props.relativeFineRatio > 0 && props.relativeFi
 const precision = computed(() => Number.isFinite(props.digits) ? clamp(Math.trunc(props.digits), 0, 6) : 1);
 const enabled = computed(() => props.interactive && !props.disabled);
 const ySign = computed(() => props.yDirection === 'up' ? -1 : 1);
-const value = computed(() => ({ x: finite(props.pos.x), y: finite(props.pos.y) }));
+type Demand = Position & { input?: 'keyboard' };
+const steer = frameLatest(({ x, y, input }: Demand) => emit('move', { x, y }, input));
+/** The marker follows the pointer, then hands over once the mirror is there. */
+const demanded = useLocalEcho<Demand>(() => props.pos, steer.push, {
+  same: (a, b) => Math.hypot(a.x - b.x, a.y - b.y) < .01 * limit.value, settleMs: 250,
+});
+const value = computed(() => ({ x: finite(demanded.value.x), y: finite(demanded.value.y) }));
 const point = computed(() => ({ x: bound(value.value.x), y: bound(value.value.y) }));
 const aim = computed(() => aiming.value && fromFractions(aiming.value.target));
 const reticleAt = computed(() => aiming.value?.pointer ?? (aim.value && padFractions(aim.value)));
@@ -166,7 +173,7 @@ function start(event: PointerEvent) {
   pad.value.focus({ preventScroll: true });
   pointerId.value = event.pointerId;
   if (event.isTrusted) pad.value.setPointerCapture(event.pointerId);
-  window.addEventListener(dragEvent(), move);
+  window.addEventListener('pointermove', move);
   window.addEventListener('pointerup', release);
   window.addEventListener('pointercancel', cancel);
   window.addEventListener('blur', cancelGesture);
@@ -175,15 +182,11 @@ function start(event: PointerEvent) {
     aiming.value = { target: fractions(relativeDrag.demanded) };
   } else {
     aiming.value = at;
-    emit('move', fromFractions(at.target));
+    demanded.value = fromFractions(at.target);
   }
 }
 
-function dragEvent() { return 'onpointerrawupdate' in window ? 'pointerrawupdate' : 'pointermove'; }
-
-function move(raw: Event) {
-  // Older DOM type definitions omit pointerrawupdate, which is a PointerEvent.
-  const event = raw as PointerEvent;
+function move(event: PointerEvent) {
   if (event.pointerId !== pointerId.value) return;
   if (event.pointerType === 'mouse' && !(event.buttons & 1)) return finish('cancel');
   const covered = pointerObscured(pad.value, event);
@@ -198,13 +201,13 @@ function move(raw: Event) {
     const unitsPerPixel = { x: span / bounds.width, y: ySign.value * span / bounds.height };
     relativeDrag = moveRelativeDrag(relativeDrag, cursor(event), relativeGain(event), unitsPerPixel, limit.value);
     aiming.value = { target: fractions(relativeDrag.demanded) };
-    emit('move', relativeDrag.demanded);
+    demanded.value = relativeDrag.demanded;
   } else {
     const surface = pad.value?.getBoundingClientRect();
     if (!surface?.width || !surface.height) return;
     const at = absoluteAim(event, bounds, surface);
     aiming.value = at;
-    emit('move', fromFractions(at.target));
+    demanded.value = fromFractions(at.target);
   }
 }
 
@@ -230,11 +233,12 @@ function finish(reason: 'release' | 'cancel') {
   aiming.value = undefined;
   relativeDrag = undefined;
   if (pad.value?.hasPointerCapture(id)) pad.value.releasePointerCapture(id);
-  window.removeEventListener(dragEvent(), move);
+  window.removeEventListener('pointermove', move);
   window.removeEventListener('pointerup', release);
   window.removeEventListener('pointercancel', cancel);
   window.removeEventListener('blur', cancelGesture);
   if (reason === 'release') announcement.value = description(value.value);
+  steer.flush();
   emit('end', reason);
 }
 
@@ -264,7 +268,7 @@ function keydown(event: KeyboardEvent) {
   const next = { ...point.value };
   if (horizontal) next.x = bound(round(next.x + delta, 8));
   else next.y = bound(round(next.y - ySign.value * delta, 8));
-  emit('move', next, 'keyboard');
+  demanded.value = { ...next, input: 'keyboard' };
   announcement.value = description(next);
 }
 </script>
