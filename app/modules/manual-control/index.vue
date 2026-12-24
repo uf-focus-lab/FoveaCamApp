@@ -263,7 +263,7 @@ const recording = new Recording(session, "manual-control");
 
 // --- capture driving (spec §capture) ----------
 // The renderer sequences the raster via per-shot `capture({ tag })`; the capture
-// node holds the resources, the preview window pulls them via `getPreview`.
+// node holds the resources, the preview window pulls them via `getCapturePreview`.
 const capturing = ref(false);
 let abort = false;
 

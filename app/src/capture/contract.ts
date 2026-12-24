@@ -28,7 +28,7 @@ export type CaptureContract = typeof captureContract;
 
 /** The structural shape the generic `Capture` facade requires — any app
  *  contract that spread `captureTelemetry()`/`captureCommands()` satisfies it
- *  (manual-control ALSO keeps its legacy `capture`/`getPreview`, a superset). */
+ *  (manual-control also has its own `capture`, a superset). */
 export type CapturableContract = Contract & {
   telemetry: {
     captureBusy: boolean;

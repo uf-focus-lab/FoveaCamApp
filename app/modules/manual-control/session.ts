@@ -694,8 +694,7 @@ export default function manualControlSession(
             return { l: triple!.conv.A2V.L(A.l), r: triple!.conv.A2V.R(A.r) };
           });
         },
-        // Legacy `capture`/`getPreview` + the mixin `captureShot`/
-        // `getCapturePreview` all forward to the helper (guards live inside it).
+        // `capture` and the mixin commands all forward to the helper (guards live inside it).
         async capture({ tag }) {
           if (!captureHelper) throw new Error("Capture not ready");
           await captureHelper.captureShot(tag);
