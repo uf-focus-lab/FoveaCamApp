@@ -1,0 +1,43 @@
+# Connector
+
+The connector lets an accessory, such as the LED strip or the pan-tilt platform, work together with the open app. Each can run the other's commands, so a pattern sweep or a calibration runs by itself.
+
+## Connect an accessory
+
+1. Click the plug in any window's title bar and switch the connector on.
+2. Choose **This Mac** when the accessory's page runs on this computer, or **LAN** when it runs on another device.
+3. Copy the address and paste it into the accessory's page.
+4. The accessory appears in the popup, and the plug shows how many are connected.
+
+Open the app that the accessory works with. Its commands are listed in the popup while its window is open. Hover over a struck-through command to see why it cannot run now.
+
+Switch the connector off when you are done. While it is on, any web page open on this Mac can control the app, and with **LAN** so can every device on the network.
+
+## Run and stop commands
+
+A command that needs no arguments has a run button. One that moves hardware takes two clicks: the first turns the button blue, the second, within 3 seconds, runs it.
+
+To stop a running command, click the square inside its spinner, beside the accessory or in the log. A stopped command can stay unavailable for a moment while the accessory finishes.
+
+## Read the log
+
+The log shows who ran what, with which arguments, how long it took and why it failed. Click a row for its details, or an accessory to see only its operations. The buttons above the log open it in its own window and export it.
+
+## Example: one capture per pattern
+
+1. Open [MirrorLink](./mirror-link.md), set up the scan and start it.
+2. Connect the strip's page and start its sweep there.
+3. For each pattern the strip shows it, runs **capture** and waits for the images before it shows the next. It can also change the scan settings between sweeps.
+
+The captures go to a numbered folder in your default save folder. Each holds the images and an `accessories.json` with what the strip reported and the note it sent.
+
+## Example: calibration with a pan-tilt platform
+
+1. Open [Extrinsic Calibration](./calibrate-extrinsic.md#collect-poses-with-a-pan-tilt-platform) and connect the platform's page.
+2. Click **Limits**, then **Grid**, or start the same steps from the platform's page.
+
+## Other programs
+
+HTTP clients use the same address and commands through the [Agent API](../../spec/orchestration/agent-api.md). Turn on **Code** to let one also run JavaScript in the app until you quit it, then copy its connection and token with the button beside the switch.
+
+To write your own accessory page, see [Connector messages and rules](../../spec/orchestration/connector.md).

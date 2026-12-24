@@ -16,7 +16,7 @@ While CAL is active, a continuous visual servo keeps both mirrors pointed at the
 
 1. Confirm each camera has locked its marker — the input shows **✓** and dots sit on the marker.
 2. If you need to nudge a mirror off the servo's choice, drag on that eye's position pad to pin the mirror at the dragged pose; release to hand control back to the servo.
-3. When all three cameras are locked on a good pose, click **Capture**. It stays disabled (**Capture**) until the controller is connected and all three cameras report a detection. A marker that is not centred in the Left or Right view is refused, because the fit pairs the mirror voltage with the marker at the image centre.
+3. When all three cameras are locked on a good pose, click **Capture**. It stays disabled (**Capture**) until the controller is connected and all three cameras report a detection. A marker that is not centred in the Left or Right view is refused, because the fit pairs the mirror voltage with the marker at the image centre. The reason stands in red below the button.
 4. Each capture is added to the records list in the center column, labelled with an index and the center camera's measured angle, for example `[03] X 1.20°, Y -0.45°`.
 5. Move the target (and let the mirrors re-track, or drag them) to a new pose and capture again. Spread the poses across the mirrors' working range — the wider the spread, the better the fit.
 6. To drop a record, click the trash icon on its row. **Clear** removes all records and is disabled when the list is empty.
@@ -24,14 +24,16 @@ While CAL is active, a continuous visual servo keeps both mirrors pointed at the
 
 > **Tip — measured fovea↔wide zoom.** Each capture also measures the fovea↔wide magnification the [Disparity Scope](./disparity-scope.md)'s "Auto" zoom uses. It is taken from the **wide (Center) camera's view of the side markers** — the same physical markers the Left/Right foveae track — so captures where the Center camera can also see both side markers give the best measurement. When the Center camera can't see a side marker, the app falls back to its view of the center marker (which is why the recorded marker sizes matter). Calibrations captured before this feature simply carry no measured zoom, and the scope's Auto mode falls back to 1× until you set a zoom manually.
 
-**Collect poses with a pan-tilt platform**
+#### Collect poses with a pan-tilt platform
 
-If the rig sits on a motorized pan-tilt platform whose web page is connected to FoveaCam, the platform can collect the poses for you. The markers stay still and the platform turns the rig.
+If the rig sits on a motorized pan-tilt platform whose web page is [connected to FoveaCam](./connector.md), the platform can collect the poses for you. The markers stay still and the platform turns the rig. The controls are below the **Capture** button; the target symbol there is blue while a platform is connected. Hover over a greyed-out button to see what is missing.
 
 1. Turn the platform until all three markers are centred with the mirrors at rest, and zero it there.
-2. Start **findLimits** from the platform page. The platform steps outwards until a mirror cannot follow or a marker is lost, then returns to centre.
-3. Start **runZigzag** with a number of columns and rows, for example 5 by 5. Points that fail are skipped and reported.
+2. Click **Limits**. The platform steps outwards until a mirror cannot follow or a marker is lost, then returns to centre. The map shows the box of angles it found.
+3. Set the number of columns and rows and click **Grid**. The platform visits the points row by row. Green points are sampled. A red cross is a point that failed and was skipped; hover over it for the reason.
 4. Review the records, then **Finalize** as usual.
+
+The degree field is the largest single move. Make it smaller if the eyes lose the markers between points. While a sequence runs, its button stops it; the samples taken so far stay. The platform's page can start the same two steps, and the map then shows them too.
 
 When you have a good spread of poses, click **Finalize**. This fits both the Left and Right regressions and advances to the FIN step. **Finalize** is disabled until you have at least one record.
 

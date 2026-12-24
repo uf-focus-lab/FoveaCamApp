@@ -56,7 +56,7 @@ The title bar shows **FoveaCam Duo** followed by the app's name (for example, `F
 
 On the right side of the bar are these controls (present in every app, though some are inactive where an app does not support them):
 
-- **Connector** plug — accessories and other programs that control the app. Hollow is off, solid is on, blue with a number means that many accessories are connected. Click it to switch the connector on, copy its address, see what is connected and read the log of every operation. See [Connector](../workflows/telemetry.md).
+- **Connector** plug — accessories and other programs that control the app. Hollow is off, solid is on, blue with a number means that many accessories are connected. Click it to switch the connector on, copy its address, see what is connected and read the log of every operation. See [Connector](../workflows/connector.md).
 - **Record** button — a circle outline. See [Recording](#recording).
 - **Capture** button (camera icon, tooltip **Capture preview**) — opens or closes the app's capture-preview sub-window. It is greyed out and unclickable in apps that do not offer single-shot capture. See [Capture](#capture).
 - **TeleCanvas** button (television icon, tooltip **Open TeleCanvas window**) — opens the **TeleCanvas** window, which casts the app's projection overlay (calibration markers and the like) to a secondary display, tablet, or TV. See [Settings › TeleCanvas](../workflows/settings.md#telecanvas) for the two ways it can send that image (push to a remote server, or serve its own).
