@@ -46,14 +46,6 @@ RecorderStream::RecorderStream(RecorderConfig cfg)
       cfg_.telemetrySchemaData.size());
   telemetryChannelId_ = writer_.registerChannel(
       telSchema, cfg_.telemetryTopic, cfg_.telemetryEncoding, {});
-  if (!cfg_.externalTelemetryTopic.empty()) {
-    const uint16_t schema = writer_.registerSchema(
-        cfg_.externalTelemetrySchemaName, cfg_.schemaEncoding,
-        reinterpret_cast<const uint8_t *>(cfg_.externalTelemetrySchemaData.data()),
-        cfg_.externalTelemetrySchemaData.size());
-    externalTelemetryChannelId_ = writer_.registerChannel(
-        schema, cfg_.externalTelemetryTopic, cfg_.telemetryEncoding, {});
-  }
   thread_ = std::thread([this] { writerMain(); });
 }
 
@@ -214,30 +206,6 @@ void RecorderStream::appendTelemetry(uint32_t seq, int64_t logTimeNs,
   cv_.notify_one();
 }
 
-bool RecorderStream::appendExternalTelemetry(std::string payloadJson) {
-  constexpr size_t maxDocumentBytes = 1024 * 1024;
-  constexpr size_t maxPendingBytes = 8 * maxDocumentBytes;
-  std::scoped_lock lock(m_);
-  if (finalizing_ || cfg_.externalTelemetryTopic.empty())
-    return false;
-  const uint32_t seq = externalTelemetrySeq_++;
-  const size_t bytes = sizeof(Item) + payloadJson.size();
-  if (payloadJson.size() > maxDocumentBytes ||
-      externalTelemetryBytes_ + bytes > maxPendingBytes) {
-    ++externalTelemetryDropped_;
-    return false;
-  }
-  Item item;
-  item.kind = ItemKind::ExternalTelemetry;
-  item.text = std::move(payloadJson);
-  item.seq = seq;
-  item.logTimeNs = Arv::steadyNowNs();
-  externalTelemetryBytes_ += bytes;
-  queue_.push_back(std::move(item));
-  cv_.notify_one();
-  return true;
-}
-
 // ---- the producer-thread tap body -------------------------------------------
 
 void RecorderStream::ingest(Stream &s, const void *data,
@@ -365,11 +333,8 @@ void RecorderStream::writeItem(Item &item) {
     }
     break;
   }
-  case ItemKind::Telemetry:
-  case ItemKind::ExternalTelemetry: {
-    const auto channelId = item.kind == ItemKind::Telemetry
-        ? telemetryChannelId_ : externalTelemetryChannelId_;
-    writer_.addMessage(channelId, item.seq,
+  case ItemKind::Telemetry: {
+    writer_.addMessage(telemetryChannelId_, item.seq,
                        static_cast<uint64_t>(item.logTimeNs),
                        static_cast<uint64_t>(item.logTimeNs),
                        reinterpret_cast<const uint8_t *>(item.text.data()),
@@ -421,8 +386,6 @@ void RecorderStream::writerMain() {
       queue_.pop_front();
       if (item.kind == ItemKind::Frame)
         --item.stream->pending;
-      else if (item.kind == ItemKind::ExternalTelemetry)
-        externalTelemetryBytes_ -= sizeof(Item) + item.text.size();
       writerBusy_.store(true, std::memory_order_relaxed);
     }
     if (item.kind == ItemKind::Finalize) {
@@ -433,11 +396,7 @@ void RecorderStream::writerMain() {
       try {
         char buf[32];
         std::snprintf(buf, sizeof(buf), "%g", item.durationSec);
-        MetaMap metadata{{"durationSec", buf}};
-        // finalizing_ forbids all new admissions before the marker is queued.
-        if (!cfg_.externalTelemetryTopic.empty())
-          metadata.emplace_back("externalTelemetryDropped", std::to_string(externalTelemetryDropped_));
-        writer_.addMetadata(cfg_.finalizeMetaName, metadata);
+        writer_.addMetadata(cfg_.finalizeMetaName, {{"durationSec", buf}});
         result.stats = writer_.end();
       } catch (const std::exception &e) {
         fail(e.what());
@@ -496,7 +455,6 @@ void RecorderStream::fail(const std::string &reason) {
       --item.stream->pending;
     }
   queue_.clear();
-  externalTelemetryBytes_ = 0;
 }
 
 // ---- finalize / abort --------------------------------------------------------
