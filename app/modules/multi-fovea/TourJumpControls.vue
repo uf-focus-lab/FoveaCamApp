@@ -29,11 +29,11 @@ const flown = computed(() => `Mean gap flown · largest predicted path distortio
 <template>
   <div class="tour-jump">
     <label :title="`Jump · one window closing to the next opening, ms · empty is auto · shorter distorts the path more\n${flown}: ${achieved}`">
-      Jump <input v-model.number="jump" type="number" min="0" :max="TOUR_JUMP_MAX_MS" step="0.5" placeholder="auto"
+      Jump <input v-model.lazy.number="jump" type="number" min="0" :max="TOUR_JUMP_MAX_MS" step="0.5" placeholder="auto"
         aria-label="Jump, ms, empty is auto"><span class="unit">ms</span>
     </label>
     <label title="Quality · share of the settled gap kept · 1 settles fully, 0 opens each window as the last closes">
-      Q <input v-model.number="quality" type="number" :min="TOUR_QUALITY.min" :max="TOUR_QUALITY.max" step="0.05"
+      Q <input v-model.lazy.number="quality" type="number" :min="TOUR_QUALITY.min" :max="TOUR_QUALITY.max" step="0.05"
         aria-label="Jump quality">
     </label>
     <span class="achieved" :title="flown">{{ achieved }}</span>

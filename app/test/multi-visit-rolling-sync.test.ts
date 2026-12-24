@@ -194,7 +194,7 @@ it("retries a rejected start only on request, respects a stop, and starts when t
   expect(requests[2].name).toBe("startRolling");
 });
 
-it("sends disabled and empty rosters and drops queued work on unmount", async () => {
+it("sends disabled and empty rosters, and nothing more after unmount", async () => {
   const { requests, targets, unmount } = setup();
   targets.value.forEach(t => { t.enabled = false; });
   await nextTick();
@@ -206,9 +206,10 @@ it("sends disabled and empty rosters and drops queued work on unmount", async ()
   targets.value.push(rigTargets()[0]);
   await nextTick();
   unmount();
+  expect(requests[2]).toMatchObject({ name: "updateRolling", targets: rigTargets().slice(0, 1) });
   requests[1].resolve({ ok: true });
   await vi.advanceTimersByTimeAsync(100);
-  expect(requests).toHaveLength(2);
+  expect(requests).toHaveLength(3);
 });
 
 it("does not re-arm when an external stop overtakes a queued update", async () => {
@@ -264,4 +265,29 @@ it("adopts a server-resolved auto eye and acknowledges the normalized roster wit
   await nextTick();
   expect(pending(targets.value[0])).toBe(false);
   expect(requests).toHaveLength(1);
+});
+
+it("sends the last edit as the window closes, once, and never starts a tour by closing", async () => {
+  const { targets, requests, telemetry, unmount } = setup();
+  targets.value[0].label = "First";
+  await nextTick();
+  targets.value[0].label = "Second";
+  await nextTick();
+  targets.value[0].label = "Last";
+  unmount();
+  expect(requests.map(r => [r.name, r.targets[0].label])).toEqual([["updateRolling", "First"], ["updateRolling", "Last"]]);
+  requests.forEach(r => r.resolve({ ok: true }));
+  await vi.runAllTimersAsync();
+  expect(requests).toHaveLength(2);
+  expect(telemetry.rolling.phase).toBe("running");
+
+  const idle = setup(status(rigTargets(), 1, "idle"));
+  const before = idle.requests.length;
+  idle.targets.value[0].label = "Edited";
+  idle.unmount();
+  expect(idle.requests).toHaveLength(before);
+
+  const settled = setup();
+  settled.unmount();
+  expect(settled.requests).toHaveLength(0);
 });

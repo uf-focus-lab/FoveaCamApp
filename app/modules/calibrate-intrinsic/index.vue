@@ -211,9 +211,9 @@ const pendingWrites = usePendingWrites();
       <template v-if="state.method === 'CHECKER'">
         <ConfigEntry>
           Pattern Size: W
-          <input v-model.number="pattern_w" style="width: 2ch" />
+          <input v-model.lazy.number="pattern_w" style="width: 2ch" />
           &times; H
-          <input v-model.number="pattern_h" style="width: 2ch" />
+          <input v-model.lazy.number="pattern_h" style="width: 2ch" />
           -&gt; {{ telemetry.detection?.points.length ?? 0 }} corners
         </ConfigEntry>
         <RangeSlider v-model.number="pattern_size_mm" :min="1" :max="50" :step="1" style="max-width: 40ch">

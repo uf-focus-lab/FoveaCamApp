@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
-import { computed, onScopeDispose, ref, shallowRef, toRaw, watch, type Ref } from "vue";
+import { computed, ref, shallowRef, toRaw, watch, type Ref } from "vue";
 import type { Session } from "@lib/orchestrator/client";
 import { deepEqual } from "@lib/store-patch";
+import { flushOnClose } from "@src/composables/liveInput";
 import { steady } from "@src/composables/steady";
 import { STEERING_TIMEOUT_MS, type SteeringInput, type MultiFoveaContract } from "./contract";
 import type { TargetDefinition } from "./planner/targets";
@@ -26,7 +27,14 @@ export function useRollingSync(
   let queued = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
-  onScopeDispose(() => { closed = true; clearTimeout(timer); });
+  flushOnClose(() => {
+    if (closed) return;
+    closed = true;
+    clearTimeout(timer);
+    // The last edit leaves without its spacing. A tour that is not running is not started by closing.
+    if (ready.value && telemetry.rolling.phase === "running" && (queued || !deepEqual(targets.value, latest)))
+      void session.call("updateRolling", { targets: snapshot(targets.value) }).catch(() => {});
+  });
 
   const applied = steady(() => telemetry.rolling.targets);
   function pending(target: TargetDefinition) {

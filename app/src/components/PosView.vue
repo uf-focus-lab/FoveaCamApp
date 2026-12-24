@@ -133,6 +133,7 @@ function untrack() {
   drag.value = false;
   window.removeEventListener("mousemove", trackUntilRelease);
   window.removeEventListener("mouseup", trackUntilRelease);
+  window.removeEventListener("blur", untrack);
   select.flush();
   emit("select", null);
 }
@@ -142,6 +143,7 @@ function track(e: MouseEvent) {
   drag.value = true;
   window.addEventListener("mousemove", trackUntilRelease);
   window.addEventListener("mouseup", trackUntilRelease);
+  window.addEventListener("blur", untrack);
   trackUntilRelease(e);
 }
 function abandon() {

@@ -1,9 +1,9 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
-import { onBeforeUnmount, reactive } from "vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import type { Session } from "@lib/orchestrator/client";
-import type { MultiFoveaContract, WideControl } from "./contract";
+import type { MultiFoveaContract } from "./contract";
+import { useWideEdits } from "./wide-edits";
 
 const props = defineProps<{ session: Session<MultiFoveaContract> }>();
 const { telemetry } = props.session;
@@ -12,33 +12,7 @@ const fields = [
   { key: "gainDb", label: "Wide gain", unit: "dB", digits: 1, step: 0.5 },
   { key: "exposureUs", label: "Wide exposure", unit: "µs", digits: 0, step: 100 },
 ] as const;
-const edits = reactive<Partial<Record<WideControl, number>>>({});
-let timer: ReturnType<typeof setTimeout>;
-let sending = false;
-let closed = false;
-
-function edit(key: WideControl, value: number) {
-  edits[key] = value;
-  clearTimeout(timer);
-  timer = setTimeout(flush, 140);
-}
-
-async function flush() {
-  if (sending || closed) return;
-  sending = true;
-  try {
-    for (const { key } of fields) {
-      const value = edits[key];
-      if (value === undefined || closed) continue;
-      await props.session.call("setWideControl", { key, value }).catch(() => {});
-      if (edits[key] === value) delete edits[key];
-    }
-  } finally {
-    sending = false;
-    if (Object.keys(edits).length) void flush();
-  }
-}
-onBeforeUnmount(() => { closed = true; clearTimeout(timer); });
+const { edits, edit } = useWideEdits((key, value) => props.session.call("setWideControl", { key, value }));
 </script>
 
 <template>

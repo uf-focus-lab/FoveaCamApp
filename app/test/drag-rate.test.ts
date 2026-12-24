@@ -118,6 +118,24 @@ it.each(surfaces)("$name unmounted mid-drag sends its last value", async ({ load
   expect([...listeners.values()].every(set => set.size === 0)).toBe(true);
 });
 
+it.each(surfaces)("$name lets go when the window loses focus mid-drag", async ({ load, props, press, move, value, end, final }) => {
+  const { default: Surface } = await load();
+  const sent: unknown[] = [];
+  const { app, find } = await mount(Surface, () => ({ ...props,
+    [value]: (v: unknown) => { sent.push(v); }, ...end && { [end]: () => { sent.push(null); } } }));
+  find(press).props[press](pointer(0));
+  for (const ms of [1000, 5000]) fire(move, pointer(ms));
+  fire("blur", {});
+  if (end || value === "onSelect") expect(sent.at(-1)).toBeNull();
+  const last = sent.filter(v => v !== null).at(-1);
+  expect(typeof last === "number" ? last : (last as { x: number }).x).toBeCloseTo(final, 6);
+  const count = sent.length;
+  fire(move, pointer(2000));
+  runFrame();
+  expect(sent.length).toBe(count);
+  app.unmount();
+});
+
 it("UiPosView adds up fine arrow steps while the mirror's reading is unchanged", async () => {
   const { default: Pad } = await import("@src/ui/UiPosView.vue");
   const xs: number[] = [];

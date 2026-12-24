@@ -124,11 +124,11 @@ function toMat(H: number[]) {
       <MarkerTargetInputs :session="session" role="C" :detected="!!telemetry.detection.C" width="8ch" />
       <ConfigEntry>
         <span>Marker Size (mm):</span>
-        <input type="number" step="1" style="width: 8ch" v-model.number="app_config.cal_marker_size_mm" />
+        <input type="number" step="1" style="width: 8ch" v-model.lazy.number="app_config.cal_marker_size_mm" />
       </ConfigEntry>
       <ConfigEntry>
         <span>Marker Zoom:</span>
-        <input type="number" step="0.1" style="width: 8ch" v-model.number="marker_zoom" />
+        <input type="number" step="0.1" style="width: 8ch" v-model.lazy.number="marker_zoom" />
       </ConfigEntry>
     </div>
     <div class="view">

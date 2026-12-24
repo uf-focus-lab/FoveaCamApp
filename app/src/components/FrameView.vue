@@ -392,6 +392,7 @@ function untrack() {
   drag.value = false;
   window.removeEventListener("mousemove", trackUntilRelease);
   window.removeEventListener("mouseup", trackUntilRelease);
+  window.removeEventListener("blur", untrack);
   steer.flush();
   emit("update:modelValue", null);
 }
@@ -400,6 +401,7 @@ function track(e: MouseEvent) {
   drag.value = true;
   window.addEventListener("mousemove", trackUntilRelease);
   window.addEventListener("mouseup", trackUntilRelease);
+  window.addEventListener("blur", untrack);
   trackUntilRelease(e);
 }
 onBeforeUnmount(() => { if (drag.value) untrack(); });

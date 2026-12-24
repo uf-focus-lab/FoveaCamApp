@@ -58,6 +58,22 @@ describe("frameLatest", () => {
     expect(sent).toEqual([1, 2]);
   });
 
+  it("sends the pending value as the window closes", () => {
+    const closing: (() => void)[] = [];
+    vi.stubGlobal("window", { addEventListener: (_: string, fn: () => void) => closing.push(fn),
+      removeEventListener: (_: string, fn: () => void) => closing.splice(closing.indexOf(fn), 1) });
+    const sent: number[] = [];
+    const scope = effectScope();
+    const input = scope.run(() => frameLatest<number>(v => sent.push(v)))!;
+    input.push(1);
+    input.push(2);
+    closing[0]();
+    expect(sent).toEqual([1, 2]);
+    scope.stop();
+    expect(sent).toEqual([1, 2]);
+    expect(closing).toEqual([]);
+  });
+
   it("sends the pending value of a window whose frames stop", async () => {
     vi.useFakeTimers();
     const sent: number[] = [];

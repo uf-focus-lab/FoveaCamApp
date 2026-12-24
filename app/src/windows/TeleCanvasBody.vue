@@ -143,7 +143,7 @@ async function copy(u: string) {
     <section v-if="!isHost">
       <label class="row" title="The app's windows push their projection to this remote TeleCanvas server. Empty = disabled.">
         <span class="label">Server URL</span>
-        <input type="text" v-model="url" :class="{ invalid: urlInvalid }" placeholder="empty = disabled" />
+        <input type="text" v-model.lazy="url" :class="{ invalid: urlInvalid }" placeholder="empty = disabled" />
       </label>
     </section>
 

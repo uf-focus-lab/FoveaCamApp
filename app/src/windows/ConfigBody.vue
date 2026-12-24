@@ -692,9 +692,9 @@ onUnmounted(() => {
         <input
           type="text"
           :class="{ invalid: !saveDirValid }"
-          v-model="default_save_dir"
+          v-model.lazy="default_save_dir"
           placeholder="auto (external drive or ~/Downloads)"
-          @input="checkSaveDir"
+          @change="checkSaveDir"
         />
       </label>
 
@@ -723,7 +723,7 @@ onUnmounted(() => {
         <input
           type="text"
           :class="{ invalid: teleUrlInvalid }"
-          v-model="tele_canvas_url"
+          v-model.lazy="tele_canvas_url"
           placeholder="empty = disabled"
         />
       </label>
@@ -731,7 +731,7 @@ onUnmounted(() => {
       <label v-else class="row" title="Open a listed URL on a TV or tablet on the same network to see the live projection. Applies live.">
         <span class="label">TeleCanvas server port</span>
         <span class="field">
-          <input type="number" step="1" min="1" max="65535" v-model.number="tele_canvas_port" />
+          <input type="number" step="1" min="1" max="65535" v-model.lazy.number="tele_canvas_port" />
         </span>
       </label>
       <ul v-if="teleIsHost && teleStatus.listening && teleStatus.urls.length" class="tele-urls">
@@ -751,7 +751,7 @@ onUnmounted(() => {
       <label class="row" title="Applies live to open Extrinsic / Drift calibration windows.">
         <span class="label">Calibration marker size</span>
         <span class="field">
-          <input type="number" step="1" min="1" v-model.number="cal_marker_size_mm" />
+          <input type="number" step="1" min="1" v-model.lazy.number="cal_marker_size_mm" />
           <span class="unit">mm</span>
         </span>
       </label>
@@ -764,7 +764,7 @@ onUnmounted(() => {
             step="0.01"
             min="0.1"
             max="2"
-            v-model.number="cal_marker_ratio"
+            v-model.lazy.number="cal_marker_ratio"
           />
           <span class="unit">×</span>
         </span>
@@ -870,7 +870,7 @@ onUnmounted(() => {
                 step="0.1"
                 min="0"
                 :value="zoomOf(selectedTripleKey)"
-                @input="
+                @change="
                   (ev) =>
                     setZoom(selectedTripleKey!, Number((ev.target as HTMLInputElement).value))
                 "
@@ -890,7 +890,7 @@ onUnmounted(() => {
                 step="1"
                 min="0"
                 :value="baselineOf(selectedTripleKey)"
-                @input="
+                @change="
                   (ev) =>
                     setBaseline(
                       selectedTripleKey!,
@@ -914,7 +914,7 @@ onUnmounted(() => {
                 min="0"
                 max="20"
                 :value="settleMsOf(selectedTripleKey)"
-                @input="
+                @change="
                   (ev) =>
                     setSettleMs(
                       selectedTripleKey!,

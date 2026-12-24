@@ -6,6 +6,16 @@ import { computed, getCurrentScope, onScopeDispose, readonly, ref, shallowRef, w
 /** A window that is hidden or covered mid-gesture stops its frames: the pending value leaves by then. */
 const FRAME_TIMEOUT_MS = 100;
 
+/** Run `flush` when the control unmounts or its window closes, whichever comes first. */
+export function flushOnClose(flush: () => void) {
+  const page = typeof window === "undefined" || !window.addEventListener ? undefined : window;
+  page?.addEventListener("pagehide", flush);
+  onScopeDispose(() => {
+    page?.removeEventListener("pagehide", flush);
+    flush();
+  });
+}
+
 /** Forward the first value at once, then the newest one at each animation frame.
  *  Call `flush` before a gesture's release so the last value precedes it. */
 export function frameLatest<T>(send: (value: T) => void) {
@@ -38,8 +48,7 @@ export function frameLatest<T>(send: (value: T) => void) {
     schedule();
     flush();
   }
-  // Unmounted mid-gesture: the last value still lands.
-  if (getCurrentScope()) onScopeDispose(flush);
+  if (getCurrentScope()) flushOnClose(flush);
   return { push, flush };
 }
 

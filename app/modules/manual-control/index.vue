@@ -29,7 +29,8 @@ import SingleSelect, {
 import { isEmpty, radians } from "@lib/util";
 import Capture from "@src/capture";
 import Recording from "@src/record";
-import { manualControl, type VoltPreviewQuery, type VoltPair } from "./contract";
+import { manualControl } from "./contract";
+import { useSetpointVolts } from "./setpoint-volts";
 import StreamView from "@src/components/StreamView.vue";
 import "@src/ui/controls.css";
 import { refusalTitle } from "@src/components/controller-status";
@@ -172,25 +173,11 @@ watch(setpoint_item, (item) => {
   }
 });
 
-// Batch volt preview for every set-point (the `Line2D` trace) — resolved
-// server-side (needs calibration), so async-refreshed, not a computed.
-const setpoint_volts = ref<VoltPair[]>([]);
-watch(
-  () => [points.output, state.verge, state.shift, telemetry.baseline] as const,
-  async () => {
-    const { output } = points;
-    if (!Array.isArray(output)) {
-      setpoint_volts.value = [];
-      return;
-    }
-    const queries: VoltPreviewQuery[] = output.map(([x, y, d, s]) => ({
-      value: { x: radians(x), y: radians(y) },
-      distance_mm: isEmpty(d) ? undefined : d * 1000,
-      shift_deg: isEmpty(s) ? undefined : s,
-    }));
-    setpoint_volts.value = await session.call("previewVolts", queries);
-  },
-  { deep: true, immediate: true },
+// Volt preview of every set-point (the `Line2D` trace), resolved server-side (needs calibration).
+const setpoint_volts = useSetpointVolts(
+  () => (Array.isArray(points.output) ? points.output : null),
+  () => [state.verge, state.shift, telemetry.baseline],
+  (queries) => session.call("previewVolts", queries),
 );
 
 const distance = computed(() =>
@@ -419,7 +406,7 @@ window.addEventListener("keydown", (e) => {
       <ConfigEntry>
         <label>
           <span>Zoom</span>
-          <input v-model.number="state.zoom" style="width: 4ch" />
+          <input v-model.lazy.number="state.zoom" style="width: 4ch" />
         </label>
         <span>|</span>
         <label>
