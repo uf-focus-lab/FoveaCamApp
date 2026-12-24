@@ -65,6 +65,10 @@ constexpr uint64_t REF_KEEP_US = 5'000'000;
 // deadline; one silent this long past it lost its record on the wire.
 constexpr uint64_t RECORD_WAIT_US = 1'000'000;
 constexpr uint32_t TRIGGER_FREEZE_US = 1000;
+// A replaced request keeps its triggers opening this soon past the freeze:
+// a chunk still in flight could hold back their withdrawal, or the triggers
+// that take their place.
+constexpr uint32_t HANDOVER_US = 20'000;
 // How far a trigger's open may lie past its window's: triggers sharing an
 // open move on by 1 µs each.
 constexpr uint64_t OPEN_NUDGE_US = 8;
@@ -551,6 +555,9 @@ struct Stream::Planner {
     uint32_t issued = 0;
     // Its lanes were on their path at a slot, and have not faulted since.
     bool started = false;
+    // A trigger of it went to the controller: until then a slot it is too
+    // late for is passed over, and it starts at the next.
+    bool sent = false;
   };
 
   Stream &s;
@@ -1232,13 +1239,6 @@ struct Stream::Planner {
       next();
   }
 
-  void acceptVisits(std::vector<VisitRequest> list, bool repeatTour, Jumps tourJumps) {
-    visitTable = std::move(list);
-    jumps = tourJumps;
-    if (tour)
-      tour->setJumps(jumps);
-    for (auto &l : lanes)
-      if (l.lane) {
   // Whether the tour flies as planned: nothing asks its lanes to plan again
   // but track samples.
   bool flying() const {
@@ -1250,13 +1250,25 @@ struct Stream::Planner {
 
   // A repeating tour in flight goes on with the new list behind the visits it
   // has planned; any other list starts at the lanes' next splice.
-        l.lane->setQuality(jumps.quality);
+  void acceptVisits(std::vector<VisitRequest> list, bool repeatTour, Jumps tourJumps) {
     const bool succeeds = flying() && repeatTour && !list.empty();
+    visitTable = std::move(list);
+    jumps = tourJumps;
+    if (tour)
+      tour->setJumps(jumps);
+    for (auto &l : lanes)
+      if (l.lane) {
+        l.lane->setQuality(jumps.quality);
         l.lane->setScanTurns(false);
       }
     resumable = false;
     visitGen++;
     rotation = 0;
+    if (succeeds) {
+      tour->succeed(rotatedVisits());
+      return newTour();
+    }
+    visitsRequested = true;
     repeat = repeatTour;
     touring = !visitTable.empty();
     for (auto &l : lanes) {
@@ -1264,22 +1276,10 @@ struct Stream::Planner {
       l.retracks.clear();
       clearFault(l);
       l.replan = l.reapply = true;
-    if (succeeds) {
-      tour->succeed(rotatedVisits());
-      return newTour();
-    }
-    visitsRequested = true;
       retrackOnly = false;
     }
   }
 
-  // The first open of a request issued now.
-  uint64_t firstOpen(const ExposeRequest &r) {
-    if (r.atNs)
-      return uint64_t(std::max(0.0, s.clock_.toController(*r.atNs)));
-    const double n = now();
-    uint64_t land = uint64_t(n) + leadUs;
-    for (int e = 0; e < 2; e++)
   void newTour() {
     for (LaneCtl &l : lanes) {
       l.applied = {};
@@ -1290,6 +1290,13 @@ struct Stream::Planner {
     }
   }
 
+  // The first open of a request issued now.
+  uint64_t firstOpen(const ExposeRequest &r) {
+    if (r.atNs)
+      return uint64_t(std::max(0.0, s.clock_.toController(*r.atNs)));
+    const double n = now();
+    uint64_t land = uint64_t(n) + leadUs;
+    for (int e = 0; e < 2; e++)
       if (eyesOf(r.cameras) & (1 << e))
         land = std::max(land, lanes[e].lane->landing(n + leadUs) + commandLead());
     return land + r.afterSettleUs;
@@ -1304,8 +1311,8 @@ struct Stream::Planner {
                          return other.second.started && other.second.request.cameras == r.cameras;
                        });
       for (const uint64_t replaced : r.replaces)
-        cancelExposure(replaced);
-      // Triggers of replaced requests already on the controller still fire.
+        cancelExposure(replaced, HANDOVER_US);
+      // Triggers kept from replaced requests still fire.
       for (const Trigger &t : triggerPlan)
         if ((t.cameras & r.cameras) && !repeats.count(t.requestId))
           repeat.fromUs = std::max(repeat.fromUs, t.openUs + t.pulseUs + readoutOf(t.cameras & r.cameras));
@@ -1401,7 +1408,7 @@ struct Stream::Planner {
         const uint64_t open = r.anchorUs + uint64_t(r.nextSlot) * q.everyUs;
         if (double(open) >= n + REPEAT_HORIZON_US)
           break;
-        if (double(open) < n + leadUs || open < r.fromUs) {
+        if (double(open) < now() + leadUs || open < r.fromUs) {
           r.nextSlot++;
           continue;
         }
@@ -1453,9 +1460,9 @@ struct Stream::Planner {
   }
 
   // Drops the triggers of `cameras` (or of request `requestId`) that are
-  // not frozen on the controller yet.
-  template <class Match> void dropTriggers(Match match, bool report) {
-    const double cut = now() + leadUs + TRIGGER_FREEZE_US;
+  // not frozen on the controller yet, `keptUs` past the freeze.
+  template <class Match> void dropTriggers(Match match, bool report, uint32_t keptUs = 0) {
+    const double cut = now() + leadUs + TRIGGER_FREEZE_US + keptUs;
     for (auto it = triggerPlan.begin(); it != triggerPlan.end();) {
       if (double(it->openUs) < cut || !match(*it)) {
         ++it;
@@ -1467,9 +1474,9 @@ struct Stream::Planner {
     }
   }
 
-  void cancelExposure(uint64_t requestId) {
+  void cancelExposure(uint64_t requestId, uint32_t keptUs = 0) {
     repeats.erase(requestId);
-    dropTriggers([&](const Trigger &t) { return t.requestId == requestId; }, false);
+    dropTriggers([&](const Trigger &t) { return t.requestId == requestId; }, false, keptUs);
   }
 
   // Whether motion already planned breaks a new exposure window: a tracked
@@ -3342,6 +3349,16 @@ struct Stream::Planner {
     fired[id] = std::move(t);
   }
 
+  // Whether `t` is a slot its repeating request may pass over, not started yet.
+  bool passOver(const Trigger &t) {
+    const auto r = repeats.find(t.requestId);
+    if (r == repeats.end() || r->second.sent)
+      return false;
+    if (r->second.issued)
+      r->second.issued--;
+    return true;
+  }
+
   void retireTriggers(double n) {
     while (!triggerQueue.empty() && double(triggerQueue.front().openUs) + 500 < n &&
            !(triggerInFlight && queueBase >= inFlightFirst)) {
@@ -3358,7 +3375,7 @@ struct Stream::Planner {
         const bool queued = sent(*it) || std::any_of(fired.begin(), fired.end(), [&](const auto &f) {
                               return f.second.key == key;
                             });
-        if (!queued)
+        if (!queued && !passOver(*it))
           failLocally(*it, Status::Late);
         it = triggerPlan.erase(it);
       } else {
@@ -3414,15 +3431,19 @@ struct Stream::Planner {
       return std::any_of(fired.begin(), fired.end(),
                          [&](const auto &f) { return inside(t, f.second, OPEN_NUDGE_US); });
     };
-    std::vector<uint64_t> late;
+    std::vector<uint64_t> late, passed;
     for (const Trigger &t : triggerPlan) {
       if (std::any_of(triggerQueue.begin(), triggerQueue.begin() + long(frozen),
                       [&](const Trigger &q) { return q.key == t.key; }) ||
           std::any_of(fired.begin(), fired.end(),
                       [&](const auto &f) { return f.second.key == t.key; }))
         continue;
-      if ((frozen && t.openUs <= floor) || blocked(t))
-        late.push_back(t.key);
+      if ((frozen && t.openUs <= floor) || blocked(t)) {
+        if (passOver(t))
+          passed.push_back(t.key);
+        else
+          late.push_back(t.key);
+      }
       else
         desired.push_back(&t);
     }
@@ -3448,6 +3469,9 @@ struct Stream::Planner {
           triggerPlan.erase(it);
           break;
         }
+    std::erase_if(triggerPlan, [&](const Trigger &t) {
+      return std::find(passed.begin(), passed.end(), t.key) != passed.end();
+    });
   }
 
   void sendTriggers(uint32_t firstId, std::vector<Trigger> chunk,
@@ -3455,6 +3479,9 @@ struct Stream::Planner {
     Packet::TriggersHeader head{};
     head.count = uint8_t(items.size());
     head.first_id = firstId;
+    for (const Trigger &t : chunk)
+      if (const auto r = repeats.find(t.requestId); r != repeats.end())
+        r->second.sent = true;
     triggerInFlight = true;
     inFlightFirst = firstId;
     inFlight = chunk;

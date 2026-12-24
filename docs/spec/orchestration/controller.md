@@ -542,11 +542,15 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   through them until a lane faults, and `residualRad` is measured from the
   path asked for instead of the planned transfer. Such a request beside
   another of its cameras that has started, starts at once. `replaces` hands
-  over from older requests: their triggers not yet on the controller are
-  dropped, and the new slots begin after the rest.
+  over from older requests: their triggers opening more than 20 ms past the freeze are
+  dropped, and the new slots begin after the rest. Until one of its triggers
+  went to the controller, a slot a repeating request is too late for is passed
+  over without a record: the first exposure is the first slot it can take.
 - Per eye, `segments` is the commanded path and `atRise` / `atFall` the
-  command at the strobe edges; `intended` is the reference, target plus
-  shape, at the window's middle.
+  command at the strobe edges, a staircase of 50 µs ticks: on a moving path it
+  reads up to a tick's travel apart from visit to visit while `mirror` at the
+  same edge does not. `intended` is the reference, target plus shape, at the
+  window's middle.
 - `mirror`, like `poseAt(t).mirror`, is the modelled mirror: a plant's
   response to the command as sent, in magnitude and phase. With a mirror
   record it is the record's; the planner inverts that plant, so it matches
