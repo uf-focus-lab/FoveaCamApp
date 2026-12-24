@@ -96,7 +96,10 @@ import {
 import { pushHomography } from "core/Aravis";
 import type { ExposureRecord } from "core/Motion";
 import { createRawRecording } from "@orchestrator/raw-recording";
-import { blinkCodeTelemetry, captureTelemetryResource } from "@orchestrator/external-telemetry";
+import { captureAccessories } from "@orchestrator/accessories";
+import { connectorSaveDirectory } from "@orchestrator/save-directory";
+import { ConnectorError } from "@lib/connector/types";
+import { createConnectorCommands } from "./connector-commands";
 import {
   CAPTURE_RING_DEPTH,
   createCaptureHelper,
@@ -233,6 +236,8 @@ const START_LEAD_NS = 30_000_000n;
 
 /** Earliest a new repeating exposure opens after it is requested. */
 const EXPOSE_LEAD_NS = 10_000_000n;
+/** Allowance for the spread of frame timestamps around the exposure end. */
+const FRAME_STAMP_MARGIN_NS = 500_000n;
 
 /** No OK exposure for this many periods of the active run warns once. */
 const NO_OK_PERIODS = 2;
@@ -551,8 +556,11 @@ export default function mirrorLinkSession(
      *  interleave an apply with an in-flight restore. */
     const queueScanOp = createTriggerOpChain((e) => console.error("[mirror-link] scan op failed:", e));
 
+    let scanBlocked: string | null = null;
     function publishScanBlocked(status: MotionStatus | null): void {
-      s.telemetry({ scan_blocked: status && statusView(status) });
+      const view = status && statusView(status);
+      scanBlocked = view?.title ?? null;
+      s.telemetry({ scan_blocked: view });
     }
 
     /** Local mirror of the published `scan` readout (capture metadata reads it). */
@@ -566,6 +574,7 @@ export default function mirrorLinkSession(
     let readStreamFaults = (): StreamFaults => ({});
     let warnedMismatch = false;
     const lastOkNs: Partial<Record<Eye, bigint>> = {};
+    const lastOkTriggerNs: Partial<Record<Eye, bigint>> = {};
     /** The run's first record per eye: an exposure was due by then. */
     const firstRecordNs: Partial<Record<Eye, bigint>> = {};
     const lastRecord: Partial<Record<Eye, object>> = {};
@@ -576,6 +585,7 @@ export default function mirrorLinkSession(
       stalled = false;
       warnedNoOk = warnedMismatch = false;
       delete lastOkNs.L; delete lastOkNs.R;
+      delete lastOkTriggerNs.L; delete lastOkTriggerNs.R;
       delete firstRecordNs.L; delete firstRecordNs.R;
       delete lastRecord.L; delete lastRecord.R;
     }
@@ -606,6 +616,7 @@ export default function mirrorLinkSession(
       if (record.status === "Ok") {
         exposures.ok++;
         lastOkNs[side] = hostNowNs();
+        lastOkTriggerNs[side] = record.triggerNs ?? 0n;
         latenessUs = Number(record.triggerUs - record.plannedOpenUs);
         if (stalled) { stalled = false; publishPerf(); }
       } else if (record.status === "Late") exposures.late++;
@@ -1395,6 +1406,29 @@ export default function mirrorLinkSession(
       return !same(profiles, previous);
     }
 
+    /** The operator's or an accessory's settings for both eyes. */
+    function editScanProfiles(profiles: Record<Eye, ScanProfile>): void {
+      for (const side of EYES) {
+        for (const key of ZIGZAG_AMPLITUDE_KEYS) {
+          if (validGain(profiles?.[side]?.[key]) && profiles[side][key] !== profileZigzagAmplitudes[side][key])
+            zigzagAmplitudeManual[side][key] = true;
+        }
+      }
+      if (s.state.scan_synced) zigzagAmplitudeManual.R = { ...zigzagAmplitudeManual.L };
+      if (EYES.some(side => profiles?.[side]?.scan_amp !== profileAmplitudes[side])) amplitudeManual = true;
+      const fallback = scanProfileFromState(s.state);
+      const normalized = {
+        L: normalizeScanProfile(profiles?.L, { ...fallback, ...previousZigzagTiming.L }),
+        R: normalizeScanProfile(profiles?.R, { ...fallback, ...previousZigzagTiming.R }),
+      };
+      for (const side of EYES)
+        if (!isScanMode(normalized[side].scan_mode)) normalized[side].scan_mode = "ellipse";
+      if (s.state.scan_synced) normalized.R = scanProfileFromState(normalized.L);
+      acceptScanProfiles(normalized);
+      saveScan();
+      publishScanGeometry();
+    }
+
     function reconcileScanProfiles(): boolean {
       const profiles = s.state.scan_profiles;
       const left = normalizeScanProfile(s.state, profiles.L);
@@ -1410,6 +1444,12 @@ export default function mirrorLinkSession(
       } else acceptScanProfiles(withZigzagDefaults(s.state.scan_profiles, false));
       saveScan();
       publishScanGeometry();
+    }
+
+    function setScanLinked(linked: boolean, source: Eye): void {
+      if (linked === s.state.scan_synced) return;
+      s.setState("scan_synced", linked);
+      syncScanProfiles(linked, source);
     }
 
     const preferences = persistKeys(
@@ -1804,6 +1844,8 @@ export default function mirrorLinkSession(
         context_id: context.id,
       };
       let requested = afterSeq;
+      // A decoder frame can gather the exposures of a whole period.
+      const earliestNs = notBeforeNs()[side === "L" ? "left" : "right"] + usToNs(eye.applied.periodUs);
       return {
         side, count, afterSeq,
         unavailable: checker[side]?.ok ? undefined : "No detected checker cells at capture time",
@@ -1815,13 +1857,9 @@ export default function mirrorLinkSession(
           const readout = checker[side];
           const seq = readout?.source.seqExact;
           if (!readout?.ok || !seq || seq === requested) return null;
+          if (BigInt(readout.source.deviceTimestampExact ?? 0) < earliestNs) return null;
           requested = seq;
-          const external = captureTelemetryResource(blinkCodeTelemetry, "checker");
-          const [frame, telemetry] = await Promise.all([
-            node.worker.captureCheckerFrame(side, context.id, seq),
-            external,
-          ]);
-          return frame && telemetry ? { ...frame, externalTelemetry: telemetry.snapshot } : frame;
+          return node.worker.captureCheckerFrame(side, context.id, seq);
         },
       };
     }
@@ -1979,6 +2017,23 @@ export default function mirrorLinkSession(
     /** One capture shot. IDENTITY homographies and a full-frame rect: a frame
      *  that integrated a stretch of the path has no single pose to warp against,
      *  and the un-warped ring IS the thing being debugged (spec §capture). */
+    /** Frames stamped from here on started exposing after now, on the eyes' current program.
+     *  A frame is stamped when its exposure ends. */
+    function notBeforeNs(): Record<"left" | "right" | "center", bigint> {
+      const t = triple!, from = hostNowNs();
+      const after = (startNs: bigint, exposureUs: number) => startNs + usToNs(exposureUs) + FRAME_STAMP_MARGIN_NS;
+      const free = (camera: CameraLease["camera"]) => after(from, safeGain(() => camera.exposure, 0));
+      const eye = (side: Eye) => {
+        const flying = run?.eyes[side];
+        if (!flying) return free(t.leases[side].camera);
+        const { applied, timing, settledAtNs } = flying;
+        const exposureUs = timing.exposure_mode === "TriggerWidth"
+          ? Math.max(...applied.windows.map(w => w.pulseUs)) : timing.exposure_us;
+        return after(settledAtNs > from ? settledAtNs : from, exposureUs);
+      };
+      return { left: eye("L"), right: eye("R"), center: free(t.leases.C.camera) };
+    }
+
     function captureSnapshot(reset: boolean, indexed: boolean): CaptureShot {
       const shot = rawTripleShot({
         reset,
@@ -1986,6 +2041,7 @@ export default function mirrorLinkSession(
         stackCount: Math.max(1, s.state.cap_stack),
         note: "mirror-link: unwarped ring frames (a scanned frame has no single mirror pose)",
       });
+      const { left, right, center } = notBeforeNs();
       const link = mirrorLinkMeta();
       const und = triple?.undistort;
       const wide =
@@ -2001,6 +2057,7 @@ export default function mirrorLinkSession(
         ({ ...(base as object), ...extra, mirror_link: link }) as Serializable;
       return {
         ...shot,
+        notBeforeNs: { left, right, center },
         meta: {
           wide: reset ? merge(shot.meta.wide ?? {}, wide) : undefined,
           fovea: merge(shot.meta.fovea, {}),
@@ -2401,11 +2458,11 @@ export default function mirrorLinkSession(
     // --- recording (spec §recording) ---------------------------------------
 
     const recording = createRawRecording({
+      connectors: () => s.connectors,
       id: "recorder/mirror-link",
       broker,
       rawPipes,
       compress: compressSeam,
-      externalTelemetry: blinkCodeTelemetry,
       streams: () =>
         triple
           ? {
@@ -2420,6 +2477,25 @@ export default function mirrorLinkSession(
           path: foveaPath,
         }),
       telemetry: (patch) => s.telemetry(patch),
+    });
+
+    const nextConnectorCapture = connectorSaveDirectory("mirror-link");
+    const connectorCommands = createConnectorCommands({
+      config: () => structuredClone({ linked: s.state.scan_synced, L: s.state.scan_profiles.L, R: s.state.scan_profiles.R }),
+      apply({ linked, L, R }) {
+        setScanLinked(linked, "L");
+        editScanProfiles({ L, R });
+      },
+      scanning: () => scanActive && !!run,
+      settling: () => settling,
+      refusal: () => EYES.flatMap(side => refusals[side] ? [`${side}: ${refusals[side].detail ?? refusals[side].fault}`] : []).join("; ") || null,
+      revision: () => EYES.map(side => run?.eyes[side].revision).join("/"),
+      exposedAtNs: side => lastOkTriggerNs[side] ?? 0n,
+      timing: () => splitReadouts,
+      async shoot(options) {
+        if (!captureHelper) throw new Error("Capture not ready");
+        return captureHelper.saveShot(await nextConnectorCapture(), options);
+      },
     });
 
     async function activateSession(scope: ResourceScope): Promise<void> {
@@ -2664,6 +2740,7 @@ export default function mirrorLinkSession(
           centerPipe = null;
         });
         captureHelper = createCaptureHelper({
+          connectors: () => s.connectors,
           id: nodeId.win("mirror-link", "capture"),
           broker,
           rawPipes,
@@ -2680,7 +2757,6 @@ export default function mirrorLinkSession(
           snapshot: (reset, indexed) =>
             triple ? captureSnapshot(reset, indexed) : null,
           recordingActive: () => recording.active,
-          externalTelemetry: blinkCodeTelemetry,
           png16: () => EYES.some(side => decoderKind(side) === "checker"),
           attachments: signal => checkerCollections.collect(EYES.flatMap(side => {
             const source = checkerCollectionSource(side);
@@ -2938,25 +3014,7 @@ export default function mirrorLinkSession(
         zigzag_row_phase() { publishScanGeometry(); saveScan(); },
         zigzag_phase() { publishScanGeometry(); saveScan(); },
         scan_profiles(profiles) {
-          for (const side of EYES) {
-            for (const key of ZIGZAG_AMPLITUDE_KEYS) {
-              if (validGain(profiles?.[side]?.[key]) && profiles[side][key] !== profileZigzagAmplitudes[side][key])
-                zigzagAmplitudeManual[side][key] = true;
-            }
-          }
-          if (s.state.scan_synced) zigzagAmplitudeManual.R = { ...zigzagAmplitudeManual.L };
-          if (EYES.some(side => profiles?.[side]?.scan_amp !== profileAmplitudes[side])) amplitudeManual = true;
-          const fallback = scanProfileFromState(s.state);
-          const normalized = {
-            L: normalizeScanProfile(profiles?.L, { ...fallback, ...previousZigzagTiming.L }),
-            R: normalizeScanProfile(profiles?.R, { ...fallback, ...previousZigzagTiming.R }),
-          };
-          for (const side of EYES)
-            if (!isScanMode(normalized[side].scan_mode)) normalized[side].scan_mode = "ellipse";
-          if (s.state.scan_synced) normalized.R = scanProfileFromState(normalized.L);
-          acceptScanProfiles(normalized);
-          saveScan();
-          publishScanGeometry();
+          editScanProfiles(profiles);
         },
         scan_hz(v) {
           const hz = scanProfileFromState(s.state).scan_hz;
@@ -3002,13 +3060,14 @@ export default function mirrorLinkSession(
             const request = requests[side];
             return request ? [[side, freezeInspection(side, request)] as const] : [];
           });
-          const external = frozen.length ? captureTelemetryResource(blinkCodeTelemetry, "inspection") : undefined;
+          if (!frozen.length) return {};
+          const accessories = captureAccessories(s.connectors, "inspection");
           const result: Partial<Record<Eye, number>> = {};
           for (const [side, inspection] of frozen) {
-            inspections[side] = { frame: inspection, external };
+            inspections[side] = { frame: inspection, accessories };
             result[side] = inspectionIds[side] = inspection.id;
           }
-          if (frozen.length) s.telemetry({ decoder_inspection: { ...inspectionIds } });
+          s.telemetry({ decoder_inspection: { ...inspectionIds } });
           return result;
         },
         async getDecoderInspection({ side, id }) {
@@ -3033,14 +3092,14 @@ export default function mirrorLinkSession(
             const json = join(directory, "frame.json");
             const encoding = await writeFramePng(png, pixels, source.width, source.height, channels,
               inspection.kind === "checker" ? 16 : 8);
-            const external = await frozen?.external;
+            const accessories = await frozen?.accessories;
             await writeFile(json, JSON.stringify({
               schema: "foveacam.decoder-inspection.v1",
               side, source, channels, ...info,
               selectedCell: selection,
               ...(inspection.kind === "checker" ? encoding : { png_bit_depth: 8 }),
               inversion_applied_to_samples: false,
-              ...(external ? { externalTelemetry: external.snapshot } : {}),
+              ...(accessories ? { accessories: accessories.document } : {}),
             }, captureJsonReplacer, 2));
             await rename(png, output);
             await rename(json, sidecar);
@@ -3092,9 +3151,7 @@ export default function mirrorLinkSession(
         },
         async setScanLinked({ linked, source }) {
           if (source !== "L" && source !== "R") throw new Error("Unknown scan eye");
-          if (linked === s.state.scan_synced) return;
-          s.setState("scan_synced", linked);
-          syncScanProfiles(linked, source);
+          setScanLinked(linked, source);
         },
         async resetZigzagAmplitude({ side, axis }) {
           if (!EYES.includes(side)) throw new Error("Unknown scan eye");
@@ -3170,7 +3227,7 @@ export default function mirrorLinkSession(
           dofHeld = held;
           if (!held) seedDofFromState();
         },
-        async startScan() {
+        async startScan(_arg, ctx) {
           targetingEpoch++;
           clearAutomaticVergenceDeadline();
           if (scanActive) return true;
@@ -3184,6 +3241,7 @@ export default function mirrorLinkSession(
           } finally {
             startsPending--;
           }
+          if (!ok && ctx?.signal) throw new ConnectorError("refused", scanBlocked ?? "The scan did not start.");
           return ok;
         },
         async stopScan() {
@@ -3197,6 +3255,13 @@ export default function mirrorLinkSession(
             await stopScanNow();
           });
           publishScanBlocked(null);
+        },
+        getConfig: connectorCommands.getConfig,
+        setConfig: connectorCommands.setConfig,
+        capture: connectorCommands.capture,
+        async annotate({ note }) {
+          if (!recording.node) throw new ConnectorError("not_recording", "No recording is running.");
+          recording.node.postAccessories({ kind: "note", note, at: Date.now(), atSteadyNs: hostNowNs().toString() });
         },
         // Capture — forwarded to the shared helper (its guards live inside).
         async quickCapture({ path, preview }) {
@@ -3231,6 +3296,13 @@ export default function mirrorLinkSession(
         async stopRecording() {
           await recording.stop();
         },
+      },
+      expose(_state, telemetry) {
+        return {
+          getConfig: null, setConfig: null, startScan: null, stopScan: null,
+          capture: !telemetry.scan ? "scan stopped" : telemetry.recording_active ? "a recording is running" : null,
+          annotate: telemetry.recording_active ? null : "no recording is running",
+        };
       },
       busy() {
         if (captureHelper?.capturing || captureHelper?.saving) return "capture in progress";

@@ -49,6 +49,16 @@ the reader's actual payload length when reported (ring v5), else the advert
 fallback — recorder-node parity, so a packed/variable-length payload is byte-exact
 and never dim-derived.
 
+### Frames from after the request {#start-bound}
+
+A shot can name, per stream, the earliest frame timestamp it may use
+(`CaptureShot.notBeforeNs`, host steady ns). Earlier frames and frames without a
+timestamp are skipped. A frame is stamped when its exposure ends, so a session that
+wants only exposures starting after a request adds the exposure time to the request's
+time. The metadata of such a shot lists the frames each image was made of:
+`frames: [{ seq, timestamp_ns }]`. A shot that runs out of time fails with the code
+`no_frames`.
+
 ### Burst timeout
 
 Default `DEFAULT_BURST_TIMEOUT_MS` (10s), overridable per shot via
@@ -222,8 +232,7 @@ its reason while other streams keep running.
 ### Finalize deadline
 
 `waitFinalize()` resolves `{ outcome: "ok" | "truncated" | "failed", reason, stats }`;
-a non-ok outcome maps to `truncated: true`. `stop()` drains external telemetry for at
-most 1 s, then finalizes with a hard deadline (`finalizeDeadlineMs`, default 30 s): a
+a non-ok outcome maps to `truncated: true`. `stop()` finalizes with a hard deadline (`finalizeDeadlineMs`, default 30 s): a
 wedged writer must never hang session teardown / hardware quiescence. On expiry the
 host logs, aborts the native recorder (crash-shape container left on disk — the
 documented contract), releases the pipes in order, and returns truncated stats
@@ -260,6 +269,41 @@ Naming: the contract mixin names are `captureShot` / `getCapturePreview`
 / `saveCapture` / `discardCapture` (+ `captureBusy` / `capture_meta` telemetry) —
 collision-free with app-local commands (calibrate-intrinsic already has a `capture`).
 manual-control keeps its `capture`/`getPreview` names aliased to this same helper.
+
+`saveShot(path, { note, signal, verify })` takes one shot straight to disk on a private
+worker, so the capture held for the preview window is neither replaced nor saved;
+`quickCapture` is the same path without options. `verify` runs once the frames are in and
+drops the shot by throwing; an aborted `signal` drops it until the files are being written.
+
+## What accessories say {#accessories}
+
+Source: `app/orchestrator/accessories.ts`
+
+At each capture and at recording start, the app asks every connected accessory that
+offers `describe` (in parallel, 500 ms each) and saves the answers keyed by accessory
+name. An accessory that fails is recorded as its fault:
+
+```json
+{ "version": 1, "mode": "shot", "tag": null, "note": "{\"seed\":7}",
+  "requestedAt": 1798115000000, "requestedAtSteadyNs": "81234567890",
+  "peers": { "strip": { "answer": { "seed": 7 } },
+             "table": { "fault": { "code": "timeout", "message": "No answer within 500 ms." } } } }
+```
+
+- **Capture**: `accessories.json` beside the images; a tagged raster shot saves one per
+  shot under `accessories/`. `mode` is `shot`, `preview` (displayed pixels) or
+  `inspection` (a frozen decoder frame, stored as `accessories` in its JSON). `note` is
+  the caller's text, verbatim. Without an accessory that offers `describe` and without a
+  note, nothing is written.
+- **Recording**: one message `{ kind: "peers", requestedAt, requestedAtSteadyNs, peers }`
+  on the `accessories` channel. The recording starts without waiting and finalizes after
+  the answers are in. `{ kind: "note", note, at, atSteadyNs }` messages carry text added
+  while it runs.
+
+The answer describes the accessory when it was asked, not when a frame was exposed.
+`requestedAtSteadyNs` is on the axis of the frame timestamps.
+
+Older captures may hold `external-telemetry.json` or an `externalTelemetry` field instead.
 
 ## Recording service (composable facility) {#recording-service}
 

@@ -4,6 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 
+import type { SessionConnectors } from "@lib/connector/types";
 import { closeSync, lstatSync, openSync, unlinkSync } from "node:fs";
 import type { ExposureRecord } from "core/Motion";
 import {
@@ -46,6 +47,7 @@ export interface RecordingCamera {
 }
 
 export interface MultiFoveaRecordingDeps {
+  connectors(): SessionConnectors;
   /** The leased L/C/R cameras, or null when the session isn't active. */
   cameras(): Record<"L" | "C" | "R", RecordingCamera> | null;
   /** Wide camera singleton metadata — intrinsics/distortion from the
@@ -93,6 +95,7 @@ export function createMultiFoveaRecording(
   let latest: RecordedRoster | null = null;
 
   const service = createRecordingService({
+    connectors: deps.connectors,
     id: "recorder/multi-fovea",
     createNode(options) {
       const container = recordingFilePath(options.path);

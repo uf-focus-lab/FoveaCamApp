@@ -4,6 +4,7 @@ import { snapshotPreviewCapture, type PreviewCaptureFrames } from "@lib/capture-
 import { createCaptureHelper } from "@orchestrator/capture-helper";
 import { createCaptureNode } from "@orchestrator/capture-node";
 import Capture from "@src/capture";
+import { fakeConnectors } from "./helpers/fake-connectors";
 
 vi.mock("@lib/save-path", () => ({
   SavePath: class { constructor(public namespace: string) {} },
@@ -103,7 +104,7 @@ describe("displayed-preview capture", () => {
     const telemetry = vi.fn();
     let node!: ReturnType<typeof createCaptureNode>;
     const helper = createCaptureHelper({
-      id: "capture/preview-test", broker: {} as never, rawPipes: {} as never,
+      connectors: () => fakeConnectors().connectors, id: "capture/preview-test", broker: {} as never, rawPipes: {} as never,
       graphInputs: { left: "L", center: "C", right: "R" },
       snapshot, recordingActive: () => true, telemetry,
       createNode: (options) => (node = createCaptureNode({ ...options, acquireStreams: acquire })),
@@ -149,7 +150,7 @@ describe("displayed-preview capture", () => {
 
   it("waits for every outstanding write before reporting a save failure", async () => {
     const node = createCaptureNode({
-      id: "capture/save-drain-test", graphInputs: { single: "unused" },
+      connectors: () => fakeConnectors().connectors, id: "capture/save-drain-test", graphInputs: { single: "unused" },
       acquireStreams: () => { throw new Error("must not acquire"); },
     });
     let finishWrite!: () => void;
@@ -179,7 +180,7 @@ describe("displayed-preview capture", () => {
     const newAttachment = { manifest: { "checker-R": { count: 1 } }, save: vi.fn(async () => {}), release: vi.fn() };
     const attachments = vi.fn().mockResolvedValueOnce(oldAttachment).mockResolvedValueOnce(newAttachment);
     const helper = createCaptureHelper({
-      id: "capture/concurrent-preview-test", broker: {} as never, rawPipes: {} as never,
+      connectors: () => fakeConnectors().connectors, id: "capture/concurrent-preview-test", broker: {} as never, rawPipes: {} as never,
       graphInputs: { left: "L", center: "C", right: "R" },
       snapshot: () => { throw new Error("must not request a frame"); },
       recordingActive: () => false, telemetry, attachments,
@@ -218,7 +219,7 @@ describe("displayed-preview capture", () => {
   it("commits an indexed raw delta against the current raster after save", async () => {
     for (let shot = 0; shot < 3; shot++) native.reader.open.mockReturnValueOnce({});
     const node = createCaptureNode({
-      id: "capture/indexed-transaction", graphInputs: { single: "synthetic" },
+      connectors: () => fakeConnectors().connectors, id: "capture/indexed-transaction", graphInputs: { single: "synthetic" },
       acquireStreams: () => ({
         streams: { single: {
           shmName: "synthetic", maxBytes: 4, channels: 4, bytesPerElement: 1, significantBits: 8, pixelFormat: "RGBA8",

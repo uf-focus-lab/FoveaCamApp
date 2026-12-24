@@ -21,7 +21,8 @@ import {
   type RecorderStreamStats,
 } from "@orchestrator/recorder-node";
 import { report } from "./diagnostics.js";
-import { selectedTelemetryTopics, type ExternalTelemetrySelection } from "./external-telemetry.js";
+import type { SessionConnectors } from "../lib/connector/types.js";
+import { askAccessories } from "./accessories.js";
 
 /** The telemetry patch a recording session publishes (the exact shape both
  *  existing controllers already emit — the drop split rides
@@ -57,7 +58,8 @@ export interface RecordingServiceConfig {
    *  stashed by the config for `acquire` to read synchronously. Runs before the
    *  directory exists, so a throw aborts the start leaving no stray dir/advert. */
   prepare?(): Promise<void>;
-  externalTelemetry?: ExternalTelemetrySelection;
+  /** The accessories asked to describe themselves when a recording starts. */
+  connectors(): SessionConnectors;
   /** Acquire the recordable resources + assemble the node options. Runs only
    *  after `ready()` passed and the container's parent directory exists. MAY throw for an internal
    *  acquire fault — it must unwind its OWN partial state then (the facility's
@@ -94,6 +96,7 @@ export function createRecordingService(config: RecordingServiceConfig): Recordin
   let node: RecorderNodeHandle | null = null;
   let acquisition: RecordingAcquisition | null = null;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let described: Promise<void> = Promise.resolve();
   const pollMs = config.pollMs ?? 250;
   const createNode = config.createNode ?? createRecorderNode;
 
@@ -124,10 +127,7 @@ export function createRecordingService(config: RecordingServiceConfig): Recordin
       if (path === "") return false;
       // Guard BEFORE mkdir/acquire (refusal leaves no stray dir/advert).
       if (!config.ready()) return false;
-      const topics = selectedTelemetryTopics(config.externalTelemetry);
-      const external = topics.length && config.externalTelemetry
-        ? { client: config.externalTelemetry.client, topics } : undefined;
-      starting = startRecording(path, external);
+      starting = startRecording(path);
       try { return await starting; }
       finally { starting = null; }
     },
@@ -135,7 +135,7 @@ export function createRecordingService(config: RecordingServiceConfig): Recordin
     stop,
   };
 
-  async function startRecording(path: string, externalTelemetry: RecorderNodeOptions["externalTelemetry"]): Promise<boolean> {
+  async function startRecording(path: string): Promise<boolean> {
     // Read-at-start seam (compression method): before mkdir, so a config-read
     // throw aborts with no stray dir/advert.
     await config.prepare?.();
@@ -156,7 +156,6 @@ export function createRecordingService(config: RecordingServiceConfig): Recordin
         path,
         timestamp: new Date().toISOString(),
         ...acq.nodeOptions,
-        ...(externalTelemetry ? { externalTelemetry } : {}),
         onFailed: () => void stop(),
       });
     } catch (err) {
@@ -170,6 +169,10 @@ export function createRecordingService(config: RecordingServiceConfig): Recordin
     config.telemetry({ recording_active: true, recordingStreams: {} });
     pollTimer = setInterval(publishStreams, pollMs);
     config.onStarted?.(node);
+    const started = node;
+    described = askAccessories(config.connectors()).then(answers => {
+      if (answers) started.postAccessories({ kind: "peers", ...answers });
+    });
     return true;
   }
 
@@ -180,6 +183,7 @@ export function createRecordingService(config: RecordingServiceConfig): Recordin
       pollTimer = null;
     }
     const finished = node;
+    await described;
     // Finalize the container (drains to the producers' latest, writes the mcap
     // summary/index, terminates the worker, disconnects the pipes) BEFORE
     // retiring producers.

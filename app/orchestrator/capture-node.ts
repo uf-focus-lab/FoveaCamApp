@@ -19,7 +19,7 @@ import { readerAddonPath } from "./vision-worker-host.js";
 import { report } from "./diagnostics.js";
 import type { FramePayload, Serializable } from "@lib/orchestrator/protocol.js";
 import type { PreviewCapture } from "@lib/capture-preview";
-import type { CaptureTelemetryResource } from "./external-telemetry.js";
+import type { CaptureAccessories } from "./accessories.js";
 import type {
   CaptureIn,
   CaptureOut,
@@ -40,6 +40,8 @@ export interface CaptureShot {
   H_L: number[];
   H_R: number[];
   rect: Rect;
+  /** Per stream, the earliest frame timestamp the shot may use. */
+  notBeforeNs?: Record<"left" | "right" | "center", bigint>;
   meta: { wide?: Serializable; fovea: Serializable; left: Serializable; right: Serializable };
 }
 
@@ -67,6 +69,7 @@ export function planOf(shot: CaptureShot | CaptureSingleShot): CapturePlan {
       { stream: "right", resource: "right", H: shot.H_R, meta: shot.meta.right },
     ],
     diff: ["left", "right"],
+    ...(shot.notBeforeNs && { notBeforeNs: shot.notBeforeNs }),
   };
 }
 
@@ -90,7 +93,7 @@ export interface CaptureNodeHandle {
   /** Hold already-displayed pixels without reading any pipe. */
   stagePreview(capture: PreviewCapture, unpublished?: true): Promise<Record<string, Serializable>>;
   /** Promote the prepared resources once their attachments are ready. */
-  publishPending(png16?: true, externalTelemetry?: CaptureTelemetryResource): Promise<Record<string, Serializable>>;
+  publishPending(png16?: true, accessories?: CaptureAccessories): Promise<Record<string, Serializable>>;
   /** One held resource as 8-bit pixels, or null. */
   getPreview(resource: string, index?: number): Promise<FramePayload | null>;
   /** Persist the held resources to `path` and clear them. */
@@ -178,7 +181,7 @@ export function createCaptureNode(options: CaptureNodeOptions): CaptureNodeHandl
       case "discarded":
         return settleReq(msg.reqId, undefined);
       case "error": {
-        const err = Object.assign(new Error(msg.message), { stack: msg.stack });
+        const err = Object.assign(new Error(msg.message), { stack: msg.stack, ...(msg.code && { code: msg.code }) });
         if (msg.runId !== undefined) {
           const run = takeRun(msg.runId);
           if (msg.bursts) ingest(msg.bursts);
@@ -246,7 +249,7 @@ export function createCaptureNode(options: CaptureNodeOptions): CaptureNodeHandl
     },
     getPreview: (resource, index) => request((reqId) => ({ type: "getPreview", reqId, resource, index })),
     stagePreview: (capture, unpublished) => request((reqId) => ({ type: "stagePreview", reqId, capture, unpublished })),
-    publishPending: (png16, externalTelemetry) => request((reqId) => ({ type: "publishPending", reqId, png16, externalTelemetry })),
+    publishPending: (png16, accessories) => request((reqId) => ({ type: "publishPending", reqId, png16, accessories })),
     save: (path, format, png16) => request((reqId) => ({ type: "save", reqId, path, format, png16 })),
     discard: (unpublished) => request((reqId) => ({ type: "discard", reqId, unpublished })),
     async stop() {

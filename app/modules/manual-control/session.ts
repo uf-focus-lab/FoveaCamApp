@@ -325,6 +325,7 @@ export default function manualControlSession(
     // --- recording (reads leases.L/C/R.camera.stream directly; unchanged) --
 
     const recording = createRecording({
+      connectors: () => s.connectors,
       getTriple: () => triple,
       rawPipes,
       // Connect a raw pipe for the recorder node (refcount++ → gate);
@@ -580,6 +581,7 @@ export default function manualControlSession(
       // Capture node via the shared helper, idle until `captureShot()` (spec
       // §capture): raw L/R producers advertised/connected ON DEMAND per shot.
       captureHelper = createCaptureHelper({
+        connectors: () => s.connectors,
         id: nodeId.win("manual-control", "capture"),
         broker,
         rawPipes,

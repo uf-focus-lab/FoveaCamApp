@@ -117,6 +117,7 @@ export default function splitTrackingSession(
     let captureCenter: { shmName: string; maxBytes: number; channels: number } | null = null;
 
     const recording = createRawRecording({
+      connectors: () => s.connectors,
       id: "recorder/split-tracking",
       broker,
       rawPipes,
@@ -535,6 +536,7 @@ export default function splitTrackingSession(
         captureCenter = null;
       });
       captureHelper = createCaptureHelper({
+        connectors: () => s.connectors,
         id: nodeId.win("split-tracking", "capture"),
         broker,
         rawPipes,

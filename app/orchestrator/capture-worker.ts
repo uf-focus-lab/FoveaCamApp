@@ -21,7 +21,7 @@ import { pngSampleEncoding, stagePreviewResources, type PreviewCapture } from "@
 import { PIXEL_FORMATS, cvBayerPrefix } from "../../docs/schema/pixel-formats.js";
 import type { SeqRead } from "./recorder-node.js";
 import type { VisionShmReader } from "./vision-shm-reader.js";
-import type { CaptureTelemetryResource } from "./external-telemetry.js";
+import type { CaptureAccessories } from "./accessories.js";
 
 export const DEFAULT_BURST_TIMEOUT_MS = 10_000;
 const PROGRESS_INTERVAL_MS = 250;
@@ -63,6 +63,8 @@ export interface CapturePlan {
   center?: { stream: string; rect: Rect };
   /** Stack `stream`, demosaic to 16-bit RGBA, warp by `H` when present. */
   stacks: { stream: string; resource: string; H?: number[]; meta: Serializable }[];
+  /** Per stream, the earliest frame timestamp the shot may use; the frames used are then named in the metadata. */
+  notBeforeNs?: Record<string, bigint>;
   /** Hold `diff` of two stacked resources. */
   diff?: [string, string];
 }
@@ -71,7 +73,7 @@ export type CaptureIn =
   | { type: "capture"; runId: number; streams: CaptureStreams; plan: CapturePlan; unpublished?: true }
   | { type: "getPreview"; reqId: number; resource: string; index?: number }
   | { type: "stagePreview"; reqId: number; capture: PreviewCapture; unpublished?: true }
-  | { type: "publishPending"; reqId: number; png16?: true; externalTelemetry?: CaptureTelemetryResource }
+  | { type: "publishPending"; reqId: number; png16?: true; accessories?: CaptureAccessories }
   | { type: "save"; reqId: number; path: string; format: string; png16?: true }
   | { type: "discard"; reqId: number; unpublished?: true };
 
@@ -84,7 +86,7 @@ export type CaptureOut =
   | { type: "published"; reqId: number; manifest: Record<string, Serializable> }
   | { type: "saved"; reqId: number }
   | { type: "discarded"; reqId: number }
-  | { type: "error"; runId?: number; reqId?: number; message: string; stack?: string; bursts?: Record<string, number> };
+  | { type: "error"; runId?: number; reqId?: number; message: string; code?: string; stack?: string; bursts?: Record<string, number> };
 
 export interface CaptureWorkerData {
   capture: true;
@@ -101,12 +103,14 @@ export interface BurstCfg {
   dst: Uint8Array;
   bytesFor(width: number, height: number): number;
   /** One in-order frame; `view` is overwritten by the next read. */
-  onFrame(view: Uint8Array, seq: bigint, width: number, height: number): void;
+  onFrame(view: Uint8Array, seq: bigint, width: number, height: number, timestampNs: bigint): void;
   onDrop(n: number): void;
   delay(): Promise<void>;
   /** First seq to request: the producer's latest + 1, so only fresh frames stack. */
   startSeq: bigint;
   count: number;
+  /** Skip frames stamped earlier, and frames without a timestamp. */
+  notBeforeNs?: bigint;
   /** True once the shot's deadline has passed; the burst then returns short. */
   expired?(): boolean;
 }
@@ -130,8 +134,13 @@ export async function grabBurst(cfg: BurstCfg): Promise<number> {
       want = r.oldestSeq;
       continue;
     }
+    const timestampNs = r.meta?.deviceTimestamp ?? 0n;
+    if (cfg.notBeforeNs !== undefined && timestampNs < cfg.notBeforeNs) {
+      want = r.seq + 1n;
+      continue;
+    }
     const len = typeof r.bytes === "number" ? r.bytes : cfg.bytesFor(r.width, r.height);
-    cfg.onFrame(cfg.dst.subarray(0, len), r.seq, r.width, r.height);
+    cfg.onFrame(cfg.dst.subarray(0, len), r.seq, r.width, r.height, timestampNs);
     want = r.seq + 1n;
     got += 1;
   }
@@ -181,6 +190,10 @@ type Image = Mat<Uint8Array> | Mat<Uint16Array> | Mat<Float32Array>;
 type Entry = { image?: Image; meta?: Serializable; sensorBitDepth?: number; artifact?: string };
 type Store = Map<string, Entry | Entry[]>;
 
+/** A frame a shot used: its sequence in the pipe and its capture time on the host steady clock. */
+export type CapturedFrame = { seq: number; timestamp_ns: string };
+const capturedFrame = (seq: bigint, timestampNs: bigint): CapturedFrame => ({ seq: Number(seq), timestamp_ns: timestampNs.toString() });
+
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const makeMat = <T extends ArrayBufferView>(arr: T, shape: number[], channels: number) =>
   Object.assign(arr, { shape, channels }) as unknown as Mat<never>;
@@ -194,7 +207,7 @@ export function runCaptureWorker(port: WorkerPort, { vision: V, reader }: Captur
   let pendingStore: { resources: Store; append: boolean } | null = null;
 
   const post = (message: CaptureOut, transfer: ArrayBuffer[] = []) => port.postMessage(message, transfer);
-  const reportError = (fields: { runId?: number; reqId?: number; bursts?: Record<string, number> }, error: unknown) =>
+  const reportError = (fields: { runId?: number; reqId?: number; code?: string; bursts?: Record<string, number> }, error: unknown) =>
     post({
       type: "error",
       ...fields,
@@ -231,13 +244,13 @@ export function runCaptureWorker(port: WorkerPort, { vision: V, reader }: Captur
     else store = next;
   }
 
-  async function stackStream(s: CaptureStreamInit, count: number, expired: () => boolean, onProgress: (n: number) => void) {
+  async function stackStream(s: CaptureStreamInit, count: number, notBeforeNs: bigint | undefined, expired: () => boolean, onProgress: (n: number) => void) {
     const h = reader.open(s.shmName);
     const dst = new Uint8Array(s.maxBytes);
     const alpha = 1 / ((1 << s.significantBits) - 1);
     let acc: Mat<Float32Array> | null = null;
     let grabbed = 0;
-    let delivered = 0;
+    const frames: CapturedFrame[] = [];
     try {
       let startSeq = 1n;
       try {
@@ -248,18 +261,20 @@ export function runCaptureWorker(port: WorkerPort, { vision: V, reader }: Captur
         dst,
         startSeq,
         count,
+        notBeforeNs,
         expired,
         bytesFor: (w, hh) => w * hh * s.channels * s.bytesPerElement,
         read: (want) => reader.readSeqInto(h, dst, want),
         delay: () => sleep(1),
         onDrop: () => {},
-        onFrame: (view, _seq, w, hh) => {
+        onFrame: (view, seq, w, hh, timestampNs) => {
           const elements = w * hh * s.channels;
           const typed = s.bytesPerElement > 1 ? new Uint16Array(view.buffer, view.byteOffset, elements) : view.subarray(0, elements);
           const fp = V.convertType(makeMat(typed, [hh, w], s.channels), "32F", alpha, 0);
           if (acc === null) acc = fp;
           else for (let i = 0; i < acc.length; i++) acc[i] += fp[i];
-          onProgress(++delivered);
+          frames.push(capturedFrame(seq, timestampNs));
+          onProgress(frames.length);
         },
       });
     } finally {
@@ -267,21 +282,27 @@ export function runCaptureWorker(port: WorkerPort, { vision: V, reader }: Captur
     }
     const image = acc as Mat<Float32Array> | null;
     if (image !== null && grabbed > 0) for (let i = 0; i < image.length; i++) image[i] /= grabbed;
-    return { image, grabbed };
+    return { image, grabbed, frames };
   }
 
-  async function readCenter(c: CaptureCenterInit, expired: () => boolean, onProgress: (n: number) => void) {
+  async function readCenter(c: CaptureCenterInit, notBeforeNs: bigint | undefined, expired: () => boolean, onProgress: (n: number) => void) {
     const h = reader.open(c.shmName);
     const dst = new Uint8Array(c.maxBytes);
     try {
-      const lastSeq = BigInt(reader.latestSeq(h));
+      let lastSeq = BigInt(reader.latestSeq(h));
       for (;;) {
         const r = reader.readInto(h, dst, lastSeq);
         if (r !== null) {
           if ("closed" in r) return null;
+          const timestampNs = r.meta?.deviceTimestamp ?? 0n;
+          if (notBeforeNs !== undefined && timestampNs < notBeforeNs) {
+            lastSeq = r.seq;
+            if (expired()) return null;
+            continue;
+          }
           const copy = dst.slice(0, r.width * r.height * c.channels);
           onProgress(1);
-          return makeMat(copy, [r.height, r.width], c.channels) as Mat<Uint8Array>;
+          return { image: makeMat(copy, [r.height, r.width], c.channels) as Mat<Uint8Array>, frames: [capturedFrame(r.seq, timestampNs)] };
         }
         if (expired()) return null;
         await sleep(2);
@@ -313,18 +334,22 @@ export function runCaptureWorker(port: WorkerPort, { vision: V, reader }: Captur
     };
 
     let stacked: Awaited<ReturnType<typeof stackStream>>[];
-    let centerRaw: Mat<Uint8Array> | null = null;
+    let centerRead: Awaited<ReturnType<typeof readCenter>>;
     try {
       const center = plan.center;
-      [centerRaw, ...stacked] = await Promise.all([
-        center ? readCenter(streams[center.stream], expired, progress(center.stream)) : Promise.resolve(null),
-        ...plan.stacks.map((s) => stackStream(streams[s.stream] as CaptureStreamInit, count, expired, progress(s.stream))),
-      ]) as [Mat<Uint8Array> | null, ...Awaited<ReturnType<typeof stackStream>>[]];
+      [centerRead, ...stacked] = await Promise.all([
+        center ? readCenter(streams[center.stream], plan.notBeforeNs?.[center.stream], expired, progress(center.stream)) : Promise.resolve(null),
+        ...plan.stacks.map((s) => stackStream(streams[s.stream] as CaptureStreamInit, count, plan.notBeforeNs?.[s.stream], expired, progress(s.stream))),
+      ]) as [typeof centerRead, ...Awaited<ReturnType<typeof stackStream>>[]];
     } catch (e) {
       post({ type: "reading-done", runId });
       reportError({ runId }, e);
       return;
     }
+    const centerRaw = centerRead?.image ?? null;
+    /** Names the frames of a shot with a start bound. */
+    const withFrames = (meta: Serializable | undefined, frames: CapturedFrame[]): Serializable | undefined =>
+      plan.notBeforeNs ? { ...(meta as object | undefined), frames } : meta;
     const bursts: Record<string, number> = {};
     plan.stacks.forEach((s, i) => (bursts[s.stream] = stacked[i].grabbed));
     if (plan.center) bursts[plan.center.stream] = centerRaw ? 1 : 0;
@@ -338,7 +363,7 @@ export function runCaptureWorker(port: WorkerPort, { vision: V, reader }: Captur
       const reason = expired()
         ? `capture burst timed out after ${timeoutMs}ms`
         : "capture burst incomplete (producer retired mid-burst)";
-      reportError({ runId, bursts }, new Error(`${reason}: ${detail}`));
+      reportError({ runId, bursts, code: "no_frames" }, new Error(`${reason}: ${detail}`));
       return;
     }
 
@@ -350,7 +375,8 @@ export function runCaptureWorker(port: WorkerPort, { vision: V, reader }: Captur
       for (const [name, meta] of Object.entries(plan.metaOnly ?? {})) accumulate<Entry>(next, name, { meta }, indexed);
       if (plan.center && centerRaw) {
         const rect = clampRect(plan.center.rect, centerRaw.shape[1]!, centerRaw.shape[0]!);
-        accumulate<Entry>(next, "center", { image: V.slice(centerRaw, rect) }, indexed);
+        const meta = withFrames(undefined, centerRead!.frames);
+        accumulate<Entry>(next, "center", { image: V.slice(centerRaw, rect), ...(meta !== undefined && { meta }) }, indexed);
       }
       const images = new Map<string, Image>();
       plan.stacks.forEach((s, i) => {
@@ -358,7 +384,7 @@ export function runCaptureWorker(port: WorkerPort, { vision: V, reader }: Captur
         let image = makeRGBA(V.convertType(stacked[i].image!, "16U"), stream.pixelFormat);
         if (s.H) image = V.wrapPerspective(image, makeMat(new Float64Array(s.H), [3, 3], 1));
         images.set(s.resource, image);
-        accumulate<Entry>(next, s.resource, { image, meta: s.meta, sensorBitDepth: stream.significantBits }, indexed);
+        accumulate<Entry>(next, s.resource, { image, meta: withFrames(s.meta, stacked[i].frames), sensorBitDepth: stream.significantBits }, indexed);
       });
       if (plan.diff) {
         const [a, b] = plan.diff;
@@ -439,15 +465,15 @@ export function runCaptureWorker(port: WorkerPort, { vision: V, reader }: Captur
     }
   }
 
-  function publishPending({ reqId, png16, externalTelemetry }: Extract<CaptureIn, { type: "publishPending" }>): void {
+  function publishPending({ reqId, png16, accessories }: Extract<CaptureIn, { type: "publishPending" }>): void {
     if (!pendingStore) {
       reportError({ reqId }, new Error("Capture has no prepared resources"));
       return;
     }
     const { resources, append } = pendingStore;
     pendingStore = null;
-    if (externalTelemetry)
-      accumulate<Entry>(resources, "external-telemetry", { meta: externalTelemetry.snapshot as unknown as Serializable }, externalTelemetry.indexed);
+    if (accessories)
+      accumulate<Entry>(resources, "accessories", { meta: accessories.document }, accessories.indexed);
     if (append) {
       // A save may have consumed the previous raster meanwhile: append only this shot.
       for (const [name, entry] of resources) {

@@ -28,6 +28,21 @@ export const CALIBRATION_TOPIC = "motion/calibrations";
  *  per roster change, at the time it took effect. */
 export const TARGETS_TOPIC = "motion/targets";
 
+/** Data channel of what accessories and operators said: one
+ *  {@link RecordedAccessories} JSON message per event. */
+export const ACCESSORIES_TOPIC = "accessories";
+
+export type RecordedAccessories =
+  /** The accessories' own descriptions, asked at recording start; a peer that failed has `fault`. */
+  | {
+      kind: "peers";
+      requestedAt: number;
+      requestedAtSteadyNs: string;
+      peers: Record<string, { answer: unknown } | { fault: { code: string; message: string } }>;
+    }
+  /** Words added to the running recording, verbatim. */
+  | { kind: "note"; note: string; at: number; atSteadyNs: string };
+
 /** A fitted `core/Regression` as it exposes itself: one coefficient row per
  *  target over the named expansion terms (`x^{2}`, `x * y`, `` for 1, …). */
 export type RecordedRegression = {
@@ -94,24 +109,6 @@ export const TELEMETRY_SCHEMA_DATA = JSON.stringify({
     "quad; the H-vs-inverse orientation shares the homography-feeder OPEN " +
     "question and is rig-unverified — see fovea-footprint-overlay.md). " +
     "Correlate with the frame by stream+seq (or logTime).",
-});
-
-export const EXTERNAL_TELEMETRY_RECORDING_TOPIC = "external_telemetry";
-export const EXTERNAL_TELEMETRY_RECORDING_SCHEMA = "fovea.external_telemetry.v1";
-export const EXTERNAL_TELEMETRY_RECORDING_SCHEMA_DATA = JSON.stringify({
-  type: "object",
-  required: ["version", "kind", "topic", "instanceId", "observedAtSteadyNs"],
-  properties: {
-    version: { const: 1 },
-    kind: { enum: ["seed", "entry", "clear", "gap", "unavailable"] },
-    topic: { type: "string" },
-    instanceId: { type: "string" },
-    observedAtSteadyNs: { type: "string", pattern: "^[0-9]+$" },
-    epoch: { type: "string" },
-    through: { type: "number" },
-    entry: { type: ["object", "null"] },
-    error: { type: "string" },
-  },
 });
 
 export const DESCRIPTOR_SCHEMA_DATA = JSON.stringify({

@@ -110,7 +110,7 @@ export function stagePreviewResources<T>(
     // A flat, bounded filename is the only permitted output location. Never
     // allow an artifact to shadow one of the held image/meta resources.
     if(!/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/.test(artifact.name) ||
-       /^(left|right|center|wide|diff|fovea|external-telemetry)\.(json|png|tiff|jpg)$/i.test(artifact.name) ||
+       /^(left|right|center|wide|diff|fovea|accessories)\.(json|png|tiff|jpg)$/i.test(artifact.name) ||
        names.has(artifact.name) || typeof artifact.content!=="string" || artifact.content.length>32*1024*1024)
       throw new Error("Invalid capture artifact");
     names.add(artifact.name);

@@ -88,6 +88,13 @@ describe("grabBurst", () => {
     expect(frames).toEqual([1n]);
   });
 
+  it("skips frames stamped before the shot's start bound, and unstamped ones", async () => {
+    const at = (seq: number, deviceTimestamp?: bigint) => ({ ...ok(seq), ...(deviceTimestamp && { meta: { deviceTimestamp } }) }) as SeqRead;
+    const { cfg, frames } = scriptedBurst([at(1, 90n), at(2), at(3, 100n)], { count: 1, notBeforeNs: 100n });
+    expect(await grabBurst(cfg)).toBe(1);
+    expect(frames).toEqual([3n]);
+  });
+
   it("delivers the active-byte view sized by bytesFor", async () => {
     const seen: number[] = [];
     const { cfg } = scriptedBurst([ok(1)], {

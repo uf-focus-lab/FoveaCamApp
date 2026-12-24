@@ -135,6 +135,19 @@ export const DEFAULT_SCAN_PROFILE: ScanProfile = {
   scan_amp: 0.5, scan_ratio: 1, saw_window: [0, 1], alternating: false,
 };
 
+/** The scan settings an accessory reads and writes; linked eyes both fly `L`. */
+export type ScanConfig = { linked: boolean; L: ScanProfile; R: ScanProfile };
+export type ScanConfigPatch = { linked?: boolean; L?: Partial<ScanProfile>; R?: Partial<ScanProfile> };
+type CapturedFrameRef = { seq: number; timestamp_ns: string };
+export type ConnectorCapture = {
+  /** The folder holding the images and their metadata. */
+  path: string;
+  /** The camera frames each image was made of. */
+  frames: Record<"left" | "right" | "center", CapturedFrameRef[]>;
+  /** What each eye flew, as in the `scan_eyes` telemetry. */
+  scan: Record<"L" | "R", ScanTelemetry | null>;
+};
+
 /** A fraction-of-sweep exposure window `[start, end]`: `0 <= start < end <=
  *  WINDOW_MAX` with `end - start >= WINDOW_MIN` (scan.ts). */
 export type ScanWindow = [number, number];
@@ -401,6 +414,14 @@ export const mirrorLink = defineContract({
     startScan: cmd<void, boolean>(),
     /** Stop the scan and restore the pre-scan camera timing. */
     stopScan: cmd<void, void>(),
+    /** Read the scan settings of both eyes. */
+    getConfig: cmd<void, ScanConfig>(),
+    /** Change scan settings; resolves once the scan flies them, with the settings after limits. */
+    setConfig: cmd<ScanConfigPatch, ScanConfig>(),
+    /** Save one shot made only of exposures that start after this call; `note` is stored verbatim. */
+    capture: cmd<{ note?: string }, ConnectorCapture>(),
+    /** Write a note into the running recording. */
+    annotate: cmd<{ note: string }>(),
     // Shared capture mixin: `captureShot`/`getCapturePreview`/`saveCapture`/
     // `discardCapture` (spec §capture).
     ...captureCommands(),

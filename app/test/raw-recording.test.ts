@@ -26,6 +26,7 @@ import type {
   RecorderNodeOptions,
   RecorderNodeHandle,
 } from "@orchestrator/recorder-node";
+import { fakeConnectors } from "./helpers/fake-connectors";
 
 // --- fakes -------------------------------------------------------------------
 
@@ -107,7 +108,7 @@ function makeDeps(overrides: Partial<RawRecordingDeps> = {}) {
   const broker = fakeBroker();
   const telemetry: unknown[] = [];
   const deps: RawRecordingDeps = {
-    id: "recorder/test-app",
+    connectors: () => fakeConnectors().connectors, id: "recorder/test-app",
     broker,
     rawPipes: registry,
     streams: () => ({ left: camera("SL"), center: camera("SC"), right: camera("SR") }),

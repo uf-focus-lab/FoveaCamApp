@@ -69,6 +69,7 @@ export default function calibrateDistortionSession(
 
     // Recording — the raw L/C/R sensor streams (advert-verbatim).
     const recording = createRawRecording({
+      connectors: () => s.connectors,
       id: "recorder/calibrate-distortion",
       broker,
       rawPipes,
@@ -249,6 +250,7 @@ export default function calibrateDistortionSession(
         captureCenter = null;
       });
       captureHelper = createCaptureHelper({
+        connectors: () => s.connectors,
         id: nodeId.win("calibrate-distortion", "capture"),
         broker,
         rawPipes,

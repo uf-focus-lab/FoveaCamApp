@@ -10,6 +10,7 @@
 // records of the fovea streams itself. Behavior spec:
 // docs/spec/application/manual-control.md §capture.
 
+import type { SessionConnectors } from "@lib/connector/types";
 import {
   type RecorderConnect,
   type RecorderStreamStats,
@@ -27,6 +28,7 @@ import {
 import type { CalibratedTriple } from "@orchestrator/calibration";
 
 export interface RecordingDeps {
+  connectors(): SessionConnectors;
   getTriple(): CalibratedTriple | null;
   /** Refcounted registry for the full-bit-depth `camera/<serial>/raw` pipes
    *  (ONE advertise per id ever; native producer). Injected from index.ts. */
@@ -55,6 +57,7 @@ export function createRecording(deps: RecordingDeps): RecordingController {
   // Thin config over the shared facility (spec §capture): the L/C/R streams;
   // the facility owns start/stop/poll/telemetry.
   const service = createRecordingService({
+    connectors: deps.connectors,
     id: "recorder/manual-control",
     ready: () => deps.getTriple() !== null,
     telemetry: deps.telemetry,

@@ -18,7 +18,7 @@ import {
 } from "@orchestrator/recording-service";
 import type { RecorderConnect, RecorderStreamStats } from "@orchestrator/recorder-node";
 import { leasePipe, type PipeBroker } from "@orchestrator/pipe-session";
-import type { ExternalTelemetrySelection } from "./external-telemetry.js";
+import type { SessionConnectors } from "@lib/connector/types";
 import {
   rawPipeSpec,
   DEFAULT_RAW_RING_DEPTH,
@@ -62,7 +62,8 @@ export interface RawRecordingDeps {
   /** Test seam: read the configured compression method at RECORDING START
    *  (default: `readRecordCompression()` over the store-hub `["config"]` doc). */
   readMethod?: () => Promise<RecordCompression>;
-  externalTelemetry?: ExternalTelemetrySelection;
+  /** The accessories asked to describe themselves when a recording starts. */
+  connectors(): SessionConnectors;
   /** Test seam: recorder node factory (default: the real one). */
   createNode?: RecordingServiceConfigCreateNode;
 }
@@ -112,7 +113,7 @@ export function createRawRecording(deps: RawRecordingDeps): RecordingService {
     ready: () => deps.streams() !== null,
     telemetry: deps.telemetry,
     finished: deps.finished,
-    externalTelemetry: deps.externalTelemetry,
+    connectors: deps.connectors,
     async prepare() {
       method = await readMethod();
     },

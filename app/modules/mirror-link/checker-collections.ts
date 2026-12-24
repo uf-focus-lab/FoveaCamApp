@@ -8,14 +8,10 @@ import { captureJsonReplacer } from "@lib/capture-preview";
 import type { Serializable } from "@lib/orchestrator/protocol";
 import type { CaptureAttachment } from "@orchestrator/capture-helper";
 import { report } from "@orchestrator/diagnostics";
-import type { CaptureTelemetryResource } from "@orchestrator/external-telemetry";
 import { writeFramePng } from "@orchestrator/frame-png";
 import { MAX_CHECKER_SAMPLES } from "./contract";
 import type { Eye } from "@lib/eyes";
 
-type CheckerCollectionFrame = CheckerCapture & {
-  externalTelemetry?: CaptureTelemetryResource["snapshot"];
-};
 const MAX_SPOOL_BYTES = 1024 * 1024 * 1024;
 
 export type CheckerCollectionProgress = { count: number; total: number };
@@ -26,7 +22,7 @@ export type CheckerCollectionSource = {
   unavailable?: string;
   metadata: Serializable;
   current(): boolean;
-  sample(): Promise<CheckerCollectionFrame | null>;
+  sample(): Promise<CheckerCapture | null>;
 };
 
 type Bundle = { directory: string; bytes: number; refs: number };
@@ -77,7 +73,7 @@ export function createCheckerCollections(
       publish({ ...progress });
     }
 
-    async function addFrame(next: CheckerCollectionFrame): Promise<void> {
+    async function addFrame(next: CheckerCapture): Promise<void> {
       const { width, height } = next.readout.source;
       const name = String(frames.length + 1).padStart(2, "0");
       const pixels = `${name}.png`;
@@ -92,7 +88,6 @@ export function createCheckerCollections(
           source_significant_bits: next.sourceSignificantBits,
           source_system_timestamp_ns: next.systemTimestampExact,
           readout,
-          ...(next.externalTelemetry ? { externalTelemetry: next.externalTelemetry } : {}),
         }, captureJsonReplacer, 2);
         reserveBytes(bundle, (await stat(pngPath)).size + Buffer.byteLength(json));
         await writeFile(framePath, json);

@@ -94,6 +94,7 @@ export default function multiFoveaSession(
 
     function recorder() {
       return createMultiFoveaRecording({
+        connectors: () => s.connectors,
         targetOf: record => rolling?.targetOf(record) ?? null,
         cameras: () => {
           if (!triple) return null;

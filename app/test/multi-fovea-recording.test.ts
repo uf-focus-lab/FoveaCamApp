@@ -24,6 +24,7 @@ import type {
   RecorderNodeHandle,
   RecorderPipeConnection,
 } from "@orchestrator/recorder-node";
+import { fakeConnectors } from "./helpers/fake-connectors";
 
 // --- fakes -------------------------------------------------------------------
 
@@ -100,6 +101,7 @@ function makeDeps(overrides: Partial<MultiFoveaRecordingDeps> = {}) {
   const finished: string[] = [];
   const telemetry: unknown[] = [];
   const deps: MultiFoveaRecordingDeps = {
+    connectors: () => fakeConnectors().connectors,
     targetOf: record => record.visitId === 4 ? "A" : null,
     cameras: () => ({ L: camera("SL"), C: camera("SC"), R: camera("SR") }),
     wideCamera: () => ({ sensor_size: { width: 640, height: 480 } }),

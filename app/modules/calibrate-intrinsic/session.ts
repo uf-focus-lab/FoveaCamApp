@@ -153,6 +153,7 @@ export default function calibrateIntrinsicSession(
 
     // Recording — the degenerate single-stream case (spec §capture).
     const recording = createRawRecording({
+      connectors: () => s.connectors,
       id: "recorder/calibrate-intrinsic",
       broker,
       rawPipes,
@@ -520,6 +521,7 @@ export default function calibrateIntrinsicSession(
       startRateTimer();
       // Single-stream capture over this camera's raw sensor pipe (spec §capture).
       captureHelper = createCaptureHelper({
+        connectors: () => s.connectors,
         id: nodeId.win("calibrate-intrinsic", "capture"),
         broker,
         rawPipes,

@@ -18,7 +18,7 @@ import type { RingReadout } from "@lib/ring-code";
 import { errorLine } from "@lib/util/errors";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import { report } from "@orchestrator/diagnostics";
-import type { CaptureTelemetryResource } from "@orchestrator/external-telemetry";
+import type { CaptureAccessories } from "@orchestrator/accessories";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
 import { leasePipe, type PipeBroker } from "@orchestrator/pipe-session";
 import type { ServerSession } from "@orchestrator/runtime";
@@ -69,7 +69,7 @@ export function createDecoders(deps: DecoderDeps) {
   const inspectionIds: Record<Eye, number | null> = { L: null, R: null };
   const inspections: Partial<Record<Eye, {
     frame: DecoderInspection;
-    external?: Promise<CaptureTelemetryResource>;
+    accessories: Promise<CaptureAccessories | null>;
   }>> = {};
   let decoderPsfVisible = false;
   const psfFocus: Record<Eye, DecoderPsfFocus | null> = { L: null, R: null };

@@ -987,12 +987,57 @@ commands and exposure records. Per shot that cost would stall the loop for tens 
 pre-acquired, a shot only bumps the refcount and opens the consumer gate. The producers
 stay parked until then, so this costs nothing while idle.
 
+Every shot uses only exposures that start after it was requested, on the program each eye
+flies at that moment ([start bound](../orchestration/capture-recording.md#start-bound)).
+Checker samples follow the same rule and add one scan period, since a decoder frame can
+gather a period's exposures.
+
 Exclusivity, as everywhere: a capture in flight refuses `startRecording`, a recording
 refuses a shot, and `busy()` names either. The drain awaits an in-flight capture before the
 recording drain and the lease release. **Reset Sub-app** uses the same busy
 check, reopens the app with a fresh session and clears the entire MirrorLink
 preferences namespace after its old writers exit. Calibration and camera
 configuration remain in their shared stores.
+
+## Accessory commands {#connector}
+
+Source: `app/modules/mirror-link/connector-commands.ts`. MirrorLink offers these over the
+[connector](../orchestration/connector.md):
+
+| Command | Result | Faults |
+| --- | --- | --- |
+| `getConfig` | `{ linked, L, R }`, each eye's scan settings (`ScanProfile`) | |
+| `setConfig { linked?, L?, R? }` | the settings after limits | `eyes_linked`, `not_scanning`, `refused`, `timeout` |
+| `startScan` | `true` | `refused` with the reason shown in the app |
+| `stopScan` | | |
+| `capture { note? }` | `{ path, frames, scan }` | `not_scanning`, `settling`, `no_frames`, `cancelled` |
+| `annotate { note }` | | `not_recording` |
+
+- **`setConfig`** edits as the drawer does. It resolves at the first exposure of each eye
+  that is triggered after the edit settled. Settings are stored even when it fails: a
+  stopped scan stores them and answers `not_scanning`, so set them before `startScan`
+  and ignore that fault. `refused` names the planner's reason; the previous scan keeps
+  flying. While the eyes are linked both fly `L`, and an `R` patch is `eyes_linked`.
+  `timeout` comes after 15 s.
+- **`capture`** uses only exposures that start after the call arrives, so a pattern shown
+  before the call is in every frame. It does not wait for an edit: while one settles, or
+  when one arrives during the shot, it fails with `settling` and saves nothing. The
+  images go to a numbered folder under
+  `<default save folder>/<time>.mirror-link.connector`; the operator's held capture is
+  untouched. `note` is stored verbatim in
+  [`accessories.json`](../orchestration/capture-recording.md#accessories), `frames` lists
+  the camera frames of each image and `scan` is what each eye flew.
+- **`annotate`** adds a note to the running recording.
+
+`capture` is unavailable while the scan is stopped or a recording runs, `annotate` while
+none does. One pattern per capture is the loop
+
+```text
+setConfig → for each pattern: show it → mirror-link.capture { note: JSON.stringify({ seed }) }
+```
+
+An accessory that also offers `describe` is asked during each capture, so it must answer
+while its own `capture` call is pending.
 
 ## Teardown ordering {#teardown}
 
@@ -1028,5 +1073,7 @@ Hardware-gated checks (`docs/spec/controller/rig.md` "MirrorLink scan pass"):
   the decoders and an alternating pair of views going.
 - **Rectify.** A fovea view aimed at a wide-view feature overlays it in orientation and
   scale. Toggling is glitch-free while scanning.
+- **Capture per pattern.** Capture 20 alternating strip patterns through the connector.
+  Every saved frame shows its own pattern, none the previous one.
 - **Teardown.** Leaving the app mid-scan restores every camera setting and returns the
   mirrors to the idle pose.

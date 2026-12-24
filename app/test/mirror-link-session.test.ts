@@ -28,8 +28,7 @@ import { createPipeConsumer } from "@lib/orchestrator/pipe-consumer";
 import { createShmClient } from "@lib/orchestrator/shm-client";
 import { PIPE_READ_DONE, pipeReadFrameFields, type PipeReadRequest } from "@lib/orchestrator/shm-messages";
 import type { CaptureAttachment } from "@orchestrator/capture-helper";
-import { externalTelemetry } from "@orchestrator/external-telemetry";
-import { BLINKCODE_STRIP_TOPICS, blinkCodeStripPattern } from "@lib/telemetry/blinkcode";
+import { fakeConnectors } from "./helpers/fake-connectors";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import type { Point2d } from "core/Geometry";
@@ -88,6 +87,7 @@ const ctl = vi.hoisted(() => ({
     released: 0,
     nextRequest: 1,
   },
+  saveShot: null as null | ((path: string, options: any, shot: any) => Promise<unknown>),
   captureSnapshot: null as null | ((reset: boolean, indexed: boolean) => any),
   /** Ordered teardown-relevant events. */
   events: [] as string[],
@@ -276,6 +276,7 @@ vi.mock("@orchestrator/capture-helper", () => ({
         await discard();
         attachment = await deps.attachments();
       },
+      saveShot: (path: string, options: unknown) => ctl.saveShot!(path, options, deps.snapshot(true, false)),
       getPreview: async () => null,
       save: async (path: string) => {
         await attachment?.save(path);
@@ -2088,21 +2089,13 @@ describe("checker capture session", () => {
   }
 
   it("freezes both displayed frames, updates one side, and saves unchanged pixels after the scan stops", async () => {
-    ctl.preferences = { include_blinkcode_telemetry: false };
     const h = await harness({ state: {
       scan_mode: "sawtooth",
       decoder_eyes: { L: { enabled: true, kind: "checker", view: "off" }, R: { enabled: true, kind: "pixels", view: "off" } },
     } });
     const path = await mkdtemp(join(tmpdir(), "decoder-inspection-test-"));
-    let position = 0;
-    const topic = blinkCodeStripPattern("strip-master-1").topic;
-    const readExternal = vi.spyOn(externalTelemetry, "snapshot").mockImplementation(async () => {
-      const seq = ++position;
-      return [{
-        epoch: "test", topic, through: seq, droppedThrough: null,
-        entry: { epoch: "test", topic, seq, payload: seq, receivedAt: 1000, source: { transport: "http" } },
-      }];
-    });
+    const describe = vi.fn(() => ({ pattern: describe.mock.calls.length }));
+    h.session.connectors = fakeConnectors({ strip: { describe } }).connectors;
     try {
       expect(await h.call("startScan")).toBe(true);
       const program = h.lastScan("L")!;
@@ -2163,33 +2156,29 @@ describe("checker capture session", () => {
           deviceTimestamp: "9007199254741097", systemTimestamp: "18014398509482179",
         } } },
         decoderReadout: { grid: { rows: [{ confidences: [0.875] }] } },
-        externalTelemetry: { mode: "inspection", selection: [{ through: 2, entry: { seq: 2 } }] },
+        accessories: { mode: "inspection", peers: { strip: { answer: { pattern: 2 } } } },
       });
       const pixels = await h.call<string>("saveDecoderInspection", {
         side: "R", id: first.R, path: join(path, "pixels.png"),
       });
       expect((await readFile(pixels))[24]).toBe(8);
       const pixelMeta = JSON.parse(await readFile(join(path, "pixels.json"), "utf8"));
-      expect(pixelMeta.externalTelemetry.selection).toMatchObject([{ through: 1, entry: { seq: 1 } }]);
-      expect(readExternal.mock.calls).toEqual([[[BLINKCODE_STRIP_TOPICS]], [[BLINKCODE_STRIP_TOPICS]]]);
+      expect(pixelMeta.accessories.peers).toEqual({ strip: { answer: { pattern: 1 } } });
+      expect(describe).toHaveBeenCalledTimes(2);
       expect(h.tele.checker_collecting).toEqual({ L: null, R: null });
     } finally {
-      readExternal.mockRestore();
       h.session.unsubscribe(h.server);
       await h.session.drained();
       await rm(path, { recursive: true, force: true });
     }
   });
 
-  it("saves exact checker frames and per-frame telemetry snapshots after stopping the scan", async () => {
+  it("saves exact checker frames after stopping the scan", async () => {
     const h = await harness({ modes: ["Timed"], state: {
       scan_mode: "sawtooth",
       decoder_eyes: { L: { enabled: true, kind: "checker", view: "off" }, R: { enabled: false, view: "off" } },
     } });
     const destination = await mkdtemp(join(tmpdir(), "mirror-checker-session-test-"));
-    const readExternal = vi.spyOn(externalTelemetry, "snapshot")
-      .mockResolvedValueOnce([])
-      .mockRejectedValueOnce(new Error("Snapshot unavailable"));
     try {
       expect(await h.call("startScan")).toBe(true);
       const left = ctl.workers.find(w => w.init.params?.kind === "mirror-checker")!;
@@ -2232,14 +2221,6 @@ describe("checker capture session", () => {
       expect(metadata.readout.source.originX).toBe(11);
       const secondMetadata = JSON.parse(await readFile(join(dir, "02.json"), "utf8"));
       expect(secondMetadata.readout.source.seqExact).toBe("9007199254740994");
-      expect(readExternal.mock.calls).toEqual([[[BLINKCODE_STRIP_TOPICS]], [[BLINKCODE_STRIP_TOPICS]]]);
-      expect(metadata.externalTelemetry).toMatchObject({
-        mode: "checker", requestedAt: expect.any(Number), requestedAtSteadyNs: expect.any(String),
-        selection: [], topics: [BLINKCODE_STRIP_TOPICS],
-      });
-      expect(secondMetadata.externalTelemetry).toMatchObject({
-        mode: "checker", topics: [BLINKCODE_STRIP_TOPICS], error: "Snapshot unavailable",
-      });
       const collection = JSON.parse(await readFile(join(dir, "collection.json"), "utf8"));
       expect(collection.context.image.source).toBe("checker-decoder-input");
       expect(collection.context.image.exposure).toMatchObject({
@@ -2255,9 +2236,106 @@ describe("checker capture session", () => {
       await h.session.closeCheckerCollections();
       await settle();
     } finally {
-      readExternal.mockRestore();
       await h.session.closeCheckerCollections();
       await rm(destination, { recursive: true, force: true });
     }
+  });
+});
+
+describe("accessory commands", () => {
+  const PULSE_NS = 2_000_000n;
+  /** The capture worker over a camera that ends one exposure every 5 ms. */
+  function camera(h: Awaited<ReturnType<typeof harness>>) {
+    const saved: Array<{ path: string; note?: string }> = [];
+    let stamp = 0n;
+    ctl.saveShot = async (path, options, shot) => {
+      const manifest: Record<string, unknown> = {};
+      for (const eye of ["left", "right", "center"] as const) {
+        stamp = (ctl.hostNs / 5_000_000n) * 5_000_000n;
+        while (stamp < shot.notBeforeNs[eye]) stamp += 5_000_000n;
+        manifest[eye] = { frames: [{ seq: Number(stamp / 5_000_000n), timestamp_ns: String(stamp) }] };
+      }
+      await h.tick(20);
+      options.signal?.throwIfAborted();
+      options.verify();
+      saved.push({ path, note: options.note });
+      return { path, manifest };
+    };
+    return saved;
+  }
+  const invoke = (h: Awaited<ReturnType<typeof harness>>, command: string, args?: unknown, signal = new AbortController().signal) =>
+    h.session.invokeCommand(command, args, { signal, progress: () => {} }) as Promise<any>;
+  const listed = (h: Awaited<ReturnType<typeof harness>>) =>
+    Object.fromEntries(h.session.commandList().map(c => [c.name, c.unavailable]));
+
+  it("captures once per projected pattern, each from exposures that start after its call, with the note kept", async () => {
+    const h = await harness();
+    const saved = camera(h);
+    expect(await invoke(h, "startScan")).toBe(true);
+    await h.tick();
+    const notes = [1, 2, 3].map(seed => JSON.stringify({ seed }));
+    for (const note of notes) {
+      const calledNs = ctl.hostNs;
+      const shot = await invoke(h, "capture", { note });
+      for (const [frame] of Object.values(shot.frames) as Array<Array<{ timestamp_ns: string }>>)
+        expect(BigInt(frame.timestamp_ns) - PULSE_NS).toBeGreaterThan(calledNs);
+      expect(shot.path).toBe(saved.at(-1)!.path);
+      expect(shot.scan.L).toMatchObject({ mode: "ellipse" });
+    }
+    expect(saved.map(s => s.note)).toEqual(notes);
+    expect(new Set(saved.map(s => s.path)).size).toBe(3);
+  });
+
+  it("offers capture only while the scan runs and names why it fails", async () => {
+    const h = await harness();
+    camera(h);
+    expect(listed(h)).toEqual({
+      getConfig: null, setConfig: null, startScan: null, stopScan: null,
+      capture: "scan stopped", annotate: "no recording is running",
+    });
+    await expect(invoke(h, "capture", {})).rejects.toMatchObject({ code: "not_scanning" });
+    await expect(invoke(h, "annotate", { note: "x" })).rejects.toMatchObject({ code: "not_recording" });
+    await invoke(h, "startScan");
+    expect(listed(h).capture).toBeNull();
+    const stop = new AbortController();
+    const cancelled = invoke(h, "capture", {}, stop.signal);
+    stop.abort(Object.assign(new Error("gone"), { code: "cancelled" }));
+    await expect(cancelled).rejects.toMatchObject({ code: "cancelled" });
+    const { L } = await invoke(h, "getConfig");
+    const edited = invoke(h, "setConfig", { L: { scan_amp: L.scan_amp / 2 } });
+    edited.catch(() => {});
+    await expect(invoke(h, "capture", {})).rejects.toMatchObject({ code: "settling" });
+    await h.call("stopScan");
+    await h.tick();
+    await expect(edited).rejects.toMatchObject({ code: "not_scanning" });
+  });
+
+  it("resolves a setting change at the first exposure of both eyes after the edit settled", async () => {
+    const h = await harness();
+    await invoke(h, "startScan");
+    await h.tick();
+    const { L } = await invoke(h, "getConfig");
+    let result: any = null;
+    const changed = invoke(h, "setConfig", { L: { scan_amp: L.scan_amp / 2 } }).then(config => { result = config; });
+    for (let i = 0; i < 40 && h.tele.scan_settling !== false; i++) await h.tick();
+    for (let i = 0; i < 20; i++) await h.tick();
+    h.record({ cameras: ["L"], triggerNs: ctl.hostNs });
+    await h.tick();
+    expect(result).toBeNull();
+    h.record({ cameras: ["R"], triggerNs: ctl.hostNs });
+    await h.tick();
+    await changed;
+    expect(result.L.scan_amp).toBeCloseTo(L.scan_amp / 2);
+    expect(result.R).toEqual(result.L);
+    expect(h.lastScan("L")!.program).not.toEqual(ctl.motion.scans[0]!.program);
+  });
+
+  it("stores settings while the scan is stopped and says so; linked eyes take L only", async () => {
+    const h = await harness();
+    await expect(invoke(h, "setConfig", { L: { scan_hz: 20 } })).rejects.toMatchObject({ code: "not_scanning" });
+    expect((await invoke(h, "getConfig")).R.scan_hz).toBe(20);
+    await expect(invoke(h, "setConfig", { R: { scan_hz: 30 } })).rejects.toMatchObject({ code: "eyes_linked" });
+    await expect(invoke(h, "setConfig", { linked: false, R: { scan_hz: 30 } })).rejects.toMatchObject({ code: "not_scanning" });
+    expect(await invoke(h, "getConfig")).toMatchObject({ linked: false, L: { scan_hz: 20 }, R: { scan_hz: 30 } });
   });
 });

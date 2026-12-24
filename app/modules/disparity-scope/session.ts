@@ -179,6 +179,7 @@ export default function disparityScopeSession(
     let captureCenter: { shmName: string; maxBytes: number; channels: number } | null = null;
 
     const recording = createRawRecording({
+      connectors: () => s.connectors,
       id: "recorder/disparity-scope",
       broker,
       rawPipes,
@@ -1531,6 +1532,7 @@ export default function disparityScopeSession(
         captureCenter = null;
       });
       captureHelper = createCaptureHelper({
+        connectors: () => s.connectors,
         id: nodeId.win("disparity-scope", "capture"),
         broker,
         rawPipes,

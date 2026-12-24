@@ -28,6 +28,7 @@ import type {
   RecorderNodeHandle,
 } from "@orchestrator/recorder-node";
 import { recordingCommands, recordingTelemetry } from "@lib/orchestrator/contracts";
+import { fakeConnectors } from "./helpers/fake-connectors";
 
 // --- fakes -------------------------------------------------------------------
 
@@ -75,7 +76,7 @@ function makeConfig(overrides: Partial<RecordingServiceConfig> = {}) {
   const telemetry: unknown[] = [];
   const finished: string[] = [];
   const config: RecordingServiceConfig = {
-    id: "recorder/test",
+    connectors: () => fakeConnectors().connectors, id: "recorder/test",
     ready: () => true,
     telemetry: (patch) => void telemetry.push(patch),
     finished: (p) => void finished.push(p),

@@ -10,6 +10,7 @@ import { snapshotPreviewCapture } from "@lib/capture-preview";
 import Capture from "@src/capture";
 import { createSaveRun } from "@lib/save-run";
 import { createCheckerCollections } from "@modules/mirror-link/checker-collections";
+import { fakeConnectors } from "./helpers/fake-connectors";
 vi.mock("@lib/config.js", () => ({ useAppConfig: async () => ({ default_save_dir: "/configured" }) }));
 function deferredRun(onRead: (resolve: (directory: string) => void) => void) {
   let directory = "";
@@ -31,7 +32,7 @@ function setup(attachments?: (signal: AbortSignal) => CaptureAttachment | null |
   const telemetry = vi.fn();
   const snapshot = vi.fn((reset, indexed) => rawSingleShot({ reset, indexed, stackCount: 3 }));
   const helper = createCaptureHelper({
-    id: "capture/test", broker: {} as never, rawPipes: {} as never,
+    connectors: () => fakeConnectors().connectors, id: "capture/test", broker: {} as never, rawPipes: {} as never,
     graphInputs: { single: "camera/raw" }, camera: () => null,
     snapshot, recordingActive: () => false, telemetry, attachments,
     createNode: (opts) => {
@@ -102,7 +103,7 @@ describe("quick capture", () => {
     const saved = await helper.quickCapture(path);
     expect(saved).toBe(`${path}-2`);
     expect(nodes[1].id).toBe("capture/test/quick");
-    expect(nodes[1].capture).toHaveBeenCalledWith(expect.objectContaining({ reset: true, indexed: false, stackCount: 3 }));
+    expect(nodes[1].capture).toHaveBeenCalledWith(expect.objectContaining({ reset: true, indexed: false, stackCount: 3 }), true);
     expect(nodes[1].save).toHaveBeenCalledWith(saved, "png");
     expect(nodes[1].stop).toHaveBeenCalledOnce();
     expect(nodes[0].save).not.toHaveBeenCalled(); expect(nodes[0].discard).not.toHaveBeenCalled();
@@ -143,7 +144,7 @@ describe("quick capture", () => {
     const preview = snapshotPreviewCapture({ left: frame, center: frame, right: frame });
     await helper.quickCapture(join(await directory(), "0001"), preview);
     expect(snapshot).not.toHaveBeenCalled(); expect(nodes[1].capture).not.toHaveBeenCalled();
-    expect(nodes[1].stagePreview).toHaveBeenCalledWith(preview); expect(nodes[0].stagePreview).not.toHaveBeenCalled();
+    expect(nodes[1].stagePreview).toHaveBeenCalledWith(preview, true); expect(nodes[0].stagePreview).not.toHaveBeenCalled();
   });
   it("collects fresh eye bundles for staged and direct saves as lossless 16-bit PNGs", async () => {
     const collections = createCheckerCollections(() => {});

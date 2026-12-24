@@ -20,8 +20,6 @@ import { report } from "./diagnostics.js";
 import { FreqMeter } from "@lib/util/rolling";
 import type { StreamType, ContainerDtype } from "@lib/orchestrator/graph-contract.js";
 import type { StreamStats, FinalizeStats } from "./recorder/types.js";
-import { startRecordingTelemetry } from "./external-telemetry.js";
-import type { InstanceTelemetryClient } from "../lib/telemetry/instance.js";
 import type { ExposureRecord } from "core/Motion";
 import { RECORDING_FORMAT_KEY, RECORDING_FORMAT_VERSION } from "@src/viewer/motion-record";
 import { ExposureJoin, encodeExposureRecord, type Lane } from "./exposure-record.js";
@@ -50,15 +48,14 @@ import {
   TELEMETRY_SCHEMA_NAME,
   TELEMETRY_SCHEMA_DATA,
   TELEMETRY_MESSAGE_ENCODING,
-  EXTERNAL_TELEMETRY_RECORDING_TOPIC,
-  EXTERNAL_TELEMETRY_RECORDING_SCHEMA,
-  EXTERNAL_TELEMETRY_RECORDING_SCHEMA_DATA,
   JSON_SCHEMA_ENCODING,
   DEFAULT_CHUNK_BYTES,
   DEFAULT_MAX_QUEUED_FRAMES,
   EXPOSURE_TOPIC,
   CALIBRATION_TOPIC,
   TARGETS_TOPIC,
+  ACCESSORIES_TOPIC,
+  type RecordedAccessories,
   type RecordedRoster,
 } from "./recorder/schema.js";
 import { IDENTITY_CALIBRATION_ID, recordedCalibration } from "@lib/motion-calibration";
@@ -66,7 +63,6 @@ import type { Calibration } from "core/Motion";
 
 const requireFromHere = createRequire(import.meta.url);
 
-const TELEMETRY_DRAIN_MS = 1_000;
 
 const delay = (ms: number) =>
   new Promise<null>((resolve) => {
@@ -220,7 +216,6 @@ export interface RecorderNative {
     descriptorEncoding: string;
     telemetryEncoding: string;
     telemetryTopic: string;
-    externalTelemetry?: { topic: string; schemaName: string; schemaData: string };
   }): number;
   addStream(
     handle: number,
@@ -233,7 +228,6 @@ export interface RecorderNative {
   addDataStream(handle: number, name: string): void;
   removeDataStream(handle: number, name: string): void;
   postData(handle: number, name: string, payloadJson: string): void;
-  appendExternalTelemetry?(handle: number, payloadJson: string): boolean;
   takeNotices(handle: number): FrameNotice[];
   stats(handle: number): Record<string, StreamCounters>;
   finalize(handle: number, durationSec: number): Promise<NativeFinalizeResult>;
@@ -341,8 +335,6 @@ export interface RecorderNodeOptions {
   /** A write failure stopped the recording (disk full, IO error); the brick
    *  admits nothing further. Called once, from the poll. */
   onFailed?: (reason: string) => void;
-  /** A recording-start selection. The native node owns the watch lifetime. */
-  externalTelemetry?: { client: InstanceTelemetryClient; topics: readonly string[] };
   /** Exposure records, written to the `motion/exposures` data channel. */
   exposures?: RecorderExposureOptions;
   /** The controller binding the rig ran under. Default: the connected
@@ -412,6 +404,7 @@ export interface RecorderNodeHandle {
   /** Write the full target roster after a change to `motion/targets`. Dropped
    *  once the container is finalizing. */
   postRoster(roster: RecordedRoster): void;
+  postAccessories(event: RecordedAccessories): void;
   /** Finalize the container (drain: detach every tap, drain the queue
    *  snapshot, write the mcap summary/index, close), disconnect pipes, and
    *  retire the graph node. Resolves with the finalize stats. */
@@ -463,16 +456,12 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
     streams,
     connect,
     timestamp,
-    externalTelemetry,
     chunkBytes = DEFAULT_CHUNK_BYTES,
     maxQueuedFrames = DEFAULT_MAX_QUEUED_FRAMES,
     pollMs = 250,
     finalizeDeadlineMs = 30_000,
   } = options;
   const native = options.native ?? defaultNative();
-  const external = externalTelemetry?.topics.length ? externalTelemetry : undefined;
-  if (external && !native.appendExternalTelemetry)
-    throw new Error("Native recorder does not support external telemetry");
   const binding = options.binding !== undefined ? options.binding : currentBinding();
   const exposureStreamNames = options.exposures?.streams ?? exposureStreams(Object.keys(streams));
   const exposureLanes = new Set(Object.values(exposureStreamNames));
@@ -544,7 +533,6 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
         [RECORDING_FORMAT_KEY]: RECORDING_FORMAT_VERSION,
         bindingRevision: JSON.stringify(binding?.revision ?? null),
         bindingReassigned: JSON.stringify(binding?.reassigned ?? null),
-        ...(external ? { externalTelemetryTopics: JSON.stringify(external.topics) } : {}),
       },
       ...(cameraMatrix ? { cameraMatrix } : {}),
       rawFrameSchemaName: RAW_FRAME_SCHEMA_NAME,
@@ -558,11 +546,6 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       descriptorEncoding: DESCRIPTOR_MESSAGE_ENCODING,
       telemetryEncoding: TELEMETRY_MESSAGE_ENCODING,
       telemetryTopic: TELEMETRY_TOPIC,
-      ...(external ? { externalTelemetry: {
-        topic: EXTERNAL_TELEMETRY_RECORDING_TOPIC,
-        schemaName: EXTERNAL_TELEMETRY_RECORDING_SCHEMA,
-        schemaData: EXTERNAL_TELEMETRY_RECORDING_SCHEMA_DATA,
-      } } : {}),
     });
   } catch (err) {
     // Build failure unwind: never leave a connected pipe behind a throw —
@@ -617,6 +600,7 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
   const calibrationsWritten = new Set<string>();
   let calibrationChannel = false;
   let rosterChannel = false;
+  let accessoriesChannel = false;
   const writeCalibration = (calibrationId: string): void => {
     if (calibrationId === IDENTITY_CALIBRATION_ID || calibrationsWritten.has(calibrationId)) return;
     calibrationsWritten.add(calibrationId);
@@ -689,14 +673,6 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
   }
 
   const startedAt = performance.now();
-  let externalDropped = 0;
-  const stopExternalTelemetry = external && startRecordingTelemetry(external.client, external.topics, document => {
-    try {
-      if (!native.appendExternalTelemetry!(handle, JSON.stringify(document))) externalDropped++;
-    } catch (error) {
-      report(id, "External telemetry write failed: " + String(error), "warning");
-    }
-  });
   let stopped = false;
   return {
     id,
@@ -746,15 +722,19 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       }
       native.postData(handle, TARGETS_TOPIC, JSON.stringify(roster));
     },
+    postAccessories(event: RecordedAccessories): void {
+      if (finalizing || stopped) return;
+      if (!accessoriesChannel) {
+        accessoriesChannel = true;
+        native.addDataStream(handle, ACCESSORIES_TOPIC);
+      }
+      native.postData(handle, ACCESSORIES_TOPIC, JSON.stringify(event));
+    },
     async stop(): Promise<FinalizeStats> {
       if (stopped) return { messageCount: "0", chunkCount: 0, bytes: 0 };
       stopped = true;
       finalizing = true;
       clearInterval(pollTimer);
-      if (stopExternalTelemetry) {
-        await Promise.race([stopExternalTelemetry(), delay(TELEMETRY_DRAIN_MS)]);
-        if (externalDropped) report(id, "Dropped " + externalDropped + " external telemetry documents", "warning");
-      }
       const durationSec = (performance.now() - startedAt) / 1000;
       // The deadline/failure sentinel carries `truncated: true` so the recording
       // service can surface it instead of publishing a clean stop.

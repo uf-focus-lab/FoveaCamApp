@@ -72,6 +72,7 @@ export function captureAndRecord<C extends Contract>(
   let capture: CaptureHelper | null = null;
 
   const recording = createRawRecording({
+    connectors: () => s.connectors,
     id: `recorder/${app}`,
     broker: seams.broker,
     rawPipes: seams.rawPipes,
@@ -104,6 +105,7 @@ export function captureAndRecord<C extends Contract>(
       channels: pipe.spec.channels,
     };
     const helper = createCaptureHelper({
+      connectors: () => s.connectors,
       id: nodeId.win(app, "capture"),
       broker: seams.broker,
       rawPipes: seams.rawPipes,

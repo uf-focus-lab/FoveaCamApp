@@ -16,7 +16,6 @@
 //    deadline abort, and the build-failure unwind.
 
 import { describe, expect, it, vi } from "vitest";
-import type { InstanceTelemetryClient } from "../lib/telemetry/instance.js";
 import {
   foldStreamStats,
   channelMetadata,
@@ -639,35 +638,6 @@ describe("createRecorderNode stop()", () => {
     }
   });
 
-  it("finalizes within a second when the telemetry drain hangs", async () => {
-    vi.useFakeTimers();
-    try {
-      const { native, state } = fakeNative();
-      native.appendExternalTelemetry = () => true;
-      const watch = { ready: Promise.resolve({ topic: "t/a" }), dispose() {}, finish: () => new Promise<void>(() => {}) };
-      const client = { instanceId: "i", watch: () => watch, watchFamily: () => watch } as unknown as InstanceTelemetryClient;
-      const node = createRecorderNode({
-        id: "recorder/telemetry-drain",
-        path: "/tmp/rec-telemetry-drain",
-        streams: { a: { pipeId: "pipe/a" } },
-        connect: fakeConn([]),
-        timestamp: "t",
-        native,
-        externalTelemetry: { client, topics: ["t/a"] },
-      });
-      const stopping = node.stop();
-      await vi.advanceTimersByTimeAsync(900);
-      expect(state.of("finalize")).toHaveLength(0);
-      await vi.advanceTimersByTimeAsync(200);
-      expect(state.of("finalize")).toHaveLength(1);
-      state.finalize({ messageCount: 0n, chunkCount: 0, bytes: 0 });
-      await vi.runAllTimersAsync();
-      await stopping;
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it("keeps the camera tap connected until an outstanding readout is written", async () => {
     vi.useFakeTimers();
     try {
@@ -867,6 +837,18 @@ describe("createRecorderNode exposure records", () => {
     await stopping;
     expect(state.of("addDataStream").map(c => c.args[1])).toEqual([EXPOSURE_TOPIC, TARGETS_TOPIC]);
     expect(posted().filter(d => d.topic === TARGETS_TOPIC).map(d => d.doc.targets.length)).toEqual([1, 2]);
+  });
+
+  it("writes accessories' answers and notes to one channel until the container finalizes", async () => {
+    const { node, state, posted } = calibrationRecorder([]);
+    node.postAccessories({ kind: "peers", requestedAt: 1, requestedAtSteadyNs: "2", peers: { strip: { answer: { seed: 7 } } } });
+    node.postAccessories({ kind: "note", note: "pattern 7", at: 3, atSteadyNs: "4" });
+    const stopping = node.stop();
+    node.postAccessories({ kind: "note", note: "late", at: 5, atSteadyNs: "6" });
+    state.finalize({ messageCount: 1n, chunkCount: 1, bytes: 50 });
+    await stopping;
+    expect(state.of("addDataStream").map(c => c.args[1])).toEqual([EXPOSURE_TOPIC, "accessories"]);
+    expect(posted().filter(d => d.topic === "accessories").map(d => d.doc.kind)).toEqual(["peers", "note"]);
   });
 
   it("finds each eye's stream by name and keeps its notices on", () => {

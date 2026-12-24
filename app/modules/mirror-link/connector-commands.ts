@@ -1,0 +1,91 @@
+// ------------------------------------------------------
+// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+// This source code is licensed under the MIT license.
+// You may find the full license in project root directory.
+// -------------------------------------------------------
+//
+// The commands MirrorLink offers accessories.
+// spec: docs/spec/application/mirror-link.md#connector
+
+import { ConnectorError } from "@lib/connector/types";
+import { EYES, type Eye } from "@lib/eyes";
+import type { CapturedFrame } from "@orchestrator/capture-worker";
+import type { SaveShotOptions, SavedShot } from "@orchestrator/capture-helper";
+import type { CommandContext } from "@orchestrator/runtime";
+import { hostNowNs } from "@orchestrator/time-align";
+import { until } from "@orchestrator/until";
+import type { ConnectorCapture, ScanConfig, ScanConfigPatch } from "./contract";
+
+const FLYING_TIMEOUT_MS = 15_000;
+
+export interface ConnectorCommandDeps {
+  config(): ScanConfig;
+  /** Apply an edit the way the drawer does. */
+  apply(config: ScanConfig): void;
+  scanning(): boolean;
+  settling(): boolean;
+  /** Why an eye does not fly its settings, or null. */
+  refusal(): string | null;
+  /** Changes whenever an eye's scan changes. */
+  revision(): string;
+  /** Trigger time of the eye's last good exposure. */
+  exposedAtNs(side: Eye): bigint;
+  timing(): ConnectorCapture["scan"];
+  shoot(options: SaveShotOptions): Promise<SavedShot>;
+}
+
+const notScanning = () => new ConnectorError("not_scanning", "The scan is stopped.");
+const settlingFault = () => new ConnectorError("settling", "The scan is still taking up an edit.");
+
+export function createConnectorCommands(deps: ConnectorCommandDeps) {
+  return {
+    async getConfig(): Promise<ScanConfig> {
+      return deps.config();
+    },
+
+    /** Settings are stored either way; resolves at both eyes' first exposure after the edit settled. */
+    async setConfig(patch: ScanConfigPatch, ctx?: CommandContext): Promise<ScanConfig> {
+      const current = deps.config();
+      const linked = patch.linked ?? current.linked;
+      if (linked && patch.R)
+        throw new ConnectorError("eyes_linked", "Both eyes fly the L settings: send L only, or linked: false.");
+      const L = { ...current.L, ...patch.L };
+      deps.apply({ linked, L, R: linked ? L : { ...current.R, ...patch.R } });
+      let settledNs: bigint | null = null;
+      await until(() => {
+        if (!deps.scanning()) throw notScanning();
+        if (deps.settling()) {
+          settledNs = null;
+          return false;
+        }
+        const refusal = deps.refusal();
+        if (refusal) throw new ConnectorError("refused", refusal);
+        const since = settledNs ??= hostNowNs();
+        return EYES.every(side => deps.exposedAtNs(side) >= since);
+      }, { timeoutMs: FLYING_TIMEOUT_MS, waitingFor: "exposure of the new settings", signal: ctx?.signal });
+      return deps.config();
+    },
+
+    /** Uses only exposures that start after the call arrives; the user's held capture stays. */
+    async capture({ note }: { note?: string }, ctx?: CommandContext): Promise<ConnectorCapture> {
+      if (!deps.scanning()) throw notScanning();
+      if (deps.settling()) throw settlingFault();
+      const revision = deps.revision();
+      const { path, manifest } = await deps.shoot({
+        note,
+        signal: ctx?.signal,
+        verify() {
+          if (!deps.scanning()) throw notScanning();
+          if (deps.settling() || deps.revision() !== revision) throw settlingFault();
+        },
+      });
+      const frames = (resource: string) =>
+        (manifest[resource] as unknown as { frames: CapturedFrame[] }).frames;
+      return {
+        path,
+        frames: { left: frames("left"), right: frames("right"), center: frames("center") },
+        scan: deps.timing(),
+      };
+    },
+  };
+}

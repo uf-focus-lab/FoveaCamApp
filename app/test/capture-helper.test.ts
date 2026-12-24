@@ -26,6 +26,7 @@ import type {
   AcquireStreams,
 } from "@orchestrator/capture-node";
 import type { Serializable } from "@lib/orchestrator/protocol";
+import { fakeConnectors } from "./helpers/fake-connectors";
 
 // --- fakes ------------------------------------------------------------------
 
@@ -91,7 +92,7 @@ function makeHelper(over: Partial<CaptureHelperDeps> = {}) {
   const node = fakeNode({});
   let recording = false;
   const deps: CaptureHelperDeps = {
-    id: "capture/test",
+    connectors: () => fakeConnectors().connectors, id: "capture/test",
     broker: { connect: vi.fn(), disconnect: vi.fn() } as never,
     rawPipes: { acquire: vi.fn(), refCount: () => 0, specOf: () => undefined } as never,
     graphInputs: { left: "camera/L1/raw", right: "camera/R1/raw", center: "undistort/C1" },
@@ -121,7 +122,7 @@ function makeSingleHelper(over: Partial<CaptureHelperDeps> = {}) {
   let recording = false;
   let camera: (typeof CAMERAS.left) | null = CAMERAS.left;
   const deps: CaptureHelperDeps = {
-    id: "capture/test",
+    connectors: () => fakeConnectors().connectors, id: "capture/test",
     broker: { connect: vi.fn(), disconnect: vi.fn() } as never,
     rawPipes: { acquire: vi.fn(), refCount: () => 0, specOf: () => undefined } as never,
     graphInputs: { single: "camera/L1/raw" },
@@ -272,7 +273,7 @@ describe("on-demand acquireStreams (extracted verbatim from manual-control)", ()
     // acquireStreams the helper wired into the node.
     const nodeRef = fakeNode({});
     const helper = createCaptureHelper({
-      id: "capture/test",
+      connectors: () => fakeConnectors().connectors, id: "capture/test",
       broker: { connect, disconnect } as never,
       rawPipes: { acquire, refCount: () => 0, specOf: () => undefined } as never,
       graphInputs: { left: "camera/L1/raw", right: "camera/R1/raw", center: "undistort/C1" },
@@ -318,7 +319,7 @@ describe("on-demand acquireStreams (extracted verbatim from manual-control)", ()
     const disconnect = vi.fn();
     const nodeRef = fakeNode({});
     const helper = createCaptureHelper({
-      id: "capture/test",
+      connectors: () => fakeConnectors().connectors, id: "capture/test",
       broker: { connect, disconnect } as never,
       rawPipes: { acquire, refCount: () => 0, specOf: () => undefined } as never,
       graphInputs: { left: "camera/L1/raw", right: "camera/R1/raw", center: "undistort/C1" },
@@ -380,7 +381,7 @@ describe("single-stream capture", () => {
     const disconnect = vi.fn();
     const nodeRef = fakeNode({});
     const helper = createCaptureHelper({
-      id: "capture/test",
+      connectors: () => fakeConnectors().connectors, id: "capture/test",
       broker: { connect, disconnect } as never,
       rawPipes: { acquire, refCount: () => 0, specOf: () => undefined } as never,
       graphInputs: { single: "camera/L1/raw" },
@@ -409,7 +410,7 @@ describe("single-stream capture", () => {
   it("refuses when no camera is selected — acquire throws, captureShot rejects, node untouched", async () => {
     const nodeRef = fakeNode({});
     const helper = createCaptureHelper({
-      id: "capture/test",
+      connectors: () => fakeConnectors().connectors, id: "capture/test",
       broker: { connect: vi.fn(), disconnect: vi.fn() } as never,
       rawPipes: { acquire: vi.fn(), refCount: () => 0, specOf: () => undefined } as never,
       graphInputs: { single: "camera/L1/raw" },

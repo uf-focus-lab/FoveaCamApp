@@ -76,21 +76,21 @@ own byte count.
 |---|---|---|---|
 | one per recorded stream (topic = stream name, e.g. `camera/<serial>/raw12p`) | `fovea.raw_frame/v1` | `x-fovea-raw` | frame bytes VERBATIM from the pipe; channel metadata = `FRAME_METADATA_KEYS` copied from the advert |
 | `telemetry` | `fovea.frame_meta/v1` | `json` | per-frame `{stream, seq, t, ...extras}` (volt/angle/affine — the legacy `.meta` sidecar's `x` payload); correlate by stream+seq |
-| `external_telemetry` (opt-in) | `fovea.external_telemetry.v1` | `json` | [Shared telemetry snapshots and updates](./external-telemetry-consumers.md#recording) |
 | `fovea/<target-id>` (older recordings) | `fovea.descriptor/v1` | `json` | `{tNs, bbox, frames:{left,center,right}}` — see below |
 | `motion/exposures` | `fovea.descriptor/v1` (shared by every data channel) | `json` | one exposure record per eye of every triggered exposure, bigint fields as decimal strings |
 | `motion/calibrations` | `fovea.descriptor/v1` (shared by every data channel) | `json` | `RecordedCalibration`: per eye `v2a`, `drift`, `a2h` (null on raw volts) |
 | `motion/targets` | `fovea.descriptor/v1` (shared by every data channel) | `json` | `RecordedRoster`: the full target roster after each change |
+| `accessories` | `fovea.descriptor/v1` (shared by every data channel) | `json` | `RecordedAccessories`: [what accessories said at recording start, and notes added since](./capture-recording.md#accessories) |
 
 Metadata records (not channels): `fovea:session` (ISO wall-clock anchor at
 start, `formatVersion` `"4"`, the controller `bindingRevision` and
 `bindingReassigned`), `fovea:wide-camera` (below), `fovea:finalize` (durationSec, written
 at finalize — its presence marks a clean close).
 
-When recording external topics, `fovea:session.externalTelemetryTopics` is
-a JSON-encoded list of selected topic names. `fovea:finalize.externalTelemetryDropped`
-counts documents rejected by the bounded native recorder queue. Rejected
-documents also leave gaps in the channel's MCAP sequence numbers.
+Recordings made before the `accessories` channel may hold an `external_telemetry`
+channel (`fovea.external_telemetry.v1`) and its topic list in
+`fovea:session.externalTelemetryTopics`. They still open; the viewer lists the channel
+as JSON.
 
 ## 2. Write path
 
