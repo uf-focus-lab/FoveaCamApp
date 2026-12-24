@@ -44,6 +44,7 @@
     }
     /** Every `invoke` is answered by exactly one `result` or `error`, also after `cancel`. */
     receive(message) {
+      if (this.closed) return;
       switch (message.type) {
         case "invoke":
           return void this.serve(message);
@@ -72,7 +73,7 @@
     }
     async serve(message) {
       const { id } = message;
-      if (this.incoming.has(id)) return;
+      if (this.incoming.has(id)) return this.post({ type: "error", id: null, code: "bad_message", message: `Call ${id} is already running.` });
       const controller = new AbortController();
       this.incoming.set(id, controller);
       const reply = (answer) => {

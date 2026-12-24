@@ -25,21 +25,30 @@ The `commands` messages say what the open app offers. `ConnectorEndpoint` in `ap
 
 | Message | Direction | Meaning |
 | --- | --- | --- |
-| `hello { name, kind }` | both | Who is speaking. A new `hello` with the same name replaces the old connection, which closes with code 4000. |
+| `hello { name, kind }` | both | Who is speaking. A new `hello` with the same name replaces the old connection, which closes with code 4000; whatever the old one still sends is ignored. |
 | `commands { peer, list }` | both | One provider's whole command list; it replaces the previous list. An empty list means nothing is offered. An accessory may omit `peer`: the list is always its own. |
 | `invoke { id, command, args, timeoutMs? }` | both | Call a command. An accessory calls `<provider>.<command>`; it receives its own commands by their local name. |
 | `progress { id, value }` | both | News from a running call, any number of times. |
 | `result { id, value }` | both | The call succeeded. |
-| `error { id, code, message }` | both | The call failed. `id: null` means a message was refused that belonged to no call. |
+| `error { id, code, message }` | both | The call failed. `id: null` means the hub refused a message that starts no call: not a valid message, or an `invoke` whose `id` is still running. An `invoke` refused for another reason is answered under its own `id`. |
 | `cancel { id }` | both | Stop the call. The provider still answers it with `result` or `error`, and that answer ends it. |
 
-The sender of `invoke` chooses the `id`, so both sides may start at 1. Names are 1-64 letters, digits, `_` or `-`. Session names, `agent`, `user` and `foveacam` are reserved. A message is at most 4 MiB.
+The sender of `invoke` chooses the `id`, so both sides may start at 1. Names are 1-64 letters, digits, `_` or `-`. Session names, `agent`, `user` and `foveacam` are reserved. `kind` is at most 64 characters, `description` and `unavailable` 1024 each. A message is at most 4 MiB; a larger one ends the connection.
 
-A list entry is `{ name, description?, args?, result?, unavailable, moves? }`. `moves: true` says the command moves hardware; the popup asks before it runs one, and the hub does not restrict it. `unavailable` is `null` when the command can be called now, otherwise the reason it cannot. `args` is a JSON schema checked before the call is delivered; it may use `type` (`object`, `array`, `string`, `number`, `boolean`, `null`), `properties`, `required`, `additionalProperties`, `items`, `prefixItems`, `enum`, `const` and `anyOf`. An object rejects properties the schema does not name. Without `args`, anything is accepted. `result` is documentation.
+A list entry is `{ name, description?, args?, result?, unavailable, moves? }`. `moves: true` says the command moves hardware; the popup asks before it runs one, and the hub does not restrict it. `unavailable` is `null` when the command can be called now, otherwise the reason it cannot. `args` is a JSON schema checked before the call is delivered; it may use `type` (one of `object`, `array`, `string`, `number`, `boolean`, `null`), `properties`, `required`, `additionalProperties`, `items`, `prefixItems`, `enum`, `const` and `anyOf`. An object rejects properties the schema does not name. Without `args`, or with `true`, anything is accepted. `result` is documentation in the same form.
+
+**A command whose schema the hub cannot read is refused at registration with `bad_message`**, together with the rest of its list; the previous list stays. The message names the field. Refused are, among others:
+
+- `{}` and any schema without `type`, `const` or `anyOf`: write `true` for "anything". `enum` needs a `type` beside it.
+- Any other `type`, such as `integer`, or a list of types: use `anyOf`.
+- An `array` without `items` or `prefixItems`.
+- `const` or `enum` values that are objects or arrays, and `not`.
+- More than 32 levels.
 
 ## Rules
 
 - A command exists while its provider does: a session's while its window has it open, an accessory's while it is connected.
+- A session name belongs to one app process: the one that sent its list last. Calls to the other process end with `app_closed`, and its closing changes nothing.
 - One call per command runs at a time.
 - Every `invoke` gets exactly one `result` or `error`.
 - A caller waits 60 s unless it says otherwise with `timeoutMs`, up to 24 h.
@@ -91,7 +100,7 @@ A handler's second argument carries `signal` and `progress` for connector calls.
 
 ## Operation log
 
-The log holds the last 2000 operations in memory: when, who, which command, arguments, outcome and duration. `who` is the accessory's or session's name, `agent` for HTTP clients and `user` for the popup. Agent operations that change something appear as `agent:launch`, `agent:patch-state`, `agent:execute` and so on; reads are not logged. Values over 4 KiB are replaced by `{ "omittedBytes": n }`. The popup exports the log as JSON lines.
+The log holds the last 2000 operations in memory: when, who, which command, arguments, outcome and duration. `who` is the accessory's or session's name, `agent` for HTTP clients and `user` for the popup. Agent operations that change something appear as `agent:launch`, `agent:patch-state`, `agent:execute` and so on; reads are not logged. Values over 4 KiB are replaced by `{ "omittedBytes": n }`; command names, error codes and error messages are cut after 1024 characters. The popup exports the log as JSON lines.
 
 ## Settings
 

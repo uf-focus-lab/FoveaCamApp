@@ -21,7 +21,7 @@ import {
   type AppConnectorMessage, type CommandList, type ConnectorCommand, type ConnectorConfig, type ConnectorMessage,
   type ConnectorState, type InvokeOptions,
 } from "../lib/connector/types";
-import { parseConnectorMessage } from "../lib/connector/validation";
+import { parseConnectorMessage, RefusedMessage } from "../lib/connector/validation";
 import { type UtilityBinding, utilityAddresses } from "./utility-http-access";
 
 const PING_MS = 10_000;
@@ -81,9 +81,13 @@ interface Peer {
 
 type AppPost = (message: AppConnectorMessage) => void;
 
+const runnable = (args: ConnectorCommand["args"]): boolean => {
+  try { return validateSchema(args ?? true, undefined) === null; } catch { return false; }
+};
+
 const summarize = ({ peer, list }: CommandList, stopping: Set<string>) =>
   list.map(({ name, description, unavailable, moves, args }) =>
-    ({ name, description, unavailable: stopping.has(`${peer}.${name}`) ? "stopped, has not returned yet" : unavailable, moves, runnable: validateSchema(args ?? true, undefined) === null }));
+    ({ name, description, unavailable: stopping.has(`${peer}.${name}`) ? "stopped, has not returned yet" : unavailable, moves, runnable: runnable(args) }));
 
 export class ConnectorHub {
   readonly log = new OperationLog();
@@ -170,7 +174,7 @@ export class ConnectorHub {
     let heard = true;
     const refuse = (error: unknown) => {
       const { code, message } = connectorError(error);
-      this.send(ws, { type: "error", id: null, code, message });
+      this.send(ws, { type: "error", id: error instanceof RefusedMessage ? error.id : null, code, message } as ConnectorMessage);
     };
     const ping = setInterval(() => {
       if (!heard) return ws.terminate();
@@ -181,6 +185,8 @@ export class ConnectorHub {
     ws.on("error", () => ws.terminate());
     ws.on("close", () => { clearInterval(ping); if (peer) this.leave(peer); });
     ws.on("message", (data) => {
+      // A socket the hub has closed, such as a replaced accessory's, still delivers what was in flight.
+      if (ws.readyState !== WS_OPEN) return;
       heard = true;
       this.noteTraffic();
       try {

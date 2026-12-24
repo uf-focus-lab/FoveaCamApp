@@ -11,6 +11,7 @@ import { connectorError, type Operation } from "./types.js";
 
 export const LOG_CAPACITY = 2000;
 const MAX_LOGGED_BYTES = 4096;
+const MAX_LOGGED_CHARS = 1024;
 
 /** JSON with BigInt written as `{ "$bigint": "123" }`. */
 export function connectorJson(value: unknown): string {
@@ -22,6 +23,12 @@ function loggable(value: unknown): unknown {
   let text: string;
   try { text = connectorJson(value); } catch { return { unserializable: String(value) }; }
   return text.length > MAX_LOGGED_BYTES ? { omittedBytes: text.length } : JSON.parse(text);
+}
+
+/** The JSON round trip copies the text: a slice alone keeps the whole original in memory. */
+function clipped(text: string): string {
+  if (text.length <= MAX_LOGGED_CHARS) return text;
+  return JSON.parse(JSON.stringify(`${text.slice(0, MAX_LOGGED_CHARS)}… (${text.length} characters)`));
 }
 
 export interface OperationRecord {
@@ -40,7 +47,7 @@ export class OperationLog {
 
   /** Entries are replaced, never mutated, so a listener may keep what it receives. */
   start(who: string, command: string, args: unknown): OperationRecord {
-    let entry: Operation = { seq: ++this.seq, t: this.now(), who, command, args: loggable(args), status: "running" };
+    let entry: Operation = { seq: ++this.seq, t: this.now(), who, command: clipped(command), args: loggable(args), status: "running" };
     this.entries.push(entry);
     if (this.entries.length > LOG_CAPACITY) this.entries.shift();
     this.emit(entry);
@@ -57,7 +64,7 @@ export class OperationLog {
       done: (result) => finish({ status: "ok", result: loggable(result) }),
       fail: (error) => {
         const { code, message } = connectorError(error);
-        finish({ status: "error", error: { code, message } });
+        finish({ status: "error", error: { code: clipped(code), message: clipped(message) } });
       },
     };
   }

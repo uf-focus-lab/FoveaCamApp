@@ -99,6 +99,61 @@ describe("accessories", () => {
     expect(hub.state().peers).toHaveLength(1);
   });
 
+  it("refuses a list with an unreadable schema and keeps pushing state", async () => {
+    const { hub, port } = await launch();
+    const strip = await accessory(port, "strip", [show]);
+    await listed(hub, "strip");
+    const pushed = vi.fn();
+    hub.onState(pushed);
+    strip.send({ type: "commands", list: [{ name: "x", args: { anyOf: {} } }] });
+    await vi.waitFor(() => expect(strip.seen.at(-1)).toMatchObject({ type: "error", id: null, code: "bad_message" }));
+    await vi.waitFor(() => expect(pushed).toHaveBeenCalled());
+    expect(hub.state().peers).toMatchObject([{ name: "strip", commands: [{ name: "show" }] }]);
+  });
+
+  it("shows a command whose schema cannot be evaluated as not runnable", async () => {
+    const { hub } = await launch();
+    const args = { anyOf: {} } as unknown as ConnectorCommand["args"];
+    hub.dispatcher.register("odd", { goneCode: "app_closed", call: async () => null }, [{ name: "x", args, unavailable: null }]);
+    expect(hub.state().apps).toMatchObject([{ name: "odd", commands: [{ name: "x", runnable: false }] }]);
+  });
+
+  it("answers a refused invoke under its own id", async () => {
+    const { hub, port } = await launch();
+    const strip = await accessory(port, "strip");
+    await expect(strip.invoke("c".repeat(1000))).rejects.toMatchObject({ code: "bad_message" });
+    expect(hub.log.all()).toEqual([]);
+  });
+
+  it("drops an accessory whose message is over 4 MiB", async () => {
+    const { hub, port } = await launch();
+    const strip = await accessory(port, "strip");
+    const closed = once(strip.ws as unknown as NodeJS.EventEmitter, "close");
+    strip.send({ type: "progress", id: 1, value: "x".repeat(4 * 1024 * 1024) });
+    await closed;
+    await vi.waitFor(() => expect(hub.state().peers).toEqual([]));
+  });
+
+  it("ignores everything a replaced accessory still sends", async () => {
+    const { hub, port } = await launch();
+    const old = await accessory(port, "strip", [show]);
+    await listed(hub, "strip");
+    const table = await accessory(port, "table", [{ name: "move", unavailable: null }], () => "moved");
+    await listed(hub, "table");
+    const socket = [...(hub as unknown as { peers: Map<string, { ws: { emit(kind: "message", data: Buffer): void } }> }).peers.values()][0].ws;
+    const next = await accessory(port, "strip", [show], () => "new");
+    await listed(hub, "strip");
+    const late = (message: unknown) => socket.emit("message", Buffer.from(JSON.stringify(message)));
+    late({ type: "invoke", id: 1, command: "table.move" });
+    late({ type: "commands", list: [{ name: "stale", unavailable: null }] });
+    late({ type: "hello", name: "strip", kind: "old" });
+    expect(hub.log.all()).toEqual([]);
+    expect(hub.state().peers.find(p => p.name === "strip")).toMatchObject({ kind: "test", commands: [{ name: "show" }] });
+    await expect(table.invoke("strip.show", { seed: 1 })).resolves.toBe("new");
+    expect(next.ws.readyState).toBe(WebSocket.OPEN);
+    expect(old.seen.some(m => m.type === "result")).toBe(false);
+  });
+
   it("fails a call to an accessory that drops mid-call", async () => {
     const { hub, port } = await launch();
     const strip = await accessory(port, "strip", [show], () => new Promise(() => {}));
@@ -226,6 +281,26 @@ describe("app sessions", () => {
     }
   });
 
+  it("gives a session name to the app process that listed it last", async () => {
+    const { hub } = await launch();
+    const [first, second] = [app(hub), app(hub)];
+    first.session.command("steer", async (_target, ctx) => { await onceAborted(ctx!.signal!); });
+    const steer = vi.fn(async () => {});
+    second.session.command("steer", steer);
+    first.open();
+    await listed(hub, "manual-control");
+    const running = hub.dispatcher.invoke("agent", "manual-control.steer", target);
+    second.open();
+    await expect(running).rejects.toMatchObject({ code: "app_closed" });
+    expect(hub.state().apps).toMatchObject([{ name: "manual-control" }]);
+    await vi.waitFor(() => hub.dispatcher.invoke("agent", "manual-control.steer", target));
+    expect(steer).toHaveBeenCalledOnce();
+    first.close();
+    first.link.dispose();
+    await hub.dispatcher.invoke("agent", "manual-control.steer", target);
+    expect(steer).toHaveBeenCalledTimes(2);
+  });
+
   it("sees accessories and calls their commands", async () => {
     const { hub, port } = await launch();
     const { session } = app(hub);
@@ -294,6 +369,31 @@ describe("HTTP clients", () => {
   });
 });
 
+describe("call endpoint", () => {
+  const invoke = { type: "invoke", id: 1, command: "x" } as const;
+
+  it("refuses an invoke whose id is still running, and answers the running one", async () => {
+    const post = vi.fn();
+    let finish!: (value: unknown) => void;
+    const handler = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+    const endpoint = new ConnectorEndpoint(post, handler);
+    endpoint.receive(invoke);
+    endpoint.receive(invoke);
+    expect(post.mock.calls).toEqual([[{ type: "error", id: null, code: "bad_message", message: "Call 1 is already running." }]]);
+    finish("done");
+    await vi.waitFor(() => expect(post).toHaveBeenLastCalledWith({ type: "result", id: 1, value: "done" }));
+    expect(handler).toHaveBeenCalledOnce();
+  });
+
+  it("runs nothing once closed", () => {
+    const handler = vi.fn();
+    const endpoint = new ConnectorEndpoint(vi.fn(), handler);
+    endpoint.close(new ConnectorError("peer_gone", "Gone."));
+    endpoint.receive(invoke);
+    expect(handler).not.toHaveBeenCalled();
+  });
+});
+
 describe("state and log", () => {
   it("is disabled, idle, active while an accessory is connected, and for 10 s after an HTTP request", async () => {
     const { server, hub, port } = await launch();
@@ -312,6 +412,16 @@ describe("state and log", () => {
       vi.advanceTimersByTime(10_000);
       expect(hub.state().activity).toBe("idle");
     } finally { vi.useRealTimers(); }
+  });
+
+  it("clips long command names, error codes and error messages", () => {
+    const log = new OperationLog();
+    const long = "x".repeat(1_000_000);
+    log.start("agent", long, null).fail(new ConnectorError(long, long));
+    const [{ command, error }] = log.all();
+    for (const text of [command, error!.code, error!.message]) {
+      expect(text).toMatch(/^x{1024}… \(1000000 characters\)$/);
+    }
   });
 
   it("bounds the log, omits bulky values and pushes one entry per operation", async () => {
