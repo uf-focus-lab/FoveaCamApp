@@ -11,6 +11,7 @@ const isRecording = computed(
   () => current_recording.value?.active.value ?? false,
 );
 const actionLabel = computed(() => isRecording.value ? "Stop recording" : "Recording settings");
+const tooltip = computed(() => isAvailable.value ? actionLabel.value : "Recording is not available in this app");
 const streams = computed(() => current_recording.value?.streams);
 const hover = ref(false);
 
@@ -69,7 +70,7 @@ function handleClick() {
       type="button"
       class="record-toggle"
       :class="{ active: isRecording }"
-      :title="actionLabel"
+      :title="tooltip"
       :aria-label="actionLabel"
       :disabled="!isAvailable"
       @click="handleClick"

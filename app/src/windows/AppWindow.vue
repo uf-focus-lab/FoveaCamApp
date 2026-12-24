@@ -50,6 +50,9 @@ async function resetSubApp() {
 
 const titleBarHeight = ref(0);
 const isCapAvailable = computed(() => current_capture.value !== null);
+const captureTooltip = computed(() => isCapAvailable.value
+  ? "Capture preview (Cmd/Ctrl-S); save immediately (Cmd/Ctrl-Shift-S)"
+  : "Capture is not available in this app");
 
 // Spin-up progress overlay: observe the hosted session's
 // status generically (passive — the app's own module drives the active
@@ -139,7 +142,7 @@ async function quickSaveCapture() {
   if (quickSaving.value) return;
   const capture = current_capture.value;
   if (!capture) {
-    showCaptureNotice("Capture is not available in this view", true);
+    showCaptureNotice("Capture is not available in this app", true);
     return;
   }
   quickSaving.value = true;
@@ -210,7 +213,7 @@ onUnmounted(() => {
       v-if="!meta?.offline"
       type="button"
       class="icon-button"
-      title="Capture preview (Cmd/Ctrl-S); save immediately (Cmd/Ctrl-Shift-S)"
+      :title="captureTooltip"
       aria-label="Capture preview"
       :disabled="!isCapAvailable"
       @click="toggleCapture"
