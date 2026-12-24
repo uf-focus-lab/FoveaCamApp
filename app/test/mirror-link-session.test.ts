@@ -2307,7 +2307,7 @@ describe("accessory commands", () => {
     await expect(invoke(h, "capture", {})).rejects.toMatchObject({ code: "settling" });
     await h.call("stopScan");
     await h.tick();
-    await expect(edited).rejects.toMatchObject({ code: "not_scanning" });
+    await expect(edited).resolves.toMatchObject({ flying: false, L: { scan_amp: L.scan_amp / 2 } });
   });
 
   it("resolves a setting change at the first exposure of both eyes after the edit settled", async () => {
@@ -2327,15 +2327,16 @@ describe("accessory commands", () => {
     await changed;
     expect(result.L.scan_amp).toBeCloseTo(L.scan_amp / 2);
     expect(result.R).toEqual(result.L);
+    expect(result.flying).toBe(true);
     expect(h.lastScan("L")!.program).not.toEqual(ctl.motion.scans[0]!.program);
   });
 
   it("stores settings while the scan is stopped and says so; linked eyes take L only", async () => {
     const h = await harness();
-    await expect(invoke(h, "setConfig", { L: { scan_hz: 20 } })).rejects.toMatchObject({ code: "not_scanning" });
+    expect(await invoke(h, "setConfig", { L: { scan_hz: 20 } })).toMatchObject({ flying: false, L: { scan_hz: 20 } });
     expect((await invoke(h, "getConfig")).R.scan_hz).toBe(20);
     await expect(invoke(h, "setConfig", { R: { scan_hz: 30 } })).rejects.toMatchObject({ code: "eyes_linked" });
-    await expect(invoke(h, "setConfig", { linked: false, R: { scan_hz: 30 } })).rejects.toMatchObject({ code: "not_scanning" });
+    expect(await invoke(h, "setConfig", { linked: false, R: { scan_hz: 30 } })).toMatchObject({ flying: false });
     expect(await invoke(h, "getConfig")).toMatchObject({ linked: false, L: { scan_hz: 20 }, R: { scan_hz: 30 } });
   });
 });

@@ -138,6 +138,8 @@ export const DEFAULT_SCAN_PROFILE: ScanProfile = {
 /** The scan settings an accessory reads and writes; linked eyes both fly `L`. */
 export type ScanConfig = { linked: boolean; L: ScanProfile; R: ScanProfile };
 export type ScanConfigPatch = { linked?: boolean; L?: Partial<ScanProfile>; R?: Partial<ScanProfile> };
+/** `flying: false`: the scan is stopped and starts with these settings. */
+export type FlownConfig = ScanConfig & { flying: boolean };
 type CapturedFrameRef = { seq: number; timestamp_ns: string };
 export type ConnectorCapture = {
   /** The folder holding the images and their metadata. */
@@ -416,8 +418,8 @@ export const mirrorLink = defineContract({
     stopScan: cmd<void, void>(),
     /** Read the scan settings of both eyes. */
     getConfig: cmd<void, ScanConfig>(),
-    /** Change scan settings; resolves once the scan flies them, with the settings after limits. */
-    setConfig: cmd<ScanConfigPatch, ScanConfig>(),
+    /** Change scan settings; resolves with the settings after limits, once a running scan flies them. */
+    setConfig: cmd<ScanConfigPatch, FlownConfig>(),
     /** Save one shot made only of exposures that start after this call; `note` is stored verbatim. */
     capture: cmd<{ note?: string }, ConnectorCapture>(),
     /** Write a note into the running recording. */

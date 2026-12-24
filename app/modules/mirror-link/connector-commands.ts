@@ -14,7 +14,7 @@ import type { SaveShotOptions, SavedShot } from "@orchestrator/capture-helper";
 import type { CommandContext } from "@orchestrator/runtime";
 import { hostNowNs } from "@orchestrator/time-align";
 import { until } from "@orchestrator/until";
-import type { ConnectorCapture, ScanConfig, ScanConfigPatch } from "./contract";
+import type { ConnectorCapture, FlownConfig, ScanConfig, ScanConfigPatch } from "./contract";
 
 const FLYING_TIMEOUT_MS = 15_000;
 
@@ -43,8 +43,9 @@ export function createConnectorCommands(deps: ConnectorCommandDeps) {
       return deps.config();
     },
 
-    /** Settings are stored either way; resolves at both eyes' first exposure after the edit settled. */
-    async setConfig(patch: ScanConfigPatch, ctx?: CommandContext): Promise<ScanConfig> {
+    /** Settings are stored either way. A running scan is awaited to both eyes' first
+     *  exposure after the edit settled; a stopped one takes them up at its start. */
+    async setConfig(patch: ScanConfigPatch, ctx?: CommandContext): Promise<FlownConfig> {
       const current = deps.config();
       const linked = patch.linked ?? current.linked;
       if (linked && patch.R)
@@ -53,7 +54,7 @@ export function createConnectorCommands(deps: ConnectorCommandDeps) {
       deps.apply({ linked, L, R: linked ? L : { ...current.R, ...patch.R } });
       let settledNs: bigint | null = null;
       await until(() => {
-        if (!deps.scanning()) throw notScanning();
+        if (!deps.scanning()) return true;
         if (deps.settling()) {
           settledNs = null;
           return false;
@@ -63,7 +64,7 @@ export function createConnectorCommands(deps: ConnectorCommandDeps) {
         const since = settledNs ??= hostNowNs();
         return EYES.every(side => deps.exposedAtNs(side) >= since);
       }, { timeoutMs: FLYING_TIMEOUT_MS, waitingFor: "exposure of the new settings", signal: ctx?.signal });
-      return deps.config();
+      return { ...deps.config(), flying: deps.scanning() };
     },
 
     /** Uses only exposures that start after the call arrives; the user's held capture stays. */

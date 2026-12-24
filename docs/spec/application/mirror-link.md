@@ -1007,16 +1007,16 @@ Source: `app/modules/mirror-link/connector-commands.ts`. MirrorLink offers these
 | Command | Result | Faults |
 | --- | --- | --- |
 | `getConfig` | `{ linked, L, R }`, each eye's scan settings (`ScanProfile`) | |
-| `setConfig { linked?, L?, R? }` | the settings after limits | `eyes_linked`, `not_scanning`, `refused`, `timeout` |
+| `setConfig { linked?, L?, R? }` | `{ linked, L, R, flying }`, the settings after limits | `eyes_linked`, `refused`, `timeout` |
 | `startScan` | `true` | `refused` with the reason shown in the app |
 | `stopScan` | | |
 | `capture { note? }` | `{ path, frames, scan }` | `not_scanning`, `settling`, `no_frames`, `cancelled` |
 | `annotate { note }` | | `not_recording` |
 
-- **`setConfig`** edits as the drawer does. It resolves at the first exposure of each eye
-  that is triggered after the edit settled. Settings are stored even when it fails: a
-  stopped scan stores them and answers `not_scanning`, so set them before `startScan`
-  and ignore that fault. `refused` names the planner's reason; the previous scan keeps
+- **`setConfig`** edits as the drawer does. While the scan is stopped it stores the settings
+  and answers at once with `flying: false`; `startScan` flies them. While it runs, the answer
+  comes at the first exposure of each eye that is triggered after the edit settled, with
+  `flying: true`. A scan that stops meanwhile answers `flying: false`. `refused` names the planner's reason; the previous scan keeps
   flying. While the eyes are linked both fly `L`, and an `R` patch is `eyes_linked`.
   `timeout` comes after 15 s.
 - **`capture`** uses only exposures that start after the call arrives, so a pattern shown
