@@ -49,6 +49,13 @@ describe("command schemas", () => {
   });
 });
 
+it("takes the messages of a call, and nothing by another name", () => {
+  for (const type of ["ack", "done", "progress", "cancel"]) expect(parse({ type, id: 1 })()).toEqual({ type, id: 1 });
+  expect(parse({ type: "result", id: 1 })).toThrow("Unknown message type result.");
+  for (const field of ["ackMs", "doneMs"])
+    expect(parse({ type: "invoke", id: 4, command: "a.b", [field]: "5" })).toThrow(expect.objectContaining({ id: 4, message: `${field} must be a number.` }));
+});
+
 describe("text lengths", () => {
   it.each<[string, object]>([
     ["kind", { type: "hello", name: "strip", kind: "k".repeat(65) }],

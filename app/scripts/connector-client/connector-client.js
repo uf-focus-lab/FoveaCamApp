@@ -16,6 +16,21 @@
   }
 
   // lib/connector/endpoint.ts
+  function pendingCall(invoke, options = {}) {
+    const stop = new AbortController();
+    const signal = options.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal;
+    let done;
+    const acked = new Promise((resolve, reject) => {
+      done = invoke({ ...options, signal, onAck: () => {
+        resolve();
+        options.onAck?.();
+      } });
+      done.catch(reject);
+    });
+    acked.catch(() => {
+    });
+    return { acked, done, cancel: () => stop.abort() };
+  }
   var ConnectorEndpoint = class {
     constructor(post, handler) {
       this.post = post;
@@ -25,35 +40,44 @@
     outgoing = /* @__PURE__ */ new Map();
     incoming = /* @__PURE__ */ new Map();
     closed = null;
-    /** Settles when the other end answers, also after an abort: `signal` only asks it to stop. */
+    /** Settles at completion or refusal, also after an abort: `signal` only asks it to stop. */
     invoke(command, args, options = {}) {
-      const { timeoutMs, signal, onProgress } = options;
+      const { ackMs, doneMs, signal, onAck, onProgress } = options;
       if (this.closed) return Promise.reject(this.closed);
       if (signal?.aborted) return Promise.reject(abortFault(signal));
       return new Promise((resolve, reject) => {
         const id = ++this.nextId;
         const abort = () => this.post({ type: "cancel", id });
         signal?.addEventListener("abort", abort, { once: true });
-        this.outgoing.set(id, { resolve, reject, onProgress, settle: () => signal?.removeEventListener("abort", abort) });
+        this.outgoing.set(id, { acked: false, onAck, resolve, reject, onProgress, settle: () => signal?.removeEventListener("abort", abort) });
         try {
-          this.post({ type: "invoke", id, command, args, ...timeoutMs === void 0 ? {} : { timeoutMs } });
+          this.post({ type: "invoke", id, command, args, ...ackMs !== void 0 && { ackMs }, ...doneMs !== void 0 && { doneMs } });
         } catch (error) {
           this.settle(id)?.reject(error);
         }
       });
     }
-    /** Every `invoke` is answered by exactly one `result` or `error`, also after `cancel`. */
+    request(command, args, options) {
+      return pendingCall((phased) => this.invoke(command, args, phased), options);
+    }
+    /** Every `invoke` is answered by `error`, or by `ack` and then one `done` or `error`, also after `cancel`. */
     receive(message) {
       if (this.closed) return;
+      const call = message.type === "invoke" ? void 0 : this.outgoing.get(message.id);
       switch (message.type) {
         case "invoke":
           return void this.serve(message);
         case "cancel":
           return this.incoming.get(message.id)?.abort(new ConnectorError("cancelled", "The caller cancelled."));
+        case "ack":
+          if (!call || call.acked) return;
+          call.acked = true;
+          return call.onAck?.();
         case "progress":
-          return this.outgoing.get(message.id)?.onProgress?.(message.value);
-        case "result":
-          return this.settle(message.id)?.resolve(message.value);
+          return call?.acked ? call.onProgress?.(message.value) : void 0;
+        case "done":
+          this.settle(message.id);
+          return call?.acked ? call.resolve(message.value) : call?.reject(new ConnectorError("no_ack", "The provider sent done without ack."));
         case "error":
           return this.settle(message.id)?.reject(connectorError(message));
       }
@@ -82,9 +106,10 @@
       try {
         const value = await this.handler(message, {
           signal: controller.signal,
+          ack: () => reply({ type: "ack", id }),
           progress: (value2) => reply({ type: "progress", id, value: value2 })
         });
-        reply({ type: "result", id, value: value ?? null });
+        reply({ type: "done", id, value: value ?? null });
       } catch (error) {
         const { code, message: text } = connectorError(error);
         try {
@@ -138,9 +163,13 @@
       for (const name of names) this.commands.delete(name);
       this.announce();
     }
-    /** Call `<provider>.<command>`; rejects with `{ code, message }`. */
+    /** Call `<provider>.<command>` and wait for its completion; rejects with `{ code, message }`. */
     invoke(command, args, options) {
       return this.endpoint?.invoke(command, args, options) ?? Promise.reject(new ConnectorError("peer_gone", "Not connected."));
+    }
+    /** The same call, for a page that acts between acknowledgement and completion. */
+    request(command, args, options) {
+      return pendingCall((phased) => this.invoke(command, args, phased), options);
     }
     on(event, listener) {
       const set = this.listeners.get(event) ?? /* @__PURE__ */ new Set();
@@ -157,10 +186,11 @@
       const post = (message) => socket.send(connectorJson(message));
       socket.onopen = () => {
         this.retryMs = FIRST_RETRY_MS;
-        this.endpoint = new ConnectorEndpoint(post, ({ command, args }, context) => {
+        this.endpoint = new ConnectorEndpoint(post, ({ command, args }, { ack, signal, progress }) => {
           const definition = this.commands.get(command);
           if (!definition) throw new ConnectorError("unknown_command", `No command ${command}.`);
-          return definition.handler(args, context);
+          ack();
+          return definition.handler(args, { signal, progress });
         });
         post({ type: "hello", ...this.options });
         this.announce();

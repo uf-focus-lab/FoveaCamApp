@@ -212,7 +212,7 @@ export function createServices(deps: ServiceDeps) {
   });
   handleFrom("connector:invoke", async (event, command) => {
     assertAgentSender(event);
-    await connector.dispatcher.invoke(USER_NAME, command, undefined);
+    await connector.dispatcher.invoke(USER_NAME, command, undefined, { doneMs: 0 });
   });
 
   handleFrom("connector:cancel", (event, seq) => { assertAgentSender(event); connector.dispatcher.cancel(seq, USER_NAME); });

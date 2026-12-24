@@ -40,4 +40,8 @@ The captures go to a numbered folder in your default save folder. Each holds the
 
 HTTP clients use the same address and commands through the [Agent API](../../spec/orchestration/agent-api.md). Turn on **Code** to let one also run JavaScript in the app until you quit it, then copy its connection and token with the button beside the switch.
 
+A program that starts a long command, such as a calibration grid, can wait only until the app accepts it and ask for the outcome later.
+
+An accessory confirms twice: at once when it accepts a command, and again when it has finished. One that does not confirm within 2 seconds shows as `no_ack` in the log; check that its page is still open and running, and that it uses the current client.
+
 To write your own accessory page, see [Connector messages and rules](../../spec/orchestration/connector.md).

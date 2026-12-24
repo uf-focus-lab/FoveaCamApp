@@ -8,19 +8,21 @@
 // spec: docs/spec/orchestration/connector.md#rules
 
 import { validateSchema } from "../agent/schema.js";
-import type { OperationLog } from "./log.js";
+import type { OperationLog, OperationRecord } from "./log.js";
+import { pendingCall } from "./endpoint.js";
 import {
-  ConnectorError, DEFAULT_CALL_TIMEOUT_MS,
-  type CommandList, type ConnectorCommand, type InvokeOptions,
+  ConnectorError, DEFAULT_ACK_MS, DEFAULT_DONE_MS,
+  type CommandList, type ConnectorCommand, type InvokeOptions, type PendingCall,
 } from "./types.js";
 
 export const PROVIDER_NAME = /^[A-Za-z0-9][\w-]{0,63}$/;
-const MAX_TIMEOUT_MS = 24 * 60 * 60_000;
+const MAX_WAIT_MS = 24 * 60 * 60_000;
 
 /** Where a provider's calls go. A name belongs to one route at a time. */
 export interface ProviderRoute {
   /** What a call sees when this provider leaves. */
   readonly goneCode: "peer_gone" | "app_closed";
+  /** `options.onAck` must come from the provider itself: the dispatcher never acknowledges for it. */
   call(command: string, args: unknown, options: InvokeOptions): Promise<unknown>;
 }
 
@@ -87,11 +89,21 @@ export class ConnectorDispatcher {
     return new Set([...this.calls].filter(([, { stop }]) => stop.signal.aborted).map(([command]) => command));
   }
 
-  async invoke(who: string, command: string, args: unknown, options: InvokeOptions = {}): Promise<unknown> {
+  invoke(who: string, command: string, args: unknown, options?: InvokeOptions): Promise<unknown> {
+    return this.logged(this.log.start(who, command, args), who, command, args, options);
+  }
+
+  /** `seq` is the call's number in the log, for `cancel`. */
+  request(who: string, command: string, args: unknown, options?: InvokeOptions): PendingCall & { seq: number } {
     const record = this.log.start(who, command, args);
+    return { seq: record.seq, ...pendingCall(phased => this.logged(record, who, command, args, phased), options) };
+  }
+
+  private async logged(record: OperationRecord, who: string, command: string, args: unknown, options: InvokeOptions = {}): Promise<unknown> {
     try {
       const value = await this.run(record.seq, who, command, args, {
         ...options,
+        onAck: () => { record.acked(); options.onAck?.(); },
         onProgress: (value) => { record.progress(value); options.onProgress?.(value); },
       });
       record.done(value);
@@ -103,7 +115,7 @@ export class ConnectorDispatcher {
   }
 
   private async run(seq: number, who: string, command: string, args: unknown, options: InvokeOptions): Promise<unknown> {
-    const { timeoutMs = DEFAULT_CALL_TIMEOUT_MS, signal, onProgress } = options;
+    const { ackMs = DEFAULT_ACK_MS, doneMs = DEFAULT_DONE_MS, signal, onAck, onProgress } = options;
     const dot = command.indexOf(".");
     const provider = command.slice(0, Math.max(0, dot)), local = command.slice(dot + 1);
     const target = this.providers.get(provider);
@@ -112,7 +124,8 @@ export class ConnectorDispatcher {
     if (entry.unavailable !== null) throw new ConnectorError("unavailable", entry.unavailable);
     const mismatch = validateSchema(entry.args ?? true, args);
     if (mismatch) throw new ConnectorError("invalid_args", mismatch);
-    if (!(timeoutMs > 0 && timeoutMs <= MAX_TIMEOUT_MS)) throw new ConnectorError("invalid_args", "timeoutMs must be above 0 and at most 24 h.");
+    if (!(Number.isFinite(ackMs) && ackMs > 0 && ackMs <= MAX_WAIT_MS)) throw new ConnectorError("invalid_args", "ackMs must be above 0 and at most 24 h.");
+    if (!(Number.isFinite(doneMs) && doneMs >= 0 && doneMs <= MAX_WAIT_MS)) throw new ConnectorError("invalid_args", "doneMs must be 0 for no limit, or at most 24 h.");
     const running = this.calls.get(command);
     if (running) throw new ConnectorError("busy", running.stop.signal.aborted
       ? `${command} was stopped but has not returned yet.` : `${command} is already running.`);
@@ -123,11 +136,19 @@ export class ConnectorDispatcher {
     const cancel = () => stop.abort(new ConnectorError("cancelled", "The caller cancelled."));
     if (signal?.aborted) cancel();
     signal?.addEventListener("abort", cancel, { once: true });
-    const timer = setTimeout(() => stop.abort(new ConnectorError("timeout", `No answer within ${timeoutMs} ms.`)), timeoutMs);
+    const stopAfter = (ms: number, code: "no_ack" | "timeout", missing: string) =>
+      setTimeout(() => stop.abort(new ConnectorError(code, `${missing} within ${ms} ms.`)), ms);
+    let timer: ReturnType<typeof setTimeout> | undefined = stopAfter(ackMs, "no_ack", "No acknowledgement");
     const call: Call = { seq, who, provider, stop };
     this.calls.set(command, call);
     const answer = target.route.call(local, args, {
       signal: stop.signal,
+      onAck: () => {
+        if (stop.signal.aborted) return;
+        clearTimeout(timer);
+        timer = doneMs ? stopAfter(doneMs, "timeout", "Acknowledged but not completed") : undefined;
+        onAck?.();
+      },
       onProgress: (value) => { if (!stop.signal.aborted) onProgress?.(value); },
     }).finally(() => { this.calls.delete(command); this.onReturned(); });
     try {

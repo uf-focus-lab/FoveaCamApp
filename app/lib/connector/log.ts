@@ -33,6 +33,7 @@ function clipped(text: string): string {
 
 export interface OperationRecord {
   readonly seq: number;
+  acked(): void;
   progress(value: unknown): void;
   done(result: unknown): void;
   fail(error: unknown): void;
@@ -47,7 +48,7 @@ export class OperationLog {
 
   /** Entries are replaced, never mutated, so a listener may keep what it receives. */
   start(who: string, command: string, args: unknown): OperationRecord {
-    let entry: Operation = { seq: ++this.seq, t: this.now(), who, command: clipped(command), args: loggable(args), status: "running" };
+    let entry: Operation = { seq: ++this.seq, t: this.now(), who, command: clipped(command), args: loggable(args), status: "sent" };
     this.entries.push(entry);
     if (this.entries.length > LOG_CAPACITY) this.entries.shift();
     this.emit(entry);
@@ -60,8 +61,9 @@ export class OperationLog {
     const finish = (patch: Partial<Operation>) => update({ ...patch, durationMs: this.now() - entry.t });
     return {
       seq: entry.seq,
+      acked: () => update({ status: "acked", ackedAfterMs: this.now() - entry.t }),
       progress: (value) => update({ progress: loggable(value) }),
-      done: (result) => finish({ status: "ok", result: loggable(result) }),
+      done: (result) => finish({ status: "done", result: loggable(result) }),
       fail: (error) => {
         const { code, message } = connectorError(error);
         finish({ status: "error", error: { code: clipped(code), message: clipped(message) } });
@@ -69,9 +71,10 @@ export class OperationLog {
     };
   }
 
-  /** Log an operation that runs outside the dispatcher. */
+  /** Log an operation that runs outside the dispatcher, and so starts at once. */
   async track<T>(who: string, command: string, args: unknown, run: () => Promise<T>): Promise<T> {
     const record = this.start(who, command, args);
+    record.acked();
     try {
       const value = await run();
       record.done(value);
@@ -86,7 +89,7 @@ export class OperationLog {
     return [...this.entries];
   }
 
-  /** Fires on start, progress and end; the same `seq` replaces the earlier entry. */
+  /** Fires on start, acknowledgement, progress and end; the same `seq` replaces the earlier entry. */
   subscribe(listener: (entry: Operation) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);

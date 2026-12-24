@@ -100,14 +100,15 @@ export function parseConnectorMessage(text: string): ConnectorMessage {
       if (new Set(list.map(c => c.name)).size !== list.length) throw new ConnectorError("bad_name", "Two commands share a name.");
       return { type: "commands", peer: String(value.peer ?? ""), list };
     }
-    case "invoke": case "cancel": case "progress": case "result": case "error": {
+    case "invoke": case "cancel": case "ack": case "progress": case "done": case "error": {
       if (value.type === "error" && value.id === null) return value as unknown as ConnectorMessage;
       if (!Number.isSafeInteger(value.id)) throw bad(`${value.type} needs an integer id.`);
       if (value.type === "invoke") {
         const id = value.id as number;
         if (typeof value.command !== "string" || value.command.length > MAX_COMMAND_CHARS)
           throw new RefusedMessage(`invoke needs a command of at most ${MAX_COMMAND_CHARS} characters.`, id);
-        if (value.timeoutMs !== undefined && typeof value.timeoutMs !== "number") throw new RefusedMessage("timeoutMs must be a number.", id);
+        for (const field of ["ackMs", "doneMs"])
+          if (value[field] !== undefined && typeof value[field] !== "number") throw new RefusedMessage(`${field} must be a number.`, id);
       }
       return value as unknown as ConnectorMessage;
     }

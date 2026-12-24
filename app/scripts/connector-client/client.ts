@@ -8,11 +8,11 @@
 // bundled by `build.mjs`; it defines `globalThis.FoveaConnector`.
 // spec: docs/spec/orchestration/connector.md
 
-import { ConnectorEndpoint } from "../../lib/connector/endpoint";
+import { ConnectorEndpoint, pendingCall } from "../../lib/connector/endpoint";
 import { connectorJson } from "../../lib/connector/log";
 import {
   ConnectorError,
-  type CallContext, type CommandList, type ConnectorCommand, type ConnectorFault, type ConnectorMessage, type InvokeOptions,
+  type CallContext, type CommandList, type ConnectorCommand, type ConnectorFault, type ConnectorMessage, type InvokeOptions, type PendingCall,
 } from "../../lib/connector/types";
 
 const FIRST_RETRY_MS = 500;
@@ -68,9 +68,14 @@ class ConnectorClient {
     this.announce();
   }
 
-  /** Call `<provider>.<command>`; rejects with `{ code, message }`. */
+  /** Call `<provider>.<command>` and wait for its completion; rejects with `{ code, message }`. */
   invoke(command: string, args?: unknown, options?: InvokeOptions): Promise<any> {
     return this.endpoint?.invoke(command, args, options) ?? Promise.reject(new ConnectorError("peer_gone", "Not connected."));
+  }
+
+  /** The same call, for a page that acts between acknowledgement and completion. */
+  request(command: string, args?: unknown, options?: InvokeOptions): PendingCall<any> {
+    return pendingCall(phased => this.invoke(command, args, phased), options);
   }
 
   on<K extends keyof ClientEvents>(event: K, listener: (value: ClientEvents[K]) => void): () => void {
@@ -90,10 +95,11 @@ class ConnectorClient {
     const post = (message: ConnectorMessage) => socket.send(connectorJson(message));
     socket.onopen = () => {
       this.retryMs = FIRST_RETRY_MS;
-      this.endpoint = new ConnectorEndpoint(post, ({ command, args }, context) => {
+      this.endpoint = new ConnectorEndpoint(post, ({ command, args }, { ack, signal, progress }) => {
         const definition = this.commands.get(command);
         if (!definition) throw new ConnectorError("unknown_command", `No command ${command}.`);
-        return definition.handler(args, context);
+        ack();
+        return definition.handler(args, { signal, progress });
       });
       post({ type: "hello", ...this.options });
       this.announce();

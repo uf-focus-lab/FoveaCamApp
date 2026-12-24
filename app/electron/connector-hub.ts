@@ -62,8 +62,8 @@ class Participant implements ProviderRoute {
     dispatcher: ConnectorDispatcher,
     post: (message: ConnectorMessage) => void,
   ) {
-    this.endpoint = new ConnectorEndpoint(post, ({ command, args, timeoutMs }, { signal, progress }) =>
-      dispatcher.invoke(name, command, args, { timeoutMs, signal, onProgress: progress }));
+    this.endpoint = new ConnectorEndpoint(post, ({ command, args, ackMs, doneMs }, { signal, ack, progress }) =>
+      dispatcher.invoke(name, command, args, { ackMs, doneMs, signal, onAck: ack, onProgress: progress }));
   }
 
   call(command: string, args: unknown, options: InvokeOptions): Promise<unknown> {

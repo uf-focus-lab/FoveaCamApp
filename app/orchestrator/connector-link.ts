@@ -9,7 +9,7 @@
 // spec: docs/spec/orchestration/connector.md#app-commands
 
 import { ConnectorEndpoint } from "../lib/connector/endpoint.js";
-import type { AppConnectorMessage, CommandList, ConnectorCommand } from "../lib/connector/types.js";
+import type { AppConnectorMessage, CommandList, ConnectorCommand, InvokeOptions, PendingCall } from "../lib/connector/types.js";
 import { report } from "./diagnostics.js";
 import type { Hub, ServerSession } from "./runtime.js";
 
@@ -26,12 +26,17 @@ export function attachConnector(hub: Hub, post: (message: AppConnectorMessage) =
     const { name } = session;
     const endpoint = new ConnectorEndpoint(
       message => post({ type: "connector", session: name, message }),
-      ({ command, args }, context) => session.invokeCommand(command, args, context),
+      ({ command, args }, { ack, signal, progress }) => {
+        ack();
+        return session.invokeCommand(command, args, { signal, progress });
+      },
     );
     endpoints.set(name, endpoint);
     session.connectors = {
-      invoke: <R>(command: string, args?: unknown, options?: Parameters<ConnectorEndpoint["invoke"]>[2]) =>
+      invoke: <R>(command: string, args?: unknown, options?: InvokeOptions) =>
         endpoint.invoke(command, args, options) as Promise<R>,
+      request: <R>(command: string, args?: unknown, options?: InvokeOptions) =>
+        endpoint.request(command, args, options) as PendingCall<R>,
       peers: peerLists,
       onPeers: (listener) => {
         peerListeners.add(listener);

@@ -3,18 +3,22 @@ import { agentContracts } from "@lib/agent/contracts";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { AgentError, type AgentAdapter, type AgentConnection, type AgentEnableOptions, type AgentOperation, type AgentStatus } from "../lib/agent/types";
 import { connectorJson as json } from "../lib/connector/log";
-import { ConnectorError } from "../lib/connector/types";
+import { ConnectorError, connectorError, type ConnectorFault, type PendingCall } from "../lib/connector/types";
 import { AGENT_NAME, type ConnectorHub } from "./connector-hub";
 import { exactHttpOrigin, type UtilityBinding, utilityHostAllowed, utilityPeerIsLoopback } from "./utility-http-access";
 
 const MAX_BODY = 128 * 1024, MAX_RESULT = 2 * 1024 * 1024, MAX_EVENTS = 8;
 /** HTTP status per connector fault; a handler's own code is 422. */
 const FAULT_STATUS: Record<string, number> = {
-  unknown_command: 404, unavailable: 409, invalid_args: 400, busy: 429, timeout: 504, cancelled: 409, peer_gone: 410, app_closed: 410,
+  unknown_command: 404, unavailable: 409, invalid_args: 400, busy: 429, no_ack: 504, timeout: 504, cancelled: 409, peer_gone: 410, app_closed: 410,
 };
 /** `/request` operations that only read. Everything else is logged. */
 const READ_OPERATIONS = ["sessions", "snapshot", "patches", "events"];
-export const AGENT_API_VERSION = "2.0.0";
+/** How many ended `?wait=ack` calls keep their answer. */
+const ENDED_OPERATIONS = 32;
+type OperationAnswer = { status: "running" } | { status: "done"; value: unknown } | { status: "error"; error: ConnectorFault };
+interface StartedOperation { answer: OperationAnswer; ended: Promise<void>; cancel(): void }
+export const AGENT_API_VERSION = "3.0.0";
 export const AGENT_API_PATH = "/agent/v1";
 /** Discovery, state and listed commands are open to whoever reaches the listener. Trusted
  *  execution (`execute/main`, `request`) and unlisted commands need the per-launch bearer token.
@@ -26,6 +30,8 @@ export class AgentHttpServer {
   private readonly streams = new Set<ServerResponse>();
   private readonly requests = new Set<ServerResponse>();
   private pending = 0;
+  /** Calls answered at acknowledgement, by log number. */
+  private readonly operations = new Map<number, StartedOperation>();
 
   private readonly statusListeners = new Set<(status: AgentStatus) => void>();
   onStatus(listener: (status: AgentStatus) => void): () => void { this.statusListeners.add(listener); return () => this.statusListeners.delete(listener); }
@@ -111,12 +117,46 @@ export class AgentHttpServer {
   private async request(id: string, operation: AgentOperation): Promise<unknown> {
     this.live(id); return this.deadline(this.adapter.request(id, operation));
   }
-  /** Commands wait as long as the caller asked; a dropped connection cancels the call. */
-  private invoke(req: IncomingMessage, res: ServerResponse, command: string, body: { argument?: unknown; timeoutMs?: number }): Promise<unknown> {
+  private waitsForAck(url: URL): boolean {
+    const wait = url.searchParams.get("wait");
+    if (wait !== null && wait !== "ack") throw new AgentError("invalid_wait", "wait can only be ack");
+    return wait === "ack";
+  }
+  /** Until its answer is sent, a dropped connection cancels the call. */
+  private async invoke(req: IncomingMessage, res: ServerResponse, url: URL, command: string): Promise<void> {
+    const waitsForAck = this.waitsForAck(url);
+    const body: { argument?: unknown; ackMs?: number; doneMs?: number } | null = await this.body(req);
     req.socket.setTimeout(0);
-    const caller = new AbortController();
-    res.once("close", () => caller.abort());
-    return this.connector.dispatcher.invoke(AGENT_NAME, command, body?.argument, { timeoutMs: body?.timeoutMs, signal: caller.signal });
+    const call = this.connector.dispatcher.request(AGENT_NAME, command, body?.argument, { ackMs: body?.ackMs, doneMs: body?.doneMs });
+    res.once("close", call.cancel);
+    if (!waitsForAck) return this.reply(res, 200, await call.done);
+    await call.acked;
+    res.off("close", call.cancel);
+    this.keep(call);
+    this.reply(res, 202, { operation: call.seq });
+  }
+  private keep({ seq, done, cancel }: PendingCall & { seq: number }): void {
+    const end = (answer: OperationAnswer) => {
+      operation.answer = answer;
+      this.operations.delete(seq);
+      this.operations.set(seq, operation);
+      const ended = [...this.operations].filter(([, { answer }]) => answer.status !== "running");
+      for (const [oldest] of ended.slice(0, -ENDED_OPERATIONS)) this.operations.delete(oldest);
+    };
+    const operation: StartedOperation = {
+      cancel, answer: { status: "running" },
+      ended: done.then(value => end({ status: "done", value }), (error) => {
+        const { code, message } = connectorError(error);
+        end({ status: "error", error: { code, message } });
+      }),
+    };
+    this.operations.set(seq, operation);
+  }
+  private async operation(seq: string, cancel: boolean): Promise<OperationAnswer> {
+    const operation = this.operations.get(Number(seq));
+    if (!operation) throw new AgentError("unknown_operation", `No operation ${seq}; it was never started with wait=ack, or ended too long ago`, 404);
+    if (cancel) { operation.cancel(); await operation.ended; }
+    return operation.answer;
   }
   private track<T>(operation: string, args: unknown, run: () => Promise<T>): Promise<T> {
     return this.connector.log.track(AGENT_NAME, `agent:${operation}`, args, run);
@@ -131,7 +171,7 @@ export class AgentHttpServer {
       else if (req.headers.origin) { res.setHeader("Access-Control-Allow-Origin", req.headers.origin); res.setHeader("Vary", "Origin"); }
       if (req.method === "OPTIONS") {
         res.writeHead(204, {
-          "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
+          "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
           "Access-Control-Allow-Headers": "Authorization, Content-Type",
           ...(!trusted && req.headers["access-control-request-private-network"] === "true" ? { "Access-Control-Allow-Private-Network": "true" } : {}),
         });
@@ -157,7 +197,8 @@ export class AgentHttpServer {
         if (method === "GET" && parts[1] === "contracts" && parts.length === 2) return this.reply(res, 200, agentContracts());
         if (method === "GET" && parts[1] === "apps" && parts.length === 2) return this.reply(res, 200, this.adapter.apps());
         if (method === "GET" && parts[1] === "commands" && parts.length === 2) return this.reply(res, 200, this.connector.dispatcher.lists());
-        if (method === "POST" && parts[1] === "commands" && parts[2] && parts.length === 3) return this.reply(res, 200, await this.invoke(req, res, parts[2], await this.body(req)));
+        if (method === "POST" && parts[1] === "commands" && parts[2] && parts.length === 3) return await this.invoke(req, res, url, parts[2]);
+        if ((method === "GET" || method === "DELETE") && parts[1] === "operations" && parts[2] && parts.length === 3) return this.reply(res, 200, await this.operation(parts[2], method === "DELETE"));
         if (method === "GET" && parts[1] === "instances" && parts.length === 2) return this.reply(res, 200, this.adapter.instances());
         if (method === "POST" && parts[1] === "apps" && parts[3] === "launch" && parts.length === 4) {
           const { launch } = this.adapter;
@@ -189,8 +230,9 @@ export class AgentHttpServer {
           }
           if (method === "POST" && parts[3] === "sessions" && parts[4] && parts[5] === "commands" && parts[6] && parts.length === 7) {
             const name = `${parts[4]}.${parts[6]}`;
-            if (this.connector.dispatcher.offers(name)) return this.reply(res, 200, await this.invoke(req, res, name, await this.body(req)));
+            if (this.connector.dispatcher.offers(name)) return await this.invoke(req, res, url, name);
             this.authenticate(req);
+            if (this.waitsForAck(url)) throw new AgentError("no_acknowledgement", "Only a listed command is acknowledged; call this one without wait=ack");
             const { argument } = await this.body(req, true);
             return this.reply(res, 200, await this.track(name, argument, () =>
               this.request(id, { kind: "command", session: parts[4], command: parts[6], argument })));
@@ -254,23 +296,31 @@ export class AgentHttpServer {
   }
 }
 const operationSchema = { type: "object", required: ["kind"], properties: { kind: { type: "string", enum: ["sessions", "snapshot", "patch-state", "command", "execute", "patch-command", "remove-patch", "patch-hook", "remove-hook", "patches", "events", "cleanup"] }, session: { type: "string" }, command: { type: "string" }, code: { type: "string", maxLength: 65536 }, name: { type: "string" }, revision: { type: "integer", minimum: 0 }, argument: {}, patch: { type: "object" }, after: { type: "integer", minimum: 0 } } };
-const response = { "200": { description: "Successful result; commands return their actual handler result" }, "400": { description: "Validation error" }, "401": { description: "Trusted execution: bearer token required" }, "403": { description: "Trusted execution: unexpected Host or Origin" }, "404": { description: "Unknown endpoint or command" }, "409": { description: "Command unavailable or state revision conflict" }, "429": { description: "Command already running" }, "410": { description: "Stale immutable instance id" }, "422": { description: "Handler failed; side effects may have occurred" }, "504": { description: "Stopped waiting; work may still run" } };
+const response = { "200": { description: "Successful result; commands return their actual handler result" }, "202": { description: "wait=ack: the command runs; { operation } names it" }, "400": { description: "Validation error" }, "401": { description: "Trusted execution: bearer token required" }, "403": { description: "Trusted execution: unexpected Host or Origin" }, "404": { description: "Unknown endpoint or command" }, "409": { description: "Command unavailable or state revision conflict" }, "429": { description: "Command already running" }, "410": { description: "Stale immutable instance id" }, "422": { description: "Handler failed; side effects may have occurred" }, "504": { description: "Not acknowledged or not completed in time; work may still run" } };
+/** One route can have several methods. */
+function byRoute(entries: [route: string, methods: object][]): Record<string, object> {
+  const paths: Record<string, object> = {};
+  for (const [route, methods] of entries) paths[route] = { ...paths[route], ...methods };
+  return paths;
+}
 export const agentOpenApi = {
   openapi: "3.1.0", info: { title: "FoveaCam trusted local Agent API", version: AGENT_API_VERSION },
   components: { securitySchemes: { bearerAuth: { type: "http", scheme: "bearer" } }, schemas: { Operation: operationSchema } },
-  paths: Object.fromEntries([
+  paths: byRoute([
     ["/agent/v1", "get", "Discovery"], ["/agent/v1/openapi.json", "get", "OpenAPI document"],
     ["/agent/v1/contracts", "get", "Session schemas keyed by name"],
     ["/agent/v1/apps", "get", "App catalog (passive)"], ["/agent/v1/instances", "get", "Live immutable instance ids"],
     ["/agent/v1/apps/{appId}/launch", "post", "Explicitly launch app through WindowManager"],
     ["/agent/v1/commands", "get", "Every callable command of the open app and connected accessories"],
-    ["/agent/v1/commands/{command}", "post", "Invoke <provider>.<command> with { argument, timeoutMs? }"],
+    ["/agent/v1/commands/{command}", "post", "Invoke <provider>.<command> with { argument, ackMs?, doneMs? }; ?wait=ack answers 202 { operation } once it runs"],
+    ["/agent/v1/operations/{operation}", "get", "A call started with ?wait=ack: { status: running | done | error, value? | error? }"],
+    ["/agent/v1/operations/{operation}", "delete", "Cancel that call and return how it ended"],
     ["/agent/v1/instances/{instanceId}/sessions", "get", "Passive session snapshots"],
     ["/agent/v1/instances/{instanceId}/sessions/{session}", "get", "Passive authoritative snapshot"],
     ["/agent/v1/instances/{instanceId}/sessions/{session}/state", "patch", "Validated state patch with revision acknowledgement"],
-    ["/agent/v1/instances/{instanceId}/sessions/{session}/commands/{command}", "post", "Invoke command with argument; one the session does not list needs the bearer token"],
+    ["/agent/v1/instances/{instanceId}/sessions/{session}/commands/{command}", "post", "Invoke command with { argument, ackMs?, doneMs? }, also with ?wait=ack; one the session does not list needs the bearer token and is never acknowledged"],
     ["/agent/v1/instances/{instanceId}/events", "get", "Passive bounded SSE stream"],
     ["/agent/v1/instances/{instanceId}/request", "post", "Orchestrator operations including trusted JS, named command and event-hook patches"],
     ["/agent/v1/execute/main", "post", "Execute trusted JavaScript with full main-process authority"],
-  ].map(([route, method, summary]) => [route, { [method]: { summary, ...(/request$|execute/.test(route) ? { security: [{ bearerAuth: [] }] } : {}), parameters: [...route.matchAll(/\{(\w+)\}/g)].map(match => ({ name: match[1], in: "path", required: true, schema: { type: "string" } })), ...(method !== "get" ? { requestBody: { content: { "application/json": { schema: route.endsWith("/request") ? { $ref: "#/components/schemas/Operation" } : { type: "object" } } } } } : {}), responses: response } }])),
+  ].map(([route, method, summary]) => [route, { [method]: { summary, ...(/request$|execute/.test(route) ? { security: [{ bearerAuth: [] }] } : {}), parameters: [...route.matchAll(/\{(\w+)\}/g)].map(match => ({ name: match[1], in: "path", required: true, schema: { type: "string" } })), ...(method !== "get" && method !== "delete" ? { requestBody: { content: { "application/json": { schema: route.endsWith("/request") ? { $ref: "#/components/schemas/Operation" } : { type: "object" } } } } } : {}), responses: response } }])),
 };

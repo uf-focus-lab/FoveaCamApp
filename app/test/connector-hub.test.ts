@@ -35,14 +35,14 @@ const show: ConnectorCommand = {
 };
 
 /** What an accessory page does: hello, its command list, then calls both ways. */
-async function accessory(port: number, name: string, list: ConnectorCommand[] = [], handler: InvokeHandler = () => null) {
+async function accessory(port: number, name: string, list: ConnectorCommand[] = [], handler: InvokeHandler = () => null, acknowledges = true) {
   const ws = new WebSocket(`ws://127.0.0.1:${port}/connect`);
   sockets.push(ws);
   await once(ws as unknown as NodeJS.EventEmitter, "open");
   const seen: ConnectorMessage[] = [];
   const lists = new Map<string, CommandList["list"]>();
   const send = (message: unknown) => ws.send(JSON.stringify(message));
-  const endpoint = new ConnectorEndpoint(send, handler);
+  const endpoint = new ConnectorEndpoint(send, (call, context) => { if (acknowledges) context.ack(); return handler(call, context); });
   ws.addEventListener("message", ({ data }) => {
     const message = JSON.parse(data) as ConnectorMessage;
     seen.push(message);
@@ -52,7 +52,7 @@ async function accessory(port: number, name: string, list: ConnectorCommand[] = 
   send({ type: "hello", name, kind: "test" });
   if (list.length) send({ type: "commands", list });
   await vi.waitFor(() => expect(seen.some(m => m.type === "hello" || m.type === "error")).toBe(true));
-  return { ws, seen, lists, send, endpoint, invoke: endpoint.invoke.bind(endpoint) };
+  return { ws, seen, lists, send, endpoint, invoke: endpoint.invoke.bind(endpoint), request: endpoint.request.bind(endpoint) };
 }
 
 const onceAborted = (signal: AbortSignal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
@@ -151,7 +151,7 @@ describe("accessories", () => {
     expect(hub.state().peers.find(p => p.name === "strip")).toMatchObject({ kind: "test", commands: [{ name: "show" }] });
     await expect(table.invoke("strip.show", { seed: 1 })).resolves.toBe("new");
     expect(next.ws.readyState).toBe(WebSocket.OPEN);
-    expect(old.seen.some(m => m.type === "result")).toBe(false);
+    expect(old.seen.some(m => m.type === "done")).toBe(false);
   });
 
   it("fails a call to an accessory that drops mid-call", async () => {
@@ -183,7 +183,7 @@ describe("accessories", () => {
     const ignoresCancel: InvokeHandler = (_call, { progress }) => new Promise(resolve => finish.push(() => { progress("late"); resolve("late"); }));
     await accessory(port, "strip", [show], ignoresCancel);
     await listed(hub, "strip");
-    const invoke = (timeoutMs?: number) => hub.dispatcher.invoke("agent", "strip.show", { seed: 1 }, { timeoutMs });
+    const invoke = (doneMs?: number) => hub.dispatcher.invoke("agent", "strip.show", { seed: 1 }, { doneMs });
     await expect(invoke(20)).rejects.toMatchObject({ code: "timeout" });
     await expect(invoke()).rejects.toMatchObject({ code: "busy", message: "strip.show was stopped but has not returned yet." });
     await vi.waitFor(() => expect(finish).toHaveLength(1));
@@ -218,7 +218,7 @@ describe("accessories", () => {
     });
     await listed(hub, "strip", 3);
     const caller = await accessory(port, "table");
-    const pending = caller.invoke("strip.show", { seed: 1 }, { timeoutMs: 40 });
+    const pending = caller.invoke("strip.show", { seed: 1 }, { doneMs: 40 });
     await expect(caller.invoke("strip.show", { seed: 2 })).rejects.toMatchObject({ code: "busy" });
     await expect(pending).rejects.toMatchObject({ code: "timeout" });
     await expect(caller.invoke("strip.fail")).rejects.toMatchObject({ code: "no_power" });
@@ -231,6 +231,119 @@ describe("accessories", () => {
     await expect(caller.invoke("strip.show", { seed: 1, speed: 2 })).rejects.toMatchObject({ code: "invalid_args", message: "$.speed: unknown property" });
     await expect(caller.invoke("strip.nothing")).rejects.toMatchObject({ code: "unknown_command" });
     expect(operations(hub).map(o => o.code)).toEqual(["timeout", "busy", "no_power", "cancelled", "unavailable", "invalid_args", "invalid_args", "unknown_command"]);
+  });
+});
+
+describe("acknowledgement and completion", () => {
+  const wire = (messages: ConnectorMessage[]) => messages.map(m => m.type).filter(type => type !== "hello" && type !== "commands");
+  const never: InvokeHandler = () => new Promise(() => {});
+
+  it("relays the provider's ack, then its completion, and logs both", async () => {
+    const { hub, port } = await launch();
+    let finish!: (value: unknown) => void;
+    await accessory(port, "strip", [show], () => new Promise(resolve => { finish = resolve; }));
+    await listed(hub, "strip");
+    const table = await accessory(port, "table");
+    const call = table.request("strip.show", { seed: 1 });
+    await call.acked;
+    expect(hub.log.all()[0]).toMatchObject({ status: "acked", ackedAfterMs: expect.any(Number) });
+    expect(hub.log.all()[0].durationMs).toBeUndefined();
+    finish("shown");
+    await expect(call.done).resolves.toBe("shown");
+    expect(wire(table.seen)).toEqual(["ack", "done"]);
+    expect(hub.log.all()[0]).toMatchObject({ status: "done", result: "shown", durationMs: expect.any(Number) });
+  });
+
+  it("never acks for an accessory: a silent one fails no_ack and is told to cancel", async () => {
+    const { hub, port } = await launch();
+    const strip = await accessory(port, "strip", [show], never, false);
+    await listed(hub, "strip");
+    const table = await accessory(port, "table");
+    const onAck = vi.fn();
+    const call = table.invoke("strip.show", { seed: 1 }, { ackMs: 300, onAck });
+    await vi.waitFor(() => expect(wire(strip.seen)).toEqual(["invoke"]));
+    expect(hub.log.all()[0].status).toBe("sent");
+    await expect(call).rejects.toMatchObject({ code: "no_ack", message: "No acknowledgement within 300 ms." });
+    await vi.waitFor(() => expect(wire(strip.seen)).toEqual(["invoke", "cancel"]));
+    expect(onAck).not.toHaveBeenCalled();
+    expect(wire(table.seen)).toEqual(["error"]);
+    expect(hub.log.all()[0]).toMatchObject({ status: "error", error: { code: "no_ack" } });
+    await expect(table.invoke("strip.show", { seed: 1 })).rejects.toMatchObject({ code: "busy" });
+  });
+
+  it("answers a refused call with one error and no ack", async () => {
+    const { hub, port } = await launch();
+    await accessory(port, "strip", [show, { name: "off", unavailable: "cooling" }], never);
+    await listed(hub, "strip", 2);
+    const table = await accessory(port, "table");
+    await table.request("strip.show", { seed: 1 }).acked;
+    const from = table.seen.length;
+    const refused: [string, unknown, string][] = [
+      ["strip.show", { seed: 1 }, "busy"], ["strip.show", {}, "invalid_args"], ["strip.off", null, "unavailable"], ["strip.gone", null, "unknown_command"],
+    ];
+    for (const [command, args, code] of refused) await expect(table.request(command, args).acked).rejects.toMatchObject({ code });
+    expect(wire(table.seen.slice(from))).toEqual(refused.map(() => "error"));
+  });
+
+  it("bounds only the completion with doneMs, and 0 leaves it unbounded", async () => {
+    const { hub } = await launch();
+    const call = vi.fn((_command: string, _args: unknown, { onAck }: { onAck?(): void }) => { onAck!(); return new Promise(() => {}); });
+    hub.dispatcher.register("arm", { goneCode: "peer_gone", call }, [{ name: "move", unavailable: null }]);
+    vi.useFakeTimers();
+    try {
+      const unbounded = hub.dispatcher.request("agent", "arm.move", null, { doneMs: 0 });
+      await vi.advanceTimersByTimeAsync(48 * 3_600_000);
+      expect(hub.log.all()[0].status).toBe("acked");
+      unbounded.cancel();
+      await expect(unbounded.done).rejects.toMatchObject({ code: "cancelled" });
+      for (const options of [{ ackMs: 0 }, { doneMs: -1 }, { doneMs: NaN }])
+        await expect(hub.dispatcher.invoke("agent", "arm.move", null, options)).rejects.toMatchObject({ code: "invalid_args" });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("cancels before and after the ack", async () => {
+    const { hub, port } = await launch();
+    let accept: (() => void) | undefined;
+    const strip = await accessory(port, "strip", [show], (_call, { ack, signal }) => { accept = ack; return onceAborted(signal); }, false);
+    await listed(hub, "strip");
+    const table = await accessory(port, "table");
+    const invoked = (n: number) => vi.waitFor(() => expect(wire(strip.seen).filter(type => type === "invoke")).toHaveLength(n));
+    const early = table.request("strip.show", { seed: 1 });
+    await invoked(1);
+    early.cancel();
+    await expect(early.acked).rejects.toMatchObject({ code: "cancelled" });
+    await vi.waitFor(() => expect(hub.dispatcher.stopping().size).toBe(0));
+    const late = table.request("strip.show", { seed: 1 });
+    await invoked(2);
+    accept!();
+    await late.acked;
+    late.cancel();
+    await expect(late.done).rejects.toMatchObject({ code: "cancelled" });
+  });
+
+  it("fails with peer_gone when the accessory leaves between ack and completion", async () => {
+    const { hub, port } = await launch();
+    const strip = await accessory(port, "strip", [show], never);
+    await listed(hub, "strip");
+    const call = hub.dispatcher.request("agent", "strip.show", { seed: 1 });
+    await call.acked;
+    strip.ws.close();
+    await expect(call.done).rejects.toMatchObject({ code: "peer_gone" });
+  });
+
+  it("acks a session's command when its handler is entered", async () => {
+    const { hub } = await launch();
+    const { session, open } = app(hub);
+    let finish!: () => void;
+    const steer = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    session.command("steer", steer);
+    open();
+    await listed(hub, "manual-control");
+    const call = hub.dispatcher.request("agent", "manual-control.steer", target);
+    await call.acked;
+    expect(steer).toHaveBeenCalledOnce();
+    finish();
+    await expect(call.done).resolves.toBeNull();
   });
 });
 
@@ -309,7 +422,7 @@ describe("app sessions", () => {
     const strip = await accessory(port, "strip", [show], ({ args }) => ({ shown: args }));
     await vi.waitFor(() => expect(session.connectors.peers()).toMatchObject([{ peer: "strip", list: [{ name: "show" }] }]));
     await expect(session.connectors.invoke("strip.show", { seed: 7 })).resolves.toEqual({ shown: { seed: 7 } });
-    expect(operations(hub)).toEqual([{ who: "manual-control", command: "strip.show", status: "ok", code: undefined }]);
+    expect(operations(hub)).toEqual([{ who: "manual-control", command: "strip.show", status: "done", code: undefined }]);
     strip.ws.close();
     await vi.waitFor(() => expect(session.connectors.peers()).toEqual([]));
     expect(changed).toHaveBeenLastCalledWith([]);
@@ -335,10 +448,43 @@ describe("HTTP clients", () => {
     expect(await post(port, "commands/strip.show", { argument: { seed: 1 } })).toMatchObject({ status: 200, body: "shown" });
     expect(await post(port, "commands/strip.show", { argument: {} })).toMatchObject({ status: 400, body: { error: { code: "invalid_args" } } });
     expect(operations(hub)).toMatchObject([
-      { who: "agent", command: "manual-control.steer", status: "ok" },
-      { who: "agent", command: "strip.show", status: "ok" },
+      { who: "agent", command: "manual-control.steer", status: "done" },
+      { who: "agent", command: "strip.show", status: "done" },
       { who: "agent", command: "strip.show", status: "error", code: "invalid_args" },
     ]);
+  });
+
+  it("answers wait=ack once the command runs; its operation is then read or cancelled", async () => {
+    const { hub, port } = await launch();
+    const { session, open } = app(hub);
+    const finish: ((value: unknown) => void)[] = [];
+    session.command("steer", (_target, ctx) => Promise.race([new Promise(resolve => finish.push(resolve)), onceAborted(ctx!.signal!)]));
+    open();
+    await listed(hub, "manual-control");
+    const operation = async (seq: number | string, method = "GET") => {
+      const res = await fetch(`http://127.0.0.1:${port}/agent/v1/operations/${seq}`, { method });
+      return { status: res.status, body: await res.json() };
+    };
+    const first = await post(port, "commands/manual-control.steer?wait=ack", { argument: target });
+    expect(first).toMatchObject({ status: 202, body: { operation: 1 } });
+    expect(await operation(1)).toEqual({ status: 200, body: { status: "running" } });
+    expect(await post(port, "commands/manual-control.steer?wait=ack", { argument: target })).toMatchObject({ status: 429, body: { error: { code: "busy" } } });
+    finish[0]("there");
+    await vi.waitFor(async () => expect((await operation(1)).body).toEqual({ status: "done", value: "there" }));
+
+    const second = await post(port, "instances/hw-1/sessions/manual-control/commands/steer?wait=ack", { argument: target });
+    expect(second).toMatchObject({ status: 202, body: { operation: 3 } });
+    expect(await operation(3, "DELETE")).toMatchObject({ status: 200, body: { status: "error", error: { code: "cancelled" } } });
+    expect(await operation(1, "DELETE")).toMatchObject({ body: { status: "done" } });
+    expect(await operation(2)).toMatchObject({ status: 404, body: { error: { code: "unknown_operation" } } });
+    expect(await post(port, "commands/manual-control.steer?wait=done", { argument: target })).toMatchObject({ status: 400 });
+  });
+
+  it("answers 504 no_ack when an accessory does not acknowledge", async () => {
+    const { hub, port } = await launch();
+    await accessory(port, "strip", [show], () => new Promise(() => {}), false);
+    await listed(hub, "strip");
+    expect(await post(port, "commands/strip.show?wait=ack", { argument: { seed: 1 }, ackMs: 20 })).toMatchObject({ status: 504, body: { error: { code: "no_ack" } } });
   });
 
   it("reaches a command the session does not list only on the instance route with the token", async () => {
@@ -355,8 +501,9 @@ describe("HTTP clients", () => {
     expect(await post(port, pinned, { argument: [] }, {})).toMatchObject({ status: 401 });
     const Authorization = `Bearer ${server.agent.connection()!.token}`;
     expect(await post(port, pinned, { argument: [] }, { Authorization })).toMatchObject({ status: 200, body: [] });
+    expect(await post(port, `${pinned}?wait=ack`, { argument: [] }, { Authorization })).toMatchObject({ status: 400, body: { error: { code: "no_acknowledgement" } } });
     expect(await post(port, pinned, { argument: 3 }, { Authorization })).toMatchObject({ status: 400 });
-    expect(operations(hub).at(-2)).toMatchObject({ who: "agent", command: "agent:manual-control.previewVolts", status: "ok" });
+    expect(operations(hub).at(-2)).toMatchObject({ who: "agent", command: "agent:manual-control.previewVolts", status: "done" });
   });
 
   it("keeps trusted execution behind the token", async () => {
@@ -375,14 +522,63 @@ describe("call endpoint", () => {
   it("refuses an invoke whose id is still running, and answers the running one", async () => {
     const post = vi.fn();
     let finish!: (value: unknown) => void;
-    const handler = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+    const handler = vi.fn<InvokeHandler>((_call, { ack }) => { ack(); return new Promise(resolve => { finish = resolve; }); });
     const endpoint = new ConnectorEndpoint(post, handler);
     endpoint.receive(invoke);
+    expect(post).toHaveBeenLastCalledWith({ type: "ack", id: 1 });
+    post.mockClear();
     endpoint.receive(invoke);
     expect(post.mock.calls).toEqual([[{ type: "error", id: null, code: "bad_message", message: "Call 1 is already running." }]]);
     finish("done");
-    await vi.waitFor(() => expect(post).toHaveBeenLastCalledWith({ type: "result", id: 1, value: "done" }));
+    await vi.waitFor(() => expect(post).toHaveBeenLastCalledWith({ type: "done", id: 1, value: "done" }));
     expect(handler).toHaveBeenCalledOnce();
+  });
+
+  function caller() {
+    const post = vi.fn();
+    return { post, endpoint: new ConnectorEndpoint(post, vi.fn()) };
+  }
+
+  it("ignores progress before the ack, a second ack and everything after the completion", async () => {
+    const { endpoint } = caller();
+    const onAck = vi.fn(), onProgress = vi.fn();
+    const done = endpoint.invoke("x", null, { onAck, onProgress });
+    endpoint.receive({ type: "progress", id: 1, value: "early" });
+    endpoint.receive({ type: "ack", id: 1 });
+    endpoint.receive({ type: "ack", id: 1 });
+    endpoint.receive({ type: "progress", id: 1, value: "half" });
+    endpoint.receive({ type: "done", id: 1, value: "first" });
+    endpoint.receive({ type: "done", id: 1, value: "second" });
+    endpoint.receive({ type: "error", id: 1, code: "failed", message: "late" });
+    endpoint.receive({ type: "progress", id: 1, value: "late" });
+    await expect(done).resolves.toBe("first");
+    expect(onAck).toHaveBeenCalledOnce();
+    expect(onProgress).toHaveBeenCalledExactlyOnceWith("half");
+  });
+
+  it("fails a call completed without an ack", async () => {
+    const { endpoint } = caller();
+    const done = endpoint.invoke("x");
+    endpoint.receive({ type: "done", id: 1, value: "v" });
+    await expect(done).rejects.toMatchObject({ code: "no_ack" });
+  });
+
+  it("settles the two phases of a request apart, and a refusal ends both", async () => {
+    const { post, endpoint } = caller();
+    const first = endpoint.request("x");
+    let done = false;
+    void first.done.then(() => { done = true; });
+    endpoint.receive({ type: "ack", id: 1 });
+    await first.acked;
+    expect(done).toBe(false);
+    first.cancel();
+    expect(post).toHaveBeenLastCalledWith({ type: "cancel", id: 1 });
+    endpoint.receive({ type: "done", id: 1, value: 4 });
+    await expect(first.done).resolves.toBe(4);
+    const refused = endpoint.request("x");
+    endpoint.receive({ type: "error", id: 2, code: "busy", message: "Busy." });
+    await expect(refused.acked).rejects.toMatchObject({ code: "busy" });
+    await expect(refused.done).rejects.toMatchObject({ code: "busy" });
   });
 
   it("runs nothing once closed", () => {
@@ -433,7 +629,7 @@ describe("state and log", () => {
       const first = log.start("agent", "a.b", { bulk: "x".repeat(5000) });
       first.done(1n);
       vi.advanceTimersByTime(100);
-      expect(push).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ seq: 1, status: "ok", result: { $bigint: "1" }, args: { omittedBytes: 5011 } })]);
+      expect(push).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ seq: 1, status: "done", result: { $bigint: "1" }, args: { omittedBytes: 5011 } })]);
       stop();
       for (let i = 0; i < LOG_CAPACITY; i++) log.start("agent", "a.b", null);
       first.fail(new Error("late"));

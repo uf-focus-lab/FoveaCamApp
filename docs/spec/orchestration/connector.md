@@ -15,9 +15,11 @@ Open `ws://<host>:17420/connect` and send one JSON object per message. The first
   { "name": "show", "description": "Show a random pattern", "unavailable": null,
     "args": { "type": "object", "properties": { "seed": { "type": "number" } }, "required": ["seed"] } }
 ] }
-{ "type": "invoke", "id": 1, "command": "manual-control.steer", "timeoutMs": 20000,
+{ "type": "invoke", "id": 1, "command": "manual-control.steer", "doneMs": 20000,
   "args": { "mode": "pixel", "value": { "x": 640, "y": 512 } } }
 ```
+
+FoveaCam answers `{ "type": "ack", "id": 1 }` once the command runs and `{ "type": "done", "id": 1, "value": null }` when it has finished.
 
 The `commands` messages say what the open app offers. `ConnectorEndpoint` in `app/lib/connector/endpoint.ts` is the call half of a client and has no dependencies outside `app/lib/connector`.
 
@@ -27,11 +29,12 @@ The `commands` messages say what the open app offers. `ConnectorEndpoint` in `ap
 | --- | --- | --- |
 | `hello { name, kind }` | both | Who is speaking. A new `hello` with the same name replaces the old connection, which closes with code 4000; whatever the old one still sends is ignored. |
 | `commands { peer, list }` | both | One provider's whole command list; it replaces the previous list. An empty list means nothing is offered. An accessory may omit `peer`: the list is always its own. |
-| `invoke { id, command, args, timeoutMs? }` | both | Call a command. An accessory calls `<provider>.<command>`; it receives its own commands by their local name. |
-| `progress { id, value }` | both | News from a running call, any number of times. |
-| `result { id, value }` | both | The call succeeded. |
-| `error { id, code, message }` | both | The call failed. `id: null` means the hub refused a message that starts no call: not a valid message, or an `invoke` whose `id` is still running. An `invoke` refused for another reason is answered under its own `id`. |
-| `cancel { id }` | both | Stop the call. The provider still answers it with `result` or `error`, and that answer ends it. |
+| `invoke { id, command, args, ackMs?, doneMs? }` | both | Call a command. An accessory calls `<provider>.<command>`; it receives its own commands by their local name. |
+| `ack { id }` | both | The provider has the call and its handler has started. |
+| `progress { id, value }` | both | News from a running call, any number of times between `ack` and completion. |
+| `done { id, value }` | both | The call succeeded: the delayed confirmation. |
+| `error { id, code, message }` | both | Before `ack` the call was refused, after it the command failed. `id: null` means the hub refused a message that starts no call: not a valid message, or an `invoke` whose `id` is still running. An `invoke` refused for another reason is answered under its own `id`. |
+| `cancel { id }` | both | Stop the call. The provider still answers it with `done` or `error`, and that answer ends it. |
 
 The sender of `invoke` chooses the `id`, so both sides may start at 1. Names are 1-64 letters, digits, `_` or `-`. Session names, `agent`, `user` and `foveacam` are reserved. `kind` is at most 64 characters, `description` and `unavailable` 1024 each. A message is at most 4 MiB; a larger one ends the connection.
 
@@ -45,15 +48,33 @@ A list entry is `{ name, description?, args?, result?, unavailable, moves? }`. `
 - `const` or `enum` values that are objects or arrays, and `not`.
 - More than 32 levels.
 
+## A call
+
+```text
+caller                    hub                     provider
+  │ invoke ───────────────▶│ check, invoke ────────▶│
+  │                        │                        │ handler starts
+  │◀────────────────── ack │◀────────────────── ack │   within ackMs, else no_ack
+  │◀───────────── progress │◀───────────── progress │
+  │◀───────── done / error │◀───────── done / error │   within doneMs, else timeout
+```
+
+- Every `invoke` gets one `ack` or one refusal within `ackMs` (default 2 s), else it fails `no_ack` and is cancelled.
+- A refusal, an `error` instead of the `ack`, is the negative acknowledgement, and it is final.
+- An acknowledged `invoke` gets exactly one `done` or `error`; `doneMs` (default 60 s, longer for long actions, 0 = no limit) bounds it, else it fails `timeout` and is cancelled.
+- The hub never acknowledges for a provider: it relays the provider's own `ack`, so an `ack` means the provider has the call.
+- `progress` before the `ack` and a repeated `ack`, `done` or `error` are ignored; a `done` without an `ack` fails the call with `no_ack`.
+- `doneMs` starts at the `ack`. Both limits are at most 24 h, and the hub keeps them.
+
+An accessory page that uses `ConnectorEndpoint` or the browser client sends `ack` by calling its handler; the handler itself knows nothing of it.
+
 ## Rules
 
 - A command exists while its provider does: a session's while its window has it open, an accessory's while it is connected.
 - A session name belongs to one app process: the one that sent its list last. Calls to the other process end with `app_closed`, and its closing changes nothing.
 - One call per command runs at a time.
-- Every `invoke` gets exactly one `result` or `error`.
-- A caller waits 60 s unless it says otherwise with `timeoutMs`, up to 24 h.
-- When a call times out, its caller cancels or leaves, or the operator cancels it in the popup, the caller is answered at once and the provider receives `cancel`.
-- A command is free again only when its handler has returned. Until then a new call gets `busy`, so work that ignores `cancel` never runs twice. An accessory that never answers a cancelled call keeps that command busy until it disconnects.
+- When a call runs out of time, its caller cancels or leaves, or the operator cancels it in the popup, the caller is answered at once and the provider receives `cancel`.
+- A command is busy from the `invoke` the hub delivers until its handler has returned. Until then a new call gets `busy`, also after `no_ack` or `timeout`, so work that ignores `cancel` never runs twice. An accessory that never answers a cancelled call keeps that command busy until it disconnects.
 - When a provider leaves, its commands vanish, calls to it fail and calls it made are cancelled.
 - The hub pings every 10 s and drops an accessory that has been silent since the previous ping, or that leaves more than 16 MiB unread.
 
@@ -63,7 +84,8 @@ A list entry is `{ name, description?, args?, result?, unavailable, moves? }`. `
 | `unavailable` | Offered but not callable now; the message is the provider's reason |
 | `invalid_args` | The arguments do not match the schema |
 | `busy` | The command is running, or was stopped and has not returned |
-| `timeout` | No answer in time |
+| `no_ack` | The provider did not acknowledge in time; whether it has the call is unknown |
+| `timeout` | Acknowledged, but not completed in time |
 | `cancelled` | The caller cancelled or left, or the operator cancelled |
 | `peer_gone` | The accessory disconnected before it answered |
 | `app_closed` | The session closed before it answered |
@@ -96,11 +118,11 @@ popup ─────── bridge ────┘       (main)     └─ WebSo
 
 The app's own windows reach every command. So does an HTTP client with the bearer token on the [instance route](./agent-api.md#routes).
 
-A handler's second argument carries `signal` and `progress` for connector calls. A session calls accessories with `s.connectors.invoke("strip.show", { seed: 7 }, { timeoutMs, signal, onProgress })`; `peers()` and `onPeers()` tell it what is connected. `s.connectors` is attached after sessions are built, so read it when it is used.
+A handler's second argument carries `signal` and `progress` for connector calls. A session calls accessories with `s.connectors.invoke("strip.show", { seed: 7 }, { ackMs, doneMs, signal, onAck, onProgress })`, which resolves at completion. `s.connectors.request(…)` takes the same arguments and returns `{ acked, done, cancel() }`, two promises for a caller that acts between the phases; the browser client has both too. `peers()` and `onPeers()` tell it what is connected. `s.connectors` is attached after sessions are built, so read it when it is used.
 
 ## Operation log
 
-The log holds the last 2000 operations in memory: when, who, which command, arguments, outcome and duration. `who` is the accessory's or session's name, `agent` for HTTP clients and `user` for the popup. Agent operations that change something appear as `agent:launch`, `agent:patch-state`, `agent:execute` and so on; reads are not logged. Values over 4 KiB are replaced by `{ "omittedBytes": n }`; command names, error codes and error messages are cut after 1024 characters. The popup exports the log as JSON lines.
+The log holds the last 2000 operations in memory: when, who, which command, arguments, status, outcome and times. The status goes from `sent` to `acked`, while the handler runs, to `done` or `error`; a refused call goes from `sent` to `error`. `ackedAfterMs` is the time to the `ack`, `durationMs` the time to the end, both from the request. `who` is the accessory's or session's name, `agent` for HTTP clients and `user` for the popup. Agent operations that change something appear as `agent:launch`, `agent:patch-state`, `agent:execute` and so on; reads are not logged. Values over 4 KiB are replaced by `{ "omittedBytes": n }`; command names, error codes and error messages are cut after 1024 characters. The popup exports the log as JSON lines.
 
 ## Settings
 

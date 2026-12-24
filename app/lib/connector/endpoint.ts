@@ -10,17 +10,34 @@
 
 import {
   ConnectorError, connectorError,
-  type CallContext, type CallMessage, type ConnectorMessage, type InvokeOptions,
+  type CallContext, type CallMessage, type ConnectorMessage, type InvokeOptions, type PendingCall,
 } from "./types.js";
 
 type InvokeMessage = Extract<CallMessage, { type: "invoke" }>;
-export type InvokeHandler = (call: InvokeMessage, context: CallContext) => unknown;
+/** Calls `ack` right before it starts the command; whatever it throws earlier is a refusal. */
+export type InvokeHandler = (call: InvokeMessage, context: CallContext & { ack(): void }) => unknown;
 
 interface Outgoing {
+  acked: boolean;
+  onAck?(): void;
   settle(): void;
   resolve(value: unknown): void;
   reject(error: unknown): void;
   onProgress?(value: unknown): void;
+}
+
+/** Split one `invoke` into its acknowledgement and its completion. */
+export function pendingCall<R>(invoke: (options: InvokeOptions) => Promise<R>, options: InvokeOptions = {}): PendingCall<R> {
+  const stop = new AbortController();
+  const signal = options.signal ? AbortSignal.any([options.signal, stop.signal]) : stop.signal;
+  let done!: Promise<R>;
+  const acked = new Promise<void>((resolve, reject) => {
+    done = invoke({ ...options, signal, onAck: () => { resolve(); options.onAck?.(); } });
+    done.catch(reject);
+  });
+  // A caller may await only one of them, or the second one late.
+  acked.catch(() => {});
+  return { acked, done, cancel: () => stop.abort() };
 }
 
 export class ConnectorEndpoint {
@@ -34,32 +51,43 @@ export class ConnectorEndpoint {
     private readonly handler: InvokeHandler,
   ) {}
 
-  /** Settles when the other end answers, also after an abort: `signal` only asks it to stop. */
+  /** Settles at completion or refusal, also after an abort: `signal` only asks it to stop. */
   invoke(command: string, args?: unknown, options: InvokeOptions = {}): Promise<unknown> {
-    const { timeoutMs, signal, onProgress } = options;
+    const { ackMs, doneMs, signal, onAck, onProgress } = options;
     if (this.closed) return Promise.reject(this.closed);
     if (signal?.aborted) return Promise.reject(abortFault(signal));
     return new Promise((resolve, reject) => {
       const id = ++this.nextId;
       const abort = () => this.post({ type: "cancel", id });
       signal?.addEventListener("abort", abort, { once: true });
-      this.outgoing.set(id, { resolve, reject, onProgress, settle: () => signal?.removeEventListener("abort", abort) });
+      this.outgoing.set(id, { acked: false, onAck, resolve, reject, onProgress, settle: () => signal?.removeEventListener("abort", abort) });
       try {
-        this.post({ type: "invoke", id, command, args, ...(timeoutMs === undefined ? {} : { timeoutMs }) });
+        this.post({ type: "invoke", id, command, args, ...(ackMs !== undefined && { ackMs }), ...(doneMs !== undefined && { doneMs }) });
       } catch (error) {
         this.settle(id)?.reject(error);
       }
     });
   }
 
-  /** Every `invoke` is answered by exactly one `result` or `error`, also after `cancel`. */
+  request(command: string, args?: unknown, options?: InvokeOptions): PendingCall {
+    return pendingCall(phased => this.invoke(command, args, phased), options);
+  }
+
+  /** Every `invoke` is answered by `error`, or by `ack` and then one `done` or `error`, also after `cancel`. */
   receive(message: CallMessage): void {
     if (this.closed) return;
+    const call = message.type === "invoke" ? undefined : this.outgoing.get(message.id);
     switch (message.type) {
       case "invoke": return void this.serve(message);
       case "cancel": return this.incoming.get(message.id)?.abort(new ConnectorError("cancelled", "The caller cancelled."));
-      case "progress": return this.outgoing.get(message.id)?.onProgress?.(message.value);
-      case "result": return this.settle(message.id)?.resolve(message.value);
+      case "ack":
+        if (!call || call.acked) return;
+        call.acked = true;
+        return call.onAck?.();
+      case "progress": return call?.acked ? call.onProgress?.(message.value) : undefined;
+      case "done":
+        this.settle(message.id);
+        return call?.acked ? call.resolve(message.value) : call?.reject(new ConnectorError("no_ack", "The provider sent done without ack."));
       case "error": return this.settle(message.id)?.reject(connectorError(message));
     }
   }
@@ -88,9 +116,10 @@ export class ConnectorEndpoint {
     try {
       const value = await this.handler(message, {
         signal: controller.signal,
+        ack: () => reply({ type: "ack", id }),
         progress: (value) => reply({ type: "progress", id, value }),
       });
-      reply({ type: "result", id, value: value ?? null });
+      reply({ type: "done", id, value: value ?? null });
     } catch (error) {
       const { code, message: text } = connectorError(error);
       try { reply({ type: "error", id, code, message: text }); } catch { /* the connection is gone */ }

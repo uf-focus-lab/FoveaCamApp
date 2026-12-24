@@ -65,9 +65,11 @@ describe("connector browser client", () => {
     socket.deliver({ type: "invoke", id: 9, command: "wait" });
     await vi.advanceTimersByTimeAsync(0);
     expect(socket.sent.slice(2).sort((a, b) => Number("id" in a && a.id) - Number("id" in b && b.id))).toEqual([
+      { type: "ack", id: 7 },
       { type: "progress", id: 7, value: "half" },
-      { type: "result", id: 7, value: 3 },
+      { type: "done", id: 7, value: 3 },
       expect.objectContaining({ type: "error", id: 8, code: "unknown_command" }),
+      { type: "ack", id: 9 },
     ]);
     socket.onclose({ code: 1006 });
     expect(signal!.aborted).toBe(true);
@@ -78,15 +80,32 @@ describe("connector browser client", () => {
     await expect(client.invoke("mirror-link.capture")).rejects.toMatchObject({ code: "peer_gone" });
     FakeSocket.last.onopen();
     const onProgress = vi.fn();
-    const done = client.invoke("mirror-link.capture", { n: 1 }, { onProgress, timeoutMs: 50 });
-    expect(FakeSocket.last.sent.at(-1)).toEqual({ type: "invoke", id: 1, command: "mirror-link.capture", args: { n: 1 }, timeoutMs: 50 });
+    const done = client.invoke("mirror-link.capture", { n: 1 }, { onProgress, ackMs: 50, doneMs: 0 });
+    expect(FakeSocket.last.sent.at(-1)).toEqual({ type: "invoke", id: 1, command: "mirror-link.capture", args: { n: 1 }, ackMs: 50, doneMs: 0 });
+    FakeSocket.last.deliver({ type: "ack", id: 1 });
     FakeSocket.last.deliver({ type: "progress", id: 1, value: 0.5 });
-    FakeSocket.last.deliver({ type: "result", id: 1, value: "ok" });
+    FakeSocket.last.deliver({ type: "done", id: 1, value: "ok" });
     await expect(done).resolves.toBe("ok");
     expect(onProgress).toHaveBeenCalledExactlyOnceWith(0.5);
     const lost = client.invoke("mirror-link.capture");
     FakeSocket.last.onclose({ code: 1006 });
     await expect(lost).rejects.toMatchObject({ code: "peer_gone" });
+  });
+
+  it("lets a page act between acknowledgement and completion", async () => {
+    const client = start();
+    await expect(client.request("mirror-link.capture").acked).rejects.toMatchObject({ code: "peer_gone" });
+    FakeSocket.last.onopen();
+    const steps: string[] = [];
+    const call = client.request("mirror-link.capture");
+    void call.acked.then(() => steps.push("acked"));
+    void call.done.then(() => steps.push("done"));
+    FakeSocket.last.deliver({ type: "ack", id: 1 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(steps).toEqual(["acked"]);
+    FakeSocket.last.deliver({ type: "done", id: 1, value: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(steps).toEqual(["acked", "done"]);
   });
 
   it("follows other providers' commands", () => {

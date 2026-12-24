@@ -10,7 +10,8 @@
 import type { JsonSchema } from "../agent/types.js";
 
 export const CONNECTOR_PATH = "/connect";
-export const DEFAULT_CALL_TIMEOUT_MS = 60_000;
+export const DEFAULT_ACK_MS = 2_000;
+export const DEFAULT_DONE_MS = 60_000;
 
 /** One command as its provider lists it, under its local name. */
 export interface ConnectorCommand {
@@ -34,7 +35,7 @@ export interface CommandList {
 }
 
 export type ConnectorFaultCode =
-  | "unknown_command" | "unavailable" | "invalid_args" | "busy" | "timeout"
+  | "unknown_command" | "unavailable" | "invalid_args" | "busy" | "no_ack" | "timeout"
   | "cancelled" | "peer_gone" | "app_closed" | "bad_message" | "bad_name" | "failed";
 
 /** `code` is a `ConnectorFaultCode` or the handler's own code. */
@@ -65,10 +66,12 @@ export type ConnectorMessage =
   | ({ type: "error"; id: null } & ConnectorFault);
 
 export type CallMessage =
-  | { type: "invoke"; id: number; command: string; args?: unknown; timeoutMs?: number }
+  | { type: "invoke"; id: number; command: string; args?: unknown; ackMs?: number; doneMs?: number }
+  /** The provider has the call and its handler has started. */
+  | { type: "ack"; id: number }
   | { type: "cancel"; id: number }
   | { type: "progress"; id: number; value: unknown }
-  | { type: "result"; id: number; value: unknown }
+  | { type: "done"; id: number; value: unknown }
   | ({ type: "error"; id: number } & ConnectorFault);
 
 /** Main ↔ app process. `session` is the sender or receiver; null reaches the whole app. */
@@ -79,23 +82,36 @@ export interface AppConnectorMessage {
 }
 
 export interface InvokeOptions {
-  /** Default 60 s. */
-  timeoutMs?: number;
+  /** Request to acknowledgement; default 2 s. */
+  ackMs?: number;
+  /** Acknowledgement to completion; default 60 s, 0 = no limit. */
+  doneMs?: number;
   signal?: AbortSignal;
+  onAck?(): void;
   onProgress?(value: unknown): void;
+}
+
+/** A call whose two answers are awaited apart; both reject with the same `ConnectorError`. */
+export interface PendingCall<R = unknown> {
+  /** The handler has started. Rejects when the call failed before that. */
+  acked: Promise<void>;
+  done: Promise<R>;
+  cancel(): void;
 }
 
 /** What a command handler receives beside its arguments. */
 export interface CallContext {
-  /** Aborted when the caller cancels, times out or leaves. */
+  /** Aborted when the caller cancels or leaves, or when the call ran out of time. */
   signal: AbortSignal;
   progress(value: unknown): void;
 }
 
 /** A session's view of the connector (`session.connectors`). */
 export interface SessionConnectors {
-  /** Call `<peer>.<command>`; rejects with a `ConnectorError`. */
+  /** Call `<peer>.<command>` and wait for its completion; rejects with a `ConnectorError`. */
   invoke<R = unknown>(command: string, args?: unknown, options?: InvokeOptions): Promise<R>;
+  /** The same call, for a caller that acts between acknowledgement and completion. */
+  request<R = unknown>(command: string, args?: unknown, options?: InvokeOptions): PendingCall<R>;
   /** Accessories and their current command lists. */
   peers(): readonly CommandList[];
   /** Fires after any accessory's list changed. */
@@ -150,9 +166,13 @@ export interface Operation {
   command: string;
   /** Values over 4 KiB of JSON are replaced by `{ omittedBytes }`. */
   args: unknown;
-  status: "running" | "ok" | "error";
+  /** `sent` until the provider acknowledges, `acked` while the handler runs. */
+  status: "sent" | "acked" | "done" | "error";
+  /** Request to acknowledgement. */
+  ackedAfterMs?: number;
   progress?: unknown;
   result?: unknown;
   error?: ConnectorFault;
+  /** Request to completion. */
   durationMs?: number;
 }

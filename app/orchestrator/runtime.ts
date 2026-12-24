@@ -44,6 +44,7 @@ import type {
 import { agentContracts } from "@lib/agent/contracts";
 import { AgentError, type AgentContractMetadata } from "../lib/agent/types.js";
 import { validateSchema } from "../lib/agent/schema.js";
+import { pendingCall } from "../lib/connector/endpoint.js";
 import { ConnectorError, type CallContext, type ConnectorCommand, type SessionConnectors } from "../lib/connector/types.js";
 import { CreditedDelivery, changedFields } from "./credited-stream.js";
 
@@ -54,6 +55,7 @@ type CommandHandler = (arg: any, ctx?: CommandContext) => any;
 /** Before main attaches the connector, no accessory exists. */
 const NO_CONNECTORS: SessionConnectors = {
   invoke: (command) => Promise.reject(new ConnectorError("unknown_command", `No command ${command}.`)),
+  request: (command) => pendingCall(() => NO_CONNECTORS.invoke(command)),
   peers: () => [],
   onPeers: () => () => {},
 };
