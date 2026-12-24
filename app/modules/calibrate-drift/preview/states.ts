@@ -68,6 +68,7 @@ export const STATES: Record<string, SelfCalibration> = {
   "Stopped": { ...DONE, index: 12, grid: grid(11), samples: 470, poses: 11, residuals: residuals(11),
     lastFault: { code: "stopped", message: "The self-calibration was stopped." } },
   "Mirrors switched off": { ...DONE, index: 5, grid: grid(4), samples: 170, poses: 4, residuals: residuals(4),
+    estimate: estimate([1.8, 0.3, -1.0, 2.2, 4.1, -2.6], [0.15, 9.9, 0.15, 0.15, 3.2, 3.2], ["vergence", "rollL", "rollR"]),
     lastFault: { code: "halted", message: "The mirror output is switched off." },
     applyFault: { code: "drift_unobservable", message: "80 features at 4 poses; at least 20 at 6 are needed." } },
 };

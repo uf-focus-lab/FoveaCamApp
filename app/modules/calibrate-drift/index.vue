@@ -130,6 +130,10 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
   align-items: center;
   gap: 8px;
 }
+@media (max-width: 1000px) {
+  .actions { gap: 4px; }
+  .actions > :deep(button) { padding-inline: 2px; font-size: 12px; }
+}
 .options {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));

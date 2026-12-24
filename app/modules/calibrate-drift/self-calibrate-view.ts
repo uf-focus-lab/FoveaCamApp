@@ -36,22 +36,26 @@ export interface ParameterRow {
   statusTitle: string;
 }
 
-export function parameterRows(estimate: SelfCalibration["estimate"], saved: EyeDrifts): ParameterRow[] {
+const mrad = (v: number) => `${signed(v * 1e3, 2).trim()} mrad`;
+
+/** `disagree`: too few matches support the estimate, however narrow its sigmas. */
+export function parameterRows(estimate: SelfCalibration["estimate"], saved: EyeDrifts, disagree = false): ParameterRow[] {
   const now = parametersOf(saved);
   return DRIFT_PARAMETERS.map(name => {
     const [label, title] = NAMES[name], limit = MAX_CHANGE[name];
     const on = (v: number) => Math.min(1, Math.max(-1, v / limit));
-    const row = { name, label, title: `${title} · saved ${signed(now[name] * 1e3, 2).trim()} mrad`, saved: on(now[name]) };
+    const row = { name, label, title: `${title} · saved ${mrad(now[name])} · bar ±${limit * 1e3} mrad`, saved: on(now[name]) };
     const e = estimate?.[name];
     if (!e) return { ...row, bar: null, value: "—", sigma: "—", status: "idle", statusTitle: "Not measured" };
     const kept = name === "vergence" && e.verdict === "weak";
+    const change = e.value - now[name], jump = !kept && Math.abs(change) > limit;
     return {
       ...row,
       bar: { value: on(e.value), low: on(e.value - e.sigma), high: on(e.value + e.sigma) },
       value: signed(e.value * 1e3, 2),
       sigma: `±${e.sigma < 0.01 ? (e.sigma * 1e3).toFixed(2) : ">9.99"}`,
-      status: e.verdict === "pinned" ? "ok" : kept ? "idle" : "warning",
-      statusTitle: e.verdict === "pinned" ? "Pinned" : kept ? "Weak · the saved value stays" : "Weak",
+      status: kept ? "idle" : e.verdict === "weak" || disagree ? "warning" : jump ? "fault" : "ok",
+      statusTitle: kept ? "Weak · the saved value stays" : e.verdict === "weak" ? "Weak" : disagree ? "The matches disagree" : jump ? `Changes by ${mrad(change)}, too much to save` : "Pinned",
     };
   });
 }
@@ -74,13 +78,13 @@ export function measureBlock({ ready, mirror, field, mirrorHalted }: { ready: bo
 type Fault = { code: string; message: string };
 
 /** The strip's one state: what runs, what stopped it, or how good the result is. */
-export function stripStatus(state: SelfCalibration, refused: Fault | null): { state: Status; title: string; code: string } {
+export function stripStatus(state: SelfCalibration, refused: Fault | null, halted = false): { state: Status; title: string; code: string } {
   const { phase, grid, estimate, lastFault, applyFault, applied } = state;
   if (phase !== "idle") return { state: "pending", title: "Measuring", code: lastFault?.code ?? "" };
   const ended = refused ?? (lastFault && (!grid || grid.points.some(p => p.state === "pending")) ? lastFault : null);
   if (ended) return { state: STOPPED.includes(ended.code) ? "idle" : "fault", title: ended.message, code: ended.code };
   if (applyFault) return { state: "fault", title: applyFault.message, code: applyFault.code };
-  if (!estimate) return { state: "idle", title: "Not measured", code: "" };
+  if (!estimate) return halted ? { state: "warning", title: "The mirror output is off", code: "halted" } : { state: "idle", title: "Not measured", code: "" };
   const skipped = grid?.points.filter(p => p.state === "skipped").length ?? 0;
   if (skipped) return { state: "warning", title: `${skipped} poses skipped`, code: lastFault?.code ?? "" };
   return { state: "ok", title: applied ? "Saved" : "Measured", code: "" };
@@ -88,6 +92,8 @@ export function stripStatus(state: SelfCalibration, refused: Fault | null): { st
 
 /** Frame px a typical "before" arrow is drawn at. */
 const TARGET_PX = 90;
+/** Frame px of the bar beside the arrows. */
+export const SCALE_BAR = 100;
 const SCALES = [1, 2, 5, 10, 20, 50, 100, 200];
 
 /** How many times their length the arrows are drawn: the largest round factor that keeps nine in ten short. */

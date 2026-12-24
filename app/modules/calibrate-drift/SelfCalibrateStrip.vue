@@ -14,7 +14,7 @@ import SequenceMap from "@modules/calibrate-extrinsic/SequenceMap.vue";
 import { mapPoints, plannedGrid, STOPPED } from "@modules/calibrate-extrinsic/sequence-view";
 import type { CalibrateDriftContract } from "./contract";
 import { boxOf, GRID_RANGE, GRID_SIDE } from "./self-calibrate-plan";
-import { applyBlock, arrowScale, measureBlock, parameterRows, stripStatus } from "./self-calibrate-view";
+import { applyBlock, measureBlock, parameterRows, stripStatus } from "./self-calibrate-view";
 
 const props = defineProps<{ session: Session<CalibrateDriftContract> }>();
 const telemetry = computed(() => props.session.telemetry);
@@ -50,38 +50,37 @@ async function apply() {
 
 const blocked = computed(() => measureBlock(telemetry.value));
 const applyBlocked = computed(() => applyBlock(measured.value));
-const status = computed(() => stripStatus(measured.value, refused.value));
-const rows = computed(() => parameterRows(measured.value.estimate, telemetry.value.saved));
+const status = computed(() => stripStatus(measured.value, refused.value, telemetry.value.mirrorHalted));
+const rows = computed(() => parameterRows(measured.value.estimate, telemetry.value.saved, measured.value.applyFault?.code === "matches_disagree"));
 const box = computed(() => measured.value.box ?? boxOf(GRID_RANGE));
 const grid = computed(() => measured.value.grid ?? plannedGrid(box.value, GRID_SIDE, GRID_SIDE));
 const points = computed(() => mapPoints(grid.value, { phase: running.value ? "zigzag" : "idle", index: measured.value.index }));
 const progress = computed(() => `${measured.value.index || "—"}`.padStart(3) + "/" + `${measured.value.total || "—"}`.padEnd(3));
 const inliers = computed(() => measured.value.inlierRatio === null ? "—" : `${Math.round(measured.value.inlierRatio * 100)}%`);
-const scale = computed(() => measured.value.residuals.length ? `×${arrowScale(measured.value.residuals)}` : "—");
 </script>
 
 <template>
   <section class="self-calibrate ui-controls native-controls" aria-label="Self-calibration">
     <div class="strip">
       <SequenceMap class="map" :box="box" :points="points" :cols="grid.cols" :rows="grid.rows" />
-      <div class="side">
-        <div class="line">
-          <UiButton v-if="running" class="run active" icon="stop" title="Stop and keep what was measured" :pending="stopping" @click="stop">Stop</UiButton>
-          <UiButton v-else class="run" icon="play" :title="blocked ?? 'Measure the drift from the scene, without markers'" :disabled="!!blocked"
-            @click="measure">Measure</UiButton>
-          <UiNumberField v-model="knownRange" class="range" label="Known range" title="Distance to a target at the centre of the wide view; pins the vergence"
-            unit="m" :min="1" :max="1000" :step="0.5" :digits="2" :empty-value="0" placeholder="—" :disabled="running" />
-          <UiButton class="run" icon="check" variant="primary" :title="applyBlocked ?? 'Save the measured drift of both eyes'" :disabled="!!applyBlocked"
-            :pending="applying" @click="apply">Apply</UiButton>
-        </div>
-        <div class="line status">
-          <StateGlyph :state="status.state" :title="status.title" />
-          <span class="progress" title="Pose">{{ progress }}</span>
-          <span class="count" title="Matches">{{ measured.samples || "—" }}</span>
-          <span class="count" title="Matches that agree with one drift">{{ inliers }}</span>
-          <span class="count" title="Residual arrows are drawn this many times their length">{{ scale }}</span>
-          <span class="code" :class="{ failed: status.state === 'fault' }" :title="status.title">{{ status.code }}</span>
-        </div>
+      <div class="line controls">
+        <!-- One button for both, so that the keyboard focus stays on it. -->
+        <UiButton class="run" :class="{ active: running }" :icon="running ? 'stop' : 'play'" :disabled="!running && !!blocked" :pending="stopping"
+          :title="running ? 'Stop and keep what was measured' : blocked ?? 'Measure the drift from the scene, without markers'"
+          @click="running ? stop() : measure()">{{ running ? "Stop" : "Measure" }}</UiButton>
+        <UiNumberField v-model="knownRange" class="range" label="Known range" title="Distance to a target at the centre of the wide view; pins the vergence"
+          unit="m" :min="1" :max="1000" :step="0.5" :digits="2" :empty-value="0" placeholder="—" :disabled="running" />
+        <UiButton class="run" icon="check" variant="primary" :title="applyBlocked ?? 'Save the measured drift of both eyes'" :disabled="!!applyBlocked"
+          :pending="applying" @click="apply">Apply</UiButton>
+      </div>
+      <div class="line status">
+        <StateGlyph :state="status.state" :title="status.title" />
+        <span class="progress" title="Pose">{{ progress }}</span>
+        <span class="count" title="Matches">{{ measured.samples || "—" }}</span>
+        <span class="count" title="Matches that agree with one drift">{{ inliers }}</span>
+        <span class="code" :class="{ failed: status.state === 'fault' }" :title="status.title">{{ status.code }}</span>
+      </div>
+      <div class="parameters">
         <div v-for="row in rows" :key="row.name" class="parameter" :title="row.title">
           <span class="label">{{ row.label }}</span>
           <svg class="bar" viewBox="-1 -1 2 2" preserveAspectRatio="none" aria-hidden="true">
@@ -93,7 +92,7 @@ const scale = computed(() => measured.value.residuals.length ? `×${arrowScale(m
             </template>
           </svg>
           <span class="number">{{ row.value }}</span>
-          <span class="number dim" title="One standard deviation, mrad">{{ row.sigma }}</span>
+          <span class="number dim" title="One standard deviation, mrad">{{ row.sigma }}<span class="unit"> mrad</span></span>
           <StateGlyph :state="row.status" :title="row.statusTitle" :size="12" />
         </div>
       </div>
@@ -102,10 +101,10 @@ const scale = computed(() => measured.value.residuals.length ? `×${arrowScale(m
 </template>
 
 <style scoped>
-.self-calibrate { container-type: inline-size; margin-block-start: 8px; font-size: 12px; }
-.strip { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 8px; align-items: start; }
-.map { inline-size: 100%; }
-.side { display: grid; row-gap: 2px; min-inline-size: 0; }
+.self-calibrate { container-type: inline-size; margin-block-start: 4px; border-block-start: 1px solid var(--border-strong); padding-block-start: 8px; font-size: 12px; }
+.strip { display: grid; grid-template: auto auto 1fr / 116px minmax(0, 1fr); gap: 2px 8px; align-items: start; }
+.map { inline-size: 100%; grid-row: 1 / -1; }
+.parameters { display: grid; row-gap: 2px; min-inline-size: 0; }
 .line { display: flex; align-items: center; gap: 4px; min-inline-size: 0; }
 .run { inline-size: 82px; padding-inline: 6px; justify-content: start; }
 .run.active { border-color: var(--text); }
@@ -115,7 +114,7 @@ const scale = computed(() => measured.value.residuals.length ? `×${arrowScale(m
 .count { inline-size: 5ch; text-align: end; color: var(--text-dim); }
 .code { min-inline-size: 0; margin-inline-start: 1ch; overflow: hidden; text-overflow: ellipsis; color: var(--ui-muted); }
 .code.failed { color: var(--danger-text); }
-.parameter { display: grid; grid-template-columns: 8ch minmax(24px, 1fr) 6ch 6ch 12px; align-items: center; gap: 1ch; line-height: 14px; }
+.parameter { display: grid; grid-template-columns: 8ch minmax(24px, 1fr) 6ch 11ch 12px; align-items: center; gap: 1ch; line-height: 14px; }
 .label { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; }
 .number { text-align: end; }
 .dim { color: var(--text-dim); }
@@ -126,16 +125,21 @@ const scale = computed(() => measured.value.residuals.length ? `×${arrowScale(m
 .sigma { opacity: .35; }
 .sigma.ok { fill: var(--ok); }
 .sigma.warning { fill: var(--warn); }
+.sigma.fault { fill: var(--danger-text); }
 .sigma.idle { fill: var(--text-faint); }
 .value { stroke-width: 2px; }
 .value.ok { stroke: var(--ok); }
 .value.warning { stroke: var(--warn); }
+.value.fault { stroke: var(--danger-text); }
 .value.idle { stroke: var(--text-faint); }
 @container (max-width: 370px) {
-  .strip { grid-template-columns: 64px minmax(0, 1fr); gap: 6px; }
-  .run { inline-size: 74px; padding-inline: 4px; gap: 3px; }
-  .line { gap: 2px; }
-  .range { flex-basis: 58px; }
-  .range :deep(.well) { gap: 1px; padding-inline: 4px; }
+  .strip { grid-template-columns: 64px minmax(0, 1fr); gap: 2px 6px; }
+  .map { grid-row: 3; }
+  .controls, .status { grid-column: 1 / -1; }
+  .run { padding-inline: 5px; gap: 4px; }
+  .range { flex: 1 1 58px; }
+  .status { font-size: var(--fs-xs); }
+  .parameter { grid-template-columns: 8ch minmax(20px, 1fr) 6ch 6ch 12px; gap: .8ch; }
+  .unit { display: none; }
 }
 </style>

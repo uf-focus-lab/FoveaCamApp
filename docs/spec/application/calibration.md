@@ -207,9 +207,10 @@ the sigma of `vergence`: 0.5 mrad at 2 m, 0.13 mrad at 4 m. The offset is pinned
 The session composes undistorted wide → slice → scale and raw fovea → scale into one tile-match
 worker per eye, for the time of the run, and reads one batched answer per frame.
 
-The connector lists `selfCalibrate` (moves the mirrors), `stopSequence`, `applyDrift` and `getDrift`.
+The connector lists `selfCalibrate` (moves the mirrors), `stopSequence` and `getDrift`.
 A caller gives `selfCalibrate` a longer `doneMs` than the default minute.
-`applyDrift` writes configuration and moves nothing: the open lease steers without drift.
+`applyDrift` is not listed: it writes the configuration every app steers with, so the operator presses
+Apply. It moves nothing: the open lease steers without drift.
 
 ### Self-calibration strip {#self-calibration-strip}
 
@@ -218,9 +219,10 @@ Sources: `SelfCalibrateStrip.vue`, `ResidualArrows.vue`, `self-calibrate-view.ts
 - The map is the extrinsic sequence's: pending, current, sampled and skipped poses.
 - One bar per parameter spans the largest change that may be saved. A dashed tick is the saved
   value, a solid one the estimate, the band one sigma. Check = pinned, amber warning = weak,
-  ring = a weak vergence offset that will not be applied.
+  ring = a weak vergence offset that will not be applied, red = changes by more than may be saved.
+  No parameter shows a check while the matches disagree.
 - Residuals lie over the wide view from each match, before the solve (gray) and after it (in the
-  eye's color), all drawn at the factor the status line shows; rings are rejected matches. At most
+  eye's color), all drawn at the scale of the bar in the corner; rings are rejected matches. At most
   400 are drawn.
 - Apply works only for a finished estimate without a fault.
 

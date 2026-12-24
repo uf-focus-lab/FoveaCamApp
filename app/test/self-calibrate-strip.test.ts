@@ -29,6 +29,17 @@ describe("the self-calibration strip", () => {
     expect(stripStatus(STATES.Measured!, { code: "busy", message: "x" })).toEqual({ state: "fault", title: "x", code: "busy" });
   });
 
+  it("says at a glance that nothing can be measured while the mirrors are off", () => {
+    expect(stripStatus(NO_SELF_CALIBRATION, null, true)).toMatchObject({ state: "warning", code: "halted" });
+    expect(stripStatus(STATES.Measured!, null, true).state).toBe("ok");
+  });
+
+  it("marks the parameter that keeps Apply from working, and none as sound when the matches disagree", () => {
+    const jump = Object.fromEntries(parameterRows(STATES["Too large a change"]!.estimate, SAVED).map(r => [r.name, r.status]));
+    expect(jump).toMatchObject({ gaze: "ok", tiltL: "fault", tiltR: "ok", vergence: "idle" });
+    expect(parameterRows(STATES["Matches disagree"]!.estimate, SAVED, true).some(r => r.status === "ok")).toBe(false);
+  });
+
   it("names what keeps Measure from running", () => {
     const ready = { ready: true, mirror: {}, field: 0.2, mirrorHalted: false };
     expect(measureBlock(ready)).toBeNull();

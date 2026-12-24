@@ -21,5 +21,8 @@ defineProps<{ drift: Point2d | null }>();
   white-space: nowrap;
 }
 .drift > :not(.name) { text-align: right; }
+@media (max-width: 1000px) {
+  .drift { font-size: 12px; }
+}
 .name { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; }
 </style>
