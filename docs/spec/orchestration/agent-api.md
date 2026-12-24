@@ -56,11 +56,8 @@ Main-process execution receives `api.app`, `api.manager`, `api.instances()`, `ap
 
 ## MirrorLink direction controls
 
-The obsolete `mirror-link.setAxis(pixel)` command and `axis_handle_px` telemetry
-field have been removed. Read the current state, then use `setState` with a complete
-`scan_profiles` object and edit `scan_profiles.L.scan_axis_deg` or
-`scan_profiles.R.scan_axis_deg` (degrees, normalized to (−180, 180]). Set
-`scan_synced:false` for independent directions; while synced, the Left profile is
-canonical and its edits apply to both eyes. The renderer uses the scan compass
-for this same state path. Wide-view `steer` and per-eye `steerEye` remain aiming
-commands.
+Edit a scan's direction through state: read `scan_profiles`, change
+`scan_profiles.L.scan_axis_deg` or `scan_profiles.R.scan_axis_deg` (degrees,
+normalized to (−180, 180]) and write the complete object with `setState`. Set
+`scan_synced: false` for independent directions; while synced the Left profile
+applies to both eyes. `steer` aims both eyes from the wide view, `steerEye` one.

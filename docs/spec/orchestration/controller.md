@@ -380,7 +380,14 @@ differs from the record's by δ sits δ × the row speed along its row from
 where the sweep expects it (20 µs at a 3 V, 40 Hz sawtooth: about 1.1 d).
 `fastest` replaces the raster gaps with minimum-time turns at the lane's
 limits; `{periodUs}` keeps exactly that period by lengthening the rows, or,
-where the turns do not fit it, by closer turns and then a smaller shape. On a lane
+where the turns do not fit it, by closer turns and then a smaller shape: their
+ringing tolerance is raised up to 4096 times (`LOOSEST`, 0.5 d to 2048 d,
+past which a turn is the bang-bang arc at the caps), then the shape shrinks to
+0.98 of the largest size that draws (`EDGE_ROOM`), since at the very edge only
+turns that ring many times more draw. Both values are empirical, from sims 100
+and 103. A scan blends straight into one of another period when the two are
+within 5 % of a period of the same phase (`IN_STEP`, empirical, from sim 107);
+further apart it is a transfer onto a new path. On a lane
 with a mirror record a fastest turn is the command's own: a time-optimal
 parabolic bang-bang between the rows' command lines under the slew,
 acceleration and range caps (less the fitted cubics' rounding), convolved
@@ -501,17 +508,17 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   leaves its planned path is the record's residual, never a status;
   a window that overlaps a time its lane was off its plan (from a resync to
   the restart's first command) is `OffPath` on any lane. A resync withdraws
-- A trigger the controller took whose record never arrives (its packet lost
-  on the wire) is reported a second past its strobe deadline with status
-  `Unrecorded`, `reason` `"no record from the controller"`, and a warning;
-  probe `unrecorded` counts them. A record arriving before its trigger left
-  the queue still settles it once.
   the lane's tour triggers that can still be withdrawn. A recalibration's
   brake rests long enough to outlast the next replan's splice and ends at
   rest. A reported
   `Ok` record turns `Late` or `Short` when a strobe rises more than 250 µs after its
   trigger or stays open 250 µs less than the pulse (`reason` gives both).
   Probe `offPath` and `strobeLate` count them.
+- A trigger the controller took whose record never arrives (its packet lost
+  on the wire) is reported a second past its strobe deadline with status
+  `Unrecorded`, `reason` `"no record from the controller"`, and a warning;
+  probe `unrecorded` counts them. A record arriving before its trigger left
+  the queue still settles it once.
 - Records report per eye the sweep tolerance (`sweepToleranceD`), the size
   flown as a part of the size asked (`reach`) and the modelled mirror's largest
   departure from its planned path in the window (`residualRad`; null without a
