@@ -9,7 +9,7 @@
 
 import type { ConnectorState } from "@lib/connector/types";
 import type { PlatformAngles, PlatformBox, PlatformSequence, SequenceFault, SequenceGrid } from "./contract";
-import { serpentine } from "./platform-sequence";
+import { serpentine } from "./sequence-plan";
 
 export interface Platform {
   state: "absent" | "present" | "ambiguous";

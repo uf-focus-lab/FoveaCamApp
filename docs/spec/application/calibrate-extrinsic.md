@@ -89,7 +89,7 @@ platform with other signs works but its box reads mirrored.
   platform stopped, are centred for 150 ms. After 5 s the move fails with the capture
   fault that holds then.
 - **`findLimits { step? }`** steps out from centre along +pan, -pan, +tilt and -tilt
-  (1 degree per step by default). An arm ends where a move fails or at the platform's
+  (1 degree per step by default, at least 0.1). An arm ends where a move fails or at the platform's
   limit (45 degrees when it names none). The box is the last good angle of each arm.
 - **`runZigzag { cols, rows, step? }`** captures a grid over that box, rows alternating in
   direction, in moves of at most `step` per axis so the eyes never lose the markers. A
@@ -98,9 +98,13 @@ platform with other signs works but its box reads mirrored.
 - **`stopSequence`** ends the running sequence and stops the platform.
 
 A sequence ends with `stopped`, `cancelled` when its caller leaves, or `peer_gone` when
-the platform disconnects; samples taken so far stay. It does not start with
+the platform disconnects. A `moveTo` that answers `timeout` or `busy` ends it too, since the
+platform cannot be relied on for the next move; any other failed move, a lost marker or a
+failed capture ends only that arm or point. Samples taken so far stay, and a platform that
+offers `stop` is asked to stop. It does not start with `invalid_args`,
 `no_platform`, `ambiguous_platform`, `busy`, `not_ready`, or `no_box` for a grid before
-`findLimits`. Leaving CAL ends it. The fit stays with the operator.
+`findLimits`; `sequenceBlocks` in `sequence-plan.ts` is the one place that says when each
+command can run. Leaving CAL ends it. The fit stays with the operator.
 
 Progress goes to the caller as `{ phase, index, total, lastFault, box }`. `telemetry.sequence`
 has `grid: { cols, rows, points }` in place of `total`: each point is

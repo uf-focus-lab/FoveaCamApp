@@ -331,6 +331,44 @@ describe("platform sequences", () => {
     expect(samples()).toBeLessThan(6);
   });
 
+  it("ends when the platform stops answering instead of skipping every point left", async () => {
+    const { run, accessories, table, stop, telemetry } = await rig({ reach: 1 });
+    await run("findLimits", {});
+    let calls = 0;
+    accessories.join("table", { ...table, moveTo: () => { calls++; return new Promise(() => {}); } });
+    expect(await run("runZigzag", { cols: 3, rows: 3 })).toEqual({ code: "timeout" });
+    expect(calls).toBe(1);
+    expect(stop).toHaveBeenCalledOnce();
+    expect(telemetry.sequence).toMatchObject({ phase: "idle", lastFault: { code: "timeout" } });
+    expect(telemetry.sequence.grid.points.every((p: any) => p.state === "pending")).toBe(true);
+  });
+
+  it("refuses a step too small to walk", async () => {
+    const { run } = await rig({ reach: 1 });
+    await run("findLimits", {});
+    for (const step of [0, 1e-7]) {
+      expect(await run("findLimits", { step })).toEqual({ code: "invalid_args" });
+      expect(await run("runZigzag", { cols: 2, rows: 2, step })).toEqual({ code: "invalid_args" });
+    }
+  });
+
+  it("reaches a platform limit that is a whole number of steps", async () => {
+    const { table, run, accessories } = await rig();
+    accessories.join("table", { ...table, limits: () => ({ pan: [-0.3, 0.3], tilt: [-0.7, 0.7] }) });
+    expect(await run("findLimits", { step: 0.1 })).toEqual({ value: { pan: [-0.3, 0.3], tilt: [-0.7, 0.7] } });
+  });
+
+  it("stops at once while the platform has not named its limits", async () => {
+    const { table, run, accessories } = await rig();
+    accessories.join("table", { ...table, limits: () => new Promise(() => {}) });
+    const finding = run("findLimits", {});
+    await vi.advanceTimersByTimeAsync(100);
+    const from = Date.now();
+    await run("stopSequence");
+    expect(await finding).toEqual({ code: "stopped" });
+    expect(Date.now() - from).toBeLessThan(500);
+  });
+
   it("needs exactly one platform", async () => {
     const { run, accessories, table } = await rig({ peers: { strip: { show: () => null } } });
     expect(await run("findLimits", {})).toEqual({ code: "no_platform" });

@@ -22,6 +22,10 @@ export function connectorSaveDirectory(app: string): () => Promise<string> {
   };
   return async () => {
     const number = String(++count).padStart(4, "0");
-    return join(await (folder ??= resolveFolder()), number);
+    folder ??= resolveFolder().catch(error => {
+      folder = undefined;
+      throw error;
+    });
+    return join(await folder, number);
   };
 }

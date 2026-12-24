@@ -65,6 +65,7 @@ import { calibrateExtrinsic, type ExtrinsicRecord } from "./contract";
 import { ConnectorError } from "@lib/connector/types";
 import { until } from "@orchestrator/until";
 import { createPlatformSequence } from "./platform-sequence";
+import { sequenceBlocks } from "./sequence-plan";
 import { computeFinStats, createDataSet, MIN_FIT_SAMPLES } from "./dataset";
 
 type Role = "L" | "C" | "R";
@@ -229,7 +230,7 @@ export default function calibrateExtrinsicSession(
 
     const sequence = createPlatformSequence({
       connectors: () => s.connectors,
-      blocked: () => trackers && servo ? null : "The marker servo runs only in the Calibrate step.",
+      blocked: (command, sequence) => sequenceBlocks({ ready: !!trackers && !!servo, step: s.state.step, sequence })[command],
       settle,
       capture: async () => void (await captureSample()),
       publish: (sequence) => s.telemetry({ sequence }),
@@ -760,12 +761,11 @@ export default function calibrateExtrinsicSession(
       },
       moves: ["findLimits", "runZigzag"],
       expose(state, telemetry) {
-        const calibrating = !telemetry.ready ? "the app is not ready" : state.step !== "CAL" ? "the app is not in the Calibrate step" : null;
-        const running = telemetry.sequence.phase !== "idle" ? "a calibration sequence is running" : null;
+        const blocks = sequenceBlocks({ ready: telemetry.ready, step: state.step, sequence: telemetry.sequence });
         return {
-          capture: calibrating ?? running,
-          findLimits: calibrating ?? running,
-          runZigzag: calibrating ?? running ?? (telemetry.sequence.box ? null : "run findLimits first"),
+          capture: blocks.capture?.message ?? null,
+          findLimits: blocks.findLimits?.message ?? null,
+          runZigzag: blocks.runZigzag?.message ?? null,
           stopSequence: null,
         };
       },
