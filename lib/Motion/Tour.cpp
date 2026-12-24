@@ -88,11 +88,29 @@ PerCamera Tour::busy() const {
   return out;
 }
 
-Fault Tour::start(std::vector<Visit> visits, bool repeat, uint64_t at) {
+void Tour::adopt(std::vector<Visit> visits) {
   if (visits.size() != visits_.size() ||
       !std::equal(visits.begin(), visits.end(), visits_.begin(),
                   [](const Visit &a, const Visit &b) { return a.id == b.id; }))
     entry_.clear();
+  visits.erase(std::remove_if(visits.begin(), visits.end(),
+                              [](const Visit &v) { return !(v.eyes & (LEFT | RIGHT)); }),
+               visits.end());
+  visits_ = std::move(visits);
+  skips_ = 0;
+  retry_ = UINT64_MAX;
+  floor_ = 0;
+}
+
+void Tour::succeed(std::vector<Visit> visits) {
+  const size_t place = visits_.empty() ? 0 : next_ % visits_.size();
+  adopt(std::move(visits));
+  // Counted from the second round: its distortion is predicted once the
+  // edits rest, not for each of them (strayRound).
+  next_ = visits_.size() + (place < visits_.size() ? place : 0);
+}
+
+Fault Tour::start(std::vector<Visit> visits, bool repeat, uint64_t at) {
   for (const Visit &v : visits) {
     if (v.ref.shape.invalid())
       return Fault::Shape;
@@ -102,15 +120,9 @@ Fault Tour::start(std::vector<Visit> visits, bool repeat, uint64_t at) {
         if (lane(e).leavesRange(refOf(v, e, v.ref.phase_anchor_us)))
           return Fault::Range;
   }
-  visits.erase(std::remove_if(visits.begin(), visits.end(),
-                              [](const Visit &v) { return !(v.eyes & (LEFT | RIGHT)); }),
-               visits.end());
-  visits_ = std::move(visits);
+  adopt(std::move(visits));
   repeat_ = repeat;
   next_ = 0;
-  skips_ = 0;
-  retry_ = UINT64_MAX;
-  floor_ = 0;
   dropped_ = next_id_;
   const uint64_t lag = std::max(trail(0), trail(1));
   // The eyes plan apart: a window planned later may open earlier, and only

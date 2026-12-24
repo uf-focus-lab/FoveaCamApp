@@ -95,6 +95,10 @@ public:
   // A visit with an undrawable shape, or a raster visit whose period one of
   // its lanes cannot draw, refuses the whole list.
   Fault start(std::vector<Visit> visits, bool repeat, uint64_t at_us);
+  // A repeating tour goes on with `visits` behind the visits already planned,
+  // none of which changes: from its next place in the list, the first when
+  // the list is shorter.
+  void succeed(std::vector<Visit> visits);
   Fault extend(uint64_t until_us);
   std::vector<Exposure> take();
   uint32_t firstDropped() const { return dropped_; }
@@ -118,6 +122,8 @@ public:
   }
 
 private:
+  // Makes `visits` the list, keeping the entry phases of one of the same visits.
+  void adopt(std::vector<Visit> visits);
   Lane &lane(int eye) { return eye ? right_ : left_; }
   const Lane &lane(int eye) const { return eye ? right_ : left_; }
   // How far a judged lane's command leads its windows: the nominal lag.

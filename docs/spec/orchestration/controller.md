@@ -520,7 +520,11 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   used; it is reported once the replan can no longer change it. Probe
   `skipped` counts them. A round that skips every visit waits for the first
   boundary one of them could keep.
-- A new list replaces the unplanned tail and its queued triggers; a repeating
+- A new list for a repeating tour in flight takes over behind the visits it has
+  planned (up to 200 ms): it goes on from the tour's place in the list, and no
+  planned visit, trigger or window time changes (sim test 108).
+- A tour whose lanes plan again (a recalibration, a fault, a restart) replaces
+  the unplanned tail and its queued triggers; a repeating
   tour restarts at the visit after the last one kept. Each eye leaves for the
   new list's first visit from where it is once its kept windows close: the
   pieces planned past them are dropped, so no visit departs midway through a

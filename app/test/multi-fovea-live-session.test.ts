@@ -97,7 +97,6 @@ function rig(lease: ReturnType<typeof fakeLease>, wide?: LiveRig["wide"]) {
     gains: { L: { min: 0, max: 24, value: 0 }, R: { min: 0, max: 24, value: 0 } },
     wide,
     busy: () => null,
-    firstVisitMs: 0,
     acquirePreviews: async () => {},
     releasePreviews: () => {},
     publish: status => published.push(status),
@@ -164,26 +163,6 @@ describe("multi-fovea tour on the motion lease", () => {
     await toured();
     expect([searches.length, lease.lists.length]).toEqual([2, 3]);
     expect(flownRing()).not.toBe(inHand);
-    await session.stop();
-  });
-
-  it("lets an edited tour fly a visit before the next edit replaces it", async () => {
-    const lease = fakeLease();
-    const session = new RollingSession({ ...rig(lease).deps, firstVisitMs: 10_000 });
-    const started = session.start(rigTargets());
-    await vi.waitFor(() => expect(lease.lists).toHaveLength(1));
-    lease.emit(record(lease.lists[0][0].id!, ["L", "R"]));
-    await started;
-    const edit = (n: number) => session.update(rigTargets().map((t, i) => i ? t : { ...t, label: `edit ${n}`, enabled: n % 2 === 0 }));
-    edit(1);
-    await toured();
-    expect(lease.lists).toHaveLength(2);
-    for (const n of [2, 3, 4]) edit(n);
-    await toured();
-    expect(lease.lists).toHaveLength(2);
-    lease.emit(record(lease.lists[1][0].id!, ["L", "R"]));
-    await toured();
-    expect(lease.lists).toHaveLength(3);
     await session.stop();
   });
 

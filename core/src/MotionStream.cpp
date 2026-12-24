@@ -1239,10 +1239,21 @@ struct Stream::Planner {
       tour->setJumps(jumps);
     for (auto &l : lanes)
       if (l.lane) {
+  // Whether the tour flies as planned: nothing asks its lanes to plan again
+  // but track samples.
+  bool flying() const {
+    return touring && repeat && !visitTable.empty() &&
+           std::none_of(std::begin(lanes), std::end(lanes), [&](const LaneCtl &l) {
+             return l.resync || l.faulted || l.recalibrate || (l.replan && !retrackOnly);
+           });
+  }
+
+  // A repeating tour in flight goes on with the new list behind the visits it
+  // has planned; any other list starts at the lanes' next splice.
         l.lane->setQuality(jumps.quality);
+    const bool succeeds = flying() && repeatTour && !list.empty();
         l.lane->setScanTurns(false);
       }
-    visitsRequested = true;
     resumable = false;
     visitGen++;
     rotation = 0;
@@ -1253,6 +1264,11 @@ struct Stream::Planner {
       l.retracks.clear();
       clearFault(l);
       l.replan = l.reapply = true;
+    if (succeeds) {
+      tour->succeed(rotatedVisits());
+      return newTour();
+    }
+    visitsRequested = true;
       retrackOnly = false;
     }
   }
@@ -1264,6 +1280,16 @@ struct Stream::Planner {
     const double n = now();
     uint64_t land = uint64_t(n) + leadUs;
     for (int e = 0; e < 2; e++)
+  void newTour() {
+    for (LaneCtl &l : lanes) {
+      l.applied = {};
+      l.revision++;
+      l.commandPeak = {};
+      l.timing.reset();
+      l.timingJob.reset();
+    }
+  }
+
       if (eyesOf(r.cameras) & (1 << e))
         land = std::max(land, lanes[e].lane->landing(n + leadUs) + commandLead());
     return land + r.afterSettleUs;
@@ -2577,13 +2603,7 @@ struct Stream::Planner {
     } else {
       planFailed(-1, f);
       if (visitsRequested)
-        for (LaneCtl &l : lanes) {
-          l.applied = {};
-          l.revision++;
-          l.commandPeak = {};
-          l.timing.reset();
-          l.timingJob.reset();
-        }
+        newTour();
     }
     visitsRequested = false;
   }
