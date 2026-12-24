@@ -199,6 +199,10 @@ describe("a run", () => {
     expect(Math.abs(estimate!.vergence.value - wanted(TRUTH).vergence)).toBeLessThan(4 * estimate!.vergence.sigma);
     const { L, R } = cal.result(NONE);
     expect(L.x - R.x).toBeCloseTo(estimate!.vergence.value, 12);
+    // One tape measured every feature on the target: its error does not average away.
+    expect(estimate!.vergence.sigma).toBeGreaterThan((BASELINE * 10) / 5000 ** 2);
+    const near = simulate({ inverse: () => 1 / 2000 });
+    expect((await near.cal.run({ knownRange: 2 })).estimate!.vergence.verdict).toBe("weak");
   });
 
   it("skips a pose without a match and goes on", async () => {

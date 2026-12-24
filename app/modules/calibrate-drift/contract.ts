@@ -122,7 +122,8 @@ export const calibrateDrift = defineContract({
     clearDrift: cmd<{ role: "L" | "R" | "ALL" }>(),
     /** Look at a grid of directions with both eyes and solve the drift from what all three cameras see; no marker needed.
      *  `cols` and `rows` default to 5, `rangeX` and `rangeY` (half spans, radians) to 0.13 and 0.11. `knownRange` is the
-     *  distance in metres to a target at the centre of the wide view, which also pins the vergence offset. */
+     *  distance in metres to a target at the centre of the wide view, which from about 3.5 m on also pins the vergence offset.
+     *  Call it with a `doneMs` of 180000: a run may outlast the default minute. */
     selfCalibrate: cmd<{ cols?: number; rows?: number; rangeX?: number; rangeY?: number; knownRange?: number }, SelfCalibrationResult>(),
     /** End the running self-calibration; what it measured so far stays. */
     stopSequence: cmd(),

@@ -144,7 +144,7 @@ def record(app, out, rig, volts, depth_mm, span):
             shots.append({"name": name, "path": path, "gaze": list(gaze),
                           "command": {e: list(command[e]) for e in EYES}, "volts": {e: volts(e, command[e]).tolist() for e in EYES},
                           "model": {e: [model[e]["x"], model[e]["y"]] for e in EYES}, "at": time.time()})
-            json.dump({"shots": shots}, open(os.path.join(out, "session.json"), "w"), indent=1)
+            pathlib.Path(out, "session.json").write_text(json.dumps({"shots": shots}, indent=1))
             print(f"{n + 1}/{len(steps)} {name}", file=sys.stderr, flush=True)
     finally:
         app.release()

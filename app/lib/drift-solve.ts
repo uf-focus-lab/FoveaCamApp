@@ -54,6 +54,8 @@ export interface SolveOptions {
   noise?: DriftNoise;
   /** Zero-mean prior on every drift, rad: an unobservable parameter stays at 0 with an honest sigma. */
   prior?: number;
+  /** Sigma of the error all known inverse ranges share, 1/mm: one tape measured them. */
+  rangeSigma?: number;
 }
 const PRIOR_RAD = 10e-3;
 
@@ -285,9 +287,12 @@ function withPrior({ matrix, vector }: Information, prior: number) {
   return { covariance, drift: times(covariance, vector) };
 }
 
-function describe(drift: number[], cov: number[][], counts: Pick<DriftEstimate, "poses" | "features" | "inlierRatio">): DriftEstimate {
+function describe(drift: number[], cov: number[][], counts: Pick<DriftEstimate, "poses" | "features" | "inlierRatio">,
+                  vergenceSigma = 0): DriftEstimate {
   const covariance = COMBINE.map(p => COMBINE.map(q =>
     p.reduce((sum, x, i) => sum + x * q.reduce((s, y, j) => s + y * cov[i]![j]!, 0), 0)));
+  const vergence = DRIFT_PARAMETERS.indexOf("vergence");
+  covariance[vergence]![vergence]! += vergenceSigma ** 2;
   const values = times(COMBINE, drift);
   const parameters = Object.fromEntries(DRIFT_PARAMETERS.map((name, i) => {
     const sigma = sqrt(covariance[i]![i]!);
@@ -307,7 +312,7 @@ const count = (weights: number[][]) => weights.reduce((sum, w) => sum + w.length
 
 /** The drift that explains `samples`; null without any. */
 export function solveDrift(samples: readonly MatchSample[], options: SolveOptions): DriftSolution | null {
-  const { baselineMm, noise = DRIFT_NOISE, prior = PRIOR_RAD } = options;
+  const { baselineMm, noise = DRIFT_NOISE, prior = PRIOR_RAD, rangeSigma = 0 } = options;
   if (!samples.length) return null;
   const poses = posesOf(samples, baselineMm, noise);
   const step = (weights: number[][]) => {
@@ -351,7 +356,7 @@ export function solveDrift(samples: readonly MatchSample[], options: SolveOption
   return {
     ...describe(drift, covariance, {
       poses: poses.length, features, inlierRatio: inliers.flat().reduce((sum, w) => sum + w, 0) / features,
-    }),
+    }, baselineMm * rangeSigma),
     residuals,
   };
 }

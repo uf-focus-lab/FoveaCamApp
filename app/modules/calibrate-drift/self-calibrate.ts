@@ -16,7 +16,7 @@ import type { SequencePoint } from "@modules/calibrate-extrinsic/contract";
 import { NO_SELF_CALIBRATION, type SelfCalibration, type SelfCalibrationResult } from "./contract";
 import {
   aimAt, arrowsOf, boxOf, clipRange, GRID_RANGE, GRID_SIDE, inverseDepthOf, located, lookWindow, MAX_GRID_SIDE,
-  planLooks, samplesOf, TILE_NOISE, type MatchView,
+  planLooks, rangeSigma, samplesOf, TILE_NOISE, type MatchView,
 } from "./self-calibrate-plan";
 
 /** Tile frames whose median makes one pose. */
@@ -154,7 +154,7 @@ export function createSelfCalibration(deps: SelfCalibrateDeps) {
             samples.push(...seen.samples);
             inverseDepth = seen.inverse;
             sampled++;
-            solution = solveDrift(samples, { baselineMm, noise: TILE_NOISE });
+            solution = solveDrift(samples, { baselineMm, noise: TILE_NOISE, rangeSigma: knownRange ? rangeSigma(knownRange * 1000) : 0 });
           } catch (error) {
             const end = signal.aborted ? connectorError(signal.reason) : rig.ended();
             if (end) throw end;

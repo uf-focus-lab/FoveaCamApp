@@ -28,9 +28,13 @@ const SLACK: Point2d = { x: 8e-3, y: 15e-3 };
 const TARGET_RADIUS = 5e-3;
 /** Pitch of the extra looks at that target, rad: further apart than two looks may merge. */
 const TARGET_PITCH: Point2d = { x: 8e-3, y: 6e-3 };
-/** Sigma of a range typed by the operator: a tape's, or this part of it. */
+/** Relief of that target, mm: each feature's own part of the range error. */
+const RELIEF_MM = 10;
+/** Sigma of a range typed by the operator, mm, and as a part of it: whichever is larger. */
 const RANGE_SIGMA_MM = 10;
-const RANGE_SIGMA_PART = 5e-3;
+const RANGE_SIGMA_PART = 2e-3;
+/** The same as an error of 1/Z, 1/mm. */
+export const rangeSigma = (mm: number): number => Math.max(RANGE_SIGMA_MM, RANGE_SIGMA_PART * mm) / mm ** 2;
 
 /** Fovea tiles against the wide view scatter by 0.01 to 0.04 mrad on recorded captures. */
 export const TILE_NOISE: DriftNoise = { ...DRIFT_NOISE, fovea: 0.04e-3 };
@@ -138,7 +142,7 @@ export function samplesOf(pose: number, answers: Record<Eye, TileMatchAnswer[]>,
           y: (median(seen.map(t => t.fovea.y)) - center.y) / (view.focal.y * view.zoom[eye]),
         },
         ...(knownRangeMm && Math.hypot(wide.x, wide.y) < TARGET_RADIUS && {
-          inverseRange: { value: 1 / knownRangeMm, sigma: Math.max(RANGE_SIGMA_MM, RANGE_SIGMA_PART * knownRangeMm) / knownRangeMm ** 2 },
+          inverseRange: { value: 1 / knownRangeMm, sigma: RELIEF_MM / knownRangeMm ** 2 },
         }),
       }];
     });
