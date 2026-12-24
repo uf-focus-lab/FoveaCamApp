@@ -2,7 +2,7 @@
 
 The Agent API is the HTTP side of the [connector](./connector.md). It shares the connector's listener, on/off switch, scope and port, and its commands go through the same dispatcher and operation log.
 
-Discovery, state and commands need no token. **Trusted execution** (`/execute/main` and `/instances/{id}/request`) runs arbitrary code, patches and hooks. It is off at every launch until the user enables it, and needs `Authorization: Bearer <token>`, an expected Host, a loopback connection unless trusted LAN access was chosen, and an allowlisted Origin for browsers. Each enable generates a new 256-bit token. Keep it out of URLs and logs. A changed scope or port switches trusted execution off again.
+Discovery, state, commands and app launch need no token; the connector spec lists [what is open](./connector.md#security). **Trusted execution** (`/execute/main` and `/instances/{id}/request`) runs arbitrary code, patches and hooks. It is off at every launch until the user enables it, and needs `Authorization: Bearer <token>`, an expected Host, a loopback connection unless trusted LAN access was chosen, and an allowlisted Origin for browsers. Each enable generates a new 256-bit token. Keep it out of URLs and logs. A changed scope or port switches trusted execution off again.
 
 Discovery reads app and instance state without activating cameras or sessions. Launch and command routes can acquire hardware. Requests that name an instance pin its immutable ID; a missing, draining or dead ID returns `410 stale_instance`.
 

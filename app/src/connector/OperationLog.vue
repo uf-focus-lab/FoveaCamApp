@@ -95,7 +95,7 @@ function details({ args, progress, result, error, status }: Operation) {
       <UiButton variant="quiet" icon="file-export" title="Export JSONL…" aria-label="Export JSONL" :disabled="!operations.length"
         @click="bridge.exportConnectorLog()" />
       <UiButton v-if="windowButton" variant="quiet" icon="expand" title="Open in window" aria-label="Open in window"
-        @click="bridge.openTelemetryWindow()" />
+        @click="bridge.openConnectorWindow()" />
     </div>
     <div class="scroller">
       <div ref="list" class="list" tabindex="0" role="log" @scroll.passive="measure">

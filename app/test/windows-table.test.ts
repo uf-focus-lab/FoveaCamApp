@@ -21,7 +21,7 @@ const CLASSES: WindowClass[] = [
   "debug",
   "config",
   "telecanvas",
-  "telemetry",
+  "connector",
 ];
 
 describe("WINDOWS taxonomy table", () => {
@@ -37,10 +37,10 @@ describe("WINDOWS taxonomy table", () => {
     }
   });
 
-  it("marks welcome, config, TeleCanvas, and Telemetry as singletons", () => {
+  it("marks welcome, config, TeleCanvas, and Connector as singletons", () => {
     for (const cls of CLASSES)
       expect(WINDOWS[cls].singleton).toBe(
-        cls === "welcome" || cls === "config" || cls === "telecanvas" || cls === "telemetry",
+        cls === "welcome" || cls === "config" || cls === "telecanvas" || cls === "connector",
       );
   });
 
@@ -60,12 +60,12 @@ describe("WINDOWS taxonomy table", () => {
     }
   });
 
-  it("pairs each class with its preload kind and sandboxes Profiler and Telemetry", () => {
+  it("pairs each class with its preload kind and sandboxes Profiler and Connector", () => {
     for (const cls of CLASSES) {
       const spec = WINDOWS[cls];
       expect(["renderer", "profiler", "viewer"]).toContain(spec.preload);
       // The sandboxed windows use the bridge-only preload.
-      expect(spec.sandbox).toBe(cls === "profiler" || cls === "telemetry");
+      expect(spec.sandbox).toBe(cls === "profiler" || cls === "connector");
       expect(spec.preload === "profiler").toBe(spec.sandbox);
       // The viewer is the only standalone class (its preload spawns the
       // in-window playback worker);

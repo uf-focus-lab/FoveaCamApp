@@ -10,7 +10,7 @@ const utilities = [
   ['viewer', 'Viewer', 'viewer'],
   ['debug', 'Debugger', 'debug'],
   ['telecanvas', 'TeleCanvas', 'telecanvas'],
-  ['connector', 'Connector', 'telemetry'],
+  ['connector', 'Connector', 'connector'],
   ['checker-left', 'Left Checker Inspector', 'debug'],
   ['checker-right', 'Right Checker Inspector', 'debug'],
 ] as const satisfies readonly (readonly [string, string, WindowClass])[];

@@ -60,7 +60,7 @@ const windowRoots: Record<string, SpecialEntry> = {
   },
   config: { load: () => import("./ConfigWindow.vue") },
   telecanvas: { load: () => import("./TeleCanvasWindow.vue") },
-  telemetry: { load: () => import("./ConnectorWindow.vue") },
+  connector: { load: () => import("./ConnectorWindow.vue") },
 };
 
 export async function bootEntry(key: string): Promise<void> {

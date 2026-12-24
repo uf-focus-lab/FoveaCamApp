@@ -91,13 +91,18 @@ The log holds the last 2000 operations in memory: when, who, which command, argu
 | Scope | This Mac (127.0.0.1), LAN (0.0.0.0) | This Mac |
 | Port | 0-65535; 0 picks a free port | 17420 |
 
-The connector, the Agent API and [telemetry](./telemetry.md) share one listener, so turning the connector off stops all three. If a port cannot be opened, the previous listener stays and the state carries the error. `--agent-api` turns the connector on for that launch without changing the saved setting.
+The connector and the Agent API share one listener, so turning the connector off stops both. If a port cannot be opened, the previous listener stays and the state carries the error. `--agent-api` turns the connector on for that launch without changing the saved setting.
 
 The titlebar state is `disabled` while nothing listens, `active` while an accessory is connected or for 10 s after an HTTP request, and `idle` otherwise.
 
 ## Security
 
-The connector trusts the network it listens on. Commands, state and app launch need no token, no pairing and no particular Host or Origin. Running arbitrary JavaScript, live patches and hooks still need the Agent API's bearer token.
+The connector trusts the network it listens on.
+
+| Access | What |
+| --- | --- |
+| Open to everyone who reaches the listener: no token, pairing, Host or Origin check | The WebSocket at `/connect`: calling and offering commands. Agent API discovery (`/agent/v1`, `openapi.json`, `apps`, `contracts`, `instances`, `commands`). Session state: snapshots, the event stream, and writing state (`PATCH …/state`). Commands. App launch. |
+| Needs the Agent API's bearer token, an expected Host and an allowed Origin | `POST /agent/v1/execute/main` (JavaScript in main) and `POST /agent/v1/instances/{id}/request` (JavaScript in the app process, command patches, event hooks and the other low-level operations). |
 
 Two risks remain while the connector is on:
 

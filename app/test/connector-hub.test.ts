@@ -23,7 +23,7 @@ afterEach(async () => {
 async function launch() {
   const server = new UtilityHttpServer({ apps: () => [], instances: () => [{ id: "hw-1", phase: "live" }], request: async () => null });
   servers.push(server);
-  await server.start({ port: 0, lan: false, trustLan: true });
+  await server.listen({ port: 0, lan: false });
   return { server, hub: server.connector, port: server.binding!.port };
 }
 

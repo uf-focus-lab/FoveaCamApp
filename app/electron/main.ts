@@ -183,7 +183,6 @@ const instances: ReturnType<typeof createInstances> = createInstances({
   crashDumpsDir: CRASH_DUMPS_DIR,
   crashLogsDir: CRASH_LOGS_DIR,
   storeMain,
-  telemetryStore: services.telemetryStore,
   agentRequests: services.agentRequests,
   connector: services.connector,
   hardware,
@@ -298,7 +297,7 @@ app
     isDev: IS_DEV,
     openApp: (id) => void manager.openApp(id),
     openSettings: () => void manager.open("config"),
-    openTelemetry: () => void manager.open("telemetry"),
+    openConnector: () => void manager.open("connector"),
     openRecording: () => void openRecordingDialog(),
   }))
   // Migrations run before any reader, so no client sees a half-migrated store.

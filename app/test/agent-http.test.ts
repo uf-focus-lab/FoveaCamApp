@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import http from "node:http";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { AgentHttpServer } from "../electron/agent-http";
 import { UtilityHttpServer } from "../electron/utility-http";
-import { DEFAULT_TELEMETRY_CONFIG } from "../lib/telemetry/types";
 import { ConnectorHub } from "../electron/connector-hub";
+import { utilityPeerIsLoopback } from "../electron/utility-http-access";
 import type { AgentAdapter } from "../lib/agent/types";
 const servers: UtilityHttpServer[] = [];
 afterEach(async () => { await Promise.all(servers.splice(0).map(s => s.stop())); });
@@ -13,7 +13,7 @@ async function setup(lan = false) {
   const adapter: AgentAdapter = { apps: () => [{id:"test"}], instances: () => [{id:"immutable-1",phase:"live"}], request: async (id, op) => { calls.push([id,op]); return {ok:true}; } };
   const utility = new UtilityHttpServer(adapter);
   servers.push(utility);
-  await utility.start({ ...DEFAULT_TELEMETRY_CONFIG, lan });
+  await utility.listen({ port: 0, lan });
   return { server: utility.agent, utility, calls };
 }
 async function request(server: AgentHttpServer, path = "/agent/v1", headers: Record<string,string> = {}, body?: string) {
@@ -88,5 +88,39 @@ describe("SSE backpressure lifecycle", () => {
       expect(()=>res.emit("error",new Error("closed"))).not.toThrow();
       expect(res.end).toHaveBeenCalledTimes(1);
     } finally { vi.useRealTimers(); }
+  });
+});
+
+describe("the shared listener", () => {
+  it("refuses other paths and excess headers", async () => {
+    const { server } = await setup();
+    await server.enable();
+    expect((await request(server, "/telemetry/")).status).toBe(404);
+    const padding = Object.fromEntries(Array.from({ length: 32 }, (_, i) => [`X-Header-${i}`, "test"]));
+    expect((await request(server, "/agent/v1", padding)).status).toBe(431);
+  });
+
+  it("keeps the old address when a new one cannot open, and a move ends trusted execution", async () => {
+    const { server, utility } = await setup();
+    const first = utility.binding;
+    const blocker = http.createServer();
+    blocker.listen(0, "127.0.0.1");
+    await once(blocker, "listening");
+    const { port } = blocker.address() as { port: number };
+    await server.enable();
+    await expect(utility.listen({ port, lan: false })).rejects.toThrow(/EADDRINUSE/);
+    await utility.listen({ port: 0, lan: false });
+    expect(utility.binding).toBe(first);
+    expect(server.status().enabled).toBe(true);
+    await new Promise(resolve => blocker.close(resolve));
+    await utility.listen({ port, lan: false });
+    expect(utility.binding!.port).toBe(port);
+    expect(server.status().enabled).toBe(false);
+  });
+
+  it("recognizes loopback by the socket address only", () => {
+    const isLoopback = (remoteAddress?: string) => utilityPeerIsLoopback({ socket: { remoteAddress } } as http.IncomingMessage);
+    for (const address of ["127.0.0.1", "127.23.1.2", "::1", "::ffff:127.0.0.1"]) expect(isLoopback(address), address).toBe(true);
+    for (const address of ["192.168.1.2", "::ffff:192.168.1.2", "2001:db8::1", undefined]) expect(isLoopback(address), address).toBe(false);
   });
 });

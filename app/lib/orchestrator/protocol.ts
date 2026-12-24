@@ -170,8 +170,13 @@ export type CommandsOf<C extends Contract> = C["commands"];
 
 // --- Wire format --------------------------------------------------------
 
+function errorCode(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | null | undefined)?.code;
+  return typeof code === "string" ? code : undefined;
+}
+
 type Req = { k: "req"; id: number; m: string; p: any };
-type Res = { k: "res"; id: number; ok: boolean; v?: any; e?: string };
+type Res = { k: "res"; id: number; ok: boolean; v?: any; e?: string; /** The error's own `code`. */ c?: string };
 type Evt = { k: "evt"; t: string; d: any };
 type Frame = { k: "frame"; t: string; f: FramePayload };
 // Frame acknowledgement — the receiver returns one per delivered frame so the
@@ -450,6 +455,7 @@ export class Channel {
             id: msg.id,
             ok: false,
             e: e instanceof Error ? e.message : String(e),
+            c: errorCode(e),
           });
         }
         return;
@@ -459,7 +465,7 @@ export class Channel {
         if (!p) return;
         this.pending.delete(msg.id);
         if (msg.ok) p.resolve(msg.v);
-        else p.reject(new Error(msg.e));
+        else p.reject(Object.assign(new Error(msg.e), msg.c && { code: msg.c }));
         return;
       }
       case "evt": {

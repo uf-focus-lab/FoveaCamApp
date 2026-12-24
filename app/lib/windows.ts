@@ -20,7 +20,7 @@ export type WindowClass =
   | "debug"
   | "config"
   | "telecanvas"
-  | "telemetry";
+  | "connector";
 
 /** A window's URL query params. */
 export type WindowParams = Record<string, string>;
@@ -340,12 +340,12 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     title: "FoveaCam Duo — TeleCanvas",
     bounds: { width: 720, height: 640, minWidth: 480, minHeight: 360 },
   },
-  telemetry: {
+  connector: {
     singleton: true,
     exclusive: false,
     countsForWelcome: false,
     onOwnerClose: "survive",
-    entry: "windows/telemetry.html",
+    entry: "windows/connector.html",
     preload: "profiler",
     sandbox: true,
     title: "FoveaCam Duo — Connector",

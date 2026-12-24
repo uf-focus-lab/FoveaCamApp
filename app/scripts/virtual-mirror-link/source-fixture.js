@@ -445,7 +445,7 @@ window.foveaBridge = new Proxy({
   openConfigWindow: () => openScene('config'),
   openProfilerWindow: () => openScene('profiler'),
   openTeleCanvasWindow: () => openScene('telecanvas'),
-  openTelemetryWindow: () => openScene('connector'),
+  openConnectorWindow: () => openScene('connector'),
   openDebugWindow: (_session, kind) => openScene(kind === 'capture' ? 'capture' : 'debug'),
   toggleDebugWindow: (_session, kind) => openScene(kind === 'capture' ? 'capture' : 'debug', true),
   openProjectionWindow: pane => send('open-scene', { scene: 'projection', pane, fixtureApp: appId }),

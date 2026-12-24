@@ -15,7 +15,7 @@ export function installAppMenu(actions: {
   isDev: boolean;
   openApp(id: string): void;
   openSettings(): void;
-  openTelemetry(): void;
+  openConnector(): void;
   openRecording(): void;
 }): void {
   app.setName("FoveaCam Duo");
@@ -77,7 +77,7 @@ export function installAppMenu(actions: {
         ...group("calibration"),
         { type: "separator" },
         ...group("utility"),
-        { label: "Telemetry", click: () => actions.openTelemetry() },
+        { label: "Connector", click: () => actions.openConnector() },
       ],
     },
     { role: "windowMenu" },

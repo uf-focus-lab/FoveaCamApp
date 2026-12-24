@@ -169,7 +169,7 @@ Quit path (`app/electron/shutdown.ts`, shared by quit and dev restart):
 4. Release hardware and stop services together: `registry.releaseAll()` tears every
    instance down and resolves true once all are released (acked, or janitor
    succeeded), false at once when a janitor failed and after the release deadline
-   otherwise. Telemetry, Agent, viewer engines, probe and TeleCanvas stop alongside,
+   otherwise. The connector, Agent, viewer engines, probe and TeleCanvas stop alongside,
    bounded at 3 s.
 5. Stand the watchdog down only when every instance was released; otherwise show
    "Hardware not disarmed" and exit with the state file in place, so the watchdog

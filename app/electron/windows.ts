@@ -163,7 +163,7 @@ export function createWindows(deps: WindowDeps) {
         saveRuns.delete(windowId);
         windowIdBySender.delete(senderId);
         webContentsByWindowId.delete(windowId);
-        if (desc.class === "telemetry") return;
+        if (desc.class === "connector") return;
         // The `win/<id>` teardown goes to the bound instance, else the current one;
         // a dead binding has nothing to notify. The registry disposes an instance
         // when its last owned window is gone.
@@ -205,7 +205,7 @@ export function createWindows(deps: WindowDeps) {
   });
   on("window:open-config", () => manager.open("config"));
   on("window:open-telecanvas", () => manager.open("telecanvas"));
-  on("window:open-telemetry", () => manager.open("telemetry"));
+  on("window:open-connector", () => manager.open("connector"));
   on("window:open-app", (appId) => {
     if (typeof appId === "string" && appById(appId)) void manager.openApp(appId);
   });

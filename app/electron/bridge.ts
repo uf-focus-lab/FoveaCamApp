@@ -14,16 +14,10 @@ import type { AgentStatus, AgentEnableOptions } from "../lib/agent/types";
 import type { OrchestratorDownReport } from "@lib/orchestrator/client";
 import type { ProbeCamera } from "@lib/orchestrator/probe";
 import type { TeleCanvasMode, TeleCanvasStatus, TeleCanvasTarget } from "@lib/telecanvas";
-import type { TelemetryEntry, TelemetryJson, TelemetryPage, TelemetrySnapshot, TelemetryStatus } from "@lib/telemetry/types";
-import type { TelemetrySettingsPatch } from "@lib/telemetry/settings";
 import type { DecoderInspectorLayout } from "@lib/windows";
 export type { OrchestratorDownReport };
 export type { ProbeCamera };
 export type { TeleCanvasMode, TeleCanvasStatus };
-
-export type TelemetryHistorySummary = Omit<TelemetryPage, "entries"> & {
-  entries: Omit<TelemetryEntry, "payload" | "metadata">[];
-};
 
 /** Bridge method → channel. `FoveaBridge` is derived from these tables and the
  *  channel types below; the preload installs them as-is. */
@@ -43,15 +37,6 @@ export const bridgeInvokes = {
   watchConnectorLog: "connector:watch-log",
   /** Save dialog, then the whole log as JSON lines; false when cancelled. */
   exportConnectorLog: "connector:export-log",
-  getTelemetrySnapshot: "telemetry:snapshot",
-  getTelemetryHistory: "telemetry:history",
-  getTelemetryEntry: "telemetry:entry",
-  getTelemetryEventData: "telemetry:event-data",
-  applyTelemetrySettings: "telemetry:apply-settings",
-  copyTelemetryConnection: "telemetry:copy-connection",
-  approveTelemetryPairing: "telemetry:approve-pairing",
-  denyTelemetryPairing: "telemetry:deny-pairing",
-  revokeTelemetryClient: "telemetry:revoke-client",
   getTeleCanvasStatus: "telecanvas:get-status",
   /** Where an app window's Pusher PUTs, whichever instance the window is on. */
   getTeleCanvasTarget: "telecanvas:get-target",
@@ -101,7 +86,7 @@ export const bridgeSends = {
   openProfilerWindow: "open-profiler-window",
   openConfigWindow: "window:open-config",
   openTeleCanvasWindow: "window:open-telecanvas",
-  openTelemetryWindow: "window:open-telemetry",
+  openConnectorWindow: "window:open-connector",
   /** Open or switch to an app; main enforces exclusivity and the drain. */
   openAppWindow: "window:open-app",
   /** A projection seeded with one serialized pane descriptor. */
@@ -175,15 +160,6 @@ export interface InvokeChannels {
   "connector:cancel": { args: [seq: number]; ret: void };
   "connector:watch-log": { args: [on: boolean]; ret: Operation[] };
   "connector:export-log": { args: []; ret: boolean };
-  "telemetry:snapshot": { args: []; ret: TelemetrySnapshot };
-  "telemetry:history": { args: [topic: string, cursor: number | null]; ret: TelemetryHistorySummary };
-  "telemetry:entry": { args: [topic: string, seq?: number]; ret: TelemetryEntry | null };
-  "telemetry:event-data": { args: [seq: number]; ret: TelemetryJson | null };
-  "telemetry:apply-settings": { args: [patch: TelemetrySettingsPatch]; ret: TelemetryStatus };
-  "telemetry:copy-connection": { args: []; ret: void };
-  "telemetry:approve-pairing": { args: [id: string]; ret: void };
-  "telemetry:deny-pairing": { args: [id: string]; ret: void };
-  "telemetry:revoke-client": { args: [id: string]; ret: void };
   "save-path:resolve": { args: string[]; ret: string };
   "save-run:read": { args: [base?: string]; ret: SaveRunState };
   "save-run:commit": { args: [change: SaveRunCommit]; ret: SaveRunState };
@@ -214,7 +190,7 @@ export interface SendChannels {
   "open-profiler-window": [];
   "window:open-config": [];
   "window:open-telecanvas": [];
-  "window:open-telemetry": [];
+  "window:open-connector": [];
   "window:open-app": [appId: string];
   "window:open-projection": [pane: string];
   "window:toggle-debug": [session: string, kind?: string];

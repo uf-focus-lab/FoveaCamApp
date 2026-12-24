@@ -117,7 +117,7 @@ describe("connector browser client", () => {
     vi.unstubAllGlobals();
     agentContracts(); // The hub's first hello waits for this slow import.
     const server = new UtilityHttpServer({ apps: () => [], instances: () => [], request: async () => null });
-    await server.start({ port: 0, lan: false, trustLan: true });
+    await server.listen({ port: 0, lan: false });
     const url = `ws://127.0.0.1:${server.binding!.port}/connect`;
     const platform = connect(url, { name: "platform", kind: "platform" });
     const strip = connect(url, { name: "strip", kind: "strip" });

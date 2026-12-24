@@ -84,30 +84,30 @@ function harness(drainResult: DrainResult | (() => Promise<DrainResult>) = { ok:
 }
 
 describe("WindowManager", () => {
-  it("keeps one telemetry utility when the active app switches and closes", async () => {
+  it("keeps one connector window when the active app switches and closes", async () => {
     const { manager, spawned, drain } = harness();
     manager.open("welcome");
-    const telemetry = manager.open("telemetry") as FakeWindow;
-    expect(manager.open("telemetry")).toBe(telemetry);
-    expect(telemetry.focused).toBe(1);
+    const connector = manager.open("connector") as FakeWindow;
+    expect(manager.open("connector")).toBe(connector);
+    expect(connector.focused).toBe(1);
     expect(drain).not.toHaveBeenCalled();
-    expect(WINDOWS.telemetry.sandbox).toBe(true);
+    expect(WINDOWS.connector.sandbox).toBe(true);
 
     await manager.openApp("mirror-link");
     await manager.openApp("manual-control");
     manager.appWindow()!.close();
-    expect(telemetry.destroyed).toBe(false);
-    expect(manager.windows().map(window => window.class)).toEqual(["telemetry", "welcome"]);
-    expect(spawned.filter(window => window.class === "telemetry")).toEqual([telemetry]);
+    expect(connector.destroyed).toBe(false);
+    expect(manager.windows().map(window => window.class)).toEqual(["connector", "welcome"]);
+    expect(spawned.filter(window => window.class === "connector")).toEqual([connector]);
   });
 
-  it("restores telemetry as a singleton with its stored layout", async () => {
+  it("restores the connector window as a singleton with its stored layout", async () => {
     const { manager, spawned } = harness();
     const bounds = { x: 40, y: 60, width: 950, height: 660 };
-    const url = "test://windows/telemetry.html?win=monitor-4";
-    await manager.restore([{ class: "telemetry", bounds, url }]);
-    expect(manager.open("telemetry")).toBe(spawned[0]);
-    expect(spawned[0].desc).toMatchObject({ class: "telemetry", bounds, url, windowId: "monitor-4" });
+    const url = "test://windows/connector.html?win=monitor-4";
+    await manager.restore([{ class: "connector", bounds, url }]);
+    expect(manager.open("connector")).toBe(spawned[0]);
+    expect(spawned[0].desc).toMatchObject({ class: "connector", bounds, url, windowId: "monitor-4" });
   });
 
   it("reuses the decoder inspection window for each eye and closes both with MirrorLink", async () => {

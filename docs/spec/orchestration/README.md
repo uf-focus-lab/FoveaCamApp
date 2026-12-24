@@ -8,6 +8,6 @@ An app session acquires resources through the orchestrator, composes typed proce
 | Orchestrator | [Client protocol](./orchestrator-protocol.md) for startup, requests, topics and progress, plus the [local Agent API](./agent-api.md) |
 | Process nodes | [Graph topology](./graph.md), [vision workers](./vision.md), [controller and motion nodes](./controller.md), [capture and recording nodes](./capture-recording.md) |
 | Performance | [Workload meters and native probes](./metering.md), [profiler graph and workload views](./profiler-graph.md) |
-| Data exchange | [Pipe broker](./pipes.md), [native SHM pipe](./core-pipe.md), [native port/pipe](./core-port-pipe.md), [config store](./store.md), [external telemetry](./telemetry.md), [accessory connector](./connector.md), [recording container](./recorder.md) |
+| Data exchange | [Pipe broker](./pipes.md), [native SHM pipe](./core-pipe.md), [native port/pipe](./core-port-pipe.md), [config store](./store.md), [accessory connector](./connector.md), [recording container](./recorder.md) |
 
 Session topics carry command replies, telemetry and one-shot frames. Shared-memory pipes carry live pixel streams. The recording sink writes selected streams and session metadata to disk. Per-frame work runs within the native pipeline or a worker. See [stream and subscriber lifetime](./core-streams.md), [frame processing bricks](./core-frame-bricks.md), and [native trackers](./core-trackers.md) for their underlying contracts.
