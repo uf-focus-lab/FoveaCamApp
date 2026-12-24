@@ -17,6 +17,7 @@ import type { ProbeCamera } from "@lib/orchestrator/probe";
 import { isStoreClientMessage } from "@lib/store-client";
 import { attachInstanceTelemetry } from "@lib/telemetry/instance";
 import type { AgentInstanceRequests } from "./agent-integration";
+import type { ConnectorHub } from "./connector-hub";
 import { enrichDownReport } from "./crash-report";
 import type { createHardwareSafety } from "./hardware-safety";
 import { createInstanceCaptureSpool } from "./instance-capture-spool";
@@ -36,6 +37,7 @@ export interface InstanceDeps {
   storeMain: StoreMain;
   telemetryStore: Parameters<typeof attachInstanceTelemetry>[0];
   agentRequests: AgentInstanceRequests;
+  connector: ConnectorHub;
   hardware: ReturnType<typeof createHardwareSafety>;
   windowIdBySender: ReadonlyMap<number, string>;
   webContentsByWindowId: ReadonlyMap<string, WebContents>;
@@ -126,9 +128,11 @@ export function createInstances(deps: InstanceDeps) {
     proc.on("spawn", () => hardware.writeWatchdogState());
     const store = storeMain.attachProcess((m) => proc.postMessage(m));
     const telemetry = attachInstanceTelemetry(deps.telemetryStore, id, message => proc.postMessage(message));
+    const connector = deps.connector.attachApp(message => proc.postMessage(message));
     proc.on("message", (data: unknown) => {
       if (agentRequests.receive(id, data)) return;
       if (telemetry.receive(data)) return;
+      if (connector.receive(data)) return;
       if (isStoreClientMessage(data)) return store.handleMessage(data);
       const msg = data as { type?: string; id?: number; ok?: boolean; reason?: string; path?: string };
       switch (msg?.type) {
@@ -154,6 +158,7 @@ export function createInstances(deps: InstanceDeps) {
       console.warn(`Orchestrator instance ${id} exited:`, code);
       instanceProcs.delete(id);
       telemetry.dispose();
+      connector.dispose();
       store.detach();
       agentRequests.rejectInstance(id);
       // `notifyDown` runs inside onExit and reads the ring: drop it only after.

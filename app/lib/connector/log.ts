@@ -91,3 +91,21 @@ export class OperationLog {
     for (const listener of this.listeners) listener(entry);
   }
 }
+
+const PUSH_MS = 100;
+
+/** Deliver changes in batches, one entry per `seq`. */
+export function watchLog(log: OperationLog, push: (batch: Operation[]) => void): () => void {
+  const pending = new Map<number, Operation>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const unsubscribe = log.subscribe((entry) => {
+    pending.set(entry.seq, entry);
+    timer ??= setTimeout(() => {
+      timer = undefined;
+      const batch = [...pending.values()];
+      pending.clear();
+      push(batch);
+    }, PUSH_MS);
+  });
+  return () => { unsubscribe(); clearTimeout(timer); };
+}

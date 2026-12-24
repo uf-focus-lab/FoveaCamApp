@@ -322,7 +322,7 @@ describe("shared utility HTTP", () => {
     expect((await rest(next, "/telemetry/" + topic + "?view=latest")).body).toEqual(original.body);
   });
 
-  it.skipIf(!lanAddress)("applies Trust LAN to LAN peers while leaving Agent loopback-only", async () => {
+  it.skipIf(!lanAddress)("applies Trust LAN to LAN peers while leaving trusted execution loopback-only", async () => {
     const server = await launch({ ...protectedConfig, lan: true });
     await server.agent.enable();
     const connection = server.connection()!;
@@ -334,7 +334,7 @@ describe("shared utility HTTP", () => {
     const get = (authorization?: string) => rest(connection, "/telemetry/", {
       host: lanAddress, headers: { ...headers, ...(authorization ? { Authorization: "Bearer " + authorization } : {}) },
     });
-    expect((await rest(connection, "/agent/v1", { host: lanAddress, headers: { ...headers, Authorization: "Bearer " + agentToken } })).status).toBe(403);
+    expect((await rest(connection, "/agent/v1/execute/main", { host: lanAddress, headers: { ...headers, Authorization: "Bearer " + agentToken } })).status).toBe(403);
     const denied = await get();
     expect(denied.status).toBe(401);
     expect(denied.headers["access-control-allow-origin"]).toBe("*");

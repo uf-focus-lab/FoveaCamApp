@@ -7,7 +7,7 @@
 // Discovers shared-memory pipes and tracks connections by channel and epoch.
 // spec: docs/spec/orchestration/pipes.md#pipe-session
 
-import { defineSession, type ServerSession } from "./runtime.js";
+import { defineSession, type CommandContext, type ServerSession } from "./runtime.js";
 import type { Channel } from "@lib/orchestrator/protocol.js";
 import {
   pipes,
@@ -128,7 +128,7 @@ export function pipeSession(deps: PipeSessionDeps): PipeSessionHandle {
       commands: {
         async connectPipe(
           { pipeId }: { pipeId: string },
-          ctx?: { channel: Channel },
+          ctx?: CommandContext,
         ): Promise<PipeHandle> {
           if (!advertised[pipeId])
             throw new Error(`pipes: unknown pipeId "${pipeId}"`);
@@ -146,7 +146,7 @@ export function pipeSession(deps: PipeSessionDeps): PipeSessionHandle {
         },
         async disconnectPipe(
           { pipeId, epoch }: { pipeId: string; epoch: number },
-          ctx?: { channel: Channel },
+          ctx?: CommandContext,
         ): Promise<void> {
           const ch = ctx?.channel;
           if (ch) {

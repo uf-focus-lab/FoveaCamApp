@@ -11,7 +11,6 @@ export type AgentOperation =
   | { kind: "sessions" }
   | { kind: "snapshot"; session: string }
   | { kind: "patch-state"; session: string; patch: Record<string, unknown>; revision?: number }
-  | { kind: "command"; session: string; command: string; argument?: unknown }
   | { kind: "execute"; code: string }
   | { kind: "patch-command"; session: string; command: string; code: string; revision?: number }
   | { kind: "remove-patch"; session: string; command: string; revision?: number }
@@ -20,6 +19,7 @@ export type AgentOperation =
   | { kind: "events"; after?: number }
   | { kind: "patches" }
   | { kind: "cleanup" };
+/** Trusted execution only: `execute`, patches and hooks. */
 export interface AgentStatus { enabled: boolean; host: string | null; port: number | null; lan: boolean; connections: number }
 export interface AgentEnableOptions { lan?: boolean; port?: number; allowedOrigins?: string[] }
 export interface AgentConnection { url: string; token: string; warning: string }

@@ -27,9 +27,9 @@ describe("explicit launch opt-in", () => {
     expect(agentOptions(args)).toBeNull();
   });
   it("only overrides listener settings named in validated CLI flags", () => {
-    expect(agentCliStartup(["app", "--agent-api"])?.listener).toEqual({});
-    expect(agentCliStartup(["app", "--agent-api", "--agent-api-port=0"])?.listener).toEqual({ port: 0 });
-    expect(agentCliStartup(["app", "--agent-api", "--agent-api-host=127.0.0.1"])?.listener).toEqual({ lan: false });
+    expect(agentCliStartup(["app", "--agent-api"])?.listener).toEqual({ enabled: true });
+    expect(agentCliStartup(["app", "--agent-api", "--agent-api-port=0"])?.listener).toEqual({ enabled: true, port: 0 });
+    expect(agentCliStartup(["app", "--agent-api", "--agent-api-host=127.0.0.1"])?.listener).toEqual({ enabled: true, scope: "local" });
     expect(() => agentCliStartup(["app", "--agent-api", "--agent-api-host=0.0.0.0", "--agent-api-origin=*"])).toThrow();
   });
 });

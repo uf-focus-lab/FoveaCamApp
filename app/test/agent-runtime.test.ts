@@ -34,7 +34,7 @@ describe("authoritative passive agent runtime",()=>{
     const hub=new Hub();const s=hub.add(new ServerSession("manual-control",manualControl));const runtime=new AgentRuntime(hub);
     s.command("steer",()=>{});
     await runtime.request({kind:"patch-command",session:s.name,command:"steer",code:"throw new Error('failure')"});
-    await expect(runtime.request({kind:"command",session:s.name,command:"steer",argument:{mode:"pixel",value:{x:1,y:2}}})).rejects.toThrow("failure");
+    await expect(s.invokeCommand("steer",{mode:"pixel",value:{x:1,y:2}})).rejects.toThrow("failure");
     // All sessions expose trusted hook observation without activating hardware.
     await runtime.request({kind:"patch-hook",name:"watch",session:s.name,code:"api.session('manual-control').telemetry({ready:true})"});
     s.setState("zoom",11);await new Promise(resolve=>setTimeout(resolve,0));

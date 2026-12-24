@@ -57,7 +57,6 @@ export class AgentRuntime {
       case "sessions": return this.hub.agentSessions();
       case "snapshot": return this.hub.agentSession(operation.session).agentSnapshot();
       case "patch-state": return this.hub.agentSession(operation.session).agentPatchState(operation.patch, operation.revision);
-      case "command": return this.hub.agentSession(operation.session).agentCommand(operation.command, operation.argument);
       case "events": return { sequence: this.sequence, gap: operation.after !== undefined && operation.after < (this.events[0]?.sequence ?? 1) - 1, events: this.events.filter(e => e.sequence > (operation.after ?? 0)).map(({ bytes: _bytes, ...event }) => event) };
       case "patch-command": {
         this.code(operation.code);

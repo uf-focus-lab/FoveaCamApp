@@ -2,7 +2,6 @@ import type { IpcMain, IpcMainInvokeEvent, WebContents } from "electron";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_TELEMETRY_CONFIG } from "@lib/telemetry/types";
 import { loadTelemetrySettings, planTelemetrySettings, telemetrySettingsPatch } from "@lib/telemetry/settings";
-import { agentCliStartup } from "../electron/agent-integration";
 import { registerTelemetryWindowIpc } from "../electron/telemetry-window-ipc";
 import { UtilityHttpServer } from "../electron/utility-http";
 
@@ -74,8 +73,7 @@ describe("Telemetry window IPC", () => {
 
   it("persists a Trust LAN edit without saving one-launch CLI port or LAN overrides", async () => {
     const { handlers, event, apply } = harness();
-    const startup = agentCliStartup(["--agent-api", "--agent-api-port=48952", "--agent-api-host=0.0.0.0"]);
-    const effective = { ...DEFAULT_TELEMETRY_CONFIG, ...startup!.listener };
+    const effective = { ...DEFAULT_TELEMETRY_CONFIG, port: 48952, lan: true };
     const patch = telemetrySettingsPatch(effective, { ...effective, trustLan: false });
     await handlers.get("telemetry:apply-settings")!(event, patch);
     expect(apply).toHaveBeenCalledExactlyOnceWith({ trustLan: false });

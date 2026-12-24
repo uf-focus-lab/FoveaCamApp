@@ -20,6 +20,7 @@ import {
 import { Hub, setFrameTransportFactory, type ServerSession } from "./runtime.js";
 import { AgentRuntime } from "./agent-runtime.js";
 import { respondAgentRequest } from "./agent-transport.js";
+import { attachConnector } from "./connector-link.js";
 import type { AgentOperation } from "../lib/agent/types.js";
 import {
   armHardwareGate,
@@ -470,7 +471,9 @@ process.on("unhandledRejection", (reason) => {
 // --- accept renderer connections brokered by the main process ------------
 let firstPort = true;
 const agentRuntime = new AgentRuntime(hub);
+const receiveConnector = attachConnector(hub, (message) => process.parentPort.postMessage(message));
 process.parentPort.on("message", (e) => {
+  if (receiveConnector(e.data)) return;
   if (e.data?.type === "agent:request") {
     const { id, operation } = e.data as { id: number; operation: AgentOperation };
     void respondAgentRequest(

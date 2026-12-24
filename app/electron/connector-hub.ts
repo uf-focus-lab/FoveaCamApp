@@ -1,0 +1,272 @@
+// ------------------------------------------------------
+// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+// This source code is licensed under the MIT license.
+// You may find the full license in project root directory.
+// -------------------------------------------------------
+//
+// Bounded log of every connector call and Agent operation.
+// The connector hub in MAIN: accessories over WebSocket, app sessions over process
+// messages, one dispatcher and one operation log that outlive every app process.
+// spec: docs/spec/orchestration/connector.md
+
+import type { IncomingMessage } from "node:http";
+import { createRequire } from "node:module";
+import type { Duplex } from "node:stream";
+import { agentContracts } from "@lib/agent/contracts";
+import { validateSchema } from "../lib/agent/schema";
+import { ConnectorDispatcher, type ProviderRoute } from "../lib/connector/dispatcher";
+import { ConnectorEndpoint } from "../lib/connector/endpoint";
+import { connectorJson, OperationLog } from "../lib/connector/log";
+import {
+  CONNECTOR_PATH, ConnectorError, connectorError, DEFAULT_CONNECTOR_CONFIG,
+  type AppConnectorMessage, type CommandList, type ConnectorCommand, type ConnectorConfig, type ConnectorMessage,
+  type ConnectorState, type InvokeOptions,
+} from "../lib/connector/types";
+import { parseConnectorMessage } from "../lib/connector/validation";
+import { type UtilityBinding, utilityAddresses } from "./utility-http-access";
+
+const PING_MS = 10_000;
+const HTTP_ACTIVE_MS = 10_000;
+const STATE_PUSH_MS = 100;
+const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
+const MAX_UNSENT_BYTES = 16 * 1024 * 1024;
+export const HUB_NAME = "foveacam";
+/** The log name of every HTTP client. */
+export const AGENT_NAME = "agent";
+/** The log name of a command run from the popup. */
+export const USER_NAME = "user";
+const RESERVED = [HUB_NAME, AGENT_NAME, USER_NAME];
+
+interface WsSocket {
+  readyState: number;
+  bufferedAmount: number;
+  on(kind: "message", listener: (data: Buffer, binary: boolean) => void): void;
+  on(kind: "close" | "error" | "pong", listener: () => void): void;
+  send(text: string): void;
+  ping(): void;
+  close(code: number, reason: string): void;
+  terminate(): void;
+}
+type WsConstructor = new (options: { noServer: true; maxPayload: number; perMessageDeflate: false }) => {
+  handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, callback: (ws: WsSocket) => void): void;
+};
+const { WebSocketServer } = createRequire(import.meta.url)("ws") as { WebSocketServer: WsConstructor };
+const WS_OPEN = 1;
+
+/** An accessory or an app session: it can be called, and it can call. */
+class Participant implements ProviderRoute {
+  readonly endpoint: ConnectorEndpoint;
+
+  constructor(
+    readonly name: string,
+    readonly goneCode: ProviderRoute["goneCode"],
+    dispatcher: ConnectorDispatcher,
+    post: (message: ConnectorMessage) => void,
+  ) {
+    this.endpoint = new ConnectorEndpoint(post, ({ command, args, timeoutMs }, { signal, progress }) =>
+      dispatcher.invoke(name, command, args, { timeoutMs, signal, onProgress: progress }));
+  }
+
+  call(command: string, args: unknown, options: InvokeOptions): Promise<unknown> {
+    return this.endpoint.invoke(command, args, options);
+  }
+}
+
+interface Peer {
+  participant: Participant;
+  ws: WsSocket;
+  kind: string;
+  address: string;
+  connectedAt: number;
+}
+
+type AppPost = (message: AppConnectorMessage) => void;
+
+const summarize = (list: ConnectorCommand[]) =>
+  list.map(({ name, description, unavailable, args }) =>
+    ({ name, description, unavailable, runnable: validateSchema(args ?? true, undefined) === null }));
+
+export class ConnectorHub {
+  readonly log = new OperationLog();
+  readonly dispatcher = new ConnectorDispatcher(this.log, (list, route) => this.publish(list, route));
+  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES, perMessageDeflate: false });
+  private readonly peers = new Map<string, Peer>();
+  private readonly apps = new Set<AppPost>();
+  private readonly stateListeners = new Set<(state: ConnectorState) => void>();
+  private listener: { config: ConnectorConfig; binding: UtilityBinding | null; error: string | null } =
+    { config: DEFAULT_CONNECTOR_CONFIG, binding: null, error: null };
+  private lastTrafficAt: number | null = null;
+  private lastHttpAt = -Infinity;
+  private httpTimer: ReturnType<typeof setTimeout> | undefined;
+  private pushTimer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor() {
+    this.log.subscribe(() => this.noteTraffic());
+  }
+
+  setListener(config: ConnectorConfig, binding: UtilityBinding | null, error: string | null): void {
+    this.listener = { config, binding, error };
+    this.changed();
+  }
+
+  state(): ConnectorState {
+    const { config, binding, error } = this.listener;
+    const active = this.peers.size > 0 || Date.now() - this.lastHttpAt < HTTP_ACTIVE_MS;
+    const commands = new Map(this.dispatcher.lists().map(({ peer, list }) => [peer, summarize(list)]));
+    return {
+      config, error,
+      activity: !binding ? "disabled" : active ? "active" : "idle",
+      lastTrafficAt: this.lastTrafficAt,
+      urls: binding ? utilityAddresses(binding.lan).map(host => `ws://${host}:${binding.port}${CONNECTOR_PATH}`) : [],
+      peers: [...this.peers.values()].map(({ participant: { name }, kind, address, connectedAt }) =>
+        ({ name, kind, address, connectedAt, commands: commands.get(name) ?? [] })),
+      apps: [...commands].filter(([name]) => !this.peers.has(name)).map(([name, commands]) => ({ name, commands })),
+    };
+  }
+
+  onState(listener: (state: ConnectorState) => void): () => void {
+    this.stateListeners.add(listener);
+    return () => this.stateListeners.delete(listener);
+  }
+
+  noteHttp(): void {
+    this.lastHttpAt = Date.now();
+    clearTimeout(this.httpTimer);
+    this.httpTimer = setTimeout(() => this.changed(), HTTP_ACTIVE_MS);
+    this.httpTimer.unref();
+    this.noteTraffic();
+  }
+
+  private noteTraffic(): void {
+    this.lastTrafficAt = Date.now();
+    this.changed();
+  }
+
+  private changed(): void {
+    this.pushTimer ??= setTimeout(() => {
+      this.pushTimer = undefined;
+      const state = this.state();
+      for (const listener of this.stateListeners) listener(state);
+    }, STATE_PUSH_MS);
+    this.pushTimer.unref();
+  }
+
+  /** Accessories see every other provider; apps see accessories only. */
+  private publish(changed: CommandList, route: ProviderRoute): void {
+    const message: ConnectorMessage = { type: "commands", ...changed };
+    for (const { participant, ws } of this.peers.values()) if (participant !== route) this.send(ws, message);
+    if (route.goneCode === "peer_gone") for (const post of this.apps) post({ type: "connector", session: null, message });
+    this.changed();
+  }
+
+  // ---- Accessories -----------------------------------------------------------
+
+  upgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+    this.wss.handleUpgrade(req, socket, head, ws => this.accept(ws, req.socket.remoteAddress ?? ""));
+  }
+
+  private accept(ws: WsSocket, address: string): void {
+    let peer: Peer | null = null;
+    let heard = true;
+    const refuse = (error: unknown) => {
+      const { code, message } = connectorError(error);
+      this.send(ws, { type: "error", id: null, code, message });
+    };
+    const ping = setInterval(() => {
+      if (!heard) return ws.terminate();
+      heard = false;
+      ws.ping();
+    }, PING_MS);
+    ws.on("pong", () => { heard = true; });
+    ws.on("error", () => ws.terminate());
+    ws.on("close", () => { clearInterval(ping); if (peer) this.leave(peer); });
+    ws.on("message", (data) => {
+      heard = true;
+      this.noteTraffic();
+      try {
+        const message = parseConnectorMessage(data.toString("utf8"));
+        if (message.type === "hello") {
+          if (peer) this.leave(peer);
+          peer = null;
+          peer = this.join(ws, message.name, message.kind, address);
+        } else if (!peer) throw new ConnectorError("bad_message", "Send hello first.");
+        else if (message.type === "commands") this.dispatcher.register(peer.participant.name, peer.participant, message.list);
+        else if (message.type !== "error" || message.id !== null) peer.participant.endpoint.receive(message);
+      } catch (error) {
+        refuse(error);
+      }
+    });
+  }
+
+  private join(ws: WsSocket, name: string, kind: string, address: string): Peer {
+    if (RESERVED.includes(name) || Object.hasOwn(agentContracts(), name))
+      throw new ConnectorError("bad_name", `${name} is reserved for FoveaCam.`);
+    const old = this.peers.get(name);
+    if (old) {
+      this.leave(old);
+      old.ws.close(4000, "Replaced by a new hello with the same name");
+    }
+    const participant = new Participant(name, "peer_gone", this.dispatcher, message => this.send(ws, message));
+    const peer: Peer = { participant, ws, kind, address, connectedAt: Date.now() };
+    this.peers.set(name, peer);
+    this.send(ws, { type: "hello", name: HUB_NAME, kind: "app" });
+    for (const list of this.dispatcher.lists()) this.send(ws, { type: "commands", ...list });
+    this.dispatcher.register(name, participant, []);
+    return peer;
+  }
+
+  private leave(peer: Peer): void {
+    const { participant } = peer;
+    if (this.peers.get(participant.name) !== peer) return;
+    this.peers.delete(participant.name);
+    this.dispatcher.drop(participant.name, participant);
+    participant.endpoint.close(new ConnectorError("peer_gone", `${participant.name} disconnected.`));
+  }
+
+  /** An accessory that stops reading is disconnected. */
+  private send(ws: WsSocket, message: ConnectorMessage): void {
+    const text = connectorJson(message);
+    if (ws.readyState !== WS_OPEN) return;
+    if (ws.bufferedAmount > MAX_UNSENT_BYTES) return ws.terminate();
+    ws.send(text);
+  }
+
+  // ---- App processes ---------------------------------------------------------
+
+  /** Attach one app process; feed its messages to `receive` and `dispose` on exit. */
+  attachApp(post: AppPost): { receive(data: unknown): boolean; dispose(): void } {
+    const sessions = new Map<string, Participant>();
+    const participant = (session: string) => {
+      let found = sessions.get(session);
+      if (!found) {
+        found = new Participant(session, "app_closed", this.dispatcher, message => post({ type: "connector", session, message }));
+        sessions.set(session, found);
+      }
+      return found;
+    };
+    this.apps.add(post);
+    for (const { participant: { name } } of this.peers.values())
+      for (const list of this.dispatcher.lists().filter(({ peer }) => peer === name))
+        post({ type: "connector", session: null, message: { type: "commands", ...list } });
+    return {
+      receive: (data) => {
+        const envelope = data as AppConnectorMessage | null;
+        if (envelope?.type !== "connector") return false;
+        const { session, message } = envelope;
+        if (session === null || message.type === "hello" || message.type === "error" && message.id === null) return true;
+        const route = participant(session);
+        if (message.type !== "commands") route.endpoint.receive(message);
+        else if (message.list.length) this.dispatcher.register(session, route, message.list);
+        else this.dispatcher.drop(session, route);
+        return true;
+      },
+      dispose: () => {
+        this.apps.delete(post);
+        for (const [name, route] of sessions) {
+          this.dispatcher.drop(name, route);
+          route.endpoint.close(new ConnectorError("app_closed", `${name} closed.`));
+        }
+      },
+    };
+  }
+}

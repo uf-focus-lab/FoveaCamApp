@@ -134,6 +134,7 @@ export interface ResourceSessionDefinition<C extends Contract> {
   idle?(s: ServerSession<C>): void | Promise<void>;
   busy?(): string | null;
   commands: SessionDefinition<C>["commands"];
+  expose?: SessionDefinition<C>["expose"];
   watch?: SessionDefinition<C>["watch"];
 }
 
@@ -205,6 +206,7 @@ export function defineResourceSession<C extends Contract>(
       activate,
       idle,
       busy: def.busy,
+      expose: def.expose,
     };
   });
 }

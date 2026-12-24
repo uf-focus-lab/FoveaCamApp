@@ -6,7 +6,9 @@ import {
 } from "../lib/telemetry/types";
 import { TELEMETRY_TRUSTED_MARKER } from "../lib/telemetry/pairing-protocol";
 import { validateTelemetryConfig } from "../lib/telemetry/validation";
+import { CONNECTOR_PATH } from "../lib/connector/types";
 import { AgentHttpServer } from "./agent-http";
+import { ConnectorHub } from "./connector-hub";
 import { TELEMETRY_PATH, TelemetryHttp, telemetryReply } from "./telemetry-http";
 import { TelemetryPairing } from "./telemetry-pairing";
 import { TelemetryStore } from "./telemetry-store";
@@ -33,7 +35,8 @@ function rejection(socket: NodeJS.WritableStream, code: number, reason: string):
   socket.end("HTTP/1.1 " + code + " " + reason + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
 }
 
-/** One main-process listener. Agent activation and telemetry history have separate lifetimes. */
+/** One main-process listener for `/connect`, `/agent` and `/telemetry`. Trusted-execution
+ *  activation, telemetry history and the connector hub have separate lifetimes. */
 export class UtilityHttpServer {
   readonly store = new TelemetryStore(update => {
     if (update.kind === "entry" && update.entry.source.transport === "app") {
@@ -41,6 +44,7 @@ export class UtilityHttpServer {
       this.telemetry.record({ direction: "rx", op: "publish", topic, entrySeq: seq, transport: "app", detail: source.instanceId }, update.entry);
     }
   });
+  readonly connector = new ConnectorHub();
   readonly agent: AgentHttpServer;
   private readonly pairing: TelemetryPairing;
   private readonly telemetry: TelemetryHttp;
@@ -53,8 +57,10 @@ export class UtilityHttpServer {
   constructor(adapter: AgentAdapter, telemetryPairingFile?: string) {
     this.pairing = new TelemetryPairing(telemetryPairingFile);
     this.telemetry = new TelemetryHttp(this.store, this.pairing, () => this.config.trustLan);
-    this.agent = new AgentHttpServer(adapter, () => this.current?.binding ?? null);
+    this.agent = new AgentHttpServer(adapter, () => this.binding, this.connector);
   }
+
+  get binding(): UtilityBinding | null { return this.current?.binding ?? null; }
 
   status(): TelemetryStatus {
     const binding = this.current?.binding;
@@ -221,7 +227,7 @@ export class UtilityHttpServer {
         return;
       }
       if (this.current !== listener) { telemetryReply(res, 503, { error: { code: "listener_changing" } }); return; }
-      if (!this.allowed(req, listener.binding)) { telemetryReply(res, 403, { error: { code: "invalid_host", message: "Unexpected Host or peer" } }); return; }
+      if (isTelemetry && !this.allowed(req, listener.binding)) { telemetryReply(res, 403, { error: { code: "invalid_host", message: "Unexpected Host or peer" } }); return; }
       if (!target.url) { telemetryReply(res, 400, { error: { code: "invalid_path", message: "Expected an origin-relative path" } }); return; }
       if (isTelemetry) void this.telemetry.handle(req, res, target.url);
       else if (isRoute(target.path, "/agent")) void this.agent.handle(req, res, target.url);
@@ -231,8 +237,13 @@ export class UtilityHttpServer {
       socket.on("error", () => socket.destroy());
       if (req.rawHeaders.length > 2 * MAX_REQUEST_HEADERS) { rejection(socket, 431, "Too many request headers"); return; }
       if (this.current !== listener) { rejection(socket, 503, "Listener changing"); return; }
-      if (!this.allowed(req, listener.binding)) { rejection(socket, 403, "Unexpected Host or peer"); return; }
       const target = parseTarget(req);
+      if (target.path === CONNECTOR_PATH) {
+        (socket as Socket).setTimeout(0);
+        this.connector.upgrade(req, socket, head);
+        return;
+      }
+      if (!this.allowed(req, listener.binding)) { rejection(socket, 403, "Unexpected Host or peer"); return; }
       if (!target.url || !isRoute(target.path, TELEMETRY_PATH)) { rejection(socket, 404, "Unknown WebSocket endpoint"); return; }
       // Upgraded sockets use WebSocket auth and heartbeat timers.
       (socket as Socket).setTimeout(0);

@@ -1,11 +1,12 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { ConnectorConfig } from "../lib/connector/types";
 import { AgentError, type AgentEnableOptions, type AgentOperation } from "../lib/agent/types";
 import type { InstanceView } from "./orchestrator-instances";
 import { exactHttpOrigin } from "./utility-http-access";
 
 /** An explicit CLI flag is the only startup opt-in; never read this from settings. */
-export function agentCliStartup(argv: string[]): { agent: AgentEnableOptions; listener: { port?: number; lan?: boolean } } | null {
+export function agentCliStartup(argv: string[]): { agent: AgentEnableOptions; listener: Partial<ConnectorConfig> } | null {
   const enabled = argv.includes("--agent-api");
   const values = (name: string) => argv.filter(a => a.startsWith(`${name}=`)).map(a => a.slice(name.length + 1));
   const ports = values("--agent-api-port"), hosts = values("--agent-api-host"), origins = values("--agent-api-origin");
@@ -22,7 +23,7 @@ export function agentCliStartup(argv: string[]): { agent: AgentEnableOptions; li
   const lan = host === "0.0.0.0";
   return {
     agent: { lan, port, allowedOrigins: origins },
-    listener: { ...(ports.length ? { port } : {}), ...(hosts.length ? { lan } : {}) },
+    listener: { enabled: true, ...(ports.length ? { port } : {}), ...(hosts.length ? { scope: lan ? "lan" : "local" } : {}) },
   };
 }
 

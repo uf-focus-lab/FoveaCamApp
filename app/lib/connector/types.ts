@@ -24,7 +24,7 @@ export interface ConnectorCommand {
   unavailable: string | null;
 }
 
-/** A provider's whole list; an empty list means the provider is gone. */
+/** A provider's whole list; empty once the provider leaves. */
 export interface CommandList {
   /** Session or accessory name; commands are called as `<peer>.<command>`. */
   peer: string;
@@ -69,6 +69,13 @@ export type CallMessage =
   | { type: "result"; id: number; value: unknown }
   | ({ type: "error"; id: number } & ConnectorFault);
 
+/** Main ↔ app process. `session` is the sender or receiver; null reaches the whole app. */
+export interface AppConnectorMessage {
+  type: "connector";
+  session: string | null;
+  message: ConnectorMessage;
+}
+
 export interface InvokeOptions {
   /** Default 60 s. */
   timeoutMs?: number;
@@ -104,7 +111,10 @@ export const DEFAULT_CONNECTOR_CONFIG: ConnectorConfig = { enabled: false, scope
 
 export type ConnectorActivity = "disabled" | "idle" | "active";
 
-export type CommandSummary = Pick<ConnectorCommand, "name" | "description" | "unavailable">;
+export type CommandSummary = Pick<ConnectorCommand, "name" | "description" | "unavailable"> & {
+  /** Callable without arguments. */
+  runnable: boolean;
+};
 
 export interface ConnectorPeer {
   name: string;
@@ -118,7 +128,7 @@ export interface ConnectorPeer {
 export interface ConnectorState {
   config: ConnectorConfig;
   activity: ConnectorActivity;
-  /** Last message or HTTP request, epoch ms. */
+  /** Last message, HTTP request or logged operation, epoch ms. */
   lastTrafficAt: number | null;
   /** WebSocket URLs an accessory can use; empty while disabled. */
   urls: string[];
@@ -132,7 +142,7 @@ export interface Operation {
   seq: number;
   /** Start, epoch ms. */
   t: number;
-  /** Accessory name, session name, or `agent`. */
+  /** Accessory name, session name, `agent` (HTTP) or `user` (this app's popup). */
   who: string;
   /** `<provider>.<command>`, or an Agent operation such as `agent:execute`. */
   command: string;

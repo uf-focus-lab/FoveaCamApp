@@ -1,0 +1,265 @@
+import { once } from "node:events";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { agentContracts } from "@lib/agent/contracts";
+import type { ConnectorHub } from "../electron/connector-hub";
+import { UtilityHttpServer } from "../electron/utility-http";
+import { ConnectorEndpoint, type InvokeHandler } from "../lib/connector/endpoint";
+import { LOG_CAPACITY, OperationLog, watchLog } from "../lib/connector/log";
+import { ConnectorError, type CommandList, type ConnectorCommand, type ConnectorMessage } from "../lib/connector/types";
+import { Channel } from "../lib/orchestrator/protocol";
+import { manualControl } from "../modules/manual-control/contract";
+import { attachConnector } from "../orchestrator/connector-link";
+import { Hub, ServerSession } from "../orchestrator/runtime";
+import { createEndpointPair } from "./fake-endpoint";
+
+beforeAll(() => { agentContracts(); });
+const servers: UtilityHttpServer[] = [];
+const sockets: WebSocket[] = [];
+afterEach(async () => {
+  sockets.splice(0).forEach(ws => ws.close());
+  await Promise.all(servers.splice(0).map(s => s.stop()));
+});
+
+async function launch() {
+  const server = new UtilityHttpServer({ apps: () => [], instances: () => [{ id: "hw-1", phase: "live" }], request: async () => null });
+  servers.push(server);
+  await server.start({ port: 0, lan: false, trustLan: true });
+  return { server, hub: server.connector, port: server.binding!.port };
+}
+
+const show: ConnectorCommand = {
+  name: "show", unavailable: null,
+  args: { type: "object", properties: { seed: { type: "number" } }, required: ["seed"], additionalProperties: false },
+};
+
+/** What an accessory page does: hello, its command list, then calls both ways. */
+async function accessory(port: number, name: string, list: ConnectorCommand[] = [], handler: InvokeHandler = () => null) {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/connect`);
+  sockets.push(ws);
+  await once(ws as unknown as NodeJS.EventEmitter, "open");
+  const seen: ConnectorMessage[] = [];
+  const lists = new Map<string, CommandList["list"]>();
+  const send = (message: unknown) => ws.send(JSON.stringify(message));
+  const endpoint = new ConnectorEndpoint(send, handler);
+  ws.addEventListener("message", ({ data }) => {
+    const message = JSON.parse(data) as ConnectorMessage;
+    seen.push(message);
+    if (message.type === "commands") lists.set(message.peer, message.list);
+    else if (message.type !== "hello" && message.id !== null) endpoint.receive(message as Parameters<typeof endpoint.receive>[0]);
+  });
+  send({ type: "hello", name, kind: "test" });
+  if (list.length) send({ type: "commands", list });
+  await vi.waitFor(() => expect(seen.some(m => m.type === "hello" || m.type === "error")).toBe(true));
+  return { ws, seen, lists, send, endpoint, invoke: endpoint.invoke.bind(endpoint) };
+}
+
+const listed = (hub: ConnectorHub, provider: string, count = 1) =>
+  vi.waitFor(() => expect(hub.dispatcher.lists().find(l => l.peer === provider)?.list).toHaveLength(count));
+
+/** One app process: a real session behind the message channel main uses. */
+function app(hub: ConnectorHub) {
+  const sessions = new Hub();
+  const session = sessions.add(new ServerSession("manual-control", manualControl));
+  session.command("steer", async () => {});
+  const link = hub.attachApp(message => queueMicrotask(() => receive(structuredClone(message))));
+  const receive = attachConnector(sessions, message => { link.receive(structuredClone(message)); });
+  const [, far] = createEndpointPair();
+  const channel = new Channel(far);
+  return { session, link, open: () => session.subscribe(channel), close: () => session.unsubscribe(channel) };
+}
+const target = { mode: "pixel", value: { x: 1, y: 2 } };
+const operations = (hub: ConnectorHub) => hub.log.all().map(({ who, command, status, error }) => ({ who, command, status, code: error?.code }));
+
+describe("accessories", () => {
+  it("registers a list, and a new hello with the same name replaces the old accessory", async () => {
+    const { hub, port } = await launch();
+    const first = await accessory(port, "strip", [show]);
+    await listed(hub, "strip");
+    const closed = once(first.ws as unknown as NodeJS.EventEmitter, "close");
+    await accessory(port, "strip");
+    await closed;
+    expect(hub.state().peers).toMatchObject([{ name: "strip", kind: "test", commands: [] }]);
+  });
+
+  it("refuses reserved names, malformed messages and calls before hello", async () => {
+    const { hub, port } = await launch();
+    const { seen } = await accessory(port, "mirror-link");
+    expect(seen).toMatchObject([{ type: "error", id: null, code: "bad_name" }]);
+    const strip = await accessory(port, "strip");
+    strip.send({ type: "invoke", command: "x.y" });
+    strip.send({ type: "commands", list: [show, show] });
+    await vi.waitFor(() => expect(strip.seen.filter(m => m.type === "error")).toMatchObject([{ code: "bad_message" }, { code: "bad_name" }]));
+    expect(hub.state().peers).toHaveLength(1);
+  });
+
+  it("fails a call to an accessory that drops mid-call", async () => {
+    const { hub, port } = await launch();
+    const strip = await accessory(port, "strip", [show], () => new Promise(() => {}));
+    await listed(hub, "strip");
+    const call = hub.dispatcher.invoke("agent", "strip.show", { seed: 1 });
+    strip.ws.close();
+    await expect(call).rejects.toMatchObject({ code: "peer_gone" });
+    expect(hub.dispatcher.lists()).toEqual([]);
+  });
+
+  it("cancels the calls of an accessory that drops", async () => {
+    const { hub, port } = await launch();
+    let stopped: AbortSignal | undefined;
+    await accessory(port, "strip", [show], (_call, { signal }) => { stopped = signal; return new Promise(() => {}); });
+    await listed(hub, "strip");
+    const caller = await accessory(port, "table");
+    void caller.invoke("strip.show", { seed: 1 }).catch(() => {});
+    await vi.waitFor(() => expect(stopped).toBeDefined());
+    caller.ws.close();
+    await vi.waitFor(() => expect(stopped!.aborted).toBe(true));
+    expect(operations(hub)).toEqual([{ who: "table", command: "strip.show", status: "error", code: "cancelled" }]);
+  });
+
+  it("names every refusal: busy, timeout, cancelled, unavailable, invalid_args, unknown_command, own code", async () => {
+    const { hub, port } = await launch();
+    const list = [show, { name: "off", unavailable: "strip is cooling" }, { name: "fail", unavailable: null }];
+    await accessory(port, "strip", list, ({ command }) => {
+      if (command === "fail") throw new ConnectorError("no_power", "The strip has no power.");
+      return new Promise(() => {});
+    });
+    await listed(hub, "strip", 3);
+    const caller = await accessory(port, "table");
+    const pending = caller.invoke("strip.show", { seed: 1 }, { timeoutMs: 40 });
+    await expect(caller.invoke("strip.show", { seed: 2 })).rejects.toMatchObject({ code: "busy" });
+    await expect(pending).rejects.toMatchObject({ code: "timeout" });
+    const stop = new AbortController();
+    const cancelled = caller.invoke("strip.show", { seed: 3 }, { signal: stop.signal });
+    stop.abort();
+    await expect(cancelled).rejects.toMatchObject({ code: "cancelled" });
+    await expect(caller.invoke("strip.off")).rejects.toMatchObject({ code: "unavailable", message: "strip is cooling" });
+    await expect(caller.invoke("strip.show", { seed: "x" })).rejects.toMatchObject({ code: "invalid_args" });
+    await expect(caller.invoke("strip.nothing")).rejects.toMatchObject({ code: "unknown_command" });
+    await expect(caller.invoke("strip.fail")).rejects.toMatchObject({ code: "no_power", message: "The strip has no power." });
+    expect(operations(hub).map(o => o.code)).toEqual(["timeout", "busy", "cancelled", "unavailable", "invalid_args", "unknown_command", "no_power"]);
+  });
+});
+
+describe("app sessions", () => {
+  it("offers commands while open, with the reason one is unavailable, and an accessory calls them", async () => {
+    const { hub, port } = await launch();
+    const { session, open, close } = app(hub);
+    const steer = vi.fn(async (_arg: unknown, ctx?: { progress?(value: unknown): void }) => { ctx?.progress?.("half"); });
+    session.command("steer", steer);
+    session.onExpose(state => ({ steer: state.zoom > 10 ? "Zoom out first" : null }));
+    const table = await accessory(port, "table");
+    expect(table.lists.size).toBe(0);
+    open();
+    await vi.waitFor(() => expect(table.lists.get("manual-control")).toMatchObject([{ name: "steer", unavailable: null }]));
+    const onProgress = vi.fn();
+    await expect(table.invoke("manual-control.steer", target, { onProgress })).resolves.toBeNull();
+    expect(steer.mock.calls[0][0]).toEqual(target);
+    expect(onProgress).toHaveBeenCalledWith("half");
+    session.setState("zoom", 12);
+    await vi.waitFor(() => expect(table.lists.get("manual-control")).toMatchObject([{ unavailable: "Zoom out first" }]));
+    await expect(table.invoke("manual-control.steer", target)).rejects.toMatchObject({ code: "unavailable", message: "Zoom out first" });
+    close();
+    await vi.waitFor(() => expect(table.lists.get("manual-control")).toEqual([]));
+  });
+
+  it("ends a call with app_closed when the session or its process closes", async () => {
+    const { hub } = await launch();
+    const { session, link, open, close } = app(hub);
+    session.command("steer", () => new Promise<void>(() => {}));
+    for (const end of [close, link.dispose]) {
+      open();
+      await vi.waitFor(() => expect(hub.state().apps).toHaveLength(1));
+      const call = hub.dispatcher.invoke("agent", "manual-control.steer", target);
+      end();
+      await expect(call).rejects.toMatchObject({ code: "app_closed" });
+    }
+  });
+
+  it("sees accessories and calls their commands", async () => {
+    const { hub, port } = await launch();
+    const { session } = app(hub);
+    const changed = vi.fn();
+    session.connectors.onPeers(changed);
+    const strip = await accessory(port, "strip", [show], ({ args }) => ({ shown: args }));
+    await vi.waitFor(() => expect(session.connectors.peers()).toMatchObject([{ peer: "strip", list: [{ name: "show" }] }]));
+    await expect(session.connectors.invoke("strip.show", { seed: 7 })).resolves.toEqual({ shown: { seed: 7 } });
+    expect(operations(hub)).toEqual([{ who: "manual-control", command: "strip.show", status: "ok", code: undefined }]);
+    strip.ws.close();
+    await vi.waitFor(() => expect(session.connectors.peers()).toEqual([]));
+    expect(changed).toHaveBeenLastCalledWith([]);
+  });
+});
+
+describe("HTTP clients", () => {
+  const post = async (port: number, path: string, body: unknown) => {
+    const res = await fetch(`http://127.0.0.1:${port}/agent/v1/${path}`, {
+      method: "POST", headers: { "Content-Type": "application/json", Origin: "https://anywhere.example" }, body: JSON.stringify(body),
+    });
+    return { status: res.status, cors: res.headers.get("access-control-allow-origin"), body: await res.json() };
+  };
+
+  it("runs commands without a token through the same dispatcher and log", async () => {
+    const { hub, port } = await launch();
+    const { open } = app(hub);
+    open();
+    await accessory(port, "strip", [show], () => "shown");
+    await listed(hub, "strip");
+    await vi.waitFor(() => expect(hub.state().apps).toHaveLength(1));
+    expect(await post(port, "instances/hw-1/sessions/manual-control/commands/steer", { argument: target })).toEqual({ status: 200, cors: "*", body: null });
+    expect(await post(port, "commands/strip.show", { argument: { seed: 1 } })).toMatchObject({ status: 200, body: "shown" });
+    expect(await post(port, "commands/strip.show", { argument: {} })).toMatchObject({ status: 400, body: { error: { code: "invalid_args" } } });
+    expect(operations(hub)).toMatchObject([
+      { who: "agent", command: "manual-control.steer", status: "ok" },
+      { who: "agent", command: "strip.show", status: "ok" },
+      { who: "agent", command: "strip.show", status: "error", code: "invalid_args" },
+    ]);
+  });
+
+  it("keeps trusted execution behind the token", async () => {
+    const { server, hub, port } = await launch();
+    expect(await post(port, "execute/main", { code: "return 1" })).toMatchObject({ status: 503 });
+    await server.agent.enable();
+    expect(await post(port, "execute/main", { code: "return 1" })).toMatchObject({ status: 403 });
+    expect(await post(port, "instances/hw-1/request", { kind: "execute", code: "return 1" })).toMatchObject({ status: 403 });
+    expect(hub.log.all()).toEqual([]);
+  });
+});
+
+describe("state and log", () => {
+  it("is disabled, idle, active while an accessory is connected, and for 10 s after an HTTP request", async () => {
+    const { server, hub, port } = await launch();
+    expect(hub.state().activity).toBe("disabled");
+    hub.setListener({ enabled: true, scope: "local", port }, server.binding, null);
+    expect(hub.state()).toMatchObject({ activity: "idle", urls: [`ws://127.0.0.1:${port}/connect`], lastTrafficAt: null });
+    const { ws } = await accessory(port, "strip", [show, { name: "clear", unavailable: null }]);
+    await listed(hub, "strip", 2);
+    expect(hub.state()).toMatchObject({ activity: "active", peers: [{ commands: [{ name: "show", runnable: false }, { name: "clear", runnable: true }] }] });
+    ws.close();
+    await vi.waitFor(() => expect(hub.state().activity).toBe("idle"));
+    vi.useFakeTimers();
+    try {
+      hub.noteHttp();
+      expect(hub.state().activity).toBe("active");
+      vi.advanceTimersByTime(10_000);
+      expect(hub.state().activity).toBe("idle");
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("bounds the log, omits bulky values and pushes one entry per operation", async () => {
+    vi.useFakeTimers();
+    try {
+      const log = new OperationLog();
+      const push = vi.fn();
+      const stop = watchLog(log, push);
+      const first = log.start("agent", "a.b", { bulk: "x".repeat(5000) });
+      first.done(1n);
+      vi.advanceTimersByTime(100);
+      expect(push).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ seq: 1, status: "ok", result: { $bigint: "1" }, args: { omittedBytes: 5011 } })]);
+      stop();
+      for (let i = 0; i < LOG_CAPACITY; i++) log.start("agent", "a.b", null);
+      first.fail(new Error("late"));
+      expect(log.all()).toHaveLength(LOG_CAPACITY);
+      expect(log.all()[0].seq).toBe(2);
+      expect(log.toJsonl().split("\n")).toHaveLength(LOG_CAPACITY + 1);
+    } finally { vi.useRealTimers(); }
+  });
+});

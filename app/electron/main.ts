@@ -185,6 +185,7 @@ const instances: ReturnType<typeof createInstances> = createInstances({
   storeMain,
   telemetryStore: services.telemetryStore,
   agentRequests: services.agentRequests,
+  connector: services.connector,
   hardware,
   windowIdBySender,
   webContentsByWindowId,

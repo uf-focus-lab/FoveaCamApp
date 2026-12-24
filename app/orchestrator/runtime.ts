@@ -44,7 +44,19 @@ import type {
 import { agentContracts } from "@lib/agent/contracts";
 import { AgentError, type AgentContractMetadata } from "../lib/agent/types.js";
 import { validateSchema } from "../lib/agent/schema.js";
+import { ConnectorError, type CallContext, type ConnectorCommand, type SessionConnectors } from "../lib/connector/types.js";
 import { CreditedDelivery, changedFields } from "./credited-stream.js";
+
+/** `channel` is set for a renderer's call, `signal` and `progress` for a connector call. */
+export type CommandContext = { channel?: Channel } & Partial<CallContext>;
+type CommandHandler = (arg: any, ctx?: CommandContext) => any;
+
+/** Before main attaches the connector, no accessory exists. */
+const NO_CONNECTORS: SessionConnectors = {
+  invoke: (command) => Promise.reject(new ConnectorError("unknown_command", `No command ${command}.`)),
+  peers: () => [],
+  onPeers: () => () => {},
+};
 
 function mainEndpoint(port: MessagePortMain): Endpoint {
   return {
@@ -91,7 +103,7 @@ export class ServerSession<C extends Contract> {
   get metadata(): AgentContractMetadata | null { return agentContracts()[this.name] ?? null; }
   private revision = 0;
   private readonly agentObservers = new Set<(event: unknown) => void>();
-  private readonly originalCommands = new Map<string, (arg: any, ctx?: { channel: Channel }) => any>();
+  private readonly originalCommands = new Map<string, CommandHandler>();
   private readonly patchRevisions = new Map<string, number>();
   private readonly patchedCommands = new Set<string>();
   /** Authoritative state, seeded from the contract defaults. */
@@ -126,10 +138,10 @@ export class ServerSession<C extends Contract> {
   // publishes — measures "activate -> first frame" ("time to live stream")
   // generically for every session, without per-module instrumentation.
   private activatedAt: number | null = null;
-  private readonly commands = new Map<
-    string,
-    (arg: any, ctx?: { channel: Channel }) => any
-  >();
+  private readonly commands = new Map<string, CommandHandler>();
+  /** Accessories this session may call. */
+  connectors: SessionConnectors = NO_CONNECTORS;
+  private exposeFn?: SessionDefinition<C>["expose"];
   private readonly stateWatchers = new Set<(key: string, value: any) => void>();
   private frameTransport: FrameTransport | null = null;
   private activateFn?: () => void;
@@ -154,14 +166,13 @@ export class ServerSession<C extends Contract> {
   }
 
   /** Register a command handler (called when a client invokes it). The
-   *  optional second arg carries the CALLING channel (compose validates
-   *  the caller's authoritative windowId via `hub.windowIdOf(ctx.channel)`);
-   *  existing single-param handlers are unaffected. */
+   *  optional second arg carries the caller's context (compose validates
+   *  the caller's authoritative windowId via `hub.windowIdOf(ctx.channel)`). */
   command<K extends keyof CommandsOf<C>>(
     name: K,
     handler: (
       arg: CommandsOf<C>[K]["arg"],
-      ctx?: { channel: Channel },
+      ctx?: CommandContext,
     ) => CommandsOf<C>[K]["ret"] | Promise<CommandsOf<C>[K]["ret"]>,
   ): this {
     this.commands.set(String(name), handler);
@@ -206,7 +217,29 @@ export class ServerSession<C extends Contract> {
     return this.lastIdle;
   }
 
+  /** Choose which commands the connector offers, and why one is unavailable. */
+  onExpose(fn: SessionDefinition<C>["expose"]): this {
+    this.exposeFn = fn;
+    return this;
+  }
+
+  /** What connector callers can invoke now; empty while the session is idle.
+   *  spec: docs/spec/orchestration/connector.md#app-commands */
+  commandList(): ConnectorCommand[] {
+    if (!this.activeSubscribers.size) return [];
+    const schemas = this.metadata?.commands ?? {};
+    const exposed: Record<string, string | null | undefined> = this.exposeFn
+      ? this.exposeFn(this.state, this.telemetrySnapshot as TelemetryOf<C>)
+      : Object.fromEntries([...this.commands.keys()].map((name) => [name, null]));
+    return Object.entries(exposed).flatMap(([name, unavailable]) => {
+      const schema = schemas[name];
+      if (!schema || unavailable === undefined) return [];
+      return [{ name, description: schema.description, args: schema.argument, result: schema.result, unavailable }];
+    });
+  }
+
   private runIdle(): void {
+    this.agentEmit({ kind: "idle" });
     // A teardown (last window closed, or a forced
     // drain / dispose) must never leave a stale progress overlay for the next
     // subscriber — clear it (and orphan any outstanding monitor handle) before
@@ -415,20 +448,13 @@ export class ServerSession<C extends Contract> {
     return this.agentSnapshot();
   }
 
-  invokeCommand(name: string, argument: unknown, context?: { channel: Channel }): unknown {
+  invokeCommand(name: string, argument: unknown, context?: CommandContext): unknown {
     const handler = this.commands.get(name);
     if (!handler) throw new AgentError("unknown_command", `Unknown command ${name}`, 404);
     return handler(argument, context);
   }
 
-  agentCommand(name: string, argument: unknown): unknown {
-    const command = this.metadata?.commands[name];
-    if (!command) throw new AgentError("unsupported_command", `No input schema for command ${name}`);
-    const error = validateSchema(command.argument, argument); if (error) throw new AgentError("invalid_argument", error);
-    return this.invokeCommand(name, argument);
-  }
-
-  agentPatchCommand(name: string, handler: ((arg: any, ctx?: { channel: Channel }) => any) | null, expected?: number): unknown {
+  agentPatchCommand(name: string, handler: CommandHandler | null, expected?: number): unknown {
     if (!this.originalCommands.has(name)) throw new AgentError("unknown_command", `Unknown command ${name}`, 404);
     const current = this.patchRevisions.get(name) ?? 0;
     if (expected !== undefined && expected !== current) throw new AgentError("revision_conflict", `Current patch revision ${current}`, 409);
@@ -523,6 +549,7 @@ export class ServerSession<C extends Contract> {
       // Fresh activation attempt clears any stale failure; a failing
       // `activate()` re-sets it via `fail()`. Gives retry-on-reactivate.
       this.clearError();
+      this.agentEmit({ kind: "active" });
       this.activateFn?.();
     }
   }
@@ -621,8 +648,16 @@ export interface SessionDefinition<C extends Contract> {
   commands: {
     [K in keyof CommandsOf<C>]: (
       arg: CommandsOf<C>[K]["arg"],
+      ctx?: CommandContext,
     ) => CommandsOf<C>[K]["ret"] | Promise<CommandsOf<C>[K]["ret"]>;
   };
+  /** Connector availability per command: null = callable, a string = why not,
+   *  a missing key = not offered. Read only `state` and `telemetry`: a change to
+   *  either is what refreshes it. Omit to offer every command. */
+  expose?(
+    state: StateOf<C>,
+    telemetry: TelemetryOf<C>,
+  ): Partial<Record<keyof CommandsOf<C> & string, string | null>>;
   /** Per-key reaction to a renderer changing authoritative state. */
   watch?: {
     [K in keyof StateOf<C>]?: (value: StateOf<C>[K], key: K) => void;
@@ -645,6 +680,7 @@ export function defineSession<C extends Contract>(
   if (def.activate) session.onActivate(def.activate);
   if (def.idle) session.onIdle(def.idle);
   if (def.busy) session.onBusyCheck(def.busy);
+  if (def.expose) session.onExpose(def.expose);
   return session;
 }
 
@@ -677,6 +713,8 @@ export class Hub {
     if (!session) throw new AgentError("unknown_session", `Unknown session ${name}`, 404);
     return session;
   }
+
+  eachSession(fn: (session: ServerSession<any>) => void): void { this.sessions.forEach(fn); }
 
   agentSessions(): unknown[] { return this.sessions.map(s => s.agentSnapshot()); }
   agentCleanup(): void { for (const s of this.sessions) s.agentCleanup(); }

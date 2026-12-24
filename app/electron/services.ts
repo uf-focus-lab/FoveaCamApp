@@ -4,22 +4,27 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// The local utility listener: telemetry and the Agent API, their connection
-// descriptors and settings. Agent HTTP starts disabled on every launch; listener and
-// Agent changes share one transition queue, so a rebind, an enable or quit never race
+// The one local listener: the connector, the Agent API and telemetry, their connection
+// descriptors and settings. Trusted execution starts disabled on every launch; listener
+// and Agent changes share one transition queue, so a rebind, an enable or quit never race
 // descriptor creation or cleanup.
-// spec: docs/spec/application/agent-api.md
+// spec: docs/spec/orchestration/connector.md, docs/spec/orchestration/agent-api.md
 
-import { app, BrowserWindow, clipboard, ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { watchLog } from "../lib/connector/log";
+import { DEFAULT_CONNECTOR_CONFIG, type ConnectorConfig } from "../lib/connector/types";
+import { validateConnectorConfig } from "../lib/connector/validation";
 import { AgentError, type AgentEnableOptions } from "../lib/agent/types";
 import { APPS, allEntries, appById } from "@lib/windows";
 import { wireDecode, wireEncode } from "@lib/store-codec";
 import { DEFAULT_TELEMETRY_CONFIG } from "@lib/telemetry/types";
-import { loadTelemetrySettings, planTelemetrySettings } from "@lib/telemetry/settings";
+import { loadTelemetrySettings, planTelemetrySettings, type TelemetrySettingsPatch } from "@lib/telemetry/settings";
 import { AgentInstanceRequests, AgentMainExecution, agentCliStartup, isTrustedAgentURL } from "./agent-integration";
-import { broadcast, handleFrom } from "./ipc";
+import { AGENT_NAME, USER_NAME } from "./connector-hub";
+import { broadcast, handleFrom, pushTo } from "./ipc";
 import type { OrchestratorInstances } from "./orchestrator-instances";
 import type { StoreMain } from "./store-main";
 import { registerTelemetryWindowIpc } from "./telemetry-window-ipc";
@@ -58,6 +63,7 @@ export function createServices(deps: ServiceDeps) {
   const agentMainExecution = new AgentMainExecution(() => ({
     app, manager: deps.manager(), instances,
     request: (id: string, operation: Parameters<typeof agentRequests.request>[1]) => agentRequests.request(id, operation),
+    invoke: (command: string, args?: unknown) => utilityServer.connector.dispatcher.invoke(AGENT_NAME, command, args),
   }));
 
   const agentDescriptorPath = path.join(data, "agent-connection.json");
@@ -127,8 +133,14 @@ export function createServices(deps: ServiceDeps) {
   });
   app.on("will-quit", removeAgentDescriptor);
 
-  const telemetryConfigPath = ["telemetry"];
-  let savedTelemetryConfig = DEFAULT_TELEMETRY_CONFIG;
+  // ---- Connector and listener -------------------------------------------------
+  // The connector settings decide whether and where the one listener runs.
+  const { connector } = utilityServer;
+  const connectorConfigPath = ["connector"], telemetryConfigPath = ["telemetry"];
+  let saved = DEFAULT_CONNECTOR_CONFIG;
+  /** `saved` plus this launch's command-line overrides. */
+  let effective = DEFAULT_CONNECTOR_CONFIG;
+  let trustLan = DEFAULT_TELEMETRY_CONFIG.trustLan;
   const telemetryDescriptorPath = path.join(data, "telemetry-connection.json");
   const removeTelemetryDescriptor = () => removeFile(telemetryDescriptorPath, (error) =>
     console.error("[telemetry] cannot remove connection descriptor:", error));
@@ -145,35 +157,72 @@ export function createServices(deps: ServiceDeps) {
   removeTelemetryDescriptor();
   app.on("will-quit", removeTelemetryDescriptor);
 
+  async function listen(next: ConnectorConfig): Promise<void> {
+    const wasAgentEnabled = agentServer.status().enabled;
+    let error: string | null = null;
+    try {
+      if (next.enabled) await utilityServer.configure({ port: next.port, lan: next.scope === "lan", trustLan });
+      else await utilityServer.stop();
+      effective = next;
+    } catch (failure) {
+      error = failure instanceof Error ? failure.message : String(failure);
+      throw failure;
+    } finally {
+      connector.setListener(effective, utilityServer.binding, error);
+      refreshTelemetryDescriptor();
+      if (wasAgentEnabled && !agentServer.status().enabled) await agentMainExecution.cleanup();
+    }
+  }
+
+  async function applyConnector(patch: object): Promise<void> {
+    const nextSaved = validateConnectorConfig({ ...saved, ...patch });
+    await listen(validateConnectorConfig({ ...effective, ...patch }));
+    await storeMain.write(connectorConfigPath, nextSaved);
+    saved = nextSaved;
+  }
+
+  /** The Telemetry window edits the same listener. */
+  async function applyTelemetrySettings(input: unknown) {
+    const current = { port: effective.port, lan: effective.scope === "lan", trustLan };
+    const next = planTelemetrySettings(current, current, input).effective;
+    trustLan = next.trustLan;
+    const edited = input as TelemetrySettingsPatch;
+    await applyConnector({
+      ...("port" in edited ? { port: next.port } : {}),
+      ...("lan" in edited ? { scope: next.lan ? "lan" : "local" } : {}),
+    });
+    await storeMain.write(telemetryConfigPath, next);
+    return utilityServer.status();
+  }
+
+  async function readSettings(): Promise<void> {
+    try {
+      saved = validateConnectorConfig(wireDecode(await storeMain.readOnce(connectorConfigPath, wireEncode(DEFAULT_CONNECTOR_CONFIG))));
+      trustLan = loadTelemetrySettings(wireDecode(await storeMain.readOnce(telemetryConfigPath, wireEncode(DEFAULT_TELEMETRY_CONFIG)))).trustLan;
+    } catch (error) {
+      console.error("[connector] using default settings:", error);
+    }
+  }
+
   /** Resolves to Agent options passed on the command line, if any. */
   function start(): Promise<AgentEnableOptions | null> {
     return queueChange(async () => {
       if (closing) return null;
+      await readSettings();
+      let startup: ReturnType<typeof agentCliStartup> = null;
       try {
-        const saved = await storeMain.readOnce(telemetryConfigPath, wireEncode(DEFAULT_TELEMETRY_CONFIG));
-        savedTelemetryConfig = loadTelemetrySettings(wireDecode(saved));
-      } catch (error) {
-        console.error("[telemetry] using default settings:", error);
-      }
-      let config = savedTelemetryConfig;
-      let agentOptions: AgentEnableOptions | null = null;
-      try {
-        const startup = agentCliStartup(process.argv);
-        if (startup) {
-          // CLI flags override the bind for this launch only; the Agent stays
-          // loopback unless separately requested.
-          config = { ...config, ...startup.listener };
-          agentOptions = startup.agent;
-        }
+        startup = agentCliStartup(process.argv);
       } catch (error) {
         console.error("[agent] invalid startup options:", error);
       }
+      const config = { ...saved, ...startup?.listener };
+      // Shown with the error if the listener cannot start.
+      effective = config;
       try {
-        await utilityServer.start(config);
-        refreshTelemetryDescriptor();
-        return agentOptions;
+        await listen(config);
+        return startup?.agent ?? null;
       } catch (error) {
-        console.error("[telemetry] listener failed to start:", error);
+        console.error("[connector] listener failed to start:", error);
         return null;
       }
     });
@@ -188,30 +237,41 @@ export function createServices(deps: ServiceDeps) {
         removeTelemetryDescriptor();
         await utilityServer.stop();
       }
-    }).catch(error => console.error("[telemetry] listener shutdown failed:", error));
+    }).catch(error => console.error("[connector] listener shutdown failed:", error));
   }
 
-  async function applyTelemetrySettings(patch: unknown) {
-    const previous = utilityServer.status().config;
-    const next = planTelemetrySettings(savedTelemetryConfig, previous, patch);
-    const wasAgentEnabled = agentServer.status().enabled;
-    try {
-      const status = await utilityServer.configure(next.effective);
-      try {
-        await storeMain.write(telemetryConfigPath, next.saved);
-        savedTelemetryConfig = next.saved;
-      } catch (error) {
-        await utilityServer.configure(previous).catch(rollbackError => {
-          console.error("[telemetry] cannot restore listener settings:", rollbackError);
-        });
-        throw error;
-      }
-      return status;
-    } finally {
-      refreshTelemetryDescriptor();
-      if (wasAgentEnabled && !agentServer.status().enabled) await agentMainExecution.cleanup();
-    }
-  }
+  connector.onState(state => broadcast("connector:state", state));
+  handleFrom("connector:state", event => { assertAgentSender(event); return connector.state(); });
+  handleFrom("connector:apply", (event, patch) => {
+    assertAgentSender(event);
+    if (closing) throw new Error("FoveaCam is closing.");
+    return queueChange(async () => { await applyConnector(patch); return connector.state(); });
+  });
+  handleFrom("connector:invoke", async (event, command) => {
+    assertAgentSender(event);
+    await connector.dispatcher.invoke(USER_NAME, command, undefined);
+  });
+
+  const logWatchers = new Map<number, () => void>();
+  handleFrom("connector:watch-log", (event, on) => {
+    assertAgentSender(event);
+    const { sender } = event, { id } = sender;
+    logWatchers.get(id)?.();
+    if (!on) return [];
+    const stop = watchLog(connector.log, batch => pushTo(sender, "connector:operations", batch));
+    logWatchers.set(id, () => { stop(); logWatchers.delete(id); });
+    sender.once("destroyed", () => logWatchers.get(id)?.());
+    return connector.log.all();
+  });
+  handleFrom("connector:export-log", async event => {
+    assertAgentSender(event);
+    const options = { defaultPath: "foveacam-connector-log.jsonl", filters: [{ name: "JSON Lines", extensions: ["jsonl"] }] };
+    const owner = BrowserWindow.fromWebContents(event.sender);
+    const result = owner ? await dialog.showSaveDialog(owner, options) : await dialog.showSaveDialog(options);
+    if (result.canceled || !result.filePath) return false;
+    await writeFile(result.filePath, connector.log.toJsonl(), "utf8");
+    return true;
+  });
 
   registerTelemetryWindowIpc({
     ipc: ipcMain,
@@ -229,5 +289,5 @@ export function createServices(deps: ServiceDeps) {
     writeClipboard: text => clipboard.writeText(text),
   });
 
-  return { agentRequests, telemetryStore: utilityServer.store, start, stop, enableAgent };
+  return { agentRequests, connector, telemetryStore: utilityServer.store, start, stop, enableAgent };
 }

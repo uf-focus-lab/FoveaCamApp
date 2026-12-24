@@ -9,6 +9,7 @@
 // MessagePort cannot cross a bridge call; ports arrive via `window.postMessage`.
 // Imports stay type-only: each preload bundle inlines this module.
 import type { SaveRunCommit, SaveRunState } from "@lib/save-run";
+import type { ConnectorConfig, ConnectorState, Operation } from "../lib/connector/types";
 import type { AgentStatus, AgentEnableOptions } from "../lib/agent/types";
 import type { OrchestratorDownReport } from "@lib/orchestrator/client";
 import type { ProbeCamera } from "@lib/orchestrator/probe";
@@ -31,6 +32,15 @@ export const bridgeInvokes = {
   enableAgent: "agent:enable",
   disableAgent: "agent:disable",
   copyAgentConnection: "agent:copy-connection",
+  getConnectorState: "connector:state",
+  /** Turn the connector on or off, or change its scope or port. Remembered. */
+  applyConnectorSettings: "connector:apply",
+  /** Run a command that takes no arguments, logged as `user`. */
+  invokeConnectorCommand: "connector:invoke",
+  /** true = the log so far, then `onConnectorOperations` pushes; false = stop. */
+  watchConnectorLog: "connector:watch-log",
+  /** Save dialog, then the whole log as JSON lines; false when cancelled. */
+  exportConnectorLog: "connector:export-log",
   getTelemetrySnapshot: "telemetry:snapshot",
   getTelemetryHistory: "telemetry:history",
   getTelemetryEntry: "telemetry:entry",
@@ -111,6 +121,9 @@ export const bridgeSends = {
 
 export const bridgeListens = {
   onAgentStatus: "agent:status",
+  onConnectorState: "connector:state",
+  /** New and changed operations, in batches; the same `seq` replaces the earlier one. */
+  onConnectorOperations: "connector:operations",
   /** Typed report (clean, killed or crash) of this window's instance going down. */
   onOrchestratorDown: "orchestrator:down",
   /** Welcome's live camera list from the enumerate-only probe. */
@@ -154,6 +167,11 @@ export interface InvokeChannels {
   "agent:enable": { args: [AgentEnableOptions]; ret: AgentStatus };
   "agent:disable": { args: []; ret: AgentStatus };
   "agent:copy-connection": { args: []; ret: void };
+  "connector:state": { args: []; ret: ConnectorState };
+  "connector:apply": { args: [patch: Partial<ConnectorConfig>]; ret: ConnectorState };
+  "connector:invoke": { args: [command: string]; ret: void };
+  "connector:watch-log": { args: [on: boolean]; ret: Operation[] };
+  "connector:export-log": { args: []; ret: boolean };
   "telemetry:snapshot": { args: []; ret: TelemetrySnapshot };
   "telemetry:history": { args: [topic: string, cursor: number | null]; ret: TelemetryHistorySummary };
   "telemetry:entry": { args: [topic: string, seq?: number]; ret: TelemetryEntry | null };
@@ -208,6 +226,8 @@ export interface SendChannels {
 /** Main→renderer pushes; value is the argument tuple. Port handoffs are not here. */
 export interface PushChannels {
   "agent:status": [AgentStatus];
+  "connector:state": [ConnectorState];
+  "connector:operations": [Operation[]];
   "orchestrator:down": [report: OrchestratorDownReport];
   "window:fullscreen": [fullscreen: boolean];
   "recorder:trigger": [];

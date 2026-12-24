@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events";
 import { AgentHttpServer } from "../electron/agent-http";
 import { UtilityHttpServer } from "../electron/utility-http";
 import { DEFAULT_TELEMETRY_CONFIG } from "../lib/telemetry/types";
+import { ConnectorHub } from "../electron/connector-hub";
 import type { AgentAdapter } from "../lib/agent/types";
 const servers: UtilityHttpServer[] = [];
 afterEach(async () => { await Promise.all(servers.splice(0).map(s => s.stop())); });
@@ -23,6 +24,7 @@ async function request(server: AgentHttpServer, path = "/agent/v1", headers: Rec
     }); req.end(body);
   });
 }
+const trusted = "/agent/v1/execute/main";
 describe("trusted local Agent HTTP boundary", () => {
   it("serves contract discovery without launching an app", async () => {
     const { server, calls } = await setup();
@@ -40,19 +42,22 @@ describe("trusted local Agent HTTP boundary", () => {
     const token=server.connection()!.token;expect(server.connection()!.url).not.toContain(token);
     await server.disable(); await server.enable();expect(server.connection()!.token).not.toBe(token);
   });
-  it("requires bearer auth and rejects DNS rebinding Host and browser Origin", async () => {
+  it("serves reads without a token and guards trusted execution by token, Host and Origin", async () => {
     const {server}=await setup();await server.enable();
-    expect((await request(server,"/agent/v1",{Authorization:""})).status).toBe(401);
-    expect((await request(server,"/agent/v1",{Host:"attacker.example"})).status).toBe(403);
-    expect((await request(server,"/agent/v1",{Origin:"https://attacker.example"})).status).toBe(403);
+    expect((await request(server,"/agent/v1",{Authorization:"",Origin:"https://anywhere.example"})).status).toBe(200);
+    for (const path of [trusted, "/agent/v1/instances/immutable-1/request"]) {
+      expect((await request(server,path,{Authorization:""})).status).toBe(401);
+      expect((await request(server,path,{Host:"attacker.example"})).status).toBe(403);
+      expect((await request(server,path,{Origin:"https://attacker.example"})).status).toBe(403);
+    }
     expect((await request(server,"/agent/v1?token=bad")).status).toBe(400);
     expect((await request(server)).status).toBe(200);
   });
-  it("permits only explicit origins and explicit LAN mode", async () => {
+  it("permits only explicit origins for trusted execution, and explicit LAN mode", async () => {
     const {server}=await setup(true);await server.enable({lan:true,allowedOrigins:["https://trusted.example"]});
     expect(server.status().host).toBe("0.0.0.0");expect(server.status().lan).toBe(true);
-    expect((await request(server,"/agent/v1",{Origin:"https://trusted.example"})).status).toBe(200);
-    expect((await request(server,"/agent/v1",{Origin:"null"})).status).toBe(403);
+    expect((await request(server,trusted,{Origin:"https://trusted.example"})).status).toBe(404);
+    expect((await request(server,trusted,{Origin:"null"})).status).toBe(403);
   });
   it("reads discovery passively and rejects stale instances instead of retargeting", async () => {
     const {server,calls}=await setup();await server.enable();
@@ -71,7 +76,7 @@ describe("SSE backpressure lifecycle", () => {
     vi.useFakeTimers();
     try {
       const adapter: AgentAdapter = { apps: () => [], instances: () => [{id:"one",phase:"live"}], request: async () => ({sequence:3,gap:false,events:[{n:1},{n:2},{n:3}]}) };
-      const server = new AgentHttpServer(adapter, () => ({ host: "127.0.0.1", port: 1234, lan: false }));
+      const server = new AgentHttpServer(adapter, () => ({ host: "127.0.0.1", port: 1234, lan: false }), new ConnectorHub());
       const req = new EventEmitter();
       const res = Object.assign(new EventEmitter(), {writeHead:vi.fn(),write:vi.fn().mockReturnValueOnce(true).mockReturnValue(false),end:vi.fn(),destroyed:false,writableEnded:false});
       (server as any).stream("one",req,res);
