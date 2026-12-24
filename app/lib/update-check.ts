@@ -113,11 +113,16 @@ export function automaticCheckOn(config: { update_check?: unknown } | undefined,
   return typeof config?.update_check === "boolean" ? config.update_check : !agentLaunch;
 }
 
-/** Runs `check` shortly after start and then daily; returns the stop function. */
-export function scheduleChecks(check: () => void): () => void {
+/** Asks shortly after start and then daily. The returned stop function also drops the
+ *  answer to a request already in flight. */
+export function scheduleChecks(ask: () => Promise<UpdateResult>, apply: (result: UpdateResult) => void): () => void {
+  let stopped = false;
   let timer = setTimeout(function run() {
-    check();
+    void ask().then((result) => { if (!stopped) apply(result); });
     timer = setTimeout(run, CHECK_INTERVAL_MS);
   }, FIRST_CHECK_MS);
-  return () => clearTimeout(timer);
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
 }

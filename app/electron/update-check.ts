@@ -20,17 +20,14 @@ export function createUpdateCheck({ storeMain }: { storeMain: StoreMain }) {
   const ask = createUpdateChecker(app.getVersion());
   let available: AvailableUpdate | null = null;
 
-  async function check(): Promise<UpdateResult> {
-    const result = await ask();
-    if (result.kind !== "unreachable") {
-      available = result.kind === "newer" ? { version: result.version, url: result.url } : null;
-      broadcast("update:available", available);
-    }
-    return result;
+  function apply(result: UpdateResult): void {
+    if (result.kind === "unreachable") return;
+    available = result.kind === "newer" ? { version: result.version, url: result.url } : null;
+    broadcast("update:available", available);
   }
 
   async function openPage(): Promise<void> {
-    if (available && isReleasePage(available.url)) await shell.openExternal(available.url);
+    if (available && isReleasePage(available.url)) await shell.openExternal(new URL(available.url).href);
   }
   handle("update:get", () => available);
   handle("update:open", openPage);
@@ -42,13 +39,14 @@ export function createUpdateCheck({ storeMain }: { storeMain: StoreMain }) {
     let stop: (() => void) | null = null;
     await storeMain.watch<{ update_check?: unknown }>(APP_CONFIG_PATH, {}, (config) => {
       const on = automaticCheckOn(config, agentLaunch);
-      if (on) stop ??= scheduleChecks(() => void check());
+      if (on) stop ??= scheduleChecks(ask, apply);
       else { stop?.(); stop = null; }
     });
   }
 
   async function checkNow(): Promise<void> {
-    const result = await check();
+    const result = await ask();
+    apply(result);
     if (result.kind === "newer") {
       const { response } = await dialog.showMessageBox({
         message: `FoveaCam Duo ${result.version} is available`,

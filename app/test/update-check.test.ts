@@ -113,8 +113,8 @@ describe("schedule", () => {
   afterEach(() => void vi.useRealTimers());
 
   it("checks after the start delay, then daily, until stopped", () => {
-    const check = vi.fn();
-    const stop = scheduleChecks(check);
+    const check = vi.fn(async () => ({ kind: "current" as const }));
+    const stop = scheduleChecks(check, vi.fn());
     vi.advanceTimersByTime(FIRST_CHECK_MS - 1);
     expect(check).toHaveBeenCalledTimes(0);
     vi.advanceTimersByTime(1);
@@ -124,5 +124,20 @@ describe("schedule", () => {
     stop();
     vi.advanceTimersByTime(CHECK_INTERVAL_MS * 2);
     expect(check).toHaveBeenCalledTimes(3);
+  });
+
+  it("applies an answer unless stopped while waiting for it", async () => {
+    const result = { kind: "newer", version: "4.4.0", url: page("v4.4.0") } as const;
+    for (const stopped of [false, true]) {
+      const answered = Promise.withResolvers<typeof result>();
+      const apply = vi.fn();
+      const stop = scheduleChecks(() => answered.promise, apply);
+      vi.advanceTimersByTime(FIRST_CHECK_MS);
+      if (stopped) stop();
+      answered.resolve(result);
+      await answered.promise;
+      expect(apply.mock.calls).toEqual(stopped ? [] : [[result]]);
+      stop();
+    }
   });
 });

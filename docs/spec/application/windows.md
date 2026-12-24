@@ -211,7 +211,8 @@ Sources: `app/lib/update-check.ts` (rules), `app/electron/update-check.ts` (MAIN
 The packaged app asks GitHub for the latest release 15 s after start and then every
 24 h. A dev run never asks. A launch with `--agent-api` asks only when
 `["config"].update_check` is stored as `true`; otherwise unset means on. Turning the
-setting off stops the timer; the menu's **Check for Updates…** works either way.
+setting off stops the timer and drops an answer still on its way; the menu's
+**Check for Updates…** works either way.
 
 What leaves the machine is one unauthenticated request, with no body, token, cookie,
 machine or user identifier:
