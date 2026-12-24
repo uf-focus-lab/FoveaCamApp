@@ -14,11 +14,14 @@ const button = useTemplateRef<HTMLButtonElement>("button");
 const icon = useTemplateRef<HTMLElement>("icon");
 
 const PULSE_MS = 260;
+/** Steady traffic beats once a second instead of throbbing. */
+const PULSE_GAP_MS = 1000;
 const stillness = matchMedia("(prefers-reduced-motion: reduce)");
-let pulse: Animation | undefined;
+let lastPulse = -Infinity;
 watch(() => state.value.lastTrafficAt, (at) => {
-  if (!at || stillness.matches || pulse?.playState === "running") return;
-  pulse = icon.value?.animate([{ transform: "scale(1.35)" }, { transform: "none" }], { duration: PULSE_MS, easing: "ease-out" });
+  if (!at || stillness.matches || performance.now() - lastPulse < PULSE_GAP_MS) return;
+  lastPulse = performance.now();
+  icon.value?.animate([{ transform: "scale(1.35)" }, { transform: "none" }], { duration: PULSE_MS, easing: "ease-out" });
 });
 </script>
 

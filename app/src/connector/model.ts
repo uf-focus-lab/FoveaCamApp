@@ -60,6 +60,11 @@ export function lastOperationOf(log: readonly Operation[], name: string): Operat
   return log.findLast(operation => involves(operation, name));
 }
 
+/** That operation from one participant's side: `→` it called, `←` it was called. */
+export function seenBy({ who, command }: Operation, name: string): { arrow: "→" | "←"; command: string } {
+  return who === name ? { arrow: "→", command } : { arrow: "←", command: command.slice(name.length + 1) };
+}
+
 /** Everyone the log can be filtered by: providers now connected, then callers seen. */
 export function participants({ apps, peers }: ConnectorState, log: readonly Operation[]): string[] {
   return [...new Set([...peers, ...apps].map(({ name }) => name).concat(log.map(({ who }) => who)))];

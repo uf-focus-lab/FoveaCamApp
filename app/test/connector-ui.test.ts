@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ConnectorPeer, ConnectorState, Operation } from "@lib/connector/types";
 import { LOG_CAPACITY } from "@lib/connector/log";
 import {
-  commandGroups, connectUrls, formatDuration, formatElapsed, involves, lastOperationOf, mergeOperations, NO_CONNECTOR, participants, plugGlyph,
+  commandGroups, connectUrls, formatDuration, formatElapsed, involves, lastOperationOf, mergeOperations, NO_CONNECTOR, participants, plugGlyph, seenBy,
 } from "@src/connector/model";
 
 const peer = (name: string, commands: ConnectorPeer["commands"] = []): ConnectorPeer =>
@@ -63,6 +63,12 @@ describe("operation log", () => {
     expect(["mirror-link", "strip", "str"].map(name => involves(call, name))).toEqual([true, true, false]);
     expect(lastOperationOf([call, operation(2, { who: "agent", command: "agent:execute" })], "strip")).toBe(call);
     expect(participants(state({ peers: [peer("strip")] }), [call, operation(2, { who: "agent" })])).toEqual(["strip", "mirror-link", "agent"]);
+  });
+
+  it("tells what a participant called from what was called on it", () => {
+    const call = operation(1, { who: "mirror-link", command: "strip.describe" });
+    expect(seenBy(call, "mirror-link")).toEqual({ arrow: "→", command: "strip.describe" });
+    expect(seenBy(call, "strip")).toEqual({ arrow: "←", command: "describe" });
   });
 
   it("formats durations", () => {

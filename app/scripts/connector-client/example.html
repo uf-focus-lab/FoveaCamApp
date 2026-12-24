@@ -14,15 +14,15 @@
   <input id="url" size="36" value="ws://127.0.0.1:17420/connect" aria-label="URL">
   <button id="connect">Connect</button>
 </fieldset>
-<fieldset><legend>Strip</legend>
+<fieldset><legend>Strip <span id="strip-link" title="Not connected">○</span></legend>
   <output id="pattern">off</output>
-  <input id="command" size="28" value="mirror-link.captureSample" list="commands" aria-label="Capture command">
+  <input id="command" size="28" value="mirror-link.captureSample" list="commands" aria-label="Capture command" title="Capture command">
   <datalist id="commands"></datalist>
-  <input id="args" size="24" value="{}" aria-label="Arguments, JSON">
-  <input id="count" type="number" min="1" value="10" aria-label="Patterns">
+  <input id="args" size="24" value="{}" aria-label="Arguments, JSON" title="Arguments, JSON">
+  <input id="count" type="number" min="1" value="10" aria-label="Patterns" title="Patterns">
   <button id="run">Run</button><button id="cancel" disabled>Stop</button>
 </fieldset>
-<fieldset><legend>Platform</legend>
+<fieldset><legend>Platform <span id="platform-link" title="Not connected">○</span></legend>
   <output id="pose">pan 0.0 tilt 0.0</output>
 </fieldset>
 <pre id="log"></pre>
@@ -89,8 +89,9 @@
       },
     });
     for (const client of [strip, platform]) {
-      client.on("open", () => log(`${client.options.name} connected`));
-      client.on("close", ({ replaced }) => log(`${client.options.name} ${replaced ? "replaced" : "disconnected"}`));
+      const link = (mark, title) => Object.assign($(`${client.options.name}-link`), { textContent: mark, title });
+      client.on("open", () => { link("●", "Connected"); log(`${client.options.name} connected`); });
+      client.on("close", ({ replaced }) => { link("○", "Not connected"); log(`${client.options.name} ${replaced ? "replaced" : "disconnected"}`); });
       client.on("fault", ({ code, message }) => log(`${client.options.name} ${code}: ${message}`));
     }
     strip.on("commands", peers => {

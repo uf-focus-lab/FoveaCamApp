@@ -9,7 +9,7 @@ const props = withDefaults(defineProps<{
   text?: string;
   copy?: () => Promise<unknown>;
   disabled?: boolean;
-}>(), { icon: "link" });
+}>(), { icon: "copy" });
 
 const outcome = ref<"check" | "warning">();
 let timer: ReturnType<typeof setTimeout> | undefined;

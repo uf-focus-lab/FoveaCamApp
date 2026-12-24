@@ -59,6 +59,9 @@ export function installConnectorFixture(bridge: FoveaBridge, name: string | null
   let agent: AgentStatus = { enabled: false, host: null, port: null, lan: false, connections: 0 };
   let watching = false;
   const operations = state.peers.length ? sampleOperations(scenario === "one" ? 5 : 320) : [];
+  if (scenario === "agent") operations.push(
+    { seq: 1, t: Date.now() - 9000, who: "agent", command: "agent:launch", args: { app: "mirror-link" }, status: "ok", durationMs: 2140, result: null },
+    { seq: 2, t: Date.now() - 4000, who: "agent", command: "controller.status", args: null, status: "ok", durationMs: 3, result: { connected: false } });
   const listeners = {
     state: new Set<(state: ConnectorState) => void>(), log: new Set<(batch: Operation[]) => void>(), agent: new Set<(status: AgentStatus) => void>(),
   };
