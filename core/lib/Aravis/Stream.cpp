@@ -47,8 +47,7 @@ void Stream::start() {
       camera->get(), ARV_ACQUISITION_MODE_CONTINUOUS, &Error::error);
   Error::check("arv_camera_set_acquisition_mode");
   camera->refresh_frame_exposure();
-  arv_camera_start_acquisition(camera->get(), &Error::error);
-  Error::check("arv_camera_start_acquisition");
+  camera->start_acquisition();
   stream = std::move(created);
 }
 
@@ -56,8 +55,7 @@ void Stream::stop() {
   if (!stream)
     return;
   const auto stopping = std::move(stream);
-  arv_camera_stop_acquisition(camera->get(), &Error::error);
-  Error::check("arv_camera_stop_acquisition");
+  camera->stop_acquisition();
 }
 
 void Stream::addBufferTap(BufferTap *tap) {

@@ -153,26 +153,22 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   shape leaves the range. Its turns blend rather than being commanded. An update
   is checked with the shape where the sample sits and
   where its coast ends. During a tour an update is bound late: the tour keeps
-  its timing and triggers, and the sample is applied from the next splice to
-  every planned piece on that track and to the visits the tour plans next; a
-  planned landing keeps its time only where the moved track still fits. A
+  its timing and triggers, and the sample moves the visits not yet left for,
+  planned and to come. A
   binding refits the queues from its splice to their depth; it takes at most
   a third of the planner thread, its refill included, and samples arriving
   sooner supersede the one waiting (rig runs 33/34: a tracked strip fed at
   60 Hz beside a ring and a fixed strip bound every sample, 63 replans/s, and
-  starved the planner). Inside
-  a window only the velocity changes; the position applies when it closes;
-  that track, the old position at the new velocity, is checked with the
-  shape drawn on it like a sample, and one that would leave the range keeps
-  the previous track until the window closes. A
-  sample the lane cannot take up where nothing of it is drawn yet is held
-  back (the lane keeps the sample before it), and so is one that would land
-  the lane on its track only after it leaves it, or move the landing of a
-  drawn window aimed elsewhere past its open: the transfer leaving departs from the path it was
-  planned on, and a window opens landed (simulated rig, tracked object beside
-  a ring and a fixed strip: a sample inside the object's 2 ms window crossed
-  the strip's departure and faulted Accuracy, or turned it into a blend of
-  up to 1.7 s); a transfer onto a track that
+  starved the planner). A sample never alters a window that is open or
+  opens before the splice (about 8 ms ahead): it moves the next visit. The one the
+  lane is on its way to takes it only where it still lands when it was to; a
+  later visit may use its whole gap, or, where the target jumped too far for that,
+  land inside its own window, which its residual then shows. A window aimed
+  elsewhere always opens landed: a sample that would delay it goes behind it. For
+  a request on a followed track only the window open at the splice is left
+  alone. Simulated strips and objects on a 60 Hz track fly samples 40-45 ms old
+  at the median and 54 ms at most; lines on a target at 1280 px/s about 10 ms
+  staler than when a sample could cut into a window (sim 98); a transfer onto a track that
   moved more than it can follow lands later from where the lane is; a shape
   the lane still cannot follow draws on a frame moving at half the track's
   speed, down to still, coasting no longer than the track. Before any of
@@ -187,10 +183,11 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   slowing these put in is never held back, which would only undo it. A visit on a track with no sample yet is checked
   with the track still at the wide camera's centre and waits for the first
   sample, which brings it into the tour. Each exposure on a track reports
-  the latest sample bound before the
-  window's middle (direction there and age). `residualRad`
-  on a modelled lane compares the modelled mirror with the path planned when it
-  was sent.
+  the sample it was drawn on (direction at the window's middle and age).
+- `residualRad` on a modelled lane compares the modelled mirror over the window
+  with the path asked for: a visit's shape on the sample it was drawn on, so a
+  visit replanned off its line shows it. A scan edited live is compared with the
+  plan that blends between its edits.
 - Brakes: no accepted segment commands outside the range or lets the
   controller's underrun or halt brake (shaped lifted, capped baseline) rest
   outside it, and a blend's modelled mirror stays inside it too, as does a
@@ -505,7 +502,7 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   likely still reading out. Probe `unpaced` counts them.
 - A reported `Ok` record on a lane that inverts its mirror record turns
   `OffPath` when the guard clamped its command; how far the modelled mirror
-  leaves its planned path is the record's residual, never a status;
+  leaves its path is the record's residual, never a status;
   a window that overlaps a time its lane was off its plan (from a resync to
   the restart's first command) is `OffPath` on any lane. A resync withdraws
   the lane's tour triggers that can still be withdrawn. A recalibration's
@@ -521,7 +518,7 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   the queue still settles it once.
 - Records report per eye the sweep tolerance (`sweepToleranceD`), the size
   flown as a part of the size asked (`reach`) and the modelled mirror's largest
-  departure from its planned path in the window (`residualRad`; null without a
+  departure from the path asked for in the window (`residualRad`; null without a
   mirror record).
 - A skipped visit gives one record with status `Skipped`, `reason`
   `"deadline"`, no trigger, and `plannedOpenUs` at the boundary it would have

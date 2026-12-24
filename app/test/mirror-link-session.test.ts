@@ -2482,6 +2482,19 @@ describe("accessory commands", () => {
     expect(await edited).toMatchObject({ flying: false });
   });
 
+  it("hears a cancel that arrives while it writes camera registers", async () => {
+    const h = await harness();
+    const call = new AbortController();
+    const { reconfigure } = h.triple.leases.R;
+    h.triple.leases.R.reconfigure = async (fn) => {
+      setImmediate(() => call.abort(Object.assign(new Error("gone"), { code: "cancelled" })));
+      return reconfigure(fn);
+    };
+    expect(await invoke(h, "startScan", undefined, call.signal).catch(e => e.code)).toBe("cancelled");
+    expect(h.triple.leases.L.camera.features.TriggerMode).toBe("Off");
+    expect(h.tele.scan ?? null).toBeNull();
+  });
+
   it("stops the scan it started when its call is cancelled after the mirrors moved", async () => {
     const h = await harness();
     const { reconfigure } = h.triple.leases.R;
@@ -2492,8 +2505,7 @@ describe("accessory commands", () => {
     };
     const call = new AbortController();
     const starting = invoke(h, "startScan", undefined, call.signal).catch(e => e.code);
-    await settle(30);
-    expect(ctl.motion.exposes.length).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(ctl.motion.exposes.length).toBeGreaterThan(0));
     const follows = ctl.motion.follows.length;
     call.abort(Object.assign(new Error("gone"), { code: "cancelled" }));
     gain.open();

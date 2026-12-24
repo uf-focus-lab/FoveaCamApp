@@ -248,8 +248,8 @@ struct EyeExposure {
   double sweepToleranceD = 0;
   // The size drawn, as a part of the size asked for.
   double reach = 1;
-  // The modelled mirror's largest departure from the path planned over the
-  // window; negative: not modelled.
+  // The modelled mirror's largest departure over the window from the path a
+  // visit was asked to draw, or else from the plan; negative: not modelled.
   double residualD = -1, residualRad = -1;
   bool intended = false;
   Vec2 intendedAngle, intendedVolts;

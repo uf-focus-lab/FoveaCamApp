@@ -1486,96 +1486,100 @@ void Lane::hold(uint64_t at) {
   schedule(Piece::stopping(at, this->at(t)));
 }
 
-void Lane::retrack(const Track &measured, uint64_t at) {
+std::optional<uint64_t> Lane::retrack(const Track &measured, uint64_t at) {
   at = primedFrom(at);
-  // A sample is held back where it would move the landing of a drawn window
-  // aimed elsewhere past its open.
+  const auto follows = [&](const Piece &p) {
+    return p.ref.target.kind == Target::Kind::Track && p.ref.target.track.id == measured.id;
+  };
+  // It moves the first visit the lane can still land in, and those after it.
   const std::vector<Piece> kept = pieces_;
-  const std::vector<bool> landed = landedWindows(at, measured.id);
-  const size_t i = active(double(at));
-  bool moved = false;
-  for (size_t j = i + 1; j < pieces_.size(); j++) {
-    Target &t = pieces_[j].ref.target;
-    if (t.kind == Target::Kind::Track && t.track.id == measured.id) {
-      t.track = measured;
+  for (;;) {
+    bool moved = relanded(measured, at);
+    if (!moved)
+      at = behindWindow(at);
+    const size_t i = active(double(at));
+    for (size_t j = pieces_[i].begin_us == at ? i : i + 1; j < pieces_.size(); j++)
+      if (follows(pieces_[j])) {
+        pieces_[j].ref.target.track = measured;
+        moved = true;
+      }
+    if (pieces_[i].begin_us < at && i + 1 == pieces_.size() && follows(pieces_[i])) {
+      Piece now = Piece::onto(at, pieces_[i].ref);
+      now.ref.target.track = measured;
+      insert(now);
       moved = true;
     }
+    if (!moved)
+      return {};
+    unprimeFrom(at);
+    const std::optional<uint64_t> late = missedVisit(at, measured.id);
+    if (!late)
+      return at;
+    pieces_ = kept;
+    holds_++;
+    at = *late;
   }
-  const Piece current = pieces_[i];
-  const Target &target = current.ref.target;
-  if (target.kind == Target::Kind::Track && target.track.id == measured.id) {
-    const Window *exposure = nullptr;
-    for (const Window &w : windows_)
-      if (w.contains(at))
-        exposure = &w;
-    TrackUpdate u = update(target.track, measured, at, exposure);
-    // The window's hybrid, its old position at the new velocity, brakes
-    // within the range too; one that cannot keeps the old track.
-    if (u.deferred && coast(u.now, current.ref.shape) != Fault::None)
-      u.now = target.track;
-    const uint64_t next =
-        i + 1 < pieces_.size() ? pieces_[i + 1].begin_us : UINT64_MAX;
-    const uint64_t land = current.begin_us + current.transfer_us;
-    Piece now = Piece::landing(at, current.ref, uint32_t(land > at ? land - at : 0));
-    now.sized = current.sized && land > at;
-    now.ref.target.track = u.now;
-    // A model lane keeps the landing only where the moved track still fits.
-    if (model_ && now.sized && !transferFits(now.ref, at, now.transfer_us))
-      now.sized = false;
-    // Nor does it land on the track after leaving it: the transfer leaving
-    // departs from the path it was planned on.
-    uint64_t leaves = UINT64_MAX;
-    for (size_t j = i + 1; j < pieces_.size() && leaves == UINT64_MAX; j++) {
-      const Target &t = pieces_[j].ref.target;
-      if (t.kind != Target::Kind::Track || t.track.id != measured.id)
-        leaves = pieces_[j].begin_us;
-    }
-    if (model_ && !now.sized && leaves != UINT64_MAX &&
-        (leaves <= at ||
-         !blendFits(now.ref, at, preceding(double(at)), uint32_t(leaves - at)))) {
-      pieces_ = kept;
-      holds_++;
-      return;
-    }
-    insert(now);
-    if (u.deferred && u.later_us < next) {
-      Piece later = Piece::onto(u.later_us, current.ref);
-      later.ref.target.track = u.later;
-      insert(later);
-    }
-    moved = true;
-  }
-  if (!moved)
-    return;
-  unprimeFrom(at + 1);
-  // A planned landing keeps its time only where it still fits after the
-  // moved pieces before it.
-  if (model_)
-    for (size_t j = 1; j < pieces_.size(); j++) {
-      Piece &p = pieces_[j];
-      if (p.begin_us > at && p.sized && !transferFits(p.ref, p.begin_us, p.transfer_us)) {
-        p.sized = false;
-        unprimeFrom(p.begin_us);
-      }
-    }
-  const std::vector<bool> after = landedWindows(at, measured.id);
-  for (size_t k = 0; k < landed.size(); k++)
-    if (landed[k] && !after[k]) {
-      pieces_ = kept;
-      holds_++;
-      return;
-    }
 }
 
-std::vector<bool> Lane::landedWindows(uint64_t after, uint32_t track) {
-  std::vector<bool> landed;
+bool Lane::relanded(const Track &measured, uint64_t at) {
+  const Piece p = pieces_[active(double(at))];
+  const uint64_t land = p.begin_us + p.transfer_us;
+  if (!model_ || !p.sized || p.begin_us == at || land <= at ||
+      p.ref.target.kind != Target::Kind::Track || p.ref.target.track.id != measured.id)
+    return false;
   for (const Window &w : windows_)
-    if (w.open_us > after) {
-      const Target &t = following(w.open_us).target;
-      const bool aimed = t.kind == Target::Kind::Track && t.track.id == track;
-      landed.push_back(!aimed && landing(double(w.open_us)) <= w.open_us);
-    }
-  return landed;
+    if (w.contains(at))
+      return false;
+  Piece now = Piece::landing(at, p.ref, uint32_t(land - at));
+  now.sized = true;
+  now.ref.target.track = measured;
+  if (!transferFits(now.ref, at, now.transfer_us))
+    return false;
+  insert(now);
+  return true;
+}
+
+std::optional<uint64_t> Lane::missedVisit(uint64_t from, uint32_t track) {
+  if (!model_)
+    return {};
+  for (size_t j = 1; j < pieces_.size(); j++) {
+    const Piece p = pieces_[j];
+    if (p.begin_us < from || !p.sized || transferFits(p.ref, p.begin_us, p.transfer_us))
+      continue;
+    const auto w = std::find_if(windows_.begin(), windows_.end(),
+                                [&](const Window &w) { return w.close_us > p.begin_us; });
+    if (w == windows_.end())
+      continue;
+    // The whole gap, or on the track that moved, the first eighth of the
+    // window it can land by.
+    uint64_t land = std::max(w->open_us, p.begin_us + p.transfer_us);
+    const uint64_t last = p.ref.target.kind == Target::Kind::Track && p.ref.target.track.id == track
+                              ? w->close_us - 1
+                              : w->open_us;
+    while (land <= last && !transferFits(p.ref, p.begin_us, uint32_t(land - p.begin_us)))
+      land += (w->close_us - w->open_us) / 8 + 1;
+    if (land > last)
+      return w->close_us;
+    pieces_[j].transfer_us = uint32_t(land - p.begin_us);
+    unprimeFrom(p.begin_us);
+  }
+  return {};
+}
+
+uint64_t Lane::behindWindow(uint64_t at) const {
+  const size_t i = active(double(at));
+  const Piece &p = pieces_[i];
+  if (p.begin_us == at)
+    return at;
+  // A visit's piece flies to its one window; any other piece runs on through
+  // windows opening whenever they were asked for.
+  const uint64_t committed = !p.sized                  ? at + 1
+                             : i + 1 < pieces_.size() ? pieces_[i + 1].begin_us
+                                                      : UINT64_MAX;
+  for (const Window &w : windows_)
+    if (w.close_us > at && w.open_us < committed)
+      return w.close_us;
+  return at;
 }
 
 void Lane::expose(Window w) {

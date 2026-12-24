@@ -26,17 +26,4 @@ struct Track {
   Vec2 at(double t_us) const;
 };
 
-// A measurement arriving at `splice_us`. Outside an exposure it replaces the
-// track. During one, only the velocity changes at the splice; the measured
-// position and distance apply when the exposure closes.
-struct TrackUpdate {
-  Track now;
-  bool deferred = false;
-  Track later;
-  uint64_t later_us = 0;
-};
-
-TrackUpdate update(const Track &current, const Track &measured,
-                   uint64_t splice_us, const Window *exposure);
-
 } // namespace Motion

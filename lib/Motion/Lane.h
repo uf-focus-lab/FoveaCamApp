@@ -203,12 +203,15 @@ public:
   Fault visit(const Reference &ref, uint64_t leave_us, uint64_t land_us);
   // Brake to rest.
   void hold(uint64_t at_us);
-  // Apply a measurement to every piece following track `measured.id`,
-  // deferring its position while an exposure window is open.
-  void retrack(const Track &measured, uint64_t at_us);
+  // Apply a measurement to every piece following track `measured.id`, from
+  // the first visit that still lands on it: the one the lane is on its way to
+  // only when it lands as planned, never one whose window is open. Returns
+  // when it applies from; none where nothing following the track is left to
+  // move.
+  std::optional<uint64_t> retrack(const Track &measured, uint64_t at_us);
 
-  // Exposure windows in command time: exposed fitting tolerance and the
-  // velocity-only track rule apply inside them.
+  // Exposure windows in command time: the exposed fitting tolerance applies
+  // inside them, and a track sample goes behind them.
   void expose(Window w);
   void unexpose(uint64_t from_us);
   // Drop the pieces planned to begin after `after_us`, which is planned
@@ -235,9 +238,6 @@ public:
   // segments of a row's end, between the turn's corners: it leaves at the
   // next row's start. Other transfers are left where they are.
   uint64_t landed(uint64_t at_us);
-  // For each window opening after `after_us`, whether the lane has landed
-  // when it opens, on anything but track `track`.
-  std::vector<bool> landedWindows(uint64_t after_us, uint32_t track);
   // The reference the lane follows at `at_us`.
   const Reference &following(uint64_t at_us);
   // Give `ref` the closest shape this lane's limits draw in the time asked
@@ -324,7 +324,7 @@ public:
   uint64_t relands() const { return relands_; }
   // Times a shape on a track too fast for the lane drew on a slower frame.
   uint64_t slows() const { return slows_; }
-  // Track samples held back because the lane could not take them up.
+  // Visits a track sample went behind because they could not have landed.
   uint64_t holds() const { return holds_; }
   // Gives this copy its own caches, so it can plan on another thread.
   void isolate();
@@ -385,6 +385,17 @@ private:
   };
 
   size_t active(double t_us) const;
+  // `at_us`, or the close of the window open then or that the visit active
+  // then has left for.
+  uint64_t behindWindow(uint64_t at_us) const;
+  // Whether the visit the lane is on its way to at `at_us` takes `measured` up
+  // and still lands when it was to.
+  bool relanded(const Track &measured, uint64_t at_us);
+  // The window close of the first visit leaving from `from_us` on that lands
+  // too late. One that lands later than planned takes the whole gap before its
+  // window; one on `track`, a jump too far for that gap, as much of the window
+  // as it needs.
+  std::optional<uint64_t> missedVisit(uint64_t from_us, uint32_t track);
   // `at_us`, no earlier than the plan can change, with the plan primed to it.
   uint64_t primedFrom(uint64_t at_us);
   // A fit that cannot go on from the tail fits the last segment not yet

@@ -69,9 +69,8 @@ static void shapedCoast() {
 }
 
 // A lane following a track inside a window takes a sample measured farther
-// in and faster: the sample's own coast brakes within the range, but the
-// hybrid the lane keeps until the window closes, the old position at the
-// new velocity, must brake within it too.
+// in and faster: it flies the old track to the window's close, and stays
+// within the range from there.
 static void windowSample() {
   Lane lane(rigConfig(0, true));
   const double range = lane.config().limits.range_d;
@@ -87,8 +86,7 @@ static void windowSample() {
   Track fast = heading(moving.at(double(measured)) - Vec2{0.02, 0}, {0.5, 0}, measured);
   fast.max_age_us = 1'000'000;
   EXPECT(lane.coast(fast) == Fault::None);
-  EXPECT(farthest(lane, update(moving, fast, splice, &w).now, {}) > range);
-  lane.retrack(fast, splice);
+  EXPECT(lane.retrack(fast, splice) == w.close_us);
   Fault f = Fault::None;
   double worst = 0;
   for (uint64_t t = T0 + 50'977; t < T0 + 500'000 && f == Fault::None; t += 977) {

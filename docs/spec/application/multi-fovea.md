@@ -184,7 +184,9 @@ to the planner. The wide camera is not triggered, so `C` is not set.
 A fixed target aims at its angles and its vergence distance. A tracked
 target aims at a planner track fed natively: the tracker's `trackOut(key)`
 port feeds that target's IMM brick, and the brick's `motion_out` feeds the
-track through `lease.attachTrackSource`. No JS runs per tracker result. The
+track through `lease.attachTrackSource`. No JS runs per tracker result. A
+result moves the next visit the mirrors have not left for, never the one they fly:
+a strip's row is drawn whole on one sample. The
 brick maps the filtered center through the wide pinhole (the same angles as
 the wide view) and adds the aim offset, the vergence distance and the
 target's age limit and speed limit. The session re-sends these parameters
