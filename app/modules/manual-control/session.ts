@@ -373,7 +373,7 @@ export default function manualControlSession(
       controller: activeController,
       motion: () => motion?.lease ?? null,
       expose: exposePairs,
-      poseReady: () => motion?.calibrated ?? false,
+      poseReady: () => !!motion?.calibrated && !motion.halted,
       intent: () => s.state.trigger_sync,
       now,
       publish: patch => s.telemetry(patch),

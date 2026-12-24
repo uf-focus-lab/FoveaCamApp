@@ -70,6 +70,7 @@ const h = vi.hoisted(() => {
     createImm,
     triple: {} as unknown,
     expose: null as ((request: unknown) => () => void) | null,
+    poseReady: null as null | (() => boolean),
   };
 });
 
@@ -91,8 +92,9 @@ vi.mock("@orchestrator/anaglyph-style", () => ({
   subscribeAnaglyphStyle: () => () => {},
 }));
 vi.mock("@orchestrator/trigger-sync", () => ({
-  createTriggerSync: (opts: { expose: (request: unknown) => () => void }) => {
+  createTriggerSync: (opts: { poseReady: () => boolean; expose: (request: unknown) => () => void }) => {
     h.expose = opts.expose;
+    h.poseReady = opts.poseReady;
     return {
       engaged: false,
       minIntervalMs: null,
@@ -394,6 +396,7 @@ it("shows halted while the output is off and the next drag follows the tracks ag
   await flush();
   expect(motion.follow).not.toHaveBeenCalled();
   expect(telemetry.fault).toMatchObject({ kind: "halted", state: "fault", text: "halted" });
+  expect(h.poseReady!()).toBe(false);
 
   await node.operator(true);
   await flush();

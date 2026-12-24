@@ -1050,7 +1050,7 @@ export default function disparityScopeSession(
       controller: activeController,
       motion: () => motion?.lease ?? null,
       expose: exposePairs,
-      poseReady: calibrated,
+      poseReady: () => calibrated() && !motion?.halted,
       intent: () => s.state.trigger_sync,
       now,
       publish: patch => s.telemetry(patch),

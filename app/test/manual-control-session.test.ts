@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   pending: null as null | (() => void),
   pipe: () => ({ pipeId: "p", retire: () => {}, retune: () => {} }),
   expose: null as null | ((request: unknown) => () => void),
+  poseReady: null as null | (() => boolean),
 }));
 
 const CALIBRATION = { id: "steered", eyeModels: ["identity", "identity"] };
@@ -32,8 +33,9 @@ vi.mock("@orchestrator/calibration", () => ({
   },
 }));
 vi.mock("@orchestrator/trigger-sync", () => ({
-  createTriggerSync: (opts: { expose: (request: unknown) => () => void }) => {
+  createTriggerSync: (opts: { poseReady: () => boolean; expose: (request: unknown) => () => void }) => {
     h.expose = opts.expose;
+    h.poseReady = opts.poseReady;
     return { tick: () => {}, setActive: () => {}, stop: async () => {} };
   },
 }));
@@ -245,6 +247,7 @@ describe("manual-control actuation", () => {
     await flush();
     expect(motion().follow).not.toHaveBeenCalled();
     expect(telemetry.motion_status).toMatchObject({ kind: "halted", state: "fault", text: "halted" });
+    expect(h.poseReady!()).toBe(false);
     await node.operator(true);
     await flush();
     expect(motion().follow).not.toHaveBeenCalled();

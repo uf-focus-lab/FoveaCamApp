@@ -649,7 +649,10 @@ window.addEventListener("keydown", (e) => {
     content: "⟂ ";
   }
   &.halted {
-    color: var(--danger);
+    display: flex;
+    align-items: center;
+    gap: 0.4em;
+    color: var(--danger-text);
     pointer-events: auto;
   }
 }
