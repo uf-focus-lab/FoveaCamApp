@@ -130,7 +130,9 @@ describe("multi-fovea tour on the motion lease", () => {
     const eyes = { left: { reach: 1, residualRad: 1e-5 }, right: { reach: .94, residualRad: 4e-4 } };
     lease.emit({ ...record(ring.id!, ["L", "R"]), ...eyes, jumpUs: 1500, strayRad: 2e-5, jumpBound: "code" } as unknown as ExposureRecord);
     expect(last().hops?.B).toEqual({ jumpUs: 1500, strayRad: 2e-5, bound: "code",
-      residual: { reach: .94, errorRad: 4e-4, errorPx: null, settled: true, clean: false } });
+      residual: { reach: .94, span: null, errorRad: 4e-4, errorPx: null, settled: true, clean: false } });
+    lease.emit({ ...record(ring.id!, ["L", "R"]), ...eyes, jumpUs: 1500, strayRad: 5e-4 } as unknown as ExposureRecord);
+    expect(last().hops?.B?.residual).toMatchObject({ errorRad: 5e-4 });
     const loose = { reach: 1, residualRad: 5 / Protocol.Limits.D_PER_VOLT };
     lease.emit({ ...record(ring.id!, ["L", "R"]), left: eyes.left, right: loose, jumpUs: 1500 } as unknown as ExposureRecord);
     expect(last().hops?.B?.residual).toMatchObject({ reach: 1, settled: false, clean: false });

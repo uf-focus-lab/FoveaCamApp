@@ -131,12 +131,16 @@ function radPerD(V2A: (volts: Point2d) => Point2d): number {
   return Math.hypot(volt.x - rest.x, volt.y - rest.y) / Protocol.Limits.D_PER_VOLT;
 }
 
-/** What the mirrors left of a visit: the smaller size and the larger ringing of its eyes. */
-function visitResidual(record: ExposureRecord, eyes: Eye[], { V2A, wide }: Pick<LiveRig, "V2A" | "wide">): ScanResidual | null {
+/** What the mirrors left of a visit: the smaller size and the larger ringing of
+ *  its eyes. The modelled mirror and `strayRad`, the farthest a mirror of the
+ *  calibration's spread strays, both count. */
+function visitResidual(record: ExposureRecord, strayRad: number, eyes: Eye[], { V2A, wide }: Pick<LiveRig, "V2A" | "wide">): ScanResidual | null {
   const residuals = eyes.flatMap(eye => {
     const e = eyeRecord(record, eye);
-    return e ? scanResidual({
-      reach: e.reach, errorRad: e.residualRad, errorD: (e.residualRad ?? 0) / radPerD(V2A[eye]),
+    if (!e) return [];
+    const errorRad = e.residualRad === null ? null : Math.max(e.residualRad, strayRad);
+    return scanResidual({
+      reach: e.reach, errorRad, errorD: (errorRad ?? 0) / radPerD(V2A[eye]),
       focalPx: wide?.field?.foveaFocalPx?.[eye] ?? null,
     });
   });
@@ -777,7 +781,7 @@ export class RollingSession {
     if (typeof record.jumpUs === "number") {
       const strayRad = record.strayRad ?? this.state.hops?.[binding.id]?.strayRad ?? 0;
       const kept = Object.entries(this.state.hops ?? {}).filter(([id]) => plan.roster.get(id));
-      update.hops = { ...Object.fromEntries(kept), [binding.id]: { jumpUs: record.jumpUs, strayRad, bound: record.jumpBound, residual: visitResidual(record, eyes, this.deps) } };
+      update.hops = { ...Object.fromEntries(kept), [binding.id]: { jumpUs: record.jumpUs, strayRad, bound: record.jumpBound, residual: visitResidual(record, strayRad, eyes, this.deps) } };
     }
     if (target && target.revision !== binding.revision) {
       // A refused edit flies the target's last applied visit: its rate and
