@@ -45,6 +45,7 @@ import {
   rawTripleShot,
   type CaptureHelper,
 } from "@orchestrator/capture-helper";
+import { captureRecordBusy, captureRecordCommands } from "@orchestrator/triple-app";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
@@ -725,31 +726,7 @@ export default function calibrateExtrinsicSession(
           }
           if (fit === saving) s.telemetry({ saved: true });
         },
-        // Capture — forward to the shared helper.
-        async quickCapture({ path, preview }) {
-          if (!captureHelper) throw new Error("Capture not ready");
-          return captureHelper.quickCapture(path, preview);
-        },
-        async captureShot({ tag }) {
-          if (!captureHelper) throw new Error("Capture not ready");
-          await captureHelper.captureShot(tag);
-        },
-        async getCapturePreview({ resource, index }) {
-          return captureHelper ? captureHelper.getPreview(resource, index) : null;
-        },
-        async saveCapture({ path, format }) {
-          await captureHelper?.save(path, format);
-        },
-        async discardCapture() {
-          await captureHelper?.discard();
-        },
-        async startRecording({ path }) {
-          if (captureHelper?.capturing) return false; // exclusivity (spec §capture)
-          return recording.start(path);
-        },
-        async stopRecording() {
-          await recording.stop();
-        },
+        ...captureRecordCommands(() => captureHelper, recording),
       },
       watch: {
         step(step) {
@@ -771,9 +748,7 @@ export default function calibrateExtrinsicSession(
       },
       busy() {
         if (sequence.active) return "calibration sequence in progress";
-        if (captureHelper?.capturing) return "capture in progress";
-        if (recording.active) return "recording in progress";
-        return null;
+        return captureRecordBusy(captureHelper, recording);
       },
     };
   });

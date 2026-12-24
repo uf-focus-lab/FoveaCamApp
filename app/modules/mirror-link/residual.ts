@@ -13,22 +13,30 @@ export type ScanResidual = {
   errorRad: number | null;
   /** In fovea pixels; null also without a fovea focal length. */
   errorPx: number | null;
-  /** The ringing is within SCAN_TOLERANCE_D. */
+  /** The ringing is within SCAN_TOLERANCE_D, or not modelled. */
   settled: boolean;
   /** Settled, at the size asked for. */
   clean: boolean;
 };
 
-/** The planner's scan tolerance, d (kernel `Tolerance::scan_d`): half a fovea pixel. */
+/** The planner's scan tolerance, d (kernel `Tolerance::scan_d`): about half a fovea pixel. */
 export const SCAN_TOLERANCE_D = 3;
 /** Ringing past this many fovea pixels is emphasized. */
 const STRONG_PX = 5;
 
+/** How far the mirror departs from its path in the window. */
+export type Departure = { rad: number; d: number };
+
+/** Ringing is the largest known departure, the modelled mirror's or that of one within the
+ *  calibration's spread; none is known where the mirror is not modelled. Settled is judged in
+ *  d, as the planner cuts its sweeps, so it needs no focal length. */
 export function scanResidual(
-  { reach, span = null, errorRad, errorD, focalPx }:
-    { reach: number; span?: number | null; errorRad: number | null; errorD: number; focalPx: number | null },
+  { reach, span = null, departures, focalPx }:
+    { reach: number; span?: number | null; departures: Departure[]; focalPx: number | null },
 ): ScanResidual {
-  const settled = errorD <= SCAN_TOLERANCE_D;
+  const ringing = departures.reduce<Departure | null>((a, b) => a && a.d >= b.d ? a : b, null);
+  const errorRad = ringing?.rad ?? null;
+  const settled = !ringing || ringing.d <= SCAN_TOLERANCE_D;
   return { reach, span, errorRad, errorPx: errorRad === null || focalPx === null ? null : errorRad * focalPx, settled, clean: settled && reach >= 1 };
 }
 

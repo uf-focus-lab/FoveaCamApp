@@ -49,6 +49,7 @@ import {
   rawTripleShot,
   type CaptureHelper,
 } from "@orchestrator/capture-helper";
+import { captureRecordBusy, captureRecordCommands } from "@orchestrator/triple-app";
 import type { PipeBroker } from "@orchestrator/pipe-session";
 import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
@@ -624,33 +625,7 @@ export default function splitTrackingSession(
           s.setState("gains", gains);
           for (const eye of EYES) servo[eye].setGains(gains);
         },
-        // Capture — forward to the shared helper (guards live inside it).
-        async quickCapture({ path, preview }) {
-          if (!captureHelper) throw new Error("Capture not ready");
-          return captureHelper.quickCapture(path, preview);
-        },
-        async captureShot({ tag }) {
-          if (!captureHelper) throw new Error("Capture not ready");
-          await captureHelper.captureShot(tag);
-        },
-        async getCapturePreview({ resource, index }) {
-          return captureHelper ? captureHelper.getPreview(resource, index) : null;
-        },
-        async saveCapture({ path, format }) {
-          await captureHelper?.save(path, format);
-        },
-        async discardCapture() {
-          await captureHelper?.discard();
-        },
-        async startRecording({ path }) {
-          // Exclusivity (spec §capture): no recording while a capture shot holds
-          // the shared raw pipes.
-          if (captureHelper?.capturing) return false;
-          return recording.start(path);
-        },
-        async stopRecording() {
-          await recording.stop();
-        },
+        ...captureRecordCommands(() => captureHelper, recording),
       },
       watch: {
         // Tile / gains are also settable via commands; the watches keep a direct
@@ -668,9 +643,7 @@ export default function splitTrackingSession(
         },
       },
       busy() {
-        if (captureHelper?.capturing) return "capture in progress";
-        if (recording.active) return "recording in progress";
-        return null;
+        return captureRecordBusy(captureHelper, recording);
       },
     };
   });

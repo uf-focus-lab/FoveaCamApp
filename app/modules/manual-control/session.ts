@@ -62,6 +62,7 @@ import type { PipeBroker } from "@orchestrator/pipe-session";
 import { type RawPipeRegistry } from "@orchestrator/raw-pipe";
 import { type CaptureShot } from "@orchestrator/capture-node";
 import { createCaptureHelper, type CaptureHelper } from "@orchestrator/capture-helper";
+import { captureRecordBusy, captureRecordCommands } from "@orchestrator/triple-app";
 import type { PipeInput, VisionResult } from "@orchestrator/vision-worker-protocol";
 import { manualControl, coerceView, type CenterView } from "./contract";
 import { createRecording } from "./recording";
@@ -699,42 +700,12 @@ export default function manualControlSession(
           if (!captureHelper) throw new Error("Capture not ready");
           await captureHelper.captureShot(tag);
         },
-        async quickCapture({ path, preview }) {
-          if (!captureHelper) throw new Error("Capture not ready");
-          return captureHelper.quickCapture(path, preview);
-        },
-        async captureShot({ tag }) {
-          if (!captureHelper) throw new Error("Capture not ready");
-          await captureHelper.captureShot(tag);
-        },
-        async getPreview({ resource, index }) {
-          return captureHelper ? captureHelper.getPreview(resource, index) : null;
-        },
-        async getCapturePreview({ resource, index }) {
-          return captureHelper ? captureHelper.getPreview(resource, index) : null;
-        },
-        async saveCapture({ path, format }) {
-          await captureHelper?.save(path, format);
-        },
-        async discardCapture() {
-          await captureHelper?.discard();
-        },
-        async startRecording({ path }) {
-          // Exclusivity (spec §capture): refuse a recording while a capture shot
-          // holds the raw L/R pipes.
-          if (captureHelper?.capturing) return false;
-          return recording.start(path);
-        },
-        async stopRecording() {
-          await recording.stop();
-        },
+        ...captureRecordCommands(() => captureHelper, recording),
       },
       moves: ["steer"],
       expose: (_state, { ready }) => ({ steer: ready ? null : "the app is not ready" }),
       busy() {
-        if (captureHelper?.capturing) return "capture in progress";
-        if (recording.active) return "recording in progress";
-        return null;
+        return captureRecordBusy(captureHelper, recording);
       },
     };
   });

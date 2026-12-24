@@ -118,7 +118,7 @@ degrades the command to "Capture not ready".
 The renderer drives the raster: it owns the set-points + steer, so it issues a per-shot
 `capture({tag})` for each shot. `tag` present ⇒ a raster shot that ACCUMULATES
 an indexed resource; `tag === 0`/absent starts a fresh accumulation. Resources are held by the
-capture node; images are PULLED per resource via `getPreview`/`getCapturePreview`.
+capture node; images are PULLED per resource via `getCapturePreview`.
 
 Recording flows entirely through the RECORDER NODE (`@orchestrator/recorder-node`) — one worker
 thread FIFO-consuming the full-bit-depth `camera/<serial>/raw` pipes and hosting the mcap writer

@@ -140,9 +140,10 @@ function visitResidual(record: ExposureRecord, strayRad: number, eyes: Eye[], { 
   const residuals = eyes.flatMap(eye => {
     const e = eyeRecord(record, eye);
     if (!e) return [];
-    const errorRad = e.residualRad === null ? null : Math.max(e.residualRad, strayRad);
+    const perD = radPerD(V2A[eye]);
     return scanResidual({
-      reach: e.reach, errorRad, errorD: (errorRad ?? 0) / radPerD(V2A[eye]),
+      reach: e.reach,
+      departures: e.residualRad === null ? [] : [e.residualRad, strayRad].map(rad => ({ rad, d: rad / perD })),
       focalPx: wide?.field?.foveaFocalPx?.[eye] ?? null,
     });
   });

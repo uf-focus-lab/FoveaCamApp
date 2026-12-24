@@ -10,7 +10,7 @@ import { reachText, ringingText, scanResidual, type ScanResidual } from "@module
 
 const FOCAL_PX = 30_000;
 const residual = (px: number, reach = 1, focalPx: number | null = FOCAL_PX) =>
-  scanResidual({ reach, errorRad: px / FOCAL_PX, errorD: px * 6, focalPx });
+  scanResidual({ reach, departures: [{ rad: px / FOCAL_PX, d: px * 6 }], focalPx });
 const render = (value: ScanResidual | null, props = {}) =>
   renderToString(createSSRApp({ render: () => h(ResidualReadout, { residual: value, ...props }) }));
 
@@ -30,7 +30,7 @@ describe("scan residual readout", () => {
     expect(ringingText(residual(3.14))).toBe("3.1 px");
     expect(ringingText(residual(1234.5))).toBe("1235 px");
     expect(ringingText(residual(3, 1, null))).toBe("5.7 mdeg");
-    expect(ringingText(scanResidual({ reach: 1, errorRad: null, errorD: 0, focalPx: FOCAL_PX }))).toBe("—");
+    expect(ringingText(scanResidual({ reach: 1, departures: [], focalPx: FOCAL_PX }))).toBe("—");
   });
 
   it("marks ringing for its tolerance and amplitude for its size, each alone", async () => {
@@ -39,6 +39,14 @@ describe("scan residual readout", () => {
     expect(await marks(residual(.6))).toEqual({ ringing: "loose", amplitude: "", glyph: true });
     expect(await marks(residual(5.1))).toEqual({ ringing: "loose strong", amplitude: "", glyph: true });
     expect(await marks(null)).toEqual({ ringing: "", amplitude: "", glyph: false });
+  });
+
+  it("judges the largest departure in d, with or without a focal length", () => {
+    const modelled = { rad: 1e-5, d: 2 }, spread = { rad: 2e-5, d: 4 };
+    for (const focalPx of [FOCAL_PX, null]) {
+      expect(scanResidual({ reach: 1, departures: [modelled], focalPx })).toMatchObject({ errorRad: 1e-5, settled: true });
+      expect(scanResidual({ reach: 1, departures: [modelled, spread], focalPx })).toMatchObject({ errorRad: 2e-5, settled: false, clean: false });
+    }
   });
 
   it("shows one pending glyph in the warning's place while an edit settles", async () => {

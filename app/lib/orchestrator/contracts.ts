@@ -81,9 +81,7 @@ export function recordingCommands(): {
 //
 // NAMING: the mixin uses `captureShot`/`getCapturePreview` — collision-free
 // with app-local commands (calibrate-intrinsic already has a `capture` for
-// calibration records). manual-control ALSO exposes `capture`/`getPreview`
-// (aliased to the same helper) and additionally spreads this mixin so the
-// shared preview window works.
+// calibration records). manual-control ALSO exposes `capture`, the same shot.
 
 /** Telemetry fields a capture-capable app publishes. Spread into a contract's
  *  `telemetry`: `telemetry: { ...captureTelemetry(), ...myFields }`. */

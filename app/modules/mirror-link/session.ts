@@ -106,6 +106,7 @@ import {
   rawTripleShot,
   type CaptureHelper,
 } from "@orchestrator/capture-helper";
+import { captureRecordBusy, captureRecordCommands } from "@orchestrator/triple-app";
 import type { CaptureShot } from "@orchestrator/capture-node";
 import type { Serializable } from "@lib/orchestrator/protocol";
 import {
@@ -1183,7 +1184,9 @@ export default function mirrorLinkSession(
           valid_fraction: applied.validFraction,
           fastest: applied.timing.fastest,
           residual: scanResidual({
-            reach: applied.timing.reach, span: exposedSpan(applied), errorRad: applied.timing.residualRad, errorD: applied.timing.toleranceD, focalPx: foveaFocalPx[side],
+            reach: applied.timing.reach, span: exposedSpan(applied), focalPx: foveaFocalPx[side],
+            // The planner gives no spread for a repeating scan.
+            departures: [{ rad: applied.timing.residualRad, d: applied.timing.residualD }],
           }),
           exposure_mode: timing.exposure_mode,
           exposure_us: { L: side === "L" ? timing.exposure_us : 0, R: side === "R" ? timing.exposure_us : 0 },
@@ -3298,38 +3301,10 @@ export default function mirrorLinkSession(
           if (!recording.node) throw new ConnectorError("not_recording", "No recording is running.");
           recording.node.postAccessories({ kind: "note", note, at: Date.now(), atSteadyNs: hostNowNs().toString() });
         },
-        // Capture — forwarded to the shared helper (its guards live inside).
-        async quickCapture({ path, preview }) {
-          if (!captureHelper) throw new Error("Capture not ready");
-          return captureHelper.quickCapture(path, preview);
-        },
-        async captureShot({ tag }) {
-          if (!captureHelper) throw new Error("Capture not ready");
-          await captureHelper.captureShot(tag);
-        },
+        ...captureRecordCommands(() => captureHelper, recording),
         async stagePreviewCapture(snapshot) {
           if (!captureHelper) throw new Error("Capture not ready");
           await captureHelper.stagePreviewCapture(snapshot);
-        },
-        async getCapturePreview({ resource, index }) {
-          return captureHelper
-            ? captureHelper.getPreview(resource, index)
-            : null;
-        },
-        async saveCapture({ path, format }) {
-          await captureHelper?.save(path, format);
-        },
-        async discardCapture() {
-          await captureHelper?.discard();
-        },
-        async startRecording({ path }) {
-          // Exclusivity (spec §capture): no recording while a capture shot
-          // holds the shared raw pipes.
-          if (captureHelper?.capturing) return false;
-          return recording.start(path);
-        },
-        async stopRecording() {
-          await recording.stop();
         },
       },
       moves: ["startScan", "setConfig"],
@@ -3341,9 +3316,8 @@ export default function mirrorLinkSession(
         };
       },
       busy() {
-        if (captureHelper?.capturing || captureHelper?.saving) return "capture in progress";
-        if (recording.active) return "recording in progress";
-        return null;
+        if (captureHelper?.saving) return "capture in progress";
+        return captureRecordBusy(captureHelper, recording);
       },
     };
   });

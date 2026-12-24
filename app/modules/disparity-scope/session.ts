@@ -117,6 +117,7 @@ import {
   rawTripleShot,
   type CaptureHelper,
 } from "@orchestrator/capture-helper";
+import { captureRecordBusy, captureRecordCommands } from "@orchestrator/triple-app";
 import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
 
@@ -1773,33 +1774,7 @@ export default function disparityScopeSession(
           s.setState("pidOverride", state);
           syncFollow();
         },
-        // Capture — forward to the shared helper (guards live inside it).
-        async quickCapture({ path, preview }) {
-          if (!captureHelper) throw new Error("Capture not ready");
-          return captureHelper.quickCapture(path, preview);
-        },
-        async captureShot({ tag }) {
-          if (!captureHelper) throw new Error("Capture not ready");
-          await captureHelper.captureShot(tag);
-        },
-        async getCapturePreview({ resource, index }) {
-          return captureHelper ? captureHelper.getPreview(resource, index) : null;
-        },
-        async saveCapture({ path, format }) {
-          await captureHelper?.save(path, format);
-        },
-        async discardCapture() {
-          await captureHelper?.discard();
-        },
-        async startRecording({ path }) {
-          // Exclusivity (spec §capture): no recording while a capture shot holds
-          // the shared raw pipes.
-          if (captureHelper?.capturing) return false;
-          return recording.start(path);
-        },
-        async stopRecording() {
-          await recording.stop();
-        },
+        ...captureRecordCommands(() => captureHelper, recording),
       },
       watch: {
         tuning(t) {
@@ -1872,10 +1847,7 @@ export default function disparityScopeSession(
         await activateSession(scope);
       },
       busy() {
-        // Drain refusal: never force-drain mid-recording or mid-capture.
-        if (captureHelper?.capturing) return "capture in progress";
-        if (recording.active) return "recording in progress";
-        return null;
+        return captureRecordBusy(captureHelper, recording);
       },
     };
   });

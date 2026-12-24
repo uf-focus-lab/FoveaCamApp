@@ -810,12 +810,19 @@ of that amplitude the windows expose; never a warning by itself). They read the
 running scan (`scan_eyes`), also while an edit is pending or refused. From an edit until
 the settled scan flies (`scan_settling`) the numbers are muted, a pending glyph takes the warning glyph's place, and the scan
 status is muted with the same glyph. Ringing is amber
-(`--warn`) past the planner's scan tolerance and bold past 5 px, Amplitude amber below
+(`--warn`) when it is not settled and bold past 5 px, Amplitude amber below
 100%; either shows a warning glyph and turns the scan status amber, whose `title` carries
 both per eye. The scope draws the path as flown on the scale of the asked amplitude, marked
 by faint dashed lines, and its applied band is the planner's sweeps. A program leaving the mirror's range outlines the
 causing controls in `--danger`, and their `title` is the fault name
 (§refusals).
+
+**Settled** means ringing of at most 3 d, the tolerance the planner cuts sweeps at, in Mirror
+Link and Multi Tracking alike (`scanResidual`). Ringing is the largest departure known: the
+modelled mirror's and, for a tour's visits, that of any mirror within the calibration's
+spread (a repeating scan reports no spread). It is judged in d because a sweep may use the
+whole 3 d, which is half a fovea pixel only nominally: 0.51 to 0.53 px on the rig's x axis,
+so a limit in pixels would call an exact scan unsettled.
 
 **Alternating.** The boolean `alternating` defaults to false and applies only to
 named Sawtooth scans. A per-eye native stream computes signed contrast from

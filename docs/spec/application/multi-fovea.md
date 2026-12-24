@@ -240,7 +240,7 @@ The inspector shows the selected target's last visit as Mirror Link shows a
 scan (`ResidualReadout`): **Ringing**, the largest predicted path error in its
 window, for the mirror as calibrated or any within the calibration's spread, in
 fovea pixels (mdeg without a fovea focal length), amber past 3 d
-(half a fovea pixel) and bold past 5 px, and for a scan **Amplitude**, the size
+([settled](./mirror-link.md), about half a fovea pixel) and bold past 5 px, and for a scan **Amplitude**, the size
 flown of the size asked, rounded down, amber below 100%. Either marks the target's
 roster tile with a warning glyph; a refused or starved target shows a red one.
 While the tour does not fly the target's newest edit the numbers are muted, with a

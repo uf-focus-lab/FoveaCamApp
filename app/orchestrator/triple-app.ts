@@ -56,6 +56,54 @@ export async function openTriple<C extends Contract>(
   return triple;
 }
 
+type Recorder = {
+  readonly active: boolean;
+  start(path: string): Promise<boolean>;
+  stop(): Promise<unknown>;
+};
+
+/** The capture and recording commands of every camera app. `helper` is null while
+ *  the app has no cameras. */
+export function captureRecordCommands(helper: () => CaptureHelper | null, recording: Recorder) {
+  function ready(): CaptureHelper {
+    const capture = helper();
+    if (!capture) throw new Error("Capture not ready");
+    return capture;
+  }
+  return {
+    async quickCapture({ path, preview }: { path: string; preview?: PreviewCapture }) {
+      return ready().quickCapture(path, preview);
+    },
+    async captureShot({ tag }: { tag?: number }) {
+      await ready().captureShot(tag);
+    },
+    async getCapturePreview({ resource, index }: { resource: string; index?: number }) {
+      return helper()?.getPreview(resource, index) ?? null;
+    },
+    async saveCapture({ path, format }: { path: string; format: string }) {
+      await helper()?.save(path, format);
+    },
+    async discardCapture() {
+      await helper()?.discard();
+    },
+    /** Refused while a capture shot holds the shared raw pipes. */
+    async startRecording({ path }: { path: string }) {
+      if (helper()?.capturing) return false;
+      return recording.start(path);
+    },
+    async stopRecording() {
+      await recording.stop();
+    },
+  };
+}
+
+/** Why the app must not be drained now, or null. */
+export function captureRecordBusy(helper: CaptureHelper | null, recording: Recorder): string | null {
+  if (helper?.capturing) return "capture in progress";
+  if (recording.active) return "recording in progress";
+  return null;
+}
+
 /** Raw-stack capture and raw L/C/R recording for one app. Create it with the
  *  session, spread `commands` into the session's commands, and `attach` it right
  *  after `openTriple` so both stop before the leases are released. */
@@ -125,43 +173,9 @@ export function captureAndRecord<C extends Contract>(
     });
   }
 
-  function ready(): CaptureHelper {
-    if (!capture) throw new Error("Capture not ready");
-    return capture;
-  }
-
-  const commands = {
-    async quickCapture({ path, preview }: { path: string; preview?: PreviewCapture }) {
-      return ready().quickCapture(path, preview);
-    },
-    async captureShot({ tag }: { tag?: number }) {
-      await ready().captureShot(tag);
-    },
-    async getCapturePreview({ resource, index }: { resource: string; index?: number }) {
-      return capture ? capture.getPreview(resource, index) : null;
-    },
-    async saveCapture({ path, format }: { path: string; format: string }) {
-      await capture?.save(path, format);
-    },
-    async discardCapture() {
-      await capture?.discard();
-    },
-    async startRecording({ path }: { path: string }) {
-      if (capture?.capturing) return false;
-      return recording.start(path);
-    },
-    async stopRecording() {
-      await recording.stop();
-    },
-  };
-
   return {
     attach,
-    commands,
-    busy(): string | null {
-      if (capture?.capturing) return "capture in progress";
-      if (recording.active) return "recording in progress";
-      return null;
-    },
+    commands: captureRecordCommands(() => capture, recording),
+    busy: () => captureRecordBusy(capture, recording),
   };
 }

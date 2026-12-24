@@ -115,7 +115,7 @@ export const manualControl = defineContract({
      *  preconditions unmet, or the last engage attempt failed); null when
      *  engaged or when `trigger_sync` is off. */
     trigger_blocked: null as string | null,
-    // Capture manifest telemetry (spec §capture); image data pulled via getPreview.
+    // Capture manifest telemetry (spec §capture); image data pulled via getCapturePreview.
     ...captureTelemetry(),
     // Recording.
     recording_active: false as boolean,
@@ -127,7 +127,7 @@ export const manualControl = defineContract({
   // `center` (the magnified fovea crop) is the only session-frame view — it
   // backs `sliced`; disparity/anaglyph/sgbm bind native pipes instead. The
   // L/C/R main views bind their undistort pipes directly and capture previews
-  // are PULLED via `getPreview` (spec §views, §capture).
+  // are PULLED via `getCapturePreview` (spec §views, §capture).
   frames: ["center"] as const,
   commands: {
     /** Steer the target (pixel drag or a set-point's angle); any steer REUNIFIES
@@ -142,9 +142,6 @@ export const manualControl = defineContract({
      *  foveae + slice the center. AWAITABLE. `tag` present ⇒ a raster shot that
      *  accumulates an indexed resource; `tag === 0`/absent starts fresh. */
     capture: cmd<{ tag?: number }>(),
-    /** Pull one held capture resource's data as 8-bit BGRA (spec §capture);
-     *  `index` selects a raster entry. Legacy name; `getCapturePreview` aliases it. */
-    getPreview: cmd<{ resource: string; index?: number }, FramePayload | null>(),
     // Shared capture mixin: `captureShot`/`getCapturePreview`/`saveCapture`/`discardCapture`.
     ...captureCommands(),
     /** Start writing raw L/C/R streams to disk at `path`. */

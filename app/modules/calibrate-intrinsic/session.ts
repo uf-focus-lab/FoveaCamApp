@@ -55,6 +55,7 @@ import {
   rawSingleShot,
   type CaptureHelper,
 } from "@orchestrator/capture-helper";
+import { captureRecordBusy, captureRecordCommands } from "@orchestrator/triple-app";
 import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
 import type { PipeInput, VisionResult } from "@orchestrator/vision-worker-protocol";
@@ -737,32 +738,7 @@ export default function calibrateIntrinsicSession(
         removeRecord,
         calibrateNow,
         resetCalibration,
-        async startRecording({ path }) {
-          if (captureHelper?.capturing) return false; // exclusivity (spec §capture)
-          return recording.start(path);
-        },
-        async stopRecording() {
-          await recording.stop();
-        },
-        // Forward to the shared single-stream capture helper (distinct from the
-        // `capture` calibration-record command above).
-        async quickCapture({ path, preview }) {
-          if (!captureHelper) throw new Error("Capture not ready");
-          return captureHelper.quickCapture(path, preview);
-        },
-        async captureShot({ tag }) {
-          if (!captureHelper) throw new Error("Capture not ready");
-          await captureHelper.captureShot(tag);
-        },
-        async getCapturePreview({ resource, index }) {
-          return captureHelper ? captureHelper.getPreview(resource, index) : null;
-        },
-        async saveCapture({ path, format }) {
-          await captureHelper?.save(path, format);
-        },
-        async discardCapture() {
-          await captureHelper?.discard();
-        },
+        ...captureRecordCommands(() => captureHelper, recording),
       },
       watch: {
         // Explicit closures — the watch handler's first arg is the VALUE, which
@@ -777,9 +753,7 @@ export default function calibrateIntrinsicSession(
       idle: deselect,
       busy() {
         if (calibrating) return "calibration solve in progress";
-        if (captureHelper?.capturing) return "capture in progress";
-        if (recording.active) return "recording in progress";
-        return null;
+        return captureRecordBusy(captureHelper, recording);
       },
     };
   });

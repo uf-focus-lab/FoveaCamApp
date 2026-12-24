@@ -268,7 +268,8 @@ and the exclusivity refusal (capture refused while a recording holds the shared
 Naming: the contract mixin names are `captureShot` / `getCapturePreview`
 / `saveCapture` / `discardCapture` (+ `captureBusy` / `capture_meta` telemetry) —
 collision-free with app-local commands (calibrate-intrinsic already has a `capture`).
-manual-control keeps its `capture`/`getPreview` names aliased to this same helper.
+Every app takes these commands from `captureRecordCommands` in `triple-app.ts`; manual-control
+also offers the shot as `capture`.
 
 `saveShot(path, { note, signal, verify })` takes one shot straight to disk on a private
 worker, so the capture held for the preview window is neither replaced nor saved;
