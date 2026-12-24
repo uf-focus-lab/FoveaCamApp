@@ -29,6 +29,7 @@ dxL - dxR is a change of every 1/Z. Only a feature of known range pins it.
   drift-selfcal.py table                    precision against sampling
   drift-selfcal.py synth                    recovery on synthetic scenes
   drift-selfcal.py capture DIR [DIR ...]    drift from recorded captures
+  drift-selfcal.py --nominal golden FILE    vectors for app/lib/drift-solve.ts
 Rig geometry comes read-only from the app store (--store), else nominal values.
 """
 import argparse
@@ -648,6 +649,64 @@ def cmd_capture(rig, args):
         show(sum(posed, []))
 
 
+RIGID = ("x", "y", "turn")
+RIGID_NAMES = {"gaze": "gaze", "vergence": "vergence", "y_L": "tiltL", "y_R": "tiltR", "turn_L": "rollL", "turn_R": "rollR"}
+
+
+def samples_of(features):
+    """Features as the MatchSample list of app/lib/drift-solve.ts."""
+    point = lambda v: {"x": float(v[0]), "y": float(v[1])}
+    return [{"pose": f.pose, "feature": i, "eye": e, "angle": point(f.a[e]), "offset": point(f.q[e]), "wide": point(f.wide),
+             **({"inverseRange": {"value": float(f.inv_range[0]), "sigma": float(f.inv_range[1])}} if f.inv_range else {})}
+            for i, f in enumerate(features) for e in f.a]
+
+
+def features_of(samples):
+    """The reverse of samples_of."""
+    out, vec = {}, lambda p: np.array([p["x"], p["y"]])
+    for s in samples:
+        f = out.setdefault((s["pose"], s["feature"]), Feature(s["pose"], vec(s["wide"]), {}, {}))
+        f.a[s["eye"]], f.q[s["eye"]] = vec(s["angle"]), vec(s["offset"])
+        if s.get("inverseRange"):
+            f.inv_range = (s["inverseRange"]["value"], s["inverseRange"]["sigma"])
+    return list(out.values())
+
+
+def rigid_solution(features, rig):
+    """The oracle's answer for one rigid turn per eye, named as in drift-solve.ts."""
+    r = solve(features, rig, free=RIGID)
+    order = [r.names.index(n) for n in RIGID_NAMES]
+    return {"names": list(RIGID_NAMES.values()), "theta": r.theta[order].tolist(), "cov": r.cov[np.ix_(order, order)].tolist(),
+            "verdict": {RIGID_NAMES[n]: v for n, v in r.verdict.items()}, "inliers": [bool(i) for i in r.inliers], "faults": r.faults}
+
+
+def cmd_golden(rig, args):
+    five = {k: 10.0 for k in (6, 8, 12, 16, 18)}
+    cases = []
+    for name, seed, options in (
+            ("0.5 to 20 m", 0, {}),
+            ("30 % wrong matches", 1, {"bad": 0.3}),
+            ("range known at five poses", 2, {"depth": (4900, 5100), "known": five}),
+            ("one pose", 3, {"poses": 1, "per_pose": 24}),
+            ("unrelated matches", 4, {"bad": 1.0})):
+        rng = np.random.default_rng(seed)
+        drift = {}
+        for e in EYES:
+            x, y, turn = rng.uniform(-5e-3, 5e-3), rng.uniform(-5e-3, 5e-3), rng.uniform(-10e-3, 10e-3)
+            drift[e] = np.array([x, y, turn, turn, 0])
+        features, good = scene(rng, rig, drift, **options)
+        for i, f in enumerate(features):     # a feature seen by one eye only
+            if i % 11 == 3:
+                f.a, f.q = {"R": f.a["R"]}, {"R": f.q["R"]}
+        cases.append({"name": name, "baselineMm": rig.baseline, "samples": samples_of(features),
+                      "truth": {e: {"x": drift[e][0], "y": drift[e][1], "roll": drift[e][2]} for e in EYES},
+                      "good": [bool(g) for g in good], "oracle": rigid_solution(features, rig)})
+    with open(args.file, "w") as out:
+        out.write(json.dumps({"generator": "python3 scripts/drift-selfcal.py --nominal golden app/test/fixtures/drift-solve.json",
+                              "cases": cases}, separators=(",", ":")) + "\n")
+    print(f"{args.file}: {len(cases)} cases, {sum(len(c['samples']) for c in cases)} samples")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--store", default=STORE)
@@ -656,9 +715,10 @@ def main():
     sub.add_parser("table")
     sub.add_parser("synth").add_argument("--trials", type=int, default=40)
     sub.add_parser("capture").add_argument("dirs", nargs="+")
+    sub.add_parser("golden").add_argument("file")
     args = p.parse_args()
     rig = Rig() if args.nominal else load_rig(args.store)
-    {"table": cmd_table, "synth": cmd_synth, "capture": cmd_capture}[args.command](rig, args)
+    {"table": cmd_table, "synth": cmd_synth, "capture": cmd_capture, "golden": cmd_golden}[args.command](rig, args)
 
 
 if __name__ == "__main__":
