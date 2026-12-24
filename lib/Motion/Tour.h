@@ -216,7 +216,7 @@ private:
   };
   std::vector<Stray> strays_[2];
   Jumps jumps_;
-  void warmStrays(int e);
+  void warmStrays(int e, uint64_t until);
   bool strayRound() const;
   void advanceStrays(int e, uint64_t until_us);
 };

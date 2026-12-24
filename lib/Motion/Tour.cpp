@@ -24,7 +24,7 @@ constexpr uint32_t TICK_US = Protocol::Limits::TICK_US;
 constexpr size_t STRAY_ROUNDS = 8;
 // No predicted distortion is farther than this, rad.
 constexpr double MAX_STRAY_RAD = 1;
-// Plant memory the judge replays before a tour starts.
+// Plant memory a judge replays before it starts.
 constexpr uint64_t WARM_US = 60'000;
 // A camera opens again no sooner than one controller tick after its
 // release, whatever its readout: a trigger opening on the release edge may
@@ -158,7 +158,7 @@ Fault Tour::start(std::vector<Visit> visits, bool repeat, uint64_t at) {
   for (int e = 0; e < 2; e++) {
     lane(e).unplan(free_[e]);
     warm(e);
-    warmStrays(e);
+    warmStrays(e, free_[e]);
   }
   return Fault::None;
 }
@@ -193,13 +193,13 @@ void Tour::Judge::start(const Mirror::Plant (&plant)[2], Vec2 rest, uint64_t fro
   t_us = from;
 }
 
-void Tour::warmStrays(int e) {
+void Tour::warmStrays(int e, uint64_t until) {
   std::vector<Stray> &out = strays_[e];
   out.clear();
   const Lane &l = lane(e);
   if (!l.modelled())
     return;
-  const uint64_t from = free_[e] > WARM_US ? free_[e] - WARM_US : 0;
+  const uint64_t from = until > WARM_US ? until - WARM_US : 0;
   const Vec2 rest = lane(e).at(double(from));
   double modelled[2][Mirror::MAX_ORDER + 1];
   for (int a = 0; a < 2; a++)
@@ -222,18 +222,30 @@ void Tour::warmStrays(int e) {
     if (s.judge.on && out.size() < 16)
       out.push_back(s);
   }
-  advanceStrays(e, free_[e]);
+  advanceStrays(e, until);
 }
 
 void Tour::advanceStrays(int e, uint64_t until) {
-  for (Stray &s : strays_[e])
-    for (; s.judge.t_us + TICK_US <= until; s.judge.t_us += TICK_US)
-      s.judge.step(lane(e).at(double(s.judge.t_us)));
+  std::vector<Stray> &all = strays_[e];
+  if (all.empty())
+    return;
+  for (uint64_t t = all[0].judge.t_us; t + TICK_US <= until; t += TICK_US) {
+    const Vec2 command = lane(e).at(double(t));
+    for (Stray &s : all) {
+      s.judge.step(command);
+      s.judge.t_us = t + TICK_US;
+    }
+  }
 }
 
 double Tour::strays(int e, const Reference &ref, uint64_t leave, uint64_t land, const Window &w) {
   if (strays_[e].empty() || w.close_us <= w.open_us)
     return 0;
+  // Mirrors left behind by the rounds between two predictions start again
+  // from the plant memory before this one: replaying the rounds would hold
+  // the planner past its reserve.
+  if (strays_[e][0].judge.t_us + WARM_US < leave)
+    warmStrays(e, leave);
   advanceStrays(e, leave);
   Lane trial = lane(e);
   trial.visit(ref, leave, land);
@@ -268,7 +280,7 @@ double Tour::strays(int e, const Reference &ref, uint64_t leave, uint64_t land, 
   // Farther than any mirror tilts, the prediction has left its model: none,
   // and the spread's mirrors start again from the command.
   if (!(worst < MAX_STRAY_RAD)) {
-    warmStrays(e);
+    warmStrays(e, leave);
     return -1;
   }
   return worst;
