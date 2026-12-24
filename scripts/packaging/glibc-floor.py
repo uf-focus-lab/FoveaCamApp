@@ -12,6 +12,10 @@ import sys
 
 # AlmaLinux 8 / manylinux_2_28: glibc 2.28, libstdc++ from GCC 8.
 FLOOR = {'GLIBC': (2, 28), 'GLIBCXX': (3, 4, 25), 'CXXABI': (1, 3, 11)}
+# The one exception. The pinned FFmpeg links glibc's resolver statically, so it needs nine
+# private symbols of the system's libc. It is linked BIND_NOW: a glibc without them stops
+# `ffmpeg -version`, which the linux-clean job runs on each distribution.
+PRIVATE_ALLOWED = ('native', 'ffmpeg', 'ffmpeg')
 NEED = re.compile(r'Name: (GLIBC|GLIBCXX|CXXABI)_(\S+)\s+Flags: (.*?)\s+Version:')
 
 
@@ -39,6 +43,9 @@ above = []
 for file in files:
     for family, version in needs(file):
         value = number(version)
+        if (family, version) == ('GLIBC', 'PRIVATE') and file.parts[-3:] == PRIVATE_ALLOWED:
+            print(f'GLIBC_PRIVATE allowed: {file}')
+            continue
         if value is None or value > FLOOR[family]:
             above.append(f'{file}: {family}_{version}')
         if value:

@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import components
 
 stage = Path(sys.argv[1]).resolve()
 system = platform.system()
@@ -67,10 +68,13 @@ def system_library(name):
     if system == 'Linux':
         # GLib too: Electron itself links the system one, and a second copy in the
         # same process would have its own GObject type system. Keep verify.mjs in step.
-        return bool(re.match(r'^(linux-vdso|ld-linux|ld64|lib(c|m|dl|pthread|rt|resolv|util|anl|nss_[a-z]+)\.so|lib(glib|gobject|gio|gmodule|gthread)-2\.0\.so)', Path(name).name))
+        return bool(re.match(r'^(linux-vdso|ld-linux|ld64|lib(c|m|mvec|dl|pthread|rt|resolv|util|anl|nss_[a-z]+)\.so|lib(glib|gobject|gio|gmodule|gthread)-2\.0\.so)', Path(name).name))
     return name.lower() in WINDOWS_SYSTEM or name.lower().startswith(('api-ms-win-', 'ext-ms-win-'))
 
 WINDOWS_SYSTEM = set('kernel32.dll user32.dll advapi32.dll shell32.dll ole32.dll oleaut32.dll uuid.dll ws2_32.dll bcrypt.dll ntdll.dll msvcrt.dll ucrtbase.dll version.dll setupapi.dll cfgmgr32.dll rpcrt4.dll shlwapi.dll gdi32.dll comdlg32.dll winmm.dll imm32.dll crypt32.dll secur32.dll dnsapi.dll iphlpapi.dll normaliz.dll powrprof.dll propsys.dll dwmapi.dll'.split())
+
+# Everything Windows itself keeps there stays there, except the redistributable C++ runtime.
+SYSTEM32 = Path(os.environ.get('SystemRoot', 'C:/Windows'), 'System32').resolve()
 
 def dependencies(source):
     if system == 'Darwin':
@@ -119,10 +123,16 @@ def dependencies(source):
         if system_library(name):
             continue
         found = next((p / name for p in search if (p / name).exists()), None)
+        if found and found.resolve().parent == SYSTEM32 and not components.MSVC_RUNTIME.fullmatch(name):
+            continue
         if not found:
             raise RuntimeError(f'Unresolved DLL {name} in {source}; provide matching MSVC runtime/vcpkg bin on PATH')
         result.append((name, found.resolve()))
     return result
+
+installed = Path(os.environ['VCPKG_INSTALLED_DIR']) if os.environ.get('VCPKG_INSTALLED_DIR') else None
+prefix = Path(os.environ['FOVEA_NATIVE_PREFIX']).resolve() if os.environ.get('FOVEA_NATIVE_PREFIX') else None
+used = [*components.npm(stage).values(), components.electron()]
 
 while queue:
     source, dest = queue.pop(0)
@@ -142,6 +152,11 @@ while queue:
     edges = dependencies(source)
     records[key] = {'source': key, 'sha256': digest(source), 'bundled': dest.relative_to(stage).as_posix(), 'dependencies': []}
     source_for[dest] = source
+    # Addons under the stage are npm packages, already listed, or this project's own core.
+    if source == ffmpeg:
+        used.append(components.downloaded_ffmpeg(f'{node_platform}-{arch}'))
+    elif stage not in source.parents:
+        used += components.owners(source.resolve(), installed, prefix)
     # Homebrew's keg contains license files and package receipts. Debian has
     # copyright notices under /usr/share/doc/<binary-package>/copyright, RPM
     # distributions license files under /usr/share/licenses/<package>.
@@ -193,6 +208,9 @@ for source in sorted(license_roots):
             dest = target / p.relative_to(source)
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(p, dest)
+    for formula in source.glob('.brew/*.rb'):
+        target.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(formula, target / formula.name)
 # Aravis GenICam XML and schemas in supported upstream builds are compiled as
 # GLib resources. Copy external runtime trees too if the provider installs any.
 for prefix in {Path('/usr/local'), Path('/opt/homebrew'), Path(os.environ.get('FOVEA_NATIVE_PREFIX', '/nonexistent'))}:
@@ -209,6 +227,6 @@ if system == 'Windows':
     for addon in roots:
         for dll in libdir.glob('*.dll'):
             shutil.copy2(dll, addon.parent / dll.name)
-manifest = {'platform': node_platform, 'arch': arch, 'libraries': list(records.values()), 'systemLibraries': 'OS ABI libraries only; see native-deps.py allowlist'}
+manifest = {'platform': node_platform, 'arch': arch, 'libraries': list(records.values()), 'components': list({(c['name'], c['version']): c for c in used}.values()), 'systemLibraries': 'OS ABI libraries only; see native-deps.py allowlist'}
 (stage / 'native-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
 print(f'Bundled {len(records)} native binaries; report: {stage / "native-manifest.json"}')

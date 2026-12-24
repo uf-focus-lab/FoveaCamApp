@@ -19,15 +19,15 @@ sources = prefix / 'sources'
 sources.mkdir(parents=True, exist_ok=True)
 work.mkdir(parents=True, exist_ok=True)
 packages = {
- 'aravis-0.8.35': ('https://github.com/AravisProject/aravis/releases/download/0.8.35/aravis-0.8.35.tar.xz', '8089af991fc3a2644ab04b2ddf82623cd663d80c7ebbdefa93ddbc17ea702ddb'),
- 'opencv-4.13.0': ('https://github.com/opencv/opencv/archive/refs/tags/4.13.0.tar.gz', '1d40ca017ea51c533cf9fd5cbde5b5fe7ae248291ddf2af99d4c17cf8e13017d'),
- 'opencv_contrib-4.13.0': ('https://github.com/opencv/opencv_contrib/archive/refs/tags/4.13.0.tar.gz', '1e0077a4fd2960a7d2f4c9e49d6ba7bb891cac2d1be36d7e8e47aa97a9d1039b'),
+ 'aravis-0.8.35': ('https://github.com/AravisProject/aravis/releases/download/0.8.35/aravis-0.8.35.tar.xz', '8089af991fc3a2644ab04b2ddf82623cd663d80c7ebbdefa93ddbc17ea702ddb', 'LGPL-2.1-or-later'),
+ 'opencv-4.13.0': ('https://github.com/opencv/opencv/archive/refs/tags/4.13.0.tar.gz', '1d40ca017ea51c533cf9fd5cbde5b5fe7ae248291ddf2af99d4c17cf8e13017d', 'Apache-2.0'),
+ 'opencv_contrib-4.13.0': ('https://github.com/opencv/opencv_contrib/archive/refs/tags/4.13.0.tar.gz', '1e0077a4fd2960a7d2f4c9e49d6ba7bb891cac2d1be36d7e8e47aa97a9d1039b', 'Apache-2.0'),
 }
 
 def run(*args):
     subprocess.run(list(map(str, args)), check=True)
 
-for name, (url, sha) in packages.items():
+for name, (url, sha, _) in packages.items():
     archive = sources / (name + ('.tar.xz' if url.endswith('.xz') else '.tar.gz'))
     if not archive.exists():
         urllib.request.urlretrieve(url, archive)

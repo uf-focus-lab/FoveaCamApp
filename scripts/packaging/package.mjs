@@ -41,6 +41,10 @@ writeFileSync(resolve(stage, 'package.json'), JSON.stringify(packaged, null, 2) 
 if (existsSync(resolve(root, 'LICENSE'))) cpSync(resolve(root, 'LICENSE'), resolve(stage, 'LICENSE')); 
 // All addon loaders and their dynamic dependency closures are packaged unpacked.
 run(process.execPath, [resolve(root, 'scripts/packaging/fetch-ffmpeg.mjs'), stage]);
+// electron-builder keeps these two beside the executable on Windows and Linux only.
+if (process.platform === 'darwin')
+    for (const name of ['LICENSE', 'LICENSES.chromium.html'])
+        cpSync(resolve(root, 'node_modules/electron/dist', name), resolve(stage, 'native-resources/licenses/electron', name));
 run(process.platform === 'win32' ? 'python' : 'python3', [resolve(root, 'scripts/packaging/native-deps.py'), stage]);
 run(process.execPath, [resolve(root, 'node_modules/electron-builder/cli.js'), '--config', 'electron-builder.yml', '--publish', 'never', ...(process.argv.includes('--dir') ? ['--dir'] : [])], app, { CSC_IDENTITY_AUTO_DISCOVERY: 'false' });
 run(process.execPath, [resolve(root, 'scripts/packaging/verify.mjs')]);

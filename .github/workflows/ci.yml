@@ -1,8 +1,9 @@
 name: CI
-# Hardware-free gates on every push and pull request. No camera, serial port,
+# Hardware-free gates on every branch push and pull request. No camera, serial port,
 # MEMS or flashing.
 on:
   push:
+    branches: ['**'] # not tags: release.yml builds those
   pull_request:
 permissions:
   contents: read
@@ -65,6 +66,8 @@ jobs:
         run: node ../node_modules/vitest/vitest.mjs run -c vitest.soak.config.ts
       - name: Packaging entries
         run: node scripts/packaging/verify.mjs --required
+      - name: Packaging scripts
+        run: node --test scripts/packaging/packaging-test.mjs
 
   host-tests:
     runs-on: ubuntu-24.04

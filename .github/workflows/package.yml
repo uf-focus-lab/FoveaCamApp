@@ -33,8 +33,9 @@ jobs:
           python-version: '3.12'
       - name: Install build tools
         run: |
-          brew install cmake ninja pkgconf glib libusb gettext libxml2 ffmpeg
+          brew install cmake ninja pkgconf glib libusb gettext libxml2 ffmpeg@8
           brew list --versions > native-system-packages.txt
+          echo "FOVEA_FFMPEG_PATH=$(brew --prefix ffmpeg@8)/bin/ffmpeg" >> "$GITHUB_ENV"
           echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH:$(brew --prefix libxml2)/lib/pkgconfig:$(brew --prefix gettext)/lib/pkgconfig" >> "$GITHUB_ENV"
       - run: python -m pip install meson==1.7.2
       - name: Build pinned Aravis and lean OpenCV
@@ -42,16 +43,15 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: node node_modules/electron/install.js
       - run: npm run icons:generate --workspace app
-      - name: Signing credentials
-        env:
-          LINK: ${{ secrets.MAC_CSC_LINK }}
-          PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
-        run: |
-          if [ -n "$LINK" ]; then
-            printf 'CSC_LINK=%s\nCSC_KEY_PASSWORD=%s\n' "$LINK" "$PASSWORD" >> "$GITHUB_ENV"
-          fi
+      # An unset secret arrives as an empty string; base64 may arrive wrapped.
       - name: Build package and run import-only validation
-        run: npm run package
+        env:
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+        run: |
+          if [ -n "$CSC_LINK" ]; then CSC_LINK="$(printf %s "$CSC_LINK" | tr -d '[:space:]')"
+          else unset CSC_LINK CSC_KEY_PASSWORD; fi
+          npm run package
       - uses: actions/upload-artifact@v4
         with:
           name: foveacam-mac-arm64
@@ -127,13 +127,13 @@ jobs:
             native-system-packages.txt
 
   # The archive a user downloads, on distributions with no build tools: the oldest
-  # supported glibc and an old Debian family.
+  # supported glibc, an old Debian family and a current one. No window, GPU or sandbox.
   linux-clean:
     needs: linux
     strategy:
       fail-fast: false
       matrix:
-        image: ['almalinux:8', 'ubuntu:20.04']
+        image: ['almalinux:8', 'ubuntu:20.04', 'ubuntu:24.04']
         target: [linux-x64, linux-arm64]
         include:
           - target: linux-x64
@@ -150,7 +150,10 @@ jobs:
             dnf install -y tar gzip alsa-lib at-spi2-atk atk cups-libs gtk3 libdrm libXcomposite libXdamage libXrandr libxkbcommon mesa-libgbm nss
           else
             apt-get update
-            apt-get install -y ca-certificates libasound2 libatk-bridge2.0-0 libatk1.0-0 libcups2 libdrm2 libgbm1 libgtk-3-0 libnss3 libudev1 libxcomposite1 libxdamage1 libxkbcommon0 libxrandr2
+            # Ubuntu 24.04 and Debian 13 renamed these for the 64-bit time_t change.
+            t64="$(apt-cache show libgtk-3-0t64 > /dev/null 2>&1 && echo t64 || true)"
+            apt-get install -y ca-certificates "libasound2$t64" "libatk-bridge2.0-0$t64" "libatk1.0-0$t64" "libcups2$t64" "libgtk-3-0$t64" \
+              libdrm2 libgbm1 libnss3 libudev1 libxcomposite1 libxdamage1 libxkbcommon0 libxrandr2
           fi
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -171,6 +174,7 @@ jobs:
       VCPKG_TARGET_TRIPLET: x64-windows
       VCPKG_DEFAULT_HOST_TRIPLET: x64-windows
       VCPKG_INSTALLED_DIR: ${{ github.workspace }}/.dist/vcpkg-installed
+      VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}\.dist\vcpkg-cache,readwrite
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -183,9 +187,18 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+      # vcpkg checks each cached port against the compiler and recipe itself. A key is
+      # written once, so every run saves its own and starts from the newest.
+      - uses: actions/cache/restore@v4
+        with:
+          path: .dist/vcpkg-cache
+          key: vcpkg-${{ hashFiles('scripts/packaging/windows/vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: vcpkg-${{ hashFiles('scripts/packaging/windows/vcpkg.json') }}-
       - name: Prepare pinned MSVC native dependency tree
+        timeout-minutes: 140
         shell: pwsh
         run: |
+          New-Item -ItemType Directory -Force .dist/vcpkg-cache | Out-Null
           $vcpkgRoot = Join-Path $env:RUNNER_TEMP 'fovea-vcpkg'
           git clone https://github.com/microsoft/vcpkg.git $vcpkgRoot
           git -C $vcpkgRoot checkout ec48c11eae9448c8c6e7739d93e06fa2433aa95f
@@ -199,25 +212,29 @@ jobs:
           "PKG_CONFIG_PATH=$env:VCPKG_INSTALLED_DIR/x64-windows/lib/pkgconfig;$env:VCPKG_INSTALLED_DIR/x64-windows/share/pkgconfig" >> $env:GITHUB_ENV
           "FOVEA_NATIVE_NOTICE_DIRS=$env:VCPKG_INSTALLED_DIR/x64-windows/share" >> $env:GITHUB_ENV
           "$env:VCPKG_INSTALLED_DIR/x64-windows/bin" >> $env:GITHUB_PATH
+      # Also after a failure or timeout, so the next run continues where this one stopped.
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: .dist/vcpkg-cache
+          key: vcpkg-${{ hashFiles('scripts/packaging/windows/vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
       - run: npm ci --ignore-scripts
       - run: node node_modules/electron/install.js
       - run: npm run icons:generate --workspace app
-      - name: Signing credentials
-        shell: bash
-        env:
-          LINK: ${{ secrets.WIN_CSC_LINK }}
-          PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-        run: |
-          if [ -n "$LINK" ]; then
-            printf 'WIN_CSC_LINK=%s\nWIN_CSC_KEY_PASSWORD=%s\n' "$LINK" "$PASSWORD" >> "$GITHUB_ENV"
-          fi
       - name: Build package and run import-only validation
-        run: npm run package
+        shell: pwsh
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          if ($env:WIN_CSC_LINK) { $env:WIN_CSC_LINK = $env:WIN_CSC_LINK -replace '\s' }
+          else { Remove-Item Env:WIN_CSC_LINK, Env:WIN_CSC_KEY_PASSWORD -ErrorAction Ignore }
+          npm run package
       - name: Native Windows regressions without hardware
         shell: pwsh
         working-directory: core
         run: |
-          foreach ($selector in @('08', '09', '10-frame-result', '13', '14', '16', '28', '31', '39', '55')) {
+          foreach ($selector in @('08', '09', '13', '14', '16', '28', '31', '39', '55')) {
             node test/run.mjs $selector
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }

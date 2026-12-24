@@ -33,6 +33,8 @@ mac:
   icon: assets/icon.icns
   category: public.app-category.photography
   identity: null
+  # The bundled Homebrew libraries are built on the macOS 15 runner.
+  minimumSystemVersion: '15.0'
   # Typed declarations live here because builder 26 fileAssociations emits only
   # extension-based entries. Keep persisted UTI names from the former Dev shim.
   extendInfo:

@@ -17,23 +17,31 @@ A release tag runs it through `release.yml`: see [Releasing](./releasing.md).
 Intel and universal macOS and Windows ARM64 are deferred. They require another complete
 native dependency closure and validation, rather than changing an archive label.
 The macOS bundle needs the macOS version of its runner (15) or newer, because Homebrew's
-libraries are built for that version.
+libraries are built for that version; `mac.minimumSystemVersion` says so to the system.
+
+Each bundle carries its own camera, vision and video libraries. On Linux it needs the desktop
+libraries every Electron app needs; `scripts/packaging/release-notes.md` lists their packages.
 
 ## Linux floor {#linux-floor}
 
 Linux packages need glibc 2.28 or newer: RHEL/AlmaLinux 8, Debian 10, Ubuntu 20.04 and
 later. Nothing lower is possible, since the `serialport` prebuilt addon already needs
 2.28. Electron 41 lists Debian 10 (2.28) as its oldest verified Debian, and the pinned
-FFmpeg targets 2.28. They also need the usual desktop libraries of an Electron app
-(GTK 3, NSS, ALSA, GBM).
+FFmpeg targets 2.28.
 
 - The build runs in the manylinux_2_28 container (AlmaLinux 8). Its GCC links libstdc++
   symbols newer than GCC 8's statically, and the bundle carries that old libstdc++.
 - `scripts/packaging/glibc-floor.py` reads the version-needs table of every ELF file in the
   unpacked app, Electron included, and fails the build above GLIBC 2.28, GLIBCXX 3.4.25
   or CXXABI 1.3.11.
-- The `linux-clean` job unpacks the archive on plain AlmaLinux 8 and Ubuntu 20.04, imports
-  every native module with the packaged Electron and runs the bundled FFmpeg. It opens no window.
+- One exception: the bundled `ffmpeg` may need `GLIBC_PRIVATE`. Its static glibc resolver
+  uses nine private symbols, present in glibc 2.31, 2.39 and 2.42, that a later glibc may drop. The binary is
+  linked `BIND_NOW`, so `ffmpeg -version` fails at once on such a system. The fully static
+  FFmpeg builds have no such need, but lack SVT-AV1.
+- glibc's own libraries, `libmvec` included, always come from the system.
+- The `linux-clean` job unpacks the archive on plain AlmaLinux 8, Ubuntu 20.04 and Ubuntu
+  24.04. It proves that every native module imports in the packaged Electron and that
+  `ffmpeg -version` runs, not that a window, the GPU or the sandbox works.
 - GLib comes from the system. Electron already links the system copy, and a second one in
   the same process would have its own type system.
 
@@ -101,7 +109,7 @@ GLib resources for its built-in GenICam/fake-camera XML; provider-installed
 Camera-specific XML continues to come from the camera through Aravis.
 
 `native-manifest.json` records the complete collected closure, original hashes,
-source paths, and packaged locations. Homebrew notices/receipts, Debian copyright
+source paths, packaged locations and the [source of each component](./releasing.md#sources). Homebrew notices/receipts, Debian copyright
 files, RPM license files, vcpkg notices and the explicit native notice directory are preserved under
 `Resources/native/licenses`. App and npm dependency licenses are retained.
 The MIT project license is included separately from third-party terms.
@@ -115,10 +123,12 @@ open cameras, connect serial devices, enable MEMS or launch the application UI.
 It also runs bundled FFmpeg `-version` and checks for forbidden nonfree builds.
 
 FFmpeg is always resolved from `Resources/native/ffmpeg` first. macOS uses the installed
-provider binary; Linux and Windows use the exact checksummed assets in
-`ffmpeg-assets.json`. `FOVEA_FFMPEG_PATH` overrides both except on Windows. The Linux
+provider binary (`ffmpeg@8` in CI); Linux and Windows use the exact checksummed assets in
+`ffmpeg-assets.json`. `FOVEA_FFMPEG_PATH` overrides both except on Windows. The pinned
 builds are month-end FFmpeg-Builds releases, which that project keeps for two years:
-move the pin before November 2028. Packaging rejects `--enable-nonfree`
+move the pin before November 2028. Packaging fails unless the major version is the
+validated one, `major` in `ffmpeg-assets.json` (8; last checked locally with 8.1.2), and
+`provenance.json` records the exact version. Packaging rejects `--enable-nonfree`
 and verifies all five encoder names offered by the export UI. The upstream
 ffmpeg-static macOS ARM64 asset was deliberately excluded: its build enables
 nonfree components. The provider binary, license output, build configuration and
@@ -137,8 +147,8 @@ These artifacts are unsigned local/CI review builds. Before a public release:
 - Preserve exact corresponding source archives, downstream patches and build
   recipes for LGPL/GPL libraries and FFmpeg, including provider dependencies.
   Included notices and source URLs alone do not complete source obligations.
-  The CI upload includes pinned Aravis/OpenCV source archives; provider FFmpeg,
-  GLib and transitive sources still need release-specific source collection.
+  A release attaches the pinned Aravis/OpenCV archives and links the rest:
+  [Sources](./releasing.md#sources).
 - Configure signing/notarization credentials and confirm `appId` before a signed
   release: [Releasing](./releasing.md#signing).
 

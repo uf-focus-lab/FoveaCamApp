@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
+import { escapedEdges } from './linux-edges.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const entries = JSON.parse(readFileSync(resolve(root, 'app/electron/node-entries.json'), 'utf8'));
 const required = [
@@ -66,14 +67,8 @@ for (const item of manifest.libraries) {
     } else if (process.platform === 'linux') {
         const needed = [...execFileSync('readelf', ['-d', physical], { encoding: 'utf8' }).matchAll(/\(NEEDED\).*?\[(.+?)\]/g)].map(m => m[1]);
         const edges = execFileSync('ldd', [physical], { encoding: 'utf8', env: { ...process.env, LD_LIBRARY_PATH: '' } });
-        if (edges.includes('not found')) throw new Error(edges);
-        for (const line of edges.split('\n')) {
-            const edge = line.match(/^\s*(\S+) => (\/\S+)/);
-            if (!edge || !needed.includes(edge[1])) continue;
-            // The same list as native-deps.py's system_library.
-            const system = /^(linux-vdso|ld-linux|ld64|lib(c|m|dl|pthread|rt|resolv|util|anl|nss_[a-z]+)\.so|lib(glib|gobject|gio|gmodule|gthread)-2\.0\.so)/.test(edge[1]);
-            if (!system && !edge[2].startsWith(resolve(resources, 'app.asar.unpacked') + '/')) throw new Error(`Dependency escaped package: ${line}`);
-        }
+        const escaped = escapedEdges(edges, needed, resolve(resources, 'app.asar.unpacked'));
+        if (escaped.length) throw new Error(`${physical}: dependency escaped package:\n${escaped.join('\n')}`);
     }
 }
 for (const name of ['icon.png', 'icon.ico']) if (!existsSync(resolve(resources, 'icons', name))) throw new Error(`Missing runtime icon: ${name}`);
