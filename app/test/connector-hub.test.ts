@@ -461,23 +461,50 @@ describe("HTTP clients", () => {
     session.command("steer", (_target, ctx) => Promise.race([new Promise(resolve => finish.push(resolve)), onceAborted(ctx!.signal!)]));
     open();
     await listed(hub, "manual-control");
-    const operation = async (seq: number | string, method = "GET") => {
-      const res = await fetch(`http://127.0.0.1:${port}/agent/v1/operations/${seq}`, { method });
+    const operation = async (id: number | string, method = "GET") => {
+      const res = await fetch(`http://127.0.0.1:${port}/agent/v1/operations/${id}`, { method });
       return { status: res.status, body: await res.json() };
     };
     const first = await post(port, "commands/manual-control.steer?wait=ack", { argument: target });
-    expect(first).toMatchObject({ status: 202, body: { operation: 1 } });
-    expect(await operation(1)).toEqual({ status: 200, body: { status: "running" } });
+    expect(first).toMatchObject({ status: 202, body: { operation: expect.stringMatching(/^[\w-]{22}$/) } });
+    expect(await operation(1)).toMatchObject({ status: 404, body: { error: { code: "unknown_operation" } } });
+    expect(await operation(first.body.operation)).toEqual({ status: 200, body: { status: "running" } });
     expect(await post(port, "commands/manual-control.steer?wait=ack", { argument: target })).toMatchObject({ status: 429, body: { error: { code: "busy" } } });
     finish[0]("there");
-    await vi.waitFor(async () => expect((await operation(1)).body).toEqual({ status: "done", value: "there" }));
+    await vi.waitFor(async () => expect((await operation(first.body.operation)).body).toEqual({ status: "done", value: "there" }));
 
     const second = await post(port, "instances/hw-1/sessions/manual-control/commands/steer?wait=ack", { argument: target });
-    expect(second).toMatchObject({ status: 202, body: { operation: 3 } });
-    expect(await operation(3, "DELETE")).toMatchObject({ status: 200, body: { status: "error", error: { code: "cancelled" } } });
-    expect(await operation(1, "DELETE")).toMatchObject({ body: { status: "done" } });
-    expect(await operation(2)).toMatchObject({ status: 404, body: { error: { code: "unknown_operation" } } });
+    expect(second.body.operation).not.toBe(first.body.operation);
+    expect(await operation(second.body.operation, "DELETE")).toMatchObject({ status: 200, body: { status: "error", error: { code: "cancelled" } } });
+    expect(await operation(first.body.operation, "DELETE")).toMatchObject({ body: { status: "done" } });
     expect(await post(port, "commands/manual-control.steer?wait=done", { argument: target })).toMatchObject({ status: 400 });
+  });
+
+  it("keeps an operation started with the token behind the token", async () => {
+    const { server, hub, port } = await launch();
+    await accessory(port, "strip", [show], (_call, { signal }) => onceAborted(signal));
+    await listed(hub, "strip");
+    await server.agent.enable();
+    const Authorization = `Bearer ${server.agent.connection()!.token}`;
+    const { body } = await post(port, "commands/strip.show?wait=ack", { argument: { seed: 1 } }, { Authorization });
+    const operation = async (method: string, headers = {}) =>
+      (await fetch(`http://127.0.0.1:${port}/agent/v1/operations/${body.operation}`, { method, headers })).status;
+    expect(await operation("GET")).toBe(401);
+    expect(await operation("DELETE")).toBe(401);
+    expect(hub.log.all().at(-1)).toMatchObject({ status: "acked" });
+    expect(await operation("GET", { Authorization })).toBe(200);
+    expect(await operation("DELETE", { Authorization })).toBe(200);
+  });
+
+  it("keeps the size of a result too large to answer, not the result", async () => {
+    const { hub, port } = await launch();
+    await accessory(port, "strip", [show], () => "x".repeat(2 * 1024 * 1024));
+    await listed(hub, "strip");
+    const { body } = await post(port, "commands/strip.show?wait=ack", { argument: { seed: 1 } });
+    await vi.waitFor(async () => {
+      const res = await fetch(`http://127.0.0.1:${port}/agent/v1/operations/${body.operation}`);
+      expect({ status: res.status, body: await res.json() }).toEqual({ status: 200, body: { status: "done", too_large: { bytes: expect.any(Number) } } });
+    });
   });
 
   it("answers 504 no_ack when an accessory does not acknowledge", async () => {
@@ -618,6 +645,12 @@ describe("state and log", () => {
     for (const text of [command, error!.code, error!.message]) {
       expect(text).toMatch(/^x{1024}… \(1000000 characters\)$/);
     }
+  });
+
+  it("measures a logged value in UTF-8 bytes", () => {
+    const log = new OperationLog();
+    log.start("agent", "a.b", "é".repeat(3000));
+    expect(log.all()[0].args).toEqual({ omittedBytes: 6002 });
   });
 
   it("bounds the log, omits bulky values and pushes one entry per operation", async () => {

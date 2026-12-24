@@ -16,8 +16,14 @@ const FAULT_STATUS: Record<string, number> = {
 const READ_OPERATIONS = ["sessions", "snapshot", "patches", "events"];
 /** How many ended `?wait=ack` calls keep their answer. */
 const ENDED_OPERATIONS = 32;
-type OperationAnswer = { status: "running" } | { status: "done"; value: unknown } | { status: "error"; error: ConnectorFault };
-interface StartedOperation { answer: OperationAnswer; ended: Promise<void>; cancel(): void }
+type OperationAnswer = { status: "running" } | { status: "done"; value: unknown } | { status: "done"; too_large: { bytes: number } } | { status: "error"; error: ConnectorFault };
+interface StartedOperation { answer: OperationAnswer; needsToken: boolean; ended: Promise<void>; cancel(): void }
+/** An answer larger than a response can be is kept as its size. */
+function doneAnswer(value: unknown): OperationAnswer {
+  const answer = { status: "done" as const, value };
+  const bytes = Buffer.byteLength(json(answer));
+  return bytes > MAX_RESULT ? { status: "done", too_large: { bytes } } : answer;
+}
 export const AGENT_API_VERSION = "3.0.0";
 export const AGENT_API_PATH = "/agent/v1";
 /** Discovery, state and listed commands are open to whoever reaches the listener. Trusted
@@ -30,8 +36,8 @@ export class AgentHttpServer {
   private readonly streams = new Set<ServerResponse>();
   private readonly requests = new Set<ServerResponse>();
   private pending = 0;
-  /** Calls answered at acknowledgement, by log number. */
-  private readonly operations = new Map<number, StartedOperation>();
+  /** Calls answered at acknowledgement, by an id only their caller knows. */
+  private readonly operations = new Map<string, StartedOperation>();
 
   private readonly statusListeners = new Set<(status: AgentStatus) => void>();
   onStatus(listener: (status: AgentStatus) => void): () => void { this.statusListeners.add(listener); return () => this.statusListeners.delete(listener); }
@@ -99,6 +105,9 @@ export class AgentHttpServer {
     const expected = Buffer.from(token);
     if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) throw new AgentError("unauthorized", "Bearer authentication required", 401);
   }
+  private holdsToken(req: IncomingMessage): boolean {
+    try { this.authenticate(req); return true; } catch { return false; }
+  }
   private async body(req: IncomingMessage, trusted = false): Promise<any> {
     if (!req.headers["content-type"]?.startsWith("application/json")) throw new AgentError("invalid_content_type", "Expected application/json", 415);
     const chunks: Buffer[] = []; let bytes = 0;
@@ -125,6 +134,7 @@ export class AgentHttpServer {
   /** Until its answer is sent, a dropped connection cancels the call. */
   private async invoke(req: IncomingMessage, res: ServerResponse, url: URL, command: string): Promise<void> {
     const waitsForAck = this.waitsForAck(url);
+    const needsToken = this.holdsToken(req);
     const body: { argument?: unknown; ackMs?: number; doneMs?: number } | null = await this.body(req);
     req.socket.setTimeout(0);
     const call = this.connector.dispatcher.request(AGENT_NAME, command, body?.argument, { ackMs: body?.ackMs, doneMs: body?.doneMs });
@@ -132,29 +142,31 @@ export class AgentHttpServer {
     if (!waitsForAck) return this.reply(res, 200, await call.done);
     await call.acked;
     res.off("close", call.cancel);
-    this.keep(call);
-    this.reply(res, 202, { operation: call.seq });
+    this.reply(res, 202, { operation: this.keep(call, needsToken) });
   }
-  private keep({ seq, done, cancel }: PendingCall & { seq: number }): void {
+  private keep({ done, cancel }: PendingCall, needsToken: boolean): string {
+    const id = randomBytes(16).toString("base64url");
     const end = (answer: OperationAnswer) => {
       operation.answer = answer;
-      this.operations.delete(seq);
-      this.operations.set(seq, operation);
+      this.operations.delete(id);
+      this.operations.set(id, operation);
       const ended = [...this.operations].filter(([, { answer }]) => answer.status !== "running");
       for (const [oldest] of ended.slice(0, -ENDED_OPERATIONS)) this.operations.delete(oldest);
     };
     const operation: StartedOperation = {
-      cancel, answer: { status: "running" },
-      ended: done.then(value => end({ status: "done", value }), (error) => {
+      cancel, needsToken, answer: { status: "running" },
+      ended: done.then(value => end(doneAnswer(value))).catch((error) => {
         const { code, message } = connectorError(error);
         end({ status: "error", error: { code, message } });
       }),
     };
-    this.operations.set(seq, operation);
+    this.operations.set(id, operation);
+    return id;
   }
-  private async operation(seq: string, cancel: boolean): Promise<OperationAnswer> {
-    const operation = this.operations.get(Number(seq));
-    if (!operation) throw new AgentError("unknown_operation", `No operation ${seq}; it was never started with wait=ack, or ended too long ago`, 404);
+  private async operation(req: IncomingMessage, id: string, cancel: boolean): Promise<OperationAnswer> {
+    const operation = this.operations.get(id);
+    if (!operation) throw new AgentError("unknown_operation", `No operation ${id}; it was never started with wait=ack, or ended too long ago`, 404);
+    if (operation.needsToken) this.authenticate(req);
     if (cancel) { operation.cancel(); await operation.ended; }
     return operation.answer;
   }
@@ -198,7 +210,7 @@ export class AgentHttpServer {
         if (method === "GET" && parts[1] === "apps" && parts.length === 2) return this.reply(res, 200, this.adapter.apps());
         if (method === "GET" && parts[1] === "commands" && parts.length === 2) return this.reply(res, 200, this.connector.dispatcher.lists());
         if (method === "POST" && parts[1] === "commands" && parts[2] && parts.length === 3) return await this.invoke(req, res, url, parts[2]);
-        if ((method === "GET" || method === "DELETE") && parts[1] === "operations" && parts[2] && parts.length === 3) return this.reply(res, 200, await this.operation(parts[2], method === "DELETE"));
+        if ((method === "GET" || method === "DELETE") && parts[1] === "operations" && parts[2] && parts.length === 3) return this.reply(res, 200, await this.operation(req, parts[2], method === "DELETE"));
         if (method === "GET" && parts[1] === "instances" && parts.length === 2) return this.reply(res, 200, this.adapter.instances());
         if (method === "POST" && parts[1] === "apps" && parts[3] === "launch" && parts.length === 4) {
           const { launch } = this.adapter;
@@ -296,7 +308,7 @@ export class AgentHttpServer {
   }
 }
 const operationSchema = { type: "object", required: ["kind"], properties: { kind: { type: "string", enum: ["sessions", "snapshot", "patch-state", "command", "execute", "patch-command", "remove-patch", "patch-hook", "remove-hook", "patches", "events", "cleanup"] }, session: { type: "string" }, command: { type: "string" }, code: { type: "string", maxLength: 65536 }, name: { type: "string" }, revision: { type: "integer", minimum: 0 }, argument: {}, patch: { type: "object" }, after: { type: "integer", minimum: 0 } } };
-const response = { "200": { description: "Successful result; commands return their actual handler result" }, "202": { description: "wait=ack: the command runs; { operation } names it" }, "400": { description: "Validation error" }, "401": { description: "Trusted execution: bearer token required" }, "403": { description: "Trusted execution: unexpected Host or Origin" }, "404": { description: "Unknown endpoint or command" }, "409": { description: "Command unavailable or state revision conflict" }, "429": { description: "Command already running" }, "410": { description: "Stale immutable instance id" }, "422": { description: "Handler failed; side effects may have occurred" }, "504": { description: "Not acknowledged or not completed in time; work may still run" } };
+const response = { "200": { description: "Successful result; commands return their actual handler result" }, "202": { description: "wait=ack: the command runs; { operation } names it" }, "400": { description: "Validation error" }, "401": { description: "Trusted execution, an unlisted command or an operation started with the token: bearer token required" }, "403": { description: "Trusted execution: unexpected Host or Origin" }, "404": { description: "Unknown endpoint or command" }, "409": { description: "Command unavailable or state revision conflict" }, "429": { description: "Command already running" }, "410": { description: "Stale immutable instance id" }, "422": { description: "Handler failed; side effects may have occurred" }, "504": { description: "Not acknowledged or not completed in time; work may still run" } };
 /** One route can have several methods. */
 function byRoute(entries: [route: string, methods: object][]): Record<string, object> {
   const paths: Record<string, object> = {};
@@ -312,8 +324,8 @@ export const agentOpenApi = {
     ["/agent/v1/apps", "get", "App catalog (passive)"], ["/agent/v1/instances", "get", "Live immutable instance ids"],
     ["/agent/v1/apps/{appId}/launch", "post", "Explicitly launch app through WindowManager"],
     ["/agent/v1/commands", "get", "Every callable command of the open app and connected accessories"],
-    ["/agent/v1/commands/{command}", "post", "Invoke <provider>.<command> with { argument, ackMs?, doneMs? }; ?wait=ack answers 202 { operation } once it runs"],
-    ["/agent/v1/operations/{operation}", "get", "A call started with ?wait=ack: { status: running | done | error, value? | error? }"],
+    ["/agent/v1/commands/{command}", "post", "Invoke <provider>.<command> with { argument, ackMs?, doneMs? }; ?wait=ack answers 202 { operation } once it runs; sent with the bearer token, reading or cancelling that operation needs the token too"],
+    ["/agent/v1/operations/{operation}", "get", "A call started with ?wait=ack: { status: running | done | error, value? | too_large? | error? }"],
     ["/agent/v1/operations/{operation}", "delete", "Cancel that call and return how it ended"],
     ["/agent/v1/instances/{instanceId}/sessions", "get", "Passive session snapshots"],
     ["/agent/v1/instances/{instanceId}/sessions/{session}", "get", "Passive authoritative snapshot"],
@@ -322,5 +334,5 @@ export const agentOpenApi = {
     ["/agent/v1/instances/{instanceId}/events", "get", "Passive bounded SSE stream"],
     ["/agent/v1/instances/{instanceId}/request", "post", "Orchestrator operations including trusted JS, named command and event-hook patches"],
     ["/agent/v1/execute/main", "post", "Execute trusted JavaScript with full main-process authority"],
-  ].map(([route, method, summary]) => [route, { [method]: { summary, ...(/request$|execute/.test(route) ? { security: [{ bearerAuth: [] }] } : {}), parameters: [...route.matchAll(/\{(\w+)\}/g)].map(match => ({ name: match[1], in: "path", required: true, schema: { type: "string" } })), ...(method !== "get" && method !== "delete" ? { requestBody: { content: { "application/json": { schema: route.endsWith("/request") ? { $ref: "#/components/schemas/Operation" } : { type: "object" } } } } } : {}), responses: response } }])),
+  ].map(([route, method, summary]) => [route, { [method]: { summary, ...(/request$|execute/.test(route) ? { security: [{ bearerAuth: [] }] } : /\{command\}$|\{operation\}$/.test(route) ? { security: [{}, { bearerAuth: [] }] } : {}), parameters: [...[...route.matchAll(/\{(\w+)\}/g)].map(match => ({ name: match[1], in: "path", required: true, schema: { type: "string" } })), ...(route.endsWith("/{command}") ? [{ name: "wait", in: "query", required: false, description: "ack: answer 202 once the command runs", schema: { type: "string", enum: ["ack"] } }] : [])], ...(method !== "get" && method !== "delete" ? { requestBody: { content: { "application/json": { schema: route.endsWith("/request") ? { $ref: "#/components/schemas/Operation" } : { type: "object" } } } } } : {}), responses: response } }])),
 };

@@ -22,7 +22,8 @@ function loggable(value: unknown): unknown {
   if (value === undefined) return null;
   let text: string;
   try { text = connectorJson(value); } catch { return { unserializable: String(value) }; }
-  return text.length > MAX_LOGGED_BYTES ? { omittedBytes: text.length } : JSON.parse(text);
+  const bytes = new TextEncoder().encode(text).length;
+  return bytes > MAX_LOGGED_BYTES ? { omittedBytes: bytes } : JSON.parse(text);
 }
 
 /** The JSON round trip copies the text: a slice alone keeps the whole original in memory. */

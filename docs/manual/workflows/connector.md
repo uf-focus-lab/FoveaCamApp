@@ -17,7 +17,7 @@ Switch the connector off when you are done. While it is on, any web page open on
 
 A command that needs no arguments has a run button. One that moves hardware takes two clicks: the first turns the button blue, the second, within 3 seconds, runs it.
 
-To stop a running command, click the square inside its spinner, beside the accessory or in the log. A stopped command can stay unavailable for a moment while the accessory finishes.
+A command you run here has no time limit: it runs until it finishes or you stop it. To stop a running command, click the square inside its spinner, beside the accessory or in the log. A stopped command can stay unavailable for a moment while the accessory finishes.
 
 ## Read the log
 
