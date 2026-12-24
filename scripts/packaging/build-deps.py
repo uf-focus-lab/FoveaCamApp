@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pinned lean Aravis/OpenCV source builds for POSIX package runners.
+"""Pinned lean Aravis/OpenCV source builds for macOS and Linux (manylinux) runners.
 System GLib/libusb/zlib/toolchains are provider packages; record exact versions
 and preserve their corresponding sources before distributing a public release.
 """

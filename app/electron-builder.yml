@@ -27,7 +27,7 @@ extraResources:
     filter: [icon.png, icon.ico]
   - from: .dist/package/native-resources
     to: native
-artifactName: '${productName}-${version}-${os}-${arch}.${ext}'
+artifactName: 'FoveaCam-Duo-${version}-${os}-${arch}.${ext}'
 mac:
   target: [dmg, zip]
   icon: assets/icon.icns

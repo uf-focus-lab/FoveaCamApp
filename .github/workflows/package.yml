@@ -1,22 +1,20 @@
 name: Build desktop packages
-# Produces review artifacts only. No publishing, signing, camera access, or MEMS.
+# Builds and verifies every desktop bundle and uploads them as artifacts. No publishing,
+# camera access, or MEMS. Dispatch it for review builds; release.yml calls it for tags.
 on:
   workflow_dispatch:
+  workflow_call:
+    # Optional: without them the bundles are unsigned. docs/spec/arch/releasing.md#signing
+    secrets:
+      MAC_CSC_LINK: { required: false }
+      MAC_CSC_KEY_PASSWORD: { required: false }
+      WIN_CSC_LINK: { required: false }
+      WIN_CSC_KEY_PASSWORD: { required: false }
 permissions:
   contents: read
 jobs:
-  posix:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            target: macos-arm64
-          - runner: ubuntu-24.04
-            target: linux-x64
-          - runner: ubuntu-24.04-arm
-            target: linux-arm64
-    runs-on: ${{ matrix.runner }}
+  macos:
+    runs-on: macos-15
     timeout-minutes: 120
     env:
       FOVEA_NATIVE_PREFIX: ${{ github.workspace }}/.dist/native-prefix
@@ -33,14 +31,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install Linux build tools
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build pkg-config libglib2.0-dev libusb-1.0-0-dev zlib1g-dev libxml2-dev patchelf ffmpeg
-          dpkg-query -W > native-system-packages.txt
-      - name: Install macOS build tools
-        if: runner.os == 'macOS'
+      - name: Install build tools
         run: |
           brew install cmake ninja pkgconf glib libusb gettext libxml2 ffmpeg
           brew list --versions > native-system-packages.txt
@@ -51,20 +42,128 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: node node_modules/electron/install.js
       - run: npm run icons:generate --workspace app
+      - name: Signing credentials
+        env:
+          LINK: ${{ secrets.MAC_CSC_LINK }}
+          PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+        run: |
+          if [ -n "$LINK" ]; then
+            printf 'CSC_LINK=%s\nCSC_KEY_PASSWORD=%s\n' "$LINK" "$PASSWORD" >> "$GITHUB_ENV"
+          fi
       - name: Build package and run import-only validation
         run: npm run package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: foveacam-mac-arm64
+          if-no-files-found: error
+          path: |
+            app/.dist/pack/*.dmg
+            app/.dist/pack/*.zip
+            app/.dist/package/native-manifest.json
+            app/.dist/package/native-resources/licenses/
+            app/.dist/package/native-resources/ffmpeg/
+            !app/.dist/package/native-resources/ffmpeg/ffmpeg
+            .dist/native-prefix/sources/
+            native-system-packages.txt
+
+  # manylinux_2_28 (AlmaLinux 8, glibc 2.28) with a current GCC whose newer libstdc++
+  # symbols are linked statically. The image is pinned so a rebuild uses the same tools.
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x64
+            image: quay.io/pypa/manylinux_2_28_x86_64:2026.12.19-1
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64
+            image: quay.io/pypa/manylinux_2_28_aarch64:2026.12.19-1
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      # The runner's own checkout path differs inside the container, so no `github.workspace`.
+      - name: Install build tools
+        run: |
+          dnf install -y glib2-devel libusbx-devel zlib-devel libxml2-devel xz \
+            alsa-lib at-spi2-atk atk cups-libs gtk3 libdrm libXcomposite libXdamage libXrandr libxkbcommon mesa-libgbm nss
+          rpm -qa | sort > native-system-packages.txt
+          python=/opt/python/cp312-cp312/bin
+          $python/python -m pip install meson==1.7.2 cmake==3.31.10 ninja==1.13.0 patchelf==0.17.2.4
+          prefix="$GITHUB_WORKSPACE/.dist/native-prefix"
+          echo "$python" >> "$GITHUB_PATH"
+          {
+            echo "FOVEA_NATIVE_PREFIX=$prefix"
+            echo "FOVEA_NATIVE_NOTICE_DIRS=$prefix/share/licenses"
+            echo "OpenCV_DIR=$prefix/lib/cmake/opencv4"
+            echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:/usr/lib64/pkgconfig:/usr/share/pkgconfig"
+          } >> "$GITHUB_ENV"
+      - name: Build pinned Aravis and lean OpenCV
+        run: python3 scripts/packaging/build-deps.py "$FOVEA_NATIVE_PREFIX"
+      - run: npm ci --ignore-scripts
+      - run: node node_modules/electron/install.js
+      - run: npm run icons:generate --workspace app
+      - name: Build package and run import-only validation
+        run: npm run package
+      - name: No binary needs more than glibc 2.28
+        run: python3 scripts/packaging/glibc-floor.py app/.dist/pack/linux*-unpacked
       - uses: actions/upload-artifact@v4
         with:
           name: foveacam-${{ matrix.target }}
           if-no-files-found: error
           path: |
-            app/.dist/pack/*.dmg
-            app/.dist/pack/*.zip
             app/.dist/pack/*.tar.gz
             app/.dist/package/native-manifest.json
-            app/.dist/package/native-resources/ffmpeg/provenance.json
+            app/.dist/package/native-resources/licenses/
+            app/.dist/package/native-resources/ffmpeg/
+            !app/.dist/package/native-resources/ffmpeg/ffmpeg
             .dist/native-prefix/sources/
             native-system-packages.txt
+
+  # The archive a user downloads, on distributions with no build tools: the oldest
+  # supported glibc and an old Debian family.
+  linux-clean:
+    needs: linux
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['almalinux:8', 'ubuntu:20.04']
+        target: [linux-x64, linux-arm64]
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    timeout-minutes: 20
+    steps:
+      - name: Install the desktop libraries Electron expects
+        run: |
+          if command -v dnf; then
+            dnf install -y tar gzip alsa-lib at-spi2-atk atk cups-libs gtk3 libdrm libXcomposite libXdamage libXrandr libxkbcommon mesa-libgbm nss
+          else
+            apt-get update
+            apt-get install -y ca-certificates libasound2 libatk-bridge2.0-0 libatk1.0-0 libcups2 libdrm2 libgbm1 libgtk-3-0 libnss3 libudev1 libxcomposite1 libxdamage1 libxkbcommon0 libxrandr2
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: foveacam-${{ matrix.target }}
+          path: bundle
+      - name: Import every native module and run the bundled FFmpeg
+        run: |
+          mkdir unpacked
+          tar -xzf bundle/app/.dist/pack/*.tar.gz -C unpacked --strip-components=1
+          ELECTRON_RUN_AS_NODE=1 unpacked/fovea-cam-app scripts/packaging/smoke.cjs "$PWD/unpacked/resources/app.asar"
+          unpacked/resources/native/ffmpeg/ffmpeg -version
+
   windows:
     runs-on: windows-2022
     timeout-minutes: 180
@@ -103,6 +202,15 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: node node_modules/electron/install.js
       - run: npm run icons:generate --workspace app
+      - name: Signing credentials
+        shell: bash
+        env:
+          LINK: ${{ secrets.WIN_CSC_LINK }}
+          PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          if [ -n "$LINK" ]; then
+            printf 'WIN_CSC_LINK=%s\nWIN_CSC_KEY_PASSWORD=%s\n' "$LINK" "$PASSWORD" >> "$GITHUB_ENV"
+          fi
       - name: Build package and run import-only validation
         run: npm run package
       - name: Native Windows regressions without hardware
@@ -115,10 +223,12 @@ jobs:
           }
       - uses: actions/upload-artifact@v4
         with:
-          name: foveacam-windows-x64
+          name: foveacam-win-x64
           if-no-files-found: error
           path: |
             app/.dist/pack/*.exe
             app/.dist/pack/*.zip
             app/.dist/package/native-manifest.json
-            app/.dist/package/native-resources/ffmpeg/provenance.json
+            app/.dist/package/native-resources/licenses/
+            app/.dist/package/native-resources/ffmpeg/
+            !app/.dist/package/native-resources/ffmpeg/ffmpeg.exe

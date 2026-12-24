@@ -1,0 +1,86 @@
+name: Release
+# Pushing a tag vX.Y.Z builds every bundle and publishes one GitHub Release. Run by hand
+# it does the same without publishing. docs/spec/arch/releasing.md
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to rehearse (vX.Y.Z); it need not exist
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        name: Tag matches the app version
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          result="$(node scripts/packaging/check-tag.mjs "$TAG")"
+          echo "$result" | tee -a "$GITHUB_OUTPUT"
+
+  packages:
+    needs: version
+    uses: ./.github/workflows/package.yml
+    secrets:
+      MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+      MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+      WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+      WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+
+  assets:
+    needs: [version, packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: foveacam-*
+          path: artifacts
+      - name: Collect the release assets
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: node scripts/packaging/release-assets.mjs artifacts release "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: release/
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    if: github.event_name == 'push'
+    needs: [version, assets]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          sed "s/@VERSION@/$VERSION/g" scripts/packaging/release-notes.md > notes.md
+          gh release create "$TAG" release/* --verify-tag --title "FoveaCam Duo $VERSION" \
+            --notes-file notes.md --prerelease="$PRERELEASE"

@@ -3,20 +3,39 @@
 The release entry points are `npm run package:dir` (unpacked app) and
 `npm run package` (installers/archives). Run them on the target OS and CPU;
 cross compiling or combining incompatible native dependency trees is rejected.
-The workflow `.github/workflows/package.yml` is manually dispatched and uploads
-review artifacts only. It never publishes or opens camera/controller hardware.
+The workflow `.github/workflows/package.yml` builds every target and uploads artifacts;
+it never publishes or opens camera/controller hardware. Dispatch it for a review build.
+A release tag runs it through `release.yml`: see [Releasing](./releasing.md).
 
 | Target | Runner / toolchain | Output | Validation status |
 | --- | --- | --- | --- |
 | macOS ARM64 | native Apple Silicon, Xcode | `.app`, DMG, ZIP | Local ARM64 build + import-only package smoke passed |
-| Linux x64 | Ubuntu 24.04, GCC | tar.gz | Configured CI; must run before distribution |
-| Linux ARM64 | Ubuntu 24.04 ARM, GCC | tar.gz | Configured CI; must run before distribution |
+| Linux x64 | manylinux_2_28 container, GCC 14 | tar.gz | Configured CI; must run before distribution |
+| Linux ARM64 | manylinux_2_28 container on an ARM runner, GCC 14 | tar.gz | Configured CI; must run before distribution |
 | Windows x64 | Windows 2022, MSVC, dynamic `x64-windows` vcpkg | NSIS, ZIP | Configured CI; native port must pass Windows tests |
 
-Universal macOS and Windows ARM64 are deferred. They require another complete
+Intel and universal macOS and Windows ARM64 are deferred. They require another complete
 native dependency closure and validation, rather than changing an archive label.
-Linux packages require Ubuntu 24.04 or a compatible newer glibc/system graphics
-baseline. The Electron runtime still needs the normal desktop OS libraries.
+The macOS bundle needs the macOS version of its runner (15) or newer, because Homebrew's
+libraries are built for that version.
+
+## Linux floor {#linux-floor}
+
+Linux packages need glibc 2.28 or newer: RHEL/AlmaLinux 8, Debian 10, Ubuntu 20.04 and
+later. Nothing lower is possible, since the `serialport` prebuilt addon already needs
+2.28. Electron 41 lists Debian 10 (2.28) as its oldest verified Debian, and the pinned
+FFmpeg targets 2.28. They also need the usual desktop libraries of an Electron app
+(GTK 3, NSS, ALSA, GBM).
+
+- The build runs in the manylinux_2_28 container (AlmaLinux 8). Its GCC links libstdc++
+  symbols newer than GCC 8's statically, and the bundle carries that old libstdc++.
+- `scripts/packaging/glibc-floor.py` reads the version-needs table of every ELF file in the
+  unpacked app, Electron included, and fails the build above GLIBC 2.28, GLIBCXX 3.4.25
+  or CXXABI 1.3.11.
+- The `linux-clean` job unpacks the archive on plain AlmaLinux 8 and Ubuntu 20.04, imports
+  every native module with the packaged Electron and runs the bundled FFmpeg. It opens no window.
+- GLib comes from the system. Electron already links the system copy, and a second one in
+  the same process would have its own type system.
 
 ## Build inputs
 
@@ -30,7 +49,7 @@ dependencies requires updating that runtime manifest/lockfile as well.
 
 On macOS install Xcode tools, CMake, Ninja, pkgconf, GLib, libusb, gettext and
 FFmpeg with Homebrew. On Linux install the corresponding compiler/development
-packages plus patchelf and FFmpeg. The workflow lists exact package names.
+packages plus patchelf. The workflow lists exact package names.
 `scripts/packaging/build-deps.py PREFIX` builds checksummed Aravis 0.8.35 and
 OpenCV/contrib 4.13.0 into a writable prefix. It disables Aravis viewer,
 GStreamer, introspection and tests, and limits OpenCV to the required modules
@@ -73,7 +92,7 @@ It does not package the development workspace link or unrelated Node binaries.
 `native-deps.py` inspects every selected `.node` binary, plus FFmpeg, recursively
 collects its actual Mach-O/ELF/DLL dependencies and fails on unresolved/conflicting
 library names. It verifies target architecture, rewrites macOS loader paths or
-Linux ELF dependencies/RPATH, and signs changed Mach-O binaries ad hoc. Windows
+Linux ELF dependencies/RPATH (GLib stays a system library there), and signs changed Mach-O binaries ad hoc. Windows
 DLLs are copied beside addon loaders. OS ABI libraries remain supplied by the OS.
 Native libraries and core loaders are explicitly unpacked from ASAR. Icons and
 native notices/data are under the app's Resources directory. Aravis uses compiled
@@ -83,7 +102,7 @@ Camera-specific XML continues to come from the camera through Aravis.
 
 `native-manifest.json` records the complete collected closure, original hashes,
 source paths, and packaged locations. Homebrew notices/receipts, Debian copyright
-files, vcpkg notices and the explicit native notice directory are preserved under
+files, RPM license files, vcpkg notices and the explicit native notice directory are preserved under
 `Resources/native/licenses`. App and npm dependency licenses are retained.
 The MIT project license is included separately from third-party terms.
 
@@ -95,9 +114,11 @@ USB, serialport, MCAP and the required TeleCanvas APIs. It does not enumerate or
 open cameras, connect serial devices, enable MEMS or launch the application UI.
 It also runs bundled FFmpeg `-version` and checks for forbidden nonfree builds.
 
-FFmpeg is always resolved from `Resources/native/ffmpeg` first. macOS/Linux use
-the installed provider binary (or `FOVEA_FFMPEG_PATH`); Windows uses the exact
-checksummed assets in `ffmpeg-assets.json`. Packaging rejects `--enable-nonfree`
+FFmpeg is always resolved from `Resources/native/ffmpeg` first. macOS uses the installed
+provider binary; Linux and Windows use the exact checksummed assets in
+`ffmpeg-assets.json`. `FOVEA_FFMPEG_PATH` overrides both except on Windows. The Linux
+builds are month-end FFmpeg-Builds releases, which that project keeps for two years:
+move the pin before November 2028. Packaging rejects `--enable-nonfree`
 and verifies all five encoder names offered by the export UI. The upstream
 ffmpeg-static macOS ARM64 asset was deliberately excluded: its build enables
 nonfree components. The provider binary, license output, build configuration and
@@ -119,7 +140,7 @@ These artifacts are unsigned local/CI review builds. Before a public release:
   The CI upload includes pinned Aravis/OpenCV source archives; provider FFmpeg,
   GLib and transitive sources still need release-specific source collection.
 - Configure signing/notarization credentials and confirm `appId` before a signed
-  release. No credentials or publication actions are embedded in these scripts.
+  release: [Releasing](./releasing.md#signing).
 
 The local macOS build may use an existing broad Homebrew OpenCV installation;
 its closure can be much larger than the pinned lean CI build. Optional GUI/video
