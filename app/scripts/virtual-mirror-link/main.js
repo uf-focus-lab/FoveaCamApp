@@ -10,7 +10,7 @@ import { nodeId } from "@lib/orchestrator/graph-contract";
 import { parsePane } from "@lib/projection/descriptor";
 import { mirrorLink } from "@modules/mirror-link/contract";
 import { prepareDecoderPsf, samePsfSelection } from "@lib/decoder-psf";
-import { reverseScanPatch } from "@modules/mirror-link/scan-controls";
+import { normalizeAxisDeg } from "@modules/mirror-link/scan";
 import { eyeScanPlan, nominalScan, planPath, scanScope } from "@modules/mirror-link/scan-program";
 
 async function load(path) {
@@ -140,7 +140,7 @@ if (!replay) {
     profile.scan_hz = manifest.frames[scene[side]].hz;
     profile.scan_axis_deg = side === "L" && !ringMode ? -90 : 0;
     profile.scan_phase = Number(params.get("phase") ?? 0) * Math.PI / 180;
-    if (params.has("reversed") && side === "L") Object.assign(profile, reverseScanPatch(profile));
+    if (params.has("reversed") && side === "L") profile.scan_axis_deg = normalizeAxisDeg(profile.scan_axis_deg + 180);
     if (ringMode) profile.scan_amp = .6;
     state.display_profiles[side].preview_gain = 2.3;
     for (const mode of Object.keys(state.display_profiles[side].scan_gains)) {
@@ -172,6 +172,7 @@ function scanState(side) {
       mode: plan.mode, hz: plan.hz, amp_deg: profile.scan_amp, period_us: drawn.periodUs,
       windows: drawn.windows.map(m => ({ t_offset_us: m.tOffsetUs, pulse_us: m.pulseUs })),
       valid_fraction: drawn.validFraction, fastest: false,
+      residual: { reach: 1, errorRad: 0, errorPx: 0, settled: true, clean: true },
       exposure_mode: "TriggerWidth", exposure_us: { L: 0, R: 0 },
       frame_rate: { L: plan.hz, R: plan.hz }, mismatch: false, mismatch_reason: null,
     },
