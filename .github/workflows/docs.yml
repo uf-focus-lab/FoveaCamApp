@@ -40,20 +40,6 @@ jobs:
         run: npm ci
         working-directory: docs
 
-      # Release assets are durable inputs. Actions build artifacts expire.
-      - name: Stage desktop packages
-        if: vars.FOVEA_DOCS_DOWNLOADS_RELEASE != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ vars.FOVEA_DOCS_DOWNLOADS_RELEASE }}
-        run: |
-          packages="$(mktemp -d)"
-          gh release download --dir "$packages" \
-            --pattern 'foveacam-downloads.json' \
-            --pattern 'FoveaCam*.zip' --pattern 'FoveaCam*.dmg' \
-            --pattern 'FoveaCam*.exe' --pattern 'FoveaCam*.tar.gz' -- "$RELEASE_TAG"
-          node scripts/docs/downloads.mjs stage "$packages"
-
       - name: Build docs
         run: npm run build
         working-directory: docs

@@ -37,7 +37,6 @@ function architecture(item) {
       </p>
     </article>
   </div>
-  <p v-else>There are no desktop packages in this site build.</p>
 </template>
 
 <style scoped>

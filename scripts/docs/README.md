@@ -26,10 +26,5 @@ Supported targets are macOS arm64 (`.dmg`, `.zip`), Linux x64 and arm64
 (`.tar.gz`), and Windows x64 (`.exe`, `.zip`). Staged packages and checksums
 are copied to `docs/.vitepress/dist/downloads/` at build time.
 
-GitHub Pages builds can read the same manifest and packages from a GitHub
-Release. Use hyphens in release asset names (e.g. `FoveaCam-Duo-…`), generate
-the manifest with the final filenames, and include `foveacam-downloads.json`
-with the packages in the release. Set the repository Actions variable
-`FOVEA_DOCS_DOWNLOADS_RELEASE` to that release tag. Docs rebuilds use the
-configured tag and fail if its manifest or packages can't be verified. An
-unset variable on a clean checkout produces a docs-only build.
+The published site stages nothing: a Pages site is limited to 1 GB, so its download page
+links to the GitHub release. Staging is for local docs previews.
