@@ -17,8 +17,8 @@ import { DEFAULT_STEP_DEG, MIN_STEP_DEG, serpentine, steps, stepsWithin, type Bl
 const MAX_ANGLE_DEG = 45;
 const STOP_TIMEOUT_MS = 2_000;
 const MOVE_LIMITS = { ackMs: 1_000, doneMs: 60_000 };
-/** Faults of a move after which the platform cannot be relied on for the next one. */
-const PLATFORM_LOST: readonly string[] = ["no_ack", "timeout", "busy", "peer_gone"];
+/** How `moveTo` refuses an angle past the platform's own limit; it ends an arm of `findLimits`. */
+const PLATFORM_LIMIT = "limit";
 const HOME: PlatformAngles = { pan: 0, tilt: 0 };
 
 type Axis = keyof PlatformAngles;
@@ -56,7 +56,7 @@ export function createPlatformSequence(deps: PlatformSequenceDeps) {
     if (block) throw new ConnectorError(block.code, block.message);
   }
 
-  /** Runs one sequence at a time; a stop, a caller that leaves and a lost platform all end it by name. */
+  /** Runs one sequence at a time; a stop, a caller that leaves and a failed move all end it by name. */
   async function run<R>(
     phase: "limits" | "zigzag",
     ctx: CommandContext | undefined,
@@ -81,10 +81,10 @@ export function createPlatformSequence(deps: PlatformSequenceDeps) {
       const { grid, ...progress } = status;
       ctx?.progress?.({ ...progress, total: grid?.points.length ?? null });
     };
-    let lost: ConnectorError | null = null;
+    let moveFault: ConnectorError | null = null;
     const ending = () => !connected()
       ? new ConnectorError("peer_gone", `${platform.name} disconnected.`)
-      : signal.aborted ? connectorError(signal.reason) : lost;
+      : signal.aborted ? connectorError(signal.reason) : moveFault;
     const pointFault = (error: unknown) => {
       const end = ending();
       if (end) throw end;
@@ -96,7 +96,7 @@ export function createPlatformSequence(deps: PlatformSequenceDeps) {
         await deps.connectors().invoke(`${platform.name}.moveTo`, to, { ...MOVE_LIMITS, signal });
       } catch (error) {
         const fault = connectorError(error);
-        if (PLATFORM_LOST.includes(fault.code)) lost = fault;
+        if (phase !== "limits" || fault.code !== PLATFORM_LIMIT) moveFault = fault;
         throw fault;
       }
       await deps.settle(signal);

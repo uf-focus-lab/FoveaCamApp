@@ -359,6 +359,36 @@ describe("platform sequences", () => {
     expect(stop).toHaveBeenCalledOnce();
   });
 
+  it.each(["cancelled", "stopped", "stalled", "limit"])("a move that fails with %s ends the grid at that point", async (code) => {
+    const { run, accessories, table, moves, samples, telemetry } = await rig({ reach: 1 });
+    await run("findLimits", {});
+    moves.length = 0;
+    accessories.join("table", { ...table, moveTo: (to) => {
+      if (samples() === 2) throw new ConnectorError(code, "The move ended.");
+      return table.moveTo(to);
+    } });
+    expect(await run("runZigzag", { cols: 3, rows: 3 })).toEqual({ code });
+    expect(samples()).toBe(2);
+    expect(moves.slice(1)).not.toContainEqual(HOME);
+    expect(telemetry.sequence.lastFault).toMatchObject({ code });
+    expect(telemetry.sequence.grid.points.filter((p: any) => p.state === "skipped")).toEqual([]);
+  });
+
+  it("while finding the limits, only the platform's limit ends an arm; any other failed move ends the sequence", async () => {
+    const { run, accessories, table, moves, telemetry } = await rig({ reach: 3 });
+    let code = "limit";
+    accessories.join("table", { ...table, moveTo: (to) => {
+      if (to.pan > 2) throw new ConnectorError(code, "The move ended.");
+      return table.moveTo(to);
+    } });
+    expect(await run("findLimits", {})).toEqual({ value: { pan: [-3, 2], tilt: [-3, 3] } });
+    code = "cancelled";
+    moves.length = 0;
+    expect(await run("findLimits", {})).toEqual({ code });
+    expect(moves).toEqual([HOME, [1, 0], [2, 0]]);
+    expect(telemetry.sequence).toMatchObject({ box: null, lastFault: { code } });
+  });
+
   it("refuses a step too small to walk", async () => {
     const { run } = await rig({ reach: 1 });
     await run("findLimits", {});
