@@ -4,7 +4,7 @@ import UiPosView, { type Position } from '../ui/UiPosView.vue';
 
 export type Pos = Position;
 
-defineProps<{ pos: Pos; lim?: number; color?: string; unit?: string; ariaLabel?: string }>();
+defineProps<{ pos: Pos | null; lim?: number; color?: string; unit?: string; ariaLabel?: string }>();
 const emit = defineEmits<{ select: [Pos | null] }>();
 const instance = getCurrentInstance();
 const interactive = computed(() => !!instance?.vnode.props?.onSelect);
@@ -17,7 +17,7 @@ function select(pos: Pos, input?: 'keyboard') {
 
 <template>
   <div class="position-pad-slot">
-    <UiPosView :pos="pos" :lim="lim" :color="color" :unit="unit" :label="ariaLabel"
+    <UiPosView v-if="pos" :pos="pos" :lim="lim" :color="color" :unit="unit" :label="ariaLabel"
       :interactive="interactive" @move="select" @end="emit('select', null)">
       <slot />
       <template #top><slot name="top" /></template>
@@ -26,5 +26,5 @@ function select(pos: Pos, input?: 'keyboard') {
 </template>
 
 <style scoped>
-.position-pad-slot { inline-size: 100%; }
+.position-pad-slot { inline-size: 100%; aspect-ratio: 1; }
 </style>

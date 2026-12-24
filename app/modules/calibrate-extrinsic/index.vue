@@ -11,7 +11,7 @@ You may find the full license in project root directory.
 <script setup lang="ts">
 import { useMirrorVoltRange, usePendingWrites } from "@src/components/controller-session";
 import PendingWrites from "@src/components/PendingWrites.vue";
-import { computed, ref, watchEffect } from "vue";
+import { computed, ref, shallowRef, watch, watchEffect } from "vue";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useAppConfig } from "@lib/config";
 import { useTripleBaseline } from "@lib/triple-baseline";
@@ -20,7 +20,10 @@ import { nodeId } from "@lib/orchestrator/graph-contract";
 import { readUrlParam, writeUrlState } from "@lib/url-state";
 import { degrees } from "@lib/util";
 import type { Point2d } from "core/Geometry";
-import { calibrateExtrinsic } from "./contract";
+import { calibrateExtrinsic, type SequenceFault } from "./contract";
+import { connectorError } from "@lib/connector/types";
+import { useConnectorState } from "@src/connector/use-connector";
+import StateGlyph from "@src/components/StateGlyph.vue";
 import Recording from "@src/record";
 import Capture from "@src/capture";
 import StreamView from "@src/components/StreamView.vue";
@@ -38,6 +41,8 @@ import {
 } from "@lib/calibration-overlay";
 import PosView, { type Pos } from "@src/components/PosView.vue";
 import MarkerDetection from "./MarkerDetection.vue";
+import PlatformStrip from "./PlatformStrip.vue";
+import { blocks, platformOf } from "./sequence-view";
 import MarkerTargetInputs from "@src/components/MarkerTargetInputs.vue";
 import Line2D from "@src/components/Line2D.vue";
 import NavBack from "@src/components/NavBack.vue";
@@ -103,15 +108,28 @@ const center_marker_size = computed(() => marker_size.value * marker_ratio.value
 // reactively from the triple's `baseline_mm` (legacy app value, else 200).
 const baseline = useTripleBaseline(() => state.configPath);
 
-// Capturable = detections present AND FRESH (a frozen tracker
-// after camera loss must not stay capturable).
-const canRecord = computed(
-  () =>
-    ctrl.telemetry.connected &&
-    telemetry.detection.L && telemetry.detectionFresh.L &&
-    telemetry.detection.C && telemetry.detectionFresh.C &&
-    telemetry.detection.R && telemetry.detectionFresh.R,
-);
+const connector = useConnectorState();
+const platform = computed(() => platformOf(connector.value));
+const running = computed(() => telemetry.sequence.phase !== "idle");
+const blocked = computed(() => blocks({
+  platform: platform.value,
+  sequence: telemetry.sequence,
+  notReady: !telemetry.ready ? "The app is not ready" : ctrl.telemetry.connected ? null : "The controller is not connected",
+  // A frozen tracker after camera loss must not stay capturable.
+  untracked: (["L", "C", "R"] as const).filter((role) => !telemetry.detection[role] || !telemetry.detectionFresh[role]),
+}));
+
+const captureFault = shallowRef<SequenceFault | null>(null);
+async function capture() {
+  captureFault.value = null;
+  try {
+    await session.call("capture", undefined);
+  } catch (error) {
+    const { code, message } = connectorError(error);
+    captureFault.value = { code, message };
+  }
+}
+watch(running, () => { captureFault.value = null; });
 
 // The PosView record head follows the LIVE modelled mirror pose (session
 // `mirror` telemetry, fed at a fixed throttle); headless while none is known.
@@ -213,24 +231,31 @@ function bbox(points: Point2d[]): string {
         </StreamView>
         <MarkerTargetInputs :session="session" role="C" :detected="!!telemetry.detection.C" />
         <div class="actions">
-          <button style="--color: var(--ok)" :disabled="!canRecord" @click="session.call('capture', undefined)">
+          <button style="--color: var(--ok)" :disabled="!!blocked.capture" :title="blocked.capture ?? undefined" @click="capture">
             Capture
           </button>
           <button
             style="--color: var(--danger)"
-            :disabled="telemetry.records.length === 0"
+            :disabled="running || telemetry.records.length === 0"
             @click="session.call('clearRecords', undefined)"
           >
             Clear
           </button>
           <button
             style="--color: var(--accent)"
-            :disabled="telemetry.records.length === 0"
+            :disabled="running || telemetry.records.length === 0"
             @click="session.call('finalize', undefined)"
           >
             Finalize
           </button>
         </div>
+        <div class="samples monospace">
+          <span title="Samples">{{ telemetry.records.length }}</span>
+          <span v-if="captureFault" class="fault" role="alert" :title="captureFault.message">
+            <StateGlyph state="fault" :size="12" :title="captureFault.message" />{{ captureFault.code }}
+          </span>
+        </div>
+        <PlatformStrip :session="session" :platform="platform" :blocks="blocked" />
         <div class="records monospace">
           <div
             v-for="(r, i) in [...telemetry.records.entries()].reverse()"
@@ -476,6 +501,23 @@ function bbox(points: Point2d[]): string {
       filter: saturate(0.2);
       cursor: not-allowed;
     }
+  }
+}
+
+.samples {
+  display: flex;
+  gap: 1ch;
+  width: 100%;
+  height: 16px;
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  .fault {
+    display: flex;
+    align-items: center;
+    gap: 0.5ch;
+    color: var(--danger-text);
   }
 }
 

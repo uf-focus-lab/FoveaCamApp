@@ -1,14 +1,14 @@
-// A bridge that plays the connector hub: `?connector=disabled|idle|error|agent|one|three|burst`,
+// A bridge that plays the connector hub: `?connector=disabled|idle|error|agent|one|three|burst|platform|platforms`,
 // with `&view=window` for the log window. Settings, code access and run buttons answer.
 import type { FoveaBridge } from "../../electron/bridge";
 import type { AgentStatus } from "../../lib/agent/types";
 import { NO_CONNECTOR } from "../../src/connector/model";
 import type { CommandSummary, ConnectorConfig, ConnectorPeer, ConnectorState, Operation } from "../../lib/connector/types";
 
-const SCENARIOS = ["disabled", "idle", "error", "agent", "one", "three", "burst"] as const;
+const SCENARIOS = ["disabled", "idle", "error", "agent", "one", "three", "burst", "platform", "platforms"] as const;
 type Scenario = typeof SCENARIOS[number];
-const command = (name: string, unavailable: string | null = null, runnable = false, description = ""): CommandSummary =>
-  ({ name, unavailable, runnable, description });
+const command = (name: string, unavailable: string | null = null, runnable = false, description = "", moves = false): CommandSummary =>
+  ({ name, unavailable, runnable, description, moves });
 
 const strip: ConnectorPeer = {
   name: "strip-1", kind: "strip", address: "192.168.1.31", connectedAt: Date.now() - 754_000,
@@ -22,9 +22,9 @@ const bench: ConnectorPeer = {
   name: "bench-notebook-with-a-long-name", kind: "notebook", address: "192.168.1.50", connectedAt: Date.now() - 4_000, commands: [],
 };
 const apps: ConnectorState["apps"] = [{ name: "mirror-link", commands: [
-  command("startScan", "The controller is off"), command("stopScan", null, true), command("captureSample", "The controller is off"),
-  command("setProfile"), command("steer"), command("configs", null, true),
-] }, { name: "controller", commands: [command("enable"), command("disable", null, true), command("status", null, true)] }];
+  command("startScan", "The controller is off", false, "", true), command("stopScan", null, true), command("captureSample", "The controller is off"),
+  command("setProfile"), command("steer", null, false, "", true), command("configs", null, true),
+] }, { name: "controller", commands: [command("enable", null, true, "Drive the mirrors", true), command("disable", null, true), command("status", null, true)] }];
 
 function sampleOperations(count: number): Operation[] {
   const start = Date.now() - count * 420;
@@ -41,7 +41,7 @@ function sampleOperations(count: number): Operation[] {
 
 function scenarioState(scenario: Scenario): ConnectorState {
   const config: ConnectorConfig = { enabled: scenario !== "disabled", scope: ["three", "burst"].includes(scenario) ? "lan" : "local", port: 17420 };
-  const peers = { one: [strip], three: [strip, platform, bench], burst: [strip, platform, bench] }[scenario as string] ?? [];
+  const peers = { platform: [platform], platforms: [platform, { ...platform, name: "gimbal" }], one: [strip], three: [strip, platform, bench], burst: [strip, platform, bench] }[scenario as string] ?? [];
   const error = scenario === "error" ? "Port 17420 is already in use" : null;
   return listen({ ...NO_CONNECTOR, config, error, peers, apps, lastTrafficAt: peers.length ? Date.now() : null }, scenario === "agent");
 }
@@ -53,12 +53,12 @@ function listen(state: ConnectorState, http = false): ConnectorState {
   return { ...state, activity: state.peers.length || http ? "active" : "idle", urls: hosts.map(host => `ws://${host}:${config.port}/connect`) };
 }
 
-export function installConnectorFixture(bridge: FoveaBridge, name: string | null) {
+export function installConnectorFixture(bridge: FoveaBridge, name: string | null, logged?: Operation[]) {
   const scenario = SCENARIOS.find(known => known === name) ?? "disabled";
   let state = scenarioState(scenario);
   let agent: AgentStatus = { enabled: false, host: null, port: null, lan: false, connections: 0 };
   let watching = false;
-  const operations = state.peers.length ? sampleOperations(scenario === "one" ? 5 : 320) : [];
+  const operations = logged ?? (state.peers.length ? sampleOperations(scenario === "one" ? 5 : 320) : []);
   if (scenario === "agent") operations.push(
     { seq: 1, t: Date.now() - 9000, who: "agent", command: "agent:launch", args: { app: "mirror-link" }, status: "ok", durationMs: 2140, result: null },
     { seq: 2, t: Date.now() - 4000, who: "agent", command: "controller.status", args: null, status: "ok", durationMs: 3, result: { connected: false } });
@@ -75,7 +75,7 @@ export function installConnectorFixture(bridge: FoveaBridge, name: string | null
   function simulate(who: string, command: string, ms: number) {
     const started: Operation = { seq: operations.length + 1, t: Date.now(), who, command, args: null, status: "running" };
     record(started);
-    setTimeout(() => record({ ...started, durationMs: ms, ...(command.endsWith("captureSample") && started.seq % 9 === 0
+    setTimeout(() => operations[started.seq - 1]?.status === "running" && record({ ...started, durationMs: ms, ...(command.endsWith("captureSample") && started.seq % 9 === 0
       ? { status: "error", error: { code: "timeout", message: "No answer within 60000 ms." } }
       : { status: "ok", result: { seq: started.seq } }) }), ms);
   }
@@ -94,6 +94,11 @@ export function installConnectorFixture(bridge: FoveaBridge, name: string | null
     watchConnectorLog: async on => { watching = on; return on ? [...operations] : []; },
     exportConnectorLog: async () => true,
     invokeConnectorCommand: async command => simulate("user", command, 900),
+    cancelConnectorOperation: async seq => {
+      const operation = operations[seq - 1];
+      if (operation?.status !== "running") throw new Error(`Operation ${seq} is not a running command.`);
+      record({ ...operation, status: "error", durationMs: Date.now() - operation.t, error: { code: "cancelled", message: "Cancelled by user." } });
+    },
     onConnectorState: subscribe(listeners.state),
     onConnectorOperations: subscribe(listeners.log),
     getAgentStatus: async () => agent,

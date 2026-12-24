@@ -43,3 +43,4 @@
     inline-size: min(100cqi, 100cqb);
   }
 }
+.pad-frame { inline-size: 100%; }

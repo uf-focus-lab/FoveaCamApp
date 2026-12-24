@@ -60,10 +60,20 @@ if ('ready' in telemetry) telemetry.ready = connected;
 if ('cameras' in telemetry) telemetry.cameras = connected ? cameras : [];
 if ('list' in telemetry) telemetry.list = connected ? cameras : [];
 
+function plainCard() {
+  const card = new OffscreenCanvas(640, 480), context = card.getContext('2d');
+  context.fillStyle = '#3a3d40';
+  context.fillRect(0, 0, 640, 480);
+  context.fillStyle = '#c8cacc';
+  context.fillRect(250, 180, 140, 120);
+  return card.transferToImageBitmap();
+}
+
 async function sample(role, name) {
   const response = await fetch('/__internal-assets/ui-redesign/scene-' + name + '.webp');
-  if (!response.ok) throw new Error('Missing sample image: ' + name);
-  const bitmap = await createImageBitmap(await response.blob());
+  // The demo images are not part of this folder; without them the streams show a plain card.
+  const bitmap = response.headers.get('content-type')?.startsWith('image/')
+    ? await createImageBitmap(await response.blob()) : plainCard();
   const { width, height } = bitmap;
   const canvas = new OffscreenCanvas(width, height);
   const context = canvas.getContext('2d');
@@ -131,6 +141,31 @@ if (wide && telemetry.detection?.L !== undefined) {
 if (wide && appId === 'calibrate-extrinsic') {
   telemetry.detectionFresh = { L: true, C: true, R: true };
   telemetry.mirror = { left: point(23, -17), right: point(-27, 11) };
+}
+/** `?app=calibrate-extrinsic&sequence=absent|ambiguous|idle|limits|running|done`: a grid a platform page asked for;
+ *  `&refuse`: every capture fails. */
+const sequence = appId === 'calibrate-extrinsic' ? query.get('sequence') : null;
+const sequenceGrid = { cols: 5, rows: 5 };
+const sequenceFaults = { 5: ['no_marker', 'No marker on R.'], 9: ['servo_at_limit', 'L cannot turn far enough to centre the marker.'] };
+const sequenceBox = { pan: [-8, 10], tilt: [-5, 6] };
+const sequenceLog = sequence === 'running' || sequence === 'done' ? [{
+  seq: 1, t: Date.now(), who: 'tristepper', command: 'calibrate-extrinsic.runZigzag', args: sequenceGrid, status: 'running',
+}] : [];
+async function playSequence(publish, record) {
+  const set = patch => { telemetry.sequence = { ...telemetry.sequence, ...patch }; publish(); };
+  if (sequence === 'limits') set({ phase: 'limits', index: 12 });
+  if (!sequenceLog.length) return;
+  const total = sequenceGrid.cols * sequenceGrid.rows;
+  set({ phase: 'zigzag', box: sequenceBox, total });
+  for (let index = 1; index <= (sequence === 'done' ? total : 13); index++) {
+    set({ index });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    if (sequence === 'running' && index === 13) return;
+    const [code, message] = sequenceFaults[index] ?? [];
+    if (code) set({ lastFault: { code, message } });
+    else record();
+  }
+  set({ phase: 'idle' });
 }
 if (wide && appId === 'calibrate-distortion') {
   const projection = { H: [1, 0, 12, 0, 1, -8, 0, 0, 1], points: samplePoints };
@@ -299,6 +334,7 @@ function connectOrchestrator() {
       });
       updateTelemetry();
     };
+    if (sequence) setTimeout(() => void playSequence(updateTelemetry, recordExtrinsic), 300);
     const setMirrorOverride = (key, eye, { value, release }) => {
       setState(key, { engaged: !release, value: release ? null : value });
       if (release) return;
@@ -308,7 +344,19 @@ function connectOrchestrator() {
         updateTelemetry();
       }
     };
+    const findLimits = async () => {
+      telemetry.sequence = { ...telemetry.sequence, phase: 'limits', index: 0, total: null, lastFault: null, box: null };
+      for (let index = 1; index <= 8; index++) {
+        telemetry.sequence = { ...telemetry.sequence, index };
+        updateTelemetry();
+        await new Promise(resolve => setTimeout(resolve, 200));
+      }
+      telemetry.sequence = { ...telemetry.sequence, phase: 'idle', box: sequenceBox };
+      updateTelemetry();
+      return sequenceBox;
+    };
     const actions = {
+      findLimits,
       refresh: () => connected ? cameras : [],
       select: ({ serial }) => {
         setState('activeSerial', serial);
@@ -318,7 +366,10 @@ function connectOrchestrator() {
       },
       deselect: () => setState('activeSerial', null),
       capture: () => {
-        if (appId === 'calibrate-extrinsic') return recordExtrinsic();
+        if (appId === 'calibrate-extrinsic') {
+          if (query.has('refuse')) throw Object.assign(new Error('The marker is not centred on L.'), { code: 'not_settled' });
+          return recordExtrinsic();
+        }
         if (appId !== 'calibrate-intrinsic') return updateCapture(captured());
         const width = 80;
         const height = 45;
@@ -465,7 +516,8 @@ window.foveaBridge = new Proxy({
   resolvePath: async (...parts) => parts.join('/'),
   ...profiler?.profilerBridge,
 }, { get: (target, key) => target[key] ?? (String(key).startsWith('on') ? listen : dispose) });
-installConnectorFixture(window.foveaBridge, windowType === 'connector' ? 'three' : null);
+installConnectorFixture(window.foveaBridge, windowType === 'connector' ? 'three'
+  : sequence ? { absent: 'idle', ambiguous: 'platforms' }[sequence] ?? 'platform' : null, sequence ? sequenceLog : undefined);
 
 const { bootWindow } = await import('@src/windows/boot');
 if (windowType === 'welcome') {
