@@ -894,8 +894,9 @@ export default function mirrorLinkSession(
       const program = ++exposurePrograms;
       const opens = windows.map(w => nextSlotNs(eye.anchorNs + usToNs(w.tOffsetUs), periodNs, fromNs));
       eye.requests = windows.map((w, slot) =>
-        motion!.lease.expose({ cameras: [side], pulseUs: w.pulseUs, atNs: opens[slot]!, everyUs: periodUs, throughTransfers: true, slot, program }));
-      for (const id of replaced) motion!.lease.cancelExposure(id);
+        motion!.lease.expose({
+        cameras: [side], pulseUs: w.pulseUs, atNs: opens[slot]!, everyUs: periodUs, throughTransfers: true, replaces: replaced, slot, program,
+      }));
       eye.settledAtNs = opens.reduce((a, b) => (b < a ? b : a));
     }
 

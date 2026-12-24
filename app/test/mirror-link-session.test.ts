@@ -132,6 +132,7 @@ vi.mock("@orchestrator/motion-node", () => {
     },
     expose: (req: Omit<ExposeCall, "id">) => {
       const id = m.nextRequest++;
+      m.cancelled.push(...(req.replaces ?? []));
       m.exposes.push({ id, cameras: [...req.cameras], pulseUs: req.pulseUs, atNs: req.atNs, everyUs: req.everyUs, slot: req.slot, program: req.program });
       return id;
     },

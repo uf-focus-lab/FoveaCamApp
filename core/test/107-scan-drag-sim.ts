@@ -86,8 +86,8 @@ try {
   };
   let startUs = await fly(PERIOD_US);
   await sleep(300);
-  const expose = (offsetUs: number, everyUs: number) =>
-    m.expose({ cameras: ["L"], pulseUs: PULSE_US, atNs: nextNs(offsetUs, everyUs), everyUs, throughTransfers: true });
+  const expose = (offsetUs: number, everyUs: number, replaces: number[] = []) =>
+    m.expose({ cameras: ["L"], pulseUs: PULSE_US, atNs: nextNs(offsetUs, everyUs), everyUs, throughTransfers: true, replaces });
   let request = expose(startUs + 200, PERIOD_US);
   for (const [name, periodUs, offsetUs] of [["window", PERIOD_US, 1000], ["rate", 25_000, 1000]] as const) {
     const first = rig.exposures.length;
@@ -98,9 +98,7 @@ try {
       anchorNs = at - ((at - anchorNs) % old) * BigInt(periodUs) / BigInt(PERIOD_US);
       startUs = await fly(periodUs);
     }
-    const replaced = request;
-    request = expose(startUs + offsetUs, periodUs);
-    m.cancelExposure(replaced);
+    request = expose(startUs + offsetUs, periodUs, [request]);
     await sleep(500);
     const records = rig.exposures.slice(first);
     const gaps = records.slice(1).map((r, i) => Number(r.triggerNs! - records[i]!.triggerNs!) / 1e3);
