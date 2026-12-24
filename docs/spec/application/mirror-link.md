@@ -193,8 +193,8 @@ own turns and windows, 300 ms after the last edit) has been handed to the planne
 (§views).
 A sweep is where the mirror holds its row's line: it may end inside the row or run past
 either end, so the exposed span is not `2 × amplitude` in general. Past the caps the
-sweep is the quietest that holds half its row, so at 2° 50 Hz the windows cover 40–65 % of
-the size asked: `residual.span` is that part (a ring's, of its orbit). The scope and overlay
+sweep is the quietest that holds half its row, so the windows may cover as little as half
+of the size asked: `residual.span` is that part (a ring's, of its orbit). The scope and overlay
 draw that line across `rowUs`.
 `appliedScan` takes the frame period, the sweeps, the exposure windows and the valid
 fraction from it; nothing is derived from the authored blanks.
