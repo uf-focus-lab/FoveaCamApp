@@ -105,6 +105,18 @@ describe("tile-match kernel", () => {
     expect(answer(await k.process({ wide: wideView(1, stripes), fovea: foveaView(AT, stripes) })).tiles).toEqual([]);
   });
 
+  it("counts another peak as second best, not the slope of a broad one", () => {
+    const map = (rival: number) => {
+      const bump = (x: number, y: number, cx: number, r: number) => Math.exp(-((x - cx) ** 2 + (y - 20) ** 2) / r ** 2);
+      return makeMat(Float32Array.from({ length: 120 * 40 }, (_, i) => {
+        const x = i % 120, y = Math.floor(i / 120);
+        return 0.9 * bump(x, y, 30, 25) + rival * bump(x, y, 100, 6);
+      }), [40, 120]);
+    };
+    expect(peakOf(map(0), 6)).toMatchObject({ score: expect.closeTo(0.9, 5), second: -1 });
+    expect(peakOf(map(0.85), 6)!.second).toBeCloseTo(0.85, 2);
+  });
+
   it("a peak on the map's border is none", () => {
     expect(peakOf(makeMat(Float32Array.from([9, 0, 0, 0, 1, 0, 0, 0, 0]), [3, 3]))).toBeNull();
   });

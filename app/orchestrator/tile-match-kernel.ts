@@ -62,18 +62,20 @@ async function minusLocalMean(image: Flat, sigma: number): Promise<Flat> {
   return image;
 }
 
-/** The peak of a correlation map to a fraction of a pixel, and the best score further than `lobe` from it; null at the map's border. */
+/** The peak of a correlation map to a fraction of a pixel, and the best other peak further than `lobe` from it;
+ *  null at the map's border. A slope of the peak itself is no other peak, however wide the peak is. */
 export function peakOf(map: Flat, lobe = Infinity): { x: number; y: number; score: number; second: number } | null {
   const [h = 0, w = 0] = map.shape;
   const { x, y, value: score } = minMaxLoc(map).max;
   if (x < 1 || y < 1 || x > w - 2 || y > h - 2) return null;
   const at = (dx: number, dy: number) => map[(y + dy) * w + x + dx]!;
   const vertex = (a: number, b: number, c: number) => (0.5 * (a - c)) / Math.min(a - 2 * b + c, -1e-9);
+  const isPeak = (i: number, v: number) => [-w - 1, -w, -w + 1, -1, 1, w - 1, w, w + 1].every(d => map[i + d]! <= v);
   let second = -1;
-  for (let j = 0; lobe < Infinity && j < h; j++)
-    for (let i = 0; i < w; i++) {
+  for (let j = 1; lobe < Infinity && j < h - 1; j++)
+    for (let i = 1; i < w - 1; i++) {
       const v = map[j * w + i]!;
-      if (v > second && (i - x) ** 2 + (j - y) ** 2 > lobe ** 2) second = v;
+      if (v > second && (i - x) ** 2 + (j - y) ** 2 > lobe ** 2 && isPeak(j * w + i, v)) second = v;
     }
   return { x: x + vertex(at(-1, 0), score, at(1, 0)), y: y + vertex(at(0, -1), score, at(0, 1)), score, second };
 }

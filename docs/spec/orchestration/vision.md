@@ -18,7 +18,8 @@ template-match kernel below answers one needle at whole pixels; this one answers
 - The fovea goes through the request's homography. Both images are matched as log brightness minus
   a local mean, so exposure, gain and a brightness slope across the frame cancel.
 - The whole frame is searched inside `look` (wide pixels its center may lie at): `frame.at`, its
-  NCC `score`, and `second`, the best score outside the peak's lobe.
+  NCC `score`, and `second`, the best other peak (local maximum) outside its lobe; the slope of a
+  broad peak does not count.
 - With `tiles`, squares of the wide view on a fixed 20 px lattice are searched in the fovea around
   their predicted place. Both eyes take them from the same lattice, so equal ids are one feature. A
   tile needs texture on both axes, a score of 0.8 and a peak inside its search window.
