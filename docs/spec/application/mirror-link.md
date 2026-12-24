@@ -186,8 +186,9 @@ Finding the path may take seconds past the caps, so `prepareScan` finds both eye
 worker threads before Start or an edit calls `scan()`; a Stop meanwhile ends the wait.
 `scan_preparing` is true once such a search has lasted 150 ms. An edit made during a
 start's search is planned as soon as the scan runs.
-`scan_settling` is true from the first edit of a running scan until the settled scan (its
-own turns and windows, 300 ms after the last edit) has been handed to the planner.
+`scan_settling` is true from the first edit of a running scan until no settle (its own turns
+and windows, 300 ms after the last edit) is pending and each eye whose exposure requests were
+replaced has fired one of the new ones; the replaced ones may still fire until then.
 `scan()` returns each eye's `ScanTiming` (`sweeps`, `validFraction`, `fastest`, `reach`,
 `residualRad`), published as `scan_eyes[eye].residual`
 (§views).
@@ -1008,7 +1009,7 @@ Source: `app/modules/mirror-link/connector-commands.ts`. MirrorLink offers these
 | --- | --- | --- |
 | `getConfig` | `{ linked, L, R }`, each eye's scan settings (`ScanProfile`) | |
 | `setConfig { linked?, L?, R? }` | `{ linked, L, R, flying }`, the settings after limits | `eyes_linked`, `refused`, `timeout` |
-| `startScan` | `true` | `refused` with the reason shown in the app |
+| `startScan` | `true` | `refused` with the reason shown in the app, `cancelled` |
 | `stopScan` | | |
 | `capture { note? }` | `{ path, frames, scan }` | `not_scanning`, `settling`, `no_frames`, `cancelled` |
 | `annotate { note }` | | `not_recording` |
@@ -1017,8 +1018,10 @@ Source: `app/modules/mirror-link/connector-commands.ts`. MirrorLink offers these
   and answers at once with `flying: false`; `startScan` flies them. While it runs, the answer
   comes at the first exposure of each eye that is triggered after the edit settled, with
   `flying: true`. A scan that stops meanwhile answers `flying: false`. `refused` names the planner's reason; the previous scan keeps
-  flying. While the eyes are linked both fly `L`, and an `R` patch is `eyes_linked`.
+  flying, and sending its settings again takes the refusal back. While the eyes are linked both fly `L`, and an `R` patch is `eyes_linked`.
   `timeout` comes after 15 s.
+- **`startScan`** cancelled before the scan flies, also during the planner's search, never
+  moves a mirror.
 - **`capture`** uses only exposures that start after the call arrives, so a pattern shown
   before the call is in every frame. It does not wait for an edit: while one settles, or
   when one arrives during the shot, it fails with `settling` and saves nothing. The
@@ -1026,7 +1029,8 @@ Source: `app/modules/mirror-link/connector-commands.ts`. MirrorLink offers these
   `<default save folder>/<time>.mirror-link.connector`; the operator's held capture is
   untouched. `note` is stored verbatim in
   [`accessories.json`](../orchestration/capture-recording.md#accessories), `frames` lists
-  the camera frames of each image and `scan` is what each eye flew.
+  the camera frames of each image and `scan` is what each eye flew
+  when the last of them was taken.
 - **`annotate`** adds a note to the running recording.
 
 `capture` is unavailable while the scan is stopped or a recording runs, `annotate` while

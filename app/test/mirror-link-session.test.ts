@@ -634,7 +634,8 @@ async function harness(
   /** Deliver an exposure record to the session. */
   const record = (r: Record<string, unknown>) => {
     for (const cb of ctl.motion.exposureCbs) cb({
-      origin: "request", status: "Ok", cameras: ["L"], requestId: 1, id: 1,
+      origin: "request", status: "Ok", cameras: ["L"], id: 1,
+      requestId: ctl.motion.exposes.findLast(e => e.cameras[0] === ((r.cameras as string[]) ?? ["L"])[0])?.id ?? null,
       triggerUs: 0n, plannedOpenUs: 0n, triggerNs: ctl.hostNs, pulseUs: 100,
       calibrationId: 1, profile: "baseline", ...r,
     });
@@ -2329,6 +2330,111 @@ describe("accessory commands", () => {
     expect(result.R).toEqual(result.L);
     expect(result.flying).toBe(true);
     expect(h.lastScan("L")!.program).not.toEqual(ctl.motion.scans[0]!.program);
+  });
+
+  /** Waits until `done`, over at most two seconds. */
+  const during = async (h: Awaited<ReturnType<typeof harness>>, done: () => boolean) => {
+    await h.tick();
+    for (let i = 0; i < 50 && !done(); i++) await h.tick();
+    expect(done()).toBe(true);
+  };
+
+  it("takes a refused setting back: resending what flies is not refused", async () => {
+    const h = await harness();
+    await invoke(h, "startScan");
+    await h.tick();
+    const flying = await invoke(h, "getConfig");
+    ctl.motion.refuse = () => "Range";
+    const refused = invoke(h, "setConfig", { L: { scan_amp: flying.L.scan_amp / 2 } }).catch(e => e.code);
+    await during(h, () => h.tele.scan_settling === false);
+    await h.tick();
+    expect(await refused).toBe("refused");
+    ctl.motion.refuse = null;
+    const reverted = invoke(h, "setConfig", { L: flying.L });
+    reverted.catch(() => {});
+    await during(h, () => h.tele.scan_settling === false);
+    await h.tick();
+    h.record({ cameras: ["L"] });
+    h.record({ cameras: ["R"] });
+    await h.tick();
+    expect(await reverted).toMatchObject({ flying: true, L: { scan_amp: flying.L.scan_amp } });
+  });
+
+  it("stays settling while a newer edit's settle waits behind the one in work", async () => {
+    const h = await harness({ state: { scan_mode: "sawtooth", alternating: true } });
+    await invoke(h, "startScan");
+    await h.tick();
+    const searches = [gate(), gate()];
+    await h.setState("scan_amp", 0.8);
+    await h.tick(200);
+    ctl.motion.searching = searches[0].p;
+    await h.tick(200); // the first settle searches
+    await h.setState("scan_amp", 0.7);
+    await h.tick(400); // the second waits behind it
+    ctl.motion.searching = searches[1].p;
+    searches[0].open();
+    await settle(40);
+    expect(h.tele.scan_settling).toBe(true);
+    searches[1].open();
+    await settle(40);
+    for (const eye of ["L", "R"]) h.record({ cameras: [eye] });
+    await settle();
+    expect(h.tele.scan_settling).toBe(false);
+  });
+
+  it("counts no exposure of the replaced windows as the new settings", async () => {
+    const h = await harness();
+    camera(h);
+    await invoke(h, "startScan");
+    await h.tick();
+    const old = { L: ctl.motion.exposes.at(-2)!.id, R: ctl.motion.exposes.at(-1)!.id };
+    let result: any = null;
+    const changed = invoke(h, "setConfig", { L: { scan_hz: 20 } }).then(config => { result = config; });
+    for (let i = 0; i < 30; i++) await h.tick();
+    expect(ctl.motion.exposes.at(-1)!.id).not.toBe(old.R);
+    for (const eye of ["L", "R"] as const) h.record({ cameras: [eye], requestId: old[eye] });
+    await h.tick();
+    expect(result).toBeNull();
+    expect(h.tele.scan_settling).toBe(true);
+    await expect(invoke(h, "capture", {})).rejects.toMatchObject({ code: "settling" });
+    for (let i = 0; i < 2; i++) {
+      h.record({ cameras: ["L"] });
+      h.record({ cameras: ["R"] });
+      await h.tick();
+    }
+    await changed;
+    expect(result.flying).toBe(true);
+    expect(h.tele.scan_settling).toBe(false);
+  });
+
+  it("labels a capture with the scan it was taken of, not one edited while it saves", async () => {
+    const h = await harness();
+    camera(h);
+    await invoke(h, "startScan");
+    await h.tick();
+    const shoot = ctl.saveShot!;
+    ctl.saveShot = async (...args) => {
+      const shot = await shoot(...args);
+      h.call("stopScan");
+      await h.tick();
+      return shot;
+    };
+    expect((await invoke(h, "capture", {})).scan.L).toMatchObject({ mode: "ellipse" });
+  });
+
+  it("does not start a scan whose call was cancelled during the search", async () => {
+    const h = await harness();
+    const search = gate();
+    ctl.motion.searching = search.p;
+    const call = new AbortController();
+    const starting = invoke(h, "startScan", undefined, call.signal).catch(e => e.code);
+    await settle();
+    call.abort(Object.assign(new Error("gone"), { code: "cancelled" }));
+    await settle(30);
+    search.open();
+    expect(await starting).toBe("cancelled");
+    expect(ctl.motion.scans).toHaveLength(0);
+    expect(h.tele.scan ?? null).toBeNull();
   });
 
   it("stores settings while the scan is stopped and says so; linked eyes take L only", async () => {

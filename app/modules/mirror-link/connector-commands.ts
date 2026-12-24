@@ -28,7 +28,7 @@ export interface ConnectorCommandDeps {
   refusal(): string | null;
   /** Changes whenever an eye's scan changes. */
   revision(): string;
-  /** Trigger time of the eye's last good exposure. */
+  /** Trigger time of the last good exposure of what the eye now flies. */
   exposedAtNs(side: Eye): bigint;
   timing(): ConnectorCapture["scan"];
   shoot(options: SaveShotOptions): Promise<SavedShot>;
@@ -72,12 +72,14 @@ export function createConnectorCommands(deps: ConnectorCommandDeps) {
       if (!deps.scanning()) throw notScanning();
       if (deps.settling()) throw settlingFault();
       const revision = deps.revision();
+      let scan = deps.timing();
       const { path, manifest } = await deps.shoot({
         note,
         signal: ctx?.signal,
         verify() {
           if (!deps.scanning()) throw notScanning();
           if (deps.settling() || deps.revision() !== revision) throw settlingFault();
+          scan = deps.timing();
         },
       });
       const frames = (resource: string) =>
@@ -85,7 +87,7 @@ export function createConnectorCommands(deps: ConnectorCommandDeps) {
       return {
         path,
         frames: { left: frames("left"), right: frames("right"), center: frames("center") },
-        scan: deps.timing(),
+        scan,
       };
     },
   };

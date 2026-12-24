@@ -574,7 +574,6 @@ export default function mirrorLinkSession(
     let readStreamFaults = (): StreamFaults => ({});
     let warnedMismatch = false;
     const lastOkNs: Partial<Record<Eye, bigint>> = {};
-    const lastOkTriggerNs: Partial<Record<Eye, bigint>> = {};
     /** The run's first record per eye: an exposure was due by then. */
     const firstRecordNs: Partial<Record<Eye, bigint>> = {};
     const lastRecord: Partial<Record<Eye, object>> = {};
@@ -585,7 +584,6 @@ export default function mirrorLinkSession(
       stalled = false;
       warnedNoOk = warnedMismatch = false;
       delete lastOkNs.L; delete lastOkNs.R;
-      delete lastOkTriggerNs.L; delete lastOkTriggerNs.R;
       delete firstRecordNs.L; delete firstRecordNs.R;
       delete lastRecord.L; delete lastRecord.R;
     }
@@ -613,10 +611,16 @@ export default function mirrorLinkSession(
       };
       if (record.status === "Cancelled") return;
       firstRecordNs[side] ??= hostNowNs();
+      const eye = run.eyes[side];
+      const current = record.requestId !== null && eye.requests.includes(record.requestId);
+      if (current && eye.replacing) {
+        eye.replacing = false;
+        endSettling();
+      }
       if (record.status === "Ok") {
         exposures.ok++;
         lastOkNs[side] = hostNowNs();
-        lastOkTriggerNs[side] = record.triggerNs ?? 0n;
+        if (current) eye.lastOkTriggerNs = record.triggerNs ?? 0n;
         latenessUs = Number(record.triggerUs - record.plannedOpenUs);
         if (stalled) { stalled = false; publishPerf(); }
       } else if (record.status === "Late") exposures.late++;
@@ -815,6 +819,10 @@ export default function mirrorLinkSession(
       requests: number[];
       /** First open of the current requests. */
       settledAtNs: bigint;
+      /** The requests replaced others, whose exposures may arrive until theirs do. */
+      replacing: boolean;
+      /** Trigger time of the current requests' last good exposure. */
+      lastOkTriggerNs: bigint;
       /** The accepted scan before the last replan, restored when the planner refuses the replan. */
       previous: Pick<EyeRun, "plan" | "applied" | "center" | "referenceNs" | "anchorNs" | "keptTurns"> | null;
       revision: number;
@@ -857,10 +865,16 @@ export default function mirrorLinkSession(
     }
 
     /** Finds the turns of these eyes' scans off this thread, both at once,
-     *  until a stop: `playEye` then answers at once. */
-    async function findTurns(eyes: { side: Eye; plan: EyeScanPlan; center: Point2d }[], keepTurns = false): Promise<void> {
+     *  until a stop or `signal`: `playEye` then answers at once. */
+    async function findTurns(
+      eyes: { side: Eye; plan: EyeScanPlan; center: Point2d }[],
+      { keepTurns = false, signal }: { keepTurns?: boolean; signal?: AbortSignal } = {},
+    ): Promise<void> {
       if (!eyes.length) return;
-      const stopped = new Promise<void>(resolve => { stopWaiting = resolve; });
+      const stopped = new Promise<void>(resolve => {
+        stopWaiting = resolve;
+        signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
       const slow = setTimeout(() => s.telemetry({ scan_preparing: true }), PREPARING_AFTER_MS);
       try {
         await Promise.race([stopped,
@@ -887,6 +901,7 @@ export default function mirrorLinkSession(
         if (!run || run.eyes[side] !== eye) return;
         Object.assign(eye, previous, { revision: ++revisions });
         exposeEye(side, eye);
+        setSettling(true);
         syncScanPipes();
         publishReadouts();
         publishScanGeometry();
@@ -910,6 +925,8 @@ export default function mirrorLinkSession(
         cameras: [side], pulseUs: w.pulseUs, atNs: opens[slot]!, everyUs: periodUs, throughTransfers: true, replaces: replaced, slot, program,
       }));
       eye.settledAtNs = opens.reduce((a, b) => (b < a ? b : a));
+      eye.replacing = replaced.length > 0;
+      eye.lastOkTriggerNs = 0n;
     }
 
     function cancelEye(eye: EyeRun): void {
@@ -927,7 +944,7 @@ export default function mirrorLinkSession(
       if (refused) throw new MotionStatusError({ ...refused, eye: side });
     }
 
-    async function startScanNow(): Promise<boolean> {
+    async function startScanNow(signal?: AbortSignal): Promise<boolean> {
       if (scanActive) return true;
       const t = triple;
       if (!scanAllowed || !t || !motion) {
@@ -943,11 +960,11 @@ export default function mirrorLinkSession(
         return false;
       }
       const plans = { L: planFor("L"), R: planFor("R") };
-      const cancelled = () => !scanAllowed || triple !== t || stopsPending > 0;
+      const cancelled = () => !scanAllowed || triple !== t || stopsPending > 0 || !!signal?.aborted;
       resetRunStats();
       let streamed = false;
       try {
-        await findTurns(EYES.map(side => ({ side, plan: plans[side], center: eyeCenter(side) })));
+        await findTurns(EYES.map(side => ({ side, plan: plans[side], center: eyeCenter(side) })), { signal });
         if (cancelled()) throw new MotionStatusError({ kind: "cancelled" });
         const referenceNs = hostNowNs() + START_LEAD_NS;
         const drawn = {} as Record<Eye, { applied: AppliedScan; center: Point2d; anchorNs: bigint }>;
@@ -977,7 +994,7 @@ export default function mirrorLinkSession(
         for (const side of EYES) {
           eyes[side] = {
             plan: plans[side], ...drawn[side], referenceNs, keptTurns: false, timing: timings[side], previous: null,
-            requests: [], settledAtNs: 0n, revision: ++revisions, startedAtNs: referenceNs,
+            requests: [], settledAtNs: 0n, replacing: false, lastOkTriggerNs: 0n, revision: ++revisions, startedAtNs: referenceNs,
           };
           exposeEye(side, eyes[side]);
         }
@@ -1039,7 +1056,7 @@ export default function mirrorLinkSession(
         const samePath = pathOf(plan, center) === pathOf(eye.plan, eye.center) && (editing || !eye.keptTurns);
         return { side, eye, plan, center, samePath };
       });
-      await findTurns(next.filter(n => !n.samePath), editing);
+      await findTurns(next.filter(n => !n.samePath), { keepTurns: editing });
       if (run !== current || stopsPending > 0) return;
       let changed = false;
       for (const { side, eye, plan: searched, center, samePath } of next) {
@@ -1286,11 +1303,18 @@ export default function mirrorLinkSession(
     let lastReplaceAt = -Infinity;
     let settleTimer: ReturnType<typeof setTimeout> | null = null;
     let settling = false;
+    /** Settles waiting for their timer or their turn on the chain. */
+    let settlesPending = 0;
 
     function setSettling(value: boolean): void {
       if (settling === value) return;
       settling = value;
       s.telemetry({ scan_settling: value });
+    }
+
+    /** Settled once no settle is pending and no replaced exposure can still arrive. */
+    function endSettling(): void {
+      if (settlesPending === 0 && !EYES.some(side => run?.eyes[side].replacing)) setSettling(false);
     }
 
     /** Whether an eye flies something other than its profile and center ask for. */
@@ -1301,13 +1325,18 @@ export default function mirrorLinkSession(
 
     function scheduleReplace(): void {
       if (!scanActive) return;
-      if (edited()) setSettling(true);
+      // Reverting a refused edit asks for what already flies: the settle clears the refusal.
+      if (edited() || EYES.some(side => refusals[side])) setSettling(true);
       if (settleTimer) clearTimeout(settleTimer);
+      else settlesPending++;
       settleTimer = setTimeout(() => {
         settleTimer = null;
         void queueScanOp(async () => {
           try { await updateScanNow(false); }
-          finally { if (!settleTimer) setSettling(false); }
+          finally {
+            settlesPending--;
+            endSettling();
+          }
         });
       }, SETTLE_MS);
       if (replaceTimer || replaceQueued) return;
@@ -1325,6 +1354,7 @@ export default function mirrorLinkSession(
 
     function cancelReplace(): void {
       for (const timer of [replaceTimer, settleTimer]) if (timer) clearTimeout(timer);
+      if (settleTimer) settlesPending--;
       replaceTimer = settleTimer = null;
       replaceQueued = false;
       setSettling(false);
@@ -2490,7 +2520,7 @@ export default function mirrorLinkSession(
       settling: () => settling,
       refusal: () => EYES.flatMap(side => refusals[side] ? [`${side}: ${refusals[side].detail ?? refusals[side].fault}`] : []).join("; ") || null,
       revision: () => EYES.map(side => run?.eyes[side].revision).join("/"),
-      exposedAtNs: side => lastOkTriggerNs[side] ?? 0n,
+      exposedAtNs: side => run?.eyes[side].lastOkTriggerNs ?? 0n,
       timing: () => splitReadouts,
       async shoot(options) {
         if (!captureHelper) throw new Error("Capture not ready");
@@ -3231,17 +3261,22 @@ export default function mirrorLinkSession(
           targetingEpoch++;
           clearAutomaticVergenceDeadline();
           if (scanActive) return true;
+          const signal = ctx?.signal;
           startsPending++;
           let ok = false;
           try {
             await queueScanOp(async () => {
+              if (signal?.aborted) return;
               if (vergenceOwner === "automatic") stopVergenceNow();
-              ok = await startScanNow();
+              ok = await startScanNow(signal);
             });
           } finally {
             startsPending--;
           }
-          if (!ok && ctx?.signal) throw new ConnectorError("refused", scanBlocked ?? "The scan did not start.");
+          if (!ok && signal) {
+            signal.throwIfAborted();
+            throw new ConnectorError("refused", scanBlocked ?? "The scan did not start.");
+          }
           return ok;
         },
         async stopScan() {
