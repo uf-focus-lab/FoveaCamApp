@@ -259,7 +259,7 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   where the next replan splices: a follow or scan through its landing and one
   period, a visit list through two rounds of a repeating tour (one of a
   single pass), off the planner thread, which goes on drawing meanwhile; a
-  later request supersedes a list still on trial; with a calibration pending, the
+  list on trial is finished, then the newest one sent meanwhile is tried; with a calibration pending, the
   target and shape on the new calibration. A refused program is reported as a
   fault `{kind: "plan", detail: <PlannerFault>, index}` (`index`: the
   offending visit) and the accepted program, a tour included, goes on. Every
@@ -348,7 +348,7 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
 
 `prepareScan(eye, program)` finds what `scan()` draws of a program on a worker
 thread and keeps it; `scan()` of the same program then answers without a
-search. A stream halts once its host has been silent for `HOST_STALE_NS`, or
+search. `prepareVisits(list, options)` does the same for `visits()`. A stream halts once its host has been silent for `HOST_STALE_NS`, or
 once a call into it has lasted a whole controller lease (3 s): a hung search
 cannot keep the mirrors driven.
 
@@ -537,7 +537,9 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   skips each slot a transfer would cross; with `throughTransfers` it fires
   through them until a lane faults, and `residualRad` is measured from the
   path asked for instead of the planned transfer. Such a request beside
-  another of its cameras that has started, starts at once.
+  another of its cameras that has started, starts at once. `replaces` hands
+  over from older requests: their triggers not yet on the controller are
+  dropped, and the new slots begin after the rest.
 - Per eye, `segments` is the commanded path and `atRise` / `atFall` the
   command at the strobe edges; `intended` is the reference, target plus
   shape, at the window's middle.

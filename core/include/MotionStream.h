@@ -171,6 +171,9 @@ struct ExposeRequest {
   uint32_t everyUs = 0;
   uint32_t count = 0;
   bool always = false, throughTransfers = false;
+  // Repeating requests this one takes over from: their triggers not yet on
+  // the controller are dropped, and this one opens after the rest.
+  std::vector<uint64_t> replaces;
   // The caller's labels, carried by its exposure records and events.
   uint32_t slot = ExposureEvent::UNLABELLED, program = ExposureEvent::UNLABELLED;
 };
@@ -447,6 +450,8 @@ public:
   // scan() of the same then answers without a search.
   Refusal prepareScan(uint8_t eyes, Program (&program)[2]) const;
   Refusal visits(std::vector<VisitRequest> list, bool repeat, Jumps jumps = {});
+  // The same for visits(): the drawn shapes are kept, on any thread.
+  Refusal prepareVisits(std::vector<VisitRequest> &list, double quality) const;
   // Returns the request ID carried by the exposure records.
   uint64_t expose(const ExposeRequest &request);
   // Drops the request's triggers not yet frozen on the controller.

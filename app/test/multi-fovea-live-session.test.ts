@@ -52,6 +52,7 @@ function fakeLease() {
       lease.lists.push(list);
       lease.options.push(options);
     },
+    async prepareVisits() { return true; },
     setReadout(readout: unknown) { lease.readout.push(readout); },
     setTrack(id: number, sample: unknown) { lease.tracks.push([id, sample]); },
     attachTrackSource(id: number, source: unknown) {
@@ -75,6 +76,9 @@ function fakeLease() {
   };
   return lease;
 }
+
+/** An edit's tour is prepared off the thread, then sent. */
+const toured = () => new Promise(resolve => setImmediate(resolve));
 
 const camera = () => ({
   camera: { gain_auto_available: false, gain_available: false, gain_range: { min: 0, max: 24 } },
@@ -116,8 +120,10 @@ describe("multi-fovea tour on the motion lease", () => {
     expect(lease.options[0]).toEqual({ repeat: true, jumpUs: 0, quality: 1 });
     jumps = tourJumps(1.5, 0.05);
     session.retune();
+    await toured();
     expect(lease.options.at(-1)).toEqual({ repeat: true, jumpUs: 1500, quality: 0.05 });
     session.retune();
+    await toured();
     expect(lease.options).toHaveLength(2);
     const ring = lease.lists[0][1];
     const eyes = { left: { reach: 1, residualRad: 1e-5 }, right: { reach: .94, residualRad: 4e-4 } };
@@ -127,6 +133,33 @@ describe("multi-fovea tour on the motion lease", () => {
     const loose = { reach: 1, residualRad: 5 / Protocol.Limits.D_PER_VOLT };
     lease.emit({ ...record(ring.id!, ["L", "R"]), left: eyes.left, right: loose, jumpUs: 1500 } as unknown as ExposureRecord);
     expect(last().hops?.B?.residual).toMatchObject({ reach: 1, settled: false, clean: false });
+    await session.stop();
+  });
+
+  it("sends the tour in hand, then only the newest one asked for meanwhile", async () => {
+    const lease = fakeLease();
+    const session = new RollingSession(rig(lease).deps);
+    await session.start(rigTargets());
+    const searches: PromiseWithResolvers<boolean>[] = [];
+    lease.prepareVisits = () => {
+      const search = Promise.withResolvers<boolean>();
+      searches.push(search);
+      return search.promise;
+    };
+    const amplitude = (scan_amp: number) => session.update(rigTargets().map(t => t.program.kind === "ring"
+      ? { ...t, program: { ...t.program, profile: { ...t.program.profile, scan_amp } } } : t));
+    const flownRing = () => JSON.stringify(lease.lists.at(-1)![1].shape);
+    for (const amp of [1.1, 1.2, 1.3, 1.4]) amplitude(amp);
+    await toured();
+    expect([searches.length, lease.lists.length]).toEqual([1, 1]);
+    searches[0].resolve(true);
+    await toured();
+    expect([searches.length, lease.lists.length]).toEqual([2, 2]);
+    const inHand = flownRing();
+    searches[1].resolve(true);
+    await toured();
+    expect([searches.length, lease.lists.length]).toEqual([2, 3]);
+    expect(flownRing()).not.toBe(inHand);
     await session.stop();
   });
 
@@ -147,8 +180,10 @@ describe("multi-fovea tour on the motion lease", () => {
     expect(asked[0].x + asked[Math.floor(asked.length / 2)].x).toBeCloseTo(.2);
     expect(Math.hypot(asked[0].x - .1, asked[0].y - .2)).toBeCloseTo((ring.program as { profile: { scan_amp: number } }).profile.scan_amp * Math.PI / 180);
     session.update(targets.map(t => ({ ...t, enabled: t.id !== "B" })));
+    await toured();
     expect(drawn()).toEqual(["A"]);
     session.update(targets.filter(t => t.id !== "A"));
+    await toured();
     expect(drawn()).toEqual(["B"]);
     await session.stop();
   });
@@ -194,6 +229,7 @@ describe("multi-fovea tour on the motion lease", () => {
 
     const paused = rigTargets().map(t => t.id === "B" ? { ...t, enabled: false } : t);
     expect(session.update(paused).ok).toBe(true);
+    await toured();
     expect(lease.lists.at(-1)!.map(v => v.cameras)).toEqual([["L", "R"], ["R"]]);
     expect(rosters.at(-1)!.targets.find(t => t.id === "B")!.enabled).toBe(false);
 
@@ -218,6 +254,7 @@ describe("multi-fovea tour on the motion lease", () => {
     lease.refuse = "Unreachable";
     const moved = rigTargets().map(t => t.id === "C" ? { ...t, location: { kind: "fixed" as const, angle: { x: 0.02, y: 0 } } } : t);
     session.update(moved);
+    await toured();
     expect(lease.lists.at(-1)).toBe(running);
     expect(lease.halts).toBe(0);
     expect(lease.lists).toHaveLength(1);
@@ -228,6 +265,7 @@ describe("multi-fovea tour on the motion lease", () => {
 
     lease.refuse = null;
     session.update(rigTargets());
+    await toured();
     lease.emit(record(lease.lists.at(-1)![0].id!, ["L", "R"]));
     expect(last().faults).toEqual({});
     await session.stop();
@@ -289,6 +327,7 @@ describe("multi-fovea tour on the motion lease", () => {
       targets: [{ id: armed.at(-1)!, ok: true, kernel: "kcf", bbox: { x, y: 220, width: 40, height: 40 } }],
     }) as unknown as MultiTrackResult;
     for (let k = 0; k < 20; k++) session.onTrackBatch(batch(1_000_000_000n + BigInt(k) * 10_000_000n, 300 + k), null);
+    await toured();
     expect(lease.tracks).toEqual([]);
     expect(feeds[0].params.at(-1)!.live).toBe(true);
     expect(feeds[0].params.length).toBeLessThan(5);
@@ -299,15 +338,18 @@ describe("multi-fovea tour on the motion lease", () => {
 
     const shifted = { ...moving, location: { ...moving.location, aimOffset: { x: -0.003, y: 0.001 } } };
     expect(session.update([shifted]).ok).toBe(true);
+    await toured();
     expect(feeds).toHaveLength(1);
     expect(feeds[0].params.at(-1)!.offset).toEqual({ x: -0.003, y: 0.001 });
 
     const slower = { ...shifted, location: { ...shifted.location, maxSpeedRadS: 0.2 } };
     expect(session.update([slower]).ok).toBe(true);
+    await toured();
     expect(feeds).toHaveLength(1);
     expect(feeds[0].params.at(-1)!.maxSpeedRadS).toBe(0.2);
 
     expect(session.reseed("M").ok).toBe(true);
+    await toured();
     expect(feeds).toHaveLength(2);
     expect(feeds[0].released).toBe(true);
     expect(lease.attached.has(trackId)).toBe(false);
@@ -331,17 +373,20 @@ describe("multi-fovea tour on the motion lease", () => {
     expect(await session.start([trackedRing()])).toEqual({ ok: true });
     expect(lease.lists).toHaveLength(0);
     for (let k = 0; k < 10; k++) session.onTrackBatch(trackBatch(armed.at(-1)!, k), null);
+    await toured();
     expect(lease.lists).toHaveLength(1);
     const [visit] = lease.lists[0];
 
     const lost = (k: number) => ({ deviceTimestamp: 1_000_000_000n + BigInt(k) * 10_000_000n,
       targets: [{ id: armed.at(-1)!, ok: false, kernel: "kcf", bbox: null }] }) as unknown as MultiTrackResult;
     for (let k = 10; k < 30; k++) session.onTrackBatch(lost(k), null);
+    await toured();
     expect(lease.lists).toHaveLength(1);
     expect(lease.halts).toBe(0);
 
     const other = { ...rigTargets()[0], id: "F" };
     expect(session.update([trackedRing(), other]).ok).toBe(true);
+    await toured();
     expect(lease.lists.at(-1)!.some(v => "track" in v.target && "track" in visit.target && v.target.track === visit.target.track))
       .toBe(true);
     const tracked = lease.lists.at(-1)!.find(v => "track" in v.target)!;
@@ -353,6 +398,7 @@ describe("multi-fovea tour on the motion lease", () => {
     expect(last().exposures.at(-1)!.trackLost).toBeUndefined();
     const lists = lease.lists.length;
     for (let k = 30; k < 40; k++) session.onTrackBatch(trackBatch(armed.at(-1)!, k), null);
+    await toured();
     expect(lease.lists).toHaveLength(lists);
     expect(lease.halts).toBe(0);
     await session.stop();
@@ -374,6 +420,7 @@ describe("multi-fovea tour on the motion lease", () => {
 
       lease.refuse = "Shape";
       for (let k = 0; k < 40; k++) session.onTrackBatch(trackBatch(armed.at(-1)!, k), null);
+      await toured();
       expect(lease.attempts).toBe(1);
       expect(last().faults.M).toMatchObject({ fault: "Shape" });
       expect(last().faults.M.flyingPrevious).toBeUndefined();
@@ -386,8 +433,10 @@ describe("multi-fovea tour on the motion lease", () => {
 
       const faster = { ...ring, program: { ...ring.program, profile: { ...ring.program.profile, scan_hz: 40 } } } as TargetDefinition;
       expect(session.update([faster]).ok).toBe(true);
+      await toured();
       expect(lease.attempts).toBe(2);
       for (let k = 40; k < 60; k++) session.onTrackBatch(trackBatch(armed.at(-1)!, k), null);
+      await toured();
       expect(lease.attempts).toBe(2);
 
       probe.profile = "lifted";
@@ -420,9 +469,12 @@ describe("multi-fovea tour on the motion lease", () => {
       expect(tourFaultTitle(last().fault!)).toBe("Tour stopped · planning can't keep up · Stop, then Start");
 
       expect(session.observeFixedStripAxis({ id: "C", revision: last().revisions.C, angleDeg: 45 }).ok).toBe(true);
+      await toured();
       expect(session.steer({ id: "A", revision: last().revisions.A, angle: { x: 0.01, y: 0 } }).ok).toBe(true);
+      await toured();
       const edited = rigTargets().map(t => t.id === "C" ? { ...t, location: { kind: "fixed" as const, angle: { x: 0.02, y: 0 } } } : t);
       expect(session.update(edited).ok).toBe(true);
+      await toured();
       aim();
       probe.profile = "lifted";
       vi.advanceTimersByTime(3_000);
@@ -467,6 +519,7 @@ describe("multi-fovea tour on the motion lease", () => {
     const edited = rigTargets().map(t => t.program.kind === "strip" ? { ...t, program: { ...t.program, profile: { ...t.program.profile, scan_amp: 0.3 } } }
       : t.id === "A" ? { ...t, program: { kind: "object" as const, exposureUs: 3_000 } } : t);
     expect(session.update(edited).ok).toBe(true);
+    await toured();
     const flying = lease.lists.at(-1)!;
     expect(flying).not.toBe(running);
     expect(flying.map(v => v.cameras)).toEqual([["L", "R"], ["L"], ["R"]]);
@@ -484,6 +537,7 @@ describe("multi-fovea tour on the motion lease", () => {
     expect(last().revisions.C).toBe(2);
     const attempts = lease.attempts;
     session.observeFixedStripAxis({ id: "C", revision: last().revisions.C, angleDeg: 30 });
+    await toured();
     expect(lease.attempts).toBe(attempts);
     await session.stop();
   });
@@ -507,8 +561,10 @@ describe("multi-fovea tour on the motion lease", () => {
     lease.emit(record(running[0].id!, ["L", "R"]));
     const edited = rigTargets().map(t => t.id === "B" ? { ...t, location: { kind: "fixed" as const, angle: { x: 0.001, y: 0 } } } : t);
     session.update(edited);
+    await toured();
     const dropped = lease.lists.at(-1)!;
     lease.fault({ source: "planner", kind: "plan", detail: "Slew", index: 1 } as LeaseFault);
+    await toured();
     const flying = lease.lists.at(-1)!;
     expect(flying[1]).toBe(running[1]);
     expect(flying[0].id).toBeGreaterThan(dropped[0].id!);
@@ -527,6 +583,7 @@ describe("multi-fovea tour on the motion lease", () => {
       const session = new RollingSession(deps);
       await session.start([ring]);
       for (let k = 0; k < 10; k++) session.onTrackBatch(trackBatch(armed.at(-1)!, k), null);
+      await toured();
       const flying = lease.lists.at(-1)!;
       expect(flying[0].target).toEqual({ track: expect.any(Number) });
       lease.emit(record(flying[0].id!, ["L"]));
@@ -535,6 +592,7 @@ describe("multi-fovea tour on the motion lease", () => {
       lease.refuseVisit = v => v.shape?.kind === "raster";
       const strip: TargetDefinition = { ...ring, program: rigTargets()[2].program };
       expect(session.update([strip])).toEqual({ ok: true });
+      await toured();
       expect(lease.events.filter(e => e.startsWith("drop"))).toEqual([]);
       expect(armed).toHaveLength(2);
       expect(lease.lists.at(-1)).toBe(flying);
@@ -578,6 +636,7 @@ describe("multi-fovea tour on the motion lease", () => {
     const sent = lease.lists.length;
 
     lease.fault({ source: "planner", kind: "plan", detail: "Accel", index: null } as LeaseFault);
+    await toured();
     expect(last().fault).toBe("Accel");
     expect(last().motion?.faults).toEqual({ Accel: 1 });
     expect(lease.lists.length).toBe(sent);
@@ -589,6 +648,7 @@ describe("multi-fovea tour on the motion lease", () => {
     expect(last().motion?.faults).toEqual({ Accel: 1 });
 
     lease.fault({ source: "planner", kind: "plan", detail: "Accel", index: null } as LeaseFault);
+    await toured();
     expect(last().motion?.faults).toEqual({ Accel: 2 });
     await session.stop();
     await session.start(rigTargets());

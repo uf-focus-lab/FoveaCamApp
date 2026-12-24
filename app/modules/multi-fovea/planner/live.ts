@@ -228,6 +228,8 @@ export class RollingSession {
   private lastReplanMs = 0;
   private replanTimer?: ReturnType<typeof setTimeout>;
   private sentJumps?: Jumps;
+  private sending?: Promise<void>;
+  private tourDue = false;
   /** The newest full record per target and eye, for mirror paths. */
   private readonly latest = new Map<string, ExposureRecord>();
   /** Rounds in a row each target missed its code-boundary deadline. */
@@ -574,9 +576,30 @@ export class RollingSession {
     return { kind: "track", trackId: this.trackIdOf(target) };
   }
 
-  /** Sends the tour when its visits changed. A refused target flies its
-   *  last applied visit, or is left out, and the others fly on. */
-  private sendTour() {
+  /** Sends the tour in hand, then the newest one asked for meanwhile. */
+  private sendTour(): Promise<void> {
+    this.tourDue = true;
+    return this.sending ??= this.sendTours();
+  }
+
+  private async sendTours() {
+    while (this.tourDue) {
+      this.tourDue = false;
+      try { await this.flyTour(); }
+      catch (error) { report("multi-fovea", `Could not plan the tour (${String(error)})`, "error"); }
+    }
+    this.sending = undefined;
+  }
+
+  /** The steered and the tracked targets' tracks. */
+  private liveTracks(): Set<number | undefined> {
+    return new Set([this.steering?.trackId, ...Array.from(this.trackIds.values(), t => t.trackId)]);
+  }
+
+  /** Flies the tour when its visits changed, its shapes found off this
+   *  thread. A refused target flies its last applied visit, or is left out,
+   *  and the others fly on. */
+  private async flyTour() {
     const plan = this.plan;
     if (!plan || this.stopped) return;
     clearTimeout(this.replanTimer);
@@ -611,6 +634,7 @@ export class RollingSession {
       bindings.push([this.nextVisitId++, { id: target.id, revision: target.revision, generation: target.generation,
         steered: this.steering?.id === target.id }]);
     }
+    this.planned = planned;
     const running = new Set(this.accepted?.visits.map(v => {
       const b = this.bindings.get(v.id!);
       return b && b.id + "@" + b.revision;
@@ -623,12 +647,22 @@ export class RollingSession {
     for (;;) {
       const fresh = entries.some(e => !e.previous);
       if (!fresh && !jumpsChanged && entries.length === (this.accepted?.visits.length ?? 0)) {
-        this.planned = planned;
         if (this.refusals.size !== refusedBefore) this.publishRefusals();
         return;
       }
+      const visits = entries.map(e => e.visit);
+      const options = { repeat: true, ...jumps };
       try {
-        if (entries.length) plan.lease.visits(entries.map(e => e.visit), { repeat: true, ...jumps });
+        const before = this.liveTracks();
+        if (visits.length) await plan.lease.prepareVisits(visits, options);
+        if (this.plan !== plan || this.stopped) return;
+        const live = this.liveTracks();
+        if (visits.some(({ target: t }) => "track" in t && before.has(t.track) && !live.has(t.track))) {
+          // Its steering or target went meanwhile, and the track with it.
+          this.tourDue = true;
+          return;
+        }
+        if (visits.length) plan.lease.visits(visits, options);
         else plan.lease.halt();
         this.sentJumps = jumps;
         break;
@@ -638,7 +672,6 @@ export class RollingSession {
         const entry = typeof at === "number" ? entries[at] : undefined;
         if (!entry) {
           for (const e of entries) if (!e.previous && changed.has(e.target.id)) this.hold(e.target, name);
-          this.planned = planned;
           if (this.refusals.size === refusedBefore) this.publish({ fault: name, faultDetail: null });
           else this.publishRefusals();
           return;
@@ -655,7 +688,6 @@ export class RollingSession {
       if (this.bindings.size <= 256) break;
       this.bindings.delete(id);
     }
-    this.planned = planned;
     const sent = { visits: entries.map(e => e.visit), changed, firstId, targets: new Map(enabled.map(t => [t.id, t])) };
     if (entries.some(e => !e.previous)) this.pending = sent;
     else {
@@ -898,8 +930,9 @@ export class RollingSession {
       const enabled = roster.list().filter(t => t.enabled);
       if (enabled.length) {
         // A refusal from rest names the fault; nothing is running yet.
-        this.sendTour();
-        if (!this.pending && (this.refusals.size || this.state.fault))
+        await this.sendTour();
+        signal.throwIfAborted();
+        if (!this.pending && !this.accepted && (this.refusals.size || this.state.fault))
           throw new Error(Object.values(this.state.faults)[0]?.fault ?? this.state.fault ?? "Tour refused");
       }
       this.publish({ phase: "running", tracks: this.tracks(), vergence: vergence.telemetry(), motion: this.health(deps.probe?.()) });

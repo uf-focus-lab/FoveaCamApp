@@ -230,13 +230,13 @@ declare module "core/Motion" {
     deadlineUs?: number;
   }
 
-  /** A repeating exposure: one trigger every `everyUs` (or at `rateHz`) from the first open until `count` have fired (default: until cancelled). It fires only while the lanes of its cameras have landed `afterSettleUs` before opening and stay on that path through the pulse; a slot that misses is skipped and does not count. `throughTransfers` waits for that path only to start, not at all beside another such request of its cameras: from then on it fires through the transfers from one scan to the next, `residualRad` measured from the path asked for, until a lane faults. `always` fires on every slot. */
+  /** A repeating exposure: one trigger every `everyUs` (or at `rateHz`) from the first open until `count` have fired (default: until cancelled). It fires only while the lanes of its cameras have landed `afterSettleUs` before opening and stay on that path through the pulse; a slot that misses is skipped and does not count. `throughTransfers` waits for that path only to start, not at all beside another such request of its cameras: from then on it fires through the transfers from one scan to the next, `residualRad` measured from the path asked for, until a lane faults. `always` fires on every slot. `replaces` names requests of the same cameras it takes over from: their triggers not yet on the controller are dropped, and its own slots begin after the rest. */
   export interface Repeating {
     everyUs?: number;
     rateHz?: number;
     count?: number;
     always?: boolean;
-    throughTransfers?: boolean;
+    throughTransfers?: boolean; replaces?: number[];
     /** Labels carried by the records and exposure events, e.g. a raster batch (`slot`) of one plan (`program`); a new phase anchor is a new program. */
     slot?: number;
     program?: number;
@@ -567,11 +567,14 @@ declare module "core/Motion" {
      * Ordered visits; a new list replaces the unplanned tail and its queued
      * triggers. Throws like scan, with the offending visit's `index`, for a
      * target or shape out of range or a malformed shape. The planner plans
-     * one round of the list from the current motion before accepting it; a
+     * one round of the list from the current motion before accepting it, and
+     * finishes that before it tries the newest list sent meanwhile; a
      * list it refuses is reported through onFault with the visit's `index`,
      * and the accepted program (the previous tour) goes on untouched.
      */
     visits(list: Visit[], options?: VisitsOptions): void;
+    /** Finds, off the calling thread, what visits() with the same arguments draws; visits() then answers at once, refusal included. False when it will refuse. */
+    prepareVisits(list: Visit[], options?: VisitsOptions): Promise<boolean>;
     /** One-off or repeating trigger, scheduled on the stream thread; returns the request ID carried by its exposure records. */
     expose(request: ExposeRequest): number;
     /** Stops a request: its triggers not yet frozen on the controller (about lead + 1 ms ahead) are dropped without records. */

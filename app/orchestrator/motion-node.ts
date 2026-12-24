@@ -135,6 +135,8 @@ export interface MotionLease {
   prepareScan(eye: Eye, program: ScanProgram): Promise<boolean>;
   /** Throws like follow, with the offending visit's `index`. */
   visits(list: Visit[], options?: VisitsOptions): void;
+  /** Finds what `visits` draws of `list` off this thread; `visits` then answers at once. */
+  prepareVisits(list: Visit[], options?: VisitsOptions): Promise<boolean>;
   /** Each lane's range and slew in the active profile; null without a stream. */
   limits(): Record<Lane, LaneLimits> | null;
   /** Largest |command| on either axis of each lane's accepted program, volts, with that program's revision; null when released. */
@@ -628,6 +630,10 @@ class MotionLeaseImpl implements MotionLease {
     this.drive();
   }
 
+  prepareVisits(list: Visit[], options?: VisitsOptions): Promise<boolean> {
+    return this.live().prepareVisits(list, options);
+  }
+
   limits(): Record<Lane, LaneLimits> | null {
     const lanes = this.released ? null : this.node.probe()?.lanes;
     return lanes ? { L: lanes[0]!.limits, R: lanes[1]!.limits } : null;
@@ -648,6 +654,7 @@ class MotionLeaseImpl implements MotionLease {
     this.drive();
     const id = motion.expose(request);
     this.requests.add(id);
+    if ("replaces" in request) for (const old of request.replaces ?? []) this.requests.delete(old);
     return id;
   }
 

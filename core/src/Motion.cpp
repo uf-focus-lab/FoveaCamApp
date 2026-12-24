@@ -806,6 +806,7 @@ public:
                                INSTANCE_METHOD(MotionObject, follow),
                                INSTANCE_METHOD(MotionObject, scan),
                                INSTANCE_METHOD(MotionObject, prepareScan),
+                               INSTANCE_METHOD(MotionObject, prepareVisits),
                                INSTANCE_METHOD(MotionObject, visits),
                                INSTANCE_METHOD(MotionObject, expose),
                                INSTANCE_METHOD(MotionObject, cancelExposure),
@@ -1059,61 +1060,81 @@ private:
     JS_EXCEPT(env.Undefined())
   }
 
+  static std::vector<VisitRequest> visitsOf(const Napi::CallbackInfo &info, bool &repeat, Jumps &jumps) {
+    if (!info[0].IsArray())
+      fail("visits expects an array");
+    const auto list = info[0].As<Array>();
+    std::vector<VisitRequest> out;
+    for (uint32_t i = 0; i < list.Length(); i++) {
+      const auto o = object(list.Get(i), "visit");
+      VisitRequest v;
+      v.id = uint32_t(numberOr(o, "id", i));
+      v.eyes = o.Has("eye") ? eyesOf(o.Get("eye")) : LEFT | RIGHT;
+      v.aim = sharedAim(o.Get("target"));
+      v.shape = shapeOf(o.Get("shape"));
+      if (o.Has("phaseAnchorNs"))
+        v.phaseAnchorNs = nanos(o.Get("phaseAnchorNs"), "phaseAnchorNs");
+      v.settleUs = micros(o, "settleUs", 0);
+      v.dwellUs = micros(o, "dwellUs", 0);
+      v.cameras = o.Has("cameras") ? camerasOf(o.Get("cameras")) : 0;
+      const Napi::Value pulse = o.Get("pulseUs");
+      if (pulse.IsArray()) {
+        const auto pair = pulse.As<Array>();
+        if (pair.Length() != 2)
+          fail("pulseUs takes one number or [left, right]");
+        for (uint32_t e = 0; e < 2; e++)
+          v.pulseUs[e] = microsOf(pair.Get(e), "pulseUs");
+      } else if (!pulse.IsUndefined()) {
+        v.pulseUs[0] = v.pulseUs[1] = microsOf(pulse, "pulseUs");
+      }
+      v.codePeriodUs = micros(o, "codePeriodUs", 0);
+      if (o.Has("codeAnchorNs") && !o.Get("codeAnchorNs").IsUndefined())
+        v.codeAnchorNs = nanos(o.Get("codeAnchorNs"), "codeAnchorNs");
+      if (o.Has("deadlineUs") && !o.Get("deadlineUs").IsUndefined()) {
+        if (!v.codePeriodUs)
+          fail("deadlineUs needs codePeriodUs");
+        v.deadlineUs = micros(o, "deadlineUs", 0);
+      }
+      v.fastest = o.Get("fastest").ToBoolean().Value();
+      if (v.fastest && v.shape.kind != Shape::Kind::Raster)
+        fail("fastest applies to snake and raster shapes");
+      v.sweepToleranceD = sweepTolerance(o);
+      out.push_back(std::move(v));
+    }
+    if (info[1].IsObject()) {
+      const auto options = info[1].As<Object>();
+      repeat = options.Get("repeat").ToBoolean().Value();
+      jumps.manual_us = micros(options, "jumpUs", 0);
+      jumps.quality = numberOr(options, "quality", 1);
+    }
+    return out;
+  }
+
   FN(visits) {
     auto env = info.Env();
     try {
-      if (!info[0].IsArray())
-        fail("visits expects an array");
-      const auto list = info[0].As<Array>();
-      std::vector<VisitRequest> out;
-      for (uint32_t i = 0; i < list.Length(); i++) {
-        const auto o = object(list.Get(i), "visit");
-        VisitRequest v;
-        v.id = uint32_t(numberOr(o, "id", i));
-        v.eyes = o.Has("eye") ? eyesOf(o.Get("eye")) : LEFT | RIGHT;
-        v.aim = sharedAim(o.Get("target"));
-        v.shape = shapeOf(o.Get("shape"));
-        if (o.Has("phaseAnchorNs"))
-          v.phaseAnchorNs = nanos(o.Get("phaseAnchorNs"), "phaseAnchorNs");
-        v.settleUs = micros(o, "settleUs", 0);
-        v.dwellUs = micros(o, "dwellUs", 0);
-        v.cameras = o.Has("cameras") ? camerasOf(o.Get("cameras")) : 0;
-        const Napi::Value pulse = o.Get("pulseUs");
-        if (pulse.IsArray()) {
-          const auto pair = pulse.As<Array>();
-          if (pair.Length() != 2)
-            fail("pulseUs takes one number or [left, right]");
-          for (uint32_t e = 0; e < 2; e++)
-            v.pulseUs[e] = microsOf(pair.Get(e), "pulseUs");
-        } else if (!pulse.IsUndefined()) {
-          v.pulseUs[0] = v.pulseUs[1] = microsOf(pulse, "pulseUs");
-        }
-        v.codePeriodUs = micros(o, "codePeriodUs", 0);
-        if (o.Has("codeAnchorNs") && !o.Get("codeAnchorNs").IsUndefined())
-          v.codeAnchorNs = nanos(o.Get("codeAnchorNs"), "codeAnchorNs");
-        if (o.Has("deadlineUs") && !o.Get("deadlineUs").IsUndefined()) {
-          if (!v.codePeriodUs)
-            fail("deadlineUs needs codePeriodUs");
-          v.deadlineUs = micros(o, "deadlineUs", 0);
-        }
-        v.fastest = o.Get("fastest").ToBoolean().Value();
-        if (v.fastest && v.shape.kind != Shape::Kind::Raster)
-          fail("fastest applies to snake and raster shapes");
-        v.sweepToleranceD = sweepTolerance(o);
-        out.push_back(std::move(v));
-      }
       bool repeat = false;
       Jumps jumps;
-      if (info[1].IsObject()) {
-        const auto options = info[1].As<Object>();
-        repeat = options.Get("repeat").ToBoolean().Value();
-        jumps.manual_us = micros(options, "jumpUs", 0);
-        jumps.quality = numberOr(options, "quality", 1);
-      }
-      refuse("visits", stream().visits(std::move(out), repeat, jumps));
+      auto list = visitsOf(info, repeat, jumps);
+      refuse("visits", stream().visits(std::move(list), repeat, jumps));
       return env.Undefined();
     }
     REFUSED(env.Undefined())
+    JS_EXCEPT(env.Undefined())
+  }
+
+  FN(prepareVisits) {
+    auto env = info.Env();
+    try {
+      bool repeat = false;
+      Jumps jumps;
+      auto list = visitsOf(info, repeat, jumps);
+      stream();
+      return AsyncTask<bool>::run(env, [stream = stream_, list, quality = std::clamp(jumps.quality, 0.0, 1.0)] {
+        auto mine = list;
+        return stream->prepareVisits(mine, quality).fault == Fault::None;
+      });
+    }
     JS_EXCEPT(env.Undefined())
   }
 
@@ -1150,6 +1171,11 @@ private:
       r.throughTransfers = o.Get("throughTransfers").ToBoolean().Value();
       if (!r.everyUs && (r.count || r.always || r.throughTransfers))
         fail("count, always and throughTransfers apply to a repeating exposure");
+      if (o.Get("replaces").IsArray()) {
+        const auto ids = o.Get("replaces").As<Array>();
+        for (uint32_t i = 0; i < ids.Length(); i++)
+          r.replaces.push_back(uint64_t(ids.Get(i).ToNumber().Int64Value()));
+      }
       r.slot = labelOf(o, "slot");
       r.program = labelOf(o, "program");
       return Number::New(env, double(stream().expose(r)));

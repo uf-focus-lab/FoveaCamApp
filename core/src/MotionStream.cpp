@@ -545,6 +545,8 @@ struct Stream::Planner {
     ExposeRequest request;
     uint64_t anchorUs = 0;
     uint32_t nextSlot = 0;
+    // Its first slot opens no earlier.
+    uint64_t fromUs = 0;
     // Triggers scheduled and not dropped since.
     uint32_t issued = 0;
     // Its lanes were on their path at a slot, and have not faulted since.
@@ -625,6 +627,13 @@ struct Stream::Planner {
     std::shared_ptr<VisitTrial> job;
   };
   std::optional<PendingVisits> pendingVisits;
+  // The newest list asked for while one is on trial.
+  std::function<void()> nextVisits;
+
+  void dropVisits() {
+    pendingVisits.reset();
+    nextVisits = nullptr;
+  }
   // A calibration waiting for what the lanes draw under it.
   struct Recalibration {
     CalibrationInput calibration;
@@ -907,7 +916,7 @@ struct Stream::Planner {
   }
 
   void setPrograms(uint8_t eyes, const Program (&programs)[2]) {
-    pendingVisits.reset();
+    dropVisits();
     double expected = 0;
     for (int e = 0; e < 2; e++)
       if ((eyes & (1 << e)) && programs[e].prepared)
@@ -1165,16 +1174,21 @@ struct Stream::Planner {
   }
 
   // A visit list is tried on copies of the lanes off this thread, which
-  // goes on drawing the running program meanwhile; a later request
-  // supersedes a list still on trial.
+  // goes on drawing the running program meanwhile; the list on trial is
+  // finished, then the newest one asked for since is tried.
   void setVisits(std::vector<VisitRequest> list, bool repeatTour, Jumps tourJumps) {
     for (size_t i = 0; i < list.size(); i++)
       if (list[i].shape.invalid())
         return refuse({Fault::Shape, -1, int32_t(i)});
-    pendingVisits.reset();
     if (std::any_of(std::begin(lanes), std::end(lanes),
-                    [](const LaneCtl &l) { return l.resync || l.recalibrate; }))
+                    [](const LaneCtl &l) { return l.resync || l.recalibrate; })) {
+      dropVisits();
       return acceptVisits(std::move(list), repeatTour, tourJumps);
+    }
+    if (pendingVisits) {
+      nextVisits = [this, list = std::move(list), repeatTour, tourJumps] { setVisits(list, repeatTour, tourJumps); };
+      return;
+    }
     auto job = std::make_shared<VisitTrial>();
     job->left = std::make_unique<Lane>(*lanes[0].lane);
     job->right = std::make_unique<Lane>(*lanes[1].lane);
@@ -1209,9 +1223,13 @@ struct Stream::Planner {
     tourCostUs = std::max(tourCostUs, 1.5 * pending.job->costUs);
     lanes[0].lane->adopt(*pending.job->left);
     lanes[1].lane->adopt(*pending.job->right);
-    if (pending.job->result.fault != Fault::None)
-      return refuse(pending.job->result);
-    acceptVisits(std::move(pending.list), pending.repeat, pending.jumps);
+    const auto next = std::exchange(nextVisits, nullptr);
+    if (pending.job->result.fault == Fault::None)
+      acceptVisits(std::move(pending.list), pending.repeat, pending.jumps);
+    else if (!next)
+      refuse(pending.job->result);
+    if (next)
+      next();
   }
 
   void acceptVisits(std::vector<VisitRequest> list, bool repeatTour, Jumps tourJumps) {
@@ -1253,12 +1271,19 @@ struct Stream::Planner {
 
   void expose(const ExposeRequest &r, uint64_t requestId) {
     if (r.everyUs) {
-      const bool beside = r.throughTransfers &&
-                          std::any_of(repeats.begin(), repeats.end(), [&](const auto &other) {
-                            return other.second.started && other.second.request.cameras == r.cameras;
-                          });
-      Repeat &repeat = repeats[requestId] = {r};
-      repeat.started = beside;
+      Repeat repeat{r};
+      // The lanes were on their path for another such request already.
+      repeat.started = r.throughTransfers &&
+                       std::any_of(repeats.begin(), repeats.end(), [&](const auto &other) {
+                         return other.second.started && other.second.request.cameras == r.cameras;
+                       });
+      for (const uint64_t replaced : r.replaces)
+        cancelExposure(replaced);
+      // Triggers of replaced requests already on the controller still fire.
+      for (const Trigger &t : triggerPlan)
+        if ((t.cameras & r.cameras) && !repeats.count(t.requestId))
+          repeat.fromUs = std::max(repeat.fromUs, t.openUs + t.pulseUs + readoutOf(t.cameras & r.cameras));
+      repeats[requestId] = std::move(repeat);
       return;
     }
     Trigger t;
@@ -1350,7 +1375,7 @@ struct Stream::Planner {
         const uint64_t open = r.anchorUs + uint64_t(r.nextSlot) * q.everyUs;
         if (double(open) >= n + REPEAT_HORIZON_US)
           break;
-        if (double(open) < n + leadUs) {
+        if (double(open) < n + leadUs || open < r.fromUs) {
           r.nextSlot++;
           continue;
         }
@@ -1470,7 +1495,7 @@ struct Stream::Planner {
   }
 
   void halt() {
-    pendingVisits.reset();
+    dropVisits();
     endTour(0);
     resumable = false;
     skips.clear();
@@ -4052,15 +4077,19 @@ Fault scanTiming(const Lane &lane, const Reference &ref, const Shape &asked, uin
 
 // The memo key of a scan request; none for a tracked target, whose path
 // moves with the track.
-std::optional<std::vector<double>> scanKey(int e, uint64_t generation, Profile profile,
+// What is drawn at a track holds while the track stays about there.
+constexpr double TRACK_CELL_RAD = 0.01;
+
+std::vector<double> scanKey(int e, uint64_t generation, Profile profile,
                                            const Reference &ref, std::optional<uint32_t> period,
                                            SweepRule rule, double quality, bool scanTurns) {
   const Target &t = ref.target;
-  if (t.kind == Target::Kind::Track)
-    return std::nullopt;
   std::vector<double> k{double(e), double(generation), double(profile), period ? double(*period) : -1,
                         rule.toleranceD, double(rule.leastUs), quality, double(scanTurns), double(t.kind)};
-  if (t.kind != Target::Kind::Volts && t.kind != Target::Kind::Code)
+  if (t.kind == Target::Kind::Track)
+    k.insert(k.end(), {std::round(t.track.direction.x / TRACK_CELL_RAD),
+                       std::round(t.track.direction.y / TRACK_CELL_RAD), t.track.distance_mm});
+  else if (t.kind != Target::Kind::Volts && t.kind != Target::Kind::Code)
     k.insert(k.end(), {t.value.x, t.value.y, t.distance_mm});
   ref.shape.appendKey(k);
   return k;
@@ -4101,12 +4130,17 @@ Refusal Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
   // What the lane draws of `ref`, found once per key.
   const auto closest = [&] {
     const auto key = scanKey(e, calibration.generation, profile, ref, fastest, {}, quality, scanTurns);
-    if (key) {
+    {
       std::scoped_lock lk(scansMtx_);
-      if (const auto it = scans_.find(*key); it != scans_.end() && (it->second.shape || it->second.fault != Fault::None)) {
+      if (const auto it = scans_.find(key); it != scans_.end() && (it->second.shape || it->second.fault != Fault::None)) {
+        Reference found = ref;
         if (it->second.shape)
-          ref.shape = *it->second.shape;
-        return it->second.fault;
+          found.shape = *it->second.shape;
+        if (ref.target.kind != Target::Kind::Track ||
+            (it->second.shape && lane.drawable(found) == Fault::None)) {
+          ref.shape = found.shape;
+          return it->second.fault;
+        }
       }
     }
     const auto turns = turnsKey(e, calibration.generation, profile, ref, fastest);
@@ -4134,15 +4168,13 @@ Refusal Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
       std::scoped_lock lk(scansMtx_);
       turns_.insert_or_assign(*turns, ref.shape);
     }
-    if (key) {
-      std::scoped_lock lk(scansMtx_);
-      if (scans_.size() >= SCAN_MEMOS)
-        scans_.clear();
-      ScanMemo &memo = scans_[*key];
-      memo.fault = f;
-      if (f == Fault::None)
-        memo.shape = ref.shape;
-    }
+    std::scoped_lock lk(scansMtx_);
+    if (scans_.size() >= SCAN_MEMOS)
+      scans_.clear();
+    ScanMemo &memo = scans_[key];
+    memo.fault = f;
+    if (f == Fault::None)
+      memo.shape = ref.shape;
     return f;
   };
   if (ref.shape.invalid())
@@ -4172,10 +4204,10 @@ Fault Stream::timed(int e, const Reference &ref, const Shape &asked, bool fastes
     profile = profile_;
   }
   auto key = scanKey(e, calibration.generation, profile, ref, std::nullopt, rule, quality, scanTurns);
-  if (key) {
-    key->push_back(asked.size());
+  key.push_back(asked.size());
+  {
     std::scoped_lock lk(scansMtx_);
-    if (const auto it = scans_.find(*key); it != scans_.end() && it->second.timing) {
+    if (const auto it = scans_.find(key); it != scans_.end() && it->second.timing) {
       out = {calibration.generation, profile, *it->second.timing};
       out.timing.fastest = fastest;
       return Fault::None;
@@ -4187,12 +4219,10 @@ Fault Stream::timed(int e, const Reference &ref, const Shape &asked, bool fastes
                                  out.timing);
       f != Fault::None)
     return f;
-  if (key) {
-    std::scoped_lock lk(scansMtx_);
-    if (scans_.size() >= SCAN_MEMOS)
-      scans_.clear();
-    scans_[*key].timing = out.timing;
-  }
+  std::scoped_lock lk(scansMtx_);
+  if (scans_.size() >= SCAN_MEMOS)
+    scans_.clear();
+  scans_[key].timing = out.timing;
   return Fault::None;
 }
 
@@ -4277,9 +4307,7 @@ Refusal Stream::scan(uint8_t eyes, Program (&programs)[2]) {
   return {};
 }
 
-Refusal Stream::visits(std::vector<VisitRequest> list, bool repeat, Jumps jumps) {
-  const Searching searching(*this);
-  jumps.quality = std::clamp(jumps.quality, 0.0, 1.0);
+Refusal Stream::prepareVisits(std::vector<VisitRequest> &list, double quality) const {
   for (size_t i = 0; i < list.size(); i++)
     for (int e = 0; e < 2; e++) {
       VisitRequest &v = list[i];
@@ -4292,17 +4320,25 @@ Refusal Stream::visits(std::vector<VisitRequest> list, bool repeat, Jumps jumps)
         continue;
       }
       std::optional<Program::Prepared> prepared;
-      if (Refusal r = check(e, ref, v.turns(), prepared, jumps.quality, false); r.fault != Fault::None) {
+      if (Refusal r = check(e, ref, v.turns(), prepared, quality, false); r.fault != Fault::None) {
         r.index = int32_t(i);
         return r;
       }
       Program::Timed t;
       if (const Fault f = timed(e, {ref.target, prepared->shape, ref.phase_anchor_us}, v.shape,
-                                v.fastest, v.sweepRule(), jumps.quality, false, t);
+                                v.fastest, v.sweepRule(), quality, false, t);
           f != Fault::None)
         return {f, e, int32_t(i)};
       v.drawn[e] = VisitRequest::Drawn{t.generation, t.profile, prepared->shape, t.timing};
     }
+  return {};
+}
+
+Refusal Stream::visits(std::vector<VisitRequest> list, bool repeat, Jumps jumps) {
+  const Searching searching(*this);
+  jumps.quality = std::clamp(jumps.quality, 0.0, 1.0);
+  if (const Refusal r = prepareVisits(list, jumps.quality); r.fault != Fault::None)
+    return r;
   post([list = std::move(list), repeat, jumps](Planner &p) mutable {
     p.setVisits(std::move(list), repeat, jumps);
   });
