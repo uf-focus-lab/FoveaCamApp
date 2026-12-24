@@ -8,7 +8,7 @@ Open **Listener settings** in the Telemetry toolbar. **Port 0** selects an avail
 
 **Trust LAN** is on by default. Any client that reaches the listener can read, publish, or clear telemetry while it is on. Turn it off to require a paired client key, including for clients on the same computer. Telemetry accepts browser clients from any origin in both modes.
 
-Choose **Apply**, then use the link icon to copy the telemetry HTTP and WebSocket base URLs and FoveaCam installation details. For a client on another device, replace `127.0.0.1` in the copied URLs with a LAN address shown in the toolbar. Append the topic to the relevant base URL. The Agent API shares the listener and requires its own authorization each launch.
+Choose **Apply**, then use the link icon to copy the telemetry HTTP and WebSocket base URLs and FoveaCam installation details. For a client on another device, replace `127.0.0.1` in the copied URLs with a LAN address shown in the toolbar. Append the topic to the relevant base URL. The accessory connector and the Agent API share the listener, which runs only while the connector is on.
 
 With **Trust LAN** off, submit a pairing request from the client and open **Clients** in FoveaCam. Compare the fingerprint with the one shown by the client, then choose **Approve**. The client keeps its private key and can reconnect across FoveaCam launches. Choose **Revoke** on an approved client to close its authenticated connections and require a new approval. Current BlinkCode WebUIs that ask for a telemetry token can publish with Trust LAN on. [Telemetry API](../../spec/orchestration/telemetry.md)
 

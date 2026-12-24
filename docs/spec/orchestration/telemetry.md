@@ -1,10 +1,10 @@
 # External Telemetry API
 
-FoveaCam starts the utility listener with the desktop app. Topic history remains available while app sessions and utility windows open and close, and across listener rebinds. A new FoveaCam launch starts a new in-memory history epoch. The same listener serves the separately enabled [Agent API](./agent-api.md) at `/agent/v1`.
+Telemetry runs on the [connector](./connector.md) listener, which is off until the connector is turned on. Topic history remains available while app sessions and utility windows open and close, and across listener rebinds. A new FoveaCam launch starts a new in-memory history epoch. The same listener serves the [Agent API](./agent-api.md) at `/agent/v1`.
 
 ## Connect
 
-The default listener binds to `127.0.0.1` on a free port. The Telemetry utility exposes the selected port, connection details, active WebSocket peers, and recent traffic. In its settings, `0` selects a free port. Allow LAN access to bind all IPv4 interfaces and use the FoveaCam host's LAN IPv4 address when connecting remotely. The network connection is plain HTTP or WebSocket.
+The connector settings choose the scope and port; the default is `127.0.0.1:17420`. The Telemetry utility exposes the selected port, connection details, active WebSocket peers, and recent traffic. In its settings, `0` selects a free port. Allow LAN access to bind all IPv4 interfaces and use the FoveaCam host's LAN IPv4 address when connecting remotely. The network connection is plain HTTP or WebSocket.
 
 Copy the connection descriptor from the Telemetry utility or read `<userData>/telemetry-connection.json`. It contains `httpUrl`, `wsUrl`, `trustLan`, and a stable installation `serverId`. A successful rebind can change the URLs. Use `serverId` to look up the client key for that FoveaCam installation after reconnecting.
 
