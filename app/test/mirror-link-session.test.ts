@@ -2437,6 +2437,73 @@ describe("accessory commands", () => {
     expect(h.tele.scan ?? null).toBeNull();
   });
 
+  it("answers refused when the planner refuses the edit late, and sends the edit once", async () => {
+    const h = await harness();
+    await invoke(h, "startScan");
+    await h.tick();
+    const flown = () => ctl.motion.scans.filter(c => c.eye === "L" && c.program.shape.periodUs === 50_000).length;
+    let outcome: string | null = null, refused = 0;
+    invoke(h, "setConfig", { L: { scan_hz: 20 } }).then(() => { outcome = "flying"; }, e => { outcome = e.code; });
+    const turn = async () => {
+      await h.tick();
+      for (; refused < flown(); refused++) h.fault({ source: "planner", kind: "plan", lane: "L", detail: "Range", index: null });
+      await settle();
+    };
+    for (let i = 0; i < 50; i++) await turn();
+    expect(flown()).toBe(1);
+    expect(h.tele.scan_refused.L).toMatchObject({ fault: "Range" });
+    for (const eye of ["L", "R"]) h.record({ cameras: [eye] });
+    await turn();
+    expect(h.tele.scan_settling).toBe(false);
+    expect(outcome).toBe("refused");
+    const scans = ctl.motion.scans.length;
+    await h.setState("scan_hz", 25);
+    await turn();
+    expect(ctl.motion.scans.length).toBeGreaterThan(scans);
+  });
+
+  it.each([
+    { source: "actuation", kind: "closed", detail: "The controller disconnected" },
+    { source: "actuation", kind: "halted", detail: "Mirror output was switched off" },
+    { source: "planner", kind: "hostStale", lane: null, detail: "host unresponsive; motion halted" },
+  ])("a stream that ends ($source $kind) stops the scan and its settling", async (fault) => {
+    const h = await harness();
+    await invoke(h, "startScan");
+    await h.tick();
+    const edited = invoke(h, "setConfig", { L: { scan_hz: 20 } });
+    for (let i = 0; i < 20; i++) await h.tick();
+    expect(h.tele.scan_settling).toBe(true);
+    for (const eye of ["L", "R"]) h.record({ cameras: [eye], status: "Cancelled" });
+    h.fault(fault);
+    for (let i = 0; i < 3; i++) await h.tick();
+    expect(h.tele.scan_settling).toBe(false);
+    expect(h.tele.scan).toBeNull();
+    expect(h.tele.scan_blocked).toMatchObject({ kind: "stopped" });
+    expect(await edited).toMatchObject({ flying: false });
+  });
+
+  it("stops the scan it started when its call is cancelled after the mirrors moved", async () => {
+    const h = await harness();
+    const { reconfigure } = h.triple.leases.R;
+    const gain = gate();
+    h.triple.leases.R.reconfigure = async (fn) => {
+      if (ctl.motion.exposes.length) await gain.p;
+      return reconfigure(fn);
+    };
+    const call = new AbortController();
+    const starting = invoke(h, "startScan", undefined, call.signal).catch(e => e.code);
+    await settle(30);
+    expect(ctl.motion.exposes.length).toBeGreaterThan(0);
+    const follows = ctl.motion.follows.length;
+    call.abort(Object.assign(new Error("gone"), { code: "cancelled" }));
+    gain.open();
+    expect(await starting).toBe("cancelled");
+    expect(ctl.motion.cancelled.sort()).toEqual(ctl.motion.exposes.map(e => e.id).sort());
+    expect(ctl.motion.follows.length).toBeGreaterThan(follows);
+    expect(h.triple.leases.L.camera.features.TriggerMode).toBe("Off");
+    expect(h.tele.scan ?? null).toBeNull();
+  });
+
   it("stores settings while the scan is stopped and says so; linked eyes take L only", async () => {
     const h = await harness();
     expect(await invoke(h, "setConfig", { L: { scan_hz: 20 } })).toMatchObject({ flying: false, L: { scan_hz: 20 } });

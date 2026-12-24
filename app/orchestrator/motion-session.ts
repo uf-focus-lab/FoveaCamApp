@@ -210,6 +210,11 @@ export interface LeaseStatus {
   current(): StatusView | null;
 }
 
+/** The fault cleared every program: nothing plays until a lease asks again. */
+export function endsPrograms({ source, kind }: LeaseFault): boolean {
+  return source === "actuation" ? kind !== "refused" : source === "planner" && (kind === "closed" || kind === "hostStale");
+}
+
 export function leaseFaultStatus(f: LeaseFault): MotionStatus {
   if (f.source === "actuation") return { kind: "output", detail: f.detail };
   if (f.kind === "plan" && f.detail) return { kind: "refused", eye: f.lane, fault: f.detail };

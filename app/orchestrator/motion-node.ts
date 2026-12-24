@@ -49,11 +49,11 @@ const IDENTITY_CALIBRATION: Calibration = identityCalibration();
  *  the node keeps the latest few for recordings. */
 const APPLIED_CALIBRATIONS = 16;
 
-/** A refusal that never reached the planner: no controller, or the drivers may
- *  not be energized. */
+/** A fault outside the planner: the drivers may not be energized (`refused`),
+ *  were switched off (`halted`), or the controller is gone (`closed`). */
 export type ActuationRefusal = {
   source: "actuation";
-  kind: "refused" | "closed";
+  kind: "refused" | "halted" | "closed";
   detail: string;
 };
 
@@ -318,7 +318,10 @@ export class MotionNode {
   /** The operator's enable switch; off latches until switched on again and
    *  clears every program. */
   async operator(on: boolean): Promise<void> {
-    if (!on) this.motion?.halt();
+    if (!on) {
+      this.motion?.halt();
+      this.refuse("halted", "Mirror output was switched off");
+    }
     await this.arbiter.operator(on);
   }
 

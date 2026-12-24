@@ -80,7 +80,7 @@ command and whether the drivers may be on.
 - `probe()` reads the motion probe at most every 200 ms, so concurrent readers
   share one window of maxima.
 - `operator(false)` and an autonomous disarm halt every program, so nothing
-  resumes on re-enable.
+  resumes on re-enable; leases get an actuation fault `{kind: "halted"}`.
 - `unbindController()` disables, then closes the stream; leases get an
   actuation fault `{kind: "closed"}`.
 - `quiesce()` latches the drivers off, disables, then closes the stream.
@@ -645,6 +645,8 @@ Commands: `follow`, `scan`, `visits`, `expose`, `setTrack`, `dropTrack`,
 - Every accepted command energizes the drivers if they are not on; a command
   that throws leaves them as they were. A refused ENABLE arrives as an
   actuation fault `{source: "actuation", kind: "refused"}`.
+- `endsPrograms(fault)` (`motion-session.ts`) names the faults that cleared every program: the
+  actuation faults `halted` and `closed`, the planner faults `closed` and `hostStale`.
 - Planner refusals from rest throw with the planner's `code` and `lane`; later
   refusals arrive as planner faults. `limits()` gives each lane's
   `{rangeVolts, slewVoltsPerMs}` in the active profile.

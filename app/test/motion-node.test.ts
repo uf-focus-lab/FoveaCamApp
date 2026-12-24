@@ -317,6 +317,7 @@ describe("MotionNode actuation", () => {
     await settle();
     await node.operator(false);
     expect(motion().halt).toHaveBeenCalled();
+    expect(faults).toEqual([{ source: "actuation", kind: "halted", detail: expect.any(String) }]);
     expect(device.enabled).toBe(false);
     lease.follow("L", { volts: VOLTS });
     await settle();

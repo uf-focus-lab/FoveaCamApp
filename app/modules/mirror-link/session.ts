@@ -35,7 +35,7 @@ import {
 } from "@orchestrator/calibration";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
 import { motionNode, type LeaseFault } from "@orchestrator/motion-node";
-import { openMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import { endsPrograms, openMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { MotionStatusError, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
 import {
   DisposerBag,
@@ -826,6 +826,9 @@ export default function mirrorLinkSession(
       lastOkTriggerNs: bigint;
       /** The accepted scan before the last replan, restored when the planner refuses the replan. */
       previous: Pick<EyeRun, "plan" | "applied" | "center" | "referenceNs" | "anchorNs" | "keptTurns"> | null;
+      /** The edit the planner refused last, not sent again until it changes;
+       *  one refused on kept turns still gets its own when it settles. */
+      refused: { edit: string; keptTurns: boolean } | null;
       revision: number;
       startedAtNs: bigint;
     };
@@ -887,9 +890,19 @@ export default function mirrorLinkSession(
       }
     }
 
-    /** The planner refused a replan after accepting its shape: the lane keeps
-     *  the previous scan, so its exposures and pipes go back to it. */
+    const editOf = (plan: EyeScanPlan, center: Point2d) => JSON.stringify([plan.profile, center]);
+    const isRefused = ({ refused }: EyeRun, plan: EyeScanPlan, center: Point2d, editing: boolean) =>
+      refused !== null && refused.edit === editOf(plan, center) && (editing || !refused.keptTurns);
+
+    /** A stream without programs ends the run. A replan refused after its
+     *  shape was accepted leaves the lane on the previous scan, so its
+     *  exposures and pipes go back to it. */
     function onFault(fault: LeaseFault): void {
+      if (endsPrograms(fault)) {
+        stopWaiting?.();
+        void queueScanOp(() => abortScanNow(fault.detail));
+        return;
+      }
       if (fault.source !== "planner" || fault.kind !== "plan" || !run) return;
       const side = fault.lane;
       if (side !== "L" && side !== "R") return;
@@ -897,10 +910,16 @@ export default function mirrorLinkSession(
       const previous = eye.previous;
       if (!previous) return;
       eye.previous = null;
-      setRefusal(side, refusalFor(fault.detail, eye.plan.profile, previous.plan.profile));
+      const { plan, center, keptTurns } = eye;
       void queueScanOp(async () => {
         if (!run || run.eyes[side] !== eye) return;
-        Object.assign(eye, previous, { revision: ++revisions });
+        if (eye.plan !== plan) {
+          // A newer replan flies already; refused too, it falls back to the same scan.
+          if (eye.previous) eye.previous = previous;
+          return;
+        }
+        setRefusal(side, refusalFor(fault.detail, plan.profile, previous.plan.profile));
+        Object.assign(eye, previous, { revision: ++revisions, refused: { edit: editOf(plan, center), keptTurns } });
         exposeEye(side, eye);
         setSettling(true);
         syncScanPipes();
@@ -980,29 +999,33 @@ export default function mirrorLinkSession(
           drawn[side] = { applied: played.applied, center, anchorNs };
         }
         const timings = {} as Record<Eye, TriggeredTiming>;
-        for (const side of EYES)
+        for (const side of EYES) {
           timings[side] = await armEye(side, t, drawn[side].applied.windows[0]!.pulseUs).catch(e => {
             throw new MotionStatusError({ kind: "exposure", eye: side, detail: errorLine(e) });
           });
+          if (cancelled()) throw new MotionStatusError({ kind: "cancelled" });
+        }
         // The armed cameras' readouts space the windows.
         motion.lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
         for (const side of EYES) {
           drawn[side].applied = appliedScan(plans[side], drawn[side].applied.timing, readoutUs(side));
           validateTiming(side, drawn[side].applied, timings[side]);
         }
-        if (cancelled()) throw new MotionStatusError({ kind: "cancelled" });
         const eyes = {} as Record<Eye, EyeRun>;
         for (const side of EYES) {
           eyes[side] = {
             plan: plans[side], ...drawn[side], referenceNs, keptTurns: false, timing: timings[side], previous: null,
-            requests: [], settledAtNs: 0n, replacing: false, lastOkTriggerNs: 0n, revision: ++revisions, startedAtNs: referenceNs,
+            requests: [], settledAtNs: 0n, replacing: false, lastOkTriggerNs: 0n, refused: null, revision: ++revisions, startedAtNs: referenceNs,
           };
           exposeEye(side, eyes[side]);
         }
         run = { id: ++runIds, eyes };
         scanActive = true;
         syncScanPipes();
-        for (const side of EYES) await applyEyeGain(side, plans[side].mode);
+        for (const side of EYES) {
+          await applyEyeGain(side, plans[side].mode);
+          if (cancelled()) throw new MotionStatusError({ kind: "cancelled" });
+        }
         publishScanBlocked(null);
         publishReadouts();
         publishScanGeometry();
@@ -1015,6 +1038,7 @@ export default function mirrorLinkSession(
         const current = run;
         run = null;
         scanActive = false;
+        cancelReplace();
         try {
           if (current) for (const side of EYES) cancelEye(current.eyes[side]);
           if (streamed) aim();
@@ -1057,7 +1081,7 @@ export default function mirrorLinkSession(
         const samePath = pathOf(plan, center) === pathOf(eye.plan, eye.center) && (editing || !eye.keptTurns);
         return { side, eye, plan, center, samePath };
       });
-      await findTurns(next.filter(n => !n.samePath), { keepTurns: editing });
+      await findTurns(next.filter(n => !n.samePath && !isRefused(n.eye, n.plan, n.center, editing)), { keepTurns: editing });
       if (run !== current || stopsPending > 0) return;
       let changed = false;
       for (const { side, eye, plan: searched, center, samePath } of next) {
@@ -1065,6 +1089,8 @@ export default function mirrorLinkSession(
         // is the next replan's.
         const newest = planFor(side);
         const plan = pathOf(newest, eyeCenter(side)) === pathOf(searched, center) ? newest : searched;
+        if (isRefused(eye, plan, center, editing)) continue;
+        eye.refused = null;
         const referenceNs = referenceOf(side, plan, current.eyes);
         const anchorNs = anchorFor(side, plan, referenceNs);
         const sameProgram = samePath && anchorNs === eye.anchorNs;

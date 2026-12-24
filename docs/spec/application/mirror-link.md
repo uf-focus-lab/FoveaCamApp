@@ -189,6 +189,8 @@ start's search is planned as soon as the scan runs.
 `scan_settling` is true from the first edit of a running scan until no settle (its own turns
 and windows, 300 ms after the last edit) is pending and each eye whose exposure requests were
 replaced has fired one of the new ones; the replaced ones may still fire until then.
+Settling ends with a new exposure, a refusal, or the scan stopping. After a refusal that
+came once the exposures were replaced, the new exposure is the first of the restored scan.
 `scan()` returns each eye's `ScanTiming` (`sweeps`, `validFraction`, `fastest`, `reach`,
 `residualRad`), published as `scan_eyes[eye].residual`
 (§views).
@@ -289,14 +291,17 @@ shape. A refusal
 from rest (Start) throws with the fault code and latches `scan_blocked` with the eye and
 fault. A refusal while running leaves the running scan untouched: a shape refused at once is
 never sent, and a transition the planner refuses later (`onFault`, kind `plan`, `detail` the
-fault) only takes the session's exposures and scan pipes back to the accepted scan. Both
+fault) only takes the session's exposures and scan pipes back to the accepted scan. The
+refused edit is not sent again until it changes, except that one refused on kept turns
+gets its own turns when it settles. Both
 publish `scan_refused[eye] = {fault, keys}`, where `keys` are the shape keys edited since the
 accepted program, else the amplitude keys for Range and every shape key for Shape. The next
 accepted program clears it, as does setting the controls back to the running one.
 
 Stop cancels the exposures, returns the eyes to `follow`, and restores the cameras.
 Failures in one eye never skip cleanup of the other eye or the camera restore. Losing
-the lease or the controller stops the run and latches `scan_blocked` of kind `stopped`.
+the lease or the controller, switching the mirror output off or a halted stream
+(`endsPrograms`) stops the run, and `scan_blocked` latches kind `stopped`.
 `scan_eyes.L/R` publishes each running eye's applied timing. All running readouts
 clear on Stop.
 
@@ -1027,8 +1032,8 @@ Source: `app/modules/mirror-link/connector-commands.ts`. MirrorLink offers these
   `flying: true`. A scan that stops meanwhile answers `flying: false`. `refused` names the planner's reason; the previous scan keeps
   flying, and sending its settings again takes the refusal back. While the eyes are linked both fly `L`, and an `R` patch is `eyes_linked`.
   `timeout` comes after 15 s.
-- **`startScan`** cancelled before the scan flies, also during the planner's search, never
-  moves a mirror.
+- **`startScan`** cancelled before the mirrors move, also during the planner's search, does
+  nothing; cancelled after, it stops the scan it started.
 - **`capture`** uses only exposures that start after the call arrives, so a pattern shown
   before the call is in every frame. It does not wait for an edit: while one settles, or
   when one arrives during the shot, it fails with `settling` and saves nothing. The
