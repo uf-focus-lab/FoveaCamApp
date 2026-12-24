@@ -219,7 +219,8 @@ of the matched frame's capture epoch**:
 - **Ring.** The session keeps a `{t, target}` ring (`recordTarget`, host steady-clock
   ns, 256 entries ≈ >1 s) appended at EVERY `state.target` write — one `writeTarget`
   path covers tracker `onTrack`/`onDrag`, the pointer handler, and the lost-hold —
-  seeded with the current target on activate, cleared on idle.
+  seeded with the current target on activate, cleared on idle. The scope opens aimed
+  at the centre of the wide frame; re-opening keeps the last aim of the session.
 - **Epoch.** The strip frame's `deviceTimestamp` rides `TemplateMatchValues` verbatim
   (trusted-time: the camera owner stamps it pre-calibrated into the host `steadyNowNs`
   domain at `Frame` creation; every brick forwards it un-restamped), so the join needs

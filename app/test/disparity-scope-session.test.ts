@@ -204,6 +204,8 @@ async function setup() {
   const client = new Channel(b);
   const telemetry: Record<string, unknown> = {};
   client.on(topic.telemetry("disparity-scope"), (patch: Record<string, unknown>) => Object.assign(telemetry, patch));
+  const state: Record<string, unknown> = {};
+  client.on(topic.state("disparity-scope"), ({ key, value }: { key: string; value: unknown }) => { state[key] = value; });
   session.attach(server);
   session.subscribe(server);
   close = async () => {
@@ -214,6 +216,13 @@ async function setup() {
   await settle();
   return {
     telemetry,
+    state,
+    reopen: async () => {
+      await close!();
+      session.subscribe(server);
+      for (let i = 0; i < 10; i++) await flush();
+      await settle();
+    },
     call: (cmd: string, arg?: unknown) => client.request(topic.command("disparity-scope", cmd), arg),
     set: (key: string, value: unknown) => client.emit(topic.setState("disparity-scope"), { key, value }),
   };
@@ -258,6 +267,23 @@ it("places the tracks at open with a finite distance or none, never Infinity", a
   const samples = motion.setTrack.mock.calls.map((c) => c[1] as { distanceMm?: number });
   expect(samples.length).toBeGreaterThan(0);
   for (const sample of samples) if ("distanceMm" in sample) expect(Number.isFinite(sample.distanceMm)).toBe(true);
+});
+
+it("opens aimed at the centre of the wide frame", async () => {
+  const { state } = await setup();
+  expect(state.target).toEqual(CENTER);
+  expect(motion.setTrack).toHaveBeenCalled();
+  for (const [, sample] of motion.setTrack.mock.calls)
+    expect((sample as { direction: unknown }).direction).toEqual({ x: 0, y: 0 });
+});
+
+it("reopens on the last aim", async () => {
+  const { call, state, reopen } = await setup();
+  const p = { x: 1100, y: 600 };
+  await call("pointer", { p, buttons: 1, phase: "down" });
+  await call("pointer", { p, buttons: 0, phase: "up" });
+  await reopen();
+  expect(state.target).toEqual(p);
 });
 
 it("a drag places both tracks on the raw cursor ray at infinity", async () => {

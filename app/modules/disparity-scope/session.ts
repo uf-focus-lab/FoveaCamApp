@@ -248,6 +248,8 @@ export default function disparityScopeSession(
     let lastStep = now();
     let status = "initializing";
     let lastGood: Point2d = ZERO;
+    /** False until the first activation aims the scope; re-opening keeps the aim. */
+    let aimedOnce = false;
 
     // --- chained tracker state (spec §tracker) ---
     /** Session-owned tracker thread on the C undistort chain. Engine is
@@ -1083,14 +1085,6 @@ export default function disparityScopeSession(
       matchLoop.reset();
       triggerSync.setActive(true);
 
-      // Seed the capture-epoch ring so frames captured before the first target
-      // write still resolve to the target in effect at activation.
-      targetRing.length = 0;
-      recordTarget(
-        targetRing,
-        { t: Number(hostNowNs()), target: s.state.target },
-        TARGET_RING_CAP,
-      );
       const monitor = s.progressMonitor([
         { id: "lease", label: "Leasing cameras" },
         { id: "undistort", label: "Loading calibration" },
@@ -1173,6 +1167,13 @@ export default function disparityScopeSession(
         height: t.leases.L.camera.getFeatureInt("Height"),
       };
       s.telemetry({ size: { ...wide } });
+
+      // The first open aims at the centre of the wide frame. The write also seeds
+      // the capture-epoch ring, before any frame can be matched.
+      targetRing.length = 0;
+      lastGood = aimedOnce ? s.state.target : { x: wide.width / 2, y: wide.height / 2 };
+      writeTarget(lastGood);
+      aimedOnce = true;
 
       // SLICE nodes: match strip + display center tile, live-steered by
       // `steerCrops`. Max footprint = the full frame (zoom → 1).
