@@ -748,7 +748,7 @@ drops the window cell, then the share, whole. `preparing` from Start until the s
 `idle — <status>` (`scan_blocked`, rendered by `app/lib/motion-status.ts`: the eye and
 planner fault, e.g. `idle — L Accel`, or the failed precondition: `no controller`,
 `uncalibrated`, `no cameras`, `L camera rate`, `L readout`, `L exposure`; `idle — stopped`
-for a stopped run, §lifecycle) otherwise. A glyph slot at its end, always reserved, holds a
+for a stopped run, §lifecycle) otherwise. A glyph slot before the text, always reserved, holds a
 spinner while a start or an edit is prepared, and a warning icon with the warn tone. Warn-toned on `mismatch`, on a run whose
 `perf.motion.exposures` show failures and no OK record, on `perf.motion.stalled` (no
 OK record for two periods — a trigger that stops answering mid-run, after good exposures;
@@ -800,7 +800,8 @@ background suppression. Sawtooth's scope supports resizing or translating the no
 window within the sweep: ←/→ steps by 0.1% of the period (1% with Shift).
 Its commanded voltage trace and the applied timing remain available alongside
 the nominal window. Sawtooth has an axis dial like Ring, and no return control (the
-planner's turn is minimum-time). The timing row ends with four readouts, each "—" while
+planner's turn is minimum-time). Above the scope are four readouts, each number under its
+label in a column of fixed width, so every pane width shows the same row; each is "—" while
 idle: **Valid** (the planner's valid fraction), **Ringing** (the largest predicted path
 error in the valid window, in fovea pixels, or mdeg without a fovea focal length),
 **Amplitude** (flown as a share of the amplitude asked, rounded down) and **Span** (the part

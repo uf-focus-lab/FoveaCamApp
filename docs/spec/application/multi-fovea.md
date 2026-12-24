@@ -231,7 +231,8 @@ and Q shortens them only where a period's worth of gap is saved.
 
 The inspector shows the selected target's last visit as Mirror Link shows a
 scan (`ResidualReadout`): **Ringing**, the largest predicted path error in its
-window in fovea pixels (mdeg without a fovea focal length), amber past 3 d
+window, for the mirror as calibrated or any within the calibration's spread, in
+fovea pixels (mdeg without a fovea focal length), amber past 3 d
 (half a fovea pixel) and bold past 5 px, and for a scan **Amplitude**, the size
 flown of the size asked, rounded down, amber below 100%. Either marks the target's
 roster tile with a warning glyph; a refused or starved target shows a red one.

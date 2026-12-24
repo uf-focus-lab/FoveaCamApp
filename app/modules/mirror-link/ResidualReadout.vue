@@ -2,12 +2,12 @@
 <script setup lang="ts">
 import StateGlyph from '@src/components/StateGlyph.vue';
 import { reachText, residualTitle, ringingText, strongRinging, type ScanResidual } from './residual';
-withDefaults(defineProps<{ residual?: ScanResidual | null; amplitude?: boolean; /** Keep a place for the exposed part of the sweep. */ span?: boolean; /** The scan still follows an edit. */ settling?: boolean }>(), { amplitude: true });
+withDefaults(defineProps<{ residual?: ScanResidual | null; amplitude?: boolean; /** Keep a place for the exposed part of the sweep. */ span?: boolean; /** The scan still follows an edit. */ settling?: boolean; /** The error counts the calibration's spread too. */ spread?: boolean }>(), { amplitude: true });
 </script>
 <template>
   <span class="residual" :class="{ settling: settling && residual }">
     <span :class="{ loose: residual && !residual.settled, strong: residual && strongRinging(residual) }"
-      title="Largest predicted path error in the window, ringing included">Ringing <b class="ringing">{{ residual ? ringingText(residual) : '—' }}</b></span>
+      :title="`Largest predicted path error in the window, ringing${spread ? ' and calibration spread' : ''} included`">Ringing <b class="ringing">{{ residual ? ringingText(residual) : '—' }}</b></span>
     <span v-if="amplitude" :class="{ loose: residual && residual.reach < 1 }"
       title="Amplitude flown, of the amplitude asked">Amplitude <b class="reach">{{ residual ? reachText(residual.reach) : '—' }}</b></span>
     <span v-if="span" title="Exposed part of the sweep asked">Span <b class="reach">{{ residual?.span != null ? reachText(residual.span) : '—' }}</b></span>
@@ -18,8 +18,8 @@ withDefaults(defineProps<{ residual?: ScanResidual | null; amplitude?: boolean; 
 <style scoped>
 .residual { display:inline-flex; align-items:center; gap:1em; white-space:nowrap; font-variant-numeric:tabular-nums; }
 b { display:inline-block; font-weight:inherit; color:var(--text); }
-.ringing { width:11ch; }
-.reach { width:5ch; }
+.ringing { width:10ch; }
+.reach { width:4ch; }
 .loose b { color:var(--warn); }
 .strong b { font-weight:700; }
 .settling b { color:inherit; }

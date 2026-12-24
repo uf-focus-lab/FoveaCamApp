@@ -135,7 +135,7 @@ function setWindow(i: number, percent: number) {
     </template>
     <UiSegmented v-if="!rolling" class="program" :options="programs" label="Content" :model-value="target.program.kind"
       @update:model-value="selectProgram" />
-    <ResidualReadout v-if="rolling" class="flown" :residual="hop?.residual" :settling="settling" :amplitude="target.program.kind !== 'object'" />
+    <ResidualReadout v-if="rolling" class="flown" spread :residual="hop?.residual" :settling="settling" :amplitude="target.program.kind !== 'object'" />
     <VisitSlider v-if="!rolling && target.program.kind === 'object'" v-model="target.program.exposureUs" label="Exposure"
       :min="10" :max="100000" :digits="0"
       :step="100" :neutral="2000" unit="µs" v-bind="refused('exposureUs')" />

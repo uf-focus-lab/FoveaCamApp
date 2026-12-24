@@ -79,10 +79,10 @@ const frequencyHint = computed(() => {
       </div>
     </template>
     <div v-if="ring" class="timing-row">Camera {{ Number(cameraRate.toFixed(SCAN_HZ_DIGITS)) }} fps · Exposure 1 orbit</div>
-    <div class="timing-row flight-row">
-      <StateGlyph class="refusal" :class="{ hidden: !refusal }" state="fault" :title="refusal ?? undefined" />
+    <div class="flight-row" :class="{ refused: refusal }">
       <span class="readout" :class="{ 'ui-refused': refused, settling: settling && flying }" :title="refusal ?? (validFraction === null ? 'Valid window · planned when the scan starts' : settling ? 'Settling · Valid window' : 'Valid window')">Valid <b>{{ validFraction === null ? '—' : `${(validFraction * 100).toFixed(1)}%` }}</b></span>
       <ResidualReadout class="flown" span :residual="flying?.residual" :settling="settling" />
+      <StateGlyph class="refusal" :class="{ hidden: !refusal }" state="fault" :size="12" :title="refusal ?? undefined" />
     </div>
     <ScanScope :state="state" :scope="scope" :timed="timed" :eye="eye" :fixed-window="zigzag || ring" @patch="emit('patch', $event)" />
   </div>
@@ -95,8 +95,16 @@ const frequencyHint = computed(() => {
 .check-row { display:flex; align-items:center; gap:.4em; font-size:.75em; white-space:nowrap; }
 .frequency-value { font-variant-numeric:tabular-nums; }
 .timing-row { display:flex; flex-wrap:wrap; gap:.2em .65em; font-size:.75em; color:var(--text-muted); font-variant-numeric:tabular-nums; }
-.flight-row { justify-content:flex-end; .flown { display:contents; } }
-.readout { white-space:nowrap; b { display:inline-block; width:6ch; font-weight:inherit; color:var(--text); } }
+// Each number under its label, so the four fit the narrowest pane; one glyph slot ends the row.
+.flight-row {
+  display:grid; grid-template-columns:repeat(4,max-content) 12px; justify-content:end; column-gap:1ch;
+  font-size:.75em; line-height:1.3; white-space:nowrap; color:var(--text-muted); font-variant-numeric:tabular-nums;
+  .flown { display:contents; }
+  :deep(b) { display:block; }
+  :deep(.state-glyph) { grid-area:1 / 5; align-self:end; }
+  &.refused .flown :deep(.state-glyph) { visibility:hidden; }
+}
+.readout b { width:6ch; font-weight:inherit; color:var(--text); }
 .ui-refused b, .settling b { color:inherit; }
 .hidden { visibility:hidden; }
 .parameters :deep(.range-slider-control) { margin:0; --range-slider-hit:2px; font-size:.78em; }

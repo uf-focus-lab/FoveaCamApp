@@ -1445,6 +1445,8 @@ const statusR = computed(() => ringStatus("R"));
     line-height: 1.3;
     display: flex;
     gap: .4em;
+    // First, where no change of the text moves it.
+    .state-glyph { order: -1; }
     .hidden { visibility: hidden; }
   }
   .flight {
@@ -1461,13 +1463,12 @@ const statusR = computed(() => ringStatus("R"));
   }
   // Whole values leave a narrow status, never parts of one; the hover keeps them.
   .scan-status { container: scan-status / inline-size; }
-  @container scan-status (max-width: 270px) {
+  @container scan-status (max-width: 285px) {
     .flight { --cells: 3; &.split { --cells: 4; } .window { display: none; } }
   }
-  @container scan-status (max-width: 190px) {
+  @container scan-status (max-width: 194px) {
     .flight { --cells: 2; &.split { --cells: 3; } .valid { display: none; } }
   }
-  .fault .state-glyph { order: -1; }
   .status-text {
     min-width: 0;
     height: 100%;

@@ -51,6 +51,11 @@ describe("scan residual readout", () => {
     expect(glyphs(await render(null, { settling: true }))).toEqual([expect.stringContaining("hidden")]);
   });
 
+  it("says when the error counts the calibration's spread", async () => {
+    expect(await render(residual(.4), { spread: true })).toContain("ringing and calibration spread included");
+    expect(await render(residual(.4))).toContain("window, ringing included");
+  });
+
   it("leaves amplitude out for a visit without a scan", async () => {
     expect(await render(residual(.4), { amplitude: false })).not.toContain("Amplitude flown");
   });

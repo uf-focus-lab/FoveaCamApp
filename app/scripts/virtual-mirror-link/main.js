@@ -12,6 +12,7 @@ import { mirrorLink } from "@modules/mirror-link/contract";
 import { sessionChannel } from "./session-channel";
 import { prepareDecoderPsf, samePsfSelection } from "@lib/decoder-psf";
 import { normalizeAxisDeg } from "@modules/mirror-link/scan";
+import { scanResidual } from "@modules/mirror-link/residual";
 import { eyeScanPlan, nominalScan, planPath, scanScope } from "@modules/mirror-link/scan-program";
 
 async function load(path) {
@@ -161,6 +162,13 @@ const readouts = replay?.telemetry.ring ?? Object.fromEntries(eyes.map(side => {
   return [side, scene[side] === "blank" ? { ...result, source: { ...result.source, role: side } } : result];
 }));
 const volt = replay ? structuredClone(replay.telemetry.volt) : { L: { x: 23, y: -17 }, R: { x: -27, y: 11 } };
+/** `?reach=0.92&span=0.66&ringing=8`: the size flown and exposed as parts of the size asked, and the ringing in fovea pixels. */
+const FOCAL_PX = 20_000, PX_D = 6;
+const share = key => Number(params.get(key) ?? 1);
+const ringingPx = Number(params.get("ringing")) || 0;
+const flownResidual = scanResidual({
+  reach: share("reach"), span: share("span"), errorRad: ringingPx / FOCAL_PX, errorD: ringingPx * PX_D, focalPx: FOCAL_PX,
+});
 function scanState(side) {
   const profile = state.scan_profiles[side];
   const plan = eyeScanPlan(profile);
@@ -173,7 +181,7 @@ function scanState(side) {
       mode: plan.mode, hz: plan.hz, amp_deg: profile.scan_amp, period_us: drawn.periodUs,
       windows: drawn.windows.map(m => ({ t_offset_us: m.tOffsetUs, pulse_us: m.pulseUs })),
       valid_fraction: drawn.validFraction, fastest: false,
-      residual: { reach: 1, span: 1, errorRad: 0, errorPx: 0, settled: true, clean: true },
+      residual: flownResidual,
       exposure_mode: "TriggerWidth", exposure_us: { L: 0, R: 0 },
       frame_rate: { L: plan.hz, R: plan.hz }, mismatch: false, mismatch_reason: null,
     },
@@ -297,6 +305,8 @@ function currentSnapshot(side = inspectSide) {
 /** `?fault=LR`: the cameras whose streams failed. */
 const streamFaults = Object.fromEntries([...(params.get("fault") ?? "")].map(role => [role, "[Aravis] sample device error"]));
 
+/** `?settling`: held as during a drag. */
+const heldSettling = params.has("settling");
 let settling;
 
 function summary() {
@@ -314,7 +324,7 @@ function summary() {
     vergence_status: state.auto_vergence ? (scanning ? "paused: scanning" : "no calibration") : "off",
     target,
     stream_faults: streamFaults,
-    scan_settling: scanning && settling !== undefined,
+    scan_settling: scanning && (heldSettling || settling !== undefined),
     scan: scanning ? L.scan : null,
     scan_eyes: { L: scanning ? L.scan : null, R: scanning ? R.scan : null },
     scan_max_hz: connected ? { L: 120, R: 83.237 } : mirrorLink.telemetry.scan_max_hz,
