@@ -9,6 +9,7 @@ import { Channel, topic } from "@lib/orchestrator/protocol";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { parsePane } from "@lib/projection/descriptor";
 import { mirrorLink } from "@modules/mirror-link/contract";
+import { sessionChannel } from "./session-channel";
 import { prepareDecoderPsf, samePsfSelection } from "@lib/decoder-psf";
 import { normalizeAxisDeg } from "@modules/mirror-link/scan";
 import { eyeScanPlan, nominalScan, planPath, scanScope } from "@modules/mirror-link/scan-program";
@@ -293,6 +294,9 @@ function currentSnapshot(side = inspectSide) {
   });
 }
 
+/** `?fault=LR`: the cameras whose streams failed. */
+const streamFaults = Object.fromEntries([...(params.get("fault") ?? "")].map(role => [role, "[Aravis] sample device error"]));
+
 function summary() {
   if (telemetry) return {
     ...telemetry,
@@ -307,6 +311,7 @@ function summary() {
     ready: connected,
     vergence_status: state.auto_vergence ? (scanning ? "paused: scanning" : "no calibration") : "off",
     target,
+    stream_faults: streamFaults,
     scan: scanning ? L.scan : null,
     scan_eyes: { L: scanning ? L.scan : null, R: scanning ? R.scan : null },
     scan_max_hz: connected ? { L: 120, R: 83.237 } : mirrorLink.telemetry.scan_max_hz,
@@ -331,7 +336,9 @@ window.addEventListener("message", event => {
     const { id, buffer, lastSeq, shmName } = data;
     const side = rolesByPipe.get(shmName);
     const frame = frameReferences[side];
-    const seq = frame && BigInt(frame.seq);
+    // The wide camera free-runs; a capture keeps the frame its provenance names.
+    const elapsed = side === "C" && !params.has("capture") ? Math.floor(performance.now() / 500) : 0;
+    const seq = frame && BigInt(frame.seq) + BigInt(elapsed);
     const fresh = frame && lastSeq < seq;
     if (fresh) new Uint8Array(buffer).set(frames[side]);
     port.postMessage({ kind: "fovea:pipe:read-done", id, buffer,
@@ -398,10 +405,11 @@ window.foveaBridge = new Proxy({
     const { port1, port2 } = new MessageChannel();
     const ch = new Channel({ post: (data, transfer) => port1.postMessage(data, transfer ?? []),
       onMessage: fn => port1.onmessage = event => fn(event.data), close: () => port1.close() });
+    const fixture = sessionChannel(ch, name, { state, contract: mirrorLink, onWrite: () => emitTelemetry() });
     ch.on(topic.subscribe, ({ name: session }) => {
       if (session === name) {
         for (const [key, value] of Object.entries(state)) ch.emit(topic.state(name), { key, value });
-        ch.emit(topic.telemetry(name), summary());
+        fixture.telemetry(summary());
       }
       if (session === "pipes") {
         const pipes = Object.fromEntries([...rolesByPipe].map(([id, side]) =>
@@ -411,7 +419,7 @@ window.foveaBridge = new Proxy({
     });
     const emitTelemetry = (preserveReplay = false) => {
       if (!preserveReplay) telemetry = null;
-      ch.emit(topic.telemetry(name), summary());
+      fixture.telemetry(summary());
     };
     if (params.has("capture") && params.has("checkerFailures")) {
       window.virtualCapture.setCheckerFailure = reason => {
@@ -420,15 +428,7 @@ window.foveaBridge = new Proxy({
         emitTelemetry();
       };
     }
-    const setState = (key, value) => {
-      state[key] = value;
-      ch.emit(topic.state(name), { key, value });
-    };
-    ch.on(topic.setState(name), ({ key, value }) => {
-      if (!Object.hasOwn(state, key)) return;
-      setState(key, value);
-      emitTelemetry();
-    });
+    const { setState } = fixture;
     const handle = (command, callback, preserveReplay = false) => ch.handle(topic.command(name, command), async arg => {
       const result = await callback(arg);
       emitTelemetry(preserveReplay);

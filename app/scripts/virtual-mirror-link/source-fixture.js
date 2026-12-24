@@ -9,6 +9,7 @@ import { nodeId } from '@lib/orchestrator/graph-contract';
 import { parsePane } from '@lib/projection/descriptor';
 import { appById } from '@lib/windows';
 import { openSampleViewer } from './viewer-fixture';
+import { sessionChannel } from './session-channel';
 
 const query = new URLSearchParams(location.search);
 const generation = query.get('demoGeneration');
@@ -121,6 +122,8 @@ if (appId === 'multi-fovea') {
   const phase = query.get('rollingPhase') ?? 'idle';
   const error = query.get('rollingError');
   Object.assign(telemetry.rolling, { available: connected && phase !== 'unavailable', phase: phase === 'unavailable' ? 'idle' : phase, error });
+  telemetry.streamFaults = Object.fromEntries([...(query.get('fault') ?? '')].map(role => [role, '[Aravis] sample device error']));
+  telemetry.wideControls = { fps: { min: 1, max: 120, value: 60 }, gainDb: { min: 0, max: 24, value: 3 }, exposureUs: { min: 50, max: 10000, value: 4400 } };
 }
 if (wide && telemetry.detection?.L !== undefined) {
   telemetry.detection = Object.fromEntries(['L', 'C', 'R'].map(role => [role, { points: samplePoints }]));
@@ -212,9 +215,13 @@ function connectOrchestrator() {
   const ch = new Channel({ post: (data, transfer) => port1.postMessage(data, transfer ?? []),
     onMessage: fn => { port1.onmessage = event => fn(event.data); }, close: () => port1.close() });
   const name = metadata?.session;
+  let onStateChange = () => {};
+  const fixture = name && contract
+    && sessionChannel(ch, name, { state, contract, onWrite: (key, value) => onStateChange(key, value) });
   function publish(session, state, telemetry) {
     for (const [key, value] of Object.entries(state)) ch.emit(topic.state(session), { key, value });
-    ch.emit(topic.telemetry(session), telemetry);
+    if (session === name && fixture) fixture.telemetry(telemetry);
+    else ch.emit(topic.telemetry(session), telemetry);
   }
   function publishFrames(session) {
     if (!wide || !contract) return;
@@ -252,9 +259,8 @@ function connectOrchestrator() {
       value: Object.fromEntries([...pipes].map(([id, frame]) => [id, { epoch: 1, spec: pipeSpec(id, frame) }])) });
   });
   if (name && contract) {
-    const setState = (key, value) => {
-      state[key] = value;
-      ch.emit(topic.state(name), { key, value });
+    const { setState } = fixture;
+    onStateChange = (key, value) => {
       if (key === 'view' && centerPreviews.anaglyph) {
         const composite = nodeId.stereo(appId === 'manual-control' ? 'manual-composite' : 'composite');
         registerPipe(composite, value === 'anaglyph' ? centerPreviews.anaglyph : centerPreviews.disparity);
@@ -262,8 +268,14 @@ function connectOrchestrator() {
           [id, { epoch: value === 'anaglyph' && id === composite ? 2 : 1, spec: pipeSpec(id, frame) }])) });
       }
     };
-    ch.on(topic.setState(name), ({ key, value }) => { if (Object.hasOwn(state, key)) setState(key, value); });
-    const updateTelemetry = () => ch.emit(topic.telemetry(name), telemetry);
+    const updateTelemetry = () => fixture.telemetry(telemetry);
+    const setRolling = (phase, targets = telemetry.rolling.targets) => {
+      const { revisions } = telemetry.rolling;
+      telemetry.rolling = { ...telemetry.rolling, phase, targets,
+        revisions: Object.fromEntries(targets.map(({ id }) => [id, (revisions[id] ?? 0) + 1])) };
+      updateTelemetry();
+      return { ok: true };
+    };
     const updateCapture = next => { telemetry.capture_meta = next; updateTelemetry(); };
     const setCamera = (serial, key, value) => {
       if (!telemetry.views[serial]) return;
@@ -367,6 +379,9 @@ function connectOrchestrator() {
         Object.assign(telemetry.targets[index], { enabled, active: enabled, streamHz: enabled ? 30 : 0 });
         updateTelemetry();
       },
+      startRolling: ({ targets }) => setRolling('running', targets),
+      updateRolling: ({ targets }) => setRolling('running', targets),
+      stopRolling: () => setRolling('idle'),
       previewVolts: queries => queries.map(() => ({ l: mirrorVolts.left, r: mirrorVolts.right })),
       captureShot: () => updateCapture(captured()),
       getCapturePreview: ({ resource }) => payload(frameByRole[captureNames[resource]]),

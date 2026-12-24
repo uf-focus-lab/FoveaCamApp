@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import vue from "@vitejs/plugin-vue";
 import svgLoader from "@zhangyx1998/svg-loader";
+import { syntheticInputs } from "./synthetic-inputs.mjs";
 
 const app = fileURLToPath(new URL("../../", import.meta.url));
 const initializeCaptureState = {
@@ -52,6 +53,7 @@ export default {
   build: { target: "esnext" },
   plugins: [
     initializeCaptureState,
+    syntheticInputs,
     svgLoader(),
     vue(),
   ],
