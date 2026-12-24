@@ -480,7 +480,8 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   deadline's retry. A raster's turns ring 0.5 d / q (q floored at 0.1). Each
   visit record carries `jumpUs`, the gap flown, and `strayRad`, the
   predicted distortion: the farthest a mirror at the record's spread corners
-  (least damped side), driven by the planned command, strays from the
+  (least damped side), driven by the planned command from at most 120 ms
+  before the visit's transfer, strays from the
   intended path inside the window, less its steady lag, in rad; predicted
   every eighth round of the tour (null in the others, and where the
   prediction passes 1 rad). A window flown off its target this way stays
@@ -520,9 +521,12 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   used; it is reported once the replan can no longer change it. Probe
   `skipped` counts them. A round that skips every visit waits for the first
   boundary one of them could keep.
-- A new list for a repeating tour in flight takes over behind the visits it has
-  planned (up to 200 ms): it goes on from the tour's place in the list, and no
-  planned visit, trigger or window time changes (sim test 108).
+- A new list of no more visits for a repeating tour in flight takes over behind
+  the visits it has planned (up to 200 ms): it goes on from the tour's place in
+  the list, and no planned visit, trigger or window time changes (sim test 108).
+  A list of more visits brings a target in, new or back from a lost track: it
+  replaces the unplanned tail at the lanes' next splice, and the target flies
+  within 250 ms (sim test 100).
 - A tour whose lanes plan again (a recalibration, a fault, a restart) replaces
   the unplanned tail and its queued triggers; a repeating
   tour restarts at the visit after the last one kept. Each eye leaves for the

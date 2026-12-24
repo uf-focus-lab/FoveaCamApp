@@ -210,7 +210,8 @@ An edited target's shapes are found off the orchestrator thread while the
 running tour flies on (`prepareVisits`). An edit replaces one visit's program at
 that visit's next turn; every other visit and the tour's clock are untouched. The
 planner has up to 200 ms of visits queued, so an edit is on the mirror 0.2–0.3 s
-after it. Enabling, removing and reordering targets take the same way.
+after it. Removing and reordering targets take the same way; a target enabled
+joins at the tour's next replan, ahead of the visits queued.
 
 `auto_reorder` defaults to true. With three or more targets, the tour
 starts at the first target and visits the nearest remaining aim next. Off

@@ -1248,10 +1248,11 @@ struct Stream::Planner {
            });
   }
 
-  // A repeating tour in flight goes on with the new list behind the visits it
-  // has planned; any other list starts at the lanes' next splice.
+  // An edit of a repeating tour in flight goes on behind the visits planned.
+  // Any other list starts at the lanes' next splice: one with more visits
+  // brings in a target, new or back from a lost track, which waits for none.
   void acceptVisits(std::vector<VisitRequest> list, bool repeatTour, Jumps tourJumps) {
-    const bool succeeds = flying() && repeatTour && !list.empty();
+    const bool succeeds = flying() && repeatTour && !list.empty() && list.size() <= visitTable.size();
     visitTable = std::move(list);
     jumps = tourJumps;
     if (tour)
