@@ -165,8 +165,9 @@ describe("accessories", () => {
     await expect(cancelled).rejects.toMatchObject({ code: "cancelled" });
     await expect(caller.invoke("strip.off")).rejects.toMatchObject({ code: "unavailable", message: "strip is cooling" });
     await expect(caller.invoke("strip.show", { seed: "x" })).rejects.toMatchObject({ code: "invalid_args" });
+    await expect(caller.invoke("strip.show", { seed: 1, speed: 2 })).rejects.toMatchObject({ code: "invalid_args", message: "$.speed: unknown property" });
     await expect(caller.invoke("strip.nothing")).rejects.toMatchObject({ code: "unknown_command" });
-    expect(operations(hub).map(o => o.code)).toEqual(["timeout", "busy", "no_power", "cancelled", "unavailable", "invalid_args", "unknown_command"]);
+    expect(operations(hub).map(o => o.code)).toEqual(["timeout", "busy", "no_power", "cancelled", "unavailable", "invalid_args", "invalid_args", "unknown_command"]);
   });
 });
 

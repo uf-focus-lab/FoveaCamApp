@@ -100,7 +100,8 @@ const pipeBroker = pipeSession({
   broker: asBroker(Pipe),
   onChannelClosed: (fn) => hub.onChannelClosed(fn),
 });
-hub.add(pipeBroker.session);
+// A pipe connection belongs to a renderer's channel; connector callers have none.
+hub.add(pipeBroker.session.onExpose(() => ({})));
 
 const brickPipes = {
   advertise: pipeBroker.advertise,

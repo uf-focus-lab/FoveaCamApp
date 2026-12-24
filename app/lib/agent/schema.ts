@@ -25,6 +25,7 @@ export function validateSchema(schema: JsonSchema, value: unknown, path = "$", d
     for (const [key, v] of Object.entries(value)) {
       if (["__proto__", "constructor", "prototype"].includes(key)) return `${path}.${key}: prohibited key`;
       const child = schema.properties?.[key] ?? schema.additionalProperties ?? false;
+      if (child === false && !Object.hasOwn(schema.properties ?? {}, key)) return `${path}.${key}: unknown property`;
       const error = validateSchema(child, v, `${path}.${key}`, depth + 1); if (error) return error;
     }
     return null;

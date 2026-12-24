@@ -75,7 +75,7 @@ popup ─────── bridge ────┘       (main)     └─ WebSo
 
 ## App commands
 
-A session offers every command of its contract while it is open. `expose(state, telemetry)` in the session definition narrows that: it returns `null` for a callable command, a reason for an unavailable one, and leaves out what it does not offer. It is evaluated at most every 100 ms after a state or telemetry change, so it must depend on nothing else. Schemas come from the contract's types. `moves` in the session definition names the commands that move hardware.
+A session offers every command of its contract while it is open. `expose(state, telemetry)` in the session definition narrows that: it returns `null` for a callable command, a reason for an unavailable one, and leaves out what it does not offer. The `pipes` session offers nothing, because a pipe connection belongs to a window. It is evaluated at most every 100 ms after a state or telemetry change, so it must depend on nothing else. Schemas come from the contract's types. `moves` in the session definition names the commands that move hardware.
 
 A handler's second argument carries `signal` and `progress` for connector calls. A session calls accessories with `s.connectors.invoke("strip.show", { seed: 7 }, { timeoutMs, signal, onProgress })`; `peers()` and `onPeers()` tell it what is connected. `s.connectors` is attached after sessions are built, so read it when it is used.
 
