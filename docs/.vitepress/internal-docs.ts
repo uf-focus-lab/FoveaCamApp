@@ -85,7 +85,7 @@ export function registerInternalPreview(md: MarkdownRenderer) {
     const end = state.eMarks[line];
     const marker = state.src.slice(start, end).trimEnd();
     const match = /^\[\[mirror-link-preview(?::(controls|checker|position|checker-right))?\]\]$/.exec(marker);
-    const variant = marker === '[[telemetry-preview]]' ? 'telemetry' : match && (match[1] ?? 'controls');
+    const variant = marker === '[[telemetry-preview]]' ? 'connector' : match && (match[1] ?? 'controls');
     if (!variant) return false;
     if (!silent) {
       const token = state.push('foveacam_preview', '', 0);

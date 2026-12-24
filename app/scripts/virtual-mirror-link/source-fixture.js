@@ -445,7 +445,7 @@ window.foveaBridge = new Proxy({
   openConfigWindow: () => openScene('config'),
   openProfilerWindow: () => openScene('profiler'),
   openTeleCanvasWindow: () => openScene('telecanvas'),
-  openTelemetryWindow: () => openScene('telemetry'),
+  openTelemetryWindow: () => openScene('connector'),
   openDebugWindow: (_session, kind) => openScene(kind === 'capture' ? 'capture' : 'debug'),
   toggleDebugWindow: (_session, kind) => openScene(kind === 'capture' ? 'capture' : 'debug', true),
   openProjectionWindow: pane => send('open-scene', { scene: 'projection', pane, fixtureApp: appId }),
@@ -465,7 +465,7 @@ window.foveaBridge = new Proxy({
   resolvePath: async (...parts) => parts.join('/'),
   ...profiler?.profilerBridge,
 }, { get: (target, key) => target[key] ?? (String(key).startsWith('on') ? listen : dispose) });
-installConnectorFixture(window.foveaBridge, windowType === 'telemetry' ? 'three' : null);
+installConnectorFixture(window.foveaBridge, windowType === 'connector' ? 'three' : null);
 
 const { bootWindow } = await import('@src/windows/boot');
 if (windowType === 'welcome') {
@@ -478,9 +478,9 @@ if (windowType === 'welcome') {
 } else if (windowType === 'telecanvas') {
   const { default: TeleCanvasWindow } = await import('@src/windows/TeleCanvasWindow.vue');
   bootWindow(TeleCanvasWindow, {}, { demoChrome: 'content' });
-} else if (windowType === 'telemetry') {
-  const { default: TelemetryWindow } = await import('@src/windows/TelemetryWindow.vue');
-  bootWindow(TelemetryWindow, {}, generation ? { demoChrome: 'content' } : undefined);
+} else if (windowType === 'connector') {
+  const { default: ConnectorWindow } = await import('@src/windows/ConnectorWindow.vue');
+  bootWindow(ConnectorWindow, {}, generation ? { demoChrome: 'content' } : undefined);
 } else if (windowType === 'viewer') {
   const { default: ViewerWindow } = await import('@src/windows/ViewerWindow.vue');
   bootWindow(ViewerWindow, { path: 'Sample recording.fcap' }, { demoChrome: 'toolbar' });

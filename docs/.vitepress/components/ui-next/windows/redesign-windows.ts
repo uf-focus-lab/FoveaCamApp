@@ -10,7 +10,7 @@ const utilities = [
   ['viewer', 'Viewer', 'viewer'],
   ['debug', 'Debugger', 'debug'],
   ['telecanvas', 'TeleCanvas', 'telecanvas'],
-  ['telemetry', 'Telemetry', 'telemetry'],
+  ['connector', 'Connector', 'telemetry'],
   ['checker-left', 'Left Checker Inspector', 'debug'],
   ['checker-right', 'Right Checker Inspector', 'debug'],
 ] as const satisfies readonly (readonly [string, string, WindowClass])[];
@@ -51,7 +51,7 @@ const utilityScenes: Scene[] = utilities.map(([id, label, windowClass]) => ({
   title: desktopName + ' — ' + label,
   label,
   chromeTitle: id === 'projection' ? label : undefined,
-  preview: id === 'checker-left' || id === 'checker-right' || id === 'telemetry' ? { variant: id }
+  preview: id === 'checker-left' || id === 'checker-right' || id === 'connector' ? { variant: id }
     : { variant: 'original', query: { window: id }, toolbar: id === 'profiler' || id === 'viewer' },
   ...WINDOWS[windowClass].bounds,
 }));

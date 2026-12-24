@@ -27,7 +27,7 @@ const decoderChildren = new Map<string, ChildDescriptor>(
   ]),
 );
 
-export const variants: Record<'controls' | 'checker' | 'mirror-link' | 'checker-left' | 'checker-right' | 'original' | 'position' | 'telemetry', Variant> = {
+export const variants: Record<'controls' | 'checker' | 'mirror-link' | 'checker-left' | 'checker-right' | 'original' | 'position' | 'connector', Variant> = {
   controls: {
     title: 'Mirror Link · Scan and Pixels',
     page: mirrorLinkPage,
@@ -65,10 +65,10 @@ export const variants: Record<'controls' | 'checker' | 'mirror-link' | 'checker-
     children: new Map(),
   },
   original: { title: 'FoveaCam Duo', page: originalPage, query: {}, children: new Map() },
-  telemetry: {
-    title: 'FoveaCam Duo — Telemetry',
+  connector: {
+    title: 'FoveaCam Duo — Connector',
     page: '/__internal-preview/telemetry/index.html',
-    query: { window: 'telemetry' },
+    query: { window: 'connector' },
     children: new Map(),
   },
 };

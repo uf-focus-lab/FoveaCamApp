@@ -110,6 +110,6 @@ export async function mountConnectorPreview(query: URLSearchParams) {
   installConnectorFixture(window.foveaBridge, query.get("connector"));
   const { bootWindow } = await import("../../src/windows/boot");
   const { default: root } = query.get("view") === "window"
-    ? await import("../../src/windows/TelemetryWindow.vue") : await import("./ConnectorSamples.vue");
+    ? await import("../../src/windows/ConnectorWindow.vue") : await import("./ConnectorSamples.vue");
   bootWindow(root);
 }

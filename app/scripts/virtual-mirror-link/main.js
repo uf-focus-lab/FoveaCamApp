@@ -377,7 +377,7 @@ window.foveaBridge = new Proxy({
   onStoreChanged: noop,
   openProfilerWindow: () => openHostedScene("profiler"),
   openTeleCanvasWindow: () => openHostedScene("telecanvas"),
-  openTelemetryWindow: () => openHostedScene("telemetry"),
+  openTelemetryWindow: () => openHostedScene("connector"),
   openProjectionWindow: pane => {
     if (!generation || window.parent === window) return;
     const source = parsePane(pane)?.source;
