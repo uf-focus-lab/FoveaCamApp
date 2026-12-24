@@ -38,6 +38,7 @@ function fakeSource(): FoveaSource {
     { channelId: 1, logTime: 100n, data: new Uint8Array([1, 2, 3, 4]) },
     { channelId: 3, logTime: 150n, data: enc.encode(JSON.stringify({ stream: "cam", seq: 0 })) },
     { channelId: 1, logTime: 200n, data: new Uint8Array([5, 6, 7, 8]) },
+    { channelId: 4, logTime: 210n, data: enc.encode(JSON.stringify({ kind: "note", note: "p1", at: 0, atSteadyNs: "0" })) },
     // Descriptor channel starts MID-FILE (target armed later).
     {
       channelId: 2,
@@ -55,6 +56,7 @@ function fakeSource(): FoveaSource {
       { id: 1, topic: "center", messageEncoding: "x-fovea-raw", metadata: {} },
       { id: 2, topic: "fovea/0", messageEncoding: "json", metadata: {} },
       { id: 3, topic: "telemetry", messageEncoding: "json", metadata: {} },
+      { id: 4, topic: "accessories", messageEncoding: "json", metadata: {} },
     ],
     startNs: 100n,
     endNs: 350n,
@@ -74,7 +76,7 @@ function fakeSource(): FoveaSource {
     },
     async latestBefore(tNs, topics) {
       const byTopic = new Map<string, FoveaMessage>();
-      const idFor = new Map([["center", 1], ["fovea/0", 2], ["telemetry", 3]]);
+      const idFor = new Map([["center", 1], ["fovea/0", 2], ["telemetry", 3], ["accessories", 4]]);
       for (const t of topics) {
         const id = idFor.get(t);
         const last = messages.filter((m) => m.channelId === id && m.logTime <= tNs).pop();
