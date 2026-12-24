@@ -27,6 +27,9 @@
 // the track's held aim. Every case is accepted in both profiles and flies
 // under the same bounds; the baseline caps only pace the tracked strip's tour
 // slower.
+// A case that fails while the host withheld the processor longer than the
+// stall the stream is built to survive says so and flies again; one stalled
+// on every attempt fails as inconclusive.
 // PROFILE=lifted,baseline (default both), ONLY=<case>, SECONDS=<per case>,
 // VERBOSE=1.
 import assert from "node:assert/strict";
@@ -34,6 +37,7 @@ import { steadyNowNs } from "core";
 import type { ExposureRecord, Visit } from "core/Motion";
 import { createImmPredictor } from "core/Tracker";
 import { CX, CY, F, med, openRig, p95 } from "./support/rig-tracked-tour.ts";
+import { watchHost } from "./support/host-stall.ts";
 import { sleep } from "./support/sim.ts";
 
 const PROFILES = (process.env.PROFILE ? process.env.PROFILE.split(",") : ["lifted", "baseline"]) as ("lifted" | "baseline")[];
@@ -56,6 +60,9 @@ const GAP_MS = RESEND_MS + 3 * CODE_US / 1000, REACQUIRE_MS = 250;
 // A lost track's aim holds still from its coast's end (IMM latency, age
 // limit and brake) on.
 const HELD_AFTER_MS = 250, HELD_RAD = 1e-9;
+
+// The stream's default reserve, and how often a stalled case flies.
+const SURVIVED_STALL_MS = 60, ATTEMPTS = 3;
 
 type Name = "object" | "ring" | "strip";
 type Aim = { angles: { x: number; y: number }; distanceMm?: number } | { track: number };
@@ -117,6 +124,7 @@ const fired = (r: ExposureRecord) => r.status === "Ok" || r.status === "Short" |
 const openNs = (r: ExposureRecord) => r.left?.riseNs ?? r.right?.riseNs ?? r.triggerNs;
 
 const failures: string[] = [];
+const host = watchHost();
 for (const profile of PROFILES) {
   const rig = await openRig(profile);
   const { m, sim } = rig;
@@ -125,7 +133,8 @@ for (const profile of PROFILES) {
   m.setReadout({ L: READOUT_US, R: READOUT_US });
   let nextTrack = 500, nextVisit = 1;
   try {
-    for (const c of CASES) {
+    const flights = CASES.map((c) => ({ c, attempt: 1 }));
+    for (const { c, attempt } of flights) {
       if (ONLY && !c.name.includes(ONLY)) continue;
       const seconds = Number(process.env.SECONDS ?? c.seconds);
       const trackId = nextTrack++;
@@ -181,7 +190,7 @@ for (const profile of PROFILES) {
 
       const f0 = rig.faults.length, e0 = rig.exposures.length, p0 = m.probe();
       send();
-      const tStart = steadyNowNs();
+      const tStart = steadyNowNs(), startMs = host.nowMs();
       let faultedProbes = 0, stopStart = false, stoppedNs = 0n, startedNs = 0n, startedLive = false;
       const states = new Set<string>();
       let lastResend = -Infinity;
@@ -289,8 +298,12 @@ for (const profile of PROFILES) {
         } else rows.push(`${x.name} ${hz.toFixed(1)} Hz gap med ${med(gaps).toFixed(0)} p95 ${p95(gaps).toFixed(0)} max ${gapMax.toFixed(0)} ms${resumed !== null ? ` restarted ${resumed.toFixed(0)} ms` : ""}`);
       }
       const name = `${profile}/${c.name}`;
-      if (fail.length) failures.push(`${name}: ${fail.join("; ")}`);
-      console.log(`${fail.length ? "FAIL" : "pass"} ${name.padEnd(16)} ${rows.join(" | ")} | ${JSON.stringify(statuses)} ${JSON.stringify(kinds)} underruns ${underruns} restarts ${restarts} replans ${p1.replans - p0.replans} (${((p1.replans - p0.replans) / Number((tEnd - tStart) / 1_000_000n) * 1000).toFixed(1)}/s) late ${p1.lateRetries - p0.lateRetries} states ${[...states].join(",")}${fail.length ? ` | ${fail.join("; ")}` : ""}`);
+      const stalledMs = fail.length ? host.worst(startMs) : 0;
+      const stalled = stalledMs > SURVIVED_STALL_MS;
+      const verdict = !fail.length ? "pass" : stalled ? `inconclusive (host stalled ${stalledMs.toFixed(0)} ms)` : "FAIL";
+      if (stalled && attempt < ATTEMPTS) flights.splice(flights.findIndex((f) => f.c === c && f.attempt === attempt) + 1, 0, { c, attempt: attempt + 1 });
+      else if (fail.length) failures.push(`${name}: ${stalled ? `${verdict}: ` : ""}${fail.join("; ")}`);
+      console.log(`${verdict} ${name.padEnd(16)} ${rows.join(" | ")} | ${JSON.stringify(statuses)} ${JSON.stringify(kinds)} underruns ${underruns} restarts ${restarts} replans ${p1.replans - p0.replans} (${((p1.replans - p0.replans) / Number((tEnd - tStart) / 1_000_000n) * 1000).toFixed(1)}/s) late ${p1.lateRetries - p0.lateRetries} states ${[...states].join(",")}${fail.length ? ` | ${fail.join("; ")}` : ""}`);
     }
   } finally {
     const worst = rig.worst();
@@ -298,4 +311,5 @@ for (const profile of PROFILES) {
     console.log(`${profile}: worst command or mirror ${worst.toFixed(1)} V`);
   }
 }
+await host.close();
 assert.deepEqual(failures, [], "the app's tours fly without faults, underruns or restarts");
