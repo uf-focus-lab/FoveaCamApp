@@ -133,6 +133,8 @@ export interface MotionSessionOptions extends Omit<LeaseCalibrationOptions, "lea
   poseLinks?: Partial<Record<Eye, string | null>>;
   /** Publishes the refused eyes on every change; cleared on release. */
   refused?: (refused: EyeRefusals) => void;
+  /** True when the output is off, false once a steering step restarts motion. */
+  halted?: (on: boolean) => void;
 }
 
 export interface MotionSession {
@@ -141,7 +143,12 @@ export interface MotionSession {
   readonly calibrated: boolean;
   /** Calibrated with a connected controller bound: a follow can be planned. */
   readonly aimable: boolean;
-  /** Follows when aimable; false when not aimable or refused. */
+  /** The output was switched off and nothing steered since it returned. */
+  readonly halted: boolean;
+  /** Asked before every steering step: false while the output is off; the
+   *  first one after it returns ends the halt and sends every target again. */
+  steerable(): boolean;
+  /** Follows when aimable and steerable; false when not, or refused. */
   follow(eye: EyeOrBoth, target: Target): boolean;
   /** Resolves once calibrated; rejects "Mirror calibration unavailable" after `waitMs`. */
   ready(waitMs: number): Promise<void>;
@@ -160,6 +167,24 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
   calibration.refresh();
   const follower = followWithRefusals(opts.owner, opts.refused);
   const aimable = () => calibration.ready && !!motionNode().bound?.connected;
+  let halted = false;
+  const setHalted = (on: boolean) => {
+    if (on === halted) return;
+    halted = on;
+    opts.halted?.(on);
+  };
+  const unsubscribeHalt = lease.onFault(f => {
+    if (f.source === "actuation" && f.kind === "halted") setHalted(true);
+  });
+  setHalted(!motionNode().actuationPermitted);
+  const steerable = () => {
+    if (!motionNode().actuationPermitted) setHalted(true);
+    else if (halted) {
+      setHalted(false);
+      opts.aim();
+    }
+    return !halted;
+  };
   let released: Promise<void> | null = null;
   return {
     lease,
@@ -169,8 +194,12 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
     get aimable() {
       return aimable();
     },
+    get halted() {
+      return halted;
+    },
+    steerable,
     follow(eye, target) {
-      return aimable() && follower.follow(lease, eye, target);
+      return aimable() && steerable() && follower.follow(lease, eye, target);
     },
     async ready(waitMs) {
       for (const deadline = performance.now() + waitMs; !calibration.ready && performance.now() < deadline;)
@@ -180,6 +209,7 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
     release() {
       return released ??= (async () => {
         clearInterval(timer);
+        unsubscribeHalt();
         calibration.dispose();
         for (const unlink of unlinks) unlink();
         follower.reset();
@@ -203,9 +233,10 @@ const STATUS_HOLD_MS = 2000;
 export interface LeaseStatus {
   /** Runs a lease call: a throw becomes the status (reported once per label
    *  until it is accepted again) and false; an accepted call clears a status
-   *  older than the hold. */
+   *  older than the hold. `halted` stands until the halt ends. */
   run(label: string, fn: () => void): boolean;
   fault(f: LeaseFault): void;
+  halted(on: boolean): void;
   set(status: MotionStatus | null): void;
   current(): StatusView | null;
 }
@@ -216,7 +247,7 @@ export function endsPrograms({ source, kind }: LeaseFault): boolean {
 }
 
 export function leaseFaultStatus(f: LeaseFault): MotionStatus {
-  if (f.source === "actuation") return { kind: "output", detail: f.detail };
+  if (f.source === "actuation") return { kind: f.kind === "halted" ? "halted" : "output", detail: f.detail };
   if (f.kind === "plan" && f.detail) return { kind: "refused", eye: f.lane, fault: f.detail };
   return { kind: "stream", eye: f.lane, fault: f.kind, detail: "detail" in f ? f.detail : null };
 }
@@ -228,6 +259,7 @@ export function createLeaseStatus(owner: string, publish: (view: StatusView | nu
   let since = 0;
   const reported = new Set<string>();
   const set = (status: MotionStatus | null) => {
+    if (view?.kind === "halted" && status && status.kind !== "halted") return;
     const next = status && statusView(status);
     since = now();
     if (next?.text === view?.text && next?.title === view?.title) return;
@@ -239,7 +271,7 @@ export function createLeaseStatus(owner: string, publish: (view: StatusView | nu
       try {
         fn();
         reported.delete(label);
-        if (view && now() - since >= STATUS_HOLD_MS) set(null);
+        if (view && view.kind !== "halted" && now() - since >= STATUS_HOLD_MS) set(null);
         return true;
       } catch (error) {
         const status = statusOf(error);
@@ -250,6 +282,10 @@ export function createLeaseStatus(owner: string, publish: (view: StatusView | nu
       }
     },
     fault: f => set(leaseFaultStatus(f)),
+    halted(on) {
+      if (on) set({ kind: "halted" });
+      else if (view?.kind === "halted") set(null);
+    },
     set,
     current: () => view,
   };

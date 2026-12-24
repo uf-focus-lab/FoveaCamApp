@@ -919,7 +919,7 @@ export default function disparityScopeSession(
     }
 
     function runControl(projection: ScopeProjection): void {
-      if (!pidNode) return;
+      if (!pidNode || motion?.halted) return;
       // A live auto-tune run consumes the projection instead of the normal
       // step (spec §autotune); a drag still wins (`overridden` → controlStep's
       // no-step branch — pointer-down already cancelled the run).
@@ -985,7 +985,7 @@ export default function disparityScopeSession(
     let following = false;
 
     function follow(): boolean {
-      following = runMotion("Follow", (l) => {
+      following = !!motion?.steerable() && runMotion("Follow", (l) => {
         for (const eye of EYES) l.follow(eye, { track: TRACK[eye] });
       });
       return following;
@@ -1477,6 +1477,13 @@ export default function disparityScopeSession(
         poseLinks: undistortIds,
         aim,
         adjust: (c) => ({ ...c, geometry: { ...c.geometry, baselineMm: s.state.baseline } }),
+        halted: (on) => {
+          if (on) {
+            following = false;
+            cancelAutotune("mirror output off");
+          }
+          motionStatus.halted(on);
+        },
       });
       const lease = motion.lease;
       disposers.add(lease.onFault(f => motionStatus.fault(f)));
@@ -1751,6 +1758,7 @@ export default function disparityScopeSession(
             // suddenly fight the resumed auto-stepping.
             cancelAutotune("resumed");
             windowStart = now(); // the tracker-toggle re-engage semantics
+            motion?.steerable();
             publishPaused();
           }
         },
@@ -1818,6 +1826,7 @@ export default function disparityScopeSession(
             // manual-hold latch here — onTrack deliberately preserves it
             // so this is the explicit re-engage path.
             windowStart = now();
+            motion?.steerable();
             armTracker(s.state.target);
           }
           // While dragging, the pointer-up releaseOverride re-arms.

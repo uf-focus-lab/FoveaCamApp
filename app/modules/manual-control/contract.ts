@@ -92,7 +92,7 @@ export const manualControl = defineContract({
   telemetry: {
     /** Refused mirror target per eye, until the next accepted follow. */
     refused: { L: null, R: null } as EyeRefusals,
-    /** A refused trigger-sync exposure, until one is accepted. */
+    /** `halted` while the output is off, else a refused trigger-sync exposure, until one is accepted. */
     motion_status: null as StatusView | null,
     ready: false as boolean, // calibrated triple leased + conversions loaded
     /** The rig's stereo baseline (mm), resolved from the triple at activation. */

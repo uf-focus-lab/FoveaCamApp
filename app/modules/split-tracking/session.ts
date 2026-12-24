@@ -182,6 +182,11 @@ export default function splitTrackingSession(
       if (b && (b.kind === "lost" && b.eye === eye || b.kind === "uncalibrated")) publishBlocked(null);
     }
 
+    /** A steering command tries a refused output again. */
+    function clearOutput(): void {
+      if (motionStatus.current()?.kind === "output") publishBlocked(null);
+    }
+
     function frameCenter(eye: Eye): Point2d {
       return { x: size[eye].width / 2, y: size[eye].height / 2 };
     }
@@ -249,6 +254,12 @@ export default function splitTrackingSession(
       s.telemetry({ tracking: trackingState });
     }
 
+    /** Stops servoing this eye. */
+    function release(eye: Eye): void {
+      armed[eye] = false;
+      setTracking(eye, false);
+    }
+
     function handlersFor(eye: Eye): SideHandlers {
       return {
         onTrack(center: Point2d, bbox: Rect, exposedNs: bigint) {
@@ -294,9 +305,7 @@ export default function splitTrackingSession(
           lastCenter[eye] = center;
         },
         onLost() {
-          // Stop servoing this eye; its mirror holds the last target.
-          armed[eye] = false;
-          setTracking(eye, false);
+          release(eye); // its mirror holds the last target
           publishBlocked({ kind: "lost", eye });
           setTracked(eye, { center: lastCenter[eye], bbox: null, found: false });
         },
@@ -326,7 +335,7 @@ export default function splitTrackingSession(
      *  current tile size, reset its servo, and engage its auto-follow gate.
      *  The seed center is ALWAYS frameCenter (the tile is drawn centered). */
     function armEye(eye: Eye): void {
-      if (!tk[eye] || !size[eye].width) return;
+      if (!tk[eye] || !size[eye].width || motion && !motion.steerable()) return;
       servo[eye].reset();
       misses[eye] = 0;
       lastStepAt[eye] = 0; // fresh dt on the next result
@@ -497,6 +506,10 @@ export default function splitTrackingSession(
           for (const eye of EYES) aim(eye);
         },
         refused: (refused) => s.telemetry({ refused }),
+        halted: (on) => {
+          if (on) for (const eye of EYES) release(eye);
+          motionStatus.halted(on);
+        },
       });
       scope.defer(() => {
         motion = null;
@@ -603,14 +616,15 @@ export default function splitTrackingSession(
           // Manual mirror steer (PosView voltage pad): stop this eye's
           // servo/tracker and follow the volts; a later arm servos on from the
           // matching angle. No arm/seed here.
-          armed[eye] = false;
-          setTracking(eye, false);
+          release(eye);
+          clearOutput();
           target[eye] = { volts: { x: v.x, y: v.y } };
           if (triple) angle[eye] = triple.conv.V2A[eye](v);
           aim(eye);
           clearEyeBlock(eye);
         },
         async armCenter({ eye }) {
+          clearOutput();
           armEye(eye);
         },
         async setTrackerType({ type }) {

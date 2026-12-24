@@ -461,7 +461,7 @@ function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
 }
 
 const faultTitle = computed(() => telemetry.fault?.title);
-const statusText = computed(() => telemetry.fault ? `${telemetry.status} — ${telemetry.fault.text}` : telemetry.status);
+const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry.fault.text : telemetry.fault ? `${telemetry.status} — ${telemetry.fault.text}` : telemetry.status);
 </script>
 
 <template>

@@ -318,11 +318,10 @@ export class MotionNode {
   /** The operator's enable switch; off latches until switched on again and
    *  clears every program. */
   async operator(on: boolean): Promise<void> {
-    if (!on) {
-      this.motion?.halt();
-      this.refuse("halted", "Mirror output was switched off");
-    }
-    await this.arbiter.operator(on);
+    if (!on) this.motion?.halt();
+    const switched = this.arbiter.operator(on);
+    if (!on) this.refuse("halted", "Mirror output was switched off");
+    await switched;
   }
 
   /** Latches the drivers off for the rest of the process, disables them and

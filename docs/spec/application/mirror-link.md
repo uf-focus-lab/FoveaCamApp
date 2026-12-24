@@ -301,7 +301,8 @@ accepted program clears it, as does setting the controls back to the running one
 Stop cancels the exposures, returns the eyes to `follow`, and restores the cameras.
 Failures in one eye never skip cleanup of the other eye or the camera restore. Losing
 the lease or the controller, switching the mirror output off or a halted stream
-(`endsPrograms`) stops the run, and `scan_blocked` latches kind `stopped`.
+(`endsPrograms`) stops the run, and `scan_blocked` latches kind `stopped`, or `halted`
+while the output is off; Start is then refused, and runs once the output is back.
 `scan_eyes.L/R` publishes each running eye's applied timing. All running readouts
 clear on Stop.
 

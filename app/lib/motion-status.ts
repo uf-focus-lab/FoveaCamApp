@@ -9,7 +9,7 @@ import type { Eye } from "./eyes.js";
 
 export type MotionStatusKind =
   | "noCameras" | "noController" | "uncalibrated" | "cameraRate" | "readout" | "exposure"
-  | "noFrame" | "cancelled" | "lost" | "refused" | "output" | "stream" | "stopped" | "failed";
+  | "noFrame" | "cancelled" | "lost" | "refused" | "output" | "halted" | "stream" | "stopped" | "failed";
 
 /** `fault` is the planner's fault name of a refusal or the kind of a stream
  *  fault; `detail` is the producer's own message, shown in the tooltip. */
@@ -93,6 +93,7 @@ const TEXT: Record<MotionStatusKind, string> = {
   lost: "lost",
   refused: "refused",
   output: "output refused",
+  halted: "halted",
   stream: "motion fault",
   stopped: "stopped",
   failed: "failed",
@@ -110,6 +111,7 @@ const TITLE: Record<MotionStatusKind, string> = {
   lost: "Target lost",
   refused: "Refused",
   output: "Mirror output refused",
+  halted: "Mirror output is off",
   stream: "Motion fault",
   stopped: "Stopped",
   failed: "Failed",
@@ -124,7 +126,7 @@ export function statusView(status: MotionStatus): StatusView {
     : kind === "stream" && fault ? motionFaultTitle(fault)
     : TITLE[kind];
   return {
-    state: kind === "output" || kind === "failed" ? "fault" : "warning",
+    state: kind === "output" || kind === "halted" || kind === "failed" ? "fault" : "warning",
     kind,
     eye: eye ?? null,
     text: eye ? `${eye} ${named}` : named,

@@ -64,7 +64,8 @@ measures the same direction, so the loop never adds a correction twice and holds
 still on a static target. Targets wait for the
 calibration and are re-sent after a reconnect. `onLost` stops that eye's servo;
 its mirror holds the last target. A refused target or a lane fault restarts the
-eye's angle from its modelled mirror pose. No controller / no calibration →
+eye's angle from its modelled mirror pose. A [halt](../orchestration/controller.md#motion-session)
+disarms both eyes and shows `halted`; the next drag or arm steers again. No controller / no calibration →
 `state.blocked` (tray-style reason). `telemetry.volt` is the modelled mirror
 pose, published every telemetry tick.
 

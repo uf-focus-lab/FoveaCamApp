@@ -35,6 +35,7 @@ import StreamView from "@src/components/StreamView.vue";
 import "@src/ui/controls.css";
 import { refusalTitle } from "@src/components/controller-status";
 import PosView from "@src/components/PosView.vue";
+import StateGlyph from "@src/components/StateGlyph.vue";
 import FrameCursor from "@src/components/FrameCursor.vue";
 import ConfigEntry from "@src/components/ConfigEntry.vue";
 import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
@@ -215,6 +216,7 @@ const captureMode = computed<"freerun" | "trigger">({
 const capturePending = computed(
   () => state.trigger_sync && telemetry.trigger === null,
 );
+const halted = computed(() => (telemetry.motion_status?.kind === "halted" ? telemetry.motion_status : null));
 const captureStatus = computed<{ text: string; tone: string; title?: string }>(
   () => {
     if (!state.trigger_sync) return { text: "free-run", tone: "muted" };
@@ -348,7 +350,8 @@ window.addEventListener("keydown", (e) => {
           />
         </PosView>
       </div>
-      <div class="split-tag" :class="{ on: telemetry.split.l }" :style="{ '--color': THEME.L }">
+      <div v-if="halted" class="split-tag on halted" :title="halted.title"><StateGlyph :state="halted.state" :title="halted.title" /> {{ halted.text }}</div>
+      <div v-else class="split-tag" :class="{ on: telemetry.split.l }" :style="{ '--color': THEME.L }">
         independent
       </div>
     </div>
@@ -443,7 +446,8 @@ window.addEventListener("keydown", (e) => {
           />
         </PosView>
       </div>
-      <div class="split-tag" :class="{ on: telemetry.split.r }" :style="{ '--color': THEME.R }">
+      <div v-if="halted" class="split-tag on halted" :title="halted.title"><StateGlyph :state="halted.state" :title="halted.title" /> {{ halted.text }}</div>
+      <div v-else class="split-tag" :class="{ on: telemetry.split.r }" :style="{ '--color': THEME.R }">
         independent
       </div>
     </div>
@@ -641,8 +645,12 @@ window.addEventListener("keydown", (e) => {
   &.on {
     opacity: 1;
   }
-  &::before {
+  &:not(.halted)::before {
     content: "⟂ ";
+  }
+  &.halted {
+    color: var(--danger);
+    pointer-events: auto;
   }
 }
 

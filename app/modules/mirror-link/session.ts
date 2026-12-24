@@ -558,11 +558,10 @@ export default function mirrorLinkSession(
      *  interleave an apply with an in-flight restore. */
     const queueScanOp = createTriggerOpChain((e) => console.error("[mirror-link] scan op failed:", e));
 
-    let scanBlocked: string | null = null;
+    let scanBlocked: StatusView | null = null;
     function publishScanBlocked(status: MotionStatus | null): void {
-      const view = status && statusView(status);
-      scanBlocked = view?.title ?? null;
-      s.telemetry({ scan_blocked: view });
+      scanBlocked = status && statusView(status);
+      s.telemetry({ scan_blocked: scanBlocked });
     }
 
     /** Local mirror of the published `scan` readout (capture metadata reads it). */
@@ -901,7 +900,8 @@ export default function mirrorLinkSession(
     function onFault(fault: LeaseFault): void {
       if (endsPrograms(fault)) {
         stopWaiting?.();
-        void queueScanOp(() => abortScanNow(fault.detail));
+        const kind = fault.source === "actuation" && fault.kind === "halted" ? "halted" : "stopped";
+        void queueScanOp(() => abortScanNow(fault.detail, kind));
         return;
       }
       if (fault.source !== "planner" || fault.kind !== "plan" || !run) return;
@@ -976,6 +976,7 @@ export default function mirrorLinkSession(
         publishScanBlocked({ kind: "noController" });
         return false;
       }
+      if (!motion.steerable()) return false;
       if (!calibrated()) {
         publishScanBlocked({ kind: "uncalibrated", detail: "mirror" });
         return false;
@@ -1185,10 +1186,10 @@ export default function mirrorLinkSession(
       }
     }
 
-    async function abortScanNow(reason: string): Promise<void> {
+    async function abortScanNow(reason: string, kind: "stopped" | "halted" = "stopped"): Promise<void> {
       if (!scanActive) return;
       await stopScanNow();
-      publishScanBlocked({ kind: "stopped", detail: reason });
+      publishScanBlocked({ kind, detail: reason });
       report("mirror-link", reason, "warning");
     }
 
@@ -2858,6 +2859,10 @@ export default function mirrorLinkSession(
           aim();
           if (scanActive) scheduleReplace();
         },
+        halted: (on) => {
+          if (on && !scanActive) publishScanBlocked({ kind: "halted" });
+          else if (!on && scanBlocked?.kind === "halted") publishScanBlocked(null);
+        },
       });
       const unsubscribeExposure = motion.lease.onExposure(onExposure);
       const unsubscribeFault = motion.lease.onFault(onFault);
@@ -3311,7 +3316,7 @@ export default function mirrorLinkSession(
           }
           if (!ok && signal) {
             signal.throwIfAborted();
-            throw new ConnectorError("refused", scanBlocked ?? "The scan did not start.");
+            throw new ConnectorError("refused", scanBlocked?.title ?? "The scan did not start.");
           }
           return ok;
         },

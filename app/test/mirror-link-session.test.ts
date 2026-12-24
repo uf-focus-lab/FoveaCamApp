@@ -105,6 +105,7 @@ const ctl = vi.hoisted(() => ({
   /** A worker meter name whose spawn throws. */
   spawnFailure: null as string | null,
   hostNs: 1_000_000_000n,
+  permitted: true,
   /** The triple `acquireTriple` hands out — built per test (fake cameras). */
   triple: null as unknown,
   /** `pushHomography` calls (the rectify pipes' nominal H). */
@@ -160,6 +161,7 @@ vi.mock("@orchestrator/motion-node", () => {
   return {
     motionNode: () => ({
       get bound() { return ctl.controller; },
+      actuationPermitted: ctl.permitted,
       acquire: () => {
         m.acquired++;
         return lease;
@@ -2478,8 +2480,28 @@ describe("accessory commands", () => {
     for (let i = 0; i < 3; i++) await h.tick();
     expect(h.tele.scan_settling).toBe(false);
     expect(h.tele.scan).toBeNull();
-    expect(h.tele.scan_blocked).toMatchObject({ kind: "stopped" });
+    expect(h.tele.scan_blocked).toMatchObject({ kind: fault.kind === "halted" ? "halted" : "stopped" });
     expect(await edited).toMatchObject({ flying: false });
+  });
+
+  it("refuses a start while the output is off and scans once it returns", async () => {
+    const h = await harness();
+    ctl.permitted = false;
+    try {
+      h.fault({ source: "actuation", kind: "halted", detail: "Mirror output was switched off" });
+      await h.tick();
+      expect(h.tele.scan_blocked).toMatchObject({ kind: "halted", text: "halted" });
+      const scans = ctl.motion.scans.length;
+      await invoke(h, "startScan").catch(() => {});
+      expect(ctl.motion.scans).toHaveLength(scans);
+      expect(h.tele.scan_blocked).toMatchObject({ kind: "halted" });
+    } finally {
+      ctl.permitted = true;
+    }
+    await invoke(h, "startScan");
+    await h.tick();
+    expect(h.tele.scan).not.toBeNull();
+    expect(h.tele.scan_blocked).toBeNull();
   });
 
   it("hears a cancel that arrives while it writes camera registers", async () => {

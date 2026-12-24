@@ -607,6 +607,7 @@ export default function manualControlSession(
       motion = useMotionLease(scope, {
         owner: "manual-control", from: nodeId.win("manual-control", "display"),
         triple: t, poseLinks: homographyIds, aim, refused: (refused) => s.telemetry({ refused }),
+        halted: motionStatus.halted,
       });
       scope.defer(() => {
         motion = null;

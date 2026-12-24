@@ -731,6 +731,11 @@ unavailable"; `release()` stops the watch, unlinks the poses and releases the
 lease. `useMotionLease(scope, …)` registers that release on an activation
 scope. Every triple-steering app uses it.
 
+While the mirror output is off a session sends no target and shows `halted`; the
+first steering step after the output returns sends every target again. `follow`
+and `steerable()` apply the rule, `halted(on)` reports it, and a session's
+`LeaseStatus` keeps `halted` over every other status until the halt ends.
+
 ## PID node {#pid-node}
 
 Source: `app/orchestrator/pid-node.ts`

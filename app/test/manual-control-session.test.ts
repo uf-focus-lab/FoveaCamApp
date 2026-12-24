@@ -236,6 +236,24 @@ describe("manual-control actuation", () => {
     expect(motion().follow).toHaveBeenLastCalledWith("both", { angles: [{ x: 0.2, y: 0.1 }, { x: -0.2, y: 0.1 }] });
   });
 
+  it("shows halted while the output is off and the next steer moves the mirrors again", async () => {
+    const { call, telemetry } = setup();
+    await ready();
+    await node.operator(false);
+    motion().follow.mockClear();
+    await call("steer", { mode: "angle", value: { x: 0.1, y: 0 } });
+    await flush();
+    expect(motion().follow).not.toHaveBeenCalled();
+    expect(telemetry.motion_status).toMatchObject({ kind: "halted", state: "fault", text: "halted" });
+    await node.operator(true);
+    await flush();
+    expect(motion().follow).not.toHaveBeenCalled();
+    await call("steer", { mode: "angle", value: { x: 0.2, y: 0 } });
+    await flush();
+    expect(motion().follow).toHaveBeenLastCalledWith("both", { angles: [{ x: 0.2, y: 0 }, { x: -0.2, y: 0 }] });
+    expect(telemetry.motion_status).toBeNull();
+  });
+
   it("exposes trigger-sync pairs as one native repeating request", async () => {
     setup();
     await ready();

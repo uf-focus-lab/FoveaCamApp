@@ -238,3 +238,25 @@ it("links each fovea brick to its eye's mirror pose and unlinks it before the br
     expect(unlink.mock.invocationCallOrder[0]).toBeLessThan(retire.mock.invocationCallOrder[retired]!);
   }
 });
+
+it("shows halted while the output is off and the next drag steers again", async () => {
+  const { call, track, telemetry } = await setup();
+  await call("armCenter", { eye: "R" });
+  await node.operator(false);
+  motion.follow.mockClear();
+  motion.setPose(atRest());
+  track("R", { found: true, center: { x: 1100, y: 500 }, bbox: { x: 0, y: 0, width: 1, height: 1 }, overridden: false });
+  await call("steerEye", { eye: "L", volt: { x: 5, y: 0 } });
+  await flush();
+  expect(motion.follow).not.toHaveBeenCalled();
+  expect(telemetry.blocked).toMatchObject({ kind: "halted", state: "fault", text: "halted" });
+  expect(telemetry.tracking).toEqual({ L: false, R: false });
+
+  await node.operator(true);
+  await flush();
+  expect(motion.follow).not.toHaveBeenCalled();
+  await call("steerEye", { eye: "L", volt: { x: 6, y: 0 } });
+  await flush();
+  expect(motion.follow).toHaveBeenCalledWith("L", { volts: { x: 6, y: 0 } });
+  expect(telemetry.blocked).toBeNull();
+});

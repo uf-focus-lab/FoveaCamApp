@@ -338,6 +338,10 @@ never cross into the session; every failure is a verdict/callback).
 
 ## Actuation {#actuation}
 
+While the mirror output is off the status reads `halted` and the vergence loop does not step; the
+next drag, slider write, resume or tracker enable follows the tracks again
+([motion session](../orchestration/controller.md#motion-session)).
+
 The session holds a motion lease on both eyes from activation to idle. Each lane follows
 its eye's planner track (`TRACK = {L: 1, R: 2}`); the planner turns a track's direction
 and distance into that eye's angle (`Geometry::eye`, the `inverseTriangulate` model) and

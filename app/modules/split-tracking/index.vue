@@ -111,6 +111,7 @@ function blockedFor(eye: Eye) {
 }
 
 function statusOf(eye: Eye): { text: string; tone: string } {
+  if (telemetry.blocked?.kind === "halted") return { text: telemetry.blocked.text, tone: "danger" };
   if (dragging[eye]) return { text: "steering", tone: "warn" };
   if (telemetry.tracking[eye]) return { text: "tracking", tone: "ok" };
   const t = telemetry.tracked[eye];

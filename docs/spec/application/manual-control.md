@@ -87,6 +87,9 @@ state binding; the server never refuses the write); ENGAGEMENT is a live state m
 
 ## Actuation {#actuation}
 
+While the mirror output is off both eyes read `halted` (`motion_status`); the next steer or
+pad drag moves the mirrors again ([motion session](../orchestration/controller.md#motion-session)).
+
 The session holds a motion lease on both eyes from activation to idle. Every target change
 (`steer`, `splitEye`) is one `follow` to the planner, which plans the slew; there is no
 host pacer. Angle targets need the triple's steering calibration in the motion thread, so the

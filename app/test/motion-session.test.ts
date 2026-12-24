@@ -6,12 +6,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   bound: null as null | { connected: boolean },
+  permitted: true,
+  lease: null as unknown,
   active: null as unknown,
   loads: [] as Array<{ controller: unknown; invalidate: () => void; dispose: ReturnType<typeof vi.fn> }>,
   fail: false,
 }));
 
-vi.mock("@orchestrator/motion-node", () => ({ motionNode: () => ({ bound: h.bound }) }));
+vi.mock("@orchestrator/motion-node", () => ({
+  motionNode: () => ({ bound: h.bound, actuationPermitted: h.permitted, acquire: () => h.lease }),
+}));
 vi.mock("@orchestrator/controller", () => ({ activeController: () => h.active }));
 vi.mock("@orchestrator/diagnostics", () => ({ report: () => {} }));
 vi.mock("@orchestrator/calibration", () => ({
@@ -23,7 +27,7 @@ vi.mock("@orchestrator/calibration", () => ({
   },
 }));
 
-import { followWithRefusals, keepLeaseCalibrated } from "@orchestrator/motion-session";
+import { createLeaseStatus, followWithRefusals, keepLeaseCalibrated, openMotionLease } from "@orchestrator/motion-session";
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
@@ -37,6 +41,7 @@ function setup() {
 beforeEach(() => {
   h.loads.length = 0;
   h.fail = false;
+  h.permitted = true;
   const c = { connected: true };
   h.bound = c;
   h.active = c;
@@ -141,5 +146,59 @@ describe("followWithRefusals", () => {
     refuse = false;
     expect(follower.follow(lease as never, "L", { volts: { x: 0, y: 0 } })).toBe(true);
     expect(published).toEqual([{ L: { fault: "Range", detail: null }, R: null }, { L: null, R: null }]);
+  });
+});
+
+describe("openMotionLease with the output off", () => {
+  async function opened(status = createLeaseStatus("test", () => {})) {
+    let fault: (f: unknown) => void = () => {};
+    const lease = {
+      setCalibration: vi.fn(), follow: vi.fn(), release: async () => {},
+      onFault: (cb: typeof fault) => { fault = cb; return () => {}; },
+    };
+    h.lease = lease;
+    const aim = vi.fn();
+    const session = openMotionLease({ owner: "test", triple: {} as never, aim, halted: status.halted });
+    await settle();
+    return { lease, aim, session, status, halt: () => { h.permitted = false; fault({ source: "actuation", kind: "halted", detail: "off" }); } };
+  }
+  const target = { volts: { x: 1, y: 0 } };
+
+  it("sends nothing while off; the first follow after it returns re-sends every target", async () => {
+    const { lease, aim, session, status, halt } = await opened();
+    expect(session.follow("L", target)).toBe(true);
+    halt();
+    lease.follow.mockClear();
+    aim.mockClear();
+    expect(session.follow("L", target)).toBe(false);
+    expect(session.halted).toBe(true);
+    expect(status.current()).toMatchObject({ kind: "halted", state: "fault" });
+    h.permitted = true;
+    expect(aim).not.toHaveBeenCalled();
+    expect(session.follow("L", target)).toBe(true);
+    expect(aim).toHaveBeenCalledOnce();
+    expect(lease.follow).toHaveBeenCalledOnce();
+    expect(status.current()).toBeNull();
+    await session.release();
+  });
+
+  it("opens halted when the output is already off", async () => {
+    h.permitted = false;
+    const { session, status } = await opened();
+    expect(session.halted).toBe(true);
+    expect(status.current()?.kind).toBe("halted");
+    await session.release();
+  });
+
+  it("keeps halted over accepted calls and other faults", async () => {
+    let now = 0;
+    const status = createLeaseStatus("test", () => {}, () => now);
+    status.halted(true);
+    now = 10_000;
+    status.run("Track", () => {});
+    status.fault({ source: "actuation", kind: "refused", detail: "off" });
+    expect(status.current()?.kind).toBe("halted");
+    status.halted(false);
+    expect(status.current()).toBeNull();
   });
 });
