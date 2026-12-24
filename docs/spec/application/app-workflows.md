@@ -16,7 +16,9 @@ Require the active camera set and its intrinsic and extrinsic calibration. Warp 
 
 ## Drift Calibration
 
-Track the target markers continuously and compare the resulting per-eye angular offsets with the values already stored. Show the derived value, delta and saved value together. Gate individual writes on a live lock and a meaningful delta for that eye. Gate the combined write on both eyes. Store the committed correction for use by subsequent pointing sessions. [Operator controls](../../manual/workflows/calibrate-drift.md)
+Track the target markers continuously and compare the resulting per-eye angular offsets with the values already stored. Show the derived value, delta and saved value together. Gate individual writes on a live lock and a meaningful delta for that eye. Gate the combined write on both eyes. Store the committed correction for use by subsequent pointing sessions.
+
+Measure the same correction without markers from any still, textured scene: visit a grid of directions with both eyes, show the poses, the residuals and each parameter's precision as they come in, and store nothing until the operator applies it. [Rules](./calibration.md#self-calibration) · [Operator controls](../../manual/workflows/calibrate-drift.md)
 
 ## Settings
 

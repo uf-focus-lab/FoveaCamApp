@@ -713,6 +713,8 @@ Source: `app/lib/motion-calibration.ts`, `app/orchestrator/calibration.ts`
 - The calibration ID is the triple's static mirror hash.
 - `rawSteering(calibration)` zeroes every eye's drift, for measuring drift
   (calibrate-drift); its ID gains `/raw-steering`.
+- An eye model carries the drift's two pointing angles. Its
+  [roll](../application/calibration.md#drift-storage) stays with the host.
 
 ### Motion session {#motion-session}
 

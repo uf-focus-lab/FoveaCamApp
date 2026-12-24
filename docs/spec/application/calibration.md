@@ -117,34 +117,176 @@ construction. Vue-importing → renderer-only; do NOT import from a session.ts.
 
 ## Drift calibration {#drift}
 
-Source: `app/modules/calibrate-drift/session.ts`
+Sources: `app/lib/pointing-drift.ts`, `app/lib/drift-solve.ts`, `app/modules/calibrate-drift/`
 
-Drift is each fovea's pointing offset in mirror angle (`PointingDrift`, rad, `app/lib/pointing-drift.ts`):
-the angle the eye actually looks at minus the steering fit's raw angle. Steering applies it
-as `volts = A2V(angle − drift)` and `angle = V2A(volts) + drift`, in the motion kernel's eye
-model and in `useCoordinateConversions` alike. The triple config stores it as `drift_l`/`drift_r`.
+A fovea's drift is what changed since its steering fit: a pointing offset of two mirror angles
+(`x`, `y`) and one rigid turn of camera and mirror about the view axis (`roll`), all in rad
+(`PointingDrift`). The app measures it in two ways: [markers](#drift-markers) give the pointing of
+each eye, a [self-calibration](#self-calibration) gives pointing and roll of both eyes from any
+still, textured scene.
 
-The drift being measured must not steer its own measurement. The session's lease therefore
-carries the triple's motion calibration with every drift zeroed (`rawSteering`, ID suffix
-`/raw-steering`; `useMotionLease` with `adjust`), so every angle on that lease is a raw
-own angle and the kernel alone converts it to volts. The servo runs in own angles and starts
-(or restarts from the live pose) each time that calibration reaches a bound controller.
+### Equations {#drift-equations}
+
+Directions are tangents in the wide camera's frame, x right, y down; `J(x, y) = (−y, x)`. An eye
+whose fit says raw own angle `a` sees a fovea pixel at
+
+`n = tan(a + d) + roll · J tan(a) + q + roll · J q`
+
+where `d` is the pointing drift and `q` the pixel's offset from the frame center after the fit's
+homography at `a`, over the wide focal length times the fovea magnification. The first `roll` term
+turns the field the mirror sweeps, the second the image; a rigid turn makes them one number.
+`withDrift` and `withoutDrift` are the pointing part and its inverse, `rollHomography` the image part.
+
+A feature the wide camera sees at `w`, at depth `Z`, is seen by the left eye at `w.x + B/2Z` and by
+the right at `w.x − B/2Z`, with `B` the baseline. Depth drops out of three combinations:
+
+- `nR.y − nL.y = 0`
+- `(nL.y + nR.y) / 2 − w.y = 0`
+- `(nL.x + nR.x) / 2 − w.x = 0`
+
+| Parameter | Is | Observable without depth |
+| --- | --- | --- |
+| `gaze` | mean of both `d.x` | yes |
+| `tiltL`, `tiltR` | `d.y` | yes |
+| `rollL`, `rollR` | `roll` | yes, from directions spread over the field |
+| `vergence` | `dL.x − dR.x` | no |
+
+`nL.x − nR.x = B/Z` is the only place the depth appears, so a vergence offset looks exactly like
+every point being nearer or farther. It takes a point of known range to tell them apart; a far
+scene only bounds it. An app's auto vergence cannot reveal it either: it closes the same loop.
+
+### Solver {#drift-solver}
+
+`solveDrift` is a robust weighted least squares over the six parameters. Each pose carries its own
+unknown mirror error (`noise.pose`, 0.3 mrad per axis), so many features at one pose never count as
+many poses. Weights start from an L1 fit, anneal to a redescending loss and end as a hard gate at
+four sigma. `scripts/drift-selfcal.py` is the numpy reference; `golden FILE` writes the vectors the
+tests hold the port to (values within 1e-10 rad).
+
+- A parameter is `pinned` when its sigma is at most 0.2 mrad (roll 1 mrad), else `weak`.
+- A weak `vergence` is never applied: the saved difference between the eyes stays.
+- `driftFault` names why an estimate may not be applied, first match first:
+  - `drift_unobservable`: fewer than 6 poses or 20 features, or an applied parameter is weak.
+  - `matches_disagree`: fewer than half of the features agree with one drift.
+  - `drift_jump`: a parameter would change by more than 10 mrad (roll 20 mrad).
+
+### Self-calibration {#self-calibration}
+
+Sources: `self-calibrate.ts` (sequence), `self-calibrate-plan.ts` (geometry), `tile-matcher.ts`
+(nodes), [tile-match kernel](../orchestration/vision.md#tile-match)
+
+`selfCalibrate` visits a grid of directions row by row, 5 × 5 over ±0.13 × ±0.11 rad unless told
+otherwise, shrunk about the axis until both eyes reach every corner within 98 % of their voltage
+range. The lease is the marker flow's, without drift; the marker servo stops for the run and
+starts again after it. At each direction:
+
+1. Both eyes aim at one point on that wide ray, at the depth of the last pose (infinity at first).
+2. Both modelled mirrors must stay within 0.1 mrad of the target for 120 ms.
+3. The whole fovea frame is found in the wide view, from infinity to 1 m along the ray and
+   ±15 mrad across. A score below 0.5, or a second place within 0.05, is `no_match`.
+4. The parallax gives the depth. If an eye looks more than 4 mrad beside the ray, both aim again.
+5. Five frames are matched tile by tile. A tile counts at its median if most frames have it, and
+   the pose if all three cameras share at least three tiles; otherwise it is `few_features`.
+6. The drift is solved again from all poses so far, and published.
+
+Two frames are skipped before each match: they may have been exposed before the mirrors came to
+rest. A pose that fails is skipped with its fault on the map. A switched-off output (`halted`), a
+lost controller or Stop end the run; what was measured stays. Nothing is written until `applyDrift`.
+
+A `knownRange` (metres, 1 to 1000) is the distance of a target at the center of the wide view. Eight
+more looks around it follow the grid, 8 × 6 mrad apart, and features within 5 mrad of the axis
+carry that range, each with 10 mm of relief. The error of the measured range itself, 10 mm or
+0.2 %, whichever is larger, is one error for all of them (`rangeSigma`) and adds `B · σZ / Z²` to
+the sigma of `vergence`: 0.5 mrad at 2 m, 0.13 mrad at 4 m. The offset is pinned from about 3.5 m on.
+
+The session composes undistorted wide → slice → scale and raw fovea → scale into one tile-match
+worker per eye, for the time of the run, and reads one batched answer per frame.
+
+The connector lists `selfCalibrate` (moves the mirrors), `stopSequence`, `applyDrift` and `getDrift`.
+A caller gives `selfCalibrate` a longer `doneMs` than the default minute.
+`applyDrift` writes configuration and moves nothing: the open lease steers without drift.
+
+### Self-calibration strip {#self-calibration-strip}
+
+Sources: `SelfCalibrateStrip.vue`, `ResidualArrows.vue`, `self-calibrate-view.ts`
+
+- The map is the extrinsic sequence's: pending, current, sampled and skipped poses.
+- One bar per parameter spans the largest change that may be saved. A dashed tick is the saved
+  value, a solid one the estimate, the band one sigma. Check = pinned, amber warning = weak,
+  ring = a weak vergence offset that will not be applied.
+- Residuals lie over the wide view from each match, before the solve (gray) and after it (in the
+  eye's color), all drawn at the factor the status line shows; rings are rejected matches. At most
+  400 are drawn.
+- Apply works only for a finished estimate without a fault.
+
+`node scripts/preview-self-calibration.mjs` (from `app/`) writes a page with every state.
+
+### Online drift {#online-drift}
+
+Source: `app/orchestrator/drift-online.ts`. No app feeds it yet.
+
+`createOnlineDrift({ baselineMm, noise, inForce }).offer(samples)` takes the matches of one settled
+pose and answers `hold`, with the fault if there is one, or `apply` with both eyes' new drift.
+
+- Poses less than 4 mrad apart in both eyes are one pose; the later batch replaces the earlier.
+  The last 64 poses count.
+- One apply may change a parameter by at most 2 mrad (roll 4 mrad), else `drift_jump`. The faults
+  are otherwise the solver's.
+- A change counts once it exceeds three sigma and the sigma that pins the parameter.
+
+How an app would feed it:
+
+- **Disparity Scope** has the wide strip and both needles already. It adds one tile-match worker per
+  eye on them and asks for a batch when both modelled mirrors have rested for 120 ms.
+- **Split Tracking** has a tracked target per eye pair. The target's frame-to-wide match while it
+  rests is one feature per pose, too few for a fault-free estimate on its own, so it needs the
+  same workers on the wide crop around the target.
+- Both steer with a drift in force: the sample's `angle` is the raw one,
+  `withoutDrift(modelled, pointing in force)`, and `offset` comes from the homography without roll.
+- On `apply` the app hands the kernel a calibration with the new pointing and keeps the drift for the
+  session. Writing the triple config stays an operator's act.
+- A moving target breaks the equations only if the three exposures differ in time; batches taken
+  while a target moves are not offered.
+
+### Markers {#drift-markers}
+
+Source: `session.ts`
+
+Pointing drift is the angle the eye actually looks at minus the raw angle. The drift being measured
+must not steer its own measurement. The session's lease therefore carries the triple's motion
+calibration with every drift zeroed (`rawSteering`, ID suffix `/raw-steering`; `useMotionLease` with
+`adjust`), so every angle on that lease is a raw own angle and the kernel alone converts it to volts.
+The servo runs in own angles and starts (or restarts from the live pose) each time that calibration
+reaches a bound controller.
 
 - Servo error: the marker's angular offset from where the eye looks, the
   [fovea pixel angle](#fovea-angle) of the marker center at the current setpoint minus the setpoint.
-- Servo origin without a target: the raw angle that sees the center marker, `r − saved`.
-- Derived drift: `r − a`, where `r` is the wide-camera angle of the center marker and `a` the
-  modelled raw own angle of the mirror now (`poseAt(now).mirror.angles`). Gated on each eye's
-  tracker lock.
+- Servo origin without a target: the raw angle that sees the center marker (`withoutDrift`).
+- Derived drift: `driftBetween(r, a)`, where `r` is the wide-camera angle of the center marker and
+  `a` the modelled raw own angle of the mirror now (`poseAt(now).mirror.angles`). Gated on each
+  eye's tracker lock. One marker says nothing about the roll, so the saved one is kept.
 - `telemetry.mirror` is that raw own angle per eye, `telemetry.field` half the wide camera's
   angular field (the largest own angle of its frame corners), the pads' extent.
 - Pad drags pin the servo output in own angles; the renderer shows degrees.
 
-With the mirrors on the markers, Update re-derives the stored drift. Update and Clear also hand
-both eyes' Steering (the triple's fits and magnification, the new drift; ID = each camera's
-latest extrinsic record) to `saveToController`; a refused controller write is a warning — the
-triple config stands. Update writes only `drift_l`/`drift_r` with a key-level store-hub
-`update`, so other keys of the triple document survive.
+With the mirrors on the markers, Update re-derives the stored drift.
+
+### Storage and who applies the roll {#drift-storage}
+
+The triple config holds `drift_l` and `drift_r`: `{ x, y, roll? }`, an absent `roll` being 0. Update,
+Clear and Apply write only those keys (a key-level store-hub `update`) and hand both eyes'
+Steering (the triple's fits and magnification, the new pointing; ID = each camera's latest extrinsic
+record) to `saveToController`. A refused controller write is a warning; the triple config stands.
+
+The controller record and the motion kernel know `x` and `y` only. `loadConversions` takes the
+pointing from the controller record and adds the local `roll` while both name the same pointing.
+
+- **With roll:** `useCoordinateConversions` (angle ⇄ volts, angle → homography) and everything built
+  on it in the app.
+- **Without it:** targets the kernel converts itself, its reported angles, the native homography
+  undistort and scan lines. A target off the axis is missed by up to `roll · tan(a)`, 1.3 mrad for a
+  roll of 10 mrad at 0.13 rad; warped frames and scan lines stay turned by `roll`. On another host the
+  roll is missing until measured there.
 
 ## Fovea pixel angle {#fovea-angle}
 
