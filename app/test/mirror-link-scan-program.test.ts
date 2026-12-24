@@ -8,7 +8,8 @@ import { describe, expect, it } from "vitest";
 import type { ScanTiming } from "core/Motion";
 import { DEFAULT_SCAN_PROFILE, type ScanProfile } from "@modules/mirror-link/contract";
 import {
-  appliedScan, eyeScanPlan, flownPath, nextSlotNs, nominalScan, planPath, refusalFor, scanOffsetAt, scanProgram, scanScope,
+  appliedScan,
+  exposedSpan, eyeScanPlan, flownPath, nextSlotNs, nominalScan, planPath, refusalFor, scanOffsetAt, scanProgram, scanScope,
 } from "@modules/mirror-link/scan-program";
 
 const DEG = Math.PI / 180;
@@ -119,6 +120,18 @@ describe("residual", () => {
     const loop = flownPath(appliedScan(ring, timing({ periodUs: 20_000 })), 48);
     expect(loop).toHaveLength(49);
     expect(loop[48]).toEqual(loop[0]);
+  });
+});
+
+describe("exposed span", () => {
+  it("is the part of the asked size the windows cover, whatever they cover past it", () => {
+    const plan = eyeScanPlan(profile({ scan_mode: "sawtooth", scan_hz: 50, scan_amp: 2 }));
+    const span = (startUs: number, lengthUs: number, reach = 1) =>
+      exposedSpan(appliedScan(plan, timing({ periodUs: 20_000, rowUs: 10_000, backUs: 10_000, reach, sweeps: [{ startUs, lengthUs }], validFraction: .5 })));
+    expect(span(0, 11_000)).toBe(1);
+    expect(span(5000, 8000)).toBe(.5);
+    expect(span(0, 10_000, .8)).toBeCloseTo(.8, 9);
+    expect(span(5000, 10_000, .8)).toBe(.5);
   });
 });
 

@@ -76,6 +76,7 @@ import {
   eyeScanPlan,
   flownPath,
   nextSlotNs,
+  exposedSpan,
   nominalScan,
   planPath,
   refusalFor,
@@ -1154,7 +1155,7 @@ export default function mirrorLinkSession(
           valid_fraction: applied.validFraction,
           fastest: applied.timing.fastest,
           residual: scanResidual({
-            reach: applied.timing.reach, errorRad: applied.timing.residualRad, errorD: applied.timing.toleranceD, focalPx: foveaFocalPx[side],
+            reach: applied.timing.reach, span: exposedSpan(applied), errorRad: applied.timing.residualRad, errorD: applied.timing.toleranceD, focalPx: foveaFocalPx[side],
           }),
           exposure_mode: timing.exposure_mode,
           exposure_us: { L: side === "L" ? timing.exposure_us : 0, R: side === "R" ? timing.exposure_us : 0 },
@@ -1273,13 +1274,30 @@ export default function mirrorLinkSession(
     let replaceQueued = false;
     let lastReplaceAt = -Infinity;
     let settleTimer: ReturnType<typeof setTimeout> | null = null;
+    let settling = false;
+
+    function setSettling(value: boolean): void {
+      if (settling === value) return;
+      settling = value;
+      s.telemetry({ scan_settling: value });
+    }
+
+    /** Whether an eye flies something other than its profile and center ask for. */
+    const edited = () => !!run && EYES.some((side) => {
+      const eye = run!.eyes[side], plan = planFor(side);
+      return !same(plan.profile, eye.plan.profile) || pathOf(plan, eyeCenter(side)) !== pathOf(eye.plan, eye.center);
+    });
 
     function scheduleReplace(): void {
       if (!scanActive) return;
+      if (edited()) setSettling(true);
       if (settleTimer) clearTimeout(settleTimer);
       settleTimer = setTimeout(() => {
         settleTimer = null;
-        void queueScanOp(() => updateScanNow(false));
+        void queueScanOp(async () => {
+          try { await updateScanNow(false); }
+          finally { if (!settleTimer) setSettling(false); }
+        });
       }, SETTLE_MS);
       if (replaceTimer || replaceQueued) return;
       const wait = Math.max(0, lastReplaceAt + REPLACE_INTERVAL_MS - now());
@@ -1298,6 +1316,7 @@ export default function mirrorLinkSession(
       for (const timer of [replaceTimer, settleTimer]) if (timer) clearTimeout(timer);
       replaceTimer = settleTimer = null;
       replaceQueued = false;
+      setSettling(false);
     }
 
     // --- gain profiles -----------------------------------------------------
@@ -2793,6 +2812,7 @@ export default function mirrorLinkSession(
           "scan",
           "scan_max_hz",
           "scan_preparing",
+          "scan_settling",
           "scan_blocked",
           "scan_refused",
           "scan_path",

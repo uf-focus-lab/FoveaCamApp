@@ -776,11 +776,15 @@ describe("streamed scans", () => {
     const { exposes, cancelled, scans } = ctl.motion;
     const before = [exposes.length, cancelled.length, ctl.triggerOn.length, h.alternatingSeam.advertise.mock.calls.length, ctl.workers.length];
     const pipes = h.state.scanPipes, flown = scans.length;
+    expect(h.tele.scan_settling).toBe(false);
     for (let k = 1; k <= 10; k++) {
       await h.call("steer", { x: 2 * k, y: 0 });
+      expect(h.tele.scan_settling).toBe(true);
       await h.tick(50);
     }
+    expect(h.tele.scan_settling).toBe(true);
     await h.tick(400);
+    expect(h.tele.scan_settling).toBe(false);
     expect(scans.length).toBeGreaterThan(flown + 2);
     close(h.lastScan("L")!.program.center.angles, { x: 0.02, y: 0 });
     const kept = scans.slice(flown).filter(c => c.eye === "L").map(c => c.program.keepTurns ?? false);

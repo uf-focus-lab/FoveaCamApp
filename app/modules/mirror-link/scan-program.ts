@@ -197,6 +197,21 @@ export function carryPhase(anchorNs: bigint, previousUs: number, nextUs: number,
   return atNs - into * BigInt(nextUs) / BigInt(previousUs);
 }
 
+/** Part of the size asked for that the windows cover, averaged over the rows;
+ *  a ring's, of its orbit. */
+export function exposedSpan({ plan, timing, sweeps, windows }: AppliedScan): number {
+  const { periodUs, rowUs, turnUs, reach } = timing;
+  if (plan.mode === "ellipse") return Math.min(1, windows.reduce((sum, w) => sum + w.pulseUs, 0) / periodUs);
+  const size = (row: number, us: number) =>
+    Math.min(1, Math.max(-1, reach * (2 * (us - row * (rowUs + turnUs)) / rowUs - 1)));
+  const covered = sweeps.map((s, row) => windows.reduce((sum, w) => {
+    const openUs = w.tOffsetUs % periodUs;
+    const from = Math.max(s.startUs, openUs), to = Math.min(s.startUs + s.lengthUs, openUs + w.pulseUs);
+    return to > from ? sum + (size(row, to) - size(row, from)) / 2 : sum;
+  }, 0));
+  return covered.length ? Math.min(1, covered.reduce((a, b) => a + b, 0) / covered.length) : 0;
+}
+
 const EXACT = { fastest: false, reach: 1, toleranceD: 0, residualD: 0, residualRad: 0 };
 
 /** What the drawing assumes before the planner answers: the authored rows,

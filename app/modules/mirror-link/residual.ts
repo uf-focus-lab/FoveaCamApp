@@ -7,6 +7,8 @@
 export type ScanResidual = {
   /** Size flown as a part of the size asked for. */
   reach: number;
+  /** Part of the size asked for that the exposure windows cover, a row's average; null where it is not computed. */
+  span: number | null;
   /** The mirror's largest predicted departure from its path in the window, ringing included; null where it is not modelled. */
   errorRad: number | null;
   /** In fovea pixels; null also without a fovea focal length. */
@@ -23,10 +25,11 @@ export const SCAN_TOLERANCE_D = 3;
 const STRONG_PX = 5;
 
 export function scanResidual(
-  { reach, errorRad, errorD, focalPx }: { reach: number; errorRad: number | null; errorD: number; focalPx: number | null },
+  { reach, span = null, errorRad, errorD, focalPx }:
+    { reach: number; span?: number | null; errorRad: number | null; errorD: number; focalPx: number | null },
 ): ScanResidual {
   const settled = errorD <= SCAN_TOLERANCE_D;
-  return { reach, errorRad, errorPx: errorRad === null || focalPx === null ? null : errorRad * focalPx, settled, clean: settled && reach >= 1 };
+  return { reach, span, errorRad, errorPx: errorRad === null || focalPx === null ? null : errorRad * focalPx, settled, clean: settled && reach >= 1 };
 }
 
 /** Rounded down, so only a full size reads 100%. */
@@ -40,4 +43,5 @@ export function ringingText({ errorRad, errorPx }: ScanResidual): string {
 
 export const strongRinging = ({ errorPx }: ScanResidual) => errorPx !== null && errorPx > STRONG_PX;
 
-export const residualTitle = (r: ScanResidual) => `Ringing ${ringingText(r)} · Amplitude ${reachText(r.reach)}`;
+export const residualTitle = (r: ScanResidual) => [`Ringing ${ringingText(r)}`, `Amplitude ${reachText(r.reach)}`,
+  ...(r.span === null ? [] : [`Span ${reachText(r.span)}`])].join(" · ");

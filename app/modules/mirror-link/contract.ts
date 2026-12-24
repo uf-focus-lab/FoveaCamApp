@@ -325,6 +325,8 @@ export const mirrorLink = defineContract({
     scan_scope: { L: null, R: null } as { L: ScanScope | null; R: ScanScope | null },
     /** A search for the turns of a start or an edit has lasted a moment (spec §actuation). */
     scan_preparing: false as boolean,
+    /** From the first live edit until the scan flies the settled one: its shape, window and residual are not final. */
+    scan_settling: false as boolean,
     stream_faults: {} as StreamFaults,
     /** Why the last `startScan` was refused, or why a running scan was
      *  stopped under the operator (kind `stopped`). Latched until the next

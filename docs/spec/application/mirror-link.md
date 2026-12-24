@@ -186,11 +186,15 @@ Finding the path may take seconds past the caps, so `prepareScan` finds both eye
 worker threads before Start or an edit calls `scan()`; a Stop meanwhile ends the wait.
 `scan_preparing` is true once such a search has lasted 150 ms. An edit made during a
 start's search is planned as soon as the scan runs.
+`scan_settling` is true from the first edit of a running scan until the settled scan (its
+own turns and windows, 300 ms after the last edit) has been handed to the planner.
 `scan()` returns each eye's `ScanTiming` (`sweeps`, `validFraction`, `fastest`, `reach`,
 `residualRad`), published as `scan_eyes[eye].residual`
 (§views).
 A sweep is where the mirror holds its row's line: it may end inside the row or run past
-either end, so the exposed span is not `2 × amplitude` in general. The scope and overlay
+either end, so the exposed span is not `2 × amplitude` in general. Past the caps the
+sweep is the quietest that holds half its row, so at 2° 50 Hz the windows cover 40–65 % of
+the size asked: `residual.span` is that part (a ring's, of its orbit). The scope and overlay
 draw that line across `rowUs`.
 `appliedScan` takes the frame period, the sweeps, the exposure windows and the valid
 fraction from it; nothing is derived from the authored blanks.
