@@ -159,13 +159,16 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   a third of the planner thread, its refill included, and samples arriving
   sooner supersede the one waiting (rig runs 33/34: a tracked strip fed at
   60 Hz beside a ring and a fixed strip bound every sample, 63 replans/s, and
-  starved the planner). A sample never alters a visit the lane has left for or
-  a window that is open: it moves the visits after it, the first of which leaves
-  no earlier than the splice (about 8 ms ahead). A visit it would land after its
-  window opens keeps its plan too, and the sample moves the one after (a
-  simulated strip or object on a 60 Hz track flies samples 45 ms old at the
-  median, 100 ms at most). For a request on a followed track only the window
-  open at the splice is left alone; a transfer onto a track that
+  starved the planner). A sample never alters a window that is open or
+  opens before the splice (about 8 ms ahead): it moves the next visit. The one the
+  lane is on its way to takes it only where it still lands when it was to; a
+  later visit may use its whole gap, or, where the target jumped too far for that,
+  land inside its own window, which its residual then shows. A window aimed
+  elsewhere always opens landed: a sample that would delay it goes behind it. For
+  a request on a followed track only the window open at the splice is left
+  alone. Simulated strips and objects on a 60 Hz track fly samples 40-45 ms old
+  at the median and 54 ms at most; lines on a target at 1280 px/s about 10 ms
+  staler than when a sample could cut into a window (sim 98); a transfer onto a track that
   moved more than it can follow lands later from where the lane is; a shape
   the lane still cannot follow draws on a frame moving at half the track's
   speed, down to still, coasting no longer than the track. Before any of

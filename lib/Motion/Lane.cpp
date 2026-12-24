@@ -1491,13 +1491,13 @@ std::optional<uint64_t> Lane::retrack(const Track &measured, uint64_t at) {
   const auto follows = [&](const Piece &p) {
     return p.ref.target.kind == Target::Kind::Track && p.ref.target.track.id == measured.id;
   };
-  // It moves the first visit the lane has not left for that still lands in
-  // time, and those after it.
+  // It moves the first visit the lane can still land in, and those after it.
   const std::vector<Piece> kept = pieces_;
   for (;;) {
-    at = behindWindow(at);
+    bool moved = relanded(measured, at);
+    if (!moved)
+      at = behindWindow(at);
     const size_t i = active(double(at));
-    bool moved = false;
     for (size_t j = pieces_[i].begin_us == at ? i : i + 1; j < pieces_.size(); j++)
       if (follows(pieces_[j])) {
         pieces_[j].ref.target.track = measured;
@@ -1512,7 +1512,7 @@ std::optional<uint64_t> Lane::retrack(const Track &measured, uint64_t at) {
     if (!moved)
       return {};
     unprimeFrom(at);
-    const std::optional<uint64_t> late = missedVisit(at);
+    const std::optional<uint64_t> late = missedVisit(at, measured.id);
     if (!late)
       return at;
     pieces_ = kept;
@@ -1521,7 +1521,25 @@ std::optional<uint64_t> Lane::retrack(const Track &measured, uint64_t at) {
   }
 }
 
-std::optional<uint64_t> Lane::missedVisit(uint64_t from) {
+bool Lane::relanded(const Track &measured, uint64_t at) {
+  const Piece p = pieces_[active(double(at))];
+  const uint64_t land = p.begin_us + p.transfer_us;
+  if (!model_ || !p.sized || p.begin_us == at || land <= at ||
+      p.ref.target.kind != Target::Kind::Track || p.ref.target.track.id != measured.id)
+    return false;
+  for (const Window &w : windows_)
+    if (w.contains(at))
+      return false;
+  Piece now = Piece::landing(at, p.ref, uint32_t(land - at));
+  now.sized = true;
+  now.ref.target.track = measured;
+  if (!transferFits(now.ref, at, now.transfer_us))
+    return false;
+  insert(now);
+  return true;
+}
+
+std::optional<uint64_t> Lane::missedVisit(uint64_t from, uint32_t track) {
   if (!model_)
     return {};
   for (size_t j = 1; j < pieces_.size(); j++) {
@@ -1532,10 +1550,17 @@ std::optional<uint64_t> Lane::missedVisit(uint64_t from) {
                                 [&](const Window &w) { return w.close_us > p.begin_us; });
     if (w == windows_.end())
       continue;
-    const uint32_t gap = uint32_t(w->open_us - std::min(w->open_us, p.begin_us));
-    if (gap <= p.transfer_us || !transferFits(p.ref, p.begin_us, gap))
+    // The whole gap, or on the track that moved, the first eighth of the
+    // window it can land by.
+    uint64_t land = std::max(w->open_us, p.begin_us + p.transfer_us);
+    const uint64_t last = p.ref.target.kind == Target::Kind::Track && p.ref.target.track.id == track
+                              ? w->close_us - 1
+                              : w->open_us;
+    while (land <= last && !transferFits(p.ref, p.begin_us, uint32_t(land - p.begin_us)))
+      land += (w->close_us - w->open_us) / 8 + 1;
+    if (land > last)
       return w->close_us;
-    pieces_[j].transfer_us = gap;
+    pieces_[j].transfer_us = uint32_t(land - p.begin_us);
     unprimeFrom(p.begin_us);
   }
   return {};

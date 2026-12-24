@@ -14,6 +14,8 @@
 // Each record of a moved sample carries the shift (track.shiftRad): on the
 // sine, where the measured sample matches the segment, the centre drawn
 // plus the shift is the segment's centre.
+// The ages are of the sample each window was drawn on: one that would land a
+// visit late waits for the next, so a target this fast is a window staler.
 // FEED=set|imm, ONLY=<case substring>, SECONDS=<per case>; DEBUG=1 probes,
 // VERBOSE=1 prints faults.
 import assert from "node:assert/strict";
@@ -24,7 +26,7 @@ const ONLY = process.env.ONLY;
 const SECONDS = Number(process.env.SECONDS ?? 4);
 // The command stays within this; the bound sample is at most this old
 // (median, p95).
-const CAP_V = 98.05, AGE_MED_MS = 50, AGE_P95_MS = 80;
+const CAP_V = 98.05, AGE_MED_MS = 60, AGE_P95_MS = 80;
 // The farthest centre the range lets a line along the strip take on L, px,
 // and how far the drawn centre plus its shift may miss the segment.
 const LINE_EDGE_PX = 913, SHIFTED_MISS_PX = 5;
