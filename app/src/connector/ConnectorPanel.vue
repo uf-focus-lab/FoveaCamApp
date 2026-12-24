@@ -10,7 +10,7 @@ import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import { useArmed } from "./arm";
 import CopyButton from "./CopyButton.vue";
-import { commandGroups, connectUrls, formatAge, lastOperationOf, operationStatus, seenBy, stoppable } from "./model";
+import { commandGroups, connectUrls, formatAge, isRunning, lastOperationOf, operationStatus, seenBy, stoppable } from "./model";
 import OperationLog from "./OperationLog.vue";
 import RowScroller from "./RowScroller.vue";
 import StopButton from "./StopButton.vue";
@@ -88,7 +88,7 @@ const peers = computed(() => {
 });
 const groups = computed(() => commandGroups(state.value).map(group => ({ ...group, commands: group.commands.map(command =>
   armed.value === command.id ? { ...command, title: "Moves hardware · click again to run" } : command) })));
-const running = computed(() => new Set(operations.value.filter(({ status }) => status === "running").map(({ command }) => command)));
+const running = computed(() => new Set(operations.value.filter(isRunning).map(({ command }) => command)));
 
 const { armed, press } = useArmed();
 function run(command: string, moves: boolean) {
@@ -120,7 +120,7 @@ function run(command: string, moves: boolean) {
       </div>
       <div class="code" title="JavaScript, patches and hooks · bearer token · off at every launch">
         <span>Code</span>
-        <UiToggle :model-value="code?.enabled ?? false" label="Code access" :disabled="codeBusy || !listening"
+        <UiToggle :model-value="code?.enabled ?? false" label="Code access" title="JavaScript, patches and hooks · bearer token · off at every launch" :disabled="codeBusy || !listening"
           @update:model-value="setCodeAccess" />
         <CopyButton :copy="() => bridge.copyAgentConnection()" title="Copy code connection and token" :disabled="!code?.enabled" />
       </div>
@@ -173,8 +173,8 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding:
 .port { flex: none; inline-size: 64px; margin-inline: 2px; }
 .code { display: flex; align-items: center; gap: 4px; padding-inline-start: 8px; border-inline-start: 1px solid var(--ui-divider); color: var(--ui-muted); }
 
-/* Three rows are reserved, so arriving accessories do not move the run buttons. */
-.peers { --least-rows: 3; --most-rows: 5; }
+/* Four rows are reserved, so three accessories and the agent do not move the run buttons. */
+.peers { --least-rows: 4; --most-rows: 5; }
 .commands { --least-rows: 4; --most-rows: 4; }
 .peer-row, .none { box-sizing: border-box; block-size: 20px; margin-block-end: 2px; scroll-snap-align: start; }
 .peer-row:last-child, .none, .group:last-child { margin-block-end: 0; }
@@ -202,7 +202,7 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding:
 .list { display: flex; flex-wrap: wrap; gap: 2px 10px; }
 .command, .commands .run { font-family: var(--ui-mono); font-size: 11px; line-height: 20px; scroll-snap-align: start; }
 .command { color: var(--text-dim); }
-.command.unavailable { color: var(--text-disabled); }
+.command.unavailable { color: var(--text-faint); }
 .unavailable { text-decoration: line-through; }
 .commands .run { --ui-control-height: 20px; gap: 3px; padding: 0 6px 0 3px; font-weight: normal; }
 .commands .run.armed { border-color: var(--ui-accent); background: var(--ui-accent); color: var(--bg-panel-alt); }

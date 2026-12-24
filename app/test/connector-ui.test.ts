@@ -14,7 +14,7 @@ const state = (patch: Partial<ConnectorState>): ConnectorState => ({ ...NO_CONNE
 const on = { ...NO_CONNECTOR.config, enabled: true };
 const urls = ["ws://127.0.0.1:17420/connect"];
 const operation = (seq: number, patch: Partial<Operation> = {}): Operation =>
-  ({ seq, t: seq, who: "strip", command: "mirror-link.capture", args: null, status: "ok", ...patch });
+  ({ seq, t: seq, who: "strip", command: "mirror-link.capture", args: null, status: "done", ...patch });
 
 describe("titlebar plug", () => {
   it("tells the states apart by shape, not only by colour", () => {
@@ -45,14 +45,14 @@ describe("connect address", () => {
 
 describe("operation log", () => {
   it("replaces an entry with the same seq and appends the rest in order", () => {
-    const running = operation(2, { status: "running" });
+    const running = operation(2, { status: "acked" });
     const log = mergeOperations([operation(1), running], [operation(3), operation(2)]);
-    expect(log.map(({ seq, status }) => [seq, status])).toEqual([[1, "ok"], [2, "ok"], [3, "ok"]]);
+    expect(log.map(({ seq, status }) => [seq, status])).toEqual([[1, "done"], [2, "done"], [3, "done"]]);
   });
 
   it("puts a backlog under pushes that arrived first", () => {
-    const pushed = [operation(2, { status: "ok" }), operation(3)];
-    expect(mergeOperations([operation(1), operation(2, { status: "running" })], pushed).map(({ status }) => status)).toEqual(["ok", "ok", "ok"]);
+    const pushed = [operation(2, { status: "done" }), operation(3)];
+    expect(mergeOperations([operation(1), operation(2, { status: "acked" })], pushed).map(({ status }) => status)).toEqual(["done", "done", "done"]);
   });
 
   it("keeps the newest entries", () => {
@@ -133,7 +133,7 @@ describe("arm, then run", () => {
 
 describe("stop and busy", () => {
   it("offers Stop for running commands, never for Agent operations", () => {
-    expect([operation(1, { status: "running" }), operation(2), operation(3, { status: "running", command: "agent:execute" })].map(stoppable)).toEqual([true, false, false]);
+    expect([operation(1, { status: "sent" }), operation(1, { status: "acked" }), operation(2), operation(3, { status: "acked", command: "agent:execute" })].map(stoppable)).toEqual([true, true, false, false]);
   });
 
   it("counts neither a busy answer nor a call stopped on purpose as a fault", () => {
@@ -141,5 +141,7 @@ describe("stop and busy", () => {
     const busy = operation(1, { t: 1000, command: "strip.show", status: "error", error });
     expect(operationStatus(busy)).toBe("warning");
     expect(operationStatus({ status: "error", error: { code: "cancelled", message: "" } })).toBe("idle");
+    expect(operationStatus({ status: "error", error: { code: "no_ack", message: "" } })).toBe("fault");
+    expect((["sent", "acked", "done"] as const).map(status => operationStatus({ status }))).toEqual(["pending", "pending", "ok"]);
   });
 });

@@ -86,15 +86,18 @@ export function commandGroups({ apps, peers }: ConnectorState): CommandGroup[] {
   return [...apps.map(group(false)), ...peers.map(group(true))].filter(({ commands }) => commands.length);
 }
 
+/** Not settled: sent, or acknowledged and still working. */
+export const isRunning = ({ status }: Pick<Operation, "status">) => status === "sent" || status === "acked";
+
 /** Refused as busy: it ran nothing, worth a retry. Cancelled or stopped: someone wanted it so. */
 const NO_FAULT: Record<string, Status> = { busy: "warning", cancelled: "idle", stopped: "idle" };
 export function operationStatus({ status, error }: Pick<Operation, "status" | "error">): Status {
-  if (status === "running") return "pending";
-  return status === "ok" ? "ok" : NO_FAULT[error?.code ?? ""] ?? "fault";
+  if (isRunning({ status })) return "pending";
+  return status === "done" ? "ok" : NO_FAULT[error?.code ?? ""] ?? "fault";
 }
 
 /** Agent operations are logged but main cannot cancel them. */
-export const stoppable = ({ status, command }: Pick<Operation, "status" | "command">) => status === "running" && !command.startsWith("agent:");
+export const stoppable = ({ status, command }: Pick<Operation, "status" | "command">) => isRunning({ status }) && !command.startsWith("agent:");
 
 export function formatDuration(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)} ms`;

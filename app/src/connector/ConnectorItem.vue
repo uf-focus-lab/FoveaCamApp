@@ -44,11 +44,10 @@ watch(() => state.value.lastTrafficAt, (at) => {
 .connector-item { display: inline-flex; font-size: 12px; -webkit-app-region: no-drag; }
 .connector-button {
   position: relative; display: inline-grid; place-items: center; inline-size: 24px; block-size: 24px;
-  margin: 0; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--text-muted); font: inherit; cursor: pointer;
+  margin: 0; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--text); font: inherit; cursor: pointer;
 }
 .connector-button:hover, .connector-button[aria-expanded="true"] { background: var(--tint-2); }
 .connector-button:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: 1px; }
-.connector-button.idle { color: var(--text); }
 .connector-button.active { color: var(--accent-bright); }
 .connector-button.fault { color: var(--danger-text); }
 .icon { display: grid; }

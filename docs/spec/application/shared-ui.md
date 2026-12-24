@@ -13,6 +13,10 @@ For numeric plots and spatial readouts, the [chart design specification](./chart
 | `FrameView.vue` and `StreamView.vue` | Use the original frame canvas, hanging captions, overlay slots, and native fullscreen action. Addressable streams wire the project action to their projection descriptor. StreamView consumes stream payloads and delegates frame rendering to FrameView. |
 | `InlineSelect.vue` | Presents an editable selection in the established inline text style. Use it where the original interface presents a text-style selector. |
 
+Every icon-only control has a `title`. `UiToggle` uses its label; pass a `title` where the row around it has one, since the inner tooltip hides the outer.
+
+Title-bar icons share one idle tone and a 24 × 24 px target (`TitleBarButton`). The error tray turns amber with a warning triangle for warnings and red with the fault glyph for errors; its panel is a `UiPopover`.
+
 ## Drop-in replacements
 
 Start from the original window and preserve its layout, specialized content, and interaction semantics. Use a shared replacement only when it supports the original behavior and fits the space the control occupies. Retain the original control where it already communicates a specialized choice, including graphical anaglyph cards, fixed Settings and Profiler tabs, and inline text selectors. The component catalog can demonstrate proposals independently. Original components retain their established visual treatment and icons when reused.
@@ -33,7 +37,7 @@ Source: `app/src/composables/liveInput.ts`
 
 A control shows its own value at once and sends the newest value once per animation frame. Every pointer surface (`FrameView`, `UiPosView`, `PosView`, `RangeSlider`, `UiDial`, the scan scope's handles) sends through `frameLatest`: the first value leaves at once, later ones collapse to the newest per frame, and the pending value leaves before the release. The pending value also leaves when the control unmounts, its window closes or loses focus, and within 100 ms in a window whose frames stop. A pad or frame view that unmounts mid-drag releases first. A handler of a release therefore already has the exact final value; a consumer that watches a two-way binding for the release watches synchronously.
 
-A typed number or address is committed on Enter or blur, not per keystroke.
+A typed number or address is committed on Enter or blur, not per keystroke; Escape restores it. `UiNumberField` refuses a number outside its bounds and keeps it marked. With `bounded` it takes the nearest bound, and with `emptyValue` an empty field stands for that value and shows the `placeholder`.
 
 A value written by a command and owned by the session goes through `useLocalEcho`: it reads as the newest edit until the session has answered it and the live value agrees. A value the session corrected shows once the edit is answered and its settle time has passed; a pad, whose live value is the mirror's own position, holds it until the release. Agreement is equality: a control that steps from its shown value would lose steps to an older value nearby. The readout beside a control reads the same value as the control. State fields need no echo, since the client [drops older values](../orchestration/orchestrator-protocol.md#client).
 
@@ -57,12 +61,12 @@ Source: `app/src/connector/`
 
 The plug pulses when traffic arrives, at most once a second and never with reduced motion.
 
-The popup has a fixed size and keeps room for three participants, so up to three can come and go without moving a control. Its parts:
+The popup has a fixed size and keeps room for four participants, so three accessories and the `agent` row can come and go without moving a control. Its parts:
 
 - **Header**: connector switch, scope, address with an editable port, copy. A refused setting returns to its old value; the reason stands in red under the accessories. **Code** switches the token-guarded part of the Agent API (JavaScript, patches, hooks) for this launch; changing the scope or port switches it off again.
-- **Accessories**: kind, name, time connected, last operation and its age. `→` is a command it called, `←` one called on it. A running call shows Stop, a square inside its spinner. HTTP clients share the row `agent`, shown while they are active alone or once they are in the log. A click filters the log.
+- **Accessories**: kind, name, time connected, last operation and its age. `→` is a command it called, `←` one called on it. A running call shows Stop, a square inside a ring: dotted while the command is sent, spinning once the provider has acknowledged it. HTTP clients share the row `agent`, shown while they are active alone or once they are in the log. A click filters the log.
 - **Commands**: by owner, owners that offer none left out, open sessions first. A struck-through name cannot be called now; its tooltip gives the reason. Only commands that need no arguments have a run button. One marked `moves` is armed by the first click (filled blue) and runs on the second within 3 s (`arm.ts`). A command that was stopped is struck through until its handler has returned. The section shows four whole lines; chevrons at its edge page through more.
-- **Log**: `OperationLog.vue`, also the whole content of the log window. It follows the newest row until scrolled away or a row is opened; the chevron closes the rows and follows again. Failed rows are red and the fault count filters to them; a `busy` answer is amber, a cancelled or stopped call grey, and neither is counted. A running row shows Stop, except `agent:*` operations, which main cannot cancel. A row expands to its arguments and its result, fault or progress. Clearing empties the view, not the log.
+- **Log**: `OperationLog.vue`, also the whole content of the log window. It follows the newest row until scrolled away or a row is opened; the chevron closes the rows and follows again. Failed rows are red and the fault count filters to them; a `busy` answer is amber, a cancelled or stopped call grey, and neither is counted. A sent or acknowledged row shows Stop in the same place, except `agent:*` operations, which main cannot cancel; those show the ring alone. A command never acknowledged (`no_ack`) is a fault. A row expands to the time until its acknowledgement (`—` before it), its arguments and its result, fault or progress. Clearing empties the view, not the log.
 
 `?connector=disabled|idle|error|agent|one|three|burst|platform|platforms` on the virtual page (`app/scripts/virtual-mirror-link`) shows the popup without the app or hardware; add `&view=window` for the log window. `?app=calibrate-extrinsic&sequence=absent|ambiguous|idle|limits|running|done` shows the [sequence strip](./calibrate-extrinsic.md#sequence-strip).
 

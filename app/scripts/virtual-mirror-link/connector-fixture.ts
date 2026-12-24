@@ -2,7 +2,7 @@
 // with `&view=window` for the log window. Settings, code access and run buttons answer.
 import type { FoveaBridge } from "../../electron/bridge";
 import type { AgentStatus } from "../../lib/agent/types";
-import { NO_CONNECTOR } from "../../src/connector/model";
+import { isRunning, NO_CONNECTOR } from "../../src/connector/model";
 import type { CommandSummary, ConnectorConfig, ConnectorPeer, ConnectorState, Operation } from "../../lib/connector/types";
 
 const SCENARIOS = ["disabled", "idle", "error", "agent", "one", "three", "burst", "platform", "platforms"] as const;
@@ -35,12 +35,14 @@ function sampleOperations(count: number): Operation[] {
   const start = Date.now() - count * 420;
   return Array.from({ length: count }, (_, i): Operation => {
     const base = { seq: i + 1, t: start + i * 420 };
-    if (i === count - 1) return { ...base, who: "mirror-link", command: "tristepper.moveTo", args: { pan: 12.5, tilt: -3 }, status: "running", progress: { pan: 8.1, tilt: -2.2 } };
+    if (i === count - 1) return { ...base, who: "mirror-link", command: "tristepper.moveTo", args: { pan: 12.5, tilt: -3 }, status: "acked", ackedAfterMs: 11, progress: { pan: 8.1, tilt: -2.2 } };
+    if (i === count - 2) return { ...base, who: "user", command: "strip-1.randomize", args: null, status: "sent" };
+    if (i === count - 4) return { ...base, who: "mirror-link", command: "strip-1.show", args: { seed: 7 }, status: "error", durationMs: 2000, error: { code: "no_ack", message: "No acknowledgement within 2000 ms." } };
     if (i % 17 === 9) return { ...base, who: "strip-1", command: "mirror-link.capture", args: { note: `{"seed":${4711 + i}}` }, status: "error", durationMs: 2, error: { code: "unavailable", message: "scan stopped" } };
-    if (i % 23 === 5) return { ...base, who: "agent", command: "agent:execute", args: { code: "return session.telemetry" }, status: "ok", durationMs: 14, result: { omittedBytes: 18_233 } };
+    if (i % 23 === 5) return { ...base, who: "agent", command: "agent:execute", args: { code: "return session.telemetry" }, status: "done", ackedAfterMs: 2, durationMs: 14, result: { omittedBytes: 18_233 } };
     return i % 2
-      ? { ...base, who: "strip-1", command: "mirror-link.capture", args: { note: `{"seed":${4711 + i}}` }, status: "ok", durationMs: 180 + i % 40, result: { sample: i, path: `/runs/2026-12-24/saw-60/${i}.fcap` } }
-      : { ...base, who: "mirror-link", command: "strip-1.describe", args: null, status: "ok", durationMs: 6 + i % 5, result: { kind: "random", seed: 4711 + i } };
+      ? { ...base, who: "strip-1", command: "mirror-link.capture", args: { note: `{"seed":${4711 + i}}` }, status: "done", ackedAfterMs: 2, durationMs: 180 + i % 40, result: { sample: i, path: `/runs/2026-12-24/saw-60/${i}.fcap` } }
+      : { ...base, who: "mirror-link", command: "strip-1.describe", args: null, status: "done", ackedAfterMs: 2, durationMs: 6 + i % 5, result: { kind: "random", seed: 4711 + i } };
   });
 }
 
@@ -65,8 +67,8 @@ export function installConnectorFixture(bridge: FoveaBridge, name: string | null
   let watching = false;
   const operations = logged ?? (state.peers.length ? sampleOperations(scenario === "one" ? 5 : 320) : []);
   if (scenario === "agent") operations.push(
-    { seq: 1, t: Date.now() - 9000, who: "agent", command: "agent:launch", args: { app: "mirror-link" }, status: "ok", durationMs: 2140, result: null },
-    { seq: 2, t: Date.now() - 4000, who: "agent", command: "mirror-link.getConfig", args: null, status: "ok", durationMs: 3, result: { linked: true } });
+    { seq: 1, t: Date.now() - 9000, who: "agent", command: "agent:launch", args: { app: "mirror-link" }, status: "done", ackedAfterMs: 2, durationMs: 2140, result: null },
+    { seq: 2, t: Date.now() - 4000, who: "agent", command: "mirror-link.getConfig", args: null, status: "done", ackedAfterMs: 2, durationMs: 3, result: { linked: true } });
   const listeners = {
     state: new Set<(state: ConnectorState) => void>(), log: new Set<(batch: Operation[]) => void>(), agent: new Set<(status: AgentStatus) => void>(),
   };
@@ -78,11 +80,13 @@ export function installConnectorFixture(bridge: FoveaBridge, name: string | null
     push({ ...state, lastTrafficAt: Date.now() });
   }
   function simulate(who: string, command: string, ms: number) {
-    const started: Operation = { seq: operations.length + 1, t: Date.now(), who, command, args: null, status: "running" };
+    const started: Operation = { seq: operations.length + 1, t: Date.now(), who, command, args: null, status: "sent" };
     record(started);
-    setTimeout(() => operations[started.seq - 1]?.status === "running" && record({ ...started, durationMs: ms, ...(command.endsWith("mirror-link.capture") && started.seq % 9 === 0
-      ? { status: "error", error: { code: "timeout", message: "No answer within 60000 ms." } }
-      : { status: "ok", result: { seq: started.seq } }) }), ms);
+    const acked: Operation = { ...started, status: "acked", ackedAfterMs: 120 };
+    setTimeout(() => operations[started.seq - 1]?.status === "sent" && record(acked), 120);
+    setTimeout(() => operations[started.seq - 1]?.status === "acked" && record({ ...acked, durationMs: ms, ...(command.endsWith("mirror-link.capture") && started.seq % 9 === 0
+      ? { status: "error", error: { code: "timeout", message: "Acknowledged but not completed within 60000 ms." } }
+      : { status: "done", result: { seq: started.seq } }) }), ms);
   }
   if (scenario === "burst") setInterval(() => simulate("strip-1", "mirror-link.capture", 250), 400);
 
@@ -101,7 +105,7 @@ export function installConnectorFixture(bridge: FoveaBridge, name: string | null
     invokeConnectorCommand: async command => simulate("user", command, 900),
     cancelConnectorOperation: async seq => {
       const operation = operations[seq - 1];
-      if (operation?.status !== "running") throw new Error(`Operation ${seq} is not a running command.`);
+      if (!operation || !isRunning(operation)) throw new Error(`Operation ${seq} is not a running command.`);
       record({ ...operation, status: "error", durationMs: Date.now() - operation.t, error: { code: "cancelled", message: "Cancelled by user." } });
     },
     onConnectorState: subscribe(listeners.state),
