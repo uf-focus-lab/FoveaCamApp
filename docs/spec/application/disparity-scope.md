@@ -520,6 +520,12 @@ chain is acquired. Backstop for the crash case (no idle ran):
 `registry.ts registerShared` best-effort `clearTriggers()` on every fresh camera open,
 so the next session never inherits trigger mode.
 
+**Trigger mode and the running feed.** A camera's trigger mode changes only while
+its acquisition is stopped: the native camera stops a running acquisition, writes the
+mode and starts it again (`Arv::Camera::set_trigger` / `clear_triggers`), so a switch
+costs a frame or two. A mode written during a triggered exposure reads back as written,
+yet the camera may deliver no more frames.
+
 **Strobe lines.** `enableHardwareTrigger` reads the strobe line (and a
 bidirectional trigger line) as the camera had it free-running before it
 writes Output / ExposureActive; `disableHardwareTrigger` writes it back, so a

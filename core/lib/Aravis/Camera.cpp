@@ -94,6 +94,39 @@ void Camera::refresh_frame_exposure() const noexcept {
   frame_exposure_us_.store(applied(), std::memory_order_release);
 }
 
+void Camera::start_acquisition() const {
+  acquisition_.start([this] {
+    arv_camera_start_acquisition(get(), &Error::error);
+    Error::check("arv_camera_start_acquisition");
+  });
+}
+
+void Camera::stop_acquisition() const {
+  acquisition_.stop([this] {
+    arv_camera_stop_acquisition(get(), &Error::error);
+    Error::check("arv_camera_stop_acquisition");
+  });
+}
+
+void Camera::while_stopped(const std::function<void()> &write) const {
+  acquisition_.whileStopped([this] { execute_feature("AcquisitionStop"); }, write,
+                            [this] { execute_feature("AcquisitionStart"); });
+}
+
+void Camera::set_trigger(const char *source) const {
+  while_stopped([&] {
+    arv_camera_set_trigger(get(), source, &Error::error);
+    Error::check("arv_camera_set_trigger");
+  });
+}
+
+void Camera::clear_triggers() const {
+  while_stopped([this] {
+    arv_camera_clear_triggers(get(), &Error::error);
+    Error::check("arv_camera_clear_triggers");
+  });
+}
+
 Frame::Ptr Camera::grab(uint64_t timeout) const {
   auto buffer = arv_camera_acquisition(get(), timeout, &Error::error);
   Error::check("arv_camera_acquisition");

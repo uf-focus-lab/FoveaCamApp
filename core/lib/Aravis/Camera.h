@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -13,6 +14,7 @@
 
 #include <utils/ref-count.h>
 
+#include "Acquisition.h"
 #include "Error.h"
 #include "Frame.h"
 #include "Object.h"
@@ -174,18 +176,22 @@ public:
   ARV_CAMERA_SET(double, frame_rate, frame_rate);
   ARV_CAMERA_BOUNDS(double, frame_rate, frame_rate);
 
-  ARV_CAMERA_SET(const char *, trigger, trigger);
+  /* A trigger mode written during a triggered exposure reads back as written,
+   * yet the camera may deliver no more frames: it changes only while the
+   * acquisition is stopped. */
+  void set_trigger(const char *source) const;
+  void clear_triggers() const;
   ARV_CAMERA_DUP(trigger_options, triggers);
 
-  ARV_CAMERA_FN_VOID(clear_triggers, clear_triggers);
   ARV_CAMERA_FN_VOID(software_trigger, software_trigger);
 
+  void start_acquisition() const;
   /* Hardware-quiescence failsafe: AcquisitionStop + TLParamsLocked=0 in
    * Aravis's canonical order. Safe on an idle camera. The main-process
    * janitor uses this to stop a camera left streaming by a crashed
    * orchestrator (a locked camera rejects every config write with
    * USB3Vision access-denied until unlocked). */
-  ARV_CAMERA_FN_VOID(stop_acquisition, stop_acquisition);
+  void stop_acquisition() const;
 
   ARV_CAMERA_SET(const char *, trigger_source, trigger_source);
   ARV_CAMERA_GET(const char *, trigger_source, trigger_source);
@@ -332,6 +338,9 @@ private:
       refresh_frame_exposure();
   }
 
+  void while_stopped(const std::function<void()> &write) const;
+
+  mutable Acquisition acquisition_;
   mutable std::atomic<uint32_t> frame_exposure_us_{0};
   mutable std::atomic<int64_t> clock_offset_ns_{0};
   mutable std::mutex clock_cal_mutex_;
