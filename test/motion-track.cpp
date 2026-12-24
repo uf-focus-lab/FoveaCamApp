@@ -3,8 +3,8 @@
 // This source code is licensed under the MIT license.
 // You may find the full license in project root directory.
 // -------------------------------------------------------
-// Track model and the exposure rule: during an exposure a measurement changes
-// only the velocity; its position applies when the exposure closes.
+// Track model and the exposure rule: a measurement during an exposure applies
+// when the exposure closes.
 #include <Motion/Lane.h>
 #include <cstdio>
 
@@ -48,22 +48,6 @@ static void model() {
   for (const double t : {edge, edge + a.brake_us})
     EXPECT(peak(accel(t)) < brakeAccel * 0.02);
   EXPECT(peak(accel(edge + a.brake_us / 2.0)) > brakeAccel * 0.9);
-
-  const Track b = track({0.012, -0.018}, {-0.1, 0.05}, T0 + 30'000);
-  const Window w{T0 + 20'000, T0 + 40'000};
-  const TrackUpdate free = update(a, b, T0 + 45'000, &w);
-  EXPECT(!free.deferred && free.now.direction.x == b.direction.x && free.now.t_ref_us == b.t_ref_us);
-  EXPECT(!update(a, b, T0 + 35'000, nullptr).deferred);
-  EXPECT(!update(a, b, w.close_us, &w).deferred);
-
-  const uint64_t splice = T0 + 35'000;
-  const TrackUpdate held = update(a, b, splice, &w);
-  EXPECT(held.deferred && held.later_us == w.close_us);
-  EXPECT(peak(held.now.direction - a.at(double(splice))) < 1e-15);
-  EXPECT(held.now.velocity.x == b.velocity.x && held.now.velocity.y == b.velocity.y);
-  EXPECT(held.now.t_ref_us == splice && held.now.distance_mm == a.distance_mm);
-  EXPECT(held.now.t_ref_us + held.now.max_age_us == b.t_ref_us + b.max_age_us);
-  EXPECT(held.later.direction.x == b.direction.x && held.later.t_ref_us == b.t_ref_us);
 }
 
 static LaneConfig config() {
@@ -78,7 +62,7 @@ static LaneConfig config() {
 }
 
 struct Outcome {
-  double fromContinuation = 0, fromMeasured = 1e300, settledError = 0, rateError = 0;
+  double fromOld = 0, fromMeasured = 1e300, settledError = 0, rateError = 0;
   uint64_t splice = 0, landing = 0;
 };
 
@@ -105,14 +89,10 @@ static Outcome measure(const Track &a, const Track &b, Window window, uint64_t n
   EXPECT(checkAll(lane.config().limits, kept.segment.p3(), Join::after(kept.segment),
                   r.segments.data(), unsigned(r.segments.size()), nullptr) == Verdict::Ok);
 
-  Track continuation = a;
-  continuation.direction = a.at(double(o.splice));
-  continuation.velocity = b.velocity;
-  continuation.t_ref_us = o.splice;
-  const Reference along{Target::tracked(continuation)}, onto{Target::tracked(b)};
+  const Reference along{Target::tracked(a)}, onto{Target::tracked(b)};
   for (uint64_t t = o.splice; t < until; t += 100) {
     const Vec2 x = lane.at(double(t));
-    o.fromContinuation = std::max(o.fromContinuation, peak(x - lane.reference(along, double(t))));
+    o.fromOld = std::max(o.fromOld, peak(x - lane.reference(along, double(t))));
     o.fromMeasured = std::min(o.fromMeasured, peak(x - lane.reference(onto, double(t))));
   }
   o.landing = lane.landing(double(now + 250'000));
@@ -134,7 +114,7 @@ int main() {
   const Window open{T0 + 30'000, T0 + 70'000};
   const Outcome during = measure(a, b, open, T0 + 40'000, open.close_us);
   EXPECT(open.contains(during.splice));
-  EXPECT(during.fromContinuation < 0.05 * offset);
+  EXPECT(during.fromOld < 1e-6);
   EXPECT(during.fromMeasured > 0.5 * offset);
   EXPECT(during.landing > open.close_us);
   EXPECT(during.settledError < 1e-6 && during.rateError < 1e-3);
@@ -143,11 +123,11 @@ int main() {
   const Outcome after = measure(a, b, past, T0 + 40'000, open.close_us);
   EXPECT(!past.contains(after.splice));
   EXPECT(after.landing < open.close_us);
-  EXPECT(after.fromContinuation > 0.5 * offset);
+  EXPECT(after.fromOld > 0.5 * offset);
   EXPECT(after.settledError < 1e-6 && after.rateError < 1e-3);
 
-  printf("  during exposure: %.2f d from the velocity-only path, %.0f d from the measured, lands %.1f ms after the window\n",
-         during.fromContinuation, during.fromMeasured, (during.landing - open.close_us) / 1e3);
+  printf("  during exposure: %.2f d from the old track, %.0f d from the measured, lands %.1f ms after the window\n",
+         during.fromOld, during.fromMeasured, (during.landing - open.close_us) / 1e3);
   printf("  outside exposure: lands %.1f ms after the splice\n", (after.landing - after.splice) / 1e3);
   printf("motion-track: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;

@@ -1481,7 +1481,7 @@ struct Stream::Planner {
   }
 
   // Whether motion already planned breaks a new exposure window: a tracked
-  // aim takes the window's track rule, and on an ideal plant the planned
+  // aim may take a sample up inside it, and on an ideal plant the planned
   // segments may stray from the path by more than the exposed tolerance.
   bool violates(int e, const Window &w) {
     LaneCtl &l = lanes[e];
@@ -2577,11 +2577,12 @@ struct Stream::Planner {
         continue;
       LaneCtl &l = lanes[e];
       for (const Track &t : l.retracks) {
-        l.lane->retrack(t, at[e]);
+        const std::optional<uint64_t> from = l.lane->retrack(t, at[e]);
         if (touring && tour)
           tour->retarget(t);
-        l.refs.push_back(
-            {at[e], {Target::tracked(t)}, tracks.count(t.id) ? tracks[t.id].update : 0});
+        if (from)
+          l.refs.push_back(
+              {*from, {Target::tracked(t)}, tracks.count(t.id) ? tracks[t.id].update : 0});
       }
     }
   }
@@ -3725,11 +3726,12 @@ struct Stream::Planner {
             update = r.update;
           }
       }
-      // A track's centre is bound late: the latest sample applied before the
-      // window's middle.
+      // A track's centre is bound late: a visit is drawn on the last sample
+      // the lane took up before its window opened.
+      const double bound = t.hasRef[e] ? double(open) - t.commandLeadUs : mid;
       if (ref && ref->target.kind == Target::Kind::Track)
         for (const RefEntry &r : lanes[e].refs)
-          if (double(r.fromUs) <= mid && r.ref.target.kind == Target::Kind::Track &&
+          if (double(r.fromUs) <= bound && r.ref.target.kind == Target::Kind::Track &&
               r.ref.target.track.id == ref->target.track.id &&
               r.ref.target.track.t_ref_us >= ref->target.track.t_ref_us) {
             ref->target.track = r.ref.target.track;
@@ -3737,11 +3739,6 @@ struct Stream::Planner {
           }
       if (update)
         eye.trackUpdates.push_back(update);
-      for (const RefEntry &r : lanes[e].refs)
-        if (r.update && r.fromUs > from && r.fromUs <= close &&
-            std::find(eye.trackUpdates.begin(), eye.trackUpdates.end(), r.update) ==
-                eye.trackUpdates.end())
-          eye.trackUpdates.push_back(r.update);
       if (ref) {
         const Lane &lane = *lanes[e].lane;
         eye.intended = true;
@@ -3762,7 +3759,9 @@ struct Stream::Planner {
         if (rec.status == Status::Ok && reported && lane.modelled())
           for (const MirrorSample &m : eye.mirror)
             if (m.tUs >= open && m.tUs <= close) {
-              const Vec2 planned = std::isfinite(m.planned.x) && !t.through
+              // A visit is held to the path it was asked to draw, a scan
+              // edited live to the plan blending between its edits.
+              const Vec2 planned = std::isfinite(m.planned.x) && !t.through && !t.hasRef[e]
                                        ? m.planned
                                        : lane.reference(*ref, double(m.tUs) - t.commandLeadUs);
               const auto angle = [&](Vec2 d) { return lane.config().model.angle(d / D_PER_VOLT); };

@@ -294,9 +294,9 @@ declare module "core/Motion" {
     sweepToleranceD: number | null;
     /** A visit's size drawn as a part of the size asked for; 1 for a request. */
     reach: number;
-    /** The modelled mirror's largest departure from its planned path over the window, rad; null without a mirror record or strobe. */
+    /** The modelled mirror's largest departure over the window from the path a visit was asked to draw, or for a request from its planned path, rad; null without a mirror record or strobe. */
     residualRad: number | null;
-    /** IDs returned by setTrack for the track updates that shaped this exposure. */
+    /** IDs returned by setTrack for the track update each target was drawn on; none lands inside a visit's window. */
     trackUpdates: number[];
     /** On a track: its direction (rad) as predicted at the window's middle, the centre the shape was drawn around, and the age of the sample that prediction came from, µs. `shiftRad`: for a sample moved inward because its path or shape would leave the range, where it was measured less where it was drawn, at the window's middle (rad; the scan is off the target's centre by this); null for a sample drawn as measured. Null otherwise. */
     track: { direction: Vec2; ageUs: number; shiftRad: Vec2 | null } | null;
