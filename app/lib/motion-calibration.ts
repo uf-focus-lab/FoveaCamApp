@@ -6,7 +6,7 @@
 import type { Bounded, Calibration, EyeModel, MirrorRecord } from "core/Motion";
 import type { MirrorAxisModel, MirrorDynamicsProfile } from "./mirror-dynamics.js";
 import type { Pos } from "./eyes.js";
-import { NO_DRIFT, type PointingDrift } from "./pointing-drift.js";
+import { NO_DRIFT, pointingOf, type PointingDrift } from "./pointing-drift.js";
 import type { RecordedCalibration, RecordedRegression } from "../../docs/schema/fovea.js";
 
 /** A fitted regression as `core/Regression` exposes it. */
@@ -41,7 +41,7 @@ export function eyeModelOf(fit: SteeringFit, drift?: PointingDrift | null): Cubi
   return {
     a2v: cubic(fit.A2V, "A2V"),
     v2a: cubic(fit.V2A, "V2A"),
-    drift: { ...(drift ?? NO_DRIFT) },
+    drift: pointingOf(drift ?? NO_DRIFT),
   };
 }
 
