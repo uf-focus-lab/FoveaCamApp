@@ -52,9 +52,9 @@ const enabled = computed(() => props.interactive && !props.disabled);
 const ySign = computed(() => props.yDirection === 'up' ? -1 : 1);
 type Demand = Position & { input?: 'keyboard' };
 const steer = frameLatest(({ x, y, input }: Demand) => emit('move', { x, y }, input));
-/** The marker follows the pointer, then hands over once the mirror is there. */
+/** The marker follows the pointer, and hands over to the mirror after the release. */
 const demanded = useLocalEcho<Demand>(() => props.pos, steer.push, {
-  same: (a, b) => Math.hypot(a.x - b.x, a.y - b.y) < .01 * limit.value, settleMs: 250,
+  settleMs: 250, held: () => pointerId.value !== undefined,
 });
 const value = computed(() => ({ x: finite(demanded.value.x), y: finite(demanded.value.y) }));
 const point = computed(() => ({ x: bound(value.value.x), y: bound(value.value.y) }));

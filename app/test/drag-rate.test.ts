@@ -2,7 +2,7 @@
 // A 5 s drag from a 1 kHz pointer on each mounted pointer surface: at most one value per
 // 60 Hz frame leaves the control, and the last one leaves before the release.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createRenderer, h, nextTick, reactive, type Component } from "vue";
+import { createRenderer, h, markRaw, nextTick, reactive, type Component } from "vue";
 
 type Node = { tag: string; children: Node[]; parent: Node | null; props: Record<string, any>; [key: string]: unknown };
 const box = { left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 };
@@ -15,7 +15,7 @@ function node(tag: string): Node {
     getBoundingClientRect: () => box, contains: () => true, focus() {}, blur() {},
     setPointerCapture() {}, releasePointerCapture() {}, hasPointerCapture: () => false,
   };
-  return self;
+  return markRaw(self);
 }
 const { createApp } = createRenderer<Node, Node>({
   createElement: node,
@@ -43,9 +43,10 @@ beforeEach(() => {
     },
     removeEventListener: (type: string, fn: (event: unknown) => void) => listeners.get(type)?.delete(fn),
   };
-  vi.stubGlobal("window", { ...target, onpointerrawupdate: null });
+  vi.stubGlobal("window", target);
   vi.stubGlobal("document", { hidden: false, elementFromPoint: () => ({}) });
   vi.stubGlobal("requestAnimationFrame", (fn: () => void) => (frames.set(++id, fn), id));
+  vi.stubGlobal("cancelAnimationFrame", (n: number) => frames.delete(n));
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -67,20 +68,24 @@ const surfaces: { name: string; load: () => Promise<{ default: Component }>; pro
     press: "onPointerdown", move: "pointermove", up: "pointerup", value: "onUpdate:modelValue", final: 60 },
 ];
 
+async function mount(Surface: Component, props: () => Record<string, unknown>) {
+  const root = node("root");
+  const app = createApp({ render: () => h(Surface, props()) });
+  app.mount(root);
+  await nextTick();
+  const nodes = root.children.flatMap(function all(n: Node): Node[] { return [n, ...n.children.flatMap(all)]; });
+  return { app, find: (listener: string) => nodes.find(n => n.props[listener] && (n.props.role || n.tag === "rect"))! };
+}
+const pointer = (ms: number, buttons = 1) => ({ clientX: 10 + ms * 0.01, clientY: 20, buttons, button: 0, isPrimary: true,
+  pointerId: 1, pointerType: "mouse", preventDefault() {}, stopPropagation() {} });
+
 it.each(surfaces)("$name sends one value per frame and the exact last one", async ({ load, props, press, move, up, value, end, final }) => {
   const { default: Surface } = await load();
   const sent: unknown[] = [];
   const bound = reactive({ ...props });
-  const root = node("root");
-  const app = createApp({ render: () => h(Surface, { ...bound,
-    [value]: (v: unknown) => { sent.push(v); }, ...end && { [end]: () => { sent.push(null); } } }) });
-  app.mount(root);
-  await nextTick();
-  const pointer = (ms: number, buttons = 1) => ({ clientX: 10 + ms * 0.01, clientY: 20, buttons, button: 0, isPrimary: true,
-    pointerId: 1, pointerType: "mouse", preventDefault() {}, stopPropagation() {} });
-  const surface = root.children.flatMap(function all(n: Node): Node[] { return [n, ...n.children.flatMap(all)]; })
-    .find(n => n.props[press] && (n.props.role || n.tag === "rect"))!;
-  surface.props[press](pointer(0));
+  const { app, find } = await mount(Surface, () => ({ ...bound,
+    [value]: (v: unknown) => { sent.push(v); }, ...end && { [end]: () => { sent.push(null); } } }));
+  find(press).props[press](pointer(0));
   for (let ms = 1; ms <= 5000; ms++) {
     fire(move, pointer(ms));
     if (ms % 16 === 0) runFrame();
@@ -96,5 +101,34 @@ it.each(surfaces)("$name sends one value per frame and the exact last one", asyn
   const count = sent.length;
   runFrame();
   expect(sent.length).toBe(count);
+  app.unmount();
+});
+
+it.each(surfaces)("$name unmounted mid-drag sends its last value", async ({ load, props, press, move, value, end, final }) => {
+  const { default: Surface } = await load();
+  const sent: unknown[] = [];
+  const { app, find } = await mount(Surface, () => ({ ...props,
+    [value]: (v: unknown) => { sent.push(v); }, ...end && { [end]: () => { sent.push(null); } } }));
+  find(press).props[press](pointer(0));
+  for (const ms of [1000, 5000]) fire(move, pointer(ms));
+  app.unmount();
+  if (end || value === "onSelect") expect(sent.at(-1)).toBeNull();
+  const last = sent.filter(v => v !== null).at(-1);
+  expect(typeof last === "number" ? last : (last as { x: number }).x).toBeCloseTo(final, 6);
+  expect([...listeners.values()].every(set => set.size === 0)).toBe(true);
+});
+
+it("UiPosView adds up fine arrow steps while the mirror's reading is unchanged", async () => {
+  const { default: Pad } = await import("@src/ui/UiPosView.vue");
+  const xs: number[] = [];
+  const { app, find } = await mount(Pad, () => ({ pos: { x: 0, y: 0 }, lim: 100, interactive: true,
+    onMove: ({ x }: { x: number }) => { xs.push(x); } }));
+  const pad = find("onKeydown");
+  for (let i = 0; i < 3; i++) {
+    pad.props.onKeydown({ key: "ArrowRight", ctrlKey: true, preventDefault() {}, target: pad });
+    runFrame();
+    await nextTick();
+  }
+  expect(xs).toEqual([0.5, 1, 1.5]);
   app.unmount();
 });

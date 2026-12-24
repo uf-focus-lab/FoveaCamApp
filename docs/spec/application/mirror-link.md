@@ -799,7 +799,10 @@ planner's turn is minimum-time). The timing row ends with three readouts, each "
 idle: **Valid** (the planner's valid fraction), **Ringing** (the largest predicted path
 error in the valid window, in fovea pixels, or mdeg without a fovea focal length) and
 **Amplitude** (flown as a share of the amplitude asked, rounded down). They read the
-running scan (`scan_eyes`), also while an edit is pending or refused. Ringing is amber
+running scan (`scan_eyes`), also while an edit is pending or refused. From an edit until
+the settled scan flies (half a second after the last change, or while its turns are searched)
+the numbers are muted, a pending glyph takes the warning glyph's place, and the scan
+status is muted with the same glyph. Ringing is amber
 (`--warn`) past the planner's scan tolerance and bold past 5 px, Amplitude amber below
 100%; either shows a warning glyph and turns the scan status amber, whose `title` carries
 both per eye. The scope draws the path as flown on the scale of the asked amplitude, marked

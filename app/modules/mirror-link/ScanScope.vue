@@ -2,9 +2,10 @@
 <script setup lang="ts">
 import { computed, getCurrentInstance, onUnmounted, ref } from 'vue';
 import type { ScanProfile, ScanScopeTelemetry } from './contract';
-import { frameLatest } from '@src/composables/liveInput';
+import { frameLatest, useLocalEcho } from '@src/composables/liveInput';
+import type { WindowMarker } from './scan';
 import { eyeScanPlan, nominalScan, scanScope } from './scan-program';
-import { repeatScopeWindows, scopeDragPatch, scopeMarkers, snapshotScopeProfile, type ScopeEdge, type ScopePatch } from './scope-interaction';
+import { movedMarkers, repeatScopeWindows, scopeDragPatch, scopeMarkers, snapshotScopeProfile, type ScopeEdge, type ScopePatch } from './scope-interaction';
 const props = defineProps<{ state: ScanProfile; scope?: ScanScopeTelemetry | null; timed?: boolean; eye?: string; readonly?: boolean; fixedWindow?: boolean }>();
 const emit = defineEmits<{ patch: [ScopePatch] }>();
 const svg = ref<SVGSVGElement>();
@@ -21,7 +22,10 @@ const peak = (scope: ScanScopeTelemetry | null, axis: 'x' | 'y') => Math.max(0, 
 const askedPeaks = computed(() => (['x', 'y'] as const).map(axis => ({ axis, peak: peak(asked.value.scope, axis) })));
 const period = computed(() => shown.value?.periodUs ?? 1);
 const x = (t: number) => 34 + (t / period.value + .5) * 154;
-const requested = computed(() => props.readonly ? shown.value?.markers ?? [] : scopeMarkers(shown.value, props.timed));
+/** The window under the pointer, until the published scope has followed the last edit. */
+const requested = useLocalEcho<WindowMarker[]>(
+  () => props.readonly ? shown.value?.markers ?? [] : scopeMarkers(shown.value, props.timed),
+  () => {}, { settleMs: 400, held: () => dragging.value });
 const sweepUs = computed(() => shown.value?.sweeps[0]?.lengthUs ?? period.value);
 const windows = computed(() => repeatScopeWindows(requested.value, period.value));
 const applied = computed(() => repeatScopeWindows((shown.value?.sweeps ?? []).map(s => ({ tOffsetUs: s.startUs, pulseUs: s.lengthUs })), period.value));
@@ -36,18 +40,20 @@ const trace = (axis: 'x' | 'y') => {
 };
 const ticks = [-.5, 0, .5, 1, 1.5];
 const reshape = frameLatest((patch: ScopePatch) => emit('patch', patch));
-let held: { pointer: number; startX: number; width: number; period: number; sweep: number; profile: ScanProfile; index: number; edge: ScopeEdge } | null = null;
+let held: { pointer: number; startX: number; width: number; period: number; sweep: number; profile: ScanProfile; markers: WindowMarker[]; index: number; edge: ScopeEdge } | null = null;
 function start(e: PointerEvent, index: number, edge: ScopeEdge, cycle: number) {
   if (props.readonly || e.button !== 0 || held || !svg.value) return;
   e.preventDefault(); e.stopPropagation();
-  held = { pointer: e.pointerId, startX: e.clientX, width: svg.value.getBoundingClientRect().width, period: period.value, sweep: sweepUs.value, profile: snapshotScopeProfile(props.state), index, edge };
+  held = { pointer: e.pointerId, startX: e.clientX, width: svg.value.getBoundingClientRect().width, period: period.value, sweep: sweepUs.value, profile: snapshotScopeProfile(props.state), markers: requested.value, index, edge };
   dragging.value = true;
   activeHandle.value = edge === 'body' ? null : handleKey(index, cycle, edge);
   svg.value.setPointerCapture(e.pointerId);
 }
 function move(e: PointerEvent) {
   if (!held || e.pointerId !== held.pointer || !held.width) return;
-  reshape.push(scopeDragPatch(held.profile, held.index, held.edge, (e.clientX - held.startX) / held.width * 360 / 308 * 2 * held.period, held.sweep));
+  const patch = scopeDragPatch(held.profile, held.index, held.edge, (e.clientX - held.startX) / held.width * 360 / 308 * 2 * held.period, held.sweep);
+  requested.value = movedMarkers(held.markers, held.profile, patch, held.sweep);
+  reshape.push(patch);
 }
 function stop(e?: PointerEvent) {
   if (e && held?.pointer !== e.pointerId) return;
@@ -58,7 +64,9 @@ function stop(e?: PointerEvent) {
 function keyboard(e: KeyboardEvent, index: number, edge: ScopeEdge) {
   if (props.readonly || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
   e.preventDefault();
-  emit('patch', scopeDragPatch(props.state, index, edge, (e.key === 'ArrowLeft' ? -1 : 1) * period.value * (e.shiftKey ? .01 : .001), sweepUs.value));
+  const patch = scopeDragPatch(props.state, index, edge, (e.key === 'ArrowLeft' ? -1 : 1) * period.value * (e.shiftKey ? .01 : .001), sweepUs.value);
+  requested.value = movedMarkers(requested.value, props.state, patch, sweepUs.value);
+  emit('patch', patch);
 }
 const windowLabel = (index: number) => `Exposure at ${((requested.value[index]?.tOffsetUs ?? 0) / 1000).toFixed(2)} ms`;
 const edgeLabel = (edge: 'start' | 'end', timeUs: number) => `Exposure ${edge}, ${(timeUs / 1000).toFixed(3)} ms`;

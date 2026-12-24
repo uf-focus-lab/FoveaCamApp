@@ -7,6 +7,7 @@ import type { Mat } from "core/Vision";
 import type { Point, Size } from "core/Geometry";
 import {
   computed,
+  onBeforeUnmount,
   ref,
   shallowRef,
   StyleValue,
@@ -401,6 +402,7 @@ function track(e: MouseEvent) {
   window.addEventListener("mouseup", trackUntilRelease);
   trackUntilRelease(e);
 }
+onBeforeUnmount(() => { if (drag.value) untrack(); });
 
 // Hover/cursor ('mouse') emits, obscuration-gated: while a foreign element
 // tops the pointer inside our box, the

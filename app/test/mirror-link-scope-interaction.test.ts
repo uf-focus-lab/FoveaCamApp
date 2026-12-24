@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SCAN_PROFILE, type ScanProfile } from '@modules/mirror-link/contract';
-import { compassStep, repeatScopeWindows, scopeDragPatch, scopeMarkers, snapshotScopeProfile } from '@modules/mirror-link/scope-interaction';
+import { compassStep, movedMarkers, repeatScopeWindows, scopeDragPatch, scopeMarkers, snapshotScopeProfile } from '@modules/mirror-link/scope-interaction';
 import { sweepUs } from '@modules/mirror-link/scan';
 import { appliedScan, eyeScanPlan, nominalScan, scanScope } from '@modules/mirror-link/scan-program';
 const idleScope = (p: ScanProfile) => scanScope(nominalScan(eyeScanPlan(p)), false);
@@ -28,6 +28,18 @@ describe('scope exposure editing', () => {
     expect(scopeMarkers(scanScope(drawn, true))).toEqual([{ tOffsetUs: .1 * sweep, pulseUs: .5 * sweep }]);
     expect(scopeDragPatch(before, 0, 'body', -.2 * sweep, sweep)).toEqual({ saw_window: [0, .5] });
     expect(scopeDragPatch(before, 0, 'start', .05 * sweep, sweep).saw_window?.[0]).toBeCloseTo(.15);
+  });
+  it('draws a dragged window where the plan of the edit will put it', () => {
+    const before = profile({ scan_mode: 'sawtooth', scan_hz: 50, saw_window: [.1, .6] });
+    const drawn = idleScope(before);
+    for (const edge of ['body', 'start', 'end'] as const) {
+      const patch = scopeDragPatch(before, 0, edge, 1500, sweepUs(50));
+      const [moved] = movedMarkers(scopeMarkers(drawn), before, patch, sweepUs(50));
+      const [planned] = scopeMarkers(idleScope({ ...before, ...patch }));
+      expect(moved!.tOffsetUs).toBeCloseTo(planned!.tOffsetUs, 6);
+      expect(moved!.pulseUs).toBeCloseTo(planned!.pulseUs, 6);
+    }
+    expect(movedMarkers(scopeMarkers(drawn), before, {}, sweepUs(50))).toEqual(scopeMarkers(drawn));
   });
   it('clips the window to the sweep and rejects invalid movement', () => {
     const before = profile({ scan_mode: 'sawtooth', saw_window: [0, .6] });

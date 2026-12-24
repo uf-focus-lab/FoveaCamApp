@@ -5,7 +5,7 @@
  --------------------------------------------------------- -->
 
 <script setup lang="ts">
-import { ref, computed, getCurrentInstance, useTemplateRef } from "vue";
+import { ref, computed, getCurrentInstance, onBeforeUnmount, useTemplateRef, watch } from "vue";
 import { pointerObscured } from "@lib/pointer-obscured";
 import { frameLatest, useLocalEcho } from "@src/composables/liveInput";
 
@@ -35,14 +35,14 @@ const props = defineProps<{
   /** Fraction digits of the readouts. */
   digits?: number;
 }>();
+const drag = ref(false);
 const select = frameLatest((pos: Pos) => emit("select", pos));
-/** The marker follows the pointer, then hands over once the mirror is there. */
+/** The marker follows the pointer, and hands over to the mirror after the release. */
 const head = useLocalEcho<Pos>(() => props.pos ?? { x: 0, y: 0 }, select.push, {
-  same: (a, b) => Math.hypot(a.x - b.x, a.y - b.y) < 0.01 * lim.value, settleMs: 250,
+  settleMs: 250, held: () => drag.value,
 });
 const interactive = computed(() => listening.value && props.pos !== null);
 const hover = ref(false);
-const drag = ref(false);
 const active = computed(() => hover.value || drag.value);
 const color = computed(() => (active.value ? props.color || "white" : "gray"));
 const lim = computed(() => props.lim || 200);
@@ -144,6 +144,11 @@ function track(e: MouseEvent) {
   window.addEventListener("mouseup", trackUntilRelease);
   trackUntilRelease(e);
 }
+function abandon() {
+  if (drag.value) untrack();
+}
+watch(interactive, on => { if (!on) abandon(); });
+onBeforeUnmount(abandon);
 </script>
 
 <template>

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { effectScope, nextTick, shallowRef } from "vue";
-import { frameLatest, useLocalEcho } from "@src/composables/liveInput";
+import { frameLatest, useLocalEcho, useUnsettled } from "@src/composables/liveInput";
 
 let frames: Map<number, () => void>;
 function runFrame() {
@@ -16,6 +16,7 @@ beforeEach(() => {
   page.hidden = false;
   vi.stubGlobal("document", page);
   vi.stubGlobal("requestAnimationFrame", (fn: () => void) => (frames.set(++id, fn), id));
+  vi.stubGlobal("cancelAnimationFrame", (n: number) => frames.delete(n));
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -54,6 +55,30 @@ describe("frameLatest", () => {
     page.hidden = true;
     input.push(1);
     input.push(2);
+    expect(sent).toEqual([1, 2]);
+  });
+
+  it("sends the pending value of a window whose frames stop", async () => {
+    vi.useFakeTimers();
+    const sent: number[] = [];
+    const input = frameLatest<number>(v => sent.push(v));
+    input.push(1);
+    input.push(2);
+    page.hidden = true;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(sent).toEqual([1, 2]);
+    await vi.runAllTimersAsync();
+    expect(sent).toEqual([1, 2]);
+    expect(frames.size).toBe(0);
+  });
+
+  it("sends the pending value of a control that goes away", () => {
+    const sent: number[] = [];
+    const scope = effectScope();
+    const input = scope.run(() => frameLatest<number>(v => sent.push(v)))!;
+    input.push(1);
+    input.push(2);
+    scope.stop();
     expect(sent).toEqual([1, 2]);
   });
 });
@@ -102,11 +127,54 @@ describe("useLocalEcho", () => {
     expect(control.value).toBe(8);
   });
 
+  it("keeps a correction back while the control is held", async () => {
+    vi.useFakeTimers();
+    const live = shallowRef(20), held = shallowRef(true);
+    const control = effectScope().run(() => useLocalEcho(() => live.value, () => {}, { settleMs: 100, held: () => held.value }))!;
+    control.value = 50;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(control.value).toBe(50);
+    held.value = false;
+    await vi.advanceTimersByTimeAsync(99);
+    expect(control.value).toBe(50);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(control.value).toBe(20);
+  });
+
+  it("adds up steps smaller than the live value resolves", async () => {
+    const { live, answers, control } = setup(1000);
+    for (let i = 0; i < 3; i++) {
+      control.value += 0.001;
+      answers[i]!();
+      await vi.advanceTimersByTimeAsync(30);
+    }
+    expect(control.value).toBeCloseTo(0.003, 9);
+    live.value = 0.003;
+    await vi.runAllTimersAsync();
+    expect(control.value).toBe(0.003);
+  });
+
   it("falls back to the live value after a failed write", async () => {
     vi.useFakeTimers();
     const control = effectScope().run(() => useLocalEcho(() => 1, () => Promise.reject(new Error("no"))))!;
     control.value = 2;
     await vi.runAllTimersAsync();
     expect(control.value).toBe(1);
+  });
+});
+
+describe("useUnsettled", () => {
+  it("holds from the first change until the source has rested", async () => {
+    vi.useFakeTimers();
+    const source = shallowRef(0);
+    const unsettled = effectScope().run(() => useUnsettled(source, 500))!;
+    expect(unsettled.value).toBe(false);
+    for (let i = 1; i <= 3; i++) {
+      source.value = i;
+      await vi.advanceTimersByTimeAsync(400);
+      expect(unsettled.value).toBe(true);
+    }
+    await vi.advanceTimersByTimeAsync(100);
+    expect(unsettled.value).toBe(false);
   });
 });

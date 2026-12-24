@@ -30,7 +30,7 @@ import { useFrames, useSession, usePipeFrame } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { streamFaultLines } from "@lib/orchestrator/stream-faults";
 import { useStalled } from "@src/composables/useStalled";
-import { useLocalEcho, withinPixel } from "@src/composables/liveInput";
+import { useLocalEcho, useUnsettled, withinPixel } from "@src/composables/liveInput";
 import { steadyFields } from "@src/composables/steady";
 import { useMirrorVoltRange } from "@src/components/controller-session";
 import Capture from "@src/capture";
@@ -145,9 +145,12 @@ const dragInteraction = mirrorDragInteraction({
   steer: (px) => { target.value = px; },
   finishSteer: () => { void session.call("finishSteer", undefined); },
 });
-onUnmounted(dragInteraction.cancel);
+onBeforeUnmount(dragInteraction.cancel);
+const padEdits = ref({ L: 0, R: 0 });
 function steerEye(side: "L" | "R", pos: { x: number; y: number } | null) {
-  if (pos) void session.call("steerEye", { side, pos });
+  if (!pos) return;
+  padEdits.value[side]++;
+  void session.call("steerEye", { side, pos });
 }
 
 const drawer_height = ref(0);
@@ -368,11 +371,20 @@ async function inspectDecoder(side: Eye, selectedCell: DecoderCellId | null, eve
   }
 }
 function patchCheckerCapture(side: Eye, patch: { count?: number; armed?: boolean }) {
-  void session.call("setCheckerCapture", { side, ...patch }).catch(() => {});
+  return session.call("setCheckerCapture", { side, ...patch }).catch(() => {});
 }
+const checkerCount = (side: Eye) => useLocalEcho(() => state.checker_capture[side].count, count => patchCheckerCapture(side, { count }));
+const checkerCounts = { L: checkerCount("L"), R: checkerCount("R") };
 const profileL = profileProxy("L");
 const profileR = profileProxy("R");
 const profiles = { L: profileL, R: profileR };
+/** Longer than the session's 300 ms settle, for the settled scan to be planned and published. */
+const SETTLED_MS = 500;
+const edited = (side: Eye) => useUnsettled([() => state.scan_profiles[side], () => target.value.x, () => target.value.y,
+  () => state.verge, () => state.shift, () => padEdits.value[side]], SETTLED_MS);
+const editedEyes = { L: edited("L"), R: edited("R") };
+/** The eye's scan follows an edit: its residual and valid window are not final. */
+const settling = (side: Eye) => !!telemetry.scan_eyes[side] && (editedEyes[side].value || telemetry.scan_preparing);
 function toggleScanSync() { void session.call("setScanLinked", { linked: !state.scan_synced, source: lastScanEye }); }
 
 const distance = computed(() => vergeToDistance(state.verge, state.baseline));
@@ -461,6 +473,7 @@ const validText = (t: ScanTelemetry) => {
     : percent(t.valid_fraction);
 };
 
+const scanSettling = computed(() => eyes.some(settling));
 const scanSummary = computed<{ text: string; tone: string; title: string }>(
   () => {
     if (starting.value) return { text: "preparing", tone: "muted", title: "Planning the mirror path" };
@@ -511,8 +524,9 @@ const scanSummary = computed<{ text: string; tone: string; title: string }>(
         };
       return {
         text,
-        tone: flying.value.every(({ residual }) => residual.clean) ? "ok" : "warn",
+        tone: scanSettling.value ? "muted" : flying.value.every(({ residual }) => residual.clean) ? "ok" : "warn",
         title:
+          (scanSettling.value ? "Settling · " : "") +
           (timed
             ? `Timed fallback, per trigger: L ${eyeExposure(t, "L")} · R ${eyeExposure(t, "R")}. `
             : "Each trigger pulse is the exposure: every fovea frame covers exactly its window of the path. ") +
@@ -548,7 +562,7 @@ const scanStatus = computed(() => {
     return { text: telemetry.scan ? summary.text : "No wide frames", tone: "warn", title: `No wide frames · ${summary.title}` };
   return summary;
 });
-const scanGlyph = computed(() => preparing.value ? "pending" : scanStatus.value.tone === "fault" ? "fault" : "warning");
+const scanGlyph = computed(() => preparing.value || scanStatus.value.tone === "muted" ? "pending" : scanStatus.value.tone === "fault" ? "fault" : "warning");
 const scanStatusText = computed(() => {
   if (scanStatus.value.tone === "fault") return scanStatus.value.text;
   const { L, R } = telemetry.scan_eyes;
@@ -1066,7 +1080,7 @@ const statusR = computed(() => ringStatus("R"));
           </span>
           <div class="scan-status" :class="scanStatus.tone" :title="scanStatus.title">
             <span class="status-text">{{ scanStatusText }}</span>
-            <StateGlyph :class="{ hidden: !preparing && scanStatus.tone !== 'warn' && scanStatus.tone !== 'fault' }" :state="scanGlyph"
+            <StateGlyph :class="{ hidden: !preparing && !scanSettling && scanStatus.tone !== 'warn' && scanStatus.tone !== 'fault' }" :state="scanGlyph"
               :title="preparing ? 'Planning the mirror path' : scanStatus.title" />
           </div>
           <div class="vergence-status" :class="vergenceStatus.tone" :title="vergenceStatus.title">
@@ -1161,9 +1175,9 @@ const statusR = computed(() => ringStatus("R"));
         <DecoderPsfPanel v-if="decoderKind('L') === 'checker'" :readout="checkerReadouts.L" :hovered="hoveredL" :request-id="psfRequestIds.L"
           :empty-reason="checkerReason('L')" />
         <CheckerCaptureControls v-if="decoderKind('L') === 'checker'" eye="L" :max-samples="MAX_CHECKER_SAMPLES"
-          :model-value="state.checker_capture.L.count" :armed="state.checker_capture.L.armed"
+          :model-value="checkerCounts.L.value" :armed="state.checker_capture.L.armed"
           :progress="telemetry.checker_collecting.L"
-          @update:model-value="patchCheckerCapture('L', { count: $event })"
+          @update:model-value="checkerCounts.L.value = $event"
           @update:armed="patchCheckerCapture('L', { armed: $event })" />
       </section>
       <section class="options pattern-section" aria-label="Scan controls">
@@ -1181,7 +1195,7 @@ const statusR = computed(() => ringStatus("R"));
           <div v-for="side in eyes" :key="side" class="scan-profile">
             <ScanPatternPane :locked="state.snake_lock[side]" :feedback="telemetry.snake_feedback[side]?.status"
               @lock="state.snake_lock = state.scan_synced ? { L: $event, R: $event } : { ...state.snake_lock, [side]: $event }"
-              :state="profiles[side]" :eye="side" :scope="geometry.scan_scope?.[side]" :flying="geometry.scan_eyes[side]"
+              :state="profiles[side]" :eye="side" :settling="settling(side)" :scope="geometry.scan_scope?.[side]" :flying="geometry.scan_eyes[side]"
               :refused="geometry.scan_refused[side]"
               :amplitude-default="telemetry.scan_amp_default" :amplitude-max="telemetry.scan_amp_max"
               :zigzag-amplitude-default="state.scan_synced ? telemetry.scan_zigzag_amp_default : telemetry.scan_zigzag_amp_default_eyes[side]" :zigzag-amplitude-max="telemetry.scan_zigzag_amp_max"
@@ -1226,9 +1240,9 @@ const statusR = computed(() => ringStatus("R"));
         <DecoderPsfPanel v-if="decoderKind('R') === 'checker'" :readout="checkerReadouts.R" :hovered="hoveredR" :request-id="psfRequestIds.R"
           :empty-reason="checkerReason('R')" />
         <CheckerCaptureControls v-if="decoderKind('R') === 'checker'" eye="R" :max-samples="MAX_CHECKER_SAMPLES"
-          :model-value="state.checker_capture.R.count" :armed="state.checker_capture.R.armed"
+          :model-value="checkerCounts.R.value" :armed="state.checker_capture.R.armed"
           :progress="telemetry.checker_collecting.R"
-          @update:model-value="patchCheckerCapture('R', { count: $event })"
+          @update:model-value="checkerCounts.R.value = $event"
           @update:armed="patchCheckerCapture('R', { armed: $event })" />
       </section>
     </div>

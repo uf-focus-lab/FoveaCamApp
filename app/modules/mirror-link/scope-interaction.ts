@@ -38,6 +38,15 @@ export function scopeDragPatch(profile: ScanProfile, index: number, edge: ScopeE
     : [start, clamp(end + delta, start + WINDOW_MIN, WINDOW_MAX)];
   return { saw_window: clampWindow(window) };
 }
+/** `markers` with the hand-drawn window where `patch` puts it, before the scan is planned on it. */
+export function movedMarkers(markers: readonly WindowMarker[], profile: ScanProfile, patch: ScopePatch, sweepUs: number): WindowMarker[] {
+  const to = patch.saw_window;
+  if (!to) return [...markers];
+  const from = clampWindow(profile.saw_window);
+  const start = (to[0] - from[0]) * sweepUs;
+  const end = (to[1] - from[1]) * sweepUs;
+  return markers.map((m, i) => i === 0 ? { ...m, tOffsetUs: m.tOffsetUs + start, pulseUs: m.pulseUs + end - start } : m);
+}
 type ScopeMarker = { tOffsetUs: number; pulseUs: number };
 /** Repeat at the marker's own period, within an independently chosen time axis. */
 export function repeatScopeWindows(markers: readonly ScopeMarker[], period: number, visible: readonly [number, number] = [-.5 * period, 1.5 * period]) {

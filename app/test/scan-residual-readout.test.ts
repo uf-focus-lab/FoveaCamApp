@@ -41,6 +41,16 @@ describe("scan residual readout", () => {
     expect(await marks(null)).toEqual({ ringing: "", amplitude: "", glyph: false });
   });
 
+  it("shows one pending glyph in the warning's place while an edit settles", async () => {
+    const glyphs = (html: string) => [...html.matchAll(/state-glyph ?([^"]*)"/g)].map(m => m[1]);
+    for (const value of [residual(.5), residual(5.1, .9)]) {
+      const html = await render(value, { settling: true });
+      expect(glyphs(html)).toEqual([expect.stringContaining("pending")]);
+      expect(html).toContain("Settling · Ringing");
+    }
+    expect(glyphs(await render(null, { settling: true }))).toEqual([expect.stringContaining("hidden")]);
+  });
+
   it("leaves amplitude out for a visit without a scan", async () => {
     expect(await render(residual(.4), { amplitude: false })).not.toContain("Amplitude flown");
   });

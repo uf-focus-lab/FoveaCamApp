@@ -232,6 +232,8 @@ window in fovea pixels (mdeg without a fovea focal length), amber past 3 d
 (half a fovea pixel) and bold past 5 px, and for a scan **Amplitude**, the size
 flown of the size asked, rounded down, amber below 100%. Either marks the target's
 roster tile with a warning glyph; a refused or starved target shows a red one.
+While the tour does not fly the target's newest edit the numbers are muted, with a
+pending glyph in the warning glyph's place.
 
 An object opens when settled, and a host stall brakes and holds.
 

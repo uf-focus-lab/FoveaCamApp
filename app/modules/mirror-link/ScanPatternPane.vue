@@ -20,6 +20,8 @@ const props = defineProps<{
   scope?: ScanScopeTelemetry | null;
   /** The eye's running scan. */
   flying?: ScanTelemetry | null;
+  /** The scan still follows an edit. */
+  settling?: boolean;
   eye?: 'L' | 'R';
   timed?: boolean;
   refused?: ScanRefusal | null;
@@ -79,8 +81,8 @@ const frequencyHint = computed(() => {
     <div v-if="ring" class="timing-row">Camera {{ Number(cameraRate.toFixed(SCAN_HZ_DIGITS)) }} fps · Exposure 1 orbit</div>
     <div class="timing-row">
       <StateGlyph class="refusal" :class="{ hidden: !refusal }" state="fault" :title="refusal ?? undefined" />
-      <span class="readout" :class="{ 'ui-refused': refused }" :title="refusal ?? (validFraction === null ? 'Valid window · planned when the scan starts' : 'Valid window')">Valid <b>{{ validFraction === null ? '—' : `${(validFraction * 100).toFixed(1)}%` }}</b></span>
-      <ResidualReadout :residual="flying?.residual" />
+      <span class="readout" :class="{ 'ui-refused': refused, settling: settling && flying }" :title="refusal ?? (validFraction === null ? 'Valid window · planned when the scan starts' : settling ? 'Settling · Valid window' : 'Valid window')">Valid <b>{{ validFraction === null ? '—' : `${(validFraction * 100).toFixed(1)}%` }}</b></span>
+      <ResidualReadout :residual="flying?.residual" :settling="settling" />
     </div>
     <ScanScope :state="state" :scope="scope" :timed="timed" :eye="eye" :fixed-window="zigzag || ring" @patch="emit('patch', $event)" />
   </div>
@@ -95,7 +97,7 @@ const frequencyHint = computed(() => {
 .timing-row { display:flex; flex-wrap:wrap; gap:.2em .65em; font-size:.75em; color:var(--text-muted); font-variant-numeric:tabular-nums; }
 .refusal { margin-inline-start:auto; }
 .readout { white-space:nowrap; b { display:inline-block; width:6ch; font-weight:inherit; color:var(--text); } }
-.ui-refused b { color:inherit; }
+.ui-refused b, .settling b { color:inherit; }
 .hidden { visibility:hidden; }
 .parameters :deep(.range-slider-control) { margin:0; --range-slider-hit:2px; font-size:.78em; }
 @media (max-width: 520px) {

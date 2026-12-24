@@ -444,15 +444,13 @@ let wasDown = false;
 let lastP: Point2d = { x: 0, y: 0 };
 const target = useLocalEcho<Point2d>(
   () => state.target,
-  (p) => session.call("pointer", { p, buttons: 1, phase: "move" }),
+  (p) => session.call("pointer", { p, buttons: 1, phase: wasDown ? "move" : "down" }),
   { same: withinPixel, settleMs: 100 },
 );
 function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
   const down = c !== null && (c.buttons & 1) !== 0;
   if (c) lastP = { x: c.x, y: c.y };
-  if (down && !wasDown) {
-    session.call("pointer", { p: lastP, buttons: c!.buttons, phase: "down" });
-  } else if (down && wasDown) {
+  if (down) {
     target.value = lastP;
   } else if (!down && wasDown) {
     session.call("pointer", { p: lastP, buttons: 0, phase: "up" });

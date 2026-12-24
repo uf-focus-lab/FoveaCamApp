@@ -91,13 +91,11 @@ const send = (key: string, value: number) =>
     ? session.call("setPair", { key, value })
     : session.call("set", { serial: camSerial.value, key, value });
 
-const ECHO_EPS_SPAN = 0.005;
 /** Longer than one snapshot period, so a quantized readout has arrived. */
 const ECHO_SETTLE_MS = 1200;
-const echoNum = (live: () => number, span: () => number, write: (v: number) => unknown) =>
-  useLocalEcho(live, write, { same: (a, b) => Math.abs(a - b) < ECHO_EPS_SPAN * span(), settleMs: ECHO_SETTLE_MS });
+const echoNum = (live: () => number, write: (v: number) => unknown) =>
+  useLocalEcho(live, write, { settleMs: ECHO_SETTLE_MS });
 
-const spanOf = (r?: Range) => (r ? r.max - r.min : 0);
 const clampTo = (v: number, r?: Range) =>
   r ? Math.min(Math.max(v, r.min), r.max) : v;
 const inRange = (v: number, r?: Range) => !!r && v >= r.min && v <= r.max;
@@ -150,7 +148,6 @@ const frameRate: Control = {
   manual: () => !!view.value?.frame_rate_enable,
   slider: echoNum(
     () => view.value?.frame_rate ?? 0,
-    () => spanOf(view.value?.frame_rate_range),
     (v) => send("frame_rate", v),
   ),
   min: () => view.value?.frame_rate_range.min ?? 0,
@@ -158,9 +155,9 @@ const frameRate: Control = {
   step: 1,
   detents: () =>
     FLICKER_HZ.filter((hz) => inRange(hz, view.value?.frame_rate_range)),
-  readout: () => controlFmt.frame_rate(view.value?.frame_rate ?? 0),
+  readout: () => controlFmt.frame_rate(frameRate.slider.value),
   editUnits: "FPS",
-  editValue: () => view.value?.frame_rate ?? 0,
+  editValue: () => frameRate.slider.value,
   commit: (v) => {
     frameRate.slider.value = clampTo(v, view.value?.frame_rate_range);
   },
@@ -194,18 +191,15 @@ const exposure: Control = {
   // 16666.7 µs must land exactly, not at 16700 µs.
   slider: echoNum(
     () => logExp(view.value?.exposure ?? 1),
-    () =>
-      logExp(view.value?.exposure_range.max ?? 1) -
-      logExp(view.value?.exposure_range.min ?? 1),
     (v) => send("exposure", Math.round(logExp.inverse(v))),
   ),
   min: () => logExp(view.value?.exposure_range.min ?? 1),
   max: () => logExp(view.value?.exposure_range.max ?? 1),
   step: 0.001,
   detents: exposureDetents,
-  readout: () => controlFmt.exposure(view.value?.exposure ?? 0),
+  readout: () => controlFmt.exposure(logExp.inverse(exposure.slider.value)),
   editUnits: "ms",
-  editValue: () => (view.value?.exposure ?? 0) / 1000,
+  editValue: () => logExp.inverse(exposure.slider.value) / 1000,
   commit: (ms) => {
     exposure.slider.value = logExp(
       clampTo(ms * 1000, view.value?.exposure_range),
@@ -231,16 +225,15 @@ function dbControl(
     manual: () => view.value?.[`${key}_auto`] === "Off",
     slider: echoNum(
       () => view.value?.[key] ?? 0,
-      () => spanOf(range()),
       (v) => send(key, v),
     ),
     min: () => range()?.min ?? 0,
     max: () => range()?.max ?? 0,
     step: 0.001,
     detents: () => undefined,
-    readout: () => controlFmt[key](view.value?.[key] ?? 0),
+    readout: () => controlFmt[key](ctl.slider.value),
     editUnits: "dB",
-    editValue: () => view.value?.[key] ?? 0,
+    editValue: () => ctl.slider.value,
     commit: (v) => {
       ctl.slider.value = clampTo(v, range());
     },
