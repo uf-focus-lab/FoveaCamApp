@@ -31,11 +31,11 @@ The `commands` messages say what the open app offers. `ConnectorEndpoint` in `ap
 | `progress { id, value }` | both | News from a running call, any number of times. |
 | `result { id, value }` | both | The call succeeded. |
 | `error { id, code, message }` | both | The call failed. `id: null` means a message was refused that belonged to no call. |
-| `cancel { id }` | both | The caller no longer wants the answer. |
+| `cancel { id }` | both | Stop the call. The provider still answers it with `result` or `error`, and that answer ends it. |
 
 The sender of `invoke` chooses the `id`, so both sides may start at 1. Names are 1-64 letters, digits, `_` or `-`. Session names, `agent`, `user` and `foveacam` are reserved. A message is at most 4 MiB.
 
-A list entry is `{ name, description?, args?, result?, unavailable }`. `unavailable` is `null` when the command can be called now, otherwise the reason it cannot. `args` is a JSON schema checked before the call is delivered; it may use `type` (`object`, `array`, `string`, `number`, `boolean`, `null`), `properties`, `required`, `additionalProperties`, `items`, `prefixItems`, `enum`, `const` and `anyOf`. An object rejects properties the schema does not name. Without `args`, anything is accepted. `result` is documentation.
+A list entry is `{ name, description?, args?, result?, unavailable, moves? }`. `moves: true` says the command moves hardware; the popup asks before it runs one, and the hub does not restrict it. `unavailable` is `null` when the command can be called now, otherwise the reason it cannot. `args` is a JSON schema checked before the call is delivered; it may use `type` (`object`, `array`, `string`, `number`, `boolean`, `null`), `properties`, `required`, `additionalProperties`, `items`, `prefixItems`, `enum`, `const` and `anyOf`. An object rejects properties the schema does not name. Without `args`, anything is accepted. `result` is documentation.
 
 ## Rules
 
@@ -43,7 +43,8 @@ A list entry is `{ name, description?, args?, result?, unavailable }`. `unavaila
 - One call per command runs at a time.
 - Every `invoke` gets exactly one `result` or `error`.
 - A caller waits 60 s unless it says otherwise with `timeoutMs`, up to 24 h.
-- When a call times out or its caller cancels or leaves, the provider receives `cancel` and the command is free again. Work that ignores `cancel` keeps running.
+- When a call times out, its caller cancels or leaves, or the operator cancels it in the popup, the caller is answered at once and the provider receives `cancel`.
+- A command is free again only when its handler has returned. Until then a new call gets `busy`, so work that ignores `cancel` never runs twice. An accessory that never answers a cancelled call keeps that command busy until it disconnects.
 - When a provider leaves, its commands vanish, calls to it fail and calls it made are cancelled.
 - The hub pings every 10 s and drops an accessory that has been silent since the previous ping, or that leaves more than 16 MiB unread.
 
@@ -52,9 +53,9 @@ A list entry is `{ name, description?, args?, result?, unavailable }`. `unavaila
 | `unknown_command` | No provider offers this command now |
 | `unavailable` | Offered but not callable now; the message is the provider's reason |
 | `invalid_args` | The arguments do not match the schema |
-| `busy` | The command is already running |
+| `busy` | The command is running, or was stopped and has not returned |
 | `timeout` | No answer in time |
-| `cancelled` | The caller cancelled or left |
+| `cancelled` | The caller cancelled or left, or the operator cancelled |
 | `peer_gone` | The accessory disconnected before it answered |
 | `app_closed` | The session closed before it answered |
 | `bad_message`, `bad_name` | The hub refused the message or name |
@@ -74,7 +75,7 @@ popup ─────── bridge ────┘       (main)     └─ WebSo
 
 ## App commands
 
-A session offers every command of its contract while it is open. `expose(state, telemetry)` in the session definition narrows that: it returns `null` for a callable command, a reason for an unavailable one, and leaves out what it does not offer. It is evaluated at most every 100 ms after a state or telemetry change, so it must depend on nothing else. Schemas come from the contract's types.
+A session offers every command of its contract while it is open. `expose(state, telemetry)` in the session definition narrows that: it returns `null` for a callable command, a reason for an unavailable one, and leaves out what it does not offer. It is evaluated at most every 100 ms after a state or telemetry change, so it must depend on nothing else. Schemas come from the contract's types. `moves` in the session definition names the commands that move hardware.
 
 A handler's second argument carries `signal` and `progress` for connector calls. A session calls accessories with `s.connectors.invoke("strip.show", { seed: 7 }, { timeoutMs, signal, onProgress })`; `peers()` and `onPeers()` tell it what is connected. `s.connectors` is attached after sessions are built, so read it when it is used.
 

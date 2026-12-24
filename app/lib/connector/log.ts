@@ -25,6 +25,7 @@ function loggable(value: unknown): unknown {
 }
 
 export interface OperationRecord {
+  readonly seq: number;
   progress(value: unknown): void;
   done(result: unknown): void;
   fail(error: unknown): void;
@@ -51,6 +52,7 @@ export class OperationLog {
     };
     const finish = (patch: Partial<Operation>) => update({ ...patch, durationMs: this.now() - entry.t });
     return {
+      seq: entry.seq,
       progress: (value) => update({ progress: loggable(value) }),
       done: (result) => finish({ status: "ok", result: loggable(result) }),
       fail: (error) => {

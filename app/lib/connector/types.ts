@@ -22,6 +22,8 @@ export interface ConnectorCommand {
   result?: JsonSchema;
   /** null = callable now; otherwise the reason it is not. */
   unavailable: string | null;
+  /** It moves hardware, so a UI asks before it runs one. Default false. */
+  moves?: boolean;
 }
 
 /** A provider's whole list; empty once the provider leaves. */
@@ -111,7 +113,7 @@ export const DEFAULT_CONNECTOR_CONFIG: ConnectorConfig = { enabled: false, scope
 
 export type ConnectorActivity = "disabled" | "idle" | "active";
 
-export type CommandSummary = Pick<ConnectorCommand, "name" | "description" | "unavailable"> & {
+export type CommandSummary = Pick<ConnectorCommand, "name" | "description" | "unavailable" | "moves"> & {
   /** Callable without arguments. */
   runnable: boolean;
 };

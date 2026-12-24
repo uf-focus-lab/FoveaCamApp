@@ -25,16 +25,14 @@
     outgoing = /* @__PURE__ */ new Map();
     incoming = /* @__PURE__ */ new Map();
     closed = null;
+    /** Settles when the other end answers, also after an abort: `signal` only asks it to stop. */
     invoke(command, args, options = {}) {
       const { timeoutMs, signal, onProgress } = options;
       if (this.closed) return Promise.reject(this.closed);
       if (signal?.aborted) return Promise.reject(abortFault(signal));
       return new Promise((resolve, reject) => {
         const id = ++this.nextId;
-        const abort = () => {
-          this.settle(id)?.reject(abortFault(signal));
-          this.post({ type: "cancel", id });
-        };
+        const abort = () => this.post({ type: "cancel", id });
         signal?.addEventListener("abort", abort, { once: true });
         this.outgoing.set(id, { resolve, reject, onProgress, settle: () => signal?.removeEventListener("abort", abort) });
         try {
@@ -44,7 +42,7 @@
         }
       });
     }
-    /** Every `invoke` is answered by exactly one `result` or `error`; late answers are ignored. */
+    /** Every `invoke` is answered by exactly one `result` or `error`, also after `cancel`. */
     receive(message) {
       switch (message.type) {
         case "invoke":

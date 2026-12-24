@@ -758,6 +758,7 @@ export default function calibrateExtrinsicSession(
           retuneServo(); // debounced live restart
         },
       },
+      moves: ["findLimits", "runZigzag"],
       expose(state, telemetry) {
         const calibrating = !telemetry.ready ? "the app is not ready" : state.step !== "CAL" ? "the app is not in the Calibrate step" : null;
         const running = telemetry.sequence.phase !== "idle" ? "a calibration sequence is running" : null;

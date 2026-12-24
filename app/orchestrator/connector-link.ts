@@ -4,7 +4,6 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Bounded log of every connector call and Agent operation.
 // The app process's end of the connector: publishes each session's command list, runs
 // calls to its commands, and carries the calls sessions make to accessories.
 // spec: docs/spec/orchestration/connector.md#app-commands

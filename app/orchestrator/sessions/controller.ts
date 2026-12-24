@@ -335,6 +335,7 @@ export function controllerSession(
     }
 
     return {
+      moves: ["enable"],
       commands: {
         async connect() {
           // Do not open the exclusive serial port before main confirms the

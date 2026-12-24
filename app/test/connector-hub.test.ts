@@ -53,6 +53,8 @@ async function accessory(port: number, name: string, list: ConnectorCommand[] = 
   return { ws, seen, lists, send, endpoint, invoke: endpoint.invoke.bind(endpoint) };
 }
 
+const onceAborted = (signal: AbortSignal) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+
 const listed = (hub: ConnectorHub, provider: string, count = 1) =>
   vi.waitFor(() => expect(hub.dispatcher.lists().find(l => l.peer === provider)?.list).toHaveLength(count));
 
@@ -115,18 +117,48 @@ describe("accessories", () => {
     expect(operations(hub)).toEqual([{ who: "table", command: "strip.show", status: "error", code: "cancelled" }]);
   });
 
+  it("frees a command only when its handler has returned, though the caller is answered at once", async () => {
+    const { hub, port } = await launch();
+    const finish: (() => void)[] = [];
+    const ignoresCancel: InvokeHandler = (_call, { progress }) => new Promise(resolve => finish.push(() => { progress("late"); resolve("late"); }));
+    await accessory(port, "strip", [show], ignoresCancel);
+    await listed(hub, "strip");
+    const invoke = (timeoutMs?: number) => hub.dispatcher.invoke("agent", "strip.show", { seed: 1 }, { timeoutMs });
+    await expect(invoke(20)).rejects.toMatchObject({ code: "timeout" });
+    await expect(invoke()).rejects.toMatchObject({ code: "busy", message: "strip.show was stopped but has not returned yet." });
+    await vi.waitFor(() => expect(finish).toHaveLength(1));
+    finish[0]();
+    await vi.waitFor(async () => expect(await invoke(20).catch(error => error.code)).toBe("timeout"));
+    expect(finish).toHaveLength(2);
+    expect(hub.log.all()[0]).toMatchObject({ status: "error", error: { code: "timeout" } });
+    expect(hub.log.all()[0].progress).toBeUndefined();
+  });
+
+  it("lets the operator cancel any running call by its log number", async () => {
+    const { hub, port } = await launch();
+    await accessory(port, "strip", [show], (_call, { signal }) => onceAborted(signal));
+    await listed(hub, "strip");
+    const call = hub.dispatcher.invoke("agent", "strip.show", { seed: 1 });
+    const { seq } = hub.log.all()[0];
+    hub.dispatcher.cancel(seq, "user");
+    await expect(call).rejects.toMatchObject({ code: "cancelled", message: "Cancelled by user." });
+    expect(hub.log.all()[0]).toMatchObject({ status: "error", error: { code: "cancelled", message: "Cancelled by user." } });
+    expect(() => hub.dispatcher.cancel(seq, "user")).toThrow(`Operation ${seq} is not a running command.`);
+  });
+
   it("names every refusal: busy, timeout, cancelled, unavailable, invalid_args, unknown_command, own code", async () => {
     const { hub, port } = await launch();
     const list = [show, { name: "off", unavailable: "strip is cooling" }, { name: "fail", unavailable: null }];
-    await accessory(port, "strip", list, ({ command }) => {
+    await accessory(port, "strip", list, ({ command }, { signal }) => {
       if (command === "fail") throw new ConnectorError("no_power", "The strip has no power.");
-      return new Promise(() => {});
+      return onceAborted(signal);
     });
     await listed(hub, "strip", 3);
     const caller = await accessory(port, "table");
     const pending = caller.invoke("strip.show", { seed: 1 }, { timeoutMs: 40 });
     await expect(caller.invoke("strip.show", { seed: 2 })).rejects.toMatchObject({ code: "busy" });
     await expect(pending).rejects.toMatchObject({ code: "timeout" });
+    await expect(caller.invoke("strip.fail")).rejects.toMatchObject({ code: "no_power" });
     const stop = new AbortController();
     const cancelled = caller.invoke("strip.show", { seed: 3 }, { signal: stop.signal });
     stop.abort();
@@ -134,8 +166,7 @@ describe("accessories", () => {
     await expect(caller.invoke("strip.off")).rejects.toMatchObject({ code: "unavailable", message: "strip is cooling" });
     await expect(caller.invoke("strip.show", { seed: "x" })).rejects.toMatchObject({ code: "invalid_args" });
     await expect(caller.invoke("strip.nothing")).rejects.toMatchObject({ code: "unknown_command" });
-    await expect(caller.invoke("strip.fail")).rejects.toMatchObject({ code: "no_power", message: "The strip has no power." });
-    expect(operations(hub).map(o => o.code)).toEqual(["timeout", "busy", "cancelled", "unavailable", "invalid_args", "unknown_command", "no_power"]);
+    expect(operations(hub).map(o => o.code)).toEqual(["timeout", "busy", "no_power", "cancelled", "unavailable", "invalid_args", "unknown_command"]);
   });
 });
 
@@ -145,11 +176,12 @@ describe("app sessions", () => {
     const { session, open, close } = app(hub);
     const steer = vi.fn(async (_arg: unknown, ctx?: { progress?(value: unknown): void }) => { ctx?.progress?.("half"); });
     session.command("steer", steer);
+    session.onMoves(["steer"]);
     session.onExpose(state => ({ steer: state.zoom > 10 ? "Zoom out first" : null }));
     const table = await accessory(port, "table");
     expect(table.lists.size).toBe(0);
     open();
-    await vi.waitFor(() => expect(table.lists.get("manual-control")).toMatchObject([{ name: "steer", unavailable: null }]));
+    await vi.waitFor(() => expect(table.lists.get("manual-control")).toMatchObject([{ name: "steer", unavailable: null, moves: true }]));
     const onProgress = vi.fn();
     await expect(table.invoke("manual-control.steer", target, { onProgress })).resolves.toBeNull();
     expect(steer.mock.calls[0][0]).toEqual(target);
@@ -164,7 +196,7 @@ describe("app sessions", () => {
   it("ends a call with app_closed when the session or its process closes", async () => {
     const { hub } = await launch();
     const { session, link, open, close } = app(hub);
-    session.command("steer", () => new Promise<void>(() => {}));
+    session.command("steer", async (_target, ctx) => { await onceAborted(ctx!.signal!); });
     for (const end of [close, link.dispose]) {
       open();
       await vi.waitFor(() => expect(hub.state().apps).toHaveLength(1));

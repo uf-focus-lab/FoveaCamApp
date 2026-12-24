@@ -4,7 +4,6 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Bounded log of every connector call and Agent operation.
 // The connector hub in MAIN: accessories over WebSocket, app sessions over process
 // messages, one dispatcher and one operation log that outlive every app process.
 // spec: docs/spec/orchestration/connector.md
@@ -83,8 +82,8 @@ interface Peer {
 type AppPost = (message: AppConnectorMessage) => void;
 
 const summarize = (list: ConnectorCommand[]) =>
-  list.map(({ name, description, unavailable, args }) =>
-    ({ name, description, unavailable, runnable: validateSchema(args ?? true, undefined) === null }));
+  list.map(({ name, description, unavailable, moves, args }) =>
+    ({ name, description, unavailable, moves, runnable: validateSchema(args ?? true, undefined) === null }));
 
 export class ConnectorHub {
   readonly log = new OperationLog();

@@ -37,6 +37,8 @@ export const bridgeInvokes = {
   applyConnectorSettings: "connector:apply",
   /** Run a command that takes no arguments, logged as `user`. */
   invokeConnectorCommand: "connector:invoke",
+  /** Stop the running command logged as `seq`, whoever started it; rejects if it already ended. */
+  cancelConnectorOperation: "connector:cancel",
   /** true = the log so far, then `onConnectorOperations` pushes; false = stop. */
   watchConnectorLog: "connector:watch-log",
   /** Save dialog, then the whole log as JSON lines; false when cancelled. */
@@ -170,6 +172,7 @@ export interface InvokeChannels {
   "connector:state": { args: []; ret: ConnectorState };
   "connector:apply": { args: [patch: Partial<ConnectorConfig>]; ret: ConnectorState };
   "connector:invoke": { args: [command: string]; ret: void };
+  "connector:cancel": { args: [seq: number]; ret: void };
   "connector:watch-log": { args: [on: boolean]; ret: Operation[] };
   "connector:export-log": { args: []; ret: boolean };
   "telemetry:snapshot": { args: []; ret: TelemetrySnapshot };

@@ -29,7 +29,9 @@ interface Provider {
   commands: ConnectorCommand[];
 }
 
+/** Held until the handler returns, even when its caller was answered earlier. */
 interface Call {
+  seq: number;
   who: string;
   provider: string;
   stop: AbortController;
@@ -63,6 +65,13 @@ export class ConnectorDispatcher {
     this.onList({ peer: name, list: [] }, route);
   }
 
+  /** Stop the running call logged as `seq`, whoever started it. */
+  cancel(seq: number, who: string): void {
+    const call = [...this.calls.values()].find(c => c.seq === seq && !c.stop.signal.aborted);
+    if (!call) throw new Error(`Operation ${seq} is not a running command.`);
+    call.stop.abort(new ConnectorError("cancelled", `Cancelled by ${who}.`));
+  }
+
   lists(except?: ProviderRoute): CommandList[] {
     return [...this.providers].filter(([, p]) => p.route !== except).map(([peer, p]) => ({ peer, list: p.commands }));
   }
@@ -70,7 +79,7 @@ export class ConnectorDispatcher {
   async invoke(who: string, command: string, args: unknown, options: InvokeOptions = {}): Promise<unknown> {
     const record = this.log.start(who, command, args);
     try {
-      const value = await this.run(who, command, args, {
+      const value = await this.run(record.seq, who, command, args, {
         ...options,
         onProgress: (value) => { record.progress(value); options.onProgress?.(value); },
       });
@@ -82,7 +91,7 @@ export class ConnectorDispatcher {
     }
   }
 
-  private async run(who: string, command: string, args: unknown, options: InvokeOptions): Promise<unknown> {
+  private async run(seq: number, who: string, command: string, args: unknown, options: InvokeOptions): Promise<unknown> {
     const { timeoutMs = DEFAULT_CALL_TIMEOUT_MS, signal, onProgress } = options;
     const dot = command.indexOf(".");
     const provider = command.slice(0, Math.max(0, dot)), local = command.slice(dot + 1);
@@ -93,20 +102,28 @@ export class ConnectorDispatcher {
     const mismatch = validateSchema(entry.args ?? true, args);
     if (mismatch) throw new ConnectorError("invalid_args", mismatch);
     if (!(timeoutMs > 0 && timeoutMs <= MAX_TIMEOUT_MS)) throw new ConnectorError("invalid_args", "timeoutMs must be above 0 and at most 24 h.");
-    if (this.calls.has(command)) throw new ConnectorError("busy", `${command} is already running.`);
+    const running = this.calls.get(command);
+    if (running) throw new ConnectorError("busy", running.stop.signal.aborted
+      ? `${command} was stopped but has not returned yet.` : `${command} is already running.`);
 
     const stop = new AbortController();
+    const stopped = new Promise<never>((_resolve, reject) =>
+      stop.signal.addEventListener("abort", () => reject(stop.signal.reason), { once: true }));
     const cancel = () => stop.abort(new ConnectorError("cancelled", "The caller cancelled."));
     if (signal?.aborted) cancel();
     signal?.addEventListener("abort", cancel, { once: true });
     const timer = setTimeout(() => stop.abort(new ConnectorError("timeout", `No answer within ${timeoutMs} ms.`)), timeoutMs);
-    this.calls.set(command, { who, provider, stop });
+    const call: Call = { seq, who, provider, stop };
+    this.calls.set(command, call);
+    const answer = target.route.call(local, args, {
+      signal: stop.signal,
+      onProgress: (value) => { if (!stop.signal.aborted) onProgress?.(value); },
+    }).finally(() => this.calls.delete(command));
     try {
-      return await target.route.call(local, args, { signal: stop.signal, onProgress });
+      return await Promise.race([stopped, answer]);
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener("abort", cancel);
-      this.calls.delete(command);
     }
   }
 }

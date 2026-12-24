@@ -3297,6 +3297,7 @@ export default function mirrorLinkSession(
           await recording.stop();
         },
       },
+      moves: ["startScan", "steer", "steerEye", "setConfig"],
       expose(_state, telemetry) {
         return {
           getConfig: null, setConfig: null, startScan: null, stopScan: null,

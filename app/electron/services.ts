@@ -252,6 +252,8 @@ export function createServices(deps: ServiceDeps) {
     await connector.dispatcher.invoke(USER_NAME, command, undefined);
   });
 
+  handleFrom("connector:cancel", (event, seq) => { assertAgentSender(event); connector.dispatcher.cancel(seq, USER_NAME); });
+
   const logWatchers = new Map<number, () => void>();
   handleFrom("connector:watch-log", (event, on) => {
     assertAgentSender(event);

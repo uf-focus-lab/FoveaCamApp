@@ -142,6 +142,7 @@ export class ServerSession<C extends Contract> {
   /** Accessories this session may call. */
   connectors: SessionConnectors = NO_CONNECTORS;
   private exposeFn?: SessionDefinition<C>["expose"];
+  private movingCommands: SessionDefinition<C>["moves"] = [];
   private readonly stateWatchers = new Set<(key: string, value: any) => void>();
   private frameTransport: FrameTransport | null = null;
   private activateFn?: () => void;
@@ -223,6 +224,12 @@ export class ServerSession<C extends Contract> {
     return this;
   }
 
+  /** Mark commands that move hardware. */
+  onMoves(names: SessionDefinition<C>["moves"]): this {
+    this.movingCommands = names;
+    return this;
+  }
+
   /** What connector callers can invoke now; empty while the session is idle.
    *  spec: docs/spec/orchestration/connector.md#app-commands */
   commandList(): ConnectorCommand[] {
@@ -234,7 +241,8 @@ export class ServerSession<C extends Contract> {
     return Object.entries(exposed).flatMap(([name, unavailable]) => {
       const schema = schemas[name];
       if (!schema || unavailable === undefined) return [];
-      return [{ name, description: schema.description, args: schema.argument, result: schema.result, unavailable }];
+      return [{ name, description: schema.description, args: schema.argument, result: schema.result, unavailable,
+        ...(this.movingCommands?.some(moving => moving === name) ? { moves: true } : {}) }];
     });
   }
 
@@ -658,6 +666,8 @@ export interface SessionDefinition<C extends Contract> {
     state: StateOf<C>,
     telemetry: TelemetryOf<C>,
   ): Partial<Record<keyof CommandsOf<C> & string, string | null>>;
+  /** Commands that move hardware; a connector UI asks before it runs one. */
+  moves?: readonly (keyof CommandsOf<C> & string)[];
   /** Per-key reaction to a renderer changing authoritative state. */
   watch?: {
     [K in keyof StateOf<C>]?: (value: StateOf<C>[K], key: K) => void;
@@ -681,6 +691,7 @@ export function defineSession<C extends Contract>(
   if (def.idle) session.onIdle(def.idle);
   if (def.busy) session.onBusyCheck(def.busy);
   if (def.expose) session.onExpose(def.expose);
+  if (def.moves) session.onMoves(def.moves);
   return session;
 }
 
