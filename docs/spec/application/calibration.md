@@ -157,11 +157,16 @@ scene only bounds it. An app's auto vergence cannot reveal it either: it closes 
 
 ### Solver {#drift-solver}
 
-`solveDrift` is a robust weighted least squares over the six parameters. Each pose carries its own
+`solveDrift` is a robust weighted least squares over the six parameters and one error of the assumed
+magnification per eye, which is not reported: the extrinsic record's magnification, measured on near
+markers, is 1 to 2 % above that of a room-sized scene, and unsolved it would reject right matches at
+the frame's edge. Each pose carries its own
 unknown mirror error (`noise.pose`, 0.3 mrad per axis), so many features at one pose never count as
 many poses. Weights start from an L1 fit, anneal to a redescending loss and end as a hard gate at
 four sigma. `scripts/drift-selfcal.py` is the numpy reference; `golden FILE` writes the vectors the
 tests hold the port to (values within 1e-10 rad).
+`kernel DIR ...` runs the app's matcher, sample builder and solver (`scripts/drift-kernel.mjs`) on
+recorded three-camera captures and prints them beside the numpy ones.
 
 - A parameter is `pinned` when its sigma is at most 0.2 mrad (roll 1 mrad), else `weak`.
 - A weak `vergence` is never applied: the saved difference between the eyes stays.

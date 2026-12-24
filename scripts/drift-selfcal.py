@@ -29,6 +29,7 @@ dxL - dxR is a change of every 1/Z. Only a feature of known range pins it.
   drift-selfcal.py table                    precision against sampling
   drift-selfcal.py synth                    recovery on synthetic scenes
   drift-selfcal.py capture DIR [DIR ...]    drift from recorded captures
+  drift-selfcal.py kernel DIR [DIR ...]     the app's matcher and solver against this one on captures
   drift-selfcal.py --nominal golden FILE    vectors for app/lib/drift-solve.ts
 Rig geometry comes read-only from the app store (--store), else nominal values.
 """
@@ -66,6 +67,7 @@ class Rig:
     center: tuple = (720.0, 540.0)
     zoom: float = 9.0
     size: tuple = (1440, 1080)
+    magnification: dict = dc_field(default_factory=dict)   # measured, per eye
     v2a: dict = dc_field(default_factory=dict)
     a2h: dict = dc_field(default_factory=dict)
 
@@ -134,6 +136,8 @@ def load_rig(store=STORE):
     for eye in EYES:
         dataset = latest("calibrate-extrinsic", serial[eye])["dataset"]
         volts = np.array([[d["voltage"]["x"], d["voltage"]["y"]] for d in dataset])
+        ratio = [math.sqrt(_area(_points(d["img_points"])[:4]) / _area(_points(d["wide_img_points"])[:4])) for d in dataset if d.get("wide_img_points")]
+        rig.magnification[eye] = triple.get("zoom_override") or (float(np.mean(ratio)) if ratio else rig.zoom)
         angles, H = _homographies(dataset)
         rig.v2a[eye] = np.linalg.lstsq(cubic_terms(volts), angles, rcond=None)[0]
         rig.a2h[eye] = np.linalg.lstsq(quadratic_terms(angles), H, rcond=None)[0]
@@ -649,7 +653,73 @@ def cmd_capture(rig, args):
         show(sum(posed, []))
 
 
-RIGID = ("x", "y", "turn")
+def spread(points, rig):
+    """How far wide positions scatter about an affine map of the fovea ones, y alone since depth
+    moves a feature along x: RMS and worst, mrad, the magnification and the roll, mrad. (fovea px, wide px) rows."""
+    f, w = (np.array([p[i] for p in points], float) for i in (0, 1))
+    A = np.c_[f - f.mean(0), np.ones(len(f))]
+    x = np.linalg.lstsq(A, w[:, 1], rcond=None)[0]
+    left = (w[:, 1] - A @ x) / rig.focal[1] * 1e3
+    return math.sqrt(np.mean(left**2)), float(np.abs(left).max()), 1 / x[1], x[0] / x[1] * 1e3
+
+
+def cmd_kernel(rig, args):
+    """The app's kernel, sample builder and solver, run by node on the frames `measure` reads."""
+    import cv2
+    import subprocess
+    import tempfile
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    point = lambda v: {"x": float(v[0]), "y": float(v[1])}
+    zoom = {e: args.zoom or rig.magnification.get(e, rig.zoom) for e in EYES}
+    with tempfile.TemporaryDirectory() as scratch:
+        jobs, ours = [], []
+        for i, path in enumerate(args.dirs):
+            capture = read_capture(path)
+            m = measure(capture, rig, i)
+            ours.append(m)
+            if len(m["frame"]) < 2:
+                raise SystemExit(f"{path}: the reference does not find both eyes")
+            look = {e: capture["angle"][e] if m["posed"] else np.arctan((m["frame"][e]["px"] - rig.center) / rig.focal) for e in EYES}
+            files = {}
+            for key, name in (("L", "left"), ("R", "right"), ("wide", "wide")):
+                image = cv2.imread(os.path.join(path, name + ".png"), cv2.IMREAD_UNCHANGED)
+                image = (image >> 8).astype(np.uint8) if image.dtype == np.uint16 else image
+                files[key] = os.path.join(scratch, f"{i}-{key}")
+                cv2.cvtColor(image, cv2.COLOR_BGR2RGBA).tofile(files[key])
+            jobs.append({"files": files, "angle": {e: point(look[e]) for e in EYES},
+                         "homography": {e: (np.eye(3) if capture["warped"] else rig.homography(e, look[e])).ravel().tolist() for e in EYES}})
+        size = {"width": rig.size[0], "height": rig.size[1]}
+        job = {"captures": jobs, "rig": {"size": size, "focal": point(rig.focal), "center": point(rig.center), "zoom": zoom, "baseline": rig.baseline}}
+        done = subprocess.run([os.environ.get("NODE", "/opt/homebrew/bin/node"), os.path.join(root, "scripts", "drift-kernel.mjs")],
+                              input=json.dumps(job), capture_output=True, text=True, cwd=os.path.join(root, "app"))
+        if done.returncode:
+            raise SystemExit(done.stderr)
+    print("magnification " + ", ".join(f"{e} {z:.3f}" for e, z in zoom.items()) + f"; the reference uses {rig.zoom}")
+    for path, m, app in zip(args.dirs, ours, json.loads(done.stdout)):
+        print(f"\n{path}" + ("" if m["posed"] else "  (no pose on record: only roll means anything)"))
+        for e in EYES:
+            f, t = app["frame"][e], app["tiles"][e]
+            print(f"  {e} reference: wide {np.round(m['frame'][e]['px'], 2)}, ncc {m['frame'][e]['ncc']:.3f} (next {m['frame'][e]['second']:.3f})")
+            print(f"  {e} app      : wide [{f['at']['x']:.2f} {f['at']['y']:.2f}], ncc {f['score']:.3f} (next {f['second']:.3f}), located {app['located'][e]}, "
+                  f"ms {', '.join(f'{x:.0f}' for x in app['ms'][e])}" if f else f"  {e} app      : not found")
+            pairs = {"reference": [(a, w) for a, w, _ in m["tiles"][e]],
+                     "app": [((x["fovea"]["x"], x["fovea"]["y"]), (x["wide"]["x"], x["wide"]["y"])) for x in t]}
+            for name, points in pairs.items():
+                s = spread(points, rig) if len(points) > 4 else None
+                print(f"    {name:9s} {len(points):2d} tiles" + (f", y scatter {s[0]:.3f} worst {s[1]:.3f} mrad, magnification {s[2]:.3f}, roll {s[3]:.2f}" if s else ""))
+        if not app["samples"]:
+            continue
+        ts = features_of(app["samples"])
+        free = ("x", "y", "roll", "zoom")
+        solved = {"reference": solve(m["features"], rig, free=free), "app matches, reference solver": solve(ts, rig, free=free)}
+        for name, r in solved.items():
+            print(f"  {name}: " + "  ".join(f"{n}{mrad(r.value(n))}+-{r.sigma(n) * 1e3:.2f}" for n in r.names if n != "vergence") + f"  inliers {r.inliers.mean():.0%}")
+        s = app["solution"]
+        print("  app matches, app solver: " + "  ".join(f"{n}{mrad(p['value'])}+-{p['sigma'] * 1e3:.2f}" for n, p in s["parameters"].items() if n != "vergence")
+              + f"  inliers {s['inlierRatio']:.0%} of {s['features']}, {sum(len(f.a) == 2 for f in ts)} in all three cameras")
+
+
+RIGID = ("x", "y", "turn", "zoom")   # the magnification error is solved, not reported
 RIGID_NAMES = {"gaze": "gaze", "vergence": "vergence", "y_L": "tiltL", "y_R": "tiltR", "turn_L": "rollL", "turn_R": "rollR"}
 
 
@@ -674,10 +744,10 @@ def features_of(samples):
 
 def rigid_solution(features, rig):
     """The oracle's answer for one rigid turn per eye, named as in drift-solve.ts."""
-    r = solve(features, rig, free=RIGID)
+    r = solve(features, rig, free=RIGID, bound={"zoom": math.inf})
     order = [r.names.index(n) for n in RIGID_NAMES]
     return {"names": list(RIGID_NAMES.values()), "theta": r.theta[order].tolist(), "cov": r.cov[np.ix_(order, order)].tolist(),
-            "verdict": {RIGID_NAMES[n]: v for n, v in r.verdict.items()}, "inliers": [bool(i) for i in r.inliers], "faults": r.faults}
+            "verdict": {name: r.verdict[n] for n, name in RIGID_NAMES.items()}, "inliers": [bool(i) for i in r.inliers], "faults": r.faults}
 
 
 def cmd_golden(rig, args):
@@ -693,7 +763,7 @@ def cmd_golden(rig, args):
         drift = {}
         for e in EYES:
             x, y, turn = rng.uniform(-5e-3, 5e-3), rng.uniform(-5e-3, 5e-3), rng.uniform(-10e-3, 10e-3)
-            drift[e] = np.array([x, y, turn, turn, 0])
+            drift[e] = np.array([x, y, turn, turn, rng.uniform(-20e-3, 20e-3)])
         features, good = scene(rng, rig, drift, **options)
         for i, f in enumerate(features):     # a feature seen by one eye only
             if i % 11 == 3:
@@ -715,10 +785,13 @@ def main():
     sub.add_parser("table")
     sub.add_parser("synth").add_argument("--trials", type=int, default=40)
     sub.add_parser("capture").add_argument("dirs", nargs="+")
+    kernel = sub.add_parser("kernel")
+    kernel.add_argument("dirs", nargs="+")
+    kernel.add_argument("--zoom", type=float, help="magnification the app assumes, instead of the measured one")
     sub.add_parser("golden").add_argument("file")
     args = p.parse_args()
     rig = Rig() if args.nominal else load_rig(args.store)
-    {"table": cmd_table, "synth": cmd_synth, "capture": cmd_capture, "golden": cmd_golden}[args.command](rig, args)
+    {"table": cmd_table, "synth": cmd_synth, "capture": cmd_capture, "kernel": cmd_kernel, "golden": cmd_golden}[args.command](rig, args)
 
 
 if __name__ == "__main__":

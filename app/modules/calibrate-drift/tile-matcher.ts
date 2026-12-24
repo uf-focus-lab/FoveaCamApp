@@ -9,7 +9,7 @@ import type { Rect, Size } from "core/Geometry";
 import { ConnectorError, connectorError } from "@lib/connector/types";
 import { EYES, type Eye } from "@lib/eyes";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import type { TileMatchAnswer, TileMatchRequest } from "@lib/tile-match";
+import { WIDE_SCALE, type TileMatchAnswer, type TileMatchRequest } from "@lib/tile-match";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
 import { createNeedleScale, createStripScale } from "@orchestrator/match-chain";
@@ -29,8 +29,6 @@ export interface MatcherSeams {
   scale: ScalePipeSeam;
 }
 
-/** Matching px per wide px: fovea detail the wide view cannot show is averaged away, sub-pixel peaks stay. */
-export const WIDE_SCALE = 3;
 /** Wide px kept around a search, beyond the fovea's own half size. */
 const MARGIN = 24;
 const ANSWER_TIMEOUT_MS = 10_000;

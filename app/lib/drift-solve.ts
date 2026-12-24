@@ -137,19 +137,21 @@ const times = (m: number[][], v: number[]): number[] => m.map(row => row.reduce(
 
 // ---- the equations ---------------------------------------------------------------
 
-/** Unknowns: pointing x, pointing y, turn of L, then of R. */
-const N = 6;
+/** Unknowns per eye: pointing x, pointing y, turn, and the error of the fovea's assumed magnification.
+ *  The last is solved so that it bends nothing else; no caller sees it. */
+const K = 4;
+const N = 2 * K;
 /** A pose's own mirror errors: L x, L y, R x, R y. */
 const OWN = 4;
 
 /** `DRIFT_PARAMETERS` from the unknowns. */
 const COMBINE = [
-  [0.5, 0, 0, 0.5, 0, 0],
-  [1, 0, 0, -1, 0, 0],
-  [0, 1, 0, 0, 0, 0],
-  [0, 0, 0, 0, 1, 0],
-  [0, 0, 1, 0, 0, 0],
-  [0, 0, 0, 0, 0, 1],
+  [0.5, 0, 0, 0, 0.5, 0, 0, 0],
+  [1, 0, 0, 0, -1, 0, 0, 0],
+  [0, 1, 0, 0, 0, 0, 0, 0],
+  [0, 0, 0, 0, 0, 1, 0, 0],
+  [0, 0, 1, 0, 0, 0, 0, 0],
+  [0, 0, 0, 0, 0, 0, 1, 0],
 ];
 
 interface Feature {
@@ -164,12 +166,12 @@ interface Row {
   own: number[];
 }
 
-/** The eye's ray at zero drift and its derivative by pointing x, pointing y and turn. */
+/** The eye's ray at zero drift and its derivative by the eye's unknowns. */
 function ray({ angle, offset }: MatchSample) {
   const tx = tan(angle.x), ty = tan(angle.y);
   return {
     n: [tx + offset.x, ty + offset.y] as const,
-    d: [[1 + tx * tx, 0, -ty - offset.y], [0, 1 + ty * ty, tx + offset.x]] as const,
+    d: [[1 + tx * tx, 0, -ty - offset.y, offset.x], [0, 1 + ty * ty, tx + offset.x, offset.y]] as const,
   };
 }
 
@@ -182,7 +184,7 @@ function rowsOf({ wide, seen }: Feature, baselineMm: number, noise: DriftNoise):
       const part = parts[eye];
       if (part === undefined) continue;
       const d = rays[eye]!.d[axis];
-      for (let k = 0; k < 3; k++) a[3 * e + k] = part * d[k]! * s;
+      for (let k = 0; k < K; k++) a[K * e + k] = part * d[k]! * s;
       own[2 * e + axis] = part * d[axis]! * s;
     }
     rows.push({ b: b * s, a, own });
@@ -339,8 +341,8 @@ export function solveDrift(samples: readonly MatchSample[], options: SolveOption
   const residuals = poses.flatMap(({ features }, p) => features.flatMap((feature, f): Residual[] => {
     const { seen, wide } = feature;
     const at = (eye: Eye, d: readonly number[]) => {
-      const { n, d: by } = ray(seen[eye]!), k = eye === "L" ? 0 : 3;
-      return by.map((g, axis) => n[axis]! + g[0]! * d[k]! + g[1]! * d[k + 1]! + g[2]! * d[k + 2]!);
+      const { n, d: by } = ray(seen[eye]!), first = eye === "L" ? 0 : K;
+      return by.map((g, axis) => g.reduce<number>((sum, x, k) => sum + x * d[first + k]!, n[axis]!));
     };
     const error = (eye: Eye, d: readonly number[]): Point2d => ({
       x: seen.L && seen.R ? (at("L", d)[0]! + at("R", d)[0]!) / 2 - wide.x : 0,

@@ -5,6 +5,9 @@
 
 import type { Point2d } from "core/Geometry";
 
+/** Matching px per wide px: fovea detail the wide view cannot show is averaged away, sub-pixel peaks stay. */
+export const WIDE_SCALE = 3;
+
 export interface TileMatchRequest {
   /** Echoed by every answer; a new number starts a new request. */
   epoch: number;
