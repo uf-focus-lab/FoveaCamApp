@@ -17,7 +17,6 @@ export {
   faTelevision,
   faCrosshairs,
   faSatelliteDish,
-  faTowerBroadcast,
   faGears,
   faFlagCheckered,
   faCameraRotate,

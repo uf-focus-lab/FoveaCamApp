@@ -68,7 +68,7 @@ watchEffect(async () => {
   <TitleBar
     :title="title"
     :subtitle="inspector || gallery ? undefined : session"
-    :hide-agent="inspector || gallery"
+    :hide-connector="inspector || gallery"
     @height="(h) => (titleBarHeight = h)"
   >
     <button v-if="gallery" type="button" class="back" @click="backToApp">

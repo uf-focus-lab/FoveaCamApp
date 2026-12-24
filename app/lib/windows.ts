@@ -348,7 +348,7 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     entry: "windows/telemetry.html",
     preload: "profiler",
     sandbox: true,
-    title: "FoveaCam Duo — Telemetry",
+    title: "FoveaCam Duo — Connector",
     bounds: { width: 1060, height: 650, minWidth: 620, minHeight: 400 },
   },
 };

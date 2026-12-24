@@ -24,7 +24,7 @@ import ErrorTray from "../components/ErrorTray.vue";
 import { reportToTray, useSessionStatus } from "@lib/orchestrator/client";
 import TeleCanvasPusher from "../components/telecanvas/Pusher.vue";
 import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
-import { faArrowRotateLeft, faBug, faCamera, faTelevision, faChartLine, faTowerBroadcast } from "./icons";
+import { faArrowRotateLeft, faBug, faCamera, faTelevision, faChartLine } from "./icons";
 import { current_capture } from "../capture";
 import { quickCaptureShortcut } from "@lib/quick-capture-shortcut";
 import RecordButton from "../record/RecordButton.vue";
@@ -96,10 +96,6 @@ function toggleDebug() {
 // below) so this app window keeps pushing its projection in both modes.
 function openTeleCanvas() {
   window.foveaBridge.openTeleCanvasWindow();
-}
-
-function openTelemetry() {
-  window.foveaBridge.openTelemetryWindow();
 }
 
 // Capture preview lives in its own `debug`-class window: the camera icon
@@ -234,9 +230,6 @@ onUnmounted(() => {
     </button>
     <button v-if="!meta?.offline" type="button" class="icon-button" title="Open TeleCanvas window" @click="openTeleCanvas">
       <Icon :icon="faTelevision" />
-    </button>
-    <button type="button" class="icon-button" title="Open Telemetry window" aria-label="Open Telemetry window" @click="openTelemetry">
-      <Icon :icon="faTowerBroadcast" />
     </button>
     <button v-if="!meta?.offline" type="button" class="icon-button" title="Open profiler window" @click="openProfiler">
       <Icon :icon="faChartLine" />

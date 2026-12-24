@@ -1,0 +1,60 @@
+<script setup lang="ts">
+import { computed, ref, useTemplateRef, watch } from "vue";
+import UiPopover from "@src/ui/UiPopover.vue";
+import "@src/ui/native-controls.css";
+import ConnectorPanel from "./ConnectorPanel.vue";
+import { plugGlyph } from "./model";
+import PlugIcon from "./PlugIcon.vue";
+import { useConnectorState } from "./use-connector";
+
+const state = useConnectorState();
+const glyph = computed(() => plugGlyph(state.value));
+const open = ref(false);
+const button = useTemplateRef<HTMLButtonElement>("button");
+const icon = useTemplateRef<HTMLElement>("icon");
+
+const PULSE_MS = 260;
+const stillness = matchMedia("(prefers-reduced-motion: reduce)");
+let pulse: Animation | undefined;
+watch(() => state.value.lastTrafficAt, (at) => {
+  if (!at || stillness.matches || pulse?.playState === "running") return;
+  pulse = icon.value?.animate([{ transform: "scale(1.35)" }, { transform: "none" }], { duration: PULSE_MS, easing: "ease-out" });
+});
+</script>
+
+<template>
+  <span class="connector-item ui-controls native-controls">
+    <button ref="button" type="button" class="connector-button" :class="[state.activity, glyph.mark]"
+      :title="glyph.title" :aria-label="glyph.title">
+      <span ref="icon" class="icon"><PlugIcon :plug="glyph.plug" /></span>
+      <span v-if="glyph.mark === 'count'" class="mark">{{ state.peers.length }}</span>
+      <span v-else-if="glyph.mark === 'fault'" class="mark">!</span>
+      <span v-else-if="glyph.mark === 'dot'" class="mark bare"></span>
+    </button>
+    <UiPopover v-model:open="open" :anchor="button" label="Connector" class="connector-popover">
+      <div class="frame"><ConnectorPanel v-if="open" /></div>
+    </UiPopover>
+  </span>
+</template>
+
+<style scoped>
+.connector-item { display: inline-flex; font-size: 12px; -webkit-app-region: no-drag; }
+.connector-button {
+  position: relative; display: inline-grid; place-items: center; inline-size: 24px; block-size: 24px;
+  margin: 0; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--text-muted); font: inherit; cursor: pointer;
+}
+.connector-button:hover, .connector-button[aria-expanded="true"] { background: var(--tint-2); }
+.connector-button:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: 1px; }
+.connector-button.idle { color: var(--text); }
+.connector-button.active { color: var(--accent-bright); }
+.connector-button.fault { color: var(--danger-text); }
+.icon { display: grid; }
+.mark {
+  position: absolute; inset: -1px -3px auto auto; min-inline-size: 12px; box-sizing: border-box; padding: 0 2px; border-radius: 6px;
+  background: var(--accent); color: white; font: 600 9px/12px var(--ui-mono); text-align: center; pointer-events: none;
+}
+.fault .mark { background: var(--danger); }
+.mark.bare { inset: 1px 0 auto auto; min-inline-size: 7px; block-size: 7px; padding: 0; outline: 1.5px solid var(--bg-chrome); }
+.connector-popover { padding: 0; overflow: hidden; }
+.frame { inline-size: min(620px, 100vw - 10px); block-size: min(520px, 100vh - 56px); }
+</style>

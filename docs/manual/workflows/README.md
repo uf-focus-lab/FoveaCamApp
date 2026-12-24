@@ -12,7 +12,7 @@
 | Scan an optical signal with the mirrors | [MirrorLink](./mirror-link.md) |
 | Record a session or save a still | [Recording and Capture](./recording-and-capture.md) |
 | Review or export saved recordings | [Viewer](./viewer.md) |
-| Connect an external client and inspect messages | [Telemetry](./telemetry.md) |
+| Connect an accessory or another program and inspect what it does | [Connector](./telemetry.md) |
 | Change preferences and manage calibration data | [Settings](./settings.md) |
 
 Start with [Getting Started](../getting-started/README.md) when you connect a rig for the first time.

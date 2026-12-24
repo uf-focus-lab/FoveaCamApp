@@ -7,7 +7,7 @@
 import { computed, inject, onMounted, onUnmounted, ref, watch } from "vue";
 import { demoChromeHeight, demoChromeMode } from "../ui/window-chrome";
 import WindowChrome from "../ui/WindowChrome.vue";
-import AgentSettingsPanel from "./AgentSettingsPanel.vue";
+import ConnectorItem from "../connector/ConnectorItem.vue";
 import { overlay } from "./Overlay.vue";
 
 const props = defineProps<{
@@ -17,7 +17,7 @@ const props = defineProps<{
    *  Default OFF — the title is then part of the draggable chrome, so the
    *  bar stays usable for OS window management. */
   homeButton?: boolean;
-  hideAgent?: boolean;
+  hideConnector?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -44,9 +44,6 @@ function getRect(): Partial<DOMRect> {
 const demoChrome = inject(demoChromeMode, undefined);
 const rect = ref<Partial<DOMRect>>(getRect());
 const fullscreen = ref(false);
-const agentPanelOpen = ref(false);
-const agentEnabled = ref(false);
-let disposeAgentStatus: (() => void) | undefined;
 
 // Base bar height when the Window Controls Overlay reports nothing usable.
 const BASE_HEIGHT = 40;
@@ -111,8 +108,6 @@ function refreshSoon() {
 }
 
 onMounted(() => {
-  window.foveaBridge?.getAgentStatus().then(s => { agentEnabled.value = s.enabled; });
-  disposeAgentStatus = window.foveaBridge?.onAgentStatus(s => { agentEnabled.value = s.enabled; });
   window.addEventListener("resize", onResize);
   (navigator as any).windowControlsOverlay?.addEventListener?.(
     "geometrychange",
@@ -124,7 +119,6 @@ onMounted(() => {
   });
 });
 onUnmounted(() => {
-  disposeAgentStatus?.();
   window.removeEventListener("resize", onResize);
   (navigator as any).windowControlsOverlay?.removeEventListener?.(
     "geometrychange",
@@ -145,10 +139,9 @@ onUnmounted(() => {
     :home-button="!demoChrome && props.homeButton"
     @back-to-home="emit('back-to-home')"
   >
-    <button v-if="!hideAgent" class="agent-toggle" :class="{ enabled: agentEnabled }" title="Agent API settings" aria-label="Agent API settings" :aria-expanded="agentPanelOpen" @click="agentPanelOpen = !agentPanelOpen">Agent {{ agentEnabled ? '●' : '○' }}</button>
+    <ConnectorItem v-if="!hideConnector" />
     <slot />
     <template #overlay>
-      <AgentSettingsPanel v-if="agentPanelOpen" @close="agentPanelOpen = false" />
       <div class="overlay" v-show="overlay?.overlay">
         <component :is="overlay?.overlay" @exit="overlay = null"></component>
       </div>
@@ -162,8 +155,6 @@ onUnmounted(() => {
   top: 0;
   left: 0;
   width: 100%;
-
-  .agent-toggle { font: inherit; font-size: 12px; color: var(--text-dim); background: transparent; border: 1px solid var(--border); border-radius: 4px; padding: 3px 7px; cursor: pointer; &.enabled { color: var(--accent); } }
 
   .overlay {
     position: absolute;

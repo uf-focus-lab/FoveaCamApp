@@ -1,0 +1,83 @@
+import { describe, expect, it } from "vitest";
+import type { ConnectorPeer, ConnectorState, Operation } from "@lib/connector/types";
+import { LOG_CAPACITY } from "@lib/connector/log";
+import {
+  commandGroups, connectUrls, formatDuration, formatElapsed, involves, lastOperationOf, mergeOperations, NO_CONNECTOR, participants, plugGlyph,
+} from "@src/connector/model";
+
+const peer = (name: string, commands: ConnectorPeer["commands"] = []): ConnectorPeer =>
+  ({ name, kind: "strip", address: "10.0.0.2", connectedAt: 0, commands });
+const state = (patch: Partial<ConnectorState>): ConnectorState => ({ ...NO_CONNECTOR, ...patch });
+const on = { ...NO_CONNECTOR.config, enabled: true };
+const urls = ["ws://127.0.0.1:17420/connect"];
+const operation = (seq: number, patch: Partial<Operation> = {}): Operation =>
+  ({ seq, t: seq, who: "strip", command: "mirror-link.capture", args: null, status: "ok", ...patch });
+
+describe("titlebar plug", () => {
+  it("tells the states apart by shape, not only by colour", () => {
+    const shapes = [
+      state({}),
+      state({ config: on, activity: "idle", urls }),
+      state({ config: on, activity: "active", urls, peers: [peer("strip")] }),
+      state({ config: on, activity: "active", urls }),
+      state({ config: on, error: "Port 17420 is already in use" }),
+      state({ config: on, activity: "idle", urls, error: "Port 9 is already in use" }),
+    ].map(plugGlyph);
+    expect(shapes.map(({ plug, mark }) => `${plug} ${mark}`)).toEqual(["hollow none", "solid none", "solid count", "solid dot", "hollow fault", "solid fault"]);
+    expect(shapes.map(({ title }) => title)).toEqual([
+      "Connector · off", `Connector · idle · ${urls[0]}`, `Connector · strip · ${urls[0]}`, `Connector · agent · ${urls[0]}`,
+      "Connector · Port 17420 is already in use", "Connector · Port 9 is already in use",
+    ]);
+  });
+});
+
+describe("connect address", () => {
+  it("splits every listening address around its port, and predicts one while off", () => {
+    expect(connectUrls(state({ urls: ["ws://10.0.0.1:9/connect", ...urls] }))).toEqual([
+      { host: "10.0.0.1", path: "/connect" }, { host: "127.0.0.1", path: "/connect" }]);
+    expect(connectUrls(state({ urls: ["ws://10.0.0.1:5123/connect"], config: { ...on, port: 0 } }))).toEqual([{ host: "10.0.0.1", path: "5123/connect" }]);
+    expect(connectUrls(state({}))).toEqual([{ host: "127.0.0.1", path: "/connect" }]);
+  });
+});
+
+describe("operation log", () => {
+  it("replaces an entry with the same seq and appends the rest in order", () => {
+    const running = operation(2, { status: "running" });
+    const log = mergeOperations([operation(1), running], [operation(3), operation(2)]);
+    expect(log.map(({ seq, status }) => [seq, status])).toEqual([[1, "ok"], [2, "ok"], [3, "ok"]]);
+  });
+
+  it("puts a backlog under pushes that arrived first", () => {
+    const pushed = [operation(2, { status: "ok" }), operation(3)];
+    expect(mergeOperations([operation(1), operation(2, { status: "running" })], pushed).map(({ status }) => status)).toEqual(["ok", "ok", "ok"]);
+  });
+
+  it("keeps the newest entries", () => {
+    const full = Array.from({ length: LOG_CAPACITY }, (_, i) => operation(i + 1));
+    const log = mergeOperations(full, [operation(LOG_CAPACITY + 1)]);
+    expect([log.length, log[0].seq]).toEqual([LOG_CAPACITY, 2]);
+  });
+
+  it("filters by caller or provider, never by a shared prefix", () => {
+    const call = operation(1, { who: "mirror-link", command: "strip.describe" });
+    expect(["mirror-link", "strip", "str"].map(name => involves(call, name))).toEqual([true, true, false]);
+    expect(lastOperationOf([call, operation(2, { who: "agent", command: "agent:execute" })], "strip")).toBe(call);
+    expect(participants(state({ peers: [peer("strip")] }), [call, operation(2, { who: "agent" })])).toEqual(["strip", "mirror-link", "agent"]);
+  });
+
+  it("formats durations", () => {
+    expect([formatDuration(6.4), formatDuration(1234), formatDuration(61_000), formatElapsed(12_900)]).toEqual(["6 ms", "1.2 s", "1:01 m", "12 s"]);
+  });
+});
+
+describe("command groups", () => {
+  it("lists apps before peers and gives the reason a command cannot be called", () => {
+    const groups = commandGroups(state({
+      peers: [peer("strip", [{ name: "describe", unavailable: null, runnable: true, description: "Shown pattern" }]), peer("empty")],
+      apps: [{ name: "mirror-link", commands: [{ name: "capture", unavailable: "The controller is off", runnable: false, description: "One sample" }] }],
+    }));
+    expect(groups.map(({ owner, peer }) => [owner, peer])).toEqual([["mirror-link", false], ["strip", true]]);
+    expect(groups[0].commands[0]).toMatchObject({ id: "mirror-link.capture", available: false, title: "The controller is off" });
+    expect(groups[1].commands[0]).toMatchObject({ id: "strip.describe", available: true, title: "Shown pattern", runnable: true });
+  });
+});

@@ -370,8 +370,8 @@ function openHostedScene(scene, toggle = false) {
 if (generation && window.parent !== window) {
   window.close = () => window.parent.postMessage({ kind: "fovea-demo:close-scene", generation }, location.origin);
 }
+const { installConnectorFixture } = await import("./connector-fixture");
 window.foveaBridge = new Proxy({
-  getAgentStatus: async () => ({ enabled: false }),
   showExportSaveDialog: async (basename, extension) => saveProbe ? `${basename}.${extension}` : null,
   getTeleCanvasTarget: async () => ({ mode: "client", url: "" }),
   onStoreChanged: noop,
@@ -551,6 +551,7 @@ window.foveaBridge = new Proxy({
     window.postMessage("orchestrator:port", "*", [port2]);
   },
 }, { get: (target, key) => target[key] ?? noop });
+installConnectorFixture(window.foveaBridge, null);
 
 const hosted = window.parent !== window && params.has("demoGeneration");
 const { bootWindow } = await import("@src/windows/boot");

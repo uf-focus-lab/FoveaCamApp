@@ -1,27 +1,11 @@
-# Telemetry
+# Connector
 
-Open **Apps → Telemetry**, choose **Telemetry** under **Utilities** in Welcome, or click the broadcast icon in an app's title bar. FoveaCam starts the listener at launch. It continues receiving data when you close the Telemetry window or switch apps.
+Click the plug in any window's title bar and switch the connector on. Copy the address into the accessory's page, such as the strip or the pan-tilt platform. The accessory then appears in the popup, can run the commands listed under the open app, and offers its own. Choose **LAN** when the accessory runs on another device, and switch the connector off when you are done: while it is on, any program that reaches it can control the app. The log at the bottom shows who ran what, how long it took and why it failed; click a row for the details, or open the log in its own window. A command that needs no arguments has a run button. [Connector messages and rules](../../spec/orchestration/connector.md)
 
-## Connect a client
-
-Open **Listener settings** in the Telemetry toolbar. **Port 0** selects an available port at launch. Enter a fixed port when your clients need a stable address. The listener starts on loopback by default. Enable **LAN access** for another device on your network and use the FoveaCam computer's LAN address.
-
-**Trust LAN** is on by default. Any client that reaches the listener can read, publish, or clear telemetry while it is on. Turn it off to require a paired client key, including for clients on the same computer. Telemetry accepts browser clients from any origin in both modes.
-
-Choose **Apply**, then use the link icon to copy the telemetry HTTP and WebSocket base URLs and FoveaCam installation details. For a client on another device, replace `127.0.0.1` in the copied URLs with a LAN address shown in the toolbar. Append the topic to the relevant base URL. The accessory connector and the Agent API share the listener, which runs only while the connector is on.
-
-With **Trust LAN** off, submit a pairing request from the client and open **Clients** in FoveaCam. Compare the fingerprint with the one shown by the client, then choose **Approve**. The client keeps its private key and can reconnect across FoveaCam launches. Choose **Revoke** on an approved client to close its authenticated connections and require a new approval. Current BlinkCode WebUIs that ask for a telemetry token can publish with Trust LAN on. [Telemetry API](../../spec/orchestration/telemetry.md)
-
-## Inspect data
-
-- **Traffic** lists timestamped Rx and Tx items. Filter by direction or search by operation, topic, or peer. Select an item to inspect its origin and retained data. Pause freezes the list while the listener continues receiving.
-- **Topics** shows the retained entries for each topic. Select one to view its latest payload, or choose **History** to browse older entries.
-- **Connections** shows active WebSockets. Select a peer to see its address, topic, connection time, and paired client when available.
-
-History and traffic are bounded and held in memory for the current FoveaCam launch.
+The Agent API and [telemetry](../../spec/orchestration/telemetry.md) use the same address and run only while the connector is on. Turn on **Code** to let an Agent client run JavaScript in the app for this launch, then copy its connection and token with the link beside it.
 
 ## BlinkCode in captures
 
-Enable publishing in the BlinkCode WebUI and check **Topics** for `blinkcode/strip/<serial>`. FoveaCam captures automatically save the latest report for every retained strip topic. Each Checker sample and frozen decoder frame keeps the reports available when FoveaCam requested that frame's metadata. MirrorLink recordings include reports that arrive while recording, including from strips first seen after the recording starts.
+Switch the connector on and enable publishing in the BlinkCode WebUI. FoveaCam captures automatically save the latest report for every retained strip topic. Each Checker sample and frozen decoder frame keeps the reports available when FoveaCam requested that frame's metadata. MirrorLink recordings include reports that arrive while recording, including from strips first seen after the recording starts.
 
 Check the report's timestamp, strip serial, state and confirmation before using it to interpret a frame. These reports describe what BlinkCode observed, and their timestamps are separate from the frame's exposure. [Capture telemetry format](../../spec/orchestration/external-telemetry-consumers.md#blinkcode-strip-pattern)

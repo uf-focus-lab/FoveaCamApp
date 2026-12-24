@@ -33,7 +33,6 @@ import {
   faObjectUngroup,
   faRulerCombined,
   faSatelliteDish,
-  faTowerBroadcast,
 } from "./icons";
 
 const titleBarHeight = ref(0);
@@ -100,9 +99,6 @@ function open(appId: string) {
 function openConfig() {
   window.foveaBridge.openConfigWindow();
 }
-function openTelemetry() {
-  window.foveaBridge.openTelemetryWindow();
-}
 </script>
 
 <template>
@@ -159,9 +155,6 @@ function openTelemetry() {
           @click="open(a.id)"
         >
           <Icon :icon="iconOf[a.id]" /> {{ a.title }}
-        </button>
-        <button style="--color: var(--warn)" @click="openTelemetry">
-          <Icon :icon="faTowerBroadcast" /> Telemetry
         </button>
         <button style="--color: var(--text-muted)" @click="openConfig">
           <Icon :icon="faGears" /> Settings

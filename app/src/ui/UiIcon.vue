@@ -6,10 +6,12 @@ withDefaults(defineProps<{
   size?: number;
 }>(), { size: 14 });
 
-const scanPatterns: Readonly<Record<string, string | undefined>> = {
+const outlinePaths: Readonly<Record<string, string | undefined>> = {
   'pattern-ellipse': 'M17 10a7 4.5 0 1 1-14 0 7 4.5 0 1 1 14 0Z',
   'pattern-triangle': 'M10 4.5 17 15H3Z',
   'pattern-saw': 'M3 14 10 6v8l7-8',
+  'copy': 'M7.5 7h9v10h-9ZM4 13V3h9',
+  'clear-list': 'M3 5h14M3 10h6M3 15h5M12 10.5l5 5M17 10.5l-5 5',
 };
 const lucideNames = new Set(['sun', 'moon', 'unlink', 'monitor', 'sliders']);
 // Lucide outlines normalized to the optical stroke of the Codicon family.
@@ -28,7 +30,7 @@ const outlineStyle = {
     :viewBox="codiconPaths[name] ? '0 0 300 300' : lucideNames.has(name) ? '0 0 24 24' : '0 0 20 20'"
     fill="currentColor" aria-hidden="true" focusable="false">
     <path v-if="codiconPaths[name]" :d="codiconPaths[name]" transform="translate(0 300) scale(1 -1)" />
-    <path v-else-if="scanPatterns[name]" :d="scanPatterns[name]" v-bind="outlineStyle" />
+    <path v-else-if="outlinePaths[name]" :d="outlinePaths[name]" v-bind="outlineStyle" />
     <g v-else-if="name === 'gallery'" v-bind="outlineStyle">
       <rect x="5" y="2.5" width="13" height="12" rx="1.5" />
       <path d="M2 6v10a1.5 1.5 0 0 0 1.5 1.5H15M5 12l4-4 3 3 2-2 4 4" />

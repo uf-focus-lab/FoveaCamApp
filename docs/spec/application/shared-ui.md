@@ -41,6 +41,31 @@ A value written by a command and owned by the session goes through `useLocalEcho
 
 A session republishes a whole field when any part of it changes, and each message arrives as new objects. A view of a large field (MirrorLink's scan geometry, Multi Tracking's `rolling`) reads it through `steadyFields` from `app/src/composables/steady.ts`: equal parts keep their identity, so only the views of the parts that changed render again.
 
+## Connector {#connector}
+
+Source: `app/src/connector/`
+
+`TitleBar.vue` carries one plug button for the [accessory connector](../orchestration/connector.md) and the Agent API. Its tooltip names the state, the accessories and the address.
+
+| State | Plug | Mark |
+| --- | --- | --- |
+| Off | hollow | none |
+| Idle | solid | none |
+| Active, accessories connected | solid, accent | their number |
+| Active, HTTP clients only | solid, accent | dot |
+| Settings refused | hollow, or solid when the old listener stays | red `!` |
+
+The plug pulses once when traffic arrives, unless reduced motion is set.
+
+The popup has a fixed size, so arriving accessories and operations never move its controls. Its parts:
+
+- **Header**: connector switch, scope, address with an editable port, copy. A refused setting returns to its old value and shows the reason. **Code** switches the token-guarded part of the Agent API (JavaScript, patches, hooks) for this launch; changing the scope or port switches it off again.
+- **Accessories**: kind, name, time connected, last operation and its age. A click filters the log.
+- **Commands**: by owner, open sessions first. A struck-through name cannot be called now; its tooltip gives the reason. Only commands that need no arguments have a run button.
+- **Log**: `OperationLog.vue`, also the whole content of the log window. It stays at the newest row until scrolled away. A row expands to its arguments and its result, fault or progress. Clearing empties the view, not the log.
+
+`?connector=disabled|idle|error|agent|one|three|burst` on the virtual page (`app/scripts/virtual-mirror-link`) shows the popup without the app or hardware; add `&view=window` for the log window.
+
 ## Browser demo windows
 
 A demo starts in its document slot. Pointer or keyboard activation gives the root window ownership of its controls. Before activation, a transparent interaction layer catches the first click. When one root is active, other roots visibly prompt for activation. Activating a different root resets the previous root and closes its children.

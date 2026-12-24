@@ -423,8 +423,8 @@ function updateTeleCanvasFromDoc(path, wire) {
     teleCanvasTargetListeners.forEach(listener => listener(next));
   }
 }
+const { installConnectorFixture } = await import('./connector-fixture');
 window.foveaBridge = new Proxy({
-  getAgentStatus: async () => ({ enabled: false }),
   onProbeCameras: watcher => {
     watchers.add(watcher);
     queueMicrotask(() => watcher(connected ? cameras : []));
@@ -465,6 +465,7 @@ window.foveaBridge = new Proxy({
   resolvePath: async (...parts) => parts.join('/'),
   ...profiler?.profilerBridge,
 }, { get: (target, key) => target[key] ?? (String(key).startsWith('on') ? listen : dispose) });
+installConnectorFixture(window.foveaBridge, windowType === 'telemetry' ? 'three' : null);
 
 const { bootWindow } = await import('@src/windows/boot');
 if (windowType === 'welcome') {
@@ -478,8 +479,6 @@ if (windowType === 'welcome') {
   const { default: TeleCanvasWindow } = await import('@src/windows/TeleCanvasWindow.vue');
   bootWindow(TeleCanvasWindow, {}, { demoChrome: 'content' });
 } else if (windowType === 'telemetry') {
-  const { installTelemetryFixture } = await import('./telemetry-fixture');
-  installTelemetryFixture(window.foveaBridge);
   const { default: TelemetryWindow } = await import('@src/windows/TelemetryWindow.vue');
   bootWindow(TelemetryWindow, {}, generation ? { demoChrome: 'content' } : undefined);
 } else if (windowType === 'viewer') {

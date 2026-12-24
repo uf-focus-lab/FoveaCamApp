@@ -1,0 +1,112 @@
+// A bridge that plays the connector hub: `?connector=disabled|idle|error|agent|one|three|burst`,
+// with `&view=window` for the log window. Settings, code access and run buttons answer.
+import type { FoveaBridge } from "../../electron/bridge";
+import type { AgentStatus } from "../../lib/agent/types";
+import { NO_CONNECTOR } from "../../src/connector/model";
+import type { CommandSummary, ConnectorConfig, ConnectorPeer, ConnectorState, Operation } from "../../lib/connector/types";
+
+const SCENARIOS = ["disabled", "idle", "error", "agent", "one", "three", "burst"] as const;
+type Scenario = typeof SCENARIOS[number];
+const command = (name: string, unavailable: string | null = null, runnable = false, description = ""): CommandSummary =>
+  ({ name, unavailable, runnable, description });
+
+const strip: ConnectorPeer = {
+  name: "strip-1", kind: "strip", address: "192.168.1.31", connectedAt: Date.now() - 754_000,
+  commands: [command("describe", null, true, "The pattern now shown"), command("show"), command("randomize", null, true, "Show a new random pattern")],
+};
+const platform: ConnectorPeer = {
+  name: "tristepper", kind: "platform", address: "192.168.1.44", connectedAt: Date.now() - 68_000,
+  commands: [command("moveTo", "Homing"), command("limits", null, true), command("stop", null, true, "Stop every axis now")],
+};
+const bench: ConnectorPeer = {
+  name: "bench-notebook-with-a-long-name", kind: "notebook", address: "192.168.1.50", connectedAt: Date.now() - 4_000, commands: [],
+};
+const apps: ConnectorState["apps"] = [{ name: "mirror-link", commands: [
+  command("startScan", "The controller is off"), command("stopScan", null, true), command("captureSample", "The controller is off"),
+  command("setProfile"), command("steer"), command("configs", null, true),
+] }, { name: "controller", commands: [command("enable"), command("disable", null, true), command("status", null, true)] }];
+
+function sampleOperations(count: number): Operation[] {
+  const start = Date.now() - count * 420;
+  return Array.from({ length: count }, (_, i): Operation => {
+    const base = { seq: i + 1, t: start + i * 420 };
+    if (i === count - 1) return { ...base, who: "mirror-link", command: "tristepper.moveTo", args: { pan: 12.5, tilt: -3 }, status: "running", progress: { pan: 8.1, tilt: -2.2 } };
+    if (i % 17 === 9) return { ...base, who: "strip-1", command: "mirror-link.captureSample", args: { config: "saw-60", label: "p" + i }, status: "error", durationMs: 2, error: { code: "unavailable", message: "The controller is off" } };
+    if (i % 23 === 5) return { ...base, who: "agent", command: "agent:execute", args: { code: "return session.telemetry" }, status: "ok", durationMs: 14, result: { omittedBytes: 18_233 } };
+    return i % 2
+      ? { ...base, who: "strip-1", command: "mirror-link.captureSample", args: { config: "saw-60", pattern: { kind: "random", seed: 4711 + i, leds: 32 } }, status: "ok", durationMs: 180 + i % 40, result: { sample: i, path: `/runs/2026-12-24/saw-60/${i}.fcap` } }
+      : { ...base, who: "mirror-link", command: "strip-1.describe", args: null, status: "ok", durationMs: 6 + i % 5, result: { kind: "random", seed: 4711 + i } };
+  });
+}
+
+function scenarioState(scenario: Scenario): ConnectorState {
+  const config: ConnectorConfig = { enabled: scenario !== "disabled", scope: ["three", "burst"].includes(scenario) ? "lan" : "local", port: 17420 };
+  const peers = { one: [strip], three: [strip, platform, bench], burst: [strip, platform, bench] }[scenario as string] ?? [];
+  const error = scenario === "error" ? "Port 17420 is already in use" : null;
+  return listen({ ...NO_CONNECTOR, config, error, peers, apps, lastTrafficAt: peers.length ? Date.now() : null }, scenario === "agent");
+}
+
+function listen(state: ConnectorState, http = false): ConnectorState {
+  const { config } = state;
+  if (!config.enabled || state.error) return { ...state, activity: "disabled", urls: [], peers: [] };
+  const hosts = config.scope === "lan" ? ["192.168.1.20", "169.254.41.7"] : ["127.0.0.1"];
+  return { ...state, activity: state.peers.length || http ? "active" : "idle", urls: hosts.map(host => `ws://${host}:${config.port}/connect`) };
+}
+
+export function installConnectorFixture(bridge: FoveaBridge, name: string | null) {
+  const scenario = SCENARIOS.find(known => known === name) ?? "disabled";
+  let state = scenarioState(scenario);
+  let agent: AgentStatus = { enabled: false, host: null, port: null, lan: false, connections: 0 };
+  let watching = false;
+  const operations = state.peers.length ? sampleOperations(scenario === "one" ? 5 : 320) : [];
+  const listeners = {
+    state: new Set<(state: ConnectorState) => void>(), log: new Set<(batch: Operation[]) => void>(), agent: new Set<(status: AgentStatus) => void>(),
+  };
+  const subscribe = <T>(set: Set<T>) => (listener: T) => { set.add(listener); return () => { set.delete(listener); }; };
+  const push = (next: ConnectorState) => { state = next; for (const listener of listeners.state) listener(state); return state; };
+  function record(operation: Operation) {
+    operations[operation.seq - 1] = operation;
+    if (watching) for (const listener of listeners.log) listener([operation]);
+    push({ ...state, lastTrafficAt: Date.now() });
+  }
+  function simulate(who: string, command: string, ms: number) {
+    const started: Operation = { seq: operations.length + 1, t: Date.now(), who, command, args: null, status: "running" };
+    record(started);
+    setTimeout(() => record({ ...started, durationMs: ms, ...(command.endsWith("captureSample") && started.seq % 9 === 0
+      ? { status: "error", error: { code: "timeout", message: "No answer within 60000 ms." } }
+      : { status: "ok", result: { seq: started.seq } }) }), ms);
+  }
+  if (scenario === "burst") setInterval(() => simulate("strip-1", "mirror-link.captureSample", 250), 400);
+
+  Object.assign(bridge, {
+    getConnectorState: async () => state,
+    applyConnectorSettings: async patch => {
+      if (patch.port === 1) {
+        push({ ...state, error: "Port 1 is already in use" });
+        throw new Error(state.error!);
+      }
+      agent = { ...agent, enabled: false };
+      return push(listen({ ...state, error: null, config: { ...state.config, ...patch } }));
+    },
+    watchConnectorLog: async on => { watching = on; return on ? [...operations] : []; },
+    exportConnectorLog: async () => true,
+    invokeConnectorCommand: async command => simulate("user", command, 900),
+    onConnectorState: subscribe(listeners.state),
+    onConnectorOperations: subscribe(listeners.log),
+    getAgentStatus: async () => agent,
+    enableAgent: async () => (agent = { ...agent, enabled: true, host: "127.0.0.1", port: state.config.port }),
+    disableAgent: async () => (agent = { ...agent, enabled: false }),
+    copyAgentConnection: async () => {}, // Simulate success without the system clipboard.
+    onAgentStatus: subscribe(listeners.agent),
+  } satisfies Partial<FoveaBridge>);
+}
+
+export async function mountConnectorPreview(query: URLSearchParams) {
+  const noop = () => () => {};
+  window.foveaBridge = new Proxy({}, { get: (target, key) => Reflect.get(target, key) ?? noop }) as FoveaBridge;
+  installConnectorFixture(window.foveaBridge, query.get("connector"));
+  const { bootWindow } = await import("../../src/windows/boot");
+  const { default: root } = query.get("view") === "window"
+    ? await import("../../src/windows/TelemetryWindow.vue") : await import("./ConnectorSamples.vue");
+  bootWindow(root);
+}

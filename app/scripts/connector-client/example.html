@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Connector example</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 12px; font: 13px/1.5 ui-monospace, monospace; }
+  fieldset { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; }
+  input { font: inherit; } input[type=number] { width: 7ch; }
+  output { min-width: 24ch; } pre { height: 40vh; overflow: auto; border: 1px solid; padding: 6px; margin: 0; }
+</style>
+<fieldset><legend>Connector</legend>
+  <input id="url" size="36" value="ws://127.0.0.1:17420/connect" aria-label="URL">
+  <button id="connect">Connect</button>
+</fieldset>
+<fieldset><legend>Strip</legend>
+  <output id="pattern">off</output>
+  <input id="command" size="28" value="mirror-link.captureSample" list="commands" aria-label="Capture command">
+  <datalist id="commands"></datalist>
+  <input id="args" size="24" value="{}" aria-label="Arguments, JSON">
+  <input id="count" type="number" min="1" value="10" aria-label="Patterns">
+  <button id="run">Run</button><button id="cancel" disabled>Stop</button>
+</fieldset>
+<fieldset><legend>Platform</legend>
+  <output id="pose">pan 0.0 tilt 0.0</output>
+</fieldset>
+<pre id="log"></pre>
+<script src="connector-client.js"></script>
+<script>
+  const $ = id => document.getElementById(id);
+  const log = text => { $("log").append(text + "\n"); $("log").scrollTop = $("log").scrollHeight; };
+  const sleep = (ms, signal) => new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener("abort", () => { clearTimeout(timer); reject(signal.reason); }, { once: true });
+  });
+  let strip, platform;
+
+  // The strip: shows a pattern, then asks FoveaCam to capture it.
+  let pattern = null;
+  function showRandom() {
+    pattern = { kind: "random", seed: Math.floor(Math.random() * 2 ** 31), leds: 32 };
+    $("pattern").value = `seed ${pattern.seed}`;
+  }
+  async function capturePatterns(signal) {
+    const command = $("command").value, args = JSON.parse($("args").value);
+    for (let i = 1; i <= $("count").valueAsNumber; i++) {
+      showRandom();
+      const result = await strip.invoke(command, args, { signal, timeoutMs: 30_000, onProgress: value => log(`  ${JSON.stringify(value)}`) });
+      log(`${i} seed ${pattern.seed} -> ${JSON.stringify(result)}`);
+    }
+  }
+
+  // The platform: 20 degrees per second, stoppable.
+  const pose = { pan: 0, tilt: 0 }, range = { pan: [-60, 60], tilt: [-30, 30] };
+  let move = null;
+  const showPose = () => { $("pose").value = `pan ${pose.pan.toFixed(1)} tilt ${pose.tilt.toFixed(1)}`; };
+  async function moveTo(target, { signal, progress }) {
+    for (const axis of ["pan", "tilt"])
+      if (target[axis] < range[axis][0] || target[axis] > range[axis][1])
+        throw { code: "out_of_range", message: `${axis} is limited to ${range[axis].join("..")} degrees` };
+    move = new AbortController();
+    const either = AbortSignal.any([signal, move.signal]);
+    const from = { ...pose }, steps = Math.max(1, Math.ceil(Math.max(Math.abs(target.pan - from.pan), Math.abs(target.tilt - from.tilt))));
+    for (let i = 1; i <= steps; i++) {
+      await sleep(50, either);
+      for (const axis of ["pan", "tilt"]) pose[axis] = from[axis] + (target[axis] - from[axis]) * i / steps;
+      showPose();
+      progress({ ...pose });
+    }
+    return { ...pose };
+  }
+
+  const degrees = { type: "number", description: "degrees" };
+  const nothing = { type: "null" };
+  $("connect").onclick = () => {
+    strip?.close(); platform?.close();
+    strip = FoveaConnector.connect($("url").value, { name: "strip", kind: "strip" });
+    platform = FoveaConnector.connect($("url").value, { name: "platform", kind: "platform" });
+    strip.register({ describe: { description: "The pattern now shown", args: nothing, handler: () => pattern } });
+    platform.register({
+      limits: { description: "Travel of each axis", args: nothing, handler: () => range },
+      stop: { description: "Stop now", args: nothing, handler: () => { move?.abort({ code: "stopped", message: "Stopped by stop()." }); return { ...pose }; } },
+      moveTo: {
+        description: "Move and answer once still",
+        args: { type: "object", properties: { pan: degrees, tilt: degrees }, required: ["pan", "tilt"], additionalProperties: false },
+        handler: moveTo,
+      },
+    });
+    for (const client of [strip, platform]) {
+      client.on("open", () => log(`${client.options.name} connected`));
+      client.on("close", ({ replaced }) => log(`${client.options.name} ${replaced ? "replaced" : "disconnected"}`));
+      client.on("fault", ({ code, message }) => log(`${client.options.name} ${code}: ${message}`));
+    }
+    strip.on("commands", peers => {
+      $("commands").replaceChildren(...peers.flatMap(({ peer, list }) => list.map(({ name }) => new Option("", `${peer}.${name}`))));
+    });
+  };
+
+  let run = null;
+  $("run").onclick = async () => {
+    run = new AbortController();
+    $("run").disabled = true; $("cancel").disabled = false;
+    try { if (!strip) throw { code: "peer_gone", message: "Not connected." }; await capturePatterns(run.signal); }
+    catch ({ code, message }) { log(`${code ?? "failed"}: ${message}`); }
+    finally { $("run").disabled = false; $("cancel").disabled = true; }
+  };
+  $("cancel").onclick = () => run.abort();
+</script>
+</html>
