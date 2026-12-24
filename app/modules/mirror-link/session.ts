@@ -70,7 +70,9 @@ import { clampScanProfileHz, scanMaxHz } from "./scan-controls";
 import { clampAutoVergenceTimeout } from "./vergence-timeout";
 import {
   appliedScan,
+  carryPhase,
   keepWindows,
+  sameTiming,
   eyeScanPlan,
   flownPath,
   nextSlotNs,
@@ -216,7 +218,9 @@ const windowFrom = (v: unknown): [number, number] =>
 const SCAN_PATH_SAMPLES = 48;
 
 /** Live replan throttle: at most one replan per this, latest geometry wins. */
-const REPLACE_INTERVAL_MS = 100;
+const REPLACE_INTERVAL_MS = 33;
+/** An edit is over this long after its last change: the scan then takes its own turns and windows. */
+const SETTLE_MS = 300;
 /** The drawn geometry is published at most 30 times a second. */
 const DRAW_INTERVAL_MS = 33;
 /** A search for a scan's turns shorter than this is not shown. */
@@ -789,18 +793,22 @@ export default function mirrorLinkSession(
       /** The scan as the planner drew it: frame period, sweeps, windows. */
       applied: AppliedScan;
       center: Point2d;
+      /** The phase reference, before the plan's phase and the optical lock. */
+      referenceNs: bigint;
       anchorNs: bigint;
+      /** Flown on the turns of an earlier path, until the edit settles. */
+      keptTurns: boolean;
       timing: TriggeredTiming;
       /** The eye's repeating exposure requests, one per window. */
       requests: number[];
       /** First open of the current requests. */
       settledAtNs: bigint;
       /** The accepted scan before the last replan, restored when the planner refuses the replan. */
-      previous: { plan: EyeScanPlan; applied: AppliedScan; center: Point2d; anchorNs: bigint } | null;
+      previous: Pick<EyeRun, "plan" | "applied" | "center" | "referenceNs" | "anchorNs" | "keptTurns"> | null;
       revision: number;
       startedAtNs: bigint;
     };
-    let run: { id: number; referenceNs: bigint; eyes: Record<Eye, EyeRun> } | null = null;
+    let run: { id: number; eyes: Record<Eye, EyeRun> } | null = null;
     let runIds = 0;
     let revisions = 0;
     /** Labels each phase anchor's exposures for the scan pipes. */
@@ -821,11 +829,11 @@ export default function mirrorLinkSession(
     /** Stream `plan` on `side`: the planner's drawing of it, or the refusal
      *  of a path leaving the mirror's range, which leaves the running program
      *  untouched. */
-    async function playEye(side: Eye, plan: EyeScanPlan, center: Point2d, anchorNs: bigint, accepted: ScanProfile | null):
+    async function playEye(side: Eye, plan: EyeScanPlan, center: Point2d, anchorNs: bigint, accepted: ScanProfile | null, keepTurns = false):
         Promise<{ applied: AppliedScan; refusal: null } | { applied: null; refusal: ScanRefusal }> {
       motion!.lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
       try {
-        const drawn = motion!.lease.scan(side, scanProgram(plan, center), { phaseAnchorNs: anchorNs });
+        const drawn = motion!.lease.scan(side, scanProgram(plan, center, keepTurns), { phaseAnchorNs: anchorNs });
         const timing = side === "L" ? drawn.left : drawn.right;
         if (!timing) throw new Error(`the planner drew no ${side} scan`);
         return { applied: appliedScan(plan, timing, readoutUs(side)), refusal: null };
@@ -838,13 +846,13 @@ export default function mirrorLinkSession(
 
     /** Finds the turns of these eyes' scans off this thread, both at once,
      *  until a stop: `playEye` then answers at once. */
-    async function findTurns(eyes: { side: Eye; plan: EyeScanPlan; center: Point2d }[]): Promise<void> {
+    async function findTurns(eyes: { side: Eye; plan: EyeScanPlan; center: Point2d }[], keepTurns = false): Promise<void> {
       if (!eyes.length) return;
       const stopped = new Promise<void>(resolve => { stopWaiting = resolve; });
       const slow = setTimeout(() => s.telemetry({ scan_preparing: true }), PREPARING_AFTER_MS);
       try {
         await Promise.race([stopped,
-          Promise.all(eyes.map(({ side, plan, center }) => motion!.lease.prepareScan(side, scanProgram(plan, center))))]);
+          Promise.all(eyes.map(({ side, plan, center }) => motion!.lease.prepareScan(side, scanProgram(plan, center, keepTurns))))]);
       } finally {
         stopWaiting = null;
         clearTimeout(slow);
@@ -875,17 +883,19 @@ export default function mirrorLinkSession(
 
     /** Replace the eye's exposures: one repeating trigger per window at its
      *  offset from the phase anchor, from the next slot that can still be met,
-     *  labelled with its window (`slot`) and this anchor (`program`). The
-     *  controller fires a slot only while the eye is on the scan path. */
+     *  labelled with its window (`slot`) and this anchor (`program`). They
+     *  start once the eye is on the scan path, then fire through every later
+     *  edit; new ones take over from the ones they replace. */
     function exposeEye(side: Eye, eye: EyeRun): void {
-      cancelEye(eye);
-      const fromNs = hostNowNs() + EXPOSE_LEAD_NS;
+      const replaced = eye.requests;
+      const fromNs = hostNowNs() + (replaced.length ? 0n : EXPOSE_LEAD_NS);
       const { windows, periodUs } = eye.applied;
       const periodNs = usToNs(periodUs);
       const program = ++exposurePrograms;
       const opens = windows.map(w => nextSlotNs(eye.anchorNs + usToNs(w.tOffsetUs), periodNs, fromNs));
       eye.requests = windows.map((w, slot) =>
-        motion!.lease.expose({ cameras: [side], pulseUs: w.pulseUs, atNs: opens[slot]!, everyUs: periodUs, slot, program }));
+        motion!.lease.expose({ cameras: [side], pulseUs: w.pulseUs, atNs: opens[slot]!, everyUs: periodUs, throughTransfers: true, slot, program }));
+      for (const id of replaced) motion!.lease.cancelExposure(id);
       eye.settledAtNs = opens.reduce((a, b) => (b < a ? b : a));
     }
 
@@ -953,12 +963,12 @@ export default function mirrorLinkSession(
         const eyes = {} as Record<Eye, EyeRun>;
         for (const side of EYES) {
           eyes[side] = {
-            plan: plans[side], ...drawn[side], timing: timings[side], previous: null,
+            plan: plans[side], ...drawn[side], referenceNs, keptTurns: false, timing: timings[side], previous: null,
             requests: [], settledAtNs: 0n, revision: ++revisions, startedAtNs: referenceNs,
           };
           exposeEye(side, eyes[side]);
         }
-        run = { id: ++runIds, referenceNs, eyes };
+        run = { id: ++runIds, eyes };
         scanActive = true;
         syncScanPipes();
         for (const side of EYES) await applyEyeGain(side, plans[side].mode);
@@ -989,11 +999,23 @@ export default function mirrorLinkSession(
       }
     }
 
+    /** A new period carries on from the phase the mirror is at, or joins the
+     *  other eye's when that already runs at it. */
+    function referenceOf(side: Eye, plan: EyeScanPlan, eyes: Record<Eye, EyeRun>): bigint {
+      const eye = eyes[side], other = eyes[side === "L" ? "R" : "L"];
+      if (plan.periodUs === eye.plan.periodUs) return eye.referenceNs;
+      if (plan.periodUs === other.plan.periodUs) return other.referenceNs;
+      const anchorNs = carryPhase(eye.anchorNs, eye.plan.periodUs, plan.periodUs, hostNowNs() + EXPOSE_LEAD_NS);
+      return anchorNs - (anchorFor(side, plan, 0n));
+    }
+
     const pathOf = (plan: EyeScanPlan, center: Point2d) => JSON.stringify([plan.shape, plan.fastest, center]);
 
     /** Replan the eyes whose program changed, re-expose the eyes whose
-     *  windows changed by more than a controller tick; the scan never stops. */
-    async function updateScanNow(): Promise<void> {
+     *  windows changed by more than a controller tick; the scan never stops.
+     *  While an edit goes on the eyes fly the turns last found, exposed as
+     *  before; once it settles they take their own. */
+    async function updateScanNow(editing = true): Promise<void> {
       const t = triple;
       if (!scanActive || !run || !t || !motion) return;
       const current = run;
@@ -1001,10 +1023,10 @@ export default function mirrorLinkSession(
         const plan = planFor(side);
         const center = eyeCenter(side);
         const eye = current.eyes[side];
-        const samePath = pathOf(plan, center) === pathOf(eye.plan, eye.center);
+        const samePath = pathOf(plan, center) === pathOf(eye.plan, eye.center) && (editing || !eye.keptTurns);
         return { side, eye, plan, center, samePath };
       });
-      await findTurns(next.filter(n => !n.samePath));
+      await findTurns(next.filter(n => !n.samePath), editing);
       if (run !== current || stopsPending > 0) return;
       let changed = false;
       for (const { side, eye, plan: searched, center, samePath } of next) {
@@ -1012,7 +1034,8 @@ export default function mirrorLinkSession(
         // is the next replan's.
         const newest = planFor(side);
         const plan = pathOf(newest, eyeCenter(side)) === pathOf(searched, center) ? newest : searched;
-        const anchorNs = anchorFor(side, plan, current.referenceNs);
+        const referenceNs = referenceOf(side, plan, current.eyes);
+        const anchorNs = anchorFor(side, plan, referenceNs);
         const sameProgram = samePath && anchorNs === eye.anchorNs;
         let applied = eye.applied;
         if (sameProgram) {
@@ -1023,16 +1046,19 @@ export default function mirrorLinkSession(
           if (same(plan.profile, eye.plan.profile)) continue;
           applied = appliedScan(plan, eye.applied.timing, readoutUs(side));
         } else {
-          const played = await playEye(side, plan, center, anchorNs, eye.plan.profile);
+          const played = await playEye(side, plan, center, anchorNs, eye.plan.profile, editing);
           setRefusal(side, played.refusal);
           if (played.refusal) {
             drawScanGeometry();
             continue;
           }
           applied = played.applied;
-          eye.previous = { plan: eye.plan, applied: eye.applied, center: eye.center, anchorNs: eye.anchorNs };
+          eye.previous = {
+            plan: eye.plan, applied: eye.applied, center: eye.center,
+            referenceNs: eye.referenceNs, anchorNs: eye.anchorNs, keptTurns: eye.keptTurns,
+          };
         }
-        applied = keepWindows(eye.applied, applied);
+        applied = editing && sameTiming(plan, eye.plan) ? { ...applied, windows: eye.applied.windows } : keepWindows(eye.applied, applied);
         const rewindowed = applied.windows !== eye.applied.windows || anchorNs !== eye.anchorNs;
         let timing = eye.timing;
         const { pulseUs } = applied.windows[0]!;
@@ -1050,7 +1076,10 @@ export default function mirrorLinkSession(
           }
           if (run !== current) return;
         }
-        Object.assign(eye, { plan, applied, center, anchorNs, timing, revision: ++revisions });
+        Object.assign(eye, {
+          plan, applied, center, referenceNs, anchorNs, timing, revision: ++revisions,
+          keptTurns: sameProgram ? eye.keptTurns : editing && !!plan.fastest,
+        });
         if (rewindowed) exposeEye(side, eye);
         changed = true;
       }
@@ -1203,7 +1232,7 @@ export default function mirrorLinkSession(
             const delta = loop.observe(cost);
             if (delta) {
               lockOffsetNs[side] += delta;
-              const anchorNs = anchorFor(side, eye.plan, run!.referenceNs);
+              const anchorNs = anchorFor(side, eye.plan, eye.referenceNs);
               gateNs = BigInt(Number.MAX_SAFE_INTEGER) * 1000n;
               void playEye(side, eye.plan, eye.center, anchorNs, eye.plan.profile).then((played) => {
                 if (!current()) return;
@@ -1238,13 +1267,20 @@ export default function mirrorLinkSession(
       }
     }
 
-    // Coalesce live geometry changes at 10 Hz; latest wins.
+    // Coalesce live geometry changes at 30 Hz; latest wins.
     let replaceTimer: ReturnType<typeof setTimeout> | null = null;
     let replaceQueued = false;
     let lastReplaceAt = -Infinity;
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
 
     function scheduleReplace(): void {
-      if (!scanActive || replaceTimer || replaceQueued) return;
+      if (!scanActive) return;
+      if (settleTimer) clearTimeout(settleTimer);
+      settleTimer = setTimeout(() => {
+        settleTimer = null;
+        void queueScanOp(() => updateScanNow(false));
+      }, SETTLE_MS);
+      if (replaceTimer || replaceQueued) return;
       const wait = Math.max(0, lastReplaceAt + REPLACE_INTERVAL_MS - now());
       replaceTimer = setTimeout(() => {
         replaceTimer = null;
@@ -1258,8 +1294,8 @@ export default function mirrorLinkSession(
     }
 
     function cancelReplace(): void {
-      if (replaceTimer) clearTimeout(replaceTimer);
-      replaceTimer = null;
+      for (const timer of [replaceTimer, settleTimer]) if (timer) clearTimeout(timer);
+      replaceTimer = settleTimer = null;
       replaceQueued = false;
     }
 
@@ -1793,7 +1829,7 @@ export default function mirrorLinkSession(
         period_us: eye.applied.periodUs,
         windows: eye.applied.windows.map(w => ({ t_offset_us: w.tOffsetUs, pulse_us: w.pulseUs })),
         valid_fraction: eye.applied.validFraction,
-        phase_reference_ns: current.referenceNs.toString(),
+        phase_reference_ns: current.eyes[side].referenceNs.toString(),
         phase_anchor_ns: eye.anchorNs.toString(),
         optical_lock_offset_ns: lockOffsetNs[side],
         optical_lock: phaseFeedback[side],

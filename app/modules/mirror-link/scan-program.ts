@@ -9,6 +9,7 @@
 // valid fraction and the drawable offset path.
 // spec: docs/spec/application/mirror-link.md#scan-patterns
 
+import { usToNs } from "@lib/util/time";
 import type { Point2d } from "core/Geometry";
 import type { ScanProgram, ScanTiming, Shape } from "core/Motion";
 import type { ScanMode, ScanProfile, ScanRefusal } from "./contract";
@@ -104,11 +105,12 @@ export function eyeScanPlan(p: ScanProfile): EyeScanPlan {
   };
 }
 
-export function scanProgram(plan: EyeScanPlan, center: Point2d): ScanProgram {
+/** `keepTurns` flies an edit in progress on the turns last found. */
+export function scanProgram(plan: EyeScanPlan, center: Point2d, keepTurns = false): ScanProgram {
   return {
     shape: plan.shape,
     center: { angles: { x: center.x, y: center.y } },
-    ...(plan.fastest ? { fastest: plan.fastest } : {}),
+    ...(plan.fastest ? { fastest: plan.fastest, ...(keepTurns && { keepTurns }) } : {}),
   };
 }
 
@@ -176,6 +178,23 @@ export function keepWindows(previous: AppliedScan, next: AppliedScan): AppliedSc
     previous.windows.every((w, i) => Math.abs(w.tOffsetUs - next.windows[i]!.tOffsetUs) <= TICK_US &&
       Math.abs(w.pulseUs - next.windows[i]!.pulseUs) <= TICK_US);
   return kept ? { ...next, windows: previous.windows } : next;
+}
+
+const PATH_KEYS = ["scan_amp", "scan_ratio", "scan_axis_deg", "zigzag_amp_x", "zigzag_amp_y"] as const;
+
+/** Whether two plans differ only in where the path goes, not in when it is there. */
+export function sameTiming(a: EyeScanPlan, b: EyeScanPlan): boolean {
+  const timing = ({ profile }: EyeScanPlan) => JSON.stringify(profile, (key, value) =>
+    (PATH_KEYS as readonly string[]).includes(key) ? undefined : value);
+  return timing(a) === timing(b);
+}
+
+/** The anchor from which a period of `nextUs` is as far through at `atNs` as
+ *  the one of `previousUs` from `anchorNs`. */
+export function carryPhase(anchorNs: bigint, previousUs: number, nextUs: number, atNs: bigint): bigint {
+  const periodNs = usToNs(previousUs);
+  const into = ((atNs - anchorNs) % periodNs + periodNs) % periodNs;
+  return atNs - into * BigInt(nextUs) / BigInt(previousUs);
 }
 
 const EXACT = { fastest: false, reach: 1, toleranceD: 0, residualD: 0, residualRad: 0 };

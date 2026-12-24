@@ -253,13 +253,22 @@ Start snapshots and arms each camera (§exposure-windows). It then sets
 so linked identical profiles start aligned.
 
 A parameter change is another `scan` call for the changed eye, throttled to one per
-100 ms, with the same reference. A session finishes the change in hand, then takes the
+33 ms. A session finishes the change in hand, then takes the
 newest. The scan never stops for an edit, and the other eye is untouched.
 
 An edit that leaves the exposure windows the same, each within one controller tick
 (50 µs), keeps the eye's exposure requests, camera arming, scan pipe, decoder and
 optical lock. Only an edit that moves a window reissues that eye's requests, and only a
-`Timed` camera is armed again, for a new pulse. Each edit is answered progressively:
+`Timed` camera is armed again, for a new pulse.
+
+A centre, amplitude or axis edit keeps the period, the phase and the exposure windows
+while it goes on: the mirror blends from one path to the next as both run on, and flies
+the turns last found (`keepTurns`). 300 ms after its last change the scan takes its own
+turns and windows, once.
+
+A new period carries on from the phase the mirror is at, so the eye's reference moves. An
+eye whose new period is the other eye's takes that eye's reference instead, so linked
+eyes stay aligned. Each edit is answered progressively:
 
 - The drawn geometry is published at most 30 times a second, the newest always last.
 - A gain edit takes the newest gain when its camera write comes up.
@@ -302,10 +311,12 @@ closes, the stream's own overlap rule. Snake batches closer than that alternate 
 odd batches expose in the next period, the frame period doubles, and a window that would
 still run into the next one's readout ends that much earlier. Each window is one repeating
 exposure request:
-`{cameras: [eye], pulseUs, atNs: next slot of anchor + offset at or after now + 10 ms,
-everyUs: period, slot: window index, program}`, where `program` is new for every phase
-anchor. The controller fires a slot only while that eye is on its path, so
-a replan never exposes a frame on the transition.
+`{cameras: [eye], pulseUs, atNs: next slot of anchor + offset, everyUs: period,
+throughTransfers: true, slot: window index, program}`, where `program` is new for every
+set of requests. The exposures start once the eye is on its path. They then keep firing
+through every edit, and new requests take over from the ones they replace: a frame taken
+while the mirror crosses to a new path is kept, and its record's `residualRad` says how
+far off that path it was.
 
 **Raster stack.** Snake with batches (or with ambient removal) binds a native
 `raster-stack` pipe per eye. It joins the latest exposure of each batch into one
@@ -1004,7 +1015,7 @@ Hardware-gated checks (`docs/spec/controller/rig.md` "MirrorLink scan pass"):
 - **Exposure window.** On a scope, the strobe width matches each window's pulse and
   starts at its offset into the period.
 - **Live edits.** A burst of edits never stops the scan and replans at most once per
-  100 ms.
+  33 ms.
 - **Target drag.** Dragging the target through a running scan keeps both fovea views,
   the decoders and an alternating pair of views going.
 - **Rectify.** A fovea view aimed at a wide-view feature overlays it in orientation and

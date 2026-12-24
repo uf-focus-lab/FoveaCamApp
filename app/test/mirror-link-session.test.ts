@@ -782,6 +782,8 @@ describe("streamed scans", () => {
     await h.tick(400);
     expect(scans.length).toBeGreaterThan(flown + 2);
     close(h.lastScan("L")!.program.center.angles, { x: 0.02, y: 0 });
+    const kept = scans.slice(flown).filter(c => c.eye === "L").map(c => c.program.keepTurns ?? false);
+    expect(kept).toEqual([...kept.slice(1).fill(true), false]);
     expect([exposes.length, cancelled.length, ctl.triggerOn.length, h.alternatingSeam.advertise.mock.calls.length, ctl.workers.length]).toEqual(before);
     expect(h.state.scanPipes).toBe(pipes);
   });
@@ -815,7 +817,7 @@ describe("streamed scans", () => {
     }
   });
 
-  it("replans a live edit without a stop: coalesced, same reference, new exposures", async () => {
+  it("carries a new rate on from the phase the mirror is at: coalesced, new exposures before the old ones go", async () => {
     const h = await harness();
     const start = ctl.hostNs;
     await h.call("startScan");
@@ -827,7 +829,9 @@ describe("streamed scans", () => {
     expect(replans.map(c => c.eye).sort()).toEqual(["L", "R"]);
     for (const c of replans) {
       expect(c.program.shape.periodUs).toBe(Math.round(1e6 / 13));
-      expect(c.phaseAnchorNs).toBe(start + LEAD_NS);
+      // 10 ms from now a frame of the old rate is 180 ms of 200 through.
+      const into = Number(start + 10_000_000n - c.phaseAnchorNs) / 1e6;
+      expect(into / (2 * 1000 / 13)).toBeCloseTo(0.9, 4);
     }
     expect(ctl.triggerOff).toEqual([]);
     expect(h.tele.scan.hz).toBe(13);
