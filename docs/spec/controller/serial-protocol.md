@@ -478,7 +478,7 @@ the Clamp `value`, which is the largest.
 | TxDropped | 7 | Packets dropped since boot, through this burst; `count` is the packets dropped in the burst |
 | LogDropped | 8 | 0; `count` is the LOG lines dropped by the LOG budget |
 | FrameTimeout | 9 | 0; a request was still incomplete 100 ms after its first byte |
-| UsbCount | 10 | The lowest byte count the USB driver gave with no byte left to read |
+| UsbCount | 10 | The byte count the USB driver gave with no byte left to read |
 
 ## Calibration records {#calibration-records}
 
@@ -710,7 +710,8 @@ Motion runs from the tick, so serial traffic never delays a DAC update.
 Receive work per loop pass is bounded in bytes and packets. A pass reads until
 the USB driver returns no byte and never relies on its count of waiting bytes:
 a count that is too low would hold every request back by that many bytes. A
-negative count with nothing left to read proves one and raises UsbCount. Every queue has a
+count other than zero with nothing left to read proves a wrong one, either way,
+and raises UsbCount. Every queue has a
 fixed capacity and answers Full. Transmit never blocks: when the host stops
 reading, replies and pushes are dropped and counted in `tx_dropped` (and
 pushed as TxDropped). The controller buffers at most 8 KiB of replies; the
@@ -749,8 +750,11 @@ link stats) and dropped; corrupted frames and lost replies are counted as
 `rxCorrupted` and `lostReplies`.
 
 A controller that answers late is a broken link. Once a request is unanswered
-for 250 ms, or a motion request passes its deadline, the host reads STATE and
-expects some answer within 250 ms. When none comes for one second, the host
+for 250 ms, or a motion request passes its deadline, the host reads STATE
+every 250 ms, whatever else is pending. When no request is answered within
+250 ms for one second, or five while a STORE request is pending, the host
 sends ENABLE off and closes the link with the reason "the controller answers
 late or not at all"; every pending and later request then fails `closed`.
-ENABLE and STORE requests may take long and do not count.
+One lost or corrupted reply never closes a link that answers. The host logs a
+corrupted reply with its bytes, the size of the read it ended in and the time
+since the read before, at most eight a second.

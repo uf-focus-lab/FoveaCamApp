@@ -38,6 +38,21 @@ Work receive(Port &port, Decoder &decoder, Handler handle) {
   return work;
 }
 
+// Finds a port count that is wrong: what is left after a pass, when the next
+// pass then reads nothing.
+class CountCheck {
+  int left = 0, reported = 0;
+
+public:
+  // The wrong count when it is new, else 0.
+  template <class Port> int check(Port &port, const Work &work) {
+    int wrong = 0;
+    if (!work.bytes && left != reported) wrong = reported = left;
+    left = port.available();
+    return wrong;
+  }
+};
+
 // Drops a frame still incomplete FRAME_TIMEOUT_US after its first byte, so the
 // next one decodes on its own. Bytes that already wait count as arrived.
 class FrameTimer {

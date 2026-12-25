@@ -634,15 +634,17 @@ std::vector<int32_t> faults(Packet::FaultKind kind) {
   return values;
 }
 
-// Requests are answered although the USB driver counts 90 bytes too few.
+// Requests are answered although the USB driver miscounts by 90 bytes.
 void miscounted() {
   discard();
-  Sim::serialUncounted = 90;
-  for (int i = 0; i < 20; i++) CHECK(status(await(get(Protocol::STATE), 5000)) == Status::Ok);
-  run(20'000);
-  CHECK(faults(Packet::FaultKind::UsbCount) == std::vector<int32_t>{-90});
+  for (const int uncounted : {90, -90}) {
+    Sim::serialUncounted = uncounted;
+    for (int i = 0; i < 20; i++) CHECK(status(await(get(Protocol::STATE), 5000)) == Status::Ok);
+    run(20'000);
+    CHECK(faults(Packet::FaultKind::UsbCount) == std::vector<int32_t>{-uncounted});
+  }
   Sim::serialUncounted = 0;
-  std::puts("USB byte count 90 too low: every request answered at once: OK");
+  std::puts("USB byte count 90 too low or too high: every request answered at once: OK");
 }
 
 void cutFrame() {
