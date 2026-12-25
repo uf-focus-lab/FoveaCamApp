@@ -213,6 +213,24 @@ describe("a run", () => {
     expect(states.at(-1)!.grid!.points.filter(p => p.state === "skipped")).toHaveLength(5);
   });
 
+  it("goes back once to what a still light hid", async () => {
+    const { cal, rig, states } = simulate(), match = rig.match;
+    rig.match = async (asks, options, signal) => {
+      const answers = await match(asks, options, signal);
+      if (options.still) return answers;
+      return { L: answers.L.map(a => ({ ...a, frame: a.frame && { ...a.frame, score: 0.4 } })), R: answers.R };
+    };
+    expect(await cal.run({})).toMatchObject({ sampled: 25, skipped: 0, fault: null });
+    expect(states.at(-1)!.grid!.points.every(p => p.state === "sampled" && !p.fault)).toBe(true);
+    expect(states.some(s => s.index === 1 && s.poses > 0)).toBe(true);
+  });
+
+  it("converges on a near scene at the edge of the range by looking a little further in", async () => {
+    const { cal, moves } = simulate({ range: 0.14, inverse: () => 1 / 3000 });
+    expect(await cal.run({})).toMatchObject({ sampled: 25, skipped: 0 });
+    expect(Math.max(...moves.flatMap(m => [m.L.x, -m.L.x, m.R.x, -m.R.x]))).toBeLessThanOrEqual(0.14);
+  });
+
   it("a scene no eye can place leaves nothing to apply", async () => {
     const { cal } = simulate({ blind: () => true });
     expect(await cal.run({})).toMatchObject({ sampled: 0, estimate: null, fault: { code: "drift_unobservable" } });

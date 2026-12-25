@@ -87,6 +87,25 @@ describe("tile-match kernel", () => {
     expect(await k.process({ wide: wideView(), fovea: foveaView(AT) })).toBeNull();
   });
 
+  it("takes out what the fovea shows wherever it looks", async () => {
+    const k = kernel(), ghost = (y: number) => (y > 190 && y < 290 ? 120 : 0);
+    const seen = (at: typeof AT) => {
+      const view = foveaView(at), px = view.mat;
+      for (let i = 0; i < px.length; i++) if (i % 4 < 3) px[i] = Math.min(255, 0.5 * px[i]! + ghost(Math.floor(i / 4 / 480)) * (1 + Math.sin(i / 4 / 3)));
+      return view;
+    };
+    const ask = async (epoch: number, still: boolean, at = AT) => {
+      k.setParams({ request: request({ epoch, still }) });
+      return answer(await k.process({ wide: wideView(), fovea: seen(at) }));
+    };
+    const before = await ask(1, false);
+    for (let i = 0; i < 8; i++) await ask(2 + i, false, { x: 540 + 20 * i, y: 395 + 4 * i });
+    const after = await ask(10, true);
+    expect(after.frame!.score).toBeGreaterThan(before.frame!.score + 0.1);
+    expect(after.tiles.length).toBeGreaterThan(before.tiles.length);
+    expect(after.frame!.at.x).toBeCloseTo(AT.x, 0);
+  });
+
   it("drops an answer whose request was replaced meanwhile", async () => {
     const k = kernel();
     k.setParams({ request: request({ epoch: 1 }) });

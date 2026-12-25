@@ -186,6 +186,7 @@ range. The lease is the marker flow's, without drift; the marker servo stops for
 starts again after it. At each direction:
 
 1. Both eyes aim at one point on that wide ray, at the depth of the last pose (infinity at first).
+   Where converging would take an eye past its range, the point moves in toward the axis.
 2. Both modelled mirrors must stay within 0.1 mrad of the target for 120 ms.
 3. The whole fovea frame is found in the wide view, from infinity to 1 m along the ray and
    ±15 mrad across. A score below 0.5, or a second place within 0.05, is `no_match`.
@@ -195,7 +196,11 @@ starts again after it. At each direction:
 6. The drift is solved again from all poses so far, and published.
 
 Two frames are skipped before each match: they may have been exposed before the mirrors came to
-rest. A pose that fails is skipped with its fault on the map. A switched-off output (`halted`), a
+rest. From the ninth pose on the matcher takes out of each fovea the light that stayed the same
+at every pose (`still`): a bright lamp in the room reaches the sensor past the mirror and lies over the
+image wherever the eye looks. Poses lost to `no_match` or `few_features` get a second look at the end.
+
+A pose that fails is skipped with its fault on the map. A switched-off output (`halted`), a
 lost controller or Stop end the run; what was measured stays. Nothing is written until `applyDrift`.
 
 A `knownRange` (metres, 1 to 1000) is the distance of a target at the center of the wide view. Eight

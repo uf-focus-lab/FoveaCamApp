@@ -21,7 +21,7 @@ class FakeApp:
     def __init__(self):
         self.at, self.moves, self.released = None, [], False
 
-    def aim(self, angles):
+    def aim(self, angles, rest=0):
         self.moves.append(angles)
         return {e: {"x": angles[e][0], "y": angles[e][1]} for e in dsc.EYES}
 

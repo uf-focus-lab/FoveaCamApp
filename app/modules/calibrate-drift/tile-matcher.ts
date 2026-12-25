@@ -104,7 +104,7 @@ export function createTileMatcher(triple: CalibratedTriple, zoom: Record<Eye, nu
   }
 
   /** Each eye's answers to one request; rejects with `no_frames` when a camera or worker stays silent. */
-  function match(asks: Record<Eye, MatchAsk>, options: Pick<TileMatchRequest, "tiles" | "frames" | "skip">, signal: AbortSignal) {
+  function match(asks: Record<Eye, MatchAsk>, options: Pick<TileMatchRequest, "tiles" | "frames" | "skip" | "still">, signal: AbortSignal) {
     const id = ++epoch;
     steer(searchRect([asks.L.look, asks.R.look], half, wide));
     return new Promise<Record<Eye, TileMatchAnswer[]>>((resolve, reject) => {
