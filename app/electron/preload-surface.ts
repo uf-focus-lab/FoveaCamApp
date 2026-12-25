@@ -9,6 +9,8 @@ const DEV_WORKER = "/lib/surface/surface.worker.ts?worker_file&type=module";
 const WORKER = "../workers/surface.worker.js";
 
 export function installSurface(boot: SurfaceBoot = {}) {
+  // The empty document a window has before its page.
+  if (location.protocol === "about:") return;
   const bundled = location.protocol === "file:";
   const worker = new Worker(new URL(bundled ? WORKER : DEV_WORKER, location.href), { type: bundled ? "classic" : "module" });
   worker.postMessage(boot);

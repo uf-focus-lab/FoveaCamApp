@@ -249,6 +249,7 @@ function onDrop(e: DragEvent): void {
       <StreamView
         v-if="!isViewer"
         class="pane-stream"
+        flush
         :feed="shown"
         :other="other ?? lastOther"
         :stages="stages"
@@ -264,6 +265,7 @@ function onDrop(e: DragEvent): void {
       <FrameView
         v-else
         class="pane-stream"
+        flush
         v-bind="mirrored ?? {}"
         :title="noFrameTitle"
         :theme="pane.theme ?? 'gray'"
