@@ -181,8 +181,20 @@ const sharedMemory = () => {
     return -1;
   }
 };
+/** What malloc has handed out and what it keeps of the freed large blocks, in MB;
+ *  RSS counts both. */
+const malloc = () => {
+  try {
+    const summary = execFileSync("/usr/bin/vmmap", ["--summary", String(process.pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    const mb = (text = "0K") => Number.parseFloat(text) * ({ K: 1e-3, M: 1, G: 1e3 }[text.at(-1)!] ?? 0);
+    const field = (row: RegExp, i: number) => mb(summary.split("\n").find((line) => row.test(line))?.replace(row, "").trim().split(/\s+/)[i]);
+    return `${field(/^DefaultMallocZone_\S+/, 5).toFixed(1)} / ${field(/^Malloc Large \(empty\)/i, 1).toFixed(0)}`;
+  } catch {
+    return "–";
+  }
+};
 const resources = () => ({ threads: Testing.threadNames().length, files: openFiles(), shm: sharedMemory(),
-  report: Graph.report().map((row) => row.id).sort().join(), rssMb: Math.round(process.memoryUsage().rss / 1e6) });
+  report: Graph.report().map((row) => row.id).sort().join(), rssMb: Math.round(process.memoryUsage().rss / 1e6), malloc: malloc() });
 
 console.log(`Machine: ${cpus()[0]?.model}, ${cpus().length} cores, load ${loadavg().map((v) => v.toFixed(1)).join(" ")}; node ${process.version}; ${W}×${H} RGBA8, wide ${WIDE_FPS} fps, foveas ${FOVEA_FPS} fps, fake camera ${camW}×${camH}.\n`);
 
@@ -267,7 +279,7 @@ console.log(`### Soak: ${CYCLES} activate/idle cycles\n`);
 const rows: (string | number)[][] = [];
 const record = (cycle: number | string) => {
   const r = resources();
-  rows.push([cycle, r.threads, r.files, r.shm, r.report === idleReport ? "idle" : `${r.report.split(",").length} rows`, r.rssMb]);
+  rows.push([cycle, r.threads, r.files, r.shm, r.report === idleReport ? "idle" : `${r.report.split(",").length} rows`, r.rssMb, r.malloc]);
 };
 record("idle before");
 const totals = new Map<string, number[]>();
@@ -288,7 +300,7 @@ const slope = (points: [number, number][]) => {
   return points.reduce((sum, [at, rss]) => sum + (at - x) * (rss - y), 0) / points.reduce((sum, [at]) => sum + (at - x) ** 2, 0);
 };
 if (settled.length > 2) console.log(`RSS slope over the last two thirds: ${(slope(settled) * 100).toFixed(2)} MB per 100 cycles\n`);
-table(["cycle", "threads", "open files", "SHM descriptors", "Graph.report()", "RSS MB"], rows);
+table(["cycle", "threads", "open files", "SHM descriptors", "Graph.report()", "RSS MB", "malloc live / freed large MB"], rows);
 table(["teardown step", "median ms", "max ms"], [...totals].map(([name, all]) => {
   const sorted = [...all].sort((x, y) => x - y);
   return [name, sorted[sorted.length >> 1]!.toFixed(1), sorted.at(-1)!.toFixed(1)];
