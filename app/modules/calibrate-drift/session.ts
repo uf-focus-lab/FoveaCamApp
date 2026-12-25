@@ -6,7 +6,7 @@
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import type { CalibratedTriple } from "@orchestrator/calibration";
-import { useMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { rawSteering } from "@lib/motion-calibration";
 import { driftBetween, withoutDrift, type EyeDrifts, type PointingDrift } from "@lib/pointing-drift";
 import { foveaPixelOffset } from "@lib/fovea-angle";
@@ -111,6 +111,7 @@ export default function calibrateDriftSession(
     let motion: MotionLease | null = null;
     let session: MotionSession | null = null;
     let saved: EyeDrifts = { L: null, R: null };
+    const motionStatus = createLeaseStatus("calibrate-drift", (motion_status) => s.telemetry({ motion_status }));
     const media = captureAndRecord("calibrate-drift", s, { broker, rawPipes, compress },
       "calibrate-drift: raw stacks, no per-shot mirror pose (no wrap)");
 
@@ -246,6 +247,7 @@ export default function calibrateDriftSession(
       // from the live pose for every newly bound controller.
       session = useMotionLease(scope, {
         owner: "calibrate-drift", triple: t, aim: startDriftServo, adjust: rawSteering,
+        halted: motionStatus.halted,
       });
       motion = session.lease;
       scope.defer(() => {
@@ -262,6 +264,7 @@ export default function calibrateDriftSession(
 
       // Publish the mirror pose and the live derived drift at a modest rate.
       const timer = setInterval(() => {
+        session?.steerable(); // the servo steers on its own: a halt ends here, restarting it
         const c = mirrorPos();
         s.telemetry({
           mirror: c,
@@ -285,6 +288,7 @@ export default function calibrateDriftSession(
       activate: (scope) => activateSession(scope),
       idle() {
         s.resetTelemetry(["ready", "detection", "center_angle", "derived", "mirror", "field"]);
+        motionStatus.set(null);
       },
       commands: {
         async setTargetId({ role, id }) {

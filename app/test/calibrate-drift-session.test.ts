@@ -244,6 +244,17 @@ describe("calibrate-drift with a stored drift", () => {
     expect(right.y).toBeCloseTo(want.right.y, 12);
   });
 
+  it("shows halted while the mirror output is off and restarts the servo once it returns", async () => {
+    const { tele } = setup();
+    await settle();
+    await node.operator(false);
+    await vi.waitFor(() => expect(tele.motion_status).toMatchObject({ kind: "halted", text: "halted" }));
+    ctl.servoMotion = null;
+    await node.operator(true);
+    await vi.waitFor(() => expect(tele.motion_status).toBeNull());
+    expect(ctl.servoMotion).not.toBeNull();
+  });
+
   it("the servo steers the session's lease in own angles on drift-free steering", async () => {
     const h = setup();
     await settle();

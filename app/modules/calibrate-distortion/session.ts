@@ -12,7 +12,7 @@
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
-import { useMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
 import { modelledVolts } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
@@ -67,6 +67,7 @@ export default function calibrateDistortionSession(
     let trackers: Record<Role, MarkerTracker> | null = null;
     let motion: MotionSession | null = null;
     let centerAngle: Point2d | null = null;
+    const motionStatus = createLeaseStatus("calibrate-distortion", (motion_status) => s.telemetry({ motion_status }));
 
     // Recording — the raw L/C/R sensor streams (advert-verbatim).
     const recording = createRawRecording({
@@ -231,7 +232,7 @@ export default function calibrateDistortionSession(
       // Park at origin until the first center detection retargets the mirrors.
       motion = useMotionLease(scope, {
         owner: "calibrate-distortion", from: nodeId.detect(t.leases.C.camera.serial), triple: t, aim: pushTarget,
-        refused: (refused) => s.telemetry({ refused }),
+        refused: (refused) => s.telemetry({ refused }), halted: motionStatus.halted,
       });
       scope.defer(() => {
         motion = null;
@@ -294,6 +295,7 @@ export default function calibrateDistortionSession(
       idle() {
         centerAngle = null;
         s.resetTelemetry(["ready", "detection", "projection", "mirror"]);
+        motionStatus.set(null);
       },
       commands: {
         async setTargetId({ role, id }) {

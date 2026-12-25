@@ -164,6 +164,14 @@ describe("calibrate-extrinsic actuation", () => {
     expect((h.servo!.motion as MotionLease).owner).toBe("calibrate-extrinsic");
   });
 
+  it("shows halted while the mirror output is off", async () => {
+    const { telemetry } = await setup();
+    await node.operator(false);
+    await vi.waitFor(() => expect(telemetry.motion_status).toMatchObject({ kind: "halted", text: "halted" }));
+    await node.operator(true);
+    await vi.waitFor(() => expect(telemetry.motion_status).toBeNull());
+  });
+
   it("pairs each eye's frame with the modelled pose at the middle of its exposure", async () => {
     const { call } = await setup();
     motion.poseAt.mockImplementation((t: bigint | number) =>

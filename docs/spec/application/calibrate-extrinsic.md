@@ -24,7 +24,7 @@ handlers that change `step` also call it directly):
   regressions being fitted.
 
 `telemetry.mirror` is the modelled mirror pose (`poseAt(now)`), published every 100 ms
-when it changed.
+when it changed. `telemetry.motion_status` reads `halted` while the mirror output is off.
 
 This tool deliberately does NOT use `leaseCalibratedTriple()` — that requires EXISTING
 extrinsic data, which is exactly what this tool produces. It uses role-matched cameras

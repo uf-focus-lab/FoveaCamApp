@@ -7,7 +7,7 @@ import type { Motion } from "core/Motion";
 import { MotionNode, setMotionNodeForTest } from "@orchestrator/motion-node";
 import { setActiveController } from "@orchestrator/controller";
 import { makeFakeDevice, makeFakeMotion, settle, type FakeMotion } from "./helpers/fake-device";
-import { Channel } from "@lib/orchestrator/protocol";
+import { Channel, topic } from "@lib/orchestrator/protocol";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import type { UndistortPipeSeam } from "@orchestrator/undistort-pipe";
 import { createEndpointPair, flush } from "./fake-endpoint";
@@ -146,6 +146,28 @@ it("publishes each eye's latest fit to its projection pipe and rejects fits fini
     `detach ${rhs}`, `unadvertise ${rhs}`, `detach ${lhs}`, `unadvertise ${lhs}`,
     "release L", "release C", "release R",
   ]);
+});
+
+it("shows halted while the mirror output is off, until the next center detection after it returns", async () => {
+  setupTriple();
+  const session = calibrateDistortionSession(broker as never, {} as never, seam(), vi.fn(() => true));
+  const [a, b] = createEndpointPair();
+  const tele: Record<string, any> = {};
+  new Channel(b).on(topic.telemetry("calibrate-distortion"), patch => Object.assign(tele, patch));
+  const ch = new Channel(a);
+  session.attach(ch);
+  session.subscribe(ch);
+  await settle();
+  h.fit.mockReturnValue(new Float64Array(9));
+  await node.operator(false);
+  await settle();
+  expect(tele.motion_status).toMatchObject({ kind: "halted", text: "halted" });
+  await node.operator(true);
+  h.detect.C();
+  await settle();
+  expect(tele.motion_status).toBeNull();
+  session.unsubscribe(ch);
+  await session.drained();
 });
 
 it("follows the center marker's angle once calibrated, origin volts when it is lost", async () => {

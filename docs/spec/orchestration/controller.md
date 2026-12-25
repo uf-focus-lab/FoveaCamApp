@@ -742,7 +742,8 @@ While the mirror output is off a session sends no target and shows `halted`; the
 first steering step after the output returns sends every target again. `follow`
 and `steerable()` apply the rule, `halted(on)` reports it, and a session's
 `LeaseStatus` keeps `halted` over every other status until the halt ends. Trigger
-sync stays in free-run until then, so the fovea views keep streaming.
+sync stays in free-run until then, so the fovea views keep streaming. Drift's
+servo restarts from the live pose; Extrinsic, on its own lease, only shows it.
 
 ## PID node {#pid-node}
 

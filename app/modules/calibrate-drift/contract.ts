@@ -15,6 +15,7 @@ import {
 } from "@lib/orchestrator/pid-override-contract";
 import type { Point2d } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
+import type { StatusView } from "@lib/motion-status";
 import type { EyeDrifts } from "@lib/pointing-drift";
 import { captureCommands, captureTelemetry, recordingCommands, recordingTelemetry } from "@lib/orchestrator/contracts";
 
@@ -42,6 +43,8 @@ export const calibrateDrift = defineContract({
     servoGain: 0.5,
   },
   telemetry: {
+    /** `halted` while the mirror output is off. */
+    motion_status: null as StatusView | null,
     ready: false as boolean,
     detection: { L: null, C: null, R: null } as Record<"L" | "C" | "R", DetectionView>,
     /** Wide-camera angle the center tracker currently sees (drives the

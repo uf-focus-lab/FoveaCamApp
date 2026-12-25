@@ -139,6 +139,8 @@ own angle and the kernel alone converts it to volts. The servo runs in own angle
 - `telemetry.mirror` is that raw own angle per eye, `telemetry.field` half the wide camera's
   angular field (the largest own angle of its frame corners), the pads' extent.
 - Pad drags pin the servo output in own angles; the renderer shows degrees.
+- `telemetry.motion_status` reads `halted` while the mirror output is off, in Drift and in
+  Distortion ([shared rule](../orchestration/controller.md#motion-session)); both fovea views show it.
 
 With the mirrors on the markers, Update re-derives the stored drift. Update and Clear also hand
 both eyes' Steering (the triple's fits and magnification, the new drift; ID = each camera's

@@ -15,6 +15,7 @@ import {
 } from "@lib/orchestrator/pid-override-contract";
 import type { Point2d, Point3d, Size } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
+import type { StatusView } from "@lib/motion-status";
 import { captureCommands, captureTelemetry, recordingCommands, recordingTelemetry } from "@lib/orchestrator/contracts";
 import type { EyeRefusals } from "@lib/mirror-refusal";
 
@@ -94,6 +95,8 @@ export const calibrateExtrinsic = defineContract({
   telemetry: {
     /** Refused mirror target per eye, until the next accepted follow. */
     refused: { L: null, R: null } as EyeRefusals,
+    /** `halted` while the mirror output is off. */
+    motion_status: null as StatusView | null,
     ready: false as boolean,
     detection: { L: null, C: null, R: null } as Record<"L" | "C" | "R", DetectionView>,
     /** Per-role detection FRESHNESS: false once a

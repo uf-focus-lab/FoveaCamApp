@@ -18,7 +18,7 @@ import {
 } from "@orchestrator/calibration";
 import { identityCalibration } from "@lib/motion-calibration";
 import { modelledVolts, motionNode, type MotionLease } from "@orchestrator/motion-node";
-import { followWithRefusals } from "@orchestrator/motion-session";
+import { createLeaseStatus, followWithRefusals } from "@orchestrator/motion-session";
 import { hostNowNs } from "@orchestrator/time-align";
 import { report } from "@orchestrator/diagnostics";
 import { startServo, type MarkerTracker, type Servo } from "@orchestrator/marker-tracker";
@@ -248,6 +248,7 @@ export default function calibrateExtrinsicSession(
     }
 
     const refusals = followWithRefusals("calibrate-extrinsic", (refused) => s.telemetry({ refused }));
+    const motionStatus = createLeaseStatus("calibrate-extrinsic", (motion_status) => s.telemetry({ motion_status }));
 
     function follow(target: { l: Pos; r: Pos }): void {
       if (motion && motionNode().connected) refusals.follow(motion, "both", { volts: [target.l, target.r] });
@@ -475,6 +476,7 @@ export default function calibrateExtrinsicSession(
         let lastSent = "";
         const ticker = setInterval(() => {
           calibrate();
+          motionStatus.halted(!motionNode().actuationPermitted);
           const mirror = motion && motionNode().connected ? mirrorPose(motion.poseAt(hostNowNs())) : null;
           const key = mirror
             ? `${mirror.left.x},${mirror.left.y},${mirror.right.x},${mirror.right.y}`
@@ -600,6 +602,7 @@ export default function calibrateExtrinsicSession(
         fit = null;
         sequence.reset();
         refusals.reset();
+        motionStatus.set(null);
         s.resetTelemetry([
           "ready",
           "detection",
