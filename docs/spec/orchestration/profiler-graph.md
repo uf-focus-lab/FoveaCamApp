@@ -141,7 +141,8 @@ steady time minus the device timestamp when the pipe took the newest frame, mete
 for stamps within 60 s of the host clock; the title gives the maximum of the trailing
 10 s. A stream view's inspector shows the same age when the canvas first shows the frame.
 What was not measured reads `—`, with the reason in its title. A producer the graph
-reports as `parked` says so and is never stalled: no consumer asks for its frames.
+reports as `parked` says so and is never stalled: no consumer asks for its frames. One that is asked and
+made none since the last sample is `stalled`; a gap over twice the period only turns amber.
 
 The System tab counts instance exits, the un-acked ones first and on the tab itself, then by outcome with the step that failed
 ([exit history](../application/windows.md#exit-history)).

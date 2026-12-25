@@ -8,6 +8,7 @@ import type { WorkloadSnapshot } from "@lib/orchestrator/contracts";
 import {
   ageTitle,
   inOrder,
+  shortName,
   sortedNames,
   stateOf,
   UTILIZATION_HIGH,
@@ -253,7 +254,10 @@ describe("the workloads table", () => {
 
   it("says a producer is parked, never stalled, however long its gap grows", () => {
     const quiet = { outputs: { shm: { count: 100, ratePerSec: 50, maxIntervalMs: 60_000 } } };
-    expect(stateOf(row(quiet))).toBe("stalled");
+    const since = { w: snap({ ...quiet, window: { startedAt: 0, snapshotAt: 0, uptimeMs: 1 } }) }, now = { w: snap({ ...quiet, window: { startedAt: 0, snapshotAt: 1000, uptimeMs: 1001 } }) };
+    expect(stateOf(workloadRows(now, since)[0]!)).toBe("stalled");
+    expect(row(quiet)).toMatchObject({ stalled: true });
+    expect(stateOf(row(quiet)), "one long gap, frames coming again").toBe("running");
     const parked = row(quiet, ["w"]);
     expect(stateOf(parked)).toBe("parked");
     expect(parked.outputs[0]!.stalled).toBe(false);
@@ -261,8 +265,14 @@ describe("the workloads table", () => {
   });
 
   it("tells a missing timestamp from a producer that makes nothing", () => {
-    expect(ageTitle(row({ dispatch: dispatch(3, 1) }))).toContain("stamp is not on the host's clock");
+    expect(ageTitle(row({ dispatch: { ...dispatch(3, 1), ring: { count: 3, bytes: 30, ms: 1 } } }))).toContain("stamp is not on the host's clock");
+    expect(ageTitle(row({ dispatch: dispatch(3, 1) }))).toContain("enter a ring");
     expect(ageTitle(row({}))).toContain("No frame");
+  });
+
+  it("keeps the camera and the end of a long path", () => {
+    expect(["camera/24155467/undistort/slice/scope-strip/scale/match", "camera/24155467/convert", "stereo/scope/heatmap/view"].map(shortName))
+      .toEqual([{ head: "24155467/…/scale/", tail: "match" }, { head: "24155467/", tail: "convert" }, { head: "stereo/…/heatmap/", tail: "view" }]);
   });
 
   it("holds its order while the numbers move, and puts new producers last", () => {

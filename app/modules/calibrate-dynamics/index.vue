@@ -331,7 +331,7 @@ function exportDraft() {
         </div>
       </section>
       <p class="message" :class="{ error: messageIsError }" :role="messageIsError ? 'alert' : undefined" :title="message">
-        <StateGlyph :class="{ hidden: !message }" :state="messageIsError ? 'fault' : 'pending'" :size="12" />{{ message }}</p>
+        <StateGlyph :class="{ hidden: !message }" :state="messageIsError ? 'fault' : startBlocked && !running ? 'idle' : 'pending'" :size="12" />{{ message }}</p>
       <div class="stage" :class="{ sim }">
         <AimPicture v-if="viewing === 'aim'" :session="session" :picture="telemetry.aim" :eyes="eyes" :auto="auto" :frozen="!!telemetry.cut" />
         <PatternPicture v-else-if="viewing === 'pattern'" :session="session" :picture="telemetry.pattern" :eyes="eyes"

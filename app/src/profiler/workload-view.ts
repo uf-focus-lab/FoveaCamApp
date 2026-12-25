@@ -219,7 +219,7 @@ export function workloadRows(
 // ---- the table ---------------------------------------------------------------
 
 export const stateOf = (row: WorkloadRow): "saturated" | "stalled" | "parked" | "running" =>
-  row.utilization >= UTILIZATION_HIGH ? "saturated" : row.parked ? "parked" : row.stalled ? "stalled" : "running";
+  row.utilization >= UTILIZATION_HIGH ? "saturated" : row.parked ? "parked" : [...row.inputs, ...row.outputs].some((s) => s.stalled && s.ratePerSec === 0) ? "stalled" : "running";
 
 const sum = (row: WorkloadRow, what: "count" | "bytes") => row.dispatch?.copies.reduce((total, copy) => total + copy[what], 0) ?? -1;
 const fastest = (streams: readonly WorkloadCounterRow[]) => Math.max(-1, ...streams.map((s) => s.ratePerSec));
@@ -228,17 +228,17 @@ const STATES = ["running", "parked", "stalled", "saturated"];
 /** Heading, title and what a click sorts by. */
 export const WORKLOAD_COLUMNS = [
   { id: "name", label: "producer", title: "The graph node, which also names its thread", key: (w: WorkloadRow) => w.name },
-  { id: "state", label: "state", title: "parked: no consumer asks for frames · stalled: a gap over twice the period · saturated: busy and dispatch take 90 % of the thread", key: (w: WorkloadRow) => STATES.indexOf(stateOf(w)) },
+  { id: "state", label: "state", title: "parked: no consumer asks for frames · stalled: frames are asked for and none came since the last sample · saturated: busy and dispatch take 90 % of the thread", key: (w: WorkloadRow) => STATES.indexOf(stateOf(w)) },
   { id: "in", label: "in Hz", title: "Fastest input", key: (w: WorkloadRow) => fastest(w.inputs) },
   { id: "out", label: "out Hz", title: "Fastest output", key: (w: WorkloadRow) => fastest(w.outputs) },
-  { id: "gap", label: "gap ms", title: "Longest wait between two frames in the last 10 s", key: (w: WorkloadRow) => w.maxIntervalMs ?? -1 },
+  { id: "gap", label: "gap ms", title: "Longest wait between two frames in the last 10 s · amber: over twice the period", key: (w: WorkloadRow) => w.maxIntervalMs ?? -1 },
   { id: "load", label: "load", title: "Share of the thread's time taken: busy, then dispatch", key: (w: WorkloadRow) => w.utilization },
   { id: "busy", label: "busy %", title: "Its own work, without handing frames out", key: (w: WorkloadRow) => w.busy },
-  { id: "dispatch", label: "disp. %", title: "Handing frames to its consumers: copies, and waiting on a full queue", key: (w: WorkloadRow) => w.dispatching },
+  { id: "dispatch", label: "disp %", title: "Handing frames to its consumers: copies, and waiting on a full queue", key: (w: WorkloadRow) => w.dispatching },
   { id: "copies", label: "copies", title: "Copies made of each frame", key: (w: WorkloadRow) => sum(w, "count") },
   { id: "megabytes", label: "MB", title: "Megabytes copied for each frame, all copies together", key: (w: WorkloadRow) => sum(w, "bytes") },
   { id: "age", label: "age ms", title: "From the sensor's stamp to the pipe taking the newest frame", key: (w: WorkloadRow) => w.frameAge?.lastMs ?? -Infinity },
-  { id: "drops", label: "drops/s", title: "Frames dropped each second", key: (w: WorkloadRow) => w.drops.ratePerSec },
+  { id: "drops", label: "drops", title: "Frames dropped each second", key: (w: WorkloadRow) => w.drops.ratePerSec },
 ] as const;
 export type WorkloadColumn = (typeof WORKLOAD_COLUMNS)[number]["id"];
 
@@ -260,6 +260,14 @@ export function inOrder(rows: readonly WorkloadRow[], order: readonly string[]):
 export const streamsTitle = (streams: readonly WorkloadCounterRow[]): string =>
   streams.map((s) => `${s.name}: ${s.ratePerSec.toFixed(1)} Hz · ${s.count.toLocaleString()} in all · longest gap ${s.maxIntervalMs.toFixed(1)} ms`).join("\n") || "None";
 
+/** The camera and the end of a node's path, which tell producers apart; `tail` is never clipped. */
+export function shortName(name: string): { head: string; tail: string } {
+  const path = name.replace(/^camera\//, "").split("/");
+  const short = path.length > 3 ? [path[0]!, "…", ...path.slice(-2)] : path;
+  const tail = short.pop()!;
+  return { head: short.map((part) => `${part}/`).join(""), tail };
+}
+
 const NO_FRAMES = "No frame handed out since the last sample";
 const whyNoFrames = (row: WorkloadRow) => (row.parked ? "Parked: no consumer asks for frames" : NO_FRAMES);
 export const dispatchTitle = (row: WorkloadRow): string => !row.dispatch ? whyNoFrames(row) : [
@@ -272,4 +280,5 @@ export const copiesTitle = (row: WorkloadRow): string => !row.dispatch ? whyNoFr
   : row.dispatch.copies.map((c) => `${c.count.toFixed(1)} copies per frame ${COPY[c.to]}: ${(c.bytes / 1e6).toFixed(1)} MB, ${c.ms.toFixed(2)} ms`).join("\n") || "Copied nowhere";
 
 export const ageTitle = (row: WorkloadRow): string => row.frameAge ? `Longest in 10 s: ${row.frameAge.maxMs.toFixed(1)} ms`
-  : row.dispatch ? "Frames arrive, but their stamp is not on the host's clock" : whyNoFrames(row);
+  : !row.dispatch ? whyNoFrames(row)
+  : row.dispatch.copies.some((c) => c.to === "ring") ? "Frames arrive, but their stamp is not on the host's clock" : "Measured where frames enter a ring; none of these do";

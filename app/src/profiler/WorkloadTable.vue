@@ -2,7 +2,7 @@
      spec: docs/spec/orchestration/profiler-graph.md#workloads -->
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { ageTitle, copiesTitle, dispatchTitle, inOrder, sortedNames, stateOf, streamsTitle, WORKLOAD_COLUMNS, type WorkloadColumn, type WorkloadRow } from "./workload-view";
+import { ageTitle, copiesTitle, dispatchTitle, inOrder, shortName, sortedNames, stateOf, streamsTitle, WORKLOAD_COLUMNS, type WorkloadColumn, type WorkloadRow } from "./workload-view";
 
 const props = defineProps<{ rows: WorkloadRow[] }>();
 
@@ -20,7 +20,7 @@ const rate = (row: WorkloadRow, side: "inputs" | "outputs") => row[side].length 
 </script>
 
 <template>
-  <table class="workloads">
+  <div class="scroll"><table class="workloads">
     <thead>
       <tr>
         <th v-for="c in WORKLOAD_COLUMNS" :key="c.id" :class="c.id" :title="c.title" :aria-sort="sort.by === c.id ? (sort.down ? 'descending' : 'ascending') : undefined">
@@ -30,13 +30,13 @@ const rate = (row: WorkloadRow, side: "inputs" | "outputs") => row[side].length 
     </thead>
     <tbody>
       <tr v-for="w in shown" :key="w.name" :class="stateOf(w)">
-        <td class="name" :title="`${w.name}\nThread ${w.name}`"><bdi>{{ w.name }}</bdi></td>
+        <td class="name" :title="`${w.name}\nThread ${w.name}`"><span class="path"><span class="head">{{ shortName(w.name).head }}</span><span>{{ shortName(w.name).tail }}</span></span></td>
         <td class="state">{{ stateOf(w) }}</td>
         <td class="in" :title="streamsTitle(w.inputs)">{{ w.parked ? "—" : rate(w, "inputs") }}</td>
         <td class="out" :title="streamsTitle(w.outputs)">{{ w.parked ? "—" : rate(w, "outputs") }}</td>
         <td class="gap" :class="{ stall: w.stalled }" :title="streamsTitle([...w.inputs, ...w.outputs])">{{ w.parked ? "—" : num(w.maxIntervalMs) }}</td>
         <td class="load"><span class="track" aria-hidden="true"><i class="busy" :style="{ inlineSize: percent(w.busy) + '%' }" /><i class="handing" :style="{ inlineSize: percent(w.dispatching) + '%' }" /></span></td>
-        <td class="busy" :title="w.interval ? 'Since the last sample' : 'Since it started'">{{ percent(w.busy) }}</td>
+        <td class="busy" :title="w.interval ? 'Since the last sample' : 'Since it started'">{{ w.parked ? "—" : percent(w.busy) }}</td>
         <td class="dispatch" :title="dispatchTitle(w)">{{ w.dispatch ? percent(w.dispatching) : "—" }}</td>
         <td class="copies" :title="copiesTitle(w)">{{ w.dispatch ? num(w.dispatch.copies.reduce((sum, c) => sum + c.count, 0)) : "—" }}</td>
         <td class="megabytes" :title="copiesTitle(w)">{{ w.dispatch ? num(w.dispatch.copies.reduce((sum, c) => sum + c.bytes, 0) / 1e6) : "—" }}</td>
@@ -44,24 +44,30 @@ const rate = (row: WorkloadRow, side: "inputs" | "outputs") => row[side].length 
         <td class="drops" :title="w.drops.byReason.map(d => `${d.reason} ${d.count.toLocaleString()}`).join('\n') || 'No drops'">{{ num(w.drops.ratePerSec) }}</td>
       </tr>
     </tbody>
-  </table>
+  </table></div>
 </template>
 
 <style scoped>
-.workloads { inline-size: 100%; table-layout: fixed; border-collapse: collapse; font-size: .78rem; font-variant-numeric: tabular-nums; }
-th, td { padding: 0 8px 0 0; block-size: 22px; text-align: end; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-block-end: 1px solid var(--bg-panel-alt); box-sizing: border-box; }
-th { padding: 0; inline-size: 9ch; color: var(--text-muted); font-weight: 500; }
-th button { inline-size: 100%; block-size: 22px; padding: 0 8px 0 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
+.scroll { container-type: inline-size; }
+.workloads { inline-size: 100%; table-layout: fixed; border-collapse: collapse; font-size: .72rem; font-variant-numeric: tabular-nums; }
+th, td { padding: 0 1.2ch 0 0; block-size: 22px; text-align: end; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-block-end: 1px solid var(--bg-panel-alt); box-sizing: border-box; }
+th { padding: 0; inline-size: 7.6ch; color: var(--text-muted); font-weight: 500; }
+th button { position: relative; inline-size: 100%; block-size: 22px; padding: 0 1.2ch 0 0; border: 0; background: none; color: inherit; font: inherit; text-align: inherit; cursor: pointer; }
 th button:hover, th[aria-sort] { color: var(--text-strong); }
 th button:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: -2px; }
-.arrow { display: inline-block; inline-size: 1.4ch; text-align: end; }
+.arrow { position: absolute; inset-inline-end: 0; }
 th.name { inline-size: auto; }
+th.gap { inline-size: 9ch; }
+th.busy, th.copies { inline-size: 7.4ch; }
+th.megabytes { inline-size: 6ch; }
 .name, .state { text-align: start; }
-.arrow:empty { display: inline-block; }
-td.name { color: var(--text-strong); direction: rtl; }
-th.state { inline-size: 10ch; }
+td.name { color: var(--text-strong); }
+.path { display: flex; white-space: pre; }
+.path .head { overflow: hidden; text-overflow: ellipsis; }
+th.state { inline-size: 10.4ch; }
 td.state { color: var(--text-dim); }
-th.load { inline-size: 88px; }
+th.load { inline-size: 80px; }
+@container (inline-size < 860px) { .load { display: none; } }
 .track { display: flex; block-size: 6px; background: var(--bg-panel-alt); overflow: hidden; }
 .track i { flex: none; }
 i.busy { background: var(--accent-bright); }
