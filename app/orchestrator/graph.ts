@@ -5,10 +5,10 @@
 // gives it the engine (vitest), an in-memory graph with the same rules stands in.
 // spec: docs/spec/orchestration/stream-graph.md#description
 
-import type { Applied, Description, Node, Row, Service } from "core/Graph";
+import type { Applied, Description, Node, Output, Row, Service } from "core/Graph";
 import type { ResourceScope } from "./resource-session.js";
 
-export type { Applied, Description, Hold, Input, Node, Row, Service } from "core/Graph";
+export type { Applied, Description, Hold, Input, Node, Output, Row, Service } from "core/Graph";
 
 export interface GraphApi {
   apply(owner: string, description: Description): Record<string, Applied>;
@@ -34,6 +34,15 @@ export function applyGraph(owner: string, description: Description): Record<stri
   else owners.delete(owner);
   changed();
   return applied;
+}
+
+/** The declared output of a pipe some owner named. */
+export function declaredOutput(id: string): Output {
+  for (const { nodes } of owners.values()) {
+    const node = nodes?.[id];
+    if (node && "output" in node) return node.output;
+  }
+  throw new Error(`graph: ${id} is no declared pipe`);
 }
 
 export const graphReport = (): Row[] => engine.report();

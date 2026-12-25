@@ -78,8 +78,6 @@ export type AcquireStreams = () => { streams: CaptureStreams; release: () => voi
 export interface CaptureNodeOptions {
   /** Graph node id: `capture/<session>`. */
   id: string;
-  /** Stream name → pipe id, for the graph edges. A `center` stream is 8-bit and lossy. */
-  graphInputs: Record<string, string>;
   acquireStreams: AcquireStreams;
   /** Test seam: the bundled worker file. */
   workerFile?: string;
@@ -105,20 +103,10 @@ const requireHere = createRequire(import.meta.url);
 const bundledWorker = (): string => join(dirname(fileURLToPath(import.meta.url)), "capture-worker.js");
 
 export function createCaptureNode(options: CaptureNodeOptions): CaptureNodeHandle {
-  const { id, graphInputs, acquireStreams } = options;
-  const ports = Object.keys(graphInputs);
-  const undraw = drawGraph(id, {
-    services: {
-      [id]: {
-        kind: "capture",
-        transport: "sink",
-        inputs: Object.entries(graphInputs).map(([port, from]) => port === "center"
-          ? { from, port, type: { kind: "frame", pixelFormat: "bgra", dtype: "U8" }, lossy: true }
-          : { from, port, type: { kind: "frame", pixelFormat: "sensor", dtype: "U16" }, lossy: false }),
-      },
-    },
-  });
-  const meter = registerWorkload(id, { inputs: ports, outputs: ["captured", "stackMs"] });
+  const { id, acquireStreams } = options;
+  // Its inputs are the holds of a running shot.
+  const undraw = drawGraph(id, { services: { [id]: { kind: "capture", transport: "sink" } } });
+  const meter = registerWorkload(id, { inputs: [], outputs: ["captured", "stackMs"] });
 
   const workerData: CaptureWorkerData = {
     capture: true,

@@ -4,12 +4,14 @@
 // spec: docs/spec/orchestration/stream-graph.md#description
 
 import type { Camera } from "core/Aravis";
-import type { Description, Expose, Node, Output } from "core/Graph";
+import type { Expose, Node, Output } from "core/Graph";
 import { nodeId } from "@lib/orchestrator/graph-contract.js";
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";
 import { frameSpec } from "./brick.js";
+import { compressPipeSpec } from "./compress-pipe.js";
+import { CAPTURE_RING_DEPTH, rawPipeSpec, type RawGeometrySource, type RawPipeAdvertSpec } from "./raw-pipe.js";
 
-export type Nodes = NonNullable<Description["nodes"]>;
+export type Nodes = Record<string, Node>;
 type Sized = Pick<Camera, "serial" | "getFeatureInt">;
 
 /** A node's `output` and `expose` for a pipe other processes read. */
@@ -34,3 +36,25 @@ export const cameraNodes = (camera: Sized): Nodes => ({
     ...outputOf(cameraPipeSpec(camera)),
   } satisfies Node,
 });
+
+/** The full-depth pipe of each camera, by the name its frames go under. All raw
+ *  nodes have a burst's ring, so a capture and a recording can share one; a ring
+ *  nobody reads is never written. */
+export function rawNodes(cameras: Record<string, RawGeometrySource>): { nodes: Nodes; pipes: Record<string, RawPipeAdvertSpec> } {
+  const pipes: Record<string, RawPipeAdvertSpec> = {};
+  const nodes: Nodes = {};
+  for (const [name, camera] of Object.entries(cameras)) {
+    const source = nodeId.camera(camera.serial);
+    const spec = rawPipeSpec(camera, `${source}/raw`, CAPTURE_RING_DEPTH);
+    pipes[name] = spec;
+    nodes[source] = { kind: "camera", params: { device: camera as unknown as Camera } };
+    nodes[spec.id] = { kind: "raw", inputs: [source], params: {}, ...outputOf(spec) };
+  }
+  return { nodes, pipes };
+}
+
+/** The zlib compressor of a raw pipe. */
+export function compressedNode(source: RawPipeAdvertSpec): { node: Node; spec: RawPipeAdvertSpec } {
+  const spec = compressPipeSpec(source);
+  return { spec, node: { kind: "compress", inputs: [source.id], params: {}, ...outputOf(spec) } };
+}

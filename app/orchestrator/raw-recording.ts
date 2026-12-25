@@ -16,21 +16,11 @@ import {
   createRecordingService,
   type RecordingService,
 } from "@orchestrator/recording-service";
-import type { RecorderConnect, RecorderStreamStats } from "@orchestrator/recorder-node";
-import { leasePipe, NO_RING, type PipeBroker } from "@orchestrator/pipe-session";
+import type { RecordedPipe, RecorderStreamStats } from "@orchestrator/recorder-node";
+import { applyGraph } from "@orchestrator/graph";
+import { compressedNode, rawNodes } from "@orchestrator/graph-nodes";
 import type { SessionConnectors } from "@lib/connector/types";
-import {
-  rawPipeSpec,
-  DEFAULT_RAW_RING_DEPTH,
-  type RawGeometrySource,
-  type RawPipeRegistry,
-  type RawPipeAcquisition,
-} from "@orchestrator/raw-pipe";
-import {
-  createCompressPipe,
-  type CompressPipeSeam,
-  type CompressHandle,
-} from "@orchestrator/compress-pipe";
+import type { RawGeometrySource } from "@orchestrator/raw-pipe";
 import {
   readRecordCompression,
   type RecordCompression,
@@ -40,11 +30,12 @@ import {
 export interface RawRecordingDeps {
   /** Graph node id — `recorder/<session>`. */
   id: string;
-  /** Broker for the recorder-node pipe connects (refcount++ → consumer gate). */
-  broker: PipeBroker;
-  /** Refcounted raw-pipe registry (ONE advertise per id ever; shared process
-   *  wide with any concurrent acquirer — capture / another app's recording). */
-  rawPipes: RawPipeRegistry;
+  /** @deprecated Read by nothing; the calibration sessions still pass them. */
+  broker?: unknown;
+  /** @deprecated As `broker`. */
+  rawPipes?: unknown;
+  /** @deprecated As `broker`. */
+  compress?: unknown;
   /** The default recordable streams (channel name → leased camera), or null when
    *  the session is not active. The map ORDER is the container channel order. */
   streams(): Record<string, RawGeometrySource> | null;
@@ -55,10 +46,6 @@ export interface RawRecordingDeps {
     recording_active?: boolean;
     recordingStreams?: Record<string, RecorderStreamStats>;
   }): void;
-  /** The zlib CompressStream brick seam (injected from index.ts, process-wide
-   *  singleton). Absent → the `"zlib"` method degrades to raw (no brick) — a
-   *  vitest without native core records uncompressed. */
-  compress?: CompressPipeSeam;
   /** Test seam: read the configured compression method at RECORDING START
    *  (default: `readRecordCompression()` over the store-hub `["config"]` doc). */
   readMethod?: () => Promise<RecordCompression>;
@@ -72,32 +59,6 @@ export interface RawRecordingDeps {
 type RecordingServiceConfigCreateNode = NonNullable<
   Parameters<typeof createRecordingService>[0]["createNode"]
 >;
-
-/** Advertise + attach each camera's `camera/<serial>/raw` producer (shared,
- *  refcounted). A throw unwinds what succeeded; `release` unwinds in reverse. */
-export function acquireRawPipes(
-  rawPipes: RawPipeRegistry,
-  cameras: Record<string, RawGeometrySource>,
-  ringDepth: number,
-): { pipes: Record<string, RawPipeAcquisition>; release(): void } {
-  const acquired: RawPipeAcquisition[] = [];
-  const release = () => {
-    for (const a of acquired.splice(0).reverse()) a.release();
-  };
-  const pipes: Record<string, RawPipeAcquisition> = {};
-  try {
-    for (const [name, camera] of Object.entries(cameras)) {
-      const pipeId = `camera/${camera.serial}/raw`;
-      const acq = rawPipes.acquire({ kind: "raw", camera, pipeId, spec: rawPipeSpec(camera, pipeId, ringDepth) });
-      acquired.push(acq);
-      pipes[name] = acq;
-    }
-  } catch (err) {
-    release();
-    throw err;
-  }
-  return { pipes, release };
-}
 
 /** Build a recording controller that writes the app's raw camera streams. */
 export function createRawRecording(deps: RawRecordingDeps): RecordingService {
@@ -118,54 +79,17 @@ export function createRawRecording(deps: RawRecordingDeps): RecordingService {
       method = await readMethod();
     },
     acquire() {
-      const cams = deps.streams()!; // `ready()` guaranteed non-null
-
-      // Route ALL recorded raw streams through the zlib CompressStream brick when
-      // the app-level method is "zlib" (the recorder consumes the `/zlib` sibling
-      // pipe INSTEAD — advert-verbatim, zero extra config, on-disk contract
-      // unchanged). Absent brick seam → degrade to raw (vitest without core).
-      const useCompress = method === "zlib" && !!deps.compress;
-
-      const raw = acquireRawPipes(deps.rawPipes, cams, DEFAULT_RAW_RING_DEPTH);
-      const streams: Record<string, { pipeId: string }> = {};
-      const significantBitsOf = new Map<string, number>();
-      const compressed: CompressHandle[] = [];
-      // Compress bricks consume the raw pipes: retire them first.
-      const release = () => {
-        for (const c of compressed) c.retire();
-        raw.release();
-      };
-      try {
-        for (const [name, acq] of Object.entries(raw.pipes)) {
-          significantBitsOf.set(acq.pipeId, acq.spec.significantBits);
-          if (useCompress) {
-            const handle = createCompressPipe(deps.compress!, acq.spec);
-            compressed.push(handle);
-            significantBitsOf.set(handle.pipeId, handle.spec.significantBits);
-            streams[name] = { pipeId: handle.pipeId };
-          } else {
-            streams[name] = { pipeId: acq.pipeId };
-          }
-        }
-      } catch (err) {
-        release();
-        throw err;
+      const { nodes, pipes } = rawNodes(deps.streams()!); // `ready()` guaranteed non-null
+      const streams: Record<string, RecordedPipe> = {};
+      for (const [name, raw] of Object.entries(pipes)) {
+        const compressed = method === "zlib" ? compressedNode(raw) : null;
+        if (compressed) nodes[compressed.spec.id] = compressed.node;
+        const spec = compressed?.spec ?? raw;
+        streams[name] = { pipeId: spec.id, spec };
       }
-
-      // significantBits injection (the native spec round-trip drops it
-      // — the advertiser's job): wrap the plain broker connect to re-attach the
-      // JS-side significantBits recorded for each advertised id (raw AND /zlib).
-      const connect: RecorderConnect = (pipeId) => {
-        const { handle, release } = leasePipe(deps.broker, pipeId, NO_RING);
-        const sb = significantBitsOf.get(pipeId);
-        return {
-          shmName: handle.shmName,
-          spec: sb === undefined ? handle.spec : { ...handle.spec, significantBits: sb },
-          release,
-        };
-      };
-
-      return { nodeOptions: { streams, connect }, release };
+      const owner = `${deps.id}/streams`;
+      applyGraph(owner, { nodes });
+      return { nodeOptions: { streams }, release: () => void applyGraph(owner, {}) };
     },
   });
 }

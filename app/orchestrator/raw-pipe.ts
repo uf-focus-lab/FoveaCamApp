@@ -154,6 +154,9 @@ export function createRawPipeRegistry(seam: RawPipeSeam): RawPipeRegistry {
  *  recording and the compressor take their frames in process. */
 export const DEFAULT_RAW_RING_DEPTH = 4;
 
+/** Slots for a capture burst, which reads the ring in order. */
+export const CAPTURE_RING_DEPTH = 8;
+
 /** The UNPACKED `camera/<serial>/raw` spec: the sensor's decoded container
  *  (12p→16-bit unpack already happened at Frame construction), so a whole-byte
  *  format stays 1 byte/elem and a 12p/16 format is a U16 container. */

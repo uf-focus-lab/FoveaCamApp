@@ -103,7 +103,6 @@ import { connectorSaveDirectory } from "@orchestrator/save-directory";
 import { ConnectorError } from "@lib/connector/types";
 import { createConnectorCommands } from "./connector-commands";
 import {
-  CAPTURE_RING_DEPTH,
   createCaptureHelper,
   rawTripleShot,
   type CaptureHelper,
@@ -123,7 +122,7 @@ import {
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract";
 import { leasePipe, type PipeBroker, type PipeLease } from "@orchestrator/pipe-session";
-import { rawPipeSpec, type RawPipeRegistry } from "@orchestrator/raw-pipe";
+import { CAPTURE_RING_DEPTH, rawPipeSpec, type RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
 import { cameraPipeSpec } from "@orchestrator/graph-nodes";
 import type { CameraLease } from "@orchestrator/registry";

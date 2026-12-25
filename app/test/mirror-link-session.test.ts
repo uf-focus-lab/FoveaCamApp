@@ -264,7 +264,6 @@ vi.mock("@orchestrator/raw-recording", () => ({
 }));
 
 vi.mock("@orchestrator/capture-helper", () => ({
-  CAPTURE_RING_DEPTH: 4,
   createCaptureHelper: (deps: {
     snapshot(reset: boolean, indexed: boolean): any;
     attachments(): Promise<CaptureAttachment | null>;
@@ -299,6 +298,7 @@ vi.mock("@orchestrator/capture-helper", () => ({
 vi.mock("@orchestrator/registry", () => ({}));
 
 vi.mock("@orchestrator/raw-pipe", () => ({
+  CAPTURE_RING_DEPTH: 4,
   rawPipeSpec: (_c: unknown, id: string) => ({ id }),
 }));
 

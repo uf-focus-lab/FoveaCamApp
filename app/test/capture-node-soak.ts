@@ -87,7 +87,6 @@ describe("capture node soak (real worker + native raw pipes + core/Vision)", () 
 
     const node = createCaptureNode({
       id: "capture/soak",
-      graphInputs: { left: pipeId("left"), right: pipeId("right"), center: pipeId("center") },
       acquireStreams,
       workerFile: await buildCaptureWorker(),
     });

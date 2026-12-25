@@ -9,10 +9,11 @@
 // refusal, the "not ready" degradation, the burst-timeout rejection pass-through
 // (captureBusy always resets), and the extracted ON-DEMAND acquire sequence with
 // its reverse-order error unwind. A FAKE capture node (via the `createNode` seam)
-// stands in for the worker; the acquire logic is driven with fake broker /
-// rawPipes so no native core loads.
+// stands in for the worker.
 
-import { describe, it, expect, vi } from "vitest";
+import { beforeEach, describe, it, expect, vi } from "vitest";
+import { applyGraph, graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
+import { cameraNodes } from "@orchestrator/graph-nodes";
 import {
   createCaptureHelper,
   rawSingleShot,
@@ -92,9 +93,7 @@ function makeHelper(over: Partial<CaptureHelperDeps> = {}) {
   let recording = false;
   const deps: CaptureHelperDeps = {
     connectors: () => fakeConnectors().connectors, id: "capture/test",
-    broker: { connect: vi.fn(), disconnect: vi.fn() } as never,
-    rawPipes: { acquire: vi.fn(), refCount: () => 0, specOf: () => undefined } as never,
-    graphInputs: { left: "camera/L1/raw", right: "camera/R1/raw", center: "undistort/C1" },
+    graphInputs: { center: "camera/C1/convert" },
     cameras: () => CAMERAS,
     snapshot: (reset, indexed) => fakeSnapshot(reset, indexed),
     recordingActive: () => recording,
@@ -121,9 +120,7 @@ function makeSingleHelper(over: Partial<CaptureHelperDeps> = {}) {
   let camera: (typeof CAMERAS.left) | null = CAMERAS.left;
   const deps: CaptureHelperDeps = {
     connectors: () => fakeConnectors().connectors, id: "capture/test",
-    broker: { connect: vi.fn(), disconnect: vi.fn() } as never,
-    rawPipes: { acquire: vi.fn(), refCount: () => 0, specOf: () => undefined } as never,
-    graphInputs: { single: "camera/L1/raw" },
+    graphInputs: {},
     camera: () => camera,
     snapshot: (reset, indexed) =>
       camera ? rawSingleShot({ reset, indexed, stackCount: 3, resource: "sensor" }) : null,
@@ -253,85 +250,43 @@ describe("getPreview / save / discard", () => {
   });
 });
 
-describe("on-demand acquireStreams (extracted verbatim from manual-control)", () => {
-  it("connects L/R raw and the center for one shot, then releases them all", () => {
-    const acquireL = { pipeId: "camera/L1/raw", release: vi.fn() };
-    const acquireR = { pipeId: "camera/R1/raw", release: vi.fn() };
-    const acquire = vi
-      .fn()
-      .mockReturnValueOnce(acquireL)
-      .mockReturnValueOnce(acquireR);
-    const connect = vi.fn((pipeId: string) => ({
-      shmName: `${pipeId}-shm`,
-      epoch: 1,
-      spec: { pixelFormat: "Mono8", dtype: "U8", channels: 1, bytesPerFrame: 16, maxBytes: 16 },
-    }));
-    const disconnect = vi.fn();
-    // Build with the instrumented broker/rawPipes so we can grab the real
-    // acquireStreams the helper wired into the node.
-    const nodeRef = fakeNode({});
-    const helper = createCaptureHelper({
-      connectors: () => fakeConnectors().connectors, id: "capture/test",
-      broker: { connect, disconnect } as never,
-      rawPipes: { acquire, refCount: () => 0, specOf: () => undefined } as never,
-      graphInputs: { left: "camera/L1/raw", right: "camera/R1/raw", center: "undistort/C1" },
-      cameras: () => CAMERAS,
-      snapshot: fakeSnapshot,
-      recordingActive: () => false,
-      telemetry: vi.fn(),
-      createNode: nodeRef.createNode,
-    });
-    helper.build();
-    const acq = nodeRef.acquireStreams!();
-    expect(acquire).toHaveBeenCalledTimes(2);
-    expect(connect).toHaveBeenCalledWith("camera/L1/raw", undefined);
-    expect(connect).toHaveBeenCalledWith("camera/R1/raw", undefined);
-    expect(acq.streams.center).toEqual({ shmName: "undistort/C1-shm", maxBytes: 16, channels: 1 });
-    acq.release();
-    expect(disconnect).toHaveBeenCalledWith("undistort/C1", 1, undefined);
-    expect(disconnect).toHaveBeenCalledWith("camera/L1/raw", 1, undefined);
-    expect(disconnect).toHaveBeenCalledWith("camera/R1/raw", 1, undefined);
-    expect(acquireL.release).toHaveBeenCalled();
-    expect(acquireR.release).toHaveBeenCalled();
+/** The streams a helper takes for one shot, over the in-memory graph. */
+function shotStreams(over: Partial<CaptureHelperDeps>) {
+  const node = fakeNode({});
+  makeHelper({ createNode: node.createNode, ...over }).helper.build();
+  return node.acquireStreams!;
+}
+const running = () => graphReport().filter(({ state }) => state === "running").map(({ id }) => id);
+
+describe("the streams of a shot", () => {
+  beforeEach(() => {
+    setGraph(memoryGraph());
+    applyGraph("app", { nodes: cameraNodes({ serial: "C1", getFeatureInt: () => 4 }) });
   });
 
-  it("unwinds in REVERSE on a mid-sequence throw (no orphaned refcount)", () => {
-    const acquireL = { pipeId: "camera/L1/raw", release: vi.fn() };
-    const acquireR = { pipeId: "camera/R1/raw", release: vi.fn() };
-    const acquire = vi
-      .fn()
-      .mockReturnValueOnce(acquireL)
-      .mockReturnValueOnce(acquireR);
-    // Second connect (right) throws → left connect must be undone, both released.
-    const connect = vi
-      .fn()
-      .mockReturnValueOnce({
-        shmName: "L-shm",
-        epoch: 1,
-        spec: { pixelFormat: "Mono8", dtype: "U8", channels: 1, bytesPerFrame: 16 },
-      })
-      .mockImplementationOnce(() => {
-        throw new Error("connect failed");
-      });
-    const disconnect = vi.fn();
-    const nodeRef = fakeNode({});
-    const helper = createCaptureHelper({
-      connectors: () => fakeConnectors().connectors, id: "capture/test",
-      broker: { connect, disconnect } as never,
-      rawPipes: { acquire, refCount: () => 0, specOf: () => undefined } as never,
-      graphInputs: { left: "camera/L1/raw", right: "camera/R1/raw", center: "undistort/C1" },
-      cameras: () => CAMERAS,
-      snapshot: fakeSnapshot,
-      recordingActive: () => false,
-      telemetry: vi.fn(),
-      createNode: nodeRef.createNode,
-    });
-    helper.build();
-    expect(() => nodeRef.acquireStreams!()).toThrow(/connect failed/);
-    // Left was connected → disconnected on unwind; both acquisitions released.
-    expect(disconnect).toHaveBeenCalledWith("camera/L1/raw", 1, undefined);
-    expect(acquireL.release).toHaveBeenCalled();
-    expect(acquireR.release).toHaveBeenCalled();
+  it("holds the raw L/R nodes and the center for one shot, then drops them all", () => {
+    const idle = graphReport();
+    const shot = shotStreams({})();
+    expect(running()).toEqual(["camera/C1/convert", "camera/L1/raw", "camera/R1/raw"]);
+    expect(shot.streams.center).toEqual({ shmName: expect.stringContaining("camera/C1/convert"), maxBytes: 64, channels: 4 });
+    expect(shot.streams.left).toMatchObject({ shmName: expect.stringContaining("camera/L1/raw"), maxBytes: 16, pixelFormat: "Mono8" });
+    shot.release();
+    expect(graphReport()).toEqual(idle);
+  });
+
+  it("leaves nothing behind when the center is gone", () => {
+    const idle = graphReport();
+    expect(shotStreams({ graphInputs: { center: "camera/gone/convert" } })).toThrow(/camera\/gone\/convert is read but is no node/);
+    expect(graphReport()).toEqual(idle);
+  });
+
+  it("holds exactly the one raw stream of a single-camera shot", () => {
+    const idle = graphReport();
+    const shot = shotStreams({ camera: () => CAMERAS.left, graphInputs: {} })();
+    expect(Object.keys(shot.streams)).toEqual(["single"]);
+    expect(running()).toEqual(["camera/L1/raw"]);
+    shot.release();
+    expect(graphReport()).toEqual(idle);
   });
 });
 
@@ -366,50 +321,11 @@ describe("single-stream capture", () => {
     );
   });
 
-  it("composes exactly ONE raw stream (reusing the session lease) and release()s it", () => {
-    const acquireS = { pipeId: "camera/L1/raw", release: vi.fn() };
-    const acquire = vi.fn().mockReturnValue(acquireS);
-    const connect = vi.fn((pipeId: string) => ({
-      shmName: `${pipeId}-shm`,
-      epoch: 1,
-      spec: { pixelFormat: "Mono8", dtype: "U8", channels: 1, bytesPerFrame: 16, maxBytes: 16 },
-    }));
-    const disconnect = vi.fn();
-    const nodeRef = fakeNode({});
-    const helper = createCaptureHelper({
-      connectors: () => fakeConnectors().connectors, id: "capture/test",
-      broker: { connect, disconnect } as never,
-      rawPipes: { acquire, refCount: () => 0, specOf: () => undefined } as never,
-      graphInputs: { single: "camera/L1/raw" },
-      camera: () => CAMERAS.left,
-      snapshot: (reset, indexed) => rawSingleShot({ reset, indexed, stackCount: 3 }),
-      recordingActive: () => false,
-      telemetry: vi.fn(),
-      createNode: nodeRef.createNode,
-    });
-    helper.build();
-    const acq = nodeRef.acquireStreams!();
-    // ONE camera acquired + connected (not the triple's two), no center pipe.
-    expect(acquire).toHaveBeenCalledTimes(1);
-    expect(connect).toHaveBeenCalledTimes(1);
-    expect(connect).toHaveBeenCalledWith("camera/L1/raw", undefined);
-    expect("single" in acq.streams).toBe(true);
-    const streams = acq.streams;
-    expect(streams.single.shmName).toBe("camera/L1/raw-shm");
-    expect(streams.single.channels).toBe(1);
-    // release disconnects then releases the one acquisition.
-    acq.release();
-    expect(disconnect).toHaveBeenCalledWith("camera/L1/raw", 1, undefined);
-    expect(acquireS.release).toHaveBeenCalled();
-  });
-
   it("refuses when no camera is selected — acquire throws, captureShot rejects, node untouched", async () => {
     const nodeRef = fakeNode({});
     const helper = createCaptureHelper({
       connectors: () => fakeConnectors().connectors, id: "capture/test",
-      broker: { connect: vi.fn(), disconnect: vi.fn() } as never,
-      rawPipes: { acquire: vi.fn(), refCount: () => 0, specOf: () => undefined } as never,
-      graphInputs: { single: "camera/L1/raw" },
+      graphInputs: {},
       camera: () => null, // nothing selected
       snapshot: () => null, // → "Capture not ready"
       recordingActive: () => false,
@@ -417,7 +333,7 @@ describe("single-stream capture", () => {
       createNode: nodeRef.createNode,
     });
     helper.build();
-    // The wired on-demand acquire refuses cleanly (never touches rawPipes).
+    // The wired on-demand acquire refuses cleanly.
     expect(() => nodeRef.acquireStreams!()).toThrow(/no camera selected/);
     // The command rejects before it would post any run to the node.
     await expect(helper.captureShot()).rejects.toThrow(/not ready/i);

@@ -23,9 +23,9 @@ import {
   type CaptureStreamInit,
   type CaptureStreams,
 } from "@orchestrator/capture-node";
-import { leasePipe, type PipeBroker, type PipeLease } from "@orchestrator/pipe-session";
-import type { RawPipeRegistry, RawGeometrySource } from "@orchestrator/raw-pipe";
-import { acquireRawPipes } from "@orchestrator/raw-recording";
+import { applyGraph, declaredOutput, type Hold, type Output } from "@orchestrator/graph";
+import { rawNodes } from "@orchestrator/graph-nodes";
+import type { RawGeometrySource } from "@orchestrator/raw-pipe";
 import { significantBits } from "@lib/util/dtype";
 import type { PixelFormat } from "core/Aravis";
 import type { FramePayload, Serializable } from "@lib/orchestrator/protocol";
@@ -36,12 +36,6 @@ import { captureAccessories, type CaptureAccessories } from "./accessories.js";
 /** The two raw camera leases capture stacks (L/R). Matches the lease camera
  *  object (satisfies both the raw geometry spec and the native attach handle). */
 export type CaptureLeases = Record<"left" | "right", RawGeometrySource>;
-
-/** A short capture-burst ring depth for the per-shot advertise. Exported so a
- *  session can PRE-ACQUIRE the same raw pipes at activation: the per-shot
- *  acquire then finds the entry and only bumps its refcount, keeping the ring
- *  allocation (and its native attach) off the shot path. */
-export const CAPTURE_RING_DEPTH = 8;
 
 /** A server-owned snapshot of additional disk-backed resources. */
 export interface CaptureAttachment {
@@ -68,15 +62,13 @@ export async function reserveCaptureDirectory(path: string): Promise<string> {
 export interface CaptureHelperDeps {
   /** Graph node id — `capture/<session>` (compose via `nodeId.win`). */
   id: string;
-  /** Broker for the on-demand per-shot raw L/R connects. */
-  broker: PipeBroker;
-  /** Refcounted raw-pipe registry (shared process-wide with recording). */
-  rawPipes: RawPipeRegistry;
-  /** Stable graph input pipe ids (wiring only — the actual raw connect is
-   *  per-shot). Triple: L/R raw + the session's `center` undistort/convert pipe
-   *  id, connected for the length of a shot. Single (degenerate): the one
-   *  selected camera's raw pipe id. */
-  graphInputs: { left: string; right: string; center: string } | { single: string };
+  /** @deprecated Read by nothing; the calibration sessions still pass them. */
+  broker?: unknown;
+  /** @deprecated As `broker`. */
+  rawPipes?: unknown;
+  /** The session's 8-bit center pipe of a triple shot; the raw pipes follow
+   *  from the cameras. */
+  graphInputs: { center: string } | object;
   /** TRIPLE mode: the two raw camera leases (L/R), or null when the session is
    *  not active. Omit for single-stream mode. */
   cameras?(): CaptureLeases | null;
@@ -150,26 +142,15 @@ export interface CaptureHelper {
   stop(): Promise<void>;
 }
 
-/** One connected raw stream → the worker's per-stream init. */
-function streamInitFrom(conn: {
-  shmName: string;
-  spec: {
-    pixelFormat: string;
-    dtype: string;
-    channels: number;
-    bytesPerFrame: number;
-    maxBytes?: number;
-  };
-}): CaptureStreamInit {
-  return {
-    shmName: conn.shmName,
-    maxBytes: conn.spec.maxBytes ?? conn.spec.bytesPerFrame,
-    channels: conn.spec.channels,
-    bytesPerElement: conn.spec.dtype === "U16" ? 2 : 1,
-    significantBits: significantBits(conn.spec.pixelFormat as PixelFormat),
-    pixelFormat: conn.spec.pixelFormat,
-  };
-}
+/** A held raw pipe as the worker's per-stream init. */
+const streamInitFrom = (shmName: string, output: Output): CaptureStreamInit => ({
+  shmName,
+  maxBytes: output.maxBytes ?? output.bytesPerFrame,
+  channels: output.channels,
+  bytesPerElement: output.dtype === "U16" ? 2 : 1,
+  significantBits: significantBits(output.pixelFormat as PixelFormat),
+  pixelFormat: output.pixelFormat,
+});
 
 /** 3×3 identity (flat, row-major) — the degraded (no-wrap) fovea homography. */
 const IDENTITY_H = [1, 0, 0, 0, 1, 0, 0, 0, 1];
@@ -334,11 +315,8 @@ export function createCaptureHelper(deps: CaptureHelperDeps): CaptureHelper {
     let saved = "";
     let manifest: Record<string, Serializable> = {};
     const operation = (async () => {
-      const quick = createNode({
-        id: `${deps.id}/quick`,
-        graphInputs: deps.graphInputs,
-        acquireStreams,
-      });
+      const id = `${deps.id}/quick`;
+      const quick = createNode({ id, acquireStreams: () => acquireStreams(id) });
       const cancel = () => void quick.stop();
       signal?.addEventListener("abort", cancel, { once: true });
       try {
@@ -376,9 +354,8 @@ export function createCaptureHelper(deps: CaptureHelperDeps): CaptureHelper {
     return { path: saved, manifest };
   }
 
-  /** Per-shot connect: acquire the raw producers (shared with recording), lease
-   *  them, add the session's center pipe; a throw unwinds in reverse. */
-  function acquireStreams() {
+  /** The raw producers and the holds of one shot, for the node `by`. */
+  function acquireStreams(by: string) {
     let cameras: Record<string, RawGeometrySource> | null;
     if (deps.camera) {
       const camera = deps.camera();
@@ -388,30 +365,19 @@ export function createCaptureHelper(deps: CaptureHelperDeps): CaptureHelper {
       cameras = deps.cameras?.() ?? null;
       if (!cameras) throw new Error("capture: session not active");
     }
-    const raw = acquireRawPipes(deps.rawPipes, { ...cameras }, CAPTURE_RING_DEPTH);
-    const leases: PipeLease[] = [];
-    const release = () => {
-      for (const lease of leases.splice(0).reverse()) lease.release();
-      raw.release();
-    };
-    try {
-      const streams: CaptureStreams = {};
-      for (const [name, acq] of Object.entries(raw.pipes)) {
-        const lease = leasePipe(deps.broker, acq.pipeId);
-        leases.push(lease);
-        streams[name] = streamInitFrom(lease.handle);
-      }
-      if ("center" in deps.graphInputs) {
-        const lease = leasePipe(deps.broker, deps.graphInputs.center);
-        leases.push(lease);
-        const { shmName, spec } = lease.handle;
-        streams.center = { shmName, maxBytes: spec.maxBytes ?? spec.bytesPerFrame, channels: spec.channels };
-      }
-      return { streams, release };
-    } catch (err) {
-      release();
-      throw err;
+    const { nodes, pipes } = rawNodes(cameras);
+    const center = "center" in deps.graphInputs ? deps.graphInputs.center : null;
+    const holds = Object.entries({ ...Object.fromEntries(Object.entries(pipes).map(([name, { id }]) => [name, id])), ...(center && { center }) })
+      .map(([port, pipe]): Hold => ({ pipe, maxHz: Infinity, by, port }));
+    const owner = `${by}/shot`;
+    const held = applyGraph(owner, { nodes, holds });
+    const streams: CaptureStreams = {};
+    for (const [name, spec] of Object.entries(pipes)) streams[name] = streamInitFrom(held[spec.id]!.shmName!, spec);
+    if (center) {
+      const { maxBytes, bytesPerFrame, channels } = declaredOutput(center);
+      streams.center = { shmName: held[center]!.shmName!, maxBytes: maxBytes ?? bytesPerFrame, channels };
     }
+    return { streams, release: () => void applyGraph(owner, {}) };
   }
 
   return {
@@ -426,12 +392,7 @@ export function createCaptureHelper(deps: CaptureHelperDeps): CaptureHelper {
     },
 
     build() {
-      // `camera` present ⇒ single-stream (degenerate) mode; else the triple.
-      node = createNode({
-        id: deps.id,
-        graphInputs: deps.graphInputs,
-        acquireStreams,
-      });
+      node = createNode({ id: deps.id, acquireStreams: () => acquireStreams(deps.id) });
     },
 
     async captureShot(tag?: number): Promise<void> {
