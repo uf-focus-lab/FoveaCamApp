@@ -78,7 +78,8 @@ struct Lane {
   // P0 of the playing segment; the held pose at rest.
   volatile int16_t holdX = 0, holdY = 0;
   // Loop-private: one past the last segment ever written, and the first
-  // since the lane was reset.
+  // written since the lane last started from a held pose: those after it were
+  // each admitted behind the one before them.
   uint32_t written = 0, since = 0;
   // Tick-private: the last sample and the active brake.
   float vx = 0, vy = 0;
@@ -271,6 +272,7 @@ Outcome write(const Addition &a, uint64_t now, const Segments &segment) {
         (l.playing == a.first && l.mode == Mode::Play))
       return REFUSE(Late, "Splice reached by playback");
     l.tail = a.first;
+    if (l.playing == a.first) l.since = a.first;
   }
   uint64_t start = a.start;
   for (uint16_t i = 0; i < a.count; i++) {
@@ -325,10 +327,11 @@ FLASHMEM Outcome repeat(const Packet::Repeat &r, uint64_t now) {
   Motion::Point16 p0;
   Motion::Join join;
   if (Outcome refused = place(a, now, p0, join)) return refused;
-  // The slots hold the last CAPACITY segments written since the last reset.
+  // The slots hold the last CAPACITY segments written.
   if (r.back > a.first - l.since || a.first - r.back + CAPACITY < l.written)
     return REFUSE(Gap, "The repeated segments are gone");
-  // Each was admitted behind the one it follows here, but for the first.
+  // Each was admitted behind the one it follows here (Lane::since), but for
+  // the first.
   const Packet::Segment first = ring[(a.first - r.back) % CAPACITY].segment;
   if (Outcome refused = refusal(
           Motion::check(Guard::limits(r.lane), p0, join, shared(first))))

@@ -69,6 +69,8 @@ a settled scan costs a few packets a second.
   the ring holds (probe `program.laps`: "too long"), when its caps cannot
   follow it, so no lap is drawn as the last, or without a mirror record.
   Tours and scans on tracks are streamed.
+- Repeating exposures are queued as far ahead as the laps are granted, but
+  together fill at most three quarters of the controller's trigger queue.
 
 ## A scan's phase {#anchors}
 

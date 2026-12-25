@@ -42,11 +42,16 @@ One period of what the apps draw (`motion-periods`; the ring holds 4096):
 1. Flash, power-cycle the drivers, run the controller self-test; `VERSION`
    reads 4.5.0.
 2. MirrorLink sawtooth 1° 50 Hz for 10 minutes: probe `program.laps` is
-   "repeated", `underruns`, `restarts`, `tickJitterUs` and `maxLateWriteUs` as
-   before; the coded strip decodes at the same rate as on 4.4.0.
-3. Drag the size and the frequency: no blank period, the window as wide as
-   before, the image still in the sweep after 10 minutes.
-4. Stop the planner for 1.5 s (`stall`), then kill the app while it scans: the
-   mirror rests within 1.1 s and the rail drops at 3 s.
-5. Compare step 2 with `repeatedDepthUs: 0`, which streams every lap on the
-   same firmware.
+   "repeated". The same 10 minutes with `repeatedDepthUs: 0`, which streams
+   every lap on the same firmware, are what to compare with: `underruns` and
+   `restarts`, the coded strip's decode rate, and the phase against the
+   emitter.
+3. A long lap (the owner's snake) for 2 minutes: `tickJitterUs` and
+   `maxLateWriteUs` while 256 segments are copied at a time, against
+   `repeatedDepthUs: 0`.
+4. After those 10 minutes edit the size, then the frequency, then the phase of
+   one eye: no blank period, the window as wide as before, the image moved in
+   the sweep by the edit alone, and not at all on the other eye.
+5. Stop the planner for 1.5 s (`stall`): the mirror rests within 1.1 s, the
+   fault `plannerStalled` is told, and the scan resumes. Then kill the app
+   while it scans: at rest within 1.1 s, the rail off at 3 s.

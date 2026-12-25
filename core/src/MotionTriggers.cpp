@@ -40,6 +40,9 @@ constexpr uint64_t UNPACED_US = 10'000;
 // How far ahead the triggers of a repeating exposure are scheduled, at least;
 // further where its motion is planned deeper.
 constexpr uint64_t REPEAT_HORIZON_US = 100'000;
+// What the repeating requests together queue ahead: the rest of the
+// controller's queue takes tours and single windows.
+constexpr uint64_t REPEATS_AHEAD = Protocol::Limits::TRIGGER_QUEUE * 3 / 4;
 constexpr int64_t LATE_REPORT_NS = 250'000'000;
 
 bool isVisit(const Trigger &t) { return t.origin == ExposureRecord::Origin::Visit; }
@@ -174,7 +177,9 @@ void TriggerSchedule::scheduleRepeats(double nowUs) {
   // As far as the motion they fire on is planned: a stall that motion
   // outlasts drops no slot.
   const uint64_t horizon = std::max(REPEAT_HORIZON_US, host_.plannedUs());
-  horizonUs_ = repeats_.empty() ? 0 : horizon;
+  // Each request takes an even share of what they together may queue.
+  const uint64_t ahead = std::max<uint64_t>(1, REPEATS_AHEAD / std::max<size_t>(1, repeats_.size()));
+  horizonUs_ = 0;
   uint64_t missed = 0;
   for (auto it = repeats_.begin(); it != repeats_.end();) {
     const uint64_t id = it->first;
@@ -182,9 +187,11 @@ void TriggerSchedule::scheduleRepeats(double nowUs) {
     const ExposeRequest &q = r.request;
     if (!r.anchorUs)
       r.anchorUs = host_.firstOpenUs(q) + (q.atNs ? 0 : TRIGGER_FREEZE_US);
+    const uint64_t reach = std::min(horizon, ahead * q.everyUs);
+    horizonUs_ = horizonUs_ ? std::min(horizonUs_, reach) : reach;
     while (!q.count || r.issued < q.count) {
       const uint64_t open = r.anchorUs + uint64_t(r.nextSlot) * q.everyUs;
-      if (double(open) >= nowUs + horizon)
+      if (double(open) >= nowUs + reach)
         break;
       if (double(open) < host_.nowUs() + queueLeadUs_ || open < r.fromUs) {
         missed += r.issued && open >= std::max(r.fromUs, r.reachedUs);
@@ -217,7 +224,7 @@ void TriggerSchedule::scheduleRepeats(double nowUs) {
       if (schedule(std::move(t)))
         r.issued++;
     }
-    r.reachedUs = std::max(r.reachedUs, uint64_t(std::max(0.0, nowUs)) + horizon);
+    r.reachedUs = std::max(r.reachedUs, uint64_t(std::max(0.0, nowUs)) + reach);
     const bool pending = std::any_of(plan_.begin(), plan_.end(),
                                      [&](const Trigger &t) { return t.requestId == id; });
     it = q.count && r.issued >= q.count && !pending ? repeats_.erase(it) : std::next(it);

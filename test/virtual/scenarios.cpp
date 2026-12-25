@@ -1383,7 +1383,7 @@ void expectEveryLapAlike(Report &report, const std::vector<const ExposureRecord 
     compared++;
   }
   report.expect(compared > 0, "nothing to compare");
-  report.say("%zu laps alike to the bit", compared + 1);
+  report.say("%zu laps planned alike to the bit", compared + 1);
 }
 
 void addLaps(std::vector<Scenario> &out) {
@@ -1554,6 +1554,32 @@ void addLaps(std::vector<Scenario> &out) {
   });
   // A scan faster than the caps is flown as near as they allow, every lap
   // otherwise.
+  // More windows a second than the controller's queue holds of the time the
+  // laps are granted ahead.
+  add("many-windows", [](Rig &rig, Report &report) {
+    rig.strobes(200);
+    const int64_t anchor = rig.now() + 30 * MS;
+    for (int e = 0; e < 2; e++) {
+      Program p = dragged(745, 1, 90, false);
+      p.phaseAnchorNs = anchor;
+      rig.scan(e, p);
+      ExposeRequest r;
+      r.cameras = e ? CAMERA_R : CAMERA_L;
+      r.pulseUs = 200;
+      r.everyUs = 5000;
+      r.atNs = anchor + 100 * MS;
+      r.throughTransfers = true;
+      rig.stream().expose(r);
+    }
+    rig.world.run(3 * SEC);
+    const Mark from = mark(rig);
+    rig.world.run(5 * SEC);
+    const auto own = since(rig, from.exposures, [](const ExposureRecord &) { return true; });
+    report.say("%s, %s", listed(statuses(own)).c_str(), leftOf(rig).laps.c_str());
+    report.expect(statuses(own).size() == 1 && statuses(own).count("Ok") && own.size() > 1900, "windows lost");
+    report.expect(leftOf(rig).laps == "repeated", "it is %s", leftOf(rig).laps.c_str());
+    expectQuiet(rig, report, from);
+  });
   out.push_back({"laps/beyond-the-caps", {.profile = Profile::Baseline}, [](Rig &rig, Report &report) {
                    const Mark from = mark(rig);
                    constexpr uint32_t ROWS = 64, PERIOD_US = ROWS * (SNAKE_ROW_US + SNAKE_BLANK_US) + SNAKE_BACK_US;
