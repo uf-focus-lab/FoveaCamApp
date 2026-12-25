@@ -51,12 +51,18 @@ thread reports `plannerSilent` with the length of that silence. The controller d
 ## Laps of a settled scan {#laps}
 
 A scan on a still target draws the same lap every period. **Once the lane has
-landed on it, one whole lap is cut at the period, and from then on the lane
-repeats that lap to the bit** (`Lane::lapSegments`); the controller is sent
+landed on it, and if `laps` is "repeated", one whole lap is cut at the period,
+and from then on the lane repeats that lap to the bit** (`Lane::lapSegments`); the controller is sent
 REPEAT requests of segments it still holds. Anything planned anew ends the
 laps, and the next ones begin a period after its landing: a drag streams, and
 a settled scan costs a few packets a second.
 
+- **`laps` is "streamed" unless asked**: every lap is then sent as it is drawn.
+  The app's Settings choose it (`scan_laps`), and `setLaps` changes it live: a
+  repeating lane goes on from the end of a lap, a streaming one begins with the
+  next whole lap, and the queue never runs dry in between. Probe
+  `program.laps` tells what a lane does; the profiler shows it, and MirrorLink's
+  captures and recordings keep it with the setting (`scan_provenance.laps`).
 - **The controller plays only the laps it was granted.** Only the planner's
   service grants them, 0.75 to 1 s ahead (`repeatedDepthUs`). A planner stalled
   for less disturbs nothing; past that the lane brakes as on any queue that ran
@@ -132,7 +138,8 @@ be at rest within 100 ms and the driver rail off within the lease.
 What a virtual run cannot show: the operating system's scheduling, thread
 races, USB timing, partial reads and unplugging, real planning cost, N-API, and
 the analog mirror. `READ_US` sets the cost of a clock read, `DRIFT_PPM` how much
-faster the controller's clock runs, `REPEAT_US` how far laps are granted.
+faster the controller's clock runs, `SCANS=repeated` has the
+controller repeat settled scans in every scenario.
 
 ## Rules worth a second look {#open-rules}
 

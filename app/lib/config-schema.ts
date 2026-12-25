@@ -44,6 +44,18 @@ export const DEFAULT_PROJECTION_AUTO_CLOSE = true;
 /** Look for a newer release on GitHub daily (read by MAIN, packaged app only). */
 export const DEFAULT_UPDATE_CHECK = true;
 
+// --- laps of a settled scan (@orchestrator/scan-laps → core/Motion `Laps`) ---
+
+/** Whether the planner sends every lap of a settled scan, or the controller
+ *  repeats the first one. */
+export type ScanLaps = "streamed" | "repeated";
+
+export const DEFAULT_SCAN_LAPS: ScanLaps = "streamed";
+
+export function coerceScanLaps(value: unknown): ScanLaps {
+  return value === "repeated" ? "repeated" : DEFAULT_SCAN_LAPS;
+}
+
 // --- profiler hover-card mode (GLOBAL; renderer-only, profiler graph panel) ---
 // The profiler node graph's hover-detail card behavior.
 

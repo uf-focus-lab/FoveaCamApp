@@ -310,9 +310,12 @@ struct Stream::Planner : TriggerSchedule::Host {
 
   // ---- configuration -----------------------------------------------------
 
+  bool repeatLaps = s.options_.repeatLaps;
+  uint32_t lapsMost() const { return repeatLaps ? Protocol::Limits::LANE_SEGMENTS : 0; }
+
   LaneConfig config(int e) const {
     LaneConfig c = laneConfig(calibration, profile, e, jumps.quality, !touring);
-    c.lap_segments = s.options_.repeatedDepthUs ? Protocol::Limits::LANE_SEGMENTS : 0;
+    c.lap_segments = lapsMost();
     return c;
   }
 

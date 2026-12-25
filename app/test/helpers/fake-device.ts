@@ -109,6 +109,7 @@ export function makeFakeMotion() {
   let nextRequest = 1;
   const m = {
     setCalibration: vi.fn(),
+    setLaps: vi.fn(),
     setReadout: vi.fn(),
     setProfile: vi.fn(),
     setTrack: vi.fn((id: number) => id * 100),

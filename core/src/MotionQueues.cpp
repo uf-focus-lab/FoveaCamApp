@@ -117,6 +117,7 @@ void Stream::Planner::extend(double n, std::optional<uint64_t> until, uint64_t a
     Lane &lane = *lanes[e].lane;
     if (!drawsOn(e, n))
       continue;
+    lane.repeatLaps(lapsMost());
     // A repeating lane is granted laps when it runs low, not along with the
     // other lane.
     if (!until && lane.lapSegments() && depthOf(e).feed(n, lane.tail().t_us) == Depth::Feed::Enough)

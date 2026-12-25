@@ -16,7 +16,7 @@
 //   motion-virtual --record <dir> [prefix]...  also keeps each wire transcript
 //   motion-virtual --once ...                  runs each scenario once
 //   JOBS=<processes at once>, SEED=<of the tracks' noise>, READ_US=<host time
-//   a clock read costs>, REPEAT_US=<of laps granted ahead, 0 sends every lap>,
+//   a clock read costs>, SCANS=repeated has settled scans repeated,
 //   DRIFT_PPM=<how much faster the controller's clock runs>,
 //   VERBOSE=1 shows each scenario's whole output
 #include <algorithm>

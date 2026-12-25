@@ -2632,8 +2632,12 @@ Fault Lane::extend(uint64_t until) {
     while (tail_.t_us < until) {
       if (const uint32_t n = lapSegments()) {
         const Piece::Lap &lap = *pieces_.back().lap;
-        emit(tail_, lap.segments[(tail_.next_seq - lap.seq) % n]);
-        continue;
+        const uint32_t i = (tail_.next_seq - lap.seq) % n;
+        if (i || config_.lap_segments) {
+          emit(tail_, lap.segments[i]);
+          continue;
+        }
+        pieces_.back().lap.reset();
       }
       const LanePath path{this};
       primeUntil(double(horizon + lead_us_));
@@ -2723,6 +2727,12 @@ void Lane::emit(Tail &at, const Segment &s) {
 uint32_t Lane::lapSegments() const {
   const auto &lap = pieces_.back().lap;
   return lap && lap->closed ? uint32_t(lap->segments.size()) : 0;
+}
+
+void Lane::repeatLaps(uint32_t most) {
+  config_.lap_segments = most;
+  if (!most && !lapSegments())
+    pieces_.back().lap.reset();
 }
 
 bool Lane::lapped() {

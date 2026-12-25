@@ -17,6 +17,7 @@ import type {
   EyePose,
   ExposeRequest,
   ExposureRecord,
+  Laps,
   Motion,
   MotionFault,
   MotionProbe,
@@ -41,6 +42,7 @@ import type { WorkloadSnapshot } from "@lib/orchestrator/stats.js";
 import { registerGraphWiring, type GraphWiring, type WiredNode } from "./graph-topology.js";
 import { registerNativeProbe } from "./native-probes.js";
 import { report } from "./diagnostics.js";
+import { DEFAULT_SCAN_LAPS } from "@lib/config-schema";
 import { identityCalibration } from "@lib/motion-calibration";
 
 export type Lane = "L" | "R";
@@ -224,6 +226,7 @@ export class MotionNode {
   private readonly unread = new Map<string, ProbeMaxima>();
   private readonly open: MotionOpener;
   private readonly options: Options | undefined;
+  private scanLaps: Laps = DEFAULT_SCAN_LAPS;
 
   private readonly wiringNode: WiredNode = {
     id: nodeId.controller(),
@@ -253,7 +256,7 @@ export class MotionNode {
     this.controller = c;
     this.lastPlannerFault = null;
     this.arbiter.bind(c);
-    const motion = this.open(c, this.options);
+    const motion = this.open(c, { ...this.options, laps: this.scanLaps });
     this.motion = motion;
     motion.onExposure(record => this.exposureListeners.forEach(cb => cb(record)));
     motion.onFault(fault => {
@@ -266,6 +269,14 @@ export class MotionNode {
     this.unsubscribeGrant = c.onGrant(grant => this.motion?.setProfile(profileOf(grant)));
     this.wiringNode.statsKey = "motion";
     for (const lease of this.leases) lease.linkSources(motion);
+  }
+
+  /** Who plays the laps of a settled scan; a live stream changes at a lap's end. */
+  get laps(): Laps { return this.scanLaps; }
+  setLaps(laps: Laps): void {
+    if (laps === this.scanLaps) return;
+    this.scanLaps = laps;
+    this.motion?.setLaps(laps);
   }
 
   /** Disables the drivers, then closes the motion stream. True when the

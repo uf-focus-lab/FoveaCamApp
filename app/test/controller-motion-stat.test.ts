@@ -10,9 +10,9 @@ import { describe, expect, it } from "vitest";
 import type { MotionProbe } from "core/Motion";
 import { TickMaximaFold, motionStat } from "@orchestrator/sessions/controller";
 
-const lane = { state: "streaming", depthUs: 40_000, minDepthUs: 30_000, playingSeq: 1, tailSeq: 2, free: 3, inFlight: 1, lagUs: { x: 0, y: 0 } };
+const lane = { state: "streaming", depthUs: 40_000, minDepthUs: 30_000, playingSeq: 1, tailSeq: 2, free: 3, inFlight: 1, lagUs: { x: 0, y: 0 }, program: { kind: "scan", laps: "repeated" } };
 const probe = {
-  lanes: [lane, { ...lane, state: "idle", minDepthUs: null }],
+  lanes: [lane, { ...lane, state: "idle", minDepthUs: null, program: { kind: "idle", laps: "streamed" } }],
   clock: { residualUs: 12, driftPpm: 3, samples: 40 },
   replans: 5, lateRetries: 2, underruns: 1, faults: 4,
   planning: { maxUs: 800, leadUs: 3000 },
@@ -25,6 +25,7 @@ describe("motionStat", () => {
     ticks.add({ maxTickBusyUs: 20, maxTickPlaybackUs: 9 });
     ticks.add({ maxTickBusyUs: 31, maxTickPlaybackUs: 8 });
     const stat = motionStat(probe, { L: "a", R: null }, "cal", { lastPlannerFault: "Slew", tick: ticks.take() });
+    expect(stat.lanes.map(l => l.laps)).toEqual(["repeated", null]);
     expect(stat.lateRetries).toBe(2);
     expect(stat.plannerFaults).toBe(4);
     expect(stat.lastPlannerFault).toBe("Slew");

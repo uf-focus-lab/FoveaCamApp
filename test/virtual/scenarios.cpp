@@ -1393,9 +1393,49 @@ void expectEveryLapAlike(Report &report, const std::vector<const ExposureRecord 
 }
 
 void addLaps(std::vector<Scenario> &out) {
+  Motion::Stream::Options repeated;
+  repeated.repeatLaps = true;
   const auto add = [&](const char *name, std::function<void(Rig &, Report &)> run, double driftPpm = 0) {
-    out.push_back({std::string("laps/") + name, {.eyes = MIRROR_LINK_EYES, .costs = {.driftPpm = driftPpm}}, std::move(run)});
+    out.push_back({std::string("laps/") + name, {.eyes = MIRROR_LINK_EYES, .costs = {.driftPpm = driftPpm}, .stream = repeated}, std::move(run)});
   };
+  // Unasked, every lap is sent; repeated once asked, from the lap after the
+  // next whole one; and sent again, with no window lost on the way.
+  out.push_back({"laps/switched", {.eyes = MIRROR_LINK_EYES}, [](Rig &rig, Report &report) {
+                   startDying(rig);
+                   const Mark from = mark(rig);
+                   unsigned repeats = 0;
+                   rig.world.relay = [&](const Frame &f) {
+                     repeats += f.method == Protocol::SET && f.property == Protocol::REPEAT;
+                     return Fate::Pass;
+                   };
+                   const auto fly = [&](const char *laps, int64_t ns) {
+                     repeats = 0;
+                     rig.world.run(ns);
+                     const std::string now = leftOf(rig).laps;
+                     report.say("%s, %u repeats in %.0f ms;", now.c_str(), repeats, double(ns) / 1e6);
+                     report.expect(now == laps, "it is %s, not %s", now.c_str(), laps);
+                   };
+                   fly("streamed", 5 * SEC);
+                   report.expect(!repeats, "%u repeats unasked", repeats);
+                   for (int k = 0; k < 3; k++) {
+                     rig.stream().setRepeatLaps(true);
+                     // What is queued already, two laps at most to the end of a
+                     // whole one, and a grant.
+                     fly("repeated", 300 * MS);
+                     fly("repeated", 3 * SEC + 7 * k * MS);
+                     report.expect(repeats, "none repeated");
+                     rig.stream().setRepeatLaps(false);
+                     fly("streamed", 1100 * MS);
+                     fly("streamed", 2 * SEC);
+                     report.expect(!repeats, "%u repeats after it", repeats);
+                   }
+                   rig.world.relay = {};
+                   const auto own = since(rig, from.exposures, [](const ExposureRecord &) { return true; });
+                   report.say("%s, longest gap %.0f us", listed(statuses(own)).c_str(), longestGapUs(own));
+                   report.expect(statuses(own).size() == 1 && statuses(own).count("Ok"), "%s", listed(statuses(own)).c_str());
+                   report.expect(longestGapUs(own) == SCAN_US, "a gap of %.0f us", longestGapUs(own));
+                   expectQuiet(rig, report, from);
+                 }});
   // LAPS of them, 500 unless asked.
   const auto stable = [](Rig &rig, Report &report) {
     startDying(rig);
@@ -1586,7 +1626,7 @@ void addLaps(std::vector<Scenario> &out) {
     report.expect(leftOf(rig).laps == "repeated", "it is %s", leftOf(rig).laps.c_str());
     expectQuiet(rig, report, from);
   });
-  out.push_back({"laps/beyond-the-caps", {.profile = Profile::Baseline}, [](Rig &rig, Report &report) {
+  out.push_back({"laps/beyond-the-caps", {.profile = Profile::Baseline, .stream = repeated}, [](Rig &rig, Report &report) {
                    const Mark from = mark(rig);
                    constexpr uint32_t ROWS = 64, PERIOD_US = ROWS * (SNAKE_ROW_US + SNAKE_BLANK_US) + SNAKE_BACK_US;
                    Program p;

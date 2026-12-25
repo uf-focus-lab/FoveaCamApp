@@ -576,6 +576,7 @@ watch(activeTab, (t) => {
                 <th>state</th>
                 <th title="Buffered motion ahead of the controller clock">depth</th>
                 <th title="Lowest depth since the previous sample">min</th>
+                <th title="How a scan's laps are sent">laps</th>
                 <th>owner</th>
               </tr>
             </thead>
@@ -585,6 +586,7 @@ watch(activeTab, (t) => {
                 <td :class="LANE_TONE[lane.state]">{{ lane.state }}</td>
                 <td class="num">{{ fmt(lane.depthUs / 1000) }} ms</td>
                 <td class="num">{{ lane.minDepthUs === null ? "—" : `${fmt(lane.minDepthUs / 1000)} ms` }}</td>
+                <td>{{ lane.laps ?? "—" }}</td>
                 <td class="mono">{{ lane.owner ?? "—" }}</td>
               </tr>
             </tbody>

@@ -16,9 +16,11 @@ import {
   DEFAULT_PROFILER_HOVER_CARD_MODE,
   DEFAULT_PROJECTION_AUTO_CLOSE,
   DEFAULT_RECORD_COMPRESSION,
+  DEFAULT_SCAN_LAPS,
   DEFAULT_UPDATE_CHECK,
   type ProfilerHoverCardMode,
   type RecordCompression,
+  type ScanLaps,
 } from "./config-schema.js";
 
 // The cross-process config SCHEMA — doc path, value unions, defaults, clamp
@@ -93,6 +95,9 @@ export interface AppConfig {
   // corner that does not cover the hovered node/edge. Renderer-only; the
   // profiler window (its own BrowserWindow) reads it live over this shared doc.
   profiler_hover_card?: ProfilerHoverCardMode;
+  // ---- Mirror motion ---------------------------------------------------
+  // Who plays the laps of a settled scan. Applies live, at a lap's end.
+  scan_laps?: ScanLaps;
   // ---- Updates ---------------------------------------------------------
   // Look for a newer release on GitHub shortly after start and then daily.
   update_check?: boolean;
@@ -113,6 +118,7 @@ export const APP_CONFIG_DEFAULTS: Readonly<AppConfig> = {
   export_parallel: false,
   projection_auto_close: DEFAULT_PROJECTION_AUTO_CLOSE,
   profiler_hover_card: DEFAULT_PROFILER_HOVER_CARD_MODE,
+  scan_laps: DEFAULT_SCAN_LAPS,
   update_check: DEFAULT_UPDATE_CHECK,
 };
 

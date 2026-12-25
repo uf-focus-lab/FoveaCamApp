@@ -444,8 +444,10 @@ public:
     uint32_t trackedDepthUs = 60'000;
     uint32_t periodicDepthUs = 200'000;
     // Laps of a scan the controller is granted ahead, by repeating the first:
-    // how long it scans on past this thread. 0 fits and sends every lap.
+    // how long it scans on past this thread.
     uint32_t repeatedDepthUs = 1'000'000;
+    // Whether a settled scan is repeated by the controller, or every lap sent.
+    bool repeatLaps = false;
     // The planner-loop stall a moving queue survives at least.
     uint32_t reserveUs = 60'000;
   };
@@ -463,6 +465,8 @@ public:
   // The profile the controller granted. The stream also reads it from
   // STATE; a change replans both lanes from rest.
   void setProfile(Profile profile);
+  // From the next lap on, on each lane.
+  void setRepeatLaps(bool on);
   // Returns the update ID carried by exposure records.
   uint64_t setTrack(uint32_t id, const TrackInput &track);
   void dropTrack(uint32_t id);

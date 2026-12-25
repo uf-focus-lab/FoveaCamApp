@@ -38,6 +38,7 @@ import { onReport, onSpan, span } from "./diagnostics.js";
 import { systemSession } from "./sessions/system.js";
 import { controllerSession, quiesceController } from "./sessions/controller.js";
 import { motionNode } from "./motion-node.js";
+import { followScanLaps } from "./scan-laps.js";
 import liveViewSession from "@modules/single-capture/session";
 import manageCamerasSession from "@modules/manage-cameras/session";
 import manualControlSession from "@modules/manual-control/session";
@@ -130,7 +131,7 @@ const manageCameras = hub.add(manageCamerasSession());
 // Create the long-lived motion node up front: it registers the `controller`
 // graph node before any session's PID edges, so the declared node wins over a
 // synthesized placeholder. The session binds/unbinds the device.
-motionNode();
+followScanLaps(laps => motionNode().setLaps(laps));
 hub.add(controllerSession());
 
 const rawPipes = createRawPipeRegistry({

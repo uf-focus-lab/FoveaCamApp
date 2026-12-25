@@ -9,7 +9,7 @@
 // controller's grant.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Calibration, Motion } from "core/Motion";
+import type { Calibration, Motion, Options } from "core/Motion";
 import {
   MotionNode,
   motionNode,
@@ -43,6 +43,8 @@ let motions: FakeMotion[];
 let device: FakeDevice;
 const reports: string[] = [];
 
+let opened: (Options | undefined)[] = [];
+
 function motion(): FakeMotion {
   return motions.at(-1)!;
 }
@@ -50,8 +52,10 @@ function motion(): FakeMotion {
 beforeEach(() => {
   resetTopologyStateForTest();
   motions = [];
+  opened = [];
   node = new MotionNode({
-    open: () => {
+    open: (_controller, options) => {
+      opened.push(options);
       const m = makeFakeMotion();
       motions.push(m);
       return m as unknown as Motion;
@@ -76,6 +80,16 @@ describe("MotionNode binding", () => {
   it("opens the stream with the controller's grant and the identity calibration", () => {
     expect(motion().setProfile).toHaveBeenCalledWith("baseline");
     expect(motion().setCalibration).toHaveBeenCalledWith(expect.objectContaining({ id: "identity" }));
+  });
+
+  it("streams every lap until asked, and changes a live stream and the next", () => {
+    expect(opened.at(-1)).toMatchObject({ laps: "streamed" });
+    node.setLaps("streamed");
+    expect(motion().setLaps).not.toHaveBeenCalled();
+    node.setLaps("repeated");
+    expect(motion().setLaps).toHaveBeenLastCalledWith("repeated");
+    node.bindController(makeFakeDevice() as never);
+    expect(opened.at(-1)).toMatchObject({ laps: "repeated" });
   });
 
   it("follows every later grant", () => {

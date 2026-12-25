@@ -34,6 +34,7 @@ describe("config-schema ↔ @lib/config defaults", () => {
 
   it("builds the renderer defaults from the schema constants (no drift)", () => {
     expect(APP_CONFIG_DEFAULTS.record_compression).toBe(DEFAULT_RECORD_COMPRESSION);
+    expect(APP_CONFIG_DEFAULTS.scan_laps).toBe("streamed");
     expect(APP_CONFIG_DEFAULTS.profiler_hover_card).toBe(DEFAULT_PROFILER_HOVER_CARD_MODE);
   });
 

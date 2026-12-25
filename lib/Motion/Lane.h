@@ -268,6 +268,9 @@ public:
   // landed on it; from then on extend() repeats that lap, segment by segment,
   // until something else is planned. Its segments; 0 while none repeats.
   uint32_t lapSegments() const;
+  // The most segments a lap may take to be repeated from now on: a lap that
+  // repeats when none may is ended where it closes.
+  void repeatLaps(uint32_t most);
   // The scan takes more segments a period than may be repeated.
   bool lapTooLong() const { return pieces_.back().lap && pieces_.back().lap->too_long; }
 
