@@ -13,6 +13,7 @@
 #include <cinttypes>
 #include <cstdarg>
 #include <cstdio>
+#include <set>
 
 namespace Virtual {
 
@@ -1226,6 +1227,54 @@ void addDyingHosts(std::vector<Scenario> &out) {
                  }});
 }
 
+// ---- clocks that drift apart -----------------------------------------------------------------
+
+// An edit of the size a minute on: the clocks have parted by 3 ms, the windows
+// still lie where they lay in the sweep.
+void editAfterDrift(Rig &rig, Report &report) {
+  rig.strobes(SCAN_PULSE_US);
+  const int64_t anchor = rig.now() + 30 * MS;
+  const uint64_t request = startExposed(rig, dragged(745, 1, 90, false), anchor);
+  rig.world.run(60 * SEC);
+  const Mark from = mark(rig);
+  for (int k = 1; k <= 10; k++) {
+    Program p = dragged(745, 1 - 0.01 * k, 90, true);
+    p.phaseAnchorNs = anchor;
+    rig.scan(0, p);
+    rig.world.run(33 * MS);
+  }
+  rig.world.run(SEC);
+  // Placed anew, as the app does once the drag settles.
+  Program p = dragged(745, 0.9, 90, false);
+  p.phaseAnchorNs = anchor;
+  const ScanTiming t = rig.scan(0, p);
+  ExposeRequest r;
+  r.cameras = CAMERA_L;
+  r.pulseUs = SCAN_PULSE_US;
+  r.everyUs = SCAN_US;
+  r.atNs = nextSlot(anchor + (t.sweeps.at(0).start_us + 500) * US, SCAN_US * US, rig.now() + 30 * MS);
+  r.throughTransfers = true;
+  r.replaces = {request};
+  rig.stream().expose(r);
+  rig.world.run(SEC);
+  const auto own = since(rig, from.exposures, [](const ExposureRecord &) { return true; });
+  double worst = 0;
+  std::set<uint64_t> phases;
+  for (const auto *x : own) {
+    worst = std::max(worst, x->eyes[0].residualRad * 1e6);
+    phases.insert(x->plannedOpenUs % SCAN_US);
+  }
+  auto counts = statuses(own);
+  counts.erase("Cancelled");
+  const auto [least, most] = std::minmax_element(phases.begin(), phases.end());
+  const uint64_t moved = std::min(*most - *least, SCAN_US - (*most - *least));
+  report.say("%s, longest gap %.0f us, windows moved %u us, residual %.0f urad", listed(counts).c_str(), longestGapUs(own), unsigned(moved), worst);
+  report.expect(counts.size() == 1 && counts.count("Ok"), "%s", listed(counts).c_str());
+  report.expect(longestGapUs(own) < 1.5 * SCAN_US, "a gap of %.0f us", longestGapUs(own));
+  report.expect(moved < 400, "the windows moved %u us in the sweep", unsigned(moved));
+  expectQuiet(rig, report, from, false);
+}
+
 // ---- searches off the caller's thread -------------------------------------------------------
 
 // A scan of both eyes searched for while `newer` comes in the middle of it.
@@ -1394,6 +1443,7 @@ std::vector<Scenario> scenarios() {
   out.push_back({"110/noisy-strip", {.eyes = RAW_EYES, .rangeVolts = 120}, noisyStrip});
   addDisturbances(out);
   addDyingHosts(out);
+  out.push_back({"drift/edit", {.eyes = MIRROR_LINK_EYES, .costs = {.driftPpm = 50}}, editAfterDrift});
   addSearches(out);
   return out;
 }

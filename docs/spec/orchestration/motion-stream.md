@@ -43,6 +43,14 @@ starts it over.
 The host is stale once a probe has waited 1.5 s for its answer, whatever it is
 busy with. The controller drops the drivers after a 3 s lease on its own.
 
+## A scan's phase {#anchors}
+
+The controller's clock keeps a scan's phase. **An anchor is converted to it
+once**, and a program that names the same anchor again goes on in the same
+phase, however far the clocks have parted; a repeating exposure on a scan opens
+as far from that anchor as the host asked, at the whole number of its periods
+nearest its time. Motion and windows so move together or not at all.
+
 ## Tracks under a new shape {#recoast}
 
 A track sample is coasted no further than what is drawn on it can brake
@@ -66,7 +74,8 @@ be at rest within 100 ms and the driver rail off within the lease.
 
 What a virtual run cannot show: the operating system's scheduling, thread
 races, USB timing, partial reads and unplugging, real planning cost, N-API, and
-the analog mirror. `READ_US` sets the cost of a clock read.
+the analog mirror. `READ_US` sets the cost of a clock read,
+`DRIFT_PPM` how much faster the controller's clock runs.
 
 ## Rules worth a second look {#open-rules}
 

@@ -397,6 +397,17 @@ struct Stream::Planner : TriggerSchedule::Host {
   uint64_t anchorUs(int64_t hostNs) const {
     return anchorFrom(hostNs, s.clock_, commandLead());
   }
+  // The same for a scan, whose phase the controller's clock keeps: an anchor
+  // is converted once, and an edit that names it again slips by no drift of
+  // the clocks since.
+  // See docs/spec/orchestration/motion-stream.md#anchors
+  uint64_t scanAnchorUs(int64_t hostNs) const;
+  // The latest two: the eyes may be anchored apart.
+  struct ScanAnchor {
+    int64_t hostNs = 0;
+    uint64_t us = 0;
+  };
+  mutable ScanAnchor scanAnchors[2];
 
   Reference referenceOf(const Program &p) const;
 

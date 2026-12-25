@@ -214,16 +214,38 @@ Reference Stream::Planner::referenceOf(const Program &p) const {
   Reference r{targetOf(p.aim)};
   if (p.kind == Program::Kind::Scan) {
     r.shape = p.shape;
-    r.phase_anchor_us = anchorUs(p.phaseAnchorNs);
+    r.phase_anchor_us = scanAnchorUs(p.phaseAnchorNs);
   }
   return r;
+}
+
+uint64_t Stream::Planner::scanAnchorUs(int64_t hostNs) const {
+  const auto known = std::find_if(std::begin(scanAnchors), std::end(scanAnchors),
+                                  [&](const ScanAnchor &a) { return a.us && a.hostNs == hostNs; });
+  const uint64_t us = known != std::end(scanAnchors) ? known->us : anchorFrom(hostNs, s.clock_);
+  if (us && known == std::end(scanAnchors)) {
+    scanAnchors[1] = scanAnchors[0];
+    scanAnchors[0] = {hostNs, us};
+  }
+  return us - std::min<uint64_t>(us, commandLead());
 }
 
 // ---- planning -----------------------------------------------------------------
 
 uint64_t Stream::Planner::firstOpenUs(const ExposeRequest &r) {
-  if (r.atNs)
-    return uint64_t(std::max(0.0, s.clock_.toController(*r.atNs)));
+  if (r.atNs) {
+    const double open = std::max(0.0, s.clock_.toController(*r.atNs));
+    // On a scan a repeating request keeps the scan's time: it opens as far
+    // from the anchor as the host asked, the whole number of its periods away
+    // that comes nearest to when.
+    for (int e = 0; r.everyUs && !touring && e < 2; e++)
+      if (const Program &p = lanes[e].program; (eyesOf(r.cameras) & (1 << e)) &&
+                                               p.kind == Program::Kind::Scan && p.phaseAnchorNs) {
+        const double on = double(scanAnchorUs(p.phaseAnchorNs) + commandLead()) + double(*r.atNs - p.phaseAnchorNs) / 1e3;
+        return uint64_t(std::max(0.0, on + std::round((open - on) / r.everyUs) * r.everyUs));
+      }
+    return uint64_t(open);
+  }
   const double n = now();
   uint64_t land = uint64_t(n) + spliceLeadUs;
   for (int e = 0; e < 2; e++)

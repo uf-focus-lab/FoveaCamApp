@@ -67,6 +67,8 @@ static void corrupt(std::vector<uint8_t> &frame) {
 static Costs asked(Costs costs) {
   if (const char *us = std::getenv("READ_US"))
     costs.readNs = int64_t(std::atof(us) * US);
+  if (const char *ppm = std::getenv("DRIFT_PPM"))
+    costs.driftPpm = std::atof(ppm);
   return costs;
 }
 
@@ -229,7 +231,8 @@ void World::controllerPass(int64_t ns) {
     Sim::Firmware firmware;
     loop();
   }
-  Sim::advanceTo(bootUs_ + uint64_t(now_ + ns - BOOT_NS) / 1000);
+  const int64_t since = now_ + ns - BOOT_NS;
+  Sim::advanceTo(bootUs_ + uint64_t(since + int64_t(double(since) * costs_.driftPpm / 1e6)) / 1000);
 }
 
 void World::deliverToController() {

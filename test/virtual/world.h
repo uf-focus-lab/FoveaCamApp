@@ -58,6 +58,8 @@ struct Costs {
   // Controller loop passes, the USB poll that hands it the host's bytes, and
   // the poll that hands the host its bytes.
   int64_t passNs = 20 * US, controllerPollNs = 1 * MS, hostPollNs = 50 * US;
+  // How much faster than the host's the controller's clock runs.
+  double driftPpm = 0;
 };
 
 class World final : public HostClock {
