@@ -469,11 +469,15 @@ void repeatRunsOut() {
 }
 
 // Laps repeated on one lane are written, tick for tick, as the same laps sent
-// segment by segment on the other: `n` segments of `T` µs a lap.
+// segment by segment on the other: `n` segments of `T` µs a lap. Both start at
+// one pose, for the evaluation rounds in single precision.
 void repeatsAsStreamed(unsigned n, uint16_t T, double amplitude, unsigned laps) {
+  enable(false);
+  enable(true);
   const uint64_t period = uint64_t(n) * T;
   const uint32_t first[2] = {lane(0).tail_seq, lane(1).tail_seq};
-  const Dac::Point held[2] = {output(0), output(1)};
+  const Dac::Point held = output(0);
+  CHECK(output(1) == held);
   const uint64_t start = now() + 20'000;
   const Segments lap[2] = {Path::cut(fromHeld(Path::swing(amplitude, double(period)), 0), 0, n, T),
                            Path::cut(fromHeld(Path::swing(amplitude, double(period)), 1), 0, n, T)};
@@ -500,18 +504,17 @@ void repeatsAsStreamed(unsigned n, uint16_t T, double amplitude, unsigned laps) 
     Dac::Point left{};
     for (; from < writes.size(); from++) {
       const auto &w = writes[from];
-      const Dac::Point d{int16_t(w.d.x - held[w.lane].x), int16_t(w.d.y - held[w.lane].y)};
       if (w.lane == 0) {
-        left = d;
+        left = w.d;
         continue;
       }
-      CHECK(d == left);
+      CHECK(w.d == left);
       compared++;
-      moved += d.x != 0;
+      moved += w.d.x != held.x;
     }
   }
   CHECK(compared > total * T / L::TICK_US / 2 && moved > compared / 2);
-  CHECK(output(0) == held[0] && output(1) == held[1]);
+  CHECK(output(0) == held && output(1) == held);
   CHECK(pushes(Protocol::FAULT).empty());
   std::printf("%u laps of %u segments of %u us repeated (%u packets) as streamed (%u), %zu ticks compared: OK\n",
               laps, n, unsigned(T), packets[0], packets[1], compared);
