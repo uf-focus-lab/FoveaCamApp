@@ -302,6 +302,7 @@ export default function calibrateDriftSession(
           return { L: pose!.left, R: pose!.right };
         },
         match: matcher.match,
+        matchMs: matcher.matchMs,
         ended,
         close() {
           try {

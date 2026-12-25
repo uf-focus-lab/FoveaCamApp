@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """python3 scripts/test_drift_selfcal.py — nominal geometry, no store, no rig."""
 import importlib.util
+import math
 import pathlib
 import sys
 import unittest
@@ -19,7 +20,7 @@ def run(seed, free=dsc.PER_EYE, **options):
     drift = dsc.random_drift(rng)
     features, good = dsc.scene(rng, RIG, drift, **options)
     result = dsc.solve(features, RIG, free=free)
-    return result, result.theta - dsc.truth_vector(drift, free), np.sqrt(np.diag(result.cov)), good, features
+    return result, result.theta - dsc.truth_vector(drift, free), result.sigmas, good, features
 
 
 class DriftSelfCalibration(unittest.TestCase):
@@ -43,9 +44,10 @@ class DriftSelfCalibration(unittest.TestCase):
 
     def test_one_known_range_measures_vergence(self):
         for seed in range(8):
-            _, error, sigma, _, _ = run(seed, depth=(2000, 10000), known={12: 10.0})
-            self.assertLess(sigma[1], 0.6e-3)
-            self.assertLess(abs(error[1]), 4 * sigma[1])
+            r, error, *_ = run(seed, depth=(2000, 10000), known={12: 10.0})
+            noise = math.sqrt(r.cov[1, 1])
+            self.assertLess(noise, 0.6e-3)
+            self.assertLess(abs(error[1]), 4 * noise)
 
     def test_known_ranges_at_five_poses_pin_vergence(self):
         r, *_ = run(0, depth=(4900, 5100), known={k: 10.0 for k in (6, 8, 12, 16, 18)})
@@ -72,8 +74,27 @@ class DriftSelfCalibration(unittest.TestCase):
         noise = dsc.Noise()
         r = dsc.solve(features, RIG, noise, prior=1.0)
         full = dsc.bundle_sigma(features, RIG, noise)
-        for name in r.names:
-            self.assertAlmostEqual(r.sigma(name) / full[name], 1, delta=0.03, msg=name)
+        for i, name in enumerate(r.names):
+            self.assertAlmostEqual(math.sqrt(r.cov[i, i] / r.excess) / full[name], 1, delta=0.03, msg=name)
+
+    def test_a_smooth_steering_error_gives_the_rolls_honest_sigmas(self):
+        z, plain = [], []
+        for seed in range(40):
+            rng = np.random.default_rng(seed)
+            drift = {e: np.r_[rng.uniform(-5e-3, 5e-3, 2), [rng.uniform(-10e-3, 10e-3)] * 2, 0] for e in dsc.EYES}
+            features, _ = dsc.scene(rng, RIG, drift, per_pose=8, noise=dsc.Noise(pose=1e-6))
+            for e in dsc.EYES:      # 0.4 mrad rms per axis, waves about as long as the field is wide
+                k, phase, size = rng.normal(0, 10, (2, 40, 2)), rng.uniform(0, 2 * np.pi, (2, 40)), rng.normal(0, 0.4e-3 / math.sqrt(20), (2, 40))
+                for f in features:
+                    f.q[e] = f.q[e] - np.sum(size * np.cos(k @ f.a[e] + phase), axis=1)
+            r = dsc.solve(features, RIG, free=dsc.RIGID, bound={"zoom": math.inf})
+            for e in dsc.EYES:
+                i = r.names.index(f"turn_{e}")
+                error = abs(r.theta[i] - drift[e][2])
+                z.append(error / r.sigmas[i])
+                plain.append(error / math.sqrt(r.cov[i, i] / r.excess))
+        self.assertGreater(np.mean(np.array(z) < 2), 0.9)
+        self.assertLess(np.mean(np.array(plain) < 2), 0.85)
 
     def test_an_off_line_camera_does_not_break_the_gauge(self):
         *_, features = run(1)

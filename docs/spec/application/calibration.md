@@ -169,12 +169,49 @@ tests hold the port to (values within 1e-10 rad).
 `kernel DIR ...` runs the app's matcher, sample builder and solver (`scripts/drift-kernel.mjs`) on
 recorded three-camera captures and prints them beside the numpy ones.
 
-- A parameter is `pinned` when its sigma is at most 0.2 mrad (roll 1 mrad), else `weak`.
-- A weak `vergence` is never applied: the saved difference between the eyes stays.
-- `driftFault` names why an estimate may not be applied, first match first:
-  - `drift_unobservable`: fewer than 6 poses or 20 features, or an applied parameter is weak.
+**Sigma.** A parameter's sigma is the larger of its noise sigma and its spread across subsets of the data.
+
+- The noise sigma comes from the covariance, widened where the poses' own errors scatter more than
+  `noise.pose` lets them (by the root of their square sum over its expected value, never below 1).
+- The spread is the jackknife over poses. For a roll it is at least half the difference between the
+  turn of the field the mirror sweeps and the turn of the images: a rigid turn makes them equal.
+
+| Verdict | When | More poses help |
+| --- | --- | --- |
+| `pinned` | sigma at most 0.2 mrad, roll 1 mrad | |
+| `weak` | the noise sigma alone is above that | yes |
+| `inconsistent` | the noise would pin it, but the subsets disagree by more than that | no: a fit or a match is wrong |
+
+An error of the steering fit that varies smoothly over the field is no noise, and its mean over the
+poses is drift by definition. With 0.4 mrad of it the true roll lies within two sigma in 19 of 20
+simulated runs, the field's mean tilt only in 7 to 9 of 10: a run at other poses may differ by more
+than its sigma says.
+
+**Apply.** Apply writes only parameters that are pinned; weak and inconsistent parameters keep their
+saved values. `applies` lists them. A roll that was never saved stays absent, and an eye nothing is
+written to keeps its record as it is.
+
+- `driftFault` names why nothing of an estimate may be applied, first match first:
+  - `drift_unobservable`: its `requirement` is `poses` (fewer than 6), `features` (fewer than 20),
+    `coverage` (the outline of an eye's poses encloses less than a quarter of the grid; poses on one
+    line enclose nothing) or `parameters` (none is pinned).
   - `matches_disagree`: fewer than half of the features agree with one drift.
-  - `drift_jump`: a parameter would change by more than 10 mrad (roll 20 mrad).
+  - `drift_jump`: a pinned parameter would change by more than 10 mrad (roll 20 mrad).
+
+### Pointing-error map {#pointing-error-map}
+
+Source: `app/lib/pointing-error-map.ts`
+
+Each pose keeps an error of its own once the drift is out. It repeats from run to run, so it belongs to
+the steering fit. `pointingErrorMap` fits it per eye with a quadratic in both mirror angles (six
+coefficients per axis, pulled weakly to 0) and publishes it as `errorMap`. It is shown, never applied or stored.
+
+- `measured` is the rms of the errors at the poses, `rms` and `peak` those of the fitted field there.
+- `left` is what the field leaves at the poses it was fitted to; `heldOut` what it leaves at each pose
+  when fitted to the others. Only a `heldOut` well below `measured` says that a correction would help.
+- `x`, `y`: the field on 7 × 7 points over ± `field`, rad, x right, y down, row by row from the top
+  left; null outside the outline of the poses. Pan errors are the mean of both eyes, the only part
+  that can be seen, and both eyes carry it.
 
 ### Self-calibration {#self-calibration}
 
@@ -209,6 +246,11 @@ more looks around it follow the grid, 8 × 6 mrad apart, and features within 5 m
 carry that range, each with 10 mm of relief. The error of the measured range itself, 10 mm or
 0.2 %, whichever is larger, is one error for all of them (`rangeSigma`) and adds `B · σZ / Z²` to
 the sigma of `vergence`: 0.5 mrad at 2 m, 0.13 mrad at 4 m. The offset is pinned from about 3.5 m on.
+
+Telemetry says how much of the scene was usable: `visited` poses, `found` per eye (the eye alone was
+placed in the wide view), `poses` that count, and `coverage` per eye. `matchMs` is each match worker's
+kernel time per answered frame (count, mean, max over the run), from its
+[own meter](../orchestration/metering.md).
 
 The session composes undistorted wide → slice → scale and raw fovea → scale into one tile-match
 worker per eye, for the time of the run, and reads one batched answer per frame.

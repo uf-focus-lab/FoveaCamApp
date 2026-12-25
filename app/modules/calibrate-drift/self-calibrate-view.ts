@@ -48,15 +48,15 @@ export function parameterRows(estimate: SelfCalibration["estimate"], saved: EyeD
     const row = { name, label, title: `${title} · saved ${mrad(now[name])} · bar ±${limit * 1e3} mrad`, saved: on(now[name]) };
     const e = estimate?.[name];
     if (!e) return { ...row, bar: null, value: "—", sigma: "—", status: "idle", statusTitle: "Not measured" };
-    const kept = name === "vergence" && e.verdict === "weak";
+    const kept = name === "vergence" && e.verdict !== "pinned";
     const change = e.value - now[name], jump = !kept && Math.abs(change) > limit;
     return {
       ...row,
       bar: { value: on(e.value), low: on(e.value - e.sigma), high: on(e.value + e.sigma) },
       value: signed(e.value * 1e3, 2),
       sigma: `±${e.sigma < 0.01 ? (e.sigma * 1e3).toFixed(2) : ">9.99"}`,
-      status: kept ? "idle" : e.verdict === "weak" || disagree ? "warning" : jump ? "fault" : "ok",
-      statusTitle: kept ? "Weak · the saved value stays" : e.verdict === "weak" ? "Weak" : disagree ? "The matches disagree" : jump ? `Changes by ${mrad(change)}, too much to save` : "Pinned",
+      status: kept ? "idle" : e.verdict !== "pinned" || disagree ? "warning" : jump ? "fault" : "ok",
+      statusTitle: kept ? "Weak · the saved value stays" : e.verdict === "weak" ? "Weak" : e.verdict === "inconsistent" ? "Inconsistent" : disagree ? "The matches disagree" : jump ? `Changes by ${mrad(change)}, too much to save` : "Pinned",
     };
   });
 }

@@ -8,9 +8,11 @@
 import type { Point2d } from "core/Geometry";
 import { ConnectorError, connectorError } from "@lib/connector/types";
 import type { CommandContext } from "@orchestrator/runtime";
-import { driftFault, driftFrom, solveDrift, type DriftSolution, type MatchSample } from "@lib/drift-solve";
+import { appliedParameters, driftFault, driftFrom, solveDrift, type DriftSolution, type MatchSample } from "@lib/drift-solve";
 import { EYES, type Eye } from "@lib/eyes";
-import type { EyeDrifts, PointingDrift } from "@lib/pointing-drift";
+import type { SampleStats } from "@lib/orchestrator/stats";
+import type { EyeDrifts } from "@lib/pointing-drift";
+import { pointingErrorMap } from "@lib/pointing-error-map";
 import type { TileMatchAnswer, TileMatchRequest } from "@lib/tile-match";
 import type { SequencePoint } from "@modules/calibrate-extrinsic/contract";
 import { NO_SELF_CALIBRATION, type SelfCalibration, type SelfCalibrationResult } from "./contract";
@@ -45,6 +47,8 @@ export interface SelfCalibrationRig {
   /** Moves both eyes and resolves once both rest there, with the raw angles they stand at. */
   move(raw: Record<Eye, Point2d>, signal: AbortSignal): Promise<Record<Eye, Point2d>>;
   match(asks: Record<Eye, MatchAsk>, options: Pick<TileMatchRequest, "tiles" | "frames" | "skip" | "still">, signal: AbortSignal): Promise<Record<Eye, TileMatchAnswer[]>>;
+  /** The match workers' own time per answered frame so far, ms. */
+  matchMs(): Record<Eye, SampleStats | null>;
   /** Why no pose can be reached any more, or null: it ends the run instead of one pose. */
   ended(): ConnectorError | null;
   close(): void;
@@ -83,7 +87,7 @@ export function createSelfCalibration(deps: SelfCalibrateDeps) {
   const publish = (patch: Partial<SelfCalibration>) => deps.publish((state = { ...state, ...patch }));
 
   /** Look, and look again from where the scene really is, until both eyes share a view. */
-  async function visit(rig: SelfCalibrationRig, pose: number, gaze: Point2d, inverseDepth: number, still: boolean, signal: AbortSignal) {
+  async function visit(rig: SelfCalibrationRig, pose: number, gaze: Point2d, inverseDepth: number, still: boolean, found: Record<Eye, Set<number>>, signal: AbortSignal) {
     const { view, baselineMm, saved } = rig;
     const go = async (inverse: number) => {
       // The range fits parallel eyes; converging on a near scene, the outer one may need the gaze pulled in.
@@ -100,6 +104,7 @@ export function createSelfCalibration(deps: SelfCalibrateDeps) {
     };
     const missing = (answers: Record<Eye, TileMatchAnswer[]>) => {
       const lost = EYES.filter(eye => !answers[eye].some(located));
+      for (const eye of EYES) found[eye][lost.includes(eye) ? "delete" : "add"](pose);
       return lost.length ? new ConnectorError("no_match", `The ${lost.join(" and ")} fovea was not found in the wide view.`) : null;
     };
 
@@ -138,7 +143,8 @@ export function createSelfCalibration(deps: SelfCalibrateDeps) {
       solution = null;
       report({ ...NO_SELF_CALIBRATION, phase: "running", knownRange });
       let rig: SelfCalibrationRig | null = null;
-      const skipped = new Set<number>();
+      const skipped = new Set<number>(), visited = new Set<number>();
+      const found: Record<Eye, Set<number>> = { L: new Set(), R: new Set() };
       let sampled = 0;
       try {
         const held = rig = await deps.open();
@@ -157,14 +163,15 @@ export function createSelfCalibration(deps: SelfCalibrateDeps) {
           const { gaze, point } = looks[i]!;
           signal.throwIfAborted();
           report({ index: i + 1 });
+          visited.add(i);
           let fault: { code: string; message: string } | undefined;
           try {
-            const seen = await visit(held, i, gaze, inverseDepth, still, signal);
+            const seen = await visit(held, i, gaze, inverseDepth, still, found, signal);
             samples.push(...seen.samples);
             inverseDepth = seen.inverse;
             sampled++;
             skipped.delete(i);
-            solution = solveDrift(samples, { baselineMm, noise: TILE_NOISE, rangeSigma: knownRange ? rangeSigma(knownRange * 1000) : 0 });
+            solution = solveDrift(samples, { baselineMm, noise: TILE_NOISE, field: clipped, rangeSigma: knownRange ? rangeSigma(knownRange * 1000) : 0 });
           } catch (error) {
             const end = signal.aborted ? connectorError(signal.reason) : held.ended();
             if (end) throw end;
@@ -176,9 +183,13 @@ export function createSelfCalibration(deps: SelfCalibrateDeps) {
           report({
             grid: { cols, rows, points: [...grid] },
             samples: samples.length, poses: sampled,
+            visited: visited.size, found: { L: found.L.size, R: found.R.size }, coverage: solution?.coverage ?? null,
             estimate: solution?.parameters ?? null,
+            applies: solution ? appliedParameters(solution) : [],
             inlierRatio: solution?.inlierRatio ?? null,
             residuals: solution ? arrowsOf(solution.residuals, view) : [],
+            errorMap: solution && pointingErrorMap(solution.pointing, clipped),
+            matchMs: held.matchMs(),
             applyFault: driftFault(solution, saved),
             ...(fault && { lastFault: fault }),
           });
@@ -218,7 +229,7 @@ export function createSelfCalibration(deps: SelfCalibrateDeps) {
     run,
     stop,
     /** The drift to store in place of `saved`; throws the named fault that forbids it. */
-    result(saved: EyeDrifts): Record<Eye, PointingDrift> {
+    result(saved: EyeDrifts): EyeDrifts {
       if (running) throw new ConnectorError("busy", "A self-calibration is running.");
       const fault = driftFault(solution, saved);
       if (fault) {

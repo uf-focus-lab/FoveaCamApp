@@ -51,8 +51,8 @@ The saved correction is written to the camera set's configuration and is picked 
 1. Open **Drift** with the mirror output on. Nothing needs a marker, but the mirrors leave any marker they hold.
 2. Leave the range field empty, or fill it as described below.
 3. Press **Measure**. The map fills pose by pose: green is measured, a red cross is skipped; hover it for the reason. Expect about a minute.
-4. Look at the bars. A check means the value is known well enough, an amber warning that it is not yet. The arrows over the wide view show how far each match was off before (gray) and after (colored); after should be dots.
-5. Press **Apply** to save both eyes. Until then nothing is stored, and **Stop** keeps what was measured.
+4. Look at the bars. A check means the value is known well enough, an amber warning that it is not: either there is too little to see yet, or different directions disagree about it. The arrows over the wide view show how far each match was off before (gray) and after (colored); after should be dots.
+5. Press **Apply** to save the values with a check. The others keep their saved value. Until then nothing is stored, and **Stop** keeps what was measured.
 
 If you moved or refocused anything during the run, measure again.
 
@@ -66,7 +66,7 @@ To measure it too, put a flat, textured target in the **center of the wide view*
 
 | Shown | Meaning | Do |
 | --- | --- | --- |
-| `drift_unobservable` | Too few poses or matches, or a value is not known well enough | More texture and light, then measure again |
+| `drift_unobservable` | Too few poses or matches, too little of the field, or no value known well enough; the tooltip says which | More texture and light where poses are crossed out, then measure again |
 | `matches_disagree` | The matches do not agree with one correction | Look for motion or a repeating pattern in the scene |
 | `drift_jump` | The change is larger than drift should be | Redo [Extrinsic](./calibrate-extrinsic.md) |
 | `no_match`, `few_features` | One direction had nothing to match | Harmless for a few poses |

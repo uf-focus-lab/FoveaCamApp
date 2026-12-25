@@ -223,7 +223,7 @@ def compare(features, rig):
     rows = {}
     for i, name in enumerate(oracle["names"]):
         p = ours["parameters"][name]
-        rows[name] = {"oracle": oracle["theta"][i], "typescript": p["value"], "sigma": math.sqrt(oracle["cov"][i][i]),
+        rows[name] = {"oracle": oracle["theta"][i], "typescript": p["value"], "sigma": oracle["sigma"][i],
                       "verdict": oracle["verdict"][name], "agree": abs(p["value"] - oracle["theta"][i]) < TOLERANCE and p["verdict"] == oracle["verdict"][name]}
     return {"parameters": rows, "features": len(features), "inliers": float(np.mean(oracle["inliers"])), "faults": oracle["faults"],
             "agree": all(r["agree"] for r in rows.values())}
@@ -280,7 +280,7 @@ def show(report):
         return print("no matches: nothing to solve")
     print(f"drift from {s['features']} features, {s['inliers']:.0%} inliers{', ' + ', '.join(s['faults']) if s['faults'] else ''}")
     for name, r in s["parameters"].items():
-        print(f"  {name:9s}{r['oracle'] * 1e3:+8.3f} +- {r['sigma'] * 1e3:.3f} mrad  {r['verdict']:6s}  typescript {r['typescript'] * 1e3:+8.3f}")
+        print(f"  {name:9s}{r['oracle'] * 1e3:+8.3f} +- {r['sigma'] * 1e3:.3f} mrad  {r['verdict']:12s}  typescript {r['typescript'] * 1e3:+8.3f}")
     print("both solvers agree" if s["agree"] else f"THE SOLVERS DISAGREE by more than {TOLERANCE} rad")
 
 

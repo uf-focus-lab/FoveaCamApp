@@ -136,5 +136,7 @@ export function createTileMatcher(triple: CalibratedTriple, zoom: Record<Eye, nu
     });
   }
 
-  return { match, close };
+  const kernelMs = (eye: Eye) => workers[eye].workload()?.outputs.result?.serviceMs ?? null;
+
+  return { match, matchMs: () => ({ L: kernelMs("L"), R: kernelMs("R") }), close };
 }
