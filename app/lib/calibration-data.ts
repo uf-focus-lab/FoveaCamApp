@@ -381,6 +381,8 @@ export interface RecordRow {
   /** Locale-formatted calibration time (row label). */
   localeTime: string;
   label?: string;
+  /** Its datapoints were computed, not captured. */
+  computed: boolean;
   /** True for an aggregated record (has source ids). */
   aggregated: boolean;
   /** Eye role from the first association, when known. */
@@ -396,7 +398,21 @@ export function recordRow(rec: CalibrationRecord): RecordRow {
     created: rec.outer.created,
     localeTime: isNaN(d.getTime()) ? rec.outer.created : d.toLocaleString(),
     label: rec.outer.label,
+    computed: !!rec.inner.computed,
     aggregated: !!rec.outer.sources?.length,
     role: rec.outer.associations[0]?.role,
   };
+}
+
+/** What a record holds: "12 datapoints", "169 computed datapoints". */
+export function contentText({ kind, count, computed }: Pick<RecordRow, "kind" | "count" | "computed">): string {
+  if (kind === "intrinsic") return computed ? "computed lens" : `${count} view${count === 1 ? "" : "s"}`;
+  return `${count} ${computed ? "computed " : ""}datapoint${count === 1 ? "" : "s"}`;
+}
+
+/** Why these records cannot become one; null = they can. */
+export function aggregateBlock(records: readonly CalibrationRecord[]): string | null {
+  if (records.some((r) => r.inner.kind !== "extrinsic")) return "Only extrinsic records can be aggregated";
+  if (records.some((r) => r.inner.computed)) return "Computed datapoints cannot be aggregated with captured ones";
+  return records.length < 2 ? "Select 2+ extrinsic records to aggregate" : null;
 }

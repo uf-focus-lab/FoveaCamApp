@@ -102,6 +102,7 @@ stereo/composite                    two-input composite join (CompositeStream
 camera/<serial>/kcf-multi           native multi-target KCF track stream
 camera/<serial>/undistort/kcf       chained KCF on the undistort brick (§3.5)
 camera/<serial>/detect              native marker detector stream
+camera/<serial>/target              native calibration target detector, on raw frames
 win/<windowId>/...                  window-composed nodes (kernels, …)
 ```
 
@@ -160,6 +161,7 @@ Each brick is a [node kind](#kinds).
 | compress | `CompressRunner`/`CompressBinding` (`CompressStream.cpp` — no class named `CompressStream`) — taps any frame brick, republishes each frame as an INDEPENDENT zlib blob (seekable) into a `/zlib` sibling pipe; ring-v5 `payloadBytes` carries the variable length. Driven by the app-level `record_compression` setting: under `"zlib"` the generic recording facility (`raw-recording`) routes ALL its raw streams here; multi-fovea keeps per-stream toggles that gate WHICH streams use it. Its input is a queue of 8 that never blocks the producer: a frame shed from it is reported to the recorder as `droppedUpstream` | `<sourceId>/zlib` pipe |
 | KCF tracker | native thread, latest-frame-wins; a CHAINED variant (`camera/<serial>/undistort/kcf`) tracks the undistorted view on its own thread | track results (async generator + meter) |
 | marker detector | `detector.stream` (native) | detection sets |
+| target detector | `Vision.createTargetDetector` (native, `core-frame-bricks.md#target`) | the calibration target's named dots |
 | vision kernels | per-session `worker_thread` (`vision-worker.ts`), dispatched by kind | results + derived frames over MessagePort |
 
 Producers are **consumer-gated**: a pipe with zero connected consumers parks

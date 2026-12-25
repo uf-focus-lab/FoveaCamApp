@@ -1,24 +1,24 @@
 import { expect, it, vi } from "vitest";
+import type { ConnectorHub } from "../electron/connector-hub";
 import { createTeleCanvasService } from "../electron/telecanvas-service";
 import type { StoreMain } from "../electron/store-main";
-import { broadcast } from "../electron/ipc";
 
 vi.mock("electron", () => ({ utilityProcess: {} }));
-vi.mock("../electron/ipc", () => ({ broadcast: vi.fn(), handle: vi.fn() }));
+vi.mock("../electron/ipc", () => ({ broadcast: vi.fn(), handle: vi.fn(), onFrom: vi.fn() }));
 
-it("announces a client projection once per target change across config edits", async () => {
+it("dials the configured server once per change of the target", async () => {
   let update!: (config: object) => void;
   const storeMain = {
-    async watch(_path: string[], _fallback: object, listener: typeof update) {
-      update = listener;
+    async watch(path: string[], _fallback: object, listener: typeof update) {
+      if (path[0] === "config") update = listener;
       return () => {};
     },
   } as StoreMain;
-  await createTeleCanvasService({ dir: "", storeMain }).start();
+  const dialTeleCanvas = vi.fn();
+  await createTeleCanvasService({ dir: "", storeMain, connector: { dispatcher: {}, onList: () => {}, dialTeleCanvas } as unknown as ConnectorHub }).start();
   update({ tele_canvas_url: "http://a/" });
   update({ tele_canvas_url: "http://a/", theme: "dark" });
-  update({ tele_canvas_url: "http://b/" });
-  const urls = vi.mocked(broadcast).mock.calls.flatMap(([channel, data]) =>
-    channel === "telecanvas:target" ? [(data as { url: string }).url] : []);
-  expect(urls).toEqual(["http://a/", "http://b/"]);
+  update({ tele_canvas_url: "http://b:8100/" });
+  update({ tele_canvas_url: "http://b:8100/", tele_canvas_mode: "page" });
+  expect(dialTeleCanvas.mock.calls).toEqual([["ws://a/connect"], ["ws://b:8100/connect"], [null]]);
 });

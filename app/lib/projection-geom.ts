@@ -9,7 +9,7 @@
 // (which re-exports these + holds the core-backed solves). Plain arithmetic over
 // Point2d/Point3d (type-only imports, no core/ at runtime): the single source of truth for
 // the pinhole marker model (obj-space corners, bilinear interpolation, relative→absolute
-// placement, rotate-and-perspective-project). Do NOT duplicate these — import from here.
+// placement, a facing marker seen off the axis). Do NOT duplicate these — import from here.
 // spec: docs/spec/application/calibration.md#projection-geom
 
 import type { Point2d, Point3d, Size } from "core/Geometry";
@@ -103,60 +103,29 @@ export function relativeToAbsolute(
   }));
 }
 
+/** A marker that faces the camera from direction `toward`, as the camera's image plane shows it:
+ *  offsets from the marker's center, in marker units, at `distance` marker sides.
+ *  `toward` is the angle of `atan(x / z)`, `atan(y / z)`, x right, y down, rad.
+ *  The marker turns about its own vertical, then about the camera's horizontal: a board
+ *  standing in the room seen from a rig that tilts on a panning base. */
 export function transformPoints(
   pts: Point2d[],
-  rotation: Partial<Point2d> | Empty, // radians
-  distance: number = Infinity, // relative to pts units
-) {
-  if (!rotation) return pts;
-  // Apply 3D rotation if provided
-  const rx = rotation.x ?? 0;
-  const ry = rotation.y ?? 0;
-  let project: (p: Point2d) => Point2d;
-  if (distance === Infinity) {
-    // Rotate in-place if distance is infinite
-    // TODO: Fix this
-    project = ({ x, y }) => {
-      let z = 0;
-      // Rotate around X axis
-      [y, z] = [
-        y * Math.cos(rx) - z * Math.sin(rx),
-        y * Math.sin(rx) + z * Math.cos(rx),
-      ];
-      // Rotate around Y axis
-      [x, z] = [
-        x * Math.cos(ry) + z * Math.sin(ry),
-        -x * Math.sin(ry) + z * Math.cos(ry),
-      ];
-      return { x, y };
-    };
-  } else {
-    project = ({ x, y }) => {
-      let z = distance;
-      // Rotate around X axis
-      [y, z] = [
-        y * Math.cos(rx) - z * Math.sin(rx),
-        y * Math.sin(rx) + z * Math.cos(rx),
-      ];
-      // Rotate around Y axis
-      [x, z] = [
-        x * Math.cos(ry) + z * Math.sin(ry),
-        -x * Math.sin(ry) + z * Math.cos(ry),
-      ];
-      // Perspective divide
-      [x, y] = [(x * distance) / z, (y * distance) / z];
-      return { x, y };
-    };
-  }
-  const c = project({ x: 0, y: 0 });
-  pts = pts.map((p) => {
-    const { x, y } = project(p);
+  toward: Partial<Point2d> | Empty,
+  distance: number = Infinity,
+): Point2d[] {
+  if (!toward) return pts;
+  const pitch = -(toward.y ?? 0);
+  const yaw = Math.atan(Math.tan(toward.x ?? 0) * Math.cos(pitch));
+  const [sp, cp, sy, cy] = [Math.sin(pitch), Math.cos(pitch), Math.sin(yaw), Math.cos(yaw)];
+  const normal = { x: sy, y: -sp * cy, z: cp * cy };
+  return pts.map(({ x, y }) => {
+    const turned = { x: x * cy, y: y * cp + x * sp * sy, z: y * sp - x * cp * sy };
+    const depth = normal.z * (normal.z + turned.z / distance);
     return {
-      x: x - c.x,
-      y: y - c.y,
+      x: (turned.x * normal.z - normal.x * turned.z) / depth,
+      y: (turned.y * normal.z - normal.y * turned.z) / depth,
     };
   });
-  return pts;
 }
 
 /** Shoelace polygon area (absolute) — the PURE replacement for core's native

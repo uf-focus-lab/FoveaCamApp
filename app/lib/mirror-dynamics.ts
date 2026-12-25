@@ -44,6 +44,7 @@ export type MirrorDynamicsProfile = Readonly<{
   schema: "mirror-dynamics/120/v1";
   source: "physical";
   installation: MirrorInstallation;
+  /** Hash of the volts-to-angle fits it was measured on. */
   staticHash: string;
   firmware: string;
   bias: number;

@@ -23,6 +23,27 @@ FoveaCam answers `{ "type": "ack", "id": 1 }` once the command runs and `{ "type
 
 The `commands` messages say what the open app offers. `ConnectorEndpoint` in `app/lib/connector/endpoint.ts` is the call half of a client and has no dependencies outside `app/lib/connector`.
 
+## Dialled peers {#dial}
+
+Source: `app/electron/connector-dialer.ts`
+
+**The app dials the peers it is told to; a dialled peer is the same as one that dialled in.** It has the same session, commands and rights. The addresses come from the setting `dial` and from the [TeleCanvas](./orchestrator-runtime.md#telecanvas) setting. `tv:8100`, `http://tv:8100/` and `ws://tv:8100/connect` are one address; one with a user name or password is refused.
+
+- On a connection the app opened, both sides may send `hello` at once; the app sends its lists after the peer's.
+- The app dials only while the connector is on; switching it off closes the connections.
+- A dial that failed or was closed is tried again after 1 s, then twice as long each time, at most 30 s.
+- A dial whose name was taken by another peer waits until that name is free: `replaced`.
+- `connector:dial` in the operation log records each new outcome, not each try.
+
+| Dial fault | Meaning |
+| --- | --- |
+| `unreachable` | No connection within 5 s, or refused |
+| `not_a_connector` | The server refuses `/connect` or does not speak this protocol |
+| `no_hello` | Connected, but silent for 5 s |
+| `bad_name` | The peer's name is reserved |
+| `replaced` | Another peer with the same name took over |
+| `closed` | The peer closed the connection |
+
 ## Messages
 
 | Message | Direction | Meaning |
@@ -36,7 +57,7 @@ The `commands` messages say what the open app offers. `ConnectorEndpoint` in `ap
 | `error { id, code, message }` | both | Before `ack` the call was refused, after it the command failed. `id: null` means the hub refused a message that starts no call: not a valid message, or an `invoke` whose `id` is still running. An `invoke` refused for another reason is answered under its own `id`. |
 | `cancel { id }` | both | Stop the call. The provider still answers it with `done` or `error`, and that answer ends it. |
 
-The sender of `invoke` chooses the `id`, so both sides may start at 1. Names are 1-64 letters, digits, `_` or `-`. Session names, `agent`, `user` and `foveacam` are reserved. `kind` is at most 64 characters, `description` and `unavailable` 1024 each. A message is at most 4 MiB; a larger one ends the connection.
+The sender of `invoke` chooses the `id`, so both sides may start at 1. Names are 1-64 letters, digits, `_` or `-`. Session names, `agent`, `user`, `target` and `foveacam` are reserved. `kind` is at most 64 characters, `description` and `unavailable` 1024 each. A message is at most 4 MiB; a larger one ends the connection.
 
 A list entry is `{ name, description?, args?, result?, unavailable, moves? }`. `moves: true` says the command moves hardware; the popup asks before it runs one, and the hub does not restrict it. `unavailable` is `null` when the command can be called now, otherwise the reason it cannot. `args` is a JSON schema checked before the call is delivered; it may use `type` (one of `object`, `array`, `string`, `number`, `boolean`, `null`), `properties`, `required`, `additionalProperties`, `items`, `prefixItems`, `enum`, `const` and `anyOf`. An object rejects properties the schema does not name. Without `args`, or with `true`, anything is accepted. `result` is documentation in the same form.
 
@@ -111,11 +132,15 @@ popup ─────── bridge ────┘       (main)     └─ WebSo
 
 | Session | Offers | `moves` |
 | --- | --- | --- |
+| `calibrate-drift` | `selfCalibrate`, `stopSequence`, `getDrift` | `selfCalibrate` |
 | `calibrate-extrinsic` | `capture`, `findLimits`, `runZigzag`, `stopSequence` | `findLimits`, `runZigzag` |
+| `calibrate-rig` | `start`, `stop`, `nextPlacement`, `status` | `start` |
 | `controller` | `enable`, `disable` | `enable` |
 | `manual-control` | `steer` | `steer` |
 | `mirror-link` | `getConfig`, `setConfig`, `startScan`, `stopScan`, `capture`, `annotate` | `setConfig`, `startScan` |
 | `multi-fovea` | `startRolling`, `updateRolling`, `stopRolling` | `startRolling`, `updateRolling` |
+
+Main itself offers `target` while a [TeleCanvas display](../application/calibration.md#target-display) is connected.
 
 The app's own windows reach every command. So does an HTTP client with the bearer token on the [instance route](./agent-api.md#routes).
 
@@ -132,6 +157,7 @@ The log holds the last 2000 operations in memory: when, who, which command, argu
 | Connector | on, off (remembered) | off |
 | Scope | This Mac (127.0.0.1), LAN (0.0.0.0) | This Mac |
 | Port | 0-65535; 0 picks a free port | 17420 |
+| Dial | At most 16 addresses of peers | none |
 
 The connector and the Agent API share one listener, so turning the connector off stops both. If a port cannot be opened, the previous listener stays and the state carries the error. `--agent-api` turns the connector on for that launch without changing the saved setting.
 
@@ -151,5 +177,7 @@ Two risks remain while the connector is on:
 
 1. **Any web page open in a browser on this Mac can use it, also with scope This Mac.** A page from the internet can try `127.0.0.1:17420`, and nothing here tells it apart from an accessory page. It could move the mirrors, change settings, save captures into the default save folder, and read what the app reports.
 2. **With scope LAN, everyone on the network can do the same**, and the traffic is not encrypted.
+
+A dialled peer gets what an accessory gets, and no token. Dial only addresses you trust.
 
 Turn the connector off when no accessory is in use, and choose LAN only on a network where every device is trusted.

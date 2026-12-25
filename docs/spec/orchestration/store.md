@@ -145,6 +145,17 @@ tear a concurrent read or lose a read-modify-write.
   segment and any path that leaves the store root. Renderers import and export JSON only
   through `dialog:export-json(name, text)` and `dialog:import-json()`.
 
+## Several documents as one {#commit}
+
+Source: `app/lib/store-commit.ts`
+
+- `commitDocs` first writes all the documents into `commit-journal`, then each to its place, then sets the journal to null.
+- A document is a whole `value`, or `set` and `drop` for some keys of one, whose others keep what they have when it is carried out.
+- `finishCommit` writes again what a journal still holds. It runs at boot before the migrations, and before a calibration is loaded.
+- A crash before the journal is complete leaves every document as it was; after it, all are new at the next load.
+- A whole document edited between a crash and the next load loses that edit; keys that are not in a patch do not.
+- Between the two, a reader that does not go through the calibration loader can see some documents new and others old.
+
 ## Patch protocol helpers {#store-patch}
 
 Source: `app/lib/store-patch.ts`

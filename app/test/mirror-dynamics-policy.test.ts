@@ -4,7 +4,7 @@ import {
   mirrorProfileId, resolveMirrorDynamics,
   type MirrorDynamicsProfile, type MirrorDynamicsRig,
 } from "@lib/mirror-dynamics";
-import { loadConversions, mirrorStaticHash, tripleConfigPath, watchMirrorDynamics, type CalibratedTriple } from "@orchestrator/calibration";
+import { loadConversions, mirrorSteeringHash, tripleConfigPath, watchMirrorDynamics, type CalibratedTriple } from "@orchestrator/calibration";
 import { INTRINSIC_STORE, EXTRINSIC_STORE } from "@lib/calibration-records";
 
 const store = vi.hoisted(() => ({
@@ -13,13 +13,16 @@ const store = vi.hoisted(() => ({
 }));
 vi.mock("core/Vision", () => ({ Undistort: class { constructor(readonly calibration: unknown) {} } }));
 vi.mock("core/Regression", () => ({ default: class {
-  fit(points: { x: number }[]) { return { parameters: { x: points.map(point => point.x) } }; }
+  fit(points: { x: number }[], values: { x: number }[]) {
+    return { parameters: { x: points.map((point, i) => point.x * values[i]!.x) } };
+  }
 } }));
 vi.mock("@lib/marker", () => ({ findPinholeProjection: () => ({ A2H: {} }) }));
 vi.mock("@orchestrator/camera", () => ({}));
 vi.mock("@orchestrator/registry", () => ({}));
 vi.mock("@orchestrator/store-hub", () => ({
   read: async (path: string[], fallback: unknown) => store.disk.get(path.join("/")) ?? fallback,
+  write: async (path: string[], value: never) => void store.disk.set(path.join("/"), value),
   list: async (dir: string) => [...store.disk.keys()].filter(k => k.startsWith(dir + "/")).map(k => k.split("/")[1]),
   subscribeDirectory(dir: string, fn: () => void) {
     store.listeners.set(dir, fn);
@@ -138,7 +141,7 @@ describe("mirror dynamics lease", () => {
     store.disk.set(EXTRINSIC_STORE + "/V_M_right", dataset());
     const inputs = await loadConversions(L.camera, C.camera, R.camera);
     const triple = { configPath, baselineMm: 200, leases, inputs } as CalibratedTriple;
-    const p = pair(await mirrorStaticHash(triple));
+    const p = pair(await mirrorSteeringHash(triple));
     const token = await binding(p);
     store.disk.set(active, token);
     const path = "mirror-dynamics/profiles/" + token.revision;
@@ -147,40 +150,46 @@ describe("mirror dynamics lease", () => {
     const lookup = () => watchMirrorDynamics(triple, { serialNumber: "controller" }, settings, revoked);
     return { triple, path, active, config, revoked, lookup };
   }
-  it.each(["expiry", "revocation", "profile edit", "drift edit"])("invalidates once on %s", async reason => {
-    const { lookup, path, active, config, revoked } = await setup();
+  it.each(["expiry", "revocation", "profile edit"])("invalidates once on %s", async reason => {
+    const { lookup, path, active, revoked } = await setup();
     const watch = await lookup();
     expect(watch.decision.mode).toBe("qualified");
     vi.advanceTimersByTime(499);
     expect(revoked).not.toHaveBeenCalled();
     if (reason === "expiry") vi.advanceTimersByTime(1);
-    else store.listeners.get(reason === "revocation" ? active : reason === "profile edit" ? path : config)!();
+    else store.listeners.get(reason === "revocation" ? active : path)!();
     vi.advanceTimersByTime(500);
     expect(revoked).toHaveBeenCalledTimes(1);
     expect(store.listeners.size).toBe(0);
     watch.dispose();
   });
 
-  it("rejects a drift edit before first start without a subscription at edit time", async () => {
-    const { config, lookup } = await setup();
-    store.disk.set(config, { baseline_mm: 200, drift_l: { x: 0.01, y: 0 } });
-    expect((await lookup()).decision.mode).toBe("baseline");
+  const LEFT = "a".repeat(32), WIDE = "b".repeat(32);
+  const saveLeft = (samples: object[]) => store.disk.set(EXTRINSIC_STORE + "/" + LEFT, {
+    id: LEFT, inner: { kind: "extrinsic", dataset: samples }, outer: { created: "2026-12-01", associations: [{ cameraKey: "V_M_left" }] },
   });
 
-  it.each(["drift", INTRINSIC_STORE, EXTRINSIC_STORE])("keeps the stale lease invalidated across restarts after %s", async dir => {
+  it("survives a new lens, drift, baseline and new images of the same volts and angles", async () => {
     const { config, lookup, revoked } = await setup();
+    const watch = await lookup();
+    store.disk.set(config, { baseline_mm: 190, drift_l: { x: 0.01, y: 0 } });
+    store.disk.set(INTRINSIC_STORE + "/" + WIDE, {
+      id: WIDE, inner: { kind: "intrinsic", calibration: { camera_matrix: [1], sensor_size: {}, dist_coeffs: [], rvecs: [], tvecs: [] } },
+      outer: { created: "2026-12-01", associations: [{ cameraKey: "V_M_wide" }] },
+    });
+    store.listeners.get(config)?.();
+    store.listeners.get(INTRINSIC_STORE)?.();
+    expect(revoked).not.toHaveBeenCalled();
+    watch.dispose();
+    saveLeft(dataset().map(sample => ({ ...sample, img_points: [] })));
     expect((await lookup()).decision.mode).toBe("qualified");
-    if (dir === "drift") {
-      store.disk.set(config, { baseline_mm: 200, drift_r: { x: 0, y: 0.01 } });
-      store.listeners.get(config)!();
-    } else {
-      const id = "a".repeat(32);
-      const [cameraKey, inner] = dir === INTRINSIC_STORE
-        ? ["V_M_wide", { kind: "intrinsic", calibration: { camera_matrix: [1], sensor_size: {}, dist_coeffs: [], rvecs: [], tvecs: [] } }]
-        : ["V_M_left", { kind: "extrinsic", dataset: dataset(1) }];
-      store.disk.set(dir + "/" + id, { id, inner, outer: { created: "2026-12-01", associations: [{ cameraKey }] } });
-      store.listeners.get(dir)!();
-    }
+  });
+
+  it("ends a run on a new extrinsic record and stays invalid when its volts to angle differ", async () => {
+    const { lookup, revoked } = await setup();
+    expect((await lookup()).decision.mode).toBe("qualified");
+    saveLeft(dataset().map(({ angle, voltage }) => ({ voltage, angle: { x: angle.x * 1.05 } })));
+    store.listeners.get(EXTRINSIC_STORE)!();
     expect(revoked).toHaveBeenCalledOnce();
     expect((await lookup()).decision.mode).toBe("baseline");
     expect(store.listeners.size).toBe(0);
@@ -190,7 +199,7 @@ describe("mirror dynamics lease", () => {
     const { triple, lookup, revoked } = await setup();
     const watch = await lookup();
     watch.dispose();
-    triple.inputs.RE.A2V.parameters.x[0]++;
+    triple.inputs.RE.V2A.parameters.x[0]++;
     expect((await lookup()).decision.mode).toBe("baseline");
     vi.advanceTimersByTime(1000);
     expect(revoked).not.toHaveBeenCalled();

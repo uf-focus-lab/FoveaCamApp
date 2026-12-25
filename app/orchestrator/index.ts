@@ -50,6 +50,7 @@ import splitTrackingSession from "@modules/split-tracking/session";
 import calibrateIntrinsicSession from "@modules/calibrate-intrinsic/session";
 import calibrateDynamicsSession from "@modules/calibrate-dynamics/session";
 import calibrateDriftSession from "@modules/calibrate-drift/session";
+import calibrateRigSession from "@modules/calibrate-rig/session";
 import calibrateDistortionSession from "@modules/calibrate-distortion/session";
 import calibrateExtrinsicSession from "@modules/calibrate-extrinsic/session";
 
@@ -185,7 +186,7 @@ hub.add(
 );
 
 // --- calibrate-drift: per-fovea drift measurement -------------------------
-hub.add(calibrateDriftSession(asBroker(Pipe), rawPipes, seams.compress));
+hub.add(calibrateDriftSession(asBroker(Pipe), rawPipes, seams.compress, seams));
 
 // --- calibrate-dynamics: live pulsed-LED mirror calibration --------------
 hub.add(calibrateDynamicsSession(asBroker(Pipe), rawPipes));
@@ -199,6 +200,9 @@ hub.add(
 hub.add(
   calibrateExtrinsicSession(asBroker(Pipe), rawPipes, seams.compress),
 );
+
+// --- calibrate-rig: the whole rig from one target on a display ------------
+hub.add(calibrateRigSession());
 
 // Container playback lives entirely inside the viewer window (src/viewer/
 // worker.ts via preload-viewer) and never touches this process — playback

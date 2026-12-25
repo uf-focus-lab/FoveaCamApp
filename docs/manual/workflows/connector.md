@@ -13,6 +13,8 @@ Open the app that the accessory works with. Its commands are listed in the popup
 
 Switch the connector off when you are done. While it is on, any web page open on this Mac can control the app, and with **LAN** so can every device on the network.
 
+Some accessories wait for the app instead, such as a TeleCanvas server. Type their address into the field under the list and click **+**. The app keeps trying until it reaches them; an amber sign with a reason shows while it cannot. The arrow button tries at once, the cross stops trying.
+
 ## Run and stop commands
 
 A command that needs no arguments has a run button. One that moves hardware takes two clicks: the first turns the button blue, the second, within 3 seconds, runs it.

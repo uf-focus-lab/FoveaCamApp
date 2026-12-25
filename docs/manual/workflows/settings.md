@@ -31,7 +31,7 @@ takes effect — **live**, or read once when an app starts.
 |---|---|---|
 | **Default save directory** | Base folder new captures and recordings default into (each app appends its own sub-folder). Leave it empty for automatic (an external drive if mounted, else `~/Downloads`). A red underline means the path isn't writable. | New sub-app sessions |
 | **Recording compression** | How recordings store their raw camera streams: **None (raw)** writes the full uncompressed sensor data (the default), or **zlib (lossless)** compresses each frame with lossless zlib. zlib recordings play back in the Viewer exactly like raw ones — no format change on your side. | Recordings started after the change (running recordings keep their method) |
-| **TeleCanvas mode / URL / port** | How the app casts its projection overlay to an external display — see [TeleCanvas](#telecanvas) below. | Live |
+| **TeleCanvas** | How the app casts its projection overlay to an external display — see [TeleCanvas](#telecanvas) below. | Live |
 | **Calibration marker size** | Physical marker size, in millimetres, used by the calibration tools. | Live — a running **Extrinsic** or **Drift** window's marker-size slider moves with it |
 | **Calibration marker ratio** | Inner/outer marker ratio for calibration. | Live |
 | **Anaglyph style** | The left-eye / right-eye colors used for anaglyph 3D — pick one of four cards, see below. | Live — Disparity Scope's Anaglyph view and the recording Viewer's 3D mode |
@@ -80,38 +80,43 @@ physical target board, a TV, or a tablet. Open the dedicated **TeleCanvas**
 window from any app's title bar (the television icon), or configure it here.
 Both places edit the same settings and update live.
 
-It has two **modes**:
+Choose where the display is:
 
-- **Client** — the app **pushes** its projection to a **remote** TeleCanvas
-  server you run elsewhere. Enter that server's address in **TeleCanvas server
-  URL**; leave it empty to disable pushing. This is the default and matches the
-  previous behaviour.
-- **Host** — the app **serves its own** TeleCanvas viewer (the published
-  [`telecanvas`](https://github.com/zhangyx1998/TeleCanvas) package). Set a
-  **TeleCanvas server port** (default **8100**, the package's own default). When
-  it is running, one or more **reachable URLs** appear: `http://localhost:<port>/`
-  plus one for each network address of this machine. Open any of them in a
-  browser on a TV or tablet on the **same network** to see the live projection.
-  Each URL has a copy button.
+- **Server** — a TeleCanvas server that runs elsewhere, such as one started with
+  `npx @zdv/telecanvas`. Enter its address; leave it empty to switch the projection
+  off. This is the default. With the [connector](./connector.md) on, the app connects
+  to the server and the display confirms what it shows. An older server, or a
+  connector that is off, still gets the image, without confirmation.
+- **Page** — a TeleCanvas page that connects to the app. Switch the connector on, copy
+  the address shown here and paste it into the page. A page on another device needs the
+  connector's **LAN** scope.
+- **This app** — the app runs its own server on the port you set (default **8100**).
+  Open the shown address in a browser on a TV or tablet on the **same network**. This
+  server does not confirm yet, and cannot show the calibration target.
 
-  On a display that has not been calibrated yet, the served page first opens its
-  **scale-calibration overlay** — measure the on-screen ruler (or match a credit
-  card / enter the display diagonal) so a millimetre on the canvas is a real
-  millimetre on the glass. Do this once per display: markers are drawn at
-  physical sizes, so projection accuracy depends on it. The overlay can be
-  reopened any time (fold button, `c` key, or `?calibrate` in the URL).
+The rows below tell what the display reports. An amber sign means it works with less
+than it could; hover over it for the reason.
+
+- **Display** — how many pages are open, and the size of the largest in pixels and
+  millimetres. `~` marks sizes the browser only guesses: calibrate the scale on the
+  display's own page (the ruler, a credit card, or the diagonal), because markers are
+  drawn at physical sizes. The app remembers the scale of a full-screen display.
+- **Panel** — choose the panel's own resolution from its data sheet; a size the list lacks appears
+  once the page draws it full screen. If it differs from
+  the pixels the page draws (`display_scaled`), the system rescales the image; pick a
+  display mode that uses the panel's full resolution before you calibrate.
+- **Canvas** — the last image the display confirmed, and how long that took.
+- **Target** — shows the calibration target, or gives the display back to the app.
 
 Whichever mode is active, the running app's windows keep pushing their
-projection — switching mode only changes where that image goes. The **TeleCanvas
-window's** own preview shows what the external display sees: in host mode it
-mirrors the served image; in client mode it shows this window's local content
-(the splash, since the live markers come from the app windows).
+projection — the choice only changes where that image goes. The **TeleCanvas
+window's** own preview shows what the external display sees with **This app**;
+otherwise it shows the splash, since the live markers come from the app windows.
 
-> The host server keeps only the most recent image in memory — a fresh app start
+> The app's own server keeps only the most recent image in memory — a fresh app start
 > begins from a blank canvas until an app window pushes (the splash appears once
-> one does). Any TeleCanvas-style pusher can also push to the host (an HTTP
-> `PUT /` with the image as the body), so the host is a drop-in target for the
-> same tools that push to a remote server.
+> one does). Any TeleCanvas-style pusher can also push to it with an HTTP
+> `PUT /` and the image as the body.
 
 ## Device config
 

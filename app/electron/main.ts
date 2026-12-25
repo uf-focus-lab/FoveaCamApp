@@ -197,7 +197,7 @@ handle("app-session:active", () => registry.hardwareAlive());
 handle("probe:cameras", instances.probedCameras);
 handle("instance-exits:get", instances.exits);
 const viewers = createViewers({ dir: DIR, data: DATA, shuttingDown: () => shuttingDown });
-const telecanvas = createTeleCanvasService({ dir: DIR, storeMain });
+const telecanvas = createTeleCanvasService({ dir: DIR, storeMain, connector: services.connector });
 const updates = createUpdateCheck({ storeMain });
 const windows: ReturnType<typeof createWindows> = createWindows({
   isDev: IS_DEV,

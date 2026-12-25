@@ -28,6 +28,7 @@ import {
   faCircleHalfStroke,
   faCompass,
   faCrosshairs,
+  faCubes,
   faFlagCheckered,
   faGears,
   faObjectGroup,
@@ -84,6 +85,7 @@ const iconOf: Record<string, object> = {
   "calibrate-extrinsic": faCameraRotate,
   "calibrate-distortion": faFlagCheckered,
   "calibrate-drift": faRulerCombined,
+  "calibrate-rig": faCubes,
   "calibrate-dynamics": faWaveSquare,
 };
 

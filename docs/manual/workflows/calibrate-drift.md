@@ -35,6 +35,43 @@ So if a button is greyed out, either that eye is not locked (fix the tracking) o
 
 The saved correction is written to the camera set's configuration and is picked up automatically by the pointing and multi-fovea apps.
 
+## Measure without markers
+
+**Measure**, below the saved values, finds the drift of both eyes from the scene itself. The mirrors look at a 5 × 5 grid of directions, the app finds each fovea image in the wide view, and one correction is solved for all of them. It also finds the **roll**: a small turn of a camera and its mirror about the view axis, which markers cannot show.
+
+### What to point at
+
+- A **still** scene: no people, screens or leaves in view.
+- **Texture everywhere** the wide camera sees, with edges in more than one direction. A bookshelf, a cluttered bench or printed posters work. A blank wall, blinds or a repeating pattern do not.
+- Depths from about **1.5 m** to as far as the room allows. Nothing nearer than 1 m.
+- **Even light without saturation** in any of the three cameras. Turn an LED strip off.
+
+### Run it
+
+1. Open **Drift** with the mirror output on. Nothing needs a marker, but the mirrors leave any marker they hold.
+2. Leave the range field empty, or fill it as described below.
+3. Press **Measure**. The map fills pose by pose: green is measured, a red cross is skipped; hover it for the reason. Expect about a minute.
+4. Look at the bars. A check means the value is known well enough, an amber warning that it is not: either there is too little to see yet, or different directions disagree about it. The arrows over the wide view show how far each match was off before (gray) and after (colored); after should be dots.
+5. Press **Apply** to save the values with a check. The others keep their saved value. Until then nothing is stored, and **Stop** keeps what was measured.
+
+If you moved or refocused anything during the run, measure again.
+
+### Vergence and the known range
+
+A scene of unknown depth cannot show whether the eyes converge slightly wrong: that looks the same as everything being a little nearer. **Vergence** then shows a wide band and a ring, and Apply keeps its saved value.
+
+To measure it too, put a flat, textured target in the **center of the wide view**, at least 3.5 m away and wider than about 5 cm per meter of distance. Measure the distance from the rig to the target with a tape, along the view axis, and enter it in meters before you press **Measure**. Farther is better: one centimeter of error at 2 m shifts vergence by 0.5 mrad, more than Apply accepts, and at 5 m by less than 0.1 mrad.
+
+### When Apply stays gray
+
+| Shown | Meaning | Do |
+| --- | --- | --- |
+| `drift_unobservable` | Too few poses or matches, too little of the field, or no value known well enough; the tooltip says which | More texture and light where poses are crossed out, then measure again |
+| `matches_disagree` | The matches do not agree with one correction | Look for motion or a repeating pattern in the scene |
+| `drift_jump` | The change is larger than drift should be | Redo [Extrinsic](./calibrate-extrinsic.md) |
+| `no_match`, `few_features` | One direction had nothing to match | Harmless for a few poses |
+| `halted` | The mirror output was switched off | Switch it on and measure again |
+
 ## What can go wrong
 
 - **Derived Drift reads N/A / Update button greyed out:** that eye is not locked on its marker. Check the marker input for **✗**, improve lighting or marker placement, and let the tracker re-acquire.

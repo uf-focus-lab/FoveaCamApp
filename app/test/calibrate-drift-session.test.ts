@@ -9,6 +9,7 @@ import type { Motion } from "core/Motion";
 import { MotionNode, setMotionNodeForTest } from "@orchestrator/motion-node";
 import { setActiveController } from "@orchestrator/controller";
 import { makeFakeDevice, makeFakeMotion, type FakeMotion } from "./helpers/fake-device";
+import { slotOf } from "@lib/calibration-codec";
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import { useCoordinateConversions } from "@lib/coordinate-conversions";
 import { createEndpointPair, flush } from "./fake-endpoint";
@@ -24,6 +25,7 @@ const ctl = vi.hoisted(() => ({
   origins: null as { left: () => P; right: () => P } | null,
   triple: null as unknown,
   saved: vi.fn(async (_results: unknown[]) => ({})),
+  bound: null as Map<number, { header: { id: string } }> | null,
 }));
 
 const cubic = (k: number) => ({ x: [0, 0, 0, 0, 0, 0, 0, k, 0, 0], y: [0, 0, 0, 0, 0, 0, 0, 0, k, 0] });
@@ -45,13 +47,14 @@ vi.mock("@orchestrator/store-hub", () => {
     read: async (p: string | string[], fallback: unknown) => ctl.disk.get(key(p)) ?? fallback,
     list: async (dir: string) =>
       [...ctl.disk.keys()].filter((k) => k.startsWith(`${dir}/`)).map((k) => k.slice(dir.length + 1)),
+    write: async (p: string | string[], value: never) => void ctl.disk.set(key(p), value),
     update: async (p: string | string[], patch: Record<string, unknown>) => {
       ctl.updates.push({ path: key(p), patch });
       ctl.disk.set(key(p), { ...ctl.disk.get(key(p)), ...patch });
     },
   };
 });
-vi.mock("@orchestrator/controller-calibration", () => ({ saveToController: ctl.saved }));
+vi.mock("@orchestrator/controller-calibration", () => ({ saveToController: ctl.saved, boundRecordsFor: async () => ctl.bound }));
 vi.mock("@orchestrator/marker-tracker", () => ({
   startServo: (_l: unknown, _r: unknown, o: { motion: unknown; space: unknown; originLeft: () => P; originRight: () => P }) => {
     ctl.origins = { left: o.originLeft, right: o.originRight };
@@ -208,7 +211,7 @@ describe("calibrate-drift with a stored drift", () => {
     const record = (id: string, serial: string, created: string) =>
       ctl.disk.set(`calibrate-extrinsic/${id}`, {
         id,
-        inner: { kind: "extrinsic", dataset: [] },
+        inner: { kind: "extrinsic", dataset: [{}] },
         outer: { created, associations: [{ cameraKey: `v_m_${serial}`, tripleHash: "abc", role: serial }] },
       } as never);
     record("a".repeat(32), "L", "2026-01-01");
@@ -229,6 +232,32 @@ describe("calibrate-drift with a stored drift", () => {
     ]);
     expect((results[0]!.drift as P).x).toBeCloseTo(STORED.drift_l.x, 12);
     expect((results[1]!.drift as P).y).toBeCloseTo(STORED.drift_r.y, 12);
+  });
+
+  it("Update on the controller's own steering stays with that steering", async () => {
+    ctl.disk.set(`calibrate-extrinsic/${"a".repeat(32)}`, {
+      id: "a".repeat(32), inner: { kind: "extrinsic", dataset: [{}] }, outer: { created: "2026-03-01", associations: [{ cameraKey: "v_m_L", tripleHash: "abc", role: "L" }] },
+    } as never);
+    ctl.bound = new Map([[slotOf("steering", "L"), { header: { id: "older-L" } }], [slotOf("steering", "R"), { header: { id: "older-R" } }]]);
+    const h = setup(), updates = ctl.updates.length;
+    try {
+      await settle();
+      ctl.center = { x: 200, y: -100 };
+      modelMirrors({ left: rawOnMarker(STORED.drift_l), right: rawOnMarker(STORED.drift_r) });
+      await h.call("updateDrift", { role: "ALL" });
+      await settle();
+      expect((ctl.saved.mock.calls.at(-1)![0] as { id: string }[]).map(r => r.id)).toEqual(["older-L", "older-R"]);
+      expect(ctl.updates).toHaveLength(updates);
+    } finally {
+      ctl.bound = null;
+    }
+  });
+
+  it("shows the drift in use when the controller's steering is not the host's", async () => {
+    const h = setup();
+    ctl.disk.set(CONFIG, { drift_l: { x: 0.5, y: 0.5 }, drift_r: null });
+    await settle();
+    expect(h.tele.saved).toEqual({ L: STORED.drift_l, R: STORED.drift_r });
   });
 
   it("the servo origin is the raw own angle that sees the marker", async () => {

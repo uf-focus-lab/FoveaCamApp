@@ -13,22 +13,21 @@ You may find the full license in project root directory.
 <script setup lang="ts">
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import "@src/ui/native-controls.css";
-import { computed, onMounted, onUnmounted, ref, toRaw, watch } from "vue";
+import { computed, onMounted, ref, toRaw, watch } from "vue";
 import Store from "@lib/store";
 import { wireEncode } from "@lib/store-codec";
 import { getCameraKey } from "@lib/camera-config";
 import { useConfigRef } from "@lib/config";
 import { anaglyphCards, type AnaglyphStyle } from "../../../docs/schema/anaglyph";
-import {
-  IDLE_TELECANVAS_STATUS,
-  type TeleCanvasStatus,
-} from "@lib/telecanvas";
+import TeleCanvasSettings from "@src/components/telecanvas/TeleCanvasSettings.vue";
 import {
   enumerateCalibrationData,
   deleteCalibrationEntry,
   enumerateRecords,
   recordsForTriple,
   connectedEyeKeys,
+  aggregateBlock,
+  contentText,
   recordRow,
   categoryTitle,
   DEFAULT_BASELINE_MM,
@@ -72,8 +71,6 @@ import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
 import { faArrowsRotate, faChevronDown } from "./icons";
 import {
   faTrash,
-  faCopy,
-  faCheck,
   faPlug,
   faMagnifyingGlass,
   faFileExport,
@@ -94,9 +91,6 @@ watch(activeTab, () => tabContent.value?.scrollTo({ top: 0 }));
 // ---- App-level config (live, writable refs over the shared document) --------
 const default_save_dir = await useConfigRef("default_save_dir");
 const record_compression = await useConfigRef("record_compression");
-const tele_canvas_mode = await useConfigRef("tele_canvas_mode");
-const tele_canvas_url = await useConfigRef("tele_canvas_url");
-const tele_canvas_port = await useConfigRef("tele_canvas_port");
 const cal_marker_size_mm = await useConfigRef("cal_marker_size_mm");
 const cal_marker_ratio = await useConfigRef("cal_marker_ratio");
 // Anaglyph style: live-writable ref over the shared
@@ -118,34 +112,6 @@ function selectAnaglyph(style: AnaglyphStyle): void {
   anaglyph_style.value = style;
 }
 
-// ---- TeleCanvas host status (main-owned server; host mode) -----------------
-const teleIsHost = computed(() => (tele_canvas_mode.value ?? "client") === "host");
-// Presentation-only URL validity (client mode): empty = disabled (not invalid);
-// a non-empty unparseable string gets the `.invalid` underline. No push effect.
-const teleUrlInvalid = computed(() => {
-  const u = (tele_canvas_url.value ?? "").trim();
-  if (!u) return false;
-  try {
-    new URL(u);
-    return false;
-  } catch {
-    return true;
-  }
-});
-const teleStatus = ref<TeleCanvasStatus>(IDLE_TELECANVAS_STATUS);
-let disposeTele: (() => void) | null = null;
-const teleCopied = ref<string | null>(null);
-async function copyTeleUrl(u: string) {
-  try {
-    await navigator.clipboard.writeText(u);
-    teleCopied.value = u;
-    setTimeout(() => {
-      if (teleCopied.value === u) teleCopied.value = null;
-    }, 1200);
-  } catch {
-    /* clipboard unavailable */
-  }
-}
 // Live writability check for the save dir (empty = auto, always OK).
 const saveDirValid = ref(true);
 async function checkSaveDir() {
@@ -366,12 +332,8 @@ const tripleRecords = computed<CalibrationRecord[]>(() =>
 );
 const recordRows = computed(() => tripleRecords.value.map(recordRow));
 const selectedCount = computed(() => selectedIds.value.size);
-// Aggregate is EXTRINSIC-only (intrinsic solves aren't concatenable) and never
-// crosses kinds — the header button gates on an all-extrinsic selection.
-const selectedAllExtrinsic = computed(() => {
-  const sel = tripleRecords.value.filter((r) => selectedIds.value.has(r.id));
-  return sel.length >= 2 && sel.every((r) => r.inner.kind === "extrinsic");
-});
+const selectedRecords = computed(() => tripleRecords.value.filter((r) => selectedIds.value.has(r.id)));
+const aggregateBlocked = computed(() => aggregateBlock(selectedRecords.value));
 // The inspect visualizer is extrinsic-only — its dataset, or null for intrinsic.
 const inspectDataset = computed(() =>
   inspecting.value?.inner.kind === "extrinsic" ? inspecting.value.inner.dataset : null,
@@ -451,15 +413,8 @@ async function doDiscardRecord(rec: CalibrationRecord): Promise<void> {
 }
 
 async function aggregateSelected(): Promise<void> {
-  const sel = tripleRecords.value.filter((r) => selectedIds.value.has(r.id));
-  if (sel.length < 2 || !selectedTripleKey.value) return;
-  // Never aggregate across kinds — and only extrinsic records aggregate at all
-  // (intrinsic solves aren't a concatenable capture array). The header button is
-  // already gated to extrinsic-only selections; guard here too.
-  if (sel.some((r) => r.inner.kind !== "extrinsic")) {
-    notify("Only extrinsic records can be aggregated.");
-    return;
-  }
+  const sel = selectedRecords.value;
+  if (aggregateBlocked.value || !selectedTripleKey.value) return;
   const first = sel[0]!.outer.associations[0];
   const agg = await aggregateRecords(sel, {
     created: new Date().toISOString(),
@@ -641,21 +596,12 @@ function toggleOverlay(rec: CalibrationRecord): void {
   }
 }
 
-onMounted(async () => {
+onMounted(() => {
   // Re-resolve friendly names when the known cameras change.
   watch(probed, (list) => {
     cameras.value = list ?? [];
     void refresh();
   }, { immediate: true });
-  try {
-    teleStatus.value = await window.foveaBridge.getTeleCanvasStatus();
-  } catch {
-    /* keep idle default */
-  }
-  disposeTele = window.foveaBridge.onTeleCanvasStatus((s) => (teleStatus.value = s));
-});
-onUnmounted(() => {
-  disposeTele?.();
 });
 </script>
 
@@ -710,45 +656,7 @@ onUnmounted(() => {
         </span>
       </label>
 
-      <label class="row">
-        <span class="label">TeleCanvas mode</span>
-        <span class="field">
-          <select v-model="tele_canvas_mode">
-            <option value="client">Client (push to remote)</option>
-            <option value="host">Host (serve locally)</option>
-          </select>
-        </span>
-      </label>
-
-      <label v-if="!teleIsHost" class="row" title="The app's windows push their projection here. Empty = disabled. Applies live.">
-        <span class="label">TeleCanvas server URL</span>
-        <input
-          type="text"
-          :class="{ invalid: teleUrlInvalid }"
-          v-model.lazy="tele_canvas_url"
-          placeholder="empty = disabled"
-        />
-      </label>
-
-      <label v-else class="row" title="Open a listed URL on a TV or tablet on the same network to see the live projection. Applies live.">
-        <span class="label">TeleCanvas server port</span>
-        <span class="field">
-          <UiNumberField v-model="tele_canvas_port" label="TeleCanvas server port" :min="1" :max="65535" :step="1" :digits="0" />
-        </span>
-      </label>
-      <ul v-if="teleIsHost && teleStatus.listening && teleStatus.urls.length" class="tele-urls">
-        <li v-for="u in teleStatus.urls" :key="u">
-          <span class="u-text" :title="u">{{ u }}</span>
-          <button
-            class="icon-button"
-            :title="teleCopied === u ? 'Copied' : 'Copy'"
-            @click="copyTeleUrl(u)"
-          >
-            <Icon :icon="teleCopied === u ? faCheck : faCopy" />
-          </button>
-        </li>
-      </ul>
-      <p v-else-if="teleIsHost && teleStatus.error" class="hint err">{{ teleStatus.error }}</p>
+      <TeleCanvasSettings />
 
       <label class="row" title="Applies live to open Extrinsic / Drift calibration windows.">
         <span class="label">Calibration marker size</span>
@@ -922,14 +830,8 @@ onUnmounted(() => {
                    who hadn't selected two rows yet. -->
               <button
                 class="btn"
-                :disabled="!selectedAllExtrinsic"
-                :title="
-                  selectedAllExtrinsic
-                    ? 'Aggregate the selected records into a new record (sources are kept)'
-                    : selectedCount >= 2
-                      ? 'Only extrinsic records can be aggregated'
-                      : 'Select 2+ extrinsic records to aggregate'
-                "
+                :disabled="!!aggregateBlocked"
+                :title="aggregateBlocked ?? 'Aggregate the selected records into a new record (sources are kept)'"
                 @click="aggregateSelected"
               >
                 <Icon :icon="faLayerGroup" />
@@ -959,18 +861,10 @@ onUnmounted(() => {
               <span class="rec-main">
                 <span class="rec-title">
                   <span class="rec-kind" :class="row.kind">{{ row.kind }}</span>
-                  {{ row.count }}
-                  {{
-                    row.kind === "intrinsic"
-                      ? row.count === 1
-                        ? "view"
-                        : "views"
-                      : row.count === 1
-                        ? "datapoint"
-                        : "datapoints"
-                  }}
+                  {{ contentText(row) }}
                   <span v-if="row.role" class="rec-role">{{ row.role }}</span>
                   <span v-if="row.aggregated" class="rec-tag">aggregate</span>
+                  <span v-else-if="row.label" class="rec-tag" :title="row.computed ? 'Computed from a solve of the whole rig, not captured' : undefined">{{ row.label }}</span>
                 </span>
                 <span class="rec-time">{{ row.localeTime }}</span>
               </span>
@@ -993,7 +887,7 @@ onUnmounted(() => {
                   :disabled="row.kind !== 'extrinsic'"
                   :title="
                     row.kind === 'extrinsic'
-                      ? 'Inspect (observed vs projected)'
+                      ? `Inspect (${row.computed ? 'computed' : 'observed'} vs projected)`
                       : 'The visualizer is available for extrinsic records only'
                   "
                   @click="inspectRecord(tripleRecords.find((r) => r.id === row.id)!)"
@@ -1157,7 +1051,7 @@ onUnmounted(() => {
           </button>
         </h3>
         <div class="viz-body">
-          <CalibrationVisualizer v-if="inspectDataset" :dataset="inspectDataset" />
+          <CalibrationVisualizer v-if="inspectDataset" :dataset="inspectDataset" :computed="!!inspecting?.inner.computed" />
         </div>
         <div class="modal-actions">
           <button @click="inspecting = null">Close</button>
@@ -1431,34 +1325,6 @@ select {
   }
   &:focus {
     border-bottom-color: var(--accent-bright);
-  }
-}
-
-.tele-urls {
-  list-style: none;
-  margin: 0 0 0.6rem;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-
-  li {
-    display: flex;
-    align-items: center;
-    gap: 1ch;
-    padding: 0.35em 0.6em;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    background-color: var(--bg-panel-alt);
-  }
-  .u-text {
-    flex: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-variant-numeric: tabular-nums;
-    color: var(--text-dim);
-    user-select: text;
   }
 }
 

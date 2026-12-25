@@ -200,6 +200,7 @@ export function createServices(deps: ServiceDeps) {
       try {
         await disableAgentNow();
       } finally {
+        connector.setListener(effective, null, null);
         await utilityServer.stop();
       }
     }).catch(error => console.error("[connector] listener shutdown failed:", error));
@@ -214,9 +215,10 @@ export function createServices(deps: ServiceDeps) {
   });
   handleFrom("connector:invoke", async (event, command) => {
     assertAgentSender(event);
-    await connector.dispatcher.invoke(USER_NAME, command, undefined, { doneMs: 0 });
+    return connector.dispatcher.invoke(USER_NAME, command, undefined, { doneMs: 0 });
   });
 
+  handleFrom("connector:redial", (event, url) => { assertAgentSender(event); connector.redial(url); });
   handleFrom("connector:cancel", (event, seq) => { assertAgentSender(event); connector.dispatcher.cancel(seq, USER_NAME); });
 
   const logWatchers = new Map<number, () => void>();

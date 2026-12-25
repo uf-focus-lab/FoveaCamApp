@@ -9,7 +9,7 @@
 // restore from the host copy.
 
 import { describe, expect, it } from "vitest";
-import { ControllerStore, type HostCopy } from "@orchestrator/controller-store";
+import { ControllerStore, type HostCopy, type PendingWrites } from "@orchestrator/controller-store";
 import {
   SLOTS,
   encodeRecord,
@@ -57,8 +57,12 @@ function binding(over: Partial<BindingPayload> = {}): RecordInput {
 }
 
 function memoryCopy(): HostCopy & { data: Record<string, Record<string, string>> } {
-  const data: Record<string, Record<string, string>> = {};
+  const data: Record<string, Record<string, string>> = {}, pending = new Map<string, PendingWrites | null>(), last = new Map<string, string>();
   return {
+    loadLastBinding: async c => last.get(c) ?? null,
+    saveLastBinding: async (c, id) => void last.set(c, id),
+    loadPending: async c => pending.get(c) ?? null,
+    savePending: async (c, writes) => void pending.set(c, writes),
     data,
     load: async c => ({ ...(data[c] ?? {}) }),
     save: async (c, records) => {
@@ -67,12 +71,12 @@ function memoryCopy(): HostCopy & { data: Record<string, Record<string, string>>
   };
 }
 
-function rig(opts: { seed?: boolean; binding?: RecordInput | null } = {}) {
+function rig(opts: { seed?: boolean; binding?: RecordInput | null; hostCopy?: ReturnType<typeof memoryCopy> } = {}) {
   const fake = makeStoreDevice();
   if (opts.seed !== false) for (const r of RECORDS) fake.seed(encodeRecord(r));
   if (opts.binding !== null) fake.seed(encodeRecord(opts.binding ?? binding()));
   const controller = { device: fake.device as never, serialNumber: "19160280", connected: true, enabled: false };
-  const hostCopy = memoryCopy();
+  const hostCopy = opts.hostCopy ?? memoryCopy();
   const store = new ControllerStore(controller, { hostCopy, now: fake.clock.now, sleep: fake.clock.sleep });
   return { fake, controller, hostCopy, store };
 }
@@ -293,31 +297,85 @@ describe("ControllerStore deferred writes", () => {
     expect(store.pending).toBe(1);
   });
 
-  it("drops a deferred record a later save replaced", async () => {
+  it("writes what waits with a later save, whose own records count", async () => {
     const { fake, store, controller } = rig();
     await ready(fake, store);
     enable(controller, true);
     await store.saveOrDefer([record("rig", "rig", 66), record("steering", "R", 67)]);
     enable(controller, false);
     await store.save([record("rig", "rig", 68)]);
-    expect(store.pending).toBe(1);
-    await store.flush();
+    expect(store.pending).toBe(0);
+    expect(store.snapshot().records.filter(r => r.bound).map(r => r.id)).toEqual(expect.arrayContaining([id(67), id(68)]));
     expect(store.snapshot().records.find(r => r.kind === "rig")!.id).toBe(id(68));
   });
 
-  it("hands deferred records to the next store of the controller", async () => {
+  it("leaves deferred records to the next store of the controller", async () => {
     const first = rig();
     await ready(first.fake, first.store);
     enable(first.controller, true);
     await first.store.saveOrDefer([record("rig", "rig", 69)]);
-    const writes = first.store.takeDeferred()!;
-    expect(first.store.pending).toBe(0);
-    const next = rig();
+    const next = rig({ hostCopy: first.hostCopy });
+    await next.store.resume();
     await ready(next.fake, next.store);
-    next.store.adoptDeferred(writes);
     expect(next.store.snapshot().pending).toBe(1);
     await next.store.flush();
     expect(next.store.snapshot().records.find(r => r.kind === "rig")!.id).toBe(id(69));
+    expect(await first.hostCopy.loadPending("19160280")).toBeNull();
+  });
+
+  it("lets waiting records stand in their slots, and the Mirror records bound whatever the steering", async () => {
+    const { fake, store, controller } = rig();
+    await ready(fake, store);
+    enable(controller, true);
+    await store.saveOrDefer([{ ...record("steering", "L", 70), payload: steering(0.03) } as RecordInput, record("steering", "R", 71)]);
+    const kinds = () => [...store.validRecords()!.values()].map(r => [r.header.kind, r.header.subject, r.header.id]);
+    const want = [["mirror", "L", id(1)], ["mirror", "R", id(2)], ["steering", "L", id(70)], ["steering", "R", id(71)], ["rig", "rig", id(5)]].sort();
+    expect(kinds().sort()).toEqual(want);
+    enable(controller, false);
+    await store.flush();
+    expect(kinds().sort()).toEqual(want);
+  });
+
+  it("keeps the newest bytes of an ID, so a restore gives the last binding", async () => {
+    const { fake, store } = rig();
+    await ready(fake, store);
+    await store.save([record("rig", "rig", 72)]);
+    await store.save([record("rig", "rig", 5)]);
+    await store.format();
+    await store.restore();
+    expect(store.snapshot().records.find(r => r.kind === "rig")!.id).toBe(id(5));
+  });
+
+  it("restores what was saved after a format, though its revision is lower", async () => {
+    const { fake, store } = rig(), rigId = () => store.snapshot().records.find(r => r.kind === "rig")?.id;
+    await ready(fake, store);
+    await store.save([record("rig", "rig", 5)]);
+    await store.format();
+    await store.save([record("rig", "rig", 72)]);
+    await store.format();
+    await store.restore();
+    expect(rigId()).toBe(id(72));
+  });
+
+  it("does not write what waits over a set the controller got from elsewhere, unless told to", async () => {
+    const { fake, store, controller } = rig(), rigId = () => store.snapshot().records.find(r => r.kind === "rig")!.id;
+    const enable = (enabled: boolean) => { (controller as { enabled: boolean }).enabled = fake.flags.enabled = enabled; };
+    await ready(fake, store);
+    enable(true);
+    await store.saveOrDefer([record("rig", "rig", 72)]);
+    enable(false);
+    fake.seed(encodeRecord(record("rig", "rig", 73)));
+    fake.seed(encodeRecord({ ...binding({ records: (binding().payload as BindingPayload).records.map(r => (r === id(5) ? id(73) : r)) }), id: id(74) }));
+    await expect(store.flush()).rejects.toMatchObject({ code: "newer_on_controller" });
+    expect(store.lastRefusal).toMatchObject({ code: "newer_on_controller" });
+    expect(store.pending).toBe(1);
+    // Nor after a reconnection.
+    await store.resume();
+    await store.sync(true);
+    await expect(store.flush()).rejects.toMatchObject({ code: "newer_on_controller" });
+    expect(rigId()).toBe(id(73));
+    await store.flush({ replaceNewer: true });
+    expect([rigId(), store.pending, store.lastRefusal]).toEqual([id(72), 0, null]);
   });
 });
 

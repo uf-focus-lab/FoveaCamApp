@@ -39,6 +39,7 @@ const baseLoaders = {
   "calibrate-extrinsic": () => import("@modules/calibrate-extrinsic/index.vue"),
   "calibrate-distortion": () => import("@modules/calibrate-distortion/index.vue"),
   "calibrate-drift": () => import("@modules/calibrate-drift/index.vue"),
+  "calibrate-rig": () => import("@modules/calibrate-rig/index.vue"),
   "calibrate-dynamics": () => import("@modules/calibrate-dynamics/index.vue"),
 } satisfies Record<Exclude<AppId, DevAppId>, Loader>;
 

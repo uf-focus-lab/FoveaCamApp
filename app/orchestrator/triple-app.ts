@@ -23,20 +23,6 @@ export type TripleSeams = {
   compress?: CompressPipeSeam;
 };
 
-export class ScopeCancelled extends Error {
-  constructor() {
-    super("activation superseded");
-  }
-}
-
-/** Awaits `pending`, then throws {@link ScopeCancelled} if the activation was
- *  superseded meanwhile; the resource session drains and stays quiet. */
-export async function wait<T>(scope: ResourceScope, pending: Promise<T>): Promise<T> {
-  const value = await pending;
-  if (scope.cancelled) throw new ScopeCancelled();
-  return value;
-}
-
 /** Leases the calibrated triple for this activation, labels its cameras by role
  *  and publishes their serials. Null when no triple is available. */
 export async function openTriple<C extends Contract>(

@@ -22,7 +22,9 @@ Steps 2, 3, and 4 all need the full three-camera set present and role-matched at
 | Intrinsic | A connected camera and a checkerboard or marker. No prior calibration. | Per-camera lens model (camera matrix + distortion), field of view, and an **RMS** quality number — saved to that camera's configuration. | You swap a camera, change a lens, or an RMS reads poorly. Travels with the camera by serial, so it survives a rig move. |
 | Extrinsic | All three cameras connected and role-matched; the **Center** camera already intrinsically calibrated; markers with known sizes and IDs. | Per-eye voltage↔angle regressions for the Left and Right mirrors — saved to the camera set's configuration. | You move or re-seat a mirror, change the camera-set geometry, or the disparity/pointing accuracy has drifted beyond what a Drift touch-up fixes. |
 | Distortion check | The full camera set already intrinsically *and* extrinsically calibrated. | Nothing — inspection only. A live warped overlay you read by eye. | Any time you want to verify alignment after Intrinsic/Extrinsic or a rig disturbance. |
-| Drift | The full camera set already intrinsically *and* extrinsically calibrated. | A small per-eye angular offset correction — saved to the camera set's configuration. | Daily, or whenever pointing looks slightly off but the geometry is otherwise sound. Faster than redoing Extrinsic. |
+| Drift | The full camera set already intrinsically *and* extrinsically calibrated. | A small per-eye angular offset and, from **Measure**, a small turn of each camera — saved to the camera set's configuration. | Daily, or whenever pointing looks slightly off but the geometry is otherwise sound. Faster than redoing Extrinsic. |
+
+**[Whole Rig](./calibrate-rig.md)** measures the lens of the wide camera, both eyes and the baseline in one run from a display. It needs a saved calibration to start from.
 
 For optical timing, use [Mirror Dynamics](./calibrate-dynamics.md) with a stationary pulsed LED. This measurement is independent of the geometric calibration.
 
@@ -31,7 +33,7 @@ For optical timing, use [Mirror Dynamics](./calibrate-dynamics.md) with a statio
 1. In **Intrinsic**, select each camera by role and serial. Pick **Calibrate (Checker)** or **Calibrate (Marker)** and match the pattern geometry or dictionary. Capture sharp detections at several angles and distances, including near the corners of the frame. Solve and verify the stored field of view and reprojection RMS before moving on to the next camera.
 2. In **Extrinsic**, confirm the controller connects and the three previews lock onto their intended markers. Capture settled poses across the mirrors' usable field, including the center and both sides. If you use a motorized rig, move it with [TriStepper](https://tristepper.z-yx.cc/) between captures. Select **Finalize**, review the recorded outlines, then **Preview Results** and check the fit at several targets before selecting **Confirm and Save**.
 3. In **Distortion**, reposition the tracked center marker across several points and compare the warped fovea overlays with the wide feed. Look for coincidence of features in the center and near the limits of the useful range. Revisit Intrinsic or Extrinsic if alignment is consistently poor.
-4. In **Drift**, use the marker lock to measure the residual offsets. Review and save a correction when needed. Repeat the visual check when a correction changes the alignment.
+4. In **Drift**, use the marker lock, or **Measure** without markers, to measure the residual offsets. Review and save a correction when needed. Repeat the visual check when a correction changes the alignment.
 5. Use **Settings → Device config → Calibration records** to review or export the records for the rig. [Calibration record controls](./settings.md#calibration-records)
 
 ## When to redo which step

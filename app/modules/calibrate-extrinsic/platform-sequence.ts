@@ -10,13 +10,12 @@
 
 import { ConnectorError, connectorError, type SessionConnectors } from "@lib/connector/types";
 import type { CommandContext } from "@orchestrator/runtime";
+import { findPlatform, type PlatformLink } from "@orchestrator/platform-link";
 import { MAX_GRID_POINTS, type PlatformAngles, type PlatformBox, type PlatformSequence, type SequenceFault, type SequencePoint, type SkippedPoint } from "./contract";
 import { DEFAULT_STEP_DEG, MIN_STEP_DEG, serpentine, steps, stepsWithin, type Block } from "./sequence-plan";
 
 /** An arm ends here when the platform names no limit of its own. */
 const MAX_ANGLE_DEG = 45;
-const STOP_TIMEOUT_MS = 2_000;
-const MOVE_LIMITS = { ackMs: 1_000, doneMs: 60_000 };
 /** How `moveTo` refuses an angle past the platform's own limit; it ends an arm of `findLimits`. */
 const PLATFORM_LIMIT = "limit";
 const HOME: PlatformAngles = { pan: 0, tilt: 0 };
@@ -41,15 +40,6 @@ export function createPlatformSequence(deps: PlatformSequenceDeps) {
   let status: PlatformSequence = { phase: "idle", index: 0, grid: null, lastFault: null, box: null };
   let running: { stop: AbortController; done: Promise<unknown> } | null = null;
 
-  function findPlatform(): { name: string; offers(command: string): boolean } {
-    const platforms = deps.connectors().peers().filter(p => p.list.some(c => c.name === "moveTo"));
-    if (!platforms.length) throw new ConnectorError("no_platform", "No connected accessory offers moveTo.");
-    if (platforms.length > 1)
-      throw new ConnectorError("ambiguous_platform", `Several accessories offer moveTo: ${platforms.map(p => p.peer).join(", ")}.`);
-    const { peer, list } = platforms[0]!;
-    return { name: peer, offers: command => list.some(c => c.name === command) };
-  }
-
   function assertRunnable(command: "findLimits" | "runZigzag", step: number): void {
     if (!(step >= MIN_STEP_DEG)) throw new ConnectorError("invalid_args", `step must be at least ${MIN_STEP_DEG} degrees.`);
     const block = deps.blocked(command, status);
@@ -61,7 +51,7 @@ export function createPlatformSequence(deps: PlatformSequenceDeps) {
     phase: "limits" | "zigzag",
     ctx: CommandContext | undefined,
     body: (tools: {
-      platform: ReturnType<typeof findPlatform>;
+      platform: PlatformLink;
       signal: AbortSignal;
       /** Move and wait until the eyes hold the markers there. */
       go(to: PlatformAngles): Promise<void>;
@@ -70,10 +60,9 @@ export function createPlatformSequence(deps: PlatformSequenceDeps) {
       report(patch: Partial<PlatformSequence>): void;
     }) => Promise<R>,
   ): Promise<R> {
-    const platform = findPlatform();
+    const platform = findPlatform(deps.connectors);
     const stop = new AbortController();
     const signal = ctx?.signal ? AbortSignal.any([ctx.signal, stop.signal]) : stop.signal;
-    const connected = () => deps.connectors().peers().some(p => p.peer === platform.name);
 
     const report = (patch: Partial<PlatformSequence>) => {
       status = { ...status, ...patch };
@@ -82,7 +71,7 @@ export function createPlatformSequence(deps: PlatformSequenceDeps) {
       ctx?.progress?.({ ...progress, total: grid?.points.length ?? null });
     };
     let moveFault: ConnectorError | null = null;
-    const ending = () => !connected()
+    const ending = () => !platform.connected
       ? new ConnectorError("peer_gone", `${platform.name} disconnected.`)
       : signal.aborted ? connectorError(signal.reason) : moveFault;
     const pointFault = (error: unknown) => {
@@ -93,7 +82,7 @@ export function createPlatformSequence(deps: PlatformSequenceDeps) {
     const go = async (to: PlatformAngles) => {
       signal.throwIfAborted();
       try {
-        await deps.connectors().invoke(`${platform.name}.moveTo`, to, { ...MOVE_LIMITS, signal });
+        await platform.moveTo(to, signal);
       } catch (error) {
         const fault = connectorError(error);
         if (phase !== "limits" || fault.code !== PLATFORM_LIMIT) moveFault = fault;
@@ -109,8 +98,7 @@ export function createPlatformSequence(deps: PlatformSequenceDeps) {
       } catch (error) {
         const fault = ending() ?? connectorError(error);
         report({ lastFault: { code: fault.code, message: fault.message } });
-        if (platform.offers("stop") && connected())
-          await deps.connectors().invoke(`${platform.name}.stop`, undefined, { doneMs: STOP_TIMEOUT_MS }).catch(() => {});
+        await platform.stop();
         throw fault;
       } finally {
         running = null;
@@ -131,9 +119,7 @@ export function createPlatformSequence(deps: PlatformSequenceDeps) {
       assertRunnable("findLimits", step);
       return run("limits", ctx, async ({ platform, signal, go, pointFault, report }) => {
         report({ box: null });
-        const limits = platform.offers("limits")
-          ? await deps.connectors().invoke<PlatformBox>(`${platform.name}.limits`, undefined, { doneMs: STOP_TIMEOUT_MS, signal })
-          : null;
+        const limits = await platform.limits(signal);
         const box: PlatformBox = { pan: [0, 0], tilt: [0, 0] };
         let index = 0;
         for (const { axis, sign } of ARMS) {

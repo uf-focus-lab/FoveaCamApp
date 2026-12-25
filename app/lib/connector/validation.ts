@@ -7,6 +7,7 @@
 // Shape checks for what crosses the trust boundary: accessory messages and settings.
 // spec: docs/spec/orchestration/connector.md#messages
 
+import { dialUrl } from "./dial-url.js";
 import { PROVIDER_NAME } from "./dispatcher.js";
 import { ConnectorError, type ConnectorCommand, type ConnectorConfig, type ConnectorMessage } from "./types.js";
 
@@ -15,6 +16,7 @@ const MAX_TEXT_CHARS = 1024;
 /** `<provider>.<command>`, each at most 64. */
 const MAX_COMMAND_CHARS = 129;
 const MAX_SCHEMA_DEPTH = 32;
+const MAX_DIALS = 16;
 
 type Fields = Record<string, unknown>;
 const isObject = (value: unknown): value is Fields => !!value && typeof value === "object" && !Array.isArray(value);
@@ -118,9 +120,12 @@ export function parseConnectorMessage(text: string): ConnectorMessage {
 
 export function validateConnectorConfig(value: unknown): ConnectorConfig {
   if (!isObject(value)) throw new TypeError("Expected connector settings.");
-  const { enabled, scope, port } = value;
+  const { enabled, scope, port, dial = [] } = value;
   if (typeof enabled !== "boolean") throw new TypeError("enabled must be on or off.");
   if (scope !== "local" && scope !== "lan") throw new TypeError("scope must be local or lan.");
   if (!Number.isInteger(port) || (port as number) < 0 || (port as number) > 65535) throw new TypeError("port must be 0-65535.");
-  return { enabled, scope, port: port as number };
+  if (!Array.isArray(dial) || !dial.every(url => typeof url === "string")) throw new TypeError("dial must be a list of addresses.");
+  const peers = [...new Set(dial.map(dialUrl))];
+  if (peers.length > MAX_DIALS) throw new TypeError(`At most ${MAX_DIALS} peers can be dialled.`);
+  return { enabled, scope, port: port as number, dial: peers };
 }

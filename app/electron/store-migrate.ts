@@ -16,6 +16,7 @@ import { promisify } from "node:util";
 import { stat as fsStat } from "node:fs/promises";
 import { resolve } from "node:path";
 import * as fsStore from "../orchestrator/store.js";
+import { finishCommit } from "@lib/store-commit";
 import {
   runMigrations,
   type MigrationFs,
@@ -82,6 +83,7 @@ function gitSnapshot(dataPath: string): SnapshotHook {
  */
 export async function migrateStoreOnBoot(): Promise<void> {
   const dataPath = process.env.FOVEA_DATA_PATH ?? process.cwd();
+  await finishCommit(fsStore).catch(e => console.error(`[store-migrate] interrupted commit not completed: ${e}`));
   try {
     const res = await runMigrations(migrationFs(), {
       snapshot: gitSnapshot(dataPath),

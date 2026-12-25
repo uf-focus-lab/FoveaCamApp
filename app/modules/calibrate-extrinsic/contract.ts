@@ -18,6 +18,7 @@ import type { Pos } from "@lib/eyes";
 import type { StatusView } from "@lib/motion-status";
 import { captureCommands, captureTelemetry, recordingCommands, recordingTelemetry } from "@lib/orchestrator/contracts";
 import type { EyeRefusals } from "@lib/mirror-refusal";
+import type { PlatformAngles, PlatformBox } from "@lib/platform";
 
 export type TrackerRecord = { img_pts: Point2d[]; obj_pts: Point3d[] };
 export type ExtrinsicRecord = {
@@ -46,10 +47,7 @@ export type FinStats = {
   rmsR: number | null;
 };
 
-/** Degrees of the pan-tilt accessory that carries the rig, 0/0 where the operator zeroed it. */
-export type PlatformAngles = { pan: number; tilt: number };
-/** `[lowest, highest]` per axis. */
-export type PlatformBox = { pan: [number, number]; tilt: [number, number] };
+export type { PlatformAngles, PlatformBox };
 export type SequenceFault = { code: string; message: string };
 export type SkippedPoint = PlatformAngles & { index: number; fault: SequenceFault };
 /** In the order they are walked. `pending` also names the current one and one a stop interrupted. */

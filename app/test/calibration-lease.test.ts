@@ -44,6 +44,7 @@ vi.mock("@orchestrator/store-hub", () => {
       [...ctl.disk.keys()]
         .filter((k) => k.startsWith(dir + "/"))
         .map((k) => k.slice(dir.length + 1)),
+    write: async (segs: string | string[], value: unknown) => void ctl.disk.set(key(segs), value as never),
   };
 });
 

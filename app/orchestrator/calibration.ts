@@ -47,8 +47,11 @@ import type { Calibration } from "core/Motion";
 import type { Controller } from "./controller.js";
 import { motionCalibration, type FittedMap } from "@lib/motion-calibration";
 import { resolveBaseline } from "@lib/calibration-data";
+import { pointingOf, type PointingDrift } from "@lib/pointing-drift";
 import { cameraConfigPath } from "./camera.js";
-import { read, list, subscribe, subscribeDirectory } from "./store-hub.js";
+import { read, list, subscribe, subscribeDirectory, write } from "./store-hub.js";
+import { finishCommit } from "@lib/store-commit";
+import { activeRecord } from "./record-store.js";
 import { report, timeSpan } from "./diagnostics.js";
 import { storedCalibrationFor, type StoredConversions } from "./controller-calibration.js";
 import type { RecordedRegression } from "./recorder/schema.js";
@@ -208,12 +211,30 @@ export async function tripleConfigPath(L: Camera, C: Camera, R: Camera): Promise
   return ["triples", key];
 }
 
-async function loadConfig(
-  L: Camera,
-  C: Camera,
-  R: Camera,
-): Promise<ConversionInputs["config"]> {
-  return read<ConversionInputs["config"]>(await tripleConfigPath(L, C, R), {});
+type Config = ConversionInputs["config"];
+type Cameras = Record<Role, Camera>;
+
+/** The rig's values: as the host keeps them, and as every app uses them. `stored` is what the controller gives. */
+export async function configInForce({ L, C, R }: Cameras): Promise<{ host: Config; config: Config; stored: StoredConversions | null }> {
+  await finishCommit({ read, write });
+  const [host, found] = await Promise.all([read<Config>(await tripleConfigPath(L, C, R), {}), storedFor({ L, C, R })]);
+  const stored = found && await asOneSet(found, { L, C, R }, host), config = { ...host, ...stored?.config };
+  for (const key of ["drift_l", "drift_r"] as const) config[key] = withLocalRoll(config[key], host[key]);
+  return { host, config, stored };
+}
+
+/** A lens and the steering solved with it are used together. An incomplete controller set stands while it names
+ *  the host's records in force; when it names others, it only fills in what the host does not have. */
+async function asOneSet(stored: StoredConversions, cameras: Cameras, host: Config): Promise<StoredConversions> {
+  if (stored.LE && stored.RE && stored.CI) return stored;
+  const roles = ["L", "C", "R"] as const;
+  const own = await Promise.all(roles.map(role => activeRecord(role === "C" ? "intrinsic" : "extrinsic", cameras[role])));
+  if (roles.every((role, i) => !own[i] || !stored.from[role] || own[i]!.id === stored.from[role])) return stored;
+  const { drift_l, drift_r, ...rig } = stored.config, [L, C, R] = own;
+  return {
+    ...stored, LE: L ? undefined : stored.LE, RE: R ? undefined : stored.RE, CI: C ? undefined : stored.CI,
+    config: { ...rig, ...host, ...(!L && { drift_l }), ...(!R && { drift_r }) },
+  };
 }
 
 /**
@@ -226,17 +247,29 @@ export async function loadConversions(
   C: Camera,
   R: Camera,
 ) {
-  const stored = await storedFor({ L, C, R });
-  const [CI, LE, RE, local] = await timeSpan("calibration.loadConversions", () =>
+  const { config, stored } = await configInForce({ L, C, R });
+  const [CI, LE, RE] = await timeSpan("calibration.loadConversions", () =>
     Promise.all([
       stored?.CI ? { undistort: stored.CI.undistort, date: null, rms: null } : loadIntrinsic(C),
       stored?.LE ?? loadExtrinsic(L),
       stored?.RE ?? loadExtrinsic(R),
-      loadConfig(L, C, R),
     ]),
   );
-  const config = { ...local, ...stored?.config };
-  return { CI, LE, RE, config } satisfies ConversionInputs;
+  const rolled = !!config.drift_l?.roll || !!config.drift_r?.roll;
+  return { CI, LE, RE, config, ...(rolled && { centers: { L: frameCenter(L), R: frameCenter(R) } }) } satisfies ConversionInputs;
+}
+
+/** The controller keeps the pointing angles as 32-bit floats. */
+const SAME_ANGLE_RAD = 1e-6;
+
+/** The controller record has no roll: the local config's stands while both name the same pointing. */
+export function withLocalRoll<D extends PointingDrift | null | undefined>(drift: D, local: PointingDrift | null | undefined): D {
+  if (!drift || !local?.roll || Math.hypot(drift.x - local.x, drift.y - local.y) > SAME_ANGLE_RAD) return drift;
+  return { ...drift, roll: local.roll };
+}
+
+function frameCenter(camera: Camera) {
+  return { x: camera.getFeatureInt("Width") / 2, y: camera.getFeatureInt("Height") / 2 };
 }
 
 /** Valid controller records first: a failed lookup falls back to local
@@ -301,30 +334,31 @@ export async function leaseCalibratedTriple(signal?: AbortSignal): Promise<Calib
   try {
     const inputs = await loadConversions(leases.L.camera, leases.C.camera, leases.R.camera);
     const configPath = await tripleConfigPath(leases.L.camera, leases.C.camera, leases.R.camera);
-    return {
-      leases,
-      inputs,
-      conv: useCoordinateConversions(inputs),
-      undistort: inputs.CI.undistort,
-      magnification: {
-        L: inputs.LE.magnification ?? null,
-        R: inputs.RE.magnification ?? null,
-      },
-      zoomOverride: posFinite(inputs.config.zoom_override),
-      baselineMm: posFinite(inputs.config.baseline_mm),
-      // Settle: 0 is meaningful (no hold), so accept any finite >= 0, default 0.
-      settleTimeUs:
-        typeof inputs.config.settle_time_us === "number" &&
-        Number.isFinite(inputs.config.settle_time_us) &&
-        inputs.config.settle_time_us >= 0
-          ? inputs.config.settle_time_us
-          : 0,
-      configPath,
-    };
+    return { leases, configPath, ...calibrationOf(inputs) };
   } catch (e) {
     for (const lease of Object.values(leases)) lease.release();
     throw e;
   }
+}
+
+function calibrationOf(inputs: CalibratedTriple["inputs"]) {
+  const { baseline_mm, zoom_override, settle_time_us } = inputs.config;
+  return {
+    inputs,
+    conv: useCoordinateConversions(inputs),
+    undistort: inputs.CI.undistort,
+    magnification: { L: inputs.LE.magnification ?? null, R: inputs.RE.magnification ?? null },
+    zoomOverride: posFinite(zoom_override),
+    baselineMm: posFinite(baseline_mm),
+    // 0 is meaningful: no hold.
+    settleTimeUs: typeof settle_time_us === "number" && Number.isFinite(settle_time_us) && settle_time_us >= 0 ? settle_time_us : 0,
+  } satisfies Partial<CalibratedTriple>;
+}
+
+/** Loads the calibration in force into a leased triple. */
+export async function reloadCalibration(triple: CalibratedTriple): Promise<void> {
+  const { L, C, R } = triple.leases;
+  Object.assign(triple, calibrationOf(await loadConversions(L.camera, C.camera, R.camera)));
 }
 
 const TRIPLE_UNAVAILABLE =
@@ -341,6 +375,7 @@ export async function acquireTriple<C extends Contract>(
   return null;
 }
 
+/** The ID of the whole static calibration in force. */
 export function mirrorStaticHash({ inputs, baselineMm }: Pick<CalibratedTriple, "inputs" | "baselineMm">) {
   const { LE, RE, CI, config } = inputs;
   const fit = ({ features, targets, expansions, parameters }: typeof LE.A2V | typeof LE.A2H) =>
@@ -348,10 +383,18 @@ export function mirrorStaticHash({ inputs, baselineMm }: Pick<CalibratedTriple, 
   const eye = ({ A2V, V2A, A2H, magnification }: typeof LE) =>
     ({ A2V: fit(A2V), V2A: fit(V2A), A2H: fit(A2H), magnification });
   const center = CI.undistort?.calibration;
+  const pointing = (drift: PointingDrift | null | undefined) => drift && pointingOf(drift);
   return stableHash(canonicalize({
-    L: eye(LE), R: eye(RE), baselineMm, driftL: config.drift_l, driftR: config.drift_r,
+    L: eye(LE), R: eye(RE), baselineMm, driftL: pointing(config.drift_l), driftR: pointing(config.drift_r),
     sensor: center?.sensor_size, intrinsic: center?.camera_matrix, distortion: center?.dist_coeffs,
   }));
+}
+
+/** What a mirror-dynamics profile depends on: each eye's volts to angle. The lens, the drift, the
+ *  baseline and the fovea images may be calibrated again without measuring the mirrors again. */
+export function mirrorSteeringHash({ inputs }: Pick<CalibratedTriple, "inputs">) {
+  const fit = ({ features, targets, expansions, parameters }: typeof inputs.LE.V2A) => ({ features, targets, expansions, parameters });
+  return stableHash(canonicalize({ L: fit(inputs.LE.V2A), R: fit(inputs.RE.V2A) }));
 }
 
 /** The controller settings a mirror-dynamics profile is bound to. */
@@ -411,18 +454,15 @@ export async function watchMirrorDynamics(
     if (binding && typeof binding.revision === "string" && isRecordId(binding.revision)) {
       const profilePath = [MIRROR_DYNAMICS_STORE, "profiles", binding.revision];
       listeners.push(subscribe(profilePath, invalidate));
-      listeners.push(subscribe(triple.configPath, invalidate));
-      listeners.push(subscribeDirectory(INTRINSIC_STORE, invalidate));
       listeners.push(subscribeDirectory(EXTRINSIC_STORE, invalidate));
       const profile = await read<MirrorDynamicsProfile | null>(profilePath, null);
-      rig.staticHash = await mirrorStaticHash(triple);
+      rig.staticHash = await mirrorSteeringHash(triple);
       let result = await resolveMirrorDynamics(rig, binding, profile, Date.now());
       if (result.mode === "qualified" && !invalidated) {
         // The window leases its static mapping once, even across successive runs.
         const { L, C, R } = triple.leases;
         const inputs = await loadConversions(L.camera, C.camera, R.camera);
-        const current = await mirrorStaticHash({ inputs, baselineMm: posFinite(inputs.config.baseline_mm) });
-        if (current !== rig.staticHash) result = mirrorBaseline("Static calibration changed since acquisition");
+        if (await mirrorSteeringHash({ inputs }) !== rig.staticHash) result = mirrorBaseline("Steering changed since acquisition");
         else expireAt(result.expiresAtMs);
       }
       decision = invalidated ? mirrorBaseline("Mirror calibration changed during lookup") : result;
@@ -445,7 +485,7 @@ export async function loadMotionCalibration(
   onInvalidated: () => void = () => {},
 ): Promise<{ calibration: Calibration; dispose(): void }> {
   const { L, C, R } = triple.leases;
-  const stored = await storedFor({ L: L.camera, C: C.camera, R: R.camera });
+  const { stored } = await configInForce({ L: L.camera, C: C.camera, R: R.camera });
   const watch = stored?.mirror
     ? { decision: mirrorBaseline("Mirror records come from the controller"), dispose() {} }
     : await watchMirrorDynamics(triple, controller, mirrorSettings(controller), onInvalidated);

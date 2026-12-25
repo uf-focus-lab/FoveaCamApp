@@ -20,7 +20,11 @@ export type CounterRate = {
  *  trailing window (0 = no data / no gap yet). Mirrors `metering.ts`'s
  *  `WorkloadStreamStat`; kept OPTIONAL here so the profiler reads it typed
  *  (not `as any`) while snapshots/fixtures that omit it still fit. */
-export type WorkloadStreamStat = CounterRate & { maxIntervalMs?: number };
+export type WorkloadStreamStat = CounterRate & {
+  maxIntervalMs?: number;
+  /** Time spent on each event, ms, since the workload started. */
+  serviceMs?: SampleStats;
+};
 
 export type SampleStats = {
   count: number;

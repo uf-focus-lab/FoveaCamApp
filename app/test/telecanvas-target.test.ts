@@ -1,11 +1,11 @@
-// TeleCanvas push target: main derives it from the config document and broadcasts
-// it to every window; the Pusher resolves it to the URL it PUTs to.
+// The TeleCanvas target main derives from the config document: where it PUTs, and which peer it dials.
 
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_TELECANVAS_PORT,
   IDLE_TELECANVAS_TARGET,
-  teleCanvasTarget,
+  teleCanvasDialUrl,
+  teleCanvasPutUrl,
   teleCanvasTargetOf,
 } from "@lib/telecanvas";
 
@@ -22,37 +22,47 @@ describe("teleCanvasTargetOf", () => {
   });
 });
 
-describe("teleCanvasTarget", () => {
+describe("teleCanvasPutUrl", () => {
   it("host mode targets this machine's own server on the configured port", () => {
-    expect(teleCanvasTarget({ mode: "host", url: "", port: 8100 })).toBe(
+    expect(teleCanvasPutUrl({ mode: "host", url: "", port: 8100 })).toBe(
       "http://127.0.0.1:8100/",
     );
-    expect(teleCanvasTarget({ mode: "host", url: "ignored", port: 9000 })).toBe(
+    expect(teleCanvasPutUrl({ mode: "host", url: "ignored", port: 9000 })).toBe(
       "http://127.0.0.1:9000/",
     );
   });
 
   it("host mode falls back to the default port when port is 0/NaN", () => {
-    expect(teleCanvasTarget({ mode: "host", url: "", port: 0 })).toBe(
+    expect(teleCanvasPutUrl({ mode: "host", url: "", port: 0 })).toBe(
       `http://127.0.0.1:${DEFAULT_TELECANVAS_PORT}/`,
     );
     expect(
-      teleCanvasTarget({ mode: "host", url: "", port: Number.NaN }),
+      teleCanvasPutUrl({ mode: "host", url: "", port: Number.NaN }),
     ).toBe(`http://127.0.0.1:${DEFAULT_TELECANVAS_PORT}/`);
   });
 
   it("client mode targets the configured remote URL", () => {
     expect(
-      teleCanvasTarget({ mode: "client", url: "http://tv.local:8100/", port: 8100 }),
+      teleCanvasPutUrl({ mode: "client", url: "http://tv.local:8100/", port: 8100 }),
     ).toBe("http://tv.local:8100/");
   });
 
   it("client mode with an empty URL is disabled (empty target)", () => {
-    expect(teleCanvasTarget({ mode: "client", url: "", port: 8100 })).toBe("");
+    expect(teleCanvasPutUrl({ mode: "client", url: "", port: 8100 })).toBe("");
   });
 
   it("the idle default is a disabled client target", () => {
     expect(IDLE_TELECANVAS_TARGET.mode).toBe("client");
-    expect(teleCanvasTarget(IDLE_TELECANVAS_TARGET)).toBe("");
+    expect(teleCanvasPutUrl(IDLE_TELECANVAS_TARGET)).toBe("");
+  });
+});
+
+describe("teleCanvasDialUrl", () => {
+  const of = (mode: "client" | "page" | "host", url: string) => teleCanvasDialUrl({ mode, url, port: 8100 });
+
+  it("dials the server elsewhere, and nothing for a page or the app's own server", () => {
+    expect(of("client", "http://tv.local:8100/")).toBe("ws://tv.local:8100/connect");
+    expect([of("client", ""), of("client", "ftp://tv/"), of("page", "http://tv/"), of("host", "http://tv/")]).toEqual([null, null, null, null]);
+    expect(teleCanvasPutUrl({ mode: "page", url: "http://tv/", port: 8100 })).toBe("");
   });
 });

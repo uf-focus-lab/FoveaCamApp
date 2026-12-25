@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { beforeEach, describe, expect, it } from "vitest";
 import {
-  cameraSettingsRestored, keepCameraSettings, recordCameraSettings, recordedCameraSettings, restoreCameraSettings,
+  cameraSettingsRestored, holdExposure, keepCameraSettings, recordCameraSettings, recordedCameraSettings, restoreCameraSettings,
   type CameraSettings, type SettingsCamera,
 } from "@orchestrator/camera-settings";
 
@@ -54,5 +54,21 @@ describe("overridden camera settings", () => {
     expect(camera.writes.indexOf("ExposureMode=Timed")).toBeLessThan(camera.writes.indexOf("exposure=33246"));
     expect(camera.writes.indexOf("gain=0")).toBeLessThan(camera.writes.indexOf("gain_auto=Continuous"));
     expect(camera.writes).not.toContain("pixel_format=BayerRG12p");
+  });
+
+  it("holds an exposure longer than the frame period and writes the camera's own back", async () => {
+    const camera = Object.assign(fakeCamera(), { gain_available: true, gain_auto_available: true, getExposureMode: () => "Timed" });
+    camera.features.ExposureMode = "Timed";
+    camera.frame_rate = 40;
+    Object.defineProperty(camera, "exposure_range", { value: { min: 10, max: 200_000 } });
+    const hold = holdExposure({ camera: camera as never, reconfigure: async change => change() });
+    expect(stored.get("L")).toMatchObject({ exposure: 8_000, frame_rate: 40, gain: 47.994 });
+    await hold.set(100_000, 6);
+    expect([camera.exposure, camera.frame_rate, camera.gain]).toEqual([100_000, 9.5, 6]);
+    await hold.set(33_333, 0);
+    expect(camera.frame_rate).toBeCloseTo(28.5, 1);
+    expect(await hold.restore()).toEqual([]);
+    expect([camera.exposure, camera.frame_rate, camera.gain]).toEqual([8_000, 40, 47.994]);
+    expect(stored.has("L")).toBe(false);
   });
 });

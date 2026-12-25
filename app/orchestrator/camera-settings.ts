@@ -134,6 +134,55 @@ export function restoreCameraSettings(camera: SettingsCamera, s: CameraSettings)
   return failures;
 }
 
+// --- exposure hold ---------------------------------------------------------------
+
+const EXPOSURE_SETTINGS = ["exposure_mode", "frame_rate_enable", "frame_rate", "exposure", "exposure_auto", "gain", "gain_auto"] as const satisfies readonly CameraSetting[];
+/** Part of the frame period an exposure may take. */
+const EXPOSED = 0.95;
+
+export interface ExposureHold {
+  /** Fixes exposure and gain; the frame rate gives way to a long exposure. Resolves once every new frame has them. */
+  set(exposureUs: number, gainDb: number): Promise<void>;
+  /** Writes the held settings back; returns what did not land. */
+  restore(): Promise<string[]>;
+}
+
+/** Holds the exposure settings of a free-running camera as they are now, until `restore`. */
+export function holdExposure({ camera, reconfigure }: Pick<CameraLease, "camera" | "reconfigure">): ExposureHold {
+  if (camera.getFeature("TriggerMode") !== "Off") throw new Error(`Camera ${camera.serial} is hardware-triggered`);
+  const all = readSettings(camera), held = Object.fromEntries(EXPOSURE_SETTINGS.map(name => [name, all[name]])) as CameraSettings;
+  recordCameraSettings(camera.serial, held);
+  return {
+    async set(exposureUs, gainDb) {
+      const inFlightMs = 2_000 / Math.max(1, camera.frame_rate);
+      await reconfigure(() => {
+        if (camera.getExposureMode() !== "Timed" && !camera.setExposureMode("Timed")) throw new Error(`Camera ${camera.serial} refused timed exposure`);
+        if (camera.exposure_auto !== "Off") camera.exposure_auto = "Off";
+        if (camera.gain_auto_available && camera.gain_auto !== "Off") camera.gain_auto = "Off";
+        const slow = () => { if (held.frame_rate) camera.frame_rate = clamp(Math.min(held.frame_rate, (EXPOSED * 1e6) / exposureUs), camera.frame_rate_range); };
+        slow();
+        camera.exposure = clamp(exposureUs, camera.exposure_range);
+        slow();
+        if (camera.gain_available) camera.gain = clamp(gainDb, camera.gain_range);
+        if (exposureMismatch(camera.exposure, exposureUs)) throw new Error(`Camera ${camera.serial} refused an exposure of ${Math.round(exposureUs)} µs`);
+      });
+      await sleep(inFlightMs + 2_000 / Math.max(1, camera.frame_rate));
+    },
+    async restore() {
+      const failures: string[] = [];
+      try {
+        await reconfigure(() => { failures.push(...restoreCameraSettings(camera, held)); });
+      } catch (error) { failures.push(errorLine(error)); }
+      const check = (name: string, ok: () => boolean) => { try { if (!ok()) failures.push(name); } catch (error) { failures.push(`${name}: ${errorLine(error)}`); } };
+      check("ExposureAuto", () => camera.exposure_auto === held.exposure_auto);
+      if (held.exposure_auto === "Off") check("ExposureTime", () => !exposureMismatch(camera.exposure, held.exposure!));
+      if (held.gain !== undefined && (held.gain_auto ?? "Off") === "Off") check("Gain", () => Math.abs(camera.gain - held.gain!) <= 0.1);
+      if (!failures.length) cameraSettingsRestored(camera.serial, EXPOSURE_SETTINGS);
+      return failures;
+    },
+  };
+}
+
 // --- triggered hold ------------------------------------------------------------
 
 const HELD_SETTINGS: CameraSetting[] = ["exposure_mode", "trigger_activation", "trigger_overlap", "frame_rate_enable",

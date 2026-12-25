@@ -14,10 +14,11 @@ import type { Duplex } from "node:stream";
 import { agentContracts } from "@lib/agent/contracts";
 import { validateSchema } from "../lib/agent/schema";
 import { ConnectorDispatcher, type ProviderRoute } from "../lib/connector/dispatcher";
+import { ConnectorDialer, REPLACED, type DialedSession, type DialSocket } from "./connector-dialer";
 import { ConnectorEndpoint } from "../lib/connector/endpoint";
 import { connectorJson, OperationLog } from "../lib/connector/log";
 import {
-  CONNECTOR_PATH, ConnectorError, connectorError, DEFAULT_CONNECTOR_CONFIG,
+  CONNECTOR_PATH, ConnectorError, connectorError, DEFAULT_CONNECTOR_CONFIG, TARGET_PROVIDER,
   type AppConnectorMessage, type CommandList, type ConnectorCommand, type ConnectorConfig, type ConnectorMessage,
   type ConnectorState, type InvokeOptions,
 } from "../lib/connector/types";
@@ -34,22 +35,28 @@ export const HUB_NAME = "foveacam";
 export const AGENT_NAME = "agent";
 /** The log name of a command run from the popup. */
 export const USER_NAME = "user";
-const RESERVED = [HUB_NAME, AGENT_NAME, USER_NAME];
+const RESERVED = [HUB_NAME, AGENT_NAME, USER_NAME, TARGET_PROVIDER];
 
-interface WsSocket {
+interface WsSocket extends DialSocket {
   readyState: number;
   bufferedAmount: number;
-  on(kind: "message", listener: (data: Buffer, binary: boolean) => void): void;
-  on(kind: "close" | "error" | "pong", listener: () => void): void;
+  on: DialSocket["on"] & {
+    (kind: "message", listener: (data: Buffer, binary: boolean) => void): void;
+    (kind: "pong", listener: () => void): void;
+  };
   send(text: string): void;
   ping(): void;
   close(code: number, reason: string): void;
-  terminate(): void;
 }
-type WsConstructor = new (options: { noServer: true; maxPayload: number; perMessageDeflate: false }) => {
-  handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, callback: (ws: WsSocket) => void): void;
-};
-const { WebSocketServer } = createRequire(import.meta.url)("ws") as { WebSocketServer: WsConstructor };
+interface WsOptions { maxPayload: number; perMessageDeflate: false }
+interface WsModule {
+  WebSocketServer: new (options: WsOptions & { noServer: true }) => {
+    handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer, callback: (ws: WsSocket) => void): void;
+  };
+  WebSocket: new (url: string, options: WsOptions & { handshakeTimeout: number }) => WsSocket;
+}
+const { WebSocketServer, WebSocket } = createRequire(import.meta.url)("ws") as WsModule;
+const WS_OPTIONS: WsOptions = { maxPayload: MAX_MESSAGE_BYTES, perMessageDeflate: false };
 const WS_OPEN = 1;
 
 /** An accessory or an app session: it can be called, and it can call. */
@@ -76,6 +83,8 @@ interface Peer {
   ws: WsSocket;
   kind: string;
   address: string;
+  /** null = it connected by itself. */
+  dialed: DialedSession | null;
   connectedAt: number;
 }
 
@@ -92,10 +101,12 @@ const summarize = ({ peer, list }: CommandList, stopping: Set<string>) =>
 export class ConnectorHub {
   readonly log = new OperationLog();
   readonly dispatcher = new ConnectorDispatcher(this.log, (list, route) => this.publish(list, route), () => this.changed());
-  private readonly wss = new WebSocketServer({ noServer: true, maxPayload: MAX_MESSAGE_BYTES, perMessageDeflate: false });
+  private readonly wss = new WebSocketServer({ noServer: true, ...WS_OPTIONS });
+  private readonly dialer: ConnectorDialer<WsSocket>;
   private readonly peers = new Map<string, Peer>();
   private readonly apps = new Set<AppPost>();
   private readonly stateListeners = new Set<(state: ConnectorState) => void>();
+  private readonly listListeners = new Set<(changed: CommandList) => void>();
   private listener: { config: ConnectorConfig; binding: UtilityBinding | null; error: string | null } =
     { config: DEFAULT_CONNECTOR_CONFIG, binding: null, error: null };
   private lastTrafficAt: number | null = null;
@@ -105,11 +116,37 @@ export class ConnectorHub {
 
   constructor() {
     this.log.subscribe(() => this.noteTraffic());
+    this.dialer = new ConnectorDialer({
+      open: (url, handshakeTimeout) => new WebSocket(url, { ...WS_OPTIONS, handshakeTimeout }),
+      accept: (ws, session) => {
+        this.send(ws, { type: "hello", name: HUB_NAME, kind: "app" });
+        this.accept(ws, new URL(session.url).host, session);
+      },
+      log: this.log, who: HUB_NAME, changed: () => this.changed(),
+    });
   }
 
+  /** The connector is on while it listens, and only then it dials. */
   setListener(config: ConnectorConfig, binding: UtilityBinding | null, error: string | null): void {
     this.listener = { config, binding, error };
+    this.dialer.want("settings", config.dial);
+    this.dialer.run(!!binding);
     this.changed();
+  }
+
+  /** The TeleCanvas server to dial beside the settings' own list. */
+  dialTeleCanvas(url: string | null): void {
+    this.dialer.want("telecanvas", url ? [url] : []);
+  }
+
+  redial(url: string): void {
+    this.dialer.retry(url);
+  }
+
+  /** Fires whenever a provider's list was replaced or dropped. */
+  onList(listener: (changed: CommandList) => void): () => void {
+    this.listListeners.add(listener);
+    return () => this.listListeners.delete(listener);
   }
 
   state(): ConnectorState {
@@ -122,8 +159,9 @@ export class ConnectorHub {
       activity: !binding ? "disabled" : active ? "active" : "idle",
       lastTrafficAt: this.lastTrafficAt,
       urls: binding ? utilityAddresses(binding.lan).map(host => `ws://${host}:${binding.port}${CONNECTOR_PATH}`) : [],
-      peers: [...this.peers.values()].map(({ participant: { name }, kind, address, connectedAt }) =>
-        ({ name, kind, address, connectedAt, commands: commands.get(name) ?? [] })),
+      peers: [...this.peers.values()].map(({ participant: { name }, kind, address, dialed, connectedAt }) =>
+        ({ name, kind, address, dial: dialed?.url ?? null, connectedAt, commands: commands.get(name) ?? [] })),
+      dials: this.dialer.states(),
       apps: [...commands].filter(([name]) => !this.peers.has(name)).map(([name, commands]) => ({ name, commands })),
     };
   }
@@ -160,6 +198,7 @@ export class ConnectorHub {
     const message: ConnectorMessage = { type: "commands", ...changed };
     for (const { participant, ws } of this.peers.values()) if (participant !== route) this.send(ws, message);
     if (route.goneCode === "peer_gone") for (const post of this.apps) post({ type: "connector", session: null, message });
+    for (const listener of this.listListeners) listener(changed);
     this.changed();
   }
 
@@ -169,11 +208,13 @@ export class ConnectorHub {
     this.wss.handleUpgrade(req, socket, head, ws => this.accept(ws, req.socket.remoteAddress ?? ""));
   }
 
-  private accept(ws: WsSocket, address: string): void {
+  /** The session on one open socket, whichever side opened it. */
+  private accept(ws: WsSocket, address: string, dialed: DialedSession | null = null): void {
     let peer: Peer | null = null;
     let heard = true;
     const refuse = (error: unknown) => {
       const { code, message } = connectorError(error);
+      if (dialed && !peer) return dialed.refused(code === "bad_message" ? new ConnectorError("not_a_connector", "The server does not speak the connector's protocol.") : connectorError(error));
       this.send(ws, { type: "error", id: error instanceof RefusedMessage ? error.id : null, code, message } as ConnectorMessage);
     };
     const ping = setInterval(() => {
@@ -183,7 +224,12 @@ export class ConnectorHub {
     }, PING_MS);
     ws.on("pong", () => { heard = true; });
     ws.on("error", () => ws.terminate());
-    ws.on("close", () => { clearInterval(ping); if (peer) this.leave(peer); });
+    ws.on("close", () => {
+      clearInterval(ping);
+      if (!peer) return;
+      this.leave(peer);
+      this.dialer.freed(peer.participant.name, dialed?.url ?? null);
+    });
     ws.on("message", (data) => {
       // A socket the hub has closed, such as a replaced accessory's, still delivers what was in flight.
       if (ws.readyState !== WS_OPEN) return;
@@ -194,8 +240,10 @@ export class ConnectorHub {
         if (message.type === "hello") {
           if (peer) this.leave(peer);
           peer = null;
-          peer = this.join(ws, message.name, message.kind, address);
-        } else if (!peer) throw new ConnectorError("bad_message", "Send hello first.");
+          peer = this.join(ws, message.name, message.kind, address, dialed);
+          dialed?.joined(message.name, message.kind);
+        } else if (dialed && !peer && message.type === "error") dialed.refused(connectorError(message));
+        else if (!peer) throw new ConnectorError("bad_message", "Send hello first.");
         else if (message.type === "commands") this.dispatcher.register(peer.participant.name, peer.participant, message.list);
         else if (message.type !== "error" || message.id !== null) peer.participant.endpoint.receive(message);
       } catch (error) {
@@ -204,18 +252,20 @@ export class ConnectorHub {
     });
   }
 
-  private join(ws: WsSocket, name: string, kind: string, address: string): Peer {
+  private join(ws: WsSocket, name: string, kind: string, address: string, dialed: DialedSession | null): Peer {
     if (RESERVED.includes(name) || Object.hasOwn(agentContracts(), name))
       throw new ConnectorError("bad_name", `${name} is reserved for FoveaCam.`);
     const old = this.peers.get(name);
     if (old) {
       this.leave(old);
-      old.ws.close(4000, "Replaced by a new hello with the same name");
+      old.dialed?.replaced();
+      old.ws.close(REPLACED, "Replaced by a new hello with the same name");
     }
     const participant = new Participant(name, "peer_gone", this.dispatcher, message => this.send(ws, message));
-    const peer: Peer = { participant, ws, kind, address, connectedAt: Date.now() };
+    const peer: Peer = { participant, ws, kind, address, dialed, connectedAt: Date.now() };
     this.peers.set(name, peer);
-    this.send(ws, { type: "hello", name: HUB_NAME, kind: "app" });
+    // Whoever opens the connection says hello first.
+    if (!dialed) this.send(ws, { type: "hello", name: HUB_NAME, kind: "app" });
     for (const list of this.dispatcher.lists()) this.send(ws, { type: "commands", ...list });
     this.dispatcher.register(name, participant, []);
     return peer;

@@ -10,6 +10,8 @@
 import type { JsonSchema } from "../agent/types.js";
 
 export const CONNECTOR_PATH = "/connect";
+/** The app's own provider for the calibration target on the TeleCanvas display. */
+export const TARGET_PROVIDER = "target";
 export const DEFAULT_ACK_MS = 2_000;
 export const DEFAULT_DONE_MS = 60_000;
 
@@ -123,9 +125,11 @@ export interface ConnectorConfig {
   /** `local` = this Mac only (127.0.0.1); `lan` = every interface (0.0.0.0). */
   scope: "local" | "lan";
   port: number;
+  /** Peers the app connects to, as WebSocket URLs (`dialUrl`). */
+  dial: string[];
 }
 
-export const DEFAULT_CONNECTOR_CONFIG: ConnectorConfig = { enabled: false, scope: "local", port: 17420 };
+export const DEFAULT_CONNECTOR_CONFIG: ConnectorConfig = { enabled: false, scope: "local", port: 17420, dial: [] };
 
 export type ConnectorActivity = "disabled" | "idle" | "active";
 
@@ -139,7 +143,22 @@ export interface ConnectorPeer {
   kind: string;
   address: string;
   connectedAt: number;
+  /** The URL the app dialled to reach it; null = it connected by itself. */
+  dial: string | null;
   commands: CommandSummary[];
+}
+
+/** One peer the app connects to. */
+export interface ConnectorDial {
+  url: string;
+  /** `settings`: the connector's own list. `telecanvas`: the TeleCanvas server. */
+  owner: "settings" | "telecanvas";
+  /** `idle`: the connector is off. `error` stays while it tries again. */
+  state: "idle" | "connecting" | "connected" | "error";
+  /** `unreachable`, `not_a_connector`, `no_hello`, `bad_name`, `replaced` or `closed`. */
+  fault: ConnectorFault | null;
+  /** The connected peer's name. */
+  name: string | null;
 }
 
 /** Everything the titlebar item and its popup show; pushed whole on change. */
@@ -153,6 +172,7 @@ export interface ConnectorState {
   /** Why the listener is not running although enabled. */
   error: string | null;
   peers: ConnectorPeer[];
+  dials: ConnectorDial[];
   apps: { name: string; commands: CommandSummary[] }[];
 }
 

@@ -34,7 +34,7 @@ in order.
   record in chunks. A Stale reply restarts the read.
 - **Host copy.** Every `ok` record read is kept as bytes, by record ID, under the
   controller's serial (`["controller-records", <serial>]` in the config store).
-  Records are never removed from it.
+  Records are never removed from it; one ID keeps the bytes read or written last.
 - **Bind.** BIND sends the serials of the open L, R and C cameras (0 for a role
   with none). BINDs keep 100 ms apart; a Throttled reply waits and retries.
   The store re-binds after every write.
@@ -64,9 +64,14 @@ Source: `app/orchestrator/controller-calibration.ts`, `app/orchestrator/calibrat
   the last BIND named others. With a `valid` or `reassigned` set bound to
   exactly those cameras, its Steering records give the extrinsic fits (no
   regression refit), its Camera C record the centre intrinsic, its Rig record
-  and Steering drift the config values over the local triple config.
-- An empty slot, an invalid set or a failed read falls back to the local
-  records, each on its own.
+  and Steering drift the config values over the local triple config. The
+  record has no drift roll; the [local one](../application/calibration.md#drift-storage)
+  stays while both name the same pointing.
+- An invalid set or a failed read falls back to the local records.
+- **One set.** With an empty Steering or Camera C slot the others stand while they name the host's records in
+  force. When they name others, the host's records are used, and the controller only gives what the host has not.
+- **Waiting records** of this controller count as stored: a set that is owed is the set in force, for every app and
+  after a restart, whether the controller has taken it or not. Mirror records count once written.
 - `loadMotionCalibration` takes both Mirror records from a valid set over any
   local mirror-dynamics profile.
 
@@ -86,12 +91,17 @@ Source: `saveToController` in `app/orchestrator/controller-calibration.ts`
 - A binding follows: the previous binding's slots with the new IDs, serials
   from the results' cameras, else the open cameras, else the previous
   binding. The controller stamps its revision and clears every reassigned bit.
+- **Mirror slots** stay bound whatever steering is saved.
+- **Drift** is stored with the steering it was measured on. When the controller's steering is not the host's record in
+  force, the drift goes to the controller under that steering's ID, and the host's drift stays.
 - **Deferred writes.** `saveToController` answers `saved` or `pending`. While
   the drivers are on (or the controller answers Busy) the records wait, the
-  latest per kind and subject; a later direct save of a slot drops its waiting
-  record. Every acknowledged disable and autonomous disarm writes them; a
-  failed write keeps them. They live in the process only: a disconnect hands
-  them to the next connection of the same controller serial, and orchestrator
+  latest per kind and subject; a set the controller got from elsewhere meanwhile
+  is not replaced on its own (`newer_on_controller`), only by a save or by
+  Resend in Whole Rig. A later save writes them with its own, which count. Every acknowledged disable and autonomous disarm writes them; a
+  failed write keeps them. They are kept in the config store
+  (`["controller-pending", <serial>]`), so the next connection of the same
+  controller, also after a restart, writes them or shows them waiting. Orchestrator
   shutdown writes them after the drivers are disabled and acknowledged, never
   before. Telemetry `store.pending` counts them.
 
@@ -104,7 +114,9 @@ Source: `saveToController` in `app/orchestrator/controller-calibration.ts`
 
 ## Restore and format {#restore}
 
-- Restore writes back the host copy's newest binding (by revision) and every
+- Restore writes back the binding the controller was last seen with
+  (`["controller-last-binding", <serial>]`; in a host copy of before that was
+  kept, the one of the highest revision, which a format restarts) and every
   record it names, then the binding. A missing record fails the restore
   before the binding is written.
 - Format erases the store (disabled only).

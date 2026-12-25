@@ -306,5 +306,8 @@ export function rigConfigFrom(p: RigPayload) {
     baseline_mm: p.baseline_mm > 0 ? p.baseline_mm : undefined,
     zoom_override: p.zoom_override > 0 ? p.zoom_override : undefined,
     settle_time_us: p.settle_us,
+    trigger_delay_us: p.trigger_delay_us || undefined,
+    response_delay_us: p.response_delay_us || undefined,
+    ring_lead_us: p.ring_lead_us || undefined,
   };
 }

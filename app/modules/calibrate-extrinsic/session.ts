@@ -33,6 +33,7 @@ import {
   stopTriple,
 } from "@orchestrator/marker-calibration";
 import { read, write } from "@orchestrator/store-hub";
+import { saveRecord } from "@orchestrator/record-store";
 import { activeController, type Controller } from "@orchestrator/controller";
 import { saveToController } from "@orchestrator/controller-calibration";
 import type { RigInputs } from "@lib/controller-calibration";
@@ -51,14 +52,7 @@ import { nodeId } from "@lib/orchestrator/graph-contract";
 import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
 import { getCameraKey } from "@lib/camera-config";
-import {
-  EXTRINSIC_STORE,
-  addAssociation,
-  extrinsicInner,
-  makeRecord,
-  recordId,
-  type CalibrationRecord,
-} from "@lib/calibration-records";
+import { extrinsicInner } from "@lib/calibration-records";
 import { type Undistort } from "core/Vision";
 import type { Pose } from "core/Motion";
 import type { Point2d } from "core/Geometry";
@@ -81,30 +75,6 @@ const SCRATCH_PATH = ["tmp", "calibrate-extrinsic"];
 
 type Fit = Awaited<ReturnType<typeof fitExtrinsicRegression>>;
 type TripleConfig = RigInputs & { drift_l?: Point2d; drift_r?: Point2d };
-
-/** Persist one eye's finalized dataset as a content-hashed record bound to this
- *  camera + triple; identical datasets just gain the association (spec §persistence). */
-async function saveExtrinsicRecord(
-  role: "L" | "R",
-  camera: Pick<import("core/Aravis").Camera, "vendor" | "model" | "serial">,
-  dataset: import("@lib/camera-config").ExtrinsicDataset,
-  tripleHash: string,
-): Promise<string> {
-  const cameraKey = getCameraKey(camera);
-  const inner = extrinsicInner(dataset);
-  const id = await recordId(inner);
-  const existing = await read<CalibrationRecord | null>([EXTRINSIC_STORE, id], null);
-  const assoc = { cameraKey, tripleHash, role };
-  const record =
-    existing && existing.inner
-      ? addAssociation(existing, assoc)
-      : await makeRecord(inner, {
-          created: new Date().toISOString(),
-          associations: [assoc],
-        });
-  await write([EXTRINSIC_STORE, id], record);
-  return id;
-}
 
 // Config store path for the app-wide marker geometry (mirrors `useAppConfig`'s
 // `Store.open("config")`; read here through the orchestrator store-hub — NOT
@@ -696,8 +666,8 @@ export default function calibrateExtrinsicSession(
           const configPath = await tripleConfigPath(held.L.camera, held.C.camera, held.R.camera);
           const tripleHash = configPath[1]!;
           const ids = {
-            L: await saveExtrinsicRecord("L", held.L.camera, createDataSet(saving.records, "L"), tripleHash),
-            R: await saveExtrinsicRecord("R", held.R.camera, createDataSet(saving.records, "R"), tripleHash),
+            L: await saveRecord(extrinsicInner(createDataSet(saving.records, "L")), { cameraKey: getCameraKey(held.L.camera), tripleHash, role: "L" }),
+            R: await saveRecord(extrinsicInner(createDataSet(saving.records, "R")), { cameraKey: getCameraKey(held.R.camera), tripleHash, role: "R" }),
           };
           const config = await read<TripleConfig>(configPath, {});
           try {

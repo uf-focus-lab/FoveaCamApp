@@ -8,7 +8,7 @@ const idle: PlatformSequence = { phase: "idle", index: 0, grid: null, lastFault:
 const box: PlatformSequence["box"] = { pan: [-2, 4], tilt: [-1, 1] };
 const lost = { code: "no_marker", message: "No marker on R." };
 const peer = (name: string, command: string): ConnectorPeer => ({
-  name, kind: "platform", address: "", connectedAt: 0, commands: [{ name: command, unavailable: null, runnable: false }],
+  name, kind: "platform", dial: null, address: "", connectedAt: 0, commands: [{ name: command, unavailable: null, runnable: false }],
 });
 const on = { ...NO_CONNECTOR, config: { ...NO_CONNECTOR.config, enabled: true } };
 const present = platformOf({ ...on, peers: [peer("table", "moveTo"), peer("strip", "describe")] });

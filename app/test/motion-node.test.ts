@@ -413,7 +413,7 @@ describe("deferred calibration writes on quiesce", () => {
     fake.seed(encodeRecord({ kind: "binding", subject: "rig", id: "cd".repeat(16), cameraSerial: 0, payload: { serials: [1, 2, 3], revision: 1, reassigned: 0, records: Array(8).fill(null) } }));
     const store = new ControllerStore(
       { device: fake.device as never, serialNumber: "1", connected: true, get enabled() { return device.enabled; } },
-      { hostCopy: { load: async () => ({}), save: async () => {} }, now: fake.clock.now, sleep: fake.clock.sleep },
+      { hostCopy: { load: async () => ({}), save: async () => {}, loadLastBinding: async () => null, saveLastBinding: async () => {}, loadPending: async () => null, savePending: async () => {} }, now: fake.clock.now, sleep: fake.clock.sleep },
     );
     setActiveControllerStore(store);
     const lease = node.acquire("app");

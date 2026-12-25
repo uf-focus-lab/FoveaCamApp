@@ -12,17 +12,19 @@ import { resolveDefaultSavePath } from "@lib/util/fs";
 import { getDateTimeString } from "@lib/util/string";
 import { read } from "@orchestrator/store-hub";
 
+/** `<default save folder>/<now>.<name>`. */
+export async function newSaveFolder(name: string): Promise<string> {
+  const config = await read<{ default_save_dir?: string }>(["config"], {});
+  return resolveDefaultSavePath(`${getDateTimeString()}.${name}`, config.default_save_dir);
+}
+
 /** Returns the path for the next capture. */
 export function connectorSaveDirectory(app: string): () => Promise<string> {
   let folder: Promise<string> | undefined;
   let count = 0;
-  const resolveFolder = async () => {
-    const config = await read<{ default_save_dir?: string }>(["config"], {});
-    return resolveDefaultSavePath(`${getDateTimeString()}.${app}.connector`, config.default_save_dir);
-  };
   return async () => {
     const number = String(++count).padStart(4, "0");
-    folder ??= resolveFolder().catch(error => {
+    folder ??= newSaveFolder(`${app}.connector`).catch(error => {
       folder = undefined;
       throw error;
     });

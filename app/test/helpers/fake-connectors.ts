@@ -38,6 +38,7 @@ export function fakeConnectors(peers: Record<string, Record<string, Handler>> = 
   for (const [name, commands] of Object.entries(peers)) join(name, commands);
   return {
     connectors,
+    dispatcher,
     join,
     leave: (name: string) => dispatcher.drop(name, routes.get(name)!),
   };

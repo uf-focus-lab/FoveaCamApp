@@ -179,25 +179,59 @@ resolution — the query string is the one URL slot that rides both the dev-serv
 packaged file URL unchanged. Renderer-only; framework-free (Vue callers wrap `writeUrlState`
 in a `watchEffect`).
 
-## TeleCanvas contract {#telecanvas}
+## TeleCanvas {#telecanvas}
 
-Source: `app/lib/telecanvas.ts` (standalone dual-mode module)
+Sources: `app/lib/telecanvas.ts` (which display), `app/electron/telecanvas-display.ts` (the one writer),
+`app/electron/telecanvas-service.ts` (config, host process)
 
-The TeleCanvas shared contract. Pure data — Vue-free AND Node-free — so every consumer can
-load it: the renderer (config refs, the TeleCanvas window, the settings section), the typed
-IPC bridge (`electron/bridge.ts`), and the main-side host manager
-(`electron/telecanvas-manager.ts`). Two modes (config `tele_canvas_mode`): `client` — the app
-PUTs its merged projection SVG to a configured REMOTE TeleCanvas server URL
-(`tele_canvas_url`); the default. `host` — the app spins up the published **`telecanvas`
-npm package's server** (`createServer`, in a utilityProcess via `electron/telecanvas-host.ts`)
-on `tele_canvas_port`; external displays open the served viewer page (the package's client,
-with on-screen scale calibration). The push path is unchanged — it just targets
-`http://127.0.0.1:<port>/`, and app-window pushes go through the package's coalescing
-`TeleCanvasClient` (`telecanvas/view`, the browser-safe entry — the root entry pulls in
-express and is for the host process only). Deliberately NO `persist` option: a fresh app
-start has fresh providers, the next PUT refills the canvas. The TeleCanvas window's
-host-mode preview mounts `telecanvas/view`'s `mountView` inside the app-owned 16:9 preview
-box (the same WebSocket wire an external display uses).
+The app draws on an external display through [TeleCanvas](https://github.com/zhangyx1998/TeleCanvas).
+Config `tele_canvas_mode` selects the display:
+
+| Mode | Display | Dialled by the app | PUT |
+| --- | --- | --- | --- |
+| `client` | The server at `tele_canvas_url`; empty = off | `ws://<host>/connect` | To that server |
+| `page` | A TeleCanvas page that connects to the app's connector | No, the page dials | No |
+| `host` | The app's own server on `tele_canvas_port`, in a utility process | No | To `127.0.0.1` |
+
+- **When a TeleCanvas peer is connected the canvas goes through `show`, newest wins and `superseded` is not an error; otherwise it is PUT to the URL.**
+- Main is the only writer: every app window hands it the whole canvas, and at most one `show` is on its way.
+- A canvas that no page could show is sent again every 2 s; a failed PUT waits for the next change.
+- `show` and `describe` sent for the canvas are not in the operation log; everything a person or a session asks for is.
+
+The app's own server still runs `telecanvas` 0.1.0, which has no connector, so `host` stays on PUT: nothing
+confirms the canvas and the calibration target is not available there. `@zdv/telecanvas` 0.2.0 ends that.
+
+### The peer {#telecanvas-peer}
+
+Source: `app/lib/telecanvas-peer.ts`, the only module that knows the peer's names and fields
+
+The peer `telecanvas`, kind `display`, offers `describe`, `show`, `clear`, `identify` and `calibration`. A
+server and a page offer the same. `show` completes two animation frames after the page has drawn: the
+compositor has the picture, the panel may not. A server also answers `GET /display` like `describe`; the
+settings read it while no peer is connected, and nothing is ever controlled through it.
+
+**The app holds one `watch` per connection when the peer offers it, and otherwise asks with `describe`.** A `watch` tells of every change at once, so a cover that comes and goes between two looks still voids the target; a second caller of it gets `busy`.
+
+**The app remembers a full-screen display's width in millimetres and its panel under `display.id`, or without one under device-pixel size and pixel ratio, which cannot tell equal-sized monitors apart, and gives a page that lost its scale the one that fits (`calibration`, method `client`).** After swapping monitors with equal pixels and no `display.id`, calibrate again. The entries are in the store document `telecanvas-displays`.
+
+An `https:` page may not open `ws://` to another machine, only to its own. On another device use the page that
+a TeleCanvas server serves over `http:`.
+
+### Settings readout {#telecanvas-readout}
+
+Source: `app/src/components/telecanvas/CanvasReadout.vue`, shared by the settings and the TeleCanvas window
+
+| Row | Shows |
+| --- | --- |
+| Display | Pages, device pixels, millimetres, density, calibration method. `~` marks the browser's guess |
+| Panel | The panel's own resolution, set by the operator, and whether the page draws exactly that |
+| Canvas | Last confirmed revision and its latency; amber `unconfirmed` after a PUT |
+| Target | Revision and scale of the [calibration target](../application/calibration.md#target-display); show, clear |
+
+Amber says that something is degraded (`uncalibrated`, `panel_unset`, `display_scaled`, `windowed`, `covered`, `no_viewer`, `hidden`,
+`put_only`, `connector_off`, a dial that tries again), red that something stops (`bad_address`).
+**Display names the first reason of: address, connection, viewers, `covered`, `uncalibrated`; its tooltip lists them all.**
+A refused target shows its own fault until the next show or clear, or until the mode, the connection or the display changes. `node scripts/preview-telecanvas.mjs` (from `app/`) writes a page with every state.
 
 ## Unified time (time-align) {#time-align}
 

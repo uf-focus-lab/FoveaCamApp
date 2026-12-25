@@ -28,6 +28,8 @@ const props = withDefaults(
   defineProps<{
     /** The record's immutable inner datapoint array. */
     dataset: ExtrinsicDataset;
+    /** The datapoints were computed from a solve, not captured. */
+    computed?: boolean;
     /** Camera sensor size (true aspect ratio); falls back to the data bounds. */
     sensorSize?: { width: number; height: number } | null;
     /** Overlay mode: transparent background + no legend/chrome (mount over a
@@ -45,6 +47,7 @@ const viewBox = computed(
   () => `${vb.value.x} ${vb.value.y} ${vb.value.width} ${vb.value.height}`,
 );
 const stroke = computed(() => Math.max(vb.value.width, vb.value.height) / 900);
+const source = computed(() => (props.computed ? "Computed" : "Observed"));
 const projColor = "var(--warn)";
 </script>
 
@@ -55,7 +58,7 @@ const projColor = "var(--warn)";
       preserveAspectRatio="xMidYMid meet"
       class="cal-svg"
       role="img"
-      aria-label="Observed versus projected calibration corners"
+      :aria-label="`${source} versus projected calibration corners`"
     >
       <!-- Sensor frame (only when a real sensor size is known). -->
       <rect
@@ -70,10 +73,10 @@ const projColor = "var(--warn)";
       />
       <!-- Shared observed-vs-projected marks (same component the live overlay
            mounts inside a StreamView slot). -->
-      <CalibrationMarks :dataset="dataset" :color="color" :proj-color="projColor" />
+      <CalibrationMarks :dataset="dataset" :computed="props.computed" :color="color" :proj-color="projColor" />
     </svg>
     <div v-if="!overlay" class="legend">
-      <span class="li"><span class="swatch dot" :style="{ background: color }"></span>Observed</span>
+      <span class="li"><span class="swatch dot" :style="{ background: color }"></span>{{ source }}</span>
       <span class="li"><span class="swatch cross" :style="{ color: projColor }">+</span>Projected</span>
       <span class="rms">RMS {{ proj.rms.toFixed(2) }} px · {{ proj.points.length }} pts</span>
     </div>

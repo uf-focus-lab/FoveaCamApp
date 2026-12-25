@@ -715,11 +715,18 @@ Source: `app/lib/motion-calibration.ts`, `app/orchestrator/calibration.ts`
     profile's timing uncertainty, floored at zero. Gain is the V2A slope at
     rest. The filter is `bessel5` measured at the 120 Hz setting, with a 0.6
     corner per Hz of setting; the lifted setting drives without the filter.
+    The profile names the volts-to-angle fits it was measured on (`staticHash`,
+    from `mirrorSteeringHash`) and qualifies while both are unchanged. A new
+    lens, drift, baseline, magnification or homography keeps it; a new
+    extrinsic record ends the pinned profile, which qualifies again if its
+    volts-to-angle fits are the same.
   - Without one, the planner models the datasheet mirror (317 Hz, Q 13)
     behind the controller's driver filter.
 - The calibration ID is the triple's static mirror hash.
 - `rawSteering(calibration)` zeroes every eye's drift, for measuring drift
   (calibrate-drift); its ID gains `/raw-steering`.
+- An eye model carries the drift's two pointing angles. Its
+  [roll](../application/calibration.md#drift-storage) stays with the host.
 
 ### Motion session {#motion-session}
 

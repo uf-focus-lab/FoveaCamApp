@@ -152,21 +152,6 @@ describe("triple app teardown", () => {
     expect(h.errors).toEqual([]);
   });
 
-  it("a window closed while loading the config unwinds without reporting a failure", async () => {
-    let load!: (doc: unknown) => void;
-    ctl.read = () => new Promise((resolve) => (load = resolve));
-    const h = open();
-    await settle();
-    const closed = h.close();
-    load({});
-    await closed;
-    await settle();
-    expect(ctl.log).toContain("lease R released");
-    expect(ctl.log).not.toContain("servo stopped");
-    expect(h.tele.ready).not.toBe(true);
-    expect(h.errors).toEqual([]);
-  });
-
   it("capture and recording exclude each other and hold the drain", async () => {
     const h = open();
     await settle();

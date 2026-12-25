@@ -192,7 +192,7 @@ function bbox(points: Point2d[]): string {
             :id="state.targetId.L"
             :color="THEME.L"
           />
-          <CalibrationMarks v-if="overlayFor('L')" :dataset="overlayFor('L')!" />
+          <CalibrationMarks v-if="overlayFor('L')" :dataset="overlayFor('L')!" :computed="!!overlayRecord?.inner.computed" />
         </StreamView>
         <MarkerTargetInputs :session="session" role="L" :detected="!!telemetry.detection.L" />
         <div class="pad-frame" :class="{ 'ui-refused': telemetry.refused.L }" :title="refusalTitle(telemetry.refused.L)"
@@ -268,7 +268,7 @@ function bbox(points: Point2d[]): string {
             :id="state.targetId.R"
             :color="THEME.R"
           />
-          <CalibrationMarks v-if="overlayFor('R')" :dataset="overlayFor('R')!" />
+          <CalibrationMarks v-if="overlayFor('R')" :dataset="overlayFor('R')!" :computed="!!overlayRecord?.inner.computed" />
         </StreamView>
         <MarkerTargetInputs :session="session" role="R" :detected="!!telemetry.detection.R" />
         <div class="pad-frame" :class="{ 'ui-refused': telemetry.refused.R }" :title="refusalTitle(telemetry.refused.R)"

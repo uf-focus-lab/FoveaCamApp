@@ -11,7 +11,3 @@ export function mountView(element, { width, height }) {
   const stop = watchEffect(() => { svg.innerHTML = content.value; });
   return { update() {}, unmount() { stop(); svg.remove(); } };
 }
-
-export class TeleCanvasClient {
-  async push() {}
-}
