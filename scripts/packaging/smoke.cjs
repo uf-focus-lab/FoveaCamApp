@@ -4,7 +4,7 @@ const { resolve } = require('node:path');
 const assert = require('node:assert/strict');
 const load = createRequire(resolve(process.argv[2], 'package.json'));
 const core = load('core');
-for (const name of ['Aravis', 'Controller', 'Vision', 'Tracker', 'Regression', 'Geometry', 'Log', 'Shm', 'Pipe', 'Topology']) {
+for (const name of ['Aravis', 'Controller', 'Vision', 'Tracker', 'Regression', 'Geometry', 'Log', 'Shm', 'Pipe', 'Graph', 'Motion']) {
     assert.ok(load('core/' + name), name);
 }
 assert.ok(core.__origin__.includes(`electron-${process.versions.electron}-${process.arch}`));
