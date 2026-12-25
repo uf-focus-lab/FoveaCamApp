@@ -6,6 +6,7 @@ import { computed, onUnmounted, ref, shallowRef, useTemplateRef, watch } from "v
 import { FreqMeter, inspectorMode, RollingAverage } from "@lib/util/perf";
 import FrameView, { TransformFunction } from "./FrameView.vue";
 import { payloadToMat, rendererLoopLag, shmReadStats, type StreamPayload } from "@lib/orchestrator/client";
+import { pageNowMs } from "@lib/orchestrator/shm-messages";
 import { formatCounterRate, formatSampleStats } from "@lib/orchestrator/stats";
 import type { PaneDescriptor } from "@lib/projection/descriptor";
 import { NoCheck } from "@lib/util/vue";
@@ -126,7 +127,10 @@ let prevCaptureRef: number | null = null;
 const sourceFreq = new FreqMeter(); // inferred production rate (received seq gaps)
 const coalesce = new RollingAverage(0.9, 2, "x"); // avg seq delta between deliveries
 const ipcLatency = new RollingAverage(0.7, 1, "ms"); // tReceive - tPublish
-const frameAge = new RollingAverage(0.7, 1, "ms"); // tDisplay - tCapture
+const frameAge = new RollingAverage(0.7, 1, "ms"); // tDisplay - tCapture, or draw - tSensor
+const onDrawn = ({ meta }: StreamPayload): void => {
+  if (meta?.tSensor !== undefined) frameAge.roll(pageNowMs() - meta.tSensor);
+};
 
 watch(
   () => props.payload,
@@ -246,6 +250,7 @@ const projection = computed<PaneDescriptor | null>(() => {
     :projection="projection"
     @update:modelValue="(e) => emit('update:modelValue', e)"
     @mouse="(e) => emit('mouse', e)"
+    @drawn="onDrawn"
   >
     <!-- Forward EVERY slot the caller passed (default + named, e.g. #title)
          to FrameView. `#[name]` with name === "default" reaches FrameView's

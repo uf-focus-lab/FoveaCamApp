@@ -136,6 +136,7 @@ export function createPipeConsumer(
     if (r.convertMs !== undefined) meta.convertMs = r.convertMs;
     if (r.deviceTimestamp !== undefined) meta.deviceTimestamp = r.deviceTimestamp;
     if (r.systemTimestamp !== undefined) meta.systemTimestamp = r.systemTimestamp;
+    if (r.tSensor !== undefined) meta.tSensor = r.tSensor;
     const payload: FramePayload = {
       data: r.data,
       shape: [height, width],

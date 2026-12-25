@@ -13,6 +13,7 @@ import { cmd, defineContract } from "./protocol.js";
 import type { Command, FramePayload, FrameTopicStats, Serializable } from "./protocol.js";
 import type { ControlStats } from "./control-meter.js";
 import type { GraphTopology } from "./graph-contract.js";
+import type { WorkloadSnapshot } from "./stats.js";
 import type { PreviewCapture } from "../capture-preview";
 
 /** Minimal camera descriptor — plain data, safe to cross the boundary. */
@@ -146,18 +147,7 @@ export type WorkloadCounterSnapshot = {
   maxIntervalMs?: number;
 };
 
-/** One workload meter's aggregated document — `system.perfSnapshot`'s
- *  `workloads` values, keyed by workload name. */
-export type WorkloadSnapshot = {
-  name: string;
-  window: { startedAt: number; snapshotAt: number; uptimeMs: number };
-  /** Busy-time fraction of `window.uptimeMs`, clamped to [0, 1]. */
-  utilization: number;
-  busyMs: number;
-  inputs: Record<string, WorkloadCounterSnapshot>;
-  outputs: Record<string, WorkloadCounterSnapshot>;
-  drops: { total: number; ratePerSec: number; byReason: Record<string, number> };
-};
+export type { WorkloadSnapshot };
 
 /** One `system.perfSnapshot` document — the artifact the zero-copy decision
  *  and regression checks consume. */

@@ -85,6 +85,8 @@ export type PipeReadFrame = {
   seq: bigint;
   tCapture?: number;
   deviceTimestamp?: bigint;
+  /** `FrameMeta.tSensor`. */
+  tSensor?: number;
   systemTimestamp?: bigint;
   /** Producer convert cost (ms) + seqlock health for this read — carried
    *  through so the consumer can populate `FramePayload.meta`/`.shm` and the
@@ -363,6 +365,7 @@ export function createShmClient(
       tCapture: msg.tCapture,
       deviceTimestamp: msg.deviceTimestamp,
       systemTimestamp: msg.systemTimestamp,
+      tSensor: msg.tSensor,
       convertMs: msg.convertMs,
       gen: msg.gen,
       retries: msg.retries,

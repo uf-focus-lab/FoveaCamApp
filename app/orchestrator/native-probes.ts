@@ -9,7 +9,7 @@
 // spec: docs/spec/orchestration/orchestrator-runtime.md#native-probes
 
 import type { NodeReport } from "@lib/orchestrator/graph-contract.js";
-import type { QueueStat, WorkloadSnapshot } from "@lib/orchestrator/stats.js";
+import type { CopyStat, DispatchStat, FrameAgeStat, QueueStat, WorkloadSnapshot } from "@lib/orchestrator/stats.js";
 
 /** A native probe batch — a set of workload snapshots keyed by name, read at
  *  snapshot time. Returns `{}` when its threads are idle (no stale rows). */
@@ -53,6 +53,8 @@ export function normalizeProbeRow(row: WorkloadSnapshot): WorkloadSnapshot {
     },
     // Overrides any malformed `queue` swept in by `...r` (present → undefined).
     queue,
+    dispatch: normalizeDispatch(r.dispatch),
+    frameAge: allNumbers<FrameAgeStat>(r.frameAge, ["count", "lastMs", "meanMs", "maxMs"]),
   };
 }
 
@@ -68,6 +70,19 @@ function normalizeQueue(q: unknown): QueueStat | undefined {
   )
     return { depth, highWater, capacity };
   return undefined;
+}
+
+/** `value` when each of `keys` is a number in it. */
+function allNumbers<T extends object>(value: unknown, keys: (keyof T)[]): T | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  return keys.every((key) => typeof (value as T)[key] === "number") ? (value as T) : undefined;
+}
+
+function normalizeDispatch(value: unknown): DispatchStat | undefined {
+  const dispatch = allNumbers<DispatchStat>(value, ["frames", "totalMs", "waitMs"]);
+  const complete = dispatch && ([dispatch.tap, dispatch.ring, dispatch.record])
+    .every((copy) => allNumbers<CopyStat>(copy, ["count", "bytes", "ms"]));
+  return complete ? dispatch : undefined;
 }
 
 // --- Universal node reports --------------------------------------------------

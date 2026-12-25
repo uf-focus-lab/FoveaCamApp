@@ -58,6 +58,8 @@ export type PipeReadDone = {
   seq?: bigint;
   tCapture?: number;
   deviceTimestamp?: bigint;
+  /** `FrameMeta.tSensor`. */
+  tSensor?: number;
   systemTimestamp?: bigint;
   /** Producer-side convert cost (ms) for this frame, from the reader's
    *  `FrameMeta` — lets the StreamView inspector show `convertMs`
@@ -135,14 +137,19 @@ export type PipeReadSeqDone = {
   error?: string;
 };
 
+/** The clock a window's preload and page share, in fractional ms. */
+export const pageNowMs = (): number => performance.now();
+
 /** The native reply fields shared by the latest-frame and ordered pipe reads. */
 export function pipeReadFrameFields(frame: ShmReadResult | null) {
   if (!frame) return {};
+  const ageMs = frame.meta?.ageMs;
   return {
     seq: frame.seq,
     tCapture: frame.meta?.tCapture,
     deviceTimestamp: frame.meta?.deviceTimestamp,
     systemTimestamp: frame.meta?.systemTimestamp,
+    tSensor: ageMs === undefined ? undefined : pageNowMs() - ageMs,
     convertMs: frame.meta?.convertMs,
     gen: frame.gen,
     retries: frame.retries,

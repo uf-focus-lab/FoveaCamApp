@@ -32,8 +32,10 @@ import {
   workloadRows,
   utilizationLevel,
   UTILIZATION_HIGH,
+  type WorkloadDispatchRow,
   type WorkloadRow,
 } from "./workload-view";
+import { EXIT_OUTCOMES, type ExitOutcome, type InstanceExits } from "@lib/orchestrator/instance-exits";
 import { pipes } from "@lib/orchestrator/pipe-contract";
 import type { GraphTopology } from "@lib/orchestrator/graph-contract";
 import { deriveTopology, selectTopology } from "./graph-view";
@@ -306,6 +308,26 @@ function fmt(v: number, digits = 1): string {
   return Number.isFinite(v) ? v.toFixed(digits) : "-";
 }
 
+const dispatchTooltip = (d: WorkloadDispatchRow): string =>
+  ["Per frame, on the producer thread", ...d.copies.map((c) => `${c.to} ${fmt(c.ms, 2)} ms`),
+    ...(d.waitMs > 0 ? [`waiting on a full queue ${fmt(d.waitMs, 2)} ms`] : [])].join("\n");
+
+const exits = ref<InstanceExits | null>(null);
+async function readExits(): Promise<void> {
+  try {
+    exits.value = await window.foveaBridge.getInstanceExits();
+  } catch (e) {
+    console.error(e);
+  }
+}
+onMounted(readExits);
+watch(sessionEnded, readExits);
+const exitsTooltip = computed(() => exits.value
+  ? [`Since ${new Date(exits.value.since).toLocaleString()}`,
+      ...Object.entries(exits.value.outcomes).map(([outcome, count]) =>
+        `${count} ${outcome}: ${EXIT_OUTCOMES[outcome as ExitOutcome]}`)].join("\n")
+  : "");
+
 // Clock-calibration health — offsets are raw ns
 // bigints stringified over the wire; render ms with µs jitter (>500µs jitter
 // flags the row: the estimator's confidence is poor).
@@ -513,6 +535,22 @@ watch(activeTab, (t) => {
               </tr>
             </tbody>
           </table>
+          <div class="drops mono" v-if="w.dispatch || w.frameAge">
+            <span v-if="w.dispatch" :title="dispatchTooltip(w.dispatch)">
+              dispatch {{ fmt(w.dispatch.ms, 2) }} ms<span
+                v-for="c in w.dispatch.copies"
+                :key="c.to"
+                class="drop-reason"
+                >{{ c.to }} × {{ fmt(c.count) }} · {{ fmt(c.bytes / 1e6) }} MB</span
+              >
+            </span>
+            <span
+              v-if="w.frameAge"
+              class="drop-reason"
+              :title="`Since the sensor stamp, at the ring write; max ${fmt(w.frameAge.maxMs)} ms`"
+              >age {{ fmt(w.frameAge.lastMs) }} ms</span
+            >
+          </div>
           <div class="drops mono" v-if="w.drops.total > 0">
             drops {{ w.drops.total.toLocaleString() }} ({{
               fmt(w.drops.ratePerSec)
@@ -718,6 +756,16 @@ watch(activeTab, (t) => {
             </tr>
           </tbody>
         </table>
+      </section>
+
+      <section v-if="exits" v-show="activeTab === 'system'">
+        <h2>Instance exits</h2>
+        <div class="kv">
+          <label>acked</label>
+          <span>{{ exits.acked }}</span>
+          <label>not acked</label>
+          <span :title="exitsTooltip">{{ exits.unacked }}</span>
+        </div>
       </section>
 
       <section v-show="activeTab === 'system'">

@@ -209,3 +209,19 @@ describe("system.perfSnapshot folds native probes into workloads", () => {
     }
   });
 });
+
+describe("dispatch and frame age in a probe row", () => {
+  const copy = { count: 1, bytes: 2, ms: 3 };
+  const dispatch = { frames: 1, totalMs: 2, waitMs: 0, tap: copy, ring: copy, record: copy };
+  const frameAge = { count: 1, lastMs: 2, meanMs: 2, maxMs: 2 };
+  const read = (row: object) => {
+    const dispose = registerNativeProbe(() => ({ w: { ...probeSnap("w"), ...row } }) as Record<string, WorkloadSnapshot>);
+    try { return nativeProbes().w!; } finally { dispose(); }
+  };
+
+  it("passes when complete and is absent when malformed", () => {
+    expect(read({ dispatch, frameAge })).toMatchObject({ dispatch, frameAge });
+    const bad = read({ dispatch: { ...dispatch, tap: { count: 1 } }, frameAge: { lastMs: 2 } });
+    expect([bad.dispatch, bad.frameAge]).toEqual([undefined, undefined]);
+  });
+});

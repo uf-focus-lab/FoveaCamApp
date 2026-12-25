@@ -21,7 +21,8 @@ export type ShmReadResult = {
    *  present ONLY when the slot records a nonzero length (compression bricks);
    *  absent on dim-derived frames (the consumer falls back to dims). */
   bytes?: number;
-  meta?: FrameMeta;
+  /** `ageMs`: the frame's age when it was read, on the host steady clock. */
+  meta?: FrameMeta & { ageMs?: number };
 };
 
 export function mergeFrameMeta(

@@ -115,6 +115,8 @@ const emit = defineEmits<{
     event: (Point & Size & { buttons: number }) | null,
   ): void;
   (e: "mouse", event: (Point & Size & { buttons: number }) | null): void;
+  /** The canvas now shows this payload. */
+  (e: "drawn", source: StreamPayload): void;
 }>();
 
 const container = useTemplateRef<HTMLDivElement>("container");
@@ -211,6 +213,7 @@ async function paint(img: ImageData, source: StreamPayload | null): Promise<void
       ctx.drawImage(bitmap, 0, 0);
       paintedGainDb.value = source?.meta?.gainApplied ? 0 : source?.meta?.gain?.digitalGainDb ?? 0;
       painted = source ? { canvas: ctx.canvas, width: img.width, height: img.height, source } : null;
+      if (source) emit("drawn", source);
     }
     bitmap.close(); // release the GPU/decoder copy eagerly
   } catch {
@@ -221,6 +224,7 @@ async function paint(img: ImageData, source: StreamPayload | null): Promise<void
       ctx.putImageData(img, 0, 0);
       paintedGainDb.value = source?.meta?.gainApplied ? 0 : source?.meta?.gain?.digitalGainDb ?? 0;
       painted = source ? { canvas: ctx.canvas, width: img.width, height: img.height, source } : null;
+      if (source) emit("drawn", source);
     }
   }
 }

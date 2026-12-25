@@ -44,6 +44,22 @@ export type QueueStat = {
   capacity: number;
 };
 
+export type CopyStat = { count: number; bytes: number; ms: number };
+
+/** A producer's cost of handing frames to its subscribers, cumulative. */
+export type DispatchStat = {
+  frames: number;
+  totalMs: number;
+  /** Blocked on a full FIFO tap. */
+  waitMs: number;
+  tap: CopyStat;
+  ring: CopyStat;
+  record: CopyStat;
+};
+
+/** Host time minus the device timestamp at the ring write. */
+export type FrameAgeStat = { count: number; lastMs: number; meanMs: number; maxMs: number };
+
 export type WorkloadSnapshot = {
   name: string;
   window: SnapshotWindow;
@@ -53,6 +69,8 @@ export type WorkloadSnapshot = {
   outputs: Record<string, WorkloadStreamStat>;
   drops: DropSnapshot;
   queue?: QueueStat;
+  dispatch?: DispatchStat;
+  frameAge?: FrameAgeStat;
 };
 
 export function snapshotWindow(startedAt: number, now = Date.now()): SnapshotWindow {
