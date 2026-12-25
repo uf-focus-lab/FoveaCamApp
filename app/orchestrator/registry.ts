@@ -14,15 +14,15 @@
 import type { Camera } from "core/Aravis";
 import type { Role } from "@lib/camera-config";
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";
-import { nodeId } from "@lib/orchestrator/graph-contract.js";
 import { applyStoredConfig, cameraConfigPath, listCameraInfo } from "./camera.js";
 import { timeSpan } from "./diagnostics.js";
 import { clear, read, write } from "./store-hub.js";
 import { keepTriggerLines, restoreTriggerLines, type TriggerLineSnapshot } from "./camera-trigger.js";
 import { keepCameraSettings, restoreCameraSettings, type CameraSettings, type SettingsCamera } from "./camera-settings.js";
 import { awaitHardwareClear } from "./hardware-gate.js";
-import { createBrick, frameSpec } from "./brick.js";
+import { createBrick } from "./brick.js";
 import { releaseNodes } from "./graph.js";
+import { cameraPipeSpec } from "./graph-nodes.js";
 
 // The SHM PREVIEW write runs on the native per-camera converter thread
 // (`ConverterStream`, via `Aravis.attachCameraPipe`), published through
@@ -39,21 +39,6 @@ export interface RegistryPipeSeam {
 let pipeSeam: RegistryPipeSeam | null = null;
 export function setRegistryPipeSeam(seam: RegistryPipeSeam | null): void {
   pipeSeam = seam;
-}
-
-/** The advertised spec of a shared camera's `camera/<serial>/convert` RGBA8
- *  pipe — the ONE place its shape is decided, so a chained same-shape brick
- *  (MirrorLink's flip pipes) advertises exactly what its source carries.
- *  Camera resolution comes from GenICam (no `Camera` accessor). */
-export function cameraPipeSpec(
-  camera: Pick<Camera, "serial" | "getFeatureInt">,
-): PipeSpec {
-  // Width/Height are integer GenICam nodes: the string accessor throws on them.
-  return frameSpec(
-    nodeId.convert(camera.serial),
-    camera.getFeatureInt("Width"),
-    camera.getFeatureInt("Height"),
-  );
 }
 
 export function advertiseCameraPipe(

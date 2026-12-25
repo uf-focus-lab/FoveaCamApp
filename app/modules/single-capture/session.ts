@@ -9,6 +9,8 @@
 
 import { defineSession, type ServerSession } from "@orchestrator/runtime";
 import { listCameraInfo } from "@orchestrator/camera";
+import { applyGraph } from "@orchestrator/graph";
+import { cameraNodes } from "@orchestrator/graph-nodes";
 import { acquire, retryUntil, type CameraLease } from "@orchestrator/registry";
 import { liveview } from "./contract";
 
@@ -20,21 +22,24 @@ export default function liveViewSession(): ServerSession<typeof liveview> {
     let request: AbortController | null = null;
     const opening = new Set<Promise<void>>();
 
+    function show(next: CameraLease | null): void {
+      applyGraph("liveview", next ? { nodes: cameraNodes(next.camera) } : {});
+      lease?.release();
+      lease = next;
+    }
+
     function stream(serial: string): void {
       request?.abort();
       request = null;
-      lease?.release();
-      lease = null;
+      show(null);
       if (!serial || !active) return;
       const mine = new AbortController();
       request = mine;
-      // Lease the shared camera; the live view rides the `camera:<serial>`
-      // native pipe (renderer usePipeFrame). Retry with backoff — a camera
-      // mid-release briefly fails to open.
+      // Retry with backoff: a camera mid-release briefly fails to open.
       const done = retryUntil(() => acquire(serial), { signal: mine.signal })
         .then(
           (held) => {
-            if (request === mine) lease = held;
+            if (request === mine) show(held);
             else held?.release();
           },
           (e) => {

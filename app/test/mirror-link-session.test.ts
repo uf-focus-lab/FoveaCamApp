@@ -297,17 +297,6 @@ vi.mock("@orchestrator/capture-helper", () => ({
 }));
 
 vi.mock("@orchestrator/registry", () => ({
-  cameraPipeSpec: (camera: { serial: string }) => ({
-    id: `camera/${camera.serial}/convert`,
-    pixelFormat: "RGBA8",
-    dtype: "U8",
-    width: 64,
-    height: 48,
-    channels: 4,
-    stride: 256,
-    bytesPerFrame: 64 * 48 * 4,
-    ringDepth: 4,
-  }),
 }));
 
 vi.mock("@orchestrator/raw-pipe", () => ({

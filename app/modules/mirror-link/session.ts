@@ -125,7 +125,8 @@ import type { PipeSpec } from "@lib/orchestrator/pipe-contract";
 import { leasePipe, type PipeBroker, type PipeLease } from "@orchestrator/pipe-session";
 import { rawPipeSpec, type RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
-import { cameraPipeSpec, type CameraLease } from "@orchestrator/registry";
+import { cameraPipeSpec } from "@orchestrator/graph-nodes";
+import type { CameraLease } from "@orchestrator/registry";
 import { createTriggerOpChain } from "@lib/trigger-sync";
 import {
   deriveFoveaIntrinsics,

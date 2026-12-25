@@ -17,7 +17,7 @@ vi.mock("@orchestrator/registry", () => ({
       const open = {
         serial,
         released: false,
-        resolve: () => resolve({ camera: { serial }, release: () => (open.released = true) }),
+        resolve: () => resolve({ camera: { serial, getFeatureInt: () => 16 }, release: () => (open.released = true) }),
       };
       ctl.opens.push(open);
     }),
@@ -25,6 +25,7 @@ vi.mock("@orchestrator/registry", () => ({
     o?.signal?.aborted ? null : fn(),
 }));
 
+import { graphReport } from "@orchestrator/graph";
 import liveViewSession from "@modules/single-capture/session";
 
 async function settle() {
@@ -87,9 +88,11 @@ describe("liveview lease lifetime", () => {
     for (const o of ctl.opens) o.resolve();
     await settle();
     expect(held()).toEqual([ctl.opens[2]]);
+    expect(graphReport().map(({ id }) => id)).toEqual(["camera/A", "camera/A/convert"]);
 
     h.session.unsubscribe(h.server);
     await h.session.drained();
     expect(held()).toHaveLength(0);
+    expect(graphReport()).toEqual([]);
   });
 });
