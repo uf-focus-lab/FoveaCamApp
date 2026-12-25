@@ -6,7 +6,7 @@
 
 import type { FrameMeta } from "@lib/orchestrator/protocol.js";
 import { rateOf } from "@lib/util/frame-rate.js";
-import type { FromSurface, RingSpec, SourceStats, ToSurface } from "./protocol.js";
+import type { FromSurface, RingSpec, Snapshot, SourceStats, ToSurface } from "./protocol.js";
 import type { Renderer, Slot } from "./renderer.js";
 import { isClosed, type ReaderAddon, type ReaderHandle } from "./ring-reader.js";
 import { CHANNELS, type Picture, type PictureFormat, type Stages } from "./stages.js";
@@ -155,15 +155,16 @@ export class SurfaceEngine {
       case "unview":
         return void this.views.delete(message.view);
       case "snapshot": {
-        const source = this.sources.get(message.source);
-        const { picture } = source ?? {};
-        if (!source || !picture) return this.host.post({ t: "snapshot", id: message.id, snapshot: null });
-        const { width, height, format } = picture;
-        const { buffer, byteOffset, byteLength } = picture.data;
-        const data = (buffer as ArrayBuffer).slice(byteOffset, byteOffset + byteLength);
-        return this.host.post({ t: "snapshot", id: message.id, snapshot: { data, width, height, format, meta: source.meta } }, [data]);
+        const snapshots = message.sources.map((id) => this.copyOf(this.sources.get(id)));
+        return this.host.post({ t: "snapshot", id: message.id, snapshots }, snapshots.flatMap((s) => (s ? [s.data] : [])));
       }
     }
+  }
+
+  private copyOf(source: Source | undefined): Snapshot | null {
+    if (!source?.picture) return null;
+    const { data: { buffer, byteOffset, byteLength }, width, height, format } = source.picture;
+    return { data: (buffer as ArrayBuffer).slice(byteOffset, byteOffset + byteLength), width, height, format, meta: source.meta };
   }
 
   private edit(id: number, change: Partial<View>): void {

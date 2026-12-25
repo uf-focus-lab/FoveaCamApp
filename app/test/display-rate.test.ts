@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { shallowRef } from "vue";
 import { rateOf } from "@lib/util/frame-rate";
 
@@ -22,17 +22,17 @@ describe("rateOf", () => {
 const rate = shallowRef<number>();
 vi.mock("@lib/surface/client", () => ({ surface: { rate, start: () => {} } }));
 
-describe("useDisplayRate", () => {
-  beforeEach(() => void vi.useFakeTimers());
-  afterEach(() => void vi.useRealTimers());
-
-  it("is what the surface measures, and a guess only when nothing gets measured", async () => {
-    const { useDisplayRate } = await import("@lib/orchestrator/display-rate");
-    const hz = useDisplayRate();
-    expect(hz.value).toBeUndefined();
-    await vi.advanceTimersByTimeAsync(600);
-    expect(hz.value).toBe(120);
-    rate.value = 60;
-    expect(hz.value).toBe(60);
-  });
+it("states only a measured rate, and whether the window can be seen", async () => {
+  const page = Object.assign(new EventTarget(), { hidden: true });
+  vi.stubGlobal("document", page);
+  const { pageShown, useDisplayRate } = await import("@lib/orchestrator/display-rate");
+  const hz = useDisplayRate();
+  expect(hz.value).toBeUndefined();
+  rate.value = 60;
+  expect(hz.value).toBe(60);
+  expect(pageShown.value).toBe(false);
+  page.hidden = false;
+  page.dispatchEvent(new Event("visibilitychange"));
+  expect(pageShown.value).toBe(true);
+  vi.unstubAllGlobals();
 });

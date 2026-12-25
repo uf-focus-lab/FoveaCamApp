@@ -49,7 +49,7 @@ const gpu = shallowRef<string | null>(null);
 const fault = shallowRef<string>();
 const generation = shallowRef(0);
 const rings = new Map<number, { ring: RingSpec; events: RingEvents }>();
-const snapshots = new Map<number, (snapshot: Snapshot | null) => void>();
+const snapshots = new Map<number, (snapshots: (Snapshot | null)[]) => void>();
 const helpers = new Map<number, Helper>();
 const views = new Map<number, (error: string | null) => void>();
 let trouble: (message: string) => void = (message) => console.error(message);
@@ -78,7 +78,7 @@ function receive({ data: message }: MessageEvent<FromSurface>): void {
       gpu.value = message.error;
       return message.error ? trouble(`Pictures stopped: ${message.error}.`) : undefined;
     case "snapshot":
-      snapshots.get(message.id)?.(message.snapshot);
+      snapshots.get(message.id)?.(message.snapshots);
       return void snapshots.delete(message.id);
     case "helper-error":
       return helpers.get(message.id)?.onerror?.(message);
@@ -107,7 +107,7 @@ function disconnect(): void {
   clearInterval(clock);
   stats.value = {};
   gpu.value = null;
-  for (const resolve of snapshots.values()) resolve(null);
+  for (const resolve of snapshots.values()) resolve([]);
   snapshots.clear();
   views.clear();
   const lost = [...helpers.values()];
@@ -218,13 +218,13 @@ export const surface = {
   /** Counts a feed's frames, twice a second. */
   framesOf: (feed: FrameFeed | null | undefined) => (feed ? stats.value[feed.ring]?.frames : undefined),
 
-  /** A copy of the frame a source shows. */
-  snapshot(source: number): Promise<Snapshot | null> {
-    if (fault.value) return Promise.resolve(null);
+  /** Copies of the frames these sources show at one moment; empty when the surface is down. */
+  snapshot(sources: number[]): Promise<(Snapshot | null)[]> {
+    if (fault.value) return Promise.resolve([]);
     const id = ++last;
     return new Promise((resolve) => {
       snapshots.set(id, resolve);
-      send({ t: "snapshot", id, source });
+      send({ t: "snapshot", id, sources });
     });
   },
 

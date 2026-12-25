@@ -41,7 +41,7 @@ it("starts over once with the rings that were open, then stays faulted by name",
   const { source } = s.surface.openRing(s.ring, s.events);
   const helper = s.openHelper("led-detector");
   helper.onerror = vi.fn();
-  const pictured = s.surface.snapshot(source);
+  const pictured = s.surface.snapshot([source]);
   s.say(meters);
   s.say({ t: "down", message: "boom" });
   expect(ports).toHaveLength(2);
@@ -50,7 +50,7 @@ it("starts over once with the rings that were open, then stays faulted by name",
   expect(s.surface.fault.value).toBeNull();
   expect(s.surface.stats.value).toEqual({});
   expect(helper.onerror).toHaveBeenCalledOnce();
-  await expect(pictured).resolves.toBeNull();
+  await expect(pictured).resolves.toEqual([]);
 
   page({ source: globalThis.window, data: { t: "fovea:surface-down", message: "did not load" } });
   expect(s.surface.fault.value).toBe("did not load");

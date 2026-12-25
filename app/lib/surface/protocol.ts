@@ -47,7 +47,7 @@ export type ToSurface =
   | { t: "size"; view: number; width: number; height: number }
   | { t: "show"; view: number; source: number; other: number | null; stages: Stages }
   | { t: "unview"; view: number }
-  | { t: "snapshot"; id: number; source: number };
+  | { t: "snapshot"; id: number; sources: number[] };
 
 export interface SourceStats {
   /** Frames read since the ring opened. */
@@ -87,4 +87,4 @@ export type FromSurface =
   | { t: "gpu"; error: string | null }
   | { t: "helper-error"; id: number; message: string }
   | { t: "down"; message: string }
-  | { t: "snapshot"; id: number; snapshot: Snapshot | null };
+  | { t: "snapshot"; id: number; snapshots: (Snapshot | null)[] };

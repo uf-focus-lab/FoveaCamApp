@@ -4,9 +4,11 @@ import { expect, it, vi } from "vitest";
 import type { PipeHandle, PipeSpec } from "@lib/orchestrator/pipe-contract";
 
 const rate = shallowRef<number | undefined>(60);
-vi.mock("@lib/orchestrator/display-rate", () => ({ useDisplayRate: () => rate }));
+const pageShown = shallowRef(true);
+vi.mock("@lib/orchestrator/display-rate", () => ({ pageShown, useDisplayRate: () => rate }));
 const rings: { shmName: string; events: { frame(w: number, h: number): void; closed(): void }; open: boolean }[] = [];
 vi.mock("@lib/surface/client", () => ({ surface: {
+  onTrouble: () => {},
   readPort: () => { throw new Error("unused"); },
   openRing(ring: { shmName: string }, events: never) {
     const opened = { shmName: ring.shmName, events, open: true };
@@ -59,9 +61,29 @@ it("asks for every frame unless the caller only shows it, and follows the displa
   await nextTick();
   await settle();
   expect(calls.slice(2)).toEqual([["connect", "b", 120], ["disconnect", "b", 60]]);
+  calls.length = 0;
+  pageShown.value = false;
+  await settle();
+  expect(calls).toEqual([["disconnect", "b", 120]]);
+  expect(rings.at(-1)!.open).toBe(true);
+  pageShown.value = true;
+  await settle();
+  expect(calls.slice(1)).toEqual([["connect", "b", 120]]);
+  const { length } = rings;
+  // Hidden again before the broker answers: nothing stays connected.
+  for (const shown of [false, true, false]) {
+    pageShown.value = shown;
+    await nextTick();
+  }
+  await settle();
+  const held = calls.reduce((n, [what]) => n + (what === "connect" ? 1 : -1), 1);
+  expect([held, rings.length]).toEqual([0, length]);
+  pageShown.value = true;
+  await settle();
+  calls.length = 0;
   scope.stop();
   await settle();
-  expect(calls.slice(4).map((c) => c.join())).toEqual(["disconnect,a,", "disconnect,b,120"]);
+  expect(calls.map((c) => c.join())).toEqual(["disconnect,a,", "disconnect,b,120"]);
   vi.unstubAllGlobals();
 });
 

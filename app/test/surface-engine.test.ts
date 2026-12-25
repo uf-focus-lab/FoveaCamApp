@@ -104,8 +104,9 @@ it("keeps the shown frame whole when the next read tears", async () => {
   s.publish("a", 8);
   s.rings.a!.tears = 1;
   s.frame();
-  s.engine.handle({ t: "snapshot", id: 1, source: 10 });
-  expect([...new Uint8Array(of(s.posted, "snapshot")[0]!.snapshot!.data)]).toEqual([7, 7]);
+  s.engine.handle({ t: "snapshot", id: 1, sources: [10, 99] });
+  expect([...new Uint8Array(of(s.posted, "snapshot")[0]!.snapshots[0]!.data)]).toEqual([7, 7]);
+  expect(of(s.posted, "snapshot")[0]!.snapshots[1]).toBeNull();
 });
 
 it("keeps a view's picture until the ring that replaces its own has a frame", () => {

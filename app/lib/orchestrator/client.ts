@@ -49,7 +49,7 @@ import {
 import { surface, type FrameFeed } from "@lib/surface/client.js";
 import type { RingSpec } from "@lib/surface/protocol.js";
 import type { PictureFormat } from "@lib/surface/stages.js";
-import { useDisplayRate } from "./display-rate.js";
+import { pageShown, useDisplayRate } from "./display-rate.js";
 import { createShmClient } from "./shm-client.js";
 import { pipes, type PipeHandle } from "./pipe-contract.js";
 import {
@@ -504,7 +504,8 @@ const SUCCESSOR_MS = 1000;
 /**
  * Follow an advertised pipe: discovered in the `pipes` session's state, connected
  * at `rate`, connected anew when its epoch changes, and null once it is gone. A
- * replaced pipe shows its last value until its successor has one.
+ * replaced pipe shows its last value until its successor has one. With a `rate`,
+ * a window nobody can see keeps its last value and leaves the pipe.
  */
 function bindPipe<T>(
   pipeId: MaybeRefOrGetter<string | null | undefined>,
@@ -514,7 +515,8 @@ function bindPipe<T>(
   const session = useSession(pipes, "pipes");
   const value = shallowRef<T | null>(null);
   type Held = { handle: PipeHandle; maxHz?: number };
-  type Bound = { id: string; epoch: number; held?: Held; stop?: () => void; over?: boolean; grace?: ReturnType<typeof setTimeout> };
+  /** `opened` is the epoch of the ring being read. */
+  type Bound = { id: string; epoch: number; opened?: number; held?: Held; stop?: () => void; over?: boolean; grace?: ReturnType<typeof setTimeout> };
   let bound: Bound | null = null;
   /** Still shown while `bound`, its successor, has nothing yet. */
   let previous: Bound | null = null;
@@ -539,21 +541,32 @@ function bindPipe<T>(
     value.value = null;
   }
 
-  async function bind(id: string, epoch: number): Promise<void> {
-    const b: Bound = { id, epoch };
-    bound = b;
-    const maxHz = rate?.value;
-    let handle: PipeHandle;
-    try {
-      handle = await session.call("connectPipe", { pipeId: id, maxHz });
-    } catch {
-      return; // pipe vanished between discovery and connect — the watch retries
+  /** Frames per second to ask for: all of them (undefined), or none (null). */
+  const wanted = () => (rate ? (pageShown.value && rate.value) || null : undefined);
+
+  // Connects at the new rate before leaving the old one, so the producer never
+  // parks. A pipe gone between discovery and connect comes back as a new epoch.
+  async function demand(b: Bound): Promise<void> {
+    const maxHz = wanted();
+    if (b.held ? b.held.maxHz === maxHz : maxHz === null) return;
+    const left = b.held;
+    if (maxHz === null) b.held = undefined;
+    else {
+      const handle = await session.call("connectPipe", { pipeId: b.id, maxHz }).catch(() => null);
+      if (!handle) return;
+      if (b.over || wanted() !== maxHz || b.held !== left || (b.opened ?? handle.epoch) !== handle.epoch) return release({ handle, maxHz });
+      b.held = { handle, maxHz };
+      if (b.opened === undefined) read(b, handle);
     }
-    if (b.over) return release({ handle, maxHz });
-    b.held = { handle, maxHz };
+    if (left) release(left);
+  }
+  if (rate) watch(wanted, () => { if (bound) void demand(bound); });
+
+  function read(b: Bound, handle: PipeHandle): void {
+    b.opened = handle.epoch;
     b.stop = follow(
       handle,
-      { kind: "pipe", id },
+      { kind: "pipe", id: b.id },
       (next) => {
         if (b.over) return;
         if (next === null) {
@@ -564,33 +577,23 @@ function bindPipe<T>(
         end(previous);
         previous = null;
       },
-      (reads, error) => reportToTray("pipe", `${id}: ${reads} consecutive read failures — ${errMessage(error)}`),
+      (reads, error) => reportToTray("pipe", `${b.id}: ${reads} consecutive read failures — ${errMessage(error)}`),
     ).stop;
   }
 
-  // Connect at the new rate before leaving the old one, so the producer never parks.
-  async function changeRate(maxHz: number): Promise<void> {
-    const b = bound;
-    const held = b?.held;
-    if (!b || !held || held.maxHz === maxHz) return;
-    const handle = await session.call("connectPipe", { pipeId: b.id, maxHz }).catch(() => null);
-    if (!handle) return;
-    if (b.over || handle.epoch !== held.handle.epoch) return release({ handle, maxHz });
-    b.held = { handle, maxHz };
-    release(held);
-  }
-  if (rate) watch(rate, (maxHz) => void (maxHz && changeRate(maxHz)));
-
   // Watch a primitive `id#epoch` key so the effect fires only on a real change
   // (a new pipe, a switched selection, or an epoch bump), not every state push.
+  let current: string | null = null;
   watch(
     () => {
       const id = toValue(pipeId);
       const advert = id ? session.state.pipes[id] : undefined;
       if (rate && !rate.value) return null;
+      if (rate && !pageShown.value) return current;
       return id && advert ? `${id}#${advert.epoch}` : null;
     },
     (key) => {
+      current = key;
       if (!key) return clear();
       const hash = key.lastIndexOf("#");
       const id = key.slice(0, hash);
@@ -608,7 +611,7 @@ function bindPipe<T>(
           }, SUCCESSOR_MS);
         }
       } else clear();
-      void bind(id, epoch);
+      void demand((bound = { id, epoch }));
     },
     { immediate: true },
   );

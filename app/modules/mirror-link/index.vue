@@ -34,7 +34,7 @@ import { steadyFields } from "@src/composables/steady";
 import { useMirrorVoltRange } from "@src/components/controller-session";
 import Capture from "@src/capture";
 import Recording from "@src/record";
-import { captureFeed } from "@lib/surface/capture";
+import { captureFeeds } from "@lib/surface/capture";
 import { surface } from "@lib/surface/client";
 import StreamView from "@src/components/StreamView.vue";
 import PosPad from "@src/components/PosPad.vue";
@@ -120,7 +120,7 @@ const frameC = usePipeView(
 // The frames on screen when Cmd/Ctrl-S is pressed.
 new Capture(session, "mirror-link", {
   async source() {
-    const [left, center, right] = await Promise.all([frameL, frameC, frameR].map((feed) => captureFeed(feed.value)));
+    const [left, center, right] = await captureFeeds([frameL.value, frameC.value, frameR.value]);
     return { left, center, right };
   },
   png16: () => decoderKind("L") === "checker" || decoderKind("R") === "checker",

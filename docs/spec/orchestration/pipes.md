@@ -27,8 +27,13 @@ it. **`usePipeFrame` gets every frame; `usePipeView` states the display's rate a
 for pictures only.** Anything that feeds a decision (gain, vergence, a count) reads
 `usePipeFrame`, or frames it needs are shed. The rate (`display-rate.ts`) is the one the
 window's [frame surface](./frame-surface.md#loop) measures, at least 60 Hz, and a view
-moves its connection to a new rate. Until it is measured the window says 120 Hz. See
+moves its connection to a new rate. Nothing connects before it is measured. See
 [demand](./core-streams.md#demand).
+
+**A window nobody can see asks for no pictures.** Minimized or fully covered, it releases
+the connections made at a display rate and keeps its last pictures; the rings stay open, so
+they go on as soon as it shows again. Multi Tracking's windows run unthrottled and always
+count as seen, because they measure in the page.
 
 A channel that closes (reload, crash, window close) releases every connection it held.
 
