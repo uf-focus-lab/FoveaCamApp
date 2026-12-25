@@ -1,9 +1,10 @@
 # Unified calibration (proposal)
 
 Status: PROPOSED 2026-12-24. Built and tested on synthetic data only: the pattern
-(`app/lib/target-pattern.ts`), the reference detector (`scripts/target-detect.py`), the
+(`app/lib/target-pattern.ts`), the detector and its reference (`scripts/target-detect.py`), the
 reference solver (`scripts/rig-solve.py`) and its port with the adapter to today's records and the
-live preview (`app/lib/rig-*.ts`). None of them has solved a rig capture. Numbers marked **[syn]**
+live preview (`app/lib/rig-*.ts`), and the [capture run](../spec/application/calibrate-rig.md) that joins
+them. None of them has solved a rig capture. Numbers marked **[syn]**
 come from those tools. Numbers marked **[rig]** were measured on the rig on 2026-12-24.
 
 One app, one capture and one solve replace Calibrate Intrinsic, Calibrate Extrinsic and
@@ -450,15 +451,19 @@ new solve.
 4. Look at the map. Press Apply.
 
 The distances are suggestions; a ratio near 2 matters, their values do not. The same page
-instructs with one line per step. With no platform the operator turns the rig by hand while a
-coverage map fills, holding still for each capture.
+instructs with one line per step. With no platform each placement is one pose: the operator gives the
+display another tilt and distance and presses Continue ([what that pins](../spec/application/calibrate-rig.md#solve)).
 
 **Two frontal placements beat one slanted display.** Both pin the parameters on paper, but at
 30-45° an unmodelled lens wave or panel ripple is amplified about fivefold. The cost is one move.
+That holds with a platform; without one, tilts of about 20° are what tells the lens from the distance.
 Focus must not change between placements: refocusing changes f_e. Both distances have to lie
 within the foveas' depth of field; mild symmetric blur is harmless to dots, a refocus is not.
 
 ## 5.2 Per placement
+
+Built, with the numbers as the [spec](../spec/application/calibrate-rig.md) has them; the repeat visit, the
+search without a record and the stored mean frames below are not.
 
 | Item | Value |
 | --- | --- |

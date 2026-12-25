@@ -134,6 +134,7 @@ popup ─────── bridge ────┘       (main)     └─ WebSo
 | --- | --- | --- |
 | `calibrate-drift` | `selfCalibrate`, `stopSequence`, `getDrift` | `selfCalibrate` |
 | `calibrate-extrinsic` | `capture`, `findLimits`, `runZigzag`, `stopSequence` | `findLimits`, `runZigzag` |
+| `calibrate-rig` | `start`, `stop`, `nextPlacement`, `status` | `start` |
 | `controller` | `enable`, `disable` | `enable` |
 | `manual-control` | `steer` | `steer` |
 | `mirror-link` | `getConfig`, `setConfig`, `startScan`, `stopScan`, `capture`, `annotate` | `setConfig`, `startScan` |

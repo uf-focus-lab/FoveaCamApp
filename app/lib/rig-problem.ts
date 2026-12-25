@@ -359,7 +359,7 @@ function nearestRotation(m: Mat3): Mat3 {
 }
 
 /** Pose of the target in the camera from one wide frame, by its homography. */
-function planePose({ dots }: RigFrame, [F, cx, cy]: Vec3): { R: Mat3; t: Vec3 } {
+export function planePose({ dots }: Pick<RigFrame, "dots">, [F, cx, cy]: Vec3): { R: Mat3; t: Vec3 } {
   const n = dots.length / 4, S = 200, keep = new Float64Array(n).fill(1);
   const points = Array.from({ length: n }, (_, i) => ({ x: dots[4 * i]! / S, y: dots[4 * i + 1]! / S, u: (dots[4 * i + 2]! - cx) / F, v: (dots[4 * i + 3]! - cy) / F }));
   const rows = points.flatMap(({ x, y, u, v }) => [[x, y, 1, 0, 0, 0, -u * x, -u * y, -u], [0, 0, 0, x, y, 1, -v * x, -v * y, -v]]);

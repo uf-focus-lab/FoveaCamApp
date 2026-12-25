@@ -108,7 +108,8 @@ export function deriveFrom(x: Float64Array, covariance: Float64Array) {
   return { derived, gradients };
 }
 
-const toleranceOf = (name: string) => TOLERANCE[name] ?? DERIVED_TOLERANCE[name] ?? 1;
+/** How well the runtime needs a quantity: the bound of `pinned`. */
+export const toleranceOf = (name: string) => TOLERANCE[name] ?? DERIVED_TOLERANCE[name] ?? 1;
 
 /** What the runtime can rely on, by the sigmas alone. */
 export function judge(covariance: Float64Array, derived: Record<string, Measured>, platform: boolean): Record<string, RigVerdict> {

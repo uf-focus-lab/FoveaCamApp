@@ -27,9 +27,11 @@ is Huber, so a slipped pose or a wrong dot pulls with a bounded force.
 
   rig-solve.py synth [--full]    recovery on synthetic captures of the plan's scenarios
   rig-solve.py wrong [FILE]      what a flaw the model lacks moves, and which check says so
+  rig-solve.py run FILE          a captures.jsonl.gz of the app, solved again
   rig-solve.py golden FILE       vectors for the TypeScript port
 """
 import argparse
+import gzip
 import importlib.util
 import json
 import math
@@ -1108,6 +1110,41 @@ def expanded(doc):
     return Capture(frames, tuple(doc["half"]), doc["scale"], doc["baselineMm"], doc["platform"])
 
 
+def recorded(file, wide_dots=1000):
+    """A run's evidence as the capture its solver was given: docs/spec/application/calibrate-rig.md#evidence."""
+    frames, run, target = {}, None, None
+    with gzip.open(file, "rt") as lines:
+        for line in map(json.loads, lines):
+            if line["kind"] == "run":
+                run = line
+            elif line["kind"] == "target":
+                target = line
+            elif line["kind"] == "pose" and not line["used"]:
+                frames.pop(line["pose"], None)
+            elif line["kind"] == "picture" and line["role"] in ("wide", "visit"):
+                results = line["results"]
+                ids = np.array(sorted(set.intersection(*(set(r["ids"]) for r in results))))
+                if line["camera"] == "C":
+                    every = math.ceil(math.sqrt(len(ids) / wide_dots))
+                    ids = ids[(ids % target["columns"] % every == 0) & (ids // target["columns"] % every == 0)]
+                seen = np.mean([np.array(r["xy"]).reshape(-1, 2)[np.searchsorted(r["ids"], ids)] for r in results], 0)
+                spec, cell, n = target["spec"], target["cell"], np.array([target["columns"], target["rows"]])
+                size = np.array([spec["width"], spec["height"]])
+                points = (np.floor((size - (n - 1) * cell) / 2 + 0.5) + np.column_stack([ids % n[0], ids // n[0]]) * cell - size / 2) * spec["pitchMm"]
+                sigma = np.median([np.median(r["sigma"]) for r in results]) / math.sqrt(len(results))
+                frames.setdefault(line["pose"], []).append(Frame(line["camera"], line["placement"], line["pose"], np.array(line["command"]), points, seen, np.full(len(ids), sigma),
+                                                                 None if line["volts"] is None else np.array(line["volts"]), line["visit"], target["dot"] * spec["pitchMm"] / 2))
+    return Capture([f for pose in frames.values() if len(pose) > 1 for f in pose], tuple(size * spec["pitchMm"] / 2), spec["scale"], run["baselineMm"], run["platform"])
+
+
+def rerun(file):
+    capture = recorded(file); r = solve(capture)
+    print(f"{len({f.pose for f in capture.frames})} poses, {len(r.visits)} visits, {r.seconds:.0f} s, faults {r.faults}, rms {r.rms:.3f}, held out {r.holdout}")
+    for n, v in r.verdicts.items():
+        value, sigma = (r.value(n), r.sigma(n)) if n in TOLERANCE else r.derived[n]
+        print(f"  {n:24} {value:14.6f}  sigma {sigma:10.6f}  {v}")
+
+
 SMALL = dict(grid=3, visits=3, wide_dots=30, fovea_dots=8)
 GOLDEN = {"two placements": Scene(**SMALL), "wrong dots and a lost step": Scene(**SMALL, outliers=0.1, slips=2),
           "one placement": Scene(**{**SMALL, "distances": (3000,), "grid": 4}),
@@ -1142,16 +1179,16 @@ def golden(file):
 
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument("command", choices=("synth", "wrong", "golden")); a.add_argument("file", nargs="?"); a.add_argument("--full", action="store_true")
+    a.add_argument("command", choices=("synth", "wrong", "run", "golden")); a.add_argument("file", nargs="?"); a.add_argument("--full", action="store_true")
     o = a.parse_args()
     if o.command == "synth":
         synth(o.full)
     elif o.command == "wrong":
         wrong(o.file)
-    elif o.file:
-        golden(o.file)
+    elif not o.file:
+        a.error(f"{o.command} needs a file")
     else:
-        a.error("golden needs a file")
+        (rerun if o.command == "run" else golden)(o.file)
 
 
 if __name__ == "__main__":

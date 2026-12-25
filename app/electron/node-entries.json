@@ -8,7 +8,8 @@
     "janitor": "orchestrator/janitor.ts",
     "probe": "orchestrator/probe.ts",
     "telecanvas-host": "electron/telecanvas-host.ts",
-    "calibrate-dynamics-frame-worker": "modules/calibrate-dynamics/frame-worker.ts"
+    "calibrate-dynamics-frame-worker": "modules/calibrate-dynamics/frame-worker.ts",
+    "calibrate-rig-solver-worker": "modules/calibrate-rig/rig-solver-worker.ts"
   },
   "preload": ["preload-renderer", "preload-profiler", "preload-viewer"]
 }
