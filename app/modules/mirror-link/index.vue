@@ -461,10 +461,10 @@ const scanSummary = computed<{ text: string; tone: string; title: string }>(
       const text = flightRows.value.map(row => row.join(" ")).join("\n");
       const motion = telemetry.perf.motion;
       const p = motion.exposures;
-      // `stalled` = no OK exposure for two periods (a cable coming loose after
+      // `stalled` = no OK exposure for ten periods (a cable coming loose after
       // N good exposures); a run that never answered says so instead.
       const silent = motion.stalled || (p.ok === 0 && p.late + p.missed + p.other > 0);
-      const stall = silent && (p.ok > 0 ? "No exposure for two periods" : "No exposure this run");
+      const stall = silent && (p.ok > 0 ? "No exposure for ten periods" : "No exposure this run");
       const exposure = `${t.exposure_mode === "Timed" ? "Timed exposure" : "Exposure"} L ${eyeExposure(t, "L")} · R ${eyeExposure(t, "R")}`;
       const lines = (...first: (string | false)[]) => [...first, exposure, exposureDetail.value].filter(Boolean).join("\n");
       if (t.mismatch)

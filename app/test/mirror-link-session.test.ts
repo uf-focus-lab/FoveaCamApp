@@ -1026,8 +1026,8 @@ describe("streamed scans", () => {
     expect(moved.phaseAnchorNs).not.toBe(before.phaseAnchorNs);
   });
 
-  it("counts exposure records and warns once when none confirm for two periods", async () => {
-    const h = await harness();
+  it("counts exposure records and warns once when none confirm for ten periods", async () => {
+    const h = await harness({ state: { scan_hz: 50 } });
     await h.call("startScan");
     h.record({ status: "Ok", cameras: ["L"], triggerUs: 1250n, plannedOpenUs: 1000n });
     h.record({ status: "Late", cameras: ["R"] });
@@ -1038,13 +1038,36 @@ describe("streamed scans", () => {
       running: true, exposures: { ok: 1, late: 1, missed: 1, other: 0 }, lateness_us: 250, stalled: false,
     });
     await h.tick(500);
-    await h.tick(40);
+    await h.tick(500);
     expect(h.tele.perf.motion.stalled).toBe(true);
     expect(ctl.reports.filter(r => r.includes("no fovea exposure confirmed"))).toHaveLength(1);
     h.record({ status: "Ok", cameras: ["L"] });
     h.record({ status: "Ok", cameras: ["R"] });
     await h.tick(40);
     expect(h.tele.perf.motion.stalled).toBe(false);
+  });
+
+  it("blames no cable for exposures missing during an edit or for fewer than ten periods", async () => {
+    const h = await harness({ state: { scan_hz: 50 } });
+    await h.call("startScan");
+    const ok = () => { for (const eye of ["L", "R"] as const) h.record({ status: "Ok", cameras: [eye] }); };
+    const warnings = () => ctl.reports.filter(r => r.includes("no fovea exposure confirmed"));
+    ok();
+    await h.tick(120);
+    expect(h.tele.perf.motion.stalled).toBe(false);
+    ok();
+    for (let k = 0; k < 10; k++) {
+      await h.setState("scan_amp", 0.5 + k / 50);
+      await h.tick(40);
+    }
+    expect(h.tele.scan_settling).toBe(true);
+    expect(warnings()).toEqual([]);
+    ok();
+    await h.tick(400);
+    await h.tick(300);
+    expect(warnings()).toEqual([]);
+    await h.tick(200);
+    expect(warnings()).toHaveLength(1);
   });
 
   it("waits for an eye's first exposure record before it warns of unconfirmed exposures", async () => {

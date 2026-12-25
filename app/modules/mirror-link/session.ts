@@ -241,8 +241,10 @@ const EXPOSE_LEAD_NS = 10_000_000n;
 /** Allowance for the spread of frame timestamps around the exposure end. */
 const FRAME_STAMP_MARGIN_NS = 500_000n;
 
-/** No OK exposure for this many periods of the active run warns once. */
-const NO_OK_PERIODS = 2;
+/** This many periods in a row without an OK exposure, none of them during an
+ *  edit, warn once per run: at 50 Hz, longer than the 150 ms the motion stream
+ *  rides out on its own, so only a missing trigger or strobe lasts. */
+const NO_OK_PERIODS = 10;
 const gainSettings = ({ gain, gain_auto }: { gain: number; gain_auto?: "Off" | "Once" | "Continuous" }) => ({ gain, gain_auto });
 
 
@@ -586,6 +588,8 @@ export default function mirrorLinkSession(
     let latenessUs = 0;
     let stalled = false;
     let warnedNoOk = false;
+    /** When the last edit was applied in full. */
+    let settledNs = 0n;
     let readStreamFaults = (): StreamFaults => ({});
     let warnedMismatch = false;
     const lastOkNs: Partial<Record<Eye, bigint>> = {};
@@ -644,13 +648,14 @@ export default function mirrorLinkSession(
     }
 
     /** No OK exposure for {@link NO_OK_PERIODS} periods since the eye's last
-     *  one, or its first record, → `stalled` and one warning per run. */
+     *  one, its first record or the last edit → `stalled` and one warning per run. */
     function watchNoOk(): void {
-      if (!scanActive || !run) return;
+      if (!scanActive || !run || settlesPending > 0) return;
       const host = hostNowNs();
       const missing = EYES.filter(side => {
         const eye = run!.eyes[side];
-        const since = lastOkNs[side] ?? firstRecordNs[side];
+        const seen = lastOkNs[side] ?? firstRecordNs[side];
+        const since = seen !== undefined && seen < settledNs ? settledNs : seen;
         return since !== undefined && host - since > usToNs(NO_OK_PERIODS * eye.applied.periodUs) + EXPOSE_LEAD_NS;
       });
       stalled = missing.length > 0;
@@ -1386,6 +1391,7 @@ export default function mirrorLinkSession(
           try { await updateScanNow(false); }
           finally {
             settlesPending--;
+            settledNs = hostNowNs();
             endSettling();
           }
         });

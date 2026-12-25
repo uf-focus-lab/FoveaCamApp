@@ -161,7 +161,7 @@ export type MotionTelemetry = {
   exposures: { ok: number; late: number; missed: number; other: number };
   /** Last OK trigger minus its planned open (µs). */
   lateness_us: number;
-  /** No OK exposure for two periods while scanning. */
+  /** No OK exposure for ten periods while scanning, outside an edit. */
   stalled: boolean;
 };
 
