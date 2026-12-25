@@ -35,7 +35,8 @@ import {
   type WorkloadDispatchRow,
   type WorkloadRow,
 } from "./workload-view";
-import { EXIT_OUTCOMES, type ExitOutcome, type InstanceExits } from "@lib/orchestrator/instance-exits";
+import type { InstanceExits } from "@lib/orchestrator/instance-exits";
+import { exitRows } from "./exit-view";
 import { pipes } from "@lib/orchestrator/pipe-contract";
 import type { GraphTopology } from "@lib/orchestrator/graph-contract";
 import { deriveTopology, selectTopology } from "./graph-view";
@@ -324,8 +325,7 @@ onMounted(readExits);
 watch(sessionEnded, readExits);
 const exitsTooltip = computed(() => exits.value
   ? [`Since ${new Date(exits.value.since).toLocaleString()}`,
-      ...Object.entries(exits.value.outcomes).map(([outcome, count]) =>
-        `${count} ${outcome}: ${EXIT_OUTCOMES[outcome as ExitOutcome]}`)].join("\n")
+      ...(exits.value.setAside ? [`Earlier counts unreadable, kept in ${exits.value.setAside}`] : [])].join("\n")
   : "");
 
 // Clock-calibration health — offsets are raw ns
@@ -547,7 +547,7 @@ watch(activeTab, (t) => {
             <span
               v-if="w.frameAge"
               class="drop-reason"
-              :title="`Since the sensor stamp, at the ring write; max ${fmt(w.frameAge.maxMs)} ms`"
+              :title="`Since the sensor stamp, at the ring write; max of 10 s ${fmt(w.frameAge.maxMs)} ms`"
               >age {{ fmt(w.frameAge.lastMs) }} ms</span
             >
           </div>
@@ -759,13 +759,18 @@ watch(activeTab, (t) => {
       </section>
 
       <section v-if="exits" v-show="activeTab === 'system'">
-        <h2>Instance exits</h2>
-        <div class="kv">
-          <label>acked</label>
-          <span>{{ exits.acked }}</span>
-          <label>not acked</label>
-          <span :title="exitsTooltip">{{ exits.unacked }}</span>
-        </div>
+        <h2 :title="exitsTooltip">
+          Instance exits <span v-if="exits.setAside" class="warn">earlier counts unreadable</span>
+        </h2>
+        <table class="exits">
+          <tbody>
+            <tr v-for="row in exitRows(exits)" :key="row.outcome" :title="row.title">
+              <td>{{ row.outcome }}</td>
+              <td class="num">{{ row.count }}</td>
+              <td class="mono warn">{{ row.failed }}</td>
+            </tr>
+          </tbody>
+        </table>
       </section>
 
       <section v-show="activeTab === 'system'">

@@ -219,6 +219,15 @@ describe("workloadRows — dispatch and frame age", () => {
     expect(row!.frameAge).toEqual({ lastMs: 3, maxMs: 40 });
   });
 
+  it("shows nothing for a producer that stood still, and no max below the newest age", () => {
+    const parked = snap({ ...after, window: { startedAt: 0, snapshotAt: 3000, uptimeMs: 3000 } });
+    expect(workloadRows({ w: parked }, { w: after })[0]).toMatchObject({ dispatch: null, frameAge: null });
+    const age = (lastMs: number, maxMs: number) =>
+      workloadRows({ w: snap({ frameAge: { count: 1, lastMs, meanMs: lastMs, maxMs } }) }, null)[0]!.frameAge;
+    expect(age(9, 0)).toEqual({ lastMs: 9, maxMs: 9 });
+    expect(age(-0.4, 0)).toEqual({ lastMs: -0.4, maxMs: 0 });
+  });
+
   it("falls back to the whole registration, and to nothing without a dispatch", () => {
     expect(workloadRows({ w: before }, null)[0]!.dispatch).toMatchObject({ ms: 3, copies: [{ to: "tap", count: 1, bytes: 6e6 }] });
     expect(workloadRows({ w: snap() }, null)[0]).toMatchObject({ dispatch: null, frameAge: null });

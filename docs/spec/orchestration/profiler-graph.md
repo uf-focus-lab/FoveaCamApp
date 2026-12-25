@@ -137,9 +137,12 @@ A row that hands frames out adds one line: dispatch time per frame, then the
 copies per frame and their bytes by destination (`tap`, `ring`, `record`), and
 the newest frame's age at the ring write. The age is host steady time minus the
 device timestamp, metered only for stamps within 60 s of the host clock. A
-stream view's inspector shows the same age when the canvas shows the frame.
+stream view's inspector shows the same age when the canvas first shows the frame.
+A row with no new frame since the last poll shows neither; its maximum is over the
+trailing 10 s.
 
-The System tab counts [acked and un-acked instance exits](../application/windows.md#exit-history).
+The System tab counts instance exits by outcome with the step that failed
+([exit history](../application/windows.md#exit-history)).
 
 ## Rendering + interactions {#layout}
 

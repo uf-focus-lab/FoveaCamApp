@@ -115,7 +115,7 @@ const emit = defineEmits<{
     event: (Point & Size & { buttons: number }) | null,
   ): void;
   (e: "mouse", event: (Point & Size & { buttons: number }) | null): void;
-  /** The canvas now shows this payload. */
+  /** The canvas shows this payload for the first time. */
   (e: "drawn", source: StreamPayload): void;
 }>();
 
@@ -197,6 +197,12 @@ const canvasStyle = computed(() => {
 let paintSeq = 0; // stale-frame guard across the async decode
 let imageSource: StreamPayload | null = null;
 let painted: { canvas: HTMLCanvasElement; width: number; height: number; source: StreamPayload } | null = null;
+/** A repaint of the payload already shown is not a new frame. */
+let announced: StreamPayload | null = null;
+function announce(source: StreamPayload | null): void {
+  if (source && source !== announced) emit("drawn", source);
+  announced = source;
+}
 async function paint(img: ImageData, source: StreamPayload | null): Promise<void> {
   const seq = ++paintSeq;
   try {
@@ -213,7 +219,7 @@ async function paint(img: ImageData, source: StreamPayload | null): Promise<void
       ctx.drawImage(bitmap, 0, 0);
       paintedGainDb.value = source?.meta?.gainApplied ? 0 : source?.meta?.gain?.digitalGainDb ?? 0;
       painted = source ? { canvas: ctx.canvas, width: img.width, height: img.height, source } : null;
-      if (source) emit("drawn", source);
+      announce(source);
     }
     bitmap.close(); // release the GPU/decoder copy eagerly
   } catch {
@@ -224,7 +230,7 @@ async function paint(img: ImageData, source: StreamPayload | null): Promise<void
       ctx.putImageData(img, 0, 0);
       paintedGainDb.value = source?.meta?.gainApplied ? 0 : source?.meta?.gain?.digitalGainDb ?? 0;
       painted = source ? { canvas: ctx.canvas, width: img.width, height: img.height, source } : null;
-      if (source) emit("drawn", source);
+      announce(source);
     }
   }
 }

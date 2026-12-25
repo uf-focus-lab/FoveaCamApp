@@ -11,7 +11,7 @@
 // spec: docs/spec/orchestration/profiler-graph.md#workloads
 
 import type { WorkloadCounterSnapshot } from "@lib/orchestrator/contracts";
-import type { DispatchStat, WorkloadSnapshot } from "@lib/orchestrator/stats";
+import type { DispatchStat, FrameAgeStat, WorkloadSnapshot } from "@lib/orchestrator/stats";
 
 export type WorkloadCounterRow = {
   name: string;
@@ -60,9 +60,10 @@ export type WorkloadRow = {
     /** Sorted by count descending, then reason — worst offender first. */
     byReason: WorkloadDropRow[];
   };
-  /** Null for a workload that hands no frames out. */
+  /** Null when the workload handed no frame out over the interval. */
   dispatch: WorkloadDispatchRow | null;
-  /** Newest frame's age at the ring write, and the worst since registration. */
+  /** Newest frame's age at the ring write and the worst of the trailing 10 s;
+   *  null when no frame arrived over the interval. */
   frameAge: { lastMs: number; maxMs: number } | null;
 };
 
@@ -120,22 +121,26 @@ function counterRows(
 
 function dispatchRow(cur: DispatchStat | undefined, prev: DispatchStat | undefined): WorkloadDispatchRow | null {
   if (!cur) return null;
-  const from = prev && cur.frames > prev.frames ? prev : null;
-  const frames = cur.frames - (from?.frames ?? 0);
+  const frames = cur.frames - (prev?.frames ?? 0);
   if (frames <= 0) return null;
   const copies = (["tap", "ring", "record"] as const)
     .map((to) => ({
       to,
-      count: (cur[to].count - (from?.[to].count ?? 0)) / frames,
-      bytes: (cur[to].bytes - (from?.[to].bytes ?? 0)) / frames,
-      ms: (cur[to].ms - (from?.[to].ms ?? 0)) / frames,
+      count: (cur[to].count - (prev?.[to].count ?? 0)) / frames,
+      bytes: (cur[to].bytes - (prev?.[to].bytes ?? 0)) / frames,
+      ms: (cur[to].ms - (prev?.[to].ms ?? 0)) / frames,
     }))
     .filter((copy) => copy.count > 0);
   return {
-    ms: (cur.totalMs - (from?.totalMs ?? 0)) / frames,
-    waitMs: (cur.waitMs - (from?.waitMs ?? 0)) / frames,
+    ms: (cur.totalMs - (prev?.totalMs ?? 0)) / frames,
+    waitMs: (cur.waitMs - (prev?.waitMs ?? 0)) / frames,
     copies,
   };
+}
+
+function ageRow(cur: FrameAgeStat | undefined, prev: FrameAgeStat | undefined): WorkloadRow["frameAge"] {
+  if (!cur || cur.count <= (prev?.count ?? 0)) return null;
+  return { lastMs: cur.lastMs, maxMs: Math.max(cur.maxMs, cur.lastMs) };
 }
 
 /**
@@ -182,7 +187,7 @@ export function workloadRows(
         outputs: counterRows(c.outputs, canDiff ? p.outputs : null, dtSec),
         drops: { total: dropTotal, ratePerSec: dropRate, byReason },
         dispatch: dispatchRow(c.dispatch, canDiff ? p.dispatch : undefined),
-        frameAge: c.frameAge ? { lastMs: c.frameAge.lastMs, maxMs: c.frameAge.maxMs } : null,
+        frameAge: ageRow(c.frameAge, canDiff ? p.frameAge : undefined),
       };
     });
 }
