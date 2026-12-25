@@ -7,6 +7,7 @@
 
 #include "MotionFeeder.h"
 #include "MotionJournal.h"
+#include "MotionRecords.h"
 #include "MotionRepair.h"
 #include "PortPipe.h"
 
@@ -61,7 +62,6 @@ constexpr double SHIFT_RESOLUTION_RAD = 2e-5;
 // Longer than the reported mirror's warm-up.
 constexpr uint64_t WRITTEN_KEEP_US = 1'000'000;
 constexpr uint64_t RETIRE_US = 50'000;
-constexpr uint64_t REF_KEEP_US = 5'000'000;
 // A trigger the controller took reports its record within its strobe
 // deadline; one silent this long past it lost its record on the wire.
 constexpr uint64_t RECORD_WAIT_US = 1'000'000;
@@ -76,9 +76,6 @@ constexpr uint64_t OPEN_NUDGE_US = 8;
 constexpr int64_t HALT_WAIT_MS = 200;
 // Spacing of the checks of planned motion against a new exposure window.
 constexpr uint64_t WINDOW_STEP_US = 100;
-// A strobe opening later or closing sooner than its trigger by more than
-// this marks its exposure Late or Short, µs.
-constexpr double STROBE_TOLERANCE_US = 250;
 // A program the planner faulted on is retried from rest after a backoff
 // that doubles while it keeps failing and resets once it has run clean.
 constexpr int64_t RETRY_FIRST_NS = 100'000'000;
@@ -134,10 +131,6 @@ std::string refusal(const Controller::Response &r) {
 
 uint8_t camerasOf(uint8_t eyes) {
   return (eyes & LEFT ? CAMERA_L : 0) | (eyes & RIGHT ? CAMERA_R : 0);
-}
-
-uint8_t eyesOf(uint8_t cameras) {
-  return (cameras & CAMERA_L ? LEFT : 0) | (cameras & CAMERA_R ? RIGHT : 0);
 }
 
 Track trackFrom(uint32_t id, const TrackInput &in, const ClockModel &clock,
@@ -335,12 +328,6 @@ struct Stream::Inbox {
 
 // Thread-owned planning state. Nothing here is touched from another thread.
 struct Stream::Planner {
-  struct RefEntry {
-    uint64_t fromUs;
-    Reference ref;
-    uint64_t update;
-  };
-
   struct Prefix {
     uint32_t firstSeq;
     uint64_t tStart;
@@ -372,7 +359,6 @@ struct Stream::Planner {
     std::optional<Prefix> prefix;
     LaneQueue queue;
     LaneRepair repair;
-    std::deque<RefEntry> refs;
     bool replan = false, reapply = false, recalibrate = false;
     // The reported mirror: the lane's plant under the written command.
     Response response;
@@ -385,9 +371,6 @@ struct Stream::Planner {
     std::string resyncWhy = "start";
     // The resync is a HALT's: the caller stopped the lane, nothing faulted.
     bool halted = false;
-    // Controller times the lane was off its plan: from a resync until the
-    // restart's first command.
-    std::deque<std::pair<uint64_t, uint64_t>> offPlan;
     // The pose the controller holds, from its ACK or STATE.
     std::optional<Point16> rest;
     bool braking = false;
@@ -422,52 +405,10 @@ struct Stream::Planner {
     int32_t index = -1;
   };
 
-  struct Trigger {
-    uint64_t key = 0;
-    uint64_t openUs = 0;
-    uint32_t pulseUs = 0;
-    uint8_t cameras = 0;
-    ExposureRecord::Origin origin = ExposureRecord::Origin::Request;
-    uint32_t visitId = 0;
-    size_t visitIndex = 0;
-    uint64_t visitGen = 0;
-    uint32_t jumpUs = 0;
-    Bound jumpBound = Bound::None;
-    double strayRad = -1;
-    uint64_t requestId = 0;
-    uint32_t occurrence = 0;
-    uint32_t slot = ExposureEvent::UNLABELLED, program = ExposureEvent::UNLABELLED;
-    bool skipped = false;
-    // Sooner after a camera's previous close than UNPACED_US, the camera's
-    // readout unset.
-    bool unpaced = false;
-    // A repeating trigger that may fire only while its lanes are on path.
-    bool onPath = false;
-    // It fires through a transfer: its residual is from the path asked for.
-    bool through = false;
-    // Its record arrived while it was still queued or in flight.
-    bool recorded = false;
-    uint32_t settleUs = 0;
-    bool hasRef[2] = {false, false};
-    Reference ref[2];
-    // A raster visit's sweep tolerance per eye, d.
-    double sweepToleranceD[2] = {0, 0}, reach[2] = {1, 1};
-    uint64_t update[2] = {0, 0};
-    std::string calibrationId;
-    uint32_t commandLeadUs = 0;
-    Profile profile = Profile::Baseline;
-    Vec2 lag[2];
-  };
-
   struct TrackEntry {
     TrackInput input;
     uint64_t update;
   };
-  // Where the samples moved inward were measured, by update, for the records
-  // that draw them.
-  std::map<uint64_t, Track> shiftedFrom;
-  static constexpr size_t SHIFTED_KEPT = 256;
-
   // A repeating exposure: slot k opens at anchorUs + k * everyUs.
   struct Repeat {
     ExposeRequest request;
@@ -586,6 +527,7 @@ struct Stream::Planner {
   PlanningMetrics planning;
   double planningSumUs = 0;
   Reserve reserve;
+  ExposureJoiner joiner;
   int64_t restartedNs = 0, restartAtNs = 0, restartBackoffNs = 0;
   // Underruns of a tour whose services lag past the deepest reserve, each
   // within RESTART_CLEAN_NS of the one before.
@@ -598,7 +540,8 @@ struct Stream::Planner {
   bool hostStale = false;
 
   explicit Planner(Stream &stream)
-      : s(stream), leadUs(stream.options_.leadUs), reserve(stream.options_.reserveUs) {
+      : s(stream), leadUs(stream.options_.leadUs), reserve(stream.options_.reserveUs),
+        joiner(*stream.journal_, stream.clock_) {
     for (int e = 0; e < 2; e++)
       lanes[e].lane = std::make_unique<Lane>(config(e));
     rebuildTour();
@@ -1041,9 +984,7 @@ struct Stream::Planner {
       t = {};
       input.direction = measured.direction;
       input.velocity = measured.velocity;
-      shiftedFrom[update] = original;
-      if (shiftedFrom.size() > SHIFTED_KEPT)
-        shiftedFrom.erase(shiftedFrom.begin());
+      joiner.shifted(update, original);
     }
     input.maxAgeUs = measured.max_age_us;
     if (shifted) {
@@ -1575,7 +1516,7 @@ struct Stream::Planner {
       l.resyncWhy = why;
       if (s.clock_.valid()) {
         const uint64_t n = uint64_t(std::max(0.0, now()));
-        l.offPlan.push_back({n, UINT64_MAX});
+        joiner.offPlan(e, n);
         withdrawVisits(camerasOf(uint8_t(1 << e)), n);
       }
     }
@@ -1775,9 +1716,8 @@ struct Stream::Planner {
       LaneCtl &l = lanes[e];
       if (n > RETIRE_US)
         l.lane->retire(uint64_t(n) - RETIRE_US);
-      while (l.refs.size() > 1 && l.refs[1].fromUs + REF_KEEP_US < uint64_t(n))
-        l.refs.pop_front();
     }
+    joiner.forget(uint64_t(n));
     retireTriggers(n);
     if (late.count && host - late.sinceNs > LATE_REPORT_NS)
       reportLate();
@@ -1872,10 +1812,7 @@ struct Stream::Planner {
       if (!l.resync || !active(e))
         continue;
       const uint64_t t0 = uint64_t(std::ceil(n)) + leadUs;
-      if (!l.offPlan.empty() && l.offPlan.back().second == UINT64_MAX)
-        l.offPlan.back().second = t0;
-      while (!l.offPlan.empty() && l.offPlan.front().second + JOURNAL_KEEP_US < t0)
-        l.offPlan.pop_front();
+      joiner.resumes(e, t0);
       l.lane = std::make_unique<Lane>(config(e));
       l.response.reset();
       l.queue.clear();
@@ -2146,7 +2083,7 @@ struct Stream::Planner {
     }
     l.applied = l.program;
     l.requested = false;
-    l.refs.push_back({at, ref, updateOf(l.program.aim)});
+    joiner.aimed(e, at, ref, updateOf(l.program.aim));
     return true;
   }
 
@@ -2192,7 +2129,7 @@ struct Stream::Planner {
                                        !(t.cameras & cameras) || t.key < l.snapshotKey)
                                      return false;
                                    if (!t.skipped && sent(t) && t.openUs < frozen) {
-                                     l.offPlan.push_back({t.openUs, t.openUs + t.pulseUs});
+                                     joiner.offPlan(e, t.openUs, t.openUs + t.pulseUs);
                                      return false;
                                    }
                                    return true;
@@ -2323,15 +2260,6 @@ struct Stream::Planner {
                        [&](const Trigger &q) { return q.key == t.key; });
   }
 
-  bool offPlanAt(int e, const EyeExposure &eye, const Trigger &t) const {
-    const double close = double(eye.fallUs ? eye.fallUs : t.openUs + t.pulseUs);
-    const double open = double(eye.riseUs ? eye.riseUs : t.openUs);
-    for (const auto &[from, until] : lanes[e].offPlan)
-      if (open < double(until) + t.commandLeadUs && close > double(from))
-        return true;
-    return false;
-  }
-
   // A lane off its plan takes no tour exposure it can still withdraw.
   void withdrawVisits(uint8_t cameras, uint64_t n) {
     const uint64_t frozen = n + leadUs + TRIGGER_FREEZE_US;
@@ -2393,8 +2321,7 @@ struct Stream::Planner {
         if (touring && tour)
           tour->retarget(t);
         if (from)
-          l.refs.push_back(
-              {*from, {Target::tracked(t)}, tracks.count(t.id) ? tracks[t.id].update : 0});
+          joiner.aimed(e, *from, {Target::tracked(t)}, tracks.count(t.id) ? tracks[t.id].update : 0);
       }
     }
   }
@@ -3036,7 +2963,7 @@ struct Stream::Planner {
       Packet::Exposure x{};
       x.cameras = it->cameras;
       x.status = uint8_t(Status::Cancelled);
-      publishExposure(*it, x, false);
+      publishExposure(*it, x, ExposureJoiner::Source::Host);
       it = skips.erase(it);
     }
   }
@@ -3097,7 +3024,7 @@ struct Stream::Planner {
       x.id = it->first;
       x.cameras = t.cameras;
       x.status = uint8_t(Status::Timeout);
-      publishExposure(t, x, false, true);
+      publishExposure(t, x, ExposureJoiner::Source::Silent);
       it = fired.erase(it);
     }
     recordedEarly.erase(recordedEarly.begin(), recordedEarly.lower_bound(queueBase));
@@ -3319,7 +3246,7 @@ struct Stream::Planner {
     Packet::Exposure x{};
     x.cameras = t.cameras;
     x.status = uint8_t(status);
-    publishExposure(t, x, false);
+    publishExposure(t, x, ExposureJoiner::Source::Host);
   }
 
   void onExposure(const Packet::Exposure &x) {
@@ -3339,150 +3266,11 @@ struct Stream::Planner {
     } else {
       return;
     }
-    publishExposure(t, x, true);
+    publishExposure(t, x, ExposureJoiner::Source::Controller);
   }
 
-  void publishExposure(const Trigger &t, const Packet::Exposure &x, bool reported,
-                       bool unrecorded = false) {
-    ExposureRecord rec;
-    rec.id = reported || unrecorded ? x.id : 0;
-    rec.frameId = x.frame_id;
-    rec.cameras = t.cameras;
-    rec.status = Status(x.status);
-    rec.triggerUs = x.t_trigger;
-    rec.releaseUs = x.t_release;
-    rec.triggerNs = x.t_trigger ? s.clock_.toHost(double(x.t_trigger)) : 0;
-    rec.releaseNs = x.t_release ? s.clock_.toHost(double(x.t_release)) : 0;
-    rec.plannedOpenUs = t.openUs;
-    rec.pulseUs = t.pulseUs;
-    rec.maxLateWriteUs = x.max_late_write_us;
-    rec.origin = t.origin;
-    rec.visitId = t.visitId;
-    rec.jumpUs = t.jumpUs;
-    rec.jumpBound = t.jumpBound;
-    rec.strayRad = t.strayRad;
-    rec.requestId = t.requestId;
-    rec.occurrence = t.occurrence;
-    rec.slot = t.slot;
-    rec.program = t.program;
-    rec.skipped = t.skipped;
-    rec.unpaced = t.unpaced && rec.status == Status::Timeout && !unrecorded;
-    rec.unrecorded = unrecorded;
-    if (t.skipped)
-      rec.reason = "deadline";
-    else if (rec.unpaced)
-      rec.reason = "readout";
-    else if (unrecorded)
-      rec.reason = "no record from the controller";
-    rec.calibrationId = t.calibrationId;
-    rec.profile = t.profile;
-    const uint8_t eyes = eyesOf(t.cameras);
-    for (int e = 0; e < 2; e++) {
-      if (!(eyes & (1 << e)))
-        continue;
-      const Packet::EyeStrobe &strobe = x.eyes[e];
-      EyeExposure &eye = rec.eyes[e];
-      eye.present = true;
-      eye.pulseUs = t.pulseUs;
-      eye.riseUs = strobe.strobe_rise;
-      eye.fallUs = strobe.strobe_fall;
-      eye.riseNs = strobe.strobe_rise ? s.clock_.toHost(double(strobe.strobe_rise)) : 0;
-      eye.fallNs = strobe.strobe_fall ? s.clock_.toHost(double(strobe.strobe_fall)) : 0;
-      eye.seqAtRise = strobe.seq_at_rise;
-      eye.seqAtFall = strobe.seq_at_fall;
-      eye.atRise = {strobe.x_rise, strobe.y_rise};
-      eye.atFall = {strobe.x_fall, strobe.y_fall};
-      const uint64_t open = strobe.strobe_rise ? strobe.strobe_rise
-                            : x.t_trigger      ? x.t_trigger
-                                               : t.openUs;
-      const uint64_t close = strobe.strobe_fall ? strobe.strobe_fall
-                             : x.t_release      ? x.t_release
-                                                : t.openUs + t.pulseUs;
-      eye.lagUs = t.lag[e];
-      eye.sweepToleranceD = t.sweepToleranceD[e];
-      eye.reach = t.reach[e];
-      const uint64_t cover = uint64_t(std::ceil(std::max(0.0, peak(t.lag[e]))));
-      const uint64_t from = open - std::min(open, cover);
-      s.journal_->window(e, from, open, close, eye);
-      const double mid = (double(open) + double(close)) / 2 - t.commandLeadUs;
-      std::optional<Reference> ref;
-      uint64_t update = t.update[e];
-      if (t.hasRef[e]) {
-        ref = t.ref[e];
-      } else {
-        for (const RefEntry &r : lanes[e].refs)
-          if (double(r.fromUs) <= mid) {
-            ref = r.ref;
-            update = r.update;
-          }
-      }
-      // A track's centre is bound late: a visit is drawn on the last sample
-      // the lane took up before its window opened.
-      const double bound = t.hasRef[e] ? double(open) - t.commandLeadUs : mid;
-      if (ref && ref->target.kind == Target::Kind::Track)
-        for (const RefEntry &r : lanes[e].refs)
-          if (double(r.fromUs) <= bound && r.ref.target.kind == Target::Kind::Track &&
-              r.ref.target.track.id == ref->target.track.id &&
-              r.ref.target.track.t_ref_us >= ref->target.track.t_ref_us) {
-            ref->target.track = r.ref.target.track;
-            update = r.update;
-          }
-      if (update)
-        eye.trackUpdates.push_back(update);
-      if (ref) {
-        const Lane &lane = *lanes[e].lane;
-        eye.intended = true;
-        eye.intendedVolts = dToVolts(lane.reference(*ref, mid));
-        eye.intendedAngle = lane.config().model.angle(eye.intendedVolts);
-        eye.centerAngle = lane.config().model.angle(dToVolts(lane.reference({ref->target}, mid)));
-        if (ref->target.kind == Target::Kind::Track) {
-          eye.tracked = true;
-          eye.trackDirection = ref->target.track.at(mid);
-          eye.trackAgeUs = mid - double(ref->target.track.t_ref_us);
-          if (const auto it = shiftedFrom.find(update); it != shiftedFrom.end()) {
-            eye.trackShifted = true;
-            eye.trackShift = it->second.at(mid) - eye.trackDirection;
-          }
-        }
-        // Only a lane that inverts its plant puts the mirror on the path; an
-        // uncompensated one's shortfall is in its mirror samples.
-        if (rec.status == Status::Ok && reported && lane.modelled())
-          for (const MirrorSample &m : eye.mirror)
-            if (m.tUs >= open && m.tUs <= close) {
-              // A visit is held to the path it was asked to draw, a scan
-              // edited live to the plan blending between its edits.
-              const Vec2 planned = std::isfinite(m.planned.x) && !t.through && !t.hasRef[e]
-                                       ? m.planned
-                                       : lane.reference(*ref, double(m.tUs) - t.commandLeadUs);
-              const auto angle = [&](Vec2 d) { return lane.config().model.angle(d / D_PER_VOLT); };
-              eye.residualD = std::max(eye.residualD, peak(m.d - planned));
-              eye.residualRad = std::max(eye.residualRad, peak(angle(m.d) - angle(planned)));
-            }
-      }
-      if (rec.status == Status::Ok && reported && strobe.strobe_rise && strobe.strobe_fall &&
-          x.t_trigger && rec.strobe == ExposureRecord::Strobe::Ok) {
-        if (double(strobe.strobe_rise) > double(x.t_trigger) + STROBE_TOLERANCE_US)
-          rec.strobe = ExposureRecord::Strobe::Late;
-        else if (double(strobe.strobe_fall - strobe.strobe_rise) + STROBE_TOLERANCE_US <
-                 double(eye.pulseUs ? eye.pulseUs : t.pulseUs))
-          rec.strobe = ExposureRecord::Strobe::Short;
-        if (rec.strobe != ExposureRecord::Strobe::Ok)
-          rec.reason = "strobe " + std::to_string(int64_t(strobe.strobe_rise) - int64_t(x.t_trigger)) +
-                       " us after the trigger, open " +
-                       std::to_string(int64_t(strobe.strobe_fall) - int64_t(strobe.strobe_rise)) +
-                       " of " + std::to_string(t.pulseUs) + " us";
-      }
-    }
-    if (x.clamped & t.cameras) {
-      rec.offPath = true;
-      rec.reason = "guard";
-    }
-    if (rec.status == Status::Ok && reported && !rec.offPath)
-      for (int e = 0; e < 2; e++)
-        if ((eyes & (1 << e)) && offPlanAt(e, rec.eyes[e], t)) {
-          rec.offPath = true;
-          rec.reason = "lane off its plan inside the window";
-        }
+  void publishExposure(const Trigger &t, const Packet::Exposure &x, ExposureJoiner::Source source) {
+    const ExposureRecord rec = joiner.join(t, x, source, {lanes[0].lane.get(), lanes[1].lane.get()});
     count(t.skipped ? &Metrics::skipped : &Metrics::exposures);
     if (rec.offPath)
       count(&Metrics::offPath);
@@ -3493,7 +3281,7 @@ struct Stream::Planner {
     if (rec.unrecorded)
       count(&Metrics::unrecorded);
     s.exposures_->emit(rec);
-    if (reported && x.t_trigger)
+    if (source == ExposureJoiner::Source::Controller && x.t_trigger)
       publishEvents(rec);
   }
 
