@@ -20,7 +20,8 @@ idle ─ start ─> showing ──> capturing ──> waiting ─ nextPlacement 
 | `stop` | Ends the capture and solves what it has; while solving, ends the solve |
 | `status` | The run as `telemetry.run` has it |
 
-`start` is refused with `no_display`, `not_ready`, `halted`, `busy`, `ambiguous_platform` or `invalid_args`.
+`start` is refused with `no_display`, `not_ready`, `halted`, `busy`, `ambiguous_platform`, `invalid_args`, or
+`unavailable` with the platform's own reason, such as "Not homed".
 
 ## Rules {#rules}
 
@@ -31,6 +32,7 @@ idle ─ start ─> showing ──> capturing ──> waiting ─ nextPlacement 
 - **Rest.** The wide camera starts once its dots move less than 0.05 px from frame to frame, and looks again after the visits: a pose that moved more is left out as `rig_moving`.
 - **Display.** Each picture ends with `target.describe`; a covered or changed display, or a wide frame of another revision, voids the picture, the target is drawn again and the picture is taken again once; a second fault ends the placement.
 - **Detector.** Any other fault, and any fault of a fovea frame, leaves out that eye's visit, or the pose when the wide camera has it.
+- **Reported pose.** After each move the platform's `describe` is stored with the pose, and the pan and tilt in it, where the motor steps really put the platform, are what the solver is given; a platform without them is taken at its word.
 - **Platform.** Any fault of a platform move ends the capture with that fault's code.
 - **Output off.** Nothing is sent, to the mirrors or the platform, until the output is back; a visit it interrupted is done again.
 - **End.** However the capture ends, what it has is solved; `result.ended` names why it ended early, `stopped` for the operator and for a caller that leaves. A pose cut short keeps its pictures.
@@ -42,11 +44,12 @@ idle ─ start ─> showing ──> capturing ──> waiting ─ nextPlacement 
 | | With a platform | Without |
 | --- | --- | --- |
 | Placements | about 1.5 m, about 3 m, then upside down where it stands | 6 poses of the display by hand |
-| Poses of each | 7 × 7 within ±12° pan and ±8.4° tilt and the platform's limits, on 1.2° steps, row by row, the first one again at the end; upside down 3 × 3 | 1 |
+| Poses of each | 7 × 7 within ±12° pan and ±8.4° tilt and the platform's limits, on 1.2° steps, rows walked the same way, the first one again at the end; upside down 3 × 3 | 1 |
 | Visits of each pose | 5 per eye, both eyes at once: the centre, then four points at 0.72 of the panel's half size | the same |
 | At half the exposure | the first, middle and last pose of the first placement | the first pose |
 
-Four full motor steps make 1.2°, so every pose has the same microstep error. Half the exposure shows bloom: `run.bloomPx`
+A pan of 1.2° is whole full motor steps at 3:1, 4.5:1, 6:1 and 9:1, so the poses of a row have the same microstep
+error. The last move to every pose is a pan of 1.2° or more to the right, so backlash is the same everywhere. Half the exposure shows bloom: `run.bloomPx`
 is how far the dots moved, and does not reach the solver. The display upside down turns a panel ripple against the rig.
 
 ## Aim {#aim}
@@ -107,5 +110,5 @@ run cut short still reads. `python3 scripts/rig-solve.py run FILE` solves it aga
 | `run` | baseline, whether a platform carries the rig |
 | `placement`, `target` | the planned poses; what was drawn, and the exposures then |
 | `picture` | role (`wide`, `visit`, `half`, `after`), camera, pose, visit, command (rad), volts, exposure, and the 4 results: time, revision, middle, ids, centroids, sigma, peak |
-| `pose` | whether its pictures count, and the fault |
+| `pose` | whether its pictures count, the fault, the angles asked for, and the platform's answer to `describe`: quaternion, pan and tilt, joints |
 | `result` | the solve |

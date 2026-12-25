@@ -5,7 +5,7 @@
 
 import type { PlatformAngles, PlatformBox } from "@lib/platform";
 
-/** Four full motor steps: every pose then has the same microstep error. */
+/** Whole full motor steps of a pan: the poses of a row then have the same microstep error. */
 export const GRID_STEP_DEG = 1.2;
 /** Beyond it one of the mirrors can no longer look at the display. */
 const REACH: PlatformBox = { pan: [-12, 12], tilt: [-8.4, 8.4] };
@@ -27,10 +27,13 @@ function axis([low, high]: readonly [number, number], [least, most]: readonly [n
   return [...new Set(Array.from({ length: count }, (_, i) => round(from + ((to - from) * i) / (count - 1))))].map(k => k * GRID_STEP_DEG);
 }
 
-/** Rows of constant tilt, each walked against the last, the first pose again at the end. */
+/** The step that ends every move to a pose, always the same way, so that backlash is the same everywhere. */
+export const leadIn = ({ pan, tilt }: PlatformAngles): PlatformAngles => ({ pan: pan - GRID_STEP_DEG, tilt });
+
+/** Rows of constant tilt, all walked the same way, the first pose again at the end. */
 export function poseGrid(limits: PlatformBox | null, side: number): PlatformAngles[] {
-  const pans = axis(limits?.pan ?? REACH.pan, REACH.pan, side), tilts = axis(limits?.tilt ?? REACH.tilt, REACH.tilt, side);
-  const grid = tilts.flatMap((tilt, row) => (row % 2 ? [...pans].reverse() : pans).map(pan => ({ pan, tilt })));
+  const pans = axis(limits ? [limits.pan[0] + GRID_STEP_DEG, limits.pan[1]] : REACH.pan, REACH.pan, side), tilts = axis(limits?.tilt ?? REACH.tilt, REACH.tilt, side);
+  const grid = tilts.flatMap(tilt => pans.map(pan => ({ pan, tilt })));
   return grid.length > 1 ? [...grid, grid[0]!] : grid;
 }
 

@@ -174,6 +174,36 @@ steps, the same motor phase every time) and always arrive from the same side.
 Frontal target at 3 m **[sim]**. The platform is needed for its own geometry: rig lever arm, axis
 offset, distance from the display to the rotation centre.
 
+**A spherical parallel platform fits this model as it is.** Three coaxial cranks turn the rig about
+one fixed point, by heading, pitch and roll in the order of the chain above: the pan axis is the motor
+axis, the tilt axis is square to it and meets it at the centre. So:
+
+| | Two motor axes | One centre |
+| --- | --- | --- |
+| Unknowns | 8 for two lines, 8 for the pulleys | 3 for the centre, 3 for how the rig is mounted |
+| Offset and non-orthogonality of the axes | Measured | 0; a measured value names a wrong geometry or homing offset |
+| Pose prior | 0.3 mrad, roll 0.05 mrad | The reported pose, 0.3 mrad on all three |
+| Pulley term | Of the joint angle | Of each crank angle; not worth its unknowns before a run shows it |
+
+The first solve needs no change. Two follow: the roll prior goes from 0.05 to 0.3 mrad (one constant), and the
+eight axis numbers can become six (about 40 lines in `rig-model.ts` and the oracle, and new golden vectors).
+A commanded roll would add a turn about the centre and its derivatives, about 15 lines more.
+
+**Roll poses are not worth adding.** Eight poses at ±10° of roll in each of two placements tighten every camera
+and mirror quantity just as eight more pan and tilt poses do, within 5 %. Only the centre's height (0.071 to
+0.058 mm) and the mounting (0.39 to 0.29 mrad) gain more **[sim]**. Nothing unobservable becomes observable: the
+panel's own turn already comes from the wide camera.
+
+| One motor step, reference geometry | Crank and heading | Pitch or roll, three cranks each a step at random |
+| --- | --- | --- |
+| Full step at 6:1 (belt stage assumed 2:1) | 0.3° | 0.13° |
+| 1/16 step at 6:1 | 0.33 mrad | 0.15 mrad |
+| Rounding of a pose, rms | 0.055 mrad | 0.044 mrad |
+
+A pan keeps every crank's motor phase, so a row of the grid is on one phase; a tilt turns the cranks by unequal,
+fractional steps, so rows differ. Snapping a pose to whole full steps moves it by at most 0.14° and needs the
+platform to do it.
+
 ## 2.4 Wide camera
 
 ```

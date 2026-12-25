@@ -518,7 +518,7 @@ def backlash(problem, poses, slipped):
         came = {1: [], -1: []}
         for before, p in zip(order, order[1:]):
             step = command[p][axis] - command[before][axis]
-            if abs(step) > 1e-4 and p not in slipped:
+            if abs(step) > 1e-3 and p not in slipped:
                 came[1 if step > 0 else -1].append(poses[p][axis])
         if min(len(v) for v in came.values()) >= 4:
             value = np.mean(came[1]) - np.mean(came[-1]); sigma = math.sqrt(sum(np.var(v) / (len(v) - 1) for v in came.values()))

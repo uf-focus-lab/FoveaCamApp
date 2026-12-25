@@ -80,6 +80,7 @@ The platform is the one connected accessory that offers `moveTo`:
 | `moveTo { pan, tilt }` | go to these angles, resolve at standstill, stop when cancelled; fail with the code `limit` for an angle past the platform's own limit |
 | `limits` (optional) | `{ pan: [min, max], tilt: [min, max] }` |
 | `stop` (optional) | stop now |
+| `describe` (optional) | what it says of itself; `pan` and `tilt` in degrees from the same zero are used by the [calibration run](./calibrate-rig.md) |
 
 Angles are degrees of the platform from its zero. Positive pan turns the rig to its own
 right, positive tilt turns it up. The app only hands angles back to the platform, so a
@@ -104,7 +105,7 @@ when the operator stops the move in the connector popup, `no_ack` after 1 s, `ti
 later and the platform's own codes. The one exception is `limit` while `findLimits` steps
 out: it ends the arm. Samples taken so far stay, and a platform that
 offers `stop` is asked to stop. It does not start with `invalid_args`,
-`no_platform`, `ambiguous_platform`, `busy`, `not_ready`, or `no_box` for a grid before
+`no_platform`, `ambiguous_platform`, `unavailable` with the platform's own reason, `busy`, `not_ready`, or `no_box` for a grid before
 `findLimits`; `sequenceBlocks` in `sequence-plan.ts` is the one place that says when each
 command can run. Leaving CAL ends it. The fit stays with the operator.
 

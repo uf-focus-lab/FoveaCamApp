@@ -13,7 +13,7 @@ import type { Point2d } from "core/Geometry";
 import type { TargetDetectorResult } from "core/Vision";
 import { ConnectorError, connectorError, type SessionConnectors } from "@lib/connector/types";
 import { EYES, type Eye } from "@lib/eyes";
-import type { PlatformAngles } from "@lib/platform";
+import type { PlatformAngles, PlatformReport } from "@lib/platform";
 import type { RigCapture, RigFrame } from "@lib/rig-model";
 import type { RigSolution } from "@lib/rig-solve";
 import { PANEL_DELAY_MS, TARGET_CLEAR, TARGET_DESCRIBE, TARGET_SHOW, wideFrameFault, type ShownTarget, type TargetState } from "@lib/target-display";
@@ -21,7 +21,7 @@ import { layoutTarget, type TargetLayout } from "@lib/target-pattern";
 import type { CommandContext } from "@orchestrator/runtime";
 import { findPlatform, type PlatformLink } from "@orchestrator/platform-link";
 import { aimAt, ownAngle, panelPose, repeats, type Aim, type EyeSteering, type Panel } from "./aim";
-import { capturePlan, DEFAULT_PLACEMENTS, VISIT_POINTS, type PlacementPlan } from "./capture-plan";
+import { capturePlan, DEFAULT_PLACEMENTS, leadIn, VISIT_POINTS, type PlacementPlan } from "./capture-plan";
 import { MAX_PLACEMENTS, NO_RUN, type RigCoverageMap, type RigFault, type RigReading, type RigRun, type RigRunResult, type Role } from "./contract";
 import { averaged, dotsOf, nextExposure, REFRESH_US, RESULTS, rigFrame, shiftBetween, type Exposure, type Look } from "./looks";
 
@@ -371,6 +371,20 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
       if (platform) await whileOn(() => platformStep(platform, () => platform.moveTo(to, signal), signal));
     }
 
+    /** Carries the rig to a pose from the side every pose is reached from. */
+    async function reach(to: PlatformAngles, from: PlatformAngles | undefined): Promise<PlatformReport | null> {
+      if (!platform) return null;
+      if (from?.tilt !== to.tilt || from.pan >= to.pan) await carry(leadIn(to));
+      await carry(to);
+      try {
+        return await platform.describe(signal);
+      } catch (error) {
+        if (signal.aborted) throw error;
+        count(connectorError(error));
+        return null;
+      }
+    }
+
     async function pointAndLook(to: Record<Eye, Point2d>, eyes: readonly Eye[], pictures: (after: bigint) => Promise<void>): Promise<void> {
       await whileOn(async () => {
         await rig.point(volts = to, signal);
@@ -451,7 +465,9 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
       error[eye] = { x: own.x - said.x, y: own.y - said.y };
     }
 
-    async function capturePose({ pan, tilt }: PlatformAngles, bloom: boolean): Promise<boolean> {
+    async function capturePose(asked: PlatformAngles, stands: PlatformReport | null, bloom: boolean): Promise<boolean> {
+      // Where the motor steps put it, when it tells.
+      const { pan, tilt } = { ...asked, ...(Number.isFinite(stands?.pan) && Number.isFinite(stands?.tilt) && { pan: stands!.pan!, tilt: stands!.tilt! }) };
       const command: [number, number] = [pan * RAD, tilt * RAD], own = { command, visit: -1, volts: null };
       const frames: RigFrame[] = [];
       const add = (camera: Role, taken: Look, at: { visit: number; volts: [number, number] | null }) => {
@@ -492,7 +508,7 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
       } finally {
         // A pose cut short keeps what it has.
         const complete = frames.length > 1;
-        write({ kind: "pose", pose, used: complete, fault: used });
+        write({ kind: "pose", pose, used: complete, fault: used, asked, platform: stands });
         if (complete) {
           take({ half: halfPanel(), scale: shown.spec.scale }, frames);
           captured.poses++;
@@ -578,8 +594,7 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
         report({ phase: "capturing" });
         for (const [i, at] of plan.poses.entries()) {
           report({ pose: { index: i + 1, of: plan.poses.length } });
-          await carry(at);
-          await capturePose(at, plan.bloom.includes(i));
+          await capturePose(at, await reach(at, plan.poses[i - 1]), plan.bloom.includes(i));
         }
         // Level again, so that the operator sees where the rig looks.
         await carry(HOME);

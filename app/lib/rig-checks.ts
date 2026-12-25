@@ -122,7 +122,7 @@ export function backlashOf(problem: Problem, state: State, slipped: readonly num
     const below: number[] = [], above: number[] = [], command = (b: number) => problem.frames[problem.blocks[b]!.frames[0]!]!.command[axis];
     for (let b = 1; b < problem.blocks.length; b++) {
       const step = command(b) - command(b - 1);
-      if (abs(step) > 1e-4 && !slipped.includes(problem.blocks[b]!.pose)) (step > 0 ? below : above).push(state.own[b]![axis]!);
+      if (abs(step) > 1e-3 && !slipped.includes(problem.blocks[b]!.pose)) (step > 0 ? below : above).push(state.own[b]![axis]!);
     }
     if (min(below.length, above.length) < 4) continue;
     const value = mean(below) - mean(above);

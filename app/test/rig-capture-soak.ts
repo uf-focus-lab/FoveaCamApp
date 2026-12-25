@@ -4,7 +4,7 @@
 //   ../node_modules/.bin/vitest run -c vitest.soak.config.ts test/rig-capture-soak.ts
 // RIG_CAPTURE_DIR keeps the evidence, for scripts/rig-solve.py run.
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, it } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,9 +30,13 @@ const PLANS: Record<string, { options: HarnessOptions; placements: number }> = {
 };
 
 describe("a whole run", () => {
-  it.concurrent.for(Object.entries(PLANS))("%s", { timeout: 3_600_000 }, async ([name, { options, placements }]) => {
+  it.concurrent.for(Object.entries(PLANS))("%s", { timeout: 3_600_000 }, async ([name, { options, placements }], { expect }) => {
     const log = createEvidenceLog(join(folder, name.replaceAll(" ", "-")));
-    const { sequence, sim, x, previewMs } = captureHarness({ ...options, log, painter: pool.painter, solver: terms => createRigSolver(terms, solverFile) });
+    const previewMs: number[] = [];
+    const { sequence, sim, x } = captureHarness({ ...options, log, painter: pool.painter, solver: terms => {
+      const solver = createRigSolver(terms, solverFile);
+      return { ...solver, async add(pose) { const started = performance.now(), got = await solver.add(pose); previewMs.push(performance.now() - started); return got; } };
+    } });
     const result = await sequence.start({ placements }), found = recovered(result.reading, x);
     const { reading: _, ...summary } = result;
     console.log(`${name}: ${JSON.stringify(summary)}\nfaults ${JSON.stringify(sequence.state.faults)}, bloom ${JSON.stringify(sequence.state.bloomPx)}, dots ${JSON.stringify(sequence.state.dots)}, `

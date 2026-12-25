@@ -55,8 +55,14 @@ describe("a run with a platform", () => {
     expect(result).toMatchObject({ placements: 3, poses: 30, ended: null, faults: [] });
     expect(phases(runs)).toEqual(["showing", "capturing", "waiting", "showing", "capturing", "waiting", "showing", "capturing", "solving", "idle"]);
     expect(runs.filter(r => r.phase === "waiting").map(r => r.next)).toContain("turn_display");
-    expect(sim.moves).toHaveLength(36);
+    // A lead-in before each row and before the first pose again; home before and after.
+    expect(sim.moves).toHaveLength(3 * (10 + 4 + 2));
     expect(sim.moves.filter(m => m === "0.0,0.0")).toHaveLength(6 + 3);
+    for (const [i, move] of sim.moves.entries()) if (move !== "0.0,0.0" && move !== sim.moves[1]) {
+      const [[pan, tilt], [last, row]] = [move, sim.moves[i - 1]!].map(m => m.split(",").map(Number)) as [[number, number], [number, number]];
+      expect(row !== tilt || pan > last, `${sim.moves[i - 1]} -> ${move}`).toBe(true);
+    }
+    expect(lines.filter(l => l.kind === "pose").every(l => (l.platform as { homed: boolean }).homed)).toBe(true);
     expect(sim.closed).toBe(1);
     expect(lines.filter(l => l.role === "half")).toHaveLength(9);
     // Drawn for 3 m, then for where it stands.
@@ -120,8 +126,20 @@ describe("a run with a platform", () => {
     expect([sim.closed, sim.moves.at(-1), sequence.active]).toEqual([1, "stop", false]);
   }, 30_000);
 
+  it("solves with where the motor steps put the platform, and refuses one that cannot move", async () => {
+    const { sequence, sim, lines } = harness();
+    await sequence.start({ placements: 1, side: 2 });
+    const [asked, wide] = [lines.find(l => l.kind === "pose")!.asked, lines.find(l => l.role === "wide")!.command] as [{ tilt: number }, number[]];
+    const off = Math.abs(wide[1]! * 180 / Math.PI - asked.tilt);
+    expect(asked.tilt).toBeCloseTo(-8.4, 9);
+    expect(off).toBeLessThan(0.0094);
+    const platform = sim.fake.connectors.peers().find(p => p.peer === "platform")!;
+    platform.list.find(c => c.name === "moveTo")!.unavailable = "Not homed";
+    await expect(async () => sequence.start({ placements: 1 })).rejects.toMatchObject({ code: "unavailable", message: "platform: Not homed" });
+  }, 30_000);
+
   it("ends with the platform's own fault", async () => {
-    const { sequence } = harness({ before: (_, sim) => { if (sim.moves.length === 6) sim.platformFault = new ConnectorError("stall", "A motor stalled."); } });
+    const { sequence } = harness({ before: (_, sim) => { if (sim.moves.length === 7) sim.platformFault = new ConnectorError("stall", "A motor stalled."); } });
     const result = await sequence.start({ side: 3 });
     expect(result.ended).toEqual({ code: "stall", message: "A motor stalled." });
     expect(result.poses).toBeGreaterThan(1);

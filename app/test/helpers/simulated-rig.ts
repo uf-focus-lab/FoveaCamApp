@@ -137,7 +137,7 @@ export function simulateRig({ x, inForce = {}, platform, seed = 1, painter = pai
   for (const [name, by] of Object.entries(inForce)) wrong[names.indexOf(name)]! += by;
   const records = toRecords(wrong);
   let clock = 1_000_000_000n, expected: TargetLayout | null = null, glass: TargetSpec | null = null, level = 1, revision = 0;
-  let joint = [0, 0], command: [number, number] = [0, 0], play = POSE_SIGMA.map(s => normal() * s);
+  let stands = { pan: 0, tilt: 0 }, joint = [0, 0], command: [number, number] = [0, 0], play = POSE_SIGMA.map(s => normal() * s);
   let volts: Record<Eye, Point2d> = { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } }, shake: Record<Eye, number[]> = { L: [0, 0], R: [0, 0] };
   const cache = new Map<string, Promise<TargetDetection[]>>(), served = new Map<string, number>(), index: Record<Role, number> = { C: 0, L: 0, R: 0 };
 
@@ -147,12 +147,14 @@ export function simulateRig({ x, inForce = {}, platform, seed = 1, painter = pai
       moveTo({ pan, tilt }: { pan: number; tilt: number }) {
         if (sim.platformFault) throw sim.platformFault;
         command = [pan * RAD, tilt * RAD];
-        joint = [command[0] + sim.lost, command[1]];
+        stands = { pan: stepped(pan), tilt: stepped(tilt) };
+        joint = [stands.pan * RAD + sim.lost, stands.tilt * RAD];
         play = POSE_SIGMA.map(s => normal() * s);
         clock += 1_500_000_000n;
         sim.moves.push(`${pan.toFixed(1)},${tilt.toFixed(1)}`);
       },
       limits: () => ({ pan: [-45, 45], tilt: [-30, 30] }),
+      describe: () => ({ kind: "pan-tilt", state: "ready", homed: true, ...stands, quaternion: [1, 0, 0, 0], joints: [0, 0, 0] }),
       stop: () => { sim.moves.push("stop"); },
     } }),
   });
@@ -233,6 +235,8 @@ export function simulateRig({ x, inForce = {}, platform, seed = 1, painter = pai
   return sim;
 }
 
+/** Whole microsteps, degrees. */
+const stepped = (angle: number) => Math.round(angle / 0.01875) * 0.01875;
 /** One full motor step. */
 export const LOST_STEP = FULL_STEP;
 
