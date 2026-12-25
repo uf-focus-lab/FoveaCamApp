@@ -129,7 +129,7 @@ async function open({ intrinsic = true } = {}) {
   const eye = { V2A: linear(0.001), A2V: linear(1000), A2H: UPRIGHT };
   ctl.triple = {
     leases: { L: lease("L"), C: lease("C"), R: lease("R") },
-    inputs: { LE: eye, RE: eye, CI: { undistort: null }, config: {} },
+    inputs: { LE: eye, RE: eye, CI: { undistort: null }, config: { ...ctl.records.abc } },
     configPath: ["triples", "abc"],
     undistort: intrinsic ? {
       calibration: {}, focal: { x: F, y: F },
