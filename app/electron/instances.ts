@@ -191,6 +191,7 @@ export function createInstances(deps: InstanceDeps) {
   // with an app's exclusive acquisition. Restarted if it dies; killed at quit.
   let probe: Electron.UtilityProcess | null = null;
   let probeQuitting = false;
+  let probedCameras: ProbeCamera[] | null = null;
   function spawnProbe(): void {
     if (probe || probeQuitting) return;
     const probeProc = utilityProcess.fork(path.join(dir, "probe.js"), [], {
@@ -202,7 +203,7 @@ export function createInstances(deps: InstanceDeps) {
     probeProc.on("message", (data: unknown) => {
       if (isStoreClientMessage(data)) return probeStore.handleMessage(data);
       const msg = data as { type?: string; cameras?: ProbeCamera[] };
-      if (msg?.type === "probe:cameras") broadcast("probe:cameras", msg.cameras ?? []);
+      if (msg?.type === "probe:cameras") broadcast("probe:cameras", probedCameras = msg.cameras ?? []);
     });
     probeProc.on("exit", (code) => {
       probe = null;
@@ -300,5 +301,5 @@ export function createInstances(deps: InstanceDeps) {
     event.sender.postMessage("orchestrator:port", null, [port2]);
   });
 
-  return { registry, drainSessions, spawnProbe, killProbe };
+  return { registry, drainSessions, spawnProbe, killProbe, probedCameras: () => probedCameras };
 }

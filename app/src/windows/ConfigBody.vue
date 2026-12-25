@@ -67,7 +67,7 @@ import {
 } from "@lib/calibration-overlay";
 import CalibrationVisualizer from "../components/CalibrationVisualizer.vue";
 import ControllerCalibration from "./ControllerCalibration.vue";
-import type { ProbeCamera } from "@lib/orchestrator/probe";
+import { useProbeCameras } from "../composables/useProbeCameras";
 import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
 import { faArrowsRotate, faChevronDown } from "./icons";
 import {
@@ -156,7 +156,7 @@ void checkSaveDir();
 
 // ---- Known cameras (friendly names) ----------------------------------------
 const cameras = ref<KnownCamera[]>([]);
-let disposeProbe: (() => void) | null = null;
+const probed = useProbeCameras();
 
 // ---- Calibration data enumeration ------------------------------------------
 const calStore: CalStore = {
@@ -642,21 +642,19 @@ function toggleOverlay(rec: CalibrationRecord): void {
 }
 
 onMounted(async () => {
-  disposeProbe = window.foveaBridge.onProbeCameras((list: ProbeCamera[]) => {
-    cameras.value = list;
-    // Re-resolve friendly names when the known cameras change.
+  // Re-resolve friendly names when the known cameras change.
+  watch(probed, (list) => {
+    cameras.value = list ?? [];
     void refresh();
-  });
+  }, { immediate: true });
   try {
     teleStatus.value = await window.foveaBridge.getTeleCanvasStatus();
   } catch {
     /* keep idle default */
   }
   disposeTele = window.foveaBridge.onTeleCanvasStatus((s) => (teleStatus.value = s));
-  void refresh();
 });
 onUnmounted(() => {
-  disposeProbe?.();
   disposeTele?.();
 });
 </script>

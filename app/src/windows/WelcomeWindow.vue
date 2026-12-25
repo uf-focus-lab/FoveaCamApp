@@ -12,8 +12,9 @@ You may find the full license in project root directory.
   spec: docs/spec/application/windows.md#window-manager
 -->
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
-import { sortedCameras, welcomeStatus, type ProbeCamera } from "@lib/orchestrator/probe";
+import { computed, ref, shallowRef, watch } from "vue";
+import { sortedCameras, welcomeStatus } from "@lib/orchestrator/probe";
+import { useProbeCameras } from "../composables/useProbeCameras";
 import Store from "@lib/store";
 import { connectedTripleHash } from "@lib/calibration-data";
 import { resolveNickname } from "@lib/calibration-records";
@@ -39,16 +40,9 @@ const titleBarHeight = ref(0);
 
 // Live camera list from the enumerate-only probe (main → onProbeCameras). No
 // orchestrator connection, no camera lease — just the plain enumerated list.
-const cameras = ref<ProbeCamera[]>([]);
-const probing = ref(false);
-let disposeProbe: (() => void) | null = null;
-onMounted(() => {
-  disposeProbe = window.foveaBridge.onProbeCameras((list) => {
-    cameras.value = list;
-    probing.value = true; // first snapshot arrived — the probe is answering
-  });
-});
-onUnmounted(() => disposeProbe?.());
+const probed = useProbeCameras();
+const cameras = computed(() => probed.value ?? []);
+const probing = computed(() => probed.value !== null);
 
 const status = computed(() => welcomeStatus(cameras.value, probing.value));
 const connected = computed(() => probing.value && cameras.value.length > 0);

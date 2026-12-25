@@ -63,6 +63,8 @@ export const bridgeInvokes = {
   revealCrashFile: "crash:reveal",
   /** Save dialog for an export; the chosen path, or null when cancelled. */
   showExportSaveDialog: "export:save-dialog",
+  /** The probe's current list, null before its first. Subscribe to `onProbeCameras` before awaiting this seed. */
+  getProbeCameras: "probe:cameras",
   /** Subscribe to `onAppSessionActive` before awaiting this seed. */
   getAppSessionActive: "app-session:active",
   /** Read a document and subscribe this window to its changes (`Store.open`). */
@@ -179,6 +181,7 @@ export interface InvokeChannels {
   "telecanvas:get-status": { args: []; ret: TeleCanvasStatus };
   "telecanvas:get-target": { args: []; ret: TeleCanvasTarget };
   "export:save-dialog": { args: [defaultName: string, ext: string]; ret: string | null };
+  "probe:cameras": { args: []; ret: ProbeCamera[] | null };
   "app-session:active": { args: []; ret: boolean };
   "store:read": { args: [path: string[], fallback: string]; ret: string };
   "store:read-once": { args: [path: string[], fallback: string]; ret: string };

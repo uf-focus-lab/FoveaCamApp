@@ -143,7 +143,8 @@ session graph. Main PAUSES it while a hardware app instance is alive (Aravis is 
 exclusive) and RESUMES it back at the Welcome screen.
 
 It posts the first enumeration after start or resume, even an empty one, so Welcome can tell
-"probed, none" from "not probed yet"; after that it posts only on a change.
+"probed, none" from "not probed yet"; after that it posts only on a change. Main keeps the
+last list: a window that subscribes later starts from it (`useProbeCameras`).
 
 ## Diagnostics (report / span) {#diagnostics}
 

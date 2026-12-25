@@ -193,6 +193,7 @@ const instances: ReturnType<typeof createInstances> = createInstances({
 });
 const { registry } = instances;
 handle("app-session:active", () => registry.hardwareAlive());
+handle("probe:cameras", instances.probedCameras);
 const viewers = createViewers({ dir: DIR, data: DATA, shuttingDown: () => shuttingDown });
 const telecanvas = createTeleCanvasService({ dir: DIR, storeMain });
 const updates = createUpdateCheck({ storeMain });
