@@ -91,6 +91,8 @@ export interface CaptureSequenceDeps {
   solver(rig: Pick<RigCapture, "half" | "scale" | "baselineMm" | "platform">): RigSolver;
   evidence(): Promise<EvidenceLog>;
   publish(run: RigRun): void;
+  /** The dots of a picture as x, y, x, y …; none once the camera looks elsewhere. */
+  seen?(camera: Role, dots: readonly Point2d[]): void;
   sleep(ms: number, signal: AbortSignal): Promise<void>;
 }
 
@@ -179,6 +181,7 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
         placements: state.placement.of, side: options.side });
       const capture = createPlacement({ rig, platform, signal, write, captured, take(shown, frames) {
         const { half, scale } = shown;
+        if (!here.solver) report({ scale });
         const solver = here.solver ??= deps.solver({ half, scale, baselineMm: rig!.baselineMm, platform: !!platform });
         previews = previews.then(() => solver.add(frames)).then(got => got && report({ preview: got.reading, coverage: got.coverage }))
           .catch(error => count(connectorError(error)));
@@ -281,7 +284,7 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
       if ((panelSize ||= size) !== size) throw new RunFault("display_changed", "The display has another size than at the start of the run.");
       rig.setLayout(layout);
       readyAt = rig.now() + BigInt(PANEL_DELAY_MS) * 1_000_000n;
-      report({ warnings: shown.warnings });
+      report({ warnings: shown.warnings, targetDots: layout.dots.length });
       const { columns, rows, cell, dot } = layout;
       write({ kind: "target", spec: shown.spec, columns, rows, cell, dot, level, method: shown.method, warnings: shown.warnings, exposures });
     }
@@ -331,6 +334,7 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
       const taken = averaged(results, layout);
       if (!taken.dots.size) throw detectorFault("too_few_dots", camera);
       report({ dots: { ...state.dots, [camera]: taken.dots.size } });
+      deps.seen?.(camera, [...taken.dots.values()]);
       return taken;
     }
 
@@ -368,7 +372,9 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
     }
 
     async function carry(to: PlatformAngles): Promise<void> {
-      if (platform) await whileOn(() => platformStep(platform, () => platform.moveTo(to, signal), signal));
+      if (!platform) return;
+      for (const role of ROLES) deps.seen?.(role, []);
+      await whileOn(() => platformStep(platform, () => platform.moveTo(to, signal), signal));
     }
 
     /** Carries the rig to a pose from the side every pose is reached from. */
@@ -387,6 +393,7 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
 
     async function pointAndLook(to: Record<Eye, Point2d>, eyes: readonly Eye[], pictures: (after: bigint) => Promise<void>): Promise<void> {
       await whileOn(async () => {
+        for (const eye of eyes) deps.seen?.(eye, []);
         await rig.point(volts = to, signal);
         await pictures(rig.now());
         if (!rig.steerable()) throw new ConnectorError("halted", "The mirror output was switched off.");
@@ -615,7 +622,7 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
     get state() {
       return state;
     },
-    /** The last solve in full. Nothing writes it to a calibration yet. */
+    /** The last solve in full. */
     get solution() {
       return solution;
     },

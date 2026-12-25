@@ -10,11 +10,13 @@
 
 import { cmd, defineContract } from "@lib/orchestrator/protocol";
 import type { StatusView } from "@lib/motion-status";
+import type { ScaleSource } from "@lib/target-pattern";
 
 export type RigFault = { code: string; message: string };
 export type Role = "C" | "L" | "R";
 export type Progress = { index: number; of: number };
-export type RigVerdictName = "pinned" | "weak" | "unobservable";
+/** `inconsistent`: parts of the capture disagree on it by more than chance. */
+export type RigVerdictName = "pinned" | "weak" | "inconsistent" | "unobservable";
 export type RigQuantity = { name: string; value: number; sigma: number; tolerance: number; verdict: RigVerdictName };
 
 /** What the run knows so far, or knows in the end. mm, px and rad. */
@@ -68,6 +70,10 @@ export type RigRun = {
   next: "move_display" | "turn_display" | "tilt_display" | null;
   /** In the last picture of each camera. */
   dots: { C: number | null; L: number | null; R: number | null };
+  /** Dots of the whole target; null before it is drawn. */
+  targetDots: number | null;
+  /** What sets the millimetres; null before the first pose. */
+  scale: ScaleSource | null;
   exposureUs: { C: number | null; L: number | null; R: number | null };
   /** How far the dots move at half the exposure, px. */
   bloomPx: { C: number | null; L: number | null; R: number | null };
@@ -86,11 +92,33 @@ export type RigRun = {
 export const NO_RUN: RigRun = Object.freeze({
   phase: "idle", halted: false, platform: null,
   placement: { index: 0, of: 0 }, pose: { index: 0, of: 0 }, visit: { index: 0, of: 0 }, next: null,
-  dots: { C: null, L: null, R: null }, exposureUs: { C: null, L: null, R: null }, bloomPx: { C: null, L: null, R: null },
+  dots: { C: null, L: null, R: null }, targetDots: null, scale: null, exposureUs: { C: null, L: null, R: null }, bloomPx: { C: null, L: null, R: null },
   preview: null, coverage: null, faults: {}, lastFault: null, warnings: [], result: null, evidence: null,
 });
 
 export const MAX_PLACEMENTS = 12;
+
+/** The dots of each camera's last picture as x, y, x, y …, px of its raw frame; empty once it looks elsewhere. */
+export type RigSeen = { [role in Role]: number[] };
+export const NONE_SEEN: RigSeen = Object.freeze({ C: [], L: [], R: [] });
+
+/** The accessory that carries the rig. `unavailable`: `reason` is its own, such as "Not homed". */
+export type RigPlatform = { state: "absent" | "ready" | "unavailable" | "ambiguous"; name: string; reason: string };
+export const NO_PLATFORM: RigPlatform = Object.freeze({ state: "absent", name: "", reason: "" });
+
+/** One saved number and what Apply makes of it. Lens: px; `baseline`: mm; `<eye>.zoom`; `<eye>.drift.x|y`: rad;
+ *  `<eye>.pointing`: rad, what the records miss the solved model by, rms at 3 m. */
+export type RigChange = { name: string; from: number | null; to: number; writes: boolean };
+/** What `apply` would write after a solve. */
+export type RigApply = {
+  changes: RigChange[];
+  /** The lens and the eyes are one record set; these quantities of it are not pinned, so all of it stays. */
+  held: string[];
+  /** Why `apply` writes nothing at all; null when it writes something. */
+  fault: RigFault | null;
+  /** `pending`: the controller takes its copy when the drivers go off. `local`: the controller has no copy. */
+  applied: "saved" | "pending" | "local" | null;
+};
 
 export const calibrateRig = defineContract({
   state: {
@@ -102,7 +130,11 @@ export const calibrateRig = defineContract({
     motion_status: null as StatusView | null,
     /** Why `start` would be refused; null when it would run. */
     blocked: null as RigFault | null,
+    platform: NO_PLATFORM as RigPlatform,
     run: NO_RUN as RigRun,
+    seen: NONE_SEEN as RigSeen,
+    /** Null before a solve. */
+    apply: null as RigApply | null,
   },
   frames: [] as const,
   commands: {
@@ -113,5 +145,9 @@ export const calibrateRig = defineContract({
     /** The display stands where the run may go on. */
     nextPlacement: cmd(),
     status: cmd<void, RigRun>(),
+    /** Writes what `telemetry.apply` marks. Fails with `nothing_solved`, `busy`, `solve_diverged`, `nothing_pinned` or `already_applied`. */
+    apply: cmd<void, RigApply>(),
   },
 });
+
+export type CalibrateRigContract = typeof calibrateRig;

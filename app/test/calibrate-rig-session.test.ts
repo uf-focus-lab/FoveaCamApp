@@ -21,7 +21,8 @@ import { createEndpointPair, flush } from "./fake-endpoint";
 type P = { x: number; y: number };
 const ctl = vi.hoisted(() => ({ triple: null as unknown, folder: "", sim: null as unknown as ReturnType<typeof import("./helpers/capture-harness").captureHarness>["sim"], serials: {} as Record<string, string> }));
 
-vi.mock("@orchestrator/calibration", () => ({
+vi.mock("@orchestrator/calibration", async (orig) => ({
+  ...(await orig<object>()),
   acquireTriple: async () => ctl.triple,
   loadMotionCalibration: async () => ({ calibration: { id: "steering" }, dispose: () => {} }),
 }));
@@ -74,8 +75,9 @@ async function open() {
   const lease = (role: Role) => ({ camera: cameras[role], reconfigure: async (change: () => void) => change(), release: () => {} });
   ctl.triple = {
     leases: { L: lease("L"), C: lease("C"), R: lease("R") }, configPath: ["triples", "abc"], baselineMm,
+    inputs: { config: {} }, magnification: { L: null, R: null },
     conv: { A2V: { L: steering.L.toVolts, R: steering.R.toVolts }, V2A: { L: steering.L.toAngle, R: steering.R.toAngle } },
-    undistort: { angular: (pts: P[]) => pts.map(p => { const t = direction(p); return { x: Math.atan(t.x), y: Math.atan(t.y) }; }) },
+    undistort: { calibration: undefined, angular: (pts: P[]) => pts.map(p => { const t = direction(p); return { x: Math.atan(t.x), y: Math.atan(t.y) }; }) },
   };
   const session = calibrateRigSession(), [a, b] = createEndpointPair(), server = new Channel(a), client = new Channel(b);
   const listeners: (() => void)[] = [], { connectors } = sim.fake;
@@ -111,6 +113,10 @@ describe("the calibrate-rig session", () => {
     expect(h.sent.length).toBeGreaterThanOrEqual(6);
     expect(h.cameras.L).toMatchObject({ exposure: 8_000, exposure_auto: "Continuous", frame_rate: 40, gain: 5, gain_auto: "Continuous" });
     expect(recordedCameraSettings("L")).toBeUndefined();
+    // One facing display does not tell the lens from the distance.
+    await vi.waitFor(() => expect(h.tele.apply).toMatchObject({ applied: null, held: expect.arrayContaining(["wide.f"]) }));
+    expect((h.tele.seen as { C: number[] }).C.length).toBe(2 * (h.tele.run as RigRun).dots.C!);
+    expect(h.listed()).not.toHaveProperty("apply");
     const { evidence } = await h.call("status") as RigRun;
     const lines = gunzipSync(readFileSync(evidence!.path)).toString().trim().split("\n").map(line => JSON.parse(line));
     expect(evidence!.bytes).toBe(readFileSync(evidence!.path).length);

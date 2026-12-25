@@ -9,7 +9,7 @@
 // spec: docs/spec/application/calibrate-rig.md
 
 import type { Point2d } from "core/Geometry";
-import { ConnectorError, TARGET_PROVIDER } from "@lib/connector/types";
+import { ConnectorError, connectorError, TARGET_PROVIDER } from "@lib/connector/types";
 import { resolveBaseline } from "@lib/calibration-data";
 import { EYES, type Eye } from "@lib/eyes";
 import type { StatusView } from "@lib/motion-status";
@@ -19,12 +19,14 @@ import { modelledVolts, motionNode } from "@orchestrator/motion-node";
 import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import type { ServerSession } from "@orchestrator/runtime";
+import { findPlatform } from "@orchestrator/platform-link";
 import { newSaveFolder } from "@orchestrator/save-directory";
 import { hostNowNs } from "@orchestrator/time-align";
 import { openTriple } from "@orchestrator/triple-app";
 import { until } from "@orchestrator/until";
+import { applicationOf, type RigApplication } from "./apply";
 import { createCaptureSequence, type CaptureRig } from "./capture-sequence";
-import { calibrateRig, type RigFault, type Role } from "./contract";
+import { calibrateRig, NO_PLATFORM, NONE_SEEN, type RigFault, type RigPlatform, type RigRun, type RigSeen, type Role } from "./contract";
 import { createDetectorFeed, type DetectorFeed } from "./detector-feed";
 import { createEvidenceLog } from "./evidence";
 import { createRigSolver } from "./rig-solver";
@@ -38,11 +40,13 @@ const SETTLED_V = 0.05, SETTLED_MS = 120, SETTLE_TIMEOUT_MS = 3_000;
 const RANGE_MARGIN = 0.98;
 const HALTED = "The mirror output is switched off.";
 
-function startBlock(t: { ready: boolean; display: boolean; motion_status: StatusView | null; running: boolean }): RigFault | null {
+function startBlock(t: { ready: boolean; display: boolean; platform: RigPlatform; motion_status: StatusView | null; running: boolean }): RigFault | null {
   if (t.running) return { code: "busy", message: "A run is in progress." };
   if (!t.ready) return { code: "not_ready", message: "The app is not ready." };
   if (!t.display) return { code: "no_display", message: "No TeleCanvas display is connected." };
   if (t.motion_status?.kind === "halted") return { code: "halted", message: HALTED };
+  if (t.platform.state === "unavailable") return { code: "unavailable", message: `${t.platform.name}: ${t.platform.reason}` };
+  if (t.platform.state === "ambiguous") return { code: "ambiguous_platform", message: t.platform.reason };
   return null;
 }
 
@@ -54,15 +58,42 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
     const motionStatus = createLeaseStatus("calibrate-rig", (motion_status) => { s.telemetry({ motion_status }); judge(); });
 
     const display = () => s.connectors.peers().some(p => p.peer === TARGET_PROVIDER && p.list.some(c => c.name === "show" && c.unavailable === null));
-    const blocked = (running = sequence.active) =>
-      startBlock({ ready: !!session?.aimable && !!triple?.undistort, display: display(), motion_status: motionStatus.current(), running });
+    const platform = (): RigPlatform => {
+      try {
+        return { state: "ready", name: findPlatform(() => s.connectors).name, reason: "" };
+      } catch (error) {
+        const { code, message } = connectorError(error);
+        if (code === "no_platform") return NO_PLATFORM;
+        if (code === "ambiguous_platform") return { state: "ambiguous", name: "", reason: message };
+        const [name, ...reason] = message.split(": ");
+        return { state: "unavailable", name: name!, reason: reason.join(": ") };
+      }
+    };
+    const blocked = (running = sequence.active || applying) =>
+      startBlock({ ready: !!session?.aimable && !!triple?.undistort, display: display(), platform: platform(), motion_status: motionStatus.current(), running });
     let last = "";
     const judge = () => {
-      const now = blocked(), key = JSON.stringify(now);
+      const now = { blocked: blocked(), platform: platform() }, key = JSON.stringify(now);
       if (key === last) return;
       last = key;
-      s.telemetry({ ready: now?.code !== "not_ready", blocked: now });
+      s.telemetry({ ready: now.blocked?.code !== "not_ready", ...now });
     };
+
+    let seen: RigSeen = NONE_SEEN;
+    let application: RigApplication | null = null, applying = false, compared: RigRun["result"] = null;
+    /** Compares each solve with the saved calibration once. */
+    async function compare({ result, scale }: RigRun): Promise<void> {
+      if (result === compared) return;
+      compared = result;
+      application = null;
+      s.telemetry({ apply: null });
+      const { solution } = sequence;
+      if (!result || !solution || !scale || !triple) return;
+      const next = await applicationOf(solution, scale, triple);
+      if (compared !== result) return;
+      application = next;
+      s.telemetry({ apply: next.view });
+    }
 
     const sequence = createCaptureSequence({
       connectors: () => s.connectors,
@@ -70,16 +101,21 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
       open: openRig,
       solver: createRigSolver,
       evidence: async () => createEvidenceLog(await newSaveFolder("calibrate-rig")),
-      publish(run) { s.telemetry({ run }); judge(); },
+      publish(run) {
+        s.telemetry({ run });
+        judge();
+        compare(run).catch(error => s.fail(`The result cannot be compared with the saved calibration: ${connectorError(error).message}`));
+      },
+      seen(camera, dots) {
+        seen = { ...seen, [camera]: dots.flatMap(({ x, y }) => [Math.round(x), Math.round(y)]) };
+        s.telemetry({ seen });
+      },
       sleep: (ms, signal) => new Promise((resolve, reject) => {
         const end = () => { clearTimeout(timer); reject(signal.reason); }, timer = setTimeout(() => { signal.removeEventListener("abort", end); resolve(); }, ms);
         if (signal.aborted) end();
         else signal.addEventListener("abort", end, { once: true });
       }),
     });
-    // SEAM: Apply. `sequence.solution` holds the last solve in full; writing it as Camera, Steering
-    // and Rig records (`toRecords`, lib/rig-records.ts) is a command of its own and does not exist yet.
-
     async function openRig(): Promise<CaptureRig> {
       const t = triple!, held = session!, undistort = t.undistort!, { leases } = t, limits = held.lease.limits();
       if (!limits) throw new ConnectorError("not_ready", "The mirrors' voltage range is unknown.");
@@ -169,7 +205,9 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
       idle() {
         sequence.reset();
         last = "";
-        s.resetTelemetry(["ready", "blocked", "run"]);
+        seen = NONE_SEEN;
+        application = compared = null;
+        s.resetTelemetry(["ready", "blocked", "platform", "run", "seen", "apply"]);
         motionStatus.set(null);
       },
       commands: {
@@ -177,9 +215,24 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
         stop: () => sequence.stop(),
         async nextPlacement() { sequence.nextPlacement(); },
         async status() { return sequence.state; },
+        async apply() {
+          if (sequence.active || applying) throw new ConnectorError("busy", "A run is in progress.");
+          if (!application) throw new ConnectorError("nothing_solved", "There is no result to save.");
+          applying = true;
+          judge();
+          try {
+            const view = await application.write();
+            s.telemetry({ apply: view });
+            return view;
+          } finally {
+            applying = false;
+            judge();
+          }
+        },
       },
       moves: ["start"],
       expose(_state, telemetry) {
+        // `apply` changes how every app steers, so only the app itself offers it.
         return {
           start: telemetry.ready ? telemetry.blocked?.message ?? null : "The app is not ready.",
           stop: null,
@@ -187,7 +240,7 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
           status: null,
         };
       },
-      busy: () => (sequence.active ? "calibration run in progress" : null),
+      busy: () => (sequence.active ? "calibration run in progress" : applying ? "calibration being saved" : null),
     };
   });
 }

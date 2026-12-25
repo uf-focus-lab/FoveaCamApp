@@ -9,7 +9,9 @@
 // `to_records` of scripts/rig-solve.py.
 // spec: docs/proposals/unified-calibration.md (7.1-7.4)
 
+import type { ExtrinsicDataset } from "./camera-config.js";
 import { leastSquares } from "./dense.js";
+import { CORNER_OBJ_POINTS, transformPoints } from "./projection-geom.js";
 import {
   add, apply, at, CENTER, column, EYE_AT, FRAME_SIZE, mirrorAt, mul, rotation, scale, V_UNIT,
   type Eye, type Mat3, type Vec3,
@@ -152,4 +154,32 @@ export function toRecords(x: Float64Array, { workingMm = 3000, volts = 150, grid
     camera: { width, height, fx: f, fy: f, cx: v("wide.cx"), cy: v("wide.cy"), distortion: [v("wide.k1"), v("wide.k2"), v("wide.p1"), v("wide.p2"), 0] },
     rig: { baselineMm }, workingMm, steering: { L: L.steering, R: R.steering }, error: { L: L.error, R: R.error },
   };
+}
+
+function inverse([a, b, c, d, e, f, g, h, i]: Mat3): Mat3 {
+  const A = e! * i! - f! * h!, B = f! * g! - d! * i!, C = d! * h! - e! * g!, det = a! * A + b! * B + c! * C;
+  return [A, c! * h! - b! * i!, b! * f! - c! * e!, B, a! * i! - c! * g!, c! * d! - a! * f!, C, b! * g! - a! * h!, a! * e! - b! * d!].map(v => v / det);
+}
+
+/** Object points of a datapoint: a unit marker, which sets center and scale, and a wide square around it, which holds the homography. */
+const FACING = [...CORNER_OBJ_POINTS, ...CORNER_OBJ_POINTS.map(p => ({ x: 20 * p.x, y: 20 * p.y, z: 0 }))];
+/** Marker sides from the camera to the marker, as `findPinholeProjection` takes it. */
+const SIDES_AWAY = 1000;
+
+/** The solved eye as datapoints of an Extrinsic record: what a marker facing the rig at the working depth would give at every
+ *  mirror voltage. The record's loader fits them to the steering of `toRecords`. Computed, not captured. */
+export function toExtrinsicDataset(x: Float64Array, e: Eye, { baselineMm, workingMm = 3000, volts = 150, grid = 13 }: { baselineMm: number; workingMm?: number; volts?: number; grid?: number }): ExtrinsicDataset {
+  const f = x[at("wide.f")]!, cx = x[at("wide.cx")]!, cy = x[at("wide.cy")]!;
+  const side = Array.from({ length: grid }, (_, i) => -volts + (2 * volts * i) / (grid - 1));
+  return side.flatMap(b => side.map(a => {
+    const [gx, gy] = gazeAt(x, e, [a, b], workingMm), [ax, ay] = kernelEye([gx / workingMm, gy / workingMm], workingMm, baselineMm, e);
+    const angle = { x: ax, y: ay }, toFovea = inverse(planeMap(x, e, [a, b], workingMm));
+    // Tangents from the wide camera; offsets on a plane that faces it are the same from both cameras.
+    const seen = transformPoints(FACING, angle, SIDES_AWAY).map(r => ({ x: gx / workingMm + r.x / SIDES_AWAY, y: gy / workingMm + r.y / SIDES_AWAY }));
+    return {
+      angle, voltage: { x: a, y: b }, obj_points: FACING,
+      img_points: seen.map(p => { const [u, v, w] = apply(toFovea, [p.x * workingMm, p.y * workingMm, 1]); return { x: u / w, y: v / w }; }),
+      wide_img_points: seen.slice(0, 4).map(p => ({ x: f * p.x + cx, y: f * p.y + cy })),
+    };
+  }));
 }
