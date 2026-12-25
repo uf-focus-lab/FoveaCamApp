@@ -12,6 +12,7 @@ import { computed, onMounted } from "vue";
 import { useSession, usePipeView, payloadToMat } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { liveview } from "./contract";
+import NoCameras from "@src/components/NoCameras.vue";
 import FrameView from "@src/components/FrameView.vue";
 
 const session = useSession(liveview, "liveview");
@@ -24,7 +25,8 @@ onMounted(() => session.call("refresh", undefined));
 </script>
 
 <template>
-  <div class="content">
+  <NoCameras v-if="!telemetry.cameras.length" class="none" @refresh="session.call('refresh', undefined)" />
+  <div v-else class="content">
     <FrameView class="stream" title="Camera View" :mat="mat" theme="yellow" />
     <div class="controls">
       <label>
@@ -41,6 +43,7 @@ onMounted(() => session.call("refresh", undefined));
 </template>
 
 <style scoped lang="scss">
+.none { margin: 20px; }
 .content {
   display: flex;
   flex-direction: column;
@@ -61,5 +64,7 @@ onMounted(() => session.call("refresh", undefined));
   justify-content: center;
   align-items: center;
   gap: 1em;
+
+  select { font: inherit; }
 }
 </style>

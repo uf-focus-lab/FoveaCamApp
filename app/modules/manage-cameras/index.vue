@@ -13,6 +13,7 @@ import { computed, onMounted } from "vue";
 import { useSession } from "@lib/orchestrator/client";
 import { manageCameras } from "./contract";
 import CameraConfig from "./CameraConfig.vue";
+import NoCameras from "@src/components/NoCameras.vue";
 
 const session = useSession(manageCameras, "manage-cameras");
 
@@ -43,10 +44,7 @@ onMounted(() => session.call("refresh", undefined));
       <CameraConfig v-for="cam in cameras" :key="cam.serial" :serial="cam.serial"
         :variant="variantFor(cam.serial)" :session="session" />
     </div>
-    <section v-else class="empty-state" role="status">
-      <h2>No cameras connected</h2>
-      <button @click="session.call('refresh', undefined)">Refresh cameras</button>
-    </section>
+    <NoCameras v-else @refresh="session.call('refresh', undefined)" />
   </main>
 </template>
 
@@ -54,7 +52,6 @@ onMounted(() => session.call("refresh", undefined));
 .camera-workspace { box-sizing: border-box; width: 100%; max-width: 1600px; margin: 0 auto; padding: 20px; display: grid; gap: 20px; }
 .cameras { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; align-items: start; }
 .pair-blocked { margin: 0; padding: 12px; border: 1px solid var(--warn); border-radius: 6px; color: var(--warn); }
-.empty-state { padding: 48px 20px; text-align: center; border: 1px solid var(--tint-3); border-radius: 8px; h2 { font-size: 1.1em; } button { font: inherit; padding: 8px 14px; cursor: pointer; } }
 @media (max-width: 1050px) { .cameras { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 650px) { .camera-workspace { padding: 12px; gap: 14px; } .cameras { grid-template-columns: minmax(0, 1fr); gap: 14px; } }
 </style>

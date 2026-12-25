@@ -11,6 +11,7 @@
 
 import { onScopeDispose, reactive, shallowRef, toRef, watch, type Ref } from "vue";
 import { SavePath } from "@lib/save-path";
+import { notReady } from "@src/components/not-ready";
 import type { Session } from "@lib/orchestrator/client";
 import type { Contract, Command } from "@lib/orchestrator/protocol";
 
@@ -33,6 +34,8 @@ export type StreamInfo = {
  *  names, same telemetry field names). */
 export type RecordableContract = Contract & {
   telemetry: {
+    /** Its cameras stream. */
+    ready: boolean;
     recording_active: boolean;
     recordingStreams: Record<string, StreamInfo>;
   };
@@ -81,6 +84,11 @@ export default class Recording<C extends RecordableContract> extends SavePath {
       { immediate: true },
     );
     onScopeDispose(() => this.dispose());
+  }
+
+  /** Why there is nothing to record; null when there is. */
+  get unavailable(): string | null {
+    return notReady(this.session);
   }
 
   dispose() {

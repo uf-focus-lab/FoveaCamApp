@@ -6,12 +6,12 @@ import { overlay } from "@src/components/Overlay.vue";
 import { current_recording } from ".";
 import RecordControls from "./RecordControls.vue";
 
-const isAvailable = computed(() => current_recording.value !== null);
+const unavailable = computed(() => current_recording.value ? current_recording.value.unavailable : "Recording is not available in this app");
 const isRecording = computed(
   () => current_recording.value?.active.value ?? false,
 );
 const actionLabel = computed(() => isRecording.value ? "Stop recording" : "Recording settings");
-const tooltip = computed(() => isAvailable.value ? actionLabel.value : "Recording is not available in this app");
+const tooltip = computed(() => isRecording.value ? actionLabel.value : unavailable.value || actionLabel.value);
 const streams = computed(() => current_recording.value?.streams);
 const hover = ref(false);
 
@@ -28,7 +28,7 @@ async function handleRecorderTrigger(): Promise<void> {
   try {
     if (rec.active.value) {
       await rec.stop();
-    } else {
+    } else if (!rec.unavailable) {
       const started = await rec.startInRun();
       if (!started && current_recording.value === rec && !rec.active.value)
         overlay.value = { overlay: RecordControls };
@@ -58,7 +58,7 @@ function formatSize(bytes: number): string {
 function handleClick() {
   if (isRecording.value) {
     current_recording.value?.stop();
-  } else if (isAvailable.value) {
+  } else if (!unavailable.value) {
     overlay.value = { overlay: RecordControls };
   }
 }
@@ -72,7 +72,7 @@ function handleClick() {
       :class="{ active: isRecording }"
       :title="tooltip"
       :aria-label="actionLabel"
-      :disabled="!isAvailable"
+      :disabled="!isRecording && !!unavailable"
       @click="handleClick"
       @mouseenter="hover = true"
       @mouseleave="hover = false"

@@ -522,9 +522,10 @@ window.addEventListener("keydown", (e) => {
             <span>{{ state.cap_stack }}</span>
           </RangeSlider>
           <ConfigEntry>
-            <button :disabled="capturing" @click="runOneShot">Capture</button>
+            <button :disabled="capturing || !!capture.unavailable" :title="capture.unavailable ?? 'Capture at this pose'" @click="runOneShot">Capture</button>
             <button
-              :disabled="!capturing && (!Array.isArray(points.output) || points.output.length === 0)"
+              :disabled="!capturing && (!!capture.unavailable || !Array.isArray(points.output) || points.output.length === 0)"
+              :title="capture.unavailable ?? (Array.isArray(points.output) && points.output.length ? 'Capture at every set point' : 'Add set points first')"
               @click="runRaster"
             >
               {{ capturing ? "Abort" : "Raster Capture" }}

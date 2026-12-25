@@ -401,6 +401,7 @@ export default function calibrateIntrinsicSession(): ServerSession<typeof calibr
       graph = ownGraph(scope, "calibrate-intrinsic");
       // Raw preview rides the `camera:<serial>` native pipe (renderer usePipeFrame).
       s.setState("activeSerial", serial);
+      s.telemetry({ ready: true });
       monitor.start("detection");
       scope.defer(() => {
         stopRateTimer();
@@ -461,7 +462,7 @@ export default function calibrateIntrinsicSession(): ServerSession<typeof calibr
       });
       await closing;
       s.setState("activeSerial", null);
-      s.telemetry({ detection: null, size: { width: 0, height: 0 }, lastRms: null });
+      s.telemetry({ ready: false, detection: null, size: { width: 0, height: 0 }, lastRms: null });
     }
 
     /** Refine the captured corners on `gray` and commit them with a preview

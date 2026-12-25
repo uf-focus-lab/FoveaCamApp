@@ -61,7 +61,7 @@ watchEffect(() => {
 });
 const reseeding = ref(false);
 const EYE_TITLE: Record<string, string> = { stereo: "Stereo", L: "Left fovea", R: "Right fovea" };
-const tour = computed(() => tourState({ rolling: status, ready: telemetry.ready, refused: error.value, held: held.value,
+const tour = computed(() => tourState({ rolling: status, ready: telemetry.ready, refused: error.value || (telemetry.ready ? "" : props.session.status.error ?? ""), held: held.value,
   cameraFaults: cameraFaults.value, stalls: stalls.value }));
 const frameWidth = computed(() => props.center?.shape[1] ?? 0);
 const frameHeight = computed(() => props.center?.shape[0] ?? 0);

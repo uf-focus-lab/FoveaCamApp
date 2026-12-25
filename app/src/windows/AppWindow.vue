@@ -49,10 +49,8 @@ async function resetSubApp() {
 }
 
 const titleBarHeight = ref(0);
-const isCapAvailable = computed(() => current_capture.value !== null);
-const captureTooltip = computed(() => isCapAvailable.value
-  ? "Capture preview (Cmd/Ctrl-S); save immediately (Cmd/Ctrl-Shift-S)"
-  : "Capture is not available in this app");
+const noCapture = computed(() => current_capture.value ? current_capture.value.unavailable : "Capture is not available in this app");
+const captureTooltip = computed(() => noCapture.value || "Capture preview (Cmd/Ctrl-S); save immediately (Cmd/Ctrl-Shift-S)");
 
 // Spin-up progress overlay: observe the hosted session's
 // status generically (passive — the app's own module drives the active
@@ -106,7 +104,7 @@ function openTeleCanvas() {
 // live capture context (only manual-control constructs one) and the app's
 // session name (the window resolves its module component from it).
 async function toggleCapture() {
-  if (!isCapAvailable.value || !session) return;
+  if (noCapture.value || !session) return;
   const capture = current_capture.value;
   if (capture?.usesPreviewSource) {
     try {
@@ -141,8 +139,8 @@ function showCaptureNotice(message: string, failed = false) {
 async function quickSaveCapture() {
   if (quickSaving.value) return;
   const capture = current_capture.value;
-  if (!capture) {
-    showCaptureNotice("Capture is not available in this app", true);
+  if (!capture || noCapture.value) {
+    showCaptureNotice(noCapture.value!, true);
     return;
   }
   quickSaving.value = true;
@@ -215,7 +213,7 @@ onUnmounted(() => {
       class="icon-button"
       :title="captureTooltip"
       aria-label="Capture preview"
-      :disabled="!isCapAvailable"
+      :disabled="!!noCapture"
       @click="toggleCapture"
     >
       <Icon :icon="faCamera" />

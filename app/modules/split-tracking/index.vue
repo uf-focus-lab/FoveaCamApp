@@ -310,7 +310,7 @@ const drawer_height = ref(0);
 
       <div class="field">
         <span class="label">Capture</span>
-        <button class="capture-btn" :disabled="capturing" @click="runCapture">
+        <button class="capture-btn" :disabled="capturing || !!capture.unavailable" :title="capture.unavailable ?? 'Capture one frame of each camera'" @click="runCapture">
           {{ capturing ? "Capturing…" : "Capture Frame" }}
         </button>
       </div>

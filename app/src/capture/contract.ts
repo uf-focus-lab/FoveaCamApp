@@ -19,7 +19,7 @@ import { captureCommands, captureTelemetry } from "@lib/orchestrator/contracts";
 /** The minimal contract a capture-capable session exposes — mixin names only. */
 export const captureContract = defineContract({
   state: {},
-  telemetry: { ...captureTelemetry() },
+  telemetry: { ready: false as boolean, ...captureTelemetry() },
   frames: [] as const,
   commands: { ...captureCommands() },
 });
@@ -31,6 +31,8 @@ export type CaptureContract = typeof captureContract;
  *  (manual-control also has its own `capture`, a superset). */
 export type CapturableContract = Contract & {
   telemetry: {
+    /** Its cameras stream. */
+    ready: boolean;
     captureBusy: boolean;
     capture_meta: Record<string, Serializable>;
   };

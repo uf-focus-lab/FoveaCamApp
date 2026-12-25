@@ -74,6 +74,8 @@ export const calibrateIntrinsic = defineContract({
     recordCount: 0,
     /** Total SAMPLES across records (checker: 1/record; marker: N markers/record)
      *  — the renderer gates Calibrate on `sampleCount >= MIN_SOLVE_SAMPLES`. */
+    /** The selected camera streams. */
+    ready: false as boolean,
     sampleCount: 0,
     /** Per-record previews, parallel to `recordCount`. */
     records: [] as RecordThumb[],

@@ -14,6 +14,7 @@
 
 import { onScopeDispose, shallowRef } from "vue";
 import { SavePath } from "@lib/save-path";
+import { notReady } from "@src/components/not-ready";
 import type { FramePayload } from "@lib/orchestrator/protocol";
 import type { Session } from "@lib/orchestrator/client";
 import type { CapturableContract } from "./contract";
@@ -45,6 +46,11 @@ export default class Capture<C extends CapturableContract = CapturableContract> 
 
   dispose() {
     if ((current_capture.value as unknown) === this) current_capture.value = null;
+  }
+
+  /** Why there is no picture to capture; null when there is. */
+  get unavailable(): string | null {
+    return notReady(this.session);
   }
 
   get usesPreviewSource(): boolean {

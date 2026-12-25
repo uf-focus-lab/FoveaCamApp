@@ -20,6 +20,7 @@ import FrameView from "@src/components/FrameView.vue";
 import NavBack from "@src/components/NavBack.vue";
 import ConfigEntry from "@src/components/ConfigEntry.vue";
 import CameraRole from "@src/components/CameraRole.vue";
+import NoCameras from "@src/components/NoCameras.vue";
 import Badge from "@src/components/Badge.vue";
 import PendingWrites from "@src/components/PendingWrites.vue";
 import { usePendingWrites } from "@src/components/controller-session";
@@ -96,7 +97,8 @@ const pendingWrites = usePendingWrites();
 </script>
 
 <template>
-  <div v-if="!state.activeSerial" class="items">
+  <NoCameras v-if="!state.activeSerial && !views.length" class="none" @refresh="session.call('refresh', undefined)" />
+  <div v-else-if="!state.activeSerial" class="items">
     <div class="picker-head">
       <h1 style="margin: 0; padding: 0">Select a camera to calibrate</h1>
       <!-- Re-enumerate on demand so a camera plugged in after mount appears
@@ -293,6 +295,8 @@ const pendingWrites = usePendingWrites();
 </template>
 
 <style scoped lang="scss">
+button { font: inherit; }
+.none { margin: 20px; }
 .picker-head {
   display: flex;
   flex-direction: row;
