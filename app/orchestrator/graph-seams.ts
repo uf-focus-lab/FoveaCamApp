@@ -20,6 +20,10 @@ import type { SlicePipeSeam } from "./slice-pipe.js";
 import type { StereoPipeSeam } from "./stereo-pipe.js";
 import type { UndistortPipeSeam } from "./undistort-pipe.js";
 
+/** One result node held by its id, for a session that does not declare its graph yet. */
+export const declareNode = (id: string, node: Node): void => void applyGraph(id, { nodes: { [id]: node } });
+export const dropNode = (id: string | null): void => void (id && applyGraph(id, {}));
+
 export function graphSeams() {
   const specs = new Map<string, PipeSpec>();
   const nodes = new Map<string, NonNullable<Description["nodes"]>>();

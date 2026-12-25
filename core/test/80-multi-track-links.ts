@@ -19,6 +19,7 @@ import { Testing, Aravis, Tracker, steadyNowNs } from "core";
 import { Device } from "core/Controller";
 import { open } from "core/Motion";
 import { MotionController } from "./support/motion-controller.ts";
+import { stop, trackMany } from "./support/bricks.ts";
 import { sleep, waitUntil } from "./support/sim.ts";
 
 if (process.platform === "win32") {
@@ -59,7 +60,7 @@ function wire(tracker: Tracker.MultiKcfTracker, ids: string[]) {
   let callbacks = 0;
   motion.onExposure(() => callbacks++);
   motion.onFault(() => callbacks++);
-  const tracker = Tracker.createMultiTracker(camera, { name: "kcf-multi-80" });
+  const tracker = trackMany(camera, "kcf-multi-80");
   try {
     const feeds = wire(tracker, IDS);
     const [ghost] = wire(tracker, ["ghost"]);
@@ -108,11 +109,9 @@ function wire(tracker: Tracker.MultiKcfTracker, ids: string[]) {
     assert.equal(feeds[0].link.probe().written, stopped, "a disarmed target delivers nothing");
     assert(feeds[1].link.probe().written > others, "the others keep flowing");
 
-    // Tracker released first: its links keep it running until they go.
-    tracker.release();
-    const live = feeds[1].measured();
-    await sleep(300);
-    assert(feeds[1].measured() > live, "links outlive the tracker object");
+    // The node goes first: its links end with it.
+    stop("kcf-multi-80");
+    await waitUntil(() => !feeds[1].link.probe().open, 1000, "the links to end");
     for (const unlink of unlinks) unlink();
     assert.equal(motion.probe().links, 0);
     for (const f of [...feeds, ghost]) {
@@ -180,7 +179,7 @@ function wire(tracker: Tracker.MultiKcfTracker, ids: string[]) {
 
 // ---- links released before the tracker, under churn ----
 for (let round = 0; round < 5; round++) {
-  const tracker = Tracker.createMultiTracker(camera, { name: `kcf-multi-80-${round}` });
+  const tracker = trackMany(camera, `kcf-multi-80-${round}`);
   const feeds = wire(tracker, IDS);
   for (const id of IDS) tracker.arm(id, ROIS[id]);
   const iterator = tracker[Symbol.asyncIterator]();
@@ -192,7 +191,7 @@ for (let round = 0; round < 5; round++) {
     f.imm.release();
   }
   await iterator.return();
-  tracker.release();
+  stop(`kcf-multi-80-${round}`);
 }
 report.push("5 churn rounds clean");
 

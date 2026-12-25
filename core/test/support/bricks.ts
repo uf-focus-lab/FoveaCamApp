@@ -1,10 +1,11 @@
 // The imperative verbs the core tests are written in, over `Graph.apply`: every
 // brick is its own owner, named by its pipe id.
-import { Graph, Pipe } from "core";
+import { Graph, Pipe, Tracker, Vision } from "core";
 import type { Camera } from "core/Aravis";
 import type { Description, Kinds, Node } from "core/Graph";
 import type { PipeSpec } from "core/Pipe";
-import type { Mat } from "core/Vision";
+import type { KcfTracker, MultiKcfTracker } from "core/Tracker";
+import type { Mat, TargetDetector } from "core/Vision";
 
 const specs = new Map<string, PipeSpec>();
 const bricks = new Map<string, Description>();
@@ -93,3 +94,26 @@ export function cameraConverter(camera: Camera, id: string, width: number, heigh
   attachBrick("convert", id, { camera });
   return () => drop(id);
 }
+
+/** Runs a node without frames of its own, its camera with it. */
+function startResults(id: string, kind: string, inputs: string[], params: object = {}, camera?: Camera): void {
+  const nodes: Record<string, object> = { [id]: { kind, inputs: camera ? [`camera/${camera.serial}`] : inputs, params } };
+  if (camera) nodes[`camera/${camera.serial}`] = { kind: "camera", params: { device: camera } };
+  const description = { nodes } as unknown as Description;
+  Graph.apply(id, description);
+  bricks.set(id, description);
+}
+export function track(source: string, kind: "kcf" | "hybrid" = "kcf", id = `${source}/${kind}`): KcfTracker {
+  startResults(id, kind, [source]);
+  return Tracker.tracker(id);
+}
+export function trackMany(camera: Camera, id: string, cal?: object): MultiKcfTracker {
+  startResults(id, "multi-track", [], { cal }, camera);
+  return Tracker.multiTracker(id);
+}
+export function detectTargets(camera: Camera, id: string, params: object): TargetDetector {
+  startResults(id, "target", [], params, camera);
+  return Vision.targetDetector(id);
+}
+/** Ends a tracker or a detector, and the iterations over it. */
+export const stop = detachBrick;

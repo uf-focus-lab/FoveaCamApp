@@ -26,7 +26,7 @@ CompositeParams paramsIn(const Graph::Value &v) {
 
 const Graph::Kind::Add composite{{
     .name = "composite",
-    .ports = {"left", "right"},
+    .ports = {{"left", {"RGBA8"}}, {"right", {"RGBA8"}}},
     .params = {{"mode", "\"anaglyph\" | \"difference\"", true},
                {"style", "\"RB\" | \"RC\" | \"BR\" | \"CR\"", true}},
     .live = true,

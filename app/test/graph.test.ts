@@ -75,6 +75,46 @@ describe("the declared graph", () => {
     expect(() => graph.apply({ nodes: base })).toThrow(/has gone/);
   });
 
+  it("patches what one owner declares and applies what two share", () => {
+    const memory = memoryGraph(), apply = vi.fn(memory.apply), onChange = vi.fn();
+    setGraph({ ...memory, apply }, onChange);
+    const graph = ownGraph({ defer: () => {} }, "app");
+    graph.apply({ nodes: { ...base, s: scale(1) } });
+    graph.setParams<"scale">("s", { ratio: 0.5 });
+    expect(apply).toHaveBeenCalledOnce();
+    expect(onChange).toHaveBeenCalledOnce();
+    applyGraph("b", { nodes: { ...base, s: scale(0.5) } });
+    expect(() => graph.setParams<"scale">("s", { ratio: 0.25 })).toThrow(/declared differently/);
+    applyGraph("b", {});
+    graph.setParams<"scale">("s", { ratio: 0.25 });
+    expect(() => applyGraph("b", { nodes: { ...base, s: scale(0.25) } })).not.toThrow();
+  });
+
+  it("tells a worker the ring of a node any owner replaced, until the worker's graph ends", () => {
+    const disposers: (() => void)[] = [], moved = vi.fn();
+    applyGraph("source", { nodes: base });
+    const graph = ownGraph({ defer: (d) => void disposers.push(d as () => void) }, "app");
+    graph.apply({ services: { w: { kind: "worker" } }, holds: [{ pipe: "c", maxHz: Infinity, by: "w", port: "wide" }] });
+    const [input] = graph.inputsOf("w", moved);
+    expect(input).toMatchObject({ role: "wide", width: 4, bytesPerFrame: 64 });
+    applyGraph("source", { nodes: { ...base, c: { ...convert, expose: { ringDepth: 8 } } } });
+    expect(moved).toHaveBeenCalledOnce();
+    expect(moved.mock.calls[0]![0]).toMatchObject({ role: "wide" });
+    expect(moved.mock.calls[0]![0].shmName).not.toBe(input!.shmName);
+    disposers.forEach((dispose) => dispose());
+    applyGraph("source", { nodes: base });
+    expect(moved).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a tracker running when its source is replaced", () => {
+    const kcf = { kind: "kcf", inputs: ["c"] } as const;
+    applyGraph("a", { nodes: { ...base, k: kcf } });
+    const before = epochs();
+    const applied = applyGraph("a", { nodes: { ...base, c: { ...convert, expose: { ringDepth: 8 } }, k: kcf } });
+    expect(epochs().k).toBe(before.k);
+    expect(applied.c!.epoch).not.toBe(before.c);
+  });
+
   it("releases the nodes a dead owner left, and keeps what is only drawn", () => {
     applyGraph("controller", { services: { controller: { kind: "controller" } } });
     applyGraph("app", { nodes: base, holds: [{ pipe: "c" }] });

@@ -21,6 +21,7 @@ import { kernelTransport } from "./vision-kernels.js";
 import type { CheckerCapture } from "@lib/checker-decoder.js";
 import type { WorkloadSnapshot } from "@lib/orchestrator/stats.js";
 import type {
+  PipeInput,
   VisionInit,
   VisionResult,
   VisionWorkerIn,
@@ -55,6 +56,8 @@ const workerPath = (): string =>
 export interface VisionWorkerHandle {
   /** Push a live param update (homography matrices, tuning, zoom, view, …). */
   sendParams(params: Record<string, unknown>): void;
+  /** The node behind one input was replaced (`OwnedGraph.inputsOf`). */
+  setInput(pipe: PipeInput): void;
   /** Snapshot the last decoded mirror-checker image if the context and optional sequence still match. */
   captureCheckerFrame(role: string, contextId: string, seqExact?: string): Promise<CheckerCapture | null>;
   /** The worker's last self-meter row, about once a second; null without a `meterName` or before the first. */
@@ -175,6 +178,9 @@ export function createVisionWorker(
   return {
     sendParams(params) {
       post({ kind: "params", params });
+    },
+    setInput(pipe) {
+      post({ kind: "input", pipe });
     },
     captureCheckerFrame(role, contextId, seqExact) {
       if (!alive || !transport.retainFrames || pendingCapture) return Promise.resolve(null);

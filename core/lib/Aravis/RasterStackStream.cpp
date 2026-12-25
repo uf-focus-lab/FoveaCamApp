@@ -199,7 +199,7 @@ private:
 
 const Graph::Kind::Add rasterStack{{
     .name = "raster-stack",
-    .ports = {"frame"},
+    .ports = {{"frame", {"RGBA8"}}},
     .params = {{"intervalsNs", "readonly bigint[]"},
                {"pulseWidthsUs", "readonly number[]"},
                {"ambient", "boolean", true}},

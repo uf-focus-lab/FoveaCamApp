@@ -10,18 +10,9 @@ import { drawGraph } from "@orchestrator/graph";
 import { publishSerials, releaseLeases } from "@orchestrator/session-resources";
 import { createRawRecording } from "@orchestrator/raw-recording";
 import { createCaptureHelper, rawTripleShot, type CaptureHelper } from "@orchestrator/capture-helper";
-import type { PipeBroker } from "@orchestrator/pipe-session";
-import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
-import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
 import type { PreviewCapture } from "@lib/capture-preview";
 import type { Contract } from "@lib/orchestrator/protocol";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-
-export type TripleSeams = {
-  broker: PipeBroker;
-  rawPipes: RawPipeRegistry;
-  compress?: CompressPipeSeam;
-};
 
 /** Leases the calibrated triple for this activation, labels its cameras by role
  *  and publishes their serials. Null when no triple is available. */
@@ -96,8 +87,9 @@ export function captureRecordBusy(helper: CaptureHelper | null, recording: Recor
 export function captureAndRecord<C extends Contract>(
   app: string,
   s: ServerSession<C>,
-  seams: TripleSeams,
   note: string,
+  /** The center picture a capture keeps; the converted one by default. */
+  center = ({ leases }: CalibratedTriple): string => nodeId.convert(leases.C.camera.serial),
 ) {
   const telemetry = (patch: Record<string, unknown>) =>
     (s as unknown as { telemetry(patch: Record<string, unknown>): void }).telemetry(patch);
@@ -107,9 +99,6 @@ export function captureAndRecord<C extends Contract>(
   const recording = createRawRecording({
     connectors: () => s.connectors,
     id: `recorder/${app}`,
-    broker: seams.broker,
-    rawPipes: seams.rawPipes,
-    compress: seams.compress,
     streams: () =>
       triple
         ? { "left-fovea": triple.leases.L.camera, center: triple.leases.C.camera, "right-fovea": triple.leases.R.camera }
@@ -125,14 +114,10 @@ export function captureAndRecord<C extends Contract>(
       await recording.stop();
       triple = null;
     });
-    const { L, C, R } = leased.leases;
-    const centerId = nodeId.convert(C.camera.serial);
     const helper = createCaptureHelper({
       connectors: () => s.connectors,
       id: nodeId.win(app, "capture"),
-      broker: seams.broker,
-      rawPipes: seams.rawPipes,
-      graphInputs: { left: `camera/${L.camera.serial}/raw`, right: `camera/${R.camera.serial}/raw`, center: centerId },
+      graphInputs: { center: center(leased) },
       cameras: () => (triple ? { left: triple.leases.L.camera, right: triple.leases.R.camera } : null),
       snapshot: (reset, indexed) => (triple ? rawTripleShot({ reset, indexed, stackCount: 5, note }) : null),
       recordingActive: () => recording.active,

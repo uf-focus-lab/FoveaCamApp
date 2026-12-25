@@ -4,8 +4,8 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Vision.createTargetDetector(camera, { layout, markerScale?, name? }): the
-// target detector on its own thread, on a camera's newest raw frame.
+// The `target` node kind: the target detector on its own thread, on a camera's
+// newest raw frame. Vision.targetDetector(id): the handle of a running one.
 // Vision.detectTarget(mat, { layout, pixelFormat, full?, markerScale? }): one
 // recorded or averaged raw frame, on the async pool.
 // spec: docs/spec/orchestration/core-frame-bricks.md#target
@@ -15,6 +15,7 @@
 
 #include <napi.h>
 
+#include <Aravis/Brick.h>
 #include <Aravis/ClockCalibration.h>
 #include <Aravis/Chain.h>
 #include <Aravis/Frame.h>
@@ -73,16 +74,23 @@ class TargetStream : public TransformStream<Arv::Frame::Ptr, TargetResult::Ptr> 
 public:
   using Ptr = std::shared_ptr<TargetStream>;
   TargetStream(Arv::Stream::Ptr upstream, const std::string &name, Target::Layout layout, double markerScale)
-      : upstream_(std::move(upstream)), markerScale_(markerScale), live_(std::move(layout)),
+      : upstream_(std::move(upstream)), live_({std::move(layout), markerScale}),
         meter_(name, {"frame"}, {"target"}, Arv::steadyNowMs()) {}
   ~TargetStream() override { shutdown(); }
 
-  void setLayout(const Target::Layout &layout) { live_.set(layout); }
+  /** Ends the thread and every reader; the camera is free afterwards. */
+  void finish() {
+    shutdown();
+    upstream_.reset();
+  }
+  void setParams(Target::Layout layout, double markerScale) {
+    live_.set({std::move(layout), markerScale});
+  }
   Meter::Snapshot probe() const { return meter_.probe(Arv::steadyNowMs()); }
   double detectMs() const { return detectMs_.load(std::memory_order_relaxed); }
 
 protected:
-  Stream<Arv::Frame::Ptr> *upstream() override { return upstream_.get(); }
+  Stream<Arv::Frame::Ptr> *upstream() override { return upstream_ ? upstream_->get() : nullptr; }
 
   TargetResult::Ptr transform(const Arv::Frame::Ptr &frame) override {
     if (const uint64_t drops = upstreamDrops(); drops != lastDrops_) {
@@ -92,8 +100,8 @@ protected:
     const int64_t now = Arv::steadyNowMs();
     meter_.ingest("frame", now);
     meter_.begin(now);
-    live_.take(layout_);
-    auto result = detectIn(frame->raw, layout_, optionsOf(frame->format, markerScale_));
+    live_.take(params_);
+    auto result = detectIn(frame->raw, params_.layout, optionsOf(frame->format, params_.markerScale));
     detectMs_.store(result->detectMs, std::memory_order_relaxed);
     result->seq = ++produced_;
     result->deviceTimestamp = frame->device_timestamp;
@@ -105,10 +113,13 @@ protected:
   }
 
 private:
-  const Arv::Stream::Ptr upstream_;
-  const double markerScale_;
-  Arv::LiveParams<Target::Layout> live_;
-  Target::Layout layout_;     // stream thread only
+  struct Params {
+    Target::Layout layout;
+    double markerScale = 1;
+  };
+  std::optional<Arv::Stream::Ptr> upstream_; // until `finish`
+  Arv::LiveParams<Params> live_;
+  Params params_;             // stream thread only
   Meter::ThreadMeter meter_;  // single writer: the stream thread
   std::atomic<double> detectMs_{0};
   uint64_t produced_ = 0, lastDrops_ = 0; // stream thread only
@@ -145,6 +156,57 @@ Target::Layout layoutOf(const Napi::Value &value) {
   each("markers", [&](int id, const cv::Point2d &at) { layout.markers.emplace_back(id, at); });
   return layout;
 }
+
+Target::Layout layoutIn(const Graph::Value &v) {
+  const auto number = [](const Graph::Value &o, const char *key) {
+    const auto n = o.number(key);
+    if (!n)
+      throw std::invalid_argument(std::string("Target layout without ") + key);
+    return *n;
+  };
+  Target::Layout layout;
+  layout.dot = number(v, "dot");
+  layout.cell = number(v, "cell");
+  layout.module = number(v, "module");
+  const auto each = [&](const char *key, auto &&add) {
+    const auto *list = v.array(key);
+    if (!list)
+      throw std::invalid_argument(std::string("Target layout without ") + key);
+    for (const auto &item : *list)
+      add(int(number(item, "id")), cv::Point2d(number(item, "u"), number(item, "v")));
+  };
+  each("dots", [&](int id, const cv::Point2d &at) {
+    layout.ids.push_back(id);
+    layout.uv.push_back(at);
+  });
+  each("markers", [&](int id, const cv::Point2d &at) { layout.markers.emplace_back(id, at); });
+  return layout;
+}
+
+double markerScaleIn(std::optional<double> given) {
+  const double scale = given.value_or(1);
+  if (!(scale > 0 && scale <= 1))
+    throw std::invalid_argument("markerScale must be in (0, 1]");
+  return scale;
+}
+
+const Graph::Kind::Add target{{
+    .name = "target",
+    .ports = {{"frame", {"camera"}}},
+    .params = {{"layout", "TargetDetectorLayout"}, {"markerScale", "number", true}},
+    .live = true,
+    .output = false,
+    .emits = "target",
+    .make = [](const Graph::Build &a) -> Graph::Node::Ptr {
+      const auto &p = a.params;
+      return std::make_shared<Arv::ResultBrick<TargetStream>>(
+          a, std::make_shared<TargetStream>(Arv::cameraOf(a, 0).stream, a.id, layoutIn(p["layout"]),
+                                            markerScaleIn(p.number("markerScale"))),
+          [](TargetStream &s, const Graph::Value &p) {
+            s.setParams(layoutIn(p["layout"]), markerScaleIn(p.number("markerScale")));
+          });
+    },
+}};
 
 template <class T, class Fill> auto column(Napi::Env env, size_t n, Fill &&fill) {
   auto out = TypedArrayOf<T>::New(env, n);
@@ -220,7 +282,6 @@ public:
     return DefineClass(env, name.c_str(),
                        {
                            CORE_OBJECT_REGISTER(TargetDetectorObject, env),
-                           INSTANCE_METHOD(TargetDetectorObject, setLayout),
                            INSTANCE_METHOD(TargetDetectorObject, probe),
                            Napi::InstanceWrap<TargetDetectorObject>::template InstanceMethod<&TargetDetectorObject::asyncIterator>(
                                Napi::Symbol::WellKnown(env, "asyncIterator")),
@@ -231,14 +292,6 @@ public:
 
   TargetDetectorObject(const Napi::CallbackInfo &info) : CoreObject(info) {}
 
-  FN(setLayout) {
-    auto env = info.Env();
-    try {
-      core()->setLayout(layoutOf(info[0]));
-      return env.Undefined();
-    }
-    JS_EXCEPT(env.Undefined())
-  }
   FN(probe) {
     auto env = info.Env();
     try {
@@ -259,21 +312,14 @@ public:
 
 CORE_OBJECT(TargetDetectorObject)
 
-static double markerScaleOf(const Napi::Object &options) {
-  const auto value = options.Get("markerScale");
-  const double scale = value.IsNumber() ? value.As<Number>().DoubleValue() : 1;
-  if (!(scale > 0 && scale <= 1))
-    throw std::invalid_argument("markerScale must be in (0, 1]");
-  return scale;
-}
-
 static FN(detectTarget) {
   auto env = info.Env();
   try {
     JS_ASSERT(info[1].IsObject(), TypeError, "Expected { layout, pixelFormat, full?, markerScale? }", env.Undefined());
     const auto given = info[1].As<Napi::Object>();
     auto mat = std::make_shared<cv::MatView>(convert<cv::MatView>(info[0]));
-    auto options = optionsOf(convert<Arv::PixelFormat>(given.Get("pixelFormat").As<String>().Utf8Value()), markerScaleOf(given));
+    auto options = optionsOf(convert<Arv::PixelFormat>(given.Get("pixelFormat").As<String>().Utf8Value()), 
+                              markerScaleIn(given.Get("markerScale").IsNumber() ? std::optional(given.Get("markerScale").As<Number>().DoubleValue()) : std::nullopt));
     if (given.Get("full").IsNumber())
       options.full = given.Get("full").As<Number>().DoubleValue();
     return AsyncTask<TargetResult::Ptr>::run(
@@ -282,16 +328,10 @@ static FN(detectTarget) {
   JS_EXCEPT(env.Undefined())
 }
 
-static FN(createTargetDetector) {
+static FN(targetDetector) {
   auto env = info.Env();
   try {
-    auto camera = convert<Arv::Camera::Ptr>(info[0]);
-    JS_ASSERT(info[1].IsObject(), TypeError, "Expected { layout, markerScale?, name? }", env.Undefined());
-    const auto options = info[1].As<Napi::Object>();
-    const auto name = options.Get("name");
-    return TargetDetectorObject::Create(
-        env, std::make_shared<TargetStream>(Arv::Stream::get(camera), name.IsString() ? name.As<String>().Utf8Value() : "target",
-                                            layoutOf(options.Get("layout")), markerScaleOf(options)));
+    return TargetDetectorObject::Create(env, Arv::Bricks::results<TargetStream>(info[0].As<String>().Utf8Value()));
   }
   JS_EXCEPT(env.Undefined())
 }
@@ -299,5 +339,5 @@ static FN(createTargetDetector) {
 void exportTargetNamespace(Napi::Env env, Napi::Object &exports) {
   TargetDetectorObject::Export(env, exports);
   exports.Set("detectTarget", Function::New<detectTarget>(env, "detectTarget"));
-  exports.Set("createTargetDetector", Function::New<createTargetDetector>(env, "createTargetDetector"));
+  exports.Set("targetDetector", Function::New<targetDetector>(env, "targetDetector"));
 }

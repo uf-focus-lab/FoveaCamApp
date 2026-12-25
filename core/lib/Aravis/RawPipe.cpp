@@ -329,12 +329,12 @@ private:
 
 const Graph::Kind::Add raw{{
     .name = "raw",
-    .ports = {"frame"},
+    .ports = {{"frame", {"camera"}}},
     .make = [](const Graph::Build &a) { return std::make_shared<RawBrick>(a); },
 }};
 const Graph::Kind::Add raw12p{{
     .name = "raw12p",
-    .ports = {"frame"},
+    .ports = {{"frame", {"camera"}}},
     .make = [](const Graph::Build &a) { return std::make_shared<Raw12pBrick>(a); },
 }};
 

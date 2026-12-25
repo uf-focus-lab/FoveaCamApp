@@ -15,9 +15,10 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { randomFillSync } from "node:crypto";
 import { inflateSync } from "node:zlib";
 import { McapIndexedReader } from "@mcap/core";
-import { Aravis, Pipe, Recorder, Testing, cleanup } from "core";
+import { Aravis, Pipe, Recorder, Testing, cleanup, steadyNowNs } from "core";
 import type { Mat } from "core/Vision";
 import { recording } from "./support/recording.ts";
 
@@ -137,6 +138,37 @@ const compressed = async (size: number, fps: number, level: number, ms: number, 
 {
   const { counters } = await compressed(1024, 60, 9, 1000, "remove");
   assert(counters.droppedUpstream >= 8, "a stream removed at once counts what was queued");
+}
+// ---- stopping three compressed streams keeps what each had queued ----------
+{
+  const SIZE = 1024, CAMERAS = ["a", "b", "c"], path = join(dir, "three.fcap");
+  const noise = Object.assign(randomFillSync(new Uint16Array(SIZE * SIZE)), { shape: [SIZE, SIZE], channels: 1 }) as unknown as Mat;
+  const pipe = (name: string) => `camera/three-${name}/raw`;
+  for (const name of CAMERAS) {
+    advertise({ id: pipe(name), width: SIZE, height: SIZE, channels: 1, pixelFormat: "Mono12", dtype: "U16", stride: 2 * SIZE, bytesPerFrame: 2 * SIZE * SIZE, ringDepth: 4 });
+    attachBrick("test-raw", pipe(name), { params: { image: noise, fps: 120 } });
+    advertise({ id: `${pipe(name)}/zlib`, width: SIZE, height: SIZE, channels: 1, pixelFormat: "Mono12/zlib", dtype: "U16", stride: 0, bytesPerFrame: 3 * SIZE * SIZE, ringDepth: 4 });
+    attachBrick("compress", `${pipe(name)}/zlib`, { inputs: [pipe(name)], params: { level: 9 } });
+    Pipe.connect(`${pipe(name)}/zlib`, 0);
+  }
+  const recorder = recording("recorder/three", path);
+  for (const name of CAMERAS) Recorder.addStream(recorder, name, `${pipe(name)}/zlib`, {}, false);
+  await sleep(1200);
+  const stopped = BigInt(steadyNowNs());
+  await Recorder.finalize(recorder, 1);
+  const drops = Recorder.stats(recorder);
+  for (const name of CAMERAS) {
+    invariants(drops[name]!);
+    const times = (await messages(path, name)).map(({ logTime }) => logTime);
+    const tail = times.slice(-8), span = Number(tail.at(-1)! - tail[0]!) / 1e6;
+    assert(Number(stopped - tail.at(-1)!) / 1e6 < 25, `${name}: the newest frame before the stop is written`);
+    assert(span < 7 * (1000 / 120) + 25, `${name}: the queued frames are consecutive (${span.toFixed(1)} ms)`);
+  }
+  Recorder.destroy(recorder);
+  for (const name of CAMERAS) {
+    detachBrick(`${pipe(name)}/zlib`);
+    detachBrick(pipe(name));
+  }
 }
 rmSync(dir, { recursive: true, force: true });
 cleanup();

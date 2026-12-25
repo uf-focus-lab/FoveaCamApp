@@ -61,6 +61,16 @@ describe("createVisionWorker (C-22b host)", () => {
     expect(msg.params).toEqual(init.params);
   });
 
+  it("sends a replaced input, not after termination", () => {
+    const fake = new FakeWorker(), handle = createVisionWorker(init, () => {}, { spawn: () => fake, readerPath: "/x" });
+    const moved = { ...init.pipes[0]!, shmName: "/fv.cam.C2" };
+    handle.setInput(moved);
+    expect(fake.posted.at(-1)!.msg).toEqual({ kind: "input", pipe: moved });
+    handle.terminate();
+    handle.setInput(init.pipes[0]!);
+    expect(fake.posted.filter(({ msg }) => (msg as { kind: string }).kind === "input")).toHaveLength(1);
+  });
+
   it("routes result messages to onResult", () => {
     const fake = new FakeWorker();
     const onResult = vi.fn();

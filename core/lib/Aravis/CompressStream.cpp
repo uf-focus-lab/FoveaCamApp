@@ -189,7 +189,7 @@ private:
 
 const Graph::Kind::Add compress{{
     .name = "compress",
-    .ports = {"frame"},
+    .ports = {{"frame"}},
     .params = {{"level", "number", true}},
     .make = [](const Graph::Build &a) -> Graph::Node::Ptr {
       auto source = std::dynamic_pointer_cast<RawFrameBrick>(a.inputs[0]);

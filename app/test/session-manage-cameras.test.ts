@@ -209,7 +209,9 @@ describe("manage-cameras trigger test", () => {
     setMotionNodeForTest(node);
     node.bindController(makeFakeDevice() as never);
     const serialOf: Record<string, string> = { L: "A", R: "B" };
+    let converting: string[] = [];
     motion.expose.mockImplementation((request: { cameras: string[] }) => {
+      converting = graphReport().filter(({ kind, state }) => kind === "convert" && state === "running").map(({ id }) => id);
       for (const camera of request.cameras) ctl.frames![serialOf[camera]!]! += 1;
       return 1;
     });
@@ -218,10 +220,11 @@ describe("manage-cameras trigger test", () => {
       left: { d: { x: 0, y: 0 }, volts: { x: 3, y: 4 }, rate: { x: 0, y: 0 }, held: true, mirror: null },
       right: null,
     });
-    const h = setup({ A: "L", B: "R" });
+    const h = setup({ A: "L", B: "R", D: "" });
     ctl.frames = { A: 0, B: 0 };
     await h.call("refresh");
     await h.call("testTrigger");
+    expect(converting).toEqual([nodeId.convert("A"), nodeId.convert("B")]);
 
     expect(motion.follow).toHaveBeenCalledWith("both", { volts: [{ x: 3, y: 4 }, { x: 0, y: 0 }] });
     expect(motion.expose.mock.calls.map(([request]) => request)).toEqual([

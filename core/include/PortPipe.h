@@ -13,6 +13,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <typeindex>
@@ -49,20 +50,6 @@ struct LinkStats {
   bool held = false;
 };
 
-/** The erased link — owns the channel, the producer subscription and the
- *  delivery thread. `release()` is idempotent; the destructor releases. */
-class Link {
-public:
-  using Ptr = std::shared_ptr<Link>;
-  virtual ~Link() = default;
-  virtual LinkStats stats() const = 0;
-  virtual void release() = 0;
-
-  // Edge identity for Graph.report() (immutable after connect).
-  std::string fromId, toId, port, tag;
-  LinkOptions::Type type = LinkOptions::Type::Latest;
-};
-
 /** Erased IN port: a native sink + tag. `sink` is really a
  *  `shared_ptr<std::function<void(const P&)>>` — the OUT side's typed factory
  *  casts it back after the tag + type_index checks pass. `keepAlive` pins the
@@ -72,6 +59,24 @@ struct InPort {
   std::string nodeId, name, tag;
   std::type_index payload = std::type_index(typeid(void));
   std::shared_ptr<void> sink;
+};
+
+/** The erased link — owns the channel, the producer subscription and the
+ *  delivery thread. `release()` is idempotent; the destructor releases. */
+class Link {
+public:
+  using Ptr = std::shared_ptr<Link>;
+  virtual ~Link() = default;
+  virtual LinkStats stats() const = 0;
+  virtual void release() = 0;
+  /** Delivers to `in`, of the same payload, from the next item on. */
+  virtual void relink(InPort::Ptr in) = 0;
+
+  // Edge identity for Graph.report() (immutable after connect).
+  std::string fromId, toId, port, tag;
+  std::string inPort; // the IN port, where `port` says more than its name
+  const std::string &into() const { return inPort.empty() ? port : inPort; }
+  LinkOptions::Type type = LinkOptions::Type::Latest;
 };
 
 /** Erased OUT port: node identity + tag + the typed connect factory. */
@@ -85,6 +90,8 @@ struct OutPort {
 // ---- link registry (PortPipe.cpp; NAPI thread + link teardown) --------------
 void registerLink(Link *link);
 void unregisterLink(Link *link);
+/** Runs `visit` on every live link into `nodeId`. */
+void eachLinkTo(const std::string &nodeId, const std::function<void(Link &)> &visit);
 struct LinkRow {
   std::string from, to, port, tag;
   bool lossless = false;
@@ -146,6 +153,8 @@ public:
     type = opts.type;
     keepProducer_ = std::move(keepProducer);
     in_ = std::move(in);
+    toId = in_->nodeId;
+    port = in_->name;
     sink_ = std::static_pointer_cast<Sink>(in_->sink);
     capacity_ = opts.type == LinkOptions::Type::Latest ? 1 : opts.depth;
     switch (opts.type) {
@@ -212,11 +221,28 @@ public:
     if (thread_.joinable())
       thread_.join();
     keepProducer_.reset();
+    std::scoped_lock lock(sinkMutex_);
     in_.reset();
     sink_.reset();
   }
 
+  void relink(InPort::Ptr in) override {
+    std::scoped_lock lock(sinkMutex_);
+    sink_ = std::static_pointer_cast<Sink>(in->sink);
+    in_ = std::move(in);
+  }
+
 private:
+  void give(const P &item) {
+    std::shared_ptr<Sink> sink;
+    {
+      std::scoped_lock lock(sinkMutex_);
+      sink = sink_;
+    }
+    if (sink)
+      (*sink)(item);
+  }
+
   /** Close the channel (idempotent). Shared by release() and EVERY deliver()
    *  exit path — a channel left open on a dead delivery thread deadlocks the
    *  producer (FIFO backpressure inside the stream mutex) or black-holes it
@@ -236,7 +262,7 @@ private:
   }
 
   void deliver() {
-    set_thread_name((in_->nodeId + "." + in_->name).c_str());
+    set_thread_name((toId + "." + port).c_str());
     try {
       switch (type) {
       case LinkOptions::Type::Latest: {
@@ -246,7 +272,7 @@ private:
         while (true)
           if (leaky_->take(dst, /*wait=*/true) && dst) {
             delivered_.fetch_add(1, std::memory_order_relaxed);
-            (*sink_)(dst);
+            give(dst);
             dst.reset();
           }
         break;
@@ -255,7 +281,7 @@ private:
         while (true) {
           P item = fifo_->read(); // EOS on close
           delivered_.fetch_add(1, std::memory_order_relaxed);
-          (*sink_)(item);
+          give(item);
         }
         break;
       case LinkOptions::Type::Ring: {
@@ -264,7 +290,7 @@ private:
           if (!ring_->read(item))
             break;
           delivered_.fetch_add(1, std::memory_order_relaxed);
-          (*sink_)(item);
+          give(item);
         }
         break;
       }
@@ -282,6 +308,7 @@ private:
   }
 
   std::shared_ptr<void> keepProducer_;
+  std::mutex sinkMutex_; // `in_` and `sink_`
   InPort::Ptr in_;
   std::shared_ptr<Sink> sink_;
   size_t capacity_ = 1;
@@ -319,8 +346,6 @@ OutPort::Ptr makeOutPort(std::string nodeId, std::string name, std::string tag,
     auto inCopy = std::make_shared<InPort>(in);
     auto link = std::make_shared<LinkImpl<P>>(stream, keep, inCopy, opts);
     link->fromId = raw->nodeId;
-    link->toId = in.nodeId;
-    link->port = in.name;
     link->tag = raw->tag;
     link->type = opts.type;
     registerLink(link.get());

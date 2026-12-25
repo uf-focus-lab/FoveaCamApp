@@ -22,7 +22,7 @@ cv::Rect rectIn(const Graph::Value &params) {
 
 const Graph::Kind::Add fovea{{
     .name = "fovea",
-    .ports = {"frame"},
+    .ports = {{"frame", Graph::PICTURES}},
     .params = {{"rect", "Rect"}},
     .live = true,
     .make = [](const Graph::Build &a) -> Graph::Node::Ptr {

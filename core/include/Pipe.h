@@ -108,6 +108,10 @@ using RecordTap =
 class Backlog {
 public:
   virtual ~Backlog() = default;
+  /** The newest frame accepted. Until as many `release` calls, what is queued
+   *  now is not shed for anything newer. */
+  virtual uint64_t hold() = 0;
+  virtual void release() = 0;
   virtual uint64_t newest() const = 0;
   /** Waits until the producer is through with every frame up to `seq`; false
    *  when it stopped or `until` passed first. */
@@ -177,8 +181,13 @@ public:
   /** native-recorder: add/remove a record tap keyed by `token`. `removeRecordTap`
    *  returns only after no in-flight tap can still run (owner may then free
    *  capture state). spec: docs/spec/orchestration/core-pipe.md#record-tap */
-  void addRecordTap(uintptr_t token, RecordTap tap);
+  void addRecordTap(uintptr_t token, RecordTap tap, std::function<void(Publisher &)> moved = nullptr);
   void removeRecordTap(uintptr_t token);
+  bool recorded() const { return hasTaps_.load(std::memory_order_acquire); }
+  /** Hands every record tap to `next`, which replaces this publisher and has
+   *  the same spec. Each tap's `moved` runs between its last frame from here
+   *  and its first from there. */
+  void moveRecordTaps(Publisher &next);
 
   /** The producer's queue, when it has one; NAPI thread only. */
   void setBacklog(std::shared_ptr<Backlog> backlog) { backlog_ = std::move(backlog); }
@@ -223,7 +232,12 @@ private:
   // proves no tap invocation is still in flight. `hasTaps_` gates the lock
   // acquisition so untapped pipes pay one relaxed atomic load per frame.
   std::mutex tapMutex_;
-  std::vector<std::pair<uintptr_t, RecordTap>> taps_;
+  struct Tap {
+    uintptr_t token;
+    RecordTap offer;
+    std::function<void(Publisher &)> moved;
+  };
+  std::vector<Tap> taps_;
   std::atomic<bool> hasTaps_{false};
 };
 

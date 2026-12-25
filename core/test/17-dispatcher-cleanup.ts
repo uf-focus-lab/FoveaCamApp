@@ -20,7 +20,7 @@
 // no MARKER prints (the sweep's per-test timeout fails it).
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/17-dispatcher-cleanup.ts
 
-import { attachBrick, detachBrick, advertise, drop, close } from "./support/bricks.ts";
+import { track, attachBrick, advertise } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
@@ -59,7 +59,7 @@ assert(got >= 3, `converter produced frames (${got})`);
 // --- BONUS: a KCF `for await` left OPEN → a Dispatcher with a PENDING FUTURE --
 // (the `~Context` "destroyed with active references" path). Deliberately not
 // awaited/released; cleanup() must still not hang on the pending future.
-const tracker = T.createChainedTracker(id);
+const tracker = track(id);
 tracker.arm({ x: Math.floor(width / 3), y: Math.floor(height / 3), width: 96, height: 96 });
 let kcf = 0;
 const kcfLoop = (async () => {
@@ -73,13 +73,9 @@ const kcfLoop = (async () => {
 void kcfLoop;
 await sleep(600); // let KCF produce + leave a next() Future pending
 
-// Detach the converter (NOT a CoreObject — it lives in B's pipe registry, so it
-// won't be freed by cleanup(); leaving it attached would leak its Arv ref).
+// The converter stays while the tracker reads it: cleanup() ends both.
 reader.close(rh);
 P.disconnect(id);
-detachBrick(id);
-close(id);
-drop(id);
 
 // THE moment of truth: cleanup() with a live Dispatcher (a KCF next() Future
 // still pending) + the fake camera. Pre-fix this hung in `Dispatcher::~Context`.

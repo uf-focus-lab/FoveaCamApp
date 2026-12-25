@@ -7,7 +7,7 @@
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import type { CompositeParams } from "@orchestrator/composite-pipe";
 import type { Description } from "@orchestrator/graph";
-import { cameraNodes, compositeNode, heatmapNode, sizeOf, stereoNode, undistortNode } from "@orchestrator/graph-nodes";
+import { compositeNode, heatmapNode, sizeOf, stereoNode, tripleNodes } from "@orchestrator/graph-nodes";
 import { SIGNED_DISPARITY_HEATMAP_RANGE, SIGNED_DISPARITY_WINDOW } from "@orchestrator/stereo-pipe";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 
@@ -23,18 +23,15 @@ export const centerPipe = ({ leases: { C }, undistort }: CalibratedTriple): stri
   undistort ? nodeId.undistort(C.camera.serial) : nodeId.convert(C.camera.serial);
 
 export function manualControlGraph(triple: CalibratedTriple, composite: CompositeParams): Description {
-  const { leases, undistort } = triple;
-  const [L, C, R] = [leases.L.camera, leases.C.camera, leases.R.camera];
-  const warped = undistort ? nodeId.undistort : nodeId.convert;
+  const { L: { camera: L }, C: { camera: C }, R: { camera: R } } = triple.leases;
+  const { nodes, labels } = tripleNodes(triple, true);
+  const warped = triple.undistort ? nodeId.undistort : nodeId.convert;
   const pair = [warped(L.serial), warped(R.serial)] as const;
   const size = sizeOf(L);
   const display = (port: string, pipe: string) => ({ pipe, maxHz: DISPLAY_HZ, by: DISPLAY, port });
   return {
     nodes: {
-      ...cameraNodes(L), ...cameraNodes(C), ...cameraNodes(R),
-      ...(undistort && { [nodeId.undistort(C.serial)]: undistortNode(C, { cal: undistort.calibration }) }),
-      [nodeId.undistort(L.serial)]: undistortNode(L, { homography: true }),
-      [nodeId.undistort(R.serial)]: undistortNode(R, { homography: true }),
+      ...nodes,
       [STEREO]: stereoNode(...pair, size, SIGNED_DISPARITY_WINDOW),
       [nodeId.heatmap(STEREO, "view")]: heatmapNode(STEREO, size, SIGNED_DISPARITY_HEATMAP_RANGE),
       [COMPOSITE]: compositeNode(...pair, size, composite),
@@ -45,6 +42,6 @@ export function manualControlGraph(triple: CalibratedTriple, composite: Composit
       display("C", centerPipe(triple)),
       display("R", nodeId.convert(R.serial)),
     ],
-    labels: { [nodeId.camera(L.serial)]: "L", [nodeId.camera(C.serial)]: "C", [nodeId.camera(R.serial)]: "R" },
+    labels,
   };
 }

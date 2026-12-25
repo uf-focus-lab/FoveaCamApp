@@ -206,17 +206,24 @@ private:
 class WindowTapChannel : public TapChannel, public Pipe::Backlog {
 public:
   explicit WindowTapChannel(size_t capacity) : capacity_(capacity) {}
+  uint64_t hold() override {
+    std::scoped_lock lock(mutex_);
+    ++held_;
+    return newest_;
+  }
+  void release() override {
+    std::scoped_lock lock(mutex_);
+    --held_;
+  }
   uint64_t newest() const override {
     std::scoped_lock lock(mutex_);
     return newest_;
   }
   bool settled(uint64_t seq, std::chrono::steady_clock::time_point until) override {
     std::unique_lock lock(mutex_);
-    ++draining_;
-    const bool done = finished_.wait_until(
-        lock, until, [&] { return closed_ || finishedSeq_ >= seq; });
-    --draining_;
-    return done && finishedSeq_ >= seq;
+    return finished_.wait_until(
+               lock, until, [&] { return closed_ || finishedSeq_ >= seq; }) &&
+           finishedSeq_ >= seq;
   }
   // The reader is through with every frame up to `seq`.
   void finish(uint64_t seq) {
@@ -233,9 +240,8 @@ public:
         throw Threading::EOS();
       newest_ = frame->seq;
       if (frames_.size() == capacity_) {
-        // The reader finds the gap in `seq`. A stop waits for what is queued,
-        // so nothing newer may push it out.
-        if (draining_)
+        // The reader finds the gap in `seq`.
+        if (held_)
           return;
         frames_.pop_front();
       }
@@ -277,7 +283,7 @@ private:
   std::condition_variable arrived_, finished_;
   std::deque<OwnedFrame::Ptr> frames_;
   uint64_t newest_ = 0, finishedSeq_ = 0;
-  uint32_t draining_ = 0;
+  uint32_t held_ = 0;
   size_t highWater_ = 0;
   bool closed_ = false;
   const size_t capacity_;

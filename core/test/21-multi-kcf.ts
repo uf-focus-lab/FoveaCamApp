@@ -1,4 +1,4 @@
-import { cameraConverter } from "./support/bricks.ts";
+import { cameraConverter, stop, track, trackMany } from "./support/bricks.ts";
 // ------------------------------------------------------
 // Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
 // This source code is licensed under the MIT license.
@@ -75,7 +75,7 @@ const roiAt = (fx: number, fy: number): Rect => ({
   x: Math.floor(W * fx), y: Math.floor(H * fy), width: 72, height: 72 });
 
 // ---- 1: cal-mode multi — batched per-frame results --------------------------
-const multi = T.createMultiTracker(camera, { cal, name: nodeId });
+const multi = trackMany(camera, nodeId, cal) as any;
 const R = { t0: roiAt(0.2, 0.2), t1: roiAt(0.5, 0.35), t2: roiAt(0.3, 0.55) };
 for (const [id, r] of Object.entries(R)) multi.arm(id, r);
 
@@ -176,12 +176,12 @@ async function batches(n: number, timeoutMs = 8000): Promise<Batch[]> {
 
 // ---- 3: raw-mode parity vs 12's single KcfTrackerStream ---------------------
 {
-  const rawMulti = T.createMultiTracker(camera); // no opts: raw mode, default name
-  assert.equal((rawMulti.probe() as Snapshot).name, "tracker:multi", "default name (legacy-safe)");
+  const rawMulti = trackMany(camera, "tracker:multi") as any; // raw mode
+  assert.equal((rawMulti.probe() as Snapshot).name, "tracker:multi", "named by its node");
   assert.equal((rawMulti.probe() as Snapshot).undistorted, false, "raw mode flagged");
   const rawSource = "test/multi/convert";
   const retire = cameraConverter(camera, rawSource, W, H);
-  const single = T.createChainedTracker(rawSource);
+  const single = track(rawSource) as any;
   const R3 = roiAt(0.4, 0.4);
   rawMulti.arm("p", R3);
   single.arm(R3);
@@ -223,8 +223,8 @@ async function batches(n: number, timeoutMs = 8000): Promise<Batch[]> {
   assert(agree / matched >= 0.8, `verdicts agree on identical frames (${agree}/${matched})`);
   console.log(`21-multi-kcf: raw-mode parity vs single KCF OK (${agree}/${matched} verdicts agree).`);
 
-  rawMulti.release();
-  single.release();
+  stop("tracker:multi");
+  stop(`${rawSource}/kcf`);
   retire();
 }
 
@@ -243,6 +243,6 @@ async function batches(n: number, timeoutMs = 8000): Promise<Batch[]> {
 }
 
 // ---- 6: ORDERLY teardown → natural exit --------------------------------------
-multi.release();
+stop(nodeId);
 camera.release();
 console.log("21-multi-kcf: orderly teardown complete — exiting naturally.");

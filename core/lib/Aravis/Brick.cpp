@@ -4,6 +4,8 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 
+#include <PortPipe.h>
+
 #include "Brick.h"
 
 namespace Arv {
@@ -21,10 +23,25 @@ const Graph::Kind::Add camera{{
     .name = "camera",
     .params = {{"device", "Camera"}},
     .output = false,
+    .emits = "camera",
     .make = [](const Graph::Build &a) { return std::make_shared<CameraBrick>(a); },
 }};
 
 } // namespace
+
+void Brick::checkHandOver(Graph::Node &next) {
+  Node::checkHandOver(next);
+  PortPipe::eachLinkTo(id, [&](PortPipe::Link &link) {
+    if (const auto port = next.inPort(link.into()); !port || port->tag != link.tag)
+      throw std::invalid_argument("graph: " + link.fromId + " feeds the `" + link.into() + "` port of " + id +
+                                  ", which its replacement lacks");
+  });
+}
+
+void Brick::handOver(Graph::Node &next) {
+  Node::handOver(next);
+  PortPipe::eachLinkTo(id, [&](PortPipe::Link &link) { link.relink(next.inPort(link.into())); });
+}
 
 CameraBrick::CameraBrick(const Graph::Build &a)
     : Brick(a), camera(cameraIn(a.params)), stream(Arv::Stream::get(camera)) {}

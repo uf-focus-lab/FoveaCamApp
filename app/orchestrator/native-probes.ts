@@ -8,12 +8,23 @@
 // handles and workers can register independent workload probes.
 // spec: docs/spec/orchestration/orchestrator-runtime.md#native-probes
 
-import { graphReport } from "./graph.js";
+import type { Row } from "./graph.js";
 import type { CopyStat, DispatchStat, FrameAgeStat, QueueStat, WorkloadSnapshot } from "@lib/orchestrator/stats.js";
 
 /** A native probe batch — a set of workload snapshots keyed by name, read at
  *  snapshot time. Returns `{}` when its threads are idle (no stale rows). */
-export type NativeProbeSource = () => Record<string, WorkloadSnapshot>;
+export type NativeProbeSource = () => Record<string, WorkloadSnapshot | NativeMeter>;
+
+/** The flat meter of a native object that is no graph node. */
+export interface NativeMeter {
+  name: string;
+  uptimeMs: number;
+  utilization: number;
+  busyMs: number;
+  dropTotal: number;
+  inputs: WorkloadSnapshot["inputs"];
+  outputs: WorkloadSnapshot["outputs"];
+}
 
 const sources = new Set<NativeProbeSource>();
 
@@ -28,7 +39,7 @@ export function registerNativeProbe(source: NativeProbeSource): () => void {
  *  crash `perfSnapshot` — a `.ratePerSec` of undefined blanks the graph and
  *  fails export. Extra fields (e.g. multi-KCF `targets`) pass through
  *  untouched. */
-export function normalizeProbeRow(row: WorkloadSnapshot): WorkloadSnapshot {
+export function normalizeProbeRow(row: WorkloadSnapshot | NativeMeter): WorkloadSnapshot {
   const r = row as WorkloadSnapshot &
     Partial<{ uptimeMs: number; dropTotal: number }>;
   const uptimeMs = r.window?.uptimeMs ?? r.uptimeMs ?? 1;
@@ -85,12 +96,12 @@ function normalizeDispatch(value: unknown): DispatchStat | undefined {
   return complete ? dispatch : undefined;
 }
 
-/** The graph's meters and every registered native probe batch — spliced into
- *  `perfSnapshot.workloads`. A throwing probe is skipped, never breaking the
- *  snapshot. */
-export function nativeProbes(): Record<string, WorkloadSnapshot> {
+/** The meters of one graph report and of every registered native probe batch —
+ *  spliced into `perfSnapshot.workloads`. A throwing probe is skipped, never
+ *  breaking the snapshot. */
+export function nativeProbes(rows: readonly Row[] = []): Record<string, WorkloadSnapshot> {
   const out: Record<string, WorkloadSnapshot> = {};
-  for (const { id, stats } of graphReport())
+  for (const { id, stats } of rows)
     if (stats) out[id] = stats as WorkloadSnapshot;
   for (const source of sources) {
     try {

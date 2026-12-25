@@ -46,7 +46,7 @@ ScaleParams paramsIn(const Graph::Value &v) {
 
 const Graph::Kind::Add scale{{
     .name = "scale",
-    .ports = {"frame"},
+    .ports = {{"frame", Graph::PICTURES}},
     .params = {{"ratio", "number", true},
                {"dwidth", "number", true},
                {"dheight", "number", true},

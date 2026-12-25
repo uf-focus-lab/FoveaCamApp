@@ -7,23 +7,27 @@
 
 import type { Applied, Description, Node, Output, Row, Service } from "core/Graph";
 import type { ResourceScope } from "./resource-session.js";
+import type { PipeInput } from "./vision-worker-protocol.js";
 
 export type { Applied, Description, Hold, Input, Node, Output, Row, Service } from "core/Graph";
 
 export interface GraphApi {
   apply(owner: string, description: Description): Record<string, Applied>;
+  patch(owner: string, id: string, params: object): boolean;
   report(): Row[];
 }
 
 let engine: GraphApi = memoryGraph();
 let changed = (): void => {};
 const owners = new Map<string, Description>();
+const readers = new Set<{ pipe: string; epoch: number; moved: (ring: Applied) => void }>();
 
 /** Installs the engine; `onChange` runs after every applied description. */
 export function setGraph(next: GraphApi, onChange: () => void = () => {}): void {
   engine = next;
   changed = onChange;
   owners.clear();
+  readers.clear();
 }
 
 /** Makes the part of the graph `owner` declared equal `description`; `{}` is
@@ -33,6 +37,12 @@ export function applyGraph(owner: string, description: Description): Record<stri
   if (Object.values(description).some((part) => Object.keys(part ?? {}).length)) owners.set(owner, description);
   else owners.delete(owner);
   changed();
+  for (const reader of [...readers]) {
+    const now = applied[reader.pipe];
+    if (!now || now.epoch === reader.epoch) continue;
+    reader.epoch = now.epoch;
+    reader.moved(now);
+  }
   return applied;
 }
 
@@ -57,27 +67,52 @@ export interface OwnedGraph {
   apply(description: Description): Record<string, Applied>;
   /** New params for one declared node, live where its kind can take them. */
   setParams<K extends Node["kind"]>(id: string, params: Extract<Node, { kind: K }>["params"]): void;
+  /** What the worker `by` opens: the ring of each pipe held for it, by port.
+   *  `moved` runs with an input whose node was replaced. */
+  inputsOf(by: string, moved?: (input: PipeInput) => void): PipeInput[];
 }
+
+const inputOf = (role: string, pipe: string, { shmName }: Applied): PipeInput => {
+  const { width, height, channels, bytesPerFrame, maxBytes } = declaredOutput(pipe);
+  return { role, shmName: shmName!, width, height, channels, bytesPerFrame: maxBytes ?? bytesPerFrame };
+};
 
 /** The part of the graph one activation declares. It goes when `scope` drains. */
 export function ownGraph(scope: Pick<ResourceScope, "defer">, owner: string): OwnedGraph {
   let current: Description = {};
+  let rings: Record<string, Applied> = {};
   let open = true;
+  const mine = new Set<typeof readers extends Set<infer R> ? R : never>();
   scope.defer(() => {
     open = false;
+    for (const reader of mine) readers.delete(reader);
     applyGraph(owner, {});
   });
   const apply = (description: Description) => {
     if (!open) throw new Error(`graph: ${owner} has gone`);
     const applied = applyGraph(owner, description);
     current = description;
+    rings = applied;
     return applied;
   };
   return {
     apply,
     setParams(id, params) {
       const node = current.nodes?.[id];
-      if (node) apply({ ...current, nodes: { ...current.nodes, [id]: { ...node, params } as Node } });
+      if (!node) return;
+      const next = { ...current, nodes: { ...current.nodes, [id]: { ...node, params } as Node } };
+      if (engine.patch(owner, id, params ?? {})) current = next;
+      else apply(next);
+    },
+    inputsOf(by, moved) {
+      return (current.holds ?? []).filter((hold) => hold.by === by && hold.maxHz).map(({ pipe, port = "in" }) => {
+        if (moved) {
+          const reader = { pipe, epoch: rings[pipe]!.epoch, moved: (ring: Applied) => moved(inputOf(port, pipe, ring)) };
+          readers.add(reader);
+          mine.add(reader);
+        }
+        return inputOf(port, pipe, rings[pipe]!);
+      });
     },
   };
 }
@@ -99,6 +134,9 @@ const same = (a: unknown, b: unknown): boolean => {
   return x!.length === y!.length && x!.every(([key, value]) => same(value, (b as Record<string, unknown>)[key]));
 };
 const shape = ({ params: _, ...rest }: Node) => ({ ...rest, inputs: rest.inputs ?? [] });
+
+/** The kinds that keep running when their source is replaced. */
+const FOLLOWS = new Set<Node["kind"]>(["kcf", "hybrid"]);
 
 /** The engine's ownership, reconcile and checking rules, without producers. */
 export function memoryGraph(): GraphApi {
@@ -155,15 +193,25 @@ export function memoryGraph(): GraphApi {
       for (const [id, node] of nodes) {
         const old = live.get(id);
         const kept = old && same(shape(old.node), shape(node))
-          && (node.inputs ?? []).every((input) => next.get(input)!.epoch === live.get(input)?.epoch);
+          && (FOLLOWS.has(node.kind) || (node.inputs ?? []).every((input) => next.get(input)!.epoch === live.get(input)?.epoch));
         next.set(id, { node, epoch: kept ? old.epoch : ++epoch });
       }
+      const replaced = [...next].filter(([id, { epoch }]) => live.has(id) && live.get(id)!.epoch !== epoch).map(([id]) => id);
       live = next;
-      const mine = [...Object.keys(description.nodes ?? {}), ...(description.holds ?? []).map((hold) => hold.pipe)];
+      const mine = [...replaced, ...Object.keys(description.nodes ?? {}), ...(description.holds ?? []).map((hold) => hold.pipe)];
       return Object.fromEntries(mine.map((id) => {
         const { node, epoch } = live.get(id)!;
         return [id, { epoch, ...("expose" in node && node.expose ? { shmName: `${id}#${epoch}` } : {}) }];
       }));
+    },
+    patch(owner, id, params) {
+      const node = declared.get(owner)?.nodes?.[id];
+      if (!node) throw new Error(`graph: ${id} is not declared by ${owner}`);
+      if ([...declared].some(([other, { nodes }]) => other !== owner && nodes?.[id])) return false;
+      const next = { ...node, params } as Node;
+      declared.set(owner, { ...declared.get(owner), nodes: { ...declared.get(owner)!.nodes, [id]: next } });
+      live.set(id, { ...live.get(id)!, node: next });
+      return true;
     },
     report() {
       const rows = new Map<string, Row>();

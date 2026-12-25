@@ -1,4 +1,4 @@
-import { cameraConverter } from "./support/bricks.ts";
+import { cameraConverter, stop, track } from "./support/bricks.ts";
 // ------------------------------------------------------
 // Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
 // This source code is licensed under the MIT license.
@@ -71,7 +71,7 @@ if (!IS_CHILD) {
 
 async function runStress(): Promise<void> {
   const assert = (await import("node:assert/strict")).default;
-  const { Aravis, Tracker, Testing, cleanup } = (await import("core")) as any;
+  const { Aravis, Testing, cleanup } = (await import("core")) as any;
 
   Testing.enableFakeCamera();
   const cams = await Aravis.Camera.list();
@@ -108,7 +108,7 @@ async function runStress(): Promise<void> {
   // lacks. Its fan-out is the publisher side of the race.
   const source = "test/tracker/teardown";
   const retire = cameraConverter(camera, source, width, height);
-  const tracker = Tracker.createChainedTracker(source);
+  const tracker = track(source);
   tracker.arm({
     x: Math.floor(width / 3),
     y: Math.floor(height / 3),
@@ -200,7 +200,7 @@ async function runStress(): Promise<void> {
   console.error(`\n  [phase] background closed ${bgClosed}/${BG} — settling pumps`);
   await Promise.allSettled(pumps);
   console.error("  [phase] pumps settled — releasing tracker");
-  tracker.release();
+  stop(`${source}/kcf`);
   retire();
   console.error("  [phase] tracker released — releasing camera");
   camera.release?.();

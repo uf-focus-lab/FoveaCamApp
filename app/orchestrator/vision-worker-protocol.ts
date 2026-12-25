@@ -57,6 +57,9 @@ export type VisionInit = {
   meterName?: string;
 };
 
+/** The node behind the input of this role was replaced: read its new ring. */
+export type VisionInput = { kind: "input"; pipe: PipeInput };
+
 /** Live param update (volts→homography matrices, tuning, zoom, view, target). */
 export type VisionParams = { kind: "params"; params: Record<string, unknown> };
 
@@ -75,7 +78,7 @@ export type VisionCheckerCaptureRequest = {
 };
 
 export type VisionWorkerIn = VisionInit | VisionParams | VisionStop | VisionResultAck |
-  VisionCheckerCaptureRequest;
+  VisionCheckerCaptureRequest | VisionInput;
 
 /** One derived display frame the worker produced (e.g. disparity heatmap,
  *  sliced view). `buffer` is TRANSFERRED (neutered on the worker side) — the

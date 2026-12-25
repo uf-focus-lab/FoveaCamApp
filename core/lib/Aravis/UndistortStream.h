@@ -31,6 +31,9 @@
 
 namespace Arv {
 
+/** The calibration a node's params carry; throws naming what is missing. */
+CameraCalibration::Ptr calibrationIn(const Graph::Value &v);
+
 class UndistortStream : public FrameBrick<NoParams> {
 public:
   using Ptr = std::shared_ptr<UndistortStream>;

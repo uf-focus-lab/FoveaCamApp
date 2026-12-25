@@ -104,6 +104,11 @@ public:
     return {state_.load(), failure_};
   }
 
+  bool subscribed() {
+    std::scoped_lock lock(mutex);
+    return !subscribers.empty();
+  }
+
 protected:
   Stream() = default;
   ~Stream() { assert_shutdown_called(); };

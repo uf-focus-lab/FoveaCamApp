@@ -362,7 +362,7 @@ export function runCaptureWorker(port: WorkerPort, { vision: V, reader }: Captur
         .join(", ");
       const reason = expired()
         ? `capture burst timed out after ${timeoutMs}ms`
-        : "capture burst incomplete (producer retired mid-burst)";
+        : "capture burst incomplete (a stream ended or was replaced during the shot)";
       reportError({ runId, bursts, code: "no_frames" }, new Error(`${reason}: ${detail}`));
       return;
     }

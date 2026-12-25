@@ -18,7 +18,7 @@
 // parity, and stall→drop metering — identical to the KCF path.
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/41-hybrid-tracker.ts
 
-import { attachBrick, detachBrick, advertise, drop, close, cameraConverter } from "./support/bricks.ts";
+import { stop, track, attachBrick, detachBrick, advertise, drop, close, cameraConverter } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { Testing, Aravis, __origin__, cleanup } from "core";
 
@@ -51,9 +51,6 @@ type Tracker = {
   release(): void;
   [Symbol.asyncIterator](): AsyncIterator<Result>;
 };
-const T = (await import("core")).Tracker as unknown as {
-  createChainedHybridTracker(sourcePipeId: string, name?: string): Tracker;
-};
 const P = (await import("core")).Pipe as any;
 
 // Pull up to `n` results off a tracker's async iterator, subject to a deadline.
@@ -79,7 +76,7 @@ async function take(tr: Tracker, n: number, ms = 8000): Promise<Result[]> {
   probe.release();
   const source = "test/tracker/convert";
   const retire = cameraConverter(camera, source, width, height);
-  const tracker = T.createChainedHybridTracker(source, "tracker:center");
+  const tracker = track(source, "hybrid", "tracker:center") as unknown as Tracker;
   tracker.arm({ x: Math.floor(width / 3), y: Math.floor(height / 3), width: 96, height: 96 });
 
   const results: Result[] = [];
@@ -153,7 +150,7 @@ async function take(tr: Tracker, n: number, ms = 8000): Promise<Result[]> {
       `raw override center echoes the override point (${JSON.stringify(r.center)})`);
   }
   console.log(`41-hybrid-tracker: raw override emits ${flagged.length} flagged results at the override center.`);
-  tracker.release();
+  stop("tracker:center");
   retire();
   camera.release();
 }
@@ -173,7 +170,7 @@ async function take(tr: Tracker, n: number, ms = 8000): Promise<Result[]> {
   });
   assert.equal(attachBrick("convert", cnvId, { camera }), true, "converter attaches");
 
-  const chained = T.createChainedHybridTracker(cnvId);
+  const chained = track(cnvId, "hybrid") as unknown as Tracker;
   assert.equal(P.consumers(cnvId), 0, "convert pipe has no SHM consumers (tap-only demand)");
   chained.arm({ x: Math.floor(width / 3), y: Math.floor(height / 3), width: 96, height: 96 });
 
@@ -212,7 +209,7 @@ async function take(tr: Tracker, n: number, ms = 8000): Promise<Result[]> {
   assert(resumed.length >= 1, `results resume non-overridden after release (${after.length} seen)`);
   console.log(`41-hybrid-tracker: chained override→release re-armed (${resumed.length}/${after.length} resumed).`);
 
-  chained.release();
+  stop(`${cnvId}/hybrid`);
   assert.equal(detachBrick(cnvId), true, "detach converter");
   close(cnvId); drop(cnvId);
   camera.release?.();

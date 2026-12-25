@@ -89,7 +89,7 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
     let views: Record<string, CameraView> = {};
     /** In-flight trigger self-test — `testTrigger` re-entrancy latch. */
     let triggerTestRun: Promise<void> | null = null;
-    let testing = false;
+    let testing: Entry[] = [];
     /** Bumped by idle: a refresh that began before it releases what it opened. */
     let generation = 0;
     let idleAbort = new AbortController();
@@ -265,13 +265,13 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
       else if (gen === generation) s.fail(`Camera ${serial} is in use by another process.`);
     }
 
-    /** The leased cameras with their roles; a trigger test keeps their converters running. */
+    /** The leased cameras with their roles; a trigger test keeps the converters it watches running. */
     function declare(): void {
       const cameras = [...entries.values()];
       applyGraph("manage-cameras", {
         nodes: Object.assign({}, ...cameras.map((e) => e.nodes)) as Nodes,
         labels: Object.fromEntries(cameras.flatMap((e) => (e.role ? [[nodeId.camera(e.serial), e.role]] : []))),
-        holds: testing ? cameras.map((e) => ({ pipe: nodeId.convert(e.serial) })) : [],
+        holds: testing.filter((e) => entries.has(e.serial)).map((e) => ({ pipe: nodeId.convert(e.serial) })),
       });
     }
 
@@ -598,7 +598,8 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
             try {
               const pair = pairEntries();
               if (!pair) return;
-              testing = true;
+              const center = centerEntry();
+              testing = [pair.left, pair.right, ...(center ? [center] : [])];
               declare();
               const held = holdMirrors();
               motion = "motion" in held ? held.motion : null;
@@ -606,7 +607,6 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
               const L = await testTriggerCamera(pair.left, motion);
               const R = await testTriggerCamera(pair.right, motion);
               // Center leg iff a Wide Angle camera is assigned (V0.1 cables it).
-              const center = centerEntry();
               const C = center ? await testTriggerCamera(center, motion) : undefined;
               const result: TriggerTestResult = {
                 at: Date.now(), L, R, ...(C && { C }), ...("skipped" in held && { hwSkipped: held.skipped }),
@@ -615,7 +615,7 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
               reportTriggerTestFailures(result);
             } finally {
               await motion?.release();
-              testing = false;
+              testing = [];
               declare();
               triggerTestRun = null;
             }

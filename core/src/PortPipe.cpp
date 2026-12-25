@@ -53,6 +53,13 @@ void unregisterLink(Link *link) {
                 g_links.end());
 }
 
+void eachLinkTo(const std::string &nodeId, const std::function<void(Link &)> &visit) {
+  std::scoped_lock lk(g_linksMutex);
+  for (Link *l : g_links)
+    if (l->toId == nodeId)
+      visit(*l);
+}
+
 std::vector<LinkRow> links() {
   std::scoped_lock lk(g_linksMutex);
   std::vector<LinkRow> rows;

@@ -10,9 +10,9 @@
 // spec: docs/spec/orchestration/core-streams.md#demand
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/112-demand.ts
 
-import { attachBrick, detachBrick, createSource, releaseSource, advertise, drop, brickStats } from "./support/bricks.ts";
+import { track, stop, attachBrick, detachBrick, createSource, releaseSource, advertise, drop, brickStats } from "./support/bricks.ts";
 import assert from "node:assert/strict";
-import { Aravis, Pipe, Testing, Tracker, cleanup } from "core";
+import { Aravis, Pipe, Testing, cleanup } from "core";
 import type { Mat } from "core/Vision";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -105,12 +105,12 @@ const frames = async (ids: string[], ms: number) => {
   assert((await frames([SOURCE], 1000))[SOURCE]!.frames <= 43, "the demand falls back with its consumer");
 
   // A tracker is a control consumer: it takes every frame of a displayed chain.
-  const tracker = Tracker.createChainedHybridTracker(CROP, `${CROP}/kcf`);
+  const tracker = track(CROP, "hybrid", `${CROP}/kcf`);
   const results = tracker[Symbol.asyncIterator]();
   void (async () => { while (!(await results.next()).done); })().catch(() => {});
   await sleep(100);
   assert((await frames([CROP], 1000))[CROP]!.frames > 2 * shown[CROP]!.frames, "a tracker lifts its whole chain");
-  tracker.release();
+  stop(`${CROP}/kcf`);
 
   // Held without a ring reader, a chain renders nothing.
   Pipe.disconnect(VIEW, undefined, 40);

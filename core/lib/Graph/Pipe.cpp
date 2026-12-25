@@ -141,8 +141,8 @@ void Publisher::offer(const void *data, const FrameInfo &info,
   const bool toTaps = hasTaps_.load(std::memory_order_acquire);
   if (toTaps) {
     std::scoped_lock lock(tapMutex_);
-    for (auto &[token, tap] : taps_)
-      tap(data, info, meta, share);
+    for (auto &tap : taps_)
+      tap.offer(data, info, meta, share);
   }
   if (!toRing && !toTaps)
     return;
@@ -176,22 +176,34 @@ void Publisher::writeRing(const void *data, const FrameInfo &info,
   Meter::DispatchScope::copied(Meter::CopyTo::Ring, activeBytes, writeMs);
 }
 
-void Publisher::addRecordTap(uintptr_t token, RecordTap tap) {
+void Publisher::addRecordTap(uintptr_t token, RecordTap tap, std::function<void(Publisher &)> moved) {
   std::scoped_lock lock(tapMutex_);
-  taps_.emplace_back(token, std::move(tap));
+  taps_.push_back({token, std::move(tap), std::move(moved)});
   hasTaps_.store(true, std::memory_order_release);
 }
 
 void Publisher::removeRecordTap(uintptr_t token) {
   std::scoped_lock lock(tapMutex_);
   for (auto it = taps_.begin(); it != taps_.end();) {
-    if (it->first == token)
+    if (it->token == token)
       it = taps_.erase(it);
     else
       ++it;
   }
   if (taps_.empty())
     hasTaps_.store(false, std::memory_order_release);
+}
+
+void Publisher::moveRecordTaps(Publisher &next) {
+  std::scoped_lock lock(tapMutex_, next.tapMutex_);
+  for (auto &tap : taps_) {
+    if (tap.moved)
+      tap.moved(next);
+    next.taps_.push_back(std::move(tap));
+  }
+  taps_.clear();
+  hasTaps_.store(false, std::memory_order_release);
+  next.hasTaps_.store(!next.taps_.empty(), std::memory_order_release);
 }
 
 uint32_t Publisher::connect(double hz) {

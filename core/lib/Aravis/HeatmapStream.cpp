@@ -23,7 +23,7 @@ HeatmapParams paramsIn(const Graph::Value &v) {
 
 const Graph::Kind::Add heatmap{{
     .name = "heatmap",
-    .ports = {"frame"},
+    .ports = {{"frame", {"Disparity32F", "Mono8"}}},
     .params = {{"min", "number", true}, {"max", "number", true}},
     .live = true,
     .make = [](const Graph::Build &a) -> Graph::Node::Ptr {

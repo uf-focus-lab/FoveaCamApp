@@ -46,7 +46,7 @@ StereoParams paramsIn(const Graph::Value &v) {
 
 const Graph::Kind::Add stereo{{
     .name = "stereo",
-    .ports = {"left", "right"},
+    .ports = {{"left", Graph::PICTURES}, {"right", Graph::PICTURES}},
     .params = {{"numDisparities", "number", true},
                {"blockSize", "number", true},
                {"minDisparity", "number", true},

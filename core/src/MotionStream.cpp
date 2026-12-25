@@ -4568,6 +4568,7 @@ public:
     fromId = std::move(from);
     toId = std::move(to);
     port = std::move(portName);
+    inPort = "pose";
     tag = POSE_TAG;
     type = PortPipe::LinkOptions::Type::Latest;
     PortPipe::registerLink(this);
@@ -4586,6 +4587,9 @@ public:
       return;
     PortPipe::unregisterLink(this);
     view_->close();
+  }
+  void relink(PortPipe::InPort::Ptr in) override {
+    (*std::static_pointer_cast<std::function<void(const PoseView::Ptr &)>>(in->sink))(view_);
   }
 
 private:

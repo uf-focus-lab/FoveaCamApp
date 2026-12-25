@@ -10,7 +10,7 @@ namespace {
 
 const Graph::Kind::Add alternating{{
     .name = "alternating",
-    .ports = {"frame"},
+    .ports = {{"frame", {"RGBA8"}}},
     .params = {{"periodNs", "bigint"}},
     .make = [](const Graph::Build &a) -> Graph::Node::Ptr {
       const auto period = *a.params.integer("periodNs");

@@ -48,6 +48,19 @@ void check(const std::string &id, const NodeSpec &spec) {
       reject(id, "(" + spec.kind + ") needs the param `" + param.name + "`");
 }
 
+// Whether input `i` of `spec` can read what `source` gives; unknown passes.
+void checkFormat(const std::string &id, const NodeSpec &spec, size_t i, const NodeSpec &source) {
+  const auto &port = kindOf(id, spec).ports[i];
+  const auto gives = source.output ? source.output->pixelFormat : kindOf(spec.inputs[i], source).emits;
+  if (port.accepts.empty() || gives.empty() || std::ranges::count(port.accepts, gives))
+    return;
+  std::string accepts;
+  for (const auto &format : port.accepts)
+    accepts += (accepts.empty() ? "" : ", ") + format;
+  reject(id, "(" + spec.kind + ") reads " + accepts + " as `" + port.name + "`, not the " + gives +
+                 " of " + spec.inputs[i]);
+}
+
 bool sameShape(const NodeSpec &a, const NodeSpec &b) {
   return a.kind == b.kind && a.inputs == b.inputs && a.output == b.output && a.expose == b.expose;
 }
@@ -97,10 +110,20 @@ void retire(const Node::Ptr &node) noexcept {
 Node::Node(const Build &a, std::vector<Edge> edges)
     : id(a.id), kind(a.kind.name), inputs([&] {
         for (size_t i = edges.size(); i < a.inputs.size(); ++i)
-          edges.push_back({a.inputs[i]->id, a.kind.ports[i]});
+          edges.push_back({a.inputs[i]->id, a.kind.ports[i].name});
         return std::move(edges);
       }()),
       output(a.output) {}
+
+void Node::checkHandOver(Node &next) {
+  if (output && output->recorded() && !(next.output && next.output->spec() == output->spec()))
+    reject(id, "is being recorded and cannot change its format");
+}
+
+void Node::handOver(Node &next) {
+  if (output && next.output)
+    output->moveRecordTaps(*next.output);
+}
 
 Kind::Add::Add(Kind kind) {
   auto name = kind.name;
@@ -122,6 +145,7 @@ struct Engine::Plan {
   std::vector<std::string> gone;                 // consumers first
   std::set<std::string> replace;                 // built anew, new ids included
   std::vector<std::string> patch;                // params only
+  std::vector<std::string> follow;               // reads a replaced input on
   std::vector<Hold> take, drop;                  // on nodes that stay
 
   std::map<std::string, Live> built;
@@ -183,17 +207,29 @@ Engine::Plan Engine::plan(const std::string &owner, const Description &next) con
   plan.order = sorted(plan.nodes);
   for (const auto &id : plan.order) {
     const auto &spec = *plan.nodes.at(id);
+    for (size_t i = 0; i < spec.inputs.size(); ++i)
+      checkFormat(id, spec, i, *plan.nodes.at(spec.inputs[i]));
+  }
+  const auto formatKept = [&](const std::string &input) {
+    const auto it = live_.find(input);
+    return it != live_.end() && it->second.spec.output == plan.nodes.at(input)->output;
+  };
+  for (const auto &id : plan.order) {
+    const auto &spec = *plan.nodes.at(id);
+    const auto &kind = kindOf(id, spec);
     const auto it = live_.find(id);
     const bool moved = std::ranges::any_of(
         spec.inputs, [&](const auto &input) { return plan.replace.contains(input); });
-    if (it == live_.end() || moved || !sameShape(it->second.spec, spec))
+    const bool retuned = it != live_.end() && !(it->second.spec.params == spec.params);
+    if (it == live_.end() || !sameShape(it->second.spec, spec) || (retuned && !kind.live) ||
+        (moved && !(kind.follows && std::ranges::all_of(spec.inputs, formatKept)))) {
       plan.replace.insert(id);
-    else if (!(it->second.spec.params == spec.params)) {
-      if (kindOf(id, spec).live)
-        plan.patch.push_back(id);
-      else
-        plan.replace.insert(id);
+      continue;
     }
+    if (retuned)
+      plan.patch.push_back(id);
+    if (moved)
+      plan.follow.push_back(id);
   }
   for (auto it = order_.rbegin(); it != order_.rend(); ++it)
     if (!plan.nodes.contains(*it) || plan.replace.contains(*it))
@@ -245,6 +281,9 @@ void Engine::build(Plan &plan) {
             node->gate(active);
         });
     }
+    for (const auto &[id, next] : plan.built)
+      if (const auto it = live_.find(id); it != live_.end())
+        it->second.node->checkHandOver(*next.node);
     for (const auto &id : plan.patch) {
       live_.at(id).node->setParams(plan.nodes.at(id)->params);
       plan.patched.push_back(id);
@@ -273,8 +312,18 @@ void Engine::commit(const std::string &owner, Description next, Plan &plan) {
     quietly([&] { live_.at(hold.pipe).node->output->disconnect(hold.maxHz); });
   for (const auto &id : plan.patch)
     live_.at(id).spec.params = plan.nodes.at(id)->params;
+  for (const auto &id : plan.follow) {
+    std::vector<Node::Ptr> inputs;
+    for (const auto &input : plan.nodes.at(id)->inputs) {
+      const auto next = plan.built.find(input);
+      inputs.push_back(next == plan.built.end() ? live_.at(input).node : next->second.node);
+    }
+    quietly([&] { live_.at(id).node->relink(inputs); });
+  }
   for (const auto &id : plan.gone) {
     const auto node = live_.at(id).node;
+    if (const auto next = plan.built.find(id); next != plan.built.end())
+      quietly([&] { node->handOver(*next->second.node); });
     retire(node);
     if (node->output)
       hub.withdraw(node->output);
@@ -299,11 +348,11 @@ std::map<std::string, Applied> Engine::apply(const std::string &owner, Descripti
   std::scoped_lock lock(applying_);
   auto plan = this->plan(owner, description);
   build(plan);
-  std::vector<std::string> mine;
+  std::set<std::string> mine = plan.replace;
   for (const auto &[id, spec] : description.nodes)
-    mine.push_back(id);
+    mine.insert(id);
   for (const auto &hold : description.holds)
-    mine.push_back(hold.pipe);
+    mine.insert(hold.pipe);
   commit(owner, std::move(description), plan);
   std::map<std::string, Applied> applied;
   for (const auto &id : mine) {
@@ -313,10 +362,39 @@ std::map<std::string, Applied> Engine::apply(const std::string &owner, Descripti
   return applied;
 }
 
+bool Engine::patch(const std::string &owner, const std::string &id, const Value &params) {
+  std::scoped_lock lock(applying_);
+  NodeSpec *mine = nullptr;
+  for (auto &[name, description] : owners_)
+    if (const auto it = description.nodes.find(id); it != description.nodes.end()) {
+      if (name != owner)
+        return false;
+      mine = &it->second;
+    }
+  if (!mine)
+    reject(id, "is not declared by " + owner);
+  if (!kindOf(id, *mine).live)
+    return false;
+  auto next = *mine;
+  next.params = params;
+  check(id, next);
+  if (next == *mine)
+    return true;
+  auto &live = live_.at(id);
+  live.node->setParams(params);
+  live.spec.params = mine->params = params;
+  return true;
+}
+
 Node::Ptr Engine::find(const std::string &id) const {
   std::scoped_lock lock(mutex_);
   const auto it = live_.find(id);
   return it == live_.end() ? nullptr : it->second.node;
+}
+
+bool Engine::owns(const std::string &owner) const {
+  std::scoped_lock lock(applying_);
+  return owners_.contains(owner);
 }
 
 std::vector<std::string> Engine::owners() const {
@@ -340,6 +418,8 @@ std::vector<Row> Engine::report() const {
     row.transport = node->output ? "pipe" : "native";
     row.inputs = node->inputs;
     row.output = node->output;
+    if (const auto &emits = kinds().at(node->kind).emits; !emits.empty() && emits != "camera")
+      row.emits = Node::Edge{.schema = emits};
     row.stats = node->probe();
     row.status = node->status();
   }

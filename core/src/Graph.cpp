@@ -130,7 +130,9 @@ Tensor tensorIn(const Napi::TypedArray &array, const std::string &what) {
                                : std::vector{static_cast<int>(array.ElementLength())};
   if (array.Has("channels"))
     t.channels = convert<int>(array.Get("channels"));
-  size_t elements = static_cast<size_t>(std::max(0, t.channels));
+  if (t.channels < 1)
+    malformed(what, "a tensor of at least 1 channel");
+  size_t elements = static_cast<size_t>(t.channels);
   for (const int side : t.shape)
     elements *= static_cast<size_t>(std::max(0, side));
   if (elements != array.ElementLength())
@@ -140,7 +142,11 @@ Tensor tensorIn(const Napi::TypedArray &array, const std::string &what) {
   return t;
 }
 
-Value valueIn(const Napi::Value &value, const std::string &what) {
+constexpr int DEEPEST = 16; // a cyclic object has no bottom
+
+Value valueIn(const Napi::Value &value, const std::string &what, int depth = 0) {
+  if (depth > DEEPEST)
+    malformed(what, "plain data without cycles");
   if (value.IsUndefined() || value.IsNull())
     return {};
   if (value.IsBoolean())
@@ -157,7 +163,7 @@ Value valueIn(const Napi::Value &value, const std::string &what) {
     Value::Array out;
     const auto array = value.As<Array>();
     for (uint32_t i = 0; i < array.Length(); i++)
-      out.push_back(valueIn(array.Get(i), what));
+      out.push_back(valueIn(array.Get(i), what, depth + 1));
     return out;
   }
   if (!value.IsObject() || value.IsFunction())
@@ -167,7 +173,7 @@ Value valueIn(const Napi::Value &value, const std::string &what) {
   const auto names = object.GetPropertyNames();
   for (uint32_t i = 0; i < names.Length(); i++) {
     const auto name = names.Get(i).As<String>().Utf8Value();
-    if (auto field = valueIn(object.Get(name), what + "." + name); field.present())
+    if (auto field = valueIn(object.Get(name), what + "." + name, depth + 1); field.present())
       out.emplace(name, std::move(field));
   }
   return out;
@@ -232,7 +238,9 @@ void only(const JsObject &o, std::initializer_list<const char *> known, const st
 }
 
 Pipe::PipeSpec outputIn(const Napi::Value &value, const std::string &what) {
-  const auto fields = valueIn(objectIn(value, what), what);
+  only(objectIn(value, what), {"pixelFormat", "dtype", "width", "height", "channels", "stride", "bytesPerFrame",
+                               "maxWidth", "maxHeight", "maxBytes"}, what);
+  const auto fields = valueIn(value, what);
   Pipe::PipeSpec spec;
   spec.pixelFormat = fields.text("pixelFormat").value_or("");
   spec.dtype = fields.text("dtype").value_or("U8");
@@ -254,17 +262,9 @@ Pipe::PipeSpec outputIn(const Napi::Value &value, const std::string &what) {
   return spec;
 }
 
-NodeSpec nodeIn(const std::string &id, const Napi::Value &value) {
-  const auto o = objectIn(value, id);
-  only(o, {"kind", "inputs", "params", "output", "expose"}, id);
-  NodeSpec spec;
-  spec.kind = textIn(o, "kind", id);
-  eachItem(o, "inputs", id + ".inputs", [&](const Napi::Value &input) {
-    if (!input.IsString())
-      malformed(id + ".inputs", "node ids");
-    spec.inputs.push_back(input.As<String>().Utf8Value());
-  });
-  const auto kind = Kind::all().find(spec.kind);
+// The `params` of `o` as the kind declares them.
+Value paramsIn(const std::string &id, const std::string &kindName, const JsObject &o) {
+  const auto kind = Kind::all().find(kindName);
   Value::Object params;
   eachField(o, "params", id + ".params", [&](const std::string &name, const Napi::Value &param) {
     const auto what = id + "." + name;
@@ -276,7 +276,20 @@ NodeSpec nodeIn(const std::string &id, const Napi::Value &value) {
     if (auto v = declared ? paramIn(*declared, param, what) : valueIn(param, what); v.present())
       params.emplace(name, std::move(v));
   });
-  spec.params = std::move(params);
+  return params;
+}
+
+NodeSpec nodeIn(const std::string &id, const Napi::Value &value) {
+  const auto o = objectIn(value, id);
+  only(o, {"kind", "inputs", "params", "output", "expose"}, id);
+  NodeSpec spec;
+  spec.kind = textIn(o, "kind", id);
+  eachItem(o, "inputs", id + ".inputs", [&](const Napi::Value &input) {
+    if (!input.IsString())
+      malformed(id + ".inputs", "node ids");
+    spec.inputs.push_back(input.As<String>().Utf8Value());
+  });
+  spec.params = paramsIn(id, spec.kind, o);
   if (const auto output = o.Get("output"); !output.IsUndefined())
     spec.output = outputIn(output, id + ".output");
   if (const auto expose = o.Get("expose"); !expose.IsUndefined()) {
@@ -510,7 +523,10 @@ FN(apply) {
     const auto applied = Engine::instance().apply(owner, descriptionIn(info[1]));
     {
       std::scoped_lock lock(g_envsMutex);
-      g_envs[owner] = env;
+      if (Engine::instance().owns(owner))
+        g_envs[owner] = env;
+      else
+        g_envs.erase(owner);
     }
     auto out = JsObject::New(env);
     for (const auto &[id, node] : applied) {
@@ -521,6 +537,20 @@ FN(apply) {
       out.Set(id, o);
     }
     return out;
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
+FN(patch) {
+  auto env = info.Env();
+  try {
+    const auto owner = info[0].As<String>().Utf8Value(), id = info[1].As<String>().Utf8Value();
+    const auto node = Engine::instance().find(id);
+    if (!node)
+      throw std::invalid_argument("graph: " + id + " is no node");
+    auto fields = JsObject::New(env);
+    fields.Set("params", info[2]);
+    return Boolean::New(env, Engine::instance().patch(owner, id, paramsIn(id, node->kind, fields)));
   }
   JS_EXCEPT(env.Undefined())
 }
@@ -546,10 +576,19 @@ FN(kindsJs) {
       params.Set(params.Length(), p);
     }
     auto o = JsObject::New(env);
-    o.Set("ports", convert(env, kind.ports));
+    auto ports = Array::New(env), accepts = Array::New(env);
+    for (const auto &port : kind.ports) {
+      ports.Set(ports.Length(), port.name);
+      accepts.Set(accepts.Length(), convert(env, port.accepts));
+    }
+    o.Set("ports", ports);
+    o.Set("accepts", accepts);
     o.Set("params", params);
     o.Set("live", kind.live);
     o.Set("output", kind.output);
+    o.Set("follows", kind.follows);
+    if (!kind.emits.empty())
+      o.Set("emits", kind.emits);
     o.Set("test", kind.test);
     out.Set(name, o);
   }
@@ -561,6 +600,7 @@ FN(kindsJs) {
 void exportTo(Napi::Env env, Napi::Object &exports) {
   auto graph = JsObject::New(env);
   graph.Set("apply", Function::New<apply>(env, "apply"));
+  graph.Set("patch", Function::New<patch>(env, "patch"));
   graph.Set("report", Function::New<report>(env, "report"));
   graph.Set("kinds", Function::New<kindsJs>(env, "kinds"));
   exports.Set("Graph", graph);

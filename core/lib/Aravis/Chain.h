@@ -49,19 +49,24 @@ public:
   using Source = std::shared_ptr<::Stream<ConvertedFrame::Ptr>>;
 
   ChainInput(Source source, ChannelKind kind)
-      : source_(std::move(source)), kind_(kind) {}
+      : kind_(kind), tap_(Tap{.source = std::move(source)}) {}
 
   void open(std::function<double()> wanted) {
     lastSeq_ = 0;
+    wanted_ = wanted;
     auto ch = kind_.make();
+    Source source;
     {
       auto ref = tap_.ref();
       ref->channel = ch;
-      if (ref->interrupted)
+      source = ref->source;
+      if (ref->interrupted || !source)
         ch->close();
     }
+    if (!source)
+      throw StopIteration();
     try {
-      pub_ = subscribeTo<TapPublisher>(source_.get(), ch, std::move(wanted));
+      pub_ = subscribeTo<TapPublisher>(source.get(), ch, std::move(wanted));
       if (!pub_->wasAccepted())
         throw std::runtime_error("chain source stream already terminated");
     } catch (...) {
@@ -75,8 +80,25 @@ public:
   void close() {
     closeChannel();
     pub_.reset();
-    tap_.ref()->channel = nullptr;
+    auto ref = tap_.ref();
+    ref->channel = nullptr;
+    if (ref->next)
+      ref->source = std::move(ref->next);
   }
+
+  /** Reads `next` from the next poll on; any thread. */
+  void relink(Source next) {
+    auto ref = tap_.ref();
+    if (!ref->channel) {
+      ref->source = std::move(next);
+      return;
+    }
+    ref->next = std::move(next);
+    ref->channel->close();
+  }
+
+  /** Lets go of the source once the brick thread has ended. */
+  void release() { *tap_.ref() = Tap{.interrupted = true}; }
 
   void interrupt() {
     auto ref = tap_.ref();
@@ -96,11 +118,16 @@ public:
       if (!ch->poll(in, wait))
         return nullptr;
     } catch (Threading::EOS &) {
-      if (tap_.ref()->interrupted)
+      const auto [channel, source, next, interrupted] = *tap_.ref();
+      if (interrupted)
         throw StopIteration();
-      const auto source = source_->status();
-      throw std::runtime_error(source.reason.empty() ? "chain source closed"
-                                                     : source.reason);
+      if (next) {
+        close();
+        open(wanted_);
+        return nullptr;
+      }
+      const auto status = source->status();
+      throw std::runtime_error(status.reason.empty() ? "chain source closed" : status.reason);
     }
     if (ch->metered())
       highWater_ = ch->takeHighWater();
@@ -128,11 +155,12 @@ private:
 
   struct Tap {
     TapChannel::Ptr channel;
+    Source source, next; // keep the upstream brick alive
     bool interrupted = false;
   };
-  const Source source_; // keeps the upstream brick alive
   const ChannelKind kind_;
-  Threading::Guard<Tap> tap_{Tap{}};
+  Threading::Guard<Tap> tap_;
+  std::function<double()> wanted_; // brick thread only
   Subscription<TapPublisher> pub_; // exists only while active
   uint64_t lastSeq_ = 0;           // brick thread only
   uint32_t highWater_ = 0;         // brick thread only
@@ -144,6 +172,8 @@ template <SmartPtrLike Out> class ChainedStreamOf : public ::Stream<Out> {
 public:
   using Source = ChainInput::Source;
   virtual ~ChainedStreamOf() { this->assert_shutdown_called(); }
+
+  void relink(Source source) { input_.relink(std::move(source)); }
 
 protected:
   explicit ChainedStreamOf(Source source, ChannelKind kind = {})

@@ -9,6 +9,7 @@
 
 import assert from "node:assert/strict";
 import { Testing, Aravis, Vision } from "core";
+import { detectTargets, setBrickParams, stop } from "./support/bricks.ts";
 import { DEFAULT_DISPLAY, frameBit, layoutTarget, type TargetLayout } from "../../app/lib/target-pattern.ts";
 
 const [W, H] = [512, 512];
@@ -65,8 +66,8 @@ assert.throws(() => Vision.detectTarget(frame, { layout, pixelFormat: "RGB8" }),
 Testing.enableFakeCamera();
 const camera = (await Aravis.Camera.list())[0]!;
 const name = `camera/${camera.serial}/target`;
-assert.throws(() => Vision.createTargetDetector(camera, { layout: {} as TargetLayout }), /Target layout without dot/);
-const detector = Vision.createTargetDetector(camera, { layout, name });
+assert.throws(() => detectTargets(camera, name, { layout: {} }), /Target layout without dot/);
+const detector = detectTargets(camera, name, { layout });
 const results = detector[Symbol.asyncIterator]();
 let last = 0, stamp = 0n;
 for (let i = 0; i < 8; i++) {
@@ -74,7 +75,7 @@ for (let i = 0; i < 8; i++) {
   assert.deepEqual([value.fault, value.revision, value.middle, value.dots.ids.length], ["no_target", null, null, 0]);
   assert(value.seq > last && value.deviceTimestamp > stamp && value.exposureMidpoint <= value.deviceTimestamp);
   [last, stamp] = [value.seq, value.deviceTimestamp];
-  if (i === 3) detector.setLayout(next);
+  if (i === 3) setBrickParams(name, { layout: next });
 }
 const probe = detector.probe();
 assert.equal(probe.name, name);
@@ -82,6 +83,6 @@ assert(probe.inputs.frame!.count >= 8 && probe.outputs.target!.count >= 8 && pro
 assert(probe.detectMs > 0 && probe.utilization >= 0);
 
 await results.return!();
-detector.release();
+stop(name);
 camera.release();
 console.log(`111-target-detector: ${seen.dots.ids.length} dots, ${rms.toFixed(4)} px rms, ${seen.detectMs.toFixed(1)} ms OK.`);

@@ -372,18 +372,13 @@ declare module "core/Vision" {
 
   /** Finds the calibration target in a camera's newest raw frame, on its own thread. */
   export interface TargetDetector extends CoreObject<TargetDetector>, AsyncIterable<TargetDetectorResult> {
-    /** Applies from the next frame: a new placement or revision. */
-    setLayout(layout: TargetDetectorLayout): void;
     /** The thread's meter, and the last frame's detection time. */
     probe(): ProbeSnapshot & { detectMs: number };
   }
 
-  /** `markerScale`: image scale of the marker search, 1 for the wide camera and
-   *  1/8 for a fovea. `name`: the graph node id, `nodeId.target(serial)`. */
-  export function createTargetDetector(
-    camera: import("core/Aravis").Camera,
-    options: { layout: TargetDetectorLayout; markerScale?: number; name?: string },
-  ): TargetDetector;
+  /** The handle of a running `target` node. The node, not the handle, owns the
+   *  thread: an iteration ends when the node goes. */
+  export function targetDetector(id: string): TargetDetector;
 
   type PreDefinedDictionary =
     | "4X4_50"

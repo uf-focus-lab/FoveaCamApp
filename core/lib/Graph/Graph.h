@@ -64,6 +64,15 @@ public:
   /** A native IN port another node links to, e.g. "exposures". */
   virtual std::shared_ptr<PortPipe::InPort> inPort(const std::string &) { return nullptr; }
 
+  /** Throws when a reader the graph does not know (a record tap, a link, an
+   *  iterator) cannot go on with `next`, the node built in this one's place. */
+  virtual void checkHandOver(Node &next);
+  /** Moves those readers to `next`; asked only after `checkHandOver`. */
+  virtual void handOver(Node &next);
+  /** Reads `inputs`, whose formats are the old ones, from the next frame on;
+   *  asked only of a kind that `follows`. */
+  virtual void relink(const std::vector<Ptr> &) {}
+
 protected:
   /** `edges` default to the build's inputs on the kind's ports. */
   explicit Node(const Build &a, std::vector<Edge> edges = {});
@@ -82,6 +91,16 @@ struct Build {
   uint32_t maxHeight() const { return spec().maxHeight; }
 };
 
+/** Formats of the 8-bit pictures bricks work on. */
+inline const std::vector<std::string> PICTURES = {"RGBA8", "BGRA8", "RGB8", "BGR8", "Mono8"};
+
+struct Port {
+  std::string name;
+  /** What it reads: pixel formats, or what a kind without frames `emits`.
+   *  Empty: the kind checks for itself. */
+  std::vector<std::string> accepts = {};
+};
+
 struct Param {
   std::string name;
   std::string type; // as TypeScript writes it
@@ -92,10 +111,12 @@ struct Param {
  *  file is all it takes to add one. */
 struct Kind {
   std::string name;
-  std::vector<std::string> ports; // one per input, in order
+  std::vector<Port> ports; // one per input, in order
   std::vector<Param> params;
   bool live = false;   // takes new params while it runs
   bool output = true;  // publishes frames
+  bool follows = false; // moves to a replaced input of the same format while it runs
+  std::string emits;   // without `output`: "camera", "track", "detect" or a schema
   bool test = false;   // for tests: left out of the generated types
   std::function<Node::Ptr(const Build &)> make;
 
@@ -169,8 +190,12 @@ public:
    *  changes nothing. An empty description is teardown and never throws.
    *  Returns the owner's nodes. */
   std::map<std::string, Applied> apply(const std::string &owner, Description description);
+  /** New params for a `live` node `owner` alone declares, without planning;
+   *  false when only `apply` can make the change. */
+  bool patch(const std::string &owner, const std::string &id, const Value &params);
   std::vector<Row> report() const;
   std::vector<std::string> owners() const;
+  bool owns(const std::string &owner) const; // whether `owner` declares anything
   Node::Ptr find(const std::string &id) const;
 
 private:

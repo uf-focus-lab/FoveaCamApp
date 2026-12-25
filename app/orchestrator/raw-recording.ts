@@ -16,9 +16,9 @@ import {
   createRecordingService,
   type RecordingService,
 } from "@orchestrator/recording-service";
-import type { RecordedPipe, RecorderStreamStats } from "@orchestrator/recorder-node";
+import type { RecorderStreamStats } from "@orchestrator/recorder-node";
 import { applyGraph } from "@orchestrator/graph";
-import { compressedNode, rawNodes } from "@orchestrator/graph-nodes";
+import { recordedNodes } from "@orchestrator/graph-nodes";
 import type { SessionConnectors } from "@lib/connector/types";
 import type { RawGeometrySource } from "@orchestrator/raw-pipe";
 import {
@@ -79,14 +79,7 @@ export function createRawRecording(deps: RawRecordingDeps): RecordingService {
       method = await readMethod();
     },
     acquire() {
-      const { nodes, pipes } = rawNodes(deps.streams()!); // `ready()` guaranteed non-null
-      const streams: Record<string, RecordedPipe> = {};
-      for (const [name, raw] of Object.entries(pipes)) {
-        const compressed = method === "zlib" ? compressedNode(raw) : null;
-        if (compressed) nodes[compressed.spec.id] = compressed.node;
-        const spec = compressed?.spec ?? raw;
-        streams[name] = { pipeId: spec.id, spec };
-      }
+      const { nodes, streams } = recordedNodes(deps.streams()!, () => method === "zlib"); // `ready()` guaranteed non-null
       const owner = `${deps.id}/streams`;
       applyGraph(owner, { nodes });
       return { nodeOptions: { streams }, release: () => void applyGraph(owner, {}) };

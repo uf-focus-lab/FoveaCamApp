@@ -24,15 +24,25 @@ Graph.apply("manual-control", {
 
 - **Reconcile.** Same id, kind, inputs, `output` and `expose`: the params are patched
   live; anything else replaces the node and what depends on it.
-- **All or nothing.** A description that names an unknown kind, input, port or param,
-  makes a cycle, or whose build fails throws and changes nothing.
+- **All or nothing.** A description that names an unknown kind, input, port, param or
+  field, feeds a port a format it does not accept, makes a cycle, or whose build fails
+  throws and changes nothing.
 - **Ownership.** A node lives while an owner names it, or a live node or hold reads it.
   Two owners may name one node with the same spec; a different spec throws.
 - **Teardown.** Applying `{}` ends an owner; the engine retires holds, then consumers,
   then producers. No session orders disposers. When the JS environment ends, every
   owner ends.
-- **Replacement.** New nodes start before the old ones stop, and a replaced pipe gets a
-  new epoch, so readers reconnect.
+- <a id="replacement"></a>**Replacement.** A node that anything else reads is replaced
+  only by relinking every reader in the same apply; if a reader cannot be relinked, the
+  apply is refused and changes nothing. The readers and what becomes of them:
+
+  | Reader | On replacement |
+  |---|---|
+  | a node that names it as input | replaced too; a tracker moves to the new source and keeps its results |
+  | a recorder tap | moves when the pipe spec is equal, else the apply is refused |
+  | a port link (a pose, a measurement) | moves to the port of the same name, else refused |
+  | a worker or a view reading its ring | gets the new ring (`inputsOf(by, moved)`, the pipe list); the old one reads as closed |
+  | an iteration over a result node | refused: end the node first |
 - **Expose.** A node has a shared-memory ring only with `expose`; without it, only
   nodes and recorders in this process can read it.
 - **Holds.** A hold keeps a pipe producing for a reader outside the graph. `maxHz` is
@@ -41,10 +51,12 @@ Graph.apply("manual-control", {
   bound the [demand](./core-streams.md#demand) on its producers.
 - **Services and labels** are only drawn: workers, controllers, recorders and trackers
   that run outside the engine, and the display names of nodes.
-- **Params** are stated in full: a field left out has its default.
+- **Params** are stated in full: a field left out has its default. `Graph.patch(owner,
+  id, params)` steers one node without planning the graph; it returns false where only
+  an apply can do it.
 
-`Graph.apply` returns `{ id: { epoch, shmName? } }` of the owner's nodes and of the
-pipes it holds. `Graph.report()` returns the live graph with its meters, for a slow
+`Graph.apply` returns `{ id: { epoch, shmName? } }` of the owner's nodes, of the
+pipes it holds and of every node it replaced. `Graph.report()` returns the live graph with its meters, for a slow
 poll; after an owner ends it equals what it was before.
 
 `app/orchestrator/graph.ts` is the only caller. `ownGraph(scope, owner)` ends the owner
@@ -54,11 +66,16 @@ stands in, so a session's test asserts what it declared and needs no brick fakes
 
 ### Node kinds {#kinds}
 
-A kind is one C++ file: its name, ports, params with their types, whether its params
-patch live, and how to build it, in one `Graph::Kind::Add`. `core/scripts/code-gen.cjs`
+A kind is one C++ file: its name, its ports with the formats each accepts, its params with
+their types, whether they patch live, whether it follows a replaced source, and how to
+build it, in one `Graph::Kind::Add`. `core/scripts/code-gen.cjs`
 writes `core/dist/Graph/kinds.d.ts` from the registered kinds, so a description is
 type-checked against the C++. The engine has no N-API and no list of kinds; its tests
 (`test/stream-graph.cpp`, `test/stream-lifetime.cpp`) run under ctest without Node.
+
+The kinds `kcf`, `hybrid`, `multi-track` and `target` make results instead of frames. The
+session reads them by node id (`Tracker.tracker`, `Tracker.multiTracker`,
+`Vision.targetDetector`); an iteration ends when its node does.
 
 A `camera` node hands an open `Camera` to its readers and has no output of its own; the
 [registry](./orchestrator-runtime.md) still opens and closes cameras.
@@ -161,7 +178,7 @@ Each brick is a [node kind](#kinds).
 | compress | `CompressRunner`/`CompressBinding` (`CompressStream.cpp` — no class named `CompressStream`) — taps any frame brick, republishes each frame as an INDEPENDENT zlib blob (seekable) into a `/zlib` sibling pipe; ring-v5 `payloadBytes` carries the variable length. Driven by the app-level `record_compression` setting: under `"zlib"` the generic recording facility (`raw-recording`) routes ALL its raw streams here; multi-fovea keeps per-stream toggles that gate WHICH streams use it. Its input is a queue of 8 that never blocks the producer: a frame shed from it is reported to the recorder as `droppedUpstream` | `<sourceId>/zlib` pipe |
 | KCF tracker | native thread, latest-frame-wins; a CHAINED variant (`camera/<serial>/undistort/kcf`) tracks the undistorted view on its own thread | track results (async generator + meter) |
 | marker detector | `detector.stream` (native) | detection sets |
-| target detector | `Vision.createTargetDetector` (native, `core-frame-bricks.md#target`) | the calibration target's named dots |
+| target detector | kind `target` (native, `core-frame-bricks.md#target`) | the calibration target's named dots |
 | vision kernels | per-session `worker_thread` (`vision-worker.ts`), dispatched by kind | results + derived frames over MessagePort |
 
 Producers are **consumer-gated**: a pipe with zero connected consumers parks

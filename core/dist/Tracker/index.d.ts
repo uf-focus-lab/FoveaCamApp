@@ -72,18 +72,11 @@ declare module "core/Tracker" {
     readonly track_out: OutPort<TrackResult>;
   }
 
-  /** Track frames from an attached producer. The name defaults to <source>/kcf. */
-  export function createChainedTracker(
-    sourcePipeId: string,
-    name?: string,
-  ): KcfTracker;
-
-  /** Track frames with the Hybrid NCC engine. It uses anchor and adaptive
-   *  templates to re-acquire after occlusion. The name defaults to <source>/hybrid. */
-  export function createChainedHybridTracker(
-    sourcePipeId: string,
-    name?: string,
-  ): KcfTracker;
+  /** The handle of a running `kcf` or `hybrid` node (NCC with anchor and
+   *  adaptive templates, which re-acquires after occlusion). The node, not the
+   *  handle, owns the thread: an iteration ends when the node goes, and a node
+   *  somebody iterates or links cannot be replaced. */
+  export function tracker(id: string): KcfTracker;
 
   export type ResolvedTrackingKernel = "kcf" | "strip";
   export type TrackingKernel = "auto" | ResolvedTrackingKernel;
@@ -159,23 +152,9 @@ declare module "core/Tracker" {
     trackOut(id: string): OutPort<TrackResult>;
   }
 
-  /** Options for `createMultiTracker`. */
-  export interface CreateMultiTrackerOptions {
-    /** Plain persisted calibration JSON ⇒ track on the UNDISTORTED frame
-     *  (fused remap; bboxes in undistorted coordinates — what multi-fovea's
-     *  pose math expects). Omit for raw-frame tracking. */
-    cal?: CameraCalibration | null;
-    /** The graph node id (see `graph-contract` `nodeId.kcfMulti`) — becomes
-     *  the meter/probe name. Defaults to the legacy-safe `"tracker:multi"`. */
-    name?: string;
-  }
-
-  /** Create the multi-target KCF thread bound to `camera`'s shared stream —
-   *  symmetric with `createTracker`. */
-  export function createMultiTracker(
-    camera: Camera,
-    options?: CreateMultiTrackerOptions,
-  ): MultiKcfTracker;
+  /** The handle of a running `multi-track` node. With the node's `cal`, boxes
+   *  are in undistorted pixels. */
+  export function multiTracker(id: string): MultiKcfTracker;
 
   // ---- IMM motion-predictor brick -------------
 

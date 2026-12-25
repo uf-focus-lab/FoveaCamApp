@@ -12,7 +12,7 @@
 // Drives THREE consumers at once on one fake camera:
 //   - the ConverterStream (camera → BGRA pipe, read via the reader addon),
 //   - the marker `detector.stream` (native detection stream), and
-//   - the KcfTrackerStream (createChainedTracker).
+//   - the KcfTrackerStream (the `kcf` node).
 // Then tears down IN ORDER — stop the loops → detach the converter → release the
 // tracker/detector/camera CoreObjects — which drops every Arv::Stream/Camera
 // RefCount reference and joins every thread, so the process EXITS NATURALLY
@@ -21,7 +21,7 @@
 // `cleanup()`/`process.exit` WITHOUT the orderly release).
 // NO hardware (fake camera). Run: /opt/homebrew/bin/node core/test/15-fanout.ts
 
-import { attachBrick, detachBrick, advertise, drop, close } from "./support/bricks.ts";
+import { track, stop as stopNode, attachBrick, detachBrick, advertise, drop, close } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
@@ -69,7 +69,7 @@ const detectorLoop = (async () => {
 })();
 
 // --- consumer 3: KCF tracker thread ----------------------------------
-const tracker = T.createChainedTracker(pipeId);
+const tracker = track(pipeId);
 tracker.arm({ x: Math.floor(width / 3), y: Math.floor(height / 3), width: 96, height: 96 });
 const kcfLoop = (async () => {
   for await (const _r of tracker as AsyncIterable<unknown>) {
@@ -90,10 +90,10 @@ stop = true;
 await Promise.race([Promise.allSettled([converterLoop, detectorLoop, kcfLoop]), sleep(3000)]);
 reader.close(rh);
 P.disconnect(pipeId);
+stopNode(`${pipeId}/kcf`); // drops KcfTrackerStream (join) + its Arv::Stream ref
 detachBrick(pipeId); // drops the ConverterStream (join) + its Arv::Stream ref
 close(pipeId);
 drop(pipeId);
-tracker.release(); // drops KcfTrackerStream (join) + its Arv::Stream ref
 detStream.release(); // the detector's Stream<MarkerDetectResults> holds the camera.stream ref
 camera.release(); // drops the Camera/Stream CoreObject; last Arv::Stream ref → destroyed
 

@@ -108,7 +108,8 @@ void RecorderStream::addStream(const std::string &name,
                                const ShmRing::FrameMeta &meta,
                                const Pipe::ShareFrame &share) {
                        ingest(*s, data, info, meta, share);
-                     });
+                     },
+                     [this, s](Pipe::Publisher &next) { moved(*s, next); });
   } catch (...) {
     std::scoped_lock lock(m_);
     s->live = false;
@@ -148,6 +149,8 @@ void RecorderStream::detachAllTaps() {
 
 // Close the stream's count: what its producer still holds is a named drop.
 void RecorderStream::end(Stream &s) {
+  if (std::exchange(s.held, false))
+    s.backlog->release();
   if (!std::exchange(s.live, false) || !s.backlog)
     return;
   if (!s.cut)
@@ -158,6 +161,22 @@ void RecorderStream::end(Stream &s) {
   s.ingested.fetch_add(lost, std::memory_order_relaxed);
   s.dropped.fetch_add(lost, std::memory_order_relaxed);
   s.droppedUpstream.fetch_add(lost, std::memory_order_relaxed);
+}
+
+// The node behind the stream was replaced: what the old one still held is a
+// named drop, and frames it already gave are not taken again from the new one.
+void RecorderStream::moved(Stream &s, Pipe::Publisher &next) {
+  std::scoped_lock lock(m_);
+  if (!s.live)
+    return;
+  end(s);
+  if (finalizing_)
+    return;
+  s.live = true;
+  s.cut = 0;
+  s.resumeAfter = s.lastDeviceTimestamp;
+  s.backlog = next.backlog();
+  s.lastSeq = s.backlog ? s.backlog->newest() : 0;
 }
 
 bool RecorderStream::admits(const Stream &s, const Pipe::FrameInfo &info) const {
@@ -264,9 +283,11 @@ void RecorderStream::ingest(Stream &s, const void *data,
   std::vector<uint8_t> buf;
   {
     std::scoped_lock lock(m_);
-    if (!admits(s, info))
+    if (!admits(s, info) || (meta.deviceTimestamp && meta.deviceTimestamp <= s.resumeAfter))
       return; // not part of the recording, never counted
+    s.resumeAfter = 0;
     s.lastSeq = info.seq;
+    s.lastDeviceTimestamp = meta.deviceTimestamp;
     s.ingested.fetch_add(1 + info.droppedBefore, std::memory_order_relaxed);
     s.dropped.fetch_add(info.droppedBefore, std::memory_order_relaxed);
     s.droppedUpstream.fetch_add(info.droppedBefore, std::memory_order_relaxed);
@@ -523,7 +544,8 @@ void RecorderStream::beginFinalize(double durationSec) {
         continue;
       s->backlog = backlogOf(s->pipeId);
       if (s->backlog && !failure_) {
-        s->cut = s->backlog->newest();
+        s->cut = s->backlog->hold();
+        s->held = true;
       } else {
         end(*s);
         ended.push_back(s.get());

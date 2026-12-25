@@ -16,7 +16,7 @@ namespace {
 
 const Graph::Kind::Add convertKind{{
     .name = "convert",
-    .ports = {"frame"},
+    .ports = {{"frame", {"camera"}}},
     .make = [](const Graph::Build &a) -> Graph::Node::Ptr {
       auto converter = ConverterStream::create(cameraOf(a, 0).stream,
                                                convert<PixelFormat>(a.spec().pixelFormat), a.id);

@@ -9,7 +9,7 @@
 // simulator tests share.
 import { attachBrick, detachBrick, createSource, releaseSource, advertise, drop } from "./bricks.ts";
 import assert from "node:assert/strict";
-import { Aravis, Pipe, Testing, steadyNowNs } from "core";
+import { Graph, Pipe, Testing, steadyNowNs } from "core";
 import { type Calibration, type ExposureRecord, type EyeModel, type Vec2, __steeringHomography, open } from "core/Motion";
 import { sleep, waitUntil } from "./sim.ts";
 
@@ -138,6 +138,13 @@ export class PoseBrick {
     return found!;
   }
 
+  /** The same pipe from a brick built anew with `params`. */
+  replace(params: object) {
+    attachBrick("undistort", this.pipe, { inputs: [this.source], params });
+    this.epoch = Pipe.connect(this.pipe).epoch;
+    Testing.traceUndistort(this.pipe, 4096);
+  }
+
   detach() {
     if (this.epoch === null) return;
     Pipe.disconnect(this.pipe, this.epoch);
@@ -151,6 +158,14 @@ export class PoseBrick {
     releaseSource(this.source);
   }
 }
+
+const flat = (values: number[], shape: number[]) => Object.assign(Float64Array.from(values), { shape, channels: 1 });
+/** A lens without distortion: what an undistort brick without a pose port takes. */
+const CAL = {
+  sensor_size: { width: WIDTH, height: HEIGHT },
+  camera_matrix: flat([100, 0, WIDTH / 2, 0, 100, HEIGHT / 2, 0, 0, 1], [3, 3]),
+  dist_coeffs: flat([0, 0, 0, 0, 0], [1, 5]),
+};
 
 const busy = (ms: number) => {
   const until = Date.now() + ms;
@@ -298,6 +313,21 @@ export async function poseLinkScenario(motion: Motion, label: string, report: st
       const at = steadyNowNs();
       await sleep(40);
       for (const b of bricks) assert(b.take().filter((a) => a.hostNs > at).every((a) => a.source === "none"), `round ${round}: pass-through`);
+    }
+
+    // ---- the brick is replaced: the link feeds the new one ----
+    {
+      const [brick] = bricks as [PoseBrick, PoseBrick];
+      const unlinkMoved = motion.linkPose("L", brick.pipe);
+      const before = Graph.report().find((row) => row.id === brick.pipe)!.epoch!;
+      brick.replace({ homography: true, ringCapacity: 512 });
+      assert(Graph.report().find((row) => row.id === brick.pipe)!.epoch! > before, "a new brick");
+      await sleep(60);
+      assert(brick.take().some((a) => a.source === "pose"), "linked frames after the replacement");
+      assert.throws(() => brick.replace({ cal: CAL }), /feeds the `pose` port/);
+      await sleep(60);
+      assert(brick.take().some((a) => a.source === "pose"), "a refused replacement changes nothing");
+      unlinkMoved();
     }
 
     // ---- the brick goes first ----

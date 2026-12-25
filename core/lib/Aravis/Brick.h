@@ -25,6 +25,9 @@ public:
   // A ConvertedFrame producer a downstream brick may chain on.
   virtual FrameSource frames() const { return nullptr; }
 
+  void checkHandOver(Graph::Node &next) override;
+  void handOver(Graph::Node &next) override;
+
 protected:
   static Graph::Status statusOf(StreamStatus s) {
     return {stateName(s.state), s.state == StreamState::Failed ? std::move(s.reason) : ""};
@@ -85,7 +88,49 @@ private:
   Subscription<PipeOfferSubscriber> offer_; // declared last: destroyed first
 };
 
+// A stream whose results JS iterates or links to other bricks. It is read by
+// name through a handle, and a handle's readers end with the node.
+template <class S> class ResultBrick : public Brick {
+public:
+  using Setter = void (*)(S &, const Graph::Value &);
+  using Relink = void (*)(S &, const std::vector<Graph::Node::Ptr> &);
+
+  ResultBrick(const Graph::Build &a, std::shared_ptr<S> stream, Setter params = nullptr, Relink relink = nullptr)
+      : Brick(a), stream(std::move(stream)), params_(params), relink_(relink) {}
+
+  void detach() override { stream->finish(); }
+  void setParams(const Graph::Value &p) override {
+    if (params_)
+      params_(*stream, p);
+  }
+  void relink(const std::vector<Graph::Node::Ptr> &inputs) override {
+    if (relink_)
+      relink_(*stream, inputs);
+  }
+  void checkHandOver(Graph::Node &next) override {
+    if (stream->subscribed())
+      throw std::invalid_argument("graph: " + id + " is being read and cannot be replaced");
+    Brick::checkHandOver(next);
+  }
+  std::optional<Meter::Snapshot> probe() const override { return stream->probe(); }
+  Graph::Status status() override { return statusOf(stream->status()); }
+
+  const std::shared_ptr<S> stream;
+
+private:
+  const Setter params_;
+  const Relink relink_;
+};
+
 namespace Bricks {
+
+// The result stream of the node `id`; throws when it is no such node.
+template <class S> std::shared_ptr<S> results(const std::string &id) {
+  const auto brick = std::dynamic_pointer_cast<ResultBrick<S>>(Graph::Engine::instance().find(id));
+  if (!brick)
+    throw std::invalid_argument("graph: there is no such node " + id);
+  return brick->stream;
+}
 
 template <class B> std::shared_ptr<B> find(const std::string &id) {
   return std::dynamic_pointer_cast<B>(Graph::Engine::instance().find(id));

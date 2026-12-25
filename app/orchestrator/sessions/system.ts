@@ -16,6 +16,7 @@ import type { FrameTopicStats } from "@lib/orchestrator/protocol";
 import type { ControlStats } from "@lib/orchestrator/control-meter";
 import { listCameraInfo } from "../camera.js";
 import { workloadsSnapshot } from "../metering.js";
+import { graphReport, type Row } from "../graph.js";
 import { nativeProbes } from "../native-probes.js";
 import { releaseAll } from "../registry.js";
 import { writeCounts } from "../store-hub.js";
@@ -38,9 +39,8 @@ export function systemSession(
     FrameTopicStats
   >,
   /** The live node-graph builder (folded into the 1 Hz perfSnapshot).
-   *  Optional so existing tests/callers stay valid; index.ts injects
-   *  `buildTopology` over `Pipe.list()` + the workloads map. */
-  graph?: (workloads: Record<string, WorkloadSnapshot>) => GraphTopology,
+   *  Optional so existing tests/callers stay valid. */
+  graph?: (rows: Row[], workloads: Record<string, WorkloadSnapshot>) => GraphTopology,
   control?: () => ControlStats,
 ): ServerSession<typeof system> {
   return defineSession("system", system, (s) => {
@@ -73,13 +73,18 @@ export function systemSession(
           // pipe producers + the KCF tracker, injected via `native-probes` so
           // this builder stays `core`-free. Same `WorkloadSnapshot` shape →
           // the profiler renders native streams identically to JS ones.
-          const workloads = { ...workloadsSnapshot(), ...nativeProbes() };
-          // The graph fold must never reject the whole snapshot: a single
-          // malformed workload row must not blank the profiler or fail export.
-          // Degrade to a graph-less snapshot and surface the error instead.
+          // The graph must never reject the whole snapshot: a failed report or a
+          // malformed row leaves the graph out and surfaces the error instead.
+          let rows: Row[] = [];
           let topology: GraphTopology | undefined;
           try {
-            topology = graph?.(workloads);
+            rows = graphReport();
+          } catch (e) {
+            report("system", `graph report failed: ${(e as Error).message}`);
+          }
+          const workloads = { ...workloadsSnapshot(), ...nativeProbes(rows) };
+          try {
+            topology = graph?.(rows, workloads);
           } catch (e) {
             // Route through report() so the failure reaches the renderer error
             // tray instead of dying in an unwatched orchestrator console.

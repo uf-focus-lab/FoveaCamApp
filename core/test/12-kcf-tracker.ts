@@ -12,7 +12,7 @@
 // ACCURACY needs hardware (v1 full-frame KCF); this proves the thread + seam +
 // meter. Run UNSANDBOXED: /opt/homebrew/bin/node core/test/12-kcf-tracker.ts
 
-import { attachBrick, detachBrick, advertise, drop, close, cameraConverter } from "./support/bricks.ts";
+import { stop, track, attachBrick, detachBrick, advertise, drop, close, cameraConverter } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { Testing, Aravis, __origin__, cleanup } from "core";
 
@@ -45,9 +45,6 @@ type Tracker = {
   release(): void;
   [Symbol.asyncIterator](): AsyncIterator<Result>;
 };
-const T = (await import("core")).Tracker as unknown as {
-  createChainedTracker(sourcePipeId: string, name?: string): Tracker;
-};
 const P = (await import("core")).Pipe as any;
 
 // Pull up to `n` results off a tracker's async iterator, subject to a deadline.
@@ -72,7 +69,7 @@ async function take(tr: Tracker, n: number, ms = 8000): Promise<Result[]> {
   probe.release();
   const source = "test/tracker/convert";
   const retire = cameraConverter(camera, source, width, height);
-  const tracker = T.createChainedTracker(source, "tracker:center");
+  const tracker = track(source, "kcf", "tracker:center") as unknown as Tracker;
   const seed = { x: Math.floor(width / 3), y: Math.floor(height / 3), width: 60, height: 60 };
   tracker.arm(seed);
 
@@ -171,7 +168,7 @@ async function take(tr: Tracker, n: number, ms = 8000): Promise<Result[]> {
       `raw override center echoes the override point (${JSON.stringify(r.center)})`);
   }
   console.log(`12-kcf-tracker: raw override emits ${flagged.length} flagged results at the override center.`);
-  tracker.release();
+  stop("tracker:center");
   retire();
   camera.release();
 }
@@ -193,7 +190,7 @@ async function take(tr: Tracker, n: number, ms = 8000): Promise<Result[]> {
   });
   assert.equal(attachBrick("convert", cnvId, { camera }), true, "converter attaches");
 
-  const chained = T.createChainedTracker(cnvId);
+  const chained = track(cnvId, "kcf") as unknown as Tracker;
   assert.equal(P.consumers(cnvId), 0, "convert pipe has no SHM consumers (tap-only demand)");
   chained.arm({ x: Math.floor(width / 3), y: Math.floor(height / 3), width: 96, height: 96 });
 
@@ -246,7 +243,7 @@ async function take(tr: Tracker, n: number, ms = 8000): Promise<Result[]> {
   }
   console.log(`12-kcf-tracker: chained override→release re-armed at the override center (${resumed.length}/${after.length} resumed).`);
 
-  chained.release();
+  stop(`${cnvId}/kcf`);
   assert.equal(detachBrick(cnvId), true, "detach converter");
   close(cnvId); drop(cnvId);
   camera.release?.();

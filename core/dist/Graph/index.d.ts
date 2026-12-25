@@ -97,9 +97,15 @@ declare module "core/Graph" {
   /** Makes the part of the graph `owner` declared equal `description`, or throws
    *  and changes nothing; `{}` is teardown. A node with the same kind, inputs
    *  and output takes new params while it runs where its kind can; anything else
-   *  replaces the node and what depends on it. Returns the owner's nodes and
-   *  the pipes it holds. */
+   *  replaces the node and what depends on it, and moves every reader along or
+   *  throws. Returns the owner's nodes, the pipes it holds, and every node that
+   *  was replaced. */
   export function apply(owner: string, description: Description): Record<string, Applied>;
+
+  /** New params for one node, in full, without planning the graph: for a caller
+   *  that steers at frame rate. False where only `apply` can make the change:
+   *  the kind takes none while it runs, or another owner declares the node. */
+  export function patch(owner: string, id: string, params: object): boolean;
 
   /** The running graph with its meters. For a slow poll, not per frame. */
   export function report(): Row[];
@@ -108,6 +114,10 @@ declare module "core/Graph" {
     string,
     {
       ports: string[];
+      /** What each port reads; empty where the kind checks for itself. */
+      accepts: string[][];
+      emits?: string;
+      follows: boolean;
       params: { name: string; type: string; optional: boolean }[];
       live: boolean;
       output: boolean;

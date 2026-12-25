@@ -28,10 +28,14 @@ cv::Mat matIn(const Graph::Value &v, const char *key) {
       {Type::I32, CV_32S}, {Type::F32, CV_32F}, {Type::F64, CV_64F}};
   v.need(key);
   const auto &t = *v.tensor(key);
+  if (t.channels < 1)
+    throw std::invalid_argument(std::string("undistort: `") + key + "` has no channels");
   return cv::Mat(t.shape, CV_MAKETYPE(depths.at(t.type), t.channels),
                  const_cast<uint8_t *>(t.bytes.data()))
       .clone();
 }
+
+} // namespace
 
 CameraCalibration::Ptr calibrationIn(const Graph::Value &v) {
   auto cal = CameraCalibration::create();
@@ -44,9 +48,11 @@ CameraCalibration::Ptr calibrationIn(const Graph::Value &v) {
   return cal;
 }
 
+namespace {
+
 const Graph::Kind::Add undistort{{
     .name = "undistort",
-    .ports = {"frame"},
+    .ports = {{"frame", Graph::PICTURES}},
     .params = {{"cal", "CameraCalibration", true},
                {"homography", "true", true},
                {"ringCapacity", "number", true},

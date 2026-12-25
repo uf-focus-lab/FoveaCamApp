@@ -229,6 +229,9 @@ private:
     std::shared_ptr<Pipe::Backlog> backlog;
     uint64_t lastSeq = 0;   // the last frame the backlog's producer delivered
     uint64_t cut = 0;       // frames up to this one belong to a stopping recording
+    bool held = false;      // `backlog` keeps those frames
+    uint64_t lastDeviceTimestamp = 0;
+    uint64_t resumeAfter = 0; // skip what the replaced node gave already
     uint16_t channelId = 0; // registered lazily on first frame (writer thread)
     bool registered = false;
     uint32_t writeSeq = 0;              // writer thread only
@@ -251,6 +254,7 @@ private:
   void detachAllTaps();
   bool admits(const Stream &s, const Pipe::FrameInfo &info) const; // under `m_`
   void end(Stream &s);                                             // under `m_`
+  void moved(Stream &s, Pipe::Publisher &next);
   void drainProducers();
   void writerMain();
   void fail(const std::string &reason);

@@ -30,7 +30,7 @@ import {
 import { closeRegistry, releaseAll, setRegistryPipeSeam } from "./registry.js";
 import { pipeSession, asBroker } from "./pipe-session.js";
 import { createRawPipeRegistry } from "./raw-pipe.js";
-import { graphReport, setGraph } from "./graph.js";
+import { setGraph } from "./graph.js";
 import { graphSeams } from "./graph-seams.js";
 import { topologyFold } from "./graph-topology.js";
 import { onReport, onSpan, span } from "./diagnostics.js";
@@ -143,32 +143,11 @@ const mirrorLink = mirrorLinkSession(
 hub.add(mirrorLink);
 
 hub.add(
-  multiFoveaSession(
-    asBroker(Pipe),
-    seams.undistort,
-    {
-      rawPipes,
-      compress: seams.compress,
-      finished: (foveaPath) =>
-        postToMain({ type: "recording:finished", path: foveaPath }),
-    },
-  ),
+  multiFoveaSession((foveaPath) => postToMain({ type: "recording:finished", path: foveaPath })),
 );
 
 hub.add(
-  disparityScopeSession(
-    asBroker(Pipe),
-    seams.undistort,
-    seams.slice,
-    seams.scale,
-    seams.stereo,
-    seams.heatmap,
-    seams.composite,
-    rawPipes,
-    // record_compression="zlib": route ALL recorded raw streams through the
-    // per-frame zlib brick (the recorder consumes the /zlib sibling).
-    seams.compress,
-  ),
+  disparityScopeSession(),
 );
 
 // --- split-tracking: two INDEPENDENT single-eye visual servos (calibrate-
@@ -177,7 +156,7 @@ hub.add(
 // broker, the undistort seam (L/R homography + C intrinsic pipes), the shared
 // raw-pipe registry (capture + recording), and the zlib compress seam.
 hub.add(
-  splitTrackingSession(asBroker(Pipe), seams.undistort, rawPipes, seams.compress),
+  splitTrackingSession(),
 );
 
 // --- calibrate-intrinsic: per-camera checkerboard/marker calibration -------
@@ -186,7 +165,7 @@ hub.add(
 );
 
 // --- calibrate-drift: per-fovea drift measurement -------------------------
-hub.add(calibrateDriftSession(asBroker(Pipe), rawPipes, seams.compress, seams));
+hub.add(calibrateDriftSession());
 
 // --- calibrate-dynamics: live pulsed-LED mirror calibration --------------
 hub.add(calibrateDynamicsSession(asBroker(Pipe), rawPipes));
@@ -214,7 +193,7 @@ const system = hub.add(
   systemSession(
     () => hub.hardwareSessions(),
     () => hub.frameStatsSnapshot(),
-    (workloads) => foldTopology(graphReport(), workloads),
+    foldTopology,
     () => hub.controlMeter.snapshot(),
   ),
 );

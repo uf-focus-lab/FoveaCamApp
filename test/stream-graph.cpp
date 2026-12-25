@@ -52,6 +52,13 @@ struct Offer : Subscriber<Payload> {
   std::atomic<int> &last;
 };
 
+// A reader no owner declares, as a link into the node is.
+struct Reader {
+  std::string follows;
+  std::string node;
+};
+std::map<std::string, Reader> readers;
+
 struct TestNode : Node {
   TestNode(const Build &a, std::shared_ptr<Counter> stream) : Node(a), stream(std::move(stream)) {
     alive++;
@@ -78,6 +85,23 @@ struct TestNode : Node {
       throw std::invalid_argument("`value` must not be negative");
     stream->value = value;
   }
+  void checkHandOver(Node &next) override {
+    Node::checkHandOver(next);
+    if (const auto it = readers.find(id); it != readers.end() && it->second.follows != next.kind)
+      throw std::invalid_argument("graph: " + id + " has a reader that cannot follow");
+  }
+  void handOver(Node &next) override {
+    Node::handOver(next);
+    if (const auto it = readers.find(id); it != readers.end())
+      it->second.node = next.kind;
+    events.push_back(">" + id);
+  }
+  void relink(const std::vector<Ptr> &inputs) override {
+    stream = std::dynamic_pointer_cast<TestNode>(inputs[0])->stream;
+    offer.reset();
+    gate(true);
+    events.push_back("~" + id);
+  }
   Status status() override { return {offer ? "running" : "parked", {}}; }
 
   std::shared_ptr<Counter> stream;
@@ -92,7 +116,7 @@ const Kind::Add source{{.name = "test-source", .params = {{"value", "number"}}, 
                           return std::make_shared<TestNode>(
                               a, std::make_shared<Counter>(static_cast<int>(*a.params.number("value"))));
                         }}};
-const Kind::Add relay{{.name = "test-relay", .ports = {"frame"},
+const Kind::Add relay{{.name = "test-relay", .ports = {{"frame", {"Mono8", "test"}}},
                        .params = {{"fail", "string", true}, {"tag", "number", true}},
                        .make = [](const Build &a) {
                          if (a.params.text("fail") == "build")
@@ -103,7 +127,14 @@ const Kind::Add relay{{.name = "test-relay", .ports = {"frame"},
                          node->refuse = a.params.text("fail") == "start";
                          return node;
                        }}};
-const Kind::Add device{{.name = "test-device", .output = false,
+Node::Ptr relayed(const Build &a) {
+  events.push_back("+" + a.id);
+  return std::make_shared<TestNode>(a, std::dynamic_pointer_cast<TestNode>(a.inputs[0])->stream);
+}
+const Kind::Add follower{{.name = "test-follower", .ports = {{"frame", {"Mono8"}}}, .params = {{"tag", "number", true}},
+                          .follows = true, .make = relayed}};
+const Kind::Add twin{{.name = "test-twin", .ports = {{"frame"}}, .make = relayed}};
+const Kind::Add device{{.name = "test-device", .output = false, .emits = "device",
                         .make = [](const Build &a) {
                           return std::make_shared<TestNode>(a, nullptr);
                         }}};
@@ -179,7 +210,7 @@ void reconcile() {
 
   // A param the kind takes only at build replaces it and what depends on it.
   g.apply("a", {.nodes = {{"s", src(2)}, {"r", rel("s", {{"tag", 1}})}, {"q", rel("r")}}, .holds = {{"q"}}});
-  CHECK(take() == (Events{"+r", "+q", "-q", "-r"}));
+  CHECK(take() == (Events{"+r", "+q", ">q", "-q", ">r", "-r"}));
   CHECK(g.find("q")->output->epoch() == epoch + 1);
   CHECK(eventually([&] { return node(g, "q")->last == 2; })); // the hold moved along
 
@@ -245,6 +276,112 @@ void ownership() {
   CHECK(g.report().empty() && alive == 0);
 }
 
+// Readers outside the description move along with a replaced node, or keep it.
+void handOver() {
+  Engine g;
+  const auto graph = [](int tag, Pipe::PipeSpec out = byte()) {
+    auto r = rel("s", {{"tag", tag}});
+    r.output = out;
+    return Description{.nodes = {{"s", src(1)}, {"r", r}, {"f", {"test-follower", {"r"}, {}, byte()}}},
+                       .holds = {{"f"}, {"r"}}};
+  };
+  g.apply("a", graph(0));
+  std::atomic<int> recorded{0};
+  int moved = 0;
+  auto old = g.find("r")->output;
+  old->addRecordTap(1, [&](auto &&...) { recorded++; }, [&](Pipe::Publisher &next) { moved += &next != old.get(); });
+  readers["r"] = {"test-relay", ""};
+  const auto follower = g.find("f");
+  take();
+
+  g.apply("a", graph(1));
+  CHECK(take() == (Events{"+r", "~f", ">r", "-r"}));
+  CHECK(g.find("f") == follower && moved == 1 && readers["r"].node == "test-relay");
+  CHECK(!old->recorded() && g.find("r")->output->recorded());
+  const int before = recorded;
+  CHECK(eventually([&] { return recorded > before + 5; }));
+
+  const auto state = shape(g);
+  const auto refused = [&](Description next, const char *why) {
+    CHECK(has(thrown([&] { g.apply("a", std::move(next)); }), why));
+    CHECK(shape(g) == state && moved == 1);
+    const int count = recorded;
+    CHECK(eventually([&] { return recorded > count; }));
+  };
+  auto wide = byte();
+  wide.maxBytes = 2;
+  refused(graph(1, wide), "r is being recorded and cannot change its format");
+  auto other = graph(1);
+  other.nodes.at("r") = {"test-twin", {"s"}, {}, byte()};
+  refused(other, "r has a reader that cannot follow");
+
+  g.find("r")->output->removeRecordTap(1);
+  readers.clear();
+  // A follower of another format is built anew.
+  g.apply("a", graph(1, wide));
+  CHECK(g.find("f") != follower);
+  g.apply("a", {});
+  take();
+}
+
+void formats() {
+  Engine g;
+  auto other = src(1);
+  other.output->pixelFormat = "RGBA8";
+  CHECK(has(thrown([&] { g.apply("a", {.nodes = {{"s", other}, {"r", rel("s")}}}); }),
+            "r (test-relay) reads Mono8, test as `frame`, not the RGBA8 of s"));
+  CHECK(has(thrown([&] { g.apply("a", {.nodes = {{"d", {"test-device", {}, {}}}, {"r", rel("d")}}}); }),
+            "not the device of d"));
+  CHECK(take().empty() && g.report().empty());
+}
+
+void patches() {
+  Engine g;
+  g.apply("a", {.nodes = {{"s", src(1)}, {"r", rel("s")}}, .holds = {{"r"}}});
+  const Value next = Value::Object{{"value", 3}};
+  CHECK(g.patch("a", "s", next));
+  CHECK(eventually([&] { return node(g, "r")->last == 3; }));
+  g.apply("a", {.nodes = {{"s", src(3)}, {"r", rel("s")}}, .holds = {{"r"}}}); // known to the plan
+  CHECK(!g.patch("a", "r", Value::Object{{"tag", 1}}));
+  CHECK(has(thrown([&] { g.patch("a", "s", Value::Object{{"typo", 1}}); }), "has no param `typo`"));
+  CHECK(has(thrown([&] { g.patch("a", "s", Value::Object{{"value", -1}}); }), "must not be negative"));
+  CHECK(has(thrown([&] { g.patch("b", "s", next); }), "not declared by b") || !g.patch("b", "s", next));
+  g.apply("b", {.nodes = {{"s", src(3)}}});
+  CHECK(!g.patch("a", "s", Value::Object{{"value", 4}}));
+  g.apply("a", {});
+  g.apply("b", {});
+  take();
+}
+
+// `report` and `find` from other threads while nodes come and go.
+void concurrent() {
+  Engine g;
+  std::atomic<bool> stop{false};
+  std::atomic<int> reports{0}, finds{0};
+  std::thread reporting([&] {
+    while (!stop) {
+      for (const auto &row : g.report())
+        CHECK(!row.kind.empty());
+      reports++;
+    }
+  });
+  std::thread finding([&] {
+    while (!stop)
+      if (const auto found = g.find("r"))
+        finds += !found->id.empty();
+  });
+  for (int i = 0; i < 300; ++i)
+    g.apply("a", i % 5 ? Description{.nodes = {{"s", src(1)}, {"r", rel("s", {{"tag", i}})}}, .holds = {{"r"}}}
+                       : Description{});
+  CHECK(eventually([&] { return reports > 10; }));
+  stop = true;
+  reporting.join();
+  finding.join();
+  CHECK(finds > 0);
+  g.apply("a", {});
+  take();
+}
+
 void rings() {
   Engine g;
   auto applied = g.apply("a", {.nodes = {{"s", src(1, true)}, {"r", rel("s")}}});
@@ -297,6 +434,10 @@ int main() {
   reconcile();
   allOrNothing();
   ownership();
+  handOver();
+  formats();
+  patches();
+  concurrent();
   rings();
   drawn();
   churn();

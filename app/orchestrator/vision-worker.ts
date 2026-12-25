@@ -58,6 +58,7 @@ const KERNELS: Record<string, KernelFactory> = {
 
 /** Idle backoff when no pipe produced a new frame (yield-loop, ~1-3ms). */
 const BACKOFF_MS = 2;
+const REPLACED_WITHIN_MS = 1000;
 
 const requireHere = createRequire(import.meta.url);
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -68,6 +69,8 @@ type OpenPipe = {
   buffer: Uint8Array;
   checker?: CheckerFrameBuffer;
   lastSeq: bigint;
+  /** When its ring was first seen closed. */
+  closedAt: number;
 };
 
 const port = parentPort;
@@ -237,18 +240,29 @@ function start(init: VisionInit): void {
     cleanup();
     return;
   }
-  pipes = init.pipes.map(input => {
-    const buffer = new Uint8Array(input.bytesPerFrame);
-    return {
-      input,
-      handle: addon!.open(input.shmName),
-      buffer,
-      checker: transport.retainFrames ? new CheckerFrameBuffer(buffer) : undefined,
-      lastSeq: 0n,
-    };
-  });
+  pipes = init.pipes.map(openPipe);
   if (transport.retainFrames) updateCheckerParams(init.params);
   void pump();
+}
+
+function openPipe(input: PipeInput): OpenPipe {
+  const buffer = new Uint8Array(input.bytesPerFrame);
+  return {
+    input,
+    handle: addon!.open(input.shmName),
+    buffer,
+    checker: transport.retainFrames ? new CheckerFrameBuffer(buffer) : undefined,
+    lastSeq: 0n,
+    closedAt: 0,
+  };
+}
+
+/** Follows a replaced node to its new ring. */
+function setInput(next: PipeInput): void {
+  const at = pipes.findIndex(({ input }) => input.role === next.role);
+  if (at < 0) return fail(`input ${next.role} was replaced and this worker cannot follow it`);
+  try { addon!.close(pipes[at]!.handle); } catch { /* already gone */ }
+  pipes[at] = openPipe(next);
 }
 
 /** Read every pipe once; return the frames new since last tick (latest-wins). */
@@ -258,7 +272,13 @@ function readFrames(): FrameSet | "closed" {
     const destination = pipe.checker?.destination ?? pipe.buffer;
     const r = addon!.readInto(pipe.handle, destination, pipe.lastSeq);
     if (r === null) continue;
-    if ("closed" in r) return "closed";
+    if ("closed" in r) {
+      // Its node ended or was replaced; the host names the new ring, or stops us.
+      pipe.closedAt ||= Date.now();
+      if (Date.now() - pipe.closedAt < REPLACED_WITHIN_MS) continue;
+      fail(`the ring of input ${pipe.input.role} closed and nothing replaced it`);
+      return "closed";
+    }
     // Meter: consumed one frame; seq gaps = frames latest-wins skipped while
     // the kernel was busy (the throughput-loss signal for a kernel-bound app).
     const role = pipe.input.role;
@@ -410,6 +430,9 @@ if (pixelIngress) {
   switch (msg.kind) {
     case "init":
       if (!running) start(msg);
+      break;
+    case "input":
+      setInput(msg.pipe);
       break;
     case "result-ack": {
       const sentAt = resultSentAt.shift();
