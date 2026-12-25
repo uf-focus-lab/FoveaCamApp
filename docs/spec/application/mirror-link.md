@@ -674,9 +674,8 @@ The L/R main views bind, at pipe rate, `scanPipes[side] ?? rectifyPipes[side] ??
 nodeId.convert(serial)` (the renderer reads the state, never builds a pipe):
 
 - **Rectify** (`state.rectify`, default ON). While the triple is leased AND calibrated
-  (`t.undistort`) AND `rectify` is on, the session advertises one homography undistort
-  pipe per eye (`advertiseHomographyUndistortPipe(undistortSeam, lease.camera)`,
-  `camera/<serial>/undistort`, chained on that eye's convert) and publishes
+  (`t.undistort`) AND `rectify` is on, the graph declares one homography undistort
+  node per eye (`camera/<serial>/undistort`, reading that eye's convert) and publishes
   `state.rectifyPipes = { L, R }` (null otherwise). The warp is the mirror's NOMINAL
   pointing direction — the scan CENTER pose, no scan offset: `H_side =
   conv.A2H[side](centerAngles()[side])`, exactly `center_pose.H_L/H_R` of §capture. A frame
@@ -997,13 +996,12 @@ processing applies to displayed-frame captures through their rendered source.
 
 OBSERVE-ONLY — no camera write, no allocation on the shot path. Nothing in a shot calls
 `lease.reconfigure` or any camera setter (the native raw brick subscribes to the
-camera's EXISTING `Arv::Stream`), so the exposure override is untouched. The raw L/R pipes
-are PRE-ACQUIRED at activation with `CAPTURE_RING_DEPTH`: `rawPipes.acquire` on a 0→1
-transition advertises the pipe — allocating a depth × full-depth-frame SHM ring — and runs
-the native attach, both synchronous on the orchestrator loop that also carries the scan
-commands and exposure records. Per shot that cost would stall the loop for tens of ms;
-pre-acquired, a shot only bumps the refcount and opens the consumer gate. The producers
-stay parked until then, so this costs nothing while idle.
+camera's EXISTING `Arv::Stream`), so the exposure override is untouched. The raw L/R nodes
+are declared for the whole activation: creating one allocates its SHM ring and attaches to
+the camera, both synchronous on the orchestrator loop that also carries the scan commands
+and exposure records. Per shot that cost would stall the loop for tens of ms; declared
+ahead, a shot only adds a hold. The nodes stay parked until then, so this costs nothing
+while idle.
 
 Every shot uses only exposures that start after it was requested, on the program each eye
 flies at that moment ([start bound](../orchestration/capture-recording.md#start-bound)).

@@ -20,7 +20,7 @@ mirrors from one center-camera target).
 L/C/R triple via `acquireTriple` → `CalibratedTriple` (the calibration
 conversions `conv.V2A`/`conv.A2V` + `undistort` feed the servo Jacobian).
 `publishSerials` → `state.serials`; per-eye frame `size` published for the
-overlays; L/R homography-undistort pipes advertised (`state.undistort`, convert
+overlays; L/R homography-undistort nodes declared (`state.undistort`, convert
 fallback when uncalibrated). LIFO teardown drains everything before
 `releaseLeases`.
 

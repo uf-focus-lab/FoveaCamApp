@@ -10,8 +10,8 @@ wires up the graph and forwards final results; it does not micro-manage frames.
 
 ## Pipeline topology {#topology}
 
-On activate: `acquireTriple` (calibration), then advertise THREE undistort pipes and
-compose the split pipeline out of GENERAL-PURPOSE nodes.
+On activate: `acquireTriple` (calibration), then apply the graph of `graph.ts`: THREE
+undistort nodes and a split pipeline of GENERAL-PURPOSE nodes.
 
 - **Undistort pipes.** C = INTRINSIC undistort. L/R = HOMOGRAPHY undistort, each
   linked to its eye's mirror pose by the lease (`linkPose`; see
