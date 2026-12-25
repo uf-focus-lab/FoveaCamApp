@@ -43,7 +43,7 @@ export const manualControl = defineContract({
   hardware: true,
   state: {
     /** Leased camera serials per role — raw center preview binds to the
-     *  `camera:<serial>` pipe via `usePipeFrame`. Set on acquire. */
+     *  `camera:<serial>` pipe via `usePipeView`. Set on acquire. */
     serials: {} as Partial<Record<"L" | "C" | "R", string>>,
     /** The advertised `undistort:<serial>` pipe id while active —
      *  null when unadvertised (no calibration); renderer falls back to the raw

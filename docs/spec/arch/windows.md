@@ -62,7 +62,7 @@ the one URL slot that works identically on the dev server and packaged
 `loadFile`.
 
 A `frame` address may also be `pipe:<pipeId>` — the debug window binds pixels
-via `usePipeFrame` instead of a session frame topic when so addressed.
+via `usePipeView` instead of a session frame topic when so addressed.
 
 ## 5. Manifest restore
 

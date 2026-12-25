@@ -1,13 +1,14 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import type { Point2d } from "core/Geometry";
-import type { Mat } from "core/Vision";
+import type { Pixels } from "@lib/surface/protocol";
+import { CHANNELS } from "@lib/surface/stages";
 import { normalizeAxisDeg } from "@modules/mirror-link/scan";
 import type { RollingField } from "./planner/field";
 
 // Fit the bright ridge in angular coordinates. A wide frame may contain
 // other emitters, so require an elongated patch passing near the aim.
-export function stripAxis(frame: Mat<Uint8Array>, point: Point2d, field: RollingField) {
-  const { channels, shape: [height, width] } = frame;
+export function stripAxis({ data, width, height, format }: Pixels, point: Point2d, field: RollingField) {
+  const frame = new Uint8Array(data), channels = CHANNELS[format];
   const cx = Math.round(point.x), cy = Math.round(point.y);
   const radius = 44;
   const x0 = Math.max(0, cx - radius), x1 = Math.min(width, cx + radius);

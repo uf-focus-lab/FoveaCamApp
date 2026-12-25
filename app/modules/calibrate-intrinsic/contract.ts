@@ -87,7 +87,7 @@ export const calibrateIntrinsic = defineContract({
     ...recordingTelemetry(),
     ...captureTelemetry(),
   },
-  // No session frames: the raw preview binds `camera:<serial>` via usePipeFrame;
+  // No session frames: the raw preview binds `camera:<serial>` via usePipeView;
   // detection overlays ride the `detection` telemetry.
   frames: [] as const,
   commands: {

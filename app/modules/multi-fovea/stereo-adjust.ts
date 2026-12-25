@@ -1,9 +1,10 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
-import { onScopeDispose, watch } from "vue";
-import type { Session, StreamPayload } from "@lib/orchestrator/client";
+import { computed, onScopeDispose, watch } from "vue";
+import { usePipeHeld, type HeldFrames, type Session } from "@lib/orchestrator/client";
 import type { MultiFoveaContract, StereoObservation, TargetExposure } from "./contract";
-import type { StereoStrip } from "./stereo-match";
-import type { WideMatchInput, WideRaster } from "./wide-vergence-match";
+import type { MatchRequest } from "./match-rasters";
+import type { Raster } from "./raster";
+import type { WideMatchInput } from "./wide-vergence-match";
 import { fixedVergenceToleranceUs, trackingVergenceToleranceUs } from "./vergence-sync";
 import { openHelper, type Helper } from "@lib/surface/client";
 import type { Eye } from "@lib/eyes";
@@ -11,16 +12,21 @@ import { nsToUs } from "@lib/util/time";
 
 type Identity = Pick<StereoObservation, "id" | "revision" | "exposureId">;
 
-export function useStereoAdjustment(session: Session<MultiFoveaContract>,
-                                    center?: () => StreamPayload | null | undefined) {
+/** Wide frames the worker keeps for an exposure whose fovea frame is still on its way. */
+const WIDE_FRAMES = 16;
+
+export function useStereoAdjustment(session: Session<MultiFoveaContract>) {
   let worker: Helper | undefined;
   let current: Identity | undefined;
   let wideAtUs: number | undefined;
+  /** Requests of an earlier run answer to nobody. */
+  let generation = 0;
   const queue = new Map<string, () => void>();
-  const wideFrames: Array<{ atUs: number; image: WideRaster }> = [];
-  const objects = new Map<string, { exposure: TargetExposure; eyes: WideMatchInput["eyes"] }>();
+  const wideFrames: Array<{ atUs: number; seq: number; held: HeldFrames }> = [];
+  const objects = new Map<string, { exposure: TargetExposure; eyes: Partial<Record<Eye, Promise<Raster | null>>> }>();
 
   function reset() {
+    generation++;
     worker?.terminate();
     worker = undefined;
     current = undefined;
@@ -41,7 +47,7 @@ export function useStereoAdjustment(session: Session<MultiFoveaContract>,
     finish();
   }
 
-  function send(identity: Identity, data: StereoStrip | WideMatchInput, transfers: ArrayBuffer[], atUs?: number) {
+  function send(identity: Identity, data: MatchRequest, transfers: ArrayBuffer[], atUs?: number) {
     try {
       if (!worker) {
         worker = openHelper("stereo-adjust");
@@ -60,10 +66,17 @@ export function useStereoAdjustment(session: Session<MultiFoveaContract>,
       fail(identity);
     }
   }
-  function submit(id: string, run: () => void) {
+  /** `prepare` gets the pictures; the newest request of a target waits while another runs. */
+  function submit(id: string, identity: Identity, prepare: () => Promise<{ data: MatchRequest; pictures: Raster[] } | null>, atUs?: number) {
     const next = () => {
       queue.delete(id);
-      run();
+      current = identity;
+      const run = generation;
+      void prepare().then(ready => {
+        if (run !== generation) return;
+        if (ready) send(identity, ready.data, ready.pictures.map(p => p.data), atUs);
+        else fail(identity);
+      });
     };
     if (current) queue.set(id, next);
     else next();
@@ -103,34 +116,35 @@ export function useStereoAdjustment(session: Session<MultiFoveaContract>,
       alignedCrop.center.x += dt * velocity.x;
       alignedCrop.center.y += dt * velocity.y;
     }
-    submit(id, () => send({ id, revision, exposureId },
-      { crop: alignedCrop, wide: frame.image, eyes, minScore: target(id)?.vergence?.minScore }, [], frame.atUs));
+    const wide = frame.held.pixels(frame.seq);
+    submit(id, { id, revision, exposureId }, async () => {
+      const [image, left, right] = await Promise.all([wide, eyes.L, eyes.R]);
+      if (!image) return null;
+      return {
+        data: { crop: alignedCrop, wide: image, eyes: { ...(left && { L: left }), ...(right && { R: right }) },
+          minScore: target(id)?.vergence?.minScore },
+        pictures: [image, left, right].filter(p => !!p),
+      };
+    }, frame.atUs);
   }
 
-  if (center) watch(center, payload => {
-    const ns = payload?.meta?.deviceTimestamp;
-    if (!payload?.data || !ns || payload.source?.kind !== "pipe" ||
-        payload.source.id !== session.state.undistortPipe || session.telemetry.rolling.phase !== "running" ||
-        !session.telemetry.rolling.targets.some(t => t.enabled && t.autoVergence && t.program.kind === "object")) return;
-    const atUs = nsToUs(ns);
-    if (atUs <= (wideFrames.at(-1)?.atUs ?? -Infinity)) return;
-    const { shape, channels, data } = payload;
-    const pixels = shape[0] * shape[1];
-    if (channels !== 4 || data.byteLength < pixels * 4) return;
-    const rgba = new Uint8Array(data);
-    const luma = new Uint8Array(pixels);
-    for (let i = 0, j = 0; i < pixels; i++, j += 4)
-      luma[i] = (rgba[j] + 2 * rgba[j + 1] + rgba[j + 2]) >> 2;
-    wideFrames.push({ atUs, image: { shape: [shape[0], shape[1]], channels: 1, data: luma.buffer } });
-    // Raw conversion and marker telemetry can arrive several wide frames later.
-    while (wideFrames.length > 24 || atUs - wideFrames[0].atUs > 250_000) wideFrames.shift();
-    for (const id of objects.keys()) dispatchObject(id);
-  }, { flush: "sync" });
+  const verging = computed(() => session.telemetry.rolling.phase === "running" &&
+    session.telemetry.rolling.targets.some(t => t.enabled && t.autoVergence && t.program.kind === "object"));
+  usePipeHeld(() => verging.value ? session.state.undistortPipe : null, { keep: WIDE_FRAMES, rate: true },
+    (held, _width, _height, { deviceTimestamp, seq }) => {
+      if (!deviceTimestamp || seq === undefined) return;
+      const atUs = nsToUs(deviceTimestamp);
+      if (atUs <= (wideFrames.at(-1)?.atUs ?? -Infinity)) return;
+      wideFrames.push({ atUs, seq, held });
+      // Marker telemetry can arrive several wide frames later.
+      while (wideFrames.length > WIDE_FRAMES || atUs - wideFrames[0].atUs > 250_000) wideFrames.shift();
+      for (const id of objects.keys()) dispatchObject(id);
+    });
   watch(() => session.telemetry.rolling.phase, phase => { if (phase !== "running") reset(); }, { flush: "sync" });
   onScopeDispose(reset);
 
   return {
-    object(exposure: TargetExposure, eye: Eye, payload: StreamPayload) {
+    object(exposure: TargetExposure, eye: Eye, raster: Promise<Raster | null>) {
       const { id } = exposure;
       let object = objects.get(id);
       const previous = object?.exposure;
@@ -139,23 +153,20 @@ export function useStereoAdjustment(session: Session<MultiFoveaContract>,
         objects.set(id, object);
         if (objects.size > 16) objects.delete(objects.keys().next().value!);
       }
-      const { shape, channels, data } = payload;
-      object.eyes[eye] = { shape: [shape[0], shape[1]], channels, data };
+      object.eyes[eye] = raster;
       dispatchObject(id);
     },
-    stereo(id: string, revision: number, left: StreamPayload, right: StreamPayload, exposureId: number) {
-      const [rows, width] = left.shape;
-      if (!left.data || !right.data || left.channels !== 4 || right.channels !== 4 ||
-          right.shape[0] !== rows || right.shape[1] !== width) return;
+    stereo(id: string, revision: number, left: Promise<Raster | null>, right: Promise<Raster | null>, exposureId: number) {
       const kind = target(id)?.program.kind;
       const strip = kind === "strip", ring = kind === "ring";
-      const height = ring ? rows : Math.min(strip ? 640 : 192, rows);
-      const start = Math.floor((rows - height) / 2) * width * 4;
-      const end = start + height * width * 4;
-      const a = left.data.slice(start, end), b = right.data.slice(start, end);
-      submit(id, () => send({ id, revision, exposureId },
-        { width, height, left: a, right: b, minScore: target(id)?.vergence?.minScore,
-          strip, ring, correlationOnly: true }, [a, b]));
+      submit(id, { id, revision, exposureId }, async () => {
+        const [a, b] = await Promise.all([left, right]);
+        return a && b && {
+          data: { left: a, right: b, ...(!ring && { rows: strip ? 640 : 192 }), strip, ring,
+            minScore: target(id)?.vergence?.minScore },
+          pictures: [a, b],
+        };
+      });
     },
   };
 }

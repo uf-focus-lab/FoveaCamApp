@@ -431,7 +431,7 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
         }),
       );
       bindDetections(trackers, scope, publishDetections);
-      // Raw L/C/R previews ride the native `camera:<serial>` pipe (usePipeFrame).
+      // Raw L/C/R previews ride the native `camera:<serial>` pipe (usePipeView).
       publishSerials(leases, scope, s);
       // Publish the triple's config path so the renderer opens the per-triple doc
       // for live marker spacing.

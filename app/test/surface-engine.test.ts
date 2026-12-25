@@ -261,3 +261,46 @@ it("draws a frame as it arrives, once per refresh, and sleeps while the window i
   expect(shown).toHaveLength(4);
   expect(look()).toBe(true);
 });
+
+const hold = (s: ReturnType<typeof setup>, source: number, shmName: string, frames: number) =>
+  s.engine.handle({ t: "hold", source, frames, ring: { shmName, bytes: 4, format: "gray8", width: 2, height: 1 } });
+
+it("keeps a held ring's last frames, names each, and shows the one the page picks", () => {
+  const s = setup();
+  s.publish("a", 1);
+  hold(s, 5, "a", 2);
+  const { shown } = s.view(1);
+  s.show(1, 20);
+  s.frame();
+  for (const value of [2, 3]) {
+    s.publish("a", value);
+    s.look();
+  }
+  expect(of(s.posted, "held").map(({ meta }) => meta.seq)).toEqual([1, 2, 3]);
+  expect(shown).toEqual([]);
+  s.engine.handle({ t: "measure", id: 1, hold: 5, seq: 2, want: "pixels" });
+  s.engine.handle({ t: "pick", hold: 5, seq: 2, source: 20 });
+  s.engine.handle({ t: "pick", hold: 5, seq: 1, source: 20 });
+  // Given to its tile, and too old.
+  for (const [id, seq] of [[2, 2], [3, 1]] as const) s.engine.handle({ t: "measure", id, hold: 5, seq, want: "pixels" });
+  s.frame();
+  expect(shown).toMatchObject([{ a: 2 }]);
+  const [first, ...gone] = of(s.posted, "measured").map(({ result }) => result);
+  expect([...new Uint8Array((first as { data: ArrayBuffer }).data)]).toEqual([2, 2]);
+  expect(gone).toEqual([null, null]);
+  expect(of(s.posted, "frame")).toEqual([{ t: "frame", source: 20, width: 2, height: 1 }]);
+  s.engine.handle({ t: "close", source: 5 });
+  expect(s.rings.a!.opened).toBe(0);
+});
+
+it("goes on hearing of a held ring's frames in a hidden window", () => {
+  const s = setup();
+  s.publish("a", 1);
+  hold(s, 5, "a", 4);
+  s.frame();
+  s.publish("a", 2);
+  s.look(100);
+  s.publish("a", 3);
+  expect(s.look()).toBe(true);
+  expect(of(s.posted, "held").map(({ meta }) => meta.seq)).toEqual([1, 2, 3]);
+});

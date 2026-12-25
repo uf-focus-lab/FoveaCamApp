@@ -26,7 +26,7 @@ export const calibrateDistortion = defineContract({
   hardware: true,
   state: {
     targetId: { L: 1, C: 0, R: 2 },
-    /** Leased camera serials per role; the preview binds `camera:<serial>` via usePipeFrame. */
+    /** Leased camera serials per role; the preview binds `camera:<serial>` via usePipeView. */
     serials: {} as Partial<Record<"L" | "C" | "R", string>>,
     /** The triple's config path (`["triples", <hash>]`), [] pre-lease — the
      *  renderer opens it for the per-triple `baseline_mm` (live marker spacing). */

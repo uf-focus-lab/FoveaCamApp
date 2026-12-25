@@ -19,7 +19,7 @@ vi.mock("@lib/orchestrator/client", async () => {
   return {
     useSession: session, useController: () => session(controller),
     useFrames: (_: unknown, names: string[]) => Object.fromEntries(names.map(name => [name, { payload: ref(null) }])),
-    usePipeView: () => ref(null), usePipeFrame: () => ref(null), usePipeSamples: () => ref(null), usePidOverride: () => ({ value: ref(null), overridden: ref(false), begin() {}, end() {} }),
+    usePipeView: () => ref(null), usePipeHeld: () => {}, usePidOverride: () => ({ value: ref(null), overridden: ref(false), begin() {}, end() {} }),
     useSessionStatus: () => ({ error: null, progress: null }),
     payloadToMat: () => null, reportToTray() {}, bindField: () => ref(null), errorTray: [],
   };

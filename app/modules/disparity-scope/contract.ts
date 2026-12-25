@@ -60,7 +60,7 @@ export const disparity = defineContract({
   hardware: true,
   state: {
     /** Leased camera serials per role — raw center preview binds to the
-     *  `camera:<serial>` pipe via `usePipeFrame`. Set on acquire. */
+     *  `camera:<serial>` pipe via `usePipeView`. Set on acquire. */
     serials: {} as Partial<Record<"L" | "C" | "R", string>>,
     /** Target center within the wide frame (pixels). The first open aims it at
      *  the centre of the frame; zero until the frame size is known. */

@@ -10,13 +10,13 @@ const rings: { shmName: string; events: { frame(w: number, h: number): void; clo
 vi.mock("@lib/surface/client", () => ({ surface: {
   onTrouble: () => {},
   readPort: () => { throw new Error("unused"); },
+  openHeld: () => ({ close() {} }),
   openRing(ring: { shmName: string }, events: never) {
     const opened = { shmName: ring.shmName, events, open: true };
     rings.push(opened);
     return { source: rings.length, close: () => { opened.open = false; } };
   },
 } }));
-vi.mock("@lib/orchestrator/pipe-consumer", () => ({ createPipeConsumer: () => ({ start() {}, stop() {} }) }));
 
 const PICTURE = { width: 4, height: 2, channels: 4, dtype: "U8", bytesPerFrame: 32, ringDepth: 4 };
 async function connected(broker: object) {
@@ -51,9 +51,9 @@ it("asks for every frame unless the caller only shows it, and follows the displa
     connect: (id: string, hz?: number) => (calls.push(["connect", id, hz]), handle(id)),
     disconnect: (id: string, _epoch?: number, hz?: number) => (calls.push(["disconnect", id, hz]), 0),
   };
-  const { client: { usePipeFrame, usePipeView }, settle, open } = await connected(broker);
+  const { client: { usePipeHeld, usePipeView }, settle, open } = await connected(broker);
   const scope = effectScope();
-  scope.run(() => { usePipeFrame("a"); usePipeView("b"); });
+  scope.run(() => { usePipeHeld("a", { keep: 4 }, () => {}); usePipeView("b"); });
   open();
   await settle();
   expect(calls).toEqual([["connect", "a", undefined], ["connect", "b", 60]]);

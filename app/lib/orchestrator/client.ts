@@ -25,6 +25,7 @@ import {
   type Ref,
   type WritableComputedRef,
 } from "vue";
+import type { Size } from "core/Geometry";
 import type { Mat } from "core/Vision";
 import { RollingStats, startLoopLagProbe } from "@lib/util/rolling";
 import { inspectorMode } from "@lib/util/perf";
@@ -37,6 +38,7 @@ import {
   type CreditedStream,
   type Endpoint,
   type FramePayload,
+  type FrameMeta,
   type FrameOf,
   type FrameTimingStats,
   type SessionSeed,
@@ -46,17 +48,12 @@ import {
   type StateWrite,
   type TelemetryOf,
 } from "./protocol.js";
-import { surface, type FrameFeed } from "@lib/surface/client.js";
+import { surface, type FrameFeed, type HeldFrames } from "@lib/surface/client.js";
 import type { RingSpec } from "@lib/surface/protocol.js";
 import type { PictureFormat } from "@lib/surface/stages.js";
 import { pageShown, useDisplayRate } from "./display-rate.js";
 import { createShmClient } from "./shm-client.js";
 import { pipes, type PipeHandle } from "./pipe-contract.js";
-import {
-  createPipeConsumer,
-  type PipeConsumer,
-  type PipeReaderIO,
-} from "./pipe-consumer.js";
 import { formatCounterRate, formatSampleStats } from "./stats.js";
 import { controller } from "./contracts.js";
 import type { Span } from "./contracts.js";
@@ -362,7 +359,7 @@ export async function dumpPerfSnapshot(): Promise<string> {
 
 /** A frame with its pixels on this thread: the wire `FramePayload` plus the stream address,
  *  stamped CLIENT-SIDE at the two ref chokepoints (`useSession().frame()`,
- *  `usePipeFrame()`). The wire types stay transport-only; `source` never
+ *  `usePipeView()`). The wire types stay transport-only; `source` never
  *  crosses a process boundary. Carrying the address on the displayed payload is what
  *  makes `StreamView`'s projection button implicit — any surface bound to one
  *  of these refs is projectable with zero extra wiring. */
@@ -374,7 +371,7 @@ export type FrameRef = {
   payload: Readonly<Ref<StreamPayload | null>>;
 };
 
-export type { FrameFeed };
+export type { FrameFeed, HeldFrames };
 
 export type Session<C extends Contract> = {
   /** Reactive, mutable — read/write as plain properties (`state.foo`). Writing
@@ -415,14 +412,6 @@ export function useFrames<C extends Contract, K extends string>(
   return frames;
 }
 
-// The renderer's pipe reader IO, backed by the shared shm client's pool
-// (`readPipe`/`releaseBuffer`) — the transport `createPipeConsumer` polls.
-const pipeReaderIO: PipeReaderIO = {
-  retainPipe: (shmName) => shm.retainPipe(shmName),
-  readPipe: (shmName, lastSeq, bytes) => shm.readPipe(shmName, lastSeq, bytes),
-  releaseBuffer: (buffer) => shm.releaseBuffer(buffer),
-};
-
 /** Follows a connected pipe: `show(null)` once its producer has closed the ring. */
 type PipeFollower<T> = (
   handle: PipeHandle,
@@ -430,17 +419,6 @@ type PipeFollower<T> = (
   show: (value: T | null) => void,
   failing: (reads: number, error: unknown) => void,
 ) => { stop(): void };
-
-const followPixels: PipeFollower<StreamPayload> = (handle, address, show, failing) => {
-  const consumer = createPipeConsumer(
-    handle,
-    pipeReaderIO,
-    (payload) => show(payload && Object.assign(payload, { source: address })),
-    ({ consecutive, error }) => failing(consecutive, error),
-  );
-  consumer.start();
-  return consumer;
-};
 
 const PICTURES: Partial<Record<string, PictureFormat>> = { "U8x1": "gray8", "U8x3": "rgb8", "U8x4": "rgba8", "F32x1": "f32" };
 
@@ -476,19 +454,32 @@ export function usePipeView(
   return bindPipe(pipeId, followFeed, useDisplayRate());
 }
 
-/** Every frame of a pipe with its pixels, for a measurement made in this window.
- *  Costs this thread a frame's work each time; pass null while nothing measures. */
-export function usePipeFrame(
+/** Every frame of a pipe, kept by the surface worker for the page to show or measure:
+ *  `each` hears of a frame, never its pixels. `mosaic` is the picture size of a pipe of
+ *  packed raw samples; `rate` takes the display's rate instead of every frame. */
+export function usePipeHeld(
   pipeId: MaybeRefOrGetter<string | null | undefined>,
-): Readonly<Ref<StreamPayload | null>> {
-  return bindPipe(pipeId, followPixels);
-}
-
-/** `usePipeFrame` at the display's rate, for a measurement that samples. */
-export function usePipeSamples(
-  pipeId: MaybeRefOrGetter<string | null | undefined>,
-): Readonly<Ref<StreamPayload | null>> {
-  return bindPipe(pipeId, followPixels, useDisplayRate());
+  { keep, mosaic, rate }: { keep: number; mosaic?: () => Size | null | undefined; rate?: boolean },
+  each: (held: HeldFrames, width: number, height: number, meta: FrameMeta, mosaic: boolean) => void,
+): void {
+  bindPipe<HeldFrames>(pipeId, ({ shmName, spec }, _address, show, failing) => {
+    const size = mosaic?.();
+    const format = size ? "bayer12p" : PICTURES[`${spec.dtype}x${spec.channels}`];
+    if (!format) {
+      failing(1, new Error(`${spec.dtype} frames of ${spec.channels} channels cannot be held`));
+      return { stop() {} };
+    }
+    const { width, height } = size ?? spec;
+    const held = surface.openHeld({ shmName, bytes: spec.maxBytes ?? spec.bytesPerFrame, width, height, format }, keep, {
+      held(w, h, meta) {
+        show(held);
+        each(held, w, h, meta, !!size);
+      },
+      closed: () => show(null),
+      failing,
+    });
+    return { stop: held.close };
+  }, rate ? useDisplayRate() : undefined);
 }
 
 /** How long a replaced or closed pipe's last value stands in for its successor's first. */

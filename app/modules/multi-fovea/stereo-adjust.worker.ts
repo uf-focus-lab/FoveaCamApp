@@ -1,7 +1,5 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { serve } from "@lib/surface/helper-port";
-import { matchStereo, type StereoStrip } from "./stereo-match";
-import { matchWide, type WideMatchInput } from "./wide-vergence-match";
+import { matchRasters, type MatchRequest } from "./match-rasters";
 
-serve<StereoStrip | WideMatchInput>((data, reply) =>
-  reply("crop" in data ? { matches: matchWide(data) } : { match: matchStereo(data) }));
+serve<MatchRequest>((request, reply) => reply(matchRasters(request)));

@@ -1,7 +1,8 @@
 // Runs in a page: the shader against the CPU form of every stage, and a lost context.
 import { createGlRenderer } from "@lib/surface/renderer";
-import { CHANNELS, type Picture, type PictureFormat, type Stages } from "@lib/surface/stages";
+import { CHANNELS, type Picture, type Develop, type PictureFormat, type Stages } from "@lib/surface/stages";
 import { renderStages } from "./helpers/surface-reference";
+import { renderBayerRG12p } from "@modules/multi-fovea/raster";
 import { DRAWN } from "./helpers/surface-fixture";
 
 /** Texels shown as they are must match exactly; where the GPU blends or raises to a power it rounds its own way. */
@@ -11,13 +12,16 @@ let seed = 7;
 const random = () => ((seed = (seed * 48271) % 2147483647) / 2147483647);
 function noise(format: PictureFormat, width = 61, height = 37): Picture {
   const n = width * height * CHANNELS[format];
-  const data = format === "f32" ? Float32Array.from({ length: n }, () => random() * 600 - 300)
+  const data = format === "bayer12p" ? Uint8Array.from({ length: n }, () => random() * 256) : format === "f32" ? Float32Array.from({ length: n }, () => random() * 600 - 300)
     : Uint8Array.from({ length: n }, (_, i) => (format === "rgba8" && i % 4 === 3 ? 255 : random() * 256));
   return { data, width, height, format };
 }
 const rgba = noise("rgba8"), rgb = noise("rgb8", 50, 41), gray = noise("gray8"), depth = noise("f32");
 const own = [61, 37] as const;
 type Case = [name: string, a: Picture, b: Picture | null, stages: Stages, size: readonly [number, number], tolerance: number, wanted?: Uint8Array];
+const mosaic: Picture = noise("bayer12p", 64, 38);
+const developed = (develop: Develop): Case => [`mosaic at ${develop.gainDb} dB`, { ...mosaic, develop }, null, {}, [64, 38], ROUNDED,
+  new Uint8Array(renderBayerRG12p({ ...mosaic, data: mosaic.data.buffer as ArrayBuffer, develop }).data)];
 const cases: Case[] = [
   ["rgba", rgba, null, {}, own, EXACT],
   ["rgb", rgb, null, {}, [50, 41], EXACT],
@@ -38,6 +42,8 @@ const cases: Case[] = [
   ["linear zoom", rgba, null, {}, [200, 121], ROUNDED],
   ["linear shrink", rgba, null, {}, [17, 11], ROUNDED],
   ["linear crop past the edge", rgba, null, { crop: { x: 50, y: 30, width: 20, height: 10 } }, [64, 32], ROUNDED],
+  developed({ gainDb: 0, black: 0 }),
+  developed({ gainDb: 12, black: 0.05 }),
   ...DRAWN.map(({ name, a, b, stages, wanted }): Case => [`${name}, as the CPU drew it`, a, b, stages, [a.width, a.height], EXACT, wanted]),
 ];
 

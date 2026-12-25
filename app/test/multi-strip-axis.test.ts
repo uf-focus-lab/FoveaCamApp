@@ -8,14 +8,14 @@ const size = { width: 128, height: 128 };
 const field = steeringField(size, center, { x: 380, y: 400 }, { L: size, R: size }, { L: p => p, R: p => p }, 170);
 
 function frame(angle: number, shift: number) {
-  const image = Object.assign(new Uint8Array(128 * 128 * 4), { channels: 4, shape: [128, 128] });
+  const image = new Uint8Array(128 * 128 * 4);
   const slope = Math.tan(angle * Math.PI / 180) * field.focal.y / field.focal.x;
   for (let y = 0; y < 128; y++) for (let x = 0; x < 128; x++) {
     const i = (128 * y + x) * 4;
     image[i + 3] = 255;
     image[i + 2] = Math.abs(y - 64 - slope * (x - 64) - shift) < 1.8 && x % 7 !== 0 ? 249 : (x + y * 7) % 87;
   }
-  return image;
+  return { data: image.buffer, width: 128, height: 128, format: "rgba8" as const };
 }
 
 it("measures a broken bright strip and scans across it", () => {

@@ -51,7 +51,7 @@ export const splitTracking = defineContract({
   hardware: true,
   state: {
     /** Leased camera serials per role — the fovea views bind each eye's
-     *  undistort-or-convert pipe via `usePipeFrame`. Set on acquire. */
+     *  undistort-or-convert pipe via `usePipeView`. Set on acquire. */
     serials: {} as Partial<Record<"L" | "C" | "R", string>>,
     /** Advertised per-eye undistort pipe id, else null (convert fallback). The
      *  renderer binds `undistort[eye] ?? convert(serials[eye])`. Set on acquire. */
@@ -97,7 +97,7 @@ export const splitTracking = defineContract({
     ...captureTelemetry(),
     ...recordingTelemetry(),
   },
-  // No session frames: the L/C/R views bind the camera pipes via `usePipeFrame`;
+  // No session frames: the L/C/R views bind the camera pipes via `usePipeView`;
   // tracker overlays ride telemetry.
   frames: [] as const,
   commands: {

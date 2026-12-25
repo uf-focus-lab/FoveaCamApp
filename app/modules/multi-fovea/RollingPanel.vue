@@ -1,9 +1,9 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
-import { computed, nextTick, ref, shallowRef, toRefs, watch, watchEffect } from "vue";
+import { computed, nextTick, onScopeDispose, ref, shallowRef, toRefs, watch, watchEffect } from "vue";
 import type { TrackingKernel } from "core/Tracker";
 import type { Point2d, Rect } from "core/Geometry";
-import { payloadToMat, usePipeSamples, type FrameFeed, type Session } from "@lib/orchestrator/client";
+import type { FrameFeed, Session } from "@lib/orchestrator/client";
 import { surface } from "@lib/surface/client";
 import { deepEqual } from "@lib/store-patch";
 import UiButton from "@src/ui/UiButton.vue";
@@ -194,20 +194,14 @@ function select(id: string | null) {
   nextTick(() => list.value?.querySelector(".selected")?.scrollIntoView({ block: "nearest", inline: "nearest" }));
 }
 const gallery = useGallery(() => rows.value, () => selectedId.value, select);
-/** Something in this window measures the wide view's pixels. */
-const measuring = computed(() => running.value && telemetry.ready && (autoSelect.value ||
-  status.targets.some(t => t.enabled && t.autoVergence && t.program.kind === "object") ||
-  targets.value.some(t => t.enabled && t.location.kind === "fixed" && t.program.kind === "strip" && t.program.autoAxis)));
-const samples = usePipeSamples(() => {
-  const source = props.center?.source;
-  return measuring.value && source?.kind === "pipe" ? source.id : null;
-});
-const frames = useTargetFrames(props.session, undefined, () => drag.value ? selectedId.value : null, () => samples.value);
+/** The wide picture that is up, or null. */
+const lookWide = async () => props.center ? (await surface.snapshot([props.center.ring]))[0] ?? null : null;
+const frames = useTargetFrames(props.session, undefined, () => drag.value ? selectedId.value : null);
 const foveas = computed(() => {
   const t = current.value;
   if (!t?.enabled || !running.value) return [];
   return (["L", "R"] as const).filter(eye => t.eyes === "stereo" || t.eyes === eye)
-    .map(eye => ({ eye, payload: frames.frame(t.id, eye) }));
+    .map(eye => ({ eye, tile: frames.frame(t.id, eye) }));
 });
 const marks = computed(() => targets.value.map((t, i) => {
   const { location } = t;
@@ -226,7 +220,7 @@ watch(autoSelect, enabled => {
 });
 const detectorActive = () => autoSelect.value && running.value && telemetry.ready;
 watch(detectorActive, () => selector.resetBindings(), { flush: "sync" });
-useAutoDetection(detectorActive, () => region.value ? samples.value : null, found => {
+useAutoDetection(detectorActive, async () => region.value ? lookWide() : null, found => {
   if (!region.value) return;
   selector.update(targets.value, found, {
     frame: frame.value, field: region.value, tracks: status.tracks,
@@ -242,14 +236,15 @@ type FixedStripOrientation = { revision: number; filter: StripOrientation; angle
 let orientations = new WeakMap<TargetDefinition, FixedStripOrientation>();
 watch(running, () => { orientations = new WeakMap(); }, { flush: "sync" });
 watch(drag, patch => { if (patch && current.value) orientations.delete(current.value); }, { flush: "sync" });
-let lastAxisSample = 0;
-watch(samples, payload => {
-  const now = performance.now();
+const axisWanted = computed(() => running.value && telemetry.ready && targets.value.some(t =>
+  t.enabled && t.location.kind === "fixed" && t.program.kind === "strip" && t.program.autoAxis));
+let axisSeen: number | undefined;
+const axisTimer = setInterval(async () => {
+  if (!axisWanted.value) return;
+  const image = await lookWide();
   const field = region.value;
-  if (!running.value || !field || !payload || now - lastAxisSample < 90) return;
-  lastAxisSample = now;
-  const image = payloadToMat(payload);
-  if (!image) return;
+  if (!axisWanted.value || !field || !image || image.meta.seq === axisSeen) return;
+  axisSeen = image.meta.seq;
   targets.value.forEach((t, i) => {
     const p = t.program;
     const revision = status.revisions[t.id];
@@ -275,7 +270,8 @@ watch(samples, payload => {
     orientations.set(t, sample);
     void props.session.call("observeFixedStripAxis", { id: t.id, revision, angleDeg: sample.angleDeg }).catch(() => {});
   });
-});
+}, 100);
+onScopeDispose(() => clearInterval(axisTimer));
 
 function setMotion(mode: "track" | "fixed") {
   const location = current.value.location;

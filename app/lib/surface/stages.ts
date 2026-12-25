@@ -7,14 +7,24 @@ import type { Rect } from "core/Geometry";
 import { ANAGLYPH_CHANNELS, type AnaglyphStyle } from "../../../docs/schema/anaglyph.js";
 import { COLORMAPS, type Colormap } from "./colormaps.js";
 
-export type PictureFormat = "rgba8" | "rgb8" | "gray8" | "f32";
-export const CHANNELS: Record<PictureFormat, number> = { rgba8: 4, rgb8: 3, gray8: 1, f32: 1 };
+/** `bayer12p`: two 12-bit samples in three bytes, red first; shown demosaiced. */
+export type PictureFormat = "rgba8" | "rgb8" | "gray8" | "f32" | "bayer12p";
+/** Stored values per pixel. */
+export const CHANNELS: Record<PictureFormat, number> = { rgba8: 4, rgb8: 3, gray8: 1, f32: 1, bayer12p: 1.5 };
+
+/** The gain a mosaic gets about its black level (a share of full scale), at its 12 bits. */
+export interface Develop {
+  gainDb: number;
+  black: number;
+}
 
 export interface Picture {
   data: Uint8Array | Uint8ClampedArray | Float32Array;
   width: number;
   height: number;
   format: PictureFormat;
+  /** Of a `bayer12p` picture. */
+  develop?: Develop;
 }
 
 /** How a second picture joins the first. */

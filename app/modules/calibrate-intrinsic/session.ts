@@ -399,7 +399,7 @@ export default function calibrateIntrinsicSession(): ServerSession<typeof calibr
         width = height = 0;
       });
       graph = ownGraph(scope, "calibrate-intrinsic");
-      // Raw preview rides the `camera:<serial>` native pipe (renderer usePipeFrame).
+      // Raw preview rides the `camera:<serial>` native pipe (renderer usePipeView).
       s.setState("activeSerial", serial);
       s.telemetry({ ready: true });
       monitor.start("detection");

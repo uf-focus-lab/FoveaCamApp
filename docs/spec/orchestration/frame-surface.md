@@ -21,7 +21,7 @@ that one worker before the document exists, tells it which addon to load, and th
 asks for a port (`fovea:surface-port`) and gets nothing else.
 
 - The addon's path comes from the preload; no message of the page carries a path.
-- The page's own helper workers (stereo match, raw gain, LED detection, the Mirror
+- The page's own helper workers (stereo match, LED detection, the Mirror
   Dynamics reader) are started by the surface worker, **by name from a fixed table**.
 - **The worker opens only rings that the orchestrator connected for this window.** Each
   connection has a second port that ends in the preload, never in the page. The orchestrator
@@ -42,16 +42,24 @@ Source: `app/lib/surface/protocol.ts`, `client.ts`
 
 The page opens *sources* (a ring, or a picture it owns) and attaches *views* (a canvas,
 its size in device pixels, one or two sources and the [stages](#stages)). The worker
-answers with the first frame's size, meters twice a second, and the display rate. **Nothing is sent per frame.** `usePipeView(id)` gives a view its
+answers with the first frame's size, meters twice a second, and the display rate. **No live
+pixel is sent, and nothing at all per frame of a view.** `usePipeView(id)` gives a view its
 `FrameFeed`, which changes only with the ring or the picture size.
 
 A page picture (viewer frame, still) is copied once per new picture and transferred.
 A capture asks for a `snapshot`: copies of the frames that are up, with their metadata. The
 frames of one request are taken together; no new frame lands between two of them.
 
-Consumers that measure pixels in the page (detection, strip axis, stereo adjust, the
-Multi Tracking tiles) still use `usePipeFrame` / `usePipeSamples`; the worker serves
-those reads over a port, off the page's thread.
+**A page that must choose among frames holds a ring** (`usePipeHeld`): the worker reads every
+frame, keeps the last few and names each to the page, with its metadata and no pixels. The page
+then gives one to a still source (`pick`), or asks for its brightness or its pixels
+(`measure`). A frame that was picked, or is no longer among the last few, answers null, so a
+measurement is asked for before the pick. Multi Tracking's tiles work this way
+([routing](../application/multi-fovea.md)).
+
+Who gets pixels: the matching worker, by transfer and only while a target verges by itself;
+LED detection and the strip axis, a snapshot of the shown wide view ten times a second at most,
+and only while they run. **The page thread passes pictures on; it converts none.**
 
 ## Loop {#loop}
 
@@ -62,7 +70,7 @@ The worker looks at every open ring at each animation frame and once a milliseco
 them, reads a new frame into the back one of two buffers, and draws the views whose picture or
 stages changed, each at most once between two animation frames. A ring that many views show is
 read and uploaded once. The loop stops while no ring is open; without animation frames, in a
-hidden window, nothing is read.
+hidden window, only held rings are read: the loops that measure go on.
 
 Medians for three 1440x1080 views at 120 Hz with 97 fps sources, from a Chromium trace: capture
 to hand-over 5.1 ms (per view: read 0.2, upload 0.2, draw 1.5, hand-over below 0.1), then **7.7 ms
@@ -108,6 +116,14 @@ Difference and anaglyph pair the newest left with the newest right frame.
 real GPU and compares them with the CPU reference in `test/helpers/surface-reference.ts`:
 equal without scaling, within 1 of 255 for gain, gamma and scale. Both also equal what the
 CPU bricks they replaced drew, and OpenCV's Turbo table (`test/fixtures/surface-stages.cpp`).
+
+**A raw 12-bit mosaic is developed on its way to the GPU** (`bayer12p`): a pass demosaics it and
+applies the exposure's digital gain about its black level at full precision, before 8 bits; the
+stages then see an ordinary color picture. The matching worker does the same on the CPU
+(`raster.ts`), and `test:surface` compares the two.
+
+Two raw 1440x1080 eyes at 30 Hz each cost the renderer process 5 % of a core this way and 75 %
+when a worker demosaiced them for the page (60 Hz: 10 % and 160 %).
 
 ## Renderer {#renderers}
 

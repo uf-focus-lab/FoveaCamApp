@@ -24,9 +24,7 @@ import { inflateSync } from "node:zlib";
 import type { CheckerCapture, CheckerReadout } from "@lib/checker-decoder";
 import type { DecoderInspection, DecoderInspectionRequest } from "@lib/decoder-inspection";
 import { snapshotPreviewFrame, type PreviewCaptureFrame } from "@lib/capture-preview";
-import { createPipeConsumer } from "@lib/orchestrator/pipe-consumer";
-import { createShmClient } from "@lib/orchestrator/shm-client";
-import { PIPE_READ_DONE, pipeReadFrameFields, type PipeReadRequest } from "@lib/orchestrator/shm-messages";
+import { pipeReadFrameFields } from "@lib/orchestrator/shm-messages";
 import type { CaptureAttachment } from "@orchestrator/capture-helper";
 import { fakeConnectors } from "./helpers/fake-connectors";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -2120,38 +2118,15 @@ describe("linked eye controls", () => {
 });
 
 describe("checker capture session", () => {
-  async function snapshotPipeFrame(intensity: number, seq: string): Promise<PreviewCaptureFrame> {
-    const { port1, port2 } = new MessageChannel();
-    const client = createShmClient(() => port1 as unknown as MessagePort);
-    port2.once("message", ({ id, buffer }: PipeReadRequest) => {
-      new Uint8Array(buffer).set([intensity, 34, 56, 255]);
-      // The production preload uses this mapper on the native addon's read.
-      port2.postMessage({ kind: PIPE_READ_DONE, id, buffer, ...pipeReadFrameFields({
-        seq: BigInt(seq), gen: 1, retries: 0, width: 1, height: 1,
-        meta: { deviceTimestamp: 9007199254741097n, systemTimestamp: 18014398509482179n },
-      }) }, [buffer]);
+  /** A displayed frame of one pixel, with the metadata a ring read has. */
+  const snapshotPipeFrame = (intensity: number, seq: number): PreviewCaptureFrame => {
+    const { tCapture, deviceTimestamp, systemTimestamp } = pipeReadFrameFields({
+      seq: BigInt(seq), gen: 1, retries: 0, width: 1, height: 1,
+      meta: { deviceTimestamp: 9007199254741097n, systemTimestamp: 18014398509482179n },
     });
-    let snapshot: PreviewCaptureFrame | undefined;
-    const consumer = createPipeConsumer({
-      pipeId: "camera/SL/convert", shmName: "test-frame", ringDepth: 3, epoch: 1,
-      spec: {
-        id: "camera/SL/convert", dtype: "U8", pixelFormat: "RGBA8", width: 1, height: 1,
-        channels: 4, stride: 4, bytesPerFrame: 4, ringDepth: 3,
-      },
-      headerLayout: { layoutVersion: 4, magic: "FVSHMRG" },
-    }, client, frame => {
-      if (frame) snapshot = snapshotPreviewFrame(frame);
-    });
-    try {
-      await consumer.poll();
-      if (!snapshot) throw new Error("Pipe did not deliver a frame");
-      return snapshot;
-    } finally {
-      consumer.stop();
-      client.dispose();
-      port2.close();
-    }
-  }
+    return snapshotPreviewFrame({ data: Uint8Array.of(intensity, 34, 56, 255).buffer, shape: [1, 1], channels: 4,
+      meta: { tCapture, deviceTimestamp, systemTimestamp, seq } });
+  };
 
   it("freezes both displayed frames, updates one side, and saves unchanged pixels after the scan stops", async () => {
     const h = await harness({ state: {
@@ -2167,29 +2142,29 @@ describe("checker capture session", () => {
       await h.tick();
       const leftScope = structuredClone(h.tele.scan_scope.L);
       const cell = { row: 1, column: 2, center: { x: 0, y: 0 }, polygon: [] };
-      const request = async (kind: "checker" | "pixels", intensity: number, seq: string): Promise<DecoderInspectionRequest> => ({
+      const request = async (kind: "checker" | "pixels", intensity: number, seq: number): Promise<DecoderInspectionRequest> => ({
         kind, cells: [cell], selectedCell: kind === "checker" ? { row: 1, column: 2 } : null, previewInverted: true,
         decoderSource: { seqExact: "100" },
         decoderReadout: { grid: { rows: [{ confidences: [0.875] }] } },
-        frame: await snapshotPipeFrame(intensity, seq),
+        frame: snapshotPipeFrame(intensity, seq),
       });
       const first = await h.call<Record<"L" | "R", number>>("inspectDecoder", {
-        requests: { L: await request("checker", 19, "101"), R: await request("pixels", 43, "102") },
+        requests: { L: await request("checker", 19, 101), R: await request("pixels", 43, 102) },
       });
       expect(h.tele.decoder_inspection).toEqual(first);
       const newLeft = await h.call<{ L: number }>("inspectDecoder", {
-        requests: { L: await request("checker", 27, "9007199254740993") },
+        requests: { L: await request("checker", 27, 103) },
       });
       expect(h.tele.decoder_inspection).toEqual({ ...first, ...newLeft });
       await h.call("stopScan");
       expect(await h.call("getDecoderInspection", { side: "L", id: first.L })).toBeNull();
       const right = await h.call<DecoderInspection>("getDecoderInspection", { side: "R", id: first.R });
-      expect(right).toMatchObject({ kind: "pixels", selectedCell: null, source: { seqExact: "102" } });
+      expect(right).toMatchObject({ kind: "pixels", selectedCell: null, source: { seq: 102 } });
       const left = await h.call<DecoderInspection>("getDecoderInspection", { side: "L", id: newLeft.L });
       expect(left).toMatchObject({
         decoderSource: { seqExact: "100" },
         source: {
-          seqExact: "9007199254740993", deviceTimestampExact: "9007199254741097", systemTimestampExact: "18014398509482179",
+          seq: 103, deviceTimestampExact: "9007199254741097", systemTimestampExact: "18014398509482179",
         },
         selectedCell: { row: 1, column: 2 },
         pixels: Uint8Array.of(27, 34, 56, 255),
@@ -2215,7 +2190,7 @@ describe("checker capture session", () => {
         kind: "checker", previewInverted: true, selectedCell: null,
         source_bit_depth: 8, png_bit_depth: 16, sample_scale: 257,
         source: {
-          seqExact: "9007199254740993", deviceTimestampExact: "9007199254741097", systemTimestampExact: "18014398509482179",
+          seq: 103, deviceTimestampExact: "9007199254741097", systemTimestampExact: "18014398509482179",
         },
         metadata: { app: "mirror-link", displayed_frame: { frame: {
           deviceTimestamp: "9007199254741097", systemTimestamp: "18014398509482179",

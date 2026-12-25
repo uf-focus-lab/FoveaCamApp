@@ -3,8 +3,8 @@
 import ProfileMark from "@src/components/ProfileMark.vue";
 import { useControllerGrant } from "@src/components/controller-session";
 import { computed } from "vue";
-import { gainStages } from "./frame-routing";
-import { payloadToMat, type Session, type StreamPayload } from "@lib/orchestrator/client";
+import type { TargetTile } from "./frame-routing";
+import type { Session } from "@lib/orchestrator/client";
 import FrameView from "@src/components/FrameView.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
@@ -27,7 +27,7 @@ const props = defineProps<{
   session: Session<MultiFoveaContract>;
   target?: GalleryTarget;
   definition?: TargetDefinition;
-  foveas: readonly { eye: "L" | "R"; payload: StreamPayload | null }[];
+  foveas: readonly { eye: "L" | "R"; tile: TargetTile | null }[];
 }>();
 type Eye = "L" | "R";
 type Camera = NonNullable<TargetDefinition["camera"]>;
@@ -59,8 +59,8 @@ const feeds = computed(() => mirrors.map(({ eye, color }) => {
   const target = props.definition ?? props.target;
   const enabled = !!target?.enabled && (target.eyes === "stereo" || target.eyes === eye);
   const unused = !!target && !enabled;
-  const payload = unused ? null : props.foveas.find(f => f.eye === eye)?.payload ?? null;
-  return { eye, color, enabled, unused, image: payloadToMat(payload), stages: payload ? gainStages(payload) : {} };
+  const tile = unused ? null : props.foveas.find(f => f.eye === eye)?.tile ?? null;
+  return { eye, color, enabled, unused, tile };
 }));
 
 const autoMono = computed(() => !!props.definition && isAutoMono(props.definition));
@@ -140,9 +140,9 @@ function toggleLink() {
 <template>
   <section class="monitor" aria-label="Fovea camera views">
     <div class="feeds">
-      <div v-for="{ eye, color, enabled, unused, image, stages } in feeds" :key="eye" :data-eye="eye">
+      <div v-for="{ eye, color, enabled, unused, tile } in feeds" :key="eye" :data-eye="eye">
         <div class="feed" :data-eye="eye">
-          <FrameView :mat="image" :stages="stages" :fullscreen="false" :overlay="false">
+          <FrameView :feed="tile?.feed" :stages="tile?.stages" :fullscreen="false" :overlay="false">
             <template #suffix><CameraFault :role="eye" :faults="session.telemetry.streamFaults" /></template>
             <template #empty>
               <div v-if="unused" class="unused">Fovea unused</div>
@@ -164,7 +164,7 @@ function toggleLink() {
               <path d="M3 10h14m-5-5 5 5-5 5" />
             </svg>
           </UiButton>
-          <b v-if="image && target" :style="{ color: target.color }">#{{ target.number }}</b>
+          <b v-if="tile && target" :style="{ color: target.color }">#{{ target.number }}</b>
         </div>
         <div v-if="definition" class="settings">
           <VisitSlider caption="Exposure" :label="eye + ' exposure'" :disabled="!enabled || program?.kind !== 'object'"

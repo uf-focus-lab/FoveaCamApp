@@ -25,7 +25,7 @@ function acceptsCodecVersion(v: unknown): boolean {
 
 /** A Channel frame source — the classic projection path (passive `useSession`). */
 export type FramePaneSource = { kind: "frame"; session: string; frame: string };
-/** An advertised SHM pipe source — `usePipeFrame` over the pipes session. */
+/** An advertised SHM pipe source — `usePipeView` over the pipes session. */
 export type PipePaneSource = { kind: "pipe"; id: string };
 /** A viewer TILE mirror source: the viewer
  *  re-broadcasts the Mat a tile currently displays over a `BroadcastChannel`,

@@ -5,7 +5,7 @@
 
 import { ANAGLYPH_CHANNELS } from "../../../docs/schema/anaglyph.js";
 import { colormapTable, type Colormap } from "./colormaps.js";
-import { extentOf, gainOf, samplesPerAxis, unitsOf, type Picture, type PictureFormat, type Stages } from "./stages.js";
+import { CHANNELS, extentOf, gainOf, samplesPerAxis, unitsOf, type Picture, type PictureFormat, type Stages } from "./stages.js";
 
 /** A picture's place in a renderer. */
 export type Slot = object;
@@ -82,6 +82,32 @@ void main() {
   color = vec4(c.rgb * c.a, c.a);
 }`;
 
+/** Bilinear demosaic of packed 12-bit rows, red first, with the gain applied before 8 bits.
+ *  The outermost pixels repeat their neighbors. */
+const DEVELOP = `#version 300 es
+precision highp float;
+precision highp int;
+uniform highp sampler2D uPacked;
+uniform ivec2 uSize;
+uniform float uGain, uBlack;
+out vec4 color;
+
+int octet(int x, int y) { return int(texelFetch(uPacked, ivec2(x, y), 0).r * 255.0 + 0.5); }
+int raw(int x, int y) {
+  int i = x / 2 * 3 + (x & 1), a = octet(i, y), b = octet(i + 1, y);
+  return (x & 1) == 0 ? a | (b & 15) << 8 : a >> 4 | b << 4;
+}
+float shown(int quarters) { return clamp((float(quarters) * 0.25 / 4095.0 - uBlack) * uGain + uBlack, 0.0, 1.0); }
+void main() {
+  ivec2 p = clamp(ivec2(gl_FragCoord.xy), ivec2(1), uSize - 2);
+  int at = raw(p.x, p.y) * 4;
+  int v = raw(p.x, p.y - 1) + raw(p.x, p.y + 1), u = raw(p.x - 1, p.y) + raw(p.x + 1, p.y);
+  bool blueRow = (p.y & 1) == 1, own = (p.x & 1) == (p.y & 1);
+  int corners = own ? raw(p.x - 1, p.y - 1) + raw(p.x + 1, p.y - 1) + raw(p.x - 1, p.y + 1) + raw(p.x + 1, p.y + 1) : 0;
+  float row = shown(own ? at : u * 2), other = shown(own ? corners : v * 2);
+  color = vec4(blueRow ? other : row, shown(own ? u + v : at), blueRow ? row : other, 1);
+}`;
+
 const MIX = { anaglyph: 1, difference: 2, beside: 3 } as const;
 const EYE = { left: 0, right: 1 } as const;
 
@@ -92,21 +118,26 @@ export function createGlRenderer(events: { lost(): void; restored(): void }): Re
   const context = canvas.getContext("webgl2", { antialias: false, depth: false, powerPreference: "high-performance" });
   if (!context) return null;
   const gl = context;
-  type Texture = { texture: WebGLTexture; width: number; height: number; format: PictureFormat };
+  type Stored = Exclude<PictureFormat, "bayer12p">;
+  type Texture = { texture: WebGLTexture; width: number; height: number; format: Stored };
   const textures = new Map<Slot, Texture>();
   let maps = new Map<Colormap, WebGLTexture>();
-  let at: Record<string, WebGLUniformLocation | null> = {};
+  type Program = { program: WebGLProgram; at: Record<string, WebGLUniformLocation | null> };
+  let stagesProgram!: Program, developProgram!: Program;
+  /** The packed rows of the mosaic being developed. */
+  let packed: Texture | undefined;
+  let frame: WebGLFramebuffer | null = null;
 
-  const FORMAT: Record<PictureFormat, [internal: number, format: number, type: number]> = {
+  const FORMAT: Record<Stored, [internal: number, format: number, type: number]> = {
     rgba8: [gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE],
     rgb8: [gl.RGB8, gl.RGB, gl.UNSIGNED_BYTE],
     gray8: [gl.R8, gl.RED, gl.UNSIGNED_BYTE],
     f32: [gl.R32F, gl.RED, gl.FLOAT],
   };
 
-  function compile(): void {
+  function link(fragment: string): Program {
     const program = gl.createProgram();
-    for (const [type, source] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, FRAGMENT]] as const) {
+    for (const [type, source] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, fragment]] as const) {
       const shader = gl.createShader(type)!;
       gl.shaderSource(shader, source);
       gl.compileShader(shader);
@@ -115,16 +146,24 @@ export function createGlRenderer(events: { lost(): void; restored(): void }): Re
     }
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error(gl.getProgramInfoLog(program) ?? "program");
-    gl.useProgram(program);
-    at = Object.fromEntries([...FRAGMENT.matchAll(/uniform (?:highp )?\w+ ([^;]+);/g)]
+    const at = Object.fromEntries([...fragment.matchAll(/uniform (?:highp )?\w+ ([^;]+);/g)]
       .flatMap(([, names]) => names!.split(",").map((name) => [name.trim(), gl.getUniformLocation(program, name.trim())])));
+    return { program, at };
+  }
+
+  function compile(): void {
+    developProgram = link(DEVELOP);
+    stagesProgram = link(FRAGMENT);
+    const { program, at } = stagesProgram;
+    gl.useProgram(program);
     gl.uniform1i(at.uA!, 0);
     gl.uniform1i(at.uB!, 1);
     gl.uniform1i(at.uLut!, 2);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    frame = gl.createFramebuffer();
   }
 
-  function allocate(format: PictureFormat, width: number, height: number): WebGLTexture {
+  function allocate(format: Stored, width: number, height: number): WebGLTexture {
     const texture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texStorage2D(gl.TEXTURE_2D, 1, FORMAT[format][0], width, height);
@@ -133,7 +172,7 @@ export function createGlRenderer(events: { lost(): void; restored(): void }): Re
     return texture;
   }
 
-  function fill(format: PictureFormat, width: number, height: number, data: ArrayBufferView): void {
+  function fill(format: Stored, width: number, height: number, data: ArrayBufferView): void {
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, height, FORMAT[format][1], FORMAT[format][2], data);
   }
 
@@ -146,9 +185,38 @@ export function createGlRenderer(events: { lost(): void; restored(): void }): Re
     return texture;
   }
 
+  /** `old`, or a new texture where that has another shape; left bound. */
+  function fitted(old: Texture | undefined, format: Stored, width: number, height: number): Texture {
+    if (old && old.width === width && old.height === height && old.format === format) {
+      gl.bindTexture(gl.TEXTURE_2D, old.texture);
+      return old;
+    }
+    if (old) gl.deleteTexture(old.texture);
+    return { texture: allocate(format, width, height), width, height, format };
+  }
+
+  function develop(slot: Slot, { data, width, height, develop: { gainDb, black } = { gainDb: 0, black: 0 } }: Picture): void {
+    const target = fitted(textures.get(slot), "rgba8", width, height);
+    textures.set(slot, target);
+    const row = width * CHANNELS.bayer12p;
+    packed = fitted(packed, "gray8", row, height);
+    fill("gray8", row, height, data);
+    const { program, at } = developProgram;
+    gl.useProgram(program);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, frame);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target.texture, 0);
+    gl.viewport(0, 0, width, height);
+    gl.uniform2i(at.uSize!, width, height);
+    gl.uniform1f(at.uGain!, gainOf({ gainDb }));
+    gl.uniform1f(at.uBlack!, black);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
   canvas.addEventListener("webglcontextlost", (event) => {
     event.preventDefault();
     textures.clear();
+    packed = undefined;
     maps = new Map();
     events.lost();
   });
@@ -159,16 +227,12 @@ export function createGlRenderer(events: { lost(): void; restored(): void }): Re
   compile();
 
   return {
-    upload(slot, { data, width, height, format }) {
+    upload(slot, picture) {
       if (gl.isContextLost()) return;
       gl.activeTexture(gl.TEXTURE0);
-      let entry = textures.get(slot);
-      if (entry && (entry.width !== width || entry.height !== height || entry.format !== format)) {
-        gl.deleteTexture(entry.texture);
-        entry = undefined;
-      }
-      if (entry) gl.bindTexture(gl.TEXTURE_2D, entry.texture);
-      else textures.set(slot, { texture: allocate(format, width, height), width, height, format });
+      const { data, width, height, format } = picture;
+      if (format === "bayer12p") return develop(slot, picture);
+      textures.set(slot, fitted(textures.get(slot), format, width, height));
       fill(format, width, height, data instanceof Uint8ClampedArray ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : data);
     },
     release(slot) {
@@ -186,6 +250,8 @@ export function createGlRenderer(events: { lost(): void; restored(): void }): Re
       const { range, filter = "linear" } = stages;
       if (canvas.width !== width) canvas.width = width;
       if (canvas.height !== height) canvas.height = height;
+      const { program, at } = stagesProgram;
+      gl.useProgram(program);
       gl.viewport(0, 0, width, height);
       for (const [unit, texture] of [a.texture, b?.texture ?? a.texture, lut ?? a.texture].entries()) {
         gl.activeTexture(gl.TEXTURE0 + unit);

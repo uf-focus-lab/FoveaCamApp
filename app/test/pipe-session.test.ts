@@ -215,7 +215,7 @@ describe("pipe session connect-ledger reconciliation", () => {
   it("reconciles leaked connect refcounts when the channel closes (reload/crash)", async () => {
     const h = ledgerHarness();
     // Two connects, no balancing disconnect — the renderer reloaded / crashed
-    // before `usePipeFrame` teardown ran.
+    // before `usePipeView` teardown ran.
     await h.call("connectPipe", { pipeId: "camera/1/convert" });
     await h.call("connectPipe", { pipeId: "camera/1/convert" });
     expect(h.consumers.get("camera/1/convert")).toBe(2);

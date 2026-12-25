@@ -134,14 +134,3 @@ Welcome renderer all share these types + the pure list-diff / status derivation 
 one source of truth, unit-testable without Electron or a camera. Renderer-safe and Vue-free.
 (The probe process itself is `orchestrator/probe.ts` — see
 docs/spec/orchestration/orchestrator-runtime.md#probe.)
-
-## Pipe consumer loop {#pipe-consumer}
-
-Source: `app/lib/orchestrator/pipe-consumer.ts`
-
-Renderer-side pipe consumer loop: given a `PipeHandle` (from `connectPipe`), it polls the
-segment through the surface worker's reader addon (`io.readPipe` — reuses the shared buffer pool), tracks
-`lastSeq` itself, and emits `FramePayload`s to a display sink. On the explicit CLOSED signal
-it stops and releases its buffers. Nothing per-frame crosses the Channel — the JS handshake
-happened once at connect. Vue-free (the display ref/binding lives in `client.ts`); `io` is
-injected so tests drive it with a scripted reader.

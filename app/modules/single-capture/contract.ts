@@ -5,7 +5,7 @@
 // -------------------------------------------------------
 //
 // Typed boundary for the live camera view (`liveview`) session — pick a camera by
-// serial; the renderer binds its `camera:<serial>` pipe via `usePipeFrame`. No
+// serial; the renderer binds its `camera:<serial>` pipe via `usePipeView`. No
 // calibration or controller.
 
 import { cmd, defineContract } from "@lib/orchestrator/protocol";
@@ -17,7 +17,7 @@ export const liveview = defineContract({
   hardware: true,
   state: { serial: "" },
   telemetry: { cameras: [] as CameraInfo[] },
-  // No session frames: the live view binds `camera:<serial>` via usePipeFrame.
+  // No session frames: the live view binds `camera:<serial>` via usePipeView.
   frames: [] as const,
   commands: {
     /** Rescan connected cameras; also pushed as telemetry. */

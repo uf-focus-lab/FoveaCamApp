@@ -100,7 +100,7 @@ export const calibrateDrift = defineContract({
     pidOverrideL: pidOverrideState<Pos>(),
     pidOverrideR: pidOverrideState<Pos>(),
     /** Leased camera serials per role — the renderer binds raw previews
-     *  to the `camera:<serial>` pipe via `usePipeFrame`. Set on acquire. */
+     *  to the `camera:<serial>` pipe via `usePipeView`. Set on acquire. */
     serials: {} as Partial<Record<"L" | "C" | "R", string>>,
     /** The leased triple's config store path (`["triples", <hash>]`), or []
      *  pre-lease — the renderer opens this doc reactively to read the per-triple
@@ -135,7 +135,7 @@ export const calibrateDrift = defineContract({
     ...recordingTelemetry(),
   },
   // No session frames: the raw L/C/R previews bind the `camera:<serial>` pipe
-  // via `usePipeFrame`; marker overlays are drawn from the
+  // via `usePipeView`; marker overlays are drawn from the
   // `detection` telemetry, not frames.
   frames: [] as const,
   commands: {

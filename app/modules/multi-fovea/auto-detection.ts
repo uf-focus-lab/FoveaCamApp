@@ -1,12 +1,17 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { watch } from "vue";
-import { reportToTray, type StreamPayload } from "@lib/orchestrator/client";
+import { reportToTray } from "@lib/orchestrator/client";
 import type { AutoDetection, DetectionFrame } from "./auto-detect";
 import { openHelper } from "@lib/surface/client";
+import { CHANNELS } from "@lib/surface/stages";
+import type { Snapshot } from "@lib/surface/protocol";
+
+/** Between two looks at the wide view. */
+const LOOK_MS = 100;
 
 export function useAutoDetection(
   enabled: () => boolean,
-  frame: () => StreamPayload | null | undefined,
+  look: () => Promise<Snapshot | null>,
   onDetections: (found: AutoDetection[]) => void,
   disable: () => void,
 ) {
@@ -25,19 +30,23 @@ export function useAutoDetection(
       busy = false;
       if (performance.now() - sent <= 500) onDetections(data);
     };
-    const stop = watch(frame, payload => {
-      if (busy || !payload?.data || performance.now() - sent < 100) return;
-      const { channels, shape: [height, width] } = payload;
-      const size = width * height * channels;
-      if (![1, 3, 4].includes(channels) || !size || payload.data.byteLength < size) return;
-      const data = payload.data.slice(0, size);
+    let seen: number | undefined;
+    const timer = setInterval(async () => {
+      if (busy) return;
       busy = true;
+      const picture = await look();
+      if (!live) return;
+      const channels = picture ? CHANNELS[picture.format] : 0;
+      if (!picture || ![1, 3, 4].includes(channels) || picture.format === "f32" || picture.meta.seq === seen)
+        return void (busy = false);
+      seen = picture.meta.seq;
       sent = performance.now();
+      const { width, height, data } = picture;
       worker.postMessage({ width, height, channels, data } satisfies DetectionFrame, [data]);
-    });
+    }, LOOK_MS);
     cleanup(() => {
       live = false;
-      stop();
+      clearInterval(timer);
       worker.terminate();
     });
   }, { immediate: true, flush: "sync" });

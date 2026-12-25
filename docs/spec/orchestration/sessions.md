@@ -26,7 +26,7 @@ Every feature is an **orchestrator session** speaking a typed **contract**:
 Notable channel semantics:
 
 - **Every subscriber is seeded.** Each `useSession`, `useSessionStatus` or
-  `usePipeFrame` in a window gets the current state, telemetry and status once,
+  `usePipeView` in a window gets the current state, telemetry and status once,
   however late it mounts, on `topic.seed(session, scope)`. The window's other
   views see no repeat. A local edit newer than the seed stands, and credited
   streams follow with their own first value. A subscriber without a scope is

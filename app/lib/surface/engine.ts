@@ -6,9 +6,10 @@
 
 import type { FrameMeta } from "@lib/orchestrator/protocol.js";
 import { rateOf } from "@lib/util/frame-rate.js";
-import type { FromSurface, RingSpec, Snapshot, SourceStats, ToSurface } from "./protocol.js";
+import type { FromSurface, Pixels, RingSpec, Snapshot, SourceStats, ToSurface } from "./protocol.js";
 import type { Renderer, Slot } from "./renderer.js";
 import { isClosed, type ReaderAddon, type ReaderHandle } from "./ring-reader.js";
+import { levelOf } from "./level.js";
 import { CHANNELS, type Picture, type PictureFormat, type Stages } from "./stages.js";
 
 /** Failed reads in a row before the window is told, once. */
@@ -45,6 +46,16 @@ type Source = {
   gen: number;
   retries: number;
 };
+/** A ring whose last frames the page chooses from. */
+type Hold = {
+  handle: ReaderHandle;
+  spec: RingSpec;
+  keep: number;
+  frames: Map<number, { data: ArrayBuffer; picture: Picture; meta: FrameMeta; sensorAt?: number }>;
+  free: ArrayBuffer[];
+  last: bigint;
+  failed: number;
+};
 type View = {
   canvas: OffscreenCanvas;
   output: ImageBitmapRenderingContext;
@@ -77,8 +88,13 @@ function pictureOn(data: ArrayBuffer, width: number, height: number, format: Pic
   return { data: format === "f32" ? new Float32Array(data, 0, values) : new Uint8Array(data, 0, values), width, height, format };
 }
 
+function copyOf({ data: { buffer, byteOffset, byteLength }, width, height, format }: Picture): Pixels {
+  return { data: (buffer as ArrayBuffer).slice(byteOffset, byteOffset + byteLength), width, height, format };
+}
+
 export class SurfaceEngine {
   private readonly sources = new Map<number, Source>();
+  private readonly holds = new Map<number, Hold>();
   private readonly views = new Map<number, View>();
   private readonly renderer: Renderer | null;
   /** Drawn since the last animation frame. */
@@ -107,6 +123,7 @@ export class SurfaceEngine {
     clearInterval(this.reports);
     clearTimeout(this.lostTimer);
     for (const source of this.sources.values()) this.closeRing(source);
+    for (const id of [...this.holds.keys()]) this.endHold(id);
     this.sources.clear();
     this.views.clear();
   }
@@ -148,7 +165,17 @@ export class SurfaceEngine {
         this.take(message.source, source, pictureOn(data, width, height, format));
         return this.schedule();
       }
+      case "hold":
+        return this.hold(message.source, message.ring, message.frames);
+      case "pick":
+        return this.pick(message);
+      case "measure": {
+        const picture = this.holds.get(message.hold)?.frames.get(message.seq)?.picture;
+        const result = !picture ? null : message.want === "level" ? levelOf(picture, message.black) : copyOf(picture);
+        return this.host.post({ t: "measured", id: message.id, result }, typeof result === "object" && result ? [result.data] : []);
+      }
       case "close": {
+        this.endHold(message.source);
         const source = this.sources.get(message.source);
         if (!source) return;
         this.closeRing(source);
@@ -175,8 +202,7 @@ export class SurfaceEngine {
 
   private copyOf(source: Source | undefined): Snapshot | null {
     if (!source?.picture) return null;
-    const { data: { buffer, byteOffset, byteLength }, width, height, format } = source.picture;
-    return { data: (buffer as ArrayBuffer).slice(byteOffset, byteOffset + byteLength), width, height, format, meta: source.meta };
+    return { ...copyOf(source.picture), meta: source.meta };
   }
 
   private edit(id: number, change: Partial<View>): void {
@@ -202,6 +228,65 @@ export class SurfaceEngine {
     } catch (error) {
       return this.host.post({ t: "failing", source: id, reads: 1, error: String(error) });
     }
+    this.schedule();
+  }
+
+  private hold(id: number, spec: RingSpec, keep: number): void {
+    try {
+      const reader = this.host.reader();
+      if (!reader) throw new Error("this window has no ring reader");
+      this.holds.set(id, { handle: reader.open(spec.shmName), spec, keep, frames: new Map(), free: [], last: 0n, failed: 0 });
+    } catch (error) {
+      return this.host.post({ t: "failing", source: id, reads: 1, error: String(error) });
+    }
+    this.schedule();
+  }
+
+  private endHold(id: number): void {
+    const hold = this.holds.get(id);
+    if (!hold) return;
+    this.holds.delete(id);
+    this.host.reader()?.close(hold.handle);
+  }
+
+  private keep(id: number, hold: Hold): void {
+    const { spec, frames } = hold;
+    const data = hold.free.pop() ?? new ArrayBuffer(spec.bytes);
+    const read = this.host.reader()!.readInto(hold.handle, data, hold.last);
+    if (!read || isClosed(read)) {
+      hold.free.push(data);
+      if (!read) return;
+      this.endHold(id);
+      return this.host.post({ t: "closed", source: id });
+    }
+    hold.last = read.seq;
+    const { ageMs, ...rest } = read.meta ?? {};
+    const meta = { ...rest, seq: Number(read.seq) };
+    // A ring of packed samples states its rows in bytes.
+    const width = spec.format === "bayer12p" ? spec.width : (read.width ?? spec.width), height = read.height ?? spec.height;
+    frames.set(meta.seq, {
+      data, meta, picture: pictureOn(data, width, height, spec.format),
+      sensorAt: ageMs === undefined ? undefined : this.host.now() - ageMs,
+    });
+    if (frames.size > hold.keep) {
+      const [oldest, { data: buffer }] = frames.entries().next().value!;
+      frames.delete(oldest);
+      hold.free.push(buffer);
+    }
+    this.host.post({ t: "held", source: id, width, height, meta });
+  }
+
+  private pick({ hold: from, seq, source: id, develop }: Extract<ToSurface, { t: "pick" }>): void {
+    const hold = this.holds.get(from), frame = hold?.frames.get(seq);
+    if (!hold || !frame) return;
+    hold.frames.delete(seq);
+    const source = this.sources.get(id) ?? this.add(id);
+    if (source.front?.byteLength === hold.spec.bytes && hold.free.length < hold.keep) hold.free.push(source.front);
+    source.front = frame.data;
+    source.meta = frame.meta;
+    source.sensorAt = frame.sensorAt;
+    source.seq = BigInt(seq);
+    this.take(id, source, { ...frame.picture, develop });
     this.schedule();
   }
 
@@ -250,9 +335,9 @@ export class SurfaceEngine {
   }
 
   /** One failing ring is reported and leaves every other alone. */
-  private read(id: number, source: Source, ring: Reads): void {
+  private guard(id: number, ring: { failed: number }, read: () => void): void {
     try {
-      this.poll(id, source, ring);
+      read();
       ring.failed = 0;
     } catch (error) {
       if (++ring.failed === FAILING_READS) this.host.post({ t: "failing", source: id, reads: ring.failed, error: String(error) });
@@ -318,9 +403,15 @@ export class SurfaceEngine {
     for (const [id, source] of this.sources) {
       if (!source.ring) continue;
       reading = true;
-      this.read(id, source, source.ring);
+      const { ring } = source;
+      this.guard(id, ring, () => this.poll(id, source, ring));
     }
-    return reading;
+    return this.readHolds() || reading;
+  }
+
+  private readHolds(): boolean {
+    for (const [id, hold] of this.holds) this.guard(id, hold, () => this.keep(id, hold));
+    return this.holds.size > 0;
   }
 
   /** Draws a frame as it arrives, so that it makes the display's next refresh. */
@@ -329,7 +420,10 @@ export class SurfaceEngine {
     this.watching = true;
     this.host.soon(() => {
       this.watching = false;
-      if (this.stopped || this.host.now() - this.frameAt > HIDDEN_MS || !this.readAll()) return;
+      if (this.stopped) return;
+      // What the page measures goes on in a hidden window; what it shows does not.
+      if (this.host.now() - this.frameAt > HIDDEN_MS) return this.readHolds() ? this.watch() : undefined;
+      if (!this.readAll()) return;
       // Twice in one refresh would be drawn for nothing.
       for (const [id, view] of this.views) if (view.dirty && view.drawnIn !== this.frame) this.show(id, view);
       this.watch();

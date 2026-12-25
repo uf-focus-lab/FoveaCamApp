@@ -4,12 +4,13 @@
 // asked-for snapshot. spec: docs/spec/orchestration/frame-surface.md
 
 import { computed, shallowReadonly, shallowRef } from "vue";
+import type { FrameMeta } from "@lib/orchestrator/protocol.js";
 import type { PaneSource } from "@lib/projection/descriptor.js";
 // Emitted for the preload, which creates the worker.
 import "./surface.worker.ts?worker&url";
 import type { HelperName } from "./helpers.js";
 import { SURFACE_DOWN, SURFACE_PORT, type FromSurface, type Pixels, type RingSpec, type Snapshot, type SourceStats, type ToSurface } from "./protocol.js";
-import type { Stages } from "./stages.js";
+import type { Develop, Stages } from "./stages.js";
 
 /** What the surface shows. Changes with its ring and its frame size, never per frame. */
 export interface FrameFeed {
@@ -24,6 +25,23 @@ export interface FrameFeed {
 export interface RingEvents {
   /** The first frame, or one of another size. */
   frame(width: number, height: number): void;
+  closed(): void;
+  failing(reads: number, error: string): void;
+}
+
+/** A ring's last frames, kept in the worker until the page picks one to show. */
+export interface HeldFrames {
+  /** Shows the frame as the picture of a still. */
+  pick(seq: number, still: number, develop?: Develop): void;
+  /** Null once the frame is gone. */
+  pixels(seq: number): Promise<Pixels | null>;
+  /** The bright end of the frame about `black`, both as shares of full scale. */
+  level(seq: number, black: number): Promise<number | null>;
+  close(): void;
+}
+
+export interface HoldEvents {
+  held(width: number, height: number, meta: FrameMeta): void;
   closed(): void;
   failing(reads: number, error: string): void;
 }
@@ -48,7 +66,9 @@ const rate = shallowRef<number>();
 const gpu = shallowRef<string | null>(null);
 const fault = shallowRef<string>();
 const generation = shallowRef(0);
-const rings = new Map<number, { ring: RingSpec; events: RingEvents }>();
+type Opened = { open: ToSurface; events: Partial<RingEvents & HoldEvents> };
+const rings = new Map<number, Opened>();
+const measures = new Map<number, (result: Pixels | number | null) => void>();
 const snapshots = new Map<number, (snapshots: (Snapshot | null)[]) => void>();
 const helpers = new Map<number, Helper>();
 const views = new Map<number, (error: string | null) => void>();
@@ -61,11 +81,16 @@ let clock: ReturnType<typeof setInterval> | undefined;
 function receive({ data: message }: MessageEvent<FromSurface>): void {
   switch (message.t) {
     case "frame":
-      return rings.get(message.source)?.events.frame(message.width, message.height);
+      return rings.get(message.source)?.events.frame?.(message.width, message.height);
     case "closed":
-      return rings.get(message.source)?.events.closed();
+      return rings.get(message.source)?.events.closed?.();
+    case "held":
+      return rings.get(message.source)?.events.held?.(message.width, message.height, message.meta);
+    case "measured":
+      measures.get(message.id)?.(message.result);
+      return void measures.delete(message.id);
     case "failing":
-      return rings.get(message.source)?.events.failing(message.reads, message.error);
+      return rings.get(message.source)?.events.failing?.(message.reads, message.error);
     case "view":
       return views.get(message.view)?.(message.error);
     case "stats":
@@ -98,7 +123,7 @@ function down(reason: string): void {
   generation.value++;
   trouble(`Pictures were restarted: ${reason}.`);
   connect();
-  for (const [source, { ring }] of rings) send({ t: "ring", source, ring });
+  for (const { open } of rings.values()) send(open);
 }
 
 function disconnect(): void {
@@ -109,6 +134,8 @@ function disconnect(): void {
   gpu.value = null;
   for (const resolve of snapshots.values()) resolve([]);
   snapshots.clear();
+  for (const resolve of measures.values()) resolve(null);
+  measures.clear();
   views.clear();
   const lost = [...helpers.values()];
   helpers.clear();
@@ -145,6 +172,20 @@ if (typeof window !== "undefined")
   window.addEventListener?.("message", ({ source, data }) => {
     if (source === window && data?.t === SURFACE_DOWN) down(data.message);
   });
+
+function openSource(open: ToSurface, events: Opened["events"]): void {
+  rings.set((open as { source: number }).source, { open, events });
+  send(open);
+}
+
+function measure<T extends Pixels | number>(message: { hold: number; seq: number } & ({ want: "pixels" } | { want: "level"; black: number })): Promise<T | null> {
+  if (fault.value) return Promise.resolve(null);
+  const id = ++last;
+  return new Promise((resolve) => {
+    measures.set(id, resolve as (result: Pixels | number | null) => void);
+    send({ t: "measure", id, ...message });
+  });
+}
 
 const close = (source: number) => () => {
   rings.delete(source);
@@ -188,8 +229,25 @@ export const surface = {
 
   openRing(ring: RingSpec, events: RingEvents) {
     const source = ++last;
-    rings.set(source, { ring, events });
-    send({ t: "ring", source, ring });
+    openSource({ t: "ring", source, ring }, events);
+    return { source, close: close(source) };
+  },
+
+  /** Reads every frame, also in a hidden window, and keeps the last `frames` for `HeldFrames`. */
+  openHeld(ring: RingSpec, frames: number, events: HoldEvents): HeldFrames {
+    const hold = ++last;
+    openSource({ t: "hold", source: hold, ring, frames }, events);
+    return {
+      pick: (seq, still, develop) => send({ t: "pick", hold, seq, source: still, develop }),
+      pixels: (seq) => measure<Pixels>({ hold, seq, want: "pixels" }),
+      level: (seq, black) => measure<number>({ hold, seq, want: "level", black }),
+      close: close(hold),
+    };
+  },
+
+  /** A source that shows what is picked into it. */
+  openStill() {
+    const source = ++last;
     return { source, close: close(source) };
   },
 

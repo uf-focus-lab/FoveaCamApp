@@ -215,12 +215,11 @@ receive segment names.
 
 - **Views:** `usePipeView(pipeId)` hands the ring to the window's
   [frame surface](./frame-surface.md), which draws it in a worker.
-- **Renderer pixel consumers:** `usePipeFrame(pipeId)` (client.ts) — discovers the advert in
-  the `pipes` session state, `connectPipe`s once for a handle, then reads
-  frames through the window's [surface worker](./frame-surface.md#protocol) into pooled buffers; reconnects
-  on epoch bumps, clears on close, and releases exactly the handle (epoch) it
-  connected, including one that lands after a newer bind. The advertised set is a keyed Record —
-  pipes appear/disappear at runtime and views react by diffing it.
+- **Renderer measurements:** `usePipeHeld(pipeId)` hears of every frame; the
+  [surface worker](./frame-surface.md#protocol) keeps the pixels.
+- Both find the advert in the `pipes` session state, `connectPipe` once for a handle, reconnect
+  on epoch bumps, clear on close, and release exactly the handle (epoch) they connected,
+  including one that lands after a newer bind. Pipes appear and disappear at runtime.
 - **One-shot:** the composable capture facility (`capture-helper.ts` →
   `capture-node.ts`'s capture worker) reads a held pipe's latest SHM slot
   on demand — pinned to the latest seq at read time, so a steer-then-capture

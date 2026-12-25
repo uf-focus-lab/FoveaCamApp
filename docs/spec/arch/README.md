@@ -15,7 +15,7 @@ forwards results.
    MessagePort │ per window                   │ utilityProcess
 ┌─ renderer(s) ┴─────────────┐   ┌─ orchestrator ──────────────┐
 │ Vue windows (core-free)    │   │ sessions · registry · store │
-│ usePipeFrame ← SHM pipes ←─┼───┼─ C++ threads: capture sinks,│
+│ usePipeView ← SHM pipes ←──┼───┼─ C++ threads: capture sinks,│
 │ session channel (frames/   │   │  converters, undistort, KCF │
 │ telemetry/commands)        │   │ worker_threads: vision,     │
 └────────────────────────────┘   │  recorder                   │

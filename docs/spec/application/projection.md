@@ -53,7 +53,7 @@ Source: `app/lib/projection/descriptor.ts`
 
 A projectable pane binds ONE of three source kinds: `{kind:"frame", session, frame}` (a
 Channel frame ref, driven passively by `useSession().frame(name)`), `{kind:"pipe", id}`
-(an advertised SHM pipe, driven by `usePipeFrame(id)`, epoch-aware — this is what makes raw
+(an advertised SHM pipe, driven by `usePipeView(id)`, epoch-aware — this is what makes raw
 camera previews/undistorts projectable), or `{kind:"viewer", recording, tileKey}` (a fcap
 VIEWER tile, mirrored over a broadcast bridge — see [Viewer-source panes](#viewer-source)).
 This module is the VERSIONED serialize/parse boundary for those descriptors (a single pane
@@ -92,7 +92,7 @@ Source: `app/lib/orchestrator/client.ts` (`StreamPayload`),
 The project-to-window button requires NO wiring at a call site. The renderer client
 stamps the stream address onto every DISPLAYED payload (`StreamPayload.source`, a
 `PaneSource`) at its two ref chokepoints — `useSession().frame(name)` (`{kind:"frame"}`)
-and `usePipeFrame(id)` (`{kind:"pipe"}`, re-stamped per bind so a switched selection
+and `usePipeView(id)` (`{kind:"pipe"}`, re-stamped per bind so a switched selection
 projects the currently-shown pipe). `StreamView` derives the `PaneDescriptor` from
 `payload.source` alone, so ANY surface bound to one of these refs offers the button once
 its first frame arrives.

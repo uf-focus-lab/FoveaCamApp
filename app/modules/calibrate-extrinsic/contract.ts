@@ -79,7 +79,7 @@ export const calibrateExtrinsic = defineContract({
     pidOverrideL: pidOverrideState<Pos>(),
     pidOverrideR: pidOverrideState<Pos>(),
     /** Leased camera serials per role — raw previews bind to the
-     *  `camera:<serial>` pipe via `usePipeFrame`. Set on acquire. */
+     *  `camera:<serial>` pipe via `usePipeView`. Set on acquire. */
     serials: {} as Partial<Record<"L" | "C" | "R", string>>,
     /** The leased triple's config store path (`["triples", <hash>]`), or []
      *  pre-lease — the renderer opens this doc reactively to read the per-triple
@@ -134,7 +134,7 @@ export const calibrateExtrinsic = defineContract({
     ...recordingTelemetry(),
   },
   // No session frames: the raw L/C/R previews bind the `camera:<serial>` pipe
-  // via `usePipeFrame`; detections/overlays ride telemetry.
+  // via `usePipeView`; detections/overlays ride telemetry.
   frames: [] as const,
   commands: {
     setTargetId: cmd<{ role: "L" | "C" | "R"; id: number }>(),

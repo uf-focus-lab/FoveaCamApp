@@ -91,7 +91,7 @@ The shared mixins (`captureCommands/Telemetry`, `recordingCommands/Telemetry`)
 ## Renderer {#renderer}
 
 `app/modules/split-tracking/index.vue`. L/R fovea `StreamView`s (theme L/R) +
-a C context view, bound via `usePipeFrame`. Each fovea has a `PosView` VOLTAGE
+a C context view, bound via `usePipeView`. Each fovea has a `PosView` VOLTAGE
 pad (`:pos` = `telemetry.volt[eye]`, `:lim` = ±170 V, `@select` →
 volt); a non-null steer fires `steerEye{eye,volt}`, the `null` release fires
 `armCenter{eye}`. Overlays (fixed at frame center): the labeled 512² tile box,
