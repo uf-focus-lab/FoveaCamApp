@@ -39,19 +39,38 @@ One period of what the apps draw (`motion-periods`; the ring holds 4096):
 **On the rig, once flashed.** What virtual time cannot show is listed in
 [the spec](../spec/orchestration/motion-stream.md#virtual-time).
 
-1. Flash, power-cycle the drivers, run the controller self-test; `VERSION`
-   reads 4.5.0.
-2. MirrorLink sawtooth 1° 50 Hz for 10 minutes: probe `program.laps` is
+Flash, power-cycle the drivers, run the controller self-test; `VERSION` reads
+4.5.0.
+
+**The first ten minutes**, the baseline profile first, then the lifted one:
+
+1. HALT in the middle of a lap, then start again: at rest within 100 ms, no
+   `clamps`, no step on the probe.
+2. Kill the app while it scans: at rest within 1.1 s, the rail off within
+   3.1 s.
+3. 1° at 50 Hz on both eyes for 2 minutes: `program.laps` "repeated", no
+   underrun, late tick or clamp, the strobes 20,000 ± 50 µs apart, the residual
+   no worse than streamed.
+4. Edit the amplitude and the phase live: no window missed, the peak below
+   170 V.
+
+Any clamp, a visible step, 170 V or more, or a rail still on after the lease:
+roll back, which is to flash the 4.4.0 firmware (sha256 `ec0741b1…`) and run the
+4.4.0 app.
+
+**Then:**
+
+1. MirrorLink sawtooth 1° 50 Hz for 10 minutes: probe `program.laps` is
    "repeated". The same 10 minutes with `repeatedDepthUs: 0`, which streams
    every lap on the same firmware, are what to compare with: `underruns` and
    `restarts`, the coded strip's decode rate, and the phase against the
    emitter.
-3. A long lap (the owner's snake) for 2 minutes: `tickJitterUs` and
+2. A long lap (the owner's snake) for 2 minutes: `tickJitterUs` and
    `maxLateWriteUs` while 256 segments are copied at a time, against
    `repeatedDepthUs: 0`.
-4. After those 10 minutes edit the size, then the frequency, then the phase of
+3. After those 10 minutes edit the size, then the frequency, then the phase of
    one eye: no blank period, the window as wide as before, the image moved in
    the sweep by the edit alone, and not at all on the other eye.
-5. Stop the planner for 1.5 s (`stall`): the mirror rests within 1.1 s, the
-   fault `plannerStalled` is told, and the scan resumes. Then kill the app
+4. Stop the planner for 1.5 s (`stall`): the mirror rests within 1.1 s, the
+   fault `plannerSilent` is told, and the scan resumes. Then kill the app
    while it scans: at rest within 1.1 s, the rail off at 3 s.
