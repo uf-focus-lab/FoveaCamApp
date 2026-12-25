@@ -11,6 +11,7 @@ You may find the full license in project root directory.
   app-owned session (never activates/drains); views are `:projectable="false"`.
 -->
 <script setup lang="ts">
+import { computed } from "vue";
 import { THEME } from "@lib/camera-config";
 import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
@@ -20,6 +21,13 @@ import StreamView from "@src/components/StreamView.vue";
 // Passive: observe the app-owned session's state/telemetry without activating it.
 const session = useSession(disparity, "disparity-scope", { passive: true });
 const { state, telemetry } = session;
+
+// Kept free while a strip is empty: the center tile's shape, widened as the strip is.
+const aspectRatio = computed(() => {
+  const { width, height } = telemetry.size;
+  const { expand_x, expand_y } = state.tuning;
+  return width && height ? (width * expand_x) / (height * expand_y) : 4;
+});
 
 // Row 1: the guide-strip slice pipe.
 const frameStrip = usePipeView(() =>
@@ -34,6 +42,7 @@ const frameMatchRight = session.view("match_right");
   <div class="debugger">
     <StreamView
       class="wide"
+      :style="{ aspectRatio }"
       title="Template Match Guide Strip"
       :feed="frameStrip"
       :projectable="false"
@@ -66,6 +75,7 @@ const frameMatchRight = session.view("match_right");
     </StreamView>
     <StreamView
       class="wide"
+      :style="{ aspectRatio }"
       title="Left Match (Red = Match, Blue = Mismatch)"
       :feed="frameMatchLeft"
       :stages="{ colormap: 'blue-red' }"
@@ -74,6 +84,7 @@ const frameMatchRight = session.view("match_right");
     />
     <StreamView
       class="wide"
+      :style="{ aspectRatio }"
       title="Right Match (Red = Match, Blue = Mismatch)"
       :feed="frameMatchRight"
       :stages="{ colormap: 'blue-red' }"

@@ -14,10 +14,11 @@ const crop = computed(() => {
 });
 </script>
 <template>
-  <FrameView v-if="feed && crop" class="thumb" :feed="feed" :stages="{ crop }" :fullscreen="false" :overlay="false" />
-  <div v-else class="thumb" />
+  <FrameView class="thumb" :feed="crop && feed" :stages="crop ? { crop } : {}" :fullscreen="false" :overlay="false">
+    <template #empty><i /></template>
+  </FrameView>
 </template>
 <style scoped>
-.thumb { position: absolute; inset: 0; margin: 0 !important; background: var(--bg-canvas);
+.thumb { position: absolute; inset: 0; margin: 0 !important;
   pointer-events: none; overflow: hidden; }
 </style>

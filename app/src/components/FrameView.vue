@@ -155,7 +155,6 @@ function onProjectDragStart(e: DragEvent): void {
   e.dataTransfer.effectAllowed = effectAllowedFor(dragOrigin);
 }
 const size = new ElementSize(container);
-const canvasSize = new ElementSize(canvas);
 const overlayToggle = ref(false);
 
 const isFeed = (picture: FrameFeed | Mat | null): picture is FrameFeed => !!picture && "ring" in picture;
@@ -393,8 +392,7 @@ function mouseEdge(point: FramePointer | null) {
       <svg
         :viewBox="viewBox"
         class="annotations centered"
-        :width="canvasSize.width + 'px'"
-        :height="canvasSize.height + 'px'"
+        :style="canvasStyle"
       >
         <slot></slot>
       </svg>
@@ -503,10 +501,6 @@ function mouseEdge(point: FramePointer | null) {
     color: var(--theme, gray);
   }
 
-  canvas {
-    margin: 0;
-  }
-
   .frame-info {
     flex-direction: column;
     justify-content: center;
@@ -527,9 +521,11 @@ function mouseEdge(point: FramePointer | null) {
 
   & > .centered {
     position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
+    // Centered by layout, not by a transform, so the picture and its overlays
+    // land on the same device pixel.
+    inset: 0;
+    margin: auto;
+    transform: none;
     // UI-2 / 3b (first-pass guard): bound the centered frame content to the
     // container box so it can't ride up and spill over a stacked neighbor when
     // the container height resolves late. `.container` stays `overflow: visible`

@@ -1921,7 +1921,7 @@ function onPanelResizeUp(): void {
                   :flush="groupedVisits"
                   :fullscreen="!groupedVisits"
                   width="100%"
-                  height="100%"
+                  :height="groupedVisits ? '100%' : 'calc(100% - 1.6em)'"
                   :theme="slotColor(slot)"
                   :projection="{
                     source: { kind: 'viewer', recording: basename, tileKey: tileKeyOf(slot.tile) },

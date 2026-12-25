@@ -41,6 +41,11 @@ const rows = computed(() =>
   ),
 );
 
+const summary = computed(() => {
+  const [newest] = errorTray;
+  return newest ? `${count.value} report${count.value === 1 ? "" : "s"}\n${newest.scope}: ${newest.message}` : "No recent errors";
+});
+
 // Live "age" clock — a 1 Hz tick so the relative timestamps stay current while
 // the panel is open, without a per-row timer.
 const now = ref(Date.now());
@@ -83,7 +88,7 @@ function clearAll(): void {
   <span class="error-tray ui-controls native-controls">
     <TitleBarButton ref="button" :icon="STATUS_ICON[hasError ? 'fault' : 'warning']!" :badge="count"
       :state="hasError ? 'error' : count ? 'warning' : 'idle'"
-      :title="count ? `${count} report${count === 1 ? '' : 's'}` : 'No recent errors'" />
+      :title="summary" />
     <UiPopover v-model:open="open" :anchor="button?.$el" :label="panelTitle" class="tray-popover">
       <div class="panel"><template v-if="open">
         <div class="panel-head" :class="tone">

@@ -183,7 +183,6 @@ const views = computed(() => [...(props.auto ? ["C" as const] : []), ...props.ey
               :r="v.view.tolerancePx === null ? 10 : 5" />
           </template>
         </g>
-        <template #empty><span class="empty" /></template>
       </FrameView>
       <p :class="['reason', { warn: v.reason === 'Near the aim limit' }]" :title="v.reason || undefined">{{ v.reason }}</p>
     </figure>
@@ -208,8 +207,8 @@ figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .pose { flex: 0 1 auto; text-align: right; color: var(--text-strong); font-variant-numeric: tabular-nums; }
 .toward { stroke: var(--warn); stroke-width: 2.5px; fill: none; }
 .readout { flex: none; text-align: right; color: var(--text-muted); font-variant-numeric: tabular-nums; }
-.frame { height: 100% !important; min-height: 0; margin: 0 !important; background: var(--bg-canvas); }
-.frame > :deep(.centered) { top: 0; transform: translate(-50%, 0); }
+.frame { height: 100% !important; min-height: 0; margin: 0 !important; }
+.frame > :deep(.centered) { margin-top: 0; }
 .reach path { fill: none; stroke-width: 1.5px; stroke-dasharray: 5 5; }
 .reach.small path { stroke-dasharray: 3 3; }
 /* R's dashes fall in L's gaps: coinciding outlines show both colours. */
@@ -219,7 +218,6 @@ figcaption { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .needs { display: flex; gap: 6px; flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .needs .over { color: var(--danger-text); }
 .spot.out { stroke: var(--danger); }
-.empty { position: absolute; inset: 0; }
 .overlay { pointer-events: none; fill: none; }
 .overlay * { vector-effect: non-scaling-stroke; }
 .ring { stroke: var(--warn); stroke-width: 2px; }

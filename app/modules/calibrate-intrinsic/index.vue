@@ -443,8 +443,10 @@ button { font: inherit; }
       & > * {
         display: block;
         width: 0;
+        min-width: max-content;
         flex-grow: 1;
         height: 2rem;
+        white-space: nowrap;
       }
       & > .pending {
         display: inline-flex;

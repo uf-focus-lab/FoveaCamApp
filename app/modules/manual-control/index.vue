@@ -370,7 +370,7 @@ window.addEventListener("keydown", (e) => {
           :color="THEME.C"
         />
       </StreamView>
-      <ConfigEntry>
+      <ConfigEntry class="view-row">
         <label>
           <span>Zoom</span>
           <input v-model.lazy.number="state.zoom" style="width: 4ch" />
@@ -590,6 +590,18 @@ window.addEventListener("keydown", (e) => {
   .stream {
     width: 30vw;
     height: 22.5vw;
+  }
+}
+
+// The longest view name is wider than the column: the row keeps to it.
+.view-row {
+  width: 100%;
+  box-sizing: border-box;
+  & > label:last-child,
+  & > label:last-child > select {
+    flex: 1;
+    min-width: 0;
+    text-overflow: ellipsis;
   }
 }
 
