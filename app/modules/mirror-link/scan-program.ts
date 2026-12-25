@@ -189,14 +189,6 @@ export function sameTiming(a: EyeScanPlan, b: EyeScanPlan): boolean {
   return timing(a) === timing(b);
 }
 
-/** The anchor from which a period of `nextUs` is as far through at `atNs` as
- *  the one of `previousUs` from `anchorNs`. */
-export function carryPhase(anchorNs: bigint, previousUs: number, nextUs: number, atNs: bigint): bigint {
-  const periodNs = usToNs(previousUs);
-  const into = ((atNs - anchorNs) % periodNs + periodNs) % periodNs;
-  return atNs - into * BigInt(nextUs) / BigInt(previousUs);
-}
-
 /** Part of the size asked for that the windows cover, averaged over the rows;
  *  a ring's, of its orbit. */
 export function exposedSpan({ plan, timing, sweeps, windows }: AppliedScan): number {

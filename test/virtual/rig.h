@@ -59,7 +59,7 @@ public:
   void follow(uint8_t eyes, Vec2 direction);
   void home();
   // A scan of one eye found first, as the app does, then started.
-  Motion::ScanTiming scan(int eye, Motion::Program program);
+  Motion::ScanTiming scan(int eye, Motion::Program program, int64_t *anchorNs = nullptr);
   // Switches the mirror output without waiting for the answer.
   void post(bool on);
   // Closes the stream, then the host dies. What of it leaves the mirrors

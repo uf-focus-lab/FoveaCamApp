@@ -174,6 +174,8 @@ void TriggerSchedule::scheduleRepeats(double nowUs) {
   // As far as the motion they fire on is planned: a stall that motion
   // outlasts drops no slot.
   const uint64_t horizon = std::max(REPEAT_HORIZON_US, host_.plannedUs());
+  horizonUs_ = repeats_.empty() ? 0 : horizon;
+  uint64_t missed = 0;
   for (auto it = repeats_.begin(); it != repeats_.end();) {
     const uint64_t id = it->first;
     Repeat &r = it->second;
@@ -185,6 +187,7 @@ void TriggerSchedule::scheduleRepeats(double nowUs) {
       if (double(open) >= nowUs + horizon)
         break;
       if (double(open) < host_.nowUs() + queueLeadUs_ || open < r.fromUs) {
+        missed += r.issued && open >= std::max(r.fromUs, r.reachedUs);
         r.nextSlot++;
         continue;
       }
@@ -214,10 +217,19 @@ void TriggerSchedule::scheduleRepeats(double nowUs) {
       if (schedule(std::move(t)))
         r.issued++;
     }
+    r.reachedUs = std::max(r.reachedUs, uint64_t(std::max(0.0, nowUs)) + horizon);
     const bool pending = std::any_of(plan_.begin(), plan_.end(),
                                      [&](const Trigger &t) { return t.requestId == id; });
     it = q.count && r.issued >= q.count && !pending ? repeats_.erase(it) : std::next(it);
   }
+  if (!missed)
+    return;
+  missed_ += missed;
+  FaultRecord rec;
+  rec.kind = "windowsMissed";
+  rec.detail = "windows opened before they were queued";
+  rec.count = uint16_t(std::min<uint64_t>(missed, UINT16_MAX));
+  host_.report(std::move(rec));
 }
 
 void TriggerSchedule::pruneOffPath() {

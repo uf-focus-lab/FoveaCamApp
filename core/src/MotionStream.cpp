@@ -27,7 +27,7 @@ namespace {
 constexpr int64_t LOOP_PERIOD_US = 1000;
 constexpr int64_t HALT_WAIT_MS = 200;
 // The longest stall the queues are kept to outlast.
-constexpr int64_t PLANNER_STALLED_NS = 150'000'000;
+constexpr int64_t PLANNER_SILENT_NS = 150'000'000;
 // Inputs taking longer than this hold the planner: between them replies
 // are read and the queues, triggers included, topped up.
 constexpr int64_t FED_WITHIN_NS = 4'000'000;
@@ -70,11 +70,11 @@ Stream::Stream(Controller::Link::Ptr link, Options options)
   faultSub_ = link_->onFault([inbox, served = served_, faults = faults_, &host = host_](const Packet::Fault &f) {
     const int64_t received = host.nowNs();
     const int64_t silentNs = received - served->atNs;
-    if (Packet::FaultKind(f.kind) == Packet::FaultKind::Underrun && silentNs >= PLANNER_STALLED_NS &&
+    if (Packet::FaultKind(f.kind) == Packet::FaultKind::Underrun && silentNs >= PLANNER_SILENT_NS &&
         !served->told.exchange(true)) {
       FaultRecord rec;
-      rec.kind = "plannerStalled";
-      rec.detail = "the planner does not run; the mirrors braked";
+      rec.kind = "plannerSilent";
+      rec.detail = "the mirrors braked after no planner service for " + std::to_string(silentNs / 1'000'000) + " ms";
       rec.value = int32_t(silentNs / 1000);
       rec.atNs = received;
       faults->emit(rec);

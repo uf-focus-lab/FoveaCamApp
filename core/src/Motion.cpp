@@ -730,6 +730,8 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
   COUNT(triggersQueued);
   COUNT(links);
   COUNT(repeats);
+  COUNT(windowsMissed);
+  COUNT(triggerHorizonUs);
 #undef COUNT
   o.Set("streaming", Boolean::New(env, m.streaming));
   o.Set("enabled", Boolean::New(env, m.enabled));
@@ -1000,7 +1002,7 @@ private:
     JS_EXCEPT(env.Undefined())
   }
 
-  // The scan both calls take: (eye, program, {phaseAnchorNs}).
+  // The scan both calls take: (eye, program, {phaseAnchorNs, carryPhase}).
   uint8_t scanOf(const CallbackInfo &info, Program (&programs)[2]) {
     const uint8_t eyes = eyesOf(info[0]);
     const auto program = object(info[1], "program");
@@ -1015,6 +1017,13 @@ private:
     int64_t anchor = 0;
     if (info[2].IsObject() && info[2].As<Object>().Has("phaseAnchorNs"))
       anchor = nanos(info[2].As<Object>().Get("phaseAnchorNs"), "phaseAnchorNs");
+    std::optional<Program::Carry> carry;
+    if (info[2].IsObject() && info[2].As<Object>().Get("carryPhase").IsObject()) {
+      const auto periods = info[2].As<Object>().Get("carryPhase").As<Object>();
+      carry = Program::Carry{micros(periods, "fromUs", 0), micros(periods, "toUs", 0)};
+      if (!carry->fromUs || !carry->toUs || !anchor)
+        fail("carryPhase takes two periods and a phaseAnchorNs");
+    }
     std::optional<uint32_t> fastest;
     const auto turns = program.Get("fastest");
     if (turns.IsObject())
@@ -1025,7 +1034,7 @@ private:
       fail("fastest applies to snake and raster shapes");
     const double tolerance = sweepTolerance(program);
     for (int e = 0; e < 2; e++) {
-      programs[e] = {Program::Kind::Scan, aim[e], shape, anchor, fastest};
+      programs[e] = {Program::Kind::Scan, aim[e], shape, anchor, carry, fastest};
       programs[e].sweepToleranceD = tolerance;
       programs[e].keepTurns = program.Get("keepTurns").ToBoolean().Value();
     }
@@ -1044,12 +1053,13 @@ private:
         const std::optional<Refusal> r = stream->scan(claim, both, find);
         if (!r)
           return std::nullopt;
-        return Answer{[r = *r, eyes = claim.eyes, timed = std::array{both[0].timed, both[1].timed}](Napi::Env env) {
+        return Answer{[r = *r, eyes = claim.eyes, anchor = both[0].phaseAnchorNs, timed = std::array{both[0].timed, both[1].timed}](Napi::Env env) {
           refuse("scan", r);
           auto timing = Object::New(env);
           const char *names[2] = {"left", "right"};
           for (int e = 0; e < 2; e++)
             timing.Set(names[e], eyes & (1 << e) ? Napi::Value(encodeTiming(env, timed[e]->timing)) : env.Null());
+          timing.Set("phaseAnchorNs", BigInt::New(env, anchor));
           return Napi::Value(timing);
         }};
       });

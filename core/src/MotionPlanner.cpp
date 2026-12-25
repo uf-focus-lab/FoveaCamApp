@@ -224,9 +224,10 @@ uint64_t Stream::Planner::scanAnchorUs(int64_t hostNs) const {
     return 0;
   const bool scanning = std::any_of(std::begin(lanes), std::end(lanes),
                                     [](const LaneCtl &l) { return l.program.kind == Program::Kind::Scan; });
-  if (!scanClock || !scanning)
-    scanClock = ScanClock{hostNs, s.clock_.toController(hostNs)};
-  const auto us = uint64_t(std::max(0.0, scanClock->us + double(hostNs - scanClock->hostNs) / 1e3));
+  std::scoped_lock lk(s.scanTimesMtx_);
+  if (!s.scanTimes_ || !scanning)
+    s.scanTimes_ = Stream::ScanTimes{hostNs, s.clock_.toController(hostNs)};
+  const auto us = uint64_t(std::max(0.0, s.scanTimes_->toController(hostNs)));
   return us - std::min<uint64_t>(us, commandLead());
 }
 

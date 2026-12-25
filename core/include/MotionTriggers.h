@@ -124,6 +124,10 @@ public:
   bool sending() const { return sending_; }
   size_t queueSize() const { return queue_.size(); }
   size_t repeatCount() const { return repeats_.size(); }
+  // How far ahead the windows of repeating exposures are queued, and those
+  // that opened before they were: a stall outlasted the horizon.
+  uint64_t horizonUs() const { return horizonUs_; }
+  uint64_t windowsMissed() const { return missed_; }
 
 private:
   // Slot k opens at anchorUs + k * everyUs.
@@ -131,6 +135,8 @@ private:
     ExposeRequest request;
     uint64_t anchorUs = 0;
     uint32_t nextSlot = 0;
+    // Its slots up to here had their turn.
+    uint64_t reachedUs = 0;
     // Its first slot opens no earlier.
     uint64_t fromUs = 0;
     // Triggers scheduled and not dropped since.
@@ -185,6 +191,7 @@ private:
   // Skipped visits, reported once the replan can no longer change them.
   std::vector<Trigger> skips_;
   std::map<uint64_t, Repeat> repeats_;
+  uint64_t horizonUs_ = 0, missed_ = 0;
 
   // On the controller, IDs from queueBase_.
   std::deque<Trigger> queue_;

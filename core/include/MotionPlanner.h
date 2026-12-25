@@ -405,15 +405,9 @@ struct Stream::Planner : TriggerSchedule::Host {
   }
   // The same for a scan, whose phase the controller's clock keeps: while any
   // eye scans, host times are converted by the pair of times the first scan
-  // was anchored at, so an edit moves the phase by what it says and by no
-  // drift of the clocks since.
-  // See docs/spec/orchestration/motion-stream.md#anchors
+  // was anchored at (Stream::scanTimes_), so an edit moves the phase by what
+  // it says and by no drift of the clocks since.
   uint64_t scanAnchorUs(int64_t hostNs) const;
-  struct ScanClock {
-    int64_t hostNs = 0;
-    double us = 0;
-  };
-  mutable std::optional<ScanClock> scanClock;
 
   Reference referenceOf(const Program &p) const;
 

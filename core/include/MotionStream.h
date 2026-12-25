@@ -100,6 +100,13 @@ struct Program {
   Aim aim;
   Shape shape;
   int64_t phaseAnchorNs = 0;
+  // A new period: the scan goes on, at the instant it is accepted, as far
+  // through `toUs` as one of `fromUs` from `phaseAnchorNs` is then. Accepting
+  // it moves the anchor so.
+  struct Carry {
+    uint32_t fromUs, toUs;
+  };
+  std::optional<Carry> carry;
   // Raster turns at the lane's limits; a nonzero period is kept.
   std::optional<uint32_t> fastestPeriodUs;
   // How far the mirror may be from a row's line inside its sweep, d; 0: the
@@ -405,6 +412,7 @@ struct Metrics {
            strobeLate = 0, trackShifts = 0, unrecorded = 0, clamps = 0;
   uint32_t triggersQueued = 0;
   uint32_t links = 0, repeats = 0;
+  uint64_t windowsMissed = 0, triggerHorizonUs = 0;
   bool streaming = false, enabled = false, hostAlive = true;
   Profile profile = Profile::Baseline;
   PlanningMetrics planning;
@@ -590,6 +598,19 @@ private:
   const Options options_;
   const std::shared_ptr<Inbox> inbox_;
   ClockModel clock_;
+
+  // The pair of times scans convert host times by, while any eye scans.
+  // See docs/spec/orchestration/motion-stream.md#anchors
+  struct ScanTimes {
+    int64_t hostNs = 0;
+    double us = 0;
+    double toController(int64_t ns) const { return us + double(ns - hostNs) / 1e3; }
+    int64_t toHost(double at) const { return hostNs + std::llround((at - us) * 1e3); }
+  };
+  mutable std::mutex scanTimesMtx_;
+  std::optional<ScanTimes> scanTimes_;
+  // The anchor of `p` from which its new period carries its phase on now.
+  int64_t carried(const Program &p, int64_t nowNs) const;
 
   // What scan() found for an eye, calibration, profile, requested period and
   // shape: what is drawn of it or its refusal, and the timing. Keyed without

@@ -23,6 +23,8 @@ import type {
   Options,
   Pose,
   ScanProgram,
+  ScanPhase,
+  ScanResult,
   ScanTiming,
   Target,
   Track,
@@ -90,9 +92,6 @@ function withoutMaxima(probe: MotionProbe): MotionProbe {
  *  `motion_out` port, or the port itself. */
 export type NativeTrackSource = TrackSource;
 
-/** Each requested eye's planned scan timing; null for the other eye. */
-export type ScanResult = { left: ScanTiming | null; right: ScanTiming | null };
-
 /** A native link from the motion stream to a brick's IN port. */
 type SinkLink =
   | { kind: "exposures"; camera: CameraName; sink: string; unlink: (() => void) | null }
@@ -131,7 +130,7 @@ export interface MotionLease {
   follow(eye: Eye, target: Target): void;
   /** Rejects with a PlannerFault `code` when refused from rest, or "Superseded" when a newer command of its eyes, a halt or a release
    *  came while it was searched for; returns the planned timing of each requested eye. */
-  scan(eye: Eye, program: ScanProgram, options?: { phaseAnchorNs?: bigint | number }): Promise<ScanResult>;
+  scan(eye: Eye, program: ScanProgram, options?: ScanPhase): Promise<ScanResult>;
   /** Finds what `scan` draws of `program` off this thread, up to seconds for a scan past the caps; `scan` then starts within the call. */
   prepareScan(eye: Eye, program: ScanProgram): Promise<boolean>;
   /** Rejects like scan, with the offending visit's `index`. */
@@ -614,7 +613,7 @@ class MotionLeaseImpl implements MotionLease {
     this.drive();
   }
 
-  async scan(eye: Eye, program: ScanProgram, options?: { phaseAnchorNs?: bigint | number }): Promise<ScanResult> {
+  async scan(eye: Eye, program: ScanProgram, options?: ScanPhase): Promise<ScanResult> {
     const motion = this.live();
     this.own(eyesOf(eye));
     const drawn = await motion.scan(eye, program, options);

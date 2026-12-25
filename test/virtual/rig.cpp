@@ -240,11 +240,13 @@ void Rig::home() {
   follow(RIGHT, directionOf(765, WIDE_ROW_PX));
 }
 
-ScanTiming Rig::scan(int eye, Program program) {
+ScanTiming Rig::scan(int eye, Program program, int64_t *anchorNs) {
   program.kind = Program::Kind::Scan;
   Program programs[2] = {program, program};
   if (stream().scan(uint8_t(1 << eye), programs).fault != Fault::None)
     broken("a scan is refused");
+  if (anchorNs)
+    *anchorNs = programs[eye].phaseAnchorNs;
   return programs[eye].timed->timing;
 }
 

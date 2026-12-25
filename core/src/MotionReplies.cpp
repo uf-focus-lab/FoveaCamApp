@@ -102,7 +102,15 @@ void Stream::Planner::onSegments(int e, const SegmentPacket &out, const Controll
   if (res.status != Status::Late && res.status != Status::Busy &&
       res.status != Status::Disabled && res.status != Status::Gap)
     fault("refused", e, refusal(res), int32_t(res.status), out.firstSeq);
-  markResync(e, refusal(res));
+  std::string why = refusal(res);
+  if (res.status == Status::Late) {
+    char timing[160];
+    std::snprintf(timing, sizeof timing, " (a %s for %.0f us after it was sent, answered after %lld us, planned in %.0f us, %s)",
+                  out.head ? "head" : "continuation", double(out.tStart) - s.clock_.toController(sent),
+                  (long long)((received - sent) / 1000), planning.lastUs, l.snapshot ? "retryable" : "not retryable");
+    why += timing;
+  }
+  markResync(e, why);
   if (touring && out.head && res.status == Status::Late && spliceLeadUs >= MAX_LEAD_US)
     cannotMeetLead(planning.lastUs);
 }

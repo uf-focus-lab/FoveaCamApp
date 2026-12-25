@@ -876,6 +876,34 @@ void burstOfEdits(Rig &rig, Report &report) {
   expectQuiet(rig, report, from, false);
 }
 
+// A planner stalled past the trigger horizon on a still target: the windows
+// it lost are told, each once.
+void windowsMissed(Rig &rig, Report &report) {
+  constexpr uint32_t EVERY_US = 5000;
+  rig.strobes(200);
+  ExposeRequest r;
+  r.cameras = CAMERA_L;
+  r.pulseUs = 200;
+  r.everyUs = EVERY_US;
+  r.always = true;
+  rig.stream().expose(r);
+  rig.world.run(SEC);
+  const Mark from = mark(rig);
+  const uint64_t before = rig.stream().probe().windowsMissed;
+  rig.stream().stall(180);
+  rig.world.run(SEC);
+  const auto own = since(rig, from.exposures, [](const ExposureRecord &) { return true; });
+  uint64_t absent = 0, told = 0;
+  for (size_t i = 1; i < own.size(); i++)
+    absent += (own[i]->plannedOpenUs - own[i - 1]->plannedOpenUs + EVERY_US / 2) / EVERY_US - 1;
+  for (size_t i = from.faults; i < rig.faults.size(); i++)
+    told += rig.faults[i].kind == "windowsMissed" ? rig.faults[i].count : 0;
+  const Metrics now = rig.stream().probe();
+  report.say("%zu windows, %d absent, %d told, %d counted, horizon %d us", own.size(), int(absent), int(told), int(now.windowsMissed - before),
+             int(now.triggerHorizonUs));
+  report.expect(absent > 5 && absent == told && told == now.windowsMissed - before, "not every window lost is told");
+}
+
 // ---- 109: a settled edit's exposures replace the ones before ------------------------------
 
 void settledEdit(Rig &rig, Report &report, double ampDeg) {
@@ -1238,7 +1266,7 @@ void addDyingHosts(std::vector<Scenario> &out) {
     report.say("at rest after %.0f ms on a lease the link renews; then %s", rest, listed(late).c_str());
     report.expect(rested && rest < 400, "at rest after %.0f ms", rest);
     report.expect(powered, "the link let the lease end");
-    const auto told = std::find_if(rig.faults.begin(), rig.faults.end(), [](const FaultRecord &f) { return f.kind == "plannerStalled"; });
+    const auto told = std::find_if(rig.faults.begin(), rig.faults.end(), [](const FaultRecord &f) { return f.kind == "plannerSilent"; });
     report.expect(told != rig.faults.end() && told->atNs < rested + 50 * MS, "nothing told of it as the mirrors braked");
     report.expect(late.count("Ok") && late.size() == 1, "after it: %s", listed(late).c_str());
   });
@@ -1340,13 +1368,16 @@ Phases phasesOf(Rig &rig, size_t from, uint8_t cameras, uint32_t everyUs, double
 struct Anchored {
   Rig &rig;
   uint64_t requests[2] = {0, 0};
-  // Scans eye `e` anchored at `anchorNs`; exposed 500 µs into each sweep.
-  void scan(int e, uint32_t periodUs, int64_t anchorNs, double ampDeg = 1) {
-    Program p = sawtooth(directionOf(745, WIDE_ROW_PX), periodUs, ampDeg, 90);
+  // Scans eye `e` anchored at `anchorNs`, or where `carry` moves that;
+  // exposed 500 µs into each sweep. Answers the anchor.
+  int64_t scan(int e, uint32_t periodUs, int64_t anchorNs, std::optional<Program::Carry> carry = {}) {
+    Program p = sawtooth(directionOf(745, WIDE_ROW_PX), periodUs, 1, 90);
     p.phaseAnchorNs = anchorNs;
-    const ScanTiming t = rig.scan(e, p);
+    p.carry = carry;
+    const ScanTiming t = rig.scan(e, p, &anchorNs);
     sweepUs[e] = t.sweeps.at(0).start_us + 500;
     expose(e, periodUs, anchorNs);
+    return anchorNs;
   }
   void expose(int e, uint32_t periodUs, int64_t anchorNs) {
     ExposeRequest r;
@@ -1362,12 +1393,37 @@ struct Anchored {
   uint32_t sweepUs[2] = {0, 0};
 };
 
-// A minute of 50 ppm apart, then an edit: the windows, and with them the
+// What the owner's eye compares a scan with: an emitter that sweeps on a clock
+// of its own, 20 ppm off the host's, and takes a new period at `editNs`.
+struct Emitter {
+  static constexpr double PPM = 20;
+  int64_t editNs = 0;
+  uint32_t beforeUs = SCAN_US, afterUs = SCAN_US;
+  // How far through its sweeps it is at host time `atNs`, in periods.
+  double phase(int64_t atNs) const {
+    return double(atNs - editNs) / 1e3 * (1 + PPM * 1e-6) / (atNs < editNs ? beforeUs : afterUs);
+  }
+};
+// Where in the emitter's sweep the scan of `cameras` begins, in periods,
+// averaged over the windows opened in [from, until).
+double againstEmitter(Rig &rig, const Emitter &emitter, uint8_t cameras, double intoUs, int64_t from, int64_t until) {
+  double x = 0, y = 0;
+  for (const auto *r : since(rig, 0, [&](const ExposureRecord &r) {
+         return r.cameras == cameras && statusOf(r) == "Ok" && r.triggerNs >= from && r.triggerNs < until; })) {
+    const double at = 2 * M_PI * emitter.phase(r->triggerNs - int64_t(intoUs * 1e3));
+    x += std::cos(at), y += std::sin(at);
+  }
+  return std::atan2(y, x) / (2 * M_PI);
+}
+
+// Minutes of clocks drifting apart, then an edit: the windows, and with them the
 // sweeps (the residuals), move by the edit and by nothing else. `edit` answers
 // the new anchor and period.
 struct AfterDrift {
   int64_t anchorNs;
   uint32_t periodUs;
+  // From here the phase goes on under the new period.
+  std::optional<Program::Carry> carry;
 };
 void anchoredEdit(Rig &rig, Report &report, uint8_t eyes, const std::function<AfterDrift(int64_t now, int64_t anchor)> &edit) {
   rig.strobes(SCAN_PULSE_US);
@@ -1382,10 +1438,13 @@ void anchoredEdit(Rig &rig, Report &report, uint8_t eyes, const std::function<Af
   // The controller's time of the anchor, from the first window.
   const double originUs = double(first[0]->plannedOpenUs) - double(a.sweepUs[0]);
   rig.world.run(60 * SEC);
-  const AfterDrift to = edit(rig.now(), anchor);
+  AfterDrift to = edit(rig.now(), anchor);
+  const Emitter emitter{rig.now(), SCAN_US, to.periodUs};
+  const uint32_t intoUs[2] = {a.sweepUs[0], a.sweepUs[1]};
+  // The second eye joins the first at its new anchor.
   for (int e = 0; e < 2; e++)
     if (eyes & (1 << e))
-      a.scan(e, to.periodUs, to.anchorNs);
+      to.anchorNs = a.scan(e, to.periodUs, to.anchorNs, std::exchange(to.carry, {}));
     else
       a.expose(e, SCAN_US, anchor);
   rig.world.run(500 * MS);
@@ -1402,22 +1461,28 @@ void anchoredEdit(Rig &rig, Report &report, uint8_t eyes, const std::function<Af
     report.say("%c %s: %zu windows %.0f to %.0f us off, residual %.0f urad", "LR"[e], edited ? "edited" : "kept", p.count, p.least, p.most, residual);
     report.expect(p.count > 20, "eye %d starved", e);
     report.expect(p.least > -5 && p.most < 5, "eye %d slipped", e);
+    if (edited && to.periodUs != SCAN_US) {
+      const uint8_t camera = e ? CAMERA_R : CAMERA_L;
+      const double moved = std::remainder(againstEmitter(rig, emitter, camera, a.sweepUs[e], emitter.editNs + 50 * MS, emitter.editNs + 250 * MS) -
+                                          againstEmitter(rig, emitter, camera, intoUs[e], emitter.editNs - 200 * MS, emitter.editNs), 1.0);
+      report.say("moved %.4f periods against the emitter;", moved);
+      report.expect(std::fabs(moved) < 0.01, "eye %d jumped against the emitter", e);
+    }
   }
   expectQuiet(rig, report, from, false);
 }
 
 void addAnchors(std::vector<Scenario> &out) {
-  const auto add = [&](const std::string &name, uint8_t eyes, std::function<AfterDrift(int64_t, int64_t)> edit) {
-    out.push_back({"drift/" + name, {.eyes = MIRROR_LINK_EYES, .costs = {.driftPpm = 50}},
+  const auto add = [&](const std::string &name, uint8_t eyes, std::function<AfterDrift(int64_t, int64_t)> edit, double ppm = 50) {
+    out.push_back({"drift/" + name, {.eyes = MIRROR_LINK_EYES, .costs = {.driftPpm = ppm}},
                    [=](Rig &rig, Report &report) { anchoredEdit(rig, report, eyes, edit); }});
   };
   for (const auto &[who, eyes] : {std::pair("one", uint8_t(LEFT)), std::pair("both", uint8_t(LEFT | RIGHT))}) {
-    // The phase goes on where the old period left it.
-    add(std::string("frequency-") + who, eyes, [](int64_t now, int64_t anchor) {
+    // 50 to 40 Hz with the clocks 30 ms apart, as after 10 minutes of 50 ppm.
+    add(std::string("frequency-") + who, eyes, [](int64_t, int64_t anchor) {
       constexpr uint32_t TO_US = 25'000;
-      const double done = std::fmod(double(now - anchor) / 1e3, double(SCAN_US)) / SCAN_US;
-      return AfterDrift{now - int64_t(done * TO_US) * US, TO_US};
-    });
+      return AfterDrift{anchor, TO_US, Program::Carry{SCAN_US, TO_US}};
+    }, 500);
     add(std::string("phase-trim-") + who, eyes, [](int64_t, int64_t anchor) { return AfterDrift{anchor + 700 * US, SCAN_US}; });
     add(std::string("lock-step-") + who, eyes, [](int64_t now, int64_t anchor) {
       return AfterDrift{nextSlot(anchor, SCAN_US * US, now) - 40 * US, SCAN_US};
@@ -1663,6 +1728,7 @@ std::vector<Scenario> scenarios() {
   for (const Drag &drag : drags)
     out.push_back({std::string("107/") + drag.name, {.eyes = MIRROR_LINK_EYES},
                    [&drag](Rig &rig, Report &report) { dragScan(rig, report, drag); }});
+  out.push_back({"exposures/windows-missed", {.eyes = MIRROR_LINK_EYES}, windowsMissed});
   out.push_back({"107/burst", {.eyes = MIRROR_LINK_EYES}, burstOfEdits});
   out.push_back({"108/edits", {}, tourEdits});
   for (const auto &[name, ampDeg] : {std::pair("1", 1.0), std::pair("1.22", 1.22), std::pair("1.5", 1.5)})

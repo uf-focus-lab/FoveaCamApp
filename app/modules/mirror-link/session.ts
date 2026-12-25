@@ -71,7 +71,6 @@ import { clampScanProfileHz, scanMaxHz } from "./scan-controls";
 import { clampAutoVergenceTimeout } from "./vergence-timeout";
 import {
   appliedScan,
-  carryPhase,
   keepWindows,
   sameTiming,
   eyeScanPlan,
@@ -95,7 +94,7 @@ import {
   type UndistortPipeSeam,
 } from "@orchestrator/undistort-pipe";
 import { pushHomography } from "core/Aravis";
-import type { ExposureRecord } from "core/Motion";
+import type { ExposureRecord, ScanPhase } from "core/Motion";
 import { createRawRecording } from "@orchestrator/raw-recording";
 import { captureAccessories } from "@orchestrator/accessories";
 import { connectorSaveDirectory } from "@orchestrator/save-directory";
@@ -872,14 +871,14 @@ export default function mirrorLinkSession(
     /** Stream `plan` on `side`: the planner's drawing of it, or the refusal
      *  of a path leaving the mirror's range, which leaves the running program
      *  untouched. */
-    async function playEye(side: Eye, plan: EyeScanPlan, center: Point2d, anchorNs: bigint, accepted: ScanProfile | null, keepTurns = false):
-        Promise<{ applied: AppliedScan; refusal: null } | { applied: null; refusal: ScanRefusal }> {
+    async function playEye(side: Eye, plan: EyeScanPlan, center: Point2d, phase: ScanPhase, accepted: ScanProfile | null, keepTurns = false):
+        Promise<{ applied: AppliedScan; anchorNs: bigint; refusal: null } | { applied: null; refusal: ScanRefusal }> {
       motion!.lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
       try {
-        const drawn = await motion!.lease.scan(side, scanProgram(plan, center, keepTurns), { phaseAnchorNs: anchorNs });
+        const drawn = await motion!.lease.scan(side, scanProgram(plan, center, keepTurns), phase);
         const timing = side === "L" ? drawn.left : drawn.right;
         if (!timing) throw new Error(`the planner drew no ${side} scan`);
-        return { applied: appliedScan(plan, timing, readoutUs(side)), refusal: null };
+        return { applied: appliedScan(plan, timing, readoutUs(side)), anchorNs: drawn.phaseAnchorNs, refusal: null };
       } catch (e) {
         const error = e as { code?: unknown; message?: unknown };
         if (typeof error.code !== "string") throw e;
@@ -1020,7 +1019,7 @@ export default function mirrorLinkSession(
           const plan = plans[side];
           const center = eyeCenter(side);
           const anchorNs = anchorFor(side, plan, referenceNs);
-          const played = await playEye(side, plan, center, anchorNs, null);
+          const played = await playEye(side, plan, center, { phaseAnchorNs: anchorNs }, null);
           setRefusal(side, played.refusal);
           if (played.refusal) throw new MotionStatusError({ kind: "refused", eye: side, fault: played.refusal.fault, detail: played.refusal.detail });
           streamed = true;
@@ -1082,14 +1081,13 @@ export default function mirrorLinkSession(
       }
     }
 
-    /** A new period carries on from the phase the mirror is at, or joins the
+    /** A new period carries on from the phase the scan is at, or joins the
      *  other eye's when that already runs at it. */
-    function referenceOf(side: Eye, plan: EyeScanPlan, eyes: Record<Eye, EyeRun>): bigint {
+    function phaseOf(side: Eye, plan: EyeScanPlan, eyes: Record<Eye, EyeRun>): { referenceNs: bigint; carryPhase?: ScanPhase["carryPhase"] } {
       const eye = eyes[side], other = eyes[side === "L" ? "R" : "L"];
-      if (plan.periodUs === eye.plan.periodUs) return eye.referenceNs;
-      if (plan.periodUs === other.plan.periodUs) return other.referenceNs;
-      const anchorNs = carryPhase(eye.anchorNs, eye.plan.periodUs, plan.periodUs, hostNowNs() + EXPOSE_LEAD_NS);
-      return anchorNs - (anchorFor(side, plan, 0n));
+      if (plan.periodUs === eye.plan.periodUs) return { referenceNs: eye.referenceNs };
+      if (plan.periodUs === other.plan.periodUs) return { referenceNs: other.referenceNs };
+      return { referenceNs: eye.referenceNs, carryPhase: { fromUs: eye.plan.periodUs, toUs: plan.periodUs } };
     }
 
     const pathOf = (plan: EyeScanPlan, center: Point2d) => JSON.stringify([plan.shape, plan.fastest, center]);
@@ -1119,9 +1117,9 @@ export default function mirrorLinkSession(
         const plan = pathOf(newest, eyeCenter(side)) === pathOf(searched, center) ? newest : searched;
         if (isRefused(eye, plan, center, editing)) continue;
         eye.refused = null;
-        const referenceNs = referenceOf(side, plan, current.eyes);
-        const anchorNs = anchorFor(side, plan, referenceNs);
-        const sameProgram = samePath && anchorNs === eye.anchorNs;
+        let { referenceNs, carryPhase } = phaseOf(side, plan, current.eyes);
+        let anchorNs = anchorFor(side, plan, referenceNs);
+        const sameProgram = samePath && !carryPhase && anchorNs === eye.anchorNs;
         let applied = eye.applied;
         if (sameProgram) {
           if (refusals[side]) {
@@ -1131,13 +1129,15 @@ export default function mirrorLinkSession(
           if (same(plan.profile, eye.plan.profile)) continue;
           applied = appliedScan(plan, eye.applied.timing, readoutUs(side));
         } else {
-          const played = await playEye(side, plan, center, anchorNs, eye.plan.profile, editing);
+          const played = await playEye(side, plan, center, { phaseAnchorNs: anchorNs, carryPhase }, eye.plan.profile, editing);
           setRefusal(side, played.refusal);
           if (played.refusal) {
             drawScanGeometry();
             continue;
           }
           applied = played.applied;
+          anchorNs = played.anchorNs;
+          referenceNs = anchorNs - anchorFor(side, plan, 0n);
           eye.previous = {
             plan: eye.plan, applied: eye.applied, center: eye.center,
             referenceNs: eye.referenceNs, anchorNs: eye.anchorNs, keptTurns: eye.keptTurns,
@@ -1321,7 +1321,7 @@ export default function mirrorLinkSession(
               lockOffsetNs[side] += delta;
               const anchorNs = anchorFor(side, eye.plan, eye.referenceNs);
               gateNs = BigInt(Number.MAX_SAFE_INTEGER) * 1000n;
-              void playEye(side, eye.plan, eye.center, anchorNs, eye.plan.profile).then((played) => {
+              void playEye(side, eye.plan, eye.center, { phaseAnchorNs: anchorNs }, eye.plan.profile).then((played) => {
                 if (!current()) return;
                 if (played.refusal) {
                   lockOffsetNs[side] -= delta;

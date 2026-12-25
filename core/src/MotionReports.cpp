@@ -134,6 +134,8 @@ void Stream::Planner::sampleDepth(double n) {
       s.metrics_.lanes[1].state == "streaming";
   s.metrics_.triggersQueued = uint32_t(triggers.queueSize());
   s.metrics_.repeats = uint32_t(triggers.repeatCount());
+  s.metrics_.windowsMissed = triggers.windowsMissed();
+  s.metrics_.triggerHorizonUs = triggers.horizonUs();
 }
 
 } // namespace Motion

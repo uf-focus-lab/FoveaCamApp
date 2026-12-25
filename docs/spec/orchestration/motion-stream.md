@@ -44,18 +44,25 @@ starts it over; a track that moves on under it changes nothing, for a request
 is judged on the tracks as they were when it was made.
 
 The host is stale once a probe has waited 1.5 s for its answer, whatever it is
-busy with. A planner that does not run cannot say so: when the mirrors brake on
-empty queues and it has been silent for 150 ms, the link's thread reports
-`plannerStalled`. The controller drops the drivers after a 3 s lease on its own.
+busy with. A planner that is stuck, or in one long cycle, cannot say so: when the mirrors
+brake on empty queues 150 ms or more after it last served them, the link's
+thread reports `plannerSilent` with the length of that silence. The controller drops the drivers after a 3 s lease on its own.
 
 ## A scan's phase {#anchors}
 
 The controller's clock keeps a scan's phase. **While any eye scans, scans
 convert host times by the pair of times the first of them was anchored at**, so
-an edit of the period, the phase or the lock step moves the phase by exactly
-what it says, on either eye, however far the clocks have parted; a repeating
-exposure on a scan opens as far from its anchor as the host asked, at the whole
-number of its periods nearest its time. Motion and windows so move together or not at all.
+an edit of the phase or the lock step moves the phase by exactly what it says,
+on either eye, however far the clocks have parted; a repeating exposure on a
+scan opens as far from its anchor as the host asked, at the whole number of its
+periods nearest its time. Motion and windows so move together or not at all.
+
+**A new period is stated, not computed, by the caller**: `carryPhase` names the
+old and the new one, and the stream moves the anchor so that the scan is as far
+through its period as before at the instant the edit is accepted. The caller
+cannot: it knows the host's time, which the scan left behind by the drift since
+its first anchor. The answer's `phaseAnchorNs` is the anchor to expose by, and
+the one the other eye joins.
 
 ## Tracks under a new shape {#recoast}
 
@@ -72,6 +79,13 @@ therefore deepens the queues, and ages the samples drawn on a track by some
 `probe()` tell. A stall past 150 ms underruns; five restarts in a row, or three
 underruns within 2 s of one another on a full reserve, end the tour with a
 `restart` or a `lead` fault, and only the caller starts it again.
+
+## Windows ahead {#trigger-horizon}
+
+The windows of repeating exposures are queued as far ahead as the motion is
+planned, at least 100 ms (`triggerHorizonUs` in `probe()`). A planner stalled
+for longer loses those that open meanwhile: one `windowsMissed` fault a stall,
+with their number.
 
 ## Virtual time {#virtual-time}
 

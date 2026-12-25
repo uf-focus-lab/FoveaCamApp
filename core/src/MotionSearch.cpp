@@ -320,10 +320,28 @@ std::optional<Refusal> Stream::request(const Claim &claim, uint8_t together, con
   }
 }
 
+int64_t Stream::carried(const Program &p, int64_t nowNs) const {
+  if (!p.phaseAnchorNs || !p.carry->fromUs || !clock_.valid())
+    return p.phaseAnchorNs;
+  const double at = clock_.toController(nowNs);
+  std::scoped_lock lk(scanTimesMtx_);
+  const ScanTimes times = scanTimes_.value_or(ScanTimes{nowNs, at});
+  const double from = p.carry->fromUs;
+  const double since = at - times.toController(p.phaseAnchorNs);
+  const double into = since - std::floor(since / from) * from;
+  return times.toHost(at - into * p.carry->toUs / from);
+}
+
 std::optional<Refusal> Stream::scan(const Claim &claim, Program (&programs)[2], Find find) {
   return request(
       claim, 0, [&] { return draw(find, claim, programs); },
       [&](uint8_t eyes) {
+        const int64_t nowNs = hostNow();
+        for (Program &p : programs)
+          if (p.carry) {
+            p.phaseAnchorNs = carried(p, nowNs);
+            p.carry.reset();
+          }
         post([eyes, of = claim.of, copy = std::array<Program, 2>{programs[0], programs[1]}](Planner &p) {
           const Program both[2] = {copy[0], copy[1]};
           if (const uint8_t moving = p.unhalted(eyes, of))
