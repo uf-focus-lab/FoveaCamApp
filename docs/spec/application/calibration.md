@@ -395,7 +395,7 @@ The target holds the display until it is cleared, a `show` fails, the peer leave
 - **Synchronisation.** A capture uses frames taken after `show` is done plus the panel delay, and is void if the display's revision changed or its page was covered before it finished.
 - **Revision.** The corner markers carry the target's revision, and a wide frame that shows another one, or no corner marker, is rejected.
 
-The app learns of a cover only by asking, so a capture calls `target.describe` before its first frame and after its last. A fault that any look finds, the settings' own once a second included, stays until the next `target.show`. A cover that comes and goes between two looks is missed.
+A capture calls `target.describe` before its first frame and after its last. A fault found at any time stays until the next `target.show`. A display without [`watch`](../orchestration/orchestrator-runtime.md#telecanvas-peer) is only looked at when asked, so there a cover that comes and goes between two looks is missed.
 
 The panel delay, `PANEL_DELAY_MS`, is 100 ms: assumed, not measured. No session captures the target yet;
 `firstTargetFrameNs` and `wideFrameFault` are the two checks it needs besides `target.describe`.

@@ -5,23 +5,21 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import type { ConnectorState } from "@lib/connector/types";
-import { dialUrl } from "@lib/connector/dial-url";
-import type { Size } from "@lib/telecanvas-peer";
-import type { CanvasStatus, TeleCanvasMode, TeleCanvasStatus, TeleCanvasTarget } from "@lib/telecanvas";
+import { displayKey, primaryViewer, type Size } from "@lib/telecanvas-peer";
+import { teleCanvasDialUrl, type CanvasStatus, type TeleCanvasMode, type TeleCanvasStatus, type TeleCanvasTarget } from "@lib/telecanvas";
 import CopyButton from "@src/connector/CopyButton.vue";
+import PlugIcon from "@src/connector/PlugIcon.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import StateGlyph from "../StateGlyph.vue";
-import { connectorOff, displayRow, drawingRow, panelRow, targetRow } from "./canvas-readout";
+import { displayRow, drawingRow, listenCode, panelRow, targetHindrance, targetRow } from "./canvas-readout";
 
 const props = defineProps<{
   target: TeleCanvasTarget;
   host: TeleCanvasStatus;
   canvas: CanvasStatus;
   connector: ConnectorState;
-  /** Why the last `target.show` failed. */
-  failure: string | null;
   showing: boolean;
 }>();
 const emit = defineEmits<{ choose: [patch: Partial<TeleCanvasTarget>]; listen: []; panel: [size: Size | null]; showTarget: []; clearTarget: [] }>();
@@ -29,10 +27,7 @@ const emit = defineEmits<{ choose: [patch: Partial<TeleCanvasTarget>]; listen: [
 const modes: { value: TeleCanvasMode; label: string }[] = [
   { value: "client", label: "Server" }, { value: "page", label: "Page" }, { value: "host", label: "This app" },
 ];
-const invalid = computed(() => {
-  if (!props.target.url) return false;
-  try { dialUrl(props.target.url); return false; } catch { return true; }
-});
+const invalid = computed(() => props.target.mode === "client" && !!props.target.url && !teleCanvasDialUrl(props.target));
 const local = (url: string) => Number(/^(127\.0\.0\.1|localhost)$/.test(new URL(url).hostname));
 /** What to open or paste on the display; addresses other machines can reach come first. */
 const urls = computed(() => [...props.target.mode === "page" ? props.connector.urls : props.host.urls].sort((a, b) => local(a) - local(b)));
@@ -40,8 +35,14 @@ const chosen = ref("");
 const url = computed(() => urls.value.includes(chosen.value) ? chosen.value : urls.value[0] ?? "");
 const onlyHere = computed(() => props.target.mode === "page" && !!url.value && props.connector.config.scope === "local");
 
+const viewer = computed(() => props.canvas.display && primaryViewer(props.canvas.display));
 const PANELS = ["1920x1080", "1920x1200", "2560x1440", "2560x1600", "3024x1964", "3440x1440", "3456x2234", "3840x2160", "4096x2160", "4096x2304", "4480x2520", "5120x2880", "6016x3384", "7680x4320"];
 const panel = computed(() => props.canvas.panel ? `${props.canvas.panel.w}x${props.canvas.panel.h}` : "");
+/** Unlisted sizes come first: the one that was set, and the page's own. */
+const panels = computed(() => {
+  const own = viewer.value ? `${viewer.value.px.w}x${viewer.value.px.h}` : "";
+  return [...new Set([panel.value, own])].filter(size => size && !PANELS.includes(size)).concat(PANELS);
+});
 function choosePanel(text: string) {
   const [w, h] = text.split("x").map(Number);
   emit("panel", w && h ? { w, h } : null);
@@ -51,9 +52,10 @@ const rows = computed(() => [
   { name: "display", label: "Display", ...displayRow(props) },
   { name: "panel", label: "Panel", ...panelRow(props) },
   { name: "drawing", label: "Canvas", ...drawingRow(props) },
-  { name: "target", label: "Target", ...targetRow(props, props.failure) },
+  { name: "target", label: "Target", ...targetRow(props) },
 ]);
-const canListen = computed(() => connectorOff(props.connector) && props.target.mode !== "host" && (props.target.mode === "page" || !!props.target.url));
+const hindrance = computed(() => targetHindrance(props));
+const canListen = computed(() => !props.connector.config.enabled && (props.target.mode === "page" || props.target.mode === "client" && !!teleCanvasDialUrl(props.target)));
 </script>
 
 <template>
@@ -66,8 +68,9 @@ const canListen = computed(() => connectorOff(props.connector) && props.target.m
     <div class="line address">
       <template v-if="target.mode === 'client'">
         <span class="label" title="A TeleCanvas server; empty = off">Server</span>
-        <input type="text" :value="target.url" :class="{ invalid }" placeholder="http://host:8100/" aria-label="TeleCanvas server" spellcheck="false"
+        <input type="text" :value="target.url" :class="{ invalid }" placeholder="http://host:8100/" aria-label="TeleCanvas server" spellcheck="false" :aria-invalid="invalid"
           @change="emit('choose', { url: ($event.target as HTMLInputElement).value })" />
+        <StateGlyph v-if="invalid" class="bad" state="fault" title="Not an address" :size="12" />
       </template>
       <template v-else>
         <span class="label" :title="target.mode === 'page' ? 'Paste this address into the TeleCanvas page' : 'Open this address on the display'">{{ target.mode === "page" ? "Address for the page" : "Address to open" }}</span>
@@ -78,7 +81,7 @@ const canListen = computed(() => connectorOff(props.connector) && props.target.m
           <option v-for="one in urls" :key="one">{{ one }}</option>
         </select>
         <span v-else-if="url" class="url" :title="url">{{ url }}</span>
-        <span v-else-if="target.mode === 'host' && host.error" class="url fault" :title="host.error"><StateGlyph state="fault" :size="12" /> {{ host.error }}</span>
+        <span v-else-if="target.mode === 'host' && host.error" class="url fault" :title="host.error"><StateGlyph state="fault" :size="12" /> {{ listenCode(host.error) }}</span>
         <span v-else class="url off">—</span>
         <CopyButton :text="url" title="Copy" :disabled="!url" />
       </template>
@@ -88,19 +91,19 @@ const canListen = computed(() => connectorOff(props.connector) && props.target.m
       <span class="label" :title="name === 'target' ? 'Calibration target' : undefined">{{ label }}</span>
       <StateGlyph :state="name === 'target' && showing ? 'pending' : state" :title="title" />
       <span class="cells">
-        <select v-if="name === 'panel'" class="panel-size" :value="panel" title="The panel's own resolution, from its data sheet" aria-label="Panel resolution" :disabled="!canvas.display?.primary"
+        <select v-if="name === 'panel'" class="panel-size" :value="panel" title="The panel's own resolution, from its data sheet" aria-label="Panel resolution" :disabled="!viewer || !displayKey(viewer)"
           @change="choosePanel(($event.target as HTMLSelectElement).value)">
           <option value="">—</option>
-          <option v-for="size in PANELS" :key="size" :value="size">{{ size.replace("x", "×") }}</option>
+          <option v-for="size in panels" :key="size" :value="size">{{ size.replace("x", "×") }}</option>
         </select>
         <span v-for="one in cells" :key="one.name" class="cell" :class="[one.name, { none: one.text === '—' }]" :title="one.title">{{ one.text }}</span>
       </span>
       <span class="code" :class="state" :title="title">{{ code }}</span>
       <span class="act">
-        <UiButton v-if="name === 'display' && canListen" variant="quiet" icon="play" title="Turn the connector on" aria-label="Turn the connector on" @click="emit('listen')" />
+        <UiButton v-if="name === 'display' && canListen" class="plug" variant="quiet" title="Turn the connector on" aria-label="Turn the connector on" @click="emit('listen')"><PlugIcon plug="hollow" /></UiButton>
         <template v-if="name === 'target'">
-          <UiButton variant="quiet" icon="play" :title="canvas.target ? 'Show it again' : 'Show the calibration target'" aria-label="Show the calibration target"
-            :disabled="!canvas.connected" :pending="showing" @click="emit('showTarget')" />
+          <UiButton variant="quiet" icon="play" :title="hindrance ? `${hindrance.code} · ${hindrance.title}` : canvas.target ? 'Show it again' : 'Show the calibration target'" aria-label="Show the calibration target"
+            :disabled="!!hindrance" :pending="showing" @click="emit('showTarget')" />
           <UiButton variant="quiet" icon="close" title="Back to the app's canvas" aria-label="Clear the calibration target" :disabled="!canvas.target" @click="emit('clearTarget')" />
         </template>
       </span>
@@ -128,13 +131,18 @@ const canListen = computed(() => connectorOff(props.connector) && props.target.m
 .code.warning { color: var(--warn); }
 .code.fault, .url.fault { color: var(--danger-text); }
 .act { flex: none; display: flex; justify-content: end; inline-size: 48px; }
+.address { position: relative; }
+.address .label:has(+ input) { flex-shrink: 0; min-inline-size: max-content; }
 .address input {
-  box-sizing: border-box; flex: 0 1 42ch; min-inline-size: 20ch; block-size: 24px; padding: 0 6px; border: 1px solid var(--ui-border); border-radius: 3px;
-  background: var(--ui-surface); color: inherit; font: 12px/20px var(--ui-mono);
+  box-sizing: border-box; flex: 0 1 42ch; min-inline-size: 20ch; block-size: 28px; padding: 0 .5em; border: 0; border-block-end: 2px solid var(--border-muted);
+  outline: none; background: var(--bg-chrome); color: inherit; font: inherit;
 }
-.address input:focus-visible { outline: 2px solid var(--ui-focus); }
+.address input:hover { border-color: var(--text-muted); }
+.address input:focus { border-color: var(--accent-bright); }
 select:disabled { opacity: .48; }
-.address input.invalid { border-color: var(--danger-text); }
+.address input.invalid { padding-inline-end: 28px; border-color: var(--danger-text); }
+.address .bad { position: absolute; inset-inline-end: 8px; }
+.plug { inline-size: var(--ui-control-height); padding: 0; }
 .port { flex: none; inline-size: 76px; }
 .url { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
 span.url { user-select: text; }

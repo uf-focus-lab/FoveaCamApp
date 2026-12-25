@@ -92,6 +92,8 @@ export interface CanvasStatus {
   target: ShownTarget | null;
   /** Why a capture of `target` is void. */
   targetFault: TargetVoid | null;
+  /** Why the last `target.show` failed; forgotten when the display changes. */
+  targetRefusal: ConnectorFault | null;
 }
 
-export const NO_CANVAS: CanvasStatus = { connected: false, display: null, displayFault: null, panel: null, delivery: null, target: null, targetFault: null };
+export const NO_CANVAS: CanvasStatus = { connected: false, display: null, displayFault: null, panel: null, delivery: null, target: null, targetFault: null, targetRefusal: null };

@@ -9,7 +9,7 @@ import type { CanvasViewer, Size } from "@lib/telecanvas-peer";
 import { NO_CONNECTOR } from "@src/connector/model";
 
 export interface CanvasState {
-  target: TeleCanvasTarget; host: TeleCanvasStatus; canvas: CanvasStatus; connector: ConnectorState; failure: string | null; showing: boolean;
+  target: TeleCanvasTarget; host: TeleCanvasStatus; canvas: CanvasStatus; connector: ConnectorState; showing: boolean;
 }
 
 const server: TeleCanvasTarget = { mode: "client", url: "http://192.168.1.60:8100/", port: 8100 };
@@ -29,6 +29,7 @@ export const viewer = (more: Partial<CanvasViewer> = {}): CanvasViewer => {
   };
   return { ...it, mm: { w: it.css.w / it.pxPerMm, h: it.css.h / it.pxPerMm } };
 };
+const PORT_TAKEN: ConnectorState = { ...NO_CONNECTOR, config: { ...NO_CONNECTOR.config, enabled: true }, error: "Port 17420 is already in use" };
 const PANEL: Size = { w: 3840, h: 2160 };
 const display = (...viewers: CanvasViewer[]): Partial<CanvasStatus> =>
   ({ connected: true, panel: PANEL, display: { revision: 7, viewers, primary: viewers.find(v => v.visible)?.id ?? null }, delivery: { route: "show", revision: 7, ms: 38, fault: null } });
@@ -44,7 +45,7 @@ const windowed = viewer({ css: { w: 1700, h: 940 }, px: { w: 3400, h: 1880 }, fu
 const scaled = viewer({ css: { w: 2048, h: 1152 }, px: { w: 4096, h: 2304 }, pxPerMm: 2048 / 597.73 });
 
 const state = (more: Partial<Omit<CanvasState, "canvas">> & { canvas?: Partial<CanvasStatus> }): CanvasState =>
-  ({ target: server, host: IDLE_TELECANVAS_STATUS, connector: connector("lan", {}), failure: null, showing: false, ...more, canvas: { ...NO_CANVAS, ...more.canvas } });
+  ({ target: server, host: IDLE_TELECANVAS_STATUS, connector: connector("lan", {}), showing: false, ...more, canvas: { ...NO_CANVAS, ...more.canvas } });
 
 export const STATES: Record<string, CanvasState> = {
   "No server": state({ target: { ...server, url: "" }, connector: NO_CONNECTOR }),
@@ -57,6 +58,14 @@ export const STATES: Record<string, CanvasState> = {
   "Connected, calibrated": state({ canvas: display(viewer(), viewer({ id: "v2" })) }),
   "Not calibrated": state({ canvas: display(guessed) }),
   "Rescaled by the system": state({ canvas: display(scaled) }),
+  "Bad address": state({ target: { ...server, url: "ftp://tv/" }, connector: NO_CONNECTOR }),
+  "Connector cannot listen": state({ connector: PORT_TAKEN, canvas: { delivery: put } }),
+  "Page, connector cannot listen": state({ target: page, connector: PORT_TAKEN }),
+  "Covered and not calibrated": state({ canvas: display({ ...guessed, overlay: true }) }),
+  "Covered, no target": state({ canvas: display(viewer({ overlay: true })) }),
+  "Unreachable, not calibrated": state({ connector: connector("lan", { state: "error", name: null, fault: { code: "unreachable", message: "connect ETIMEDOUT 192.168.1.60:8100" } }), canvas: { ...display(guessed), connected: false, delivery: put } }),
+  "In a window, no target": state({ canvas: display(windowed) }),
+  "Unlisted panel, named display": state({ canvas: { ...display(viewer({ px: { w: 3000, h: 2000 }, css: { w: 1500, h: 1000 }, pxPerMm: 1500 / 285, display: { id: "d1", name: "Workshop panel" } })), panel: { w: 3000, h: 2000 } } }),
   "Panel not set": state({ canvas: { ...display(viewer({ method: "client" })), panel: null } }),
   "Covered by the page's controls": state({ canvas: { ...display(viewer({ overlay: true })), target: target(viewer()), targetFault: "display_covered" } }),
   "Display does not answer": state({ canvas: { ...display(viewer()), displayFault: { code: "no_ack", message: "No acknowledgement within 1000 ms." }, delivery: { route: "show", revision: null, ms: null, fault: { code: "timeout", message: "Acknowledged but not completed within 6000 ms." } } } }),
@@ -71,5 +80,5 @@ export const STATES: Record<string, CanvasState> = {
   "Target rescaled": state({ canvas: { ...display(scaled), target: target(scaled) } }),
   "Target in a window": state({ canvas: { ...display(windowed), target: target(windowed) } }),
   "Target replaced": state({ canvas: { ...display(viewer()), target: target(viewer(), 6), targetFault: "target_changed" } }),
-  "Target refused": state({ canvas: display(viewer()), failure: "The display is too small for this distance." }),
+  "Target refused": state({ canvas: { ...display(viewer()), targetRefusal: { code: "panel_small", message: "The display is too small for this distance." } } }),
 };

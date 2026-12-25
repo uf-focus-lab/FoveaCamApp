@@ -31,15 +31,11 @@ onUnmounted(() => { closed = true; clearInterval(timer); stops.forEach(stop => s
 void read();
 void bridge.getTeleCanvasStatus().then(status => { host.value = status; }).catch(() => {});
 
-const failure = ref<string | null>(null), showing = ref(false);
+const showing = ref(false);
 async function run(command: string) {
   showing.value = command === TARGET_SHOW;
-  failure.value = null;
-  try {
-    await bridge.invokeConnectorCommand(command);
-  } catch (error) {
-    failure.value = (error as Error).message.replace(/^Error invoking remote method.*?Error: /, "");
-  }
+  // The display's status names what went wrong.
+  await bridge.invokeConnectorCommand(command).catch(() => {});
   showing.value = false;
   void read();
 }
@@ -56,6 +52,6 @@ function choose({ mode, url, port }: Partial<TeleCanvasTarget>) {
 </script>
 
 <template>
-  <CanvasReadout :target="target" :host="host" :canvas="canvas" :connector="connector" :failure="failure" :showing="showing"
+  <CanvasReadout :target="target" :host="host" :canvas="canvas" :connector="connector" :showing="showing"
     @choose="choose" @listen="listen" @panel="setPanel" @show-target="run(TARGET_SHOW)" @clear-target="run(TARGET_CLEAR)" />
 </template>

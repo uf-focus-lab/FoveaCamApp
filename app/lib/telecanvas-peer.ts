@@ -9,6 +9,8 @@ import { ConnectorError, type InvokeOptions } from "./connector/types";
 export const TELECANVAS_PEER = "telecanvas";
 export const CANVAS_DESCRIBE = `${TELECANVAS_PEER}.describe`;
 export const CANVAS_CALIBRATION = `${TELECANVAS_PEER}.calibration`;
+/** Optional: tells the description in `progress` at once and on every change, until cancelled. One at a time per connection. */
+export const CANVAS_WATCH = `${TELECANVAS_PEER}.watch`;
 export const CANVAS_SHOW = `${TELECANVAS_PEER}.show`;
 
 export interface Size { w: number; h: number }
@@ -30,6 +32,8 @@ export interface CanvasViewer {
   fullscreen: boolean;
   /** The page draws its own controls over the canvas; missing = no. */
   overlay?: boolean;
+  /** Which display the page is on, if it was told or named; `id` survives a restart. */
+  display?: { id: string; name: string } | null;
 }
 
 export interface CanvasDescription {
@@ -51,6 +55,7 @@ export interface CanvasShown {
 /** How long a display may take to confirm; below `doneMs`, so its own fault names the viewer. */
 const PRESENT_MS = 4_000;
 export const SHOW_LIMITS = { ackMs: 2_000, doneMs: PRESENT_MS + 2_000 } satisfies InvokeOptions;
+export const WATCH_LIMITS = { ackMs: 2_000, doneMs: 0 } satisfies InvokeOptions;
 export const DESCRIBE_LIMITS = { ackMs: 1_000, doneMs: 1_000 } satisfies InvokeOptions;
 
 /** `svg`: inner markup, 1 unit = 1 mm, origin at the viewport's centre, y down. */
@@ -85,14 +90,15 @@ export const svgPixel = ({ pxPerMm, dpr }: CanvasViewer) => 1 / (pxPerMm * dpr);
 
 /** What the app remembers of a display. */
 export interface KnownDisplay {
-  /** CSS pixels per millimetre, as last calibrated. */
-  pxPerMm?: number;
+  /** Width of a full-screen page as last calibrated; unlike the scale, it outlasts a change of display mode. */
+  widthMm?: number;
   /** Native resolution of its panel, set by the operator. */
   panel?: Size;
 }
 
-/** A full-screen page is recognized by its pixels alone; the browser knows no more of its display. */
-export const displayKey = ({ px, dpr }: CanvasViewer) => `${px.w}x${px.h}@${dpr}`;
+/** What a page's display is remembered by: its identity, else a full-screen page's pixels, which equal-sized monitors share. Null = not recognizable. */
+export const displayKey = ({ px, dpr, fullscreen, display }: CanvasViewer) =>
+  display ? `display ${display.id}` : fullscreen ? `${px.w}x${px.h}@${dpr}` : null;
 
 /** One device pixel of the page is one pixel of the panel. The browser cannot see that the system resamples the page, so only the operator's word on the panel settles it. */
 export const onPanelPixels = ({ px, css, dpr }: CanvasViewer, panel: Size) =>

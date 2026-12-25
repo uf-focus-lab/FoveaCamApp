@@ -24,10 +24,11 @@ export class FakeTeleCanvas {
   private waiting: (() => void)[] = [];
   private pending: { revision: number; reject(error: Error): void } | null = null;
   private readonly sockets = new Set<Socket>();
+  private readonly watchers = new Set<() => void>();
   private readonly server;
 
   /** `legacy`: 0.1.0, which only takes PUT. */
-  constructor(private readonly legacy = false) {
+  constructor(private readonly legacy = false, private readonly watchable = false) {
     this.server = createServer((request, response) => {
       if (request.method === "GET" && request.url === "/display" && !legacy) return void response.end(JSON.stringify(this.describe()));
       if (request.method !== "PUT") return void response.writeHead(404).end();
@@ -51,6 +52,9 @@ export class FakeTeleCanvas {
     return new Promise(resolve => { this.server.closeAllConnections(); this.server.close(() => resolve()); });
   }
 
+  /** Tells the watchers; call it after changing `viewers`. */
+  changed(): void { for (const tell of this.watchers) tell(); }
+
   hangUp(): void { for (const ws of this.sockets) ws.terminate(); }
 
   describe() {
@@ -63,13 +67,21 @@ export class FakeTeleCanvas {
     this.sockets.add(ws as Socket);
     const send = (message: unknown) => ws.send(JSON.stringify(message));
     let showing = false;
-    const endpoint = new ConnectorEndpoint(send, async ({ command, args }, { ack }) => {
+    const endpoint = new ConnectorEndpoint(send, async ({ command, args }, { ack, progress, signal }) => {
       this.calls.push(command);
       if (command === "describe") { ack(); return this.describe(); }
+      if (command === "watch" && this.watchable) {
+        ack();
+        const tell = () => progress(this.describe());
+        this.watchers.add(tell);
+        tell();
+        return new Promise(resolve => signal.addEventListener("abort", () => { this.watchers.delete(tell); resolve(this.describe()); }));
+      }
       if (command === "calibration") {
         const { viewer: id, pxPerMm } = args as { viewer: string; pxPerMm: number };
         this.viewers = this.viewers.map(v => v.id === id ? viewer({ ...v, calibrated: true, method: "client", pxPerMm }) : v);
         ack();
+        this.changed();
         return { viewer: this.viewers.find(v => v.id === id) };
       }
       if (command !== "show") throw new ConnectorError("unknown_command", command);
@@ -86,7 +98,7 @@ export class FakeTeleCanvas {
     });
     ws.on("close", () => this.sockets.delete(ws as Socket));
     send({ type: "hello", name: "telecanvas", kind: "display" });
-    send({ type: "commands", peer: "telecanvas", list: COMMANDS });
+    send({ type: "commands", peer: "telecanvas", list: this.watchable ? [...COMMANDS, { name: "watch", unavailable: null }] : COMMANDS });
   }
 
   /** What a page that takes over the canvas does to a drawing still waiting. */
@@ -94,7 +106,9 @@ export class FakeTeleCanvas {
     this.drawn.push(svg);
     this.pending?.reject(new ConnectorError("superseded", "A newer drawing replaced it."));
     this.pending = null;
-    return ++this.revision;
+    this.revision++;
+    this.changed();
+    return this.revision;
   }
 
   private present(svg: string) {
