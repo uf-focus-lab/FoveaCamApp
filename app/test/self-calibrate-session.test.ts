@@ -37,7 +37,6 @@ vi.mock("@orchestrator/calibration", () => ({
   acquireTriple: async () => ctl.triple,
   loadMotionCalibration: async () => ({ calibration: { id: "steering", eyeModels: [{ drift: { x: 0, y: 0 } }, { drift: { x: 0, y: 0 } }] }, dispose: () => {} }),
 }));
-vi.mock("@orchestrator/graph-topology", () => ({ registerGraphWiring: () => () => {} }));
 vi.mock("@orchestrator/store-hub", () => ({
   read: async (path: string[], fallback: unknown) => ctl.records[path[1]!] ?? fallback,
   list: async () => Object.keys(ctl.records),
@@ -139,7 +138,7 @@ async function open({ intrinsic = true } = {}) {
     magnification: { L: ZOOM, R: ZOOM }, zoomOverride: null, baselineMm: 200,
   };
   const broker = { connect: () => ({ shmName: "/c", spec: { channels: 4, bytesPerFrame: 1 } }), disconnect: () => {} };
-  const session = calibrateDriftSession(broker as never, {} as never, undefined, {} as never);
+  const session = calibrateDriftSession();
   const [a, b] = createEndpointPair();
   const server = new Channel(a), client = new Channel(b);
   session.attach(server);

@@ -11,23 +11,12 @@ import { EYES, type Eye } from "@lib/eyes";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { WIDE_SCALE, type TileMatchAnswer, type TileMatchRequest } from "@lib/tile-match";
 import type { CalibratedTriple } from "@orchestrator/calibration";
-import { registerGraphWiring } from "@orchestrator/graph-topology";
-import { createNeedleScale, createStripScale } from "@orchestrator/match-chain";
-import type { PipeBroker } from "@orchestrator/pipe-session";
-import type { ScalePipeSeam } from "@orchestrator/scale-pipe";
+import { ownGraph, type Description, type Hold, type Service } from "@orchestrator/graph";
+import { cropNode, scaleNode, sizeOf, tripleNodes } from "@orchestrator/graph-nodes";
 import { DisposerBag } from "@orchestrator/session-resources";
-import { createSlicePipe, type SlicePipeSeam } from "@orchestrator/slice-pipe";
 import type { TileMatchSetup } from "@orchestrator/tile-match-kernel";
-import { advertiseUndistortPipe, retireUndistortPipe, type UndistortPipeSeam } from "@orchestrator/undistort-pipe";
 import { createVisionWorker, type VisionWorkerHandle } from "@orchestrator/vision-worker-host";
-import { visionPipeInput } from "@orchestrator/vision-worker-protocol";
 import type { MatchAsk } from "./self-calibrate";
-
-export interface MatcherSeams {
-  undistort: UndistortPipeSeam;
-  slice: SlicePipeSeam;
-  scale: ScalePipeSeam;
-}
 
 /** Wide px kept around a search, beyond the fovea's own half size. */
 const MARGIN = 24;
@@ -41,15 +30,35 @@ export function searchRect(looks: readonly TileMatchRequest["look"][], half: Siz
   return { x, y, width: Math.max(1, high("x", half.width, wide.width) - x), height: Math.max(1, high("y", half.height, wide.height) - y) };
 }
 
-const frameSize = (camera: { getFeatureInt(name: string): number }): Size =>
-  ({ width: camera.getFeatureInt("Width"), height: camera.getFeatureInt("Height") });
+const MATCH: Record<Eye, string> = { L: nodeId.win("calibrate-drift", "match", "L"), R: nodeId.win("calibrate-drift", "match", "R") };
 
-export function createTileMatcher(triple: CalibratedTriple, zoom: Record<Eye, number>, broker: PipeBroker, seams: MatcherSeams) {
-  const { L, C, R } = triple.leases, cameras = { L: L.camera, R: R.camera };
+type Triple = Pick<CalibratedTriple, "leases" | "undistort">;
+const stripPipe = ({ leases }: Triple): string => nodeId.slice(leases.C.camera.serial, "drift-strip");
+
+/** Undistorted wide → crop → scale and each raw fovea → scale, all to
+ *  `WIDE_SCALE`, read by one tile-match worker per eye. */
+function matchGraph(triple: Triple, zoom: Record<Eye, number>): Description {
+  const { nodes, labels, pictures } = tripleNodes(triple, false);
+  const wide = sizeOf(triple.leases.C.camera), strip = stripPipe(triple), hay = nodeId.scale(strip, "match");
+  const services: Record<string, Service> = {}, holds: Hold[] = [];
+  nodes[strip] = cropNode(pictures.C, wide, { x: 0, y: 0, ...wide });
+  nodes[hay] = scaleNode(strip, { width: wide.width * 2, height: wide.height * 2 }, { ratio: WIDE_SCALE });
+  for (const eye of EYES) {
+    const { camera } = triple.leases[eye], size = sizeOf(camera), scale = WIDE_SCALE / zoom[eye];
+    const source = nodeId.convert(camera.serial), needle = nodeId.scale(source, "drift-tiles");
+    nodes[needle] = scaleNode(source, size, { dsize: { width: Math.round(size.width * scale), height: Math.round(size.height * scale) } });
+    services[MATCH[eye]] = { kind: "tile-match", transport: "worker", output: { kind: "analysis", schema: "tile-match" } };
+    holds.push({ pipe: needle, maxHz: Infinity, by: MATCH[eye], port: "fovea" }, { pipe: hay, maxHz: Infinity, by: MATCH[eye], port: "wide" });
+  }
+  return { nodes, labels, services, holds };
+}
+
+export function createTileMatcher(triple: Triple, zoom: Record<Eye, number>) {
   if (!triple.undistort) throw new ConnectorError("not_ready", "The wide camera has no intrinsic calibration.");
-  const wide = frameSize(C.camera), serial = C.camera.serial;
-  // Disposed in reverse: consumers before what they read.
+  const wide = sizeOf(triple.leases.C.camera), foveas = { L: sizeOf(triple.leases.L.camera), R: sizeOf(triple.leases.R.camera) };
+  // Disposed in reverse: the workers before the rings they read.
   const cleanups: (() => void)[] = [];
+  const graph = ownGraph({ defer: (cleanup) => void cleanups.push(cleanup as () => void) }, "calibrate-drift/match");
   const close = () => {
     const bag = new DisposerBag();
     bag.push(...cleanups.splice(0).reverse());
@@ -60,44 +69,20 @@ export function createTileMatcher(triple: CalibratedTriple, zoom: Record<Eye, nu
   const waiting: Partial<Record<Eye, (answer: TileMatchAnswer) => void>> = {};
   const workers = {} as Record<Eye, VisionWorkerHandle>;
   const half = {
-    width: Math.max(...EYES.map(eye => frameSize(cameras[eye]).width / zoom[eye])) / 2,
-    height: Math.max(...EYES.map(eye => frameSize(cameras[eye]).height / zoom[eye])) / 2,
+    width: Math.max(...EYES.map(eye => foveas[eye].width / zoom[eye])) / 2,
+    height: Math.max(...EYES.map(eye => foveas[eye].height / zoom[eye])) / 2,
   };
-  let steer: (rect: Rect) => void;
 
   try {
-    const undistorted = advertiseUndistortPipe(seams.undistort, C.camera, triple.undistort.calibration);
-    cleanups.push(() => retireUndistortPipe(seams.undistort, undistorted));
-    const strip = createSlicePipe(seams.slice, undistorted, nodeId.slice(serial, "drift-strip"),
-      { rect: { x: 0, y: 0, ...wide }, maxWidth: wide.width, maxHeight: wide.height });
-    cleanups.push(() => strip.retire());
-    steer = strip.steer;
-    const hay = createStripScale(seams.scale, strip.pipeId, wide, WIDE_SCALE);
-    cleanups.push(() => hay.retire());
-
-    const connect = (role: string, pipeId: string) => {
-      const handle = broker.connect(pipeId);
-      cleanups.push(() => void broker.disconnect(pipeId));
-      return visionPipeInput(role, handle);
-    };
-    const rgba = { kind: "frame", pixelFormat: "RGBA8", dtype: "U8" } as const;
-    const nodes = [], edges = [];
+    graph.apply(matchGraph(triple, zoom));
     for (const eye of EYES) {
-      const size = frameSize(cameras[eye]), scale = WIDE_SCALE / zoom[eye];
-      const needle = createNeedleScale(seams.scale, cameras[eye], "drift-tiles",
-        { width: Math.round(size.width * scale), height: Math.round(size.height * scale) });
-      cleanups.push(() => needle.retire());
-      const id = nodeId.win("calibrate-drift", "match", eye);
-      workers[eye] = createVisionWorker({
-        pipes: [connect("fovea", needle.pipeId), connect("wide", hay.pipeId)],
-        params: { kind: "tile-match", foveaSize: size, wideScale: WIDE_SCALE } satisfies TileMatchSetup,
-        meterName: id,
+      const worker = workers[eye] = createVisionWorker({
+        pipes: graph.inputsOf(MATCH[eye], (input) => worker.setInput(input)),
+        params: { kind: "tile-match", foveaSize: foveas[eye], wideScale: WIDE_SCALE } satisfies TileMatchSetup,
+        meterName: MATCH[eye],
       }, ({ values }) => waiting[eye]?.(values as unknown as TileMatchAnswer));
-      cleanups.push(() => workers[eye].terminate());
-      nodes.push({ id, kind: "tile-match", owner: "win/calibrate-drift", output: { kind: "analysis", schema: "tile-match" } as const, transport: "worker" as const });
-      edges.push({ from: needle.pipeId, to: id, port: "fovea", type: rgba }, { from: hay.pipeId, to: id, port: "wide", type: rgba });
+      cleanups.push(() => worker.terminate());
     }
-    cleanups.push(registerGraphWiring({ nodes, edges }));
   } catch (error) {
     close();
     throw error;
@@ -106,7 +91,7 @@ export function createTileMatcher(triple: CalibratedTriple, zoom: Record<Eye, nu
   /** Each eye's answers to one request; rejects with `no_frames` when a camera or worker stays silent. */
   function match(asks: Record<Eye, MatchAsk>, options: Pick<TileMatchRequest, "tiles" | "frames" | "skip" | "still">, signal: AbortSignal) {
     const id = ++epoch;
-    steer(searchRect([asks.L.look, asks.R.look], half, wide));
+    graph.setParams<"fovea">(stripPipe(triple), { rect: searchRect([asks.L.look, asks.R.look], half, wide) });
     return new Promise<Record<Eye, TileMatchAnswer[]>>((resolve, reject) => {
       const answers: Record<Eye, TileMatchAnswer[]> = { L: [], R: [] };
       const end = (settle: () => void) => {

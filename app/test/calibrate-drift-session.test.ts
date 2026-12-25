@@ -40,7 +40,6 @@ vi.mock("@orchestrator/calibration", () => ({
   acquireTriple: async () => ctl.triple,
   loadMotionCalibration: async () => ({ calibration: LOADED, dispose: () => {} }),
 }));
-vi.mock("@orchestrator/graph-topology", () => ({ registerGraphWiring: () => () => {} }));
 vi.mock("@orchestrator/store-hub", () => {
   const key = (p: string | string[]) => (Array.isArray(p) ? p.join("/") : p);
   return {
@@ -160,11 +159,7 @@ function setup() {
     magnification: { L: 6, R: null },
     zoomOverride: null,
   };
-  const broker = {
-    connect: () => ({ shmName: "/c", spec: { channels: 4, bytesPerFrame: 1 } }),
-    disconnect: () => {},
-  };
-  const session = calibrateDriftSession(broker as never, {} as never);
+  const session = calibrateDriftSession();
   const [a, b] = createEndpointPair();
   const server = new Channel(a);
   const client = new Channel(b);

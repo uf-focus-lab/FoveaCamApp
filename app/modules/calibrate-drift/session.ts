@@ -22,7 +22,6 @@ import { modelledAngles, motionNode, type MotionLease } from "@orchestrator/moti
 import { hostNowNs } from "@orchestrator/time-align";
 import { startServo, type MarkerTracker, type Servo, type ServoError } from "@orchestrator/marker-tracker";
 import { applyPidOverride } from "@orchestrator/pid-node";
-import { DisposerBag } from "@orchestrator/session-resources";
 import {
   bindDetections,
   createTrackerTriple,
@@ -33,9 +32,8 @@ import {
 import type { Point2d } from "core/Geometry";
 import type { Eye, Pos } from "@lib/eyes";
 import type { StatusView } from "@lib/motion-status";
-import type { PipeBroker } from "@orchestrator/pipe-session";
-import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
-import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
+import { ownGraph } from "@orchestrator/graph";
+import { tripleNodes } from "@orchestrator/graph-nodes";
 import { captureAndRecord, openTriple } from "@orchestrator/triple-app";
 import { ConnectorError } from "@lib/connector/types";
 import { matchMagnification } from "@lib/vergence/vergence";
@@ -43,7 +41,7 @@ import { resolveBaseline } from "@lib/calibration-data";
 import { until } from "@orchestrator/until";
 import { calibrateDrift } from "./contract";
 import { createSelfCalibration, type SelfCalibrationRig } from "./self-calibrate";
-import { createTileMatcher, type MatcherSeams } from "./tile-matcher";
+import { createTileMatcher } from "./tile-matcher";
 import { gateOnLock } from "./drift-gate";
 
 function steeringFit(c: ExtrinsicConversions): SteeringFitInput | null {
@@ -123,12 +121,7 @@ function halfField(triple: CalibratedTriple): number | null {
   return Number.isFinite(extent) && extent > 0 ? extent : null;
 }
 
-export default function calibrateDriftSession(
-  broker: PipeBroker,
-  rawPipes: RawPipeRegistry,
-  compress?: CompressPipeSeam,
-  seams?: MatcherSeams,
-): ServerSession<typeof calibrateDrift> {
+export default function calibrateDriftSession(): ServerSession<typeof calibrateDrift> {
   return defineResourceSession("calibrate-drift", calibrateDrift, (s) => {
     let triple: CalibratedTriple | null = null;
     // The fovea homographies at a raw own angle; no stored drift.
@@ -139,7 +132,7 @@ export default function calibrateDriftSession(
     let session: MotionSession | null = null;
     let saved: EyeDrifts = { L: null, R: null };
     const motionStatus = createLeaseStatus("calibrate-drift", (motion_status) => s.telemetry({ motion_status }));
-    const media = captureAndRecord("calibrate-drift", s, { broker, rawPipes, compress },
+    const media = captureAndRecord("calibrate-drift", s,
       "calibrate-drift: raw stacks, no per-shot mirror pose (no wrap)");
 
     function angularFromCenter(): Point2d | null {
@@ -245,7 +238,7 @@ export default function calibrateDriftSession(
 
     const selfCalibration = createSelfCalibration({
       blocked: () => startBlock({
-        ready: !!trackers && !!seams, motion_status: motionStatus.current(), mirror: mirrorPos(), field: triple?.undistort,
+        ready: !!trackers, motion_status: motionStatus.current(), mirror: mirrorPos(), field: triple?.undistort,
         selfCalibration: { phase: "idle" },
       }),
       publish: (state) => s.telemetry({ selfCalibration: state }),
@@ -257,7 +250,7 @@ export default function calibrateDriftSession(
       const t = triple!, conv = raw!, held = session!, undistort = t.undistort!;
       const zoom = (["L", "R"] as const).map(eye => matchMagnification(t.magnification[eye], 0, t.zoomOverride));
       const zooms = { L: zoom[0]!, R: zoom[1]! };
-      const matcher = createTileMatcher(t, zooms, broker, seams!);
+      const matcher = createTileMatcher(t, zooms);
       servo?.stop();
       servo = null;
       const size = (eye: Eye) => {
@@ -331,6 +324,7 @@ export default function calibrateDriftSession(
       const t = await openTriple(scope, s);
       if (!t) return;
       monitor.done("lease");
+      ownGraph(scope, "calibrate-drift").apply(tripleNodes({ leases: t.leases }));
       media.attach(scope, t);
       triple = t;
       raw = useCoordinateConversions({ ...t.inputs, config: {} });
@@ -353,13 +347,11 @@ export default function calibrateDriftSession(
       scope.defer(() => {
         trackers = stopTriple(trackers);
       });
-      const taps = new DisposerBag();
-      bindDetections(trackers, taps, publishDetections);
+      bindDetections(trackers, scope, publishDetections);
       // Publish the triple's config path so the renderer opens the per-triple doc
       // for live marker spacing.
       s.setState("configPath", t.configPath);
       scope.defer(() => s.setState("configPath", []));
-      scope.defer(() => taps.dispose());
       monitor.done("trackers");
 
       monitor.start("servo");

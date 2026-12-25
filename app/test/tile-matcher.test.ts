@@ -1,46 +1,34 @@
 // The nodes one self-calibration composes, their teardown order, and how
-// answers are matched to requests, with recording fakes for every seam.
+// answers are matched to requests.
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TileMatchAnswer, TileMatchRequest } from "@lib/tile-match";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 
 const w = vi.hoisted(() => ({
   log: [] as string[],
   workers: [] as { emit(answer: unknown): void; sent: { request: unknown }[]; params: Record<string, unknown> }[],
-  failAt: "",
+  failAt: -1,
 }));
 vi.mock("@orchestrator/vision-worker-host", () => ({
-  createVisionWorker: ({ params }: { params: Record<string, unknown> }, onResult: (r: { values: unknown }) => void) => {
+  createVisionWorker: ({ params, pipes }: { params: Record<string, unknown>; pipes: { role: string; shmName: string }[] }, onResult: (r: { values: unknown }) => void) => {
     const n = w.workers.length;
+    if (n === w.failAt) throw new Error("no worker");
     const worker = { emit: (values: unknown) => onResult({ values }), sent: [] as { request: unknown }[], params };
     w.workers.push(worker);
-    w.log.push(`+worker${n}`);
+    w.log.push(`+worker${n} ${pipes.map((pipe) => pipe.role)}`);
     return { sendParams: (p: { request: unknown }) => worker.sent.push(p), terminate: () => w.log.push(`-worker${n}`),
       workload: () => (n ? null : { outputs: { result: { serviceMs: { count: 6, mean: 20, max: 31 } } } }) };
   },
 }));
-vi.mock("@orchestrator/graph-topology", () => ({ registerGraphWiring: () => () => w.log.push("-wiring") }));
-
+import { graphReport, memoryGraph, setGraph, type GraphApi } from "@orchestrator/graph";
 import { createTileMatcher, searchRect } from "@modules/calibrate-drift/tile-matcher";
 
 const camera = (serial: string) => ({ serial, getFeatureInt: (f: string) => (f === "Width" ? 1440 : 1080) });
-const steered: unknown[] = [];
-function seams() {
-  const seam = (kind: string) => ({
-    advertise: () => 1, unadvertise: () => {},
-    attach: (_: string, pipe: string) => {
-      if (w.failAt && pipe.includes(w.failAt)) throw new Error("no ring");
-      w.log.push(`+${kind}`);
-    },
-    detach: () => w.log.push(`-${kind}`),
-    steer: (_: string, rect: unknown) => steered.push(rect),
-  });
-  return { undistort: seam("undistort"), slice: seam("slice"), scale: seam("scale") } as never;
-}
 const triple = { leases: { L: { camera: camera("l") }, C: { camera: camera("c") }, R: { camera: camera("r") } }, undistort: { calibration: {} } };
-const broker = { connect: () => ({ shmName: "/x", spec: { channels: 4, bytesPerFrame: 1 } }), disconnect: () => w.log.push("-reader") };
-const make = (over: object = {}) => createTileMatcher({ ...triple, ...over } as never, { L: 9, R: 9 }, broker as never, seams());
+const make = (over: object = {}) => createTileMatcher({ ...triple, ...over } as never, { L: 9, R: 9 });
+const strip = nodeId.slice("c", "drift-strip");
+const ids = () => graphReport().map((row) => row.id);
 
 const ask = { homography: [1, 0, 0, 0, 1, 0, 0, 0, 1], look: { x: [600, 640], y: [500, 540] } as TileMatchRequest["look"] };
 const asks = { L: ask, R: ask };
@@ -49,30 +37,43 @@ const reply = (epoch: number): TileMatchAnswer => ({ epoch, frame: null, tiles: 
 const asked = (n: number) => w.workers[n]!.sent.at(-1)!.request as TileMatchRequest;
 
 beforeEach(() => {
-  w.log.length = w.workers.length = steered.length = 0;
-  w.failAt = "";
+  w.log.length = w.workers.length = 0;
+  const memory: GraphApi = memoryGraph();
+  setGraph({
+    ...memory,
+    apply(owner, description) {
+      if (!Object.keys(description).length) w.log.push("-graph");
+      return memory.apply(owner, description);
+    },
+  });
+  w.failAt = -1;
 });
 
+afterEach(() => setGraph(memoryGraph()));
+
 describe("the match nodes of a self-calibration", () => {
-  it("compose source first and retire consumers first", () => {
+  it("read each raw fovea and the scaled strip, and end before the graph they read", () => {
     const matcher = make();
-    expect(w.log).toEqual(["+undistort", "+slice", "+scale", "+scale", "+worker0", "+scale", "+worker1"]);
+    expect(w.log).toEqual(["+worker0 fovea,wide", "+worker1 fovea,wide"]);
     expect(matcher.matchMs()).toEqual({ L: { count: 6, mean: 20, max: 31 }, R: null });
     expect(w.workers[0]!.params).toEqual({ kind: "tile-match", foveaSize: { width: 1440, height: 1080 }, wideScale: 3 });
+    const inputs = (id: string) => graphReport().find((row) => row.id === id)!.inputs.map((input) => input.from);
+    expect(inputs(nodeId.win("calibrate-drift", "match", "L"))).toEqual([nodeId.scale(nodeId.convert("l"), "drift-tiles"), nodeId.scale(strip, "match")]);
+    expect(inputs(strip)).toEqual([nodeId.undistort("c")]);
     w.log.length = 0;
     matcher.close();
-    expect(w.log[0]).toBe("-wiring");
-    expect(w.log.filter(l => l !== "-reader").slice(1)).toEqual(["-worker1", "-scale", "-worker0", "-scale", "-scale", "-slice", "-undistort"]);
+    expect(w.log).toEqual(["-worker1", "-worker0", "-graph"]);
+    expect(ids()).toEqual([]);
     w.log.length = 0;
     matcher.close();
     expect(w.log).toEqual([]);
   });
 
   it("leave nothing behind when one cannot be made", () => {
-    w.failAt = nodeId.convert("r");
-    expect(() => make()).toThrow("no ring");
-    const ups = w.log.filter(l => l.startsWith("+")).length, downs = w.log.filter(l => l.startsWith("-") && l !== "-reader").length;
-    expect(downs).toBe(ups);
+    w.failAt = 1;
+    expect(() => make()).toThrow("no worker");
+    expect(w.log).toEqual(["+worker0 fovea,wide", "-worker0", "-graph"]);
+    expect(ids()).toEqual([]);
     expect(() => make({ undistort: null })).toThrow(expect.objectContaining({ code: "not_ready" }));
   });
 
