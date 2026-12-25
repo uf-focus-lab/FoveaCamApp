@@ -22,7 +22,7 @@ Measures the wide lens, both mirror eyes and the baseline in one run, from a dot
 | Part | Shows |
 | --- | --- |
 | Top line | What to do now, with the fault code if something stopped; placement, pose and visit |
-| Second line | Platform, source of the millimetres, fit (about 1 σ is good, amber above 1.5), error on poses the solve did not see, faults with counts, the evidence file |
+| Second line | Platform, source of the millimetres, fit (about 1 σ is good, amber above 1.5), error on pictures the solve did not see, faults with counts, the evidence file |
 | Camera columns | Live view with the dots found, coverage of the field, and each quantity with its uncertainty |
 | Bars | Fill as a quantity gets known better; past the mark it is pinned. `carried` counts small terms that are saved without a limit of their own |
 
@@ -30,17 +30,20 @@ Without a platform the axes and the lever stay unknown; the rest can still be pi
 
 ## Apply
 
-**Apply** saves the wide lens, both eyes and the baseline together, or nothing. The table beside it shows each number, old and new.
+**Apply** saves the wide lens, both eyes and the baseline together, or nothing. The table beside it shows each number, old and new. `aim` is what the saved and the new calibration miss the check pictures by, in mrad.
 
 - **Held** names how many quantities are not known well enough; a lock marks them in the tables. Start again with more placements, or tilt the display more.
 - `worse_than_saved` means that the saved calibration points better than the new one. Check that nothing moved, then start again.
+- `not_judged` means that no display stood near 3 m, so the two could not be compared. Start again with one place there.
+- `solve_diverged` means that no solution was found. Start again.
 - `baseline_changed` means that the baseline was edited during the run. Start again.
 - Without a calibrated display the saved baseline stays as it is.
 - Drift returns to zero, because the new steering contains it.
-- `mirrors` turns `stale`: measure [Mirror Dynamics](./calibrate-dynamics.md) again.
-- **Pending**: switch the mirror output off, and the controller takes its copy. This also works after a restart.
-- **Local only**: the controller did not take its copy and still uses the old one. Press **Apply** again.
+- `mirrors` turns `stale`. The mirrors go on as before; measure [Mirror Dynamics](./calibrate-dynamics.md) again when convenient.
+- **Pending**: switch the mirror output off, and the controller takes its copy. All apps use the new calibration already, also after a restart.
+- **Local**: the controller refused its copy or is not connected. Connect it, then press **Resend**.
 
-After a save the button is **Revert**. Press it twice to put back the calibration from before, Mirror Dynamics and drift included. It stays available after a restart, until you calibrate again, and needs the run's folder.
+**Revert**, pressed twice, puts back the calibration from before, drift included. It works after a restart too, until
+anything it would replace is calibrated or edited again; its tooltip then names what changed.
 
 Check the result in [Distortion Check](./calibrate-distortion.md).

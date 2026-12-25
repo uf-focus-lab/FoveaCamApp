@@ -4,12 +4,9 @@
 // whether it may replace it, the write, and the way back.
 // spec: docs/spec/application/calibrate-rig.md#apply
 
-import { existsSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import { Undistort, type CameraCalibration } from "core/Vision";
 import {
-  addAssociation, buildDeviceExport, extrinsicInner, intrinsicInner, makeRecord, recordStore, removeAssociations, type CalibrationRecord, type DeviceExportFile, type RecordInner,
+  addAssociation, buildDeviceExport, canonicalize, extrinsicInner, intrinsicInner, makeRecord, recordStore, removeAssociations, type CalibrationRecord, type DeviceExportFile, type RecordInner,
 } from "@lib/calibration-records";
 import { slotOf, type RecordInput } from "@lib/calibration-codec";
 import { resolveBaseline } from "@lib/calibration-data";
@@ -23,16 +20,15 @@ import { MIRROR_DYNAMICS_STORE, type MirrorDynamicsBinding, type MirrorDynamicsP
 import { at, FRAME_SIZE } from "@lib/rig-model";
 import { kernelEye, toExtrinsicDataset } from "@lib/rig-records";
 import { TOLERANCE, type RigSight, type RigSolution } from "@lib/rig-solve";
-import { commitDocs, type CommitDoc } from "@lib/store-commit";
-import { replacer, reviver } from "@lib/store-codec";
+import { commitDocs, finishCommit, type CommitDoc } from "@lib/store-commit";
 import type { ScaleSource } from "@lib/target-pattern";
 import { configInForce, fitExtrinsicRegression, loadConversions, mirrorSteeringHash, reloadCalibration, type CalibratedTriple } from "@orchestrator/calibration";
-import { boundRecordsFor, controllerRecord, storeOnController } from "@orchestrator/controller-calibration";
-import { activeControllerStore, recordFromText, recordToText } from "@orchestrator/controller-store";
+import { boundRecordsFor, controllerRecord, PENDING_STORE, storeHubHostCopy } from "@orchestrator/controller-calibration";
+import { activeControllerStore, recordFromText, recordToText, withWaiting } from "@orchestrator/controller-store";
 import { report } from "@orchestrator/diagnostics";
 import { activeRecord } from "@orchestrator/record-store";
 import { read, write } from "@orchestrator/store-hub";
-import type { RigApply, RigChange, RigFault, RigSaved, MirrorDynamicsState, Role } from "./contract";
+import type { MirrorDynamicsState, RigApply, RigChange, RigFault, RigSaved, Role } from "./contract";
 
 /** The records are exact here; `throughPivot` is not wired. */
 const WORKING_MM = 3000;
@@ -42,12 +38,17 @@ const ROLES = ["L", "C", "R"] as const;
 const JUDGED = Object.keys(TOLERANCE);
 /** As well as the attitude of an eye must be known, rad: a smaller difference in pointing is none. */
 const SAME_POINTING = TOLERANCE["L.rx"]!;
-export const PREVIOUS_FILE = "previous-calibration.json";
+/** As natural logarithms of depth over the working depth: a factor of 1.5, and a tenth. */
+const NEAR = Math.log(1.5), SAME_DEPTH = 0.1;
+/** What the last write of a run left, by triple. */
 const RUN_STORE = "calibration-runs";
+/** What each run replaced, by run. */
+const PREVIOUS_STORE = "calibration-previous";
 
 const kindOf = (role: Role) => (role === "C" ? "intrinsic" : "extrinsic");
 const cameraOf = (triple: CalibratedTriple, role: Role) => triple.leases[role].camera;
 const camerasOf = (triple: CalibratedTriple) => ({ L: cameraOf(triple, "L"), C: cameraOf(triple, "C"), R: cameraOf(triple, "R") });
+const serialsOf = (triple: CalibratedTriple) => ({ L: cameraOf(triple, "L").serial, C: cameraOf(triple, "C").serial, R: cameraOf(triple, "R").serial });
 const each = async <T>(of: (role: Role) => Promise<T>) => {
   const [L, C, R] = await Promise.all(ROLES.map(of));
   return { L: L!, C: C!, R: R! };
@@ -63,20 +64,23 @@ interface CalibrationSet {
   controller: RecordInput[];
 }
 
-/** The newest set a run or its Revert wrote for these cameras. */
+/** What a run or its Revert wrote last for these cameras. */
 interface SavedRun {
+  id: string;
   action: RigSaved["action"];
   at: string;
   /** Host records. */
-  records: Partial<Record<Role, string>>;
-  /** ID of the Steering L record sent to the controller. */
-  steering: string;
-  /** The file Revert writes back. */
-  previous: string;
-  /** The controller had Mirror records before the run. */
-  mirrors: boolean;
+  records: Record<Role, string | null>;
+  config: CalibrationSet["config"];
+  /** The controller it was for, and what that one gets: records as text. */
+  controller: string | null;
+  sent: string[];
+  /** The Mirror records bound then, which no run writes, and whether they go with the steering since. */
+  mirrors: { ids: (string | null)[]; before: MirrorDynamicsState; state: MirrorDynamicsState };
 }
 const runPath = (triple: CalibratedTriple) => [RUN_STORE, triple.configPath[1]!];
+/** A rig export with the controller's records beside it. */
+type PreviousDoc = DeviceExportFile & { controller: string[] };
 
 async function controllerRecords(triple: CalibratedTriple, inputs: Pick<CalibratedTriple["inputs"], "LE" | "RE" | "CI" | "config">, ids: Partial<Record<Role, string>>): Promise<RecordInput[]> {
   const { config, CI } = inputs, serial = (role: Role) => cameraOf(triple, role).serial;
@@ -95,18 +99,22 @@ async function controllerRecords(triple: CalibratedTriple, inputs: Pick<Calibrat
 async function setInForce(triple: CalibratedTriple): Promise<{ set: CalibrationSet; host: object; config: Config }> {
   const cameras = camerasOf(triple), { host } = await configInForce(cameras), inputs = await loadConversions(cameras.L, cameras.C, cameras.R);
   const records = await each(role => activeRecord(kindOf(role), cameras[role]));
-  const bound = await boundRecordsFor({ L: cameras.L.serial, C: cameras.C.serial, R: cameras.R.serial });
-  const used = await controllerRecords(triple, inputs, { L: records.L?.id, C: records.C?.id, R: records.R?.id }), core = new Set(used.map(r => slotOf(r.kind, r.subject)));
-  const others = [...(bound ?? [])].filter(([slot]) => !core.has(slot)).map(([, { header, payload }]) => ({ ...header, payload }) as RecordInput);
+  const controller = await controllerRecords(triple, inputs, { L: records.L?.id, C: records.C?.id, R: records.R?.id });
   const { drift_l, drift_r, baseline_mm } = host;
-  return { set: { records, config: { drift_l, drift_r, baseline_mm }, controller: [...used, ...others] }, host, config: inputs.config };
+  return { set: { records, config: { drift_l, drift_r, baseline_mm }, controller }, host, config: inputs.config };
 }
 
-/** The host's part, all or nothing; then the controller's, now or once the mirror output is off. */
-async function writeSet(triple: CalibratedTriple, set: CalibrationSet, run: SavedRun, retired: SavedRun["records"] = {}): Promise<void> {
-  const docs: CommitDoc[] = [];
+/** A write made ready once, so that trying again writes the same. */
+interface Prepared {
+  run: SavedRun;
+  docs: CommitDoc[];
+}
+/** `controller`: whose copy it is when none is connected. */
+async function prepare(triple: CalibratedTriple, set: CalibrationSet, run: Pick<SavedRun, "id" | "action" | "at" | "mirrors">, controller: string | null,
+                       { retired, previous }: { retired?: SavedRun["records"]; previous?: PreviousDoc }): Promise<Prepared> {
+  const docs: CommitDoc[] = previous ? [{ path: [PREVIOUS_STORE, run.id], value: previous }] : [];
   for (const role of ROLES) {
-    const store = recordStore(kindOf(role)), record = set.records[role], old = retired[role], cameraKey = getCameraKey(cameraOf(triple, role));
+    const store = recordStore(kindOf(role)), record = set.records[role], old = retired?.[role], cameraKey = getCameraKey(cameraOf(triple, role));
     const saved = (id: string) => read<CalibrationRecord | null>([store, id], null);
     if (record) {
       const bound = addAssociation((await saved(record.id)) ?? record, { cameraKey, tripleHash: triple.configPath[1]!, role });
@@ -116,59 +124,134 @@ async function writeSet(triple: CalibratedTriple, set: CalibrationSet, run: Save
     const leaving = old && old !== record?.id ? await saved(old) : null;
     if (leaving) docs.push({ path: [store, leaving.id], value: removeAssociations(leaving, a => a.cameraKey === cameraKey).record });
   }
-  const config = { ...await read<Record<string, unknown>>(triple.configPath, {}) };
-  for (const key of CONFIG) if (set.config[key] === undefined) delete config[key]; else config[key] = set.config[key];
-  await commitDocs({ read, write }, [...docs, { path: triple.configPath, value: config }, { path: runPath(triple), value: run }]);
-  await toController(set.controller);
+  const kept = CONFIG.filter(key => set.config[key] !== undefined);
+  docs.push({ path: triple.configPath, set: Object.fromEntries(kept.map(key => [key, set.config[key]])), drop: CONFIG.filter(key => !kept.includes(key)) });
+  // The controller's records are owed from the same moment on, whatever becomes of this process.
+  if (controller) docs.push({ path: [PENDING_STORE, controller], value: withWaiting(await storeHubHostCopy.loadPending(controller), set.controller) });
+  const written: SavedRun = {
+    ...run, controller, sent: controller ? set.controller.map(recordToText) : [], config: set.config,
+    records: { L: set.records.L?.id ?? null, C: set.records.C?.id ?? null, R: set.records.R?.id ?? null },
+  };
+  return { run: written, docs: [...docs, { path: runPath(triple), value: written }] };
+}
+
+/** Completes the host's part if it was cut short, then sends the controller its part, now or once the mirror output is off. */
+async function deliver(triple: CalibratedTriple): Promise<void> {
+  await finishCommit({ read, write });
+  const store = activeControllerStore();
+  await store?.resume();
+  await store?.flush().catch(error => report("calibrate-rig", `Saved on this computer; the controller did not take it: ${(error as Error)?.message ?? error}`, "warning"));
   await reloadCalibration(triple);
 }
 
-const toController = (records: RecordInput[]) => storeOnController(records).catch(error =>
-  report("calibrate-rig", `Saved on this computer; the controller did not take it: ${(error as Error)?.message ?? error}`, "warning"));
+/** Whether the write of `id` is stored, or will be with the next load; false when nothing of it was written. */
+async function underWay(triple: CalibratedTriple, id: string): Promise<boolean> {
+  try {
+    await finishCommit({ read, write });
+    return (await read<SavedRun | null>(runPath(triple), null))?.id === id;
+  } catch {
+    return true;
+  }
+}
+
+/** Sends the controller what waits for it. */
+export async function resend(triple: CalibratedTriple): Promise<void> {
+  const store = activeControllerStore();
+  if (!store?.controller.connected) throw new ConnectorError("no_controller", "The controller is not connected.");
+  await store.flush();
+  await reloadCalibration(triple);
+}
 
 // ---- the way back ------------------------------------------------------------------
 
-/** A device export with the controller's records beside it. */
-type PreviousFile = DeviceExportFile & { controller: string[] };
-const steeringOf = (records: RecordInput[]) => records.find(r => r.kind === "steering" && r.subject === "L")?.id ?? "";
-const steeringSlot = slotOf("steering", "L");
+const same = (a: unknown, b: unknown) => canonicalize(a ?? null) === canonicalize(b ?? null);
+const NAMES = { L: "left steering", C: "wide lens", R: "right steering" } as const;
 
-function controllerCopy(steering: string): RigSaved["controller"] {
+/** What is stored otherwise than the run wrote it. */
+async function changedSince(triple: CalibratedTriple, run: SavedRun): Promise<string[]> {
+  const cameras = camerasOf(triple), records = await each(role => activeRecord(kindOf(role), cameras[role])), { host } = await configInForce(cameras);
+  const changed: string[] = ROLES.filter(role => (records[role]?.id ?? null) !== run.records[role]).map(role => NAMES[role]);
+  if (!same([host.drift_l, host.drift_r], [run.config.drift_l, run.config.drift_r])) changed.push("drift");
+  if (!same(host.baseline_mm, run.config.baseline_mm)) changed.push("baseline");
   const store = activeControllerStore();
-  if (store?.waiting(steeringSlot) === steering) return "pending";
-  return store?.validRecords()?.get(steeringSlot)?.header.id === steering ? "saved" : "local";
+  if (run.controller && store) {
+    const bound = await boundRecordsFor(serialsOf(triple), store);
+    const kept = store.key === run.controller && run.sent.every(text => {
+      const { kind, subject } = recordFromText(text)!, slot = slotOf(kind, subject), there = bound?.get(slot);
+      const now = store.waiting(slot) ?? (there && ({ ...there.header, payload: there.payload } as RecordInput));
+      return !!now && recordToText(now) === text;
+    });
+    if (!kept) changed.push("controller");
+  }
+  return changed;
 }
 
-/** The newest run's set while it is still the one in force; null otherwise. */
+function controllerCopy(run: SavedRun): Pick<RigSaved, "controller" | "refusal"> {
+  const store = activeControllerStore(), local = (code: string, message: string) => ({ controller: "local" as const, refusal: { code, message } });
+  if (!run.controller) return local("no_controller", "No controller was connected.");
+  if (!store?.controller.connected || store.key !== run.controller) return local("no_controller", "The controller is not connected.");
+  const waits = run.sent.some(text => { const { kind, subject } = recordFromText(text)!; return store.waiting(slotOf(kind, subject)); });
+  if (!waits) return { controller: "saved", refusal: null };
+  return store.lastRefusal && !store.controller.enabled ? local("store_refused", store.lastRefusal) : { controller: "pending", refusal: null };
+}
+
+/** Changes with everything `savedRunOf` reads from the controller. */
+export function controllerMark(): string {
+  const store = activeControllerStore();
+  if (!store) return "";
+  const { revision, pending, validity } = store.snapshot();
+  return [store.key, revision, pending, validity.state, store.lastRefusal, store.controller.enabled].join();
+}
+
+/** What the newest run wrote for these cameras, and the way back while all of it is still what is stored. */
 export async function savedRunOf(triple: CalibratedTriple): Promise<{ readonly view: RigSaved; revert(): Promise<void> } | null> {
+  await finishCommit({ read, write });
   const run = await read<SavedRun | null>(runPath(triple), null);
-  if (!run || (await activeRecord("extrinsic", cameraOf(triple, "L")))?.id !== run.records.L) return null;
-  const { action, at, steering, previous } = run, mirrorDynamics = await mirrorDynamicsOf(triple, run.mirrors);
-  const view = () => {
-    const controller = controllerCopy(steering);
-    return { action, at, controller, mirrorDynamics, revertable: (action === "applied" || controller === "local") && existsSync(previous) };
-  };
+  if (!run?.sent) return null;
+  const { action, at, id } = run, mirrorDynamics = await mirrorDynamicsOf(triple);
+  async function heldBy(): Promise<RigFault | null> {
+    if (action === "reverted") return { code: "nothing_saved", message: "Already reverted." };
+    if (run!.controller && !activeControllerStore()?.controller.connected) return { code: "no_controller", message: "The controller is not connected." };
+    const changed = await changedSince(triple, run!);
+    if (changed.length) return { code: "changed_since", message: `Calibrated or edited since: ${changed.join(", ")}.` };
+    return (await read([PREVIOUS_STORE, id], null)) ? null : { code: "nothing_saved", message: "The calibration before the run is not stored." };
+  }
+  const held = await heldBy();
   return {
-    get view() { return view(); },
+    get view() { return { action, at, ...controllerCopy(run), mirrorDynamics, held }; },
     async revert() {
-      if (!view().revertable) throw new ConnectorError("nothing_saved", "There is no earlier calibration to go back to.");
-      const file = JSON.parse(await readFile(previous, "utf8"), reviver) as PreviousFile, controller = file.controller.map(recordFromText).filter(r => r !== null);
+      const fault = await heldBy();
+      if (fault) throw new ConnectorError(fault.code, fault.message);
+      const previous = await read<PreviousDoc>([PREVIOUS_STORE, id], null as never), ids = await mirrorIds(triple);
       const records = await each(async role => {
-        const found = file.records.find(r => r.role === role);
+        const found = previous.records.find(r => r.role === role);
         return found ? makeRecord(found.inner, { created: found.created, label: found.label, sources: found.sources, associations: [] }) : null;
       });
-      await writeSet(triple, { records, config: file.config as CalibrationSet["config"], controller },
-        { ...run, action: "reverted", at: new Date().toISOString(), records: { L: records.L?.id, C: records.C?.id, R: records.R?.id }, steering: steeringOf(controller) }, run.records);
+      const set = { records, config: previous.config as CalibrationSet["config"], controller: previous.controller.map(recordFromText).filter(r => r !== null) };
+      // Mirrors measured since the run were measured through its steering.
+      const state = !ids.every(Boolean) ? "none" : same(ids, run.mirrors.ids) ? run.mirrors.before : "stale";
+      const { docs } = await prepare(triple, set, { id, action: "reverted", at: new Date().toISOString(), mirrors: { ids, before: mirrorDynamics, state } }, run.controller, { retired: run.records });
+      await commitDocs({ read, write }, docs);
+      await deliver(triple);
     },
   };
 }
 
-/** Whether the measured mirrors still go with the steering. */
-async function mirrorDynamicsOf(triple: CalibratedTriple, had: boolean): Promise<MirrorDynamicsState> {
-  const bound = await boundRecordsFor({ L: cameraOf(triple, "L").serial, C: cameraOf(triple, "C").serial, R: cameraOf(triple, "R").serial });
-  if (EYES.every(eye => bound?.has(slotOf("mirror", eye)))) return "current";
+/** The bound Mirror records of the controller. No run writes them: they stay bound and in use. */
+async function mirrorIds(triple: CalibratedTriple): Promise<(string | null)[]> {
+  const bound = await boundRecordsFor(serialsOf(triple));
+  return EYES.map(eye => bound?.get(slotOf("mirror", eye))?.header.id ?? null);
+}
+
+/** Whether the measured mirrors go with the steering in force. */
+async function mirrorDynamicsOf(triple: CalibratedTriple): Promise<MirrorDynamicsState> {
+  const ids = await mirrorIds(triple);
+  if (ids.every(Boolean)) {
+    const run = await read<SavedRun | null>(runPath(triple), null);
+    return run?.mirrors && same(ids, run.mirrors.ids) ? run.mirrors.state : "current";
+  }
   const binding = await read<MirrorDynamicsBinding | null>([MIRROR_DYNAMICS_STORE, "active", triple.configPath[1]!], null);
-  if (!binding) return had ? "stale" : "none";
+  if (!binding) return "none";
   const profile = await read<MirrorDynamicsProfile | null>([MIRROR_DYNAMICS_STORE, "profiles", binding.revision], null);
   return profile?.staticHash === await mirrorSteeringHash(triple) ? "current" : "stale";
 }
@@ -176,15 +259,15 @@ async function mirrorDynamicsOf(triple: CalibratedTriple, had: boolean): Promise
 // ---- a solve ---------------------------------------------------------------------------
 
 /** The baseline a run was captured with, as the host keeps it and as the apps use it. */
-export type RunBaseline = { host: number | null; inForce: number | null };
+export type RunBaseline = { host: number | null; inForce: number | null; /** The controller connected then. */ controller: string | null };
 export async function baselineOf(triple: CalibratedTriple): Promise<RunBaseline> {
   const { host, config } = await configInForce(camerasOf(triple));
-  return { host: host.baseline_mm ?? null, inForce: config.baseline_mm ?? null };
+  return { host: host.baseline_mm ?? null, inForce: config.baseline_mm ?? null, controller: activeControllerStore()?.key ?? null };
 }
 
 export interface RigApplication {
   readonly view: RigApply;
-  /** Writes the whole set, or only sends it to the controller again when that failed. Reloads `triple`. */
+  /** Writes the whole set, or completes a write that failed underway. Reloads `triple`. */
   write(): Promise<void>;
 }
 
@@ -210,15 +293,16 @@ function pointingError(sights: readonly RigSight[], e: Eye, { undistort, conv }:
   return Math.sqrt(squares.reduce((a, b) => a + b, 0) / squares.length);
 }
 
-/** Those of the placement nearest the working depth: records are only meant for one, so elsewhere they would be judged by how far off it is. */
+/** Records are made for one depth, so elsewhere they would be judged by how far off it is: those of the
+ *  placements nearest to it, and none when even they are far. */
 function nearWorkingDepth(sights: readonly RigSight[]): RigSight[] {
-  const away = ({ z }: RigSight) => Math.abs(Math.log(z / WORKING_MM)), nearest = sights.reduce<RigSight | null>((best, s) => (best && away(best) <= away(s) ? best : s), null);
-  return sights.filter(s => s.placement === nearest?.placement);
+  const away = ({ z }: RigSight) => Math.abs(Math.log(z / WORKING_MM)), nearest = Math.min(...sights.map(away));
+  return nearest > NEAR ? [] : sights.filter(s => away(s) <= nearest + SAME_DEPTH);
 }
 
-/** Compares a solve with the calibration `triple` holds. `folder` is where the run's evidence is. */
+/** Compares a solve with the calibration `triple` holds. */
 export async function applicationOf(solution: Pick<RigSolution, "x" | "verdicts" | "derived" | "faults" | "holdout">, scale: ScaleSource, triple: CalibratedTriple,
-                                    { baseline, folder }: { baseline: RunBaseline; folder: string }): Promise<RigApplication> {
+                                    baseline: RunBaseline, reverted = false): Promise<RigApplication> {
   const { x, verdicts } = solution, sights = nearWorkingDepth(solution.holdout.sights), measured = scale === "display" || scale === "board";
   const held = [...JUDGED, ...(measured ? ["baseline"] : [])].filter(name => verdicts[name] !== "pinned");
   const baselineMm = measured ? solution.derived.baseline!.value : resolveBaseline(baseline.inForce);
@@ -235,6 +319,7 @@ export async function applicationOf(solution: Pick<RigSolution, "x" | "verdicts"
 
   const { drift_l, drift_r } = triple.inputs.config, drifts = { L: drift_l, R: drift_r };
   const misses = Object.fromEntries(EYES.map(eye => [eye, { from: pointingError(sights, eye, triple, resolveBaseline(triple.baselineMm)), to: pointingError(sights, eye, solved, baselineMm) }])) as Record<Eye, { from: number | null; to: number | null }>;
+  const unjudged = !!triple.undistort && EYES.some(eye => misses[eye].from === null || misses[eye].to === null);
   const worse = EYES.some(eye => (misses[eye].to ?? 0) > (misses[eye].from ?? Infinity) + SAME_POINTING);
   const saved = triple.undistort?.calibration, m = saved?.camera_matrix, d = saved?.dist_coeffs;
   const change = (name: string, from: number | null | undefined, to: number | null): RigChange => ({ name, from: from ?? null, to });
@@ -250,33 +335,43 @@ export async function applicationOf(solution: Pick<RigSolution, "x" | "verdicts"
   ];
   let fault: RigFault | null = solution.faults.includes("solve_diverged") ? { code: "solve_diverged", message: "The solve did not converge." }
     : held.length ? { code: "not_pinned", message: `Not known well enough: ${held.join(", ")}.` }
-    : worse ? { code: "worse_than_saved", message: "The calibration in force points better at the poses the solve did not see." } : null;
-  const mirrorDynamics = await mirrorDynamicsOf(triple, false);
-  let sent: RecordInput[] | null = null;
+    : unjudged ? { code: "not_judged", message: `No picture near ${WORKING_MM / 1000} m was left to compare the calibrations by.` }
+    : worse ? { code: "worse_than_saved", message: "The calibration in force points better at what the solve did not see." } : null;
+  const mirrorDynamics = await mirrorDynamicsOf(triple);
+  /** Set from the first write on, whatever fails afterwards: what it replaces is read once. */
+  let sent: Prepared | null = null, written = false;
 
-  async function writeWhole(): Promise<void> {
+  /** The set as it will be written, and what it replaces. */
+  async function firstWrite(): Promise<Prepared> {
     const now = await baselineOf(triple);
     if (now.host !== baseline.host || now.inForce !== baseline.inForce) fault = { code: "baseline_changed", message: "The stored baseline changed after the run began." };
     if (fault) throw new ConnectorError(fault.code, fault.message);
-    const { set: before, host, config } = await setInForce(triple), date = new Date().toISOString(), previous = join(folder, PREVIOUS_FILE);
-    const file: PreviousFile = {
+    const { set: before, host, config } = await setInForce(triple), date = new Date().toISOString();
+    const previous: PreviousDoc = {
       ...buildDeviceExport({ ...host }, ROLES.flatMap(role => (before.records[role] ? [withRole(before.records[role], role)] : [])), { now: date, sourceTripleHash: triple.configPath[1] }),
       controller: before.controller.map(recordToText),
     };
-    await writeFile(previous, JSON.stringify(file, replacer));
     const records = await each(role => makeRecord(inner[role], { created: date, label: LABEL, associations: [] })), ids = { L: records.L.id, C: records.C.id, R: records.R.id };
-    const controller = await controllerRecords(triple, { ...fitted, config: { ...config, ...noDrift } }, ids);
-    await writeSet(triple, { records, config: noDrift, controller },
-      { action: "applied", at: date, records: ids, steering: ids.L, previous, mirrors: before.controller.some(r => r.kind === "mirror") });
-    sent = controller;
+    const controller = await controllerRecords(triple, { ...fitted, config: { ...config, ...noDrift } }, ids), mirrors = await mirrorIds(triple), were = await mirrorDynamicsOf(triple);
+    return prepare(triple, { records, config: noDrift, controller },
+      { id: `${date}-${ids.C.slice(0, 8)}`, action: "applied", at: date, mirrors: { ids: mirrors, before: were, state: mirrors.every(Boolean) ? "stale" : "none" } }, activeControllerStore()?.key ?? baseline.controller, { previous });
   }
   return {
-    get view() { return { changes, held, fault, mirrorDynamics, saved: !!sent }; },
+    get view() { return { changes, held, fault, mirrorDynamics, saved: written, reverted }; },
     async write() {
-      if (!sent) return writeWhole();
-      if (controllerCopy(steeringOf(sent)) !== "local") throw new ConnectorError("already_applied", "This result is already saved.");
-      await toController(sent);
-      await reloadCalibration(triple);
+      if (written) throw new ConnectorError("already_applied", "This result is already saved.");
+      if (!sent) {
+        const first = await firstWrite();
+        try {
+          await commitDocs({ read, write }, first.docs);
+        } catch (error) {
+          if (await underWay(triple, first.run.id)) sent = first;
+          throw error;
+        }
+        sent = first;
+      }
+      await deliver(triple);
+      written = true;
     },
   };
 }

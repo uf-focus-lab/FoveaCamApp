@@ -66,20 +66,29 @@ const CAPTURING: RigRun = {
   dots: { C: 204, L: 20, R: 19 }, targetDots: 209, scale: "display", exposureUs: { C: 16_667, L: 33_333, R: 33_333 }, bloomPx: { C: 0.04, L: 0.31, R: 0.28 },
   preview: reading(2.6, { "wide.k2": 7, "L.d": 9, "R.d": 11, "lever.z": 16, "target2.distance": 1e3 }), coverage: coverage(28), evidence: { ...evidence, bytes: 9_700_000 },
 };
-const RESULT: RigRunResult = { placements: 3, poses: 131, visits: 655, skipped: { too_few_dots: 4 }, ended: null, faults: [], slipped: [], holdout: { poses: 13, foveaMrad: 0.031, widePx: 0.042 }, reading: reading(1), solveMs: 41_200 };
+const RESULT: RigRunResult = { placements: 3, poses: 131, visits: 655, skipped: { too_few_dots: 4 }, ended: null, faults: [], slipped: [], holdout: { poses: 13, visits: 0, foveaMrad: 0.031, widePx: 0.042 }, reading: reading(1), solveMs: 41_200 };
 const DONE: RigRun = { ...CAPTURING, phase: "idle", placement: { index: 3, of: 3 }, pose: { index: 50, of: 50 }, visit: { index: 5, of: 5 }, preview: reading(1.4), coverage: coverage(131), faults: RESULT.skipped, result: RESULT, evidence };
 const finished = (result: Partial<RigRunResult>, run: Partial<RigRun> = {}): RigRun => ({ ...DONE, ...run, result: { ...RESULT, ...result } });
 
 function applied(more: Partial<RigApply> = {}): RigApply {
-  const { held = [] } = more, c = (name: string, from: number | null, to: number | null) => ({ name, from, to });
-  return { held, mirrorDynamics: "current", saved: false, fault: held.length ? { code: "not_pinned", message: `Not known well enough: ${held.join(", ")}.` } : null, changes: [
+  // What the columns show is what Apply writes.
+  const solved = new Map(reading(1).quantities.map(q => [q.name, q.value]));
+  const { held = [] } = more, c = (name: string, from: number | null, to: number | null) => ({ name, from, to: solved.get(name) ?? to });
+  return { held, mirrorDynamics: "current", saved: false, reverted: false, fault: held.length ? { code: "not_pinned", message: `Not known well enough: ${held.join(", ")}.` } : null, changes: [
     c("wide.f", 3214.62, 3203.15), c("wide.cx", 721.3, 717.08), c("wide.cy", 541.02, 545.55), c("wide.k1", -0.0914, -0.0987), c("wide.k2", -0.1302, -0.0961), c("wide.p1", 0.0004, 0.0001), c("wide.p2", 0.0002, 0.0005),
     c("baseline", 200, 208.17),
     c("L.zoom", 8.742, 8.785), c("L.drift.x", 0.0011, 0), c("L.drift.y", -0.0006, 0), c("L.drift.roll", 0.0002, 0), c("L.pointing", 0.00184, 0.00006),
     c("R.zoom", 8.801, 8.779), c("R.drift.x", 0.0004, 0), c("R.drift.y", 0.0009, 0), c("R.drift.roll", 0, 0), c("R.pointing", 0.00231, 0.00007),
   ], ...more };
 }
-const SAVED: RigSaved = { action: "applied", at: "2026-12-25T10:22:41.000Z", controller: "saved", mirrorDynamics: "stale", revertable: true };
+/** As after a run that only had the saved baseline to go by. */
+const atBaseline = (r: RigReading): RigReading => ({ ...r, quantities: r.quantities.map(q => (q.name === "baseline" ? { ...q, value: 200, sigma: 0, verdict: "weak" as const } : q)) });
+const REFUSED = { controller: "local", refusal: { code: "store_refused", message: "The controller is in safe mode and refuses store writes" } } as const;
+const REVERTED = { action: "reverted", mirrorDynamics: "current", held: { code: "nothing_saved", message: "Already reverted." } } as const;
+const reverted = (saved: Partial<RigSaved> = {}) => ({ ...wrote({ ...REVERTED, ...saved }), apply: applied({ reverted: true }) });
+const NOT_CONNECTED = { code: "no_controller", message: "The controller is not connected." };
+const DIVERGED = { code: "solve_diverged", message: "The solve did not converge." };
+const SAVED: RigSaved = { action: "applied", at: "2026-12-25T10:22:41.000Z", controller: "saved", mirrorDynamics: "stale", refusal: null, held: null };
 const wrote = (saved: Partial<RigSaved> = {}) => ({ canvas: READY, run: DONE, apply: applied({ saved: true }), saved: { ...SAVED, ...saved } });
 
 const state = (more: Partial<RigState>): RigState =>
@@ -92,7 +101,7 @@ const UNSURE = { "wide.k2": 6, "R.d": 3.4, "R.z": 3.1, "L.f": 5, "lever.z": 22 }
 const HELD = ["wide.k2", "L.f", "R.z", "R.d"];
 const WAITING: Partial<RigRun> = { phase: "waiting", placement: { index: 1, of: 3 }, pose: { index: 50, of: 50 }, visit: { index: 5, of: 5 } };
 const STALLED = { platform: { state: "unavailable", name: "PTZ stage", reason: "Motor stalled" } as RigPlatform, blocked: { code: "unavailable", message: "PTZ stage: Motor stalled" } };
-const PARTIAL_RUN = finished({ placements: 1, poses: 68, visits: 336, ended: { code: "motor_stalled", message: "The pan motor stalled at 7.2°." }, faults: ["single_depth"], holdout: { poses: 7, foveaMrad: 0.052, widePx: 0.05 }, reading: reading(1.9, { "wide.f": 12, "L.d": 9, "R.d": 9, "L.z": 6, "R.z": 6, "L.f": 9, "R.f": 9 }) }, { placement: { index: 2, of: 3 }, pose: { index: 19, of: 50 }, visit: { index: 1, of: 5 }, coverage: coverage(68) });
+const PARTIAL_RUN = finished({ placements: 1, poses: 68, visits: 336, ended: { code: "motor_stalled", message: "The pan motor stalled at 7.2°." }, faults: ["single_depth"], holdout: { poses: 7, visits: 0, foveaMrad: 0.052, widePx: 0.05 }, reading: reading(1.9, { "wide.f": 12, "L.d": 9, "R.d": 9, "L.z": 6, "R.z": 6, "L.f": 9, "R.f": 9 }) }, { placement: { index: 2, of: 3 }, pose: { index: 19, of: 50 }, visit: { index: 1, of: 5 }, coverage: coverage(68) });
 
 export const STATES: Record<string, RigState> = {
   "Idle, no display": state({ canvas: CANVAS["Page, waiting"]!, platform: NO_PLATFORM, blocked: { code: "no_display", message: "No TeleCanvas display is connected." } }),
@@ -115,18 +124,31 @@ export const STATES: Record<string, RigState> = {
   "Solving": state({ canvas: READY, run: { ...DONE, phase: "solving", result: null } }),
   "Result, held": state({ canvas: READY, run: finished({ faults: ["halves_disagree"], reading: reading(1, UNSURE, { apart: ["R.d"], residual: 1.71 }) }), apply: applied({ held: HELD }) }),
   "Result, all pinned": state({ canvas: READY, run: DONE, apply: applied() }),
-  "Result, baseline kept": state({ canvas: UNCALIBRATED, run: { ...DONE, scale: "baseline", warnings: ["uncalibrated"], result: { ...RESULT, faults: ["scale_assumed"] } }, apply: { ...applied(), changes: applied().changes.map(c => (c.name === "baseline" ? { ...c, to: c.from } : c)) } }),
-  "Result, worse than saved": state({ canvas: READY, run: finished({ holdout: { poses: 13, foveaMrad: 0.62, widePx: 0.71 } }), apply: applied({ fault: { code: "worse_than_saved", message: "The calibration in force points better at the poses the solve did not see." },
+  "Result, baseline kept": state({ canvas: UNCALIBRATED, run: { ...DONE, scale: "baseline", warnings: ["uncalibrated"], result: { ...RESULT, faults: ["scale_assumed"], reading: atBaseline(RESULT.reading) } }, apply: { ...applied(), changes: applied().changes.map(c => (c.name === "baseline" ? { ...c, to: c.from } : c)) } }),
+  "Result, worse than saved": state({ canvas: READY, run: finished({ holdout: { poses: 13, visits: 0, foveaMrad: 0.62, widePx: 0.71 } }), apply: applied({ fault: { code: "worse_than_saved", message: "The calibration in force points better at the poses the solve did not see." },
     changes: applied().changes.map(c => (c.name === "L.pointing" ? { ...c, from: 0.00031, to: 0.00094 } : c)) }) }),
-  "Nothing pinned": state({ canvas: READY, platform: NO_PLATFORM, run: finished({ placements: 1, poses: 1, visits: 14, ended: { code: "stopped", message: "The run was stopped." }, faults: ["no_platform", "single_depth", "scale_assumed"], holdout: { poses: 0, foveaMrad: null, widePx: null }, reading: reading(28, {}, { without: RIG_ONLY }) }, { platform: false, scale: "baseline", placement: { index: 1, of: 6 }, pose: { index: 1, of: 1 }, visit: { index: 14, of: 25 }, coverage: coverage(1) }),
+  "Nothing pinned": state({ canvas: READY, platform: NO_PLATFORM, run: finished({ placements: 1, poses: 1, visits: 14, ended: { code: "stopped", message: "The run was stopped." }, faults: ["no_platform", "single_depth", "scale_assumed"], holdout: { poses: 0, visits: 0, foveaMrad: null, widePx: null }, reading: reading(28, {}, { without: RIG_ONLY }) }, { platform: false, scale: "baseline", placement: { index: 1, of: 6 }, pose: { index: 1, of: 1 }, visit: { index: 14, of: 25 }, coverage: coverage(1) }),
     apply: applied({ held: TRUTH.map(([n]) => n).filter(n => /^(wide|L|R)\./.test(n)), mirrorDynamics: "none", changes: applied().changes.map(c => (c.name.endsWith("pointing") ? { ...c, from: null, to: null } : c)) }) }),
   "Start pressed over a result": state({ canvas: READY, run: DONE, apply: applied(), press: "Start" }),
   "Saved": state(wrote()),
   "Saved, controller pending": state({ ...wrote({ controller: "pending" }), pendingWrites: 4 }),
-  "Saved, controller refused": state(wrote({ controller: "local" })),
+  "Saved, controller refused": state(wrote(REFUSED)),
   "Revert pressed once": state({ ...wrote(), press: "Revert" }),
-  "Reverted": state({ canvas: READY, run: DONE, apply: applied(), saved: { ...SAVED, action: "reverted", mirrorDynamics: "current", revertable: false } }),
-  "Restarted after a save": state({ canvas: READY, saved: { ...SAVED, controller: "pending" }, pendingWrites: 4 }),
+  "Reverted": state(reverted()),
+  "Reverted, controller pending": state({ ...reverted({ controller: "pending" }), pendingWrites: 4 }),
+  "Reverted, controller refused": state({ ...reverted(REFUSED), pendingWrites: 4 }),
+  "Restarted after a save": state({ canvas: READY, saved: SAVED }),
+  "Restarted, controller pending": state({ canvas: READY, saved: { ...SAVED, controller: "pending" }, pendingWrites: 4 }),
+  "Restarted, controller refused": state({ canvas: READY, saved: { ...SAVED, ...REFUSED }, pendingWrites: 4 }),
+  "Restarted, no controller": state({ canvas: READY, saved: { ...SAVED, controller: "local", refusal: NOT_CONNECTED, held: NOT_CONNECTED } }),
+  "Revert withdrawn": state(wrote({ held: { code: "changed_since", message: "Calibrated or edited since: wide lens, baseline." } })),
+  "Result, diverged": state({ canvas: READY, run: finished({ faults: ["solve_diverged"], reading: reading(4, {}, { residual: 8.4 }), holdout: { poses: 13, visits: 0, foveaMrad: 4.1, widePx: 3.7 } }), apply: applied({ held: HELD, fault: DIVERGED, changes: applied().changes.map(c => (c.name.endsWith("pointing") ? { ...c, to: 0.0041 } : c)) }) }),
+  "Result, unjudged": state({ canvas: READY, platform: NO_PLATFORM, run: finished({ placements: 6, poses: 6, visits: 60, skipped: {}, faults: ["no_platform"], holdout: { poses: 0, visits: 12, foveaMrad: 0.041, widePx: null }, reading: reading(1.6, {}, { without: RIG_ONLY }) }, { platform: false, placement: { index: 6, of: 6 }, pose: { index: 1, of: 1 }, faults: {} }),
+    apply: applied({ fault: { code: "not_judged", message: "No picture near 3 m was left to compare the calibrations by." }, changes: applied().changes.map(c => (c.name.endsWith("pointing") ? { ...c, from: null, to: null } : c)) }) }),
+  "Already applied": state({ ...wrote(), refused: { code: "already_applied", message: "This result is already saved." } }),
+  "Continue refused": state({ run: { ...CAPTURING, ...WAITING, next: "move_display" }, seen: { ...NONE_SEEN, C: SEEN.C }, refused: { code: "timeout", message: "The session did not answer within 5 s." } }),
+  "Waiting, tilt the display": state({ canvas: UNCALIBRATED, platform: NO_PLATFORM, run: { ...ALONE, phase: "waiting", placement: { index: 2, of: 6 }, visit: { index: 10, of: 10 }, next: "tilt_display" }, seen: { ...NONE_SEEN, C: SEEN.C } }),
+  "Waiting, display covered": state({ canvas: { ...FULL, canvas: covered }, run: { ...CAPTURING, ...WAITING, next: "move_display" } }),
   "Apply refused": state({ canvas: READY, run: DONE, apply: applied({ fault: { code: "baseline_changed", message: "The stored baseline changed after the run began." } }), refused: { code: "baseline_changed", message: "The stored baseline changed after the run began." } }),
 };
 

@@ -8,10 +8,10 @@
 // the solver thread, and publishes what it reports.
 // spec: docs/spec/application/calibrate-rig.md
 
-import { dirname } from "node:path";
 import type { Point2d } from "core/Geometry";
 import { ConnectorError, connectorError, TARGET_PROVIDER } from "@lib/connector/types";
 import { resolveBaseline } from "@lib/calibration-data";
+import { EXTRINSIC_STORE, INTRINSIC_STORE } from "@lib/calibration-records";
 import { EYES, type Eye } from "@lib/eyes";
 import type { StatusView } from "@lib/motion-status";
 import type { CalibratedTriple } from "@orchestrator/calibration";
@@ -21,11 +21,12 @@ import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestr
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import type { ServerSession } from "@orchestrator/runtime";
 import { findPlatform } from "@orchestrator/platform-link";
+import { subscribe, subscribeDirectory } from "@orchestrator/store-hub";
 import { newSaveFolder } from "@orchestrator/save-directory";
 import { hostNowNs } from "@orchestrator/time-align";
 import { openTriple } from "@orchestrator/triple-app";
 import { until } from "@orchestrator/until";
-import { applicationOf, baselineOf, savedRunOf, type RigApplication, type RunBaseline } from "./apply";
+import { applicationOf, baselineOf, controllerMark, resend, savedRunOf, type RigApplication, type RunBaseline } from "./apply";
 import { createCaptureSequence, type CaptureRig } from "./capture-sequence";
 import { calibrateRig, NO_PLATFORM, NONE_SEEN, type RigFault, type RigPlatform, type RigRun, type RigSeen, type Role } from "./contract";
 import { createDetectorFeed, type DetectorFeed } from "./detector-feed";
@@ -82,24 +83,29 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
 
     let seen: RigSeen = NONE_SEEN;
     let application: RigApplication | null = null, writing = false, compared: RigRun["result"] = null, baseline: RunBaseline | null = null;
-    let saved: Awaited<ReturnType<typeof savedRunOf>> = null;
+    let saved: Awaited<ReturnType<typeof savedRunOf>> = null, mark = "", lookUp = 0;
     /** Compares each solve with the saved calibration once. */
-    async function compare({ result, scale, evidence }: RigRun): Promise<void> {
+    async function compare({ result, scale }: RigRun, reverted = false): Promise<void> {
       if (result === compared) return;
       compared = result;
       application = null;
       s.telemetry({ apply: null });
       const { solution } = sequence;
-      if (!result || !solution || !scale || !triple || !baseline || !evidence) return;
-      const next = await applicationOf(solution, scale, triple, { baseline, folder: dirname(evidence.path) });
+      if (!result || !solution || !scale || !triple || !baseline) return;
+      const next = await applicationOf(solution, scale, triple, baseline, reverted);
       if (compared !== result) return;
       application = next;
       s.telemetry({ apply: next.view });
     }
     async function lookUpSaved(): Promise<void> {
-      saved = triple && await savedRunOf(triple);
+      mark = controllerMark();
+      const nth = ++lookUp, found = triple && await savedRunOf(triple);
+      if (nth !== lookUp) return;
+      saved = found;
       judge();
     }
+    /** Anything stored anew may be what the last run wrote. */
+    const storedAnew = () => { if (!writing) lookUpSaved().catch(error => s.fail(`The last saved run cannot be read: ${connectorError(error).message}`)); };
     /** One write at a time, never beside a run. */
     async function changeCalibration(write: () => Promise<void>): Promise<void> {
       if (sequence.active || writing) throw new ConnectorError("busy", "A run is in progress.");
@@ -214,12 +220,18 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
       scope.defer(() => { session = null; aimed = null; });
       scope.defer(s.connectors.onPeers(judge));
       // Readiness follows the controller; a halt ends at the first look after the output is back.
-      const timer = setInterval(() => { if (!sequence.active) session?.steerable(); judge(); }, 200);
+      const timer = setInterval(() => {
+        if (!sequence.active) session?.steerable();
+        judge();
+        if (mark !== controllerMark()) storedAnew();
+      }, 200);
       scope.defer(() => clearInterval(timer));
       scope.defer(() => sequence.stop("The app closed.", false));
       judge();
       scope.defer(() => { saved = null; });
-      await lookUpSaved().catch(error => s.fail(`The last saved run cannot be read: ${connectorError(error).message}`));
+      scope.defer(subscribe(t.configPath, storedAnew));
+      for (const store of [EXTRINSIC_STORE, INTRINSIC_STORE]) scope.defer(subscribeDirectory(store, storedAnew));
+      storedAnew();
     }
 
     return {
@@ -243,14 +255,16 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
         }),
         revert: () => changeCalibration(async () => {
           if (!saved) throw new ConnectorError("nothing_saved", "There is no earlier calibration to go back to.");
+          const own = !!application && (application.view.saved || application.view.reverted);
           await saved.revert();
           compared = null;
-          await compare(sequence.state);
+          await compare(sequence.state, own);
         }),
+        resend: () => changeCalibration(() => resend(triple!)),
       },
       moves: ["start"],
       expose(_state, telemetry) {
-        // `apply` and `revert` change how every app steers, so only the app itself offers them.
+        // `apply`, `revert` and `resend` change how every app steers, so only the app itself offers them.
         return {
           start: telemetry.ready ? telemetry.blocked?.message ?? null : "The app is not ready.",
           stop: null,

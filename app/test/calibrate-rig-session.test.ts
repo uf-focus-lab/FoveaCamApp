@@ -37,6 +37,8 @@ vi.mock("@orchestrator/store-hub", () => ({
   read: async (path: string | string[], fallback: unknown) => ctl.store.get([path].flat().join("/")) ?? fallback,
   write: async (path: string | string[], value: unknown) => void ctl.store.set([path].flat().join("/"), value),
   list: async () => [],
+  subscribe: () => () => {},
+  subscribeDirectory: () => () => {},
 }));
 // What the comparison and the write do has its own test; here only when they may run.
 vi.mock("@modules/calibrate-rig/apply", async (orig) => ({
@@ -122,14 +124,14 @@ describe("the calibrate-rig session", () => {
     await vi.waitFor(() => expect(h.tele.ready).toBe(true));
     expect(h.listed()).toMatchObject({ start: { unavailable: null, moves: true }, stop: { unavailable: null }, nextPlacement: { unavailable: expect.any(String) }, status: { unavailable: null } });
     const result = await h.call("start", { placements: 1 });
-    expect(result).toMatchObject({ poses: 1, visits: 10, ended: null, faults: ["no_platform", "single_depth"] });
+    expect(result).toMatchObject({ poses: 1, visits: 10, ended: null, faults: expect.arrayContaining(["no_platform", "single_depth"]), holdout: { poses: 0, visits: 2 } });
     expect(h.sent.length).toBeGreaterThanOrEqual(6);
     expect(h.cameras.L).toMatchObject({ exposure: 8_000, exposure_auto: "Continuous", frame_rate: 40, gain: 5, gain_auto: "Continuous" });
     expect(recordedCameraSettings("L")).toBeUndefined();
     // One facing display does not tell the lens from the distance.
     await vi.waitFor(() => expect(h.tele.apply).toMatchObject({ saved: false, held: expect.arrayContaining(["wide.f"]) }));
     expect((h.tele.seen as { C: number[] }).C.length).toBe(2 * (h.tele.run as RigRun).dots.C!);
-    for (const own of ["apply", "revert"]) expect(h.listed()).not.toHaveProperty(own);
+    for (const own of ["apply", "revert", "resend"]) expect(h.listed()).not.toHaveProperty(own);
     const { evidence } = await h.call("status") as RigRun;
     const lines = gunzipSync(readFileSync(evidence!.path)).toString().trim().split("\n").map(line => JSON.parse(line));
     expect(evidence!.bytes).toBe(readFileSync(evidence!.path).length);
@@ -143,6 +145,7 @@ describe("the calibrate-rig session", () => {
     await vi.waitFor(() => expect(h.run().phase).not.toBe("idle"));
     await expect(h.call("apply")).rejects.toThrow("in progress");
     await expect(h.call("revert")).rejects.toThrow("in progress");
+    await expect(h.call("resend")).rejects.toThrow("in progress");
     await run;
     await vi.waitFor(() => expect(h.tele.apply).not.toBeNull());
 

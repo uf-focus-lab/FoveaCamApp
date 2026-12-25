@@ -8,13 +8,14 @@ import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import { slotOf } from "@lib/calibration-codec";
 import { rawSteering } from "@lib/motion-calibration";
 import { driftBetween, withoutDrift, type EyeDrifts, type PointingDrift } from "@lib/pointing-drift";
 import { foveaPixelOffset } from "@lib/fovea-angle";
 import { read, update } from "@orchestrator/store-hub";
 import { activeRecord } from "@orchestrator/record-store";
 import { useCoordinateConversions, type ExtrinsicConversions } from "@lib/coordinate-conversions";
-import { saveToController, type ControllerResult } from "@orchestrator/controller-calibration";
+import { boundRecordsFor, saveToController, type ControllerResult } from "@orchestrator/controller-calibration";
 import type { SteeringFitInput } from "@lib/controller-calibration";
 import { report } from "@orchestrator/diagnostics";
 import { modelledAngles, motionNode, type MotionLease } from "@orchestrator/motion-node";
@@ -50,16 +51,24 @@ function steeringFit(c: ExtrinsicConversions): SteeringFitInput | null {
   return coefficients(c.A2V) && coefficients(c.V2A) && coefficients(c.A2H) ? (c as unknown as SteeringFitInput) : null;
 }
 
+/** The steering records the drift was measured on. `hosts`: they are the ones the host keeps. */
+async function steeringInForce({ leases: { L, C, R } }: CalibratedTriple): Promise<{ ids: Record<Eye, string | undefined>; hosts: boolean }> {
+  const bound = await boundRecordsFor({ L: L.camera.serial, C: C.camera.serial, R: R.camera.serial }).catch(() => null);
+  const [l, r] = await Promise.all([L, R].map(async ({ camera }) => (await activeRecord("extrinsic", camera))?.id));
+  const ids = { L: bound?.get(slotOf("steering", "L"))?.header.id ?? l, R: bound?.get(slotOf("steering", "R"))?.header.id ?? r };
+  return { ids, hosts: (!l || l === ids.L) && (!r || r === ids.R) };
+}
+
 /** Stores both eyes' steering with the saved drift on the controller; the
  *  triple config stays the local copy. */
-async function saveDriftToController(triple: CalibratedTriple, drift: EyeDrifts): Promise<void> {
+async function saveDriftToController(triple: CalibratedTriple, ids: Record<Eye, string | undefined>, drift: EyeDrifts): Promise<void> {
   const results: ControllerResult[] = [];
   for (const role of ["L", "R"] as const) {
     const camera = triple.leases[role].camera;
     const conversions = role === "L" ? triple.inputs.LE : triple.inputs.RE;
     const fit = steeringFit(conversions);
-    const id = (await activeRecord("extrinsic", camera))?.id;
-    if (!fit || !id) throw new Error(`no local extrinsic record for ${role}`);
+    const id = ids[role];
+    if (!fit || !id) throw new Error(`no extrinsic record for ${role}`);
     results.push({
       kind: "steering",
       role,
@@ -221,11 +230,15 @@ export default function calibrateDriftSession(
     }
 
     async function storeDrift(t: CalibratedTriple, next: EyeDrifts, applied = false): Promise<void> {
-      await update(t.configPath, { drift_l: next.L, drift_r: next.R });
+      const { ids, hosts } = await steeringInForce(t);
+      // The host's drift goes with the host's steering; measured on another, it goes to the controller alone.
+      if (hosts) await update(t.configPath, { drift_l: next.L, drift_r: next.R });
+      await saveDriftToController(t, ids, next).catch((error) => {
+        const { message } = error as Error;
+        if (!hosts) throw new ConnectorError("not_saved", `The controller did not take the drift: ${message}`);
+        report("calibrate-drift", `Saved locally; controller copy not written: ${message}`, "warning");
+      });
       saved = next;
-      await saveDriftToController(t, saved).catch((error) =>
-        report("calibrate-drift", `Saved locally; controller copy not written: ${(error as Error)?.message ?? error}`, "warning"),
-      );
       s.telemetry({ saved });
       selfCalibration.savedChanged(saved, applied);
     }

@@ -25,7 +25,7 @@ import { STATUS_TONE } from "@src/ui/status";
 import "@src/ui/native-controls.css";
 import CoverageMap from "./CoverageMap.vue";
 import { MAX_PLACEMENTS, type RigApply, type RigFault, type RigPlatform, type RigRun, type RigSaved, type RigSeen } from "./contract";
-import { changeRows, checkOf, chips, countOf, doing, dotPath, fitOf, PINNED_AT, pinnedOf, platformOf, quantityRows, saveMark, saveOf, scaleOf, startBlock, steps } from "./view";
+import { changeRows, checkOf, chips, countOf, displayFault, doing, dotPath, fitOf, PINNED_AT, pinnedOf, platformOf, quantityRows, saveMark, saveOf, scaleOf, startBlock, steps, undoOf } from "./view";
 
 const props = defineProps<{
   telemetry: { blocked: RigFault | null; motion_status: StatusView | null; platform: RigPlatform; run: RigRun; seen: RigSeen; apply: RigApply | null; saved: RigSaved | null };
@@ -33,10 +33,10 @@ const props = defineProps<{
   display: { target: TeleCanvasTarget; host: TeleCanvasStatus; canvas: CanvasStatus; connector: ConnectorState; showing: boolean };
   /** The last button press failed. */
   refused: RigFault | null;
-  pending: "start" | "stop" | "next" | "apply" | "revert" | null;
+  pending: "start" | "stop" | "next" | "apply" | "revert" | "resend" | null;
   pendingWrites: number;
 }>();
-const emit = defineEmits<{ start: []; stop: []; next: []; apply: []; revert: []; panel: [size: Size | null]; showTarget: []; clearTarget: [] }>();
+const emit = defineEmits<{ start: []; stop: []; next: []; apply: []; revert: []; resend: []; panel: [size: Size | null]; showTarget: []; clearTarget: [] }>();
 /** 0 = the session's own choice. */
 const placements = defineModel<number>("placements", { required: true });
 
@@ -66,7 +66,11 @@ const columns = computed(() => ROLES.map(role => {
 
 const changes = computed(() => changeRows(props.telemetry.apply, props.telemetry.saved));
 const save = computed(() => saveOf(props.telemetry));
+const undo = computed(() => undoOf(props.telemetry));
 const mark = computed(() => saveMark(props.telemetry));
+/** The display can be seen and the mirrors can move. */
+const clear = computed(() => run.value.phase === "waiting" && !run.value.halted && !displayFault(props.display.canvas));
+const owed = computed(() => save.value.action === "resend" || props.telemetry.saved?.controller === "pending");
 
 /** What loses something takes a second press. */
 const { armed, press } = useArmed();
@@ -78,10 +82,11 @@ function startOrStop() {
   if (running.value) emit("stop");
   else if (press("start", unsaved.value)) emit("start");
 }
-function applyOrRevert() {
-  if (save.value.action === "apply") emit("apply");
-  else if (press("revert", true)) emit("revert");
+function applyOrResend() {
+  if (save.value.action === "resend") emit("resend");
+  else emit("apply");
 }
+const revert = () => { if (press("revert", true)) emit("revert"); };
 
 const cells = reactive<{ [role: string]: { width: number; height: number } }>({});
 const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(entries => {
@@ -99,10 +104,10 @@ function fit(role: string) {
   <section class="rig-panel ui-controls native-controls" aria-label="Rig calibration">
     <header class="bar">
       <!-- One button for both, so that the keyboard focus stays on it. -->
-      <UiButton class="run" :class="{ active: running, armed: !running && armed === 'start' }" :icon="running ? 'stop' : 'play'" :variant="!running && !blocked && !telemetry.apply ? 'primary' : 'default'"
+      <UiButton class="run" :class="{ active: running, armed: !running && armed === 'start' }" :icon="running ? 'stop' : 'play'" :variant="!running && !blocked && !telemetry.apply && !owed ? 'primary' : 'default'"
         :disabled="!running && !!blocked" :pending="pending === 'start' && !running || pending === 'stop'"
         :title="startTitle" @click="startOrStop">{{ running ? "Stop" : armed === "start" ? "Discard?" : "Start" }}</UiButton>
-      <UiButton class="run" icon="check" :variant="run.phase === 'waiting' ? 'primary' : 'default'" :disabled="run.phase !== 'waiting'" :pending="pending === 'next'"
+      <UiButton class="run" icon="check" :variant="clear ? 'primary' : 'default'" :disabled="run.phase !== 'waiting'" :pending="pending === 'next'"
         title="The display stands still in its new place" @click="emit('next')">{{ run.phase === "waiting" && run.repeat ? "Repeat" : "Continue" }}</UiButton>
       <span class="places" title="Places the display is put at"><UiIcon name="monitor" />×</span>
       <UiNumberField v-model="placements" class="placements" label="Placements" title="Places the display is put at" :min="1" :max="MAX_PLACEMENTS" :step="1" :digits="0"
@@ -123,7 +128,7 @@ function fit(role: string) {
       <span class="fact scale" :title="scale.title"><StateGlyph :state="scale.state" :title="scale.title" :size="12" />mm: {{ scale.label }}</span>
       <span v-for="f in facts" :key="f.name" class="fact" :class="[f.name, f.state]" :title="f.title"><StateGlyph :state="f.state" :title="f.title" :size="12" />{{ f.name }} {{ f.text }}</span>
       <span class="chips" :title="faults.map(f => `${f.code}: ${f.title}`).join('\n') || undefined">
-        <code v-for="chip in faults" :key="chip.code + chip.count" class="chip" :style="{ color: STATUS_TONE[chip.state] }" :title="chip.title"><StateGlyph :state="chip.state" :title="chip.title" :size="12" />{{ chip.code }}{{ chip.count === null ? "" : ` ×${chip.count}` }}</code>
+        <code v-for="chip in faults" :key="chip.code + chip.count" class="chip" :style="{ color: STATUS_TONE[chip.state] }" :title="chip.title"><StateGlyph :state="chip.state" :title="chip.title" :size="12" /><span class="clip">{{ chip.code }}</span><b v-if="chip.count !== null">×{{ chip.count }}</b></code>
       </span>
       <span class="evidence" :class="{ none: !run.evidence }" :title="run.evidence ? `${run.evidence.path}\n${(run.evidence.bytes / 1e6).toFixed(1)} MB` : 'Where the detections are written'">
         <bdi>{{ run.evidence?.path ?? "—" }}</bdi></span>
@@ -157,7 +162,7 @@ function fit(role: string) {
             <span class="value">{{ row.value }}</span>
             <span class="sigma">{{ row.sigma }}</span>
             <span class="unit">{{ row.unit }}</span>
-            <StateGlyph :class="{ unmarked: row.carried }" :state="row.state" :icon="row.verdict === 'inconsistent' ? 'reverse' : undefined" :title="row.title" :size="11" />
+            <StateGlyph :class="{ unmarked: row.carried }" :state="row.state" :icon="row.verdict === 'inconsistent' ? 'unlink' : undefined" :title="row.title" :size="11" />
           </div>
         </div>
       </article>
@@ -170,16 +175,18 @@ function fit(role: string) {
           <div v-for="row in changes" :key="row.name" class="change" :class="[row.use, row.state]" :title="row.title">
             <span class="label">{{ row.label }}</span>
             <span class="value from">{{ row.from }}</span>
-            <span class="arrow">{{ row.use === "writes" || row.use === "derived" ? "→" : "" }}</span>
-            <span class="value to">{{ row.to }}</span>
-            <StateGlyph :class="{ unmarked: row.use === 'derived' && row.state === 'idle' }" :state="row.state" :title="row.title" :size="11" />
+            <span class="arrow">{{ row.use === "writes" || row.use === "derived" ? "→" : row.use === "same" ? "=" : "" }}</span>
+            <span class="value to">{{ row.to }}<small v-if="row.name.endsWith('.pointing')"> {{ row.unit }}</small></span>
+            <StateGlyph :class="{ unmarked: row.state === 'idle' && (row.use === 'derived' || row.use === 'same') }" :state="row.state" :title="row.title" :size="11" />
           </div>
         </div>
         <div class="press">
-          <UiButton class="keep" :class="{ armed: save.action === 'revert' && armed === 'revert' }" :icon="save.action === 'revert' ? 'reset' : 'check'" :variant="save.block || save.action === 'revert' ? 'default' : 'primary'" :disabled="!!save.block"
-            :pending="pending === 'apply' || pending === 'revert'" :title="save.block ?? (armed === 'revert' ? `Press again to go back\n${save.title}` : save.title)" @click="applyOrRevert">{{ save.action === "revert" && armed === "revert" ? "Revert?" : save.label }}</UiButton>
-          <span class="outcome" :class="mark?.state" :title="mark?.title"><template v-if="mark"><StateGlyph :state="mark.state" :title="mark.title" :size="12" />{{ mark.label }}</template></span>
-          <PendingWrites :count="pendingWrites" />
+          <UiButton class="keep" :icon="save.action === 'resend' ? 'refresh' : 'check'" :variant="save.primary ? 'primary' : 'default'" :disabled="!!save.block"
+            :pending="pending === 'apply' || pending === 'resend'" :title="save.block ?? save.title" @click="applyOrResend">{{ save.label }}</UiButton>
+          <UiButton class="keep" :class="{ armed: armed === 'revert' }" icon="reset" :disabled="!!undo.block"
+            :pending="pending === 'revert'" :title="undo.block ?? (armed === 'revert' ? `Press again to go back\n${undo.title}` : undo.title)" @click="revert">{{ armed === "revert" ? "Revert?" : undo.label }}</UiButton>
+          <span class="marks"><span class="outcome" :class="mark?.state" :title="mark?.title"><template v-if="mark"><StateGlyph :state="mark.state" :title="mark.title" :size="12" />{{ mark.label }}</template></span>
+            <PendingWrites :count="pendingWrites" /></span>
         </div>
       </div>
     </footer>
@@ -198,7 +205,7 @@ code, .row, .change, .counts, dl, .tally { font-family: var(--ui-mono); }
 .places { flex: none; display: flex; align-items: center; gap: 3px; color: var(--text-muted); margin-inline-end: -3px; }
 .placements { flex: none; inline-size: 48px; }
 .bar > .now { flex: 1; min-inline-size: 0; display: flex; align-items: center; gap: 7px; margin-inline-start: 6px; white-space: nowrap; }
-.doing { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.doing { flex: none; max-inline-size: 100%; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .now.fault > .doing, .now.fault > .code { color: var(--danger-text); }
 .now.warning > .doing, .now.warning > .code { color: var(--warn); }
 .code { color: var(--text-dim); }
@@ -225,7 +232,8 @@ code, .row, .change, .counts, dl, .tally { font-family: var(--ui-mono); }
 .fact.warning { color: var(--warn); }
 .fault { color: var(--danger-text); }
 .chips { flex: 1 1 auto; min-inline-size: 0; display: flex; gap: 10px; overflow: hidden; }
-.chip { flex: none; display: inline-flex; align-items: center; gap: 3px; }
+.chip { flex: 0 1 auto; min-inline-size: 10ch; display: inline-flex; align-items: center; gap: 3px; }
+.chip b { flex: none; font-weight: inherit; }
 .evidence { flex: 0 1000 190px; min-inline-size: 60px; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: end; }
 .evidence.none { color: var(--text-faint); }
 
@@ -237,7 +245,7 @@ article + article { border-inline-start: 1px solid var(--border); }
 .dots.halo { stroke: #000; stroke-width: 5px; opacity: .6; }
 .strip { display: flex; gap: 8px; padding: 4px 8px; border-block-start: 2px solid var(--role); overflow: hidden; }
 dl { flex: 1; min-inline-size: 0; }
-dl div { display: flex; gap: 6px; line-height: 13.5px; }
+dl div { display: flex; gap: 6px; block-size: 13.5px; line-height: 13.5px; }
 dt { inline-size: 5ch; color: var(--text-dim); }
 .name dt { color: var(--role); font-weight: 700; }
 dd { white-space: nowrap; display: flex; align-items: center; gap: 3px; font-size: 11px; }
@@ -247,6 +255,7 @@ small { color: var(--text-dim); font-size: inherit; }
 .row { display: grid; grid-template-columns: 10px 8ch minmax(16px, 1fr) 8ch 7ch 6ch 11px; align-items: center; gap: 5px; block-size: 14px; font-size: 11px; line-height: 14px; white-space: nowrap; }
 .label { color: var(--text-muted); overflow: hidden; }
 .value, .sigma { text-align: end; }
+.value > small { margin-inline-start: .5ch; }
 .sigma, .unit { color: var(--text-dim); }
 .row.weak .value, .row.inconsistent .value, .row.unobservable .value, .row.none .value { color: var(--text-dim); }
 .mark { display: grid; color: var(--warn); }
@@ -269,6 +278,7 @@ footer > * { padding: 4px 8px; min-inline-size: 0; }
 .change.held .to { text-decoration: line-through; text-decoration-color: var(--text-faint); }
 .press { flex: none; inline-size: 92px; display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
 .keep { justify-content: start; }
+.marks { display: flex; align-items: center; justify-content: space-between; block-size: 16px; }
 .outcome { display: flex; align-items: center; gap: 4px; block-size: 16px; white-space: nowrap; }
 .outcome.warning { color: var(--warn); }
 
@@ -292,6 +302,7 @@ footer > * { padding: 4px 8px; min-inline-size: 0; }
   footer > * { padding-block: 3px; }
   .changes { grid-template-rows: repeat(8, 13px); }
   .change { line-height: 13px; }
+  .change small { display: none; }
   .save { gap: 5px; padding-inline: 6px; }
   .evidence { flex: 1 1 60px; }
   .row { grid-template-columns: 10px 8ch minmax(12px, 1fr) 7ch 7ch 6ch 11px; gap: 3px; font-size: 10px; }

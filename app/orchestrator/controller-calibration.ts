@@ -46,6 +46,7 @@ import { cameraConfigPath, listCameraInfo } from "./camera.js";
 import { list, read, write } from "./store-hub.js";
 import { EXTRINSIC_STORE, INTRINSIC_STORE, isRecordId } from "@lib/calibration-records";
 import { MIRROR_DYNAMICS_STORE } from "@lib/mirror-dynamics";
+import { finishCommit } from "@lib/store-commit";
 
 export const HOST_COPY_STORE = "controller-records";
 export const PENDING_STORE = "controller-pending";
@@ -54,7 +55,10 @@ export const PENDING_STORE = "controller-pending";
 export const storeHubHostCopy: HostCopy = {
   load: async controller => ({ ...(await read<Record<string, string>>([HOST_COPY_STORE, controller], {})) }),
   save: (controller, records) => write([HOST_COPY_STORE, controller], records),
-  loadPending: controller => read<PendingWrites | null>([PENDING_STORE, controller], null),
+  async loadPending(controller) {
+    await finishCommit({ read, write });
+    return read<PendingWrites | null>([PENDING_STORE, controller], null);
+  },
   savePending: (controller, writes) => write([PENDING_STORE, controller], writes),
 };
 
@@ -170,12 +174,7 @@ export async function saveToController(
   store: ControllerStore | null = activeControllerStore(),
 ): Promise<"saved" | "pending"> {
   if (!store) throw new Error("No controller connected");
-  return storeOnController(await Promise.all(results.map(controllerRecord)), store);
-}
-
-/** The same for records already made. */
-export async function storeOnController(records: RecordInput[], store: ControllerStore | null = activeControllerStore()): Promise<"saved" | "pending"> {
-  if (!store) throw new Error("No controller connected");
+  const records = await Promise.all(results.map(controllerRecord));
   const serials: Partial<Record<CameraRole, number>> = {};
   for (const r of records) if (r.subject !== "rig" && r.cameraSerial) serials[r.subject] = r.cameraSerial;
   return store.saveOrDefer(records, serials);

@@ -1,6 +1,6 @@
 <!-- The calibration run over the calibrate-rig session. -->
 <script setup lang="ts">
-import { computed, ref, shallowRef } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 import { useAppConfig } from "@lib/config";
 import { connectorError } from "@lib/connector/types";
 import { useSession, usePipeFrame } from "@lib/orchestrator/client";
@@ -26,7 +26,7 @@ const pendingWrites = usePendingWrites();
 
 const placements = ref(0);
 const refused = shallowRef<RigFault | null>(null);
-const pending = ref<"start" | "stop" | "next" | "apply" | "revert" | null>(null);
+const pending = ref<"start" | "stop" | "next" | "apply" | "revert" | "resend" | null>(null);
 async function attempt(name: NonNullable<typeof pending.value>, call: () => Promise<unknown>) {
   refused.value = null;
   pending.value = name;
@@ -40,12 +40,14 @@ async function attempt(name: NonNullable<typeof pending.value>, call: () => Prom
     if (pending.value === name) pending.value = null;
   }
 }
+// A refusal is about the step that was pressed for.
+watch(() => [telemetry.run.phase, telemetry.run.placement.index].join(), () => { refused.value = null; });
 const start = () => attempt("start", () => session.call("start", placements.value ? { placements: placements.value } : {}, { expected: ["stopped"] }));
 </script>
 
 <template>
   <RigPanel v-model:placements="placements" :telemetry="telemetry" :streams="streams" :display="display" :refused="refused" :pending="pending" :pending-writes="pendingWrites"
     @start="start" @stop="attempt('stop', () => session.call('stop', undefined))" @next="attempt('next', () => session.call('nextPlacement', undefined))"
-    @apply="attempt('apply', () => session.call('apply', undefined))" @revert="attempt('revert', () => session.call('revert', undefined))"
+    @apply="attempt('apply', () => session.call('apply', undefined))" @revert="attempt('revert', () => session.call('revert', undefined))" @resend="attempt('resend', () => session.call('resend', undefined))"
     @panel="setPanel" @show-target="command(TARGET_SHOW)" @clear-target="command(TARGET_CLEAR)" />
 </template>

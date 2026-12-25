@@ -123,18 +123,18 @@ session compares the result with the calibration in force and publishes `telemet
 
 - **Pinned.** Every quantity with a tolerance in the lens and the eyes must be pinned, and the baseline too when the display or a board gave the millimetres; `held` names the others.
 - **Baseline.** With `scale` `baseline` the one written is the one the run was captured with, unchanged. It is never read again at the press.
-- **Better.** The new records may not point worse than the calibration in force at the poses the solve did not see, for either eye, by more than 0.2 mrad, the tolerance of an eye's attitude. Only the placement nearest 3 m is judged, for records are made for that depth. A run without such poses is not judged.
-- **Refusals.** `nothing_solved`, `busy` during a run or another write, `solve_diverged`, `not_pinned`, `worse_than_saved`, `baseline_changed` when the stored baseline, on this computer or the controller, is not the one the run began with, and `already_applied`.
+- **Judged.** Every run that could be applied is judged on pictures its solve did not see: one pose in seven, and in a placement whose held-out poses show an eye nothing, one of that eye's mirror visits. The new records may not point worse than the calibration in force, for either eye, by more than 0.2 mrad, the tolerance of an eye's attitude. Records are made for 3 m, so the placement nearest to it is judged, with any other within 10 % of its depth, and none more than a factor of 1.5 away; without a picture to judge an eye by, `not_judged` refuses the write. Only a rig without a saved lens is not judged. `<eye>.pointing` gives both numbers.
+- **Refusals.** `nothing_solved`, `busy` during a run or another write, `solve_diverged`, `not_pinned`, `not_judged`, `worse_than_saved`, `baseline_changed` when the stored baseline, on this computer or the controller, is not the one the run began with, and `already_applied`.
 - **Records.** The lens is an Intrinsic record; each eye is an Extrinsic record of a 13 × 13 grid over ±150 V of a marker facing the rig at 3 m, computed from the solved model. All are [marked `computed`](./calibration.md#calibration-records).
 - **Reset.** Drift returns to zero, roll included: the new steering contains it. Settle time, zoom override, delays and the other rig values stay.
-- **Mirror Dynamics.** A host profile names the steering it was measured with and reads as stale with another. The controller's Mirror slots leave the binding in the same write that changes the steering.
-- **One write.** The host's documents are [one commit](../orchestration/store.md#commit): a crash leaves the old set, or the new one at the next load. The controller's records follow, [now or once the output is off](../orchestration/calibration-store.md#writers).
-- **`saved.controller`** is `saved`, `pending`, or `local` when the controller did not take the set. After `local` its older set goes first in every app until `apply`, pressed again, sends the same records.
+- **Mirror Dynamics.** Nothing is written: the controller's Mirror records stay bound and in use, and the drive mode with them. The window marks them `stale`. A host profile names the steering it was measured with and reads as stale with another.
+- **One write.** The host's documents, the snapshot for [Revert](#revert) and the records owed to the controller are [one commit](../orchestration/store.md#commit): a crash leaves the old set, or the new one at the next load. Once its journal is written the run counts as applied; another press completes that write and starts no new one.
+- **`saved.controller`** is `saved`, `pending` until the mirror output is off, or `local` when the controller refused or is not connected (`refusal`). A set owed to the controller [counts as stored](../orchestration/calibration-store.md#loading-order): every app uses it, also after a restart. `resend` sends it again; a newer Apply or Revert replaces what waits.
 
 ### Carried, not judged {#carried}
 
 These have a prior but no limit of their own. They are small, and what they do to the pointing is covered by the check
-at the poses the solve did not see. They are part of what is written, and the window lists them as `carried`.
+at the pictures the solve did not see. They are part of what is written, and the window lists them as `carried`.
 
 | Of each eye | |
 | --- | --- |
@@ -147,29 +147,27 @@ The seven terms of the display's shape are neither judged nor written.
 
 ### Revert {#revert}
 
-Before it writes anything Apply puts `previous-calibration.json` beside the run's evidence: the lens and eye records in
-use, the triple's configuration, and the controller's records as last read, in the format of a rig export
-(`fovea-device-config@1`) with a `controller` list. `revert` writes it back the way Apply wrote.
+The commit of an Apply holds a snapshot of what it replaces in the store, `["calibration-previous", <run>]`: the lens and
+eye records in use, the triple's configuration, and the controller's Steering, Camera C and Rig records as text. It is
+written once for each Apply and never replaced. `revert` writes it back the way Apply wrote.
 
-- **Restores** the lens, both eyes, the drift with its roll, the baseline and Mirror Dynamics, on this computer and on the controller; whichever went first before goes first again.
-- **Offered** also after a restart, while the applied set is still the one in force and the file exists. A later calibration withdraws it.
-- **Cannot** go back further than the last Apply, bring back a set without the run's folder, or restore an incomplete controller set as incomplete: the controller then gets a complete one, equal to what was in force.
+- **Offered** only while everything Apply wrote is still exactly what is stored: the three records, the drift with its roll, the baseline, and the controller's records, waiting ones included. Any difference withdraws it with `changed_since`, which names what differs; `saved.held` is checked again at the press. It is also withheld with `no_controller` while the controller is not connected.
+- **Restores** the lens, both eyes, the drift with its roll and the baseline, on this computer and on the controller. The mark of the mirrors returns to what it was, unless they were measured since.
+- **Cannot** go back further than the last Apply, or restore an incomplete controller set as incomplete: the controller then gets a complete one, equal to what was in force.
 - The run's records stay in the store without a camera. Other settings changed since stay.
-
-A controller record has no [drift roll](./calibration.md#drift-storage). While the outcome is `local`, the older set of the controller is used without it.
 
 ## The window {#the-window}
 
 One screen that never changes its layout between states; `node scripts/preview-calibrate-rig.mjs` shows every state.
 
-- **Next action.** One phrase with its state and the fault code verbatim: what runs, or what the operator does. The distance asked for is the one of 1.5 m and 3 m that the last placement was not at.
+- **Next action.** One phrase with its state and the fault code verbatim: what runs, or what the operator does. The distance asked for is the one of 1.5 m and 3 m that the last placement was not at. Every refusal names its way on; a press that failed puts `Refused` before the phrase. What is owed to the controller comes before Start, also after a restart.
 - **Start** is also blocked while no page shows the canvas, every page is hidden, or the page's own controls cover it. Display warnings such as `display_scaled` stop nothing. Over an unsaved result it takes a second press.
-- **Progress.** One segment for each placement; one that gave no pose is hatched, and **Continue** reads **Repeat**.
+- **Progress.** One segment for each placement; one that gave no pose is hatched, and **Continue** reads **Repeat**. Continue is only highlighted while the display is clear and the mirror output on.
 - **Facts.** Platform or "no platform", what sets the millimetres, every fault code with its count, the evidence path. `fit` warns above 1.5 σ, `check` above 0.2 mrad or 0.6 px, which is 0.2 mrad in the wide picture.
 - **Cameras.** The live view from the camera's existing pipe with the dots of its last picture (`telemetry.seen`, sent once per picture, never per frame), the coverage map, dots, exposure and bloom.
 - **Quantities.** 14 rows for each camera and one for the terms without a limit; the wide camera's hold the lens, the baseline, the axes, the lever and the display distance known worst. The bar fills as sigma shrinks, on a log scale, and its mark is the tolerance. `fold` is shown from its nominal 0 or 180°. A lock marks what holds the set back.
 - **Display.** The [TeleCanvas readout](../orchestration/orchestrator-runtime.md#telecanvas-readout) without the choice of server, locked during a run.
-- **Saved numbers.** Old and new; struck through while the set is held. `aim` follows from the others and is not saved. `mirrors` turns `stale` with the new steering.
-- **Apply** lists in its tooltip what it writes and what it resets. After a save it is **Revert**, which takes two presses.
+- **Saved numbers.** Old and new; `=` when the value stays, struck through while the set is held. `aim` is what the saved and the new calibration miss the unseen pictures by, mrad rms; it follows from the others and is not saved. `mirrors` turns `stale` with the new steering.
+- **Apply** lists in its tooltip what it writes and what it resets. It reads **Resend** while the controller has not taken its copy. **Revert** takes two presses; disabled, its tooltip says why. At most one of them is highlighted, the one the next action names.
 
 `start` is also blocked in `telemetry.blocked` by a platform that is not ready; `telemetry.platform` has its own reason.

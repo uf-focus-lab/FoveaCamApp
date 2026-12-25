@@ -295,15 +295,15 @@ describe("ControllerStore deferred writes", () => {
     expect(store.pending).toBe(1);
   });
 
-  it("drops a deferred record a later save replaced", async () => {
+  it("writes what waits with a later save, whose own records count", async () => {
     const { fake, store, controller } = rig();
     await ready(fake, store);
     enable(controller, true);
     await store.saveOrDefer([record("rig", "rig", 66), record("steering", "R", 67)]);
     enable(controller, false);
     await store.save([record("rig", "rig", 68)]);
-    expect(store.pending).toBe(1);
-    await store.flush();
+    expect(store.pending).toBe(0);
+    expect(store.snapshot().records.filter(r => r.bound).map(r => r.id)).toEqual(expect.arrayContaining([id(67), id(68)]));
     expect(store.snapshot().records.find(r => r.kind === "rig")!.id).toBe(id(68));
   });
 
@@ -321,13 +321,13 @@ describe("ControllerStore deferred writes", () => {
     expect(await first.hostCopy.loadPending("19160280")).toBeNull();
   });
 
-  it("lets waiting records stand in their slots, without the mirrors of other steering", async () => {
+  it("lets waiting records stand in their slots, and the Mirror records bound whatever the steering", async () => {
     const { fake, store, controller } = rig();
     await ready(fake, store);
     enable(controller, true);
     await store.saveOrDefer([{ ...record("steering", "L", 70), payload: steering(0.03) } as RecordInput, record("steering", "R", 71)]);
     const kinds = () => [...store.validRecords()!.values()].map(r => [r.header.kind, r.header.subject, r.header.id]);
-    const want = [["mirror", "R", id(2)], ["steering", "L", id(70)], ["steering", "R", id(71)], ["rig", "rig", id(5)]].sort();
+    const want = [["mirror", "L", id(1)], ["mirror", "R", id(2)], ["steering", "L", id(70)], ["steering", "R", id(71)], ["rig", "rig", id(5)]].sort();
     expect(kinds().sort()).toEqual(want);
     enable(controller, false);
     await store.flush();

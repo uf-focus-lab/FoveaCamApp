@@ -9,6 +9,7 @@ import type { Motion } from "core/Motion";
 import { MotionNode, setMotionNodeForTest } from "@orchestrator/motion-node";
 import { setActiveController } from "@orchestrator/controller";
 import { makeFakeDevice, makeFakeMotion, type FakeMotion } from "./helpers/fake-device";
+import { slotOf } from "@lib/calibration-codec";
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import { useCoordinateConversions } from "@lib/coordinate-conversions";
 import { createEndpointPair, flush } from "./fake-endpoint";
@@ -24,6 +25,7 @@ const ctl = vi.hoisted(() => ({
   origins: null as { left: () => P; right: () => P } | null,
   triple: null as unknown,
   saved: vi.fn(async (_results: unknown[]) => ({})),
+  bound: null as Map<number, { header: { id: string } }> | null,
 }));
 
 const cubic = (k: number) => ({ x: [0, 0, 0, 0, 0, 0, 0, k, 0, 0], y: [0, 0, 0, 0, 0, 0, 0, 0, k, 0] });
@@ -52,7 +54,7 @@ vi.mock("@orchestrator/store-hub", () => {
     },
   };
 });
-vi.mock("@orchestrator/controller-calibration", () => ({ saveToController: ctl.saved }));
+vi.mock("@orchestrator/controller-calibration", () => ({ saveToController: ctl.saved, boundRecordsFor: async () => ctl.bound }));
 vi.mock("@orchestrator/marker-tracker", () => ({
   startServo: (_l: unknown, _r: unknown, o: { motion: unknown; space: unknown; originLeft: () => P; originRight: () => P }) => {
     ctl.origins = { left: o.originLeft, right: o.originRight };
@@ -230,6 +232,25 @@ describe("calibrate-drift with a stored drift", () => {
     ]);
     expect((results[0]!.drift as P).x).toBeCloseTo(STORED.drift_l.x, 12);
     expect((results[1]!.drift as P).y).toBeCloseTo(STORED.drift_r.y, 12);
+  });
+
+  it("Update on the controller's own steering stays with that steering", async () => {
+    ctl.disk.set(`calibrate-extrinsic/${"a".repeat(32)}`, {
+      id: "a".repeat(32), inner: { kind: "extrinsic", dataset: [{}] }, outer: { created: "2026-03-01", associations: [{ cameraKey: "v_m_L", tripleHash: "abc", role: "L" }] },
+    } as never);
+    ctl.bound = new Map([[slotOf("steering", "L"), { header: { id: "older-L" } }], [slotOf("steering", "R"), { header: { id: "older-R" } }]]);
+    const h = setup(), updates = ctl.updates.length;
+    try {
+      await settle();
+      ctl.center = { x: 200, y: -100 };
+      modelMirrors({ left: rawOnMarker(STORED.drift_l), right: rawOnMarker(STORED.drift_r) });
+      await h.call("updateDrift", { role: "ALL" });
+      await settle();
+      expect((ctl.saved.mock.calls.at(-1)![0] as { id: string }[]).map(r => r.id)).toEqual(["older-L", "older-R"]);
+      expect(ctl.updates).toHaveLength(updates);
+    } finally {
+      ctl.bound = null;
+    }
   });
 
   it("the servo origin is the raw own angle that sees the marker", async () => {

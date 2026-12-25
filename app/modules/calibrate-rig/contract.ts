@@ -47,8 +47,8 @@ export type RigRunResult = {
   faults: string[];
   /** Poses whose platform angle is off by half a full step or more. */
   slipped: number[];
-  /** Poses the solve did not see, predicted from it. */
-  holdout: { poses: number; foveaMrad: number | null; widePx: number | null };
+  /** Poses and mirror visits the solve did not see, predicted from it. */
+  holdout: { poses: number; visits: number; foveaMrad: number | null; widePx: number | null };
   reading: RigReading;
   solveMs: number;
 };
@@ -111,7 +111,7 @@ export const NO_PLATFORM: RigPlatform = Object.freeze({ state: "absent", name: "
 /** One saved number and what Apply makes of it. Lens: px; `baseline`: mm; `<eye>.zoom`; `<eye>.drift.x|y|roll`: rad;
  *  `<eye>.pointing`: rad, what the calibration misses the held-out pictures by, rms. */
 export type RigChange = { name: string; from: number | null; to: number | null };
-/** `stale`: measured with other steering, so not used. */
+/** `stale`: measured through other steering. */
 export type MirrorDynamicsState = "none" | "current" | "stale";
 /** What `apply` would write after a solve: the lens, both eyes and the baseline as one set, or nothing. */
 export type RigApply = {
@@ -123,16 +123,21 @@ export type RigApply = {
   /** Mirror Dynamics now; `apply` makes a current one stale. */
   mirrorDynamics: MirrorDynamicsState;
   saved: boolean;
+  /** It was saved, then reverted. */
+  reverted: boolean;
 };
 
-/** The set the newest run or its `revert` wrote, while it is the one in force. */
+/** The set the newest run or its `revert` wrote. */
 export type RigSaved = {
   action: "applied" | "reverted";
   at: string;
   /** `pending`: the controller takes it when the mirror output goes off. `local`: the controller did not take it. */
   controller: "saved" | "pending" | "local";
+  /** Why the controller did not take it. */
+  refusal: RigFault | null;
   mirrorDynamics: MirrorDynamicsState;
-  revertable: boolean;
+  /** Why `revert` writes nothing; null = it would. */
+  held: RigFault | null;
 };
 
 export const calibrateRig = defineContract({
@@ -161,11 +166,13 @@ export const calibrateRig = defineContract({
     /** The display stands where the run may go on. */
     nextPlacement: cmd(),
     status: cmd<void, RigRun>(),
-    /** Writes the whole set, or sends it to the controller again when that failed. Fails with `nothing_solved`, `busy`,
-     *  `solve_diverged`, `not_pinned`, `worse_than_saved`, `baseline_changed` or `already_applied`. */
+    /** Writes the whole set. Fails with `nothing_solved`, `busy`, `solve_diverged`, `not_pinned`, `not_judged`,
+     *  `worse_than_saved`, `baseline_changed` or `already_applied`. */
     apply: cmd(),
-    /** Writes back the calibration the newest run replaced. Fails with `nothing_saved` or `busy`. */
+    /** Writes back the calibration the newest run replaced. Fails with `nothing_saved`, `changed_since`, `no_controller` or `busy`. */
     revert: cmd(),
+    /** Sends the controller the set it is owed. Fails with `no_controller`, `busy` or the controller's own reason. */
+    resend: cmd(),
   },
 });
 

@@ -232,7 +232,7 @@ async function asOneSet(stored: StoredConversions, cameras: Cameras, host: Confi
   if (roles.every((role, i) => !own[i] || !stored.from[role] || own[i]!.id === stored.from[role])) return stored;
   const { drift_l, drift_r, ...rig } = stored.config, [L, C, R] = own;
   return {
-    ...stored, mirror: null, LE: L ? undefined : stored.LE, RE: R ? undefined : stored.RE, CI: C ? undefined : stored.CI,
+    ...stored, LE: L ? undefined : stored.LE, RE: R ? undefined : stored.RE, CI: C ? undefined : stored.CI,
     config: { ...rig, ...host, ...(!L && { drift_l }), ...(!R && { drift_r }) },
   };
 }

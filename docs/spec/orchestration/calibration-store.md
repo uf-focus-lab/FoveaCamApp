@@ -70,7 +70,8 @@ Source: `app/orchestrator/controller-calibration.ts`, `app/orchestrator/calibrat
 - An invalid set or a failed read falls back to the local records.
 - **One set.** With an empty Steering or Camera C slot the others stand while they name the host's records in
   force. When they name others, the host's records are used, and the controller only gives what the host has not.
-- **Waiting records** of this controller count as stored: every app uses the new set from the save on.
+- **Waiting records** of this controller count as stored: a set that is owed is the set in force, for every app and
+  after a restart, whether the controller has taken it or not. Mirror records count once written.
 - `loadMotionCalibration` takes both Mirror records from a valid set over any
   local mirror-dynamics profile.
 
@@ -90,12 +91,12 @@ Source: `saveToController` in `app/orchestrator/controller-calibration.ts`
 - A binding follows: the previous binding's slots with the new IDs, serials
   from the results' cameras, else the open cameras, else the previous
   binding. The controller stamps its revision and clears every reassigned bit.
-- **Mirror slots** leave the binding when an eye's saved steering differs from the stored one and no Mirror
-  record is saved with it: those mirrors were measured through the old steering.
+- **Mirror slots** stay bound whatever steering is saved.
+- **Drift** is stored with the steering it was measured on. When the controller's steering is not the host's record in
+  force, the drift goes to the controller under that steering's ID, and the host's drift stays.
 - **Deferred writes.** `saveToController` answers `saved` or `pending`. While
   the drivers are on (or the controller answers Busy) the records wait, the
-  latest per kind and subject; a later direct save of a slot drops its waiting
-  record. Every acknowledged disable and autonomous disarm writes them; a
+  latest per kind and subject; a later save writes them with its own, which count. Every acknowledged disable and autonomous disarm writes them; a
   failed write keeps them. They are kept in the config store
   (`["controller-pending", <serial>]`), so the next connection of the same
   controller, also after a restart, writes them or shows them waiting. Orchestrator
