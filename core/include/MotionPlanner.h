@@ -291,6 +291,12 @@ struct Stream::Planner : TriggerSchedule::Host {
   int64_t unansweredNs = 0;
   std::optional<Packet::State> state;
   bool hostStale = false;
+  // The claims made when the planner last halted the eyes itself, and which of
+  // `eyes` a request that made the claims `of` was made for since.
+  std::array<uint64_t, 2> haltedAt = {0, 0};
+  uint8_t unhalted(uint8_t eyes, const std::array<uint64_t, 2> &of) const {
+    return eyes & uint8_t((of[0] >= haltedAt[0] ? LEFT : 0) | (of[1] >= haltedAt[1] ? RIGHT : 0));
+  }
 
   explicit Planner(Stream &stream)
       : s(stream), spliceLeadUs(stream.options_.leadUs),
@@ -397,17 +403,17 @@ struct Stream::Planner : TriggerSchedule::Host {
   uint64_t anchorUs(int64_t hostNs) const {
     return anchorFrom(hostNs, s.clock_, commandLead());
   }
-  // The same for a scan, whose phase the controller's clock keeps: an anchor
-  // is converted once, and an edit that names it again slips by no drift of
-  // the clocks since.
+  // The same for a scan, whose phase the controller's clock keeps: while any
+  // eye scans, host times are converted by the pair of times the first scan
+  // was anchored at, so an edit moves the phase by what it says and by no
+  // drift of the clocks since.
   // See docs/spec/orchestration/motion-stream.md#anchors
   uint64_t scanAnchorUs(int64_t hostNs) const;
-  // The latest two: the eyes may be anchored apart.
-  struct ScanAnchor {
+  struct ScanClock {
     int64_t hostNs = 0;
-    uint64_t us = 0;
+    double us = 0;
   };
-  mutable ScanAnchor scanAnchors[2];
+  mutable std::optional<ScanClock> scanClock;
 
   Reference referenceOf(const Program &p) const;
 

@@ -466,7 +466,7 @@ public:
   // spec: docs/spec/orchestration/motion-stream.md#searches
   struct Claim {
     uint8_t eyes;
-    uint64_t of[2];
+    std::array<uint64_t, 2> of;
     // The tracks as they were then: what a search is judged on, however far
     // they move while it lasts.
     std::map<uint32_t, TrackInput> tracks;
@@ -548,7 +548,7 @@ private:
   // them, supersedes it.
   void post(std::function<void(Planner &)> command, Source source = Source::Call, uint64_t key = 0);
   uint64_t submitTrack(uint32_t id, const TrackInput &track, Source source);
-  void submitFollow(uint8_t eyes, const Aim (&aim)[2], Source source);
+  void submitFollow(const Claim &claim, const Aim (&aim)[2], Source source);
   // Keeps the link `connect` makes while the stream is open; drops closed ones.
   LinkPtr adopt(const std::function<LinkPtr()> &connect);
   template <class P>
@@ -564,9 +564,13 @@ private:
   std::optional<Refusal> draw(Find find, const Claim &claim, std::vector<VisitRequest> &list, double quality) const;
   std::map<uint32_t, TrackInput> tracks() const;
   // Draws until the claim is superseded or the calibration held still
-  // meanwhile, then hands the claim's current eyes to `accept`.
-  std::optional<Refusal> request(const Claim &claim, const std::function<std::optional<Refusal>()> &draw,
+  // meanwhile, then hands the claim's current eyes to `accept`: those of
+  // `together`, all of them or none.
+  std::optional<Refusal> request(const Claim &claim, uint8_t together,
+                                 const std::function<std::optional<Refusal>()> &draw,
                                  const std::function<void(uint8_t)> &accept);
+  // The claims so far, as those of a request that supersedes none.
+  std::array<uint64_t, 2> claimed() const;
   // The claim's eyes no newer request took. Holds claimMtx_.
   uint8_t current(const Claim &claim) const;
   std::pair<uint64_t, Profile> configured() const;
@@ -602,7 +606,7 @@ private:
   mutable std::map<std::vector<double>, Shape> turns_;
 
   mutable std::mutex claimMtx_;
-  uint64_t claims_[2] = {0, 0};
+  std::array<uint64_t, 2> claims_ = {0, 0};
 
   mutable std::mutex configMtx_;
   CalibrationInput calibration_;
@@ -628,6 +632,14 @@ private:
   std::atomic<uint64_t> nextTrackUpdate_{1}, nextRequest_{1};
   mutable std::atomic<bool> planningProbed_{false};
   std::atomic<int64_t> hostAliveNs_;
+  // An underrun while the planner does not run is told of by the link's
+  // thread, for the planner cannot: when it last ran, and whether the stall
+  // since was told of.
+  struct Served {
+    std::atomic<int64_t> atNs;
+    std::atomic<bool> told = false;
+  };
+  const std::shared_ptr<Served> served_;
   struct Stalls {
     uint32_t ms = 0, times = 0;
     int64_t everyNs = 0, nextNs = 0;

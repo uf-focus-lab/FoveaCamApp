@@ -270,7 +270,12 @@ Stream::Claim Stream::claim(uint8_t eyes) {
   for (int e = 0; e < 2; e++)
     if (eyes & (1 << e))
       claims_[e]++;
-  return {eyes, {claims_[0], claims_[1]}, std::move(seen)};
+  return {eyes, claims_, std::move(seen)};
+}
+
+std::array<uint64_t, 2> Stream::claimed() const {
+  std::scoped_lock lk(claimMtx_);
+  return claims_;
 }
 
 uint8_t Stream::current(const Claim &c) const {
@@ -286,13 +291,17 @@ std::pair<uint64_t, Profile> Stream::configured() const {
   return {calibration_.generation, profile_};
 }
 
-std::optional<Refusal> Stream::request(const Claim &claim, const std::function<std::optional<Refusal>()> &draw,
+std::optional<Refusal> Stream::request(const Claim &claim, uint8_t together, const std::function<std::optional<Refusal>()> &draw,
                                        const std::function<void(uint8_t)> &accept) {
   constexpr Refusal superseded{Fault::None, -1, -1, true};
+  const auto eyesLeft = [&]() -> uint8_t {
+    const uint8_t eyes = current(claim);
+    return (eyes & together) == together ? eyes : 0;
+  };
   for (;;) {
     {
       std::scoped_lock lk(claimMtx_);
-      if (!current(claim))
+      if (!eyesLeft())
         return superseded;
     }
     const auto drawnFor = configured();
@@ -300,7 +309,7 @@ std::optional<Refusal> Stream::request(const Claim &claim, const std::function<s
     if (!found)
       return std::nullopt;
     std::scoped_lock lk(claimMtx_);
-    const uint8_t eyes = current(claim);
+    const uint8_t eyes = eyesLeft();
     if (!eyes)
       return superseded;
     if (configured() != drawnFor)
@@ -313,11 +322,12 @@ std::optional<Refusal> Stream::request(const Claim &claim, const std::function<s
 
 std::optional<Refusal> Stream::scan(const Claim &claim, Program (&programs)[2], Find find) {
   return request(
-      claim, [&] { return draw(find, claim, programs); },
+      claim, 0, [&] { return draw(find, claim, programs); },
       [&](uint8_t eyes) {
-        post([eyes, copy = std::array<Program, 2>{programs[0], programs[1]}](Planner &p) {
+        post([eyes, of = claim.of, copy = std::array<Program, 2>{programs[0], programs[1]}](Planner &p) {
           const Program both[2] = {copy[0], copy[1]};
-          p.setPrograms(eyes, both);
+          if (const uint8_t moving = p.unhalted(eyes, of))
+            p.setPrograms(moving, both);
         });
       });
 }
@@ -326,9 +336,12 @@ std::optional<Refusal> Stream::visits(const Claim &claim, std::vector<VisitReque
                                       Jumps jumps, Find find) {
   jumps.quality = std::clamp(jumps.quality, 0.0, 1.0);
   return request(
-      claim, [&] { return draw(find, claim, list, jumps.quality); },
+      claim, claim.eyes, [&] { return draw(find, claim, list, jumps.quality); },
       [&](uint8_t) {
-        post([list, repeat, jumps](Planner &p) mutable { p.setVisits(std::move(list), repeat, jumps); });
+        post([list, repeat, jumps, of = claim.of](Planner &p) mutable {
+          if (p.unhalted(LEFT | RIGHT, of) == (LEFT | RIGHT))
+            p.setVisits(std::move(list), repeat, jumps);
+        });
       });
 }
 

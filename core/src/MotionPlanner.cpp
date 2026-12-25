@@ -220,13 +220,13 @@ Reference Stream::Planner::referenceOf(const Program &p) const {
 }
 
 uint64_t Stream::Planner::scanAnchorUs(int64_t hostNs) const {
-  const auto known = std::find_if(std::begin(scanAnchors), std::end(scanAnchors),
-                                  [&](const ScanAnchor &a) { return a.us && a.hostNs == hostNs; });
-  const uint64_t us = known != std::end(scanAnchors) ? known->us : anchorFrom(hostNs, s.clock_);
-  if (us && known == std::end(scanAnchors)) {
-    scanAnchors[1] = scanAnchors[0];
-    scanAnchors[0] = {hostNs, us};
-  }
+  if (!hostNs || !s.clock_.valid())
+    return 0;
+  const bool scanning = std::any_of(std::begin(lanes), std::end(lanes),
+                                    [](const LaneCtl &l) { return l.program.kind == Program::Kind::Scan; });
+  if (!scanClock || !scanning)
+    scanClock = ScanClock{hostNs, s.clock_.toController(hostNs)};
+  const auto us = uint64_t(std::max(0.0, scanClock->us + double(hostNs - scanClock->hostNs) / 1e3));
   return us - std::min<uint64_t>(us, commandLead());
 }
 
@@ -438,8 +438,8 @@ void Stream::Planner::hostGate(int64_t host) {
   const bool stale = s.hostAliveNs_.load() < unansweredNs && host - unansweredNs > HOST_STALE_NS;
   if (stale && !hostStale) {
     hostStale = true;
-    s.claim(LEFT | RIGHT);
     fault("hostStale", -1, "host unresponsive; motion halted");
+    haltedAt = s.claim(LEFT | RIGHT).of;
     halt();
   } else if (!stale && hostStale) {
     hostStale = false;

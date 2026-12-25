@@ -26,6 +26,8 @@ namespace {
 
 constexpr int64_t LOOP_PERIOD_US = 1000;
 constexpr int64_t HALT_WAIT_MS = 200;
+// The longest stall the queues are kept to outlast.
+constexpr int64_t PLANNER_STALLED_NS = 150'000'000;
 // Inputs taking longer than this hold the planner: between them replies
 // are read and the queues, triggers included, topped up.
 constexpr int64_t FED_WITHIN_NS = 4'000'000;
@@ -55,7 +57,7 @@ static Controller::Link::Ptr opened(Controller::Link::Ptr link) {
 Stream::Stream(Controller::Link::Ptr link, Options options)
     : link_(opened(std::move(link))), host_(link_->clock()), options_(options),
       inbox_(std::make_shared<Inbox>()), journal_(std::make_unique<Journal>()),
-      hostAliveNs_(hostNow()), inlet_(std::make_shared<Inlet>()) {
+      hostAliveNs_(hostNow()), served_(std::make_shared<Served>(hostNow())), inlet_(std::make_shared<Inlet>()) {
   inlet_->stream = this;
   planner_ = std::make_unique<Planner>(*this);
   meter_ = std::make_unique<Meter::ThreadMeter>(
@@ -65,8 +67,18 @@ Stream::Stream(Controller::Link::Ptr link, Options options)
   exposureSub_ = link_->onExposure([inbox](const Packet::Exposure &x) {
     inbox->post([x](Planner &p) { p.onExposure(x); });
   });
-  faultSub_ = link_->onFault([inbox, &host = host_](const Packet::Fault &f) {
+  faultSub_ = link_->onFault([inbox, served = served_, faults = faults_, &host = host_](const Packet::Fault &f) {
     const int64_t received = host.nowNs();
+    const int64_t silentNs = received - served->atNs;
+    if (Packet::FaultKind(f.kind) == Packet::FaultKind::Underrun && silentNs >= PLANNER_STALLED_NS &&
+        !served->told.exchange(true)) {
+      FaultRecord rec;
+      rec.kind = "plannerStalled";
+      rec.detail = "the planner does not run; the mirrors braked";
+      rec.value = int32_t(silentNs / 1000);
+      rec.atNs = received;
+      faults->emit(rec);
+    }
     inbox->post([f, received](Planner &p) { p.onFault(f, received); });
   });
   stateSub_ = link_->onState([inbox, &host = host_](const Packet::State &st) {
@@ -170,7 +182,9 @@ bool Stream::cycle() {
     item.command(*planner_);
   }
   sleepStall();
-  planner_->reserve.served(hostNow());
+  served_->atNs = hostNow();
+  served_->told = false;
+  planner_->reserve.served(served_->atNs);
   const uint64_t packets = metrics_.segmentPackets;
   planner_->service();
   const int64_t end = hostNow();
@@ -277,21 +291,21 @@ Refusal Stream::follow(uint8_t eyes, const Aim (&aim)[2]) {
     if (eyes & (1 << e))
       if (const Fault f = reach(e, resolve(aim[e], tracks())); f != Fault::None)
         return {f, e};
-  claim(eyes);
-  submitFollow(eyes, aim, Source::Call);
+  submitFollow(claim(eyes), aim, Source::Call);
   return {};
 }
 
-void Stream::submitFollow(uint8_t eyes, const Aim (&aim)[2], Source source) {
+void Stream::submitFollow(const Claim &claim, const Aim (&aim)[2], Source source) {
   std::array<Program, 2> programs;
   for (int e = 0; e < 2; e++) {
     programs[e].kind = Program::Kind::Follow;
     programs[e].aim = aim[e];
   }
   post(
-      [eyes, programs](Planner &p) {
+      [eyes = claim.eyes, of = claim.of, programs](Planner &p) {
         const Program both[2] = {programs[0], programs[1]};
-        p.setPrograms(eyes, both);
+        if (const uint8_t moving = p.unhalted(eyes, of))
+          p.setPrograms(moving, both);
       },
       source);
 }

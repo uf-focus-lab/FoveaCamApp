@@ -405,6 +405,7 @@ void Stream::Planner::halt() {
 }
 
 void Stream::Planner::haltLane(int e) {
+  dropVisits();
   endTour(0);
   resumable = false;
   LaneCtl &l = lanes[e];

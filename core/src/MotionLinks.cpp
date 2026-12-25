@@ -97,7 +97,7 @@ Stream::LinkPtr Stream::linkSetpoint(uint8_t eyes, const PortPipe::OutPort &sour
                                    aim[e].target = Target::direction(p->value[0], p->distanceMm);
                                    break;
                                  }
-                               s.submitFollow(eyes, aim, Source::Link);
+                               s.submitFollow({eyes, s.claimed(), {}}, aim, Source::Link);
                              });
 }
 

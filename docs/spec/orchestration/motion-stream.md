@@ -36,27 +36,42 @@ claims its eyes, and so does everything that says what an eye does next:
 `follow`, `scan`, `visits`, `halt`, `hold`, `close`, a host gone stale and a
 closed link. **A search posts only for the eyes no later claim has taken**, so
 none that ends late starts motion again; with no eye left its promise rejects
-as `Superseded`. An `expose` waits for no search: it is scheduled on what the
+as `Superseded`. A visit list flies both eyes or neither. **A halted eye moves
+only on a command issued after the halt**: not on a list still on trial, nor on
+a command that was waiting when the planner halted by itself. An `expose` waits for no search: it is scheduled on what the
 lanes do when it is made. A calibration or profile that changes under a search
 starts it over; a track that moves on under it changes nothing, for a request
 is judged on the tracks as they were when it was made.
 
 The host is stale once a probe has waited 1.5 s for its answer, whatever it is
-busy with. The controller drops the drivers after a 3 s lease on its own.
+busy with. A planner that does not run cannot say so: when the mirrors brake on
+empty queues and it has been silent for 150 ms, the link's thread reports
+`plannerStalled`. The controller drops the drivers after a 3 s lease on its own.
 
 ## A scan's phase {#anchors}
 
-The controller's clock keeps a scan's phase. **An anchor is converted to it
-once**, and a program that names the same anchor again goes on in the same
-phase, however far the clocks have parted; a repeating exposure on a scan opens
-as far from that anchor as the host asked, at the whole number of its periods
-nearest its time. Motion and windows so move together or not at all.
+The controller's clock keeps a scan's phase. **While any eye scans, scans
+convert host times by the pair of times the first of them was anchored at**, so
+an edit of the period, the phase or the lock step moves the phase by exactly
+what it says, on either eye, however far the clocks have parted; a repeating
+exposure on a scan opens as far from its anchor as the host asked, at the whole
+number of its periods nearest its time. Motion and windows so move together or not at all.
 
 ## Tracks under a new shape {#recoast}
 
 A track sample is coasted no further than what is drawn on it can brake
 inside the range. A program or tour that draws a new shape on a track takes
 the last sample again under that rule.
+
+## A stall is remembered {#reserve}
+
+A moving queue holds 1.5 times the longest recent planner stall and reply wait
+together, at most 150 ms, and forgets half of it every 10 s. **One stall
+therefore deepens the queues, and ages the samples drawn on a track by some
+10 ms, for tens of seconds after it**; `planning.reserveUs` and `replyUs` in
+`probe()` tell. A stall past 150 ms underruns; five restarts in a row, or three
+underruns within 2 s of one another on a full reserve, end the tour with a
+`restart` or a `lead` fault, and only the caller starts it again.
 
 ## Virtual time {#virtual-time}
 

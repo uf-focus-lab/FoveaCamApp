@@ -204,6 +204,42 @@ void stalledPlanner(Rig &rig, Report &report, TourCase::Shape shape, uint32_t st
   report.expect(quantile(r.ageMs, 0.95) <= bound, "samples older than %.0f ms", bound);
 }
 
+// The controller falls `behindMs` behind its host for `forMs` of a tracked
+// tour, its clock with it, as fovea-fw-sim does when the machine withholds the
+// processor from it: the host's clock model holds the slip for its 10 s, and
+// tells samples and windows apart by it. No MCU's clock does this.
+void starvedController(Rig &rig, Report &report, int64_t behindMs, int64_t forMs) {
+  rig.strobes(12'300);
+  rig.stream().setReadout({0, 8640, 8640});
+  TourCase c;
+  c.shape = TourCase::Shape::Ring;
+  c.imm = true;
+  c.motion = {SegmentMotion::Kind::Sine, 2.2};
+  c.seconds = 24;
+  const int64_t from = rig.now() + 1340 * MS;
+  rig.world.at(from, [&, behindMs] { rig.world.fallBehind(behindMs * MS); });
+  rig.world.at(from + forMs * MS, [&] { rig.world.fallBehind(0); });
+  const size_t first = rig.exposures.size();
+  const TourResult r = fly(rig, c);
+  std::string ages;
+  int64_t lastOk = from, gap = 0;
+  std::map<int64_t, std::vector<double>> bySecond;
+  for (size_t i = first; i < rig.exposures.size(); i++) {
+    const ExposureRecord &x = rig.exposures[i];
+    if (statusOf(x) != "Ok")
+      continue;
+    gap = std::max(gap, x.triggerNs - lastOk);
+    lastOk = x.triggerNs;
+    for (int e = 0; e < 2; e++)
+      if (x.eyes[e].present && x.triggerNs >= from)
+        bySecond[(x.triggerNs - from) / SEC].push_back(x.eyes[e].trackAgeUs / 1e3);
+  }
+  for (const auto &[second, a] : bySecond)
+    ages += " " + std::to_string(int(median(a)));
+  report.say("%s, faults %s | %d underruns, %d restarts, longest gap %.0f ms | age by the second%s",
+             listed(r.statuses).c_str(), listed(r.faults).c_str(), int(r.underruns), int(r.restarts), double(gap) / 1e6, ages.c_str());
+}
+
 void addStalls(std::vector<Scenario> &out) {
   const struct {
     const char *name;
@@ -219,6 +255,9 @@ void addStalls(std::vector<Scenario> &out) {
                      [c, ms](Rig &rig, Report &report) {
                        stalledPlanner(rig, report, c.shape, ms, c.recalibrate);
                      }});
+  for (const auto &[ms, forMs] : {std::pair(30, 200), std::pair(130, 200), std::pair(130, 4000), std::pair(130, 20000)})
+    out.push_back({"starved/controller-" + std::to_string(ms) + "-for-" + std::to_string(forMs), {},
+                   [ms = ms, forMs = forMs](Rig &rig, Report &report) { starvedController(rig, report, ms, forMs); }});
 }
 
 // ---- 100: the app's tours -------------------------------------------------------
@@ -1196,6 +1235,8 @@ void addDyingHosts(std::vector<Scenario> &out) {
     report.say("at rest after %.0f ms on a lease the link renews; then %s", rest, listed(late).c_str());
     report.expect(rested && rest < 400, "at rest after %.0f ms", rest);
     report.expect(powered, "the link let the lease end");
+    const auto told = std::find_if(rig.faults.begin(), rig.faults.end(), [](const FaultRecord &f) { return f.kind == "plannerStalled"; });
+    report.expect(told != rig.faults.end() && told->atNs < rested + 50 * MS, "nothing told of it as the mirrors braked");
     report.expect(late.count("Ok") && late.size() == 1, "after it: %s", listed(late).c_str());
   });
   // Closed while it moves; every scenario ends in Rig::shutDown.
@@ -1273,6 +1314,124 @@ void editAfterDrift(Rig &rig, Report &report) {
   report.expect(longestGapUs(own) < 1.5 * SCAN_US, "a gap of %.0f us", longestGapUs(own));
   report.expect(moved < 400, "the windows moved %u us in the sweep", unsigned(moved));
   expectQuiet(rig, report, from, false);
+}
+
+// ---- an edit moves the phase by what it says ------------------------------------------------
+
+// Where the windows of `cameras` opened, µs of the period past `anchor` as the
+// scan's own clock tells it: `base` + the host's time since.
+struct Phases {
+  double least = 1e18, most = -1e18;
+  size_t count = 0;
+};
+Phases phasesOf(Rig &rig, size_t from, uint8_t cameras, uint32_t everyUs, double originUs) {
+  Phases out;
+  for (const auto *x : since(rig, from, [&](const ExposureRecord &r) { return r.cameras == cameras && statusOf(r) == "Ok"; })) {
+    const double at = std::remainder(double(x->plannedOpenUs) - originUs, double(everyUs));
+    out.least = std::min(out.least, at), out.most = std::max(out.most, at);
+    out.count++;
+  }
+  return out;
+}
+
+struct Anchored {
+  Rig &rig;
+  uint64_t requests[2] = {0, 0};
+  // Scans eye `e` anchored at `anchorNs`; exposed 500 µs into each sweep.
+  void scan(int e, uint32_t periodUs, int64_t anchorNs, double ampDeg = 1) {
+    Program p = sawtooth(directionOf(745, WIDE_ROW_PX), periodUs, ampDeg, 90);
+    p.phaseAnchorNs = anchorNs;
+    const ScanTiming t = rig.scan(e, p);
+    sweepUs[e] = t.sweeps.at(0).start_us + 500;
+    expose(e, periodUs, anchorNs);
+  }
+  void expose(int e, uint32_t periodUs, int64_t anchorNs) {
+    ExposeRequest r;
+    r.cameras = e ? CAMERA_R : CAMERA_L;
+    r.pulseUs = SCAN_PULSE_US;
+    r.everyUs = periodUs;
+    r.atNs = nextSlot(anchorNs + int64_t(sweepUs[e]) * US, int64_t(periodUs) * US, rig.now() + 30 * MS);
+    r.throughTransfers = true;
+    if (requests[e])
+      r.replaces = {requests[e]};
+    requests[e] = rig.stream().expose(r);
+  }
+  uint32_t sweepUs[2] = {0, 0};
+};
+
+// A minute of 50 ppm apart, then an edit: the windows, and with them the
+// sweeps (the residuals), move by the edit and by nothing else. `edit` answers
+// the new anchor and period.
+struct AfterDrift {
+  int64_t anchorNs;
+  uint32_t periodUs;
+};
+void anchoredEdit(Rig &rig, Report &report, uint8_t eyes, const std::function<AfterDrift(int64_t now, int64_t anchor)> &edit) {
+  rig.strobes(SCAN_PULSE_US);
+  const int64_t anchor = rig.now() + 30 * MS;
+  Anchored a{rig};
+  for (int e = 0; e < 2; e++)
+    a.scan(e, SCAN_US, anchor);
+  rig.world.run(SEC);
+  const auto first = since(rig, 0, [](const ExposureRecord &r) { return r.cameras == CAMERA_L && statusOf(r) == "Ok"; });
+  if (first.empty())
+    return report.expect(false, "nothing exposed");
+  // The controller's time of the anchor, from the first window.
+  const double originUs = double(first[0]->plannedOpenUs) - double(a.sweepUs[0]);
+  rig.world.run(60 * SEC);
+  const AfterDrift to = edit(rig.now(), anchor);
+  for (int e = 0; e < 2; e++)
+    if (eyes & (1 << e))
+      a.scan(e, to.periodUs, to.anchorNs);
+    else
+      a.expose(e, SCAN_US, anchor);
+  rig.world.run(500 * MS);
+  const Mark from = mark(rig);
+  rig.world.run(SEC);
+  for (int e = 0; e < 2; e++) {
+    const bool edited = eyes & (1 << e);
+    const uint32_t every = edited ? to.periodUs : SCAN_US;
+    const double origin = originUs + (edited ? double(to.anchorNs - anchor) / 1e3 : 0) + a.sweepUs[e];
+    const Phases p = phasesOf(rig, from.exposures, e ? CAMERA_R : CAMERA_L, every, origin);
+    double residual = 0;
+    for (const auto *x : since(rig, from.exposures, [&](const ExposureRecord &r) { return r.cameras == (e ? CAMERA_R : CAMERA_L); }))
+      residual = std::max(residual, x->eyes[e].residualRad * 1e6);
+    report.say("%c %s: %zu windows %.0f to %.0f us off, residual %.0f urad", "LR"[e], edited ? "edited" : "kept", p.count, p.least, p.most, residual);
+    report.expect(p.count > 20, "eye %d starved", e);
+    report.expect(p.least > -5 && p.most < 5, "eye %d slipped", e);
+  }
+  expectQuiet(rig, report, from, false);
+}
+
+void addAnchors(std::vector<Scenario> &out) {
+  const auto add = [&](const std::string &name, uint8_t eyes, std::function<AfterDrift(int64_t, int64_t)> edit) {
+    out.push_back({"drift/" + name, {.eyes = MIRROR_LINK_EYES, .costs = {.driftPpm = 50}},
+                   [=](Rig &rig, Report &report) { anchoredEdit(rig, report, eyes, edit); }});
+  };
+  for (const auto &[who, eyes] : {std::pair("one", uint8_t(LEFT)), std::pair("both", uint8_t(LEFT | RIGHT))}) {
+    // The phase goes on where the old period left it.
+    add(std::string("frequency-") + who, eyes, [](int64_t now, int64_t anchor) {
+      constexpr uint32_t TO_US = 25'000;
+      const double done = std::fmod(double(now - anchor) / 1e3, double(SCAN_US)) / SCAN_US;
+      return AfterDrift{now - int64_t(done * TO_US) * US, TO_US};
+    });
+    add(std::string("phase-trim-") + who, eyes, [](int64_t, int64_t anchor) { return AfterDrift{anchor + 700 * US, SCAN_US}; });
+    add(std::string("lock-step-") + who, eyes, [](int64_t now, int64_t anchor) {
+      return AfterDrift{nextSlot(anchor, SCAN_US * US, now) - 40 * US, SCAN_US};
+    });
+  }
+  // Edits of one eye, accepted or refused, leave the other's phase alone.
+  out.push_back({"drift/other-eye-edited", {.eyes = MIRROR_LINK_EYES, .costs = {.driftPpm = 50}}, [](Rig &rig, Report &report) {
+                   anchoredEdit(rig, report, LEFT, [&rig](int64_t, int64_t anchor) {
+                     for (int k = 1; k <= 3; k++) {
+                       Program p = dragged(745, 1, 90, true);
+                       p.phaseAnchorNs = anchor + k * 100 * US;
+                       rig.scan(0, p);
+                       rig.world.run(33 * MS);
+                     }
+                     return AfterDrift{anchor + 300 * US, SCAN_US};
+                   });
+                 }});
 }
 
 // ---- searches off the caller's thread -------------------------------------------------------
@@ -1366,6 +1525,50 @@ void addSearches(std::vector<Scenario> &out) {
     report.say("%s", s.answer.superseded ? "superseded" : "started");
     report.expect(s.answer.superseded && rig.world.atRest(), "it moves");
   });
+  // A halted eye moves only on a command issued after the halt, whether a
+  // visit list was still searched for or on trial then.
+  for (const uint8_t eye : {uint8_t(LEFT), uint8_t(RIGHT)})
+    for (const char *when : {"searched", "on-trial", "accepted"})
+      add(std::string("visits-") + when + "-then-halt-" + (eye == LEFT ? "L" : "R"), [=](Rig &rig, Report &report) {
+        std::vector<VisitRequest> list(1);
+        list[0].aim.target = Target::direction(directionOf(745, WIDE_ROW_PX));
+        list[0].shape = strip(CODE_US, 0.4 * DEG, 0);
+        list[0].dwellUs = CODE_US;
+        const bool searched = !std::strcmp(when, "searched");
+        const Motion::Stream::Claim claim = rig.stream().claim(LEFT | RIGHT);
+        if (searched)
+          rig.world.meanwhile = [&] { rig.stream().halt(eye); };
+        const Refusal answer = *rig.stream().visits(claim, list, true, {}, Motion::Stream::Find::Search);
+        if (!searched) {
+          if (!std::strcmp(when, "on-trial"))
+            rig.world.run(2 * MS);
+          rig.stream().halt(eye);
+        }
+        rig.world.run(SEC);
+        report.say("%s, then %s", answer.superseded ? "superseded" : "started", programs(rig).c_str());
+        report.expect(answer.superseded == searched, "answered otherwise");
+        const Metrics m = rig.stream().probe();
+        report.expect(m.lanes[eye == LEFT ? 0 : 1].state == "idle" && programs(rig).find("tour") == std::string::npos && still(rig), "it moves");
+      });
+  // Commands every 100 us around the time the planner halts by itself: the
+  // last it accepted before then waits in the inbox behind the halt.
+  out.push_back({"search/accepted-as-host-goes-stale", {.eyes = MIRROR_LINK_EYES, .costs = {.readNs = 60 * US}},
+                 [=](Rig &rig, Report &report) {
+                   rig.responsive = false;
+                   std::function<void()> command = [&] {
+                     if (std::any_of(rig.faults.begin(), rig.faults.end(), [](const FaultRecord &f) { return f.kind == "hostStale"; }))
+                       return;
+                     rig.follow(LEFT | RIGHT, directionOf(765, WIDE_ROW_PX));
+                     rig.world.at(rig.now() + 100 * US, command);
+                   };
+                   rig.world.at(rig.now() + 1450 * MS, command);
+                   rig.world.run(2500 * MS);
+                   rig.responsive = true;
+                   rig.stream().hostAlive();
+                   rig.world.run(SEC);
+                   report.say("then %s", programs(rig).c_str());
+                   report.expect(programs(rig) == "idle/idle" && still(rig), "it moves");
+                 }});
   add("then-host-stale", [=](Rig &rig, Report &report) {
     rig.responsive = false;
     const Search s = searchDuring(rig, LEFT | RIGHT, [&] { rig.world.run(2 * SEC); });
@@ -1466,6 +1669,7 @@ std::vector<Scenario> scenarios() {
   addDisturbances(out);
   addDyingHosts(out);
   out.push_back({"drift/edit", {.eyes = MIRROR_LINK_EYES, .costs = {.driftPpm = 50}}, editAfterDrift});
+  addAnchors(out);
   addSearches(out);
   return out;
 }
