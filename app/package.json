@@ -34,6 +34,7 @@
         "preview": "vite preview",
         "test": "vitest run",
         "test:surface": "node test/surface-gl.mjs",
+        "test:isolation": "vite build && node test/window-isolation.mjs",
         "check:boundaries": "node ../scripts/check-boundaries.mjs",
         "icons:generate": "node scripts/generate-icons.mjs",
         "package": "node ../scripts/packaging/package.mjs",

@@ -90,6 +90,7 @@ export function payloadToMat(p: FramePayload | null): Mat<Uint8Array> | null {
 // `shm.read()` in the frame flush and `shm.release()` when a materialized
 // frame is displaced).
 const shm = createShmClient(() => surface.readPort());
+surface.onTrouble((message) => reportToTray("Pictures", message));
 
 /** Observe-only snapshot of the renderer SHM transfer pool: read
  *  outcomes (ok/null/timeout/error), buffer pool alloc/reuse, in-flight

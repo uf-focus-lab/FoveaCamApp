@@ -18,6 +18,7 @@ import { handleFrom, on, onFrom, pushTo } from "./ipc";
 import { KILL_GRACE_MS, QUIESCE_MS, type OrchestratorInstances } from "./orchestrator-instances";
 import type { StoreMain } from "./store-main";
 import { getIcon } from "./util";
+import { isolationOf } from "./window-isolation";
 import { WindowManager, type ManagedWindow, type WindowDescriptor } from "./window-manager";
 
 export interface WindowDeps {
@@ -68,14 +69,9 @@ export function createWindows(deps: WindowDeps) {
       ...(minWidth !== undefined ? { minWidth } : {}),
       ...(minHeight !== undefined ? { minHeight } : {}),
       webPreferences: {
-        preload: deps.preload[spec.preload],
+        ...isolationOf(spec, deps.preload),
         // This window samples stereo pairs for vergence even when the gallery covers it.
         backgroundThrottling: desc.appId !== "multi-fovea",
-        nodeIntegration: false,
-        contextIsolation: true,
-        // The surface worker loads the ring reader; the page itself stays without Node.
-        nodeIntegrationInWorker: spec.preload === "renderer",
-        sandbox: spec.sandbox,
       },
     };
   }
@@ -102,8 +98,10 @@ export function createWindows(deps: WindowDeps) {
       if (url.startsWith("https:")) shell.openExternal(url);
       return { action: "deny" };
     });
-    // Packaged windows never navigate; dev keeps navigation for the dev server.
-    if (!isDev) win.webContents.on("will-navigate", (e) => e.preventDefault());
+    // Windows never leave their entry; dev reloads from the dev server.
+    win.webContents.on("will-navigate", (e, url) => {
+      if (!isDev || new URL(url).origin !== new URL(devUrl!).origin) e.preventDefault();
+    });
 
     win.on("enter-full-screen", () => pushTo(win.webContents, "window:fullscreen", true));
     win.on("leave-full-screen", () => pushTo(win.webContents, "window:fullscreen", false));

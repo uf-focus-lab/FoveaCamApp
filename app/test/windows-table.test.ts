@@ -4,6 +4,8 @@
 // class must satisfy so it can't silently miss one across those consumers.
 
 import { describe, expect, it } from "vitest";
+import { contentSecurityPolicy } from "@lib/content-security";
+import { isolationOf } from "../electron/window-isolation";
 import {
   APPS,
   WINDOWS,
@@ -60,17 +62,23 @@ describe("WINDOWS taxonomy table", () => {
     }
   });
 
-  it("pairs each class with its preload kind and sandboxes Profiler and Connector", () => {
+  it("gives Node only to the surface worker of windows that show rings", () => {
+    const rings: WindowClass[] = ["welcome", "app", "projection", "debug"];
     for (const cls of CLASSES) {
       const spec = WINDOWS[cls];
-      expect(["renderer", "profiler", "viewer"]).toContain(spec.preload);
-      // The sandboxed windows use the bridge-only preload.
-      expect(spec.sandbox).toBe(cls === "profiler" || cls === "connector");
-      expect(spec.preload === "profiler").toBe(spec.sandbox);
-      // The viewer is the only standalone class (its preload spawns the
-      // in-window playback worker);
-      // every other unsandboxed class loads the shm-reader preload.
-      expect(spec.preload === "viewer").toBe(cls === "viewer");
+      expect(spec.preload).toBe(rings.includes(cls) ? "renderer" : cls === "viewer" ? "viewer" : "sandboxed");
+      expect(spec.sandbox).toBe(spec.preload === "sandboxed");
+      expect(isolationOf(spec, { renderer: "r", sandboxed: "s", viewer: "v" })).toMatchObject({
+        nodeIntegration: false, contextIsolation: true, nodeIntegrationInWorker: rings.includes(cls),
+      });
+    }
+  });
+
+  it("lets no page run inline code or make a worker, and only TeleCanvas connect", () => {
+    for (const entry of Object.keys(allEntries())) {
+      const policy = contentSecurityPolicy(entry, false);
+      expect(policy).toContain("default-src 'none'; script-src 'self'; worker-src 'none';");
+      expect(policy).toContain(entry === "telecanvas" ? "connect-src ws://127.0.0.1:*;" : "connect-src 'none';");
     }
   });
 

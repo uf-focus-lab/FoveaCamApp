@@ -179,10 +179,10 @@ export function appById(id: string): AppMeta | undefined {
 
 /** Preload bundle a window class loads — a pure key mapped to a concrete file
  *  main-side (main.ts's options adapter), so this module stays Node-free.
- *  `renderer` = bridge + shm reader (`sandbox: false`); `profiler` = sandboxed
- *  bridge only; `viewer` = bridge + the standalone playback worker
- *  (`sandbox: false`; NO shm reader/orchestrator port). */
-export type PreloadKind = "renderer" | "profiler" | "viewer";
+ *  `renderer` = bridge + surface worker with the ring reader (`sandbox: false`);
+ *  `sandboxed` = the bridge alone; `viewer` = bridge + surface worker without a
+ *  reader + playback engine port. */
+export type PreloadKind = "renderer" | "sandboxed" | "viewer";
 
 /** Constructor size + minimums for a window class — Electron-agnostic; main.ts
  *  merges these into `BrowserWindowConstructorOptions`. */
@@ -268,7 +268,7 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     key: (p) => (p[PROFILER_INSTANCE_PARAM] ? `profiler:${p[PROFILER_INSTANCE_PARAM]}` : "profiler"),
     entry: "windows/profiler.html",
     // Sandboxed, bridge-only — no shm reader (stats over the bridge).
-    preload: "profiler",
+    preload: "sandboxed",
     sandbox: true,
     title: "FoveaCam Duo — Profiler",
     bounds: { width: 720, height: 800 },
@@ -325,8 +325,8 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     countsForWelcome: false,
     onOwnerClose: "survive",
     entry: "windows/config.html",
-    preload: "renderer",
-    sandbox: false,
+    preload: "sandboxed",
+    sandbox: true,
     title: "FoveaCam Duo — Settings",
     bounds: { width: 760, height: 680, minWidth: 560, minHeight: 440 },
   },
@@ -340,8 +340,8 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     countsForWelcome: false,
     onOwnerClose: "survive",
     entry: "windows/telecanvas.html",
-    preload: "renderer",
-    sandbox: false,
+    preload: "sandboxed",
+    sandbox: true,
     title: "FoveaCam Duo — TeleCanvas",
     bounds: { width: 720, height: 640, minWidth: 480, minHeight: 360 },
   },
@@ -351,7 +351,7 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     countsForWelcome: false,
     onOwnerClose: "survive",
     entry: "windows/connector.html",
-    preload: "profiler",
+    preload: "sandboxed",
     sandbox: true,
     title: "FoveaCam Duo — Connector",
     bounds: { width: 1060, height: 650, minWidth: 620, minHeight: 400 },

@@ -2,7 +2,7 @@
 import { watch } from "vue";
 import { reportToTray, type StreamPayload } from "@lib/orchestrator/client";
 import type { AutoDetection, DetectionFrame } from "./auto-detect";
-import DetectionWorker from "./auto-detect.worker.ts?worker&inline";
+import { openHelper } from "@lib/surface/client";
 
 export function useAutoDetection(
   enabled: () => boolean,
@@ -12,7 +12,7 @@ export function useAutoDetection(
 ) {
   watch(enabled, (active, _, cleanup) => {
     if (!active) return;
-    const worker = new DetectionWorker();
+    const worker = openHelper("led-detector");
     let live = true;
     let busy = false, sent = -Infinity;
     worker.onerror = event => {
@@ -20,7 +20,7 @@ export function useAutoDetection(
       reportToTray("multi-fovea", "LED detection failed: " + event.message);
       disable();
     };
-    worker.onmessage = ({ data }: MessageEvent<AutoDetection[]>) => {
+    worker.onmessage = ({ data }: { data: AutoDetection[] }) => {
       if (!live) return;
       busy = false;
       if (performance.now() - sent <= 500) onDetections(data);

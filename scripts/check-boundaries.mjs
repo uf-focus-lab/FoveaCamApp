@@ -20,13 +20,14 @@
 //   3. One ring reader       — of all that a renderer window or its workers
 //      reach, only the frame surface's worker may load a native module, and it
 //      loads the ring reader the preload names. Nothing there imports the
-//      orchestrator or a node builtin.
+//      orchestrator or a node builtin, by any spelling, or makes a worker itself.
 //
 // Zero dependencies, plain Node. Exits non-zero (and prints each violation with
 // the import chain that reaches it) on any breach.
 
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs";
-import { join, dirname, resolve } from "node:path";
+import { join, dirname, resolve, sep } from "node:path";
+import { builtinModules } from "node:module";
 import { fileURLToPath } from "node:url";
 
 const REPO = resolve(fileURLToPath(import.meta.url), "../..");
@@ -58,6 +59,9 @@ function walkDir(dir, exts, out = []) {
 
 // --- import extraction ------------------------------------------------------
 
+/** The specifier of a dynamic import that is not a literal. */
+const COMPUTED = "import(expression)";
+
 /** One import edge: the raw specifier + whether it is type-only (erased). */
 function extractImports(file) {
   let src = readFileSync(file, "utf8");
@@ -75,6 +79,10 @@ function extractImports(file) {
   // Side-effect imports: `import "spec"` (always runtime).
   const re2 = /(?:^|\n)\s*import\s+["']([^"']+)["']/g;
   while ((m = re2.exec(src))) edges.push({ spec: m[1], typeOnly: false });
+  // `import("spec")` and `import(expression)`, which no walk can follow; not the
+  // type forms `typeof import("spec")` and `import("spec").Name`.
+  const re3 = /(\btypeof\s+)?\bimport\s*\(\s*(?:["'`]([^"'`$]+)["'`]\s*,?\s*\)(\s*\.\s*[A-Z])?)?/g;
+  while ((m = re3.exec(src))) if (!m[1] && !m[3]) edges.push({ spec: m[2] ?? COMPUTED, typeOnly: false });
   return edges;
 }
 
@@ -144,11 +152,11 @@ function scan(roots, hit, visit = () => {}) {
     visit(file, chain);
     for (const { spec, typeOnly } of extractImports(file)) {
       if (typeOnly) continue; // type-only imports erase — never cross at runtime
-      if (hit(spec)) {
+      const next = resolveSpec(spec, file);
+      if (hit(spec, next)) {
         violations.push({ file, spec, chain });
         continue;
       }
-      const next = resolveSpec(spec, file);
       if (next && !seen.has(next)) queue.push({ file: next, chain: [...chain, next] });
     }
   }
@@ -184,8 +192,10 @@ const vueViolations = scan(
 
 // --- gate 2: renderer zero-core --------------------------------------------
 
+// `src/viewer` also holds the viewer's utility process; its page is reached from the .vue files.
+const VIEWER = join(APP, "src", "viewer") + sep;
 const rendererRoots = [
-  ...walkDir(join(APP, "src"), [".ts", ".tsx", ".vue"]),
+  ...walkDir(join(APP, "src"), [".ts", ".tsx", ".vue"]).filter((file) => file.endsWith(".vue") || !file.startsWith(VIEWER)),
   ...walkDir(join(APP, "modules"), [".vue"]),
 ];
 
@@ -202,13 +212,16 @@ const coreViolations = scan(
 
 const RING_READER = join(APP, "lib", "surface", "surface.worker.ts");
 const loaders = [];
+const ORCHESTRATOR = join(APP, "orchestrator") + sep;
+const NODE = new Set([...builtinModules, "electron"]);
 const processViolations = scan(
-  // `src/viewer` also holds the viewer's utility process; its page is reached from the .vue files.
-  [...rendererRoots.filter((file) => file.endsWith(".vue")), RING_READER],
-  (spec) => spec.startsWith("@orchestrator/") || spec.startsWith("node:") || spec === "electron",
+  [...rendererRoots, ...walkDir(join(APP, "lib", "surface"), [".ts"])],
+  (spec, file) => spec === COMPUTED || spec.startsWith("@orchestrator/") || file?.startsWith(ORCHESTRATOR)
+    || spec.startsWith("node:") || NODE.has(spec.split("/")[0]),
   (file, chain) => {
     const code = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
     if (file !== RING_READER && /\brequire\s*\(|\bprocess\.dlopen\b/.test(code)) loaders.push({ file, spec: "require()", chain });
+    if (/\bnew\s+(?:Shared)?Worker\s*\(|\?worker&inline/.test(code)) loaders.push({ file, spec: "new Worker()", chain });
   },
 );
 

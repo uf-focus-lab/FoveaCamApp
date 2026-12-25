@@ -4,7 +4,19 @@
 // spec: docs/spec/orchestration/frame-surface.md#protocol
 
 import type { FrameMeta } from "@lib/orchestrator/protocol.js";
+import type { HelperName } from "./helpers.js";
 import type { PictureFormat, Stages } from "./stages.js";
+
+/** A page's request, with a port, to its window's preload: connect it to the worker. */
+export const SURFACE_PORT = "fovea:surface-port";
+/** The preload's word to the page that the worker itself failed. */
+export const SURFACE_DOWN = "fovea:surface-down";
+
+/** From the preload to the worker it created, once. */
+export interface SurfaceBoot {
+  /** Path of the ring reader addon, absent in a window without rings. */
+  reader?: string;
+}
 
 export interface RingSpec {
   shmName: string;
@@ -23,10 +35,11 @@ export interface Pixels {
 }
 
 export type ToSurface =
-  /** `reader` is the ring reader addon, absent in a window without rings. */
-  | { t: "start"; reader?: string }
   /** Serves ring reads to the page through this port. */
   | { t: "port"; port: MessagePort }
+  /** Starts one of the page's own workers; its messages go through `port`. */
+  | { t: "helper"; id: number; name: HelperName; port: MessagePort }
+  | { t: "helper-end"; id: number }
   | { t: "ring"; source: number; ring: RingSpec }
   | { t: "pixels"; source: number; pixels: Pixels }
   | { t: "close"; source: number }
@@ -47,7 +60,7 @@ export interface SourceStats {
   /** Published frames per frame shown. */
   coalesce: number;
   convertMs?: number;
-  /** Age at present; absent without a trusted sensor time. */
+  /** Age when it reached the screen; absent without a trusted sensor time. */
   ageMs?: number;
   gen: number;
   retries: number;
@@ -65,7 +78,13 @@ export type FromSurface =
   | { t: "frame"; source: number; width: number; height: number }
   | { t: "closed"; source: number }
   | { t: "failing"; source: number; reads: number; error: string }
+  /** Why a view cannot be drawn, once per streak, and null when it is drawn again. */
+  | { t: "view"; view: number; error: string | null }
+  /** Always sent, so the page can tell a stopped worker. */
   | { t: "stats"; sources: Record<number, SourceStats> }
   | { t: "rate"; hz: number }
-  | { t: "renderer"; name: "webgl2" | "2d"; reason?: string }
+  /** Why nothing can be drawn, or null. */
+  | { t: "gpu"; error: string | null }
+  | { t: "helper-error"; id: number; message: string }
+  | { t: "down"; message: string }
   | { t: "snapshot"; id: number; snapshot: Snapshot | null };

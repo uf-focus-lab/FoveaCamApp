@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import type { DynamicsFrame, DynamicsRaster, DynamicsSource } from "./types";
 import type { PulseSettings, PulseBatch } from "./clock";
-import Reader from "./reader.worker.ts?worker&inline";
+import { openHelper } from "@lib/surface/client";
 
 export async function openDynamics(): Promise<DynamicsSource | null> {
   const file = await new Promise<File | null>(resolve => {
@@ -14,7 +14,7 @@ export async function openDynamics(): Promise<DynamicsSource | null> {
   });
   if (!file) return null;
 
-  const worker = new Reader();
+  const worker = openHelper("dynamics-reader");
   const pending = new Map<number, ReturnType<typeof Promise.withResolvers<unknown>>>();
   let sequence = 0;
   let closed = "";

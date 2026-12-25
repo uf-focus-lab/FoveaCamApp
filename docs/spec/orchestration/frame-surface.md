@@ -7,10 +7,30 @@ a device or a control decision.** One worker per window reads the rings and draw
 view of that window. No live pixel reaches the page or Vue; the page places canvases,
 overlays and pointer input.
 
-The worker is a web worker with Node (`nodeIntegrationInWorker`, only for windows with
-the `renderer` preload), because it loads the ring reader addon. The page stays isolated
-and without Node. The worker loads nothing else native, which `npm run check:boundaries`
-enforces. A window without a reader (the viewer) uses the same surface for page pictures.
+A window without a reader (the viewer) uses the same surface for page pictures.
+
+## Isolation {#isolation}
+
+Source: `app/electron/preload-surface.ts`, `surface.worker.ts`, `helpers.ts`
+
+**The page has no Node and cannot create a worker.** In a window that shows rings,
+workers have Node (`nodeIntegrationInWorker`, which Electron can only set for a whole
+window), because the surface worker loads the ring reader addon. So the preload creates
+that one worker before the document exists, tells it which addon to load, and the
+[page policy](../application/windows.md#page-policy) forbids every later one. The page
+asks for a port (`fovea:surface-port`) and gets nothing else.
+
+- The addon's path comes from the preload; no message of the page carries a path.
+- The page's own helper workers (stereo match, raw gain, LED detection, the Mirror
+  Dynamics reader) are started by the surface worker, **by name from a fixed table**.
+- What a page can still do through its port: open a shared-memory ring by name, as the
+  page's own reads always could, and send these fixed programs pictures.
+- The dev server needs `worker-src 'self'`, so there a page could start any file the dev
+  server serves as a worker with Node. The packaged policy is `'none'`.
+
+`npm run check:boundaries` refuses Node, the orchestrator, `new Worker` and a second
+native module in anything a page or the worker reaches. `npm run test:isolation` attacks
+every built window and injects markup through the TeleCanvas preview.
 
 ## Messages {#protocol}
 
@@ -18,8 +38,7 @@ Source: `app/lib/surface/protocol.ts`, `client.ts`
 
 The page opens *sources* (a ring, or a picture it owns) and attaches *views* (a canvas,
 its size in device pixels, one or two sources and the [stages](#stages)). The worker
-answers with the first frame's size, meters twice a second, the display rate, and the
-renderer's name. **Nothing is sent per frame.** `usePipeView(id)` gives a view its
+answers with the first frame's size, meters twice a second, and the display rate. **Nothing is sent per frame.** `usePipeView(id)` gives a view its
 `FrameFeed`, which changes only with the ring or the picture size.
 
 A page picture (viewer frame, still) is copied once per new picture and transferred.
@@ -42,12 +61,26 @@ many views show is read and uploaded once. The loop stops while no ring is open.
 - Ten failed reads in a row are reported once.
 - The display rate is measured from the loop and is what the window states as `maxHz` when
   it [connects](./pipes.md#pipe-session).
-- **Frame Age** in the inspector is the sensor time to the moment the frame is drawn, on
-  the worker's clock.
+- **Frame Age** in the inspector is the sensor time to the animation frame after the draw,
+  when the picture is on the screen, on the worker's clock.
+
+## Failures {#failures}
+
+**A picture that is not live says so.** The tile's header has a reserved slot for a warning
+sign: with the seconds since the last frame once a stream is late for its own rate, or
+alone, with the reason as its tooltip, when the view is not drawn.
+
+- One ring that cannot be read, or one view that cannot be drawn, leaves the others going.
+- The meters age on the page's clock, so they grow old even when the worker is dead.
+- A worker that throws, or has been silent for 5 s, starts over once with the open rings;
+  a second failure marks every tile until the window is reopened. Both go to the error tray.
+- Without WebGL2, or 2 s after a lost context, nothing is drawn and every tile says so;
+  the pictures return with the context. There is no drawing on the CPU: at a tile's full
+  size it would take longer than a frame and hold up every other view.
 
 ## Stages {#stages}
 
-Source: `app/lib/surface/stages.ts` (definition and CPU form), `renderer.ts` (shader)
+Source: `app/lib/surface/stages.ts` (definition), `renderer.ts` (shader)
 
 In order: crop, mix with a second picture (anaglyph, difference, beside), channel, range,
 gain, gamma, colors, invert, scale. An absent stage changes nothing. They change what is
@@ -58,21 +91,16 @@ A shrunk picture averages up to 8 × 8 samples per pixel; `nearest` keeps texels
 Difference and anaglyph pair the newest left with the newest right frame.
 
 `npm run test:surface` (from `app/`) draws fixed pictures on the real GPU and compares them
-with the CPU form: equal without scaling, within 1 of 255 for gain, gamma and scale. It
-needs a display session, so it is not part of the unit suite; `surface-stages.test.ts`
-covers the CPU form and `surface-engine.test.ts` the loop.
+with the CPU reference in `test/helpers/surface-reference.ts`: equal without scaling, within
+1 of 255 for gain, gamma and scale.
 
-## Renderers {#renderers}
+## Renderer {#renderers}
 
 Source: `app/lib/surface/renderer.ts`
 
-| Name | Draws with | When |
-| --- | --- | --- |
-| `webgl2` | One WebGL2 context for the whole window; each view gets its picture as an image bitmap | Normally |
-| `2d` | The CPU stages and a 2D canvas, in the worker | WebGL2 is missing, or a lost context is not back within 2 s |
-
-One context per view reached the browser's limit at five views. The inspector's `Drawn By`
-names the renderer. A lost context keeps the last picture and redraws when it is restored.
+One WebGL2 context for the whole window; each view gets its picture as an image bitmap.
+One context per view reached the browser's limit at five views. A lost context keeps the
+last picture and redraws when it is restored.
 
 ## Coordinates {#coordinates}
 

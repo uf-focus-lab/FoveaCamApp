@@ -82,7 +82,7 @@ if (!app.requestSingleInstanceLock()) {
 
 const preload = {
   renderer: path.join(DIR, "preload-renderer.cjs"),
-  profiler: path.join(DIR, "preload-profiler.cjs"),
+  sandboxed: path.join(DIR, "preload-sandboxed.cjs"),
   viewer: path.join(DIR, "preload-viewer.cjs"),
 };
 

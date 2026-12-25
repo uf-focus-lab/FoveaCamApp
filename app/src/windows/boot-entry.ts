@@ -4,9 +4,8 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Consolidated per-window boot map. The generated entry HTML
-// (`foveaWindowEntries` in vite.config.ts) inlines a single module script that
-// calls `bootEntry(<key>)`; this file is the one place that maps an entry key
+// Consolidated per-window boot map. `main.ts` boots the key the generated entry HTML
+// (`foveaWindowEntries` in vite.config.ts) carries; this file is the one place that maps an entry key
 // to its root component + boot.
 //
 // The key space matches `@lib/windows` `allEntries()`: the non-app window

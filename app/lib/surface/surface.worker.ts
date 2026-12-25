@@ -1,30 +1,66 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 //
 // A window's surface worker: the only code of a window that loads the ring reader.
+// The preload creates it and names the reader; the page only has a port to it.
 // It must never load anything else native. spec: docs/spec/orchestration/frame-surface.md
 import { SurfaceEngine } from "./engine.js";
-import type { ToSurface } from "./protocol.js";
-import { create2dRenderer, createGlRenderer } from "./renderer.js";
+import { HELPERS } from "./helpers.js";
+import type { FromSurface, SurfaceBoot, ToSurface } from "./protocol.js";
+import { createGlRenderer } from "./renderer.js";
 import { serveRingReads, type ReaderAddon } from "./ring-reader.js";
 
 /** Present in windows whose workers have Node. */
 declare const require: ((path: string) => unknown) | undefined;
 
 let reader: ReaderAddon | null = null;
+let page: MessagePort | undefined;
 let engine: SurfaceEngine | undefined;
+const helpers = new Map<number, Worker>();
 
-addEventListener("message", ({ data: message }: MessageEvent<ToSurface>) => {
-  if (message.t === "start") {
-    if (message.reader && typeof require === "function") reader = require(message.reader) as ReaderAddon;
-    engine = new SurfaceEngine({
-      post: (reply, transfer = []) => postMessage(reply, { transfer }),
-      reader: () => reader,
-      webgl: createGlRenderer,
-      cpu: create2dRenderer,
-      now: () => performance.now(),
-      requestFrame: (run) => void requestAnimationFrame(run),
-    });
-  } else if (message.t === "port") {
+const post = (message: FromSurface, transfer: Transferable[] = []) => page?.postMessage(message, transfer);
+
+function endHelper(id: number): void {
+  helpers.get(id)?.terminate();
+  helpers.delete(id);
+}
+
+/** Everything of the page's previous port ends with it. */
+function connect(port: MessagePort): void {
+  engine?.stop();
+  for (const id of helpers.keys()) endHelper(id);
+  page = port;
+  engine = new SurfaceEngine({
+    post,
+    reader: () => reader,
+    webgl: createGlRenderer,
+    now: () => performance.now(),
+    requestFrame: (run) => void requestAnimationFrame(run),
+  });
+  port.onmessage = ({ data }: MessageEvent<ToSurface>) => receive(data);
+}
+
+function receive(message: ToSurface): void {
+  if (message.t === "port") {
     if (reader) serveRingReads(reader, message.port);
-  } else engine?.handle(message);
+  } else if (message.t === "helper") {
+    const { id, name, port } = message;
+    const helper = new HELPERS[name]();
+    helpers.set(id, helper);
+    helper.onerror = (event) => {
+      event.preventDefault();
+      post({ t: "helper-error", id, message: event.message });
+    };
+    helper.postMessage(null, [port]);
+  } else if (message.t === "helper-end") endHelper(message.id);
+  else engine?.handle(message);
+}
+
+addEventListener("message", ({ data, ports: [port] }: MessageEvent<SurfaceBoot | null>) => {
+  if (port) connect(port);
+  else if (data?.reader && typeof require === "function") reader = require(data.reader) as ReaderAddon;
+});
+addEventListener("error", (event) => {
+  if (!page) return;
+  event.preventDefault();
+  post({ t: "down", message: event.message });
 });

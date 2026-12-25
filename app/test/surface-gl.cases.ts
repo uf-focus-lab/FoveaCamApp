@@ -1,6 +1,7 @@
 // Runs in a page: the shader against the CPU form of every stage, and a lost context.
 import { createGlRenderer } from "@lib/surface/renderer";
-import { CHANNELS, renderStages, type Picture, type PictureFormat, type Stages } from "@lib/surface/stages";
+import { CHANNELS, type Picture, type PictureFormat, type Stages } from "@lib/surface/stages";
+import { renderStages } from "./helpers/surface-reference";
 
 /** Texels shown as they are must match exactly; where the GPU blends or raises to a power it rounds its own way. */
 const EXACT = 0, ROUNDED = 1;

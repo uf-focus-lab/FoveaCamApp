@@ -5,7 +5,7 @@ import type { MultiFoveaContract, StereoObservation, TargetExposure } from "./co
 import type { StereoStrip } from "./stereo-match";
 import type { WideMatchInput, WideRaster } from "./wide-vergence-match";
 import { fixedVergenceToleranceUs, trackingVergenceToleranceUs } from "./vergence-sync";
-import StereoWorker from "./stereo-adjust.worker.ts?worker&inline";
+import { openHelper, type Helper } from "@lib/surface/client";
 import type { Eye } from "@lib/eyes";
 import { nsToUs } from "@lib/util/time";
 
@@ -13,7 +13,7 @@ type Identity = Pick<StereoObservation, "id" | "revision" | "exposureId">;
 
 export function useStereoAdjustment(session: Session<MultiFoveaContract>,
                                     center?: () => StreamPayload | null | undefined) {
-  let worker: Worker | undefined;
+  let worker: Helper | undefined;
   let current: Identity | undefined;
   let wideAtUs: number | undefined;
   const queue = new Map<string, () => void>();
@@ -44,7 +44,7 @@ export function useStereoAdjustment(session: Session<MultiFoveaContract>,
   function send(identity: Identity, data: StereoStrip | WideMatchInput, transfers: ArrayBuffer[], atUs?: number) {
     try {
       if (!worker) {
-        worker = new StereoWorker();
+        worker = openHelper("stereo-adjust");
         worker.onmessage = ({ data: result }) => {
           if (current) void session.call("observeStereo", { ...current, match: result.match ?? null,
             ...(wideAtUs !== undefined && { wide: { atUs: wideAtUs, matches: result.matches } }) }).catch(() => {});

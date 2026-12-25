@@ -4,9 +4,8 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Profiler-window preload: bridge only, no shm reader — this window renders
-// stats, not frames, so it stays `sandbox: true`. Bundled self-contained by
-// its own build pass (see preload-bridge.ts header).
+// Preload of every window that shows no live picture: the bridge and nothing else, in a
+// sandboxed process. Its own build pass (see preload-bridge.ts).
 import { installBridge } from "./preload-bridge";
 
 installBridge();

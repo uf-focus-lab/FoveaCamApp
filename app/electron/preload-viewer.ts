@@ -14,9 +14,11 @@
 // spec: docs/spec/application/viewer.md#topology
 import { ipcRenderer } from "electron";
 import { installBridge } from "./preload-bridge";
+import { installSurface } from "./preload-surface";
 
 ipcRenderer.on("viewer:port", (e) => {
   window.postMessage("viewer:port", "*", e.ports);
 });
 
+installSurface();
 installBridge();

@@ -8,7 +8,7 @@ import type { MultiFoveaContract } from "@modules/multi-fovea/contract";
 const usePipeFrame = vi.hoisted(() => vi.fn());
 vi.mock("@lib/orchestrator/client", () => ({ usePipeFrame, usePipeView: () => { throw new Error("a view sheds frames the gain and vergence loops need"); } }));
 vi.mock("@modules/multi-fovea/stereo-adjust", () => ({ useStereoAdjustment: () => ({ stereo: vi.fn(), object: vi.fn() }) }));
-vi.mock("@modules/multi-fovea/raw-gain.worker.ts?worker&inline", () => ({ default: class {} }));
+vi.mock("@lib/surface/client", () => ({ openHelper: () => ({}) }));
 vi.mock("@modules/multi-fovea/frame-routing", () => ({
   TargetFrames: vi.fn(function (this: { sync(): void }) { this.sync = () => {}; }),
 }));

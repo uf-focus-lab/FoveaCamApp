@@ -1,7 +1,7 @@
 # Processes, boundaries, and build entries
 
 > Source of truth: `app/electron/main.ts`, `app/orchestrator/index.ts`,
-> `app/electron/preload-renderer.ts` / `preload-profiler.ts`,
+> `app/electron/preload-renderer.ts` / `preload-sandboxed.ts`,
 > `app/vite.config.ts`, `core/Addon.cpp`.
 
 ## 1. Process map
@@ -67,10 +67,8 @@ boot failure:
   `document`), yielding the dev-server http URL, which `createRequire`
   rejects. Preload bundles use the module wrapper's own `require`.
 
-Preload kinds are part of the window taxonomy (`windows.md`): `renderer`
-(bridge + the path of the SHM reader addon, `sandbox: false`; its web workers have
-Node) and `profiler` (sandboxed,
-bridge only).
+Preload kinds are part of the window taxonomy (`windows.md`); what each can reach is in
+[the page policy](../application/windows.md#page-policy).
 
 ## 5. Build entries
 

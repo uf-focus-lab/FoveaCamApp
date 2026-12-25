@@ -1,43 +1,21 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 //
-// The two ways a surface worker turns pictures into a view's bitmap: WebGL2, and
-// the CPU stages for a window without it.
+// How a surface worker turns pictures into a view's bitmap: one WebGL2 context.
 // spec: docs/spec/orchestration/frame-surface.md#renderers
 
 import { ANAGLYPH_CHANNELS } from "../../../docs/schema/anaglyph.js";
 import { colormapTable, type Colormap } from "./colormaps.js";
-import { extentOf, gainOf, renderStages, samplesPerAxis, unitsOf, type Picture, type PictureFormat, type Stages } from "./stages.js";
+import { extentOf, gainOf, samplesPerAxis, unitsOf, type Picture, type PictureFormat, type Stages } from "./stages.js";
 
 /** A picture's place in a renderer. */
 export type Slot = object;
 
 export interface Renderer {
-  readonly name: "webgl2" | "2d";
   /** Puts new pixels in `slot`; the pixels stay the caller's. */
   upload(slot: Slot, picture: Picture): void;
   release(slot: Slot): void;
   /** One view, or null while the context is lost. */
   draw(a: Slot, b: Slot | null, stages: Stages, width: number, height: number): ImageBitmap | null;
-}
-
-export function create2dRenderer(): Renderer {
-  const pictures = new Map<Slot, Picture>();
-  const canvas = new OffscreenCanvas(1, 1);
-  const context = canvas.getContext("2d")!;
-  return {
-    name: "2d",
-    upload: (slot, picture) => void pictures.set(slot, picture),
-    release: (slot) => void pictures.delete(slot),
-    draw(a, b, stages, width, height) {
-      const picture = pictures.get(a);
-      if (!picture) return null;
-      canvas.width = width;
-      canvas.height = height;
-      const pixels = renderStages(picture, (b && pictures.get(b)) ?? null, stages, width, height);
-      context.putImageData(new ImageData(pixels, width, height), 0, 0);
-      return canvas.transferToImageBitmap();
-    },
-  };
 }
 
 const VERTEX = `#version 300 es
@@ -181,7 +159,6 @@ export function createGlRenderer(events: { lost(): void; restored(): void }): Re
   compile();
 
   return {
-    name: "webgl2",
     upload(slot, { data, width, height, format }) {
       if (gl.isContextLost()) return;
       gl.activeTexture(gl.TEXTURE0);

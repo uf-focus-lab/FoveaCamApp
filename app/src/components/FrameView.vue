@@ -3,7 +3,7 @@ import type { Mat } from "core/Vision";
 import type { Point, Size } from "core/Geometry";
 import { computed, onBeforeUnmount, ref, StyleValue, useTemplateRef, watch } from "vue";
 import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
-import { faExpand, faUpRightFromSquare } from "@fortawesome/free-solid-svg-icons";
+import { faExpand, faTriangleExclamation, faUpRightFromSquare } from "@fortawesome/free-solid-svg-icons";
 
 import ElementSize from "@lib/element-size";
 import { NoCheck } from "@lib/util/vue";
@@ -56,6 +56,11 @@ const props = defineProps({
   stages: {
     type: NoCheck<Stages>(),
     default: () => ({}),
+  },
+  /** Seconds a live stream has been without a new frame, once that is long. */
+  stalled: {
+    type: NoCheck<number | null>(),
+    default: null,
   },
   fullscreen: {
     type: Boolean,
@@ -185,9 +190,19 @@ const displayStages = computed<Stages>(() => ({
   invert: props.invert !== !!props.stages.invert,
 }));
 
+const undrawn = ref<string | null>(null);
+/** Why the picture on screen is not live, in the header's reserved slot. */
+const trouble = computed(() => {
+  const why = surface.fault.value ?? undrawn.value;
+  if (why) return { text: "", title: `Not drawn: ${why}` };
+  if (props.stalled === null) return null;
+  return { text: `${Math.min(999, Math.floor(props.stalled))} s`, title: "No new frame" };
+});
+
 watch(canvas, (element, _, onCleanup) => {
+  undrawn.value = null;
   if (!element) return;
-  const view = surface.attach(element);
+  const view = surface.attach(element, (error) => (undrawn.value = error));
   // As text: equal stages in a new object are no change, and plain data crosses to the worker.
   const wanted = () => shown.value && JSON.stringify([shown.value.source, shown.value.other, displayStages.value]);
   const stop = watch(wanted, (on) => {
@@ -319,6 +334,9 @@ function mouseEdge(point: FramePointer | null) {
       <div class="title-slot">
         <slot name="title"></slot>
       </div>
+      <span class="trouble" :class="{ on: trouble }" :title="trouble?.title">
+        <Icon :icon="faTriangleExclamation" /> {{ trouble?.text }}
+      </span>
       <!-- The project-to-window icon also serves as the projection drag handle. -->
       <button
         v-if="projection"
@@ -343,9 +361,13 @@ function mouseEdge(point: FramePointer | null) {
       {{ footnote }}
     </div>
     <slot name="suffix"></slot>
+    <span v-if="trouble && title === null && !$slots.title" class="trouble on corner" :title="trouble.title">
+      <Icon :icon="faTriangleExclamation" /> {{ trouble.text }}
+    </span>
     <template v-if="image">
       <canvas
         ref="canvas"
+        :key="surface.generation.value"
         class="centered"
         :style="canvasStyle"
         @mousedown="(e) => [track(e), mouseEdge(pointerAt(e))]"
@@ -422,6 +444,11 @@ function mouseEdge(point: FramePointer | null) {
       justify-content: flex-start;
     }
 
+    .trouble {
+      flex: none;
+      width: 7ch;
+    }
+
     .titlebar-icon {
       background: none;
       border: none;
@@ -440,6 +467,22 @@ function mouseEdge(point: FramePointer | null) {
       &.project:active {
         cursor: grabbing;
       }
+    }
+  }
+
+  .trouble {
+    visibility: hidden;
+    color: var(--warn);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    &.on {
+      visibility: visible;
+    }
+    &.corner {
+      position: absolute;
+      top: 0.3em;
+      right: 0.3em;
+      z-index: 11;
     }
   }
 

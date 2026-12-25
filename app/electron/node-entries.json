@@ -11,5 +11,5 @@
     "calibrate-dynamics-frame-worker": "modules/calibrate-dynamics/frame-worker.ts",
     "calibrate-rig-solver-worker": "modules/calibrate-rig/rig-solver-worker.ts"
   },
-  "preload": ["preload-renderer", "preload-profiler", "preload-viewer"]
+  "preload": ["preload-renderer", "preload-sandboxed", "preload-viewer"]
 }

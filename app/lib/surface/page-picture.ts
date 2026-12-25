@@ -10,7 +10,7 @@ const FORMATS: Record<number, PictureFormat> = { 1: "gray8", 3: "rgb8", 4: "rgba
 export function pagePicture(mat: () => Mat | null | undefined): Readonly<Ref<FrameFeed | null>> {
   const feed = shallowRef<FrameFeed | null>(null);
   let opened: ReturnType<typeof surface.openPixels> | undefined;
-  watch(mat, (picture) => {
+  watch([mat, surface.generation], ([picture]) => {
     if (!picture) return void (feed.value = null);
     const { channels, shape: [height = 0, width = 0] } = picture;
     const format = picture instanceof Uint8Array ? FORMATS[channels] : undefined;

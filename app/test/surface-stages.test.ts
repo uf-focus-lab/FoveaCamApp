@@ -1,7 +1,8 @@
 // The CPU form of the display stages: the reference `npm run test:surface` holds the
 // shader to. spec: docs/spec/orchestration/frame-surface.md#stages
 import { describe, expect, it } from "vitest";
-import { extentOf, renderStages, type Picture, type Stages } from "@lib/surface/stages";
+import { extentOf, type Picture, type Stages } from "@lib/surface/stages";
+import { renderStages } from "./helpers/surface-reference";
 import { colormapTable } from "@lib/surface/colormaps";
 import { containRect, framePoint } from "@lib/surface/coordinates";
 import { sliceRect } from "@modules/manual-control/slice";

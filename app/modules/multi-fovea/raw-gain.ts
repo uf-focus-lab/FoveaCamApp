@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
-import GainWorker from "./raw-gain.worker.ts?worker&inline";
+import { openHelper, type Helper } from "@lib/surface/client";
 import type { RawGainInput } from "./raw-gain-kernel";
 
 type Deliver = (rgba: ArrayBuffer, level: number) => void;
@@ -7,11 +7,11 @@ type Job = { input: RawGainInput; done: Deliver };
 
 /** One decode in flight; waiting frames are kept per target and served oldest target first. */
 export class RawGainPreview {
-  private worker?: Worker;
+  private worker?: Helper;
   private current?: Deliver;
   private readonly pending = new Map<string, Job>();
 
-  constructor(private readonly createWorker: () => Worker = () => new GainWorker()) {}
+  constructor(private readonly createWorker: () => Helper = () => openHelper("raw-gain")) {}
 
   submit(key: string, input: RawGainInput, done: Deliver) {
     if (this.current) {

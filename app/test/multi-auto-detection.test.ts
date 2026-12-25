@@ -11,11 +11,11 @@ const workers = vi.hoisted(() => [] as Array<{
   postMessage: ReturnType<typeof vi.fn>;
   terminate: ReturnType<typeof vi.fn>;
 }>);
-vi.mock("@modules/multi-fovea/auto-detect.worker.ts?worker&inline", () => ({
-  default: class {
-    postMessage = vi.fn();
-    terminate = vi.fn();
-    constructor() { workers.push(this); }
+vi.mock("@lib/surface/client", () => ({
+  openHelper: () => {
+    const worker = { postMessage: vi.fn(), terminate: vi.fn() };
+    workers.push(worker);
+    return worker;
   },
 }));
 vi.mock("@lib/orchestrator/client", () => ({ reportToTray: vi.fn() }));

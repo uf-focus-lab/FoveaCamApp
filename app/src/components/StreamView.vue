@@ -110,7 +110,8 @@ const stallSeconds = computed<number | null>(() => {
   const m = meters.value;
   if (!m) return null;
   const threshold = Math.max(1500, m.hz > 0 ? 5000 / m.hz : 0);
-  return m.idleMs > threshold ? m.idleMs / 1000 : null;
+  const idleMs = m.idleMs + surface.statsAge.value;
+  return idleMs > threshold ? idleMs / 1000 : null;
 });
 
 const overlay = computed(() => {
@@ -125,7 +126,6 @@ const overlay = computed(() => {
     result["Frame Age"] = m.ageMs === undefined ? "-" : `${m.ageMs.toFixed(1)} ms`;
     result["SHM"] = `gen ${m.gen} / retries ${m.retries}`;
     result["Throughput"] = `${((m.hz * m.bytes) / 1e6).toFixed(2)} MB/s`;
-    result["Drawn By"] = surface.renderer.value?.name ?? "-";
     result["Renderer Lag"] = `${rendererLoopLag.stats.mean.toFixed(2)} ms (max ${rendererLoopLag.stats.max.toFixed(2)})`;
   }
   // Stall badge: reuse the Frame Rate row (layout stability — no new row to
@@ -158,6 +158,7 @@ const projection = computed<PaneDescriptor | null>(() => {
     :feed="picture"
     :other="other"
     :stages="stages"
+    :stalled="feed ? stallSeconds : null"
     :overlay="overlay"
     :title="title"
     :footnote="footnote"

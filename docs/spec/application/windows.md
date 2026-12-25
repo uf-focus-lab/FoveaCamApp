@@ -32,6 +32,22 @@ Adopted defaults:
    app→welcome direction reads a last-known snapshot because the BrowserWindow is
    destroyed by the time the welcome rule fires.
 
+### Page policy {#page-policy}
+
+Source: `app/lib/content-security.ts`, `app/electron/window-isolation.ts`
+
+Every page runs isolated and without Node, and carries a content policy in its entry HTML:
+scripts from the app's own files only, no inline script or handler, no `eval`, no frame, no
+worker, no plugin, images from the app or inline data. Nothing may connect anywhere, except
+the TeleCanvas preview to `ws://127.0.0.1`. So markup from another machine, which the preview
+shows by design, is drawn and never runs. A page never navigates away from its entry.
+
+| Preload | Windows | Process |
+| --- | --- | --- |
+| `sandboxed` | Settings, TeleCanvas, Connector, Profiler | Sandboxed; the bridge alone |
+| `viewer` | Viewer | Bridge, playback port, and a [surface worker](../orchestration/frame-surface.md#isolation) without Node |
+| `renderer` | Welcome, apps, projections, debuggers | Bridge, and a surface worker with Node |
+
 Window identity: `spawn()` is the single chokepoint. It resolves a stable
 `windowId` (recovered from a restored URL, else minted `<appId|class>-<n>`,
 unique among LIVE windows) and ALWAYS stamps it into `search` as `?win=` — the

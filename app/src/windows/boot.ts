@@ -21,6 +21,8 @@ export function bootWindow(
   if (options?.demoChrome) app.provide(demoChromeMode, options.demoChrome);
   app.mount("#app");
 
+  document.addEventListener("contextmenu", (e) => e.preventDefault());
+
   // Prevent global zooming on macOS (ported from the legacy src/index.ts).
   document.addEventListener(
     "wheel",

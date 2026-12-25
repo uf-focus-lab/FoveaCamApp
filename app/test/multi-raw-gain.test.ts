@@ -21,7 +21,7 @@ it("preserves Bayer colors and low bits while scaling about black without alteri
   expect(wire).toEqual(before);
 });
 
-vi.mock("@modules/multi-fovea/raw-gain.worker.ts?worker&inline", () => ({ default: class {} }));
+vi.mock("@lib/surface/client", () => ({ openHelper: () => ({}) }));
 
 it("keeps one waiting frame per target and serves every target in turn", async () => {
   const { RawGainPreview } = await import("@modules/multi-fovea/raw-gain");
@@ -31,7 +31,7 @@ it("keeps one waiting frame per target and serves every target in turn", async (
     postMessage: (input: { width: number }) => posted.push(input.width),
     terminate: vi.fn(),
   };
-  const preview = new RawGainPreview(() => worker as unknown as Worker);
+  const preview = new RawGainPreview(() => worker as never);
   const delivered: string[] = [];
   const submit = (key: string, width: number) => preview.submit(key, {
     data: new ArrayBuffer(1), width, height: 1, digitalGainDb: 0, blackLevelPct: 0,

@@ -9,7 +9,7 @@ import type { Picture } from "@lib/surface/stages";
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
-function setup({ webgl = true } = {}) {
+function setup({ webgl = true, broken = [] as number[] } = {}) {
   type Ring = { seq: bigint; value: number; width: number; closed?: boolean; tears?: number; throws?: boolean; opened: number };
   const rings: Record<string, Ring> = {};
   const publish = (name: string, value: number, width = 2) => {
@@ -18,18 +18,20 @@ function setup({ webgl = true } = {}) {
   };
   const posted: FromSurface[] = [];
   const context = { lost: false, events: undefined as undefined | { lost(): void; restored(): void } };
-  const renderer = (name: Renderer["name"]): Renderer => {
-    const pictures = new Map<Slot, number>();
-    if (name === "webgl2") context.events && (lose = () => { context.lost = true; pictures.clear(); context.events!.lost(); });
-    return {
-      name,
-      upload: (slot: Slot, { data }: Picture) => { if (name === "2d" || !context.lost) pictures.set(slot, data[0]!); },
-      release: (slot) => void pictures.delete(slot),
-      draw: (a, b, _stages, width, height) => name === "webgl2" && context.lost || !pictures.has(a) ? null
-        : ({ by: name, a: pictures.get(a), b: b && pictures.get(b), width, height }) as never,
-    };
+  const pictures = new Map<Slot, number>();
+  const renderer: Renderer = {
+    upload: (slot: Slot, { data }: Picture) => { if (!context.lost) pictures.set(slot, data[0]!); },
+    release: (slot) => void pictures.delete(slot),
+    draw: (a, b, _stages, width, height) => {
+      if (broken.includes(pictures.get(a)!)) throw new Error("no such stage");
+      return context.lost || !pictures.has(a) ? null : ({ a: pictures.get(a), b: b && pictures.get(b), width, height }) as never;
+    },
   };
-  let lose = () => {};
+  const lose = () => {
+    context.lost = true;
+    pictures.clear();
+    context.events!.lost();
+  };
   let next: ((at: number) => void) | undefined;
   const engine = new SurfaceEngine({
     post: (message) => void posted.push(message),
@@ -47,8 +49,7 @@ function setup({ webgl = true } = {}) {
       readSeqInto: () => null,
       close: (handle) => void (handle as Ring).opened--,
     }),
-    webgl: (events) => ((context.events = events), webgl ? renderer("webgl2") : null),
-    cpu: () => renderer("2d"),
+    webgl: (events) => ((context.events = events), webgl ? renderer : null),
     now: () => Date.now(),
     requestFrame: (run) => void (next = run),
   });
@@ -69,7 +70,7 @@ function setup({ webgl = true } = {}) {
   const open = (source: number, shmName: string) =>
     engine.handle({ t: "ring", source, ring: { shmName, bytes: 4, format: "gray8", width: 2, height: 1 } });
   const show = (id: number, source: number, other: number | null = null) => engine.handle({ t: "show", view: id, source, other, stages: {} });
-  return { engine, rings, publish, posted, view, open, show, frame, context, lose: () => lose() };
+  return { engine, rings, publish, posted, view, open, show, frame, context, lose };
 }
 const of = <T extends FromSurface["t"]>(posted: FromSurface[], t: T) => posted.filter((m) => m.t === t) as Extract<FromSurface, { t: T }>[];
 
@@ -91,8 +92,8 @@ it("draws a frame once, tells the page its size once, and never sends a pixel", 
   expect(of(s.posted, "frame").map(({ width }) => width)).toEqual([2, 1]);
   vi.advanceTimersByTime(500);
   const { sources: { 10: stats } } = of(s.posted, "stats").at(-1)!;
-  expect(stats).toMatchObject({ frames: 3, seq: 3, gen: 1, coalesce: 1, ageMs: 4 });
-  expect(new Set(s.posted.map((m) => m.t))).toEqual(new Set(["renderer", "frame", "stats"]));
+  expect(stats).toMatchObject({ frames: 3, seq: 3, gen: 1, coalesce: 1, ageMs: 14 });
+  expect(new Set(s.posted.map((m) => m.t))).toEqual(new Set(["gpu", "frame", "stats"]));
 });
 
 it("keeps the shown frame whole when the next read tears", async () => {
@@ -155,12 +156,12 @@ it("uploads and draws again after a context comes back", () => {
   s.context.lost = false;
   s.context.events!.restored();
   s.frame();
-  expect(shown.at(-1)).toMatchObject({ by: "webgl2", a: 8 });
+  expect(shown.at(-1)).toMatchObject({ a: 8 });
   vi.advanceTimersByTime(5000);
-  expect(of(s.posted, "renderer")).toHaveLength(1);
+  expect(of(s.posted, "gpu").every(({ error }) => error === null)).toBe(true);
 });
 
-it("draws on the CPU, and says so, when a context stays lost or never was", () => {
+it("says why nothing is drawn when a context stays lost or never was, and when it is back", () => {
   const s = setup();
   s.publish("a", 7);
   const { shown } = s.view(1);
@@ -169,10 +170,45 @@ it("draws on the CPU, and says so, when a context stays lost or never was", () =
   s.frame();
   s.lose();
   vi.advanceTimersByTime(2100);
+  expect(of(s.posted, "gpu").at(-1)).toEqual({ t: "gpu", error: "the GPU context was lost" });
+  s.context.lost = false;
+  s.context.events!.restored();
   s.frame();
-  expect(shown.at(-1)).toMatchObject({ by: "2d", a: 7 });
-  expect(of(s.posted, "renderer").at(-1)).toEqual({ t: "renderer", name: "2d", reason: "The WebGL2 context was lost" });
-  expect(of(setup({ webgl: false }).posted, "renderer")).toEqual([{ t: "renderer", name: "2d", reason: "WebGL2 is not available" }]);
+  expect(of(s.posted, "gpu").at(-1)).toEqual({ t: "gpu", error: null });
+  expect(shown).toHaveLength(2);
+  expect(of(setup({ webgl: false }).posted, "gpu")).toEqual([{ t: "gpu", error: "WebGL2 is not available" }]);
+});
+
+it("keeps every other view and ring going when one fails, and says so once", () => {
+  const s = setup({ broken: [66] });
+  s.publish("a", 66);
+  s.publish("b", 1);
+  const bad = s.view(1), good = s.view(2);
+  s.open(10, "a");
+  s.open(11, "b");
+  s.show(1, 10);
+  s.show(2, 11);
+  s.frame();
+  s.publish("a", 66);
+  s.publish("b", 2);
+  s.frame();
+  expect(good.shown).toMatchObject([{ a: 1 }, { a: 2 }]);
+  expect(of(s.posted, "view")).toEqual([{ t: "view", view: 1, error: "Error: no such stage" }]);
+  s.publish("a", 5);
+  s.frame();
+  expect(bad.shown).toMatchObject([{ a: 5 }]);
+  expect(of(s.posted, "view").at(-1)).toEqual({ t: "view", view: 1, error: null });
+});
+
+it("ends for good and lets every ring go", () => {
+  const s = setup();
+  s.publish("a", 7);
+  s.open(10, "a");
+  s.frame();
+  s.engine.stop();
+  s.frame();
+  expect(s.frame()).toBe(false);
+  expect(s.rings.a!.opened).toBe(0);
 });
 
 it("says once that a ring cannot be read, and rests while no ring is open", () => {

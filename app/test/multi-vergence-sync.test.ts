@@ -7,9 +7,7 @@ import { rigTargets } from "./helpers/rig-targets";
 import { useStereoAdjustment } from "@modules/multi-fovea/stereo-adjust";
 
 const { postMessage } = vi.hoisted(() => ({ postMessage: vi.fn() }));
-vi.mock("@modules/multi-fovea/stereo-adjust.worker.ts?worker&inline", () => ({
-  default: class { postMessage = postMessage; terminate() {} },
-}));
+vi.mock("@lib/surface/client", () => ({ openHelper: () => ({ postMessage, terminate() {} }) }));
 
 it("uses the nearest calibrated wide image after a delayed fovea decode", () => {
   const scope = effectScope();

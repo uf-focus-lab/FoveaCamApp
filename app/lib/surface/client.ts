@@ -3,18 +3,13 @@
 // The page's side of its one frame surface. Pixels never come here except as an
 // asked-for snapshot. spec: docs/spec/orchestration/frame-surface.md
 
-import { shallowReadonly, shallowRef } from "vue";
+import { computed, shallowReadonly, shallowRef } from "vue";
 import type { PaneSource } from "@lib/projection/descriptor.js";
-import SurfaceWorker from "./surface.worker.ts?worker&inline";
-import type { FromSurface, Pixels, RingSpec, Snapshot, SourceStats, ToSurface } from "./protocol.js";
+// Emitted for the preload, which creates the worker.
+import "./surface.worker.ts?worker&url";
+import type { HelperName } from "./helpers.js";
+import { SURFACE_DOWN, SURFACE_PORT, type FromSurface, type Pixels, type RingSpec, type Snapshot, type SourceStats, type ToSurface } from "./protocol.js";
 import type { Stages } from "./stages.js";
-
-declare global {
-  interface Window {
-    /** Path of the ring reader addon, set by the preload of windows with rings. */
-    foveaRingReader?: string;
-  }
-}
 
 /** What the surface shows. Changes with its ring and its frame size, never per frame. */
 export interface FrameFeed {
@@ -33,61 +28,167 @@ export interface RingEvents {
   failing(reads: number, error: string): void;
 }
 
+/** A worker of the page's own, started by name. Used like a `Worker`. */
+export interface Helper {
+  onmessage: ((event: { data: any }) => void) | null;
+  onerror: ((event: { message: string }) => void) | null;
+  onmessageerror: (() => void) | null;
+  postMessage(message: unknown, transfer?: Transferable[]): void;
+  terminate(): void;
+}
+
+/** The meters come twice a second; a worker this late has stopped. */
+const SILENT_MS = 5000;
+const CLOCK_MS = 500;
+
 const stats = shallowRef<Readonly<Record<number, SourceStats>>>({});
+const statsAge = shallowRef(0);
 const rate = shallowRef<number>();
-const renderer = shallowRef<{ name: "webgl2" | "2d"; reason?: string }>();
-const rings = new Map<number, RingEvents>();
+/** Why the worker draws nothing although it runs. */
+const gpu = shallowRef<string | null>(null);
+const fault = shallowRef<string>();
+const generation = shallowRef(0);
+const rings = new Map<number, { ring: RingSpec; events: RingEvents }>();
 const snapshots = new Map<number, (snapshot: Snapshot | null) => void>();
-let worker: Worker | undefined;
+const helpers = new Map<number, Helper>();
+const views = new Map<number, (error: string | null) => void>();
+let trouble: (message: string) => void = (message) => console.error(message);
+let port: MessagePort | undefined;
 let last = 0;
+let heardAt: number | undefined;
+let clock: ReturnType<typeof setInterval> | undefined;
 
 function receive({ data: message }: MessageEvent<FromSurface>): void {
   switch (message.t) {
     case "frame":
-      return rings.get(message.source)?.frame(message.width, message.height);
+      return rings.get(message.source)?.events.frame(message.width, message.height);
     case "closed":
-      return rings.get(message.source)?.closed();
+      return rings.get(message.source)?.events.closed();
     case "failing":
-      return rings.get(message.source)?.failing(message.reads, message.error);
+      return rings.get(message.source)?.events.failing(message.reads, message.error);
+    case "view":
+      return views.get(message.view)?.(message.error);
     case "stats":
+      heardAt = performance.now();
+      statsAge.value = 0;
       return void (stats.value = message.sources);
     case "rate":
       return void (rate.value = message.hz);
-    case "renderer":
-      if (message.reason) console.warn(`surface: drawing on the CPU. ${message.reason}`);
-      return void (renderer.value = { name: message.name, reason: message.reason });
+    case "gpu":
+      gpu.value = message.error;
+      return message.error ? trouble(`Pictures stopped: ${message.error}.`) : undefined;
     case "snapshot":
       snapshots.get(message.id)?.(message.snapshot);
       return void snapshots.delete(message.id);
+    case "helper-error":
+      return helpers.get(message.id)?.onerror?.(message);
+    case "down":
+      return down(message.message);
   }
 }
 
-function send(message: ToSurface, transfer: Transferable[] = []): void {
-  if (!worker) {
-    worker = new SurfaceWorker();
-    worker.onmessage = receive;
-    worker.onerror = (event) => console.error("surface worker:", event.message);
-    worker.postMessage({ t: "start", reader: window.foveaRingReader } satisfies ToSurface);
+/** The worker starts over once; a second failure is shown until the window reloads. */
+function down(reason: string): void {
+  if (fault.value) return;
+  disconnect();
+  if (generation.value) {
+    fault.value = reason;
+    return trouble(`Pictures stopped: ${reason}. Reopen the window.`);
   }
-  worker.postMessage(message, transfer);
+  generation.value++;
+  trouble(`Pictures were restarted: ${reason}.`);
+  connect();
+  for (const [source, { ring }] of rings) send({ t: "ring", source, ring });
 }
+
+function disconnect(): void {
+  port?.close();
+  port = undefined;
+  clearInterval(clock);
+  stats.value = {};
+  gpu.value = null;
+  for (const resolve of snapshots.values()) resolve(null);
+  snapshots.clear();
+  views.clear();
+  const lost = [...helpers.values()];
+  helpers.clear();
+  for (const helper of lost) helper.onerror?.({ message: "the surface worker stopped" });
+}
+
+function connect(): void {
+  const { port1, port2 } = new MessageChannel();
+  port = port1;
+  port.onmessage = receive;
+  window.postMessage(SURFACE_PORT, "*", [port2]);
+  // The first start may take long to load; one that follows a failure may not.
+  heardAt = generation.value ? performance.now() : undefined;
+  let checkedAt = performance.now();
+  clock = setInterval(() => {
+    const now = performance.now();
+    // A page that was itself asleep cannot judge.
+    if (heardAt !== undefined && now - checkedAt > 2 * CLOCK_MS) heardAt = now;
+    checkedAt = now;
+    if (heardAt === undefined) return;
+    const silent = now - heardAt;
+    statsAge.value = silent > 2 * CLOCK_MS ? silent : 0;
+    if (silent > SILENT_MS) down("the surface worker does not answer");
+  }, CLOCK_MS);
+}
+
+function send(message: ToSurface, transfer: Transferable[] = []): void {
+  if (fault.value) return;
+  if (!port) connect();
+  port!.postMessage(message, transfer);
+}
+
+if (typeof window !== "undefined")
+  window.addEventListener?.("message", ({ source, data }) => {
+    if (source === window && data?.t === SURFACE_DOWN) down(data.message);
+  });
 
 const close = (source: number) => () => {
   rings.delete(source);
   send({ t: "close", source });
 };
 
+export function openHelper(name: HelperName): Helper {
+  const id = ++last;
+  const { port1, port2 } = new MessageChannel();
+  const helper: Helper = {
+    onmessage: null,
+    onerror: null,
+    onmessageerror: null,
+    postMessage: (message, transfer = []) => port1.postMessage(message, transfer),
+    terminate() {
+      port1.close();
+      if (helpers.delete(id)) send({ t: "helper-end", id });
+    },
+  };
+  port1.onmessage = (event) => helper.onmessage?.(event);
+  port1.onmessageerror = () => helper.onmessageerror?.();
+  helpers.set(id, helper);
+  send({ t: "helper", id, name, port: port2 }, [port2]);
+  return helper;
+}
+
 export const surface = {
   /** Meters of every open ring, twice a second. */
   stats: shallowReadonly(stats),
+  /** Milliseconds the meters are late; 0 while they come. */
+  statsAge: shallowReadonly(statsAge),
   /** Animation frames per second of this window. */
   rate: shallowReadonly(rate),
-  /** How the surface draws. */
-  renderer: shallowReadonly(renderer),
+  /** Why no picture is drawn, or null. */
+  fault: computed(() => fault.value ?? gpu.value),
+  /** Changes when the surface started over: canvases and page pictures must be handed over anew. */
+  generation: shallowReadonly(generation),
+
+  /** Where failures are reported. */
+  onTrouble: (report: (message: string) => void) => void (trouble = report),
 
   openRing(ring: RingSpec, events: RingEvents) {
     const source = ++last;
-    rings.set(source, events);
+    rings.set(source, { ring, events });
     send({ t: "ring", source, ring });
     return { source, close: close(source) };
   },
@@ -98,15 +199,19 @@ export const surface = {
     return { source, put: (pixels: Pixels) => send({ t: "pixels", source, pixels }, [pixels.data]), close: close(source) };
   },
 
-  /** Takes the canvas over for good. */
-  attach(element: HTMLCanvasElement) {
+  /** Takes the canvas over for good. `failing` hears why the view is not drawn, and null once it is. */
+  attach(element: HTMLCanvasElement, failing: (error: string | null) => void = () => {}) {
     const view = ++last;
     const canvas = element.transferControlToOffscreen();
+    views.set(view, failing);
     send({ t: "view", view, canvas }, [canvas]);
     return {
       size: (width: number, height: number) => send({ t: "size", view, width, height }),
       show: (source: number, other: number | null, stages: Stages) => send({ t: "show", view, source, other, stages }),
-      detach: () => send({ t: "unview", view }),
+      detach() {
+        views.delete(view);
+        send({ t: "unview", view });
+      },
     };
   },
 
@@ -115,6 +220,7 @@ export const surface = {
 
   /** A copy of the frame a source shows. */
   snapshot(source: number): Promise<Snapshot | null> {
+    if (fault.value) return Promise.resolve(null);
     const id = ++last;
     return new Promise((resolve) => {
       snapshots.set(id, resolve);
@@ -131,5 +237,5 @@ export const surface = {
   },
 
   /** Starts the worker, so `rate` gets measured. */
-  start: () => void (worker ?? send({ t: "close", source: 0 })),
+  start: () => void (port ?? send({ t: "close", source: 0 })),
 };

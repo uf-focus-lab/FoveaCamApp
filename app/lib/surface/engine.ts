@@ -14,7 +14,7 @@ import { CHANNELS, type Picture, type PictureFormat, type Stages } from "./stage
 /** Failed reads in a row before the window is told, once. */
 const FAILING_READS = 10;
 const STATS_MS = 500;
-/** A context lost for longer is replaced by the 2D renderer. */
+/** A context lost for longer is reported. */
 const CONTEXT_GRACE_MS = 2000;
 const RATE_FRAMES = 13;
 /** One slow reading is a busy worker; this many in a row are a slower display. */
@@ -50,13 +50,13 @@ type View = {
   other: number | null;
   stages: Stages;
   dirty: boolean;
+  failed: boolean;
 };
 
 export interface SurfaceHost {
   post(message: FromSurface, transfer?: Transferable[]): void;
   reader(): ReaderAddon | null;
   webgl(events: { lost(): void; restored(): void }): Renderer | null;
-  cpu(): Renderer;
   now(): number;
   requestFrame(run: (at: number) => void): void;
 }
@@ -72,7 +72,11 @@ function pictureOn(data: ArrayBuffer, width: number, height: number, format: Pic
 export class SurfaceEngine {
   private readonly sources = new Map<number, Source>();
   private readonly views = new Map<number, View>();
-  private renderer: Renderer;
+  private readonly renderer: Renderer | null;
+  /** Drawn since the last animation frame. */
+  private presenting: Source[] = [];
+  private readonly reports: ReturnType<typeof setInterval>;
+  private stopped = false;
   private scheduled = false;
   private times: number[] = [];
   private hz = 0;
@@ -80,41 +84,43 @@ export class SurfaceEngine {
   private lostTimer?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly host: SurfaceHost) {
-    this.renderer = this.webgl() ?? this.fallBack("WebGL2 is not available");
-    if (this.renderer.name === "webgl2") host.post({ t: "renderer", name: "webgl2" });
+    this.renderer = this.webgl();
     this.schedule();
-    setInterval(() => this.report(), STATS_MS);
+    this.reports = setInterval(() => this.report(), STATS_MS);
+  }
+
+  /** Ends the loop and lets go of every ring. */
+  stop(): void {
+    this.stopped = true;
+    clearInterval(this.reports);
+    clearTimeout(this.lostTimer);
+    for (const source of this.sources.values()) this.closeRing(source);
+    this.sources.clear();
+    this.views.clear();
   }
 
   private webgl(): Renderer | null {
+    const gpu = (error: string | null) => this.host.post({ t: "gpu", error });
     try {
-      return this.host.webgl({
-        lost: () => {
-          this.lostTimer ??= setTimeout(() => {
-            this.renderer = this.fallBack("The WebGL2 context was lost");
-            this.refill();
-          }, CONTEXT_GRACE_MS);
-        },
+      const renderer = this.host.webgl({
+        lost: () => void (this.lostTimer ??= setTimeout(() => gpu("the GPU context was lost"), CONTEXT_GRACE_MS)),
         restored: () => {
-          if (this.renderer.name !== "webgl2") return;
           clearTimeout(this.lostTimer);
           this.lostTimer = undefined;
+          gpu(null);
           this.refill();
         },
       });
+      gpu(renderer ? null : "WebGL2 is not available");
+      return renderer;
     } catch (error) {
-      console.error("surface: WebGL2 failed", error);
+      gpu(String(error));
       return null;
     }
   }
 
-  private fallBack(reason: string): Renderer {
-    this.host.post({ t: "renderer", name: "2d", reason });
-    return this.host.cpu();
-  }
-
   private refill(): void {
-    for (const { slot, picture } of this.sources.values()) if (picture) this.renderer.upload(slot, picture);
+    for (const { slot, picture } of this.sources.values()) if (picture) this.renderer?.upload(slot, picture);
     for (const view of this.views.values()) view.dirty = true;
     this.schedule();
   }
@@ -134,13 +140,13 @@ export class SurfaceEngine {
         const source = this.sources.get(message.source);
         if (!source) return;
         this.closeRing(source);
-        this.renderer.release(source.slot);
+        this.renderer?.release(source.slot);
         return void this.sources.delete(message.source);
       }
       case "view": {
         const { canvas } = message;
         const output = canvas.getContext("bitmaprenderer")!;
-        return void this.views.set(message.view, { canvas, output, width: 0, height: 0, other: null, stages: {}, dirty: false });
+        return void this.views.set(message.view, { canvas, output, width: 0, height: 0, other: null, stages: {}, dirty: false, failed: false });
       }
       case "size":
         return this.edit(message.view, { width: message.width, height: message.height });
@@ -198,21 +204,14 @@ export class SurfaceEngine {
     if (source.frames++) source.periodMs = smooth(source.periodMs, now - source.readAt);
     source.picture = picture;
     source.readAt = now;
-    this.renderer.upload(source.slot, picture);
+    this.renderer?.upload(source.slot, picture);
     for (const view of this.views.values()) if (view.source === id || view.other === id) view.dirty = true;
     if (width !== picture.width || height !== picture.height)
       this.host.post({ t: "frame", source: id, width: picture.width, height: picture.height });
   }
 
   private poll(id: number, source: Source, ring: Reads): void {
-    let read;
-    try {
-      read = this.host.reader()!.readInto(ring.handle, ring.back, source.seq);
-      ring.failed = 0;
-    } catch (error) {
-      if (++ring.failed === FAILING_READS) this.host.post({ t: "failing", source: id, reads: ring.failed, error: String(error) });
-      return;
-    }
+    const read = this.host.reader()!.readInto(ring.handle, ring.back, source.seq);
     if (!read) return;
     if (isClosed(read)) {
       this.closeRing(source);
@@ -237,7 +236,32 @@ export class SurfaceEngine {
     this.take(id, source, pictureOn(source.front, read.width ?? spec.width, read.height ?? spec.height, spec.format));
   }
 
+  /** One failing ring is reported and leaves every other alone. */
+  private read(id: number, source: Source, ring: Reads): void {
+    try {
+      this.poll(id, source, ring);
+      ring.failed = 0;
+    } catch (error) {
+      if (++ring.failed === FAILING_READS) this.host.post({ t: "failing", source: id, reads: ring.failed, error: String(error) });
+    }
+  }
+
+  /** One failing view is reported and leaves every other alone. */
+  private show(id: number, view: View): void {
+    let error: string | null = null;
+    try {
+      this.draw(view);
+    } catch (reason) {
+      error = String(reason);
+      view.dirty = false;
+    }
+    if (view.failed === !!error || view.dirty) return;
+    view.failed = !!error;
+    this.host.post({ t: "view", view: id, error });
+  }
+
   private draw(view: View): void {
+    if (!this.renderer) return;
     const a = view.source === undefined ? undefined : this.sources.get(view.source);
     if (!a?.picture || !view.width || !view.height) return;
     const b = view.other === null ? undefined : this.sources.get(view.other);
@@ -249,26 +273,29 @@ export class SurfaceEngine {
     if (view.canvas.height !== view.height) view.canvas.height = view.height;
     view.output.transferFromImageBitmap(bitmap);
     view.dirty = false;
-    if (a.sensorAt !== undefined) a.ageMs = smooth(a.ageMs, this.host.now() - a.sensorAt);
+    this.presenting.push(a);
   }
 
   private schedule(): void {
-    if (this.scheduled) return;
+    if (this.scheduled || this.stopped) return;
     this.scheduled = true;
     this.host.requestFrame((at) => {
       this.scheduled = false;
-      this.tick(at);
+      if (!this.stopped) this.tick(at);
     });
   }
 
   private tick(at: number): void {
+    // What the last animation frame drew is on the screen now.
+    for (const source of this.presenting.splice(0))
+      if (source.sensorAt !== undefined) source.ageMs = smooth(source.ageMs, this.host.now() - source.sensorAt);
     let reading = false;
     for (const [id, source] of this.sources) {
       if (!source.ring) continue;
       reading = true;
-      this.poll(id, source, source.ring);
+      this.read(id, source, source.ring);
     }
-    for (const view of this.views.values()) if (view.dirty) this.draw(view);
+    for (const [id, view] of this.views) if (view.dirty) this.show(id, view);
     this.measure(at);
     if (reading || !this.hz) this.schedule();
     else this.times = [];
@@ -286,7 +313,6 @@ export class SurfaceEngine {
   }
 
   private report(): void {
-    if (!this.sources.size) return;
     const now = this.host.now();
     const sources: Record<number, SourceStats> = {};
     const rate = (periodMs?: number) => (periodMs && periodMs > 0 ? 1000 / periodMs : 0);
