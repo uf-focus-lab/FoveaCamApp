@@ -12,7 +12,7 @@ You may find the full license in project root directory.
 -->
 <script setup lang="ts">
 import { THEME } from "@lib/camera-config";
-import { useFrames, useSession, usePipeFrame } from "@lib/orchestrator/client";
+import { useFrames, useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { disparity } from "./contract";
 import StreamView from "@src/components/StreamView.vue";
@@ -22,7 +22,7 @@ const session = useSession(disparity, "disparity-scope", { passive: true });
 const { state, telemetry } = session;
 
 // Row 1: the guide-strip slice pipe.
-const frameStrip = usePipeFrame(() =>
+const frameStrip = usePipeView(() =>
   state.serials?.C ? nodeId.slice(state.serials.C, "scope-strip") : null,
 );
 // Rows 2–3: the two per-side correlation heatmaps (haystack-aligned columns).

@@ -21,7 +21,7 @@ import {
   DEFAULT_ANAGLYPH_STYLE,
   type AnaglyphStyle,
 } from "../../../docs/schema/anaglyph";
-import { useFrames, useSession, usePipeFrame } from "@lib/orchestrator/client";
+import { useFrames, useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import SingleSelect, {
   type SingleSelectOption,
@@ -60,17 +60,17 @@ const mirrorRange = useMirrorVoltRange();
 // Each main view binds its undistort pipe DIRECTLY (spec §views): C intrinsic
 // (raw fallback uncalibrated), L/R homography.
 const { center: frameCenter } = useFrames(session, ["center"]);
-const frameC = usePipeFrame(() =>
+const frameC = usePipeView(() =>
   state.undistortPipe ?? (state.serials?.C ? nodeId.convert(state.serials.C) : null),
 );
-const frameL = usePipeFrame(() => (state.serials?.L ? nodeId.undistort(state.serials.L) : null));
-const frameR = usePipeFrame(() => (state.serials?.R ? nodeId.undistort(state.serials.R) : null));
+const frameL = usePipeView(() => (state.serials?.L ? nodeId.undistort(state.serials.L) : null));
+const frameR = usePipeView(() => (state.serials?.R ? nodeId.undistort(state.serials.R) : null));
 
 // Center TILE (spec §views): `sliced` keeps the magnified `session.frame`
 // path; disparity/anaglyph bind the COMPOSITE pipe, sgbm the STEREO heatmap
 // (native, SHM-bound). Binding only the selected pipe parks the rest (consumer
 // gate) — the session ids these under the "manual" scope.
-const centerPipeFrame = usePipeFrame(() => {
+const centerPipeFrame = usePipeView(() => {
   switch (state.view) {
     case "disparity":
     case "anaglyph":

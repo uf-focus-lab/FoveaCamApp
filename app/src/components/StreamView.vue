@@ -33,7 +33,7 @@ const props = defineProps({
     required: false,
     default: null,
   },
-  // Orchestrator frame payload: bind a `session.frame(...)` / `usePipeFrame(...)`
+  // Orchestrator frame payload: bind a `session.frame(...)` / `usePipeView(...)`
   // ref. Displayed payloads arrive with their client-stamped stream address
   // (`StreamPayload.source`), which alone drives the projection button —
   // no separate address prop to wire at call sites.

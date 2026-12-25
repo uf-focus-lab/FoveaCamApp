@@ -265,9 +265,6 @@ export default function manualControlSession(
 
     // --- capture ----------------------------------------------------------------
 
-    // The center pipe the vision worker consumes — capture's one-shot read rides
-    // it; stays connected the whole active span so the producer is live.
-
     // Capture NODE via the shared helper (spec §capture) — manual-control is a
     // CONSUMER supplying its triple snapshot; built during activation (null until then).
     let captureHelper: CaptureHelper | null = null;

@@ -32,7 +32,7 @@ import StreamView from "@src/components/StreamView.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
 import { useLocalEcho } from "@src/composables/liveInput";
 import { CAMERA_CONTROLS, TRIGGER_FRAME_MARGIN_US } from "@lib/camera-config";
-import { bindField, usePipeFrame, type Session } from "@lib/orchestrator/client";
+import { bindField, usePipeView, type Session } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import type {
   CameraView,
@@ -72,7 +72,7 @@ const view = computed<CameraView | undefined>(
 // preview (both live in the linked columns) — safe to decide at setup: a pair
 // instance is a dedicated element (v-if), its variant never changes.
 const framePayload =
-  variant === "pair" ? shallowRef(null) : usePipeFrame(nodeId.convert(serial));
+  variant === "pair" ? shallowRef(null) : usePipeView(nodeId.convert(serial));
 
 const field = <K extends keyof CameraView>(key: K) =>
   variant === "pair"

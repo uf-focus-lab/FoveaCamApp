@@ -1,7 +1,7 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
 import { effectScope, ref, watch } from "vue";
-import { useSession, usePipeFrame } from "@lib/orchestrator/client";
+import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import "@src/ui/native-controls.css";
 import Recording from "@src/record";
@@ -12,7 +12,7 @@ import { defaultTarget } from "./planner/defaults";
 const session = useSession(multiFovea, "multi-fovea");
 const { state, telemetry } = session;
 const targets = ref([defaultTarget()]);
-const center = usePipeFrame(() =>
+const center = usePipeView(() =>
   state.undistortPipe ?? (state.serials.C ? nodeId.convert(state.serials.C) : null),
 );
 

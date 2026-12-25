@@ -10,7 +10,7 @@ You may find the full license in project root directory.
 -->
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { useSession, usePipeFrame } from "@lib/orchestrator/client";
+import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { calibrateIntrinsic, MIN_SOLVE_SAMPLES, type RecordThumb } from "./contract";
 import Recording from "@src/record";
@@ -60,7 +60,7 @@ const pattern = computed(() => {
   return blacks;
 });
 // Raw preview off the active camera's native pipe (overlay rides telemetry).
-const preview = usePipeFrame(() =>
+const preview = usePipeView(() =>
   state.activeSerial ? nodeId.convert(state.activeSerial) : null,
 );
 

@@ -7,7 +7,7 @@ import { computed } from "vue";
 import { THEME } from "@lib/camera-config";
 import { useAppConfig } from "@lib/config";
 import { useTripleBaseline } from "@lib/triple-baseline";
-import { useSession, usePipeFrame, usePidOverride } from "@lib/orchestrator/client";
+import { useSession, usePipeView, usePidOverride } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { calibrateDrift } from "./contract";
 import Recording from "@src/record";
@@ -42,7 +42,7 @@ const updatable = computed(() => ({
 }));
 
 const pipe = (role: "L" | "C" | "R") =>
-  usePipeFrame(() => (state.serials?.[role] ? nodeId.convert(state.serials[role]) : null));
+  usePipeView(() => (state.serials?.[role] ? nodeId.convert(state.serials[role]) : null));
 const frames = { L: pipe("L"), C: pipe("C"), R: pipe("R") };
 const streams = computed(() => ({ L: frames.L.value, C: frames.C.value, R: frames.R.value }));
 const points = computed(() => ({

@@ -15,7 +15,7 @@ import { computed, ref } from "vue";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useAppConfig } from "@lib/config";
 import { useTripleBaseline } from "@lib/triple-baseline";
-import { useSession, usePipeFrame } from "@lib/orchestrator/client";
+import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { formatNumber, type FormatNumberOptions } from "@lib/util";
 import { createMat } from "@lib/mat";
@@ -43,19 +43,19 @@ new Capture(session, "calibrate-distortion");
 
 // The native brick passes frames through until its first fit. Bind the
 // projection previews once a fit is available for the corresponding eye.
-const frameProjL = usePipeFrame(() =>
+const frameProjL = usePipeView(() =>
   telemetry.projection.L && state.serials?.L ? nodeId.undistort(state.serials.L) : null,
 );
-const frameProjR = usePipeFrame(() =>
+const frameProjR = usePipeView(() =>
   telemetry.projection.R && state.serials?.R ? nodeId.undistort(state.serials.R) : null,
 );
-const frameL = usePipeFrame(() =>
+const frameL = usePipeView(() =>
   state.serials?.L ? nodeId.convert(state.serials.L) : null,
 );
-const frameC = usePipeFrame(() =>
+const frameC = usePipeView(() =>
   state.serials?.C ? nodeId.convert(state.serials.C) : null,
 );
-const frameR = usePipeFrame(() =>
+const frameR = usePipeView(() =>
   state.serials?.R ? nodeId.convert(state.serials.R) : null,
 );
 

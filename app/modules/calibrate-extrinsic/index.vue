@@ -15,7 +15,7 @@ import { computed, ref, shallowRef, watch, watchEffect } from "vue";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useAppConfig } from "@lib/config";
 import { useTripleBaseline } from "@lib/triple-baseline";
-import { useController, useSession, usePipeFrame, usePidOverride } from "@lib/orchestrator/client";
+import { useController, useSession, usePipeView, usePidOverride } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { readUrlParam, writeUrlState } from "@lib/url-state";
 import { degrees } from "@lib/util";
@@ -76,7 +76,7 @@ watchEffect(() => writeUrlState({ step: state.step }));
 // Raw L/C/R previews ride the native camera:<serial> pipe; marker overlays draw
 // client-side from telemetry.detection.
 const pipe = (role: "L" | "C" | "R") =>
-  usePipeFrame(() => (state.serials?.[role] ? nodeId.convert(state.serials[role]) : null));
+  usePipeView(() => (state.serials?.[role] ? nodeId.convert(state.serials[role]) : null));
 const frameL = pipe("L");
 const frameC = pipe("C");
 const frameR = pipe("R");

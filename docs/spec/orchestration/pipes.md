@@ -31,9 +31,12 @@ Compose is two-mode:
   spoof it) and is torn down with the window.
 
 `connectPipe` takes the `maxHz` the consumer can use and `disconnectPipe` releases
-it. `usePipeFrame` states its window's display rate (`display-rate.ts`: the median
-of 12 animation frames, at least 30 Hz; 120 Hz when the window is hidden and cannot
-tell). See [demand](./core-streams.md#demand).
+it. **`usePipeFrame` gets every frame; `usePipeView` states the display's rate and is
+for pictures only.** Anything that feeds a decision (gain, vergence, a count) reads
+`usePipeFrame`, or frames it needs are shed. The rate (`display-rate.ts`) is measured
+over 12 animation frames every 5 s while a view is open, at least 60 Hz, and a view
+moves its connection to a new rate. A hidden window cannot tell and says 120 Hz. See
+[demand](./core-streams.md#demand).
 
 Window close (`hub.onWindowClosed` — fires on DESTROY, not reload) auto-unrefs
 everything that window composed and tears down its win/ nodes. The broker +
@@ -214,7 +217,9 @@ source); →0 parks it.
 **It compresses every frame in order, or says how many it could not.** Its queue
 holds 8 frames and never blocks the camera; when it is full the oldest frame is
 shed, and the next blob carries the count to the recorder (`droppedUpstream`).
-What is still queued when a recording stops is not part of it, and is in no counter.
+**A stop closes the source, drains what is queued, then finalizes.** Frames that
+arrived before the stop are waited for up to `DRAIN_TIMEOUT` (2 s); one that is not
+delivered counts as `droppedUpstream`.
 
 ## Anaglyph style setting {#anaglyph-style}
 

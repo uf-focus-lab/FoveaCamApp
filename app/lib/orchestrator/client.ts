@@ -46,7 +46,7 @@ import {
   type StateWrite,
   type TelemetryOf,
 } from "./protocol.js";
-import { displayRate } from "./display-rate.js";
+import { useDisplayRate } from "./display-rate.js";
 import { createShmClient } from "./shm-client.js";
 import { pipes, type PipeHandle } from "./pipe-contract.js";
 import {
@@ -421,8 +421,17 @@ const pipeReaderIO: PipeReaderIO = {
   releaseBuffer: (buffer) => shm.releaseBuffer(buffer),
 };
 
+/** `usePipeFrame` for a picture on screen: frames past the display's rate are
+ *  shed before they are rendered. Never feed a decision from it. */
+export function usePipeView(
+  pipeId: MaybeRefOrGetter<string | null | undefined>,
+): Readonly<Ref<StreamPayload | null>> {
+  return bindPipe(pipeId, useDisplayRate());
+}
+
 /**
- * Bind a reactive `FramePayload` ref to an advertised SHM pipe — the renderer's
+ * Bind a reactive `FramePayload` ref to an advertised SHM pipe, asking for
+ * every frame — the renderer's
  * replacement for `session.frame()` on the raw-camera preview surfaces.
  * Discovers the pipe from the `pipes` session's reactive `state.pipes`,
  * `connectPipe`s once for a `PipeHandle`, streams frames via
@@ -437,8 +446,14 @@ const pipeReaderIO: PipeReaderIO = {
 export function usePipeFrame(
   pipeId: MaybeRefOrGetter<string | null | undefined>,
 ): Readonly<Ref<StreamPayload | null>> {
+  return bindPipe(pipeId);
+}
+
+function bindPipe(
+  pipeId: MaybeRefOrGetter<string | null | undefined>,
+  rate?: Readonly<Ref<number | undefined>>,
+): Readonly<Ref<StreamPayload | null>> {
   const session = useSession(pipes, "pipes");
-  void displayRate();
   const frame = shallowRef<StreamPayload | null>(null);
   let consumer: PipeConsumer | null = null;
   let boundId: string | null = null;
@@ -466,8 +481,7 @@ export function usePipeFrame(
     const gen = generation;
     boundId = id;
     boundEpoch = epoch;
-    const maxHz = await displayRate();
-    if (generation !== gen) return;
+    const maxHz = rate?.value;
     let handle: PipeHandle;
     try {
       handle = await session.call("connectPipe", { pipeId: id, maxHz });
@@ -501,12 +515,28 @@ export function usePipeFrame(
     consumer.start();
   }
 
+  // Connect at the new rate before leaving the old one, so the producer never parks.
+  async function changeRate(maxHz: number): Promise<void> {
+    const gen = generation;
+    const previous = connected;
+    if (!previous || previous.maxHz === maxHz) return;
+    const handle = await session
+      .call("connectPipe", { pipeId: previous.handle.pipeId, maxHz })
+      .catch(() => null);
+    if (!handle) return;
+    if (generation !== gen || handle.epoch !== previous.handle.epoch) return release({ handle, maxHz });
+    connected = { handle, maxHz };
+    release(previous);
+  }
+  if (rate) watch(rate, (maxHz) => void (maxHz && changeRate(maxHz)));
+
   // Watch a primitive `id#epoch` key so the effect fires only on a real change
   // (a new pipe, a switched selection, or an epoch bump), not every state push.
   watch(
     () => {
       const id = toValue(pipeId);
       const advert = id ? session.state.pipes[id] : undefined;
+      if (rate && !rate.value) return null;
       return id && advert ? `${id}#${advert.epoch}` : null;
     },
     (key) => {

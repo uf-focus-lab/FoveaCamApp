@@ -26,7 +26,7 @@ import type { DecoderCell, DecoderCellId, DecoderInspectionRequest } from "@lib/
 import { pointInDecoderCell } from "@lib/decoder-psf";
 import type { Pos } from "@lib/eyes";
 import { ROLE, THEME } from "@lib/camera-config";
-import { useFrames, useSession, usePipeFrame } from "@lib/orchestrator/client";
+import { useFrames, useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { useStalled } from "@src/composables/useStalled";
 import { useLocalEcho, withinPixel } from "@src/composables/liveInput";
@@ -107,9 +107,9 @@ function foveaPipe(side: "L" | "R"): string | null {
   const serial = state.serials?.[side];
   return serial ? nodeId.convert(serial) : null;
 }
-const frameL = usePipeFrame(() => foveaPipe("L"));
-const frameR = usePipeFrame(() => foveaPipe("R"));
-const frameC = usePipeFrame(
+const frameL = usePipeView(() => foveaPipe("L"));
+const frameR = usePipeView(() => foveaPipe("R"));
+const frameC = usePipeView(
   () =>
     state.undistortPipe ??
     (state.serials?.C ? nodeId.convert(state.serials.C) : null),

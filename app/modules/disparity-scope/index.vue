@@ -21,7 +21,7 @@ import {
   DEFAULT_ANAGLYPH_STYLE,
   type AnaglyphStyle,
 } from "../../../docs/schema/anaglyph";
-import { useSession, usePipeFrame } from "@lib/orchestrator/client";
+import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { degrees, clamp } from "@lib/util";
 import { logScale } from "@lib/conversion";
@@ -69,20 +69,20 @@ new Capture(session, "disparity-scope");
 // L/C/R main views source their per-camera `undistort` pipes DIRECTLY (off the
 // scope kernel, so a busy kernel can't cap their fps). C binds `undistort` (not
 // `convert`) so its overlays share the undistorted-wide space they draw in.
-const frameL = usePipeFrame(() =>
+const frameL = usePipeView(() =>
   state.serials?.L ? nodeId.undistort(state.serials.L) : null,
 );
-const frameC = usePipeFrame(() =>
+const frameC = usePipeView(() =>
   state.serials?.C ? nodeId.undistort(state.serials.C) : null,
 );
-const frameR = usePipeFrame(() =>
+const frameR = usePipeView(() =>
   state.serials?.R ? nodeId.undistort(state.serials.R) : null,
 );
 // Center view = ONE pipe-backed StreamView over a computed pipe id (spec
 // §topology): sliced → scope-tile slice, disparity/anaglyph → the composite
 // brick (one pipe, mode retuned server-side), sgbm → the stereo heatmap.
 // Binding only the selected pipe parks the rest (consumer gate).
-const centerFrame = usePipeFrame(() => {
+const centerFrame = usePipeView(() => {
   const c = state.serials?.C;
   if (!c) return null;
   switch (state.view) {

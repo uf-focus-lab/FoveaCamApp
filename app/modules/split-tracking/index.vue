@@ -21,7 +21,7 @@ import "@src/ui/native-controls.css";
 import { useMirrorVoltRange } from "@src/components/controller-session";
 import { computed, reactive, ref } from "vue";
 import { ROLE, THEME } from "@lib/camera-config";
-import { useSession, usePipeFrame } from "@lib/orchestrator/client";
+import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import type { Point2d } from "core/Geometry";
 import Capture from "@src/capture";
@@ -49,13 +49,13 @@ new Recording(session, "split-tracking");
 
 // Per-eye fovea pipes: L/R ride the ADVERTISED undistort pipe (a pipe-id
 // string in state.undistort) with a convert fallback; C is context (convert).
-const frameL = usePipeFrame(() =>
+const frameL = usePipeView(() =>
   state.serials?.L ? (state.undistort.L ?? nodeId.convert(state.serials.L)) : null,
 );
-const frameR = usePipeFrame(() =>
+const frameR = usePipeView(() =>
   state.serials?.R ? (state.undistort.R ?? nodeId.convert(state.serials.R)) : null,
 );
-const frameC = usePipeFrame(() =>
+const frameC = usePipeView(() =>
   state.serials?.C ? nodeId.convert(state.serials.C) : null,
 );
 

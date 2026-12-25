@@ -8,7 +8,7 @@ You may find the full license in project root directory.
   SURFACE; the body renders the bound feed on the EXISTING payload paths:
     - {kind:"frame"} → a PASSIVE `useSession().frame()` ref (never activates the
       source session; frame refs are already rAF-coalesced),
-    - {kind:"pipe"}  → `usePipeFrame(id)` over the pipes session (epoch-aware).
+    - {kind:"pipe"}  → `usePipeView(id)` over the pipes session (epoch-aware).
   No new frame plumbing — the pane is a thin host over those two refs.
 
   Termination/rebind: a `TerminationMachine` drives
@@ -26,7 +26,7 @@ You may find the full license in project root directory.
 -->
 <script setup lang="ts">
 import { computed, inject, onScopeDispose, ref, shallowRef, watch } from "vue";
-import { useSession, usePipeFrame, orchestratorDown } from "@lib/orchestrator/client";
+import { useSession, usePipeView, orchestratorDown } from "@lib/orchestrator/client";
 import { defineContract } from "@lib/orchestrator/protocol";
 import type { FramePayload } from "@lib/orchestrator/protocol";
 import StreamView from "../components/StreamView.vue";
@@ -69,7 +69,7 @@ const framePayload = computed<FramePayload | null>(() =>
 );
 const pipePayload =
   props.pane.source.kind === "pipe"
-    ? usePipeFrame(props.pane.source.id)
+    ? usePipeView(props.pane.source.id)
     : shallowRef<FramePayload | null>(null);
 const livePayload = computed<FramePayload | null>(() =>
   isPipe.value ? pipePayload.value : framePayload.value,
