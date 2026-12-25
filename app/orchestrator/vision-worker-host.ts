@@ -57,6 +57,8 @@ export interface VisionWorkerHandle {
   sendParams(params: Record<string, unknown>): void;
   /** Snapshot the last decoded mirror-checker image if the context and optional sequence still match. */
   captureCheckerFrame(role: string, contextId: string, seqExact?: string): Promise<CheckerCapture | null>;
+  /** The worker's last self-meter row, about once a second; null without a `meterName` or before the first. */
+  workload(): WorkloadSnapshot | null;
   /** Terminate the worker (idempotent). */
   terminate(): void;
 }
@@ -182,6 +184,7 @@ export function createVisionWorker(
         post({ kind: "checker-capture", requestId: id, role, contextId, seqExact });
       });
     },
+    workload: () => latestStats,
     terminate() {
       if (!alive) return;
       post({ kind: "stop" }); // post BEFORE clearing `alive` (post is gated on it)

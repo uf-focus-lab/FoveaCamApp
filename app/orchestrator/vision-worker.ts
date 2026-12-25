@@ -114,6 +114,8 @@ const meter = {
   lastResults: 0,
   lastResultAt: 0,
   maxResultGapMs: 0,
+  serviceMs: 0,
+  maxServiceMs: 0,
 };
 const phases = {
   shmReadMs: [] as number[],
@@ -150,6 +152,7 @@ function reportStats(now: number, scheduled = false): void {
           count: meter.results,
           ratePerSec: (meter.results - meter.lastResults) / dt,
           maxIntervalMs: meter.maxResultGapMs,
+          ...(meter.results && { serviceMs: { count: meter.results, mean: meter.serviceMs / meter.results, max: meter.maxServiceMs } }),
         },
       },
       drops: {
@@ -358,6 +361,8 @@ async function processFrames(read: FrameSet): Promise<void> {
       meter.maxResultGapMs = Math.max(meter.maxResultGapMs, now - meter.lastResultAt);
     meter.lastResultAt = now;
     meter.results++;
+    meter.serviceMs += kernelMs;
+    meter.maxServiceMs = Math.max(meter.maxServiceMs, kernelMs);
   } catch (e) {
     fail(`vision step failed: ${(e as Error).message}`);
   }
