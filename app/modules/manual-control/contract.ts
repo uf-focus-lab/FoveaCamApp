@@ -82,6 +82,8 @@ export const manualControl = defineContract({
      *  enabled + mirror calibration loaded + leased triple), surfacing
      *  `trigger_blocked` while it waits. No pairing/staleness here. */
     trigger_sync: false as boolean,
+    /** The rate the window's display shows frames at; the display worker keeps it. */
+    display_hz: 60,
     // Capture parameters.
     cap_stack: 5, // frames averaged per capture
     // Remote (projector) display parameters — renderer-only concerns, but

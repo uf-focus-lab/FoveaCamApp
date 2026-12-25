@@ -5,30 +5,28 @@
 // Nodes nobody reads stay parked. spec: docs/spec/application/manual-control.md#views
 
 import type { CalibratedTriple } from "@orchestrator/calibration";
-import type { CompositeParams } from "@orchestrator/graph-nodes";
 import type { Description } from "@orchestrator/graph";
-import { compositeNode, heatmapNode, sizeOf, stereoNode, tripleNodes } from "@orchestrator/graph-nodes";
-import { SIGNED_DISPARITY_HEATMAP_RANGE, SIGNED_DISPARITY_WINDOW } from "@orchestrator/graph-nodes";
+import {
+  SIGNED_DISPARITY_HEATMAP_RANGE, SIGNED_DISPARITY_WINDOW, compositeNode, heatmapNode, sizeOf, stereoNode, tripleNodes,
+  type CompositeParams,
+} from "@orchestrator/graph-nodes";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 
 export const DISPLAY = nodeId.win("manual-control", "display");
 export const COMPOSITE = nodeId.stereo("manual-composite");
 const STEREO = nodeId.stereo("manual");
 
-/** The display worker draws for a screen. */
-export const DISPLAY_HZ = 60;
-
 /** The center picture views and captures use. */
 export const centerPipe = ({ leases: { C }, undistort }: CalibratedTriple): string =>
   undistort ? nodeId.undistort(C.camera.serial) : nodeId.convert(C.camera.serial);
 
-export function manualControlGraph(triple: CalibratedTriple, composite: CompositeParams): Description {
-  const { L: { camera: L }, C: { camera: C }, R: { camera: R } } = triple.leases;
+export function manualControlGraph(triple: CalibratedTriple, composite: CompositeParams, displayHz: number): Description {
+  const { L: { camera: L }, R: { camera: R } } = triple.leases;
   const { nodes, labels } = tripleNodes(triple, true);
   const warped = triple.undistort ? nodeId.undistort : nodeId.convert;
   const pair = [warped(L.serial), warped(R.serial)] as const;
   const size = sizeOf(L);
-  const display = (port: string, pipe: string) => ({ pipe, maxHz: DISPLAY_HZ, by: DISPLAY, port });
+  const display = (port: string, pipe: string) => ({ pipe, maxHz: displayHz, by: DISPLAY, port });
   return {
     nodes: {
       ...nodes,

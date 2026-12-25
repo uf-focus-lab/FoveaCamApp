@@ -14,10 +14,9 @@ import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
 import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
-import { declaredOutput, ownGraph, type Applied, type OwnedGraph } from "@orchestrator/graph";
+import { ownGraph, type OwnedGraph } from "@orchestrator/graph";
 import { modelledVolts } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
-import { guarded } from "@orchestrator/diagnostics";
 import { publishSerials, releaseLeases } from "@orchestrator/session-resources";
 import {
   ORIGIN_POS,
@@ -25,7 +24,6 @@ import {
   VOLT_TELEMETRY_INTERVAL_MS,
 } from "@orchestrator/fovea-pipeline";
 import { activeController } from "@orchestrator/controller";
-import { read } from "@orchestrator/store-hub";
 import { DEFAULT_BASELINE_MM, resolveBaseline } from "@lib/calibration-data";
 import { withinRange } from "@lib/mirror-refusal";
 import { createTriggerSync, type PairExposureRequest } from "@orchestrator/trigger-sync";
@@ -38,7 +36,7 @@ import { nodeId } from "@lib/orchestrator/graph-contract";
 import { type CaptureShot } from "@orchestrator/capture-node";
 import { createCaptureHelper, type CaptureHelper } from "@orchestrator/capture-helper";
 import { captureRecordBusy, captureRecordCommands } from "@orchestrator/triple-app";
-import type { PipeInput, VisionResult } from "@orchestrator/vision-worker-protocol";
+import type { VisionResult } from "@orchestrator/vision-worker-protocol";
 import { manualControl, coerceView, type CenterView } from "./contract";
 import { createRawRecording } from "@orchestrator/raw-recording";
 import { centerPipe, COMPOSITE, DISPLAY, manualControlGraph } from "./graph";
@@ -341,11 +339,8 @@ export default function manualControlSession(): ServerSession<typeof manualContr
       };
     }
 
-    /** The worker's input for one declared hold. */
-    function pipeInput(role: "L" | "C" | "R", pipeId: string, held: Record<string, Applied>): PipeInput {
-      const { width: w, height: h, channels, bytesPerFrame, maxBytes } = declaredOutput(pipeId);
-      return { role, shmName: held[pipeId]!.shmName!, width: w, height: h, channels, bytesPerFrame: maxBytes ?? bytesPerFrame };
-    }
+    const declared = (t: CalibratedTriple) =>
+      manualControlGraph(t, compositeParams(coerceView(s.state.view)), Math.max(1, s.state.display_hz));
 
     // Resource-scoped activation (spec §teardown): an in-flight capture/recording
     // MUST drain before the worker terminates, the graph goes and the leases release,
@@ -381,7 +376,7 @@ export default function manualControlSession(): ServerSession<typeof manualContr
       scope.defer(() => {
         graph = null;
       });
-      const held = graph.apply(manualControlGraph(t, compositeParams(coerceView(s.state.view))));
+      graph.apply(declared(t));
       if (t.undistort) {
         s.setState("undistortPipe", center);
         scope.defer(() => s.setState("undistortPipe", null));
@@ -399,15 +394,9 @@ export default function manualControlSession(): ServerSession<typeof manualContr
         worker?.terminate();
         worker = null;
       });
-      const { L, C, R } = t.leases;
-      const pipes: PipeInput[] = [
-        pipeInput("L", nodeId.convert(L.camera.serial), held),
-        pipeInput("C", center, held),
-        pipeInput("R", nodeId.convert(R.camera.serial), held),
-      ];
       worker = createVisionWorker(
         // meterName: the display kernel self-meters into perfSnapshot.workloads.
-        { pipes, params: initParams(), meterName: DISPLAY },
+        { pipes: graph.inputsOf(DISPLAY, (input) => worker?.setInput(input)), params: initParams(), meterName: DISPLAY },
         onResult,
       );
       monitor.done("worker");
@@ -434,7 +423,7 @@ export default function manualControlSession(): ServerSession<typeof manualContr
       motion = useMotionLease(scope, {
         owner: "manual-control", from: DISPLAY,
         triple: t, aim, refused: (refused) => s.telemetry({ refused }),
-        poseLinks: { L: nodeId.undistort(L.camera.serial), R: nodeId.undistort(R.camera.serial) },
+        poseLinks: { L: nodeId.undistort(t.leases.L.camera.serial), R: nodeId.undistort(t.leases.R.camera.serial) },
         halted: motionStatus.halted,
       });
       scope.defer(() => {
@@ -485,6 +474,9 @@ export default function manualControlSession(): ServerSession<typeof manualContr
       watch: {
         zoom() {
           pushParams({ zoom: Math.max(1, s.state.zoom), ...voltParams(), ...sliceAtParam() });
+        },
+        display_hz() {
+          if (triple) graph?.apply(declared(triple));
         },
         // `view` drives the composite brick's MODE server-side (spec §views):
         // disparity → difference, anaglyph → anaglyph; sliced/sgbm leave it

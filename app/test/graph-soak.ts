@@ -77,13 +77,13 @@ it("runs Manual Control's graph, a zlib recording and a shot over one camera", a
   const lease = { camera };
   const triple = { leases: { L: lease, C: lease, R: lease }, undistort: null } as never;
   const convert = `camera/${camera.serial}/convert`;
-  const graph = manualControlGraph(triple, { mode: "anaglyph", style: "RC" });
+  const graph = manualControlGraph(triple, { mode: "anaglyph", style: "RC" }, 60);
   applyGraph("manual-control", graph);
   Pipe.connect(COMPOSITE);
   await vi.waitFor(() => expect(produced(COMPOSITE)).toBeGreaterThan(0), 5000);
   const epochs = () => graphReport().map(({ id, epoch }) => [id, epoch]);
   const before = epochs();
-  applyGraph("manual-control", manualControlGraph(triple, { mode: "difference", style: "RB" }));
+  applyGraph("manual-control", manualControlGraph(triple, { mode: "difference", style: "RB" }, 60));
   expect(epochs()).toEqual(before);
 
   const dir = mkdtempSync(join(tmpdir(), "fovea-graph-"));

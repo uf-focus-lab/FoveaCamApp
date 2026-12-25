@@ -95,7 +95,8 @@ function setup(undistort: object | null = null) {
     await session.drained();
   });
   const call = (cmd: string, arg?: unknown) => client.request(topic.command("manual-control", cmd), arg);
-  return { session, server, call, telemetry };
+  const set = (key: string, value: unknown) => client.emit(topic.setState("manual-control"), { key, value });
+  return { session, server, call, telemetry, set };
 }
 
 async function ready() {
@@ -282,21 +283,25 @@ describe("manual-control graph", () => {
     expect(inputs(DISPLAY)).toEqual(["camera/L/convert", "camera/C/convert", "camera/R/convert"]);
   });
 
-  it("runs only what the display worker reads, at the rate of a screen", async () => {
-    setup();
+  it("runs only what the display worker reads, at the rate of the window's display", async () => {
+    const { set } = setup();
     await ready();
-    const read = declared().filter(({ pipe }) => pipe?.readers.length);
-    expect(read.map(({ id, pipe }) => [id, pipe!.readers])).toEqual(
-      ["L", "C", "R"].map((role) => [`camera/${role}/convert`, [{ by: DISPLAY, maxHz: 60 }]]),
-    );
+    const read = () => declared().flatMap(({ id, pipe, epoch }) => (pipe?.readers.length ? [[id, pipe.readers, epoch]] : []));
+    const at = (maxHz: number) => ["L", "C", "R"].map((role) => [`camera/${role}/convert`, [{ by: DISPLAY, maxHz }], expect.any(Number)]);
+    const before = read();
+    expect(before).toEqual(at(60));
+    set("display_hz", 120);
+    await flush();
+    expect(read()).toEqual(at(120));
+    expect(read().map(([, , epoch]) => epoch)).toEqual(before.map(([, , epoch]) => epoch));
   });
 
   it("a view or style change keeps every node", async () => {
-    const { session } = setup();
+    const { set } = setup();
     await ready();
     const epochs = () => declared().map(({ id, epoch }) => [id, epoch]);
     const before = epochs();
-    session.setState("view", "disparity");
+    set("view", "disparity");
     h.style!("RB");
     await flush();
     expect(epochs()).toEqual(before);

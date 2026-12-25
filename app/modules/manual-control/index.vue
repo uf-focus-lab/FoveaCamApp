@@ -22,6 +22,7 @@ import {
   type AnaglyphStyle,
 } from "../../../docs/schema/anaglyph";
 import { useFrames, useSession, usePipeView } from "@lib/orchestrator/client";
+import { useDisplayRate } from "@lib/orchestrator/display-rate";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import SingleSelect, {
   type SingleSelectOption,
@@ -53,6 +54,10 @@ import Checker from "@src/graphics/Checker.vue";
 import StereoFrameGuide from "@src/graphics/StereoFrameGuide.vue";
 
 const session = useSession(manualControl, "manual-control");
+const displayHz = useDisplayRate();
+watch(displayHz, (hz) => {
+  if (hz) session.state.display_hz = hz;
+}, { immediate: true });
 const { state, telemetry } = session;
 /** Differential drive range of one mirror axis (V). */
 const mirrorRange = useMirrorVoltRange();

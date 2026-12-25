@@ -27,7 +27,9 @@ it. **`usePipeFrame` gets every frame; `usePipeView` states the display's rate a
 for pictures only.** Anything that feeds a decision (gain, vergence, a count) reads
 `usePipeFrame`, or frames it needs are shed. The rate (`display-rate.ts`) is measured
 over 12 animation frames every 5 s while a view is open, at least 60 Hz, and a view
-moves its connection to a new rate. A hidden window cannot tell and says 120 Hz. See
+moves its connection to a new rate. A hidden window cannot tell and says 120 Hz. Manual
+Control's window tells its session the same rate (`display_hz`): the display worker reads its
+cameras at it. See
 [demand](./core-streams.md#demand).
 
 A channel that closes (reload, crash, window close) releases every connection it held.
