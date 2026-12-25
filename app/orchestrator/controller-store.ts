@@ -20,6 +20,7 @@ import {
   type DecodedRecord,
   type RecordInput,
   type RecordStatus,
+  type SteeringPayload,
 } from "@lib/calibration-codec";
 import {
   UNKNOWN_VALIDITY,
@@ -47,7 +48,12 @@ export interface StoreController {
 export interface HostCopy {
   load(controller: string): Promise<Record<string, string>>;
   save(controller: string, records: Record<string, string>): Promise<void>;
+  /** What the controller has not taken yet; null when nothing waits. */
+  loadPending(controller: string): Promise<PendingWrites | null>;
+  savePending(controller: string, writes: PendingWrites | null): Promise<void>;
 }
+/** Deferred records as the host keeps them: bytes in base64. */
+export type PendingWrites = { records: string[]; serials: Partial<Record<CameraRole, number>> };
 
 export type StoredRecord = {
   index: number;
@@ -104,6 +110,12 @@ const u16 = (v: number) => [v & 0xff, (v >>> 8) & 0xff];
 const u32 = (v: number) => [v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff];
 const toBase64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 const fromBase64 = (text: string) => new Uint8Array(Buffer.from(text, "base64"));
+export const recordToText = (record: RecordInput) => toBase64(encodeRecord(record));
+/** Null when the bytes are not a good record. */
+export function recordFromText(text: string): RecordInput | null {
+  const { header: { kind, subject, id, cameraSerial }, payload, status } = decodeRecord(fromBase64(text));
+  return status === "ok" ? ({ kind, subject, id, cameraSerial, payload } as RecordInput) : null;
+}
 const isThrottled = (e: unknown) => (e as { status?: string })?.status === "Throttled";
 const isStale = (e: unknown) => (e as { status?: string })?.status === "Stale";
 const isBusy = (e: unknown) => (e as { status?: string })?.status === "Busy";
@@ -239,15 +251,16 @@ export class ControllerStore {
 
   private async mirror(records: StoredRecord[], raw: Map<string, Uint8Array>): Promise<void> {
     const copy = await this.hostCopy.load(this.key);
-    let added = false;
+    let changed = false;
     for (const r of records) {
-      const bytes = raw.get(r.id);
-      if (r.status !== "ok" || !bytes || copy[r.id]) continue;
-      copy[r.id] = toBase64(bytes);
-      added = true;
+      const bytes = raw.get(r.id), text = bytes && toBase64(bytes);
+      // A binding keeps its ID over revisions, steering over drifts: the newest bytes count.
+      if (r.status !== "ok" || !text || copy[r.id] === text) continue;
+      copy[r.id] = text;
+      changed = true;
     }
     for (const r of records) r.hostCopy = !!copy[r.id];
-    if (added) await this.hostCopy.save(this.key, copy);
+    if (changed) await this.hostCopy.save(this.key, copy);
   }
 
   // ---- binding -----------------------------------------------------------------
@@ -355,7 +368,6 @@ export class ControllerStore {
     return this.serial(async () => {
       if (!this.deferred.records.size || !this.controller.connected || this.controller.enabled) return;
       await this.saveNow([...this.deferred.records.values()], this.deferred.serials);
-      if (!this.deferred.records.size) this.deferred.serials = {};
     });
   }
 
@@ -363,31 +375,35 @@ export class ControllerStore {
     return this.deferred.records.size;
   }
 
-  /** Hands the deferred records over, for the next store of this controller. */
-  takeDeferred(): DeferredWrites | null {
-    if (!this.deferred.records.size) return null;
-    const writes = this.deferred;
-    this.deferred = { records: new Map(), serials: {} };
-    this.changed();
-    return writes;
+  /** ID of the record that waits for a slot. */
+  waiting(slot: number): string | null {
+    return this.deferred.records.get(slot)?.id ?? null;
   }
 
-  /** Merges deferred records; newer ones of the same slot win over `writes`. */
-  adoptDeferred(writes: DeferredWrites): void {
-    this.deferred = {
-      records: new Map([...writes.records, ...this.deferred.records]),
-      serials: { ...writes.serials, ...this.deferred.serials },
-    };
-    this.changed();
+  /** Takes up what an earlier connection or process left waiting. */
+  resume(): Promise<void> {
+    return this.serial(async () => {
+      const left = await this.hostCopy.loadPending(this.key);
+      if (!left) return;
+      const records = left.records.map(recordFromText).filter(r => r !== null);
+      this.deferred = { records: new Map([...bySlot(records), ...this.deferred.records]), serials: { ...left.serials, ...this.deferred.serials } };
+      this.changed();
+    });
   }
 
-  private defer(writes: DeferredWrites): "pending" {
+  private async defer(writes: DeferredWrites): Promise<"pending"> {
     this.deferred = {
       records: new Map([...this.deferred.records, ...writes.records]),
       serials: { ...this.deferred.serials, ...writes.serials },
     };
+    await this.keepPending();
     this.changed();
     return "pending";
+  }
+
+  private keepPending(): Promise<void> {
+    const { records, serials } = this.deferred;
+    return this.hostCopy.savePending(this.key, records.size ? { records: [...records.values()].map(recordToText), serials } : null);
   }
 
   private async saveNow(records: RecordInput[], serials?: Partial<Record<CameraRole, number>>): Promise<StoreSnapshot> {
@@ -402,6 +418,7 @@ export class ControllerStore {
       const serial = serials?.[role] ?? (records.find(r => r.subject === role)?.cameraSerial || open?.[role]);
       if (serial) bound[i] = serial;
     }
+    for (const slot of outdatedMirrors(records, slot => this.records.find(r => r.id === ids[slot] && slotOf(r.kind, r.subject) === slot)?.decoded)) ids[slot] = null;
     for (const r of records) {
       await this.commit(encodeRecord(r));
       ids[slotOf(r.kind, r.subject)] = r.id;
@@ -414,7 +431,10 @@ export class ControllerStore {
     };
     const id = await derivedRecordId({ kind: "binding", subject: "rig", payload: { ...payload, revision: 0 } });
     await this.commit(encodeRecord({ kind: "binding", subject: "rig", id, cameraSerial: 0, payload }));
-    for (const r of records) this.deferred.records.delete(slotOf(r.kind, r.subject));
+    if (records.map(r => this.deferred.records.delete(slotOf(r.kind, r.subject))).some(Boolean)) {
+      if (!this.deferred.records.size) this.deferred.serials = {};
+      await this.keepPending();
+    }
     await this.syncNow(true);
     return open ? this.bindNow(open) : this.snapshot();
   }
@@ -503,7 +523,8 @@ export class ControllerStore {
   }
 
   /** The decoded payloads of the valid stored calibration by slot, or null
-   *  while it is not valid. */
+   *  while it is not valid. Records waiting for the drivers to go off already
+   *  stand in their slots. */
   validRecords(): Map<number, DecodedRecord> | null {
     const snap = this.snapshot();
     if (snap.validity.state !== "valid" && snap.validity.state !== "reassigned") return null;
@@ -514,6 +535,10 @@ export class ControllerStore {
       const r = this.records.find(r => r.id === id && slotOf(r.kind, r.subject) === slot);
       if (r?.decoded) out.set(slot, r.decoded);
     }
+    const { records, serials } = this.deferred;
+    if (ROLES.some((role, i) => serials[role] && serials[role] !== binding.serials[i])) return out;
+    for (const slot of outdatedMirrors([...records.values()], slot => out.get(slot))) out.delete(slot);
+    for (const [slot, r] of records) out.set(slot, decodeRecord(encodeRecord(r)));
     return out;
   }
 
@@ -532,6 +557,16 @@ export class ControllerStore {
 function checkSaveable(records: RecordInput[]): void {
   if (records.some(r => r.kind === "binding")) throw new Error("The binding follows the saved records");
   for (const r of records) if (slotOf(r.kind, r.subject) < 0) throw new Error(`No binding slot for ${r.kind} ${r.subject}`);
+}
+
+/** Slots of the Mirror records that new steering leaves behind: their gains were measured through the old one. */
+function outdatedMirrors(records: readonly RecordInput[], stored: (slot: number) => DecodedRecord | null | undefined): number[] {
+  const angles = (r: { payload: unknown }) => canonicalize((r.payload as SteeringPayload).volts_to_angle);
+  return (["L", "R"] as const).flatMap(eye => {
+    const next = records.find(r => r.kind === "steering" && r.subject === eye), was = stored(slotOf("steering", eye));
+    const kept = !next || !was?.payload || angles(next) === angles(was) || records.some(r => r.kind === "mirror" && r.subject === eye);
+    return kept ? [] : [slotOf("mirror", eye)];
+  });
 }
 
 function bySlot(records: RecordInput[]): Map<number, RecordInput> {

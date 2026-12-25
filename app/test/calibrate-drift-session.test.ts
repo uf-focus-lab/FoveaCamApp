@@ -45,6 +45,7 @@ vi.mock("@orchestrator/store-hub", () => {
     read: async (p: string | string[], fallback: unknown) => ctl.disk.get(key(p)) ?? fallback,
     list: async (dir: string) =>
       [...ctl.disk.keys()].filter((k) => k.startsWith(`${dir}/`)).map((k) => k.slice(dir.length + 1)),
+    write: async (p: string | string[], value: never) => void ctl.disk.set(key(p), value),
     update: async (p: string | string[], patch: Record<string, unknown>) => {
       ctl.updates.push({ path: key(p), patch });
       ctl.disk.set(key(p), { ...ctl.disk.get(key(p)), ...patch });
@@ -208,7 +209,7 @@ describe("calibrate-drift with a stored drift", () => {
     const record = (id: string, serial: string, created: string) =>
       ctl.disk.set(`calibrate-extrinsic/${id}`, {
         id,
-        inner: { kind: "extrinsic", dataset: [] },
+        inner: { kind: "extrinsic", dataset: [{}] },
         outer: { created, associations: [{ cameraKey: `v_m_${serial}`, tripleHash: "abc", role: serial }] },
       } as never);
     record("a".repeat(32), "L", "2026-01-01");

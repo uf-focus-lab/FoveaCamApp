@@ -11,17 +11,11 @@ import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestr
 import { rawSteering } from "@lib/motion-calibration";
 import { driftBetween, withoutDrift, type EyeDrifts, type PointingDrift } from "@lib/pointing-drift";
 import { foveaPixelOffset } from "@lib/fovea-angle";
-import { list, read, update } from "@orchestrator/store-hub";
+import { read, update } from "@orchestrator/store-hub";
+import { activeRecord } from "@orchestrator/record-store";
 import { useCoordinateConversions, type ExtrinsicConversions } from "@lib/coordinate-conversions";
 import { saveToController, type ControllerResult } from "@orchestrator/controller-calibration";
 import type { SteeringFitInput } from "@lib/controller-calibration";
-import {
-  EXTRINSIC_STORE,
-  isRecordId,
-  orderRecordsLatestFirst,
-  type CalibrationRecord,
-} from "@lib/calibration-records";
-import { getCameraKey } from "@lib/camera-config";
 import { report } from "@orchestrator/diagnostics";
 import { modelledAngles, motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
@@ -51,18 +45,6 @@ import { createSelfCalibration, type SelfCalibrationRig } from "./self-calibrate
 import { createTileMatcher, type MatcherSeams } from "./tile-matcher";
 import { gateOnLock } from "./drift-gate";
 
-/** The camera's active extrinsic record ID (the latest bound to it). */
-async function extrinsicRecordId(camera: Parameters<typeof getCameraKey>[0]): Promise<string | null> {
-  const cameraKey = getCameraKey(camera);
-  const ids = (await list(EXTRINSIC_STORE)).filter(isRecordId);
-  const records = await Promise.all(ids.map((id) => read<CalibrationRecord | null>([EXTRINSIC_STORE, id], null)));
-  const bound = records.filter(
-    (r): r is CalibrationRecord =>
-      !!r?.inner && r.inner.kind === "extrinsic" && r.outer.associations.some((a) => a.cameraKey === cameraKey),
-  );
-  return orderRecordsLatestFirst(bound)[0]?.id ?? null;
-}
-
 function steeringFit(c: ExtrinsicConversions): SteeringFitInput | null {
   const coefficients = (m: object) => "expansions" in m && "parameters" in m;
   return coefficients(c.A2V) && coefficients(c.V2A) && coefficients(c.A2H) ? (c as unknown as SteeringFitInput) : null;
@@ -76,7 +58,7 @@ async function saveDriftToController(triple: CalibratedTriple, drift: EyeDrifts)
     const camera = triple.leases[role].camera;
     const conversions = role === "L" ? triple.inputs.LE : triple.inputs.RE;
     const fit = steeringFit(conversions);
-    const id = await extrinsicRecordId(camera);
+    const id = (await activeRecord("extrinsic", camera))?.id;
     if (!fit || !id) throw new Error(`no local extrinsic record for ${role}`);
     results.push({
       kind: "steering",

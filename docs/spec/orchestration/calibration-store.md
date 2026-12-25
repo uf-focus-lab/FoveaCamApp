@@ -34,7 +34,7 @@ in order.
   record in chunks. A Stale reply restarts the read.
 - **Host copy.** Every `ok` record read is kept as bytes, by record ID, under the
   controller's serial (`["controller-records", <serial>]` in the config store).
-  Records are never removed from it.
+  Records are never removed from it; one ID keeps the bytes read or written last.
 - **Bind.** BIND sends the serials of the open L, R and C cameras (0 for a role
   with none). BINDs keep 100 ms apart; a Throttled reply waits and retries.
   The store re-binds after every write.
@@ -67,8 +67,10 @@ Source: `app/orchestrator/controller-calibration.ts`, `app/orchestrator/calibrat
   and Steering drift the config values over the local triple config. The
   record has no drift roll; the [local one](../application/calibration.md#drift-storage)
   stays while both name the same pointing.
-- An empty slot, an invalid set or a failed read falls back to the local
-  records, each on its own.
+- An invalid set or a failed read falls back to the local records.
+- **One set.** With an empty Steering or Camera C slot the others stand while they name the host's records in
+  force. When they name others, the host's records are used, and the controller only gives what the host has not.
+- **Waiting records** of this controller count as stored: every app uses the new set from the save on.
 - `loadMotionCalibration` takes both Mirror records from a valid set over any
   local mirror-dynamics profile.
 
@@ -88,12 +90,15 @@ Source: `saveToController` in `app/orchestrator/controller-calibration.ts`
 - A binding follows: the previous binding's slots with the new IDs, serials
   from the results' cameras, else the open cameras, else the previous
   binding. The controller stamps its revision and clears every reassigned bit.
+- **Mirror slots** leave the binding when an eye's saved steering differs from the stored one and no Mirror
+  record is saved with it: those mirrors were measured through the old steering.
 - **Deferred writes.** `saveToController` answers `saved` or `pending`. While
   the drivers are on (or the controller answers Busy) the records wait, the
   latest per kind and subject; a later direct save of a slot drops its waiting
   record. Every acknowledged disable and autonomous disarm writes them; a
-  failed write keeps them. They live in the process only: a disconnect hands
-  them to the next connection of the same controller serial, and orchestrator
+  failed write keeps them. They are kept in the config store
+  (`["controller-pending", <serial>]`), so the next connection of the same
+  controller, also after a restart, writes them or shows them waiting. Orchestrator
   shutdown writes them after the drivers are disabled and acknowledged, never
   before. Telemetry `store.pending` counts them.
 

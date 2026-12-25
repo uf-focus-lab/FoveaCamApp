@@ -22,6 +22,7 @@ vi.mock("@orchestrator/camera", () => ({}));
 vi.mock("@orchestrator/registry", () => ({}));
 vi.mock("@orchestrator/store-hub", () => ({
   read: async (path: string[], fallback: unknown) => store.disk.get(path.join("/")) ?? fallback,
+  write: async (path: string[], value: never) => void store.disk.set(path.join("/"), value),
   list: async (dir: string) => [...store.disk.keys()].filter(k => k.startsWith(dir + "/")).map(k => k.split("/")[1]),
   subscribeDirectory(dir: string, fn: () => void) {
     store.listeners.set(dir, fn);

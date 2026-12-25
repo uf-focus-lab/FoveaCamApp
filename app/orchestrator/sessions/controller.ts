@@ -19,7 +19,6 @@ import {
   ControllerStore,
   activeControllerStore,
   setActiveControllerStore,
-  type DeferredWrites,
   type HostCopy,
   type StoreSnapshot,
 } from "../controller-store.js";
@@ -118,11 +117,6 @@ function serialized<T>(fn: () => Promise<T>): Promise<T> {
 }
 let quiescing = false;
 
-/** Deferred store writes of controllers that went away, by controller serial,
- *  until that controller connects again. */
-const deferredByController = new Map<string, DeferredWrites>();
-const controllerKey = (c: { serialNumber?: string }) => c.serialNumber ?? "unknown";
-
 /** Writes the store's deferred records, bounded; true when none are left. */
 async function flushDeferred(store: ControllerStore): Promise<boolean> {
   if (!store.pending) return true;
@@ -216,11 +210,10 @@ export function controllerSession(
       store = opened;
       setActiveControllerStore(opened);
       opened.onChange(publishStore);
-      const deferred = deferredByController.get(controllerKey(c));
-      deferredByController.delete(controllerKey(c));
-      if (deferred) opened.adoptDeferred(deferred);
       c.onDisabled(() => void flushDeferred(opened));
+      await opened.resume().catch(error => report("controller", `Waiting calibration records not read: ${String((error as Error)?.message ?? error)}`, "warning"));
       await refreshStore(opened);
+      await flushDeferred(opened);
     }
 
     async function refreshStore(target: ControllerStore): Promise<void> {
@@ -319,11 +312,7 @@ export function controllerSession(
       const off = await node().unbindController();
       if (off) announcePort(null);
       else report("controller", "Mirror disable on disconnect was not acknowledged");
-      if (store) {
-        if (off && c.connected) await flushDeferred(store);
-        const left = store.takeDeferred();
-        if (left) deferredByController.set(controllerKey(c), left);
-      }
+      if (store && off && c.connected) await flushDeferred(store);
       setActiveController(null);
       setActiveControllerStore(null);
       store = null;

@@ -214,7 +214,7 @@ describe("self-calibration in the drift app", () => {
     ctl.zoom = { L: 5.9, R: 6.05 };
     for (const serial of ["L", "R"]) {
       const id = (serial === "L" ? "a" : "b").repeat(32);
-      ctl.records[id] = { id, inner: { kind: "extrinsic", dataset: [] }, outer: { created: "2026-01-01", associations: [{ cameraKey: `v_m_${serial}` }] } };
+      ctl.records[id] = { id, inner: { kind: "extrinsic", dataset: [{}] }, outer: { created: "2026-01-01", associations: [{ cameraKey: `v_m_${serial}` }] } };
     }
     const h = await open();
     await h.call("selfCalibrate", FAST);
