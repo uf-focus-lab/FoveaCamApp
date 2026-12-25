@@ -48,6 +48,7 @@ target_link_libraries(firmware_host PUBLIC fovea_protocol)
 # planner sends.
 file(GLOB MOTION_SRCS CONFIGURE_DEPENDS ${PROJECT_HOME}/../lib/Motion/*.cpp)
 add_library(fovea_motion STATIC ${MOTION_SRCS})
+target_compile_options(fovea_motion PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O2>)
 
 # The in-process bench every firmware test drives the firmware with.
 add_library(firmware_bench STATIC ${PROJECT_HOME}/fw-sim/bench.cpp)
@@ -57,7 +58,7 @@ target_link_libraries(firmware_bench PUBLIC firmware_host)
 # firmware; serial-service needs only its headers; the rest link the shared
 # libraries.
 file(GLOB TEST_SRCS CONFIGURE_DEPENDS ${PROJECT_HOME}/*.cpp)
-list(FILTER TEST_SRCS EXCLUDE REGEX "/(conversions|led-strip-tracker)[.]cpp$")
+list(FILTER TEST_SRCS EXCLUDE REGEX "/(conversions|led-strip-tracker|motion-virtual)[.]cpp$")
 foreach(SRC ${TEST_SRCS})
   get_filename_component(TEST_NAME ${SRC} NAME_WE)
   add_executable(${TEST_NAME} ${SRC})
@@ -78,6 +79,24 @@ endforeach()
 set_tests_properties(fw-sim-check PROPERTIES
   ENVIRONMENT FOVEA_FW_SIM_EXECUTABLE=$<TARGET_FILE:fovea-fw-sim>)
 
+# motion-virtual: the core's motion stream and serial link with the firmware on
+# one virtual clock (virtual/world.h). virtual/napi.h stands in for the N-API
+# names their headers mention.
+set(CORE_DIR ${PROJECT_HOME}/../core)
+file(GLOB VIRTUAL_SRCS CONFIGURE_DEPENDS ${PROJECT_HOME}/virtual/*.cpp)
+file(GLOB CORE_MOTION_SRCS CONFIGURE_DEPENDS ${CORE_DIR}/src/Motion?*.cpp)
+add_executable(motion-virtual ${PROJECT_HOME}/motion-virtual.cpp ${VIRTUAL_SRCS}
+  ${CORE_MOTION_SRCS}
+  ${CORE_DIR}/src/ControllerLink.cpp
+  ${CORE_DIR}/src/ThreadMeter.cpp
+  ${CORE_DIR}/lib/utils/debug.cpp)
+target_include_directories(motion-virtual BEFORE PRIVATE
+  ${PROJECT_HOME}/virtual ${CORE_DIR}/include ${CORE_DIR}/lib)
+target_compile_options(motion-virtual PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O2>)
+target_link_libraries(motion-virtual PRIVATE firmware_host fovea_motion)
+add_test(NAME motion-virtual COMMAND motion-virtual)
+set_tests_properties(motion-virtual PROPERTIES RUN_SERIAL TRUE TIMEOUT 1200)
+
 # fovea-fw-sim: the real firmware on a pty, paced to the wall clock, with a
 # stdin control channel for strobe injection. See fw-sim/main.cpp.
 add_executable(fovea-fw-sim ${PROJECT_HOME}/fw-sim/main.cpp)
@@ -93,7 +112,6 @@ endif()
 # the first call on the rig.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(ARAVIS REQUIRED IMPORTED_TARGET aravis-0.8)
-set(CORE_DIR ${PROJECT_HOME}/../core)
 add_executable(conversions
   ${PROJECT_HOME}/conversions.cpp
   ${CORE_DIR}/lib/Aravis/Conversions.cpp
