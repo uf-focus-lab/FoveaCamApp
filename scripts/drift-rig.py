@@ -80,7 +80,7 @@ class App:
     def telemetry(self):
         return self.ask("GET", self.session)["telemetry"]
 
-    def aim(self, angles):
+    def aim(self, angles, rest=REST):
         """Pins both eyes at raw own angles and returns the modelled ones once both rest."""
         for eye in EYES:
             self.call(f"pidOverride{eye}", {"value": {"x": float(angles[eye][0]), "y": float(angles[eye][1])}})
@@ -91,7 +91,7 @@ class App:
             if t["mirror"]:
                 at = {"L": t["mirror"]["left"], "R": t["mirror"]["right"]}
                 if all(math.hypot(at[e]["x"] - angles[e][0], at[e]["y"] - angles[e][1]) < SETTLED for e in EYES):
-                    time.sleep(REST)
+                    time.sleep(rest)
                     return at
             time.sleep(0.05)
         raise SystemExit(f"The mirrors did not reach {angles}.")
