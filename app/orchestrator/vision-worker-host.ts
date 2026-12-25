@@ -4,11 +4,11 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Main-side spawner for the per-session vision worker: a session on acquire connectPipes
-// its camera pipes (bumping the consumer gate), then createVisionWorker spawns the bundled
-// worker with the shmNames + reader-addon path and pumps params/results over a MessagePort;
-// on release terminate() (tied to the ResourceScope). This host owns the broker/gate and
-// passes only shmNames — the worker is READ-ONLY SHM. Orchestrator-side, Vue-free.
+// Main-side spawner for the per-session vision worker: a session
+// declares the pipes it reads as graph holds, then createVisionWorker spawns the bundled
+// worker with their shmNames + reader-addon path and pumps params/results over a MessagePort;
+// on release terminate() (tied to the ResourceScope). The worker is READ-ONLY SHM.
+// Orchestrator-side, Vue-free.
 // spec: docs/spec/orchestration/vision.md#vision-worker
 
 import { Worker } from "node:worker_threads";

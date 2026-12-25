@@ -4,9 +4,9 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// MessagePort protocol for the per-session vision worker: main brokers connect/disconnect
-// and hands the worker shmName(s); the worker reads them, runs core/Vision off the main
-// loop, and posts RESULTS + derived DISPLAY frames back (never touching the broker/gate).
+// MessagePort protocol for the per-session vision worker: main holds the pipes on
+// the graph and hands the worker shmName(s); the worker reads them, runs core/Vision off the main
+// loop, and posts RESULTS + derived DISPLAY frames back.
 // Fork-independent — numbers only + transferred ArrayBuffers, imports neither core nor the
 // frame transport, so it compiles into both the main bundle and the worker.
 // spec: docs/spec/orchestration/vision.md#vision-worker

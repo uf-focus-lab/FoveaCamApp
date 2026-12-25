@@ -70,16 +70,21 @@ const frames = (format: string, width: number, height: number, channels: number,
 };
 
 /** Every pipe a consumer holds open in the app: views, match workers, capture. The
- *  views read at `viewHz`; with one, raw and zlib are held as a recorder holds them. */
-function activate(viewHz = Infinity): Running {
+ *  views read at `viewHz`. Without `synthetic` the three pictures come from the fake
+ *  camera, so no declared param is larger than in the app. With a
+ *  `viewHz`, raw and zlib are held as a recorder holds them. */
+function activate(viewHz = Infinity, synthetic = true): Running {
   const rgba = frames("RGBA8", W, H, 4);
   const expose = { ringDepth: 4 };
   const strip = { x: 0, y: 360, width: W, height: 360 }, tile = { x: 480, y: 360, width: 480, height: 360 };
   const raw = frames("Mono8", camW, camH, rawChannels, rawBytes > 1 ? "U16" : "U8");
+  const source = (fps: number) => synthetic
+    ? { kind: "test-source", params: { image, fps, hostClock: true } }
+    : { kind: "convert", inputs: ["camera/fake"], output: frames("RGBA8", camW, camH, 4) };
   const nodes = {
-    "camera/C/convert": { kind: "test-source", params: { image, fps: WIDE_FPS, hostClock: true } },
-    "camera/L/convert": { kind: "test-source", params: { image, fps: FOVEA_FPS, hostClock: true } },
-    "camera/R/convert": { kind: "test-source", params: { image, fps: FOVEA_FPS, hostClock: true } },
+    "camera/C/convert": source(WIDE_FPS),
+    "camera/L/convert": source(FOVEA_FPS),
+    "camera/R/convert": source(FOVEA_FPS),
     "camera/C/undistort": { kind: "undistort", inputs: ["camera/C/convert"], params: { cal: calibration }, output: rgba },
     [KCF]: { kind: "hybrid", inputs: ["camera/C/undistort"], params: {} },
     "camera/L/undistort": { kind: "undistort", inputs: ["camera/L/convert"], params: { homography: true }, output: rgba, expose },
@@ -194,13 +199,16 @@ const running = threadCounts();
 table(["thread", "count"], [...running].sort().map(([name, count]) => [`\`${name}\``, count]));
 console.log(`Total: ${[...running.values()].reduce((sum, count) => sum + count, 0)}\n`);
 
+graph.stop();
+
+const steered = activate(60, false);
 console.log("### Loop time of one steer (both crops)\n");
 table(["path", "µs"], [["Graph.patch", true] as const, ["Graph.apply + Pipe.list", false] as const].map(([name, patch]) => {
   const N = 2000, start = performance.now();
-  for (let i = 0; i < N; i++) graph.steer(patch, i % 200);
+  for (let i = 0; i < N; i++) steered.steer(patch, i % 200);
   return [name, (((performance.now() - start) * 1000) / N).toFixed(1)];
 }));
-graph.stop();
+steered.stop();
 
 const asConnected = activate(60);
 await sleep(2000);

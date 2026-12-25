@@ -144,12 +144,7 @@ export function createRecordingService(config: RecordingServiceConfig): Recordin
     mkdirSync(dirname(path), { recursive: true });
 
     const acq = config.acquire(path);
-    // Error-path guard: the acquire refcounted the raw producers;
-    // the native recorder-node build can still throw (worker spawn / broker
-    // connect). A throw before `active = true` would orphan acquired handles
-    // with the controller idle — the deferred cleanup never fires, and a retry
-    // double-refcounts (never unadvertises → camera-exclusivity hazard).
-    // Release symmetrically (reverse order, last release retires) + rethrow.
+    // A recorder that fails to build must not leave the raw producers running.
     try {
       node = createNode({
         id: config.id,
