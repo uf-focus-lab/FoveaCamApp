@@ -87,7 +87,7 @@ command and whether the drivers may be on.
 
 ## Motion stream {#motion-stream}
 
-Source: `core/src/MotionStream.cpp`, `core/src/Motion.cpp`, `lib/Motion/`,
+Source: `core/src/Motion*.cpp` ([its units](./motion-stream.md)), `lib/Motion/`,
 types in `core/dist/Motion/index.d.ts`
 
 The native planner thread behind the motion node. Inputs are posted to it and

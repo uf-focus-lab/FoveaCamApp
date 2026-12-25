@@ -6,7 +6,7 @@ An app session acquires resources through the orchestrator, composes typed proce
 | --- | --- |
 | Design and lifetime | [Sessions and resource scopes](./sessions.md), [runtime lifecycle](./orchestrator-runtime.md), [typed stream node graph](./stream-graph.md) |
 | Orchestrator | [Client protocol](./orchestrator-protocol.md) for startup, requests, topics and progress, plus the [local Agent API](./agent-api.md) |
-| Process nodes | [Graph topology](./graph.md), [vision workers](./vision.md), [controller and motion nodes](./controller.md), [capture and recording nodes](./capture-recording.md) |
+| Process nodes | [Graph topology](./graph.md), [vision workers](./vision.md), [controller and motion nodes](./controller.md) and the [motion stream's units](./motion-stream.md), [capture and recording nodes](./capture-recording.md) |
 | Performance | [Workload meters and native probes](./metering.md), [profiler graph and workload views](./profiler-graph.md) |
 | Data exchange | [Pipe broker](./pipes.md), [native SHM pipe](./core-pipe.md), [native port/pipe](./core-port-pipe.md), [config store](./store.md), [accessory connector](./connector.md), [recording container](./recorder.md) |
 

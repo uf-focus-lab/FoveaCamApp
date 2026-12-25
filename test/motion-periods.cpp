@@ -5,10 +5,11 @@
 // -------------------------------------------------------
 // What one period of each scan the apps draw takes of the controller's ring,
 // and whether a period repeats segment for segment: what a looped program
-// would hold. spec: docs/spec/orchestration/motion-stream.md#loop
+// would hold. spec: docs/proposals/motion-loop-and-searches.md
 #include "motion-rig.h"
 #include <Motion/Lane.h>
 #include <Protocol/Limits.h>
+#include <chrono>
 #include <cstdio>
 
 using namespace Motion;
@@ -43,17 +44,29 @@ static Shape ellipse(uint32_t hz, double ampDeg) {
 static void measure(const Scan &scan, bool lifted) {
   Lane lane(Rig::rigConfig(0, lifted));
   Reference ref{Target::angle({0, 0}), scan.shape, T0};
+  const auto start = std::chrono::steady_clock::now();
   if (const Fault f = lane.closest(ref, scan.fastestUs); f != Fault::None) {
     printf("  %-26s %-8s refused\n", scan.name, lifted ? "lifted" : "baseline");
     return;
   }
+  std::vector<Shape::Sweep> sweeps;
+  EXPECT(lane.sweeps(ref, sweeps) == Fault::None, scan.name);
+  const double foundMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
   const uint64_t period = uint64_t(ref.shape.period()) * scan.frames;
   lane.reset({0, 0}, T0, 1);
   EXPECT(lane.follow(ref, T0) == Fault::None, scan.name);
-  EXPECT(lane.extend(T0 + 4 * period) == Fault::None, scan.name);
+  std::vector<Emitted> drawn;
+  for (uint64_t at = T0; at < T0 + 4 * period;) {
+    EXPECT(lane.extend(at += 200'000) == Fault::None, scan.name);
+    const uint64_t kept = drawn.empty() ? 0 : drawn.back().t_us + 1;
+    for (const Emitted &e : lane.history())
+      if (e.t_us >= kept)
+        drawn.push_back(e);
+    lane.retire(at - 200'000);
+  }
   // Settled, whole periods from a boundary on.
   std::vector<std::vector<Emitted>> frames(2);
-  for (const Emitted &e : lane.history())
+  for (const Emitted &e : drawn)
     for (int k = 0; k < 2; k++)
       if (const uint64_t from = T0 + (k + 1) * period; e.t_us >= from && e.t_us < from + period)
         frames[k].push_back(e);
@@ -67,11 +80,12 @@ static void measure(const Scan &scan, bool lifted) {
     off = std::max({off, std::abs(s.p3().x - t.p3().x), std::abs(s.p3().y - t.p3().y)});
   }
   const size_t most = std::max(a.size(), b.size());
-  printf("  %-26s %-8s %8.1f ms %5zu segments, %4.1f %% of the ring, %6.0f/s; %s%s\n", scan.name,
+  printf("  %-26s %-8s %8.1f ms %5zu segments, %4.1f %% of the ring, %6.0f/s; %s%s; found in %.0f ms\n", scan.name,
          lifted ? "lifted" : "baseline", period / 1e3, most,
          100.0 * most / Protocol::Limits::LANE_SEGMENTS, most * 1e6 / period,
          same ? "repeats its durations" : "cuts each period differently",
-         same ? (", ends within " + std::to_string(off) + " d" + (aligned ? "" : ", not cut at the period")).c_str() : "");
+         same ? (", ends within " + std::to_string(off) + " d" + (aligned ? "" : ", not cut at the period")).c_str() : "",
+         foundMs);
   EXPECT(most < Protocol::Limits::LANE_SEGMENTS, scan.name);
 }
 
