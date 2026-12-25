@@ -284,7 +284,8 @@ u8 lane, u32 first_seq, u64 t_start, u16 back, u16 count (1..256)   // 17 bytes
   the others was admitted behind the one it follows here.
 - The ring keeps the last 4096 segments queued, played or not. Gap when the
   first one repeated is no longer among them, or is from before the lane
-  last started from a held pose (drivers enabled, HALT, a brake).
+  last started from a held pose (drivers enabled, HALT, a brake). A lane that
+  starts from its held pose starts by SEGMENTS: a REPEAT there is a Gap too.
 
 ### Playback
 

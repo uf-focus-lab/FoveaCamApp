@@ -612,6 +612,18 @@ void repeatAcrossBrake() {
     run(end + Laps::PERIOD + 1000 - now());
     CHECK(lane(0).flags == 0 && pushes(Protocol::FAULT).empty());
   }
+  // Nor do the last segment before a brake and the first one repeated, though
+  // the lane came to rest where that one starts.
+  const uint32_t first = lane(0).tail_seq;
+  const uint64_t start = now() + 1000;
+  auto most = Path::cut(fromHeld(Path::swing(300, Laps::PERIOD), 0), 0, Laps::N, Laps::T);
+  most.pop_back();
+  CHECK(append(0, first, start, most) == Status::Ok);
+  run(start + Laps::PERIOD + 5000 - now());
+  CHECK(pushes(Protocol::FAULT).size() == 1);
+  const auto s = lane(0);
+  CHECK(s.playing_seq == s.tail_seq && s.tail_seq == first + most.size());
+  CHECK(status(repeat(0, s.tail_seq, now() + 1000, uint16_t(most.size()), uint16_t(2 * most.size()))) == Status::Gap);
   std::puts("nothing is repeated from before the lane last started from rest: OK");
 }
 

@@ -327,8 +327,9 @@ FLASHMEM Outcome repeat(const Packet::Repeat &r, uint64_t now) {
   Motion::Point16 p0;
   Motion::Join join;
   if (Outcome refused = place(a, now, p0, join)) return refused;
-  // The slots hold the last CAPACITY segments written.
-  if (r.back > a.first - l.since || a.first - r.back + CAPACITY < l.written)
+  // A lane that starts from its held pose starts by SEGMENTS. The slots hold
+  // the last CAPACITY segments written.
+  if (a.first == l.playing || r.back > a.first - l.since || a.first - r.back + CAPACITY < l.written)
     return REFUSE(Gap, "The repeated segments are gone");
   // Each was admitted behind the one it follows here (Lane::since), but for
   // the first.
