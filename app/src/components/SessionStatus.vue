@@ -4,36 +4,19 @@ This source code is licensed under the MIT license.
 You may find the full license in project root directory.
 --------------------------------------------------- -->
 <script setup lang="ts">
-import { ref, watch } from "vue";
-import { connect } from "@lib/orchestrator/client";
-import { topic, type SessionStatus } from "@lib/orchestrator/protocol";
+import { computed, effectScope, shallowRef, watch } from "vue";
+import { useSessionStatus } from "@lib/orchestrator/client";
 
 const props = defineProps<{ name: string | null | undefined }>();
-const error = ref<string | null>(null);
+const status = shallowRef<ReturnType<typeof useSessionStatus> | null>(null);
+const error = computed(() => status.value?.error ?? null);
 
 watch(
   () => props.name,
   (name, _old, onCleanup) => {
-    error.value = null;
-    if (!name) return;
-    let cancelled = false;
-    let cleanup = () => {};
-    onCleanup(() => {
-      cancelled = true;
-      cleanup();
-    });
-    void connect().then((ch) => {
-      if (cancelled) return;
-      const subscription = { name, passive: true };
-      ch.emit(topic.subscribe, subscription);
-      const off = ch.on(topic.status(name), (status: SessionStatus) => {
-        error.value = status.error;
-      });
-      cleanup = () => {
-        off();
-        ch.emit(topic.unsubscribe, subscription);
-      };
-    });
+    const scope = effectScope();
+    onCleanup(() => scope.stop());
+    status.value = name ? scope.run(() => useSessionStatus(name))! : null;
   },
   { immediate: true },
 );

@@ -176,6 +176,7 @@ export function rollingMerger(): (previous: RollingTelemetry, wire: RollingWire)
 }
 
 export const multiFovea = defineContract({
+  hardware: true,
   state: {
     auto_reorder: true as boolean,
     /** The tour's jump in ms; 0 is auto. */

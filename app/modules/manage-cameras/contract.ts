@@ -108,6 +108,7 @@ export type TriggerTestResult = {
 };
 
 export const manageCameras = defineContract({
+  hardware: true,
   state: {},
   telemetry: {
     list: [] as CameraInfo[],

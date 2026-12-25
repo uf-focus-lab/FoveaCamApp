@@ -25,6 +25,15 @@ Every feature is an **orchestrator session** speaking a typed **contract**:
 
 Notable channel semantics:
 
+- **Every subscriber is seeded.** Each `useSession`, `useSessionStatus` or
+  `usePipeFrame` in a window gets the current state, telemetry and status once,
+  however late it mounts, on `topic.seed(session, scope)`. The window's other
+  views see no repeat. A local edit newer than the seed stands, and credited
+  streams follow with their own first value. A subscriber without a scope is
+  seeded on the live topics when its channel first subscribes.
+- **`hardware: true`** in a contract marks a session that opens cameras while
+  active. The hub idles exactly these before an app switch, a camera handoff
+  and process end.
 - **Frame topics** gate on declared interest and coalesce under backpressure
   (latest-wins); a cached last payload replays to a late subscriber (V4) so
   one-shot topics (capture results) are not lost by open-after-publish.

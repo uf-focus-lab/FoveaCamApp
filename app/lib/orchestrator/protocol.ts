@@ -70,6 +70,8 @@ export type FrameMeta = {
   tPublish?: number;
   /** ms when the renderer's `Channel` received this frame. */
   tReceive?: number;
+  /** When the sensor stamped the frame, on this window's `pageNowMs` clock. */
+  tSensor?: number;
   /** ms when the rAF-coalesced ref actually updated (the frame that lost the
    *  coalescing race never gets this stamp). */
   tDisplay?: number;
@@ -155,6 +157,9 @@ export type Contract = {
   telemetry: Record<string, Serializable>;
   frames: readonly string[];
   commands: Record<string, Command<any, any>>;
+  /** Opens cameras while active: idled by force before an app switch, a camera
+   *  handoff and process end. */
+  hardware?: true;
   /** Telemetry keys delivered as credited streams, read only by views that open them. */
   streams?: Record<string, CreditedStream>;
 };
@@ -512,12 +517,21 @@ export type StateWrite = { key: string; value: any; edit?: number };
 /** A state value for one window; `edit` is the newest of its writes to `key` the session had seen. */
 export type StatePatch = StateWrite;
 
+/** Everything a new subscriber starts from, except credited streams. */
+export type SessionSeed = {
+  state: StatePatch[];
+  telemetry: Record<string, unknown>;
+  status: SessionStatus;
+};
+
 export const topic = {
   state: (session: string) => `st:${session}`,
   telemetry: (session: string) => `tel:${session}`,
   stream: (session: string, key: string) => `cs:${session}:${key}`,
   streamAck: (session: string, key: string) => `csack:${session}:${key}`,
   streamReset: (session: string, key: string) => `csreset:${session}:${key}`,
+  /** The current values, sent once to the one subscriber that holds `scope`. */
+  seed: (session: string, scope: number) => `seed:${session}:${scope}`,
   // Per-session status: the current user-visible failure, if any.
   // Seeded to every new subscriber like state/telemetry, so an activation
   // failure that happened before a window opened is still shown. Payload is a

@@ -48,6 +48,7 @@ export type { PidGains, TileSize } from "./tracking";
 export type { Eye } from "@lib/eyes";
 
 export const splitTracking = defineContract({
+  hardware: true,
   state: {
     /** Leased camera serials per role — the fovea views bind each eye's
      *  undistort-or-convert pipe via `usePipeFrame`. Set on acquire. */

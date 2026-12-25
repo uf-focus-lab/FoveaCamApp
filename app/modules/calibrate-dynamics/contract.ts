@@ -65,6 +65,7 @@ export type DynamicsResult = {
 export const BLOCK_FRAMES = 24;
 
 export const calibrateDynamics = defineContract({
+  hardware: true,
   state: {},
   telemetry: {
     preparedAt: 0 as number,

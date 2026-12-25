@@ -39,6 +39,7 @@ import {
   type FramePayload,
   type FrameOf,
   type FrameTimingStats,
+  type SessionSeed,
   type SessionStatus,
   type StateOf,
   type StatePatch,
@@ -636,9 +637,11 @@ function observeStream(
 
 let nextSessionScope = 0;
 let lastEdit = 0;
-function useSessionConnection(name: string, passive?: boolean) {
+/** `onSeed` gets the values current when the session took this subscription. */
+function useSessionConnection(name: string, passive: boolean | undefined, onSeed: (seed: SessionSeed) => void) {
   const ready = connect();
-  const subscription = { name, passive, scope: ++nextSessionScope };
+  const scope = ++nextSessionScope;
+  const subscription = { name, passive, scope };
   const disposers: (() => void)[] = [];
   let disposed = false;
   const track = (attach: (ch: Channel) => () => void) => {
@@ -649,6 +652,7 @@ function useSessionConnection(name: string, passive?: boolean) {
       else disposers.push(detach);
     });
   };
+  track(ch => ch.on(topic.seed(name, scope), onSeed));
   track(ch => {
     ch.emit(topic.subscribe, subscription);
     return () => ch.emit(topic.unsubscribe, subscription);
@@ -674,7 +678,12 @@ export function useSession<C extends Contract>(
   options: UseSessionOptions = {},
 ): Session<C> {
   const frameRefs = new Map<string, FrameRef>();
-  const { ready, track, disposers } = useSessionConnection(name, options.passive);
+  const applyState = new Map<string, (patch: StatePatch) => void>();
+  const { ready, track, disposers } = useSessionConnection(name, options.passive, (seed) => {
+    for (const patch of seed.state) applyState.get(patch.key)?.(patch);
+    applyTelemetry(seed.telemetry);
+    applyStatus(seed.status);
+  });
 
   // State: one customRef per contract key, merged into a single reactive
   // object via Vue's ref-unwrapping-in-reactive-objects behavior (a ref held
@@ -699,14 +708,15 @@ export function useSession<C extends Contract>(
       };
     });
     stateRefs[k] = r;
-    track(ch => ch.on(topic.state(name), (patch: StatePatch) => {
+    applyState.set(k, (patch) => {
       // A value from before the newest local edit is stale.
-      if (patch.key === k && patch.value !== value && (patch.edit ?? 0) >= edited) {
+      if (patch.value !== value && (patch.edit ?? 0) >= edited) {
         value = patch.value;
         trigger();
       }
-    }));
+    });
   }
+  track(ch => ch.on(topic.state(name), (patch: StatePatch) => applyState.get(patch.key)?.(patch)));
   const state = reactive(stateRefs) as unknown as StateOf<C>;
 
   // Telemetry: same merge, readonly.
@@ -715,20 +725,21 @@ export function useSession<C extends Contract>(
     const r = shallowRef((contract.telemetry as any)[k]);
     telemetryRefs[k] = r;
     const codec = contract.streams?.[k];
-    track(ch => codec
-      ? observeStream(ch, name, k, codec, (contract.telemetry as any)[k], value => { r.value = value; })
-      : ch.on(topic.telemetry(name), (patch: Record<string, any>) => { if (k in patch) r.value = patch[k]; }));
+    if (codec) track(ch => observeStream(ch, name, k, codec, (contract.telemetry as any)[k], value => { r.value = value; }));
   }
+  const applyTelemetry = (patch: Record<string, unknown>): void => {
+    for (const [k, r] of Object.entries(telemetryRefs))
+      if (k in patch && !contract.streams?.[k]) r.value = patch[k];
+  };
+  track(ch => ch.on(topic.telemetry(name), applyTelemetry));
   const telemetry = readonly(reactive(telemetryRefs)) as Readonly<TelemetryOf<C>>;
 
   // Status: one reactive object carrying the current failure AND the in-flight
   // activation progress list, seeded on subscribe and updated live via the
   // status topic.
   const statusState = reactive<SessionStatus>({ error: null, progress: null });
-  track(ch => ch.on(topic.status(name), (s: SessionStatus) => {
-    statusState.error = s.error;
-    statusState.progress = s.progress;
-  }));
+  const applyStatus = (s: SessionStatus): void => void Object.assign(statusState, s);
+  track(ch => ch.on(topic.status(name), applyStatus));
   const status = readonly(statusState) as Readonly<SessionStatus>;
 
   function frame(fname: string): FrameRef {
@@ -865,11 +876,9 @@ export function useController(options: UseSessionOptions = {}): Session<typeof c
  */
 export function useSessionStatus(name: string): Readonly<SessionStatus> {
   const statusState = reactive<SessionStatus>({ error: null, progress: null });
-  const { track } = useSessionConnection(name, true);
-  track(ch => ch.on(topic.status(name), (s: SessionStatus) => {
-    statusState.error = s.error;
-    statusState.progress = s.progress;
-  }));
+  const apply = (s: SessionStatus): void => void Object.assign(statusState, s);
+  const { track } = useSessionConnection(name, true, (seed) => apply(seed.status));
+  track(ch => ch.on(topic.status(name), apply));
   return readonly(statusState) as Readonly<SessionStatus>;
 }
 

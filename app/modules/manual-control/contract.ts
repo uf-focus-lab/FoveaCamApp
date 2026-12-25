@@ -58,6 +58,7 @@ export type VoltPreviewQuery = {
 export type VoltPair = { l: Pos; r: Pos };
 
 export const manualControl = defineContract({
+  hardware: true,
   state: {
     /** Leased camera serials per role — raw center preview binds to the
      *  `camera:<serial>` pipe via `usePipeFrame`. Set on acquire. */

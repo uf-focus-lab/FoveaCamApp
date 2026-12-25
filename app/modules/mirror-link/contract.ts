@@ -171,6 +171,7 @@ export type MotionTelemetry = {
 export type MatchInfo = { rect: Rect; score: number };
 
 export const mirrorLink = defineContract({
+  hardware: true,
   state: {
     /** Leased camera serials per role — the L/R views bind
      *  `scanPipes ?? rectifyPipes ?? camera/<serial>/convert` (spec §views).

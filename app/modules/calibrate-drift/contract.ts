@@ -24,6 +24,7 @@ import { captureCommands, captureTelemetry, recordingCommands, recordingTelemetr
 export type DetectionView = { points: Point2d[] } | null;
 
 export const calibrateDrift = defineContract({
+  hardware: true,
   state: {
     targetId: { L: 1, C: 0, R: 2 },
     /** Per-eye servo override slots, in own angles (rad): a pad drag pins that

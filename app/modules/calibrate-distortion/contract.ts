@@ -23,6 +23,7 @@ export type DetectionView = { points: Point2d[] } | null;
 export type ProjectionView = { H: number[]; points: Point2d[] } | null;
 
 export const calibrateDistortion = defineContract({
+  hardware: true,
   state: {
     targetId: { L: 1, C: 0, R: 2 },
     /** Leased camera serials per role; the preview binds `camera:<serial>` via usePipeFrame. */

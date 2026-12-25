@@ -56,6 +56,7 @@ export type DetectionView = { points: Point2d[] };
 export const MIN_SOLVE_SAMPLES = 3;
 
 export const calibrateIntrinsic = defineContract({
+  hardware: true,
   state: {
     /** Camera currently open for live detection; null = picker list. */
     activeSerial: null as string | null,

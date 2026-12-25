@@ -14,6 +14,7 @@ import type { CameraInfo } from "@lib/orchestrator/contracts";
 export type { CameraInfo };
 
 export const liveview = defineContract({
+  hardware: true,
   state: { serial: "" },
   telemetry: { cameras: [] as CameraInfo[] },
   // No session frames: the live view binds `camera:<serial>` via usePipeFrame.

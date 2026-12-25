@@ -20,6 +20,7 @@ import {
   type FramePayload,
   type FrameOf,
   type FrameTopicStats,
+  type SessionSeed,
   type SessionStatus,
   type SessionSubscriptionPayload,
   type StateOf,
@@ -155,10 +156,14 @@ export class ServerSession<C extends Contract> {
   // "closed" can mean session-idle-drained, not merely window-destroyed.
   private lastIdle: Promise<void> = Promise.resolve();
 
+  /** `Contract.hardware`. */
+  readonly hardware: boolean;
+
   constructor(
     readonly name: string,
     contract: C,
   ) {
+    this.hardware = contract.hardware === true;
     this.state = { ...contract.state } as StateOf<C>;
     this.telemetryDefaults = cloneDefault(contract.telemetry);
     this.telemetrySnapshot = cloneDefault(this.telemetryDefaults);
@@ -268,11 +273,25 @@ export class ServerSession<C extends Contract> {
     for (const ch of this.subscribers) this.emitState(ch, String(key), value);
   }
 
-  private emitState(ch: Channel, key: string, value: unknown): void {
+  private statePatch(ch: Channel, key: string, value: unknown): StatePatch {
     const patch: StatePatch = { key, value };
     const edit = this.edits.get(ch)?.get(key);
     if (edit !== undefined) patch.edit = edit;
-    ch.emit(topic.state(this.name), patch);
+    return patch;
+  }
+
+  private emitState(ch: Channel, key: string, value: unknown): void {
+    ch.emit(topic.state(this.name), this.statePatch(ch, key, value));
+  }
+
+  private seedFor(ch: Channel): SessionSeed {
+    const telemetry = { ...this.telemetrySnapshot };
+    for (const key of this.streams.keys()) delete telemetry[key];
+    return {
+      state: Object.entries(this.state).map(([key, value]) => this.statePatch(ch, key, value)),
+      telemetry,
+      status: { ...this.statusSnapshot },
+    };
   }
 
   telemetry(patch: Partial<TelemetryOf<C>>): void {
@@ -544,21 +563,22 @@ export class ServerSession<C extends Contract> {
     this.unsubscribe(ch);
   }
 
-  /** A renderer began observing this session: seed it and optionally activate. */
-  subscribe(ch: Channel, options: { passive?: boolean } = {}): void {
-    if (!this.subscribers.has(ch)) {
-      this.subscribers.add(ch);
-      // Seed the new subscriber with the current state + telemetry snapshot —
-      // without the telemetry seed, one-shot keys (`ready`, `list`, `connected`)
-      // published before this subscriber arrived would never reach it.
-      for (const key of Object.keys(this.state))
-        this.emitState(ch, key, (this.state as any)[key]);
-      const seed = { ...this.telemetrySnapshot };
-      for (const key of this.streams.keys()) delete seed[key];
-      ch.emit(topic.telemetry(this.name), seed);
-      this.syncStreams(ch);
-      ch.emit(topic.status(this.name), { ...this.statusSnapshot }); // A-P13: seed error state
+  /** A renderer began observing this session: seed it and optionally activate.
+   *  A subscriber with a `scope` is seeded there, so the channel's other views see
+   *  no repeat; one without is seeded on the live topics when its channel is new. */
+  subscribe(ch: Channel, options: { passive?: boolean; scope?: number } = {}): void {
+    const { scope } = options;
+    const added = !this.subscribers.has(ch);
+    this.subscribers.add(ch);
+    if (scope !== undefined) {
+      ch.emit(topic.seed(this.name, scope), this.seedFor(ch));
+    } else if (added) {
+      const { state, telemetry, status } = this.seedFor(ch);
+      for (const patch of state) ch.emit(topic.state(this.name), patch);
+      ch.emit(topic.telemetry(this.name), telemetry);
+      ch.emit(topic.status(this.name), status);
     }
+    if (added) this.syncStreams(ch);
     if (options.passive || this.activeSubscribers.has(ch)) return;
     const wasIdle = this.activeSubscribers.size === 0;
     this.activeSubscribers.add(ch);
@@ -576,7 +596,7 @@ export class ServerSession<C extends Contract> {
     let scopes = this.wireScopes.get(ch);
     if (!scopes) this.wireScopes.set(ch, scopes = new Map());
     scopes.set(scope ?? (passive ? -1 : -2), passive);
-    this.subscribe(ch, { passive });
+    this.subscribe(ch, { passive, scope });
   }
 
   unsubscribeScope(ch: Channel, passive: boolean, scope?: number): void {
@@ -735,6 +755,9 @@ export class Hub {
     if (!session) throw new AgentError("unknown_session", `Unknown session ${name}`, 404);
     return session;
   }
+
+  /** The sessions to force idle before the cameras can be released, in registration order. */
+  hardwareSessions(): ServerSession<any>[] { return this.sessions.filter(s => s.hardware); }
 
   eachSession(fn: (session: ServerSession<any>) => void): void { this.sessions.forEach(fn); }
 

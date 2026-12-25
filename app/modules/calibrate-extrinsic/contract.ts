@@ -69,6 +69,7 @@ export type PlatformSequence = {
 };
 
 export const calibrateExtrinsic = defineContract({
+  hardware: true,
   state: {
     step: "CAL" as "CAL" | "FIN" | "PRV",
     targetId: { L: 1, C: 0, R: 2 },

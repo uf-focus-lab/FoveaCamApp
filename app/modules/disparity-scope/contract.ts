@@ -56,6 +56,7 @@ export const DEFAULT_TUNING: Tuning = {
 export type PidReadout = { verge: number; panX: number; panY: number; v_shift: number };
 
 export const disparity = defineContract({
+  hardware: true,
   state: {
     /** Leased camera serials per role — raw center preview binds to the
      *  `camera:<serial>` pipe via `usePipeFrame`. Set on acquire. */
