@@ -143,6 +143,8 @@ export default function calibrateIntrinsicSession(): ServerSession<typeof calibr
     let requests = 0;
     /** The in-flight select's lease; a drain waits for it. */
     let acquiring: Promise<unknown> = Promise.resolve();
+    /** Every selection ended so far, until its resources are gone. */
+    let closing: Promise<void> = Promise.resolve();
     // One solve at a time: re-entry guard + busy() coverage so the drain path
     // refuses to force-idle mid-solve.
     let calibrating = false;
@@ -447,13 +449,17 @@ export default function calibrateIntrinsicSession(): ServerSession<typeof calibr
       await closeSelection();
     }
 
-    /** Ends the selection, waiting for a lease it is still acquiring. */
+    /** Ends the selection, waiting for a lease it is still acquiring and for
+     *  every earlier selection: the next one uses the same graph owner. */
     async function closeSelection(): Promise<void> {
       const scope = selection;
       selection = null;
       scope?.cancel();
-      await acquiring;
-      await scope?.drain();
+      closing = closing.then(async () => {
+        await acquiring;
+        await scope?.drain();
+      });
+      await closing;
       s.setState("activeSerial", null);
       s.telemetry({ detection: null, size: { width: 0, height: 0 }, lastRms: null });
     }

@@ -31,6 +31,7 @@ const ctl = vi.hoisted(() => ({
   visionWorkers: [] as Array<{ onResult: (r: unknown) => void; init: Record<string, unknown> }>,
   detectors: [] as string[], // MarkerDetector dictionaries, in construction order
   markerResults: [] as unknown[], // what the detector stream yields
+  captureStop: Promise.resolve() as Promise<unknown>,
   probes: 0,
   probesDisposed: 0,
   reports: [] as string[],
@@ -132,7 +133,7 @@ vi.mock("@orchestrator/capture-helper", () => ({
     getPreview: async () => null,
     save: async () => {},
     discard: async () => {},
-    stop: async () => {},
+    stop: async () => ctl.captureStop,
   }),
   rawSingleShot: () => null,
 }));
@@ -193,6 +194,7 @@ function harness() {
   ctl.calibrate = async () => SOLVE_OK;
   ctl.subPix = async (pts) => pts;
 
+  ctl.captureStop = Promise.resolve();
   setGraph(memoryGraph());
   const session = calibrateIntrinsicSession();
   const [serverEp, clientEp] = createEndpointPair();
@@ -260,6 +262,20 @@ describe("select lifecycle", () => {
     const cam2 = releases.find((l) => l.camera.serial === "CAM2")!;
     expect(cam1.release).toHaveBeenCalled(); // superseded → released, not installed
     expect(cam2.release).not.toHaveBeenCalled(); // the winner stays leased
+  });
+
+  it("two selects while an earlier camera is still closing: the last one's graph stays", async () => {
+    const h = harness();
+    await h.call("refresh");
+    await h.call("select", { serial: "CAM1" });
+    let stopped!: (v: unknown) => void;
+    ctl.captureStop = new Promise((resolve) => (stopped = resolve));
+    const switches = [h.call("select", { serial: "CAM2" }), h.call("select", { serial: "CAM1" })];
+    await settle();
+    stopped(null);
+    await Promise.all(switches);
+    await settle();
+    expect(graphReport().map(({ id }) => id)).toContain("camera/CAM1/convert");
   });
 
   it("deselect during an in-flight select releases the late lease", async () => {
