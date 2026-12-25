@@ -34,6 +34,7 @@ Without a platform the axes and the lever stay unknown; the rest can still be pi
 
 - **Held** names how many quantities are not known well enough; a lock marks them in the tables. Start again with more placements, or tilt the display more.
 - `worse_than_saved` means that the saved calibration points better than the new one. Check that nothing moved, then start again.
+- `solves_disagree` means that the result changes with the pictures it is given. Start again with more placements.
 - `not_judged` means that no display stood near 3 m, so the two could not be compared. Start again with one place there.
 - `solve_diverged` means that no solution was found. Start again.
 - `baseline_changed` means that the baseline was edited during the run. Start again.

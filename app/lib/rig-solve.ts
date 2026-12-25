@@ -22,7 +22,7 @@ const { abs, max, min, sqrt, hypot, PI } = Math;
 
 /** Sigma; dots beyond it leave once. */
 const DROP = 5;
-/** One pose in this many is predicted, not fitted. */
+/** One pose in this many is predicted, not fitted, unless its placement has no other. */
 const HOLDOUT = 7;
 /** An eye with fewer mirror visits in a placement spares none of them. */
 const SPARES = 3;
@@ -43,7 +43,7 @@ const verdictOf = (sigma: number, tolerance: number): RigVerdict => (sigma <= to
 // ---- the result ------------------------------------------------------------------------------
 
 export type RigFaultCode = "solve_diverged" | "no_platform" | "single_depth" | "markers_only" | "scale_assumed" | "platform_slip"
-  | "halves_disagree" | "lens_shape" | "panel_shape" | "platform_backlash" | "mirror_drift" | "mirror_shape";
+  | "halves_disagree" | "lens_shape" | "panel_shape" | "platform_backlash" | "mirror_drift" | "mirror_shape" | "solves_disagree";
 
 /** No wide view of a placement: there is nothing to start from. */
 export class NoDotsError extends Error {
@@ -80,7 +80,8 @@ export interface RigSolution extends RigEstimate {
   slipped: number[];
   /** Per fitted frame, the dots that left. */
   dropped: number[][];
-  holdout: { poses: number; visits: number; foveaMrad: number | null; widePx: number | null; sights: RigSight[] };
+  /** `x`: the solve that did not see them. */
+  holdout: { poses: number; visits: number; foveaMrad: number | null; widePx: number | null; sights: RigSight[]; x: Float64Array };
   /** What the model may lack. */
   checks: ModelChecks;
   maps: ResidualMaps;
@@ -187,7 +188,8 @@ export function* rigSolveSteps(capture: RigCapture, { previous, holdOut = true }
   const placements = 1 + max(...capture.frames.map(f => f.placement)), names = parameterNames(placements), { platform } = capture;
   const prior = priorOf(placements, platform);
   const order = [...new Set(capture.frames.map(f => f.pose))].sort((a, b) => a - b);
-  const held = new Set(holdOut && order.length >= HOLDOUT ? order.filter((_, i) => i % HOLDOUT === HOLDOUT >> 1) : []);
+  const placementOf = new Map(capture.frames.map(f => [f.pose, f.placement])), only = (pose: number) => !order.some(p => p !== pose && placementOf.get(p) === placementOf.get(pose));
+  const held = new Set(holdOut && order.length >= HOLDOUT ? order.filter((p, i) => i % HOLDOUT === HOLDOUT >> 1 && !only(p)) : []);
   const heldVisits = holdOut ? sparedVisits(capture, held) : new Set<number>();
   const frames = capture.frames.filter(f => !held.has(f.pose) && !heldVisits.has(f.visit));
   const problem = new Problem(capture.half, frames, prior, platform ? POSE_SIGMA : FREE_POSE_SIGMA);
@@ -237,6 +239,7 @@ export function* rigSolveSteps(capture: RigCapture, { previous, holdOut = true }
     own = own.map(v => v.map((w, k) => (k >= 3 && k < POSE ? w * r.s : w)));
     holdout.sights = holdout.sights.map(sight => ({ ...sight, z: sight.z * r.s }));
   }
+  holdout.x = x;
   const { derived, gradients } = deriveFrom(x, covariance), verdicts = { ...judge(covariance, derived, platform), ...alone };
 
   // Halves that disagree: a quantity is known no better than they agree on it, and
@@ -307,7 +310,7 @@ function predictHeld(capture: RigCapture, held: Set<number>, visits: Set<number>
     }
   }
   const mean = (v: number[]) => v.reduce((a, b) => a + b, 0) / v.length;
-  return { poses: held.size, visits: visits.size, foveaMrad: fovea.length ? sqrt(mean(fovea.map(v => v * v))) : null, widePx: wide.length ? mean(wide) : null, sights };
+  return { poses: held.size, visits: visits.size, foveaMrad: fovea.length ? sqrt(mean(fovea.map(v => v * v))) : null, widePx: wide.length ? mean(wide) : null, sights, x };
 }
 
 /** The point of the target at the centre of a frame, mm, from its dots alone. */
@@ -326,6 +329,20 @@ export function run<T>(steps: Generator<unknown, T>): T {
 
 /** The whole solve at once. Throws `NoDotsError`. */
 export const solveRigSync = (capture: RigCapture, options?: RigSolveOptions): RigSolution => run(rigSolveSteps(capture, options));
+
+/** Whether two solves found different rigs: a quantity apart by more than its
+ *  tolerance and by more than the solve of fewer pictures leaves open. */
+export function solvesDisagree(whole: RigEstimate, fewer: RigEstimate): boolean {
+  const { x, covariance } = fewer;
+  return Object.keys(TOLERANCE).some(n => abs(whole.x[at(n)]! - x[at(n)]!) > max(toleranceOf(n), DISAGREE * sqrt(covariance[at(n) * (x.length + 1)]!)));
+}
+
+/** The result to use: solved on every picture, and judged by a second solve that
+ *  did not see the held-out ones. That one speaks for it unless they disagree. */
+export function solveAndJudge(capture: RigCapture): RigSolution {
+  const judging = solveRigSync(capture), solution = solveRigSync(capture, { holdOut: false });
+  return { ...solution, holdout: judging.holdout, faults: solvesDisagree(solution, judging) ? [...solution.faults, "solves_disagree"] : solution.faults };
+}
 
 /** The whole solve, giving the event loop a turn after every iteration. Rejects
  *  with the signal's reason once aborted. */

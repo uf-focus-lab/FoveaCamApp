@@ -18,8 +18,8 @@ import { EYES, type Eye } from "@lib/eyes";
 import { makeMat } from "@lib/mat";
 import { MIRROR_DYNAMICS_STORE, type MirrorDynamicsBinding, type MirrorDynamicsProfile } from "@lib/mirror-dynamics";
 import { at, FRAME_SIZE } from "@lib/rig-model";
-import { kernelEye, toExtrinsicDataset } from "@lib/rig-records";
-import { TOLERANCE, type RigSight, type RigSolution } from "@lib/rig-solve";
+import { gazePivot, kernelEye, throughPivot, toExtrinsicDataset } from "@lib/rig-records";
+import { namedQuantities, TOLERANCE, type RigSight, type RigSolution } from "@lib/rig-solve";
 import { commitDocs, finishCommit, type CommitDoc } from "@lib/store-commit";
 import type { ScaleSource } from "@lib/target-pattern";
 import { configInForce, fitExtrinsicRegression, loadConversions, mirrorSteeringHash, reloadCalibration, type CalibratedTriple } from "@orchestrator/calibration";
@@ -30,7 +30,7 @@ import { activeRecord } from "@orchestrator/record-store";
 import { read, write } from "@orchestrator/store-hub";
 import type { MirrorDynamicsState, RigApply, RigChange, RigFault, RigSaved, Role } from "./contract";
 
-/** The records are exact here; `throughPivot` is not wired. */
+/** The records are exact here. */
 const WORKING_MM = 3000;
 const LABEL = "Calibration run";
 const ROLES = ["L", "C", "R"] as const;
@@ -282,43 +282,52 @@ function lensOf(x: Float64Array): CameraCalibration {
   } as unknown as CameraCalibration;
 }
 
+/** The wide direction (tangents) to ask a calibration for so that it points eye `e` at depth z. */
+type Aim = (direction: readonly [number, number], z: number, e: Eye) => [number, number];
+
 /** What a calibration misses the held-out pictures of eye `e` by, rad rms; null without any. */
-function pointingError(sights: readonly RigSight[], e: Eye, { undistort, conv }: Pick<CalibratedTriple, "undistort" | "conv">, baselineMm: number): number | null {
+function pointingError(sights: readonly RigSight[], e: Eye, { undistort, conv }: Pick<CalibratedTriple, "undistort" | "conv">, baselineMm: number, aim: Aim = direction => [...direction]): number | null {
   const seen = sights.filter(s => s.eye === e);
   if (!undistort || !seen.length) return null;
   const squares = undistort.angular(seen.map(({ wide: [x, y] }) => ({ x, y })), true).map((direction, i) => {
-    const { volts: [x, y], z } = seen[i]!, said = conv.V2A[e]({ x, y }), [ax, ay] = kernelEye([Math.tan(direction.x), Math.tan(direction.y)], z, baselineMm, e);
+    const { volts: [x, y], z } = seen[i]!, said = conv.V2A[e]({ x, y }), [ax, ay] = kernelEye(aim([Math.tan(direction.x), Math.tan(direction.y)], z, e), z, baselineMm, e);
     return (said.x - ax) ** 2 + (said.y - ay) ** 2;
   });
   return Math.sqrt(squares.reduce((a, b) => a + b, 0) / squares.length);
 }
 
-/** Records are made for one depth, so elsewhere they would be judged by how far off it is: those of the
- *  placements nearest to it, and none when even they are far. */
+/** Records are made for one depth. How far off the saved ones are elsewhere is not known, so they are judged
+ *  by the pictures of the placements nearest to it, and by none when even those are far. */
 function nearWorkingDepth(sights: readonly RigSight[]): RigSight[] {
   const away = ({ z }: RigSight) => Math.abs(Math.log(z / WORKING_MM)), nearest = Math.min(...sights.map(away));
   return nearest > NEAR ? [] : sights.filter(s => away(s) <= nearest + SAME_DEPTH);
 }
 
+/** A solved rig as records, and as the apps load them. */
+async function calibrationOf(x: Float64Array, baselineMm: number) {
+  const lens = lensOf(x), undistort = new Undistort(lens), steering = (e: Eye) => ({ ...extrinsicInner(toExtrinsicDataset(x, e, { baselineMm, workingMm: WORKING_MM })), computed: true as const });
+  const L = steering("L"), R = steering("R"), inner: Record<Role, RecordInner> = { L, C: { ...intrinsicInner({ ...lens }), computed: true }, R };
+  const [LE, RE] = await Promise.all([fitExtrinsicRegression(L.dataset), fitExtrinsicRegression(R.dataset)]);
+  const fitted = { CI: { undistort, date: lens.date, rms: null }, LE, RE }, config = { drift_l: null, drift_r: null, baseline_mm: baselineMm };
+  return { inner, fitted, config, undistort, conv: useCoordinateConversions({ ...fitted, config }) };
+}
+
 /** Compares a solve with the calibration `triple` holds. */
 export async function applicationOf(solution: Pick<RigSolution, "x" | "verdicts" | "derived" | "faults" | "holdout">, scale: ScaleSource, triple: CalibratedTriple,
                                     baseline: RunBaseline, reverted = false): Promise<RigApplication> {
-  const { x, verdicts } = solution, sights = nearWorkingDepth(solution.holdout.sights), measured = scale === "display" || scale === "board";
+  const { x, verdicts } = solution, { holdout } = solution, near = nearWorkingDepth(holdout.sights), measured = scale === "display" || scale === "board";
   const held = [...JUDGED, ...(measured ? ["baseline"] : [])].filter(name => verdicts[name] !== "pinned");
   const baselineMm = measured ? solution.derived.baseline!.value : resolveBaseline(baseline.inForce);
 
-  const lens = lensOf(x), undistort = new Undistort(lens);
-  const inner: Record<Role, RecordInner> = {
-    L: { ...extrinsicInner(toExtrinsicDataset(x, "L", { baselineMm, workingMm: WORKING_MM })), computed: true },
-    C: { ...intrinsicInner({ ...lens }), computed: true },
-    R: { ...extrinsicInner(toExtrinsicDataset(x, "R", { baselineMm, workingMm: WORKING_MM })), computed: true },
-  };
-  const fitOf = (e: Eye) => fitExtrinsicRegression((inner[e] as ReturnType<typeof extrinsicInner>).dataset), [LE, RE] = await Promise.all([fitOf("L"), fitOf("R")]), fits = { L: LE, R: RE };
-  const fitted = { CI: { undistort, date: lens.date, rms: null }, LE, RE }, noDrift = { drift_l: null, drift_r: null, baseline_mm: baselineMm };
-  const solved = { undistort, conv: useCoordinateConversions({ ...fitted, config: noDrift }) };
+  const { inner, fitted, config: noDrift } = await calibrationOf(x, baselineMm), fits = { L: fitted.LE, R: fitted.RE };
+  // Every picture judges the solve that did not see it: how far off its records are away from their depth is known.
+  const judgedMm = measured ? namedQuantities(holdout.x).baseline! : baselineMm, judged = await calibrationOf(holdout.x, judgedMm);
+  const aim: Aim = (direction, z, e) => throughPivot(direction, z, e, { pivot: gazePivot(holdout.x, e), baselineMm: judgedMm, workingMm: WORKING_MM });
 
   const { drift_l, drift_r } = triple.inputs.config, drifts = { L: drift_l, R: drift_r };
-  const misses = Object.fromEntries(EYES.map(eye => [eye, { from: pointingError(sights, eye, triple, resolveBaseline(triple.baselineMm)), to: pointingError(sights, eye, solved, baselineMm) }])) as Record<Eye, { from: number | null; to: number | null }>;
+  const misses = Object.fromEntries(EYES.map(eye => [eye, {
+    from: pointingError(near, eye, triple, resolveBaseline(triple.baselineMm)), to: pointingError(holdout.sights, eye, judged, judgedMm, aim),
+  }])) as Record<Eye, { from: number | null; to: number | null }>;
   const unjudged = !!triple.undistort && EYES.some(eye => misses[eye].from === null || misses[eye].to === null);
   const worse = EYES.some(eye => (misses[eye].to ?? 0) > (misses[eye].from ?? Infinity) + SAME_POINTING);
   const saved = triple.undistort?.calibration, m = saved?.camera_matrix, d = saved?.dist_coeffs;
@@ -334,6 +343,7 @@ export async function applicationOf(solution: Pick<RigSolution, "x" | "verdicts"
     ]),
   ];
   let fault: RigFault | null = solution.faults.includes("solve_diverged") ? { code: "solve_diverged", message: "The solve did not converge." }
+    : solution.faults.includes("solves_disagree") ? { code: "solves_disagree", message: "Without the pictures kept to judge it, the solve finds another rig." }
     : held.length ? { code: "not_pinned", message: `Not known well enough: ${held.join(", ")}.` }
     : unjudged ? { code: "not_judged", message: `No picture near ${WORKING_MM / 1000} m was left to compare the calibrations by.` }
     : worse ? { code: "worse_than_saved", message: "The calibration in force points better at what the solve did not see." } : null;

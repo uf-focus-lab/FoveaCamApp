@@ -51,7 +51,7 @@ DROP = 5.0                                      # sigma; dots beyond it leave on
 SIGMA_FLOOR = 0.02                              # px
 FULL_STEP = math.radians(1.8 / 6)
 GEAR_HARMONICS = (1, 6)                         # joint pulley, motor pulley, per joint turn
-HOLDOUT = 7                                     # one pose in this many is predicted, not fitted
+HOLDOUT = 7                                     # one pose in this many is predicted, not fitted, unless its placement has no other
 SPARES = 3                                      # an eye with fewer visits in a placement spares none
 WIDE = ("f", "cx", "cy", "k1", "k2", "p1", "p2")
 EYE = ("rx", "ry", "rz", "x", "y", "z", "f", "k", "incidence", "fold", "d", "ex", "ey", "s") + tuple(f"T{a}{m}" for a in "xy" for m in range(9))
@@ -678,7 +678,9 @@ def solve(capture, previous=None, hold_out=True):
         x[[model.at["pan.qz"], model.at["tilt.qz"]]] = 0
     prior = (x.copy(), sigma)
     order = sorted({f.pose for f in capture.frames})
-    held = {p for i, p in enumerate(order) if i % HOLDOUT == HOLDOUT // 2} if hold_out and len(order) >= HOLDOUT else set()
+    placement_of = {f.pose: f.placement for f in capture.frames}
+    alone = {p for p in order if list(placement_of.values()).count(placement_of[p]) == 1}
+    held = {p for i, p in enumerate(order) if i % HOLDOUT == HOLDOUT // 2} - alone if hold_out and len(order) >= HOLDOUT else set()
     held_visits = spared_visits(capture, held) if hold_out else set()
     fitted = Capture([f for f in capture.frames if f.pose not in held and f.visit not in held_visits], capture.half, capture.scale, capture.baseline_mm, capture.platform)
     problem = Problem(model, fitted, prior, POSE_SIGMA if capture.platform else FREE_POSE_SIGMA)

@@ -173,7 +173,7 @@ export interface Known { run: RigRun; blocked: RigFault | null; apply: RigApply 
 /** Why Apply writes nothing, and the way on. */
 const REFUSALS: Record<string, [label: string, state: Status]> = {
   solve_diverged: ["Diverged · Start again", "fault"], not_pinned: ["Held · Start again", "warning"], not_judged: ["Unjudged · Start near 3 m", "warning"],
-  worse_than_saved: ["Not better · Start again", "warning"], baseline_changed: ["New baseline · Start again", "warning"],
+  solves_disagree: ["Not sure · Start again", "warning"], worse_than_saved: ["Not better · Start again", "warning"], baseline_changed: ["New baseline · Start again", "warning"],
 };
 /** The newest write is the last thing that happened: nothing solved since waits for Apply. */
 const settled = ({ apply, saved }: Pick<Known, "apply" | "saved">) => !!saved && (!apply || apply.saved || apply.reverted);
@@ -287,7 +287,7 @@ export function platformOf(platform: RigPlatform, run: RigRun): Doing {
 export interface Chip { code: string; count: number | null; state: Status; title: string }
 const SOLVER_FAULTS: Record<string, string> = {
   solve_diverged: "The solve did not converge", no_platform: "No platform carried the rig, so its axes are unknown", single_depth: "The display stood at one distance only",
-  markers_only: "No dots were found, only markers", scale_assumed: "Nothing measured the millimetres", platform_slip: "The platform was not where it said", halves_disagree: "The two halves of the capture disagree",
+  markers_only: "No dots were found, only markers", scale_assumed: "Nothing measured the millimetres", platform_slip: "The platform was not where it said", halves_disagree: "The two halves of the capture disagree", solves_disagree: "Without the pictures kept to judge it, the solve finds another rig",
   lens_shape: "The lens has distortion the model has no term for", panel_shape: "The display is bent more than the model allows", platform_backlash: "The platform has backlash", mirror_drift: "The mirrors drifted while the run went on",
   mirror_shape: "The mirrors turn in a way the model has no term for",
 };

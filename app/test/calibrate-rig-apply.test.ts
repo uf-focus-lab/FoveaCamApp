@@ -33,8 +33,11 @@ import { extrinsicInner, intrinsicInner } from "@lib/calibration-records";
 import type { SteeringFitInput } from "@lib/controller-calibration";
 import { gazeAt } from "@lib/rig-records";
 import type { RigSight } from "@lib/rig-solve";
+import { createSolverWork } from "@modules/calibrate-rig/rig-solver-work";
 import { applicationOf, baselineOf, resend, savedRunOf } from "@modules/calibrate-rig/apply";
+import { captureHarness, facing } from "./helpers/capture-harness";
 import { makeStoreDevice } from "./helpers/fake-store-device";
+import { reckon } from "./helpers/simulated-rig";
 
 const { oracle } = JSON.parse(readFileSync(new URL("./fixtures/rig-solve.json", import.meta.url), "utf8")).cases[0] as { oracle: { x: number[] } };
 const TRUE = Float64Array.from(oracle.x), names = parameterNames((TRUE.length - targetAt(0)) / 6), QUANTITIES = [...Object.keys(TOLERANCE), "baseline"];
@@ -106,16 +109,16 @@ async function rig({ stored = true, mirrors = true, steering = true } = {}) {
 }
 
 /** Pictures the solve did not see, of a rig that is `x`. */
-function sightsOf(x: Float64Array): RigSight[] {
+function sightsOf(x: Float64Array, across = [-60, 0, 60]): RigSight[] {
   const { distortion: [k1, k2, p1, p2], fx, cx, cy } = toRecords(x).camera;
   // Near ones too, which no records made for 3 m can point at.
-  return [3000, 1500].flatMap((z, placement) => EYES.flatMap(eye => [-60, 0, 60].flatMap(a => [-40, 40].map(b => {
+  return [3000, 1500].flatMap((z, placement) => EYES.flatMap(eye => across.flatMap(a => [-40, 40].map(b => {
     const [gx, gy] = gazeAt(x, eye, [a, b], z), u = gx / z, v = gy / z, r2 = u * u + v * v, d = 1 + r2 * (k1! + r2 * k2!);
     return { eye, placement, volts: [a, b] as const, z, wide: [fx * (u * d + 2 * p1! * u * v + p2! * (r2 + 2 * u * u)) + cx, fx * (v * d + p1! * (r2 + 2 * v * v) + 2 * p2! * u * v) + cy] as const };
   }))));
 }
 function solution(verdicts: Record<string, RigVerdict> = {}, faults: RigFaultCode[] = [], seen = TRUE) {
-  return { x: TRUE, faults, holdout: { poses: 4, visits: 0, foveaMrad: 0.02, widePx: 0.03, sights: sightsOf(seen) }, derived: { baseline: { value: BASELINE, sigma: 0.2 } },
+  return { x: TRUE, faults, holdout: { poses: 4, visits: 0, foveaMrad: 0.02, widePx: 0.03, sights: sightsOf(seen), x: TRUE }, derived: { baseline: { value: BASELINE, sigma: 0.2 } },
     verdicts: { ...Object.fromEntries(QUANTITIES.map(n => [n, "pinned" as const])), ...verdicts } };
 }
 const solvedOn = async ({ triple }: Awaited<ReturnType<typeof rig>>, of = solution(), scale: ScaleSource = "display") => applicationOf(of, scale, triple, await baselineOf(triple));
@@ -190,12 +193,49 @@ describe("apply", () => {
     ["solve_diverged", solution({}, ["solve_diverged"])],
     // The pictures show a rig that is as the saved calibration says.
     ["worse_than_saved", solution({}, [], WRONG)],
+    ["solves_disagree", solution({}, ["solves_disagree"])],
     ["not_judged", { ...solution(), holdout: { ...solution().holdout, sights: [] } }],
     ["not_judged", { ...solution(), holdout: { ...solution().holdout, sights: sightsOf(TRUE).filter(s => s.eye === "L") } }],
   ])("refuses with %s", async (code, of) => {
     const application = await solvedOn(await rig(), of);
     expect(application.view.fault).toMatchObject({ code });
     await expect(application.write()).rejects.toMatchObject({ code });
+  });
+
+  describe("after a run by hand", () => {
+    const tilted = (z: number, pan: number, tilt: number) => { const [rx, ry, ...rest] = facing(z); return [rx! + pan, ry! + tilt, ...rest]; };
+    async function solved(placements: number[][]) {
+      let work!: ReturnType<typeof createSolverWork>;
+      const { sequence } = captureHarness({ painter: reckon, placements, solver: terms => { work = createSolverWork(terms); return { add: async pose => work.add(pose), solve: async () => work.solve(), close() {} }; } });
+      await sequence.start({ placements: placements.length });
+      return work.solve().solution;
+    }
+
+    it.each([
+      [[tilted(1500, 0.35, 0), tilted(2200, 0, 0.35), tilted(3000, -0.35, 0)]],
+      [[tilted(3000, 0.3, 0), tilted(3000, 0, 0.3), tilted(1500, -0.3, 0)]],
+      [[0, 1, 2, 3, 4, 5, 6].map(i => tilted(3000 - 200 * i, 0.3 * Math.cos(i), 0.3 * Math.sin(i)))],
+    ])("offers what every picture pins, judged on pictures kept from a second solve", { timeout: 30_000 }, async placements => {
+      const of = await solved(placements), { view } = await solvedOn(await rig(), of as never);
+      expect(view).toMatchObject({ held: [], fault: null });
+      expect(of.holdout).toMatchObject({ visits: 2 * placements.length });
+      expect(of.holdout.x).not.toEqual(of.x);
+      expect(of.visits.size).toBeGreaterThan(0);
+      for (const eye of EYES) expect(view.changes.find(c => c.name === `${eye}.pointing`)!.to).toBeLessThan(1e-3);
+    });
+  });
+
+  it("refuses a lens that is wrong, by the pictures of every placement", async () => {
+    // One picture per eye near 3 m, straight ahead, where a focal length does not show.
+    const of = solution(), sights = of.holdout.sights.filter(s => s.placement === 1), ahead = sightsOf(TRUE, [0]).filter(s => s.placement === 0);
+    const off = TRUE.slice();
+    off[names.indexOf("wide.f")]! += 12;
+    const r = await rig();
+    await (await solvedOn(r)).write();
+    const judged = async (x: Float64Array, seen: RigSight[]) => (await solvedOn(r, { ...of, holdout: { ...of.holdout, x, sights: seen } })).view.fault;
+    expect(await judged(TRUE, [...ahead, ...sights])).toBeNull();
+    expect(await judged(off, ahead)).toBeNull();
+    expect(await judged(off, [...ahead, ...sights])).toMatchObject({ code: "worse_than_saved" });
   });
 
   it("refuses once the stored baseline is another", async () => {

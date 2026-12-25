@@ -8,7 +8,7 @@ import { Definite, leastSquares, smallestSingularVector } from "@lib/dense";
 import { basisSize, columnsOf, projection, type RigCapture, type RigFrame } from "@lib/rig-model";
 import { createRigPreview, type RigPreviewEstimate } from "@lib/rig-preview";
 import { gazeAt, kernelEye, gazePivot, pointingError, throughPivot, toRecords } from "@lib/rig-records";
-import { NoDotsError, solveRig, solveRigSync, TOLERANCE, type RigProgress } from "@lib/rig-solve";
+import { NoDotsError, solveRig, solveAndJudge, solveRigSync, solvesDisagree, TOLERANCE, type RigProgress } from "@lib/rig-solve";
 
 type Stored = Omit<RigCapture, "frames"> & { frames: (Omit<RigFrame, "dots"> & { dots: number[][] })[] };
 type Case = {
@@ -86,6 +86,17 @@ describe("solveRigSync", () => {
     const { holdout } = solveRigSync(capture), placements = new Set(capture.frames.map(f => f.placement));
     expect(holdout).toMatchObject({ poses: 0, visits: 2 * placements.size });
     for (const eye of ["L", "R"]) expect(new Set(holdout.sights.filter(s => s.eye === eye).map(s => s.placement))).toEqual(placements);
+  });
+
+  it("gives the solve of every picture, judged by one that saw fewer", () => {
+    const capture = captureOf(named("two placements")), whole = solveRigSync(capture, { holdOut: false }), fewer = solveRigSync(capture), r = solveAndJudge(capture);
+    expect(r.x).toEqual(whole.x);
+    expect(r.verdicts).toEqual(whole.verdicts);
+    expect(r.holdout).toEqual(fewer.holdout);
+    expect(r.holdout.x).toEqual(fewer.x);
+    expect(r.faults).not.toContain("solves_disagree");
+    const moved = (by: number) => ({ ...whole, x: whole.x.map((v, i) => (whole.names[i] === "L.rx" ? fewer.x[i]! + by : v)) });
+    expect([1e-4, 2e-3].map(by => solvesDisagree(moved(by), fewer))).toEqual([false, true]);
   });
 
   it("differentiates as the oracle does", () => {

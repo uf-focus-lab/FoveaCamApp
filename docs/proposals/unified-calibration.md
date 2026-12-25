@@ -574,7 +574,7 @@ The marker column is tighter than in 2.6 because the solver also uses broad prio
 drawings (100 px on f, 30 mm on P_e); the verdicts are the same. 20 % wrong dots, platform
 angles wrong by up to 1 mrad and two lost steps in one run are absorbed. A model that is not the rig's is another matter: 6.4.
 
-**Holdout.** One pose in seven is left out and predicted; where a placement has none, as by hand, one mirror visit of each eye. Its fovea error in mrad is the
+**Holdout.** One pose in seven is left out and predicted; where a placement has none, as by hand, one mirror visit of each eye. A second solve on everything gives the result that is applied. Its fovea error in mrad is the
 number the app leads with, beside the previous record's error on the same poses.
 
 ## 6.2 Where it runs

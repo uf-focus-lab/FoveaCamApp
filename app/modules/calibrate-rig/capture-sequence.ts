@@ -208,7 +208,7 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
       await previews;
       const started = performance.now(), solved = await solver.solve();
       solution = solved.solution;
-      const { faults, slipped, holdout: { sights: _sights, ...holdout } } = solution;
+      const { faults, slipped, holdout: { sights: _sights, x: _x, ...holdout } } = solution;
       const result: RigRunResult = { ...captured, skipped: state.faults, ended, faults, slipped, holdout, reading: solved.reading, solveMs: Math.round(performance.now() - started) };
       write({ kind: "result", ...result });
       report({ result });

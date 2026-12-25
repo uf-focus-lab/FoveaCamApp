@@ -166,7 +166,7 @@ export const calibrateRig = defineContract({
     /** The display stands where the run may go on. */
     nextPlacement: cmd(),
     status: cmd<void, RigRun>(),
-    /** Writes the whole set. Fails with `nothing_solved`, `busy`, `solve_diverged`, `not_pinned`, `not_judged`,
+    /** Writes the whole set. Fails with `nothing_solved`, `busy`, `solve_diverged`, `solves_disagree`, `not_pinned`, `not_judged`,
      *  `worse_than_saved`, `baseline_changed` or `already_applied`. */
     apply: cmd(),
     /** Writes back the calibration the newest run replaced. Fails with `nothing_saved`, `changed_since`, `no_controller` or `busy`. */

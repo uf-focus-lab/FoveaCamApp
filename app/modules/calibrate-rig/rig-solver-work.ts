@@ -5,7 +5,7 @@
 
 import type { RigCapture, RigFrame } from "@lib/rig-model";
 import { createRigPreview } from "@lib/rig-preview";
-import { solveRigSync, toleranceOf, type RigEstimate, type RigSolution } from "@lib/rig-solve";
+import { solveAndJudge, toleranceOf, type RigEstimate, type RigSolution } from "@lib/rig-solve";
 import type { RigCoverageMap, RigReading } from "./contract";
 
 export type RigTerms = Pick<RigCapture, "half" | "scale" | "baselineMm" | "platform">;
@@ -35,7 +35,7 @@ export function createSolverWork(terms: RigTerms) {
       return { reading: readingOf(got, got.medianResidual), coverage: { poses, sensor: [...sensor], travel: { L: [...travel.L], R: [...travel.R] } } };
     },
     solve(): { reading: RigReading; solution: RigSolution } {
-      const solution = solveRigSync({ ...terms, half: [...terms.half], frames });
+      const solution = solveAndJudge({ ...terms, half: [...terms.half], frames });
       return { reading: readingOf(solution, solution.rms, solution.checks.apart), solution };
     },
   };
