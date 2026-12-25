@@ -13,7 +13,7 @@ import { createCaptureNode } from "@orchestrator/capture-node";
 import { createCaptureHelper, rawSingleShot } from "@orchestrator/capture-helper";
 import { asBroker, pipeSession } from "@orchestrator/pipe-session";
 import {
-  SIGNED_DISPARITY_HEATMAP_RANGE, SIGNED_DISPARITY_WINDOW, cameraNodes, cameraPipeSpec, compositeNode, cropNode,
+  cameraNodes, cameraPipeSpec, compositeNode, cropNode,
   heatmapNode, outputOf, recordedNodes, scaleNode, sizeOf, stereoNode, undistortNode,
 } from "@orchestrator/graph-nodes";
 import { createRawRecording } from "@orchestrator/raw-recording";
@@ -34,8 +34,8 @@ function everyKind(camera: Camera): NonNullable<Description["nodes"]> {
     ...cameraNodes(camera),
     ...recordedNodes({ camera }, () => true).nodes,
     [flat]: undistortNode(camera, { homography: true }),
-    "soak/stereo": stereoNode(flat, flat, size, SIGNED_DISPARITY_WINDOW),
-    "soak/heatmap": heatmapNode("soak/stereo", size, SIGNED_DISPARITY_HEATMAP_RANGE),
+    "soak/stereo": stereoNode(flat, flat, size, { minDisparity: -8, numDisparities: 16 }),
+    "soak/heatmap": heatmapNode("soak/stereo", size, { min: -8, max: 8 }),
     "soak/composite": compositeNode(flat, flat, size, { mode: "difference" }),
     "soak/crop": cropNode(flat, size, { x: 0, y: 0, width: 64, height: 64 }),
     "soak/scale": scaleNode(flat, size, { ratio: 0.5 }),
