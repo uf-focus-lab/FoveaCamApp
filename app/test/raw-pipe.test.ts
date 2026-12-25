@@ -222,17 +222,6 @@ describe("createRawPipeRegistry", () => {
     expect(a.spec.ringDepth).toBe(48);
     a.release();
   });
-
-  it("specOf exposes the JS-side significantBits the native spec drops", () => {
-    const { seam } = fakeSeam();
-    const reg = createRawPipeRegistry(seam);
-    const cam = camera("F", "BayerRG12p");
-    const id = "camera/F/raw12p";
-    const a = reg.acquire({ kind: "raw12p", camera: cam, pipeId: id, spec: raw12pPipeSpec(cam, id) });
-    expect(reg.specOf(id)?.significantBits).toBe(12);
-    a.release();
-    expect(reg.specOf(id)).toBeUndefined();
-  });
 });
 
 describe("raw12pPipeSpec (packed geometry)", () => {

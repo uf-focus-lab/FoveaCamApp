@@ -73,9 +73,6 @@ export interface RawPipeRegistry {
   acquire(req: RawPipeRequest): RawPipeAcquisition;
   /** Current refcount for a pipe id (0 when idle/retired). Test/telemetry hook. */
   refCount(pipeId: string): number;
-  /** The live advertised spec for a pipe id (undefined when idle) — the recorder
-   *  connect seam reads `significantBits` from here to inject it verbatim. */
-  specOf(pipeId: string): RawPipeAdvertSpec | undefined;
 }
 
 interface Entry {
@@ -142,7 +139,6 @@ export function createRawPipeRegistry(seam: RawPipeSeam): RawPipeRegistry {
   return {
     acquire,
     refCount: (pipeId) => entries.get(pipeId)?.refs ?? 0,
-    specOf: (pipeId) => entries.get(pipeId)?.spec,
   };
 }
 
