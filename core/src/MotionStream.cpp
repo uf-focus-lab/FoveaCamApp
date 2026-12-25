@@ -4,6 +4,8 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 #include "MotionStream.h"
+
+#include "MotionJournal.h"
 #include "PortPipe.h"
 
 #include <algorithm>
@@ -46,7 +48,6 @@ constexpr double BIND_SHARE = 1.0 / 3;
 constexpr int64_t LATE_REPORT_NS = 250'000'000;
 // The most of a period a program call draws before it is accepted.
 constexpr uint64_t CHECK_SPAN_US = 200'000;
-constexpr uint64_t RING_KEEP_US = 5'000'000;
 // The reported mirror starts from rest this long before its first sample,
 // and keeps its states this long behind.
 constexpr uint64_t WARM_US = 250'000, KEEP_US = 300'000;
@@ -183,56 +184,6 @@ std::vector<MirrorSample> sampleMirror(uint64_t from, uint64_t until, Mirror mir
 
 namespace {
 
-// Per axis, a brake from position p at velocity v (d, d/µs) ending at rest
-// after T µs: constant deceleration in the baseline profile; in the lifted
-// profile a single step to the velocity that lands it in T, the damped
-// half period. T = 0 jumps to rest.
-struct BrakeAxis {
-  double p, v, rest, T;
-  bool decelerating;
-
-  double at(double tau) const {
-    if (tau >= T)
-      return rest;
-    return decelerating ? p + v * tau - v * tau * tau / (2 * T) : p + (rest - p) * tau / T;
-  }
-  double rate(double tau) const {
-    if (tau >= T)
-      return 0;
-    return decelerating ? v * (1 - tau / T) : (rest - p) / T;
-  }
-};
-
-int16_t roundD(double d) {
-  return int16_t(std::lround(std::clamp(d, -double(L::D_MAX), double(L::D_MAX))));
-}
-
-// Exact for the quadratic and linear pieces of a BrakeAxis.
-Segment hermite(const BrakeAxis (&a)[2], double from, double to) {
-  const double D = to - from;
-  Segment g{uint16_t(std::lround(D)), 0, 0, 0, 0, 0, 0};
-  const auto axis = [&](const BrakeAxis &b, int16_t &p1, int16_t &p2, int16_t &p3) {
-    p1 = roundD(b.at(from) + b.rate(from) * D / 3);
-    p2 = roundD(b.at(to) - b.rate(to) * D / 3);
-    p3 = roundD(b.at(to));
-  };
-  axis(a[0], g.p1x, g.p2x, g.p3x);
-  axis(a[1], g.p1y, g.p2y, g.p3y);
-  return g;
-}
-
-Vec2 commandAt(const std::deque<SentSegment> &ring, double t) {
-  const auto next = std::upper_bound(ring.begin(), ring.end(), t, [](double v, const SentSegment &g) {
-    return v < double(g.tUs);
-  });
-  if (next == ring.begin())
-    return {double(ring.front().p0.x), double(ring.front().p0.y)};
-  const SentSegment &g = *std::prev(next);
-  const Sample q =
-      evaluate(g.p0, g.segment, float(std::min(t - double(g.tUs), double(g.segment.duration_us))));
-  return {q.x, q.y};
-}
-
 // Largest |value| of the cubic Bézier through control points a, b, c, d.
 double cubicPeak(double a, double b, double c, double d) {
   const auto at = [&](double u) {
@@ -254,23 +205,6 @@ double cubicPeak(double a, double b, double c, double d) {
     consider((-q - std::sqrt(disc)) / (2 * p));
   }
   return peak;
-}
-
-// The first `dt` µs of `g` from p0.
-Segment head(Point16 p0, const Segment &g, uint16_t dt) {
-  const double u = double(dt) / g.duration_us;
-  const auto split = [u](double a, double b, double c, double d, int16_t &q1, int16_t &q2,
-                         int16_t &q3) {
-    const double ab = a + (b - a) * u, bc = b + (c - b) * u, cd = c + (d - c) * u;
-    const double abc = ab + (bc - ab) * u, bcd = bc + (cd - bc) * u;
-    q1 = roundD(ab);
-    q2 = roundD(abc);
-    q3 = roundD(abc + (bcd - abc) * u);
-  };
-  Segment out{dt, 0, 0, 0, 0, 0, 0};
-  split(p0.x, g.p1x, g.p2x, g.p3x, out.p1x, out.p2x, out.p3x);
-  split(p0.y, g.p1y, g.p2y, g.p3y, out.p1y, out.p2y, out.p3y);
-  return out;
 }
 
 const char *programName(Program::Kind kind) {
@@ -405,19 +339,7 @@ struct Stream::Inbox {
 
 // Thread-owned planning state. Nothing here is touched from another thread.
 struct Stream::Planner {
-  struct Outgoing {
-    uint32_t firstSeq;
-    uint64_t tStart;
-    Point16 p0;
-    std::vector<Segment> segments;
-    bool head;
-    uint64_t mirrorFrom;
-    std::vector<MirrorSample> mirror;
-    // The head this packet continues.
-    uint64_t replacement = 0;
-    // Send order on its lane.
-    uint64_t sent = 0;
-  };
+  using Outgoing = SegmentPacket;
 
   struct RefEntry {
     uint64_t fromUs;
@@ -1617,111 +1539,38 @@ struct Stream::Planner {
   // Ends the sent path with the brake the controller ran from `t0`, landing
   // on `rest` from its ACK or STATE, and the intended mirror path with it.
   void endWithBrake(int e, uint64_t t0, Point16 rest, bool hold) {
-    const Vec2 lag = lagOf(e);
-    std::scoped_lock lk(s.ringMtx_);
-    auto &ring = s.ring_[e];
-    if (ring.empty() || t0 < ring.front().tUs)
-      return;
-    while (ring.size() > 1 && ring.back().tUs >= t0)
-      ring.pop_back();
-    SentSegment &last = ring.back();
-    // Ring segments from here on change below.
-    const uint64_t kept = last.tUs;
-    const uint64_t end = last.tUs + last.segment.duration_us;
-    const uint32_t seq = last.seq;
-    Vec2 p, v;
-    Point16 p0;
-    if (t0 < end) {
-      const Sample q = evaluate(last.p0, last.segment, float(t0 - last.tUs));
-      p = {q.x, q.y};
-      v = {q.vx, q.vy};
-      if (t0 > last.tUs) {
-        last.segment = head(last.p0, last.segment, uint16_t(t0 - last.tUs));
-        p0 = last.segment.p3();
-      } else {
-        p0 = last.p0;
-        ring.pop_back();
-      }
-    } else {
-      const Segment &g = last.segment;
-      p0 = g.p3();
-      p = {double(p0.x), double(p0.y)};
-      if (t0 - end <= L::TICK_US)
-        v = {3.0 * (g.p3x - g.p2x) / g.duration_us, 3.0 * (g.p3y - g.p2y) / g.duration_us};
-    }
-    if (hold)
-      v = {0, 0};
-    const bool lifted = profile == Profile::Lifted;
-    const double pk[2] = {p.x, p.y}, vk[2] = {v.x, v.y}, rk[2] = {double(rest.x), double(rest.y)};
-    BrakeAxis axes[2];
-    for (int k = 0; k < 2; k++) {
-      double T = 0;
-      if (lifted) {
+    Journal::BrakeRule rule;
+    rule.rangeD = lanes[e].lane->config().limits.range_d;
+    rule.hold = hold;
+    if (profile == Profile::Lifted)
+      for (int k = 0; k < 2; k++) {
         const Mirror::Plant &plant = calibration.plants[size_t(Profile::Lifted)][e][k];
-        if (vk[k] != 0)
-          T = Mirror::shapedBrake(plant.resonance_hz, plant.q).half_us;
-      } else if (vk[k] * (rk[k] - pk[k]) > 0) {
-        T = 2 * (rk[k] - pk[k]) / vk[k];
+        rule.halfUs[k] = Mirror::shapedBrake(plant.resonance_hz, plant.q).half_us;
       }
-      axes[k] = {pk[k], vk[k], rk[k], std::round(T), !lifted};
-    }
-    std::vector<double> bounds;
-    for (const BrakeAxis &a : axes)
-      for (double b = 0; b < a.T;) {
-        b = std::min(a.T, b + UINT16_MAX);
-        bounds.push_back(b);
-      }
-    std::sort(bounds.begin(), bounds.end());
-    bounds.erase(std::unique(bounds.begin(), bounds.end()), bounds.end());
-    if (bounds.empty())
-      bounds.push_back(1);
-    // The controller clamps its brake to the range it rests within.
-    const auto bound = [&](double start, double end) {
-      return std::max({double(lanes[e].lane->config().limits.range_d), std::fabs(start), std::fabs(end)});
-    };
-    const double bx = bound(p.x, rest.x), by = bound(p.y, rest.y);
-    double from = 0;
-    for (double to : bounds) {
-      Segment g = hermite(axes, from, to);
-      g.p1x = int16_t(std::clamp<double>(g.p1x, -bx, bx));
-      g.p2x = int16_t(std::clamp<double>(g.p2x, -bx, bx));
-      g.p3x = int16_t(std::clamp<double>(g.p3x, -bx, bx));
-      g.p1y = int16_t(std::clamp<double>(g.p1y, -by, by));
-      g.p2y = int16_t(std::clamp<double>(g.p2y, -by, by));
-      g.p3y = int16_t(std::clamp<double>(g.p3y, -by, by));
-      if (to == bounds.back()) {
-        g.p3x = rest.x;
-        g.p3y = rest.y;
-      }
-      ring.push_back({seq, t0 + uint64_t(from), p0, g});
-      p0 = g.p3();
-      from = to;
-    }
-    {
-      auto &w = lanes[e].written;
-      while (!w.empty() && w.back().tUs >= kept)
-        w.pop_back();
-      for (const SentSegment &g : ring)
-        if (g.tUs >= kept)
-          w.push_back(g);
-    }
-    auto &mirror = s.mirror_[e];
+    std::optional<Journal::Braked> braked = s.journal_->braked(e, t0, rest, rule);
+    if (!braked)
+      return;
+    auto &w = lanes[e].written;
+    while (!w.empty() && w.back().tUs >= braked->keptUs)
+      w.pop_back();
+    for (const SentSegment &g : braked->path)
+      if (g.tUs >= braked->keptUs)
+        w.push_back(g);
+    const Vec2 lag = lagOf(e);
     const bool judged = forwarded(e);
     const uint64_t changes = judged ? t0 : t0 + uint64_t(std::max(0.0, std::min(lag.x, lag.y)));
-    while (!mirror.empty() && mirror.back().tUs >= changes)
-      mirror.pop_back();
     double tail = std::max(0.0, std::max(lag.x, lag.y)) * (judged ? 4 : 1);
     if (lanes[e].lane->modelled())
       for (const Mirror::Plant &a : config(e).plant)
         tail = std::max(tail, Mirror::settleUs(a));
-    const uint64_t settled = t0 + uint64_t(from + tail);
-    const std::vector<MirrorSample> braked =
+    const uint64_t settled = braked->restUs + uint64_t(tail);
+    const std::vector<MirrorSample> mirror =
         judged ? reportedMirror(e, changes, settled + MIRROR_STEP_US, t0,
-                                [&](double t) { return commandAt(ring, t); })
+                                [&](double t) { return commandAt(braked->path, t); })
                : sampleMirror(changes, settled + MIRROR_STEP_US, [&](double t) {
-                   return Vec2{commandAt(ring, t - lag.x).x, commandAt(ring, t - lag.y).y};
+                   return Vec2{commandAt(braked->path, t - lag.x).x, commandAt(braked->path, t - lag.y).y};
                  });
-    mirror.insert(mirror.end(), braked.begin(), braked.end());
+    s.journal_->brake(e, std::move(braked->path), changes, mirror);
   }
 
   void sendHalt() {
@@ -1837,10 +1686,6 @@ struct Stream::Planner {
       fault("disarm", -1, "controller disarmed itself", st.disarm);
   }
 
-  static uint32_t lastSeq(const Outgoing &o) {
-    return o.firstSeq + uint32_t(o.segments.size()) - 1;
-  }
-
   // The lost packets the controller holds end where its queue ends; the
   // rest are sent again while they still start ahead of the lead. A lost
   // head the controller never took goes back to the lane before its splice.
@@ -1852,13 +1697,13 @@ struct Stream::Planner {
     size_t held = 0;
     for (size_t i = lost.size(); i-- > 0;) {
       const Point16 end = lost[i].segments.back().p3();
-      if (lastSeq(lost[i]) + 1 == st.tail_seq && end.x == st.x && end.y == st.y) {
+      if (lost[i].lastSeq() + 1 == st.tail_seq && end.x == st.x && end.y == st.y) {
         held = i + 1;
         break;
       }
     }
     for (size_t i = 0; i < held; i++)
-      record(e, lost[i]);
+      s.journal_->record(e, lost[i]);
     if (held && lost.front().head) {
       l.snapshot.reset();
       leadUs = s.options_.leadUs;
@@ -2101,7 +1946,7 @@ struct Stream::Planner {
       const uint64_t t0 = uint64_t(std::ceil(n)) + leadUs;
       if (!l.offPlan.empty() && l.offPlan.back().second == UINT64_MAX)
         l.offPlan.back().second = t0;
-      while (!l.offPlan.empty() && l.offPlan.front().second + RING_KEEP_US < t0)
+      while (!l.offPlan.empty() && l.offPlan.front().second + JOURNAL_KEEP_US < t0)
         l.offPlan.pop_front();
       l.lane = std::make_unique<Lane>(config(e));
       l.response.reset();
@@ -3004,12 +2849,8 @@ struct Stream::Planner {
     auto &w = l.written;
     while (w.size() > 1 && w.back().tUs >= from)
       w.pop_back();
-    {
-      std::scoped_lock lk(s.ringMtx_);
-      for (const SentSegment &g : s.ring_[e])
-        if (g.tUs >= from)
-          w.push_back(g);
-    }
+    for (const SentSegment &g : s.journal_->since(e, from))
+      w.push_back(g);
     l.response.rewind(from);
   }
 
@@ -3160,12 +3001,12 @@ struct Stream::Planner {
       if (!l.lost.empty())
         replied(l.lostSentNs, received);
       for (const Outgoing &held : l.lost)
-        record(e, held);
+        s.journal_->record(e, held);
       if (!l.lost.empty() && l.lost.front().head)
         l.snapshot.reset();
       l.lost.clear();
       l.acked = std::max(l.acked, out.sent);
-      record(e, out);
+      s.journal_->record(e, out);
       l.playing = r.ack.playing_seq;
       l.tail = r.ack.tail_seq;
       if (!l.inFlight)
@@ -3184,7 +3025,7 @@ struct Stream::Planner {
                          res.status == Status::Gap;
     if (res.failure == Failure::Lost && l.acked > out.sent) {
       // A later packet continuing it was acknowledged first.
-      record(e, out, true);
+      s.journal_->record(e, out, true);
       if (out.head)
         l.snapshot.reset();
       return;
@@ -3228,54 +3069,12 @@ struct Stream::Planner {
       cannotMeetLead(planning.lastUs);
   }
 
-  // Adds an acknowledged packet to the sent path: it replaces what was sent
-  // from its start on, or with `within` only its own span, for a packet
-  // recorded after the ones continuing it.
-  void record(int e, const Outgoing &out, bool within = false) {
-    std::scoped_lock lk(s.ringMtx_);
-    auto &ring = s.ring_[e];
-    std::vector<SentSegment> sent;
-    uint64_t t = out.tStart;
-    Point16 p0 = out.p0;
-    uint32_t seq = out.firstSeq;
-    for (const Segment &g : out.segments) {
-      sent.push_back({seq++, t, p0, g});
-      t += g.duration_us;
-      p0 = g.p3();
-    }
-    const uint64_t end = within ? t : UINT64_MAX;
-    const auto from = std::lower_bound(ring.begin(), ring.end(), out.tStart,
-                                       [](const SentSegment &g, uint64_t at) { return g.tUs < at; });
-    const auto to = std::lower_bound(from, ring.end(), end,
-                                     [](const SentSegment &g, uint64_t at) { return g.tUs < at; });
-    ring.insert(ring.erase(from, to), sent.begin(), sent.end());
-    while (!ring.empty() && ring.front().tUs + RING_KEEP_US < ring.back().tUs)
-      ring.pop_front();
-    auto &mirror = s.mirror_[e];
-    const uint64_t mirrorEnd = !within             ? UINT64_MAX
-                               : out.mirror.empty() ? out.mirrorFrom
-                                                    : out.mirror.back().tUs + 1;
-    const auto mFrom = std::lower_bound(mirror.begin(), mirror.end(), out.mirrorFrom,
-                                        [](const MirrorSample &m, uint64_t at) { return m.tUs < at; });
-    const auto mTo = std::lower_bound(mFrom, mirror.end(), mirrorEnd,
-                                      [](const MirrorSample &m, uint64_t at) { return m.tUs < at; });
-    mirror.insert(mirror.erase(mFrom, mTo), out.mirror.begin(), out.mirror.end());
-    while (!mirror.empty() && mirror.front().tUs + RING_KEEP_US < mirror.back().tUs)
-      mirror.pop_front();
-  }
-
   void sampleDepth(double n) {
     std::scoped_lock lk(s.metricsMtx_);
     for (int e = 0; e < 2; e++) {
       LaneCtl &l = lanes[e];
       LaneMetrics &m = s.metrics_.lanes[e];
-      double end = 0;
-      {
-        std::scoped_lock rk(s.ringMtx_);
-        const auto &ring = s.ring_[e];
-        if (!ring.empty())
-          end = double(ring.back().tUs + ring.back().segment.duration_us);
-      }
+      const double end = s.journal_->endUs(e);
       m.depthUs = std::max(0.0, end - n);
       const bool streaming = enabled && active(e) && !l.resync && !l.faulted && end > n;
       if (streaming)
@@ -3749,15 +3548,7 @@ struct Stream::Planner {
       eye.reach = t.reach[e];
       const uint64_t cover = uint64_t(std::ceil(std::max(0.0, peak(t.lag[e]))));
       const uint64_t from = open - std::min(open, cover);
-      {
-        std::scoped_lock lk(s.ringMtx_);
-        for (const SentSegment &g : s.ring_[e])
-          if (g.tUs + g.segment.duration_us > from && g.tUs <= close)
-            eye.segments.push_back(g);
-        for (const MirrorSample &m : s.mirror_[e])
-          if (m.tUs + MIRROR_STEP_US > open && m.tUs < close + MIRROR_STEP_US)
-            eye.mirror.push_back(m);
-      }
+      s.journal_->window(e, from, open, close, eye);
       const double mid = (double(open) + double(close)) / 2 - t.commandLeadUs;
       std::optional<Reference> ref;
       uint64_t update = t.update[e];
@@ -3949,7 +3740,8 @@ static Controller::Link::Ptr opened(Controller::Link::Ptr link) {
 
 Stream::Stream(Controller::Link::Ptr link, Options options)
     : link_(opened(std::move(link))), host_(link_->clock()), options_(options),
-      inbox_(std::make_shared<Inbox>()), hostAliveNs_(hostNow()), inlet_(std::make_shared<Inlet>()) {
+      inbox_(std::make_shared<Inbox>()), journal_(std::make_unique<Journal>()),
+      hostAliveNs_(hostNow()), inlet_(std::make_shared<Inlet>()) {
   inlet_->stream = this;
   planner_ = std::make_unique<Planner>(*this);
   meter_ = std::make_unique<Meter::ThreadMeter>(
@@ -4697,38 +4489,6 @@ Stream::LinkPtr Stream::linkPose(uint8_t eye, const PortPipe::InPort &sink) {
 namespace {
 
 // Catmull-Rom through the samples around `t`; the last sample holds.
-void interpolate(const std::deque<MirrorSample> &samples, double t, EyePose &pose) {
-  if (samples.empty() || t < double(samples.front().tUs))
-    return;
-  pose.mirrorValid = true;
-  if (t >= double(samples.back().tUs)) {
-    pose.mirror = samples.back().d;
-    return;
-  }
-  const auto next = std::upper_bound(
-      samples.begin(), samples.end(), t,
-      [](double v, const MirrorSample &m) { return v < double(m.tUs); });
-  const size_t i = size_t(next - samples.begin()) - 1, n = samples.size();
-  const auto adjacent = [&](size_t a) {
-    return samples[a + 1].tUs - samples[a].tUs == MIRROR_STEP_US;
-  };
-  if (!adjacent(i)) {
-    pose.mirror = samples[i].d;
-    return;
-  }
-  const Vec2 p1 = samples[i].d, p2 = samples[i + 1].d;
-  const Vec2 p0 = i > 0 && adjacent(i - 1) ? samples[i - 1].d : p1;
-  const Vec2 p3 = i + 2 < n && adjacent(i + 1) ? samples[i + 2].d : p2;
-  const double h = MIRROR_STEP_US, u = (t - double(samples[i].tUs)) / h;
-  const Vec2 m1 = (p2 - p0) * 0.5, m2 = (p3 - p1) * 0.5;
-  const double u2 = u * u, u3 = u2 * u;
-  pose.mirror = p1 * (2 * u3 - 3 * u2 + 1) + m1 * (u3 - 2 * u2 + u) + p2 * (-2 * u3 + 3 * u2) +
-                m2 * (u3 - u2);
-  pose.mirrorRate = (p1 * (6 * u2 - 6 * u) + m1 * (3 * u2 - 4 * u + 1) + p2 * (-6 * u2 + 6 * u) +
-                     m2 * (3 * u2 - 2 * u)) /
-                    h;
-}
-
 } // namespace
 
 std::optional<PoseAt> Stream::poseAt(int64_t hostNs) const {
@@ -4743,29 +4503,9 @@ std::optional<PoseAt> Stream::poseAt(int64_t hostNs) const {
   PoseAt out;
   out.controllerUs = clock_.toController(hostNs);
   const double t = out.controllerUs;
-  std::scoped_lock lk(ringMtx_);
-  for (int e = 0; e < 2; e++) {
-    const auto &ring = ring_[e];
-    if (ring.empty() || t < double(ring.front().tUs))
-      continue;
-    const SentSegment &last = ring.back();
-    EyePose &pose = out.eyes[e];
-    pose.valid = true;
-    if (t >= double(last.tUs) + last.segment.duration_us) {
-      pose.held = true;
-      pose.d = {double(last.segment.p3x), double(last.segment.p3y)};
-      continue;
-    }
-    auto it = std::upper_bound(ring.begin(), ring.end(), t,
-                               [](double v, const SentSegment &g) { return v < double(g.tUs); });
-    const SentSegment &g = *std::prev(it);
-    const Sample q = evaluate(g.p0, g.segment, float(t - double(g.tUs)));
-    pose.d = {q.x, q.y};
-    pose.rate = {q.vx, q.vy};
-  }
+  journal_->poses(t, out.eyes);
   for (int e = 0; e < 2; e++) {
     EyePose &pose = out.eyes[e];
-    interpolate(mirror_[e], t, pose);
     if (models[e].raw)
       continue;
     if (pose.valid)

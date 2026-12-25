@@ -413,6 +413,8 @@ struct Metrics {
   uint16_t envelopePeak[2] = {0, 0};
 };
 
+class Journal;
+
 /**
  * Inputs are posted to the thread and return at once. A JS object or a
  * native brick may drive it; handlers run on the stream thread and must not
@@ -570,9 +572,7 @@ private:
   Profile profile_ = Profile::Baseline;
   std::map<uint32_t, TrackInput> tracks_;
 
-  mutable std::mutex ringMtx_;
-  std::deque<SentSegment> ring_[2];
-  std::deque<MirrorSample> mirror_[2];
+  const std::unique_ptr<Journal> journal_;
 
   struct ExposureWindow {
     int64_t openNs, closeNs;
