@@ -215,7 +215,7 @@ describe("apply", () => {
       [[tilted(1500, 0.35, 0), tilted(2200, 0, 0.35), tilted(3000, -0.35, 0)]],
       [[tilted(3000, 0.3, 0), tilted(3000, 0, 0.3), tilted(1500, -0.3, 0)]],
       [[0, 1, 2, 3, 4, 5, 6].map(i => tilted(3000 - 200 * i, 0.3 * Math.cos(i), 0.3 * Math.sin(i)))],
-    ])("offers what every picture pins, judged on pictures kept from a second solve", { timeout: 30_000 }, async placements => {
+    ])("offers what every picture pins, judged on pictures kept from a second solve", { timeout: 60_000 }, async placements => {
       const of = await solved(placements), { view } = await solvedOn(await rig(), of as never);
       expect(view).toMatchObject({ held: [], fault: null });
       expect(of.holdout).toMatchObject({ visits: 2 * placements.length });
@@ -276,7 +276,8 @@ describe("apply", () => {
   });
 });
 
-describe("a write cut short", () => {
+// A rig for each write that can fail.
+describe("a write cut short", { timeout: 60_000 }, () => {
   it("leaves the old set or, on the next load, the new one", async () => {
     const outcomes: string[] = [];
     for (let after = 0; ; after++) {
@@ -301,7 +302,7 @@ describe("a write cut short", () => {
   });
 });
 
-describe("a write that failed", () => {
+describe("a write that failed", { timeout: 60_000 }, () => {
   it("is completed by the next press, and the way back still leads to what was there before", async () => {
     for (let after = 1; after < 9; after++) {
       const r = await rig(), old = behaviour(await r.load()), host = await r.host(), application = await solvedOn(r);

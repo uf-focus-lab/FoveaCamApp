@@ -30,7 +30,7 @@ Without a platform the axes and the lever stay unknown; the rest can still be pi
 
 ## Apply
 
-**Apply** saves the wide lens, both eyes and the baseline together, or nothing. The table beside it shows each number, old and new. `aim` is what the saved and the new calibration miss the check pictures by, in mrad.
+**Apply** saves the wide lens, both eyes and the baseline together, or nothing. The table beside it shows each number, old and new. `aim` is what the saved and the new calibration miss the check pictures by, in mrad; an amber sign means that the new one misses more, by up to 0.2 mrad allowed.
 
 - **Held** names how many quantities are not known well enough; a lock marks them in the tables. Start again with more placements, or tilt the display more.
 - `worse_than_saved` means that the saved calibration points better than the new one. Check that nothing moved, then start again.
@@ -48,4 +48,28 @@ Without a platform the axes and the lever stay unknown; the rest can still be pi
 **Revert**, pressed twice, puts back the calibration from before, drift included. It works after a restart too, until
 anything it would replace is calibrated or edited again; its tooltip then names what changed.
 
+- After two runs **Revert** returns to the first run only, not to the calibration before both.
+- New Mirror Dynamics and settle time edits do not withdraw it.
+
 Check the result in [Distortion Check](./calibrate-distortion.md).
+
+## The first run on a rig
+
+Keep a way back outside the app the first time.
+
+1. Start this build and connect the controller and the cameras. Check that the calibration reads valid with nothing waiting. Note the baseline and the drift. This also refreshes this computer's copy of the controller's records, which step 8 needs.
+2. Quit. Copy the whole store folder, `~/Library/Application Support/fovea-cam-app/store`.
+3. Start again and run with the platform, or by hand with at least 4 tilted places of the display, at least two of them near 3 m.
+4. Check that `aim` is no worse for either eye and that the baseline is plausible.
+5. Press **Apply** once. Switch the mirror output off and wait for **Saved**.
+6. Restart, and check the aim in [Distortion Check](./calibrate-distortion.md).
+7. If it is wrong, press **Revert** before you calibrate or edit anything, and before a second **Apply**.
+8. Only if Revert is refused, in this order:
+   1. Press **Format store** under the [controller's calibration records](./settings.md), with the mirror output off.
+   2. **Quit** the app.
+   3. Put the copied folder back in place of the store folder.
+   4. Start, connect the controller, and press **Restore from host copy** there.
+
+The order matters. The running app keeps the store in memory, so a folder replaced while it runs is not read and is
+overwritten. Without Format first, connecting copies the controller's new calibration into the old folder, and Restore
+then writes the new one.
