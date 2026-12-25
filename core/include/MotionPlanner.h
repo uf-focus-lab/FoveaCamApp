@@ -459,6 +459,9 @@ struct Stream::Planner : TriggerSchedule::Host {
   // they take neither.
   bool inward(uint32_t id, Track &measured, const Track &before) const;
   void setTrack(uint32_t id, TrackInput input, uint64_t update);
+  // A new program or tour may draw a shape on a track sampled before it: the
+  // samples are taken again, their coast cut for the shape.
+  void recoast();
   // A visit list is tried on copies of the lanes off this thread, which
   // goes on drawing the running program meanwhile; the list on trial is
   // finished, then the newest one asked for since is tried.

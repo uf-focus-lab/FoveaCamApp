@@ -55,6 +55,19 @@ void Stream::Planner::setPrograms(uint8_t eyes, const Program (&programs)[2]) {
     lanes[e].replan = lanes[e].reapply = true;
     retrackOnly = false;
   }
+  recoast();
+}
+
+void Stream::Planner::recoast() {
+  std::vector<std::pair<uint32_t, TrackEntry>> cut;
+  for (const auto &[id, entry] : tracks) {
+    Track measured = track(id, entry);
+    if (!shapesOn(0, id, *lanes[0].lane).empty() || !shapesOn(1, id, *lanes[1].lane).empty())
+      if (takes(id, measured).fault != Fault::None || measured.max_age_us < entry.input.maxAgeUs)
+        cut.push_back({id, entry});
+  }
+  for (const auto &[id, entry] : cut)
+    setTrack(id, entry.input, entry.update);
 }
 
 void Stream::Planner::setCalibration(CalibrationInput c) {
@@ -353,6 +366,7 @@ void Stream::Planner::acceptVisits(std::vector<VisitRequest> list, bool repeatTo
   rotation = 0;
   if (succeeds) {
     tour->succeed(rotatedVisits());
+    recoast();
     return newTour();
   }
   visitsRequested = true;
@@ -365,6 +379,7 @@ void Stream::Planner::acceptVisits(std::vector<VisitRequest> list, bool repeatTo
     l.replan = l.reapply = true;
     retrackOnly = false;
   }
+  recoast();
 }
 
 void Stream::Planner::newTour() {

@@ -110,9 +110,7 @@ void addRangeEdge(std::vector<Scenario> &out) {
       out.push_back({std::string("98/") + (imm ? "imm-" : "set-") + c.name, {},
                      [c, imm](Rig &rig, Report &report) {
                        rangeEdge(rig, report, {c.shape, imm, c.motion});
-                     },
-                     // Its plan leaves the range when every sample is bound.
-                     !imm && c.shape == Shape::Ring && c.motion.kind == Kind::Triangle});
+                     }});
   // On samples older than some 38 ms the filter's velocity, not the planner,
   // misses the sine by more than 5 px.
   out.push_back({"98/imm-sine-linex-slow-host", {.costs = {.readNs = 60 * US}},
