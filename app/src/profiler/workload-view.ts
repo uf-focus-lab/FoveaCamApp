@@ -11,7 +11,7 @@
 // spec: docs/spec/orchestration/profiler-graph.md#workloads
 
 import type { WorkloadCounterSnapshot } from "@lib/orchestrator/contracts";
-import type { DispatchStat, FrameAgeStat, WorkloadSnapshot } from "@lib/orchestrator/stats";
+import { SATURATED_UTILIZATION, type DispatchStat, type FrameAgeStat, type WorkloadSnapshot } from "@lib/orchestrator/stats";
 
 export type WorkloadCounterRow = {
   name: string;
@@ -46,8 +46,18 @@ export type WorkloadDispatchRow = {
 
 export type WorkloadRow = {
   name: string;
-  /** Busy fraction [0, 1] — interval-based when diffable, else cumulative. */
+  /** Share of its thread's time taken [0, 1], `busy` plus `dispatching`; interval-based when diffable, else cumulative. */
   utilization: number;
+  /** Its own work. */
+  busy: number;
+  /** Handing frames to its consumers: copies, and waiting on a full queue. */
+  dispatching: number;
+  /** No consumer asks for frames, so it rightly makes none. */
+  parked: boolean;
+  /** A stream paused for over `STALL_FACTOR` of its period though frames are wanted. */
+  stalled: boolean;
+  /** The worst gap of any of its streams. */
+  maxIntervalMs: number | null;
   /** True when `utilization` (and the rates) came from an interval diff,
    *  false when they're cumulative-since-registration fallbacks. */
   interval: boolean;
@@ -73,7 +83,7 @@ export type WorkloadRow = {
  *  always printed next to the bar, so the tint is redundant encoding, never
  *  color-alone. Exported for the unit test to pin. */
 export const UTILIZATION_WARN = 0.75;
-export const UTILIZATION_HIGH = 0.9;
+export const UTILIZATION_HIGH = SATURATED_UTILIZATION;
 
 export type UtilizationLevel = "ok" | "warn" | "high";
 
@@ -101,6 +111,7 @@ function counterRows(
   cur: Record<string, WorkloadCounterSnapshot>,
   prev: Record<string, WorkloadCounterSnapshot> | null,
   dtSec: number | null,
+  parked: boolean,
 ): WorkloadCounterRow[] {
   return Object.keys(cur)
     .sort()
@@ -116,7 +127,7 @@ function counterRows(
       // Nominal period from the stable CUMULATIVE rate (not the momentary diff,
       // which the stall itself would deflate and hide the highlight).
       const nominalPeriodMs = c.ratePerSec > 0 ? 1000 / c.ratePerSec : Infinity;
-      const stalled = maxIntervalMs > STALL_FACTOR * nominalPeriodMs;
+      const stalled = !parked && maxIntervalMs > STALL_FACTOR * nominalPeriodMs;
       return { name, count: c.count, ratePerSec, maxIntervalMs, stalled };
     });
 }
@@ -156,6 +167,8 @@ function ageRow(cur: FrameAgeStat | undefined, prev: FrameAgeStat | undefined): 
 export function workloadRows(
   cur: Record<string, WorkloadSnapshot>,
   prev: Record<string, WorkloadSnapshot> | null,
+  /** Nodes the graph reports as parked. */
+  parkedNodes: ReadonlySet<string> = new Set(),
 ): WorkloadRow[] {
   return Object.keys(cur)
     .sort()
@@ -166,10 +179,13 @@ export function workloadRows(
       const dtMs = canDiff ? c.window.snapshotAt - p.window.snapshotAt : null;
       const dtSec = dtMs !== null ? dtMs / 1000 : null;
 
-      const utilization =
-        dtMs !== null
-          ? clamp01((c.busyMs - p!.busyMs) / dtMs)
-          : clamp01(c.utilization);
+      const parked = parkedNodes.has(name);
+      const busy = clamp01(dtMs !== null ? (c.busyMs - p!.busyMs) / dtMs : c.utilization);
+      const handing = (w: WorkloadSnapshot) => w.dispatch?.totalMs ?? 0;
+      const dispatching = clamp01(dtMs !== null ? (handing(c) - handing(p!)) / dtMs : handing(c) / c.window.uptimeMs);
+      const inputs = counterRows(c.inputs, canDiff ? p.inputs : null, dtSec, parked);
+      const outputs = counterRows(c.outputs, canDiff ? p.outputs : null, dtSec, parked);
+      const streams = [...inputs, ...outputs];
 
       const dropTotal = c.drops.total;
       const dropRate =
@@ -182,15 +198,78 @@ export function workloadRows(
 
       return {
         name,
-        utilization,
+        utilization: clamp01(busy + dispatching),
+        busy,
+        dispatching,
+        parked,
+        stalled: streams.some((stream) => stream.stalled),
+        maxIntervalMs: streams.length ? Math.max(...streams.map((stream) => stream.maxIntervalMs)) : null,
         interval: dtMs !== null,
         busyMs: c.busyMs,
         uptimeMs: c.window.uptimeMs,
-        inputs: counterRows(c.inputs, canDiff ? p.inputs : null, dtSec),
-        outputs: counterRows(c.outputs, canDiff ? p.outputs : null, dtSec),
+        inputs,
+        outputs,
         drops: { total: dropTotal, ratePerSec: dropRate, byReason },
         dispatch: dispatchRow(c.dispatch, canDiff ? p.dispatch : undefined),
         frameAge: ageRow(c.frameAge, canDiff ? p.frameAge : undefined),
       };
     });
 }
+
+// ---- the table ---------------------------------------------------------------
+
+export const stateOf = (row: WorkloadRow): "saturated" | "stalled" | "parked" | "running" =>
+  row.utilization >= UTILIZATION_HIGH ? "saturated" : row.parked ? "parked" : row.stalled ? "stalled" : "running";
+
+const sum = (row: WorkloadRow, what: "count" | "bytes") => row.dispatch?.copies.reduce((total, copy) => total + copy[what], 0) ?? -1;
+const fastest = (streams: readonly WorkloadCounterRow[]) => Math.max(-1, ...streams.map((s) => s.ratePerSec));
+const STATES = ["running", "parked", "stalled", "saturated"];
+
+/** Heading, title and what a click sorts by. */
+export const WORKLOAD_COLUMNS = [
+  { id: "name", label: "producer", title: "The graph node, which also names its thread", key: (w: WorkloadRow) => w.name },
+  { id: "state", label: "state", title: "parked: no consumer asks for frames · stalled: a gap over twice the period · saturated: busy and dispatch take 90 % of the thread", key: (w: WorkloadRow) => STATES.indexOf(stateOf(w)) },
+  { id: "in", label: "in Hz", title: "Fastest input", key: (w: WorkloadRow) => fastest(w.inputs) },
+  { id: "out", label: "out Hz", title: "Fastest output", key: (w: WorkloadRow) => fastest(w.outputs) },
+  { id: "gap", label: "gap ms", title: "Longest wait between two frames in the last 10 s", key: (w: WorkloadRow) => w.maxIntervalMs ?? -1 },
+  { id: "load", label: "load", title: "Share of the thread's time taken: busy, then dispatch", key: (w: WorkloadRow) => w.utilization },
+  { id: "busy", label: "busy %", title: "Its own work, without handing frames out", key: (w: WorkloadRow) => w.busy },
+  { id: "dispatch", label: "disp. %", title: "Handing frames to its consumers: copies, and waiting on a full queue", key: (w: WorkloadRow) => w.dispatching },
+  { id: "copies", label: "copies", title: "Copies made of each frame", key: (w: WorkloadRow) => sum(w, "count") },
+  { id: "megabytes", label: "MB", title: "Megabytes copied for each frame, all copies together", key: (w: WorkloadRow) => sum(w, "bytes") },
+  { id: "age", label: "age ms", title: "From the sensor's stamp to the pipe taking the newest frame", key: (w: WorkloadRow) => w.frameAge?.lastMs ?? -Infinity },
+  { id: "drops", label: "drops/s", title: "Frames dropped each second", key: (w: WorkloadRow) => w.drops.ratePerSec },
+] as const;
+export type WorkloadColumn = (typeof WORKLOAD_COLUMNS)[number]["id"];
+
+export function sortedNames(rows: readonly WorkloadRow[], by: WorkloadColumn, down: boolean): string[] {
+  const { key } = WORKLOAD_COLUMNS.find((column) => column.id === by)!;
+  const compare = (a: WorkloadRow, b: WorkloadRow) => {
+    const x = key(a), y = key(b);
+    return (x < y ? -1 : x > y ? 1 : 0) * (down ? -1 : 1) || a.name.localeCompare(b.name);
+  };
+  return [...rows].sort(compare).map(({ name }) => name);
+}
+
+/** The rows as `order` names them; ones it does not know follow by name. */
+export function inOrder(rows: readonly WorkloadRow[], order: readonly string[]): WorkloadRow[] {
+  const at = new Map(order.map((name, i) => [name, i]));
+  return [...rows].sort((a, b) => (at.get(a.name) ?? Infinity) - (at.get(b.name) ?? Infinity) || a.name.localeCompare(b.name));
+}
+
+export const streamsTitle = (streams: readonly WorkloadCounterRow[]): string =>
+  streams.map((s) => `${s.name}: ${s.ratePerSec.toFixed(1)} Hz · ${s.count.toLocaleString()} in all · longest gap ${s.maxIntervalMs.toFixed(1)} ms`).join("\n") || "None";
+
+const NO_FRAMES = "No frame handed out since the last sample";
+const whyNoFrames = (row: WorkloadRow) => (row.parked ? "Parked: no consumer asks for frames" : NO_FRAMES);
+export const dispatchTitle = (row: WorkloadRow): string => !row.dispatch ? whyNoFrames(row) : [
+  `${row.dispatch.ms.toFixed(2)} ms for each frame, to ${row.dispatch.taps.toFixed(1)} consumers in this process`,
+  ...(row.dispatch.waitMs > 0 ? [`${row.dispatch.waitMs.toFixed(2)} ms of it waiting on a full queue`] : []),
+].join("\n");
+
+const COPY = { tap: "shared by the consumers in this process", ring: "to the ring other processes read", record: "for the recorder" };
+export const copiesTitle = (row: WorkloadRow): string => !row.dispatch ? whyNoFrames(row)
+  : row.dispatch.copies.map((c) => `${c.count.toFixed(1)} copies per frame ${COPY[c.to]}: ${(c.bytes / 1e6).toFixed(1)} MB, ${c.ms.toFixed(2)} ms`).join("\n") || "Copied nowhere";
+
+export const ageTitle = (row: WorkloadRow): string => row.frameAge ? `Longest in 10 s: ${row.frameAge.maxMs.toFixed(1)} ms`
+  : row.dispatch ? "Frames arrive, but their stamp is not on the host's clock" : whyNoFrames(row);

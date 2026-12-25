@@ -6,6 +6,10 @@
 import { describe, expect, it } from "vitest";
 import type { WorkloadSnapshot } from "@lib/orchestrator/contracts";
 import {
+  ageTitle,
+  inOrder,
+  sortedNames,
+  stateOf,
   UTILIZATION_HIGH,
   UTILIZATION_WARN,
   utilizationLevel,
@@ -232,5 +236,41 @@ describe("workloadRows — dispatch and frame age", () => {
   it("falls back to the whole registration, and to nothing without a dispatch", () => {
     expect(workloadRows({ w: before }, null)[0]!.dispatch).toMatchObject({ ms: 3, copies: [{ to: "tap", count: 1, bytes: 6e6 }] });
     expect(workloadRows({ w: snap() }, null)[0]).toMatchObject({ dispatch: null, frameAge: null });
+  });
+});
+
+describe("the workloads table", () => {
+  const none = { count: 0, bytes: 0, ms: 0 };
+  const dispatch = (frames: number, totalMs: number) => ({ frames, taps: 0, totalMs, waitMs: 0, tap: none, ring: none, record: none });
+  const row = (over: Partial<WorkloadSnapshot>, parked: string[] = []) => workloadRows({ w: snap(over) }, null, new Set(parked))[0]!;
+
+  it("calls a thread saturated when its work and its dispatch together take it", () => {
+    const copying = row({ utilization: 0.3, dispatch: dispatch(10, 650) });
+    expect(copying).toMatchObject({ busy: 0.3, dispatching: 0.65, utilization: 0.95 });
+    expect(stateOf(copying)).toBe("saturated");
+    expect(stateOf(row({ utilization: 0.3, dispatch: dispatch(10, 100) }))).toBe("running");
+  });
+
+  it("says a producer is parked, never stalled, however long its gap grows", () => {
+    const quiet = { outputs: { shm: { count: 100, ratePerSec: 50, maxIntervalMs: 60_000 } } };
+    expect(stateOf(row(quiet))).toBe("stalled");
+    const parked = row(quiet, ["w"]);
+    expect(stateOf(parked)).toBe("parked");
+    expect(parked.outputs[0]!.stalled).toBe(false);
+    expect(ageTitle(parked)).toContain("Parked");
+  });
+
+  it("tells a missing timestamp from a producer that makes nothing", () => {
+    expect(ageTitle(row({ dispatch: dispatch(3, 1) }))).toContain("stamp is not on the host's clock");
+    expect(ageTitle(row({}))).toContain("No frame");
+  });
+
+  it("holds its order while the numbers move, and puts new producers last", () => {
+    const at = (loads: Record<string, number>) => workloadRows(Object.fromEntries(Object.entries(loads).map(([name, utilization]) => [name, snap({ name, utilization })])), null);
+    const names = (rows: { name: string }[]) => rows.map(({ name }) => name);
+    const order = sortedNames(at({ a: 0.1, b: 0.8, c: 0.4 }), "load", true);
+    expect(order).toEqual(["b", "c", "a"]);
+    expect(names(inOrder(at({ a: 0.9, b: 0.2, c: 0.3, aa: 0.5 }), order))).toEqual(["b", "c", "a", "aa"]);
+    expect(names(inOrder(at({ c: 0.9, a: 0.2 }), []))).toEqual(["a", "c"]);
   });
 });

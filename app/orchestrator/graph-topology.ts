@@ -6,10 +6,11 @@
 
 import type { Row } from "core/Graph";
 import type { GraphEdge, GraphNode, GraphTopology, NodeStats, StreamType } from "@lib/orchestrator/graph-contract.js";
-import type { WorkloadSnapshot, WorkloadStreamStat } from "@lib/orchestrator/stats.js";
+import { SATURATED_UTILIZATION, type WorkloadSnapshot, type WorkloadStreamStat } from "@lib/orchestrator/stats.js";
 
-// Same threshold as the profiler's SATURATED styling (utilizationLevel "high").
-const SATURATED_UTILIZATION = 0.9;
+/** The share of its thread's time a workload takes, handing frames out included. */
+const utilizationOf = ({ utilization, dispatch, window }: WorkloadSnapshot): number =>
+  Math.min(1, utilization + (dispatch ? dispatch.totalMs / window.uptimeMs : 0));
 
 const peak = (streams: Record<string, WorkloadStreamStat> | undefined, key: "ratePerSec" | "maxIntervalMs"): number | undefined => {
   const values = Object.values(streams ?? {}).flatMap((s) => s[key] ?? []);
@@ -17,12 +18,12 @@ const peak = (streams: Record<string, WorkloadStreamStat> | undefined, key: "rat
 };
 
 const statsOf = (w: WorkloadSnapshot): NodeStats => ({
-  utilization: w.utilization,
+  utilization: utilizationOf(w),
   ratePerSec: peak(w.outputs, "ratePerSec") ?? 0,
   maxIntervalMs: peak(w.outputs, "maxIntervalMs") ?? 0,
   dropsPerSec: w.drops.ratePerSec,
   dropsTotal: w.drops.total,
-  saturated: w.utilization >= SATURATED_UTILIZATION,
+  saturated: utilizationOf(w) >= SATURATED_UTILIZATION,
 });
 
 /** The last segment of a path-like id, for a node nobody gave a kind. */

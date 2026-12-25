@@ -132,15 +132,18 @@ it stays testable. `maxIntervalMs` is the largest inter-arrival interval
 over the trailing 10 s; `stalled` = it exceeds `STALL_FACTOR` × the stream's
 nominal period — the "obvious bad value" highlight.
 
-A row that hands frames out adds one line: dispatch time per frame, then the
-copies per frame and their bytes by destination (`tap`, `ring`, `record`), and
-the newest frame's age when the pipe took it. The age is host steady time minus the
-device timestamp, metered only for stamps within 60 s of the host clock. A
-stream view's inspector shows the same age when the canvas first shows the frame.
-A row with no new frame since the last poll shows neither; its maximum is over the
-trailing 10 s.
+One line per producer, ordered by name or as it stood when a heading was clicked, so
+no line moves while the numbers do. `busy` is the producer's own work and `dispatch`
+the time spent handing frames out; the two never overlap, and a line is **saturated**
+when their sum takes 90 % of the thread. `copies` and `MB` count every copy made of one
+frame (its title lists them by destination: `tap`, `ring`, `record`). `age` is host
+steady time minus the device timestamp when the pipe took the newest frame, metered only
+for stamps within 60 s of the host clock; the title gives the maximum of the trailing
+10 s. A stream view's inspector shows the same age when the canvas first shows the frame.
+What was not measured reads `—`, with the reason in its title. A producer the graph
+reports as `parked` says so and is never stalled: no consumer asks for its frames.
 
-The System tab counts instance exits by outcome with the step that failed
+The System tab counts instance exits, the un-acked ones first and on the tab itself, then by outcome with the step that failed
 ([exit history](../application/windows.md#exit-history)).
 
 ## Rendering + interactions {#layout}

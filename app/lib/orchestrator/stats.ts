@@ -80,6 +80,9 @@ export type WorkloadSnapshot = {
   frameAge?: FrameAgeStat;
 };
 
+/** A thread with this share of its time taken has no room left. */
+export const SATURATED_UTILIZATION = 0.9;
+
 export function snapshotWindow(startedAt: number, now = Date.now()): SnapshotWindow {
   return { startedAt, snapshotAt: now, uptimeMs: Math.max(1, now - startedAt) };
 }

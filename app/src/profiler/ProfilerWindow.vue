@@ -28,13 +28,9 @@ import {
   type PerfSnapshot,
   type Span,
 } from "@lib/orchestrator/contracts";
-import {
-  workloadRows,
-  utilizationLevel,
-  UTILIZATION_HIGH,
-  type WorkloadDispatchRow,
-  type WorkloadRow,
-} from "./workload-view";
+import { stateOf, workloadRows, type WorkloadRow } from "./workload-view";
+import WorkloadTable from "./WorkloadTable.vue";
+import StateGlyph from "../components/StateGlyph.vue";
 import type { InstanceExits } from "@lib/orchestrator/instance-exits";
 import { exitRows } from "./exit-view";
 import { pipes } from "@lib/orchestrator/pipe-contract";
@@ -110,6 +106,20 @@ const LANE_TONE: Record<MotionLaneStat["state"], string> = {
   faulted: "fault",
 };
 
+/** The controller's link; "—" for what nothing measured. */
+const serialRows = computed(() => {
+  const { connected, serialRate, serialPressure: { outqSupported, outqBytes, outqHighWater, txSoftFail, ackRttMs } } = ctrl.telemetry;
+  const rate = (bytes: number, packets: number) => connected ? `${Math.round(bytes).toLocaleString()} B/s · ${fmt(packets)} pkt/s` : "—";
+  return [
+    { label: "tx", text: rate(serialRate.txBytesPerSec, serialRate.txPacketsPerSec) },
+    { label: "rx", text: rate(serialRate.rxBytesPerSec, serialRate.rxPacketsPerSec) },
+    { label: "outq", title: "Output queue (high water)", text: connected && outqSupported ? `${outqBytes} B (${outqHighWater} B)` : "—" },
+    { label: "soft-fail", text: connected ? `${txSoftFail}` : "—", warn: connected && txSoftFail > 0 },
+    { label: "ACK RTT", title: `p50 / p95 / max over ${ackRttMs.count} samples; baseline p50`,
+      text: connected && ackRttMs.count ? `${[ackRttMs.p50, ackRttMs.p95, ackRttMs.max].map((ms) => fmt(ms, 2)).join(" / ")} ms (${fmt(ackRttMs.baselineP50, 2)})` : "—" },
+  ] as { label: string; title?: string; text: string; warn?: boolean }[];
+});
+
 const HISTORY = 60; // ~60 samples at the 1s poll tick below = 1 min window
 
 function history(): number[] {
@@ -144,17 +154,7 @@ const rates = ref<Rate[]>([]);
 // table already uses — no new wire messages.
 const workloads = ref<WorkloadRow[]>([]);
 
-// Bottleneck-first ordering: the busiest workload is almost always the
-// fps cap, so sort by utilization descending and flag anything at/above the
-// HIGH threshold as SATURATED — the saturated loop should be the first row and
-// scream off the page (the user's snapshots put `registry:*` at ~0.99 while the
-// native converters sit idle). Pure view concern; the transform stays name-
-// sorted for stable section identity, we only reorder for display.
-const sortedWorkloads = computed(() =>
-  [...workloads.value].sort((a, b) => b.utilization - a.utilization),
-);
-const isSaturated = (utilization: number): boolean =>
-  utilization >= UTILIZATION_HIGH;
+const saturated = computed(() => workloads.value.filter((w) => stateOf(w) === "saturated").length);
 
 // Pipeline graph. STAGE 2: the orchestrator
 // SERVES the topology (`graphTopology()`, riding `PerfSnapshot.graph` —
@@ -216,6 +216,7 @@ async function tick(): Promise<void> {
     workloads.value = workloadRows(
       s.workloads ?? {},
       prev.snapshot?.workloads ?? null,
+      new Set(s.graph?.nodes.filter((n) => n.state === "parked").map((n) => n.id)),
     );
     graphTopology.value = selectTopology(s.graph, () =>
       deriveTopology(
@@ -309,10 +310,6 @@ function fmt(v: number, digits = 1): string {
   return Number.isFinite(v) ? v.toFixed(digits) : "-";
 }
 
-const dispatchTooltip = (d: WorkloadDispatchRow): string =>
-  ["Per frame, on the producer thread", ...d.copies.map((c) => `${c.to} ${fmt(c.ms, 2)} ms${c.to === "tap" ? `, shared by ${fmt(d.taps)}` : ""}`),
-    ...(d.waitMs > 0 ? [`waiting on a full queue ${fmt(d.waitMs, 2)} ms`] : [])].join("\n");
-
 const exits = ref<InstanceExits | null>(null);
 async function readExits(): Promise<void> {
   try {
@@ -323,6 +320,7 @@ async function readExits(): Promise<void> {
 }
 onMounted(readExits);
 watch(sessionEnded, readExits);
+const unackedTitle = "Instances that ended without confirming mirrors disarmed and cameras closed";
 const exitsTooltip = computed(() => exits.value
   ? [`Since ${new Date(exits.value.since).toLocaleString()}`,
       ...(exits.value.setAside ? [`Earlier counts unreadable, kept in ${exits.value.setAside}`] : [])].join("\n")
@@ -363,6 +361,7 @@ function parseTab(raw: string | null): ProfilerTab {
 const activeTab = ref<ProfilerTab>(parseTab(localStorage.getItem(TAB_KEY)));
 const tabContent = ref<HTMLElement | null>(null);
 watch(activeTab, (t) => {
+  if (t === "system") void readExits();
   localStorage.setItem(TAB_KEY, t);
   // Reset scroll on switch so a tab never opens mid-scroll (Settings precedent).
   tabContent.value?.scrollTo({ top: 0 });
@@ -454,7 +453,7 @@ watch(activeTab, (t) => {
         :class="{ active: activeTab === t.id }"
         @click="activeTab = t.id"
       >
-        {{ t.label }}
+        {{ t.label }}<span v-if="t.id === 'system' && exits?.unacked" class="badge" :title="unackedTitle">{{ exits.unacked }}</span>
       </button>
     </div>
 
@@ -472,99 +471,8 @@ watch(activeTab, (t) => {
 
       <!-- ============ WORKLOADS ============ -->
       <section v-show="activeTab === 'workloads'">
-        <h2>Workloads ({{ workloads.length }})</h2>
-        <div
-          class="workload"
-          :class="{ saturated: isSaturated(w.utilization) }"
-          v-for="w in sortedWorkloads"
-          :key="w.name"
-        >
-          <div class="workload-head">
-            <span class="mono name">{{ w.name }}</span>
-            <span v-if="isSaturated(w.utilization)" class="saturated-badge"
-              >SATURATED</span
-            >
-            <div
-              class="util-track"
-              role="meter"
-              :aria-valuenow="Math.round(w.utilization * 100)"
-              aria-valuemin="0"
-              aria-valuemax="100"
-              :aria-label="w.name + ' utilization'"
-            >
-              <div
-                class="util-fill"
-                :class="utilizationLevel(w.utilization)"
-                :style="{ width: (w.utilization * 100).toFixed(1) + '%' }"
-              />
-            </div>
-            <span class="util-label">
-              {{ fmt(w.utilization * 100) }}% busy
-              <span class="dim"
-                >· {{ w.interval ? "last tick" : "since start" }}</span
-              >
-            </span>
-          </div>
-          <table class="io-table">
-            <tbody>
-              <tr v-for="i in w.inputs" :key="'in:' + i.name">
-                <td class="dir">in</td>
-                <td class="mono">{{ i.name }}</td>
-                <td class="num">{{ i.count.toLocaleString() }}</td>
-                <td class="num">{{ fmt(i.ratePerSec) }}/s</td>
-                <td
-                  class="num interval"
-                  :class="{ stall: i.stalled }"
-                  title="max inter-arrival interval over the trailing 10 s"
-                >
-                  {{ fmt(i.maxIntervalMs) }} ms
-                </td>
-              </tr>
-              <tr v-for="o in w.outputs" :key="'out:' + o.name">
-                <td class="dir">out</td>
-                <td class="mono">{{ o.name }}</td>
-                <td class="num">{{ o.count.toLocaleString() }}</td>
-                <td class="num">{{ fmt(o.ratePerSec) }}/s</td>
-                <td
-                  class="num interval"
-                  :class="{ stall: o.stalled }"
-                  title="max inter-arrival interval over the trailing 10 s"
-                >
-                  {{ fmt(o.maxIntervalMs) }} ms
-                </td>
-              </tr>
-            </tbody>
-          </table>
-          <div class="drops mono" v-if="w.dispatch || w.frameAge">
-            <span v-if="w.dispatch" :title="dispatchTooltip(w.dispatch)">
-              dispatch {{ fmt(w.dispatch.ms, 2) }} ms<span
-                v-for="c in w.dispatch.copies"
-                :key="c.to"
-                class="drop-reason"
-                >{{ c.to }} × {{ fmt(c.count) }} · {{ fmt(c.bytes / 1e6) }} MB</span
-              >
-            </span>
-            <span
-              v-if="w.frameAge"
-              class="drop-reason"
-              :title="`Since the sensor stamp, when the pipe took the frame; max of 10 s ${fmt(w.frameAge.maxMs)} ms`"
-              >age {{ fmt(w.frameAge.lastMs) }} ms</span
-            >
-          </div>
-          <div class="drops mono" v-if="w.drops.total > 0">
-            drops {{ w.drops.total.toLocaleString() }} ({{
-              fmt(w.drops.ratePerSec)
-            }}/s):
-            <span
-              v-for="d in w.drops.byReason"
-              :key="d.reason"
-              class="drop-reason"
-            >
-              {{ d.reason }} × {{ d.count.toLocaleString() }}
-            </span>
-          </div>
-          <div class="drops mono dim" v-else>no drops</div>
-        </div>
+        <h2>Workloads ({{ workloads.length }}) <span v-if="saturated" class="fault">{{ saturated }} saturated</span></h2>
+        <WorkloadTable :rows="workloads" />
       </section>
 
       <section v-show="activeTab === 'workloads'">
@@ -596,11 +504,12 @@ watch(activeTab, (t) => {
           <label>profile</label>
           <span class="profile"><ProfileMark :grant="grant" /></span>
           <label>disarm</label>
-          <span :class="{ warn: ctrl.telemetry.disarm !== 'none' }" :title="disarmTooltip">{{ ctrl.telemetry.disarm }}</span>
+          <span v-if="ctrl.telemetry.connected" :class="{ warn: ctrl.telemetry.disarm !== 'none' }" :title="disarmTooltip">{{ ctrl.telemetry.disarm }}</span>
+          <span v-else>—</span>
           <label>firmware</label>
           <span>{{ ctrl.telemetry.firmware || "—" }}</span>
           <label>bias</label>
-          <span>{{ fmt(ctrl.telemetry.bias) }} V</span>
+          <span>{{ ctrl.telemetry.connected ? `${fmt(ctrl.telemetry.bias)} V` : "—" }}</span>
         </div>
       </section>
 
@@ -668,32 +577,10 @@ watch(activeTab, (t) => {
       <section v-show="activeTab === 'control'">
         <h2>Serial</h2>
         <div class="kv">
-          <label>tx</label>
-          <span>
-            {{ Math.round(ctrl.telemetry.serialRate.txBytesPerSec).toLocaleString() }} B/s ·
-            {{ fmt(ctrl.telemetry.serialRate.txPacketsPerSec) }} pkt/s
-          </span>
-          <label>rx</label>
-          <span>
-            {{ Math.round(ctrl.telemetry.serialRate.rxBytesPerSec).toLocaleString() }} B/s ·
-            {{ fmt(ctrl.telemetry.serialRate.rxPacketsPerSec) }} pkt/s
-          </span>
-          <label title="Output queue (high water)">outq</label>
-          <span v-if="ctrl.telemetry.serialPressure.outqSupported">
-            {{ ctrl.telemetry.serialPressure.outqBytes }} B ({{ ctrl.telemetry.serialPressure.outqHighWater }} B)
-          </span>
-          <span v-else class="dim">—</span>
-          <label>soft-fail</label>
-          <span :class="{ warn: ctrl.telemetry.serialPressure.txSoftFail > 0 }">
-            {{ ctrl.telemetry.serialPressure.txSoftFail }}
-          </span>
-          <label :title="`p50 / p95 / max over ${ctrl.telemetry.serialPressure.ackRttMs.count} samples; baseline p50`">ACK RTT</label>
-          <span>
-            {{ fmt(ctrl.telemetry.serialPressure.ackRttMs.p50, 2) }} /
-            {{ fmt(ctrl.telemetry.serialPressure.ackRttMs.p95, 2) }} /
-            {{ fmt(ctrl.telemetry.serialPressure.ackRttMs.max, 2) }} ms
-            <span class="dim">({{ fmt(ctrl.telemetry.serialPressure.ackRttMs.baselineP50, 2) }})</span>
-          </span>
+          <template v-for="row in serialRows" :key="row.label">
+            <label :title="row.title">{{ row.label }}</label>
+            <span :class="{ warn: row.warn }">{{ row.text }}</span>
+          </template>
         </div>
       </section>
 
@@ -764,10 +651,15 @@ watch(activeTab, (t) => {
         </h2>
         <table class="exits">
           <tbody>
+            <tr class="unacked" :class="{ fault: exits.unacked > 0 }" :title="unackedTitle">
+              <td><StateGlyph :state="exits.unacked > 0 ? 'fault' : 'ok'" :title="unackedTitle" /> un-acked</td>
+              <td class="num">{{ exits.unacked }}</td>
+              <td></td>
+            </tr>
             <tr v-for="row in exitRows(exits)" :key="row.outcome" :title="row.title">
-              <td>{{ row.outcome }}</td>
+              <td><StateGlyph :state="row.outcome === 'acked' ? 'ok' : 'fault'" :title="row.title" /> {{ row.outcome }}</td>
               <td class="num">{{ row.count }}</td>
-              <td class="mono warn">{{ row.failed }}</td>
+              <td class="mono fault">{{ row.failed }}</td>
             </tr>
           </tbody>
         </table>
@@ -990,6 +882,21 @@ watch(activeTab, (t) => {
     color: var(--danger-text);
   }
 
+  .badge {
+    display: inline-block;
+    margin-inline-start: 0.6ch;
+    padding: 0 0.5ch;
+    border-radius: 3px;
+    background: var(--danger);
+    color: white;
+    font-weight: 700;
+  }
+  table.exits {
+    width: auto;
+    td { padding-inline-end: 2ch; }
+    td:first-child > .state-glyph { vertical-align: -2px; margin-inline-end: 0.6ch; }
+  }
+
   .profile {
     display: inline-flex;
     align-items: center;
@@ -1011,124 +918,6 @@ watch(activeTab, (t) => {
     margin-bottom: 0.5rem;
     td.num {
       font-variant-numeric: tabular-nums;
-    }
-  }
-
-  // Uniform workload sections. The utilization
-  // meter is a thin single-value bar; the % is always printed in text ink
-  // beside it, so the status tint (ok/warn/high) is redundant encoding,
-  // never color-alone.
-  .workload {
-    padding: 0.5rem 0;
-    border-bottom: 1px solid #161618;
-    &:last-child {
-      border-bottom: none;
-    }
-
-    // Saturated workload = the bottleneck. A red left rail + tinted
-    // backdrop pulls the eye straight to it above the sorted-descending list.
-    &.saturated {
-      border-left: 3px solid #f56;
-      padding-left: 0.6rem;
-      margin-left: -0.75rem;
-      background: linear-gradient(
-        90deg,
-        rgba(255, 85, 102, 0.08),
-        transparent 60%
-      );
-    }
-
-    .workload-head {
-      display: flex;
-      align-items: center;
-      gap: 0.75rem;
-      margin-bottom: 0.3rem;
-
-      .name {
-        min-width: 16rem;
-        color: var(--text-strong);
-      }
-
-      .saturated-badge {
-        flex: 0 0 auto;
-        margin-left: -0.5rem;
-        padding: 0.05rem 0.4rem;
-        border-radius: 3px;
-        background: #f56;
-        color: #1a0004;
-        font-size: 0.65rem;
-        font-weight: 700;
-        letter-spacing: 0.04em;
-      }
-
-      .util-track {
-        flex: 0 0 160px;
-        height: 8px;
-        border-radius: 4px;
-        background: var(--bg-panel-alt);
-        overflow: hidden;
-
-        .util-fill {
-          height: 100%;
-          border-radius: 4px;
-          background: var(--accent-bright);
-          transition: width 0.3s ease;
-          &.warn {
-            background: var(--warn);
-          }
-          // profiler "high/saturated" coral — its own alarm hue, kept literal
-          &.high {
-            background: #f56;
-          }
-        }
-      }
-
-      .util-label {
-        font-size: 0.8rem;
-        color: var(--text-muted);
-        white-space: nowrap;
-      }
-    }
-
-    .io-table {
-      width: auto;
-      margin-left: 1rem;
-      td {
-        border-bottom: none;
-        padding: 0.05rem 1rem 0.05rem 0;
-      }
-      .dir {
-        color: var(--text-disabled);
-        text-transform: uppercase;
-        font-size: 0.7rem;
-      }
-      .num {
-        text-align: right;
-        font-variant-numeric: tabular-nums;
-      }
-      // Max inter-arrival (10 s). Dim by default; a stalled stream (gap
-      // > 2× nominal period) turns amber + bold so it reads at a glance — the
-      // number is always printed, so the tint is redundant, never color-alone.
-      .interval {
-        color: var(--text-faint);
-      }
-      // profiler stall amber — a distinct "stalled stream" hue, kept literal
-      .interval.stall {
-        color: #e0a030;
-        font-weight: 600;
-      }
-    }
-
-    .drops {
-      margin: 0.15rem 0 0 1rem;
-      font-size: 0.8rem;
-      // Neutral ink on purpose: coalescing is *expected* for latest-wins
-      // gates — an alarm tint here would cry wolf. The utilization tint
-      // (warn/high) is the only status encoding in this section.
-      .drop-reason {
-        margin-left: 0.75rem;
-        color: var(--text-muted);
-      }
     }
   }
 

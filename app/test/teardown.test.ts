@@ -251,5 +251,6 @@ describe("MAIN's exit history", () => {
     expect(history.snapshot().recent.map(({ outcome, during }) => [outcome, during])).toEqual([
       ["died", undefined], ["died-in-teardown", "sessions"], ["reap-deadline", undefined],
     ]);
+    expect(exitRows(history.snapshot()).find(({ outcome }) => outcome === "died")!.failed).toBe("no teardown ran");
   });
 });

@@ -41,6 +41,8 @@ describe("topologyFold", () => {
     expect(t).toMatchObject({ seq: 1, at: 5 });
     expect(t.nodes.find((n) => n.id === "camera/1/convert")!.stats).toMatchObject({ saturated: true, ratePerSec: 60 });
     expect(t.nodes.find((n) => n.id === "win/x")!.stats?.utilization).toBe(0.9);
+    const none = { count: 0, bytes: 0, ms: 0 }, dispatch = { frames: 1, taps: 0, totalMs: 500, waitMs: 0, tap: none, ring: none, record: none };
+    expect(topologyFold()(rows, { "win/x": load(0.45, 35, { dispatch }) }, 7).nodes.find((n) => n.id === "win/x")!.stats).toMatchObject({ utilization: 0.95, saturated: true });
     // A pipe input is latest-wins unless the reader says otherwise.
     expect(t.edges[0]).toMatchObject({
       from: "camera/1/convert", to: "win/x", port: "frame", lossy: true, dropPerSec: 20,

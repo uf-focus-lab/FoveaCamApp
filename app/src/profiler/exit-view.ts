@@ -30,7 +30,7 @@ export function exitRows(exits: InstanceExits): ExitRow[] {
       return {
         outcome,
         count: exits.outcomes[outcome] ?? 0,
-        failed: newest ? failedSteps(newest) : "",
+        failed: newest ? failedSteps(newest) || (outcome === "acked" ? "" : newest.steps.length ? "no failed step recorded" : "no teardown ran") : "",
         title: [EXIT_OUTCOMES[outcome],
           ...(newest ? [`Last: ${newest.app}, ${new Date(newest.at).toLocaleString()}`] : [])].join("\n"),
       };

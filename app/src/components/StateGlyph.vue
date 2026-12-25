@@ -16,7 +16,7 @@ withDefaults(defineProps<{ state: Status; title?: string; size?: number; /** Ins
 <style scoped>
 .state-glyph { display: inline-grid; place-items: center; inline-size: var(--glyph-size); block-size: var(--glyph-size); flex: none; }
 .mark { inline-size: calc(var(--glyph-size) * 4 / 7); block-size: calc(var(--glyph-size) * 4 / 7); border-radius: 50%; border: 1.5px solid currentColor; box-sizing: border-box; }
-.pending .mark { border-right-color: transparent; animation: spin .7s linear infinite; inline-size: calc(var(--glyph-size) * 11 / 14); block-size: calc(var(--glyph-size) * 11 / 14); }
+.state-glyph.pending .mark { border-right-color: transparent; animation: spin .7s linear infinite; inline-size: calc(var(--glyph-size) * 11 / 14); block-size: calc(var(--glyph-size) * 11 / 14); }
 @keyframes spin { to { transform: rotate(1turn); } }
-@media (prefers-reduced-motion: reduce) { .pending .mark { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .state-glyph.pending .mark { animation: none; } }
 </style>
