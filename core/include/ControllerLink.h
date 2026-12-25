@@ -5,6 +5,7 @@
 // -------------------------------------------------------
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -169,6 +170,13 @@ private:
  * Patience::Motion requests also fail with Lost past their deadline, which
  * a corrupted frame shortens to MOTION_SUSPECT_RTTS round trips.
  *
+ * Late controller: once a request is unanswered for LATE_NS (a motion request
+ * past its deadline), the link reads STATE every LATE_NS, whatever is pending.
+ * When no request is answered within LATE_NS for LATE_LIMIT_NS (STORE_LIMIT_NS
+ * while a STORE is pending), it disables the controller and drops as if
+ * unplugged, with the reason LATE_REASON. Time this host was stalled does not
+ * count.
+ *
  * Threading:
  *  - Completions and push handlers run on the link's receive thread, except
  *    that a request failing before it reaches the wire completes on the
@@ -201,6 +209,10 @@ public:
   static constexpr int MOTION_DEADLINE_RTTS = 16;
   static constexpr int64_t MOTION_SUSPECT_FLOOR_NS = 10'000'000;
   static constexpr int MOTION_SUSPECT_RTTS = 4;
+  static constexpr int64_t LATE_NS = 250'000'000;
+  static constexpr int64_t LATE_LIMIT_NS = 1'000'000'000;
+  static constexpr int64_t STORE_LIMIT_NS = 5'000'000'000;
+  static constexpr uint32_t REJECT_LOGS_PER_SECOND = 8;
 
   explicit Link(SerialDescriptor fd, HostClock &clock = HostClock::steady());
   ~Link();
@@ -208,6 +220,8 @@ public:
   Link &operator=(const Link &) = delete;
 
   bool connected() const;
+  static constexpr const char *LATE_REASON = "the controller answers late or not at all";
+
   // Writes a silent ENABLE off, stops the receive thread, fails pending
   // requests with Closed and closes the descriptor. Idempotent.
   void close();
@@ -281,11 +295,15 @@ private:
 
   void discardStaleInput();
   void rxLoop();
+  void rejectFrame();
   void handlePacket(const Protocol::RawPacket &packet);
   void handlePush(Protocol::Property property,
                   const Protocol::RawPacket &packet);
   void observe(Protocol::Property property, const Protocol::RawPacket &packet);
   void tick(bool idle);
+  void readState();
+  void watchLateness(int64_t now, bool idle);
+  bool writeOffLocked();
   void sweep(int64_t now, bool idle);
   void expire(std::map<uint16_t, Pending>::iterator it, Failure failure,
               std::string reason, int64_t now, Expired &out);
@@ -341,6 +359,10 @@ private:
   std::atomic<int64_t> lastAckNs_;
   std::atomic<int64_t> hostAliveNs_;
   int64_t lastProbeNs_ = 0;
+  // How long nothing was answered in time, and when that was last counted.
+  int64_t lateNs_ = 0, lateCountedNs_ = 0;
+  int64_t lateProbedNs_ = 0;
+  bool lateStore_ = false;
   int64_t lastSweepNs_ = 0;
   std::mutex probeMtx_;
   std::function<void()> probe_;
@@ -357,6 +379,11 @@ private:
       std::make_shared<Listeners<std::string>>();
 
   COBS::RX rx_;
+  // The frame being received as it came, and the read that brought its end.
+  std::array<uint8_t, 256> rawFrame_;
+  size_t rawSize_ = 0, readSize_ = 0;
+  int64_t readNs_ = 0, readGapNs_ = 0;
+  uint32_t rejectLogs_ = 0;
   std::thread rxThread_;
 };
 

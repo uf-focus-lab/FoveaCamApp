@@ -20,7 +20,9 @@ CRC-16/CCITT-FALSE (polynomial 0x1021, initial value 0xFFFF, no reflection,
 no final XOR) over every byte after it. It rejects every error of up to three
 bits and every burst of up to 16 bits, and two frames merged by a lost
 delimiter except with probability 2⁻¹⁶. A request that fails the CRC is
-answered Malformed and has no effect. The header's high nibble is the method,
+answered Malformed and has no effect. A frame still incomplete 100 ms after
+its first byte is dropped (FrameTimeout fault), so a cut frame never swallows
+the request after it. The header's high nibble is the method,
 the low nibble the property.
 
 | Method | Value | Use |
@@ -475,6 +477,8 @@ the Clamp `value`, which is the largest.
 | StoreRecord | 6 | Manifest index of a skipped record |
 | TxDropped | 7 | Packets dropped since boot, through this burst; `count` is the packets dropped in the burst |
 | LogDropped | 8 | 0; `count` is the LOG lines dropped by the LOG budget |
+| FrameTimeout | 9 | 0; a request was still incomplete 100 ms after its first byte |
+| UsbCount | 10 | The byte count the USB driver gave with no byte left to read |
 
 ## Calibration records {#calibration-records}
 
@@ -703,7 +707,11 @@ upload clears `store_ignored`.
 ## Throughput {#pipelining}
 
 Motion runs from the tick, so serial traffic never delays a DAC update.
-Receive work per loop pass is bounded in bytes and packets. Every queue has a
+Receive work per loop pass is bounded in bytes and packets. A pass reads until
+the USB driver returns no byte and never relies on its count of waiting bytes:
+a count that is too low would hold every request back by that many bytes. A
+count other than zero with nothing left to read proves a wrong one, either way,
+and raises UsbCount. Every queue has a
 fixed capacity and answers Full. Transmit never blocks: when the host stops
 reading, replies and pushes are dropped and counted in `tx_dropped` (and
 pushed as TxDropped). The controller buffers at most 8 KiB of replies; the
@@ -740,3 +748,13 @@ failed request stays out of use for 30 s, so a late reply is dropped instead
 of answering a newer request. Replies no request awaits are counted (`staleReplies` in the
 link stats) and dropped; corrupted frames and lost replies are counted as
 `rxCorrupted` and `lostReplies`.
+
+A controller that answers late is a broken link. Once a request is unanswered
+for 250 ms, or a motion request passes its deadline, the host reads STATE
+every 250 ms, whatever else is pending. When no request is answered within
+250 ms for one second, or five while a STORE request is pending, the host
+sends ENABLE off and closes the link with the reason "the controller answers
+late or not at all"; every pending and later request then fails `closed`.
+One lost or corrupted reply never closes a link that answers. The host logs a
+corrupted reply with its bytes, the size of the read it ended in and the time
+since the read before, at most eight a second.

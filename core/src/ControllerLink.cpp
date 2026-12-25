@@ -71,13 +71,8 @@ void Link::close() {
     return;
   open_ = false;
   if (!lost_) {
-    Packet::Enable off{};
-    off.enable = 0;
-    off.profile = static_cast<uint8_t>(Packet::Profile::Baseline);
-    Protocol::RawPacket packet(Method::SET, Property::ENABLE, 0);
-    packet.setPayload(off);
     std::scoped_lock wl(writeMtx_);
-    if (!writeFinalLocked(packet))
+    if (!writeOffLocked())
       WARN("Serial disable command did not drain before the shutdown "
            "deadline");
   }
@@ -359,6 +354,15 @@ bool Link::writeFinalLocked(Protocol::RawPacket &packet) {
   return written == frame.size() && SerialDrain(fd_, 50);
 }
 
+bool Link::writeOffLocked() {
+  Packet::Enable off{};
+  off.enable = 0;
+  off.profile = static_cast<uint8_t>(Packet::Profile::Baseline);
+  Protocol::RawPacket packet(Method::SET, Property::ENABLE, 0);
+  packet.setPayload(off);
+  return writeFinalLocked(packet);
+}
+
 int Link::readOutq() {
   std::scoped_lock lk(writeMtx_);
   if (!open_)
@@ -436,6 +440,8 @@ bool Link::receive(int waitMs) {
   if (terminating_)
     return false;
   tick(count <= 0);
+  if (lost_)
+    return false;
 #else
   const bool wantOut = tailBytes_.load() > 0;
   pollfd pfd{fd_, static_cast<short>(POLLIN | (wantOut ? POLLOUT : 0)), 0};
@@ -443,6 +449,8 @@ bool Link::receive(int waitMs) {
   if (terminating_)
     return false;
   tick(ready == 0 || !(pfd.revents & POLLIN));
+  if (lost_)
+    return false;
   if (ready == 0)
     return true;
   if (ready < 0)
@@ -465,19 +473,45 @@ bool Link::receive(int waitMs) {
     return true;
   }
   rxBytes_ += static_cast<uint64_t>(count);
-  for (std::ptrdiff_t i = 0; i < count; i++)
-    if (rx_.recv(bytes[static_cast<size_t>(i)]))
+  readSize_ = static_cast<size_t>(count);
+  const int64_t now = clock_.nowNs();
+  readGapNs_ = now - std::exchange(readNs_, now);
+  for (std::ptrdiff_t i = 0; i < count; i++) {
+    const uint8_t byte = bytes[static_cast<size_t>(i)];
+    if (rawSize_ < rawFrame_.size())
+      rawFrame_[rawSize_] = byte;
+    rawSize_++;
+    const uint32_t discarded = rx_.discarded();
+    if (rx_.recv(byte))
       handlePacket(Protocol::RawPacket(rx_.data(), rx_.len()));
+    else if (rx_.discarded() != discarded)
+      rejectFrame();
+    if (byte == 0)
+      rawSize_ = 0;
+  }
   return true;
+}
+
+void Link::rejectFrame() {
+  rxCorrupted_++;
+  suspect(clock_.nowNs());
+  if (rejectLogs_++ >= REJECT_LOGS_PER_SECOND)
+    return;
+  static constexpr char HEX[] = "0123456789abcdef";
+  std::string hex;
+  for (size_t i = 0; i < std::min(rawSize_, rawFrame_.size()); i++) {
+    hex += HEX[rawFrame_[i] >> 4];
+    hex += HEX[rawFrame_[i] & 15];
+  }
+  WARN("Bad rx data: corrupted packet, %zu bytes %s, in a read of %zu bytes "
+       "%.3f ms after the one before",
+       rawSize_, hex.c_str(), readSize_, double(readGapNs_) / 1e6);
 }
 
 void Link::handlePacket(const Protocol::RawPacket &packet) {
   const auto header = packet.validate();
-  if (header == Protocol::INVALID) {
-    rxCorrupted_++;
-    WARN("Bad rx data: corrupted packet");
-    return suspect(clock_.nowNs());
-  }
+  if (header == Protocol::INVALID)
+    return rejectFrame();
   rxPackets_++;
   const auto method = Protocol::method(header);
   const auto property = Protocol::property(header);
@@ -516,6 +550,8 @@ void Link::handlePacket(const Protocol::RawPacket &packet) {
     return;
   }
   const int64_t now = clock_.nowNs();
+  if (now - entry.sentNs <= LATE_NS)
+    lateNs_ = 0;
   recordRtt(static_cast<double>(now - entry.sentNs) / 1e6);
   Response response;
   if (property != entry.property) {
@@ -601,7 +637,8 @@ void Link::handlePush(Property property, const Protocol::RawPacket &packet) {
 void Link::tick(bool idle) {
   const int64_t now = clock_.nowNs();
   sweep(now, idle);
-  if (!armed_)
+  watchLateness(now, idle);
+  if (!armed_ || lost_)
     return;
   bool probed;
   {
@@ -613,12 +650,49 @@ void Link::tick(bool idle) {
     }
   }
   const bool hostAlive = !probed || now - hostAliveNs_ <= HOST_STALE_NS;
-  if (!hostAlive || keepAliveInFlight_ || now - lastAckNs_ < KEEP_ALIVE_NS)
+  if (!hostAlive || now - lastAckNs_ < KEEP_ALIVE_NS)
     return;
-  keepAliveInFlight_ = true;
+  readState();
+}
+
+void Link::readState() {
+  if (keepAliveInFlight_.exchange(true))
+    return;
   keepAlives_++;
   request(Method::GET, Property::STATE, nullptr, 0,
           [this](Response &&) { keepAliveInFlight_ = false; });
+}
+
+void Link::watchLateness(int64_t now, bool idle) {
+  if (!idle)
+    return;
+  const int64_t elapsed = std::min(now - std::exchange(lateCountedNs_, now),
+                                   int64_t(2 * RX_POLL_TIMEOUT_MS) * 1'000'000);
+  bool store = false;
+  {
+    std::scoped_lock lk(pendingMtx_);
+    if (!lateNs_ && (byOrder_.empty() ||
+                     now - pending_.at(byOrder_.begin()->second).sentNs <= LATE_NS)) {
+      lateStore_ = false;
+      return;
+    }
+    for (const auto &[_, entry] : pending_)
+      store |= entry.property == Property::STORE;
+  }
+  lateNs_ += std::max<int64_t>(elapsed, 1);
+  if (std::exchange(lateStore_, store) && !store)
+    lateNs_ = 1;
+  if (lateNs_ >= (store ? STORE_LIMIT_NS : LATE_LIMIT_NS)) {
+    {
+      std::scoped_lock wl(writeMtx_);
+      writeOffLocked();
+    }
+    return hangUp(LATE_REASON);
+  }
+  if (now - lateProbedNs_ < LATE_NS)
+    return;
+  lateProbedNs_ = now;
+  request(Method::GET, Property::STATE, nullptr, 0, [](Response &&) {});
 }
 
 // Removes `it` from the pending and order maps into `out` and keeps its
@@ -663,6 +737,7 @@ void Link::sweep(int64_t now, bool idle) {
       }
       byOrder_.erase(entry.order);
       if (entry.patience == Patience::Motion) {
+        lateNs_ = std::max<int64_t>(lateNs_, 1);
         expire(current, Failure::Lost, "reply lost: no reply within the motion deadline",
                now, expired);
       } else {
@@ -676,6 +751,7 @@ void Link::sweep(int64_t now, bool idle) {
   }
   if (now - lastSweepNs_ >= 1'000'000'000) {
     lastSweepNs_ = now;
+    rejectLogs_ = 0;
     {
       std::scoped_lock lk(pendingMtx_);
       for (auto it = retired_.begin(); it != retired_.end();)

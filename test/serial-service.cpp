@@ -41,7 +41,89 @@ void append(Input &in, const Bytes &payload) {
   in.bytes.insert(in.bytes.end(), tx.data(), tx.data() + tx.size());
 }
 
+// The USB driver's count is `uncounted` bytes too low.
+struct Miscounted : Input {
+  int uncounted = 90;
+  int available() { return Input::available() - uncounted; }
+};
+
+using SerialService::FrameTimer;
+constexpr uint64_t TIMEOUT = Protocol::Limits::FRAME_TIMEOUT_US;
+
+// One loop pass at `now` over the bytes `sent` since the last one.
+struct Loop {
+  Input in;
+  COBS::RX rx;
+  FrameTimer timer;
+  std::vector<Bytes> frames;
+  unsigned timeouts = 0;
+  void pass(uint64_t now, const Bytes &sent = {}) {
+    in.bytes.insert(in.bytes.end(), sent.begin(), sent.end());
+    const auto work = SerialService::receive(in, rx, [&](const uint8_t *frame, size_t size) {
+      frames.emplace_back(frame, frame + size);
+    });
+    timeouts += timer.expire(rx, work, now);
+  }
+};
+
+Bytes frame(const Bytes &payload) {
+  Input in;
+  append(in, payload);
+  return in.bytes;
+}
+
+void miscounted() {
+  Miscounted in;
+  COBS::RX rx;
+  for (uint8_t i = 1; i <= 3; i++) {
+    append(in, {i, i});
+    unsigned frames = 0;
+    SerialService::receive(in, rx, [&](const uint8_t *, size_t) { ++frames; });
+    CHECK(frames == 1);
+  }
+  std::puts("a byte count that is too low parks nothing: OK");
+}
+
+void timeouts() {
+  const Bytes request = {1, 2, 3, 4}, next = {5, 6, 7};
+  const Bytes wire = frame(request);
+  const Bytes head(wire.begin(), wire.begin() + 3), tail(wire.begin() + 3, wire.end());
+
+  Loop split;
+  split.pass(1000, head);
+  split.pass(1000 + TIMEOUT - 1);
+  split.pass(1000 + TIMEOUT - 1, tail);
+  split.pass(1000 + 2 * TIMEOUT);
+  CHECK(split.timeouts == 0 && split.frames == std::vector<Bytes>{request});
+
+  Loop cut;
+  cut.pass(1000, head);
+  cut.pass(1000 + TIMEOUT);
+  CHECK(cut.timeouts == 1 && cut.rx.discarded() == 1);
+  cut.pass(2000 + TIMEOUT, frame(next));
+  cut.pass(2000 + 9 * TIMEOUT);
+  CHECK(cut.timeouts == 1 && cut.frames == std::vector<Bytes>{next});
+
+  // The loop stalled, not the host: the rest was already there.
+  Loop stalled;
+  stalled.pass(1000, head);
+  stalled.pass(1000 + 5 * TIMEOUT, tail);
+  CHECK(stalled.timeouts == 0 && stalled.frames == std::vector<Bytes>{request});
+
+  // An oversized frame without a delimiter.
+  Loop endless;
+  endless.pass(1000, Bytes(2 * COBS::MaxPacketSize, 0xFF));
+  endless.pass(1001);
+  endless.pass(1001 + TIMEOUT);
+  CHECK(endless.timeouts == 1);
+  endless.pass(2000 + TIMEOUT, frame(next));
+  CHECK(endless.frames == std::vector<Bytes>{next});
+  std::puts("frame timeout: split, cut, stalled loop, oversized: OK");
+}
+
 int main() {
+  miscounted();
+  timeouts();
   // Maximum frames: one pass never takes more than the byte budget, and a
   // frame split across passes arrives whole.
   Bytes large(COBS::MaxPacketSize);

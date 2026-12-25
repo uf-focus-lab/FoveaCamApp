@@ -323,8 +323,10 @@ enum class FaultKind : uint8_t {
   StoreRecord = 6,  // a stored record was skipped; value: manifest index
   TxDropped = 7,    // value: packets dropped since boot, through this burst
   LogDropped = 8,   // LOG lines over the rate limit; value: 0
+  FrameTimeout = 9, // a request never completed; value: 0
+  UsbCount = 10,    // the USB driver lost count of its bytes; value: its count
 };
-constexpr uint8_t FAULT_KINDS = 9;
+constexpr uint8_t FAULT_KINDS = 11;
 
 // SYN, rate-limited. `count` coalesces repeats of the same kind and lane since
 // the previous push; the other fields describe the first of them, except the

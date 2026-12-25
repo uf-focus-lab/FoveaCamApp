@@ -83,6 +83,9 @@ constexpr uint32_t BIAS_INTERVAL_US = 100'000;
 constexpr uint32_t STORE_COMMIT_INTERVAL_US = 100'000;
 constexpr uint32_t BIND_INTERVAL_US = 100'000;
 
+// A request reaches the controller whole within this time of its first byte.
+constexpr uint32_t FRAME_TIMEOUT_US = 100'000;
+
 // Consecutive watchdog resets after which the store and the lifted profile
 // are ignored.
 constexpr uint8_t WATCHDOG_RESETS_SAFE = 3;

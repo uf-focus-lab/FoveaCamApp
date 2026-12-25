@@ -45,6 +45,8 @@ volatile uint32_t tickBusyCycles = 0, tickPlaybackCycles = 0;
 uint64_t lastLoop = 0;
 bool storeLoaded = false;
 bool connected = false;
+SerialService::FrameTimer frameTimer;
+SerialService::CountCheck countCheck;
 
 void raise(volatile uint32_t &counter, uint64_t value) {
   const uint32_t v = value > UINT32_MAX ? UINT32_MAX : uint32_t(value);
@@ -157,10 +159,17 @@ void loop() {
     if (Boot::safeMode()) Boot::restart();
   }
   connected = dtr;
-  SerialService::receive(Serial, COBS::rx,
-                         [](const uint8_t *frame, size_t size) {
-                           Firmware::receive(Protocol::RawPacket(frame, size));
-                         });
+  struct {
+    int read() { return Platform::readSerial(); }
+  } port;
+  const auto work = SerialService::receive(
+      port, COBS::rx, [](const uint8_t *frame, size_t size) {
+        Firmware::receive(Protocol::RawPacket(frame, size));
+      });
+  if (frameTimer.expire(COBS::rx, work, Global::now()))
+    Safety::fault(Packet::FaultKind::FrameTimeout, Packet::NO_LANE, 0, 0);
+  if (const int count = countCheck.check(Serial, work))
+    Safety::fault(Packet::FaultKind::UsbCount, Packet::NO_LANE, 0, count);
   Motion::service();
   const uint64_t after = Global::now();
   Capture::service(after);

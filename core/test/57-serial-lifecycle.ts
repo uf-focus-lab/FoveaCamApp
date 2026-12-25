@@ -210,6 +210,8 @@ try {
     assert.equal(r.triggers.error?.failure, "lost");
     assert(ms < device.stats.motionDeadlineMs + 150, `lost after ${ms.toFixed(0)} ms`);
     assert.equal(device.stats.lostReplies, 5);
+    // The link checks that the controller still answers.
+    writeSync(pty.fd, ack(Prop.STATE, next(Prop.STATE).seq, state({})));
     const after = device.state();
     writeSync(pty.fd, ack(Prop.STATE, next(Prop.STATE).seq, state({ now: 7n })));
     assert.equal((await after).now, 7n);
@@ -233,6 +235,107 @@ try {
   await assert.rejects(unanswered, /closed/);
   assert.equal(pushes, 0);
 } finally {
+  device.close();
+  closeSync(pty.fd);
+}
+
+// A controller that holds back the last 90 bytes it received answers every
+// request late: the link drops by name. A lone lost or corrupted reply and a
+// long STORE do not count.
+{
+  const pty = __serialTestPty();
+  const device = new Device(pty.path);
+  const closed = new Promise<string>((resolve) => device.onClosed(resolve));
+  const inbox: Packet[] = [];
+  let stream = Buffer.alloc(0);
+  let held = 0;
+  let answers = (_: Packet) => true;
+  const chunk = Buffer.alloc(4096);
+  const controller = setInterval(() => {
+    for (;;) {
+      try {
+        const n = readSync(pty.fd, chunk);
+        if (n <= 0) break;
+        stream = Buffer.concat([stream, chunk.subarray(0, n)]);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EAGAIN") throw e;
+        break;
+      }
+    }
+    const ready = Math.max(0, stream.length - held);
+    const { packets, rest } = split(stream.subarray(0, ready));
+    stream = Buffer.concat([rest, stream.subarray(ready)]);
+    for (const p of packets) {
+      inbox.push(p);
+      if (p.seq && answers(p)) writeSync(pty.fd, ack(p.prop, p.seq, p.prop === Prop.STATE ? state({}) : p.payload));
+    }
+  }, 1);
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  try {
+    answers = (p) => p.prop !== Prop.TRIGGERS;
+    const native = await __linkSelfTest(device);
+    assert.equal(native.triggers.error?.failure, "lost");
+    await sleep(1500);
+    assert(device.connected, "one lost reply keeps the link");
+
+    // Drivers off, nothing else asked: the reply to one STATE is corrupted.
+    let spoiled = 0;
+    answers = (p) => {
+      if (p.prop !== Prop.STATE || spoiled++) return true;
+      writeSync(pty.fd, corrupted(Method.ACK, p.prop, p.seq, state({})));
+      return false;
+    };
+    await assert.rejects(device.state(), lost);
+    await sleep(1500);
+    assert(device.connected, "one corrupted reply with drivers off keeps the link");
+    assert.equal(spoiled, 2, "one probe answers");
+
+    let store: Packet | null = null;
+    answers = (p) => (p.prop === Prop.STORE ? ((store = p), false) : !store);
+    const listed = device.store("list", Buffer.from([0])).catch((e: Error) => e);
+    const behind = device.state();
+    await sleep(1800);
+    assert(device.connected, "a long STORE keeps the link");
+    writeSync(pty.fd, frame(Method.REJ, Prop.STORE, store!.seq, Buffer.from([17])));
+    for (const p of inbox.slice(inbox.indexOf(store!) + 1)) writeSync(pty.fd, ack(p.prop, p.seq, state({})));
+    store = null;
+    answers = () => true;
+    await listed;
+    await behind;
+    await sleep(1500);
+    assert(device.connected, "the link stays after a long STORE");
+
+    answers = () => true;
+    held = 90;
+    const t0 = performance.now();
+    const disable = device.disable();
+    const read = device.state();
+    await assert.rejects(disable, /closed: the controller answers late/);
+    await assert.rejects(read, /closed: the controller answers late/);
+    const ms = performance.now() - t0;
+    assert(ms > 1000 && ms < 2000, `dropped after ${ms.toFixed(0)} ms`);
+    assert.match(await closed, /answers late/);
+    assert(!device.connected);
+    held = 0;
+    await sleep(20);
+    const last = inbox.at(-1)!;
+    assert(last.prop === Prop.ENABLE && last.seq === 0 && last.payload[0] === 0, "the drop disables the controller");
+    await assert.rejects(device.state(), /closed/);
+  } finally {
+    clearInterval(controller);
+    device.close();
+    closeSync(pty.fd);
+  }
+}
+
+// A silent controller drops by name.
+{
+  const pty = __serialTestPty();
+  const device = new Device(pty.path);
+  const t0 = performance.now();
+  await assert.rejects(device.state(), /closed: the controller answers late or not at all/);
+  const ms = performance.now() - t0;
+  assert(ms > 1000 && ms < 2000, `dropped after ${ms.toFixed(0)} ms`);
   device.close();
   closeSync(pty.fd);
 }

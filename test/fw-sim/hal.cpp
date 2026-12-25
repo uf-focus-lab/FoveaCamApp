@@ -291,6 +291,7 @@ void attachInterrupt(unsigned pin, void (*isr)(), int mode) {
 
 int Sim::serialFd = -1;
 uint32_t Sim::serialByteNs = 0;
+int Sim::serialUncounted = 0;
 bool Sim::serialRxOpen = true;
 bool Sim::serialTxOpen = true;
 bool Sim::serialDtr = true;
@@ -298,22 +299,29 @@ uint32_t Sim::serialBaud = 115200;
 
 HostSerial Serial;
 
+// Appends what the host sent since, as the USB interrupt does.
+void HostSerial::refill() {
+  pump();
+  if (!Sim::serialRxOpen)
+    return;
+  if (rxHead == rxLen)
+    rxHead = rxLen = 0;
+  if (rxLen == sizeof(rxBuf))
+    return;
+  const ssize_t n = ::read(Sim::serialFd, rxBuf + rxLen, sizeof(rxBuf) - rxLen);
+  if (n > 0)
+    rxLen += static_cast<size_t>(n);
+}
 
 int HostSerial::available() {
-  pump();
-  if (rxHead < rxLen)
-    return static_cast<int>(rxLen - rxHead);
-  rxHead = rxLen = 0;
-  if (!Sim::serialRxOpen)
-    return 0;
-  const ssize_t n = ::read(Sim::serialFd, rxBuf, sizeof(rxBuf));
-  if (n > 0)
-    rxLen = static_cast<size_t>(n);
-  return static_cast<int>(rxLen);
+  refill();
+  return static_cast<int>(rxLen - rxHead) - Sim::serialUncounted;
 }
 
 int HostSerial::read() {
-  if (rxHead >= rxLen && available() == 0)
+  if (rxHead == rxLen)
+    refill();
+  if (rxHead == rxLen)
     return -1;
   if (Sim::serialByteNs) Sim::advanceNs(Sim::serialByteNs);
   return rxBuf[rxHead++];

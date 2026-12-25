@@ -4,7 +4,7 @@ The host streams each mirror's path as timed cubic segments and schedules camera
 
 | Topic | Reference |
 | --- | --- |
-| Protocol and safety | [Controller protocol 4.4.0](./serial-protocol.md) covers framing, segments, triggers, exposure records, the lease, calibration records and recovery. The host requires firmware 4.4.0 exactly. |
+| Protocol and safety | [Controller protocol 4.5.0](./serial-protocol.md) covers framing, segments, triggers, exposure records, the lease, calibration records and recovery. The host requires firmware 4.5.0 exactly. |
 | Hardware integration | [Camera and controller wiring](./rig.md) and [MirrorLink bench checklist](./mirror-link-bench.md) |
 
 For the operator's controller connection and mirror recovery controls, see the [desktop app title bar](../../manual/getting-started/desktop-app.md#title-bar).

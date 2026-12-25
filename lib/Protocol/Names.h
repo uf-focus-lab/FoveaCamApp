@@ -21,8 +21,9 @@ static_assert(STATUS.size() == size_t(Status::Overlap) + 1);
 
 constexpr std::array<const char *, ::Packet::FAULT_KINDS> FAULT = {
     "unknown", "underrun",    "lateSplice", "guardClamped", "lateTick",
-    "unknown", "storeRecord", "txDropped",  "logDropped"};
-static_assert(size_t(::Packet::FaultKind::LogDropped) + 1 == ::Packet::FAULT_KINDS);
+    "unknown", "storeRecord", "txDropped",  "logDropped",
+    "frameTimeout", "usbCount"};
+static_assert(size_t(::Packet::FaultKind::UsbCount) + 1 == ::Packet::FAULT_KINDS);
 
 template <size_t N>
 constexpr const char *nameOf(const std::array<const char *, N> &names, unsigned value) {

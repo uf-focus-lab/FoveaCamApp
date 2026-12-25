@@ -45,6 +45,9 @@ struct Frame {
   uint32_t pc, lr, psr, cfsr;
 };
 
+// The next byte the host sent, or -1.
+int readSerial();
+
 // Starts the watchdog: unless feed() runs within `timeout_ms`, `warning`
 // runs at the highest interrupt priority WATCHDOG_WARNING_MS before the
 // hardware resets the chip. It cannot be stopped.
