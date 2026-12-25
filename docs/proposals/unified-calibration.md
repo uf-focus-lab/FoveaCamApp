@@ -1,9 +1,10 @@
 # Unified calibration (proposal)
 
 Status: PROPOSED 2026-12-24. Built and tested on synthetic data only: the pattern
-(`app/lib/target-pattern.ts`), the reference detector (`scripts/target-detect.py`) and the
-reference solver with its adapter to today's records (`scripts/rig-solve.py`). Nothing has seen
-the rig. Numbers marked **[syn]** come from those tools.
+(`app/lib/target-pattern.ts`), the reference detector (`scripts/target-detect.py`), the
+reference solver (`scripts/rig-solve.py`) and its port with the adapter to today's records and the
+live preview (`app/lib/rig-*.ts`). None of them has solved a rig capture. Numbers marked **[syn]**
+come from those tools. Numbers marked **[rig]** were measured on the rig on 2026-12-24.
 
 One app, one capture and one solve replace Calibrate Intrinsic, Calibrate Extrinsic and
 Calibrate Distortion. Calibrate Drift becomes the same solve with almost everything frozen.
@@ -268,8 +269,23 @@ Verdict = sigma against the tolerance the runtime needs: `pinned` ≤ 1, `weak` 
 Two rows depend on frozen priors: without the priors on e and s, d loosens from 0.45 to 1.4 mm and
 P_e z to 1.3 mm **[sim]**, and only their combination is known. The app reports d under that prior.
 
-The gains improve fivefold (0.015 %) if the mirror returns to 0.05 mrad instead of 0.3. They are
-limited by the mirror and not by the pattern, which is why repeat visits matter.
+**The mirror repeats far better than this table assumed [rig].** It returns to centre within about
+0.005 mrad per axis, and forward and reverse grids differ by 0.012-0.019 mrad rms, with no visible
+hysteresis. The solver now takes 0.02 mrad per visit instead of 0.3. The 0.35-0.45 mrad residuals of
+today's steering repeat exactly, so they are the error of today's fit, not of the mirror. What
+changes, 1 sigma **[syn]** (both columns from the solver, 49 poses per placement):
+
+| Parameter | 1.5 + 3 m, 0.3 mrad | 1.5 + 3 m, 0.02 mrad | 3 m, 0.3 mrad | 3 m, 0.02 mrad |
+| --- | --- | --- | --- | --- |
+| T gain, % | 0.07 | 0.008 | 0.17 | 0.02-0.03 |
+| R_e pitch, yaw, mrad | 0.05, 0.06 | 0.02, 0.03 | 0.11, 0.12 | 0.08, 0.10 |
+| P_e y, mm | 0.06 | 0.03 | 0.26 | 0.22 |
+| f wide, px; P_e z, mm; d, mm | 0.23; 0.36; 0.39 | 0.22; 0.36; 0.37 | 1.4; 1.5; 3.1 | 1.4; 1.5; 3.1 |
+
+The gains become nine times tighter and are pinned even from one distance. Lens, pivot depth and d
+stay as they were: distance limits them, not the mirror. A held-out pose is predicted to 0.02 mrad
+instead of 0.3, so the holdout becomes a sharp test of the model. A tight prior also makes flaws of
+the model weigh more (6.4). R_e and P_e y in the 0.3 mrad columns are the study's.
 
 **Drift** is this table with one row free: R_e, 3 numbers per eye, plus a common scale on f_e and
 one depth per scene feature. Everything else comes from the record. Vergence offset remains
@@ -528,40 +544,46 @@ their sigmas within 15 %.
 
 | Parameter | 1.5 + 3 m: error, sigma | 3 m: error, sigma | Today's markers: sigma |
 | --- | --- | --- | --- |
-| f wide, px | 0.23, 0.23 | 0.76, 1.44 | 25 |
-| P_e z, mm | 0.24, 0.36 | 0.09, 1.49 | 23 |
-| R_e pitch, mrad | 0.006, 0.049 | 0.07, 0.11 | 3.8 |
-| T gain, % | 0.05, 0.07 | 0.14, 0.17 | 0.7 |
-| f_e, % | 0.007, 0.007 | 0.09, 0.09 | 0.9 |
-| d, mm | 0.07, 0.39 | 3.2, 3.1 | 20 |
-| Display to rotation centre, mm | 0.02, 0.12 | 0.14, 0.49 | 6.8 |
+| f wide, px | 0.10, 0.22 | 2.4, 1.4 | 25 |
+| P_e z, mm | 0.26, 0.36 | 1.7, 1.5 | 23 |
+| R_e pitch, mrad | 0.010, 0.021 | 0.013, 0.078 | 3.8 |
+| T gain, % | 0.011, 0.008 | 0.010, 0.026 | 0.7 |
+| f_e, % | 0.002, 0.007 | 0.02, 0.09 | 0.9 |
+| d, mm | 0.42, 0.37 | 1.1, 3.1 | 20 |
+| Display to rotation centre, mm | 0.03, 0.12 | 1.1, 0.49 | 6.7 |
 
 The marker column is tighter than in 2.6 because the solver also uses broad priors from the
 drawings (100 px on f, 30 mm on P_e); the verdicts are the same. 20 % wrong dots, platform
-angles wrong by up to 1 mrad and two lost steps in one run are absorbed. The wrong-model runs of 6.3 have not been made.
+angles wrong by up to 1 mrad and two lost steps in one run are absorbed. A model that is not the rig's is another matter: 6.4.
 
 **Holdout.** One pose in seven is left out and predicted. Its fovea error in mrad is the
 number the app leads with, beside the previous record's error on the same poses.
 
 ## 6.2 Where it runs
 
-TypeScript, `app/lib/rig-solve.ts`, in the analysis worker, following `app/lib/drift-solve.ts`,
-checked against `scripts/rig-solve.py` on `app/test/fixtures/rig-solve.json`. About 600 lines.
-Analytic derivatives.
+TypeScript, pure, in the analysis worker: `app/lib/rig-solve.ts` over `rig-model.ts`,
+`rig-problem.ts` and `rig-checks.ts`, checked against `scripts/rig-solve.py` on
+`app/test/fixtures/rig-solve.json`: six captures, every parameter to 1e-9 (relative above 1),
+the same verdicts, faults and dropped dots. Analytic derivatives.
 
-**250 wide dots per pose are enough**; the mirror limits the rest. Two placements **[syn]**, numpy,
-one thread:
+Within one frame every unknown before the lens only turns and shifts the target, so a dot's
+derivatives are written in 15 numbers (20 in the wide camera): a turn, a shift, the lens, the seven
+surface terms. The frame's equations are summed in that basis and expanded once. That makes the
+full size, 102 000 dots in 408 frames, **3 s in node** at low priority (14 s in numpy), 35 iterations of
+under 0.2 s. A native port would buy nothing the operator notices.
+`solveRig` gives the event loop a turn after each iteration, reports progress and stops on an
+`AbortSignal`.
 
-| Wide dots per pose | Dots | Iterations | Time | f, px | P_e z, mm | d, mm | Gain, % |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 1000 | 105 000 | 37 | 18 s | 0.23 | 0.36 | 0.39 | 0.07 |
-| 250 | 56 000 | 59 | 23 s | 0.27 | 0.37 | 0.40 | 0.08 |
+**250 wide dots per pose are enough**: at 0.3 mrad of mirror noise, f went from
+0.23 to 0.27 px and P_e z from 0.36 to 0.37 mm **[syn]**. All dots are used anyway, since they cost seconds.
 
-The normal equations alone take 0.74 s per iteration in plain JavaScript at 1000 wide dots and
-980 fovea visits, 0.56 s at 250: half a minute for a run. Native code is not needed.
-
-During capture the wide-only problem is re-solved after each row on a subset of 50 dots per pose,
-which drives the live coverage and confidence display.
+**During capture** `createRigPreview` (`app/lib/rig-preview.ts`) takes one platform pose at a time. It
+places the new pose by its wide view, then takes at most two steps on everything captured so far; only
+when the median residual says the fit is lost (above 2 sigma, as after the first pose of a placement)
+does it settle from the start. It returns verdicts, sigmas, and the coverage of the wide sensor and of
+each eye's travel. On the full-size capture f wide is unobservable after 2 poses, weak
+from 3 and pinned by 19; 42 of 43 quantities are pinned at the end. An update costs 20 ms at first and
+0.36 s at pose 98, against about 3 s to capture a pose. No subset of dots is needed.
 
 ## 6.3 Tests
 
@@ -570,10 +592,96 @@ which drives the live coverage and confidence display.
 | Synthetic recovery, no noise | Every free parameter to 1e-6 relative |
 | Synthetic with noise, 50 seeds | Errors match predicted sigmas (chi-square within 10 %) |
 | Independent numpy oracle, same data | Same cost and parameters to 1e-6 |
-| Wrong-model runs: bow, ripple, lens wave, bloom, 1 mm decentre | Holdout degrades, no verdict claims `pinned` on a parameter off by more than 5 sigma |
+| Wrong-model runs (6.4) | No verdict claims `pinned` on a parameter off by more than its tolerance, or the document says so |
 | Degenerate runs: one depth, no platform, markers only | The verdicts of 2.8 |
 | July recordings | Refit below the present 0.34-0.40 mrad held-out |
 | Golden capture from the rig | Stable parameters across code changes |
+
+## 6.4 When the model is not the rig's
+
+Each flaw alone, injected into the same synthetic capture (`scripts/rig-solve.py wrong`) **[syn]**.
+Pointing error: where the wide image says a fovea looks against where it does, rms over the travel, the
+error the runtime sees. Bias: against the run without the flaw. Tolerances: 2.6.
+
+Two placements, 1.5 and 3 m:
+
+| Flaw | Pointing error at 1.5 / 3 / 6 m, mrad | Largest bias, in tolerances | Pinned but off by more than its tolerance | Held out, mrad / px | Named |
+| --- | --- | --- | --- | --- | --- |
+| None | 0.01 / 0.01 / 0.01 | - | none | 0.019 / 0.051 | nothing |
+| Panel ripple 0.05 mm | 0.02 / 0.01 / 0.01 | L.ry 0.7 | none | 0.020 / 0.051 | `halves_disagree`, `panel_shape` |
+| Panel ripple 0.2 mm | 0.04 / 0.02 / 0.02 | R.ry 2.6 | none | 0.021 / 0.054 | `halves_disagree`, `panel_shape` |
+| Lens wave 0.05 px | 0.03 / 0.02 / 0.02 | wide.k1 1.8 | none | 0.021 / 0.057 | `halves_disagree`, `lens_shape` |
+| Lens wave 0.2 px | 0.09 / 0.06 / 0.05 | L.ry 10.3 | none | 0.030 / 0.115 | `halves_disagree`, `lens_shape`, `panel_shape` |
+| One-sided bloom 5 % | 0.04 / 0.04 / 0.04 | wide.cy 0.1 | none | 0.019 / 0.051 | nothing |
+| Mirror axes off by 20 mrad | 0.01 / 0.01 / 0.01 | absorbed by T | none | 0.019 / 0.051 | nothing |
+| Row backlash 0.6 mrad | 0.01 / 0.01 / 0.01 | R.z 0.1 | none | 0.019 / 0.051 | `platform_backlash` |
+| Row backlash 1.2 mrad | 0.01 / 0.01 / 0.01 | axis.nonorthogonality 0.5 | none | 0.019 / 0.051 | `halves_disagree`, `platform_backlash` |
+| Mirror gain drifts 0.03 % | 0.02 / 0.01 / 0.02 | R.d 0.4 | none | 0.020 / 0.051 | nothing |
+| Mirror gain drifts 0.3 % | 0.14 / 0.09 / 0.12 | R.d 3.8 | none | 0.037 / 0.051 | `halves_disagree`, `mirror_drift` |
+| Mirror gain drifts 1 % | 0.28 / 0.22 / 0.29 | R.d 9.5 | none | 0.129 / 0.051 | `halves_disagree`, `mirror_drift`, `mirror_shape` |
+| Steering wave 0.05 mrad | 0.03 / 0.02 / 0.02 | L.Tx0 0.6 | none | 0.026 / 0.051 | nothing |
+| Steering wave 0.4 mrad | 0.23 / 0.19 / 0.19 | R.Tx0 6.9 | none | 0.154 / 0.051 | `halves_disagree`, `mirror_drift`, `mirror_shape` |
+
+One placement, 3 m (`single_depth` is always named):
+
+| Flaw | Pointing error at 1.5 / 3 / 6 m, mrad | Largest bias, in tolerances | Pinned but off by more than its tolerance | Held out, mrad / px | Named |
+| --- | --- | --- | --- | --- | --- |
+| None | 0.13 / 0.03 / 0.07 | - | none | 0.021 / 0.051 | nothing |
+| Panel ripple 0.05 mm | 0.38 / 0.02 / 0.19 | R.d 4.4 | wide.cx 1.3 | 0.021 / 0.050 | nothing |
+| Panel ripple 0.2 mm | 1.25 / 0.02 / 0.62 | R.d 20.1 | R.x 1.4 | 0.021 / 0.051 | `halves_disagree`, `panel_shape` |
+| Lens wave 0.05 px | 1.22 / 0.05 / 0.62 | wide.cx 9.1 | none | 0.020 / 0.056 | `halves_disagree`, `lens_shape` |
+| Lens wave 0.2 px | 6.51 / 0.22 / 3.32 | wide.cx 45.8 | none | 0.027 / 0.090 | `halves_disagree`, `lens_shape` |
+| One-sided bloom 5 % | 0.08 / 0.04 / 0.08 | L.z 1.4 | none | 0.021 / 0.051 | nothing |
+| Mirror axes off by 20 mrad | 0.13 / 0.03 / 0.07 | absorbed by T | none | 0.021 / 0.051 | nothing |
+| Row backlash 0.6 mrad | 0.13 / 0.03 / 0.07 | L.d 0.6 | none | 0.021 / 0.051 | `platform_backlash` |
+| Row backlash 1.2 mrad | 0.12 / 0.01 / 0.06 | L.d 1.5 | none | 0.021 / 0.051 | `platform_backlash` |
+| Mirror gain drifts 0.03 % | 0.14 / 0.03 / 0.07 | R.z 0.3 | none | 0.021 / 0.051 | nothing |
+| Mirror gain drifts 0.3 % | 0.24 / 0.09 / 0.12 | R.z 2.8 | none | 0.031 / 0.051 | `mirror_drift` |
+| Mirror gain drifts 1 % | 0.37 / 0.24 / 0.26 | L.z 4.3 | none | 0.084 / 0.051 | `halves_disagree`, `mirror_drift`, `mirror_shape` |
+| Steering wave 0.05 mrad | 0.12 / 0.04 / 0.07 | L.Tx0 1.1 | L.Tx0 1.1 | 0.023 / 0.051 | nothing |
+| Steering wave 0.4 mrad | 0.21 / 0.20 / 0.22 | L.Tx0 8.5 | none | 0.107 / 0.051 | `halves_disagree`, `mirror_shape` |
+
+What the solver now checks after every solve (`app/lib/rig-checks.ts`):
+
+| Fault | Test | Effect on verdicts |
+| --- | --- | --- |
+| `halves_disagree` | The capture is split near / far, early / late, left / right, up / down. One linear step refits each half. A quantity that moves by more than 5 sigma of what chance allows is named | It is known no better than that move, and every sigma is stretched by the worst disagreement over 3 |
+| `lens_shape` | Mean residual per 90 px cell of the wide sensor, over 0.01 px beyond noise | Lens parameters at best weak |
+| `panel_shape` | Leftover height per 1/32 of the panel, over 0.02 mm beyond noise | None of its own |
+| `mirror_drift` | Visit errors that grow with time and tilt together, over 0.02 % | Everything at best weak: a drifting gain passes for distance |
+| `mirror_shape` | Visit errors above twice their 0.02 mrad | T at best weak |
+| `platform_backlash` | Platform error arriving from below against from above, over 0.3 mrad | None: every pose's angle is free, so it does no harm |
+
+Findings:
+
+- **The holdout alone does not protect.** A panel ripple of 0.2 mm moves R_e by 2.6 tolerances and the
+  held-out error by 0.002 mrad: the held-out poses share the flaw. The halves do not.
+- **Biased parameters mostly cancel.** The 0.2 px lens wave moves R_e yaw by 2 mrad and cx by 6 px, and
+  pointing by 0.09 mrad. The parameters are wrong, the calibration as a whole much less.
+- **One distance is right only at that distance.** The same 0.05 px lens wave costs 0.05 mrad at 3 m
+  and 1.2 mrad at 1.5 m. That is the strongest argument for the second placement.
+- **Mirror axes off by 20 mrad are no flaw.** T gives the normal as a function of both volts, so
+  its cross terms take them exactly.
+- **Backlash is harmless**, at the 0.6 and 1.2 mrad measured between rows of stored captures.
+
+What nothing catches:
+
+- **One-sided bloom.** A centroid shift that is the same everywhere in the image is a lens centre. It
+  moves all wide directions (0.04 mrad for 5 % of the dot's radius, 0.125 px), and nothing in a capture at one exposure can show it.
+- **A 0.05 mm ripple seen from one distance**: cx 1.3 tolerances off and still pinned, 0.38 mrad at 1.5 m.
+  With the 0.2 mm ripple `panel_shape` is named, but P_e x stays pinned at 1.4 tolerances.
+- **A 0.05 mrad steering wave**: below the check. Pointing 0.02-0.03 mrad with two distances.
+
+What the capture does about it:
+
+| Flaw | Change |
+| --- | --- |
+| Panel ripple | Repeat one placement with the display turned 180°: the ripple turns with it. Two distances already reduce its effect at 1.5 m from 1.2 to 0.04 mrad |
+| Lens wave | Keep both placements frontal, cover the sensor's corners at 1.5 m. If `lens_shape` is named, add k3 or a spline (2.4) |
+| Bloom | Three poses repeated at half the exposure; a common shift of the dots is the bloom. Expose the wide camera low |
+| Mirror gain drift | Repeat the first pose of each placement at its end, warm the drive up first. Measured forward and reverse grids leave no room for 0.3 % so far. If it is ever named, solve one gain rate per eye |
+| Steering beyond a cubic | More visits spread over the travel (9 instead of 5), then higher terms in T |
+| Backlash | None needed for the solve; approach from one side only where the commanded angle itself is used |
 
 ---
 
@@ -624,9 +732,46 @@ Stage 3 changes no kernel, core or firmware code: an adapter writes today's reco
 model (`to_records` in `scripts/rig-solve.py`): it pairs the kernel's angle to a point at the working
 depth, with B the distance between the solved pivots, with the volts whose gaze meets that point.
 On a synthetic rig with pivots about 4 mm off their nominal place, set for 3 m **[syn]**: pointing
-0.04-0.05 mrad rms at 3 m (0.27 at the corners of the travel), 0.7-1.3 mrad at 1.5 m, 0.6-1.0 at 20 m;
-A2H 0.6 px rms and 1.7 px at the worst frame corner. The error left at stage 3 is the P_z and P_y
-parallax between the working depth and the real one. Stage 5 needs a core rebuild and no flash at any point.
+0.04-0.05 mrad rms at 3 m (0.27 at the corners of the travel);
+A2H 0.6 px rms and 1.7 px at the worst frame corner. Away from the working depth: 7.4. Stage 5 needs a core rebuild and no flash at any point.
+
+## 7.4 Pointing against depth until stage 5
+
+The kernel folds the pivot into A2V at the working depth Z_w and adds ±B/2 / Z itself. What is left,
+as a tangent, is linear in 1/Z:
+
+```
+error = (1/Z − 1/Z_w) (P_z w − ΔP)        ΔP = (P_x ± B/2, P_y),  w the wide direction (tangents)
+```
+
+rms over directions up to 0.12 rad, twelve synthetic rigs around the store's baseline (`baseline_mm` is
+unset, so 200 mm), pivots about 20 mm deep and 4 mm off **[syn]**, in mrad:
+
+| Z_w, below; Z, right | 0.5 m | 1 m | 1.5 m | 2 m | 3 m | 5 m | 10 m | ∞ |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1.5 m | 6.9 | 1.65 | 0.02 | 0.81 | 1.61 | 2.28 | 2.77 | 3.25 |
+| 3 m | 8.6 | 3.28 | 1.62 | 0.81 | 0.01 | 0.65 | 1.13 | 1.61 |
+| 5 m | 9.2 | 3.93 | 2.26 | 1.45 | 0.64 | 0.01 | 0.49 | 0.97 |
+| ∞ | 10.2 | 4.89 | 3.24 | 2.41 | 1.60 | 0.97 | 0.48 | 0.01 |
+| 3 m, each eye corrected | 0.10 | 0.04 | 0.02 | 0.02 | 0.01 | 0.02 | 0.02 | 0.02 |
+| 3 m, both eyes given one correction | 8.2 | 2.34 | 1.05 | 0.50 | 0.01 | 0.38 | 0.65 | 0.91 |
+
+3 m is the best single choice: 1.6 mrad at both 1.5 m and ∞. At 0.5 m only part of the field is within the mirrors' travel.
+
+**The host can remove it before stage 5.** `throughPivot` (`app/lib/rig-records.ts`, tested, not wired)
+gives the direction to command instead: where the eye's line through its pivot crosses the working
+plane, less the toe-in the kernel adds. It needs Z, which every session already passes, and three numbers per eye
+(`gazePivot`: the pivot with decentre and surface offset folded in) beside B and Z_w. It must
+be applied per eye; one shared correction removes only a third. Where it goes:
+
+| Place | Reaches |
+| --- | --- |
+| `app/lib/stereo.ts:79` `inverseTriangulate`, with the pivots as a new argument | Manual Control, vergence, MirrorLink, Dynamics alignment: they already send own angles per eye |
+| `app/modules/disparity-scope/session.ts:958` and `:967`, the per-eye track and IMM offsets | Disparity Scope |
+| `app/modules/multi-fovea/planner/visits.ts:135`, `angles` as an [L, R] pair of own angles, which `core/src/Motion.cpp:180` accepts | Multi Tracking, fixed targets |
+| Nothing on the host | Multi Tracking, moving targets: both eyes follow one track (`Motion.cpp:167-173`), so only the shared part can go into `feedParams` (`planner/live.ts:563`) until stage 5 |
+
+A Z that is 10 % wrong at 1.5 m leaves about 0.3 mrad here, against 6.7 mrad in the toe-in itself.
 
 ---
 
@@ -700,7 +845,7 @@ wall clock with the rig occupied.
 | 0 | Repairs to today's process | S | 10 min | Better frame edges and magnification from existing data |
 | 1 | Three rig measurements | S | 40 min | Real priors in place of assumed ones |
 | 2 | Pattern, target page, dot detector, capture folder | M | 20 min | Captures; a repeatability number per run |
-| 3 | Solver, oracle, adapter to today's records | L | 30 min | The new accuracy at one working depth |
+| 3 | Solver, oracle, adapter to today's records (built, **[syn]** only), then the depth hook of 7.4 | L | 30 min | The new accuracy at one working depth; with the hook at every depth, but for moving targets in Multi Tracking |
 | 4 | Calibrate Rig window; old apps deleted | L | 30 min | One procedure |
 | 5 | Pivot geometry in the kernel, exact homography, Steering schema 2 | M | 30 min | Right at every depth |
 | 6 | Drift on the shared model | S | 10 min | Same equations everywhere |
@@ -723,7 +868,7 @@ Accept: A2H error at the frame edge drops by at least half on the July set; magn
 
 | Measurement | Method | Decides |
 | --- | --- | --- |
-| Mirror repeatability | Rig still; 9 voltages, 20 returns each from 4 sides; fovea reads a fixed target | The 0.3 mrad prior, and the gain accuracy |
+| Mirror repeatability | Rig still; 9 voltages, 20 returns each from 4 sides; fovea reads a fixed target | Measured: 0.005 mrad per axis at centre, 0.012-0.019 mrad between forward and reverse grids. The prior is now 0.02 mrad |
 | Platform repeatability | Mirrors still; 1.2° steps back and forth. A fovea resolves 0.035 mrad per pixel, so it is the angle sensor | The grid rule, the periodic term, whether hold current matters |
 | Depth of field | Dots at 1.5, 2, 3 and 4 m, focus untouched | The two placements |
 | Panel shape | None separate: solved in stage 3, repeated with the display turned 180° | Whether w needs more terms |
@@ -765,12 +910,12 @@ separate solver is then deleted.
 | Quantity | Today | After stage 3 | After stage 5 |
 | --- | --- | --- | --- |
 | Wide direction over the sensor | 1.6 mrad between two records of one lens | 0.1-0.25 mrad **[sim]**, limited by unmodelled lens shape | Same |
-| Fovea pointing at the calibrated depth | 0.34-0.40 mrad | Mirror repeatability plus about 0.1 mrad | Same |
-| Fovea pointing at 1.5 m | Adds about 0.07 mrad per mm of ignored pivot depth at 0.15 rad | Same error, away from the working depth | Mirror repeatability plus about 0.2 mrad |
+| Fovea pointing at the calibrated depth | 0.34-0.40 mrad | 0.02-0.1 mrad **[syn]**, by the lens and panel shape of 6.4 | Same |
+| Fovea pointing at 1.5 m | Adds about 0.07 mrad per mm of ignored pivot depth at 0.15 rad | 1.6 mrad when calibrated for 3 m, 0.02 mrad **[syn]** with the hook of 7.4 | The lens and panel shape of 6.4 |
 | Magnification | 2 % | 0.1 % at the working depth | 0.02 % **[sim]** |
 
-If the mirrors repeat to 0.3 mrad, they are the limit, and only closing the loop on the image
-improves a single look. Stage 1 answers that before the large stages begin.
+The mirrors repeat to about 0.02 mrad **[rig]**, so they are not the limit. What limits pointing is
+the shape of the lens and the panel (6.4) and whether a cubic follows the steering.
 
 ---
 
@@ -796,4 +941,6 @@ improves a single look. Stage 1 answers that before the large stages begin.
    27 inch 4K is assumed.
 4. **Delete the three old apps at stage 4**, keeping only readers for their records?
 5. **Look at the left mirror** before stage 2? Its gain changed 5-9 % while the right stayed within 1 %.
-6. **Working depth for stages 3 and 4**, until the kernel knows the pivots. Suggested: 3 m.
+6. **Working depth for stages 3 and 4**, until the kernel knows the pivots. Suggested: 3 m (7.4).
+7. **Wire the depth hook of 7.4 in stage 3, or go straight to stage 5?** The hook is a few lines in three places
+   and leaves moving targets in Multi Tracking uncorrected; stage 5 covers all of it in one place.

@@ -26,6 +26,7 @@ its mirror visits (2 each) are eliminated pose by pose. Every prior and every do
 is Huber, so a slipped pose or a wrong dot pulls with a bounded force.
 
   rig-solve.py synth [--full]    recovery on synthetic captures of the plan's scenarios
+  rig-solve.py wrong [FILE]      what a flaw the model lacks moves, and which check says so
   rig-solve.py golden FILE       vectors for the TypeScript port
 """
 import argparse
@@ -73,7 +74,7 @@ for _e, _side in zip(EYES, (-1, 1)):
         "Tx0": (-_side * GAIN, 0.02), "Ty1": (-_side * GAIN, 0.02)}.items()})
 POSE_SIGMA = np.array([0.3e-3, 0.3e-3, 0.05e-3, 0.05, 0.05, 0.05])       # pan, tilt, roll, play
 FREE_POSE_SIGMA = np.array([1, 1, 1, 1e3, 1e3, 1e3])                     # no platform
-VISIT_SIGMA = np.array([0.15e-3, 0.15e-3 / math.cos(INCIDENCE)])         # 0.3 mrad of gaze, as mirror tilt
+VISIT_SIGMA = np.array([0.01e-3, 0.01e-3 / math.cos(INCIDENCE)])         # 0.02 mrad of gaze, as mirror tilt; measured on the rig
 
 # What the runtime needs (plan 2.6). Parameters without a tolerance get no verdict.
 TOLERANCE = {"wide.f": 1.6, "wide.cx": 1, "wide.cy": 1, "wide.k1": 5e-3, "wide.k2": 0.1, "wide.p1": 5e-4, "wide.p2": 5e-4}
@@ -165,6 +166,7 @@ class Model:
         self.names += list(AXES) + list(GEAR) + [f"target{k}.{n}" for k in range(placements) for n in ("rx", "ry", "rz", "x", "y", "z")]
         self.at = {n: i for i, n in enumerate(self.names)}
         self.placements, self.half = placements, half
+        self.lift = 0.0                              # mm, the whole panel off its surface: what the panel map differentiates by
         self.slices = {"wide": self.of("wide.f", 7), "warp": self.of("warp0", 7), "axes": self.of("pan.x", 8), "gear": self.of(GEAR[0], 8),
                        **{e: self.of(f"{e}.rx", len(EYE)) for e in EYES}, **{k: self.of(f"target{k}.rx", 6) for k in range(placements)}}
 
@@ -206,11 +208,14 @@ class Model:
         dM = [-2 * (np.outer(dn, n) + np.outer(n, dn)) @ flat - 2 * tilted @ (np.outer(d0, n0) + np.outer(n0, d0)) for d0, dn in moves]
         return p, m, tilted @ flat, n, dM, [dn for _, dn in moves]
 
+    def unmodelled_height(self, points):
+        return self.lift
+
     def project(self, x, f, pose, visit, derivatives=True):
         """Pixels of a frame's dots; J by the shared unknowns of `columns`, by the
         pose and by the visit."""
         N = len(f.points); W = surface(f.points, self.half)
-        Xt = np.column_stack([f.points, W @ x[self.slices["warp"]]])
+        Xt = np.column_stack([f.points, W @ x[self.slices["warp"]] + self.unmodelled_height(f.points)])
         rk, tk = x[self.slices[f.placement]][:3], x[self.slices[f.placement]][3:]
         Rk, P = rotation(rk), self.platform(x, f.command, pose)
         turned = Xt @ Rk.T
@@ -330,15 +335,16 @@ class Problem:
             total += huber(np.abs(poses[p]) / self.pose_sigma, HUBER)[0].sum() + sum(huber(np.abs(visits[v]) / VISIT_SIGMA, HUBER)[0].sum() for v in vs)
         return total
 
-    def normal(self, x, poses, visits, k, cameras, move_poses, exact=False):
+    def normal(self, x, poses, visits, k, cameras, move_poses, exact=False, only=None):
         """(H, g) of the free shared unknowns, and per pose (H, cross, g). `exact`
         takes the curvature of the Huber cost, which near the minimum converges at
-        once; elsewhere the reweighted one, which is larger, is safer."""
+        once; elsewhere the reweighted one, which is larger, is safer. `only`: the
+        poses that count."""
         S = len(x)
         H, g = np.zeros((S, S)), np.zeros(S)
         blocks = {p: (np.zeros((6 + 2 * len(v),) * 2), np.zeros((6 + 2 * len(v), S)), np.zeros(6 + 2 * len(v))) for p, v in self.visits.items()}
         for f, used in zip(self.frames, self.used):
-            if f.camera not in cameras or not used.any():
+            if f.camera not in cameras or not used.any() or (only is not None and f.pose not in only):
                 continue
             uv, J, Jp, Jv = self.model.project(x, f, poses[f.pose], visits.get(f.visit))
             sigma = np.maximum(f.sigma, SIGMA_FLOOR); r = (f.seen - uv) / sigma[:, None]
@@ -379,9 +385,10 @@ class Problem:
     def fit(self, x, poses, visits, free, k=HUBER, cameras="CLR", move_poses=True, tolerance=1e-7, limit=60, exact=False):
         """Gauss-Newton; a step that raises the cost is halved (the priors keep the
         equations definite, so its direction is always downhill). Converged when no
-        unknown moves by more than `tolerance` of its own conditional sigma."""
+        unknown moves by more than `tolerance` of its own conditional sigma, or when
+        tiny steps stop shrinking: that is rounding."""
         self.free = free & (self.prior[1] > 0)
-        i, cost = np.flatnonzero(self.free), self.cost(x, poses, visits, k, cameras)
+        i, cost, last = np.flatnonzero(self.free), self.cost(x, poses, visits, k, cameras), math.inf
         for _ in range(limit):
             self.iterations += 1
             H, g, blocks = self.normal(x, poses, visits, k, cameras, move_poses, exact)
@@ -390,6 +397,7 @@ class Problem:
             step = w * np.linalg.solve(A * w[:, None] * w, w * b)
             local = {p: solved[:, -1] - solved[:, :-1] @ step for p, solved in back.items()}
             moved = max([np.max(np.abs(step) * np.sqrt(np.diag(H)), initial=0)] + [np.max(np.abs(d) * np.sqrt(np.diag(blocks[p][0]))) for p, d in local.items()])
+            good, last = moved < tolerance or last / 2 < moved < 1e-4, moved
             for t in 0.5 ** np.arange(12):
                 x2 = x.copy(); x2[i] += t * step
                 poses2, visits2 = dict(poses), dict(visits)
@@ -400,9 +408,9 @@ class Problem:
                 if new <= cost * (1 + 1e-12):
                     break
             else:
-                return x, poses, visits, moved < tolerance
+                return x, poses, visits, good
             x, poses, visits, cost = x2, poses2, visits2, new
-            if moved < tolerance:
+            if good:
                 return x, poses, visits, True
         return x, poses, visits, False
 
@@ -430,6 +438,108 @@ class Problem:
         return C
 
 
+# ---------------------------------------------------- is the model the rig's?
+
+DISAGREE = 5.0                                  # sigma
+CHANCE = 3.0                                    # what the largest of all comparisons reaches without a flaw
+
+
+def halves(problem):
+    """Name -> the poses of one half. What the model leaves out pulls the halves apart."""
+    at = {f.pose: f for f in reversed(problem.frames)}
+    placement = {p: f.placement for p, f in at.items()}
+    middle = {k: np.median([p for p in at if placement[p] == k]) for k in set(placement.values())}
+    out = {"near": {p for p in at if placement[p] == 0}, "early": {p for p in at if p <= middle[placement[p]]},
+           "left": {p for p, f in at.items() if f.command[0] < 0}, "up": {p for p, f in at.items() if f.command[1] < 0}}
+    return {n: h for n, h in out.items() if min(len(h), len(at) - len(h)) >= 4}
+
+
+def disagreements(problem, x, poses, visits, cov):
+    """Per half and its complement: how far the shared unknowns move when only it is
+    fitted (one linear step), and the covariance of that move."""
+    i, out = np.flatnonzero(problem.free), []
+    for name, half in halves(problem).items():
+        for side in (half, set(poses) - half):
+            H, g, blocks = problem.normal(x, poses, visits, HUBER, "CLR", True, only=side)
+            A, b, _ = problem.reduce(H, g, blocks)
+            w = 1 / np.sqrt(np.diag(A)); own = np.linalg.inv(A * w[:, None] * w) * w[:, None] * w
+            move, C = np.zeros(len(x)), -cov
+            move[i] = own @ b; C[np.ix_(i, i)] += own
+            out.append((name, move, C))
+    return out
+
+
+def spread(moves, cov, gradient):
+    """The largest move of one quantity that chance does not explain: (move, in sigma, half)."""
+    worst, floor = (0.0, 0.0, None), 1e-2 * (gradient @ cov @ gradient)
+    for name, move, C in moves:
+        d = abs(gradient @ move); z = d / math.sqrt(max(gradient @ C @ gradient, floor))
+        if z > DISAGREE and d > worst[0]:
+            worst = float(d), float(z), name
+    return worst
+
+
+def leftover(cells, least=20):
+    """(rms beyond noise, mean chi square) of cells of (information, information x mean)."""
+    cells = [(a, b) for a, b in cells.values() if a > 0]
+    if len(cells) < least:
+        return 0.0, 1.0
+    a, b = np.array([c[0] for c in cells]), np.array([np.atleast_1d(c[1]) for c in cells])
+    each = np.mean((b / a[:, None]) ** 2, 1)
+    return math.sqrt(max(np.mean(each - 1 / a), 0)), float(np.mean(each * a))
+
+
+def residual_maps(problem, x, poses, visits):
+    """What stays in the same place: on the wide sensor (px, 90 px cells) and on the
+    panel (mm of height, 32 x 18 cells). Each cell: (information, sum)."""
+    model, sensor, panel = problem.model, {}, {}
+    for f, used in zip(problem.frames, problem.used):
+        pose, visit = poses[f.pose], visits.get(f.visit)
+        uv = model.project(x, f, pose, visit, False)
+        model.lift = 1.0; by_height = model.project(x, f, pose, visit, False) - uv; model.lift = 0.0
+        w = used / np.maximum(f.sigma, SIGMA_FLOOR) ** 2; e = f.seen - uv
+        cell = np.floor(f.points / model.half * [16, 9]).astype(int)
+        for c, a, b in zip(map(tuple, cell.tolist()), w * np.sum(by_height**2, 1), w * np.sum(by_height * e, 1)):
+            n = panel.setdefault(c, [0.0, 0.0]); n[0] += a; n[1] += b
+        if f.camera == "C":
+            for c, a, b in zip(map(tuple, (f.seen // 90).astype(int).tolist()), w, w[:, None] * e):
+                n = sensor.setdefault(c, [0.0, np.zeros(2)]); n[0] += a; n[1] += b
+    panel = {c: n for c, n in panel.items() if n[0] > 1 / 0.05**2}                  # known to 0.05 mm
+    sensor = {c: n for c, n in sensor.items() if n[0] > 1 / 0.02**2}                # to 0.02 px
+    return sensor, panel
+
+
+def backlash(problem, poses, slipped):
+    """(value, sigma), rad: the platform's error arriving from below minus from above, of the worse axis."""
+    command, order, worst = {f.pose: f.command for f in problem.frames}, sorted(poses), (0.0, 0.0)
+    for axis in (0, 1):
+        came = {1: [], -1: []}
+        for before, p in zip(order, order[1:]):
+            step = command[p][axis] - command[before][axis]
+            if abs(step) > 1e-4 and p not in slipped:
+                came[1 if step > 0 else -1].append(poses[p][axis])
+        if min(len(v) for v in came.values()) >= 4:
+            value = np.mean(came[1]) - np.mean(came[-1]); sigma = math.sqrt(sum(np.var(v) / (len(v) - 1) for v in came.values()))
+            if abs(value) > abs(worst[0]):
+                worst = float(value), sigma
+    return worst
+
+
+def mirror_errors(problem, x, visits):
+    """Per eye: relative gain change over the capture (value, sigma), and the rms of
+    the visits' errors in their prior sigma."""
+    order = sorted(problem.visits); middle, length = (order[0] + order[-1]) / 2, max(order[-1] - order[0], 1)
+    out = {}
+    for e in EYES:
+        T = x[problem.model.slices[e]][-18:].reshape(2, 9); a = b = s = n = 0.0
+        for f in problem.frames:
+            if f.camera == e:
+                v = visits[f.visit] / VISIT_SIGMA; tilt = T @ monomials(f.volts) * (f.pose - middle) / length / VISIT_SIGMA
+                a += tilt @ tilt; b += tilt @ v; s += v @ v; n += 2
+        out[e] = {"drift": (float(b / a), 1 / math.sqrt(a)) if a > 0 else (0.0, 0.0), "rms": math.sqrt(s / n) if n else 0.0}
+    return out
+
+
 # ------------------------------------------------------------ first values
 
 def plane_pose(f, lens):
@@ -441,7 +551,7 @@ def plane_pose(f, lens):
                         np.stack([z, z, z, s[:, 0], s[:, 1], o, -d[:, 1] * s[:, 0], -d[:, 1] * s[:, 1], -d[:, 1]], 1)])
     keep = np.ones(len(s), bool)
     for _ in range(12):                              # reweighted: a wrong dot must not tilt the plane
-        H = np.linalg.eigh((A * np.r_[keep, keep][:, None]).T @ A)[1][:, 0].reshape(3, 3)
+        H = np.linalg.svd(A * np.r_[keep, keep][:, None], full_matrices=False)[2][-1].reshape(3, 3)
         q = s @ H[:, :2].T + H[:, 2]
         miss = np.linalg.norm(q[:, :2] / q[:, 2:] - d, axis=1)
         keep = 1 / np.maximum(miss, max(np.median(miss), 1e-6))
@@ -501,6 +611,9 @@ def between(x, model):
     return out
 
 
+VERDICTS = ("pinned", "weak", "unobservable")
+
+
 def verdict(sigma, tolerance):
     return "pinned" if sigma <= tolerance else "weak" if sigma <= 10 * tolerance else "unobservable"
 
@@ -519,6 +632,7 @@ class Solution:
     dropped: list                  # per frame, the dots that left
     holdout: dict
     problem: Problem
+    checks: dict                   # what the model may lack: see `solve`
     seconds: float = 0.0
     rms: float = 0.0               # of the used dots, normalized
 
@@ -538,14 +652,14 @@ def stages(model):
     return [(~eyes, "C", True), (eyes & first, "LR", False), (np.ones(len(eyes), bool), "CLR", True)]
 
 
-def scaled(model, x, cov, baseline):
-    """Every length times what makes the pivots `baseline` apart."""
+def scaled(model, x, baseline):
+    """Every length times what makes the pivots `baseline` apart: (x, its derivative, the factor)."""
     r, l = (np.array([model.at[f"{e}.{k}"] for k in "xyz"]) for e in "RL")
     v = x[r] - x[l]; b = np.linalg.norm(v); s = baseline / b
     mm = np.array([n in MM or (n.startswith("target") and n[-2] == "." and n[-1] in "xyz") for n in model.names])
     J = np.diag(np.where(mm, s, 1.0))
     J[np.ix_(mm, r)] -= np.outer(x[mm], v) * s / b**2; J[np.ix_(mm, l)] += np.outer(x[mm], v) * s / b**2
-    return np.where(mm, s, 1.0) * x, J @ cov @ J.T, s
+    return np.where(mm, s, 1.0) * x, J, s
 
 
 def solve(capture, previous=None, hold_out=True):
@@ -595,19 +709,40 @@ def solve(capture, previous=None, hold_out=True):
         faults.append("scale_assumed")
     if slipped:
         faults.append("platform_slip")
-    if capture.scale in ("baseline", "assumed"):
-        x, cov, s = scaled(model, x, cov, capture.baseline_mm or 200.0)
+    sensor, panel = residual_maps(problem, x, poses, visits)
+    checks = {"lens_px": leftover(sensor), "panel_mm": leftover(panel), "backlash": backlash(problem, poses, slipped) if capture.platform else (0.0, 0.0),
+              "mirror": mirror_errors(problem, x, visits)}
+    moves, raw, carry = disagreements(problem, x, poses, visits, cov), cov, np.eye(len(x))
+    given = capture.scale in ("baseline", "assumed")
+    if given:
+        x, carry, s = scaled(model, x, capture.baseline_mm or 200.0)
+        cov = carry @ raw @ carry.T
         poses = {p: np.r_[d[:3], d[3:] * s] for p, d in poses.items()}
-    derived = {}
-    for name, value in between(x, model).items():
-        grad = np.zeros(len(x))
-        for i in np.flatnonzero(np.diag(cov) > 0):
-            h = 1e-3 * math.sqrt(cov[i, i]); a, b = x.copy(), x.copy(); a[i] += h; b[i] -= h
-            grad[i] = (between(a, model)[name] - between(b, model)[name]) / (2 * h)
-        derived[name] = (float(value), math.sqrt(max(grad @ cov @ grad, 0)))
-        if capture.platform or name == "baseline":
-            verdicts[name] = verdict(derived[name][1], DERIVED_TOLERANCE.get(name, 1))
-    return Solution(model, x, cov, poses, visits, verdicts, derived, faults, slipped, [np.flatnonzero(~u) for u in problem.used], holdout, problem,
+    names = between(x, model); by = {n: np.zeros(len(x)) for n in names}
+    for j in np.flatnonzero(np.diag(cov) > 0):
+        h = 1e-3 * math.sqrt(cov[j, j]); up, down = x.copy(), x.copy(); up[j] += h; down[j] -= h
+        a, b = between(up, model), between(down, model)
+        for n in names:
+            by[n][j] = (a[n] - b[n]) / (2 * h)
+    derived = {n: (float(v), math.sqrt(max(by[n] @ cov @ by[n], 0))) for n, v in names.items()}
+    verdicts.update({n: verdict(d[1], DERIVED_TOLERANCE.get(n, 1)) for n, d in derived.items() if capture.platform or n == "baseline"})
+    # Halves that disagree: a quantity is known no better than they agree on it, and
+    # no sigma is better than the worst disagreement makes it.
+    own = {n: np.eye(len(x))[model.at[n]] if n in model.at else by[n] @ carry for n in verdicts if n != "baseline" or not given}
+    apart = {n: d for n, g in own.items() if (d := spread(moves, raw, g))[0]}
+    stretch = max([z for _, z, _ in apart.values()], default=0) / CHANCE
+    for n in own if apart else ():
+        known = max(apart.get(n, (0,))[0], stretch * math.sqrt(own[n] @ raw @ own[n]))
+        verdicts[n] = max(verdicts[n], verdict(known, TOLERANCE.get(n, DERIVED_TOLERANCE.get(n, 1))), key=VERDICTS.index)
+    checks["apart"] = apart
+    faults += [n for n, on in (("halves_disagree", apart), ("lens_shape", checks["lens_px"][0] > 0.01 and checks["lens_px"][1] > 2), ("panel_shape", checks["panel_mm"][0] > 0.02 and checks["panel_mm"][1] > 2),
+                               ("platform_backlash", abs(checks["backlash"][0]) > max(0.3e-3, DISAGREE * checks["backlash"][1])),
+                               ("mirror_drift", any(abs(m["drift"][0]) > max(2e-4, DISAGREE * m["drift"][1]) for m in checks["mirror"].values())),
+                               ("mirror_shape", any(m["rms"] > 2 for m in checks["mirror"].values()))) if on]
+    for fault, part in (("lens_shape", "wide."), ("mirror_shape", ".T"), ("mirror_drift", "")):
+        if fault in faults:                          # a wrong family of curves has no right coefficients; a drifting gain passes for distance, so for everything
+            verdicts.update({n: "weak" for n, v in verdicts.items() if part in n and v == "pinned"})
+    return Solution(model, x, cov, poses, visits, verdicts, derived, faults, slipped, [np.flatnonzero(~u) for u in problem.used], holdout, problem, checks,
                     time.perf_counter() - began, float(np.sqrt(np.mean(used**2) / 2)))
 
 
@@ -762,6 +897,41 @@ class Scene:
     scale: str = "display"
     pitch_error: float = 0.0       # relative, of the pitch the operator stated
     baseline_mm: float | None = None
+    # What the model does not know (plan 6.4).
+    ripple: float = 0.0            # mm, two waves across the panel's width
+    wave: float = 0.0              # px, a lens wave of 720 px
+    bloom: float = 0.0             # a wide dot's centroid shifted to one side by this part of its imaged radius
+    skew: float = 0.0              # rad, the mirror's axes off 90 degrees
+    backlash: float = 0.0          # rad, between rows of opposite tilt direction
+    warming: float = 0.0           # relative mirror gain, first pose to last
+    steering: float = 0.0          # rad of tilt, a wave of the travel no cubic follows
+
+
+class Flawed(Model):
+    """The rig of a scene, with what the solver's model leaves out."""
+
+    def __init__(self, scene, half):
+        super().__init__(len(scene.distances), half)
+        self.scene, self.gain = scene, 1.0
+
+    def unmodelled_height(self, points):
+        return self.lift + self.scene.ripple * np.sin(2 * math.pi * points[:, 0] / self.half[0] + 0.4) * np.cos(math.pi * points[:, 1] / self.half[1])
+
+    def eye(self, x, e, volts, visit):
+        volts = np.asarray(volts, float) * self.gain
+        known = np.array([monomials(volts) @ t for t in x[self.slices[e]][-18:].reshape(2, 9)])
+        tilt = known + visit + self.scene.steering * np.sin(1.5 * math.pi * volts / V_UNIT + [0.5, 1.0])
+        n = turn(np.array([1.0, 0, 0]), -tilt[1]) @ turn(np.array([math.sin(self.scene.skew), math.cos(self.scene.skew), 0]), tilt[0])[:, 2]
+        return super().eye(x, e, volts, np.array([math.asin(n[0]), math.atan2(n[1], n[2])]) - known)
+
+    def project(self, x, f, pose, visit, derivatives=True):
+        poses = len(self.scene.distances) * self.scene.grid**2
+        self.gain = 1 + self.scene.warming * (f.pose / poses - 0.5)
+        uv = super().project(x, f, pose, visit, False)
+        if f.camera == "C":
+            uv = uv + self.scene.wave * np.sin(2 * math.pi * (uv - CENTER) / 720 + 0.7)
+            uv = uv + self.scene.bloom * f.radius / x[self.slices[f.placement]][5] * 3200 * np.array([0.8, 0.6])
+        return uv
 
 
 SCENARIOS = {"A: 1.5 m and 3 m": Scene(), "B: 3 m": Scene(distances=(3000,)), "C: today's markers, 3 m": Scene(distances=(3000,), visits=1, points="markers", noise=0.2)}
@@ -770,7 +940,7 @@ SCENARIOS = {"A: 1.5 m and 3 m": Scene(), "B: 3 m": Scene(distances=(3000,)), "C
 def synthesize(scene, seed, spread=1.0):
     """(capture, truth): truth has the shared vector, poses, visits and bad dots."""
     rng = np.random.default_rng(seed)
-    model = Model(len(scene.distances), WARP_HALF); x, _ = model.start()
+    model = Flawed(scene, WARP_HALF); x, _ = model.start()
     x += np.array([SPREAD.get(n, 0) for n in model.names]) * rng.normal(size=len(x)) * spread
     square = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) / 2
     layouts = target_layouts() if scene.points == "dots" else {}
@@ -789,11 +959,13 @@ def synthesize(scene, seed, spread=1.0):
             aims = {"L": np.array([[-100.0, 0]]), "R": np.array([[100.0, 0]])}
         for i, pan in enumerate(pans):
             for tilt in tilts[::1 if i % 2 == 0 else -1]:
-                command, delta = np.array([pan, tilt]), rng.normal(size=6) * POSE_SIGMA
+                noise = np.random.default_rng([seed, pose])     # its own, so that scenes differ by their flaw alone
+                command, delta = np.array([pan, tilt]), noise.normal(size=6) * POSE_SIGMA
+                delta[1] += scene.backlash / 2 * (1 if i % 2 == 0 else -1)
                 if scene.angle_error:
-                    delta[:2] += rng.uniform(-1, 1, 2) * scene.angle_error
+                    delta[:2] += noise.uniform(-1, 1, 2) * scene.angle_error
                 if not scene.platform:
-                    command, delta = np.zeros(2), np.array([pan, tilt, *rng.normal(size=4) * [0.02, 30, 30, 60]])
+                    command, delta = np.zeros(2), np.array([pan, tilt, *noise.normal(size=4) * [0.02, 30, 30, 60]])
                 poses[pose] = delta
 
                 def shoot(c, volts, error, j):
@@ -804,9 +976,9 @@ def synthesize(scene, seed, spread=1.0):
                     ok = ok[::max(1, math.ceil(len(ok) / most))]
                     if len(ok) < 4:
                         return False
-                    wrong = rng.random(len(ok)) < scene.outliers
+                    wrong = noise.random(len(ok)) < scene.outliers
                     reach = 0.5 * 2.5 * 2 * radius / z * (3200 if c == "C" else 28800) if radius else 20
-                    seen = uv[ok] + rng.normal(size=(len(ok), 2)) * scene.noise + wrong[:, None] * rng.uniform(-reach, reach, (len(ok), 2))
+                    seen = uv[ok] + noise.normal(size=(len(ok), 2)) * scene.noise + wrong[:, None] * noise.uniform(-reach, reach, (len(ok), 2))
                     frames.append(Frame(c, k, pose, command, boards[c][ok] / (1 + scene.pitch_error), seen, np.full(len(ok), scene.noise), volts, j, radius / (1 + scene.pitch_error)))
                     bad.append(wrong)
                     return True
@@ -821,7 +993,7 @@ def synthesize(scene, seed, spread=1.0):
                             v = np.round(v, 3)
                             if np.max(np.abs(v)) > V_UNIT:
                                 continue
-                            error = rng.normal(size=2) * VISIT_SIGMA
+                            error = noise.normal(size=2) * VISIT_SIGMA
                             if shoot(e, v, error, visit):
                                 visits[visit] = error; visit += 1
                 pose += 1
@@ -869,6 +1041,53 @@ def synth(full):
             print(f"  {n:24} error {shown(n, v - truths[n]):10.4f}  sigma {shown(n, sigma):9.4f}  {r.verdicts.get(n)}", flush=True)
 
 
+# ---------------------------------------------------------- the wrong model
+
+FLAWS = {"none": {}, "panel ripple 0.05 mm": {"ripple": 0.05}, "panel ripple 0.2 mm": {"ripple": 0.2}, "lens wave 0.05 px": {"wave": 0.05}, "lens wave 0.2 px": {"wave": 0.2},
+         "one-sided bloom 5 %": {"bloom": 0.05}, "mirror axes off by 20 mrad": {"skew": 0.02}, "row backlash 0.6 mrad": {"backlash": 0.6e-3}, "row backlash 1.2 mrad": {"backlash": 1.2e-3},
+         "mirror gain drifts 0.03 %": {"warming": 3e-4}, "mirror gain drifts 0.3 %": {"warming": 3e-3}, "mirror gain drifts 1 %": {"warming": 1e-2},
+         "steering wave 0.05 mrad": {"steering": 0.025e-3}, "steering wave 0.4 mrad": {"steering": 0.2e-3}}
+
+
+def end_to_end(solution, truth):
+    """rms, mrad: where the wide image says a fovea looks against where it does, at 1.5, 3
+    and 6 m, over the travel. What the runtime sees of every error together."""
+    side = np.linspace(-120, 120, 9); V = np.stack(np.meshgrid(side, side), -1).reshape(-1, 2); out = []
+    truth["model"].gain = 1.0                        # the middle of the capture
+
+    def pixel(model, x, e, z):
+        (F, cx, cy, k1, k2, p1, p2), aim = x[:7], Aim(model, x, e)
+        u, v = np.array([aim.hit(a, z)[0] for a in V]).T / z; r = u * u + v * v; g = 1 + k1 * r + k2 * r * r
+        uv = np.stack([F * (u * g + 2 * p1 * u * v + p2 * (r + 2 * u * u)) + cx, F * (v * g + p1 * (r + 2 * v * v) + 2 * p2 * u * v) + cy], 1)
+        return uv + getattr(model, "scene", Scene()).wave * np.sin(2 * math.pi * (uv - CENTER) / 720 + 0.7)
+    for z in (1500, 3000, 6000):
+        d = np.concatenate([pixel(solution.model, solution.x, e, z) - pixel(truth["model"], truth["x"], e, z) for e in EYES])
+        out.append(float(np.sqrt(np.mean(np.sum(d * d, 1)))) / 3200 * 1e3)
+    return out
+
+
+def wrong(file=None):
+    """Each flaw alone, on the same noise: what it moves, and what says so."""
+    rows = []
+    for setup, distances in (("1.5 + 3 m", (1500, 3000)), ("3 m only", (3000,))):
+        clean = None
+        for name, flaw in FLAWS.items():
+            capture, truth = synthesize(Scene(distances=distances, wide_dots=250, fovea_dots=60, **flaw), 1)
+            r = solve(capture); truths = between(truth["x"], r.model)
+            off = {**{n: r.value(n) - truth["x"][r.model.at[n]] for n in TOLERANCE}, **{n: v - truths[n] for n, (v, _) in r.derived.items()}}
+            clean = clean or off
+            sigma = lambda n: r.sigma(n) if n in TOLERANCE else r.derived[n][1]
+            bias = sorted(((abs(off[n] - clean[n]) / TOLERANCE.get(n, DERIVED_TOLERANCE.get(n, 1)), n, abs(off[n] - clean[n]) / sigma(n)) for n in r.verdicts), reverse=True)
+            still = [b for b in bias if r.verdicts[b[1]] == "pinned" and b[0] > 1]
+            rows.append({"setup": setup, "flaw": name, "mrad": end_to_end(r, truth), "worst": bias[0], "pinned": still[0] if still else None, "count": list(r.verdicts.values()).count("pinned"),
+                         "holdout": r.holdout, "faults": r.faults, "checks": r.checks})
+            q = rows[-1]
+            print(f"{setup:10} {name:27} mrad {' '.join(f'{m:.3f}' for m in q['mrad'])}  held {r.holdout['fovea_mrad']:.3f} mrad {r.holdout['wide_px']:.3f} px  worst {q['worst'][1]} {q['worst'][0]:.1f} tol  "
+                  f"pinned but off by more than its tolerance: {q['pinned'] and (q['pinned'][1], round(q['pinned'][0], 2))}  {q['count']} pinned  {', '.join(r.faults)}", flush=True)
+    if file:
+        pathlib.Path(file).write_text(json.dumps(rows, default=float))
+
+
 # ------------------------------------------------------------------ vectors
 
 def compact(capture):
@@ -890,10 +1109,11 @@ def expanded(doc):
 
 
 SMALL = dict(grid=3, visits=3, wide_dots=30, fovea_dots=8)
-GOLDEN = {"two placements": Scene(**SMALL), "wrong dots and a lost step": Scene(**SMALL, outliers=0.1, slips=1),
+GOLDEN = {"two placements": Scene(**SMALL), "wrong dots and a lost step": Scene(**SMALL, outliers=0.1, slips=2),
           "one placement": Scene(**{**SMALL, "distances": (3000,), "grid": 4}),
           "markers": Scene(distances=(3000,), grid=4, visits=1, points="markers", noise=0.2),
-          "no platform, scaled by the baseline": Scene(**SMALL, platform=False, scale="baseline", baseline_mm=205.0, pitch_error=0.02)}
+          "no platform, scaled by the baseline": Scene(**SMALL, platform=False, scale="baseline", baseline_mm=205.0, pitch_error=0.02),
+          "a lens, a mirror and a platform the model does not know": Scene(grid=4, visits=3, wide_dots=60, fovea_dots=8, scale="baseline", baseline_mm=200.0, wave=0.2, warming=0.01, backlash=1.2e-3)}
 
 
 def vectors():
@@ -907,7 +1127,7 @@ def vectors():
             "names": r.model.names, "x": r.x.tolist(), "sigma": np.sqrt(np.clip(np.diag(r.cov), 0, None)).tolist(),
             "poses": {str(p): v.tolist() for p, v in r.poses.items()}, "visits": {str(p): v.tolist() for p, v in r.visits.items()},
             "verdicts": r.verdicts, "derived": {n: list(v) for n, v in r.derived.items()}, "faults": r.faults, "slipped": [int(p) for p in r.slipped],
-            "dropped": [d.tolist() for d in r.dropped], "holdout": r.holdout, "records": to_records(r) if name == "two placements" else None,
+            "dropped": [d.tolist() for d in r.dropped], "holdout": r.holdout, "checks": r.checks, "records": to_records(r) if name == "two placements" else None,
             "frame": {"index": next(i for i, f in enumerate(capture.frames) if f is one), "pose": pose.tolist(), "visit": visit.tolist(),
                       "pixels": uv[:2].tolist(), "columns": r.model.columns(one).tolist(), "shared": J[:2].tolist(), "byPose": Jp[:2].tolist(), "byVisit": Jv[:2].tolist()}}})
     return cases
@@ -922,10 +1142,12 @@ def golden(file):
 
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument("command", choices=("synth", "golden")); a.add_argument("file", nargs="?"); a.add_argument("--full", action="store_true")
+    a.add_argument("command", choices=("synth", "wrong", "golden")); a.add_argument("file", nargs="?"); a.add_argument("--full", action="store_true")
     o = a.parse_args()
     if o.command == "synth":
         synth(o.full)
+    elif o.command == "wrong":
+        wrong(o.file)
     elif o.file:
         golden(o.file)
     else:

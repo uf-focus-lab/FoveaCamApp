@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""python3 scripts/test_rig_solve.py — synthetic captures only; about two minutes."""
+"""python3 scripts/test_rig_solve.py — synthetic captures only; about five minutes."""
 import importlib.util
 import json
 import math
@@ -32,7 +32,7 @@ def scores(r, truth, names):
 class Model(unittest.TestCase):
     def test_every_derivative(self):
         capture, truth = rs.synthesize(rs.Scene(grid=2, visits=2, wide_dots=20, fovea_dots=8), 0)
-        model, x = truth["model"], truth["x"]
+        model, x = rs.Model(2, capture.half), truth["x"]
         for f in [next(f for f in capture.frames if f.camera == c and f.placement == k) for c, k in (("C", 0), ("L", 0), ("R", 1))]:
             f.radius = 0.0                                             # the dot shift is a constant to the derivatives
             pose, visit = truth["poses"][f.pose] + 0.01, np.array([3e-3, -2e-3])
@@ -93,7 +93,7 @@ class Recovery(unittest.TestCase):
     def test_no_noise_gives_the_truth(self):
         scene = rs.Scene(**SMALL, noise=0.0)
         capture, truth = rs.synthesize(scene, 2)
-        model = truth["model"]; x, sigma = model.start()
+        model = rs.Model(2, capture.half); x, sigma = model.start()
         for f in capture.frames:                                      # exact pixels, so the truth is the minimum of the dots alone
             f.sigma = np.full(len(f.points), 0.02)
             f.seen = model.project(truth["x"], f, np.zeros(6), np.zeros(2) if f.visit >= 0 else None, False)
@@ -170,6 +170,64 @@ class Recovery(unittest.TestCase):
         self.assertGreater(h["poses"], 3)
         self.assertLess(h["fovea_mrad"], 0.45)                         # 0.3 per axis and visit was injected
         self.assertLess(h["wide_px"], 0.08)
+
+
+class WrongModel(unittest.TestCase):
+    """A flaw the model lacks: named, or shown to do no harm, or known to stay hidden."""
+    def run_with(self, seed=3, **flaw):
+        capture, truth = rs.synthesize(rs.Scene(grid=5, wide_dots=200, fovea_dots=30, **flaw), seed)
+        r = rs.solve(capture, hold_out=False)
+        return r, rs.end_to_end(r, truth), {n: abs(r.value(n) - truth["x"][r.model.at[n]]) / t for n, t in rs.TOLERANCE.items()}
+
+    def assert_honest(self, r, off):
+        self.assertEqual([n for n, tolerances in off.items() if r.verdicts[n] == "pinned" and tolerances > 1.5], [])
+
+    def test_a_rig_like_the_model_raises_nothing(self):
+        for seed in range(5):
+            r, mrad, off = self.run_with(seed)
+            self.assertEqual(r.faults, [])
+            self.assertLess(max(mrad), 0.04)
+            self.assert_honest(r, off)
+
+    def test_a_rippled_panel_shows_on_the_panel(self):
+        r, _, off = self.run_with(ripple=0.2)
+        self.assertIn("panel_shape", r.faults); self.assertNotIn("lens_shape", r.faults)
+        self.assert_honest(r, off)
+
+    def test_a_lens_wave_shows_on_the_sensor(self):
+        r, _, off = self.run_with(wave=0.2)
+        self.assertIn("lens_shape", r.faults); self.assertIn("halves_disagree", r.faults)
+        self.assertFalse([n for n, v in r.verdicts.items() if n.startswith("wide.") and v == "pinned"])
+        self.assert_honest(r, off)
+
+    def test_a_drifting_mirror_gain_shows_in_time(self):
+        for warming in (3e-3, 1e-2):
+            r, _, off = self.run_with(warming=warming)
+            self.assertIn("mirror_drift", r.faults)
+            self.assertFalse([n for n, v in r.verdicts.items() if ".T" in n and v == "pinned"])
+            self.assert_honest(r, off)
+
+    def test_steering_no_cubic_follows(self):
+        r, _, _ = self.run_with(steering=0.2e-3)
+        self.assertIn("mirror_shape", r.faults)
+
+    def test_backlash_between_rows_is_named_and_harmless(self):
+        r, mrad, off = self.run_with(backlash=1.2e-3)
+        self.assertIn("platform_backlash", r.faults)
+        self.assertAlmostEqual(r.checks["backlash"][0], 1.2e-3, delta=0.4e-3)
+        self.assertLess(max(mrad), 0.04)
+        self.assert_honest(r, off)
+
+    def test_mirror_axes_off_square_are_absorbed(self):
+        r, mrad, _ = self.run_with(skew=0.02)
+        self.assertEqual(r.faults, [])
+        self.assertLess(max(mrad), 0.04)
+
+    def test_one_sided_bloom_stays_hidden(self):
+        """Nothing in a capture shows it: the lens center takes it. Only a second exposure would."""
+        r, mrad, _ = self.run_with(bloom=0.1)
+        self.assertEqual(r.faults, [])
+        self.assertGreater(min(mrad), 0.05)
 
 
 class Records(unittest.TestCase):
