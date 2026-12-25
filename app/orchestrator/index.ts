@@ -38,6 +38,7 @@ import { motionNode } from "./motion-node.js";
 import { createTeardown } from "./teardown.js";
 import { postToMain } from "./main-link.js";
 import type { MainToInstance } from "../lib/orchestrator/instance-messages.js";
+import { followScanLaps } from "./scan-laps.js";
 import liveViewSession from "@modules/single-capture/session";
 import manageCamerasSession from "@modules/manage-cameras/session";
 import manualControlSession from "@modules/manual-control/session";
@@ -116,6 +117,7 @@ hub.add(manageCamerasSession());
 // graph node before any session's PID edges, so the declared node wins over a
 // synthesized placeholder. The session binds/unbinds the device.
 motionNode();
+followScanLaps(laps => motionNode().setLaps(laps));
 hub.add(controllerSession());
 
 // --- manual-control: manual steering + capture + recording ----------------

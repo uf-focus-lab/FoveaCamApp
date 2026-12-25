@@ -1089,6 +1089,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           if (same(plan.profile, eye.plan.profile)) continue;
           applied = appliedScan(plan, eye.applied.timing, readoutUs(side));
         } else {
+          // The lock may take a refused step back while this plays: the next replan's.
+          const offsetNs = anchorFor(side, plan, 0n);
           const played = await playEye(side, plan, center, { phaseAnchorNs: anchorNs, carryPhase }, eye.plan.profile, editing);
           setRefusal(side, played.refusal);
           if (played.refusal) {
@@ -1097,7 +1099,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           }
           applied = played.applied;
           anchorNs = played.anchorNs;
-          referenceNs = anchorNs - anchorFor(side, plan, 0n);
+          referenceNs = anchorNs - offsetNs;
           eye.previous = {
             plan: eye.plan, applied: eye.applied, center: eye.center,
             referenceNs: eye.referenceNs, anchorNs: eye.anchorNs, keptTurns: eye.keptTurns,
@@ -1275,7 +1277,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           };
           const current = () => phaseWorkers[side] === handle && run?.eyes[side] === eye;
           const worker = createVisionWorker({ pipes: [input], params, meterName: id }, result => {
-            if (!current() || hostNowNs() < gateNs) return;
+            // A step replays the program flown: an edit on its way would be undone.
+            if (!current() || settlesPending > 0 || hostNowNs() < gateNs) return;
             const cost = typeof result.values.cost === "number" ? result.values.cost : null;
             const delta = loop.observe(cost);
             if (delta) {
@@ -1896,6 +1899,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
 
     /** The scan + reader context an offline decode needs next to the pixels. */
     function mirrorLinkMeta(): Serializable {
+      const lapsOf = (eye: 0 | 1) => motionNode().probe()?.lanes[eye].program.laps ?? null;
       const t = triple;
       const A = t ? centerAngles() : null;
       const V = t ? centerVolts() : null;
@@ -1907,6 +1911,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         scan_programs: run ? { L: eyeProgramMetadata("L"), R: eyeProgramMetadata("R") } : null,
         scan_provenance: {
           scope: "applied-at-capture", exact_frame_match: false, captured_at_ns: hostNowNs().toString(),
+          laps: { setting: motionNode().laps, L: lapsOf(0), R: lapsOf(1) },
         },
         decoder_eyes: structuredClone(s.state.decoder_eyes),
         requested_scan_profiles: structuredClone(s.state.scan_profiles),

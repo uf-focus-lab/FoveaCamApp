@@ -43,8 +43,12 @@ struct Frame {
   Protocol::Method method;
   Protocol::Property property;
   uint16_t sequence;
-  // A SEGMENTS request's lane and first segment.
-  std::optional<Packet::SegmentsHeader> segments;
+  // What a SEGMENTS or REPEAT request queues.
+  struct Segments {
+    uint8_t lane;
+    uint32_t first_seq, count;
+  };
+  std::optional<Segments> segments;
 };
 
 // Host time that passes without being asked for.

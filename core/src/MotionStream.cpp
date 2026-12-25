@@ -353,6 +353,10 @@ void Stream::hold(uint8_t eyes) {
   post([eyes](Planner &p) { p.hold(eyes); });
 }
 
+void Stream::setRepeatLaps(bool on) {
+  post([on](Planner &p) { p.repeatLaps = on; });
+}
+
 void Stream::setReadout(const PerCamera &readoutUs) {
   post([readoutUs](Planner &p) { p.setReadout(readoutUs); });
 }

@@ -48,7 +48,7 @@ export function motionStat(
 ): MotionStat {
   const lane = (i: 0 | 1, eye: "L" | "R") => {
     const l = probe.lanes[i];
-    return { state: l.state, depthUs: l.depthUs, minDepthUs: l.minDepthUs, owner: owners[eye] };
+    return { state: l.state, depthUs: l.depthUs, minDepthUs: l.minDepthUs, owner: owners[eye], laps: l.program.kind === "scan" ? l.program.laps : null };
   };
   return {
     lanes: [lane(0, "L"), lane(1, "R")],

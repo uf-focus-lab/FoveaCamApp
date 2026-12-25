@@ -77,6 +77,10 @@ struct Lane {
   volatile bool dropPending = false;
   // P0 of the playing segment; the held pose at rest.
   volatile int16_t holdX = 0, holdY = 0;
+  // Loop-private: one past the last segment ever written, and the first
+  // written since the lane last started from a held pose: those after it were
+  // each admitted behind the one before them.
+  uint32_t written = 0, since = 0;
   // Tick-private: the last sample and the active brake.
   float vx = 0, vy = 0;
   uint64_t brakeStart = 0;
@@ -202,24 +206,30 @@ Snapshot snapshot(const Lane &l) {
 
 } // namespace
 
-FLASHMEM Outcome append(const Packet::SegmentsHeader &header,
-                        const uint8_t *items, uint64_t now) {
-  if (header.lane >= Packet::LANES) return REFUSE(Malformed, "Unknown lane");
-  Lane &l = lanes[header.lane];
-  Slot *ring = rings[header.lane];
+namespace {
+
+// Segments to be queued from `first` on, `start` their first one's start.
+struct Addition {
+  uint8_t lane;
+  uint32_t first;
+  uint16_t count;
+  uint64_t start;
+};
+
+// Whether the lane takes `a` at all; with the pose and join it continues.
+Outcome place(const Addition &a, uint64_t now, Motion::Point16 &p0,
+              Motion::Join &join) {
+  const Lane &l = lanes[a.lane];
+  const Slot *ring = rings[a.lane];
   const Snapshot s = snapshot(l);
   if (s.mode == Mode::Brake || s.dropPending)
     return REFUSE(Busy, "Lane is braking");
-  const uint32_t first = header.first_seq;
-  if (first > s.tail) return REFUSE(Gap, "first_seq is beyond tail_seq");
-  if (first < s.playing) return REFUSE(Late, "Segment already played");
-
-  Motion::Point16 p0;
-  Motion::Join join;
-  if (first > s.playing) {
-    const Slot &previous = ring[(first - 1) % CAPACITY];
+  if (a.first > s.tail) return REFUSE(Gap, "first_seq is beyond tail_seq");
+  if (a.first < s.playing) return REFUSE(Late, "Segment already played");
+  if (a.first > s.playing) {
+    const Slot &previous = ring[(a.first - 1) % CAPACITY];
     const Packet::Segment &segment = previous.segment;
-    if (header.t_start != previous.start + segment.duration_us)
+    if (a.start != previous.start + segment.duration_us)
       return REFUSE(Gap, "t_start does not continue the queue");
     p0 = {segment.p3x, segment.p3y};
     join = Motion::Join::after(shared(segment));
@@ -230,20 +240,15 @@ FLASHMEM Outcome append(const Packet::SegmentsHeader &header,
       return REFUSE(Late, "Replaced segment starts too soon");
     p0 = {s.holdX, s.holdY};
   }
-  if (header.t_start < now + L::SPLICE_LEAD_US)
+  if (a.start < now + L::SPLICE_LEAD_US)
     return REFUSE(Late, "Splice starts too soon");
-  if (first + header.count - s.playing > CAPACITY)
+  if (a.first + a.count - s.playing > CAPACITY)
     return REFUSE(Full, "Lane queue is full");
+  return nullptr;
+}
 
-  Packet::Segment segments[Packet::Segments::MAX_ITEMS];
-  Motion::Segment checked[Packet::Segments::MAX_ITEMS];
-  for (uint8_t i = 0; i < header.count; i++) {
-    std::memcpy(&segments[i], items + i * sizeof(Packet::Segment),
-                sizeof(Packet::Segment));
-    checked[i] = shared(segments[i]);
-  }
-  switch (Motion::checkAll(Guard::limits(header.lane), p0, join, checked,
-                           header.count, nullptr)) {
+Outcome refusal(Motion::Verdict v) {
+  switch (v) {
   case Motion::Verdict::Ok: break;
   case Motion::Verdict::Duration:
     return REFUSE(Malformed, "Zero segment duration");
@@ -253,32 +258,88 @@ FLASHMEM Outcome append(const Packet::SegmentsHeader &header,
     return REFUSE(Acceleration, "Segment exceeds the acceleration cap");
   case Motion::Verdict::Join: return REFUSE(Join, "Velocity step at the join");
   }
+  return nullptr;
+}
 
+// Replaces the queue from `a.first` on by `segment(i)` for each i in order.
+template <class Segments>
+Outcome write(const Addition &a, uint64_t now, const Segments &segment) {
+  Lane &l = lanes[a.lane];
+  Slot *ring = rings[a.lane];
   {
     Irq::Guard masked;
-    if (l.mode == Mode::Brake || l.dropPending || l.playing > first ||
-        (l.playing == first && l.mode == Mode::Play))
+    if (l.mode == Mode::Brake || l.dropPending || l.playing > a.first ||
+        (l.playing == a.first && l.mode == Mode::Play))
       return REFUSE(Late, "Splice reached by playback");
-    l.tail = first;
+    l.tail = a.first;
+    if (l.playing == a.first) l.since = a.first;
   }
-  uint64_t start = header.t_start;
-  for (uint8_t i = 0; i < header.count; i++) {
-    Slot &slot = ring[(first + i) % CAPACITY];
-    slot.segment = segments[i];
+  uint64_t start = a.start;
+  for (uint16_t i = 0; i < a.count; i++) {
+    Slot &slot = ring[(a.first + i) % CAPACITY];
+    slot.segment = segment(i);
     slot.start = start;
-    start += segments[i].duration_us;
+    start += slot.segment.duration_us;
   }
+  if (a.first + a.count > l.written) l.written = a.first + a.count;
   {
     Irq::Guard masked;
     if (l.mode == Mode::Brake || l.dropPending) {
-      Safety::fault(Packet::FaultKind::LateSplice, header.lane, first,
-                    int32_t(header.t_start - now));
+      Safety::fault(Packet::FaultKind::LateSplice, a.lane, a.first,
+                    int32_t(a.start - now));
       return REFUSE(Late, "Splice reached by playback");
     }
-    l.tail = first + header.count;
+    l.tail = a.first + a.count;
   }
-  Capture::resume(laneCameras(header.lane));
+  Capture::resume(laneCameras(a.lane));
   return nullptr;
+}
+
+} // namespace
+
+FLASHMEM Outcome append(const Packet::SegmentsHeader &header,
+                        const uint8_t *items, uint64_t now) {
+  if (header.lane >= Packet::LANES) return REFUSE(Malformed, "Unknown lane");
+  const Addition a{header.lane, header.first_seq, header.count, header.t_start};
+  Motion::Point16 p0;
+  Motion::Join join;
+  if (Outcome refused = place(a, now, p0, join)) return refused;
+  Packet::Segment segments[Packet::Segments::MAX_ITEMS];
+  Motion::Segment checked[Packet::Segments::MAX_ITEMS];
+  for (uint8_t i = 0; i < header.count; i++) {
+    std::memcpy(&segments[i], items + i * sizeof(Packet::Segment),
+                sizeof(Packet::Segment));
+    checked[i] = shared(segments[i]);
+  }
+  if (Outcome refused = refusal(Motion::checkAll(
+          Guard::limits(header.lane), p0, join, checked, header.count, nullptr)))
+    return refused;
+  return write(a, now, [&](uint16_t i) { return segments[i]; });
+}
+
+FLASHMEM Outcome repeat(const Packet::Repeat &r, uint64_t now) {
+  if (r.lane >= Packet::LANES) return REFUSE(Malformed, "Unknown lane");
+  if (!r.count || r.count > L::REPEATS_PER_PACKET || !r.back || r.back > CAPACITY)
+    return REFUSE(Malformed, "Repeat out of bounds");
+  const Lane &l = lanes[r.lane];
+  const Slot *ring = rings[r.lane];
+  const Addition a{r.lane, r.first_seq, r.count, r.t_start};
+  Motion::Point16 p0;
+  Motion::Join join;
+  if (Outcome refused = place(a, now, p0, join)) return refused;
+  // A lane that starts from its held pose starts by SEGMENTS. The slots hold
+  // the last CAPACITY segments written.
+  if (a.first == l.playing || r.back > a.first - l.since || a.first - r.back + CAPACITY < l.written)
+    return REFUSE(Gap, "The repeated segments are gone");
+  // Each was admitted behind the one it follows here (Lane::since), but for
+  // the first.
+  const Packet::Segment first = ring[(a.first - r.back) % CAPACITY].segment;
+  if (Outcome refused = refusal(
+          Motion::check(Guard::limits(r.lane), p0, join, shared(first))))
+    return refused;
+  return write(a, now, [&](uint16_t i) {
+    return ring[(a.first + i - r.back) % CAPACITY].segment;
+  });
 }
 
 Packet::LaneStatus status(uint8_t lane) {
@@ -329,6 +390,7 @@ void reset() {
   Irq::Guard masked;
   for (Lane &l : lanes) {
     l.tail = l.playing;
+    l.since = l.written = l.tail;
     l.mode = Mode::Rest;
     l.dropPending = false;
     l.holdX = l.holdY = 0;

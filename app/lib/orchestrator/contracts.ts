@@ -234,6 +234,8 @@ export type MotionLaneStat = {
   /** Lowest buffer depth since the previous sample; null when idle. */
   minDepthUs: number | null;
   owner: string | null;
+  /** How the scan it flies is sent; null for other motion. */
+  laps: "streamed" | "repeated" | "too long" | null;
 };
 
 /** The motion thread's health, sampled with the serial probe; null while no

@@ -251,6 +251,7 @@ declare module "core/Controller" {
         | "LIFTED_JOIN_STEP_D_PER_MS"
         | "LANE_SEGMENTS"
         | "SEGMENTS_PER_PACKET"
+        | "REPEATS_PER_PACKET"
         | "SPLICE_LEAD_US"
         | "TRIGGER_QUEUE"
         | "TRIGGERS_PER_PACKET"

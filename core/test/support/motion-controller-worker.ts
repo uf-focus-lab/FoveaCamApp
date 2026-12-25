@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Worker playing a protocol 4.4.0 controller that executes SEGMENTS and
+// Worker playing a protocol 4.5.0 controller that executes SEGMENTS and
 // TRIGGERS against its own clock: per-lane queues with the arrival checks,
 // playback, underrun brake, timed triggers with scripted strobes and EXPOSURE
 // reports. The clock may be skewed and replies delayed by random jitter. It
@@ -90,6 +90,8 @@ interface Brake {
 
 interface Lane {
   queue: Seg[];
+  // The last segments queued since the lane was reset, by sequence number.
+  ring: Seg[];
   played: Seg[];
   tail: number;
   holdX: number;
@@ -104,6 +106,7 @@ interface Lane {
 
 const newLane = (): Lane => ({
   queue: [],
+  ring: [],
   played: [],
   tail: 0,
   holdX: 0,
@@ -415,15 +418,45 @@ function snapshot(now: number) {
 
 function reset(l: Lane) {
   l.queue = [];
+  l.ring = [];
   l.brake = null;
   l.holdX = l.holdY = 0;
 }
 
+/** What one segment draws, wherever it starts. */
+type Drawn = Pick<Seg, "dur" | "p1x" | "p1y" | "p2x" | "p2y" | "p3x" | "p3y">;
+
 function segments(p: Packet, now: number) {
-  const lane = p.payload[0];
   const count = p.payload[1];
-  const first = p.payload.readUInt32LE(2);
-  const tStart = Number(p.payload.readBigUInt64LE(6));
+  const valid = count >= 1 && count <= 16 && p.payload.length === 14 + 14 * count;
+  queueSegments(p, now, p.payload[0], valid ? count : 0, p.payload.readUInt32LE(2), Number(p.payload.readBigUInt64LE(6)), (i) => {
+    const o = 14 + i * 14;
+    return {
+      dur: p.payload.readUInt16LE(o),
+      p1x: p.payload.readInt16LE(o + 2),
+      p1y: p.payload.readInt16LE(o + 4),
+      p2x: p.payload.readInt16LE(o + 6),
+      p2y: p.payload.readInt16LE(o + 8),
+      p3x: p.payload.readInt16LE(o + 10),
+      p3y: p.payload.readInt16LE(o + 12),
+    };
+  });
+}
+
+function repeat(p: Packet, now: number) {
+  const lane = p.payload[0];
+  const first = p.payload.readUInt32LE(1);
+  const back = p.payload.readUInt16LE(13);
+  const count = p.payload.readUInt16LE(15);
+  const valid = count <= 256 && back >= 1 && back <= CAPACITY;
+  queueSegments(p, now, lane, valid ? count : 0, first, Number(p.payload.readBigUInt64LE(5)), (i) => {
+    const seq = first + (i % back) - back;
+    const held = lanes[lane].ring[seq % CAPACITY];
+    return held?.seq === seq ? held : null;
+  });
+}
+
+function queueSegments(p: Packet, now: number, lane: number, count: number, first: number, tStart: number, drawn: (i: number) => Drawn | null) {
   const l = lanes[lane];
   const entry = { atUs: now, lane, first, count, tStart, tailBefore: l?.tail ?? 0, status: 0 };
   log.segments.push(entry);
@@ -431,7 +464,7 @@ function segments(p: Packet, now: number) {
     entry.status = code;
     rej(p, code, why);
   };
-  if (!l || count < 1 || count > 16 || p.payload.length !== 14 + 14 * count) return refuse(Status.Malformed, "bad");
+  if (!l || !count) return refuse(Status.Malformed, "bad");
   if (!enabled) return refuse(Status.Disabled, "disabled");
   advance(l, lane, now);
   if (l.brake) return refuse(Status.Busy, "Lane is braking");
@@ -459,20 +492,9 @@ function segments(p: Packet, now: number) {
   let x0 = p0x;
   let y0 = p0y;
   for (let i = 0; i < count; i++) {
-    const o = 14 + i * 14;
-    const s: Seg = {
-      seq: first + i,
-      start: t,
-      dur: p.payload.readUInt16LE(o),
-      p0x: x0,
-      p0y: y0,
-      p1x: p.payload.readInt16LE(o + 2),
-      p1y: p.payload.readInt16LE(o + 4),
-      p2x: p.payload.readInt16LE(o + 6),
-      p2y: p.payload.readInt16LE(o + 8),
-      p3x: p.payload.readInt16LE(o + 10),
-      p3y: p.payload.readInt16LE(o + 12),
-    };
+    const d = drawn(i);
+    if (!d) return refuse(Status.Gap, "The repeated segments are gone");
+    const s: Seg = { ...d, seq: first + i, start: t, p0x: x0, p0y: y0 };
     segs.push(s);
     t += s.dur;
     x0 = s.p3x;
@@ -481,6 +503,7 @@ function segments(p: Packet, now: number) {
   const verdict = check(p0x, p0y, join, segs);
   if (verdict) return refuse(verdict, "check");
   l.queue = l.queue.filter((s) => s.seq < first).concat(segs);
+  for (const s of segs) l.ring[s.seq % CAPACITY] = s;
   l.tail = first + count;
   suspended &= ~(lane === 0 ? 2 : 4);
   const pose = tailPose(l);
@@ -657,7 +680,7 @@ function handle(p: Packet) {
   }
   switch (p.prop) {
     case Prop.VERSION:
-      return ack(p, Buffer.from([4, 4, 0]));
+      return ack(p, Buffer.from([4, 5, 0]));
     case Prop.STATE:
       log.states++;
       return ack(p, snapshot(now));
@@ -676,6 +699,8 @@ function handle(p: Packet) {
     }
     case Prop.SEGMENTS:
       return segments(p, now);
+    case Prop.REPEAT:
+      return repeat(p, now);
     case Prop.TRIGGERS:
       return triggers(p, now);
     case Prop.HALT:

@@ -78,12 +78,12 @@ const next = requests(pty.fd);
 try {
   const incompatible = device.verifyVersion();
   writeSync(pty.fd, ack(Prop.VERSION, next(Prop.VERSION).seq, [3, 4, 0]));
-  await assert.rejects(incompatible, /Flash firmware 4\.4\.0/);
+  await assert.rejects(incompatible, /Flash firmware 4\.5\.0/);
 
   const version = device.verifyVersion();
-  const truncated = Buffer.from([4, 4, 0]);
-  writeSync(pty.fd, Buffer.concat([truncated, ack(Prop.VERSION, next(Prop.VERSION).seq, [4, 4, 0])]));
-  assert.deepEqual(await version, { major: 4, minor: 4, patch: 0 });
+  const truncated = Buffer.from([4, 5, 0]);
+  writeSync(pty.fd, Buffer.concat([truncated, ack(Prop.VERSION, next(Prop.VERSION).seq, [4, 5, 0])]));
+  assert.deepEqual(await version, { major: 4, minor: 5, patch: 0 });
 
   // A duplicate reply finds no request and changes nothing.
   const read = device.state();
@@ -271,8 +271,8 @@ try {
   const next = requests(peer.fd);
   const t0 = performance.now();
   const version = device.verifyVersion();
-  writeSync(peer.fd, ack(Prop.VERSION, next(Prop.VERSION).seq, [4, 4, 0]));
-  assert.deepEqual(await version, { major: 4, minor: 4, patch: 0 });
+  writeSync(peer.fd, ack(Prop.VERSION, next(Prop.VERSION).seq, [4, 5, 0]));
+  assert.deepEqual(await version, { major: 4, minor: 5, patch: 0 });
   assert(performance.now() - t0 < 200, "handshake answered promptly");
   assert(openMs < 500, `open drained within its bound (${openMs.toFixed(0)} ms)`);
   await new Promise((r) => setTimeout(r, 50));

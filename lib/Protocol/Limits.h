@@ -57,6 +57,7 @@ constexpr uint32_t LIFTED_JOIN_STEP_D_PER_MS = LIFTED_ACCELERATION_D_PER_MS2 * T
 // Segments queued per lane.
 constexpr uint16_t LANE_SEGMENTS = 4096;
 constexpr uint8_t SEGMENTS_PER_PACKET = 16;
+constexpr uint16_t REPEATS_PER_PACKET = 256;
 // A SEGMENTS splice must start at least this far after `now`.
 constexpr uint32_t SPLICE_LEAD_US = 200;
 

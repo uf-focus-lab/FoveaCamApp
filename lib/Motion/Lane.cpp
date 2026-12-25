@@ -2590,6 +2590,15 @@ void Lane::knots(uint64_t from, uint64_t until, std::vector<uint64_t> &out) cons
           add(uint64_t(base + knot));
     }
   }
+  // A lap ends where it does: a kink within a shortest segment before would
+  // push its end on, and is crossed as one so close behind a cut is.
+  if (const auto &lap = pieces_.back().lap; lap && !lap->closed && !lap->too_long) {
+    const uint64_t end = lap->from_us + pieces_.back().ref.shape.period();
+    const auto close = [&](uint64_t t) { return t < end && t + config_.fit.min_us > end; };
+    out.erase(std::remove_if(out.begin(), out.end(), close), out.end());
+    if (end > from && end <= until)
+      out.push_back(end);
+  }
   std::sort(out.begin(), out.end());
   // A window's edge is no kink: within a shortest segment of one it would
   // only push that kink's knot out.
@@ -2621,6 +2630,15 @@ Fault Lane::extend(uint64_t until) {
   bool nearest = false;
   for (;;) {
     while (tail_.t_us < until) {
+      if (const uint32_t n = lapSegments()) {
+        const Piece::Lap &lap = *pieces_.back().lap;
+        const uint32_t i = (tail_.next_seq - lap.seq) % n;
+        if (i || config_.lap_segments) {
+          emit(tail_, lap.segments[i]);
+          continue;
+        }
+        pieces_.back().lap.reset();
+      }
       const LanePath path{this};
       primeUntil(double(horizon + lead_us_));
       std::vector<uint64_t> ks;
@@ -2655,14 +2673,12 @@ Fault Lane::extend(uint64_t until) {
           f = Fault::Range;
         }
         Tail cursor = start;
-        for (const Segment &s : out) {
-          history_.push_back({cursor.next_seq, cursor.t_us, cursor.p, cursor.join, s});
-          cursor.t_us += s.duration_us;
-          cursor.p = s.p3();
-          cursor.join = Join::after(s);
-          cursor.next_seq++;
-        }
+        for (const Segment &s : out)
+          emit(cursor, s);
         if (f != Fault::None)
+          break;
+        // A lap begun ends on a knot of its own; one ended is repeated.
+        if (lapped())
           break;
       }
       if (f == Fault::None)
@@ -2692,10 +2708,72 @@ Fault Lane::extend(uint64_t until) {
     }
     // The next call goes on from this tail once it is sent: one the next
     // segment cannot leave is fitted again shorter while it is not.
-    if (first != Fault::None || leaves() || rescues++ >= MAX_RESCUES || !refitting())
+    if (first != Fault::None || lapSegments() || leaves() || rescues++ >= MAX_RESCUES || !refitting())
       return first;
     until = std::max(until, refitUntil_);
   }
+}
+
+void Lane::emit(Tail &at, const Segment &s) {
+  history_.push_back({at.next_seq, at.t_us, at.p, at.join, s});
+  if (auto &lap = pieces_.back().lap; lap && !lap->closed && at.t_us >= lap->from_us)
+    lap->segments.push_back(s);
+  at.t_us += s.duration_us;
+  at.p = s.p3();
+  at.join = Join::after(s);
+  at.next_seq++;
+}
+
+uint32_t Lane::lapSegments() const {
+  const auto &lap = pieces_.back().lap;
+  return lap && lap->closed ? uint32_t(lap->segments.size()) : 0;
+}
+
+void Lane::repeatLaps(uint32_t most) {
+  config_.lap_segments = most;
+  if (!most && !lapSegments())
+    pieces_.back().lap.reset();
+}
+
+bool Lane::lapped() {
+  Piece &p = pieces_.back();
+  if (!config_.lap_segments || !model_ || !config_.scan_turns || !shaped(p.ref) ||
+      p.ref.target.kind == Target::Kind::Track || !p.primed ||
+      tail_.t_us + uint64_t(std::llround(std::min(delay_[0], delay_[1]))) < p.begin_us + p.transfer_us)
+    return false;
+  auto &lap = p.lap;
+  if (lap && (lap->closed || lap->too_long))
+    return false;
+  const uint64_t end = lap ? lap->from_us + p.ref.shape.period() : 0;
+  if (lap && tail_.t_us < end) {
+    if (lap->segments.size() >= config_.lap_segments)
+      *lap = {0, 0, {}, {}, false, true};
+    return false;
+  }
+  // The next lap joins the end of this one as it joined the lap before it,
+  // to the rounding of the pose.
+  constexpr int ROUNDING_D = 2;
+  if (lap && tail_.t_us == end) {
+    const Segment &s = lap->segments.front();
+    const Point16 from = lap->p0;
+    if (std::abs(tail_.p.x - from.x) <= ROUNDING_D && std::abs(tail_.p.y - from.y) <= ROUNDING_D &&
+        check(config_.limits, tail_.p, tail_.join, s) == Verdict::Ok) {
+      lap->closed = true;
+      return true;
+    }
+  }
+  lap = Piece::Lap{tail_.next_seq, tail_.t_us, tail_.p, {}};
+  return true;
+}
+
+void Lane::unlap() {
+  auto &lap = pieces_.back().lap;
+  if (!lap || lap->too_long)
+    return;
+  if (tail_.t_us < lap->from_us)
+    lap.reset();
+  else if (!lap->closed)
+    lap->segments.resize(tail_.next_seq - lap->seq);
 }
 
 bool Lane::leaves() {
@@ -2724,6 +2802,7 @@ bool Lane::refitting() {
   hint_ = refitMaxUs_;
   tail_ = {last.p0, last.join, last.t_us, last.seq};
   history_.pop_back();
+  unlap();
   return true;
 }
 
@@ -2803,6 +2882,11 @@ Replacement Lane::take() {
   r.first_seq = unsent_;
   r.t_start_us = tail_.t_us;
   r.p0 = tail_.p;
+  if (const uint32_t n = lapSegments()) {
+    const uint32_t repeated = pieces_.back().lap->seq + n;
+    r.fresh = repeated > unsent_ ? repeated - unsent_ : 0;
+    r.back = n;
+  }
   auto it = history_.end();
   while (it != history_.begin() && std::prev(it)->seq >= unsent_)
     --it;
@@ -2825,6 +2909,7 @@ Fault Lane::splice(uint64_t now, uint32_t lead, uint64_t &at) {
     tail_ = {it->p0, it->join, it->t_us, it->seq};
     history_.erase(it, history_.end());
     unsent_ = std::min(unsent_, tail_.next_seq);
+    unlap();
     at = tail_.t_us;
     return Fault::None;
   }

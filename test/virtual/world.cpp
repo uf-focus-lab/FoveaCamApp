@@ -353,8 +353,14 @@ Fate World::judge(bool toController, const std::vector<uint8_t> &frame) {
       const Protocol::RawPacket packet(rx.data(), rx.len());
       const auto header = packet.header();
       Frame f{toController, now_, Protocol::method(header.header), Protocol::property(header.header), header.sequence, {}};
-      if (f.method == Protocol::SET && f.property == Protocol::SEGMENTS && packet.dataSize() >= sizeof(Packet::SegmentsHeader))
-        std::memcpy(&f.segments.emplace(), packet.data(), sizeof(Packet::SegmentsHeader));
+      if (f.method == Protocol::SET && f.property == Protocol::SEGMENTS && packet.dataSize() >= sizeof(Packet::SegmentsHeader)) {
+        Packet::SegmentsHeader head;
+        std::memcpy(&head, packet.data(), sizeof head);
+        f.segments = {head.lane, head.first_seq, head.count};
+      }
+      Packet::Repeat repeat;
+      if (f.method == Protocol::SET && f.property == Protocol::REPEAT && packet.payload(repeat))
+        f.segments = {repeat.lane, repeat.first_seq, repeat.count};
       return relay(f);
     }
   return Fate::Pass;

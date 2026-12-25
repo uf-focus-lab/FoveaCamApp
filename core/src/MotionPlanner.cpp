@@ -170,9 +170,9 @@ void Stream::Planner::warmRecalibrated() {
 }
 
 uint32_t Stream::Planner::depth(int e) const {
-  return lanes[e].program.kind == Program::Kind::Scan && !touring
-             ? s.options_.periodicDepthUs
-             : s.options_.trackedDepthUs;
+  if (lanes[e].program.kind != Program::Kind::Scan || touring)
+    return s.options_.trackedDepthUs;
+  return lanes[e].lane->lapSegments() ? s.options_.repeatedDepthUs : s.options_.periodicDepthUs;
 }
 
 void Stream::Planner::drawnPast(int64_t start, double costUs) {

@@ -86,7 +86,7 @@ void brakedBeforeDrop(size_t fromWrite, uint64_t drop) {
 
 void handshake() {
   const auto version = as<Packet::Version>(await(get(Protocol::VERSION)));
-  CHECK(version.major == 4 && version.minor == 4 && version.patch == 0);
+  CHECK(version.major == 4 && version.minor == 5 && version.patch == 0);
   const auto s = state();
   CHECK(!s.enabled && s.bias == L::NEUTRAL_BIAS &&
         s.profile == uint8_t(Packet::Profile::Baseline) &&

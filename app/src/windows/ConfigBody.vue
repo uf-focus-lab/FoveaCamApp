@@ -105,6 +105,7 @@ const projection_auto_close = await useConfigRef("projection_auto_close");
 // Profiler node-graph hover-card behavior. Same doc key the profiler window
 // reads live over the shared config doc.
 const profiler_hover_card = await useConfigRef("profiler_hover_card");
+const scan_laps = await useConfigRef("scan_laps");
 // The packaged app looks for a newer release on GitHub daily.
 const update_check = await useConfigRef("update_check");
 const anaglyphCardList = computed(() => anaglyphCards(anaglyph_style.value));
@@ -710,6 +711,16 @@ onMounted(() => {
           <select v-model="profiler_hover_card">
             <option value="follow">Follow cursor</option>
             <option value="corner">Snap to corner</option>
+          </select>
+        </span>
+      </label>
+
+      <label class="row" title="Streamed: the app sends every lap of a settled scan. Repeated: the controller repeats one. Applies live, at the end of a lap.">
+        <span class="label">Settled scans</span>
+        <span class="field">
+          <select v-model="scan_laps">
+            <option value="streamed">Streamed</option>
+            <option value="repeated">Repeated</option>
           </select>
         </span>
       </label>

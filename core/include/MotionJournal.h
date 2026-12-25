@@ -30,6 +30,9 @@ struct SegmentPacket {
   uint64_t replacement = 0;
   // Send order on its lane.
   uint64_t sent = 0;
+  // Nonzero: each segment repeats the one this many before it, and the packet
+  // says only that.
+  uint32_t back = 0;
 
   uint32_t lastSeq() const { return firstSeq + uint32_t(segments.size()) - 1; }
   uint64_t endUs() const;

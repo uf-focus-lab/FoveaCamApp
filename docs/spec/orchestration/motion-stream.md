@@ -48,6 +48,36 @@ busy with. A planner that is stuck, or in one long cycle, cannot say so: when th
 brake on empty queues 150 ms or more after it last served them, the link's
 thread reports `plannerSilent` with the length of that silence. The controller drops the drivers after a 3 s lease on its own.
 
+## Laps of a settled scan {#laps}
+
+A scan on a still target draws the same lap every period. **Once the lane has
+landed on it, and if `laps` is "repeated", one whole lap is cut at the period,
+and from then on the lane repeats that lap to the bit** (`Lane::lapSegments`); the controller is sent
+REPEAT requests of segments it still holds. Anything planned anew ends the
+laps, and the next ones begin a period after its landing: a drag streams, and
+a settled scan costs a few packets a second.
+
+- **`laps` is "streamed" unless asked**: every lap is then sent as it is drawn.
+  The app's Settings choose it (`scan_laps`), and `setLaps` changes it live: a
+  repeating lane goes on from the end of a lap, a streaming one begins with the
+  next whole lap, and the queue never runs dry in between. Probe
+  `program.laps` tells what a lane does; the profiler shows it, and MirrorLink's
+  captures and recordings keep it with the setting (`scan_provenance.laps`).
+- **The controller plays only the laps it was granted.** Only the planner's
+  service grants them, 0.75 to 1 s ahead (`repeatedDepthUs`). A planner stalled
+  for less disturbs nothing; past that the lane brakes as on any queue that ran
+  dry, and starts again when the planner does. The link's keep-alives renew the
+  lease but grant no laps.
+- A lap is made of ordinary segments with their own sequence numbers and times.
+  Replies, losses, replacements, the journal, exposures and records treat them
+  as such.
+- A scan is sent lap by lap as it is flown when a lap takes more segments than
+  the ring holds (probe `program.laps`: "too long"), when its caps cannot
+  follow it, so no lap is drawn as the last, or without a mirror record.
+  Tours and scans on tracks are streamed.
+- Repeating exposures are queued as far ahead as the laps are granted, or as
+  [the trigger queue](#trigger-horizon) allows.
+
 ## A scan's phase {#anchors}
 
 The controller's clock keeps a scan's phase. **While any eye scans, scans
@@ -82,10 +112,13 @@ underruns within 2 s of one another on a full reserve, end the tour with a
 
 ## Windows ahead {#trigger-horizon}
 
-The windows of repeating exposures are queued as far ahead as the motion is
-planned, at least 100 ms (`triggerHorizonUs` in `probe()`). A planner stalled
-for longer loses those that open meanwhile: one `windowsMissed` fault a stall,
-with their number.
+**The trigger horizon is the queue divided by the window rate, at most 1 s**:
+the windows of repeating exposures are queued as far ahead as the motion is
+planned, and together fill at most three quarters of the controller's 256
+triggers, shared evenly. Two requests at 50 Hz reach the full second, 64 of
+them 60 ms. `probe()` tells the shortest as `triggerHorizonUs`. A planner
+stalled for longer loses the windows that open meanwhile: one `windowsMissed`
+fault a stall, with their number.
 
 ## Virtual time {#virtual-time}
 
@@ -104,8 +137,9 @@ be at rest within 100 ms and the driver rail off within the lease.
 
 What a virtual run cannot show: the operating system's scheduling, thread
 races, USB timing, partial reads and unplugging, real planning cost, N-API, and
-the analog mirror. `READ_US` sets the cost of a clock read,
-`DRIFT_PPM` how much faster the controller's clock runs.
+the analog mirror. `READ_US` sets the cost of a clock read, `DRIFT_PPM` how much
+faster the controller's clock runs, `SCANS=repeated` has the
+controller repeat settled scans in every scenario.
 
 ## Rules worth a second look {#open-rules}
 

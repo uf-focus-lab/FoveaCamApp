@@ -35,6 +35,7 @@ struct RigOptions {
   const Motion::EyeModel (&eyes)[2] = S23_EYES;
   double rangeVolts = 100;
   Costs costs = {};
+  Motion::Stream::Options stream = {};
 };
 
 class Rig {

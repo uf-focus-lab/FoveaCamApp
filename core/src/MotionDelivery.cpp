@@ -12,21 +12,21 @@
 namespace Motion {
 
 void Stream::Delivery::segments(int lane, SegmentPacket out) const {
-  Packet::SegmentsHeader head{};
-  head.lane = uint8_t(lane);
-  head.count = uint8_t(out.segments.size());
-  head.first_seq = out.firstSeq;
-  head.t_start = out.tStart;
-  static_assert(sizeof(Packet::Segment) == sizeof(Segment));
   const int64_t sent = host.nowNs();
-  auto packet = std::make_shared<SegmentPacket>(std::move(out));
-  link->segments(head, reinterpret_cast<const Packet::Segment *>(packet->segments.data()),
-                 [inbox = inbox, lane, packet, sent, &host = host](Controller::Result<Packet::SegmentsAck> &&r) {
-                   const int64_t received = host.nowNs();
-                   inbox->post([r = std::move(r), lane, packet, sent, received](Planner &p) {
-                     p.onSegments(lane, *packet, r, sent, received);
-                   });
-                 });
+  const auto packet = std::make_shared<SegmentPacket>(std::move(out));
+  auto done = [inbox = inbox, lane, packet, sent, &host = host](Controller::Result<Packet::SegmentsAck> &&r) {
+    const int64_t received = host.nowNs();
+    inbox->post([r = std::move(r), lane, packet, sent, received](Planner &p) {
+      p.onSegments(lane, *packet, r, sent, received);
+    });
+  };
+  if (packet->back)
+    return link->repeat({{}, uint8_t(lane), packet->firstSeq, packet->tStart, uint16_t(packet->back),
+                         uint16_t(packet->segments.size())},
+                        std::move(done));
+  static_assert(sizeof(Packet::Segment) == sizeof(Segment));
+  link->segments({uint8_t(lane), uint8_t(packet->segments.size()), packet->firstSeq, packet->tStart},
+                 reinterpret_cast<const Packet::Segment *>(packet->segments.data()), std::move(done));
 }
 
 void Stream::Delivery::triggers(uint32_t firstId, const std::vector<Trigger> &chunk, bool resent) const {

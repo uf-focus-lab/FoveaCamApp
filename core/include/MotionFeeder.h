@@ -66,7 +66,8 @@ struct Depth {
 class LaneQueue {
 public:
   // Cuts `motion` into packets, each with the part of `mirror` it draws,
-  // `mirrorLeadUs` behind its command; `head` when it replaces.
+  // `mirrorLeadUs` behind its command; `head` when it replaces. What repeats
+  // segments the controller still holds goes as a repeat of them.
   void add(const Replacement &motion, bool head, uint64_t mirrorLeadUs,
            const std::vector<MirrorSample> &mirror);
   // Packets sent before that go again, ahead of all others.
@@ -103,6 +104,9 @@ private:
   uint64_t headReplacement_ = 0, replacements_ = 0;
   uint32_t playing_ = 0, tail_ = 0, room_ = Protocol::Limits::LANE_SEGMENTS;
   uint64_t sends_ = 0, sentEndUs_ = 0;
+  // One past the last segment queued since the lane started: the controller's
+  // ring keeps the last LANE_SEGMENTS written.
+  uint32_t written_ = 0;
 };
 
 } // namespace Motion

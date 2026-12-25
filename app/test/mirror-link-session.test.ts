@@ -76,6 +76,7 @@ const ctl = vi.hoisted(() => ({
     links: [] as Array<{ camera: string; sink: string; unlinked: boolean }>,
     /** Holds the planner's search; null finds at once. */
     searching: null as Promise<void> | null,
+    playing: null as Promise<void> | null,
     /** The amplitude flown, of the one asked; null keeps the fake planner's. */
     reach: null as number | null,
     /** A planner refusal code for the next scan calls (thrown synchronously). */
@@ -147,7 +148,8 @@ vi.mock("@orchestrator/motion-node", () => {
         ...fakeTiming(flown ? { ...program, fastest: { periodUs: flown } } : program),
         ...(m.reach !== null && { reach: m.reach }),
       };
-      return { left: eye === "R" ? null : timing, right: eye === "L" ? null : timing, phaseAnchorNs: call.phaseAnchorNs };
+      const drawn = { left: eye === "R" ? null : timing, right: eye === "L" ? null : timing, phaseAnchorNs: call.phaseAnchorNs };
+      return m.playing ? m.playing.then(() => drawn) : drawn;
     },
     expose: (req: Omit<ExposeCall, "id">) => {
       const id = m.nextRequest++;
@@ -180,6 +182,8 @@ vi.mock("@orchestrator/motion-node", () => {
     motionNode: () => ({
       get bound() { return ctl.controller; },
       actuationPermitted: ctl.permitted,
+      laps: "streamed",
+      probe: () => null,
       acquire: () => {
         m.acquired++;
         return lease;
@@ -511,7 +515,7 @@ async function harness(
   ctl.controller = { connected: true, serialNumber: opts.controllerSerial };
   ctl.hostNs = 1_000_000_000n;
   Object.assign(ctl.motion, {
-    follows: [], refuseFollow: false, scans: [], exposes: [], cancelled: [], calibrations: 0, links: [], searching: null, reach: null, refuse: null, flies: null, readouts: [],
+    follows: [], refuseFollow: false, scans: [], exposes: [], cancelled: [], calibrations: 0, links: [], searching: null, playing: null, reach: null, refuse: null, flies: null, readouts: [],
     exposureCbs: [], faultCbs: [], acquired: 0, released: 0, nextRequest: 1,
   });
   ctl.captureSnapshot = null;
@@ -1031,6 +1035,37 @@ describe("streamed scans", () => {
     expect(ctl.started.filter(id => id.includes("/raster-stack/"))).toHaveLength(2);
     expect(moved.phaseAnchorNs - before.phaseAnchorNs).toBe(BigInt(h.tele.snake_feedback.L.offsetUs * 1000));
     expect(moved.phaseAnchorNs).not.toBe(before.phaseAnchorNs);
+  });
+
+  it("optical lock waits out an edit and steps from its phase", async () => {
+    const h = await harness({ maxFps: 500, configureCameras: fastFoveas, state: { scan_mode: "zigzag", zigzag_rows: 16, zigzag_batch_rows: 4,
+      zigzag_row_duration_us: 4000, zigzag_row_blank_us: 1000, zigzag_flyback_blank_us: 20_000,
+      snake_lock: { L: true, R: false } } });
+    await h.call("startScan");
+    await settle(30);
+    await h.tick(800);
+    const sample = () => ctl.workers.filter(w => w.init.meterName === "snake-phase/L").at(-1)!.result!({ kind: "result", frames: [], values: { cost: -1 } });
+    const before = h.lastScan("L")!;
+    let play!: () => void;
+    ctl.motion.playing = new Promise(resolve => { play = resolve; });
+    h.client.emit(topic.setState("mirror-link"), { key: "zigzag_phase", value: 1 });
+    await vi.advanceTimersByTimeAsync(200);
+    await settle(30);
+    const edited = h.lastScan("L")!;
+    expect(edited.phaseAnchorNs).not.toBe(before.phaseAnchorNs);
+    await h.tick(800);
+    sample();
+    await settle();
+    expect(h.lastScan("L")).toBe(edited);
+    ctl.motion.playing = null;
+    play();
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle(30);
+    await h.tick(800);
+    sample();
+    await settle();
+    expect(h.tele.snake_feedback.L.offsetUs).not.toBe(0);
+    expect(h.lastScan("L")!.phaseAnchorNs - edited.phaseAnchorNs).toBe(BigInt(h.tele.snake_feedback.L.offsetUs * 1000));
   });
 
   it("counts exposure records and warns once when none confirm for ten periods", async () => {

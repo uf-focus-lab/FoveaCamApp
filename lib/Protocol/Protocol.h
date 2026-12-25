@@ -46,6 +46,7 @@ typedef enum Method : uint8_t {
   X(STORE, 0x0B)                                                               \
   X(BIND, 0x0C)                                                                \
   X(DIAG, 0x0D)                                                                \
+  X(REPEAT, 0x0E)                                                              \
   X(LOG, 0x0F)
 
 typedef enum Property : uint8_t {

@@ -82,6 +82,16 @@ uint32_t microsOf(const Napi::Value &v, const char *key) {
   return wholeMicros(number(v, key), key);
 }
 
+// Whether `v`, a Laps, has settled scans repeated; `fallback` if it is not given.
+bool repeats(const Napi::Value &v, std::optional<bool> fallback) {
+  if (v.IsUndefined() && fallback)
+    return *fallback;
+  const std::string laps = v.IsString() ? v.As<String>().Utf8Value() : "";
+  if (laps != "streamed" && laps != "repeated")
+    fail("laps must be \"streamed\" or \"repeated\"");
+  return laps == "repeated";
+}
+
 int64_t nanos(const Napi::Value &v, const char *what) {
   if (v.IsBigInt()) {
     bool lossless = true;
@@ -708,6 +718,8 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
     auto program = Object::New(env);
     program.Set("kind", String::New(env, l.program));
     program.Set("revision", Number::New(env, double(l.revision)));
+    program.Set("laps", String::New(env, l.laps));
+    program.Set("lapSegments", Number::New(env, l.lapSegments));
     program.Set("commandPeakVolts", point(env, l.commandPeakVolts.x, l.commandPeakVolts.y));
     program.Set("timing", l.timing ? Napi::Value(encodeTiming(env, *l.timing)) : env.Null());
     lo.Set("program", program);
@@ -829,6 +841,7 @@ public:
                                INSTANCE_METHOD(MotionObject, cancelExposure),
                                INSTANCE_METHOD(MotionObject, halt),
                                INSTANCE_METHOD(MotionObject, hold),
+                               INSTANCE_METHOD(MotionObject, setLaps),
                                INSTANCE_METHOD(MotionObject, setReadout),
                                INSTANCE_METHOD(MotionObject, linkTrack),
                                INSTANCE_METHOD(MotionObject, linkSetpoint),
@@ -861,6 +874,8 @@ public:
         const auto o = info[1].As<Object>();
         options.leadUs = micros(o, "leadUs", options.leadUs);
         options.trackedDepthUs = micros(o, "trackedDepthUs", options.trackedDepthUs);
+        options.repeatedDepthUs = micros(o, "repeatedDepthUs", options.repeatedDepthUs);
+        options.repeatLaps = repeats(o.Get("laps"), options.repeatLaps);
         options.periodicDepthUs = micros(o, "periodicDepthUs", options.periodicDepthUs);
         options.reserveUs = micros(o, "reserveUs", options.reserveUs);
       }
@@ -1251,6 +1266,15 @@ private:
       return env.Undefined();
     }
     JS_EXCEPT(env.Undefined())
+  }
+
+  FN(setLaps) {
+    auto env = info.Env();
+    try {
+      stream().setRepeatLaps(repeats(info[0], {}));
+    }
+    JS_EXCEPT(env.Undefined())
+    return env.Undefined();
   }
 
   FN(setReadout) {

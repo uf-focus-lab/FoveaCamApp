@@ -20,12 +20,14 @@
 // A lane that runs out of segments at rest holds its pose. One that runs out
 // while moving brakes and reports an underrun: at the acceleration cap in the
 // baseline profile, with the guard's shaped brake in the lifted one. Every
-// brake drops the lane's queue.
+// brake drops the lane's queue. What a REPEAT queues is no exception: a scan
+// goes on as far as the host has repeated it.
 namespace Motion {
 
 // Loop side.
 Outcome append(const Packet::SegmentsHeader &header, const uint8_t *items,
                uint64_t now);
+Outcome repeat(const Packet::Repeat &request, uint64_t now);
 Packet::LaneStatus status(uint8_t lane);
 // Brakes both lanes from the last written pose and drops their queues.
 void halt();
