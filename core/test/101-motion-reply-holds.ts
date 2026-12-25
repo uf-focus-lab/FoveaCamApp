@@ -54,7 +54,7 @@ try {
     { id: 2, eye: "L", target: at(0, 0), shape: { kind: "ring", periodUs: CODE_US, ampRad: 0.3 }, dwellUs: CODE_US, ...clock },
     { id: 3, eye: "R", target: at(1, 0), shape: { kind: "ring", periodUs: CODE_US, ampRad: 0.2 }, dwellUs: CODE_US, ...clock },
   ];
-  m.visits(list, { repeat: true });
+  await m.visits(list, { repeat: true });
   await sleep(500);
   await fake.resetDepth();
   const p0 = m.probe();
@@ -81,7 +81,7 @@ try {
   assert.equal(q.lanes.reduce((n, l) => n + l.underruns, 0), 0, summary);
   assert.ok(shallowest >= MARGIN_US, summary);
   assert.ok(replyMax >= HOLD_MS[1] * 1000 * 0.6, summary);
-  m.visits([]);
+  await m.visits([]);
   await sleep(200);
 } finally {
   m.close();

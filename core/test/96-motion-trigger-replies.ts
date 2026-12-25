@@ -37,9 +37,9 @@ const OVERLAP = 18, MALFORMED = 1, LATE = 6;
 
 // An empty list between them: a list on its own would take over behind the
 // planned visits, which withdraws no trigger.
-const restart = (list: Visit[]) => {
-  m.visits([]);
-  m.visits(list, { repeat: true });
+const restart = async (list: Visit[]) => {
+  await m.visits([]);
+  await m.visits(list, { repeat: true });
 };
 
 const fake = await MotionController.start({ ackJitterUs: 12_000 });
@@ -68,7 +68,7 @@ try {
       { id: 2 * k, eye: "L", cameras: ["L"], target: at(1 + step, 1), settleUs: 0, dwellUs: PULSE_US, pulseUs: PULSE_US },
       { id: 2 * k + 1, eye: "R", cameras: ["R"], target: at(-1, 1 + step), settleUs: 0, dwellUs: PULSE_US, pulseUs: PULSE_US },
     ];
-    restart(list);
+    await restart(list);
     await sleep(15 + ((k * 13) % 30));
   }
   const origin = steadyNowNs();
@@ -79,7 +79,7 @@ try {
       { id: 1000 + 2 * k, eye: "L", target: at(1, 0), shape: { kind: "ring", periodUs: CODE_US, ampRad: 0.3 }, dwellUs: CODE_US, ...clock },
       { id: 1001 + 2 * k, eye: "R", target: at(-1, 0.1), shape: { kind: "raster", rows: 1, rowUs: CODE_US, blankUs: 0, flybackUs: 8000, ampXRad: 0.3, ampYRad: 0, axisRad: tilt }, fastest: true, dwellUs: CODE_US, ...clock },
     ];
-    restart(list);
+    await restart(list);
     await sleep(250 + ((k * 13) % 30));
   }
   let seed = 5;
@@ -90,12 +90,12 @@ try {
       { id: 2001 + 3 * k, eye: "L", target: at(0, 0), shape: { kind: "ring", periodUs: CODE_US, ampRad: 0.3 }, dwellUs: CODE_US, ...clock },
       { id: 2002 + 3 * k, eye: "R", target: at(1, 0), shape: { kind: "ring", periodUs: CODE_US, ampRad: 0.2 }, dwellUs: CODE_US, ...clock },
     ];
-    restart(list);
+    await restart(list);
     await sleep(6 * random());
     await fake.stallLoop(15 + 15 * random());
     await sleep(200);
   }
-  m.visits([]);
+  await m.visits([]);
   await sleep(300);
   const counts: Record<string, number> = {};
   for (const r of records) counts[r.status] = (counts[r.status] ?? 0) + 1;

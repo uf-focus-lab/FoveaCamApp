@@ -9,7 +9,7 @@
 #include <opencv2/imgproc.hpp>
 
 #include <arv.h>
-#include <HostClock.h>
+#include <SteadyTime.h>
 #include <Codec/Packed12.h>
 #include <opencv2/opencv.hpp>
 

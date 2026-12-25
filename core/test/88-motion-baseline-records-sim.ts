@@ -90,7 +90,7 @@ try {
       stage = `${name}: tour`;
       const hops = [[0, 0], [2, 0], [0, 2], [-2, 0], [0, -2]];
       let id = 0;
-      m.visits(
+      await m.visits(
         hops.flatMap(([dx, dy]) => EYES.map((eye) => ({
           id: id++, eye, cameras: [eye], settleUs: 0, dwellUs: 2000,
           target: { volts: { x: C[eye].x + (eye === "R" && C === RIG ? -dx : -Math.abs(dx)), y: C[eye].y + dy } },
@@ -147,11 +147,11 @@ try {
       for (let rep = 0; rep < 4; rep++) {
         stage = `${name}: ring`;
         const anchor = nowNs() + 20_000_000n;
-        for (const e of EYES) m.scan(e, { shape: ring, center: { volts: inward(e, 2) } }, { phaseAnchorNs: anchor });
+        for (const e of EYES) await m.scan(e, { shape: ring, center: { volts: inward(e, 2) } }, { phaseAnchorNs: anchor });
         await sleep(250);
         stage = `${name}: ring step`;
         for (const e of EYES)
-          m.scan(e, rep % 2
+          await m.scan(e, rep % 2
             ? { shape: ring, center: { volts: inward(e, 1.5) } }
             : { shape: { ...ring, ampRad: 1.5 }, center: { volts: inward(e, 2) } }, { phaseAnchorNs: anchor });
         await sleep(150);
@@ -159,7 +159,7 @@ try {
         home();
         await sleep(200);
       }
-      m.visits([]);
+      await m.visits([]);
       const own = faults.slice(from);
       assert.deepEqual(own.map((f) => `${f.source}/${f.kind}/${f.lane ?? "-"} @ ${f.stage}`), [], name);
       report.push(`${name}: no faults`);

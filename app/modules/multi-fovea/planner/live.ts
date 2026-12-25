@@ -678,12 +678,13 @@ export class RollingSession {
           this.tourDue = true;
           return;
         }
-        if (visits.length) plan.lease.visits(visits, options);
+        if (visits.length) await plan.lease.visits(visits, options);
         else plan.lease.halt();
         this.sentJumps = jumps;
         break;
       } catch (error) {
         const name = refusalName(error);
+        if (name === "Superseded") return;
         const at = (error as { index?: unknown } | null)?.index;
         const entry = typeof at === "number" ? entries[at] : undefined;
         if (!entry) {

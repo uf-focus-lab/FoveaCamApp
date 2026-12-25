@@ -61,7 +61,7 @@
 
 #include <napi.h>
 
-#include <HostClock.h>
+#include <SteadyTime.h>
 
 namespace Arv {
 

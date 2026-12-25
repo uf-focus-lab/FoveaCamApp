@@ -96,7 +96,7 @@ try {
           visits.push({ id: visits.length, eye, cameras: [eye], target: { volts: TARGETS[eye][k] }, shape, dwellUs: CODE_US, pulseUs: CODE_US, ...extra });
       const before = m.probe();
       const from = exposures.length;
-      m.visits(visits, { repeat: true });
+      await m.visits(visits, { repeat: true });
       await sleep(RUN_MS);
       m.follow("L", { volts: TARGETS.L[2] });
       m.follow("R", { volts: TARGETS.R[2] });

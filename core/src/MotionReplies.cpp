@@ -1,0 +1,324 @@
+// ------------------------------------------------------
+// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+// This source code is licensed under the MIT license.
+// You may find the full license in project root directory.
+// -------------------------------------------------------
+#include "MotionPlanner.h"
+
+#include <cstdio>
+
+#include <Protocol/Names.h>
+
+#include "utils/debug.h"
+
+namespace Motion {
+
+namespace {
+
+constexpr int64_t STATE_PERIOD_NS = 50'000'000;
+constexpr int64_t STATE_RETRY_NS = 2'000'000;
+
+} // namespace
+
+void Stream::Planner::sendHalt() {
+  haltInFlight = true;
+  delivery.halt();
+}
+
+void Stream::Planner::pollState(int64_t host) {
+  if (stateInFlight || hostStale)
+    return;
+  const bool due = host - lastStateSentNs >= STATE_PERIOD_NS ||
+                   (stateWanted && host - lastStateSentNs >= STATE_RETRY_NS);
+  if (!due)
+    return;
+  stateInFlight = true;
+  stateWanted = false;
+  lastStateSentNs = host;
+  delivery.state(host);
+}
+
+void Stream::Planner::onStateReply(const std::optional<Packet::State> &st, int64_t asked, int64_t received) {
+  stateInFlight = false;
+  count(&Metrics::statePackets);
+  if (!st)
+    return;
+  s.clock_.add(asked, received, st->now);
+  onState(*st, asked, received, false);
+}
+
+void Stream::Planner::onTriggers(uint32_t firstId, const std::vector<Trigger> &chunk, bool resent,
+                                 const Controller::Result<Packet::TriggersAck> &r, int64_t sent,
+                                 int64_t received) {
+  if (r.ok())
+    s.clock_.add(sent, received, r.ack.now);
+  triggers.replied(firstId, chunk, r.response, r.ack.tail_id, resent);
+}
+
+void Stream::Planner::onSegments(int e, const SegmentPacket &out, const Controller::Result<Packet::SegmentsAck> &r,
+                int64_t sent, int64_t received) {
+  LaneCtl &l = lanes[e];
+  const Controller::Response &res = r.response;
+  l.queue.answered(out);
+  reserve.replied(sent, received);
+  const LaneRepair::Reply reply = l.repair.reply(
+      out, res, sent, received, l.resync, l.snapshot && spliceLeadUs < MAX_LEAD_US, l.queue.sends());
+  if (r.ok())
+    s.clock_.add(sent, received, r.ack.now);
+  switch (reply.verdict) {
+  case LaneRepair::Verdict::Taken:
+    if (!reply.held.empty()) {
+      reserve.replied(l.repair.lostSentNs(), received);
+      if (reply.held.front().head)
+        l.snapshot.reset();
+    }
+    for (const SegmentPacket &held : reply.held)
+      s.journal_->record(e, held);
+    s.journal_->record(e, out);
+    l.queue.reported(r.ack.playing_seq, r.ack.tail_seq, r.ack.free);
+    if (out.head) {
+      l.snapshot.reset();
+      spliceLeadUs = s.options_.leadUs;
+    }
+    return;
+  case LaneRepair::Verdict::Unknown:
+    stateWanted = true;
+    return;
+  case LaneRepair::Verdict::Moot:
+    return;
+  case LaneRepair::Verdict::Retry:
+    takeBack(e, out.tStart);
+    doubleLead();
+    return;
+  case LaneRepair::Verdict::Restart:
+    break;
+  }
+  if (reply.orphan)
+    return markResync(e, "continuation of a refused head");
+  if (res.failure != Failure::Rejected)
+    return markResync(e, refusal(res));
+  if (l.repair.hopeless())
+    l.program = {};
+  if (res.status != Status::Late && res.status != Status::Busy &&
+      res.status != Status::Disabled && res.status != Status::Gap)
+    fault("refused", e, refusal(res), int32_t(res.status), out.firstSeq);
+  std::string why = refusal(res);
+  if (res.status == Status::Late) {
+    char timing[160];
+    std::snprintf(timing, sizeof timing, " (a %s for %.0f us after it was sent, answered after %lld us, planned in %.0f us, %s)",
+                  out.head ? "head" : "continuation", double(out.tStart) - s.clock_.toController(sent),
+                  (long long)((received - sent) / 1000), planning.lastUs, l.snapshot ? "retryable" : "not retryable");
+    why += timing;
+  }
+  markResync(e, why);
+  if (touring && out.head && res.status == Status::Late && spliceLeadUs >= MAX_LEAD_US)
+    cannotMeetLead(planning.lastUs);
+}
+
+void Stream::Planner::onHalt(const Controller::Result<Packet::HaltAck> &r, int64_t sent, int64_t received) {
+  if (!r.ok() && r.response.failure == Failure::Lost)
+    return sendHalt();
+  haltInFlight = false;
+  if (!r.ok()) {
+    fault("halt", -1, refusal(r.response));
+    if (!started)
+      started = true;
+    return;
+  }
+  s.clock_.add(sent, received, r.ack.now);
+  started = true;
+  triggers.halted(r.ack.tail_id);
+  for (int e = 0; e < 2; e++) {
+    LaneCtl &l = lanes[e];
+    l.queue.halted(r.ack.tail_seq[e]);
+    l.snapshot.reset();
+    l.prefix.reset();
+    l.rest = Point16{r.ack.x[e], r.ack.y[e]};
+    l.brake.reset();
+    endWithBrake(e, r.ack.now, *l.rest, false);
+    l.resync = true;
+    l.halted = true;
+    l.resyncSinceNs = received;
+  }
+  stateWanted = true;
+}
+
+void Stream::Planner::endWithBrake(int e, uint64_t t0, Point16 rest, bool hold) {
+  Journal::BrakeRule rule;
+  rule.rangeD = lanes[e].lane->config().limits.range_d;
+  rule.hold = hold;
+  if (profile == Profile::Lifted)
+    for (int k = 0; k < 2; k++) {
+      const Mirror::Plant &plant = calibration.plants[size_t(Profile::Lifted)][e][k];
+      rule.halfUs[k] = Mirror::shapedBrake(plant.resonance_hz, plant.q).half_us;
+    }
+  std::optional<Journal::Braked> braked = s.journal_->braked(e, t0, rest, rule);
+  if (!braked)
+    return;
+  auto &w = lanes[e].written;
+  while (!w.empty() && w.back().tUs >= braked->keptUs)
+    w.pop_back();
+  for (const SentSegment &g : braked->path)
+    if (g.tUs >= braked->keptUs)
+      w.push_back(g);
+  const Vec2 lag = lagOf(e);
+  const bool judged = forwarded(e);
+  const uint64_t changes = judged ? t0 : t0 + uint64_t(std::max(0.0, std::min(lag.x, lag.y)));
+  double tail = std::max(0.0, std::max(lag.x, lag.y)) * (judged ? 4 : 1);
+  if (lanes[e].lane->modelled())
+    for (const Mirror::Plant &a : config(e).plant)
+      tail = std::max(tail, Mirror::settleUs(a));
+  const uint64_t settled = braked->restUs + uint64_t(tail);
+  const std::vector<MirrorSample> mirror =
+      judged ? reportedMirror(e, changes, settled + MIRROR_STEP_US, t0,
+                              [&](double t) { return commandAt(braked->path, t); })
+             : sampleMirror(changes, settled + MIRROR_STEP_US, [&](double t) {
+                 return Vec2{commandAt(braked->path, t - lag.x).x, commandAt(braked->path, t - lag.y).y};
+               });
+  s.journal_->brake(e, std::move(braked->path), changes, mirror);
+}
+
+void Stream::Planner::onState(const Packet::State &st, int64_t asked, int64_t received, bool pushed) {
+  state = st;
+  lastStateNs = received;
+  enabled = st.enabled != 0;
+  if (enabled && st.profile <= uint8_t(Profile::Lifted) && asked >= grantedNs)
+    setProfile(Profile(st.profile));
+  for (int e = 0; e < 2; e++) {
+    LaneCtl &l = lanes[e];
+    l.braking = st.lanes[e].flags & Packet::LANE_BRAKING;
+    const Packet::LaneStatus &status = st.lanes[e];
+    const bool settled = !l.queue.inFlight();
+    l.queue.reported(status.playing_seq, settled ? status.tail_seq : l.queue.tail(), status.free);
+    if (settled)
+      l.rest = Point16{status.x, status.y};
+    if (l.brake && l.rest && !l.braking && asked > l.brake->reportedNs) {
+      endWithBrake(e, l.brake->t0, *l.rest, l.brake->hold);
+      l.brake.reset();
+    }
+    if (!enabled && !l.resync)
+      markResync(e, "controller disabled");
+    else if (!pushed && l.repair.lost() && settled && asked > l.repair.lostSinceNs())
+      reconcile(e, st.lanes[e]);
+  }
+  {
+    std::scoped_lock lk(s.metricsMtx_);
+    Metrics &m = s.metrics_;
+    m.enabled = enabled;
+    m.maxLoopGapUs = std::max(m.maxLoopGapUs, st.max_loop_gap_us);
+    m.tickJitterUs = std::max(m.tickJitterUs, st.tick_jitter_us);
+    m.maxLateWriteUs = std::max(m.maxLateWriteUs, st.max_late_write_us);
+    for (int e = 0; e < 2; e++)
+      m.envelopePeak[e] = std::max(m.envelopePeak[e], st.envelope_peak[e]);
+  }
+  if (pushed)
+    fault("disarm", -1, "controller disarmed itself", st.disarm);
+}
+
+void Stream::Planner::reconcile(int e, const Packet::LaneStatus &st) {
+  LaneCtl &l = lanes[e];
+  reserve.replied(l.repair.lostSentNs(), hostNow());
+  LaneRepair::Found found = l.repair.reconcile(
+      st.tail_seq, {st.x, st.y},
+      [&](bool headHeld) { return now() + (headHeld ? s.options_.leadUs : spliceLeadUs); }, bool(l.snapshot));
+  for (const SegmentPacket &packet : found.held)
+    s.journal_->record(e, packet);
+  if (!found.held.empty() && found.held.front().head) {
+    l.snapshot.reset();
+    spliceLeadUs = s.options_.leadUs;
+  }
+  if (!found.again.empty())
+    l.queue.again(std::move(found.again));
+  if (found.takeBackFrom)
+    takeBack(e, *found.takeBackFrom);
+  if (found.restart)
+    markResync(e, "lost segments");
+}
+
+void Stream::Planner::takeBack(int e, uint64_t fromUs) {
+  LaneCtl &l = lanes[e];
+  unwrite(e, fromUs);
+  restore(e);
+  dropPlanned(e);
+  l.snapshot.reset();
+  l.queue.clear();
+  rebuildTour();
+  for (int k = 0; k < 2; k++)
+    if (k == e || touring)
+      lanes[k].ask(Replan::Apply);
+}
+
+void Stream::Planner::markResync(int e, const std::string &why) {
+  LaneCtl &l = lanes[e];
+  if (!l.resync) {
+    VERBOSE("Motion lane %d resync: %s", e, why.c_str());
+    l.resyncWhy = why;
+    if (s.clock_.valid()) {
+      const uint64_t n = uint64_t(std::max(0.0, now()));
+      joiner.offPlan(e, n);
+      triggers.withdrawVisits(camerasOf(uint8_t(1 << e)), n);
+    }
+  }
+  l.resync = true;
+  l.halted = false;
+  l.resyncSinceNs = hostNow();
+  l.queue.clear();
+  l.repair.forget();
+  l.snapshot.reset();
+  l.prefix.reset();
+  l.rest.reset();
+  stateWanted = true;
+}
+
+void Stream::Planner::onFault(const Packet::Fault &f, int64_t received) {
+  FaultRecord rec;
+  rec.source = FaultRecord::Source::Controller;
+  rec.kind = Protocol::Names::fault(f.kind);
+  rec.lane = f.lane < Packet::LANES ? f.lane : -1;
+  rec.count = f.count;
+  rec.atUs = f.at;
+  rec.atNs = s.clock_.toHost(double(f.at));
+  rec.seq = f.seq;
+  rec.value = f.value;
+  using K = Packet::FaultKind;
+  if (K(f.kind) == K::Clamp && rec.lane >= 0) {
+    clampTicks[rec.lane] += f.count;
+    clampWorstD[rec.lane] = std::max(clampWorstD[rec.lane], f.value);
+    metricsAdd(&Metrics::clamps, f.count);
+    char detail[96];
+    std::snprintf(detail, sizeof detail, "%c eye · %llu ticks clamped · worst %.3f V past the envelope",
+                  "LR"[rec.lane], (unsigned long long)clampTicks[rec.lane],
+                  clampWorstD[rec.lane] / double(L::D_PER_VOLT));
+    rec.detail = detail;
+  }
+  publish(rec);
+  switch (K(f.kind)) {
+  case K::Underrun:
+    count(&Metrics::underruns);
+    if (rec.lane >= 0) {
+      // Planned past the fault: the controller lacked what was sent;
+      // short of it: the planner fell behind.
+      const LaneCtl &l = lanes[rec.lane];
+      WARN("Motion underrun on lane %c: planned %.1f ms past it, %zu packets with a lost "
+           "reply, %u in flight, service gap %.1f ms, reply wait %.1f ms, reserve %.1f ms",
+           "LR"[rec.lane], (double(l.lane->tail().t_us) - double(f.at)) / 1e3, l.repair.lost(),
+           l.queue.inFlight(), reserve.stallUs() / 1e3, reserve.replyUs(received) / 1e3, reserveUs() / 1e3);
+      markResync(rec.lane, "underrun");
+      lanes[rec.lane].brake = LaneCtl::Brake{f.at, false, received};
+    }
+    starvedTour(received);
+    break;
+  case K::LateSplice:
+    if (rec.lane >= 0)
+      markResync(rec.lane, "late splice");
+    break;
+  case K::LateTick:
+    for (int e = 0; e < 2; e++)
+      markResync(e, rec.kind);
+    break;
+  default:
+    break;
+  }
+}
+
+} // namespace Motion

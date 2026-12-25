@@ -265,6 +265,11 @@ A parameter change is another `scan` call for the changed eye, throttled to one 
 33 ms. A session finishes the change in hand, then takes the
 newest. The scan never stops for an edit, and the other eye is untouched.
 
+A new rate goes on from the phase the scan is at: the call names the old and the new
+period (`carryPhase`), the motion stream finds the anchor in the scan's own time
+([Anchors](../orchestration/motion-stream.md#anchors)) and answers it, and the windows
+and the other eye take that one.
+
 An edit that leaves the exposure windows the same, each within one controller tick
 (50 µs), keeps the eye's exposure requests, camera arming, scan pipe, decoder and
 optical lock. Only an edit that moves a window reissues that eye's requests, and only a

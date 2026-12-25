@@ -59,7 +59,7 @@ try {
     atNs: steadyNowNs() - 20_000_000n, maxAgeUs: 150_000,
   });
   send();
-  m.visits([{
+  await m.visits([{
     id: 1, eye: "both", cameras: ["L", "R"], target: { track: 10 },
     shape: { kind: "raster", rows: 1, rowUs: CODE_US, blankUs: 0, flybackUs: 8000, ampXRad: STRIP_V, ampYRad: 0, axisRad: Math.PI / 2 },
     settleUs: 0, dwellUs: CODE_US, pulseUs: CODE_US, codePeriodUs: CODE_US, codeAnchorNs: steadyNowNs(),

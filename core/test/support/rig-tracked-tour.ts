@@ -8,9 +8,10 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { steadyNowNs } from "core";
 import { Device } from "core/Controller";
-import { type ExposureRecord, type MirrorRecord, type MotionFault, type Visit, open } from "core/Motion";
+import { type ExposureRecord, type MirrorRecord, type MotionFault, type MotionProbe, type Visit, open } from "core/Motion";
 import { createImmPredictor } from "core/Tracker";
 import { bindingRecordBytes, commitRecord, mirrorRecordBytes, recordId } from "./motion-controller-records.ts";
+import { FORGOTTEN_MS, SURVIVED_STALL_MS, watchHost } from "./host-stall.ts";
 import { Sim, sleep, waitUntil, withTimeout } from "./sim.ts";
 
 type Cubic = { x: number[]; y: number[] };
@@ -79,6 +80,9 @@ export type CaseResult = {
   planFaults: number;
   underruns: number;
   restarts: number;
+  // How far the simulated controller was behind the wall clock, ms.
+  simBehind: { worst: number; mean: number; withheld: number };
+  planning: MotionProbe["planning"];
   ageMs: number[];
   errPx: number[];
   revisions: number[];
@@ -96,6 +100,11 @@ export type CaseResult = {
   // far (null otherwise).
   aims: { eye: Eye; truePx: number; drawnPx: number; shiftPx: number | null }[];
 };
+
+/** The command and the modelled mirror stay within this. */
+export const CAP_V = 98.05;
+/** What no starvation of the host excuses. */
+export const guardFault = (kind: string) => /^(guardClamped|refused)\//.test(kind);
 
 const quantile = (a: number[], f: number) => a.length ? [...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(a.length * f))] : NaN;
 export const med = (a: number[]) => quantile(a, 0.5);
@@ -155,7 +164,28 @@ export async function openRig(profile: "lifted" | "baseline", eyeModels?: Record
     return (s - 3) * Math.SQRT2;
   };
 
-  async function run(o: CaseOptions): Promise<CaseResult> {
+  const host = watchHost();
+  // Flies again, twice at most, what the machine starved the host or the
+  // simulator in, unless it did what no starvation excuses. Every flight's
+  // own result is printed. A case that does something of its own while it
+  // flies calls `fly`.
+  let flownAgain = 0;
+  async function run(o: CaseOptions, again = 2): Promise<CaseResult> {
+    const startMs = host.nowMs();
+    const r = await fly(o);
+    const hostMs = host.worst(startMs), simMs = r.simBehind.withheld;
+    if (Math.max(hostMs, simMs) <= SURVIVED_STALL_MS) return r;
+    const wrong = !!r.refusedAtCall || !!r.planFaults || r.peakV > CAP_V || Object.keys(r.faults).some(guardFault);
+    const last = wrong || !again;
+    console.log(`starved flight ${3 - again} of 3: the system withheld the processor from the host for ${hostMs.toFixed(0)} ms, from the simulator for ${simMs.toFixed(0)} ms (the slowest plan took ${(r.planning.maxUs / 1000).toFixed(1)} ms); ` +
+      `${JSON.stringify(r.statuses)} ${JSON.stringify(r.faults)} underruns ${r.underruns} restarts ${r.restarts} age ${med(r.ageMs).toFixed(0)}/${p95(r.ageMs).toFixed(0)} ms peak ${r.peakV.toFixed(2)} V${r.refusedAtCall ? ` refused ${r.refusedAtCall}` : ""}: ${last ? "judged as it is" : "flown again"}`);
+    if (last) return r;
+    flownAgain++;
+    await sleep(FORGOTTEN_MS);
+    return run(o, again - 1);
+  }
+
+  async function fly(o: CaseOptions): Promise<CaseResult> {
     home();
     await sleep(300);
     const id = nextTrack++;
@@ -191,8 +221,9 @@ export async function openRig(profile: "lifted" | "baseline", eyeModels?: Record
     if (o.locked) await sleep(40);
     t0 = steadyNowNs();
     let refusedAtCall: string | null = null;
-    try { m.visits(visitsOn(id, o.shape, o.eyes), { repeat: true }); } catch (e: any) { refusedAtCall = `${e.code} ${e.message}`; }
+    try { await m.visits(visitsOn(id, o.shape, o.eyes), { repeat: true }); } catch (e: any) { refusedAtCall = `${e.code} ${e.message}`; }
     const tStart = steadyNowNs();
+    await sim.behind();
     caseWorst = 0;
     let faultedProbes = 0;
     for (let k = 0; k < o.seconds * 4; k++) {
@@ -204,6 +235,7 @@ export async function openRig(profile: "lifted" | "baseline", eyeModels?: Record
     feeding = false;
     await feed;
     const p1 = m.probe();
+    const simBehind = await sim.behind();
     const peakV = caseWorst / D;
     home();
     unlink?.();
@@ -243,7 +275,7 @@ export async function openRig(profile: "lifted" | "baseline", eyeModels?: Record
       ok, okLate, statuses, faults: kinds,
       planFaults: fs.filter((f) => f.source === "planner" && f.kind === "plan").length,
       underruns: p1.underruns - p0.underruns, restarts: p1.restarts - p0.restarts,
-      ageMs, errPx, revisions: p1.lanes.map((l) => l.program.revision), refusedAtCall,
+      simBehind, planning: p1.planning, ageMs, errPx, revisions: p1.lanes.map((l) => l.program.revision), refusedAtCall,
       faultedProbes, peakV, skipped, shifts: p1.trackShifts - p0.trackShifts, aims,
     };
   }
@@ -253,11 +285,13 @@ export async function openRig(profile: "lifted" | "baseline", eyeModels?: Record
     await sleep(300);
     poll = false;
     await watch;
+    console.log(`${flownAgain} flights flown again`);
+    await host.close();
     m.close();
     device.close();
     await sim.quit();
   }
   // The same calibration under a new ID: the lanes take it as a new one.
   const recalibrate = (id: string) => m.setCalibration({ ...calibration, id } as never);
-  return { m, sim, exposures, faults, run, close, recalibrate, worst: () => worst / D };
+  return { m, sim, exposures, faults, run, fly, close, recalibrate, worst: () => worst / D };
 }

@@ -30,7 +30,7 @@ try {
       await Promise.all(EYES.map(eye => m.prepareScan(eye, program)));
       const phaseAnchorNs = anchorNs || steadyNowNs() + 30_000_000n;
       for (const eye of EYES) {
-        const timing: ScanTiming = m.scan(eye, program, { phaseAnchorNs })[eye === "L" ? "left" : "right"]!;
+        const timing: ScanTiming = (await m.scan(eye, program, { phaseAnchorNs }))[eye === "L" ? "left" : "right"]!;
         if (keepTurns) continue;
         const { startUs, lengthUs } = timing.sweeps[0], old = requests.get(eye);
         const pulseUs = Math.min(lengthUs, PERIOD_US - READOUT_US - SLACK_US), period = BigInt(PERIOD_US) * 1000n;

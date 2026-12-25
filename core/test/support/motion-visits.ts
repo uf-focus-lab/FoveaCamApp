@@ -35,7 +35,7 @@ const opens = (rs: ExposureRecord[]) => rs.map((r) => Number(r.plannedOpenUs)).s
 
 async function tour(env: VisitEnv, list: Parameters<VisitEnv["motion"]["visits"]>[0], ms: number) {
   const from = env.exposures.length;
-  env.motion.visits(list, { repeat: true });
+  await env.motion.visits(list, { repeat: true });
   await sleep(ms);
   // Records of the first 100 ms may belong to the previous program.
   const settled = env.exposures.slice(from).filter((r) => r.origin === "visit");
@@ -163,7 +163,7 @@ export async function readout(env: VisitEnv): Promise<string> {
 
 /** A follow accepted on the old limits and refused at its splice on the new ones, in one planner batch, keeps the tour. */
 export async function resumeAfterRefusal(env: VisitEnv): Promise<string> {
-  env.motion.visits(
+  await env.motion.visits(
     [
       { id: 9, target: { volts: { x: 12, y: 0 } }, settleUs: 500, dwellUs: 2000 },
       { id: 10, target: { volts: { x: -12, y: 3 } }, settleUs: 500, dwellUs: 2000 },

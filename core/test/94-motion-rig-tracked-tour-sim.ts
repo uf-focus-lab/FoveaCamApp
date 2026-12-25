@@ -10,7 +10,7 @@
 // PROFILE=lifted,baseline, FEED=set|imm, ONLY=<case substring> and
 // SECONDS=<per case> choose; DEBUG=1 probes, VERBOSE=1 prints faults.
 import assert from "node:assert/strict";
-import { type CaseResult, type Feed, type ShapeName, med, openRig, p95 } from "./support/rig-tracked-tour.ts";
+import { type CaseResult, type Feed, type ShapeName, guardFault, med, openRig, p95 } from "./support/rig-tracked-tour.ts";
 
 const PROFILES = (process.env.PROFILE ? process.env.PROFILE.split(",") : ["lifted"]) as ("lifted" | "baseline")[];
 const FEEDS = (process.env.FEED ? [process.env.FEED] : ["set", "imm"]) as Feed[];
@@ -47,6 +47,7 @@ for (const profile of PROFILES) {
       const share = Math.min(r.ok.L, r.ok.R) / Math.max(1, Math.max(r.ok.L, r.ok.R));
       if (!refusedByName && share < 0.6) fail.push(`unfair L ${r.ok.L} / R ${r.ok.R}`);
       if (r.underruns) fail.push(`${r.underruns} underruns`);
+      if (Object.keys(r.faults).some(guardFault)) fail.push(`guarded ${JSON.stringify(r.faults)}`);
       if (r.planFaults) fail.push(`${r.planFaults} plan faults ${JSON.stringify(r.faults)}`);
       rows.push({ name, r, fail });
       console.log(`${fail.length ? "FAIL" : refusedByName ? "refused" : "pass"} ${name.padEnd(38)} Ok L ${r.ok.L} R ${r.ok.R} | age med ${med(r.ageMs).toFixed(1)} p95 ${p95(r.ageMs).toFixed(1)} ms | err med ${med(r.errPx).toFixed(1)} p95 ${p95(r.errPx).toFixed(1)} px | ${JSON.stringify(r.statuses)} ${JSON.stringify(r.faults)} underruns ${r.underruns} restarts ${r.restarts}${fail.length ? ` | ${fail.join("; ")}` : ""}`);

@@ -122,12 +122,12 @@ describe("MotionNode ownership", () => {
     await right.release();
   });
 
-  it("refuses commands on an eye the lease does not hold", () => {
+  it("refuses commands on an eye the lease does not hold", async () => {
     const left = node.acquire("a", { eyes: "L" });
     expect(() => left.follow("R", { volts: VOLTS })).toThrow(/does not hold the R/);
     expect(() => left.follow("both", { volts: VOLTS })).toThrow(/does not hold the R/);
     expect(() => left.expose({ cameras: ["R"], pulseUs: 100 })).toThrow(/does not hold the R/);
-    expect(() => left.visits([{ target: { volts: VOLTS } }])).toThrow(/does not hold the R/);
+    await expect(left.visits([{ target: { volts: VOLTS } }])).rejects.toThrow(/does not hold the R/);
     left.follow("L", { volts: VOLTS });
     left.expose({ cameras: ["C", "L"], pulseUs: 100 });
     expect(motion().follow).toHaveBeenCalledWith("L", { volts: VOLTS });
@@ -436,13 +436,13 @@ describe("deferred calibration writes on quiesce", () => {
 });
 
 describe("MotionNode refusals and records", () => {
-  it("surfaces a planner refusal from rest as a throw", () => {
+  it("surfaces a planner refusal from rest as a rejection", async () => {
     const lease = node.acquire("app");
     motion().scan.mockImplementationOnce(() => {
       throw Object.assign(new Error("Range"), { code: "Range" });
     });
-    expect(() => lease.scan("L", { shape: { kind: "ring", periodUs: 10_000, ampRad: 1 } }))
-      .toThrow(expect.objectContaining({ code: "Range" }));
+    await expect(lease.scan("L", { shape: { kind: "ring", periodUs: 10_000, ampRad: 1 } }))
+      .rejects.toThrow(expect.objectContaining({ code: "Range" }));
   });
 
   it("a refused target never energizes the drivers and keeps the lease usable", async () => {

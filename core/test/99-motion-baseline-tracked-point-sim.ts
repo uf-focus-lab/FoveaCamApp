@@ -8,7 +8,7 @@
 // segment is fitted again shorter: no plan fault, no underrun.
 // SECONDS=<per case>, VERBOSE=1 prints faults.
 import assert from "node:assert/strict";
-import { type CaseOptions, med, openRig, p95 } from "./support/rig-tracked-tour.ts";
+import { type CaseOptions, guardFault, med, openRig, p95 } from "./support/rig-tracked-tour.ts";
 
 const SECONDS = Number(process.env.SECONDS ?? 30);
 const cases: [string, Omit<CaseOptions, "feed" | "seconds" | "shape" | "locked">][] = [
@@ -23,6 +23,7 @@ try {
     const fail: string[] = [];
     if (r.refusedAtCall) fail.push(`refused ${r.refusedAtCall}`);
     if (r.planFaults) fail.push(`${r.planFaults} plan faults ${JSON.stringify(r.faults)}`);
+    if (Object.keys(r.faults).some(guardFault)) fail.push(`guarded ${JSON.stringify(r.faults)}`);
     if (r.underruns) fail.push(`${r.underruns} underruns`);
     for (const eye of ["L", "R"] as const) if (r.okLate[eye] < SECONDS * 20) fail.push(`${eye} starved (${r.okLate[eye]} Ok in the second half)`);
     if (fail.length) failed.push(name);

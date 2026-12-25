@@ -24,6 +24,10 @@
 //   polarity <cam> <high|low>                      level the strobe asserts;
 //       default Board::STROBE_ACTIVE_LEVEL. Re-drives the released level now
 //   read <cam>                                     emit `level <cam> <level>`
+//   behind                                         emit `behind <worst> <mean>
+//       <withheld>`: µs the simulated clock was behind the wall clock since last
+//       asked, and the most the system withheld the processor from one burst,
+//       this process's own work not counted
 //   quit                                           exit 0
 //
 // Options: --loop-us <n>         wall-clock sleep between bursts (default 50)
@@ -35,8 +39,9 @@
 //
 // stdout: `pty <path>`, `pin <num> <level>` (enable rail and trigger lines),
 // `dac cs=<L|R|LR> <hex word>` (decoded MEMS bus words), `pwm ...` (filter
-// clock), `level <cam> <level>`, `ok/err <line>`, `bye`.
+// clock), `level <cam> <level>`, `behind ...`, `ok/err <line>`, `bye`.
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -145,12 +150,27 @@ void onWord(uint8_t csMask, const uint8_t *bytes, size_t len) {
   Sim::emit("dac cs=%s %s", CS[csMask & 3], hex);
 }
 
+// How far the simulated clock was behind the wall clock at each burst.
+struct {
+  uint64_t worst = 0, sum = 0, n = 0, withheld = 0;
+} behind;
+
+uint64_t cpuUs() { return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) / 1000; }
+
 std::string controlBuf;
 
 void handleControlLine(const std::string &line) {
   if (line.empty()) return;
   if (line == "quit") {
     running = false;
+    Sim::emit("ok %s", line.c_str());
+    return;
+  }
+  if (line == "behind") {
+    Sim::emit("behind %llu %llu %llu", (unsigned long long)behind.worst,
+              (unsigned long long)(behind.n ? behind.sum / behind.n : 0),
+              (unsigned long long)behind.withheld);
+    behind = {};
     Sim::emit("ok %s", line.c_str());
     return;
   }
@@ -270,13 +290,20 @@ int main(int argc, char **argv) {
   setup();
   for (unsigned i = 0; i < CAMS; i++) driveIdle(i);
 
-  uint64_t lastRx = 0;
+  uint64_t lastRx = 0, lastWall = start, lastCpu = cpuUs();
   while (running) {
     pumpControl();
     const uint64_t wall =
         start + uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
                              Clock::now() - epoch)
                              .count());
+    const uint64_t late = wall > Sim::nowUs() ? wall - Sim::nowUs() : 0;
+    behind.worst = std::max(behind.worst, late);
+    behind.sum += late;
+    behind.n++;
+    const uint64_t cpu = cpuUs(), spent = cpu - lastCpu + loopUs, passed = wall - lastWall;
+    behind.withheld = std::max(behind.withheld, passed > spent ? passed - spent : 0);
+    lastWall = wall, lastCpu = cpu;
     if (rxIntervalUs) Sim::serialRxOpen = wall - lastRx >= rxIntervalUs;
     for (unsigned n = 0; n < PASSES_PER_BURST && Sim::nowUs() < wall; n++) {
       {

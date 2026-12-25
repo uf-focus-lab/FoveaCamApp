@@ -387,39 +387,15 @@ std::shared_ptr<const SteeringMap> steeringOf(const Napi::Value &value, const Ey
   return m;
 }
 
-// `{ records: [L, R], blendPeriods? }`, as the controller runs them: the
-// baseline filter setting, or the lifted one both mirrors share (the lower
-// record setting, capped); each record's voltage limit caps the range in both
-// profiles, its headroom the lifted profile's.
+// `{ records: [L, R], blendPeriods? }`.
 void mirrorModelOf(const Napi::Value &value, CalibrationInput &c) {
-  namespace L = Protocol::Limits;
   const auto o = object(value, "mirror");
   const auto records = o.Get("records");
   if (!isPair(records))
     fail("mirror.records must list the L and R records");
-  ::Calibration::Mirror m[2];
-  uint16_t lifted = L::LIFTED_FILTER_HZ_MAX;
-  for (uint32_t e = 0; e < 2; e++) {
-    m[e] = mirrorRecordOf(records.As<Array>().Get(e));
-    lifted = std::min(lifted, m[e].filter.profile_hz[size_t(Profile::Lifted)]);
-  }
-  const uint16_t settings[PROFILES] = {L::BASELINE_FILTER_HZ, lifted};
-  for (int e = 0; e < 2; e++) {
-    for (int p = 0; p < PROFILES; p++) {
-      c.plants[p][e][0] = Mirror::plant(m[e], m[e].x, settings[p]);
-      c.plants[p][e][1] = Mirror::plant(m[e], m[e].y, settings[p]);
-    }
-    c.spreads[e][0] = Mirror::spread(m[e].x);
-    c.spreads[e][1] = Mirror::spread(m[e].y);
-    const float range = m[e].voltage_limit * L::D_PER_VOLT;
-    if (range < c.controllerRange[e])
-      c.controllerRange[e] = int16_t(range);
-    for (auto &profile : c.limits)
-      if (range < profile[e].range_d)
-        profile[e].range_d = int16_t(range);
-    Limits &l = c.limits[size_t(Profile::Lifted)][e];
-    l.headroom_d = ::Calibration::headroomD(m[e], l.range_d, L::NEUTRAL_BIAS);
-  }
+  const ::Calibration::Mirror m[2] = {mirrorRecordOf(records.As<Array>().Get(0u)),
+                                      mirrorRecordOf(records.As<Array>().Get(1u))};
+  applyMirrors(m, c);
   c.blendPeriods = numberOr(o, "blendPeriods", 0);
   if (c.blendPeriods < 0)
     fail("blendPeriods must not be negative");
@@ -440,15 +416,51 @@ const char *profileName(Profile p) { return p == Profile::Lifted ? "lifted" : "b
 struct Refused : std::runtime_error {
   Refusal refusal;
   Refused(const char *what, Refusal r)
-      : std::runtime_error(std::string(what) + " refused: " + faultName(r.fault) +
+      : std::runtime_error(std::string(what) + " refused: " + code(r) +
                            (r.lane < 0 ? "" : r.lane ? " (R)" : " (L)") +
                            (r.index < 0 ? "" : " at visit " + std::to_string(r.index))),
         refusal(r) {}
+  static const char *code(const Refusal &r) { return r.superseded ? "Superseded" : faultName(r.fault); }
+  Napi::Error error(Napi::Env env) const {
+    auto error = Napi::Error::New(env, what());
+    error.Set("code", String::New(env, code(refusal)));
+    error.Set("lane", refusal.lane < 0 ? env.Null() : String::New(env, refusal.lane ? "R" : "L"));
+    error.Set("index", refusal.index < 0 ? env.Null() : Number::New(env, refusal.index));
+    return error;
+  }
 };
 
 void refuse(const char *what, Refusal r) {
-  if (r.fault != Fault::None)
+  if (r.fault != Fault::None || r.superseded)
     throw Refused(what, r);
+}
+
+// What a request answers once its search ends, made in JS then: a value or a
+// Refused.
+struct Answer {
+  std::function<Napi::Value(Napi::Env)> make;
+};
+
+Napi::Value convert(Napi::Env env, const Napi::Value &, const Answer &answer) {
+  try {
+    return answer.make(env);
+  } catch (const Refused &r) {
+    throw r.error(env);
+  }
+}
+
+// Answers `ask(Known)` at once, or `ask(Search)` from a worker.
+Napi::Value answered(Napi::Env env, const std::function<std::optional<Answer>(Motion::Stream::Find)> &ask) {
+  if (const std::optional<Answer> known = ask(Motion::Stream::Find::Known)) {
+    const auto deferred = Napi::Promise::Deferred::New(env);
+    try {
+      deferred.Resolve(convert(env, env.Undefined(), *known));
+    } catch (const Napi::Error &e) {
+      deferred.Reject(e.Value());
+    }
+    return deferred.Promise();
+  }
+  return AsyncTask<Answer>::run(env, [ask] { return *ask(Motion::Stream::Find::Search); });
 }
 
 // `base`, each key of `limits` given lowering it.
@@ -718,6 +730,8 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
   COUNT(triggersQueued);
   COUNT(links);
   COUNT(repeats);
+  COUNT(windowsMissed);
+  COUNT(triggerHorizonUs);
 #undef COUNT
   o.Set("streaming", Boolean::New(env, m.streaming));
   o.Set("enabled", Boolean::New(env, m.enabled));
@@ -782,13 +796,7 @@ Isolated<Napi::FunctionReference> motionConstructor;
 
 #define REFUSED(...)                                                           \
   catch (const Refused &r) {                                                   \
-    auto error = Napi::Error::New(env, r.what());                              \
-    error.Set("code", String::New(env, faultName(r.refusal.fault)));          \
-    error.Set("lane", r.refusal.lane < 0 ? env.Null()                         \
-                                         : String::New(env, r.refusal.lane ? "R" : "L")); \
-    error.Set("index", r.refusal.index < 0 ? env.Null()                       \
-                                           : Number::New(env, r.refusal.index)); \
-    error.ThrowAsJavaScriptException();                                        \
+    r.error(env).ThrowAsJavaScriptException();                                 \
     return __VA_ARGS__;                                                        \
   }
 
@@ -994,7 +1002,7 @@ private:
     JS_EXCEPT(env.Undefined())
   }
 
-  // The scan both calls take: (eye, program, {phaseAnchorNs}).
+  // The scan both calls take: (eye, program, {phaseAnchorNs, carryPhase}).
   uint8_t scanOf(const CallbackInfo &info, Program (&programs)[2]) {
     const uint8_t eyes = eyesOf(info[0]);
     const auto program = object(info[1], "program");
@@ -1009,6 +1017,13 @@ private:
     int64_t anchor = 0;
     if (info[2].IsObject() && info[2].As<Object>().Has("phaseAnchorNs"))
       anchor = nanos(info[2].As<Object>().Get("phaseAnchorNs"), "phaseAnchorNs");
+    std::optional<Program::Carry> carry;
+    if (info[2].IsObject() && info[2].As<Object>().Get("carryPhase").IsObject()) {
+      const auto periods = info[2].As<Object>().Get("carryPhase").As<Object>();
+      carry = Program::Carry{micros(periods, "fromUs", 0), micros(periods, "toUs", 0)};
+      if (!carry->fromUs || !carry->toUs || !anchor)
+        fail("carryPhase takes two periods and a phaseAnchorNs");
+    }
     std::optional<uint32_t> fastest;
     const auto turns = program.Get("fastest");
     if (turns.IsObject())
@@ -1019,7 +1034,7 @@ private:
       fail("fastest applies to snake and raster shapes");
     const double tolerance = sweepTolerance(program);
     for (int e = 0; e < 2; e++) {
-      programs[e] = {Program::Kind::Scan, aim[e], shape, anchor, fastest};
+      programs[e] = {Program::Kind::Scan, aim[e], shape, anchor, carry, fastest};
       programs[e].sweepToleranceD = tolerance;
       programs[e].keepTurns = program.Get("keepTurns").ToBoolean().Value();
     }
@@ -1031,18 +1046,24 @@ private:
     try {
       Program programs[2];
       const uint8_t eyes = scanOf(info, programs);
-      refuse("scan", stream().scan(eyes, programs));
-      auto timing = Object::New(env);
-      const char *names[2] = {"left", "right"};
-      for (int e = 0; e < 2; e++) {
-        const Program &p = programs[e];
-        timing.Set(names[e], eyes & (1 << e)
-                                 ? Napi::Value(encodeTiming(env, p.timed->timing))
-                                 : env.Null());
-      }
-      return timing;
+      stream();
+      return answered(env, [stream = stream_, claim = stream_->claim(eyes),
+                            left = programs[0], right = programs[1]](Motion::Stream::Find find) -> std::optional<Answer> {
+        Program both[2] = {left, right};
+        const std::optional<Refusal> r = stream->scan(claim, both, find);
+        if (!r)
+          return std::nullopt;
+        return Answer{[r = *r, eyes = claim.eyes, anchor = both[0].phaseAnchorNs, timed = std::array{both[0].timed, both[1].timed}](Napi::Env env) {
+          refuse("scan", r);
+          auto timing = Object::New(env);
+          const char *names[2] = {"left", "right"};
+          for (int e = 0; e < 2; e++)
+            timing.Set(names[e], eyes & (1 << e) ? Napi::Value(encodeTiming(env, timed[e]->timing)) : env.Null());
+          timing.Set("phaseAnchorNs", BigInt::New(env, anchor));
+          return Napi::Value(timing);
+        }};
+      });
     }
-    REFUSED(env.Undefined())
     JS_EXCEPT(env.Undefined())
   }
 
@@ -1116,10 +1137,19 @@ private:
       bool repeat = false;
       Jumps jumps;
       auto list = visitsOf(info, repeat, jumps);
-      refuse("visits", stream().visits(std::move(list), repeat, jumps));
-      return env.Undefined();
+      stream();
+      return answered(env, [stream = stream_, claim = stream_->claim(LEFT | RIGHT), list, repeat,
+                            jumps](Motion::Stream::Find find) -> std::optional<Answer> {
+        auto mine = list;
+        const std::optional<Refusal> r = stream->visits(claim, mine, repeat, jumps, find);
+        if (!r)
+          return std::nullopt;
+        return Answer{[r = *r](Napi::Env env) {
+          refuse("visits", r);
+          return env.Undefined();
+        }};
+      });
     }
-    REFUSED(env.Undefined())
     JS_EXCEPT(env.Undefined())
   }
 

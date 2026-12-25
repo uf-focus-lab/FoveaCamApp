@@ -38,7 +38,8 @@ import { createDecoderEyeMerger } from "../lib/decoder-transport";
 // --- controllable seams (hoisted for the vi.mock factories) -----------------
 
 type Program = { shape: Record<string, any>; center?: { angles: Point2d }; fastest?: { periodUs: number } };
-type ScanCall = { eye: string; program: Program; phaseAnchorNs: bigint };
+type ScanPhase = { phaseAnchorNs: bigint; carryPhase?: { fromUs: number; toUs: number } };
+type ScanCall = { eye: string; program: Program } & ScanPhase;
 type ExposeCall = { id: number; cameras: string[]; pulseUs: number; atNs: bigint; everyUs: number; slot?: number; program?: number };
 
 /** The fake planner's minimum-time turns. */
@@ -120,6 +121,13 @@ const ctl = vi.hoisted(() => ({
 
 vi.mock("@orchestrator/motion-node", () => {
   const m = ctl.motion;
+  // The planner keeps the phase of a new period at the instant of the edit.
+  const carried = ({ phaseAnchorNs, carryPhase }: ScanPhase) => {
+    if (!carryPhase) return phaseAnchorNs;
+    const from = BigInt(carryPhase.fromUs) * 1000n;
+    const into = ((ctl.hostNs - phaseAnchorNs) % from + from) % from;
+    return ctl.hostNs - into * BigInt(carryPhase.toUs) / BigInt(carryPhase.fromUs);
+  };
   const lease = {
     energize: () => {},
     setCalibration: () => void m.calibrations++,
@@ -129,8 +137,8 @@ vi.mock("@orchestrator/motion-node", () => {
       m.follows.push({ eye, target: structuredClone(target) });
     },
     prepareScan: async () => { await m.searching; return true; },
-    scan: (eye: string, program: Program, opts: { phaseAnchorNs: bigint }) => {
-      const call = { eye, program: structuredClone(program), phaseAnchorNs: opts.phaseAnchorNs };
+    scan: (eye: string, program: Program, opts: ScanPhase) => {
+      const call = { eye, program: structuredClone(program), ...opts, phaseAnchorNs: carried(opts) };
       const code = m.refuse?.(call);
       if (code) throw Object.assign(new Error(`planner refused: ${code}`), { code });
       m.scans.push(call);
@@ -139,7 +147,7 @@ vi.mock("@orchestrator/motion-node", () => {
         ...fakeTiming(flown ? { ...program, fastest: { periodUs: flown } } : program),
         ...(m.reach !== null && { reach: m.reach }),
       };
-      return { left: eye === "R" ? null : timing, right: eye === "L" ? null : timing };
+      return { left: eye === "R" ? null : timing, right: eye === "L" ? null : timing, phaseAnchorNs: call.phaseAnchorNs };
     },
     expose: (req: Omit<ExposeCall, "id">) => {
       const id = m.nextRequest++;
@@ -824,9 +832,9 @@ describe("streamed scans", () => {
     expect(replans.map(c => c.eye).sort()).toEqual(["L", "R"]);
     for (const c of replans) {
       expect(c.program.shape.periodUs).toBe(Math.round(1e6 / 13));
-      // 10 ms from now a frame of the old rate is 180 ms of 200 through.
-      const into = Number(start + 10_000_000n - c.phaseAnchorNs) / 1e6;
-      expect(into / (2 * 1000 / 13)).toBeCloseTo(0.9, 4);
+      // Now a frame of the old rate is 170 ms of 200 through.
+      const into = Number(start - c.phaseAnchorNs) / 1e6;
+      expect(into / (2 * 1000 / 13)).toBeCloseTo(0.85, 4);
     }
     expect(ctl.triggerOff).toEqual([]);
     expect(h.tele.scan.hz).toBe(13);
@@ -853,6 +861,24 @@ describe("streamed scans", () => {
     await settle(30);
     expect(h.lastScan("L")!.program.shape.ampRad).toBeCloseTo(DEG);
     expect(h.tele.scan_refused).toEqual({ L: null, R: null });
+  });
+
+  it("an edit superseded before it is drawn blames no control and leaves the scan running", async () => {
+    const h = await harness();
+    await h.call("startScan");
+    const before = h.lastScan("L")!.program.shape;
+    ctl.motion.refuse = () => "Superseded";
+    await h.setState("scan_amp", 1.5);
+    await vi.advanceTimersByTimeAsync(200);
+    await settle(30);
+    expect(h.lastScan("L")!.program.shape).toEqual(before);
+    expect(h.tele.scan_refused).toEqual({ L: null, R: null });
+    expect(h.tele.scan).not.toBeNull();
+    ctl.motion.refuse = null;
+    await h.setState("scan_amp", 1);
+    await vi.advanceTimersByTimeAsync(200);
+    await settle(30);
+    expect(h.lastScan("L")!.program.shape.ampRad).toBeCloseTo(DEG);
   });
 
   it("a stop ends the wait for the planner's turns, and the scan never flies", async () => {

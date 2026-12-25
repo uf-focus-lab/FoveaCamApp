@@ -83,7 +83,7 @@ async function quiet(label: string, body: () => Promise<void>) {
 }
 
 try {
-  motion.scan("both", { shape: { kind: "ring", periodUs: 40_000, ampRad: 0.2 } });
+  await motion.scan("both", { shape: { kind: "ring", periodUs: 40_000, ampRad: 0.2 } });
   await waitUntil(() => motion.probe().lanes.every((l) => l.state === "streaming"), 2000, "streaming");
   await sleep(500);
   const ring = motion.expose({ cameras: ["L", "R"], pulseUs: 2000, everyUs: 10_000 });

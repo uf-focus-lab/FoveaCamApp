@@ -140,7 +140,7 @@ try {
     for (const eye of ["L", "R"] as Eye[]) {
       const t0 = performance.now();
       try {
-        const t = m.scan(eye, program(c, center), { phaseAnchorNs: anchorNs });
+        const t = await m.scan(eye, program(c, center), { phaseAnchorNs: anchorNs });
         const ms = performance.now() - t0;
         drawn[eye] = { ...windowsOf(c, (eye === "L" ? t.left : t.right)!), timing: (eye === "L" ? t.left : t.right)!, ms };
       } catch (e: any) {

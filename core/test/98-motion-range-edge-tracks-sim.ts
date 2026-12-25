@@ -19,14 +19,13 @@
 // FEED=set|imm, ONLY=<case substring>, SECONDS=<per case>; DEBUG=1 probes,
 // VERBOSE=1 prints faults.
 import assert from "node:assert/strict";
-import { type CaseOptions, type Feed, med, openRig, p95 } from "./support/rig-tracked-tour.ts";
+import { CAP_V, type CaseOptions, type Feed, guardFault, med, openRig, p95 } from "./support/rig-tracked-tour.ts";
 
 const FEEDS = (process.env.FEED ? [process.env.FEED] : ["imm", "set"]) as Feed[];
 const ONLY = process.env.ONLY;
 const SECONDS = Number(process.env.SECONDS ?? 4);
-// The command stays within this; the bound sample is at most this old
-// (median, p95).
-const CAP_V = 98.05, AGE_MED_MS = 60, AGE_P95_MS = 80;
+// The bound sample is at most this old (median, p95).
+const AGE_MED_MS = 60, AGE_P95_MS = 80;
 // The farthest centre the range lets a line along the strip take on L, px,
 // and how far the drawn centre plus its shift may miss the segment.
 const LINE_EDGE_PX = 913, SHIFTED_MISS_PX = 5;
@@ -52,6 +51,7 @@ try {
       for (const eye of ["L", "R"] as const)
         if (r.okLate[eye] < 4) fail.push(`${eye} starved (${r.okLate[eye]} Ok in the second half)`);
       if (r.planFaults) fail.push(`${r.planFaults} plan faults ${JSON.stringify(r.faults)}`);
+      if (Object.keys(r.faults).some(guardFault)) fail.push(`guarded ${JSON.stringify(r.faults)}`);
       if (r.faultedProbes) fail.push(`faulted in ${r.faultedProbes} probes`);
       if (r.underruns) fail.push(`${r.underruns} underruns`);
       if (r.peakV > CAP_V) fail.push(`peak ${r.peakV.toFixed(2)} V`);
@@ -67,7 +67,7 @@ try {
         if (o.motion !== "tri" && miss > SHIFTED_MISS_PX) fail.push(`shifted centres miss by ${miss.toFixed(1)} px`);
       }
       if (fail.length) failed.push(name);
-      console.log(`${fail.length ? "FAIL" : "pass"} ${name.padEnd(30)} Ok L ${r.ok.L} R ${r.ok.R} skipped ${r.skipped} | age med ${med(r.ageMs).toFixed(1)} p95 ${p95(r.ageMs).toFixed(1)} ms | err med ${med(r.errPx).toFixed(1)} p95 ${p95(r.errPx).toFixed(1)} px | peak ${r.peakV.toFixed(2)} V | ${JSON.stringify(r.statuses)} ${JSON.stringify(r.faults)} faulted ${r.faultedProbes} shifted ${r.shifts} records ${r.aims.filter((a) => a.shiftPx != null).length} edge ${Math.max(...r.aims.filter((a) => a.eye === "L").map((a) => a.drawnPx)).toFixed(1)} px${fail.length ? ` | ${fail.join("; ")}` : ""}`);
+      console.log(`${fail.length ? "FAIL" : "pass"} ${name.padEnd(30)} Ok L ${r.ok.L} R ${r.ok.R} skipped ${r.skipped} | age med ${med(r.ageMs).toFixed(1)} p95 ${p95(r.ageMs).toFixed(1)} ms | err med ${med(r.errPx).toFixed(1)} p95 ${p95(r.errPx).toFixed(1)} px | peak ${r.peakV.toFixed(2)} V | ${JSON.stringify(r.statuses)} ${JSON.stringify(r.faults)} faulted ${r.faultedProbes} shifted ${r.shifts} records ${r.aims.filter((a) => a.shiftPx != null).length} edge ${Math.max(...r.aims.filter((a) => a.eye === "L").map((a) => a.drawnPx)).toFixed(1)} px behind ${r.simBehind.worst.toFixed(1)}/${r.simBehind.mean.toFixed(2)} ms reserve ${(r.planning.reserveUs / 1000).toFixed(0)} reply ${(r.planning.replyUs / 1000).toFixed(0)} ms${fail.length ? ` | ${fail.join("; ")}` : ""}`);
     }
 } finally {
   const worst = rig.worst();

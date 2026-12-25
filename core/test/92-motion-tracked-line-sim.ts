@@ -81,7 +81,7 @@ try {
       await sleep(200);
       const u0 = m.probe().underruns, f0 = faults.length;
       try {
-        for (const eye of ["L", "R"] as const) m.scan(eye, { shape: line(ax), center, fastest: true, sweepToleranceD: 8 });
+        for (const eye of ["L", "R"] as const) await m.scan(eye, { shape: line(ax), center, fastest: true, sweepToleranceD: 8 });
         await sleep(400);
         const bad = faults.slice(f0).filter((f) => f.kind === "plan").length + m.probe().underruns - u0;
         rows.push(`scan ${ax} ${JSON.stringify(center)}: ${bad ? `${bad} faults` : "ok"}`);
@@ -102,7 +102,7 @@ try {
       const f0 = faults.length, e0 = exposures.length, u0 = p0.underruns, r0 = p0.replans, l0 = p0.lateRetries;
       let planMax = 0, leadMax = 0;
       let refusedAtCall = 0;
-      try { m.visits(visits(), { repeat: true }); } catch (e: any) { refusedAtCall++; console.log(name, "visits refused:", e.message); }
+      try { await m.visits(visits(), { repeat: true }); } catch (e: any) { refusedAtCall++; console.log(name, "visits refused:", e.message); }
       const until = Date.now() + 3000;
       while (Date.now() < until) {
         try { send(); } catch { refusedAtCall++; }

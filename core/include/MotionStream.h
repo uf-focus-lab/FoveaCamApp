@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -22,8 +23,10 @@
 
 #include <Motion/Response.h>
 #include <Motion/Tour.h>
+#include <Protocol/Calibration.h>
 
 #include "ControllerLink.h"
+#include "HostClock.h"
 #include "MotionClock.h"
 #include "MotionPorts.h"
 #include "MotionPose.h"
@@ -55,6 +58,8 @@ struct Refusal {
   Fault fault = Fault::None;
   int lane = -1;
   int32_t index = -1;
+  // A newer request of its eyes came before its search ended; nothing changed.
+  bool superseded = false;
 };
 
 struct Aim {
@@ -95,6 +100,13 @@ struct Program {
   Aim aim;
   Shape shape;
   int64_t phaseAnchorNs = 0;
+  // A new period: the scan goes on, at the instant it is accepted, as far
+  // through `toUs` as one of `fromUs` from `phaseAnchorNs` is then. Accepting
+  // it moves the anchor so.
+  struct Carry {
+    uint32_t fromUs, toUs;
+  };
+  std::optional<Carry> carry;
   // Raster turns at the lane's limits; a nonzero period is kept.
   std::optional<uint32_t> fastestPeriodUs;
   // How far the mirror may be from a row's line inside its sweep, d; 0: the
@@ -205,6 +217,12 @@ struct CalibrationInput {
   std::string id;
   uint64_t generation = 0;
 };
+
+// The plants, limits and brake range the controller runs with the L and R
+// mirror records: the baseline filter setting, or the lifted one both mirrors
+// share (the lower record setting, capped); each record's voltage limit caps
+// the range in both profiles, its headroom the lifted profile's.
+void applyMirrors(const ::Calibration::Mirror (&records)[2], CalibrationInput &calibration);
 
 LaneConfig laneConfig(const CalibrationInput &calibration, Profile profile, int eye,
                       double quality = 1, bool scanTurns = true);
@@ -394,6 +412,7 @@ struct Metrics {
            strobeLate = 0, trackShifts = 0, unrecorded = 0, clamps = 0;
   uint32_t triggersQueued = 0;
   uint32_t links = 0, repeats = 0;
+  uint64_t windowsMissed = 0, triggerHorizonUs = 0;
   bool streaming = false, enabled = false, hostAlive = true;
   Profile profile = Profile::Baseline;
   PlanningMetrics planning;
@@ -403,6 +422,8 @@ struct Metrics {
   // previous probe, 1/1000 of the envelope; 0 in the baseline profile.
   uint16_t envelopePeak[2] = {0, 0};
 };
+
+class Journal;
 
 /**
  * Inputs are posted to the thread and return at once. A JS object or a
@@ -445,12 +466,33 @@ public:
   // A target or shape the planner refuses returns its fault and changes
   // nothing.
   Refusal follow(uint8_t eyes, const Aim (&aim)[2]);
+
+  // A request's place among those of its eyes. The newest scan, visit list,
+  // follow, hold or halt of an eye wins, and closing beats all: an older one
+  // still searching is dropped (Refusal::superseded). An exposure waits for no
+  // search: it opens over what the lanes draw then.
+  // spec: docs/spec/orchestration/motion-stream.md#searches
+  struct Claim {
+    uint8_t eyes;
+    std::array<uint64_t, 2> of;
+    // The tracks as they were then: what a search is judged on, however far
+    // they move while it lasts.
+    std::map<uint32_t, TrackInput> tracks;
+  };
+  Claim claim(uint8_t eyes);
+  // Known: only looks up what was found before, and answers none, changing
+  // nothing, when that takes a search. Search: up to a second; off the
+  // threads that must not wait.
+  enum class Find : uint8_t { Known, Search };
+  std::optional<Refusal> scan(const Claim &claim, Program (&program)[2], Find find);
+  std::optional<Refusal> visits(const Claim &claim, std::vector<VisitRequest> &list, bool repeat,
+                                Jumps jumps, Find find);
+  // Claims, searches and starts in one call.
   Refusal scan(uint8_t eyes, Program (&program)[2]);
-  // Finds what scan() draws of the programs and keeps it, on any thread: a
-  // scan() of the same then answers without a search.
-  Refusal prepareScan(uint8_t eyes, Program (&program)[2]) const;
   Refusal visits(std::vector<VisitRequest> list, bool repeat, Jumps jumps = {});
-  // The same for visits(): the drawn shapes are kept, on any thread.
+  // Finds what scan() draws of the programs and keeps it, on any thread: a
+  // scan() of the same is then Known.
+  Refusal prepareScan(uint8_t eyes, Program (&program)[2]) const;
   Refusal prepareVisits(std::vector<VisitRequest> &list, double quality) const;
   // Returns the request ID carried by the exposure records.
   uint64_t expose(const ExposeRequest &request);
@@ -477,6 +519,11 @@ public:
   // Halts, stops the thread and leaves both lanes at rest. Idempotent.
   void close();
 
+  // One round of the stream thread: the inputs and replies waiting, then a
+  // service. False once closing. Called by the clock's owner when the clock
+  // is stepped, else by the stream's own thread.
+  bool cycle();
+
   std::optional<PoseAt> poseAt(int64_t hostNs) const;
   Metrics probe() const;
 
@@ -486,8 +533,8 @@ public:
   onFault(Controller::Listeners<FaultRecord>::Handler handler);
 
   // Called on the stream thread every HOST_PROBE_NS; it must arrange for
-  // hostAlive(). A host silent for HOST_STALE_NS, or inside a call for a
-  // whole controller lease, halts the stream, so the lease lapses with it.
+  // hostAlive(). A host that leaves one unanswered for
+  // HOST_STALE_NS halts the stream, so the lease lapses with it.
   void setHostProbe(std::function<void()> probe);
   void hostAlive();
   static constexpr int64_t HOST_PROBE_NS = 250'000'000;
@@ -502,36 +549,68 @@ private:
   struct Inbox;
   struct Planner;
   struct Inlet;
+  struct Delivery;
 
   enum class Source : uint8_t { Call, Link };
   // A later input of the same nonzero `key`, with no other input between
   // them, supersedes it.
   void post(std::function<void(Planner &)> command, Source source = Source::Call, uint64_t key = 0);
   uint64_t submitTrack(uint32_t id, const TrackInput &track, Source source);
-  void submitFollow(uint8_t eyes, const Aim (&aim)[2], Source source);
+  void submitFollow(const Claim &claim, const Aim (&aim)[2], Source source);
   // Keeps the link `connect` makes while the stream is open; drops closed ones.
   LinkPtr adopt(const std::function<LinkPtr()> &connect);
   template <class P>
   LinkPtr link(const PortPipe::OutPort &source, const char *tag, const std::string &port,
                std::function<void(Stream &, const P &)> deliver);
+  int64_t hostNow() const { return host_.nowNs(); }
   void run();
+  // The HALT a closing stream leaves behind; ready once it is answered.
+  std::future<void> haltLast();
   void sleepStall();
-  Fault timed(int e, const Reference &ref, const Shape &asked, bool fastest, SweepRule rule,
+  // What each lane draws; none when `find` is Known and it was never found.
+  std::optional<Refusal> draw(Find find, const Claim &claim, Program (&programs)[2]) const;
+  std::optional<Refusal> draw(Find find, const Claim &claim, std::vector<VisitRequest> &list, double quality) const;
+  std::map<uint32_t, TrackInput> tracks() const;
+  // Draws until the claim is superseded or the calibration held still
+  // meanwhile, then hands the claim's current eyes to `accept`: those of
+  // `together`, all of them or none.
+  std::optional<Refusal> request(const Claim &claim, uint8_t together,
+                                 const std::function<std::optional<Refusal>()> &draw,
+                                 const std::function<void(uint8_t)> &accept);
+  // The claims so far, as those of a request that supersedes none.
+  std::array<uint64_t, 2> claimed() const;
+  // The claim's eyes no newer request took. Holds claimMtx_.
+  uint8_t current(const Claim &claim) const;
+  std::pair<uint64_t, Profile> configured() const;
+  std::optional<Fault> timed(Find find, int e, const Reference &ref, const Shape &asked, bool fastest, SweepRule rule,
               double quality, bool scanTurns, Program::Timed &out) const;
   // The planner's refusal of `ref` on eye `e`; fills `prepared` with what is
   // drawn of it.
-  Refusal check(int e, Reference ref, std::optional<uint32_t> fastest,
+  std::optional<Refusal> check(Find find, int e, Reference ref, std::optional<uint32_t> fastest,
                 std::optional<Program::Prepared> &prepared, double quality, bool scanTurns,
                 bool keepTurns = false) const;
-  Target resolve(const Aim &aim) const;
+  Target resolve(const Aim &aim, const std::map<uint32_t, TrackInput> &tracks) const;
   // The lane's refusal of a target outside its range.
   Fault reach(int e, const Target &target) const;
 
   const Controller::Link::Ptr link_;
+  HostClock &host_;
   const Options options_;
   const std::shared_ptr<Inbox> inbox_;
-  std::unique_ptr<Planner> planner_;
   ClockModel clock_;
+
+  // The pair of times scans convert host times by, while any eye scans.
+  // See docs/spec/orchestration/motion-stream.md#anchors
+  struct ScanTimes {
+    int64_t hostNs = 0;
+    double us = 0;
+    double toController(int64_t ns) const { return us + double(ns - hostNs) / 1e3; }
+    int64_t toHost(double at) const { return hostNs + std::llround((at - us) * 1e3); }
+  };
+  mutable std::mutex scanTimesMtx_;
+  std::optional<ScanTimes> scanTimes_;
+  // The anchor of `p` from which its new period carries its phase on now.
+  int64_t carried(const Program &p, int64_t nowNs) const;
 
   // What scan() found for an eye, calibration, profile, requested period and
   // shape: what is drawn of it or its refusal, and the timing. Keyed without
@@ -547,14 +626,15 @@ private:
   // The shape last found per eye, raster and period, wherever it was centred.
   mutable std::map<std::vector<double>, Shape> turns_;
 
+  mutable std::mutex claimMtx_;
+  std::array<uint64_t, 2> claims_ = {0, 0};
+
   mutable std::mutex configMtx_;
   CalibrationInput calibration_;
   Profile profile_ = Profile::Baseline;
   std::map<uint32_t, TrackInput> tracks_;
 
-  mutable std::mutex ringMtx_;
-  std::deque<SentSegment> ring_[2];
-  std::deque<MirrorSample> mirror_[2];
+  const std::unique_ptr<Journal> journal_;
 
   struct ExposureWindow {
     int64_t openNs, closeNs;
@@ -573,8 +653,14 @@ private:
   std::atomic<uint64_t> nextTrackUpdate_{1}, nextRequest_{1};
   mutable std::atomic<bool> planningProbed_{false};
   std::atomic<int64_t> hostAliveNs_;
-  struct Searching;
-  std::atomic<int> searching_{0};
+  // An underrun while the planner does not run is told of by the link's
+  // thread, for the planner cannot: when it last ran, and whether the stall
+  // since was told of.
+  struct Served {
+    std::atomic<int64_t> atNs;
+    std::atomic<bool> told = false;
+  };
+  const std::shared_ptr<Served> served_;
   struct Stalls {
     uint32_t ms = 0, times = 0;
     int64_t everyNs = 0, nextNs = 0;
@@ -607,6 +693,8 @@ private:
   std::mutex closeMtx_;
   bool closed_ = false;
   std::thread thread_;
+  // Last: what it refers to outlives it.
+  std::unique_ptr<Planner> planner_;
 };
 
 } // namespace Motion

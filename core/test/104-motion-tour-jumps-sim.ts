@@ -44,7 +44,7 @@ try {
     if (ONLY && !tour.name.includes(ONLY)) continue;
     const n = tour.visits.length;
     const fly = async (setting: string, options: VisitsOptions, autoGaps?: number[], q = 1) => {
-      m.visits(tour.visits, { repeat: true, ...options });
+      await m.visits(tour.visits, { repeat: true, ...options });
       await sleep(400);
       const p0 = m.probe(), e0 = exposures.length, f0 = faults.length;
       await sleep(SECONDS * 1000);
@@ -93,7 +93,7 @@ try {
     for (let i = 1; i < chain.length; i++)
       if (!(chain[i]!.strayDeg > 0) || chain[i]!.strayDeg < chain[i - 1]!.strayDeg * 0.99)
         failures.push(`${tour.name}: distortion ${chain[i - 1]!.setting} ${chain[i - 1]!.strayDeg} → ${chain[i]!.setting} ${chain[i]!.strayDeg}`);
-    m.visits([], { repeat: true });
+    await m.visits([], { repeat: true });
     await sleep(300);
   }
 } finally {

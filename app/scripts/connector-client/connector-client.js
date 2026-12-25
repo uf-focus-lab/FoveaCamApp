@@ -8,6 +8,7 @@
       this.code = code;
       this.name = "ConnectorError";
     }
+    code;
   };
   function connectorError(error) {
     if (error instanceof ConnectorError) return error;
@@ -36,6 +37,8 @@
       this.post = post;
       this.handler = handler;
     }
+    post;
+    handler;
     nextId = 0;
     outgoing = /* @__PURE__ */ new Map();
     incoming = /* @__PURE__ */ new Map();
@@ -140,6 +143,8 @@
       this.options = options;
       this.open();
     }
+    url;
+    options;
     commands = /* @__PURE__ */ new Map();
     providers = /* @__PURE__ */ new Map();
     listeners = /* @__PURE__ */ new Map();

@@ -51,7 +51,7 @@ try {
       { x: 8, y: 4 },
       { x: 0, y: -6 },
     ];
-    m.visits(
+    await m.visits(
       targets.map((volts, id) => ({ id, target: { volts }, settleUs: 2000, dwellUs: PULSE_US })),
       { repeat: true },
     );
@@ -105,7 +105,7 @@ try {
       { x: 0, y: -6 },
     ];
     const first = exposures.length;
-    m.visits(
+    await m.visits(
       targets.map((volts, id) => ({ id, target: { volts }, dwellUs: PULSE_US })),
       { repeat: true },
     );
@@ -141,7 +141,7 @@ try {
 
   // ---- densest snake raster ----
   {
-    m.scan("both", {
+    await m.scan("both", {
       shape: { kind: "snake", rows: 64, rowUs: 1000, blankUs: 100, flybackUs: 100, ampXRad: 0.2, ampYRad: 0.2, rampUs: 0 },
       fastest: true,
     });

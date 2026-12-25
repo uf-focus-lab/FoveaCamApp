@@ -9,7 +9,7 @@
 #ifdef _WIN32
 #include "ShmWindows.h"
 #endif
-#include <HostClock.h>
+#include <SteadyTime.h>
 #include <Pipe.h>
 #include <utils/thread.h>
 
