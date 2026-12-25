@@ -6,68 +6,24 @@
 //
 // Camera/stream registry. Centralizes camera ownership BY RESOURCE (one native
 // `Camera` per serial, leased via `acquire(serial)`) so consumers never open a camera
-// twice or fight over its config. Each shared camera advertises one native
-// `camera:<serial>` SHM pipe (the native converter producer) — N windows cost one
-// acquisition. INVARIANT: no camera frames touch the JS event loop (all vision runs in
+// twice or fight over its config. Sessions declare what reads a leased camera on the
+// graph. INVARIANT: no camera frames touch the JS event loop (all vision runs in
 // worker threads).
 
 import type { Camera } from "core/Aravis";
 import type { Role } from "@lib/camera-config";
-import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";
 import { applyStoredConfig, cameraConfigPath, listCameraInfo } from "./camera.js";
 import { timeSpan } from "./diagnostics.js";
 import { clear, read, write } from "./store-hub.js";
 import { keepTriggerLines, restoreTriggerLines, type TriggerLineSnapshot } from "./camera-trigger.js";
 import { keepCameraSettings, restoreCameraSettings, type CameraSettings, type SettingsCamera } from "./camera-settings.js";
 import { awaitHardwareClear } from "./hardware-gate.js";
-import { createBrick } from "./brick.js";
 import { releaseNodes } from "./graph.js";
-import { cameraPipeSpec } from "./graph-nodes.js";
-
-// The SHM PREVIEW write runs on the native per-camera converter thread
-// (`ConverterStream`, via `Aravis.attachCameraPipe`), published through
-// C's `camera:<serial>` pipe. The orchestrator index injects the pipe broker's
-// advertise/unadvertise + the native attach/detach here so the registry can
-// (un)advertise a pipe per shared camera. Injected (not imported) so this
-// module — and its vitest — never require the pipe session / native core.
-export interface RegistryPipeSeam {
-  advertise(spec: PipeSpec): number;
-  unadvertise(pipeId: string): void;
-  attach(camera: Camera, pipeId: string): void;
-  detach(pipeId: string): void;
-}
-let pipeSeam: RegistryPipeSeam | null = null;
-export function setRegistryPipeSeam(seam: RegistryPipeSeam | null): void {
-  pipeSeam = seam;
-}
-
-export function advertiseCameraPipe(
-  seam: RegistryPipeSeam,
-  camera: Pick<Camera, "serial" | "getFeatureInt">,
-): string {
-  const spec = cameraPipeSpec(camera);
-  return createBrick(
-    seam,
-    spec,
-    () => seam.attach(camera as Camera, spec.id),
-    () => seam.detach(spec.id),
-  ).pipeId;
-}
-
-export function retireCameraPipe(seam: RegistryPipeSeam, pipeId: string): void {
-  try {
-    seam.detach(pipeId);
-  } finally {
-    seam.unadvertise(pipeId);
-  }
-}
 
 interface Shared {
   readonly serial: string;
   camera: Camera;
   refs: number;
-  /** The advertised `camera:<serial>` pipe id, while leased. */
-  pipeId?: string;
   closed: boolean; // native handle released (guards double-release)
   /** The FrameStart trigger source the camera was armed on when opened; put back on the last release. */
   foundTrigger?: string;
@@ -121,19 +77,11 @@ async function awaitPendingClose(serial: string): Promise<void> {
 }
 
 // Free the native camera handle (releasing the per-process device claim).
-// Idempotent — safe if a lingering lease also releases later. No JS preview loop
-// to stop: camera frames flow through B's native
-// producer, torn down here via `retireCameraPipe`.
+// Idempotent — safe if a lingering lease also releases later.
 function closeShared(s: Shared): Promise<void> {
   if (s.closed) return Promise.resolve();
   s.closed = true;
   if (shared.get(s.serial) === s) shared.delete(s.serial);
-  // Detach B's native producer + un-advertise the pipe (renderer
-  // consumers see CLOSED and disconnect).
-  if (s.pipeId && pipeSeam) {
-    retireCameraPipe(pipeSeam, s.pipeId);
-    s.pipeId = undefined;
-  }
   if (s.foundTrigger) {
     try {
       s.camera.setTrigger(s.foundTrigger);
@@ -288,10 +236,6 @@ async function registerShared(camera: Camera): Promise<Shared> {
     await timeSpan("camera.applyStoredConfig", () => applyStoredConfig(camera), {
       serial: camera.serial,
     });
-    // Advertise the `camera:<serial>` RGBA8 pipe + attach B's native
-    // `CaptureSink` (produce-while-leased). Skipped when the seam
-    // isn't wired (vitest / view-tap-only) — the JS vision path still works.
-    if (pipeSeam) s.pipeId = advertiseCameraPipe(pipeSeam, camera);
   } catch (e) {
     await closeShared(s);
     throw e;

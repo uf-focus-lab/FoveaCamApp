@@ -12,7 +12,6 @@
 // spec: docs/spec/orchestration/vision.md#vision-worker
 
 import type { WorkloadSnapshot } from "@lib/orchestrator/stats.js";
-import type { PipeHandle } from "@lib/orchestrator/pipe-contract.js";
 import type { CheckerCapture } from "@lib/checker-decoder.js";
 
 /** Pipe role, kernel-defined. The camera-triple kernels use "L"/"C"/"R";
@@ -31,12 +30,6 @@ export type PipeInput = {
   channels: number;
   bytesPerFrame: number;
 };
-
-/** Only send the reader layout to the worker. The host owns the pipe lease. */
-export function visionPipeInput(role: Role, { shmName, spec }: PipeHandle): PipeInput {
-  const { width, height, channels, bytesPerFrame, maxBytes } = spec;
-  return { role, shmName, width, height, channels, bytesPerFrame: maxBytes ?? bytesPerFrame };
-}
 
 /** Init: the worker opens its readers and starts its poll loop. `readerPath`
  *  is the parent-resolved shm-reader addon path (bare `require` in a worker

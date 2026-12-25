@@ -15,7 +15,7 @@ import {
   type RawRecordingDeps,
 } from "@orchestrator/raw-recording";
 import { graphReport } from "@orchestrator/graph";
-import type { RawGeometrySource } from "@orchestrator/raw-pipe";
+import type { RawGeometrySource } from "@orchestrator/pipe-spec";
 import type { RecordCompression } from "@orchestrator/record-compression";
 import type {
   RecorderNodeOptions,

@@ -60,8 +60,8 @@ Sessions with hardware own their lifecycle through a **ResourceScope**:
   window-destroyed.**
 
 Camera access goes through the **registry** (`orchestrator/registry.ts`):
-per-serial refcounted leases; the registry advertises each leased camera's
-pipes (`stream-graph.md`) and keeps ownership inside the orchestrator process.
+per-serial refcounted leases. A session declares the pipes it wants of a leased
+camera ([graph](./stream-graph.md#description)); the registry keeps ownership inside the orchestrator process.
 
 ## 3. The store
 

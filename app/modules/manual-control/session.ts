@@ -29,7 +29,7 @@ import { read } from "@orchestrator/store-hub";
 import { DEFAULT_BASELINE_MM, resolveBaseline } from "@lib/calibration-data";
 import { withinRange } from "@lib/mirror-refusal";
 import { createTriggerSync, type PairExposureRequest } from "@orchestrator/trigger-sync";
-import type { CompositeParams } from "@orchestrator/composite-pipe";
+import type { CompositeParams } from "@orchestrator/graph-nodes";
 import { readAnaglyphStyle, subscribeAnaglyphStyle } from "@orchestrator/anaglyph-style";
 import { DEFAULT_ANAGLYPH_STYLE, type AnaglyphStyle } from "../../../docs/schema/anaglyph.js";
 import { createVisionWorker, type VisionWorkerHandle } from "@orchestrator/vision-worker-host";

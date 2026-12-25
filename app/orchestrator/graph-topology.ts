@@ -7,7 +7,6 @@
 import type { Row } from "core/Graph";
 import type { GraphEdge, GraphNode, GraphTopology, NodeStats, StreamType } from "@lib/orchestrator/graph-contract.js";
 import type { WorkloadSnapshot, WorkloadStreamStat } from "@lib/orchestrator/stats.js";
-import { drawGraph } from "./graph.js";
 
 // Same threshold as the profiler's SATURATED styling (utilizationLevel "high").
 const SATURATED_UTILIZATION = 0.9;
@@ -115,25 +114,4 @@ export function topologyFold(): (rows: readonly Row[], workloads: Record<string,
     }
     return { seq: ++seq, at, nodes, edges, ...(Object.keys(roles).length ? { roles } : {}) };
   };
-}
-
-export interface GraphWiring {
-  nodes: { id: string; kind: string; output: StreamType | null; transport: GraphNode["transport"]; owner?: string }[];
-  edges: { from: string; to: string; port: string; type: StreamType; lossy?: boolean }[];
-  /** Serial → L, C or R. */
-  roles?: Record<string, string>;
-}
-
-let wirings = 0;
-
-/** What sessions not yet ported to `Graph.apply` draw. */
-export function registerGraphWiring({ nodes, edges, roles = {} }: GraphWiring): () => void {
-  const inputsOf = (id: string) => edges.filter((e) => e.to === id).map(({ to: _, ...input }) => input);
-  const services = Object.fromEntries([
-    ...edges.map(({ to }) => [to, { inputs: inputsOf(to) }] as const),
-    ...nodes.map(({ id, kind, output, transport }) =>
-      [id, { kind, output, transport: transport as Exclude<typeof transport, "channel" | "pipe">, inputs: inputsOf(id) }] as const),
-  ]);
-  const labels = Object.fromEntries(Object.entries(roles).map(([serial, role]) => [`camera/${serial}`, role]));
-  return drawGraph(`wiring/${++wirings}`, { services, labels });
 }

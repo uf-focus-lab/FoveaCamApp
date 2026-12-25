@@ -8,7 +8,7 @@
 // apps with no per-frame fovea binding (disparity-scope + the four calibrate wizards)
 // that just want the default recordable set — the full-bit-depth camera/<serial>/raw
 // stream(s), advert-verbatim. Each app opts in with a cameras() accessor + finished
-// notifier; reuses manual-control's raw-pipe acquire + significantBits inject.
+// notifier.
 // The container is the raw sensor stream only.
 // spec: docs/spec/orchestration/capture-recording.md#raw-recording
 
@@ -20,7 +20,7 @@ import type { RecorderStreamStats } from "@orchestrator/recorder-node";
 import { applyGraph } from "@orchestrator/graph";
 import { recordedNodes } from "@orchestrator/graph-nodes";
 import type { SessionConnectors } from "@lib/connector/types";
-import type { RawGeometrySource } from "@orchestrator/raw-pipe";
+import type { RawGeometrySource } from "@orchestrator/pipe-spec";
 import {
   readRecordCompression,
   type RecordCompression,
@@ -30,12 +30,6 @@ import {
 export interface RawRecordingDeps {
   /** Graph node id — `recorder/<session>`. */
   id: string;
-  /** @deprecated Read by nothing; the calibration sessions still pass them. */
-  broker?: unknown;
-  /** @deprecated As `broker`. */
-  rawPipes?: unknown;
-  /** @deprecated As `broker`. */
-  compress?: unknown;
   /** The default recordable streams (channel name → leased camera), or null when
    *  the session is not active. The map ORDER is the container channel order. */
   streams(): Record<string, RawGeometrySource> | null;

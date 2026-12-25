@@ -101,17 +101,13 @@ load per frame.
 
 `advertise` of a LIVE id with an equal (capacity-normalised) spec returns its
 current epoch; a different spec throws "already advertised with a different spec".
-A wrapper whose attach throws after advertising unadvertises again, so the id stays
-free. A first
-advertise, or one after `drop`, bumps a per-id epoch → a NEW segment name
+A first advertise, or one after `drop`, bumps a per-id epoch → a NEW segment name
 (`/fv.p<hash>.g<epoch>`), so a stale consumer on the old segment sees CLOSED and
 never binds the reused id. Epochs persist across `drop`.
 
 `Pipe.disconnect(id, epoch?)` is bound to the epoch it connected: an unknown id or a
 stale epoch returns 0 and changes nothing, so a consumer of a dropped and
-re-advertised pipe cannot release the new epoch's refcount. On the orchestrator side
-`leasePipe(broker, id, maxHz?)` returns `{ handle, release() }` (idempotent, epoch-bound), and
-the per-channel connect ledger is keyed by `pipeId#epoch` and holds each connect's rate.
+re-advertised pipe cannot release the new epoch's refcount. The per-channel connect ledger is keyed by `pipeId#epoch` and holds each connect's rate.
 
 ## test source {#test-source}
 

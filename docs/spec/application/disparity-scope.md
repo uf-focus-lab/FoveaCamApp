@@ -129,8 +129,8 @@ frozen before the first projection).
 
 ## Chained tracker {#tracker}
 
-`createChainedHybridTracker` (NCC match+re-detect, the drop-in KCF successor) or GRAY-KCF
-runs on its OWN native thread, chained on the C undistort brick's OwnedFrame tap
+A `hybrid` node (NCC match+re-detect, the drop-in KCF successor) or a GRAY `kcf` node
+runs on its OWN native thread, reading the C undistort node in process
 (latest-wins), so tracking latency no longer rides the disparity-matching budget.
 
 - **Result routing** (`tracker-feed.ts`, pure reducer): OVERRIDDEN results (a drag
@@ -142,13 +142,9 @@ runs on its OWN native thread, chained on the C undistort brick's OwnedFrame tap
 - **Lost policy** (`onLost`): release auto-follow (JS gate), hold the last good target,
   restart the convergence window, set `tracker_lost` telemetry (drives the drawer Status
   "lost"; a stale "armed" beside a "frozen" vergence status reads as a contradiction).
-- **Hot-swap** (`tracker-swap.ts`): the two factories share an
-  IDENTICAL handle surface (same `TrackResult`/`arm/override/probe/release`/meter), so
-  the session releases one and spins the other on the SAME source pipe + graph node id —
-  no graph churn, no session restart, only a brief tracker-results gap. Sequencing:
-  release → create → resume consume + re-pipe kcf→imm → re-arm IFF `wasArmed`. DEGRADE:
-  a factory throw falls back to the prior running type and pins
-  state to reality (`ok:false`); a fallback throw too → null tracker (pointer-only).
+- **Hot-swap**: a result being iterated cannot be replaced, so the session applies its graph
+  without the tracker, then with the other kind on the same node id. The new tracker is
+  re-armed if the old one was armed.
 - **Deferred swap during drag**: a `tracker_type` change requested WHILE a drag is in
   flight is DEFERRED to drag end (safe: never re-plumb the tracker mid-gesture;
   pointer-up applies the pending swap and re-arms at the settled pose).

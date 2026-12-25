@@ -87,11 +87,11 @@ when a pending parameter changes.
 
 Sources: `core/src/TargetDetector.cpp` (detection), `core/src/TargetStream.cpp` (node)
 
-`Vision.createTargetDetector(camera, { layout, markerScale, name })` finds the calibration target
+The `target` node (params `layout`, `markerScale`) finds the calibration target
 (`app/lib/target-pattern.ts`) in a camera's newest frame on its own thread. Its node is
 `camera/<serial>/target` (`nodeId.target`), fed by the camera, not by the undistort or convert pipe:
 the solver fits the lens, so it needs pixels no lens model has touched, and of a Bayer frame only
-the green ones. Frames that arrive during a detection are dropped and metered. `setLayout` applies
+the green ones. Frames that arrive during a detection are dropped and metered. A new `layout` applies
 from the next frame. `Vision.detectTarget` runs the same detection on one recorded or averaged frame.
 
 A result carries the markers that agree on one place, the revision a corner marker names (null when

@@ -32,7 +32,7 @@ function setup(attachments?: (signal: AbortSignal) => CaptureAttachment | null |
   const telemetry = vi.fn();
   const snapshot = vi.fn((reset, indexed) => rawSingleShot({ reset, indexed, stackCount: 3 }));
   const helper = createCaptureHelper({
-    connectors: () => fakeConnectors().connectors, id: "capture/test", broker: {} as never, rawPipes: {} as never,
+    connectors: () => fakeConnectors().connectors, id: "capture/test",
     graphInputs: { single: "camera/raw" }, camera: () => null,
     snapshot, recordingActive: () => false, telemetry, attachments,
     createNode: (opts) => {

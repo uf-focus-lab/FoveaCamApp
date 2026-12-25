@@ -13,11 +13,11 @@
 // spec: docs/spec/orchestration/capture-recording.md#recorder-node
 
 import { createRequire } from "node:module";
+import type { PipeSpec } from "@lib/orchestrator/pipe-contract";
 import { resolve } from "node:path";
 import { registerWorkload, type WorkloadHandle } from "./metering.js";
-import { applyGraph, type Hold, type Input } from "./graph.js";
+import { applyGraph, type Hold } from "./graph.js";
 import { report } from "./diagnostics.js";
-import type { StreamType, ContainerDtype } from "@lib/orchestrator/graph-contract.js";
 import type { StreamStats, FinalizeStats } from "./recorder/types.js";
 import type { ExposureRecord } from "core/Motion";
 import { RECORDING_FORMAT_KEY, RECORDING_FORMAT_VERSION } from "@src/viewer/motion-record";
@@ -261,35 +261,8 @@ function defaultNative(): RecorderNative {
   return core.Recorder;
 }
 
-// Node host — broker connects, graph row + meter, low-rate poll, lifecycle.
+// Node host — graph holds, graph row + meter, low-rate poll, lifecycle.
 
-/** A connected pipe segment the recorder taps: its shm name + decode geometry
- *  (from the broker's `PipeHandle.spec`) + a release (disconnect) disposer. */
-export interface RecorderPipeConnection {
-  shmName: string;
-  spec: {
-    /** OPAQUE advert format string — may carry codec suffixes (e.g.
-     *  "BayerRG12p/bz2" from a compression node). Copied VERBATIM into the
-     *  channel metadata; the recorder never parses or interprets it. */
-    pixelFormat: string;
-    dtype: string;
-    width: number;
-    height: number;
-    channels: number;
-    /** Fixed per-frame size (advert). */
-    bytesPerFrame: number;
-    /** Advert row stride (bytes/row). Copied VERBATIM to metadata; the recorder
-     *  never computes it (packed 12p / codec streams own the number). */
-    stride?: number;
-    /** Advert significant-bit depth. Copied VERBATIM — NOT derived from
-     *  `pixelFormat` (a codec-suffixed name would defeat the registry lookup). */
-    significantBits?: number;
-    /** Slot size (over-provisioned). */
-    maxBytes?: number;
-  };
-  /** Disconnect (refcount--) — parks the producer when the last consumer goes. */
-  release(): void;
-}
 
 /** A multi-fovea target descriptor written to a data (non-frame) channel — the
  *  geometry + raw-frame pointers an offline reconstructor needs (imagery is
@@ -323,14 +296,14 @@ export class RecorderFinalizedError extends Error {
   }
 }
 
-/** Injected pipe-connect seam (production: `broker.connect`; tests: a fake). */
-export type RecorderConnect = (pipeId: string) => RecorderPipeConnection;
+/** Copied verbatim to the channel metadata; `pixelFormat` may end in a codec
+ *  the recorder never parses. */
+export type RecordedPipeSpec = PipeSpec & { significantBits?: number };
 
-/** One recorded pipe. With its `spec` the recorder holds the node on the graph;
- *  without, it takes both from `connect`. */
+/** One recorded pipe, held on the graph while it records. */
 export interface RecordedPipe {
   pipeId: string;
-  spec?: RecorderPipeConnection["spec"];
+  spec: RecordedPipeSpec;
 }
 
 export interface RecorderNodeOptions {
@@ -341,8 +314,6 @@ export interface RecorderNodeOptions {
   path: string;
   /** name → pipe. Names are the container channel names. */
   streams: Record<string, RecordedPipe>;
-  /** Connects a pipe given without its spec. */
-  connect?: RecorderConnect;
   /** ISO session timestamp → the `fovea:session` metadata record. */
   timestamp: string;
   /** Wide camera intrinsics + distortion singleton → written ONCE at start as
@@ -434,17 +405,11 @@ export interface RecorderNodeHandle {
   stop(): Promise<FinalizeStats>;
 }
 
-const FRAME_STREAM = (pixelFormat: string, dtype: string): StreamType => ({
-  kind: "frame",
-  pixelFormat,
-  // `dtype` came from an advertised pipe spec (a schema Dtype) — trusted narrow.
-  dtype: dtype as ContainerDtype,
-});
 
 /** Advert → the brick's channel metadata map: format fields copied VERBATIM
  *  (the recorder is a format-agnostic socket — no interpretation). Shared by
  *  initial + churned streams so nothing can diverge. */
-export function channelMetadata(spec: RecorderPipeConnection["spec"]): Record<string, string> {
+export function channelMetadata(spec: RecordedPipeSpec): Record<string, string> {
   const shape =
     spec.channels > 1 ? [spec.height, spec.width, spec.channels] : [spec.height, spec.width];
   const stride =
@@ -492,42 +457,24 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
   const filePath = recordingFilePath(path);
 
   // --- hold every INITIAL named pipe (its producer runs) ---------------------
-  const taps = new Map<string, { hold: Hold } | { input: Input; release(): void }>();
-  const declare = (): void => {
-    const all = [...taps.values()];
-    applyGraph(id, {
-      services: { [id]: { kind: "recorder", transport: "sink", inputs: all.flatMap((tap) => ("input" in tap ? [tap.input] : [])) } },
-      holds: all.flatMap((tap) => ("hold" in tap ? [tap.hold] : [])),
-    });
-  };
-  /** Holds `name`'s pipe and returns its advert. */
-  function open(name: string, { pipeId, spec }: RecordedPipe): RecorderPipeConnection["spec"] {
-    if (spec) {
-      taps.set(name, { hold: { pipe: pipeId, by: id, port: name } });
-      return spec;
-    }
-    if (!options.connect) throw new Error(`${id}: ${pipeId} has neither a spec nor a connect`);
-    const connected = options.connect(pipeId);
-    taps.set(name, {
-      input: { from: pipeId, port: name, type: FRAME_STREAM(connected.spec.pixelFormat, connected.spec.dtype), lossy: false },
-      release: () => connected.release(),
-    });
-    return connected.spec;
+  const taps = new Map<string, Hold>();
+  const declare = (): void => void applyGraph(id, {
+    services: { [id]: { kind: "recorder", transport: "sink" } },
+    holds: [...taps.values()],
+  });
+  function open(name: string, { pipeId, spec }: RecordedPipe): RecordedPipeSpec {
+    taps.set(name, { pipe: pipeId, by: id, port: name });
+    return spec;
   }
   function close(name: string): void {
-    const tap = taps.get(name);
-    if (!tap) return;
-    taps.delete(name);
-    if ("release" in tap) tap.release();
-    declare();
+    if (taps.delete(name)) declare();
   }
   function closeAll(): void {
-    for (const tap of taps.values()) if ("release" in tap) tap.release();
     taps.clear();
     applyGraph(id, {});
   }
 
-  const initial: Array<{ name: string; pipeId: string; spec: RecorderPipeConnection["spec"] }> = [];
+  const initial: Array<{ name: string; pipeId: string; spec: RecordedPipeSpec }> = [];
   try {
     for (const [name, pipe] of Object.entries(streams))
       initial.push({ name, pipeId: pipe.pipeId, spec: open(name, pipe) });

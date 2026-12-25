@@ -27,11 +27,9 @@ import {
   signalHardwareClear,
   onHardwareWaitChange,
 } from "./hardware-gate.js";
-import { closeRegistry, releaseAll, setRegistryPipeSeam } from "./registry.js";
+import { closeRegistry, releaseAll } from "./registry.js";
 import { pipeSession, asBroker } from "./pipe-session.js";
-import { createRawPipeRegistry } from "./raw-pipe.js";
 import { setGraph } from "./graph.js";
-import { graphSeams } from "./graph-seams.js";
 import { topologyFold } from "./graph-topology.js";
 import { onReport, onSpan, span } from "./diagnostics.js";
 import { systemSession } from "./sessions/system.js";
@@ -106,8 +104,6 @@ const pipeBroker = pipeSession({
 hub.add(pipeBroker.session);
 
 setGraph(Graph, pipeBroker.sync);
-const seams = graphSeams();
-setRegistryPipeSeam(seams.registry);
 
 // --- live camera view: frame-path validation slice -----------------------
 hub.add(liveViewSession());
@@ -122,8 +118,6 @@ hub.add(manageCamerasSession());
 motionNode();
 hub.add(controllerSession());
 
-const rawPipes = createRawPipeRegistry(seams.raw);
-
 // --- manual-control: manual steering + capture + recording ----------------
 hub.add(manualControlSession());
 
@@ -135,23 +129,14 @@ hub.add(
   multiFoveaSession((foveaPath) => postToMain({ type: "recording:finished", path: foveaPath })),
 );
 
-hub.add(
-  disparityScopeSession(),
-);
+hub.add(disparityScopeSession());
 
 // --- split-tracking: two INDEPENDENT single-eye visual servos (calibrate-
-// extrinsic scaffold + per-eye disparity-scope tracker/Jacobian). Owns the
-// triple; mirrors what manual-control/calibrate-extrinsic receive: the pipe
-// broker, the undistort seam (L/R homography + C intrinsic pipes), the shared
-// raw-pipe registry (capture + recording), and the zlib compress seam.
-hub.add(
-  splitTrackingSession(),
-);
+// extrinsic scaffold + per-eye disparity-scope tracker/Jacobian).
+hub.add(splitTrackingSession());
 
 // --- calibrate-intrinsic: per-camera checkerboard/marker calibration -------
-hub.add(
-  calibrateIntrinsicSession(),
-);
+hub.add(calibrateIntrinsicSession());
 
 // --- calibrate-drift: per-fovea drift measurement -------------------------
 hub.add(calibrateDriftSession());
@@ -163,9 +148,7 @@ hub.add(calibrateDynamicsSession());
 hub.add(calibrateDistortionSession());
 
 // --- calibrate-extrinsic: extrinsic calibration wizard --------------------
-hub.add(
-  calibrateExtrinsicSession(),
-);
+hub.add(calibrateExtrinsicSession());
 
 // --- calibrate-rig: the whole rig from one target on a display ------------
 hub.add(calibrateRigSession());

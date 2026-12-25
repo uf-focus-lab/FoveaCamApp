@@ -81,7 +81,7 @@ export async function createFrameDecoder(
   // that may itself be PACKED (12p). Peel the codec chain per frame; unpack a
   // packed base to a 16-bit container for display.
   const { base, codecs } = splitCodecs(pixelFormat);
-  // A 12p sensor format names TWO distinct transports (raw-pipe.ts): the packed
+  // A 12p sensor format names TWO distinct transports (pipe-spec.ts): the packed
   // verbatim wire (`raw12p` tap → dtype U8, 1.5 B/px) and the UNPACKED 16-bit
   // container (`raw` tap → dtype U16, 2 B/px — `Arv::Frame` already expanded
   // the 12p at construction). Both advertise the SAME packed pixelFormat name

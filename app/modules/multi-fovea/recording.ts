@@ -18,7 +18,7 @@ import { createRecordingService } from "@orchestrator/recording-service";
 import type { RecordedRoster } from "../../../docs/schema/fovea";
 import { applyGraph } from "@orchestrator/graph";
 import { recordedNodes } from "@orchestrator/graph-nodes";
-import type { RawGeometrySource } from "@orchestrator/raw-pipe";
+import type { RawGeometrySource } from "@orchestrator/pipe-spec";
 import {
   readRecordCompression,
   type RecordCompression,

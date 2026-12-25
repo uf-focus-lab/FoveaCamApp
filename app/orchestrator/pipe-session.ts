@@ -29,33 +29,6 @@ export interface PipeBroker {
   list(): { id: string; spec: PipeSpec; epoch: number }[];
 }
 
-/** The rate of a consumer that keeps a producer running without a ring write. */
-export const NO_RING = 0;
-
-/** One consumer's hold on a pipe epoch. `release` is idempotent and never
- *  touches a later epoch of the same id. */
-export interface PipeLease {
-  readonly handle: PipeHandle;
-  release(): void;
-}
-
-export function leasePipe(
-  broker: Pick<PipeBroker, "connect" | "disconnect">,
-  pipeId: string,
-  maxHz?: number,
-): PipeLease {
-  const handle = broker.connect(pipeId, maxHz);
-  let released = false;
-  return {
-    handle,
-    release() {
-      if (released) return;
-      released = true;
-      broker.disconnect(pipeId, handle.epoch, maxHz);
-    },
-  };
-}
-
 /** Adapt the native `core.Pipe` namespace to `PipeBroker`. The only seam
  *  divergence is `spec.dtype` (native types it as the raw schema `string`; the
  *  contract narrows to the schema `Dtype` — a trusted narrowing since the value

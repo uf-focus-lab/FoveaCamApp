@@ -90,7 +90,7 @@ Source: `app/orchestrator/registry.ts`
 One discovery queue serializes camera opens. `acquire` and `acquireMany` re-check the
 shared set, then the hardware gate, pending closes and `Camera.list`, register the wanted
 cameras, and on failure release the rest and close the entries they opened. A camera is
-registered only after its stored config applied and its pipe advertised. `releaseAll()`
+registered only after its stored config applied. `releaseAll()`
 closes the open cameras, waits for the discovery queue, then closes whatever that pass
 opened. `closeRegistry()` latches the registry closed (later opens refuse) and releases
 everything; the orchestrator calls it on shutdown.

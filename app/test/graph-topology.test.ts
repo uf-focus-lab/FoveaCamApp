@@ -4,8 +4,7 @@
 import { describe, expect, it } from "vitest";
 import type { Row } from "core/Graph";
 import type { WorkloadSnapshot } from "@lib/orchestrator/stats";
-import { graphReport } from "@orchestrator/graph";
-import { kindOfId, registerGraphWiring, topologyFold } from "@orchestrator/graph-topology";
+import { kindOfId, topologyFold } from "@orchestrator/graph-topology";
 
 const RGBA = { kind: "frame", pixelFormat: "RGBA8", dtype: "U8" } as const;
 const load = (utilization = 0.5, rate = 30, over: Partial<WorkloadSnapshot> = {}): WorkloadSnapshot => ({
@@ -81,21 +80,5 @@ describe("topologyFold", () => {
     const camera = { id: "camera/77", kind: "camera", transport: "native", owners: [], inputs: [], output: null, label: "L" } satisfies Row;
     expect(topologyFold()([camera], {}).roles).toEqual({ "77": "L" });
     expect(topologyFold()([{ ...camera, label: undefined }], {})).not.toHaveProperty("roles");
-  });
-});
-
-describe("registerGraphWiring", () => {
-  it("draws nodes and the edges into them or into others until it is removed", () => {
-    const type = { kind: "track" } as const;
-    const remove = registerGraphWiring({
-      nodes: [{ id: "kcf", kind: "kcf", output: type, transport: "native" }],
-      edges: [{ from: "camera/1", to: "kcf", port: "in", type }, { from: "kcf", to: "pid", port: "track", type }],
-    });
-    expect(graphReport()).toMatchObject([
-      { id: "kcf", kind: "kcf", inputs: [{ from: "camera/1", port: "in" }] },
-      { id: "pid", kind: "", inputs: [{ from: "kcf", port: "track" }] },
-    ]);
-    remove();
-    expect(graphReport()).toEqual([]);
   });
 });

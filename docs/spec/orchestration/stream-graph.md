@@ -80,12 +80,6 @@ session reads them by node id (`Tracker.tracker`, `Tracker.multiTracker`,
 A `camera` node hands an open `Camera` to its readers and has no output of its own; the
 [registry](./orchestrator-runtime.md) still opens and closes cameras.
 
-### Wrappers {#wrappers}
-
-The `create*Pipe` helpers ([pipes](./pipes.md)) serve sessions that do not yet declare
-their graph. Each brick they attach is one owner, named by its pipe id, with one node
-(`graph-seams.ts`). `registerGraphWiring` does the same for what they draw.
-
 ## 1. Model
 
 Every producing endpoint is a **node** with a unique **path-like id = its
@@ -96,7 +90,7 @@ authority — never inline the strings:
 camera/<serial>                     raw source (native Arv stream)
 camera/<serial>/raw                 UNPACKED 16-bit container tap (recorder src)
 camera/<serial>/raw12p              PACKED verbatim wire payload tap, dtype U8
-                                    (recorder src; refcounted raw-pipe registry)
+                                    (recorder src)
 <sourceId>/zlib                     per-frame zlib compression sibling
                                     (the compress brick; `pixelFormat` gains
                                     `/zlib`)

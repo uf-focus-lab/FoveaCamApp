@@ -25,7 +25,7 @@ import {
 } from "@orchestrator/capture-node";
 import { applyGraph, declaredOutput, type Hold, type Output } from "@orchestrator/graph";
 import { rawNodes } from "@orchestrator/graph-nodes";
-import type { RawGeometrySource } from "@orchestrator/raw-pipe";
+import type { RawGeometrySource } from "@orchestrator/pipe-spec";
 import { significantBits } from "@lib/util/dtype";
 import type { PixelFormat } from "core/Aravis";
 import type { FramePayload, Serializable } from "@lib/orchestrator/protocol";
@@ -62,10 +62,6 @@ export async function reserveCaptureDirectory(path: string): Promise<string> {
 export interface CaptureHelperDeps {
   /** Graph node id — `capture/<session>` (compose via `nodeId.win`). */
   id: string;
-  /** @deprecated Read by nothing; the calibration sessions still pass them. */
-  broker?: unknown;
-  /** @deprecated As `broker`. */
-  rawPipes?: unknown;
   /** The session's 8-bit center pipe of a triple shot; the raw pipes follow
    *  from the cameras. */
   graphInputs: { center: string } | object;

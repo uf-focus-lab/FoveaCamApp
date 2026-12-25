@@ -7,11 +7,11 @@
 
 import type { Rect } from "core/Geometry";
 import type { CalibratedTriple } from "@orchestrator/calibration";
-import type { CompositeParams } from "@orchestrator/composite-pipe";
+import type { CompositeParams } from "@orchestrator/graph-nodes";
 import type { Description } from "@orchestrator/graph";
 import { compositeNode, cropNode, heatmapNode, sizeOf, stereoNode, tripleNodes, type TrackerType } from "@orchestrator/graph-nodes";
 import { matchNodeIds, matchNodes, type MatchChain, type MatchScales } from "@orchestrator/match-chain";
-import { SIGNED_DISPARITY_HEATMAP_RANGE, SIGNED_DISPARITY_WINDOW } from "@orchestrator/stereo-pipe";
+import { SIGNED_DISPARITY_HEATMAP_RANGE, SIGNED_DISPARITY_WINDOW } from "@orchestrator/graph-nodes";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import type { Eye } from "@lib/eyes";
 

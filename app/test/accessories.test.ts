@@ -43,7 +43,7 @@ describe("accessories' own descriptions", () => {
     const helper = createCaptureHelper({
       connectors: () => accessories.connectors,
       createNode: options => createCaptureNode({ ...options, workerFile }),
-      id: "capture/accessories-test", broker: {} as never, rawPipes: {} as never,
+      id: "capture/accessories-test",
       graphInputs: { single: "preview-only" }, camera: () => null, snapshot: () => null,
       recordingActive: () => false, telemetry: () => {},
     });
@@ -70,7 +70,7 @@ describe("accessories' own descriptions", () => {
     const service = createRecordingService({
       connectors: () => fakeConnectors(peers()).connectors,
       id: "recorder/test", ready: () => true, telemetry: () => {}, finished: () => {},
-      acquire: () => ({ nodeOptions: { streams: {}, connect: () => ({}) as never }, release: () => {} }),
+      acquire: () => ({ nodeOptions: { streams: {} }, release: () => {} }),
       createNode: () => ({
         filePath: "x", stats: () => ({}), postAccessories,
         stop: async () => { events.push("stop"); return { messageCount: "0", chunkCount: 0, bytes: 0 }; },

@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 //
-// Node declarations of `Graph.apply`, from the pipe specs the wrappers share.
+// Node declarations of `Graph.apply`, from the specs of the pipes they publish.
 // spec: docs/spec/orchestration/stream-graph.md#description
 
 import type { Camera } from "core/Aravis";
@@ -8,9 +8,7 @@ import type { Expose, Node, Output, Service } from "core/Graph";
 import type { CalibratedTriple } from "./calibration.js";
 import { nodeId } from "@lib/orchestrator/graph-contract.js";
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";
-import { frameSpec } from "./brick.js";
-import { compressPipeSpec } from "./compress-pipe.js";
-import { CAPTURE_RING_DEPTH, raw12pPipeSpec, rawPipeSpec, type RawGeometrySource, type RawPipeAdvertSpec } from "./raw-pipe.js";
+import { CAPTURE_RING_DEPTH, compressPipeSpec, frameSpec, raw12pPipeSpec, rawPipeSpec, type RawGeometrySource, type RawPipeSpec } from "./pipe-spec.js";
 
 export type Nodes = Record<string, Node>;
 type Sized = Pick<Camera, "serial" | "getFeatureInt">;
@@ -41,8 +39,8 @@ export const cameraNodes = (camera: Sized): Nodes => ({
 /** The full-depth pipe of each camera, by the name its frames go under: decoded
  *  samples (`raw`) or the packed wire bytes (`raw12p`). All have a burst's ring,
  *  so a capture and a recording can share one; a ring nobody reads is never written. */
-export function rawNodes(cameras: Record<string, RawGeometrySource>, kind: "raw" | "raw12p" = "raw", ringDepth = CAPTURE_RING_DEPTH): { nodes: Nodes; pipes: Record<string, RawPipeAdvertSpec> } {
-  const pipes: Record<string, RawPipeAdvertSpec> = {};
+export function rawNodes(cameras: Record<string, RawGeometrySource>, kind: "raw" | "raw12p" = "raw", ringDepth = CAPTURE_RING_DEPTH): { nodes: Nodes; pipes: Record<string, RawPipeSpec> } {
+  const pipes: Record<string, RawPipeSpec> = {};
   const nodes: Nodes = {};
   for (const [name, camera] of Object.entries(cameras)) {
     const source = nodeId.camera(camera.serial);
@@ -55,7 +53,7 @@ export function rawNodes(cameras: Record<string, RawGeometrySource>, kind: "raw"
 }
 
 /** The zlib compressor of a raw pipe. */
-export function compressedNode(source: RawPipeAdvertSpec): { node: Node; spec: RawPipeAdvertSpec } {
+export function compressedNode(source: RawPipeSpec): { node: Node; spec: RawPipeSpec } {
   const spec = compressPipeSpec(source);
   return { spec, node: { kind: "compress", inputs: [source.id], params: {}, ...outputOf(spec) } };
 }
@@ -91,6 +89,17 @@ export const undistortNode = (camera: Sized, params: Params<"undistort">): Node 
   params,
   ...outputOf(frameSpec("", camera.getFeatureInt("Width"), camera.getFeatureInt("Height"))),
 });
+
+export type CompositeParams = Params<"composite">;
+
+/** Independent gaze angles allow either sign of disparity. */
+export const SIGNED_DISPARITY_WINDOW = { numDisparities: 512, minDisparity: -256 };
+/** The heatmap's scale, fixed to the matcher's window: a scale per frame would
+ *  follow the marker of unmatched pixels, one below the window. */
+export const SIGNED_DISPARITY_HEATMAP_RANGE = {
+  min: SIGNED_DISPARITY_WINDOW.minDisparity,
+  max: SIGNED_DISPARITY_WINDOW.minDisparity + SIGNED_DISPARITY_WINDOW.numDisparities - 1,
+};
 
 /** The disparity of `left` against `right`, in pixels of the left picture. */
 export const stereoNode = (left: string, right: string, max: FrameSize, params: Params<"stereo">): Node => ({

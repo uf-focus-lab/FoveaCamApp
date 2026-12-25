@@ -5,10 +5,10 @@
 // Nodes nobody reads stay parked. spec: docs/spec/application/manual-control.md#views
 
 import type { CalibratedTriple } from "@orchestrator/calibration";
-import type { CompositeParams } from "@orchestrator/composite-pipe";
+import type { CompositeParams } from "@orchestrator/graph-nodes";
 import type { Description } from "@orchestrator/graph";
 import { compositeNode, heatmapNode, sizeOf, stereoNode, tripleNodes } from "@orchestrator/graph-nodes";
-import { SIGNED_DISPARITY_HEATMAP_RANGE, SIGNED_DISPARITY_WINDOW } from "@orchestrator/stereo-pipe";
+import { SIGNED_DISPARITY_HEATMAP_RANGE, SIGNED_DISPARITY_WINDOW } from "@orchestrator/graph-nodes";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 
 export const DISPLAY = nodeId.win("manual-control", "display");

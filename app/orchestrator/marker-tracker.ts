@@ -109,11 +109,7 @@ export class MarkerTracker {
     targetId = 0,
     private readonly scale = 1.0,
     private readonly internal = false,
-    // Meter name for the native detection thread (graph node ids ARE meter
-    // names). Defaults to `nodeId.detect(serial)` — exactly the id the
-    // sessions' registerGraphWiring rows use, so the folded stats key onto
-    // the registered detect nodes with no caller changes. Overridable for
-    // callers with a different node scheme.
+    /** The detector's graph node. */
     private readonly meterName: string = nodeId.detect(camera.serial),
   ) {
     this.targetId = targetId;

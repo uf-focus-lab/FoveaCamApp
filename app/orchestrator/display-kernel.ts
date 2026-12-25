@@ -26,7 +26,7 @@ import {
   type Mat,
 } from "core/Vision";
 import type { Rect } from "core/Geometry";
-import { SIGNED_DISPARITY_WINDOW } from "./stereo-pipe.js";
+import { SIGNED_DISPARITY_WINDOW } from "./graph-nodes.js";
 import type { DisplayParams, DisplayValues } from "./display-transport.js";
 import type {
   FrameSet,

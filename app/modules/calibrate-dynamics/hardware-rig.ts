@@ -8,7 +8,7 @@ import { motionNode, type LeaseFault } from "@orchestrator/motion-node";
 import { ExposureJoin } from "@orchestrator/exposure-record";
 import { hostNowNs } from "@orchestrator/time-align";
 import { matchTriple, retryUntil, type CameraLease } from "@orchestrator/registry";
-import { rawPipeSpec } from "@orchestrator/raw-pipe";
+import { rawPipeSpec } from "@orchestrator/pipe-spec";
 import { ownGraph } from "@orchestrator/graph";
 import { readRaw } from "./graph";
 import { leaseCalibratedTriple } from "@orchestrator/calibration";

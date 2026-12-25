@@ -104,7 +104,7 @@ describe("displayed-preview capture", () => {
     const telemetry = vi.fn();
     let node!: ReturnType<typeof createCaptureNode>;
     const helper = createCaptureHelper({
-      connectors: () => fakeConnectors().connectors, id: "capture/preview-test", broker: {} as never, rawPipes: {} as never,
+      connectors: () => fakeConnectors().connectors, id: "capture/preview-test",
       snapshot, recordingActive: () => true, telemetry,
       createNode: (options) => (node = createCaptureNode({ ...options, acquireStreams: acquire })),
     });
@@ -179,7 +179,7 @@ describe("displayed-preview capture", () => {
     const newAttachment = { manifest: { "checker-R": { count: 1 } }, save: vi.fn(async () => {}), release: vi.fn() };
     const attachments = vi.fn().mockResolvedValueOnce(oldAttachment).mockResolvedValueOnce(newAttachment);
     const helper = createCaptureHelper({
-      connectors: () => fakeConnectors().connectors, id: "capture/concurrent-preview-test", broker: {} as never, rawPipes: {} as never,
+      connectors: () => fakeConnectors().connectors, id: "capture/concurrent-preview-test",
       snapshot: () => { throw new Error("must not request a frame"); },
       recordingActive: () => false, telemetry, attachments,
     });

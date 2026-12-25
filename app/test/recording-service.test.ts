@@ -84,7 +84,7 @@ function makeConfig(overrides: Partial<RecordingServiceConfig> = {}) {
       // Acquire two resources IN ORDER; release must run in REVERSE.
       released.length = 0;
       return {
-        nodeOptions: { streams: { s0: { pipeId: "raw:0" } }, connect: () => ({}) as never },
+        nodeOptions: { streams: { s0: { pipeId: "raw:0" } } },
         release: () => {
           released.push("raw:1");
           released.push("raw:0");

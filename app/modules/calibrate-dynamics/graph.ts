@@ -7,7 +7,7 @@ import type { Eye } from "@lib/eyes";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import type { Description, OwnedGraph } from "@orchestrator/graph";
 import { rawNodes, tripleNodes } from "@orchestrator/graph-nodes";
-import type { RawPipeAdvertSpec } from "@orchestrator/raw-pipe";
+import type { RawPipeSpec } from "@orchestrator/pipe-spec";
 
 const APP = "calibrate-dynamics";
 /** Frames a ring holds: a burst of visits, or the wide camera's LED search. */
@@ -20,13 +20,13 @@ export interface RawRing {
   serial: string;
   pixelFormat: Leases["C"]["camera"]["pixel_format"];
   shmName: string;
-  spec: RawPipeAdvertSpec;
+  spec: RawPipeSpec;
 }
 
 /** Holds the raw pipes of `read` and returns their rings. Declared again after a
  *  camera's format changed, so each spec is the one its frames have. */
 export function readRaw(graph: OwnedGraph, leases: Leases, read: Iterable<Eye | "C">): Partial<Record<Eye | "C", RawRing>> {
-  const roles = [...read], specs = {} as Record<Eye | "C", RawPipeAdvertSpec>;
+  const roles = [...read], specs = {} as Record<Eye | "C", RawPipeSpec>;
   const { nodes, labels } = tripleNodes({ leases });
   for (const role of roles) {
     const raw = rawNodes({ [role]: leases[role].camera }, "raw", RING_DEPTH[role]);

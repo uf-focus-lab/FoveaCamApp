@@ -5,8 +5,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import {
-  leasePipe,
-  NO_RING,
   pipeSession,
   type FoveaBrickSeam,
   type PipeBroker,
@@ -141,26 +139,6 @@ describe("pipe session", () => {
     expect(h.consumers.get("preview:L")).toBe(2);
     await h.call("disconnectPipe", { pipeId: "preview:L", epoch: 1 });
     expect(h.consumers.get("preview:L")).toBe(1);
-  });
-
-  it("a lease releases its own epoch exactly once", () => {
-    const { broker, consumers, advertise } = fakeBroker();
-    advertise(spec("preview:L"));
-    const lease = leasePipe(broker, "preview:L");
-    expect(lease.handle.epoch).toBe(1);
-    lease.release();
-    lease.release();
-    expect(broker.disconnect).toHaveBeenCalledTimes(1);
-    expect(broker.disconnect).toHaveBeenCalledWith("preview:L", 1, undefined);
-    expect(consumers.get("preview:L")).toBe(0);
-  });
-
-  it("a lease releases the rate it connected with", () => {
-    const { broker, advertise } = fakeBroker();
-    advertise(spec("preview:L"));
-    leasePipe(broker, "preview:L", NO_RING).release();
-    expect(broker.connect).toHaveBeenCalledWith("preview:L", NO_RING);
-    expect(broker.disconnect).toHaveBeenCalledWith("preview:L", 1, NO_RING);
   });
 
   it("rejects an unknown pipeId instead of brokering it", async () => {

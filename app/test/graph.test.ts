@@ -5,11 +5,8 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Camera } from "core/Aravis";
-import { frameSpec } from "@orchestrator/brick";
+import { frameSpec } from "@orchestrator/pipe-spec";
 import { applyGraph, graphReport, memoryGraph, ownGraph, releaseNodes, setGraph, type Node } from "@orchestrator/graph";
-import { graphSeams } from "@orchestrator/graph-seams";
-import { createScalePipe } from "@orchestrator/scale-pipe";
-import { createStereoPipe } from "@orchestrator/stereo-pipe";
 
 const output = { pixelFormat: "RGBA8", dtype: "U8", width: 4, height: 4, channels: 4, stride: 16, bytesPerFrame: 64 };
 const camera = { kind: "camera", params: { device: { serial: "1" } as Camera } } as const;
@@ -120,30 +117,5 @@ describe("the declared graph", () => {
     applyGraph("app", { nodes: base, holds: [{ pipe: "c" }] });
     releaseNodes();
     expect(ids()).toEqual(["controller"]);
-  });
-});
-
-describe("the wrappers' seams", () => {
-  it("declare one node per brick, keep an omitted stereo param and retire it", () => {
-    const onChange = vi.fn(), memory = memoryGraph();
-    const apply = vi.fn(memory.apply);
-    setGraph({ ...memory, apply }, onChange);
-    const seams = graphSeams();
-    const spec = frameSpec("camera/1/convert", 4, 4);
-    seams.registry.advertise(spec);
-    seams.registry.attach({ serial: "1" } as Camera, spec.id);
-    const small = createScalePipe(seams.scale, "camera/1/convert", "small", { maxWidth: 4, maxHeight: 4, params: { ratio: 0.5 } });
-    small.retune({ dwidth: 2 });
-    const stereo = createStereoPipe(seams.stereo, spec.id, spec.id, "stereo/x", { maxWidth: 4, maxHeight: 4, params: { minDisparity: -8, numDisparities: 16 } });
-    stereo.retune({ wls: true });
-    const params = (id: string) => (apply.mock.calls.findLast(([owner]) => owner === id)![1].nodes![id] as { params: object }).params;
-    expect(params(small.pipeId)).toEqual({ dwidth: 2 });
-    expect(params(stereo.pipeId)).toEqual({ minDisparity: -8, numDisparities: 16, wls: true });
-    expect(graphReport().map((row) => [row.id, row.owners])).toContainEqual(["camera/1", ["camera/1/convert"]]);
-    stereo.retire();
-    small.retire();
-    seams.registry.detach(spec.id);
-    expect(ids()).toEqual([]);
-    expect(onChange).toHaveBeenCalledTimes(apply.mock.calls.length);
   });
 });

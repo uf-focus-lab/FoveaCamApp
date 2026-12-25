@@ -11,11 +11,11 @@
 //  - `foldStreamStats` — brick cumulative counters → meter DELTAS + UI stats
 //    (the counter shape is identical);
 //  - `channelMetadata` — advert → VERBATIM channel metadata;
-//  - the host lifecycle: connect ordering, schema-constant plumbing, notice
+//  - the host lifecycle: holds, schema-constant plumbing, notice
 //    gating, churn (add/remove stream + data channels), finalize mapping, the
 //    deadline abort, and the build-failure unwind.
 
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   foldStreamStats,
   channelMetadata,
@@ -26,9 +26,11 @@ import {
   type FrameNotice,
   type RecorderNative,
   type NativeFinalizeResult,
-  type RecorderPipeConnection,
+  type RecordedPipe,
   exposureStreams,
 } from "@orchestrator/recorder-node";
+import { applyGraph, graphReport, memoryGraph, setGraph, type Description } from "@orchestrator/graph";
+import { outputOf } from "@orchestrator/graph-nodes";
 import type { ExposureRecord } from "core/Motion";
 import { CALIBRATION_TOPIC, EXPOSURE_TOPIC, TARGETS_TOPIC } from "@orchestrator/recorder/schema";
 import { identityCalibration, motionCalibration } from "@lib/motion-calibration";
@@ -257,38 +259,22 @@ function fakeNative(opts: { notices?: FrameNotice[]; stats?: Record<string, Stre
   return { native, state };
 }
 
-const fakeConn =
-  (released: string[]) =>
-  (pipeId: string): RecorderPipeConnection => ({
-    shmName: `shm/${pipeId}`,
-    spec: {
-      pixelFormat: "Mono8",
-      dtype: "U8",
-      width: 2,
-      height: 2,
-      channels: 1,
-      bytesPerFrame: 4,
-      maxBytes: 4,
-    },
-    release: () => released.push(pipeId),
-  });
+/** A recorded pipe over a node another owner declares. `packed` has a codec
+ *  suffix, a stride and significant bits, which the recorder copies verbatim. */
+function recorded(pipeId: string, packed = false): RecordedPipe {
+  const geometry = packed
+    ? { pixelFormat: "BayerRG12p/bz2", dtype: "U16", width: 100, height: 50, stride: 150, bytesPerFrame: 7500, significantBits: 12, maxBytes: 8192 } as const
+    : { pixelFormat: "Mono8", dtype: "U8", width: 2, height: 2, stride: 2, bytesPerFrame: 4, maxBytes: 4 } as const;
+  return { pipeId, spec: { id: pipeId, channels: 1, ringDepth: 4, ...geometry } };
+}
+/** The pipes recorders hold now. */
+const held = () => graphReport().filter((row) => row.kind === "recorder").flatMap((row) => row.inputs.map(({ from }) => from));
 
-/** A pipe advert with codec-suffixed opaque pixelFormat + explicit
- *  stride/significantBits — the recorder must copy these VERBATIM. */
-const advert12p = (pipeId: string, released: string[]): RecorderPipeConnection => ({
-  shmName: `shm/${pipeId}`,
-  spec: {
-    pixelFormat: "BayerRG12p/bz2", // opaque, codec-suffixed — never parsed
-    dtype: "U16",
-    width: 100,
-    height: 50,
-    channels: 1,
-    bytesPerFrame: 7500,
-    stride: 150,
-    significantBits: 12,
-    maxBytes: 8192,
-  },
-  release: () => released.push(pipeId),
+beforeEach(() => {
+  setGraph(memoryGraph());
+  const pipes = ["L", "C", "R", "a", "b", "l", "center"].map((name) => `pipe/${name}`);
+  applyGraph("app", { nodes: Object.assign({ "camera/1": { kind: "camera", params: { device: { serial: "1" } } } },
+    ...pipes.map((id) => ({ [id]: { kind: "raw", inputs: ["camera/1"], params: {}, ...outputOf(recorded(id).spec) } }))) as Description["nodes"] });
 });
 
 describe("createRecorderNode (thin native driver)", () => {
@@ -298,7 +284,6 @@ describe("createRecorderNode (thin native driver)", () => {
       id: "recorder/create",
       path: "/tmp/rec-create",
       streams: {},
-      connect: fakeConn([]),
       timestamp: "2026-07-10T00:00:00.000Z",
       native,
     });
@@ -330,7 +315,6 @@ describe("createRecorderNode (thin native driver)", () => {
       id: "recorder/cam",
       path: "/tmp/rec-cam",
       streams: {},
-      connect: fakeConn([]),
       timestamp: "t",
       cameraMatrix: {
         matrix: [[1000, 0, 512], [0, 1000, 384], [0, 0, 1]],
@@ -351,8 +335,7 @@ describe("createRecorderNode (thin native driver)", () => {
     createRecorderNode({
       id: "recorder/init",
       path: "/tmp/rec-init",
-      streams: { left: { pipeId: "pipe/L" } },
-      connect: (id) => advert12p(id, []),
+      streams: { left: recorded("pipe/L", true) },
       timestamp: "t",
       native,
     });
@@ -375,11 +358,10 @@ describe("createRecorderNode (thin native driver)", () => {
       id: "recorder/gating",
       path: "/tmp/rec-gating",
       streams: {
-        "left-fovea": { pipeId: "pipe/L" },
-        center: { pipeId: "pipe/C" },
-        "right-fovea": { pipeId: "pipe/R" },
+        "left-fovea": recorded("pipe/L"),
+        center: recorded("pipe/C"),
+        "right-fovea": recorded("pipe/R"),
       },
-      connect: fakeConn([]),
       timestamp: "t",
       native,
     });
@@ -394,8 +376,7 @@ describe("createRecorderNode (thin native driver)", () => {
     createRecorderNode({
       id: "recorder/gating-written",
       path: "/tmp/rec-gating-written",
-      streams: { a: { pipeId: "pipe/a" }, b: { pipeId: "pipe/b" } },
-      connect: fakeConn([]),
+      streams: { a: recorded("pipe/a"), b: recorded("pipe/b") },
       timestamp: "t",
       onWritten: () => {},
       native,
@@ -403,8 +384,7 @@ describe("createRecorderNode (thin native driver)", () => {
     expect(state.of("addStream").every((c) => c.args[4] === true)).toBe(true);
   });
 
-  it("releases connected pipes when native create throws (build unwind)", () => {
-    const released: string[] = [];
+  it("releases its pipes when native create throws (build unwind)", () => {
     const { native } = fakeNative();
     native.create = () => {
       throw new Error("no disk");
@@ -413,38 +393,27 @@ describe("createRecorderNode (thin native driver)", () => {
       createRecorderNode({
         id: "recorder/fail",
         path: "/tmp/rec-fail",
-        streams: { a: { pipeId: "pipe/a" } },
-        connect: fakeConn(released),
+        streams: { a: recorded("pipe/a") },
         timestamp: "t",
         native,
       }),
     ).toThrow("no disk");
-    expect(released).toEqual(["pipe/a"]); // no orphaned refcount
+    expect(held()).toEqual([]);
   });
 
-  it("releases earlier pipes when a later initial connect throws", () => {
-    const released: string[] = [];
+  it("creates no container when a pipe is not on the graph", () => {
     const { native, state } = fakeNative();
-    const connect = (pipeId: string) => {
-      if (pipeId === "pipe/b") throw new Error("pipe gone");
-      return fakeConn(released)(pipeId);
-    };
     expect(() =>
       createRecorderNode({
-        id: "recorder/fail-connect",
-        path: "/tmp/rec-fail-connect",
-        streams: { a: { pipeId: "pipe/a" }, b: { pipeId: "pipe/b" } },
-        connect,
-        timestamp: "t",
-        native,
+        id: "recorder/fail-hold", path: "/tmp/rec-fail-hold", timestamp: "t", native,
+        streams: { a: recorded("pipe/a"), b: recorded("pipe/gone") },
       }),
-    ).toThrow("pipe gone");
-    expect(released).toEqual(["pipe/a"]);
+    ).toThrow("pipe/gone");
+    expect(held()).toEqual([]);
     expect(state.of("create")).toHaveLength(0);
   });
 
   it("aborts + releases when an initial tap fails (unknown pipe)", () => {
-    const released: string[] = [];
     const { native, state } = fakeNative();
     native.addStream = () => {
       throw new Error("unknown pipe");
@@ -453,52 +422,48 @@ describe("createRecorderNode (thin native driver)", () => {
       createRecorderNode({
         id: "recorder/fail-tap",
         path: "/tmp/rec-fail-tap",
-        streams: { a: { pipeId: "pipe/a" } },
-        connect: fakeConn(released),
+        streams: { a: recorded("pipe/a") },
         timestamp: "t",
         native,
       }),
     ).toThrow("unknown pipe");
     expect(state.aborted).toBe(true);
     expect(state.destroyed).toBe(true);
-    expect(released).toEqual(["pipe/a"]);
+    expect(held()).toEqual([]);
   });
 });
 
 describe("createRecorderNode dynamic streams + data channels", () => {
-  it("addStream connects the pipe and taps it; re-adding a live name throws", () => {
+  it("addStream holds the pipe and taps it; re-adding a live name throws", () => {
     const { native, state } = fakeNative();
     const node = createRecorderNode({
       id: "recorder/add",
       path: "/tmp/rec-add",
       streams: {},
-      connect: (id) => advert12p(id, []),
       timestamp: "t",
       native,
     });
-    node.addStream("left", { pipeId: "pipe/L" });
+    node.addStream("left", recorded("pipe/L", true));
     const add = state.of("addStream");
     expect(add).toHaveLength(1);
     expect(add[0]!.args[1]).toBe("left");
     expect((add[0]!.args[3] as Record<string, string>).significantBits).toBe("12");
-    expect(() => node.addStream("left", { pipeId: "pipe/L2" })).toThrow(RecorderFinalizedError);
+    expect(() => node.addStream("left", recorded("pipe/L2", true))).toThrow(RecorderFinalizedError);
   });
 
   it("removeStream detaches the tap and releases the pipe IMMEDIATELY (synchronous contract)", () => {
-    const released: string[] = [];
     const { native, state } = fakeNative();
     const node = createRecorderNode({
       id: "recorder/remove",
       path: "/tmp/rec-remove",
-      streams: { left: { pipeId: "pipe/L" } },
-      connect: (id) => advert12p(id, released),
+      streams: { left: recorded("pipe/L", true) },
       timestamp: "t",
       native,
     });
     node.removeStream("left");
     expect(state.of("removeStream").map((c) => c.args[1])).toEqual(["left"]);
     // The brick's tap detach is synchronous, so the pipe releases at once.
-    expect(released).toEqual(["pipe/L"]);
+    expect(held()).toEqual([]);
     // Unknown name → no-op.
     node.removeStream("nope");
     expect(state.of("removeStream")).toHaveLength(1);
@@ -510,13 +475,12 @@ describe("createRecorderNode dynamic streams + data channels", () => {
       id: "recorder/finalized",
       path: "/tmp/rec-finalized",
       streams: {},
-      connect: (id) => advert12p(id, []),
       timestamp: "t",
       finalizeDeadlineMs: 10,
       native,
     });
     const stopping = node.stop(); // sets finalizing synchronously
-    expect(() => node.addStream("late", { pipeId: "pipe/late" })).toThrow(RecorderFinalizedError);
+    expect(() => node.addStream("late", recorded("pipe/late", true))).toThrow(RecorderFinalizedError);
     expect(() => node.addDataStream("fovea/late")).toThrow(RecorderFinalizedError);
     state.finalize({ messageCount: 0n, chunkCount: 0, bytes: 0 });
     await stopping;
@@ -528,7 +492,6 @@ describe("createRecorderNode dynamic streams + data channels", () => {
       id: "recorder/data",
       path: "/tmp/rec-data",
       streams: {},
-      connect: (id) => advert12p(id, []),
       timestamp: "t",
       native,
     });
@@ -567,7 +530,7 @@ describe("createRecorderNode stop()", () => {
     const received: FrameNotice[] = [];
     const node = createRecorderNode({
       id: "recorder/final-notice", path: "/tmp/rec-final", timestamp: "t", native,
-      streams: { left: { pipeId: "pipe/l" } }, connect: fakeConn([]),
+      streams: { left: recorded("pipe/l") },
       onWritten: n => received.push(n),
     });
     const stopping = node.stop();
@@ -579,36 +542,32 @@ describe("createRecorderNode stop()", () => {
   });
 
   it("finalizes, maps native stats to FinalizeStats, destroys, releases pipes AFTER", async () => {
-    const released: string[] = [];
     const { native, state } = fakeNative();
     const node = createRecorderNode({
       id: "recorder/stop",
       path: "/tmp/rec-stop",
-      streams: { a: { pipeId: "pipe/a" } },
-      connect: fakeConn(released),
+      streams: { a: recorded("pipe/a") },
       timestamp: "t",
       native,
     });
     const stopping = node.stop();
-    expect(released).toEqual([]); // pipes NOT released while finalize pends
+    expect(held()).toEqual(["pipe/a"]);
     state.finalize({ messageCount: 123n, chunkCount: 4, bytes: 999 });
     const stats = await stopping;
     // bigint messageCount crosses to the FinalizeStats string shape.
     expect(stats).toEqual({ messageCount: "123", chunkCount: 4, bytes: 999 });
     expect(state.destroyed).toBe(true);
-    expect(released).toEqual(["pipe/a"]); // released only after finalize+destroy
+    expect(held()).toEqual([]); // released only after finalize+destroy
     // stop() is idempotent.
     expect(await node.stop()).toEqual({ messageCount: "0", chunkCount: 0, bytes: 0 });
   });
 
   it("stop() aborts on a wedged finalize (R-2 deadline) and releases pipes", async () => {
-    const released: string[] = [];
     const { native, state } = fakeNative();
     const node = createRecorderNode({
       id: "recorder/deadline",
       path: "/tmp/rec-deadline",
-      streams: { center: { pipeId: "pipe/center" } },
-      connect: fakeConn(released),
+      streams: { center: recorded("pipe/center") },
       timestamp: "t",
       finalizeDeadlineMs: 20, // race the never-resolving fake finalize
       native,
@@ -622,7 +581,7 @@ describe("createRecorderNode stop()", () => {
     // The native finalize never settled, so its handle is left alone.
     expect(state.destroyed).toBe(false);
     // Ordering preserved: pipes released only AFTER the (forced) stop.
-    expect(released).toEqual(["pipe/center"]);
+    expect(held()).toEqual([]);
   });
 
   it("raises a native write failure once, while recording", async () => {
@@ -633,8 +592,7 @@ describe("createRecorderNode stop()", () => {
       const node = createRecorderNode({
         id: "recorder/write-failure",
         path: "/tmp/rec-write-failure",
-        streams: { a: { pipeId: "pipe/a" } },
-        connect: fakeConn([]),
+        streams: { a: recorded("pipe/a") },
         timestamp: "t",
         native,
         pollMs: 10,
@@ -665,14 +623,14 @@ describe("createRecorderNode stop()", () => {
     }
   });
 
-  it("keeps the camera tap connected until an outstanding readout is written", async () => {
+  it("keeps the camera tap held until an outstanding readout is written", async () => {
     vi.useFakeTimers();
     try {
       const { native, state } = fakeNative();
       const written: FrameNotice[] = [];
       const node = createRecorderNode({
         id: "recorder/readout", path: "/tmp/rec-readout",
-        streams: { right: { pipeId: "pipe/R" } }, connect: fakeConn([]), timestamp: "t", native,
+        streams: { right: recorded("pipe/R") }, timestamp: "t", native,
         onWritten: notice => written.push(notice),
         awaitingReadout: () => written.length === 0,
       });
@@ -700,8 +658,7 @@ describe("createRecorderNode stop()", () => {
     const node = createRecorderNode({
       id: "recorder/tailfold",
       path: "/tmp/rec-tailfold",
-      streams: { a: { pipeId: "pipe/a" } },
-      connect: fakeConn([]),
+      streams: { a: recorded("pipe/a") },
       timestamp: "t",
       native,
     });
@@ -722,8 +679,7 @@ describe("createRecorderNode stop()", () => {
     const node = createRecorderNode({
       id: "recorder/uistats",
       path: "/tmp/rec-uistats",
-      streams: { a: { pipeId: "pipe/a" } },
-      connect: fakeConn([]),
+      streams: { a: recorded("pipe/a") },
       timestamp: "t",
       native,
     });
@@ -773,8 +729,8 @@ describe("createRecorderNode exposure records", () => {
     const exposures = source();
     const node = createRecorderNode({
       id: "recorder/exposures", path: "/tmp/rec-exposures",
-      streams: { "left-raw": { pipeId: "pipe/L" }, center: { pipeId: "pipe/C" } },
-      connect: fakeConn([]), timestamp: "t", native,
+      streams: { "left-raw": recorded("pipe/L"), center: recorded("pipe/C") },
+      timestamp: "t", native,
       exposures: { source: exposures },
     });
     expect(state.of("addDataStream").map(c => c.args[1])).toContain(EXPOSURE_TOPIC);
@@ -816,8 +772,8 @@ describe("createRecorderNode exposure records", () => {
     };
     const node = createRecorderNode({
       id: "recorder/calibrations", path: "/tmp/rec-calibrations",
-      streams: { "left-raw": { pipeId: "pipe/L" } },
-      connect: fakeConn([]), timestamp: "t", native,
+      streams: { "left-raw": recorded("pipe/L") },
+      timestamp: "t", native,
       exposures: { source: exposures },
     });
     const posted = () => state.of("postData").map(c => ({ topic: c.args[1], doc: JSON.parse(c.args[2] as string) }));

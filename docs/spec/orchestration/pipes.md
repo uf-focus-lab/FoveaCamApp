@@ -5,8 +5,9 @@ brick nodes. Source pointers are per section; the code carries only load-bearing
 invariants inline.
 
 Common invariants across brick nodes:
-- Seam-injected: the wrappers never import native core. `graph-seams.ts` turns each into
-  a [declared node](./stream-graph.md#wrappers); vitest drives fakes.
+- A session declares a brick as a [graph node](./stream-graph.md#description) and patches its
+  live params with `setParams`. `app/orchestrator/graph-nodes.ts` builds the nodes,
+  `app/orchestrator/pipe-spec.ts` the specs of the pipes they publish.
 - Consumer gate: a chained brick runs only while someone reads its output pipe
   (refcount on `connectPipe`).
 - Variable-size slot sizing: variable-size outputs (slice/scale) over-provision the ring slot.
@@ -33,10 +34,10 @@ A channel that closes (reload, crash, window close) releases every connection it
 
 ## Undistort pipe {#undistort-pipe}
 
-Source: `app/orchestrator/undistort-pipe.ts`
+Source: `undistortNode` in `app/orchestrator/graph-nodes.ts`
 
-Sessions advertise a first-class `camera/<serial>/undistort` SHM pipe alongside the
-registry's `camera/<serial>/convert` one. Session-scoped (not registry-scoped) because
+Sessions declare a first-class `camera/<serial>/undistort` SHM pipe alongside the
+`camera/<serial>/convert` one. Session-scoped (not registry-scoped) because
 the producer needs the center calibration only the session loads
 (`triple.undistort.calibration`). The native undistort brick chains on the shared
 converter (source = the convert brick's pipeId — BGRA in, never raw Bayer; demand
@@ -99,25 +100,14 @@ forwarded unchanged through every brick), and the midpoint is
 - Frames keep `deviceTimestamp` unchanged; consumers read the midpoint and never
   correct it again. JS frames expose `exposureUs` and `exposureMidpoint`.
 
-## Raw pipe acquisition {#raw-pipe}
+## Raw pipes {#raw-pipe}
 
-Source: `app/orchestrator/raw-pipe.ts`
+Source: `rawNodes` in `app/orchestrator/graph-nodes.ts`
 
-A single process-wide owner for the full-bit-depth `camera/<serial>/raw` (unpacked
-16-bit container) and `camera/<serial>/raw12p` (packed verbatim wire) pipes:
-
-- ONE advertise per pipe id EVER (a second advertise of a live id would clobber the
-  segment out from under an already-connected consumer).
-- Refcounted attach: the first acquirer advertises + attaches the native producer; later
-  acquirers of the same id bump the count and share it.
-- Refcounted release: the last release detaches the producer + unadvertises. Idle = the
-  id is fully retired and can be re-advertised with fresh geometry on the next acquire.
-
-Both payload kinds are distinct ids (`.../raw` vs `.../raw12p`), each owning its own
-refcount + native attach/detach fn (kind-routed through the seam). Multiple sessions
-share ONE registry so their independent capture-vs-recording policy guards still apply,
-but a clobber is structurally impossible: two acquirers of a live id share the same
-segment instead of racing two advertises.
+The full-bit-depth pipes of a camera: `camera/<serial>/raw`, the unpacked 16-bit
+container, and `camera/<serial>/raw12p`, the packed wire bytes. A capture and a recording
+may declare the same one: the graph shares it, and refuses a second geometry while
+another owner reads the first.
 
 A raw ring has 4 slots: recorders and the compressor tap the producer in process, so
 the ring only serves latest-wins readers. A capture burst, which reads the ring in
@@ -125,11 +115,11 @@ order, asks for `CAPTURE_RING_DEPTH`.
 
 ## Scale pipe {#scale-pipe}
 
-Source: `app/orchestrator/scale-pipe.ts`
+Source: `scaleNode` in `app/orchestrator/graph-nodes.ts`
 
 A general-purpose session-owned native chained brick (`ScaleStream`) that resizes a
 source pipe's frames and publishes them as its own variable-size pipe. The param is
-reactive (`retune`, applied on the next frame, no re-attach) and is exactly one of:
+reactive (applied on the next frame) and is exactly one of:
 `{ ratio }` (out = in × ratio), `{ dwidth }` (fixed width, height follows aspect),
 `{ dheight }` (fixed height, width follows aspect), `{ dsize }` (exact w×h).
 
@@ -141,38 +131,35 @@ front of each template-match input so the match kernel does no resizing.
 
 ## Slice pipe {#slice-pipe}
 
-Source: `app/orchestrator/slice-pipe.ts`
+Source: `cropNode` in `app/orchestrator/graph-nodes.ts`
 
 A general-purpose session-owned SLICE node: a named reuse of the native fovea crop brick
 — a live-steered ROI copy of a source pipe's frames, published as its own
 variable-size pipe (every frame carries its active dims + frame-bound crop origin in the
 v4 slot header — the property downstream consumers use to lift local coordinates back to
-the source frame). It is the session-owned sibling of `createFoveaMaterializer`
-(pipe-session.ts): same advertise + attach + steer + retire mechanics, but named ids
-(`nodeId.slice(serial, name)`) outside the renderer-composed numbered slot space — a
-session's crops (disparity's match strip / display tile) never churn through the compose
-protocol.
+the source frame). Its named id (`nodeId.slice(serial, name)`) is outside the numbered slot
+space of the fovea crops a session composes per target.
 
 ## Stereo disparity pipe {#stereo-pipe}
 
-Source: `app/orchestrator/stereo-pipe.ts`
+Source: `stereoNode` in `app/orchestrator/graph-nodes.ts`
 
 The first TWO-INPUT chained brick (`StereoStream`) — SGBM over a left/right pair of frame
 pipes, publishing a single-channel CV_32F disparity map as its own variable-size pipe
 (`pixelFormat: "Disparity32F"`, `dtype: "F32"`). Ticks on every LEFT arrival paired with
 the LATEST RIGHT frame (latest-wins on both taps — no cross-camera seq comparison);
 disparity is in left-frame coordinates and the left frame's timestamps/origin are
-forwarded. Params are reactive (`retune`, next tick, no re-attach). On-demand (the
+forwarded. Params are reactive (applied on the next tick). On-demand (the
 ChainedStream contract): the brick runs iff its pipe has consumers (or a downstream
 tap subscribes); parked, its SGBM cost is exactly zero.
 
 ## Heatmap pipe {#heatmap-pipe}
 
-Source: `app/orchestrator/heatmap-pipe.ts`
+Source: `heatmapNode` in `app/orchestrator/graph-nodes.ts`
 
 A native chained brick (`HeatmapStream`) that colormaps a 1-channel source pipe (CV_32F
 or CV_8U — the stereo disparity map is the flagship input) to an RGBA8 pipe
-(COLORMAP_TURBO). Normalization is reactive (`retune`): explicit `{min, max}` bounds, or
+(COLORMAP_TURBO). Normalization is reactive: explicit `{min, max}` bounds, or
 absent → per-frame min/max auto-normalize. Active dims + origin + timestamps forwarded
 from the source (trusted-time). On-demand: while it runs its tap keeps the upstream
 (stereo) brick awake — the renderer connecting/disconnecting this one pipe starts/stops
@@ -180,23 +167,22 @@ the whole SGBM chain.
 
 ## Composite pipe {#composite-pipe}
 
-Source: `app/orchestrator/composite-pipe.ts`
+Source: `compositeNode` in `app/orchestrator/graph-nodes.ts`
 
 A two-input native brick (`CompositeStream`) — a per-pixel BGRA op (anaglyph / L-vs-R
 difference) over a left/right pair of frame pipes, publishing an RGBA8 pipe. Ticks on
 every LEFT arrival paired with the LATEST RIGHT frame (latest-wins); output is in
 left-frame coordinates and the left frame's timestamps/origin are forwarded. The mode is
-reactive (`retune`). On-demand: the brick runs iff its pipe has consumers — selecting the
+reactive. On-demand: the brick runs iff its pipe has consumers — selecting the
 center view IS the demand.
 
 ## Compress pipe {#compress-pipe}
 
-Source: `app/orchestrator/compress-pipe.ts`
+Source: `compressedNode` in `app/orchestrator/graph-nodes.ts`
 
-A core-free wrapper over the `compress` node: the native thread taps an
-already-advertised source brick (raw12p / raw / convert / …) and republishes each frame as
+The native thread taps a source node (raw12p / raw / convert / …) and republishes each frame as
 an INDEPENDENT zlib blob (per-frame, so the container stays seekable) into a sibling output
-pipe advertised here. The output advert carries the source format with the `/zlib` suffix
+pipe. The output advert carries the source format with the `/zlib` suffix
 baked into `pixelFormat` (offline readers split on "/" and decompress right-to-left), the
 same dims/significantBits as the source, and `maxBytes` sized to the zlib worst case. The
 recorder consumes the output pipe with zero extra config (advert-verbatim socket).

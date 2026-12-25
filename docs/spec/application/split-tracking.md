@@ -26,11 +26,10 @@ fallback when uncalibrated). LIFO teardown drains everything before
 
 ## Tracking {#tracking}
 
-Per eye: `createChainedTracker` (kcf) / `createChainedHybridTracker` (hybrid)
-from `core/Tracker`, tapping that eye's undistort (or convert) pipe. The engine
-is drawer-switchable (`state.tracker_type`) with a self-contained hot swap
-(release → create → consume → re-arm-iff-armed; the running type is written
-back so the UI never advertises an engine that isn't live). Results drain via
+Per eye: a `kcf` or `hybrid` graph node reading that eye's undistort (or convert) pipe.
+The engine is drawer-switchable (`state.tracker_type`): the session applies the graph
+without the old node, then with the new one, re-arms it if it was armed and writes the
+running type back, so the UI never shows an engine that isn't live. Results drain via
 `for await` into the pure `reduceResult` reducer (`tracking.ts`).
 
 **Per-side lifecycle (independent).** Dragging a side's PosView (voltage pad)

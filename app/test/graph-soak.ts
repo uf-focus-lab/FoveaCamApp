@@ -1,30 +1,22 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 //
-// Every `*-pipe.ts` wrapper over the real engine and a fake camera: frames reach
-// the last pipe of each chain, discovery follows, and nothing is left behind.
-//   ../node_modules/.bin/vitest run -c vitest.soak.config.ts test/graph-seams-soak.ts
+// Every node kind over the real engine and a fake camera: frames reach the last
+// pipe of each chain, discovery follows, and nothing is left behind.
+//   ../node_modules/.bin/vitest run -c vitest.soak.config.ts test/graph-soak.ts
 
 import { expect, it, vi } from "vitest";
 import { Aravis, Graph, Pipe, Testing, cleanup } from "core";
 import type { Camera } from "core/Aravis";
-import { createAlternatingPipe } from "@orchestrator/alternating-pipe";
-import { createCompositePipe } from "@orchestrator/composite-pipe";
-import { createCompressPipe } from "@orchestrator/compress-pipe";
-import { applyGraph, graphReport, setGraph } from "@orchestrator/graph";
+import { nodeId } from "@lib/orchestrator/graph-contract";
+import { applyGraph, graphReport, setGraph, type Description } from "@orchestrator/graph";
 import { createCaptureNode } from "@orchestrator/capture-node";
 import { createCaptureHelper, rawSingleShot } from "@orchestrator/capture-helper";
-import { graphSeams } from "@orchestrator/graph-seams";
-import { createHeatmapPipe } from "@orchestrator/heatmap-pipe";
 import { asBroker, pipeSession } from "@orchestrator/pipe-session";
-import { createRasterStackPipe } from "@orchestrator/raster-stack-pipe";
-import { createRawPipeRegistry, rawPipeSpec } from "@orchestrator/raw-pipe";
-import { cameraPipeSpec } from "@orchestrator/graph-nodes";
-import { advertiseCameraPipe, retireCameraPipe } from "@orchestrator/registry";
+import {
+  SIGNED_DISPARITY_HEATMAP_RANGE, SIGNED_DISPARITY_WINDOW, cameraNodes, cameraPipeSpec, compositeNode, cropNode,
+  heatmapNode, outputOf, recordedNodes, scaleNode, sizeOf, stereoNode, undistortNode,
+} from "@orchestrator/graph-nodes";
 import { createRawRecording } from "@orchestrator/raw-recording";
-import { createScalePipe } from "@orchestrator/scale-pipe";
-import { createSlicePipe } from "@orchestrator/slice-pipe";
-import { createStereoPipe } from "@orchestrator/stereo-pipe";
-import { advertiseHomographyUndistortPipe, retireUndistortPipe } from "@orchestrator/undistort-pipe";
 import { COMPOSITE, manualControlGraph } from "@modules/manual-control/graph";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,47 +26,42 @@ import { fakeConnectors } from "./helpers/fake-connectors";
 
 const CYCLES = Number(process.env.SOAK_CYCLES ?? 25);
 
-it(`builds and retires every wrapper ${CYCLES} times`, async () => {
+/** One node of every kind that takes frames, over one camera. */
+function everyKind(camera: Camera): NonNullable<Description["nodes"]> {
+  const size = sizeOf(camera), convert = nodeId.convert(camera.serial), flat = nodeId.undistort(camera.serial);
+  const picture = outputOf(cameraPipeSpec(camera));
+  return {
+    ...cameraNodes(camera),
+    ...recordedNodes({ camera }, () => true).nodes,
+    [flat]: undistortNode(camera, { homography: true }),
+    "soak/stereo": stereoNode(flat, flat, size, SIGNED_DISPARITY_WINDOW),
+    "soak/heatmap": heatmapNode("soak/stereo", size, SIGNED_DISPARITY_HEATMAP_RANGE),
+    "soak/composite": compositeNode(flat, flat, size, { mode: "difference" }),
+    "soak/crop": cropNode(flat, size, { x: 0, y: 0, width: 64, height: 64 }),
+    "soak/scale": scaleNode(flat, size, { ratio: 0.5 }),
+    "soak/alternating": { kind: "alternating", inputs: [convert], params: { periodNs: 1_000_000n }, ...picture },
+    "soak/stack": { kind: "raster-stack", inputs: [convert], params: { intervalsNs: [1_000_000n], pulseWidthsUs: [10] }, ...picture },
+  };
+}
+
+it(`builds and retires every node kind ${CYCLES} times`, async () => {
   Testing.enableFakeCamera();
   const camera = (await Aravis.Camera.list())[0]! as Camera;
   const { session, sync } = pipeSession({ broker: asBroker(Pipe) });
   const setState = vi.spyOn(session, "setState");
   const discovered = () => Object.keys(setState.mock.lastCall![1] as object).sort();
   setGraph(Graph, sync);
-  const seams = graphSeams();
-  const rawPipes = createRawPipeRegistry(seams.raw);
-  const { width, height } = cameraPipeSpec(camera);
-  const size = { maxWidth: width, maxHeight: height };
+  const nodes = everyKind(camera);
+  // The two sorters wait for pulses the fake camera has none of.
+  const fed = Object.keys(nodes).filter((id) => id !== nodeId.camera(camera.serial) && !/alternating|stack/.test(id));
 
   for (let cycle = 0; cycle < CYCLES; cycle++) {
-    const convert = advertiseCameraPipe(seams.registry, camera);
-    const undistort = advertiseHomographyUndistortPipe(seams.undistort, camera);
-    const spec = rawPipeSpec(camera);
-    const raw = rawPipes.acquire({ kind: "raw", camera, pipeId: spec.id, spec });
-    const stereo = createStereoPipe(seams.stereo, undistort, undistort, "stereo/soak", { ...size, params: { minDisparity: -8, numDisparities: 16 } });
-    const bricks = [
-      stereo,
-      createSlicePipe(seams.slice, undistort, `${undistort}/slice/soak`, { rect: { x: 0, y: 0, width: 64, height: 64 }, ...size }),
-      createScalePipe(seams.scale, undistort, `${undistort}/scale/soak`, { ...size, params: { ratio: 0.5 } }),
-      createCompositePipe(seams.composite, undistort, undistort, "stereo/soak-composite", { ...size, params: { mode: "difference" } }),
-      createHeatmapPipe(seams.heatmap, stereo.pipeId, "stereo/soak/heatmap/view", { ...size, params: { min: -8, max: 8 } }),
-      createCompressPipe(seams.compress, raw.spec),
-      createAlternatingPipe(seams.alternating, convert, cameraPipeSpec(camera), "camera/soak/alternating", 1_000_000n),
-      createRasterStackPipe(seams.rasterStack, convert, cameraPipeSpec(camera), "camera/soak/stack", { intervalsNs: [1_000_000n], pulseWidthsUs: [10] }),
-    ];
+    applyGraph("soak", { nodes, holds: cycle ? [] : fed.map((pipe) => ({ pipe, maxHz: Infinity })) });
     if (cycle === 0) {
       expect(discovered()).toEqual(Pipe.list().map(({ id }) => id).sort());
-      const fed = bricks.slice(0, 6).map(({ pipeId }) => pipeId);
-      for (const id of fed) Pipe.connect(id);
-      const deadline = Date.now() + 5000;
-      const quiet = () => fed.filter((id) => !graphReport().find((row) => row.id === id)!.pipe!.bytesTotal);
-      while (quiet().length && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(quiet()).toEqual([]);
+      await vi.waitFor(() => expect(fed.filter((id) => !produced(id))).toEqual([]), 5000);
     }
-    for (const brick of bricks.reverse()) brick.retire();
-    raw.release();
-    retireUndistortPipe(seams.undistort, undistort);
-    retireCameraPipe(seams.registry, convert);
+    applyGraph("soak", {});
     expect(graphReport()).toEqual([]);
     expect(Pipe.list()).toEqual([]);
   }

@@ -51,7 +51,7 @@ import {
   type VergenceControllers,
 } from "@lib/vergence/vergence";
 import { hostNowNs } from "@orchestrator/time-align";
-import type { CompositeParams } from "@orchestrator/composite-pipe";
+import type { CompositeParams } from "@orchestrator/graph-nodes";
 import type { TemplateMatchValues } from "@orchestrator/template-match-kernel";
 import {
   consumeTracker,
