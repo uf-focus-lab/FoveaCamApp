@@ -13,16 +13,13 @@ You may find the full license in project root directory.
 <script setup lang="ts">
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import "@src/ui/native-controls.css";
-import { computed, onMounted, onUnmounted, ref, toRaw, watch } from "vue";
+import { computed, onMounted, ref, toRaw, watch } from "vue";
 import Store from "@lib/store";
 import { wireEncode } from "@lib/store-codec";
 import { getCameraKey } from "@lib/camera-config";
 import { useConfigRef } from "@lib/config";
 import { anaglyphCards, type AnaglyphStyle } from "../../../docs/schema/anaglyph";
-import {
-  IDLE_TELECANVAS_STATUS,
-  type TeleCanvasStatus,
-} from "@lib/telecanvas";
+import TeleCanvasSettings from "@src/components/telecanvas/TeleCanvasSettings.vue";
 import {
   enumerateCalibrationData,
   deleteCalibrationEntry,
@@ -72,8 +69,6 @@ import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
 import { faArrowsRotate, faChevronDown } from "./icons";
 import {
   faTrash,
-  faCopy,
-  faCheck,
   faPlug,
   faMagnifyingGlass,
   faFileExport,
@@ -94,9 +89,6 @@ watch(activeTab, () => tabContent.value?.scrollTo({ top: 0 }));
 // ---- App-level config (live, writable refs over the shared document) --------
 const default_save_dir = await useConfigRef("default_save_dir");
 const record_compression = await useConfigRef("record_compression");
-const tele_canvas_mode = await useConfigRef("tele_canvas_mode");
-const tele_canvas_url = await useConfigRef("tele_canvas_url");
-const tele_canvas_port = await useConfigRef("tele_canvas_port");
 const cal_marker_size_mm = await useConfigRef("cal_marker_size_mm");
 const cal_marker_ratio = await useConfigRef("cal_marker_ratio");
 // Anaglyph style: live-writable ref over the shared
@@ -118,34 +110,6 @@ function selectAnaglyph(style: AnaglyphStyle): void {
   anaglyph_style.value = style;
 }
 
-// ---- TeleCanvas host status (main-owned server; host mode) -----------------
-const teleIsHost = computed(() => (tele_canvas_mode.value ?? "client") === "host");
-// Presentation-only URL validity (client mode): empty = disabled (not invalid);
-// a non-empty unparseable string gets the `.invalid` underline. No push effect.
-const teleUrlInvalid = computed(() => {
-  const u = (tele_canvas_url.value ?? "").trim();
-  if (!u) return false;
-  try {
-    new URL(u);
-    return false;
-  } catch {
-    return true;
-  }
-});
-const teleStatus = ref<TeleCanvasStatus>(IDLE_TELECANVAS_STATUS);
-let disposeTele: (() => void) | null = null;
-const teleCopied = ref<string | null>(null);
-async function copyTeleUrl(u: string) {
-  try {
-    await navigator.clipboard.writeText(u);
-    teleCopied.value = u;
-    setTimeout(() => {
-      if (teleCopied.value === u) teleCopied.value = null;
-    }, 1200);
-  } catch {
-    /* clipboard unavailable */
-  }
-}
 // Live writability check for the save dir (empty = auto, always OK).
 const saveDirValid = ref(true);
 async function checkSaveDir() {
@@ -641,21 +605,12 @@ function toggleOverlay(rec: CalibrationRecord): void {
   }
 }
 
-onMounted(async () => {
+onMounted(() => {
   // Re-resolve friendly names when the known cameras change.
   watch(probed, (list) => {
     cameras.value = list ?? [];
     void refresh();
   }, { immediate: true });
-  try {
-    teleStatus.value = await window.foveaBridge.getTeleCanvasStatus();
-  } catch {
-    /* keep idle default */
-  }
-  disposeTele = window.foveaBridge.onTeleCanvasStatus((s) => (teleStatus.value = s));
-});
-onUnmounted(() => {
-  disposeTele?.();
 });
 </script>
 
@@ -710,45 +665,7 @@ onUnmounted(() => {
         </span>
       </label>
 
-      <label class="row">
-        <span class="label">TeleCanvas mode</span>
-        <span class="field">
-          <select v-model="tele_canvas_mode">
-            <option value="client">Client (push to remote)</option>
-            <option value="host">Host (serve locally)</option>
-          </select>
-        </span>
-      </label>
-
-      <label v-if="!teleIsHost" class="row" title="The app's windows push their projection here. Empty = disabled. Applies live.">
-        <span class="label">TeleCanvas server URL</span>
-        <input
-          type="text"
-          :class="{ invalid: teleUrlInvalid }"
-          v-model.lazy="tele_canvas_url"
-          placeholder="empty = disabled"
-        />
-      </label>
-
-      <label v-else class="row" title="Open a listed URL on a TV or tablet on the same network to see the live projection. Applies live.">
-        <span class="label">TeleCanvas server port</span>
-        <span class="field">
-          <UiNumberField v-model="tele_canvas_port" label="TeleCanvas server port" :min="1" :max="65535" :step="1" :digits="0" />
-        </span>
-      </label>
-      <ul v-if="teleIsHost && teleStatus.listening && teleStatus.urls.length" class="tele-urls">
-        <li v-for="u in teleStatus.urls" :key="u">
-          <span class="u-text" :title="u">{{ u }}</span>
-          <button
-            class="icon-button"
-            :title="teleCopied === u ? 'Copied' : 'Copy'"
-            @click="copyTeleUrl(u)"
-          >
-            <Icon :icon="teleCopied === u ? faCheck : faCopy" />
-          </button>
-        </li>
-      </ul>
-      <p v-else-if="teleIsHost && teleStatus.error" class="hint err">{{ teleStatus.error }}</p>
+      <TeleCanvasSettings />
 
       <label class="row" title="Applies live to open Extrinsic / Drift calibration windows.">
         <span class="label">Calibration marker size</span>
@@ -1431,34 +1348,6 @@ select {
   }
   &:focus {
     border-bottom-color: var(--accent-bright);
-  }
-}
-
-.tele-urls {
-  list-style: none;
-  margin: 0 0 0.6rem;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-
-  li {
-    display: flex;
-    align-items: center;
-    gap: 1ch;
-    padding: 0.35em 0.6em;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    background-color: var(--bg-panel-alt);
-  }
-  .u-text {
-    flex: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-variant-numeric: tabular-nums;
-    color: var(--text-dim);
-    user-select: text;
   }
 }
 

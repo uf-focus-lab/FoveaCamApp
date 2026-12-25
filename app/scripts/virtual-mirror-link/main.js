@@ -373,7 +373,6 @@ if (generation && window.parent !== window) {
 const { installConnectorFixture } = await import("./connector-fixture");
 window.foveaBridge = new Proxy({
   showExportSaveDialog: async (basename, extension) => saveProbe ? `${basename}.${extension}` : null,
-  getTeleCanvasTarget: async () => ({ mode: "client", url: "" }),
   onStoreChanged: noop,
   openProfilerWindow: () => openHostedScene("profiler"),
   openTeleCanvasWindow: () => openHostedScene("telecanvas"),

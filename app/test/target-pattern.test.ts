@@ -103,8 +103,8 @@ it("measures from the panel's center", () => {
 });
 
 it("draws the same pattern in display pixels and in TeleCanvas millimetres", () => {
-  const l = layoutTarget(spec(3000)), px = targetSvg(l, "px"), mm = targetSvg(l, "mm");
+  const l = layoutTarget(spec(3000)), px = targetSvg(l), mm = targetSvg(l, { unitPerPx: 0.25 });
   expect(px.match(/<circle/g)).toHaveLength(l.dots.length);
-  expect(mm).toContain(`scale(${l.pitchMm}) translate(-1920 -1080)`);
+  expect(mm).toContain("scale(0.25) translate(-1920 -1080)");
   expect(mm.replace(/ transform="[^"]*"/, "")).toBe(px);
 });

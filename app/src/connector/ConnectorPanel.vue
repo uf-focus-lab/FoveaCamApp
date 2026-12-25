@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, shallowRef, watch } from "vue";
 import type { AgentStatus } from "@lib/agent/types";
+import { dialUrl } from "@lib/connector/dial-url";
 import type { ConnectorConfig } from "@lib/connector/types";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import UiButton from "@src/ui/UiButton.vue";
@@ -10,7 +11,7 @@ import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import { useArmed } from "./arm";
 import CopyButton from "./CopyButton.vue";
-import { commandGroups, connectUrls, formatAge, isRunning, lastOperationOf, operationStatus, seenBy, stoppable } from "./model";
+import { commandGroups, connectUrls, dialStatus, formatAge, isRunning, lastOperationOf, operationStatus, seenBy, stoppable } from "./model";
 import OperationLog from "./OperationLog.vue";
 import RowScroller from "./RowScroller.vue";
 import StopButton from "./StopButton.vue";
@@ -72,20 +73,40 @@ async function setCodeAccess(on: boolean) {
   }
 }
 
-const KIND_MARKS: [RegExp, string][] = [[/strip|led/i, "pattern-saw"], [/platform|stage|tilt/i, "crosshair"], [/camera/i, "camera"]];
+const KIND_MARKS: [RegExp, string][] = [[/display/i, "monitor"], [/strip|led/i, "pattern-saw"], [/platform|stage|tilt/i, "crosshair"], [/camera/i, "camera"]];
 const filter = ref("");
 const participant = (name: string, title: string, mark?: string, connectedAt?: number) => {
   const last = lastOperationOf(operations.value, name);
   return { name, title, mark, connectedAt, last: last && { operation: last, ...seenBy(last, name), title: `${last.who} → ${last.command}` } };
 };
 const peers = computed(() => {
-  const rows = state.value.peers.map(({ name, kind, address, connectedAt }) =>
-    participant(name, `${kind} · ${address}`, KIND_MARKS.find(([pattern]) => pattern.test(kind))?.[1], connectedAt));
+  const rows = state.value.peers.map(({ name, kind, address, connectedAt, dial }) =>
+    ({ ...participant(name, `${kind} · ${dial ? `dialled ${dial}` : address}`, KIND_MARKS.find(([pattern]) => pattern.test(kind))?.[1], connectedAt), dial }));
   // HTTP clients hold no connection, so they share one row: while active alone, and once they are in the log.
+  // The peers the app dials come first and keep their row while they are away.
+  const dialed = state.value.dials.map(dial => {
+    const at = rows.findIndex(({ dial: url }) => url === dial.url), status = dialStatus(dial), label = dial.url.replace(/^ws:\/\/|\/connect$/g, "");
+    if (at >= 0) return { ...rows.splice(at, 1)[0]!, key: dial.url, away: undefined, dial };
+    return { ...participant(label, `Dialled · ${dial.url}`, "link"), key: dial.url, last: undefined, dial,
+      away: { status, text: dial.fault?.code ?? dial.state, title: dial.fault ? `${dial.fault.message}${dial.fault.code === "replaced" ? "" : "\nTrying again"}` : dial.state } };
+  });
   const agent = participant("agent", "Agent API");
-  if (agent.last || state.value.activity === "active" && !rows.length) rows.push(agent);
-  return rows;
+  const inbound = rows.map(row => ({ ...row, key: row.name, away: undefined, dial: undefined }));
+  if (agent.last || state.value.activity === "active" && !state.value.peers.length) inbound.push({ ...agent, key: "agent", away: undefined, dial: undefined });
+  return [...dialed, ...inbound];
 });
+
+const dialText = ref("");
+const dialInvalid = computed(() => {
+  if (!dialText.value.trim()) return false;
+  try { dialUrl(dialText.value); return false; } catch { return true; }
+});
+async function addDial() {
+  if (!dialText.value.trim() || dialInvalid.value) return;
+  await apply({ dial: [...config.value.dial, dialUrl(dialText.value)] });
+  if (!refused.value) dialText.value = "";
+}
+const removeDial = (url: string) => apply({ dial: config.value.dial.filter(one => one !== url) });
 const groups = computed(() => commandGroups(state.value).map(group => ({ ...group, commands: group.commands.map(command =>
   armed.value === command.id ? { ...command, title: "Moves hardware · click again to run" } : command) })));
 const running = computed(() => new Set(operations.value.filter(isRunning).map(({ command }) => command)));
@@ -127,13 +148,17 @@ function run(command: string, moves: boolean) {
     </header>
 
     <RowScroller class="peers" label="Accessories">
-      <div v-for="peer in peers" :key="peer.name" class="peer-row">
+      <div v-for="peer in peers" :key="peer.key" class="peer-row">
         <button type="button" class="peer" :title="peer.title"
           :aria-pressed="filter === peer.name" @click="filter = filter === peer.name ? '' : peer.name">
           <span class="kind"><UiIcon v-if="peer.mark" :name="peer.mark" :size="13" /><b v-else>{{ peer.title[0].toUpperCase() }}</b></span>
-          <span class="name">{{ peer.name }}</span>
+          <span class="name"><i v-if="peer.dial" title="The app dials this peer">↗</i>{{ peer.name }}</span>
           <span class="age" title="Connected for">{{ peer.connectedAt === undefined ? "" : formatAge(now - peer.connectedAt) }}</span>
-          <template v-if="peer.last">
+          <template v-if="peer.away">
+            <span class="outcome"><StateGlyph :state="peer.away.status" :size="12" :title="peer.away.title" /></span>
+            <span class="last" :class="peer.away.status" :title="peer.away.title">{{ peer.away.text }}</span>
+          </template>
+          <template v-else-if="peer.last">
             <span class="outcome"><StateGlyph v-if="!stoppable(peer.last.operation)" :state="operationStatus(peer.last.operation)" :size="12"
               :title="peer.last.operation.error?.code ?? peer.last.operation.status" /></span>
             <span class="last" :title="peer.last.title"><i>{{ peer.last.arrow }}</i> {{ peer.last.command }}</span>
@@ -141,10 +166,19 @@ function run(command: string, moves: boolean) {
           </template>
         </button>
         <StopButton v-if="peer.last && stoppable(peer.last.operation)" :key="peer.last.operation.seq" class="stop" :operation="peer.last.operation" />
+        <span v-if="peer.dial" class="dial-acts">
+          <UiButton v-if="peer.dial.state === 'error'" variant="quiet" icon="refresh" title="Dial now" :aria-label="`Dial ${peer.name} now`" @click="bridge.redialConnectorPeer(peer.dial.url)" />
+          <UiButton v-if="peer.dial.owner === 'settings'" variant="quiet" icon="close" title="Stop dialling" :aria-label="`Stop dialling ${peer.name}`" :disabled="applying" @click="removeDial(peer.dial.url)" />
+        </span>
       </div>
       <div v-if="fault" class="none fault" role="alert" :title="fault"><StateGlyph state="fault" :size="14" /><span>{{ fault }}</span></div>
       <div v-else-if="!peers.length" class="none">No accessories</div>
     </RowScroller>
+    <form class="dial-add" @submit.prevent="addDial">
+      <input v-model="dialText" type="text" :class="{ invalid: dialInvalid }" placeholder="host:port" title="Dial a peer that waits for the app, by its address" aria-label="Address of a peer to dial" :aria-invalid="dialInvalid" spellcheck="false" />
+      <StateGlyph v-if="dialInvalid" class="bad" state="fault" title="Not an address" :size="12" />
+      <UiButton variant="quiet" icon="plus" title="Dial" aria-label="Dial" :disabled="applying || dialInvalid || !dialText.trim()" @click="addDial" />
+    </form>
     <RowScroller class="commands" label="Commands">
       <div v-for="group in groups" :key="group.owner" class="group">
         <span class="owner" :title="group.owner">{{ group.owner }}</span>
@@ -182,11 +216,18 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding:
 .none { display: flex; align-items: center; gap: 6px; color: var(--text-faint); white-space: nowrap; }
 .none.fault { color: var(--danger-text); }
 .fault > span:last-child { overflow: hidden; text-overflow: ellipsis; }
-.peer-row { display: grid; grid-template-columns: 20px minmax(0, 130px) 36px 18px minmax(0, 1fr) 40px; column-gap: 5px; align-items: center; }
+.peer-row { display: grid; grid-template-columns: 20px minmax(0, 130px) 36px 18px minmax(0, 1fr) 40px 40px; column-gap: 5px; align-items: center; }
 .peer-row > .stop { grid-area: 1 / 4; }
 .peer {
   grid-area: 1 / 1 / 2 / -1; display: grid; grid-template-columns: subgrid; align-items: center; block-size: 20px; margin: 0; border: 0; border-radius: 3px; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer;
 }
+.name i { color: var(--ui-muted); font-style: normal; margin-inline-end: 3px; }
+.dial-acts { grid-area: 1 / 7; z-index: 1; display: flex; justify-content: end; --ui-control-height: 20px; }
+.dial-add { display: flex; align-items: center; gap: 4px; padding: 3px 18px 3px 8px; border-block-end: 1px solid var(--ui-divider); --ui-control-height: 20px; }
+.dial-add input { flex: 1; min-inline-size: 0; block-size: 20px; padding: 0 5px; border: 1px solid var(--ui-border); border-radius: 3px; background: var(--ui-surface); color: inherit; font: 11px/16px var(--ui-mono); }
+.dial-add input:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -1px; }
+.dial-add input.invalid { border-color: var(--danger-text); outline-color: var(--danger-text); }
+.dial-add .bad { margin-inline: -22px 6px; }
 .peer:hover { background: var(--ui-hover); }
 .peer[aria-pressed="true"] { background: var(--ui-selected); box-shadow: inset 2px 0 var(--ui-accent); }
 .peer:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
@@ -196,6 +237,8 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding:
 .last i { color: var(--ui-muted); font-style: normal; }
 .last { font-family: var(--ui-mono); font-size: 11px; color: var(--text-dim); }
 
+.last.warning { color: var(--warn); }
+.last.fault { color: var(--danger-text); }
 .outcome { display: grid; place-items: center; }
 .group { display: grid; grid-template-columns: minmax(0, 110px) minmax(0, 1fr); column-gap: 10px; margin-block-end: 2px; padding-inline-start: 4px; }
 .owner { line-height: 20px; }

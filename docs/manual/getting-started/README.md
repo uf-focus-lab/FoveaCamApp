@@ -20,7 +20,7 @@ Use the [Manage Cameras walkthrough](./manage-cameras.md) to interpret the trigg
 ## Calibration targets
 
 - **Printed target.** Use a flat checkerboard or supported fiducial markers for Intrinsic. For Extrinsic, mount the markers on the calibration rig and set the matching dictionary, marker IDs and dimensions in the app. Check that all three cameras see their intended markers before collecting a pose.
-- **Remote display.** Open the television icon in the title bar to configure **TeleCanvas**. In **Host** mode, open the advertised network URL on the display's browser. In **Client** mode, enter the address of the remote TeleCanvas server and open that server's viewer on the display. Calibrate the display scale so a millimetre in the projection matches a physical millimetre, then open the calibration app and confirm its pattern appears at the intended size. [TeleCanvas controls](../workflows/settings.md#telecanvas)
+- **Remote display.** Open the television icon in the title bar to configure **TeleCanvas**. With **This app**, open the shown network address in the display's browser. With **Server**, enter the address of a TeleCanvas server elsewhere and open that server's page on the display. Calibrate the display scale so a millimetre in the projection matches a physical millimetre, then open the calibration app and confirm its pattern appears at the intended size. [TeleCanvas controls](../workflows/settings.md#telecanvas)
 - **Motorized marker rig.** Open [TriStepper](https://tristepper.z-yx.cc/) to position the calibration rig between samples. Wait for it to settle, confirm marker detection in FoveaCam Duo, and capture the pose in the calibration app.
 
 Run the [calibration workflow](../workflows/calibration.md) in order, starting with Intrinsic.

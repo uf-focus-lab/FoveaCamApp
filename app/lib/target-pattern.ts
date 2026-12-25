@@ -174,12 +174,14 @@ function markerPath(module: number, { id, u, v }: TargetMarker): string {
   return path;
 }
 
-/** The pattern as inner SVG. `px`: one unit per device pixel, origin at the top
- *  left. `mm`: TeleCanvas units, origin at the panel's center. */
-export function targetSvg(layout: TargetLayout, unit: "px" | "mm"): string {
-  const { width, height, pitchMm, dot, module, dots, markers } = layout;
-  const place = unit === "px" ? "" : ` transform="scale(${pitchMm}) translate(${-width / 2} ${-height / 2})"`;
-  return `<g${place} fill="#0f0"><path fill="#000" d="M0 0h${width}v${height}h${-width}z"/>` +
+/** The pattern as inner SVG. Without `unitPerPx` one unit is one device pixel, from
+ *  the panel's top left; with it, the origin is the panel's center, as TeleCanvas has
+ *  it, and every edge still lies between two pixels, for odd and even panel sizes. */
+export function targetSvg(layout: TargetLayout, { unitPerPx, level = 1 }: { unitPerPx?: number; level?: number } = {}): string {
+  const { width, height, dot, module, dots, markers } = layout;
+  const place = unitPerPx === undefined ? "" : ` transform="scale(${unitPerPx}) translate(${-width / 2} ${-height / 2})"`;
+  // On a wide-gamut panel sRGB green also lights the red and blue subpixels.
+  return `<g${place} fill="rgb(0 ${Math.round(255 * level)} 0)" style="fill:color(display-p3 0 ${level} 0)"><path fill="#000" d="M0 0h${width}v${height}h${-width}z"/>` +
     `<path shape-rendering="crispEdges" d="${markers.map(m => markerPath(module, m)).join("")}"/>` +
     dots.map(({ u, v }) => `<circle cx="${u}" cy="${v}" r="${dot / 2}"/>`).join("") + "</g>";
 }

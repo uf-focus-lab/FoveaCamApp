@@ -26,6 +26,8 @@ Display coordinates (u, v) count device pixels from the panel's top left edge.
 
   target-detect.py report           errors on synthetic frames of both cameras
   target-detect.py figures DIR      the same as histograms, and the rendered frames
+  target-detect.py screen DIR       the same frames of a browser's screenshots, DIR/*.png beside their
+                                    layouts, against the exact raster (`target-pattern.mjs viewer`)
 """
 import argparse
 import json
@@ -402,9 +404,9 @@ def render(view, layout, optics, rng, light=None, size=SIZE):
 SHRINK = {"wide": 1.0, "fovea": 0.125}       # a marker then looks the same in both; at 1/4 the detector misses 8 % of whole markers
 
 
-def trial(camera, distance, optics, seed, yaw=0.0, pitch=0.0, light=None):
+def trial(camera, distance, optics, seed, yaw=0.0, pitch=0.0, light=None, layout=None):
     """One frame at a random place: (detection, true centroids by id, view, raw)."""
-    rng, layout = np.random.default_rng(seed), fixture_layouts()[distance]
+    rng, layout = np.random.default_rng(seed), layout or fixture_layouts()[distance]
     if camera == "wide":
         view = look_at(layout, WIDE_F, distance + rng.uniform(-30, 30), rng.uniform(-60, 60, 2), yaw, pitch, rng.uniform(-0.03, 0.03), k1=-0.1)
     else:
@@ -430,11 +432,12 @@ CASES = {
 }
 
 
-def measure(name, trials):
+def measure(name, trials, layout=None, light=None):
     camera, distance, optics, pose = CASES[name]
-    light, errors, sigmas, wrong, lost, dots = panel(fixture_layouts()[distance]), [], [], 0, 0, 0
+    layout = layout or fixture_layouts()[distance]
+    light, errors, sigmas, wrong, lost, dots = panel(layout) if light is None else light, [], [], 0, 0, 0
     for seed in range(trials):
-        d, truth, _, _ = trial(camera, distance, optics, seed, light=light, **pose)
+        d, truth, _, _ = trial(camera, distance, optics, seed, light=light, layout=layout, **pose)
         lost += bool(d.faults)
         if len(d.ids):
             e = d.xy - np.array([truth[i] for i in d.ids])
@@ -451,6 +454,22 @@ def report(trials):
         m = out[name] = measure(name, trials)
         print(f"{name:28}{m['dots'] / trials:11.0f}{m['rms']:9.4f}{m['bias'][0]:9.4f}{m['bias'][1]:9.4f}{m['p99']:9.4f}{m['sigma']:10.4f}{m['wrong']:9d}{m['lost']:5d}", flush=True)
     return out
+
+
+def screen(folder, trials, gamma=2.2):
+    print(f"{'screenshot':32}{'case':14}{'raster rms':>11}{'browser rms':>12}{'difference':>11}{'bias x':>9}{'bias y':>9}{'wrong id':>9}{'lost':>5}")
+    for picture in sorted(pathlib.Path(folder).glob("*.png")):
+        layout = Layout.of(json.loads(picture.with_suffix(".json").read_text()))
+        image = cv2.imread(str(picture))
+        if image.shape[:2] != (layout.height, layout.width):
+            raise SystemExit(f"{picture.name} is {image.shape[1]}x{image.shape[0]}, its layout {layout.width}x{layout.height}")
+        shown = (image[..., 1] / 255).astype(np.float32) ** gamma
+        for camera in ("wide", "fovea"):
+            name = f"{camera} {layout.distanceMm / 1000:g} m"
+            exact, browser = (measure(name, trials, layout, light) for light in (panel(layout, gamma), shown))
+            same = exact["errors"].shape == browser["errors"].shape            # the same dots in the same noise
+            apart = np.sqrt(np.mean((exact["errors"] - browser["errors"]) ** 2)) if same else math.nan
+            print(f"{picture.stem:32}{name:14}{exact['rms']:11.4f}{browser['rms']:12.4f}{apart:11.4f}{browser['bias'][0]:9.4f}{browser['bias'][1]:9.4f}{browser['wrong']:9d}{browser['lost']:5d}", flush=True)
 
 
 def figures(folder, trials):
@@ -475,14 +494,14 @@ def figures(folder, trials):
 
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument("command", choices=("report", "figures")); a.add_argument("folder", nargs="?"); a.add_argument("--trials", type=int, default=4)
+    a.add_argument("command", choices=("report", "figures", "screen")); a.add_argument("folder", nargs="?"); a.add_argument("--trials", type=int, default=4)
     o = a.parse_args()
     if o.command == "report":
         report(o.trials)
     elif o.folder:
-        figures(o.folder, o.trials)
+        (screen if o.command == "screen" else figures)(o.folder, o.trials)
     else:
-        a.error("figures needs a folder")
+        a.error(f"{o.command} needs a folder")
 
 
 if __name__ == "__main__":

@@ -31,11 +31,9 @@ export type { RecordCompression };
 
 export interface AppConfig {
   // ---- TeleCanvas (standalone dual-mode module) ------------------------
-  // `client` (default) — PUT the merged projection SVG to a REMOTE TeleCanvas
-  // server (`tele_canvas_url`; empty/invalid = disabled, the app catches the
-  // failed PUT). `host` — the app spins up its OWN TeleCanvas server on
-  // `tele_canvas_port` and the push targets `http://127.0.0.1:<port>/`. The
-  // mode default preserves the historical "empty URL = off" behavior.
+  // The display the projection goes to: `client` (default), the TeleCanvas server at
+  // `tele_canvas_url`, empty = off; `page`, a TeleCanvas page that connects to the app's
+  // connector; `host`, the app's own server on `tele_canvas_port`.
   tele_canvas_mode?: TeleCanvasMode;
   tele_canvas_url?: string;
   tele_canvas_port: number;

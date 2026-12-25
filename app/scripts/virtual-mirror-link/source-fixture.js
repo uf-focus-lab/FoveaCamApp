@@ -1,7 +1,7 @@
 import { createSaveRun } from "@lib/save-run";
 import { applyOps } from '@lib/store-patch';
 import { APP_CONFIG_PATH } from '@lib/config-schema';
-import { IDLE_TELECANVAS_STATUS, IDLE_TELECANVAS_TARGET, teleCanvasTargetOf } from '@lib/telecanvas';
+import { IDLE_TELECANVAS_STATUS, IDLE_TELECANVAS_TARGET, NO_CANVAS, teleCanvasTargetOf } from '@lib/telecanvas';
 import { wireDecode, wireEncode } from '@lib/store-codec';
 import { Channel, topic } from '@lib/orchestrator/protocol';
 import { controller, system } from '@lib/orchestrator/contracts';
@@ -459,7 +459,6 @@ function connectOrchestrator() {
 let teleCanvasStatus = IDLE_TELECANVAS_STATUS;
 let teleCanvasTarget = IDLE_TELECANVAS_TARGET;
 const teleCanvasStatusListeners = new Set();
-const teleCanvasTargetListeners = new Set();
 
 function updateTeleCanvasFromDoc(path, wire) {
   if (path.length !== APP_CONFIG_PATH.length || !path.every((key, i) => key === APP_CONFIG_PATH[i])) return;
@@ -472,9 +471,6 @@ function updateTeleCanvasFromDoc(path, wire) {
       ? { mode: 'host', listening: true, port: next.port, urls: [`http://localhost:${next.port}/`], error: null }
       : IDLE_TELECANVAS_STATUS;
     teleCanvasStatusListeners.forEach(listener => listener(teleCanvasStatus));
-  }
-  if (next.mode !== previous.mode || next.port !== previous.port || next.url !== previous.url) {
-    teleCanvasTargetListeners.forEach(listener => listener(next));
   }
 }
 const { installConnectorFixture } = await import('./connector-fixture');
@@ -503,11 +499,7 @@ window.foveaBridge = new Proxy({
   openDebugWindow: (_session, kind) => openScene(kind === 'capture' ? 'capture' : 'debug'),
   toggleDebugWindow: (_session, kind) => openScene(kind === 'capture' ? 'capture' : 'debug', true),
   openProjectionWindow: pane => send('open-scene', { scene: 'projection', pane, fixtureApp: appId }),
-  getTeleCanvasTarget: async () => teleCanvasTarget,
-  onTeleCanvasTarget: listener => {
-    teleCanvasTargetListeners.add(listener);
-    return () => teleCanvasTargetListeners.delete(listener);
-  },
+  getCanvasStatus: async () => NO_CANVAS,
   getTeleCanvasStatus: async () => teleCanvasStatus,
   onTeleCanvasStatus: listener => {
     teleCanvasStatusListeners.add(listener);

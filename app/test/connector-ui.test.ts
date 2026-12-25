@@ -9,7 +9,7 @@ import {
 import { ARMED_MS, useArmed } from "@src/connector/arm";
 
 const peer = (name: string, commands: ConnectorPeer["commands"] = []): ConnectorPeer =>
-  ({ name, kind: "strip", address: "10.0.0.2", connectedAt: 0, commands });
+  ({ name, kind: "strip", dial: null, address: "10.0.0.2", connectedAt: 0, commands });
 const state = (patch: Partial<ConnectorState>): ConnectorState => ({ ...NO_CONNECTOR, ...patch });
 const on = { ...NO_CONNECTOR.config, enabled: true };
 const urls = ["ws://127.0.0.1:17420/connect"];

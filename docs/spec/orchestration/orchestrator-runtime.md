@@ -179,75 +179,55 @@ resolution — the query string is the one URL slot that rides both the dev-serv
 packaged file URL unchanged. Renderer-only; framework-free (Vue callers wrap `writeUrlState`
 in a `watchEffect`).
 
-## TeleCanvas contract {#telecanvas}
+## TeleCanvas {#telecanvas}
 
-Source: `app/lib/telecanvas.ts` (standalone dual-mode module)
+Sources: `app/lib/telecanvas.ts` (which display), `app/electron/telecanvas-display.ts` (the one writer),
+`app/electron/telecanvas-service.ts` (config, host process)
 
-The TeleCanvas shared contract. Pure data — Vue-free AND Node-free — so every consumer can
-load it: the renderer (config refs, the TeleCanvas window, the settings section), the typed
-IPC bridge (`electron/bridge.ts`), and the main-side host manager
-(`electron/telecanvas-manager.ts`). Two modes (config `tele_canvas_mode`): `client` — the app
-PUTs its merged projection SVG to a configured REMOTE TeleCanvas server URL
-(`tele_canvas_url`); the default. `host` — the app spins up the published **`telecanvas`
-npm package's server** (`createServer`, in a utilityProcess via `electron/telecanvas-host.ts`)
-on `tele_canvas_port`; external displays open the served viewer page (the package's client,
-with on-screen scale calibration). The push path is unchanged — it just targets
-`http://127.0.0.1:<port>/`, and app-window pushes go through the package's coalescing
-`TeleCanvasClient` (`telecanvas/view`, the browser-safe entry — the root entry pulls in
-express and is for the host process only). Deliberately NO `persist` option: a fresh app
-start has fresh providers, the next PUT refills the canvas. The TeleCanvas window's
-host-mode preview mounts `telecanvas/view`'s `mountView` inside the app-owned 16:9 preview
-box (the same WebSocket wire an external display uses).
+The app draws on an external display through [TeleCanvas](https://github.com/zhangyx1998/TeleCanvas).
+Config `tele_canvas_mode` selects the display:
 
-### Calibration target page {#target-page}
+| Mode | Display | Dialled by the app | PUT |
+| --- | --- | --- | --- |
+| `client` | The server at `tele_canvas_url`; empty = off | `ws://<host>/connect` | To that server |
+| `page` | A TeleCanvas page that connects to the app's connector | No, the page dials | No |
+| `host` | The app's own server on `tele_canvas_port`, in a utility process | No | To `127.0.0.1` |
 
-Sources: `app/src/target-page/`, `app/lib/target-display.ts`, `app/lib/target-raster.ts`;
-readout `app/src/components/telecanvas/TargetReadout.vue`
+- **When a TeleCanvas peer is connected the canvas goes through `show`, newest wins and `superseded` is not an error; otherwise it is PUT to the URL.**
+- Main is the only writer: every app window hands it the whole canvas, and at most one `show` is on its way.
+- A canvas that no page could show is sent again every 2 s; a failed PUT waits for the next change.
+- `show` and `describe` sent for the canvas are not in the operation log; everything a person or a session asks for is.
 
-The [calibration target](../../proposals/unified-calibration.md) has its own page at `/target` on the
-connector's listener, `http://<host>:17420/target`. TeleCanvas itself only sends: a viewer cannot answer,
-and its server confirms a drawing when it is stored, not when it is on the display. The page answers over
-the [connector](./connector.md), as accessory `target` of kind `display`, and is served from the same port,
-so it works in both TeleCanvas modes. The TeleCanvas window shows its address and its state.
+The app's own server still runs `telecanvas` 0.1.0, which has no connector, so `host` stays on PUT: nothing
+confirms the canvas and the calibration target is not available there. `@zdv/telecanvas` 0.2.0 ends that.
 
-- **Pixels.** The canvas has exactly the display's device pixels (`devicePixelContentBoxSize`). The page
-  computes every pixel itself: green only, dot edges by 8 × 8 coverage as in `scripts/target-detect.py`,
-  marker modules on whole pixels. Any size change redraws before the next paint.
-- **Revision.** Every new picture has a new revision, 0-15, in the corner markers; `level` keeps it.
-  `drawn` counts every drawing.
+### The peer {#telecanvas-peer}
 
-| Command | Does |
+Source: `app/lib/telecanvas-peer.ts`, the only module that knows the peer's names and fields
+
+The peer `telecanvas`, kind `display`, offers `describe`, `show`, `clear`, `identify` and `calibration`. A
+server and a page offer the same. `show` completes two animation frames after the page has drawn: the
+compositor has the picture, the panel may not. A server also answers `GET /display` like `describe`; the
+settings read it while no peer is connected, and nothing is ever controlled through it.
+
+**The app remembers the scale and the panel of a full-screen display under its device-pixel size and pixel ratio, and sends the scale to a page that lost it (`calibration`, method `client`).** Two displays with the same pixels therefore share one entry: calibrate again after swapping them. The entries are in the store document `telecanvas-displays`.
+
+An `https:` page may not open `ws://` to another machine, only to its own. On another device use the page that
+a TeleCanvas server serves over `http:`.
+
+### Settings readout {#telecanvas-readout}
+
+Source: `app/src/components/telecanvas/CanvasReadout.vue`, shared by the settings and the TeleCanvas window
+
+| Row | Shows |
 | --- | --- |
-| `describe` | Returns `TargetDescription`: layout name, revision, `drawn`, level, the `TargetSpec`, `measured`, `entered`, faults |
-| `show { revision?, distanceMm? }` | Draws the target for this distance; without a revision, the next one |
-| `level { value }` | Green of the dots, 0-1; 0 blanks the display |
+| Display | Pages, device pixels, millimetres, density, calibration method. `~` marks the browser's guess |
+| Panel | The panel's own resolution, set by the operator, and whether the page draws exactly that |
+| Canvas | Last confirmed revision and its latency; `unconfirmed` after a PUT |
+| Target | Revision and scale of the [calibration target](../application/calibration.md#target-display); show, clear |
 
-`measured` is read by the browser: size, panel resolution, `devicePixelRatio`, full screen, whether pixels are
-exact. `entered` is typed on the page and remembered there: panel size (diagonal in inches or width in mm)
-and the panel's own horizontal resolution. `spec.pitchMm` follows from the size, with `scale: "display"`.
-Without a size the pitch is that of a 27 inch panel and `scale` is `"baseline"`: the solver rescales.
-
-**Synchronisation.** `ack` only says that the page has the call. `done` of `show` and `level` comes in the
-second animation frame after the drawing: the frame that carries it has been handed to the display. A capture
-
-1. waits for `done`, then drops the frames exposed within the panel's own delay (100 ms until measured),
-2. rejects a wide frame whose corner markers carry another revision,
-3. compares `drawn` before and after; a difference voids the capture.
-
-| Fault | Meaning |
-| --- | --- |
-| `scaled` | The picture is resampled: browser box and pixel ratio disagree, pinch zoom, or the system's resolution is not the entered one |
-| `not_fullscreen` | The page does not cover the panel |
-| `panel_small`, `pixels_coarse` | The target does not fit or its dots are under 6 px; nothing is drawn, `show` refuses |
-| `not_presented` | No frame within 1 s: the page is hidden or the display asleep |
-| `changed` | The picture was drawn again before it was presented |
-
-A page replaced by a newer one goes black. Only a page on `localhost` can keep the display awake; on a LAN
-address turn the display's sleep off. `TargetPattern.vue` draws the target through the plain viewer, in
-millimetres and without an answer, as a fallback; nothing mounts it yet.
-
-`node scripts/preview-target-display.mjs` (from `app/`) writes a page with every state of the readout,
-`node scripts/target-page.mjs FILE` the page itself.
+Amber says that something is degraded (`uncalibrated`, `display_scaled`, `windowed`, `covered`, `no_viewer`, `hidden`, a dial that tries
+again), red that something stops. `node scripts/preview-telecanvas.mjs` (from `app/`) writes a page with every state.
 
 ## Unified time (time-align) {#time-align}
 

@@ -169,7 +169,6 @@ const hardware = createHardwareSafety({
   shuttingDown: () => shuttingDown,
 });
 const services = createServices({
-  dir: DIR,
   data: DATA,
   isDev: IS_DEV,
   rendererDist: RENDERER_DIST,
@@ -196,7 +195,7 @@ const { registry } = instances;
 handle("app-session:active", () => registry.hardwareAlive());
 handle("probe:cameras", instances.probedCameras);
 const viewers = createViewers({ dir: DIR, data: DATA, shuttingDown: () => shuttingDown });
-const telecanvas = createTeleCanvasService({ dir: DIR, storeMain });
+const telecanvas = createTeleCanvasService({ dir: DIR, storeMain, connector: services.connector });
 const updates = createUpdateCheck({ storeMain });
 const windows: ReturnType<typeof createWindows> = createWindows({
   isDev: IS_DEV,

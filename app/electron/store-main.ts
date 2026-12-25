@@ -81,6 +81,11 @@ export class StoreMain {
     await this.authority.patch(path, [{ replace: value }]);
   }
 
+  /** Main's own write of one key. */
+  async setKey(path: string[], key: string, value: unknown): Promise<void> {
+    await this.authority.patch(path, [{ key, value }]);
+  }
+
   /** Main's own subscriber: `listener` gets the current document, then every change. */
   async watch<T>(path: string[], fallback: T, listener: (value: T | undefined) => void): Promise<() => void> {
     const unsubscribe = this.authority.subscribe(path, listener as StoreListener);

@@ -372,6 +372,66 @@ and the fovea frame center go through the fovea-to-wide homography at `from`; th
 divided by the wide focal length times the fovea↔wide zoom, is added to `tan(from)` per axis.
 calibrate-drift's servo error uses it; calibrate-dynamics' LED alignment applies the same math.
 
+## Calibration target on TeleCanvas {#target-display}
+
+Sources: `app/lib/target-pattern.ts` (geometry), `app/lib/target-display.ts` (for one viewer, and the rules),
+`app/electron/telecanvas-display.ts` (commands)
+
+The [calibration target](../../proposals/unified-calibration.md) is an SVG in millimetres, shown on the
+primary viewer of the [TeleCanvas peer](../orchestration/orchestrator-runtime.md#telecanvas-peer). Main offers
+it as provider `target` while that peer is connected:
+
+| Command | Does |
+| --- | --- |
+| `target.show { distanceMm?, revision?, level? }` | Draws the target and completes with `ShownTarget`; without a revision, the next of 0-15 |
+| `target.describe` | `{ target, fault }`: what is shown, and why a capture of it would be void |
+| `target.clear` | Gives the display back to the app's canvas |
+
+The target holds the display until it is cleared, a `show` fails, the peer leaves or another app window opens.
+
+- **Pixels.** Dot pitch, dot diameter and marker modules are whole device pixels of the viewer, and every edge lies between two pixels.
+- **Panel.** Pixel alignment is claimed only of a full-screen page whose device pixels are the panel's own resolution as the operator set it; the browser cannot see a system that rescales the page, so use a display mode that draws the panel's own pixels.
+- **Scale.** A calibrated viewer gives the pitch (`scale: "display"`, its method recorded); otherwise the pattern is sized for a 27 inch panel and the rig's baseline gives the lengths (`scale: "baseline"`), and nobody is asked for a distance.
+- **Synchronisation.** A capture uses frames taken after `show` is done plus the panel delay, and is void if the display's revision changed or its page was covered before it finished.
+- **Revision.** The corner markers carry the target's revision, and a wide frame that shows another one, or no corner marker, is rejected.
+
+The app learns of a cover only by asking, so a capture calls `target.describe` before its first frame and after its last. A fault that any look finds, the settings' own once a second included, stays until the next `target.show`. A cover that comes and goes between two looks is missed.
+
+The panel delay, `PANEL_DELAY_MS`, is 100 ms: assumed, not measured. No session captures the target yet;
+`firstTargetFrameNs` and `wideFrameFault` are the two checks it needs besides `target.describe`.
+
+| Warning | The target is usable, but |
+| --- | --- |
+| `uncalibrated` | Its lengths come from the baseline |
+| `not_fullscreen` | The page is a window, so its pixels cannot be compared with the panel's |
+| `panel_unset` | Nobody has set the panel's own resolution |
+| `display_scaled` | The page's pixels are not the panel's: the browser or the system resamples it |
+
+| Fault | Meaning |
+| --- | --- |
+| `target_changed` | Something else was drawn, or the page left, hid, resized or was recalibrated |
+| `display_covered` | The page drew its own controls over the target |
+| `wrong_revision`, `no_corner_marker` | The wide frame shows another target, or does not tell which |
+| `panel_small`, `pixels_coarse` | The target does not fit, or its dots are under 6 px; nothing is drawn |
+| `no_viewer`, `not_presented` | No page is open, or none confirmed the drawing |
+
+A browser draws marker modules exactly; the edge of a dot is antialiased by its own rule, the only part that
+differs from the computed raster. `scripts/target-detect.py screen` measures the effect on screenshots of
+headless Chrome, 8 frames per case, in camera pixels:
+
+| Page | Camera | Distance | Raster rms | Browser rms |
+| --- | --- | --- | --- | --- |
+| 3840 × 2160, ratio 1 | wide | 1.5 m | 0.0086 | 0.0086 |
+| | wide | 3 m | 0.0120 | 0.0123 |
+| | fovea | 1.5 m | 0.0063 | 0.0063 |
+| | fovea | 3 m | 0.0056 | 0.0067 |
+| 5120 × 2880, ratio 2 | wide | 1.5 m | 0.0089 | 0.0089 |
+| | wide | 3 m | 0.0085 | 0.0085 |
+| | fovea | 1.5 m | 0.0058 | 0.0065 |
+| | fovea | 3 m | 0.0058 | 0.0058 |
+
+`node scripts/target-pattern.mjs viewer DIR 3840x2160 1` writes the pages to photograph and their layouts.
+
 ## Marker-projection geometry {#projection-geom}
 
 Source: `app/lib/projection-geom.ts`

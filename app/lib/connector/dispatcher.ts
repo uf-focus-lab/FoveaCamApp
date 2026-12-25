@@ -33,7 +33,8 @@ interface Provider {
 
 /** Held until the handler returns, even when its caller was answered earlier. */
 interface Call {
-  seq: number;
+  /** Its number in the log; null = not logged. */
+  seq: number | null;
   who: string;
   provider: string;
   stop: AbortController;
@@ -93,6 +94,11 @@ export class ConnectorDispatcher {
     return this.logged(this.log.start(who, command, args), who, command, args, options);
   }
 
+  /** A call the app repeats by itself: every rule holds, and the log leaves it out. */
+  repeat(who: string, command: string, args: unknown, options: InvokeOptions = {}): Promise<unknown> {
+    return this.run(null, who, command, args, options);
+  }
+
   /** `seq` is the call's number in the log, for `cancel`. */
   request(who: string, command: string, args: unknown, options?: InvokeOptions): PendingCall & { seq: number } {
     const record = this.log.start(who, command, args);
@@ -114,7 +120,7 @@ export class ConnectorDispatcher {
     }
   }
 
-  private async run(seq: number, who: string, command: string, args: unknown, options: InvokeOptions): Promise<unknown> {
+  private async run(seq: number | null, who: string, command: string, args: unknown, options: InvokeOptions): Promise<unknown> {
     const { ackMs = DEFAULT_ACK_MS, doneMs = DEFAULT_DONE_MS, signal, onAck, onProgress } = options;
     const dot = command.indexOf(".");
     const provider = command.slice(0, Math.max(0, dot)), local = command.slice(dot + 1);

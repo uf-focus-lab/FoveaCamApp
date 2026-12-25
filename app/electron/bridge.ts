@@ -13,7 +13,8 @@ import type { ConnectorConfig, ConnectorState, Operation } from "../lib/connecto
 import type { AgentStatus, AgentEnableOptions } from "../lib/agent/types";
 import type { OrchestratorDownReport } from "@lib/orchestrator/client";
 import type { ProbeCamera } from "@lib/orchestrator/probe";
-import type { TeleCanvasMode, TeleCanvasStatus, TeleCanvasTarget } from "@lib/telecanvas";
+import type { CanvasStatus, TeleCanvasMode, TeleCanvasStatus } from "@lib/telecanvas";
+import type { Size } from "@lib/telecanvas-peer";
 import type { AvailableUpdate } from "@lib/update-check";
 import type { DecoderInspectorLayout } from "@lib/windows";
 export type { OrchestratorDownReport };
@@ -28,19 +29,23 @@ export const bridgeInvokes = {
   disableAgent: "agent:disable",
   copyAgentConnection: "agent:copy-connection",
   getConnectorState: "connector:state",
-  /** Turn the connector on or off, or change its scope or port. Remembered. */
+  /** Turn the connector on or off, or change its scope, its port or the peers it dials. Remembered. */
   applyConnectorSettings: "connector:apply",
   /** Run a command that takes no arguments, logged as `user`. */
   invokeConnectorCommand: "connector:invoke",
   /** Stop the running command logged as `seq`, whoever started it; rejects if it already ended. */
   cancelConnectorOperation: "connector:cancel",
+  /** Dial that peer now instead of waiting for the next try. */
+  redialConnectorPeer: "connector:redial",
   /** true = the log so far, then `onConnectorOperations` pushes; false = stop. */
   watchConnectorLog: "connector:watch-log",
   /** Save dialog, then the whole log as JSON lines; false when cancelled. */
   exportConnectorLog: "connector:export-log",
   getTeleCanvasStatus: "telecanvas:get-status",
-  /** Where an app window's Pusher PUTs, whichever instance the window is on. */
-  getTeleCanvasTarget: "telecanvas:get-target",
+  /** Asks the display first, so poll it only while it is shown. */
+  getCanvasStatus: "telecanvas:get-canvas",
+  /** Native resolution of the primary viewer's panel; null = not known. Remembered with that display. */
+  setCanvasPanel: "telecanvas:set-panel",
   /** Reset the requesting app window's preferences and reopen it. */
   resetSubApp: "window:reset-sub-app",
   /** Replace this app window and its dead instance with fresh ones. */
@@ -92,6 +97,8 @@ export const bridgeSends = {
   /** A profiler pinned to the current app instance. */
   openProfilerWindow: "open-profiler-window",
   openConfigWindow: "window:open-config",
+  /** This window's whole canvas as inner SVG; main sends the newest one to the display. */
+  pushTeleCanvas: "telecanvas:push",
   openTeleCanvasWindow: "window:open-telecanvas",
   openConnectorWindow: "window:open-connector",
   /** Open or switch to an app; main enforces exclusivity and the drain. */
@@ -123,8 +130,8 @@ export const bridgeListens = {
   /** Welcome's live camera list from the enumerate-only probe. */
   onProbeCameras: "probe:cameras",
   onTeleCanvasStatus: "telecanvas:status",
-  /** Re-fires on a host (re)listen so the Pusher refills a fresh host. */
-  onTeleCanvasTarget: "telecanvas:target",
+  /** The display's connection or its calibration target changed; read `getCanvasStatus` again. */
+  onCanvasChanged: "telecanvas:canvas-changed",
   onFullscreenChange: "window:fullscreen",
   /** Ctrl/Cmd-R, rebound from reload. */
   onRecorderTrigger: "recorder:trigger",
@@ -165,6 +172,7 @@ export interface InvokeChannels {
   "connector:state": { args: []; ret: ConnectorState };
   "connector:apply": { args: [patch: Partial<ConnectorConfig>]; ret: ConnectorState };
   "connector:invoke": { args: [command: string]; ret: unknown };
+  "connector:redial": { args: [url: string]; ret: void };
   "connector:cancel": { args: [seq: number]; ret: void };
   "connector:watch-log": { args: [on: boolean]; ret: Operation[] };
   "connector:export-log": { args: []; ret: boolean };
@@ -179,7 +187,8 @@ export interface InvokeChannels {
   "viewer:reveal": { args: [file: string]; ret: void };
   "crash:reveal": { args: [file: string]; ret: void };
   "telecanvas:get-status": { args: []; ret: TeleCanvasStatus };
-  "telecanvas:get-target": { args: []; ret: TeleCanvasTarget };
+  "telecanvas:get-canvas": { args: []; ret: CanvasStatus };
+  "telecanvas:set-panel": { args: [panel: Size | null]; ret: void };
   "export:save-dialog": { args: [defaultName: string, ext: string]; ret: string | null };
   "probe:cameras": { args: []; ret: ProbeCamera[] | null };
   "app-session:active": { args: []; ret: boolean };
@@ -200,6 +209,7 @@ export interface SendChannels {
   "orchestrator:connect": [];
   "open-profiler-window": [];
   "window:open-config": [];
+  "telecanvas:push": [svg: string];
   "window:open-telecanvas": [];
   "window:open-connector": [];
   "window:open-app": [appId: string];
@@ -225,7 +235,7 @@ export interface PushChannels {
   "viewer:engine-down": [message: string];
   "probe:cameras": [cameras: ProbeCamera[]];
   "telecanvas:status": [status: TeleCanvasStatus];
-  "telecanvas:target": [target: TeleCanvasTarget];
+  "telecanvas:canvas-changed": [];
   "app-session:active": [active: boolean];
   "viewer:confirm-close": [];
   "store:changed": [path: string[], value: string];
