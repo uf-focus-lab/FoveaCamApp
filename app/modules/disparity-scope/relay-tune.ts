@@ -256,7 +256,7 @@ export class RelayExperiment {
 }
 
 /** Tyreus–Luyben PID gains from the ultimate gain/period (parallel form:
- *  `kp·e + ki·∫e + kd·de` — the shape `@lib/pid` integrates). Conservative by
+ *  `kp·e + ki·∫e + kd·de`). Conservative by
  *  design: Kc = Ku/2.2, τI = 2.2·Tu, τD = Tu/6.3. */
 export function tyreusLuyben(
   ku: number,

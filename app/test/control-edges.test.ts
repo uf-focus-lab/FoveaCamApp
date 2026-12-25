@@ -14,7 +14,7 @@ import { markerAimNodes, markerServoGraph } from "@orchestrator/marker-servo";
 import { recorderServices } from "@orchestrator/recorder-node";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { splitTrackingGraph } from "@modules/split-tracking/graph";
-import { multiFoveaGraph } from "@modules/multi-fovea/graph";
+import { multiFoveaGraph, targetServices, trackerNode } from "@modules/multi-fovea/graph";
 import * as Scope from "@modules/disparity-scope/graph";
 import * as Link from "@modules/mirror-link/graph";
 
@@ -34,7 +34,13 @@ const servo = { gains: { kp: 1, ki: 0, kd: 0 }, goal: { x: 0, y: 0 } };
 
 const APPS: Record<string, () => void> = {
   "split-tracking": () => applyGraph("app", splitTrackingGraph(triple, "hybrid", { L: servo, R: servo })),
-  "multi-fovea": () => applyGraph("app", multiFoveaGraph(triple, true)),
+  "multi-fovea": () => {
+    applyGraph("app", multiFoveaGraph(triple, true));
+    const { predictor, services } = targetServices("1/1");
+    // The session pipes the tracker's output into the predictor; a link draws its own edge.
+    const linked = { ...services[predictor], inputs: [{ from: trackerNode(triple), port: "measure_in", type: { kind: "analysis" as const, schema: "track" } }] };
+    applyGraph("target", { services: { ...services, [predictor]: linked } });
+  },
   "disparity-scope": () => {
     applyGraph("app", Scope.disparityScopeGraph(triple, { strip: rect, tile: rect, scales, vergence }, "hybrid"));
   },
@@ -58,8 +64,7 @@ const APPS: Record<string, () => void> = {
 };
 
 /** What still passes through JavaScript. Only ever gets shorter. */
-const CONTROL_EDGE_DEBT: Record<string, string[]> = {
-};
+const CONTROL_EDGE_DEBT: Record<string, string[]> = {};
 
 beforeEach(() => {
   setGraph(memoryGraph());

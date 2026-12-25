@@ -24,7 +24,7 @@ import { read, subscribe, update } from "@orchestrator/store-hub";
 import { normalizeJumpMs, normalizeQuality, TOUR_PREFERENCES, tourJumps } from "./planner/jumps";
 import { persistState } from "@orchestrator/persist-keys";
 import { multiFovea, type RawFoveaPreview } from "./contract";
-import { multiFoveaGraph, packedView, trackerNode } from "./graph";
+import { multiFoveaGraph, packedView, targetServices, trackerNode } from "./graph";
 import { createMultiFoveaRecording } from "./recording";
 import { RollingSession } from "./planner/live";
 import { steeringField } from "./planner/field";
@@ -42,7 +42,6 @@ import { RollingStats } from "@lib/util/rolling";
 const CALIBRATION_WAIT_MS = 5000;
 /** Only `motion_out` is consumed; predictions run at the slowest rate. */
 const IMM_PREDICTION_RATE_HZ = 60;
-const MOTION_TRACK = { kind: "analysis", schema: "motion" } as const;
 
 type TrackIterator = ReturnType<Tracker.MultiKcfTracker[typeof Symbol.asyncIterator]>;
 
@@ -253,18 +252,13 @@ export default function multiFoveaSession(finished: (foveaPath: string) => void 
             arm: (key, roi, kernel, fitStripAxis) => tracker.arm(key, roi, kernel, fitStripAxis),
             disarm: key => tracker.disarm(key),
             feed: (key, maxGapUs) => {
-              const immId = nodeId.win("multi-fovea", ...key.split("/"), "imm");
+              const { predictor: immId, services } = targetServices(key);
               const imm = Tracker.createImmPredictor({
                 rateHz: IMM_PREDICTION_RATE_HZ, maxGapMs: maxGapUs / 1000, name: immId,
               });
               const port = tracker.trackOut(key);
               const link = port.pipe(imm.measure_in);
-              const unwire = drawGraph(immId, {
-                services: {
-                  [immId]: { kind: "imm", output: MOTION_TRACK },
-                  [nodeId.controller()]: { inputs: [{ from: immId, port: `track ${key}`, type: MOTION_TRACK }] },
-                },
-              });
+              const unwire = drawGraph(immId, { services });
               const unprobe = registerNativeProbe(() => ({ [immId]: imm.probe() }));
               return {
                 source: imm,

@@ -9,9 +9,8 @@
 // docs/spec/application/manual-control.md §trigger-sync): engage-precondition reasons, the
 // achieved-rate maturity window, the curated engage-failure line, and the
 // engage/disengage op chain. Vue/DOM-free so the sessions' gates unit-test
-// without a session (trigger-sync-core.test.ts) — same idiom as
-// match-join.ts. The match-join-COUPLED parts (pair window,
-// engaged staleness scale) live in disparity-scope's own trigger-sync.ts.
+// without a session (trigger-sync-core.test.ts).
+// The pair window and engaged staleness scale live in disparity-scope's own trigger-sync.ts.
 
 import type { PairTriggerBudget } from "@lib/camera-config";
 import type { CameraName } from "core/Controller";

@@ -280,7 +280,7 @@ describe("foveaFootprintOnWide (wide-view marker size)", () => {
 });
 
 // The drag-release seam (user-reported "mirror jumps to another location"):
-// `seedVergence` inverts `stepVergence`'s reconstruction. A parallel drag (both
+// `seedVergence` inverts the native law's reconstruction. A parallel drag (both
 // eyes on the SAME ray) MUST seed verge/v_shift = 0; the jump was recovering the
 // angles from the pinned VOLTS through the asymmetric per-eye V2A, which returns
 // gL ≠ gR and fabricates a toe-in. Seeding from the KNOWN ray keeps them 0.

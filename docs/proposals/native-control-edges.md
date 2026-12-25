@@ -23,7 +23,7 @@
 | `match` | peak rect, score, crop origin, seq, frame time |
 | `marker` | corners per id, frame size, exposure midpoint |
 | `aim` | direction + velocity + distance (a track sample), or an eye's own angles or volts |
-| `steer` | per-eye offset, distance, the DOF values, the step's verdict |
+| `steer` | both eyes' aims, the DOF values, the step's verdict |
 | `exposure` | the firmware's exposure record with its FIN edges and control points |
 
 ## 2. Kinds
@@ -32,19 +32,22 @@
 |---|---|---|---|
 | `template-match` | needle, haystack | `match` | smoothing, `heatmap` |
 | `kcf` `hybrid` `multi-track` | frame | `track` | as today |
-| `predictor` | track, [steer] | `aim` | IMM tuning, `target` key, pinhole, offset, distance, max speed, max age, `point` |
-| `vergence` | match L, match R, [track] | `steer` | geometry, gains, limits, `hold`, `point`, `seed` |
+| `vergence` | match L, match R, [track] | `steer` | geometry, gains, limits, `hold`, `follow`, `set`, `turn`; the predictor runs inside it |
 | `servo` | track | `aim` | law (px → angle), gains, goal |
 | `marker-servo` | marker, wide marker | `aim` | law (px → angle or volts), gain, `hold`, `run` |
 | `marker-aim` | wide marker | `aim` | lens |
 | `marker` | frame | `marker` | detector scale |
-| `mirror-out` | aim | – | track number or eye, max age |
+| `mirror-out` | aim, track or `steer` | the same | `eye` of a `steer`, max age |
 
 The exposure join is not a node: **the join lives in the recorder, on the thread that writes the
 frame**, and its `exposures` port takes the firmware's records from the motion stream.
 
-A `fovea` crop takes an optional `track` input: the crop follows the tracked centre
-in-process. `undistort`, `scale` and the trackers are unchanged.
+Multi Tracking's predictors are not nodes yet: the session pipes each target's track port into a
+native predictor and gives that to the planner's track, and the graph draws the two edges.
+Nothing of a target's samples passes through JavaScript.
+
+A `fovea` crop that follows its target is still a parameter the session patches at display
+rate: it moves what the match sees, not the mirror. `undistort`, `scale` and the trackers are unchanged.
 
 ## 3. What a session does
 
@@ -53,18 +56,18 @@ parameters. **A session grants and revokes; it never relays samples.** `MotionLe
 links a `mirror-out` to the motion stream for the eyes the lease holds and links it again after a
 reconnect; releasing the lease, halting and app death cut the link in the stream itself.
 
-An operator's write is a parameter: `point` (where to look), `seed` (new integrator values,
-numbered so an older result cannot overwrite them) and `hold` (why the loop does not step).
+An operator's write is a parameter: `set` (where to look and new integrator values, numbered
+so it is taken once) and `hold` (why the loop does not step).
 
 Behaviour that must not change:
 
 - **Drag** is parallel follow. Pointer-down seeds pan, verge and shift with zero, sets
-  `hold`, and puts both predictors on `point` = the cursor ray at infinity. No step runs in a drag.
+  `hold`, and puts both eyes on the cursor ray at infinity. No step runs in a drag.
 - **Tracker lock and Auto arming** stay in the tracker and the session as they are.
-- **Multi Tracking** still routes N targets to visits in the planner; each target is one
-  `predictor` and one `mirror-out` on its track number.
-- **Vergence steps only while the mirrors follow**: a halted or refused output makes the
-  verdict of the next step `not following`, and the integrators keep their values.
+- **Multi Tracking** still routes N targets to visits in the planner; each target has
+  its own predictor on its track number.
+- **Vergence steps only while the mirrors follow**: a halted or refused output sets
+  `hold`, and the integrators keep their values.
 
 ## 4. The gate
 
@@ -95,9 +98,9 @@ display, telemetry, calibration solvers.
 
 ## 6. Order and what stays in JS
 
-(a) ports, transports, gate with the full debt list; (b) the exposure join; (c) `predictor`,
-`servo`, `mirror-out` for Split and Multi Tracking; (d) `template-match`, `vergence` for
+(a) ports, transports, gate with the full debt list; (b) the exposure join; (c) `servo`,
+`mirror-out` for Split Tracking; (d) `template-match`, `vergence` for
 Disparity Scope, then MirrorLink; (e) `marker` and the marker servo.
 
-Stays by decision: calibration solvers, the autotune experiments (they write `seed` and
+Stays by decision: calibration solvers, the autotune experiments (they write `set` and
 gains, not commands), tour composition and strip re-planning (they change a plan, not a sample).

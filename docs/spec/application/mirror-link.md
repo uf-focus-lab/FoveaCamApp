@@ -44,7 +44,7 @@ and no programmatic angle mode.
     ray   = A0 + pan + offset
     angles = inverseTriangulate(ray, baseline, vergeToDistance(verge, baseline), v_shift)
 
-`A2V` per eye turns them into volts. At `offset = 0` this IS `followTarget`'s forward map
+`A2V` per eye turns them into volts. At `offset = 0` this is the vergence law's forward map
 (`@lib/vergence`) — the auto-vergence loop's output and the scan ride the SAME chain, which
 is why each scan program center is the exact commanded pose, never a linearization
 (§actuation). `scan_path` is the path asked for through the same chain; a scan flown

@@ -5,7 +5,7 @@
 // spec: docs/spec/application/multi-fovea.md
 
 import type { CalibratedTriple } from "@orchestrator/calibration";
-import type { Description } from "@orchestrator/graph";
+import type { Description, Service } from "@orchestrator/graph";
 import { geometryOf } from "@orchestrator/camera-geometry";
 import { rawNodes, tripleNodes } from "@orchestrator/graph-nodes";
 import type { RawPipeSpec } from "@orchestrator/pipe-spec";
@@ -13,6 +13,20 @@ import { nodeId } from "@lib/orchestrator/graph-contract";
 import { EYES, type Eye } from "@lib/eyes";
 
 export const trackerNode = ({ leases }: CalibratedTriple): string => nodeId.kcfMulti(leases.C.camera.serial);
+
+const MOTION_TRACK = { kind: "analysis", schema: "motion" } as const;
+
+/** One tracked target on its way to the planner's track: the predictor and what it feeds. */
+export function targetServices(key: string): { predictor: string; services: Record<string, Service> } {
+  const predictor = nodeId.win("multi-fovea", ...key.split("/"), "imm");
+  return {
+    predictor,
+    services: {
+      [predictor]: { kind: "imm", output: MOTION_TRACK },
+      [nodeId.controller()]: { inputs: [{ from: predictor, port: `track ${key}`, type: MOTION_TRACK }] },
+    },
+  };
+}
 
 /** A fovea's packed pixels, where the views can decode them; null for its converted picture. */
 export function packedView(triple: CalibratedTriple, eye: Eye): RawPipeSpec | null {

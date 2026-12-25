@@ -8,7 +8,7 @@
 // and manual-control §trigger-sync): the engage-precondition reasons the
 // sessions surface as `trigger_blocked`, the achieved-rate maturity window, the
 // curated engage-failure line, and the engage/disengage op chain. The
-// match-join-coupled pair gating is exercised separately (trigger-sync.test.ts).
+// pair gating is exercised separately (trigger-sync.test.ts).
 
 import { describe, expect, it, vi } from "vitest";
 import {
