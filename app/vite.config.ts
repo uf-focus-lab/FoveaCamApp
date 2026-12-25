@@ -1,6 +1,7 @@
 import { resolve, dirname } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import fs from "node:fs";
+import { build as bundle } from "esbuild";
 import { defineConfig, type Plugin, type PluginOption } from "vite";
 import vue from "@vitejs/plugin-vue";
 import svgLoader from "@zhangyx1998/svg-loader";
@@ -136,6 +137,40 @@ const foveaWindowEntries = (root: string, dev: boolean): Plugin => ({
     },
 });
 
+// `/@worker/<path>`: a worker as one classic script, as the build makes it. A page policy
+// without workers also refuses the module imports of the worker that the preload started.
+const WORKER_PATH = "/@worker/";
+const devWorkers = (root: string, alias: Record<string, string>): Plugin => ({
+    name: "fovea:dev-workers",
+    apply: "serve",
+    configureServer(server) {
+        server.middlewares.use(async (req, res, next) => {
+            const { pathname } = new URL(req.url ?? "/", "http://localhost");
+            if (!pathname.startsWith(WORKER_PATH)) return next();
+            const entry = resolve(root, pathname.slice(WORKER_PATH.length));
+            if (!entry.startsWith(root) || !entry.endsWith(".worker.ts")) return next();
+            try {
+                const { outputFiles } = await bundle({
+                    entryPoints: [entry], bundle: true, write: false, format: "iife", platform: "browser", sourcemap: "inline", alias,
+                    plugins: [{
+                        name: "nested-workers",
+                        setup({ onResolve, onLoad, resolve: find }) {
+                            onResolve({ filter: /\?worker$/ }, async ({ path, ...from }) =>
+                                ({ path: (await find(path.replace("?worker", ""), from)).path, namespace: "worker" }));
+                            onLoad({ filter: /.*/, namespace: "worker" }, ({ path }) =>
+                                ({ contents: `export default class { constructor() { return new Worker(${JSON.stringify(WORKER_PATH + path.slice(root.length + 1))}); } }` }));
+                        },
+                    }],
+                });
+                res.setHeader("Content-Type", "text/javascript");
+                res.end(outputFiles[0]!.text);
+            } catch (error) {
+                next(error);
+            }
+        });
+    },
+});
+
 // Clears the Node output once per run, when a build or dev server actually
 // starts — never merely because a tool evaluated this config.
 const cleanNodeOutput = (): Plugin => {
@@ -178,6 +213,7 @@ export default defineConfig(({ command }) => {
             cleanNodeOutput(),
             foveaWindowEntries(PROJECT_ROOT, isServe),
             hmrBoundary(),
+            devWorkers(PROJECT_ROOT, alias),
             // Renderer-only (top-level plugins do NOT propagate into the
             // electron main/preload sub-builds below — each carries its own
             // `vite` config): compiles `import X from "./x.svg"` into an

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
-import { AgentInstanceRequests, AgentMainExecution, isTrustedAgentURL, agentCliStartup, withoutAgentCliOptions } from "../electron/agent-integration";
+import { AgentInstanceRequests, AgentMainExecution, agentCliStartup, withoutAgentCliOptions } from "../electron/agent-integration";
+import { isEntryURL } from "../electron/window-isolation";
 import type { InstanceView } from "../electron/orchestrator-instances";
 
 const agentOptions = (argv: string[]) => agentCliStartup(argv)?.agent ?? null;
@@ -114,11 +115,11 @@ describe("main execution outstanding bounds", () => {
 });
 
 
-describe("Agent configuration document trust", () => {
+describe("window entry documents", () => {
   const root = "/Applications/FoveaCam.app/Contents/Resources/app.asar/.dist/renderer";
   const entries = ["windows/mirror-link.html", "windows/welcome.html", "windows/profiler.html"];
   it("accepts catalog entries in the packaged windows subdirectory with window state", () => {
-    for (const entry of entries) expect(isTrustedAgentURL(`file://${root}/${entry}?win=mirror-link-2#panel`, root, entries)).toBe(true);
+    for (const entry of entries) expect(isEntryURL(`file://${root}/${entry}?win=mirror-link-2#panel`, root, entries)).toBe(true);
   });
   it("rejects unrelated local documents, sibling builds, traversal and network origins", () => {
     for (const url of [
@@ -128,12 +129,12 @@ describe("Agent configuration document trust", () => {
       `file://${root}/windows/../../mirror-link.html`,
       "https://example.com/windows/mirror-link.html",
       `file://remotehost${root}/windows/mirror-link.html`,
-    ]) expect(isTrustedAgentURL(url, root, entries)).toBe(false);
+    ]) expect(isEntryURL(url, root, entries)).toBe(false);
   });
   it("requires both the configured dev origin and a catalog entry document", () => {
-    expect(isTrustedAgentURL("http://localhost:5173/windows/mirror-link.html?win=2", root, entries, "http://localhost:5173/")).toBe(true);
-    expect(isTrustedAgentURL("http://localhost:5174/windows/mirror-link.html", root, entries, "http://localhost:5173/")).toBe(false);
-    expect(isTrustedAgentURL("http://localhost:5173/uploaded.html", root, entries, "http://localhost:5173/")).toBe(false);
-    expect(isTrustedAgentURL("http://attacker@localhost:5173/windows/mirror-link.html", root, entries, "http://localhost:5173/")).toBe(false);
+    expect(isEntryURL("http://localhost:5173/windows/mirror-link.html?win=2", root, entries, "http://localhost:5173/")).toBe(true);
+    expect(isEntryURL("http://localhost:5174/windows/mirror-link.html", root, entries, "http://localhost:5173/")).toBe(false);
+    expect(isEntryURL("http://localhost:5173/uploaded.html", root, entries, "http://localhost:5173/")).toBe(false);
+    expect(isEntryURL("http://attacker@localhost:5173/windows/mirror-link.html", root, entries, "http://localhost:5173/")).toBe(false);
   });
 });

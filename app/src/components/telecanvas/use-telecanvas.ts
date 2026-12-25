@@ -5,7 +5,6 @@
 
 import { onUnmounted, ref, shallowRef } from "vue";
 import type { AppConfig } from "@lib/config";
-import { TARGET_SHOW } from "@lib/target-display";
 import { IDLE_TELECANVAS_STATUS, NO_CANVAS, teleCanvasTargetOf, type CanvasStatus, type TeleCanvasStatus, type TeleCanvasTarget } from "@lib/telecanvas";
 import type { Size } from "@lib/telecanvas-peer";
 import { useConnectorState } from "@src/connector/use-connector";
@@ -36,20 +35,19 @@ export function useTeleCanvas(config: AppConfig) {
   void bridge.getTeleCanvasStatus().then(status => { host.value = status; }).catch(() => {});
 
   const showing = ref(false);
-  async function run(command: string) {
-    showing.value = command === TARGET_SHOW;
+  async function showTarget(show: boolean) {
+    showing.value = show;
     // The display's status names what went wrong.
-    await bridge.invokeConnectorCommand(command).catch(() => {});
+    await bridge.showDisplayTarget(show).catch(() => {});
     showing.value = false;
     void read();
   }
   const setPanel = (size: Size | null) => void bridge.setCanvasPanel(size).then(read, read);
-  const listen = () => void bridge.applyConnectorSettings({ enabled: true }).then(state => { connector.value = state; }).catch(() => {});
 
   function choose({ mode, url, port }: Partial<TeleCanvasTarget>) {
     if (mode !== undefined) config.tele_canvas_mode = mode;
     if (url !== undefined) config.tele_canvas_url = url.trim();
     if (port !== undefined) config.tele_canvas_port = port;
   }
-  return { host, canvas, connector, showing, run, setPanel, listen, choose };
+  return { host, canvas, connector, showing, showTarget, setPanel, choose };
 }

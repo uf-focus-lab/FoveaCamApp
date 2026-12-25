@@ -11,7 +11,7 @@
 
 import { BrowserWindow, dialog, MessageChannelMain, shell, utilityProcess, webContents } from "electron";
 import path from "node:path";
-import { handle, onFrom, pushTo } from "./ipc";
+import { handle, handleFrom, onFrom, pushTo } from "./ipc";
 import { ViewerEngineManager, type EngineHandle } from "./viewer-engine";
 
 export function createViewers({ dir, data, shuttingDown }: { dir: string; data: string; shuttingDown(): boolean }) {
@@ -58,8 +58,10 @@ export function createViewers({ dir, data, shuttingDown }: { dir: string; data: 
   const engines = new ViewerEngineManager({ graceMs: 500, create: createViewerEngine });
 
   // One engine per window (and so per file); a re-spawn on reload replaces it.
-  onFrom("viewer:spawn", (event, file) => {
-    if (typeof file === "string" && file) void engines.spawn(event.sender.id, file);
+  const files = new Map<number, string>();
+  onFrom("viewer:spawn", ({ sender }) => {
+    const file = files.get(sender.id);
+    if (file) void engines.spawn(sender.id, file);
   });
 
   // Per viewer webContents: does it have queued or running exports?
@@ -86,8 +88,9 @@ export function createViewers({ dir, data, shuttingDown }: { dir: string; data: 
     return result.canceled || !result.filePath ? null : result.filePath;
   });
 
-  handle("viewer:reveal", (file) => {
-    if (typeof file === "string" && file) shell.showItemInFolder(file);
+  handleFrom("viewer:reveal", ({ sender }) => {
+    const file = files.get(sender.id);
+    if (file) shell.showItemInFolder(file);
   });
 
   /** Before any teardown: running exports are only abandoned with consent. */
@@ -107,8 +110,9 @@ export function createViewers({ dir, data, shuttingDown }: { dir: string; data: 
 
   /** The first close of a window with exports asks the renderer to confirm the
    *  abort; a confirmed or shutdown close passes. Closing flushes the engine. */
-  function attachWindow(win: BrowserWindow): void {
+  function attachWindow(win: BrowserWindow, file: string): void {
     const key = win.webContents.id;
+    files.set(key, file);
     win.on("close", (e) => {
       if (shuttingDown() || closeConfirmed.has(key)) return;
       if (!exportsActive.get(key)) return;
@@ -116,6 +120,7 @@ export function createViewers({ dir, data, shuttingDown }: { dir: string; data: 
       pushTo(win.webContents, "viewer:confirm-close");
     });
     win.on("closed", () => {
+      files.delete(key);
       exportsActive.delete(key);
       closeConfirmed.delete(key);
       void engines.close(key);

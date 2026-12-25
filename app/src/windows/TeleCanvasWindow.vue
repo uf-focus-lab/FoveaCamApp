@@ -30,7 +30,7 @@ const titleBarHeight = ref(0);
       </Suspense>
     </ErrorBoundary>
   </div>
-  <TitleBar title="TeleCanvas" @height="(h) => (titleBarHeight = h)" />
+  <TitleBar title="TeleCanvas" bare @height="(h) => (titleBarHeight = h)" />
 </template>
 
 <style scoped lang="scss">

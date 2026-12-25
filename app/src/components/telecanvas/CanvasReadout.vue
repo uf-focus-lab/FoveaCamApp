@@ -26,7 +26,7 @@ const props = defineProps<{
   /** A run draws on the display: nothing here may change it. */
   locked?: boolean;
 }>();
-const emit = defineEmits<{ choose: [patch: Partial<TeleCanvasTarget>]; listen: []; panel: [size: Size | null]; showTarget: []; clearTarget: [] }>();
+const emit = defineEmits<{ choose: [patch: Partial<TeleCanvasTarget>]; connector: []; panel: [size: Size | null]; showTarget: []; clearTarget: [] }>();
 
 const modes: { value: TeleCanvasMode; label: string }[] = [
   { value: "client", label: "Server" }, { value: "page", label: "Page" }, { value: "host", label: "This app" },
@@ -104,7 +104,7 @@ const canListen = computed(() => !props.connector.config.enabled && (props.targe
       </span>
       <span class="code" :class="state" :title="title">{{ code }}</span>
       <span class="act">
-        <UiButton v-if="name === 'display' && canListen" class="plug" variant="quiet" title="Turn the connector on" aria-label="Turn the connector on" @click="emit('listen')"><PlugIcon plug="hollow" /></UiButton>
+        <UiButton v-if="name === 'display' && canListen" class="plug" variant="quiet" title="The connector is off · open it" aria-label="Open the connector" @click="emit('connector')"><PlugIcon plug="hollow" /></UiButton>
         <template v-if="name === 'target'">
           <UiButton variant="quiet" icon="play" :title="hindrance ? `${hindrance.code} · ${hindrance.title}` : canvas.target ? 'Show it again' : 'Show the calibration target'" aria-label="Show the calibration target"
             :disabled="locked || !!hindrance" :pending="showing" @click="emit('showTarget')" />

@@ -33,7 +33,7 @@ If the rig sits on a motorized pan-tilt platform whose web page is [connected to
 3. Set the number of columns and rows and click **Grid**. The platform visits the points row by row. Green points are sampled. A red cross is a point where a marker was lost or the capture failed; it was skipped, hover over it for the reason.
 4. Review the records, then **Finalize** as usual.
 
-The degree field is the largest single move. Make it smaller if the eyes lose the markers between points. While a sequence runs, its button stops it; stopping the platform's move in the connector popup, or a move that fails, ends it too. The samples taken so far stay. The platform's page can start the same two steps, and the map then shows them too.
+The degree field is the largest single move. Make it smaller if the eyes lose the markers between points. While a sequence runs, its button stops it; stopping the platform's move in the Connector window, or a move that fails, ends it too. The samples taken so far stay. The platform's page can start the same two steps, and the map then shows them too.
 
 When you have a good spread of poses, click **Finalize**. This fits both the Left and Right regressions and advances to the FIN step. **Finalize** is disabled until you have at least one record.
 

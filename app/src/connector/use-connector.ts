@@ -4,11 +4,10 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// One subscription per window to the connector's state and log, shared by every component that shows them.
+// One subscription per window to the connector's state, shared by every component that shows them.
 
-import { onUnmounted, ref, shallowRef } from "vue";
-import type { Operation } from "@lib/connector/types";
-import { mergeOperations, NO_CONNECTOR } from "./model";
+import { onUnmounted, shallowRef } from "vue";
+import { NO_CONNECTOR } from "./model";
 
 const state = shallowRef(NO_CONNECTOR);
 let stateUsers = 0;
@@ -23,31 +22,4 @@ export function useConnectorState() {
   }
   onUnmounted(() => { if (--stateUsers === 0) stopState?.(); });
   return state;
-}
-
-const operations = shallowRef<Operation[]>([]);
-let logUsers = 0;
-let stopLog: (() => void) | undefined;
-
-export function useOperations() {
-  if (logUsers++ === 0) {
-    const bridge = window.foveaBridge;
-    operations.value = [];
-    stopLog = bridge.onConnectorOperations(batch => { operations.value = mergeOperations(operations.value, batch); });
-    void bridge.watchConnectorLog(true).then(backlog => { operations.value = mergeOperations(backlog, operations.value); });
-  }
-  onUnmounted(() => {
-    if (--logUsers) return;
-    stopLog?.();
-    void window.foveaBridge.watchConnectorLog(false);
-  });
-  return operations;
-}
-
-/** Epoch ms, ticking once a second while the caller is mounted. */
-export function useClock() {
-  const now = ref(Date.now());
-  const timer = setInterval(() => { now.value = Date.now(); }, 1000);
-  onUnmounted(() => clearInterval(timer));
-  return now;
 }

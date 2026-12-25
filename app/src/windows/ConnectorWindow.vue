@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import TitleBar from "../components/TitleBar.vue";
-import OperationLog from "../connector/OperationLog.vue";
+import ConnectorPanel from "../connector/ConnectorPanel.vue";
 import "../ui/native-controls.css";
 
 const titleBarHeight = ref(0);
@@ -9,9 +9,9 @@ const titleBarHeight = ref(0);
 
 <template>
   <main class="connector-log ui-controls native-controls" :style="{ top: titleBarHeight + 'px' }">
-    <OperationLog />
+    <ConnectorPanel />
   </main>
-  <TitleBar title="Connector" @height="titleBarHeight = $event" />
+  <TitleBar title="Connector" hide-connector @height="titleBarHeight = $event" />
 </template>
 
 <style scoped>

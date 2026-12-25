@@ -4,8 +4,8 @@ This source code is licensed under the MIT license.
 You may find the full license in project root directory.
 --------------------------------------------------- -->
 <!--
-  TeleCanvas window body (async; mounted under TeleCanvasWindow's <Suspense>): a preview, and the
-  display's settings and state. In host mode the preview subscribes to the app's own server and shows
+  TeleCanvas window body (async; mounted under TeleCanvasWindow's <Suspense>): a preview. The
+  settings and the display's state are in the Settings window. In host mode the preview subscribes to the app's own server and shows
   what a display shows; otherwise it mirrors this window's own providers (none: the splash).
 -->
 <script setup lang="ts">
@@ -14,7 +14,7 @@ import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { mountView, type ViewHandle } from "telecanvas/view";
 import { IDLE_TELECANVAS_STATUS, type TeleCanvasStatus } from "@lib/telecanvas";
 import { content } from "../components/telecanvas/registry";
-import TeleCanvasSettings from "../components/telecanvas/TeleCanvasSettings.vue";
+import UiButton from "../ui/UiButton.vue";
 
 const status = shallowRef<TeleCanvasStatus>(IDLE_TELECANVAS_STATUS);
 let disposeStatus: (() => void) | null = null;
@@ -25,6 +25,8 @@ onMounted(async () => {
 
 /** 480 x 270 mm is the viewBox the app windows draw for, so the 16:9 box shows it whole. */
 const hostUrl = computed(() => status.value.mode === "host" && status.value.listening ? `http://127.0.0.1:${status.value.port}/` : null);
+const line = computed(() => status.value.error ?? (status.value.urls.join("  ") || "Server off"));
+const openSettings = () => window.foveaBridge.openConfigWindow();
 const previewBox = ref<HTMLElement | null>(null);
 let view: ViewHandle | null = null;
 watch(
@@ -52,7 +54,10 @@ onUnmounted(() => {
     <div class="preview" ref="previewBox" title="What the app's own server shows; otherwise the splash">
       <svg v-if="!hostUrl" viewBox="-240 -135 480 270" v-html="content"></svg>
     </div>
-    <TeleCanvasSettings />
+    <footer>
+      <span :class="{ fault: status.error }" :title="line">{{ line }}</span>
+      <UiButton icon="sliders" title="TeleCanvas settings" @click="openSettings">Settings</UiButton>
+    </footer>
   </div>
 </template>
 
@@ -64,6 +69,23 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 1rem;
+}
+
+footer {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  font-size: 12px;
+
+  span {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--ui-mono);
+    color: var(--text-dim);
+  }
+  .fault { color: var(--danger-text); }
 }
 
 .preview {

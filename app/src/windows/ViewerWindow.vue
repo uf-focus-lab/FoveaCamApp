@@ -345,7 +345,7 @@ onMounted(() => {
   }
   // Ask main to fork this window's engine over the file; it opens eagerly and
   // the port arrives on `viewer:port`.
-  window.foveaBridge?.spawnViewerEngine?.(props.path);
+  window.foveaBridge?.spawnViewerEngine?.();
 });
 
 function onPageHide(): void {
@@ -373,7 +373,7 @@ onUnmounted(() => {
 
 const basename = computed(() => props.path.split(/[/\\]/).pop() ?? props.path);
 function openFolder(): void {
-  void window.foveaBridge?.revealRecording?.(props.path);
+  void window.foveaBridge?.revealRecording?.();
 }
 
 // --- channels / blocks / master / pairs ------------------------------------

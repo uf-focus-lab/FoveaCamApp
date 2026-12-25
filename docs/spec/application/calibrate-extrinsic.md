@@ -101,7 +101,7 @@ platform with other signs works but its box reads mirrored.
 A sequence ends with `stopped`, `cancelled` when its caller leaves, or `peer_gone` when
 the platform disconnects. **Any fault of a platform move ends the sequence with that fault's
 code; only a point's own settle or capture fault skips the point.** That covers `cancelled`
-when the operator stops the move in the connector popup, `no_ack` after 1 s, `timeout` 60 s
+when the operator stops the move in the Connector window, `no_ack` after 1 s, `timeout` 60 s
 later and the platform's own codes. The one exception is `limit` while `findLimits` steps
 out: it ends the arm. Samples taken so far stay, and a platform that
 offers `stop` is asked to stop. It does not start with `invalid_args`,

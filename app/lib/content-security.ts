@@ -2,7 +2,7 @@
 //
 // What a window's page may load and run. spec: docs/spec/application/windows.md#page-policy
 
-/** The policy of one entry HTML. The dev server needs its socket, and its workers' module imports. */
+/** The policy of one entry HTML. The dev server needs its socket. */
 export function contentSecurityPolicy(entry: string, dev: boolean): string {
   const connect = [
     ...(dev ? ["'self'", "ws:"] : []),
@@ -12,7 +12,8 @@ export function contentSecurityPolicy(entry: string, dev: boolean): string {
   const sources = {
     "default-src": ["'none'"],
     "script-src": ["'self'"],
-    "worker-src": [dev ? "'self'" : "'none'"],
+    // The preload made the window's one worker before the page had a policy.
+    "worker-src": ["'none'"],
     "style-src": ["'self'", "'unsafe-inline'"],
     "img-src": ["'self'", "data:"],
     "font-src": ["'self'", "data:"],

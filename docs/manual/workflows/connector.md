@@ -7,9 +7,9 @@ The connector lets an accessory, such as the LED strip or the pan-tilt platform,
 1. Click the plug in any window's title bar and switch the connector on.
 2. Choose **This Mac** when the accessory's page runs on this computer, or **LAN** when it runs on another device.
 3. Copy the address and paste it into the accessory's page.
-4. The accessory appears in the popup, and the plug shows how many are connected.
+4. The accessory appears in the window, and the plug shows how many are connected.
 
-Open the app that the accessory works with. Its commands are listed in the popup while its window is open. Hover over a struck-through command to see why it cannot run now.
+Open the app that the accessory works with. Its commands are listed there while its window is open. Hover over a struck-through command to see why it cannot run now.
 
 Switch the connector off when you are done. While it is on, any web page open on this Mac can control the app, and with **LAN** so can every device on the network.
 

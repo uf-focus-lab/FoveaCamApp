@@ -37,16 +37,49 @@ Adopted defaults:
 Source: `app/lib/content-security.ts`, `app/electron/window-isolation.ts`
 
 Every page runs isolated and without Node, and carries a content policy in its entry HTML:
-scripts from the app's own files only, no inline script or handler, no `eval`, no frame, no
+scripts from the app's own bundle only, no inline script or handler, no `eval`, no frame, no
 worker, no plugin, images from the app or inline data. Nothing may connect anywhere, except
 the TeleCanvas preview to `ws://127.0.0.1`. So markup from another machine, which the preview
-shows by design, is drawn and never runs. A page never navigates away from its entry.
+shows by design, is drawn and never runs.
+
+- `file:` is served from the bundle's folder alone (`confineSession`), so `'self'` means the
+  bundle and not every file on the disk; script tags, `import()` and worklets included.
+- A page never leaves its entry, opens no window and embeds none (`confine`). The one external
+  page, a new release, is opened by main from its own update check.
+- Pages may go full screen and write to the clipboard. Every other permission is refused,
+  reading the clipboard included.
 
 | Preload | Windows | Process |
 | --- | --- | --- |
 | `sandboxed` | Settings, TeleCanvas, Connector, Profiler | Sandboxed; the bridge alone |
 | `viewer` | Viewer | Bridge, playback port, and a [surface worker](../orchestration/frame-surface.md#isolation) without Node |
 | `renderer` | Welcome, apps, projections, debuggers | Bridge, and a surface worker with Node |
+
+### Bridge {#bridge}
+
+Source: `app/electron/bridge.ts` (channels), `bridge-access.ts` (who may use them), `ipc.ts`
+
+**A window can call only what its own UI needs.** `WINDOW_METHODS` lists the methods of each
+window class, and a preload installs no others. `test/bridge-access.test.ts` compares each list
+with the methods that the window's components name, so it can be neither short nor generous.
+
+**Main checks the caller, not the page.** Main remembers the class of each window it creates.
+Every channel is refused by name unless the message comes from the main frame of a window of a
+listed class that still shows its own entry. Pushes reach the same windows only.
+
+| Window | Beyond title bar and settings documents |
+| --- | --- |
+| Welcome | Open an app or Settings; the camera list |
+| App, debugger | Sessions, save runs and paths, opening its own sub-windows; apps also draw on the TeleCanvas |
+| Projection, Profiler | Sessions; the profiler also its snapshot folder |
+| Viewer | The playback engine, for the file main opened the window with |
+| Settings | Sessions; clear, list, trash, import and export documents; the TeleCanvas display |
+| TeleCanvas | Nothing but its server's status and the button to Settings; no title bar items, no documents |
+| Connector | Listener, peers, commands, log, code access and its token |
+
+Main's own documents (`connector`, `telecanvas-displays`) are closed to every window. The
+Connector window is the only one that configures the listener or code access; the plug in the
+other title bars shows the state and opens it.
 
 Window identity: `spawn()` is the single chokepoint. It resolves a stable
 `windowId` (recovered from a restored URL, else minted `<appId|class>-<n>`,

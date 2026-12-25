@@ -68,7 +68,7 @@ describe("WINDOWS taxonomy table", () => {
       const spec = WINDOWS[cls];
       expect(spec.preload).toBe(rings.includes(cls) ? "renderer" : cls === "viewer" ? "viewer" : "sandboxed");
       expect(spec.sandbox).toBe(spec.preload === "sandboxed");
-      expect(isolationOf(spec, { renderer: "r", sandboxed: "s", viewer: "v" })).toMatchObject({
+      expect(isolationOf(cls, { renderer: "r", sandboxed: "s", viewer: "v" })).toMatchObject({
         nodeIntegration: false, contextIsolation: true, nodeIntegrationInWorker: rings.includes(cls),
       });
     }

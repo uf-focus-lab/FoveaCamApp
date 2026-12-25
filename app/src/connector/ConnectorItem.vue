@@ -1,16 +1,13 @@
 <script setup lang="ts">
-import { computed, ref, useTemplateRef, watch } from "vue";
-import UiPopover from "@src/ui/UiPopover.vue";
+import { computed, useTemplateRef, watch } from "vue";
 import "@src/ui/native-controls.css";
-import ConnectorPanel from "./ConnectorPanel.vue";
 import { plugGlyph } from "./model";
 import PlugIcon from "./PlugIcon.vue";
 import { useConnectorState } from "./use-connector";
 
 const state = useConnectorState();
 const glyph = computed(() => plugGlyph(state.value));
-const open = ref(false);
-const button = useTemplateRef<HTMLButtonElement>("button");
+const openWindow = () => window.foveaBridge.openConnectorWindow();
 const icon = useTemplateRef<HTMLElement>("icon");
 
 const PULSE_MS = 260;
@@ -27,16 +24,13 @@ watch(() => state.value.lastTrafficAt, (at) => {
 
 <template>
   <span class="connector-item ui-controls native-controls">
-    <button ref="button" type="button" class="connector-button" :class="[state.activity, glyph.mark]"
-      :title="glyph.title" :aria-label="glyph.title">
+    <button type="button" class="connector-button" :class="[state.activity, glyph.mark]"
+      :title="glyph.title" :aria-label="glyph.title" @click="openWindow">
       <span ref="icon" class="icon"><PlugIcon :plug="glyph.plug" /></span>
       <span v-if="glyph.mark === 'count'" class="mark">{{ state.peers.length }}</span>
       <span v-else-if="glyph.mark === 'fault'" class="mark">!</span>
       <span v-else-if="glyph.mark === 'dot'" class="mark bare"></span>
     </button>
-    <UiPopover v-model:open="open" :anchor="button" label="Connector" class="connector-popover">
-      <div class="frame"><ConnectorPanel v-if="open" /></div>
-    </UiPopover>
   </span>
 </template>
 
@@ -46,7 +40,7 @@ watch(() => state.value.lastTrafficAt, (at) => {
   position: relative; display: inline-grid; place-items: center; inline-size: 24px; block-size: 24px;
   margin: 0; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--text); font: inherit; cursor: pointer;
 }
-.connector-button:hover, .connector-button[aria-expanded="true"] { background: var(--tint-2); }
+.connector-button:hover { background: var(--tint-2); }
 .connector-button:focus-visible { outline: 2px solid var(--accent-bright); outline-offset: 1px; }
 .connector-button.active { color: var(--accent-bright); }
 .connector-button.fault { color: var(--danger-text); }

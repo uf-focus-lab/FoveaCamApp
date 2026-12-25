@@ -19,6 +19,8 @@ const props = defineProps<{
    *  bar stays usable for OS window management. */
   homeButton?: boolean;
   hideConnector?: boolean;
+  /** The title alone: this window may not ask main for anything else. */
+  bare?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -140,8 +142,8 @@ onUnmounted(() => {
     :home-button="!demoChrome && props.homeButton"
     @back-to-home="emit('back-to-home')"
   >
-    <UpdateItem />
-    <ConnectorItem v-if="!hideConnector" />
+    <UpdateItem v-if="!bare" />
+    <ConnectorItem v-if="!hideConnector && !bare" />
     <slot />
     <template #overlay>
       <div class="overlay" v-show="overlay?.overlay">

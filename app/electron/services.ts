@@ -10,7 +10,7 @@
 // descriptor creation or cleanup.
 // spec: docs/spec/orchestration/connector.md, docs/spec/orchestration/agent-api.md
 
-import { app, BrowserWindow, clipboard, dialog, type IpcMainInvokeEvent, type WebContents } from "electron";
+import { app, BrowserWindow, clipboard, dialog, type WebContents } from "electron";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -18,12 +18,13 @@ import { watchLog } from "../lib/connector/log";
 import { DEFAULT_CONNECTOR_CONFIG, type ConnectorConfig } from "../lib/connector/types";
 import { validateConnectorConfig } from "../lib/connector/validation";
 import { AgentError, type AgentEnableOptions } from "../lib/agent/types";
-import { APPS, allEntries, appById } from "@lib/windows";
+import { TARGET_CLEAR, TARGET_SHOW } from "@lib/target-display";
+import { APPS, appById } from "@lib/windows";
 import type { InstanceExits } from "@lib/orchestrator/instance-exits";
 import { wireDecode, wireEncode } from "@lib/store-codec";
-import { AgentInstanceRequests, AgentMainExecution, agentCliStartup, isTrustedAgentURL } from "./agent-integration";
+import { AgentInstanceRequests, AgentMainExecution, agentCliStartup } from "./agent-integration";
 import { AGENT_NAME, USER_NAME } from "./connector-hub";
-import { broadcast, handleFrom, pushTo } from "./ipc";
+import { broadcast, handle, handleFrom, pushTo } from "./ipc";
 import type { OrchestratorInstances } from "./orchestrator-instances";
 import type { StoreMain } from "./store-main";
 import { UtilityHttpServer } from "./utility-http";
@@ -32,8 +33,6 @@ import type { WindowManager } from "./window-manager";
 export interface ServiceDeps {
   data: string;
   isDev: boolean;
-  rendererDist: string;
-  devUrl: string | undefined;
   storeMain: StoreMain;
   registry(): OrchestratorInstances;
   manager(): WindowManager;
@@ -116,17 +115,10 @@ export function createServices(deps: ServiceDeps) {
     return queueChange(() => enableAgentNow(options));
   }
 
-  function assertAgentSender(event: IpcMainInvokeEvent): void {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    if (!win || event.senderFrame !== event.sender.mainFrame) throw new Error("Untrusted Agent API sender");
-    if (!isTrustedAgentURL(event.sender.getURL(), deps.rendererDist, Object.values(allEntries()), deps.devUrl))
-      throw new Error("Untrusted Agent API sender");
-  }
-  handleFrom("agent:status", event => { assertAgentSender(event); return agentServer.status(); });
-  handleFrom("agent:enable", (event, options) => { assertAgentSender(event); return enableAgent(options ?? {}); });
-  handleFrom("agent:disable", event => { assertAgentSender(event); return queueChange(disableAgentNow); });
-  handleFrom("agent:copy-connection", event => {
-    assertAgentSender(event);
+  handle("agent:status", () => agentServer.status());
+  handle("agent:enable", (options) => enableAgent(options ?? {}));
+  handle("agent:disable", () => queueChange(disableAgentNow));
+  handle("agent:copy-connection", () => {
     const connection = agentServer.connection();
     if (connection) clipboard.writeText(JSON.stringify(connection, null, 2));
   });
@@ -207,23 +199,21 @@ export function createServices(deps: ServiceDeps) {
   }
 
   connector.onState(state => broadcast("connector:state", state));
-  handleFrom("connector:state", event => { assertAgentSender(event); return connector.state(); });
-  handleFrom("connector:apply", (event, patch) => {
-    assertAgentSender(event);
+  handle("connector:state", () => connector.state());
+  handle("connector:apply", (patch) => {
     if (closing) throw new Error("FoveaCam is closing.");
     return queueChange(async () => { await applyConnector(patch); return connector.state(); });
   });
-  handleFrom("connector:invoke", async (event, command) => {
-    assertAgentSender(event);
-    return connector.dispatcher.invoke(USER_NAME, command, undefined, { doneMs: 0 });
+  handle("connector:invoke", (command) => connector.dispatcher.invoke(USER_NAME, command, undefined, { doneMs: 0 }));
+  handle("telecanvas:show-target", async (show) => {
+    await connector.dispatcher.invoke(USER_NAME, show ? TARGET_SHOW : TARGET_CLEAR, undefined, { doneMs: 0 });
   });
 
-  handleFrom("connector:redial", (event, url) => { assertAgentSender(event); connector.redial(url); });
-  handleFrom("connector:cancel", (event, seq) => { assertAgentSender(event); connector.dispatcher.cancel(seq, USER_NAME); });
+  handle("connector:redial", (url) => connector.redial(url));
+  handle("connector:cancel", (seq) => connector.dispatcher.cancel(seq, USER_NAME));
 
   const logWatchers = new Map<number, () => void>();
   handleFrom("connector:watch-log", (event, on) => {
-    assertAgentSender(event);
     const { sender } = event, { id } = sender;
     logWatchers.get(id)?.();
     if (!on) return [];
@@ -233,7 +223,6 @@ export function createServices(deps: ServiceDeps) {
     return connector.log.all();
   });
   handleFrom("connector:export-log", async event => {
-    assertAgentSender(event);
     const options = { defaultPath: "foveacam-connector-log.jsonl", filters: [{ name: "JSON Lines", extensions: ["jsonl"] }] };
     const owner = BrowserWindow.fromWebContents(event.sender);
     const result = owner ? await dialog.showSaveDialog(owner, options) : await dialog.showSaveDialog(options);

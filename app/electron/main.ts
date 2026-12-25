@@ -7,7 +7,7 @@
 // MAIN composition: process setup, the config store, and the order of startup and
 // shutdown. Each responsibility lives in its own module.
 
-import { app, BrowserWindow, crashReporter, dialog, shell, type WebContents } from "electron";
+import { app, BrowserWindow, crashReporter, dialog, net, session, shell, type WebContents } from "electron";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -26,6 +26,7 @@ import { migrateStoreOnBoot } from "./store-migrate";
 import { createTeleCanvasService } from "./telecanvas-service";
 import { createUpdateCheck } from "./update-check";
 import { createViewers } from "./viewers";
+import { confineSession } from "./window-isolation";
 import { consumeManifest, planFromManifest, saveManifest } from "./window-manifest";
 import { createWindows } from "./windows";
 import { onCorrupt as onCorruptStore, storeFile } from "../orchestrator/store.js";
@@ -97,14 +98,20 @@ onCorruptStore((file, movedTo) => {
     detail: movedTo,
   });
 });
-handleFrom("store:read", (e, path, fallback) => storeMain.read(e.sender, path, fallback));
-handle("store:read-once", (path, fallback) => storeMain.readOnce(path, fallback));
-handleFrom("store:patch", (e, path, ops) => storeMain.patch(e.sender, path, ops));
-handleFrom("store:clear", (e, path) => storeMain.clear(e.sender, path));
+/** Main's own documents have their own channels; no window reads or writes them as a store document. */
+const MAIN_DOCUMENTS = new Set(["connector", "telecanvas-displays"]);
+function windowPath(path: string[]): string[] {
+  if (MAIN_DOCUMENTS.has(path[0]!)) throw new Error(`No window may open the ${path[0]} document.`);
+  return path;
+}
+handleFrom("store:read", (e, path, fallback) => storeMain.read(e.sender, windowPath(path), fallback));
+handle("store:read-once", (path, fallback) => storeMain.readOnce(windowPath(path), fallback));
+handleFrom("store:patch", (e, path, ops) => storeMain.patch(e.sender, windowPath(path), ops));
+handleFrom("store:clear", (e, path) => storeMain.clear(e.sender, windowPath(path)));
 handle("store:list", (path) => storeMain.list(path));
 // Calibration records are never hard-deleted: the file goes to the OS trash first.
 handleFrom("store:trash", async (e, storePath) => {
-  const file = storeFile(storePath);
+  const file = storeFile(windowPath(storePath));
   if (existsSync(file)) {
     try {
       await shell.trashItem(file);
@@ -138,6 +145,8 @@ handleFrom("dialog:import-json", async (e) => {
 handle("save-path:resolve", (...segments) => path.resolve(...segments));
 handle("fs:exists", (p) => existsSync(p));
 handle("fs:validate-writable", (p) => validateWritablePath(p));
+const inside = (file: string, ...folders: string[]) =>
+  folders.some((folder) => path.resolve(file).startsWith(folder + path.sep));
 const PERF_SNAPSHOTS = path.join(DATA, "perf-snapshots");
 handle("perf-snapshot:write", async (content) => {
   await mkdir(PERF_SNAPSHOTS, { recursive: true });
@@ -153,11 +162,13 @@ handle("perf-snapshot:open-folder", async () => {
   return PERF_SNAPSHOTS;
 });
 handle("perf-snapshot:reveal", (file) => {
-  if (path.resolve(file).startsWith(PERF_SNAPSHOTS + path.sep)) shell.showItemInFolder(file);
+  if (inside(file, PERF_SNAPSHOTS)) shell.showItemInFolder(file);
 });
 handle("crash:reveal", (file) => {
-  if (typeof file === "string" && file && existsSync(file)) shell.showItemInFolder(file);
+  if (inside(file, CRASH_LOGS_DIR, CRASH_DUMPS_DIR) && existsSync(file)) shell.showItemInFolder(file);
 });
+
+void app.whenReady().then(() => confineSession(session.defaultSession, net, RENDERER_DIST));
 
 // ---- Composition -----------------------------------------------------------
 let shuttingDown = false;
@@ -175,8 +186,6 @@ const hardware = createHardwareSafety({
 const services = createServices({
   data: DATA,
   isDev: IS_DEV,
-  rendererDist: RENDERER_DIST,
-  devUrl: VITE_DEV_SERVER_URL,
   storeMain,
   registry: () => instances.registry,
   manager: () => windows.manager,

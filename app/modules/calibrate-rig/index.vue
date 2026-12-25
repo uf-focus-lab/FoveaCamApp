@@ -5,7 +5,6 @@ import { useAppConfig } from "@lib/config";
 import { connectorError } from "@lib/connector/types";
 import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import { TARGET_CLEAR, TARGET_SHOW } from "@lib/target-display";
 import { teleCanvasTargetOf } from "@lib/telecanvas";
 import { usePendingWrites } from "@src/components/controller-session";
 import { useTeleCanvas } from "@src/components/telecanvas/use-telecanvas";
@@ -20,7 +19,7 @@ const pipe = (role: "L" | "C" | "R") => usePipeView(() => (state.serials?.[role]
 const frames = { L: pipe("L"), C: pipe("C"), R: pipe("R") };
 const streams = computed(() => ({ L: frames.L.value, C: frames.C.value, R: frames.R.value }));
 
-const { host, canvas, connector, showing, run: command, setPanel } = useTeleCanvas(config);
+const { host, canvas, connector, showing, showTarget, setPanel } = useTeleCanvas(config);
 const display = computed(() => ({ target: teleCanvasTargetOf(config), host: host.value, canvas: canvas.value, connector: connector.value, showing: showing.value }));
 const pendingWrites = usePendingWrites();
 
@@ -49,5 +48,5 @@ const start = () => attempt("start", () => session.call("start", placements.valu
   <RigPanel v-model:placements="placements" :telemetry="telemetry" :streams="streams" :display="display" :refused="refused" :pending="pending" :pending-writes="pendingWrites"
     @start="start" @stop="attempt('stop', () => session.call('stop', undefined))" @next="attempt('next', () => session.call('nextPlacement', undefined))"
     @apply="attempt('apply', () => session.call('apply', undefined))" @revert="attempt('revert', () => session.call('revert', undefined))" @resend="attempt('resend', () => session.call('resend', undefined))"
-    @panel="setPanel" @show-target="command(TARGET_SHOW)" @clear-target="command(TARGET_CLEAR)" />
+    @panel="setPanel" @show-target="showTarget(true)" @clear-target="showTarget(false)" />
 </template>

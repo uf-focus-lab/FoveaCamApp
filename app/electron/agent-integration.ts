@@ -1,5 +1,3 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import type { ConnectorConfig } from "../lib/connector/types";
 import { AgentError, type AgentEnableOptions, type AgentOperation } from "../lib/agent/types";
 import type { AgentResultMessage } from "../lib/orchestrator/instance-messages";
@@ -94,19 +92,4 @@ export class AgentMainExecution {
       ]);
     } finally { if (timer) clearTimeout(timer); }
   }
-}
-
-/** Only exact built-in entry documents may configure trusted execution. Query/hash are window state. */
-export function isTrustedAgentURL(rawURL: string, rendererRoot: string, entries: readonly string[], devURL?: string): boolean {
-  try {
-    const url = new URL(rawURL);
-    if (url.username || url.password) return false;
-    if (devURL) {
-      const base = new URL(devURL);
-      return url.origin === base.origin && entries.some(entry => url.pathname === new URL(entry, base).pathname);
-    }
-    if (url.protocol !== "file:") return false;
-    const filename = path.resolve(fileURLToPath(url));
-    return entries.some(entry => filename === path.resolve(rendererRoot, entry));
-  } catch { return false; }
 }

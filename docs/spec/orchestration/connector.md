@@ -59,7 +59,7 @@ Source: `app/electron/connector-dialer.ts`
 
 The sender of `invoke` chooses the `id`, so both sides may start at 1. Names are 1-64 letters, digits, `_` or `-`. Session names, `agent`, `user`, `target` and `foveacam` are reserved. `kind` is at most 64 characters, `description` and `unavailable` 1024 each. A message is at most 4 MiB; a larger one ends the connection.
 
-A list entry is `{ name, description?, args?, result?, unavailable, moves? }`. `moves: true` says the command moves hardware; the popup asks before it runs one, and the hub does not restrict it. `unavailable` is `null` when the command can be called now, otherwise the reason it cannot. `args` is a JSON schema checked before the call is delivered; it may use `type` (one of `object`, `array`, `string`, `number`, `boolean`, `null`), `properties`, `required`, `additionalProperties`, `items`, `prefixItems`, `enum`, `const` and `anyOf`. An object rejects properties the schema does not name. Without `args`, or with `true`, anything is accepted. `result` is documentation in the same form.
+A list entry is `{ name, description?, args?, result?, unavailable, moves? }`. `moves: true` says the command moves hardware; the Connector window asks before it runs one, and the hub does not restrict it. `unavailable` is `null` when the command can be called now, otherwise the reason it cannot. `args` is a JSON schema checked before the call is delivered; it may use `type` (one of `object`, `array`, `string`, `number`, `boolean`, `null`), `properties`, `required`, `additionalProperties`, `items`, `prefixItems`, `enum`, `const` and `anyOf`. An object rejects properties the schema does not name. Without `args`, or with `true`, anything is accepted. `result` is documentation in the same form.
 
 **A command whose schema the hub cannot read is refused at registration with `bad_message`**, together with the rest of its list; the previous list stays. The message names the field. Refused are, among others:
 
@@ -86,7 +86,7 @@ caller                    hub                     provider
 - The hub never acknowledges for a provider: it relays the provider's own `ack`, so an `ack` means the provider has the call.
 - `progress` before the `ack` and a repeated `ack`, `done` or `error` are ignored; a `done` without an `ack` fails the call with `no_ack`.
 - `doneMs` starts at the `ack`. Both limits are at most 24 h, and the hub keeps them.
-- A command run from the popup has no completion limit (`doneMs: 0`): the operator stops it.
+- A command run from the Connector window has no completion limit (`doneMs: 0`): the operator stops it.
 
 An accessory page that uses `ConnectorEndpoint` or the browser client sends `ack` by calling its handler; the handler itself knows nothing of it.
 
@@ -95,7 +95,7 @@ An accessory page that uses `ConnectorEndpoint` or the browser client sends `ack
 - A command exists while its provider does: a session's while its window has it open, an accessory's while it is connected.
 - A session name belongs to one app process: the one that sent its list last. Calls to the other process end with `app_closed`, and its closing changes nothing.
 - One call per command runs at a time.
-- When a call runs out of time, its caller cancels or leaves, or the operator cancels it in the popup, the caller is answered at once and the provider receives `cancel`.
+- When a call runs out of time, its caller cancels or leaves, or the operator cancels it in the Connector window, the caller is answered at once and the provider receives `cancel`.
 - A command is busy from the `invoke` the hub delivers until its handler has returned. Until then a new call gets `busy`, also after `no_ack` or `timeout`, so work that ignores `cancel` never runs twice. An accessory that never answers a cancelled call keeps that command busy until it disconnects.
 - When a provider leaves, its commands vanish, calls to it fail and calls it made are cancelled.
 - The hub pings every 10 s and drops an accessory that has been silent since the previous ping, or that leaves more than 16 MiB unread.
@@ -123,7 +123,7 @@ Main owns the hub, so accessories, the log and the settings outlive every app pr
 ```text
 accessory ── WebSocket ──┐
 HTTP client ─ /agent/v1 ─┤ dispatcher + log ── process messages ── session command
-popup ─────── bridge ────┘       (main)     └─ WebSocket ───────── accessory command
+window ────── bridge ────┘       (main)     └─ WebSocket ───────── accessory command
 ```
 
 ## App commands
@@ -142,13 +142,13 @@ popup ─────── bridge ────┘       (main)     └─ WebSo
 
 Main itself offers `target` while a [TeleCanvas display](../application/calibration.md#target-display) is connected.
 
-The app's own windows reach every command. So does an HTTP client with the bearer token on the [instance route](./agent-api.md#routes).
+The Connector window reaches every command; Settings and app windows only the calibration target's. So does an HTTP client with the bearer token on the [instance route](./agent-api.md#routes).
 
 A handler's second argument carries `signal` and `progress` for connector calls. A session calls accessories with `s.connectors.invoke("strip.show", { seed: 7 }, { ackMs, doneMs, signal, onAck, onProgress })`, which resolves at completion. `s.connectors.request(…)` takes the same arguments and returns `{ acked, done, cancel() }`, two promises for a caller that acts between the phases; the browser client has both too. `peers()` and `onPeers()` tell it what is connected. `s.connectors` is attached after sessions are built, so read it when it is used.
 
 ## Operation log
 
-The log holds the last 2000 operations in memory: when, who, which command, arguments, status, outcome and times. The status goes from `sent` to `acked`, while the handler runs, to `done` or `error`; a refused call goes from `sent` to `error`. `ackedAfterMs` is the time to the `ack`, `durationMs` the time to the end, both from the request. `who` is the accessory's or session's name, `agent` for HTTP clients and `user` for the popup. Agent operations that change something appear as `agent:launch`, `agent:patch-state`, `agent:execute` and so on; reads are not logged. Values over 4 KiB are replaced by `{ "omittedBytes": n }`; command names, error codes and error messages are cut after 1024 characters. The popup exports the log as JSON lines.
+The log holds the last 2000 operations in memory: when, who, which command, arguments, status, outcome and times. The status goes from `sent` to `acked`, while the handler runs, to `done` or `error`; a refused call goes from `sent` to `error`. `ackedAfterMs` is the time to the `ack`, `durationMs` the time to the end, both from the request. `who` is the accessory's or session's name, `agent` for HTTP clients and `user` for the app's own windows. Agent operations that change something appear as `agent:launch`, `agent:patch-state`, `agent:execute` and so on; reads are not logged. Values over 4 KiB are replaced by `{ "omittedBytes": n }`; command names, error codes and error messages are cut after 1024 characters. The Connector window exports the log as JSON lines.
 
 ## Settings
 

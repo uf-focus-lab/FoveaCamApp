@@ -8,17 +8,17 @@
 // owns them, and the renderer requests that open, reset or restart windows.
 // spec: docs/spec/application/windows.md#window-manager
 
-import { BrowserWindow, dialog, shell, type WebContents } from "electron";
+import { BrowserWindow, dialog, type WebContents } from "electron";
 import path from "node:path";
 import { createSaveRun } from "@lib/save-run";
 import { resolveDefaultSavePath } from "@lib/util/fs";
 import { appById, isDecoderInspectorWindow, PROFILER_INSTANCE_PARAM, PROFILER_SESSION_PARAM, WINDOWS, type PreloadKind, type WindowParams } from "@lib/windows";
 import { attachDecoderInspector, registerDecoderInspectorIpc } from "./decoder-inspector";
-import { handleFrom, on, onFrom, pushTo } from "./ipc";
+import { handleFrom, on, onFrom, pushTo, registerCaller } from "./ipc";
 import { KILL_GRACE_MS, QUIESCE_MS, type OrchestratorInstances } from "./orchestrator-instances";
 import type { StoreMain } from "./store-main";
 import { getIcon } from "./util";
-import { isolationOf } from "./window-isolation";
+import { confine, isEntryURL, isolationOf } from "./window-isolation";
 import { WindowManager, type ManagedWindow, type WindowDescriptor } from "./window-manager";
 
 export interface WindowDeps {
@@ -29,7 +29,7 @@ export interface WindowDeps {
   storeMain: StoreMain;
   registry(): OrchestratorInstances;
   drainSessions(): Promise<{ ok: boolean; reason?: string }>;
-  attachViewer(win: BrowserWindow): void;
+  attachViewer(win: BrowserWindow, file: string): void;
   devRestart(): void;
   windowIdBySender: Map<number, string>;
   webContentsByWindowId: Map<string, WebContents>;
@@ -69,7 +69,7 @@ export function createWindows(deps: WindowDeps) {
       ...(minWidth !== undefined ? { minWidth } : {}),
       ...(minHeight !== undefined ? { minHeight } : {}),
       webPreferences: {
-        ...isolationOf(spec, deps.preload),
+        ...isolationOf(desc.class, deps.preload),
         // This window samples stereo pairs for vergence even when the gallery covers it.
         backgroundThrottling: desc.appId !== "multi-fovea",
       },
@@ -90,18 +90,12 @@ export function createWindows(deps: WindowDeps) {
     else if (desc.class === "app" && !desc.bounds && !desc.fullscreen) win.maximize();
 
     const target = entryURL(desc);
+    const isOwn = (url: string) => isEntryURL(url, deps.rendererDist, [desc.entry], isDev ? devUrl : undefined);
+    registerCaller(win.webContents, desc.class, isOwn);
+    confine(win.webContents, isOwn);
     if (desc.resetLocalPreferences) pendingLocalPreferenceResets.add(win.webContents);
     if (target.url) void win.loadURL(target.url);
     else void win.loadFile(target.file!, target.search ? { search: target.search } : undefined);
-
-    win.webContents.setWindowOpenHandler(({ url }) => {
-      if (url.startsWith("https:")) shell.openExternal(url);
-      return { action: "deny" };
-    });
-    // Windows never leave their entry; dev reloads from the dev server.
-    win.webContents.on("will-navigate", (e, url) => {
-      if (!isDev || new URL(url).origin !== new URL(devUrl!).origin) e.preventDefault();
-    });
 
     win.on("enter-full-screen", () => pushTo(win.webContents, "window:fullscreen", true));
     win.on("leave-full-screen", () => pushTo(win.webContents, "window:fullscreen", false));
@@ -172,7 +166,7 @@ export function createWindows(deps: WindowDeps) {
         registry().onWindowClosed(windowId);
       });
     }
-    if (desc.class === "viewer") deps.attachViewer(win);
+    if (desc.class === "viewer") deps.attachViewer(win, query.get("path") ?? "");
     win.on("closed", () => manager.onWindowClosed(managed));
     return managed;
   }

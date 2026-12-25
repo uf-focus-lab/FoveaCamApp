@@ -15,7 +15,8 @@ import { commandGroups, connectUrls, dialStatus, formatAge, isRunning, lastOpera
 import OperationLog from "./OperationLog.vue";
 import RowScroller from "./RowScroller.vue";
 import StopButton from "./StopButton.vue";
-import { useClock, useConnectorState, useOperations } from "./use-connector";
+import { useConnectorState } from "./use-connector";
+import { useClock, useOperations } from "./use-operations";
 
 const bridge = window.foveaBridge;
 const state = useConnectorState();
@@ -195,7 +196,7 @@ function run(command: string, moves: boolean) {
       </div>
     </RowScroller>
 
-    <OperationLog v-model:filter="filter" window-button />
+    <OperationLog v-model:filter="filter" />
   </div>
 </template>
 

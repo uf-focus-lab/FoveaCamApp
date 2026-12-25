@@ -1,5 +1,5 @@
 <!--
-  The connector's operation log: one component for the titlebar popup and the log window.
+  The connector's operation log: the last part of the connector window.
   spec: docs/spec/application/shared-ui.md#connector
 -->
 <script setup lang="ts">
@@ -11,9 +11,9 @@ import UiButton from "@src/ui/UiButton.vue";
 import CopyButton from "./CopyButton.vue";
 import StopButton from "./StopButton.vue";
 import { formatDuration, formatElapsed, involves, isRunning, operationStatus, participants, stoppable } from "./model";
-import { useClock, useConnectorState, useOperations } from "./use-connector";
+import { useConnectorState } from "./use-connector";
+import { useClock, useOperations } from "./use-operations";
 
-defineProps<{ windowButton?: boolean }>();
 const filter = defineModel<string>("filter", { default: "" });
 
 const bridge = window.foveaBridge;
@@ -97,8 +97,6 @@ function details(operation: Operation) {
       <UiButton variant="quiet" icon="clear-list" title="Clear this view" aria-label="Clear this view" :disabled="!rows.length" @click="clear" />
       <UiButton variant="quiet" icon="file-export" title="Export JSONL…" aria-label="Export JSONL" :disabled="!operations.length"
         @click="bridge.exportConnectorLog()" />
-      <UiButton v-if="windowButton" variant="quiet" icon="expand" title="Open in window" aria-label="Open in window"
-        @click="bridge.openConnectorWindow()" />
     </div>
     <div class="scroller">
       <div ref="list" class="list" tabindex="0" role="log" @scroll.passive="measure">
