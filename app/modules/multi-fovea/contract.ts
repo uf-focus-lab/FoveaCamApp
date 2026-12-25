@@ -44,7 +44,7 @@ export type RollingTrackTelemetry = {
   reason: string | null;
 };
 
-export type RawFoveaPreview = { pipeId: string; width: number; height: number; blackLevelPct: number };
+export type RawFoveaPreview = { pipeId: string; width: number; height: number };
 export type FrameGain = NonNullable<import("@lib/orchestrator/protocol").FrameMeta["gain"]>;
 export type VisitGain = Partial<Record<"L" | "R", FrameGain>>;
 
@@ -199,6 +199,8 @@ export const multiFovea = defineContract({
     rolling: idleRolling(),
     rollingRegion: null as RollingField | null,
     foveaGains: null as FoveaGains | null,
+    /** Sensor pedestal of each eye, percent of full scale; digital gain keeps it. */
+    foveaBlackPct: null as Partial<Record<"L" | "R", number>> | null,
     rawFoveaPreview: null as Partial<Record<"L" | "R", RawFoveaPreview>> | null,
     wideControls: null as WideControls | null,
     streamFaults: {} as StreamFaults,

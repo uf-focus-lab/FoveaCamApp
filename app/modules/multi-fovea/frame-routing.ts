@@ -7,13 +7,13 @@ import type { GainObservation, RawFoveaPreview, RollingTelemetry, TargetExposure
 import type { Eye } from "@lib/eyes";
 import type { Stages } from "@lib/surface/stages";
 
-type Held = { payload: StreamPayload; raw?: RawFoveaPreview };
+type Held = { payload: StreamPayload; raw?: RawFoveaPreview; blackLevelPct: number };
 
 /** The digital gain a displayed frame still lacks. */
 export const gainStages = ({ meta }: StreamPayload): Stages =>
-  meta?.gain?.digitalGainDb && !meta.gainApplied ? { gainDb: meta.gain.digitalGainDb } : {};
+  meta?.gain?.digitalGainDb && !meta.gainApplied ? { gainDb: meta.gain.digitalGainDb, black: (meta.blackLevelPct ?? 0) / 100 } : {};
 
-type DecodeRaw = (eye: Eye, id: string, input: Omit<RawFoveaPreview, "pipeId"> & { data: ArrayBuffer; digitalGainDb: number },
+type DecodeRaw = (eye: Eye, id: string, input: Omit<RawFoveaPreview, "pipeId"> & { data: ArrayBuffer; digitalGainDb: number; blackLevelPct: number },
                   done: (rgba: ArrayBuffer, luma: number) => void) => void;
 type View = { eye: Eye; payload: StreamPayload; exposure: TargetExposure };
 type Stereo = (id: string, revision: number, left: StreamPayload, right: StreamPayload, exposureId: number) => void;
@@ -89,7 +89,7 @@ export class TargetFrames {
     this.join.flush(now);
   }
 
-  receive(eye: Eye, frame: StreamPayload, raw?: RawFoveaPreview) {
+  receive(eye: Eye, frame: StreamPayload, raw?: RawFoveaPreview, blackLevelPct = 0) {
     const tNs = frame.meta?.deviceTimestamp;
     const seq = frame.meta?.seq;
     if (!frame.data || !tNs || seq === undefined || !this.status) return;
@@ -99,7 +99,7 @@ export class TargetFrames {
         frame.data.byteLength < raw.width * raw.height * 3 / 2)) return;
     const held = this.held[eye];
     // The next SHM poll recycles the buffer.
-    held.set(seq, { payload: this.copy(frame), raw });
+    held.set(seq, { payload: this.copy(frame), raw, blackLevelPct });
     if (held.size > HELD_FRAMES) held.delete(held.keys().next().value!);
     this.join.addFrame({ stream: STREAMS[eye], seq, logTimeNs: tNs, tNs }, nowNs());
   }
@@ -155,10 +155,10 @@ export class TargetFrames {
     return this.targetFor(exposure, eye);
   }
 
-  private route(eye: Eye, exposure: TargetExposure, { payload, raw }: Held) {
+  private route(eye: Eye, exposure: TargetExposure, { payload, raw, blackLevelPct }: Held) {
     if (!this.candidate(exposure, eye)) return;
     if (raw && this.decodeRaw) {
-      const { width, height, blackLevelPct } = raw;
+      const { width, height } = raw;
       const epoch = this.epoch;
       this.decodeRaw(eye, exposure.id, { width, height, blackLevelPct, data: payload.data!,
         digitalGainDb: exposure.gain?.[eye]?.digitalGainDb ?? 0 }, (data, luma) => {
@@ -166,7 +166,7 @@ export class TargetFrames {
         this.deliver(eye, exposure, { data, shape: [height, width], channels: 4,
           meta: { ...payload.meta, gainApplied: true, blackLevelPct } }, luma);
       });
-    } else this.deliver(eye, exposure, payload);
+    } else this.deliver(eye, exposure, blackLevelPct ? { ...payload, meta: { ...payload.meta, blackLevelPct } } : payload);
   }
 
   private deliver(eye: Eye, exposure: TargetExposure, payload: StreamPayload, rawLuma?: number) {

@@ -27,7 +27,7 @@ export function useTargetFrames(session: Session<MultiFoveaContract>, focus?: ()
       return serial && previews && (phase === "starting" || phase === "running")
         ? previews[eye]?.pipeId ?? nodeId.convert(serial) : null;
     });
-    watch(pipe, image => { if (image) frames.receive(eye, image, telemetry.rawFoveaPreview?.[eye]); }, { flush: "sync" });
+    watch(pipe, image => { if (image) frames.receive(eye, image, telemetry.rawFoveaPreview?.[eye], telemetry.foveaBlackPct?.[eye]); }, { flush: "sync" });
   }
   return frames;
 }

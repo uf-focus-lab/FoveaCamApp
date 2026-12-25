@@ -295,10 +295,10 @@ export default function multiFoveaSession(finished: (foveaPath: string) => void 
             for (const eye of EYES) {
               const packed = packedView(t, eye);
               if (packed) rawFoveaPreview[eye] = {
-                pipeId: packed.id, width: packed.width, height: packed.height, blackLevelPct: blackLevelPct(t.leases[eye].camera),
+                pipeId: packed.id, width: packed.width, height: packed.height,
               };
             }
-            s.telemetry({ rawFoveaPreview });
+            s.telemetry({ rawFoveaPreview, foveaBlackPct: { L: blackLevelPct(t.leases.L.camera), R: blackLevelPct(t.leases.R.camera) } });
           },
           releasePreviews,
           roster: snapshot => recording?.roster(snapshot),
@@ -335,7 +335,7 @@ export default function multiFoveaSession(finished: (foveaPath: string) => void 
       idle() {
         trackingFailure = null;
         preferences.flush();
-        s.resetTelemetry(["ready", "perf", "rolling", "rollingRegion", "wideControls", "foveaGains", "rawFoveaPreview", "size"]);
+        s.resetTelemetry(["ready", "perf", "rolling", "rollingRegion", "wideControls", "foveaGains", "rawFoveaPreview", "foveaBlackPct", "size"]);
       },
       commands: {
         mirrorPaths: () => rolling?.mirrorPaths((_, angles) => triple?.undistort?.position(angles, false) ?? [])

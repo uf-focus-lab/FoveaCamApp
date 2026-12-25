@@ -125,7 +125,7 @@ it("keeps pixels at capture gain and labels them with the exposure's display gai
 });
 
 it("observes the gain of the matched raw frame by exposure and drops a decoder result after stopping", () => {
-  const preview = { pipeId: "raw", width: 2, height: 2, blackLevelPct: 1 };
+  const preview = { pipeId: "raw", width: 2, height: 2 };
   const raw = (seq: number, riseUs: number) => ({ ...image(seq, riseUs, 12), shape: [2, 3], channels: 1, data: new ArrayBuffer(6) });
   const gain = { requestedGainDb: 12, physicalGainDb: 0, digitalGainDb: 12, auto: true as const };
   const deliveries: ((data: ArrayBuffer, level: number) => void)[] = [];
@@ -136,7 +136,7 @@ it("observes the gain of the matched raw frame by exposure and drops a decoder r
   const status = running([{ ...first, gain: { L: gain } }, later]);
   frames.sync(status);
   const source = raw(1, 20_000);
-  frames.receive("L", source, preview);
+  frames.receive("L", source, preview, 1);
   const output = new ArrayBuffer(16);
   expect(decode.mock.calls[0][1]).toBe("A");
   expect(decode.mock.calls[0][2]).toMatchObject({ width: 2, height: 2, blackLevelPct: 1, digitalGainDb: 12 });
@@ -184,9 +184,9 @@ it("shows a frame with the digital gain it still lacks", () => {
   const frames = new TargetFrames(new Map());
   const gain = { requestedGainDb: 12, physicalGainDb: 6, digitalGainDb: 6 };
   frames.sync(running([exposure("A", 1, { L: 20_000, R: 20_000 }, { gain: { L: gain } })]));
-  frames.receive("L", image(10, 20_000, 9));
+  frames.receive("L", image(10, 20_000, 9), undefined, 5);
   frames.receive("R", image(10, 20_000, 9));
-  expect(gainStages(frames.frame("A", "L")!)).toEqual({ gainDb: 6 });
+  expect(gainStages(frames.frame("A", "L")!)).toEqual({ gainDb: 6, black: 0.05 });
   expect(gainStages(frames.frame("A", "R")!)).toEqual({});
   const decoded = frames.frame("A", "L")!;
   expect(gainStages({ ...decoded, meta: { ...decoded.meta, gainApplied: true } as never })).toEqual({});
