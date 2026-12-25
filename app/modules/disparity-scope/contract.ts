@@ -24,10 +24,11 @@ import {
   type Gains,
   type VergenceTuning,
 } from "@lib/vergence/tuning";
-import { DEFAULT_TRACKER_TYPE, type TrackerType } from "./tracker-swap";
 import type { AutotuneProgress, AutotuneStage } from "./autotune";
 import type { TriggerTelemetry } from "@lib/trigger-sync";
 import type { StatusView } from "@lib/motion-status";
+
+export type TrackerType = "hybrid" | "kcf";
 
 const ZERO: Point2d = { x: 0, y: 0 };
 
@@ -78,8 +79,8 @@ export const disparity = defineContract({
     tuning: DEFAULT_TUNING,
     tracker_enabled: false as boolean,
     /** Which auto-follow tracker engine runs — hot-swappable mid-session (spec
-     *  §tracker). Session-local, not persisted. See tracker-swap.ts. */
-    tracker_type: DEFAULT_TRACKER_TYPE as TrackerType,
+     *  §tracker). Session-local, not persisted. */
+    tracker_type: "hybrid" as TrackerType,
     /** Tracker template size (px) — the arm ROI; applied on the next (re-)arm. */
     kernel: { w: 64, h: 64 },
     /** Trigger-sync capture INTENT (spec §trigger-sync): the user asks for

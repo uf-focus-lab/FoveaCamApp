@@ -57,7 +57,7 @@ import {
   faPlay,
   faPowerOff,
 } from "@src/windows/icons";
-import type { TrackerType } from "./tracker-swap";
+import type { TrackerType } from "./contract";
 
 const session = useSession(disparity, "disparity-scope");
 const { state, telemetry } = session;

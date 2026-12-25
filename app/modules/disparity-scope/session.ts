@@ -9,38 +9,30 @@
 // Behavior spec (topology, drag, freeze window, tracker, join, actuation,
 // teardown): docs/spec/application/disparity-scope.md.
 
-import { postToMain } from "@orchestrator/main-link";
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
-import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
-import { createLeaseStatus, openMotionLease, type MotionSession } from "@orchestrator/motion-session";
-import { read } from "@orchestrator/store-hub";
+import type { CalibratedTriple } from "@orchestrator/calibration";
+import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { activeController } from "@orchestrator/controller";
-import { modelledVolts, type LeaseFault, type MotionLease } from "@orchestrator/motion-node";
-import { guarded, guardedAsync, report } from "@orchestrator/diagnostics";
+import { modelledVolts, type MotionLease } from "@orchestrator/motion-node";
+import { report } from "@orchestrator/diagnostics";
 import { createTriggerSync, type PairExposureRequest } from "@orchestrator/trigger-sync";
 import { readAnaglyphStyle, subscribeAnaglyphStyle } from "@orchestrator/anaglyph-style";
 import { DEFAULT_ANAGLYPH_STYLE, type AnaglyphStyle } from "../../../docs/schema/anaglyph.js";
 import { resolveBaseline } from "@lib/calibration-data";
-import { DisposerBag, publishSerials, releaseLeases } from "@orchestrator/session-resources";
+import { ownGraph, type OwnedGraph } from "@orchestrator/graph";
+import { sizeOf, type TrackerType } from "@orchestrator/graph-nodes";
+import { captureAndRecord, openTriple } from "@orchestrator/triple-app";
 import { ORIGIN_POS, radians, VOLT_TELEMETRY_INTERVAL_MS } from "@orchestrator/fovea-pipeline";
 import { createVisionWorker, type VisionWorkerHandle } from "@orchestrator/vision-worker-host";
-import {
-  advertiseHomographyUndistortPipe,
-  advertiseUndistortPipe,
-  retireUndistortPipe,
-  type UndistortPipeSeam,
-} from "@orchestrator/undistort-pipe";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import { registerGraphWiring } from "@orchestrator/graph-topology";
 import {
   applyPidOverride,
   createPidNode,
   outputOf,
   type PidNodeHandle,
 } from "@orchestrator/pid-node";
-import type { PipeBroker } from "@orchestrator/pipe-session";
-import type { PipeInput, VisionResult } from "@orchestrator/vision-worker-protocol";
+import type { VisionResult } from "@orchestrator/vision-worker-protocol";
 import {
   disparity,
   DEFAULT_TUNING,
@@ -59,22 +51,7 @@ import {
   type VergenceControllers,
 } from "@lib/vergence/vergence";
 import { hostNowNs } from "@orchestrator/time-align";
-import { createSlicePipe, type SliceHandle, type SlicePipeSeam } from "@orchestrator/slice-pipe";
-import type { ScaleHandle, ScalePipeSeam } from "@orchestrator/scale-pipe";
-import {
-  createStereoPipe,
-  SIGNED_DISPARITY_HEATMAP_RANGE,
-  SIGNED_DISPARITY_WINDOW,
-  type StereoHandle,
-  type StereoPipeSeam,
-} from "@orchestrator/stereo-pipe";
-import { createHeatmapPipe, type HeatmapHandle, type HeatmapPipeSeam } from "@orchestrator/heatmap-pipe";
-import {
-  createCompositePipe,
-  type CompositeHandle,
-  type CompositeParams,
-  type CompositePipeSeam,
-} from "@orchestrator/composite-pipe";
+import type { CompositeParams } from "@orchestrator/composite-pipe";
 import type { TemplateMatchValues } from "@orchestrator/template-match-kernel";
 import {
   consumeTracker,
@@ -83,7 +60,8 @@ import {
   trackerResultStale,
 } from "./tracker-feed";
 import { createMatchVergence } from "@lib/vergence/match-loop";
-import { createNeedleScale, createStripScale, matchNodeIds, matchWiring } from "@orchestrator/match-chain";
+import { setMatchScales } from "@orchestrator/match-chain";
+import { chainOf, COMPOSITE, disparityScopeGraph, IMM, MATCH, PID_NODE, stripPipe, tilePipe, trackerNode, widePipe } from "./graph";
 import { matchStaleMsFor, pairEpochGateTrips } from "./trigger-sync";
 import {
   AutotuneRun,
@@ -96,31 +74,18 @@ import { makeMat } from "@lib/mat";
 import { PID, PID2D } from "@lib/pid";
 import { distanceToVerge, fixation, vergeToDistance, vergenceToDistance } from "@lib/stereo";
 import { RECT, VEC } from "@lib/util/geometry";
-import type { Point2d, Rect, Size } from "core/Geometry";
+import type { Point2d, Size } from "core/Geometry";
 import type { Eye, Pos } from "@lib/eyes";
 // Direct core import in a session — accepted precedent; PURE logic lives in
 // tracker-feed.ts/vergence.ts so vitest never loads the native addon.
 import {
-  createChainedHybridTracker,
-  createChainedTracker,
   createImmPredictor,
+  tracker as trackerOf,
   type ImmPredictor,
   type KcfTracker,
-  type TrackerMeter,
 } from "core/Tracker";
-import { swapTracker, type TrackerType } from "./tracker-swap";
 import type { PortLink } from "../../../core/dist/types";
 import { registerNativeProbe } from "@orchestrator/native-probes";
-import type { WorkloadSnapshot } from "@lib/orchestrator/stats";
-import { createRawRecording } from "@orchestrator/raw-recording";
-import {
-  createCaptureHelper,
-  rawTripleShot,
-  type CaptureHelper,
-} from "@orchestrator/capture-helper";
-import { captureRecordBusy, captureRecordCommands } from "@orchestrator/triple-app";
-import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
-import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
 
 const ZERO: Point2d = { x: 0, y: 0 };
 const now = () => performance.now();
@@ -131,21 +96,6 @@ const DT_MAX_FRAMES = 10;
 const TRACKER_LOST_TOLERANCE = 10;
 /** The IMM bricks' prediction stream has no consumer; run it at the floor. */
 const IMM_PREDICTION_RATE_HZ = 60;
-
-/** Adapt a native tracker meter to the `WorkloadSnapshot` shape (keyed by node
- *  id so it folds onto the graph node's badge). */
-function trackerWorkload(name: string, m: TrackerMeter): WorkloadSnapshot {
-  const t = Date.now();
-  return {
-    name,
-    window: { startedAt: t - m.uptimeMs, snapshotAt: t, uptimeMs: m.uptimeMs },
-    utilization: m.utilization,
-    busyMs: m.busyMs,
-    inputs: m.inputs,
-    outputs: m.outputs,
-    drops: { total: m.dropTotal, ratePerSec: 0, byReason: {} },
-  };
-}
 
 function cloneTuning(t: Tuning): Tuning {
   return {
@@ -161,42 +111,14 @@ function cloneTuning(t: Tuning): Tuning {
   };
 }
 
-export default function disparityScopeSession(
-  broker: PipeBroker,
-  undistortSeam: UndistortPipeSeam,
-  sliceSeam: SlicePipeSeam,
-  scaleSeam: ScalePipeSeam,
-  stereoSeam: StereoPipeSeam,
-  heatmapSeam: HeatmapPipeSeam,
-  compositeSeam: CompositePipeSeam,
-  rawPipes: RawPipeRegistry,
-  compress?: CompressPipeSeam,
-): ServerSession<typeof disparity> {
+export default function disparityScopeSession(): ServerSession<typeof disparity> {
   return defineResourceSession("disparity-scope", disparity, (s) => {
     let triple: CalibratedTriple | null = null;
 
-    // Capture + recording over the leased triple — see spec §capture.
-    let captureHelper: CaptureHelper | null = null;
-
-    const recording = createRawRecording({
-      connectors: () => s.connectors,
-      id: "recorder/disparity-scope",
-      broker,
-      rawPipes,
-      compress,
-      streams: () =>
-        triple
-          ? {
-              "left-fovea": triple.leases.L.camera,
-              center: triple.leases.C.camera,
-              "right-fovea": triple.leases.R.camera,
-            }
-          : null,
-      finished: (foveaPath) =>
-        postToMain({ type: "recording:finished", path: foveaPath }),
-      telemetry: (patch) => s.telemetry(patch),
-    });
-    const disposers = new DisposerBag();
+    /** This activation's stream graph (`./graph`). */
+    let graph: OwnedGraph | null = null;
+    const files = captureAndRecord("disparity-scope", s,
+      "disparity-scope: raw stacks, no per-shot mirror pose (no wrap)", widePipe);
     let motion: MotionSession | null = null;
     const calibrated = () => motion?.calibrated ?? false;
     /** The two per-side template-match workers. */
@@ -204,22 +126,6 @@ export default function disparityScopeSession(
       L: null,
       R: null,
     };
-    // General-purpose bricks composed on activate, retired via `disposers`
-    // consumer-most-first (spec §topology).
-    let stripSlice: SliceHandle | null = null;
-    let tileSlice: SliceHandle | null = null;
-    let stripScale: ScaleHandle | null = null;
-    const needleScales: { L: ScaleHandle | null; R: ScaleHandle | null } = {
-      L: null,
-      R: null,
-    };
-    /** SGBM disparity + heatmap — PARKED until the renderer connects the heatmap
-     *  pipe (spec §topology). */
-    let stereo: StereoHandle | null = null;
-    let stereoHeatmap: HeatmapHandle | null = null;
-    /** Anaglyph / L-vs-R difference COMPOSITE brick — parked until the center
-     *  view selects disparity/anaglyph; mode retuned from `state.view`. */
-    let composite: CompositeHandle | null = null;
     /** Configured anaglyph L/R color arrangement (app config `anaglyph_style`),
      *  read at activate + watched live. Default RC until the read resolves. */
     let anaglyphStyle: AnaglyphStyle = DEFAULT_ANAGLYPH_STYLE;
@@ -229,7 +135,6 @@ export default function disparityScopeSession(
      *  magnification wins (see `needleGeometry` + spec §needle-geometry). */
     let fovea: Size = { width: 0, height: 0 };
     /** Strip crop rect currently commanded (source/undistorted px). */
-    let stripRect: Rect = { x: 0, y: 0, width: 0, height: 0 };
     /** Graph-visible PID node — holds the vergence controllers + override slot. */
     let pidNode: PidNodeHandle<PidReadout> | null = null;
     /** Per-eye native IMM bricks fed by the tracker; each `motion_out` feeds
@@ -254,12 +159,6 @@ export default function disparityScopeSession(
     /** Session-owned tracker thread on the C undistort chain. Engine is
      *  runtime-selectable (`state.tracker_type`), both drop-in (tracker-swap.ts). */
     let tk: KcfTracker | null = null;
-    /** Tracker source pipe + graph node id — CONSTANT across a swap (no churn);
-     *  both null while idle. */
-    const trackerSrc: { pipe: string | null; node: string | null } = {
-      pipe: null,
-      node: null,
-    };
     /** The tracker engine actually running — swap degrade fallback + dedupe. */
     let runningTrackerType: TrackerType = "hybrid";
     /** A `tracker_type` change requested during a drag, DEFERRED to drag end. */
@@ -325,22 +224,25 @@ export default function disparityScopeSession(
     // The session owns ALL sizing math; the match workers stay
     // geometry-free. Steering is reactive (applied on the producers' next frame).
 
-    /** Re-steer both slice crops to the current target/zoom/expansion. */
+    /** Re-steer both crops to the current target/zoom/expansion. */
     function steerCrops(): void {
-      if (!wide.width) return;
-      tileSlice?.steer(matchLoop.tileRect(s.state.target));
-      stripRect = matchLoop.stripRect(s.state.target);
-      stripSlice?.steer(stripRect);
+      if (!graph || !triple) return;
+      graph.setParams<"fovea">(tilePipe(triple), { rect: matchLoop.tileRect(s.state.target) });
+      graph.setParams<"fovea">(stripPipe(triple), { rect: matchLoop.stripRect(s.state.target) });
     }
 
     /** Retune the strip and both needles to one px-per-wide-px scale. */
     function retuneScalers(): void {
-      if (!wide.width) return;
-      const { ratio, dsize } = matchLoop.scales();
-      stripScale?.retune({ ratio });
-      needleScales.L?.retune({ dsize });
-      needleScales.R?.retune({ dsize });
+      if (graph && triple) setMatchScales(graph, chainOf(triple), triple, matchLoop.scales());
     }
+
+    /** The graph as the session aims it now, tracked by `tracker`. */
+    const describe = (t: CalibratedTriple, tracker: TrackerType | null) => disparityScopeGraph(t, {
+      strip: matchLoop.stripRect(s.state.target),
+      tile: matchLoop.tileRect(s.state.target),
+      scales: matchLoop.scales(),
+      composite: compositeParamsFor(s.state.view),
+    }, tracker);
 
     /** Composite params for a center view: `disparity` → difference, else
      *  anaglyph at the configured style. `style` always rides along — the native
@@ -356,7 +258,7 @@ export default function disparityScopeSession(
      *  the two composite views retune; `sliced`/`sgbm` leave it parked. */
     function syncCompositeMode(view: string): void {
       if (view === "disparity" || view === "anaglyph")
-        composite?.retune(compositeParamsFor(view));
+        graph?.setParams<"composite">(COMPOSITE, compositeParamsFor(view));
     }
 
     // --- chained tracker: arm + result feed -------------------------
@@ -383,14 +285,14 @@ export default function disparityScopeSession(
       s.telemetry({ tracker_lost: false }); // (re-)armed — the latch cleared
     }
 
-    /** Create a chained tracker of `type` on the current source pipe + node id.
-     *  THROWS when no brick is attached (degradation path). */
-    function createTrackerOfType(type: TrackerType): KcfTracker {
-      const { pipe, node } = trackerSrc;
-      if (!pipe || !node) throw new Error("tracker source not ready");
-      return type === "kcf"
-        ? createChainedTracker(pipe, node)
-        : createChainedHybridTracker(pipe, node);
+    /** Runs `type` on the wide picture and reads its results. */
+    function startTracker(type: TrackerType): void {
+      if (!graph || !triple) return;
+      graph.apply(describe(triple, type));
+      runningTrackerType = type;
+      tk = trackerOf(trackerNode(triple));
+      pipeMeasurements(tk);
+      consumeWithHeartbeat(tk);
     }
 
     function pipeMeasurements(tracker: KcfTracker): void {
@@ -404,45 +306,24 @@ export default function disparityScopeSession(
       for (const link of measureLinks.splice(0)) link.release();
     }
 
-    /** HOT-SWAP the object-tracker engine mid-session (spec §tracker): release,
-     *  re-create on the same source/node, resume + re-pipe kcf→imm, re-arm iff
-     *  armed. Degrades to the previous engine on a factory throw. Sequencing in
-     *  the pure `swapTracker`. */
-    function performTrackerSwap(type: TrackerType): void {
-      // Only meaningful while a tracker source exists (session active).
-      if (!trackerSrc.pipe || !trackerSrc.node) return;
-      const wasArmed = trackerArmed;
-      const res = swapTracker(tk, type, runningTrackerType, wasArmed, {
-        release: (old) => {
-          releaseMeasureLinks(); // drop the old kcf → imm links first
-          old.release(); // closes the async iterator → consumeTracker exits
-          trackerActive = false;
-          syncFollow();
-        },
-        create: (t) => createTrackerOfType(t),
-        consume: (nt) => {
-          pipeMeasurements(nt); // into the SAME imm bricks
-          consumeWithHeartbeat(nt);
-        },
-        rearm: (nt) => {
-          nt.arm(
-            RECT.fromCenter(s.state.target, {
-              width: s.state.kernel.w,
-              height: s.state.kernel.h,
-            }),
-          );
-          trackerArmed = true;
-        },
-      });
-      tk = res.tracker;
-      runningTrackerType = res.type;
-      if (!res.ok) {
-        console.error(
-          `[disparity-scope] tracker '${type}' unavailable; kept '${res.type}'`,
-        );
-        // Never advertise a type that isn't running: pin the select to reality.
-        if (res.type !== type) s.setState("tracker_type", res.type);
+    /** HOT-SWAP the object-tracker engine mid-session (spec §tracker): re-arms iff
+     *  armed, and stays on the running engine when the new one does not start. A
+     *  tracker being read cannot be replaced, so the old one goes first. */
+    function swapTracker(type: TrackerType): void {
+      if (!graph || !triple || type === runningTrackerType) return;
+      const before = runningTrackerType, wasArmed = trackerArmed;
+      releaseMeasureLinks();
+      graph.apply(describe(triple, null));
+      trackerActive = false;
+      syncFollow();
+      try {
+        startTracker(type);
+      } catch (error) {
+        report("disparity-scope", `tracker ${type} did not start: ${String(error)}`, "warning");
+        startTracker(before);
+        s.setState("tracker_type", before);
       }
+      if (wasArmed) armTracker(s.state.target);
     }
 
     // (spec §control-law): {t, target} ring in host steady-clock ns — the
@@ -1057,28 +938,9 @@ export default function disparityScopeSession(
 
     // --- lifecycle --------------------------------------------------------
 
-    /** Connect a pipe by id (refcount++ consumer gate) and return its worker
-     *  `PipeInput` under `role`; registers the `disconnect` on `disposers`.
-     *  Connecting the shared strip twice is fine — refcounted. */
-    function connectPipe(role: string, pipeId: string): PipeInput {
-      const handle = broker.connect(pipeId);
-      disposers.add(() => broker.disconnect(pipeId));
-      const { width, height, channels, bytesPerFrame, maxBytes } = handle.spec;
-      return {
-        role,
-        shmName: handle.shmName,
-        width,
-        height,
-        channels,
-        bytesPerFrame: maxBytes ?? bytesPerFrame,
-      };
-    }
-
     async function activateSession(scope: ResourceScope): Promise<void> {
       // Reset the activity/control clocks per activation (spec §freeze-window:
       // session-creation clocks left a late re-entry frozen before frame one).
-      // The progress monitor's steps stay FROZEN at the step an early-return
-      // died on; idle's `disposers.dispose()` clears them.
       windowStart = now();
       lastStep = now();
       matchLoop.reset();
@@ -1086,7 +948,6 @@ export default function disparityScopeSession(
 
       const monitor = s.progressMonitor([
         { id: "lease", label: "Leasing cameras" },
-        { id: "undistort", label: "Loading calibration" },
         { id: "pipeline", label: "Building vision pipeline" },
         { id: "tracker", label: "Starting tracker" },
         { id: "controller", label: "Wiring controllers" },
@@ -1096,15 +957,13 @@ export default function disparityScopeSession(
       const style = await readAnaglyphStyle();
       if (scope.cancelled) return;
       monitor.start("lease");
-      const t = await acquireTriple(s, scope.signal);
+      const t = await openTriple(scope, s); // drains LAST
       if (!t) return; // frozen at "Leasing cameras" — honest (contention/fail)
-      if (scope.cancelled) {
-        releaseLeases(t);
-        return;
-      }
       monitor.done("lease");
       triple = t;
-      publishSerials(t.leases, disposers, s);
+      scope.defer(() => {
+        triple = null;
+      });
 
       // Per-triple baseline: `baseline_mm`, else 200 (`resolveBaseline`). Activate-time only
       // (a Settings edit applies on the next start). Set state (renderer slider)
@@ -1116,55 +975,10 @@ export default function disparityScopeSession(
       // array, so a bare replace leaves the command clamped to 200 mm (spec §teardown).
       verge.setLimits([0, distanceToVerge(VERGE_MIN_DISTANCE_MM, resolvedBaseline)]);
 
-      monitor.start("undistort");
-
-      // Advertise the three undistort pipes (spec §topology): C = intrinsic,
-      // L/R = homography (linked to the mirror pose). Producer retirers are added once
-      // the kernel inputs connect (FIFO teardown; spec §teardown).
-      const undistortIds: Record<"L" | "C" | "R", string | null> = {
-        L: null,
-        C: null,
-        R: null,
-      };
-      const retirers: (() => void)[] = [];
-      if (t.undistort) {
-        const idC = advertiseUndistortPipe(
-          undistortSeam,
-          t.leases.C.camera,
-          t.undistort.calibration,
-        );
-        undistortIds.C = idC;
-        retirers.push(() => retireUndistortPipe(undistortSeam, idC));
-      }
-      for (const side of ["L", "R"] as const) {
-        const pipeId = advertiseHomographyUndistortPipe(
-          undistortSeam,
-          t.leases[side].camera,
-        );
-        undistortIds[side] = pipeId;
-        retirers.push(() => retireUndistortPipe(undistortSeam, pipeId));
-      }
-
-      monitor.done("undistort");
-
       monitor.start("pipeline");
-      // Compose the split pipeline on the C source (spec §topology): slice →
-      // scale → template-match ×2. C falls back to the raw convert pipe on an
-      // uncalibrated wide camera (control then holds "no calibration").
-      const serialC = t.leases.C.camera.serial;
-      const cSourceId = undistortIds.C ?? nodeId.convert(serialC);
-      trackerSrc.pipe = cSourceId; // hot-swap re-creates on this same source
-      const camC = t.leases.C.camera;
-      wide = {
-        width: camC.getFeatureInt("Width"),
-        height: camC.getFeatureInt("Height"),
-      };
-      // Fovea source dims for the needle scale base — read from L (L/R share a
-      // model/resolution on the Duo; spec §needle-geometry).
-      fovea = {
-        width: t.leases.L.camera.getFeatureInt("Width"),
-        height: t.leases.L.camera.getFeatureInt("Height"),
-      };
+      wide = sizeOf(t.leases.C.camera);
+      // The needle scale base; L and R share a resolution (spec §needle-geometry).
+      fovea = sizeOf(t.leases.L.camera);
       s.telemetry({ size: { ...wide } });
 
       // The first open aims at the centre of the wide frame. The write also seeds
@@ -1174,185 +988,42 @@ export default function disparityScopeSession(
       writeTarget(lastGood);
       aimedOnce = true;
 
-      // SLICE nodes: match strip + display center tile, live-steered by
-      // `steerCrops`. Max footprint = the full frame (zoom → 1).
-      stripRect = matchLoop.stripRect(s.state.target);
-      stripSlice = createSlicePipe(
-        sliceSeam,
-        cSourceId,
-        nodeId.slice(serialC, "scope-strip"),
-        { rect: stripRect, maxWidth: wide.width, maxHeight: wide.height },
-      );
-      tileSlice = createSlicePipe(
-        sliceSeam,
-        cSourceId,
-        nodeId.slice(serialC, "scope-tile"),
-        { rect: matchLoop.tileRect(s.state.target), maxWidth: wide.width, maxHeight: wide.height },
-      );
-
-      // SCALE nodes: strip at ratio `s` (meeting the demagnified
-      // fovea tiles at the same pixel scale), one needle per fovea at the tile
-      // dsize. Strip max = 2× frame; extremes clamp natively.
-      const { ratio, dsize: dsize0 } = matchLoop.scales();
-      stripScale = createStripScale(scaleSeam, stripSlice.pipeId, wide, ratio);
-      for (const side of EYES)
-        needleScales[side] = createNeedleScale(scaleSeam, t.leases[side].camera, "scope-needle", dsize0);
-
-      // The L/R homography-warped undistort pipes — the wide-aligned sources
-      // the STEREO + COMPOSITE bricks want (NOT the needle source; spec
-      // §needle-geometry). Convert fallback on an uncalibrated fovea cam.
-      const warpedSources: Record<Eye, string> = {
-        L: undistortIds.L ?? nodeId.convert(t.leases.L.camera.serial),
-        R: undistortIds.R ?? nodeId.convert(t.leases.R.camera.serial),
-      };
-
-      // STEREO SGBM + HEATMAP (spec §topology): the center view's "SGBM
-      // Disparity" option, parked until the renderer connects the heatmap pipe.
-      // Ring is left-frame-sized; the emitted map may be at the brick's match scale.
-      const camL = t.leases.L.camera;
-      const stereoDims = {
-        maxWidth: camL.getFeatureInt("Width"),
-        maxHeight: camL.getFeatureInt("Height"),
-      };
-      stereo = createStereoPipe(
-        stereoSeam,
-        warpedSources.L,
-        warpedSources.R,
-        nodeId.stereo("scope"),
-        {
-          ...stereoDims,
-          // Fixed symmetric −256…+255 window: foveated gaze makes disparity
-          // SIGNED; a 0…+128 window matches garbage.
-          params: SIGNED_DISPARITY_WINDOW,
-        },
-      );
-      stereoHeatmap = createHeatmapPipe(
-        heatmapSeam,
-        stereo.pipeId,
-        nodeId.heatmap(stereo.pipeId, "view"),
-        {
-          ...stereoDims,
-          // Normalization PINNED to the −256…+255 window: per-frame auto
-          // min/max locks onto the invalid marker (≈ −257) and washes the view
-          // out; pinned, invalids clamp to the floor color.
-          params: SIGNED_DISPARITY_HEATMAP_RANGE,
-        },
-      );
-
-      // COMPOSITE (spec §topology): the center view's "Disparity (L v.s. R)" and
-      // "Anaglyph" options, parked until the renderer connects it; mode retuned
-      // from `state.view` below. The configured anaglyph style for the initial
-      // attach, then watched for LIVE retunes (deduped, disposed on idle).
       anaglyphStyle = style;
-      composite = createCompositePipe(
-        compositeSeam,
-        warpedSources.L,
-        warpedSources.R,
-        nodeId.stereo("composite"),
-        { ...stereoDims, params: compositeParamsFor(s.state.view) },
-      );
-      syncCompositeMode(s.state.view);
-      disposers.add(
+      graph = ownGraph(scope, "disparity-scope");
+      scope.defer(() => {
+        graph = null;
+      });
+      graph.apply(describe(t, null));
+      scope.defer(
         subscribeAnaglyphStyle((style) => {
           anaglyphStyle = style;
           syncCompositeMode(s.state.view); // live retune iff a composite view is up
         }, anaglyphStyle),
       );
-
-      // Worker inputs: pre-sized needle + the SHARED pre-sized strip (refcount++
-      // per connect keeps the whole slice/scale/undistort chain awake).
-      const matchInputs: Record<Eye, PipeInput[]> = {
-        L: [
-          connectPipe("needle", needleScales.L!.pipeId),
-          connectPipe("haystack", stripScale.pipeId),
-        ],
-        R: [
-          connectPipe("needle", needleScales.R!.pipeId),
-          connectPipe("haystack", stripScale.pipeId),
-        ],
-      };
-
       monitor.done("pipeline");
 
       monitor.start("tracker");
-      // The chained tracker on its OWN native thread, tapping the same C
-      // brick the kernel reads (spec §tracker). Disposer added HERE so the tap
-      // detaches before the brick dies (FIFO teardown; spec §teardown).
-      const kcfId = nodeId.undistortKcf(serialC);
-      const immIds = {
-        L: nodeId.win("disparity-scope", "imm", "L"),
-        R: nodeId.win("disparity-scope", "imm", "R"),
-      } as const;
-      trackerSrc.node = kcfId; // hot-swap re-creates on this same node id
-      try {
-        tk = createTrackerOfType(s.state.tracker_type);
-        runningTrackerType = s.state.tracker_type;
-      } catch (e) {
-        // No brick on the pipe — degrade to pointer-only targeting.
-        console.error("[disparity-scope] chained tracker unavailable:", e);
+      // One IMM brick per eye, both fed by the tracker over native port links; each
+      // brick's `motion_out` feeds that eye's track (spec §actuation). Only the
+      // tracks are consumed, so predictions run at the slowest rate.
+      for (const eye of EYES) {
+        const brick = createImmPredictor({ rateHz: IMM_PREDICTION_RATE_HZ, name: IMM[eye] });
+        imm[eye] = brick;
+        scope.defer(() => {
+          brick.release();
+          imm[eye] = null;
+        });
+        scope.defer(registerNativeProbe(() => ({ [IMM[eye]]: brick.probe() })));
+      }
+      scope.defer(() => {
+        releaseMeasureLinks();
         tk = null;
-      }
-      if (tk) {
-        disposers.add(() => {
-          releaseMeasureLinks();
-          tk?.release(); // closes the async iterator → consumeTracker exits
-          tk = null;
-          trackerArmed = false;
-          trackerActive = false;
-        });
-        // One IMM brick per eye, both fed by the tracker over native port
-        // links; each brick's `motion_out` feeds that eye's track (spec
-        // §actuation). Only the tracks are consumed, so predictions run at
-        // the slowest rate.
-        for (const eye of EYES) {
-          imm[eye] = createImmPredictor({ rateHz: IMM_PREDICTION_RATE_HZ, name: immIds[eye] });
-        }
-        disposers.add(() => {
-          for (const eye of EYES) {
-            imm[eye]?.release();
-            imm[eye] = null;
-          }
-        });
-        pipeMeasurements(tk);
-        // JS keeps its own tracker consumption (pid target + crops +
-        // telemetry); the pid reads RAW results (spec §actuation).
-        consumeWithHeartbeat(tk);
-      }
-
+        trackerArmed = trackerActive = false;
+      });
+      startTracker(s.state.tracker_type);
       monitor.done("tracker");
 
       monitor.start("controller");
-      // Producer teardown, consumer-most first (FIFO; spec §teardown): scalers →
-      // slices → undistort bricks (each unlinked from its pose first).
-      disposers.add(() => {
-        stripScale?.retire();
-        stripScale = null;
-        needleScales.L?.retire();
-        needleScales.R?.retire();
-        needleScales.L = needleScales.R = null;
-      });
-      disposers.add(() => {
-        stripSlice?.retire();
-        tileSlice?.retire();
-        stripSlice = tileSlice = null;
-      });
-      // Retire heatmap → stereo → composite before the undistort retirers below.
-      disposers.add(() => {
-        stereoHeatmap?.retire();
-        stereoHeatmap = null;
-        stereo?.retire();
-        stereo = null;
-        composite?.retire();
-        composite = null;
-      });
-      for (const retire of retirers) disposers.add(retire);
-
-      const pidId = nodeId.win("disparity-scope", "pid");
-      const motionStream = { kind: "analysis", schema: "motion" } as const;
-      const rgba = { kind: "frame", pixelFormat: "RGBA8", dtype: "U8" } as const; // honest RGBA8
-      const matchIds = matchNodeIds("disparity-scope");
-      const match = matchWiring(matchIds, "win/disparity-scope",
-        { L: needleScales.L!.pipeId, R: needleScales.R!.pipeId }, stripScale.pipeId);
       // Two generic match workers (meterName = node id → per-side self-meter on
       // each node badge). The correlation heatmap is a Debugger-only DIAGNOSTIC:
       // start emitHeatmap OFF and gate it on real frame interest — computing it
@@ -1369,95 +1040,36 @@ export default function disparityScopeSession(
       for (const side of ["L", "R"] as const) {
         workers[side] = createVisionWorker(
           {
-            pipes: matchInputs[side],
+            pipes: graph.inputsOf(MATCH[side], (input) => workers[side]?.setInput(input)),
             params: { kind: "template-match", emitHeatmap: false },
-            meterName: matchIds[side],
+            meterName: MATCH[side],
           },
           (r) => onMatch(side, r),
         );
+        scope.defer(() => {
+          workers[side]?.terminate();
+          workers[side] = null;
+        });
       }
-      disposers.add(s.onFrameInterestChange(syncHeatmapInterest));
+      scope.defer(s.onFrameInterestChange(syncHeatmapInterest));
       syncHeatmapInterest(); // a debugger already open declared interest early
-      disposers.add(
-        registerGraphWiring({
-          // DISPLAY-ONLY: label the leased triple by role (L/C/R) in the profiler
-          // (ids stay serial-keyed).
-          roles: {
-            [t.leases.L.camera.serial]: "L",
-            [t.leases.C.camera.serial]: "C",
-            [t.leases.R.camera.serial]: "R",
-          },
-          nodes: [
-            ...match.nodes,
-            // Neither the tracker nor the IMM bricks self-report their NODE
-            // rows, so the session registers them. Their measurement edges
-            // self-register via the native port links.
-            ...(tk
-              ? [
-                  {
-                    id: kcfId,
-                    kind: "kcf",
-                    owner: "win/disparity-scope",
-                    output: { kind: "track" } as const,
-                    transport: "native" as const,
-                  },
-                ]
-              : []),
-            ...EYES.filter((eye) => imm[eye]).map((eye) => ({
-              id: immIds[eye],
-              kind: "imm",
-              owner: "win/disparity-scope",
-              output: motionStream,
-              transport: "native" as const,
-            })),
-          ],
-          edges: [
-            ...match.edges,
-            ...(tk ? [{ from: cSourceId, to: kcfId, port: "C", type: rgba }] : []),
-            ...EYES.filter((eye) => imm[eye]).flatMap((eye) => [
-              { from: pidId, to: immIds[eye], port: "pid", type: { kind: "analysis", schema: "pid" } as const },
-              { from: immIds[eye], to: nodeId.controller(), port: `track ${eye}`, type: motionStream },
-            ]),
-          ],
-        }),
-      );
-      // The tracker + imm bricks self-meter under their node ids — probe both
-      // out-of-loop so their stats fold onto each node's badge.
-      if (tk) {
-        disposers.add(
-          registerNativeProbe(
-            (): Record<string, WorkloadSnapshot> =>
-              tk ? { [kcfId]: trackerWorkload(kcfId, tk.probe()) } : {},
-          ),
-        );
-      }
-      for (const eye of EYES) {
-        const id = immIds[eye];
-        disposers.add(
-          registerNativeProbe((): Record<string, WorkloadSnapshot> => {
-            const brick = imm[eye];
-            return brick ? { [id]: trackerWorkload(id, brick.probe()) } : {};
-          }),
-        );
-      }
-
       // The PID node — the app-specific JOIN (spec §match-join): match L/R + the
       // tracker's RAW target converge here, producing the DOF command at the
       // pair rate. `createPidNode` owns its own graph registration.
       pidNode = createPidNode<PidReadout>({
-        id: pidId,
+        id: PID_NODE,
         kind: "pid",
         inputs: [
-          { from: matchIds.L, port: "l" },
-          { from: matchIds.R, port: "r" },
+          { from: MATCH.L, port: "l" },
+          { from: MATCH.R, port: "r" },
           // kcf → pid: pid reads RAW tracker results, not imm predictions (spec §actuation).
-          ...(tk ? [{ from: kcfId, port: "target" }] : []),
+          { from: trackerNode(t), port: "target" },
         ],
         outputs: [{ to: nodeId.controller(), port: "pid" }],
         controllers: { pan, verge, v_shift },
         seed: seedFromOverride,
       });
-      disposers.add(() => {
+      scope.defer(() => {
         pidNode?.dispose();
         pidNode = null;
       });
@@ -1469,10 +1081,10 @@ export default function disparityScopeSession(
         const { focal, center } = t.undistort;
         pinhole = { fx: focal.x, fy: focal.y, cx: center.x, cy: center.y };
       }
-      motion = openMotionLease({
+      motion = useMotionLease(scope, {
         owner: "disparity-scope",
         triple: t,
-        poseLinks: undistortIds,
+        poseLinks: { L: nodeId.undistort(t.leases.L.camera.serial), R: nodeId.undistort(t.leases.R.camera.serial) },
         aim,
         adjust: (c) => ({ ...c, geometry: { ...c.geometry, baselineMm: s.state.baseline } }),
         halted: (on) => {
@@ -1483,8 +1095,12 @@ export default function disparityScopeSession(
           motionStatus.halted(on);
         },
       });
+      scope.defer(() => {
+        motion = null;
+        aimed = following = followingNatively = false;
+      });
       const lease = motion.lease;
-      disposers.add(lease.onFault(f => motionStatus.fault(f)));
+      scope.defer(lease.onFault(f => motionStatus.fault(f)));
       for (const eye of EYES) {
         const brick = imm[eye];
         if (brick) lease.attachTrackSource(TRACK[eye], brick);
@@ -1521,39 +1137,20 @@ export default function disparityScopeSession(
           triggerSync.tick();
           publishPose();
         }, VOLT_TELEMETRY_INTERVAL_MS);
-        disposers.add(() => clearInterval(timer));
+        scope.defer(() => clearInterval(timer));
       }
       // Auto-follow was left on: arm the fresh tracker at the current target.
       if (s.state.tracker_enabled) armTracker(s.state.target);
 
-      // --- capture (spec §capture) -------------------------------------------
-      // The idle capture node over the triple.
-      captureHelper = createCaptureHelper({
-        connectors: () => s.connectors,
-        id: nodeId.win("disparity-scope", "capture"),
-        broker,
-        rawPipes,
-        graphInputs: {
-          left: `camera/${t.leases.L.camera.serial}/raw`,
-          right: `camera/${t.leases.R.camera.serial}/raw`,
-          center: cSourceId,
-        },
-        cameras: () =>
-          triple ? { left: triple.leases.L.camera, right: triple.leases.R.camera } : null,
-        snapshot: (reset, indexed) =>
-          triple
-            ? rawTripleShot({
-                reset,
-                indexed,
-                stackCount: 5,
-                note: "disparity-scope: raw stacks, no per-shot mirror pose (no wrap)",
-              })
-            : null,
-        recordingActive: () => recording.active,
-        telemetry: (patch) => s.telemetry(patch),
-      });
-      captureHelper.build();
+      files.attach(scope, t);
 
+      // The camera leases must still be live when trigger-sync returns them to
+      // free-run, and nothing re-engages it once it is off (spec §trigger-sync).
+      scope.defer(async () => {
+        discardAutotune();
+        triggerSync.setActive(false);
+        await triggerSync.stop();
+      });
       // Surface the measured magnification + per-triple zoom override (both
       // null-able, constant per activation) so the UI names the actual match scale.
       s.telemetry({
@@ -1569,59 +1166,28 @@ export default function disparityScopeSession(
       monitor.complete(); // spin-up finished — clear the overlay
     }
 
-    async function idleSession(): Promise<void> {
-      // Silent auto-tune discard (spec §autotune): the graph is going away, so
-      // skip the restore/push path (transports may already be closing) but
-      // resync the live controllers from persisted tuning — temp candidate
-      // gains must never leak into the next activation.
-      if (autotuneRun) {
-        tuneEpoch++; // stale run callbacks become no-ops
-        autotuneRun = null;
-        preTune = null;
-        syncGains(s.state.tuning);
-      }
-      // Trigger-sync back to free-run FIRST — `disableHardwareTrigger` rides
-      // `lease.reconfigure`, so it MUST complete before `releaseLeases` below
-      // (spec §trigger-sync). Intent stays latched for the next activation;
-      // the engage gate closes so the still-armed retry timer can't re-engage
-      // mid-teardown.
+    /** The app closes mid-tune (spec §autotune): no restore and no push, but no
+     *  candidate gains in the next activation either. */
+    function discardAutotune(): void {
+      if (!autotuneRun) return;
+      tuneEpoch++; // stale run callbacks become no-ops
+      autotuneRun = null;
+      preTune = null;
+      syncGains(s.state.tuning);
+    }
+
+    /** After the drain: the next activation starts clean. */
+    function idleSession(): void {
       triggerSync.setActive(false);
-      await guardedAsync("disparity-scope", () => triggerSync.stop());
-      // Finalize an in-flight recording next, while the cameras are still leased
-      // (spec §teardown); covers the forced dispose busy() refuses.
-      await guardedAsync("disparity-scope", () => recording.stop());
-      // Drain any in-flight capture shot before the center pipe/leases release.
-      const helper = captureHelper;
-      await guardedAsync("disparity-scope", async () => {
-        await helper?.activeCapture;
-        await helper?.stop();
-      });
-      captureHelper = null;
-      const held = motion;
-      motion = null;
-      aimed = following = false;
-      await held?.release();
-      followingNatively = false;
       pinhole = null;
       command = { verge: 0, panX: 0, panY: 0, v_shift: 0 };
       motionStatus.set(null);
-      // Terminate both match workers before disconnect (no reads after the gate).
-      workers.L?.terminate();
-      workers.R?.terminate();
-      workers.L = workers.R = null;
       matchLoop.reset(); // fresh workers restart their seq counters
       targetRing.length = 0; // re-seeded on the next activate
-      trackerActive = false;
       dragging = false;
       overriddenTele = false;
-      // Tracker source/link/pending-swap cleared (their disposers run below).
-      trackerSrc.pipe = trackerSrc.node = null;
       pendingTrackerType = null;
-      guarded("disparity-scope", () => disposers.dispose()); // FIFO teardown — spec §teardown
-
       publishOverride(); // pidNode is now null → released state
-      releaseLeases(triple);
-      triple = null;
       status = "initializing";
       wide = { width: 0, height: 0 };
       fovea = { width: 0, height: 0 };
@@ -1686,8 +1252,8 @@ export default function disparityScopeSession(
             syncFollow();
             // Apply a swap DEFERRED during the drag (spec §tracker) — re-arms at
             // the settled target now that `trackerArmed` reflects the post-drag gate.
-            if (pendingTrackerType && pendingTrackerType !== runningTrackerType) {
-              performTrackerSwap(pendingTrackerType);
+            if (pendingTrackerType) {
+              swapTracker(pendingTrackerType);
             }
             pendingTrackerType = null;
           }
@@ -1769,7 +1335,7 @@ export default function disparityScopeSession(
           s.setState("pidOverride", state);
           syncFollow();
         },
-        ...captureRecordCommands(() => captureHelper, recording),
+        ...files.commands,
       },
       watch: {
         tuning(t) {
@@ -1826,7 +1392,7 @@ export default function disparityScopeSession(
           void triggerSync.setIntent(on);
         },
         tracker_type(type) {
-          if (!trackerSrc.pipe) return; // idle — activate will read state
+          if (!graph) return; // idle — activate will read state
           if (type === runningTrackerType) {
             pendingTrackerType = null; // a stray re-select of the live type
             return;
@@ -1835,15 +1401,13 @@ export default function disparityScopeSession(
             pendingTrackerType = type; // apply on pointer-up
             return;
           }
-          performTrackerSwap(type);
+          swapTracker(type);
         },
       },
-      async activate(scope) {
-        scope.defer(idleSession);
-        await activateSession(scope);
-      },
+      activate: activateSession,
+      idle: idleSession,
       busy() {
-        return captureRecordBusy(captureHelper, recording);
+        return files.busy();
       },
     };
   });
