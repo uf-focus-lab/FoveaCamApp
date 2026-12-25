@@ -3,7 +3,8 @@
 // What the self-calibration strip shows, as plain functions.
 // spec: docs/spec/application/calibration.md#self-calibration-strip
 
-import { DRIFT_PARAMETERS, MAX_CHANGE, parametersOf, type DriftParameter } from "@lib/drift-solve";
+import { DRIFT_PARAMETERS, MAGNIFICATION_SIGMA, MAX_CHANGE, MAX_MAGNIFICATION_CHANGE, parametersOf, type DriftParameter } from "@lib/drift-solve";
+import { EYES, type Eye } from "@lib/eyes";
 import type { EyeDrifts } from "@lib/pointing-drift";
 import { STOPPED } from "@modules/calibrate-extrinsic/sequence-view";
 import type { Status } from "@src/ui/status";
@@ -34,6 +35,8 @@ export interface ParameterRow {
   sigma: string;
   status: Status;
   statusTitle: string;
+  /** Apply leaves the saved value. */
+  kept: boolean;
 }
 
 const mrad = (v: number) => `${signed(v * 1e3, 2).trim()} mrad`;
@@ -46,7 +49,7 @@ export function parameterRows(estimate: SelfCalibration["estimate"], saved: EyeD
     const on = (v: number) => Math.min(1, Math.max(-1, v / limit));
     const row = { name, label, title: `${title} · saved ${mrad(now[name])} · bar ±${limit * 1e3} mrad`, saved: on(now[name]) };
     const e = estimate?.[name];
-    if (!e) return { ...row, bar: null, value: "—", sigma: "—", status: "idle", statusTitle: "Not measured" };
+    if (!e) return { ...row, bar: null, value: "—", sigma: "—", status: "idle", statusTitle: "Not measured", kept: false };
     const kept = name === "vergence" && e.verdict === "weak";
     const change = e.value - now[name], jump = !kept && Math.abs(change) > limit;
     return {
@@ -56,6 +59,40 @@ export function parameterRows(estimate: SelfCalibration["estimate"], saved: EyeD
       sigma: `±${e.sigma < 0.01 ? (e.sigma * 1e3).toFixed(2) : ">9.99"}`,
       status: kept ? "idle" : e.verdict === "weak" || disagree ? "warning" : jump ? "fault" : "ok",
       statusTitle: kept ? "Weak · the saved value stays" : e.verdict === "weak" ? "Weak" : disagree ? "The matches disagree" : jump ? `Changes by ${mrad(change)}, too much to save` : "Pinned",
+      kept,
+    };
+  });
+}
+
+export interface MagnificationRow extends Omit<ParameterRow, "name"> {
+  eye: Eye;
+  /** The stored magnification, empty before an estimate; `value` is the measured one. */
+  old: string;
+}
+
+const percent = (v: number, digits = 1) => `${(v * 100).toFixed(digits)} %`;
+
+/** Each eye's magnification, stored and measured, along the largest change Apply stores. */
+export function magnificationRows(magnification: SelfCalibration["magnification"], disagree = false): MagnificationRow[] {
+  return EYES.map(eye => {
+    const side = eye === "L" ? "Left" : "Right", m = magnification?.[eye];
+    const row = { eye, label: `Zoom ${eye}`, saved: 0 };
+    if (!m) return { ...row, title: `${side} fovea image over wide image · bar ±${percent(MAX_MAGNIFICATION_CHANGE, 0)}`,
+      bar: null, old: "", value: "—", sigma: "—", status: "idle", statusTitle: "Not measured", kept: false };
+    const from = m.stored ?? m.value, change = m.value / from - 1;
+    const on = (v: number) => Math.min(1, Math.max(-1, v / MAX_MAGNIFICATION_CHANGE));
+    const relative = `${signed(change * 100, 2).trim()} %`;
+    return {
+      ...row,
+      title: `${side} fovea image over wide image · ${m.stored?.toFixed(4) ?? "none stored"} → ${m.value.toFixed(4)}${m.stored ? ` (${relative})` : ""} · bar ±${percent(MAX_MAGNIFICATION_CHANGE, 0)}`,
+      bar: { value: on(change), low: on(change - m.sigma), high: on(change + m.sigma) },
+      old: m.stored?.toFixed(2) ?? "—",
+      value: m.value.toFixed(2),
+      sigma: `±${m.sigma < 0.0999 ? (m.sigma * 100).toFixed(2) : ">9.9"}`,
+      kept: !m.applies,
+      status: !m.pinned ? "idle" : !m.applies || disagree ? "warning" : "ok",
+      statusTitle: !m.pinned ? `Weak, above ${percent(MAGNIFICATION_SIGMA)} · the stored value stays`
+        : !m.applies ? `Differs by more than ${percent(MAX_MAGNIFICATION_CHANGE, 0)} · the stored value stays` : disagree ? "The matches disagree" : "Pinned",
     };
   });
 }

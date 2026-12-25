@@ -8,9 +8,9 @@ import { DRIFT_PARAMETERS } from "@lib/drift-solve";
 import { NO_SELF_CALIBRATION, type ResidualArrow } from "@modules/calibrate-drift/contract";
 import { SAVED, STATES } from "@modules/calibrate-drift/preview/states";
 import SelfCalibrateStrip from "@modules/calibrate-drift/SelfCalibrateStrip.vue";
-import { applyBlock, arrowPath, arrowScale, measureBlock, parameterRows, stripStatus } from "@modules/calibrate-drift/self-calibrate-view";
+import { applyBlock, arrowPath, arrowScale, magnificationRows, measureBlock, parameterRows, stripStatus } from "@modules/calibrate-drift/self-calibrate-view";
 
-const APPLICABLE = ["Measured", "Measured with a known range", "Poses skipped", "Stopped"];
+const APPLICABLE = ["Measured", "One zoom weak, one too far", "Measured with a known range", "Poses skipped", "Stopped"];
 
 describe("the self-calibration strip", () => {
   it("offers Apply only for a finished estimate nothing speaks against", () => {
@@ -54,6 +54,22 @@ describe("the self-calibration strip", () => {
     expect(by.vergence).toMatchObject({ status: "idle", statusTitle: "Weak · the saved value stays" });
     expect(by.rollL).toMatchObject({ status: "warning", bar: { value: expect.closeTo(0.29, 9) } });
     expect(parameterRows(null, { L: null, R: null }).every(r => r.bar === null && r.value === "—")).toBe(true);
+  });
+
+  it("shows every magnification Apply would store, and strikes the ones it would not", async () => {
+    const of = (name: string) => magnificationRows(STATES[name]!.magnification);
+    expect(of("Measured")).toMatchObject([
+      { label: "Zoom L", old: "9.13", value: "8.96", sigma: "±0.04", status: "ok", kept: false },
+      { label: "Zoom R", old: "9.08", value: "8.94", status: "ok", kept: false },
+    ]);
+    expect(of("One zoom weak, one too far")).toMatchObject([{ status: "idle", kept: true }, { status: "warning", kept: true, bar: { value: 1 } }]);
+    for (const { magnification } of Object.values(STATES)) for (const row of magnificationRows(magnification))
+      expect(row.kept).toBe(magnification ? !magnification[row.eye].applies : false);
+    expect(magnificationRows({ L: { stored: null, value: 6, sigma: 1e-3, pinned: true, applies: true }, R: STATES.Measured!.magnification!.R })[0])
+      .toMatchObject({ old: "—", value: "6.00", bar: { value: 0 } });
+    const session = { telemetry: { ready: true, mirror: {}, field: 0.2, mirrorHalted: false, saved: SAVED, selfCalibration: STATES["One zoom weak, one too far"] }, call: async () => {} };
+    const html = await renderToString(createSSRApp({ render: () => h(SelfCalibrateStrip, { session: session as never }) }));
+    expect(html.match(/class="kept"[^>]*>[^<]*/g)?.map(m => m.split(">")[1])).toEqual(["+0.41", "9.05", "9.71"]);
   });
 
   it("scales the arrows by what is typical, not by the worst match", () => {

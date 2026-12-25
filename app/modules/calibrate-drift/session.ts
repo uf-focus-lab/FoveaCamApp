@@ -274,6 +274,7 @@ export default function calibrateDriftSession(
       return {
         baselineMm: resolveBaseline(t.baselineMm),
         saved,
+        magnification: { L: t.magnification.L ?? null, R: t.magnification.R ?? null },
         view: {
           toDirection(px) {
             const a = undistort.angular([px], false)[0]!;

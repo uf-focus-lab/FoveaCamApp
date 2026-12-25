@@ -3,7 +3,7 @@
 // Every state of the self-calibration strip, for the preview page and the
 // strip's tests. The numbers are made up; no rig produced them.
 
-import { DRIFT_PARAMETERS, type DriftParameter, type Verdict } from "@lib/drift-solve";
+import { DRIFT_PARAMETERS, MAGNIFICATION_SIGMA, MAX_MAGNIFICATION_CHANGE, type DriftParameter, type Verdict } from "@lib/drift-solve";
 import type { EyeDrifts } from "@lib/pointing-drift";
 import { plannedGrid } from "@modules/calibrate-extrinsic/sequence-view";
 import { NO_SELF_CALIBRATION, type ResidualArrow, type SelfCalibration } from "../contract";
@@ -15,6 +15,15 @@ export const SAVED: EyeDrifts = { L: { x: 1.1e-3, y: -0.6e-3, roll: 2e-3 }, R: {
 const estimate = (values: number[], sigmas: number[], weak: DriftParameter[] = ["vergence"]): SelfCalibration["estimate"] =>
   Object.fromEntries(DRIFT_PARAMETERS.map((name, i) =>
     [name, { value: values[i]! * 1e-3, sigma: sigmas[i]! * 1e-3, verdict: (weak.includes(name) ? "weak" : "pinned") as Verdict }])) as SelfCalibration["estimate"];
+
+/** Both eyes' magnification, L then R; the matches assumed the stored one. */
+const magnification = (values: [number, number], sigmas: [number, number]): SelfCalibration["magnification"] => {
+  const of = (i: 0 | 1) => {
+    const stored = [9.13, 9.08][i]!, value = values[i], sigma = sigmas[i], pinned = sigma <= MAGNIFICATION_SIGMA;
+    return { stored, value, sigma, pinned, applies: pinned && Math.abs(value / stored - 1) <= MAX_MAGNIFICATION_CHANGE };
+  };
+  return { L: of(0), R: of(1) };
+};
 
 function grid(done: number, skip: number[] = []): SelfCalibration["grid"] {
   const plan = plannedGrid(boxOf(RANGE), 5, 5);
@@ -44,18 +53,19 @@ function residuals(poses: number, scatter = 0.12, outliers = 0): ResidualArrow[]
 
 const DONE: SelfCalibration = {
   ...NO_SELF_CALIBRATION, index: 25, total: 25, grid: grid(25), box: boxOf(RANGE), samples: 1064, poses: 25,
-  estimate: estimate([1.94, 0.41, -1.12, 2.35, 5.8, -3.9], [0.06, 9.8, 0.06, 0.06, 0.66, 0.66]), inlierRatio: 0.97, residuals: residuals(25),
+  estimate: estimate([1.94, 0.41, -1.12, 2.35, 5.8, -3.9], [0.06, 9.8, 0.06, 0.06, 0.66, 0.66]), magnification: magnification([8.96, 8.94], [4e-4, 5e-4]), inlierRatio: 0.97, residuals: residuals(25),
 };
 
 export const STATES: Record<string, SelfCalibration> = {
   "Never run": NO_SELF_CALIBRATION,
   "Running, first poses": { ...NO_SELF_CALIBRATION, phase: "running", index: 2, total: 25, grid: grid(1), box: boxOf(RANGE), samples: 44, poses: 1,
     estimate: estimate([1.4, 0.1, -0.8, 1.9, 0.4, -0.2], [0.3, 9.9, 0.3, 0.3, 8.4, 8.4], ["gaze", "vergence", "tiltL", "tiltR", "rollL", "rollR"]),
-    inlierRatio: 0.98, residuals: residuals(1), applyFault: { code: "drift_unobservable", message: "22 features at 1 poses; at least 20 at 6 are needed." } },
+    magnification: magnification([9.3, 8.7], [0.031, 0.12]), inlierRatio: 0.98, residuals: residuals(1), applyFault: { code: "drift_unobservable", message: "22 features at 1 poses; at least 20 at 6 are needed." } },
   "Running, a pose skipped": { ...DONE, phase: "running", index: 16, grid: grid(15, [7]), samples: 602, poses: 14, residuals: residuals(15),
     lastFault: { code: "no_match", message: "The R fovea was not found in the wide view." } },
   "Measured": DONE,
   "Saved": { ...DONE, applied: true },
+  "One zoom weak, one too far": { ...DONE, magnification: magnification([9.05, 9.71], [3.4e-3, 6e-4]) },
   "Measured with a known range": { ...DONE, index: 33, total: 33, knownRange: 4.2,
     estimate: estimate([1.94, 0.88, -1.12, 2.35, 5.8, -3.9], [0.06, 0.14, 0.06, 0.06, 0.66, 0.66], []) },
   "Poses skipped": { ...DONE, grid: grid(25, [0, 4, 9]), poses: 22, lastFault: { code: "no_match", message: "The R fovea was not found in the wide view." } },

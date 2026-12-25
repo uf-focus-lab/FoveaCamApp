@@ -24,6 +24,17 @@ import { captureCommands, captureTelemetry, recordingCommands, recordingTelemetr
  *  marker's 4 corners), same simplification as calibrate-intrinsic. */
 export type DetectionView = { points: Point2d[] } | null;
 
+/** One eye's fovea-to-wide magnification: the stored one and the one the scene shows. */
+export type MagnificationEstimate = {
+  stored: number | null;
+  value: number;
+  /** One sigma as a fraction of `value`. */
+  sigma: number;
+  pinned: boolean;
+  /** `applyDrift` stores `value`; otherwise `stored` stays. */
+  applies: boolean;
+};
+
 /** Model minus observation at one match, wide px. */
 export type ResidualArrow = { eye: Eye; at: Point2d; before: Point2d; after: Point2d; inlier: boolean };
 
@@ -38,6 +49,7 @@ export type SelfCalibration = {
   samples: number;
   poses: number;
   estimate: Record<DriftParameter, ParameterEstimate> | null;
+  magnification: Record<Eye, MagnificationEstimate> | null;
   inlierRatio: number | null;
   residuals: ResidualArrow[];
   /** Range of the target on the wide axis, m; null = none given. */
@@ -59,7 +71,7 @@ export type SelfCalibrationResult = {
 };
 
 export const NO_SELF_CALIBRATION: SelfCalibration = Object.freeze({
-  phase: "idle", index: 0, total: 0, grid: null, box: null, samples: 0, poses: 0, estimate: null, inlierRatio: null,
+  phase: "idle", index: 0, total: 0, grid: null, box: null, samples: 0, poses: 0, estimate: null, magnification: null, inlierRatio: null,
   residuals: [], knownRange: null, lastFault: null, applyFault: null, applied: false,
 });
 
@@ -127,7 +139,7 @@ export const calibrateDrift = defineContract({
     selfCalibrate: cmd<{ cols?: number; rows?: number; rangeX?: number; rangeY?: number; knownRange?: number }, SelfCalibrationResult>(),
     /** End the running self-calibration; what it measured so far stays. */
     stopSequence: cmd(),
-    /** Save the self-calibrated drift of both eyes. Fails with `drift_unobservable`, `drift_jump` or `matches_disagree`. */
+    /** Save the self-calibrated drift of both eyes, and each magnification that `applies`. Fails with `drift_unobservable`, `drift_jump` or `matches_disagree`. */
     applyDrift: cmd<void, { L: PointingDrift; R: PointingDrift }>(),
     /** The saved drift per eye and the last self-calibration's estimate, in radians. */
     getDrift: cmd<void, { saved: EyeDrifts; estimate: Record<DriftParameter, ParameterEstimate> | null }>(),

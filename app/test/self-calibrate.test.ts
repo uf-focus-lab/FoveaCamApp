@@ -77,6 +77,7 @@ function simulate(over: { truth?: Record<Eye, PointingDrift>; saved?: EyeDrifts;
   };
   const rig: SelfCalibrationRig = {
     view, baselineMm: BASELINE, saved,
+    magnification: { L: ZOOM, R: null },
     reaches: (_, raw) => Math.max(Math.abs(raw.x), Math.abs(raw.y)) <= range,
     async move(raw, signal) {
       signal.throwIfAborted();

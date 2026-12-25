@@ -200,13 +200,28 @@ describe("self-calibration in the drift app", () => {
     }
     const h = await open();
     await h.call("selfCalibrate", FAST);
+    const near = (v: number) => expect.closeTo(v, 3);
+    await vi.waitFor(() => expect(h.cal().phase).toBe("idle"));
+    expect(h.cal().magnification).toMatchObject({ L: { stored: ZOOM, value: near(5.9), applies: true }, R: { stored: ZOOM, value: near(6.05), applies: true } });
     await h.call("applyDrift");
+    await vi.waitFor(() => expect(h.cal().magnification!.L.stored).toEqual(near(5.9)));
     await h.call("clearDrift", { role: "ALL" });
     expect(ctl.saved).toHaveBeenCalledTimes(2);
     for (const [results] of ctl.saved.mock.calls as [{ magnification: number }[]][]) {
       expect(results[0]!.magnification).toBeCloseTo(5.9, 3);
       expect(results[1]!.magnification).toBeCloseTo(6.05, 3);
     }
+  });
+
+  it("leaves a magnification it shows as too far off", async () => {
+    ctl.zoom = { L: 5.5, R: 6.05 };
+    const h = await open();
+    await h.call("selfCalibrate", FAST);
+    await vi.waitFor(() => expect(h.cal().phase).toBe("idle"));
+    expect(h.cal().magnification).toMatchObject({ L: { pinned: true, applies: false }, R: { applies: true } });
+    await h.call("applyDrift");
+    await vi.waitFor(() => expect(h.cal().applied).toBe(true));
+    expect(ctl.triple).toMatchObject({ magnification: { L: ZOOM, R: expect.closeTo(6.05, 3) } });
   });
 
   it("a scene without texture ends with every pose skipped and nothing to save", async () => {

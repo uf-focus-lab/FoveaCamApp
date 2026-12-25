@@ -8,12 +8,12 @@
 import type { Point2d } from "core/Geometry";
 import { ConnectorError, connectorError } from "@lib/connector/types";
 import type { CommandContext } from "@orchestrator/runtime";
-import { driftFault, driftFrom, magnificationFrom, solveDrift, type DriftSolution, type MatchSample } from "@lib/drift-solve";
+import { driftFault, driftFrom, MAGNIFICATION_SIGMA, magnificationFrom, solveDrift, type DriftSolution, type MatchSample } from "@lib/drift-solve";
 import { EYES, type Eye } from "@lib/eyes";
 import type { EyeDrifts, PointingDrift } from "@lib/pointing-drift";
 import type { TileMatchAnswer, TileMatchRequest } from "@lib/tile-match";
 import type { SequencePoint } from "@modules/calibrate-extrinsic/contract";
-import { NO_SELF_CALIBRATION, type SelfCalibration, type SelfCalibrationResult } from "./contract";
+import { NO_SELF_CALIBRATION, type MagnificationEstimate, type SelfCalibration, type SelfCalibrationResult } from "./contract";
 import {
   aimAt, arrowsOf, boxOf, clipRange, GRID_RANGE, GRID_SIDE, inverseDepthOf, located, lookWindow, MAX_GRID_SIDE,
   planLooks, rangeSigma, samplesOf, TILE_NOISE, type MatchView,
@@ -36,6 +36,8 @@ export interface SelfCalibrationRig {
   baselineMm: number;
   /** The drift in force; the search and the aim start from it. */
   saved: EyeDrifts;
+  /** The stored magnifications; `view.zoom` is what the matches assume. */
+  magnification: Record<Eye, number | null>;
   /** The eye's volts for this raw own angle are inside its range. */
   reaches(eye: Eye, raw: Point2d): boolean;
   /** Moves both eyes and resolves once both rest there, with the raw angles they stand at. */
@@ -76,8 +78,19 @@ export function createSelfCalibration(deps: SelfCalibrateDeps) {
   let running: { stop: AbortController; done: Promise<unknown> } | null = null;
   let solution: DriftSolution | null = null;
   let assumed: Record<Eye, number> | null = null;
+  let stored: Record<Eye, number | null> = { L: null, R: null };
 
   const publish = (patch: Partial<SelfCalibration>) => deps.publish((state = { ...state, ...patch }));
+
+  function magnification(): Record<Eye, MagnificationEstimate> | null {
+    if (!solution || !assumed) return null;
+    const applied = magnificationFrom(solution, assumed), seen = solution.magnification, zoom = assumed;
+    const of = (eye: Eye): MagnificationEstimate => ({
+      stored: stored[eye], value: zoom[eye] * seen[eye].value, sigma: seen[eye].sigma,
+      pinned: seen[eye].sigma <= MAGNIFICATION_SIGMA, applies: applied[eye] !== null,
+    });
+    return { L: of("L"), R: of("R") };
+  }
 
   /** Look, and look again from where the scene really is, until both eyes share a view. */
   async function visit(rig: SelfCalibrationRig, pose: number, gaze: Point2d, inverseDepth: number, signal: AbortSignal) {
@@ -138,6 +151,7 @@ export function createSelfCalibration(deps: SelfCalibrateDeps) {
         rig = await deps.open();
         const { view, baselineMm, saved, reaches } = rig;
         assumed = view.zoom;
+        stored = rig.magnification;
         const clipped = clipRange(range, gaze => {
           const raw = aimAt(gaze, 0, baselineMm, saved);
           return EYES.every(eye => reaches(eye, raw[eye]));
@@ -170,6 +184,7 @@ export function createSelfCalibration(deps: SelfCalibrateDeps) {
             grid: { cols, rows, points: [...grid] },
             samples: samples.length, poses: sampled,
             estimate: solution?.parameters ?? null,
+            magnification: magnification(),
             inlierRatio: solution?.inlierRatio ?? null,
             residuals: solution ? arrowsOf(solution.residuals, view) : [],
             applyFault: driftFault(solution, saved),
@@ -216,13 +231,17 @@ export function createSelfCalibration(deps: SelfCalibrateDeps) {
       }
       return driftFrom(solution!, saved);
     },
-    /** Each eye's fovea-to-wide magnification in the matched scene, null where it is not pinned. */
+    /** Each eye's magnification to store beside the drift, as the strip shows it; null keeps the stored one. */
     get magnification(): Record<Eye, number | null> {
-      return solution && assumed ? magnificationFrom(solution, assumed) : { L: null, R: null };
+      const of = (eye: Eye) => { const m = state.magnification?.[eye]; return m?.applies ? m.value : null; };
+      return { L: of("L"), R: of("R") };
     },
     /** The saved drift changed: judge the estimate against it again. */
     savedChanged(saved: EyeDrifts, applied: boolean): void {
-      if (solution) publish({ applyFault: driftFault(solution, saved), applied });
+      if (!solution) return;
+      const now = this.magnification;
+      if (applied) stored = { L: now.L ?? stored.L, R: now.R ?? stored.R };
+      publish({ applyFault: driftFault(solution, saved), magnification: magnification(), applied });
     },
     reset(): void {
       solution = null;
