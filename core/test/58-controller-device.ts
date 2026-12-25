@@ -184,6 +184,7 @@ try {
       id: 41,
       frameId: 17,
       cameras: ["L", "R"],
+      clamped: [],
       status: "Timeout",
       tTrigger: 5_000_000n,
       tRelease: 5_002_500n,
