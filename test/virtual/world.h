@@ -88,6 +88,9 @@ public:
   void at(int64_t atNs, std::function<void()> task) { tasks_.emplace(atNs, std::move(task)); }
   // Runs until `done`, at most `limitNs`; whether it was.
   bool runUntil(const std::function<bool()> &done, int64_t limitNs);
+  // From now on the link's reader and the stream wake only this often, as in a
+  // process the system moved to its background class.
+  void wakeEvery(int64_t readerNs, int64_t streamNs) { readerNs_ = readerNs, streamNs_ = streamNs; }
   // The controller, a process like fovea-fw-sim, is starved until it and its
   // clock are `ns` behind, and stays there.
   void fallBehind(int64_t ns) { behindNs_ = ns; }
@@ -145,6 +148,7 @@ private:
 
   const Costs costs_;
   int64_t behindNs_ = 0, lagNs_ = 0;
+  int64_t readerNs_ = 0, readerAt_ = 0, streamNs_ = 0;
   int64_t now_ = BOOT_NS;
   bool advancing_ = false, inCycle_ = false, posted_ = false, frozen_ = false;
   const Job *job_ = nullptr;

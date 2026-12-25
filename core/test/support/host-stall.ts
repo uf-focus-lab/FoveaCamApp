@@ -5,6 +5,11 @@ import { steadyNowNs } from "core";
 
 const LATE_MS = 5, WITHIN_MS = 300;
 
+/** The stall a stream survives by default: a case flown while the machine withheld the processor longer proves nothing. */
+export const SURVIVED_STALL_MS = 60;
+/** What it leaves behind: the clock model's window, and most of the reserve's memory. */
+export const FORGOTTEN_MS = 20_000;
+
 const PROBE = `
 const { parentPort, workerData } = require("node:worker_threads");
 const cell = new Int32Array(new SharedArrayBuffer(4));

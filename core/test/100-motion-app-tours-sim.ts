@@ -27,7 +27,7 @@
 // the track's held aim. Every case is accepted in both profiles and flies
 // under the same bounds; the baseline caps only pace the tracked strip's tour
 // slower.
-// A case that fails while the host withheld the processor longer than the
+// A case that fails while the machine withheld the processor longer than the
 // stall the stream is built to survive says so and flies again; one stalled
 // on every attempt fails as inconclusive.
 // PROFILE=lifted,baseline (default both), ONLY=<case>, SECONDS=<per case>,
@@ -37,7 +37,7 @@ import { steadyNowNs } from "core";
 import type { ExposureRecord, Visit } from "core/Motion";
 import { createImmPredictor } from "core/Tracker";
 import { CX, CY, F, med, openRig, p95 } from "./support/rig-tracked-tour.ts";
-import { watchHost } from "./support/host-stall.ts";
+import { FORGOTTEN_MS, SURVIVED_STALL_MS, watchHost } from "./support/host-stall.ts";
 import { sleep } from "./support/sim.ts";
 
 const PROFILES = (process.env.PROFILE ? process.env.PROFILE.split(",") : ["lifted", "baseline"]) as ("lifted" | "baseline")[];
@@ -61,8 +61,8 @@ const GAP_MS = RESEND_MS + 3 * CODE_US / 1000, REACQUIRE_MS = 250;
 // limit and brake) on.
 const HELD_AFTER_MS = 250, HELD_RAD = 1e-9;
 
-// The stream's default reserve, and how often a stalled case flies.
-const SURVIVED_STALL_MS = 60, ATTEMPTS = 3;
+// How often a stalled case flies.
+const ATTEMPTS = 3;
 
 type Name = "object" | "ring" | "strip";
 type Aim = { angles: { x: number; y: number }; distanceMm?: number } | { track: number };
@@ -301,9 +301,10 @@ for (const profile of PROFILES) {
         } else rows.push(`${x.name} ${hz.toFixed(1)} Hz gap med ${med(gaps).toFixed(0)} p95 ${p95(gaps).toFixed(0)} max ${gapMax.toFixed(0)} ms${resumed !== null ? ` restarted ${resumed.toFixed(0)} ms` : ""}`);
       }
       const name = `${profile}/${c.name}`;
-      const stalledMs = fail.length ? host.worst(startMs) : 0;
+      const stalledMs = fail.length ? Math.max(host.worst(startMs), behind.worst) : 0;
       const stalled = stalledMs > SURVIVED_STALL_MS;
       const verdict = !fail.length ? "pass" : stalled ? `inconclusive (host stalled ${stalledMs.toFixed(0)} ms)` : "FAIL";
+      if (stalled) await sleep(FORGOTTEN_MS);
       if (stalled && attempt < ATTEMPTS) flights.splice(flights.findIndex((f) => f.c === c && f.attempt === attempt) + 1, 0, { c, attempt: attempt + 1 });
       else if (fail.length) failures.push(`${name}: ${stalled ? `${verdict}: ` : ""}${fail.join("; ")}`);
       console.log(`${verdict} ${name.padEnd(16)} ${rows.join(" | ")} | ${JSON.stringify(statuses)} ${JSON.stringify(kinds)} underruns ${underruns} restarts ${restarts} replans ${p1.replans - p0.replans} (${((p1.replans - p0.replans) / Number((tEnd - tStart) / 1_000_000n) * 1000).toFixed(1)}/s) late ${p1.lateRetries - p0.lateRetries} states ${[...states].join(",")} behind ${behind.worst.toFixed(1)}/${behind.mean.toFixed(2)} ms reserve ${(p1.planning.reserveUs / 1000).toFixed(0)} reply ${(p1.planning.replyUs / 1000).toFixed(0)} ms${fail.length ? ` | ${fail.join("; ")}` : ""}`);

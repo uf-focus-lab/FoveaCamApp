@@ -165,7 +165,7 @@ void World::runUntil(int64_t atNs) {
     inCycle_ = true;
     stream_->cycle();
     inCycle_ = false;
-    cycleAt_ = now_ + (posted_ ? 0 : MS);
+    cycleAt_ = now_ + std::max(streamNs_, posted_ ? 0 : MS);
   }
 }
 
@@ -196,7 +196,7 @@ void World::advance(int64_t untilNs) {
     }
     if (frozen_)
       continue;
-    if (!toHost_.empty() || now_ >= idleAt_)
+    if ((!toHost_.empty() || now_ >= idleAt_) && now_ >= readerAt_)
       receive();
     while (!tasks_.empty() && tasks_.begin()->first <= now_) {
       const auto task = std::move(tasks_.begin()->second);
@@ -313,6 +313,7 @@ void World::collectFromController() {
 // The link's receive thread: what came, or its idle round.
 void World::receive() {
   idleAt_ = now_ + MS;
+  readerAt_ = now_ + readerNs_;
   for (const auto &frame : toHost_) {
     log('<', frame);
     frames[0]++;
@@ -328,7 +329,7 @@ void World::receive() {
 void World::wake() {
   posted_ = true;
   if (!inCycle_)
-    cycleAt_ = std::min(cycleAt_, now_ + costs_.wakeNs);
+    cycleAt_ = std::min(cycleAt_, now_ + std::max(streamNs_, costs_.wakeNs));
 }
 
 void World::log(char direction, const std::vector<uint8_t> &frame) {

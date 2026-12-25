@@ -204,11 +204,11 @@ void stalledPlanner(Rig &rig, Report &report, TourCase::Shape shape, uint32_t st
   report.expect(quantile(r.ageMs, 0.95) <= bound, "samples older than %.0f ms", bound);
 }
 
-// The controller falls `behindMs` behind its host for `forMs` of a tracked
-// tour, its clock with it, as fovea-fw-sim does when the machine withholds the
-// processor from it: the host's clock model holds the slip for its 10 s, and
-// tells samples and windows apart by it. No MCU's clock does this.
-void starvedController(Rig &rig, Report &report, int64_t behindMs, int64_t forMs) {
+// A machine that withholds the processor for some seconds of a tracked tour,
+// from `begin` to `end`: what the wall-clock sims fail on when it happens to
+// them. `ends`: the tour stops, by name.
+void starved(Rig &rig, Report &report, int64_t forMs, const std::function<void(World &)> &begin,
+             const std::function<void(World &)> &end, double agedMs, bool ends) {
   rig.strobes(12'300);
   rig.stream().setReadout({0, 8640, 8640});
   TourCase c;
@@ -217,27 +217,26 @@ void starvedController(Rig &rig, Report &report, int64_t behindMs, int64_t forMs
   c.motion = {SegmentMotion::Kind::Sine, 2.2};
   c.seconds = 24;
   const int64_t from = rig.now() + 1340 * MS;
-  rig.world.at(from, [&, behindMs] { rig.world.fallBehind(behindMs * MS); });
-  rig.world.at(from + forMs * MS, [&] { rig.world.fallBehind(0); });
+  rig.world.at(from, [&] { begin(rig.world); });
+  rig.world.at(from + forMs * MS, [&] { end(rig.world); });
   const size_t first = rig.exposures.size();
   const TourResult r = fly(rig, c);
   std::string ages;
-  int64_t lastOk = from, gap = 0;
   std::map<int64_t, std::vector<double>> bySecond;
-  for (size_t i = first; i < rig.exposures.size(); i++) {
-    const ExposureRecord &x = rig.exposures[i];
-    if (statusOf(x) != "Ok")
-      continue;
-    gap = std::max(gap, x.triggerNs - lastOk);
-    lastOk = x.triggerNs;
+  double most = 0;
+  for (size_t i = first; i < rig.exposures.size(); i++)
     for (int e = 0; e < 2; e++)
-      if (x.eyes[e].present && x.triggerNs >= from)
+      if (const ExposureRecord &x = rig.exposures[i]; statusOf(x) == "Ok" && x.eyes[e].present && x.triggerNs >= from)
         bySecond[(x.triggerNs - from) / SEC].push_back(x.eyes[e].trackAgeUs / 1e3);
-  }
-  for (const auto &[second, a] : bySecond)
+  for (const auto &[second, a] : bySecond) {
     ages += " " + std::to_string(int(median(a)));
-  report.say("%s, faults %s | %d underruns, %d restarts, longest gap %.0f ms | age by the second%s",
-             listed(r.statuses).c_str(), listed(r.faults).c_str(), int(r.underruns), int(r.restarts), double(gap) / 1e6, ages.c_str());
+    most = std::max(most, median(a));
+  }
+  report.say("%s, faults %s | %d underruns, %d restarts | age by the second%s ms", listed(r.statuses).c_str(),
+             listed(r.faults).c_str(), int(r.underruns), int(r.restarts), ages.c_str());
+  report.expect(most >= agedMs, "samples no older than %.0f ms", most);
+  const bool named = std::any_of(rig.faults.begin(), rig.faults.end(), [](const FaultRecord &f) { return f.kind == "lead" || f.kind == "restart"; });
+  report.expect(named == ends, ends ? "it went on" : "it ended");
 }
 
 void addStalls(std::vector<Scenario> &out) {
@@ -255,9 +254,13 @@ void addStalls(std::vector<Scenario> &out) {
                      [c, ms](Rig &rig, Report &report) {
                        stalledPlanner(rig, report, c.shape, ms, c.recalibrate);
                      }});
-  for (const auto &[ms, forMs] : {std::pair(30, 200), std::pair(130, 200), std::pair(130, 4000), std::pair(130, 20000)})
-    out.push_back({"starved/controller-" + std::to_string(ms) + "-for-" + std::to_string(forMs), {},
-                   [ms = ms, forMs = forMs](Rig &rig, Report &report) { starvedController(rig, report, ms, forMs); }});
+  for (const auto &[ms, ends] : {std::pair(30, false), std::pair(130, true)})
+    out.push_back({"starved/controller-" + std::to_string(ms), {}, [ms = ms, ends = ends](Rig &rig, Report &report) {
+                     starved(rig, report, 200, [ms](World &w) { w.fallBehind(ms * MS); }, [](World &w) { w.fallBehind(0); }, 0, ends);
+                   }});
+  out.push_back({"starved/host", {}, [](Rig &rig, Report &report) {
+                   starved(rig, report, 10'000, [](World &w) { w.wakeEvery(60 * MS, 10 * MS); }, [](World &w) { w.wakeEvery(0, 0); }, 100, false);
+                 }});
 }
 
 // ---- 100: the app's tours -------------------------------------------------------

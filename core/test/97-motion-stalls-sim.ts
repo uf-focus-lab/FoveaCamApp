@@ -50,7 +50,7 @@ try {
           rig.recalibrate(`stalls-${steadyNowNs()}`);
         }
       })();
-      const r = await rig.run({ shape: drawn, feed: "set", phase: 1.6, locked: true, seconds, amplitudePx: shape === "ring" ? 120 : undefined });
+      const r = await rig.fly({ shape: drawn, feed: "set", phase: 1.6, locked: true, seconds, amplitudePx: shape === "ring" ? 120 : undefined });
       await stalls;
       const fail: string[] = [];
       if (r.refusedAtCall) fail.push(`refused ${r.refusedAtCall}`);
@@ -78,7 +78,7 @@ try {
       await sleep(700);
       m.__stall(STARVED_MS, { everyMs: 0, times: 1_000_000 });
     })();
-    const r = await rig.run({ shape: "liney", feed: "set", phase: 1.6, locked: true, seconds: 4 });
+    const r = await rig.fly({ shape: "liney", feed: "set", phase: 1.6, locked: true, seconds: 4 });
     await stalls;
     m.__stall(0);
     const lead = Object.entries(r.faults).filter(([k]) => k.startsWith("lead/")).reduce((n, [, c]) => n + c, 0);

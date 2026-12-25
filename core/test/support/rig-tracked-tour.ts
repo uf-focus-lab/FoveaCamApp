@@ -8,9 +8,10 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { steadyNowNs } from "core";
 import { Device } from "core/Controller";
-import { type ExposureRecord, type MirrorRecord, type MotionFault, type Visit, open } from "core/Motion";
+import { type ExposureRecord, type MirrorRecord, type MotionFault, type MotionProbe, type Visit, open } from "core/Motion";
 import { createImmPredictor } from "core/Tracker";
 import { bindingRecordBytes, commitRecord, mirrorRecordBytes, recordId } from "./motion-controller-records.ts";
+import { FORGOTTEN_MS, SURVIVED_STALL_MS, watchHost } from "./host-stall.ts";
 import { Sim, sleep, waitUntil, withTimeout } from "./sim.ts";
 
 type Cubic = { x: number[]; y: number[] };
@@ -81,7 +82,7 @@ export type CaseResult = {
   restarts: number;
   // How far the simulated controller was behind the wall clock, ms.
   simBehind: { worst: number; mean: number };
-  planning: Metrics["planning"];
+  planning: MotionProbe["planning"];
   ageMs: number[];
   errPx: number[];
   revisions: number[];
@@ -158,7 +159,22 @@ export async function openRig(profile: "lifted" | "baseline", eyeModels?: Record
     return (s - 3) * Math.SQRT2;
   };
 
-  async function run(o: CaseOptions): Promise<CaseResult> {
+  const host = watchHost();
+  // Flies again, twice at most, what the machine starved the host or the
+  // simulator in. A case that does something of its own while it flies calls
+  // `fly`.
+  async function run(o: CaseOptions, again = 2): Promise<CaseResult> {
+    const startMs = host.nowMs();
+    const r = await fly(o);
+    const starvedMs = Math.max(host.worst(startMs), r.simBehind.worst);
+    if (starvedMs <= SURVIVED_STALL_MS) return r;
+    console.log(`the machine withheld the processor for ${starvedMs.toFixed(0)} ms${again ? ": flown again" : ""}`);
+    if (!again) return r;
+    await sleep(FORGOTTEN_MS);
+    return run(o, again - 1);
+  }
+
+  async function fly(o: CaseOptions): Promise<CaseResult> {
     home();
     await sleep(300);
     const id = nextTrack++;
@@ -258,11 +274,12 @@ export async function openRig(profile: "lifted" | "baseline", eyeModels?: Record
     await sleep(300);
     poll = false;
     await watch;
+    await host.close();
     m.close();
     device.close();
     await sim.quit();
   }
   // The same calibration under a new ID: the lanes take it as a new one.
   const recalibrate = (id: string) => m.setCalibration({ ...calibration, id } as never);
-  return { m, sim, exposures, faults, run, close, recalibrate, worst: () => worst / D };
+  return { m, sim, exposures, faults, run, fly, close, recalibrate, worst: () => worst / D };
 }
