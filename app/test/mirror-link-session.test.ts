@@ -874,6 +874,24 @@ describe("streamed scans", () => {
     expect(h.tele.scan_refused).toEqual({ L: null, R: null });
   });
 
+  it("an edit superseded before it is drawn blames no control and leaves the scan running", async () => {
+    const h = await harness();
+    await h.call("startScan");
+    const before = h.lastScan("L")!.program.shape;
+    ctl.motion.refuse = () => "Superseded";
+    await h.setState("scan_amp", 1.5);
+    await vi.advanceTimersByTimeAsync(200);
+    await settle(30);
+    expect(h.lastScan("L")!.program.shape).toEqual(before);
+    expect(h.tele.scan_refused).toEqual({ L: null, R: null });
+    expect(h.tele.scan).not.toBeNull();
+    ctl.motion.refuse = null;
+    await h.setState("scan_amp", 1);
+    await vi.advanceTimersByTimeAsync(200);
+    await settle(30);
+    expect(h.lastScan("L")!.program.shape.ampRad).toBeCloseTo(DEG);
+  });
+
   it("a stop ends the wait for the planner's turns, and the scan never flies", async () => {
     const h = await harness();
     let found!: () => void;
