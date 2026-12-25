@@ -198,6 +198,56 @@ start has fresh providers, the next PUT refills the canvas. The TeleCanvas windo
 host-mode preview mounts `telecanvas/view`'s `mountView` inside the app-owned 16:9 preview
 box (the same WebSocket wire an external display uses).
 
+### Calibration target page {#target-page}
+
+Sources: `app/src/target-page/`, `app/lib/target-display.ts`, `app/lib/target-raster.ts`;
+readout `app/src/components/telecanvas/TargetReadout.vue`
+
+The [calibration target](../../proposals/unified-calibration.md) has its own page at `/target` on the
+connector's listener, `http://<host>:17420/target`. TeleCanvas itself only sends: a viewer cannot answer,
+and its server confirms a drawing when it is stored, not when it is on the display. The page answers over
+the [connector](./connector.md), as accessory `target` of kind `display`, and is served from the same port,
+so it works in both TeleCanvas modes. The TeleCanvas window shows its address and its state.
+
+- **Pixels.** The canvas has exactly the display's device pixels (`devicePixelContentBoxSize`). The page
+  computes every pixel itself: green only, dot edges by 8 × 8 coverage as in `scripts/target-detect.py`,
+  marker modules on whole pixels. Any size change redraws before the next paint.
+- **Revision.** Every new picture has a new revision, 0-15, in the corner markers; `level` keeps it.
+  `drawn` counts every drawing.
+
+| Command | Does |
+| --- | --- |
+| `describe` | Returns `TargetDescription`: layout name, revision, `drawn`, level, the `TargetSpec`, `measured`, `entered`, faults |
+| `show { revision?, distanceMm? }` | Draws the target for this distance; without a revision, the next one |
+| `level { value }` | Green of the dots, 0-1; 0 blanks the display |
+
+`measured` is read by the browser: size, panel resolution, `devicePixelRatio`, full screen, whether pixels are
+exact. `entered` is typed on the page and remembered there: panel size (diagonal in inches or width in mm)
+and the panel's own horizontal resolution. `spec.pitchMm` follows from the size, with `scale: "display"`.
+Without a size the pitch is that of a 27 inch panel and `scale` is `"baseline"`: the solver rescales.
+
+**Synchronisation.** `ack` only says that the page has the call. `done` of `show` and `level` comes in the
+second animation frame after the drawing: the frame that carries it has been handed to the display. A capture
+
+1. waits for `done`, then drops the frames exposed within the panel's own delay (100 ms until measured),
+2. rejects a wide frame whose corner markers carry another revision,
+3. compares `drawn` before and after; a difference voids the capture.
+
+| Fault | Meaning |
+| --- | --- |
+| `scaled` | The picture is resampled: browser box and pixel ratio disagree, pinch zoom, or the system's resolution is not the entered one |
+| `not_fullscreen` | The page does not cover the panel |
+| `panel_small`, `pixels_coarse` | The target does not fit or its dots are under 6 px; nothing is drawn, `show` refuses |
+| `not_presented` | No frame within 1 s: the page is hidden or the display asleep |
+| `changed` | The picture was drawn again before it was presented |
+
+A page replaced by a newer one goes black. Only a page on `localhost` can keep the display awake; on a LAN
+address turn the display's sleep off. `TargetPattern.vue` draws the target through the plain viewer, in
+millimetres and without an answer, as a fallback; nothing mounts it yet.
+
+`node scripts/preview-target-display.mjs` (from `app/`) writes a page with every state of the readout,
+`node scripts/target-page.mjs FILE` the page itself.
+
 ## Unified time (time-align) {#time-align}
 
 Source: `app/orchestrator/time-align.ts`

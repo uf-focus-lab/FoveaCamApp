@@ -74,7 +74,7 @@ export const STATES: Record<string, SelfCalibration> = {
     estimate: estimate([1.94, 0.41, -1.12, 2.35, 5.8, -3.9], [0.06, 9.8, 0.06, 0.06, 0.66, 0.66], ["vergence"], ["rollL", "rollR"]) },
   "A roll inconsistent, blocks Apply": { ...DONE,
     estimate: estimate([1.94, 0.41, -1.12, 2.35, 5.8, -3.9], [0.06, 9.8, 0.06, 0.06, 0.66, 0.66], ["vergence"], ["rollL"]),
-    applyFault: { code: "drift_inconsistent", message: "rollL differs between poses by 2.10 mrad; its sigma is 0.66 mrad." } },
+    applyFault: { code: "drift_unobservable", message: "rollL differs between poses by 2.10 mrad; its sigma is 0.66 mrad." } },
   "Poses skipped": { ...DONE, grid: grid(25, [0, 4, 9]), poses: 22, lastFault: { code: "no_match", message: "The R fovea was not found in the wide view." } },
   "A roll not pinned": { ...DONE, samples: 212, estimate: estimate([1.94, 0.41, -1.12, 2.35, 5.8, -3.9], [0.11, 9.8, 0.12, 0.12, 1.9, 0.8], ["vergence", "rollL"]),
     applyFault: { code: "drift_unobservable", message: "Not pinned: rollL ± 1.90 mrad." } },

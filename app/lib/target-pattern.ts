@@ -52,8 +52,8 @@ const CELL_PER_DOT = 2.5;
 export const MIN_DOT_PX = 6;
 /** Cells from one marker to the next, and the cells one takes. */
 const MARKER_STEP = 6, MARKER_CELLS = 3;
-const FRAME_MODULES = 8;
-const REVISIONS = 16;
+export const FRAME_MODULES = 8;
+export const REVISIONS = 16;
 /** Markers 0-185 name a place; 186-249 name a corner and the revision. */
 const FIRST_CORNER = 250 - 4 * REVISIONS;
 
@@ -153,12 +153,15 @@ export function markerCorners({ module }: Pick<TargetLayout, "module">, { u, v }
   return [{ u: u - h, v: v - h }, { u: u + h, v: v - h }, { u: u + h, v: v + h }, { u: u - h, v: v + h }];
 }
 
+/** Whether module (row, column) of a marker with its light frame, 8 x 8 modules, is light. */
+export function frameBit(id: number, row: number, column: number): boolean {
+  if (Math.min(row, column) === 0 || Math.max(row, column) === FRAME_MODULES - 1) return true;
+  if (Math.min(row, column) === 1 || Math.max(row, column) === FRAME_MODULES - 2) return false;
+  return markerBit(id, row - 2, column - 2);
+}
+
 function markerPath(module: number, { id, u, v }: TargetMarker): string {
-  const light = (row: number, column: number) => {
-    if (Math.min(row, column) === 0 || Math.max(row, column) === FRAME_MODULES - 1) return true;
-    if (Math.min(row, column) === 1 || Math.max(row, column) === FRAME_MODULES - 2) return false;
-    return markerBit(id, row - 2, column - 2);
-  };
+  const light = (row: number, column: number) => frameBit(id, row, column);
   let path = "";
   for (let row = 0; row < FRAME_MODULES; row++)
     for (let c = 0; c < FRAME_MODULES; c++) {

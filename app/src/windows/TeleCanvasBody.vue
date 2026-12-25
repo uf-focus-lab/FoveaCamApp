@@ -25,6 +25,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { mountView, type ViewHandle } from "telecanvas/view";
 import { useConfigRef } from "@lib/config";
 import { content, hasProviders } from "../components/telecanvas/registry";
+import TargetDisplay from "../components/telecanvas/TargetDisplay.vue";
 import {
   DEFAULT_TELECANVAS_PORT,
   IDLE_TELECANVAS_STATUS,
@@ -173,6 +174,8 @@ async function copy(u: string) {
         </li>
       </ul>
     </section>
+
+    <TargetDisplay />
   </div>
 </template>
 

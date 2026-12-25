@@ -10,6 +10,7 @@ const entries = JSON.parse(readFileSync(resolve(root, 'app/electron/node-entries
 const required = [
     '/node_modules/core/package.json',
     '/.dist/electron/agent-contracts.json',
+    '/.dist/electron/target.html',
     ...Object.keys(entries.main).map(name => `/.dist/electron/${name}.js`),
     ...entries.preload.map(name => `/.dist/electron/${name}.cjs`),
     '/.dist/renderer/windows/welcome.html',

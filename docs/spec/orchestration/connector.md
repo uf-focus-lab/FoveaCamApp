@@ -144,7 +144,7 @@ The connector trusts the network it listens on.
 
 | Access | What |
 | --- | --- |
-| Open to everyone who reaches the listener: no token, pairing, Host or Origin check | The WebSocket at `/connect`: calling and offering commands. Agent API discovery (`/agent/v1`, `openapi.json`, `apps`, `contracts`, `instances`, `commands`). Session state: snapshots, the event stream, and writing state (`PATCH …/state`). Commands a session or accessory lists. App launch. |
+| Open to everyone who reaches the listener: no token, pairing, Host or Origin check | The WebSocket at `/connect`: calling and offering commands. The [calibration target](./orchestrator-runtime.md#target-page) at `/target`, a static page. Agent API discovery (`/agent/v1`, `openapi.json`, `apps`, `contracts`, `instances`, `commands`). Session state: snapshots, the event stream, and writing state (`PATCH …/state`). Commands a session or accessory lists. App launch. |
 | Open to whoever holds the operation's id, 128 random bits given only to the caller | `GET` and `DELETE /agent/v1/operations/{operation}`: reading or cancelling a call started with `?wait=ack`. If the bearer token was sent with that call, they need the token too. |
 | Needs the Agent API's bearer token, an expected Host and an allowed Origin | Commands a session does not list, on the instance route only. `POST /agent/v1/execute/main` (JavaScript in main) and `POST /agent/v1/instances/{id}/request` (JavaScript in the app process, command patches, event hooks and the other low-level operations). |
 

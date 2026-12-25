@@ -162,7 +162,7 @@ export interface InvokeChannels {
   "agent:copy-connection": { args: []; ret: void };
   "connector:state": { args: []; ret: ConnectorState };
   "connector:apply": { args: [patch: Partial<ConnectorConfig>]; ret: ConnectorState };
-  "connector:invoke": { args: [command: string]; ret: void };
+  "connector:invoke": { args: [command: string]; ret: unknown };
   "connector:cancel": { args: [seq: number]; ret: void };
   "connector:watch-log": { args: [on: boolean]; ret: Operation[] };
   "connector:export-log": { args: []; ret: boolean };
