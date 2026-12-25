@@ -6,7 +6,7 @@
 //
 // Viewer → projection frame bridge. A projected viewer TILE mirrors exactly
 // what the tile displays: the viewer
-// renderer re-broadcasts the resolved Mat over a same-origin `BroadcastChannel`
+// renderer re-broadcasts the tile's pictures and how they join over a same-origin `BroadcastChannel`
 // (one per app origin, shared across BrowserWindows), REF-COUNTED so the hot
 // path stays untouched when nothing is projected. The publisher (viewer side)
 // tracks which (recording,tileKey) pairs have a live subscriber and only the
@@ -14,11 +14,12 @@
 // (projection side) announces demand on open and re-announces on a ~1 s
 // heartbeat, so a viewer that opens LATER still learns of the demand.
 //
-// Transport-shape only — no Vue, no DOM Mat coupling: `post` takes a plain
-// `{ data, shape }` and the message carries a copied ArrayBuffer. Every
+// Transport-shape only — no Vue: the message carries copied ArrayBuffers. Every
 // `BroadcastChannel` access is lazy + guarded (undefined in SSR/test → no-op,
 // never throws). Renderer-safe (no `core` import).
 // spec: docs/spec/application/projection.md#viewer-source
+
+import type { Stages } from "@lib/surface/stages";
 
 /** The single same-origin channel every viewer publisher + projection
  *  subscriber shares (frames one way, subscribe/unsubscribe the other). */
@@ -27,16 +28,29 @@ export const VIEWER_FRAME_CHANNEL = "fovea:viewer-frames";
 /** Heartbeat cadence for a subscriber re-announcing its demand (ms). */
 const HEARTBEAT_MS = 1000;
 
-/** Viewer → projection: one mirrored tile frame. The buffer is a COPY of the
- *  Mat's backing store (structured-cloned across the channel). */
-export interface ViewerFrameMsg {
-  type: "frame";
-  recording: string;
-  tileKey: string;
+export interface MirroredPicture {
   width: number;
   height: number;
   channels: number;
   buffer: ArrayBuffer;
+}
+
+/** Viewer → projection: what one tile shows, as copies. */
+export interface ViewerFrameMsg extends MirroredPicture {
+  type: "frame";
+  recording: string;
+  tileKey: string;
+  /** The second picture of a joined tile. */
+  other: MirroredPicture | null;
+  stages: Stages;
+}
+
+type MatLike = { readonly length: number; slice(): Uint8Array; shape: readonly number[] };
+
+function copyOf(mat: MatLike): MirroredPicture {
+  const [height = 0, width = 0] = mat.shape;
+  const pixels = width * height;
+  return { width, height, channels: pixels > 0 ? Math.round(mat.length / pixels) : 0, buffer: mat.slice().buffer as ArrayBuffer };
 }
 
 /** Projection → viewer: demand signalling. `id` (bridge-internal, optional on
@@ -88,7 +102,7 @@ export interface ViewerFramePublisher {
   wanted(tileKey: string): boolean;
   /** Serialize + broadcast one tile frame (a buffer COPY). Callers should gate
    *  on `wanted(tileKey)` to keep the no-projection hot path free. */
-  post(tileKey: string, mat: { data: Uint8Array; shape: readonly number[] }): void;
+  post(tileKey: string, mat: MatLike, other: MatLike | null, stages: Stages): void;
   /** Tear down the channel + listener. */
   dispose(): void;
 }
@@ -134,23 +148,10 @@ export function createViewerFramePublisher(
 
   channel?.addEventListener("message", onMessage as EventListener);
 
-  function post(tileKey: string, mat: { data: Uint8Array; shape: readonly number[] }): void {
+  function post(tileKey: string, mat: MatLike, other: MatLike | null, stages: Stages): void {
     if (!channel) return;
-    const height = mat.shape[0] ?? 0;
-    const width = mat.shape[1] ?? 0;
-    const px = width * height;
-    const channels = px > 0 ? Math.round(mat.data.length / px) : 0;
-    // Copy the exact view into a fresh ArrayBuffer (the Mat's buffer may be a
-    // reused SHM read buffer / a sub-view — never post it live).
-    const copy = mat.data.slice();
     const frame: ViewerFrameMsg = {
-      type: "frame",
-      recording,
-      tileKey,
-      width,
-      height,
-      channels,
-      buffer: copy.buffer,
+      type: "frame", recording, tileKey, ...copyOf(mat), other: other && copyOf(other), stages: { ...stages },
     };
     try {
       channel.postMessage(frame);

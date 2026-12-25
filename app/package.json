@@ -33,6 +33,7 @@
         "build": "vue-tsc --noEmit && vite build",
         "preview": "vite preview",
         "test": "vitest run",
+        "test:surface": "node test/surface-gl.mjs",
         "check:boundaries": "node ../scripts/check-boundaries.mjs",
         "icons:generate": "node scripts/generate-icons.mjs",
         "package": "node ../scripts/packaging/package.mjs",

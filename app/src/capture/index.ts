@@ -21,9 +21,10 @@ import type { CapturableContract } from "./contract";
 import { snapshotPreviewCapture, type PreviewCapture, type PreviewCaptureFrames, type CaptureArtifact } from "@lib/capture-preview";
 
 export type PreviewCaptureSource = {
-  source(): PreviewCaptureFrames;
+  source(): Promise<PreviewCaptureFrames>;
   png16?(): boolean;
-  artifacts?(snapshot: PreviewCapture): CaptureArtifact[];
+  /** Holds what is read out now, for the frames that arrive a moment later. */
+  artifacts?(): (snapshot: PreviewCapture) => CaptureArtifact[];
   stage(snapshot: PreviewCapture): Promise<void>;
 };
 
@@ -57,11 +58,13 @@ export default class Capture<C extends CapturableContract = CapturableContract> 
     return this.previewCapture !== undefined;
   }
 
-  private snapshotPreview(): PreviewCapture {
+  private async snapshotPreview(): Promise<PreviewCapture> {
     const source = this.previewCapture!;
-    const snapshot = snapshotPreviewCapture(source.source());
-    if (source.png16) snapshot.png16 = source.png16();
-    snapshot.artifacts = source.artifacts?.(snapshot);
+    const png16 = source.png16?.();
+    const artifacts = source.artifacts?.();
+    const snapshot = snapshotPreviewCapture(await source.source());
+    if (png16 !== undefined) snapshot.png16 = png16;
+    snapshot.artifacts = artifacts?.(snapshot);
     return snapshot;
   }
 
@@ -69,20 +72,14 @@ export default class Capture<C extends CapturableContract = CapturableContract> 
    *  shot); absent/0 starts a fresh accumulation. Awaitable — resolves once the
    *  node has stacked + held that shot. */
   async capture(tag?: number): Promise<void> {
-    if (this.previewCapture) {
-      // Snapshot BEFORE calling any asynchronous command: SHM readers reuse
-      // the displayed byte buffers on their next tick.
-      const snapshot = this.snapshotPreview();
-      return this.previewCapture.stage(snapshot);
-    }
+    if (this.previewCapture) return this.previewCapture.stage(await this.snapshotPreview());
     return this.session.call("captureShot", { tag });
   }
 
   /** Capture and save independently of the preview window's pending resources. */
   async quickSave(): Promise<string> {
-    // Copy displayed pixels in the shortcut's synchronous turn, before path IO.
-    const preview = this.previewCapture
-      ? this.snapshotPreview() : undefined;
+    // The frames on screen at the shortcut: asked for before path IO.
+    const preview = this.previewCapture ? await this.snapshotPreview() : undefined;
     const { path, commit } = await this.destination();
     const saved = await this.session.call("quickCapture", { path, preview });
     await commit();

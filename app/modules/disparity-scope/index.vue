@@ -14,13 +14,7 @@ import "@src/ui/native-controls.css";
 import { computed, ref, watch } from "vue";
 import type { Point2d, Size } from "core/Geometry";
 import { ROLE, THEME } from "@lib/camera-config";
-import { useConfigRef } from "@lib/config";
 import { useMirrorVoltRange } from "@src/components/controller-session";
-import {
-  anaglyphEyeLabel,
-  DEFAULT_ANAGLYPH_STYLE,
-  type AnaglyphStyle,
-} from "../../../docs/schema/anaglyph";
 import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { degrees, clamp } from "@lib/util";
@@ -46,6 +40,7 @@ import StateGlyph from "@src/components/StateGlyph.vue";
 import InlineSelect from "@src/components/InlineSelect.vue";
 import Drawer from "@src/components/Drawer.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
+import { useCenterView } from "@src/composables/center-view";
 import { useLocalEcho, withinPixel } from "@src/composables/liveInput";
 import SingleSelect, {
   type SingleSelectOption,
@@ -78,46 +73,17 @@ const frameC = usePipeView(() =>
 const frameR = usePipeView(() =>
   state.serials?.R ? nodeId.undistort(state.serials.R) : null,
 );
-// Center view = ONE pipe-backed StreamView over a computed pipe id (spec
-// §topology): sliced → scope-tile slice, disparity/anaglyph → the composite
-// brick (one pipe, mode retuned server-side), sgbm → the stereo heatmap.
-// Binding only the selected pipe parks the rest (consumer gate).
-const centerFrame = usePipeView(() => {
-  const c = state.serials?.C;
-  if (!c) return null;
-  switch (state.view) {
-    case "sliced":
-      return nodeId.slice(c, "scope-tile");
-    case "disparity":
-    case "anaglyph":
-      return nodeId.stereo("composite");
-    case "sgbm":
-      return nodeId.heatmap(nodeId.stereo("scope"), "view");
-    default:
-      return null;
-  }
-});
-
-// Configured anaglyph style — labels the "Anaglyph" option with the actual
-// L/R colors; live via the shared config doc, RC default until it resolves.
-const anaglyphStyle = ref<AnaglyphStyle>(DEFAULT_ANAGLYPH_STYLE);
-void useConfigRef("anaglyph_style").then((r) => {
-  anaglyphStyle.value = r.value ?? DEFAULT_ANAGLYPH_STYLE;
-  watch(r, (v) => (anaglyphStyle.value = v ?? DEFAULT_ANAGLYPH_STYLE));
+const slicedFrame = usePipeView(() =>
+  state.view === "sliced" && state.serials?.C ? nodeId.slice(state.serials.C, "scope-tile") : null,
+);
+const { picture: center, options: VIEW_OPTIONS } = useCenterView(() => state.view, {
+  sliced: () => ({ feed: slicedFrame.value }),
+  left: () => frameL.value,
+  right: () => frameR.value,
+  disparity: nodeId.stereo("scope"),
 });
 
 const voltRange = useMirrorVoltRange();
-
-// Center-view select options; the anaglyph label follows the configured style.
-const VIEW_OPTIONS = computed(
-  () =>
-    [
-      { value: "sliced", label: "Wide Angle Sliced" },
-      { value: "disparity", label: "Disparity (Left v.s. Right)" },
-      { value: "anaglyph", label: `Anaglyph (${anaglyphEyeLabel(anaglyphStyle.value)})` },
-      { value: "sgbm", label: "SGBM Disparity" },
-    ] as const,
-);
 
 // Object-tracker engine choices — bound to `state.tracker_type`; the session
 // hot-swaps on the fly and pins this back on a degraded swap (spec §tracker).
@@ -473,20 +439,18 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
     :style="{ '--p': (drawer_height ? drawer_height + 20 : 0) + 'px' }"
   >
     <div class="view">
-      <StreamView class="stream" :title="ROLE.L" :payload="frameL" :theme="THEME.L" />
+      <StreamView class="stream" :title="ROLE.L" :feed="frameL" :theme="THEME.L" />
       <PosView :pos="telemetry.volt.L" :lim="voltRange" :color="THEME.L" style="width: 100%" />
     </div>
     <div class="view">
-      <!-- Single pipe-backed center view: `centerFrame` picks the pipe per
-           `state.view` (spec §topology); the InlineSelect rides the #title slot. -->
-      <StreamView class="stream" :payload="centerFrame" :theme="THEME.C">
+      <StreamView class="stream" v-bind="center" :theme="THEME.C">
         <template #title>
           <InlineSelect v-model="state.view">
             <option v-for="o in VIEW_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
           </InlineSelect>
         </template>
       </StreamView>
-      <StreamView class="stream" :title="ROLE.C" :payload="frameC" :theme="THEME.C" @mouse="onCursor">
+      <StreamView class="stream" :title="ROLE.C" :feed="frameC" :theme="THEME.C" @mouse="onCursor">
         <!-- Target center. -->
         <circle :cx="target.x" :cy="target.y" :r="stroke * 3" :fill="THEME.C" />
         <!-- Per-eye projected pose (fovea footprint = wide size / zoom). -->
@@ -541,7 +505,7 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
       <!-- The Debugger sub-window toggle lives in the title bar (AppMeta.debugWindow). -->
     </div>
     <div class="view">
-      <StreamView class="stream" :title="ROLE.R" :payload="frameR" :theme="THEME.R" />
+      <StreamView class="stream" :title="ROLE.R" :feed="frameR" :theme="THEME.R" />
       <PosView :pos="telemetry.volt.R" :lim="voltRange" :color="THEME.R" style="width: 100%" />
     </div>
   </div>

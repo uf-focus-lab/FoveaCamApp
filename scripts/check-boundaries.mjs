@@ -17,6 +17,10 @@
 //   2. Renderer zero-core     — nothing reachable from a renderer file (every
 //      `.vue` + `app/src/**`) may RUNTIME-import `core` (the native addon).
 //      `import type` is fine (type-only erases). There are no exceptions.
+//   3. One ring reader       — of all that a renderer window or its workers
+//      reach, only the frame surface's worker may load a native module, and it
+//      loads the ring reader the preload names. Nothing there imports the
+//      orchestrator or a node builtin.
 //
 // Zero dependencies, plain Node. Exits non-zero (and prints each violation with
 // the import chain that reaches it) on any breach.
@@ -90,7 +94,8 @@ function isTypeOnly(clause) {
 
 /** Resolve an import specifier to an absolute in-repo file, or null when it is
  *  external (npm / node builtin / `core` / `vue`). */
-function resolveSpec(spec, importer) {
+function resolveSpec(specifier, importer) {
+  const spec = specifier.replace(/\?.*$/, ""); // a `?worker` import is a file too
   let base = null;
   if (spec.startsWith(".")) base = resolve(dirname(importer), spec);
   else
@@ -128,7 +133,7 @@ function resolveFile(base) {
  * specifier is a forbidden LEAF (e.g. `vue`, `core`). Returns violations as
  * `{ file, spec, chain }`.
  */
-function scan(roots, hit) {
+function scan(roots, hit, visit = () => {}) {
   const seen = new Set();
   const violations = [];
   const queue = roots.map((f) => ({ file: f, chain: [f] }));
@@ -136,6 +141,7 @@ function scan(roots, hit) {
     const { file, chain } = queue.shift();
     if (seen.has(file)) continue;
     seen.add(file);
+    visit(file, chain);
     for (const { spec, typeOnly } of extractImports(file)) {
       if (typeOnly) continue; // type-only imports erase — never cross at runtime
       if (hit(spec)) {
@@ -192,12 +198,27 @@ const coreViolations = scan(
   (spec) => (spec === "core" || spec.startsWith("core/")) && spec !== "core/types",
 );
 
+// --- gate 3: one ring reader ------------------------------------------------
+
+const RING_READER = join(APP, "lib", "surface", "surface.worker.ts");
+const loaders = [];
+const processViolations = scan(
+  // `src/viewer` also holds the viewer's utility process; its page is reached from the .vue files.
+  [...rendererRoots.filter((file) => file.endsWith(".vue")), RING_READER],
+  (spec) => spec.startsWith("@orchestrator/") || spec.startsWith("node:") || spec === "electron",
+  (file, chain) => {
+    const code = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+    if (file !== RING_READER && /\brequire\s*\(|\bprocess\.dlopen\b/.test(code)) loaders.push({ file, spec: "require()", chain });
+  },
+);
+
 // --- verdict ----------------------------------------------------------------
 
 console.log("Process-boundary gates:");
 const failed =
   report("orchestrator zero-Vue", vueViolations) |
-  report("renderer zero-core (type-only OK)", coreViolations);
+  report("renderer zero-core (type-only OK)", coreViolations) |
+  report("renderer loads nothing native but the ring reader", [...processViolations, ...loaders]);
 
 if (failed) {
   console.error("\nBoundary gate FAILED — see violations above.");

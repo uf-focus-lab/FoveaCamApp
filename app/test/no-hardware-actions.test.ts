@@ -13,13 +13,13 @@ vi.mock("@lib/orchestrator/client", async () => {
   const session = (contract: Contract) => ({
     state: reactive(structuredClone(contract.state)), telemetry: reactive(structuredClone(contract.telemetry)),
     status: reactive({ error: null, progress: null, warnings: [] }),
-    call: async () => {}, frame: () => ({ payload: ref(null) }),
+    call: async () => {}, frame: () => ({ payload: ref(null) }), view: () => ref(null),
   });
   const { controller } = await import("@lib/orchestrator/contracts");
   return {
     useSession: session, useController: () => session(controller),
     useFrames: (_: unknown, names: string[]) => Object.fromEntries(names.map(name => [name, { payload: ref(null) }])),
-    usePipeView: () => ref(null), usePipeFrame: () => ref(null), usePidOverride: () => ({ value: ref(null), overridden: ref(false), begin() {}, end() {} }),
+    usePipeView: () => ref(null), usePipeFrame: () => ref(null), usePipeSamples: () => ref(null), usePidOverride: () => ({ value: ref(null), overridden: ref(false), begin() {}, end() {} }),
     useSessionStatus: () => ({ error: null, progress: null }),
     payloadToMat: () => null, reportToTray() {}, bindField: () => ref(null), errorTray: [],
   };
@@ -28,6 +28,7 @@ vi.mock("@lib/store", async () => {
   const { reactive } = await import("vue");
   return { default: { open: async (_: string, value: object = {}) => reactive(value), read: async (_: unknown, value: unknown) => value } };
 });
+vi.mock("@lib/surface/client", () => ({ surface: { framesOf: () => undefined } }));
 vi.mock("@src/connector/use-connector", async () => {
   const { ref } = await import("vue");
   const { NO_CONNECTOR } = await import("@src/connector/model");

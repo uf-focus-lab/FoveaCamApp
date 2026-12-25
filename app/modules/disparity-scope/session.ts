@@ -18,8 +18,6 @@ import { modelledVolts, type MotionLease } from "@orchestrator/motion-node";
 import { errorLine } from "@lib/util/errors";
 import { report } from "@orchestrator/diagnostics";
 import { createTriggerSync, type PairExposureRequest } from "@orchestrator/trigger-sync";
-import { readAnaglyphStyle, subscribeAnaglyphStyle } from "@orchestrator/anaglyph-style";
-import { DEFAULT_ANAGLYPH_STYLE, type AnaglyphStyle } from "../../../docs/schema/anaglyph.js";
 import { resolveBaseline } from "@lib/calibration-data";
 import { ownGraph, type OwnedGraph } from "@orchestrator/graph";
 import { sizeOf, type TrackerType } from "@orchestrator/graph-nodes";
@@ -52,7 +50,6 @@ import {
   type VergenceControllers,
 } from "@lib/vergence/vergence";
 import { hostNowNs } from "@orchestrator/time-align";
-import type { CompositeParams } from "@orchestrator/graph-nodes";
 import type { TemplateMatchValues } from "@orchestrator/template-match-kernel";
 import {
   consumeTracker,
@@ -62,7 +59,7 @@ import {
 } from "./tracker-feed";
 import { createMatchVergence } from "@lib/vergence/match-loop";
 import { setMatchScales } from "@orchestrator/match-chain";
-import { chainOf, COMPOSITE, disparityScopeGraph, IMM, MATCH, PID_NODE, stripPipe, tilePipe, trackerNode, widePipe } from "./graph";
+import { chainOf, disparityScopeGraph, IMM, MATCH, PID_NODE, stripPipe, tilePipe, trackerNode, widePipe } from "./graph";
 import { matchStaleMsFor, pairEpochGateTrips } from "./trigger-sync";
 import {
   AutotuneRun,
@@ -127,9 +124,6 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       L: null,
       R: null,
     };
-    /** Configured anaglyph L/R color arrangement (app config `anaglyph_style`),
-     *  read at activate + watched live. Default RC until the read resolves. */
-    let anaglyphStyle: AnaglyphStyle = DEFAULT_ANAGLYPH_STYLE;
     /** Wide (C) frame dims — the crop/scale geometry base (read once on activate). */
     let wide: Size = { width: 0, height: 0 };
     /** Fovea (L/R) source frame dims — the NEEDLE scale base when the measured
@@ -242,25 +236,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       strip: matchLoop.stripRect(s.state.target),
       tile: matchLoop.tileRect(s.state.target),
       scales: matchLoop.scales(),
-      composite: compositeParamsFor(s.state.view),
     }, tracker);
-
-    /** Composite params for a center view: `disparity` → difference, else
-     *  anaglyph at the configured style. `style` always rides along — the native
-     *  `setParams` REPLACES the whole spec, so a mode-only retune would clobber it. */
-    function compositeParamsFor(view: string): CompositeParams {
-      return {
-        mode: view === "disparity" ? "difference" : "anaglyph",
-        style: anaglyphStyle,
-      };
-    }
-
-    /** Retune the composite brick from the selected view + current style. Only
-     *  the two composite views retune; `sliced`/`sgbm` leave it parked. */
-    function syncCompositeMode(view: string): void {
-      if (view === "disparity" || view === "anaglyph")
-        graph?.setParams<"composite">(COMPOSITE, compositeParamsFor(view));
-    }
 
     // --- chained tracker: arm + result feed -------------------------
 
@@ -964,10 +940,6 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
         { id: "tracker", label: "Starting tracker" },
         { id: "controller", label: "Wiring controllers" },
       ]);
-      // Every await precedes the first resource, so a cancellation never strands
-      // a half-built graph.
-      const style = await readAnaglyphStyle();
-      if (scope.cancelled) return;
       monitor.start("lease");
       const t = await openTriple(scope, s); // drains LAST
       if (!t) return; // frozen at "Leasing cameras" — honest (contention/fail)
@@ -1000,18 +972,11 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       writeTarget(lastGood);
       aimedOnce = true;
 
-      anaglyphStyle = style;
       graph = ownGraph(scope, "disparity-scope");
       scope.defer(() => {
         graph = null;
       });
       graph.apply(describe(t, null));
-      scope.defer(
-        subscribeAnaglyphStyle((style) => {
-          anaglyphStyle = style;
-          syncCompositeMode(s.state.view); // live retune iff a composite view is up
-        }, anaglyphStyle),
-      );
       monitor.done("pipeline");
 
       monitor.start("tracker");
@@ -1368,11 +1333,6 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
           // Zoom re-shapes both crops AND the tile/strip scale geometry.
           steerCrops();
           retuneScalers();
-        },
-        // `view` drives the composite brick's MODE server-side (spec §topology):
-        // disparity → difference, anaglyph → anaglyph; sliced/sgbm leave it parked.
-        view(v) {
-          syncCompositeMode(v);
         },
         kernel() {
           // Re-arm live at the current target so the template size takes effect

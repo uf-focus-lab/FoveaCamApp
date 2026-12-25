@@ -67,7 +67,7 @@ function displayed(): PreviewCaptureFrames {
 beforeEach(() => vi.clearAllMocks());
 
 describe("displayed-preview capture", () => {
-  it("copies bytes, dimensions and provenance before asynchronous work or buffer reuse", async () => {
+  it("copies bytes, dimensions and provenance of the frames it is given", async () => {
     const frames = displayed();
     const scope = effectScope();
     const session = { call: vi.fn() };
@@ -77,8 +77,9 @@ describe("displayed-preview capture", () => {
       staged = capture;
       return new Promise<void>((resolve) => { release = resolve; });
     });
-    const cap = scope.run(() => new Capture(session as never, "mirror-link", { source: () => frames, stage }))!;
+    const cap = scope.run(() => new Capture(session as never, "mirror-link", { source: async () => frames, stage }))!;
     const done = cap.capture();
+    await vi.waitFor(() => expect(stage).toHaveBeenCalled());
     new Uint8Array(frames.left!.data!).fill(0);
     frames.left!.shape[1] = 100;
     frames.left!.meta!.seq = 99;

@@ -72,9 +72,7 @@ export const disparity = defineContract({
     /** Nominal FOV(wide) / FOV(fovea) — drives the sliced-view crop, and is the
      *  match magnification FALLBACK only (spec §magnification). */
     zoom: 9.0,
-    /** Which center view the renderer SHOWS — every option is pipe-backed;
-     *  selecting a view CONNECTS its pipe (unselected producers park), the
-     *  disparity↔anaglyph flip retunes the same composite pipe (spec §topology). */
+    /** The center tile's picture. The window reads its pipes; the rest stay parked. */
     view: "sliced" as "sliced" | "disparity" | "anaglyph" | "sgbm",
     tuning: DEFAULT_TUNING,
     tracker_enabled: false as boolean,

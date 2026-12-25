@@ -91,38 +91,12 @@ export const undistortNode = (camera: Sized, params: Params<"undistort">): Node 
   ...outputOf(cameraPipeSpec(camera)),
 });
 
-export type CompositeParams = Params<"composite">;
-
-/** Independent gaze angles allow either sign of disparity. */
-export const SIGNED_DISPARITY_WINDOW = { numDisparities: 512, minDisparity: -256 };
-/** The heatmap's scale, fixed to the matcher's window: a scale per frame would
- *  follow the marker of unmatched pixels, one below the window. */
-export const SIGNED_DISPARITY_HEATMAP_RANGE = {
-  min: SIGNED_DISPARITY_WINDOW.minDisparity,
-  max: SIGNED_DISPARITY_WINDOW.minDisparity + SIGNED_DISPARITY_WINDOW.numDisparities - 1,
-};
-
 /** The disparity of `left` against `right`, in pixels of the left picture. */
 export const stereoNode = (left: string, right: string, max: FrameSize, params: Params<"stereo">): Node => ({
   kind: "stereo",
   inputs: [left, right],
   params,
   ...outputOf(frameSpec("", max.width, max.height, { pixelFormat: "Disparity32F", dtype: "F32", channels: 1, bytesPerElement: 4, max })),
-});
-
-export const heatmapNode = (source: string, max: FrameSize, params: Params<"heatmap">): Node => ({
-  kind: "heatmap",
-  inputs: [source],
-  params,
-  ...outputOf(frameSpec("", max.width, max.height, { max })),
-});
-
-/** Both pictures in one, as an anaglyph or their difference. */
-export const compositeNode = (left: string, right: string, max: FrameSize, params: Params<"composite">): Node => ({
-  kind: "composite",
-  inputs: [left, right],
-  params,
-  ...outputOf(frameSpec("", max.width, max.height, { max })),
 });
 
 /** A live crop of `source`; each frame carries its own size and origin. */

@@ -12,7 +12,7 @@ You may find the full license in project root directory.
 -->
 <script setup lang="ts">
 import { THEME } from "@lib/camera-config";
-import { useFrames, useSession, usePipeView } from "@lib/orchestrator/client";
+import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { disparity } from "./contract";
 import StreamView from "@src/components/StreamView.vue";
@@ -26,10 +26,8 @@ const frameStrip = usePipeView(() =>
   state.serials?.C ? nodeId.slice(state.serials.C, "scope-strip") : null,
 );
 // Rows 2–3: the two per-side correlation heatmaps (haystack-aligned columns).
-const { match_left: frameMatchLeft, match_right: frameMatchRight } = useFrames(
-  session,
-  ["match_left", "match_right"],
-);
+const frameMatchLeft = session.view("match_left");
+const frameMatchRight = session.view("match_right");
 </script>
 
 <template>
@@ -37,7 +35,7 @@ const { match_left: frameMatchLeft, match_right: frameMatchRight } = useFrames(
     <StreamView
       class="wide"
       title="Template Match Guide Strip"
-      :payload="frameStrip"
+      :feed="frameStrip"
       :projectable="false"
       width="100%"
     >
@@ -69,14 +67,16 @@ const { match_left: frameMatchLeft, match_right: frameMatchRight } = useFrames(
     <StreamView
       class="wide"
       title="Left Match (Red = Match, Blue = Mismatch)"
-      :payload="frameMatchLeft.payload.value"
+      :feed="frameMatchLeft"
+      :stages="{ colormap: 'blue-red' }"
       :projectable="false"
       width="100%"
     />
     <StreamView
       class="wide"
       title="Right Match (Red = Match, Blue = Mismatch)"
-      :payload="frameMatchRight.payload.value"
+      :feed="frameMatchRight"
+      :stages="{ colormap: 'blue-red' }"
       :projectable="false"
       width="100%"
     />

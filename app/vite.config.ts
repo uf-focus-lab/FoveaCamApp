@@ -49,7 +49,7 @@ const target = resolve(
 // orchestrator via vite-plugin-electron's watch → Electron restarts → the
 // reload converges with the dev restart+restore flow.)
 const isProtocolLayer = (file: string): boolean =>
-    /\/lib\/orchestrator\//.test(file) ||
+    /\/lib\/(orchestrator|surface)\//.test(file) ||
     /\/lib\/store\.ts$/.test(file) ||
     /\/contract\.ts$/.test(file);
 

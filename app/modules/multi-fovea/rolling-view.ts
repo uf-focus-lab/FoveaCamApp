@@ -108,17 +108,11 @@ export function seedBox(start: Point2d, point: Point2d, previous: Size, frame: S
   );
 }
 
-export function cropWide(mat: Mat<Uint8Array>, crop: Rect): Mat<Uint8Array> {
-  const { channels, shape } = mat;
-  const { x, y, width, height } = crop;
-  const stride = shape[1] * channels;
-  const row = width * channels;
-  const pixels = new Uint8Array(height * row);
-  for (let i = 0; i < height; i++) {
-    const start = (y + i) * stride + x * channels;
-    pixels.set(mat.subarray(start, start + row), i * row);
-  }
-  return Object.assign(pixels, { shape: [height, width], channels });
+/** The 4:3 part of the wide view a target's thumbnail shows; null when the view is too small for one. */
+export function thumbCrop(box: Rect, frame: Size): Rect | null {
+  const scale = Math.min(Math.ceil(Math.max(box.width / 4, box.height / 3, 12)),
+    Math.floor(frame.width / 4), Math.floor(frame.height / 3));
+  return scale ? centeredBox(centerOf(box), { width: scale * 4, height: scale * 3 }, frame) : null;
 }
 
 const colors = ["#54dcca", "#ffbf59", "#b8a2ff", "#ff89ac", "#77bdff", "#aedf65", "#ff8960", "#83efff"];

@@ -85,7 +85,7 @@ function toMat(H: number[]) {
         class="stream"
         :class="{ 'ui-refused': telemetry.refused.L }"
         :title="telemetry.motion_status ? ROLE.L : [ROLE.L, formatPos(telemetry.mirror?.left)].join(' | ')"
-        :payload="frameL"
+        :feed="frameL"
         :theme="THEME.L"
       >
         <template #title>
@@ -102,7 +102,7 @@ function toMat(H: number[]) {
         />
       </StreamView>
       <MarkerTargetInputs :session="session" role="L" :detected="!!telemetry.detection.L" />
-      <StreamView class="stream" title="Homography Projection" :payload="frameProjL" :theme="THEME.L">
+      <StreamView class="stream" title="Homography Projection" :feed="frameProjL" :theme="THEME.L">
         <circle
           v-for="(p, i) in telemetry.projection.L?.points ?? []"
           :key="i"
@@ -115,7 +115,7 @@ function toMat(H: number[]) {
       <Matrix v-if="telemetry.projection.L" :mat="toMat(telemetry.projection.L.H)" :round="2" />
     </div>
     <div class="view">
-      <StreamView class="stream" :title="ROLE.C" :payload="frameC" :theme="THEME.C">
+      <StreamView class="stream" :title="ROLE.C" :feed="frameC" :theme="THEME.C">
         <circle
           v-for="(p, i) in telemetry.detection.C?.points ?? []"
           :key="i"
@@ -140,7 +140,7 @@ function toMat(H: number[]) {
         class="stream"
         :class="{ 'ui-refused': telemetry.refused.R }"
         :title="telemetry.motion_status ? ROLE.R : [ROLE.R, formatPos(telemetry.mirror?.right)].join(' | ')"
-        :payload="frameR"
+        :feed="frameR"
         :theme="THEME.R"
       >
         <template #title>
@@ -157,7 +157,7 @@ function toMat(H: number[]) {
         />
       </StreamView>
       <MarkerTargetInputs :session="session" role="R" :detected="!!telemetry.detection.R" />
-      <StreamView class="stream" title="Homography Projection" :payload="frameProjR" :theme="THEME.R">
+      <StreamView class="stream" title="Homography Projection" :feed="frameProjR" :theme="THEME.R">
         <circle
           v-for="(p, i) in telemetry.projection.R?.points ?? []"
           :key="i"

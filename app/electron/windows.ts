@@ -73,6 +73,8 @@ export function createWindows(deps: WindowDeps) {
         backgroundThrottling: desc.appId !== "multi-fovea",
         nodeIntegration: false,
         contextIsolation: true,
+        // The surface worker loads the ring reader; the page itself stays without Node.
+        nodeIntegrationInWorker: spec.preload === "renderer",
         sandbox: spec.sandbox,
       },
     };

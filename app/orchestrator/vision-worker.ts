@@ -31,7 +31,6 @@ import type {
 } from "./vision-worker-protocol.js";
 import { createTemplateMatchKernel } from "./template-match-kernel.js";
 import { createTileMatchKernel } from "./tile-match-kernel.js";
-import { createDisplayKernel } from "./display-kernel.js";
 import { createRingKernel } from "./ring-kernel.js";
 import { createCheckerKernel } from "@modules/calibrate-intrinsic/vision";
 import { CheckerFrameBuffer } from "./checker-frame-buffer.js";
@@ -49,7 +48,6 @@ import type { VisionShmReader } from "./vision-shm-reader.js";
 const KERNELS: Record<string, KernelFactory> = {
   "template-match": createTemplateMatchKernel,
   "tile-match": createTileMatchKernel,
-  display: createDisplayKernel,
   checker: createCheckerKernel,
   ring: createRingKernel,
   "mirror-checker": createMirrorCheckerKernel,

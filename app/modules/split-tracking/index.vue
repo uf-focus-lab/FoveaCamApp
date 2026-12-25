@@ -190,7 +190,7 @@ const drawer_height = ref(0);
   >
     <!-- LEFT FOVEA (primary) -->
     <div class="view primary">
-      <StreamView class="stream" :title="ROLE.L" :payload="frameL" :theme="THEME.L">
+      <StreamView class="stream" :title="ROLE.L" :feed="frameL" :theme="THEME.L">
         <!-- frame-center crosshair -->
         <line :x1="L.center.x" :y1="0" :x2="L.center.x" :y2="L.size.height"
           :stroke="THEME.L" :stroke-width="L.stroke" stroke-dasharray="6 6" opacity="0.5" />
@@ -232,13 +232,13 @@ const drawer_height = ref(0);
 
     <!-- CENTER WIDE (context / secondary) -->
     <div class="view context">
-      <StreamView class="stream" :title="ROLE.C" :payload="frameC" :theme="THEME.C" />
+      <StreamView class="stream" :title="ROLE.C" :feed="frameC" :theme="THEME.C" />
       <div class="context-note">context</div>
     </div>
 
     <!-- RIGHT FOVEA (primary) -->
     <div class="view primary">
-      <StreamView class="stream" :title="ROLE.R" :payload="frameR" :theme="THEME.R">
+      <StreamView class="stream" :title="ROLE.R" :feed="frameR" :theme="THEME.R">
         <line :x1="R.center.x" :y1="0" :x2="R.center.x" :y2="R.size.height"
           :stroke="THEME.R" :stroke-width="R.stroke" stroke-dasharray="6 6" opacity="0.5" />
         <line :x1="0" :y1="R.center.y" :x2="R.size.width" :y2="R.center.y"

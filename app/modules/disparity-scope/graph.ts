@@ -1,17 +1,16 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 //
 // Disparity Scope's stream graph: the triple's pictures, the strip and tile cut
-// around the target, the match chain, the object tracker and the center tile's
-// stereo views. Nodes nobody reads stay parked.
+// around the target, the match chain, the object tracker and the foveas'
+// disparity. Nodes nobody reads stay parked.
 // spec: docs/spec/application/disparity-scope.md#topology
 
 import type { Rect } from "core/Geometry";
 import type { CalibratedTriple } from "@orchestrator/calibration";
-import type { CompositeParams } from "@orchestrator/graph-nodes";
 import type { Description } from "@orchestrator/graph";
-import { compositeNode, cropNode, heatmapNode, sizeOf, stereoNode, tripleNodes, type TrackerType } from "@orchestrator/graph-nodes";
+import { cropNode, sizeOf, stereoNode, tripleNodes, type TrackerType } from "@orchestrator/graph-nodes";
 import { matchNodeIds, matchNodes, type MatchChain, type MatchScales } from "@orchestrator/match-chain";
-import { SIGNED_DISPARITY_HEATMAP_RANGE, SIGNED_DISPARITY_WINDOW } from "@orchestrator/graph-nodes";
+import { SIGNED_DISPARITY_WINDOW } from "@lib/vergence/disparity-window";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import type { Eye } from "@lib/eyes";
 
@@ -19,7 +18,6 @@ const APP = "disparity-scope";
 export const PID_NODE = nodeId.win(APP, "pid");
 export const MATCH = matchNodeIds(APP);
 export const IMM: Record<Eye, string> = { L: nodeId.win(APP, "imm", "L"), R: nodeId.win(APP, "imm", "R") };
-export const COMPOSITE = nodeId.stereo("composite");
 const STEREO = nodeId.stereo("scope");
 const MOTION = { kind: "analysis", schema: "motion" } as const;
 
@@ -35,7 +33,6 @@ export interface ScopeAim {
   strip: Rect;
   tile: Rect;
   scales: MatchScales;
-  composite: CompositeParams;
 }
 
 /** The wide picture everything is cut from. Uncalibrated, it is the converted
@@ -55,12 +52,8 @@ export function disparityScopeGraph(triple: Triple, aim: ScopeAim, tracker: Trac
       [tilePipe(triple)]: cropNode(pictures.C, wide, aim.tile),
       ...match.nodes,
       ...(tracker && { [kcf]: { kind: tracker, inputs: [pictures.C] } }),
-      // Foveated gaze makes disparity signed, so the search window is symmetric and
-      // the colors are pinned to it: automatic bounds would lock onto the marker of
-      // unmatched pixels.
+      // Foveated gaze makes disparity signed, so the search window is symmetric.
       [STEREO]: stereoNode(pictures.L, pictures.R, fovea, SIGNED_DISPARITY_WINDOW),
-      [nodeId.heatmap(STEREO, "view")]: heatmapNode(STEREO, fovea, SIGNED_DISPARITY_HEATMAP_RANGE),
-      [COMPOSITE]: compositeNode(pictures.L, pictures.R, fovea, aim.composite),
     },
     services: {
       ...match.services,

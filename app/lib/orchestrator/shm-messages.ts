@@ -5,7 +5,7 @@
 // -------------------------------------------------------
 //
 // Renderer-safe wire contract for the SHM transfer MessagePort. Both the
-// renderer pool and the unsandboxed preload import this file so buffer
+// page's buffer pool and the surface worker import this file so buffer
 // ownership fields cannot drift between the two ends.
 
 import type { FramePayload } from "./protocol.js";
@@ -13,7 +13,6 @@ import type { ShmReadResult } from "./frame-payload.js";
 
 export const SHM_READ = "fovea:shm:read";
 export const SHM_READ_DONE = "fovea:shm:read-done";
-export const SHM_INIT = "fovea:shm:init";
 
 export type ShmReadRequest = {
   kind: typeof SHM_READ;
@@ -33,7 +32,7 @@ export type ShmReadDone = {
 // Pipe transport. A connected pipe consumer reads by segment NAME
 // with a consumer-tracked `lastSeq` (there is no per-frame descriptor, unlike
 // the SHM_READ path). One-time connect handshake, then these ride the same
-// preload MessagePort + buffer pool.
+// MessagePort + buffer pool.
 export const PIPE_READ = "fovea:pipe:read";
 export const PIPE_READ_DONE = "fovea:pipe:read-done";
 export const PIPE_RELEASE = "fovea:pipe:release";
@@ -58,8 +57,6 @@ export type PipeReadDone = {
   seq?: bigint;
   tCapture?: number;
   deviceTimestamp?: bigint;
-  /** `FrameMeta.tSensor`. */
-  tSensor?: number;
   systemTimestamp?: bigint;
   /** Producer-side convert cost (ms) for this frame, from the reader's
    *  `FrameMeta` — lets the StreamView inspector show `convertMs`
@@ -87,7 +84,7 @@ export type PipeReadDone = {
 
 // FIFO pipe read transport. The recorder/capture
 // consumer reads a SPECIFIC frame (`wantSeq = lastDelivered + 1`) through the
-// same preload MessagePort + buffer pool as PIPE_READ, but via the reader
+// same MessagePort + buffer pool as PIPE_READ, but via the reader
 // addon's `readSeqInto` (ordered, lossless-within-a-ring delivery). The DONE
 // message classifies the FIFO outcome (frame / notYet / gone+oldestSeq /
 // closed) so the consumer can drop-account a lagged ring. The latest-wins
@@ -137,19 +134,14 @@ export type PipeReadSeqDone = {
   error?: string;
 };
 
-/** The clock a window's preload and page share, in fractional ms. */
-export const pageNowMs = (): number => performance.now();
-
 /** The native reply fields shared by the latest-frame and ordered pipe reads. */
 export function pipeReadFrameFields(frame: ShmReadResult | null) {
   if (!frame) return {};
-  const ageMs = frame.meta?.ageMs;
   return {
     seq: frame.seq,
     tCapture: frame.meta?.tCapture,
     deviceTimestamp: frame.meta?.deviceTimestamp,
     systemTimestamp: frame.meta?.systemTimestamp,
-    tSensor: ageMs === undefined ? undefined : pageNowMs() - ageMs,
     convertMs: frame.meta?.convertMs,
     gen: frame.gen,
     retries: frame.retries,

@@ -195,7 +195,7 @@ const pendingWrites = usePendingWrites();
       <StreamView
         class="stream"
         title="Preview"
-        :payload="preview"
+        :feed="preview"
         height="min(60vh, 80vw)"
         :footnote="`Detector @ ${telemetry.detectRate.toFixed(1)} Hz`"
       >

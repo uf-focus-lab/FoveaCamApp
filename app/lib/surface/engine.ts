@@ -1,0 +1,301 @@
+// Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+//
+// The surface worker's loop: each animation frame it reads the newest frame of
+// every open ring once and draws the views whose picture or stages changed.
+// spec: docs/spec/orchestration/frame-surface.md#loop
+
+import type { FrameMeta } from "@lib/orchestrator/protocol.js";
+import { rateOf } from "@lib/util/frame-rate.js";
+import type { FromSurface, RingSpec, SourceStats, ToSurface } from "./protocol.js";
+import type { Renderer, Slot } from "./renderer.js";
+import { isClosed, type ReaderAddon, type ReaderHandle } from "./ring-reader.js";
+import { CHANNELS, type Picture, type PictureFormat, type Stages } from "./stages.js";
+
+/** Failed reads in a row before the window is told, once. */
+const FAILING_READS = 10;
+const STATS_MS = 500;
+/** A context lost for longer is replaced by the 2D renderer. */
+const CONTEXT_GRACE_MS = 2000;
+const RATE_FRAMES = 13;
+/** One slow reading is a busy worker; this many in a row are a slower display. */
+const SLOWER_READINGS = 10;
+const SMOOTHING = 0.8;
+
+type Reads = { handle: ReaderHandle; spec: RingSpec; back: ArrayBuffer; failed: number };
+type Source = {
+  slot: Slot;
+  ring?: Reads;
+  front?: ArrayBuffer;
+  picture?: Picture;
+  meta: FrameMeta;
+  seq: bigint;
+  /** On this worker's clock. */
+  sensorAt?: number;
+  readAt: number;
+  capturedAt?: number;
+  frames: number;
+  periodMs?: number;
+  sourcePeriodMs?: number;
+  coalesce: number;
+  ageMs?: number;
+  gen: number;
+  retries: number;
+};
+type View = {
+  canvas: OffscreenCanvas;
+  output: ImageBitmapRenderingContext;
+  width: number;
+  height: number;
+  source?: number;
+  other: number | null;
+  stages: Stages;
+  dirty: boolean;
+};
+
+export interface SurfaceHost {
+  post(message: FromSurface, transfer?: Transferable[]): void;
+  reader(): ReaderAddon | null;
+  webgl(events: { lost(): void; restored(): void }): Renderer | null;
+  cpu(): Renderer;
+  now(): number;
+  requestFrame(run: (at: number) => void): void;
+}
+
+const smooth = (previous: number | undefined, value: number) =>
+  previous === undefined ? value : previous * SMOOTHING + value * (1 - SMOOTHING);
+
+function pictureOn(data: ArrayBuffer, width: number, height: number, format: PictureFormat): Picture {
+  const values = width * height * CHANNELS[format];
+  return { data: format === "f32" ? new Float32Array(data, 0, values) : new Uint8Array(data, 0, values), width, height, format };
+}
+
+export class SurfaceEngine {
+  private readonly sources = new Map<number, Source>();
+  private readonly views = new Map<number, View>();
+  private renderer: Renderer;
+  private scheduled = false;
+  private times: number[] = [];
+  private hz = 0;
+  private slower = 0;
+  private lostTimer?: ReturnType<typeof setTimeout>;
+
+  constructor(private readonly host: SurfaceHost) {
+    this.renderer = this.webgl() ?? this.fallBack("WebGL2 is not available");
+    if (this.renderer.name === "webgl2") host.post({ t: "renderer", name: "webgl2" });
+    this.schedule();
+    setInterval(() => this.report(), STATS_MS);
+  }
+
+  private webgl(): Renderer | null {
+    try {
+      return this.host.webgl({
+        lost: () => {
+          this.lostTimer ??= setTimeout(() => {
+            this.renderer = this.fallBack("The WebGL2 context was lost");
+            this.refill();
+          }, CONTEXT_GRACE_MS);
+        },
+        restored: () => {
+          if (this.renderer.name !== "webgl2") return;
+          clearTimeout(this.lostTimer);
+          this.lostTimer = undefined;
+          this.refill();
+        },
+      });
+    } catch (error) {
+      console.error("surface: WebGL2 failed", error);
+      return null;
+    }
+  }
+
+  private fallBack(reason: string): Renderer {
+    this.host.post({ t: "renderer", name: "2d", reason });
+    return this.host.cpu();
+  }
+
+  private refill(): void {
+    for (const { slot, picture } of this.sources.values()) if (picture) this.renderer.upload(slot, picture);
+    for (const view of this.views.values()) view.dirty = true;
+    this.schedule();
+  }
+
+  handle(message: ToSurface): void {
+    switch (message.t) {
+      case "ring":
+        return this.open(message.source, message.ring);
+      case "pixels": {
+        const { data, width, height, format } = message.pixels;
+        const source = this.sources.get(message.source) ?? this.add(message.source);
+        source.front = data;
+        this.take(message.source, source, pictureOn(data, width, height, format));
+        return this.schedule();
+      }
+      case "close": {
+        const source = this.sources.get(message.source);
+        if (!source) return;
+        this.closeRing(source);
+        this.renderer.release(source.slot);
+        return void this.sources.delete(message.source);
+      }
+      case "view": {
+        const { canvas } = message;
+        const output = canvas.getContext("bitmaprenderer")!;
+        return void this.views.set(message.view, { canvas, output, width: 0, height: 0, other: null, stages: {}, dirty: false });
+      }
+      case "size":
+        return this.edit(message.view, { width: message.width, height: message.height });
+      case "show":
+        return this.edit(message.view, { source: message.source, other: message.other, stages: message.stages });
+      case "unview":
+        return void this.views.delete(message.view);
+      case "snapshot": {
+        const source = this.sources.get(message.source);
+        const { picture } = source ?? {};
+        if (!source || !picture) return this.host.post({ t: "snapshot", id: message.id, snapshot: null });
+        const { width, height, format } = picture;
+        const { buffer, byteOffset, byteLength } = picture.data;
+        const data = (buffer as ArrayBuffer).slice(byteOffset, byteOffset + byteLength);
+        return this.host.post({ t: "snapshot", id: message.id, snapshot: { data, width, height, format, meta: source.meta } }, [data]);
+      }
+    }
+  }
+
+  private edit(id: number, change: Partial<View>): void {
+    const view = this.views.get(id);
+    if (!view) return;
+    Object.assign(view, change, { dirty: true });
+    this.schedule();
+  }
+
+  private add(id: number): Source {
+    const source: Source = { slot: {}, meta: {}, seq: 0n, readAt: this.host.now(), frames: 0, coalesce: 1, gen: 0, retries: 0 };
+    this.sources.set(id, source);
+    return source;
+  }
+
+  private open(id: number, spec: RingSpec): void {
+    const reader = this.host.reader();
+    const source = this.add(id);
+    try {
+      if (!reader) throw new Error("this window has no ring reader");
+      source.ring = { handle: reader.open(spec.shmName), spec, back: new ArrayBuffer(spec.bytes), failed: 0 };
+      source.front = new ArrayBuffer(spec.bytes);
+    } catch (error) {
+      return this.host.post({ t: "failing", source: id, reads: 1, error: String(error) });
+    }
+    this.schedule();
+  }
+
+  private closeRing(source: Source): void {
+    if (source.ring) this.host.reader()?.close(source.ring.handle);
+    source.ring = undefined;
+  }
+
+  /** `source` now shows `picture`. */
+  private take(id: number, source: Source, picture: Picture): void {
+    const { width, height } = source.picture ?? {};
+    const now = this.host.now();
+    if (source.frames++) source.periodMs = smooth(source.periodMs, now - source.readAt);
+    source.picture = picture;
+    source.readAt = now;
+    this.renderer.upload(source.slot, picture);
+    for (const view of this.views.values()) if (view.source === id || view.other === id) view.dirty = true;
+    if (width !== picture.width || height !== picture.height)
+      this.host.post({ t: "frame", source: id, width: picture.width, height: picture.height });
+  }
+
+  private poll(id: number, source: Source, ring: Reads): void {
+    let read;
+    try {
+      read = this.host.reader()!.readInto(ring.handle, ring.back, source.seq);
+      ring.failed = 0;
+    } catch (error) {
+      if (++ring.failed === FAILING_READS) this.host.post({ t: "failing", source: id, reads: ring.failed, error: String(error) });
+      return;
+    }
+    if (!read) return;
+    if (isClosed(read)) {
+      this.closeRing(source);
+      return this.host.post({ t: "closed", source: id });
+    }
+    [ring.back, source.front] = [source.front!, ring.back];
+    const { ageMs, ...meta } = read.meta ?? {};
+    const now = this.host.now();
+    const published = source.seq ? Number(read.seq - source.seq) : 0;
+    if (published > 0) {
+      source.coalesce = smooth(source.coalesce, published);
+      if (meta.tCapture !== undefined && source.capturedAt !== undefined)
+        source.sourcePeriodMs = smooth(source.sourcePeriodMs, (meta.tCapture - source.capturedAt) / published);
+    }
+    source.capturedAt = meta.tCapture;
+    source.sensorAt = ageMs === undefined ? undefined : now - ageMs;
+    source.seq = read.seq;
+    source.gen = read.gen;
+    source.retries = read.retries;
+    source.meta = { ...meta, seq: Number(read.seq) };
+    const { spec } = ring;
+    this.take(id, source, pictureOn(source.front, read.width ?? spec.width, read.height ?? spec.height, spec.format));
+  }
+
+  private draw(view: View): void {
+    const a = view.source === undefined ? undefined : this.sources.get(view.source);
+    if (!a?.picture || !view.width || !view.height) return;
+    const b = view.other === null ? undefined : this.sources.get(view.other);
+    // Two pictures show together or not at all.
+    if (view.other !== null && !b?.picture) return;
+    const bitmap = this.renderer.draw(a.slot, b?.slot ?? null, view.stages, view.width, view.height);
+    if (!bitmap) return;
+    if (view.canvas.width !== view.width) view.canvas.width = view.width;
+    if (view.canvas.height !== view.height) view.canvas.height = view.height;
+    view.output.transferFromImageBitmap(bitmap);
+    view.dirty = false;
+    if (a.sensorAt !== undefined) a.ageMs = smooth(a.ageMs, this.host.now() - a.sensorAt);
+  }
+
+  private schedule(): void {
+    if (this.scheduled) return;
+    this.scheduled = true;
+    this.host.requestFrame((at) => {
+      this.scheduled = false;
+      this.tick(at);
+    });
+  }
+
+  private tick(at: number): void {
+    let reading = false;
+    for (const [id, source] of this.sources) {
+      if (!source.ring) continue;
+      reading = true;
+      this.poll(id, source, source.ring);
+    }
+    for (const view of this.views.values()) if (view.dirty) this.draw(view);
+    this.measure(at);
+    if (reading || !this.hz) this.schedule();
+    else this.times = [];
+  }
+
+  private measure(at: number): void {
+    this.times.push(at);
+    if (this.times.length < RATE_FRAMES) return;
+    const hz = rateOf(this.times);
+    this.times = [];
+    if (!hz || Math.abs(hz - this.hz) <= 1) return void (this.slower = 0);
+    if (hz < this.hz && ++this.slower < SLOWER_READINGS) return;
+    this.slower = 0;
+    this.host.post({ t: "rate", hz: (this.hz = hz) });
+  }
+
+  private report(): void {
+    if (!this.sources.size) return;
+    const now = this.host.now();
+    const sources: Record<number, SourceStats> = {};
+    const rate = (periodMs?: number) => (periodMs && periodMs > 0 ? 1000 / periodMs : 0);
+    for (const [id, s] of this.sources)
+      if (s.picture)
+        sources[id] = {
+          frames: s.frames, seq: Number(s.seq), hz: rate(s.periodMs), sourceHz: rate(s.sourcePeriodMs), coalesce: s.coalesce,
+          convertMs: s.meta.convertMs, ageMs: s.ageMs, gen: s.gen, retries: s.retries, bytes: s.picture.data.byteLength, idleMs: now - s.readAt,
+        };
+    this.host.post({ t: "stats", sources });
+  }
+}

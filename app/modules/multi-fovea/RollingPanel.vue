@@ -3,7 +3,8 @@
 import { computed, nextTick, ref, shallowRef, toRefs, watch, watchEffect } from "vue";
 import type { TrackingKernel } from "core/Tracker";
 import type { Point2d, Rect } from "core/Geometry";
-import { payloadToMat, type Session, type StreamPayload } from "@lib/orchestrator/client";
+import { payloadToMat, usePipeSamples, type FrameFeed, type Session } from "@lib/orchestrator/client";
+import { surface } from "@lib/surface/client";
 import { deepEqual } from "@lib/store-patch";
 import UiButton from "@src/ui/UiButton.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
@@ -41,12 +42,12 @@ import type { TargetDefinition } from "./planner/targets";
 import { assignment, isAutoMono, setAssignment, setAutoMono, type Assignment } from "./target-assignment";
 import { assignMonoEyes } from "./planner/mono";
 
-const props = defineProps<{ session: Session<MultiFoveaContract>; center?: StreamPayload | null }>();
+const props = defineProps<{ session: Session<MultiFoveaContract>; center?: FrameFeed | null }>();
 const targets = defineModel<TargetDefinition[]>({ required: true });
 const { state, telemetry } = props.session;
 const status = steadyFields(() => telemetry.rolling);
 const running = computed(() => status.phase === "running");
-const wideStalled = useStalled(() => running.value, () => props.center);
+const wideStalled = useStalled(() => running.value, () => surface.framesOf(props.center));
 const exposuresStalled = useStalled(() => running.value && targets.value.some(t => t.enabled), () => lastOk(status.exposures));
 const cameraFaults = computed(() => streamFaultLines(telemetry.streamFaults).map(f => f.title));
 const stalls = computed(() => [wideStalled.value && "No wide frames", exposuresStalled.value && "No exposures"].filter(s => s !== false));
@@ -193,7 +194,15 @@ function select(id: string | null) {
   nextTick(() => list.value?.querySelector(".selected")?.scrollIntoView({ block: "nearest", inline: "nearest" }));
 }
 const gallery = useGallery(() => rows.value, () => selectedId.value, select);
-const frames = useTargetFrames(props.session, undefined, () => drag.value ? selectedId.value : null, () => props.center);
+/** Something in this window measures the wide view's pixels. */
+const measuring = computed(() => running.value && telemetry.ready && (autoSelect.value ||
+  status.targets.some(t => t.enabled && t.autoVergence && t.program.kind === "object") ||
+  targets.value.some(t => t.enabled && t.location.kind === "fixed" && t.program.kind === "strip" && t.program.autoAxis)));
+const samples = usePipeSamples(() => {
+  const source = props.center?.source;
+  return measuring.value && source?.kind === "pipe" ? source.id : null;
+});
+const frames = useTargetFrames(props.session, undefined, () => drag.value ? selectedId.value : null, () => samples.value);
 const foveas = computed(() => {
   const t = current.value;
   if (!t?.enabled || !running.value) return [];
@@ -217,7 +226,7 @@ watch(autoSelect, enabled => {
 });
 const detectorActive = () => autoSelect.value && running.value && telemetry.ready;
 watch(detectorActive, () => selector.resetBindings(), { flush: "sync" });
-useAutoDetection(detectorActive, () => region.value ? props.center : null, found => {
+useAutoDetection(detectorActive, () => region.value ? samples.value : null, found => {
   if (!region.value) return;
   selector.update(targets.value, found, {
     frame: frame.value, field: region.value, tracks: status.tracks,
@@ -234,7 +243,7 @@ let orientations = new WeakMap<TargetDefinition, FixedStripOrientation>();
 watch(running, () => { orientations = new WeakMap(); }, { flush: "sync" });
 watch(drag, patch => { if (patch && current.value) orientations.delete(current.value); }, { flush: "sync" });
 let lastAxisSample = 0;
-watch(() => props.center, payload => {
+watch(samples, payload => {
   const now = performance.now();
   const field = region.value;
   if (!running.value || !field || !payload || now - lastAxisSample < 90) return;
@@ -328,7 +337,7 @@ async function reseed() {
   <section class="ui-controls native-controls desk">
     <div ref="scene" class="scene" :style="{ '--frame-ratio': frameRatio }">
       <div class="stage">
-        <RollingWide :payload="center" :faults="telemetry.streamFaults" :frame="frame" :region="region" :steering-eyes="steeringEyes" :marks="marks" :selected="selected"
+        <RollingWide :feed="center" :faults="telemetry.streamFaults" :frame="frame" :region="region" :steering-eyes="steeringEyes" :marks="marks" :selected="selected"
           :paths="overlay" :hovered="hover?.id" :can-add="canAdd" @select="select" @place="place" @drag="drag = $event">
           <template #header>
             <UiButton icon="gallery" aria-label="Target gallery" title="Open target gallery" class="gallery" @click="gallery.open()" />
@@ -371,7 +380,7 @@ async function reseed() {
               :aria-label="['Target ' + row.number, tileMarks[i]?.title].filter(Boolean).join(' · ')"
               :title="tileMarks[i]?.title"
               @click="select(row.id === selectedId ? null : row.id)">
-              <TargetThumb :payload="center" :box="marks[i].box" />
+              <TargetThumb :feed="center" :box="marks[i].box" />
               <b class="target-id">#{{ row.number }}<StateGlyph :class="{ hidden: !tileMarks[i] }" :state="tileMarks[i]?.state ?? 'warning'"
                 :size="11" :title="tileMarks[i]?.title" /></b>
               <span class="summary">

@@ -15,8 +15,6 @@ const h = vi.hoisted(() => ({
   triple: null as unknown,
   loads: 0,
   pending: null as null | (() => void),
-  style: null as null | ((style: string) => void),
-  worker: null as null | { pipes: { role: string; shmName: string; width: number }[] },
   expose: null as null | ((request: unknown) => () => void),
   poseReady: null as null | (() => boolean),
 }));
@@ -40,13 +38,6 @@ vi.mock("@orchestrator/trigger-sync", () => ({
   },
 }));
 vi.mock("@orchestrator/store-hub", () => ({ read: async (_p: unknown, fallback: unknown) => fallback }));
-vi.mock("@orchestrator/anaglyph-style", () => ({
-  readAnaglyphStyle: async () => "RC",
-  subscribeAnaglyphStyle: (listener: (style: string) => void) => ((h.style = listener), () => {}),
-}));
-vi.mock("@orchestrator/vision-worker-host", () => ({
-  createVisionWorker: (options: never) => ((h.worker = options), { sendParams: () => {}, terminate: () => {} }),
-}));
 vi.mock("@orchestrator/capture-helper", () => ({
   createCaptureHelper: () => ({ build: () => {}, stop: async () => {}, activeCapture: Promise.resolve() }),
 }));
@@ -61,7 +52,6 @@ vi.mock("@lib/stereo", () => ({
 }));
 
 import { graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
-import { DISPLAY } from "@modules/manual-control/graph";
 import manualControlSession from "@modules/manual-control/session";
 
 let node: MotionNode;
@@ -265,45 +255,22 @@ describe("manual-control actuation", () => {
 describe("manual-control graph", () => {
   const inputs = (id: string) => graphReport().find((row) => row.id === id)?.inputs.map(({ from }) => from);
 
-  it("feeds the stereo views from the warped foveas and the worker from the calibrated center", async () => {
-    setup({ calibration: { sensor_size: { width: 16, height: 16 } }, position: () => [{ x: 0, y: 0 }], angular: () => [{ x: 0, y: 0 }] });
+  it("matches the warped foveas, and opens on the frame's middle", async () => {
+    const { telemetry } = setup({ calibration: { sensor_size: { width: 16, height: 16 } }, position: () => [{ x: 8, y: 8 }], angular: () => [{ x: 0, y: 0 }] });
     await ready();
     expect(inputs("stereo/manual")).toEqual(["camera/L/undistort", "camera/R/undistort"]);
-    expect(inputs("stereo/manual-composite")).toEqual(["camera/L/undistort", "camera/R/undistort"]);
-    expect(inputs(DISPLAY)).toEqual(["camera/L/convert", "camera/C/undistort", "camera/R/convert"]);
-    expect(h.worker!.pipes.map(({ role, shmName }) => [role, shmName.split("#")[0]])).toEqual([
-      ["L", "camera/L/convert"], ["C", "camera/C/undistort"], ["R", "camera/R/convert"],
-    ]);
+    expect(telemetry).toMatchObject({ size: { width: 16, height: 16 }, target: { x: 8, y: 8 } });
   });
 
-  it("uses the plain pictures without a center calibration", async () => {
+  it("matches the plain pictures without a center calibration", async () => {
     setup();
     await ready();
     expect(inputs("stereo/manual")).toEqual(["camera/L/convert", "camera/R/convert"]);
-    expect(inputs(DISPLAY)).toEqual(["camera/L/convert", "camera/C/convert", "camera/R/convert"]);
   });
 
-  it("runs only what the display worker reads, at the rate of the window's display", async () => {
-    const { set } = setup();
+  it("runs nothing until a window reads it", async () => {
+    setup();
     await ready();
-    const read = () => declared().flatMap(({ id, pipe, epoch }) => (pipe?.readers.length ? [[id, pipe.readers, epoch]] : []));
-    const at = (maxHz: number) => ["L", "C", "R"].map((role) => [`camera/${role}/convert`, [{ by: DISPLAY, maxHz }], expect.any(Number)]);
-    const before = read();
-    expect(before).toEqual(at(60));
-    set("display_hz", 120);
-    await flush();
-    expect(read()).toEqual(at(120));
-    expect(read().map(([, , epoch]) => epoch)).toEqual(before.map(([, , epoch]) => epoch));
-  });
-
-  it("a view or style change keeps every node", async () => {
-    const { set } = setup();
-    await ready();
-    const epochs = () => declared().map(({ id, epoch }) => [id, epoch]);
-    const before = epochs();
-    set("view", "disparity");
-    h.style!("RB");
-    await flush();
-    expect(epochs()).toEqual(before);
+    expect(declared().flatMap(({ pipe }) => pipe?.readers ?? [])).toEqual([]);
   });
 });

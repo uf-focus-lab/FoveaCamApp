@@ -46,6 +46,9 @@ import {
   type StateWrite,
   type TelemetryOf,
 } from "./protocol.js";
+import { surface, type FrameFeed } from "@lib/surface/client.js";
+import type { RingSpec } from "@lib/surface/protocol.js";
+import type { PictureFormat } from "@lib/surface/stages.js";
 import { useDisplayRate } from "./display-rate.js";
 import { createShmClient } from "./shm-client.js";
 import { pipes, type PipeHandle } from "./pipe-contract.js";
@@ -82,11 +85,11 @@ export function payloadToMat(p: FramePayload | null): Mat<Uint8Array> | null {
 }
 
 // Renderer SHM transfer pool — the ping-pong buffer pool, port handshake,
-// timeout, and message protocol with the preload live in their own module.
+// timeout, and message protocol with the surface worker live in their own module.
 // Module-scope singleton: one pool per renderer window (the display path calls
 // `shm.read()` in the frame flush and `shm.release()` when a materialized
 // frame is displaced).
-const shm = createShmClient();
+const shm = createShmClient(() => surface.readPort());
 
 /** Observe-only snapshot of the renderer SHM transfer pool: read
  *  outcomes (ok/null/timeout/error), buffer pool alloc/reuse, in-flight
@@ -363,7 +366,7 @@ export async function dumpPerfSnapshot(): Promise<string> {
   return file;
 }
 
-/** What the renderer DISPLAYS: the wire `FramePayload` plus the stream address,
+/** A frame with its pixels on this thread: the wire `FramePayload` plus the stream address,
  *  stamped CLIENT-SIDE at the two ref chokepoints (`useSession().frame()`,
  *  `usePipeFrame()`). The wire types stay transport-only; `source` never
  *  crosses a process boundary. Carrying the address on the displayed payload is what
@@ -376,6 +379,8 @@ export type StreamPayload = FramePayload & { source?: PaneSource };
 export type FrameRef = {
   payload: Readonly<Ref<StreamPayload | null>>;
 };
+
+export type { FrameFeed };
 
 export type Session<C extends Contract> = {
   /** Reactive, mutable — read/write as plain properties (`state.foo`). Writing
@@ -392,6 +397,9 @@ export type Session<C extends Contract> = {
   // `string & {}` keeps autocomplete for the contract's static frame names while
   // still allowing dynamic channels (e.g. one per camera serial).
   frame(name: FrameOf<C> | (string & {})): FrameRef;
+  /** The same channel for `StreamView`: the window's frame surface reads and
+   *  draws it, and no pixel reaches this thread. */
+  view(name: FrameOf<C> | (string & {})): Readonly<Ref<FrameFeed | null>>;
   call<K extends keyof CommandsOf<C>>(
     name: K,
     arg: CommandsOf<C>[K]["arg"],
@@ -421,66 +429,118 @@ const pipeReaderIO: PipeReaderIO = {
   releaseBuffer: (buffer) => shm.releaseBuffer(buffer),
 };
 
-/** `usePipeFrame` for a picture on screen: frames past the display's rate are
- *  shed before they are rendered. Never feed a decision from it. */
-export function usePipeView(
-  pipeId: MaybeRefOrGetter<string | null | undefined>,
-): Readonly<Ref<StreamPayload | null>> {
-  return bindPipe(pipeId, useDisplayRate());
+/** Follows a connected pipe: `show(null)` once its producer has closed the ring. */
+type PipeFollower<T> = (
+  handle: PipeHandle,
+  address: PaneSource,
+  show: (value: T | null) => void,
+  failing: (reads: number, error: unknown) => void,
+) => { stop(): void };
+
+const followPixels: PipeFollower<StreamPayload> = (handle, address, show, failing) => {
+  const consumer = createPipeConsumer(
+    handle,
+    pipeReaderIO,
+    (payload) => show(payload && Object.assign(payload, { source: address })),
+    ({ consecutive, error }) => failing(consecutive, error),
+  );
+  consumer.start();
+  return consumer;
+};
+
+const PICTURES: Partial<Record<string, PictureFormat>> = { "U8x1": "gray8", "U8x3": "rgb8", "U8x4": "rgba8", "F32x1": "f32" };
+
+/** A ring the window's frame surface reads and draws; the page learns its frame size only. */
+function openFeed(
+  ring: Omit<RingSpec, "format">,
+  { dtype = "U8", channels }: { dtype?: string; channels: number },
+  source: PaneSource,
+  show: (feed: FrameFeed | null) => void,
+  failing: (reads: number, error: unknown) => void,
+) {
+  const format = PICTURES[`${dtype}x${channels}`];
+  if (!format) {
+    failing(1, new Error(`${dtype} frames of ${channels} channels cannot be shown`));
+    return { stop() {} };
+  }
+  const opened = surface.openRing({ ...ring, format }, {
+    frame: (width, height) => show({ source, ring: opened.source, shape: [height, width], channels }),
+    closed: () => show(null),
+    failing,
+  });
+  return { stop: opened.close };
 }
 
-/**
- * Bind a reactive `FramePayload` ref to an advertised SHM pipe, asking for
- * every frame — the renderer's
- * replacement for `session.frame()` on the raw-camera preview surfaces.
- * Discovers the pipe from the `pipes` session's reactive `state.pipes`,
- * `connectPipe`s once for a `PipeHandle`, streams frames via
- * `createPipeConsumer` (pixels ride the shared segment, never the Channel),
- * RECONNECTS on an epoch bump (reuse-safe id), and CLEARS on
- * un-advertise / CLOSED. `pipeId` may be static or a ref/getter (e.g. the
- * currently-selected `camera:<serial>`); pass null to bind nothing. Returns a
- * readonly ref for `StreamView :payload`; each displayed payload carries its
- * client-stamped `{kind:"pipe"}` address, so the bound view is projectable
- * implicitly.
- */
+const followFeed: PipeFollower<FrameFeed> = ({ shmName, spec }, address, show, failing) =>
+  openFeed({ shmName, bytes: spec.maxBytes ?? spec.bytesPerFrame, width: spec.width, height: spec.height }, spec, address, show, failing);
+
+/** A pipe's picture for `StreamView`: drawn by the window's frame surface at the
+ *  display's rate, without a pixel on this thread. Null until its first frame. */
+export function usePipeView(
+  pipeId: MaybeRefOrGetter<string | null | undefined>,
+): Readonly<Ref<FrameFeed | null>> {
+  return bindPipe(pipeId, followFeed, useDisplayRate());
+}
+
+/** Every frame of a pipe with its pixels, for a measurement made in this window.
+ *  Costs this thread a frame's work each time; pass null while nothing measures. */
 export function usePipeFrame(
   pipeId: MaybeRefOrGetter<string | null | undefined>,
 ): Readonly<Ref<StreamPayload | null>> {
-  return bindPipe(pipeId);
+  return bindPipe(pipeId, followPixels);
 }
 
-function bindPipe(
+/** `usePipeFrame` at the display's rate, for a measurement that samples. */
+export function usePipeSamples(
   pipeId: MaybeRefOrGetter<string | null | undefined>,
-  rate?: Readonly<Ref<number | undefined>>,
 ): Readonly<Ref<StreamPayload | null>> {
+  return bindPipe(pipeId, followPixels, useDisplayRate());
+}
+
+/** How long a replaced or closed pipe's last value stands in for its successor's first. */
+const SUCCESSOR_MS = 1000;
+
+/**
+ * Follow an advertised pipe: discovered in the `pipes` session's state, connected
+ * at `rate`, connected anew when its epoch changes, and null once it is gone. A
+ * replaced pipe shows its last value until its successor has one.
+ */
+function bindPipe<T>(
+  pipeId: MaybeRefOrGetter<string | null | undefined>,
+  follow: PipeFollower<T>,
+  rate?: Readonly<Ref<number | undefined>>,
+): Readonly<Ref<T | null>> {
   const session = useSession(pipes, "pipes");
-  const frame = shallowRef<StreamPayload | null>(null);
-  let consumer: PipeConsumer | null = null;
-  let boundId: string | null = null;
-  let boundEpoch: number | null = null;
-  let connected: { handle: PipeHandle; maxHz?: number } | null = null;
-  let generation = 0;
+  const value = shallowRef<T | null>(null);
+  type Held = { handle: PipeHandle; maxHz?: number };
+  type Bound = { id: string; epoch: number; held?: Held; stop?: () => void; over?: boolean; grace?: ReturnType<typeof setTimeout> };
+  let bound: Bound | null = null;
+  /** Still shown while `bound`, its successor, has nothing yet. */
+  let previous: Bound | null = null;
 
   // `session.call` routes a failed disconnect (a dead channel) to the error
   // tray; the epoch keeps a late release off a re-advertised successor.
-  const release = ({ handle, maxHz }: { handle: PipeHandle; maxHz?: number }) =>
+  const release = ({ handle, maxHz }: Held) =>
     void session.call("disconnectPipe", { pipeId: handle.pipeId, epoch: handle.epoch, maxHz });
 
-  function teardown(): void {
-    generation++;
-    consumer?.stop();
-    consumer = null;
-    if (connected) release(connected);
-    connected = null;
-    boundId = null;
-    boundEpoch = null;
-    frame.value = null;
+  function end(b: Bound | null): void {
+    if (!b || b.over) return;
+    b.over = true;
+    clearTimeout(b.grace);
+    b.stop?.();
+    if (b.held) release(b.held);
+  }
+
+  function clear(): void {
+    end(previous);
+    end(bound);
+    previous = bound = null;
+    value.value = null;
   }
 
   async function bind(id: string, epoch: number): Promise<void> {
-    const gen = generation;
-    boundId = id;
-    boundEpoch = epoch;
+    const b: Bound = { id, epoch };
+    bound = b;
     const maxHz = rate?.value;
     let handle: PipeHandle;
     try {
@@ -488,45 +548,35 @@ function bindPipe(
     } catch {
       return; // pipe vanished between discovery and connect — the watch retries
     }
-    if (generation !== gen) {
-      release({ handle, maxHz });
-      return;
-    }
-    connected = { handle, maxHz };
-    // Client-side stamp: one address object per bind, applied to every
-    // displayed payload so `StreamView` derives projectability implicitly.
-    const address: PaneSource = { kind: "pipe", id };
-    consumer = createPipeConsumer(
+    if (b.over) return release({ handle, maxHz });
+    b.held = { handle, maxHz };
+    b.stop = follow(
       handle,
-      pipeReaderIO,
-      (p) => {
-        const stamped: StreamPayload | null = p;
-        if (stamped) stamped.source = address;
-        frame.value = stamped; // p === null on CLOSED → clears the display
+      { kind: "pipe", id },
+      (next) => {
+        if (b.over) return;
+        if (next === null) {
+          b.grace ??= setTimeout(() => { if (bound === b) value.value = null; }, SUCCESSOR_MS);
+          return;
+        }
+        value.value = next;
+        end(previous);
+        previous = null;
       },
-      // After a streak of failed reads (a dead/stalled pipe), surface once to
-      // the tray.
-      ({ consecutive, error }) =>
-        reportToTray(
-          "pipe",
-          `${id}: ${consecutive} consecutive read failures — ${errMessage(error)}`,
-        ),
-    );
-    consumer.start();
+      (reads, error) => reportToTray("pipe", `${id}: ${reads} consecutive read failures — ${errMessage(error)}`),
+    ).stop;
   }
 
   // Connect at the new rate before leaving the old one, so the producer never parks.
   async function changeRate(maxHz: number): Promise<void> {
-    const gen = generation;
-    const previous = connected;
-    if (!previous || previous.maxHz === maxHz) return;
-    const handle = await session
-      .call("connectPipe", { pipeId: previous.handle.pipeId, maxHz })
-      .catch(() => null);
+    const b = bound;
+    const held = b?.held;
+    if (!b || !held || held.maxHz === maxHz) return;
+    const handle = await session.call("connectPipe", { pipeId: b.id, maxHz }).catch(() => null);
     if (!handle) return;
-    if (generation !== gen || handle.epoch !== previous.handle.epoch) return release({ handle, maxHz });
-    connected = { handle, maxHz };
-    release(previous);
+    if (b.over || handle.epoch !== held.handle.epoch) return release({ handle, maxHz });
+    b.held = { handle, maxHz };
+    release(held);
   }
   if (rate) watch(rate, (maxHz) => void (maxHz && changeRate(maxHz)));
 
@@ -540,22 +590,30 @@ function bindPipe(
       return id && advert ? `${id}#${advert.epoch}` : null;
     },
     (key) => {
-      if (!key) {
-        if (boundId) teardown();
-        return;
-      }
+      if (!key) return clear();
       const hash = key.lastIndexOf("#");
       const id = key.slice(0, hash);
       const epoch = Number(key.slice(hash + 1));
-      if (boundId === id && boundEpoch === epoch) return; // already bound
-      if (boundId) teardown();
+      if (bound?.id === id && bound.epoch === epoch) return; // already bound
+      if (bound?.id === id && value.value) {
+        if (previous) end(bound);
+        else {
+          const replaced = (previous = bound);
+          clearTimeout(replaced.grace);
+          replaced.grace = setTimeout(() => {
+            end(replaced);
+            previous = null;
+            value.value = null;
+          }, SUCCESSOR_MS);
+        }
+      } else clear();
       void bind(id, epoch);
     },
     { immediate: true },
   );
 
-  onScopeDispose(teardown);
-  return readonly(frame) as Readonly<Ref<StreamPayload | null>>;
+  onScopeDispose(clear);
+  return readonly(value) as Readonly<Ref<T | null>>;
 }
 
 function readSource<T>(source: Ref<T> | (() => T)): T {
@@ -869,11 +927,55 @@ export function useSession<C extends Contract>(
     }
   }
 
+  const views = new Map<string, Ref<FrameFeed | null>>();
+  function view(fname: string): Readonly<Ref<FrameFeed | null>> {
+    const cached = views.get(fname);
+    if (cached) return cached;
+    const feed = shallowRef<FrameFeed | null>(null);
+    views.set(fname, feed);
+    const frameTopic = topic.frame(name, fname);
+    const address: PaneSource = { kind: "frame", session: name, frame: fname };
+    let segment = "";
+    let showing: { stop(): void } | undefined, next: typeof showing;
+    const stop = () => {
+      showing?.stop();
+      next?.stop();
+      showing = next = undefined;
+      segment = "";
+      feed.value = null;
+    };
+    // A session's ring keeps its segment until its frames change size.
+    const follow = ({ shm: ref, shape: [height = 0, width = 0], channels }: FramePayload) => {
+      if (!ref || segment === `${ref.seg}#${ref.gen}`) return;
+      segment = `${ref.seg}#${ref.gen}`;
+      next?.stop();
+      const opened = openFeed({ shmName: ref.seg, bytes: width * height * channels, width, height }, { channels }, address, (value) => {
+        if (!value || next !== opened) return;
+        showing?.stop();
+        showing = next;
+        next = undefined;
+        feed.value = value;
+      }, (_, error) => reportToTray(name, `${fname}: ${errMessage(error)}`));
+      next = opened;
+    };
+    track((ch) => {
+      const release = ch.declareFrameInterest(frameTopic);
+      const unlisten = ch.onFrame(frameTopic, follow);
+      return () => {
+        unlisten();
+        release();
+      };
+    });
+    disposers.push(stop);
+    return feed;
+  }
+
   return {
     state,
     telemetry,
     status,
     frame,
+    view,
     call(cname, arg, { expected = [] } = {}) {
       const p = ready.then((ch) =>
         ch.request(topic.command(name, String(cname)), arg),

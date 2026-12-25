@@ -5,9 +5,9 @@
 // -------------------------------------------------------
 //
 // Renderer-side SHM transfer pool: the preview transport hands the renderer an `shm`
-// descriptor; the actual read runs in the main-window preload and the bytes come back
+// descriptor; the actual read runs in the window's surface worker and the bytes come back
 // over a dedicated MessagePort as a transferred ArrayBuffer. Owns the port handshake,
-// the ping-pong buffer pool, the per-read timeout, and the preload message protocol.
+// the ping-pong buffer pool, the per-read timeout, and the read message protocol.
 // Buffer ownership (success/null/error/timeout/stale reclaim rules) is the whole
 // ballgame — see the spec; invariants mirrored by shm-client.test.ts.
 // spec: docs/spec/orchestration/orchestrator-protocol.md#shm-client
@@ -20,7 +20,6 @@ import {
   PIPE_READ_SEQ,
   PIPE_READ_SEQ_DONE,
   PIPE_RELEASE,
-  SHM_INIT,
   SHM_READ,
   SHM_READ_DONE,
   type PipeReadDone,
@@ -53,13 +52,13 @@ export type ShmReadStats = {
   nulls: number;
   /** Reads that exceeded the transfer timeout before a reply arrived. */
   timeouts: number;
-  /** Reads whose preload side threw (surfaced as `error`). */
+  /** Reads whose reader threw (surfaced as `error`). */
   errors: number;
   /** Buffers freshly allocated because the pool had none of that size. */
   allocations: number;
   /** Buffers checked out from the pool (recycled, no allocation). */
   poolHits: number;
-  /** Reads currently awaiting a reply from the preload. */
+  /** Reads currently awaiting a reply from the worker. */
   inFlight: number;
   /** Cumulative stats window for all rates below. */
   window: SnapshotWindow;
@@ -85,8 +84,6 @@ export type PipeReadFrame = {
   seq: bigint;
   tCapture?: number;
   deviceTimestamp?: bigint;
-  /** `FrameMeta.tSensor`. */
-  tSensor?: number;
   systemTimestamp?: bigint;
   /** Producer convert cost (ms) + seqlock health for this read — carried
    *  through so the consumer can populate `FramePayload.meta`/`.shm` and the
@@ -128,13 +125,13 @@ export type PipeSeqReadResult =
 export interface ShmClient {
   /** Materialize a frame payload: pass through if it already carries `data` or
    *  isn't an shm descriptor; otherwise transfer-read the pixels from the
-   *  preload. Errors are swallowed to `null` (a dropped frame, never a throw on
+   *  worker. Errors are swallowed to `null` (a dropped frame, never a throw on
    *  the display path). */
   read(payload: FramePayload): Promise<FramePayload | null>;
   /** Return a materialized shm frame's buffer to the pool. No-op for non-shm
    *  payloads (their buffers aren't pooled) and for null. */
   release(payload: FramePayload | null): void;
-  /** Retain the preload mapping until the last consumer releases its own lease. */
+  /** Retain the reader's mapping until the last consumer releases its own lease. */
   retainPipe(shmName: string): () => void;
   /** Read the latest frame of a connected pipe by segment name, tracking
    *  `lastSeq` consumer-side. Resolves the frame (`data` = a pool buffer),
@@ -164,10 +161,8 @@ export interface ShmClient {
   stats(): Readonly<ShmReadStats>;
 }
 
-/** Opens the transfer port to the preload, or null when unavailable (SSR /
- *  non-DOM). Default handshake: a `MessageChannel` whose far port is posted to
- *  the preload via `window.postMessage({kind:"fovea:shm:init"})`. Injectable so
- *  tests can supply a fake preload loop. */
+/** Opens the transfer port to the ring reader, or null when unavailable (SSR /
+ *  non-DOM). */
 export type ShmPortOpener = () => MessagePort | null;
 
 const READ_TIMEOUT_MS = 250;
@@ -175,17 +170,8 @@ const READ_TIMEOUT_MS = 250;
 const now = (): number =>
   typeof performance !== "undefined" ? performance.now() : Date.now();
 
-function defaultPortOpener(): MessagePort | null {
-  if (typeof window === "undefined" || typeof MessageChannel === "undefined")
-    return null;
-  const channel = new MessageChannel();
-  channel.port1.start();
-  window.postMessage({ kind: SHM_INIT }, "*", [channel.port2]);
-  return channel.port1;
-}
-
 export function createShmClient(
-  openPort: ShmPortOpener = defaultPortOpener,
+  openPort: ShmPortOpener,
   /** Monotonic clock (ms) — injectable so the windowed retention decay is
    *  deterministically testable; defaults to the module `now()`. */
   clock: () => number = now,
@@ -195,7 +181,7 @@ export function createShmClient(
   // cap, each size's free-list is bounded by that size's own high-water mark of
   // concurrently-OUTSTANDING buffers (checked out, not yet recycled) — i.e. the
   // live working set. N same-resolution previews hold ~2N same-size buffers (1
-  // transferred to the preload mid-read + 1 displayed), so the pool auto-grows
+  // transferred to the worker mid-read + 1 displayed), so the pool auto-grows
   // to retain exactly that and steady state never re-allocates. A fixed per-size
   // cap overflows at N≥2 → a fresh multi-MB ArrayBuffer per frame → major GC →
   // a visible multi-second freeze.
@@ -365,7 +351,6 @@ export function createShmClient(
       tCapture: msg.tCapture,
       deviceTimestamp: msg.deviceTimestamp,
       systemTimestamp: msg.systemTimestamp,
-      tSensor: msg.tSensor,
       convertMs: msg.convertMs,
       gen: msg.gen,
       retries: msg.retries,
@@ -492,7 +477,7 @@ export function createShmClient(
         pending.delete(id);
         counts.inFlight = pending.size;
         counts.timeouts++;
-        // The buffer is still in the preload's hands; the STALE path reclaims
+        // The buffer is still in the worker's hands; the STALE path reclaims
         // it when the late read-done arrives.
         reject(new Error("SHM transfer read timed out"));
       }, READ_TIMEOUT_MS);

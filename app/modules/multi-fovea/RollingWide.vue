@@ -2,7 +2,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, useTemplateRef, watch } from "vue";
 import type { Point2d, Rect, Size } from "core/Geometry";
-import type { StreamPayload } from "@lib/orchestrator/client";
+import type { FrameFeed } from "@lib/orchestrator/client";
 import ElementSize from "@lib/element-size";
 import type { StreamFaults } from "@lib/orchestrator/stream-faults";
 import StreamView from "@src/components/StreamView.vue";
@@ -13,7 +13,7 @@ import { fieldOutline, badgePositions, calloutPosition, centerOf, centeredBox, f
   type TargetBadge } from "./rolling-view";
 
 const props = defineProps<{
-  payload?: StreamPayload | null;
+  feed?: FrameFeed | null;
   faults: StreamFaults;
   region: RollingField | null;
   steeringEyes?: "L" | "R" | "stereo" | "either";
@@ -79,7 +79,7 @@ function place(point: Point2d | null) {
     reset();
     return;
   }
-  if (!props.region || !props.payload) return;
+  if (!props.region || !props.feed) return;
   const box = current.value?.patch ?? current.value?.box;
   if (!start) {
     const delta = (b: Rect) => Math.hypot(point.x - centerOf(b).x, point.y - centerOf(b).y);
@@ -119,14 +119,14 @@ function place(point: Point2d | null) {
 </script>
 
 <template>
-  <StreamView title="Center Wide" :fullscreen="false" :projectable="false" :payload="payload" :theme="current?.color"
+  <StreamView title="Center Wide" :fullscreen="false" :projectable="false" :feed="feed" :theme="current?.color"
     class="wide" :class="{ placing: region && (current ? !current.autoSelected : canAdd), moving: draft }" aria-label="Center Wide"
     @mousedown.capture="begin" @update:model-value="place">
     <template #title><slot name="header" /></template>
     <template #suffix>
       <CameraFault role="C" :faults="faults" />
       <div ref="boundsNode" class="bounds">
-        <div v-if="selectedBox && payload && !current.autoSelected" ref="tipNode" class="callout"
+        <div v-if="selectedBox && feed && !current.autoSelected" ref="tipNode" class="callout"
           :style="{ left: position.left + 'px', top: position.top + 'px', '--tint': current.color }"
           @mouseenter="held = anchor" @mouseleave="held = undefined" @mousedown.stop>
           <slot name="tooltip" />

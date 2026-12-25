@@ -59,7 +59,7 @@ const feeds = computed(() => mirrors.map(({ eye, color }) => {
   const enabled = !!target?.enabled && (target.eyes === "stereo" || target.eyes === eye);
   const unused = !!target && !enabled;
   const payload = unused ? null : props.foveas.find(f => f.eye === eye)?.payload ?? null;
-  return { eye, color, enabled, unused, payload, image: payloadToMat(payload) };
+  return { eye, color, enabled, unused, image: payloadToMat(payload) };
 }));
 
 const autoMono = computed(() => !!props.definition && isAutoMono(props.definition));
@@ -139,9 +139,9 @@ function toggleLink() {
 <template>
   <section class="monitor" aria-label="Fovea camera views">
     <div class="feeds">
-      <div v-for="{ eye, color, enabled, unused, image, payload } in feeds" :key="eye" :data-eye="eye">
+      <div v-for="{ eye, color, enabled, unused, image } in feeds" :key="eye" :data-eye="eye">
         <div class="feed" :data-eye="eye">
-          <FrameView :mat="image" :snapshot-source="payload" :fullscreen="false" :overlay="false">
+          <FrameView :mat="image" :fullscreen="false" :overlay="false">
             <template #suffix><CameraFault :role="eye" :faults="session.telemetry.streamFaults" /></template>
             <template #empty>
               <div v-if="unused" class="unused">Fovea unused</div>

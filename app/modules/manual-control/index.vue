@@ -15,14 +15,7 @@ import { computed, ref, shallowRef, watch } from "vue";
 import type { Point2d, Rect } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
 import { ROLE, THEME } from "@lib/camera-config";
-import { useConfigRef } from "@lib/config";
-import {
-  anaglyphEyeLabel,
-  DEFAULT_ANAGLYPH_STYLE,
-  type AnaglyphStyle,
-} from "../../../docs/schema/anaglyph";
-import { useFrames, useSession, usePipeView } from "@lib/orchestrator/client";
-import { useDisplayRate } from "@lib/orchestrator/display-rate";
+import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import SingleSelect, {
   type SingleSelectOption,
@@ -31,6 +24,7 @@ import { isEmpty, radians } from "@lib/util";
 import Capture from "@src/capture";
 import Recording from "@src/record";
 import { manualControl } from "./contract";
+import { sliceRect } from "./slice";
 import { useSetpointVolts } from "./setpoint-volts";
 import StreamView from "@src/components/StreamView.vue";
 import "@src/ui/controls.css";
@@ -41,6 +35,7 @@ import FrameCursor from "@src/components/FrameCursor.vue";
 import ConfigEntry from "@src/components/ConfigEntry.vue";
 import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
+import { useCenterView } from "@src/composables/center-view";
 import { useLocalEcho, withinPixel } from "@src/composables/liveInput";
 import Drawer from "@src/components/Drawer.vue";
 import HorizontalDivision from "@src/layouts/HorizontalDivision.vue";
@@ -54,59 +49,17 @@ import Checker from "@src/graphics/Checker.vue";
 import StereoFrameGuide from "@src/graphics/StereoFrameGuide.vue";
 
 const session = useSession(manualControl, "manual-control");
-const displayHz = useDisplayRate();
-watch(displayHz, (hz) => {
-  if (hz) session.state.display_hz = hz;
-}, { immediate: true });
 const { state, telemetry } = session;
 /** Differential drive range of one mirror axis (V). */
 const mirrorRange = useMirrorVoltRange();
 
 // Each main view binds its undistort pipe DIRECTLY (spec §views): C intrinsic
 // (raw fallback uncalibrated), L/R homography.
-const { center: frameCenter } = useFrames(session, ["center"]);
 const frameC = usePipeView(() =>
   state.undistortPipe ?? (state.serials?.C ? nodeId.convert(state.serials.C) : null),
 );
 const frameL = usePipeView(() => (state.serials?.L ? nodeId.undistort(state.serials.L) : null));
 const frameR = usePipeView(() => (state.serials?.R ? nodeId.undistort(state.serials.R) : null));
-
-// Center TILE (spec §views): `sliced` keeps the magnified `session.frame`
-// path; disparity/anaglyph bind the COMPOSITE pipe, sgbm the STEREO heatmap
-// (native, SHM-bound). Binding only the selected pipe parks the rest (consumer
-// gate) — the session ids these under the "manual" scope.
-const centerPipeFrame = usePipeView(() => {
-  switch (state.view) {
-    case "disparity":
-    case "anaglyph":
-      return nodeId.stereo("manual-composite");
-    case "sgbm":
-      return nodeId.heatmap(nodeId.stereo("manual"), "view");
-    default:
-      return null; // sliced → session.frame
-  }
-});
-const centerPayload = computed(() =>
-  state.view === "sliced" ? frameCenter.payload.value : centerPipeFrame.value,
-);
-
-// Configured anaglyph style — labels the "Anaglyph" option with the actual L/R
-// colors; live via the shared config doc, RC default until it resolves.
-const anaglyphStyle = ref<AnaglyphStyle>(DEFAULT_ANAGLYPH_STYLE);
-void useConfigRef("anaglyph_style").then((r) => {
-  anaglyphStyle.value = r.value ?? DEFAULT_ANAGLYPH_STYLE;
-  watch(r, (v) => (anaglyphStyle.value = v ?? DEFAULT_ANAGLYPH_STYLE));
-});
-// Center-view select options; the anaglyph label follows the configured style.
-const VIEW_OPTIONS = computed(
-  () =>
-    [
-      { value: "sliced", label: "Wide Angle Sliced" },
-      { value: "disparity", label: "Disparity (Left v.s. Right)" },
-      { value: "anaglyph", label: `Anaglyph (${anaglyphEyeLabel(anaglyphStyle.value)})` },
-      { value: "sgbm", label: "SGBM Disparity" },
-    ] as const,
-);
 
 const points = new SetPoints(local("manual-control.set-points", ""));
 const drawer_height = ref(0);
@@ -143,6 +96,12 @@ const target = useLocalEcho<Point2d>(
   (value) => session.call("steer", { mode: "pixel", value }),
   { same: withinPixel, settleMs: 100 },
 );
+const { picture: center, options: VIEW_OPTIONS } = useCenterView(() => state.view, {
+  sliced: () => ({ feed: frameC.value, stages: { crop: sliceRect(target.value, telemetry.size, state.zoom) } }),
+  left: () => frameL.value,
+  right: () => frameR.value,
+  disparity: nodeId.stereo("manual"),
+});
 // Synchronous: a release sends the final position and the null in one go.
 watch(cursor, (c) => {
   if (c) {
@@ -335,7 +294,7 @@ window.addEventListener("keydown", (e) => {
       <StreamView
         class="stream"
         :title="ROLE.L"
-        :payload="frameL"
+        :feed="frameL"
         :theme="THEME.L"
       />
       <div class="pad-frame" :class="{ 'ui-refused': telemetry.refused.L }" :title="refusalTitle(telemetry.refused.L)"
@@ -364,13 +323,13 @@ window.addEventListener("keydown", (e) => {
       <StreamView
         class="stream"
         :title="ROLE.C + ' (' + state.view + ')'"
-        :payload="centerPayload"
+        v-bind="center"
         :theme="THEME.C"
       />
       <StreamView
         class="stream"
         :title="isSplit ? ROLE.C + ' — split (drag to reunify)' : ROLE.C"
-        :payload="frameC"
+        :feed="frameC"
         :theme="THEME.C"
         v-model="cursor"
       >
@@ -431,7 +390,7 @@ window.addEventListener("keydown", (e) => {
       <StreamView
         class="stream"
         :title="ROLE.R"
-        :payload="frameR"
+        :feed="frameR"
         :theme="THEME.R"
       />
       <div class="pad-frame" :class="{ 'ui-refused': telemetry.refused.R }" :title="refusalTitle(telemetry.refused.R)"

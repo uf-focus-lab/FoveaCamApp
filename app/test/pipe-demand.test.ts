@@ -5,23 +5,27 @@ import type { PipeHandle, PipeSpec } from "@lib/orchestrator/pipe-contract";
 
 const rate = shallowRef<number | undefined>(60);
 vi.mock("@lib/orchestrator/display-rate", () => ({ useDisplayRate: () => rate }));
+const rings: { shmName: string; events: { frame(w: number, h: number): void; closed(): void }; open: boolean }[] = [];
+vi.mock("@lib/surface/client", () => ({ surface: {
+  readPort: () => { throw new Error("unused"); },
+  openRing(ring: { shmName: string }, events: never) {
+    const opened = { shmName: ring.shmName, events, open: true };
+    rings.push(opened);
+    return { source: rings.length, close: () => { opened.open = false; } };
+  },
+} }));
 vi.mock("@lib/orchestrator/pipe-consumer", () => ({ createPipeConsumer: () => ({ start() {}, stop() {} }) }));
 
-it("asks for every frame unless the caller only shows it, and follows the display", async () => {
+const PICTURE = { width: 4, height: 2, channels: 4, dtype: "U8", bytesPerFrame: 32, ringDepth: 4 };
+async function connected(broker: object) {
   vi.stubGlobal("window", Object.assign(new EventTarget(), { foveaBridge: { onOrchestratorDown() {}, connectOrchestrator() {} } }));
+  vi.resetModules();
   const { Hub } = await import("@orchestrator/runtime");
   const { pipeSession } = await import("@orchestrator/pipe-session");
-  const { usePipeFrame, usePipeView } = await import("@lib/orchestrator/client");
-  const calls: unknown[][] = [];
-  const handle = (pipeId: string) => ({ pipeId, epoch: 1, shmName: "x" }) as unknown as PipeHandle;
-  const broker = {
-    list: () => ["a", "b"].map((id) => ({ id, spec: { id, ringDepth: 4 } as PipeSpec, epoch: 1 })),
-    advertise: () => 1, drop() {},
-    connect: (id: string, hz?: number) => (calls.push(["connect", id, hz]), handle(id)),
-    disconnect: (id: string, _epoch?: number, hz?: number) => (calls.push(["disconnect", id, hz]), 0),
-  };
+  const client = await import("@lib/orchestrator/client");
   const hub = new Hub();
-  hub.add(pipeSession({ broker }).session);
+  const { session, sync } = pipeSession({ broker: broker as never });
+  hub.add(session);
   const port = { onMessage: undefined as undefined | ((m: { data: unknown }) => void) };
   const renderer = {
     onmessage: null as null | ((event: { data: unknown }) => void), start() {}, close() {},
@@ -32,10 +36,23 @@ it("asks for every frame unless the caller only shows it, and follows the displa
     on(event: string, listener: (m: { data: unknown }) => void) { if (event === "message") port.onMessage = listener; },
     postMessage(data: unknown) { queueMicrotask(() => renderer.onmessage?.({ data })); },
   } as unknown as Parameters<typeof hub.attach>[0]);
+  const settle = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
+  return { client, sync, settle, open: () => window.dispatchEvent(Object.assign(new Event("message"), { data: "orchestrator:port", ports: [renderer] })) };
+}
+
+it("asks for every frame unless the caller only shows it, and follows the display", async () => {
+  const calls: unknown[][] = [];
+  const handle = (pipeId: string) => ({ pipeId, epoch: 1, shmName: "x", spec: PICTURE }) as unknown as PipeHandle;
+  const broker = {
+    list: () => ["a", "b"].map((id) => ({ id, spec: { id, ringDepth: 4 } as PipeSpec, epoch: 1 })),
+    advertise: () => 1, drop() {},
+    connect: (id: string, hz?: number) => (calls.push(["connect", id, hz]), handle(id)),
+    disconnect: (id: string, _epoch?: number, hz?: number) => (calls.push(["disconnect", id, hz]), 0),
+  };
+  const { client: { usePipeFrame, usePipeView }, settle, open } = await connected(broker);
   const scope = effectScope();
   scope.run(() => { usePipeFrame("a"); usePipeView("b"); });
-  window.dispatchEvent(Object.assign(new Event("message"), { data: "orchestrator:port", ports: [renderer] }));
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  open();
   await settle();
   expect(calls).toEqual([["connect", "a", undefined], ["connect", "b", 60]]);
   rate.value = 120;
@@ -45,5 +62,46 @@ it("asks for every frame unless the caller only shows it, and follows the displa
   scope.stop();
   await settle();
   expect(calls.slice(4).map((c) => c.join())).toEqual(["disconnect,a,", "disconnect,b,120"]);
+  vi.unstubAllGlobals();
+});
+
+it("shows a replaced pipe's picture until its successor has one, and nothing once a pipe is gone", async () => {
+  let epoch = 1;
+  let listed = true;
+  const broker = {
+    list: () => (listed ? [{ id: "a", spec: { id: "a", ...PICTURE }, epoch }] : []),
+    advertise: () => 1, drop() {},
+    connect: () => ({ pipeId: "a", epoch, shmName: `a#${epoch}`, spec: PICTURE }),
+    disconnect: () => 0,
+  };
+  rings.length = 0;
+  const { client, sync, settle, open } = await connected(broker);
+  const scope = effectScope();
+  const view = scope.run(() => client.usePipeView("a"))!;
+  open();
+  await settle();
+  expect(view.value).toBeNull();
+  rings[0]!.events.frame(4, 2);
+  const first = view.value!;
+  expect(first).toMatchObject({ ring: 1, shape: [2, 4], source: { kind: "pipe", id: "a" } });
+
+  epoch = 2;
+  rings[0]!.events.closed();
+  sync();
+  await settle();
+  expect(rings.map(({ shmName }) => shmName)).toEqual(["a#1", "a#2"]);
+  expect(view.value).toEqual(first);
+  rings[1]!.events.frame(4, 2);
+  expect(view.value!.ring).toBe(2);
+  expect(rings.map(({ open }) => open)).toEqual([false, true]);
+  await settle(1100);
+  expect(view.value!.ring).toBe(2);
+
+  listed = false;
+  sync();
+  await settle();
+  expect(view.value).toBeNull();
+  expect(rings[1]!.open).toBe(false);
+  scope.stop();
   vi.unstubAllGlobals();
 });

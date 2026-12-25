@@ -2,7 +2,7 @@
 import { expect, it } from "vitest";
 import { inField, steeringField } from "@modules/multi-fovea/planner/field";
 import { rigTargets } from "./helpers/rig-targets";
-import { targetConnector, aimRange, monoEye, foveaBox, badgePositions, targetBadges, calloutPosition, centerOf, cropWide, fixedAim, seedBox, trackAim, widePoint } from "@modules/multi-fovea/rolling-view";
+import { targetConnector, aimRange, monoEye, foveaBox, badgePositions, targetBadges, calloutPosition, centerOf, fixedAim, seedBox, trackAim, widePoint } from "@modules/multi-fovea/rolling-view";
 
 const frame = { width: 1440, height: 1080 };
 const region = steeringField(frame, { x: 721.5, y: 541.1 }, { x: 3199, y: 3165 },
@@ -65,16 +65,6 @@ it("preserves patch size on clicks near the frame edge and supports reverse drag
   expect(seedBox(corner, corner, size, frame)).toEqual({ x: 0, y: 1016, ...size });
   expect(seedBox({ x: 747, y: 590 }, { x: 684, y: 510 }, size, frame))
     .toEqual({ x: 684, y: 510, width: 63, height: 80 });
-});
-
-it("samples the target thumbnail from its original wide frame coordinates", () => {
-  const view = { x: 688, y: 508, width: 64, height: 64 };
-  const source = Object.assign(new Uint8Array(1080 * 1440 * 4), { shape: [1080, 1440], channels: 4 });
-  source.set([41, 42, 43, 44], ((view.y + 2) * frame.width + view.x + 3) * 4);
-  const pixels = cropWide(source, view);
-  expect(pixels.shape).toEqual([64, 64]);
-  const offset = (2 * view.width + 3) * 4;
-  expect([...pixels.slice(offset, offset + 4)]).toEqual([41, 42, 43, 44]);
 });
 
 it("keeps target colors and numbers tied to identity when reordering or replacing a row", () => {

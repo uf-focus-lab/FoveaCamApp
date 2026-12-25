@@ -1,7 +1,7 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { useSession } from "@lib/orchestrator/client";
+import { payloadToMat, useSession } from "@lib/orchestrator/client";
 import StreamView from "@src/components/StreamView.vue";
 import UiIcon from "@src/ui/UiIcon.vue";
 import { multiFovea } from "./contract";
@@ -89,7 +89,7 @@ const layout = computed(() => {
       </span>
       <span class="pair">
         <span class="eye" v-for="{ eye, payload } in row.views" :key="eye">
-          <StreamView v-if="payload" class="sensor" :payload="payload" :projectable="false" :theme="row.color" />
+          <StreamView v-if="payload" class="sensor" :mat="payloadToMat(payload)" :projectable="false" :theme="row.color" />
           <span class="empty" v-else>{{ row.steering ? '' : row.pending ? 'Pending' : row.enabled ? '—' : 'Off' }}</span>
           <small>{{ eye }}</small>
         </span>

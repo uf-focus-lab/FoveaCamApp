@@ -184,7 +184,7 @@ function bbox(points: Point2d[]): string {
       :style="{ '--p': (drawer_height ? drawer_height + 20 : 0) + 'px' }"
     >
       <div class="view">
-        <StreamView class="stream" :title="ROLE.L" :payload="frameL" :theme="THEME.L">
+        <StreamView class="stream" :title="ROLE.L" :feed="frameL" :theme="THEME.L">
           <template #title><MotionStatusTag :status="telemetry.motion_status" /></template>
           <MarkerDetection
             v-if="telemetry.detection.L"
@@ -214,7 +214,7 @@ function bbox(points: Point2d[]): string {
         </div>
       </div>
       <div class="view">
-        <StreamView class="stream" :title="ROLE.C" :payload="frameC" :theme="THEME.C">
+        <StreamView class="stream" :title="ROLE.C" :feed="frameC" :theme="THEME.C">
           <MarkerDetection
             v-if="telemetry.detection.C"
             :points="telemetry.detection.C.points"
@@ -260,7 +260,7 @@ function bbox(points: Point2d[]): string {
         </div>
       </div>
       <div class="view">
-        <StreamView class="stream" :title="ROLE.R" :payload="frameR" :theme="THEME.R">
+        <StreamView class="stream" :title="ROLE.R" :feed="frameR" :theme="THEME.R">
           <template #title><MotionStatusTag :status="telemetry.motion_status" /></template>
           <MarkerDetection
             v-if="telemetry.detection.R"
@@ -404,13 +404,13 @@ function bbox(points: Point2d[]): string {
 
   <div v-else-if="state.step === 'PRV'" class="cameras">
     <div class="view">
-      <StreamView class="stream" :title="ROLE.L" :payload="frameL" :theme="THEME.L">
+      <StreamView class="stream" :title="ROLE.L" :feed="frameL" :theme="THEME.L">
         <template #title><MotionStatusTag :status="telemetry.motion_status" /></template>
       </StreamView>
       <PosView :pos="telemetry.preview.pos.L" :lim="mirrorRange" :color="THEME.L" style="width: 100%" />
     </div>
     <div class="view">
-      <StreamView class="stream" :title="ROLE.C" :payload="frameC" :theme="THEME.C" @mouse="onPrvCursor">
+      <StreamView class="stream" :title="ROLE.C" :feed="frameC" :theme="THEME.C" @mouse="onPrvCursor">
         <circle
           v-if="telemetry.preview.cursor_l"
           :cx="telemetry.preview.cursor_l.x"
@@ -428,7 +428,7 @@ function bbox(points: Point2d[]): string {
       </StreamView>
     </div>
     <div class="view">
-      <StreamView class="stream" :title="ROLE.R" :payload="frameR" :theme="THEME.R">
+      <StreamView class="stream" :title="ROLE.R" :feed="frameR" :theme="THEME.R">
         <template #title><MotionStatusTag :status="telemetry.motion_status" /></template>
       </StreamView>
       <PosView :pos="telemetry.preview.pos.R" :lim="mirrorRange" :color="THEME.R" style="width: 100%" />

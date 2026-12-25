@@ -72,7 +72,7 @@ function rawChannel(): FakeBroadcastChannel {
   return new FakeBroadcastChannel(VIEWER_FRAME_CHANNEL);
 }
 function makeMatLike(len: number, h: number, w: number, fill = 7) {
-  return { data: new Uint8Array(len).fill(fill), shape: [h, w] as const };
+  return Object.assign(new Uint8Array(len).fill(fill), { shape: [h, w] });
 }
 
 describe("createViewerFramePublisher — ref-counted wanted()", () => {
@@ -142,7 +142,7 @@ describe("frame message shape + delivery", () => {
     const sub = subscribeViewerFrame("rec1", "center", (m) => received.push(m));
 
     const mat = makeMatLike(24, 2, 3, 9); // 2×3 × 4ch = 24 bytes
-    pub.post("center", mat);
+    pub.post("center", mat, null, {});
 
     expect(received).toHaveLength(1);
     const msg = received[0]!;
@@ -154,7 +154,11 @@ describe("frame message shape + delivery", () => {
     expect(msg.channels).toBe(4); // 24 / (3*2)
     expect(new Uint8Array(msg.buffer)).toEqual(new Uint8Array(24).fill(9));
     // A copy: not the caller's backing buffer.
-    expect(msg.buffer).not.toBe(mat.data.buffer);
+    expect(msg.buffer).not.toBe(mat.buffer);
+
+    pub.post("center", mat, makeMatLike(2, 1, 2, 5), { mix: { mode: "beside" } });
+    expect(received[1]).toMatchObject({ stages: { mix: { mode: "beside" } }, other: { width: 2, height: 1, channels: 1 } });
+    expect([...new Uint8Array(received[1]!.other!.buffer)]).toEqual([5, 5]);
 
     sub.close();
     pub.dispose();
@@ -164,8 +168,8 @@ describe("frame message shape + delivery", () => {
     const pub = createViewerFramePublisher("rec1", () => {});
     const got: string[] = [];
     const sub = subscribeViewerFrame("rec1", "center", (m) => got.push(m.tileKey));
-    pub.post("left", makeMatLike(4, 2, 2)); // other tile
-    pub.post("center", makeMatLike(4, 2, 2)); // this tile
+    pub.post("left", makeMatLike(4, 2, 2), null, {}); // other tile
+    pub.post("center", makeMatLike(4, 2, 2), null, {}); // this tile
     expect(got).toEqual(["center"]);
     sub.close();
     pub.dispose();
@@ -178,7 +182,7 @@ describe("no-BroadcastChannel guard (SSR / test env without the global)", () => 
     expect(() => {
       const pub = createViewerFramePublisher("rec1", () => {});
       expect(pub.wanted("center")).toBe(false);
-      pub.post("center", makeMatLike(4, 2, 2)); // no-op, no throw
+      pub.post("center", makeMatLike(4, 2, 2), null, {}); // no-op, no throw
       const sub = subscribeViewerFrame("rec1", "center", () => {});
       sub.close();
       pub.dispose();

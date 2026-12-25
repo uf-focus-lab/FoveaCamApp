@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { effectScope } from "vue";
-import { rateOf } from "@lib/orchestrator/display-rate";
+import { shallowRef } from "vue";
+import { rateOf } from "@lib/util/frame-rate";
 
 const frames = (hz: number) => Array.from({ length: 13 }, (_, i) => (i * 1000) / hz);
 
@@ -19,32 +19,20 @@ describe("rateOf", () => {
   });
 });
 
-describe("useDisplayRate", () => {
-  let hz = 60;
-  beforeEach(() => {
-    vi.resetModules();
-    vi.useFakeTimers();
-    vi.stubGlobal("requestAnimationFrame", (tick: (at: number) => void) =>
-      setTimeout(() => tick(performance.now()), 1000 / hz));
-  });
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.useRealTimers();
-  });
+const rate = shallowRef<number>();
+vi.mock("@lib/surface/client", () => ({ surface: { rate, start: () => {} } }));
 
-  it("follows the window from a busy start to a faster display", async () => {
+describe("useDisplayRate", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it("is what the surface measures, and a guess only when nothing gets measured", async () => {
     const { useDisplayRate } = await import("@lib/orchestrator/display-rate");
-    const scope = effectScope();
-    hz = 30;
-    const rate = scope.run(useDisplayRate)!;
-    expect(rate.value).toBeUndefined();
+    const hz = useDisplayRate();
+    expect(hz.value).toBeUndefined();
     await vi.advanceTimersByTimeAsync(600);
-    expect(rate.value).toBe(60);
-    hz = 125;
-    await vi.advanceTimersByTimeAsync(6000);
-    expect(rate.value).toBe(125);
-    scope.stop();
-    await vi.advanceTimersByTimeAsync(10000);
-    expect(vi.getTimerCount()).toBe(0);
+    expect(hz.value).toBe(120);
+    rate.value = 60;
+    expect(hz.value).toBe(60);
   });
 });

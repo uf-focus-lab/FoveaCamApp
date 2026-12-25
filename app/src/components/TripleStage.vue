@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import type { Point2d } from "core/Geometry";
 import { ROLE, THEME } from "@lib/camera-config";
-import type { StreamPayload } from "@lib/orchestrator/client";
+import type { FrameFeed } from "@lib/orchestrator/client";
 import StreamView from "./StreamView.vue";
 import UiIcon from "@src/ui/UiIcon.vue";
 
@@ -11,7 +11,7 @@ type Pointer = { x: number; y: number; width: number; height: number; buttons: n
 
 const props = defineProps<{
   /** Streams in stage order; a role without a key is not drawn. */
-  streams: Partial<Record<Role, StreamPayload | null | undefined>>;
+  streams: Partial<Record<Role, FrameFeed | null | undefined>>;
   /** Marker points per role, in stream pixels. */
   points?: Partial<Record<Role, readonly Point2d[] | undefined>>;
   /** Remembers the dock's height and state under this name. */
@@ -90,7 +90,7 @@ function key(e: KeyboardEvent) {
     <div class="streams" :style="{ gridTemplateColumns: `repeat(${roles.length}, minmax(0, 1fr))` }">
       <div v-for="role in roles" :key="role" class="column">
         <div :ref="observe" class="cell" :data-role="role">
-          <StreamView :title="ROLE[role]" :payload="streams[role]" :theme="THEME[role]" v-bind="fit(role)"
+          <StreamView :title="ROLE[role]" :feed="streams[role]" :theme="THEME[role]" v-bind="fit(role)"
             @mouse="(e: Pointer) => emit('pointer', role, e)">
             <template v-if="$slots.caption" #title><slot name="caption" :role="role" /></template>
             <circle v-for="(p, i) in points?.[role] ?? []" :key="i" :cx="p.x" :cy="p.y" r="3" :fill="THEME[role]" />

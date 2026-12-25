@@ -8,8 +8,8 @@ You may find the full license in project root directory.
   orchestrator opens it and streams frames here. No core/hardware in the renderer.
 -->
 <script setup lang="ts">
-import { computed, onMounted } from "vue";
-import { useSession, usePipeView, payloadToMat } from "@lib/orchestrator/client";
+import { onMounted } from "vue";
+import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { liveview } from "./contract";
 import NoCameras from "@src/components/NoCameras.vue";
@@ -19,7 +19,6 @@ const session = useSession(liveview, "liveview");
 const { state, telemetry } = session;
 // Live view off the selected camera's native pipe.
 const frame = usePipeView(() => (state.serial ? nodeId.convert(state.serial) : null));
-const mat = computed(() => payloadToMat(frame.value));
 
 onMounted(() => session.call("refresh", undefined));
 </script>
@@ -27,7 +26,7 @@ onMounted(() => session.call("refresh", undefined));
 <template>
   <NoCameras v-if="!telemetry.cameras.length" class="none" @refresh="session.call('refresh', undefined)" />
   <div v-else class="content">
-    <FrameView class="stream" title="Camera View" :mat="mat" theme="yellow" />
+    <FrameView class="stream" title="Camera View" :feed="frame" theme="yellow" />
     <div class="controls">
       <label>
         Camera

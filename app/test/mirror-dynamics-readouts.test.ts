@@ -5,7 +5,7 @@ import { PATTERN_DUTY_TOLERANCE_PP, PATTERN_HZ_TOLERANCE, type PatternView } fro
 import { patternReadouts } from "@modules/calibrate-dynamics/pattern-readouts";
 
 vi.mock("@lib/orchestrator/client", () => ({ payloadToMat: () => null }));
-const { stretched, rateDash } = await import("@modules/calibrate-dynamics/step-frame");
+const { stretch, rateDash } = await import("@modules/calibrate-dynamics/step-frame");
 
 const view = (over: Partial<PatternView>) => ({ verdict: "ok", measuredHz: 1000, smearHz: 1000, dutyPct: 1, dutyAtMost: false, ...over }) as PatternView;
 
@@ -36,20 +36,13 @@ describe("Pattern readout checks", () => {
 describe("Picture stretch", () => {
   const mat = (values: number[]) => Object.assign(Uint8Array.from(values), { shape: [1, values.length], channels: 1 }) as unknown as Mat<Uint8Array>;
 
-  it("maps the median to black and the faint light to white, leaving the source untouched", () => {
-    const source = mat([...Array(900).fill(3), ...Array(100).fill(25)]);
-    const out = stretched(source)!;
-    expect(out).not.toBe(source);
-    expect(out[0]).toBe(0);
-    expect(out[999]).toBe(255);
-    expect(source[999]).toBe(25);
-    expect(out.shape).toEqual(source.shape);
-    expect(out.channels).toBe(1);
+  it("maps the median to black and the faint light to white", () => {
+    expect(stretch(mat([...Array(900).fill(3), ...Array(100).fill(25)]))).toEqual({ min: 3, max: 25 });
   });
 
   it("keeps a flat picture flat and passes null through", () => {
-    expect([...stretched(mat([7, 7, 7, 7]))!]).toEqual([0, 0, 0, 0]);
-    expect(stretched(null)).toBeNull();
+    expect(stretch(mat([7, 7, 7, 7]))).toEqual({ min: 7, max: 8 });
+    expect(stretch(null)).toBeUndefined();
   });
 
   it("draws each verification rate with its own dash", () => {

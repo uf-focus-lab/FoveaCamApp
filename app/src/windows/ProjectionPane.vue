@@ -25,15 +25,16 @@ You may find the full license in project root directory.
   move/swap); a live highlight previews where the drop lands.
 -->
 <script setup lang="ts">
-import { computed, inject, onScopeDispose, ref, shallowRef, watch } from "vue";
+import { computed, inject, onScopeDispose, ref, shallowRef, watch, type Ref } from "vue";
 import { useSession, usePipeView, orchestratorDown } from "@lib/orchestrator/client";
 import { defineContract } from "@lib/orchestrator/protocol";
-import type { FramePayload } from "@lib/orchestrator/protocol";
+import type { FrameFeed } from "@lib/surface/client";
+import type { Stages } from "@lib/surface/stages";
 import StreamView from "../components/StreamView.vue";
 import FrameView from "../components/FrameView.vue";
 import { makeMat } from "@lib/mat";
 import type { Mat } from "core/Vision";
-import { subscribeViewerFrame, type ViewerFrameMsg } from "@src/viewer/viewer-frame-bridge";
+import { subscribeViewerFrame, type MirroredPicture, type ViewerFrameMsg } from "@src/viewer/viewer-frame-bridge";
 import { paneLabel, parseDragPayload, serializeDragPayload, type Pane } from "@lib/projection/descriptor";
 import { dropZoneAt, PANE_MIME } from "@lib/projection/dnd";
 import type { DropZone } from "@lib/projection/split-tree";
@@ -62,24 +63,15 @@ const frameSession =
   props.pane.source.kind === "frame"
     ? useSession(frameContract, props.pane.source.session, { passive: true })
     : null;
-const framePayload = computed<FramePayload | null>(() =>
-  props.pane.source.kind === "frame"
-    ? (frameSession?.frame(props.pane.source.frame).payload.value ?? null)
-    : null,
-);
-const pipePayload =
-  props.pane.source.kind === "pipe"
-    ? usePipeView(props.pane.source.id)
-    : shallowRef<FramePayload | null>(null);
-const livePayload = computed<FramePayload | null>(() =>
-  isPipe.value ? pipePayload.value : framePayload.value,
-);
+const source = props.pane.source;
+const live: Readonly<Ref<FrameFeed | null>> =
+  source.kind === "pipe" ? usePipeView(source.id)
+  : source.kind === "frame" && frameSession ? frameSession.view(source.frame)
+  : shallowRef(null);
 
-// The last non-null frame we displayed — kept so a frozen pane shows the last
-// image even when the pipe path nulls its payload on un-advertise.
-const lastFrame = shallowRef<FramePayload | null>(null);
-// What the canvas shows: the live payload, else the frozen last frame.
-const shown = computed<FramePayload | null>(() => livePayload.value ?? lastFrame.value);
+// The last feed shown: a frozen pane keeps its last picture.
+const lastFeed = shallowRef<FrameFeed | null>(null);
+const shown = computed(() => live.value ?? lastFeed.value);
 
 // ---- Termination machine ---------------------------------------------------
 const status = ref<PaneLifecycle>("live");
@@ -96,12 +88,12 @@ onScopeDispose(() => machine.dispose());
 // Payload transitions → lost/returned. A fresh frame after any loss rebinds; a
 // payload dropping to null AFTER we've shown a frame (pipe un-advertise) freezes.
 watch(
-  livePayload,
+  live,
   (p, prev) => {
     if (p) {
-      lastFrame.value = p;
+      lastFeed.value = p;
       if (status.value !== "live") machine.sourceReturned();
-    } else if (prev && lastFrame.value) {
+    } else if (prev && lastFeed.value) {
       machine.sourceLost();
     }
   },
@@ -120,7 +112,8 @@ watch(orchestratorDown, (down) => {
 // Mat<Uint8Array> from each message and feed FrameView. Prolonged no-frame
 // drives the same freeze/cover machine (sourceLost); a fresh frame rebinds
 // (sourceReturned) — mirroring the frame/pipe lifecycle without touching it.
-const viewerMat = shallowRef<Mat<Uint8Array> | null>(null);
+const mirrored = shallowRef<{ mat: Mat<Uint8Array>; other: Mat<Uint8Array> | null; stages: Stages } | null>(null);
+const matOf = ({ buffer, width, height, channels }: MirroredPicture) => makeMat(new Uint8Array(buffer), [height, width], channels);
 // A tile that stops mirroring (viewer closed / tile removed) is treated as a
 // lost source after this quiet window (well above the viewer frameTick cadence).
 const VIEWER_NO_FRAME_MS = 2000;
@@ -130,7 +123,7 @@ function armWatchdog(): void {
   frameWatchdog = setTimeout(() => machine.sourceLost(), VIEWER_NO_FRAME_MS);
 }
 function onViewerFrame(m: ViewerFrameMsg): void {
-  viewerMat.value = makeMat(new Uint8Array(m.buffer), [m.height, m.width], m.channels);
+  mirrored.value = { mat: matOf(m), other: m.other && matOf(m.other), stages: m.stages };
   if (status.value !== "live") machine.sourceReturned();
   armWatchdog();
 }
@@ -153,7 +146,7 @@ const title = computed(() => paneLabel(props.pane));
 
 // Is there a frame on screen? (`shown` for frame/pipe, the mirrored Mat for a
 // viewer source.) Drives the "Waiting…" notice uniformly across source kinds.
-const hasFrame = computed(() => (isViewer.value ? !!viewerMat.value : !!shown.value));
+const hasFrame = computed(() => (isViewer.value ? !!mirrored.value : !!shown.value));
 
 // FrameView's own title bar is redundant here — the pane header already owns the
 // title, and the bar would be clipped by the body's overflow regardless. Pass
@@ -250,7 +243,7 @@ function onDrop(e: DragEvent): void {
       <StreamView
         v-if="!isViewer"
         class="pane-stream"
-        :payload="shown"
+        :feed="shown"
         :projectable="false"
         :theme="pane.theme ?? 'gray'"
         :invert="pane.invert"
@@ -263,7 +256,7 @@ function onDrop(e: DragEvent): void {
       <FrameView
         v-else
         class="pane-stream"
-        :mat="viewerMat"
+        v-bind="mirrored ?? {}"
         :title="noFrameTitle"
         :theme="pane.theme ?? 'gray'"
         :invert="pane.invert"

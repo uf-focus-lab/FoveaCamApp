@@ -70,8 +70,6 @@ export type FrameMeta = {
   tPublish?: number;
   /** ms when the renderer's `Channel` received this frame. */
   tReceive?: number;
-  /** When the sensor stamped the frame, on this window's `pageNowMs` clock. */
-  tSensor?: number;
   /** ms when the rAF-coalesced ref actually updated (the frame that lost the
    *  coalescing race never gets this stamp). */
   tDisplay?: number;

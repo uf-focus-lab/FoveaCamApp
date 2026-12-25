@@ -11,7 +11,7 @@ import type { StatusView } from "@lib/motion-status";
 import type { ConnectorState } from "@lib/connector/types";
 import type { CanvasStatus, TeleCanvasStatus, TeleCanvasTarget } from "@lib/telecanvas";
 import type { Size } from "@lib/telecanvas-peer";
-import type { StreamPayload } from "@lib/orchestrator/client";
+import type { FrameFeed } from "@lib/orchestrator/client";
 import CopyButton from "@src/connector/CopyButton.vue";
 import CanvasReadout from "@src/components/telecanvas/CanvasReadout.vue";
 import MotionStatusTag from "@src/components/MotionStatusTag.vue";
@@ -29,7 +29,7 @@ import { changeRows, checkOf, chips, countOf, displayFault, doing, dotPath, fitO
 
 const props = defineProps<{
   telemetry: { blocked: RigFault | null; motion_status: StatusView | null; platform: RigPlatform; run: RigRun; seen: RigSeen; apply: RigApply | null; saved: RigSaved | null };
-  streams: { L: StreamPayload | null; C: StreamPayload | null; R: StreamPayload | null };
+  streams: { L: FrameFeed | null; C: FrameFeed | null; R: FrameFeed | null };
   display: { target: TeleCanvasTarget; host: TeleCanvasStatus; canvas: CanvasStatus; connector: ConnectorState; showing: boolean };
   /** The last button press failed. */
   refused: RigFault | null;
@@ -148,7 +148,7 @@ function fit(role: string) {
       <article v-for="c in columns" :key="c.role" :style="{ '--role': THEME[c.role] }">
         <div :ref="observe" class="stage" :data-role="c.role">
           <!-- `flush`: no room for a title above, which would push the picture out below. -->
-          <StreamView flush :style="fit(c.role)" :payload="streams[c.role]" :theme="THEME[c.role]">
+          <StreamView flush :style="fit(c.role)" :feed="streams[c.role]" :theme="THEME[c.role]">
             <path v-if="c.path" class="dots halo" :d="c.path" /><path v-if="c.path" class="dots" :d="c.path" />
           </StreamView>
         </div>

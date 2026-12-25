@@ -6,6 +6,7 @@ import type { CheckerPoint, CheckerReadout } from "@lib/checker-decoder";
 import type { DecoderCell, DecoderCellId, DecoderInspection } from "@lib/decoder-inspection";
 import { pointInDecoderCell, prepareDecoderPsf, samePsfSelection } from "@lib/decoder-psf";
 import type { RingReadout } from "@lib/ring-code";
+import { makeMat } from "@lib/mat";
 import { useSession } from "@lib/orchestrator/client";
 import FrameView from "@src/components/FrameView.vue";
 import { debugWindowChrome } from "@src/ui/window-chrome";
@@ -53,22 +54,10 @@ watch(() => session.telemetry.decoder_inspection[props.eye], (id, _, onCleanup) 
   });
 }, { immediate: true });
 
-const frameImage = computed(() => {
+const frame = computed(() => {
   if (!inspection.value) return null;
   const { pixels, channels, source: { width, height } } = inspection.value;
-  if (channels === 4) {
-    const rgba = new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
-    return new ImageData(rgba as Uint8ClampedArray<ArrayBuffer>, width, height);
-  }
-  const image = new ImageData(width, height);
-  for (let src = 0, dst = 0; dst < image.data.length; src += channels, dst += 4) {
-    const red = pixels[src];
-    image.data[dst] = red;
-    image.data[dst + 1] = channels === 1 ? red : pixels[src + 1];
-    image.data[dst + 2] = channels === 1 ? red : pixels[src + 2];
-    image.data[dst + 3] = 255;
-  }
-  return image;
+  return makeMat(pixels, [height, width], channels);
 });
 
 function findCell(id: DecoderCellId | null) {
@@ -205,7 +194,7 @@ onUnmounted(() => {
   <main v-if="inspection" ref="content" class="decoder-inspection">
     <div ref="visuals" class="inspection-grid" :style="gridStyle">
       <div class="frozen-frame">
-        <FrameView :title="frameTitle" :theme="THEME[eye]" :frame-image="frameImage"
+        <FrameView :title="frameTitle" :theme="THEME[eye]" :mat="frame"
           width="100%" height="100%" style="margin-top: 0" :invert="inspection.previewInverted" :overlay="false" :fullscreen="false">
           <g :transform="inspection.kind === 'checker' ? 'translate(.5 .5)' : undefined">
             <polygon v-if="hoverOutline" class="preview-outline" :points="hoverOutline" />

@@ -5,7 +5,7 @@
 // -------------------------------------------------------
 //
 // Renderer-side pipe consumer loop: given a PipeHandle (from connectPipe), it polls the
-// segment through the preload reader addon (io.readPipe — reuses the shared buffer pool),
+// segment through the surface worker's reader (io.readPipe — reuses the shared buffer pool),
 // tracks lastSeq itself, and emits FramePayloads to a display sink; on CLOSED it stops and
 // releases its buffers. Nothing per-frame crosses the Channel. Vue-free; io is injected so
 // tests drive a scripted reader.
@@ -136,7 +136,6 @@ export function createPipeConsumer(
     if (r.convertMs !== undefined) meta.convertMs = r.convertMs;
     if (r.deviceTimestamp !== undefined) meta.deviceTimestamp = r.deviceTimestamp;
     if (r.systemTimestamp !== undefined) meta.systemTimestamp = r.systemTimestamp;
-    if (r.tSensor !== undefined) meta.tSensor = r.tSensor;
     const payload: FramePayload = {
       data: r.data,
       shape: [height, width],

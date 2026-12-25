@@ -34,6 +34,8 @@ import { steadyFields } from "@src/composables/steady";
 import { useMirrorVoltRange } from "@src/components/controller-session";
 import Capture from "@src/capture";
 import Recording from "@src/record";
+import { captureFeed } from "@lib/surface/capture";
+import { surface } from "@lib/surface/client";
 import StreamView from "@src/components/StreamView.vue";
 import PosPad from "@src/components/PosPad.vue";
 import Line2D from "@src/components/Line2D.vue";
@@ -115,20 +117,22 @@ const frameC = usePipeView(
     (state.serials?.C ? nodeId.convert(state.serials.C) : null),
 );
 
-// Snapshot the selected views synchronously when Cmd/Ctrl-S is pressed.
+// The frames on screen when Cmd/Ctrl-S is pressed.
 new Capture(session, "mirror-link", {
-  source: () => ({
-    left: frameL.value,
-    center: frameC.value,
-    right: frameR.value,
-  }),
+  async source() {
+    const [left, center, right] = await Promise.all([frameL, frameC, frameR].map((feed) => captureFeed(feed.value)));
+    return { left, center, right };
+  },
   png16: () => decoderKind("L") === "checker" || decoderKind("R") === "checker",
-  artifacts: (snapshot) => snapshotDecoderArtifacts({L:decoderKind("L") === "pixels"?telemetry.ring.L:null,R:decoderKind("R") === "pixels"?telemetry.ring.R:null},snapshot),
+  artifacts() {
+    const readouts = { L: decoderKind("L") === "pixels" ? telemetry.ring.L : null, R: decoderKind("R") === "pixels" ? telemetry.ring.R : null };
+    return (snapshot) => snapshotDecoderArtifacts(readouts, snapshot);
+  },
   stage: (snapshot) => session.call("stagePreviewCapture", snapshot),
 });
 new Recording(session, "mirror-link");
 
-// Overlay geometry comes from the wide payload itself — the session never
+// Overlay geometry comes from the wide feed itself — the session never
 // publishes a frame size, the pipe already carries it.
 const size = computed(() => ({
   width: frameC.value?.shape[1] ?? 0,
@@ -333,7 +337,7 @@ async function inspectDecoder(side: Eye, selectedCell: DecoderCellId | null, eve
   const requests: Partial<Record<Eye, DecoderInspectionRequest>> = {};
   const clicks: Partial<Record<Eye, number>> = {};
   for (const eye of both ? eyes : [side]) {
-    const frame = streamByEye[eye].value?.snapshotDisplayedFrame();
+    const frame = await streamByEye[eye].value?.snapshotDisplayedFrame();
     if (!frame) continue;
     const kind = decoderKind(eye) ?? state.decoder_eyes[eye].kind ?? "pixels";
     const readout = kind === "checker" ? checkerReadouts.value[eye]
@@ -500,7 +504,7 @@ const scanSummary = computed<{ text: string; tone: string; title: string }>(
     };
   },
 );
-const wideStalled = useStalled(() => telemetry.ready, () => frameC.value);
+const wideStalled = useStalled(() => telemetry.ready, () => surface.framesOf(frameC.value));
 const scanStatus = computed(() => {
   const summary = scanSummary.value;
   if (wideStalled.value && !telemetry.stream_faults.C)
@@ -835,7 +839,7 @@ const statusR = computed(() => ringStatus("R"));
           class="stream"
           ref="leftStream"
           :title="ROLE.L"
-          :payload="frameL"
+          :feed="frameL"
           :invert="state.display_profiles.L.output_invert"
           :theme="THEME.L"
         >
@@ -859,7 +863,7 @@ const statusR = computed(() => ringStatus("R"));
         <StreamView
           class="stream"
           :title="ROLE.C"
-          :payload="frameC"
+          :feed="frameC"
           :theme="THEME.C"
           @mousedown.left.capture="dragInteraction.begin"
           @update:model-value="dragInteraction.update"
@@ -948,7 +952,7 @@ const statusR = computed(() => ringStatus("R"));
           class="stream"
           ref="rightStream"
           :title="ROLE.R"
-          :payload="frameR"
+          :feed="frameR"
           :invert="state.display_profiles.R.output_invert"
           :theme="THEME.R"
         >

@@ -191,10 +191,6 @@ export const nodeId = {
    *  honestly belongs to neither camera; its left/right edges carry the
    *  wiring (self-reported via Graph.report()). */
   stereo: (name: string): string => `stereo/${name}`,
-  /** HEATMAP colormap node (F32/U8 1-channel → RGBA8): nests under its
-   *  SOURCE pipe id — that IS its input, same rule as scale. */
-  heatmap: (sourceId: string, name: string): string =>
-    `${sourceId}/heatmap/${name}`,
   /** The MEMS controller node: a SINGLETON
    *  logical id — the serial port is a stat, not identity, so PID-node edges
    *  registered before the device connects stay stable. */

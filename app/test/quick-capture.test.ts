@@ -272,9 +272,9 @@ describe("quick capture", () => {
     let checker = true;
     const scope = effectScope();
     const cap = scope.run(() => new Capture({ call } as never, "mirror-link", {
-      source: () => ({ left: frame, center: frame, right: frame }), stage,
+      source: async () => { const shown = { ...frame, data: frame.data.slice(0) }; return { left: shown, center: shown, right: shown }; }, stage,
       png16: () => checker,
-      artifacts: () => [{name:"left.decoder.json",content:JSON.stringify(matrix)},{name:"left.decoder.svg",content:"<svg/>"}],
+      artifacts: () => { const content = JSON.stringify(matrix); return () => [{name:"left.decoder.json",content},{name:"left.decoder.svg",content:"<svg/>"}]; },
     }))!;
     try {
       const saving = cap.quickSave();

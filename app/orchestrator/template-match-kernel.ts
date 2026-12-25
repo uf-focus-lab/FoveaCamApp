@@ -12,7 +12,7 @@
 // spec: docs/spec/orchestration/vision.md#template-match
 
 import type { Rect } from "core/Geometry";
-import { cvtColor, gaussian, heatmap, matchTemplate, minMaxLoc, slice, type Mat } from "core/Vision";
+import { convertType, cvtColor, gaussian, matchTemplate, minMaxLoc, slice, type Mat } from "core/Vision";
 import { RECT } from "@lib/util/geometry";
 import type { FrameSet, KernelFrameOut, KernelOutput, VisionKernel } from "./vision-kernel.js";
 
@@ -24,7 +24,7 @@ export type TemplateMatchParams = {
    *  pixel must not win over a broader lobe). 0 disables. */
   gaussKsize?: number;
   gaussSigma?: number;
-  /** Emit the smoothed correlation map as the `match` heatmap frame, padded
+  /** Emit the smoothed correlation map as the `match` frame (8-bit), padded
    *  (zero-filled out-of-bounds `slice`) to the haystack's dims so pixel (x,y)
    *  is the needle CENTERED at haystack (x,y) — haystack-column-aligned for a
    *  diagnostic stacked under the strip. The scalar peak stays map-local. */
@@ -93,21 +93,23 @@ export function createTemplateMatchKernel(
       };
       // Pad the (post-gaussian) placement-space map to the haystack dims for
       // the emitted frame ONLY: the out-of-bounds `slice` zero-fills the border
-      // (core Vision.cpp fills out-of-range with zeros — neutral mid color in
-      // the heatmap), and the -floor(t/2) offset recenters the needle so pixel
+      // (core Vision.cpp fills out-of-range with zeros), and the -floor(t/2) offset recenters the needle so pixel
       // (x,y) = the needle CENTERED at haystack (x,y). `values` above already
       // read the peak off the unpadded `map`, so the shift never touches it.
       const out: KernelFrameOut[] = p.emitHeatmap
         ? [
             {
               name: "match",
-              mat: heatmap(
+              mat: convertType(
                 slice(map, {
                   x: -Math.floor(tw / 2),
                   y: -Math.floor(th / 2),
                   width: sw,
                   height: sh,
                 }),
+                "8U",
+                255,
+                0,
               ),
             },
           ]

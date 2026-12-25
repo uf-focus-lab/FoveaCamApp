@@ -46,8 +46,7 @@ export type PreviewCapture = {
   frames: Record<"left" | "center" | "right", PreviewCaptureFrame>;
 };
 
-/** Copy every displayed buffer and its provenance in this synchronous turn.
- * Pipe readers reuse their buffers on the next animation frame. */
+/** A copy of one displayed frame with its provenance. */
 export function snapshotPreviewFrame(frame: FramePayload & { source?: PaneSource }): PreviewCaptureFrame {
   if (!frame.data || frame.shape.length !== 2 || frame.channels !== 4 ||
       !frame.shape.every(n => Number.isSafeInteger(n) && n > 0) ||

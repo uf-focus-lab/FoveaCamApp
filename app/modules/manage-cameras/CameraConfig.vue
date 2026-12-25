@@ -454,7 +454,7 @@ function cancelEdit(e?: Event) {
       v-if="variant !== 'pair'"
       class="stream"
       :title="view?.description"
-      :payload="framePayload"
+      :feed="framePayload"
       width="100%"
       theme="white"
     />

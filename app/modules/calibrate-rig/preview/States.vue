@@ -2,7 +2,8 @@
 <script setup lang="ts">
 import "./no-bridge";
 import { computed, nextTick, ref, watch } from "vue";
-import type { StreamPayload } from "@lib/orchestrator/client";
+import { makeMat } from "@lib/mat";
+import { pagePicture } from "@lib/surface/page-picture";
 import RigPanel from "../RigPanel.vue";
 import { motionOf, STATES } from "./states";
 
@@ -18,12 +19,12 @@ watch(state, async ({ press }) => {
 }, { immediate: true });
 
 /** A dim, even picture. */
-const picture = (level: number): StreamPayload => {
-  const data = new Uint8Array(1440 * 1080 * 4).fill(level);
-  for (let i = 3; i < data.length; i += 4) data[i] = 255;
-  return { data: data.buffer, shape: [1080, 1440], channels: 4 };
+const picture = (level: number) => {
+  const mat = makeMat(new Uint8Array(1440 * 1080).fill(level), [1080, 1440], 1);
+  return pagePicture(() => mat);
 };
-const streams = { L: picture(46), C: picture(38), R: picture(46) };
+const L = picture(46), C = picture(38), R = picture(46);
+const streams = computed(() => ({ L: L.value, C: C.value, R: R.value }));
 </script>
 
 <template>

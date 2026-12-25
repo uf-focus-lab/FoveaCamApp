@@ -12,6 +12,7 @@ You may find the full license in project root directory.
 -->
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import type { Stages } from "@lib/surface/stages";
 import type { Mat } from "core/Vision";
 import {
   type PlaybackDoc,
@@ -102,7 +103,6 @@ import {
 import { createViewerFramePublisher } from "../viewer/viewer-frame-bridge";
 import { useConfigRef } from "@lib/config";
 import {
-  ANAGLYPH_CHANNELS,
   DEFAULT_ANAGLYPH_STYLE,
   type AnaglyphStyle,
 } from "../../../docs/schema/anaglyph";
@@ -686,7 +686,7 @@ function seekTo(tNs: number): void {
 function clearFrameCaches(): void {
   mats.clear();
   visitSamples.clear();
-  composedTiles.clear();
+  joinedTiles.clear();
   frameTick.value++;
 }
 function sendSeek(tNs: number): void {
@@ -852,83 +852,11 @@ void useConfigRef("anaglyph_style").then((r) => {
   watch(r, (v) => (anaglyphStyle.value = v ?? DEFAULT_ANAGLYPH_STYLE));
 });
 
-/** Anaglyph compose per the configured STYLE (docs/schema/anaglyph — the same
- *  channel table the native CompositeStream brick + the Settings cards read, so
- *  live disparity-scope and viewer playback match). Each output RGB channel is
- *  sourced from the LEFT frame, the RIGHT frame, or forced 0 per the style map;
- *  grayscale (1ch) sources broadcast. Merged renderer-side into a fresh
- *  3-channel RGB Mat (no core dependency). Uses the min of the two
- *  frames' dims when they differ. */
-function anaglyph(
-  l: Mat<Uint8Array>,
-  r: Mat<Uint8Array>,
-  style: AnaglyphStyle,
-): Mat<Uint8Array> {
-  const map = ANAGLYPH_CHANNELS[style];
-  const H = Math.min(l.shape[0] ?? 0, r.shape[0] ?? 0);
-  const W = Math.min(l.shape[1] ?? 0, r.shape[1] ?? 0);
-  const lw = l.shape[1] ?? W;
-  const rw = r.shape[1] ?? W;
-  const lc = l.channels;
-  const rc = r.channels;
-  const out = new Uint8Array(H * W * 3);
-  for (let y = 0; y < H; y++) {
-    for (let x = 0; x < W; x++) {
-      const li = (y * lw + x) * lc;
-      const ri = (y * rw + x) * rc;
-      const oi = (y * W + x) * 3;
-      // Per output channel (0 = R, 1 = G, 2 = B): the style names which eye
-      // sources it; grayscale sources broadcast their single channel.
-      for (let ch = 0; ch < 3; ch++) {
-        const src = ch === 0 ? map.r : ch === 1 ? map.g : map.b;
-        out[oi + ch] =
-          src === "left"
-            ? lc === 1
-              ? l[li]!
-              : l[li + ch]!
-            : src === "right"
-              ? rc === 1
-                ? r[ri]!
-                : r[ri + ch]!
-              : 0;
-      }
-    }
-  }
-  return Object.assign(out, { shape: [H, W, 3], channels: 3 }) as Mat<Uint8Array>;
-}
-
-/** The Mat a tile renders (reads `frameTick` so tiles re-render on new frames).
- *  null → the block spans the playhead but no frame decoded yet: placeholder. */
-const composedTiles = new Map<string, {
-  left: Mat<Uint8Array>; right: Mat<Uint8Array>; mode: ThreeDMode;
-  style: typeof anaglyphStyle.value; output: Mat<Uint8Array>;
-}>();
-function sideBySide(left: Mat<Uint8Array>, right: Mat<Uint8Array>): Mat<Uint8Array> {
-  const height = Math.min(left.shape[0]!, right.shape[0]!);
-  const width = left.shape[1]! + right.shape[1]!;
-  const bytes = new Uint8Array(height * width * 3);
-  let column = 0;
-  for (const image of [left, right]) {
-    const imageWidth = image.shape[1]!;
-    for (let y = 0; y < height; y++) {
-      const dest = (y * width + column) * 3;
-      const start = y * imageWidth * image.channels;
-      if (image.channels === 3) {
-        bytes.set(image.subarray(start, start + imageWidth * 3), dest);
-        continue;
-      }
-      for (let x = 0; x < imageWidth; x++) {
-        const i = dest + x * 3;
-        const sample = start + x * image.channels;
-        bytes[i] = image[sample]!;
-        bytes[i + 1] = image[sample + (image.channels >= 3 ? 1 : 0)]!;
-        bytes[i + 2] = image[sample + (image.channels >= 3 ? 2 : 0)]!;
-      }
-    }
-    column += imageWidth;
-  }
-  return Object.assign(bytes, { shape: [height, width, 3], channels: 3 }) as Mat<Uint8Array>;
-}
+/** What a tile shows. */
+interface TilePicture { mat: Mat<Uint8Array>; other: Mat<Uint8Array> | null; stages: Stages }
+const alone = (mat: Mat<Uint8Array> | undefined): TilePicture | null => mat ? { mat, other: null, stages: {} } : null;
+/** The pair a joined tile showed last. */
+const joinedTiles = new Map<string, TilePicture & { other: Mat<Uint8Array>; mode: ThreeDMode }>();
 function frameInCurrentInterval(channel: string, mat = mats.get(channel)): Mat<Uint8Array> | undefined {
   if (!mat) return undefined;
   const intervals = blockByChannel.value.get(channel)?.intervals;
@@ -939,32 +867,32 @@ function frameInCurrentInterval(channel: string, mat = mats.get(channel)): Mat<U
     ? mat : undefined;
 }
 
-function tileMat(tile: Tile): Mat<Uint8Array> | null {
+/** Reads `frameTick`, so tiles follow new frames. Null: the block spans the
+ *  playhead but no frame is decoded yet. */
+function tilePicture(tile: Tile): TilePicture | null {
   void frameTick.value;
-  if (tile.kind === "single") return frameInCurrentInterval(tile.channel) ?? null;
+  if (tile.kind === "single") return alone(frameInCurrentInterval(tile.channel));
   const { pair, mode } = tile;
   const l = tile.channels.includes(pair.left) ? frameInCurrentInterval(pair.left) : undefined;
   const r = tile.channels.includes(pair.right) ? frameInCurrentInterval(pair.right) : undefined;
-  if (mode === "left-only") return l ?? null;
-  if (mode === "right-only") return r ?? null;
+  if (mode === "left-only") return alone(l);
+  if (mode === "right-only") return alone(r);
   const a = visitSamples.get(pair.left);
   const b = visitSamples.get(pair.right);
-  const previous = composedTiles.get(pair.base);
-  if (!l || !r) return l ?? r ?? null;
+  if (!l || !r) return alone(l ?? r);
   if (a && b && a.at !== b.at) {
     const newest = a.at > b.at ? a : b;
-    if (!newest.stereo) return newest === a ? l : r;
+    if (!newest.stereo) return alone(newest === a ? l : r);
+    const previous = joinedTiles.get(pair.base);
     return previous?.mode === mode &&
-      frameInCurrentInterval(pair.left, previous.left) &&
-      frameInCurrentInterval(pair.right, previous.right)
-      ? previous.output : null;
+      frameInCurrentInterval(pair.left, previous.mat) &&
+      frameInCurrentInterval(pair.right, previous.other)
+      ? previous : null;
   }
-  const style = anaglyphStyle.value;
-  if (previous?.left === l && previous.right === r && previous.mode === mode && previous.style === style)
-    return previous.output;
-  const output = mode === "side-by-side" ? sideBySide(l, r) : anaglyph(l, r, style);
-  composedTiles.set(pair.base, { left: l, right: r, mode, style, output });
-  return output;
+  const joined = { mat: l, other: r, mode, stages: { mix: mode === "side-by-side"
+    ? { mode: "beside" as const } : { mode: "anaglyph" as const, style: anaglyphStyle.value } } };
+  joinedTiles.set(pair.base, joined);
+  return joined;
 }
 function tileKey(tile: Tile): string {
   return tile.kind === "single" ? tile.channel : `pair:${tile.pair.base}`;
@@ -999,7 +927,7 @@ function tileLabel(tile: Tile): string {
 // --- projectable tiles -------------------------------------------
 // A tile can be projected to a standalone projection window; the projection
 // MIRRORS the tile by subscribing to a same-origin frame broadcast keyed by
-// (recording, tileKey). We publish a tile's CURRENT displayed Mat only while a
+// (recording, tileKey). We publish a tile's CURRENT displayed picture only while a
 // projection has actively subscribed to its key (`wanted`) — ref-counted, so
 // the hot path is untouched with no projection open. Frames ride the existing
 // `frameTick` cadence (no new timer).
@@ -1013,8 +941,8 @@ function publishWantedTiles(): void {
     if (slot.kind !== "tile") continue;
     const key = tileKeyOf(slot.tile);
     if (!framePub.wanted(key)) continue;
-    const mat = tileMat(slot.tile);
-    if (mat) framePub.post(key, { data: mat, shape: mat.shape });
+    const picture = tilePicture(slot.tile);
+    if (picture) framePub.post(key, picture.mat, picture.other, picture.stages);
   }
 }
 // Stand up the publisher once a file is open (recording id = `basename`). The
@@ -1988,8 +1916,8 @@ function onPanelResizeUp(): void {
               </div>
               <div class="tile-body">
                 <FrameView
-                  v-if="tileMat(slot.tile)"
-                  :mat="tileMat(slot.tile)!"
+                  v-if="tilePicture(slot.tile)"
+                  v-bind="tilePicture(slot.tile)!"
                   :flush="groupedVisits"
                   :fullscreen="!groupedVisits"
                   width="100%"

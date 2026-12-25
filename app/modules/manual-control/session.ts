@@ -6,7 +6,7 @@
 //
 // Manual-control session — a calibrated L/C/R triple steered by hand: the
 // mirrors follow whatever `steer` last set through the motion node, which plans
-// the slew. A thin coordinator over the shared display worker. Behavior spec:
+// the slew. Behavior spec:
 // docs/spec/application/manual-control.md.
 
 import { postToMain } from "@orchestrator/main-link";
@@ -14,7 +14,7 @@ import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
 import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
-import { ownGraph, type OwnedGraph } from "@orchestrator/graph";
+import { ownGraph } from "@orchestrator/graph";
 import { modelledVolts } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
 import { publishSerials, releaseLeases } from "@orchestrator/session-resources";
@@ -27,21 +27,16 @@ import { activeController } from "@orchestrator/controller";
 import { DEFAULT_BASELINE_MM, resolveBaseline } from "@lib/calibration-data";
 import { withinRange } from "@lib/mirror-refusal";
 import { createTriggerSync, type PairExposureRequest } from "@orchestrator/trigger-sync";
-import type { CompositeParams } from "@orchestrator/graph-nodes";
-import { readAnaglyphStyle, subscribeAnaglyphStyle } from "@orchestrator/anaglyph-style";
-import { DEFAULT_ANAGLYPH_STYLE, type AnaglyphStyle } from "../../../docs/schema/anaglyph.js";
-import { createVisionWorker, type VisionWorkerHandle } from "@orchestrator/vision-worker-host";
-import type { DisplayParams, DisplayValues } from "@orchestrator/display-transport";
+import { sizeOf } from "@orchestrator/graph-nodes";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { type CaptureShot } from "@orchestrator/capture-node";
 import { createCaptureHelper, type CaptureHelper } from "@orchestrator/capture-helper";
 import { captureRecordBusy, captureRecordCommands } from "@orchestrator/triple-app";
-import type { VisionResult } from "@orchestrator/vision-worker-protocol";
-import { manualControl, coerceView, type CenterView } from "./contract";
+import { manualControl } from "./contract";
 import { createRawRecording } from "@orchestrator/raw-recording";
-import { centerPipe, COMPOSITE, DISPLAY, manualControlGraph } from "./graph";
+import { centerPipe, manualControlGraph } from "./graph";
 import { type SplitVolts, unifiedSplit, eyeTargets, splitFlags } from "./split";
-import { makeMat, matToArray } from "@lib/mat";
+import { matToArray } from "@lib/mat";
 import {
   createQMatrix,
   deriveFoveaIntrinsics,
@@ -49,7 +44,7 @@ import {
   vergeToDistance,
 } from "@lib/stereo";
 import { RECT } from "@lib/util/geometry";
-import type { Point2d } from "core/Geometry";
+import type { Point2d, Size } from "core/Geometry";
 import { EYES, type Pos } from "@lib/eyes";
 
 export default function manualControlSession(): ServerSession<typeof manualControl> {
@@ -57,17 +52,12 @@ export default function manualControlSession(): ServerSession<typeof manualContr
     let triple: CalibratedTriple | null = null;
     /** Stereo baseline (mm) of the leased rig. */
     let baseline = DEFAULT_BASELINE_MM;
-    let worker: VisionWorkerHandle | null = null;
 
     const now = () => performance.now();
 
-    /** This activation's stream graph (`./graph`). */
-    let graph: OwnedGraph | null = null;
-    let anaglyphStyle: AnaglyphStyle = DEFAULT_ANAGLYPH_STYLE;
 
-    // Center-frame geometry, learned from the worker's processed center.
-    let width = 0;
-    let height = 0;
+    /** The wide frame's size. */
+    let wide: Size = { width: 0, height: 0 };
 
     // Target state — always whatever `steer` last set (no tracker/prediction).
     let target: Point2d = { x: 0, y: 0 };
@@ -135,7 +125,6 @@ export default function manualControlSession(): ServerSession<typeof manualContr
       shiftOverride = null;
       targetAngle = triple?.undistort ? triple.undistort.angular([px], false)[0] : { x: 0, y: 0 };
       s.telemetry({ target, target_angle: targetAngle });
-      pushParams(sliceAtParam());
       aim();
     }
 
@@ -147,68 +136,7 @@ export default function manualControlSession(): ServerSession<typeof manualContr
       shiftOverride = shift_deg ?? null;
       target = triple?.undistort ? triple.undistort.position([angle], false)[0] : { x: 0, y: 0 };
       s.telemetry({ target, target_angle: targetAngle });
-      pushParams(sliceAtParam());
       aim();
-    }
-
-    // --- worker params (main computes calibration-derived matrices) -------
-
-    /** Fovea homographies + depth Q-matrix at the current pose — pushed on each
-     *  throttled volt update (cheap; the worker uses the latest). */
-    function voltParams(): DisplayParams {
-      if (!triple) return {};
-      const HL = triple.conv.A2H.L(triple.conv.V2A.L(volts.L));
-      const HR = triple.conv.A2H.R(triple.conv.V2A.R(volts.R));
-      const params: DisplayParams = {
-        homographyL: Array.from(HL as unknown as Float64Array),
-        homographyR: Array.from(HR as unknown as Float64Array),
-      };
-      if (triple.undistort) {
-        const zoom = Math.max(1, s.state.zoom);
-        const Q = createQMatrix(
-          deriveFoveaIntrinsics(triple.undistort, triple.conv.V2A.L(volts.L), zoom),
-          deriveFoveaIntrinsics(triple.undistort, triple.conv.V2A.R(volts.R), zoom),
-          baseline,
-        );
-        params.qMatrix = Array.from(Q as unknown as Float64Array);
-      }
-      return params;
-    }
-
-    /** The undistorted center pixel the magnified "sliced" view crops around. */
-    function sliceAtParam(): DisplayParams {
-      const undistort = triple?.undistort;
-      const at = undistort ? undistort.position([targetAngle], false)[0] : target;
-      return { sliceAt: at };
-    }
-
-    function pushParams(params: DisplayParams): void {
-      worker?.sendParams(params as Record<string, unknown>);
-    }
-
-    /** The composite node draws the selected center view; other views leave it
-     *  as it was (spec §views). */
-    function compositeParams(view: CenterView): CompositeParams {
-      return { mode: view === "disparity" ? "difference" : "anaglyph", style: anaglyphStyle };
-    }
-
-    function syncCompositeMode(view: CenterView): void {
-      if (view === "disparity" || view === "anaglyph")
-        graph?.setParams<"composite">(COMPOSITE, compositeParams(view));
-    }
-
-    // --- worker results (publish frames + re-source capture + learn geo) --
-
-    function onResult(r: VisionResult): void {
-      const v = r.values as DisplayValues;
-      if (v.size) {
-        width = v.size.width;
-        height = v.size.height;
-        s.telemetry({ size: v.size });
-      }
-      for (const f of r.frames) {
-        s.frame(f.name, makeMat(new Uint8Array(f.buffer), [f.height, f.width], f.channels));
-      }
     }
 
     // --- capture ----------------------------------------------------------------
@@ -232,7 +160,7 @@ export default function manualControlSession(): ServerSession<typeof manualContr
       const Q = createQMatrix(intrinsics.L, intrinsics.R, baseline);
       const HL = conv.A2H.L(A.L);
       const HR = conv.A2H.R(A.R);
-      const size = { width: width / zoom, height: height / zoom };
+      const size = { width: wide.width / zoom, height: wide.height / zoom };
       const at = und.position([targetAngle], false)[0]!;
       const rect = RECT.fromCenter(at, size);
       const sensor_size = und.sensor_size;
@@ -317,7 +245,6 @@ export default function manualControlSession(): ServerSession<typeof manualContr
 
     function publishPose(): void {
       if (!refreshVolts()) return;
-      pushParams(voltParams());
       // Per-eye footprint from the mirror pose, so the boxes diverge while
       // split; {0,0} uncalibrated (A2P.C throws — spec §split).
       const PX = (role: "L" | "R"): Point2d =>
@@ -327,23 +254,8 @@ export default function manualControlSession(): ServerSession<typeof manualContr
 
     // --- lifecycle -------------------------------------------------------
 
-    function initParams(): Record<string, unknown> {
-      // The display worker only serves the `sliced` center; disparity/anaglyph/
-      // sgbm are native pipes (spec §views). No `view`/depth params: the kernel
-      // defaults to sliced and stays there.
-      return {
-        kind: "display",
-        zoom: Math.max(1, s.state.zoom),
-        ...voltParams(),
-        ...sliceAtParam(),
-      };
-    }
-
-    const declared = (t: CalibratedTriple) =>
-      manualControlGraph(t, compositeParams(coerceView(s.state.view)), Math.max(1, s.state.display_hz));
-
     // Resource-scoped activation (spec §teardown): an in-flight capture/recording
-    // MUST drain before the worker terminates, the graph goes and the leases release,
+    // MUST drain before the graph goes and the leases release,
     // so defers below are registered in REVERSE of the drain (LIFO).
     async function activateSession(scope: ResourceScope): Promise<void> {
       // Progress monitor: an early-return leaves the list FROZEN at its step;
@@ -351,55 +263,29 @@ export default function manualControlSession(): ServerSession<typeof manualContr
       const monitor = s.progressMonitor([
         { id: "lease", label: "Leasing cameras" },
         { id: "pipes", label: "Building the stream graph" },
-        { id: "worker", label: "Starting display worker" },
         { id: "capture", label: "Preparing capture" },
         { id: "controller", label: "Wiring controller" },
       ]);
-      // Every await precedes the first resource, so a cancellation never strands
-      // a half-built graph.
-      const style = await readAnaglyphStyle();
-      if (scope.cancelled) return;
-      anaglyphStyle = style;
       monitor.start("lease");
       const t = await scope.use(() => acquireTriple(s, scope.signal), releaseLeases); // drains LAST
       if (!t) return; // frozen at "Leasing cameras" (contention/fail)
       monitor.done("lease");
       triple = t;
       baseline = resolveBaseline(t.baselineMm);
-      s.telemetry({ baseline });
+      wide = sizeOf(t.leases.C.camera);
+      s.telemetry({ baseline, size: wide });
+      if (t.undistort) s.telemetry({ target: (target = t.undistort.position([targetAngle], false)[0]!) });
       triggerSync.setActive(true);
       publishSerials(t.leases, scope, s);
 
       monitor.start("pipes");
       const center = centerPipe(t);
-      graph = ownGraph(scope, "manual-control");
-      scope.defer(() => {
-        graph = null;
-      });
-      graph.apply(declared(t));
+      ownGraph(scope, "manual-control").apply(manualControlGraph(t));
       if (t.undistort) {
         s.setState("undistortPipe", center);
         scope.defer(() => s.setState("undistortPipe", null));
       }
-      scope.defer(
-        subscribeAnaglyphStyle((style) => {
-          anaglyphStyle = style;
-          syncCompositeMode(coerceView(s.state.view));
-        }, anaglyphStyle),
-      );
       monitor.done("pipes");
-
-      monitor.start("worker");
-      scope.defer(() => {
-        worker?.terminate();
-        worker = null;
-      });
-      worker = createVisionWorker(
-        // meterName: the display kernel self-meters into perfSnapshot.workloads.
-        { pipes: graph.inputsOf(DISPLAY, (input) => worker?.setInput(input)), params: initParams(), meterName: DISPLAY },
-        onResult,
-      );
-      monitor.done("worker");
 
       monitor.start("capture");
       // Capture node via the shared helper, idle until `captureShot()` (spec
@@ -421,7 +307,7 @@ export default function manualControlSession(): ServerSession<typeof manualContr
 
       monitor.start("controller");
       motion = useMotionLease(scope, {
-        owner: "manual-control", from: DISPLAY,
+        owner: "manual-control",
         triple: t, aim, refused: (refused) => s.telemetry({ refused }),
         poseLinks: { L: nodeId.undistort(t.leases.L.camera.serial), R: nodeId.undistort(t.leases.R.camera.serial) },
         halted: motionStatus.halted,
@@ -430,7 +316,7 @@ export default function manualControlSession(): ServerSession<typeof manualContr
         motion = null;
       });
       // Awaited async drain: an in-flight capture must finish (its streams release)
-      // before the worker and the graph tear down, then stop the capture node's worker.
+      // before the graph tears down, then stop the capture node's worker.
       scope.defer(async () => {
         await Promise.all([recording.stop(), captureHelper?.activeCapture ?? Promise.resolve()]);
         await captureHelper?.stop();
@@ -463,7 +349,6 @@ export default function manualControlSession(): ServerSession<typeof manualContr
     return {
       activate: (scope) => activateSession(scope),
       idle() {
-        width = height = 0; // after the full drain (leases already released)
         reunify(); // split is session-local — re-entry starts unified
         // Reset stale split/pose telemetry so a re-entry doesn't light the ⟂
         // badge for an actually-unified session. Trigger-sync readouts clear too
@@ -472,18 +357,6 @@ export default function manualControlSession(): ServerSession<typeof manualContr
         s.resetTelemetry(["split", "L_PX", "R_PX", "trigger", "trigger_blocked", "motion_status"]);
       },
       watch: {
-        zoom() {
-          pushParams({ zoom: Math.max(1, s.state.zoom), ...voltParams(), ...sliceAtParam() });
-        },
-        display_hz() {
-          if (triple) graph?.apply(declared(triple));
-        },
-        // `view` drives the composite brick's MODE server-side (spec §views):
-        // disparity → difference, anaglyph → anaglyph; sliced/sgbm leave it
-        // parked (the renderer connects the selected pipe).
-        view(view) {
-          syncCompositeMode(coerceView(view));
-        },
         // Trigger-sync INTENT (spec §trigger-sync): on → engage now if
         // preconditions permit (else `trigger_blocked` + the retry tick);
         // off → back to free-run.

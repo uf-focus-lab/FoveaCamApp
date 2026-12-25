@@ -3,7 +3,7 @@
 import { computed, ref, shallowRef, watch } from "vue";
 import { useAppConfig } from "@lib/config";
 import { connectorError } from "@lib/connector/types";
-import { useSession, usePipeFrame } from "@lib/orchestrator/client";
+import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { TARGET_CLEAR, TARGET_SHOW } from "@lib/target-display";
 import { teleCanvasTargetOf } from "@lib/telecanvas";
@@ -16,7 +16,7 @@ const config = await useAppConfig();
 const session = useSession(calibrateRig, "calibrate-rig");
 const { state, telemetry } = session;
 
-const pipe = (role: "L" | "C" | "R") => usePipeFrame(() => (state.serials?.[role] ? nodeId.convert(state.serials[role]!) : null));
+const pipe = (role: "L" | "C" | "R") => usePipeView(() => (state.serials?.[role] ? nodeId.convert(state.serials[role]!) : null));
 const frames = { L: pipe("L"), C: pipe("C"), R: pipe("R") };
 const streams = computed(() => ({ L: frames.L.value, C: frames.C.value, R: frames.R.value }));
 

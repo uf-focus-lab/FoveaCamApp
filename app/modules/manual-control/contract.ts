@@ -17,24 +17,6 @@ import { DEFAULT_BASELINE_MM } from "@lib/calibration-data";
 import type { EyeRefusals } from "@lib/mirror-refusal";
 import type { StatusView } from "@lib/motion-status";
 
-/** The center-tile view (spec §views). `sliced` rides the display worker's
- *  magnified `session.frame`; `disparity`/`anaglyph` bind the COMPOSITE pipe,
- *  `sgbm` the STEREO heatmap pipe (all native, renderer-bound via SHM). */
-export type CenterView = "sliced" | "disparity" | "anaglyph" | "sgbm";
-
-/** Coerce an untyped `view` value onto the union; anything else is `sliced`. */
-export function coerceView(view: unknown): CenterView {
-  switch (view) {
-    case "disparity":
-    case "anaglyph":
-    case "sgbm":
-    case "sliced":
-      return view;
-    default:
-      return "sliced";
-  }
-}
-
 /** Where to steer. Pixel mode needs server-side `undistort`; angle mode is
  *  radians the renderer computes locally, with optional distance/shift overrides. */
 export type SteerTarget =
@@ -72,18 +54,14 @@ export const manualControl = defineContract({
     shift: 0, // vertical shift (deg)
     // Display parameters.
     zoom: 9, // fovea (sliced center) magnification
-    /** Which center view the renderer SHOWS (spec §views) — `sliced` rides the
-     *  display worker; the disparity/anaglyph/sgbm options bind native pipes
-     *  (consumer-gated — selecting one connects its pipe, the rest park). */
-    view: "sliced" as CenterView,
+    /** The center tile's picture (spec §views). The window reads its pipes; the rest stay parked. */
+    view: "sliced" as "sliced" | "disparity" | "anaglyph" | "sgbm",
     /** Trigger-sync capture INTENT (spec §trigger-sync): the user asks for
      *  hardware-triggered L/R pairs exposed once the mirrors settle; the intent
      *  latches and the session engages when preconditions permit (controller
      *  enabled + mirror calibration loaded + leased triple), surfacing
      *  `trigger_blocked` while it waits. No pairing/staleness here. */
     trigger_sync: false as boolean,
-    /** The rate the window's display shows frames at; the display worker keeps it. */
-    display_hz: 60,
     // Capture parameters.
     cap_stack: 5, // frames averaged per capture
     // Remote (projector) display parameters — renderer-only concerns, but
@@ -127,11 +105,8 @@ export const manualControl = defineContract({
       { frames: number; dropped: number; fps: number; bytes: number }
     >,
   },
-  // `center` (the magnified fovea crop) is the only session-frame view — it
-  // backs `sliced`; disparity/anaglyph/sgbm bind native pipes instead. The
-  // L/C/R main views bind their undistort pipes directly and capture previews
-  // are PULLED via `getCapturePreview` (spec §views, §capture).
-  frames: ["center"] as const,
+  // Views bind pipes; capture previews are PULLED via `getCapturePreview` (spec §views, §capture).
+  frames: [] as const,
   commands: {
     /** Steer the target (pixel drag or a set-point's angle); any steer REUNIFIES
      *  the split (spec §targeting). */
