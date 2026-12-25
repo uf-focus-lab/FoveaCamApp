@@ -104,7 +104,7 @@ async function setInForce(triple: CalibratedTriple): Promise<{ set: CalibrationS
   return { set: { records, config: { drift_l, drift_r, baseline_mm }, controller }, host, config: inputs.config };
 }
 
-/** A write made ready once, so that trying again writes the same. */
+/** A write made ready: every document of the commit, and what the run document in it says. */
 interface Prepared {
   run: SavedRun;
   docs: CommitDoc[];
