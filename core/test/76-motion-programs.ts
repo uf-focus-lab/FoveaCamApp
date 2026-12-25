@@ -282,7 +282,7 @@ try {
     report.push("alternating: paired through 4 ms stamp jitter, one drop");
   }
 
-  assert.throws(() => motion.linkExposures("L", "test/no-such-pipe"), /no brick/);
+  assert.throws(() => motion.linkExposures("L", "test/no-such-pipe"), /no node test\/no-such-pipe/);
   const counted = faults.filter((f) => f.source === "planner" && f.kind !== "plan");
   assert.equal(counted.length, 0, `planner faults: ${json(counted)}`);
 } finally {
