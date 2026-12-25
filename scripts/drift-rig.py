@@ -46,6 +46,7 @@ SETTLED = 0.1e-3        # rad between the modelled and the commanded angle
 REST = 0.3              # s to stand still before a shot, unless --rest; more than two exposures
 RETURNS = 10
 AWAY = ((0.8, 0.8), (-0.8, 0.8), (-0.8, -0.8), (0.8, -0.8), (0.0, 0.9))   # parts of the range the returns come from
+FOLLOW = 1e-3           # rad off the centre: a tile counts for the returns if it moves by this much
 TOLERANCE = 1e-9        # rad the two solvers may differ by
 
 
@@ -111,7 +112,7 @@ def plan(span_x, span_y, side=5):
     for n in range(RETURNS):
         ax, ay = AWAY[n % len(AWAY)]
         steps += [(None, (ax * span_x, ay * span_y)), (f"centre-{n}", (0.0, 0.0))]
-    return steps
+    return steps + [("follow-x", (FOLLOW, 0.0)), ("follow-y", (0.0, FOLLOW))]
 
 
 def aim_at(gaze, depth_mm, baseline):
@@ -168,27 +169,35 @@ def ghosts(shots):
     return {e: np.partition(np.stack([c[e] for c in seen]), 1, axis=0)[1] for e in EYES} if len(seen) > 5 else None
 
 
-def moved(a, b, rig):
-    """How far the scene shifted between two frames of one eye at one pose, rad: the median over tiles; None below four."""
+def tile_moves(a, b, rig):
+    """How far each tile of one eye's frame shifted between two frames at about one pose, rad."""
     import cv2
     a, b = (cv2.GaussianBlur(np.log(v + 0.02 * float(np.ptp(v)) + 1), (0, 0), 3) for v in (a, b))
     a, b = (v - cv2.GaussianBlur(v, (0, 0), 60) for v in (a, b))
     found = [(at, dsc.match_eyes(a, b, (at, at))) for at, _ in dsc.tiles(a.shape, 8, 6)]
-    shifts = np.array([q - at for at, q in found if q is not None])
-    return None if len(shifts) < 4 else np.median(shifts, axis=0) / rig.fovea_focal
+    return {tuple(at): (q - at) / rig.fovea_focal for at, q in found if q is not None}
+
+
+def middle(moves, tiles=None):
+    """The median over the tiles, or None below four."""
+    kept = [v for at, v in moves.items() if tiles is None or at in tiles]
+    return None if len(kept) < 4 else np.median(kept, axis=0)
 
 
 def repeats(shots, rig, ghost):
     """The mirrors against themselves, fovea frame on fovea frame: no wide view, no geometry.
-    Returns to centre against the first one, and each grid pose in reverse against forward."""
+    Returns to centre against the first one, by the tiles that follow the mirror: a glow or a shadow
+    that stays put would hide a real error. And each grid pose in reverse against forward, by all tiles."""
     by_name = {s["name"]: read_shot(s, ghost) for s in shots}
     out = {}
     for e in EYES:
-        between = lambda a, b: moved(by_name[a][e], by_name[b][e], rig) if a in by_name and b in by_name else None
-        centre = {n: between("centre-0", f"centre-{n}") for n in range(1, RETURNS)}
+        between = lambda a, b: tile_moves(by_name[a][e], by_name[b][e], rig) if a in by_name and b in by_name else {}
+        far = [between("centre-0", f"follow-{axis}") for axis in "xy"]
+        follow = {at for at in far[0] if at in far[1] and all(abs(abs(m[at][k]) / FOLLOW - 1) < 0.05 for k, m in enumerate(far))}
+        centre = {n: middle(between("centre-0", f"centre-{n}"), follow) for n in range(1, RETURNS)}
         centre = {0: np.zeros(2), **{n: v for n, v in centre.items() if v is not None}}
-        cells = {n[8:]: between(n, n.replace("forward", "reverse")) for n in by_name if n.startswith("forward")}
-        out[e] = {"returns": {n: v.tolist() for n, v in centre.items()}, "reversal": {c: v.tolist() for c, v in cells.items() if v is not None}}
+        cells = {n[8:]: middle(between(n, n.replace("forward", "reverse"))) for n in by_name if n.startswith("forward")}
+        out[e] = {"tiles": len(follow), "returns": {n: v.tolist() for n, v in centre.items()}, "reversal": {c: v.tolist() for c, v in cells.items() if v is not None}}
     return out
 
 
@@ -220,6 +229,11 @@ def compare(features, rig):
             "agree": all(r["agree"] for r in rows.values())}
 
 
+def located(frame):
+    """The app's rule: found, and nowhere else as well."""
+    return frame.get("ncc", 1) >= 0.5 and frame.get("ncc", 1) - frame.get("second", 0) >= 0.05
+
+
 def spread(places):
     """Per-axis standard deviation of repeated looks, rad."""
     return np.std(np.array(places), axis=0, ddof=1).tolist() if len(places) > 1 else None
@@ -233,6 +247,8 @@ def analyse(shots, rig, measure=None):
     place, features = {}, []
     for pose, shot in enumerate(shots):
         m = measure(shot, pose)
+        if not all(located(f) for f in m["frame"].values()):
+            continue
         # The model's own angle taken out: what is left is the mirror and the match.
         place[shot["name"]] = {e: (np.array(f["px"]) - rig.center) / rig.focal - np.tan(shot["model"][e]) for e, f in m["frame"].items()}
         if not shot["name"].startswith("centre"):
@@ -256,7 +272,7 @@ def show(report):
         print(f"  {e}  forward against reverse, rms  {pair(report['reversal_rms'][e])}")
     for e in EYES if report["repeats"] else ():
         back, turned = (np.array(list(report["repeats"][e][k].values())) for k in ("returns", "reversal"))
-        print(f"  {e}  fovea on fovea: returns sigma  {pair(spread(back))}  of {len(back)}")
+        print(f"  {e}  fovea on fovea: returns sigma  {pair(spread(back))}  of {len(back)}, {report['repeats'][e]['tiles']} tiles")
         if len(turned):
             print(f"  {e}  forward against reverse, rms  {pair(np.sqrt(np.mean(turned ** 2, axis=0)))}  of {len(turned)}")
     s = report["solution"]

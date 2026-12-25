@@ -161,8 +161,9 @@ scene only bounds it. An app's auto vergence cannot reveal it either: it closes 
 magnification per eye, which is not reported: the extrinsic record's magnification, measured on near
 markers, is 1 to 2 % above that of a room-sized scene, and unsolved it would reject right matches at
 the frame's edge. Each pose carries its own
-unknown mirror error (`noise.pose`, 0.3 mrad per axis), so many features at one pose never count as
-many poses. Weights start from an L1 fit, anneal to a redescending loss and end as a hard gate at
+unknown pointing error (`noise.pose`, 0.3 mrad per axis), so many features at one pose never count as
+many poses. That is the steering fit's error, which differs from pose to pose; the mirrors themselves
+return to a pose within 0.01 mrad (one sigma, `scripts/drift-rig.py`). Weights start from an L1 fit, anneal to a redescending loss and end as a hard gate at
 four sigma. `scripts/drift-selfcal.py` is the numpy reference; `golden FILE` writes the vectors the
 tests hold the port to (values within 1e-10 rad).
 `kernel DIR ...` runs the app's matcher, sample builder and solver (`scripts/drift-kernel.mjs`) on
