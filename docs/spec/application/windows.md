@@ -196,9 +196,10 @@ death, even on crash. Three nested nets:
    acquisition once the MEMS step settles or after 2 s (the stops are synchronous
    native calls and must not starve the disable exchange), also clearing
    TLParamsLocked. It exits 1 on any failure or
-   on its 8 s deadline. Main treats only exit 0 within 10 s as success; a failure shows
-   a "Hardware not disarmed" dialog (during quit the shutdown shows it once, before
-   main exits) and keeps the instance unreleased. The hardware-clear gate still opens for the next instance.
+   on its 8 s deadline, after telling main which device did not confirm and why. Main treats
+   only exit 0 within 10 s as success; a failure raises the
+   [not-disarmed notice](#not-disarmed) and keeps the instance unreleased. The
+   hardware-clear gate still opens for the next instance.
 3. **Detached watchdog** — a sibling process (`janitor.js` in `watchdog` mode,
    `ELECTRON_RUN_AS_NODE` so it outlives main and can load `core`) that polls a
    per-main-pid state file and main's liveness. Main writes the file atomically
@@ -206,8 +207,8 @@ death, even on crash. Three nested nets:
    `watchdogPid`. Only an absent file stands the watchdog down; an unreadable read
    keeps it polling with the last readable state. If main dies with the file present,
    the watchdog waits for the orphaned orchestrator to be reaped, runs the same
-   quiescence and exits. A failed quiescence leaves `hardware-unreleased.json` in the
-   data directory; the next launch removes it and shows "Hardware not disarmed". The
+   quiescence and exits. A failed quiescence writes `hardware-unreleased.json` in the
+   data directory, a confirmed one removes it. The
    watchdog ignores SIGTERM, SIGINT and SIGHUP, which a dev restart sends to every
    child of main, detached or not. The startup sweep removes a stale file only when both its
    main pid and its watchdog pid are dead.
@@ -222,9 +223,9 @@ Quit path (`app/electron/shutdown.ts`, shared by quit and dev restart):
    succeeded), false at once when a janitor failed and after the release deadline
    otherwise. The connector, Agent, viewer engines, probe and TeleCanvas stop alongside,
    bounded at 3 s.
-5. Stand the watchdog down only when every instance was released; otherwise show
-   "Hardware not disarmed" and exit with the state file in place, so the watchdog
-   quiesces.
+5. Stand the watchdog down only when every instance was released; otherwise leave
+   `hardware-unreleased.json` and a system notification, and exit at once with the state
+   file in place, so the watchdog quiesces.
 
 Below the three nets, the controller disarms itself when no acknowledged request
 arrives for 3 s ([lease](../controller/serial-protocol.md#lease-and-disarm)). The device keeps the
@@ -232,6 +233,36 @@ lease alive from the orchestrator's JS loop, so an orchestrator whose loop hangs
 the mirrors within that time even while its window stays open. The hang itself is not
 reported, and its cameras stay open until the window closes; then the reap and the
 janitor apply.
+
+### Not disarmed {#not-disarmed}
+
+Sources: `app/electron/hardware-alarm.ts`, `app/lib/hardware-alarm.ts`,
+`app/src/components/HardwareNotice.vue`
+
+A disarm that could not be confirmed never blocks anything. The notice stands in every
+title bar ("Not disarmed", fault glyph; the tooltip has the reason, the tries and the
+controller's lease) and once per reason in the error tray, from the first failed sweep
+until one confirms, across launches (`hardware-unreleased.json`).
+
+- Main sweeps again every 10 s while no app instance runs. An app opened during a sweep
+  waits for it to end, not for its result.
+- An app's own acknowledged disable of the controller ends the notice, unless a camera is
+  still owed.
+- Sweeps are more than three leases apart: the requests of a sweep are acknowledged
+  requests and renew the controller's lease, so closer ones could keep a controller armed
+  that executes them late.
+
+What holds when the link to the controller is unhealthy:
+
+| Link | Guaranteed | Not guaranteed |
+| --- | --- | --- |
+| Requests do not arrive | The controller disarms itself 3 s after the last request it acknowledged | That the host learns of it |
+| Requests are executed late | The disable is executed once enough later requests push it through, or the lease lapses first. An ENABLE still waiting in the link can arm the drivers again, for at most 3 s after the last request executed | Any time bound while an app still sends requests |
+| Answers are lost | As above; the state is only unknown to the host | A confirmation |
+| The controller's program hangs | Its hardware watchdog resets it, and it starts disarmed | A confirmation |
+
+The host can only report a disarm it was told of. Without an answer the 3 s lease is what
+switches the mirrors off.
 
 ### Teardown log and exit history {#exit-history}
 

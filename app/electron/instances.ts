@@ -141,6 +141,7 @@ export function createInstances(deps: InstanceDeps) {
           return exits.report(id, message.event);
         case "controller:port":
           registry.setSerialPath(id, message.path);
+          if (message.path === null) hardware.mirrorsConfirmed();
           return hardware.writeWatchdogState();
         case "recording:finished":
           return deps.openViewer(message.path);
@@ -243,6 +244,7 @@ export function createInstances(deps: InstanceDeps) {
     forceKill: (inst) => forceKillInstance(inst.id),
     // The deduped janitor disarms all hardware in a fresh process, whichever instance died.
     runJanitor: (inst, reason) => hardware.ensureJanitor(`${inst.id}: ${reason}`),
+    sweeping: hardware.sweeping,
     notifyDown: (inst, rawReport) => {
       // Enriched before it is remembered, so the live banner and a late profiler match.
       const report = enrichDownReport(rawReport, instanceLogs.get(inst.id), {

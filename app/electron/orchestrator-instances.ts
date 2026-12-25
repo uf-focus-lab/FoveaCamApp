@@ -69,6 +69,8 @@ export interface InstanceRegistryDeps {
    *  disarms MEMS + stops cameras). Resolves true only when it confirmed the
    *  hardware disarmed. */
   runJanitor(inst: InstanceView, reason: string): Promise<boolean>;
+  /** Whether a janitor is at the rig on its own account, such as a retry. */
+  sweeping?(): boolean;
   /** The process is gone: how it ended, for the exit history. */
   recordExit?(inst: InstanceView, facts: ExitFacts): void;
   /** The janitor for this instance ended. */
@@ -234,6 +236,11 @@ export class OrchestratorInstances {
   /** Every instance dead and proven disarmed (ack or successful janitor). */
   allReleased(): boolean {
     return this.instances.every(confirmedReleased);
+  }
+
+  /** A later sweep confirmed the rig disarmed: no dead instance owes it any more. */
+  confirmReleased(): void {
+    for (const r of this.instances) if (r.phase === "dead") r.janitorDone = r.janitorOk = true;
   }
 
   /** The latest release bound of any instance still pending (janitor or
@@ -484,7 +491,8 @@ export class OrchestratorInstances {
   /** Grant hardware-clear to the single waiting hardware instance once every
    *  OTHER hardware instance has fully released hardware (dead + acked/swept).
    *  The ≤1-holder gate: at most one hardware instance is ever cleared. */
-  private tryGrantHardware(): void {
+  tryGrantHardware(): void {
+    if (this.deps.sweeping?.()) return;
     for (const rec of this.instances) {
       if (rec.hardwareCleared || rec.phase !== "live") continue;
       const blocked = this.instances.some(

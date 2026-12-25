@@ -5,7 +5,8 @@ You may find the full license in project root directory.
 --------------------------------------------------- -->
 <!-- The title bar's tray of process-wide reports: the bounded, coalesced ring `client.ts` keeps, errors above warnings. -->
 <script setup lang="ts">
-import { computed, onUnmounted, ref, useTemplateRef } from "vue";
+import { computed, onUnmounted, ref, useTemplateRef, watch } from "vue";
+import { alarmText } from "@lib/hardware-alarm";
 import CopyButton from "@src/connector/CopyButton.vue";
 import UiButton from "@src/ui/UiButton.vue";
 import UiPopover from "@src/ui/UiPopover.vue";
@@ -13,12 +14,17 @@ import "@src/ui/native-controls.css";
 import { STATUS_ICON, type Status } from "@src/ui/status";
 import StateGlyph from "./StateGlyph.vue";
 import TitleBarButton from "./TitleBarButton.vue";
+import { useHardwareAlarm } from "./use-hardware-alarm";
 import {
   errorTray,
   dismissError,
   clearErrors,
+  reportToTray,
   type ErrorReport,
 } from "@lib/orchestrator/client";
+
+const alarm = useHardwareAlarm();
+watch(() => alarm.value && alarmText(alarm.value), text => { if (text) reportToTray("hardware", text); });
 
 const open = ref(false);
 const button = useTemplateRef<InstanceType<typeof TitleBarButton>>("button");

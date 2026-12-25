@@ -49,7 +49,7 @@ function used(kind: WindowClass): Set<string> {
 /** The shared store client names these for the Settings window; no other window reaches them. */
 const STORE_ADMIN = ["clearStore", "listStore"];
 /** A bare title bar does not show these. */
-const BARE = WINDOW_METHODS.connector.slice(1, 7) as readonly string[];
+const BARE = WINDOW_METHODS.connector.slice(1, 9) as readonly string[];
 
 describe("a window can call only what its own UI needs", () => {
   it.each(Object.keys(WINDOW_METHODS) as WindowClass[])("%s has exactly the methods its interface names", (kind) => {

@@ -8,6 +8,7 @@ import { computed, inject, onMounted, onUnmounted, ref, watch } from "vue";
 import { demoChromeHeight, demoChromeMode } from "../ui/window-chrome";
 import WindowChrome from "../ui/WindowChrome.vue";
 import ConnectorItem from "../connector/ConnectorItem.vue";
+import HardwareNotice from "./HardwareNotice.vue";
 import { overlay } from "./Overlay.vue";
 import UpdateItem from "./UpdateItem.vue";
 
@@ -142,6 +143,7 @@ onUnmounted(() => {
     :home-button="!demoChrome && props.homeButton"
     @back-to-home="emit('back-to-home')"
   >
+    <HardwareNotice v-if="!bare" />
     <UpdateItem v-if="!bare" />
     <ConnectorItem v-if="!hideConnector && !bare" />
     <slot />

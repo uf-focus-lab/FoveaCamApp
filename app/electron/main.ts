@@ -182,6 +182,8 @@ const hardware = createHardwareSafety({
   serialPaths: () => instances.registry.serialPaths(),
   livePids: () => instances.registry.livePids(),
   shuttingDown: () => shuttingDown,
+  sweepEnded: () => instances.registry.tryGrantHardware(),
+  confirmedByRetry: () => instances.registry.confirmReleased(),
 });
 const services = createServices({
   data: DATA,
@@ -253,10 +255,7 @@ const shutdown = createShutdown({
     await Promise.all([services.stop(), viewers.killAll()]);
   },
   standDownWatchdog: hardware.standDownWatchdog,
-  reportUnreleased: () => {
-    console.error("[shutdown] hardware may still be armed");
-    return hardware.showUnreleasedHardware("app shutdown");
-  },
+  leaveUnreleased: hardware.leaveUnreleased,
   finish: (next) => {
     if (next === "relaunch") {
       app.relaunch({ args: withoutAgentCliOptions(process.argv.slice(1)) });
@@ -310,7 +309,7 @@ async function createInitialWindows(): Promise<void> {
 app
   .whenReady()
   .then(hardware.sweepStaleWatchdogState)
-  .then(hardware.reportPreviousUnreleasedHardware)
+  .then(hardware.raisePreviousUnreleased)
   .then(() => installAppMenu({
     isDev: IS_DEV,
     openApp: (id) => void manager.openApp(id),

@@ -21,6 +21,8 @@ may stay streaming/locked after the process that armed them is gone. Its pieces
   failed attempt, the port is released and retried, 3 attempts per port.
 - **Cameras.** Cameras are listed alongside the MEMS step; their acquisition stops once
   that step settles or after 2 s, since each stop is a synchronous native call.
+- **Reason.** A sweep that could not confirm posts `{ type: "janitor:failed", failure }`
+  to main first: which controller port or camera, and the last error.
 - **Exit.** 0 only when every port was disarmed; 1 on any failure or on the 8 s global
   deadline. Main counts only exit 0 within 10 s as a confirmed release.
 
@@ -42,7 +44,8 @@ after a confirmed release) stands the watchdog down, and an unreadable read keep
 polling with the last readable state. Main gone with the file still present ⇒ crash: wait for the orphaned orchestrator to be reaped (kill it if it lingers so its
 device claims free), then run the same quiescence as mode 1. See main.ts's "Main-crash
 watchdog" header for the process tree. A failed quiescence leaves
-`hardware-unreleased.json` in the data directory for the next launch to report. The
+`hardware-unreleased.json` in the data directory for the next launch to
+[report](../application/windows.md#not-disarmed); a confirmed one removes it. The
 watchdog ignores SIGTERM, SIGINT and SIGHUP: a dev restart signals every child of main,
 including a detached one.
 

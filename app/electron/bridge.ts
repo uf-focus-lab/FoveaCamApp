@@ -8,6 +8,7 @@
 // exposes its window's part (bridge-access.ts) as `foveaBridge`: one table of channels, one of bridge methods. A
 // MessagePort cannot cross a bridge call; ports arrive via `window.postMessage`.
 // Imports stay type-only: each preload bundle inlines this module.
+import type { HardwareAlarm } from "@lib/hardware-alarm";
 import type { SaveRunCommit, SaveRunState } from "@lib/save-run";
 import type { ConnectorConfig, ConnectorState, Operation } from "../lib/connector/types";
 import type { AgentStatus, AgentEnableOptions } from "../lib/agent/types";
@@ -95,6 +96,8 @@ export const bridgeInvokes = {
   importJson: "dialog:import-json",
   /** The newer release the last check found, or null. */
   getAvailableUpdate: "update:get",
+  /** The standing word that the rig could not be confirmed disarmed. */
+  getHardwareAlarm: "hardware:alarm",
   /** Open that release's page in the system browser. */
   openUpdatePage: "update:open",
 } as const satisfies Record<string, keyof InvokeChannels>;
@@ -150,6 +153,7 @@ export const bridgeListens = {
   /** Wire-encoded document changes for this window's subscriptions. */
   onStoreChanged: "store:changed",
   onUpdateAvailable: "update:available",
+  onHardwareAlarm: "hardware:alarm",
 } as const satisfies Record<string, keyof PushChannels>;
 
 type Invokers = {
@@ -209,6 +213,7 @@ export interface InvokeChannels {
   "store:trash": { args: [path: string[]]; ret: void };
   "dialog:export-json": { args: [defaultName: string, text: string]; ret: boolean };
   "dialog:import-json": { args: []; ret: string | null };
+  "hardware:alarm": { args: []; ret: HardwareAlarm | null };
   "update:get": { args: []; ret: AvailableUpdate | null };
   "update:open": { args: []; ret: void };
 }
@@ -248,5 +253,6 @@ export interface PushChannels {
   "app-session:active": [active: boolean];
   "viewer:confirm-close": [];
   "store:changed": [path: string[], value: string];
+  "hardware:alarm": [alarm: HardwareAlarm | null];
   "update:available": [update: AvailableUpdate | null];
 }

@@ -31,6 +31,8 @@ const win = {
     connectOrchestrator: () => {},
     writePerfSnapshot: async () => "",
     openProfilerWindow: () => {},
+    onHardwareAlarm: () => () => {},
+    getHardwareAlarm: async () => null,
   },
 };
 (globalThis as unknown as { window: typeof win }).window = win;

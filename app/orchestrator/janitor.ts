@@ -14,6 +14,7 @@
 
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import type { SweepFailure } from "@lib/hardware-alarm";
 import { controller } from "@lib/orchestrator/contracts";
 import { rigAllowed } from "./hardware-gate.js";
 
@@ -26,8 +27,8 @@ const DISABLE_TIMEOUT_MS = 1000;
  *  MEMS step so a blocking camera cannot starve the disable exchange. */
 const CAMERA_STOP_DELAY_MS = 2000;
 const log = (msg: string): void => console.log(`[janitor] ${msg}`);
-const warn = (msg: string, e: unknown): void =>
-  console.warn(`[janitor] ${msg}:`, e instanceof Error ? e.message : e);
+const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+const warn = (msg: string, e: unknown): void => console.warn(`[janitor] ${msg}:`, messageOf(e));
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 export interface SerialPortInfo {
@@ -69,7 +70,9 @@ function within<T>(promise: Promise<T>, ms: number, wait: (ms: number) => Promis
   ]);
 }
 
-async function disablePort(deps: MemsDeps, path: string, wait: (ms: number) => Promise<void>): Promise<boolean> {
+/** Null once disabled, else why not. */
+async function disablePort(deps: MemsDeps, path: string, wait: (ms: number) => Promise<void>): Promise<string | null> {
+  let last = "";
   for (let attempt = 1; attempt <= DISABLE_ATTEMPTS; attempt++) {
     let device: MemsDevice | null = null;
     try {
@@ -80,29 +83,30 @@ async function disablePort(deps: MemsDeps, path: string, wait: (ms: number) => P
       );
       await within(device.disable(), DISABLE_TIMEOUT_MS, wait);
       log(`MEMS disabled on ${path}`);
-      return true;
+      return null;
     } catch (e) {
+      last = messageOf(e);
       warn(`${path}: disable attempt ${attempt} failed`, e);
       if (attempt < DISABLE_ATTEMPTS) await wait(DISABLE_RETRY_MS);
     } finally {
       try { device?.release(); } catch (e) { warn(`${path}: release failed`, e); }
     }
   }
-  return false;
+  return `controller on ${path}: ${last}`;
 }
 
 /** Send Enable=false to every candidate port in parallel, regardless of
- *  firmware version, with bounded attempts. True when no port was left
- *  possibly enabled. */
-export async function disableMems(deps: MemsDeps, recorded: readonly string[]): Promise<boolean> {
+ *  firmware version, with bounded attempts. Null when no port was left
+ *  possibly enabled, else which and why. */
+export async function disableMems(deps: MemsDeps, recorded: readonly string[]): Promise<string | null> {
   const wait = deps.sleep ?? sleep;
   const paths = memsPorts(await deps.listPorts(), recorded);
   if (paths.length === 0) {
     log("no MEMS controller port found — nothing to disable");
-    return true;
+    return null;
   }
   const results = await Promise.all(paths.map((path) => disablePort(deps, path, wait)));
-  return results.every(Boolean);
+  return results.filter((r) => r !== null).join(", ") || null;
 }
 
 async function nativeMemsDeps(): Promise<MemsDeps> {
@@ -121,15 +125,15 @@ async function nativeMemsDeps(): Promise<MemsDeps> {
   };
 }
 
-async function quiesceCameras(after: Promise<void>): Promise<boolean> {
+async function quiesceCameras(after: Promise<void>): Promise<string | null> {
   const { Camera } = await import("core/Aravis");
   const cameras = await Camera.list();
   if (cameras.length === 0) {
     log("no cameras found — nothing to stop");
-    return true;
+    return null;
   }
   await after;
-  let ok = true;
+  const failed: string[] = [];
   for (const camera of cameras) {
     const serial = (() => {
       try {
@@ -145,7 +149,7 @@ async function quiesceCameras(after: Promise<void>): Promise<boolean> {
       camera.stopAcquisition();
       log(`camera ${serial}: acquisition stopped`);
     } catch (e) {
-      ok = false;
+      failed.push(`camera ${serial}: ${messageOf(e)}`);
       warn(`camera ${serial}: stopAcquisition failed`, e);
     }
     try {
@@ -154,30 +158,34 @@ async function quiesceCameras(after: Promise<void>): Promise<boolean> {
       warn(`camera ${serial}: release failed`, e);
     }
   }
-  return ok;
+  return failed.join(", ") || null;
 }
 
-async function run(recorded: readonly string[]): Promise<boolean> {
+async function run(recorded: readonly string[]): Promise<SweepFailure | null> {
   const mems = nativeMemsDeps()
     .then((deps) => disableMems(deps, recorded))
-    .catch((e) => (warn("MEMS disable failed", e), false));
+    .catch((e) => (warn("MEMS disable failed", e), messageOf(e)));
   const memsSettled = Promise.race([mems.then(() => {}), sleep(CAMERA_STOP_DELAY_MS)]);
   const cameras = quiesceCameras(memsSettled)
-    .catch((e) => (warn("camera quiescence failed", e), false));
-  return (await mems) && (await cameras);
+    .catch((e) => (warn("camera quiescence failed", e), messageOf(e)));
+  const failure: SweepFailure = {};
+  const [mirrors, streaming] = [await mems, await cameras];
+  if (mirrors) failure.mirrors = mirrors;
+  if (streaming) failure.cameras = streaming;
+  return mirrors || streaming ? failure : null;
 }
 
 /** The whole hardware-safety action (both modes): disable MEMS + stop cameras,
  *  bounded by the deadline, then release the native module's per-env contexts.
- *  False when a step failed or the deadline cut it short. */
-async function quiesceAll(recorded: readonly string[]): Promise<boolean> {
-  const deadline = new Promise<boolean>((r) => {
+ *  Null when everything confirmed; the deadline names itself. */
+async function quiesceAll(recorded: readonly string[]): Promise<SweepFailure | null> {
+  const deadline = new Promise<SweepFailure>((r) => {
     setTimeout(() => {
       console.error(`[janitor] deadline (${JANITOR_DEADLINE_MS}ms) hit — exiting`);
-      r(false);
+      r({ mirrors: `no answer in ${JANITOR_DEADLINE_MS} ms` });
     }, JANITOR_DEADLINE_MS).unref();
   });
-  const ok = await Promise.race([run(recorded), deadline]);
+  const failure = await Promise.race([run(recorded), deadline]);
   // Release the native module's per-env contexts NOW, while statics are
   // alive — leaving it to process.exit teardown runs the same hooks after
   // static mutex destruction and spams "[Cleanup] … mutex lock failed".
@@ -187,7 +195,7 @@ async function quiesceAll(recorded: readonly string[]): Promise<boolean> {
   } catch {
     // core may not have loaded at all (nothing to clean).
   }
-  return ok;
+  return failure;
 }
 
 // ---- Watchdog mode (main-crash coverage) ----------------------------------
@@ -206,10 +214,40 @@ export function pidAlive(pid: number): boolean {
   }
 }
 
-/** Left by a watchdog whose quiescence failed; the next launch reports it. */
+/** Stands from an exit that could not confirm the disarm until a sweep does; the
+ *  next launch reports it. */
 export function unreleasedMarkerPath(dataDir: string): string {
   return path.join(dataDir, "hardware-unreleased.json");
 }
+
+export function writeUnreleased(dataDir: string, failure: SweepFailure): void {
+  try {
+    writeFileSync(unreleasedMarkerPath(dataDir), JSON.stringify({ at: new Date().toISOString(), ...failure }));
+  } catch (e) {
+    warn("unreleased marker write failed", e);
+  }
+}
+
+/** Null when there is none. */
+export function readUnreleased(dataDir: string): SweepFailure | null {
+  try {
+    const { mirrors, cameras } = JSON.parse(readFileSync(unreleasedMarkerPath(dataDir), "utf8")) as SweepFailure;
+    return mirrors || cameras ? { mirrors, cameras } : { mirrors: "the previous session ended without it" };
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT" ? null : { mirrors: "the previous session ended without it" };
+  }
+}
+
+export function clearUnreleased(dataDir: string): void {
+  try {
+    unlinkSync(unreleasedMarkerPath(dataDir));
+  } catch {
+    /* none */
+  }
+}
+
+/** The one-shot sweep's word to main before a nonzero exit. */
+export type JanitorMessage = { type: "janitor:failed"; failure: SweepFailure };
 
 export interface WatchdogState {
   mainPid: number;
@@ -256,9 +294,10 @@ export interface WatchdogDeps {
   pidAlive(pid: number): boolean;
   sleep(ms: number): Promise<void>;
   waitForOrphanGone(pid: number): Promise<void>;
-  quiesce(serialPaths: readonly string[]): Promise<boolean>;
+  quiesce(serialPaths: readonly string[]): Promise<SweepFailure | null>;
   removeState(path: string): void;
-  markUnreleased(serialPaths: readonly string[]): void;
+  markUnreleased(failure: SweepFailure): void;
+  clearUnreleased(): void;
 }
 
 /** Poll until main stands down (state file absent) or dies with the file in
@@ -284,11 +323,12 @@ export async function runWatchdog(d: WatchdogDeps): Promise<"stood-down" | "quie
       if (again.kind === "present") last = again.state;
       log("watchdog: main died with the state file present — enforcing quiescence");
       for (const pid of last?.orchestratorPids ?? []) await d.waitForOrphanGone(pid);
-      const ok = await d.quiesce(last?.serialPaths ?? []);
-      if (!ok) d.markUnreleased(last?.serialPaths ?? []);
+      const failure = await d.quiesce(last?.serialPaths ?? []);
+      if (failure) d.markUnreleased(failure);
+      else d.clearUnreleased();
       d.removeState(d.statePath);
-      log(`watchdog quiescence ${ok ? "complete" : "FAILED"}`);
-      return ok ? "quiesced" : "failed";
+      log(`watchdog quiescence ${failure ? "FAILED" : "complete"}`);
+      return failure ? "failed" : "quiesced";
     }
     await d.sleep(WATCHDOG_POLL_MS);
   }
@@ -324,11 +364,12 @@ async function main(mode: string): Promise<boolean> {
   // hardware-quiescence defense — before it dies.
   (await import("core")).installCrashHandler();
   // Without the right to the rig this run armed nothing, and what is armed is not its own.
-  const quiesce = rigAllowed() ? quiesceAll : async () => true;
+  const quiesce = rigAllowed() ? quiesceAll : async () => null;
   if (mode !== "watchdog") {
-    const ok = await quiesce(recordedSerialPaths());
-    log(ok ? "done" : "FAILED");
-    return ok;
+    const failure = await quiesce(recordedSerialPaths());
+    log(failure ? "FAILED" : "done");
+    if (failure) process.parentPort?.postMessage({ type: "janitor:failed", failure } satisfies JanitorMessage);
+    return !failure;
   }
   const statePath = process.env.FOVEA_WATCHDOG_STATE;
   const mainPid = Number(process.env.FOVEA_MAIN_PID);
@@ -355,15 +396,8 @@ async function main(mode: string): Promise<boolean> {
         /* best-effort */
       }
     },
-    markUnreleased: (serialPaths) => {
-      const dataDir = process.env.FOVEA_DATA_PATH;
-      if (!dataDir) return;
-      try {
-        writeFileSync(unreleasedMarkerPath(dataDir), JSON.stringify({ at: new Date().toISOString(), serialPaths }));
-      } catch (e) {
-        warn("unreleased marker write failed", e);
-      }
-    },
+    markUnreleased: (failure) => process.env.FOVEA_DATA_PATH && writeUnreleased(process.env.FOVEA_DATA_PATH, failure),
+    clearUnreleased: () => process.env.FOVEA_DATA_PATH && clearUnreleased(process.env.FOVEA_DATA_PATH),
   });
   return outcome !== "failed";
 }

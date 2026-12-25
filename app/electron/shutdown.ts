@@ -7,7 +7,7 @@
 // The one shutdown order for quit and dev relaunch (Electron-free, injected):
 // confirm exports → refuse new windows/instances → close windows → release
 // hardware alongside a bounded service stop → stand the watchdog down only when
-// every instance is proven disarmed, otherwise tell the user → finish.
+// every instance is proven disarmed, otherwise leave word for the user → finish.
 // spec: docs/spec/application/windows.md#quiescence
 
 export type ShutdownKind = "quit" | "relaunch";
@@ -22,8 +22,8 @@ export interface ShutdownDeps {
   releaseHardware(): Promise<boolean>;
   stopServices(): Promise<void>;
   standDownWatchdog(): void;
-  /** Shown before exit when hardware was not proven released. */
-  reportUnreleased(): Promise<void>;
+  /** The hardware was not proven released: leaves word for the user, and never waits for one. */
+  leaveUnreleased(): void;
   finish(next: ShutdownKind): void;
   servicesMs?: number;
 }
@@ -49,7 +49,13 @@ export function createShutdown(d: ShutdownDeps): (next: ShutdownKind) => Promise
       released = false;
     } finally {
       if (released) d.standDownWatchdog();
-      else await d.reportUnreleased().catch(() => {});
+      else {
+        try {
+          d.leaveUnreleased();
+        } catch (error) {
+          console.error("[shutdown] could not leave word of the armed hardware:", error);
+        }
+      }
       d.finish(next);
     }
     return released ? "released" : "unreleased";

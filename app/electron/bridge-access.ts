@@ -15,6 +15,7 @@ type Method = keyof FoveaBridge;
 const TITLE_BAR = [
   "onFullscreenChange",
   "getAvailableUpdate", "openUpdatePage", "onUpdateAvailable",
+  "getHardwareAlarm", "onHardwareAlarm",
   "getConnectorState", "onConnectorState", "openConnectorWindow",
 ] as const satisfies Method[];
 const STORE = ["readStore", "readStoreOnce", "patchStore", "onStoreChanged"] as const satisfies Method[];

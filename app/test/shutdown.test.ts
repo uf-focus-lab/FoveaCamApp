@@ -16,7 +16,7 @@ function harness(over: Partial<ShutdownDeps> = {}) {
     releaseHardware: async () => { events.push("hardware"); return true; },
     stopServices: async () => { events.push("services"); },
     standDownWatchdog: () => events.push("standDown"),
-    reportUnreleased: async () => { events.push("unreleased"); },
+    leaveUnreleased: () => { events.push("unreleased"); },
     finish: (next) => events.push(`finish:${next}`),
     servicesMs: 20,
     ...over,

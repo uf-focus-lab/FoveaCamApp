@@ -50,7 +50,7 @@ interface FakeProc extends InstanceProc {
   pid: number;
 }
 
-function harness(quiesceMs = 4000): Harness {
+function harness(quiesceMs = 4000, more: Partial<InstanceRegistryDeps> = {}): Harness {
   const events: string[] = [];
   const procs = new Map<string, FakeProc>();
   const janitorResolvers: Array<(ok?: boolean) => void> = [];
@@ -81,6 +81,7 @@ function harness(quiesceMs = 4000): Harness {
     cancel: timers.cancel,
     now: () => clock.now,
     quiesceMs,
+    ...more,
   };
   return { reg: new OrchestratorInstances(deps), events, procs, janitorResolvers, timers, clock };
 }
@@ -111,6 +112,29 @@ describe("OrchestratorInstances — the exit record", () => {
     };
     expect(facts((id) => h.reg.onAck(id))).toEqual({ acked: true, reaped: false, code: null });
     expect(facts(() => h.timers.fire(h.timers.pendingIds()[0]!))).toEqual({ acked: false, reaped: true, code: null });
+  });
+});
+
+describe("OrchestratorInstances — sweeps after a failed one", () => {
+  it("a new app waits for a retry at the rig, not for its result", async () => {
+    let sweeping = true;
+    const h = harness(4000, { sweeping: () => sweeping });
+    const a = h.reg.open();
+    expect(h.reg.get(a.id)!.hardwareCleared).toBe(false);
+    sweeping = false;
+    h.reg.tryGrantHardware();
+    expect(h.reg.get(a.id)!.hardwareCleared).toBe(true);
+  });
+
+  it("a retry that confirms releases the instance that owed it", async () => {
+    const h = harness();
+    const a = h.reg.open();
+    h.reg.onExit(a.id, 9);
+    h.janitorResolvers[0]!(false);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(h.reg.allReleased()).toBe(false);
+    h.reg.confirmReleased();
+    expect(h.reg.allReleased()).toBe(true);
   });
 });
 

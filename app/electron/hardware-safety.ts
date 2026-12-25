@@ -15,11 +15,16 @@
 //
 // spec: docs/spec/application/windows.md#quiescence
 
-import { dialog, utilityProcess } from "electron";
+import { Notification, utilityProcess } from "electron";
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { pidAlive, readState, unreleasedMarkerPath } from "../orchestrator/janitor.js";
+import { alarmText, type SweepFailure } from "@lib/hardware-alarm";
+import {
+  clearUnreleased, pidAlive, readState, readUnreleased, writeUnreleased, type JanitorMessage,
+} from "../orchestrator/janitor.js";
+import { HardwareAlarms } from "./hardware-alarm";
+import { broadcast, handle } from "./ipc";
 import { JANITOR_TIMEOUT_MS } from "./orchestrator-instances";
 
 export interface HardwareSafetyDeps {
@@ -27,23 +32,46 @@ export interface HardwareSafetyDeps {
   data: string;
   serialPaths(): string[];
   livePids(): number[];
-  /** During shutdown the shutdown itself reports once, before main exits. */
   shuttingDown(): boolean;
+  /** A janitor run ended: an app waiting for the rig may have it. */
+  sweepEnded(): void;
+  /** A later sweep confirmed what an earlier one could not. */
+  confirmedByRetry(): void;
 }
 
-export function createHardwareSafety({ dir, data, serialPaths, livePids, shuttingDown }: HardwareSafetyDeps) {
+export function createHardwareSafety({
+  dir, data, serialPaths, livePids, shuttingDown, sweepEnded, confirmedByRetry,
+}: HardwareSafetyDeps) {
+  const alarms = new HardwareAlarms({
+    sweep: () => void ensureJanitor("retry").then(ok => ok && confirmedByRetry()),
+    mayRetry: () => livePids().length === 0 && !shuttingDown(),
+    changed: (alarm) => broadcast("hardware:alarm", alarm),
+  });
+  handle("hardware:alarm", () => alarms.current());
+
   // One janitor run covers everything the dead orchestrator armed, so concurrent
   // triggers share it. Resolves true only on a confirmed disarm (exit 0 in time).
   let janitorRun: Promise<boolean> | null = null;
   function ensureJanitor(reason: string): Promise<boolean> {
-    janitorRun ??= runJanitor(reason).then((ok) => {
+    janitorRun ??= runJanitor(reason).then((failure) => {
       janitorRun = null;
-      if (!ok) reportUnreleasedHardware(reason);
-      return ok;
-    });
+      if (failure) notDisarmed(failure, reason);
+      else disarmed();
+      return !failure;
+    }).finally(sweepEnded);
     return janitorRun;
   }
-  function runJanitor(reason: string): Promise<boolean> {
+  function notDisarmed(failure: SweepFailure, reason: string): void {
+    alarms.failed(failure);
+    console.error(`[janitor] ${alarmText(alarms.current()!)} (${reason})`);
+    writeUnreleased(data, failure);
+  }
+  function disarmed(): void {
+    alarms.confirmed();
+    clearUnreleased(data);
+  }
+  /** Null when the sweep confirmed. */
+  function runJanitor(reason: string): Promise<SweepFailure | null> {
     console.warn(`[janitor] launching (${reason})`);
     return new Promise((resolve) => {
       const proc = utilityProcess.fork(path.join(dir, "janitor.js"), [], {
@@ -56,42 +84,38 @@ export function createHardwareSafety({ dir, data, serialPaths, livePids, shuttin
         },
       });
       let timedOut = false;
+      let failure: SweepFailure = { mirrors: "the disarm process ended early" };
+      proc.on("message", (message: JanitorMessage) => {
+        if (message.type === "janitor:failed") failure = message.failure;
+      });
       const timer = setTimeout(() => {
         console.error("[janitor] timed out — killing");
         timedOut = true;
+        failure = { mirrors: `the disarm process hung for ${JANITOR_TIMEOUT_MS} ms` };
         proc.kill();
       }, JANITOR_TIMEOUT_MS);
       proc.on("exit", (code) => {
         clearTimeout(timer);
-        resolve(!timedOut && code === 0);
+        resolve(!timedOut && code === 0 ? null : failure);
       });
     });
   }
 
-  function reportUnreleasedHardware(reason: string): void {
-    console.error(`[janitor] hardware may still be armed (${reason})`);
-    if (!shuttingDown()) void showUnreleasedHardware(reason);
+  /** An exit that could not confirm the disarm: the marker stands for the next
+   *  launch, and the system says so once the windows are gone. */
+  function leaveUnreleased(): void {
+    const failure = readUnreleased(data) ?? { mirrors: "the app instance did not finish its teardown" };
+    writeUnreleased(data, failure);
+    if (Notification.isSupported())
+      new Notification({
+        title: "Mirrors may still be armed",
+        body: `Could not confirm disarm: ${failure.mirrors ?? failure.cameras}`,
+      }).show();
   }
 
-  async function showUnreleasedHardware(reason: string): Promise<void> {
-    await dialog.showMessageBox({
-      type: "error",
-      title: "Hardware not disarmed",
-      message: "The mirrors or cameras may still be armed.",
-      detail: `Automatic disarm failed after: ${reason}. Switch the MEMS driver off before handling the rig.`,
-    });
-  }
-
-  /** A watchdog that could not disarm after main died left a marker. */
-  function reportPreviousUnreleasedHardware(): void {
-    const marker = unreleasedMarkerPath(data);
-    if (!existsSync(marker)) return;
-    try {
-      unlinkSync(marker);
-    } catch {
-      /* shown once regardless */
-    }
-    void showUnreleasedHardware("the previous session ended unexpectedly");
+  function raisePreviousUnreleased(): void {
+    const failure = readUnreleased(data);
+    if (failure) alarms.failed(failure);
   }
 
   const watchdogStatePath = path.join(data, `watchdog-${process.pid}.json`);
@@ -182,8 +206,10 @@ export function createHardwareSafety({ dir, data, serialPaths, livePids, shuttin
 
   return {
     ensureJanitor,
-    showUnreleasedHardware,
-    reportPreviousUnreleasedHardware,
+    sweeping: () => janitorRun !== null,
+    mirrorsConfirmed: alarms.mirrorsConfirmed.bind(alarms),
+    leaveUnreleased,
+    raisePreviousUnreleased,
     writeWatchdogState,
     spawnWatchdog,
     standDownWatchdog,
