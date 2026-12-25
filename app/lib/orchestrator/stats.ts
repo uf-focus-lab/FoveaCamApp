@@ -49,15 +49,18 @@ export type CopyStat = { count: number; bytes: number; ms: number };
 /** A producer's cost of handing frames to its subscribers, cumulative. */
 export type DispatchStat = {
   frames: number;
+  /** In-process consumers handed a frame. */
+  taps: number;
   totalMs: number;
   /** Blocked on a full FIFO tap. */
   waitMs: number;
+  /** The owned copy a frame's in-process consumers share. */
   tap: CopyStat;
   ring: CopyStat;
   record: CopyStat;
 };
 
-/** Host time minus the device timestamp at the ring write. */
+/** Host time minus the device timestamp when the pipe accepted the frame. */
 export type FrameAgeStat = { count: number; lastMs: number; meanMs: number; maxMs: number };
 
 export type WorkloadSnapshot = {

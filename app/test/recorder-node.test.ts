@@ -46,7 +46,7 @@ describe("foldStreamStats (brick counters → meter deltas + UI stats)", () => {
     const meter = fakeMeter();
     const folds = new Map<string, StreamFold>();
     const first: Record<string, StreamCounters> = {
-      "left-fovea": { ingested: 10, dropped: 2, droppedQueue: 0, droppedRing: 2, written: 8, bytes: 800 },
+      "left-fovea": { ingested: 10, dropped: 2, droppedQueue: 0, droppedRing: 2, droppedUpstream: 0, written: 8, bytes: 800 },
     };
     let out = foldStreamStats(meter, folds, first);
     expect(meter.ingest).toHaveBeenCalledWith("left-fovea", 10);
@@ -60,7 +60,7 @@ describe("foldStreamStats (brick counters → meter deltas + UI stats)", () => {
     meter.emit.mockClear();
     meter.drop.mockClear();
     out = foldStreamStats(meter, folds, {
-      "left-fovea": { ingested: 15, dropped: 2, droppedQueue: 0, droppedRing: 2, written: 13, bytes: 1300 },
+      "left-fovea": { ingested: 15, dropped: 2, droppedQueue: 0, droppedRing: 2, droppedUpstream: 0, written: 13, bytes: 1300 },
     });
     expect(meter.ingest).toHaveBeenCalledWith("left-fovea", 5);
     expect(meter.emit).toHaveBeenCalledWith("written", 5);
@@ -73,9 +73,9 @@ describe("foldStreamStats (brick counters → meter deltas + UI stats)", () => {
     const meter = fakeMeter();
     const folds = new Map<string, StreamFold>();
     // A stream with BOTH causes: 3 queue-overflow drops + 4 burst drops
-    // (dropped == droppedQueue + droppedRing — the pinned invariant).
+    // (the causes add up to dropped — the pinned invariant).
     let out = foldStreamStats(meter, folds, {
-      wide: { ingested: 20, dropped: 7, droppedQueue: 3, droppedRing: 4, written: 13, bytes: 1300 },
+      wide: { ingested: 20, dropped: 7, droppedQueue: 3, droppedRing: 4, droppedUpstream: 0, written: 13, bytes: 1300 },
     });
     expect(meter.drop).toHaveBeenCalledWith("queue-overflow", 3);
     expect(meter.drop).toHaveBeenCalledWith("ring-recycled", 4);
@@ -85,25 +85,34 @@ describe("foldStreamStats (brick counters → meter deltas + UI stats)", () => {
     // Next snapshot: only the queue cause advanced — just that delta is metered.
     meter.drop.mockClear();
     out = foldStreamStats(meter, folds, {
-      wide: { ingested: 25, dropped: 9, droppedQueue: 5, droppedRing: 4, written: 16, bytes: 1600 },
+      wide: { ingested: 25, dropped: 9, droppedQueue: 5, droppedRing: 4, droppedUpstream: 0, written: 16, bytes: 1600 },
     });
     expect(meter.drop).toHaveBeenCalledWith("queue-overflow", 2);
     expect(meter.drop).not.toHaveBeenCalledWith("ring-recycled", expect.anything());
     expect(out.wide).toMatchObject({ dropped: 9, droppedQueue: 5, droppedRing: 4 });
   });
 
+  it("names the frames the compressor shed", () => {
+    const meter = fakeMeter();
+    const out = foldStreamStats(meter, new Map(), {
+      wide: { ingested: 20, dropped: 6, droppedQueue: 1, droppedRing: 0, droppedUpstream: 5, written: 14, bytes: 1400 },
+    });
+    expect(meter.drop.mock.calls).toEqual([["queue-overflow", 1], ["compress-behind", 5]]);
+    expect(out.wide).toMatchObject({ frames: 14, dropped: 6, droppedUpstream: 5 });
+  });
+
   it("folds over a GROWING then shrinking-but-retained key set (churn)", () => {
     const meter = fakeMeter();
     const folds = new Map<string, StreamFold>();
     // Snapshot 1: only stream `a`.
-    foldStreamStats(meter, folds, { a: { ingested: 5, dropped: 0, droppedQueue: 0, droppedRing: 0, written: 5, bytes: 50 } });
+    foldStreamStats(meter, folds, { a: { ingested: 5, dropped: 0, droppedQueue: 0, droppedRing: 0, droppedUpstream: 0, written: 5, bytes: 50 } });
     // Snapshot 2: `b` churned IN mid-run (a new key mid-snapshot); `a` unchanged.
     // The brick keeps ended streams in its counters, so a departed stream still
     // appears here with frozen totals — the fold must handle the changing set.
     meter.ingest.mockClear();
     const out = foldStreamStats(meter, folds, {
-      a: { ingested: 5, dropped: 0, droppedQueue: 0, droppedRing: 0, written: 5, bytes: 50 }, // ended, frozen
-      b: { ingested: 3, dropped: 1, droppedQueue: 0, droppedRing: 1, written: 2, bytes: 20 }, // newly added
+      a: { ingested: 5, dropped: 0, droppedQueue: 0, droppedRing: 0, droppedUpstream: 0, written: 5, bytes: 50 }, // ended, frozen
+      b: { ingested: 3, dropped: 1, droppedQueue: 0, droppedRing: 1, droppedUpstream: 0, written: 2, bytes: 20 }, // newly added
     });
     expect(meter.ingest).toHaveBeenCalledWith("b", 3);
     expect(meter.ingest).not.toHaveBeenCalledWith("a", expect.anything()); // no delta
@@ -114,7 +123,7 @@ describe("foldStreamStats (brick counters → meter deltas + UI stats)", () => {
   it("reports each stream's own rate from frames that arrive a poll at a time", () => {
     const folds = new Map<string, StreamFold>();
     const written = (n: number): StreamCounters =>
-      ({ ingested: n, dropped: 0, droppedQueue: 0, droppedRing: 0, written: n, bytes: n });
+      ({ ingested: n, dropped: 0, droppedQueue: 0, droppedRing: 0, droppedUpstream: 0, written: n, bytes: n });
     const poll = (atMs: number, left: number, center: number) =>
       foldStreamStats(fakeMeter(), folds, { left: written(left), center: written(center) }, atMs);
 
@@ -685,7 +694,7 @@ describe("createRecorderNode stop()", () => {
     // The drain writes frames AFTER the pre-finalize poll; the host must fold
     // once more post-finalize or `stats()` undercounts.
     const stats: Record<string, StreamCounters> = {
-      a: { ingested: 5, dropped: 0, droppedQueue: 0, droppedRing: 0, written: 5, bytes: 500 },
+      a: { ingested: 5, dropped: 0, droppedQueue: 0, droppedRing: 0, droppedUpstream: 0, written: 5, bytes: 500 },
     };
     const { native, state } = fakeNative({ stats });
     const node = createRecorderNode({
@@ -698,7 +707,7 @@ describe("createRecorderNode stop()", () => {
     });
     const stopping = node.stop(); // pre-finalize poll sees written=5
     // The drain writes 3 more frames before the writer closes the container.
-    stats.a = { ingested: 8, dropped: 0, droppedQueue: 0, droppedRing: 0, written: 8, bytes: 800 };
+    stats.a = { ingested: 8, dropped: 0, droppedQueue: 0, droppedRing: 0, droppedUpstream: 0, written: 8, bytes: 800 };
     state.finalize({ messageCount: 8n, chunkCount: 8, bytes: 800 });
     await stopping;
     expect(node.stats().a).toMatchObject({ frames: 8, bytes: 800 });
@@ -707,7 +716,7 @@ describe("createRecorderNode stop()", () => {
   it("folds native stats into the UI shape on the stop() drain", async () => {
     const { native, state } = fakeNative({
       stats: {
-        a: { ingested: 10, dropped: 2, droppedQueue: 2, droppedRing: 0, written: 8, bytes: 800 },
+        a: { ingested: 10, dropped: 2, droppedQueue: 2, droppedRing: 0, droppedUpstream: 0, written: 8, bytes: 800 },
       },
     });
     const node = createRecorderNode({

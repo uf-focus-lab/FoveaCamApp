@@ -1972,7 +1972,7 @@ describe("independent per-eye chip decoders",()=>{
     expect(ctl.wirings.flatMap(w=>w.nodes).filter(n=>n.kind==="chip-decoder")).toHaveLength(0);
     for(const id of ["camera/SL/convert","camera/SR/convert"]){
       expect(h.broker.connect.mock.calls.filter(c=>c[0]===id)).toHaveLength(1);
-      expect(h.broker.disconnect.mock.calls.filter(c=>c[0]===id)).toEqual([[id, 17]]);
+      expect(h.broker.disconnect.mock.calls.filter(c=>c[0]===id)).toEqual([[id, 17, undefined]]);
     }
     h.session.unsubscribe(h.server);await h.session.drained();
     expect(decoders()).toHaveLength(0);

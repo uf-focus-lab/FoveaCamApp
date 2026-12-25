@@ -20,12 +20,18 @@ import {
  *  shape needed here (a subset of its exports). `advertise` returns the epoch. */
 export interface PipeBroker {
   advertise(spec: PipeSpec): number;
-  connect(pipeId: string): PipeHandle;
-  /** Returns the remaining consumer count; 0 and no effect for an unknown pipe
-   *  or an `epoch` that is no longer live. */
-  disconnect(pipeId: string, epoch?: number): number;
+  /** `maxHz` is the rate the consumer reads the ring at: every frame when
+   *  absent, `NO_RING` when it only taps the producer in process. */
+  connect(pipeId: string, maxHz?: number): PipeHandle;
+  /** Release a consumer by the `maxHz` it connected with. Returns the remaining
+   *  count; no effect for an unknown pipe, an `epoch` that is no longer live or
+   *  a rate no consumer holds. */
+  disconnect(pipeId: string, epoch?: number, maxHz?: number): number;
   drop(pipeId: string): void;
 }
+
+/** The rate of a consumer that keeps a producer running without a ring write. */
+export const NO_RING = 0;
 
 /** One consumer's hold on a pipe epoch. `release` is idempotent and never
  *  touches a later epoch of the same id. */
@@ -37,15 +43,16 @@ export interface PipeLease {
 export function leasePipe(
   broker: Pick<PipeBroker, "connect" | "disconnect">,
   pipeId: string,
+  maxHz?: number,
 ): PipeLease {
-  const handle = broker.connect(pipeId);
+  const handle = broker.connect(pipeId, maxHz);
   let released = false;
   return {
     handle,
     release() {
       if (released) return;
       released = true;
-      broker.disconnect(pipeId, handle.epoch);
+      broker.disconnect(pipeId, handle.epoch, maxHz);
     },
   };
 }
@@ -79,10 +86,10 @@ export interface PipeSessionHandle {
 export function pipeSession(deps: PipeSessionDeps): PipeSessionHandle {
   const { broker, specs = [] } = deps;
   const advertised: Record<string, PipeAdvert> = {};
-  // Raw connect counts per channel and pipe epoch, so a renderer that went
+  // Raw connects, one rate each, per channel and pipe epoch, so a renderer that went
   // away (reload / crash / abrupt close) has them reconciled. A channel with no
   // ctx isn't tracked (it never had a stable owner).
-  type Held = { pipeId: string; epoch: number; count: number };
+  type Held = { pipeId: string; epoch: number; rates: (number | undefined)[] };
   const connectLedger = new Map<Channel, Map<string, Held>>();
   const heldKey = (pipeId: string, epoch: number) => `${pipeId}#${epoch}`;
   let srv: ServerSession<typeof pipes>;
@@ -92,8 +99,8 @@ export function pipeSession(deps: PipeSessionDeps): PipeSessionHandle {
     const held = connectLedger.get(ch);
     if (!held) return;
     connectLedger.delete(ch);
-    for (const { pipeId, epoch, count } of held.values())
-      for (let i = 0; i < count; i++) broker.disconnect(pipeId, epoch);
+    for (const { pipeId, epoch, rates } of held.values())
+      for (const maxHz of rates) broker.disconnect(pipeId, epoch, maxHz);
   }
   deps.onChannelClosed?.(reconcileChannel);
 
@@ -127,39 +134,41 @@ export function pipeSession(deps: PipeSessionDeps): PipeSessionHandle {
     return {
       commands: {
         async connectPipe(
-          { pipeId }: { pipeId: string },
+          { pipeId, maxHz }: { pipeId: string; maxHz?: number },
           ctx?: CommandContext,
         ): Promise<PipeHandle> {
           if (!advertised[pipeId])
             throw new Error(`pipes: unknown pipeId "${pipeId}"`);
-          const handle = broker.connect(pipeId);
+          const handle = broker.connect(pipeId, maxHz);
           const ch = ctx?.channel;
           if (ch) {
             let held = connectLedger.get(ch);
             if (!held) connectLedger.set(ch, (held = new Map()));
             const key = heldKey(pipeId, handle.epoch);
-            const entry = held.get(key) ?? { pipeId, epoch: handle.epoch, count: 0 };
-            entry.count += 1;
+            const entry = held.get(key) ?? { pipeId, epoch: handle.epoch, rates: [] };
+            entry.rates.push(maxHz);
             held.set(key, entry);
           }
           return handle;
         },
         async disconnectPipe(
-          { pipeId, epoch }: { pipeId: string; epoch: number },
+          { pipeId, epoch, maxHz }: { pipeId: string; epoch: number; maxHz?: number },
           ctx?: CommandContext,
         ): Promise<void> {
           const ch = ctx?.channel;
           if (ch) {
-            // Only release a count this channel holds, so a duplicate
+            // Only release a connect this channel holds, so a duplicate
             // disconnect never takes another window's consumer.
             const held = connectLedger.get(ch);
             const key = heldKey(pipeId, epoch);
             const entry = held?.get(key);
-            if (!entry) return;
-            if (--entry.count === 0) held!.delete(key);
+            const at = entry?.rates.indexOf(maxHz) ?? -1;
+            if (!entry || at < 0) return;
+            entry.rates.splice(at, 1);
+            if (entry.rates.length === 0) held!.delete(key);
             if (held!.size === 0) connectLedger.delete(ch);
           }
-          broker.disconnect(pipeId, epoch);
+          broker.disconnect(pipeId, epoch, maxHz);
         },
 
       },

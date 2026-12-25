@@ -150,10 +150,9 @@ export function createRawPipeRegistry(seam: RawPipeSeam): RawPipeRegistry {
 // Geometry → PipeSpec builders (pure; shared by every session + unit-tested).
 // ============================================================================
 
-/** Ring slot count for recorder-territory raw pipes (a lagging FIFO consumer
- *  stays lossless up to the depth, then drop-accounted, the writer never
- *  blocked). Manual-control + multi-fovea both use 48. */
-export const DEFAULT_RAW_RING_DEPTH = 48;
+/** Ring slot count of a raw pipe. Its ring serves latest-wins readers: a
+ *  recording and the compressor take their frames in process. */
+export const DEFAULT_RAW_RING_DEPTH = 4;
 
 /** The UNPACKED `camera/<serial>/raw` spec: the sensor's decoded container
  *  (12p→16-bit unpack already happened at Frame construction), so a whole-byte

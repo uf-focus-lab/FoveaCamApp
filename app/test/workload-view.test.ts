@@ -197,12 +197,12 @@ describe("workloadRows — maxIntervalMs + stall highlight", () => {
 describe("workloadRows — dispatch and frame age", () => {
   const copy = (count: number, mb: number, ms: number) => ({ count, bytes: mb * 1e6, ms });
   const before = snap({
-    dispatch: { frames: 10, totalMs: 30, waitMs: 0, tap: copy(10, 60, 20), ring: copy(0, 0, 0), record: copy(0, 0, 0) },
+    dispatch: { frames: 10, taps: 10, totalMs: 30, waitMs: 0, tap: copy(10, 60, 20), ring: copy(0, 0, 0), record: copy(0, 0, 0) },
     frameAge: { count: 10, lastMs: 9, meanMs: 9, maxMs: 40 },
   });
   const after = snap({
     window: { startedAt: 0, snapshotAt: 2000, uptimeMs: 2000 },
-    dispatch: { frames: 20, totalMs: 50, waitMs: 5, tap: copy(40, 240, 32), ring: copy(10, 60, 4), record: copy(0, 0, 0) },
+    dispatch: { frames: 20, taps: 40, totalMs: 50, waitMs: 5, tap: copy(20, 120, 32), ring: copy(10, 60, 4), record: copy(0, 0, 0) },
     frameAge: { count: 20, lastMs: 3, meanMs: 6, maxMs: 40 },
   });
 
@@ -211,8 +211,9 @@ describe("workloadRows — dispatch and frame age", () => {
     expect(row!.dispatch).toEqual({
       ms: 2,
       waitMs: 0.5,
+      taps: 3,
       copies: [
-        { to: "tap", count: 3, bytes: 18e6, ms: 1.2 },
+        { to: "tap", count: 1, bytes: 6e6, ms: 1.2 },
         { to: "ring", count: 1, bytes: 6e6, ms: 0.4 },
       ],
     });

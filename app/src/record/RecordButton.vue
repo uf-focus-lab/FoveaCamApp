@@ -94,17 +94,21 @@ function handleClick() {
       </thead>
       <tbody>
         <!-- published = written + drops (pinned invariant); the drops cell
-             splits queue-overflow (q) vs ring-lapped (r) so a recording run
-             reads the cause without devtools. -->
+             splits writer behind (q), arrival burst (r) and compressor behind
+             (z). -->
         <tr v-for="[name, info] of streams" :key="name">
           <td class="stream-name">{{ name }}</td>
           <td class="stream-pub">{{ info.frames + info.dropped }}</td>
           <td class="stream-frames">{{ info.frames }}</td>
           <td class="stream-fps">{{ info.fps.toFixed(1) }}</td>
           <td class="stream-bytes">{{ formatSize(info.bytes) }}</td>
-          <td v-if="info.dropped" class="stream-dropped">
+          <td
+            v-if="info.dropped"
+            class="stream-dropped"
+            title="q: the writer fell behind&#10;r: a burst arrived between writes&#10;z: the compressor fell behind the camera"
+          >
             -{{ info.dropped }}
-            <span class="drop-cause">(q{{ info.droppedQueue ?? 0 }}/r{{ info.droppedRing ?? 0 }})</span>
+            <span class="drop-cause">(q{{ info.droppedQueue ?? 0 }}/r{{ info.droppedRing ?? 0 }}/z{{ info.droppedUpstream ?? 0 }})</span>
           </td>
           <td v-else class="stream-dropped ok">0</td>
         </tr>

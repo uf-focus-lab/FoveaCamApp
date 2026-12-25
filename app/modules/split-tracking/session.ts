@@ -116,7 +116,6 @@ export default function splitTrackingSession(
 
     // Capture + recording over the leased triple (calibrate-extrinsic port).
     let captureHelper: CaptureHelper | null = null;
-    let captureCenter: { shmName: string; maxBytes: number; channels: number } | null = null;
 
     const recording = createRawRecording({
       connectors: () => s.connectors,
@@ -537,19 +536,7 @@ export default function splitTrackingSession(
       }
 
       // --- capture + recording (calibrate-extrinsic port, raw stacks) --------
-      // Persistent center pipe (refcount++ keeps the producer live for the
-      // worker's one-shot read); center = the convert pipe.
       const capCenterId = nodeId.convert(t.leases.C.camera.serial);
-      const capCenter = broker.connect(capCenterId);
-      scope.defer(() => void broker.disconnect(capCenterId));
-      captureCenter = {
-        shmName: capCenter.shmName,
-        maxBytes: capCenter.spec.maxBytes ?? capCenter.spec.bytesPerFrame,
-        channels: capCenter.spec.channels,
-      };
-      scope.defer(() => {
-        captureCenter = null;
-      });
       captureHelper = createCaptureHelper({
         connectors: () => s.connectors,
         id: nodeId.win("split-tracking", "capture"),
@@ -562,7 +549,6 @@ export default function splitTrackingSession(
         },
         cameras: () =>
           triple ? { left: triple.leases.L.camera, right: triple.leases.R.camera } : null,
-        centerPipe: () => captureCenter,
         snapshot: (reset, indexed) =>
           triple
             ? rawTripleShot({

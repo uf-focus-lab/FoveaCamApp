@@ -46,6 +46,7 @@ import {
   type StateWrite,
   type TelemetryOf,
 } from "./protocol.js";
+import { displayRate } from "./display-rate.js";
 import { createShmClient } from "./shm-client.js";
 import { pipes, type PipeHandle } from "./pipe-contract.js";
 import {
@@ -437,17 +438,18 @@ export function usePipeFrame(
   pipeId: MaybeRefOrGetter<string | null | undefined>,
 ): Readonly<Ref<StreamPayload | null>> {
   const session = useSession(pipes, "pipes");
+  void displayRate();
   const frame = shallowRef<StreamPayload | null>(null);
   let consumer: PipeConsumer | null = null;
   let boundId: string | null = null;
   let boundEpoch: number | null = null;
-  let connected: PipeHandle | null = null;
+  let connected: { handle: PipeHandle; maxHz?: number } | null = null;
   let generation = 0;
 
   // `session.call` routes a failed disconnect (a dead channel) to the error
   // tray; the epoch keeps a late release off a re-advertised successor.
-  const release = (handle: PipeHandle) =>
-    void session.call("disconnectPipe", { pipeId: handle.pipeId, epoch: handle.epoch });
+  const release = ({ handle, maxHz }: { handle: PipeHandle; maxHz?: number }) =>
+    void session.call("disconnectPipe", { pipeId: handle.pipeId, epoch: handle.epoch, maxHz });
 
   function teardown(): void {
     generation++;
@@ -464,17 +466,19 @@ export function usePipeFrame(
     const gen = generation;
     boundId = id;
     boundEpoch = epoch;
+    const maxHz = await displayRate();
+    if (generation !== gen) return;
     let handle: PipeHandle;
     try {
-      handle = await session.call("connectPipe", { pipeId: id });
+      handle = await session.call("connectPipe", { pipeId: id, maxHz });
     } catch {
       return; // pipe vanished between discovery and connect — the watch retries
     }
     if (generation !== gen) {
-      release(handle);
+      release({ handle, maxHz });
       return;
     }
-    connected = handle;
+    connected = { handle, maxHz };
     // Client-side stamp: one address object per bind, applied to every
     // displayed payload so `StreamView` derives projectability implicitly.
     const address: PaneSource = { kind: "pipe", id };

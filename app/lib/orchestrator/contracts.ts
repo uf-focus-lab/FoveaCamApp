@@ -35,13 +35,14 @@ export type Stat = { mean: number; max: number };
 
 /** One recorded stream's live UI counters — the value type of
  *  `recordingStreams`. `published = frames + dropped` (pinned invariant); the
- *  drop split rides `droppedQueue + droppedRing == dropped`, optional so a
+ *  drop split rides `droppedQueue + droppedRing + droppedUpstream == dropped`, optional so a
  *  contract that omits it still assigns cleanly (RecordButton reads `?? 0`). */
 export type RecordingStreamInfo = {
   frames: number;
   dropped: number;
   droppedQueue?: number;
   droppedRing?: number;
+  droppedUpstream?: number;
   fps: number;
   bytes: number;
 };

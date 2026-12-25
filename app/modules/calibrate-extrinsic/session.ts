@@ -121,7 +121,6 @@ export default function calibrateExtrinsicSession(
     let leases: Record<Role, CameraLease> | null = null;
     // Capture: DEGRADED raw-stack (no undistort — this tool produces it; spec §capture).
     let captureHelper: CaptureHelper | null = null;
-    let captureCenter: { shmName: string; maxBytes: number; channels: number } | null = null;
     let undistort: Undistort | null = null;
 
     // Recording — the raw L/C/R sensor streams (spec §capture).
@@ -543,16 +542,6 @@ export default function calibrateExtrinsicSession(
 
       // --- capture (DEGRADED — no undistort) ---------------------------------
       const capCenterId = nodeId.convert(leases.C.camera.serial);
-      const capCenter = broker.connect(capCenterId);
-      scope.defer(() => void broker.disconnect(capCenterId));
-      captureCenter = {
-        shmName: capCenter.shmName,
-        maxBytes: capCenter.spec.maxBytes ?? capCenter.spec.bytesPerFrame,
-        channels: capCenter.spec.channels,
-      };
-      scope.defer(() => {
-        captureCenter = null;
-      });
       captureHelper = createCaptureHelper({
         connectors: () => s.connectors,
         id: nodeId.win("calibrate-extrinsic", "capture"),
@@ -565,7 +554,6 @@ export default function calibrateExtrinsicSession(
         },
         cameras: () =>
           leases ? { left: leases.L.camera, right: leases.R.camera } : null,
-        centerPipe: () => captureCenter,
         snapshot: (reset, indexed) =>
           leases
             ? rawTripleShot({

@@ -117,7 +117,6 @@ export function captureAndRecord<C extends Contract>(
   const telemetry = (patch: Record<string, unknown>) =>
     (s as unknown as { telemetry(patch: Record<string, unknown>): void }).telemetry(patch);
   let triple: CalibratedTriple | null = null;
-  let center: { shmName: string; maxBytes: number; channels: number } | null = null;
   let capture: CaptureHelper | null = null;
 
   const recording = createRawRecording({
@@ -143,16 +142,6 @@ export function captureAndRecord<C extends Contract>(
     });
     const { L, C, R } = leased.leases;
     const centerId = nodeId.convert(C.camera.serial);
-    const pipe = seams.broker.connect(centerId);
-    scope.defer(() => {
-      center = null;
-      void seams.broker.disconnect(centerId);
-    });
-    center = {
-      shmName: pipe.shmName,
-      maxBytes: pipe.spec.maxBytes ?? pipe.spec.bytesPerFrame,
-      channels: pipe.spec.channels,
-    };
     const helper = createCaptureHelper({
       connectors: () => s.connectors,
       id: nodeId.win(app, "capture"),
@@ -160,7 +149,6 @@ export function captureAndRecord<C extends Contract>(
       rawPipes: seams.rawPipes,
       graphInputs: { left: `camera/${L.camera.serial}/raw`, right: `camera/${R.camera.serial}/raw`, center: centerId },
       cameras: () => (triple ? { left: triple.leases.L.camera, right: triple.leases.R.camera } : null),
-      centerPipe: () => center,
       snapshot: (reset, indexed) => (triple ? rawTripleShot({ reset, indexed, stackCount: 5, note }) : null),
       recordingActive: () => recording.active,
       telemetry,

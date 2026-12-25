@@ -119,7 +119,7 @@ beforeEach(() => {
 });
 
 describe("triple app teardown", () => {
-  it("drains capture before its centre pipe, and capture, recording and loops before the leases", async () => {
+  it("drains capture, recording and loops before the leases", async () => {
     const h = open();
     await settle();
     expect(h.tele.ready).toBe(true);
@@ -131,8 +131,7 @@ describe("triple app teardown", () => {
     };
     const firstLease = Math.min(at("lease L released"), at("lease C released"), at("lease R released"));
     expect(at("capture settled")).toBeLessThan(at("capture stopped"));
-    expect(at("capture stopped")).toBeLessThan(at("center disconnected"));
-    for (const event of ["capture stopped", "center disconnected", "recording stopped", "servo stopped", "trackers stopped"]) {
+    for (const event of ["capture stopped", "recording stopped", "servo stopped", "trackers stopped"]) {
       expect(at(event), event).toBeLessThan(firstLease);
     }
   });

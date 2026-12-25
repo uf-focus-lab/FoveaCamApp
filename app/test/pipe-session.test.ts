@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import {
   leasePipe,
+  NO_RING,
   pipeSession,
   type FoveaBrickSeam,
   type PipeBroker,
@@ -142,8 +143,16 @@ describe("pipe session", () => {
     lease.release();
     lease.release();
     expect(broker.disconnect).toHaveBeenCalledTimes(1);
-    expect(broker.disconnect).toHaveBeenCalledWith("preview:L", 1);
+    expect(broker.disconnect).toHaveBeenCalledWith("preview:L", 1, undefined);
     expect(consumers.get("preview:L")).toBe(0);
+  });
+
+  it("a lease releases the rate it connected with", () => {
+    const { broker } = fakeBroker();
+    broker.advertise(spec("preview:L"));
+    leasePipe(broker, "preview:L", NO_RING).release();
+    expect(broker.connect).toHaveBeenCalledWith("preview:L", NO_RING);
+    expect(broker.disconnect).toHaveBeenCalledWith("preview:L", 1, NO_RING);
   });
 
   it("rejects an unknown pipeId instead of brokering it", async () => {
@@ -184,6 +193,7 @@ describe("pipe session connect-ledger reconciliation", () => {
     const peerCall = <T = unknown>(cmd: string, arg?: unknown) =>
       peerClient.request<T>(topic.command("pipes", cmd), arg);
     return {
+      broker,
       consumers,
       server,
       call,
@@ -227,6 +237,18 @@ describe("pipe session connect-ledger reconciliation", () => {
     // so the consumer gate parks instead of wedging ON forever.
     h.close();
     expect(h.consumers.get("camera/1/convert")).toBe(0);
+  });
+
+  it("closes and disconnects by the rate each connect stated", async () => {
+    const h = ledgerHarness(), pipeId = "camera/1/convert";
+    for (const maxHz of [60, 120, undefined]) await h.call("connectPipe", { pipeId, maxHz });
+    await h.call("disconnectPipe", { pipeId, epoch: 1, maxHz: 30 });
+    expect(h.broker.disconnect).not.toHaveBeenCalled();
+    await h.call("disconnectPipe", { pipeId, epoch: 1, maxHz: 120 });
+    h.close();
+    expect(vi.mocked(h.broker.disconnect).mock.calls).toEqual([
+      [pipeId, 1, 120], [pipeId, 1, 60], [pipeId, 1, undefined],
+    ]);
   });
 
   it("a double disconnect never over-decrements another window's refcount", async () => {

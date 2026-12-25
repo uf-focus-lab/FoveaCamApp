@@ -1952,11 +1952,6 @@ export default function mirrorLinkSession(
       };
     }
 
-    let centerPipe: {
-      shmName: string;
-      maxBytes: number;
-      channels: number;
-    } | null = null;
 
     /** One eye's running program: what the kernel plays, its phase anchor,
      *  its exposures and the last exposure record. */
@@ -2822,16 +2817,6 @@ export default function mirrorLinkSession(
       {
         const capCenterId =
           undistortC ?? nodeId.convert(t.leases.C.camera.serial);
-        const { handle: capCenter, release } = leasePipe(broker, capCenterId);
-        scope.defer(release);
-        centerPipe = {
-          shmName: capCenter.shmName,
-          maxBytes: capCenter.spec.maxBytes ?? capCenter.spec.bytesPerFrame,
-          channels: capCenter.spec.channels,
-        };
-        scope.defer(() => {
-          centerPipe = null;
-        });
         captureHelper = createCaptureHelper({
           connectors: () => s.connectors,
           id: nodeId.win("mirror-link", "capture"),
@@ -2846,7 +2831,6 @@ export default function mirrorLinkSession(
             triple
               ? { left: triple.leases.L.camera, right: triple.leases.R.camera }
               : null,
-          centerPipe: () => centerPipe,
           snapshot: (reset, indexed) =>
             triple ? captureSnapshot(reset, indexed) : null,
           recordingActive: () => recording.active,

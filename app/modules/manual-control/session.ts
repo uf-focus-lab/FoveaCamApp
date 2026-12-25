@@ -59,7 +59,7 @@ import {
   type UndistortPipeSeam,
 } from "@orchestrator/undistort-pipe";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import type { PipeBroker } from "@orchestrator/pipe-session";
+import { NO_RING, type PipeBroker } from "@orchestrator/pipe-session";
 import { type RawPipeRegistry } from "@orchestrator/raw-pipe";
 import { type CaptureShot } from "@orchestrator/capture-node";
 import { createCaptureHelper, type CaptureHelper } from "@orchestrator/capture-helper";
@@ -267,7 +267,6 @@ export default function manualControlSession(
 
     // The center pipe the vision worker consumes — capture's one-shot read rides
     // it; stays connected the whole active span so the producer is live.
-    let centerPipe: { shmName: string; maxBytes: number; channels: number } | null = null;
 
     // Capture NODE via the shared helper (spec §capture) — manual-control is a
     // CONSUMER supplying its triple snapshot; built during activation (null until then).
@@ -333,14 +332,14 @@ export default function manualControlSession(
       // Connect a raw pipe for the recorder node (refcount++ → gate);
       // inject the JS-side significantBits the native spec drops.
       connect: (pipeId) => {
-        const handle = broker.connect(pipeId);
+        const handle = broker.connect(pipeId, NO_RING);
         const injected = rawPipes.specOf(pipeId);
         return {
           shmName: handle.shmName,
           spec: injected
             ? { ...handle.spec, significantBits: injected.significantBits }
             : handle.spec,
-          release: () => void broker.disconnect(pipeId),
+          release: () => void broker.disconnect(pipeId, undefined, NO_RING),
         };
       },
       // Notify main so the viewer window auto-opens the finished `.fovea`.
@@ -558,14 +557,6 @@ export default function manualControlSession(
         undistortC ?? nodeId.convert(t.leases.C.camera.serial),
         pipeIds,
       );
-      centerPipe = {
-        shmName: centerInput.shmName,
-        maxBytes: centerInput.bytesPerFrame,
-        channels: centerInput.channels,
-      };
-      scope.defer(() => {
-        centerPipe = null;
-      });
       const pipes: PipeInput[] = [
         connectPipe("L", nodeId.convert(t.leases.L.camera.serial), pipeIds),
         centerInput,
@@ -594,7 +585,6 @@ export default function manualControlSession(
         },
         cameras: () =>
           triple ? { left: triple.leases.L.camera, right: triple.leases.R.camera } : null,
-        centerPipe: () => centerPipe,
         // Full fovea snapshot (undistort required) — null → "Capture not ready".
         snapshot: (reset, indexed) =>
           triple?.undistort ? captureSnapshot(reset, indexed) : null,

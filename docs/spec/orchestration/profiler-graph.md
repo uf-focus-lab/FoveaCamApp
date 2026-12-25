@@ -135,7 +135,7 @@ nominal period — the "obvious bad value" highlight.
 
 A row that hands frames out adds one line: dispatch time per frame, then the
 copies per frame and their bytes by destination (`tap`, `ring`, `record`), and
-the newest frame's age at the ring write. The age is host steady time minus the
+the newest frame's age when the pipe took it. The age is host steady time minus the
 device timestamp, metered only for stamps within 60 s of the host clock. A
 stream view's inspector shows the same age when the canvas first shows the frame.
 A row with no new frame since the last poll shows neither; its maximum is over the

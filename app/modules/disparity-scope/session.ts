@@ -175,10 +175,8 @@ export default function disparityScopeSession(
   return defineResourceSession("disparity-scope", disparity, (s) => {
     let triple: CalibratedTriple | null = null;
 
-    // Capture + recording over the leased triple — see spec §capture. Both null
-    // until the center pipe connects on activate.
+    // Capture + recording over the leased triple — see spec §capture.
     let captureHelper: CaptureHelper | null = null;
-    let captureCenter: { shmName: string; maxBytes: number; channels: number } | null = null;
 
     const recording = createRawRecording({
       connectors: () => s.connectors,
@@ -1530,17 +1528,7 @@ export default function disparityScopeSession(
       if (s.state.tracker_enabled) armTracker(s.state.target);
 
       // --- capture (spec §capture) -------------------------------------------
-      // Persistent capture-center pipe (refcount++ keeps the producer live for
-      // the worker's one-shot read), then the idle capture node over the triple.
-      const capCenter = connectPipe("cap-center", cSourceId);
-      captureCenter = {
-        shmName: capCenter.shmName,
-        maxBytes: capCenter.bytesPerFrame,
-        channels: capCenter.channels,
-      };
-      disposers.add(() => {
-        captureCenter = null;
-      });
+      // The idle capture node over the triple.
       captureHelper = createCaptureHelper({
         connectors: () => s.connectors,
         id: nodeId.win("disparity-scope", "capture"),
@@ -1553,7 +1541,6 @@ export default function disparityScopeSession(
         },
         cameras: () =>
           triple ? { left: triple.leases.L.camera, right: triple.leases.R.camera } : null,
-        centerPipe: () => captureCenter,
         snapshot: (reset, indexed) =>
           triple
             ? rawTripleShot({
@@ -1611,7 +1598,6 @@ export default function disparityScopeSession(
         await helper?.stop();
       });
       captureHelper = null;
-      captureCenter = null;
       const held = motion;
       motion = null;
       aimed = following = false;

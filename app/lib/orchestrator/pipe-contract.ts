@@ -34,13 +34,8 @@ export type PipeSpec = {
   stride: number;
   /** Authoritative frame byte size (NOMINAL/initial) — NOT inferred from shape. */
   bytesPerFrame: number;
-  /** Ring slot count for this pipe's segment (the seqlock depth). Default 3
-   *  (`ShmRing::SLOT_COUNT`), max 64 (`MAX_SLOT_COUNT`); the C++ advertise path
-   *  (`Pipe::specFromValue` → `Publisher` → `Segment.slotCount`) validates the
-   *  range. Latest-wins consumers ignore it beyond having more slots; FIFO
-   *  consumers (`readPipeSeq`) request DEEP
-   *  rings (recorder 32–64) so a lagging reader stays lossless up to the depth
-   *  before frames recycle (then drop-accounted, writer never blocked). */
+  /** Ring slot count: small for latest-wins readers, deeper only for a worker
+   *  that reads the ring in order (a capture burst). */
   ringDepth: number;
   /** Dynamic resize: the ring is sized to this MAX per-FOVEA footprint (a
    *  small hi-res crop, NOT the camera resolution — keeps N concurrent max rings
@@ -86,12 +81,13 @@ export const pipes = defineContract({
   frames: [] as const,
   commands: {
     /** One-time handshake: validates the id against the advertised specs,
-     *  ensures the publisher (refcount++), and returns the `PipeHandle`. */
-    connectPipe: cmd<{ pipeId: string }, PipeHandle>(),
-    /** Release a consumer (refcount--) of the epoch it connected to. At zero
+     *  ensures the publisher (refcount++), and returns the `PipeHandle`. `maxHz`
+     *  is the rate the consumer can use; absent = every frame. */
+    connectPipe: cmd<{ pipeId: string; maxHz?: number }, PipeHandle>(),
+    /** Release a consumer (refcount--) by the epoch and `maxHz` it connected with. At zero
      *  the publisher pauses production, but the pipe stays advertised and is
      *  reconnectable. A retired epoch is a no-op. */
-    disconnectPipe: cmd<{ pipeId: string; epoch: number }, void>(),
+    disconnectPipe: cmd<{ pipeId: string; epoch: number; maxHz?: number }, void>(),
   },
 });
 

@@ -42,7 +42,6 @@ function fakeSnapshot(reset: boolean, indexed: boolean): CaptureShot {
   };
 }
 
-const CENTER = { shmName: "center-shm", maxBytes: 400, channels: 4 };
 const CAMERAS = {
   left: { serial: "L1", pixel_format: "Mono8", getFeatureInt: () => 4 },
   right: { serial: "R1", pixel_format: "Mono8", getFeatureInt: () => 4 },
@@ -97,7 +96,6 @@ function makeHelper(over: Partial<CaptureHelperDeps> = {}) {
     rawPipes: { acquire: vi.fn(), refCount: () => 0, specOf: () => undefined } as never,
     graphInputs: { left: "camera/L1/raw", right: "camera/R1/raw", center: "undistort/C1" },
     cameras: () => CAMERAS,
-    centerPipe: () => CENTER,
     snapshot: (reset, indexed) => fakeSnapshot(reset, indexed),
     recordingActive: () => recording,
     telemetry,
@@ -256,7 +254,7 @@ describe("getPreview / save / discard", () => {
 });
 
 describe("on-demand acquireStreams (extracted verbatim from manual-control)", () => {
-  it("advertises + connects L/R, rides the center pipe, and release()s in order", () => {
+  it("connects L/R raw and the center for one shot, then releases them all", () => {
     const acquireL = { pipeId: "camera/L1/raw", release: vi.fn() };
     const acquireR = { pipeId: "camera/R1/raw", release: vi.fn() };
     const acquire = vi
@@ -278,7 +276,6 @@ describe("on-demand acquireStreams (extracted verbatim from manual-control)", ()
       rawPipes: { acquire, refCount: () => 0, specOf: () => undefined } as never,
       graphInputs: { left: "camera/L1/raw", right: "camera/R1/raw", center: "undistort/C1" },
       cameras: () => CAMERAS,
-      centerPipe: () => CENTER,
       snapshot: fakeSnapshot,
       recordingActive: () => false,
       telemetry: vi.fn(),
@@ -287,13 +284,13 @@ describe("on-demand acquireStreams (extracted verbatim from manual-control)", ()
     helper.build();
     const acq = nodeRef.acquireStreams!();
     expect(acquire).toHaveBeenCalledTimes(2);
-    expect(connect).toHaveBeenCalledWith("camera/L1/raw");
-    expect(connect).toHaveBeenCalledWith("camera/R1/raw");
-    expect(acq.streams.center.shmName).toBe("center-shm");
-    // release disconnects both then releases both.
+    expect(connect).toHaveBeenCalledWith("camera/L1/raw", undefined);
+    expect(connect).toHaveBeenCalledWith("camera/R1/raw", undefined);
+    expect(acq.streams.center).toEqual({ shmName: "undistort/C1-shm", maxBytes: 16, channels: 1 });
     acq.release();
-    expect(disconnect).toHaveBeenCalledWith("camera/L1/raw", 1);
-    expect(disconnect).toHaveBeenCalledWith("camera/R1/raw", 1);
+    expect(disconnect).toHaveBeenCalledWith("undistort/C1", 1, undefined);
+    expect(disconnect).toHaveBeenCalledWith("camera/L1/raw", 1, undefined);
+    expect(disconnect).toHaveBeenCalledWith("camera/R1/raw", 1, undefined);
     expect(acquireL.release).toHaveBeenCalled();
     expect(acquireR.release).toHaveBeenCalled();
   });
@@ -324,7 +321,6 @@ describe("on-demand acquireStreams (extracted verbatim from manual-control)", ()
       rawPipes: { acquire, refCount: () => 0, specOf: () => undefined } as never,
       graphInputs: { left: "camera/L1/raw", right: "camera/R1/raw", center: "undistort/C1" },
       cameras: () => CAMERAS,
-      centerPipe: () => CENTER,
       snapshot: fakeSnapshot,
       recordingActive: () => false,
       telemetry: vi.fn(),
@@ -333,7 +329,7 @@ describe("on-demand acquireStreams (extracted verbatim from manual-control)", ()
     helper.build();
     expect(() => nodeRef.acquireStreams!()).toThrow(/connect failed/);
     // Left was connected → disconnected on unwind; both acquisitions released.
-    expect(disconnect).toHaveBeenCalledWith("camera/L1/raw", 1);
+    expect(disconnect).toHaveBeenCalledWith("camera/L1/raw", 1, undefined);
     expect(acquireL.release).toHaveBeenCalled();
     expect(acquireR.release).toHaveBeenCalled();
   });
@@ -396,14 +392,14 @@ describe("single-stream capture", () => {
     // ONE camera acquired + connected (not the triple's two), no center pipe.
     expect(acquire).toHaveBeenCalledTimes(1);
     expect(connect).toHaveBeenCalledTimes(1);
-    expect(connect).toHaveBeenCalledWith("camera/L1/raw");
+    expect(connect).toHaveBeenCalledWith("camera/L1/raw", undefined);
     expect("single" in acq.streams).toBe(true);
     const streams = acq.streams;
     expect(streams.single.shmName).toBe("camera/L1/raw-shm");
     expect(streams.single.channels).toBe(1);
     // release disconnects then releases the one acquisition.
     acq.release();
-    expect(disconnect).toHaveBeenCalledWith("camera/L1/raw", 1);
+    expect(disconnect).toHaveBeenCalledWith("camera/L1/raw", 1, undefined);
     expect(acquireS.release).toHaveBeenCalled();
   });
 

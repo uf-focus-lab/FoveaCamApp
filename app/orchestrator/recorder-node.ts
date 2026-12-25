@@ -93,7 +93,7 @@ export type SeqRead =
 // Pure: native counters → meter stats folding (low-rate, never per frame).
 
 /** Cumulative per-stream counters the native brick exposes (monotonic totals;
- *  `written + dropped == ingested`, `droppedQueue + droppedRing == dropped`). */
+ *  `written + dropped == ingested`; the three causes add up to `dropped`). */
 export interface StreamCounters {
   /** Frames that reached the recorder tap (admitted to the write path). */
   ingested: number;
@@ -105,6 +105,9 @@ export interface StreamCounters {
   /** Shed while the writer was between items (an arrival burst outran the
    *  drain). */
   droppedRing: number;
+  /** Shed by the compressor before they reached the recorder; counted in
+   *  `ingested` too. */
+  droppedUpstream: number;
   /** Frames the native writer encoded + wrote. */
   written: number;
   /** Frame payload bytes written. */
@@ -146,7 +149,7 @@ export function foldStreamStats(
     let fold = folds.get(name);
     if (!fold) {
       fold = {
-        prev: { ingested: 0, dropped: 0, droppedQueue: 0, droppedRing: 0, written: 0, bytes: 0 },
+        prev: { ingested: 0, dropped: 0, droppedQueue: 0, droppedRing: 0, droppedUpstream: 0, written: 0, bytes: 0 },
         polls: [],
       };
       folds.set(name, fold);
@@ -155,6 +158,7 @@ export function foldStreamStats(
     const dIngest = Math.max(0, next.ingested - prev.ingested);
     const dDropQueue = Math.max(0, next.droppedQueue - prev.droppedQueue);
     const dDropRing = Math.max(0, next.droppedRing - prev.droppedRing);
+    const dDropUpstream = Math.max(0, next.droppedUpstream - prev.droppedUpstream);
     const dWritten = Math.max(0, next.written - prev.written);
     const dBytes = Math.max(0, next.bytes - prev.bytes);
     if (dIngest) meter.ingest(name, dIngest);
@@ -162,6 +166,7 @@ export function foldStreamStats(
     // the drop invariant holds.
     if (dDropQueue) meter.drop("queue-overflow", dDropQueue);
     if (dDropRing) meter.drop("ring-recycled", dDropRing);
+    if (dDropUpstream) meter.drop("compress-behind", dDropUpstream);
     if (dWritten) meter.emit("written", dWritten);
     if (dBytes) meter.emit("bytes", dBytes);
     fold.prev = next;
@@ -170,6 +175,7 @@ export function foldStreamStats(
       dropped: next.dropped,
       droppedQueue: next.droppedQueue,
       droppedRing: next.droppedRing,
+      droppedUpstream: next.droppedUpstream,
       bytes: next.bytes,
       fps: writtenRate(fold.polls, atMs, next.written),
     };

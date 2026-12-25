@@ -17,7 +17,7 @@ import {
   type RecordingService,
 } from "@orchestrator/recording-service";
 import type { RecorderConnect, RecorderStreamStats } from "@orchestrator/recorder-node";
-import { leasePipe, type PipeBroker } from "@orchestrator/pipe-session";
+import { leasePipe, NO_RING, type PipeBroker } from "@orchestrator/pipe-session";
 import type { SessionConnectors } from "@lib/connector/types";
 import {
   rawPipeSpec,
@@ -156,7 +156,7 @@ export function createRawRecording(deps: RawRecordingDeps): RecordingService {
       // — the advertiser's job): wrap the plain broker connect to re-attach the
       // JS-side significantBits recorded for each advertised id (raw AND /zlib).
       const connect: RecorderConnect = (pipeId) => {
-        const { handle, release } = leasePipe(deps.broker, pipeId);
+        const { handle, release } = leasePipe(deps.broker, pipeId, NO_RING);
         const sb = significantBitsOf.get(pipeId);
         return {
           shmName: handle.shmName,

@@ -95,7 +95,7 @@ describe("recorder node churn soak (dynamic streams + descriptors + camera matri
         stride,
         bytesPerFrame,
         significantBits: SIG_BITS,
-        ringDepth: 48,
+        ringDepth: 4,
       };
       specById.set(id, spec);
       P.advertise(spec);
@@ -106,7 +106,7 @@ describe("recorder node churn soak (dynamic streams + descriptors + camera matri
 
     // --- connect seam (broker stand-in) — copies advert fields VERBATIM ----
     const connect = (pipeId: string): RecorderPipeConnection => {
-      const { shmName } = P.connect(pipeId);
+      const { shmName } = P.connect(pipeId, 0);
       const spec = specById.get(pipeId)!;
       return {
         shmName,
@@ -121,7 +121,7 @@ describe("recorder node churn soak (dynamic streams + descriptors + camera matri
           significantBits: spec.significantBits as number,
           maxBytes: spec.bytesPerFrame as number,
         },
-        release: () => void P.disconnect(pipeId),
+        release: () => void P.disconnect(pipeId, undefined, 0),
       };
     };
 

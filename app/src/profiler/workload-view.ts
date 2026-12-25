@@ -39,6 +39,8 @@ export type WorkloadDropRow = { reason: string; count: number };
 export type WorkloadDispatchRow = {
   ms: number;
   waitMs: number;
+  /** In-process consumers that share the tap copy. */
+  taps: number;
   copies: { to: "tap" | "ring" | "record"; count: number; bytes: number; ms: number }[];
 };
 
@@ -134,6 +136,7 @@ function dispatchRow(cur: DispatchStat | undefined, prev: DispatchStat | undefin
   return {
     ms: (cur.totalMs - (prev?.totalMs ?? 0)) / frames,
     waitMs: (cur.waitMs - (prev?.waitMs ?? 0)) / frames,
+    taps: (cur.taps - (prev?.taps ?? 0)) / frames,
     copies,
   };
 }

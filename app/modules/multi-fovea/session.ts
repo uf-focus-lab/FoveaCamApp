@@ -21,7 +21,7 @@ import {
 import { registerNativeProbe } from "@orchestrator/native-probes";
 import { registerGraphWiring } from "@orchestrator/graph-topology";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import type { PipeBroker } from "@orchestrator/pipe-session";
+import { NO_RING, type PipeBroker } from "@orchestrator/pipe-session";
 import type { WorkloadSnapshot } from "@lib/orchestrator/stats";
 import { raw12pPipeSpec, type RawPipeAcquisition, type RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
@@ -107,11 +107,11 @@ export default function multiFoveaSession(
         wideCamera: wideCameraMeta,
         rawPipes: seams.rawPipes,
         connect: (pipeId) => {
-          const handle = broker.connect(pipeId);
+          const handle = broker.connect(pipeId, NO_RING);
           return {
             shmName: handle.shmName,
             spec: handle.spec,
-            release: () => void broker.disconnect(pipeId),
+            release: () => void broker.disconnect(pipeId, undefined, NO_RING),
           };
         },
         compress: seams.compress,
@@ -297,7 +297,7 @@ export default function multiFoveaSession(
         const rawRefs: RawPipeAcquisition[] = [];
         let rawFoveaPreview: Partial<Record<"L" | "R", RawFoveaPreview>> | null = null;
         const releasePreviews = () => {
-          for (const pipeId of previewRefs.splice(0)) broker.disconnect(pipeId);
+          for (const pipeId of previewRefs.splice(0)) broker.disconnect(pipeId, undefined, NO_RING);
           for (const raw of rawRefs.splice(0)) raw.release();
           rawFoveaPreview = null;
           s.telemetry({ rawFoveaPreview });
@@ -387,7 +387,7 @@ export default function multiFoveaSession(
                   } };
                 }
               }
-              broker.connect(pipeId);
+              broker.connect(pipeId, NO_RING);
               previewRefs.push(pipeId);
             }
             s.telemetry({ rawFoveaPreview });

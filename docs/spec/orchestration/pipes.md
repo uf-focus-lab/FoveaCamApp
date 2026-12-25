@@ -30,6 +30,11 @@ Compose is two-mode:
   caller's authoritative windowId (`hub.windowIdOf(channel)`; a renderer cannot
   spoof it) and is torn down with the window.
 
+`connectPipe` takes the `maxHz` the consumer can use and `disconnectPipe` releases
+it. `usePipeFrame` states its window's display rate (`display-rate.ts`: the median
+of 12 animation frames, at least 30 Hz; 120 Hz when the window is hidden and cannot
+tell). See [demand](./core-streams.md#demand).
+
 Window close (`hub.onWindowClosed` — fires on DESTROY, not reload) auto-unrefs
 everything that window composed and tears down its win/ nodes. The broker +
 materializers + window hooks are injected.
@@ -122,6 +127,10 @@ share ONE registry so their independent capture-vs-recording policy guards still
 but a clobber is structurally impossible: two acquirers of a live id share the same
 segment instead of racing two advertises.
 
+A raw ring has 4 slots: recorders and the compressor tap the producer in process, so
+the ring only serves latest-wins readers. A capture burst, which reads the ring in
+order, asks for `CAPTURE_RING_DEPTH`.
+
 ## Scale pipe {#scale-pipe}
 
 Source: `app/orchestrator/scale-pipe.ts`
@@ -192,8 +201,8 @@ center view IS the demand.
 
 Source: `app/orchestrator/compress-pipe.ts`
 
-A core-free wrapper over `Aravis.attachCompressPipe`: the native thread FIFO-reads an
-already-advertised source pipe (raw12p / raw / convert / …) and republishes each frame as
+A core-free wrapper over `Aravis.attachCompressPipe`: the native thread taps an
+already-advertised source brick (raw12p / raw / convert / …) and republishes each frame as
 an INDEPENDENT zlib blob (per-frame, so the container stays seekable) into a sibling output
 pipe advertised here. The output advert carries the source format with the `/zlib` suffix
 baked into `pixelFormat` (offline readers split on "/" and decompress right-to-left), the
@@ -201,6 +210,10 @@ same dims/significantBits as the source, and `maxBytes` sized to the zlib worst 
 recorder consumes the output pipe with zero extra config (advert-verbatim socket).
 Consumer-gated: the output pipe's 0→1 connect edge spins the native runner up (connects the
 source); →0 parks it.
+
+**It compresses every frame in order, or says how many it could not.** Its queue
+holds 8 frames and never blocks the camera; when it is full the oldest frame is
+shed, and the next blob carries the count to the recorder (`droppedUpstream`).
 
 ## Anaglyph style setting {#anaglyph-style}
 

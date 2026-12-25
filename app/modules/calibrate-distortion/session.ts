@@ -64,7 +64,6 @@ export default function calibrateDistortionSession(
     let triple: CalibratedTriple | null = null;
     // Capture: degraded raw-stack over the leased triple (no per-shot mirror pose → no wrap).
     let captureHelper: CaptureHelper | null = null;
-    let captureCenter: { shmName: string; maxBytes: number; channels: number } | null = null;
     let trackers: Record<Role, MarkerTracker> | null = null;
     let motion: MotionSession | null = null;
     let centerAngle: Point2d | null = null;
@@ -240,18 +239,7 @@ export default function calibrateDistortionSession(
       });
 
       // --- capture -----------------------------------------------------------
-      // Persistent capture-center pipe (C convert; one-shot read), then the idle node.
       const capCenterId = nodeId.convert(t.leases.C.camera.serial);
-      const capCenter = broker.connect(capCenterId);
-      scope.defer(() => void broker.disconnect(capCenterId));
-      captureCenter = {
-        shmName: capCenter.shmName,
-        maxBytes: capCenter.spec.maxBytes ?? capCenter.spec.bytesPerFrame,
-        channels: capCenter.spec.channels,
-      };
-      scope.defer(() => {
-        captureCenter = null;
-      });
       captureHelper = createCaptureHelper({
         connectors: () => s.connectors,
         id: nodeId.win("calibrate-distortion", "capture"),
@@ -264,7 +252,6 @@ export default function calibrateDistortionSession(
         },
         cameras: () =>
           triple ? { left: triple.leases.L.camera, right: triple.leases.R.camera } : null,
-        centerPipe: () => captureCenter,
         snapshot: (reset, indexed) =>
           triple
             ? rawTripleShot({

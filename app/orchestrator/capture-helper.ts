@@ -33,15 +33,6 @@ import type { PreviewCapture } from "@lib/capture-preview";
 import type { SessionConnectors } from "@lib/connector/types";
 import { captureAccessories, type CaptureAccessories } from "./accessories.js";
 
-/** A held center pipe the capture worker one-shot reads (the session's already-
- *  connected undistort/convert pipe — 8-bit BGRA, latest-wins). null until the
- *  session's activation has connected it. */
-export interface CaptureCenterPipe {
-  shmName: string;
-  maxBytes: number;
-  channels: number;
-}
-
 /** The two raw camera leases capture stacks (L/R). Matches the lease camera
  *  object (satisfies both the raw geometry spec and the native attach handle). */
 export type CaptureLeases = Record<"left" | "right", RawGeometrySource>;
@@ -83,14 +74,12 @@ export interface CaptureHelperDeps {
   rawPipes: RawPipeRegistry;
   /** Stable graph input pipe ids (wiring only — the actual raw connect is
    *  per-shot). Triple: L/R raw + the session's `center` undistort/convert pipe
-   *  id. Single (degenerate): the one selected camera's raw pipe id. */
+   *  id, connected for the length of a shot. Single (degenerate): the one
+   *  selected camera's raw pipe id. */
   graphInputs: { left: string; right: string; center: string } | { single: string };
   /** TRIPLE mode: the two raw camera leases (L/R), or null when the session is
    *  not active. Omit for single-stream mode. */
   cameras?(): CaptureLeases | null;
-  /** TRIPLE mode: the session's already-connected center pipe (undistort/
-   *  convert), or null when not connected. Omit for single-stream mode. */
-  centerPipe?(): CaptureCenterPipe | null;
   /** SINGLE-STREAM mode: the ONE selected camera lease. Its
    *  PRESENCE switches the helper to single-stream composition. The capture
    *  REUSES the session's `select` lease — it NEVER acquires its own camera —
@@ -391,15 +380,13 @@ export function createCaptureHelper(deps: CaptureHelperDeps): CaptureHelper {
    *  them, add the session's center pipe; a throw unwinds in reverse. */
   function acquireStreams() {
     let cameras: Record<string, RawGeometrySource> | null;
-    let center: CaptureCenterPipe | null = null;
     if (deps.camera) {
       const camera = deps.camera();
       if (!camera) throw new Error("capture: no camera selected");
       cameras = { single: camera };
     } else {
       cameras = deps.cameras?.() ?? null;
-      center = deps.centerPipe?.() ?? null;
-      if (!cameras || !center) throw new Error("capture: session not active");
+      if (!cameras) throw new Error("capture: session not active");
     }
     const raw = acquireRawPipes(deps.rawPipes, { ...cameras }, CAPTURE_RING_DEPTH);
     const leases: PipeLease[] = [];
@@ -414,7 +401,12 @@ export function createCaptureHelper(deps: CaptureHelperDeps): CaptureHelper {
         leases.push(lease);
         streams[name] = streamInitFrom(lease.handle);
       }
-      if (center) streams.center = { shmName: center.shmName, maxBytes: center.maxBytes, channels: center.channels };
+      if ("center" in deps.graphInputs) {
+        const lease = leasePipe(deps.broker, deps.graphInputs.center);
+        leases.push(lease);
+        const { shmName, spec } = lease.handle;
+        streams.center = { shmName, maxBytes: spec.maxBytes ?? spec.bytesPerFrame, channels: spec.channels };
+      }
       return { streams, release };
     } catch (err) {
       release();

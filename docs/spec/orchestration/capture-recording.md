@@ -20,8 +20,9 @@ the raw L/R producers on demand (the injected `acquireStreams` seam:
 advertise+attach the `camera/<serial>/raw` producer, refcount++ the broker → the
 consumer gate fires → the capture-thread subscriber is created; see
 `core/lib/Aravis/RawPipe.cpp`), drains the burst, then releases (refcount-- → gate
-parks → subscriber destructs → zero capture-thread cost). The center view rides the
-session's already-connected `undistort:<serial>` pipe (a fresh latest-wins read).
+parks → subscriber destructs → zero capture-thread cost). The center pipe (undistort,
+or convert without one) is connected for the length of the shot too, so an idle
+capture node costs nothing.
 
 ### Capture worker entry
 
@@ -123,7 +124,8 @@ stream while an `onWritten` listener is attached.
 
 ### What the host owns
 
-- The broker pipe connects (refcount++ → gate → producer runs) and their
+- The broker pipe connects, tap-only (`NO_RING`: the producer runs, the ring is not
+  written for the recorder's sake), and their
   release ordering (tap detach is synchronous, so `removeStream` releases its pipe
   immediately — no async stream-ended dance).
 - The `recorder/<session>` graph row + workload meter, fed by `foldStreamStats` over
@@ -191,12 +193,14 @@ and subscribes to the motion node's exposure records for its lifetime.
 
 ### Counter invariants
 
-`StreamCounters` are monotonic totals: `written + dropped == ingested`,
-`droppedQueue + droppedRing == dropped`. Drop attribution splits drops into
-`queue-overflow` (shed while the writer was mid-encode/write — tune queue cap / write
-batching) and `ring-recycled` (shed while the writer was between items — an arrival
-burst outran the drain). They sum to the old single "ring-recycled" total, so the
-drop invariant is unchanged.
+`StreamCounters` are monotonic totals: `written + dropped == ingested`, and every
+drop has one cause, so `droppedQueue + droppedRing + droppedUpstream == dropped`:
+
+| Counter | Drop reason | Shed |
+|---|---|---|
+| `droppedQueue` | `queue-overflow` | while the writer was mid-encode/write |
+| `droppedRing` | `ring-recycled` | while the writer was between items: a burst outran it |
+| `droppedUpstream` | `compress-behind` | by the compressor, before the recorder saw it |
 
 ### Two clocks
 
@@ -258,7 +262,7 @@ Holds the capture machinery — createCaptureNode wiring, the on-demand per-shot
 advertise+connect, the captureBusy/capture_meta telemetry, the
 captureShot/getPreview/save/discard command surface, and the recording-vs-capture
 exclusivity guard — so any triple-holding session opts in with config (its held L/R
-cameras, its live center pipe, an app-specific per-shot snapshot, and its recording
+cameras, its center pipe id, an app-specific per-shot snapshot, and its recording
 service's `active` flag).
 
 It uses the on-demand acquire sequence with reverse-order error unwind (a mid-sequence

@@ -310,7 +310,7 @@ function fmt(v: number, digits = 1): string {
 }
 
 const dispatchTooltip = (d: WorkloadDispatchRow): string =>
-  ["Per frame, on the producer thread", ...d.copies.map((c) => `${c.to} ${fmt(c.ms, 2)} ms`),
+  ["Per frame, on the producer thread", ...d.copies.map((c) => `${c.to} ${fmt(c.ms, 2)} ms${c.to === "tap" ? `, shared by ${fmt(d.taps)}` : ""}`),
     ...(d.waitMs > 0 ? [`waiting on a full queue ${fmt(d.waitMs, 2)} ms`] : [])].join("\n");
 
 const exits = ref<InstanceExits | null>(null);
@@ -547,7 +547,7 @@ watch(activeTab, (t) => {
             <span
               v-if="w.frameAge"
               class="drop-reason"
-              :title="`Since the sensor stamp, at the ring write; max of 10 s ${fmt(w.frameAge.maxMs)} ms`"
+              :title="`Since the sensor stamp, when the pipe took the frame; max of 10 s ${fmt(w.frameAge.maxMs)} ms`"
               >age {{ fmt(w.frameAge.lastMs) }} ms</span
             >
           </div>

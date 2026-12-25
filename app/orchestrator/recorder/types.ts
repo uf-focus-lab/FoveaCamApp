@@ -43,14 +43,16 @@ export function singleFileTopology(baseName: string): RecorderTopology {
 
 /** Per-stream counters exposed to recording telemetry (`frames`/`dropped`/
  *  `bytes`, `fps`), plus the drop-cause split
- *  (`droppedQueue + droppedRing == dropped`). */
+ *  (the three add up to `dropped`). */
 export interface StreamStats {
   frames: number;
   dropped: number;
   /** Drops caused by writer/encode backpressure (queue full). */
   droppedQueue: number;
-  /** Drops caused by the ring lapping the read loop (source faster). */
+  /** Drops caused by an arrival burst while the writer was between items. */
   droppedRing: number;
+  /** Shed by the compressor, which fell behind the camera. */
+  droppedUpstream: number;
   bytes: number;
   fps: number;
 }
