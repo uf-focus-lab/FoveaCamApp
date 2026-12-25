@@ -8,47 +8,21 @@ import { McapWriter } from "@mcap/core";
 import { tmpdir } from "node:os";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, it, vi, onTestFinished } from "vitest";
+import { beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import {
   createMultiFoveaRecording,
   type MultiFoveaRecordingDeps,
 } from "../modules/multi-fovea/recording";
-import {
-  createRawPipeRegistry,
-  type RawPipeSeam,
-} from "@orchestrator/raw-pipe";
-import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
+import { applyGraph, graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
+import { multiFoveaGraph } from "../modules/multi-fovea/graph";
 import type { RecordCompression } from "@orchestrator/record-compression";
 import type {
   RecorderNodeOptions,
   RecorderNodeHandle,
-  RecorderPipeConnection,
 } from "@orchestrator/recorder-node";
 import { fakeConnectors } from "./helpers/fake-connectors";
 
 // --- fakes -------------------------------------------------------------------
-
-function fakeRegistry() {
-  const log: string[] = [];
-  const seam: RawPipeSeam = {
-    advertise: (spec) => (log.push(`advertise:${spec.id}`), 1),
-    unadvertise: (id) => void log.push(`unadvertise:${id}`),
-    attach: (kind, _cam, id) => void log.push(`attach:${kind}:${id}`),
-    detach: (kind, id) => void log.push(`detach:${kind}:${id}`),
-  };
-  return { registry: createRawPipeRegistry(seam), log };
-}
-
-function fakeCompress() {
-  const log: string[] = [];
-  const seam: CompressPipeSeam = {
-    advertise: (spec) => (log.push(`advertise:${spec.id}:${spec.pixelFormat}`), 1),
-    unadvertise: (id) => void log.push(`unadvertise:${id}`),
-    attach: (src, id) => void log.push(`attach:${src}->${id}`),
-    detach: (id) => void log.push(`detach:${id}`),
-  };
-  return { seam, log };
-}
 
 function fakeNodeFactory(incomplete = false) {
   const nodes: RecorderNodeOptions[] = [];
@@ -87,16 +61,15 @@ function fakeNodeFactory(incomplete = false) {
 }
 
 const camera = (serial: string) => ({
-  source: {
-    serial,
-    pixel_format: "BayerRG12p",
-    getFeatureInt: (n: string) => (n === "Width" ? 640 : 480),
-  },
-  camera: { native: serial },
+  serial,
+  pixel_format: "BayerRG12p",
+  getFeatureInt: (n: string) => (n === "Width" ? 640 : 480),
 });
+const raws = () => graphReport().filter(({ kind }) => kind === "raw12p" || kind === "compress").map(({ id }) => id).sort();
+const RAW12P = ["camera/SC/raw12p", "camera/SL/raw12p", "camera/SR/raw12p"];
+beforeEach(() => setGraph(memoryGraph()));
 
 function makeDeps(overrides: Partial<MultiFoveaRecordingDeps> = {}) {
-  const { registry } = fakeRegistry();
   const { createNode, nodes, rosters } = fakeNodeFactory();
   const finished: string[] = [];
   const telemetry: unknown[] = [];
@@ -105,20 +78,6 @@ function makeDeps(overrides: Partial<MultiFoveaRecordingDeps> = {}) {
     targetOf: record => record.visitId === 4 ? "A" : null,
     cameras: () => ({ L: camera("SL"), C: camera("SC"), R: camera("SR") }),
     wideCamera: () => ({ sensor_size: { width: 640, height: 480 } }),
-    rawPipes: registry,
-    connect: (pipeId): RecorderPipeConnection => ({
-      shmName: `shm:${pipeId}`,
-      spec: {
-        pixelFormat: "BayerRG12p",
-        dtype: "U8",
-        width: 640,
-        height: 480,
-        channels: 1,
-        bytesPerFrame: 960 * 480,
-        stride: 960,
-      },
-      release: () => {},
-    }),
     compressStreams: () => ({ left: false, center: false, right: false }),
     readMethod: async (): Promise<RecordCompression> => "zlib",
     finished: (p) => void finished.push(p),
@@ -126,7 +85,7 @@ function makeDeps(overrides: Partial<MultiFoveaRecordingDeps> = {}) {
     createNode,
     ...overrides,
   };
-  return { deps, registry, nodes, finished, telemetry, rosters };
+  return { deps, nodes, finished, telemetry, rosters };
 }
 
 async function recordingPath() {
@@ -138,25 +97,24 @@ async function recordingPath() {
 describe("multi-fovea recording controller", () => {
   it("protects existing containers from direct startRecording calls", async () => {
     const base = await recordingPath();
-    const { deps, registry, nodes } = makeDeps();
+    const { deps, nodes } = makeDeps();
     const rec = createMultiFoveaRecording(deps);
     await writeFile(base + ".fcap", "existing");
     await expect(rec.start(base)).rejects.toThrow("already exists");
     expect(await readFile(base + ".fcap", "utf8")).toBe("existing");
     expect(nodes).toHaveLength(0);
-    expect(registry.refCount("camera/SL/raw12p")).toBe(0);
+    expect(raws()).toEqual([]);
   });
 
   it("releases pipes on a failed start and records on a retry", async () => {
     const base = await recordingPath();
     const { createNode } = fakeNodeFactory();
-    const { deps, registry, finished } = makeDeps({
+    const { deps, finished } = makeDeps({
       createNode: vi.fn(createNode).mockImplementationOnce(() => { throw new Error("open failed"); }),
     });
     const rec = createMultiFoveaRecording(deps);
     await expect(rec.start(base)).rejects.toThrow("open failed");
-    for (const serial of ["SL", "SC", "SR"])
-      expect(registry.refCount("camera/" + serial + "/raw12p")).toBe(0);
+    expect(raws()).toEqual([]);
     expect(await rec.start(base)).toBe(true);
     await rec.stop();
     expect(finished).toEqual([base + ".fcap"]);
@@ -177,16 +135,14 @@ describe("multi-fovea recording controller", () => {
   });
 
   it("acquires the three raw12p pipes and wires the recorder streams", async () => {
-    const { deps, registry, nodes, finished } = makeDeps();
+    const { deps, nodes, finished } = makeDeps();
     const rec = createMultiFoveaRecording(deps);
     const base = await recordingPath();
     expect(await rec.start(base)).toBe(true);
-    expect(registry.refCount("camera/SL/raw12p")).toBe(1);
-    expect(registry.refCount("camera/SC/raw12p")).toBe(1);
-    expect(registry.refCount("camera/SR/raw12p")).toBe(1);
+    expect(raws()).toEqual(RAW12P);
     expect(nodes[0]!.maxQueuedFrames).toBe(32);
     const streams = nodes[0]!.streams;
-    expect(streams.left!.pipeId).toBe("camera/SL/raw12p");
+    expect(streams.left).toMatchObject({ pipeId: "camera/SL/raw12p", spec: { significantBits: 12, stride: 960 } });
     expect(streams.center!.pipeId).toBe("camera/SC/raw12p");
     expect(streams.right!.pipeId).toBe("camera/SR/raw12p");
     // Wide singleton rides through.
@@ -195,13 +151,11 @@ describe("multi-fovea recording controller", () => {
     });
     await rec.stop();
     expect(finished).toEqual([base + ".fcap"]);
-    expect(registry.refCount("camera/SL/raw12p")).toBe(0);
+    expect(raws()).toEqual([]);
   });
 
-  it("routes a flagged stream through the /zlib sibling with injected significantBits", async () => {
-    const compress = fakeCompress();
+  it("routes a flagged stream through the /zlib sibling with the sensor's significant bits", async () => {
     const { deps, nodes } = makeDeps({
-      compress: compress.seam,
       compressStreams: () => ({ left: true, center: false, right: false }),
     });
     const rec = createMultiFoveaRecording(deps);
@@ -210,26 +164,15 @@ describe("multi-fovea recording controller", () => {
     // The recorder consumes the sibling INSTEAD (zero extra config).
     expect(node.streams.left!.pipeId).toBe("camera/SL/raw12p/zlib");
     expect(node.streams.center!.pipeId).toBe("camera/SC/raw12p");
-    expect(compress.log).toContain(
-      "advertise:camera/SL/raw12p/zlib:BayerRG12p/zlib",
-    );
-    expect(compress.log).toContain("attach:camera/SL/raw12p->camera/SL/raw12p/zlib");
-    // The wrapped connect injects the JS-side significantBits for
-    // BOTH the raw and the compressed pipes (the native spec drops it).
-    const conn = node.connect("camera/SL/raw12p/zlib");
-    expect(conn.spec.significantBits).toBe(12);
-    const raw = node.connect("camera/SC/raw12p");
-    expect(raw.spec.significantBits).toBe(12);
+    expect(node.streams.left!.spec).toMatchObject({ pixelFormat: "BayerRG12p/zlib", significantBits: 12 });
+    expect(node.streams.center!.spec).toMatchObject({ pixelFormat: "BayerRG12p", significantBits: 12 });
+    expect(raws()).toEqual(["camera/SC/raw12p", "camera/SL/raw12p", "camera/SL/raw12p/zlib", "camera/SR/raw12p"]);
     await rec.stop();
-    // Teardown order: brick detached + sibling unadvertised on stop.
-    expect(compress.log).toContain("detach:camera/SL/raw12p/zlib");
-    expect(compress.log).toContain("unadvertise:camera/SL/raw12p/zlib");
+    expect(raws()).toEqual([]);
   });
 
   it("method 'none' gates every switch off — an ON stream still records raw (no /zlib)", async () => {
-    const compress = fakeCompress();
     const { deps, nodes } = makeDeps({
-      compress: compress.seam,
       compressStreams: () => ({ left: true, center: true, right: true }),
       readMethod: async () => "none",
     });
@@ -239,8 +182,26 @@ describe("multi-fovea recording controller", () => {
     expect(node.streams.left!.pipeId).toBe("camera/SL/raw12p");
     expect(node.streams.center!.pipeId).toBe("camera/SC/raw12p");
     expect(node.streams.right!.pipeId).toBe("camera/SR/raw12p");
-    // No brick was ever advertised/attached.
-    expect(compress.log).toEqual([]);
+    expect(raws()).toEqual(RAW12P);
     await rec.stop();
+  });
+
+  it("keeps recording through the nodes of a tour that starts and ends", async () => {
+    const cameras = { L: camera("SL"), C: camera("SC"), R: camera("SR") };
+    const leases = Object.fromEntries(Object.entries(cameras).map(([role, camera]) => [role, { camera }]));
+    const triple = { leases, undistort: { calibration: {} } } as never;
+    const live = () => Object.fromEntries(graphReport().map(({ id, epoch }) => [id, epoch]));
+    applyGraph("multi-fovea", multiFoveaGraph(triple, false));
+    expect(graphReport().find(({ kind }) => kind === "multi-track")?.inputs).toMatchObject([{ from: "camera/SC" }]);
+    const { deps } = makeDeps({ cameras: () => cameras });
+    const rec = createMultiFoveaRecording(deps);
+    await rec.start(await recordingPath());
+    const before = live();
+    applyGraph("multi-fovea", multiFoveaGraph(triple, true));
+    expect(live()).toEqual(before);
+    applyGraph("multi-fovea", multiFoveaGraph(triple, false));
+    expect(live()).toEqual(before);
+    await rec.stop();
+    expect(raws()).toEqual([]);
   });
 });

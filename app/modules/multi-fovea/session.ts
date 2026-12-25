@@ -4,27 +4,19 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 
-import { guarded, guardedAsync, report } from "@orchestrator/diagnostics";
+import { guardedAsync, report } from "@orchestrator/diagnostics";
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
-import { acquireTriple, loadIntrinsic, type CalibratedTriple } from "@orchestrator/calibration";
+import { loadIntrinsic, type CalibratedTriple } from "@orchestrator/calibration";
 import { activeController } from "@orchestrator/controller";
 import { motionNode } from "@orchestrator/motion-node";
 import { openMotionLease } from "@orchestrator/motion-session";
-import { publishSerials, releaseLeases } from "@orchestrator/session-resources";
+import { openTriple } from "@orchestrator/triple-app";
 import { watchStreamFaults } from "@orchestrator/stream-faults";
-import {
-  advertiseUndistortPipe,
-  retireUndistortPipe,
-  type UndistortPipeSeam,
-} from "@orchestrator/undistort-pipe";
 import { registerNativeProbe } from "@orchestrator/native-probes";
-import { registerGraphWiring } from "@orchestrator/graph-topology";
+import { drawGraph, ownGraph } from "@orchestrator/graph";
+import { sizeOf } from "@orchestrator/graph-nodes";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import { NO_RING, type PipeBroker } from "@orchestrator/pipe-session";
-import type { WorkloadSnapshot } from "@lib/orchestrator/stats";
-import { raw12pPipeSpec, type RawPipeAcquisition, type RawPipeRegistry } from "@orchestrator/raw-pipe";
-import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
 import { matToArray } from "@lib/mat";
 import { resolveBaseline } from "@lib/calibration-data";
 import { cameraConfigPath } from "@orchestrator/camera";
@@ -32,7 +24,8 @@ import { read, subscribe, update } from "@orchestrator/store-hub";
 import { normalizeJumpMs, normalizeQuality, TOUR_PREFERENCES, tourJumps } from "./planner/jumps";
 import { persistState } from "@orchestrator/persist-keys";
 import { multiFovea, type RawFoveaPreview } from "./contract";
-import { createMultiFoveaRecording, type RecordingCamera } from "./recording";
+import { multiFoveaGraph, packedView, trackerNode } from "./graph";
+import { createMultiFoveaRecording } from "./recording";
 import { RollingSession } from "./planner/live";
 import { steeringField } from "./planner/field";
 import { foveaGains } from "./planner/gains";
@@ -41,7 +34,9 @@ import { foveaFootprintOnWide } from "@lib/vergence/display-geometry";
 import { WideCameraControls } from "./wide-controls";
 import { stereoProjection } from "./planner/vergence";
 import * as Tracker from "core/Tracker";
+import type { Camera } from "core/Aravis";
 import { Protocol } from "core/Controller";
+import { EYES, type Eye } from "@lib/eyes";
 import { RollingStats } from "@lib/util/rolling";
 
 const CALIBRATION_WAIT_MS = 5000;
@@ -49,19 +44,9 @@ const CALIBRATION_WAIT_MS = 5000;
 const IMM_PREDICTION_RATE_HZ = 60;
 const MOTION_TRACK = { kind: "analysis", schema: "motion" } as const;
 
-export interface MultiFoveaSessionSeams {
-  rawPipes: RawPipeRegistry;
-  compress?: CompressPipeSeam;
-  finished?: (foveaPath: string) => void;
-}
-
 type TrackIterator = ReturnType<Tracker.MultiKcfTracker[typeof Symbol.asyncIterator]>;
 
-export default function multiFoveaSession(
-  broker: PipeBroker,
-  undistortSeam: UndistortPipeSeam,
-  seams: MultiFoveaSessionSeams,
-): ServerSession<typeof multiFovea> {
+export default function multiFoveaSession(finished: (foveaPath: string) => void = () => {}): ServerSession<typeof multiFovea> {
   return defineResourceSession("multi-fovea", multiFovea, (s) => {
     const preferences = persistState(s, { read, update }, TOUR_PREFERENCES, { tour_jump_ms: normalizeJumpMs, tour_quality: normalizeQuality });
     let triple: CalibratedTriple | null = null;
@@ -96,27 +81,10 @@ export default function multiFoveaSession(
       return createMultiFoveaRecording({
         connectors: () => s.connectors,
         targetOf: record => rolling?.targetOf(record) ?? null,
-        cameras: () => {
-          if (!triple) return null;
-          const cam = (role: "L" | "C" | "R"): RecordingCamera => ({
-            source: triple!.leases[role].camera,
-            camera: triple!.leases[role].camera,
-          });
-          return { L: cam("L"), C: cam("C"), R: cam("R") };
-        },
+        cameras: () => triple && { L: triple.leases.L.camera, C: triple.leases.C.camera, R: triple.leases.R.camera },
         wideCamera: wideCameraMeta,
-        rawPipes: seams.rawPipes,
-        connect: (pipeId) => {
-          const handle = broker.connect(pipeId, NO_RING);
-          return {
-            shmName: handle.shmName,
-            spec: handle.spec,
-            release: () => void broker.disconnect(pipeId, undefined, NO_RING),
-          };
-        },
-        compress: seams.compress,
         compressStreams: () => ({ ...s.state.record_compress }),
-        finished: seams.finished ?? (() => {}),
+        finished,
         telemetry: (patch) => s.telemetry(patch),
       });
     }
@@ -190,11 +158,10 @@ export default function multiFoveaSession(
         { id: "controller", label: "Wiring controller" },
       ]);
       monitor.start("lease");
-      const t = await scope.use(() => acquireTriple(s, scope.signal), releaseLeases);
+      const t = await openTriple(scope, s);
       if (!t) return; // frozen at "Leasing cameras" — honest (contention/fail)
       monitor.done("lease");
       triple = t;
-      const serialC = t.leases.C.camera.serial;
       const controls = new WideCameraControls(t.leases.C.camera);
       wideControls = controls;
       const publishControls = () => s.telemetry({ wideControls: controls.snapshot() });
@@ -204,67 +171,32 @@ export default function multiFoveaSession(
         wideControls = null;
       });
       scope.defer(subscribe(cameraConfigPath(t.leases.C.camera), publishControls));
-      // DISPLAY-ONLY: label the leased triple by role (L/C/R) in the profiler.
-      scope.defer(
-        registerGraphWiring({
-          roles: {
-            [t.leases.L.camera.serial]: "L",
-            [t.leases.C.camera.serial]: "C",
-            [t.leases.R.camera.serial]: "R",
-          },
-          nodes: [],
-          edges: [],
-        }),
-      );
       scope.defer(() => {
         triple = null;
       });
-      // Advertise the center `undistort:<serial>` pipe (renderer binds the wide view).
       monitor.start("calibration");
+      const graph = ownGraph(scope, "multi-fovea");
+      graph.apply(multiFoveaGraph(t, false));
       if (t.undistort) {
-        const undistortC = advertiseUndistortPipe(
-          undistortSeam,
-          t.leases.C.camera,
-          t.undistort.calibration,
-        );
-        s.setState("undistortPipe", undistortC);
-        scope.defer(() => {
-          retireUndistortPipe(undistortSeam, undistortC);
-          s.setState("undistortPipe", null);
-        });
+        s.setState("undistortPipe", nodeId.undistort(t.leases.C.camera.serial));
+        scope.defer(() => s.setState("undistortPipe", null));
       }
-
       monitor.done("calibration");
 
-      const size = {
-        width: t.leases.C.camera.getFeatureInt("Width"),
-        height: t.leases.C.camera.getFeatureInt("Height"),
-      };
+      const size = sizeOf(t.leases.C.camera);
       s.telemetry({ size });
-      publishSerials(t.leases, scope, s);
       watchStreamFaults("multi-fovea", t.leases, scope, streamFaults => s.telemetry({ streamFaults }));
 
       monitor.start("trackers");
-      const name = nodeId.kcfMulti(serialC);
-      const tracker = t.undistort
-        ? Tracker.createMultiTracker(t.leases.C.camera, { cal: t.undistort.calibration, name })
-        : null;
-      if (tracker) {
-        scope.defer(() => { tracker.release(); });
-        scope.defer(registerNativeProbe((): Record<string, WorkloadSnapshot> => ({
-          [name]: multiWorkload(tracker.probe()),
-        })));
-      }
+      const name = trackerNode(t);
+      const tracker = t.undistort ? Tracker.multiTracker(name) : null;
       monitor.done("trackers");
 
       monitor.start("controller");
       if (t.undistort && tracker) {
         const zoom = (eye: "L" | "R") => t.zoomOverride ?? t.magnification?.[eye];
         const footprint = (eye: "L" | "R") => {
-          const camera = t.leases[eye].camera;
-          return foveaFootprintOnWide({
-            width: camera.getFeatureInt("Width"), height: camera.getFeatureInt("Height"),
-          }, zoom(eye) ?? 1);
+          return foveaFootprintOnWide(sizeOf(t.leases[eye].camera), zoom(eye) ?? 1);
         };
         const baselineMm = resolveBaseline(t.baselineMm);
         const { focal, center } = t.undistort;
@@ -293,16 +225,10 @@ export default function multiFoveaSession(
         if (scope.cancelled) return;
         const gains = foveaGains(t.leases);
         s.telemetry({ rollingRegion: field, foveaGains: gains });
-        const previewRefs: string[] = [];
-        const rawRefs: RawPipeAcquisition[] = [];
-        let rawFoveaPreview: Partial<Record<"L" | "R", RawFoveaPreview>> | null = null;
         const releasePreviews = () => {
-          for (const pipeId of previewRefs.splice(0)) broker.disconnect(pipeId, undefined, NO_RING);
-          for (const raw of rawRefs.splice(0)) raw.release();
-          rawFoveaPreview = null;
-          s.telemetry({ rawFoveaPreview });
+          graph.apply(multiFoveaGraph(t, false));
+          s.telemetry({ rawFoveaPreview: null });
         };
-        scope.defer(releasePreviews);
         rolling = new RollingSession({
           async acquireMotion(aim) {
             if (!activeController()?.connected) throw new Error("Connect the controller");
@@ -334,11 +260,13 @@ export default function multiFoveaSession(
               });
               const port = tracker.trackOut(key);
               const link = port.pipe(imm.measure_in);
-              const unwire = registerGraphWiring({
-                nodes: [{ id: immId, kind: "imm", owner: "win/multi-fovea", output: MOTION_TRACK, transport: "native" }],
-                edges: [{ from: immId, to: nodeId.controller(), port: `track ${key}`, type: MOTION_TRACK }],
+              const unwire = drawGraph(immId, {
+                services: {
+                  [immId]: { kind: "imm", output: MOTION_TRACK },
+                  [nodeId.controller()]: { inputs: [{ from: immId, port: `track ${key}`, type: MOTION_TRACK }] },
+                },
               });
-              const unprobe = registerNativeProbe(() => ({ [immId]: multiWorkload(imm.probe()) }));
+              const unprobe = registerNativeProbe(() => ({ [immId]: imm.probe() }));
               return {
                 source: imm,
                 set: ({ live, offset, distanceMm, maxAgeUs, maxSpeedRadS }) => imm.setParams({
@@ -362,33 +290,13 @@ export default function multiFoveaSession(
           baselineMm,
           busy,
           async acquirePreviews() {
-            rawFoveaPreview = {};
-            // Keep acquisition running even if the renderer drops its previews.
-            for (const eye of ["L", "R"] as const) {
-              const { camera } = t.leases[eye];
-              let pipeId = nodeId.convert(camera.serial);
-              if (camera.pixel_format === "BayerRG12p") {
-                const spec = raw12pPipeSpec(camera);
-                if (spec.width >= 4 && spec.width % 2 === 0 && spec.height >= 4) {
-                  const raw = seams.rawPipes.acquire({ kind: "raw12p", camera, pipeId: spec.id, spec });
-                  rawRefs.push(raw);
-                  pipeId = raw.pipeId;
-                  let blackLevelPct = 0;
-                  try {
-                    if (camera.model === "Blackfly S BFS-U3-16S2C" && camera.black_level_available &&
-                        camera.getFeature("BlackLevelSelector") === "All" &&
-                        (!camera.black_level_auto_available || camera.black_level_auto === "Off")) {
-                      const black = camera.black_level;
-                      if (Number.isFinite(black) && black >= 0 && black < 100) blackLevelPct = black;
-                    }
-                  } catch { /* The optional common pedestal could not be read. */ }
-                  rawFoveaPreview = { ...rawFoveaPreview, [eye]: {
-                    pipeId, width: spec.width, height: spec.height, blackLevelPct,
-                  } };
-                }
-              }
-              broker.connect(pipeId, NO_RING);
-              previewRefs.push(pipeId);
+            graph.apply(multiFoveaGraph(t, true));
+            const rawFoveaPreview: Partial<Record<Eye, RawFoveaPreview>> = {};
+            for (const eye of EYES) {
+              const packed = packedView(t, eye);
+              if (packed) rawFoveaPreview[eye] = {
+                pipeId: packed.id, width: packed.width, height: packed.height, blackLevelPct: blackLevelPct(t.leases[eye].camera),
+              };
             }
             s.telemetry({ rawFoveaPreview });
           },
@@ -477,16 +385,15 @@ export default function multiFoveaSession(
   });
 }
 
-/** Adapt the native meter to the `WorkloadSnapshot` shape (one thread, N targets). */
-function multiWorkload(m: Tracker.TrackerMeter): WorkloadSnapshot {
-  const t = Date.now();
-  return {
-    name: m.name,
-    window: { startedAt: t - m.uptimeMs, snapshotAt: t, uptimeMs: m.uptimeMs },
-    utilization: m.utilization,
-    busyMs: m.busyMs,
-    inputs: m.inputs,
-    outputs: m.outputs,
-    drops: { total: m.dropTotal, ratePerSec: 0, byReason: {} },
-  };
+/** The pedestal all four Bayer channels share, or 0 when the camera does not state one. */
+function blackLevelPct(camera: Camera): number {
+  try {
+    if (camera.model !== "Blackfly S BFS-U3-16S2C" || !camera.black_level_available ||
+        camera.getFeature("BlackLevelSelector") !== "All" ||
+        (camera.black_level_auto_available && camera.black_level_auto !== "Off")) return 0;
+    const black = camera.black_level;
+    return Number.isFinite(black) && black >= 0 && black < 100 ? black : 0;
+  } catch {
+    return 0;
+  }
 }

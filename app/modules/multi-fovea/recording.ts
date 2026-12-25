@@ -10,24 +10,15 @@ import type { ExposureRecord } from "core/Motion";
 import {
   createRecorderNode,
   recordingFilePath,
-  type RecorderConnect,
   type RecorderNodeHandle,
   type RecorderNodeOptions,
   type RecorderStreamStats,
 } from "@orchestrator/recorder-node";
 import { createRecordingService } from "@orchestrator/recording-service";
 import type { RecordedRoster } from "../../../docs/schema/fovea";
-import {
-  raw12pPipeSpec,
-  type RawPipeRegistry,
-  type RawPipeAcquisition,
-  type RawGeometrySource,
-} from "@orchestrator/raw-pipe";
-import {
-  createCompressPipe,
-  type CompressPipeSeam,
-  type CompressHandle,
-} from "@orchestrator/compress-pipe";
+import { applyGraph } from "@orchestrator/graph";
+import { recordedNodes } from "@orchestrator/graph-nodes";
+import type { RawGeometrySource } from "@orchestrator/raw-pipe";
 import {
   readRecordCompression,
   type RecordCompression,
@@ -39,29 +30,15 @@ export type RecordedStream = "left" | "center" | "right";
  *  `record_compression` method (spec §recording). */
 export type CompressConfig = Record<RecordedStream, boolean>;
 
-/** One leased camera the recording taps: the geometry source (serial /
- *  pixel_format / dims) + the opaque native handle the raw12p attach needs. */
-export interface RecordingCamera {
-  source: RawGeometrySource;
-  camera: unknown;
-}
-
 export interface MultiFoveaRecordingDeps {
   connectors(): SessionConnectors;
   /** The leased L/C/R cameras, or null when the session isn't active. */
-  cameras(): Record<"L" | "C" | "R", RecordingCamera> | null;
+  cameras(): Record<"L" | "C" | "R", RawGeometrySource> | null;
   /** Wide camera singleton metadata — intrinsics/distortion from the
    *  calibration triple; null on an uncalibrated rig (record omitted). */
   wideCamera(): Record<string, unknown> | null;
   /** The target an exposure record belongs to. */
   targetOf(record: ExposureRecord): string | null;
-  /** Refcounted raw-pipe registry. Injected from index.ts. */
-  rawPipes: RawPipeRegistry;
-  /** Plain broker connect (refcount++ → gate). Wrapped to inject each advert's
-   *  JS-side `significantBits` the native PipeSpec drops. */
-  connect: RecorderConnect;
-  /** Compression brick seam; absent → the compress switches are ignored. */
-  compress?: CompressPipeSeam;
   /** Live per-stream compression switches, read at `start` (spec §recording). */
   compressStreams(): CompressConfig;
   /** Test seam: read the app-level compression method at recording START
@@ -123,75 +100,24 @@ export function createMultiFoveaRecording(
       method = await readMethod();
     },
     acquire() {
-      const cams = deps.cameras()!; // `ready()` guaranteed non-null
-
-      // Refcounted raw12p acquire (spec §recording): the packed verbatim payload
-      // per camera, ONE advertise per id ever — shared with any concurrent acquirer.
-      const acquire = (cam: RecordingCamera): RawPipeAcquisition =>
-        deps.rawPipes.acquire({
-          kind: "raw12p",
-          camera: cam.camera,
-          pipeId: `camera/${cam.source.serial}/raw12p`,
-          spec: raw12pPipeSpec(cam.source),
-        });
-      const order: Array<[RecordedStream, RecordingCamera]> = [
-        ["left", cams.L],
-        ["center", cams.C],
-        ["right", cams.R],
-      ];
-
-      // Optional per-stream compression (spec §recording): route flagged streams
-      // through the CompressStream brick, record the `/zlib` sibling instead.
-      const compressCfg = deps.compressStreams();
-      const methodOn = method === "zlib";
-      const streams: Record<string, { pipeId: string }> = {};
-      const significantBitsOf = new Map<string, number>();
-      const compressed: CompressHandle[] = [];
-      const acquisitions: RawPipeAcquisition[] = [];
-      // Retire consumers before releasing the shared producers.
-      const release = () => {
-        for (const c of compressed.reverse()) c.retire();
-        for (const a of acquisitions.reverse()) a.release();
-      };
-      try {
-        for (const [name, cam] of order) {
-          const acq = acquire(cam);
-          acquisitions.push(acq);
-          significantBitsOf.set(acq.pipeId, acq.spec.significantBits);
-          if (methodOn && compressCfg[name] && deps.compress) {
-            const handle = createCompressPipe(deps.compress, acq.spec);
-            compressed.push(handle);
-            significantBitsOf.set(handle.pipeId, handle.spec.significantBits);
-            streams[name] = { pipeId: handle.pipeId };
-          } else {
-            streams[name] = { pipeId: acq.pipeId };
-          }
-        }
-      } catch (error) {
-        release();
-        throw error;
-      }
-
-      // Inject the JS-side significantBits the native spec drops (raw + compressed).
-      const connect: RecorderConnect = (pipeId) => {
-        const conn = deps.connect(pipeId);
-        const sb = significantBitsOf.get(pipeId);
-        return sb === undefined
-          ? conn
-          : { ...conn, spec: { ...conn.spec, significantBits: sb } };
-      };
+      const { L, C, R } = deps.cameras()!; // `ready()` guaranteed non-null
+      const compress = deps.compressStreams();
+      // The packed wire bytes as they came, compressed where the user asked for it.
+      const { nodes, streams } = recordedNodes({ left: L, center: C, right: R },
+        (name) => method === "zlib" && compress[name as RecordedStream], "raw12p");
+      const owner = "recorder/multi-fovea/streams";
+      applyGraph(owner, { nodes });
 
       return {
         nodeOptions: {
           streams,
-          connect,
           // The three full-resolution streams can briefly outpace the writer.
           maxQueuedFrames: 32,
           // Wide camera singleton metadata (omitted uncalibrated; spec §recording).
           cameraMatrix: deps.wideCamera() ?? undefined,
           exposures: { targetOf: deps.targetOf },
         },
-        release,
+        release: () => void applyGraph(owner, {}),
       };
     },
   });
