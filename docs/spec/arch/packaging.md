@@ -114,6 +114,10 @@ files, RPM license files, vcpkg notices and the explicit native notice directory
 `Resources/native/licenses`. App and npm dependency licenses are retained.
 The MIT project license is included separately from third-party terms.
 
+**A step that deletes or renames a core module runs `npm run package` as one of its gates**:
+the smoke imports every module `core/package.json` exports, and only the package shows what
+the bundle still asks for. `app/test/packaging-smoke.test.ts` compares the two lists.
+
 `npm run package:verify` checks required worker/preload/renderer files, physical
 native unpacking, icon presence and library resolution. It runs the packaged
 Electron executable as Node from a temporary directory with a minimal PATH and
