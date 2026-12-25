@@ -10,6 +10,9 @@
 
 namespace Motion {
 
+// The graph node every link of the stream begins or ends at.
+constexpr const char *NODE_ID = "controller";
+
 namespace {
 
 // The exposure windows kept per eye, and how far from a window a frame's
@@ -49,7 +52,7 @@ Stream::LinkPtr Stream::link(const PortPipe::OutPort &source, const char *tag,
     throw std::invalid_argument("motion " + port + ": payload type mismatch with " +
                                 source.nodeId + ":" + source.name);
   auto inlet = inlet_;
-  auto in = PortPipe::makeInPort<P>("motion", port, tag, [inlet, deliver](const P &item) {
+  auto in = PortPipe::makeInPort<P>(NODE_ID, port, tag, [inlet, deliver](const P &item) {
     // The link's thread feeds the planner: it runs at the planner's priority.
     static thread_local const bool raised = (raisePriority(), true);
     (void)raised;
@@ -76,11 +79,17 @@ Stream::LinkPtr Stream::linkTrack(uint32_t id, const PortPipe::OutPort &source) 
 
 Stream::LinkPtr Stream::linkSetpoint(uint8_t eyes, const PortPipe::OutPort &source) {
   auto last = std::make_shared<int64_t>(INT64_MIN);
+  const std::array<uint32_t, 2> granted{revoked_[0], revoked_[1]};
   const std::string port = eyes == (LEFT | RIGHT) ? "setpoint/both"
                            : eyes == LEFT         ? "setpoint/L"
                                                   : "setpoint/R";
   return link<Setpoint::Ptr>(source, SETPOINT_TAG, port,
-                             [eyes, last](Stream &s, const Setpoint::Ptr &p) {
+                             [eyes, last, granted](Stream &s, const Setpoint::Ptr &p) {
+                               // Claimed first: a halt in between supersedes it.
+                               const Claim claim{eyes, s.claimed(), {}};
+                               for (int e = 0; e < 2; e++)
+                                 if (eyes & (1 << e) && s.revoked_[e] != granted[e])
+                                   return;
                                if (p->atNs < *last)
                                  return;
                                *last = p->atNs;
@@ -97,7 +106,11 @@ Stream::LinkPtr Stream::linkSetpoint(uint8_t eyes, const PortPipe::OutPort &sour
                                    aim[e].target = Target::direction(p->value[0], p->distanceMm);
                                    break;
                                  }
-                               s.submitFollow({eyes, s.claimed(), {}}, aim, Source::Link);
+                               const Refusal refused = s.unreachable(eyes, aim);
+                               if (refused.fault == Fault::None)
+                                 s.submitFollow(claim, aim, Source::Link);
+                               if (p->answer)
+                                 p->answer(refused.fault, refused.lane);
                              });
 }
 
@@ -114,7 +127,7 @@ Stream::LinkPtr Stream::linkExposures(uint8_t camera, const PortPipe::InPort &si
                                 ":" + sink.name);
   const auto &queue = exposureOut_[c];
   auto out = PortPipe::makeOutPort<ExposureEvent::Ptr>(
-      "motion", std::string("exposures/") + "CLR"[c], EXPOSURE_TAG, queue, queue.get());
+      NODE_ID, std::string("exposures/") + "CLR"[c], EXPOSURE_TAG, queue, queue.get());
   return adopt([&] { return out->connect(sink, {PortPipe::LinkOptions::Type::Fifo, 64}); });
 }
 
@@ -122,7 +135,7 @@ Stream::LinkPtr Stream::linkRecords(const PortPipe::InPort &sink) {
   if (sink.tag != RECORD_TAG || sink.payload != std::type_index(typeid(ExposureRecordPtr)))
     throw std::invalid_argument(std::string("motion records feed a \"") + RECORD_TAG + "\" port, not \"" + sink.tag +
                                 "\" (" + sink.nodeId + ":" + sink.name + ")");
-  auto out = PortPipe::makeOutPort<ExposureRecordPtr>("motion", "records", RECORD_TAG, recordsOut_, recordsOut_.get());
+  auto out = PortPipe::makeOutPort<ExposureRecordPtr>(NODE_ID, "records", RECORD_TAG, recordsOut_, recordsOut_.get());
   recordLinks_ = 1;
   return adopt([&] { return out->connect(sink, {PortPipe::LinkOptions::Type::Fifo, 64}); });
 }
@@ -211,7 +224,8 @@ Stream::LinkPtr Stream::linkPose(uint8_t eye, const PortPipe::InPort &sink) {
     const Stream *s = inlet->stream;
     if (!s)
       return std::nullopt;
-    const auto [hostNs, exposed] = s->exposureMidpoint(e, frame);
+    const auto [hostNs, exposed] =
+        frame.exact ? std::pair{frame.midpointNs, false} : s->exposureMidpoint(e, frame);
     const auto pose = s->poseAt(hostNs);
     if (!pose || !pose->eyes[e].mirrorValid)
       return std::nullopt;
@@ -221,12 +235,14 @@ Stream::LinkPtr Stream::linkPose(uint8_t eye, const PortPipe::InPort &sink) {
     out.controllerUs = pose->controllerUs;
     out.volts = dToVolts(pose->eyes[e].mirror);
     std::scoped_lock ck(s->configMtx_);
+    if (!s->calibration_.eyes[e].raw)
+      out.angles = pose->eyes[e].mirrorAngles;
     out.steering = s->calibration_.steering[e];
     return out;
   });
   return adopt([&]() -> LinkPtr {
     (*std::static_pointer_cast<std::function<void(const PoseView::Ptr &)>>(sink.sink))(view);
-    return std::make_shared<PoseLink>(view, "motion", sink.nodeId, std::string("pose/") + "LR"[e]);
+    return std::make_shared<PoseLink>(view, NODE_ID, sink.nodeId, std::string("pose/") + "LR"[e]);
   });
 }
 

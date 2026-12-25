@@ -298,7 +298,7 @@ describe("marker servo — PID node graph wiring", () => {
     const row = (id: string) => graphReport().find((r) => r.id === id);
     for (const [side, serial] of [["left", "SER-L"], ["right", "SER-R"]] as const) {
       const id = `win/cal-x/pid/${side}`;
-      expect(row(id)).toMatchObject({ kind: "pid", transport: "native", inputs: [{ from: `camera/${serial}/detect`, port: "marker" }] });
+      expect(row(id)).toMatchObject({ kind: "pid", transport: "js", inputs: [{ from: `camera/${serial}/detect`, port: "marker" }] });
       expect(row("controller")!.inputs).toContainEqual(expect.objectContaining({ from: id, port: side }));
     }
 

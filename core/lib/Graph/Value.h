@@ -95,6 +95,8 @@ public:
   }
 
   std::optional<double> asNumber() const;
+  /** Calls `f` with what the value holds. */
+  template <class F> decltype(auto) visit(F &&f) const { return std::visit(std::forward<F>(f), data_); }
   std::optional<int64_t> asInteger() const;
 
 private:

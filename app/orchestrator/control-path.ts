@@ -5,6 +5,7 @@
 // spec: docs/spec/orchestration/stream-graph.md#control-paths
 
 import type { Row } from "core/Graph";
+import type { TapUse } from "./graph.js";
 
 /** What moves a mirror or writes a recording. */
 const SINKS = new Set(["mirror-out", "controller", "recorder"]);
@@ -25,3 +26,9 @@ export function jsControlEdges(rows: readonly Row[]): string[] {
   for (const row of rows) if (SINKS.has(row.kind)) walk(row);
   return [...found].sort();
 }
+
+/** Who reads results in JavaScript, and what for. A new reader belongs here only when
+ *  nothing it computes from a sample moves a mirror or enters a recording. */
+export const JS_READERS: Record<string, readonly TapUse[]> = {
+  "modules/split-tracking/session.ts": ["display"],
+};

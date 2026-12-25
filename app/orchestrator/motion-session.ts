@@ -150,6 +150,11 @@ export interface MotionSession {
   steerable(): boolean;
   /** Follows when aimable and steerable; false when not, or refused. */
   follow(eye: EyeOrBoth, target: Target): boolean;
+  /** Lets the native node `source` aim the eye while it is aimable and not
+   *  halted; null ends it. The lease's own follows and it may interleave. */
+  drive(eye: Eye, source: string | null): void;
+  /** What a driving node was told: null when the stream took its aim. */
+  answered(eye: Eye, fault: string | null): void;
   /** Resolves once calibrated; rejects "Mirror calibration unavailable" after `waitMs`. */
   ready(waitMs: number): Promise<void>;
   release(): Promise<void>;
@@ -163,14 +168,28 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
     return pipe ? [lease.linkPose(eye, pipe)] : [];
   });
   const calibration = keepLeaseCalibrated({ ...opts, lease });
-  const timer = setInterval(() => calibration.refresh(), REFRESH_MS);
+  const timer = setInterval(() => {
+    calibration.refresh();
+    grant();
+  }, REFRESH_MS);
   calibration.refresh();
   const follower = followWithRefusals(opts.owner, opts.refused);
   const aimable = () => calibration.ready && !!motionNode().bound?.connected;
   let halted = false;
+  const driven = new Map<Eye, { source: string; end: (() => void) | null }>();
+  /** Holds a link for each driven eye exactly while it may move: a halt has
+   *  already ended the link in the stream. */
+  const grant = () => {
+    for (const [eye, it] of driven)
+      if (halted || !aimable()) {
+        it.end?.();
+        it.end = null;
+      } else it.end ??= lease.drive(eye, it.source);
+  };
   const setHalted = (on: boolean) => {
     if (on === halted) return;
     halted = on;
+    grant();
     opts.halted?.(on);
   };
   const unsubscribeHalt = lease.onFault(f => {
@@ -201,6 +220,17 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
     follow(eye, target) {
       return aimable() && steerable() && follower.follow(lease, eye, target);
     },
+    drive(eye, source) {
+      driven.get(eye)?.end?.();
+      driven.delete(eye);
+      if (!source) return;
+      driven.set(eye, { source, end: null });
+      grant();
+    },
+    answered(eye, fault) {
+      if (fault) follower.refuse(eye, { code: fault });
+      else follower.accept(eye);
+    },
     async ready(waitMs) {
       for (const deadline = performance.now() + waitMs; !calibration.ready && performance.now() < deadline;)
         await new Promise(resolve => setTimeout(resolve, REFRESH_MS));
@@ -211,6 +241,8 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
         clearInterval(timer);
         unsubscribeHalt();
         calibration.dispose();
+        for (const { end } of driven.values()) end?.();
+        driven.clear();
         for (const unlink of unlinks) unlink();
         follower.reset();
         await lease.release();

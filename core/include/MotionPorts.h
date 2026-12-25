@@ -6,11 +6,13 @@
 #pragma once
 
 #include <Motion/Calibration.h>
+#include <Motion/Fit.h>
 #include <Stream/Stream.h>
 #include <Threading/Leaky.h>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <pointer.h>
 
@@ -39,6 +41,9 @@ struct Setpoint : Shared<Setpoint> {
   Vec2 value[2];
   double distanceMm = PARALLEL;
   int64_t atNs = 0;
+  // Told on the link's thread whether the stream took it: no fault, or the
+  // fault and the eye (0 = L). Not told while no stream follows it.
+  std::function<void(Fault, int)> answer;
 };
 
 // One camera's view of a fired exposure, for the frame that carries it.
@@ -70,6 +75,11 @@ public:
       slot_->write(item);
     } catch (Threading::EOS &) {
     }
+  }
+  // Nothing more comes: every reader ends.
+  void end() {
+    slot_->close();
+    this->shutdown();
   }
 
 protected:

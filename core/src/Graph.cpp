@@ -15,6 +15,7 @@
 #include <napi-helper.h>
 
 #include "Aravis/Camera.h"
+#include "Dispatcher.h"
 #include "PortPipe.h"
 
 namespace Arv {
@@ -560,6 +561,87 @@ FN(patch) {
   JS_EXCEPT(env.Undefined())
 }
 
+Napi::Value valueOut(Napi::Env env, const Value &value) {
+  return value.visit([&]<class T>(const T &v) -> Napi::Value {
+    if constexpr (std::is_same_v<T, bool>) {
+      return Boolean::New(env, v);
+    } else if constexpr (std::is_same_v<T, double>) {
+      return Number::New(env, v);
+    } else if constexpr (std::is_same_v<T, int64_t>) {
+      return Napi::BigInt::New(env, v);
+    } else if constexpr (std::is_same_v<T, std::string>) {
+      return String::New(env, v);
+    } else if constexpr (std::is_same_v<T, Value::Array>) {
+      auto out = Array::New(env, v.size());
+      for (uint32_t i = 0; i < v.size(); i++)
+        out.Set(i, valueOut(env, v[i]));
+      return out;
+    } else if constexpr (std::is_same_v<T, Value::Object>) {
+      auto out = JsObject::New(env);
+      for (const auto &[name, field] : v)
+        out.Set(name, valueOut(env, field));
+      return out;
+    } else {
+      return env.Null();
+    }
+  });
+}
+
+// A tap's newest result on its way to JS: one call at a time is queued, so a slow
+// loop sees fewer results and never delays the node.
+struct TapQueue {
+  std::mutex mutex;
+  std::optional<Value> latest;
+  bool queued = false;
+  Napi::FunctionReference read; // the JS thread's; empty once released
+
+  static void push(const std::shared_ptr<TapQueue> &self, napi_env env, const Value &value) {
+    {
+      std::scoped_lock lock(self->mutex);
+      self->latest = value;
+      if (std::exchange(self->queued, true))
+        return;
+    }
+    if (Dispatcher::tryDispatch(env, [self](Napi::Env env) { self->deliver(env); }))
+      return;
+    std::scoped_lock lock(self->mutex);
+    self->queued = false;
+  }
+  void deliver(Napi::Env env) {
+    std::optional<Value> value;
+    {
+      std::scoped_lock lock(mutex);
+      queued = false;
+      value.swap(latest);
+    }
+    if (!read.IsEmpty() && value)
+      read.Call({valueOut(env, *value)});
+  }
+};
+
+// tap(id, read) -> release: `read` gets the newest result of the node `id`.
+FN(tap) {
+  auto env = info.Env();
+  try {
+    const auto id = info[0].As<String>().Utf8Value();
+    const auto node = Engine::instance().find(id);
+    if (!node)
+      throw std::invalid_argument("graph: " + id + " is no node");
+    auto queue = std::make_shared<TapQueue>();
+    queue->read = Persistent(info[1].As<Function>());
+    queue->read.SuppressDestruct();
+    auto handle = std::make_shared<std::shared_ptr<void>>(
+        node->tap([queue, env = napi_env(env)](const Value &value) { TapQueue::push(queue, env, value); }));
+    if (!*handle)
+      throw std::invalid_argument("graph: " + id + " makes no results");
+    return Function::New(env, [queue, handle](const Napi::CallbackInfo &) {
+      handle->reset();
+      queue->read.Reset();
+    });
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
 FN(report) {
   auto env = info.Env();
   try {
@@ -606,6 +688,7 @@ void exportTo(Napi::Env env, Napi::Object &exports) {
   auto graph = JsObject::New(env);
   graph.Set("apply", Function::New<apply>(env, "apply"));
   graph.Set("patch", Function::New<patch>(env, "patch"));
+  graph.Set("tap", Function::New<tap>(env, "tap"));
   graph.Set("report", Function::New<report>(env, "report"));
   graph.Set("kinds", Function::New<kindsJs>(env, "kinds"));
   exports.Set("Graph", graph);

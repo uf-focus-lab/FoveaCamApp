@@ -111,6 +111,46 @@ declare module "core/Graph" {
    *  the kind takes none while it runs, or another owner declares the node. */
   export function patch(owner: string, id: string, params: object): boolean;
 
+  /** What a `servo` did with one tracked result. */
+  export interface ServoResult {
+    /** The run it belongs to: the node's `run` when it came. */
+    run: number;
+    found: boolean;
+    center?: Point2d;
+    bbox?: Rect;
+    /** Ten misses in a row ended the run. */
+    lost: boolean;
+    /** It may turn the eye. */
+    steering: boolean;
+    stepped: boolean;
+    /** From the end of the frame's exposure. */
+    latencyMs: number;
+    /** The center's distance from the goal, and the turn that takes. */
+    errorPx?: Point2d;
+    correctionRad?: Point2d;
+    /** The eye's own angle asked for last. */
+    aim: Point2d;
+    used: number;
+    /** Why the last aim was refused; the servo starts again from the mirror. */
+    refused?: string;
+    /** Results without a mirror pose of their exposure. */
+    skipped: number;
+  }
+  /** An aim the stream answered, or the first of a row too old to act on. */
+  export interface MirrorOutResult {
+    /** From the sample's own time to the answer. */
+    ageMs?: number;
+    refused?: string;
+    stale: boolean;
+    /** Aims dropped as stale so far. */
+    dropped: number;
+  }
+
+  /** Runs `read` with the newest result of a node until released: for a display,
+   *  telemetry or a solver, never on the way to a mirror. A busy loop misses
+   *  results; the node never waits. */
+  export function tap<T = unknown>(id: string, read: (result: T) => void): () => void;
+
   /** The running graph with its meters. For a slow poll, not per frame. */
   export function report(): Row[];
 

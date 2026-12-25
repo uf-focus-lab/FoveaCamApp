@@ -27,6 +27,7 @@ constexpr const char *POSE_TAG = "motion-pose";
 // exposure the camera reported for it.
 struct FrameTime {
   int64_t stampNs = 0, midpointNs = 0;
+  bool exact = false; // the pose at `midpointNs`, whatever window holds the frame
 };
 
 // The intended mirror pose of one eye at a trusted host time, and the
@@ -38,6 +39,7 @@ struct PoseSample {
   bool exposed = false;
   double controllerUs = 0;
   Vec2 volts;
+  std::optional<Vec2> angles; // null for an eye without a model
   std::shared_ptr<const SteeringMap> steering;
 };
 

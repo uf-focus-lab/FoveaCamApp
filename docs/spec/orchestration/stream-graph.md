@@ -157,6 +157,20 @@ causes.** `jsControlEdges` (`app/orchestrator/control-path.ts`) walks back from 
 `app/test/control-edges.test.ts` builds every app's declared graph without hardware and
 compares the list with `CONTROL_EDGE_DEBT`: a new edge fails it, and so does an entry that is
 gone. JavaScript may read results for a display, for telemetry and in a calibration solver.
+`OwnedGraph.tap(id, use, read)` is how: `read` gets a node's newest result, a busy loop misses
+some, and the node never waits. Every file that taps is on `JS_READERS`.
+
+A **control node** (`core/include/ControlNode.h`) turns results into results on the thread that
+brings them. Each input is one in-process link that keeps only the latest result; a replaced
+source is linked before the old one is let go. A node being read cannot be replaced.
+
+| Kind | Reads | Emits |
+|---|---|---|
+| `servo` | `track`, and the mirror pose linked to its `pose` port | the eye's own angle; [the law](../application/split-tracking.md#visual-servo) |
+| `mirror-out` | an aim or a track | the same, to the lane [the lease](./controller.md#motion-lease) drives with it |
+
+**`mirror-out` passes on nothing older than `maxAgeMs` (200)**, counted from the frame's own
+stamp: the eye holds and the node's fault says `stale` until a fresh sample comes.
 
 **SHM pipes** are the frame backbone: a C++ publisher thread owns the
 seqlock/memcpy off the JS loop; `PipeSpec` declares format/dtype/dims/

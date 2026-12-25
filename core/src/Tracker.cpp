@@ -285,6 +285,9 @@ public:
   Meter::Snapshot probe() const { return meter_.probe(Arv::steadyNowMs()); }
   void stall(double ms) { stallMs_.store(ms, std::memory_order_release); }
   const std::string &name() const { return name_; }
+  static PortPipe::OutPort::Ptr outPort(const Ptr &self, const std::string & = {}) {
+    return PortPipe::makeOutPort<TrackResult::Ptr>(self->name_, "track", "track", self, self.get());
+  }
 
 protected:
   Meter::ThreadMeter *dispatchMeter() override { return &meter_; }
@@ -630,10 +633,7 @@ public:
     auto env = info.Env();
     try {
       if (trackOut_.IsEmpty()) {
-        auto handle = core();
-        auto port = PortPipe::makeOutPort<TrackResult::Ptr>(
-            handle->name(), "track", "track", handle, handle.get());
-        auto js = PortPipe::createOutPortJs(env, port);
+        auto js = PortPipe::createOutPortJs(env, TrackerStream::outPort(core()));
         trackOut_ = Napi::Persistent(js.As<Napi::Object>());
       }
       return trackOut_.Value();

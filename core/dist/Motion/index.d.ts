@@ -552,8 +552,8 @@ declare module "core/Motion" {
 
   /** A brick feeding a track: its `motion_out` port, or the port itself. */
   export type TrackSource = OutPort<TrackSample> | { readonly motion_out: OutPort<TrackSample> };
-  /** A brick feeding a setpoint: its `setpoint_out` port, or the port itself. */
-  export type SetpointSource = OutPort<SetpointSample> | { readonly setpoint_out: OutPort<SetpointSample> };
+  /** A brick feeding a setpoint: its `setpoint_out` port, the port itself, or a graph node by its ID. */
+  export type SetpointSource = OutPort<SetpointSample> | { readonly setpoint_out: OutPort<SetpointSample> } | string;
 
   /**
    * The motion stream of one controller. Every call hands off to a native
@@ -617,7 +617,7 @@ declare module "core/Motion" {
      * link; a brick that closes first ends its samples and leaves the link inert.
      */
     linkTrack(id: number, source: TrackSource): () => void;
-    /** Feeds the follow setpoint of `eye` from a native brick, like follow() per sample, dropping samples older than the last applied. Unlinks like linkTrack. */
+    /** Feeds the follow setpoint of `eye` from a native brick or the graph node of that ID, like follow() per sample, dropping samples older than the last applied. A halt or a hold of the eye ends it for good. Unlinks like linkTrack. */
     linkSetpoint(eye: Eye, source: SetpointSource): () => void;
     /**
      * Sends an event for every exposure of `camera` that fired to a native
@@ -671,7 +671,7 @@ declare module "core/Motion" {
       | { angles: Vec2 | [Vec2, Vec2] }
       | { direction: Vec2 }
     ),
-  ): TestSource & { readonly setpoint_out: OutPort<SetpointSample> };
+  ): TestSource & { readonly setpoint_out: OutPort<SetpointSample> } | string;
   /** Test only: the native volts → homography chain of an eye model with `a2h`, 3×3 row-major; null without one. */
   export function __steeringHomography(eyeModel: EyeModel, volts: Vec2): number[] | null;
 }

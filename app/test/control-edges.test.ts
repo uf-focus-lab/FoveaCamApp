@@ -2,11 +2,13 @@
 // causes: every app's declared graph, without hardware.
 // spec: docs/spec/orchestration/stream-graph.md#control-paths
 
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { beforeEach, expect, it } from "vitest";
 import type { Camera } from "core/Aravis";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import { applyGraph, graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
-import { jsControlEdges } from "@orchestrator/control-path";
+import { JS_READERS, jsControlEdges } from "@orchestrator/control-path";
 import { recordedNodes } from "@orchestrator/graph-nodes";
 import { createPidNode } from "@orchestrator/pid-node";
 import { recorderServices } from "@orchestrator/recorder-node";
@@ -29,8 +31,10 @@ const pid = (id: string, from: string[], port: string) => createPidNode({
   id, kind: "pid", inputs: from.map((from, i) => ({ from, port: String(i) })), outputs: [{ to: nodeId.controller(), port }], controllers: {},
 });
 
+const servo = { gains: { kp: 1, ki: 0, kd: 0 }, goal: { x: 0, y: 0 } };
+
 const APPS: Record<string, () => void> = {
-  "split-tracking": () => applyGraph("app", splitTrackingGraph(triple, "hybrid")),
+  "split-tracking": () => applyGraph("app", splitTrackingGraph(triple, "hybrid", { L: servo, R: servo })),
   "multi-fovea": () => applyGraph("app", multiFoveaGraph(triple, true)),
   "disparity-scope": () => {
     applyGraph("app", Scope.disparityScopeGraph(triple, { strip: rect, tile: rect, scales }, "hybrid"));
@@ -55,12 +59,6 @@ const APPS: Record<string, () => void> = {
 
 /** What still passes through JavaScript. Only ever gets shorter. */
 const CONTROL_EDGE_DEBT: Record<string, string[]> = {
-  "split-tracking": [
-    "camera/L/undistort/kcf -> win/split-tracking/servo/L",
-    "camera/R/undistort/kcf -> win/split-tracking/servo/R",
-    "win/split-tracking/servo/L -> controller",
-    "win/split-tracking/servo/R -> controller",
-  ],
   "disparity-scope": [
     "camera/C/undistort/kcf -> win/disparity-scope/pid",
     "win/disparity-scope/match/L -> win/disparity-scope/pid",
@@ -88,4 +86,16 @@ beforeEach(() => {
 it.each(Object.keys(APPS))("%s has only the JavaScript edges on the list", (app) => {
   APPS[app]!();
   expect(jsControlEdges(graphReport())).toEqual(CONTROL_EDGE_DEBT[app] ?? []);
+});
+
+it("only the listed files read results in JavaScript", () => {
+  const app = join(__dirname, "..");
+  const found: Record<string, string[]> = {};
+  for (const dir of ["modules", "orchestrator"])
+    for (const file of readdirSync(join(app, dir), { recursive: true, encoding: "utf8" }))
+      if (file.endsWith(".ts")) {
+        const uses = [...readFileSync(join(app, dir, file), "utf8").matchAll(/\.tap(?:<[^(]*>)?\([^;]*?"(display|telemetry|solver)"/g)];
+        if (uses.length) found[`${dir}/${file}`] = [...new Set(uses.map(([, use]) => use!))].sort();
+      }
+  expect(found).toEqual(JS_READERS);
 });

@@ -22,6 +22,7 @@
 #include "MotionStream.h"
 #include "PortPipe.h"
 #include "GraphModule.h"
+#include <Graph/Graph.h>
 #include "napi-helper.h"
 #include "utils/debug.h"
 #include <Aravis/ClockCalibration.h>
@@ -197,6 +198,14 @@ void aimsOf(uint8_t eyes, const Napi::Value &value, Aim (&aim)[2]) {
 
 // A brick's OUT port `accessor`, or the OUT port itself.
 PortPipe::OutPort::Ptr outPortOf(const Napi::Value &value, const char *accessor) {
+  if (value.IsString()) {
+    const auto id = value.As<String>().Utf8Value();
+    const auto node = Graph::Engine::instance().find(id);
+    auto port = node ? node->outPort() : nullptr;
+    if (!port)
+      fail("graph: there is no node of results " + id);
+    return port;
+  }
   const auto o = object(value, "source");
   const auto port = o.Get(accessor);
   return convert<PortPipe::OutPort::Ptr>(port.IsObject() ? port : value);

@@ -7,7 +7,9 @@
 // docs/spec/orchestration/motion-stream.md, on times the test sets.
 #include <cmath>
 #include <cstdio>
+#include <vector>
 
+#include "EyeServo.h"
 #include "MotionClock.h"
 #include "MotionFeeder.h"
 #include "MotionJournal.h"
@@ -443,7 +445,92 @@ static void records() {
   EXPECT(!joined().offPath);
 }
 
+// One eye's servo as docs/spec/application/split-tracking.md#visual-servo has it.
+static EyeServo servoWith(Gains gains, double maxStep) {
+  EyeServo s;
+  s.params = {gains, {}, Vec2{1, 1}, maxStep};
+  s.start(Vec2{0, 0});
+  return s;
+}
+static bool near(double a, double b, double by = 1e-9) { return std::fabs(a - b) <= by; }
+
+static void servo() {
+  constexpr int64_t TICK = 1'000'000'000;
+  // Converges without overshoot on a mirror that follows at once.
+  auto s = servoWith({0.15, 0, 0}, 100);
+  double last = 50;
+  for (int i = 1; i <= 200; i++) {
+    const Vec2 at = s.aim();
+    const double left = std::fabs(50 - s.step(at, {50 - at.x, 0}, i * TICK).x);
+    EXPECT(left <= last + 1e-9);
+    last = left;
+  }
+  EXPECT(last < 0.5);
+
+  // Each axis steps at most maxStep, and a clamped step does not wind the integral up.
+  s = servoWith({0.1, 0.1, 0}, 1);
+  for (int i = 1; i <= 500; i++) {
+    const Vec2 at = s.aim(), next = s.step(at, {1000, -1000}, i * TICK);
+    EXPECT(near(next.x - at.x, 1) && near(next.y - at.y, -1));
+  }
+  {
+    const Vec2 at = s.aim(), next = s.step(at, {0, 0}, 501 * TICK);
+    EXPECT(std::fabs(next.x - at.x) < 0.05);
+  }
+
+  // The first result of a run is proportional only; a new run forgets the last one.
+  s = servoWith({0.2, 0.5, 0.9}, 100);
+  EXPECT(near(s.step({}, {10, -4}, 7 * TICK).x, 2));
+  s.step({}, {30, 0}, 8 * TICK);
+  s.start(Vec2{0, 0});
+  EXPECT(near(s.step({}, {10, -4}, 9 * TICK).y, -0.8));
+  // A run without an angle goes on from its aim; a refused aim restarts from the mirror.
+  s.start(std::nullopt);
+  EXPECT(near(s.aim().x, 2));
+  s.restartAt({5, 6});
+  EXPECT(near(s.aim().y, 6));
+
+  // The picture's error, in the eye's own angle; nothing without a scale.
+  s.params.goal = {100, 50};
+  s.params.radPerPx = Vec2{2, 3};
+  EXPECT(near(s.correction({105, 57})->x, 10) && near(s.correction({105, 57})->y, 21));
+  s.params.radPerPx.reset();
+  EXPECT(!s.correction({105, 57}));
+
+  // Ten misses in a row end the run; a sight in between starts the count again.
+  for (int i = 0; i < 9; i++)
+    EXPECT(!s.miss());
+  s.seen();
+  for (int i = 0; i < 9; i++)
+    EXPECT(!s.miss());
+  EXPECT(s.miss() && !s.running() && !s.miss());
+
+  // The plant fitted to the rig (a result every 42 ms, seen 100 ms after its exposure,
+  // an aim landing 20 ms later) with the assumed and the measured px per rad.
+  for (const double pxPerRad : {23'900.0, 18'700.0}) {
+    constexpr double RESULT_MS = 42, LAND_MS = 20, SEEN_MS = 100, ASSUMED = 23'900, TARGET = 0.01;
+    s = servoWith({0.5, 0, 0}, 0.005);
+    std::vector<std::pair<double, double>> moves{{-1e9, 0.0}};
+    double lateStep = 0;
+    for (int k = 1; k <= 60; k++) {
+      const double at = k * RESULT_MS;
+      double seen = 0;
+      for (const auto &[ms, to] : moves)
+        if (ms <= at - SEEN_MS)
+          seen = to;
+      const double before = s.aim().x;
+      const double next = s.step({seen, 0}, {(TARGET - seen) * pxPerRad / ASSUMED, 0}, int64_t(at * 1e6)).x;
+      EXPECT(next - before >= 0 && next - before <= 0.005 + 1e-12);
+      if (k > 40)
+        lateStep = std::fmax(lateStep, std::fabs(next - before));
+      moves.push_back({at + LAND_MS, next});
+    }
+    EXPECT(near(s.aim().x, TARGET, 1e-6) && lateStep < 1e-6);
+  }
+}
+
 int main() {
+  servo();
   reserve();
   depth();
   laneQueue();

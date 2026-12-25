@@ -510,7 +510,9 @@ public:
 
   // A brick's OUT port feeding track `id` (TRACK_TAG) or the follow
   // setpoint of `eyes` (SETPOINT_TAG) on its link thread, without JS.
-  // Releasing the link detaches it; close() releases every link.
+  // Releasing the link detaches it; close() releases every link. A halt or a
+  // hold ends the setpoint links of its eyes for good: motion resumes only by a
+  // new command or a new link.
   LinkPtr linkTrack(uint32_t id, const PortPipe::OutPort &source);
   LinkPtr linkSetpoint(uint8_t eyes, const PortPipe::OutPort &source);
   // A brick's IN port (EXPOSURE_TAG) receiving an event for every exposure
@@ -598,6 +600,9 @@ private:
   Target resolve(const Aim &aim, const std::map<uint32_t, TrackInput> &tracks) const;
   // The lane's refusal of a target outside its range.
   Fault reach(int e, const Target &target) const;
+  // The first of `eyes` that cannot reach its aim; no fault when all can.
+  Refusal unreachable(uint8_t eyes, const Aim (&aim)[2]) const;
+  void revokeSetpoints(uint8_t eyes);
 
   const Controller::Link::Ptr link_;
   HostClock &host_;
@@ -698,6 +703,8 @@ private:
   const std::shared_ptr<Inlet> inlet_;
   mutable std::mutex linksMtx_;
   std::vector<LinkPtr> links_;
+  // Halts and holds so far, per eye; a setpoint link ends with the next one.
+  std::atomic<uint32_t> revoked_[2] = {0, 0};
 
   std::mutex closeMtx_;
   bool closed_ = false;

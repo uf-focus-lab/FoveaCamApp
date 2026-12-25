@@ -93,10 +93,11 @@ function withoutMaxima(probe: MotionProbe): MotionProbe {
  *  `motion_out` port, or the port itself. */
 export type NativeTrackSource = TrackSource;
 
-/** A native link from the motion stream to a brick's IN port. */
-type SinkLink =
+/** A native link between the motion stream and the graph node `sink`. */
+type NodeLink =
   | { kind: "exposures"; camera: CameraName; sink: string; unlink: (() => void) | null }
-  | { kind: "pose"; eye: Lane; sink: string; unlink: (() => void) | null };
+  | { kind: "pose"; eye: Lane; sink: string; unlink: (() => void) | null }
+  | { kind: "setpoint"; eye: Eye; sink: string; unlink: (() => void) | null };
 
 /** How the node opens the native stream (core/Motion `open`), injectable. */
 export type MotionOpener = (controller: Controller, options?: Options) => Motion;
@@ -153,6 +154,10 @@ export interface MotionLease {
   linkExposures(camera: CameraName, sink: string): () => void;
   /** Lets a homography undistort brick (its pipe ID) read the modelled mirror pose of `eye` at each frame's time; re-linked on every reconnect. Unlink before the brick detaches. */
   linkPose(eye: Lane, sink: string): () => void;
+  /** Lets the native node `source` (a `mirror-out`) aim the eye, sample by sample
+   *  as `follow` would; re-linked on every reconnect. A halt or a hold of the eye
+   *  ends it for good: drive again to go on. */
+  drive(eye: Eye, source: string): () => void;
   /** Lets a native brick feed track `id`; re-linked on every reconnect. */
   attachTrackSource(id: number, source: NativeTrackSource): () => void;
   /** Brakes the lease's eyes (default all of them) to rest; the other owner's eye keeps moving. */
@@ -543,7 +548,7 @@ class MotionLeaseImpl implements MotionLease {
   private readonly tracks = new Set<number>();
   private readonly requests = new Set<number>();
   private readonly sources = new Map<number, { source: NativeTrackSource; unlink: (() => void) | null }>();
-  private readonly sinkLinks = new Set<SinkLink>();
+  private readonly nodeLinks = new Set<NodeLink>();
   private readonly exposureListeners = new Set<(record: ExposureRecord) => void>();
   private readonly faultListeners = new Set<(fault: LeaseFault) => void>();
   private readonly unsubscribe: Array<() => void>;
@@ -587,7 +592,7 @@ class MotionLeaseImpl implements MotionLease {
       if (!this.eyes.includes(eye)) throw new Error(`${this.owner} does not hold the ${eye} mirror`);
   }
 
-  private drive(): void {
+  private engage(): void {
     if (this.energizing || (this.energized && this.node.driving)) return;
     const pending = this.energize();
     this.energizing = pending;
@@ -623,14 +628,14 @@ class MotionLeaseImpl implements MotionLease {
     const motion = this.live();
     this.own(eyesOf(eye));
     motion.follow(eye, target);
-    this.drive();
+    this.engage();
   }
 
   async scan(eye: Eye, program: ScanProgram, options?: ScanPhase): Promise<ScanResult> {
     const motion = this.live();
     this.own(eyesOf(eye));
     const drawn = await motion.scan(eye, program, options);
-    this.drive();
+    this.engage();
     return drawn;
   }
 
@@ -642,7 +647,7 @@ class MotionLeaseImpl implements MotionLease {
     const motion = this.live();
     for (const visit of list) this.own(eyesOf(visit.eye ?? "both"));
     await motion.visits(list, options);
-    this.drive();
+    this.engage();
   }
 
   prepareVisits(list: Visit[], options?: VisitsOptions): Promise<boolean> {
@@ -666,7 +671,7 @@ class MotionLeaseImpl implements MotionLease {
   expose(request: ExposeRequest): number {
     const motion = this.live();
     this.own(request.cameras.flatMap(camera => CAMERA_EYE[camera] ?? []));
-    this.drive();
+    this.engage();
     const id = motion.expose(request);
     this.requests.add(id);
     if ("replaces" in request) for (const old of request.replaces ?? []) this.requests.delete(old);
@@ -719,25 +724,32 @@ class MotionLeaseImpl implements MotionLease {
   }
 
   linkExposures(camera: CameraName, sink: string): () => void {
-    return this.linkSink({ kind: "exposures", camera, sink, unlink: null });
+    return this.linkNode({ kind: "exposures", camera, sink, unlink: null });
   }
 
   linkPose(eye: Lane, sink: string): () => void {
-    return this.linkSink({ kind: "pose", eye, sink, unlink: null });
+    return this.linkNode({ kind: "pose", eye, sink, unlink: null });
   }
 
-  private linkSink(link: SinkLink): () => void {
+  drive(eye: Eye, source: string): () => void {
+    this.own(eyesOf(eye));
+    const end = this.linkNode({ kind: "setpoint", eye, sink: source, unlink: null });
+    if (this.node.liveMotion) this.engage();
+    return end;
+  }
+
+  private linkNode(link: NodeLink): () => void {
     this.alive();
     const motion = this.node.liveMotion;
-    if (motion) link.unlink = connectSink(motion, link);
-    this.sinkLinks.add(link);
+    if (motion) link.unlink = connectNode(motion, link);
+    this.nodeLinks.add(link);
     return () => {
-      if (!this.sinkLinks.delete(link)) return;
-      this.unlinkSink(link);
+      if (!this.nodeLinks.delete(link)) return;
+      this.unlinkNode(link);
     };
   }
 
-  private unlinkSink(link: SinkLink): void {
+  private unlinkNode(link: NodeLink): void {
     const unlink = link.unlink;
     link.unlink = null;
     try {
@@ -753,10 +765,10 @@ class MotionLeaseImpl implements MotionLease {
       if (entry.unlink) continue;
       entry.unlink = motion.linkTrack(id, entry.source);
     }
-    for (const link of this.sinkLinks) {
+    for (const link of this.nodeLinks) {
       if (link.unlink) continue;
       try {
-        link.unlink = connectSink(motion, link);
+        link.unlink = connectNode(motion, link);
       } catch (error) {
         report("motion", `${link.kind} link to ${link.sink} failed: ${String(error)}`);
       }
@@ -766,7 +778,7 @@ class MotionLeaseImpl implements MotionLease {
   /** @internal */
   unlinkSources(): void {
     for (const id of this.sources.keys()) this.unlinkSource(id);
-    for (const link of this.sinkLinks) this.unlinkSink(link);
+    for (const link of this.nodeLinks) this.unlinkNode(link);
   }
 
   halt(eye?: Eye): void {
@@ -803,8 +815,8 @@ class MotionLeaseImpl implements MotionLease {
       for (const id of [...this.tracks]) this.attempt(`drop track ${id}`, () => this.dropTrack(id));
       for (const id of this.requests) this.attempt(`cancel exposure ${id}`, () => this.node.liveMotion?.cancelExposure(id));
       this.requests.clear();
-      for (const link of this.sinkLinks) this.unlinkSink(link);
-      this.sinkLinks.clear();
+      for (const link of this.nodeLinks) this.unlinkNode(link);
+      this.nodeLinks.clear();
       this.attempt("park", () => this.node.park(this));
       this.unsubscribe.forEach(unsubscribe => unsubscribe());
       this.exposureListeners.clear();
@@ -824,8 +836,12 @@ class MotionLeaseImpl implements MotionLease {
   }
 }
 
-function connectSink(motion: Motion, link: SinkLink): () => void {
-  return link.kind === "pose" ? motion.linkPose(link.eye, link.sink) : motion.linkExposures(link.camera, link.sink);
+function connectNode(motion: Motion, link: NodeLink): () => void {
+  switch (link.kind) {
+    case "pose": return motion.linkPose(link.eye, link.sink);
+    case "exposures": return motion.linkExposures(link.camera, link.sink);
+    case "setpoint": return motion.linkSetpoint(link.eye, link.sink);
+  }
 }
 
 // --- module singleton -------------------------------------------------------------

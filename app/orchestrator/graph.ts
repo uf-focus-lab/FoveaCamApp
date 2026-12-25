@@ -14,8 +14,12 @@ export type { Applied, Description, Hold, Input, Node, Output, Row, Service } fr
 export interface GraphApi {
   apply(owner: string, description: Description): Record<string, Applied>;
   patch(owner: string, id: string, params: object): boolean;
+  tap(id: string, read: (result: unknown) => void): () => void;
   report(): Row[];
 }
+
+/** What a result may reach JavaScript for; none of them is on the way to a mirror. */
+export type TapUse = "display" | "telemetry" | "solver";
 
 let engine: GraphApi = memoryGraph();
 let changed = (): void => {};
@@ -74,6 +78,9 @@ export interface OwnedGraph {
   apply(description: Description): Record<string, Applied>;
   /** New params for one declared node, live where its kind can take them. */
   setParams<K extends Node["kind"]>(id: string, params: Extract<Node, { kind: K }>["params"]): void;
+  /** Runs `read` with the newest results of a declared node until released.
+   *  @remarks every caller is on the list of `control-path.ts`. */
+  tap<T>(id: string, use: TapUse, read: (result: T) => void): () => void;
   /** What the worker `by` opens: the ring of each pipe held for it, by port.
    *  `moved` runs with an input whose node was replaced. */
   inputsOf(by: string, moved?: (input: PipeInput) => void): PipeInput[];
@@ -109,6 +116,7 @@ export function ownGraph(scope: Pick<ResourceScope, "defer">, owner: string): Ow
       if (engine.patch(owner, id, params ?? {})) current = next;
       else apply(next);
     },
+    tap: (id, _use, read) => engine.tap(id, read as (result: unknown) => void),
     inputsOf(by, moved) {
       if (moved) for (const reader of readers) if (reader.owner === owner && reader.by === by) readers.delete(reader);
       return (current.holds ?? []).filter((hold) => hold.by === by && hold.maxHz).map(({ pipe, port = "in" }) => {
@@ -138,12 +146,13 @@ const same = (a: unknown, b: unknown): boolean => {
 const shape = ({ params: _, ...rest }: Node) => ({ ...rest, inputs: rest.inputs ?? [] });
 
 /** The kinds that keep running when their source is replaced. */
-const FOLLOWS = new Set<Node["kind"]>(["kcf", "hybrid"]);
+const FOLLOWS = new Set<Node["kind"]>(["kcf", "hybrid", "servo", "mirror-out"]);
 
 /** The engine's ownership, reconcile and checking rules, without producers. */
-export function memoryGraph(): GraphApi {
+export function memoryGraph(): GraphApi & { emit(id: string, result: unknown): void } {
   const declared = new Map<string, Description>();
   let live = new Map<string, { node: Node; epoch: number }>();
+  const taps = new Map<string, Set<(result: unknown) => void>>();
   let epoch = 0;
 
   function merged(): Map<string, Node> {
@@ -214,6 +223,16 @@ export function memoryGraph(): GraphApi {
       declared.set(owner, { ...declared.get(owner), nodes: { ...declared.get(owner)!.nodes, [id]: next } });
       live.set(id, { ...live.get(id)!, node: next });
       return true;
+    },
+    tap(id, read) {
+      if (!live.has(id)) fail(id, "is no node");
+      const all = taps.get(id) ?? taps.set(id, new Set()).get(id)!;
+      all.add(read);
+      return () => void all.delete(read);
+    },
+    /** What the node `id` would show its taps. */
+    emit(id, result) {
+      for (const read of [...(taps.get(id) ?? [])]) read(result);
     },
     report() {
       const rows = new Map<string, Row>();

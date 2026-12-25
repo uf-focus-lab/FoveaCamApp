@@ -28,15 +28,14 @@ fallback when uncalibrated). LIFO teardown drains everything before
 
 Per eye: a `kcf` or `hybrid` graph node reading that eye's undistort (or convert) pipe.
 The engine is drawer-switchable (`state.tracker_type`): the session applies the graph
-without the old node, then with the new one, re-arms it if it was armed and writes the
-running type back, so the UI never shows an engine that isn't live. Results drain via
-`for await` into the pure `reduceResult` reducer (`tracking.ts`).
+without the old nodes, then with the new ones, re-arms an eye that was armed and writes the
+running type back, so the UI never shows an engine that isn't live.
 
 **Per-side lifecycle (independent).** Dragging a side's PosView (voltage pad)
 → `steerEye{eye,volt}`: that eye un-arms and its mirror follows the volts
-(manual steering); its servo angle restarts from `conv.V2A[eye](volt)`. Releasing (drag END) → `armCenter{eye}`:
-`servo.reset()`, the tracker `arm`s at `tileRect(frameCenter, tile, size)` —
-the FIXED center tile — and the servo engages. Dragging one side never touches
+(manual steering); the next run starts at `conv.V2A[eye](volt)`. Releasing (drag END) →
+`armCenter{eye}`: the tracker `arm`s at `tileRect(frameCenter, tile, size)` —
+the FIXED center tile — and a new run of the servo begins. Dragging one side never touches
 the other. (`armEye` is the single arm helper; the swap re-arm and `setTile`
 also arm at the center.)
 
@@ -49,36 +48,37 @@ the frame center.
 
 The session holds one motion lease on both mirrors, with the triple's steering
 calibration (`loadMotionCalibration`, reloaded for a newly active controller).
-Each tracker result: `errPx = trackedCenter − frameCenter`, mapped by jInv to an
-angle and added to the eye's modelled mirror direction at the frame's exposure
-(`lease.poseAt(deviceTimestamp)`, the planner's own angles, the `follow` space),
-is the target's direction. A result with no pose at its exposure (outside the
-5 s pose history, before the clock is known, or stamped ahead of now) takes no
-step. Telemetry `servo[eye]` counts the results used and skipped and carries
-the last result's frame age, error (px) and correction (rad), shown as the eye's status tooltip. `servoAim` moves the eye's target toward it through the
-per-eye `EyeServo` (PID, default `kp` 0.5, each step within the slew clamp
-`DEFAULT_MAX_STEP_RAD`, anti-windup) → one `follow(eye, { angles })`; the planner
-maps it to volts. A result from a frame exposed before the previous aim landed
-measures the same direction, so the loop never adds a correction twice and holds
-still on a static target. Targets wait for the
-calibration and are re-sent after a reconnect. `onLost` stops that eye's servo;
-its mirror holds the last target. A refused target or a lane fault restarts the
-eye's angle from its modelled mirror pose. A [halt](../orchestration/controller.md#motion-session)
-disarms both eyes and shows `halted`; the next drag or arm steers again. No controller / no calibration →
+Per eye the way to the mirror is native: tracker → `servo` → `mirror-out` → motion stream.
+The session arms the servo (`run`), lets its `mirror-out` aim the eye (`MotionSession.drive`)
+and shows what a tap of the servo reports; it never sends a servo's aim itself. Aims wait for
+the calibration, and the last one is sent again after a reconnect. No controller / no calibration →
 `state.blocked` (tray-style reason). `telemetry.volt` is the modelled mirror
 pose, published every telemetry tick.
 
-### Jacobian {#jacobian}
+### Visual servo {#visual-servo}
 
-`app/modules/split-tracking/jacobian.ts` (pure, unit-tested). A target at
-fovea-pixel offset `p` sits at gaze angle `angle0 + sign · p/focal`
-(small-angle pinhole), so the servo's inverse Jacobian is the diagonal
-`sign/focal` (rad per px), `focal` from `deriveFoveaIntrinsics(...).f` at the
-eye's current angle and the fovea magnification (`matchMagnification`: the
-triple's zoom override, else the measured magnification): the homography view
-keeps the fovea's own pixel density. Degenerate/uncalibrated focal → zero
-matrix (servo holds). `DEFAULT_GAINS.kp` is 0.5 so a frame credited to the
-mirror one aim ahead of the real one does not start a two-result oscillation.
+`core/include/EyeServo.h`, node kind `servo`, once per found result:
+
+- The picture's error (center − frame center, px) times `radPerPx`, added to the eye's modelled
+  mirror direction at the frame's exposure, is the target's direction. A frame exposed before an
+  earlier aim landed measures the same direction, so no correction is ever added twice and the
+  loop holds still on a still target.
+- The aim moves toward that direction by a PID step per axis (`DEFAULT_GAINS`: `kp` 0.5) of at
+  most 5 mrad per result; the integral does not grow while the step is clamped. dt is between
+  frame stamps, and the first result of a run is proportional only.
+- **A result without a mirror pose of its exposure takes no step**: outside the 5 s pose history,
+  before the clock is known, or stamped ahead of now. It counts as `skipped`.
+- **Ten misses in a row end the run** (`lost`); the mirror holds its last aim.
+- An aim the stream refuses, or a fault of the eye's lane, restarts the next step from the
+  modelled mirror, so nothing winds up against the range.
+- `radPerPx` is 1 / (wide focal × the fovea's magnification, or the triple's zoom override).
+  Without a wide intrinsic it is absent and the servo holds (`uncalibrated`).
+
+`mirror-out` passes on no aim whose frame is older than 200 ms: the eye holds and the node's fault
+says `stale`. A [halt](../orchestration/controller.md#motion-session) ends both runs and shows
+`halted`; the next drag or arm steers again. Telemetry `servo[eye]` counts the results used and
+skipped with the last one's frame age, error (px) and correction (rad), shown as the eye's status
+tooltip.
 
 ## Capture + recording {#capture}
 
@@ -103,6 +103,5 @@ controls.
 
 ## Pure modules (unit-tested, no addon) {#pure}
 
-- `tracking.ts` — `tileRect`, `applyJInv`, `EyeServo` (PID), `reduceResult`,
-  the shared `Eye`/`TileSize`/`PidGains`/`Mat2` types + `DEFAULT_*` constants.
-- `jacobian.ts` — `eyeJInv` (above).
+- `tracking.ts` — `tileRect`, the shared `TileSize`/`PidGains` types + `DEFAULT_*` constants.
+- `graph.ts` — the graph, `radPerPx`, `frameCenter`.

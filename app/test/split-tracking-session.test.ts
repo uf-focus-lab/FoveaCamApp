@@ -1,48 +1,18 @@
-// split-tracking: each tracked result steps that eye's own angle and follows it
-// through the motion node once the steering calibration has landed; a manual
-// steer follows volts; the lease is released on idle.
+// split-tracking: arming an eye starts its native servo and lets it aim the mirror;
+// the session shows what the servo reports; a manual steer follows volts; a halt ends
+// every run; the lease is released on idle.
 
 import { afterEach, beforeEach, expect, it, vi, type Mock } from "vitest";
 import type { Motion } from "core/Motion";
 import { MotionNode, setMotionNodeForTest } from "@orchestrator/motion-node";
 import { setActiveController } from "@orchestrator/controller";
-import { makeFakeDevice, makeFakeMotion, settle, type FakeMotion } from "./helpers/fake-device";
+import { makeFakeDevice, makeFakeMotion, plannerFault, settle, type FakeMotion } from "./helpers/fake-device";
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import { createEndpointPair, flush } from "./fake-endpoint";
 
-type Result = { found: boolean; center: { x: number; y: number } | null; bbox: unknown; overridden: boolean; deviceTimestamp?: bigint };
+const h = vi.hoisted(() => ({ triple: {} as unknown, arm: vi.fn() }));
 
-const h = vi.hoisted(() => {
-  const trackers: Record<string, { push: (r: unknown) => void; end: () => void }> = {};
-  function tracker(node: string) {
-    const queue: unknown[] = [];
-    let wake: (() => void) | null = null;
-    let closed = false;
-    const t = {
-      arm: () => {},
-      async *[Symbol.asyncIterator]() {
-        while (!closed) {
-          if (queue.length) yield queue.shift();
-          else await new Promise<void>((resolve) => (wake = resolve));
-        }
-      },
-    };
-    trackers[node] = {
-      end: () => {
-        closed = true;
-        wake?.();
-      },
-      push: (r) => {
-        queue.push(r);
-        wake?.();
-      },
-    };
-    return t;
-  }
-  return { triple: {} as unknown, trackers, tracker };
-});
-
-vi.mock("core/Tracker", () => ({ tracker: h.tracker }));
+vi.mock("core/Tracker", () => ({ tracker: (node: string) => ({ arm: (roi: unknown) => h.arm(node, roi) }) }));
 vi.mock("@lib/stereo", () => ({
   deriveFoveaIntrinsics: (_u: unknown, _a: unknown, zoom: number) => ({ f: { x: 1000 * zoom, y: 500 * zoom } }),
 }));
@@ -59,6 +29,9 @@ vi.mock("@orchestrator/capture-helper", () => ({
 }));
 
 import { graphReport, memoryGraph, setGraph, type Description } from "@orchestrator/graph";
+import type { Eye } from "@lib/eyes";
+import type { ServoResult } from "core/Graph";
+import { mirrorNode, servoNode, type ServoParams } from "@modules/split-tracking/graph";
 import splitTrackingSession from "@modules/split-tracking/session";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 
@@ -67,10 +40,12 @@ const applied = vi.fn<(owner: string, description: Description) => void>();
 /** Node kinds that do not start. */
 const refused = new Set<string>();
 let motion: FakeMotion;
+let memory: ReturnType<typeof memoryGraph>;
 let close: (() => Promise<void>) | null = null;
 
 beforeEach(() => {
-  const memory = memoryGraph();
+  memory = memoryGraph();
+  h.arm.mockClear();
   applied.mockClear();
   refused.clear();
   setGraph({
@@ -79,9 +54,12 @@ beforeEach(() => {
       applied(owner, description);
       if (Object.values(description.nodes ?? {}).some(({ kind }) => refused.has(kind))) throw new Error("no such tracker");
       const rows = memory.apply(owner, description);
-      const live = new Set(memory.report().map(({ id }) => id));
-      for (const [id, tracker] of Object.entries(h.trackers)) if (!live.has(id)) tracker.end();
+      for (const [id, { params: given }] of Object.entries(description.nodes ?? {})) params.set(id, given as ServoParams);
       return rows;
+    },
+    patch(owner, id, given) {
+      params.set(id, given as ServoParams);
+      return memory.patch(owner, id, given);
     },
   });
   node = new MotionNode({
@@ -114,6 +92,10 @@ afterEach(async () => {
   setMotionNodeForTest(null);
 });
 
+/** The params the eye's servo runs with. */
+const params = new Map<string, ServoParams>();
+const servo = (eye: Eye): ServoParams => params.get(servoNode(eye))!;
+
 async function setup() {
   const session = splitTrackingSession();
   const [a, b] = createEndpointPair();
@@ -132,79 +114,111 @@ async function setup() {
   return {
     telemetry,
     call: (cmd: string, arg?: unknown) => client.request(topic.command("split-tracking", cmd), arg),
-    track: (eye: "L" | "R", r: Result) => h.trackers[nodeId.undistortKcf(eye)]!.push({ deviceTimestamp: 1_000_000n, ...r }),
+    params: servo,
+    /** What the eye's servo reports of one result. */
+    report: (eye: Eye, result: Partial<ServoResult> = {}) => memory.emit(servoNode(eye), {
+      run: servo(eye).run, found: true, center: { x: 1100, y: 500 }, bbox: { x: 0, y: 0, width: 1, height: 1 }, lost: false,
+      steering: true, stepped: true, latencyMs: 80, aim: { x: 0.004, y: 0 }, used: 1, skipped: 0,
+      errorPx: { x: 100, y: 0 }, correctionRad: { x: 0.1, y: 0 }, ...result,
+    }),
   };
 }
 
-function atRest() {
-  const eye = { d: { x: 0, y: 0 }, volts: { x: 0, y: 0 }, angles: { x: 0, y: 0 }, rate: { x: 0, y: 0 }, held: true,
-    mirror: { d: { x: 0, y: 0 }, volts: { x: 0, y: 0 }, angles: { x: 0, y: 0 }, rate: { x: 0, y: 0 } } };
-  return { controllerUs: 0, left: eye, right: eye } as never;
-}
+const drives = (eye: Eye) => motion.linkSetpoint.mock.calls.filter(([e]) => e === eye).map(([, source]) => source);
+const ends = (eye: Eye) => motion.linkSetpoint.mock.results.filter((_, i) => motion.linkSetpoint.mock.calls[i]![0] === eye).map((r) => r.value as Mock);
 
-it("takes no step on a result whose exposure has no mirror pose, and counts it", async () => {
-  const { call, track, telemetry } = await setup();
-  await call("armCenter", { eye: "L" });
-  motion.follow.mockClear();
-  motion.setPose(null);
-  track("L", { found: true, center: { x: 1100, y: 500 }, bbox: { x: 0, y: 0, width: 1, height: 1 }, overridden: false });
-  await flush();
-  await flush();
-  expect(motion.follow.mock.calls.filter(([eye]) => eye === "L")).toEqual([]);
-  motion.setPose(atRest());
-  track("L", { found: true, center: { x: 1100, y: 500 }, bbox: { x: 0, y: 0, width: 1, height: 1 }, overridden: false });
-  await flush();
-  await flush();
-  expect(motion.follow.mock.calls.filter(([eye]) => eye === "L")).toHaveLength(1);
-  await vi.waitFor(() => expect(telemetry.servo).toMatchObject({ L: { used: 1, skipped: 1,
-    errorPx: { x: 100, y: 0 }, correctionRad: { x: expect.any(Number), y: 0 } } }), { timeout: 2000 });
-});
-
-it("steps the tracked eye's angle and follows it, holding the other eye", async () => {
-  const { call, track } = await setup();
+it("starts the eye's own servo on the centre tile and lets it aim, holding the other eye", async () => {
+  const { call, params } = await setup();
   expect(node.owners()).toEqual({ L: "split-tracking", R: "split-tracking" });
   expect(motion.setCalibration).toHaveBeenLastCalledWith({ id: "steered" });
+  expect(params("L")).toEqual({ gains: { kp: 0.5, ki: 0, kd: 0 }, goal: { x: 1000, y: 500 }, radPerPx: { x: 1 / 1000, y: 1 / 500 } });
+  expect(drives("L")).toEqual([]);
 
   await call("armCenter", { eye: "L" });
-  motion.setPose(atRest());
-  track("L", { found: true, center: { x: 1100, y: 500 }, bbox: { x: 0, y: 0, width: 1, height: 1 }, overridden: false });
-  await flush();
-  await flush();
-
-  const calls = motion.follow.mock.calls.filter(([eye]) => eye === "L");
-  expect(calls.length).toBeGreaterThan(0);
-  const [, target] = calls.at(-1)!;
-  const angles = (target as { angles: { x: number; y: number } }).angles;
-  expect(angles.x).toBeGreaterThan(0);
-  expect(angles.x).toBeLessThanOrEqual(0.005);
-  expect(angles.y).toBe(0);
-  expect(motion.follow.mock.calls.filter(([eye]) => eye === "R")).toEqual([["R", { volts: { x: 0, y: 0 } }]]);
+  expect(h.arm).toHaveBeenLastCalledWith(nodeId.undistortKcf("L"), { x: 744, y: 244, width: 512, height: 512 });
+  expect(params("L")).toMatchObject({ run: 1, from: { x: 0, y: 0 } });
+  expect(drives("L")).toEqual([mirrorNode("L")]);
+  expect(drives("R")).toEqual([]);
+  expect(params("R").run ?? 0).toBe(0);
 });
 
-it("scales the pixel error by the fovea magnification", async () => {
+it("turns by the pixel's angle at the fovea's magnification", async () => {
   (h.triple as { magnification: { L: number | null } }).magnification.L = 50;
-  const { call, track } = await setup();
-  await call("armCenter", { eye: "L" });
-  motion.setPose(atRest());
-  track("L", { found: true, center: { x: 1100, y: 500 }, bbox: { x: 0, y: 0, width: 1, height: 1 }, overridden: false });
-  await flush();
-  await flush();
-  const [, target] = motion.follow.mock.calls.filter(([eye]) => eye === "L").at(-1)!;
-  expect((target as { angles: { x: number } }).angles.x).toBeCloseTo(0.5 * (100 / 50_000), 9);
+  const { params } = await setup();
+  expect(params("L").radPerPx).toEqual({ x: 1 / 50_000, y: 1 / 25_000 });
 });
 
-it("a manual steer follows volts and reseeds the eye's angle from them", async () => {
-  const { call, track } = await setup();
+it("shows what the servo did, and never sends its aims itself", async () => {
+  const { call, report, telemetry } = await setup();
+  await call("armCenter", { eye: "L" });
+  motion.follow.mockClear();
+  report("L");
+  await vi.waitFor(() => expect(telemetry.servo).toMatchObject({ L: { used: 1, skipped: 0, latencyMs: 80,
+    errorPx: { x: 100, y: 0 }, correctionRad: { x: 0.1, y: 0 } } }), { timeout: 2000 });
+  expect(telemetry.tracked).toMatchObject({ L: { center: { x: 1100, y: 500 }, found: true }, R: null });
+  expect(motion.follow).not.toHaveBeenCalled();
+});
+
+it("says that a servo without a wide intrinsic holds", async () => {
+  (h.triple as { undistort: unknown }).undistort = null;
+  const { call, params, report, telemetry } = await setup();
+  expect(params("L").radPerPx).toBeUndefined();
+  await call("armCenter", { eye: "L" });
+  report("L", { steering: false, stepped: false });
+  await flush();
+  expect(telemetry.blocked).toMatchObject({ kind: "uncalibrated" });
+  expect(telemetry.tracking).toMatchObject({ L: false });
+});
+
+it("ends a lost run: the mirror holds and results of it are ignored", async () => {
+  const { call, params, report, telemetry } = await setup();
+  await call("armCenter", { eye: "L" });
+  report("L");
+  report("L", { found: false, lost: true, stepped: false });
+  await flush();
+  expect(telemetry.blocked).toMatchObject({ kind: "lost" });
+  expect(telemetry.tracking).toMatchObject({ L: false });
+  expect(params("L").run).toBe(0);
+  expect(ends("L").at(-1)).toHaveBeenCalledOnce();
+  report("L", { run: 1, center: { x: 1, y: 1 } });
+  await flush();
+  expect(telemetry.tracked).toMatchObject({ L: { center: { x: 1100, y: 500 }, found: false } });
+  await call("armCenter", { eye: "L" });
+  expect(params("L")).toMatchObject({ run: 2, from: { x: 0.004, y: 0 } });
+});
+
+it("a manual steer takes the eye from its servo first, and the next run starts there", async () => {
+  const { call, params } = await setup();
+  await call("armCenter", { eye: "L" });
   await call("steerEye", { eye: "L", volt: { x: 20, y: -10 } });
   expect(motion.follow).toHaveBeenLastCalledWith("L", { volts: { x: 20, y: -10 } });
-
+  expect(ends("L")[0]!.mock.invocationCallOrder[0]).toBeLessThan(motion.follow.mock.invocationCallOrder.at(-1)!);
+  expect(params("L").run).toBe(0);
   await call("armCenter", { eye: "L" });
-  const steered = { d: { x: 0, y: 0 }, volts: { x: 20, y: -10 }, angles: null, rate: { x: 0, y: 0 }, held: true, mirror: null };
-  motion.setPose({ controllerUs: 0, left: steered, right: null } as never);
-  track("L", { found: true, center: { x: 1000, y: 500 }, bbox: { x: 0, y: 0, width: 1, height: 1 }, overridden: false });
+  expect(params("L")).toMatchObject({ run: 2, from: { x: 0.2, y: -0.1 } });
+});
+
+it("goes on from its own aim when the tile changes, and from the mirror after a lane fault", async () => {
+  const { call, params } = await setup();
+  await call("armCenter", { eye: "L" });
+  await call("setTile", { w: 256, h: 256 });
+  expect(params("L").from).toBeUndefined();
+  expect(params("L").run).toBeGreaterThan(1);
+  motion.emitFault(plannerFault({ kind: "slip", lane: "L" }));
+  expect(params("L").resume).toBe(1);
+  await call("setGains", { kp: 0.2, ki: 0, kd: 0 });
+  expect(params("L")).toMatchObject({ resume: 1, gains: { kp: 0.2 } });
+});
+
+it("shows an aim the planner refused until the next one is taken", async () => {
+  const { call, report, telemetry } = await setup();
+  await call("armCenter", { eye: "L" });
+  report("L", { refused: "Range" });
   await flush();
+  expect(telemetry.refused).toEqual({ L: { fault: "Range", detail: null }, R: null });
+  report("L");
   await flush();
-  expect(motion.follow).toHaveBeenLastCalledWith("L", { angles: { x: 0.2, y: -0.1 } });
+  expect(telemetry.refused).toEqual({ L: null, R: null });
 });
 
 it("marks a refused eye until its next follow is accepted", async () => {
@@ -268,6 +282,8 @@ it("links each fovea to its eye's mirror pose and unlinks it before the graph go
   expect(motion.linkPose.mock.calls).toEqual([
     ["L", nodeId.undistort("L")],
     ["R", nodeId.undistort("R")],
+    ["L", servoNode("L")],
+    ["R", servoNode("R")],
   ]);
   const unlinks = motion.linkPose.mock.results.map((r) => r.value as Mock);
   await close!();
@@ -280,16 +296,18 @@ it("links each fovea to its eye's mirror pose and unlinks it before the graph go
   }
 });
 
-it("shows halted while the output is off and the next drag steers again", async () => {
-  const { call, track, telemetry } = await setup();
+it("ends every run while the output is off, and the next drag or arm steers again", async () => {
+  const { call, params, telemetry } = await setup();
   await call("armCenter", { eye: "R" });
   await node.operator(false);
+  expect(ends("R")[0]).toHaveBeenCalledOnce();
+  expect(params("R").run).toBe(0);
   motion.follow.mockClear();
-  motion.setPose(atRest());
-  track("R", { found: true, center: { x: 1100, y: 500 }, bbox: { x: 0, y: 0, width: 1, height: 1 }, overridden: false });
   await call("steerEye", { eye: "L", volt: { x: 5, y: 0 } });
+  await call("armCenter", { eye: "R" });
   await flush();
   expect(motion.follow).not.toHaveBeenCalled();
+  expect(drives("R")).toHaveLength(1);
   expect(telemetry.blocked).toMatchObject({ kind: "halted", state: "fault", text: "halted" });
   expect(telemetry.tracking).toEqual({ L: false, R: false });
 
@@ -300,4 +318,6 @@ it("shows halted while the output is off and the next drag steers again", async 
   await flush();
   expect(motion.follow).toHaveBeenCalledWith("L", { volts: { x: 6, y: 0 } });
   expect(telemetry.blocked).toBeNull();
+  await call("armCenter", { eye: "R" });
+  expect(drives("R")).toHaveLength(2);
 });

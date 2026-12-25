@@ -641,7 +641,7 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
 ## Motion lease {#motion-lease}
 
 Commands: `follow`, `scan`, `visits`, `expose`, `setTrack`, `dropTrack`,
-`attachTrackSource`, `linkExposures`, `linkPose`, `halt`, `setCalibration`,
+`attachTrackSource`, `drive`, `linkExposures`, `linkPose`, `halt`, `setCalibration`,
 `poseAt`.
 
 - A command on an eye the lease does not hold throws. `expose` checks only the
@@ -668,6 +668,10 @@ Commands: `follow`, `scan`, `visits`, `expose`, `setTrack`, `dropTrack`,
   native producer to a track and relinks it after a reconnect.
 - `linkExposures(camera, sink)` feeds a camera's exposure records to a brick's
   `exposures` port, relinks after a reconnect, and returns the unlink; `release()` unlinks.
+- `drive(eye, node)` lets a `mirror-out` node aim the eye, each sample as `follow` would,
+  without JavaScript. **A halt or a hold of the eye ends the link in the stream itself**, so no
+  sample moves a halted mirror; the session drives again to go on. `MotionSession.drive` holds
+  that link exactly while the eye is calibrated, connected and not halted.
 - `linkPose(eye, sink)` links a homography undistort brick's `pose` port the
   same way. It needs no eye ownership. Sessions unlink before the brick
   detaches.

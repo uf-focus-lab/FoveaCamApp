@@ -114,6 +114,11 @@ public:
   }
   std::optional<Meter::Snapshot> probe() const override { return stream->probe(); }
   Graph::Status status() override { return statusOf(stream->status()); }
+  std::shared_ptr<PortPipe::OutPort> outPort(const std::string &name) override {
+    if constexpr (requires { S::outPort(stream, name); })
+      return S::outPort(stream, name);
+    return nullptr;
+  }
 
   const std::shared_ptr<S> stream;
 

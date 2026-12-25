@@ -288,11 +288,23 @@ void Stream::dropTrack(uint32_t id) {
   post([id](Planner &p) { p.tracks.erase(id); });
 }
 
-Refusal Stream::follow(uint8_t eyes, const Aim (&aim)[2]) {
+Refusal Stream::unreachable(uint8_t eyes, const Aim (&aim)[2]) const {
   for (int e = 0; e < 2; e++)
     if (eyes & (1 << e))
       if (const Fault f = reach(e, resolve(aim[e], tracks())); f != Fault::None)
         return {f, e};
+  return {};
+}
+
+void Stream::revokeSetpoints(uint8_t eyes) {
+  for (int e = 0; e < 2; e++)
+    if (eyes & (1 << e))
+      ++revoked_[e];
+}
+
+Refusal Stream::follow(uint8_t eyes, const Aim (&aim)[2]) {
+  if (const auto refused = unreachable(eyes, aim); refused.fault != Fault::None)
+    return refused;
   submitFollow(claim(eyes), aim, Source::Call);
   return {};
 }
@@ -323,6 +335,7 @@ void Stream::cancelExposure(uint64_t requestId) {
 }
 
 void Stream::halt(uint8_t eyes) {
+  revokeSetpoints(eyes);
   claim(eyes);
   post([eyes](Planner &p) {
     if (eyes == (LEFT | RIGHT))
@@ -335,6 +348,7 @@ void Stream::halt(uint8_t eyes) {
 }
 
 void Stream::hold(uint8_t eyes) {
+  revokeSetpoints(eyes);
   claim(eyes);
   post([eyes](Planner &p) { p.hold(eyes); });
 }
