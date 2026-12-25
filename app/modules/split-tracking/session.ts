@@ -16,58 +16,30 @@
 // triple's steering calibration. NO Vue (orchestrator zero-Vue boundary).
 // Tracker + servo behavior is unverified on hardware.
 
-import { postToMain } from "@orchestrator/main-link";
 import { type ServerSession } from "@orchestrator/runtime";
 import {
   defineResourceSession,
   type ResourceScope,
 } from "@orchestrator/resource-session";
-import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
+import type { CalibratedTriple } from "@orchestrator/calibration";
 import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { activeController } from "@orchestrator/controller";
 import { modelledAngles, modelledVolts } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
-import { guarded, report } from "@orchestrator/diagnostics";
-import {
-  DisposerBag,
-  publishSerials,
-  releaseLeases,
-} from "@orchestrator/session-resources";
+import { report } from "@orchestrator/diagnostics";
 import { ORIGIN_POS, VOLT_TELEMETRY_INTERVAL_MS } from "@orchestrator/fovea-pipeline";
-import {
-  advertiseHomographyUndistortPipe,
-  advertiseUndistortPipe,
-  retireUndistortPipe,
-  type UndistortPipeSeam,
-} from "@orchestrator/undistort-pipe";
+import { ownGraph, type OwnedGraph } from "@orchestrator/graph";
+import { sizeOf, type TrackerType } from "@orchestrator/graph-nodes";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import { registerGraphWiring } from "@orchestrator/graph-topology";
-import { registerNativeProbe } from "@orchestrator/native-probes";
-import type { WorkloadSnapshot } from "@lib/orchestrator/stats";
-import { createRawRecording } from "@orchestrator/raw-recording";
-import {
-  createCaptureHelper,
-  rawTripleShot,
-  type CaptureHelper,
-} from "@orchestrator/capture-helper";
-import { captureRecordBusy, captureRecordCommands } from "@orchestrator/triple-app";
-import type { PipeBroker } from "@orchestrator/pipe-session";
-import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
-import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
+import { captureAndRecord, openTriple } from "@orchestrator/triple-app";
 import { deriveFoveaIntrinsics } from "@lib/stereo";
 import { matchMagnification } from "@lib/vergence/vergence";
-import { RECT } from "@lib/util/geometry";
 import type { Point2d, Rect, Size } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
 import type { Target } from "core/Motion";
 // Direct core import in a session — accepted precedent (disparity-scope): the
 // PURE logic lives in tracking.ts/jacobian.ts so vitest never loads the addon.
-import {
-  createChainedHybridTracker,
-  createChainedTracker,
-  type KcfTracker,
-  type TrackerMeter,
-} from "core/Tracker";
+import { tracker as trackerOf, type KcfTracker } from "core/Tracker";
 import { emptyServoStats, splitTracking, type Eye, type ServoTelemetry } from "./contract";
 import {
   applyJInv,
@@ -76,73 +48,29 @@ import {
   reduceResult,
   servoAim,
   tileRect,
-  TRACKER_LOST_TOLERANCE,
   type Mat2,
   type PidGains,
   type SideHandlers,
   type TileSize,
 } from "./tracking";
 import { eyeJInv } from "./jacobian";
+import { splitTrackingGraph, trackerNode } from "./graph";
 
 const EYES = ["L", "R"] as const;
-type TrackerType = "hybrid" | "kcf";
-
-/** Adapt a native tracker meter to the `WorkloadSnapshot` shape (keyed by node
- *  id so it folds onto the graph node's badge). Ported from disparity-scope. */
-function trackerWorkload(name: string, m: TrackerMeter): WorkloadSnapshot {
-  const t = Date.now();
-  return {
-    name,
-    window: { startedAt: t - m.uptimeMs, snapshotAt: t, uptimeMs: m.uptimeMs },
-    utilization: m.utilization,
-    busyMs: m.busyMs,
-    inputs: m.inputs,
-    outputs: m.outputs,
-    drops: { total: m.dropTotal, ratePerSec: 0, byReason: {} },
-  };
-}
 
 const now = () => performance.now();
 
-export default function splitTrackingSession(
-  broker: PipeBroker,
-  undistortSeam: UndistortPipeSeam,
-  rawPipes: RawPipeRegistry,
-  compress?: CompressPipeSeam,
-): ServerSession<typeof splitTracking> {
+export default function splitTrackingSession(): ServerSession<typeof splitTracking> {
   return defineResourceSession("split-tracking", splitTracking, (s) => {
     let triple: CalibratedTriple | null = null;
     let motion: MotionSession | null = null;
 
-    // Capture + recording over the leased triple (calibrate-extrinsic port).
-    let captureHelper: CaptureHelper | null = null;
-
-    const recording = createRawRecording({
-      connectors: () => s.connectors,
-      id: "recorder/split-tracking",
-      broker,
-      rawPipes,
-      compress,
-      streams: () =>
-        triple
-          ? {
-              "left-fovea": triple.leases.L.camera,
-              center: triple.leases.C.camera,
-              "right-fovea": triple.leases.R.camera,
-            }
-          : null,
-      finished: (foveaPath) =>
-        postToMain({ type: "recording:finished", path: foveaPath }),
-      telemetry: (patch) => s.telemetry(patch),
-    });
+    let graph: OwnedGraph | null = null;
+    const files = captureAndRecord("split-tracking", s,
+      "split-tracking: raw stacks, no per-shot mirror pose (no wrap)");
 
     // --- per-eye tracker + servo state (fully independent per side) ----------
     const tk: Record<Eye, KcfTracker | null> = { L: null, R: null };
-    /** Tracker source pipe + graph node id per eye — CONSTANT across a swap. */
-    const trackerSrc: Record<Eye, { pipe: string | null; node: string | null }> = {
-      L: { pipe: null, node: null },
-      R: { pipe: null, node: null },
-    };
     let runningTrackerType: TrackerType = "hybrid";
     /** JS-side auto-follow gate per eye — while false the tracker keeps running
      *  but its results are IGNORED (paused / lost-released). */
@@ -323,14 +251,6 @@ export default function splitTrackingSession(
       }
     }
 
-    function createTrackerOfType(eye: Eye, type: TrackerType): KcfTracker {
-      const src = trackerSrc[eye];
-      if (!src.pipe || !src.node) throw new Error("tracker source not ready");
-      return type === "kcf"
-        ? createChainedTracker(src.pipe, src.node)
-        : createChainedHybridTracker(src.pipe, src.node);
-    }
-
     /** (Re-)arm one eye's tracker on the FIXED frame-center tile with the
      *  current tile size, reset its servo, and engage its auto-follow gate.
      *  The seed center is ALWAYS frameCenter (the tile is drawn centered). */
@@ -346,42 +266,32 @@ export default function splitTrackingSession(
       clearEyeBlock(eye);
     }
 
-    /** Self-contained hot-swap of BOTH eyes' engine (release → create → consume
-     *  → re-arm iff armed), degrading to the running type on a factory throw.
-     *  Reimplemented here (no cross-module import; disparity-scope's pattern). */
-    function performTrackerSwap(type: TrackerType): void {
-      if (!trackerSrc.L.pipe && !trackerSrc.R.pipe) return; // idle
-      let running: TrackerType = type;
+    /** Runs `type` on both foveas and reads its results. */
+    function startTrackers(type: TrackerType): void {
+      if (!graph || !triple) return;
+      graph.apply(splitTrackingGraph(triple, type));
+      runningTrackerType = type;
       for (const eye of EYES) {
-        const src = trackerSrc[eye];
-        if (!src.pipe || !src.node) continue;
-        const wasArmed = armed[eye];
-        tk[eye]?.release(); // closes the iterator → drainTracker exits
-        tk[eye] = null;
-        armed[eye] = false;
-        let created: KcfTracker | null = null;
-        try {
-          created = createTrackerOfType(eye, type);
-        } catch {
-          // Degrade to the previously-running type so a tracker keeps running.
-          if (runningTrackerType !== type) {
-            try {
-              created = createTrackerOfType(eye, runningTrackerType);
-              running = runningTrackerType;
-            } catch {
-              created = null;
-            }
-          } else created = null;
-        }
-        tk[eye] = created;
-        if (created) {
-          void drainTracker(eye, created);
-          if (wasArmed) armEye(eye);
-        }
+        tk[eye] = trackerOf(trackerNode(triple, eye));
+        void drainTracker(eye, tk[eye]!);
       }
-      runningTrackerType = running;
-      // Never advertise a type that isn't running — pin the select to reality.
-      if (running !== s.state.tracker_type) s.setState("tracker_type", running);
+    }
+
+    /** Hands both eyes to the other engine; an armed eye re-arms. A tracker
+     *  being read cannot be replaced, so the old ones go first. */
+    function swapTrackers(type: TrackerType): void {
+      if (!graph || !triple || type === runningTrackerType) return;
+      const before = runningTrackerType, wasArmed = { ...armed };
+      graph.apply(splitTrackingGraph(triple, null));
+      for (const eye of EYES) armed[eye] = false;
+      try {
+        startTrackers(type);
+      } catch (error) {
+        report("split-tracking", `tracker ${type} did not start: ${String(error)}`, "warning");
+        startTrackers(before);
+      }
+      for (const eye of EYES) if (wasArmed[eye]) armEye(eye);
+      if (runningTrackerType !== s.state.tracker_type) s.setState("tracker_type", runningTrackerType);
     }
 
     // --- lifecycle --------------------------------------------------------
@@ -389,112 +299,38 @@ export default function splitTrackingSession(
     async function activateSession(scope: ResourceScope): Promise<void> {
       const monitor = s.progressMonitor([
         { id: "lease", label: "Leasing cameras" },
-        { id: "pipes", label: "Advertising undistort pipes" },
+        { id: "pipes", label: "Building the stream graph" },
         { id: "trackers", label: "Starting trackers" },
         { id: "controller", label: "Wiring controller" },
       ]);
 
       monitor.start("lease");
-      const t = await scope.use(() => acquireTriple(s, scope.signal), releaseLeases); // drains LAST
+      const t = await openTriple(scope, s); // drains LAST
       if (!t) return; // frozen at "Leasing cameras" (contention/fail)
       triple = t;
       monitor.done("lease");
 
-      const taps = new DisposerBag();
-      publishSerials(t.leases, taps, s);
-      scope.defer(() => taps.dispose());
-
-      // DISPLAY-ONLY: label the leased triple by role in the profiler.
-      scope.defer(
-        registerGraphWiring({
-          roles: {
-            [t.leases.L.camera.serial]: "L",
-            [t.leases.C.camera.serial]: "C",
-            [t.leases.R.camera.serial]: "R",
-          },
-          nodes: [],
-          edges: [],
-        }),
-      );
-
       monitor.start("pipes");
-      // Center intrinsic undistort (capture center + wide-frame parity). L/R
-      // homography undistort pipes warped by the linked mirror pose — the fovea
-      // views the tracker taps + the renderer binds. Convert fallback on an
-      // uncalibrated fovea cam.
-      let undistortC: string | null = null;
-      if (t.undistort) {
-        undistortC = advertiseUndistortPipe(undistortSeam, t.leases.C.camera, t.undistort.calibration);
-        scope.defer(() => retireUndistortPipe(undistortSeam, undistortC!));
-      }
-      const undistortEye: Record<Eye, string | null> = { L: null, R: null };
-      for (const eye of EYES) {
-        if (t.undistort) {
-          const pipeId = advertiseHomographyUndistortPipe(undistortSeam, t.leases[eye].camera);
-          undistortEye[eye] = pipeId;
-          scope.defer(() => retireUndistortPipe(undistortSeam, pipeId));
-        }
-        // Fovea view/tracker source: the homography-undistort pipe, else convert.
-        const src = undistortEye[eye] ?? nodeId.convert(t.leases[eye].camera.serial);
-        trackerSrc[eye].pipe = src;
-        trackerSrc[eye].node = nodeId.undistortKcf(t.leases[eye].camera.serial);
-        // Per-eye frame size (undistort preserves the camera's dims).
-        size[eye] = {
-          width: t.leases[eye].camera.getFeatureInt("Width"),
-          height: t.leases[eye].camera.getFeatureInt("Height"),
-        };
-      }
-      s.setState("undistort", { L: undistortEye.L, R: undistortEye.R });
-      scope.defer(() => s.setState("undistort", { L: null, R: null }));
+      for (const eye of EYES) size[eye] = sizeOf(t.leases[eye].camera);
       s.telemetry({ size: { L: { ...size.L }, R: { ...size.R } } });
+      graph = ownGraph(scope, "split-tracking");
+      scope.defer(() => {
+        graph = null;
+        for (const eye of EYES) {
+          tk[eye] = null;
+          armed[eye] = false;
+        }
+      });
+      graph.apply(splitTrackingGraph(t, null));
+      // The views' pipes, warped by the linked mirror pose; null before calibration.
+      const warped = (eye: Eye) => (t.undistort ? nodeId.undistort(t.leases[eye].camera.serial) : null);
+      const undistortEye = { L: warped("L"), R: warped("R") };
+      s.setState("undistort", undistortEye);
+      scope.defer(() => s.setState("undistort", { L: null, R: null }));
       monitor.done("pipes");
 
       monitor.start("trackers");
-      runningTrackerType = s.state.tracker_type as TrackerType;
-      for (const eye of EYES) {
-        // Releases whichever tracker holds the slot at teardown, including one
-        // a hot-swap created.
-        scope.defer(() => {
-          trackerSrc[eye].pipe = trackerSrc[eye].node = null; // a later swap is a no-op
-          tk[eye]?.release(); // closes the iterator → drainTracker exits
-          tk[eye] = null;
-          armed[eye] = false;
-        });
-        try {
-          tk[eye] = createTrackerOfType(eye, runningTrackerType);
-        } catch (e) {
-          console.error(`[split-tracking] chained tracker (${eye}) unavailable:`, e);
-          tk[eye] = null;
-        }
-        if (tk[eye]) {
-          const eyeTk = tk[eye]!;
-          const node = trackerSrc[eye].node!;
-          void drainTracker(eye, eyeTk);
-          // Register the tracker's graph node + probe (self-metered by node id).
-          scope.defer(
-            registerGraphWiring({
-              roles: {},
-              nodes: [
-                {
-                  id: node,
-                  kind: "kcf",
-                  owner: "win/split-tracking",
-                  output: { kind: "track" } as const,
-                  transport: "native" as const,
-                },
-              ],
-              edges: [
-                { from: trackerSrc[eye].pipe!, to: node, port: eye, type: { kind: "frame", pixelFormat: "RGBA8", dtype: "U8" } as const },
-              ],
-            }),
-          );
-          scope.defer(
-            registerNativeProbe((): Record<string, WorkloadSnapshot> =>
-              tk[eye] ? { [node]: trackerWorkload(node, tk[eye]!.probe()) } : {},
-            ),
-          );
-        }
-      }
+      startTrackers(s.state.tracker_type as TrackerType);
       monitor.done("trackers");
 
       monitor.start("controller");
@@ -535,42 +371,7 @@ export default function splitTrackingSession(
         scope.defer(() => clearInterval(ticker));
       }
 
-      // --- capture + recording (calibrate-extrinsic port, raw stacks) --------
-      const capCenterId = nodeId.convert(t.leases.C.camera.serial);
-      captureHelper = createCaptureHelper({
-        connectors: () => s.connectors,
-        id: nodeId.win("split-tracking", "capture"),
-        broker,
-        rawPipes,
-        graphInputs: {
-          left: `camera/${t.leases.L.camera.serial}/raw`,
-          right: `camera/${t.leases.R.camera.serial}/raw`,
-          center: capCenterId,
-        },
-        cameras: () =>
-          triple ? { left: triple.leases.L.camera, right: triple.leases.R.camera } : null,
-        snapshot: (reset, indexed) =>
-          triple
-            ? rawTripleShot({
-                reset,
-                indexed,
-                stackCount: 5,
-                note: "split-tracking: raw stacks, no per-shot mirror pose (no wrap)",
-              })
-            : null,
-        recordingActive: () => recording.active,
-        telemetry: (patch) => s.telemetry(patch),
-      });
-      captureHelper.build();
-      // Awaited drain: an in-flight capture must finish (raw pipes release) then
-      // the recording finalizes — BEFORE the leases release (LIFO; registered
-      // AFTER scope.use, so it drains before releaseLeases).
-      scope.defer(async () => {
-        await captureHelper?.activeCapture;
-        await captureHelper?.stop();
-        captureHelper = null;
-      });
-      scope.defer(async () => void (await recording.stop()));
+      files.attach(scope, t);
 
       s.telemetry({ ready: true });
       monitor.done("controller");
@@ -586,7 +387,6 @@ export default function splitTrackingSession(
           armed[eye] = false;
           misses[eye] = 0;
           size[eye] = { width: 0, height: 0 };
-          trackerSrc[eye].pipe = trackerSrc[eye].node = null;
           volt[eye] = { ...ORIGIN_POS };
           angle[eye] = { ...ORIGIN_POS };
           target[eye] = { volts: ORIGIN_POS };
@@ -615,7 +415,7 @@ export default function splitTrackingSession(
           armEye(eye);
         },
         async setTrackerType({ type }) {
-          performTrackerSwap(type);
+          swapTrackers(type);
         },
         async setTile(tile: TileSize) {
           s.setState("tile", tile);
@@ -626,7 +426,7 @@ export default function splitTrackingSession(
           s.setState("gains", gains);
           for (const eye of EYES) servo[eye].setGains(gains);
         },
-        ...captureRecordCommands(() => captureHelper, recording),
+        ...files.commands,
       },
       watch: {
         // Tile / gains are also settable via commands; the watches keep a direct
@@ -638,13 +438,11 @@ export default function splitTrackingSession(
           for (const eye of EYES) servo[eye].setGains(g as PidGains);
         },
         tracker_type(type) {
-          if (!trackerSrc.L.pipe && !trackerSrc.R.pipe) return; // idle
-          if ((type as TrackerType) === runningTrackerType) return;
-          performTrackerSwap(type as TrackerType);
+          swapTrackers(type as TrackerType);
         },
       },
       busy() {
-        return captureRecordBusy(captureHelper, recording);
+        return files.busy();
       },
     };
   });

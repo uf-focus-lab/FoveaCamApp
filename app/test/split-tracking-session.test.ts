@@ -12,20 +12,14 @@ import { createEndpointPair, flush } from "./fake-endpoint";
 
 type Result = { found: boolean; center: { x: number; y: number } | null; bbox: unknown; overridden: boolean; deviceTimestamp?: bigint };
 
-const retire = vi.hoisted(() => vi.fn());
 const h = vi.hoisted(() => {
-  const trackers: Record<string, { push: (r: unknown) => void }> = {};
-  function tracker(_pipe: string, node: string) {
+  const trackers: Record<string, { push: (r: unknown) => void; end: () => void }> = {};
+  function tracker(node: string) {
     const queue: unknown[] = [];
     let wake: (() => void) | null = null;
     let closed = false;
     const t = {
       arm: () => {},
-      release: () => {
-        closed = true;
-        wake?.();
-      },
-      probe: () => ({}),
       async *[Symbol.asyncIterator]() {
         while (!closed) {
           if (queue.length) yield queue.shift();
@@ -34,6 +28,10 @@ const h = vi.hoisted(() => {
       },
     };
     trackers[node] = {
+      end: () => {
+        closed = true;
+        wake?.();
+      },
       push: (r) => {
         queue.push(r);
         wake?.();
@@ -44,19 +42,13 @@ const h = vi.hoisted(() => {
   return { triple: {} as unknown, trackers, tracker };
 });
 
-vi.mock("core/Tracker", () => ({ createChainedTracker: h.tracker, createChainedHybridTracker: h.tracker }));
+vi.mock("core/Tracker", () => ({ tracker: h.tracker }));
 vi.mock("@lib/stereo", () => ({
   deriveFoveaIntrinsics: (_u: unknown, _a: unknown, zoom: number) => ({ f: { x: 1000 * zoom, y: 500 * zoom } }),
 }));
 vi.mock("@orchestrator/calibration", () => ({
   acquireTriple: async () => h.triple,
   loadMotionCalibration: async () => ({ calibration: { id: "steered" }, dispose: () => {} }),
-}));
-vi.mock("@orchestrator/graph-topology", () => ({ registerGraphWiring: () => () => {} }));
-vi.mock("@orchestrator/undistort-pipe", () => ({
-  advertiseHomographyUndistortPipe: (_s: unknown, camera: { serial: string }) => `undistort/${camera.serial}`,
-  advertiseUndistortPipe: () => "undistort/C",
-  retireUndistortPipe: (_s: unknown, id: string) => retire(id),
 }));
 vi.mock("@orchestrator/raw-recording", () => ({
   createRawRecording: () => ({ active: false, stop: async () => {} }),
@@ -66,14 +58,28 @@ vi.mock("@orchestrator/capture-helper", () => ({
   rawTripleShot: () => null,
 }));
 
+import { graphReport, memoryGraph, setGraph, type Description } from "@orchestrator/graph";
 import splitTrackingSession from "@modules/split-tracking/session";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 
 let node: MotionNode;
+const applied = vi.fn<(owner: string, description: Description) => void>();
 let motion: FakeMotion;
 let close: (() => Promise<void>) | null = null;
 
 beforeEach(() => {
+  const memory = memoryGraph();
+  applied.mockClear();
+  setGraph({
+    ...memory,
+    apply(owner, description) {
+      applied(owner, description);
+      const rows = memory.apply(owner, description);
+      const live = new Set(memory.report().map(({ id }) => id));
+      for (const [id, tracker] of Object.entries(h.trackers)) if (!live.has(id)) tracker.end();
+      return rows;
+    },
+  });
   node = new MotionNode({
     open: () => {
       motion = makeFakeMotion();
@@ -105,11 +111,7 @@ afterEach(async () => {
 });
 
 async function setup() {
-  const session = splitTrackingSession(
-    { connect: () => ({ shmName: "/c", spec: { channels: 4, bytesPerFrame: 4 } }), disconnect: () => {} } as never,
-    {} as never,
-    {} as never,
-  );
+  const session = splitTrackingSession();
   const [a, b] = createEndpointPair();
   const server = new Channel(a);
   const client = new Channel(b);
@@ -221,21 +223,32 @@ it("releases the mirrors on idle", async () => {
   expect(node.owners()).toEqual({ L: null, R: null });
 });
 
-it("links each fovea brick to its eye's mirror pose and unlinks it before the brick retires", async () => {
-  retire.mockClear();
+it("tracks each fovea's warped picture, and swaps both engines at once", async () => {
+  const { call } = await setup();
+  const trackers = () => graphReport().filter(({ id }) => id.endsWith("/kcf")).map(({ kind, inputs }) => [kind, inputs[0]!.from]);
+  expect(trackers()).toEqual([["hybrid", nodeId.undistort("L")], ["hybrid", nodeId.undistort("R")]]);
+  await call("armCenter", { eye: "L" });
+  await call("setTrackerType", { type: "kcf" });
+  expect(trackers()).toEqual([["kcf", nodeId.undistort("L")], ["kcf", nodeId.undistort("R")]]);
+  await close!();
+  close = null;
+  expect(graphReport().filter(({ id }) => id.startsWith("camera/"))).toEqual([]);
+});
+
+it("links each fovea to its eye's mirror pose and unlinks it before the graph goes", async () => {
   await setup();
   expect(motion.linkPose.mock.calls).toEqual([
-    ["L", "undistort/L"],
-    ["R", "undistort/R"],
+    ["L", nodeId.undistort("L")],
+    ["R", nodeId.undistort("R")],
   ]);
   const unlinks = motion.linkPose.mock.results.map((r) => r.value as Mock);
   await close!();
   close = null;
-  for (const [i, unlink] of unlinks.entries()) {
-    const retired = retire.mock.calls.findIndex(([id]) => id === `undistort/${"LR"[i]}`);
-    expect(retired).toBeGreaterThanOrEqual(0);
+  const ended = applied.mock.calls.findLastIndex(([owner]) => owner === "split-tracking");
+  expect(applied.mock.calls[ended]![1]).toEqual({});
+  for (const unlink of unlinks) {
     expect(unlink).toHaveBeenCalledOnce();
-    expect(unlink.mock.invocationCallOrder[0]).toBeLessThan(retire.mock.invocationCallOrder[retired]!);
+    expect(unlink.mock.invocationCallOrder[0]).toBeLessThan(applied.mock.invocationCallOrder[ended]!);
   }
 });
 
