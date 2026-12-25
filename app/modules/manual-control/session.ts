@@ -14,11 +14,11 @@ import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
 import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
-import { registerGraphWiring } from "@orchestrator/graph-topology";
+import { declaredOutput, ownGraph, type Applied, type OwnedGraph } from "@orchestrator/graph";
 import { modelledVolts } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
 import { guarded } from "@orchestrator/diagnostics";
-import { DisposerBag, publishSerials, releaseLeases } from "@orchestrator/session-resources";
+import { publishSerials, releaseLeases } from "@orchestrator/session-resources";
 import {
   ORIGIN_POS,
   radians,
@@ -29,44 +29,19 @@ import { read } from "@orchestrator/store-hub";
 import { DEFAULT_BASELINE_MM, resolveBaseline } from "@lib/calibration-data";
 import { withinRange } from "@lib/mirror-refusal";
 import { createTriggerSync, type PairExposureRequest } from "@orchestrator/trigger-sync";
-// --- center-tile native views (spec §views) ---
-import {
-  createStereoPipe,
-  SIGNED_DISPARITY_HEATMAP_RANGE,
-  SIGNED_DISPARITY_WINDOW,
-  type StereoHandle,
-  type StereoPipeSeam,
-} from "@orchestrator/stereo-pipe";
-import {
-  createHeatmapPipe,
-  type HeatmapHandle,
-  type HeatmapPipeSeam,
-} from "@orchestrator/heatmap-pipe";
-import {
-  createCompositePipe,
-  type CompositeHandle,
-  type CompositeParams,
-  type CompositePipeSeam,
-} from "@orchestrator/composite-pipe";
+import type { CompositeParams } from "@orchestrator/composite-pipe";
 import { readAnaglyphStyle, subscribeAnaglyphStyle } from "@orchestrator/anaglyph-style";
 import { DEFAULT_ANAGLYPH_STYLE, type AnaglyphStyle } from "../../../docs/schema/anaglyph.js";
 import { createVisionWorker, type VisionWorkerHandle } from "@orchestrator/vision-worker-host";
 import type { DisplayParams, DisplayValues } from "@orchestrator/display-transport";
-import {
-  advertiseHomographyUndistortPipe,
-  advertiseUndistortPipe,
-  retireUndistortPipe,
-  type UndistortPipeSeam,
-} from "@orchestrator/undistort-pipe";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import { NO_RING, type PipeBroker } from "@orchestrator/pipe-session";
-import { type RawPipeRegistry } from "@orchestrator/raw-pipe";
 import { type CaptureShot } from "@orchestrator/capture-node";
 import { createCaptureHelper, type CaptureHelper } from "@orchestrator/capture-helper";
 import { captureRecordBusy, captureRecordCommands } from "@orchestrator/triple-app";
 import type { PipeInput, VisionResult } from "@orchestrator/vision-worker-protocol";
 import { manualControl, coerceView, type CenterView } from "./contract";
-import { createRecording } from "./recording";
+import { createRawRecording } from "@orchestrator/raw-recording";
+import { centerPipe, COMPOSITE, DISPLAY, manualControlGraph } from "./graph";
 import { type SplitVolts, unifiedSplit, eyeTargets, splitFlags } from "./split";
 import { makeMat, matToArray } from "@lib/mat";
 import {
@@ -79,17 +54,7 @@ import { RECT } from "@lib/util/geometry";
 import type { Point2d } from "core/Geometry";
 import { EYES, type Pos } from "@lib/eyes";
 
-export default function manualControlSession(
-  broker: PipeBroker,
-  undistortSeam: UndistortPipeSeam,
-  rawPipes: RawPipeRegistry,
-  // Center-tile native view seams (spec §views): the COMPOSITE brick
-  // (disparity/anaglyph) + the STEREO SGBM chain (heatmap). Injected so the
-  // session unit-tests without native core — same pattern as disparity-scope.
-  stereoSeam: StereoPipeSeam,
-  heatmapSeam: HeatmapPipeSeam,
-  compositeSeam: CompositePipeSeam,
-): ServerSession<typeof manualControl> {
+export default function manualControlSession(): ServerSession<typeof manualControl> {
   return defineResourceSession("manual-control", manualControl, (s) => {
     let triple: CalibratedTriple | null = null;
     /** Stereo baseline (mm) of the leased rig. */
@@ -98,14 +63,8 @@ export default function manualControlSession(
 
     const now = () => performance.now();
 
-    // --- center-tile native view pipes (spec §views) ---------------------
-    // Created at activate over the L/R undistorted sources; parked until the
-    // renderer connects the selected pipe (consumer gate). The COMPOSITE
-    // brick backs disparity/anaglyph (mode retuned from `state.view`), the
-    // STEREO SGBM + heatmap back the sgbm view.
-    let stereo: StereoHandle | null = null;
-    let stereoHeatmap: HeatmapHandle | null = null;
-    let composite: CompositeHandle | null = null;
+    /** This activation's stream graph (`./graph`). */
+    let graph: OwnedGraph | null = null;
     let anaglyphStyle: AnaglyphStyle = DEFAULT_ANAGLYPH_STYLE;
 
     // Center-frame geometry, learned from the worker's processed center.
@@ -229,24 +188,15 @@ export default function manualControlSession(
       worker?.sendParams(params as Record<string, unknown>);
     }
 
-    // --- center-tile composite mode (spec §views) ------------------------
-
-    /** Composite params for a center view: `disparity` → difference, else
-     *  anaglyph at the configured style. `style` always rides along — the native
-     *  `setParams` REPLACES the whole spec, so a mode-only retune would clobber
-     *  it (disparity-scope's idiom). */
-    function compositeParamsFor(view: CenterView): CompositeParams {
-      return {
-        mode: view === "disparity" ? "difference" : "anaglyph",
-        style: anaglyphStyle,
-      };
+    /** The composite node draws the selected center view; other views leave it
+     *  as it was (spec §views). */
+    function compositeParams(view: CenterView): CompositeParams {
+      return { mode: view === "disparity" ? "difference" : "anaglyph", style: anaglyphStyle };
     }
 
-    /** Retune the composite brick from the selected view + current style. Only
-     *  the two composite views retune; `sliced`/`sgbm` leave it parked. */
     function syncCompositeMode(view: CenterView): void {
       if (view === "disparity" || view === "anaglyph")
-        composite?.retune(compositeParamsFor(view));
+        graph?.setParams<"composite">(COMPOSITE, compositeParams(view));
     }
 
     // --- worker results (publish frames + re-source capture + learn geo) --
@@ -320,25 +270,14 @@ export default function manualControlSession(
       } as CaptureShot;
     }
 
-    // --- recording (reads leases.L/C/R.camera.stream directly; unchanged) --
+    // --- recording -------------------------------------------------------------
 
-    const recording = createRecording({
+    const recording = createRawRecording({
       connectors: () => s.connectors,
-      getTriple: () => triple,
-      rawPipes,
-      // Connect a raw pipe for the recorder node (refcount++ → gate);
-      // inject the JS-side significantBits the native spec drops.
-      connect: (pipeId) => {
-        const handle = broker.connect(pipeId, NO_RING);
-        const injected = rawPipes.specOf(pipeId);
-        return {
-          shmName: handle.shmName,
-          spec: injected
-            ? { ...handle.spec, significantBits: injected.significantBits }
-            : handle.spec,
-          release: () => void broker.disconnect(pipeId, undefined, NO_RING),
-        };
-      },
+      id: "recorder/manual-control",
+      streams: () =>
+        triple && { "left-fovea": triple.leases.L.camera, center: triple.leases.C.camera, "right-fovea": triple.leases.R.camera },
+      readMethod: async () => "none",
       // Notify main so the viewer window auto-opens the finished `.fovea`.
       finished: (foveaPath) =>
         postToMain({ type: "recording:finished", path: foveaPath }),
@@ -402,23 +341,21 @@ export default function manualControlSession(
       };
     }
 
-    /** Connect a pipe by id (refcount++ → gate) → worker input. */
-    function connectPipe(role: "L" | "C" | "R", pipeId: string, ids: string[]): PipeInput {
-      const handle = broker.connect(pipeId);
-      ids.push(pipeId);
-      const { width: w, height: h, channels, bytesPerFrame, maxBytes } = handle.spec;
-      return { role, shmName: handle.shmName, width: w, height: h, channels, bytesPerFrame: maxBytes ?? bytesPerFrame };
+    /** The worker's input for one declared hold. */
+    function pipeInput(role: "L" | "C" | "R", pipeId: string, held: Record<string, Applied>): PipeInput {
+      const { width: w, height: h, channels, bytesPerFrame, maxBytes } = declaredOutput(pipeId);
+      return { role, shmName: held[pipeId]!.shmName!, width: w, height: h, channels, bytesPerFrame: maxBytes ?? bytesPerFrame };
     }
 
     // Resource-scoped activation (spec §teardown): an in-flight capture/recording
-    // MUST drain before the worker terminates + pipes disconnect + leases release,
+    // MUST drain before the worker terminates, the graph goes and the leases release,
     // so defers below are registered in REVERSE of the drain (LIFO).
     async function activateSession(scope: ResourceScope): Promise<void> {
       // Progress monitor: an early-return leaves the list FROZEN at its step;
       // idle teardown clears a cancelled spin-up.
       const monitor = s.progressMonitor([
         { id: "lease", label: "Leasing cameras" },
-        { id: "pipes", label: "Building undistort pipes" },
+        { id: "pipes", label: "Building the stream graph" },
         { id: "worker", label: "Starting display worker" },
         { id: "capture", label: "Preparing capture" },
         { id: "controller", label: "Wiring controller" },
@@ -436,150 +373,52 @@ export default function manualControlSession(
       baseline = resolveBaseline(t.baselineMm);
       s.telemetry({ baseline });
       triggerSync.setActive(true);
-      // DISPLAY-ONLY: label the leased triple by role (L/C/R) in the profiler.
-      scope.defer(
-        registerGraphWiring({
-          roles: {
-            [t.leases.L.camera.serial]: "L",
-            [t.leases.C.camera.serial]: "C",
-            [t.leases.R.camera.serial]: "R",
-          },
-          nodes: [],
-          edges: [],
-        }),
-      );
+      publishSerials(t.leases, scope, s);
 
-      // Advertise the center `undistort:<serial>` pipe (spec §views). Registered
-      // before the worker's defer → retires AFTER consumers disconnect (LIFO).
       monitor.start("pipes");
-      let undistortC: string | null = null;
-      if (t.undistort) {
-        undistortC = advertiseUndistortPipe(
-          undistortSeam,
-          t.leases.C.camera,
-          t.undistort.calibration,
-        );
-        s.setState("undistortPipe", undistortC);
-        scope.defer(() => {
-          retireUndistortPipe(undistortSeam, undistortC!);
-          s.setState("undistortPipe", null);
-        });
-      }
-
-      // L/R mirror-steered HOMOGRAPHY undistort bricks, warped by the mirror
-      // pose at each frame's time once the lease links them — the renderer binds
-      // these for the L/R main views (spec §views). The kernel keeps consuming
-      // the raw CONVERT L/R inputs below.
-      const homographyIds: Record<"L" | "R", string> = { L: "", R: "" };
-      for (const side of ["L", "R"] as const) {
-        const pipeId = advertiseHomographyUndistortPipe(undistortSeam, t.leases[side].camera);
-        homographyIds[side] = pipeId;
-        scope.defer(() => retireUndistortPipe(undistortSeam, pipeId));
-      }
-      // The L/R UNDISTORTED (homography-warped) sources the STEREO + COMPOSITE
-      // center-view bricks want (spec §views); convert fallback on an
-      // uncalibrated fovea cam.
-      const warpedSources: Record<"L" | "R", string> = {
-        L: t.undistort ? homographyIds.L : nodeId.convert(t.leases.L.camera.serial),
-        R: t.undistort ? homographyIds.R : nodeId.convert(t.leases.R.camera.serial),
-      };
-
-      // STEREO SGBM + HEATMAP + COMPOSITE bricks (spec §views): the center
-      // tile's disparity/anaglyph/sgbm options, parked until the renderer
-      // connects the selected pipe (consumer gate). Node ids under a
-      // "manual"/"manual-composite" scope. Dims from the L camera.
-      const camL = t.leases.L.camera;
-      const stereoDims = {
-        maxWidth: camL.getFeatureInt("Width"),
-        maxHeight: camL.getFeatureInt("Height"),
-      };
-      // Retire the center-view bricks before the undistort retirers above
-      // (registered later → drains earlier; LIFO).
+      const center = centerPipe(t);
+      graph = ownGraph(scope, "manual-control");
       scope.defer(() => {
-        stereoHeatmap?.retire();
-        stereoHeatmap = null;
-        stereo?.retire();
-        stereo = null;
-        composite?.retire();
-        composite = null;
+        graph = null;
       });
-      stereo = createStereoPipe(
-        stereoSeam,
-        warpedSources.L,
-        warpedSources.R,
-        nodeId.stereo("manual"),
-        // Fixed symmetric −256…+255 window (sgbm-signed-range.md): foveated gaze
-        // makes disparity SIGNED.
-        { ...stereoDims, params: SIGNED_DISPARITY_WINDOW },
-      );
-      stereoHeatmap = createHeatmapPipe(
-        heatmapSeam,
-        stereo.pipeId,
-        nodeId.heatmap(stereo.pipeId, "view"),
-        // Normalization PINNED to the −256…+255 window (sgbm-signed-range.md).
-        { ...stereoDims, params: SIGNED_DISPARITY_HEATMAP_RANGE },
-      );
-      // COMPOSITE (disparity/anaglyph): the configured anaglyph style for the
-      // initial attach, then watched for LIVE retunes (disposed on idle).
-      const view0 = coerceView(s.state.view);
-      composite = createCompositePipe(
-        compositeSeam,
-        warpedSources.L,
-        warpedSources.R,
-        nodeId.stereo("manual-composite"),
-        { ...stereoDims, params: compositeParamsFor(view0) },
-      );
-      syncCompositeMode(view0);
+      const held = graph.apply(manualControlGraph(t, compositeParams(coerceView(s.state.view))));
+      if (t.undistort) {
+        s.setState("undistortPipe", center);
+        scope.defer(() => s.setState("undistortPipe", null));
+      }
       scope.defer(
         subscribeAnaglyphStyle((style) => {
           anaglyphStyle = style;
-          syncCompositeMode(coerceView(s.state.view)); // retune iff a composite view is up
+          syncCompositeMode(coerceView(s.state.view));
         }, anaglyphStyle),
       );
       monitor.done("pipes");
 
       monitor.start("worker");
-      const pipeIds: string[] = [];
-      const taps = new DisposerBag();
-      // Worker + pipes drain AFTER the awaited capture/recording drain. Terminate
-      // the worker BEFORE dropping the gate.
       scope.defer(() => {
         worker?.terminate();
         worker = null;
-        for (const id of pipeIds) broker.disconnect(id);
-        taps.dispose();
       });
-      const centerInput = connectPipe(
-        "C",
-        undistortC ?? nodeId.convert(t.leases.C.camera.serial),
-        pipeIds,
-      );
+      const { L, C, R } = t.leases;
       const pipes: PipeInput[] = [
-        connectPipe("L", nodeId.convert(t.leases.L.camera.serial), pipeIds),
-        centerInput,
-        connectPipe("R", nodeId.convert(t.leases.R.camera.serial), pipeIds),
+        pipeInput("L", nodeId.convert(L.camera.serial), held),
+        pipeInput("C", center, held),
+        pipeInput("R", nodeId.convert(R.camera.serial), held),
       ];
-      publishSerials(t.leases, taps, s);
       worker = createVisionWorker(
         // meterName: the display kernel self-meters into perfSnapshot.workloads.
-        { pipes, params: initParams(), meterName: nodeId.win("manual-control", "display") },
+        { pipes, params: initParams(), meterName: DISPLAY },
         onResult,
       );
       monitor.done("worker");
 
       monitor.start("capture");
       // Capture node via the shared helper, idle until `captureShot()` (spec
-      // §capture): raw L/R producers advertised/connected ON DEMAND per shot.
+      // §capture): the raw L/R nodes are declared per shot.
       captureHelper = createCaptureHelper({
         connectors: () => s.connectors,
         id: nodeId.win("manual-control", "capture"),
-        broker,
-        rawPipes,
-        graphInputs: {
-          left: `camera/${t.leases.L.camera.serial}/raw`,
-          right: `camera/${t.leases.R.camera.serial}/raw`,
-          center: undistortC ?? nodeId.convert(t.leases.C.camera.serial),
-        },
+        graphInputs: { center },
         cameras: () =>
           triple ? { left: triple.leases.L.camera, right: triple.leases.R.camera } : null,
         // Full fovea snapshot (undistort required) — null → "Capture not ready".
@@ -593,15 +432,16 @@ export default function manualControlSession(
 
       monitor.start("controller");
       motion = useMotionLease(scope, {
-        owner: "manual-control", from: nodeId.win("manual-control", "display"),
-        triple: t, poseLinks: homographyIds, aim, refused: (refused) => s.telemetry({ refused }),
+        owner: "manual-control", from: DISPLAY,
+        triple: t, aim, refused: (refused) => s.telemetry({ refused }),
+        poseLinks: { L: nodeId.undistort(L.camera.serial), R: nodeId.undistort(R.camera.serial) },
         halted: motionStatus.halted,
       });
       scope.defer(() => {
         motion = null;
       });
-      // Awaited async drain: an in-flight capture must finish (raw pipes release)
-      // before the worker + pipes tear down, then stop the capture node's worker.
+      // Awaited async drain: an in-flight capture must finish (its streams release)
+      // before the worker and the graph tear down, then stop the capture node's worker.
       scope.defer(async () => {
         await Promise.all([recording.stop(), captureHelper?.activeCapture ?? Promise.resolve()]);
         await captureHelper?.stop();

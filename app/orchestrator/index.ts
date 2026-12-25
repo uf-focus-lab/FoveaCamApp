@@ -124,17 +124,7 @@ hub.add(controllerSession());
 const rawPipes = createRawPipeRegistry(seams.raw);
 
 // --- manual-control: manual steering + capture + recording ----------------
-// Center-tile native views (spec §views) share the disparity-scope seams.
-hub.add(
-  manualControlSession(
-    asBroker(Pipe),
-    seams.undistort,
-    rawPipes,
-    seams.stereo,
-    seams.heatmap,
-    seams.composite,
-  ),
-);
+hub.add(manualControlSession());
 
 // --- mirror-link: streamed fovea scan patterns -----------------------------
 // Mirror Link streams its scans through the motion node; seams build its

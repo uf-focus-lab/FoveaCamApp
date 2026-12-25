@@ -4,7 +4,7 @@
 > NODE — one worker: FIFO pipe consume + MCAP encode/write) +
 > `app/orchestrator/capture-node.ts` (its capture sibling),
 > `app/orchestrator/recorder/*` (the container/writer contract surface),
-> `app/modules/manual-control/recording.ts` (streams map),
+> `app/orchestrator/raw-recording.ts` (streams map),
 > `app/modules/multi-fovea/recording.ts`, `app/orchestrator/raw-pipe.ts`,
 > `app/orchestrator/compress-pipe.ts`, `app/src/viewer/decode.ts`, the
 > STANDALONE viewer: `app/src/viewer/*` (worker + protocol + source/player/

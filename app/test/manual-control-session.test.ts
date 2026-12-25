@@ -11,12 +11,12 @@ import { setActiveController } from "@orchestrator/controller";
 import { createEndpointPair, flush } from "./fake-endpoint";
 import { makeFakeDevice, makeFakeMotion, settle, type FakeMotion } from "./helpers/fake-device";
 
-const retire = vi.hoisted(() => vi.fn());
 const h = vi.hoisted(() => ({
   triple: null as unknown,
   loads: 0,
   pending: null as null | (() => void),
-  pipe: () => ({ pipeId: "p", retire: () => {}, retune: () => {} }),
+  style: null as null | ((style: string) => void),
+  worker: null as null | { pipes: { role: string; shmName: string; width: number }[] },
   expose: null as null | ((request: unknown) => () => void),
   poseReady: null as null | (() => boolean),
 }));
@@ -39,36 +39,19 @@ vi.mock("@orchestrator/trigger-sync", () => ({
     return { tick: () => {}, setActive: () => {}, stop: async () => {} };
   },
 }));
-vi.mock("@orchestrator/graph-topology", () => ({ registerGraphWiring: () => () => {} }));
 vi.mock("@orchestrator/store-hub", () => ({ read: async (_p: unknown, fallback: unknown) => fallback }));
 vi.mock("@orchestrator/anaglyph-style", () => ({
-  readAnaglyphStyle: async () => ({}),
-  subscribeAnaglyphStyle: () => () => {},
+  readAnaglyphStyle: async () => "RC",
+  subscribeAnaglyphStyle: (listener: (style: string) => void) => ((h.style = listener), () => {}),
 }));
-vi.mock("@orchestrator/undistort-pipe", () => ({
-  advertiseUndistortPipe: () => "undistort/C",
-  advertiseHomographyUndistortPipe: (_s: unknown, camera: { serial: string }) => `undistort/${camera.serial}`,
-  retireUndistortPipe: (_s: unknown, id: string) => retire(id),
-}));
-vi.mock("@orchestrator/stereo-pipe", () => ({
-  createStereoPipe: () => h.pipe(),
-  SIGNED_DISPARITY_WINDOW: {},
-  SIGNED_DISPARITY_HEATMAP_RANGE: {},
-}));
-vi.mock("@orchestrator/heatmap-pipe", () => ({ createHeatmapPipe: () => h.pipe() }));
-vi.mock("@orchestrator/composite-pipe", () => ({ createCompositePipe: () => h.pipe() }));
 vi.mock("@orchestrator/vision-worker-host", () => ({
-  createVisionWorker: () => ({ sendParams: () => {}, terminate: () => {} }),
+  createVisionWorker: (options: never) => ((h.worker = options), { sendParams: () => {}, terminate: () => {} }),
 }));
 vi.mock("@orchestrator/capture-helper", () => ({
   createCaptureHelper: () => ({ build: () => {}, stop: async () => {}, activeCapture: Promise.resolve() }),
 }));
-vi.mock("@modules/manual-control/recording", () => ({
-  createRecording: () => ({ active: false, start: async () => true, stop: async () => true }),
-}));
-vi.mock("@orchestrator/session-resources", async (orig) => ({
-  ...(await orig<object>()),
-  publishSerials: () => {},
+vi.mock("@orchestrator/raw-recording", () => ({
+  createRawRecording: () => ({ active: false, start: async () => true, stop: async () => true }),
 }));
 vi.mock("@lib/stereo", () => ({
   inverseTriangulate: (a: { x: number; y: number }) => ({ l: { x: a.x, y: a.y }, r: { x: -a.x, y: a.y } }),
@@ -77,6 +60,8 @@ vi.mock("@lib/stereo", () => ({
   deriveFoveaIntrinsics: () => ({}),
 }));
 
+import { graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
+import { DISPLAY } from "@modules/manual-control/graph";
 import manualControlSession from "@modules/manual-control/session";
 
 let node: MotionNode;
@@ -84,7 +69,7 @@ let motions: FakeMotion[];
 const open: Array<() => Promise<void>> = [];
 const motion = () => motions.at(-1)!;
 
-function setup() {
+function setup(undistort: object | null = null) {
   const lease = (serial: string) => ({
     camera: { serial, getFeatureInt: () => 16 },
     release: () => {},
@@ -93,15 +78,11 @@ function setup() {
   h.triple = {
     leases: { L: lease("L"), C: lease("C"), R: lease("R") },
     conv: { A2V: identity, V2A: identity, A2H: identity, A2P: identity },
-    undistort: null,
+    undistort,
     baselineMm: 60,
     configPath: [],
   };
-  const broker = {
-    connect: () => ({ shmName: "/c", spec: { width: 4, height: 4, channels: 4, bytesPerFrame: 64 } }),
-    disconnect: () => {},
-  };
-  const session = manualControlSession(broker as never, {} as never, {} as never, {} as never, {} as never, {} as never);
+  const session = manualControlSession();
   const [a, b] = createEndpointPair();
   const server = new Channel(a);
   const client = new Channel(b);
@@ -122,7 +103,11 @@ async function ready() {
   await settle();
 }
 
+/** The rows of real nodes; services have no epoch. */
+const declared = () => graphReport().filter(({ epoch }) => epoch);
+
 beforeEach(() => {
+  setGraph(memoryGraph());
   motions = [];
   node = new MotionNode({
     open: () => {
@@ -143,25 +128,22 @@ afterEach(async () => {
   for (const close of open.splice(0)) await close();
   setActiveController(null);
   setMotionNodeForTest(null);
+  expect(declared()).toEqual([]);
 });
 
 describe("manual-control actuation", () => {
-  it("links each fovea brick to its eye's mirror pose and unlinks it before the brick retires", async () => {
-    retire.mockClear();
+  it("links each fovea node to its eye's mirror pose and unlinks it before the node goes", async () => {
     setup();
     await ready();
     expect(motion().linkPose.mock.calls).toEqual([
-      ["L", "undistort/L"],
-      ["R", "undistort/R"],
+      ["L", "camera/L/undistort"],
+      ["R", "camera/R/undistort"],
     ]);
-    const unlinks = motion().linkPose.mock.results.map((r) => r.value as Mock);
+    const alive: boolean[] = [];
+    for (const { value } of motion().linkPose.mock.results)
+      (value as Mock).mockImplementation(() => alive.push(declared().some(({ kind }) => kind === "undistort")));
     for (const close of open.splice(0)) await close();
-    for (const [i, unlink] of unlinks.entries()) {
-      const retired = retire.mock.calls.findIndex(([id]) => id === `undistort/${"LR"[i]}`);
-      expect(retired).toBeGreaterThanOrEqual(0);
-      expect(unlink).toHaveBeenCalledOnce();
-      expect(unlink.mock.invocationCallOrder[0]).toBeLessThan(retire.mock.invocationCallOrder[retired]!);
-    }
+    expect(alive).toEqual([true, true]);
   });
 
   it("loads the motion calibration and follows each steer as one angle pair", async () => {
@@ -276,5 +258,47 @@ describe("manual-control actuation", () => {
     expect(node.owners()).toEqual({ L: null, R: null });
     expect(motion().halt).toHaveBeenCalled();
     expect(node.calibrationId).toBe("identity");
+  });
+});
+
+describe("manual-control graph", () => {
+  const inputs = (id: string) => graphReport().find((row) => row.id === id)?.inputs.map(({ from }) => from);
+
+  it("feeds the stereo views from the warped foveas and the worker from the calibrated center", async () => {
+    setup({ calibration: { sensor_size: { width: 16, height: 16 } }, position: () => [{ x: 0, y: 0 }], angular: () => [{ x: 0, y: 0 }] });
+    await ready();
+    expect(inputs("stereo/manual")).toEqual(["camera/L/undistort", "camera/R/undistort"]);
+    expect(inputs("stereo/manual-composite")).toEqual(["camera/L/undistort", "camera/R/undistort"]);
+    expect(inputs(DISPLAY)).toEqual(["camera/L/convert", "camera/C/undistort", "camera/R/convert"]);
+    expect(h.worker!.pipes.map(({ role, shmName }) => [role, shmName.split("#")[0]])).toEqual([
+      ["L", "camera/L/convert"], ["C", "camera/C/undistort"], ["R", "camera/R/convert"],
+    ]);
+  });
+
+  it("uses the plain pictures without a center calibration", async () => {
+    setup();
+    await ready();
+    expect(inputs("stereo/manual")).toEqual(["camera/L/convert", "camera/R/convert"]);
+    expect(inputs(DISPLAY)).toEqual(["camera/L/convert", "camera/C/convert", "camera/R/convert"]);
+  });
+
+  it("runs only what the display worker reads, at the rate of a screen", async () => {
+    setup();
+    await ready();
+    const read = declared().filter(({ pipe }) => pipe?.readers.length);
+    expect(read.map(({ id, pipe }) => [id, pipe!.readers])).toEqual(
+      ["L", "C", "R"].map((role) => [`camera/${role}/convert`, [{ by: DISPLAY, maxHz: 60 }]]),
+    );
+  });
+
+  it("a view or style change keeps every node", async () => {
+    const { session } = setup();
+    await ready();
+    const epochs = () => declared().map(({ id, epoch }) => [id, epoch]);
+    const before = epochs();
+    session.setState("view", "disparity");
+    h.style!("RB");
+    await flush();
+    expect(epochs()).toEqual(before);
   });
 });

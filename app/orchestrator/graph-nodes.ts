@@ -58,3 +58,45 @@ export function compressedNode(source: RawPipeAdvertSpec): { node: Node; spec: R
   const spec = compressPipeSpec(source);
   return { spec, node: { kind: "compress", inputs: [source.id], params: {}, ...outputOf(spec) } };
 }
+
+type Params<K extends Node["kind"]> = Extract<Node, { kind: K }>["params"];
+export interface FrameSize {
+  width: number;
+  height: number;
+}
+export const sizeOf = (camera: Sized): FrameSize => ({
+  width: camera.getFeatureInt("Width"),
+  height: camera.getFeatureInt("Height"),
+});
+
+/** A camera's picture without lens distortion (`cal`) or warped by the mirror
+ *  pose of each frame (`homography`). Its id is `nodeId.undistort(serial)`. */
+export const undistortNode = (camera: Sized, params: Params<"undistort">): Node => ({
+  kind: "undistort",
+  inputs: [nodeId.convert(camera.serial)],
+  params,
+  ...outputOf(frameSpec("", camera.getFeatureInt("Width"), camera.getFeatureInt("Height"))),
+});
+
+/** The disparity of `left` against `right`, in pixels of the left picture. */
+export const stereoNode = (left: string, right: string, max: FrameSize, params: Params<"stereo">): Node => ({
+  kind: "stereo",
+  inputs: [left, right],
+  params,
+  ...outputOf(frameSpec("", max.width, max.height, { pixelFormat: "Disparity32F", dtype: "F32", channels: 1, bytesPerElement: 4, max })),
+});
+
+export const heatmapNode = (source: string, max: FrameSize, params: Params<"heatmap">): Node => ({
+  kind: "heatmap",
+  inputs: [source],
+  params,
+  ...outputOf(frameSpec("", max.width, max.height, { max })),
+});
+
+/** Both pictures in one, as an anaglyph or their difference. */
+export const compositeNode = (left: string, right: string, max: FrameSize, params: Params<"composite">): Node => ({
+  kind: "composite",
+  inputs: [left, right],
+  params,
+  ...outputOf(frameSpec("", max.width, max.height, { max })),
+});

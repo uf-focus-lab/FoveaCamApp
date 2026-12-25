@@ -14,15 +14,10 @@ RGBA foveae, sliced center, diff) live in-worker until `save()`/`discard()`.
 
 ### On-demand pipes
 
-Unlike the recorder (one long-lived connection), the capture node is idle between
-captures — it holds no pipe consumer connection while parked. `capture()` connects
-the raw L/R producers on demand (the injected `acquireStreams` seam:
-advertise+attach the `camera/<serial>/raw` producer, refcount++ the broker → the
-consumer gate fires → the capture-thread subscriber is created; see
-`core/lib/Aravis/RawPipe.cpp`), drains the burst, then releases (refcount-- → gate
-parks → subscriber destructs → zero capture-thread cost). The center pipe (undistort,
-or convert without one) is connected for the length of the shot too, so an idle
-capture node costs nothing.
+An idle capture node holds nothing. `capture()` declares the raw nodes of its cameras and
+a hold on each, plus one on the center picture, under the owner `<id>/shot`
+([declared graph](./stream-graph.md#description)); it drains the burst and drops the owner,
+which parks or retires the producers.
 
 ### Capture worker entry
 
@@ -64,8 +59,7 @@ time. The metadata of such a shot lists the frames each image was made of:
 
 Default `DEFAULT_BURST_TIMEOUT_MS` (10s), overridable per shot via
 `CaptureShot.burstTimeoutMs`. On a live rig a raw producer whose gate never fired
-(a prior recording released the shared `camera/<serial>/raw` ids; re-advertise
-didn't restart it) leaves `read` forever NotYet — without the deadline the burst
+leaves `read` forever NotYet — without the deadline the burst
 hangs and starves the single-threaded worker (Save never enables). On expiry the
 run is abandoned and rejected WITH per-port delivered counts (the stalled port is
 named), the host releases the acquired pipes, and `captureBusy` clears. Per-port
@@ -124,10 +118,8 @@ stream while an `onWritten` listener is attached.
 
 ### What the host owns
 
-- The broker pipe connects, tap-only (`NO_RING`: the producer runs, the ring is not
-  written for the recorder's sake), and their
-  release ordering (tap detach is synchronous, so `removeStream` releases its pipe
-  immediately — no async stream-ended dance).
+- The holds on its streams' pipes, at rate 0: the producer runs, and no ring is written
+  for the recorder's sake. `removeStream` detaches the tap, then drops its hold.
 - The `recorder/<session>` graph row + workload meter, fed by `foldStreamStats` over
   the brick's cumulative counters (same `StreamCounters` shape, same drop
   attribution). Each stream's `fps` is its own written frames over the elapsed time
@@ -250,27 +242,21 @@ reference on a detached thread, so the JS thread never joins a wedged writer. A 
 wedged in a syscall can still hold `process.exit`, so every orchestrator exit without
 the clean ack ends in a self-SIGKILL (`windows.md#quiescence`).
 
-Build-failure unwind: never leave a connected pipe behind a throw. The recorder's
-connect loop, raw recording and the capture helper release what they connected (in
-reverse order) when a later step throws. Acquiring a live raw ring with a different
-geometry or format throws.
+A failed start leaves nothing declared: each step's streams are one owner, dropped as a
+whole.
 
 ## Capture helper (composable facility) {#capture-helper}
 
 Source: `app/orchestrator/capture-helper.ts`
 
-Holds the capture machinery — createCaptureNode wiring, the on-demand per-shot raw L/R
-advertise+connect, the captureBusy/capture_meta telemetry, the
+Holds the capture machinery — createCaptureNode wiring, the streams declared per shot, the captureBusy/capture_meta telemetry, the
 captureShot/getPreview/save/discard command surface, and the recording-vs-capture
 exclusivity guard — so any triple-holding session opts in with config (its held L/R
 cameras, its center pipe id, an app-specific per-shot snapshot, and its recording
 service's `active` flag).
 
-It uses the on-demand acquire sequence with reverse-order error unwind (a mid-sequence
-throw never orphans a refcount → camera-exclusivity hazard), the burst-timeout semantics
-(owned by the capture NODE — the helper forwards `snapshot()`'s optional `burstTimeoutMs`),
-and the exclusivity refusal (capture refused while a recording holds the shared
-`camera/<serial>/raw` ids).
+The burst timeout is the capture node's; the helper forwards `snapshot()`'s optional
+`burstTimeoutMs`. A capture is refused while a recording runs.
 
 Naming: the contract mixin names are `captureShot` / `getCapturePreview`
 / `saveCapture` / `discardCapture` (+ `captureBusy` / `capture_meta` telemetry) —
@@ -328,10 +314,7 @@ compression routing, path policy).
 
 The recorder is an advert-verbatim socket, so the facility never interprets a pipe — the
 app's `acquire` decides which pipes to record (advert-verbatim, /zlib siblings) and returns the assembled node options plus a `release` closure that unwinds
-every acquired resource in reverse (bricks-before-raw). The facility owns exactly one
-throw path: if the native recorder-node build throws after a successful acquire (worker
-spawn / broker connect), it releases via that closure and rethrows — never leaving an
-orphaned refcount (camera-exclusivity hazard) with the controller idle.
+it. If the recorder node cannot be built, the facility calls `release` and rethrows.
 
 ## Raw-recording helper {#raw-recording}
 
@@ -342,11 +325,11 @@ that gain recording (disparity-scope + the four calibrate wizards) have no per-f
 binding to inject — they just want the obvious default recordable set: the full-bit-depth
 `camera/<serial>/raw` sensor stream(s), advert-verbatim. This helper wraps that case so each
 app opts in with a `cameras()` accessor and a `finished` notifier instead of re-deriving the
-raw-pipe acquire + connect + error-unwind config.
+streams.
 
-It reuses manual-control's raw-pipe acquire (the unpacked 16-bit container, deep
-recorder ring) + the significantBits connect injection. The container is the raw sensor
-stream only, honest and reconstructable.
+The raw nodes, and with `zlib` a compressor behind each, are declared under the owner
+`<id>/streams`; the recorder holds the last one of each chain and copies its format,
+`significantBits` included, into the container.
 
 ## Recording-compression setting {#record-compression}
 

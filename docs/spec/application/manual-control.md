@@ -35,6 +35,10 @@ the renderer hide the boxes.
 
 ## Display worker & views {#views}
 
+`modules/manual-control/graph.ts` declares the app's [stream graph](../orchestration/stream-graph.md#description)
+as one function of the leased triple and the composite's params. Nothing else builds or
+retires a node.
+
 The center tile offers four views: `sliced | disparity | anaglyph | sgbm` (`coerceView`
 maps any other value to `sliced`). Only `sliced` still rides the shared `display`
 vision-worker kernel; the other three are native pipes (the same bricks disparity-scope
@@ -45,19 +49,19 @@ uses), consumer-gated — the renderer connects the SELECTED pipe and the rest p
   modelled mirror pose) on each pose tick where the pose moved, and `sliceAtParam` (the
   undistorted center pixel the crop centers on) on each target change. The kernel ONLY serves this view (no `view`/depth params —
   it defaults to `sliced` and stays there).
-- **disparity / anaglyph** — the COMPOSITE brick (`nodeId.stereo("manual-composite")`) over the
-  L/R undistorted (homography-warped) sources: `disparity → difference`, `anaglyph → anaglyph`
-  at the configured `anaglyph_style`. `syncCompositeMode(state.view)` retunes the mode on the
-  `view` watch; the style is read at activate (`readAnaglyphStyle`) and live-subscribed
-  (`subscribeAnaglyphStyle`), retuning iff a composite view is up.
+- **disparity / anaglyph** — the composite node (`stereo/manual-composite`) over the L/R
+  warped pictures: `difference`, or an anaglyph in the configured style. A view or style
+  change is a live param of the node, sent only while one of these two views is up.
 - **sgbm** — the STEREO SGBM brick (`nodeId.stereo("manual")`, pinned `SIGNED_DISPARITY_WINDOW`)
   feeding a HEATMAP (`nodeId.heatmap(…, "view")`, pinned `SIGNED_DISPARITY_HEATMAP_RANGE`), over
   the same warped L/R sources.
 
 The renderer binds each L/C/R main view to its own `camera/<serial>/undistort` pipe DIRECTLY
 (C intrinsic, L/R homography — the mirror-pose-tracked warp), at pipe rate independent of the
-kernel. The center-view bricks + the composite-style subscription are torn down on idle, before
-the undistort producers they read retire (LIFO).
+kernel. 
+The display worker holds the L/R converters and the center picture at 60 Hz, the rate of
+the screen it draws for: a faster camera's ring is written 60 times a second for it, and
+the camera itself runs on. Views and captures state their own rates.
 
 ## Trigger-sync capture {#trigger-sync}
 
@@ -112,7 +116,7 @@ the leased triple (`resolveBaseline`, triple > legacy app > 200 mm) and publishe
 ## Capture & recording {#capture}
 
 capture-recorder-everywhere. Capture is the shared `@orchestrator/capture-helper` (the
-createCaptureNode wiring + the ON-DEMAND per-shot raw L/R advertise/connect + telemetry + the
+createCaptureNode wiring + the raw L/R nodes declared per shot + telemetry + the
 recording-vs-capture exclusivity guard all live in the helper); manual-control is a CONSUMER
 supplying its calibrated-triple snapshot (`captureSnapshot`: the calibration-derived transforms
 + per-resource metadata for the whole shot). Full fovea snapshot requires undistort — null
@@ -124,15 +128,14 @@ an indexed resource; `tag === 0`/absent starts a fresh accumulation. Resources a
 capture node; images are PULLED per resource via `getCapturePreview`.
 
 Recording flows entirely through the RECORDER NODE (`@orchestrator/recorder-node`) — one worker
-thread FIFO-consuming the full-bit-depth `camera/<serial>/raw` pipes and hosting the mcap writer
-in-worker (built on the shared `@orchestrator/recording-service`). Main only advertises the raw
-pipes and creates/retires the node. The node writes the motion exposure records of the L/R
+fed by the full-bit-depth `camera/<serial>/raw` nodes (built on the shared
+`@orchestrator/raw-recording`, never compressed here). Main only declares the raw
+nodes. The node writes the motion exposure records of the L/R
 fovea streams (`motion/exposures`); free-run frames carry no mirror pose. On finalize, main is notified (`recording:finished`) so the viewer
 auto-opens the finished `.fovea`.
 
-EXCLUSIVITY: a capture shot in flight holds the raw L/R pipes; starting a recording
-would re-advertise the same ids and the shot's release would then retire the recording's
-producers — so a recording is refused (false) while `capturing`. Between raster shots `capturing`
+EXCLUSIVITY: a shot and a recording would each load the same raw streams
+— so a recording is refused (false) while `capturing`. Between raster shots `capturing`
 is false, so a recording CAN start there; the next capture shot is then refused by the helper's
 guard. `busy()` refuses a mid-recording/mid-capture drain.
 
@@ -140,14 +143,13 @@ guard. `busy()` refuses a mid-recording/mid-capture drain.
 
 Every await that does not take a resource (config and anaglyph-style reads) happens before
 the camera lease, followed by a `scope.cancelled` check, so no await remains after the first
-resource. The stereo/heatmap/composite retire defer is registered before those bricks are
-created.
+resource.
 
 The trickiest teardown in the fleet: a capture/recording pass may still be reading a stream (or
 awaiting a one-shot center-pipe read) when the last subscriber leaves — it MUST fully drain BEFORE
 the worker terminates + the pipes disconnect + the leases release. Resource-scope defers are
 registered in REVERSE of the drain (LIFO): stop the pose tick FIRST → disengage trigger-sync →
-await the async capture/recording drain (raw pipes release) → release the motion lease → terminate
-the worker + disconnect pipes → release the camera lease LAST. The undistort producer retirers are registered before the worker's defer so they
-retire AFTER consumers disconnect. The worker holds its own Undistort independent of main's
+await the async capture/recording drain (their streams end) → release the motion lease, which
+unlinks the mirror poses → terminate the worker → end the stream graph → release the camera
+lease LAST. The graph orders its own nodes. The worker holds its own Undistort independent of main's
 `triple`, so it keeps posting for a capture waiting on the next processed-center tick.

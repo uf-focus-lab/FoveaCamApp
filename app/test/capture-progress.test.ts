@@ -28,7 +28,6 @@ beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   node = createCaptureNode({
     id: "capture/progress-test",
-    graphInputs: { left: "L", right: "R" },
     acquireStreams: () => ({ streams: {}, release: () => {} }),
   });
 });

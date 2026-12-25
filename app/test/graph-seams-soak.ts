@@ -10,7 +10,9 @@ import type { Camera } from "core/Aravis";
 import { createAlternatingPipe } from "@orchestrator/alternating-pipe";
 import { createCompositePipe } from "@orchestrator/composite-pipe";
 import { createCompressPipe } from "@orchestrator/compress-pipe";
-import { graphReport, setGraph } from "@orchestrator/graph";
+import { applyGraph, graphReport, setGraph } from "@orchestrator/graph";
+import { createCaptureNode } from "@orchestrator/capture-node";
+import { createCaptureHelper, rawSingleShot } from "@orchestrator/capture-helper";
 import { graphSeams } from "@orchestrator/graph-seams";
 import { createHeatmapPipe } from "@orchestrator/heatmap-pipe";
 import { asBroker, pipeSession } from "@orchestrator/pipe-session";
@@ -18,10 +20,17 @@ import { createRasterStackPipe } from "@orchestrator/raster-stack-pipe";
 import { createRawPipeRegistry, rawPipeSpec } from "@orchestrator/raw-pipe";
 import { cameraPipeSpec } from "@orchestrator/graph-nodes";
 import { advertiseCameraPipe, retireCameraPipe } from "@orchestrator/registry";
+import { createRawRecording } from "@orchestrator/raw-recording";
 import { createScalePipe } from "@orchestrator/scale-pipe";
 import { createSlicePipe } from "@orchestrator/slice-pipe";
 import { createStereoPipe } from "@orchestrator/stereo-pipe";
 import { advertiseHomographyUndistortPipe, retireUndistortPipe } from "@orchestrator/undistort-pipe";
+import { COMPOSITE, manualControlGraph } from "@modules/manual-control/graph";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildCaptureWorker } from "./capture-worker-build";
+import { fakeConnectors } from "./helpers/fake-connectors";
 
 const CYCLES = Number(process.env.SOAK_CYCLES ?? 25);
 
@@ -71,5 +80,54 @@ it(`builds and retires every wrapper ${CYCLES} times`, async () => {
   }
   expect(discovered()).toEqual([]);
   camera.release();
-  cleanup();
 });
+
+const produced = (id: string) => graphReport().find((row) => row.id === id)?.pipe?.bytesTotal ?? 0;
+
+it("runs Manual Control's graph, a zlib recording and a shot over one camera", async () => {
+  const camera = (await Aravis.Camera.list())[0]! as Camera;
+  setGraph(Graph);
+  const lease = { camera };
+  const triple = { leases: { L: lease, C: lease, R: lease }, undistort: null } as never;
+  const convert = `camera/${camera.serial}/convert`;
+  const graph = manualControlGraph(triple, { mode: "anaglyph", style: "RC" });
+  applyGraph("manual-control", graph);
+  Pipe.connect(COMPOSITE);
+  await vi.waitFor(() => expect(produced(COMPOSITE)).toBeGreaterThan(0), 5000);
+  const epochs = () => graphReport().map(({ id, epoch }) => [id, epoch]);
+  const before = epochs();
+  applyGraph("manual-control", manualControlGraph(triple, { mode: "difference", style: "RB" }));
+  expect(epochs()).toEqual(before);
+
+  const dir = mkdtempSync(join(tmpdir(), "fovea-graph-"));
+  let stats: Record<string, { frames: number }> = {};
+  const recording = createRawRecording({
+    id: "recorder/soak", connectors: () => fakeConnectors().connectors, streams: () => ({ center: camera }),
+    finished: () => {}, readMethod: async () => "zlib",
+    telemetry: ({ recordingStreams }) => void (recordingStreams && Object.keys(recordingStreams).length && (stats = recordingStreams)),
+  });
+  expect(await recording.start(join(dir, "clip"))).toBe(true);
+  await vi.waitFor(() => expect(stats.center?.frames).toBeGreaterThan(3), 10_000);
+  expect(await recording.stop()).toBe(true);
+
+  let meta: object = {};
+  const workerFile = await buildCaptureWorker();
+  const capture = createCaptureHelper({
+    id: "capture/soak", connectors: () => fakeConnectors().connectors, graphInputs: {}, camera: () => camera,
+    snapshot: (reset, indexed) => rawSingleShot({ reset, indexed, stackCount: 3 }), recordingActive: () => false,
+    telemetry: ({ capture_meta }) => void (capture_meta && (meta = capture_meta)),
+    createNode: (options) => createCaptureNode({ ...options, workerFile }),
+  });
+  capture.build();
+  await capture.captureShot();
+  expect(Object.keys(meta)).toContain("sensor");
+  await capture.stop();
+
+  expect(produced(convert)).toBeGreaterThan(0);
+  Pipe.disconnect(COMPOSITE);
+  applyGraph("manual-control", {});
+  expect(graphReport().filter(({ epoch }) => epoch)).toEqual([]);
+  rmSync(dir, { recursive: true });
+  camera.release();
+  cleanup();
+}, 60_000);
