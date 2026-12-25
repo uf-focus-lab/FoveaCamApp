@@ -5,7 +5,9 @@
 // -------------------------------------------------------
 #include "MotionStream.h"
 
+#include "MotionFeeder.h"
 #include "MotionJournal.h"
+#include "MotionRepair.h"
 #include "PortPipe.h"
 
 #include <algorithm>
@@ -99,12 +101,6 @@ constexpr int64_t POSE_MATCH_NS = 2'000'000;
 // further where its motion is planned deeper.
 constexpr uint64_t REPEAT_HORIZON_US = 100'000;
 
-// A moving queue holds, past the lead, a stall of the planner loop and the
-// service it lands in: STALL_MARGIN times the configured reserve or, if
-// longer, the longest gap between its services seen lately (halving every
-// STALL_HALF_LIFE_NS), up to STALL_MAX_US.
-constexpr double STALL_MAX_US = 150'000, STALL_MARGIN = 1.5;
-constexpr double STALL_HALF_LIFE_NS = 10e9;
 // Inputs taking longer than this hold the planner: between them replies
 // are read and the queues, triggers included, topped up.
 constexpr int64_t FED_WITHIN_NS = 4'000'000;
@@ -339,8 +335,6 @@ struct Stream::Inbox {
 
 // Thread-owned planning state. Nothing here is touched from another thread.
 struct Stream::Planner {
-  using Outgoing = SegmentPacket;
-
   struct RefEntry {
     uint64_t fromUs;
     Reference ref;
@@ -376,21 +370,9 @@ struct Stream::Planner {
     Fault preparedFault = Fault::None;
     std::vector<Track> retracks;
     std::optional<Prefix> prefix;
-    std::deque<Outgoing> outbox;
-    // Packets whose ACK was lost, or refused for following one, in order;
-    // a STATE asked after `lostSinceNs` tells which the controller holds.
-    std::vector<Outgoing> lost;
-    int64_t lostSinceNs = 0;
-    // When the first of `lost` was sent.
-    int64_t lostSentNs = 0;
-    // Packets sent, and the latest of them acknowledged.
-    uint64_t sends = 0, acked = 0;
-    // End of the latest segment sent.
-    uint64_t sentEndUs = 0;
+    LaneQueue queue;
+    LaneRepair repair;
     std::deque<RefEntry> refs;
-    uint32_t inFlight = 0;
-    bool headInFlight = false;
-    uint64_t headReplacement = 0;
     bool replan = false, reapply = false, recalibrate = false;
     // The reported mirror: the lane's plant under the written command.
     Response response;
@@ -408,9 +390,7 @@ struct Stream::Planner {
     std::deque<std::pair<uint64_t, uint64_t>> offPlan;
     // The pose the controller holds, from its ACK or STATE.
     std::optional<Point16> rest;
-    uint32_t playing = 0, tail = 0, free = L::LANE_SEGMENTS;
     bool braking = false;
-    uint32_t refusals = 0;
     // A controller brake from `t0` whose rest pose a STATE asked for after
     // `reportedNs` gives; `hold` when the lane stopped where it was.
     struct Brake {
@@ -422,12 +402,6 @@ struct Stream::Planner {
     // Braked to rest on a planner fault until `retryAtNs`.
     bool faulted = false;
     int64_t retryAtNs = 0, retriedAtNs = 0, backoffNs = RETRY_FIRST_NS;
-    // Packets continuing a head the controller refused for a retry are
-    // refused with it.
-    uint64_t replacement = 0;
-    std::optional<uint64_t> retried;
-    // The last send before a head was refused as late.
-    uint64_t refusedThrough = 0;
     // Programs accepted, and the timing of the one drawn now.
     uint64_t revision = 0;
     // Largest |command| per axis, d, among the segments planned since the
@@ -611,14 +585,7 @@ struct Stream::Planner {
   double recalibrateCostUs = RECALIBRATE_COST_US;
   PlanningMetrics planning;
   double planningSumUs = 0;
-  // The longest recent gap between services, decaying, µs.
-  double stallUs = 0;
-  int64_t pacedNs = 0;
-  // The longest recent wait for a SEGMENTS reply, or for a STATE to tell
-  // what a lost one left queued, decaying, µs: the queues are not topped
-  // up past a head through it.
-  double replyUs = 0;
-  int64_t repliedNs = 0;
+  Reserve reserve;
   int64_t restartedNs = 0, restartAtNs = 0, restartBackoffNs = 0;
   // Underruns of a tour whose services lag past the deepest reserve, each
   // within RESTART_CLEAN_NS of the one before.
@@ -630,7 +597,8 @@ struct Stream::Planner {
   std::optional<Packet::State> state;
   bool hostStale = false;
 
-  explicit Planner(Stream &stream) : s(stream), leadUs(stream.options_.leadUs) {
+  explicit Planner(Stream &stream)
+      : s(stream), leadUs(stream.options_.leadUs), reserve(stream.options_.reserveUs) {
     for (int e = 0; e < 2; e++)
       lanes[e].lane = std::make_unique<Lane>(config(e));
     rebuildTour();
@@ -763,35 +731,14 @@ struct Stream::Planner {
                : s.options_.trackedDepthUs;
   }
 
-  // The planner serviced the lanes at `host`.
-  void paced(int64_t host) {
-    if (pacedNs) {
-      const double gap = double(host - pacedNs) / 1e3;
-      stallUs = std::max(gap, stallUs * std::exp2(-double(host - pacedNs) / STALL_HALF_LIFE_NS));
-    }
-    pacedNs = host;
-  }
-
   // Work from `start` that the queues were drawn past is no stall, unless
   // it took longer than `costUs`.
   void drawnPast(int64_t start, double costUs) {
     if (elapsedUs(start) <= costUs)
-      pacedNs = hostNow();
+      reserve.excuse(hostNow());
   }
 
-  void replied(int64_t sent, int64_t host) {
-    replyUs = std::max(double(host - sent) / 1e3, replyDelayUs(host));
-    repliedNs = host;
-  }
-
-  double replyDelayUs(int64_t host) const {
-    return replyUs * std::exp2(-double(host - repliedNs) / STALL_HALF_LIFE_NS);
-  }
-
-  double reserveUs() const {
-    return std::min(std::max(stallUs + replyDelayUs(hostNow()), double(s.options_.reserveUs)) * STALL_MARGIN,
-                    STALL_MAX_US);
-  }
+  double reserveUs() const { return reserve.us(hostNow()); }
 
   // A lane is topped up once its queue ends within this of now, and filled
   // a quarter of its depth past it, at least to its depth.
@@ -813,7 +760,7 @@ struct Stream::Planner {
   bool resting(int e) const {
     Lane &lane = *lanes[e].lane;
     const Tail &tail = lane.tail();
-    return !tail.join.moving() && tail.t_us >= lanes[e].sentEndUs &&
+    return !tail.join.moving() && tail.t_us >= lanes[e].queue.sentEndUs() &&
            lane.landing(double(tail.t_us)) <= tail.t_us;
   }
 
@@ -977,7 +924,7 @@ struct Stream::Planner {
   bool drawPast(double costUs) {
     if (anyHead())
       return false;
-    paced(hostNow());
+    reserve.served(hostNow());
     const double n = now();
     refill(n);
     extend(n, uint64_t(n) + std::max(lowWaterUs(0), lowWaterUs(1)) + uint64_t(costUs));
@@ -1608,11 +1555,9 @@ struct Stream::Planner {
     queueBase = r.ack.tail_id;
     for (int e = 0; e < 2; e++) {
       LaneCtl &l = lanes[e];
-      l.outbox.clear();
+      l.queue.halted(r.ack.tail_seq[e]);
       l.snapshot.reset();
       l.prefix.reset();
-      l.sentEndUs = 0;
-      l.tail = r.ack.tail_seq[e];
       l.rest = Point16{r.ack.x[e], r.ack.y[e]};
       l.brake.reset();
       endWithBrake(e, r.ack.now, *l.rest, false);
@@ -1637,8 +1582,8 @@ struct Stream::Planner {
     l.resync = true;
     l.halted = false;
     l.resyncSinceNs = hostNow();
-    l.outbox.clear();
-    l.lost.clear();
+    l.queue.clear();
+    l.repair.forget();
     l.snapshot.reset();
     l.prefix.reset();
     l.rest.reset();
@@ -1655,21 +1600,19 @@ struct Stream::Planner {
       setProfile(Profile(st.profile));
     for (int e = 0; e < 2; e++) {
       LaneCtl &l = lanes[e];
-      l.playing = st.lanes[e].playing_seq;
       l.braking = st.lanes[e].flags & Packet::LANE_BRAKING;
-      if (!l.inFlight) {
-        l.tail = st.lanes[e].tail_seq;
-        l.free = st.lanes[e].free;
-      }
-      if (!l.inFlight)
-        l.rest = Point16{st.lanes[e].x, st.lanes[e].y};
+      const Packet::LaneStatus &status = st.lanes[e];
+      const bool settled = !l.queue.inFlight();
+      l.queue.reported(status.playing_seq, settled ? status.tail_seq : l.queue.tail(), status.free);
+      if (settled)
+        l.rest = Point16{status.x, status.y};
       if (l.brake && l.rest && !l.braking && asked > l.brake->reportedNs) {
         endWithBrake(e, l.brake->t0, *l.rest, l.brake->hold);
         l.brake.reset();
       }
       if (!enabled && !l.resync)
         markResync(e, "controller disabled");
-      else if (!pushed && !l.lost.empty() && !l.inFlight && asked > l.lostSinceNs)
+      else if (!pushed && l.repair.lost() && settled && asked > l.repair.lostSinceNs())
         reconcile(e, st.lanes[e]);
     }
     {
@@ -1686,50 +1629,41 @@ struct Stream::Planner {
       fault("disarm", -1, "controller disarmed itself", st.disarm);
   }
 
-  // The lost packets the controller holds end where its queue ends; the
-  // rest are sent again while they still start ahead of the lead. A lost
-  // head the controller never took goes back to the lane before its splice.
+  // A STATE tells which packets with a lost reply the controller holds.
   void reconcile(int e, const Packet::LaneStatus &st) {
     LaneCtl &l = lanes[e];
-    replied(l.lostSentNs, hostNow());
-    std::vector<Outgoing> lost = std::move(l.lost);
-    l.lost.clear();
-    size_t held = 0;
-    for (size_t i = lost.size(); i-- > 0;) {
-      const Point16 end = lost[i].segments.back().p3();
-      if (lost[i].lastSeq() + 1 == st.tail_seq && end.x == st.x && end.y == st.y) {
-        held = i + 1;
-        break;
-      }
-    }
-    for (size_t i = 0; i < held; i++)
-      s.journal_->record(e, lost[i]);
-    if (held && lost.front().head) {
+    reserve.replied(l.repair.lostSentNs(), hostNow());
+    LaneRepair::Found found = l.repair.reconcile(
+        st.tail_seq, {st.x, st.y},
+        [&](bool headHeld) { return now() + (headHeld ? s.options_.leadUs : leadUs); }, bool(l.snapshot));
+    for (const SegmentPacket &packet : found.held)
+      s.journal_->record(e, packet);
+    if (!found.held.empty() && found.held.front().head) {
       l.snapshot.reset();
       leadUs = s.options_.leadUs;
     }
-    if (held == lost.size())
-      return;
-    const Outgoing &next = lost[held];
-    if (next.firstSeq == st.tail_seq && double(next.tStart) > now() + leadUs) {
-      l.outbox.insert(l.outbox.begin(), std::make_move_iterator(lost.begin() + long(held)),
-                      std::make_move_iterator(lost.end()));
-      return;
-    }
-    if (!held && next.head && l.snapshot) {
-      unwrite(e, next.tStart);
-      restore(e);
-      dropPlanned(e);
-      l.snapshot.reset();
-      l.outbox.clear();
-      rebuildTour();
-      for (int k = 0; k < 2; k++)
-        if (k == e || touring)
-          lanes[k].replan = lanes[k].reapply = true;
-      retrackOnly = false;
-      return;
-    }
-    markResync(e, "lost segments");
+    if (!found.again.empty())
+      l.queue.again(std::move(found.again));
+    if (found.takeBackFrom)
+      takeBack(e, *found.takeBackFrom);
+    if (found.restart)
+      markResync(e, "lost segments");
+  }
+
+  // A head sent from `fromUs` on that the controller did not queue: the lane
+  // goes back before its splice, to plan it again.
+  void takeBack(int e, uint64_t fromUs) {
+    LaneCtl &l = lanes[e];
+    unwrite(e, fromUs);
+    restore(e);
+    dropPlanned(e);
+    l.snapshot.reset();
+    l.queue.clear();
+    rebuildTour();
+    for (int k = 0; k < 2; k++)
+      if (k == e || touring)
+        lanes[k].replan = lanes[k].reapply = true;
+    retrackOnly = false;
   }
 
   void pollState(int64_t host) {
@@ -1791,8 +1725,8 @@ struct Stream::Planner {
         const LaneCtl &l = lanes[rec.lane];
         WARN("Motion underrun on lane %c: planned %.1f ms past it, %zu packets with a lost "
              "reply, %u in flight, service gap %.1f ms, reply wait %.1f ms, reserve %.1f ms",
-             "LR"[rec.lane], (double(l.lane->tail().t_us) - double(f.at)) / 1e3, l.lost.size(),
-             l.inFlight, stallUs / 1e3, replyDelayUs(received) / 1e3, reserveUs() / 1e3);
+             "LR"[rec.lane], (double(l.lane->tail().t_us) - double(f.at)) / 1e3, l.repair.lost(),
+             l.queue.inFlight(), reserve.stallUs() / 1e3, reserve.replyUs(received) / 1e3, reserveUs() / 1e3);
         markResync(rec.lane, "underrun");
         lanes[rec.lane].brake = LaneCtl::Brake{f.at, false, received};
       }
@@ -1814,24 +1748,18 @@ struct Stream::Planner {
   // ---- planning -------------------------------------------------------------
 
   bool anyInFlight() const {
-    return lanes[0].inFlight || lanes[1].inFlight;
+    return lanes[0].queue.inFlight() || lanes[1].queue.inFlight();
   }
 
   bool anyHead() const {
-    return lanes[0].headInFlight || lanes[1].headInFlight;
+    return lanes[0].queue.headInFlight() || lanes[1].queue.headInFlight();
   }
 
   // A tour replans on what its heads would leave: never while a head it
   // would follow is still unsent, or a refusal of that head would restore
   // a lane that already holds it.
   bool tourHeadQueued() const {
-    if (!touring)
-      return false;
-    for (const LaneCtl &l : lanes)
-      for (const Outgoing &out : l.outbox)
-        if (out.head)
-          return true;
-    return false;
+    return touring && (lanes[0].queue.headWaiting() || lanes[1].queue.headWaiting());
   }
 
   void service() {
@@ -1863,7 +1791,7 @@ struct Stream::Planner {
     // overruns its estimate keeps the previous plan flying.
     else if ((lanes[0].replan || lanes[1].replan) && !(binds() && host < bindAtNs) &&
              !anyInFlight() && !tourHeadQueued() &&
-             lanes[0].lost.empty() && lanes[1].lost.empty() && (holding(reserveUs()) || !keepFed())) {
+             !lanes[0].repair.lost() && !lanes[1].repair.lost() && (holding(reserveUs()) || !keepFed())) {
       syncTriggers();
       replan();
     }
@@ -1906,7 +1834,7 @@ struct Stream::Planner {
       if (!l.resync || !active(e))
         continue;
       if (lastStateNs <= l.resyncSinceNs || !state || !enabled || l.braking ||
-          l.playing != l.tail || !l.rest) {
+          l.queue.playing() != l.queue.tail() || !l.rest) {
         stateWanted = true;
         return;
       }
@@ -1950,14 +1878,14 @@ struct Stream::Planner {
         l.offPlan.pop_front();
       l.lane = std::make_unique<Lane>(config(e));
       l.response.reset();
-      l.outbox.clear();
+      l.queue.clear();
       l.prefix.reset();
       l.snapshot.reset();
-      l.lane->reset(*l.rest, t0, l.tail);
-      l.sentEndUs = 0;
+      l.lane->reset(*l.rest, t0, l.queue.tail());
+      l.queue.restarted();
       l.resync = false;
       l.recalibrate = false;
-      l.refusals = 0;
+      l.repair.restarted();
       if (!l.halted)
         count(&Metrics::restarts);
       l.halted = false;
@@ -2523,12 +2451,12 @@ struct Stream::Planner {
   }
 
   void starvedTour(int64_t host) {
-    if (!touring || stallUs * STALL_MARGIN < STALL_MAX_US || host - starvedNs < RESTART_FIRST_NS)
+    if (!touring || !reserve.outlasted() || host - starvedNs < RESTART_FIRST_NS)
       return;
     starvedTours = host - starvedNs < RESTART_CLEAN_NS ? starvedTours + 1 : 1;
     starvedNs = host;
     if (starvedTours >= STARVED_TOURS)
-      cannotMeetLead(stallUs);
+      cannotMeetLead(reserve.stallUs());
   }
 
   // Whether the pending replan only binds track samples into the tour.
@@ -2904,71 +2832,27 @@ struct Stream::Planner {
       l.commandPeak.y = std::max(l.commandPeak.y, cubicPeak(q.y, g.p1y, g.p2y, g.p3y));
       q = g.p3();
     }
-    auto sample = mirror.begin();
-    uint32_t seq = r.first_seq;
-    uint64_t t = r.t_start_us;
-    Point16 p0 = r.p0;
-    for (size_t i = 0; i < r.segments.size(); i += L::SEGMENTS_PER_PACKET) {
-      const size_t last = std::min(r.segments.size(), i + L::SEGMENTS_PER_PACKET);
-      if (head && i == 0)
-        l.replacement++;
-      Outgoing out{seq, t, p0, {r.segments.begin() + i, r.segments.begin() + last},
-                   head && i == 0, t + lead, {}, l.replacement};
-      if (i == 0 && sample != mirror.end())
-        out.mirrorFrom = std::min(out.mirrorFrom, sample->tUs);
-      for (const Segment &g : out.segments) {
-        t += g.duration_us;
-        p0 = g.p3();
-      }
-      const bool final = last == r.segments.size();
-      while (sample != mirror.end() && (final || sample->tUs < t + lead))
-        out.mirror.push_back(*sample++);
-      seq += uint32_t(out.segments.size());
-      l.outbox.push_back(std::move(out));
-    }
+    l.queue.add(r, head, lead, mirror);
   }
 
   void flush() {
     for (int e = 0; e < 2; e++) {
       LaneCtl &l = lanes[e];
-      while (!l.outbox.empty() && !l.resync && l.lost.empty()) {
-        Outgoing &out = l.outbox.front();
-        if (out.head && l.inFlight)
-          break;
-        // The rest of a replacement follows its head without waiting for
-        // the ACK; a refused head takes them down with it.
-        if (l.headInFlight && out.replacement != l.headReplacement)
-          break;
-        if (out.segments.size() > l.free)
-          break;
-        send(e, std::move(out));
-        l.outbox.pop_front();
-      }
+      while (!l.resync && !l.repair.lost() && l.queue.ready())
+        send(e, l.queue.take());
     }
   }
 
-  void send(int e, Outgoing out) {
-    LaneCtl &l = lanes[e];
+  void send(int e, SegmentPacket out) {
     Packet::SegmentsHeader head{};
     head.lane = uint8_t(e);
     head.count = uint8_t(out.segments.size());
     head.first_seq = out.firstSeq;
     head.t_start = out.tStart;
     static_assert(sizeof(Packet::Segment) == sizeof(Segment));
-    l.inFlight++;
-    l.free -= std::min<uint32_t>(l.free, head.count);
-    out.sent = ++l.sends;
-    uint64_t end = out.tStart;
-    for (const Segment &g : out.segments)
-      end += g.duration_us;
-    l.sentEndUs = end;
-    if (out.head) {
-      l.headInFlight = true;
-      l.headReplacement = out.replacement;
-    }
     const int64_t sent = hostNow();
     auto inbox = s.inbox_;
-    auto packet = std::make_shared<Outgoing>(std::move(out));
+    auto packet = std::make_shared<SegmentPacket>(std::move(out));
     s.link_->segments(
         head, reinterpret_cast<const Packet::Segment *>(packet->segments.data()),
         [inbox, e, packet, sent, &host = s.host_](Controller::Result<Packet::SegmentsAck> &&r) {
@@ -2982,84 +2866,55 @@ struct Stream::Planner {
     s.metrics_.segments += head.count;
   }
 
-  void onSegments(int e, const Outgoing &out, const Controller::Result<Packet::SegmentsAck> &r,
+  void onSegments(int e, const SegmentPacket &out, const Controller::Result<Packet::SegmentsAck> &r,
                   int64_t sent, int64_t received) {
     LaneCtl &l = lanes[e];
-    l.inFlight--;
-    if (out.head)
-      l.headInFlight = false;
-    replied(sent, received);
-    if (r.ok() && !out.head && out.replacement == l.retried && out.sent <= l.refusedThrough) {
-      // The controller kept a continuation of a refused head, on the queue
-      // the head would have replaced, where both agree on their timing.
+    const Controller::Response &res = r.response;
+    l.queue.answered(out);
+    reserve.replied(sent, received);
+    const LaneRepair::Reply reply = l.repair.reply(
+        out, res, sent, received, l.resync, l.snapshot && leadUs < MAX_LEAD_US, l.queue.sends());
+    if (r.ok())
       s.clock_.add(sent, received, r.ack.now);
-      markResync(e, "continuation of a refused head");
-      return;
-    }
-    if (r.ok()) {
-      s.clock_.add(sent, received, r.ack.now);
-      if (!l.lost.empty())
-        replied(l.lostSentNs, received);
-      for (const Outgoing &held : l.lost)
+    switch (reply.verdict) {
+    case LaneRepair::Verdict::Taken:
+      if (!reply.held.empty()) {
+        reserve.replied(l.repair.lostSentNs(), received);
+        if (reply.held.front().head)
+          l.snapshot.reset();
+      }
+      for (const SegmentPacket &held : reply.held)
         s.journal_->record(e, held);
-      if (!l.lost.empty() && l.lost.front().head)
-        l.snapshot.reset();
-      l.lost.clear();
-      l.acked = std::max(l.acked, out.sent);
       s.journal_->record(e, out);
-      l.playing = r.ack.playing_seq;
-      l.tail = r.ack.tail_seq;
-      if (!l.inFlight)
-        l.free = r.ack.free;
-      l.refusals = 0;
+      l.queue.reported(r.ack.playing_seq, r.ack.tail_seq, r.ack.free);
       if (out.head) {
         l.snapshot.reset();
         leadUs = s.options_.leadUs;
       }
       return;
-    }
-    if (l.resync || out.replacement == l.retried)
-      return;
-    const Controller::Response &res = r.response;
-    const bool follows = !l.lost.empty() && res.failure == Failure::Rejected &&
-                         res.status == Status::Gap;
-    if (res.failure == Failure::Lost && l.acked > out.sent) {
-      // A later packet continuing it was acknowledged first.
+    case LaneRepair::Verdict::TakenBefore:
       s.journal_->record(e, out, true);
       if (out.head)
         l.snapshot.reset();
       return;
-    }
-    if (res.failure == Failure::Lost || follows) {
-      if (l.lost.empty())
-        l.lostSentNs = sent;
-      l.lost.push_back(out);
-      l.lostSinceNs = received;
+    case LaneRepair::Verdict::Unknown:
       stateWanted = true;
       return;
-    }
-    if (res.failure != Failure::Rejected) {
-      markResync(e, refusal(res));
+    case LaneRepair::Verdict::Moot:
       return;
-    }
-    if (out.head && res.status == Status::Late && l.snapshot && leadUs < MAX_LEAD_US) {
-      unwrite(e, out.tStart);
-      restore(e);
-      dropPlanned(e);
-      l.snapshot.reset();
-      l.outbox.clear();
-      l.retried = out.replacement;
-      l.refusedThrough = l.sends;
-      rebuildTour();
+    case LaneRepair::Verdict::Retry:
+      takeBack(e, out.tStart);
       leadUs = std::min(leadUs * 2, MAX_LEAD_US);
       count(&Metrics::lateRetries);
-      for (int k = 0; k < 2; k++)
-        if (k == e || touring)
-          lanes[k].replan = lanes[k].reapply = true;
-      retrackOnly = false;
       return;
+    case LaneRepair::Verdict::Restart:
+      break;
     }
-    if (++l.refusals > 3)
+    if (reply.orphan)
+      return markResync(e, "continuation of a refused head");
+    if (res.failure != Failure::Rejected)
+      return markResync(e, refusal(res));
+    if (l.repair.hopeless())
       l.program = {};
     if (res.status != Status::Late && res.status != Status::Busy &&
         res.status != Status::Disabled && res.status != Status::Gap)
@@ -3085,10 +2940,10 @@ struct Stream::Planner {
                 : l.resync   ? "restarting"
                 : streaming  ? "streaming"
                              : "idle";
-      m.playingSeq = l.playing;
-      m.tailSeq = l.tail;
-      m.free = l.free;
-      m.inFlight = l.inFlight;
+      m.playingSeq = l.queue.playing();
+      m.tailSeq = l.queue.tail();
+      m.free = l.queue.room();
+      m.inFlight = l.queue.inFlight();
       m.lagUs = lagOf(e);
       m.program = touring ? "tour" : programName(l.applied.kind);
       m.revision = l.revision;
@@ -3101,7 +2956,7 @@ struct Stream::Planner {
     if (s.planningProbed_.exchange(false))
       planning.maxUs = planning.prepareMaxUs = planning.trialMaxUs = 0;
     planning.reserveUs = reserveUs();
-    planning.replyUs = replyDelayUs(hostNow());
+    planning.replyUs = reserve.replyUs(hostNow());
     s.metrics_.planning = planning;
     s.metrics_.streaming =
         s.metrics_.lanes[0].state == "streaming" ||
@@ -3855,7 +3710,7 @@ bool Stream::cycle() {
     item.command(*planner_);
   }
   sleepStall();
-  planner_->paced(hostNow());
+  planner_->reserve.served(hostNow());
   const uint64_t packets = metrics_.segmentPackets;
   planner_->service();
   const int64_t end = hostNow();
