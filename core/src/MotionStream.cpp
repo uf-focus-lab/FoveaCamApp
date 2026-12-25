@@ -9,6 +9,7 @@
 #include "MotionJournal.h"
 #include "MotionRecords.h"
 #include "MotionRepair.h"
+#include "MotionTriggers.h"
 #include "PortPipe.h"
 
 #include <algorithm>
@@ -48,7 +49,6 @@ constexpr uint64_t HEAD_HORIZON_US = 8000, TOUR_HEAD_US = 30'000;
 // A binding, refill included, takes at most this share of the planner
 // thread: samples meanwhile supersede the one pending.
 constexpr double BIND_SHARE = 1.0 / 3;
-constexpr int64_t LATE_REPORT_NS = 250'000'000;
 // The most of a period a program call draws before it is accepted.
 constexpr uint64_t CHECK_SPAN_US = 200'000;
 // The reported mirror starts from rest this long before its first sample,
@@ -62,17 +62,6 @@ constexpr double SHIFT_RESOLUTION_RAD = 2e-5;
 // Longer than the reported mirror's warm-up.
 constexpr uint64_t WRITTEN_KEEP_US = 1'000'000;
 constexpr uint64_t RETIRE_US = 50'000;
-// A trigger the controller took reports its record within its strobe
-// deadline; one silent this long past it lost its record on the wire.
-constexpr uint64_t RECORD_WAIT_US = 1'000'000;
-constexpr uint32_t TRIGGER_FREEZE_US = 1000;
-// A replaced request keeps its triggers opening this soon past the freeze:
-// a chunk still in flight could hold back their withdrawal, or the triggers
-// that take their place.
-constexpr uint32_t HANDOVER_US = 20'000;
-// How far a trigger's open may lie past its window's: triggers sharing an
-// open move on by 1 µs each.
-constexpr uint64_t OPEN_NUDGE_US = 8;
 constexpr int64_t HALT_WAIT_MS = 200;
 // Spacing of the checks of planned motion against a new exposure window.
 constexpr uint64_t WINDOW_STEP_US = 100;
@@ -85,18 +74,11 @@ constexpr int64_t RETRY_CLEAN_NS = 2'000'000'000;
 constexpr uint64_t REST_US = 5000;
 // A flat segment that ends a queue at rest.
 constexpr uint64_t REST_SEGMENT_US = 1000;
-// Spacing a camera with no readout is assumed to frame at: a trigger opening
-// sooner after the camera's previous close is unpaced.
-constexpr uint64_t UNPACED_US = 10'000;
 // The exposure windows kept per eye, and how far from a window a frame's
 // stamp may fall and still be that window's frame (the exposure-matched
 // bricks' rule).
 constexpr size_t POSE_WINDOWS = 64;
 constexpr int64_t POSE_MATCH_NS = 2'000'000;
-
-// How far ahead the triggers of a repeating exposure are scheduled, at least;
-// further where its motion is planned deeper.
-constexpr uint64_t REPEAT_HORIZON_US = 100'000;
 
 // Inputs taking longer than this hold the planner: between them replies
 // are read and the queues, triggers included, topped up.
@@ -121,12 +103,6 @@ void raisePriority() {
   param.sched_priority = sched_get_priority_min(SCHED_FIFO);
   pthread_setschedparam(pthread_self(), SCHED_FIFO, &param);
 #endif
-}
-
-std::string refusal(const Controller::Response &r) {
-  if (r.failure == Failure::Rejected)
-    return Protocol::Names::status(r.status) + (r.reason.empty() ? "" : ": " + r.reason);
-  return r.reason.empty() ? "request failed" : r.reason;
 }
 
 uint8_t camerasOf(uint8_t eyes) {
@@ -327,7 +303,7 @@ struct Stream::Inbox {
 };
 
 // Thread-owned planning state. Nothing here is touched from another thread.
-struct Stream::Planner {
+struct Stream::Planner : TriggerSchedule::Host {
   struct Prefix {
     uint32_t firstSeq;
     uint64_t tStart;
@@ -409,22 +385,6 @@ struct Stream::Planner {
     TrackInput input;
     uint64_t update;
   };
-  // A repeating exposure: slot k opens at anchorUs + k * everyUs.
-  struct Repeat {
-    ExposeRequest request;
-    uint64_t anchorUs = 0;
-    uint32_t nextSlot = 0;
-    // Its first slot opens no earlier.
-    uint64_t fromUs = 0;
-    // Triggers scheduled and not dropped since.
-    uint32_t issued = 0;
-    // Its lanes were on their path at a slot, and have not faulted since.
-    bool started = false;
-    // A trigger of it went to the controller: until then a slot it is too
-    // late for is passed over, and it starts at the next.
-    bool sent = false;
-  };
-
   Stream &s;
   LaneCtl lanes[2];
   // Guard clamps per lane since the stream started: ticks and largest excess, d.
@@ -443,30 +403,12 @@ struct Stream::Planner {
   uint64_t visitGen = 0;
   size_t rotation = 0;
 
-  std::vector<Trigger> triggerPlan;
-  // Skipped visits, reported once the replan can no longer change them.
-  std::vector<Trigger> skips;
-  PerCamera readout{};
-  PerCamera lastClose{};
   // A follow or scan replaced the tour and is not applied yet: a refusal at
   // its splice resumes the tour.
   bool resumable = false;
-  std::deque<Trigger> triggerQueue; // on the controller, IDs from queueBase
-  uint32_t queueBase = 0;
-  bool triggerInFlight = false;
-  // First ID the chunk in flight replaces on the controller, and its
-  // triggers: they open as queued unless its reply refuses them.
-  uint32_t inFlightFirst = 0;
-  std::vector<Trigger> inFlight;
-  std::map<uint32_t, Trigger> fired;
-  // Triggers whose record came before they left the queue.
-  std::set<uint32_t> recordedEarly;
-  uint64_t nextKey = 1;
-  std::map<uint64_t, Repeat> repeats;
-
   Profile profile = Profile::Baseline;
   int64_t grantedNs = 0;
-  uint32_t leadUs;
+  uint32_t spliceLeadUs;
   double planCostUs = 0;
   // Cost of the trials of requests the next replan applies.
   double trialCostUs = 0;
@@ -519,8 +461,6 @@ struct Stream::Planner {
     std::atomic<bool> done{false};
   };
   std::shared_ptr<Recalibration> recalibration;
-  // A truncation from ID 0 is on its way to learn the controller's queue.
-  bool triggerResync = false;
   // A replan that recalibrates a lane brakes it under the old plant and
   // starts the new one: its own, longer, estimate.
   double recalibrateCostUs = RECALIBRATE_COST_US;
@@ -528,20 +468,23 @@ struct Stream::Planner {
   double planningSumUs = 0;
   Reserve reserve;
   ExposureJoiner joiner;
+  TriggerSchedule triggers;
+  PerCamera readout{};
   int64_t restartedNs = 0, restartAtNs = 0, restartBackoffNs = 0;
   // Underruns of a tour whose services lag past the deepest reserve, each
   // within RESTART_CLEAN_NS of the one before.
   int starvedTours = 0, restartsInRow = 0;
   int64_t starvedNs = 0;
-  bool started = false, halting = false, enabled = false;
+  bool started = false, haltInFlight = false, enabled = false;
   bool stateInFlight = false, stateWanted = false;
   int64_t lastStateNs = 0, lastStateSentNs = 0, lastProbeNs = 0;
   std::optional<Packet::State> state;
   bool hostStale = false;
 
   explicit Planner(Stream &stream)
-      : s(stream), leadUs(stream.options_.leadUs), reserve(stream.options_.reserveUs),
-        joiner(*stream.journal_, stream.clock_) {
+      : s(stream), spliceLeadUs(stream.options_.leadUs), reserve(stream.options_.reserveUs),
+        joiner(*stream.journal_, stream.clock_),
+        triggers(*this, stream.options_.leadUs) {
     for (int e = 0; e < 2; e++)
       lanes[e].lane = std::make_unique<Lane>(config(e));
     rebuildTour();
@@ -564,25 +507,12 @@ struct Stream::Planner {
 
   void setReadout(const PerCamera &us) {
     readout = us;
+    triggers.setReadout(us);
     tour->setReadout(us);
-  }
-
-  void pace(Trigger &t) {
-    for (unsigned c = 0; c < CAMERAS; c++) {
-      if (!(t.cameras & (1u << c)) || readout[c])
-        continue;
-      if (lastClose[c] && t.openUs >= lastClose[c] && t.openUs < lastClose[c] + UNPACED_US)
-        t.unpaced = true;
-      lastClose[c] = std::max(lastClose[c], t.openUs + t.pulseUs);
-    }
   }
 
   // Mirror behind command on a constant-velocity path, per d axis.
   Vec2 lagOf(int e) const { return lanes[e].lane->lag(); }
-
-  // How far ahead a trigger is queued. It waits for no plan: a lead raised
-  // for a slow one is not its own.
-  uint32_t triggerLead() const { return s.options_.leadUs; }
 
   uint32_t commandLead() const { return leadOf(calibration, profile); }
 
@@ -712,7 +642,7 @@ struct Stream::Planner {
   // faulted.
   bool drawsOn(int e, double n) const {
     const LaneCtl &l = lanes[e];
-    if (l.resync || double(l.lane->tail().t_us) < n + leadUs)
+    if (l.resync || double(l.lane->tail().t_us) < n + spliceLeadUs)
       return false;
     return !resting(e) || (active(e) && !l.faulted);
   }
@@ -1053,7 +983,7 @@ struct Stream::Planner {
     job->visits = visitsOf(list, 0, repeatTour);
     job->repeat = repeatTour;
     job->now = now();
-    job->lead = leadUs + uint32_t(planCostUs);
+    job->lead = spliceLeadUs + uint32_t(planCostUs);
     pendingVisits = PendingVisits{std::move(list), repeatTour, tourJumps, job};
     s.host_.background([job, &host = s.host_] {
       const int64_t start = host.nowNs();
@@ -1135,61 +1065,28 @@ struct Stream::Planner {
     }
   }
 
-  // The first open of a request issued now.
-  uint64_t firstOpen(const ExposeRequest &r) {
+  // ---- what the trigger schedule asks
+
+  double nowUs() const override { return now(); }
+  int64_t hostNs() const override { return hostNow(); }
+  bool halting() const override { return haltInFlight; }
+  uint32_t leadUs() const override { return spliceLeadUs; }
+  uint32_t commandLeadUs() const override { return commandLead(); }
+  uint64_t plannedUs() const override { return std::max({fillUs(0), fillUs(1)}); }
+
+  uint64_t firstOpenUs(const ExposeRequest &r) override {
     if (r.atNs)
       return uint64_t(std::max(0.0, s.clock_.toController(*r.atNs)));
     const double n = now();
-    uint64_t land = uint64_t(n) + leadUs;
+    uint64_t land = uint64_t(n) + spliceLeadUs;
     for (int e = 0; e < 2; e++)
       if (eyesOf(r.cameras) & (1 << e))
-        land = std::max(land, lanes[e].lane->landing(n + leadUs) + commandLead());
+        land = std::max(land, lanes[e].lane->landing(n + spliceLeadUs) + commandLead());
     return land + r.afterSettleUs;
   }
 
-  void expose(const ExposeRequest &r, uint64_t requestId) {
-    if (r.everyUs) {
-      Repeat repeat{r};
-      // The lanes were on their path for another such request already.
-      repeat.started = r.throughTransfers &&
-                       std::any_of(repeats.begin(), repeats.end(), [&](const auto &other) {
-                         return other.second.started && other.second.request.cameras == r.cameras;
-                       });
-      for (const uint64_t replaced : r.replaces)
-        cancelExposure(replaced, HANDOVER_US);
-      // Triggers kept from replaced requests still fire.
-      for (const Trigger &t : triggerPlan)
-        if ((t.cameras & r.cameras) && !repeats.count(t.requestId))
-          repeat.fromUs = std::max(repeat.fromUs, t.openUs + t.pulseUs + readoutOf(t.cameras & r.cameras));
-      repeats[requestId] = std::move(repeat);
-      return;
-    }
-    Trigger t;
-    t.key = nextKey++;
-    t.cameras = r.cameras;
-    t.pulseUs = r.pulseUs;
-    t.requestId = requestId;
-    t.slot = r.slot;
-    t.program = r.program;
-    t.openUs = firstOpen(r);
-    schedule(std::move(t));
-  }
-
-  // Queues `t` unless it overlaps another trigger of its cameras or opens
-  // too soon, which is reported in its exposure record.
-  bool schedule(Trigger t) {
-    stamp(t);
-    for (const Trigger &other : triggerPlan)
-      if ((other.cameras & t.cameras) &&
-          t.openUs < other.openUs + other.pulseUs + readoutOf(other.cameras & t.cameras) &&
-          other.openUs < t.openUs + t.pulseUs + readoutOf(other.cameras & t.cameras)) {
-        failLocally(t, Status::Overlap);
-        return false;
-      }
-    if (t.openUs < uint64_t(now()) + triggerLead()) {
-      failLocally(t, Status::Late);
-      return false;
-    }
+  // Motion already planned that breaks the window is planned again.
+  void hold(const Trigger &t) override {
     const Window command = commandWindow(t.openUs, t.pulseUs);
     for (int e = 0; e < 2; e++)
       if (eyesOf(t.cameras) & (1 << e)) {
@@ -1199,16 +1096,43 @@ struct Stream::Planner {
           retrackOnly = false;
         }
       }
-    insertTrigger(std::move(t));
-    return true;
   }
 
-  uint64_t readoutOf(uint8_t cameras) const {
-    uint64_t us = 0;
-    for (unsigned c = 0; c < CAMERAS; c++)
-      if (cameras & (1u << c))
-        us = std::max(us, readout[c]);
-    return us;
+  void stamp(Trigger &t) const override {
+    t.calibrationId = calibration.id;
+    t.commandLeadUs = commandLead();
+    t.profile = profile;
+    for (int e = 0; e < 2; e++)
+      t.lag[e] = lagOf(e);
+  }
+
+  void send(uint32_t firstId, const std::vector<Trigger> &chunk, bool resent) override {
+    Packet::TriggersHeader head{};
+    head.count = uint8_t(chunk.size());
+    head.first_id = firstId;
+    const int64_t sent = hostNow();
+    auto inbox = s.inbox_;
+    auto payload = std::make_shared<std::vector<Packet::Trigger>>();
+    for (const Trigger &t : chunk)
+      payload->push_back({t.openUs, t.pulseUs, t.cameras});
+    auto entries = std::make_shared<std::vector<Trigger>>(chunk);
+    s.link_->triggers(head, payload->data(),
+                      [inbox, payload, entries, firstId, sent, resent, &host = s.host_](
+                          Controller::Result<Packet::TriggersAck> &&r) {
+                        const int64_t received = host.nowNs();
+                        inbox->post([r = std::move(r), entries, firstId, sent, resent, received](Planner &p) {
+                          if (r.ok())
+                            p.s.clock_.add(sent, received, r.ack.now);
+                          p.triggers.replied(firstId, *entries, r.response, r.ack.tail_id, resent);
+                        });
+                      });
+    count(&Metrics::triggerPackets);
+  }
+
+  void report(FaultRecord rec) override {
+    rec.atNs = hostNow();
+    rec.atUs = s.clock_.valid() ? uint64_t(std::max(0.0, now())) : 0;
+    publish(rec);
   }
 
   // Whether every lane of `cameras` has landed `settleUs` before the window
@@ -1216,7 +1140,7 @@ struct Stream::Planner {
   // does not reach its opening yet. A tour plans further moves behind its
   // tail: its plan reaches the close. `through` asks only for lanes that fly.
   std::optional<bool> onPath(uint8_t cameras, uint64_t open, uint32_t pulse, uint32_t settleUs,
-                             bool through) {
+                             bool through) override {
     const Window w = commandWindow(open, pulse);
     for (int e = 0; e < 2; e++) {
       if (!(eyesOf(cameras) & (1 << e)))
@@ -1241,90 +1165,8 @@ struct Stream::Planner {
   }
 
   void scheduleRepeats(double n) {
-    if (!s.clock_.valid())
-      return;
-    // As far as the motion they fire on is planned: a stall that motion
-    // outlasts drops no slot.
-    const uint64_t horizon = std::max({REPEAT_HORIZON_US, fillUs(0), fillUs(1)});
-    for (auto it = repeats.begin(); it != repeats.end();) {
-      const uint64_t id = it->first;
-      Repeat &r = it->second;
-      const ExposeRequest &q = r.request;
-      if (!r.anchorUs)
-        r.anchorUs = firstOpen(q) + (q.atNs ? 0 : TRIGGER_FREEZE_US);
-      while (!q.count || r.issued < q.count) {
-        const uint64_t open = r.anchorUs + uint64_t(r.nextSlot) * q.everyUs;
-        if (double(open) >= n + horizon)
-          break;
-        if (double(open) < now() + triggerLead() || open < r.fromUs) {
-          r.nextSlot++;
-          continue;
-        }
-        if (!q.always) {
-          const std::optional<bool> ok = onPath(q.cameras, open, q.pulseUs, q.afterSettleUs, r.started);
-          if (!ok)
-            break;
-          r.started = *ok && q.throughTransfers;
-          if (!*ok) {
-            r.nextSlot++;
-            continue;
-          }
-        }
-        Trigger t;
-        t.key = nextKey++;
-        t.cameras = q.cameras;
-        t.pulseUs = q.pulseUs;
-        t.requestId = id;
-        t.occurrence = r.nextSlot++;
-        t.slot = q.slot;
-        t.program = q.program;
-        t.openUs = open;
-        t.onPath = !q.always;
-        t.through = r.started;
-        t.settleUs = q.afterSettleUs;
-        if (schedule(std::move(t)))
-          r.issued++;
-      }
-      const bool pending = std::any_of(triggerPlan.begin(), triggerPlan.end(),
-                                       [&](const Trigger &t) { return t.requestId == id; });
-      it = q.count && r.issued >= q.count && !pending ? repeats.erase(it) : std::next(it);
-    }
-  }
-
-  // Drops repeating triggers not yet frozen that a new plan takes off path;
-  // their requests schedule further slots in their place.
-  void pruneOffPath() {
-    const double cut = now() + leadUs + TRIGGER_FREEZE_US;
-    for (auto it = triggerPlan.begin(); it != triggerPlan.end();) {
-      if (!it->onPath || double(it->openUs) < cut ||
-          onPath(it->cameras, it->openUs, it->pulseUs, it->settleUs, it->through).value_or(true)) {
-        ++it;
-        continue;
-      }
-      if (auto r = repeats.find(it->requestId); r != repeats.end() && r->second.issued)
-        r->second.issued--;
-      it = triggerPlan.erase(it);
-    }
-  }
-
-  // Drops the triggers of `cameras` (or of request `requestId`) that are
-  // not frozen on the controller yet, `keptUs` past the freeze.
-  template <class Match> void dropTriggers(Match match, bool report, uint32_t keptUs = 0) {
-    const double cut = now() + leadUs + TRIGGER_FREEZE_US + keptUs;
-    for (auto it = triggerPlan.begin(); it != triggerPlan.end();) {
-      if (double(it->openUs) < cut || !match(*it)) {
-        ++it;
-        continue;
-      }
-      if (report)
-        failLocally(*it, Status::Cancelled);
-      it = triggerPlan.erase(it);
-    }
-  }
-
-  void cancelExposure(uint64_t requestId, uint32_t keptUs = 0) {
-    repeats.erase(requestId);
-    dropTriggers([&](const Trigger &t) { return t.requestId == requestId; }, false, keptUs);
+    if (s.clock_.valid())
+      triggers.scheduleRepeats(n);
   }
 
   // Whether motion already planned breaks a new exposure window: a tracked
@@ -1356,41 +1198,21 @@ struct Stream::Planner {
     return false;
   }
 
-  void stamp(Trigger &t) const {
-    t.calibrationId = calibration.id;
-    t.commandLeadUs = commandLead();
-    t.profile = profile;
-    for (int e = 0; e < 2; e++)
-      t.lag[e] = lagOf(e);
-  }
-
-  void insertTrigger(Trigger t) {
-    pace(t);
-    auto it = std::upper_bound(triggerPlan.begin(), triggerPlan.end(), t.openUs,
-                               [](uint64_t open, const Trigger &x) { return open < x.openUs; });
-    if (it != triggerPlan.begin() && std::prev(it)->openUs >= t.openUs)
-      t.openUs = std::prev(it)->openUs + 1;
-    it = triggerPlan.insert(it, std::move(t));
-    for (++it; it != triggerPlan.end() && it->openUs <= std::prev(it)->openUs; ++it)
-      it->openUs = std::prev(it)->openUs + 1;
-  }
-
   void halt() {
     dropVisits();
     endTour(0);
     resumable = false;
-    skips.clear();
     for (auto &l : lanes) {
       l.program = {};
       l.retracks.clear();
       clearFault(l);
       l.replan = l.reapply = false;
     }
-    repeats.clear();
+    triggers.drop();
     sendHalt();
   }
 
-  // A tour moves both lanes together, so halting one ends it.
+  // A tour moves both lanes together, so haltInFlight one ends it.
   void haltLane(int e) {
     endTour(0);
     resumable = false;
@@ -1400,10 +1222,7 @@ struct Stream::Planner {
     clearFault(l);
     l.replan = l.reapply = true;
     retrackOnly = false;
-    const uint8_t camera = camerasOf(uint8_t(1 << e));
-    for (auto it = repeats.begin(); it != repeats.end();)
-      it = it->second.request.cameras & camera ? repeats.erase(it) : std::next(it);
-    dropTriggers([&](const Trigger &t) { return (t.cameras & camera) != 0; }, true);
+    triggers.cancelCamera(camerasOf(uint8_t(1 << e)));
   }
 
   void hold(uint8_t eyes) {
@@ -1462,7 +1281,7 @@ struct Stream::Planner {
   }
 
   void sendHalt() {
-    halting = true;
+    haltInFlight = true;
     const int64_t sent = hostNow();
     auto inbox = s.inbox_;
     s.link_->halt([inbox, sent, &host = s.host_](Controller::Result<Packet::HaltAck> &&r) {
@@ -1476,7 +1295,7 @@ struct Stream::Planner {
   void onHalt(const Controller::Result<Packet::HaltAck> &r, int64_t sent, int64_t received) {
     if (!r.ok() && r.response.failure == Failure::Lost)
       return sendHalt();
-    halting = false;
+    haltInFlight = false;
     if (!r.ok()) {
       fault("halt", -1, refusal(r.response));
       if (!started)
@@ -1485,15 +1304,7 @@ struct Stream::Planner {
     }
     s.clock_.add(sent, received, r.ack.now);
     started = true;
-    for (const Trigger &t : triggerPlan)
-      if (std::none_of(triggerQueue.begin(), triggerQueue.end(),
-                       [&](const Trigger &q) { return q.key == t.key; }))
-        failLocally(t, Status::Cancelled);
-    for (size_t i = 0; i < triggerQueue.size(); i++)
-      retire(queueBase + uint32_t(i), triggerQueue[i]);
-    triggerPlan.clear();
-    triggerQueue.clear();
-    queueBase = r.ack.tail_id;
+    triggers.halted(r.ack.tail_id);
     for (int e = 0; e < 2; e++) {
       LaneCtl &l = lanes[e];
       l.queue.halted(r.ack.tail_seq[e]);
@@ -1517,7 +1328,7 @@ struct Stream::Planner {
       if (s.clock_.valid()) {
         const uint64_t n = uint64_t(std::max(0.0, now()));
         joiner.offPlan(e, n);
-        withdrawVisits(camerasOf(uint8_t(1 << e)), n);
+        triggers.withdrawVisits(camerasOf(uint8_t(1 << e)), n);
       }
     }
     l.resync = true;
@@ -1576,12 +1387,12 @@ struct Stream::Planner {
     reserve.replied(l.repair.lostSentNs(), hostNow());
     LaneRepair::Found found = l.repair.reconcile(
         st.tail_seq, {st.x, st.y},
-        [&](bool headHeld) { return now() + (headHeld ? s.options_.leadUs : leadUs); }, bool(l.snapshot));
+        [&](bool headHeld) { return now() + (headHeld ? s.options_.leadUs : spliceLeadUs); }, bool(l.snapshot));
     for (const SegmentPacket &packet : found.held)
       s.journal_->record(e, packet);
     if (!found.held.empty() && found.held.front().head) {
       l.snapshot.reset();
-      leadUs = s.options_.leadUs;
+      spliceLeadUs = s.options_.leadUs;
     }
     if (!found.again.empty())
       l.queue.again(std::move(found.again));
@@ -1709,7 +1520,7 @@ struct Stream::Planner {
       return;
     hostGate(host);
     pollState(host);
-    if (halting || hostStale)
+    if (haltInFlight || hostStale)
       return;
     const double n = now();
     for (int e = 0; e < 2; e++) {
@@ -1718,10 +1529,9 @@ struct Stream::Planner {
         l.lane->retire(uint64_t(n) - RETIRE_US);
     }
     joiner.forget(uint64_t(n));
-    retireTriggers(n);
-    if (late.count && host - late.sinceNs > LATE_REPORT_NS)
-      reportLate();
-    reportSkips(n);
+    triggers.retire(n);
+    triggers.reportLateOnes(host);
+    triggers.reportSkips(n);
     retryFaulted(host);
     scheduleRepeats(n);
     const bool resyncing = (lanes[0].resync && active(0)) || (lanes[1].resync && active(1));
@@ -1732,14 +1542,14 @@ struct Stream::Planner {
     else if ((lanes[0].replan || lanes[1].replan) && !(binds() && host < bindAtNs) &&
              !anyInFlight() && !tourHeadQueued() &&
              !lanes[0].repair.lost() && !lanes[1].repair.lost() && (holding(reserveUs()) || !keepFed())) {
-      syncTriggers();
+      triggers.sync();
       replan();
     }
     else if ((!lanes[0].replan && !lanes[1].replan) || retrackOnly)
       topUp();
-    pruneOffPath();
+    triggers.pruneOffPath();
     flush();
-    syncTriggers();
+    triggers.sync();
     timeDue();
     foundShapes();
     triedVisits();
@@ -1767,7 +1577,7 @@ struct Stream::Planner {
   }
 
   void restart(int64_t host) {
-    if (anyInFlight() || triggerInFlight)
+    if (anyInFlight() || triggers.sending())
       return;
     for (int e = 0; e < 2; e++) {
       const LaneCtl &l = lanes[e];
@@ -1811,7 +1621,7 @@ struct Stream::Planner {
       LaneCtl &l = lanes[e];
       if (!l.resync || !active(e))
         continue;
-      const uint64_t t0 = uint64_t(std::ceil(n)) + leadUs;
+      const uint64_t t0 = uint64_t(std::ceil(n)) + spliceLeadUs;
       joiner.resumes(e, t0);
       l.lane = std::make_unique<Lane>(config(e));
       l.response.reset();
@@ -1904,7 +1714,7 @@ struct Stream::Planner {
       Lane lane(*l.lane);
       lane.setScanTurns(true);
       uint64_t at = 0;
-      if (lane.splice(uint64_t(n), leadUs + uint32_t(planCostUs), at) != Fault::None)
+      if (lane.splice(uint64_t(n), spliceLeadUs + uint32_t(planCostUs), at) != Fault::None)
         continue;
       Fault f = Fault::None;
       const Reference ref = preparedOf(p, lane, f);
@@ -2037,9 +1847,7 @@ struct Stream::Planner {
     for (const Window &w : l.lane->windows())
       if (w.open_us < at && w.close_us > at)
         at = w.close_us;
-    for (const Trigger &t : triggerPlan)
-      if (t.origin == ExposureRecord::Origin::Visit && (eyesOf(t.cameras) & (1 << e)))
-        at = std::max(at, commandWindow(t.openUs, t.pulseUs).close_us);
+    at = std::max(at, triggers.visitsCloseUs(camerasOf(uint8_t(1 << e))));
     Fault f = l.preparedFault;
     Reference ref = l.prepared ? *l.prepared : referenceOf(l.program);
     l.prepared.reset();
@@ -2089,7 +1897,7 @@ struct Stream::Planner {
 
   // Puts back the tour a refused replacement would have ended: both lanes
   // as before the splice, its triggers, and a restart on the next replan.
-  void resumeTour(std::vector<Trigger> plan, std::vector<Trigger> skipped) {
+  void resumeTour(TriggerSchedule::Plan plan) {
     for (int e = 0; e < 2; e++) {
       LaneCtl &l = lanes[e];
       if (l.snapshot)
@@ -2097,8 +1905,7 @@ struct Stream::Planner {
       l.program = l.applied = {};
       l.requested = false;
     }
-    triggerPlan = std::move(plan);
-    skips = std::move(skipped);
+    triggers.restore(std::move(plan));
     touring = true;
   }
 
@@ -2116,25 +1923,11 @@ struct Stream::Planner {
     l.recalibrated = false;
   }
 
-  // Withdraws lane `e`'s visit triggers planned on the path its restore
-  // dropped; one the controller may fire already flies off the lane's plan.
+  // Withdraws lane `e`'s visits planned on the path its restore dropped; one
+  // the controller may fire already flies off the lane's plan.
   void dropPlanned(int e) {
-    LaneCtl &l = lanes[e];
-    const uint8_t cameras = camerasOf(uint8_t(1 << e));
-    const uint64_t frozen = uint64_t(std::max(0.0, now())) + leadUs + TRIGGER_FREEZE_US;
-    for (std::vector<Trigger> *list : {&triggerPlan, &skips})
-      list->erase(std::remove_if(list->begin(), list->end(),
-                                 [&](const Trigger &t) {
-                                   if (t.origin != ExposureRecord::Origin::Visit ||
-                                       !(t.cameras & cameras) || t.key < l.snapshotKey)
-                                     return false;
-                                   if (!t.skipped && sent(t) && t.openUs < frozen) {
-                                     joiner.offPlan(e, t.openUs, t.openUs + t.pulseUs);
-                                     return false;
-                                   }
-                                   return true;
-                                 }),
-                  list->end());
+    for (const auto &span : triggers.takeBack(camerasOf(uint8_t(1 << e)), lanes[e].snapshotKey))
+      joiner.offPlan(e, span.fromUs, span.untilUs);
   }
 
   // The old lane brakes at `at` and rests at least `bridgeUs` on: the queue
@@ -2247,68 +2040,6 @@ struct Stream::Planner {
     return out;
   }
 
-  // Drops visit triggers opening on the path replanned from `at`, but not
-  // those the controller may fire before it hears; returns the visit index of the last
-  // kept trigger of the current tour.
-  // Drops visit triggers opening on the path replanned from `at`, but not
-  // those the controller may fire before it hears; returns the visit index of the last
-  // kept trigger of the current tour.
-  // Whether `t` is on the controller's queue already: a sync may freeze
-  // it before it could be withdrawn.
-  bool sent(const Trigger &t) const {
-    return std::any_of(triggerQueue.begin(), triggerQueue.end(),
-                       [&](const Trigger &q) { return q.key == t.key; });
-  }
-
-  // A lane off its plan takes no tour exposure it can still withdraw.
-  void withdrawVisits(uint8_t cameras, uint64_t n) {
-    const uint64_t frozen = n + leadUs + TRIGGER_FREEZE_US;
-    const auto sent = [&](const Trigger &t) {
-      return std::any_of(triggerQueue.begin(), triggerQueue.end(),
-                         [&](const Trigger &q) { return q.key == t.key; });
-    };
-    for (std::vector<Trigger> *list : {&triggerPlan, &skips})
-      list->erase(std::remove_if(list->begin(), list->end(),
-                                 [&](const Trigger &t) {
-                                   return t.origin == ExposureRecord::Origin::Visit &&
-                                          (t.cameras & cameras) &&
-                                          t.openUs >= (sent(t) ? frozen : n);
-                                 }),
-                  list->end());
-  }
-
-  std::optional<size_t> dropVisitTriggers(uint64_t at) {
-    reportLate();
-    triggerReplacements++;
-    const uint64_t cut = at + commandLead();
-    // A trigger on the controller's queue is withdrawn by a sync that lands
-    // up to a lead after the replan: one that may fire before stays.
-    const uint64_t sentCut = std::max<uint64_t>(cut, at + leadUs + TRIGGER_FREEZE_US);
-    const auto sent = [&](const Trigger &t) {
-      return std::any_of(triggerQueue.begin(), triggerQueue.end(),
-                         [&](const Trigger &q) { return q.key == t.key; });
-    };
-    std::optional<size_t> last;
-    uint64_t lastOpen = 0;
-    const auto keep = [&](std::vector<Trigger> &list) {
-      std::vector<Trigger> kept;
-      for (Trigger &t : list) {
-        const bool tourOwned = t.origin == ExposureRecord::Origin::Visit;
-        if (tourOwned && t.openUs >= (sent(t) ? sentCut : cut))
-          continue;
-        if (tourOwned && t.visitGen == visitGen && (!last || t.openUs >= lastOpen)) {
-          last = t.visitIndex;
-          lastOpen = t.openUs;
-        }
-        kept.push_back(std::move(t));
-      }
-      list = std::move(kept);
-    };
-    keep(triggerPlan);
-    keep(skips);
-    return last;
-  }
-
   // Each lane's pending track samples from its splice on, in its planned
   // pieces and, touring, in the visits the tour plans next.
   void bindTracks(const bool (&affected)[2], const uint64_t (&at)[2]) {
@@ -2327,13 +2058,10 @@ struct Stream::Planner {
   }
 
   void restartTour(uint64_t at) {
-    const std::optional<size_t> last = dropVisitTriggers(at);
+    const std::optional<size_t> last = triggers.replanned(at, visitGen);
     // The tour restarts behind every window it keeps opening from the
     // splice on; one open across it holds its eyes until it closes.
-    const uint64_t splice = at;
-    for (const Trigger &t : triggerPlan)
-      if (t.origin == ExposureRecord::Origin::Visit && t.openUs >= splice)
-        at = std::max(at, t.openUs + t.pulseUs);
+    at = std::max(at, triggers.visitsCloseUs(CAMERA_L | CAMERA_C | CAMERA_R, at));
     if (last && !visitTable.empty())
       rotation = repeat ? (*last + 1) % visitTable.size() : *last + 1;
     for (int e = 0; e < 2; e++)
@@ -2360,7 +2088,7 @@ struct Stream::Planner {
   // after they start: it is planned again from the lanes as they were,
   // with a longer lead, without the controller refusing it.
   bool missedHead(const bool (&affected)[2], const uint64_t (&at)[2]) const {
-    const double arrives = now() + leadUs;
+    const double arrives = now() + spliceLeadUs;
     for (int e = 0; e < 2; e++)
       if (affected[e] && lanes[e].snapshot && double(at[e]) < arrives)
         return true;
@@ -2373,7 +2101,7 @@ struct Stream::Planner {
   void cannotMeetLead(double costUs) {
     fault("lead", -1, "planning outlasts the lead and reserve", int32_t(costUs));
     endTour(0);
-    leadUs = s.options_.leadUs;
+    spliceLeadUs = s.options_.leadUs;
     starvedTours = 0;
   }
 
@@ -2406,7 +2134,7 @@ struct Stream::Planner {
     const bool recalibrating = lanes[0].recalibrate || lanes[1].recalibrate;
     const bool binding = binds();
     const uint32_t lead =
-        leadUs + uint32_t(binding ? std::max(bindCostUs, trialCostUs)
+        spliceLeadUs + uint32_t(binding ? std::max(bindCostUs, trialCostUs)
                                   : std::max({recalibrating ? recalibrateCostUs : planCostUs,
                                               trialCostUs, touring ? tourCostUs : 0.0}));
     // A lane resyncing is planned again by its restart; a calibration it
@@ -2431,10 +2159,10 @@ struct Stream::Planner {
     bool drawn = false;
     for (int e = 0; e < 2; e++) {
       LaneCtl &l = lanes[e];
-      const uint64_t past = uint64_t(n) + lead + leadUs + l.lane->config().fit.max_us;
+      const uint64_t past = uint64_t(n) + lead + spliceLeadUs + l.lane->config().fit.max_us;
       const Tail &tail = l.lane->tail();
       if (affected[e] && !l.resync && tail.t_us < past &&
-          (tail.join.moving() || double(tail.t_us) > n + leadUs)) {
+          (tail.join.moving() || double(tail.t_us) > n + spliceLeadUs)) {
         l.lane->extend(past);
         enqueue(e, l.lane->take(), false);
         drawn = true;
@@ -2442,14 +2170,14 @@ struct Stream::Planner {
     }
     if (drawn)
       flush();
-    const uint32_t spliceLead = drawn ? lead + leadUs : lead;
+    const uint32_t spliceLead = drawn ? lead + spliceLeadUs : lead;
     for (int e = 0; e < 2; e++) {
       if (!affected[e])
         continue;
       LaneCtl &l = lanes[e];
       l.snapshot = std::make_unique<Lane>(*l.lane);
       l.recalibrated = false;
-      l.snapshotKey = nextKey;
+      l.snapshotKey = triggers.nextKey();
       if (l.lane->splice(uint64_t(n), spliceLead, at[e]) != Fault::None) {
         markResync(e, "splice behind playback");
         affected[e] = false;
@@ -2460,7 +2188,7 @@ struct Stream::Planner {
     bool recalibrated[2] = {false, false};
     for (int e = 0; e < 2; e++)
       if (affected[e] && lanes[e].recalibrate) {
-        recalibrate(e, at[e], lead + leadUs + lanes[e].lane->config().fit.max_us);
+        recalibrate(e, at[e], lead + spliceLeadUs + lanes[e].lane->config().fit.max_us);
         rebuildTour();
         at[e] = lanes[e].lane->tail().t_us;
         recalibrated[e] = true;
@@ -2479,11 +2207,10 @@ struct Stream::Planner {
     } else {
       const bool resuming = resumable && affected[0] && affected[1];
       resumable = false;
-      std::vector<Trigger> plan = resuming ? triggerPlan : std::vector<Trigger>{};
-      std::vector<Trigger> skipped = resuming ? skips : std::vector<Trigger>{};
+      TriggerSchedule::Plan plan = resuming ? triggers.plan() : TriggerSchedule::Plan{};
       if (affected[0] || affected[1])
-        dropVisitTriggers(affected[0] && affected[1] ? std::min(at[0], at[1])
-                                                     : at[affected[0] ? 0 : 1]);
+        triggers.replanned(affected[0] && affected[1] ? std::min(at[0], at[1]) : at[affected[0] ? 0 : 1],
+                           visitGen);
       bool refused = false;
       for (int e = 0; e < 2; e++)
         if (affected[e] && lanes[e].reapply && !apply(e, at[e])) {
@@ -2494,7 +2221,7 @@ struct Stream::Planner {
         if (again[e])
           restore(e);
       if (refused && resuming) {
-        resumeTour(std::move(plan), std::move(skipped));
+        resumeTour(std::move(plan));
         resumed = true;
       } else {
         bindTracks(affected, at);
@@ -2503,7 +2230,7 @@ struct Stream::Planner {
     // A tour's head holds past the first plans of its visits, which take
     // longer than a head horizon: what follows it is quick to plan.
     extend(n, std::max(at[0], at[1]) + (touring && !binding ? TOUR_HEAD_US : HEAD_HORIZON_US));
-    if (missedHead(affected, heads) && (touring || leadUs < MAX_LEAD_US)) {
+    if (missedHead(affected, heads) && (touring || spliceLeadUs < MAX_LEAD_US)) {
       for (int e = 0; e < 2; e++)
         if (affected[e] && lanes[e].snapshot) {
           restore(e);
@@ -2514,14 +2241,14 @@ struct Stream::Planner {
         tour = std::move(tourBefore);
       else
         rebuildTour();
-      if (leadUs >= MAX_LEAD_US)
+      if (spliceLeadUs >= MAX_LEAD_US)
         return cannotMeetLead(elapsedUs(stamped));
       double &costUs = binding         ? bindCostUs
                        : touring       ? tourCostUs
                        : recalibrating ? recalibrateCostUs
                                        : planCostUs;
       costUs = std::max(elapsedUs(stamped) * 1.5, costUs);
-      leadUs = std::min(leadUs * 2, MAX_LEAD_US);
+      spliceLeadUs = std::min(spliceLeadUs * 2, MAX_LEAD_US);
       count(&Metrics::lateRetries);
       for (auto &l : lanes)
         l.replan = l.reapply = true;
@@ -2560,7 +2287,7 @@ struct Stream::Planner {
     planningSumUs += cost;
     planning.meanUs = planningSumUs / double(planning.count);
     planning.prepareMaxUs = std::max(planning.prepareMaxUs, prepareUs);
-    planning.leadUs = leadUs + planCostUs;
+    planning.leadUs = spliceLeadUs + planCostUs;
     count(&Metrics::replans);
     refill(n);
     if (binding)
@@ -2665,10 +2392,10 @@ struct Stream::Planner {
   // Whether it sent the queues on. Repeating triggers go on with the motion
   // they fire on.
   bool keepFed() {
-    if (!started || halting || hostStale)
+    if (!started || haltInFlight || hostStale)
       return false;
     scheduleRepeats(now());
-    syncTriggers();
+    triggers.sync();
     if (!topUp())
       return false;
     flush();
@@ -2800,7 +2527,7 @@ struct Stream::Planner {
     l.queue.answered(out);
     reserve.replied(sent, received);
     const LaneRepair::Reply reply = l.repair.reply(
-        out, res, sent, received, l.resync, l.snapshot && leadUs < MAX_LEAD_US, l.queue.sends());
+        out, res, sent, received, l.resync, l.snapshot && spliceLeadUs < MAX_LEAD_US, l.queue.sends());
     if (r.ok())
       s.clock_.add(sent, received, r.ack.now);
     switch (reply.verdict) {
@@ -2816,7 +2543,7 @@ struct Stream::Planner {
       l.queue.reported(r.ack.playing_seq, r.ack.tail_seq, r.ack.free);
       if (out.head) {
         l.snapshot.reset();
-        leadUs = s.options_.leadUs;
+        spliceLeadUs = s.options_.leadUs;
       }
       return;
     case LaneRepair::Verdict::TakenBefore:
@@ -2831,7 +2558,7 @@ struct Stream::Planner {
       return;
     case LaneRepair::Verdict::Retry:
       takeBack(e, out.tStart);
-      leadUs = std::min(leadUs * 2, MAX_LEAD_US);
+      spliceLeadUs = std::min(spliceLeadUs * 2, MAX_LEAD_US);
       count(&Metrics::lateRetries);
       return;
     case LaneRepair::Verdict::Restart:
@@ -2847,7 +2574,7 @@ struct Stream::Planner {
         res.status != Status::Disabled && res.status != Status::Gap)
       fault("refused", e, refusal(res), int32_t(res.status), out.firstSeq);
     markResync(e, refusal(res));
-    if (touring && out.head && res.status == Status::Late && leadUs >= MAX_LEAD_US)
+    if (touring && out.head && res.status == Status::Late && spliceLeadUs >= MAX_LEAD_US)
       cannotMeetLead(planning.lastUs);
   }
 
@@ -2888,8 +2615,8 @@ struct Stream::Planner {
     s.metrics_.streaming =
         s.metrics_.lanes[0].state == "streaming" ||
         s.metrics_.lanes[1].state == "streaming";
-    s.metrics_.triggersQueued = uint32_t(triggerQueue.size());
-    s.metrics_.repeats = uint32_t(repeats.size());
+    s.metrics_.triggersQueued = uint32_t(triggers.queueSize());
+    s.metrics_.repeats = uint32_t(triggers.repeatCount());
   }
 
   // ---- triggers -------------------------------------------------------------
@@ -2926,350 +2653,17 @@ struct Stream::Planner {
         t.ref[e] = ref;
         t.update[e] = updateOf(v.aim);
       }
-    if (t.skipped) {
-      t.key = nextKey++;
-      skips.push_back(std::move(t));
-      return;
-    }
-    // One trigger per pulse length, the longest first: open times strictly
-    // increase on the controller.
-    uint8_t left = x.cameras;
-    while (left) {
-      uint32_t pulse = 0;
-      for (unsigned c = 0; c < CAMERAS; c++)
-        if (left & (1u << c))
-          pulse = std::max(pulse, x.pulse_us[c]);
-      uint8_t group = 0;
-      for (unsigned c = 0; c < CAMERAS; c++)
-        if ((left & (1u << c)) && x.pulse_us[c] == pulse)
-          group |= uint8_t(1u << c);
-      left &= uint8_t(~group);
-      if (!pulse)
-        continue;
-      Trigger g = t;
-      g.key = nextKey++;
-      g.cameras = group;
-      g.pulseUs = pulse;
-      insertTrigger(std::move(g));
-    }
-  }
-
-  void reportSkips(double n) {
-    for (auto it = skips.begin(); it != skips.end();) {
-      if (double(it->openUs) >= n + leadUs) {
-        ++it;
-        continue;
-      }
-      Packet::Exposure x{};
-      x.cameras = it->cameras;
-      x.status = uint8_t(Status::Cancelled);
-      publishExposure(*it, x, ExposureJoiner::Source::Host);
-      it = skips.erase(it);
-    }
-  }
-
-  // What opened is retired from the queue, but not where the chunk in
-  // flight may have replaced it, nor a trigger it carries: that waits for
-  // its reply.
-  void retire(uint32_t id, Trigger t) {
-    t.recorded = recordedEarly.erase(id) > 0;
-    fired[id] = std::move(t);
-  }
-
-  // Whether `t` is a slot its repeating request may pass over, not started yet.
-  bool passOver(const Trigger &t) {
-    const auto r = repeats.find(t.requestId);
-    if (r == repeats.end() || r->second.sent)
-      return false;
-    if (r->second.issued)
-      r->second.issued--;
-    return true;
-  }
-
-  void retireTriggers(double n) {
-    while (!triggerQueue.empty() && double(triggerQueue.front().openUs) + 500 < n &&
-           !(triggerInFlight && queueBase >= inFlightFirst)) {
-      retire(queueBase, std::move(triggerQueue.front()));
-      triggerQueue.pop_front();
-      queueBase++;
-    }
-    for (auto it = triggerPlan.begin(); it != triggerPlan.end();) {
-      const uint64_t key = it->key;
-      const bool flying =
-          triggerInFlight && std::any_of(inFlight.begin(), inFlight.end(),
-                                         [&](const Trigger &f) { return f.key == key; });
-      if (double(it->openUs) + 500 < n && !flying) {
-        const bool queued = sent(*it) || std::any_of(fired.begin(), fired.end(), [&](const auto &f) {
-                              return f.second.key == key;
-                            });
-        if (!queued && !passOver(*it))
-          failLocally(*it, Status::Late);
-        it = triggerPlan.erase(it);
-      } else {
-        ++it;
-      }
-    }
-    for (auto it = fired.begin(); it != fired.end();) {
-      const Trigger &t = it->second;
-      if (double(t.openUs + t.pulseUs + L::STROBE_MARGIN_US + RECORD_WAIT_US) >= n) {
-        ++it;
-        continue;
-      }
-      if (t.recorded) {
-        it = fired.erase(it);
-        continue;
-      }
-      WARN("Motion trigger %u: no record from the controller", unsigned(it->first));
-      Packet::Exposure x{};
-      x.id = it->first;
-      x.cameras = t.cameras;
-      x.status = uint8_t(Status::Timeout);
-      publishExposure(t, x, ExposureJoiner::Source::Silent);
-      it = fired.erase(it);
-    }
-    recordedEarly.erase(recordedEarly.begin(), recordedEarly.lower_bound(queueBase));
-  }
-
-  void syncTriggers() {
-    if (triggerInFlight || halting)
-      return;
-    const double n = now();
-    size_t frozen = 0;
-    while (frozen < triggerQueue.size() &&
-           double(triggerQueue[frozen].openUs) < n + leadUs + TRIGGER_FREEZE_US)
-      frozen++;
-    std::vector<const Trigger *> desired;
-    for (size_t i = 0; i < frozen; i++)
-      desired.push_back(&triggerQueue[i]);
-    const uint64_t floor = frozen ? triggerQueue[frozen - 1].openUs : 0;
-    // A frozen trigger the plan withdrew fires all the same: one planned
-    // inside it or its readout, or inside one that fired, on a shared
-    // camera comes too late.
-    const auto inside = [&](const Trigger &t, const Trigger &q, uint64_t slack) {
-      const uint8_t shared = q.cameras & t.cameras;
-      return shared && t.openUs + slack < q.openUs + q.pulseUs + readoutOf(shared);
-    };
-    const auto blocked = [&](const Trigger &t) {
-      for (size_t i = 0; i < frozen; i++)
-        if (inside(t, triggerQueue[i], 0) &&
-            std::none_of(triggerPlan.begin(), triggerPlan.end(),
-                         [&](const Trigger &p) { return p.key == triggerQueue[i].key; }))
-          return true;
-      return std::any_of(fired.begin(), fired.end(),
-                         [&](const auto &f) { return inside(t, f.second, OPEN_NUDGE_US); });
-    };
-    std::vector<uint64_t> late, passed;
-    for (const Trigger &t : triggerPlan) {
-      if (std::any_of(triggerQueue.begin(), triggerQueue.begin() + long(frozen),
-                      [&](const Trigger &q) { return q.key == t.key; }) ||
-          std::any_of(fired.begin(), fired.end(),
-                      [&](const auto &f) { return f.second.key == t.key; }))
-        continue;
-      if ((frozen && t.openUs <= floor) || blocked(t)) {
-        if (passOver(t))
-          passed.push_back(t.key);
-        else
-          late.push_back(t.key);
-      }
-      else
-        desired.push_back(&t);
-    }
-    size_t i = frozen;
-    while (i < desired.size() && i < triggerQueue.size() && desired[i]->key == triggerQueue[i].key)
-      i++;
-    if (i < desired.size()) {
-      const size_t count = std::min<size_t>(desired.size() - i, L::TRIGGERS_PER_PACKET);
-      std::vector<Trigger> chunk;
-      std::vector<Packet::Trigger> items;
-      for (size_t k = 0; k < count; k++) {
-        chunk.push_back(*desired[i + k]);
-        items.push_back({chunk.back().openUs, chunk.back().pulseUs, chunk.back().cameras});
-      }
-      sendTriggers(queueBase + uint32_t(i), std::move(chunk), std::move(items));
-    } else if (i < triggerQueue.size()) {
-      sendTriggers(queueBase + uint32_t(i), {}, {});
-    }
-    for (uint64_t key : late)
-      for (auto it = triggerPlan.begin(); it != triggerPlan.end(); ++it)
-        if (it->key == key) {
-          failLocally(*it, Status::Late);
-          triggerPlan.erase(it);
-          break;
-        }
-    std::erase_if(triggerPlan, [&](const Trigger &t) {
-      return std::find(passed.begin(), passed.end(), t.key) != passed.end();
-    });
-  }
-
-  void sendTriggers(uint32_t firstId, std::vector<Trigger> chunk,
-                    std::vector<Packet::Trigger> items, bool resent = false) {
-    Packet::TriggersHeader head{};
-    head.count = uint8_t(items.size());
-    head.first_id = firstId;
-    for (const Trigger &t : chunk)
-      if (const auto r = repeats.find(t.requestId); r != repeats.end())
-        r->second.sent = true;
-    triggerInFlight = true;
-    inFlightFirst = firstId;
-    inFlight = chunk;
-    const int64_t sent = hostNow();
-    auto inbox = s.inbox_;
-    auto payload = std::make_shared<std::vector<Packet::Trigger>>(std::move(items));
-    auto entries = std::make_shared<std::vector<Trigger>>(std::move(chunk));
-    s.link_->triggers(head, payload->data(),
-                      [inbox, payload, entries, firstId, sent, resent, &host = s.host_](
-                          Controller::Result<Packet::TriggersAck> &&r) {
-                        const int64_t received = host.nowNs();
-                        inbox->post([r = std::move(r), payload, entries, firstId, sent, resent,
-                                     received](Planner &p) {
-                          p.onTriggers(firstId, *entries, *payload, r, sent, received, resent);
-                        });
-                      });
-    count(&Metrics::triggerPackets);
-  }
-
-  // A lost reply leaves the chunk perhaps queued: it counts as queued and
-  // goes again under the same IDs, which replaces it, once and only while
-  // it opens past the freeze; otherwise the triggers behind it go on at
-  // once, and a chunk the controller never took shows as a Gap there. A
-  // resent chunk the controller refuses as already fired was queued the
-  // first time.
-  void onTriggers(uint32_t firstId, const std::vector<Trigger> &chunk,
-                  const std::vector<Packet::Trigger> &items,
-                  const Controller::Result<Packet::TriggersAck> &r, int64_t sent,
-                  int64_t received, bool resent) {
-    triggerInFlight = false;
-    if (!r.ok() && r.response.failure == Failure::Lost && !halting) {
-      if (firstId >= queueBase) {
-        triggerQueue.resize(std::min<size_t>(triggerQueue.size(), firstId - queueBase));
-        triggerQueue.insert(triggerQueue.end(), chunk.begin(), chunk.end());
-      }
-      const bool ahead = chunk.empty() || double(chunk.front().openUs) >=
-                                              now() + leadUs + TRIGGER_FREEZE_US;
-      if (!resent && ahead)
-        sendTriggers(firstId, chunk, items, true);
-      return;
-    }
-    if (resent && !r.ok() && r.response.failure == Failure::Rejected &&
-        r.response.status == Status::Late)
-      return;
-    if (r.ok()) {
-      s.clock_.add(sent, received, r.ack.now);
-      if (chunk.empty() && triggerResync) {
-        // Everything from the controller's next trigger on is gone: what
-        // fired before it is reported later, the rest is sent again.
-        triggerResync = false;
-        for (size_t i = 0; i < triggerQueue.size(); i++)
-          if (queueBase + uint32_t(i) < r.ack.tail_id)
-            retire(queueBase + uint32_t(i), triggerQueue[i]);
-        triggerQueue.clear();
-        queueBase = r.ack.tail_id;
-        return;
-      }
-      if (firstId < queueBase)
-        return;
-      if (chunk.empty()) {
-        // Triggers that fired before the truncation arrived stay queued.
-        const uint32_t tail = std::max(firstId, r.ack.tail_id);
-        triggerQueue.resize(std::min<size_t>(triggerQueue.size(), tail - queueBase));
-        return;
-      }
-      triggerQueue.resize(std::min<size_t>(triggerQueue.size(), firstId - queueBase));
-      triggerQueue.insert(triggerQueue.end(), chunk.begin(), chunk.end());
-      if (r.ack.tail_id >= triggerQueue.size())
-        queueBase = r.ack.tail_id - uint32_t(triggerQueue.size());
-      return;
-    }
-    const Status status =
-        r.response.failure == Failure::Rejected ? r.response.status : Status::Cancelled;
-    // A chunk refused as already fired left the controller's queue as it
-    // was: its triggers stay planned, sent again by the next sync while
-    // still past the freeze.
-    if (status != Status::Late)
-      for (const Trigger &t : chunk)
-        for (auto it = triggerPlan.begin(); it != triggerPlan.end(); ++it)
-          if (it->key == t.key) {
-            failLocally(*it, status);
-            triggerPlan.erase(it);
-            break;
-          }
-    if (status == Status::Late && firstId >= queueBase)
-      refusedLate(refusal(r.response), firstId);
-    else if (status == Status::Gap)
-      fault("triggers", -1, refusal(r.response), int32_t(status), firstId);
-    // The controller's queue ends before what this planner holds of it (a
-    // lost chunk counted as queued): truncating it all from ID 0 gives its
-    // next trigger.
-    if (status == Status::Gap && !halting) {
-      triggerResync = true;
-      sendTriggers(0, {}, {});
-    }
-  }
-
-  // Late refusals of one trigger replacement, reported with how many chunks
-  // the controller refused once it is replaced, or LATE_REPORT_NS on.
-  struct LateRefusals {
-    uint64_t replacement = 0;
-    uint16_t count = 0;
-    uint32_t firstId = 0;
-    std::string detail;
-    int64_t sinceNs = 0;
-  } late;
-  uint64_t triggerReplacements = 0;
-
-  void refusedLate(const std::string &detail, uint32_t firstId) {
-    if (late.count && late.replacement != triggerReplacements)
-      reportLate();
-    if (!late.count)
-      late = {triggerReplacements, 0, firstId, detail, hostNow()};
-    late.count = uint16_t(std::min<uint32_t>(late.count + 1u, UINT16_MAX));
-  }
-
-  void reportLate() {
-    if (!late.count)
-      return;
-    FaultRecord rec;
-    rec.kind = "triggers";
-    rec.detail = late.detail;
-    rec.value = int32_t(Status::Late);
-    rec.seq = late.firstId;
-    rec.count = late.count;
-    rec.atNs = hostNow();
-    rec.atUs = s.clock_.valid() ? uint64_t(std::max(0.0, now())) : 0;
-    publish(rec);
-    late.count = 0;
+    triggers.visit(std::move(t), x.pulse_us);
   }
 
   // ---- exposure records -----------------------------------------------------
 
-  void failLocally(const Trigger &t, Status status) {
-    Packet::Exposure x{};
-    x.cameras = t.cameras;
-    x.status = uint8_t(status);
-    publishExposure(t, x, ExposureJoiner::Source::Host);
-  }
-
   void onExposure(const Packet::Exposure &x) {
-    Trigger t;
-    if (auto it = fired.find(x.id); it != fired.end()) {
-      t = std::move(it->second);
-      fired.erase(it);
-      if (t.recorded)
-        return;
-    } else if (x.id >= queueBase && x.id - queueBase < triggerQueue.size()) {
-      t = triggerQueue[x.id - queueBase];
-      recordedEarly.insert(x.id);
-    } else if (triggerInFlight && x.id >= inFlightFirst && x.id - inFlightFirst < inFlight.size()) {
-      // It fired before the reply that queues it came back.
-      t = inFlight[x.id - inFlightFirst];
-      recordedEarly.insert(x.id);
-    } else {
-      return;
-    }
-    publishExposure(t, x, ExposureJoiner::Source::Controller);
+    if (const std::optional<Trigger> t = triggers.fired(x.id))
+      publish(*t, x, ExposureJoiner::Source::Controller);
   }
 
-  void publishExposure(const Trigger &t, const Packet::Exposure &x, ExposureJoiner::Source source) {
+  void publish(const Trigger &t, const Packet::Exposure &x, ExposureJoiner::Source source) override {
     const ExposureRecord rec = joiner.join(t, x, source, {lanes[0].lane.get(), lanes[1].lane.get()});
     count(t.skipped ? &Metrics::skipped : &Metrics::exposures);
     if (rec.offPath)
@@ -3323,9 +2717,7 @@ struct Stream::Planner {
     rec.detail = detail;
     rec.value = value;
     rec.seq = seq;
-    rec.atNs = hostNow();
-    rec.atUs = s.clock_.valid() ? uint64_t(std::max(0.0, now())) : 0;
-    publish(rec);
+    report(std::move(rec));
   }
 
   void publish(const FaultRecord &rec) {
@@ -3905,12 +3297,12 @@ Refusal Stream::visits(std::vector<VisitRequest> list, bool repeat, Jumps jumps)
 
 uint64_t Stream::expose(const ExposeRequest &request) {
   const uint64_t id = nextRequest_++;
-  post([request, id](Planner &p) { p.expose(request, id); });
+  post([request, id](Planner &p) { p.triggers.expose(request, id); });
   return id;
 }
 
 void Stream::cancelExposure(uint64_t requestId) {
-  post([requestId](Planner &p) { p.cancelExposure(requestId); });
+  post([requestId](Planner &p) { p.triggers.cancel(requestId); });
 }
 
 void Stream::halt(uint8_t eyes) {
