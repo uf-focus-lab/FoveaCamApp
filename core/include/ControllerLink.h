@@ -26,7 +26,7 @@
 #include "HostClock.h"
 #include "Serial.h"
 
-// The serial transport to one controller (protocol 4.4.0), usable from any
+// The serial transport to one controller (protocol 4.5.0), usable from any
 // thread. Spec: docs/spec/controller/serial-protocol.md
 namespace Controller {
 
@@ -220,6 +220,7 @@ public:
   // number of items. A count outside MIN_ITEMS..MAX_ITEMS throws
   // std::invalid_argument and sends nothing. TRIGGERS with count 0 drops the
   // queued triggers from `first_id` on.
+  void repeat(const Packet::Repeat &request, Done<Packet::SegmentsAck> done);
   void segments(const Packet::SegmentsHeader &head,
                 const Packet::Segment *items, Done<Packet::SegmentsAck> done);
   void triggers(const Packet::TriggersHeader &head,

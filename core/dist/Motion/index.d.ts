@@ -447,6 +447,9 @@ declare module "core/Motion" {
       program: {
         kind: "idle" | "follow" | "scan" | "tour";
         revision: number;
+        /** How a scan is sent: "streamed" segment by segment, "repeated" as laps of `lapSegments` the controller holds, or "too long" for it to hold a lap of. */
+        laps: "streamed" | "repeated" | "too long";
+        lapSegments: number;
         timing: ScanTiming | null;
         /** Largest |command| per axis along the segments planned for this revision so far, volts: what the drive is asked for. Without a mirror record it stays within the targets and shapes, transfer overshoot aside; with one, the plant inverse may exceed them. */
         commandPeakVolts: Vec2;
@@ -528,6 +531,8 @@ declare module "core/Motion" {
     trackedDepthUs?: number;
     /** Buffer depth for periodic scans. Default 200000. */
     periodicDepthUs?: number;
+    /** How far ahead of now the laps of a settled scan are granted to the controller, by repeating the first: a scan goes on this long past the planner at most, then brakes. 0 sends every lap. Default 1000000. */
+    repeatedDepthUs?: number;
     /** Planner-loop stall a moving queue survives at least; longer gaps seen lately raise it. The queue holds 1.5× it past the lead (probe `planning.reserveUs`), which ages the samples drawn. Default 60000. */
     reserveUs?: number;
   }

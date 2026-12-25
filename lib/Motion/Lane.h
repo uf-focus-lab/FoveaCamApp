@@ -102,6 +102,8 @@ struct LaneConfig {
   // and judges its sweeps against the modelled mirror; a tour's lanes keep
   // the coarser search their replans afford.
   bool scan_turns = true;
+  // Most segments one lap of a scan may take to be repeated; 0 repeats none.
+  uint32_t lap_segments = 0;
   // Dynamics from the command to the mirror per d axis; the gain is left to
   // the steering map. With ideal plants the command is the intended mirror
   // path. Otherwise the command is the plant inverse of that path: pieces,
@@ -148,6 +150,9 @@ struct Replacement {
   uint64_t t_start_us = 0;
   Point16 p0;
   std::vector<Segment> segments;
+  // The segments from `fresh` on each repeat the one `back` before it.
+  size_t fresh = SIZE_MAX;
+  uint32_t back = 0;
 };
 
 // A bounded cache: put() empties it before a new key once it holds more
@@ -259,6 +264,13 @@ public:
   // Forget history and plan that ended before `before_us`.
   void retire(uint64_t before_us);
 
+  // A scan on a still target is drawn over one whole period once the lane has
+  // landed on it; from then on extend() repeats that lap, segment by segment,
+  // until something else is planned. Its segments; 0 while none repeats.
+  uint32_t lapSegments() const;
+  // The scan takes more segments a period than may be repeated.
+  bool lapTooLong() const { return pieces_.back().lap && pieces_.back().lap->too_long; }
+
   // True when a plant is not ideal.
   bool modelled() const { return model_; }
   // First mirror time from which the plan can still change.
@@ -363,6 +375,17 @@ private:
     std::shared_ptr<const Swung> swung;
     Vec2 e0, ev0;
     Transfer progress;
+    // A lap of the piece's shape as fitted: `segments` from `seq` on, which
+    // starts at `from_us`. Closed, it is one period and each lap after repeats
+    // it.
+    struct Lap {
+      uint32_t seq;
+      uint64_t from_us;
+      Point16 p0;
+      std::vector<Segment> segments;
+      bool closed = false, too_long = false;
+    };
+    std::optional<Lap> lap;
 
     // Held at `pose` from `at`, fixed in the plan.
     static Piece standing(uint64_t at, Vec2 pose) {
@@ -597,6 +620,13 @@ private:
   uint32_t transferTime(const Reference &ref, uint64_t begin, Vec2 x, Vec2 v,
                         bool smooth, size_t prev = 0, bool *blend = nullptr) const;
   void knots(uint64_t from, uint64_t until, std::vector<uint64_t> &out) const;
+  // Queues `s` from `at`, a tail or where a fit was then.
+  void emit(Tail &at, const Segment &s);
+  // Starts the last piece's lap at the tail, or ends it a period on; whether
+  // it did.
+  bool lapped();
+  // Forgets the part of an open lap from the tail on.
+  void unlap();
   void pin(Piece p);
   Vec2 stop(Vec2 x, Vec2 v, uint64_t at_us) const;
 

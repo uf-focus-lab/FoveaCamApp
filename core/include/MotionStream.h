@@ -374,6 +374,10 @@ struct LaneMetrics {
   // counts the programs the lane accepted.
   std::string program = "idle";
   uint64_t revision = 0;
+  // How the scan is sent: "streamed" segment by segment, "repeated" by laps of
+  // `lapSegments`, or "too long" for the controller to hold a lap of.
+  std::string laps = "streamed";
+  uint32_t lapSegments = 0;
   // Largest |command| per axis along the segments planned for the program
   // so far.
   Vec2 commandPeakVolts;
@@ -439,6 +443,9 @@ public:
     uint32_t leadUs = 3000;
     uint32_t trackedDepthUs = 60'000;
     uint32_t periodicDepthUs = 200'000;
+    // Laps of a scan the controller is granted ahead, by repeating the first:
+    // how long it scans on past this thread. 0 fits and sends every lap.
+    uint32_t repeatedDepthUs = 1'000'000;
     // The planner-loop stall a moving queue survives at least.
     uint32_t reserveUs = 60'000;
   };

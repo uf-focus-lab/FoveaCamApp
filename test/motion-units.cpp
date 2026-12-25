@@ -443,10 +443,39 @@ static void records() {
   EXPECT(!joined().offPath);
 }
 
+// What repeats what the controller holds goes as repeats, the rest in full.
+static void laps() {
+  LaneQueue q;
+  Replacement r = motion(1, 1'000'000, 20 + 300);
+  r.fresh = 20;
+  r.back = 20;
+  q.add(r, true, 0, {});
+  std::vector<SegmentPacket> sent;
+  while (q.ready()) {
+    sent.push_back(q.take());
+    q.answered(sent.back());
+  }
+  EXPECT(sent.size() == 4);
+  EXPECT(sent[0].head && sent[0].segments.size() == 16 && !sent[0].back);
+  EXPECT(sent[1].segments.size() == 4 && !sent[1].back);
+  EXPECT(sent[2].segments.size() == 256 && sent[2].back == 20 && sent[2].firstSeq == 21);
+  EXPECT(sent[3].segments.size() == 44 && sent[3].back == 20 && sent[3].tStart == sent[2].endUs());
+  // Written over since: a replacement behind a long queue it dropped.
+  LaneQueue full;
+  full.add(motion(1, 1'000'000, Protocol::Limits::LANE_SEGMENTS), false, 0, {});
+  full.clear();
+  Replacement again = motion(30, 1'029'000, 10);
+  again.fresh = 0;
+  again.back = 40;
+  full.add(again, false, 0, {});
+  EXPECT(full.ready() && !full.take().back);
+}
+
 int main() {
   reserve();
   depth();
   laneQueue();
+  laps();
   repair();
   journal();
   brakes();

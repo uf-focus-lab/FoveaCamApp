@@ -141,7 +141,9 @@ Rig::Rig(RigOptions options) : world(options.costs), profile_(options.profile) {
       granted.payload[1] != uint8_t(options.profile))
     broken("ENABLE did not grant the profile");
 
-  world.start();
+  if (const char *us = std::getenv("REPEAT_US"))
+    options.stream.repeatedDepthUs = uint32_t(std::atoi(us));
+  world.start(options.stream);
   exposureSub_ = stream().onExposure([this](const ExposureRecord &r) {
     exposures.push_back(r);
     note(notes, r);

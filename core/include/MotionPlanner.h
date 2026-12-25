@@ -311,7 +311,9 @@ struct Stream::Planner : TriggerSchedule::Host {
   // ---- configuration -----------------------------------------------------
 
   LaneConfig config(int e) const {
-    return laneConfig(calibration, profile, e, jumps.quality, !touring);
+    LaneConfig c = laneConfig(calibration, profile, e, jumps.quality, !touring);
+    c.lap_segments = s.options_.repeatedDepthUs ? Protocol::Limits::LANE_SEGMENTS : 0;
+    return c;
   }
 
   void rebuildTour();
@@ -646,7 +648,7 @@ struct Stream::Planner : TriggerSchedule::Host {
   // there and refused.
   void unwrite(int e, uint64_t from);
   // `r` in place of what was queued from its start.
-  static void write(LaneCtl &l, const Replacement &r);
+  void write(LaneCtl &l, const Replacement &r);
   void enqueue(int e, Replacement r, bool head);
   void flush();
   void sampleDepth(double n);

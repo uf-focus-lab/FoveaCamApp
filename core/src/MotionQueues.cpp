@@ -117,6 +117,10 @@ void Stream::Planner::extend(double n, std::optional<uint64_t> until, uint64_t a
     Lane &lane = *lanes[e].lane;
     if (!drawsOn(e, n))
       continue;
+    // A repeating lane is granted laps when it runs low, not along with the
+    // other lane.
+    if (!until && lane.lapSegments() && depthOf(e).feed(n, lane.tail().t_us) == Depth::Feed::Enough)
+      continue;
     const Fault f = lane.extend(until.value_or(within(fillUs(e))));
     if (!lanes[e].faulted)
       planFailed(e, f);
@@ -146,7 +150,7 @@ void Stream::Planner::write(LaneCtl &l, const Replacement &r) {
     t += g.duration_us;
     p0 = g.p3();
   }
-  while (w.size() > 1 && w.front().tUs + WRITTEN_KEEP_US < w.back().tUs)
+  while (w.size() > 1 && w.front().tUs + WRITTEN_KEEP_US + s.options_.repeatedDepthUs < w.back().tUs)
     w.pop_front();
 }
 

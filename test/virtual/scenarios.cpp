@@ -13,6 +13,8 @@
 #include <cinttypes>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <set>
 
 namespace Virtual {
@@ -1236,13 +1238,13 @@ void addDyingHosts(std::vector<Scenario> &out) {
     startDying(rig);
     const int64_t from = rig.now();
     double rest = 0;
-    for (; !rig.world.atRest() && rest < 1000; rest++)
+    for (; !rig.world.atRest() && rest < 2000; rest++)
       rig.world.stallHost(MS);
     rig.world.stallHost(2900 * MS - (rig.now() - from));
     const bool held = rig.world.rail();
     rig.world.stallHost(200 * MS);
     report.say("at rest after %.0f ms, its rail off after %.0f ms", rest, double(rig.world.railDroppedNs() - from) / 1e6);
-    report.expect(rest < 400, "at rest after %.0f ms", rest);
+    report.expect(rest < 1050, "at rest after %.0f ms", rest);
     report.expect(held && !rig.world.rail(), "the lease did not end at 3 s");
   });
   add("host/planner-hung", [](Rig &rig, Report &report) {
@@ -1264,7 +1266,7 @@ void addDyingHosts(std::vector<Scenario> &out) {
     const double rest = double(rested - begin) / 1e6;
     const auto late = statuses(since(rig, from.exposures, [&](const ExposureRecord &r) { return r.triggerNs > begin + 4700 * MS; }));
     report.say("at rest after %.0f ms on a lease the link renews; then %s", rest, listed(late).c_str());
-    report.expect(rested && rest < 400, "at rest after %.0f ms", rest);
+    report.expect(rested && rest < 1050, "at rest after %.0f ms", rest);
     report.expect(powered, "the link let the lease end");
     const auto told = std::find_if(rig.faults.begin(), rig.faults.end(), [](const FaultRecord &f) { return f.kind == "plannerSilent"; });
     report.expect(told != rig.faults.end() && told->atNs < rested + 50 * MS, "nothing told of it as the mirrors braked");
@@ -1345,6 +1347,227 @@ void editAfterDrift(Rig &rig, Report &report) {
   report.expect(longestGapUs(own) < 1.5 * SCAN_US, "a gap of %.0f us", longestGapUs(own));
   report.expect(moved < 400, "the windows moved %u us in the sweep", unsigned(moved));
   expectQuiet(rig, report, from, false);
+}
+
+// ---- a scan repeated by the controller --------------------------------------------------------
+
+unsigned asked(const char *variable, unsigned otherwise) {
+  const char *value = std::getenv(variable);
+  return value ? unsigned(std::atoi(value)) : otherwise;
+}
+
+const LaneMetrics leftOf(Rig &rig) { return rig.stream().probe().lanes[0]; }
+
+// How far each window is from the sweep it was placed in, over the laps: every
+// one opens a whole number of periods from the first and draws what it drew.
+void expectEveryLapAlike(Report &report, const std::vector<const ExposureRecord *> &own, uint32_t periodUs) {
+  const ExposureRecord *first = nullptr;
+  size_t compared = 0;
+  for (const auto *r : own) {
+    if (r->status != Protocol::Status::Ok)
+      continue;
+    if (!first) {
+      first = r;
+      continue;
+    }
+    const auto phase = (r->plannedOpenUs - first->plannedOpenUs) % periodUs;
+    const auto &a = first->eyes[0].segments, &b = r->eyes[0].segments;
+    bool same = !phase && a.size() == b.size() && !a.empty();
+    for (size_t k = 0; same && k < a.size(); k++)
+      same = b[k].tUs - r->plannedOpenUs == a[k].tUs - first->plannedOpenUs && b[k].p0.x == a[k].p0.x && b[k].p0.y == a[k].p0.y &&
+             !std::memcmp(&b[k].segment, &a[k].segment, sizeof(Segment));
+    if (!same) {
+      report.expect(false, "lap %u is not the first (phase %u us, %zu segments of %zu)", r->occurrence, unsigned(phase), b.size(), a.size());
+      return;
+    }
+    compared++;
+  }
+  report.expect(compared > 0, "nothing to compare");
+  report.say("%zu laps alike to the bit", compared + 1);
+}
+
+void addLaps(std::vector<Scenario> &out) {
+  const auto add = [&](const char *name, std::function<void(Rig &, Report &)> run, double driftPpm = 0) {
+    out.push_back({std::string("laps/") + name, {.eyes = MIRROR_LINK_EYES, .costs = {.driftPpm = driftPpm}}, std::move(run)});
+  };
+  // LAPS of them, 500 unless asked.
+  const auto stable = [](Rig &rig, Report &report) {
+    startDying(rig);
+    const Mark from = mark(rig);
+    const unsigned laps = asked("LAPS", 500);
+    rig.world.run(int64_t(laps) * SCAN_US * US);
+    const auto own = since(rig, from.exposures, [](const ExposureRecord &) { return true; });
+    const Metrics now = rig.stream().probe();
+    report.say("%s of %u segments, %s, %.1f segment packets/s;", now.lanes[0].laps.c_str(), now.lanes[0].lapSegments,
+               listed(statuses(own)).c_str(), double(now.segmentPackets - from.metrics.segmentPackets) * 1e6 / (double(laps) * SCAN_US));
+    report.expect(now.lanes[0].laps == "repeated", "the scan is not repeated");
+    report.expect(statuses(own).size() == 1 && own.size() + 2 >= laps, "%s of %u", listed(statuses(own)).c_str(), laps);
+    report.expect(longestGapUs(own) == SCAN_US, "a gap of %.0f us", longestGapUs(own));
+    expectEveryLapAlike(report, own, SCAN_US);
+    expectQuiet(rig, report, from);
+  };
+  add("stable", stable);
+  add("stable-drift", stable, 50);
+  // A new period, carried on in phase, and the exposures placed on it.
+  add("frequency-edits", [](Rig &rig, Report &report) {
+    rig.strobes(SCAN_PULSE_US);
+    int64_t anchor = rig.now() + 30 * MS;
+    uint64_t request = startExposed(rig, dragged(745, 0.6, 90, false), anchor);
+    const Mark from = mark(rig);
+    uint32_t period = SCAN_US;
+    for (const uint32_t next : {21'000u, 22'000u, 24'000u, 26'000u, 25'000u, 23'000u, SCAN_US}) {
+      const int64_t at = rig.now();
+      const int64_t into = ((at - anchor) % (period * US) + period * US) % (period * US);
+      anchor = at - into * next / period;
+      period = next;
+      Program p = sawtooth(directionOf(745, WIDE_ROW_PX), period, 0.6);
+      p.phaseAnchorNs = anchor;
+      const ScanTiming t = rig.scan(0, p);
+      ExposeRequest r;
+      r.cameras = CAMERA_L;
+      r.pulseUs = SCAN_PULSE_US;
+      r.everyUs = period;
+      r.atNs = nextSlot(anchor + (t.sweeps.at(0).start_us + 500) * US, period * US, rig.now());
+      r.throughTransfers = true;
+      r.replaces = {request};
+      request = rig.stream().expose(r);
+      rig.world.run(400 * MS);
+      report.expect(leftOf(rig).laps == "repeated", "at %u us the scan is %s", period, leftOf(rig).laps.c_str());
+    }
+    const auto own = since(rig, from.exposures, [](const ExposureRecord &) { return true; });
+    auto counts = statuses(own);
+    counts.erase("Cancelled");
+    report.say("%s, longest gap %.0f us", listed(counts).c_str(), longestGapUs(own));
+    report.expect(counts.size() == 1 && counts.count("Ok"), "%s", listed(counts).c_str());
+    report.expect(longestGapUs(own) < 1.5 * 26'000, "a gap of %.0f us", longestGapUs(own));
+    expectQuiet(rig, report, from, false);
+  });
+  // The planner stalls for less than the laps granted, and for more.
+  add("stalled-700", [](Rig &rig, Report &report) {
+    startDying(rig);
+    const Mark from = mark(rig);
+    rig.stream().stall(700, 1500, 4);
+    rig.world.run(6 * SEC);
+    const auto own = since(rig, from.exposures, [](const ExposureRecord &) { return true; });
+    report.say("%s, longest gap %.0f us;", listed(statuses(own)).c_str(), longestGapUs(own));
+    report.expect(statuses(own).size() == 1 && longestGapUs(own) == SCAN_US, "a lap without its exposure");
+    expectEveryLapAlike(report, own, SCAN_US);
+    expectQuiet(rig, report, from);
+  });
+  add("stalled-1500", [](Rig &rig, Report &report) {
+    startDying(rig);
+    const Mark from = mark(rig);
+    const int64_t begin = rig.now();
+    rig.stream().stall(1500);
+    int64_t rested = 0;
+    const std::function<void()> look = [&] {
+      if (!rested && rig.world.atRest())
+        rested = rig.world.nowNs();
+      if (!rested)
+        rig.world.at(rig.world.nowNs() + MS, look);
+    };
+    look();
+    rig.world.run(3 * SEC);
+    const Metrics now = rig.stream().probe();
+    const auto after = statuses(since(rig, from.exposures, [&](const ExposureRecord &r) { return r.triggerNs > begin + 2 * SEC; }));
+    report.say("at rest after %.0f ms, %d underruns; then %s, %s", double(rested - begin) / 1e6,
+               int(now.underruns - from.metrics.underruns), now.lanes[0].laps.c_str(), listed(after).c_str());
+    report.expect(rested && rested - begin <= 1050 * MS, "it scanned on past its grant");
+    report.expect(now.underruns == from.metrics.underruns + 1, "%d underruns", int(now.underruns - from.metrics.underruns));
+    report.expect(after.size() == 1 && after.count("Ok") && now.lanes[0].laps == "repeated", "after it: %s", listed(after).c_str());
+  });
+  // A drag sends each lap it flies, not the laps the next edit drops.
+  add("drag-cost", [](Rig &rig, Report &report) {
+    const int64_t anchor = rig.now() + 30 * MS;
+    startExposed(rig, dragged(745, 1, 90, false), anchor);
+    const auto sentIn = [&](bool edited) {
+      uint64_t bytes = 0;
+      rig.world.relay = [&](const Frame &f) {
+        if (f.segments && !f.segments->lane)
+          bytes += f.property == Protocol::REPEAT ? 24 : 26 + 14 * f.segments->count;
+        return Fate::Pass;
+      };
+      for (int k = 1; k <= 60; k++) {
+        if (edited) {
+          Program p = dragged(745, 1 - 0.005 * k, 90, true);
+          p.phaseAnchorNs = anchor;
+          rig.scan(0, p);
+        }
+        rig.world.run(17 * MS);
+      }
+      rig.world.relay = {};
+      return double(bytes) / 1.02 / 1000;
+    };
+    const double settled = sentIn(false), dragging = sentIn(true);
+    report.say("%.1f kB/s settled, %.1f kB/s dragged", settled, dragging);
+    report.expect(settled < 1, "%.1f kB/s settled", settled);
+    report.expect(dragging < 60, "%.1f kB/s dragged", dragging);
+  });
+  // The wire takes repeats, and what answers them.
+  struct Loss {
+    const char *name;
+    Protocol::Method method;
+    int nth, run;
+    Fate fate;
+  };
+  static const Loss losses[] = {{"repeat-lost", Protocol::SET, 3, 1, Fate::Drop},
+                                {"repeat-reply-lost", Protocol::ACK, 3, 1, Fate::Drop},
+                                {"repeat-replies-lost", Protocol::ACK, 5, 3, Fate::Drop}};
+  for (const Loss &l : losses)
+    add(l.name, [l](Rig &rig, Report &report) {
+      startDying(rig);
+      const Mark from = mark(rig);
+      each(l.method, Protocol::REPEAT, l.nth, l.fate, l.run)(rig, true);
+      rig.world.run(10 * SEC);
+      rig.world.relay = {};
+      const auto own = since(rig, from.exposures, [](const ExposureRecord &) { return true; });
+      report.say("%s, longest gap %.0f us;", listed(statuses(own)).c_str(), longestGapUs(own));
+      report.expect(statuses(own).size() == 1 && longestGapUs(own) == SCAN_US, "a lap without its exposure");
+      expectEveryLapAlike(report, own, SCAN_US);
+      expectQuiet(rig, report, from);
+    });
+  // A lap the controller cannot hold.
+  add("too-long", [](Rig &rig, Report &report) {
+    const Mark from = mark(rig);
+    Program p;
+    p.aim.target = Target::angle(directionOf(765, WIDE_ROW_PX));
+    p.shape = Shape::snake(256, 60'000, SNAKE_BLANK_US, SNAKE_BACK_US, 1.1 * DEG, 0.97 * DEG);
+    p.fastestPeriodUs = uint32_t(p.shape.period());
+    p.phaseAnchorNs = rig.now() + 30 * MS;
+    rig.scan(0, p);
+    rig.world.run(int64_t(p.fastestPeriodUs.value()) * US + SEC);
+    report.say("a period of %.1f s: %s", double(*p.fastestPeriodUs) / 1e6, leftOf(rig).laps.c_str());
+    report.expect(leftOf(rig).laps == "too long", "it is %s", leftOf(rig).laps.c_str());
+    expectQuiet(rig, report, from);
+  });
+  // The longest lap of the app's scans.
+  add("longest", [](Rig &rig, Report &report) {
+    const Mark from = mark(rig);
+    Program p = mirrorLinkScan({Pattern::Snake, 0, 1.1, 0.97}, directionOf(765, WIDE_ROW_PX));
+    p.phaseAnchorNs = rig.now() + 30 * MS;
+    rig.scan(0, p);
+    rig.world.run(3 * int64_t(SNAKE_PERIOD_US) * US);
+    const LaneMetrics l = leftOf(rig);
+    report.say("%s of %u segments", l.laps.c_str(), l.lapSegments);
+    report.expect(l.laps == "repeated", "it is %s", l.laps.c_str());
+    expectQuiet(rig, report, from);
+  });
+  // A scan faster than the caps is flown as near as they allow, every lap
+  // otherwise.
+  out.push_back({"laps/beyond-the-caps", {.profile = Profile::Baseline}, [](Rig &rig, Report &report) {
+                   const Mark from = mark(rig);
+                   constexpr uint32_t ROWS = 64, PERIOD_US = ROWS * (SNAKE_ROW_US + SNAKE_BLANK_US) + SNAKE_BACK_US;
+                   Program p;
+                   p.aim.target = Target::angle(directionOf(765, WIDE_ROW_PX));
+                   p.shape = Shape::snake(ROWS, SNAKE_ROW_US, SNAKE_BLANK_US, SNAKE_BACK_US, DEG, DEG);
+                   p.fastestPeriodUs = PERIOD_US;
+                   p.phaseAnchorNs = rig.now() + 30 * MS;
+                   rig.scan(0, p);
+                   rig.world.run(5 * PERIOD_US * US);
+                   report.say("%s", leftOf(rig).laps.c_str());
+                   report.expect(leftOf(rig).laps == "streamed", "it is %s", leftOf(rig).laps.c_str());
+                   expectQuiet(rig, report, from);
+                 }});
 }
 
 // ---- an edit moves the phase by what it says ------------------------------------------------
@@ -1738,6 +1961,7 @@ std::vector<Scenario> scenarios() {
   addDisturbances(out);
   addDyingHosts(out);
   out.push_back({"drift/edit", {.eyes = MIRROR_LINK_EYES, .costs = {.driftPpm = 50}}, editAfterDrift});
+  addLaps(out);
   addAnchors(out);
   addSearches(out);
   return out;

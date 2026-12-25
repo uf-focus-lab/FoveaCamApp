@@ -699,6 +699,8 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
     auto program = Object::New(env);
     program.Set("kind", String::New(env, l.program));
     program.Set("revision", Number::New(env, double(l.revision)));
+    program.Set("laps", String::New(env, l.laps));
+    program.Set("lapSegments", Number::New(env, l.lapSegments));
     program.Set("commandPeakVolts", point(env, l.commandPeakVolts.x, l.commandPeakVolts.y));
     program.Set("timing", l.timing ? Napi::Value(encodeTiming(env, *l.timing)) : env.Null());
     lo.Set("program", program);
@@ -851,6 +853,7 @@ public:
         const auto o = info[1].As<Object>();
         options.leadUs = micros(o, "leadUs", options.leadUs);
         options.trackedDepthUs = micros(o, "trackedDepthUs", options.trackedDepthUs);
+        options.repeatedDepthUs = micros(o, "repeatedDepthUs", options.repeatedDepthUs);
         options.periodicDepthUs = micros(o, "periodicDepthUs", options.periodicDepthUs);
         options.reserveUs = micros(o, "reserveUs", options.reserveUs);
       }

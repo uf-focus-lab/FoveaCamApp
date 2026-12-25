@@ -11,6 +11,7 @@
 #include <Protocol/Limits.h>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 
 using namespace Motion;
 
@@ -89,6 +90,62 @@ static void measure(const Scan &scan, bool lifted) {
   EXPECT(most < Protocol::Limits::LANE_SEGMENTS, scan.name);
 }
 
+// Laps repeated against the same scan fitted all along: the same path, however
+// long repeated, and spliced out of like any other.
+static void repeats(const Scan &scan) {
+  LaneConfig config = Rig::rigConfig(0, true);
+  Reference ref{Target::angle({0, 0}), scan.shape, T0};
+  if (Lane(config).closest(ref, scan.fastestUs) != Fault::None)
+    return;
+  const uint64_t period = ref.shape.period(), until = T0 + 6 * period + 500'000;
+  std::vector<Emitted> drawn[2];
+  uint32_t n = 0;
+  for (int k = 0; k < 2; k++) {
+    config.lap_segments = k ? Protocol::Limits::LANE_SEGMENTS : 0;
+    Lane lane(config);
+    lane.reset({0, 0}, T0, 1);
+    EXPECT(lane.follow(ref, T0) == Fault::None && lane.extend(until) == Fault::None, scan.name);
+    drawn[k].assign(lane.history().begin(), lane.history().end());
+    if (!k)
+      continue;
+    n = lane.lapSegments();
+    EXPECT(n, scan.name);
+    const Replacement r = lane.take();
+    EXPECT(r.back == n && r.fresh < r.segments.size(), scan.name);
+    for (size_t i = r.fresh; i < r.segments.size(); i++)
+      EXPECT(!std::memcmp(&r.segments[i], &r.segments[i - n], sizeof(Segment)), scan.name);
+    // A splice amid the laps drops what is behind it; the scan goes on in its
+    // laps, and a stop out of them is drawn.
+    uint64_t at;
+    EXPECT(lane.splice(until - period - period / 3, 0, at) == Fault::None, scan.name);
+    EXPECT(lane.extend(until) == Fault::None && lane.lapSegments() == n, scan.name);
+    const auto &h = lane.history();
+    bool same = h.size() == drawn[1].size();
+    for (size_t i = 0; same && i < h.size(); i++)
+      same = h[i].t_us == drawn[1][i].t_us && !std::memcmp(&h[i].segment, &drawn[1][i].segment, sizeof(Segment));
+    EXPECT(same, scan.name);
+    EXPECT(lane.splice(until - period - period / 3, 0, at) == Fault::None, scan.name);
+    lane.hold(at);
+    EXPECT(lane.extend(until + 200'000) == Fault::None && !lane.lapSegments(), scan.name);
+    const Point16 end = lane.tail().p;
+    for (const Emitted &e : lane.history())
+      if (e.t_us > until + 100'000)
+        EXPECT(std::abs(e.p0.x - end.x) <= 2 && std::abs(e.p0.y - end.y) <= 2, scan.name);
+  }
+  // The commands sampled alike, wherever their cuts fall.
+  double off = 0;
+  const auto at = [](const std::vector<Emitted> &d, uint64_t t) {
+    auto e = std::upper_bound(d.begin(), d.end(), t, [](uint64_t u, const Emitted &x) { return u < x.t_us; }) - 1;
+    const double u = double(t - e->t_us) / e->segment.duration_us, w = 1 - u;
+    const Segment &s = e->segment;
+    return w * w * w * e->p0.x + 3 * u * w * w * s.p1x + 3 * u * u * w * s.p2x + u * u * u * s.p3x;
+  };
+  for (uint64_t t = until - 2 * period; t < until; t += 97)
+    off = std::max(off, std::fabs(at(drawn[0], t) - at(drawn[1], t)));
+  printf("  %-26s repeats %4u segments, within %.1f d of fitting on\n", scan.name, n, off);
+  EXPECT(off < 12, scan.name);
+}
+
 int main() {
   const Scan scans[] = {
       {"ellipse 20 Hz 1 deg", ellipse(20, 1), {}, 2},
@@ -109,6 +166,8 @@ int main() {
     for (const bool lifted : {true, false})
       if (lifted || scan.shape.period() < DENSE_US || scan.shape.raster.rows == 1)
         measure(scan, lifted);
+  for (const Scan &scan : scans)
+    repeats(scan);
   printf("motion-periods: %d failures\n", failures);
   return failures ? 1 : 0;
 }

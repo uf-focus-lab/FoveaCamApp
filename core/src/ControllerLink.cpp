@@ -219,6 +219,11 @@ void Link::segments(const Packet::SegmentsHeader &head,
           typed(std::move(done)), Patience::Motion);
 }
 
+void Link::repeat(const Packet::Repeat &r, Done<Packet::SegmentsAck> done) {
+  request(Method::SET, Property::REPEAT, &r, sizeof r, typed(std::move(done)),
+          Patience::Motion);
+}
+
 void Link::triggers(const Packet::TriggersHeader &head,
                     const Packet::Trigger *items,
                     Done<Packet::TriggersAck> done) {

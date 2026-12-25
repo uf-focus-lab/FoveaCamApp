@@ -118,6 +118,8 @@ void Stream::Planner::sampleDepth(double n) {
     m.lagUs = lagOf(e);
     m.program = touring ? "tour" : programName(l.applied.kind);
     m.revision = l.revision;
+    m.lapSegments = l.lane->lapSegments();
+    m.laps = m.lapSegments ? "repeated" : l.lane->lapTooLong() ? "too long" : "streamed";
     m.commandPeakVolts = l.commandPeak / double(Protocol::Limits::D_PER_VOLT);
     m.timing = touring ? std::nullopt : l.timing;
     const Limits &limits = calibration.limits[size_t(profile)][e];

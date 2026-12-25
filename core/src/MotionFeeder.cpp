@@ -45,18 +45,21 @@ bool Reserve::outlasted() const { return stallUs_ * STALL_MARGIN >= STALL_MAX_US
 
 void LaneQueue::add(const Replacement &r, bool head, uint64_t lead,
                     const std::vector<MirrorSample> &mirror) {
-  constexpr size_t MOST = Protocol::Limits::SEGMENTS_PER_PACKET;
+  namespace L = Protocol::Limits;
   auto sample = mirror.begin();
   uint32_t seq = r.first_seq;
   uint64_t t = r.t_start_us;
   Point16 p0 = r.p0;
-  for (size_t i = 0; i < r.segments.size(); i += MOST) {
-    const size_t last = std::min(r.segments.size(), i + MOST);
+  for (size_t i = 0, last; i < r.segments.size(); i = last) {
+    const bool repeats = i >= r.fresh && seq + L::LANE_SEGMENTS >= written_ + r.back;
+    last = std::min(r.segments.size(), i + (repeats ? L::REPEATS_PER_PACKET : L::SEGMENTS_PER_PACKET));
+    if (i < r.fresh)
+      last = std::min(last, r.fresh);
     const bool first = head && i == 0;
     if (first)
       replacements_++;
     SegmentPacket out{seq, t, p0, {r.segments.begin() + long(i), r.segments.begin() + long(last)},
-                      first, t + lead, {}, replacements_};
+                      first, t + lead, {}, replacements_, 0, repeats ? r.back : 0};
     if (i == 0 && sample != mirror.end())
       out.mirrorFrom = std::min(out.mirrorFrom, sample->tUs);
     t = out.endUs();
@@ -65,6 +68,7 @@ void LaneQueue::add(const Replacement &r, bool head, uint64_t lead,
     while (sample != mirror.end() && (final || sample->tUs < t + lead))
       out.mirror.push_back(*sample++);
     seq += uint32_t(out.segments.size());
+    written_ = std::max(written_, seq);
     waiting_.push_back(std::move(out));
   }
 }

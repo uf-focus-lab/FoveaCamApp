@@ -308,8 +308,9 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   halving every 10 s, up to 150 ms. A lane is topped up once its queue ends within the configured
   lead plus the reserve (and never later than three quarters of its
   depth), and filled a quarter depth past that, at least to its depth.
-  The deepest queue (200 ms of segments of at least 250 µs) stays well
-  inside the controller's 4096. A replan starts only on queues holding the
+  The deepest queue (200 ms of segments of at least 250 µs, or 1 s of a
+  settled scan's [laps](./motion-stream.md#laps)) stays inside the controller's
+  4096. A replan starts only on queues holding the
   reserve, so one that overruns its estimate keeps the previous plan flying
   while it is planned again with a longer lead: a loop held up degrades to
   older samples and a longer lag, not an underrun. The depth costs age:
