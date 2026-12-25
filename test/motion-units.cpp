@@ -527,6 +527,7 @@ static void servo() {
     }
     EXPECT(near(s.aim().x, TARGET, 1e-6) && lateStep < 1e-6);
   }
+}
 
 // What repeats what the controller holds goes as repeats, the rest in full.
 static void laps() {

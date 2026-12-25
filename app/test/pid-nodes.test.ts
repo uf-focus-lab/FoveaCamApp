@@ -215,7 +215,7 @@ describe("createPidNode — graph wiring registration", () => {
     const { node } = makeNode();
     const type = { kind: "analysis", schema: "pid" };
     expect(graphReport()).toMatchObject([
-      { id: "win/pid-test/pid", kind: "pid", transport: "native", output: type, inputs: [{ from: "win/pid-test/scope", port: "in", type }] },
+      { id: "win/pid-test/pid", kind: "pid", transport: "js", output: type, inputs: [{ from: "win/pid-test/scope", port: "in", type }] },
       { id: "controller/dev/tty", inputs: [{ from: "win/pid-test/pid", port: "cmd", type }] },
     ]);
     node.dispose();
