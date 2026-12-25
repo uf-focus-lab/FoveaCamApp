@@ -138,7 +138,9 @@ declare module "core/Controller" {
     | "lateTick"
     | "storeRecord"
     | "txDropped"
-    | "logDropped";
+    | "logDropped"
+    | "frameTimeout"
+    | "usbCount";
 
   export interface Fault {
     kind: Known<FaultKind>;
@@ -265,6 +267,7 @@ declare module "core/Controller" {
         | "BIAS_INTERVAL_US"
         | "STORE_COMMIT_INTERVAL_US"
         | "BIND_INTERVAL_US"
+        | "FRAME_TIMEOUT_US"
         | "WATCHDOG_RESETS_SAFE"
         | "STORE_RECORD_BYTES"
         | "STORE_RECORDS"

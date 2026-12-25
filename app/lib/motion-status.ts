@@ -52,6 +52,8 @@ export const STREAM_FAULT: Record<string, { text: string; reason: string }> = {
   storeRecord: { text: "store record", reason: "a stored mirror record was skipped" },
   txDropped: { text: "dropped packet", reason: "the controller dropped packets" },
   logDropped: { text: "dropped log", reason: "the controller dropped log lines over its rate limit" },
+  frameTimeout: { text: "cut request", reason: "a request reached the controller only in part" },
+  usbCount: { text: "USB count", reason: "the controller's USB driver lost count of its bytes" },
   hostStale: { text: "host stale", reason: "the app stopped answering the planner" },
   windowsMissed: { text: "windows missed", reason: "exposures opened before the planner queued them" },
   plannerSilent: { text: "planner silent", reason: "the mirrors braked with no service from the planner" },

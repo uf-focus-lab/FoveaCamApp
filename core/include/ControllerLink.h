@@ -169,6 +169,12 @@ private:
  * Patience::Motion requests also fail with Lost past their deadline, which
  * a corrupted frame shortens to MOTION_SUSPECT_RTTS round trips.
  *
+ * Late controller: once a request is unanswered for LATE_NS (a motion request
+ * past its deadline), some request must be answered within LATE_NS in the
+ * next LATE_LIMIT_NS, or the link disables the controller and drops as if
+ * unplugged, with the reason LATE_REASON. ENABLE and STORE, which may take
+ * long, do not count, nor does time this host was stalled.
+ *
  * Threading:
  *  - Completions and push handlers run on the link's receive thread, except
  *    that a request failing before it reaches the wire completes on the
@@ -201,6 +207,8 @@ public:
   static constexpr int MOTION_DEADLINE_RTTS = 16;
   static constexpr int64_t MOTION_SUSPECT_FLOOR_NS = 10'000'000;
   static constexpr int MOTION_SUSPECT_RTTS = 4;
+  static constexpr int64_t LATE_NS = 250'000'000;
+  static constexpr int64_t LATE_LIMIT_NS = 1'000'000'000;
 
   explicit Link(SerialDescriptor fd, HostClock &clock = HostClock::steady());
   ~Link();
@@ -208,6 +216,8 @@ public:
   Link &operator=(const Link &) = delete;
 
   bool connected() const;
+  static constexpr const char *LATE_REASON = "the controller answers late or not at all";
+
   // Writes a silent ENABLE off, stops the receive thread, fails pending
   // requests with Closed and closes the descriptor. Idempotent.
   void close();
@@ -286,6 +296,9 @@ private:
                   const Protocol::RawPacket &packet);
   void observe(Protocol::Property property, const Protocol::RawPacket &packet);
   void tick(bool idle);
+  void readState();
+  void watchLateness(int64_t now, bool idle);
+  bool writeOffLocked();
   void sweep(int64_t now, bool idle);
   void expire(std::map<uint16_t, Pending>::iterator it, Failure failure,
               std::string reason, int64_t now, Expired &out);
@@ -341,6 +354,8 @@ private:
   std::atomic<int64_t> lastAckNs_;
   std::atomic<int64_t> hostAliveNs_;
   int64_t lastProbeNs_ = 0;
+  // How long nothing was answered in time, and when that was last counted.
+  int64_t lateNs_ = 0, lateCountedNs_ = 0;
   int64_t lastSweepNs_ = 0;
   std::mutex probeMtx_;
   std::function<void()> probe_;

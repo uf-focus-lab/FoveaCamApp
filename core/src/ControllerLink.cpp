@@ -70,13 +70,8 @@ void Link::close() {
     return;
   open_ = false;
   if (!lost_) {
-    Packet::Enable off{};
-    off.enable = 0;
-    off.profile = static_cast<uint8_t>(Packet::Profile::Baseline);
-    Protocol::RawPacket packet(Method::SET, Property::ENABLE, 0);
-    packet.setPayload(off);
     std::scoped_lock wl(writeMtx_);
-    if (!writeFinalLocked(packet))
+    if (!writeOffLocked())
       WARN("Serial disable command did not drain before the shutdown "
            "deadline");
   }
@@ -358,6 +353,15 @@ bool Link::writeFinalLocked(Protocol::RawPacket &packet) {
   return written == frame.size() && SerialDrain(fd_, 50);
 }
 
+bool Link::writeOffLocked() {
+  Packet::Enable off{};
+  off.enable = 0;
+  off.profile = static_cast<uint8_t>(Packet::Profile::Baseline);
+  Protocol::RawPacket packet(Method::SET, Property::ENABLE, 0);
+  packet.setPayload(off);
+  return writeFinalLocked(packet);
+}
+
 int Link::readOutq() {
   std::scoped_lock lk(writeMtx_);
   if (!open_)
@@ -434,6 +438,8 @@ bool Link::receive(int waitMs) {
   if (terminating_)
     return false;
   tick(count <= 0);
+  if (lost_)
+    return false;
 #else
   const bool wantOut = tailBytes_.load() > 0;
   pollfd pfd{fd_, static_cast<short>(POLLIN | (wantOut ? POLLOUT : 0)), 0};
@@ -441,6 +447,8 @@ bool Link::receive(int waitMs) {
   if (terminating_)
     return false;
   tick(ready == 0 || !(pfd.revents & POLLIN));
+  if (lost_)
+    return false;
   if (ready == 0)
     return true;
   if (ready < 0)
@@ -514,6 +522,8 @@ void Link::handlePacket(const Protocol::RawPacket &packet) {
     return;
   }
   const int64_t now = clock_.nowNs();
+  if (entry.order && now - entry.sentNs <= LATE_NS)
+    lateNs_ = 0;
   recordRtt(static_cast<double>(now - entry.sentNs) / 1e6);
   Response response;
   if (property != entry.property) {
@@ -599,7 +609,8 @@ void Link::handlePush(Property property, const Protocol::RawPacket &packet) {
 void Link::tick(bool idle) {
   const int64_t now = clock_.nowNs();
   sweep(now, idle);
-  if (!armed_)
+  watchLateness(now, idle);
+  if (!armed_ || lost_)
     return;
   bool probed;
   {
@@ -611,12 +622,49 @@ void Link::tick(bool idle) {
     }
   }
   const bool hostAlive = !probed || now - hostAliveNs_ <= HOST_STALE_NS;
-  if (!hostAlive || keepAliveInFlight_ || now - lastAckNs_ < KEEP_ALIVE_NS)
+  if (!hostAlive || now - lastAckNs_ < KEEP_ALIVE_NS)
     return;
-  keepAliveInFlight_ = true;
+  readState();
+}
+
+void Link::readState() {
+  if (keepAliveInFlight_.exchange(true))
+    return;
   keepAlives_++;
   request(Method::GET, Property::STATE, nullptr, 0,
           [this](Response &&) { keepAliveInFlight_ = false; });
+}
+
+void Link::watchLateness(int64_t now, bool idle) {
+  if (!idle)
+    return;
+  const int64_t elapsed = std::min(now - std::exchange(lateCountedNs_, now),
+                                   int64_t(2 * RX_POLL_TIMEOUT_MS) * 1'000'000);
+  bool waiting = false, late = lateNs_ > 0;
+  {
+    std::scoped_lock lk(pendingMtx_);
+    if (!byOrder_.empty()) {
+      const auto &oldest = pending_.at(byOrder_.begin()->second);
+      if (oldest.property == Property::STORE) {
+        lateNs_ = 0;
+        return;
+      }
+      waiting = true;
+      late |= now - oldest.sentNs > LATE_NS;
+    }
+  }
+  if (!late)
+    return;
+  lateNs_ += std::max<int64_t>(elapsed, 1);
+  if (lateNs_ >= LATE_LIMIT_NS) {
+    {
+      std::scoped_lock wl(writeMtx_);
+      writeOffLocked();
+    }
+    return hangUp(LATE_REASON);
+  }
+  if (!waiting)
+    readState();
 }
 
 // Removes `it` from the pending and order maps into `out` and keeps its
@@ -661,6 +709,7 @@ void Link::sweep(int64_t now, bool idle) {
       }
       byOrder_.erase(entry.order);
       if (entry.patience == Patience::Motion) {
+        lateNs_ = std::max<int64_t>(lateNs_, 1);
         expire(current, Failure::Lost, "reply lost: no reply within the motion deadline",
                now, expired);
       } else {

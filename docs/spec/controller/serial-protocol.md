@@ -747,3 +747,10 @@ failed request stays out of use for 30 s, so a late reply is dropped instead
 of answering a newer request. Replies no request awaits are counted (`staleReplies` in the
 link stats) and dropped; corrupted frames and lost replies are counted as
 `rxCorrupted` and `lostReplies`.
+
+A controller that answers late is a broken link. Once a request is unanswered
+for 250 ms, or a motion request passes its deadline, the host reads STATE and
+expects some answer within 250 ms. When none comes for one second, the host
+sends ENABLE off and closes the link with the reason "the controller answers
+late or not at all"; every pending and later request then fails `closed`.
+ENABLE and STORE requests may take long and do not count.

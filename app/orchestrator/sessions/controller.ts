@@ -374,11 +374,11 @@ export function controllerSession(
                   );
                 });
                 c.onGrant(() => publish());
-                c.onClosed(() =>
+                c.onClosed(reason =>
                   void serialized(async () => {
                     if (ctrl() !== c) return;
                     await teardown(c);
-                    s.fail("Controller disconnected (USB unplugged?)");
+                    s.fail(`Controller disconnected: ${reason}`);
                   }),
                 );
                 publish();
