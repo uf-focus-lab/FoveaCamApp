@@ -58,7 +58,7 @@ target_link_libraries(firmware_bench PUBLIC firmware_host)
 # firmware; serial-service needs only its headers; the rest link the shared
 # libraries.
 file(GLOB TEST_SRCS CONFIGURE_DEPENDS ${PROJECT_HOME}/*.cpp)
-list(FILTER TEST_SRCS EXCLUDE REGEX "/(conversions|led-strip-tracker|motion-virtual)[.]cpp$")
+list(FILTER TEST_SRCS EXCLUDE REGEX "/(conversions|led-strip-tracker|motion-virtual|motion-units)[.]cpp$")
 foreach(SRC ${TEST_SRCS})
   get_filename_component(TEST_NAME ${SRC} NAME_WE)
   add_executable(${TEST_NAME} ${SRC})
@@ -85,17 +85,24 @@ set_tests_properties(fw-sim-check PROPERTIES
 set(CORE_DIR ${PROJECT_HOME}/../core)
 file(GLOB VIRTUAL_SRCS CONFIGURE_DEPENDS ${PROJECT_HOME}/virtual/*.cpp)
 file(GLOB CORE_MOTION_SRCS CONFIGURE_DEPENDS ${CORE_DIR}/src/Motion?*.cpp)
-add_executable(motion-virtual ${PROJECT_HOME}/motion-virtual.cpp ${VIRTUAL_SRCS}
-  ${CORE_MOTION_SRCS}
+add_library(core_motion STATIC ${CORE_MOTION_SRCS}
   ${CORE_DIR}/src/ControllerLink.cpp
   ${CORE_DIR}/src/ThreadMeter.cpp
   ${CORE_DIR}/lib/utils/debug.cpp)
-target_include_directories(motion-virtual BEFORE PRIVATE
+target_include_directories(core_motion BEFORE PUBLIC
   ${PROJECT_HOME}/virtual ${CORE_DIR}/include ${CORE_DIR}/lib)
+target_compile_options(core_motion PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O2>)
+target_link_libraries(core_motion PUBLIC fovea_protocol fovea_motion)
+add_executable(motion-virtual ${PROJECT_HOME}/motion-virtual.cpp ${VIRTUAL_SRCS})
 target_compile_options(motion-virtual PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O2>)
-target_link_libraries(motion-virtual PRIVATE firmware_host fovea_motion)
+target_link_libraries(motion-virtual PRIVATE core_motion firmware_host)
 add_test(NAME motion-virtual COMMAND motion-virtual)
 set_tests_properties(motion-virtual PROPERTIES RUN_SERIAL TRUE TIMEOUT 1200)
+
+# motion-units: the units of the core's motion stream, each on its own.
+add_executable(motion-units ${PROJECT_HOME}/motion-units.cpp)
+target_link_libraries(motion-units PRIVATE core_motion)
+add_test(NAME motion-units COMMAND motion-units)
 
 # fovea-fw-sim: the real firmware on a pty, paced to the wall clock, with a
 # stdin control channel for strobe injection. See fw-sim/main.cpp.

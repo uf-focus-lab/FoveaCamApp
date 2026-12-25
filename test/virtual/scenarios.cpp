@@ -1040,6 +1040,7 @@ void addDisturbances(std::vector<Scenario> &out) {
       {"segments-reply-lost", each(ACK, SEGMENTS, 40, Fate::Drop), true},
       {"segments-reply-corrupt", each(ACK, SEGMENTS, 40, Fate::Corrupt), true},
       {"segments-replies-lost", each(ACK, SEGMENTS, 200, Fate::Drop, 12), false},
+      {"segments-lost", each(SET, SEGMENTS, 40, Fate::Drop), false},
       {"segments-corrupt", each(SET, SEGMENTS, 4000, Fate::Corrupt), false},
       {"triggers-reply-lost", each(ACK, TRIGGERS, 5, Fate::Drop), true},
       {"triggers-corrupt", each(SET, TRIGGERS, 5, Fate::Corrupt), true},

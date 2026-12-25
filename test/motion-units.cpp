@@ -1,0 +1,302 @@
+// ------------------------------------------------------
+// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+// This source code is licensed under the MIT license.
+// You may find the full license in project root directory.
+// -------------------------------------------------------
+// The units of the core's motion stream, each held to its one rule in
+// docs/spec/orchestration/motion-stream.md, on times the test sets.
+#include <cmath>
+#include <cstdio>
+
+#include "MotionClock.h"
+#include "MotionFeeder.h"
+#include "MotionJournal.h"
+#include "MotionRecords.h"
+#include "MotionRepair.h"
+#include "MotionTriggers.h"
+
+using namespace Motion;
+using Controller::Failure;
+using Protocol::Status;
+
+static int failures = 0, checks = 0;
+#define EXPECT(cond)                                                           \
+  do {                                                                         \
+    checks++;                                                                  \
+    if (!(cond)) {                                                             \
+      failures++;                                                              \
+      printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #cond);                    \
+    }                                                                          \
+  } while (0)
+
+constexpr int64_t MS = 1'000'000;
+
+static Segment flat(uint16_t us, int16_t x) { return {us, x, 0, x, 0, x, 0}; }
+
+static Replacement motion(uint32_t firstSeq, uint64_t atUs, size_t segments, int16_t x = 0) {
+  return {firstSeq, atUs, {x, 0}, std::vector<Segment>(segments, flat(1000, x))};
+}
+
+static Controller::Response answer(Failure failure, Status status = Status::Ok) {
+  Controller::Response r;
+  r.failure = failure;
+  r.status = status;
+  return r;
+}
+
+static void reserve() {
+  Reserve r(10'000);
+  EXPECT(r.us(0) == 15'000);
+  r.served(1000 * MS);
+  r.served(1040 * MS);
+  r.replied(1030 * MS, 1040 * MS);
+  EXPECT(std::fabs(r.us(1040 * MS) - 75'000) < 1);
+  EXPECT(std::fabs(r.us(1040 * MS + 10'000 * MS) - 67'500) < 1); // the reply's half is gone
+  r.excuse(1500 * MS);
+  r.served(1501 * MS);
+  EXPECT(r.stallUs() < 40'001 && !r.outlasted());
+  r.served(1701 * MS);
+  EXPECT(r.outlasted() && r.us(1701 * MS) == 150'000);
+}
+
+static void laneQueue() {
+  LaneQueue q;
+  q.add(motion(1, 5000, 40), true, 0, {{5000, {}}, {30'000, {}}, {90'000, {}}});
+  EXPECT(q.headWaiting() && q.ready());
+  const SegmentPacket head = q.take();
+  EXPECT(head.head && head.segments.size() == 16 && head.lastSeq() == 16 && head.endUs() == 21'000);
+  EXPECT(head.mirror.size() == 1);
+  // The rest of the replacement follows without the reply.
+  EXPECT(q.ready());
+  const SegmentPacket second = q.take();
+  EXPECT(!second.head && second.firstSeq == 17 && second.tStart == 21'000 && second.mirror.size() == 1);
+  const SegmentPacket last = q.take();
+  EXPECT(last.mirror.size() == 1 && q.sentEndUs() == 45'000 && q.inFlight() == 3);
+  // A new head waits for everything in flight; what is behind it for the head.
+  q.add(motion(41, 50'000, 17), true, 0, {});
+  EXPECT(!q.ready());
+  q.answered(head);
+  q.answered(second);
+  EXPECT(!q.ready());
+  q.answered(last);
+  EXPECT(q.ready());
+  q.reported(40, 41, 8);
+  EXPECT(!q.ready()); // no room
+  q.reported(40, 41, 16);
+  EXPECT(q.ready());
+}
+
+static SegmentPacket packet(uint32_t firstSeq, uint64_t atUs, bool head, uint64_t replacement, uint64_t sent,
+                            int16_t x = 0) {
+  const Replacement r = motion(firstSeq, atUs, 4, x);
+  return {r.first_seq, r.t_start_us, r.p0, r.segments, head, atUs, {}, replacement, sent};
+}
+
+static void repair() {
+  using V = LaneRepair::Verdict;
+  const SegmentPacket a = packet(1, 1000, false, 1, 1, 5), b = packet(5, 5000, false, 1, 2, 6),
+                      c = packet(9, 9000, false, 1, 3, 7);
+  const auto reply = [](LaneRepair &r, const SegmentPacket &p, Controller::Response answer) {
+    return r.reply(p, answer, 0, 1, false, true, p.sent);
+  };
+  {
+    LaneRepair r;
+    EXPECT(reply(r, a, answer(Failure::Lost)).verdict == V::Unknown && r.lost() == 1);
+    const LaneRepair::Reply later = reply(r, b, answer(Failure::None));
+    EXPECT(later.verdict == V::Taken && later.held.size() == 1 && !r.lost());
+    EXPECT(reply(r, a, answer(Failure::Lost)).verdict == V::TakenBefore);
+  }
+  // A STATE splits the lost: held up to its tail, sent again from there on
+  // while ahead of playback.
+  for (const bool ahead : {true, false}) {
+    LaneRepair r;
+    reply(r, a, answer(Failure::Lost));
+    EXPECT(reply(r, b, answer(Failure::Rejected, Status::Gap)).verdict == V::Unknown);
+    reply(r, c, answer(Failure::Rejected, Status::Gap));
+    const LaneRepair::Found f = r.reconcile(5, {5, 0}, [&](bool) { return ahead ? 4000.0 : 6000.0; }, false);
+    EXPECT(f.held.size() == 1 && f.again.size() == (ahead ? 2 : 0) && f.restart == !ahead);
+  }
+  {
+    LaneRepair r;
+    const SegmentPacket head = packet(1, 1000, true, 7, 1), behind = packet(5, 5000, false, 7, 2);
+    EXPECT(r.reply(head, answer(Failure::Rejected, Status::Late), 0, 1, false, true, 2).verdict == V::Retry);
+    EXPECT(reply(r, behind, answer(Failure::Rejected, Status::Gap)).verdict == V::Moot);
+    const LaneRepair::Reply queued = reply(r, behind, answer(Failure::None));
+    EXPECT(queued.verdict == V::Restart && queued.orphan);
+  }
+  {
+    LaneRepair r;
+    for (int i = 0; i < 4; i++)
+      EXPECT(reply(r, a, answer(Failure::Rejected, Status::Range)).verdict == V::Restart);
+    EXPECT(r.hopeless());
+    r.restarted();
+    EXPECT(!r.hopeless());
+  }
+}
+
+static void journal() {
+  Journal j;
+  j.record(0, packet(1, 1000, true, 1, 1, 5));
+  j.record(0, packet(5, 5000, false, 1, 2, 6));
+  EXPECT(j.endUs(0) == 9000 && j.endUs(1) == 0 && j.since(0, 5000).size() == 4);
+  // A replacement ends what it cuts.
+  j.record(0, packet(5, 3000, true, 2, 3, 9));
+  EXPECT(j.endUs(0) == 7000);
+  EyePose eyes[2];
+  j.poses(3500, eyes);
+  EXPECT(eyes[0].valid && eyes[0].d.x == 9 && !eyes[1].valid);
+  EyeExposure eye;
+  j.window(0, 2500, 2500, 3500, eye);
+  EXPECT(eye.segments.size() == 2);
+  // At rest a brake is a hold where the lane is.
+  Journal::BrakeRule rule;
+  rule.rangeD = 30'000;
+  const auto braked = j.braked(0, 6000, {9, 0}, rule);
+  EXPECT(braked && commandAt(braked->path, double(braked->restUs) + 500).x == 9);
+  EXPECT(!j.braked(1, 6000, {}, rule));
+}
+
+struct Bench final : TriggerSchedule::Host {
+  double us = 10'000;
+  std::optional<bool> path = true;
+  struct Sent {
+    uint32_t firstId;
+    std::vector<Trigger> chunk;
+    bool resent;
+  };
+  std::vector<Sent> sent;
+  std::vector<std::pair<Status, ExposureJoiner::Source>> published;
+  std::vector<FaultRecord> faults;
+
+  double nowUs() const override { return us; }
+  int64_t hostNs() const override { return int64_t(us * 1e3); }
+  bool halting() const override { return false; }
+  uint32_t leadUs() const override { return 3000; }
+  uint32_t commandLeadUs() const override { return 0; }
+  uint64_t plannedUs() const override { return 0; }
+  uint64_t firstOpenUs(const ExposeRequest &r) override { return uint64_t(us) + r.afterSettleUs; }
+  std::optional<bool> onPath(uint8_t, uint64_t, uint32_t, uint32_t, bool) override { return path; }
+  void stamp(Trigger &) const override {}
+  void hold(const Trigger &) override {}
+  void send(uint32_t firstId, const std::vector<Trigger> &chunk, bool resent) override {
+    sent.push_back({firstId, chunk, resent});
+  }
+  void publish(const Trigger &, const Packet::Exposure &x, ExposureJoiner::Source source) override {
+    published.push_back({Status(x.status), source});
+  }
+  void report(FaultRecord fault) override { faults.push_back(std::move(fault)); }
+};
+
+static ExposeRequest pulse(uint32_t afterUs, uint32_t everyUs = 0) {
+  ExposeRequest r;
+  r.cameras = CAMERA_L;
+  r.pulseUs = 1000;
+  r.afterSettleUs = afterUs;
+  r.everyUs = everyUs;
+  return r;
+}
+
+static void triggers() {
+  {
+    Bench b;
+    TriggerSchedule t(b, 3000);
+    t.expose(pulse(20'000), 1);
+    t.expose(pulse(20'500), 2); // inside the first
+    t.expose(pulse(1000), 3);   // sooner than the lead
+    EXPECT(b.published.size() == 2 && b.published[0].first == Status::Overlap &&
+           b.published[1].first == Status::Late);
+    t.sync();
+    EXPECT(b.sent.size() == 1 && b.sent[0].chunk.size() == 1);
+    t.sync(); // one chunk at a time
+    EXPECT(b.sent.size() == 1);
+    // A lost chunk goes again once, under the same IDs.
+    t.replied(0, b.sent[0].chunk, answer(Failure::Lost), 0, false);
+    EXPECT(b.sent.size() == 2 && b.sent[1].resent && b.sent[1].firstId == 0);
+    t.replied(0, b.sent[1].chunk, answer(Failure::None), 1, true);
+    EXPECT(t.queueSize() == 1 && !t.sending());
+    // Its record finds it once.
+    EXPECT(t.fired(0) && !t.fired(5));
+    // Withdrawn before the freeze, it leaves the controller's queue.
+    t.cancel(1);
+    t.sync();
+    EXPECT(b.sent.size() == 3 && b.sent[2].chunk.empty() && b.sent[2].firstId == 0);
+  }
+  {
+    // A gap truncates the controller's queue to learn where it stands.
+    Bench b;
+    TriggerSchedule t(b, 3000);
+    t.expose(pulse(20'000), 1);
+    t.sync();
+    t.replied(0, b.sent[0].chunk, answer(Failure::Rejected, Status::Gap), 0, false);
+    EXPECT(b.faults.size() == 1 && b.sent.back().firstId == 0 && b.sent.back().chunk.empty());
+    t.replied(0, {}, answer(Failure::None), 7, false);
+    t.expose(pulse(20'000), 2);
+    t.sync();
+    EXPECT(b.sent.back().firstId == 7);
+  }
+  {
+    // A repeating request keeps its grid; slots off path are passed over.
+    Bench b;
+    b.path = false;
+    TriggerSchedule t(b, 3000);
+    t.expose(pulse(0, 10'000), 1);
+    t.scheduleRepeats(b.us);
+    EXPECT(t.plan().triggers.empty());
+    b.path = true;
+    b.us += 20'000;
+    t.scheduleRepeats(b.us);
+    const auto plan = t.plan().triggers;
+    EXPECT(plan.size() >= 2);
+    for (size_t i = 1; i < plan.size(); i++)
+      EXPECT(plan[i].openUs - plan[i - 1].openUs == 10'000);
+    EXPECT((plan[0].openUs - 10'000 - TRIGGER_FREEZE_US) % 10'000 == 0);
+  }
+  {
+    // One that opened without a record is said to be silent.
+    Bench b;
+    TriggerSchedule t(b, 3000);
+    t.expose(pulse(20'000), 1);
+    t.sync();
+    t.replied(0, b.sent[0].chunk, answer(Failure::None), 1, false);
+    t.retire(b.us += 30'000);
+    EXPECT(b.published.empty() && t.queueSize() == 0);
+    t.retire(b.us += 2'000'000);
+    EXPECT(b.published.size() == 1 && b.published[0].second == ExposureJoiner::Source::Silent);
+  }
+}
+
+static void records() {
+  Journal j;
+  j.record(0, packet(1, 10'000, true, 1, 1, 5));
+  ClockModel clock;
+  for (int64_t ms = 0; ms <= 2000; ms += 50)
+    clock.add(ms * MS, ms * MS + 200'000, uint64_t(ms) * 1000 + 100);
+  ExposureJoiner joiner(j, clock);
+  Lane lane(LaneConfig{});
+  Trigger t;
+  t.openUs = 11'000;
+  t.pulseUs = 1000;
+  t.cameras = CAMERA_L;
+  t.requestId = 3;
+  Packet::Exposure x{};
+  x.id = 9;
+  x.cameras = CAMERA_L;
+  x.t_trigger = 11'000;
+  x.t_release = 12'000;
+  const Lane *const lanes[2] = {&lane, &lane};
+  const ExposureRecord ours = joiner.join(t, x, ExposureJoiner::Source::Controller, lanes);
+  EXPECT(ours.id == 9 && ours.requestId == 3 && ours.triggerUs == 11'000 && ours.triggerNs);
+  EXPECT(!ours.eyes[0].segments.empty() && ours.eyes[1].segments.empty());
+  EXPECT(joiner.join(t, x, ExposureJoiner::Source::Silent, lanes).unrecorded);
+}
+
+int main() {
+  reserve();
+  laneQueue();
+  repair();
+  journal();
+  triggers();
+  records();
+  printf("motion-units: %d checks, %d failures\n", checks, failures);
+  return failures ? 1 : 0;
+}
