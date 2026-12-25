@@ -42,13 +42,15 @@ describe("the calibration run's window", () => {
     ["Restarted, controller pending", ["warning", "Switch mirror output off", "pending"]],
     ["Restarted, controller refused", ["warning", "Press Resend", "store_refused"]],
     ["Restarted, no controller", ["warning", "Connect the controller", "no_controller"]],
-    ["Revert withdrawn", ["idle", "Calibrated since", "changed_since"]],
+    ["Revert withdrawn", ["idle", "Changed since this save", "changed_since"]],
     ["Result, diverged", ["fault", "Diverged · Start again", "solve_diverged"]],
     ["Result, unjudged", ["warning", "Unjudged · Start near 3 m", "not_judged"]],
     ["Already applied", ["ok", "Already saved", "already_applied"]],
     ["Continue refused", ["fault", "Refused · Move display to ≈3 m", "timeout"]],
     ["Waiting, tilt the display", ["decide", "Move to ≈1.5 m and tilt", ""]],
     ["Waiting, display covered", ["fault", "Uncover the display", "display_covered"]],
+    ["Result, held, display covered", ["warning", "Held 4 · Uncover the display", "not_pinned"]],
+    ["Saved, newer on the controller", ["warning", "Press Resend", "newer_on_controller"]],
     ["Apply refused", ["warning", "New baseline · Start again", "baseline_changed"]],
   ])("%s: the next thing to do", (name, now) => expect(said(name)).toEqual(now));
 
@@ -121,11 +123,19 @@ describe("the calibration run's window", () => {
     for (const name of ["Saved", "Restarted after a save"]) expect(changeRows(STATES[name]!.apply, STATES[name]!.saved).at(-1)).toMatchObject({ to: "stale", state: "warning" });
   });
 
+  it("checks nothing off once the calibration was changed after the save", () => {
+    const { apply, saved } = STATES["Revert withdrawn"]!;
+    expect(changeRows(apply, saved).filter(r => r.state === "ok")).toEqual([]);
+    expect(saveMark(known("Revert withdrawn"))).toMatchObject({ state: "idle", label: "Changed" });
+  });
+
   it("shows what the saved and the new calibration miss by, and marks a kept value", () => {
     const rows = (name: string) => new Map(changeRows(STATES[name]!.apply).map(r => [r.name, r]));
     expect(rows("Result, all pinned").get("L.pointing")).toMatchObject({ from: "1.84", to: "0.06", unit: "mrad", state: "ok" });
     expect(save("Result, all pinned").title).toContain("L 1.84 → 0.06 · R 2.31 → 0.07");
     expect(rows("Result, worse than saved").get("L.pointing")).toMatchObject({ state: "warning" });
+    expect(["Result, diverged", "Result, slightly worse"].map(name => rows(name).get("L.pointing")!.state)).toEqual(["warning", "warning"]);
+    expect(save("Result, slightly worse").primary).toBe(true);
     expect(rows("Result, unjudged").get("R.pointing")).toMatchObject({ to: "—", state: "warning" });
     expect(rows("Result, baseline kept").get("baseline")).toMatchObject({ from: "200.0", to: "200.0", use: "same" });
     const column = quantityRows(STATES["Result, baseline kept"]!.run, "C").find(r => r.name === "baseline")!;

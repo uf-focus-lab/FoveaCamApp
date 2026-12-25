@@ -170,10 +170,10 @@ export const startBlock = (blocked: RigFault | null, canvas: CanvasStatus): RigF
 
 export interface Known { run: RigRun; blocked: RigFault | null; apply: RigApply | null; saved: RigSaved | null; motion_status: StatusView | null }
 
-/** Why Apply writes nothing, and the way on. */
-const REFUSALS: Record<string, [label: string, state: Status]> = {
-  solve_diverged: ["Diverged · Start again", "fault"], not_pinned: ["Held · Start again", "warning"], not_judged: ["Unjudged · Start near 3 m", "warning"],
-  solves_disagree: ["Not sure · Start again", "warning"], worse_than_saved: ["Not better · Start again", "warning"], baseline_changed: ["New baseline · Start again", "warning"],
+/** Why Apply writes nothing, and the way on once Start works. */
+const REFUSALS: Record<string, [why: string, then: string, state: Status]> = {
+  solve_diverged: ["Diverged", "Start again", "fault"], not_pinned: ["Held", "Start again", "warning"], not_judged: ["Unjudged", "Start near 3 m", "warning"],
+  solves_disagree: ["Not sure", "Start again", "warning"], worse_than_saved: ["Not better", "Start again", "warning"], baseline_changed: ["New baseline", "Start again", "warning"],
 };
 /** The newest write is the last thing that happened: nothing solved since waits for Apply. */
 const settled = ({ apply, saved }: Pick<Known, "apply" | "saved">) => !!saved && (!apply || apply.saved || apply.reverted);
@@ -208,11 +208,10 @@ function next(known: Known, canvas: CanvasStatus): Doing {
     return { state: "decide", label: "Start", code: "", title: "Ready: the display stands in front of the rig" };
   }
   const ended = result.ended?.code === "stopped" ? null : result.ended, why = apply?.fault;
-  if (why?.code === "solve_diverged") return fault(REFUSALS.solve_diverged![0], why);
-  if (ended && (!apply || why)) return fault(`Ended: ${(ready ?? "Start again").replace(/^./, c => c.toLowerCase())}`, ended);
+  if (ended && why?.code !== "solve_diverged" && (!apply || why)) return fault(`Ended: ${(ready ?? "Start again").replace(/^./, c => c.toLowerCase())}`, ended);
   if (why) {
-    const [label, state] = REFUSALS[why.code] ?? ["Not saved · Start again", "warning"];
-    return fault(why.code === "not_pinned" ? label.replace("Held", `Held ${apply!.held.length}`) : label, why, state);
+    const [label, then, state] = REFUSALS[why.code] ?? ["Not saved", "Start again", "warning"];
+    return fault(`${label}${why.code === "not_pinned" ? ` ${apply!.held.length}` : ""} · ${ready ?? then}`, why, state);
   }
   if (ended) return fault("Ended: check, then Apply", ended, "warning");
   return apply ? { state: "decide", label: "Check, then Apply", code: result.ended?.code ?? "", title: result.ended?.message ?? "The run is complete" } : { state: "pending", label: "Comparing", code: "", title: "Comparing with the saved calibration" };
@@ -223,7 +222,7 @@ function writtenAs({ action, controller, refusal, held }: RigSaved): Doing {
   const done = action === "applied" ? "Saved" : "Reverted";
   if (controller === "pending") return { state: "warning", label: BLOCKS.output!, code: "pending", title: `${done} on this computer and in use; the controller takes its copy when the mirror output goes off` };
   if (controller === "local") return { state: "warning", label: refusal?.code === "no_controller" ? "Connect the controller" : "Press Resend", code: refusal?.code ?? "local", title: `${done} on this computer and in use; the controller did not take its copy: ${refusal?.message ?? ""}` };
-  if (held?.code === "changed_since") return { state: "idle", label: "Calibrated since", code: held.code, title: held.message };
+  if (held?.code === "changed_since") return { state: "idle", label: "Changed since this save", code: held.code, title: held.message };
   return { state: "ok", label: done, code: "", title: `${done} on this computer and on the controller` };
 }
 
@@ -332,26 +331,28 @@ const EYE_NAMES = { L: "Left", R: "Right" } as const, AXES = ["x", "y", "roll"] 
 /** Every number Apply changes, old and new, and what became of the measured mirrors. */
 export function changeRows(apply: RigApply | null, saved: RigSaved | null = null): ChangeRow[] {
   const by = new Map<string, RigChange>(apply?.changes.map(c => [c.name, c]));
-  const [use, state]: [ChangeRow["use"], Status] = !apply ? ["none", "idle"] : apply.fault ? ["held", "idle"] : ["writes", "ok"];
+  const settledAs = saved && settled({ apply, saved }) ? saved : null, changed = settledAs?.held?.code === "changed_since";
+  const [use, state]: [ChangeRow["use"], Status] = !apply ? ["none", "idle"] : apply.fault ? ["held", "idle"] : ["writes", changed ? "idle" : "ok"];
   const text = (v: number | null | undefined, u: Unit) => v == null ? "—" : fixed(v * u.scale, u.digits);
   const kept = (same: boolean): Pick<ChangeRow, "use" | "state"> => same && use === "writes" ? { use: "same", state: "idle" } : { use, state };
   const row = ([name, label, title, u]: Row): ChangeRow => {
     const { from, to } = by.get(name) ?? { from: null, to: null };
     return { name, label, title, unit: u.unit, from: text(from, u), to: text(to, u), ...kept(from === to) };
   };
-  /** What the calibration misses the spared pictures by, before and after: the better of the two is what counts. */
+  /** What the calibration misses the spared pictures by, before and after; worse is marked, though it may be allowed. */
   const aim = (eye: "L" | "R"): Pick<ChangeRow, "use" | "state"> => {
     const { from, to } = by.get(`${eye}.pointing`) ?? { from: null, to: null };
-    return { use: apply ? "derived" : "none", state: !apply || to === null && apply.fault?.code !== "not_judged" ? "idle" : to === null || apply.fault?.code === "worse_than_saved" && to > from! ? "warning" : from !== null && to <= from ? "ok" : "idle" };
+    const missing = apply?.fault?.code === "not_judged" ? "warning" : "idle", worse = from !== null && to !== null && to > from && text(to, MRAD) !== text(from, MRAD);
+    return { use: apply ? "derived" : "none", state: !apply || changed ? "idle" : to === null ? missing : from === null ? "idle" : worse ? "warning" : "ok" };
   };
-  const measured = apply?.mirrorDynamics, written = saved && settled({ apply, saved }) ? saved.mirrorDynamics : null;
+  const measured = apply?.mirrorDynamics, written = settledAs?.mirrorDynamics ?? null;
   const after = written ?? (measured === "none" || use !== "writes" ? measured : "stale"), named = { none: "none", current: "ok", stale: "stale" };
   return [
     ...CHANGES.map(row),
     ...(["L", "R"] as const).flatMap((eye): ChangeRow[] => {
       const drift = AXES.map(axis => by.get(`${eye}.drift.${axis}`)?.from), size = apply && Math.hypot(drift[0] ?? 0, drift[1] ?? 0);
       return [
-        { ...row([`${eye}.pointing`, `aim ${eye}`, `${EYE_NAMES[eye]} eye: what it misses the pictures the solve did not see by, rms, mrad: saved, then new; at the placement nearest 3 m\nNot saved: it follows from the rest`, MRAD]), ...aim(eye) },
+        { ...row([`${eye}.pointing`, `aim ${eye}`, `${EYE_NAMES[eye]} eye: what it misses the pictures the solve did not see by, rms, mrad\nSaved: at the placement nearest 3 m; new: at every placement\nNot saved: it follows from the rest`, MRAD]), ...aim(eye) },
         row([`${eye}.zoom`, `zoom ${eye}`, `${EYE_NAMES[eye]} fovea image over wide image`, { ...NONE, digits: 3 }]),
         { name: `${eye}.drift`, label: `drift ${eye}`, unit: "mrad", ...kept(size === 0 && !by.get(`${eye}.drift.roll`)?.from), from: text(size, MRAD), to: apply ? "0.00" : "—",
           title: [`${EYE_NAMES[eye]} drift returns to zero: the new steering contains it`, apply && AXES.map((axis, i) => `${axis} ${text(drift[i] ?? 0, MRAD)}`).join(" · ") + " mrad"].filter(Boolean).join("\n") },
@@ -404,5 +405,5 @@ export function saveMark(known: Known): Doing | null {
   if (!saved || !settled(known)) return null;
   const { state, title } = writtenAs(saved), { action, controller, held } = saved;
   return { state, title: `${title}\n${new Date(saved.at).toLocaleString()}`, code: "",
-    label: controller === "pending" ? "Pending" : controller === "local" ? "Local" : held?.code === "changed_since" ? "Newer" : action === "applied" ? "Saved" : "Reverted" };
+    label: controller === "pending" ? "Pending" : controller === "local" ? "Local" : held?.code === "changed_since" ? "Changed" : action === "applied" ? "Saved" : "Reverted" };
 }

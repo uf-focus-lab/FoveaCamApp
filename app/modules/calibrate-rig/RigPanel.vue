@@ -4,7 +4,7 @@
   spec: docs/spec/application/calibrate-rig.md#the-window
 -->
 <script setup lang="ts">
-import { computed, reactive } from "vue";
+import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { useArmed } from "@src/connector/arm";
 import { THEME } from "@lib/camera-config";
 import type { StatusView } from "@lib/motion-status";
@@ -88,6 +88,14 @@ function applyOrResend() {
 }
 const revert = () => { if (press("revert", true)) emit("revert"); };
 
+/** The chips that found no room in their line; a code is never cut. */
+const chipRow = ref<HTMLElement | null>(null), hidden = ref(0);
+const countHidden = () => { const all = Array.from(chipRow.value?.children ?? []) as HTMLElement[]; hidden.value = all.filter(chip => chip.offsetTop > all[0]!.offsetTop).length; };
+const rowObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(countHidden);
+watch(chipRow, el => { if (el) rowObserver?.observe(el); });
+watch(faults, countHidden, { flush: "post" });
+onBeforeUnmount(() => rowObserver?.disconnect());
+
 const cells = reactive<{ [role: string]: { width: number; height: number } }>({});
 const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(entries => {
   for (const { target, contentRect } of entries) cells[(target as HTMLElement).dataset.role!] = { width: contentRect.width, height: contentRect.height };
@@ -107,15 +115,15 @@ function fit(role: string) {
       <UiButton class="run" :class="{ active: running, armed: !running && armed === 'start' }" :icon="running ? 'stop' : 'play'" :variant="!running && !blocked && !telemetry.apply && !owed ? 'primary' : 'default'"
         :disabled="!running && !!blocked" :pending="pending === 'start' && !running || pending === 'stop'"
         :title="startTitle" @click="startOrStop">{{ running ? "Stop" : armed === "start" ? "Discard?" : "Start" }}</UiButton>
-      <UiButton class="run" icon="check" :variant="clear ? 'primary' : 'default'" :disabled="run.phase !== 'waiting'" :pending="pending === 'next'"
-        title="The display stands still in its new place" @click="emit('next')">{{ run.phase === "waiting" && run.repeat ? "Repeat" : "Continue" }}</UiButton>
+      <UiButton class="run" icon="check" :variant="clear ? 'primary' : 'default'" :disabled="!clear" :pending="pending === 'next'"
+        :title="run.phase === 'waiting' && !clear ? now.title : 'The display stands still in its new place'" @click="emit('next')">{{ run.phase === "waiting" && run.repeat ? "Repeat" : "Continue" }}</UiButton>
       <span class="places" title="Places the display is put at"><UiIcon name="monitor" />×</span>
       <UiNumberField v-model="placements" class="placements" label="Placements" title="Places the display is put at" :min="1" :max="MAX_PLACEMENTS" :step="1" :digits="0"
         :empty-value="0" :placeholder="defaultPlacements" :disabled="running" />
       <span class="now" :class="now.state" :title="now.title" role="status">
         <StateGlyph :state="now.state" :title="now.title" :size="16" />
         <span class="doing">{{ now.label }}</span>
-        <code class="code">{{ now.code }}</code>
+        <code class="code"><template v-for="(part, i) in now.code.split('_')" :key="i"><template v-if="i">_<wbr></template>{{ part }}</template></code>
       </span>
       <span class="progress">
         <span class="steps" aria-hidden="true"><i v-for="(part, i) in parts" :key="i" :class="part.state"><b :style="{ inlineSize: part.fill * 100 + '%' }"></b></i></span>
@@ -124,11 +132,12 @@ function fit(role: string) {
     </header>
 
     <div class="facts">
-      <span class="fact platform" :title="platform.title"><StateGlyph :state="platform.state" :title="platform.title" :size="12" /><span class="clip">{{ platform.label }}</span><code v-if="platform.code" class="fault clip">{{ platform.code }}</code></span>
+      <span class="fact platform" :title="platform.title"><StateGlyph :state="platform.state" :title="platform.title" :size="12" /><span class="clip">{{ platform.label }}</span><code v-if="platform.code" class="fault">{{ platform.code }}</code></span>
       <span class="fact scale" :title="scale.title"><StateGlyph :state="scale.state" :title="scale.title" :size="12" />mm: {{ scale.label }}</span>
       <span v-for="f in facts" :key="f.name" class="fact" :class="[f.name, f.state]" :title="f.title"><StateGlyph :state="f.state" :title="f.title" :size="12" />{{ f.name }} {{ f.text }}</span>
       <span class="chips" :title="faults.map(f => `${f.code}: ${f.title}`).join('\n') || undefined">
-        <code v-for="chip in faults" :key="chip.code + chip.count" class="chip" :style="{ color: STATUS_TONE[chip.state] }" :title="chip.title"><StateGlyph :state="chip.state" :title="chip.title" :size="12" /><span class="clip">{{ chip.code }}</span><b v-if="chip.count !== null">×{{ chip.count }}</b></code>
+        <span ref="chipRow" class="shown"><code v-for="chip in faults" :key="chip.code + chip.count" class="chip" :style="{ color: STATUS_TONE[chip.state] }" :title="chip.title"><StateGlyph :state="chip.state" :title="chip.title" :size="12" />{{ chip.code }}<b v-if="chip.count !== null">×{{ chip.count }}</b></code></span>
+        <code class="more" :title="faults.slice(-hidden || faults.length).map(f => `${f.code}: ${f.title}`).join('\n')">{{ hidden ? `+${hidden}` : "" }}</code>
       </span>
       <span class="evidence" :class="{ none: !run.evidence }" :title="run.evidence ? `${run.evidence.path}\n${(run.evidence.bytes / 1e6).toFixed(1)} MB` : 'Where the detections are written'">
         <bdi>{{ run.evidence?.path ?? "—" }}</bdi></span>
@@ -172,11 +181,11 @@ function fit(role: string) {
       <CanvasReadout v-bind="display" compact :locked="running" @panel="emit('panel', $event)" @show-target="emit('showTarget')" @clear-target="emit('clearTarget')" />
       <div class="save">
         <div class="changes">
-          <div v-for="row in changes" :key="row.name" class="change" :class="[row.use, row.state]" :title="row.title">
-            <span class="label">{{ row.label }}</span>
+          <div v-for="row in changes" :key="row.name" class="change" :class="[row.use, row.state, { aim: row.name.endsWith('.pointing') }]" :title="row.title">
+            <span class="label">{{ row.name.endsWith(".pointing") ? `${row.label} ${row.unit}` : row.label }}</span>
             <span class="value from">{{ row.from }}</span>
             <span class="arrow">{{ row.use === "writes" || row.use === "derived" ? "→" : row.use === "same" ? "=" : "" }}</span>
-            <span class="value to">{{ row.to }}<small v-if="row.name.endsWith('.pointing')"> {{ row.unit }}</small></span>
+            <span class="value to">{{ row.to }}</span>
             <StateGlyph :class="{ unmarked: row.state === 'idle' && (row.use === 'derived' || row.use === 'same') }" :state="row.state" :title="row.title" :size="11" />
           </div>
         </div>
@@ -196,7 +205,7 @@ function fit(role: string) {
 <style scoped>
 .rig-panel { container-type: inline-size; display: flex; flex-direction: column; block-size: 100%; min-block-size: 0; overflow: hidden; font-size: 12px; color: var(--text); font-variant-numeric: tabular-nums; }
 code, .row, .change, .counts, dl, .tally { font-family: var(--ui-mono); }
-.clip, .code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-inline-size: 0; }
+.clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-inline-size: 0; }
 
 .bar { flex: 0 0 40px; box-sizing: border-box; display: flex; align-items: center; gap: 6px; padding-inline: 8px; border-block-end: 1px solid var(--border); }
 .run { inline-size: 96px; justify-content: start; }
@@ -205,10 +214,10 @@ code, .row, .change, .counts, dl, .tally { font-family: var(--ui-mono); }
 .places { flex: none; display: flex; align-items: center; gap: 3px; color: var(--text-muted); margin-inline-end: -3px; }
 .placements { flex: none; inline-size: 48px; }
 .bar > .now { flex: 1; min-inline-size: 0; display: flex; align-items: center; gap: 7px; margin-inline-start: 6px; white-space: nowrap; }
-.doing { flex: none; max-inline-size: 100%; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.doing { min-inline-size: min-content; font-size: 15px; font-weight: 600; line-height: 1.15; white-space: normal; }
 .now.fault > .doing, .now.fault > .code { color: var(--danger-text); }
 .now.warning > .doing, .now.warning > .code { color: var(--warn); }
-.code { color: var(--text-dim); }
+.code { min-inline-size: min-content; line-height: 1.15; white-space: normal; color: var(--text-dim); }
 .progress { flex: none; display: flex; align-items: center; gap: 8px; }
 .steps { display: flex; gap: 2px; inline-size: 150px; }
 .steps i { flex: 1; block-size: 8px; background: var(--ui-surface); overflow: hidden; }
@@ -224,15 +233,17 @@ code, .row, .change, .counts, dl, .tally { font-family: var(--ui-mono); }
 
 .facts { flex: 0 0 22px; min-block-size: 0; box-sizing: border-box; display: flex; align-items: center; gap: 14px; padding-inline: 8px; white-space: nowrap; color: var(--text-muted); border-block-end: 1px solid var(--border); }
 .fact { flex: none; display: flex; align-items: center; gap: 5px; }
-.platform { inline-size: 184px; }
-.platform .fault { flex: none; max-inline-size: 16ch; }
+.platform { inline-size: 184px; overflow: hidden; }
+.platform .fault { flex: none; }
 .scale { inline-size: 104px; }
 .fit { inline-size: 90px; }
 .check { inline-size: 190px; }
 .fact.warning { color: var(--warn); }
 .fault { color: var(--danger-text); }
-.chips { flex: 1 1 auto; min-inline-size: 0; display: flex; gap: 10px; overflow: hidden; }
-.chip { flex: 0 1 auto; min-inline-size: 10ch; display: inline-flex; align-items: center; gap: 3px; }
+.chips { flex: 1 1 auto; min-inline-size: 0; display: flex; gap: 6px; }
+.shown { flex: 0 1 auto; min-inline-size: 0; block-size: 17px; display: flex; flex-wrap: wrap; gap: 4px 10px; overflow: hidden; }
+.chip { flex: none; block-size: 17px; display: inline-flex; align-items: center; gap: 3px; }
+.more { flex: none; inline-size: 3ch; line-height: 17px; color: var(--warn); }
 .chip b { flex: none; font-weight: inherit; }
 .evidence { flex: 0 1000 190px; min-inline-size: 60px; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: end; }
 .evidence.none { color: var(--text-faint); }
@@ -255,7 +266,6 @@ small { color: var(--text-dim); font-size: inherit; }
 .row { display: grid; grid-template-columns: 10px 8ch minmax(16px, 1fr) 8ch 7ch 6ch 11px; align-items: center; gap: 5px; block-size: 14px; font-size: 11px; line-height: 14px; white-space: nowrap; }
 .label { color: var(--text-muted); overflow: hidden; }
 .value, .sigma { text-align: end; }
-.value > small { margin-inline-start: .5ch; }
 .sigma, .unit { color: var(--text-dim); }
 .row.weak .value, .row.inconsistent .value, .row.unobservable .value, .row.none .value { color: var(--text-dim); }
 .mark { display: grid; color: var(--warn); }
@@ -273,6 +283,7 @@ footer > * { padding: 4px 8px; min-inline-size: 0; }
 .save { display: flex; gap: 8px; border-inline-start: 1px solid var(--border); }
 .changes { flex: 1; min-inline-size: 0; display: grid; grid-template: repeat(8, 14px) / repeat(2, minmax(0, 1fr)); grid-auto-flow: column; column-gap: 12px; }
 .change { display: grid; grid-template-columns: 7ch minmax(0, 1fr) 1ch minmax(0, 1fr) 11px; gap: 3px; align-items: center; font-size: 11px; line-height: 14px; white-space: nowrap; color: var(--text-dim); }
+.change.aim { grid-template-columns: 10ch minmax(0, 1fr) 1ch minmax(0, 1fr) 11px; }
 .change.writes .to { color: var(--text); }
 .change.warning .to { color: var(--warn); }
 .change.held .to { text-decoration: line-through; text-decoration-color: var(--text-faint); }
@@ -295,18 +306,20 @@ footer > * { padding: 4px 8px; min-inline-size: 0; }
   .check { inline-size: 176px; }
   .doing { font-size: 13px; }
   .facts { flex-basis: 38px; flex-wrap: wrap; gap: 0 10px; align-content: center; font-size: 11px; line-height: 17px; }
-  .chips { order: 1; flex: 1 0 100%; block-size: 15px; }
-  .platform { inline-size: 150px; }
+  .chips { order: 1; flex: 1 0 100%; }
+  .shown, .chip { block-size: 15px; }
+  .more { line-height: 15px; }
+  .platform { inline-size: 168px; }
   .scale { inline-size: 98px; }
   footer { flex-basis: 112px; grid-template-columns: 408px minmax(0, 1fr); }
   footer > * { padding-block: 3px; }
   .changes { grid-template-rows: repeat(8, 13px); }
   .change { line-height: 13px; }
-  .change small { display: none; }
   .save { gap: 5px; padding-inline: 6px; }
   .evidence { flex: 1 1 60px; }
   .row { grid-template-columns: 10px 8ch minmax(12px, 1fr) 7ch 7ch 6ch 11px; gap: 3px; font-size: 10px; }
   .change { font-size: 10px; grid-template-columns: 7ch minmax(0, 1fr) 1ch minmax(0, 1fr) 10px; gap: 1px; }
+  .change.aim { grid-template-columns: 10ch minmax(0, 1fr) 1ch minmax(0, 1fr) 10px; }
   .changes { column-gap: 8px; }
 }
 </style>

@@ -149,6 +149,9 @@ export const STATES: Record<string, RigState> = {
   "Continue refused": state({ run: { ...CAPTURING, ...WAITING, next: "move_display" }, seen: { ...NONE_SEEN, C: SEEN.C }, refused: { code: "timeout", message: "The session did not answer within 5 s." } }),
   "Waiting, tilt the display": state({ canvas: UNCALIBRATED, platform: NO_PLATFORM, run: { ...ALONE, phase: "waiting", placement: { index: 2, of: 6 }, visit: { index: 10, of: 10 }, next: "tilt_display" }, seen: { ...NONE_SEEN, C: SEEN.C } }),
   "Waiting, display covered": state({ canvas: { ...FULL, canvas: covered }, run: { ...CAPTURING, ...WAITING, next: "move_display" } }),
+  "Result, held, display covered": state({ canvas: { ...FULL, canvas: covered }, run: finished({ reading: reading(1, UNSURE) }), apply: applied({ held: HELD }) }),
+  "Result, slightly worse": state({ canvas: READY, run: DONE, apply: applied({ changes: applied().changes.map(c => (c.name === "L.pointing" ? { ...c, from: 0.00006, to: 0.00015 } : c)) }) }),
+  "Saved, newer on the controller": state(wrote({ controller: "local", refusal: { code: "newer_on_controller", message: "The controller holds a calibration from elsewhere, newer than the one that waits here." } })),
   "Apply refused": state({ canvas: READY, run: DONE, apply: applied({ fault: { code: "baseline_changed", message: "The stored baseline changed after the run began." } }), refused: { code: "baseline_changed", message: "The stored baseline changed after the run began." } }),
 };
 
