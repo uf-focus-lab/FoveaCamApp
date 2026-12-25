@@ -10,6 +10,7 @@ import { nodeId } from "@lib/orchestrator/graph-contract";
 import { parsePane } from "@lib/projection/descriptor";
 import { mirrorLink } from "@modules/mirror-link/contract";
 import { sessionChannel } from "./session-channel";
+import { serveRings } from "./ring-fixture";
 import { prepareDecoderPsf, samePsfSelection } from "@lib/decoder-psf";
 import { normalizeAxisDeg } from "@modules/mirror-link/scan";
 import { scanResidual } from "@modules/mirror-link/residual";
@@ -341,22 +342,13 @@ function summary() {
     scan_scope: { L: L.scope, R: R.scope },
   };
 }
-window.addEventListener("message", event => {
-  if (event.data?.kind !== "fovea:shm:init") return;
-  const port = event.ports[0];
-  port.onmessage = ({ data }) => {
-    if (data.kind !== "fovea:pipe:read") return;
-    const { id, buffer, lastSeq, shmName } = data;
-    const side = rolesByPipe.get(shmName);
-    const frame = frameReferences[side];
-    // The wide camera free-runs; a capture keeps the frame its provenance names.
-    const elapsed = side === "C" && !params.has("capture") ? Math.floor(performance.now() / 500) : 0;
-    const seq = frame && BigInt(frame.seq) + BigInt(elapsed);
-    const fresh = frame && lastSeq < seq;
-    if (fresh) new Uint8Array(buffer).set(frames[side]);
-    port.postMessage({ kind: "fovea:pipe:read-done", id, buffer,
-      ...(fresh ? { seq, width: frame.spec.width, height: frame.spec.height,
-        gen: 1, originX: frame.originX, originY: frame.originY, deviceTimestamp: BigInt(frame.deviceTimestamp) } : {}) }, [buffer]);
+// The wide camera free-runs; a capture keeps the frame its provenance names.
+serveRings(shmName => {
+  const side = rolesByPipe.get(shmName), frame = frameReferences[side];
+  return frame && {
+    rgba: frames[side], width: frame.spec.width, height: frame.spec.height, seq: frame.seq,
+    originX: frame.originX, originY: frame.originY, deviceTimestamp: frame.deviceTimestamp,
+    periodMs: side === "C" && !params.has("capture") ? 500 : 0,
   };
 });
 const noop = () => () => {};
@@ -564,10 +556,16 @@ if (inspectSide) {
 
 // Expose read-only rectangles from the fixture itself for uncluttered capture
 // clips. The capture process does not drive or inject code into the UI.
+/** The first pixel of a canvas, also of one a worker draws. */
+function pixelOf(canvas) {
+  const probe = new OffscreenCanvas(1, 1).getContext("2d");
+  probe.drawImage(canvas, 0, 0, 1, 1, 0, 0, 1, 1);
+  return probe.getImageData(0, 0, 1, 1).data;
+}
 function captureMetrics() {
   const canvases = [...document.querySelectorAll(inspectSide ? ".frozen-frame canvas" : ".cameras .stream canvas")];
   const painted = canvases.length >= (inspectSide ? 1 : 3)
-    && canvases.every(canvas => canvas.width && canvas.height && canvas.getContext("2d")?.getImageData(0, 0, 1, 1).data[3]);
+    && canvases.every(canvas => canvas.width && canvas.height && pixelOf(canvas)[3]);
   const sections = [...document.querySelectorAll(".decoder-column")];
   if (!painted || (ui.drawerHeight > 0 && !inspectSide && sections.length < 2)) {
     setTimeout(captureMetrics, 20);

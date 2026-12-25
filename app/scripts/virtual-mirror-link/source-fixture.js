@@ -7,6 +7,8 @@ import { Channel, topic } from '@lib/orchestrator/protocol';
 import { controller, system } from '@lib/orchestrator/contracts';
 import { nodeId } from '@lib/orchestrator/graph-contract';
 import { parsePane } from '@lib/projection/descriptor';
+import { DISPARITY_RANGE } from '@lib/vergence/disparity-window';
+import { serveRings } from './ring-fixture';
 import { appById } from '@lib/windows';
 import { openSampleViewer } from './viewer-fixture';
 import { sessionChannel } from './session-channel';
@@ -86,6 +88,12 @@ async function sample(role, name) {
     bytesPerFrame: source.data.byteLength, ringDepth: 3, dtype: 'U8', pixelFormat: 'RGBA8',
   };
 }
+/** A sample's green channel as a disparity map over the signed window. */
+function disparityOf(frame) {
+  const { min, max } = DISPARITY_RANGE;
+  const map = Float32Array.from({ length: frame.width * frame.height }, (_, i) => min + (max - min) * frame.rgba[i * 4 + 1] / 255);
+  return { ...frame, rgba: new Uint8Array(map.buffer), channels: 1, stride: frame.width * 4, dtype: 'F32', pixelFormat: 'Disparity32F' };
+}
 const frames = connected && (contract || windowType === 'viewer' || windowType === 'projection')
   ? await Promise.all([sample('L', 'left'), sample('C', 'wide'), sample('R', 'right')])
   : [];
@@ -105,19 +113,17 @@ for (const frame of frames) {
 }
 const wide = frameByRole.C;
 const centerPreviews = wide && ['disparity-scope', 'manual-control'].includes(appId)
-  ? Object.fromEntries(await Promise.all(['sliced','disparity','anaglyph','sgbm'].map(async name =>
+  ? Object.fromEntries(await Promise.all(['sliced','disparity','sgbm'].map(async name =>
     [name, await sample('C', name)])))
   : {};
 if (wide && appId === 'disparity-scope') {
   registerPipe(nodeId.slice(serials.C, 'scope-tile'), centerPreviews.sliced);
   registerPipe(nodeId.slice(serials.C, 'scope-strip'), centerPreviews.sliced);
-  registerPipe(nodeId.stereo('composite'), centerPreviews.disparity);
-  registerPipe(nodeId.heatmap(nodeId.stereo('scope'), 'view'), centerPreviews.sgbm);
+  registerPipe(nodeId.stereo('scope'), disparityOf(centerPreviews.sgbm));
   telemetry.status = 'Tracking';
 }
 if (wide && appId === 'manual-control') {
-  registerPipe(nodeId.stereo('manual-composite'), centerPreviews.disparity);
-  registerPipe(nodeId.heatmap(nodeId.stereo('manual'), 'view'), centerPreviews.sgbm);
+  registerPipe(nodeId.stereo('manual'), disparityOf(centerPreviews.sgbm));
 }
 if (selectedPane?.source.kind === 'pipe' && !pipes.has(selectedPane.source.id)) {
   const role = query.get('fixtureRole')
@@ -231,19 +237,7 @@ const controllerTelemetry = {
 };
 const mirrorVolts = { left: { x: 23, y: -17 }, right: { x: -27, y: 11 } };
 
-addEventListener('message', ({ data, ports }) => {
-  if (data?.kind !== 'fovea:shm:init') return;
-  const port = ports[0];
-  port.onmessage = ({ data: request }) => {
-    if (request.kind !== 'fovea:pipe:read') return;
-    const { id, buffer, lastSeq, shmName } = request;
-    const frame = pipes.get(shmName);
-    const fresh = frame && lastSeq < 1n;
-    if (fresh) new Uint8Array(buffer).set(frame.rgba);
-    port.postMessage({ kind: 'fovea:pipe:read-done', id, buffer,
-      ...(fresh ? { seq: 1n, width: frame.width, height: frame.height, originX: 0, originY: 0 } : {}) }, [buffer]);
-  };
-});
+serveRings(shmName => pipes.get(shmName));
 
 const profiler = windowType === 'profiler'
   ? await import.meta.glob('./profiler-fixtures.js')['./profiler-fixtures.js']?.()
@@ -253,9 +247,8 @@ function connectOrchestrator() {
   const ch = new Channel({ post: (data, transfer) => port1.postMessage(data, transfer ?? []),
     onMessage: fn => { port1.onmessage = event => fn(event.data); }, close: () => port1.close() });
   const name = metadata?.session;
-  let onStateChange = () => {};
   const fixture = name && contract
-    && sessionChannel(ch, name, { state, contract, onWrite: (key, value) => onStateChange(key, value) });
+    && sessionChannel(ch, name, { state, contract });
   function publish(session, state, telemetry) {
     for (const [key, value] of Object.entries(state)) ch.emit(topic.state(session), { key, value });
     if (session === name && fixture) fixture.telemetry(telemetry);
@@ -298,14 +291,6 @@ function connectOrchestrator() {
   });
   if (name && contract) {
     const { setState } = fixture;
-    onStateChange = (key, value) => {
-      if (key === 'view' && centerPreviews.anaglyph) {
-        const composite = nodeId.stereo(appId === 'manual-control' ? 'manual-composite' : 'composite');
-        registerPipe(composite, value === 'anaglyph' ? centerPreviews.anaglyph : centerPreviews.disparity);
-        ch.emit(topic.state('pipes'), { key: 'pipes', value: Object.fromEntries([...pipes].map(([id, frame]) =>
-          [id, { epoch: value === 'anaglyph' && id === composite ? 2 : 1, spec: pipeSpec(id, frame) }])) });
-      }
-    };
     const updateTelemetry = () => fixture.telemetry(telemetry);
     const setRolling = (phase, targets = telemetry.rolling.targets) => {
       const { revisions } = telemetry.rolling;

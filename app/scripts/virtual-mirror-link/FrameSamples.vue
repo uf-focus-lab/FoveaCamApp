@@ -3,10 +3,9 @@ import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import type { Mat } from 'core/Vision';
 import FrameView from '@src/components/FrameView.vue';
 import StreamView from '@src/components/StreamView.vue';
-import type { StreamPayload } from '@lib/orchestrator/client';
 
 const still = shallowRef<Mat | null>(null);
-const stream = shallowRef<StreamPayload | null>(null);
+const stream = shallowRef<Mat | null>(null);
 const invert = ref(false);
 const mountError = ref('');
 let timer: ReturnType<typeof setInterval> | undefined;
@@ -33,11 +32,9 @@ onMounted(async () => {
     const [photo, live] = await Promise.all([raster('left'), raster('wide')]);
     if (!active) return;
     still.value = Object.assign(photo.data, { shape: photo.shape, channels: photo.channels }) as unknown as Mat;
-    const feed: StreamPayload = {
-      shape: live.shape, channels: live.channels, data: live.data.buffer,
-    };
-    stream.value = feed;
-    timer = setInterval(() => { stream.value = { ...feed }; }, 250);
+    const sample = () => Object.assign(live.data.slice(), { shape: live.shape, channels: live.channels }) as unknown as Mat;
+    stream.value = sample();
+    timer = setInterval(() => { stream.value = sample(); }, 250);
   } catch {
     mountError.value = 'The sample frames could not be loaded.';
   }
@@ -55,7 +52,7 @@ onBeforeUnmount(() => {
     <div class="frame-sample-grid">
       <FrameView title="FrameView" footnote="Captured sample" :mat="still" theme="cyan"
         :overlay="{ Source: 'Captured sample' }" width="100%" height="145px" :invert="invert" />
-      <StreamView title="StreamView" footnote="Sample feed" :payload="stream" theme="orange"
+      <StreamView title="StreamView" footnote="Sample feed" :mat="stream" theme="orange"
         :overlay="{ Source: 'Sample feed' }" width="100%" height="145px" :invert="invert" />
     </div>
     <p v-if="mountError" role="status">{{ mountError }}</p>
