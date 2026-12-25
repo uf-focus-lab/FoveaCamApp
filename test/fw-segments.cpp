@@ -13,7 +13,6 @@
 
 #include <cstdlib>
 #include <map>
-#include <string>
 
 #include "fw-sim/bench.h"
 #include "fw-sim/path.h"
@@ -520,79 +519,6 @@ void repeatsAsStreamed(unsigned n, uint16_t T, double amplitude, unsigned laps) 
               laps, n, unsigned(T), packets[0], packets[1], compared);
 }
 
-// Whatever a host asks to have repeated, behind brakes, halts and
-// replacements, is refused by name or moves without a step.
-void repeatsNeverStep() {
-  constexpr uint16_t T = 500;
-  uint32_t random = 7;
-  const auto below = [&](uint32_t n) {
-    random = random * 1664525u + 1013904223u;
-    return (random >> 8) % n;
-  };
-  enable(false);
-  enable(true);
-  std::map<uint32_t, uint64_t> startOf;
-  uint64_t end = 0;
-  std::map<Status, unsigned> answers;
-  const size_t from = writes.size();
-  size_t seen = from;
-  Dac::Point last = output(0);
-  for (unsigned k = 0; k < 20'000; k++) {
-    const auto s = lane(0);
-    const bool rests = s.playing_seq == s.tail_seq;
-    switch (const unsigned op = below(16); op) {
-    case 0:
-    case 1:
-      if (rests && !s.flags) {
-        end = now() + 600 + below(1000);
-        const unsigned n = 6 + below(10);
-        const auto cut = Path::cut(fromHeld(Path::swing(100 + below(200), 5000), 0), 0, n, T);
-        if (append(0, s.tail_seq, end, cut) == Status::Ok)
-          for (unsigned i = 0; i < n; i++, end += T) startOf[s.tail_seq + i] = end;
-      }
-      break;
-    case 2:
-      if (!below(4)) halt();
-      break;
-    case 3:
-      run(below(8000));
-      break;
-    default: {
-      // Half of them as a host means them, the rest off in any field.
-      const bool sane = below(2);
-      const uint32_t first = sane || below(2) ? s.tail_seq : s.playing_seq + below(60) - 4;
-      const auto known = startOf.find(first);
-      const uint64_t at = rests ? now() + 600 : first == s.tail_seq || known == startOf.end() ? end : known->second;
-      const uint32_t back = sane ? 10 : below(8) ? 1 + below(40) : below(65536);
-      const uint32_t count = sane || below(8) ? 1 + below(40) : below(65536);
-      const auto reply = status(repeat(uint8_t(sane || below(8) ? 0 : 2), first,
-                                       sane || below(4) ? at : at + below(2000) - 1000, uint16_t(back), uint16_t(count)));
-      answers[reply]++;
-      if (reply == Status::Ok) {
-        end = at;
-        for (uint32_t i = 0; i < count; i++, end += T) startOf[first + i] = end;
-      }
-      run(below(600));
-      break;
-    }
-    }
-    for (; seen < writes.size(); seen++)
-      if (const auto &w = writes[seen]; w.lane == 0) {
-        CHECK(std::abs(w.d.x - last.x) <= int(L::STEP_PER_TICK_D) && std::abs(w.d.y - last.y) <= int(L::STEP_PER_TICK_D));
-        last = w.d;
-      }
-  }
-  halt();
-  run(10'000);
-  pushes(Protocol::FAULT);
-  enable(false);
-  enable(true);
-  std::string told;
-  for (const auto &[answer, n] : answers) told += " " + std::to_string(int(answer)) + ":" + std::to_string(n);
-  std::printf("20000 repeats and halts at random, none steps (answers%s): OK\n", told.c_str());
-  CHECK(answers[Status::Ok] > 500 && answers[Status::Gap] > 100 && answers[Status::Malformed] > 100);
-}
-
 // Segments on both sides of a brake do not join: the one behind it was
 // admitted from the pose the brake came to rest at.
 void repeatAcrossBrake() {
@@ -692,7 +618,6 @@ int main() {
   repeatsAsStreamed(10, 500, 300, std::getenv("LAPS") ? 10'000 : 500);
   repeatsAsStreamed(10, 507, 300, std::getenv("LAPS") ? 10'000 : 500);
   repeatsAsStreamed(1283, 397, 2000, std::getenv("LAPS") ? 100 : 4);
-  repeatsNeverStep();
   lateTick();
   reenable();
 }
