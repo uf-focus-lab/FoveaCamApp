@@ -8,7 +8,7 @@
 import type { Point2d } from "core/Geometry";
 import { ConnectorError, connectorError } from "@lib/connector/types";
 import type { CommandContext } from "@orchestrator/runtime";
-import { driftFault, driftFrom, solveDrift, type DriftSolution, type MatchSample } from "@lib/drift-solve";
+import { driftFault, driftFrom, magnificationFrom, solveDrift, type DriftSolution, type MatchSample } from "@lib/drift-solve";
 import { EYES, type Eye } from "@lib/eyes";
 import type { EyeDrifts, PointingDrift } from "@lib/pointing-drift";
 import type { TileMatchAnswer, TileMatchRequest } from "@lib/tile-match";
@@ -75,6 +75,7 @@ export function createSelfCalibration(deps: SelfCalibrateDeps) {
   let state: SelfCalibration = NO_SELF_CALIBRATION;
   let running: { stop: AbortController; done: Promise<unknown> } | null = null;
   let solution: DriftSolution | null = null;
+  let assumed: Record<Eye, number> | null = null;
 
   const publish = (patch: Partial<SelfCalibration>) => deps.publish((state = { ...state, ...patch }));
 
@@ -136,6 +137,7 @@ export function createSelfCalibration(deps: SelfCalibrateDeps) {
       try {
         rig = await deps.open();
         const { view, baselineMm, saved, reaches } = rig;
+        assumed = view.zoom;
         const clipped = clipRange(range, gaze => {
           const raw = aimAt(gaze, 0, baselineMm, saved);
           return EYES.every(eye => reaches(eye, raw[eye]));
@@ -213,6 +215,10 @@ export function createSelfCalibration(deps: SelfCalibrateDeps) {
         throw new ConnectorError(fault.code, fault.message);
       }
       return driftFrom(solution!, saved);
+    },
+    /** Each eye's fovea-to-wide magnification in the matched scene, null where it is not pinned. */
+    get magnification(): Record<Eye, number | null> {
+      return solution && assumed ? magnificationFrom(solution, assumed) : { L: null, R: null };
     },
     /** The saved drift changed: judge the estimate against it again. */
     savedChanged(saved: EyeDrifts, applied: boolean): void {

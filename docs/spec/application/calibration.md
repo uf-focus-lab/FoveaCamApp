@@ -158,9 +158,9 @@ scene only bounds it. An app's auto vergence cannot reveal it either: it closes 
 ### Solver {#drift-solver}
 
 `solveDrift` is a robust weighted least squares over the six parameters and one error of the assumed
-magnification per eye, which is not reported: the extrinsic record's magnification, measured on near
-markers, is 1 to 2 % above that of a room-sized scene, and unsolved it would reject right matches at
-the frame's edge. Each pose carries its own
+magnification per eye: the extrinsic record's magnification comes from [marker sizes](#magnification)
+and is 1 to 2 % above that of a scene; unsolved it would reject right matches at the frame's edge.
+Each pose carries its own
 unknown mirror error (`noise.pose`, 0.3 mrad per axis), so many features at one pose never count as
 many poses. Weights start from an L1 fit, anneal to a redescending loss and end as a hard gate at
 four sigma. `scripts/drift-selfcal.py` is the numpy reference; `golden FILE` writes the vectors the
@@ -211,6 +211,20 @@ The connector lists `selfCalibrate` (moves the mirrors), `stopSequence` and `get
 A caller gives `selfCalibrate` a longer `doneMs` than the default minute.
 `applyDrift` is not listed: it writes the configuration every app steers with, so the operator presses
 Apply. It moves nothing: the open lease steers without drift.
+
+### Magnification {#magnification}
+
+The stored fovea-to-wide magnification multiplies the wide scale to that of a fovea image **after** its
+homography. An extrinsic fit takes it as the mean over the poses of `sqrt(fovea area / wide area)` of the
+same marker. The homographies are scaled to the same mean, so the mean, not the value on the axis,
+belongs to the warped image. The wide view shows a black marker about one pixel too small on each
+axis, which makes the ratio 2 % too large for a 55 px marker.
+
+The self-calibration measures it from scene matches instead. Apply hands it to the controller's
+Steering record where its sigma is at most 0.2 % and it differs from the assumed one by at most 5 %;
+otherwise the stored one stays. Later saves of the session carry it on. It is not kept in the triple
+config: without a valid controller record the extrinsic fit's value is used, and a new extrinsic
+calibration replaces it. A `zoom_override` still comes first.
 
 ### Self-calibration strip {#self-calibration-strip}
 

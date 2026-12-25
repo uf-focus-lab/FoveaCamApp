@@ -25,6 +25,8 @@ const ctl = vi.hoisted(() => ({
   mirrors: { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } } as Record<"L" | "R", { x: number; y: number }>,
   seen: true,
   closed: 0,
+  zoom: { L: 6, R: 6 },
+  records: {} as Record<string, unknown>,
   gate: Promise.resolve() as Promise<void>,
   truth: { L: { x: 2e-3, y: 1e-3 }, R: { x: 1e-3, y: -2e-3 } } as Record<"L" | "R", { x: number; y: number }>,
 }));
@@ -35,8 +37,8 @@ vi.mock("@orchestrator/calibration", () => ({
 }));
 vi.mock("@orchestrator/graph-topology", () => ({ registerGraphWiring: () => () => {} }));
 vi.mock("@orchestrator/store-hub", () => ({
-  read: async (_: unknown, fallback: unknown) => fallback,
-  list: async () => [],
+  read: async (path: string[], fallback: unknown) => ctl.records[path[1]!] ?? fallback,
+  list: async () => Object.keys(ctl.records),
   update: async (p: string[], patch: Record<string, unknown>) => void ctl.updates.push({ path: p.join("/"), patch }),
 }));
 vi.mock("@orchestrator/controller-calibration", () => ({ saveToController: ctl.saved }));
@@ -78,7 +80,7 @@ vi.mock("@modules/calibrate-drift/tile-matcher", () => ({
           epoch: 1, frame: { at, score: 0.9, second: 0.1 },
           tiles: tiles ? lattice(at.y, 30).flatMap(y => lattice(at.x, 40).map(x => ({
             id: (y / 20) * 10_000 + x / 20, wide: { x, y }, score: 0.95,
-            fovea: { x: 200 + ZOOM * (x - at.x), y: 150 + ZOOM * (y - at.y) },
+            fovea: { x: 200 + ctl.zoom[eye] * (x - at.x), y: 150 + ctl.zoom[eye] * (y - at.y) },
           }))) : [],
         };
       };
@@ -100,6 +102,8 @@ const stand = () => motion.setPose({ controllerUs: 0, left: eyePose(ctl.mirrors.
 beforeEach(() => {
   ctl.updates.length = ctl.closed = ctl.servo.running = 0;
   ctl.seen = true;
+  ctl.zoom = { L: ZOOM, R: ZOOM };
+  ctl.records = {};
   ctl.saved.mockClear();
   node = new MotionNode({ open: () => (motion = makeFakeMotion()) as unknown as Motion });
   setMotionNodeForTest(node);
@@ -112,8 +116,9 @@ afterEach(() => {
   setMotionNodeForTest(null);
 });
 
-const linear = (k: number) => ({ predict: ({ x, y }: P) => ({ x: x * k, y: y * k }) });
-const UPRIGHT = { predict: () => Object.fromEntries([1, 0, 0, 0, 1, 0, 0, 0, 1].map((v, i) => [String(i), v])) };
+const fit = { expansions: [], parameters: {} };
+const linear = (k: number) => ({ ...fit, predict: ({ x, y }: P) => ({ x: x * k, y: y * k }) });
+const UPRIGHT = { ...fit, predict: () => Object.fromEntries([1, 0, 0, 0, 1, 0, 0, 0, 1].map((v, i) => [String(i), v])) };
 
 async function open({ intrinsic = true } = {}) {
   const lease = (serial: string) => ({ camera: { vendor: "v", model: "m", serial, getFeatureInt: (f: string) => (f === "Width" ? 400 : 300) }, release: () => {} });
@@ -185,6 +190,23 @@ describe("self-calibration in the drift app", () => {
     await h.call("clearDrift", { role: "ALL" });
     expect(ctl.updates.at(-1)!.patch).toEqual({ drift_l: null, drift_r: null });
     await vi.waitFor(() => expect(h.cal().applied).toBe(false));
+  });
+
+  it("stores the magnification the scene shows, also with what is saved after it", async () => {
+    ctl.zoom = { L: 5.9, R: 6.05 };
+    for (const serial of ["L", "R"]) {
+      const id = (serial === "L" ? "a" : "b").repeat(32);
+      ctl.records[id] = { id, inner: { kind: "extrinsic", dataset: [] }, outer: { created: "2026-01-01", associations: [{ cameraKey: `v_m_${serial}` }] } };
+    }
+    const h = await open();
+    await h.call("selfCalibrate", FAST);
+    await h.call("applyDrift");
+    await h.call("clearDrift", { role: "ALL" });
+    expect(ctl.saved).toHaveBeenCalledTimes(2);
+    for (const [results] of ctl.saved.mock.calls as [{ magnification: number }[]][]) {
+      expect(results[0]!.magnification).toBeCloseTo(5.9, 3);
+      expect(results[1]!.magnification).toBeCloseTo(6.05, 3);
+    }
   });
 
   it("a scene without texture ends with every pose skipped and nothing to save", async () => {
