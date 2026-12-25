@@ -387,39 +387,15 @@ std::shared_ptr<const SteeringMap> steeringOf(const Napi::Value &value, const Ey
   return m;
 }
 
-// `{ records: [L, R], blendPeriods? }`, as the controller runs them: the
-// baseline filter setting, or the lifted one both mirrors share (the lower
-// record setting, capped); each record's voltage limit caps the range in both
-// profiles, its headroom the lifted profile's.
+// `{ records: [L, R], blendPeriods? }`.
 void mirrorModelOf(const Napi::Value &value, CalibrationInput &c) {
-  namespace L = Protocol::Limits;
   const auto o = object(value, "mirror");
   const auto records = o.Get("records");
   if (!isPair(records))
     fail("mirror.records must list the L and R records");
-  ::Calibration::Mirror m[2];
-  uint16_t lifted = L::LIFTED_FILTER_HZ_MAX;
-  for (uint32_t e = 0; e < 2; e++) {
-    m[e] = mirrorRecordOf(records.As<Array>().Get(e));
-    lifted = std::min(lifted, m[e].filter.profile_hz[size_t(Profile::Lifted)]);
-  }
-  const uint16_t settings[PROFILES] = {L::BASELINE_FILTER_HZ, lifted};
-  for (int e = 0; e < 2; e++) {
-    for (int p = 0; p < PROFILES; p++) {
-      c.plants[p][e][0] = Mirror::plant(m[e], m[e].x, settings[p]);
-      c.plants[p][e][1] = Mirror::plant(m[e], m[e].y, settings[p]);
-    }
-    c.spreads[e][0] = Mirror::spread(m[e].x);
-    c.spreads[e][1] = Mirror::spread(m[e].y);
-    const float range = m[e].voltage_limit * L::D_PER_VOLT;
-    if (range < c.controllerRange[e])
-      c.controllerRange[e] = int16_t(range);
-    for (auto &profile : c.limits)
-      if (range < profile[e].range_d)
-        profile[e].range_d = int16_t(range);
-    Limits &l = c.limits[size_t(Profile::Lifted)][e];
-    l.headroom_d = ::Calibration::headroomD(m[e], l.range_d, L::NEUTRAL_BIAS);
-  }
+  const ::Calibration::Mirror m[2] = {mirrorRecordOf(records.As<Array>().Get(0u)),
+                                      mirrorRecordOf(records.As<Array>().Get(1u))};
+  applyMirrors(m, c);
   c.blendPeriods = numberOr(o, "blendPeriods", 0);
   if (c.blendPeriods < 0)
     fail("blendPeriods must not be negative");

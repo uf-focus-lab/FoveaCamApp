@@ -10,7 +10,6 @@
 #include <array>
 #include <set>
 #include <cstring>
-#include <chrono>
 #include <cmath>
 #include <future>
 
@@ -24,7 +23,6 @@
 #include <sched.h>
 #endif
 
-#include <Aravis/ClockCalibration.h>
 #include <Protocol/Names.h>
 
 #include "utils/debug.h"
@@ -131,8 +129,6 @@ void raisePriority() {
 #endif
 }
 
-int64_t hostNow() { return Arv::steadyNowNs(); }
-
 std::string refusal(const Controller::Response &r) {
   if (r.failure == Failure::Rejected)
     return Protocol::Names::status(r.status) + (r.reason.empty() ? "" : ": " + r.reason);
@@ -146,8 +142,6 @@ uint8_t camerasOf(uint8_t eyes) {
 uint8_t eyesOf(uint8_t cameras) {
   return (cameras & CAMERA_L ? LEFT : 0) | (cameras & CAMERA_R ? RIGHT : 0);
 }
-
-double elapsedUs(int64_t fromNs) { return double(hostNow() - fromNs) / 1e3; }
 
 Track trackFrom(uint32_t id, const TrackInput &in, const ClockModel &clock,
                 uint32_t leadUs = 0) {
@@ -349,6 +343,29 @@ LaneConfig laneConfig(const CalibrationInput &calibration, Profile profile, int 
       c.brake.run_us[k] = Mirror::shapedBrake(a.resonance_hz, a.q).run_us;
   }
   return c;
+}
+
+void applyMirrors(const ::Calibration::Mirror (&m)[2], CalibrationInput &c) {
+  uint16_t lifted = L::LIFTED_FILTER_HZ_MAX;
+  for (const ::Calibration::Mirror &record : m)
+    lifted = std::min(lifted, record.filter.profile_hz[size_t(Profile::Lifted)]);
+  const uint16_t settings[PROFILES] = {L::BASELINE_FILTER_HZ, lifted};
+  for (int e = 0; e < 2; e++) {
+    for (int p = 0; p < PROFILES; p++) {
+      c.plants[p][e][0] = Mirror::plant(m[e], m[e].x, settings[p]);
+      c.plants[p][e][1] = Mirror::plant(m[e], m[e].y, settings[p]);
+    }
+    c.spreads[e][0] = Mirror::spread(m[e].x);
+    c.spreads[e][1] = Mirror::spread(m[e].y);
+    const float range = m[e].voltage_limit * L::D_PER_VOLT;
+    if (range < c.controllerRange[e])
+      c.controllerRange[e] = int16_t(range);
+    for (auto &profile : c.limits)
+      if (range < profile[e].range_d)
+        profile[e].range_d = int16_t(range);
+    Limits &l = c.limits[size_t(Profile::Lifted)][e];
+    l.headroom_d = ::Calibration::headroomD(m[e], l.range_d, L::NEUTRAL_BIAS);
+  }
 }
 
 struct Stream::Inbox {
@@ -814,6 +831,8 @@ struct Stream::Planner {
     return out;
   }
 
+  int64_t hostNow() const { return s.host_.nowNs(); }
+  double elapsedUs(int64_t fromNs) const { return double(hostNow() - fromNs) / 1e3; }
   double now() const { return s.clock_.toController(hostNow()); }
 
   uint32_t depth(int e) const {
@@ -982,7 +1001,7 @@ struct Stream::Planner {
     }
     job->calibration = std::move(c);
     recalibration = job;
-    std::thread([job] {
+    s.host_.background([job] {
       const uint64_t generation = job->calibration.generation;
       const uint32_t lead = leadOf(job->calibration, job->profile);
       for (int e = 0; e < 2; e++) {
@@ -997,7 +1016,7 @@ struct Stream::Planner {
           p.prepared = Program::Prepared{generation, job->profile, job->refs[e].shape};
       }
       job->done.store(true, std::memory_order_release);
-    }).detach();
+    });
   }
 
   void foundShapes() {
@@ -1226,13 +1245,13 @@ struct Stream::Planner {
     job->now = now();
     job->lead = leadUs + uint32_t(planCostUs);
     pendingVisits = PendingVisits{std::move(list), repeatTour, tourJumps, job};
-    std::thread([job] {
-      const auto start = std::chrono::steady_clock::now();
+    s.host_.background([job, &host = s.host_] {
+      const int64_t start = host.nowNs();
       job->result = tryVisits(*job->left, *job->right, job->now, job->lead, job->visits, job->repeat,
                               job->jumps);
-      job->costUs = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+      job->costUs = double(host.nowNs() - start) / 1e3;
       job->done.store(true, std::memory_order_release);
-    }).detach();
+    });
   }
 
   void triedVisits() {
@@ -1709,8 +1728,8 @@ struct Stream::Planner {
     halting = true;
     const int64_t sent = hostNow();
     auto inbox = s.inbox_;
-    s.link_->halt([inbox, sent](Controller::Result<Packet::HaltAck> &&r) {
-      const int64_t received = hostNow();
+    s.link_->halt([inbox, sent, &host = s.host_](Controller::Result<Packet::HaltAck> &&r) {
+      const int64_t received = host.nowNs();
       inbox->post([r = std::move(r), sent, received](Planner &p) {
         p.onHalt(r, sent, received);
       });
@@ -1880,8 +1899,8 @@ struct Stream::Planner {
     lastStateSentNs = host;
     auto inbox = s.inbox_;
     s.link_->request(Protocol::GET, Protocol::STATE, nullptr, 0,
-                     [inbox, host](Controller::Response &&r) {
-                       const int64_t received = hostNow();
+                     [inbox, host, &clock = s.host_](Controller::Response &&r) {
+                       const int64_t received = clock.nowNs();
                        inbox->post([r = std::move(r), host, received](Planner &p) {
                          p.stateInFlight = false;
                          p.count(&Metrics::statePackets);
@@ -2025,13 +2044,13 @@ struct Stream::Planner {
   void startTiming(LaneCtl &l, const Reference &ref) {
     auto job = std::make_shared<TimingJob>();
     l.timingJob = job;
-    std::thread([job, config = l.lane->config(), ref, lead = commandLead(),
+    s.host_.background([job, config = l.lane->config(), ref, lead = commandLead(),
                  asked = l.program.shape, fastest = l.program.fastestPeriodUs.has_value(),
                  rule = SweepRule{l.program.sweepToleranceD}] {
       if (ScanTiming t; scanTiming(Lane(config), ref, asked, lead, fastest, rule, t) == Fault::None)
         job->timing = t;
       job->done.store(true, std::memory_order_release);
-    }).detach();
+    });
   }
 
   void restart(int64_t host) {
@@ -3111,8 +3130,8 @@ struct Stream::Planner {
     auto packet = std::make_shared<Outgoing>(std::move(out));
     s.link_->segments(
         head, reinterpret_cast<const Packet::Segment *>(packet->segments.data()),
-        [inbox, e, packet, sent](Controller::Result<Packet::SegmentsAck> &&r) {
-          const int64_t received = hostNow();
+        [inbox, e, packet, sent, &host = s.host_](Controller::Result<Packet::SegmentsAck> &&r) {
+          const int64_t received = host.nowNs();
           inbox->post([r = std::move(r), e, packet, sent, received](Planner &p) {
             p.onSegments(e, *packet, r, sent, received);
           });
@@ -3517,9 +3536,9 @@ struct Stream::Planner {
     auto payload = std::make_shared<std::vector<Packet::Trigger>>(std::move(items));
     auto entries = std::make_shared<std::vector<Trigger>>(std::move(chunk));
     s.link_->triggers(head, payload->data(),
-                      [inbox, payload, entries, firstId, sent, resent](
+                      [inbox, payload, entries, firstId, sent, resent, &host = s.host_](
                           Controller::Result<Packet::TriggersAck> &&r) {
-                        const int64_t received = hostNow();
+                        const int64_t received = host.nowNs();
                         inbox->post([r = std::move(r), payload, entries, firstId, sent, resent,
                                      received](Planner &p) {
                           p.onTriggers(firstId, *entries, *payload, r, sent, received, resent);
@@ -3922,11 +3941,15 @@ struct Stream::Inlet {
   Stream *stream;
 };
 
-Stream::Stream(Controller::Link::Ptr link, Options options)
-    : link_(std::move(link)), options_(options), inbox_(std::make_shared<Inbox>()),
-      hostAliveNs_(hostNow()), inlet_(std::make_shared<Inlet>()) {
-  if (!link_)
+static Controller::Link::Ptr opened(Controller::Link::Ptr link) {
+  if (!link)
     throw std::invalid_argument("Motion needs an open controller link");
+  return link;
+}
+
+Stream::Stream(Controller::Link::Ptr link, Options options)
+    : link_(opened(std::move(link))), host_(link_->clock()), options_(options),
+      inbox_(std::make_shared<Inbox>()), hostAliveNs_(hostNow()), inlet_(std::make_shared<Inlet>()) {
   inlet_->stream = this;
   planner_ = std::make_unique<Planner>(*this);
   meter_ = std::make_unique<Meter::ThreadMeter>(
@@ -3936,12 +3959,12 @@ Stream::Stream(Controller::Link::Ptr link, Options options)
   exposureSub_ = link_->onExposure([inbox](const Packet::Exposure &x) {
     inbox->post([x](Planner &p) { p.onExposure(x); });
   });
-  faultSub_ = link_->onFault([inbox](const Packet::Fault &f) {
-    const int64_t received = hostNow();
+  faultSub_ = link_->onFault([inbox, &host = host_](const Packet::Fault &f) {
+    const int64_t received = host.nowNs();
     inbox->post([f, received](Planner &p) { p.onFault(f, received); });
   });
-  stateSub_ = link_->onState([inbox](const Packet::State &st) {
-    const int64_t received = hostNow();
+  stateSub_ = link_->onState([inbox, &host = host_](const Packet::State &st) {
+    const int64_t received = host.nowNs();
     inbox->post([st, received](Planner &p) { p.onState(st, received, received, true); });
   });
   closedSub_ = link_->onClosed([inbox](const std::string &reason) {
@@ -3952,7 +3975,10 @@ Stream::Stream(Controller::Link::Ptr link, Options options)
       p.touring = false;
     });
   });
-  thread_ = std::thread(&Stream::run, this);
+  if (host_.stepped())
+    planner_->sendHalt();
+  else
+    thread_ = std::thread(&Stream::run, this);
 }
 
 Stream::~Stream() { close(); }
@@ -3976,71 +4002,82 @@ void Stream::sleepStall() {
     }
   }
   if (ms)
-    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    host_.sleep(int64_t(ms) * 1'000'000);
 }
 
 void Stream::run() {
   raisePriority();
   planner_->sendHalt();
   for (;;) {
-    std::deque<Inbox::Item> batch;
-    bool stopping;
     {
       std::unique_lock lk(inbox_->mtx);
       if (inbox_->queue.empty() && !inbox_->stopping)
         inbox_->cv.wait_for(lk, std::chrono::microseconds(LOOP_PERIOD_US));
-      batch.swap(inbox_->queue);
-      stopping = inbox_->stopping;
     }
-    if (stopping)
+    if (!cycle())
       break;
-    std::stable_partition(batch.begin(), batch.end(),
-                          [](const Inbox::Item &i) { return i.input == nullptr; });
-    const int64_t begin = hostNow();
-    meter_->begin(begin / 1'000'000);
-    // A keyed input is superseded by a later one of its key, unless another
-    // input comes between them.
-    std::vector<bool> superseded(batch.size());
-    std::vector<uint64_t> later;
-    for (size_t i = batch.size(); i-- > 0;) {
-      const Inbox::Item &item = batch[i];
-      if (!item.key) {
-        if (item.input)
-          later.clear();
-      } else if (std::find(later.begin(), later.end(), item.key) != later.end()) {
-        superseded[i] = true;
-      } else {
-        later.push_back(item.key);
-      }
-    }
-    for (size_t i = 0; i < batch.size(); i++) {
-      const Inbox::Item &item = batch[i];
-      if (item.input)
-        meter_->ingest(item.input, hostNow() / 1'000'000);
-      if (superseded[i])
-        continue;
-      if (hostNow() - begin > FED_WITHIN_NS) {
-        for (const Inbox::Item &reply : inbox_->replies())
-          reply.command(*planner_);
-        planner_->keepFed();
-      }
-      if (item.input)
-        sleepStall();
-      item.command(*planner_);
-    }
-    sleepStall();
-    planner_->paced(hostNow());
-    const uint64_t packets = metrics_.segmentPackets;
-    planner_->service();
-    const int64_t end = hostNow();
-    if (metrics_.segmentPackets != packets)
-      meter_->emit("segments", end / 1'000'000);
-    meter_->end(end / 1'000'000);
   }
+  haltLast().wait_for(std::chrono::milliseconds(HALT_WAIT_MS));
+}
+
+bool Stream::cycle() {
+  std::deque<Inbox::Item> batch;
+  {
+    std::scoped_lock lk(inbox_->mtx);
+    if (inbox_->stopping)
+      return false;
+    batch.swap(inbox_->queue);
+  }
+  std::stable_partition(batch.begin(), batch.end(),
+                        [](const Inbox::Item &i) { return i.input == nullptr; });
+  const int64_t begin = hostNow();
+  meter_->begin(begin / 1'000'000);
+  // A keyed input is superseded by a later one of its key, unless another
+  // input comes between them.
+  std::vector<bool> superseded(batch.size());
+  std::vector<uint64_t> later;
+  for (size_t i = batch.size(); i-- > 0;) {
+    const Inbox::Item &item = batch[i];
+    if (!item.key) {
+      if (item.input)
+        later.clear();
+    } else if (std::find(later.begin(), later.end(), item.key) != later.end()) {
+      superseded[i] = true;
+    } else {
+      later.push_back(item.key);
+    }
+  }
+  for (size_t i = 0; i < batch.size(); i++) {
+    const Inbox::Item &item = batch[i];
+    if (item.input)
+      meter_->ingest(item.input, hostNow() / 1'000'000);
+    if (superseded[i])
+      continue;
+    if (hostNow() - begin > FED_WITHIN_NS) {
+      for (const Inbox::Item &reply : inbox_->replies())
+        reply.command(*planner_);
+      planner_->keepFed();
+    }
+    if (item.input)
+      sleepStall();
+    item.command(*planner_);
+  }
+  sleepStall();
+  planner_->paced(hostNow());
+  const uint64_t packets = metrics_.segmentPackets;
+  planner_->service();
+  const int64_t end = hostNow();
+  if (metrics_.segmentPackets != packets)
+    meter_->emit("segments", end / 1'000'000);
+  meter_->end(end / 1'000'000);
+  return true;
+}
+
+std::future<void> Stream::haltLast() {
   auto done = std::make_shared<std::promise<void>>();
   auto finished = done->get_future();
   link_->halt([done](Controller::Result<Packet::HaltAck> &&) { done->set_value(); });
-  finished.wait_for(std::chrono::milliseconds(HALT_WAIT_MS));
+  return finished;
 }
 
 void Stream::close() {
@@ -4071,6 +4108,8 @@ void Stream::close() {
     } else {
       thread_.join();
     }
+  } else {
+    haltLast();
   }
   exposureSub_.cancel();
   faultSub_.cancel();

@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
-#include <chrono>
 #include <cstring>
 #include <random>
 #include <stdexcept>
@@ -47,19 +46,15 @@ static Response failed(Failure failure, std::string reason) {
   return response;
 }
 
-int64_t Link::steadyNs() {
-  using namespace std::chrono;
-  return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch())
-      .count();
-}
-
-Link::Link(SerialDescriptor fd)
-    : fd_(fd), lastAckNs_(steadyNs()), hostAliveNs_(steadyNs()) {
+Link::Link(SerialDescriptor fd, HostClock &clock)
+    : fd_(fd), clock_(clock), lastAckNs_(clock.nowNs()), hostAliveNs_(clock.nowNs()) {
   if (fd_ < 0) {
     open_ = false;
     closed_ = true;
     return;
   }
+  if (clock_.stepped())
+    return;
   sequence_ = static_cast<uint16_t>(std::random_device{}());
   discardStaleInput();
   rxThread_ = std::thread(&Link::rxLoop, this);
@@ -115,7 +110,7 @@ void Link::request(Method method, Property property, const void *payload,
     return done(failed(Failure::Malformed, "payload exceeds " +
                                                std::to_string(Packet::MAX_PAYLOAD) +
                                                " bytes"));
-  const int64_t now = steadyNs();
+  const int64_t now = clock_.nowNs();
   const int64_t deadline =
       now + (patience == Patience::Motion ? motionDeadlineNs_.load() : PENDING_TTL_NS);
   Completion refused;
@@ -266,7 +261,7 @@ void Link::setHostProbe(std::function<void()> probe) {
   probe_ = std::move(probe);
 }
 
-void Link::hostAlive() { hostAliveNs_ = steadyNs(); }
+void Link::hostAlive() { hostAliveNs_ = clock_.nowNs(); }
 
 // ---- transmit ---------------------------------------------------------------
 
@@ -331,10 +326,10 @@ void Link::drainTail() {
 // within bounded deadlines. An abandoned partial frame is terminated first so
 // `packet` decodes on its own.
 bool Link::writeFinalLocked(Protocol::RawPacket &packet) {
-  using clock = std::chrono::steady_clock;
-  const auto flushDeadline = clock::now() + std::chrono::milliseconds(50);
-  while (!flushTailLocked() && !tailHardError_ && clock::now() < flushDeadline)
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  constexpr int64_t MS = 1'000'000;
+  const int64_t flushDeadline = clock_.nowNs() + 50 * MS;
+  while (!flushTailLocked() && !tailHardError_ && clock_.nowNs() < flushDeadline)
+    clock_.sleep(MS);
   std::vector<uint8_t> frame;
   if (tailHead_ < tail_.size())
     frame.push_back(0);
@@ -342,7 +337,7 @@ bool Link::writeFinalLocked(Protocol::RawPacket &packet) {
   if (!tx_.encode(packet.bytes(), packet.size()))
     return false;
   frame.insert(frame.end(), tx_.data(), tx_.data() + tx_.size());
-  const auto deadline = clock::now() + std::chrono::milliseconds(100);
+  const int64_t deadline = clock_.nowNs() + 100 * MS;
   size_t written = 0;
   do {
     const std::ptrdiff_t n =
@@ -353,8 +348,8 @@ bool Link::writeFinalLocked(Protocol::RawPacket &packet) {
     }
     if (n < 0 && !transient(errno))
       return false;
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  } while (written < frame.size() && clock::now() < deadline);
+    clock_.sleep(MS);
+  } while (written < frame.size() && clock_.nowNs() < deadline);
   return written == frame.size() && SerialDrain(fd_, 50);
 }
 
@@ -393,8 +388,8 @@ int Link::pollTimeoutMs(int64_t now) const {
 
 void Link::discardStaleInput() {
   std::array<uint8_t, 4096> bytes;
-  for (const int64_t deadline = steadyNs() + OPEN_DRAIN_NS;
-       steadyNs() < deadline;) {
+  for (const int64_t deadline = clock_.nowNs() + OPEN_DRAIN_NS;
+       clock_.nowNs() < deadline;) {
 #ifdef _WIN32
     const auto count =
         SerialRead(fd_, bytes.data(), bytes.size(), OPEN_QUIET_MS);
@@ -416,54 +411,57 @@ void Link::rxLoop() {
 #if defined(__APPLE__)
   pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 #endif
+  while (receive(pollTimeoutMs(clock_.nowNs())))
+    ;
+}
+
+bool Link::receive(int waitMs) {
+  if (terminating_ || lost_)
+    return false;
+  const auto lost = [this](const std::string &reason) {
+    hangUp(reason);
+    return false;
+  };
   std::array<uint8_t, 4096> bytes;
-  while (!terminating_) {
 #ifdef _WIN32
-    drainTail();
-    const auto count =
-        SerialRead(fd_, bytes.data(), bytes.size(), pollTimeoutMs(steadyNs()));
-    if (terminating_)
-      break;
-    tick(count <= 0);
+  drainTail();
+  const auto count = SerialRead(fd_, bytes.data(), bytes.size(), waitMs);
+  if (terminating_)
+    return false;
+  tick(count <= 0);
 #else
-    const bool wantOut = tailBytes_.load() > 0;
-    pollfd pfd{fd_, static_cast<short>(POLLIN | (wantOut ? POLLOUT : 0)), 0};
-    const int ready = ::poll(&pfd, 1, pollTimeoutMs(steadyNs()));
-    if (terminating_)
-      break;
-    tick(ready == 0 || !(pfd.revents & POLLIN));
-    if (ready == 0)
-      continue;
-    if (ready < 0) {
-      if (errno == EINTR)
-        continue;
-      return hangUp(std::strerror(errno));
-    }
-    if (pfd.revents & POLLNVAL)
-      return hangUp("serial descriptor invalid");
-    if (pfd.revents & POLLOUT)
-      drainTail();
-    if (!(pfd.revents & (POLLIN | POLLERR | POLLHUP)))
-      continue;
-    const auto count = ::read(fd_, bytes.data(), bytes.size());
+  const bool wantOut = tailBytes_.load() > 0;
+  pollfd pfd{fd_, static_cast<short>(POLLIN | (wantOut ? POLLOUT : 0)), 0};
+  const int ready = ::poll(&pfd, 1, waitMs);
+  if (terminating_)
+    return false;
+  tick(ready == 0 || !(pfd.revents & POLLIN));
+  if (ready == 0)
+    return true;
+  if (ready < 0)
+    return errno == EINTR || lost(std::strerror(errno));
+  if (pfd.revents & POLLNVAL)
+    return lost("serial descriptor invalid");
+  if (pfd.revents & POLLOUT)
+    drainTail();
+  if (!(pfd.revents & (POLLIN | POLLERR | POLLHUP)))
+    return true;
+  const auto count = ::read(fd_, bytes.data(), bytes.size());
 #endif
-    if (count < 0) {
-      if (transient(errno))
-        continue;
-      return hangUp(std::strerror(errno));
-    }
-    if (count == 0) {
+  if (count < 0)
+    return transient(errno) || lost(std::strerror(errno));
+  if (count == 0) {
 #ifndef _WIN32
-      if (pfd.revents & (POLLHUP | POLLERR))
-        return hangUp("device hung up");
+    if (pfd.revents & (POLLHUP | POLLERR))
+      return lost("device hung up");
 #endif
-      continue;
-    }
-    rxBytes_ += static_cast<uint64_t>(count);
-    for (std::ptrdiff_t i = 0; i < count; i++)
-      if (rx_.recv(bytes[static_cast<size_t>(i)]))
-        handlePacket(Protocol::RawPacket(rx_.data(), rx_.len()));
+    return true;
   }
+  rxBytes_ += static_cast<uint64_t>(count);
+  for (std::ptrdiff_t i = 0; i < count; i++)
+    if (rx_.recv(bytes[static_cast<size_t>(i)]))
+      handlePacket(Protocol::RawPacket(rx_.data(), rx_.len()));
+  return true;
 }
 
 void Link::handlePacket(const Protocol::RawPacket &packet) {
@@ -471,7 +469,7 @@ void Link::handlePacket(const Protocol::RawPacket &packet) {
   if (header == Protocol::INVALID) {
     rxCorrupted_++;
     WARN("Bad rx data: corrupted packet");
-    return suspect(steadyNs());
+    return suspect(clock_.nowNs());
   }
   rxPackets_++;
   const auto method = Protocol::method(header);
@@ -489,7 +487,7 @@ void Link::handlePacket(const Protocol::RawPacket &packet) {
       pending_.erase(it);
       matched = true;
       if (entry.order) {
-        const int64_t now = steadyNs();
+        const int64_t now = clock_.nowNs();
         for (auto o = byOrder_.begin(); o != byOrder_.end() && o->first < entry.order;) {
           const auto earlier = pending_.find(o->second);
           o = byOrder_.erase(o);
@@ -510,7 +508,7 @@ void Link::handlePacket(const Protocol::RawPacket &packet) {
     staleReplies_++;
     return;
   }
-  const int64_t now = steadyNs();
+  const int64_t now = clock_.nowNs();
   recordRtt(static_cast<double>(now - entry.sentNs) / 1e6);
   Response response;
   if (property != entry.property) {
@@ -543,7 +541,7 @@ void Link::observe(Property property, const Protocol::RawPacket &packet) {
   else
     return;
   if (enabled && !armed_.exchange(true))
-    hostAliveNs_ = steadyNs();
+    hostAliveNs_ = clock_.nowNs();
   else if (!enabled)
     armed_ = false;
 }
@@ -594,7 +592,7 @@ void Link::handlePush(Property property, const Protocol::RawPacket &packet) {
 }
 
 void Link::tick(bool idle) {
-  const int64_t now = steadyNs();
+  const int64_t now = clock_.nowNs();
   sweep(now, idle);
   if (!armed_)
     return;

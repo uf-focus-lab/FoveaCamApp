@@ -23,6 +23,7 @@
 #include <Protocol/Packet.h>
 #include <pointer.h>
 
+#include "HostClock.h"
 #include "Serial.h"
 
 // The serial transport to one controller (protocol 4.4.0), usable from any
@@ -201,7 +202,7 @@ public:
   static constexpr int64_t MOTION_SUSPECT_FLOOR_NS = 10'000'000;
   static constexpr int MOTION_SUSPECT_RTTS = 4;
 
-  explicit Link(SerialDescriptor fd);
+  explicit Link(SerialDescriptor fd, HostClock &clock = HostClock::steady());
   ~Link();
   Link(const Link &) = delete;
   Link &operator=(const Link &) = delete;
@@ -250,7 +251,13 @@ public:
   // and MOTION_CAP_NS.
   int64_t motionDeadlineNs() const { return motionDeadlineNs_; }
 
-  static int64_t steadyNs();
+  HostClock &clock() const { return clock_; }
+
+  // One round of the receive thread: waits up to `waitMs` for input or for
+  // room to write, handles what came, then expires overdue requests. False
+  // once the link is closed or lost. Called by the clock's owner when the
+  // clock is stepped, else by the link's own thread.
+  bool receive(int waitMs);
 
 private:
   struct Pending {
@@ -288,6 +295,7 @@ private:
   void recordRtt(double ms);
 
   const SerialDescriptor fd_;
+  HostClock &clock_;
   std::atomic<bool> open_{true};
   std::atomic<bool> lost_{false};
   std::atomic<bool> terminating_{false};

@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -22,8 +23,10 @@
 
 #include <Motion/Response.h>
 #include <Motion/Tour.h>
+#include <Protocol/Calibration.h>
 
 #include "ControllerLink.h"
+#include "HostClock.h"
 #include "MotionClock.h"
 #include "MotionPorts.h"
 #include "MotionPose.h"
@@ -205,6 +208,12 @@ struct CalibrationInput {
   std::string id;
   uint64_t generation = 0;
 };
+
+// The plants, limits and brake range the controller runs with the L and R
+// mirror records: the baseline filter setting, or the lifted one both mirrors
+// share (the lower record setting, capped); each record's voltage limit caps
+// the range in both profiles, its headroom the lifted profile's.
+void applyMirrors(const ::Calibration::Mirror (&records)[2], CalibrationInput &calibration);
 
 LaneConfig laneConfig(const CalibrationInput &calibration, Profile profile, int eye,
                       double quality = 1, bool scanTurns = true);
@@ -477,6 +486,11 @@ public:
   // Halts, stops the thread and leaves both lanes at rest. Idempotent.
   void close();
 
+  // One round of the stream thread: the inputs and replies waiting, then a
+  // service. False once closing. Called by the clock's owner when the clock
+  // is stepped, else by the stream's own thread.
+  bool cycle();
+
   std::optional<PoseAt> poseAt(int64_t hostNs) const;
   Metrics probe() const;
 
@@ -514,7 +528,10 @@ private:
   template <class P>
   LinkPtr link(const PortPipe::OutPort &source, const char *tag, const std::string &port,
                std::function<void(Stream &, const P &)> deliver);
+  int64_t hostNow() const { return host_.nowNs(); }
   void run();
+  // The HALT a closing stream leaves behind; ready once it is answered.
+  std::future<void> haltLast();
   void sleepStall();
   Fault timed(int e, const Reference &ref, const Shape &asked, bool fastest, SweepRule rule,
               double quality, bool scanTurns, Program::Timed &out) const;
@@ -528,6 +545,7 @@ private:
   Fault reach(int e, const Target &target) const;
 
   const Controller::Link::Ptr link_;
+  HostClock &host_;
   const Options options_;
   const std::shared_ptr<Inbox> inbox_;
   std::unique_ptr<Planner> planner_;
