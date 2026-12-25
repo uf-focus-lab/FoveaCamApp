@@ -42,6 +42,7 @@ import {
 import { motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
 import { applyGraph, graphReport } from "@orchestrator/graph";
+import { readGeometry } from "@orchestrator/camera-geometry";
 import { cameraNodes, type Nodes } from "@orchestrator/graph-nodes";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { firstErrorLine } from "@lib/trigger-sync";
@@ -307,8 +308,9 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
             await new Promise((r) => setTimeout(r, 100));
           }
         }
-        if (lastErr) console.error("[manage-cameras] set pixel format:", lastErr);
-        else await persist(c, { pixel_format: format });
+        if (lastErr) return console.error("[manage-cameras] set pixel format:", lastErr);
+        readGeometry(c);
+        await persist(c, { pixel_format: format });
       });
     }
 

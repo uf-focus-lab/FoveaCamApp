@@ -7,6 +7,7 @@ import { activeController } from "@orchestrator/controller";
 import { motionNode, type LeaseFault } from "@orchestrator/motion-node";
 import { ExposureJoin } from "@orchestrator/exposure-record";
 import { hostNowNs } from "@orchestrator/time-align";
+import { sizeOf } from "@orchestrator/graph-nodes";
 import { matchTriple, retryUntil, type CameraLease } from "@orchestrator/registry";
 import { rawPipeSpec } from "@orchestrator/pipe-spec";
 import { ownGraph } from "@orchestrator/graph";
@@ -322,7 +323,7 @@ export async function openHardwareRig(settings: LiveSettings,
  *  the LED image moves against the mirror. */
 function expectedSteps(triple: NonNullable<Awaited<ReturnType<typeof leaseCalibratedTriple>>>, eye: LiveEye, pose: Pt) {
   const camera = triple.leases[eye].camera;
-  const center = { x: camera.getFeatureInt("Width") / 2, y: camera.getFeatureInt("Height") / 2 };
+  const { width, height } = sizeOf(camera), center = { x: width / 2, y: height / 2 };
   const from = triple.conv.V2A[eye](pose);
   const h = triple.conv.A2H[eye](from);
   const project = ({ x, y }: Pt): Pt => {

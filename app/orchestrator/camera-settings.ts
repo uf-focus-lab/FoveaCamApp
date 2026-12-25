@@ -8,6 +8,7 @@ import {
   type TimingLimits, type TriggeredTiming,
 } from "@lib/camera-timing";
 import { disableHardwareTrigger, enableHardwareTrigger, FOVEA_READOUT_US, hasMeasuredFoveaReadout } from "./camera-trigger.js";
+import { readGeometry } from "./camera-geometry.js";
 import type { CameraLease } from "./registry.js";
 
 /** Camera settings as the camera had them before an app overrode them. */
@@ -129,7 +130,9 @@ export function restoreCameraSettings(camera: SettingsCamera, s: CameraSettings)
   if (source !== undefined) write("trigger_source", () => { camera.trigger_source = source; });
   const format = s.pixel_format;
   if (format !== undefined) write("pixel_format", () => {
-    if (camera.pixel_format !== format) camera.pixel_format = format;
+    if (camera.pixel_format === format) return;
+    camera.pixel_format = format;
+    readGeometry(camera as SettingsCamera & Pick<CameraLease["camera"], "getFeatureInt">);
   });
   return failures;
 }

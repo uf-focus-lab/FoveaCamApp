@@ -8,6 +8,7 @@ import type { Expose, Node, Output, Service } from "core/Graph";
 import type { CalibratedTriple } from "./calibration.js";
 import { nodeId } from "@lib/orchestrator/graph-contract.js";
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";
+import { geometryOf } from "./camera-geometry.js";
 import { CAPTURE_RING_DEPTH, compressPipeSpec, frameSpec, raw12pPipeSpec, rawPipeSpec, type RawGeometrySource, type RawPipeSpec } from "./pipe-spec.js";
 
 export type Nodes = Record<string, Node>;
@@ -21,8 +22,8 @@ export function outputOf({ id: _, ringDepth, ...spec }: PipeSpec & { significant
 
 /** The RGBA8 pipe of a camera's converter. */
 export function cameraPipeSpec(camera: Sized): PipeSpec {
-  // Width and Height are integer GenICam nodes: the string accessor throws on them.
-  return frameSpec(nodeId.convert(camera.serial), camera.getFeatureInt("Width"), camera.getFeatureInt("Height"));
+  const { width, height } = geometryOf(camera);
+  return frameSpec(nodeId.convert(camera.serial), width, height);
 }
 
 /** A leased camera and the RGBA8 picture every view and brick reads. */
@@ -76,10 +77,10 @@ export interface FrameSize {
   width: number;
   height: number;
 }
-export const sizeOf = (camera: Sized): FrameSize => ({
-  width: camera.getFeatureInt("Width"),
-  height: camera.getFeatureInt("Height"),
-});
+export function sizeOf(camera: Pick<Sized, "getFeatureInt">): FrameSize {
+  const { width, height } = geometryOf(camera);
+  return { width, height };
+}
 
 /** A camera's picture without lens distortion (`cal`) or warped by the mirror
  *  pose of each frame (`homography`). Its id is `nodeId.undistort(serial)`. */
@@ -87,7 +88,7 @@ export const undistortNode = (camera: Sized, params: Params<"undistort">): Node 
   kind: "undistort",
   inputs: [nodeId.convert(camera.serial)],
   params,
-  ...outputOf(frameSpec("", camera.getFeatureInt("Width"), camera.getFeatureInt("Height"))),
+  ...outputOf(cameraPipeSpec(camera)),
 });
 
 export type CompositeParams = Params<"composite">;
@@ -141,11 +142,11 @@ export const scaleNode = (source: string, max: FrameSize, params: Params<"scale"
 });
 
 /** A native marker detector on a camera's raw frames, run from JavaScript. */
-export const detectService = ({ serial, pixel_format }: Pick<Camera, "serial" | "pixel_format">): Record<string, Service> => ({
-  [nodeId.detect(serial)]: {
+export const detectService = (camera: Pick<Camera, "serial" | "pixel_format" | "getFeatureInt">): Record<string, Service> => ({
+  [nodeId.detect(camera.serial)]: {
     kind: "detect",
     output: { kind: "detect" },
-    inputs: [{ from: nodeId.camera(serial), port: "frame", type: { kind: "frame", pixelFormat: pixel_format, dtype: "U8" }, lossy: true }],
+    inputs: [{ from: nodeId.camera(camera.serial), port: "frame", type: { kind: "frame", pixelFormat: geometryOf(camera).pixel_format, dtype: "U8" }, lossy: true }],
   },
 });
 

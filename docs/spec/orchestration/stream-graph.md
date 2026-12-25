@@ -32,6 +32,10 @@ Graph.apply("manual-control", {
 - **Teardown.** Applying `{}` ends an owner; the engine retires holds, then consumers,
   then producers. No session orders disposers. When the JS environment ends, every
   owner ends.
+- <a id="geometry"></a>**Camera geometry.** Camera geometry and format are read once per
+  lease (`orchestrator/camera-geometry.ts`; again after a write of the pixel format). A
+  graph change never talks to a camera unless it starts or stops one, so an edit does not
+  wait on USB, and a camera that dropped off cannot fail the removal of a node.
 - <a id="replacement"></a>**Replacement.** A node that anything else reads is replaced
   only by relinking every reader in the same apply; if a reader cannot be relinked, the
   apply is refused and changes nothing. The readers and what becomes of them:

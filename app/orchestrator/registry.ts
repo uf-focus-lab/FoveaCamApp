@@ -13,6 +13,7 @@
 import type { Camera } from "core/Aravis";
 import type { Role } from "@lib/camera-config";
 import { applyStoredConfig, cameraConfigPath, listCameraInfo } from "./camera.js";
+import { readGeometry } from "./camera-geometry.js";
 import { timeSpan } from "./diagnostics.js";
 import { clear, read, write } from "./store-hub.js";
 import { keepTriggerLines, restoreTriggerLines, type TriggerLineSnapshot } from "./camera-trigger.js";
@@ -236,6 +237,7 @@ async function registerShared(camera: Camera): Promise<Shared> {
     await timeSpan("camera.applyStoredConfig", () => applyStoredConfig(camera), {
       serial: camera.serial,
     });
+    readGeometry(camera);
   } catch (e) {
     await closeShared(s);
     throw e;

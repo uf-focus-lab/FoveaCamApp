@@ -29,6 +29,7 @@ import {
 } from "@orchestrator/resource-session";
 import { loadIntrinsic, type CalibratedTriple } from "@orchestrator/calibration";
 import { declaredOutput, ownGraph, type OwnedGraph } from "@orchestrator/graph";
+import { geometryOf } from "@orchestrator/camera-geometry";
 import { sizeOf } from "@orchestrator/graph-nodes";
 import { chainOf, foveaPipe, MATCH, mirrorLinkGraph, PID_NODE, stripPipe, widePipe, type EyeReader, type ScanNode } from "./graph";
 import { motionNode, type LeaseFault } from "@orchestrator/motion-node";
@@ -1815,7 +1816,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           pixel_format: declaredOutput(node.pipeId).pixelFormat,
           checker_intensity: "max(R, G, B)",
           serial: t.leases[side].camera.serial,
-          sensor_pixel_format: t.leases[side].camera.pixel_format,
+          sensor_pixel_format: geometryOf(t.leases[side].camera).pixel_format,
           actual_gain_db: safeGain(() => t.leases[side].camera.gain, null),
           requested_gain_db: gainFor(mode, side),
           gain_auto: safeGain(() => t.leases[side].camera.gain_auto, null),
@@ -1985,7 +1986,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         },
         camera: lease ? {
           serial: lease.camera.serial,
-          sensor_pixel_format: lease.camera.pixel_format,
+          sensor_pixel_format: geometryOf(lease.camera).pixel_format,
           actual_gain_db: safeGain(() => lease.camera.gain, null),
         } : null,
         settings,
@@ -2495,7 +2496,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         if (t.undistort && zoom != null && Number.isFinite(zoom) && zoom > 0) {
           try {
             const camera = t.leases[side].camera;
-            const size = { width: camera.getFeatureInt("Width"), height: camera.getFeatureInt("Height") };
+            const size = sizeOf(camera);
             const model = deriveFoveaIntrinsics(t.undistort, { x: 0, y: 0 }, zoom, size);
             foveaFocalPx[side] = model.f.x;
             fallback = {

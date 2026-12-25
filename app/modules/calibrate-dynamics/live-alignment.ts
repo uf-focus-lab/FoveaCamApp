@@ -7,6 +7,7 @@ import { resolveBaseline } from "@lib/calibration-data";
 import { inverseTriangulate } from "@lib/stereo";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import type { RawRing } from "./graph";
+import { sizeOf } from "@orchestrator/graph-nodes";
 import type { CameraLease } from "@orchestrator/registry";
 import { cameraSettingsRestored, recordCameraSettings } from "@orchestrator/camera-settings";
 import type { VisionShmReader } from "@orchestrator/vision-shm-reader";
@@ -273,7 +274,7 @@ export function refineAlignment(triple: CalibratedTriple, eye: LiveEye, heldVolt
   const focal = triple.undistort?.focal;
   if (!focal) throw new Error("Wide camera calibration is required for LED alignment");
   const camera = triple.leases[eye].camera;
-  const center = { x: camera.getFeatureInt("Width") / 2, y: camera.getFeatureInt("Height") / 2 };
+  const { width, height } = sizeOf(camera), center = { x: width / 2, y: height / 2 };
   const from = triple.conv.V2A[eye](heldVolts);
   const h = triple.conv.A2H[eye](from);
   const project = ({ x, y }: Point2d): Point2d => {

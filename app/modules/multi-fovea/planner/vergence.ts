@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import type { Point2d, Size } from "core/Geometry";
+import { sizeOf } from "@orchestrator/graph-nodes";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import type { RollingVergenceTelemetry, StereoObservation, TargetExposure } from "../contract";
 import { fixedVergenceToleranceUs, trackingVergenceToleranceUs } from "../vergence-sync";
@@ -19,11 +20,7 @@ export function stereoProjection(t: CalibratedTriple): StereoProjection | undefi
   const zoom = (eye: "L" | "R") => t.zoomOverride ?? t.magnification?.[eye];
   const l = zoom("L"), r = zoom("R");
   if (!t.undistort || !l || !r) return;
-  const size = (eye: "L" | "R") => ({
-    width: t.leases[eye].camera.getFeatureInt("Width"),
-    height: t.leases[eye].camera.getFeatureInt("Height"),
-  });
-  const left = size("L"), right = size("R");
+  const left = sizeOf(t.leases.L.camera), right = sizeOf(t.leases.R.camera);
   const f = t.undistort.focal;
   const focal = (scale: number) => ({ x: f.x * scale, y: f.y * scale });
   return { size: left, sizes: { L: left, R: right }, focal: { L: focal(l), R: focal(r) }, homography: t.conv.A2H };

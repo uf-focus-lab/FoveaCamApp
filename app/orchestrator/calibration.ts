@@ -55,6 +55,7 @@ import { activeRecord } from "./record-store.js";
 import { report, timeSpan } from "./diagnostics.js";
 import { storedCalibrationFor, type StoredConversions } from "./controller-calibration.js";
 import type { RecordedRegression } from "./recorder/schema.js";
+import { geometryOf } from "./camera-geometry.js";
 import { matchTriple, retryUntil, type CameraLease } from "./registry.js";
 import type { ServerSession } from "./runtime.js";
 import type { Contract } from "@lib/orchestrator/protocol";
@@ -269,7 +270,8 @@ export function withLocalRoll<D extends PointingDrift | null | undefined>(drift:
 }
 
 function frameCenter(camera: Camera) {
-  return { x: camera.getFeatureInt("Width") / 2, y: camera.getFeatureInt("Height") / 2 };
+  const { width, height } = geometryOf(camera);
+  return { x: width / 2, y: height / 2 };
 }
 
 /** Valid controller records first: a failed lookup falls back to local

@@ -3,6 +3,7 @@
 // Pipe specs by geometry and format: pictures, raw sensor data and its zlib
 // streams. spec: docs/spec/orchestration/pipes.md
 
+import { geometryOf } from "./camera-geometry.js";
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";
 import { pixelFormatSpec } from "../../docs/schema/pixel-formats.js";
 
@@ -76,15 +77,13 @@ export function rawPipeSpec(
   pipeId = `camera/${camera.serial}/raw`,
   ringDepth = DEFAULT_RAW_RING_DEPTH,
 ): RawPipeSpec {
-  const format = camera.pixel_format;
+  const { width, height, pixel_format: format } = geometryOf(camera);
   const spec = pixelFormatSpec(format);
   const channels = spec?.channels ?? 1;
   // Frame construction unpacks 12p → a 16-bit container, so the raw (unpacked)
   // pipe is U16 for any 12p/16 format and U8 for whole-byte 8-bit formats.
   const dtype = spec?.dtype === "U16" ? "U16" : "U8";
   const bytesPerElement = dtype === "U16" ? 2 : 1;
-  const width = camera.getFeatureInt("Width");
-  const height = camera.getFeatureInt("Height");
   const stride = width * channels * bytesPerElement;
   const bytesPerFrame = stride * height;
   return {
@@ -112,10 +111,8 @@ export function raw12pPipeSpec(
   pipeId = `camera/${camera.serial}/raw12p`,
   ringDepth = DEFAULT_RAW_RING_DEPTH,
 ): RawPipeSpec {
-  const format = camera.pixel_format;
+  const { width, height, pixel_format: format } = geometryOf(camera);
   const spec = pixelFormatSpec(format);
-  const width = camera.getFeatureInt("Width");
-  const height = camera.getFeatureInt("Height");
   const significantBits = spec?.significantBits ?? 8;
   // Packed row bytes: 12p wire = 2 samples in 3 bytes (12 bits/sample); a whole-
   // byte format keeps its container bytes. `channels` is 1 in packed space

@@ -33,7 +33,7 @@ import type { Point2d } from "core/Geometry";
 import type { Eye, Pos } from "@lib/eyes";
 import type { StatusView } from "@lib/motion-status";
 import { ownGraph } from "@orchestrator/graph";
-import { tripleNodes } from "@orchestrator/graph-nodes";
+import { sizeOf, tripleNodes } from "@orchestrator/graph-nodes";
 import { captureAndRecord, openTriple } from "@orchestrator/triple-app";
 import { ConnectorError } from "@lib/connector/types";
 import { matchMagnification } from "@lib/vergence/vergence";
@@ -115,7 +115,7 @@ function startBlock(t: { ready: boolean; motion_status: StatusView | null; mirro
 function halfField(triple: CalibratedTriple): number | null {
   const camera = triple.leases.C.camera;
   if (!triple.undistort) return null;
-  const w = camera.getFeatureInt("Width"), h = camera.getFeatureInt("Height");
+  const { width: w, height: h } = sizeOf(camera);
   const corners = triple.undistort.angular([{ x: 0, y: 0 }, { x: w, y: 0 }, { x: 0, y: h }, { x: w, y: h }], true);
   const extent = Math.max(...corners.flatMap((a) => [Math.abs(a.x), Math.abs(a.y)]));
   return Number.isFinite(extent) && extent > 0 ? extent : null;
@@ -253,10 +253,7 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
       const matcher = createTileMatcher(t, zooms);
       servo?.stop();
       servo = null;
-      const size = (eye: Eye) => {
-        const { camera } = t.leases[eye];
-        return { width: camera.getFeatureInt("Width"), height: camera.getFeatureInt("Height") };
-      };
+      const size = (eye: Eye) => sizeOf(t.leases[eye].camera);
       const ended = () =>
         !motionNode().connected ? new ConnectorError("not_ready", "The controller disconnected.")
         : held.halted ? new ConnectorError("halted", HALTED)

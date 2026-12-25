@@ -6,6 +6,7 @@
 
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import type { Description } from "@orchestrator/graph";
+import { geometryOf } from "@orchestrator/camera-geometry";
 import { rawNodes, tripleNodes } from "@orchestrator/graph-nodes";
 import type { RawPipeSpec } from "@orchestrator/pipe-spec";
 import { nodeId } from "@lib/orchestrator/graph-contract";
@@ -16,7 +17,7 @@ export const trackerNode = ({ leases }: CalibratedTriple): string => nodeId.kcfM
 /** A fovea's packed pixels, where the views can decode them; null for its converted picture. */
 export function packedView(triple: CalibratedTriple, eye: Eye): RawPipeSpec | null {
   const { camera } = triple.leases[eye];
-  if (camera.pixel_format !== "BayerRG12p") return null;
+  if (geometryOf(camera).pixel_format !== "BayerRG12p") return null;
   const spec = rawNodes({ [eye]: camera }, "raw12p").pipes[eye]!;
   return spec.width >= 4 && spec.width % 2 === 0 && spec.height >= 4 ? spec : null;
 }

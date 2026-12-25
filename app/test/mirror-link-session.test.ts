@@ -339,7 +339,17 @@ class FakeCam {
   readonly gain_available = true;
   readonly gain_auto_available = true;
   trigger_source = "Software";
-  pixel_format = "BayerRG8";
+  /** Reads of the frame geometry and format; a `lost` camera answers none. */
+  reads = 0;
+  lost = false;
+  get pixel_format(): string {
+    return this.answer("BayerRG8");
+  }
+  private answer<T>(value: T): T {
+    this.reads++;
+    if (this.lost) throw new Error(`${this.serial}: device lost`);
+    return value;
+  }
   readonly features: Record<string, string> = {
     TriggerSelector: "FrameStart",
     ExposureMode: "Timed",
@@ -352,8 +362,8 @@ class FakeCam {
     readonly modes: string[] = ["Timed", "TriggerWidth"],
   ) {}
   getFeatureInt(name: string): number {
-    if (name === "Width") return 64;
-    if (name === "Height") return 48;
+    if (name === "Width") return this.answer(64);
+    if (name === "Height") return this.answer(48);
     throw new Error(`[${name}] not an integer node`);
   }
   setExposureMode(mode: string): boolean {
@@ -639,6 +649,48 @@ describe("spec building", () => {
     expect(ctl.workers.filter(w => w.init.meterName?.includes("/match/"))).toHaveLength(2);
   });
 
+});
+
+describe("graph edits and the cameras", () => {
+  const cameras = (h: Awaited<ReturnType<typeof harness>>) => Object.values(h.triple.leases).map(({ camera }) => camera);
+  const chips = (h: Awaited<ReturnType<typeof harness>>, enabled: boolean) =>
+    h.setState("decoder_eyes", { L: { enabled, view: "off" }, R: { enabled, view: "off" } });
+
+  it("edit the running graph without reading a camera", async () => {
+    const h = await harness({ state: { scan_mode: "sawtooth", alternating: true } });
+    expect(await h.call("startScan")).toBe(true);
+    await h.tick();
+    for (const camera of cameras(h)) camera.reads = 0;
+    const nodes = ctl.started.length;
+    await chips(h, true);
+    await h.setState("scan_hz", 12);
+    await h.tick(200);
+    await chips(h, false);
+    await h.setState("rectify", false);
+    await h.setState("rectify", true);
+    expect(ctl.started.length).toBeGreaterThan(nodes);
+    expect(cameras(h).map(camera => camera.reads)).toEqual([0, 0, 0]);
+    await h.call("stopScan"); // writes the cameras' settings back and checks them
+    for (const camera of cameras(h)) camera.reads = 0;
+    await h.call("startVergence");
+    await h.call("stopVergence");
+    expect(cameras(h).map(camera => camera.reads)).toEqual([0, 0, 0]);
+  });
+
+  it("go on without a camera that dropped off", async () => {
+    const h = await harness();
+    expect(await h.call("startVergence")).toBe(true);
+    h.triple.leases.C.camera.lost = true;
+    await h.call("stopVergence");
+    expect(h.session.state.auto_vergence).toBe(false);
+    await chips(h, true);
+    await h.setState("rectify", false);
+    expect(graphReport().some(({ id }) => id.includes("undistort") && !id.includes("SC"))).toBe(false);
+    h.session.releaseResources();
+    await h.session.drained();
+    expect(graphReport()).toEqual([]);
+    expect(ctl.reports).toEqual([]);
+  });
 });
 
 describe("streamed scans", () => {
