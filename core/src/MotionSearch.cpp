@@ -1,0 +1,254 @@
+// ------------------------------------------------------
+// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+// This source code is licensed under the MIT license.
+// You may find the full license in project root directory.
+// -------------------------------------------------------
+#include "MotionPlanner.h"
+
+namespace Motion {
+
+Target Stream::resolve(const Aim &aim) const {
+  if (aim.track) {
+    std::scoped_lock lk(configMtx_);
+    if (const auto it = tracks_.find(*aim.track); it != tracks_.end())
+      return Target::tracked(trackFrom(*aim.track, it->second, clock_));
+    return unsampled(*aim.track);
+  }
+  return aim.target;
+}
+
+Fault scanTiming(const Lane &lane, const Reference &ref, const Shape &asked, uint32_t leadUs,
+                 bool fastest, SweepRule rule, ScanTiming &t) {
+  const Shape &shape = ref.shape;
+  t = {};
+  t.periodUs = shape.period();
+  t.fastest = fastest;
+  t.reach = asked.size() > 0 ? shape.size() / asked.size() : 1;
+  if (shape.kind == Shape::Kind::Raster) {
+    const Raster &r = shape.raster;
+    t.rows = r.rows;
+    t.rowUs = r.row_us;
+    t.turnUs = r.rows > 1 ? r.blank_us : 0;
+    t.backUs = r.blank_us + r.flyback_us;
+  }
+  if (const Fault f = lane.sweeps(ref, t.sweeps, leadUs, rule.toleranceD, rule.leastUs, &t.residual);
+      f != Fault::None)
+    return f;
+  double valid = 0;
+  for (const Shape::Sweep &w : t.sweeps)
+    valid += w.length_us;
+  t.validFraction = t.periodUs ? valid / t.periodUs : 0;
+  return Fault::None;
+}
+
+// The memo key of a scan request; none for a tracked target, whose path
+// moves with the track.
+// What is drawn at a track holds while the track stays about there.
+constexpr double TRACK_CELL_RAD = 0.01;
+
+std::vector<double> scanKey(int e, uint64_t generation, Profile profile,
+                                           const Reference &ref, std::optional<uint32_t> period,
+                                           SweepRule rule, double quality, bool scanTurns) {
+  const Target &t = ref.target;
+  std::vector<double> k{double(e), double(generation), double(profile), period ? double(*period) : -1,
+                        rule.toleranceD, double(rule.leastUs), quality, double(scanTurns), double(t.kind)};
+  if (t.kind == Target::Kind::Track)
+    k.insert(k.end(), {std::round(t.track.direction.x / TRACK_CELL_RAD),
+                       std::round(t.track.direction.y / TRACK_CELL_RAD), t.track.distance_mm});
+  else if (t.kind != Target::Kind::Volts && t.kind != Target::Kind::Code)
+    k.insert(k.end(), {t.value.x, t.value.y, t.distance_mm});
+  ref.shape.appendKey(k);
+  return k;
+}
+
+// What the turns of a still raster belong to, whatever its centre, size and
+// axis.
+std::optional<std::vector<double>> turnsKey(int e, uint64_t generation, Profile profile,
+                                            const Reference &ref, std::optional<uint32_t> period) {
+  if (!period || !*period || ref.shape.kind != Shape::Kind::Raster || ref.target.kind == Target::Kind::Track)
+    return std::nullopt;
+  const Raster &r = ref.shape.raster;
+  return std::vector<double>{double(e), double(generation), double(profile), double(*period),
+                             double(r.rows), double(r.bidirectional)};
+}
+
+// Memo entries kept before the memo starts over.
+constexpr size_t SCAN_MEMOS = 256;
+
+Refusal Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
+                      std::optional<Program::Prepared> &prepared, double quality,
+                      bool scanTurns, bool keepTurns) const {
+  CalibrationInput calibration;
+  Profile profile;
+  {
+    std::scoped_lock lk(configMtx_);
+    calibration = calibration_;
+    profile = profile_;
+  }
+  Lane lane(laneConfig(calibration, profile, e, quality, scanTurns));
+  const int64_t host = hostNow();
+  const uint64_t t0 = clock_.valid() ? uint64_t(std::max(0.0, clock_.toController(host))) : 0;
+  // From where the lane is commanded now, through the transfer and a period.
+  Point16 from{};
+  if (const std::optional<PoseAt> pose = poseAt(host); pose && pose->eyes[e].valid)
+    from = {int16_t(std::lround(pose->eyes[e].d.x)), int16_t(std::lround(pose->eyes[e].d.y))};
+  lane.reset(from, t0, 0);
+  // What the lane draws of `ref`, found once per key.
+  const auto closest = [&] {
+    const auto key = scanKey(e, calibration.generation, profile, ref, fastest, {}, quality, scanTurns);
+    {
+      std::scoped_lock lk(scansMtx_);
+      if (const auto it = scans_.find(key); it != scans_.end() && (it->second.shape || it->second.fault != Fault::None)) {
+        Reference found = ref;
+        if (it->second.shape)
+          found.shape = *it->second.shape;
+        if (ref.target.kind != Target::Kind::Track ||
+            (it->second.shape && lane.drawable(found) == Fault::None)) {
+          ref.shape = found.shape;
+          return it->second.fault;
+        }
+      }
+    }
+    const auto turns = turnsKey(e, calibration.generation, profile, ref, fastest);
+    if (turns && keepTurns) {
+      std::optional<Shape> found;
+      {
+        std::scoped_lock lk(scansMtx_);
+        if (const auto it = turns_.find(*turns); it != turns_.end())
+          found = it->second;
+      }
+      if (found) {
+        Reference kept = ref;
+        kept.shape = *found;
+        kept.shape.raster.amp_x_rad = ref.shape.raster.amp_x_rad;
+        kept.shape.raster.amp_y_rad = ref.shape.raster.amp_y_rad;
+        kept.shape.raster.axis_rad = ref.shape.raster.axis_rad;
+        if (lane.drawable(kept) == Fault::None) {
+          ref.shape = kept.shape;
+          return Fault::None;
+        }
+      }
+    }
+    const Fault f = lane.closest(ref, fastest);
+    if (turns && f == Fault::None) {
+      std::scoped_lock lk(scansMtx_);
+      turns_.insert_or_assign(*turns, ref.shape);
+    }
+    std::scoped_lock lk(scansMtx_);
+    if (scans_.size() >= SCAN_MEMOS)
+      scans_.clear();
+    ScanMemo &memo = scans_[key];
+    memo.fault = f;
+    if (f == Fault::None)
+      memo.shape = ref.shape;
+    return f;
+  };
+  if (ref.shape.invalid())
+    return {Fault::Shape, e};
+  if (const Fault f = closest(); f != Fault::None)
+    return {f, e};
+  prepared = Program::Prepared{calibration.generation, profile, ref.shape};
+  const int64_t drawStart = hostNow();
+  if (const Fault f = lane.follow(ref, t0); f != Fault::None)
+    return {f, e};
+  const uint64_t landed = std::max<uint64_t>(lane.landing(double(t0) + 1), t0);
+  if (const Fault f = lane.extend(landed + std::min<uint64_t>(ref.shape.period(), CHECK_SPAN_US) +
+                                  HEAD_HORIZON_US);
+      f != Fault::None)
+    return {f, e};
+  prepared->drawUs = double(hostNow() - drawStart) / 1000.0;
+  return {};
+}
+
+Fault Stream::timed(int e, const Reference &ref, const Shape &asked, bool fastest, SweepRule rule,
+                    double quality, bool scanTurns, Program::Timed &out) const {
+  CalibrationInput calibration;
+  Profile profile;
+  {
+    std::scoped_lock lk(configMtx_);
+    calibration = calibration_;
+    profile = profile_;
+  }
+  auto key = scanKey(e, calibration.generation, profile, ref, std::nullopt, rule, quality, scanTurns);
+  key.push_back(asked.size());
+  {
+    std::scoped_lock lk(scansMtx_);
+    if (const auto it = scans_.find(key); it != scans_.end() && it->second.timing) {
+      out = {calibration.generation, profile, *it->second.timing};
+      out.timing.fastest = fastest;
+      return Fault::None;
+    }
+  }
+  const Lane lane(laneConfig(calibration, profile, e, quality, scanTurns));
+  out = {calibration.generation, profile, {}};
+  if (const Fault f = scanTiming(lane, ref, asked, leadOf(calibration, profile), fastest, rule,
+                                 out.timing);
+      f != Fault::None)
+    return f;
+  std::scoped_lock lk(scansMtx_);
+  if (scans_.size() >= SCAN_MEMOS)
+    scans_.clear();
+  scans_[key].timing = out.timing;
+  return Fault::None;
+}
+
+Fault Stream::reach(int e, const Target &target) const {
+  CalibrationInput calibration;
+  Profile profile;
+  {
+    std::scoped_lock lk(configMtx_);
+    calibration = calibration_;
+    profile = profile_;
+  }
+  return Lane(laneConfig(calibration, profile, e)).leavesRange({target}) ? Fault::Range
+                                                                         : Fault::None;
+}
+
+Refusal Stream::prepareScan(uint8_t eyes, Program (&programs)[2]) const {
+  for (int e = 0; e < 2; e++) {
+    Program &p = programs[e];
+    if (!(eyes & (1 << e)) || p.kind != Program::Kind::Scan)
+      continue;
+    const Reference ref{resolve(p.aim), p.shape, anchorFrom(p.phaseAnchorNs, clock_)};
+    if (const Refusal r = check(e, ref, p.fastestPeriodUs, p.prepared, 1, true, p.keepTurns);
+        r.fault != Fault::None)
+      return r;
+    Program::Timed t;
+    if (const Fault f =
+            timed(e, {ref.target, p.prepared->shape, ref.phase_anchor_us}, p.shape,
+                  p.fastestPeriodUs.has_value(), {p.sweepToleranceD}, 1, true, t);
+        f != Fault::None)
+      return {f, e};
+    p.timed = t;
+  }
+  return {};
+}
+
+Refusal Stream::prepareVisits(std::vector<VisitRequest> &list, double quality) const {
+  for (size_t i = 0; i < list.size(); i++)
+    for (int e = 0; e < 2; e++) {
+      VisitRequest &v = list[i];
+      if (!(v.eyes & (1 << e)))
+        continue;
+      const Reference ref{resolve(v.aim), v.shape, anchorFrom(v.phaseAnchorNs, clock_)};
+      if (v.shape.kind == Shape::Kind::None) {
+        if (const Fault f = reach(e, ref.target); f != Fault::None)
+          return {f, e, int32_t(i)};
+        continue;
+      }
+      std::optional<Program::Prepared> prepared;
+      if (Refusal r = check(e, ref, v.turns(), prepared, quality, false); r.fault != Fault::None) {
+        r.index = int32_t(i);
+        return r;
+      }
+      Program::Timed t;
+      if (const Fault f = timed(e, {ref.target, prepared->shape, ref.phase_anchor_us}, v.shape,
+                                v.fastest, v.sweepRule(), quality, false, t);
+          f != Fault::None)
+        return {f, e, int32_t(i)};
+      v.drawn[e] = VisitRequest::Drawn{t.generation, t.profile, prepared->shape, t.timing};
+    }
+  return {};
+}
+
+} // namespace Motion
