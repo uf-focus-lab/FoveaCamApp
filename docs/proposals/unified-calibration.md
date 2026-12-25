@@ -1,0 +1,702 @@
+# Unified calibration (proposal)
+
+Status: PROPOSED 2026-12-24. Nothing here is built.
+
+One app, one capture and one solve replace Calibrate Intrinsic, Calibrate Extrinsic and
+Calibrate Distortion. Calibrate Drift becomes the same solve with almost everything frozen.
+Calibrate Dynamics stays: it measures the mirror over time, this measures it at rest.
+
+Numbers marked **[sim]** are 1 sigma from the observability study
+(`scripts/platform-calibration-observability.py`: 49 poses per display placement, 5 mirror
+visits per pose, dots at 0.05 px, platform and mirror at 0.3 mrad, display flat to 0.1 mm).
+They assume the model is right, so they are lower bounds. Numbers marked **[data]** come from
+the 81 poses recorded in July and the active store. One fovea pixel is 0.035 mrad, one wide
+pixel 0.31 mrad.
+
+## Summary
+
+1. A display (or printed board) shows small ArUco markers for identity and dots for precision.
+   One static pattern serves the wide camera and the foveas.
+2. The rig looks at it from many poses, at two distances nobody measures.
+3. One bundle adjustment solves the lens, both eyes, the target and the platform together.
+4. The platform's angles are starting values only. **[sim]** Dropping them loosens nothing the
+   runtime uses; the platform's worth is that it moves the rig unattended.
+5. Today's largest errors are not noise. They are a swapped axis, a magnification bias, a
+   hand-edited lens and a geometry that is only a baseline.
+
+---
+
+# Part 1: Today's process
+
+## 1.1 Data flow
+
+| Step | Captured | Fitted | Stored | Used by |
+| --- | --- | --- | --- | --- |
+| Intrinsic | Checker or marker corners, wide | `cv::calibrateCamera`, flags 0 (`core/src/Vision.cpp:704-731`) | `calibrate-intrinsic/<id>`, Camera record | Undistort, every wide pixel-to-angle |
+| Extrinsic | Per pose: fovea corners, mirror volts, one wide angle (`calibrate-extrinsic/session.ts:323-374`) | A2V, V2A cubics; A2H quadratics; magnification (`app/orchestrator/calibration.ts:134-168`) | `calibrate-extrinsic/<id>` raw, Steering record | Motion kernel, fovea views, recordings |
+| Distortion | Live view | Nothing | Nothing | The operator's eye |
+| Drift | Markers, or three-camera scene matches | 2 angles + roll per eye | Triple config, Steering record | Kernel (angles), host (roll) |
+| Dynamics | Mirror test drives, read back by the foveas | Mirror response | Mirror record | Kernel, firmware guard |
+
+The firmware stores Steering records and never evaluates them (`firmware/src/Store.cpp:119`).
+All pointing geometry runs in `lib/Motion` on the host.
+
+## 1.2 Modelling assumptions
+
+| Assumption | Where | True? |
+| --- | --- | --- |
+| Each eye pivots at (±B/2, 0, 0) from the wide camera | `lib/Motion/Lane.cpp:67-75`, `lib/Motion/Calibration.cpp:37-46`, `app/lib/stereo.ts:79-97` | Height and depth of the pivots ignored |
+| B = 200 mm when unset; the active config does not set it | `app/lib/calibration-data.ts:54-57` | A default, not a measurement |
+| Both eyes look along the wide camera's angle to the centre marker | `calibrate-extrinsic/dataset.ts:24-32` | Only if marker spacing = B, board parallel to the baseline |
+| Pan/tilt compose as "x about X, y about Y" | `app/lib/projection-geom.ts:113-145`, called from `app/lib/marker.ts:46-49` | Axes are swapped |
+| The view is orthographic (1000 marker sides away) | `app/lib/marker.ts:48` | No viewpoint, no depth |
+| Magnification is the plain mean of quad-area ratios | `app/lib/coordinate-conversions.ts:86-126` | Biased, see 1.3 |
+| Each marker is its own plane with its own pose | `calibrate-intrinsic/session.ts:618-623` | Discards the known board layout |
+| fx and fy differ; k3 is free | `core/src/Vision.cpp:717` | Pixels are square; k3 is not measurable at 25° |
+| The mirror's viewpoint does not move | A2H, everywhere | Moves 8 mm for a 40 mm camera-to-mirror distance |
+| V2A and A2V are separate fits | `app/orchestrator/calibration.ts:134-168` | Not exact inverses; the kernel iterates around it |
+
+## 1.3 Error budget [data]
+
+| Source | Size | Kind |
+| --- | --- | --- |
+| Steering fit, held out | 0.34-0.40 mrad rms | Mostly structured: left and right residuals correlate 0.58 / 0.30, neighbours in y 0.6 |
+| of which common to both eyes | 0.32 mrad | Wide lens, board, platform |
+| of which each eye alone | 0.23 / 0.33 mrad | Upper bound on mirror repeatability |
+| Wide marker noise | 0.07-0.08 mrad | Random |
+| Swapped axes | 2.3 % aspect at 0.15 rad, 8 fovea px at the frame edge | Systematic |
+| Magnification | +2.0 % from marker edge bloom, −1.2 % from averaging a term in 1 − 0.75 θ² | Systematic |
+| Board turning with respect to the rig | 0.2 mrad per eye at 0.15 rad and 5.8 m, more when nearer | Systematic |
+| Pivot depth ignored | 1.5 mrad for 20 mm at 0.15 rad, calibrated at 5.8 m and used at 1.5 m | Systematic, invisible in the residuals |
+| Active lens record against its raw solve | 1.6-1.7 mrad rms, 3.5 mrad max after alignment | Systematic |
+
+Two earlier explanations change:
+
+- The bloom term accounts for the stored magnification (9.31 / 9.34) against scene matches
+  (9.11-9.20): 9.31 / 1.0204 = 9.12, 9.34 / 1.0204 = 9.15.
+- The left eye's gain changed 4.6 % (x) and 8.7 % (y) between February and July; the right
+  changed 0.6 % and 1 %. Both saw the same distances, so distance or mirror offset cannot be the
+  cause. Something changed in the left mirror or its drive.
+
+## 1.4 Ranked weaknesses
+
+1. **The active wide lens was refitted by hand to commanded platform angles.** Its fx/fy is
+   1.0106 where markers read 1.003 ± 0.003, and its k3 is −51.7. Scripts beside the store did
+   it; the record does not say so. It rescaled directions 1.5-1.8 %. A lens sitting 85-105 mm off
+   the platform axis would cause the same apparent stretch (plausible, not proven).
+2. **Pointing depends on depth through three numbers per eye; the model has one shared number.**
+   All data came from 5.7-5.9 m, so no residual shows it.
+3. **Swapped axes in `transformPoints`** (`projection-geom.ts:113-145`). Calibrate Distortion and
+   the visualizer use the same function, so the check agrees with the mistake.
+4. **Magnification bias** (`coordinate-conversions.ts:86-126`).
+5. **Marker corners.** 0.1-0.3 px and biased by bloom. Twelve or so per frame, where a display
+   offers hundreds of dots.
+6. **Single-frame samples.** One detection, no repeat visit, so mirror repeatability has never been
+   measured, only assumed.
+7. **Nothing tells the operator the result is wrong.** RMS only; three views are accepted
+   (`calibrate-intrinsic/contract.ts`), no holdout, no coverage, no confidence.
+8. **Operator burden.** Two captures, two boards, a tape-measured spacing equal to the baseline, an
+   on-screen ruler, and the order of steps matters.
+9. **Coupling.** Any static change invalidates the mirror dynamics profile
+   (`app/orchestrator/calibration.ts:360-373`), which depends on the steering gain alone.
+10. **Lost evidence.** Platform angles are not recorded with extrinsic samples, nor are frames.
+
+---
+
+# Part 2: The new pipeline
+
+## 2.1 Frames and gauges
+
+The rig frame **is** the wide camera: origin at its optical centre, x right, y down, z forward.
+This removes "wide extrinsic" as a concept. Everything else is placed relative to it.
+
+| Freedom that no camera can see | Fixed by |
+| --- | --- |
+| Rig position and attitude in the room | Target pose is solved; the platform's zero is absorbed in it |
+| Overall size | One length (2.7) |
+| Eye attitude against mirror rest angle | Tilt is 0 at 0 V |
+| Eye attitude against fovea principal point | Principal point at the image centre |
+| Camera roll against mirror fold direction | Fold is measured from the camera's x axis |
+
+## 2.2 Target
+
+Dot (u, v) in display pixels, pitch p in mm per pixel:
+
+```
+X_t = ( p (u − u0),  p (v − v0),  w(u, v) )
+w   = quadratic + cubic terms in u, v      (7 numbers, prior 0.5 mm at the edge)
+X_r = R_i X_t + t_i                        (pose of the target in the rig frame at pose i)
+```
+
+A bow of 0.5 mm that is not fitted costs 0.77 mrad of wide direction at 3 m and 2.9 mrad with
+the display turned 30°; fitted, it costs nothing measurable **[sim]**. So w is always solved.
+
+A physical board uses the same equations: dots are marker corners, w has a 1 mm prior, and each
+separately mounted board gets its own pose.
+
+## 2.3 Platform (optional)
+
+With a platform, the poses come from two fixed axes instead of being independent. The base frame
+is the rig frame at the platform's zero:
+
+```
+X_r(i) = S(e_t, q_t, −θt_i) · S(e_p, q_p, −θp_i) · X_r(0)
+S(e, q, θ) X = q + R(e, θ)(X − q)          rotation about the line through q along e
+θ_i = commanded_i + m(motor phase) + ε_i   ε_i: robust prior 0.3 mrad
+```
+
+Eight numbers for two lines: three are the rig's attitude on the platform, three its lever arm,
+one the axes' non-orthogonality, one the offset between them. `m` is an optional periodic term
+for the pulley (360° and 60° of the joint). Angles are always free.
+
+What the drive delivers: a full step is 5.24 mrad at the joint, and open loop the joint lands
+within about 0.26 mrad with or without microstepping. Moves therefore go to a 1.2° grid (four full
+steps, the same motor phase every time) and always arrive from the same side.
+
+| Reading used as | fx, dots alone | Eye pivots, d, gains |
+| --- | --- | --- |
+| 0.3 mrad prior | 1.85 px | Reference |
+| Free angles, two rigid axes | 1.85 px | Unchanged |
+| No platform, six numbers per pose | 1.88 px | 1-3 % looser |
+
+Frontal target at 3 m **[sim]**. The platform is needed for its own geometry: rig lever arm, axis
+offset, distance from the display to the rotation centre.
+
+## 2.4 Wide camera
+
+```
+x = X/Z, y = Y/Z, r² = x² + y²
+x' = x (1 + k1 r² + k2 r⁴) + 2 p1 x y + p2 (r² + 2x²)
+y' = y (1 + k1 r² + k2 r⁴) + p1 (r² + 2y²) + 2 p2 x y
+u = f x' + cx,   v = f y' + cy
+```
+
+One f: the pixels are square. k3 is fixed at 0: at a 25° field r stays below 0.28 and r⁶ below
+0.0005, so a k3 of 1 is worth 0.06 px while a free one absorbs other errors (−51.7 today). The
+form is OpenCV's, so undistortion and the Camera record do not change.
+
+If the residual map still shows structure above 0.05 px, add k3 or a small spline with a
+prior. That is decided by the residual map, never by default: an unmodelled 0.05 px lens wave
+costs 0.21 mrad frontal at 3 m, 0.11 at 1.5 m and 1.2 mrad with the display turned 30°
+**[sim]**.
+
+## 2.5 Eye
+
+For each eye: attitude R_e, pivot P_e, focal length f_e, radial k_e, mirror incidence ι,
+fold azimuth φ, camera-to-mirror distance d, camera decentre (e_x, e_y), mirror surface to pivot s.
+
+Volts to mirror normal. v is the mirror's **settled** voltage as modelled by the motion node at
+mid-exposure, so the dynamics calibration composes with this one and neither contains the other:
+
+```
+τ = T(v)                cubic in (vx, vy), no constant: 9 terms per axis
+n0 = n(ι, φ)            normal at rest
+n  = normal n0 tilted by τ about the mirror's own two axes
+```
+
+Reflection. The camera seen in the mirror is a virtual camera. M turns the resting virtual camera
+into the steered one:
+
+```
+M = (I − 2 n nᵀ)(I − 2 n0 n0ᵀ)                          a rotation; I at rest
+R = R_e M                                               virtual camera attitude
+C = P_e + R_e ( M (e_x, e_y, −d)ᵀ + 2 s n )             virtual camera centre
+g = R (0, 0, 1)ᵀ                                        gaze
+u_f = f_e · D(k_e; π(Rᵀ (X_r − C))) + centre            D: radial factor, π: divide by z
+```
+
+Three consequences, checked numerically against the formulas:
+
+- **d does not bend the gaze.** With e_x = e_y = s = 0 the gaze always passes through P_e
+  although the viewpoint travels 8.2 mm (d = 40) or 20.5 mm (d = 100). A 1 mm decentre or a
+  0.5 mm surface offset moves the gaze about 0.1 mm, 0.03-0.04 mrad at 3 m. Depth-dependent
+  pointing is caused by P_e, not by d.
+- **d changes scale with depth**, by 1/(Z + d): 1.3 % at 3 m for 40 mm. It trades against f_e, so
+  it needs two depths or a slanted target.
+- **Image roll with steering is geometry**, not a fault: slope tan ι. [data] gives −0.578 and
+  +0.604 rad/rad, ι ≈ 31°, on both eyes. Today A2H fits it blindly.
+
+## 2.6 Parameters
+
+Verdict = sigma against the tolerance the runtime needs: `pinned` ≤ 1, `weak` ≤ 10,
+`unobservable` above. Sigmas are **[sim]**; eye values are relative to the wide camera.
+
+| Parameter (count) | Unit | Tolerance | A: 1.5 + 3 m | B: 3 m only | C: today's markers, 3 m | Verdict A / B / C |
+| --- | --- | --- | --- | --- | --- | --- |
+| f wide (1) | px | 1.6 | 0.37 | 1.85 | 106 | pinned / weak / unobservable |
+| cx, cy (2) | px | 1.0 | 0.17 | 0.52 | 36 | pinned / pinned / unobservable |
+| k1, k2 (2); p1, p2 (2) | | k1 0.005 | k1 0.0002 | 0.0003 | 0.012 | pinned / pinned / weak |
+| P_e x (2) | mm | 1 | 0.25 | 0.36 | 14 | pinned / pinned / unobservable |
+| P_e y (2) | mm | 1 | 0.06 | 0.26 | 14 | pinned / pinned / unobservable |
+| P_e z (2) | mm | 1 | 0.43 | 1.8 | 100 | pinned / weak / unobservable |
+| Baseline, derived | mm | 1 | 0.35 | 0.39 | prior | pinned / pinned / prior |
+| R_e pitch, yaw (4) | mrad | 0.2 | 0.05, 0.06 | 0.11, 0.12 | 4.6, 8.9 | pinned / pinned / unobservable |
+| R_e roll (2) | mrad | 0.2 | 0.02 | 0.03 | 0.12 | pinned / pinned / pinned |
+| T linear, gain (8) | % | 0.1 | 0.07-0.08 | 0.11-0.12 | 0.6-0.8 | pinned / weak / weak |
+| T higher terms (28) | | | | | | weak in every case; correlated, harmless inside the travel |
+| ι, φ (4) | mrad | 2 | 0.06 | 0.10 | 5 | pinned / pinned / weak |
+| f_e (2) | % | 0.05 | 0.012 | 0.09 | prior | pinned / weak / unobservable |
+| d (2) | mm | 1 | 0.45 | 2.8 | prior | pinned / weak / unobservable |
+| e_x, e_y (4) | mm | prior 1 | prior | prior | prior | frozen |
+| s (2) | mm | prior 0.5 | prior | prior | prior | frozen |
+| k_e (2) | | prior 0 | solved | solved | frozen | reported by the solve |
+| Target pose (6 per placement), w (7) | | | solved | solved | solved | nuisance |
+| Display to rotation centre | mm | 1 | 0.29 | 0.56 | 12 | pinned / pinned / unobservable |
+| Rig lever arm (3), axis offset (1) | mm | 1 | 0.06-0.23, 0.35 | 0.25-1.7, 0.77 | 98, 14 | pinned / weak, pinned / unobservable |
+| Axis non-orthogonality (1) | mrad | 0.2 | 0.36 | 0.52 | 0.56 | weak, limited by the platform |
+| Mirror error per visit (2 per eye) | mrad | prior 0.3 | solved | solved | solved | nuisance |
+
+Two rows depend on frozen priors: without the priors on e and s, d loosens from 0.45 to 1.4 mm and
+P_e z to 1.3 mm **[sim]**, and only their combination is known. The app reports d under that prior.
+
+The gains improve fivefold (0.015 %) if the mirror returns to 0.05 mrad instead of 0.3. They are
+limited by the mirror and not by the pattern, which is why repeat visits matter.
+
+**Drift** is this table with one row free: R_e, 3 numbers per eye, plus a common scale on f_e and
+one depth per scene feature. Everything else comes from the record. Vergence offset remains
+invisible without a known depth, and stays a named verdict (`vergence_unobservable`).
+
+## 2.7 Scale, without a tape measure
+
+| Quantity | Needs millimetres? |
+| --- | --- |
+| Wide lens, R_e, T, ι, φ, f_e, roll, drift | No |
+| Pointing at something seen, by disparity or by vergence | No: only P_e / Z enters |
+| Depth shown in mm, a typed distance, d, P_e, lever arms | Yes, one common factor |
+
+The factor comes from the first of these that exists:
+
+1. The display's pixel pitch, from its EDID size or diagonal and resolution. `scale: display`
+2. A printed board's stated pitch. `scale: board`
+3. The configured `baseline_mm`. `scale: baseline`
+4. 200 mm. `scale_assumed`, shown beside every distance.
+
+A wrong factor scales all lengths together. Pointing at a typed distance is then wrong by that
+ratio; nothing else changes. EDID sizes are often rounded to a centimetre (up to 1 % on
+27 inches), so the diagonal from the data sheet wins when typed.
+
+## 2.8 If the operator skips something
+
+| Skipped | Effect | Shown as |
+| --- | --- | --- |
+| Second distance | B column: P_e z, f_e and d weak | `single_depth` |
+| Platform | Rig moved by hand between captures; axes and rotation centre not solved | `no_platform` |
+| Rig motion altogether | Lens frozen from the last record; eyes solved against it | `lens_kept` |
+| Display | C column; lens, d and f_e kept from the last record or their priors | `markers_only` |
+| Pixel pitch | Lengths scaled by baseline | `scale_assumed` |
+
+A result with a weak parameter can be applied. Weak and unobservable parameters are pulled to
+the previous record by a prior, so skipping a step never makes the record worse than the last.
+
+---
+
+# 3. Patterns from TeleCanvas
+
+## 3.1 Layout
+
+The pattern is sized by angle, so it looks the same to the cameras at every distance. With Z
+taken from the live wide view of the pattern's own corner markers:
+
+| Element | Rule | At 3 m | Wide | Fovea |
+| --- | --- | --- | --- | --- |
+| Dot diameter | Z / 640 | 4.7 mm | 5 px | 46 px |
+| Dot pitch | 2.5 × diameter | 11.7 mm | 12.5 px | 116 px |
+| Marker, 4X4_250 | 3 × 3 dot cells minus a quiet border | 28 mm | 30 px | 280 px |
+| Marker spacing | Every 6 cells, staggered | 70 mm | 75 px | 700 px |
+| Dots on 27 inches | | about 1100 | all | about 85 per frame |
+
+- The fovea frame (1440 × 1080) spans about 12 × 9 cells, so it always contains at least one whole
+  marker and usually two.
+- The panel needs about 40 identities at 3 m and 150 at 1.5 m, hence the 250-code dictionary, which
+  the detector already has. The pattern carries a revision number in
+  its four corner markers, so a frame states which pattern it shows.
+- Markers name the dots. They are never used as measurements when dots are present.
+- Dots, not rings or saddles: at 46 px a disc and a ring reach 0.004 px and 0.003 px **[sim]**,
+  far below every other error, and a disc survives at 5 px in the wide view where a ring does not.
+- Dot centres and diameters are whole display pixels (4.7 mm is 30 px on a 27 inch 4K panel).
+- Green only on black. One colour channel avoids the stripe offset between subpixels, which the
+  foveas resolve (one 4K pixel is 1.5 fovea px at 3 m), and gives the Bayer sensors their densest
+  channel.
+- Black background: symmetric bloom then grows a dot without moving its centre.
+
+## 3.2 Circle-centre bias
+
+The centre of an imaged disc is not the image of its centre. For a dot of this size the shift is
+under 0.01 px at 30° **[sim]**, but it grows with the square of the diameter, to 1.2 fovea px at
+30 mm and 1.5 m. The solver removes it exactly: it predicts the disc's image conic
+`C' = H⁻ᵀ diag(1, 1, −ρ²) H⁻¹`, takes its centre `C'⁻¹ (0,0,1)ᵀ`, and compares that with the
+centroid. No approximation, no threshold on angle.
+
+## 3.3 Target page
+
+TeleCanvas works in millimetres after an on-screen ruler adjustment, does not know its pixel size
+and answers a PUT when the server has stored the drawing, not when it is painted. A calibration
+target needs device pixels and an acknowledgement. So:
+
+- A page served by the existing TeleCanvas host (`staticDir`), drawing on a canvas at
+  `devicePixelRatio`, one canvas pixel per display pixel, full screen.
+- It joins the connector as an accessory of kind `display`:
+
+| Command | Reply |
+| --- | --- |
+| `info` | Width, height in device pixels, pixel ratio, full screen or not |
+| `show {revision, layout}` | `ack` on receipt, `done` two animation frames after drawing |
+| `blank` | As above |
+
+- Faults: `not_fullscreen`, `scaled` (canvas pixels are resampled), `display_gone`.
+- The pattern is static through a placement, so `done` once is all the synchronisation needed. The
+  revision in the corner markers rejects any stale frame.
+- Without the page, the plain TeleCanvas SVG still shows the pattern, with `scaled` as a warning:
+  dot centres remain exact if the viewer scales evenly.
+- The same layout exports as a PDF for a rigid printed board.
+
+## 3.4 Exposure
+
+Dots must peak at 60-80 % of full scale in every camera. The wide camera and the foveas are set
+separately from a one-second ramp at the start; exposures are whole multiples of the display's
+refresh period (16.7 ms at 60 Hz) so backlight modulation cancels. Previous exposure is restored at
+the end. Three-camera triggering is not needed: the mirrors are at rest.
+
+## 3.5 Phase fringes (later, optional)
+
+Fringes give a measurement at every pixel, useful for a residual lens surface and for the panel's
+ripple. They need a new image per frame, a display-to-camera acknowledgement and a linear display
+response. Build only if the dot residuals show structure the lens model cannot follow.
+
+---
+
+# 4. Detection
+
+| Need | Exists | To add |
+| --- | --- | --- |
+| Marker identity, all cameras | `MarkerDetector`, sub-pixel corners | |
+| Predicted dot positions | `findHomography` from the markers | Grid bookkeeping, TypeScript |
+| Dot centroid | Weighted threshold centroid (`core/src/Vision.cpp:447`) is a relative | `Vision.dotCentroids(image, seeds, radius)` |
+| Refinement at frame edges | | Refit the homography on found dots, then extend outwards |
+| Averaging frames | | Mean of N frames, 16 bit |
+
+`dotCentroids`, native, about 100 lines: local background from an annulus, intensity-weighted
+centroid of value above background with a soft edge, two passes re-centring the window. It returns
+centre, peak, second moments and saturated count. Dots are rejected when saturated, clipped by the
+frame, or when their second moments disagree with the predicted ellipse by 20 %.
+
+It runs in the vision worker, on 16-bit raw green pixels before demosaicing (12-bit readout), and
+never on the undistorted or preview image. Undistorting first would bake the old lens into the
+new solve.
+
+---
+
+# 5. Capture
+
+## 5.1 What the operator does
+
+1. Open the target page on the display, full screen. Stand it about 1.5 m from the rig.
+2. Press Start. Wait about 3 min.
+3. Move the display to about 3 m, facing the rig. Press Continue. Wait about 3 min.
+4. Look at the map. Press Apply.
+
+The distances are suggestions; a ratio near 2 matters, their values do not. The same page
+instructs with one line per step. With no platform the operator turns the rig by hand while a
+coverage map fills, holding still for each capture.
+
+**Two frontal placements beat one slanted display.** Both pin the parameters on paper, but at
+30-45° an unmodelled lens wave or panel ripple is amplified about fivefold. The cost is one move.
+Focus must not change between placements: refocusing changes f_e. Both distances have to lie
+within the foveas' depth of field; mild symmetric blur is harmless to dots, a refocus is not.
+
+## 5.2 Per placement
+
+| Item | Value |
+| --- | --- |
+| Platform grid | 7 × 7 over the reachable box, up to ±15°, on the 1.2° full-step grid, serpentine, final approach always from the same side |
+| Wide view | Mean of 4 frames, before and after the mirror visits; a difference above 0.05 px rejects the pose as `rig_moving` |
+| Mirror visits per pose | 5 per eye: the dot-covered centre plus 4 spread over the travel, both eyes at once |
+| Repeat visit | One of the 5 returns to a shared voltage from the opposite side, to measure mirror repeatability in every run |
+| Settle, platform | Until the wide centroids move less than 0.05 px between frames, 1 s limit |
+| Settle, mirror | Until the motion node reports the pose settled, then one discarded frame |
+| Fovea frames | Mean of 4 per visit |
+| Time per pose | About 1 s to move and settle, 5 × 0.3 s to visit, 0.5 s for the wide frames |
+| Total | 49 poses, about 3 min |
+
+Visit voltages are chosen from the current record so the eye lands on the display. With no
+record, the first pose searches: a coarse 5 × 5 voltage grid until markers appear, then a linear
+fit from three sightings.
+
+## 5.3 What is kept
+
+A capture folder, replayable without the rig:
+
+- `capture.json`: camera modes and exposures, pattern layout and revision, display info, scale
+  source, commanded platform angles, per visit the commanded volts and the modelled volts at
+  mid-exposure, timestamps, app and firmware versions, record IDs in force.
+- `dots.bin`: every centroid with identity, peak and moments.
+- `frames/`: 16-bit mean frames, optional, about 4 GB for two placements. On by default until
+  stage 4 is accepted.
+
+---
+
+# 6. Solve
+
+## 6.1 Method
+
+Levenberg-Marquardt on normalised residuals:
+
+```
+minimise  Σ ρ( |u_dot − û_dot| / σ_dot )  +  Σ (parameter − prior)² / σ²
+ρ = Huber at 2.5;  σ_dot from peak and size, floor 0.02 px
+```
+
+Per-pose and per-visit unknowns are eliminated by Schur complement, leaving about 90 shared ones.
+For two placements that is about 180 000 dots from 98 poses and 980 fovea visits, taking at most
+1000 wide dots per pose. (**[sim]** used 47 000.)
+
+1. Homographies give the first target poses and f.
+2. Wide camera, target and poses together.
+3. Each eye alone: R_e, P_e, linear T, f_e, with d at its prior.
+4. Everything, w and cubic T included.
+5. Drop dots beyond 5 sigma once, repeat 4.
+6. Covariance gives sigmas and verdicts.
+
+**Holdout.** One pose in seven is left out and predicted. Its fovea error in mrad is the
+number the app leads with, beside the previous record's error on the same poses.
+
+## 6.2 Where it runs
+
+TypeScript, `app/lib/rig-solve.ts`, in the analysis worker, following `app/lib/drift-solve.ts`,
+which is already checked against a numpy oracle. Analytic derivatives. Each iteration is around
+10⁹ multiply-adds, on the order of a second; 15-25 iterations. Native code is justified only if
+that estimate fails in measurement.
+
+During capture the wide-only problem is re-solved after each row on a subset of 50 dots per pose,
+which drives the live coverage and confidence display.
+
+## 6.3 Tests
+
+| Test | Passes when |
+| --- | --- |
+| Synthetic recovery, no noise | Every free parameter to 1e-6 relative |
+| Synthetic with noise, 50 seeds | Errors match predicted sigmas (chi-square within 10 %) |
+| Independent numpy oracle, same data | Same cost and parameters to 1e-6 |
+| Wrong-model runs: bow, ripple, lens wave, bloom, 1 mm decentre | Holdout degrades, no verdict claims `pinned` on a parameter off by more than 5 sigma |
+| Degenerate runs: one depth, no platform, markers only | The verdicts of 2.8 |
+| July recordings | Refit below the present 0.34-0.40 mrad held-out |
+| Golden capture from the rig | Stable parameters across code changes |
+
+---
+
+# 7. Runtime
+
+## 7.1 Pointing
+
+A target in direction (w_x, w_y) of the wide camera at depth Z. For eye e:
+
+```
+a_x = atan2( Z tan w_x − P_x,  Z − P_z )
+a_y = atan2( Z tan w_y − P_y,  Z − P_z )          Z → ∞: a = w
+volts = A2V_e(a)
+```
+
+This replaces the ±B/2 of `Geometry::eye` and `Lane.cpp` `eye()`. It is a few more operations per
+sample with the same derivatives. `shift_rad` remains the operator's trim.
+
+A2V_e and V2A_e stay cubics, now computed from the model on a dense grid rather than fitted to
+noisy samples. They reproduce the model to 0.035 mrad and 0.03 V. R_e is inside them, so angles
+stay in the wide camera's axes. Drift stays an additive angle at run time; a small rotation of
+R_e is refolded into the polynomials when applied.
+
+## 7.2 Fovea image to wide image
+
+With ρ = 1/Z and r3ᵀ the third row of the virtual camera's R (camera to rig):
+
+```
+H(v, ρ) = K_w [ (1 − ρ C_z) R + ρ C r3ᵀ ] K_f⁻¹
+```
+
+maps an undistorted fovea pixel onto the wide image for a plane at depth Z facing the wide
+camera. It replaces A2H, the stored magnification and the roll term with one expression
+that is right at every depth. It runs once per frame in the host (`SteeringMap`,
+`core/src/Motion.cpp:303`).
+
+## 7.3 Where each part lives, and when
+
+| Part | Today | Stage 3 | Stage 5 |
+| --- | --- | --- | --- |
+| Wide lens | Camera record | Same record, new values | Same |
+| A2V, V2A | Cubic fits | Regenerated for one working depth, ±B/2 folded in | Pure angle, P_e separate |
+| Pivot | ±B/2 | Exact at the working depth | Exact at every depth |
+| Fovea homography | Quadratic A2H | Regenerated at the working depth | Exact formula |
+| Firmware | Stores Steering | No change | No change |
+
+Stage 3 changes no kernel, core or firmware code: an adapter writes today's record from the new
+model. The error left at stage 3 is the P_z and P_y parallax between the working depth and the real
+one. Stage 5 needs a core rebuild and no flash at any point.
+
+---
+
+# 8. Storage
+
+| Record | Content | Size |
+| --- | --- | --- |
+| `rig-calibration/<id>` on the host | Schema 1. Solved parameters, sigmas, verdicts, scale source, priors used, capture ID, parent record | about 20 kB |
+| Capture folder | 5.3 | about 10 MB, or 4 GB with frames |
+| Camera, controller, schema 1 | Unchanged; k3 = 0 | 44 B |
+| Steering, controller, schema 1 | Stages 3-4: written by the adapter | 388 B |
+| Steering, controller, schema 2 | Stage 5: A2V, V2A (160), R_e, P_e (24), d, e, s, f_e, k_e (24), ι, φ (8), drift and roll (12), scale source and verdict bits (4) | 232 B of 482 available |
+| Rig, controller, schema 1 | `baseline_mm` = distance between the solved pivots | 28 B |
+
+- One ID, the content hash, names the whole calibration. The two Steering records and the Camera
+  record carry their own hashes; the host record lists them, so a mixture is detected as
+  `calibration_mixed`.
+- The firmware keeps a record whose schema it does not know and marks it (`Store.cpp:102`,
+  `125-143`), so schema 2 can be stored without a flash. The host codec must accept both.
+- The mirror dynamics hash is reduced to what the profile depends on: the steering gain per eye,
+  compared within 2 %. Recalibrating the geometry then keeps the dynamics profile.
+- Old intrinsic and extrinsic records remain readable for recordings and rollback. They are not
+  converted: they lack the information. Choosing one in Calibration Manager runs the old loader.
+- Recordings embed the new record whole, beside the old field, until the viewer reads it.
+
+---
+
+# 9. Operator experience
+
+One window, Calibrate Rig. No explanatory text; delayed tooltips hold definitions.
+
+| Area | Content |
+| --- | --- |
+| Left | Three live views with found dots: green used, amber rejected, tooltip gives the reason |
+| Centre | Coverage: wide sensor, each eye's voltage range, filled by residual size |
+| Right | One bar per parameter: sigma against tolerance on a log scale, coloured by verdict, updating as rows complete |
+| Bottom | Placement 1, Placement 2, Solve, Review, Apply |
+
+Checks at each stage, visible rather than described:
+
+1. **Before capture**: predicted dot grid over the live wide view.
+2. **During**: residual vectors of the wide solve, magnified 500 times. Random arrows are good;
+   a pattern is a lens or panel problem.
+3. **Review**: held-out fovea error, old record and new, as two vector fields on one scale.
+4. **Live check**: three-camera overlay at the current pose, old and new by a toggle. The mirrors
+   use the candidate through the preview override; nothing is stored.
+5. **Apply**: writes host and controller, reads the controller back, then states the ID.
+
+Faults: `display_gone`, `scaled`, `overexposed`, `no_dots`, `rig_moving`, `platform_stalled`,
+`eye_off_target`, `lens_not_covered`, `solve_diverged`. A fault skips the pose and marks it on
+the map. The run stops only when a camera, the controller or the display is lost.
+
+## What is deleted at stage 4
+
+- Modules `calibrate-intrinsic`, `calibrate-extrinsic`, `calibrate-distortion`.
+- `findPinholeProjection`, `transformPoints`, `fitMagnification`, and the two regressions as fitters.
+- The marker servo used to centre each fovea on its own marker.
+
+Kept: the loaders for old records, the platform sequence and map (they move to the new module),
+the dictionary selector, Calibrate Drift, Calibrate Dynamics, `marker-tracker.ts` for Drift.
+
+---
+
+# 10. Stages
+
+Size is new code with tests: S under 300 lines, M 300-1000, L above 1000. Rig time is
+wall clock with the rig occupied.
+
+| Stage | Delivers | Size | Rig | Usable result |
+| --- | --- | --- | --- | --- |
+| 0 | Repairs to today's process | S | 10 min | Better frame edges and magnification from existing data |
+| 1 | Three rig measurements | S | 40 min | Real priors in place of assumed ones |
+| 2 | Pattern, target page, dot detector, capture folder | M | 20 min | Captures; a repeatability number per run |
+| 3 | Solver, oracle, adapter to today's records | L | 30 min | The new accuracy at one working depth |
+| 4 | Calibrate Rig window; old apps deleted | L | 30 min | One procedure |
+| 5 | Pivot geometry in the kernel, exact homography, Steering schema 2 | M | 30 min | Right at every depth |
+| 6 | Drift on the shared model | S | 10 min | Same equations everywhere |
+
+### Stage 0: repairs
+
+- Correct the axes in `transformPoints`.
+- Magnification: divide out the bloom using the wide markers' own size against their spacing, and
+  fit 1 − c θ² instead of averaging.
+- Solve f with one value and k3 = 0.
+- Recapture the wide lens with that solve: the corners behind the present records were not kept.
+  Refit July's steering against it. Both are new records; the present ones remain.
+- Record platform angles and 5 frames per sample.
+- Narrow the dynamics hash (section 8), so the new records do not discard the mirror profile.
+
+Accept: A2H error at the frame edge drops by at least half on the July set; magnification within
+0.5 % of scene matches; held-out steering no worse than today's 0.34-0.40 mrad.
+
+### Stage 1: rig measurements
+
+| Measurement | Method | Decides |
+| --- | --- | --- |
+| Mirror repeatability | Rig still; 9 voltages, 20 returns each from 4 sides; fovea reads a fixed target | The 0.3 mrad prior, and the gain accuracy |
+| Platform repeatability | Mirrors still; 1.2° steps back and forth. A fovea resolves 0.035 mrad per pixel, so it is the angle sensor | The grid rule, the periodic term, whether hold current matters |
+| Depth of field | Dots at 1.5, 2, 3 and 4 m, focus untouched | The two placements |
+| Panel shape | None separate: solved in stage 3, repeated with the display turned 180° | Whether w needs more terms |
+
+The TriStepper holds with StealthChop and CoolStep, which may lower the holding current and widen
+the dead zone. Repeat the platform test with the hold current fixed if it exceeds 0.3 mrad.
+
+### Stage 2: pattern and capture
+
+Accept, synthetic: centroid error under 0.02 px for 5 px and 46 px dots with blur, noise and Bayer
+sampling. Accept, rig: repeated captures of one pose agree to 0.05 px in all three cameras;
+every fovea frame on the panel is identified; one placement in 4 min or less.
+
+### Stage 3: solver
+
+Accept, synthetic: 6.3. Accept, rig: held-out fovea error at most 0.15 mrad beyond the measured
+mirror repeatability (added in quadrature); two independent runs agree on P_e to 1 mm and on R_e to
+0.1 mrad; the wide lens agrees with a run at other distances to 0.15 mrad across the sensor.
+
+### Stage 4: one app
+
+Accept: a person who has not seen it completes a run from the window alone; every fault in section 9
+is provoked once; a rejected run leaves the store unchanged; the marker fallback completes with the
+verdicts of 2.8.
+
+### Stage 5: depth
+
+Accept, synthetic: kernel, host and numpy agree to 1e-9 rad. Accept, rig: with the wide camera
+pointing the foveas at the display at 1.5 m and then at 4 m, neither used in the solve, both eyes
+land within 0.2 mrad beyond mirror repeatability. Compare with stage 3 on the same poses.
+
+### Stage 6: drift
+
+Accept: on recorded drift captures the shared model matches `drift-solve.ts` to 0.02 mrad; the
+separate solver is then deleted.
+
+## Expected accuracy
+
+| Quantity | Today | After stage 3 | After stage 5 |
+| --- | --- | --- | --- |
+| Wide direction over the sensor | 1.6 mrad between two records of one lens | 0.1-0.25 mrad **[sim]**, limited by unmodelled lens shape | Same |
+| Fovea pointing at the calibrated depth | 0.34-0.40 mrad | Mirror repeatability plus about 0.1 mrad | Same |
+| Fovea pointing at 1.5 m | Adds about 0.07 mrad per mm of ignored pivot depth at 0.15 rad | Same error, away from the working depth | Mirror repeatability plus about 0.2 mrad |
+| Magnification | 2 % | 0.1 % at the working depth | 0.02 % **[sim]** |
+
+If the mirrors repeat to 0.3 mrad, they are the limit, and only closing the loop on the image
+improves a single look. Stage 1 answers that before the large stages begin.
+
+---
+
+# 11. Risks
+
+| Risk | Consequence | Response |
+| --- | --- | --- |
+| The foveas are not sharp at both distances | f_e and d stay weak | Closer pair (2 and 3 m: d 0.49 mm **[sim]**) or a slanted second placement, with its amplification of lens error |
+| The left mirror's gain is still moving | Any calibration ages | The repeat visits in every run, and a gain comparison with the previous record |
+| Temperature moves focus or mirrors within a run | Structured residuals | First pose repeated at the end; a difference is reported as `rig_drifted` |
+| Panel ripple finer than the cubic | 0.02-0.04 mrad frontal at 0.05 mm | Accept; the 180° repeat shows it |
+| Wide dots at 5 px are undersampled in green | Centroid bias | Stage 2 synthetic test; raise to Z / 500 if it fails |
+| The mirror's two axes cross-couple or have hysteresis | T not single valued | Shown by the opposite-side visit; then the model needs history, which belongs to Dynamics |
+
+# 12. Decisions for the owner
+
+1. **Replace the hand-edited wide lens in stage 0?** Recommended: yes, with a 10 min recapture, as
+   a new record, old one kept. Pointing will shift by up to 3.5 mrad at the edge until steering is refitted, which stage 0
+   does in the same step.
+2. **Two placements, about 1.5 and 3 m, focus untouched.** Is there room, and are the foveas usable
+   at 1.5 m? If not, name the nearest sharp distance.
+3. **Which display?** Its model gives pixel pitch, which is the only length the calibration needs.
+   27 inch 4K is assumed.
+4. **Delete the three old apps at stage 4**, keeping only readers for their records?
+5. **Look at the left mirror** before stage 2? Its gain changed 5-9 % while the right stayed within 1 %.
+6. **Working depth for stages 3 and 4**, until the kernel knows the pivots. Suggested: 3 m.
