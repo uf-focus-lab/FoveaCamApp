@@ -50,7 +50,7 @@ describe("the calibration run's window", () => {
     ["Waiting, tilt the display", ["decide", "Move to ≈1.5 m and tilt", ""]],
     ["Waiting, display covered", ["fault", "Uncover the display", "display_covered"]],
     ["Result, held, display covered", ["warning", "Held 4 · Uncover the display", "not_pinned"]],
-    ["Saved, newer on the controller", ["warning", "Press Resend", "newer_on_controller"]],
+    ["Saved, newer on the controller", ["warning", "Resend replaces a newer set", "newer_on_controller"]],
     ["Apply refused", ["warning", "New baseline · Start again", "baseline_changed"]],
   ])("%s: the next thing to do", (name, now) => expect(said(name)).toEqual(now));
 
@@ -109,6 +109,7 @@ describe("the calibration run's window", () => {
     const primary = (name: string) => { const { action, primary, block } = save(name); return primary && !block ? action : null; };
     expect(["Result, all pinned", "Saved", "Reverted", "Reverted, controller pending", "Restarted, controller pending"].map(primary)).toEqual(["apply", null, null, null, null]);
     for (const name of ["Saved, controller refused", "Reverted, controller refused", "Restarted, controller refused"]) expect(primary(name)).toBe("resend");
+    expect(save("Saved, newer on the controller")).toMatchObject({ action: "resend", block: null, primary: false });
     expect(save("Restarted, no controller")).toMatchObject({ action: "resend", block: expect.stringMatching(/^no_controller/) });
     // A result solved after a revert waits for Apply like any other.
     const { apply, ...rest } = known("Reverted");

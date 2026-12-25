@@ -221,7 +221,7 @@ function next(known: Known, canvas: CanvasStatus): Doing {
 function writtenAs({ action, controller, refusal, held }: RigSaved): Doing {
   const done = action === "applied" ? "Saved" : "Reverted";
   if (controller === "pending") return { state: "warning", label: BLOCKS.output!, code: "pending", title: `${done} on this computer and in use; the controller takes its copy when the mirror output goes off` };
-  if (controller === "local") return { state: "warning", label: refusal?.code === "no_controller" ? "Connect the controller" : "Press Resend", code: refusal?.code ?? "local", title: `${done} on this computer and in use; the controller did not take its copy: ${refusal?.message ?? ""}` };
+  if (controller === "local") return { state: "warning", label: refusal?.code === "no_controller" ? "Connect the controller" : refusal?.code === "newer_on_controller" ? "Resend replaces a newer set" : "Press Resend", code: refusal?.code ?? "local", title: `${done} on this computer and in use; the controller did not take its copy: ${refusal?.message ?? ""}` };
   if (held?.code === "changed_since") return { state: "idle", label: "Changed since this save", code: held.code, title: held.message };
   return { state: "ok", label: done, code: "", title: `${done} on this computer and on the controller` };
 }
@@ -372,7 +372,7 @@ export function saveOf(known: Known): Save {
   const { run, apply, saved } = known, running = run.phase === "idle" ? null : "A run is in progress";
   if (saved?.controller === "local" && (settled(known) || apply?.fault)) {
     const block = running ?? (saved.refusal?.code === "no_controller" ? because(saved.refusal) : null);
-    return { action: "resend", label: "Resend", block, title: `Send the controller its copy again\n${saved.refusal?.message ?? ""}`, primary: !block && settled(known) };
+    return { action: "resend", label: "Resend", block, title: `Send the controller its copy again\n${saved.refusal?.message ?? ""}`, primary: !block && settled(known) && saved.refusal?.code !== "newer_on_controller" };
   }
   const block = running ?? (!run.result || !apply ? "Nothing measured yet" : apply.saved ? "Already saved" : apply.fault && because(apply.fault));
   return { action: "apply", label: "Apply", block, title: apply ? consequences(apply) : "Save the result", primary: !block && !settled(known) };
