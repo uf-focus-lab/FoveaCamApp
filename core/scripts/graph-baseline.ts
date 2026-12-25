@@ -60,7 +60,9 @@ const rawChannels = probe.raw.channels ?? 1, rawBytes = probe.raw.BYTES_PER_ELEM
 probe.release?.();
 
 type Step = { name: string; ms: number };
-type Running = { stop(): Step[] };
+type Running = { stop(): Step[]; steer(patch: boolean, x: number): void };
+const KCF = "camera/C/undistort/kcf";
+const STRIP = "camera/C/undistort/slice/scope-strip", TILE = "camera/C/undistort/slice/scope-tile";
 
 const frames = (format: string, width: number, height: number, channels: number, dtype = "U8") => {
   const bytes = dtype === "F32" ? 4 : dtype === "U16" ? 2 : 1;
@@ -79,10 +81,11 @@ function activate(viewHz = Infinity): Running {
     "camera/L/convert": { kind: "test-source", params: { image, fps: FOVEA_FPS, hostClock: true } },
     "camera/R/convert": { kind: "test-source", params: { image, fps: FOVEA_FPS, hostClock: true } },
     "camera/C/undistort": { kind: "undistort", inputs: ["camera/C/convert"], params: { cal: calibration }, output: rgba },
+    [KCF]: { kind: "hybrid", inputs: ["camera/C/undistort"], params: {} },
     "camera/L/undistort": { kind: "undistort", inputs: ["camera/L/convert"], params: { homography: true }, output: rgba, expose },
     "camera/R/undistort": { kind: "undistort", inputs: ["camera/R/convert"], params: { homography: true }, output: rgba, expose },
-    "camera/C/undistort/slice/scope-strip": { kind: "fovea", inputs: ["camera/C/undistort"], params: { rect: strip }, output: rgba },
-    "camera/C/undistort/slice/scope-tile": { kind: "fovea", inputs: ["camera/C/undistort"], params: { rect: tile }, output: rgba, expose },
+    [STRIP]: { kind: "fovea", inputs: ["camera/C/undistort"], params: { rect: strip }, output: rgba },
+    [TILE]: { kind: "fovea", inputs: ["camera/C/undistort"], params: { rect: tile }, output: rgba, expose },
     "camera/C/undistort/slice/scope-strip/scale/match": { kind: "scale", inputs: ["camera/C/undistort/slice/scope-strip"], params: { ratio: 0.5 }, output: rgba, expose },
     "camera/L/convert/scale/scope-needle": { kind: "scale", inputs: ["camera/L/convert"], params: { dsize: { width: 240, height: 180 } }, output: frames("RGBA8", 240, 180, 4), expose },
     "camera/R/convert/scale/scope-needle": { kind: "scale", inputs: ["camera/R/convert"], params: { dsize: { width: 240, height: 180 } }, output: frames("RGBA8", 240, 180, 4), expose },
@@ -105,20 +108,27 @@ function activate(viewHz = Infinity): Running {
   const tilt = new Float64Array([1.01, 0.01, -6, -0.01, 0.99, 4, 1e-6, 0, 1]);
   for (const eye of ["L", "R"]) Aravis.pushHomography(`camera/${eye}/undistort`, steadyNowNs(), tilt);
 
-  const tracker = Tracker.createChainedHybridTracker("camera/C/undistort", "camera/C/undistort/kcf");
+  const tracker = Tracker.tracker(KCF);
   tracker.arm({ x: 640, y: 460, width: 160, height: 160 });
   const results = tracker[Symbol.asyncIterator]();
   void (async () => { while (!(await results.next()).done); })().catch(() => {});
 
   return {
-    stop: () => [
-      { name: "tracker", run: () => tracker.release() },
-      { name: "graph", run: () => void Graph.apply("baseline", {}) },
-    ].map(({ name, run }) => {
+    stop() {
       const start = performance.now();
-      run();
-      return { name, ms: performance.now() - start };
-    }),
+      Graph.apply("baseline", {});
+      return [{ name: "graph", ms: performance.now() - start }];
+    },
+    /** Moves the two crops, as one tracker result does. */
+    steer(patch: boolean, x: number) {
+      const crops = { [STRIP]: { rect: { ...strip, x } }, [TILE]: { rect: { ...tile, x } } };
+      if (patch) for (const [id, params] of Object.entries(crops)) Graph.patch("baseline", id, params);
+      else {
+        for (const [id, params] of Object.entries(crops))
+          Graph.apply("baseline", { nodes: { ...nodes, [id]: { ...nodes[id as typeof TILE], params } }, holds } as unknown as Description);
+        Pipe.list();
+      }
+    },
   };
 }
 
@@ -184,6 +194,12 @@ const running = threadCounts();
 table(["thread", "count"], [...running].sort().map(([name, count]) => [`\`${name}\``, count]));
 console.log(`Total: ${[...running.values()].reduce((sum, count) => sum + count, 0)}\n`);
 
+console.log("### Loop time of one steer (both crops)\n");
+table(["path", "µs"], [["Graph.patch", true] as const, ["Graph.apply + Pipe.list", false] as const].map(([name, patch]) => {
+  const N = 2000, start = performance.now();
+  for (let i = 0; i < N; i++) graph.steer(patch, i % 200);
+  return [name, (((performance.now() - start) * 1000) / N).toFixed(1)];
+}));
 graph.stop();
 
 const asConnected = activate(60);
