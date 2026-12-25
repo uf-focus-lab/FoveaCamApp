@@ -14,7 +14,7 @@
 import type { Point2d } from "core/Geometry";
 import type { Undistort, Mat } from "core/Vision";
 import { createMat } from "./mat.js";
-import { withDrift, withoutDrift, type PointingDrift } from "./pointing-drift.js";
+import { rollHomography, withDrift, withoutDrift, type PointingDrift } from "./pointing-drift.js";
 
 /** Minimal regression shape the conversions need (predict only). */
 type Predict<O> = { predict(x: Point2d): O };
@@ -130,6 +130,9 @@ export interface ConversionInputs {
   LE: ExtrinsicConversions;
   RE: ExtrinsicConversions;
   CI: { undistort: Undistort | null };
+  /** Fovea frame center per eye (px), about which a drift's `roll` turns the
+   *  homography; needed only for an eye that has one. */
+  centers?: { L: Point2d; R: Point2d };
   /** The per-triple config doc (`["triples", <hash>]`). `drift_l`/`drift_r`
    *  feed the conversion drift; `zoom_override`/`baseline_mm` are carried
    *  through (loadConfig reads the whole doc) for the disparity-scope session's
@@ -149,7 +152,14 @@ export function useCoordinateConversions({
   CI,
   RE,
   config,
+  centers,
 }: ConversionInputs) {
+  function homography(eye: "L" | "R", fitted: Mat<Float64Array>) {
+    const roll = (eye === "L" ? config.drift_l : config.drift_r)?.roll;
+    if (roll && !centers) throw new Error(`Eye ${eye} has a roll but its frame size is unknown`);
+    const H = createMat(Float64Array, [3, 3]);
+    return Object.assign(H, roll ? rollHomography(fitted, roll, centers![eye]) : fitted);
+  }
   return {
     /** Conversion from angle (rad) to voltage (V) */
     A2V: {
@@ -186,12 +196,10 @@ export function useCoordinateConversions({
     /** Conversion from angle (rad) to homography matrix */
     A2H: {
       L(angle: Point2d) {
-        const H = createMat(Float64Array, [3, 3]);
-        return Object.assign(H, LE.A2H.predict(angle));
+        return homography("L", LE.A2H.predict(angle));
       },
       R(angle: Point2d) {
-        const H = createMat(Float64Array, [3, 3]);
-        return Object.assign(H, RE.A2H.predict(angle));
+        return homography("R", RE.A2H.predict(angle));
       },
     },
   };

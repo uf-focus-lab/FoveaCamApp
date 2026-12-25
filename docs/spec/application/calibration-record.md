@@ -155,8 +155,8 @@ exists, **add an association** to the importing triple (warn if the existing
     "baseline_mm": 180,
     "zoom_override": 9,
     "settle_time_us": 2000,
-    "drift_l": { "x": 0, "y": 0 },
-    "drift_r": { "x": 0, "y": 0 }
+    "drift_l": { "x": 0, "y": 0, "roll": 0 },
+    "drift_r": { "x": 0, "y": 0, "roll": 0 }
   },
   "records": [ /* RecordExport[] — same shape as the single-record `record`, associations stripped */ ]
 }

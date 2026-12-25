@@ -3,6 +3,27 @@
 Behavioral contracts for the orchestrator's vision kernels and worker hosts.
 Source pointers are per section; the code carries only load-bearing invariants inline.
 
+## Tile-match kernel {#tile-match}
+
+Sources: `app/orchestrator/tile-match-kernel.ts`, `app/lib/tile-match.ts`
+
+Places a fovea frame, and features inside it, in the wide view to a fraction of a wide pixel. The
+[drift self-calibration](../application/calibration.md#self-calibration) is its only user. The
+template-match kernel below answers one needle at whole pixels; this one answers a batch per frame.
+
+- Inputs `fovea` and `wide` arrive from scale nodes at one common scale, `wideScale` matching pixels
+  per wide pixel. The wide input's frame-bound crop origin makes positions absolute.
+- It works only on request (`sendParams({ request })`): `epoch` names the request, `skip` frames are
+  dropped, `frames` are answered, then it idles. An answer whose request was replaced is dropped.
+- The fovea goes through the request's homography. Both images are matched as log brightness minus
+  a local mean, so exposure, gain and a brightness slope across the frame cancel.
+- The whole frame is searched inside `look` (wide pixels its center may lie at): `frame.at`, its
+  NCC `score`, and `second`, the best other peak (local maximum) outside its lobe; the slope of a
+  broad peak does not count.
+- With `tiles`, squares of the wide view on a fixed 20 px lattice are searched in the fovea around
+  their predicted place. Both eyes take them from the same lattice, so equal ids are one feature. A
+  tile needs texture on both axes, a score of 0.8 and a peak inside its search window.
+
 ## Template-match kernel {#template-match}
 
 Source: `app/orchestrator/template-match-kernel.ts`

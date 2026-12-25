@@ -64,7 +64,9 @@ Source: `app/orchestrator/controller-calibration.ts`, `app/orchestrator/calibrat
   the last BIND named others. With a `valid` or `reassigned` set bound to
   exactly those cameras, its Steering records give the extrinsic fits (no
   regression refit), its Camera C record the centre intrinsic, its Rig record
-  and Steering drift the config values over the local triple config.
+  and Steering drift the config values over the local triple config. The
+  record has no drift roll; the [local one](../application/calibration.md#drift-storage)
+  stays while both name the same pointing.
 - An empty slot, an invalid set or a failed read falls back to the local
   records, each on its own.
 - `loadMotionCalibration` takes both Mirror records from a valid set over any

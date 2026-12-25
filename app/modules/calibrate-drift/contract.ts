@@ -5,8 +5,8 @@
 // -------------------------------------------------------
 //
 // Typed boundary for the calibrate-drift session: measures and persists each
-// fovea's pointing drift, in mirror angle, while a marker servo holds the eyes
-// on their markers.
+// fovea's drift, either while a marker servo holds the eyes on their markers or
+// from any still scene over a grid of mirror poses.
 
 import { cmd, defineContract } from "@lib/orchestrator/protocol";
 import {
@@ -14,14 +14,55 @@ import {
   pidOverrideState,
 } from "@lib/orchestrator/pid-override-contract";
 import type { Point2d } from "core/Geometry";
-import type { Pos } from "@lib/eyes";
+import type { Eye, Pos } from "@lib/eyes";
 import type { StatusView } from "@lib/motion-status";
-import type { EyeDrifts } from "@lib/pointing-drift";
+import type { EyeDrifts, PointingDrift } from "@lib/pointing-drift";
+import type { DriftFault, DriftParameter, ParameterEstimate } from "@lib/drift-solve";
+import type { PlatformBox, SequenceFault, SequenceGrid } from "@modules/calibrate-extrinsic/contract";
 import { captureCommands, captureTelemetry, recordingCommands, recordingTelemetry } from "@lib/orchestrator/contracts";
 
 /** Live per-camera detection overlay — a generic point list (the matched
  *  marker's 4 corners), same simplification as calibrate-intrinsic. */
 export type DetectionView = { points: Point2d[] } | null;
+
+/** Model minus observation at one match, wide px. */
+export type ResidualArrow = { eye: Eye; at: Point2d; before: Point2d; after: Point2d; inlier: boolean };
+
+export type SelfCalibration = {
+  phase: "idle" | "running";
+  /** The pose under way, from 1. */
+  index: number;
+  total: number;
+  /** The grid as the map draws it: degrees, tilt up. */
+  grid: SequenceGrid | null;
+  box: PlatformBox | null;
+  samples: number;
+  poses: number;
+  estimate: Record<DriftParameter, ParameterEstimate> | null;
+  inlierRatio: number | null;
+  residuals: ResidualArrow[];
+  /** Range of the target on the wide axis, m; null = none given. */
+  knownRange: number | null;
+  /** Of the last skipped pose or the sequence itself. */
+  lastFault: SequenceFault | null;
+  /** Why the estimate may not be applied; null once it may, or before there is one. */
+  applyFault: DriftFault | null;
+  /** This estimate is the saved drift. */
+  applied: boolean;
+};
+
+export type SelfCalibrationResult = {
+  sampled: number;
+  skipped: number;
+  estimate: Record<DriftParameter, ParameterEstimate> | null;
+  /** What keeps `applyDrift` from saving it, or null. */
+  fault: DriftFault | null;
+};
+
+export const NO_SELF_CALIBRATION: SelfCalibration = Object.freeze({
+  phase: "idle", index: 0, total: 0, grid: null, box: null, samples: 0, poses: 0, estimate: null, inlierRatio: null,
+  residuals: [], knownRange: null, lastFault: null, applyFault: null, applied: false,
+});
 
 export const calibrateDrift = defineContract({
   state: {
@@ -60,6 +101,7 @@ export const calibrateDrift = defineContract({
     field: null as number | null,
     /** Currently-saved drift (the triple config's `drift_l`/`drift_r`). */
     saved: { L: null, R: null } as EyeDrifts,
+    selfCalibration: NO_SELF_CALIBRATION as SelfCalibration,
     // Recording.
     ...captureTelemetry(),
     ...recordingTelemetry(),
@@ -79,6 +121,17 @@ export const calibrateDrift = defineContract({
     updateDrift: cmd<{ role: "L" | "R" | "ALL" }>(),
     /** Clear a fovea's saved drift. */
     clearDrift: cmd<{ role: "L" | "R" | "ALL" }>(),
+    /** Look at a grid of directions with both eyes and solve the drift from what all three cameras see; no marker needed.
+     *  `cols` and `rows` default to 5, `rangeX` and `rangeY` (half spans, radians) to 0.13 and 0.11. `knownRange` is the
+     *  distance in metres to a target at the centre of the wide view, which from about 3.5 m on also pins the vergence offset.
+     *  Call it with a `doneMs` of 180000: a run may outlast the default minute. */
+    selfCalibrate: cmd<{ cols?: number; rows?: number; rangeX?: number; rangeY?: number; knownRange?: number }, SelfCalibrationResult>(),
+    /** End the running self-calibration; what it measured so far stays. */
+    stopSequence: cmd(),
+    /** Save the self-calibrated drift of both eyes. Fails with `drift_unobservable`, `drift_jump` or `matches_disagree`. */
+    applyDrift: cmd<void, { L: PointingDrift; R: PointingDrift }>(),
+    /** The saved drift per eye and the last self-calibration's estimate, in radians. */
+    getDrift: cmd<void, { saved: EyeDrifts; estimate: Record<DriftParameter, ParameterEstimate> | null }>(),
     // Recording: records the raw L/C/R sensor streams (advert-verbatim, the
     // OBVIOUS default set).
     ...captureCommands(),

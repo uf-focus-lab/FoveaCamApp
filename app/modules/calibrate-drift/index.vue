@@ -17,6 +17,8 @@ import PosView, { type Pos } from "@src/components/PosView.vue";
 import MarkerTargetInputs from "@src/components/MarkerTargetInputs.vue";
 import MotionStatusTag from "@src/components/MotionStatusTag.vue";
 import Drift from "./Drift.vue";
+import SelfCalibrateStrip from "./SelfCalibrateStrip.vue";
+import ResidualArrows from "./ResidualArrows.vue";
 import RemoteCanvasTeleport from "@src/components/RemoteCanvasTeleport.vue";
 import Marker from "@src/graphics/Marker.vue";
 import CrossHair from "@src/graphics/CrossHair.vue";
@@ -36,9 +38,10 @@ function delta(derived: Point2d | null, saved: Point2d | null): Point2d | null {
   if (!derived) return null;
   return { x: derived.x - (saved?.x ?? 0), y: derived.y - (saved?.y ?? 0) };
 }
+const measuring = computed(() => telemetry.selfCalibration.phase !== "idle");
 const updatable = computed(() => ({
-  L: driftUpdatable(telemetry.derived.L, telemetry.saved.L),
-  R: driftUpdatable(telemetry.derived.R, telemetry.saved.R),
+  L: !measuring.value && driftUpdatable(telemetry.derived.L, telemetry.saved.L),
+  R: !measuring.value && driftUpdatable(telemetry.derived.R, telemetry.saved.R),
 }));
 
 const pipe = (role: "L" | "C" | "R") =>
@@ -74,6 +77,9 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
 <template>
   <TripleStage class="ui-controls native-controls" :streams="streams" :points="points" dock-key="calibrate-drift">
     <template #caption="{ role }"><MotionStatusTag v-if="role !== 'C'" :status="telemetry.motion_status" /></template>
+    <template #overlay="{ role }">
+      <ResidualArrows v-if="role === 'C'" :residuals="telemetry.selfCalibration.residuals" />
+    </template>
     <template #under="{ role }">
       <MarkerTargetInputs :session="session" :role="role" :detected="!!telemetry.detection[role]" />
       <template v-if="role !== 'C'">
@@ -92,6 +98,7 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
         </div>
         <Drift :drift="telemetry.saved.L">Saved L</Drift>
         <Drift :drift="telemetry.saved.R">Saved R</Drift>
+        <SelfCalibrateStrip :session="session" />
       </template>
     </template>
     <template #dock>
@@ -124,6 +131,10 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
   grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
   align-items: center;
   gap: 8px;
+}
+@media (max-width: 1000px) {
+  .actions { gap: 4px; }
+  .actions > :deep(button) { padding-inline: 2px; font-size: 12px; }
 }
 .options {
   display: grid;
