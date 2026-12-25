@@ -133,6 +133,14 @@ it stays testable. `maxIntervalMs` is the largest inter-arrival interval
 over the trailing 10 s; `stalled` = it exceeds `STALL_FACTOR` × the stream's
 nominal period — the "obvious bad value" highlight.
 
+A row that hands frames out adds one line: dispatch time per frame, then the
+copies per frame and their bytes by destination (`tap`, `ring`, `record`), and
+the newest frame's age at the ring write. The age is host steady time minus the
+device timestamp, metered only for stamps within 60 s of the host clock. A
+stream view's inspector shows the same age when the canvas shows the frame.
+
+The System tab counts [acked and un-acked instance exits](../application/windows.md#exit-history).
+
 ## Rendering + interactions {#layout}
 
 `NodeGraph.vue` renders the reduced `GraphElement[]` as native SVG and owns every

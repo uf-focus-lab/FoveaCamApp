@@ -10,7 +10,7 @@ A *pipe* is one typed producer output. Its `Publisher` owns a `ShmRing` segment;
 N consumers read the latest producer frame via the reader addon. A
 `FrameProducer` feeds one publisher 1:1 through a latest-wins handoff. The
 publisher is convert-agnostic: producers deliver frames ALREADY CONVERTED to the
-pipe's advertised format (e.g. BGRA8); the publisher stays raw-memcpy + seqlock.
+pipe's advertised format (e.g. RGBA8); the publisher stays raw-memcpy + seqlock.
 The orchestrator brokers a ONE-TIME connect handshake — nothing per-frame crosses
 JS. A C++ producer obtains its sink via `PipeHub::instance().sink(pipeId)`.
 

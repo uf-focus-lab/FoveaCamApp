@@ -10,4 +10,16 @@ An app session acquires resources through the orchestrator, composes typed proce
 | Performance | [Workload meters and native probes](./metering.md), [profiler graph and workload views](./profiler-graph.md) |
 | Data exchange | [Pipe broker](./pipes.md), [native SHM pipe](./core-pipe.md), [native port/pipe](./core-port-pipe.md), [config store](./store.md), [accessory connector](./connector.md), [recording container](./recorder.md) |
 
-Session topics carry command replies, telemetry and one-shot frames. Shared-memory pipes carry live pixel streams. The recording sink writes selected streams and session metadata to disk. Per-frame work runs within the native pipeline or a worker. See [stream and subscriber lifetime](./core-streams.md), [frame processing bricks](./core-frame-bricks.md), and [native trackers](./core-trackers.md) for their underlying contracts.
+Session topics carry command replies, telemetry and one-shot frames. Shared-memory pipes carry live pixel streams. The recording sink writes selected streams and session metadata to disk. See [stream and subscriber lifetime](./core-streams.md), [frame processing bricks](./core-frame-bricks.md), and [native trackers](./core-trackers.md) for their underlying contracts.
+
+## No JavaScript in the sample path {#sample-path}
+
+No JavaScript between a sensor sample and the mirror command or recorded frame it causes. Pixel work, matching, control and frame-to-exposure joins that sit on that path belong in native nodes; JavaScript composes them, edits their parameters and reads their results.
+
+Known deviations:
+
+| Path | JavaScript in it |
+| --- | --- |
+| MirrorLink vergence | Match in a worker, then join and PID in the session (`app/modules/mirror-link/session.ts`) |
+| Vision workers | A 2 ms timer polls the rings (`app/orchestrator/pixel-ingress.ts`) |
+| Multi Tracking | The renderer joins frames to exposures and copies each frame (`app/modules/multi-fovea/frame-routing.ts`) |
