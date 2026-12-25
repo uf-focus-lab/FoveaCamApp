@@ -141,6 +141,7 @@ export type RigSaved = {
 };
 
 export const calibrateRig = defineContract({
+  hardware: true,
   state: {
     serials: {} as Partial<Record<"L" | "C" | "R", string>>,
   },
