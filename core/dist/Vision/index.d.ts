@@ -299,6 +299,10 @@ declare module "core/Vision" {
     pattern(id: number): (0 | 1)[][] & Size;
   }
 
+  /** The results of the running `marker` node `id`. They end with the node, which cannot
+   *  be replaced while they are read. */
+  export function markers(id: string): Stream<MarkerDetectResults> & { probe(): ProbeSnapshot | null };
+
   export type MarkerDetectResult = { id: number } & Size & Point2d[];
   export type MarkerDetectResults = MarkerDetectResult[] & { frame: Frame };
 

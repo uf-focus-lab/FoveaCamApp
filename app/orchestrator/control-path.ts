@@ -30,5 +30,7 @@ export function jsControlEdges(rows: readonly Row[]): string[] {
 /** Who reads results in JavaScript, and what for. A new reader belongs here only when
  *  nothing it computes from a sample moves a mirror or enters a recording. */
 export const JS_READERS: Record<string, readonly TapUse[]> = {
+  "modules/calibrate-distortion/session.ts": ["telemetry"],
+  "orchestrator/marker-servo.ts": ["telemetry"],
   "modules/split-tracking/session.ts": ["display"],
 };

@@ -4,9 +4,8 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Marker tracker shared by calibrate-extrinsic/-distortion/-drift. Runs its own
-// detector.stream(camera.stream, scale) consumer (MarkerDetector needs a raw
-// Frame/Stream, not a Mat) and signals via a callback-list (onDetection).
+// Marker tracker shared by calibrate-extrinsic/-distortion/-drift: one marker of a
+// native `marker` node, refined for the solvers and shown. It moves no mirror.
 // spec: docs/spec/application/calibration.md#marker-tracker
 
 import {
@@ -14,37 +13,23 @@ import {
   cornerSubPix,
   findHomographyAsync,
   gaussianAsync,
+  markers,
   projectHomography,
   type MarkerDetectResult,
   type MarkerDetectResults,
 } from "core/Vision";
-import type { ProbeSnapshot } from "core/Pipe";
-import type { Camera, Frame } from "core/Aravis";
+import type { Frame } from "core/Aravis";
 import type { Point2d, Point3d } from "core/Geometry";
-import type { Pos } from "@lib/eyes";
 import { avg } from "@lib/util/math";
-import { clamp } from "@lib/util/math";
 import { bilinearInterpolate, CORNER_OBJ_POINTS, getInternalObjectPoints } from "@lib/marker";
 import abortableNext from "@lib/abortable.next";
 import { report } from "./diagnostics.js";
-import type { MotionLease } from "./motion-node.js";
-import type { EyePose } from "core/Motion";
-import { hostNowNs } from "./time-align.js";
-import { PID2D, type PidParams } from "@lib/pid";
-import { withinRange } from "@lib/mirror-refusal";
-import { nodeId } from "@lib/orchestrator/graph-contract";
-import {
-  createPidNode,
-  outputOf,
-  type OverrideSlot,
-  type PidNodeHandle,
-} from "./pid-node.js";
 
 export type TrackerRecord = { img_pts: Point2d[]; obj_pts: Point3d[] };
 export type TrackerTarget = MarkerDetectResult & TrackerRecord;
 type CenterAbsolute = { x: number; y: number; width: number; height: number };
 
-/** Tracks one marker (by id) on one camera's raw stream, with subpixel
+/** Tracks one marker (by id) of one camera's detector, with subpixel
  *  homography refinement for its 4 outer + N internal corners. */
 export class MarkerTracker {
   targetId: number;
@@ -62,12 +47,6 @@ export class MarkerTracker {
   private task: ReturnType<typeof abortableNext> | null = null;
   private readonly listeners = new Set<() => void>();
 
-  /** The serial of the camera this tracker consumes — the graph-node key for
-   *  its marker-detection source (`nodeId.detect(serial)`), used by `startServo`
-   *  to wire the servo's PID node input edge. */
-  get serial(): string {
-    return this.camera.serial;
-  }
   get target(): TrackerTarget | null {
     return this._target;
   }
@@ -104,29 +83,15 @@ export class MarkerTracker {
   }
 
   constructor(
-    private readonly camera: Camera,
-    private readonly detector: MarkerDetector = new MarkerDetector("4X4_50"),
+    /** The camera's `marker` node, which outlives the tracker. */
+    private readonly node: string,
+    private readonly detector: MarkerDetector,
     targetId = 0,
-    private readonly scale = 1.0,
     private readonly internal = false,
-    /** The detector's graph node. */
-    private readonly meterName: string = nodeId.detect(camera.serial),
   ) {
     this.targetId = targetId;
     this.start();
   }
-
-  /** Out-of-loop probe of the native detection thread's meter (the shared
-   *  ProbeSnapshot shape — folds into `perfSnapshot.workloads` via
-   *  `registerNativeProbe`). Null before start and after stop (the native
-   *  closure weak-captures the stream). Sessions that register this tracker's
-   *  detect node feed it as `{ [nodeId.detect(serial)]: tracker.probe }`. */
-  get probe(): ProbeSnapshot | null {
-    return this.stream?.probe() ?? null;
-  }
-
-  /** The live native detection stream (held for `probe`); null once stopped. */
-  private stream: ReturnType<MarkerDetector["stream"]> | null = null;
 
   private async fitSubPix(
     frame: Frame,
@@ -221,10 +186,7 @@ export class MarkerTracker {
   }
 
   private start(): void {
-    // Named meter: the native detector thread meters under the detect NODE
-    // id, so the session-registered graph rows render metered.
-    const stream = this.detector.stream(this.camera.stream, this.scale, this.meterName);
-    this.stream = stream;
+    const stream = markers(this.node);
     this.task = abortableNext(async (ctx) => {
       for (const detections of ctx.iter(stream)) {
         if (!detections) {
@@ -248,202 +210,7 @@ export class MarkerTracker {
   stop(): void {
     this.task?.abort();
     this.task = null;
-    this.stream = null; // probe reads null from here (native weak capture)
     this.lastFrame?.release();
     this.lastFrame = null;
   }
-}
-
-/** Overshoot-guarded return-to-origin step: moves `p` (the signed error from
- *  origin) toward zero by up to `kp`, never past it — a SATURATING step, not a
- *  linear gain (unchanged from the original hand-rolled servo). */
-function backToCenter(p: number, kp: number): number {
-  return -clamp(Math.sign(p) * kp, [Math.min(0, p), Math.max(0, p)]);
-}
-
-/** The marker's offset from where an eye looks, in the servo's space; null
- *  when the tracker holds no target. */
-export type ServoError = (side: "left" | "right", tracker: MarkerTracker, setpoint: Pos) => Point2d | null;
-
-export interface ServoOptions {
-  /** The session's motion lease; the servo steers the eyes it has trackers for. */
-  motion: MotionLease;
-  /** Volts with `kp` in V per frame fraction of marker offset; own angles
-   *  (rad, the lease's eye models) with `kp` the fraction of `error` removed
-   *  per detection. */
-  space?: "volts" | "angles";
-  /** Required for angles; volts use the marker's frame-fraction offset. */
-  error?: ServoError;
-  kp?: number;
-  originLeft?: () => Point2d;
-  originRight?: () => Point2d;
-  /** Composing window/session id for the servo's graph nodes (`win/<owner>/...`). */
-  owner?: string;
-  /** Each eye's planner refusal (the thrown error), and null once a setpoint
-   *  is accepted again. Without it the first refusal of a run is reported. */
-  onRefusal?: (eye: "L" | "R", error: unknown) => void;
-}
-
-export interface Servo {
-  stop(): void;
-  /** The per-eye graph-visible PID controller nodes (null for an eye with no
-   *  tracker). Each node's override slot is driven by the module's `pidOverride`
-   *  contract command (`applyPidOverride(servo.override.<eye>, cmd)`). */
-  readonly nodes: {
-    left: PidNodeHandle<Pos> | null;
-    right: PidNodeHandle<Pos> | null;
-  };
-  /** The eye's last setpoint was held at the lane's range, or refused. */
-  atLimit(eye: "L" | "R"): boolean;
-  /** Shortcut to each node's override slot (null for an absent eye). */
-  readonly override: {
-    left: OverrideSlot<Pos> | null;
-    right: OverrideSlot<Pos> | null;
-  };
-}
-
-/**
- * Visual-servo each eye toward its tracker's target (or back toward `origin*`
- * when no target is visible): a graph-visible PID node per eye whose output is
- * a volts or own-angle setpoint the motion lease follows. Runs once per
- * detection, never per tick.
- *
- * CONTROL CORE. A velocity-form update: the next setpoint is the previous one
- * plus `kp` times the marker error (`ki = kp`, `kp = kd = 0` on the uniform
- * {@link PidParams}). The integrator is re-based every detection on the last
- * setpoint, seeded once from the commanded pose.
- *
- * OVERRIDE. While an eye's override slot is engaged its node skips the control
- * law and outputs the pinned pose; on release the integrator reseeds from the
- * last override, so control resumes from the released pose.
- * @remarks spec: docs/spec/application/calibration.md#marker-tracker
- */
-export function startServo(
-  left: MarkerTracker | undefined,
-  right: MarkerTracker | undefined,
-  opts: ServoOptions,
-): Servo {
-  const { kp = 16.0, motion, space = "volts" } = opts;
-  if (space === "angles" && !opts.error) throw new Error("An angle servo needs an error in angles");
-  const error: ServoError = opts.error ?? ((_side, tracker) => tracker.centerRelative);
-  const owner = opts.owner ?? "marker-servo";
-  const disposers: Array<() => void> = [];
-
-  const setpoint = { left: { x: 0, y: 0 }, right: { x: 0, y: 0 } };
-  let seeded = false;
-
-  const axis = (): PidParams => ({ kp: 0, ki: kp, kd: 0 });
-  const makePid = (): PID2D => new PID2D({ x: axis(), y: axis() });
-
-  const makeNode = (
-    side: "left" | "right",
-    tracker: MarkerTracker,
-    pid: PID2D,
-  ): PidNodeHandle<Pos> =>
-    createPidNode<Pos>({
-      id: nodeId.win(owner, "pid", side),
-      kind: "pid",
-      inputs: [{ from: nodeId.detect(tracker.serial), port: "marker", type: { kind: "detect" } }],
-      outputs: [{ to: nodeId.controller(), port: side }],
-      controllers: { pos: pid },
-      seed: (v) => {
-        pid.value = v;
-      },
-    });
-
-  const pidLeft = left ? makePid() : null;
-  const pidRight = right ? makePid() : null;
-  const nodeLeft = left && pidLeft ? makeNode("left", left, pidLeft) : null;
-  const nodeRight = right && pidRight ? makeNode("right", right, pidRight) : null;
-
-  const back = (offset: number): number => (space === "angles" ? -kp * offset : backToCenter(offset, kp));
-
-  function control(base: Pos, err: Point2d | null, origin: Point2d, pid: PID2D): Pos {
-    pid.value = base;
-    if (err) return pid.step(err);
-    const cmd: Pos = {
-      x: base.x + back(base.x - origin.x),
-      y: base.y + back(base.y - origin.y),
-    };
-    pid.value = cmd;
-    return cmd;
-  }
-
-  const commanded = (eye: EyePose | null | undefined): Pos | null =>
-    (space === "angles" ? eye?.angles : eye?.volts) ?? null;
-
-  function ensureSeeded(): void {
-    if (seeded) return;
-    seeded = true;
-    const pose = motion.poseAt(hostNowNs());
-    const left = commanded(pose?.left), right = commanded(pose?.right);
-    if (left) setpoint.left = { ...left };
-    if (right) setpoint.right = { ...right };
-  }
-
-  function onDetection(
-    side: "left" | "right",
-    tracker: MarkerTracker,
-    pid: PID2D,
-    pidNode: PidNodeHandle<Pos>,
-    originThunk: (() => Point2d) | undefined,
-  ): void {
-    ensureSeeded();
-    const origin = originThunk?.() ?? { x: 0, y: 0 };
-    const base = setpoint[side];
-    const eye = side === "left" ? "L" : "R";
-    const wanted = outputOf(pidNode.step(() => control(base, error(side, tracker, base), origin, pid)));
-    const next = stopAtRange(eye, wanted);
-    if (!Number.isFinite(next.x) || !Number.isFinite(next.y)) return;
-    try {
-      motion.follow(eye, space === "angles" ? { angles: next } : { volts: next });
-    } catch (error) {
-      refused(eye, error);
-      return;
-    }
-    setpoint[side] = next;
-    limited[eye] = next.x !== wanted.x || next.y !== wanted.y;
-    if (refusing[eye]) {
-      refusing[eye] = false;
-      opts.onRefusal?.(eye, null);
-    }
-  }
-
-  /** A volts setpoint stops at the lane's range; an angle one past it is
-   *  refused and the setpoint stays where it was accepted. */
-  function stopAtRange(eye: "L" | "R", p: Pos): Pos {
-    return space === "volts" ? withinRange(p, motion.limits()?.[eye].rangeVolts) : p;
-  }
-
-  const refusing = { L: false, R: false };
-  const limited = { L: false, R: false };
-  function refused(eye: "L" | "R", error: unknown): void {
-    const first = !refusing[eye];
-    refusing[eye] = true;
-    if (opts.onRefusal) opts.onRefusal(eye, error);
-    else if (first) report("marker-servo", `Mirror setpoint refused: ${String((error as Error)?.message ?? error)}`, "warning");
-  }
-
-  if (left && pidLeft && nodeLeft)
-    disposers.push(
-      left.onDetection(() => onDetection("left", left, pidLeft, nodeLeft, opts.originLeft)),
-    );
-  if (right && pidRight && nodeRight)
-    disposers.push(
-      right.onDetection(() => onDetection("right", right, pidRight, nodeRight, opts.originRight)),
-    );
-
-  return {
-    nodes: { left: nodeLeft, right: nodeRight },
-    atLimit: (eye) => limited[eye] || refusing[eye],
-    override: {
-      left: nodeLeft?.override ?? null,
-      right: nodeRight?.override ?? null,
-    },
-    stop() {
-      for (const d of disposers) d();
-      nodeLeft?.dispose();
-      nodeRight?.dispose();
-    },
-  };
 }

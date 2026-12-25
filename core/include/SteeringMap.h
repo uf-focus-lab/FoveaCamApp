@@ -29,8 +29,8 @@ struct SteeringMap {
 
   Vec2 angle(Vec2 volts) const { return Vec2{cubic(v2a[0], volts), cubic(v2a[1], volts)} + drift; }
 
-  Homography homography(Vec2 volts) const {
-    const Vec2 a = angle(volts);
+  Homography homography(Vec2 volts) const { return homographyAt(angle(volts)); }
+  Homography homographyAt(Vec2 a) const {
     const double terms[TERMS] = {a.x * a.x, a.x * a.y, a.y * a.y, a.x, a.y, 1};
     Homography h;
     for (size_t e = 0; e < h.size(); e++) {

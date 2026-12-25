@@ -10,8 +10,7 @@ import type { CalibratedTriple } from "@orchestrator/calibration";
 import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { slotOf } from "@lib/calibration-codec";
 import { rawSteering } from "@lib/motion-calibration";
-import { driftBetween, withoutDrift, type EyeDrifts, type PointingDrift } from "@lib/pointing-drift";
-import { foveaPixelOffset } from "@lib/fovea-angle";
+import { driftBetween, type EyeDrifts, type PointingDrift } from "@lib/pointing-drift";
 import { update } from "@orchestrator/store-hub";
 import { activeRecord } from "@orchestrator/record-store";
 import { useCoordinateConversions, type ExtrinsicConversions } from "@lib/coordinate-conversions";
@@ -20,7 +19,8 @@ import type { SteeringFitInput } from "@lib/controller-calibration";
 import { report } from "@orchestrator/diagnostics";
 import { modelledAngles, motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
-import { startServo, type MarkerTracker, type Servo, type ServoError } from "@orchestrator/marker-tracker";
+import type { MarkerTracker } from "@orchestrator/marker-tracker";
+import { startMarkerServo, type MarkerServo } from "@orchestrator/marker-servo";
 import { applyPidOverride } from "@orchestrator/pid-node";
 import {
   bindDetections,
@@ -33,7 +33,7 @@ import type { Point2d } from "core/Geometry";
 import type { Eye, Pos } from "@lib/eyes";
 import type { StatusView } from "@lib/motion-status";
 import { ownGraph } from "@orchestrator/graph";
-import { sizeOf, tripleNodes } from "@orchestrator/graph-nodes";
+import { markerNodes, sizeOf, tripleNodes } from "@orchestrator/graph-nodes";
 import { captureAndRecord, openTriple } from "@orchestrator/triple-app";
 import { ConnectorError } from "@lib/connector/types";
 import { matchMagnification } from "@lib/vergence/vergence";
@@ -91,7 +91,6 @@ function setMagnification(triple: CalibratedTriple, measured: Record<Eye, number
 }
 
 type Role = "L" | "C" | "R";
-const EYE = { left: "L", right: "R" } as const;
 
 /** Both modelled mirrors this close to their target, for this long, stand still. */
 const SETTLED_RAD = 0.1e-3;
@@ -127,7 +126,7 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
     // The fovea homographies at a raw own angle; no stored drift.
     let raw: ReturnType<typeof useCoordinateConversions> | null = null;
     let trackers: Record<Role, MarkerTracker> | null = null;
-    let servo: Servo | null = null;
+    let servo: MarkerServo | null = null;
     let motion: MotionLease | null = null;
     let session: MotionSession | null = null;
     let saved: EyeDrifts = { L: null, R: null };
@@ -157,21 +156,6 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
       return r && rawAngle ? driftBetween(r, rawAngle, saved[eye]?.roll) : null;
     }
 
-    const markerOffset: ServoError = (side, tracker, setpoint) => {
-      const marker = tracker.centerAbsolute;
-      const focal = triple?.undistort?.focal;
-      if (!marker || !focal || !triple || !raw) return null;
-      const eye: Eye = EYE[side];
-      const zoom = triple.zoomOverride ?? triple.magnification[eye] ?? 1;
-      const center = { x: marker.width / 2, y: marker.height / 2 };
-      return foveaPixelOffset({ from: setpoint, homography: raw.A2H[eye](setpoint), center, focal, zoom }, marker);
-    };
-
-    function origin(eye: Eye): Point2d {
-      const r = angularFromCenter();
-      return r ? withoutDrift(r, saved[eye]) : { x: 0, y: 0 };
-    }
-
     function publishDetections(): void {
       if (!trackers) return;
       s.telemetry({
@@ -180,46 +164,32 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
       });
     }
 
-    /** (Re)start the centering servo with the CURRENT `state.servoGain`. Safe
-     *  mid-run: `startServo` re-seeds from the live applied pose, so a retune
-     *  never snaps the mirrors. An ENGAGED drag override is carried across the
-     *  restart (the operator may be holding a PosView pin while the gain
-     *  retunes — silently unpinning would let the fresh servo drive the mirror
-     *  away under a held drag); released slots are mirrored to state so a
-     *  stale engaged echo can't survive a restart. */
+    /** Starts the centering servo, or sends its eyes on from where they stand.
+     *  Without the wide intrinsic it only takes the operator's pins. */
     function startDriftServo(): void {
-      const prevL = servo?.override.left?.engaged ? servo.override.left.value : null;
-      const prevR = servo?.override.right?.engaged ? servo.override.right.value : null;
-      servo?.stop();
-      servo = null;
-      if (!trackers || !motion || selfCalibration.active) return;
-      servo = startServo(trackers.L, trackers.R, {
-        motion,
-        space: "angles",
-        error: markerOffset,
-        kp: s.state.servoGain,
-        owner: "calibrate-drift",
-        originLeft: () => origin("L"),
-        originRight: () => origin("R"),
+      if (!trackers || !motion || !session || !triple || selfCalibration.active) return;
+      if (servo) return servo.restart();
+      const { leases: { L, C, R }, undistort } = triple;
+      const { drive } = session;
+      servo = startMarkerServo({
+        owner: "calibrate-drift", lease: motion, drive, cameras: { L: L.camera, C: C.camera, R: R.camera },
+        params: (eye) => ({
+          id: s.state.targetId[eye],
+          kp: s.state.servoGain,
+          space: "angles",
+          focal: undistort?.focal,
+          zoom: triple?.zoomOverride ?? triple?.magnification[eye] ?? 1,
+          wide: undistort ? { cal: undistort.calibration, id: s.state.targetId.C } : undefined,
+          drift: saved[eye] ?? undefined,
+        }),
       });
-      const restoredL = prevL !== null && !!servo.override.left;
-      const restoredR = prevR !== null && !!servo.override.right;
-      if (restoredL) servo.override.left!.engage(prevL!);
-      if (restoredR) servo.override.right!.engage(prevR!);
-      s.setState("pidOverrideL", { engaged: restoredL, value: restoredL ? prevL : null });
-      s.setState("pidOverrideR", { engaged: restoredR, value: restoredR ? prevR : null });
+      s.setState("pidOverrideL", { engaged: false, value: null });
+      s.setState("pidOverrideR", { engaged: false, value: null });
     }
 
-    // The servo's gain is fixed at construction, so a retune restarts it, debounced
-    // because a slider drag writes state on every tick.
-    let servoRetuneTimer: ReturnType<typeof setTimeout> | null = null;
-    function retuneServo(): void {
-      if (servoRetuneTimer) clearTimeout(servoRetuneTimer);
-      servoRetuneTimer = setTimeout(() => {
-        servoRetuneTimer = null;
-        if (!servo || !trackers) return;
-        startDriftServo();
-      }, 200);
+    function stopDriftServo(): void {
+      servo?.stop();
+      servo = null;
     }
 
     async function storeDrift(t: CalibratedTriple, next: EyeDrifts, applied = false): Promise<void> {
@@ -232,6 +202,7 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
         report("calibrate-drift", `Saved locally; controller copy not written: ${message}`, "warning");
       });
       saved = next;
+      servo?.refresh();
       s.telemetry({ saved });
       selfCalibration.savedChanged(saved, applied);
     }
@@ -251,8 +222,7 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
       const zoom = (["L", "R"] as const).map(eye => matchMagnification(t.magnification[eye], 0, t.zoomOverride));
       const zooms = { L: zoom[0]!, R: zoom[1]! };
       const matcher = createTileMatcher(t, zooms);
-      servo?.stop();
-      servo = null;
+      stopDriftServo();
       const size = (eye: Eye) => sizeOf(t.leases[eye].camera);
       const ended = () =>
         !motionNode().connected ? new ConnectorError("not_ready", "The controller disconnected.")
@@ -321,7 +291,10 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
       const t = await openTriple(scope, s);
       if (!t) return;
       monitor.done("lease");
-      ownGraph(scope, "calibrate-drift").apply(tripleNodes({ leases: t.leases }));
+      const declared = tripleNodes({ leases: t.leases });
+      ownGraph(scope, "calibrate-drift").apply({
+        ...declared, nodes: { ...declared.nodes, ...markerNodes({ L: t.leases.L.camera, C: t.leases.C.camera, R: t.leases.R.camera }) },
+      });
       media.attach(scope, t);
       triple = t;
       raw = useCoordinateConversions({ ...t.inputs, config: {} });
@@ -352,8 +325,8 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
       monitor.done("trackers");
 
       monitor.start("servo");
-      // The servo starts once the raw steering is on the lease, and restarts
-      // from the live pose for every newly bound controller.
+      // The servo starts once the raw steering is on the lease, and goes on from the
+      // live pose with every newly bound controller and after a halt.
       session = useMotionLease(scope, {
         owner: "calibrate-drift", triple: t, aim: startDriftServo, adjust: rawSteering,
         halted: motionStatus.halted,
@@ -363,10 +336,7 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
         session = null;
         motion = null;
       });
-      scope.defer(() => {
-        servo?.stop();
-        servo = null;
-      });
+      scope.defer(stopDriftServo);
       monitor.done("servo");
 
       s.telemetry({ ready: true });
@@ -385,11 +355,6 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
       }, 200);
       scope.defer(() => clearInterval(timer));
 
-      // Runs first on drain, so a pending retune cannot restart the servo during teardown.
-      scope.defer(() => {
-        if (servoRetuneTimer) clearTimeout(servoRetuneTimer);
-        servoRetuneTimer = null;
-      });
       scope.defer(() => selfCalibration.stop("The app closed."));
       monitor.complete();
     }
@@ -405,14 +370,15 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
         async setTargetId({ role, id }) {
           s.setState("targetId", { ...s.state.targetId, [role]: id });
           retarget(trackers, role, id);
+          servo?.refresh();
         },
         async pidOverrideL(command) {
-          if (!servo?.override.left) return;
-          s.setState("pidOverrideL", applyPidOverride(servo.override.left, command));
+          if (!servo) return;
+          s.setState("pidOverrideL", applyPidOverride(servo.override.L, command));
         },
         async pidOverrideR(command) {
-          if (!servo?.override.right) return;
-          s.setState("pidOverrideR", applyPidOverride(servo.override.right, command));
+          if (!servo) return;
+          s.setState("pidOverrideR", applyPidOverride(servo.override.R, command));
         },
         async updateDrift({ role }) {
           if (!triple) return;
@@ -456,7 +422,7 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
       },
       watch: {
         servoGain() {
-          retuneServo();
+          servo?.refresh();
         },
       },
       moves: ["selfCalibrate"],

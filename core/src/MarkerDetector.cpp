@@ -23,7 +23,10 @@
 #include <opencv2/objdetect/aruco_dictionary.hpp>
 #endif
 
+#include <Aravis/Brick.h>
 #include <Aravis/ClockCalibration.h>
+#include "MarkerResult.h"
+#include "PortPipe.h"
 #include <Aravis/Frame.h>
 #include <Aravis/PixelFormat.h>
 #include <Aravis/Stream.h>
@@ -134,17 +137,6 @@ Napi::Value convert(Napi::Env env, const Napi::Value &container,
   return convert(env, type);
 }
 
-typedef struct Detection {
-  int id;
-  std::vector<Point2f> corners;
-} Detection;
-
-typedef struct MarkerDetectionResult : public Shared<MarkerDetectionResult> {
-  const Arv::Frame::Ptr frame;
-  std::vector<Detection> detections;
-  MarkerDetectionResult(const Arv::Frame::Ptr &frame) : frame(frame) {};
-} MarkerDetectionResult;
-
 using Result = MarkerDetectionResult;
 
 template <> Value convert(Napi::Env env, const Result::Ptr &results) {
@@ -220,7 +212,7 @@ inline Result::Ptr detect(const Arv::Frame::Ptr &frame,
   auto results = Result::create(frame);
   results->detections.reserve(n);
   for (size_t i = 0; i < n; ++i)
-    results->detections.push_back(Detection{ids[i], corners[i]});
+    results->detections.push_back({ids[i], corners[i]});
   return results;
 }
 
@@ -228,18 +220,26 @@ inline Result::Ptr detect(const Arv::Frame::Ptr &frame,
 class MarkerStream : public TransformStream<Arv::Frame::Ptr, Result::Ptr>,
                      public Shared<MarkerStream> {
 public:
-  const Arv::Stream::Ptr stream;
+  std::optional<Arv::Stream::Ptr> stream; // until `finish`
   const cv::Ptr<aruco::Dictionary> dict;
-  const double scale;
+  std::atomic<double> scale;
   // Optional `name` = the graph node id (B-24: meter names ARE node ids).
   MarkerStream(const Arv::Stream::Ptr &upstream,
                const cv::Ptr<aruco::Dictionary> &dict, double scale,
                std::string name = "detector")
       : stream(upstream), dict(dict), scale(scale),
-        meter_(std::move(name), {"frame"}, {"detect"}, Arv::steadyNowMs()) {}
+        name_(name), meter_(std::move(name), {"frame"}, {"detect"}, Arv::steadyNowMs()) {}
   ~MarkerStream() { shutdown(); }
+  /** Ends the thread and every reader; the camera is free afterwards. */
+  void finish() {
+    shutdown();
+    stream.reset();
+  }
+  static std::shared_ptr<PortPipe::OutPort> outPort(const std::shared_ptr<MarkerStream> &self, const std::string &) {
+    return PortPipe::makeOutPort<Result::Ptr>(self->name_, MARKER_TAG, MARKER_TAG, self, self.get());
+  }
   Meter::Snapshot probe() const { return meter_.probe(Arv::steadyNowMs()); }
-  Stream<Arv::Frame::Ptr> *upstream() override { return stream.get(); }
+  Stream<Arv::Frame::Ptr> *upstream() override { return stream ? stream->get() : nullptr; }
   Meter::ThreadMeter *dispatchMeter() override { return &meter_; }
   Result::Ptr transform(const Arv::Frame::Ptr &input) override {
     const int64_t t = Arv::steadyNowMs();
@@ -260,9 +260,65 @@ public:
   }
 
 private:
+  const std::string name_;
   Meter::ThreadMeter meter_; // single writer = the transform thread
   uint64_t lastDrops_ = 0;   // transform-thread only
 };
+
+namespace {
+
+cv::Ptr<aruco::Dictionary> dictionaryOf(DictType type) {
+#if CV_ARUCO_OBJDETECT
+  // >= 4.7: getPredefinedDictionary returns a Dictionary by value.
+  return makePtr<aruco::Dictionary>(aruco::getPredefinedDictionary(type));
+#else
+  // <= 4.6: getPredefinedDictionary already returns a Ptr<Dictionary>.
+  return aruco::getPredefinedDictionary(type);
+#endif
+}
+
+double scaleIn(const Graph::Value &p) {
+  const double scale = p.number("scale").value_or(1);
+  if (!(scale > 0 && scale <= 1))
+    throw std::invalid_argument("graph: `scale` of a marker detector must be in (0, 1]");
+  return scale;
+}
+
+const Graph::Kind::Add marker{{
+    .name = "marker",
+    .ports = {{"frame", {"camera"}}},
+    .params = {{"scale", "number", true}},
+    .live = true,
+    .output = false,
+    .emits = MARKER_TAG,
+    .make = [](const Graph::Build &a) -> Graph::Node::Ptr {
+      return std::make_shared<Arv::ResultBrick<MarkerStream>>(
+          a, MarkerStream::create(Arv::cameraOf(a, 0).stream, dictionaryOf(DictType::DICT_4X4_50), scaleIn(a.params), a.id),
+          [](MarkerStream &s, const Graph::Value &p) { s.scale = scaleIn(p); });
+    },
+}};
+
+/** `stream` as JS reads it; `probe` does not keep it alive. */
+Napi::Value markerStreamToJs(Napi::Env env, const MarkerStream::Ptr &stream) {
+  auto out = StreamObject<MarkerStream>::Create(env, stream);
+  if (out.IsObject())
+    out.As<Napi::Object>().Set("probe", Napi::Function::New(env, [weak = std::weak_ptr(stream)](const Napi::CallbackInfo &cb) -> Napi::Value {
+      if (auto s = weak.lock())
+        return Arv::meterSnapshotToJs(cb.Env(), s->probe());
+      return cb.Env().Null();
+    }, "probe"));
+  return out;
+}
+
+FN(markers) {
+  auto env = info.Env();
+  try {
+    return markerStreamToJs(env, Arv::Bricks::results<MarkerStream>(info[0].As<Napi::String>().Utf8Value()));
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
+} // namespace
 
 class MarkerDetectorObject : public ObjectWrap<MarkerDetectorObject> {
 public:
@@ -283,13 +339,7 @@ public:
     try {
       const auto type = convert<DictType>(info[0]);
       dictType = type;
-#if CV_ARUCO_OBJDETECT
-      // >= 4.7: getPredefinedDictionary returns a Dictionary by value.
-      dict = makePtr<aruco::Dictionary>(aruco::getPredefinedDictionary(type));
-#else
-      // <= 4.6: getPredefinedDictionary already returns a Ptr<Dictionary>.
-      dict = aruco::getPredefinedDictionary(type);
-#endif
+      dict = dictionaryOf(type);
     }
     JS_EXCEPT()
   }
@@ -347,26 +397,9 @@ private:
               ? MarkerStream::create(upstream, dict, scale,
                                      info[2].As<Napi::String>().Utf8Value())
               : MarkerStream::create(upstream, dict, scale);
-      auto stream = StreamObject<MarkerStream>::Create(env, downstream);
-      if (stream.IsObject()) {
-        auto obj = stream.As<Napi::Object>();
-        obj.Set("upstream", info[0]);
-        // B-24: out-of-loop meter probe. WEAK capture — the closure must not
-        // extend the MarkerStream's lifetime past its release() (B-20: the
-        // stream object is the Arv-ref holder; a strong capture would leak
-        // the camera stream reference).
-        std::weak_ptr<MarkerStream> weak = downstream;
-        obj.Set("probe",
-                Napi::Function::New(
-                    env,
-                    [weak](const Napi::CallbackInfo &cb) -> Napi::Value {
-                      auto env = cb.Env();
-                      if (auto s = weak.lock())
-                        return Arv::meterSnapshotToJs(env, s->probe());
-                      return env.Null(); // released
-                    },
-                    "probe"));
-      }
+      auto stream = markerStreamToJs(env, downstream);
+      if (stream.IsObject())
+        stream.As<Napi::Object>().Set("upstream", info[0]);
       return stream;
     }
     JS_EXCEPT(env.Undefined())
@@ -404,4 +437,5 @@ private:
 
 void exportMarkerDetectorObject(Napi::Env env, Napi::Object &exports) {
   exports.Set("MarkerDetector", MarkerDetectorObject::Init(env));
+  exports.Set("markers", Function::New<markers>(env, "markers"));
 }

@@ -38,8 +38,8 @@ vi.mock("@orchestrator/motion-session", async (importOriginal) => {
     },
   };
 });
-vi.mock("@orchestrator/marker-tracker", () => ({
-  startServo: () => ({ override: { left: null, right: null }, stop: () => log("servo stopped") }),
+vi.mock("@orchestrator/marker-servo", () => ({
+  startMarkerServo: () => ({ restart: () => {}, refresh: () => {}, stop: () => log("servo stopped") }),
 }));
 vi.mock("@orchestrator/marker-calibration", () => ({
   createTrackerTriple: () => ({ L: {}, C: {}, R: {} }),

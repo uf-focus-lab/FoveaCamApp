@@ -1,6 +1,6 @@
 // calibrate-distortion: each fovea's latest projection fit reaches its pipe,
-// late fits are dropped after idle, and the mirrors follow the center marker's
-// angle through the motion node once its calibration has landed.
+// late fits are dropped after idle, and the native node of the center's marker
+// drives the mirrors once the motion calibration has landed.
 
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Motion } from "core/Motion";
@@ -87,7 +87,7 @@ function setupTriple(cleanup: string[] = []) {
   });
   h.triple = {
     leases: { L: lease("L"), C: lease("C"), R: lease("R") },
-    undistort: { angular: (pts: unknown) => pts },
+    undistort: { calibration: {}, angular: (pts: unknown) => pts },
     configPath: [],
   };
 }
@@ -137,7 +137,7 @@ it("publishes each eye's latest fit to its projection pipe and rejects fits fini
   expect(graphReport().filter(({ epoch }) => epoch)).toEqual([]);
 });
 
-it("shows halted while the mirror output is off, until the next center detection after it returns", async () => {
+it("shows halted while the mirror output is off", async () => {
   setupTriple();
   const session = calibrateDistortionSession();
   const [a, b] = createEndpointPair();
@@ -152,14 +152,12 @@ it("shows halted while the mirror output is off, until the next center detection
   await settle();
   expect(tele.motion_status).toMatchObject({ kind: "halted", text: "halted" });
   await node.operator(true);
-  h.detect.C();
-  await settle();
-  expect(tele.motion_status).toBeNull();
+  await vi.waitFor(() => expect(tele.motion_status).toBeNull());
   session.unsubscribe(ch);
   await session.drained();
 });
 
-it("follows the center marker's angle once calibrated, origin volts when it is lost", async () => {
+it("the center's marker drives both mirrors natively once they are calibrated", async () => {
   setupTriple();
   const session = calibrateDistortionSession();
   const ch = new Channel(createEndpointPair()[0]);
@@ -167,14 +165,12 @@ it("follows the center marker's angle once calibrated, origin volts when it is l
   await settle();
   expect(node.owners()).toEqual({ L: "calibrate-distortion", R: "calibrate-distortion" });
   expect(motion.setCalibration).toHaveBeenLastCalledWith({ id: "steered" });
-
+  const mirror = graphReport().find(({ kind }) => kind === "mirror-out")!;
+  expect(mirror.inputs[0]!.from).toBe("win/calibrate-distortion/aim");
+  expect(graphReport().find(({ id }) => id === "win/calibrate-distortion/aim")!.inputs[0]!.from).toBe(nodeId.detect("C"));
   h.fit.mockReturnValue(new Float64Array(9));
-  h.center = { x: 0.1, y: -0.2 };
   h.detect.C();
-  expect(motion.follow).toHaveBeenLastCalledWith("both", { angles: { x: 0.1, y: -0.2 } });
-  h.center = null;
-  h.detect.C();
-  expect(motion.follow).toHaveBeenLastCalledWith("both", { volts: { x: 0, y: 0 } });
+  expect(motion.follow).not.toHaveBeenCalled();
 
   session.unsubscribe(ch);
   await session.drained();

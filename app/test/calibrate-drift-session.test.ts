@@ -1,8 +1,7 @@
 // calibrate-drift measures the absolute drift against the raw (drift-free)
 // own angle: with a non-zero drift already stored, a mirror sitting exactly
-// on the marker re-derives that same drift, the servo origin removes it once,
-// the servo runs in own angles on drift-free steering, and Update writes only
-// the drift keys.
+// on the marker re-derives that same drift, the servo is told it once and runs in
+// own angles on drift-free steering, and Update writes only the drift keys.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Motion } from "core/Motion";
@@ -19,10 +18,9 @@ type P = { x: number; y: number };
 const ctl = vi.hoisted(() => ({
   disk: new Map<string, Record<string, unknown>>(),
   updates: [] as Array<{ path: string; patch: Record<string, unknown> }>,
-  servoMotion: null as unknown,
-  servoSpace: null as unknown,
+  servo: null as null | { lease: { owner: string }; params(eye: "L" | "R"): Record<string, unknown> },
+  restarts: 0,
   center: { x: 0, y: 0 } as P,
-  origins: null as { left: () => P; right: () => P } | null,
   triple: null as unknown,
   saved: vi.fn(async (_results: unknown[]) => ({})),
   bound: null as Map<number, { header: { id: string } }> | null,
@@ -54,12 +52,10 @@ vi.mock("@orchestrator/store-hub", () => {
   };
 });
 vi.mock("@orchestrator/controller-calibration", () => ({ saveToController: ctl.saved, boundRecordsFor: async () => ctl.bound }));
-vi.mock("@orchestrator/marker-tracker", () => ({
-  startServo: (_l: unknown, _r: unknown, o: { motion: unknown; space: unknown; originLeft: () => P; originRight: () => P }) => {
-    ctl.origins = { left: o.originLeft, right: o.originRight };
-    ctl.servoMotion = o.motion;
-    ctl.servoSpace = o.space;
-    return { override: { left: null, right: null }, stop: () => {} };
+vi.mock("@orchestrator/marker-servo", () => ({
+  startMarkerServo: (o: NonNullable<typeof ctl.servo>) => {
+    ctl.servo = o;
+    return { refresh: () => {}, restart: () => void ctl.restarts++, stop: () => {} };
   },
 }));
 vi.mock("@orchestrator/marker-calibration", () => ({
@@ -155,7 +151,7 @@ function setup() {
     inputs,
     conv: useCoordinateConversions(inputs as never),
     configPath: CONFIG.split("/"),
-    undistort: { angular: (pts: P[]) => pts.map((p) => ({ x: p.x / 1000, y: p.y / 1000 })) },
+    undistort: { calibration: {}, focal: { x: 1000, y: 1000 }, angular: (pts: P[]) => pts.map((p) => ({ x: p.x / 1000, y: p.y / 1000 })) },
     magnification: { L: 6, R: null },
     zoomOverride: null,
   };
@@ -255,17 +251,11 @@ describe("calibrate-drift with a stored drift", () => {
     expect(h.tele.saved).toEqual({ L: STORED.drift_l, R: STORED.drift_r });
   });
 
-  it("the servo origin is the raw own angle that sees the marker", async () => {
+  it("the servo knows the wide marker, the stored drift and each eye's zoom", async () => {
     setup();
     await settle();
-    ctl.center = { x: -50, y: 300 };
-    const left = ctl.origins!.left();
-    const right = ctl.origins!.right();
-    const want = { left: rawOnMarker(STORED.drift_l), right: rawOnMarker(STORED.drift_r) };
-    expect(left.x).toBeCloseTo(want.left.x, 12);
-    expect(left.y).toBeCloseTo(want.left.y, 12);
-    expect(right.x).toBeCloseTo(want.right.x, 12);
-    expect(right.y).toBeCloseTo(want.right.y, 12);
+    expect(ctl.servo!.params("L")).toMatchObject({ space: "angles", zoom: 6, focal: { x: 1000, y: 1000 }, wide: { cal: {}, id: expect.any(Number) }, drift: STORED.drift_l });
+    expect(ctl.servo!.params("R")).toMatchObject({ zoom: 1, drift: STORED.drift_r });
   });
 
   it("shows halted while the mirror output is off and restarts the servo once it returns", async () => {
@@ -273,18 +263,17 @@ describe("calibrate-drift with a stored drift", () => {
     await settle();
     await node.operator(false);
     await vi.waitFor(() => expect(tele.motion_status).toMatchObject({ kind: "halted", text: "halted" }));
-    ctl.servoMotion = null;
+    ctl.restarts = 0;
     await node.operator(true);
     await vi.waitFor(() => expect(tele.motion_status).toBeNull());
-    expect(ctl.servoMotion).not.toBeNull();
+    expect(ctl.restarts).toBeGreaterThan(0);
   });
 
   it("the servo steers the session's lease in own angles on drift-free steering", async () => {
     const h = setup();
     await settle();
     expect(node.owners()).toEqual({ L: "calibrate-drift", R: "calibrate-drift" });
-    expect((ctl.servoMotion as { owner: string }).owner).toBe("calibrate-drift");
-    expect(ctl.servoSpace).toBe("angles");
+    expect(ctl.servo!.lease.owner).toBe("calibrate-drift");
     const applied = motion.setCalibration.mock.calls.at(-1)![0] as typeof LOADED;
     expect(applied.id).toBe("steering/raw-steering");
     expect(applied.eyeModels.map((m) => m.drift)).toEqual([{ x: 0, y: 0 }, { x: 0, y: 0 }]);

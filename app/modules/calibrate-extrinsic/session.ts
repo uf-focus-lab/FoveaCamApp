@@ -21,7 +21,8 @@ import { modelledVolts, motionNode, type MotionLease } from "@orchestrator/motio
 import { createLeaseStatus, followWithRefusals } from "@orchestrator/motion-session";
 import { hostNowNs } from "@orchestrator/time-align";
 import { report } from "@orchestrator/diagnostics";
-import { startServo, type MarkerTracker, type Servo } from "@orchestrator/marker-tracker";
+import type { MarkerTracker } from "@orchestrator/marker-tracker";
+import { startMarkerServo, type MarkerServo } from "@orchestrator/marker-servo";
 import { applyPidOverride } from "@orchestrator/pid-node";
 import { publishSerials, releaseLeases } from "@orchestrator/session-resources";
 import {
@@ -37,9 +38,7 @@ import { activeController, type Controller } from "@orchestrator/controller";
 import { saveToController } from "@orchestrator/controller-calibration";
 import type { RigInputs } from "@lib/controller-calibration";
 import { ownGraph } from "@orchestrator/graph";
-import { detectService, tripleNodes } from "@orchestrator/graph-nodes";
-import { registerNativeProbe } from "@orchestrator/native-probes";
-import type { WorkloadSnapshot } from "@lib/orchestrator/stats";
+import { markerNodes, tripleNodes } from "@orchestrator/graph-nodes";
 import { captureAndRecord } from "@orchestrator/triple-app";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { getCameraKey } from "@lib/camera-config";
@@ -81,7 +80,7 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
     const files = captureAndRecord("calibrate-extrinsic", s,
       "calibrate-extrinsic: no undistort (pre-calibration) — raw stacks, no wrap"); // spec §capture
     let trackers: Record<Role, MarkerTracker> | null = null;
-    let servo: Servo | null = null;
+    let servo: MarkerServo | null = null;
     let motion: MotionLease | null = null;
     let calibratedFor: Controller | null = null;
     let previewVolt: { l: Pos; r: Pos } = { l: ORIGIN, r: ORIGIN };
@@ -182,6 +181,7 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
       if (!motion || !leases || !controller || calibratedFor === controller) return;
       calibratedFor = controller;
       motion.setCalibration(identityCalibration());
+      servo?.restart();
       if (s.state.step === "PRV") follow(previewVolt);
     }
 
@@ -206,11 +206,11 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
       if (step !== "CAL") void sequence.stop("The app left the Calibrate step.");
       if (!trackers || !motion) return;
       if (step === "CAL") {
-        servo = startServo(trackers.L, trackers.R, {
-          motion,
-          owner: "calibrate-extrinsic",
-          kp: s.state.servoGain,
-          onRefusal: (eye, error) => (error === null ? refusals.accept(eye) : refusals.refuse(eye, error)),
+        const { L, C, R } = leases!;
+        servo = startMarkerServo({
+          owner: "calibrate-extrinsic", lease: motion, cameras: { L: L.camera, C: C.camera, R: R.camera },
+          params: (eye) => ({ id: s.state.targetId[eye], kp: s.state.servoGain }),
+          onRefusal: (eye, fault) => (fault === null ? refusals.accept(eye) : refusals.refuse(eye, { code: fault })),
         });
         // Mirror the fresh servo's released override slots into state so a stale
         // engaged echo can't survive a step round-trip (spec §wizard).
@@ -221,35 +221,6 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
       } else {
         motion.halt();
       }
-    }
-
-    // Drawer gain retune: the servo's gain is fixed at
-    // construction (velocity-form ki — see the contract note), so a LIVE
-    // retune restarts it. Debounced (a slider drag writes state per tick, and
-    // each restart churns the MCU stream); safe mid-run because startServo
-    // re-seeds from the live applied pose — control resumes continuously.
-    let servoRetuneTimer: ReturnType<typeof setTimeout> | null = null;
-    function retuneServo(): void {
-      if (servoRetuneTimer) clearTimeout(servoRetuneTimer);
-      servoRetuneTimer = setTimeout(() => {
-        servoRetuneTimer = null;
-        if (s.state.step !== "CAL" || !servo || !trackers) return;
-        // Carry an ENGAGED drag override across the retune restart: the
-        // operator may be holding a PosView pin while the gain retunes.
-        // enterStep's released reset is only correct for real step round-trips.
-        const prevL = servo.override.left?.engaged ? servo.override.left.value : null;
-        const prevR = servo.override.right?.engaged ? servo.override.right.value : null;
-        enterStep("CAL"); // stop + restart with the current state.servoGain
-        if (!servo) return;
-        if (prevL !== null && servo.override.left) {
-          servo.override.left.engage(prevL);
-          s.setState("pidOverrideL", { engaged: true, value: prevL });
-        }
-        if (prevR !== null && servo.override.right) {
-          servo.override.right.engage(prevR);
-          s.setState("pidOverrideR", { engaged: true, value: prevR });
-        }
-      }, 200);
     }
 
     async function persistRecords(): Promise<void> {
@@ -353,10 +324,9 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
         leases = null;
         undistort = null;
       });
-      // The detectors meter under the ids of the rows drawn here.
+      const declared = tripleNodes({ leases: matched });
       ownGraph(scope, "calibrate-extrinsic").apply({
-        ...tripleNodes({ leases: matched }),
-        services: Object.assign({}, ...Object.values(matched).map(({ camera }) => detectService(camera))),
+        ...declared, nodes: { ...declared.nodes, ...markerNodes({ L: matched.L.camera, C: matched.C.camera, R: matched.R.camera }) },
       });
       files.attach(scope, { leases: matched, undistort: null });
       monitor.done("intrinsic");
@@ -385,7 +355,9 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
         let lastSent = "";
         const ticker = setInterval(() => {
           calibrate();
-          motionStatus.halted(!motionNode().actuationPermitted);
+          const permitted = motionNode().actuationPermitted;
+          if (permitted && motionStatus.current()?.kind === "halted") servo?.restart();
+          motionStatus.halted(!permitted);
           const mirror = motion && motionNode().connected ? mirrorPose(motion.poseAt(hostNowNs())) : null;
           const key = mirror
             ? `${mirror.left.x},${mirror.left.y},${mirror.right.x},${mirror.right.y}`
@@ -416,20 +388,6 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
       scope.defer(() => {
         trackers = stopTriple(trackers);
       });
-      // Fold the detector threads' native ThreadMeters into perfSnapshot,
-      // keyed by the SAME nodeId.detect ids as the graph rows above (the
-      // trackers name their meters that way by default) — probe() is null
-      // before start/after stop, so a torn-down tracker simply drops out.
-      scope.defer(
-        registerNativeProbe(() => {
-          const out: Record<string, WorkloadSnapshot> = {};
-          for (const role of ["L", "C", "R"] as const) {
-            const p = trackers?.[role]?.probe;
-            if (p) out[nodeId.detect(matched[role].camera.serial)] = p;
-          }
-          return out;
-        }),
-      );
       bindDetections(trackers, scope, publishDetections);
       // Raw L/C/R previews ride the native `camera:<serial>` pipe (usePipeView).
       publishSerials(leases, scope, s);
@@ -449,13 +407,6 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
 
       s.telemetry({ ready: true });
 
-      // LAST defer = FIRST in the LIFO drain: kill a pending gain retune before
-      // anything else — the capture defer awaits mid-drain, and a timer firing
-      // in that window would restart the servo on a session being torn down.
-      scope.defer(() => {
-        if (servoRetuneTimer) clearTimeout(servoRetuneTimer);
-        servoRetuneTimer = null;
-      });
       monitor.complete(); // spin-up finished — clear the overlay
     }
 
@@ -482,14 +433,15 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
         async setTargetId({ role, id }) {
           s.setState("targetId", { ...s.state.targetId, [role]: id });
           retarget(trackers, role, id);
+          servo?.refresh();
         },
         async pidOverrideL(command) {
-          if (!servo?.override.left) return;
-          s.setState("pidOverrideL", applyPidOverride(servo.override.left, command));
+          if (!servo) return;
+          s.setState("pidOverrideL", applyPidOverride(servo.override.L, command));
         },
         async pidOverrideR(command) {
-          if (!servo?.override.right) return;
-          s.setState("pidOverrideR", applyPidOverride(servo.override.right, command));
+          if (!servo) return;
+          s.setState("pidOverrideR", applyPidOverride(servo.override.R, command));
         },
         async capture() {
           return captureSample();
@@ -599,7 +551,7 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
           enterStep(step);
         },
         servoGain() {
-          retuneServo(); // debounced live restart
+          servo?.refresh();
         },
       },
       moves: ["findLimits", "runZigzag"],

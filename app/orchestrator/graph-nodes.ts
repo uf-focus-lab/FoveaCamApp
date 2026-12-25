@@ -115,6 +115,16 @@ export const scaleNode = (source: string, max: FrameSize, params: Params<"scale"
   ...outputOf(frameSpec("", max.width, max.height, { max })),
 });
 
+/** The marker detectors of a triple: the foveas at quarter scale, the wide camera at full. */
+export const markerNodes = (cameras: Record<"L" | "C" | "R", Camera>): Nodes =>
+  Object.fromEntries((["L", "C", "R"] as const).flatMap((role) => {
+    const { serial } = cameras[role];
+    return [
+      [nodeId.camera(serial), { kind: "camera", params: { device: cameras[role] } }],
+      [nodeId.detect(serial), { kind: "marker", inputs: [nodeId.camera(serial)], params: { scale: role === "C" ? 1 : 0.25 } }],
+    ] satisfies [string, Node][];
+  }));
+
 /** A native marker detector on a camera's raw frames, run from JavaScript. */
 export const detectService = (camera: Pick<Camera, "serial" | "pixel_format" | "getFeatureInt">): Record<string, Service> => ({
   [nodeId.detect(camera.serial)]: {

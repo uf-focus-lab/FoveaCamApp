@@ -34,7 +34,9 @@
 | `kcf` `hybrid` `multi-track` | frame | `track` | as today |
 | `predictor` | track, [steer] | `aim` | IMM tuning, `target` key, pinhole, offset, distance, max speed, max age, `point` |
 | `vergence` | match L, match R, [track] | `steer` | geometry, gains, limits, `hold`, `point`, `seed` |
-| `servo` | track or marker | `aim` | law (px → angle or volts), gain, step limit, goal, `hold` |
+| `servo` | track | `aim` | law (px → angle), gains, goal |
+| `marker-servo` | marker, wide marker | `aim` | law (px → angle or volts), gain, `hold`, `run` |
+| `marker-aim` | wide marker | `aim` | lens |
 | `marker` | frame | `marker` | detector scale |
 | `mirror-out` | aim | – | track number or eye, max age |
 
@@ -89,7 +91,7 @@ display, telemetry, calibration solvers.
 | Multi Tracking | the visit holds or is skipped by the planner's track age, as today |
 | Disparity Scope | both eyes hold the last point; *tracker lost* after ten misses or a stall |
 | MirrorLink | the centre holds; status names the stale side |
-| Marker servo | no marker: steps back to the origin; no detections: holds |
+| Marker servo | no marker: holds, after five misses steps back to the origin; no detections: holds |
 
 ## 6. Order and what stays in JS
 

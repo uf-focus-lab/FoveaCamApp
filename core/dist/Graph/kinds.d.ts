@@ -40,6 +40,21 @@ declare module "core/Graph" {
       params: {};
       output: false;
     };
+    "marker": {
+      inputs: readonly [frame: string];
+      params: { scale?: number };
+      output: false;
+    };
+    "marker-aim": {
+      inputs: readonly [wide: string];
+      params: { cal: CameraCalibration; id: number };
+      output: false;
+    };
+    "marker-servo": {
+      inputs: readonly [marker: string, wide: string];
+      params: { id: number; kp: number; space?: "volts" | "angles"; run?: number; hold?: Point2d; focal?: Point2d; zoom?: number; wide?: { cal: CameraCalibration; id: number }; drift?: { x: number; y: number; roll?: number } };
+      output: false;
+    };
     "mirror-out": {
       inputs: readonly [aim: string];
       params: { maxAgeMs?: number };

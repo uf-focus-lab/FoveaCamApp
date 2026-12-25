@@ -16,6 +16,7 @@ import { MarkerDetector } from "core/Vision";
 import type { Camera } from "core/Aravis";
 import type { Point2d } from "core/Geometry";
 import type { Disposer } from "./session-resources.js";
+import { nodeId } from "@lib/orchestrator/graph-contract";
 import { MarkerTracker } from "./marker-tracker.js";
 
 export type Role = "L" | "C" | "R";
@@ -36,11 +37,8 @@ export interface Tracker {
 export type DetectionView = { points: Point2d[] } | null;
 
 const DETECTOR_DICT = "4X4_50";
-const FOVEA_SCALE = 0.25;
-const WIDE_SCALE = 1.0;
 
-/** Build the standard L/C/R marker-tracker triple: one shared 4X4_50 detector,
- *  fovea L/R at quarter scale, wide C at full scale. `internal` toggles the
+/** Build the standard L/C/R marker-tracker triple on the declared `markerNodes`. `internal` toggles the
  *  fovea trackers' subpixel refinement (extrinsic/distortion want it; drift
  *  doesn't). Target ids come from the session's `targetId` state. */
 export function createTrackerTriple(
@@ -51,9 +49,9 @@ export function createTrackerTriple(
   const detector = new MarkerDetector(DETECTOR_DICT);
   const internal = opts.internal ?? false;
   return {
-    L: new MarkerTracker(cameras.L, detector, targetIds.L, FOVEA_SCALE, internal),
-    C: new MarkerTracker(cameras.C, detector, targetIds.C, WIDE_SCALE),
-    R: new MarkerTracker(cameras.R, detector, targetIds.R, FOVEA_SCALE, internal),
+    L: new MarkerTracker(nodeId.detect(cameras.L.serial), detector, targetIds.L, internal),
+    C: new MarkerTracker(nodeId.detect(cameras.C.serial), detector, targetIds.C),
+    R: new MarkerTracker(nodeId.detect(cameras.R.serial), detector, targetIds.R, internal),
   };
 }
 

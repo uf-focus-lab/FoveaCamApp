@@ -13,8 +13,8 @@ controller becomes active) — the steering fit does not exist yet. Three steps,
 `step` change — `s.setState` does NOT fire `watch` for server-initiated changes, so command
 handlers that change `step` also call it directly):
 
-- **CAL** (capture): `startServo` on the lease — tracker-driven visual servo following
-  volts, with manual override via drag. A fresh servo's per-eye override slots start
+- **CAL** (capture): the [marker servo](./calibration.md#marker-servo) in volts on the lease,
+  with manual override via drag. A fresh servo's per-eye override slots start
   released, mirrored into contract state so a stale engaged echo can't survive a step
   round-trip.
 - **FIN** (review/regression-fit): the lease halts (static review). `finalize` fits both

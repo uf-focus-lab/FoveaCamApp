@@ -9,8 +9,9 @@ import type { Camera } from "core/Aravis";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import { applyGraph, graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
 import { JS_READERS, jsControlEdges } from "@orchestrator/control-path";
-import { recordedNodes } from "@orchestrator/graph-nodes";
+import { markerNodes, recordedNodes } from "@orchestrator/graph-nodes";
 import { createPidNode } from "@orchestrator/pid-node";
+import { markerAimNodes, markerServoGraph } from "@orchestrator/marker-servo";
 import { recorderServices } from "@orchestrator/recorder-node";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { splitTrackingGraph } from "@modules/split-tracking/graph";
@@ -19,6 +20,7 @@ import * as Scope from "@modules/disparity-scope/graph";
 import * as Link from "@modules/mirror-link/graph";
 
 const camera = (serial: string) => ({ serial, pixel_format: "BayerRG12p", getFeatureInt: (name: string) => (name === "Width" ? 1440 : 1080) }) as unknown as Camera;
+const cameras = { L: camera("L"), C: camera("C"), R: camera("R") };
 const triple = {
   leases: { L: { camera: camera("L") }, C: { camera: camera("C") }, R: { camera: camera("R") } },
   undistort: { calibration: {} },
@@ -45,8 +47,11 @@ const APPS: Record<string, () => void> = {
     pid(Link.PID_NODE, [Link.MATCH.L, Link.MATCH.R], "mirror-link");
   },
   "marker servo": () => {
-    pid(nodeId.win("calibrate-extrinsic", "pid", "left"), [nodeId.detect("L")], "left");
+    const { cal, ...at } = { cal: {} as never, id: 1, kp: 1 };
+    applyGraph("app", markerServoGraph("cal", cameras, { L: at, R: { ...at, space: "angles", wide: { cal, id: 2 } } }));
   },
+  "calibrate-distortion": () =>
+    applyGraph("app", { nodes: { ...markerNodes(cameras), ...markerAimNodes("cal", cameras.C, { cal: {} as never, id: 1 }).nodes } }),
   recorder: () => {
     const { nodes, streams } = recordedNodes({ left: camera("L"), center: camera("C"), right: camera("R") }, (name) => name === "left", "raw12p");
     applyGraph("streams", { nodes });
@@ -71,10 +76,6 @@ const CONTROL_EDGE_DEBT: Record<string, string[]> = {
     "win/mirror-link/match/L -> win/mirror-link/pid",
     "win/mirror-link/match/R -> win/mirror-link/pid",
     "win/mirror-link/pid -> controller",
-  ],
-  "marker servo": [
-    "camera/L/detect -> win/calibrate-extrinsic/pid/left",
-    "win/calibrate-extrinsic/pid/left -> controller",
   ],
 };
 

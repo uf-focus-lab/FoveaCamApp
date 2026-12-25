@@ -754,8 +754,8 @@ While the mirror output is off a session sends no target and shows `halted`; the
 first steering step after the output returns sends every target again. `follow`
 and `steerable()` apply the rule, `halted(on)` reports it, and a session's
 `LeaseStatus` keeps `halted` over every other status until the halt ends. Trigger
-sync stays in free-run until then, so the fovea views keep streaming. Drift's
-servo restarts from the live pose; Extrinsic, on its own lease, only shows it.
+sync stays in free-run until then, so the fovea views keep streaming. The
+marker servos of Drift and Extrinsic go on from the live pose.
 
 ## PID node {#pid-node}
 
@@ -769,9 +769,6 @@ example a marker detection) at the result rate and produces a command for the
   every controller and outputs the override.
 - `release()` reseeds the controllers from the last override, so control
   resumes without a jump.
-
-The marker servo seeds its setpoints once from the lease's pose and sends each
-step with `follow`.
 
 ## Clock calibration {#clock-calibration}
 

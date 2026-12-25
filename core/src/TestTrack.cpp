@@ -1,9 +1,10 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 //
-// Test-only node `test-track`: what a tracker reports of a still target, seen through
-// the mirror whose pose is linked to it.
+// Test-only nodes `test-track` and `test-marker`: what a tracker or a marker detector
+// reports of a still target, seen through the mirror whose pose is linked to it.
 
 #include "ControlNode.h"
+#include "MarkerResult.h"
 #include "MotionPose.h"
 #include "TrackResult.h"
 
@@ -15,16 +16,19 @@ namespace {
 using namespace Graph;
 using Motion::Vec2;
 
-class TestTrack final : public ControlNode<TrackResult::Ptr> {
+template <typename Result> class TestTrack final : public ControlNode<typename Result::Ptr> {
+  using Base = ControlNode<typename Result::Ptr>;
+  using Base::id, Base::mutex_, Base::send, Base::show;
+
 public:
-  explicit TestTrack(const Build &a) : ControlNode(a, "track", "track") {
+  explicit TestTrack(const Build &a) : Base(a, a.kind.emits.c_str(), a.kind.emits.c_str()) {
     setParams(a.params);
     thread_ = std::thread([this] { run(); });
   }
   ~TestTrack() override { finish(); }
   void detach() override {
     finish();
-    ControlNode::detach();
+    Base::detach();
   }
   std::shared_ptr<PortPipe::InPort> inPort(const std::string &name) override {
     return name == "pose" ? pose_->port() : nullptr;
@@ -62,18 +66,32 @@ private:
       wake_.wait_for(lock, std::chrono::nanoseconds(latencyNs_), [&] { return ended_; });
       if (ended_)
         return;
-      auto r = TrackResult::create();
-      r->found = found_;
-      r->center = {goal_.x + (target_.x - mirror.x) * pxPerRad_, goal_.y + (target_.y - mirror.y) * pxPerRad_};
-      r->bbox = cv::Rect(int(r->center.x) - 10, int(r->center.y) - 10, 20, 20);
-      r->seq = seq;
-      r->deviceTimestamp = uint64_t(stamp);
-      send(r);
+      const Vec2 center{goal_.x + (target_.x - mirror.x) * pxPerRad_, goal_.y + (target_.y - mirror.y) * pxPerRad_};
+      send(seenAt(center, seq, stamp));
       show([&]() -> Value {
-        return Value::Object{{"center", valueOf(r->center.x, r->center.y)}, {"stampNs", int64_t(stamp)}};
+        return Value::Object{{"center", valueOf(center.x, center.y)}, {"stampNs", int64_t(stamp)}};
       });
       wake_.wait_for(lock, std::chrono::nanoseconds(std::max<int64_t>(int64_t(1e9 / hz_) - latencyNs_, 0)),
                      [&] { return ended_; });
+    }
+  }
+
+  /** A marker is number 7, in a picture twice the goal in size. */
+  typename Result::Ptr seenAt(Vec2 at, uint64_t seq, int64_t stamp) const {
+    if constexpr (std::is_same_v<Result, TrackResult>) {
+      auto r = TrackResult::create();
+      r->found = found_;
+      r->center = {at.x, at.y};
+      r->bbox = cv::Rect(int(at.x) - 10, int(at.y) - 10, 20, 20);
+      r->seq = seq;
+      r->deviceTimestamp = uint64_t(stamp);
+      return r;
+    } else {
+      auto r = Result::create(cv::Size(int(2 * goal_.x), int(2 * goal_.y)), stamp);
+      const cv::Point2f c(float(at.x), float(at.y));
+      if (found_)
+        r->detections.push_back({7, {c + cv::Point2f(-9, -9), c + cv::Point2f(9, -9), c + cv::Point2f(9, 9), c + cv::Point2f(-9, 9)}});
+      return r;
     }
   }
 
@@ -86,16 +104,29 @@ private:
   bool found_ = true, ended_ = false;
 };
 
+const std::vector<Param> PARAMS = {{"hz", "number", true}, {"latencyMs", "number", true}, {"target", "Point2d", true},
+               {"goal", "Point2d", true}, {"pxPerRad", "number", true}, {"found", "boolean", true}};
+
+const Kind::Add testMarker{{
+    .name = "test-marker",
+    .ports = {},
+    .params = PARAMS,
+    .live = true,
+    .output = false,
+    .emits = MARKER_TAG,
+    .test = true,
+    .make = [](const Build &a) -> Node::Ptr { return std::make_shared<TestTrack<MarkerDetectionResult>>(a); },
+}};
+
 const Kind::Add testTrack{{
     .name = "test-track",
     .ports = {},
-    .params = {{"hz", "number", true}, {"latencyMs", "number", true}, {"target", "Point2d", true},
-               {"goal", "Point2d", true}, {"pxPerRad", "number", true}, {"found", "boolean", true}},
+    .params = PARAMS,
     .live = true,
     .output = false,
     .emits = "track",
     .test = true,
-    .make = [](const Build &a) -> Node::Ptr { return std::make_shared<TestTrack>(a); },
+    .make = [](const Build &a) -> Node::Ptr { return std::make_shared<TestTrack<TrackResult>>(a); },
 }};
 
 } // namespace

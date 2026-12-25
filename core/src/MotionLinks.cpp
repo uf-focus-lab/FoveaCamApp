@@ -227,16 +227,21 @@ Stream::LinkPtr Stream::linkPose(uint8_t eye, const PortPipe::InPort &sink) {
     const auto [hostNs, exposed] =
         frame.exact ? std::pair{frame.midpointNs, false} : s->exposureMidpoint(e, frame);
     const auto pose = s->poseAt(hostNs);
-    if (!pose || !pose->eyes[e].mirrorValid)
+    if (!pose || !pose->eyes[e].valid || !(frame.exact || pose->eyes[e].mirrorValid))
       return std::nullopt;
+    const auto &eye = pose->eyes[e];
     PoseSample out;
     out.hostNs = hostNs;
     out.exposed = exposed;
     out.controllerUs = pose->controllerUs;
-    out.volts = dToVolts(pose->eyes[e].mirror);
+    out.volts = dToVolts(eye.mirrorValid ? eye.mirror : eye.d);
+    out.commandVolts = dToVolts(eye.d);
     std::scoped_lock ck(s->configMtx_);
-    if (!s->calibration_.eyes[e].raw)
-      out.angles = pose->eyes[e].mirrorAngles;
+    if (!s->calibration_.eyes[e].raw) {
+      out.angles = eye.mirrorValid ? eye.mirrorAngles : eye.angles;
+      out.commandAngles = eye.angles;
+    }
+    out.rangeVolts = s->calibration_.limits[size_t(s->profile_)][e].range_d / double(Protocol::Limits::D_PER_VOLT);
     out.steering = s->calibration_.steering[e];
     return out;
   });

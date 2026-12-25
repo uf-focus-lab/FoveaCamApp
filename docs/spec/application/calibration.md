@@ -62,26 +62,41 @@ one-shot `Store.read` (no subscription) since this is a management view over man
 
 Source: `app/orchestrator/marker-tracker.ts`
 
-`MarkerTracker` runs its own `detector.stream(camera.stream, scale)` consumer on a raw
-camera stream (the marker detector takes a raw `Frame`/`Stream<Frame>`, not a `Mat`) and
-reports each detection through `onDetection`. calibrate-extrinsic, calibrate-distortion and
+A camera's markers are found by a native `marker` node on its raw frames (`markerNodes`: foveas
+at quarter scale, the wide camera at full). `MarkerTracker` reads that node for the solvers and
+the overlay: it picks one marker, refines its corners and reports each detection through
+`onDetection`. It moves no mirror. calibrate-extrinsic, calibrate-distortion and
 calibrate-drift share it.
 
-`startServo(left, right, {motion, space})` visual-servos each eye toward its tracker's
-target, or back toward the origin when none is visible: one graph-visible
-[PID node](../orchestration/controller.md#pid-node) per eye whose output is a setpoint the
-motion lease follows (`follow`). It runs once per detection, never per tick. The update is
-velocity-form (`ki = kp`), seeded once from the commanded pose. While an eye's override slot
-is engaged its node outputs the pinned pose; on release the integrator reseeds from the last
-override. A volts setpoint stops at the lane's range; a refused one leaves the setpoint on
-the last accepted one, so the integrator never winds past the range. Refusals go to
-`onRefusal` (calibrate-extrinsic's per-eye `refused` telemetry), else the first of a run is
-reported.
+## Marker servo {#marker-servo}
 
-| `space` | Setpoint | Error | `kp` | No target |
+Source: `core/include/MarkerServo.h`, `core/src/MarkerServo.cpp`, `app/orchestrator/marker-servo.ts`
+
+**The way from a marker to a mirror is native**: `marker` → `marker-servo` → `mirror-out` →
+motion stream, per eye. The session's `startMarkerServo` declares the nodes, sets their
+parameters and links them to its lease; no detection passes through JavaScript.
+
+Each detection moves the setpoint by `kp` times the marker's error.
+
+| `space` | Setpoint | Error | `kp` | Marker gone |
 |---|---|---|---|---|
-| `volts` (default; calibrate-extrinsic) | volts | marker offset from the frame center, frame fraction | V per frame fraction | steps of at most `kp` V toward the origin |
-| `angles` (calibrate-drift) | own angles (rad) under the lease's eye models | the session's `error(side, tracker, setpoint)`, rad | fraction of the error removed per detection | `kp` of the remaining angle toward the origin |
+| `volts` (calibrate-extrinsic) | volts | marker offset from the frame center, frame fraction | V per frame fraction | steps of at most `kp` V toward zero |
+| `angles` (calibrate-drift) | own angles (rad) under the lease's eye models | the marker's angle off where the eye looks | fraction of the error removed per detection | `kp` of the remaining angle toward where the wide camera sees its marker |
+
+- **A missed marker holds the eye; five misses in a row count as gone.**
+- **The setpoint goes on from the last one the mirror took.** Volts stop at the lane's range; a
+  refused setpoint is dropped. So nothing winds up.
+- A new `run` starts from the pose the mirrors were last told: at the start, after a halt, and
+  with a new controller. A halt ends the link, so the session asks for it (`restart`).
+- `hold` pins the setpoint while the operator drags; the servo goes on from the pin.
+- New gains, marker ids or a saved drift are parameters of the running servo.
+- An eye at its range or refused counts as `atLimit`. Refusals go to `onRefusal`
+  (calibrate-extrinsic's per-eye `refused` telemetry), else the first of a run is reported.
+- The servo uses the detector's own corners. The tracker's refined corners, which the solvers
+  use, differ by a fraction of a pixel.
+
+`marker-aim` (calibrate-distortion) is the open-loop sibling: it points both eyes at the wide
+marker's angle, and parks them at zero volts once the marker is gone.
 
 ## Marker-calibration primitives {#marker-calibration}
 
@@ -90,8 +105,8 @@ Source: `app/orchestrator/marker-calibration.ts`
 Small, Vue-free primitives shared by the marker-calibration sessions (calibrate-extrinsic,
 calibrate-drift, calibrate-distortion): the L/C/R `MarkerTracker` triple, the
 `target ? { points } : null` detection overlay, per-tracker `onDetection` wiring, teardown,
-`setTargetId` retarget, and one set of tracker scale/dictionary/`internal` constants (drift
-drops subpixel refinement). It is a toolkit, not a session framework: each session owns its
+`setTargetId` retarget, and one dictionary/`internal` constant set (drift drops subpixel
+refinement). It is a toolkit, not a session framework: each session owns its
 intrinsic/extrinsic data, motion mode, view taps and extra telemetry.
 
 ## Calibration visualizer {#calibration-visualizer}
@@ -333,12 +348,13 @@ Pointing drift is the angle the eye actually looks at minus the raw angle. The d
 must not steer its own measurement. The session's lease therefore carries the triple's motion
 calibration with every drift zeroed (`rawSteering`, ID suffix `/raw-steering`; `useMotionLease` with
 `adjust`), so every angle on that lease is a raw own angle and the kernel alone converts it to volts.
-The servo runs in own angles and starts (or restarts from the live pose) each time that calibration
-reaches a bound controller.
+The [marker servo](#marker-servo) runs in own angles and starts (or goes on from the live pose) each
+time that calibration reaches a bound controller.
 
-- Servo error: the marker's angular offset from where the eye looks, the
-  [fovea pixel angle](#fovea-angle) of the marker center at the current setpoint minus the setpoint.
+- Servo error: the [fovea pixel angle](#fovea-angle) of the marker center at the current setpoint
+  minus the setpoint, computed in the node.
 - Servo origin without a target: the raw angle that sees the center marker (`withoutDrift`).
+  Without a wide intrinsic there is neither: the servo only takes pins.
 - Derived drift: `driftBetween(r, a)`, where `r` is the wide-camera angle of the center marker and
   `a` the modelled raw own angle of the mirror now (`poseAt(now).mirror.angles`). Gated on each
   eye's tracker lock. One marker says nothing about the roll, so the saved one is kept.

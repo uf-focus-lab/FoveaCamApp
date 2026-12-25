@@ -5,11 +5,19 @@
 // -------------------------------------------------------
 // The units of the core's motion stream, each held to its one rule in
 // docs/spec/orchestration/motion-stream.md, on times the test sets.
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <set>
+#include <mutex>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <vector>
 
 #include "EyeServo.h"
+#include "Crew.h"
+#include "MarkerServo.h"
 #include "MotionClock.h"
 #include "MotionFeeder.h"
 #include "MotionJournal.h"
@@ -529,6 +537,57 @@ static void servo() {
   }
 }
 
+// One eye's marker servo as docs/spec/application/calibration.md#marker-servo has it.
+static void markerServo() {
+  const auto is = [](std::optional<Vec2> v, double x, double y) { return v && near(v->x, x) && near(v->y, y); };
+  MarkerServo s;
+  s.kp = 16;
+  s.startAt({1, 2});
+  EXPECT(is(s.step(Vec2{0.1, -0.2}, {}, 0), 2.6, -1.2));
+  EXPECT(is(s.step(Vec2{0.05, 0.05}, {}, 0), 3.4, -0.4));
+
+  // Four misses hold, the fifth starts the way back; a sight starts the count again.
+  s.kp = 2;
+  s.startAt({5, -3});
+  for (int i = 0; i < 4; i++)
+    EXPECT(!s.step(std::nullopt, {}, 0));
+  EXPECT(is(s.step(std::nullopt, {}, 0), 3, -1));
+  EXPECT(is(s.step(std::nullopt, {}, 0), 1, 0));
+  EXPECT(is(s.step(std::nullopt, {}, 0), 0, 0));
+  s.step(Vec2{0, 0}, {}, 0);
+  EXPECT(!s.step(std::nullopt, {}, 0));
+
+  // Volts stop at the range and do not wind up.
+  s.kp = 16;
+  s.startAt({0, 0});
+  EXPECT(is(s.step(Vec2{0.5, -0.5}, {}, 2), 2, -2) && s.limited());
+  EXPECT(is(s.step(Vec2{-0.1, 0}, {}, 2), 0.4, -2) && !s.limited());
+
+  // The operator's pin wins over the marker; the servo goes on from it.
+  s.hold = Vec2{7, 8};
+  EXPECT(is(s.step(Vec2{0.5, 0.5}, {}, 0), 7, 8));
+  s.hold.reset();
+  EXPECT(is(s.step(Vec2{0.1, 0.1}, {}, 0), 8.6, 9.6));
+
+  // Angles go back by a part of what is left, toward where the wide marker is.
+  s.angles = true;
+  s.kp = 0.25;
+  s.startAt({0.2, -0.1});
+  for (int i = 0; i < 4; i++)
+    s.step(std::nullopt, {}, 0);
+  EXPECT(is(s.step(std::nullopt, {}, 0), 0.15, -0.075));
+
+  // Drift: what an eye reads when it looks at `seen`, undone.
+  const PointingDrift d{0.003, -0.002, 0.02};
+  const Vec2 raw = withoutDrift({0.1, -0.05}, d);
+  EXPECT(near(std::atan(std::tan(raw.x + d.x) - d.roll * std::tan(raw.y)), 0.1, 1e-6));
+  EXPECT(near(std::atan(std::tan(raw.y + d.y) + d.roll * std::tan(raw.x)), -0.05, 1e-6));
+
+  // A fovea pixel through an identity homography is the pinhole angle at focal × zoom.
+  const Homography one{1, 0, 0, 0, 1, 0, 0, 0, 1};
+  EXPECT(is(foveaPixelOffset({}, one, {50, 40}, {1000, 1000}, 2, {70, 30}), std::atan(0.01), std::atan(-0.005)));
+}
+
 // What repeats what the controller holds goes as repeats, the rest in full.
 static void laps() {
   LaneQueue q;
@@ -557,8 +616,41 @@ static void laps() {
   EXPECT(full.ready() && !full.take().back);
 }
 
+// A crew does each part once, on its own few threads, and hands on a failure.
+void crew() {
+  Crew crew("crew");
+  std::atomic<int> seen[37] = {};
+  std::mutex mutex;
+  std::set<std::thread::id> threads;
+  for (int round = 0; round < 200; round++)
+    crew.bands(37, [&](int from, int to) {
+      for (int row = from; row < to; row++)
+        seen[row]++;
+      std::scoped_lock lock(mutex);
+      threads.insert(std::this_thread::get_id());
+    });
+  EXPECT(std::all_of(std::begin(seen), std::end(seen), [](const auto &n) { return n == 200; }));
+  EXPECT(threads.size() <= size_t(Crew::SIZE));
+  std::string failure;
+  try {
+    crew.run(2, [](int part) {
+      if (part == 1)
+        throw std::runtime_error("part 1");
+    });
+  } catch (const std::exception &e) {
+    failure = e.what();
+  }
+  EXPECT(failure == "part 1");
+  int rows = 0;
+  crew.bands(1, [&](int from, int to) { rows += to - from; });
+  crew.bands(0, [&](int, int) { rows += 100; });
+  EXPECT(rows == 1);
+}
+
 int main() {
+  crew();
   servo();
+  markerServo();
   reserve();
   depth();
   laneQueue();

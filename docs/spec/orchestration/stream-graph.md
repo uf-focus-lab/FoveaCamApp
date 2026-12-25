@@ -167,6 +167,8 @@ source is linked before the old one is let go. A node being read cannot be repla
 | Kind | Reads | Emits |
 |---|---|---|
 | `servo` | `track`, and the mirror pose linked to its `pose` port | the eye's own angle; [the law](../application/split-tracking.md#visual-servo) |
+| `marker-servo` | the eye's `marker`, the wide camera's `marker`, and the linked pose | the eye's own volts or angle; [the law](../application/calibration.md#marker-servo) |
+| `marker-aim` | the wide camera's `marker` | one angle for both eyes |
 | `mirror-out` | an aim or a track | the same, to the lane [the lease](./controller.md#motion-lease) drives with it |
 
 **`mirror-out` passes on nothing older than `maxAgeMs` (200)**, counted from the frame's own
@@ -200,7 +202,7 @@ Each brick is a [node kind](#kinds).
 | stereo (SGBM) | `StereoStream` — the first TWO-input chained brick: SGBM over a left/right tap pair (latest-wins; ticks on left arrivals), F32 disparity out in left-frame coords; parked unless demanded (the on-demand SGBM view) | `stereo/<name>` pipe (F32) |
 | compress | `CompressRunner`/`CompressBinding` (`CompressStream.cpp` — no class named `CompressStream`) — taps any frame brick, republishes each frame as an INDEPENDENT zlib blob (seekable) into a `/zlib` sibling pipe; ring-v5 `payloadBytes` carries the variable length. Driven by the app-level `record_compression` setting: under `"zlib"` the generic recording facility (`raw-recording`) routes ALL its raw streams here; multi-fovea keeps per-stream toggles that gate WHICH streams use it. Its input is a queue of 8 that never blocks the producer: a frame shed from it is reported to the recorder as `droppedUpstream` | `<sourceId>/zlib` pipe |
 | KCF tracker | native thread, latest-frame-wins; a CHAINED variant (`camera/<serial>/undistort/kcf`) tracks the undistorted view on its own thread | track results (async generator + meter) |
-| marker detector | `detector.stream` (native) | detection sets |
+| marker detector | kind `marker` (native); `detector.stream` where only a solver reads it (Intrinsic) | detection sets |
 | target detector | kind `target` (native, `core-frame-bricks.md#target`) | the calibration target's named dots |
 | vision kernels | per-session `worker_thread` (`vision-worker.ts`), dispatched by kind | results + derived frames over MessagePort |
 

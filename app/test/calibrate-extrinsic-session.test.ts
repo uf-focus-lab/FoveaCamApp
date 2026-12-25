@@ -40,12 +40,13 @@ vi.mock("@orchestrator/calibration", () => ({
 }));
 const beyondReach = () => Math.max(0, Math.max(Math.abs(h.world.pan), Math.abs(h.world.tilt)) - h.world.reach);
 
-vi.mock("@orchestrator/marker-tracker", () => ({
-  startServo: (_l: unknown, _r: unknown, o: { motion: unknown }) => {
-    const servo = { motion: o.motion, stopped: false };
+vi.mock("@orchestrator/marker-servo", () => ({
+  startMarkerServo: (o: { lease: unknown }) => {
+    const servo = { motion: o.lease, stopped: false };
     h.servo = servo;
     return {
-      override: { left: null, right: null },
+      refresh: () => {},
+      restart: () => {},
       atLimit: () => beyondReach() > 0,
       stop: () => {
         servo.stopped = true;
@@ -82,7 +83,6 @@ vi.mock("@orchestrator/store-hub", () => ({
   write: async (p: string[], value: unknown) => void h.writes.push({ path: p.join("/"), value }),
 }));
 vi.mock("@orchestrator/controller-calibration", () => ({ saveToController: h.saved }));
-vi.mock("@orchestrator/native-probes", () => ({ registerNativeProbe: () => () => {} }));
 vi.mock("@orchestrator/session-resources", async (orig) => ({
   ...(await orig<object>()),
   publishSerials: () => {},

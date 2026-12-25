@@ -5,8 +5,8 @@
 // -------------------------------------------------------
 //
 // calibrate-distortion session — projector-alignment/homography validation.
-// Three MarkerTrackers; the center's observed angle points both mirrors (one
-// motion-node follow per center detection). Per-fovea projection: main
+// Three MarkerTrackers; natively, the center's marker points both mirrors
+// (`marker-aim`). Per-fovea projection: main
 // computes a homography per detection and feeds the native projection pipes.
 
 import { type ServerSession } from "@orchestrator/runtime";
@@ -14,7 +14,8 @@ import { defineResourceSession, type ResourceScope } from "@orchestrator/resourc
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { ownGraph } from "@orchestrator/graph";
-import { tripleNodes, undistortNode } from "@orchestrator/graph-nodes";
+import { markerAimNodes } from "@orchestrator/marker-servo";
+import { markerNodes, tripleNodes, undistortNode } from "@orchestrator/graph-nodes";
 import { modelledVolts } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
 import { pushHomography } from "core/Aravis";
@@ -43,6 +44,7 @@ export default function calibrateDistortionSession(): ServerSession<typeof calib
     let trackers: Record<Role, MarkerTracker> | null = null;
     let motion: MotionSession | null = null;
     let centerAngle: Point2d | null = null;
+    let retargetAim = (): void => {};
     const motionStatus = createLeaseStatus("calibrate-distortion", (motion_status) => s.telemetry({ motion_status }));
 
     const files = captureAndRecord("calibrate-distortion", s,
@@ -57,17 +59,12 @@ export default function calibrateDistortionSession(): ServerSession<typeof calib
       if (!triple?.undistort || !trackers) return;
       const c = trackers.C.centerAbsolute;
       centerAngle = c ? triple.undistort.angular([c], true)[0] : null;
-      pushTarget();
+      publishMirror();
       publishDetections();
     }
 
-    /** Point both mirrors along the center marker's angle (origin volts when
-     *  lost), once per center detection — the only place `centerAngle` changes.
-     *  Angles wait for the triple's motion calibration. */
-    function pushTarget(): void {
-      if (!motion?.aimable) return;
-      motion.follow("both", centerAngle ? { angles: centerAngle } : { volts: ORIGIN });
-      const pose = motion.lease.poseAt(hostNowNs());
+    function publishMirror(): void {
+      const pose = motion?.lease.poseAt(hostNowNs());
       const volts = (eye: Eye) => modelledVolts(pose, eye) ?? ORIGIN;
       s.telemetry({ mirror: pose ? { left: volts("L"), right: volts("R") } : null });
     }
@@ -89,7 +86,19 @@ export default function calibrateDistortionSession(): ServerSession<typeof calib
       const { nodes, labels } = tripleNodes({ leases: t.leases });
       for (const role of ["L", "R"] as const)
         nodes[projectionPipes[role]] = undistortNode(t.leases[role].camera, { homography: true, ringCapacity: 2, transparentBorder: true });
-      ownGraph(scope, "calibrate-distortion").apply({ nodes, labels });
+      Object.assign(nodes, markerNodes({ L: t.leases.L.camera, C: t.leases.C.camera, R: t.leases.R.camera }));
+      const { undistort } = t;
+      const aimAt = undistort && (() => ({ cal: undistort.calibration, id: s.state.targetId.C }));
+      const aimed = aimAt && markerAimNodes("calibrate-distortion", t.leases.C.camera, aimAt());
+      Object.assign(nodes, aimed?.nodes);
+      const graph = ownGraph(scope, "calibrate-distortion");
+      graph.apply({ nodes, labels });
+      retargetAim = () => {
+        if (aimed) graph.setParams<"marker-aim">(aimed.aim, aimAt());
+      };
+      scope.defer(() => {
+        retargetAim = () => {};
+      });
       files.attach(scope, t);
       scope.defer(() => {
         triple = null;
@@ -165,14 +174,23 @@ export default function calibrateDistortionSession(): ServerSession<typeof calib
       s.setState("configPath", t.configPath);
       scope.defer(() => s.setState("configPath", []));
 
-      // Park at origin until the first center detection retargets the mirrors.
       motion = useMotionLease(scope, {
-        owner: "calibrate-distortion", from: nodeId.detect(t.leases.C.camera.serial), triple: t, aim: pushTarget,
+        owner: "calibrate-distortion", triple: t, aim: () => {},
         refused: (refused) => s.telemetry({ refused }), halted: motionStatus.halted,
       });
+      const held = motion;
       scope.defer(() => {
         motion = null;
       });
+      if (aimed) {
+        scope.push(graph.tap<{ refused?: string }>(aimed.aim, "telemetry", ({ refused }) => {
+          for (const eye of ["L", "R"] as const) held.answered(eye, refused ?? null);
+        }));
+        for (const eye of ["L", "R"] as const) held.drive(eye, aimed.mirror);
+        // A halt ends the links; the output coming back grants them again.
+        const timer = setInterval(() => held.steerable(), 200);
+        scope.defer(() => clearInterval(timer));
+      }
 
       monitor.done("controller");
       s.telemetry({ ready: true });
@@ -190,6 +208,7 @@ export default function calibrateDistortionSession(): ServerSession<typeof calib
         async setTargetId({ role, id }) {
           s.setState("targetId", { ...s.state.targetId, [role]: id });
           retarget(trackers, role, id);
+          retargetAim();
         },
         ...files.commands,
       },

@@ -43,12 +43,13 @@ vi.mock("@orchestrator/store-hub", () => ({
   update: async (p: string[], patch: Record<string, unknown>) => void ctl.updates.push({ path: p.join("/"), patch }),
 }));
 vi.mock("@orchestrator/controller-calibration", () => ({ saveToController: ctl.saved, boundRecordsFor: async () => null }));
-vi.mock("@orchestrator/marker-tracker", () => ({
-  startServo: () => {
+vi.mock("@orchestrator/marker-servo", () => ({
+  startMarkerServo: () => {
     ctl.servo.running++;
     let on = true;
     return {
-      override: { left: null, right: null },
+      refresh: () => {},
+      restart: () => {},
       stop: () => {
         if (on) ctl.servo.running--;
         on = false;
