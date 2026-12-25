@@ -232,13 +232,14 @@ Sources: `SelfCalibrateStrip.vue`, `ResidualArrows.vue`, `self-calibrate-view.ts
 
 - The map is the extrinsic sequence's: pending, current, sampled and skipped poses.
 - One bar per parameter spans the largest change that may be saved. A dashed tick is the saved
-  value, a solid one the estimate, the band one sigma. Check = pinned, amber warning = weak,
-  ring = a weak vergence offset that will not be applied, red = changes by more than may be saved.
+  value, a solid one the estimate, the band one sigma. Check = pinned, amber warning = weak or
+  inconsistent (poses disagree by more than its sigma), ring = left as saved, red = changes by more
+  than may be saved. The solver reports no `inconsistent` yet.
   No parameter shows a check while the matches disagree.
 - Below them, each eye's magnification: stored → measured, on a bar of ±5 %. Check = Apply stores it,
   ring = weak, amber warning = differs by more than 5 %.
-- Apply writes nothing the strip does not show. A struck-through value is one Apply leaves as stored:
-  a weak vergence offset, or a magnification that is weak or too far off.
+- Apply writes nothing the strip does not show. It stores the parameters `applies` lists and the
+  magnifications that apply; every other value is struck through, and the tooltip of Apply names them.
 - Residuals lie over the wide view from each match, before the solve (gray) and after it (in the
   eye's color), all drawn at the scale of the bar in the corner; rings are rejected matches. At most
   400 are drawn.

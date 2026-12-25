@@ -49,6 +49,8 @@ export type SelfCalibration = {
   samples: number;
   poses: number;
   estimate: Record<DriftParameter, ParameterEstimate> | null;
+  /** The parameters `applyDrift` stores; the others keep their saved value. */
+  applies: DriftParameter[];
   magnification: Record<Eye, MagnificationEstimate> | null;
   inlierRatio: number | null;
   residuals: ResidualArrow[];
@@ -71,7 +73,7 @@ export type SelfCalibrationResult = {
 };
 
 export const NO_SELF_CALIBRATION: SelfCalibration = Object.freeze({
-  phase: "idle", index: 0, total: 0, grid: null, box: null, samples: 0, poses: 0, estimate: null, magnification: null, inlierRatio: null,
+  phase: "idle", index: 0, total: 0, grid: null, box: null, samples: 0, poses: 0, estimate: null, applies: [], magnification: null, inlierRatio: null,
   residuals: [], knownRange: null, lastFault: null, applyFault: null, applied: false,
 });
 
@@ -139,7 +141,7 @@ export const calibrateDrift = defineContract({
     selfCalibrate: cmd<{ cols?: number; rows?: number; rangeX?: number; rangeY?: number; knownRange?: number }, SelfCalibrationResult>(),
     /** End the running self-calibration; what it measured so far stays. */
     stopSequence: cmd(),
-    /** Save the self-calibrated drift of both eyes, and each magnification that `applies`. Fails with `drift_unobservable`, `drift_jump` or `matches_disagree`. */
+    /** Save the parameters that `applies` lists, and each magnification that `applies`. Fails with `drift_unobservable`, `drift_jump` or `matches_disagree`. */
     applyDrift: cmd<void, { L: PointingDrift; R: PointingDrift }>(),
     /** The saved drift per eye and the last self-calibration's estimate, in radians. */
     getDrift: cmd<void, { saved: EyeDrifts; estimate: Record<DriftParameter, ParameterEstimate> | null }>(),

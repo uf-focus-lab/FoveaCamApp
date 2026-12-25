@@ -14,7 +14,7 @@ import SequenceMap from "@modules/calibrate-extrinsic/SequenceMap.vue";
 import { mapPoints, plannedGrid, STOPPED } from "@modules/calibrate-extrinsic/sequence-view";
 import type { CalibrateDriftContract } from "./contract";
 import { boxOf, GRID_RANGE, GRID_SIDE } from "./self-calibrate-plan";
-import { applyBlock, magnificationRows, measureBlock, parameterRows, stripStatus } from "./self-calibrate-view";
+import { applyBlock, applyTitle, magnificationRows, measureBlock, parameterRows, stripStatus } from "./self-calibrate-view";
 
 const props = defineProps<{ session: Session<CalibrateDriftContract> }>();
 const telemetry = computed(() => props.session.telemetry);
@@ -53,7 +53,7 @@ const applyBlocked = computed(() => applyBlock(measured.value));
 const status = computed(() => stripStatus(measured.value, refused.value, telemetry.value.mirrorHalted));
 const disagree = computed(() => measured.value.applyFault?.code === "matches_disagree");
 const rows = computed(() => [
-  ...parameterRows(measured.value.estimate, telemetry.value.saved, disagree.value).map(row => ({ ...row, key: row.name as string, old: null, unit: "mrad" })),
+  ...parameterRows(measured.value, telemetry.value.saved, disagree.value).map(row => ({ ...row, key: row.name as string, old: null, unit: "mrad" })),
   ...magnificationRows(measured.value.magnification, disagree.value).map(row => ({ ...row, key: `zoom${row.eye}`, unit: "%" })),
 ]);
 const box = computed(() => measured.value.box ?? boxOf(GRID_RANGE));
@@ -74,7 +74,7 @@ const inliers = computed(() => measured.value.inlierRatio === null ? "—" : `${
           @click="running ? stop() : measure()">{{ running ? "Stop" : "Measure" }}</UiButton>
         <UiNumberField v-model="knownRange" class="range" label="Known range" title="Distance to a target at the centre of the wide view; pins the vergence"
           unit="m" :min="1" :max="1000" :step="0.5" :digits="2" :empty-value="0" placeholder="—" :disabled="running" />
-        <UiButton class="run" icon="check" variant="primary" :title="applyBlocked ?? 'Save the measured drift and zoom of both eyes; struck values stay as they are'" :disabled="!!applyBlocked"
+        <UiButton class="run" icon="check" variant="primary" :title="applyBlocked ?? applyTitle(rows)" :disabled="!!applyBlocked"
           :pending="applying" @click="apply">Apply</UiButton>
       </div>
       <div class="line status">

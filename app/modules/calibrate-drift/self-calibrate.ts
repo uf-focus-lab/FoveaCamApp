@@ -8,7 +8,7 @@
 import type { Point2d } from "core/Geometry";
 import { ConnectorError, connectorError } from "@lib/connector/types";
 import type { CommandContext } from "@orchestrator/runtime";
-import { driftFault, driftFrom, MAGNIFICATION_SIGMA, magnificationFrom, solveDrift, type DriftSolution, type MatchSample } from "@lib/drift-solve";
+import { appliedParameters, driftFault, driftFrom, MAGNIFICATION_SIGMA, magnificationFrom, solveDrift, type DriftSolution, type MatchSample } from "@lib/drift-solve";
 import { EYES, type Eye } from "@lib/eyes";
 import type { EyeDrifts, PointingDrift } from "@lib/pointing-drift";
 import type { TileMatchAnswer, TileMatchRequest } from "@lib/tile-match";
@@ -184,6 +184,7 @@ export function createSelfCalibration(deps: SelfCalibrateDeps) {
             grid: { cols, rows, points: [...grid] },
             samples: samples.length, poses: sampled,
             estimate: solution?.parameters ?? null,
+            applies: solution ? appliedParameters(solution) : [],
             magnification: magnification(),
             inlierRatio: solution?.inlierRatio ?? null,
             residuals: solution ? arrowsOf(solution.residuals, view) : [],

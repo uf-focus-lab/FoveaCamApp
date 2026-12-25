@@ -12,9 +12,9 @@ import { boxOf } from "../self-calibrate-plan";
 const RANGE = { x: 0.13, y: 0.11 };
 export const SAVED: EyeDrifts = { L: { x: 1.1e-3, y: -0.6e-3, roll: 2e-3 }, R: { x: 0.4e-3, y: 0.9e-3 } };
 
-const estimate = (values: number[], sigmas: number[], weak: DriftParameter[] = ["vergence"]): SelfCalibration["estimate"] =>
+const estimate = (values: number[], sigmas: number[], weak: DriftParameter[] = ["vergence"], inconsistent: DriftParameter[] = []): SelfCalibration["estimate"] =>
   Object.fromEntries(DRIFT_PARAMETERS.map((name, i) =>
-    [name, { value: values[i]! * 1e-3, sigma: sigmas[i]! * 1e-3, verdict: (weak.includes(name) ? "weak" : "pinned") as Verdict }])) as SelfCalibration["estimate"];
+    [name, { value: values[i]! * 1e-3, sigma: sigmas[i]! * 1e-3, verdict: (weak.includes(name) ? "weak" : inconsistent.includes(name) ? "inconsistent" : "pinned") as Verdict }])) as SelfCalibration["estimate"];
 
 /** Both eyes' magnification, L then R; the matches assumed the stored one. */
 const magnification = (values: [number, number], sigmas: [number, number]): SelfCalibration["magnification"] => {
@@ -24,6 +24,8 @@ const magnification = (values: [number, number], sigmas: [number, number]): Self
   };
   return { L: of(0), R: of(1) };
 };
+
+const without = (...names: DriftParameter[]) => DRIFT_PARAMETERS.filter(name => !names.includes(name));
 
 function grid(done: number, skip: number[] = []): SelfCalibration["grid"] {
   const plan = plannedGrid(boxOf(RANGE), 5, 5);
@@ -53,21 +55,26 @@ function residuals(poses: number, scatter = 0.12, outliers = 0): ResidualArrow[]
 
 const DONE: SelfCalibration = {
   ...NO_SELF_CALIBRATION, index: 25, total: 25, grid: grid(25), box: boxOf(RANGE), samples: 1064, poses: 25,
-  estimate: estimate([1.94, 0.41, -1.12, 2.35, 5.8, -3.9], [0.06, 9.8, 0.06, 0.06, 0.66, 0.66]), magnification: magnification([8.96, 8.94], [4e-4, 5e-4]), inlierRatio: 0.97, residuals: residuals(25),
+  estimate: estimate([1.94, 0.41, -1.12, 2.35, 5.8, -3.9], [0.06, 9.8, 0.06, 0.06, 0.66, 0.66]), applies: without("vergence"), magnification: magnification([8.96, 8.94], [4e-4, 5e-4]), inlierRatio: 0.97, residuals: residuals(25),
 };
 
 export const STATES: Record<string, SelfCalibration> = {
   "Never run": NO_SELF_CALIBRATION,
   "Running, first poses": { ...NO_SELF_CALIBRATION, phase: "running", index: 2, total: 25, grid: grid(1), box: boxOf(RANGE), samples: 44, poses: 1,
     estimate: estimate([1.4, 0.1, -0.8, 1.9, 0.4, -0.2], [0.3, 9.9, 0.3, 0.3, 8.4, 8.4], ["gaze", "vergence", "tiltL", "tiltR", "rollL", "rollR"]),
-    magnification: magnification([9.3, 8.7], [0.031, 0.12]), inlierRatio: 0.98, residuals: residuals(1), applyFault: { code: "drift_unobservable", message: "22 features at 1 poses; at least 20 at 6 are needed." } },
+    applies: without("vergence"), magnification: magnification([9.3, 8.7], [0.031, 0.12]), inlierRatio: 0.98, residuals: residuals(1), applyFault: { code: "drift_unobservable", message: "22 features at 1 poses; at least 20 at 6 are needed." } },
   "Running, a pose skipped": { ...DONE, phase: "running", index: 16, grid: grid(15, [7]), samples: 602, poses: 14, residuals: residuals(15),
     lastFault: { code: "no_match", message: "The R fovea was not found in the wide view." } },
   "Measured": DONE,
   "Saved": { ...DONE, applied: true },
   "One zoom weak, one too far": { ...DONE, magnification: magnification([9.05, 9.71], [3.4e-3, 6e-4]) },
   "Measured with a known range": { ...DONE, index: 33, total: 33, knownRange: 4.2,
-    estimate: estimate([1.94, 0.88, -1.12, 2.35, 5.8, -3.9], [0.06, 0.14, 0.06, 0.06, 0.66, 0.66], []) },
+    estimate: estimate([1.94, 0.88, -1.12, 2.35, 5.8, -3.9], [0.06, 0.14, 0.06, 0.06, 0.66, 0.66], []), applies: [...DRIFT_PARAMETERS] },
+  "Rolls inconsistent, not applied": { ...DONE, applies: without("vergence", "rollL", "rollR"),
+    estimate: estimate([1.94, 0.41, -1.12, 2.35, 5.8, -3.9], [0.06, 9.8, 0.06, 0.06, 0.66, 0.66], ["vergence"], ["rollL", "rollR"]) },
+  "A roll inconsistent, blocks Apply": { ...DONE,
+    estimate: estimate([1.94, 0.41, -1.12, 2.35, 5.8, -3.9], [0.06, 9.8, 0.06, 0.06, 0.66, 0.66], ["vergence"], ["rollL"]),
+    applyFault: { code: "drift_inconsistent", message: "rollL differs between poses by 2.10 mrad; its sigma is 0.66 mrad." } },
   "Poses skipped": { ...DONE, grid: grid(25, [0, 4, 9]), poses: 22, lastFault: { code: "no_match", message: "The R fovea was not found in the wide view." } },
   "A roll not pinned": { ...DONE, samples: 212, estimate: estimate([1.94, 0.41, -1.12, 2.35, 5.8, -3.9], [0.11, 9.8, 0.12, 0.12, 1.9, 0.8], ["vergence", "rollL"]),
     applyFault: { code: "drift_unobservable", message: "Not pinned: rollL ± 1.90 mrad." } },

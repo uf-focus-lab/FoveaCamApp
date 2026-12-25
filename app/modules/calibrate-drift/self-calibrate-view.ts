@@ -42,7 +42,7 @@ export interface ParameterRow {
 const mrad = (v: number) => `${signed(v * 1e3, 2).trim()} mrad`;
 
 /** `disagree`: too few matches support the estimate, however narrow its sigmas. */
-export function parameterRows(estimate: SelfCalibration["estimate"], saved: EyeDrifts, disagree = false): ParameterRow[] {
+export function parameterRows({ estimate, applies }: Pick<SelfCalibration, "estimate" | "applies">, saved: EyeDrifts, disagree = false): ParameterRow[] {
   const now = parametersOf(saved);
   return DRIFT_PARAMETERS.map(name => {
     const [label, title] = NAMES[name], limit = MAX_CHANGE[name];
@@ -50,15 +50,16 @@ export function parameterRows(estimate: SelfCalibration["estimate"], saved: EyeD
     const row = { name, label, title: `${title} · saved ${mrad(now[name])} · bar ±${limit * 1e3} mrad`, saved: on(now[name]) };
     const e = estimate?.[name];
     if (!e) return { ...row, bar: null, value: "—", sigma: "—", status: "idle", statusTitle: "Not measured", kept: false };
-    const kept = name === "vergence" && e.verdict === "weak";
+    const kept = !applies.includes(name);
     const change = e.value - now[name], jump = !kept && Math.abs(change) > limit;
     return {
       ...row,
       bar: { value: on(e.value), low: on(e.value - e.sigma), high: on(e.value + e.sigma) },
       value: signed(e.value * 1e3, 2),
       sigma: `±${e.sigma < 0.01 ? (e.sigma * 1e3).toFixed(2) : ">9.99"}`,
-      status: kept ? "idle" : e.verdict === "weak" || disagree ? "warning" : jump ? "fault" : "ok",
-      statusTitle: kept ? "Weak · the saved value stays" : e.verdict === "weak" ? "Weak" : disagree ? "The matches disagree" : jump ? `Changes by ${mrad(change)}, too much to save` : "Pinned",
+      status: e.verdict === "inconsistent" ? "warning" : kept ? "idle" : e.verdict === "weak" || disagree ? "warning" : jump ? "fault" : "ok",
+      statusTitle: (e.verdict === "inconsistent" ? "Inconsistent, differs between poses by more than its sigma" : e.verdict === "weak" ? "Weak"
+        : disagree ? "The matches disagree" : jump ? `Changes by ${mrad(change)}, too much to save` : "Pinned") + (kept ? " · the saved value stays" : ""),
       kept,
     };
   });
@@ -97,6 +98,12 @@ export function magnificationRows(magnification: SelfCalibration["magnification"
   });
 }
 
+/** What Apply does, naming the rows it leaves as they are. */
+export function applyTitle(rows: readonly { label: string; kept: boolean }[]): string {
+  const kept = rows.filter(row => row.kept).map(row => row.label);
+  return `Save the measured drift and zoom${kept.length ? `, but not ${kept.join(", ")}` : ""}`;
+}
+
 /** Why Apply does nothing now; null = it works. */
 export function applyBlock({ phase, estimate, applyFault, applied }: SelfCalibration): string | null {
   if (phase !== "idle") return "A self-calibration is running";
@@ -124,6 +131,8 @@ export function stripStatus(state: SelfCalibration, refused: Fault | null, halte
   if (!estimate) return halted ? { state: "warning", title: "The mirror output is off", code: "halted" } : { state: "idle", title: "Not measured", code: "" };
   const skipped = grid?.points.filter(p => p.state === "skipped").length ?? 0;
   if (skipped) return { state: "warning", title: `${skipped} poses skipped`, code: lastFault?.code ?? "" };
+  const unsure = DRIFT_PARAMETERS.filter(name => estimate[name].verdict === "inconsistent").map(name => NAMES[name][0]);
+  if (unsure.length) return { state: "warning", title: `${unsure.join(", ")} differ between poses`, code: "inconsistent" };
   return { state: "ok", title: applied ? "Saved" : "Measured", code: "" };
 }
 

@@ -37,7 +37,8 @@ export interface MatchSample {
 /** `gaze` and `vergence` are the mean and the difference L − R of the pan offsets. */
 export const DRIFT_PARAMETERS = ["gaze", "vergence", "tiltL", "tiltR", "rollL", "rollR"] as const;
 export type DriftParameter = (typeof DRIFT_PARAMETERS)[number];
-export type Verdict = "pinned" | "weak";
+/** `inconsistent`: estimates from different poses differ by more than their sigma. The solver does not report it yet. */
+export type Verdict = "pinned" | "weak" | "inconsistent";
 
 export interface DriftNoise {
   /** One match in the wide view, tangent. */
