@@ -8,7 +8,7 @@ import { createRigPreview } from "@lib/rig-preview";
 import { solveAndJudge, toleranceOf, type RigEstimate, type RigSolution } from "@lib/rig-solve";
 import type { RigCoverageMap, RigReading } from "./contract";
 
-export type RigTerms = Pick<RigCapture, "half" | "scale" | "baselineMm" | "platform">;
+export type RigTerms = Pick<RigCapture, "half" | "scale" | "baselineMm" | "platform" | "fullStep">;
 export type SolverIn = { id: number } & ({ kind: "open"; terms: RigTerms } | { kind: "add"; pose: RigFrame[] } | { kind: "solve" });
 export type SolverOut = { id: number } & ({ value: unknown } | { error: { code: string; message: string } });
 

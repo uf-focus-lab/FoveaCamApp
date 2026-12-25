@@ -64,7 +64,7 @@ export const dotsOf = ({ dots: { ids, xy } }: TargetDetectorResult): Map<number,
   new Map(Array.from(ids, (id, i) => [id, { x: xy[2 * i]!, y: xy[2 * i + 1]! }]));
 
 /** The solver's record of a picture; the wide view thinned evenly over the lattice. */
-export function rigFrame(look: Look, layout: TargetLayout, at: Pick<RigFrame, "camera" | "placement" | "pose" | "visit" | "command" | "volts">): RigFrame {
+export function rigFrame(look: Look, layout: TargetLayout, at: Pick<RigFrame, "camera" | "placement" | "pose" | "visit" | "command" | "volts" | "byHand">): RigFrame {
   const every = at.camera === "C" ? Math.ceil(Math.sqrt(look.dots.size / WIDE_DOTS)) : 1;
   const kept = [...look.dots].filter(([id]) => (id % layout.columns) % every === 0 && Math.floor(id / layout.columns) % every === 0);
   const place = new Map(layout.dots.map(d => [d.id, d]));

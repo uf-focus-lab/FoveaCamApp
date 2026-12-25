@@ -94,7 +94,7 @@ class Frame:
     camera: str
     placement: int
     pose: int
-    command: np.ndarray            # pan, tilt
+    command: np.ndarray            # pan, tilt and, when the platform tells, roll
     points: np.ndarray             # mm on the target
     seen: np.ndarray               # px
     sigma: np.ndarray
@@ -110,6 +110,16 @@ class Capture:
     scale: str = "display"         # or board, baseline, assumed
     baseline_mm: float | None = None
     platform: bool = True
+    full_step: float | None = None # of the platform, rad; None when it does not tell
+
+    def step(self):
+        return max(self.full_step or 0, FULL_STEP)
+
+    def pose_sigma(self):
+        if not self.platform:
+            return FREE_POSE_SIGMA
+        angle = POSE_SIGMA[0] * self.step() / FULL_STEP
+        return POSE_SIGMA if self.full_step is None else np.concatenate([[angle] * 3, POSE_SIGMA[3:]])
 
 
 # ------------------------------------------------------------------ model
@@ -190,10 +200,10 @@ class Model:
         """The three turns of one pose: rotations, and what their derivatives need."""
         a, g = x[self.slices["axes"]], x[self.slices["gear"]]
         ep, dep = axis_of(1.0, a[0], a[1], [1, 0, 2]); et, det = axis_of(1.0, a[4], a[5], [0, 1, 2])
-        trig = [np.array([f for h in GEAR_HARMONICS for f in (math.sin(h * c), math.cos(h * c) - 1)]) for c in command]
+        trig = [np.array([f for h in GEAR_HARMONICS for f in (math.sin(h * c), math.cos(h * c) - 1)]) for c in command[:2]]
         pan, tilt = command[0] + trig[0] @ g[:4] + pose[0], command[1] + trig[1] @ g[4:] + pose[1]
         return {"ep": ep, "dep": dep, "et": et, "det": det, "qp": np.array([a[2], 0, a[3]]), "qt": np.array([0, a[6], a[7]]), "trig": trig,
-                "pan": pan, "tilt": tilt, "Rp": turn(ep, -pan), "Rt": turn(et, -tilt), "Rz": turn(Z_AXIS, -pose[2])}
+                "pan": pan, "tilt": tilt, "Rp": turn(ep, -pan), "Rt": turn(et, -tilt), "Rz": turn(Z_AXIS, -(pose[2] + (command[2] if len(command) > 2 else 0)))}
 
     def eye(self, x, e, volts, visit):
         """The folding rotation and the mirror normal, with derivatives in the
@@ -573,7 +583,7 @@ def first_poses(model, capture, x, poses, prior):
     for f in capture.frames:
         if f.camera == "C" and len(f.points) >= 4:
             best = central.get(f.placement)
-            if best is None or (np.linalg.norm(f.command), f.pose) < (np.linalg.norm(best.command), best.pose):
+            if best is None or (np.linalg.norm(f.command[:2]), f.pose) < (np.linalg.norm(best.command[:2]), best.pose):
                 central[f.placement] = f
     missing = [k for k in range(model.placements) if k not in central]
     if missing:
@@ -682,8 +692,8 @@ def solve(capture, previous=None, hold_out=True):
     alone = {p for p in order if list(placement_of.values()).count(placement_of[p]) == 1}
     held = {p for i, p in enumerate(order) if i % HOLDOUT == HOLDOUT // 2} - alone if hold_out and len(order) >= HOLDOUT else set()
     held_visits = spared_visits(capture, held) if hold_out else set()
-    fitted = Capture([f for f in capture.frames if f.pose not in held and f.visit not in held_visits], capture.half, capture.scale, capture.baseline_mm, capture.platform)
-    problem = Problem(model, fitted, prior, POSE_SIGMA if capture.platform else FREE_POSE_SIGMA)
+    fitted = Capture([f for f in capture.frames if f.pose not in held and f.visit not in held_visits], capture.half, capture.scale, capture.baseline_mm, capture.platform, capture.full_step)
+    problem = Problem(model, fitted, prior, capture.pose_sigma())
     poses, visits = problem.zero()
     first_poses(model, fitted, x, poses, prior)
     if previous is not None:
@@ -703,7 +713,7 @@ def solve(capture, previous=None, hold_out=True):
     used = np.concatenate([r[u] for r, u in zip(problem.residuals(x, poses, visits), problem.used)])
     holdout = predict_held(model, capture, held, held_visits, x, problem.pose_sigma)
     faults = [] if good else ["solve_diverged"]
-    slipped = [p for p in poses if capture.platform and np.max(np.abs(poses[p][:2])) > FULL_STEP / 2]
+    slipped = [p for p in poses if capture.platform and np.max(np.abs(poses[p][:2])) > capture.step() / 2]
     if not capture.platform:
         faults.append("no_platform")
     depths = [np.linalg.norm(x[model.slices[k]][3:]) for k in range(model.placements)]
@@ -1127,7 +1137,8 @@ def expanded(doc):
 
 
 def recorded(file, wide_dots=1000):
-    """A run's evidence as the capture its solver was given: docs/spec/application/calibrate-rig.md#evidence."""
+    """A run's evidence as the capture its solver was given, but for the poses after the platform's datum
+    changed, which this solver leaves out: docs/spec/application/calibrate-rig.md#evidence."""
     frames, run, target = {}, None, None
     with gzip.open(file, "rt") as lines:
         for line in map(json.loads, lines):
@@ -1135,7 +1146,7 @@ def recorded(file, wide_dots=1000):
                 run = line
             elif line["kind"] == "target":
                 target = line
-            elif line["kind"] == "pose" and not line["used"]:
+            elif line["kind"] == "pose" and (not line["used"] or line.get("byHand")):
                 frames.pop(line["pose"], None)
             elif line["kind"] == "picture" and line["role"] in ("wide", "visit"):
                 results = line["results"]
@@ -1150,7 +1161,7 @@ def recorded(file, wide_dots=1000):
                 sigma = np.median([np.median(r["sigma"]) for r in results]) / math.sqrt(len(results))
                 frames.setdefault(line["pose"], []).append(Frame(line["camera"], line["placement"], line["pose"], np.array(line["command"]), points, seen, np.full(len(ids), sigma),
                                                                  None if line["volts"] is None else np.array(line["volts"]), line["visit"], target["dot"] * spec["pitchMm"] / 2))
-    return Capture([f for pose in frames.values() if len(pose) > 1 for f in pose], tuple(size * spec["pitchMm"] / 2), spec["scale"], run["baselineMm"], run["platform"])
+    return Capture([f for pose in frames.values() if len(pose) > 1 for f in pose], tuple(size * spec["pitchMm"] / 2), spec["scale"], run["baselineMm"], run["platform"], run.get("fullStep"))
 
 
 def rerun(file):

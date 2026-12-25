@@ -11,7 +11,7 @@
 import { cholesky, Definite, forward, backward, median, smallestSingularVector } from "./dense.js";
 import {
   add, apply, at, AXES, column, columnsOf, cross, dot, EYE_AT, EYES, GEAR, mul, platformAt, POSE, projection, rotation, rotationVector, scale, sub,
-  T_AT, targetAt, TARGETS_AT, transpose, V_UNIT, VISIT, WARP_AT, type Mat3, type Projection, type RigFrame, type Vec3,
+  T_AT, targetAt, TARGETS_AT, transpose, V_UNIT, VISIT, WARP_AT, FULL_STEP, type Mat3, type Projection, type RigCapture, type RigFrame, type Vec3,
 } from "./rig-model.js";
 
 const { abs, max, min, sqrt, hypot, cos, PI } = Math;
@@ -28,6 +28,22 @@ export const GAIN = (V_UNIT * 1e-3) / 2;
 const INCIDENCE = 31 * (PI / 180);
 export const POSE_SIGMA = [0.3e-3, 0.3e-3, 0.05e-3, 0.05, 0.05, 0.05];
 export const FREE_POSE_SIGMA = [1, 1, 1, 1e3, 1e3, 1e3];
+type Carrier = Pick<RigCapture, "platform" | "fullStep">;
+/** The larger of the platform's own full motor step and `FULL_STEP`: play stays, however fine the step. */
+export const stepOf = ({ fullStep = 0 }: Pick<RigCapture, "fullStep">) => max(fullStep, FULL_STEP);
+/** A platform's angles are a prior: known to the same part of a full step as `POSE_SIGMA`; its three motors share the roll as well. */
+export function poseSigmaOf({ platform, fullStep }: Carrier): readonly number[] {
+  if (!platform) return FREE_POSE_SIGMA;
+  if (fullStep === undefined) return POSE_SIGMA;
+  const angle = (POSE_SIGMA[0]! * stepOf({ fullStep })) / FULL_STEP;
+  return [angle, angle, angle, ...POSE_SIGMA.slice(3)];
+}
+/** Placements that no pose with platform angles saw. */
+export function looseOf(frames: readonly RigFrame[]): Set<number> {
+  const loose = new Set(frames.filter(f => f.byHand).map(f => f.placement));
+  for (const f of frames) if (!f.byHand) loose.delete(f.placement);
+  return loose;
+}
 /** 0.02 mrad of gaze, as mirror tilt: measured on the rig. */
 export const VISIT_SIGMA = [0.01e-3, 0.01e-3 / cos(INCIDENCE)];
 
@@ -55,9 +71,10 @@ function drawings(placements: number): Prior {
 }
 
 
-/** The prior of a capture; without a platform its axes and the target are frozen, for the poses are free. */
-export function priorOf(placements: number, platform: boolean): Prior {
+/** The prior of a capture; without a platform its axes and the target are frozen, for the poses are free. So is the target of a `loose` placement. */
+export function priorOf(placements: number, platform: boolean, loose: Iterable<number> = []): Prior {
   const prior = drawings(placements);
+  for (const k of loose) prior.sigma.fill(0, targetAt(k), targetAt(k) + 6);
   if (!platform) {
     for (const n of [...AXES, ...GEAR]) prior.sigma[at(n)] = 0;
     prior.sigma.fill(0, TARGETS_AT);
@@ -73,6 +90,7 @@ interface Block {
   pose: number;
   visits: number[];
   frames: number[];
+  byHand: boolean;
 }
 export interface State {
   x: Float64Array;
@@ -124,7 +142,7 @@ export class Problem {
 
   constructor(readonly half: readonly [number, number], readonly frames: RigFrame[], readonly prior: Prior, readonly poseSigma: readonly number[]) {
     this.used = frames.map(f => new Uint8Array(f.dots.length / 4).fill(1));
-    const poses = new Map<number, Set<number>>();
+    const poses = new Map<number, Set<number>>(), byHand = new Set(frames.filter(f => f.byHand).map(f => f.pose));
     for (const f of frames) {
       if (!poses.has(f.pose)) poses.set(f.pose, new Set());
       if (f.visit >= 0) poses.get(f.pose)!.add(f.visit);
@@ -132,7 +150,7 @@ export class Problem {
     const index = new Map<number, number>();
     for (const [pose, visits] of [...poses].sort(([a], [b]) => a - b)) {
       index.set(pose, this.blocks.length);
-      this.blocks.push({ pose, visits: [...visits].sort((a, b) => a - b), frames: [] });
+      this.blocks.push({ pose, visits: [...visits].sort((a, b) => a - b), frames: [], byHand: byHand.has(pose) });
     }
     frames.forEach((f, i) => {
       const b = index.get(f.pose)!;
@@ -158,7 +176,7 @@ export class Problem {
     });
   }
 
-  private ownSigma = (k: number) => (k < POSE ? this.poseSigma[k]! : VISIT_SIGMA[(k - POSE) % VISIT]!);
+  private ownSigma = (k: number, block: number) => (k < POSE ? (this.blocks[block]!.byHand ? FREE_POSE_SIGMA : this.poseSigma)[k]! : VISIT_SIGMA[(k - POSE) % VISIT]!);
 
   cost(state: State, { free, huber = HUBER, cameras = "CLR" }: FitOptions): number {
     let total = 0;
@@ -168,7 +186,7 @@ export class Problem {
       const used = this.used[i]!, r = this.residuals(state, i);
       for (let n = 0; n < r.length; n++) if (used[n]) total += huberCost(r[n]!, huber);
     });
-    for (const own of state.own) own.forEach((v, k) => { total += huberCost(abs(v) / this.ownSigma(k), HUBER); });
+    state.own.forEach((own, b) => own.forEach((v, k) => { total += huberCost(abs(v) / this.ownSigma(k, b), HUBER); }));
     return total;
   }
 
@@ -241,7 +259,7 @@ export class Problem {
     poses.forEach((p, b) => {
       const own = state.own[b]!, crossed = new Float64Array(p.size * n);
       for (let k = 0; k < p.size; k++) {
-        const s = this.ownSigma(k), w = huberWeight(abs(own[k]!) / s, HUBER) / s ** 2;
+        const s = this.ownSigma(k, b), w = huberWeight(abs(own[k]!) / s, HUBER) / s ** 2;
         p.H[k * p.size + k]! += w; p.g[k]! -= w * own[k]!;
         index.forEach((i, a) => { crossed[k * n + a] = p.cross[k * S + i]!; });
       }
@@ -399,12 +417,13 @@ export function handHeld(f: RigFrame, x: Float64Array): number[] {
   return [Math.atan2(M[6]!, M[8]!), Math.asin(max(-1, min(1, -M[7]!))), Math.atan2(M[1]!, M[4]!), ...sub(apply(M, [x[p + 3]!, x[p + 4]!, x[p + 5]!]), t)];
 }
 
-/** The most central wide frame of a placement. */
+/** The most central wide frame of a placement, of those with platform angles when there are any. */
 export function centralFrame(frames: readonly RigFrame[], placement: number): RigFrame | undefined {
   let best: RigFrame | undefined;
   for (const f of frames) {
-    if (f.camera !== "C" || f.placement !== placement || f.dots.length < 16) continue;
-    const closer = best && hypot(...f.command) - hypot(...best.command);
+    if (f.camera !== "C" || f.placement !== placement || f.dots.length < 16 || (f.byHand && best && !best.byHand)) continue;
+    if (best?.byHand && !f.byHand) best = undefined;
+    const [pan, tilt] = f.command, closer = best && hypot(pan, tilt) - hypot(best.command[0], best.command[1]);
     if (closer === undefined || closer < 0 || (closer === 0 && f.pose < best!.pose)) best = f;
   }
   return best;

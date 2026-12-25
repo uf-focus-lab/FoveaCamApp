@@ -62,7 +62,7 @@ const PLATFORM: RigPlatform = { state: "ready", name: "PTZ stage", reason: "" };
 const FULL = CANVAS["Target shown"]!, READY = CANVAS["Connected, calibrated"]!, UNCALIBRATED = CANVAS["Target, baseline scale"]!;
 const evidence = { path: "/Users/operator/Pictures/FoveaCam/2026-12-25/calibrate-rig-101530/detections.jsonl", bytes: 18_400_000 };
 const CAPTURING: RigRun = {
-  ...NO_RUN, phase: "capturing", platform: true, placement: { index: 2, of: 3 }, pose: { index: 18, of: 50 }, visit: { index: 3, of: 5 },
+  ...NO_RUN, phase: "capturing", platform: true, platformId: "2e8a:000a/PTZ", placement: { index: 2, of: 3 }, pose: { index: 18, of: 50 }, visit: { index: 3, of: 5 },
   dots: { C: 204, L: 20, R: 19 }, targetDots: 209, scale: "display", exposureUs: { C: 16_667, L: 33_333, R: 33_333 }, bloomPx: { C: 0.04, L: 0.31, R: 0.28 },
   preview: reading(2.6, { "wide.k2": 7, "L.d": 9, "R.d": 11, "lever.z": 16, "target2.distance": 1e3 }), coverage: coverage(28), evidence: { ...evidence, bytes: 9_700_000 },
 };
@@ -94,7 +94,7 @@ const wrote = (saved: Partial<RigSaved> = {}) => ({ canvas: READY, run: DONE, ap
 const state = (more: Partial<RigState>): RigState =>
   ({ blocked: null, halted: false, platform: PLATFORM, run: NO_RUN, seen: NONE_SEEN, apply: null, saved: null, canvas: FULL, pendingWrites: 0, refused: null, ...more });
 const covered: CanvasStatus = { ...CANVAS["Covered by the page's controls"]!.canvas };
-const ALONE: RigRun = { ...CAPTURING, platform: false, placement: { index: 2, of: 6 }, pose: { index: 1, of: 1 }, visit: { index: 11, of: 25 }, scale: "baseline", warnings: ["uncalibrated"],
+const ALONE: RigRun = { ...CAPTURING, platform: false, platformId: null, placement: { index: 2, of: 6 }, pose: { index: 1, of: 1 }, visit: { index: 11, of: 25 }, scale: "baseline", warnings: ["uncalibrated"],
   preview: reading(5, { "wide.cx": 14, "wide.cy": 14 }, { without: RIG_ONLY }), coverage: coverage(2) };
 const UNSURE = { "wide.k2": 6, "R.d": 3.4, "R.z": 3.1, "L.f": 5, "lever.z": 22 };
 
@@ -153,6 +153,11 @@ export const STATES: Record<string, RigState> = {
   "Result, slightly worse": state({ canvas: READY, run: DONE, apply: applied({ changes: applied().changes.map(c => (c.name === "L.pointing" ? { ...c, from: 0.00006, to: 0.00015 } : c)) }) }),
   "Saved, newer on the controller": state(wrote({ controller: "local", refusal: { code: "newer_on_controller", message: "The controller holds a calibration from elsewhere, newer than the one that waits here." } })),
   "Apply refused": state({ canvas: READY, run: DONE, apply: applied({ fault: { code: "baseline_changed", message: "The stored baseline changed after the run began." } }), refused: { code: "baseline_changed", message: "The stored baseline changed after the run began." } }),
+  "Capturing, datum changed": state({ run: { ...CAPTURING, platformNotes: ["datum_changed"] }, seen: SEEN }),
+  "Capturing, platform unidentified": state({ run: { ...CAPTURING, platformId: null, platformNotes: ["unidentified"] }, seen: SEEN }),
+  "Capturing, snap unsupported": state({ run: { ...CAPTURING, platformId: null, platformNotes: ["snap_unsupported", "unidentified"] }, seen: SEEN }),
+  "Ended early, another platform": state({ canvas: READY, run: { ...PARTIAL_RUN, result: { ...PARTIAL_RUN.result!, ended: { code: "platform_changed", message: "platform was 2e8a:000a/PTZ and is now 2e8a:000a/Arm." } } }, apply: applied({ held: ["wide.f", "L.z", "L.f", "L.d", "R.z", "R.f", "R.d"] }) }),
+  "Result, datum changed": state({ canvas: READY, run: { ...DONE, platformNotes: ["datum_changed", "snap_unsupported"] }, apply: applied() }),
 };
 
 /** The motion status the session publishes for a state. */

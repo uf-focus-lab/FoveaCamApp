@@ -19,14 +19,18 @@ export const FRAME_SIZE = [1440, 1080] as const;
 export const CENTER = [720, 540] as const;
 
 /** The dots one camera saw at one pose; a board mounted apart is a placement and a frame of its own. */
+export type PlatformTurn = readonly [pan: number, tilt: number, roll?: number];
+
 export interface RigFrame {
   camera: Camera;
   placement: number;
   pose: number;
   /** Mirror visit, shared by nothing else; -1 for the wide camera. */
   visit: number;
-  /** Platform pan and tilt as commanded, rad. */
-  command: readonly [number, number];
+  /** Where the platform says it stands: pan, tilt and, when it tells, roll, rad. */
+  command: PlatformTurn;
+  /** The platform's angles count for nothing here, as when a hand moved the display; `command` is then 0. */
+  byHand?: boolean;
   /** Settled mirror voltage; null for the wide camera. */
   volts: readonly [number, number] | null;
   /** Of a dot, mm; 0 for a marker corner. */
@@ -46,6 +50,8 @@ export interface RigCapture {
   scale: ScaleSource;
   baselineMm: number | null;
   platform: boolean;
+  /** One full motor step of the platform, rad; undefined when it does not tell. */
+  fullStep?: number;
   frames: RigFrame[];
 }
 
@@ -150,12 +156,12 @@ export const tiltFoot = (x: ArrayLike<number>): Vec3 => [0, x[AXES_AT + 6]!, x[A
 const gearTerms = (angle: number) => GEAR_HARMONICS.flatMap(h => [sin(h * angle), cos(h * angle) - 1]);
 
 /** The turns of one pose. Its six numbers: pan, tilt, roll, play x y z. */
-export function platformAt(x: ArrayLike<number>, command: readonly [number, number], pose: ArrayLike<number>) {
+export function platformAt(x: ArrayLike<number>, command: PlatformTurn, pose: ArrayLike<number>) {
   const ep = panAxis(x), et = tiltAxis(x), terms = [gearTerms(command[0]), gearTerms(command[1])] as const;
   const gear = (a: 0 | 1) => terms[a].reduce((sum, t, i) => sum + t * x[GEAR_AT + 4 * a + i]!, 0);
   const pan = command[0] + gear(0) + pose[0]!, tilt = command[1] + gear(1) + pose[1]!;
   return { ep, et, terms, pan, tilt, qp: panFoot(x), qt: tiltFoot(x),
-    Rp: turn(ep.e, -pan), Rt: turn(et.e, -tilt), Rz: turn(Z_AXIS, -pose[2]!) };
+    Rp: turn(ep.e, -pan), Rt: turn(et.e, -tilt), Rz: turn(Z_AXIS, -((command[2] ?? 0) + pose[2]!)) };
 }
 
 /** The nine terms of T at a voltage. */

@@ -56,12 +56,19 @@ export type RigRunResult = {
 /** `waiting`: for the operator to move the display and call `nextPlacement`. */
 export type RigPhase = "idle" | "showing" | "capturing" | "waiting" | "solving";
 
+/** `datum_changed`: homed or zeroed while the run went on, so its angles count for nothing from there on.
+ *  `snap_unsupported`: poses are not on whole full steps. `unidentified`: it has no `id`. */
+export type PlatformNote = "datum_changed" | "snap_unsupported" | "unidentified";
+
 export type RigRun = {
   phase: RigPhase;
   /** The mirror output is off; the run goes on once it is back. */
   halted: boolean;
   /** Null before a run. Without one, what depends on it stays unobservable. */
   platform: boolean | null;
+  /** What the platform calls itself; null for none, or for one that is not identified. */
+  platformId: string | null;
+  platformNotes: PlatformNote[];
   placement: Progress;
   pose: Progress;
   visit: Progress;
@@ -92,7 +99,7 @@ export type RigRun = {
 };
 
 export const NO_RUN: RigRun = Object.freeze({
-  phase: "idle", halted: false, platform: null,
+  phase: "idle", halted: false, platform: null, platformId: null, platformNotes: [],
   placement: { index: 0, of: 0 }, pose: { index: 0, of: 0 }, visit: { index: 0, of: 0 }, next: null, repeat: false,
   dots: { C: null, L: null, R: null }, targetDots: null, scale: null, exposureUs: { C: null, L: null, R: null }, bloomPx: { C: null, L: null, R: null },
   preview: null, coverage: null, faults: {}, lastFault: null, warnings: [], result: null, evidence: null,

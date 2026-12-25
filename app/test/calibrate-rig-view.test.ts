@@ -28,6 +28,7 @@ describe("the calibration run's window", () => {
     ["Halted", ["fault", "Switch mirror output on", "halted"]],
     ["Display covered", ["fault", "Uncover the display", "display_covered"]],
     ["Ended early, platform fault", ["fault", "Ended: fix the platform", "motor_stalled"]],
+    ["Ended early, another platform", ["fault", "Ended: start again", "platform_changed"]],
     ["Solving", ["pending", "Solving", ""]],
     ["Result, held", ["warning", "Held 4 · Start again", "not_pinned"]],
     ["Result, all pinned", ["decide", "Check, then Apply", ""]],
@@ -67,6 +68,18 @@ describe("the calibration run's window", () => {
   it("names a run without a platform", () => {
     const { platform, run } = STATES["Capturing without a platform"]!;
     expect(platformOf(platform, run)).toMatchObject({ state: "idle", label: "no platform" });
+  });
+
+  it.each([
+    ["Capturing", "ok", "2e8a:000a/PTZ", ""],
+    ["Capturing, datum changed", "warning", "2e8a:000a/PTZ", "datum_changed"],
+    ["Capturing, platform unidentified", "ok", "PTZ stage", "unidentified"],
+    ["Capturing, snap unsupported", "ok", "PTZ stage", "snap_unsupported"],
+    ["Result, datum changed", "warning", "2e8a:000a/PTZ", "datum_changed"],
+  ])("names the platform of %s", (name, state, label, code) => {
+    const { platform, run } = STATES[name]!;
+    expect(platformOf(platform, run)).toMatchObject({ state, label, code });
+    for (const note of run.platformNotes) expect(platformOf(platform, run).title).toContain(`${note}: `);
   });
 
   it("keeps every quantity and every saved number in its row, measured or not", () => {

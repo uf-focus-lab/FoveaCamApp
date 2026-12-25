@@ -13,7 +13,7 @@ import type { Point2d } from "core/Geometry";
 import type { TargetDetectorResult } from "core/Vision";
 import { ConnectorError, connectorError, type SessionConnectors } from "@lib/connector/types";
 import { EYES, type Eye } from "@lib/eyes";
-import type { PlatformAngles, PlatformReport } from "@lib/platform";
+import type { PlatformAngles } from "@lib/platform";
 import type { RigCapture, RigFrame } from "@lib/rig-model";
 import type { RigSolution } from "@lib/rig-solve";
 import { PANEL_DELAY_MS, TARGET_CLEAR, TARGET_DESCRIBE, TARGET_SHOW, wideFrameFault, type ShownTarget, type TargetState } from "@lib/target-display";
@@ -21,6 +21,7 @@ import { layoutTarget, type TargetLayout } from "@lib/target-pattern";
 import type { CommandContext } from "@orchestrator/runtime";
 import { findPlatform, type PlatformLink } from "@orchestrator/platform-link";
 import { aimAt, ownAngle, panelPose, repeats, type Aim, type EyeSteering, type Panel } from "./aim";
+import { createCarrier, RunFault, type Carrier, type Stand } from "./carrier";
 import { capturePlan, DEFAULT_PLACEMENTS, leadIn, VISIT_POINTS, type PlacementPlan } from "./capture-plan";
 import { MAX_PLACEMENTS, NO_RUN, type RigCoverageMap, type RigFault, type RigReading, type RigRun, type RigRunResult, type Role } from "./contract";
 import { averaged, dotsOf, nextExposure, REFRESH_US, RESULTS, rigFrame, shiftBetween, type Exposure, type Look } from "./looks";
@@ -42,7 +43,6 @@ const HALT_POLL_MS = 100;
 const HOME: PlatformAngles = { pan: 0, tilt: 0 };
 const NO_ERROR: Point2d = { x: 0, y: 0 };
 const ROLES = ["C", "L", "R"] as const;
-const RAD = Math.PI / 180;
 
 /** The three cameras and the two mirrors, held for one run. */
 export interface CaptureRig {
@@ -88,7 +88,7 @@ export interface CaptureSequenceDeps {
   /** Why no run can start, or null. */
   blocked(): RigFault | null;
   open(): Promise<CaptureRig>;
-  solver(rig: Pick<RigCapture, "half" | "scale" | "baselineMm" | "platform">): RigSolver;
+  solver(rig: Pick<RigCapture, "half" | "scale" | "baselineMm" | "platform" | "fullStep">): RigSolver;
   evidence(): Promise<EvidenceLog>;
   publish(run: RigRun): void;
   /** The dots of a picture as x, y, x, y …; none once the camera looks elsewhere. */
@@ -102,8 +102,6 @@ export interface CaptureOptions {
   side?: number;
 }
 
-/** Ends the run: the platform, the mirrors or the operator. */
-class RunFault extends ConnectorError {}
 /** Voids the picture; shown again once, then it ends the placement. */
 class DisplayFault extends ConnectorError {}
 // Anything else leaves out one visit or one pose.
@@ -176,13 +174,16 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
     try {
       rig = await deps.open();
       log = await deps.evidence();
-      write({ kind: "run", baselineMm: rig.baselineMm, platform: !!platform });
+      const first = platform && await platform.describe(signal).catch(error => { if (signal.aborted) throw error; count(connectorError(error)); return null; });
+      const carrier = platform && createCarrier(platform, first, ms => deps.sleep(ms, signal)), fullStep = carrier?.fullStep;
+      report({ platformId: carrier?.id ?? null, platformNotes: carrier?.notes ?? [] });
+      write({ kind: "run", baselineMm: rig.baselineMm, platform: !!platform, ...(fullStep && { fullStep }), ...(first && { accessory: first }) });
       const plan = capturePlan({ platform: !!platform, limits: platform && await platformStep(platform, () => platform.limits(signal), signal),
         placements: state.placement.of, side: options.side });
-      const capture = createPlacement({ rig, platform, signal, write, captured, take(shown, frames) {
+      const capture = createPlacement({ rig, platform, carrier, signal, write, captured, take(shown, frames) {
         const { half, scale } = shown;
         if (!here.solver) report({ scale });
-        const solver = here.solver ??= deps.solver({ half, scale, baselineMm: rig!.baselineMm, platform: !!platform });
+        const solver = here.solver ??= deps.solver({ half, scale, baselineMm: rig!.baselineMm, platform: !!platform, fullStep });
         previews = previews.then(() => solver.add(frames)).then(got => got && report({ preview: got.reading, coverage: got.coverage }))
           .catch(error => count(connectorError(error)));
       } });
@@ -241,9 +242,10 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
   }
 
   /** Captures placements; false when one ended before its first pose. */
-  function createPlacement({ rig, platform, signal, write, captured, take }: {
+  function createPlacement({ rig, platform, carrier, signal, write, captured, take }: {
     rig: CaptureRig;
     platform: PlatformLink | null;
+    carrier: Carrier | null;
     signal: AbortSignal;
     write(line: object): void;
     captured: { placements: number; poses: number; visits: number };
@@ -351,7 +353,7 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
       }
     }
 
-    function record(camera: Role, taken: Look, role: "wide" | "visit" | "half" | "after", at: { command: [number, number]; visit: number; volts: [number, number] | null }) {
+    function record(camera: Role, taken: Look, role: "wide" | "visit" | "half" | "after", at: { command: RigFrame["command"]; visit: number; volts: [number, number] | null }) {
       write({ kind: "picture", role, camera, placement: captured.placements, pose, ...at, exposure: exposures[camera],
         results: taken.results.map(r => ({ ns: String(r.exposureMidpoint), revision: r.revision, middle: r.middle && [round(r.middle.u, 2), round(r.middle.v, 2)], ids: [...r.dots.ids],
           xy: Array.from(r.dots.xy, v => round(v, 4)), sigma: Array.from(r.dots.sigma, v => round(v, 4)), peak: Array.from(r.dots.peak, v => round(v, 3)) })) });
@@ -372,23 +374,24 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
       }
     }
 
-    async function carry(to: PlatformAngles): Promise<void> {
-      if (!platform) return;
+    async function carry(to: PlatformAngles, how: "moveTo" | "poseAt" = "moveTo") {
+      if (!platform || !carrier) return null;
       for (const role of ROLES) deps.seen?.(role, []);
-      await whileOn(() => platformStep(platform, () => platform.moveTo(to, signal), signal));
+      return await whileOn(() => platformStep(platform, async () => (await carrier[how](to, signal)) ?? null, signal));
     }
 
-    /** Carries the rig to a pose from the side every pose is reached from. */
-    async function reach(to: PlatformAngles, from: PlatformAngles | undefined): Promise<PlatformReport | null> {
-      if (!platform) return null;
+    /** Carries the rig to a pose from the side every pose is reached from; null when nobody can say where it stands. */
+    async function reach(to: PlatformAngles, from: PlatformAngles | undefined): Promise<Stand | null> {
+      if (!carrier) return { command: [0, 0], byHand: false, report: null, reached: null };
       if (from?.tilt !== to.tilt || from.pan >= to.pan) await carry(leadIn(to));
-      await carry(to);
+      const reached = await carry(to, "poseAt");
       try {
-        return await platform.describe(signal);
+        return await carrier.stand(to, reached, signal, count);
       } catch (error) {
-        if (signal.aborted) throw error;
-        count(connectorError(error));
+        skippable(error);
         return null;
+      } finally {
+        if (carrier.notes.length !== state.platformNotes.length) report({ platformId: carrier.id, platformNotes: carrier.notes });
       }
     }
 
@@ -473,13 +476,11 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
       error[eye] = { x: own.x - said.x, y: own.y - said.y };
     }
 
-    async function capturePose(asked: PlatformAngles, stands: PlatformReport | null, bloom: boolean): Promise<boolean> {
-      // Where the motor steps put it, when it tells.
-      const { pan, tilt } = { ...asked, ...(Number.isFinite(stands?.pan) && Number.isFinite(stands?.tilt) && { pan: stands!.pan!, tilt: stands!.tilt! }) };
-      const command: [number, number] = [pan * RAD, tilt * RAD], own = { command, visit: -1, volts: null };
+    async function capturePose(asked: PlatformAngles, { command, byHand, report: accessory, reached }: Stand, bloom: boolean): Promise<boolean> {
+      const own = { command, visit: -1, volts: null };
       const frames: RigFrame[] = [];
       const add = (camera: Role, taken: Look, at: { visit: number; volts: [number, number] | null }) => {
-        frames.push(rigFrame(taken, layout, { camera, placement: captured.placements, pose, command, ...at }));
+        frames.push(rigFrame(taken, layout, { camera, placement: captured.placements, pose, command, ...(byHand && { byHand }), ...at }));
         record(camera, taken, camera === "C" ? "wide" : "visit", { command, ...at });
       };
       let used: RigFault | null = null;
@@ -516,7 +517,7 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
       } finally {
         // A pose cut short keeps what it has.
         const complete = frames.length > 1;
-        write({ kind: "pose", pose, used: complete, fault: used, asked, platform: stands });
+        write({ kind: "pose", pose, used: complete, fault: used, asked, platform: accessory, ...(reached && { reached }), ...(byHand && { byHand }) });
         if (complete) {
           take({ half: halfPanel(), scale: shown.spec.scale }, frames);
           captured.poses++;
@@ -602,7 +603,8 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
         report({ phase: "capturing" });
         for (const [i, at] of plan.poses.entries()) {
           report({ pose: { index: i + 1, of: plan.poses.length } });
-          await capturePose(at, await reach(at, plan.poses[i - 1]), plan.bloom.includes(i));
+          const stand = await reach(at, plan.poses[i - 1]);
+          if (stand) await capturePose(at, stand, plan.bloom.includes(i));
         }
         // Level again, so that the operator sees where the rig looks.
         await carry(HOME);

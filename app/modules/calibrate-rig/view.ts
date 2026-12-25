@@ -9,7 +9,7 @@ import type { CanvasStatus } from "@lib/telecanvas";
 import { primaryViewer } from "@lib/telecanvas-peer";
 import { displayRow, panelRow, type Shown } from "@src/components/telecanvas/canvas-readout";
 import type { Status } from "@src/ui/status";
-import type { RigApply, RigChange, RigFault, RigSaved, RigPlatform, RigQuantity, RigRun, RigVerdictName, Role } from "./contract";
+import type { PlatformNote, RigApply, RigChange, RigFault, RigSaved, RigPlatform, RigQuantity, RigRun, RigVerdictName, Role } from "./contract";
 
 // ---- quantities -------------------------------------------------------------
 
@@ -275,11 +275,20 @@ export function checkOf({ result }: RigRun): Fact {
     title: `${poses || "No"} poses and ${visits || "no"} mirror visits the solve did not see, predicted from it: foveae and wide camera\nToo much above ${CHECK_LIMIT.foveaMrad} mrad or ${CHECK_LIMIT.widePx} px` };
 }
 
+const NOTES: Record<PlatformNote, string> = {
+  datum_changed: "Homed or zeroed during the run: from there on its angles count for nothing",
+  snap_unsupported: "Does not move to whole full motor steps",
+  unidentified: "Has no id of its own",
+};
 export function platformOf(platform: RigPlatform, run: RigRun): Doing {
   const none: Doing = { state: "idle", label: "no platform", code: "", title: "Runs without a platform: you move the display, and what depends on the pan and tilt axes stays unobservable" };
   if (run.phase !== "idle" && run.platform === false) return none;
   if (platform.state === "absent") return none;
-  if (platform.state === "ready") return { state: "ok", label: platform.name, code: "", title: "Carries the rig" };
+  if (platform.state === "ready") {
+    const { platformId, platformNotes } = run, code = platformNotes[0] ?? "";
+    return { state: code === "datum_changed" ? "warning" : "ok", label: platformId ?? platform.name, code,
+      title: ["Carries the rig", ...(platformId ? [`${platform.name}: ${platformId}`] : []), ...platformNotes.map(n => `${n}: ${NOTES[n]}`)].join("\n") };
+  }
   return { state: "fault", label: platform.name || "platforms", code: platform.state === "ambiguous" ? "ambiguous_platform" : platform.reason, title: [platform.name, platform.reason].filter(Boolean).join("\n") };
 }
 

@@ -34,12 +34,29 @@ idle ─ start ─> showing ──> capturing ──> waiting ─ nextPlacement 
 - **Rest.** The wide camera starts once its dots move less than 0.05 px from frame to frame, and looks again after the visits: a pose that moved more is left out as `rig_moving`.
 - **Display.** Each picture ends with `target.describe`; a covered or changed display, or a wide frame of another revision, voids the picture, the target is drawn again and the picture is taken again once; a second fault ends the placement.
 - **Detector.** Any other fault, and any fault of a fovea frame, leaves out that eye's visit, or the pose when the wide camera has it.
-- **Reported pose.** After each move the platform's `describe` is stored with the pose, and the pan and tilt in it, where the motor steps really put the platform, are what the solver is given; a platform without them is taken at its word.
-- **Platform.** Any fault of a platform move ends the capture with that fault's code.
+- **Platform.** Any fault of a platform move ends the capture with that fault's code; [the rest](#platform) is about what it says of itself.
 - **Output off.** Nothing is sent, to the mirrors or the platform, until the output is back; a visit it interrupted is done again.
 - **End.** However the capture ends, what it has is solved; `result.ended` names why it ended early, `stopped` for the operator and for a caller that leaves. A pose cut short keeps its pictures.
 - **Again.** A placement that ended before its first pose does not count, and `nextPlacement` tries it again; `run.repeat` says so.
 - **Warnings** of the display (`display_scaled` and the others) are passed on and stop nothing.
+
+## Platform {#platform}
+
+Sources: `app/modules/calibrate-rig/carrier.ts`, `app/orchestrator/platform-link.ts`
+
+- **Prior.** Platform angles are a prior, never a measurement: they seed the solve and its tolerance comes from what the platform reports.
+  - The solver is given the pose the platform reached: the answer of `moveTo` with `snap: "full"` (pan, tilt, and roll from its zero), else pan and tilt of the `describe` after the move, else the angles asked for.
+  - Sigma of pan, tilt and roll is `0.3 mrad × max(1, S / 5.24 mrad)`, where `S = 2π × microsteps / perRev` of the crank with the largest full step and 5.24 mrad is the full step of a 6:1 motor. It is 6 % of a full step, a crank's step being taken for the same turn of the platform, and never less than 0.3 mrad, for play does not shrink with the step. A pose off by more than `max(S, 5.24 mrad) / 2` is a `platform_slip`.
+  - A platform that tells no steps keeps 0.3 mrad for pan and tilt and 0.05 mrad for roll.
+- **Snap.** A snapped pose is one of a stable discrete set for as long as the datum is unchanged, not a guaranteed detent: the driver's electrical phase is not read. A platform without `steps`, or one that answers `unsupported` or `invalid_args`, is moved as before and noted as `snap_unsupported`; a full step out of its range is one plain move.
+- **Datum.** Poses of one run are comparable only under one datum. `describe.datum` is read as the run starts and with every pose; once its `count` or `at` differs from that of the first pose, the angles of every later pose count for nothing, as if a hand had placed the display, and `datum_changed` says so. Those poses still pin the lens and the eyes; the axes and the lever come from the poses before.
+- **Unknown datum.** A platform that has a datum and does not answer `describe` leaves that pose out, by the fault's code.
+- **Identity.** `describe.id` is recorded with the run and shown; another id during the run is another platform and ends the capture with `platform_changed`. No id is allowed and noted as `unidentified`: such a platform cannot be told from another.
+- **Standstill.** A picture is taken only after the move has answered, which a platform does at standstill. `superseded` is no fault: the move is sent again until it is the one that ends. A run that ends waits up to 10 s for the answer of `stop`.
+- **Range.** The range of the poses comes from `limits`. ±12° and ±8.4° are where the mirrors still reach the display, not the platform's.
+- **None.** Nothing here is needed: without a platform, or with one that tells none of this, a run is what it was.
+
+`run.platformId` and `run.platformNotes` hold the id and the three notes.
 
 ## Plan {#plan}
 
@@ -78,7 +95,7 @@ The volts of a visit are the modelled ones at the middle of its exposures.
 | `target_changed`, `display_covered`, `wrong_revision` and `revision_mixed` of a wide frame, and every fault of `target.show` | the picture; the second time, the placement |
 | `wrong_revision` and `revision_mixed` of a fovea frame, `no_target`, `too_few_dots`, `identity_conflict`, `overexposed`, `off_aim`, `refused`, `timeout`, `no_pose`, `no_frames` | a visit; a pose when the wide camera has it |
 | `no_corner_marker`, `rig_moving` | the pose |
-| `display_changed`, `not_ready`, `peer_gone`, the platform's own | the rest of the capture |
+| `display_changed`, `not_ready`, `peer_gone`, `platform_changed`, the platform's own | the rest of the capture |
 | `evidence_lost`, `not_restored` | nothing |
 
 ## Solve {#solve}
@@ -104,15 +121,15 @@ The counts leave out what needs a platform. The two- and four-pose rows use comp
 ## Evidence {#evidence}
 
 `<default save folder>/<time>.calibrate-rig/captures.jsonl.gz`: one JSON line per event, each its own gzip member, so a
-run cut short still reads. `python3 scripts/rig-solve.py run FILE` solves it again. A full run with a platform is about
+run cut short still reads. `python3 scripts/rig-solve.py run FILE` solves it again, without the poses marked `byHand`. A full run with a platform is about
 23 MB, six displays by hand 2 MB.
 
 | `kind` | Holds |
 | --- | --- |
-| `run` | baseline, whether a platform carries the rig |
+| `run` | baseline, whether a platform carries the rig, its first `describe` (id, datum, steps) as `accessory`, and its full step (rad) |
 | `placement`, `target` | the planned poses; what was drawn, and the exposures then |
 | `picture` | role (`wide`, `visit`, `half`, `after`), camera, pose, visit, command (rad), volts, exposure, and the 4 results: time, revision, middle, ids, centroids, sigma, peak |
-| `pose` | whether its pictures count, the fault, the angles asked for, and the platform's answer to `describe`: quaternion, pan and tilt, joints |
+| `pose` | whether its pictures count, the fault, the angles asked for, the platform's answer to `describe` and to a snapped move (`reached`), and `byHand` after a change of the datum |
 | `result` | the solve |
 
 ## Apply {#apply}

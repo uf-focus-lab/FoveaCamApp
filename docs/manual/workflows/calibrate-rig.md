@@ -28,6 +28,13 @@ Measures the wide lens, both mirror eyes and the baseline in one run, from a dot
 
 Without a platform the axes and the lever stay unknown; the rest can still be pinned.
 
+A code beside the platform:
+
+- `datum_changed` means that the platform was homed or zeroed during the run. The run goes on, and later poses count as if you had placed the display by hand. Do not home or zero it until the run ends.
+- `snap_unsupported` means that it does not move to whole motor steps. The run works as before.
+- `unidentified` means that it has no id of its own. Nothing is wrong, but the run cannot tell if another one takes its place.
+- `platform_changed` means that another platform answered. The run ended; start again.
+
 ## Apply
 
 **Apply** saves the wide lens, both eyes and the baseline together, or nothing. The table beside it shows each number, old and new. `aim` is what the saved and the new calibration miss the check pictures by, in mrad; an amber sign means that the new one misses more, by up to 0.2 mrad allowed.
