@@ -41,8 +41,6 @@ Fault scanTiming(const Lane &lane, const Reference &ref, const Shape &asked, uin
   return Fault::None;
 }
 
-// The memo key of a scan request; none for a tracked target, whose path
-// moves with the track.
 // What is drawn at a track holds while the track stays about there.
 constexpr double TRACK_CELL_RAD = 0.01;
 
@@ -75,9 +73,9 @@ std::optional<std::vector<double>> turnsKey(int e, uint64_t generation, Profile 
 // Memo entries kept before the memo starts over.
 constexpr size_t SCAN_MEMOS = 256;
 
-Refusal Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
-                      std::optional<Program::Prepared> &prepared, double quality,
-                      bool scanTurns, bool keepTurns) const {
+std::optional<Refusal> Stream::check(Find find, int e, Reference ref, std::optional<uint32_t> fastest,
+                                     std::optional<Program::Prepared> &prepared, double quality,
+                                     bool scanTurns, bool keepTurns) const {
   CalibrationInput calibration;
   Profile profile;
   {
@@ -94,7 +92,7 @@ Refusal Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
     from = {int16_t(std::lround(pose->eyes[e].d.x)), int16_t(std::lround(pose->eyes[e].d.y))};
   lane.reset(from, t0, 0);
   // What the lane draws of `ref`, found once per key.
-  const auto closest = [&] {
+  const auto closest = [&]() -> std::optional<Fault> {
     const auto key = scanKey(e, calibration.generation, profile, ref, fastest, {}, quality, scanTurns);
     {
       std::scoped_lock lk(scansMtx_);
@@ -129,6 +127,8 @@ Refusal Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
         }
       }
     }
+    if (find == Find::Known)
+      return std::nullopt;
     const Fault f = lane.closest(ref, fastest);
     if (turns && f == Fault::None) {
       std::scoped_lock lk(scansMtx_);
@@ -144,24 +144,27 @@ Refusal Stream::check(int e, Reference ref, std::optional<uint32_t> fastest,
     return f;
   };
   if (ref.shape.invalid())
-    return {Fault::Shape, e};
-  if (const Fault f = closest(); f != Fault::None)
-    return {f, e};
+    return Refusal{Fault::Shape, e};
+  const std::optional<Fault> drawn = closest();
+  if (!drawn)
+    return std::nullopt;
+  if (*drawn != Fault::None)
+    return Refusal{*drawn, e};
   prepared = Program::Prepared{calibration.generation, profile, ref.shape};
   const int64_t drawStart = hostNow();
   if (const Fault f = lane.follow(ref, t0); f != Fault::None)
-    return {f, e};
+    return Refusal{f, e};
   const uint64_t landed = std::max<uint64_t>(lane.landing(double(t0) + 1), t0);
   if (const Fault f = lane.extend(landed + std::min<uint64_t>(ref.shape.period(), CHECK_SPAN_US) +
                                   HEAD_HORIZON_US);
       f != Fault::None)
-    return {f, e};
+    return Refusal{f, e};
   prepared->drawUs = double(hostNow() - drawStart) / 1000.0;
-  return {};
+  return Refusal{};
 }
 
-Fault Stream::timed(int e, const Reference &ref, const Shape &asked, bool fastest, SweepRule rule,
-                    double quality, bool scanTurns, Program::Timed &out) const {
+std::optional<Fault> Stream::timed(Find find, int e, const Reference &ref, const Shape &asked, bool fastest,
+                                   SweepRule rule, double quality, bool scanTurns, Program::Timed &out) const {
   CalibrationInput calibration;
   Profile profile;
   {
@@ -179,6 +182,8 @@ Fault Stream::timed(int e, const Reference &ref, const Shape &asked, bool fastes
       return Fault::None;
     }
   }
+  if (find == Find::Known)
+    return std::nullopt;
   const Lane lane(laneConfig(calibration, profile, e, quality, scanTurns));
   out = {calibration.generation, profile, {}};
   if (const Fault f = scanTiming(lane, ref, asked, leadOf(calibration, profile), fastest, rule,
@@ -204,27 +209,28 @@ Fault Stream::reach(int e, const Target &target) const {
                                                                          : Fault::None;
 }
 
-Refusal Stream::prepareScan(uint8_t eyes, Program (&programs)[2]) const {
+std::optional<Refusal> Stream::draw(Find find, uint8_t eyes, Program (&programs)[2]) const {
   for (int e = 0; e < 2; e++) {
     Program &p = programs[e];
     if (!(eyes & (1 << e)) || p.kind != Program::Kind::Scan)
       continue;
     const Reference ref{resolve(p.aim), p.shape, anchorFrom(p.phaseAnchorNs, clock_)};
-    if (const Refusal r = check(e, ref, p.fastestPeriodUs, p.prepared, 1, true, p.keepTurns);
-        r.fault != Fault::None)
+    if (const auto r = check(find, e, ref, p.fastestPeriodUs, p.prepared, 1, true, p.keepTurns);
+        !r || r->fault != Fault::None)
       return r;
     Program::Timed t;
-    if (const Fault f =
-            timed(e, {ref.target, p.prepared->shape, ref.phase_anchor_us}, p.shape,
-                  p.fastestPeriodUs.has_value(), {p.sweepToleranceD}, 1, true, t);
-        f != Fault::None)
-      return {f, e};
+    const auto f = timed(find, e, {ref.target, p.prepared->shape, ref.phase_anchor_us}, p.shape,
+                         p.fastestPeriodUs.has_value(), {p.sweepToleranceD}, 1, true, t);
+    if (!f)
+      return std::nullopt;
+    if (*f != Fault::None)
+      return Refusal{*f, e};
     p.timed = t;
   }
-  return {};
+  return Refusal{};
 }
 
-Refusal Stream::prepareVisits(std::vector<VisitRequest> &list, double quality) const {
+std::optional<Refusal> Stream::draw(Find find, std::vector<VisitRequest> &list, double quality) const {
   for (size_t i = 0; i < list.size(); i++)
     for (int e = 0; e < 2; e++) {
       VisitRequest &v = list[i];
@@ -233,22 +239,110 @@ Refusal Stream::prepareVisits(std::vector<VisitRequest> &list, double quality) c
       const Reference ref{resolve(v.aim), v.shape, anchorFrom(v.phaseAnchorNs, clock_)};
       if (v.shape.kind == Shape::Kind::None) {
         if (const Fault f = reach(e, ref.target); f != Fault::None)
-          return {f, e, int32_t(i)};
+          return Refusal{f, e, int32_t(i)};
         continue;
       }
       std::optional<Program::Prepared> prepared;
-      if (Refusal r = check(e, ref, v.turns(), prepared, quality, false); r.fault != Fault::None) {
-        r.index = int32_t(i);
+      if (auto r = check(find, e, ref, v.turns(), prepared, quality, false); !r || r->fault != Fault::None) {
+        if (r)
+          r->index = int32_t(i);
         return r;
       }
       Program::Timed t;
-      if (const Fault f = timed(e, {ref.target, prepared->shape, ref.phase_anchor_us}, v.shape,
-                                v.fastest, v.sweepRule(), quality, false, t);
-          f != Fault::None)
-        return {f, e, int32_t(i)};
+      const auto f = timed(find, e, {ref.target, prepared->shape, ref.phase_anchor_us}, v.shape, v.fastest,
+                           v.sweepRule(), quality, false, t);
+      if (!f)
+        return std::nullopt;
+      if (*f != Fault::None)
+        return Refusal{*f, e, int32_t(i)};
       v.drawn[e] = VisitRequest::Drawn{t.generation, t.profile, prepared->shape, t.timing};
     }
-  return {};
+  return Refusal{};
+}
+
+// ---- Requests -------------------------------------------------------------------
+
+Stream::Claim Stream::claim(uint8_t eyes) {
+  std::scoped_lock lk(claimMtx_);
+  for (int e = 0; e < 2; e++)
+    if (eyes & (1 << e))
+      claims_[e]++;
+  return {eyes, {claims_[0], claims_[1]}};
+}
+
+uint8_t Stream::current(const Claim &c) const {
+  uint8_t eyes = 0;
+  for (int e = 0; e < 2; e++)
+    if ((c.eyes & (1 << e)) && claims_[e] == c.of[e])
+      eyes |= uint8_t(1 << e);
+  return eyes;
+}
+
+std::pair<uint64_t, Profile> Stream::configured() const {
+  std::scoped_lock lk(configMtx_);
+  return {calibration_.generation, profile_};
+}
+
+std::optional<Refusal> Stream::request(const Claim &claim, const std::function<std::optional<Refusal>()> &draw,
+                                       const std::function<void(uint8_t)> &accept) {
+  constexpr Refusal superseded{Fault::None, -1, -1, true};
+  for (;;) {
+    {
+      std::scoped_lock lk(claimMtx_);
+      if (!current(claim))
+        return superseded;
+    }
+    const auto drawnFor = configured();
+    const std::optional<Refusal> found = draw();
+    if (!found)
+      return std::nullopt;
+    std::scoped_lock lk(claimMtx_);
+    const uint8_t eyes = current(claim);
+    if (!eyes)
+      return superseded;
+    if (configured() != drawnFor)
+      continue;
+    if (found->fault == Fault::None)
+      accept(eyes);
+    return found;
+  }
+}
+
+std::optional<Refusal> Stream::scan(const Claim &claim, Program (&programs)[2], Find find) {
+  return request(
+      claim, [&] { return draw(find, claim.eyes, programs); },
+      [&](uint8_t eyes) {
+        post([eyes, copy = std::array<Program, 2>{programs[0], programs[1]}](Planner &p) {
+          const Program both[2] = {copy[0], copy[1]};
+          p.setPrograms(eyes, both);
+        });
+      });
+}
+
+std::optional<Refusal> Stream::visits(const Claim &claim, std::vector<VisitRequest> &list, bool repeat,
+                                      Jumps jumps, Find find) {
+  jumps.quality = std::clamp(jumps.quality, 0.0, 1.0);
+  return request(
+      claim, [&] { return draw(find, list, jumps.quality); },
+      [&](uint8_t) {
+        post([list, repeat, jumps](Planner &p) mutable { p.setVisits(std::move(list), repeat, jumps); });
+      });
+}
+
+Refusal Stream::scan(uint8_t eyes, Program (&programs)[2]) {
+  return *scan(claim(eyes), programs, Find::Search);
+}
+
+Refusal Stream::visits(std::vector<VisitRequest> list, bool repeat, Jumps jumps) {
+  return *visits(claim(LEFT | RIGHT), list, repeat, jumps, Find::Search);
+}
+
+Refusal Stream::prepareScan(uint8_t eyes, Program (&programs)[2]) const {
+  return *draw(Find::Search, eyes, programs);
+}
+
+Refusal Stream::prepareVisits(std::vector<VisitRequest> &list, double quality) const {
+  return *draw(Find::Search, list, quality);
 }
 
 } // namespace Motion

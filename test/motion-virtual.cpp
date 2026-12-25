@@ -6,8 +6,11 @@
 //
 // The app's scans, tours and tracks, and the wire's and the host's faults, in
 // virtual time (virtual/world.h): the real stream, link and firmware. Each
-// scenario runs twice in processes of their own; both must put the same bytes
-// on the wire at the same times and report the same exposures.
+// scenario runs twice in processes of their own, each at addresses of its own;
+// both must put the same bytes on the wire at the same times and report the
+// same exposures. Each ends with the stream closed and the host dead, the
+// mirrors at rest and their rail off. A known defect is `open`: it is counted
+// apart, and fails the run once it is gone.
 //
 //   motion-virtual [name prefix]...            runs and checks
 //   motion-virtual --record <dir> [prefix]...  also keeps each wire transcript
@@ -54,6 +57,8 @@ Verdict runHere(const Scenario &s, const std::string &record) {
   {
     Rig rig(s.options);
     s.run(rig, report);
+    for (const std::string &wrong : rig.shutDown())
+      report.expect(false, "%s", wrong.c_str());
     v.virtualS = double(rig.now()) / 1e9 - 1000;
     v.wire = digest(rig.world.wire);
     v.notes = digest(rig.notes);
@@ -75,6 +80,8 @@ Verdict runHere(const Scenario &s, const std::string &record) {
   return v;
 }
 
+std::string self;
+
 struct Run {
   const Scenario *scenario;
   std::string log;
@@ -83,7 +90,8 @@ struct Run {
   Verdict verdict;
 };
 
-// The firmware's state is global: a run has a process of its own.
+// The firmware's state is global: a run has a process of its own, loaded anew
+// so that what depends on an address differs between two of them.
 void start(Run &run, const std::string &record) {
   int fds[2];
   if (::pipe(fds))
@@ -93,8 +101,9 @@ void start(Run &run, const std::string &record) {
   if (!run.pid) {
     std::freopen(run.log.c_str(), "w", stdout);
     ::dup2(::fileno(stdout), ::fileno(stderr));
-    const Verdict v = runHere(*run.scenario, record);
-    ::_exit(::write(fds[1], &v, sizeof v) == ssize_t(sizeof v) ? 0 : 1);
+    const std::string fd = std::to_string(fds[1]);
+    ::execl(self.c_str(), self.c_str(), "--here", run.scenario->name.c_str(), fd.c_str(), record.c_str(), nullptr);
+    ::_exit(1);
   }
   ::close(fds[1]);
   run.fd = fds[0];
@@ -123,6 +132,15 @@ void show(const Run &run) {
 } // namespace
 
 int main(int argc, char **argv) {
+  self = std::filesystem::absolute(argv[0]).string();
+  if (argc == 5 && !std::strcmp(argv[1], "--here")) {
+    for (const Scenario &s : scenarios())
+      if (s.name == argv[2]) {
+        const Verdict v = runHere(s, argv[4]);
+        return ::write(std::atoi(argv[3]), &v, sizeof v) == ssize_t(sizeof v) ? 0 : 1;
+      }
+    return 1;
+  }
   std::vector<std::string> prefixes;
   std::string record;
   bool once = false;
@@ -158,7 +176,7 @@ int main(int argc, char **argv) {
         finish(run);
     running--;
   }
-  size_t ran = 0, failed = 0;
+  size_t ran = 0, failed = 0, known = 0;
   double virtualS = 0;
   for (size_t i = 0; i < runs.size(); i += once ? 1 : 2, ran++) {
     const Verdict &v = runs[i].verdict;
@@ -169,10 +187,13 @@ int main(int argc, char **argv) {
     const bool open = runs[i].scenario->open;
     if (open && !v.failures)
       std::printf("     it passes: no longer open\n");
-    failed += !v.ended || open == !v.failures || !same;
+    const bool wrong = !v.ended || open == !v.failures || !same;
+    failed += wrong;
+    known += open && !wrong;
     virtualS += v.virtualS;
   }
-  std::printf("%zu scenarios, %zu failed; %.1f s of the rig in %.1f s\n", ran, failed, virtualS,
+  std::printf("%zu scenarios: %zu pass, %zu failed, %zu open; %.1f s of the rig in %.1f s\n", ran, ran - failed - known,
+              failed, known, virtualS,
               std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count());
   if (!failed)
     std::filesystem::remove_all(logs);

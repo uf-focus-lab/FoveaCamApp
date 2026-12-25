@@ -876,13 +876,14 @@ export default function mirrorLinkSession(
         Promise<{ applied: AppliedScan; refusal: null } | { applied: null; refusal: ScanRefusal }> {
       motion!.lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
       try {
-        const drawn = motion!.lease.scan(side, scanProgram(plan, center, keepTurns), { phaseAnchorNs: anchorNs });
+        const drawn = await motion!.lease.scan(side, scanProgram(plan, center, keepTurns), { phaseAnchorNs: anchorNs });
         const timing = side === "L" ? drawn.left : drawn.right;
         if (!timing) throw new Error(`the planner drew no ${side} scan`);
         return { applied: appliedScan(plan, timing, readoutUs(side)), refusal: null };
       } catch (e) {
         const error = e as { code?: unknown; message?: unknown };
         if (typeof error.code !== "string") throw e;
+        if (error.code === "Superseded") throw new MotionStatusError({ kind: "cancelled" });
         return { applied: null, refusal: { ...refusalFor(error.code, plan.profile, accepted), detail: String(error.message ?? "") } };
       }
     }

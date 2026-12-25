@@ -23,7 +23,7 @@ try {
   for (const eye of ["L", "R"]) await sim.ctl(`readout ${eye} 0`);
   m.setReadout({ L: 0, R: 0 });
   assert.equal(m.probe().profile, "lifted");
-  m.visits([point(0, 560, 520), point(1, 990, 660)], { repeat: true });
+  await m.visits([point(0, 560, 520), point(1, 990, 660)], { repeat: true });
   await sleep(400);
   const p0 = m.probe(), e0 = exposures.length, f0 = faults.length;
   let envelope = 0;
@@ -48,7 +48,7 @@ try {
   assert.equal(p1.underruns - p0.underruns, 0, "no underrun");
   assert(guarded.length > 0, "clamped exposures are marked");
   assert(late.length > 0, "the tour keeps flying");
-  m.visits([], { repeat: true });
+  await m.visits([], { repeat: true });
   await sleep(200);
 } finally {
   await rig.close();

@@ -77,7 +77,7 @@ async function scan(name: string, shape: Record<string, unknown>, periodUs: numb
   motion.halt();
   await sleep(250);
   const anchorNs = steadyNowNs() + 50_000_000n;
-  const timing = motion.scan("L", { shape: shape as never, center: { volts: { x: 0, y: 0 } }, fastest: { periodUs } }, { phaseAnchorNs: anchorNs }).left!;
+  const timing = (await motion.scan("L", { shape: shape as never, center: { volts: { x: 0, y: 0 } }, fastest: { periodUs } }, { phaseAnchorNs: anchorNs })).left!;
   const anchor = fake.controllerUs(anchorNs);
   await sleep((LANDED_US + (PERIODS + 1) * periodUs) / 1000 + 300);
   const from = anchor + LANDED_US;

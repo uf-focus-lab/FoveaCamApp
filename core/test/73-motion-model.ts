@@ -94,7 +94,7 @@ async function ring(profile: "baseline" | "lifted", hz: number) {
   await rest();
   const from = controllerNow();
   const periodUs = Math.round(1e6 / hz);
-  motion.scan("both", { shape: { kind: "ring", periodUs, ampRad: RING_V } });
+  await motion.scan("both", { shape: { kind: "ring", periodUs, ampRad: RING_V } });
   await sleep((SETTLE_US + 2 * periodUs) / 1000 + 300);
   const segments = await playedFrom(0, from);
   assert(segments.length > 0, "ring played");
@@ -128,7 +128,7 @@ async function tour(profile: "baseline" | "lifted") {
     { x: 0, y: -6 },
   ];
   const first = exposures.length;
-  motion.visits(
+  await motion.visits(
     targets.map((volts, id) => ({ id, target: { volts }, dwellUs: 2000 })),
     { repeat: true },
   );
@@ -182,7 +182,7 @@ async function planning(profile: "baseline" | "lifted") {
   }
   const following = motion.probe().planning;
   for (let k = 0; k < 10; k++) {
-    motion.visits([0, 1, 2].map((id) => ({ id, target: { volts: { x: 4 * id - 4 + 0.1 * k, y: 0 } }, dwellUs: 2000 })), { repeat: true });
+    await motion.visits([0, 1, 2].map((id) => ({ id, target: { volts: { x: 4 * id - 4 + 0.1 * k, y: 0 } }, dwellUs: 2000 })), { repeat: true });
     await sleep(60);
   }
   const touring = motion.probe().planning;
@@ -200,12 +200,12 @@ try {
   // ---- a ring too fast for the caps flies smaller; one past the range is refused ----
   {
     const fast = { kind: "ring" as const, periodUs: 2500, ampRad: 30 };
-    const flown = motion.scan("both", { shape: fast });
+    const flown = await motion.scan("both", { shape: fast });
     assert([flown.left!, flown.right!].every((t) => t.reach > 0 && t.reach < 1), "a ring past the caps flies smaller");
     const range = (e: Error & { code?: string }) => e.code === "Range";
     const wide = { ...fast, ampRad: 400 };
-    assert.throws(() => motion.scan("both", { shape: wide }), range);
-    assert.throws(() => motion.visits([{ target: { angles: { x: 0, y: 0 } }, shape: wide, dwellUs: 1000 }]), range);
+    await assert.rejects(motion.scan("both", { shape: wide }), range);
+    await assert.rejects(motion.visits([{ target: { angles: { x: 0, y: 0 } }, shape: wide, dwellUs: 1000 }]), range);
     assert.throws(() => motion.setCalibration({ ...modelled, lagUs: 1000 }), /lagUs/);
   }
 
@@ -227,7 +227,7 @@ try {
 
   // ---- profile switch while streaming ----
   {
-    motion.scan("both", { shape: { kind: "ring", periodUs: 20_000, ampRad: RING_V } });
+    await motion.scan("both", { shape: { kind: "ring", periodUs: 20_000, ampRad: RING_V } });
     await sleep(300);
     const before = (await fake.query()).log.segments.length;
     const underruns = (await fake.query()).lanes.reduce((n, l) => n + l.underruns, 0);
@@ -320,7 +320,7 @@ if (!existsSync(binary)) {
     const peak = () => m.probe().controller.envelopePeak.forEach((v, i) => (envelope[i] = Math.max(envelope[i], v)));
 
     for (const hz of [20, 50]) {
-      m.scan("both", { shape: { kind: "ring", periodUs: Math.round(1e6 / hz), ampRad: RING_V } });
+      await m.scan("both", { shape: { kind: "ring", periodUs: Math.round(1e6 / hz), ampRad: RING_V } });
       await sleep(300);
       peak();
       envelope.fill(0);
@@ -339,7 +339,7 @@ if (!existsSync(binary)) {
       { x: 8, y: 4 },
       { x: 0, y: -6 },
     ];
-    m.visits(targets.map((volts, id) => ({ id, target: { volts }, dwellUs: 2000 })), { repeat: true });
+    await m.visits(targets.map((volts, id) => ({ id, target: { volts }, dwellUs: 2000 })), { repeat: true });
     await sleep(500);
     peak();
     envelope.fill(0);

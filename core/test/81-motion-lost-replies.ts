@@ -50,10 +50,10 @@ const underruns = async () => (await fake.query()).lanes.reduce((n, l) => n + l.
 const dropsOf = async (prop: number) => (await fake.query()).log.droppedReplies.filter((d) => d.prop === prop).length;
 
 /** Drops one reply of `prop` after `arm`, and returns the ms until it was dropped. */
-async function drop(prop: number, arm: () => void = () => {}) {
+async function drop(prop: number, arm: () => unknown = () => {}) {
   const before = await dropsOf(prop);
   await fake.dropReply(prop);
-  arm();
+  await arm();
   const t0 = performance.now();
   for (let i = 0; i < 400 && (await dropsOf(prop)) === before; i++) await sleep(5);
   assert.equal(await dropsOf(prop), before + 1, `a ${prop} reply was dropped`);
@@ -77,7 +77,7 @@ async function quiet(label: string, body: () => Promise<void>) {
 }
 
 try {
-  motion.scan("both", { shape: { kind: "ring", periodUs: 40_000, ampRad: 0.2 } });
+  await motion.scan("both", { shape: { kind: "ring", periodUs: 40_000, ampRad: 0.2 } });
   await waitUntil(() => motion.probe().lanes.every((l) => l.state === "streaming"), 2000, "streaming");
   await sleep(500);
   const ring = motion.expose({ cameras: ["L", "R"], pulseUs: 2000, everyUs: 10_000 });

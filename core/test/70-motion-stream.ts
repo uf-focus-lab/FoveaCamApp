@@ -250,7 +250,7 @@ try {
   // ---- exposures from visits ----
   {
     const from = exposures.length;
-    motion.visits(
+    await motion.visits(
       [
         { id: 7, target: { volts: { x: 20, y: 0 } }, settleUs: 500, dwellUs: 2000 },
         { id: 8, target: { volts: { x: -20, y: 5 } }, settleUs: 500, dwellUs: 2000 },
@@ -285,7 +285,7 @@ try {
 
   // ---- one-off exposures during a scan leave queued motion alone ----
   {
-    motion.scan("both", { shape: { kind: "ring", periodUs: 50_000, ampRad: 0.2 } });
+    await motion.scan("both", { shape: { kind: "ring", periodUs: 50_000, ampRad: 0.2 } });
     await sleep(600);
     const quiet = motion.probe();
     await sleep(500);
@@ -380,7 +380,7 @@ try {
 
   // ---- a disarm stops streaming until enabled again ----
   {
-    motion.scan("both", { shape: { kind: "ring", periodUs: 50_000, ampRad: 0.2 } });
+    await motion.scan("both", { shape: { kind: "ring", periodUs: 50_000, ampRad: 0.2 } });
     await waitUntil(() => motion.probe().streaming, 1000, "streaming");
     await fake.disarm();
     await waitUntil(() => motion.probe().lanes.every((l) => l.state === "disabled"), 500, "lanes disabled");

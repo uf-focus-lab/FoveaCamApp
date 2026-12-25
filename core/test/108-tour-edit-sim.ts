@@ -30,7 +30,7 @@ try {
   const A = { x: -0.0638, y: 0.0187 }, B = { x: 0.0213, y: 0.02 };
   const send = async (visits: Visit[]) => {
     await m.prepareVisits(visits, { repeat: true });
-    m.visits(visits, { repeat: true });
+    await m.visits(visits, { repeat: true });
     return visits[0].id!;
   };
   const during = async (work: () => Promise<unknown>) => {

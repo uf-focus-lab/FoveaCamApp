@@ -85,7 +85,7 @@ try {
             mode = m;
             await sleep(300);
           }
-          motion.scan(eye, { shape: { kind: "ring", periodUs: Math.round(1e6 / hz), ampRad: RING_V }, center: { angles: { x: 0, y: CENTER_V } } });
+          await motion.scan(eye, { shape: { kind: "ring", periodUs: Math.round(1e6 / hz), ampRad: RING_V }, center: { angles: { x: 0, y: CENTER_V } } });
           await sleep(500);
           const lane = motion.probe().lanes[eye === "L" ? 0 : 1];
           steps.push(`${m}${hz}:${(lane.minDepthUs! / 1e3).toFixed(0)}`);

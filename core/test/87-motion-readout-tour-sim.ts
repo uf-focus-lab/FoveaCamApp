@@ -81,7 +81,7 @@ try {
       await waitUntil(() => m.probe().lanes.every((l) => l.state === "streaming"), 3000, "streaming");
       await sleep(300);
       const from = exposures.length;
-      m.visits(list.map((v, id) => ({ id, target: { volts: v }, dwellUs: 2000, cameras: ["L", "R"], pulseUs: PULSE_US })), { repeat: true });
+      await m.visits(list.map((v, id) => ({ id, target: { volts: v }, dwellUs: 2000, cameras: ["L", "R"], pulseUs: PULSE_US })), { repeat: true });
       await sleep(1500);
       peak = m.probe().lanes[0].program.commandPeakVolts;
       m.follow("both", { volts: list[0] });
@@ -146,7 +146,7 @@ try {
     await waitUntil(() => n.probe().lanes[0].state === "streaming", 3000, "streaming");
     await sleep(300);
     const from = exposures.length;
-    n.visits(
+    await n.visits(
       [{ id: 9, eye: "L", cameras: ["L"], target: { volts: { x: 0, y: 0 } }, settleUs: 60_000, dwellUs: 2 * periodUs,
         shape: { kind: "ring", periodUs, ampRad: 1, ratio: 1, axisRad: 0 } }],
       { repeat: true },

@@ -82,13 +82,13 @@ try {
     };
     await strobe(1000, 1000);
     m.setReadout({});
-    tour();
+    await tour();
     const unpaced = await statuses();
     assert(unpaced.Unpaced > 10 && !unpaced.Timeout, `no readout: ${JSON.stringify(unpaced)}`);
     assert(exposures.filter((r) => r.status === "Unpaced").every((r) => r.reason === "readout"));
     assert(m.probe().unpaced > 0);
     m.setReadout({ L: READOUT_US + 200, R: READOUT_US + 200 });
-    tour();
+    await tour();
     const paced = await statuses();
     assert(paced.Ok > 10 && Object.keys(paced).length === 1, `readout ${READOUT_US + 200} µs: ${JSON.stringify(paced)}`);
     report.push(`cameras reading out ${READOUT_US} µs: ${JSON.stringify(unpaced)} without a readout, ${JSON.stringify(paced)} with it`);

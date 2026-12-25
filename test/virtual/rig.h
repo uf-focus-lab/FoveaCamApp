@@ -46,8 +46,11 @@ public:
   Motion::CalibrationInput calibration;
   std::vector<Motion::ExposureRecord> exposures;
   std::vector<Motion::FaultRecord> faults;
-  // Every exposure record and fault, one a line, digit for digit.
+  // Every exposure record with its path, every fault and, once shut down, the
+  // stream's counters, one a line, digit for digit.
   std::string notes;
+  // Whether the host's JS loop answers the stream's and the link's probes.
+  bool responsive = true;
 
   Motion::Stream &stream() { return world.stream(); }
   int64_t now() { return world.nowNs(); }
@@ -59,6 +62,9 @@ public:
   Motion::ScanTiming scan(int eye, Motion::Program program);
   // Switches the mirror output without waiting for the answer.
   void post(bool on);
+  // Closes the stream, then the host dies. What of it leaves the mirrors
+  // moving or powered.
+  std::vector<std::string> shutDown();
 
   double peakVolts = 0;
   // Samples the command and the modelled mirror every 5 ms from now on.

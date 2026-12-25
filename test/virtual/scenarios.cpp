@@ -1064,6 +1064,259 @@ void addDisturbances(std::vector<Scenario> &out) {
   }
 }
 
+// ---- a host that dies ---------------------------------------------------------------------
+
+constexpr int64_t LEASE_NS = int64_t(Protocol::Limits::LEASE_US) * US;
+
+// A scan of the left eye with an exposure a period.
+void startDying(Rig &rig) {
+  rig.strobes(SCAN_PULSE_US);
+  startExposed(rig, dragged(745, 1, 90, false), rig.now() + 30 * MS);
+}
+
+// Runs until the lanes rest, at most `limitNs`; how long that took, ms.
+double restsWithin(Rig &rig, int64_t limitNs) {
+  const int64_t from = rig.now();
+  while (!rig.world.atRest() && rig.now() < from + limitNs)
+    rig.world.run(MS);
+  return double(rig.now() - from) / 1e6;
+}
+
+void addDyingHosts(std::vector<Scenario> &out) {
+  const auto add = [&](const char *name, std::function<void(Rig &, Report &)> run) {
+    out.push_back({name, {.eyes = MIRROR_LINK_EYES}, std::move(run)});
+  };
+  add("host/js-busy", [](Rig &rig, Report &report) {
+    startDying(rig);
+    const Mark from = mark(rig);
+    rig.responsive = false;
+    rig.world.run(1200 * MS);
+    rig.responsive = true;
+    // The calls that waited in its loop.
+    rig.stream().hostAlive();
+    rig.world.link().hostAlive();
+    rig.world.run(SEC);
+    const auto own = since(rig, from.exposures, [](const ExposureRecord &) { return true; });
+    report.say("%s, longest gap %.0f us", listed(statuses(own)).c_str(), longestGapUs(own));
+    report.expect(longestGapUs(own) < 1.5 * SCAN_US, "a gap");
+    expectQuiet(rig, report, from);
+  });
+  add("host/js-dead", [](Rig &rig, Report &report) {
+    startDying(rig);
+    const size_t faults = rig.faults.size();
+    rig.responsive = false;
+    const int64_t from = rig.now();
+    const double rest = restsWithin(rig, 2 * SEC);
+    const bool named = rig.faults.size() > faults && rig.faults[faults].kind == "hostStale";
+    rig.world.runUntil([&] { return !rig.world.rail(); }, 3 * LEASE_NS);
+    const double off = double(rig.world.railDroppedNs() - from) / 1e6;
+    report.say("at rest after %.0f ms, its rail off after %.0f ms", rest, off);
+    report.expect(named, "no hostStale fault");
+    report.expect(rest > 1200 && rest < 1800, "at rest after %.0f ms", rest);
+    report.expect(!rig.world.rail() && off < 1800 + 3050, "powered after %.0f ms", off);
+  });
+  add("host/process-dead", [](Rig &rig, Report &report) {
+    startDying(rig);
+    const int64_t from = rig.now();
+    double rest = 0;
+    for (; !rig.world.atRest() && rest < 1000; rest++)
+      rig.world.stallHost(MS);
+    rig.world.stallHost(2900 * MS - (rig.now() - from));
+    const bool held = rig.world.rail();
+    rig.world.stallHost(200 * MS);
+    report.say("at rest after %.0f ms, its rail off after %.0f ms", rest, double(rig.world.railDroppedNs() - from) / 1e6);
+    report.expect(rest < 400, "at rest after %.0f ms", rest);
+    report.expect(held && !rig.world.rail(), "the lease did not end at 3 s");
+  });
+  add("host/planner-hung", [](Rig &rig, Report &report) {
+    startDying(rig);
+    const Mark from = mark(rig);
+    const int64_t begin = rig.now();
+    rig.stream().stall(4000);
+    int64_t rested = 0;
+    const std::function<void()> look = [&] {
+      if (!rested && rig.world.atRest())
+        rested = rig.world.nowNs();
+      if (!rested)
+        rig.world.at(rig.world.nowNs() + MS, look);
+    };
+    look();
+    rig.world.run(4000 * MS);
+    const bool powered = rig.world.rail();
+    rig.world.run(1500 * MS);
+    const double rest = double(rested - begin) / 1e6;
+    const auto late = statuses(since(rig, from.exposures, [&](const ExposureRecord &r) { return r.triggerNs > begin + 4700 * MS; }));
+    report.say("at rest after %.0f ms on a lease the link renews; then %s", rest, listed(late).c_str());
+    report.expect(rested && rest < 400, "at rest after %.0f ms", rest);
+    report.expect(powered, "the link let the lease end");
+    report.expect(late.count("Ok") && late.size() == 1, "after it: %s", listed(late).c_str());
+  });
+  // Closed while it moves; every scenario ends in Rig::shutDown.
+  add("close/scan", [](Rig &rig, Report &report) {
+    startDying(rig);
+    rig.world.run(7 * MS);
+    report.say("closed mid-scan");
+    report.expect(!rig.world.atRest(), "the scan was over");
+  });
+  add("close/output-off", [](Rig &rig, Report &report) {
+    startDying(rig);
+    rig.post(false);
+    rig.world.run(2 * MS);
+    report.say("closed as the output goes off");
+  });
+  out.push_back({"close/tour", {}, [](Rig &rig, Report &report) {
+                   rig.strobes(CODE_US);
+                   std::vector<VisitRequest> visits(2);
+                   for (uint32_t i = 0; i < 2; i++) {
+                     visits[i].id = i;
+                     visits[i].aim.target = Target::direction(directionOf(600 + 300 * i, WIDE_ROW_PX));
+                     visits[i].dwellUs = 5000;
+                   }
+                   report.expect(rig.stream().visits(visits, true).fault == Fault::None, "refused");
+                   rig.world.run(700 * MS);
+                   for (int k = 0; k < 100 && rig.world.atRest(); k++)
+                     rig.world.run(MS);
+                   report.say("closed mid-tour");
+                 }});
+}
+
+// ---- searches off the caller's thread -------------------------------------------------------
+
+// A scan of both eyes searched for while `newer` comes in the middle of it.
+struct Search {
+  Refusal answer;
+  Program programs[2];
+};
+Search searchDuring(Rig &rig, uint8_t eyes, const std::function<void()> &newer) {
+  Search s;
+  for (Program &p : s.programs) {
+    p = dragged(745, 0.8, 90, false);
+    p.kind = Program::Kind::Scan;
+  }
+  const Motion::Stream::Claim claim = rig.stream().claim(eyes);
+  rig.world.meanwhile = newer;
+  s.answer = *rig.stream().scan(claim, s.programs, Motion::Stream::Find::Search);
+  return s;
+}
+
+void addSearches(std::vector<Scenario> &out) {
+  const auto add = [&](const std::string &name, std::function<void(Rig &, Report &)> run) {
+    out.push_back({"search/" + name, {.eyes = MIRROR_LINK_EYES}, std::move(run)});
+  };
+  const auto programs = [](Rig &rig) {
+    const Metrics m = rig.stream().probe();
+    const auto of = [](const LaneMetrics &l) { return l.state == "idle" ? l.state : l.program; };
+    return of(m.lanes[0]) + "/" + of(m.lanes[1]);
+  };
+  // Whether both commands hold one pose for the next 60 ms.
+  const auto still = [](Rig &rig) {
+    const auto first = rig.stream().poseAt(rig.now());
+    for (int i = 0; i < 20; i++) {
+      rig.world.run(3 * MS);
+      const auto pose = rig.stream().poseAt(rig.now());
+      for (int e = 0; e < 2; e++)
+        if (first && pose && std::hypot(pose->eyes[e].d.x - first->eyes[e].d.x, pose->eyes[e].d.y - first->eyes[e].d.y) > 1)
+          return false;
+    }
+    return true;
+  };
+  add("known", [=](Rig &rig, Report &report) {
+    Program p[2] = {dragged(745, 1, 90, false), dragged(745, 1, 90, false)};
+    p[0].kind = p[1].kind = Program::Kind::Scan;
+    const auto missed = rig.stream().scan(rig.stream().claim(LEFT), p, Motion::Stream::Find::Known);
+    rig.world.run(200 * MS);
+    const std::string before = programs(rig);
+    report.expect(rig.stream().prepareScan(LEFT, p).fault == Fault::None, "refused");
+    const auto found = rig.stream().scan(rig.stream().claim(LEFT), p, Motion::Stream::Find::Known);
+    rig.world.run(200 * MS);
+    report.say("never found: %s; found: %s", before.c_str(), programs(rig).c_str());
+    report.expect(!missed && before == "follow/follow", "an unknown scan changed the lanes");
+    report.expect(found && found->fault == Fault::None && programs(rig) == "scan/follow", "a known scan did not start");
+  });
+  const struct {
+    const char *name;
+    std::function<void(Rig &)> run;
+    const char *left;
+    bool rests;
+  } newer[] = {
+      {"halt", [](Rig &rig) { rig.stream().halt(); }, "idle/idle", true},
+      {"halt-one", [](Rig &rig) { rig.stream().halt(LEFT); }, "idle/scan", false},
+      {"hold", [](Rig &rig) { rig.stream().hold(LEFT | RIGHT); }, nullptr, true},
+      {"follow", [](Rig &rig) { rig.home(); }, "follow/follow", true},
+      {"follow-one", [](Rig &rig) { rig.follow(LEFT, directionOf(765, WIDE_ROW_PX)); }, "follow/scan", false},
+      {"scan", [](Rig &rig) { rig.scan(0, dragged(745, 0.5, 90, false)), rig.scan(1, dragged(745, 0.5, 90, false)); }, "scan/scan", false},
+      {"visits", [](Rig &rig) { 
+         VisitRequest v;
+         v.aim.target = Target::direction(directionOf(765, WIDE_ROW_PX));
+         v.dwellUs = 5000;
+         rig.stream().visits({v}, true);
+       }, "tour/tour", true},
+  };
+  for (const auto &n : newer)
+    add(std::string("then-") + n.name, [=](Rig &rig, Report &report) {
+      const bool one = std::strstr(n.name, "-one");
+      const uint64_t revision = rig.stream().probe().lanes[1].revision;
+      const Search s = searchDuring(rig, LEFT | RIGHT, [&] { n.run(rig); });
+      rig.world.run(SEC);
+      const Metrics m = rig.stream().probe();
+      report.say("%s, then %s", s.answer.superseded ? "superseded" : "started", programs(rig).c_str());
+      report.expect(s.answer.superseded != one, "%s", s.answer.superseded ? "dropped for both eyes" : "not dropped");
+      report.expect(!n.left || programs(rig) == n.left, "it flies %s", programs(rig).c_str());
+      report.expect(!n.rests || still(rig), "it moves");
+      report.expect(std::strcmp(n.name, "scan") || m.lanes[1].revision == revision + 1, "it started twice");
+    });
+  add("then-close", [=](Rig &rig, Report &report) {
+    const Search s = searchDuring(rig, LEFT | RIGHT, [&] { rig.world.close(); });
+    rig.world.run(500 * MS);
+    report.say("%s", s.answer.superseded ? "superseded" : "started");
+    report.expect(s.answer.superseded && rig.world.atRest(), "it moves");
+  });
+  add("then-host-stale", [=](Rig &rig, Report &report) {
+    rig.responsive = false;
+    const Search s = searchDuring(rig, LEFT | RIGHT, [&] { rig.world.run(2 * SEC); });
+    rig.responsive = true;
+    rig.stream().hostAlive();
+    rig.world.run(SEC);
+    report.say("%s, then %s", s.answer.superseded ? "superseded" : "started", programs(rig).c_str());
+    report.expect(s.answer.superseded && programs(rig) == "idle/idle" && still(rig), "it moves");
+  });
+  add("then-calibration", [=](Rig &rig, Report &report) {
+    const Search s = searchDuring(rig, LEFT | RIGHT, [&] {
+      CalibrationInput c = rig.calibration;
+      for (EyeModel &eye : c.eyes)
+        eye = S23_EYES[&eye - c.eyes];
+      rig.stream().setCalibration(c);
+    });
+    rig.world.run(SEC);
+    const uint64_t generation = s.programs[0].prepared ? s.programs[0].prepared->generation : 0;
+    report.say("drawn for calibration %d, then %s", int(generation), programs(rig).c_str());
+    report.expect(generation == 2 && programs(rig) == "scan/scan", "drawn for the old calibration");
+  });
+  add("exposed-meanwhile", [=](Rig &rig, Report &report) {
+    rig.strobes(SCAN_PULSE_US);
+    const Mark from = mark(rig);
+    Program p[2] = {dragged(745, 1, 90, false), dragged(745, 1, 90, false)};
+    p[0].kind = p[1].kind = Program::Kind::Scan;
+    const Motion::Stream::Claim claim = rig.stream().claim(LEFT);
+    ExposeRequest r;
+    r.cameras = CAMERA_L;
+    r.pulseUs = SCAN_PULSE_US;
+    r.everyUs = SCAN_US;
+    r.atNs = rig.now() + 50 * MS;
+    r.throughTransfers = true;
+    rig.stream().expose(r);
+    rig.world.run(600 * MS);
+    const size_t before = rig.exposures.size() - from.exposures;
+    rig.stream().scan(claim, p, Motion::Stream::Find::Search);
+    rig.world.run(SEC);
+    const auto own = since(rig, from.exposures, [](const ExposureRecord &) { return true; });
+    report.say("%zu before the scan, %s in all, longest gap %.0f us", before, listed(statuses(own)).c_str(), longestGapUs(own));
+    report.expect(before > 20 && longestGapUs(own) < 1.5 * SCAN_US, "the exposures waited for the search");
+    report.expect(programs(rig) == "scan/follow", "%s", programs(rig).c_str());
+    expectQuiet(rig, report, from, false);
+  });
+}
+
 } // namespace
 
 std::vector<Scenario> scenarios() {
@@ -1094,6 +1347,8 @@ std::vector<Scenario> scenarios() {
                    [ampDeg = ampDeg](Rig &rig, Report &report) { settledEdit(rig, report, ampDeg); }});
   out.push_back({"110/noisy-strip", {.eyes = RAW_EYES, .rangeVolts = 120}, noisyStrip});
   addDisturbances(out);
+  addDyingHosts(out);
+  addSearches(out);
   return out;
 }
 

@@ -65,6 +65,50 @@ void line(std::string &out, const char *format, ...) {
   out += '\n';
 }
 
+template <class... T> void add(std::string &out, T... values) {
+  char text[32];
+  ((std::snprintf(text, sizeof text, " %.17g", double(values)), out += text), ...);
+}
+
+void note(std::string &out, const ExposureRecord &r) {
+  line(out, "%s id %u visit %u request %" PRIu64 "/%u open %" PRIu64 " trigger %" PRId64 " reason %s", statusOf(r).c_str(),
+       r.id, r.visitId, r.requestId, r.occurrence, r.plannedOpenUs, r.triggerNs, r.reason.c_str());
+  out += " record";
+  add(out, r.frameId, r.cameras, r.triggerUs, r.releaseUs, r.releaseNs, r.pulseUs, r.maxLateWriteUs, int(r.origin), r.jumpUs,
+      int(r.jumpBound), r.strayRad, r.slot, r.program, int(r.profile));
+  out += '\n';
+  for (const EyeExposure &e : r.eyes) {
+    if (!e.present)
+      continue;
+    out += " eye";
+    add(out, e.pulseUs, e.riseUs, e.fallUs, e.riseNs, e.fallNs, e.seqAtRise, e.seqAtFall, e.atRise.x, e.atRise.y, e.atFall.x,
+        e.atFall.y, e.lagUs.x, e.lagUs.y, e.sweepToleranceD, e.reach, e.residualD, e.residualRad, e.intended, e.intendedAngle.x,
+        e.intendedAngle.y, e.intendedVolts.x, e.intendedVolts.y, e.centerAngle.x, e.centerAngle.y, e.tracked,
+        e.trackDirection.x, e.trackDirection.y, e.trackAgeUs, e.trackShifted, e.trackShift.x, e.trackShift.y);
+    out += "\n  updates";
+    for (const uint64_t u : e.trackUpdates)
+      add(out, u);
+    out += "\n  segments";
+    for (const SentSegment &s : e.segments)
+      add(out, s.seq, s.tUs, s.p0.x, s.p0.y, s.segment.duration_us, s.segment.p1x, s.segment.p1y, s.segment.p2x, s.segment.p2y,
+          s.segment.p3x, s.segment.p3y);
+    out += "\n  mirror";
+    for (const MirrorSample &m : e.mirror)
+      add(out, m.tUs, m.d.x, m.d.y, m.planned.x, m.planned.y);
+    out += '\n';
+  }
+}
+
+void note(std::string &out, const Metrics &m) {
+  out += "metrics";
+  add(out, m.replans, m.lateRetries, m.underruns, m.restarts, m.faults, m.segmentPackets, m.segments, m.triggerPackets,
+      m.statePackets, m.exposures, m.skipped, m.unpaced, m.offPath, m.strobeLate, m.trackShifts, m.unrecorded, m.clamps,
+      m.triggersQueued, m.repeats, m.planning.count);
+  for (const LaneMetrics &l : m.lanes)
+    add(out, l.depthUs, l.playingSeq, l.tailSeq, l.free, l.inFlight, l.revision, l.commandPeakVolts.x, l.commandPeakVolts.y);
+  out += '\n';
+}
+
 } // namespace
 
 std::string statusOf(const ExposureRecord &r) {
@@ -100,11 +144,7 @@ Rig::Rig(RigOptions options) : world(options.costs), profile_(options.profile) {
   world.start();
   exposureSub_ = stream().onExposure([this](const ExposureRecord &r) {
     exposures.push_back(r);
-    line(notes, "%s id %u visit %u request %" PRIu64 "/%u open %" PRIu64 " trigger %" PRId64
-         " residual %.17g %.17g drawn %.17g %.17g reason %s",
-         statusOf(r).c_str(), r.id, r.visitId, r.requestId, r.occurrence, r.plannedOpenUs, r.triggerNs,
-         r.eyes[0].residualRad, r.eyes[1].residualRad, r.eyes[0].trackDirection.x,
-         r.eyes[1].trackDirection.x, r.reason.c_str());
+    note(notes, r);
   });
   faultSub_ = stream().onFault([this](const FaultRecord &f) {
     faults.push_back(f);
@@ -113,6 +153,14 @@ Rig::Rig(RigOptions options) : world(options.costs), profile_(options.profile) {
     if (std::getenv("VERBOSE"))
       std::printf("  %.1f ms fault %s lane %d value %d %s\n", double(f.atNs) / 1e6 - 1e6, f.kind.c_str(),
                   f.lane, f.value, f.detail.c_str());
+  });
+  stream().setHostProbe([this] {
+    if (responsive)
+      world.at(now() + 100 * US, [this] { stream().hostAlive(); });
+  });
+  world.link().setHostProbe([this] {
+    if (responsive)
+      world.at(now() + 100 * US, [this] { world.link().hostAlive(); });
   });
   stream().setProfile(options.profile);
   for (int e = 0; e < 2; e++) {
@@ -157,6 +205,22 @@ void Rig::post(bool on) {
   request.profile = uint8_t(profile_);
   world.link().request(Protocol::SET, Protocol::ENABLE, reinterpret_cast<const uint8_t *>(&request),
                        sizeof request, [](Controller::Response &&) {});
+}
+
+std::vector<std::string> Rig::shutDown() {
+  constexpr int64_t LEASE = int64_t(Protocol::Limits::LEASE_US) * US;
+  std::vector<std::string> wrong;
+  note(notes, stream().probe());
+  world.close();
+  world.run(100 * MS);
+  if (!world.atRest())
+    wrong.push_back("moving 100 ms after its stream closed");
+  world.stallHost(LEASE + 50 * MS);
+  if (!world.atRest())
+    wrong.push_back("moving after the host died");
+  if (world.rail())
+    wrong.push_back("powered a lease after the host died");
+  return wrong;
 }
 
 void Rig::strobes(uint32_t openUs, uint32_t readoutUs) {

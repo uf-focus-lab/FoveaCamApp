@@ -58,6 +58,8 @@ struct Refusal {
   Fault fault = Fault::None;
   int lane = -1;
   int32_t index = -1;
+  // A newer request of its eyes came before its search ended; nothing changed.
+  bool superseded = false;
 };
 
 struct Aim {
@@ -456,12 +458,30 @@ public:
   // A target or shape the planner refuses returns its fault and changes
   // nothing.
   Refusal follow(uint8_t eyes, const Aim (&aim)[2]);
+
+  // A request's place among those of its eyes. The newest scan, visit list,
+  // follow, hold or halt of an eye wins, and closing beats all: an older one
+  // still searching is dropped (Refusal::superseded). An exposure waits for no
+  // search: it opens over what the lanes draw then.
+  // spec: docs/spec/orchestration/motion-stream.md#searches
+  struct Claim {
+    uint8_t eyes;
+    uint64_t of[2];
+  };
+  Claim claim(uint8_t eyes);
+  // Known: only looks up what was found before, and answers none, changing
+  // nothing, when that takes a search. Search: up to a second; off the
+  // threads that must not wait.
+  enum class Find : uint8_t { Known, Search };
+  std::optional<Refusal> scan(const Claim &claim, Program (&program)[2], Find find);
+  std::optional<Refusal> visits(const Claim &claim, std::vector<VisitRequest> &list, bool repeat,
+                                Jumps jumps, Find find);
+  // Claims, searches and starts in one call.
   Refusal scan(uint8_t eyes, Program (&program)[2]);
-  // Finds what scan() draws of the programs and keeps it, on any thread: a
-  // scan() of the same then answers without a search.
-  Refusal prepareScan(uint8_t eyes, Program (&program)[2]) const;
   Refusal visits(std::vector<VisitRequest> list, bool repeat, Jumps jumps = {});
-  // The same for visits(): the drawn shapes are kept, on any thread.
+  // Finds what scan() draws of the programs and keeps it, on any thread: a
+  // scan() of the same is then Known.
+  Refusal prepareScan(uint8_t eyes, Program (&program)[2]) const;
   Refusal prepareVisits(std::vector<VisitRequest> &list, double quality) const;
   // Returns the request ID carried by the exposure records.
   uint64_t expose(const ExposeRequest &request);
@@ -502,8 +522,8 @@ public:
   onFault(Controller::Listeners<FaultRecord>::Handler handler);
 
   // Called on the stream thread every HOST_PROBE_NS; it must arrange for
-  // hostAlive(). A host silent for HOST_STALE_NS, or inside a call for a
-  // whole controller lease, halts the stream, so the lease lapses with it.
+  // hostAlive(). A host that leaves one unanswered for
+  // HOST_STALE_NS halts the stream, so the lease lapses with it.
   void setHostProbe(std::function<void()> probe);
   void hostAlive();
   static constexpr int64_t HOST_PROBE_NS = 250'000'000;
@@ -535,11 +555,21 @@ private:
   // The HALT a closing stream leaves behind; ready once it is answered.
   std::future<void> haltLast();
   void sleepStall();
-  Fault timed(int e, const Reference &ref, const Shape &asked, bool fastest, SweepRule rule,
+  // What each lane draws; none when `find` is Known and it was never found.
+  std::optional<Refusal> draw(Find find, uint8_t eyes, Program (&programs)[2]) const;
+  std::optional<Refusal> draw(Find find, std::vector<VisitRequest> &list, double quality) const;
+  // Draws until the claim is superseded or the calibration held still
+  // meanwhile, then hands the claim's current eyes to `accept`.
+  std::optional<Refusal> request(const Claim &claim, const std::function<std::optional<Refusal>()> &draw,
+                                 const std::function<void(uint8_t)> &accept);
+  // The claim's eyes no newer request took. Holds claimMtx_.
+  uint8_t current(const Claim &claim) const;
+  std::pair<uint64_t, Profile> configured() const;
+  std::optional<Fault> timed(Find find, int e, const Reference &ref, const Shape &asked, bool fastest, SweepRule rule,
               double quality, bool scanTurns, Program::Timed &out) const;
   // The planner's refusal of `ref` on eye `e`; fills `prepared` with what is
   // drawn of it.
-  Refusal check(int e, Reference ref, std::optional<uint32_t> fastest,
+  std::optional<Refusal> check(Find find, int e, Reference ref, std::optional<uint32_t> fastest,
                 std::optional<Program::Prepared> &prepared, double quality, bool scanTurns,
                 bool keepTurns = false) const;
   Target resolve(const Aim &aim) const;
@@ -567,6 +597,9 @@ private:
   // The shape last found per eye, raster and period, wherever it was centred.
   mutable std::map<std::vector<double>, Shape> turns_;
 
+  mutable std::mutex claimMtx_;
+  uint64_t claims_[2] = {0, 0};
+
   mutable std::mutex configMtx_;
   CalibrationInput calibration_;
   Profile profile_ = Profile::Baseline;
@@ -591,8 +624,6 @@ private:
   std::atomic<uint64_t> nextTrackUpdate_{1}, nextRequest_{1};
   mutable std::atomic<bool> planningProbed_{false};
   std::atomic<int64_t> hostAliveNs_;
-  struct Searching;
-  std::atomic<int> searching_{0};
   struct Stalls {
     uint32_t ms = 0, times = 0;
     int64_t everyNs = 0, nextNs = 0;

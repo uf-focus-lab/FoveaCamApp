@@ -85,7 +85,7 @@ try {
 
   // ---- a refused edit leaves the running tour untouched ----
   {
-    motion.visits(
+    await motion.visits(
       [
         { id: 7, target: { volts: { x: 20, y: 0 } }, settleUs: 500, dwellUs: 2000 },
         { id: 8, target: { volts: { x: -20, y: 5 } }, settleUs: 500, dwellUs: 2000 },
@@ -98,23 +98,23 @@ try {
     const from = exposures.length;
     const fault = faults.length;
     await sleep(300);
-    const thrown = (call: () => void) => {
+    const thrown = async (call: () => unknown) => {
       try {
-        call();
+        await call();
       } catch (e) {
         return e as Error & { code: string; lane: string | null; index: number | null };
       }
-      assert.fail("refused synchronously");
+      assert.fail("refused by the call");
     };
     const outOfRange = [
-      thrown(() =>
+      await thrown(() =>
         motion.visits([
           { target: { volts: { x: 10, y: 0 } }, dwellUs: 2000 },
           { target: { volts: { x: 300, y: 0 } }, dwellUs: 2000 },
         ]),
       ),
-      thrown(() => motion.follow("both", { volts: { x: 300, y: 0 } })),
-      thrown(() => motion.follow("R", { angles: { x: 0, y: -300 } })),
+      await thrown(() => motion.follow("both", { volts: { x: 300, y: 0 } })),
+      await thrown(() => motion.follow("R", { angles: { x: 0, y: -300 } })),
     ];
     assert.deepEqual(
       outOfRange.map((e) => [e.code, e.lane, e.index]),
@@ -140,7 +140,7 @@ try {
 
   // ---- scan timing as planned and as drawn ----
   {
-    const timing = motion.scan("both", {
+    const timing = await motion.scan("both", {
       shape: { kind: "snake", rows: 4, rowUs: 6000, blankUs: 1, flybackUs: 1, ampXRad: 0.004, ampYRad: 0.002 },
       fastest: true,
     });
@@ -166,7 +166,7 @@ try {
     const t = timing.left!;
     report.push(`snake 4 x 6 ms fastest: period ${t.periodUs} µs, turn ${t.turnUs} µs, back ${t.backUs} µs, valid ${(t.validFraction * 100).toFixed(1)}%`);
 
-    const ring = motion.scan("L", { shape: { kind: "ring", periodUs: 20_000, ampRad: 0.002 } });
+    const ring = await motion.scan("L", { shape: { kind: "ring", periodUs: 20_000, ampRad: 0.002 } });
     assert.equal(ring.right, null);
     assert.deepEqual(ring.left!.sweeps, [{ startUs: 0, lengthUs: 20_000 }]);
     assert.equal(ring.left!.validFraction, 1);
@@ -174,7 +174,7 @@ try {
 
   // ---- a rotated raster sweeps along its axis ----
   {
-    const line = motion.scan("both", {
+    const line = await motion.scan("both", {
       shape: { kind: "raster", rows: 1, rowUs: 20_000, blankUs: 1, flybackUs: 1, ampXRad: 0.004, ampYRad: 0, axisRad: Math.PI / 2 },
       fastest: true,
     });

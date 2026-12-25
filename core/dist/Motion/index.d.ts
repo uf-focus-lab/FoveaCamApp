@@ -559,21 +559,22 @@ declare module "core/Motion" {
      * untouched.
      */
     follow(eye: Eye, target: Target): void;
-    /** Periodic until replaced, refused like follow: throws an Error with a PlannerFault `code` and its `lane` for a shape leaving the range or a malformed one. Any other shape flies as near to what is asked as the lane's caps allow in the period asked. Returns the timing of each requested eye's period as planned now, with what is left of it (null for the other eye); probe() reports the one drawn. */
-    scan(eye: Eye, program: ScanProgram, options?: { phaseAnchorNs?: bigint | number }): { left: ScanTiming | null; right: ScanTiming | null };
-    /** Finds, off the calling thread, what scan() with the same arguments draws; scan() then answers at once, refusal included. False when it will refuse. */
+    /** Periodic until replaced, refused like follow: rejects with an Error with a PlannerFault `code` and its `lane` for a shape leaving the range or a malformed one. Any other shape flies as near to what is asked as the lane's caps allow in the period asked. Returns the timing of each requested eye's period as planned now, with what is left of it (null for the other eye); probe() reports the one drawn.
+     *  What prepareScan() found starts within the call; anything else is searched for off the calling thread, up to a second, and starts then. A newer scan, visits, follow, hold, halt or close of its eyes meanwhile drops it: it rejects with `code` "Superseded". An exposure waits for no search. */
+    scan(eye: Eye, program: ScanProgram, options?: { phaseAnchorNs?: bigint | number }): Promise<{ left: ScanTiming | null; right: ScanTiming | null }>;
+    /** Finds, off the calling thread, what scan() with the same arguments draws; scan() then starts within the call, refusal included. False when it will refuse. */
     prepareScan(eye: Eye, program: ScanProgram, options?: { phaseAnchorNs?: bigint | number }): Promise<boolean>;
     /**
      * Ordered visits; a new list replaces the unplanned tail and its queued
-     * triggers. Throws like scan, with the offending visit's `index`, for a
+     * triggers. Rejects and starts like scan, with the offending visit's `index`, for a
      * target or shape out of range or a malformed shape. The planner plans
      * one round of the list from the current motion before accepting it, and
      * finishes that before it tries the newest list sent meanwhile; a
      * list it refuses is reported through onFault with the visit's `index`,
      * and the accepted program (the previous tour) goes on untouched.
      */
-    visits(list: Visit[], options?: VisitsOptions): void;
-    /** Finds, off the calling thread, what visits() with the same arguments draws; visits() then answers at once, refusal included. False when it will refuse. */
+    visits(list: Visit[], options?: VisitsOptions): Promise<void>;
+    /** Finds, off the calling thread, what visits() with the same arguments draws; visits() then starts within the call, refusal included. False when it will refuse. */
     prepareVisits(list: Visit[], options?: VisitsOptions): Promise<boolean>;
     /** One-off or repeating trigger, scheduled on the stream thread; returns the request ID carried by its exposure records. */
     expose(request: ExposeRequest): number;

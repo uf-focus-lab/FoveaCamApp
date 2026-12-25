@@ -73,6 +73,8 @@ public:
   // The stream, about to be given an input: its thread wakes.
   Motion::Stream &stream();
   void start(Motion::Stream::Options options = {});
+  // Closes the stream; the controller and the link go on.
+  void close();
 
   void run(int64_t ns);
   void runUntil(int64_t atNs);
@@ -83,6 +85,12 @@ public:
   bool runUntil(const std::function<bool()> &done, int64_t limitNs);
   // The controller goes on alone: the host's threads are not scheduled.
   void stallHost(int64_t ns);
+
+  // The controller's lanes hold a pose with nothing queued.
+  bool atRest() const;
+  // The driver rail, and when it last dropped.
+  bool rail() const { return rail_; }
+  int64_t railDroppedNs() const { return railDroppedNs_; }
 
   // Asserts the strobe of a camera (0 C, 1 L, 2 R) from +rise to +fall µs
   // after each trigger, by up to ±jitter; one within the readout of the last
@@ -95,6 +103,9 @@ public:
   Strobe strobes[3];
 
   std::function<Fate(const Frame &)> relay;
+  // Runs once at the next clock read off the stream thread: in the middle of
+  // the search that makes it.
+  std::function<void()> meanwhile;
 
   // Everything the link wrote and was handed, one frame a line, with its time.
   std::string wire;
@@ -136,6 +147,8 @@ private:
   std::multimap<int64_t, std::function<void()>> tasks_;
   uint64_t bootUs_ = 0;
   uint32_t jitterSeed_ = 42;
+  bool rail_ = false;
+  int64_t railDroppedNs_ = 0;
   Controller::Link::Ptr link_;
   Motion::Stream::Ptr stream_;
 };

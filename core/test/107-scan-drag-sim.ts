@@ -46,7 +46,7 @@ try {
   for (const [name, at] of Object.entries(drags)) {
     const anchorNs = steadyNowNs() + 30_000_000n;
     await m.prepareScan("L", program(...at(0), false));
-    const sweep = m.scan("L", program(...at(0), false), { phaseAnchorNs: anchorNs }).left!.sweeps[0]!;
+    const sweep = (await m.scan("L", program(...at(0), false), { phaseAnchorNs: anchorNs })).left!.sweeps[0]!;
     await sleep(300);
     const first = rig.exposures.length;
     const slotNs = anchorNs + BigInt(sweep.startUs + 500) * 1000n + 50n * BigInt(PERIOD_US) * 1000n;
@@ -60,7 +60,7 @@ try {
       const p = program(...at(k / EDITS), true);
       await m.prepareScan("L", p);
       const t1 = performance.now();
-      m.scan("L", p, { phaseAnchorNs: anchorNs });
+      await m.scan("L", p, { phaseAnchorNs: anchorNs });
       calls.push(performance.now() - t1);
       await sleep(Math.max(0, EDIT_MS - (performance.now() - t0)));
     }
@@ -85,7 +85,7 @@ try {
   let anchorNs = steadyNowNs() + 30_000_000n;
   const fly = async (periodUs: number) => {
     await m.prepareScan("L", program(745, 1, 90, false, periodUs));
-    return m.scan("L", program(745, 1, 90, false, periodUs), { phaseAnchorNs: anchorNs }).left!.sweeps[0]!.startUs;
+    return (await m.scan("L", program(745, 1, 90, false, periodUs), { phaseAnchorNs: anchorNs })).left!.sweeps[0]!.startUs;
   };
   const nextNs = (offsetUs: number, periodUs: number) => {
     const period = BigInt(periodUs) * 1000n, first = anchorNs + BigInt(offsetUs) * 1000n, now = steadyNowNs();
@@ -121,7 +121,7 @@ try {
     const first = rig.exposures.length;
     for (let k = 0; k < BURST.times; k++) {
       m.__stall(BURST.ms, { times: BURST.edits });
-      for (const p of edits) m.scan("L", p, { phaseAnchorNs: anchorNs });
+      for (const p of edits) await m.scan("L", p, { phaseAnchorNs: anchorNs });
       await sleep(800);
     }
     const records = rig.exposures.slice(first).filter(r => r.requestId === request);

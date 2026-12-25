@@ -416,15 +416,51 @@ const char *profileName(Profile p) { return p == Profile::Lifted ? "lifted" : "b
 struct Refused : std::runtime_error {
   Refusal refusal;
   Refused(const char *what, Refusal r)
-      : std::runtime_error(std::string(what) + " refused: " + faultName(r.fault) +
+      : std::runtime_error(std::string(what) + " refused: " + code(r) +
                            (r.lane < 0 ? "" : r.lane ? " (R)" : " (L)") +
                            (r.index < 0 ? "" : " at visit " + std::to_string(r.index))),
         refusal(r) {}
+  static const char *code(const Refusal &r) { return r.superseded ? "Superseded" : faultName(r.fault); }
+  Napi::Error error(Napi::Env env) const {
+    auto error = Napi::Error::New(env, what());
+    error.Set("code", String::New(env, code(refusal)));
+    error.Set("lane", refusal.lane < 0 ? env.Null() : String::New(env, refusal.lane ? "R" : "L"));
+    error.Set("index", refusal.index < 0 ? env.Null() : Number::New(env, refusal.index));
+    return error;
+  }
 };
 
 void refuse(const char *what, Refusal r) {
-  if (r.fault != Fault::None)
+  if (r.fault != Fault::None || r.superseded)
     throw Refused(what, r);
+}
+
+// What a request answers once its search ends, made in JS then: a value or a
+// Refused.
+struct Answer {
+  std::function<Napi::Value(Napi::Env)> make;
+};
+
+Napi::Value convert(Napi::Env env, const Napi::Value &, const Answer &answer) {
+  try {
+    return answer.make(env);
+  } catch (const Refused &r) {
+    throw r.error(env);
+  }
+}
+
+// Answers `ask(Known)` at once, or `ask(Search)` from a worker.
+Napi::Value answered(Napi::Env env, const std::function<std::optional<Answer>(Motion::Stream::Find)> &ask) {
+  if (const std::optional<Answer> known = ask(Motion::Stream::Find::Known)) {
+    const auto deferred = Napi::Promise::Deferred::New(env);
+    try {
+      deferred.Resolve(convert(env, env.Undefined(), *known));
+    } catch (const Napi::Error &e) {
+      deferred.Reject(e.Value());
+    }
+    return deferred.Promise();
+  }
+  return AsyncTask<Answer>::run(env, [ask] { return *ask(Motion::Stream::Find::Search); });
 }
 
 // `base`, each key of `limits` given lowering it.
@@ -758,13 +794,7 @@ Isolated<Napi::FunctionReference> motionConstructor;
 
 #define REFUSED(...)                                                           \
   catch (const Refused &r) {                                                   \
-    auto error = Napi::Error::New(env, r.what());                              \
-    error.Set("code", String::New(env, faultName(r.refusal.fault)));          \
-    error.Set("lane", r.refusal.lane < 0 ? env.Null()                         \
-                                         : String::New(env, r.refusal.lane ? "R" : "L")); \
-    error.Set("index", r.refusal.index < 0 ? env.Null()                       \
-                                           : Number::New(env, r.refusal.index)); \
-    error.ThrowAsJavaScriptException();                                        \
+    r.error(env).ThrowAsJavaScriptException();                                 \
     return __VA_ARGS__;                                                        \
   }
 
@@ -1007,18 +1037,23 @@ private:
     try {
       Program programs[2];
       const uint8_t eyes = scanOf(info, programs);
-      refuse("scan", stream().scan(eyes, programs));
-      auto timing = Object::New(env);
-      const char *names[2] = {"left", "right"};
-      for (int e = 0; e < 2; e++) {
-        const Program &p = programs[e];
-        timing.Set(names[e], eyes & (1 << e)
-                                 ? Napi::Value(encodeTiming(env, p.timed->timing))
-                                 : env.Null());
-      }
-      return timing;
+      stream();
+      return answered(env, [stream = stream_, claim = stream_->claim(eyes),
+                            left = programs[0], right = programs[1]](Motion::Stream::Find find) -> std::optional<Answer> {
+        Program both[2] = {left, right};
+        const std::optional<Refusal> r = stream->scan(claim, both, find);
+        if (!r)
+          return std::nullopt;
+        return Answer{[r = *r, eyes = claim.eyes, timed = std::array{both[0].timed, both[1].timed}](Napi::Env env) {
+          refuse("scan", r);
+          auto timing = Object::New(env);
+          const char *names[2] = {"left", "right"};
+          for (int e = 0; e < 2; e++)
+            timing.Set(names[e], eyes & (1 << e) ? Napi::Value(encodeTiming(env, timed[e]->timing)) : env.Null());
+          return Napi::Value(timing);
+        }};
+      });
     }
-    REFUSED(env.Undefined())
     JS_EXCEPT(env.Undefined())
   }
 
@@ -1092,10 +1127,19 @@ private:
       bool repeat = false;
       Jumps jumps;
       auto list = visitsOf(info, repeat, jumps);
-      refuse("visits", stream().visits(std::move(list), repeat, jumps));
-      return env.Undefined();
+      stream();
+      return answered(env, [stream = stream_, claim = stream_->claim(LEFT | RIGHT), list, repeat,
+                            jumps](Motion::Stream::Find find) -> std::optional<Answer> {
+        auto mine = list;
+        const std::optional<Refusal> r = stream->visits(claim, mine, repeat, jumps, find);
+        if (!r)
+          return std::nullopt;
+        return Answer{[r = *r](Napi::Env env) {
+          refuse("visits", r);
+          return env.Undefined();
+        }};
+      });
     }
-    REFUSED(env.Undefined())
     JS_EXCEPT(env.Undefined())
   }
 

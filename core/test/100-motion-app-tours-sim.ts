@@ -145,7 +145,7 @@ for (const profile of PROFILES) {
       let live = false, running = true;
       const refusals: string[] = [];
       let inTour = false;
-      const send = (list?: Member[]) => {
+      const send = async (list?: Member[]) => {
         const visits: Visit[] = [];
         for (const x of list ?? c.members) {
           if (x.tracked && !live) continue;
@@ -156,7 +156,7 @@ for (const profile of PROFILES) {
         }
         inTour = tracked && live;
         try {
-          if (visits.length) m.visits(visits, { repeat: true });
+          if (visits.length) await m.visits(visits, { repeat: true });
           else m.halt();
         } catch (e: any) {
           refusals.push(`${e.code} ${e.message}`);
@@ -181,7 +181,7 @@ for (const profile of PROFILES) {
             live = found;
             (found ? returns : losses).push(now);
             // A returning track joins the tour at once.
-            if (found && !inTour) send();
+            if (found && !inTour) await send();
           }
           await sleep(1000 / 60);
         }
@@ -189,7 +189,7 @@ for (const profile of PROFILES) {
       if (tracked) while (!live) await sleep(5);
 
       const f0 = rig.faults.length, e0 = rig.exposures.length, p0 = m.probe();
-      send();
+      await send();
       const tStart = steadyNowNs(), startMs = host.nowMs();
       let faultedProbes = 0, stopStart = false, stoppedNs = 0n, startedNs = 0n, startedLive = false;
       const states = new Set<string>();
@@ -205,10 +205,10 @@ for (const profile of PROFILES) {
         if (c.restart && !stopStart && ms >= seconds * 500) {
           stopStart = true;
           stoppedNs = steadyNowNs();
-          m.visits([]);
+          await m.visits([]);
           await sleep(500);
           originNs = steadyNowNs();
-          send();
+          await send();
           startedNs = steadyNowNs();
           startedLive = live;
           continue;
@@ -220,14 +220,14 @@ for (const profile of PROFILES) {
             distanceMm = distanceMm === undefined ? 1500 : undefined;
             imm?.setParams({ distanceMm: distanceMm ?? Infinity } as never);
           }
-          send();
+          await send();
         }
       }
       const tEnd = steadyNowNs();
       running = false;
       await feed;
       const p1 = m.probe();
-      m.visits([]);
+      await m.visits([]);
       unlink?.();
       imm?.release();
       m.dropTrack(trackId);

@@ -75,6 +75,7 @@ Stream::Stream(Controller::Link::Ptr link, Options options)
   });
   closedSub_ = link_->onClosed([inbox](const std::string &reason) {
     inbox->post([reason](Planner &p) {
+      p.s.claim(LEFT | RIGHT);
       p.fault("closed", -1, reason);
       for (auto &l : p.lanes)
         l.program = {};
@@ -191,6 +192,7 @@ void Stream::close() {
   if (closed_)
     return;
   closed_ = true;
+  claim(LEFT | RIGHT);
   {
     std::scoped_lock ik(inlet_->mtx);
     inlet_->stream = nullptr;
@@ -275,6 +277,7 @@ Refusal Stream::follow(uint8_t eyes, const Aim (&aim)[2]) {
     if (eyes & (1 << e))
       if (const Fault f = reach(e, resolve(aim[e])); f != Fault::None)
         return {f, e};
+  claim(eyes);
   submitFollow(eyes, aim, Source::Call);
   return {};
 }
@@ -293,43 +296,6 @@ void Stream::submitFollow(uint8_t eyes, const Aim (&aim)[2], Source source) {
       source);
 }
 
-// While a call finds what the lanes draw, the host is busy, not unresponsive,
-// for up to a controller lease.
-struct Stream::Searching {
-  Stream &stream;
-  explicit Searching(Stream &s) : stream(s) {
-    stream.hostAlive();
-    stream.searching_++;
-  }
-  ~Searching() {
-    stream.hostAlive();
-    stream.searching_--;
-  }
-};
-
-Refusal Stream::scan(uint8_t eyes, Program (&programs)[2]) {
-  const Searching searching(*this);
-  if (const Refusal r = prepareScan(eyes, programs); r.fault != Fault::None)
-    return r;
-  std::array<Program, 2> copy{programs[0], programs[1]};
-  post([eyes, copy](Planner &p) {
-    const Program both[2] = {copy[0], copy[1]};
-    p.setPrograms(eyes, both);
-  });
-  return {};
-}
-
-Refusal Stream::visits(std::vector<VisitRequest> list, bool repeat, Jumps jumps) {
-  const Searching searching(*this);
-  jumps.quality = std::clamp(jumps.quality, 0.0, 1.0);
-  if (const Refusal r = prepareVisits(list, jumps.quality); r.fault != Fault::None)
-    return r;
-  post([list = std::move(list), repeat, jumps](Planner &p) mutable {
-    p.setVisits(std::move(list), repeat, jumps);
-  });
-  return {};
-}
-
 uint64_t Stream::expose(const ExposeRequest &request) {
   const uint64_t id = nextRequest_++;
   post([request, id](Planner &p) { p.triggers.expose(request, id); });
@@ -341,6 +307,7 @@ void Stream::cancelExposure(uint64_t requestId) {
 }
 
 void Stream::halt(uint8_t eyes) {
+  claim(eyes);
   post([eyes](Planner &p) {
     if (eyes == (LEFT | RIGHT))
       p.halt();
@@ -352,6 +319,7 @@ void Stream::halt(uint8_t eyes) {
 }
 
 void Stream::hold(uint8_t eyes) {
+  claim(eyes);
   post([eyes](Planner &p) { p.hold(eyes); });
 }
 

@@ -50,7 +50,7 @@ try {
   // ---- a refused edit leaves the running tour untouched ----
   {
     await strobe(2000);
-    m.visits(
+    await m.visits(
       [
         { id: 7, target: { volts: { x: 20, y: 0 } }, settleUs: 500, dwellUs: 2000 },
         { id: 8, target: { volts: { x: -20, y: 5 } }, settleUs: 500, dwellUs: 2000 },
@@ -61,23 +61,23 @@ try {
     const from = exposures.length;
     const fault = faults.length;
     await sleep(300);
-    const refusedBy = (call: () => void) => {
+    const refusedBy = async (call: () => unknown) => {
       try {
-        call();
+        await call();
       } catch (e) {
         return e as Error & { code: string; index: number | null };
       }
-      assert.fail("refused synchronously");
+      assert.fail("refused by the call");
     };
     const refused = [
-      refusedBy(() =>
+      await refusedBy(() =>
         m.visits([
           { target: { volts: { x: 10, y: 0 } }, dwellUs: 2000 },
           { target: { volts: { x: 15, y: 0 } }, dwellUs: 2000 },
           { target: { volts: { x: 300, y: 0 } }, dwellUs: 2000 },
         ]),
       ),
-      refusedBy(() => m.follow("both", { volts: { x: 300, y: 0 } })),
+      await refusedBy(() => m.follow("both", { volts: { x: 300, y: 0 } })),
     ].map((e) => ({ detail: e.code, index: e.index }));
     await sleep(600);
     const trialUs = m.probe().planning.trialMaxUs;

@@ -671,12 +671,14 @@ void Stream::Planner::hostGate(int64_t host) {
     return;
   if (host - lastProbeNs >= HOST_PROBE_NS) {
     lastProbeNs = host;
+    if (s.hostAliveNs_.load() >= unansweredNs)
+      unansweredNs = host;
     probe();
   }
-  const int64_t patience = s.searching_ ? int64_t(L::LEASE_US) * 1000 : HOST_STALE_NS;
-  const bool stale = host - s.hostAliveNs_.load() > patience;
+  const bool stale = s.hostAliveNs_.load() < unansweredNs && host - unansweredNs > HOST_STALE_NS;
   if (stale && !hostStale) {
     hostStale = true;
+    s.claim(LEFT | RIGHT);
     fault("hostStale", -1, "host unresponsive; motion halted");
     halt();
   } else if (!stale && hostStale) {

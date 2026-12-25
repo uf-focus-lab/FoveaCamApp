@@ -42,13 +42,13 @@ const report: string[] = [];
 const json = (v: unknown) => JSON.stringify(v, (_, x) => (typeof x === "bigint" ? Number(x) : x));
 
 type Refused = Error & { code: string; lane: string | null; index: number | null };
-const thrown = (call: () => void): Refused => {
+const thrown = async (call: () => unknown): Promise<Refused> => {
   try {
-    call();
+    await call();
   } catch (e) {
     return e as Refused;
   }
-  assert.fail("refused synchronously");
+  assert.fail("refused by the call");
 };
 
 for (const profile of ["baseline", "lifted"] as const) {
@@ -71,7 +71,7 @@ for (const profile of ["baseline", "lifted"] as const) {
     }
   })();
   try {
-    motion.scan("both", { shape: { kind: "ring", periodUs: 50_000, ampRad: RING_V } });
+    await motion.scan("both", { shape: { kind: "ring", periodUs: 50_000, ampRad: RING_V } });
     await waitUntil(() => motion.probe().lanes.every((l) => l.state === "streaming"), 2000, "streaming");
     await sleep(300);
     const limits = motion.probe().lanes.map((l) => l.limits.rangeVolts);
@@ -79,11 +79,11 @@ for (const profile of ["baseline", "lifted"] as const) {
     const underruns = (await fake.query()).lanes.map((l) => l.underruns);
 
     const calls = [
-      thrown(() => motion.follow("L", { volts: { x: 6, y: 0 } })),
-      thrown(() => motion.follow("R", { volts: { x: 500, y: 0 } })),
-      thrown(() => motion.follow("L", { angles: { x: 0, y: -5.5 } })),
-      thrown(() => motion.follow("both", { angles: [{ x: 1, y: 0 }, { x: 7, y: 0 }] })),
-      thrown(() =>
+      await thrown(() => motion.follow("L", { volts: { x: 6, y: 0 } })),
+      await thrown(() => motion.follow("R", { volts: { x: 500, y: 0 } })),
+      await thrown(() => motion.follow("L", { angles: { x: 0, y: -5.5 } })),
+      await thrown(() => motion.follow("both", { angles: [{ x: 1, y: 0 }, { x: 7, y: 0 }] })),
+      await thrown(() =>
         motion.visits([
           { target: { volts: { x: 1, y: 0 } }, dwellUs: 2000 },
           { target: { volts: { x: 0, y: 5.2 } }, dwellUs: 2000 },
@@ -91,12 +91,12 @@ for (const profile of ["baseline", "lifted"] as const) {
       ),
     ];
     const snake = { kind: "snake" as const, rows: 4, rowUs: 4000, blankUs: 1000, flybackUs: 3000, ampXRad: 0.5, ampYRad: 0.25 };
-    const quick = motion.scan("R", { shape: snake, fastest: { periodUs: 10_000 } }).right!;
-    const authored = motion.scan("R", { shape: snake, fastest: true }).right!;
+    const quick = (await motion.scan("R", { shape: snake, fastest: { periodUs: 10_000 } })).right!;
+    const authored = (await motion.scan("R", { shape: snake, fastest: true })).right!;
     assert.equal(quick.periodUs, 10_000, "a period quicker than the caps allow is kept");
     assert(authored.reach === 1 && (quick.reach < 1 || quick.residualD > authored.residualD),
       `with what it lacks reported: ${json([quick.reach, quick.residualD, authored.residualD])}`);
-    motion.scan("both", { shape: { kind: "ring", periodUs: 50_000, ampRad: RING_V } });
+    await motion.scan("both", { shape: { kind: "ring", periodUs: 50_000, ampRad: RING_V } });
     await sleep(200);
     assert.deepEqual(
       calls.map((e) => [e.code, e.lane, e.index]),

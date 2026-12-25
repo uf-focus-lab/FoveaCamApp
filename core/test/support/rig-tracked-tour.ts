@@ -191,7 +191,7 @@ export async function openRig(profile: "lifted" | "baseline", eyeModels?: Record
     if (o.locked) await sleep(40);
     t0 = steadyNowNs();
     let refusedAtCall: string | null = null;
-    try { m.visits(visitsOn(id, o.shape, o.eyes), { repeat: true }); } catch (e: any) { refusedAtCall = `${e.code} ${e.message}`; }
+    try { await m.visits(visitsOn(id, o.shape, o.eyes), { repeat: true }); } catch (e: any) { refusedAtCall = `${e.code} ${e.message}`; }
     const tStart = steadyNowNs();
     caseWorst = 0;
     let faultedProbes = 0;

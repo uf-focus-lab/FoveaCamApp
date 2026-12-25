@@ -65,7 +65,7 @@ try {
           const from = exposures.length;
           const clock = m.probe().clock;
           const anchorUs = clock.refControllerUs + (Number(origin - clock.refHostNs) / 1000) * (1 + clock.driftPpm / 1e6);
-          m.visits(
+          await m.visits(
             [
               {
                 id: 1,

@@ -73,13 +73,13 @@ try {
   const seq: [string, string[]?][] = [["ring", ["e39", "e57"]], ["liney", KEYS], ["ring", ["e39", "e57"]], ["ring", KEYS], ["follow"], ["ring", ["e21", "e39", "e57"]], ["liney", KEYS], ["follow"], ["linex", ["e21", "e39", "e57"]], ["ring", KEYS], ["follow"]];
   let seed = Number(process.env.SEED ?? 1);
   const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
-  m.visits(visits("ring", KEYS), { repeat: true });
+  await m.visits(visits("ring", KEYS), { repeat: true });
   await sleep(2000);
   const storm = m.probe().underruns;
   for (let i = 0; i < 22; i++) {
     const [kind, keys] = seq[i % seq.length];
     if (kind === "follow") home();
-    else m.visits(visits(kind, keys!), { repeat: true });
+    else await m.visits(visits(kind, keys!), { repeat: true });
     await sleep(350 + Math.floor(rnd() * 750));
   }
   const stormUnderruns = m.probe().underruns - storm;
@@ -96,7 +96,7 @@ try {
   }
   let accepted = 0, refusedAtCall = 0;
   for (const [shape, keys, shift] of edge) {
-    try { m.visits(visits(shape, keys, shift), { repeat: true }); accepted++; } catch (e: any) { refusedAtCall++; }
+    try { await m.visits(visits(shape, keys, shift), { repeat: true }); accepted++; } catch (e: any) { refusedAtCall++; }
     await sleep(300 + Math.floor(rnd() * 500));
     if (rnd() < 0.3) { home(); await sleep(200); }
   }
@@ -115,7 +115,7 @@ try {
   const homed = steadyNowNs();
   const returnFaults = () => faults.filter((f) => f.source === "planner" && f.kind === "plan" && f.atNs > homed).length;
   await waitUntil(() => { const p = m.poseAt(steadyNowNs()); return !!p && [p.left, p.right].every((q) => q && Math.abs(q.d.y - EM.e39[q === p.left ? "L" : "R"].y * D) < 2 * D); }, 3000, "back from outside the range");
-  m.visits(visits("ring", ["e39", "e57"]), { repeat: true });
+  await m.visits(visits("ring", ["e39", "e57"]), { repeat: true });
   await sleep(600);
   assert.ok(streaming(), "lanes stream after the return");
   assert.equal(returnFaults(), 0, "no plan faults on the return");

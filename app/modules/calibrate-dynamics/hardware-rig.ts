@@ -251,7 +251,7 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
         assertWithinEnvelope(visits, envelopeV);
         try {
           const before = lease.commandPeaks();
-          try { lease.visits(visits, { repeat: true }); }
+          try { await lease.visits(visits, { repeat: true }); }
           catch (error) {
             throw Object.assign(new Error("Drive refused · " + ((error as { code?: string }).code ?? errorMessage(error))), { refused: true });
           }

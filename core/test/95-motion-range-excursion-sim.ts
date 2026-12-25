@@ -190,7 +190,7 @@ try {
       return { id, eye, cameras: [eye], target: { track: 10 }, ...(sh ? { shape: sh } : {}), settleUs: 0, dwellUs: shape.startsWith("line") ? 0 : T, pulseUs: T, ...(shape.startsWith("line") ? { fastest: true, sweepToleranceD: 8 } : {}) } as Visit;
     });
     let refused = false;
-    try { m.visits(visits, { repeat: true }); } catch { refused = true; }
+    try { await m.visits(visits, { repeat: true }); } catch { refused = true; }
     const s0 = (Date.now() - t0) / 1e3;
     await sleep(3000);
     const s1 = (Date.now() - t0) / 1e3;
@@ -218,7 +218,7 @@ try {
       visits.push({ id: visits.length, eye, cameras: [eye], target: { volts: target }, ...(sh ? { shape: { ...sh, ...(sh.kind === "ring" ? { ampRad: volts(eye, { x: sh.ampRad, y: 0 }).x - a0.x } : { ampXRad: volts(eye, { x: sh.ampXRad, y: 0 }).x - a0.x }) } } : {}), settleUs: 0, dwellUs: shape.startsWith("line") ? 0 : T, pulseUs: T, ...(shape.startsWith("line") ? { fastest: true, sweepToleranceD: 8 } : {}) } as Visit);
     }
     let refused = false;
-    try { m.visits(visits, { repeat: true }); } catch { refused = true; }
+    try { await m.visits(visits, { repeat: true }); } catch { refused = true; }
     await sleep(2000);
     judge(name, visited, f0, refused, PROFILE === "baseline" && shape.startsWith("line") ? RIDE_V : EXCURSION_V);
   };

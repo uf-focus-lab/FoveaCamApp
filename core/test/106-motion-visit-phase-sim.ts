@@ -50,7 +50,7 @@ try {
       phaseAnchorNs: originNs, codePeriodUs: CODE_US, codeAnchorNs: originNs, deadlineUs: CODE_US,
     }));
     const from = rig.exposures.length, faulted = rig.faults.length;
-    m.visits(visits, { repeat: true });
+    await m.visits(visits, { repeat: true });
     await sleep(SECONDS * 1000);
     const records = rig.exposures.slice(from).filter((r) => r.origin === "visit");
     m.halt();

@@ -90,9 +90,9 @@ try {
         return { id, eye, cameras: [eye], settleUs: READOUT_US, ...visit };
       });
       const from = records.length;
-      m.visits(visits, { repeat: true });
+      await m.visits(visits, { repeat: true });
       await sleep(1500);
-      m.visits([]);
+      await m.visits([]);
       await sleep(300);
       const counts: Record<string, Record<string, number>> = { L: {}, R: {} };
       const reasons = new Map<string, string>();

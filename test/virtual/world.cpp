@@ -16,6 +16,7 @@
 
 #include "../../firmware/include/Board.h"
 #include "../../firmware/include/Firmware.h"
+#include "../../firmware/include/Motion.h"
 #include "../fw-sim/sim.h"
 #include "PortPipe.h"
 #include "Serial.h"
@@ -80,6 +81,11 @@ World::World(Costs costs) : costs_(asked(costs)) {
   host_ = host[1];
   Sim::setClock(1000);
   Sim::onPinWrite = [](unsigned pin, uint8_t level) {
+    if (pin == Board::enable.number) {
+      world->rail_ = level != Board::DISABLE;
+      if (!world->rail_)
+        world->railDroppedNs_ = world->now_;
+    }
     for (unsigned c = 0; c < Board::CAMERA_COUNT; c++)
       if (level == HIGH && pin == Board::camera[c].trigger.number)
         world->onTrigger(c);
@@ -107,6 +113,13 @@ void World::start(Motion::Stream::Options options) {
   cycleAt_ = now_;
 }
 
+void World::close() {
+  tasks_.clear();
+  stream_->close();
+}
+
+bool World::atRest() const { return Motion::atRest(); }
+
 Motion::Stream &World::stream() {
   wake();
   return *stream_;
@@ -119,6 +132,8 @@ int64_t World::nowNs() {
     return std::exchange(jobRead_, true) ? job_->endNs : job_->startNs;
   if (inCycle_ && !advancing_)
     advance(now_ + costs_.readNs);
+  else if (const auto task = std::exchange(meanwhile, nullptr))
+    task();
   return now_;
 }
 

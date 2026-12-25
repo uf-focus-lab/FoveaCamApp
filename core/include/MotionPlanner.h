@@ -310,6 +310,8 @@ struct Stream::Planner : TriggerSchedule::Host {
   bool started = false, haltInFlight = false, enabled = false;
   bool stateInFlight = false, stateWanted = false;
   int64_t lastStateNs = 0, lastStateSentNs = 0, lastProbeNs = 0;
+  // The first probe of the host since its last answer.
+  int64_t unansweredNs = 0;
   std::optional<Packet::State> state;
   bool hostStale = false;
 

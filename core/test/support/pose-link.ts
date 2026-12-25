@@ -219,7 +219,7 @@ export async function poseLinkScenario(motion: Motion, label: string, report: st
       }
 
     // ---- a fast scan with a 200 ms event-loop stall in the middle ----
-    motion.scan("both", { shape: { kind: "ring", periodUs: 20_000, ampRad: 2 } });
+    await motion.scan("both", { shape: { kind: "ring", periodUs: 20_000, ampRad: 2 } });
     await waitUntil(() => motion.probe().lanes.every((l) => l.state === "streaming"), 3000, "scanning");
     await sleep(400);
     for (const b of bricks) b.take();
