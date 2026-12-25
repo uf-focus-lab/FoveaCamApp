@@ -1,31 +1,15 @@
 # Asynchronous searches, then programs that loop in the firmware
 
-Status: proposal. Phase 2 of the motion track. The searches need no flash; the
-loop needs a protocol bump and one.
+Status: the searches are done and need no flash. The loop is on
+`arch/motion-loop`; it needs a protocol bump and a flash.
 
 ## Searches off the caller's thread
 
-`Stream::scan` and `visits` find what the lanes draw on the caller's thread,
-the orchestrator's JS loop: 5 ms for an ellipse, 0.6 s for the owner's snake,
-per eye, on a quiet machine. `prepareScan` and `prepareVisits` already do the
-same search on a worker and leave it in the memo; MirrorLink and Multi Fovea
-call them first, so their `scan` and `visits` find it there. A call that
-misses the memo (dynamics calibration, a calibration or profile changed in
-between) still blocks the loop. Phase 2:
+Done; the rule is in [the spec](../spec/orchestration/motion-stream.md#claims).
 
-1. `scan` and `visits` only look up. A miss posts the job to the stream's
-   worker, and the program is applied when the search ends, as a visit list
-   on trial is today; a newer call for the same eye supersedes it.
-2. The result (timing or refusal) comes back as a promise. The lease methods
-   become async; the callers are MirrorLink, Multi Fovea and dynamics
-   calibration.
-3. `searching_` and the host gate's exception go.
-
-**The lease.** While a search runs, the gate waits a whole lease (3 s) before
-it calls the host stale, instead of half of one. A controller lease of 1 s
-would let the drivers drop in the middle of a legal call on a loaded machine. So: searches first,
-then the exception, then the lease, each its own change. Shortening it is a
-constant in `Protocol/Limits.h`: a flash, and the kill test on the rig first.
+**The lease.** With one patience of 1.5 s for the host, a lease shorter than
+3 s is possible. It is a constant in `Protocol/Limits.h`: a flash, and the
+kill test on the rig first.
 
 ## Loops
 

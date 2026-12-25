@@ -538,6 +538,7 @@ private:
   struct Inbox;
   struct Planner;
   struct Inlet;
+  struct Delivery;
 
   enum class Source : uint8_t { Call, Link };
   // A later input of the same nonzero `key`, with no other input between
@@ -580,7 +581,6 @@ private:
   HostClock &host_;
   const Options options_;
   const std::shared_ptr<Inbox> inbox_;
-  std::unique_ptr<Planner> planner_;
   ClockModel clock_;
 
   // What scan() found for an eye, calibration, profile, requested period and
@@ -656,6 +656,8 @@ private:
   std::mutex closeMtx_;
   bool closed_ = false;
   std::thread thread_;
+  // Last: what it refers to outlives it.
+  std::unique_ptr<Planner> planner_;
 };
 
 } // namespace Motion

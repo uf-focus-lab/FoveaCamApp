@@ -136,7 +136,7 @@ bool TriggerSchedule::schedule(Trigger t) {
     fail(t, Status::Late);
     return false;
   }
-  host_.hold(t);
+  host_.keepStill(t);
   insert(std::move(t));
   return true;
 }
@@ -263,49 +263,45 @@ void TriggerSchedule::drop() {
   repeats_.clear();
 }
 
-std::optional<size_t> TriggerSchedule::replanned(uint64_t atUs, uint64_t generation) {
-  reportLate();
-  replacements_++;
-  const uint64_t cut = atUs + host_.commandLeadUs();
-  // A trigger on the controller's queue is withdrawn by a sync that lands
-  // up to a lead after the replan: one that may fire before stays.
-  const uint64_t queuedCut = std::max<uint64_t>(cut, atUs + host_.leadUs() + TRIGGER_FREEZE_US);
-  std::optional<size_t> last;
-  uint64_t lastOpen = 0;
-  for (std::vector<Trigger> *list : {&plan_, &skips_}) {
-    std::erase_if(*list, [&](const Trigger &t) {
-      return isVisit(t) && t.openUs >= (holds(queue_, t.key) ? queuedCut : cut);
-    });
-    for (const Trigger &t : *list)
-      if (isVisit(t) && t.visitGen == generation && (!last || t.openUs >= lastOpen)) {
-        last = t.visitIndex;
-        lastOpen = t.openUs;
-      }
-  }
-  return last;
-}
-
-void TriggerSchedule::withdrawVisits(uint8_t cameras, uint64_t nowUs) {
-  const uint64_t frozen = nowUs + host_.leadUs() + TRIGGER_FREEZE_US;
-  for (std::vector<Trigger> *list : {&plan_, &skips_})
-    std::erase_if(*list, [&](const Trigger &t) {
-      return isVisit(t) && (t.cameras & cameras) && t.openUs >= (holds(queue_, t.key) ? frozen : nowUs);
-    });
-}
-
-std::vector<TriggerSchedule::Span> TriggerSchedule::takeBack(uint8_t cameras, uint64_t key) {
-  const uint64_t frozen = uint64_t(std::max(0.0, host_.nowUs())) + host_.leadUs() + TRIGGER_FREEZE_US;
+template <class Match>
+std::vector<TriggerSchedule::Span> TriggerSchedule::withdraw(uint64_t fromUs, Match match) {
+  // The sync that withdraws a queued trigger lands up to a lead later.
+  const uint64_t frozen = fromUs + host_.leadUs() + TRIGGER_FREEZE_US;
   std::vector<Span> fired;
   for (std::vector<Trigger> *list : {&plan_, &skips_})
     std::erase_if(*list, [&](const Trigger &t) {
-      if (!isVisit(t) || !(t.cameras & cameras) || t.key < key)
+      if (!isVisit(t) || !match(t))
         return false;
-      if (t.skipped || !holds(queue_, t.key) || t.openUs >= frozen)
+      if (t.openUs >= frozen || !holds(queue_, t.key))
         return true;
       fired.push_back({t.openUs, t.openUs + t.pulseUs});
       return false;
     });
   return fired;
+}
+
+std::optional<size_t> TriggerSchedule::replanned(uint64_t atUs, uint64_t generation) {
+  reportLate();
+  replacements_++;
+  withdraw(atUs, [cut = atUs + host_.commandLeadUs()](const Trigger &t) { return t.openUs >= cut; });
+  std::optional<size_t> last;
+  uint64_t lastOpen = 0;
+  for (const std::vector<Trigger> *list : {&plan_, &skips_})
+    for (const Trigger &t : *list)
+      if (isVisit(t) && t.visitGen == generation && (!last || t.openUs >= lastOpen)) {
+        last = t.visitIndex;
+        lastOpen = t.openUs;
+      }
+  return last;
+}
+
+void TriggerSchedule::withdrawVisits(uint8_t cameras, uint64_t nowUs) {
+  withdraw(nowUs, [=](const Trigger &t) { return (t.cameras & cameras) && t.openUs >= nowUs; });
+}
+
+std::vector<TriggerSchedule::Span> TriggerSchedule::takeBack(uint8_t cameras, uint64_t key) {
+  return withdraw(uint64_t(std::max(0.0, host_.nowUs())),
+                  [=](const Trigger &t) { return (t.cameras & cameras) && t.key >= key; });
 }
 
 uint64_t TriggerSchedule::visitsCloseUs(uint8_t cameras, uint64_t fromUs) const {

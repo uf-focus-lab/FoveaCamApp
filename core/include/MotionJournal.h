@@ -48,9 +48,8 @@ constexpr uint64_t JOURNAL_KEEP_US = 5'000'000;
 
 class Journal {
 public:
-  // An acknowledged packet replaces everything from its start on; `within`,
-  // for one recorded after the packets continuing it, only its own span.
-  void record(int lane, const SegmentPacket &packet, bool within = false);
+  // An acknowledged packet replaces everything from its start on.
+  void record(int lane, const SegmentPacket &packet);
 
   std::vector<SentSegment> since(int lane, uint64_t fromUs) const;
   // The end of the lane's last segment; 0 without one.

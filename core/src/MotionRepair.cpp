@@ -22,30 +22,25 @@ LaneRepair::Reply LaneRepair::reply(const SegmentPacket &packet, const Controlle
   if (ok && !packet.head && behindRetried && packet.sent <= refusedThrough_)
     return {Verdict::Restart, {}, true};
   if (ok) {
-    acked_ = std::max(acked_, packet.sent);
     refusals_ = 0;
     return {Verdict::Taken, std::exchange(lost_, {})};
   }
   if (restarting || behindRetried)
     return {Verdict::Moot, {}};
   const bool lost = r.failure == Failure::Lost, rejected = r.failure == Failure::Rejected;
-  if (lost && acked_ > packet.sent)
-    return {Verdict::TakenBefore, {}};
-  if (lost || (!lost_.empty() && rejected && r.status == Status::Gap)) {
+  if (lost || (!lost_.empty() && rejected)) {
     if (lost_.empty())
       lostSentNs_ = sentNs;
     lost_.push_back(packet);
     lostSinceNs_ = receivedNs;
     return {Verdict::Unknown, {}};
   }
-  if (!rejected)
-    return {Verdict::Restart, {}};
   if (packet.head && r.status == Status::Late && retryable) {
     retried_ = packet.replacement;
     refusedThrough_ = sends;
     return {Verdict::Retry, {}};
   }
-  refusals_++;
+  refusals_ += rejected;
   return {Verdict::Restart, {}};
 }
 

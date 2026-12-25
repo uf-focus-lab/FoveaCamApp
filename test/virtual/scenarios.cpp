@@ -979,6 +979,42 @@ std::function<void(Rig &, bool)> each(Protocol::Method method, Protocol::Propert
   };
 }
 
+// Judges every nth SEGMENTS head by `of`: `run` packets from it on.
+std::function<void(Rig &, bool)> eachHead(int nth, int run, int64_t lateNs, std::function<Fate(int at)> of) {
+  return [=](Rig &rig, bool on) {
+    rig.world.lateNs = lateNs;
+    if (!on) {
+      rig.world.relay = {};
+      return;
+    }
+    rig.world.relay = [=, next = std::array<uint32_t, 2>{}, heads = 0, at = run](const Frame &f) mutable {
+      if (!f.segments)
+        return Fate::Pass;
+      uint32_t &expected = next[f.segments->lane];
+      const bool head = f.segments->first_seq < expected;
+      expected = f.segments->first_seq + f.segments->count;
+      if (head && ++heads % nth == 0)
+        at = 0;
+      return at < run ? of(at++) : Fate::Pass;
+    };
+  };
+}
+
+// Drops what `lost` picks for `forNs` out of every `everyNs`.
+std::function<void(Rig &, bool)> blackouts(int64_t everyNs, int64_t forNs, std::function<bool(const Frame &, int64_t intoNs)> lost) {
+  return [=](Rig &rig, bool on) {
+    if (!on) {
+      rig.world.relay = {};
+      return;
+    }
+    const int64_t from = rig.now();
+    rig.world.relay = [=](const Frame &f) {
+      const int64_t into = (f.atNs - from) % everyNs - (everyNs - forNs);
+      return into >= 0 && lost(f, into) ? Fate::Drop : Fate::Pass;
+    };
+  };
+}
+
 void disturbedScan(Rig &rig, Report &report, const Disturbance &d) {
   rig.strobes(SCAN_PULSE_US);
   const Mark from = mark(rig);
@@ -1040,6 +1076,18 @@ void addDisturbances(std::vector<Scenario> &out) {
       {"segments-replies-lost", each(ACK, SEGMENTS, 200, Fate::Drop, 12), false},
       {"segments-lost", each(SET, SEGMENTS, 40, Fate::Drop), false},
       {"segments-corrupt", each(SET, SEGMENTS, 4000, Fate::Corrupt), false},
+      {"heads-late", eachHead(23, 1, 8 * MS, [](int) { return Fate::Late; }), false},
+      {"heads-corrupt", eachHead(97, 1, 0, [](int) { return Fate::Corrupt; }), false},
+      {"heads-lost", eachHead(23, 1, 0, [](int) { return Fate::Drop; }), false},
+      {"heads-lost-with-tail", eachHead(23, 4, 0, [](int) { return Fate::Drop; }), false},
+      // The controller takes the first packets of a burst and not the rest;
+      // the host hears of neither.
+      {"burst-half-taken", blackouts(300 * MS, 40 * MS, [](const Frame &f, int64_t into) {
+         return f.property == SEGMENTS && (f.method == ACK || into > 20 * MS);
+       }), false},
+      {"requests-lost-150", blackouts(700 * MS, 150 * MS, [](const Frame &f, int64_t) { return f.toController; }), false},
+      {"replies-lost-150", blackouts(700 * MS, 150 * MS, [](const Frame &f, int64_t) { return !f.toController; }), false},
+      {"segments-lost-300", blackouts(900 * MS, 300 * MS, [](const Frame &f, int64_t) { return f.toController && f.property == SEGMENTS; }), false},
       {"triggers-reply-lost", each(ACK, TRIGGERS, 5, Fate::Drop), true},
       {"triggers-corrupt", each(SET, TRIGGERS, 5, Fate::Corrupt), true},
       {"state-reply-lost", each(ACK, STATE, 3, Fate::Drop), true},

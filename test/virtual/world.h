@@ -16,6 +16,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -34,7 +35,7 @@ constexpr int64_t US = 1000, MS = 1'000'000, SEC = 1'000'000'000;
 constexpr int64_t BOOT_NS = 1'000 * SEC;
 
 // What becomes of one frame on the wire.
-enum class Fate { Pass, Drop, Corrupt };
+enum class Fate { Pass, Drop, Corrupt, Late };
 
 struct Frame {
   bool toController;
@@ -42,6 +43,8 @@ struct Frame {
   Protocol::Method method;
   Protocol::Property property;
   uint16_t sequence;
+  // A SEGMENTS request's lane and first segment.
+  std::optional<Packet::SegmentsHeader> segments;
 };
 
 // Host time that passes without being asked for.
@@ -103,6 +106,8 @@ public:
   Strobe strobes[3];
 
   std::function<Fate(const Frame &)> relay;
+  // How long the wire holds a Late request, and with it those behind it.
+  int64_t lateNs = 0;
   // Runs once at the next clock read off the stream thread: in the middle of
   // the search that makes it.
   std::function<void()> meanwhile;

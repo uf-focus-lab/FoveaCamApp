@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "MotionDelivery.h"
 #include "MotionFeeder.h"
 #include "MotionJournal.h"
 #include "MotionRecords.h"
@@ -34,6 +35,8 @@ namespace L = Protocol::Limits;
 using Controller::Failure;
 using Protocol::Status;
 
+// The lead doubles up to this while heads come too late.
+constexpr uint32_t MAX_LEAD_US = 50'000;
 constexpr uint64_t HEAD_HORIZON_US = 8000, TOUR_HEAD_US = 30'000;
 // The most of a period a program call draws before it is accepted.
 constexpr uint64_t CHECK_SPAN_US = 200'000;
@@ -92,41 +95,6 @@ std::vector<MirrorSample> sampleMirror(uint64_t from, uint64_t until, Mirror mir
 // Schedules the calling thread ahead of ordinary ones.
 void raisePriority();
 
-struct Stream::Inbox {
-  // `input` names the meter input it counts; a later input of the same
-  // nonzero `key` may supersede it.
-  struct Item {
-    std::function<void(Planner &)> command;
-    const char *input = nullptr;
-    uint64_t key = 0;
-  };
-  std::mutex mtx;
-  std::condition_variable cv;
-  std::deque<Item> queue;
-  bool stopping = false;
-  bool closed = false;
-
-  void post(std::function<void(Planner &)> command, const char *input = nullptr, uint64_t key = 0) {
-    {
-      std::scoped_lock lk(mtx);
-      if (closed)
-        return;
-      queue.push_back({std::move(command), input, key});
-    }
-    cv.notify_one();
-  }
-
-  // Takes what the controller sent, which waits behind no input.
-  std::deque<Item> replies() {
-    std::scoped_lock lk(mtx);
-    const auto first = std::stable_partition(queue.begin(), queue.end(),
-                                             [](const Item &i) { return i.input != nullptr; });
-    std::deque<Item> taken(std::make_move_iterator(first), std::make_move_iterator(queue.end()));
-    queue.erase(first, queue.end());
-    return taken;
-  }
-};
-
 // What a link's sink reaches the stream through; close() severs it, so a
 // link never holds the stream.
 struct Stream::Inlet {
@@ -149,6 +117,14 @@ struct Stream::Planner : TriggerSchedule::Host {
     std::optional<ScanTiming> timing;
   };
 
+  // What the next replan does for a lane: the most asked for since the last.
+  enum class Replan {
+    None,
+    Bind,   // binds track samples into the visits planned; the tour keeps its timing
+    Splice, // draws the program it has again
+    Apply,  // takes its program again
+  };
+
   struct LaneCtl {
     std::unique_ptr<Lane> lane;
     std::unique_ptr<Lane> snapshot;
@@ -167,7 +143,8 @@ struct Stream::Planner : TriggerSchedule::Host {
     std::optional<Prefix> prefix;
     LaneQueue queue;
     LaneRepair repair;
-    bool replan = false, reapply = false, recalibrate = false;
+    Replan asked = Replan::None;
+    bool recalibrate = false;
     // The reported mirror: the lane's plant under the written command.
     Response response;
     // The response under the plant a pending recalibration brings, warmed
@@ -203,6 +180,8 @@ struct Stream::Planner : TriggerSchedule::Host {
     std::shared_ptr<TimingJob> timingJob;
     // Every segment queued for sending, as the latest replacement left them.
     std::deque<SentSegment> written;
+
+    void ask(Replan r) { asked = std::max(asked, r); }
   };
 
   // A replacement planned on copies of the lanes: the first fault, its lane
@@ -228,9 +207,6 @@ struct Stream::Planner : TriggerSchedule::Host {
   std::unique_ptr<Tour> tour;
   bool touring = false, repeat = false, visitsRequested = false;
   Jumps jumps;
-  // Only track updates are pending: a touring replan binds them into the
-  // planned visits and keeps the tour's timing.
-  bool retrackOnly = false;
   std::vector<VisitRequest> visitTable;
   uint64_t visitGen = 0;
   size_t rotation = 0;
@@ -298,6 +274,7 @@ struct Stream::Planner : TriggerSchedule::Host {
   double recalibrateCostUs = RECALIBRATE_COST_US;
   PlanningMetrics planning;
   double planningSumUs = 0;
+  Delivery delivery;
   Reserve reserve;
   ExposureJoiner joiner;
   TriggerSchedule triggers;
@@ -316,7 +293,8 @@ struct Stream::Planner : TriggerSchedule::Host {
   bool hostStale = false;
 
   explicit Planner(Stream &stream)
-      : s(stream), spliceLeadUs(stream.options_.leadUs), reserve(stream.options_.reserveUs),
+      : s(stream), spliceLeadUs(stream.options_.leadUs),
+        delivery{stream.link_, stream.host_, stream.inbox_}, reserve(stream.options_.reserveUs),
         joiner(*stream.journal_, stream.clock_),
         triggers(*this, stream.options_.leadUs) {
     for (int e = 0; e < 2; e++)
@@ -393,15 +371,9 @@ struct Stream::Planner : TriggerSchedule::Host {
   void drawnPast(int64_t start, double costUs);
   double reserveUs() const { return reserve.us(hostNow()); }
 
-  // A lane is topped up once its queue ends within this of now, and filled
-  // a quarter of its depth past it, at least to its depth.
-  uint64_t lowWaterUs(int e) const {
-    return std::max<uint64_t>(depth(e) - depth(e) / 4, s.options_.leadUs + uint64_t(reserveUs()));
-  }
-
-  uint64_t fillUs(int e) const {
-    return std::max<uint64_t>(depth(e), lowWaterUs(e) + depth(e) / 4);
-  }
+  Depth depthOf(int e) const { return {depth(e), s.options_.leadUs + uint64_t(reserveUs())}; }
+  uint64_t lowWaterUs(int e) const { return depthOf(e).lowWaterUs(); }
+  uint64_t fillUs(int e) const { return depthOf(e).fillUs(); }
 
   bool active(int e) const {
     return touring || lanes[e].program.kind != Program::Kind::Idle;
@@ -485,9 +457,12 @@ struct Stream::Planner : TriggerSchedule::Host {
   uint64_t plannedUs() const override { return std::max({fillUs(0), fillUs(1)}); }
   uint64_t firstOpenUs(const ExposeRequest &r) override;
   // Motion already planned that breaks the window is planned again.
-  void hold(const Trigger &t) override;
+  void keepStill(const Trigger &t) override;
   void stamp(Trigger &t) const override;
-  void send(uint32_t firstId, const std::vector<Trigger> &chunk, bool resent) override;
+  void send(uint32_t firstId, const std::vector<Trigger> &chunk, bool resent) override {
+    delivery.triggers(firstId, chunk, resent);
+    count(&Metrics::triggerPackets);
+  }
   void report(FaultRecord rec) override;
   // Whether every lane of `cameras` has landed `settleUs` before the window
   // opens and stays on that piece through it; nullopt while a lane's plan
@@ -520,10 +495,18 @@ struct Stream::Planner : TriggerSchedule::Host {
   // A head sent from `fromUs` on that the controller did not queue: the lane
   // goes back before its splice, to plan it again.
   void takeBack(int e, uint64_t fromUs);
+  // Asks for a STATE now and then, or soon while one is wanted.
   void pollState(int64_t host);
+  void onStateReply(const std::optional<Packet::State> &st, int64_t asked, int64_t received);
+  void onSegments(int e, const SegmentPacket &out, const Controller::Result<Packet::SegmentsAck> &r,
+                  int64_t sent, int64_t received);
+  void onTriggers(uint32_t firstId, const std::vector<Trigger> &chunk, bool resent,
+                  const Controller::Result<Packet::TriggersAck> &r, int64_t sent, int64_t received);
   void onFault(const Packet::Fault &f, int64_t received);
 
   // ---- planning ----------------------------------------------------------
+
+  Replan asked() const { return std::max(lanes[0].asked, lanes[1].asked); }
 
   bool anyInFlight() const {
     return lanes[0].queue.inFlight() || lanes[1].queue.inFlight();
@@ -624,6 +607,9 @@ struct Stream::Planner : TriggerSchedule::Host {
   // only underrun and restart: it stops, named.
   void cannotMeetLead(double costUs);
   void starvedTour(int64_t host);
+  // A head that comes too late, by the plan's own clock or the controller's
+  // refusal, is planned again under twice the lead.
+  void doubleLead();
   // Whether the pending replan only binds track samples into the tour.
   bool binds() const;
   void replan();
@@ -652,9 +638,6 @@ struct Stream::Planner : TriggerSchedule::Host {
   static void write(LaneCtl &l, const Replacement &r);
   void enqueue(int e, Replacement r, bool head);
   void flush();
-  void send(int e, SegmentPacket out);
-  void onSegments(int e, const SegmentPacket &out, const Controller::Result<Packet::SegmentsAck> &r,
-                  int64_t sent, int64_t received);
   void sampleDepth(double n);
 
   // ---- triggers ----------------------------------------------------------

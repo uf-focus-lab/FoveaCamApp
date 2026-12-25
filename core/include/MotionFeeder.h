@@ -5,6 +5,7 @@
 // -------------------------------------------------------
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <vector>
@@ -40,6 +41,22 @@ private:
   const uint32_t leastUs_;
   double stallUs_ = 0, replyUs_ = 0;
   int64_t servedNs_ = 0, repliedNs_ = 0;
+};
+
+// How far ahead of now a lane's plan is kept: `wantedUs`, and never topped up
+// later than `leastUs`, what a splice's lead and a stall's reserve play.
+struct Depth {
+  uint64_t wantedUs, leastUs;
+
+  // A plan ending within this of now is topped up, to `fillUs`: a quarter of
+  // the depth past it, so top-ups come no closer together than that.
+  uint64_t lowWaterUs() const { return std::max(wantedUs - wantedUs / 4, leastUs); }
+  uint64_t fillUs() const { return std::max(wantedUs, lowWaterUs() + wantedUs / 4); }
+
+  enum class Feed { Enough, TopUp };
+  Feed feed(double nowUs, uint64_t endUs) const {
+    return double(endUs) < nowUs + double(lowWaterUs()) ? Feed::TopUp : Feed::Enough;
+  }
 };
 
 // A lane's packets on their way: sent in order, as many as the controller has

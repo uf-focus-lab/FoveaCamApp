@@ -22,6 +22,6 @@ public:
 } // namespace
 
 HostClock &HostClock::steady() {
-  static SteadyClock clock;
+  static SteadyClock &clock = *new SteadyClock;
   return clock;
 }

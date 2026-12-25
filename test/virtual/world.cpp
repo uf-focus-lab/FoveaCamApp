@@ -9,6 +9,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -263,12 +264,14 @@ void World::transmit(const uint8_t *data, size_t size) {
   std::vector<uint8_t> frame(data, data + size);
   log('>', frame);
   frames[1]++;
+  int64_t at = now_;
   switch (judge(true, frame)) {
   case Fate::Drop: return;
   case Fate::Corrupt: corrupt(frame); break;
+  case Fate::Late: at += lateNs; break;
   case Fate::Pass: break;
   }
-  toController_.push_back({now_, std::move(frame)});
+  toController_.push_back({at, std::move(frame)});
 }
 
 void World::collectFromController() {
@@ -283,6 +286,7 @@ void World::collectFromController() {
       switch (judge(false, frame)) {
       case Fate::Drop: continue;
       case Fate::Corrupt: corrupt(frame); break;
+      case Fate::Late:
       case Fate::Pass: break;
       }
       toHost_.push_back(std::move(frame));
@@ -330,8 +334,10 @@ Fate World::judge(bool toController, const std::vector<uint8_t> &frame) {
     if (rx.recv(b)) {
       const Protocol::RawPacket packet(rx.data(), rx.len());
       const auto header = packet.header();
-      return relay({toController, now_, Protocol::method(header.header),
-                    Protocol::property(header.header), header.sequence});
+      Frame f{toController, now_, Protocol::method(header.header), Protocol::property(header.header), header.sequence, {}};
+      if (f.method == Protocol::SET && f.property == Protocol::SEGMENTS && packet.dataSize() >= sizeof(Packet::SegmentsHeader))
+        std::memcpy(&f.segments.emplace(), packet.data(), sizeof(Packet::SegmentsHeader));
+      return relay(f);
     }
   return Fate::Pass;
 }

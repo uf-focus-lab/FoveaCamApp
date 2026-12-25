@@ -23,8 +23,6 @@ public:
     // The controller holds the packet and `held`, the ones before it whose
     // replies were lost.
     Taken,
-    // Acknowledged by a later one's reply: it holds the packet's own span.
-    TakenBefore,
     // Its reply was lost, or it was refused for following one that was: a
     // STATE asked for now tells which the controller holds.
     Unknown,
@@ -76,7 +74,6 @@ private:
   // Packets whose reply was lost, or refused for following one, in order.
   std::vector<SegmentPacket> lost_;
   int64_t lostSentNs_ = 0, lostSinceNs_ = 0;
-  uint64_t acked_ = 0;
   // The head last retried, and the last packet sent before its refusal came:
   // its continuations are refused with it.
   std::optional<uint64_t> retried_;

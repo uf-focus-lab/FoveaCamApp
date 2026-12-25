@@ -9,7 +9,9 @@
 #include <functional>
 
 // The time a controller link and its motion stream live in: every time they
-// read, every wait and every job they hand to another thread goes through it.
+// read, every sleep and every job they hand to another thread goes through it.
+// What only their own threads wait on (an inbox, a serial port) does not: a
+// stepped clock's owner runs those threads' work itself.
 // spec: docs/spec/orchestration/motion-stream.md#clock
 class HostClock {
 public:
@@ -24,6 +26,6 @@ public:
   // on one thread: neither then starts a thread of its own.
   virtual bool stepped() const { return false; }
 
-  // The process's clock.
+  // The process's clock, which no exit takes from a job still running.
   static HostClock &steady();
 };

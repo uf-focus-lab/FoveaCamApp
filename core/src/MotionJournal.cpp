@@ -124,7 +124,7 @@ uint64_t SegmentPacket::endUs() const {
   return t;
 }
 
-void Journal::record(int e, const SegmentPacket &out, bool within) {
+void Journal::record(int e, const SegmentPacket &out) {
   std::scoped_lock lk(mtx_);
   auto &ring = segments_[e];
   std::vector<SentSegment> sent;
@@ -136,23 +136,15 @@ void Journal::record(int e, const SegmentPacket &out, bool within) {
     t += g.duration_us;
     p0 = g.p3();
   }
-  const uint64_t end = within ? t : UINT64_MAX;
   const auto from = std::lower_bound(ring.begin(), ring.end(), out.tStart,
                                      [](const SentSegment &g, uint64_t at) { return g.tUs < at; });
-  const auto to = std::lower_bound(from, ring.end(), end,
-                                   [](const SentSegment &g, uint64_t at) { return g.tUs < at; });
-  ring.insert(ring.erase(from, to), sent.begin(), sent.end());
+  ring.insert(ring.erase(from, ring.end()), sent.begin(), sent.end());
   while (!ring.empty() && ring.front().tUs + JOURNAL_KEEP_US < ring.back().tUs)
     ring.pop_front();
   auto &mirror = mirror_[e];
-  const uint64_t mirrorEnd = !within             ? UINT64_MAX
-                             : out.mirror.empty() ? out.mirrorFrom
-                                                  : out.mirror.back().tUs + 1;
   const auto mFrom = std::lower_bound(mirror.begin(), mirror.end(), out.mirrorFrom,
                                       [](const MirrorSample &m, uint64_t at) { return m.tUs < at; });
-  const auto mTo = std::lower_bound(mFrom, mirror.end(), mirrorEnd,
-                                    [](const MirrorSample &m, uint64_t at) { return m.tUs < at; });
-  mirror.insert(mirror.erase(mFrom, mTo), out.mirror.begin(), out.mirror.end());
+  mirror.insert(mirror.erase(mFrom, mirror.end()), out.mirror.begin(), out.mirror.end());
   while (!mirror.empty() && mirror.front().tUs + JOURNAL_KEEP_US < mirror.back().tUs)
     mirror.pop_front();
 }

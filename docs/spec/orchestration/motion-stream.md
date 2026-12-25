@@ -7,20 +7,47 @@
 
 What the motion stream does for its callers is in [controller.md](./controller.md#motion-stream).
 This page says which unit does what. The stream thread runs all of them but
-the searches and links; other threads read the journal. A unit gets its times
-from its caller, so a test sets them.
+the searches and links; other threads read the journal. A unit is given the
+times it works on (the triggers ask their host for them), so a test sets them.
 
 | Unit | Rule |
 | --- | --- |
-| <a id="clock"></a>Clock — `HostClock.h` | Every time the stream and the serial link read, every sleep and every job they hand to another thread goes through the link's one `HostClock`: the monotonic clock in production, a world stepped with the firmware in tests. |
+| <a id="clock"></a>Clock — `HostClock.h` | Every time the stream and the serial link read, every sleep and every job they hand to another thread goes through the link's one `HostClock`: the monotonic clock in production, a world stepped with the firmware in tests. A thread waiting on its own inbox or port waits outside it; a stepped world runs that thread's work itself. |
 | <a id="planner"></a>Planner — `MotionPlanner`, `MotionInputs` | Turns the accepted programs into segments from a splice on, and keeps what flies when it cannot. |
-| <a id="feeder"></a>Feeder — `MotionFeeder`, `MotionDelivery` | Keeps each lane queued past the lead by its reserve, sending packets in order as far as the controller has room, a replacement's head alone and its continuations without waiting for the reply. |
-| <a id="repair"></a>Repair — `MotionRepair` | A packet whose reply is lost holds its lane until a later acknowledgement or a STATE says which of them the controller holds; the rest go again while still ahead of playback, or the lane goes back before its splice, or starts again from rest. |
-| <a id="triggers"></a>Triggers — `MotionTriggers` | The controller's trigger queue follows the plan one chunk at a time, except for what opens within the freeze. |
-| <a id="records"></a>Records — `MotionRecords` | An exposure's record is what its trigger was planned on, what the controller reported of it, and what the journal and the aims say of its window. |
+| <a id="feeder"></a>Feeder — `MotionFeeder`, `MotionQueues` | Keeps each lane planned past the lead by its reserve, and sends its packets in order as far as the controller has room, a replacement's head alone and its continuations without waiting for the reply. |
+| <a id="delivery"></a>Delivery — `MotionDelivery` | Sends what it is given and posts what became of it to the inbox; it reads nothing of the planner. |
+| <a id="replies"></a>Replies — `MotionReplies` | Take what the controller answered or reported into the planner's state; motion leaves only by the next service. |
+| <a id="repair"></a>Repair — `MotionRepair` | A packet whose reply is lost, and any refused behind it, holds its lane until a later acknowledgement or a STATE says which of them the controller holds; the rest go again while still ahead of playback, or the lane goes back before its splice, or starts again from rest. |
+| <a id="triggers"></a>Triggers — `MotionTriggers` | The controller's trigger queue follows the plan one chunk at a time, except for what opens within the freeze. It asks its host (`TriggerSchedule::Host`) questions, sends and publishes through it, and changes one thing in it: `keepStill`, a lane must hold its command over a window. |
+| <a id="records"></a>Records — `MotionRecords`, `MotionReports` | An exposure's record is what its trigger was planned on, what the controller reported of it, and what the journal and the aims say of its window. |
 | <a id="journal"></a>Journal — `MotionJournal` | Holds what the controller plays: the acknowledged segments, cut by each replacement and ended by each brake, and the mirror path reported under them, for 5 s. |
-| <a id="searches"></a>Searches — `MotionSearch` | Find what a lane draws of a scan or a visit, once per calibration, profile and request, on the caller's thread. |
+| <a id="searches"></a>Searches — `MotionSearch` | Find what a lane draws of a scan or a visit, once per calibration, profile and request, off the caller's thread. |
 | <a id="links"></a>Links — `MotionLinks` | Feed tracks and setpoints in, and exposures and poses out, on the threads of the ports they join. |
+
+Calls go one way: inputs, replies and the service call the planner, the
+planner fills the queues, the queues go out through delivery, and what comes
+back is an event in the inbox.
+
+## Searches and newer requests {#claims}
+
+`scan` and `visits` answer with a promise. What was found before is posted
+within the call; anything else is searched for on a worker first. Each call
+claims its eyes, and so does everything that says what an eye does next:
+`follow`, `scan`, `visits`, `halt`, `hold`, `close`, a host gone stale and a
+closed link. **A search posts only for the eyes no later claim has taken**, so
+none that ends late starts motion again; with no eye left its promise rejects
+as `Superseded`. An `expose` waits for no search: it is scheduled on what the
+lanes do when it is made. A calibration or profile that changes under a search
+starts it over.
+
+The host is stale once a probe has waited 1.5 s for its answer, whatever it is
+busy with. The controller drops the drivers after a 3 s lease on its own.
+
+## Tracks under a new shape {#recoast}
+
+A track sample is coasted no further than what is drawn on it can brake
+inside the range. A program or tour that draws a new shape on a track takes
+the last sample again under that rule.
 
 ## Virtual time {#virtual-time}
 
@@ -28,33 +55,28 @@ from its caller, so a test sets them.
 thread. The host's clock advances by a set cost at each read the stream thread
 makes, and the controller and the link's receive side run through that time;
 nothing sleeps. A scenario therefore puts the same bytes on the wire at the
-same times in every run: `--record <dir>` keeps the transcript, and two of them
-are compared with `cmp`. A scenario marked `open` is a known defect: it fails
-the suite once it passes.
+same times in every run: each runs again in a new process and the two digests
+(frames, records with their paths and samples, faults, counters) must agree.
+`--record <dir>` keeps the transcript, and two of them are compared with
+`cmp`. A scenario marked `open` is a known defect, counted apart: it fails the
+suite once it passes.
 
-What a virtual run cannot show: the operating system's scheduling, USB timing
-and real planning cost. `READ_US` sets the cost of a clock read.
+Every scenario ends with the stream closed and the host dead: the mirrors must
+be at rest within 100 ms and the driver rail off within the lease.
 
-## Rules that are not one sentence yet {#open-rules}
+What a virtual run cannot show: the operating system's scheduling, thread
+races, USB timing, partial reads and unplugging, real planning cost, N-API, and
+the analog mirror. `READ_US` sets the cost of a clock read.
 
-Kept as they were by the split into units:
+## Rules worth a second look {#open-rules}
 
-- **Which cut withdraws a visit.** A replan drops visits from its splice plus
-  the command lead, or, once queued, plus the splice lead and the freeze if
-  that is later; a lane off its plan drops them from now, or, queued, from
-  the freeze; a lane taken back drops those planned since its snapshot,
-  except queued ones inside the freeze, which it reports off plan. The last
-  alone looks at the clock itself. One rule, "a visit goes unless it is queued
-  and inside the freeze", would cover all three.
 - **A lost trigger chunk is assumed queued, a lost segment packet unknown.**
-  The chunk goes again once, blind; the packet waits for a STATE. A chunk that
-  was never queued is found by the Gap of a later one, which truncates the
-  whole queue to learn its next ID.
-- **The lead doubles in two places** for a head too late: in the planner when
-  the plan overran, and in delivery when the controller refuses it.
+  A trigger chunk replaces by ID, so sending it again is harmless and it goes
+  once more, blind; a segment packet that the lane already plays would be
+  refused, so it waits for a STATE. A chunk never queued shows as the Gap of a
+  later one.
 - **A SEGMENTS request damaged on the wire restarts its lane from rest,**
-  while one that vanishes is sent again without a trace in the motion.
-- **A lost packet found held by a later one's reply** (`Verdict::TakenBefore`)
-  cannot happen while replies arrive in order: no run reaches it.
-- **`retrackOnly`** says that a pending replan only binds track samples; every
-  input that asks for more has to clear it.
+  while one that vanishes is sent again without a trace in the motion: the
+  controller's `Malformed` does not say whether the wire or the planner is to
+  blame, and a packet the planner gets wrong must not go again for ever. Every
+  one of a tour's heads damaged in a row ends the tour by name.

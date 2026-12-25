@@ -59,6 +59,17 @@ static void reserve() {
   EXPECT(r.outlasted() && r.us(1701 * MS) == 150'000);
 }
 
+static void depth() {
+  // A quarter of the depth between top-ups.
+  const Depth shallow{40'000, 5000};
+  EXPECT(shallow.lowWaterUs() == 30'000 && shallow.fillUs() == 40'000);
+  EXPECT(shallow.feed(1000, 30'999) == Depth::Feed::TopUp);
+  EXPECT(shallow.feed(1000, 31'000) == Depth::Feed::Enough);
+  // A lead and reserve past that deepen it; the quarter stays.
+  const Depth deep{40'000, 100'000};
+  EXPECT(deep.lowWaterUs() == 100'000 && deep.fillUs() == 110'000);
+}
+
 static void laneQueue() {
   LaneQueue q;
   q.add(motion(1, 5000, 40), true, 0, {{5000, {}}, {30'000, {}}, {90'000, {}}});
@@ -84,6 +95,8 @@ static void laneQueue() {
   EXPECT(!q.ready()); // no room
   q.reported(40, 41, 16);
   EXPECT(q.ready());
+  q.halted(90);
+  EXPECT(!q.ready() && !q.headWaiting() && q.tail() == 90 && q.sentEndUs() == 0);
 }
 
 static SegmentPacket packet(uint32_t firstSeq, uint64_t atUs, bool head, uint64_t replacement, uint64_t sent,
@@ -104,7 +117,6 @@ static void repair() {
     EXPECT(reply(r, a, answer(Failure::Lost)).verdict == V::Unknown && r.lost() == 1);
     const LaneRepair::Reply later = reply(r, b, answer(Failure::None));
     EXPECT(later.verdict == V::Taken && later.held.size() == 1 && !r.lost());
-    EXPECT(reply(r, a, answer(Failure::Lost)).verdict == V::TakenBefore);
   }
   // A STATE splits the lost: held up to its tail, sent again from there on
   // while ahead of playback.
@@ -123,6 +135,16 @@ static void repair() {
     EXPECT(reply(r, behind, answer(Failure::Rejected, Status::Gap)).verdict == V::Moot);
     const LaneRepair::Reply queued = reply(r, behind, answer(Failure::None));
     EXPECT(queued.verdict == V::Restart && queued.orphan);
+  }
+  // A lost head the STATE does not show is taken back from its start, where
+  // the lane has a snapshot to go back to; with its continuations.
+  for (const bool snapshot : {true, false}) {
+    LaneRepair r;
+    reply(r, packet(5, 5000, true, 7, 1), answer(Failure::Lost));
+    reply(r, packet(9, 9000, false, 7, 2), answer(Failure::Lost));
+    const LaneRepair::Found f = r.reconcile(40, {5, 0}, [](bool) { return 0.0; }, snapshot);
+    EXPECT(f.held.empty() && f.again.empty() && f.restart == !snapshot);
+    EXPECT(snapshot ? f.takeBackFrom == 5000 : !f.takeBackFrom);
   }
   {
     LaneRepair r;
@@ -156,6 +178,41 @@ static void journal() {
   EXPECT(!j.braked(1, 6000, {}, rule));
 }
 
+// A lane moving at 1 d/µs from 0, told to brake at 3500.
+static void brakes() {
+  Journal j;
+  SegmentPacket moving = packet(1, 1000, true, 1, 1);
+  int16_t x = 0;
+  for (Segment &g : moving.segments) {
+    const int16_t a = x;
+    x = int16_t(x + 1000);
+    g = {1000, int16_t(a + 333), 0, int16_t(a + 667), 0, x, 0};
+  }
+  j.record(0, moving);
+  Journal::BrakeRule rule;
+  rule.rangeD = 30'000;
+  const auto check = [&](Point16 rest) {
+    const auto braked = j.braked(0, 3500, rest, rule);
+    EXPECT(braked && braked->keptUs == 3000 && braked->restUs > 3500);
+    if (!braked)
+      return;
+    const auto at = [&](double t) { return commandAt(braked->path, t).x; };
+    EXPECT(std::fabs(at(2000) - 1000) < 2 && std::fabs(at(3500) - 2500) < 2);
+    EXPECT(at(double(braked->restUs)) == rest.x && at(double(braked->restUs) + 5000) == rest.x);
+    double last = at(3500);
+    for (double t = 3500; t <= double(braked->restUs); t += 50) {
+      EXPECT(at(t) >= last - 1 && at(t) <= rest.x + 1);
+      last = at(t);
+    }
+  };
+  // Constant deceleration; and lifted, one step over half a period.
+  check({3500, 0});
+  rule.halfUs[0] = rule.halfUs[1] = 800;
+  check({2900, 0});
+  const auto lifted = j.braked(0, 3500, {2900, 0}, rule);
+  EXPECT(lifted && lifted->restUs == 4300);
+}
+
 struct Bench final : TriggerSchedule::Host {
   double us = 10'000;
   std::optional<bool> path = true;
@@ -177,7 +234,7 @@ struct Bench final : TriggerSchedule::Host {
   uint64_t firstOpenUs(const ExposeRequest &r) override { return uint64_t(us) + r.afterSettleUs; }
   std::optional<bool> onPath(uint8_t, uint64_t, uint32_t, uint32_t, bool) override { return path; }
   void stamp(Trigger &) const override {}
-  void hold(const Trigger &) override {}
+  void keepStill(const Trigger &) override {}
   void send(uint32_t firstId, const std::vector<Trigger> &chunk, bool resent) override {
     sent.push_back({firstId, chunk, resent});
   }
@@ -252,6 +309,83 @@ static void triggers() {
     EXPECT((plan[0].openUs - 10'000 - TRIGGER_FREEZE_US) % 10'000 == 0);
   }
   {
+    // Whatever takes a path back, a visit made on it goes, unless it is queued
+    // and opens inside the freeze.
+    const auto visits = [](Bench &b, TriggerSchedule &t) {
+      for (const uint64_t open : {12'000, 14'500, 30'000}) {
+        Trigger v;
+        v.openUs = open;
+        v.cameras = CAMERA_L;
+        v.origin = ExposureRecord::Origin::Visit;
+        v.visitIndex = size_t(open);
+        v.visitGen = 1;
+        t.visit(v, {0, 1000, 0});
+      }
+      b.us = 8000;
+      t.sync();
+      t.replied(0, b.sent[0].chunk, answer(Failure::None), 3, false);
+      b.us = 10'000;
+    };
+    {
+      Bench b;
+      TriggerSchedule t(b, 3000);
+      visits(b, t);
+      EXPECT(t.replanned(11'000, 1) == 14'500 && t.plan().triggers.size() == 2);
+    }
+    {
+      Bench b;
+      TriggerSchedule t(b, 3000);
+      visits(b, t);
+      t.withdrawVisits(CAMERA_R, 10'000);
+      EXPECT(t.plan().triggers.size() == 3);
+      t.withdrawVisits(CAMERA_L, 10'000);
+      EXPECT(t.plan().triggers.size() == 1 && t.plan().triggers[0].openUs == 12'000);
+    }
+    {
+      Bench b;
+      TriggerSchedule t(b, 3000);
+      const uint64_t before = t.nextKey();
+      visits(b, t);
+      const uint64_t after = t.nextKey();
+      EXPECT(t.takeBack(CAMERA_L, after).empty() && t.plan().triggers.size() == 3);
+      const auto fired = t.takeBack(CAMERA_L, before);
+      EXPECT(fired.size() == 1 && fired[0].fromUs == 12'000 && fired[0].untilUs == 13'000);
+      EXPECT(t.plan().triggers.size() == 1);
+    }
+  }
+  {
+    // A HALT: what the controller had queued it reports itself, what it had
+    // not is cancelled here, and the next trigger takes its next ID.
+    Bench b;
+    TriggerSchedule t(b, 3000);
+    t.expose(pulse(20'000), 1);
+    t.sync();
+    t.replied(0, b.sent[0].chunk, answer(Failure::None), 1, false);
+    t.expose(pulse(40'000), 2);
+    t.halted(5);
+    EXPECT(b.published.size() == 1 && b.published[0].first == Status::Cancelled && !t.queueSize());
+    EXPECT(t.fired(0) && t.plan().triggers.empty());
+    t.expose(pulse(60'000), 3);
+    t.sync();
+    EXPECT(b.sent.back().firstId == 5);
+  }
+  {
+    // A request that replaces another starts behind the last trigger it left.
+    Bench b;
+    TriggerSchedule t(b, 3000);
+    t.expose(pulse(0, 10'000), 1);
+    t.scheduleRepeats(b.us);
+    ExposeRequest next = pulse(0, 10'000);
+    next.replaces = {1};
+    t.expose(next, 2);
+    t.scheduleRepeats(b.us);
+    EXPECT(t.repeatCount() == 1);
+    uint64_t lastOld = 0, firstNew = UINT64_MAX;
+    for (const Trigger &g : t.plan().triggers)
+      (g.requestId == 1 ? lastOld = std::max(lastOld, g.openUs) : firstNew = std::min(firstNew, g.openUs));
+    EXPECT(lastOld && firstNew != UINT64_MAX && firstNew >= lastOld + 1000);
+  }
+  {
     // One that opened without a record is said to be silent.
     Bench b;
     TriggerSchedule t(b, 3000);
@@ -288,13 +422,34 @@ static void records() {
   EXPECT(ours.id == 9 && ours.requestId == 3 && ours.triggerUs == 11'000 && ours.triggerNs);
   EXPECT(!ours.eyes[0].segments.empty() && ours.eyes[1].segments.empty());
   EXPECT(joiner.join(t, x, ExposureJoiner::Source::Silent, lanes).unrecorded);
+  // It aims at what its lane aimed at in the middle of its window.
+  joiner.aimed(0, 9000, {Target::code({100, 0})}, 0);
+  joiner.aimed(0, 11'400, {Target::code({200, 0})}, 0);
+  joiner.aimed(0, 11'600, {Target::code({300, 0})}, 0);
+  const auto joined = [&] { return joiner.join(t, x, ExposureJoiner::Source::Controller, lanes); };
+  EXPECT(joined().eyes[0].intended && std::fabs(joined().eyes[0].intendedVolts.x - dToVolts({200, 0}).x) < 1e-6);
+  // Off plan for a span, until it resumes, or not at all.
+  joiner.offPlan(0, 5000, 10'500);
+  EXPECT(!joined().offPath);
+  joiner.offPlan(1, 10'000);
+  EXPECT(!joined().offPath);
+  joiner.offPlan(0, 11'900);
+  EXPECT(joined().offPath);
+  joiner.resumes(0, 11'950);
+  EXPECT(joined().offPath);
+  t.openUs = x.t_trigger = 12'500;
+  x.t_release = 13'000;
+  t.pulseUs = 500;
+  EXPECT(!joined().offPath);
 }
 
 int main() {
   reserve();
+  depth();
   laneQueue();
   repair();
   journal();
+  brakes();
   triggers();
   records();
   printf("motion-units: %d checks, %d failures\n", checks, failures);

@@ -14,7 +14,6 @@ namespace Motion {
 
 namespace {
 
-constexpr uint32_t MAX_LEAD_US = 50'000;
 // A binding, refill included, takes at most this share of the planner
 // thread: samples meanwhile supersede the one pending.
 constexpr double BIND_SHARE = 1.0 / 3;
@@ -233,15 +232,13 @@ uint64_t Stream::Planner::firstOpenUs(const ExposeRequest &r) {
   return land + r.afterSettleUs;
 }
 
-void Stream::Planner::hold(const Trigger &t) {
+void Stream::Planner::keepStill(const Trigger &t) {
   const Window command = commandWindow(t.openUs, t.pulseUs);
   for (int e = 0; e < 2; e++)
     if (eyesOf(t.cameras) & (1 << e)) {
       lanes[e].lane->expose(command);
-      if (violates(e, command)) {
-        lanes[e].replan = true;
-        retrackOnly = false;
-      }
+      if (violates(e, command))
+        lanes[e].ask(Replan::Splice);
     }
 }
 
@@ -251,6 +248,41 @@ void Stream::Planner::stamp(Trigger &t) const {
   t.profile = profile;
   for (int e = 0; e < 2; e++)
     t.lag[e] = lagOf(e);
+}
+
+void Stream::Planner::planExposure(const Exposure &x) {
+  if (x.visit_id >= visitTable.size())
+    return;
+  const VisitRequest &v = visitTable[x.visit_id];
+  if (x.window.close_us <= x.window.open_us)
+    return;
+  Trigger t;
+  t.openUs = x.window.open_us;
+  t.pulseUs = uint32_t(x.window.close_us - x.window.open_us);
+  t.cameras = x.cameras;
+  t.skipped = x.skipped;
+  t.origin = ExposureRecord::Origin::Visit;
+  t.visitId = v.id;
+  t.visitIndex = x.visit_id;
+  t.jumpUs = x.jump_us;
+  t.jumpBound = x.bound;
+  t.strayRad = x.stray_rad;
+  t.visitGen = visitGen;
+  t.slot = x.visit_id;
+  t.program = uint32_t(visitGen);
+  stamp(t);
+  for (int e = 0; e < 2; e++)
+    if (x.eyes & (1 << e)) {
+      const VisitRequest::Drawn d = drawnOf(v, e);
+      const Reference ref{targetOf(v.aim), d.shape, x.phase_anchor_us};
+      if (v.shape.kind == Shape::Kind::Raster)
+        t.sweepToleranceD[e] = d.timing.residual.tolerance_d;
+      t.reach[e] = d.timing.reach;
+      t.hasRef[e] = true;
+      t.ref[e] = ref;
+      t.update[e] = updateOf(v.aim);
+    }
+  triggers.visit(std::move(t), x.pulse_us);
 }
 
 std::optional<bool> Stream::Planner::onPath(uint8_t cameras, uint64_t open, uint32_t pulse, uint32_t settleUs,
@@ -350,13 +382,13 @@ void Stream::Planner::service() {
     restart(host);
   // A replan starts on queues holding a stall's reserve, so one that
   // overruns its estimate keeps the previous plan flying.
-  else if ((lanes[0].replan || lanes[1].replan) && !(binds() && host < bindAtNs) &&
+  else if (asked() != Replan::None && !(binds() && host < bindAtNs) &&
            !anyInFlight() && !tourHeadQueued() &&
            !lanes[0].repair.lost() && !lanes[1].repair.lost() && (holding(reserveUs()) || !keepFed())) {
     triggers.sync();
     replan();
   }
-  else if ((!lanes[0].replan && !lanes[1].replan) || retrackOnly)
+  else if (asked() <= Replan::Bind)
     topUp();
   triggers.pruneOffPath();
   flush();
@@ -365,6 +397,33 @@ void Stream::Planner::service() {
   foundShapes();
   triedVisits();
   sampleDepth(n);
+}
+
+void Stream::Planner::hostGate(int64_t host) {
+  std::function<void()> probe;
+  {
+    std::scoped_lock lk(s.probeMtx_);
+    probe = s.probe_;
+  }
+  if (!probe)
+    return;
+  if (host - lastProbeNs >= HOST_PROBE_NS) {
+    lastProbeNs = host;
+    if (s.hostAliveNs_.load() >= unansweredNs)
+      unansweredNs = host;
+    probe();
+  }
+  const bool stale = s.hostAliveNs_.load() < unansweredNs && host - unansweredNs > HOST_STALE_NS;
+  if (stale && !hostStale) {
+    hostStale = true;
+    s.claim(LEFT | RIGHT);
+    fault("hostStale", -1, "host unresponsive; motion halted");
+    halt();
+  } else if (!stale && hostStale) {
+    hostStale = false;
+  }
+  std::scoped_lock lk(s.metricsMtx_);
+  s.metrics_.hostAlive = !hostStale;
 }
 
 void Stream::Planner::timeDue() {
@@ -450,8 +509,7 @@ void Stream::Planner::restart(int64_t host) {
   }
   rebuildTour();
   for (auto &l : lanes)
-    l.replan = l.reapply = true;
-  retrackOnly = false;
+    l.ask(Replan::Apply);
   replan();
 }
 
@@ -764,7 +822,7 @@ void Stream::Planner::starvedTour(int64_t host) {
 }
 
 bool Stream::Planner::binds() const {
-  return touring && retrackOnly && !visitsRequested && !lanes[0].recalibrate &&
+  return touring && asked() == Replan::Bind && !visitsRequested && !lanes[0].recalibrate &&
          !lanes[1].recalibrate;
 }
 
@@ -772,7 +830,7 @@ void Stream::Planner::replan() {
   const int64_t prepareStart = hostNow();
   for (int e = 0; e < 2; e++) {
     LaneCtl &l = lanes[e];
-    if (l.replan && l.reapply && !touring && l.program.kind == Program::Kind::Scan)
+    if (l.asked == Replan::Apply && !touring && l.program.kind == Program::Kind::Scan)
       l.prepared = prepare(e, l.preparedFault);
   }
   warmRecalibrated();
@@ -797,8 +855,8 @@ void Stream::Planner::replan() {
     l.response.reset();
     l.recalibrate = false;
   }
-  bool affected[2] = {!lanes[0].resync && (lanes[0].replan || touring),
-                      !lanes[1].resync && (lanes[1].replan || touring)};
+  bool affected[2] = {!lanes[0].resync && (lanes[0].asked != Replan::None || touring),
+                      !lanes[1].resync && (lanes[1].asked != Replan::None || touring)};
   uint64_t at[2] = {0, 0};
   // A queue that would end moving before the splice, or at rest after
   // what is sent now arrives, is drawn on to it first, so the controller
@@ -861,7 +919,7 @@ void Stream::Planner::replan() {
                          visitGen);
     bool refused = false;
     for (int e = 0; e < 2; e++)
-      if (affected[e] && lanes[e].reapply && !apply(e, at[e])) {
+      if (affected[e] && lanes[e].asked == Replan::Apply && !apply(e, at[e])) {
         refused = true;
         again[e] = recalibrated[e];
       }
@@ -896,18 +954,15 @@ void Stream::Planner::replan() {
                      : recalibrating ? recalibrateCostUs
                                      : planCostUs;
     costUs = std::max(elapsedUs(stamped) * 1.5, costUs);
-    spliceLeadUs = std::min(spliceLeadUs * 2, MAX_LEAD_US);
-    count(&Metrics::lateRetries);
+    doubleLead();
     for (auto &l : lanes)
-      l.replan = l.reapply = true;
-    retrackOnly = binding;
+      l.ask(binding ? Replan::Bind : Replan::Apply);
     return;
   }
   for (int e = 0; e < 2; e++) {
     LaneCtl &l = lanes[e];
-    l.replan = l.reapply = resumed || again[e];
+    l.asked = resumed || again[e] ? Replan::Apply : Replan::None;
     l.retracks.clear();
-    retrackOnly = false;
     l.prepared.reset();
     if (affected[e])
       enqueue(e, l.lane->take(), true);
@@ -942,6 +997,11 @@ void Stream::Planner::replan() {
     bindAtNs = prepareStart + int64_t(double(hostNow() - prepareStart) / BIND_SHARE);
 }
 
+void Stream::Planner::doubleLead() {
+  spliceLeadUs = std::min(spliceLeadUs * 2, MAX_LEAD_US);
+  count(&Metrics::lateRetries);
+}
+
 void Stream::Planner::planFailed(int e, Fault f) {
   if (f == Fault::None)
     return;
@@ -961,8 +1021,7 @@ void Stream::Planner::retryFaulted(int64_t host) {
     if (l.faulted && host >= l.retryAtNs) {
       l.faulted = false;
       l.retriedAtNs = host;
-      l.replan = l.reapply = true;
-      retrackOnly = false;
+      l.ask(Replan::Apply);
     } else if (!l.faulted && l.backoffNs > RETRY_FIRST_NS &&
                host - l.retriedAtNs > RETRY_CLEAN_NS) {
       l.backoffNs = RETRY_FIRST_NS;
@@ -973,64 +1032,6 @@ void Stream::Planner::retryFaulted(int64_t host) {
 void Stream::Planner::clearFault(LaneCtl &l) {
   l.faulted = false;
   l.backoffNs = RETRY_FIRST_NS;
-}
-
-void Stream::Planner::onSegments(int e, const SegmentPacket &out, const Controller::Result<Packet::SegmentsAck> &r,
-                int64_t sent, int64_t received) {
-  LaneCtl &l = lanes[e];
-  const Controller::Response &res = r.response;
-  l.queue.answered(out);
-  reserve.replied(sent, received);
-  const LaneRepair::Reply reply = l.repair.reply(
-      out, res, sent, received, l.resync, l.snapshot && spliceLeadUs < MAX_LEAD_US, l.queue.sends());
-  if (r.ok())
-    s.clock_.add(sent, received, r.ack.now);
-  switch (reply.verdict) {
-  case LaneRepair::Verdict::Taken:
-    if (!reply.held.empty()) {
-      reserve.replied(l.repair.lostSentNs(), received);
-      if (reply.held.front().head)
-        l.snapshot.reset();
-    }
-    for (const SegmentPacket &held : reply.held)
-      s.journal_->record(e, held);
-    s.journal_->record(e, out);
-    l.queue.reported(r.ack.playing_seq, r.ack.tail_seq, r.ack.free);
-    if (out.head) {
-      l.snapshot.reset();
-      spliceLeadUs = s.options_.leadUs;
-    }
-    return;
-  case LaneRepair::Verdict::TakenBefore:
-    s.journal_->record(e, out, true);
-    if (out.head)
-      l.snapshot.reset();
-    return;
-  case LaneRepair::Verdict::Unknown:
-    stateWanted = true;
-    return;
-  case LaneRepair::Verdict::Moot:
-    return;
-  case LaneRepair::Verdict::Retry:
-    takeBack(e, out.tStart);
-    spliceLeadUs = std::min(spliceLeadUs * 2, MAX_LEAD_US);
-    count(&Metrics::lateRetries);
-    return;
-  case LaneRepair::Verdict::Restart:
-    break;
-  }
-  if (reply.orphan)
-    return markResync(e, "continuation of a refused head");
-  if (res.failure != Failure::Rejected)
-    return markResync(e, refusal(res));
-  if (l.repair.hopeless())
-    l.program = {};
-  if (res.status != Status::Late && res.status != Status::Busy &&
-      res.status != Status::Disabled && res.status != Status::Gap)
-    fault("refused", e, refusal(res), int32_t(res.status), out.firstSeq);
-  markResync(e, refusal(res));
-  if (touring && out.head && res.status == Status::Late && spliceLeadUs >= MAX_LEAD_US)
-    cannotMeetLead(planning.lastUs);
 }
 
 } // namespace Motion

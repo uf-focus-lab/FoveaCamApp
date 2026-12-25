@@ -51,7 +51,7 @@ public:
     // Marks `trigger` with the calibration and profile it is planned on.
     virtual void stamp(Trigger &trigger) const = 0;
     // Its lanes hold their command over the window.
-    virtual void hold(const Trigger &trigger) = 0;
+    virtual void keepStill(const Trigger &trigger) = 0;
     virtual void send(uint32_t firstId, const std::vector<Trigger> &chunk, bool resent) = 0;
     virtual void publish(const Trigger &trigger, const Packet::Exposure &exposure,
                          ExposureJoiner::Source source) = 0;
@@ -82,11 +82,10 @@ public:
   // further slots in their place.
   void pruneOffPath();
 
-  // A replan from `atUs` drops the visits opening on what it replaces, but
-  // not those the controller may fire before it hears; returns the visit
-  // index of the last one kept of the list `generation`.
+  // A replan from `atUs` withdraws the visits opening on what it replaces;
+  // returns the visit index of the last one kept of the list `generation`.
   std::optional<size_t> replanned(uint64_t atUs, uint64_t generation);
-  // A lane off its plan takes no visit it can still withdraw.
+  // A lane off its plan from `nowUs` withdraws the visits opening since.
   void withdrawVisits(uint8_t cameras, uint64_t nowUs);
   struct Span {
     uint64_t fromUs, untilUs;
@@ -157,6 +156,10 @@ private:
   // Queues `trigger` unless it overlaps another of its cameras or opens too
   // soon, which its record says.
   bool schedule(Trigger trigger);
+  // Withdraws the visits `match` picks, except those queued that open inside
+  // the freeze counted from `fromUs`: they fire all the same, and their
+  // windows are returned.
+  template <class Match> std::vector<Span> withdraw(uint64_t fromUs, Match match);
   template <class Match> void dropMatching(Match match, bool report, uint32_t keptUs);
   // Whether `trigger` is a slot its repeating request may pass over, not
   // started yet.

@@ -19,6 +19,11 @@ constexpr double SHIFT_RESOLUTION_RAD = 2e-5;
 
 } // namespace
 
+void Stream::Planner::dropVisits() {
+  pendingVisits.reset();
+  nextVisits = nullptr;
+}
+
 void Stream::Planner::endTour(uint8_t keep) {
   if (!touring)
     return;
@@ -30,8 +35,7 @@ void Stream::Planner::endTour(uint8_t keep) {
     if (l.lane)
       l.lane->setScanTurns(true);
     clearFault(l);
-    l.replan = l.reapply = true;
-    retrackOnly = false;
+    l.ask(Replan::Apply);
   }
 }
 
@@ -52,8 +56,7 @@ void Stream::Planner::setPrograms(uint8_t eyes, const Program (&programs)[2]) {
     lanes[e].requested = true;
     lanes[e].retracks.clear();
     clearFault(lanes[e]);
-    lanes[e].replan = lanes[e].reapply = true;
-    retrackOnly = false;
+    lanes[e].ask(Replan::Apply);
   }
   recoast();
 }
@@ -128,8 +131,8 @@ void Stream::Planner::calibrate(CalibrationInput c) {
   calibration = std::move(c);
   for (auto &l : lanes) {
     clearFault(l);
-    l.recalibrate = l.replan = l.reapply = true;
-    retrackOnly = false;
+    l.recalibrate = true;
+    l.ask(Replan::Apply);
   }
 }
 
@@ -161,8 +164,8 @@ void Stream::Planner::setProfile(Profile p) {
   }
   for (auto &l : lanes) {
     clearFault(l);
-    l.recalibrate = l.replan = l.reapply = true;
-    retrackOnly = false;
+    l.recalibrate = true;
+    l.ask(Replan::Apply);
   }
 }
 
@@ -267,12 +270,9 @@ void Stream::Planner::setTrack(uint32_t id, TrackInput input, uint64_t update) {
     for (const VisitRequest &v : visitTable)
       if (v.aim.track == id) {
         // A first sample brings the visits waiting for it into the tour.
-        const bool pending = std::any_of(std::begin(lanes), std::end(lanes),
-                                         [](const LaneCtl &l) { return l.replan; });
-        retrackOnly = !first && (!pending || retrackOnly);
         for (auto &l : lanes) {
           retrack(l, measured);
-          l.replan = l.reapply = true;
+          l.ask(first ? Replan::Apply : Replan::Bind);
         }
         return;
       }
@@ -281,9 +281,8 @@ void Stream::Planner::setTrack(uint32_t id, TrackInput input, uint64_t update) {
   for (auto &l : lanes)
     if (l.program.kind != Program::Kind::Idle && l.program.aim.track == id) {
       retrack(l, measured);
-      l.replan = true;
       // A program applied before its track existed aims at its fallback.
-      l.reapply |= first;
+      l.ask(first ? Replan::Apply : Replan::Splice);
     }
 }
 
@@ -346,7 +345,7 @@ void Stream::Planner::triedVisits() {
 bool Stream::Planner::flying() const {
   return touring && repeat && !visitTable.empty() &&
          std::none_of(std::begin(lanes), std::end(lanes), [&](const LaneCtl &l) {
-           return l.resync || l.faulted || l.recalibrate || (l.replan && !retrackOnly);
+           return l.resync || l.faulted || l.recalibrate || l.asked > Replan::Bind;
          });
 }
 
@@ -376,8 +375,7 @@ void Stream::Planner::acceptVisits(std::vector<VisitRequest> list, bool repeatTo
     l.program = {};
     l.retracks.clear();
     clearFault(l);
-    l.replan = l.reapply = true;
-    retrackOnly = false;
+    l.ask(Replan::Apply);
   }
   recoast();
 }
@@ -400,7 +398,7 @@ void Stream::Planner::halt() {
     l.program = {};
     l.retracks.clear();
     clearFault(l);
-    l.replan = l.reapply = false;
+    l.asked = Replan::None;
   }
   triggers.drop();
   sendHalt();
@@ -413,8 +411,7 @@ void Stream::Planner::haltLane(int e) {
   l.program = {};
   l.retracks.clear();
   clearFault(l);
-  l.replan = l.reapply = true;
-  retrackOnly = false;
+  l.ask(Replan::Apply);
   triggers.cancelCamera(camerasOf(uint8_t(1 << e)));
 }
 
