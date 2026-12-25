@@ -20,7 +20,10 @@ export interface GraphApi {
 let engine: GraphApi = memoryGraph();
 let changed = (): void => {};
 const owners = new Map<string, Description>();
-const readers = new Set<{ pipe: string; epoch: number; moved: (ring: Applied) => void }>();
+/** Workers told of a replaced ring, for as long as their owner holds it for them. */
+const readers = new Set<{ owner: string; by: string; pipe: string; epoch: number; moved: (ring: Applied) => void }>();
+const isHeld = ({ owner, by, pipe }: { owner: string; by: string; pipe: string }): boolean =>
+  !!owners.get(owner)?.holds?.some((hold) => hold.by === by && hold.pipe === pipe);
 
 /** Installs the engine; `onChange` runs after every applied description. */
 export function setGraph(next: GraphApi, onChange: () => void = () => {}): void {
@@ -38,6 +41,10 @@ export function applyGraph(owner: string, description: Description): Record<stri
   else owners.delete(owner);
   changed();
   for (const reader of [...readers]) {
+    if (!isHeld(reader)) {
+      readers.delete(reader);
+      continue;
+    }
     const now = applied[reader.pipe];
     if (!now || now.epoch === reader.epoch) continue;
     reader.epoch = now.epoch;
@@ -82,10 +89,8 @@ export function ownGraph(scope: Pick<ResourceScope, "defer">, owner: string): Ow
   let current: Description = {};
   let rings: Record<string, Applied> = {};
   let open = true;
-  const mine = new Set<typeof readers extends Set<infer R> ? R : never>();
   scope.defer(() => {
     open = false;
-    for (const reader of mine) readers.delete(reader);
     applyGraph(owner, {});
   });
   const apply = (description: Description) => {
@@ -105,12 +110,9 @@ export function ownGraph(scope: Pick<ResourceScope, "defer">, owner: string): Ow
       else apply(next);
     },
     inputsOf(by, moved) {
+      if (moved) for (const reader of readers) if (reader.owner === owner && reader.by === by) readers.delete(reader);
       return (current.holds ?? []).filter((hold) => hold.by === by && hold.maxHz).map(({ pipe, port = "in" }) => {
-        if (moved) {
-          const reader = { pipe, epoch: rings[pipe]!.epoch, moved: (ring: Applied) => moved(inputOf(port, pipe, ring)) };
-          readers.add(reader);
-          mine.add(reader);
-        }
+        if (moved) readers.add({ owner, by, pipe, epoch: rings[pipe]!.epoch, moved: (ring) => moved(inputOf(port, pipe, ring)) });
         return inputOf(port, pipe, rings[pipe]!);
       });
     },

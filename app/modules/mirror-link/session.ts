@@ -1762,12 +1762,13 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           if (!wanted.has(side)) rectified.delete(side);
         }
         publishRectifyPipes();
-        for (const side of wanted) rectified.add(side);
         try {
           declare();
-        } catch (e) {
-          for (const side of wanted) if (!before.includes(side)) rectified.delete(side);
+          for (const side of wanted) rectified.add(side);
           declare();
+        } catch (e) {
+          // The refused change left the graph as it was: only the plan goes back.
+          for (const side of wanted) if (!before.includes(side)) rectified.delete(side);
           report("mirror-link", `rectification unavailable: ${errorLine(e)}`, "warning");
         }
         pushNominalH();

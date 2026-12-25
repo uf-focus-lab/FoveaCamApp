@@ -103,6 +103,24 @@ describe("the declared graph", () => {
     expect(moved).toHaveBeenCalledOnce();
   });
 
+  it("tells only the worker that reads a pipe now, not the ones before it", () => {
+    const first = vi.fn(), second = vi.fn();
+    const deeper = (ringDepth: number) => ({ nodes: { ...base, c: { ...convert, expose: { ringDepth } } } });
+    const reads = { services: { w: { kind: "worker" } }, holds: [{ pipe: "c", maxHz: Infinity, by: "w" }] };
+    applyGraph("source", { nodes: base });
+    const graph = ownGraph({ defer: () => {} }, "app");
+    graph.apply(reads);
+    graph.inputsOf("w", first);
+    graph.inputsOf("w", second);
+    applyGraph("source", deeper(8));
+    expect([first.mock.calls.length, second.mock.calls.length]).toEqual([0, 1]);
+    graph.apply({});
+    applyGraph("source", deeper(6));
+    graph.apply(reads);
+    applyGraph("source", deeper(5));
+    expect(second).toHaveBeenCalledOnce();
+  });
+
   it("keeps a tracker running when its source is replaced", () => {
     const kcf = { kind: "kcf", inputs: ["c"] } as const;
     applyGraph("a", { nodes: { ...base, k: kcf } });

@@ -32,6 +32,10 @@ Graph.apply("manual-control", {
 - **Teardown.** Applying `{}` ends an owner; the engine retires holds, then consumers,
   then producers. No session orders disposers. When the JS environment ends, every
   owner ends.
+- **One declaration.** Owners that name the same node declare it identically, its ring depth
+  included: a second depth is refused, not merged, because a merged depth would replace the
+  running ring under its readers. The raw builders of `graph-nodes.ts` give every owner the
+  depth of a capture burst, so a capture and a recording share one node.
 - <a id="geometry"></a>**Camera geometry.** Camera geometry and format are read once per
   lease (`orchestrator/camera-geometry.ts`; again after a write of the pixel format). A
   graph change never talks to a camera unless it starts or stops one, so an edit does not

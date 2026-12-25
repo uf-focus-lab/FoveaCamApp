@@ -102,6 +102,8 @@ const ctl = vi.hoisted(() => ({
   ending: null as null | ((ids: string[]) => void),
   /** Makes the next applied description fail. */
   graphError: null as Error | null,
+  /** A node id that cannot start. */
+  refusedNode: null as string | null,
   workers: [] as Array<{ init: { pipes: Array<{ role: string; shmName?:string }>; meterName?:string; params?:Record<string,any> }; result?:(r:any)=>void; params?:Record<string,any>; sample?:CheckerCapture }>,
   /** When set, every worker's `sendParams` throws it. */
   sendParamsError: null as Error | null,
@@ -471,6 +473,7 @@ function watchedGraph() {
     ...graph,
     apply(owner, description) {
       if (ctl.graphError && description.nodes) throw ctl.graphError;
+      if (ctl.refusedNode && description.nodes?.[ctl.refusedNode]) throw new Error("no such node");
       const before = nodes(), applied = graph.apply(owner, description), after = nodes();
       const gone = before.filter(id => !after.includes(id));
       if (gone.length) ctl.ending?.(gone);
@@ -511,6 +514,7 @@ async function harness(
   ctl.started.length = ctl.ended.length = 0;
   ctl.ending = null;
   ctl.graphError = opts.graphError ?? null;
+  ctl.refusedNode = null;
   watchedGraph();
   ctl.workers.length = 0;
   ctl.sendParamsError = null;
@@ -1383,6 +1387,17 @@ describe("rectification", () => {
     expect(h.state.rectifyPipes).toEqual(RECT);
     expect(ctl.hPushes).toHaveLength(4); // a fresh pipe gets its H again
     expect(readerShm()).toEqual([`/fv.${RECT.L}`, `/fv.${RECT.R}`]);
+  });
+
+  it("a rectify node that does not start leaves the readers on the pictures as they are", async () => {
+    const h = await harness({ state: { decoder_eyes: { L: { enabled: true, view: "off" }, R: { enabled: true, view: "off" } } } });
+    await h.setState("rectify", false);
+    ctl.refusedNode = RECT.R;
+    await h.setState("rectify", true);
+    await settle();
+    expect(ctl.reports).toEqual([expect.stringContaining("rectification unavailable")]);
+    expect(h.state.rectifyPipes).toEqual({ L: null, R: null });
+    expect(readerShm()).toEqual(["/fv.camera/SL/convert", "/fv.camera/SR/convert"]);
   });
 
   it("teardown ends the graph after its readers and leaves no node", async () => {
