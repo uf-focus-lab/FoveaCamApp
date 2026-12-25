@@ -52,7 +52,7 @@ function harness(settings: Partial<LiveSettings> = {}, sim: SimOptions = {}, fra
   simRigs.options = sim;
   simRigs.opened.length = 0;
   const rigs = simRigs.opened as (Rig & { holds: VoltagePair[] })[];
-  const make = calibrateDynamicsSession({} as never, {} as never, s => openSimRig(s, { fault: s.simFault, width: 256, height: 192, ...sim }),
+  const make = calibrateDynamicsSession(s => openSimRig(s, { fault: s.simFault, width: 256, height: 192, ...sim }),
     frameWork) as
     unknown as (session: typeof fake) => ResourceSessionDefinition<typeof calibrateDynamics>;
   const def = make(fake);

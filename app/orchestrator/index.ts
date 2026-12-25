@@ -157,7 +157,7 @@ hub.add(
 hub.add(calibrateDriftSession());
 
 // --- calibrate-dynamics: live pulsed-LED mirror calibration --------------
-hub.add(calibrateDynamicsSession(asBroker(Pipe), rawPipes));
+hub.add(calibrateDynamicsSession());
 
 // --- calibrate-distortion: projector-alignment/homography check -----------
 hub.add(calibrateDistortionSession());

@@ -41,12 +41,12 @@ export const cameraNodes = (camera: Sized): Nodes => ({
 /** The full-depth pipe of each camera, by the name its frames go under: decoded
  *  samples (`raw`) or the packed wire bytes (`raw12p`). All have a burst's ring,
  *  so a capture and a recording can share one; a ring nobody reads is never written. */
-export function rawNodes(cameras: Record<string, RawGeometrySource>, kind: "raw" | "raw12p" = "raw"): { nodes: Nodes; pipes: Record<string, RawPipeAdvertSpec> } {
+export function rawNodes(cameras: Record<string, RawGeometrySource>, kind: "raw" | "raw12p" = "raw", ringDepth = CAPTURE_RING_DEPTH): { nodes: Nodes; pipes: Record<string, RawPipeAdvertSpec> } {
   const pipes: Record<string, RawPipeAdvertSpec> = {};
   const nodes: Nodes = {};
   for (const [name, camera] of Object.entries(cameras)) {
     const source = nodeId.camera(camera.serial);
-    const spec = (kind === "raw" ? rawPipeSpec : raw12pPipeSpec)(camera, `${source}/${kind}`, CAPTURE_RING_DEPTH);
+    const spec = (kind === "raw" ? rawPipeSpec : raw12pPipeSpec)(camera, `${source}/${kind}`, ringDepth);
     pipes[name] = spec;
     nodes[source] = { kind: "camera", params: { device: camera as unknown as Camera } };
     nodes[spec.id] = { kind, inputs: [source], params: {}, ...outputOf(spec) };

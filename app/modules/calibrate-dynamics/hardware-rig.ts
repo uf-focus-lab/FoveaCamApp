@@ -8,8 +8,9 @@ import { motionNode, type LeaseFault } from "@orchestrator/motion-node";
 import { ExposureJoin } from "@orchestrator/exposure-record";
 import { hostNowNs } from "@orchestrator/time-align";
 import { matchTriple, retryUntil, type CameraLease } from "@orchestrator/registry";
-import type { PipeBroker } from "@orchestrator/pipe-session";
-import { rawPipeSpec, type RawPipeRegistry } from "@orchestrator/raw-pipe";
+import { rawPipeSpec } from "@orchestrator/raw-pipe";
+import { ownGraph } from "@orchestrator/graph";
+import { readRaw } from "./graph";
 import { leaseCalibratedTriple } from "@orchestrator/calibration";
 import { identityCalibration as rawVolts } from "@lib/motion-calibration";
 import { storedCalibrationFor } from "@orchestrator/controller-calibration";
@@ -48,7 +49,7 @@ function sideOf(eye: NonNullable<ExposureRecord["left"]>, dPerVolt: number): Exp
 
 /** Leases the controller, cameras and mirrors for one calibration run.
  *  Every lease taken is released by `close`, also when opening fails. */
-export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker, rawPipes: RawPipeRegistry,
+export async function openHardwareRig(settings: LiveSettings,
                                       signal: AbortSignal, onIdentity: (identity: RigIdentity) => void): Promise<Rig> {
   const cleanups: Array<() => void | Promise<void>> = [];
   const close = async () => {
@@ -79,12 +80,19 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
     const stored = { L: records?.mirror?.[0] ?? null, R: records?.mirror?.[1] ?? null };
 
     const readers = {} as Record<LiveEye, LiveCamera>;
+    const graph = ownGraph({ defer: cleanup => void cleanups.push(cleanup) }, "calibrate-dynamics");
+    const reading = new Set<LiveEye | "C">();
+    const openRing = (role: LiveEye | "C") => {
+      reading.add(role);
+      const ring = readRaw(graph, leases, reading)[role]!;
+      return { ring, close() { reading.delete(role); readRaw(graph, leases, reading); } };
+    };
     const hold = holdTriggeredCameras(leases);
     cleanups.push(() => hold.restoreOrThrow());
     for (const eye of LIVE_EYES) {
       const lease = leases[eye];
       await configurePreview(eye, lease, settings);
-      readers[eye] = openLiveCamera(lease, broker, rawPipes);
+      readers[eye] = openLiveCamera(openRing(eye).ring);
       cleanups.push(readers[eye].close);
       signal.throwIfAborted();
     }
@@ -167,7 +175,7 @@ export async function openHardwareRig(settings: LiveSettings, broker: PipeBroker
       },
       async locateWide(wideSignal) {
         try {
-          const found = await locateWideLed(leases.C, broker, rawPipes, settings, wideSignal);
+          const found = await locateWideLed(leases.C, () => openRing("C"), settings, wideSignal);
           wideSize.max = found.max;
           return { spot: found, rejection: null, candidates: [], detail: "", raster: found.raster, message: "" };
         } catch (error) {

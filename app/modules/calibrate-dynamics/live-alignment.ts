@@ -6,8 +6,7 @@ import { pixelFormatSpec } from "../../../docs/schema/pixel-formats";
 import { resolveBaseline } from "@lib/calibration-data";
 import { inverseTriangulate } from "@lib/stereo";
 import type { CalibratedTriple } from "@orchestrator/calibration";
-import type { PipeBroker } from "@orchestrator/pipe-session";
-import { rawPipeSpec, type RawPipeRegistry } from "@orchestrator/raw-pipe";
+import type { RawRing } from "./graph";
 import type { CameraLease } from "@orchestrator/registry";
 import { cameraSettingsRestored, recordCameraSettings } from "@orchestrator/camera-settings";
 import type { VisionShmReader } from "@orchestrator/vision-shm-reader";
@@ -125,12 +124,13 @@ function samplingRate(hz: number, { min, max }: { min: number; max: number }) {
     .find(rate => rate > 0 && rate >= min && rate <= max);
 }
 
-export async function locateWideLed(lease: CameraLease, broker: PipeBroker, registry: RawPipeRegistry,
+/** `openRing` holds the camera's raw ring until its `close`. */
+export async function locateWideLed(lease: CameraLease, openRing: () => { ring: RawRing; close(): void },
                                     settings: LiveSettings, signal: AbortSignal): Promise<WideLed & { raster: DynamicsRaster; max: number }> {
   const { camera } = lease;
   signal.throwIfAborted();
-  const spec = rawPipeSpec(camera, undefined, 10);
-  if (!pixelFormatSpec(camera.pixel_format) || spec.channels !== 1 || (spec.dtype !== "U8" && spec.dtype !== "U16"))
+  const format = pixelFormatSpec(camera.pixel_format);
+  if (!format || format.channels !== 1 || (format.dtype !== "U8" && format.dtype !== "U16"))
     throw new Error("Wide LED alignment requires a monochrome or Bayer camera format");
   const reader = createRequire(import.meta.url)(readerAddonPath()) as VisionShmReader;
   if (camera.getFeature("TriggerMode") !== "Off")
@@ -162,11 +162,9 @@ export async function locateWideLed(lease: CameraLease, broker: PipeBroker, regi
       if (camera.exposure_auto !== "Off" || (auto !== undefined && camera.gain_auto !== "Off"))
         throw new Error("Wide camera refused fixed exposure or gain");
     });
-    const raw = registry.acquire({ kind: "raw", camera, pipeId: spec.id, spec });
-    cleanup.push(raw.release);
-    const pipe = broker.connect(spec.id);
-    cleanup.push(() => { broker.disconnect(spec.id); });
-    const handle = reader.open(pipe.shmName);
+    const { ring: { spec, shmName }, close } = openRing();
+    cleanup.push(close);
+    const handle = reader.open(shmName);
     cleanup.push(() => reader.close(handle));
     const { width, height } = spec;
     const n = width * height;

@@ -128,11 +128,11 @@ vi.mock("@orchestrator/camera-settings", async original => ({
 }));
 
 vi.mock("@modules/calibrate-dynamics/live-camera", () => ({
-  openLiveCamera: (lease: typeof rig.leases.L) => ({
+  openLiveCamera: ({ serial }: { serial: string }) => ({
     size: { width: 64, height: 48, max: 4095 },
     preview: () => undefined,
     resetPreview() {},
-    close: () => rig.calls.push("close " + lease.camera.serial),
+    close: () => rig.calls.push("close " + serial),
   }),
 }));
 
@@ -149,7 +149,7 @@ function startHarness(autoAlign = false) {
     telemetry(patch: Partial<TelemetryOf<typeof calibrateDynamics>>) { Object.assign(state, patch); },
     frame() {},
   };
-  const make = calibrateDynamicsSession({} as never, {} as never, undefined, inlineFrameWork) as unknown as
+  const make = calibrateDynamicsSession(undefined, inlineFrameWork) as unknown as
     (session: typeof fake) => ResourceSessionDefinition<typeof calibrateDynamics>;
   const def = make(fake);
   def.activate({ defer: cb => cleanups.push(async () => { await cb(); }) } as Parameters<typeof def.activate>[0], {} as never);

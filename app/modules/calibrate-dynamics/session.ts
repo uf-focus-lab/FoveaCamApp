@@ -7,8 +7,6 @@ import { defineResourceSession } from "@orchestrator/resource-session";
 import { makeMat } from "@lib/mat";
 import type { ControllerDisarm } from "@lib/orchestrator/contracts";
 import type { ServerSession } from "@orchestrator/runtime";
-import type { PipeBroker } from "@orchestrator/pipe-session";
-import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
 import { saveToController, storedCalibrationFor } from "@orchestrator/controller-calibration";
 import { report } from "@orchestrator/diagnostics";
 import { read, update } from "@orchestrator/store-hub";
@@ -229,8 +227,7 @@ function measuredRecord(eye: LiveEye, channels: ChannelFit[], rig: Rig, profileH
 
 type Run = { abort: AbortController; promise: Promise<void>; intents: Intent[]; wake: (() => void) | null };
 
-export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: RawPipeRegistry,
-                                                 openSim: (settings: LiveSettings) => Promise<Rig> = settings =>
+export default function calibrateDynamicsSession(openSim: (settings: LiveSettings) => Promise<Rig> = settings =>
                                                    openSimRig(settings, { fault: settings.simFault, paceMs: 2 }),
                                                  frameWork: (views: Record<View, ViewSize>) => FrameAnalyzer = createFrameWorkers) {
   return defineResourceSession("calibrate-dynamics", calibrateDynamics, s => {
@@ -294,7 +291,7 @@ export default function calibrateDynamicsSession(broker: PipeBroker, rawPipes: R
       let loadTimer: ReturnType<typeof setInterval> | undefined;
       let message = "";
       try {
-        rig = settings.source === "sim" ? await openSim(settings) : await openHardwareRig(settings, broker, rawPipes, signal,
+        rig = settings.source === "sim" ? await openSim(settings) : await openHardwareRig(settings, signal,
           identity => s.telemetry({ rig: identity }));
         const opened = rig;
         s.telemetry({ phase: "running", rig: { ...opened.identity },
