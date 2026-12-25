@@ -378,7 +378,7 @@ public:
   Meter::Snapshot probe() const { return meter_.probe(steadyNowMs()); }
   PixelFormat target() const { return target_; }
   const std::string &name() const { return name_; }
-  // Topology.report(): the ACTUAL input edge (camera/<serial>) + raw format.
+  // Graph.report(): the ACTUAL input edge (camera/<serial>) + raw format.
   const std::string &sourceId() const { return sourceId_; }
   const std::string &sourceFormat() const { return sourceFormat_; }
 

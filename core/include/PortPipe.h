@@ -58,7 +58,7 @@ public:
   virtual LinkStats stats() const = 0;
   virtual void release() = 0;
 
-  // Edge identity for Topology.report() (immutable after connect).
+  // Edge identity for Graph.report() (immutable after connect).
   std::string fromId, toId, port, tag;
   LinkOptions::Type type = LinkOptions::Type::Latest;
 };
