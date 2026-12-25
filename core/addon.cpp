@@ -10,17 +10,14 @@
 
 #include "CoreObject.h"
 #include "Dispatcher.h"
+#include "GraphModule.h"
 #include "Pipe.h"
+#include "PipeModule.h"
 #include "ShmRing.h"
 
 namespace Arv {
-namespace Bricks {
-void exportTo(Napi::Env env, Napi::Object &aravis);
-void shutdown(napi_env env);
-}
 namespace Testing {
 void exportTo(Napi::Env env, Napi::Object &exports);
-void shutdown(napi_env env);
 }
 Napi::Value enableFakeCamera(const Napi::CallbackInfo &info);
 Napi::Value pushHomography(const Napi::CallbackInfo &info);
@@ -34,18 +31,6 @@ Napi::Value onClockMetrics(const Napi::CallbackInfo &info);
 Napi::Value __clockCalSelfTest(const Napi::CallbackInfo &info);
 Napi::Value __fireClockMetricsTest(const Napi::CallbackInfo &info);
 }
-// Consolidated NodeReport rows for every live native brick + pipe. Defined in
-// core/src/Topology.cpp.
-namespace Topology {
-Napi::Value report(const Napi::CallbackInfo &info);
-}
-
-// Hardware-free teardown-race self-test (core/test/38). Churns Stream
-// destruction against concurrent Subscriber closes; a crash mid-run is the
-// pre-fix proof, a clean return is the post-fix soak. Defined in
-// core/lib/Stream/StreamSelfTest.cpp. Not part of the public d.ts.
-Napi::Value streamTeardownRaceSelfTest(const Napi::CallbackInfo &info);
-
 // native-recorder: hand-rolled C++ MCAP writer conformance surface (core/test/
 // 39). Test-only `__mcap*` root exports that drive Record::McapWriter with the
 // same inputs fed to @mcap/core for a byte-for-byte comparison. The live
@@ -90,12 +75,10 @@ static Object init(Env env, Object exports) {
     auto Aravis = Object::New(env);
     CORE_OBJECT_EXPORT(CameraObject, env, Aravis);
     CORE_OBJECT_EXPORT(FrameObject, env, Aravis);
-    Arv::Bricks::exportTo(env, Aravis);
     Cleanup::add(env, [raw = static_cast<napi_env>(env)] {
       Rec::shutdown(raw);
-      Arv::Bricks::shutdown(raw);
+      Graph::shutdown(raw);
       Pipe::PipeHub::instance().shutdown(raw);
-      Arv::Testing::shutdown(raw);
     }, "pipeline registries");
     Arv::Testing::exportTo(env, exports);
     Aravis.Set("pushHomography", Function::New<Arv::pushHomography>(env, "pushHomography"));
@@ -144,11 +127,7 @@ static Object init(Env env, Object exports) {
     auto PipeNs = Object::New(env);
     Pipe::exportPipeNamespace(env, PipeNs);
     exports.Set("Pipe", PipeNs);
-    // Consolidated node-topology reporting: one NodeReport[] for every live
-    // native brick + advertised pipe.
-    auto TopologyNs = Object::New(env);
-    TopologyNs.Set("report", Function::New<Topology::report>(env, "report"));
-    exports.Set("Topology", TopologyNs);
+    Graph::exportTo(env, exports);
     // Native port/pipe substrate: registers the OutPort/InPort/PipeLink
     // CoreObjects + the hardware-free test hooks. Root-object-only namespace
     // (the Recorder precedent).
@@ -165,10 +144,6 @@ static Object init(Env env, Object exports) {
     // clock domain — one authority only).
     exports.Set("steadyNowNs",
                 Function::New<Arv::steadyNowNsJs>(env, "steadyNowNs"));
-    // Test-only (core/test/38): hardware-free Stream teardown-race soak.
-    exports.Set("__streamTeardownRaceSelfTest",
-                Function::New<streamTeardownRaceSelfTest>(
-                    env, "__streamTeardownRaceSelfTest"));
     // Test-only (core/test/39): hand-rolled MCAP writer conformance surface.
     exports.Set("__mcapOpen", Function::New<Rec::__mcapOpen>(env, "__mcapOpen"));
     exports.Set("__mcapRegisterSchema",

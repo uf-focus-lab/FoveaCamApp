@@ -36,7 +36,7 @@ export const {
     Log,
     Shm,
     Pipe,
-    Topology,
+    Graph,
     Recorder,
     Testing,
     steadyNowNs,

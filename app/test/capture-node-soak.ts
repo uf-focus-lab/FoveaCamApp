@@ -22,26 +22,18 @@ import { describe, it, expect } from "vitest";
 import { mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Aravis, Pipe, Testing, cleanup } from "core";
+import { Aravis, Graph, Testing, cleanup } from "core";
 import { convertType, cvtColor, wrapPerspective, diff } from "core/Vision";
 import { createCaptureNode, planOf, type CaptureShot } from "@orchestrator/capture-node";
+import { applyGraph, graphReport, setGraph, type Node } from "@orchestrator/graph";
 import { buildCaptureWorker } from "./capture-worker-build";
-
-const A = Aravis;
-const P = Pipe as unknown as {
-  advertise(spec: Record<string, unknown>): number;
-  connect(id: string): { shmName: string };
-  disconnect(id: string): number;
-  close(id: string): void;
-  drop(id: string): void;
-};
 
 const IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 
 describe("capture node soak (real worker + native raw pipes + core/Vision)", () => {
   it("runs a 3-shot raster, previews the held data, saves + discards", async () => {
     Testing.enableFakeCamera();
-    const cams = await A.Camera.list();
+    const cams = await Aravis.Camera.list();
     expect(cams.length).toBeGreaterThan(0);
     const camera = cams[0]!;
 
@@ -59,21 +51,17 @@ describe("capture node soak (real worker + native raw pipes + core/Vision)", () 
     // --- advertise + attach 3 raw pipes (left / right / center) off one cam -
     const ROLES = ["left", "right", "center"] as const;
     const pipeId = (r: string) => `camera/${camera.serial ?? "1"}/raw/${r}`;
-    const specById = new Map<string, Record<string, unknown>>();
-    const attached: string[] = [];
-    for (const r of ROLES) {
-      const id = pipeId(r);
-      const spec = {
-        id, pixelFormat, dtype, width: Ww, height: Hh, channels: CH,
-        stride: Ww * CH * BPE, bytesPerFrame, ringDepth: 8,
-      };
-      specById.set(id, spec);
-      P.advertise(spec);
-      expect(A.attachBrick("raw", id, { camera }), `attach ${id}`).toBe(true);
-      attached.push(id);
-    }
+    const output = { pixelFormat, dtype, width: Ww, height: Hh, channels: CH, stride: Ww * CH * BPE, bytesPerFrame };
+    const source = `camera/${camera.serial}`;
+    setGraph(Graph);
+    applyGraph("soak", {
+      nodes: {
+        [source]: { kind: "camera", params: { device: camera } },
+        ...Object.fromEntries(ROLES.map((r): [string, Node] => [pipeId(r), { kind: "raw", inputs: [source], output, expose: { ringDepth: 8 } }])),
+      },
+    });
 
-    // --- on-demand acquire seam (advertise/attach already done; connect only) -
+    // --- on-demand holds of a shot ----------------------------------------------
     const streamInit = (shmName: string) => ({
       shmName,
       maxBytes: bytesPerFrame,
@@ -85,20 +73,15 @@ describe("capture node soak (real worker + native raw pipes + core/Vision)", () 
     let acquisitions = 0;
     const acquireStreams = () => {
       acquisitions++;
-      const cL = P.connect(pipeId("left"));
-      const cR = P.connect(pipeId("right"));
-      const cC = P.connect(pipeId("center"));
+      const held = applyGraph("shot", { holds: ROLES.map((r) => ({ pipe: pipeId(r), maxHz: Infinity, by: "capture/soak", port: r })) });
+      const shmName = (r: (typeof ROLES)[number]) => held[pipeId(r)]!.shmName!;
       return {
         streams: {
-          left: streamInit(cL.shmName),
-          right: streamInit(cR.shmName),
-          center: { shmName: cC.shmName, maxBytes: bytesPerFrame, channels: CH },
+          left: streamInit(shmName("left")),
+          right: streamInit(shmName("right")),
+          center: { shmName: shmName("center"), maxBytes: bytesPerFrame, channels: CH },
         },
-        release: () => {
-          P.disconnect(pipeId("left"));
-          P.disconnect(pipeId("right"));
-          P.disconnect(pipeId("center"));
-        },
+        release: () => void applyGraph("shot", {}),
       };
     };
 
@@ -179,11 +162,8 @@ describe("capture node soak (real worker + native raw pipes + core/Vision)", () 
 
     // --- teardown ----------------------------------------------------------
     await node.stop();
-    for (const id of attached) {
-      A.detachBrick(id);
-      P.close(id);
-      P.drop(id);
-    }
+    applyGraph("soak", {});
+    expect(graphReport()).toEqual([]);
     camera.release?.();
     await rm(dir, { recursive: true, force: true });
     cleanup();

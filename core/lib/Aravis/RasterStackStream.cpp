@@ -197,34 +197,35 @@ private:
   uint32_t originX_ = 0, originY_ = 0;
 };
 
-} // namespace
+const Graph::Kind::Add rasterStack{{
+    .name = "raster-stack",
+    .ports = {"frame"},
+    .params = {{"intervalsNs", "readonly bigint[]"},
+               {"pulseWidthsUs", "readonly number[]"},
+               {"ambient", "boolean", true}},
+    .make = [](const Graph::Build &a) -> Graph::Node::Ptr {
+      const auto &gaps = *a.params.array("intervalsNs");
+      const auto &pulses = *a.params.array("pulseWidthsUs");
+      if (gaps.empty() || gaps.size() > RasterCadence::capacity || gaps.size() != pulses.size())
+        throw std::invalid_argument(
+            "raster-stack: expected 1–256 matching intervalsNs and pulseWidthsUs");
+      std::vector<uint64_t> intervals;
+      std::vector<double> widths;
+      for (size_t i = 0; i < gaps.size(); ++i) {
+        const auto interval = gaps[i].asInteger().value_or(0);
+        const auto width = pulses[i].asNumber().value_or(0);
+        if (interval <= 0 || width < 1 || width > interval / 1000.0)
+          throw std::invalid_argument("raster-stack: invalid interval or exposure width");
+        intervals.push_back(static_cast<uint64_t>(interval));
+        widths.push_back(width);
+      }
+      return std::make_shared<StreamBrick<RasterStackStream>>(
+          a, std::make_shared<RasterStackStream>(framesOf(a, 0), a.id, std::move(intervals),
+                                                 std::move(widths),
+                                                 a.params.flag("ambient").value_or(true)));
+    },
+}};
 
-Brick::Ptr makeRasterStackBrick(const BrickAttach &a) {
-  const auto gaps = a.params.Get("intervalsNs");
-  const auto widths = a.params.Get("pulseWidthsUs");
-  if (!gaps.IsArray() || !widths.IsArray() ||
-      gaps.As<Napi::Array>().Length() == 0 ||
-      gaps.As<Napi::Array>().Length() > RasterCadence::capacity ||
-      gaps.As<Napi::Array>().Length() != widths.As<Napi::Array>().Length())
-    throw std::invalid_argument(
-        "raster-stack: expected 1–256 matching intervalsNs and pulseWidthsUs");
-  auto intervals = convert<std::vector<uint64_t>>(gaps);
-  auto exposureWidths = convert<std::vector<double>>(widths);
-  for (size_t i = 0; i < intervals.size(); ++i)
-    if (intervals[i] == 0 || intervals[i] > INT64_MAX ||
-        !std::isfinite(exposureWidths[i]) || exposureWidths[i] < 1 ||
-        exposureWidths[i] > intervals[i] / 1000.0)
-      throw std::invalid_argument(
-          "raster-stack: invalid interval or exposure width");
-  const auto ambientValue = a.params.Get("ambient");
-  const bool ambient =
-      ambientValue.IsUndefined() || convert<bool>(ambientValue);
-  auto stream = std::make_shared<RasterStackStream>(
-      a.input(0), a.id, std::move(intervals), std::move(exposureWidths),
-      ambient);
-  return std::make_shared<StreamBrick<RasterStackStream>>(
-      a.id, "raster-stack", std::vector<Brick::Input>{{a.inputs.at(0)}},
-      std::move(stream), a.spec);
-}
+} // namespace
 
 } // namespace Arv

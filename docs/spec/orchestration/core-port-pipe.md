@@ -69,8 +69,6 @@ guards against a link pinning a payload on a stalled upstream.
 
 ## topology {#topology}
 
-Each live link self-registers; `appendLinkReports` emits an EDGES-ONLY
-`NodeReport` row (kind `""`, `edgesOnly: true`) carrying the one `from → to`
-input. The JS fold unions it into the consumer's node, so native-piped edges show
-on the profiler graph (with fifo hwm / lossy flags) WITHOUT any session-side
-`registerGraphWiring` shim.
+Each live link registers itself, and `Graph.report()` adds it to its consumer's row as
+one input with its queue and whether it is lossy. It stands in for a declared input
+between the same nodes and port.

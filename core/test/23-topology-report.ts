@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// The consolidated `Topology.report()` NAPI —
+// The consolidated `Graph.report()` NAPI —
 // one NodeReport[] (graph-contract shape) for every live native brick +
 // advertised pipe. NO hardware (fake camera). Proves:
 //   1. CHAIN EDGES ARE ACTUAL — convert←camera/<serial>, undistort←convert,
@@ -18,10 +18,11 @@
 //   4. Detaching producers and dropping publishers removes their rows.
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/23-topology-report.ts
 
+import { attachBrick, detachBrick, drop, close, advertise } from "./support/bricks.ts";
 import assert from "node:assert/strict";
-import { Testing, Aravis, Pipe, Topology } from "core";
+import { Testing, Aravis, Pipe, Graph } from "core";
 
-const P = Pipe as any, A = Aravis as any, T = Topology as any;
+const P = Pipe as any, A = Aravis as any, T = Graph as any;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const mat = (nums: number[], shape: number[]) =>
@@ -45,23 +46,23 @@ const cal = {
 
 const CH = 4;
 const bytes = W * H * CH;
-const advertise = (id: string) =>
-  P.advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width: W, height: H, channels: CH, stride: W * CH, bytesPerFrame: bytes, ringDepth: 4 });
+const advertisePipe = (id: string) =>
+  advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width: W, height: H, channels: CH, stride: W * CH, bytesPerFrame: bytes, ringDepth: 4 });
 
 const cnvId = `camera/${serial}/convert`;
 const undId = `camera/${serial}/undistort`;
 const fovId = `camera/${serial}/undistort/fovea/0`;
 const synId = `synthetic/topology-demo`;
-advertise(cnvId); advertise(undId);
+advertisePipe(cnvId); advertisePipe(undId);
 
 const R0 = { x: 16, y: 16, width: 64, height: 64 };
-P.advertise({ id: fovId, pixelFormat: "BGRA8", dtype: "U8", width: R0.width, height: R0.height, channels: CH, stride: R0.width * CH, bytesPerFrame: R0.width * R0.height * CH, ringDepth: 4 });
-P.advertise({ id: synId, pixelFormat: "Mono8", dtype: "U8", width: 32, height: 32, channels: 1, stride: 32, bytesPerFrame: 1024, ringDepth: 4 });
+advertise({ id: fovId, pixelFormat: "BGRA8", dtype: "U8", width: R0.width, height: R0.height, channels: CH, stride: R0.width * CH, bytesPerFrame: R0.width * R0.height * CH, ringDepth: 4 });
+advertise({ id: synId, pixelFormat: "Mono8", dtype: "U8", width: 32, height: 32, channels: 1, stride: 32, bytesPerFrame: 1024, ringDepth: 4 });
 P.attachSynthetic(synId, 30, 7);
 
-assert.equal(A.attachBrick("convert", cnvId, { camera }), true);
-assert.equal(A.attachBrick("undistort", undId, { inputs: [cnvId], params: { cal } }), true);
-assert.equal(A.attachBrick("fovea", fovId, { inputs: [undId], params: { rect: R0 } }), true);
+assert.equal(attachBrick("convert", cnvId, { camera }), true);
+assert.equal(attachBrick("undistort", undId, { inputs: [cnvId], params: { cal } }), true);
+assert.equal(attachBrick("fovea", fovId, { inputs: [undId], params: { rect: R0 } }), true);
 
 // Make the fovea chain live so stats flow (one consumer at the chain's tail).
 const fovHandle = P.connect(fovId);
@@ -130,11 +131,11 @@ const byId = new Map(rows.map((r) => [r.id, r]));
 
 // --- 6: liveness — teardown removes rows; natural exit --------------------------
 P.disconnect(fovId);
-assert.equal(A.detachBrick(fovId), true);
-P.close(fovId); P.drop(fovId);
-assert.equal(A.detachBrick(undId), true);
-A.detachBrick(cnvId);
-for (const id of [undId, cnvId, synId]) { P.close(id); P.drop(id); }
+assert.equal(detachBrick(fovId), true);
+close(fovId); drop(fovId);
+assert.equal(detachBrick(undId), true);
+detachBrick(cnvId);
+for (const id of [undId, cnvId, synId]) { close(id); drop(id); }
 {
   const after = new Map((T.report() as Row[]).map((r) => [r.id, r]));
   for (const id of [cnvId, undId, fovId, synId])

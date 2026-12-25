@@ -12,7 +12,6 @@
 // spec: docs/spec/orchestration/orchestrator-protocol.md#graph-contract
 
 import type { Dtype } from "../../../docs/schema/pixel-formats.js";
-import type { WorkloadSnapshot } from "./stats.js";
 
 /** What a stream carries — the typing harness's runtime tags. Frame streams
  *  are fully typed (format + container dtype); non-frame streams are tagged by
@@ -39,58 +38,6 @@ export type StreamTransport =
   | "channel" // orchestrator↔renderer session channel (frames/telemetry)
   | "sink"; // consumes only (renderer view, recorder file)
 
-/** The transport vocabulary of the universal reporting shape — a subset of
- *  `StreamTransport` ("channel" streams are not self-reporting nodes; they
- *  surface as sinks). */
-export type NodeTransport = "pipe" | "native" | "worker" | "port" | "sink";
-
-/** UNIVERSAL node self-report — ONE shape for every node type: native bricks
- *  (`Topology.report()` NAPI), JS workers (the meterName machinery generalizes
- *  to this), session compositions.
- *  This is the REPORTING shape; `GraphTopology` (nodes+edges) stays the SERVED
- *  shape — `buildTopologyFromReports` derives edges MECHANICALLY from `inputs`
- *  (each input = one edge INTO this node; wiring is owned by the consumer). */
-export type NodeReport = {
-  /** Path-like unique id (built via `nodeId`). */
-  id: string;
-  /** Brick kind: convert | undistort | fovea | kcf | kernel names | … */
-  kind: string;
-  transport: NodeTransport;
-  /** ACTUAL live input connections — the graph's only edge source. `lossy`
-   *  marks latest-wins subscriptions (SHM seqlock reads, Leaky channels) so
-   *  the derived edge reports a drop rate; FIFO/lossless links omit it.
-   *  `queue`: a FIFO port link's own hwm/capacity —
-   *  preferred over the consumer snapshot's queue for THIS edge. */
-  inputs: {
-    from: string;
-    port: string;
-    type: StreamType;
-    lossy?: boolean;
-    queue?: { highWater: number; capacity: number; depth?: number };
-  }[];
-  output: StreamType | null;
-  /** Full meter snapshot (one schema, already converged). Absent = the
-   *  topology builder folds stats BY ID from the perfSnapshot workloads map. */
-  stats?: WorkloadSnapshot;
-  /** Composing owner (`win/<windowId>`) — ABSENT for shared resource bricks. */
-  owner?: string;
-  /** Reuse-safe identity generation. */
-  epoch?: number;
-  state?: "parked" | "running" | "failed";
-  error?: string;
-  /** Pipe-transport extras: the live consumer refcount (aggregate consumer
-   *  sinks render until the compose protocol brings consumer identity) and the
-   *  EXACT `bytesTotal` accumulator (diffed across snapshots for MB/s). Only
-   *  meaningful when `transport === "pipe"`. */
-  pipe?: { consumers: number; bytesTotal: number };
-  /** EDGES-ONLY report: the row contributes ONLY its
-   *  `inputs` — the fold unions them into whichever layer really owns the
-   *  node (a native port link registers its edge without claiming the
-   *  consumer's node fields). A row with no other report of the same id
-   *  degrades to a placeholder node (kind derived from the id path). */
-  edgesOnly?: boolean;
-};
-
 /** Per-node meter badge — the SAME numbers the profiler's workload table shows
  *  (WorkloadSnapshot / native ThreadMeter probe), reduced to badge form.
  *  Absent field = meter doesn't track it; absent `stats` = unmetered node. */
@@ -114,15 +61,13 @@ export type GraphNode = {
   /** Output stream type; null for pure sinks (views, recorder). */
   output: StreamType | null;
   transport: StreamTransport;
-  /** Composing owner (`win/<windowId>`) — ABSENT for shared resource bricks. */
-  owner?: string;
   /** Reuse-safe identity generation: a re-created node with the same id
    *  bumps epoch — treat (id, epoch) as the stable layout key. */
   epoch?: number;
   state?: "parked" | "running" | "failed";
   error?: string;
   stats?: NodeStats;
-  /** Pipe-transport extras mirrored from `NodeReport.pipe` — the live SHM
+  /** Pipe-transport extras of the node's row — the live SHM
    *  consumer refcount is the POSITIVE "no downstream demand" signal the
    *  profiler uses to mark a parked pipe idle (a 0-consumer pipe emits no
    *  consumer edge, so the node must carry the count). Only meaningful when
@@ -224,7 +169,7 @@ export const nodeId = {
    *  /undistort/ (it IS a crop of the undistorted space) and the PHYSICAL
    *  dataflow matches — the brick chains on the camera's shared undistort (or
    *  convert, uncalibrated fallback) brick, and chained bricks self-report that
-   *  edge via Topology.report(). The pipe-row derivation still renders
+   *  edge via Graph.report(). The pipe-row derivation still renders
    *  camera→fovea for unreported rows. */
   fovea: (serial: string, slot: number): string =>
     `camera/${serial}/undistort/fovea/${slot}`,
@@ -242,7 +187,7 @@ export const nodeId = {
   /** STEREO disparity node: a two-input
    *  join brick (SGBM, F32 disparity out). A NEW root — a cross-camera join
    *  honestly belongs to neither camera; its left/right edges carry the
-   *  wiring (self-reported via Topology.report()). */
+   *  wiring (self-reported via Graph.report()). */
   stereo: (name: string): string => `stereo/${name}`,
   /** HEATMAP colormap node (F32/U8 1-channel → RGBA8): nests under its
    *  SOURCE pipe id — that IS its input, same rule as scale. */

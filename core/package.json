@@ -63,10 +63,10 @@
       "require": "./dist/Pipe/index.cjs",
       "types": "./dist/Pipe/index.d.ts"
     },
-    "./Topology": {
-      "import": "./dist/Topology/index.mjs",
-      "require": "./dist/Topology/index.cjs",
-      "types": "./dist/Topology/index.d.ts"
+    "./Graph": {
+      "import": "./dist/Graph/index.mjs",
+      "require": "./dist/Graph/index.cjs",
+      "types": "./dist/Graph/index.d.ts"
     },
     "./types": {
       "types": "./dist/types.d.ts"

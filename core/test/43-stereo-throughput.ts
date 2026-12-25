@@ -25,7 +25,7 @@
 //
 // Run UNSANDBOXED: node core/test/43-stereo-throughput.ts
 
-import { brickStats } from "./support/bricks.ts";
+import { attachBrick, setBrickParams, detachBrick, createSource, releaseSource, advertise, drop, close, brickStats } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
@@ -117,17 +117,17 @@ const rightBuf: Record<number, Uint8Array> = {
 const L = "test/stereo/src/43/L";
 const R = "test/stereo/src/43/R";
 const stId = "stereo/bench";
-assert.equal(Testing.createSource(L), true, "L test source created");
-assert.equal(Testing.createSource(R), true, "R test source created");
+assert.equal(createSource(L), true, "L test source created");
+assert.equal(createSource(R), true, "R test source created");
 const f32Bytes = W * H * 4;
-P.advertise({
+advertise({
   id: stId, pixelFormat: "Disparity32F", dtype: "F32", width: W, height: H,
   channels: 1, stride: W * 4, bytesPerFrame: f32Bytes, ringDepth: 4,
   maxWidth: W, maxHeight: H, maxBytes: f32Bytes,
 });
 // Attach with the ruled signed window; candidate params ride setStereoParams
 // (the SAME live-retune path the sessions use).
-assert.equal(A.attachBrick("stereo", stId, { inputs: [L, R], params: { ...WINDOW } }), true, "stereo attaches");
+assert.equal(attachBrick("stereo", stId, { inputs: [L, R], params: { ...WINDOW } }), true, "stereo attaches");
 
 const rh = reader.open(P.connect(stId).shmName); // consumer → gate opens
 const dest = new ArrayBuffer(f32Bytes);
@@ -241,7 +241,7 @@ const rows: Row[] = [];
 
 for (const c of candidates) {
   assert.equal(
-    A.setBrickParams(stId, { ...WINDOW, ...c.params }), true,
+    setBrickParams(stId, { ...WINDOW, ...c.params }), true,
     `retune to ${c.name}`,
   );
   const qPos = await measureQuality(D_POS, c.scale);
@@ -308,9 +308,9 @@ console.log(
 // --- teardown ---------------------------------------------------------------------
 reader.close(rh);
 P.disconnect(stId);
-assert.equal(A.detachBrick(stId), true, "detach stereo");
-P.close(stId); P.drop(stId);
-assert.equal(Testing.releaseSource(L), true, "release L source");
-assert.equal(Testing.releaseSource(R), true, "release R source");
+assert.equal(detachBrick(stId), true, "detach stereo");
+close(stId); drop(stId);
+assert.equal(releaseSource(L), true, "release L source");
+assert.equal(releaseSource(R), true, "release R source");
 await sleep(100);
 console.log("43-stereo-throughput: bench + signed-range + retune surface passed.");

@@ -39,8 +39,8 @@ declare module "core/Pipe" {
   export function connect(id: string, maxHz?: number): PipeHandle;
   /** Release a consumer (refcount--) by the `maxHz` it connected with; returns
    *  the new consumer count. At zero the publisher pauses production but the
-   *  pipe stays advertised. An unknown id, an `epoch` that is no longer live,
-   *  or a rate no consumer holds, is a no-op. */
+   *  pipe stays advertised. An unknown id or an `epoch` that is no longer
+   *  live is a no-op; a rate no consumer holds throws. */
   export function disconnect(id: string, epoch?: number, maxHz?: number): number;
   /** Current consumer refcount. */
   export function consumers(id: string): number;

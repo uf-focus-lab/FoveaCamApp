@@ -18,7 +18,7 @@
 //       model of the rig path the NAPI surface allows.
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/35-pipe-regate.ts
 
-import { brickStats } from "./support/bricks.ts";
+import { attachBrick, detachBrick, advertise, drop, close, brickStats } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { basename, dirname, join } from "node:path";
 import { createRequire } from "node:module";
@@ -74,7 +74,7 @@ const isClosed = (r: SeqResult): r is Closed =>
   };
 
   // ---- RECORDING session: advertise → gate → connect → publish → read -------
-  const e1 = Pipe.advertise(spec);
+  const e1 = advertise(spec);
   Pipe.installTestGate(id);
   assert.deepEqual(Pipe.testGateLog(id), [false], "plain rec: arm fires false");
   const h1 = Pipe.connect(id);
@@ -91,11 +91,11 @@ const isClosed = (r: SeqResult): r is Closed =>
   Pipe.installTestGate(id);
   // (installTestGate reconciles to CURRENT refcount; after disconnect it is 0.)
   assert.deepEqual(Pipe.testGateLog(id), [false], "plain retire: refcount 0 at retire");
-  Pipe.close(id);
-  Pipe.drop(id);
+  close(id);
+  drop(id);
 
   // ---- CAPTURE session: REUSE the same id (epoch bumps) ---------------------
-  const e2 = Pipe.advertise(spec);
+  const e2 = advertise(spec);
   assert(e2 > e1, `plain cap: epoch bumped ${e1}→${e2}`);
   assert.equal(Pipe.consumers(id), 0, "plain cap: fresh epoch starts with 0 consumers");
   Pipe.installTestGate(id);
@@ -112,8 +112,8 @@ const isClosed = (r: SeqResult): r is Closed =>
   assert.equal(Number(got.seq), 1, "plain cap: producer publishes on reused epoch");
   reader.close(rh2);
   Pipe.disconnect(id);
-  Pipe.close(id);
-  Pipe.drop(id);
+  close(id);
+  drop(id);
   console.log("35-pipe-regate (A) plain surface: reuse re-fires gate + delivers OK.");
 }
 
@@ -141,8 +141,8 @@ const rawSpec = {
 // One full attach→connect→FIFO-read→retire session over the raw pipe — the
 // recorder's exact `readSeqInto` consumption loop. Returns the epoch used.
 const session = async (label: string): Promise<number> => {
-  const epoch = Pipe.advertise(rawSpec);
-  assert.equal(Aravis.attachBrick("raw", ID, { camera }), true, `${label}: attach`);
+  const epoch = advertise(rawSpec);
+  assert.equal(attachBrick("raw", ID, { camera }), true, `${label}: attach`);
   await sleep(120);
   assert.equal(
     brickStats(ID)?.inputs.frame.count, 0,
@@ -174,8 +174,8 @@ const session = async (label: string): Promise<number> => {
   // Pipe.drop). No explicit close — the app never calls it.
   reader.close(rh);
   Pipe.disconnect(ID);
-  assert.equal(Aravis.detachBrick(ID), true, `${label}: detach`);
-  Pipe.drop(ID);
+  assert.equal(detachBrick(ID), true, `${label}: detach`);
+  drop(ID);
   console.log(`35-pipe-regate (B) ${label}: delivered ${WANT} @ epoch ${epoch}.`);
   return epoch;
 };
@@ -202,7 +202,7 @@ assert(eCap > eRec, `raw reuse bumped epoch ${eRec}→${eCap}`);
   // Failure branch: re-advertise + connect, but DO NOT re-attach → no gate →
   // producer never wakes. (This is exactly the app-side skip the raw-pipe
   // registry structurally prevents by re-attaching on every 0→1 acquire.)
-  Pipe.advertise(rawSpec);
+  advertise(rawSpec);
   const noGate = Pipe.connect(ID);
   const rhNo = reader.open(noGate.shmName);
   const woke = await drains(rhNo, 400);
@@ -213,12 +213,12 @@ assert(eCap > eRec, `raw reuse bumped epoch ${eRec}→${eCap}`);
   );
   reader.close(rhNo);
   Pipe.disconnect(ID);
-  Pipe.drop(ID); // discard this un-attached epoch
+  drop(ID); // discard this un-attached epoch
 
   // Correct branch: re-advertise AND re-attach → gate re-armed → connect wakes
   // the producer → reads drain. This is what the shipped app does.
-  const eFix = Pipe.advertise(rawSpec);
-  assert.equal(Aravis.attachBrick("raw", ID, { camera }), true, "root: re-attach re-arms the gate");
+  const eFix = advertise(rawSpec);
+  assert.equal(attachBrick("raw", ID, { camera }), true, "root: re-attach re-arms the gate");
   const fixed = Pipe.connect(ID);
   const rhFix = reader.open(fixed.shmName);
   assert(
@@ -227,8 +227,8 @@ assert(eCap > eRec, `raw reuse bumped epoch ${eRec}→${eCap}`);
   );
   reader.close(rhFix);
   Pipe.disconnect(ID);
-  Aravis.detachBrick(ID);
-  Pipe.drop(ID);
+  detachBrick(ID);
+  drop(ID);
   console.log("35-pipe-regate (B') root-cause pin: gate re-arm (attach) restarts the producer.");
 }
 

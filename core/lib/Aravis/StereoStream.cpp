@@ -3,115 +3,69 @@
 // This source code is licensed under the MIT license.
 // You may find the full license in project root directory.
 // -------------------------------------------------------
-//
-// attachBrick("stereo", id, { inputs: [leftId, rightId], params })
 
 #include "Brick.h"
 #include "StereoStream.h"
 
 namespace Arv {
 
-// ---- params parse + validate (NAPI thread) --------------------------------
-// numDisparities rounded UP to a multiple of 16 (min 16, default 128);
-// blockSize forced odd (min 1, default 5); minDisparity default 0 (any signed
-// value — sgbm-signed-range.md). Throughput params (stereo-throughput.md):
-// algorithm "sgbm"|"bm"; mode "sgbm"|"3way"|"hh" (SGBM only); matchScale
-// 1|2|4; wls boolean (+ wlsLambda/wlsSigma). Defaults live in StereoParams.
-static StereoParams parseStereoParams(const Napi::Object &o) {
+namespace {
+
+double positive(const Graph::Value &v, const char *key, double least, double fallback) {
+  const double value = v.number(key).value_or(fallback);
+  if (value < least || value == 0)
+    throw std::invalid_argument(std::string("stereo: `") + key + "` is too small");
+  return value;
+}
+
+StereoParams paramsIn(const Graph::Value &v) {
+  static const std::map<std::string, StereoAlgorithm> algorithms = {
+      {"sgbm", StereoAlgorithm::SGBM}, {"bm", StereoAlgorithm::BM}};
+  static const std::map<std::string, int> modes = {{"sgbm", cv::StereoSGBM::MODE_SGBM},
+                                                   {"3way", cv::StereoSGBM::MODE_SGBM_3WAY},
+                                                   {"hh", cv::StereoSGBM::MODE_HH}};
   StereoParams p;
-  if (o.Has("numDisparities") && !o.Get("numDisparities").IsUndefined()) {
-    const double v = o.Get("numDisparities").As<Napi::Number>().DoubleValue();
-    if (!(v >= 1) || !std::isfinite(v))
-      throw std::invalid_argument("stereo params: `numDisparities` must be >= 1");
-    int n = static_cast<int>(std::lround(v));
-    n = ((n + 15) / 16) * 16; // round UP to a multiple of 16
-    p.numDisparities = std::max(16, n);
-  }
-  if (o.Has("blockSize") && !o.Get("blockSize").IsUndefined()) {
-    const double v = o.Get("blockSize").As<Napi::Number>().DoubleValue();
-    if (!(v >= 1) || !std::isfinite(v))
-      throw std::invalid_argument("stereo params: `blockSize` must be >= 1");
-    int b = static_cast<int>(std::lround(v));
-    if ((b & 1) == 0)
-      b += 1; // force odd
-    p.blockSize = std::max(1, b);
-  }
-  if (o.Has("minDisparity") && !o.Get("minDisparity").IsUndefined()) {
-    const double v = o.Get("minDisparity").As<Napi::Number>().DoubleValue();
-    if (!std::isfinite(v))
-      throw std::invalid_argument("stereo params: `minDisparity` must be finite");
-    p.minDisparity = static_cast<int>(std::lround(v));
-  }
-  if (o.Has("algorithm") && !o.Get("algorithm").IsUndefined()) {
-    const auto v = o.Get("algorithm").As<Napi::String>().Utf8Value();
-    if (v == "sgbm")
-      p.algorithm = StereoAlgorithm::SGBM;
-    else if (v == "bm")
-      p.algorithm = StereoAlgorithm::BM;
-    else
-      throw std::invalid_argument(
-          "stereo params: `algorithm` must be \"sgbm\" or \"bm\"");
-  }
-  if (o.Has("mode") && !o.Get("mode").IsUndefined()) {
-    const auto v = o.Get("mode").As<Napi::String>().Utf8Value();
-    if (v == "sgbm")
-      p.mode = cv::StereoSGBM::MODE_SGBM;
-    else if (v == "3way")
-      p.mode = cv::StereoSGBM::MODE_SGBM_3WAY;
-    else if (v == "hh")
-      p.mode = cv::StereoSGBM::MODE_HH;
-    else
-      throw std::invalid_argument(
-          "stereo params: `mode` must be \"sgbm\", \"3way\" or \"hh\"");
-  }
-  if (o.Has("matchScale") && !o.Get("matchScale").IsUndefined()) {
-    const double v = o.Get("matchScale").As<Napi::Number>().DoubleValue();
-    const int s = static_cast<int>(std::lround(v));
-    if (!(s == 1 || s == 2 || s == 4))
-      throw std::invalid_argument("stereo params: `matchScale` must be 1, 2 or 4");
-    p.matchScale = s;
-  }
-  if (o.Has("wls") && !o.Get("wls").IsUndefined())
-    p.wls = o.Get("wls").ToBoolean().Value();
-  if (o.Has("wlsLambda") && !o.Get("wlsLambda").IsUndefined()) {
-    const double v = o.Get("wlsLambda").As<Napi::Number>().DoubleValue();
-    if (!(v > 0) || !std::isfinite(v))
-      throw std::invalid_argument("stereo params: `wlsLambda` must be > 0");
-    p.wlsLambda = v;
-  }
-  if (o.Has("wlsSigma") && !o.Get("wlsSigma").IsUndefined()) {
-    const double v = o.Get("wlsSigma").As<Napi::Number>().DoubleValue();
-    if (!(v > 0) || !std::isfinite(v))
-      throw std::invalid_argument("stereo params: `wlsSigma` must be > 0");
-    p.wlsSigma = v;
-  }
+  // The matcher wants a multiple of 16 disparities and an odd block.
+  const auto disparities = std::lround(positive(v, "numDisparities", 1, p.numDisparities));
+  p.numDisparities = static_cast<int>((disparities + 15) / 16 * 16);
+  p.blockSize = static_cast<int>(std::lround(positive(v, "blockSize", 1, p.blockSize))) | 1;
+  p.minDisparity = static_cast<int>(std::lround(v.number("minDisparity").value_or(p.minDisparity)));
+  p.algorithm = v.oneOf("algorithm", algorithms, p.algorithm);
+  p.mode = v.oneOf("mode", modes, static_cast<int>(p.mode));
+  p.matchScale = static_cast<int>(v.integer("matchScale").value_or(p.matchScale));
+  if (p.matchScale != 1 && p.matchScale != 2 && p.matchScale != 4)
+    throw std::invalid_argument("stereo: `matchScale` must be 1, 2 or 4");
+  p.wls = v.flag("wls").value_or(p.wls);
+  p.wlsLambda = positive(v, "wlsLambda", 0, p.wlsLambda);
+  p.wlsSigma = positive(v, "wlsSigma", 0, p.wlsSigma);
 #ifndef HAVE_OPENCV_XIMGPROC_WLS
-  // Portability: a build without opencv_contrib
-  // (ximgproc) accepts `wls` but degrades it to the unfiltered map.
-  p.wls = false;
+  p.wls = false; // without opencv_contrib the map stays unfiltered
 #endif
   return p;
 }
 
-namespace {
-
-class StereoBrick : public StreamBrick<StereoStream> {
-public:
-  using StreamBrick::StreamBrick;
-  void setParams(const Napi::Object &p) override {
-    stream->setParams(parseStereoParams(p));
-  }
-};
+const Graph::Kind::Add stereo{{
+    .name = "stereo",
+    .ports = {"left", "right"},
+    .params = {{"numDisparities", "number", true},
+               {"blockSize", "number", true},
+               {"minDisparity", "number", true},
+               {"algorithm", "\"sgbm\" | \"bm\"", true},
+               {"mode", "\"sgbm\" | \"3way\" | \"hh\"", true},
+               {"matchScale", "1 | 2 | 4", true},
+               {"wls", "boolean", true},
+               {"wlsLambda", "number", true},
+               {"wlsSigma", "number", true}},
+    .live = true,
+    .make = [](const Graph::Build &a) -> Graph::Node::Ptr {
+      return std::make_shared<StreamBrick<StereoStream>>(
+          a,
+          std::make_shared<StereoStream>(framesOf(a, 0), framesOf(a, 1), a.id, paramsIn(a.params)),
+          std::vector<Graph::Node::Edge>{},
+          [](StereoStream &s, const Graph::Value &p) { s.setParams(paramsIn(p)); });
+    },
+}};
 
 } // namespace
-
-Brick::Ptr makeStereoBrick(const BrickAttach &a) {
-  auto stream = std::make_shared<StereoStream>(a.input(0), a.input(1), a.id,
-                                               parseStereoParams(a.params));
-  return std::make_shared<StereoBrick>(
-      a.id, "stereo",
-      std::vector<Brick::Input>{{a.inputs[0], "left"}, {a.inputs[1], "right"}},
-      std::move(stream), a.spec);
-}
 
 } // namespace Arv

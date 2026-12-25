@@ -13,9 +13,8 @@ event wiring + rendering.
 
 `graph-view.ts`. Two-stage source:
 
-- **Stage 2 (preferred)** — the orchestrator-SERVED topology:
-  `graphTopology()` riding `PerfSnapshot.graph` (exact byte rates, consumer sinks,
-  session wirings). `selectTopology` prefers it.
+- **Stage 2 (preferred)** — the orchestrator-SERVED topology riding
+  `PerfSnapshot.graph` ([fold](./graph.md#graph-topology)). `selectTopology` prefers it.
 - **Stage 1 (fallback + mock story)** — `deriveTopology` reconstructs a
   `GraphTopology` from today's observable surfaces: interval-diffed `WorkloadRow`s
   + the advertised `PipeAdvert` record + static wiring knowledge. Every workload row

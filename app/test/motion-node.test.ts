@@ -26,7 +26,7 @@ import { ControllerStore, setActiveControllerStore } from "@orchestrator/control
 import { encodeRecord, type RecordInput } from "@lib/calibration-codec";
 import { rigPayload } from "@lib/controller-calibration";
 import { makeStoreDevice } from "./helpers/fake-store-device";
-import { buildTopology, resetTopologyStateForTest } from "@orchestrator/graph-topology";
+import { graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
 import { onReport } from "@orchestrator/diagnostics";
 import {
   exposureRecord,
@@ -48,7 +48,7 @@ function motion(): FakeMotion {
 }
 
 beforeEach(() => {
-  resetTopologyStateForTest();
+  setGraph(memoryGraph());
   motions = [];
   node = new MotionNode({
     open: () => {
@@ -103,12 +103,10 @@ describe("MotionNode binding", () => {
 
   it("declares the controller graph node with the motion meter while bound", async () => {
     const lease = node.acquire("app", { from: "win/app/pid" });
-    let topo = buildTopology({ listPipes: () => [], workloads: () => ({}), now: () => 0 });
-    expect(topo.nodes.find(n => n.id === "controller")).toMatchObject({ kind: "controller" });
-    expect(topo.edges).toContainEqual(expect.objectContaining({ from: "win/app/pid", to: "controller", port: "app" }));
+    const controller = () => graphReport().find((r) => r.id === "controller");
+    expect(controller()).toMatchObject({ kind: "controller", inputs: [{ from: "win/app/pid", port: "app" }] });
     await lease.release();
-    topo = buildTopology({ listPipes: () => [], workloads: () => ({}), now: () => 0 });
-    expect(topo.edges.find(e => e.port === "app")).toBeUndefined();
+    expect(controller()!.inputs).toEqual([]);
   });
 });
 

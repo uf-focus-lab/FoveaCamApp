@@ -9,7 +9,7 @@
 // hands us one `MessagePortMain` per renderer connection. This file is the session
 // registration list plus the two cross-cutting sessions (`system`, `controller`).
 
-import { Shm, Pipe, Aravis, Topology, steadyNowNs, cleanup, installCrashHandler } from "core";
+import { Shm, Pipe, Aravis, Graph, steadyNowNs, cleanup, installCrashHandler } from "core";
 import { onClockMetrics } from "core/Aravis";
 import { setHostClock } from "./time-align.js";
 import { wireClockMetrics } from "./clock-calibration.js";
@@ -30,9 +30,9 @@ import {
 import { closeRegistry, releaseAll, setRegistryPipeSeam } from "./registry.js";
 import { pipeSession, asBroker } from "./pipe-session.js";
 import { createRawPipeRegistry } from "./raw-pipe.js";
-import type { UndistortPipeSeam } from "./undistort-pipe.js";
-import { buildTopology } from "./graph-topology.js";
-import { registerNodeReports, nodeReports } from "./native-probes.js";
+import { graphReport, setGraph } from "./graph.js";
+import { graphSeams } from "./graph-seams.js";
+import { topologyFold } from "./graph-topology.js";
 import { onReport, onSpan, span } from "./diagnostics.js";
 import { systemSession } from "./sessions/system.js";
 import { controllerSession, quiesceController } from "./sessions/controller.js";
@@ -104,23 +104,9 @@ const pipeBroker = pipeSession({
 });
 hub.add(pipeBroker.session);
 
-const brickPipes = {
-  advertise: pipeBroker.advertise,
-  unadvertise: pipeBroker.unadvertise,
-  detach: (id: string) => void Aravis.detachBrick(id),
-};
-setRegistryPipeSeam({
-  ...brickPipes,
-  attach: (camera, id) => void Aravis.attachBrick("convert", id, { camera }),
-});
-const undistortSeam: UndistortPipeSeam = {
-  ...brickPipes,
-  attach: (source, id, params) =>
-    void Aravis.attachBrick("undistort", id, { inputs: [source], params }),
-};
-registerNodeReports(
-  () => Topology.report() as unknown as import("@lib/orchestrator/graph-contract.js").NodeReport[],
-);
+setGraph(Graph, pipeBroker.sync);
+const seams = graphSeams();
+setRegistryPipeSeam(seams.registry);
 
 // --- live camera view: frame-path validation slice -----------------------
 hub.add(liveViewSession());
@@ -135,92 +121,43 @@ hub.add(manageCamerasSession());
 motionNode();
 hub.add(controllerSession());
 
-const rawPipes = createRawPipeRegistry({
-  ...brickPipes,
-  attach: (kind, camera, id) => void Aravis.attachBrick(kind, id, { camera }),
-  detach: (_kind, id) => brickPipes.detach(id),
-});
-const compressSeam: import("./compress-pipe.js").CompressPipeSeam = {
-  ...brickPipes,
-  attach: (source, id, params) =>
-    void Aravis.attachBrick("compress", id, { inputs: [source], params }),
-};
-const sliceSeam: import("./slice-pipe.js").SlicePipeSeam = {
-  ...brickPipes,
-  attach: (source, id, params) =>
-    void Aravis.attachBrick("fovea", id, { inputs: [source], params }),
-  steer: (id, rect) => void Aravis.setBrickParams(id, { rect }),
-};
-const scaleSeam: import("./scale-pipe.js").ScalePipeSeam = {
-  ...brickPipes,
-  attach: (source, id, params) =>
-    void Aravis.attachBrick("scale", id, { inputs: [source], params }),
-  retune: (id, params) => void Aravis.setBrickParams(id, params),
-};
-const stereoSeam: import("./stereo-pipe.js").StereoPipeSeam = {
-  ...brickPipes,
-  attach: (left, right, id, params) =>
-    void Aravis.attachBrick("stereo", id, { inputs: [left, right], params }),
-  retune: (id, params) => void Aravis.setBrickParams(id, params),
-};
-const heatmapSeam: import("./heatmap-pipe.js").HeatmapPipeSeam = {
-  ...brickPipes,
-  attach: (source, id, params) =>
-    void Aravis.attachBrick("heatmap", id, { inputs: [source], params }),
-  retune: (id, params) => void Aravis.setBrickParams(id, params),
-};
-const compositeSeam: import("./composite-pipe.js").CompositePipeSeam = {
-  ...brickPipes,
-  attach: (left, right, id, params) =>
-    void Aravis.attachBrick("composite", id, { inputs: [left, right], params }),
-  retune: (id, params) => void Aravis.setBrickParams(id, params),
-};
+const rawPipes = createRawPipeRegistry(seams.raw);
 
 // --- manual-control: manual steering + capture + recording ----------------
 // Center-tile native views (spec §views) share the disparity-scope seams.
 hub.add(
   manualControlSession(
     asBroker(Pipe),
-    undistortSeam,
+    seams.undistort,
     rawPipes,
-    stereoSeam,
-    heatmapSeam,
-    compositeSeam,
+    seams.stereo,
+    seams.heatmap,
+    seams.composite,
   ),
 );
 
 // --- mirror-link: streamed fovea scan patterns -----------------------------
-// Mirror Link streams its scans through the motion node; these seams build
-// its scan-specific preview pipes (docs/spec/application/mirror-link.md).
-const alternatingSeam: import("./alternating-pipe.js").AlternatingPipeSeam = {
-  ...brickPipes,
-  attach: (source, id, periodNs) =>
-    void Aravis.attachBrick("alternating", id, { inputs: [source], params: { periodNs } }),
-};
-const rasterStackSeam: import("./raster-stack-pipe.js").RasterStackPipeSeam = {
-  ...brickPipes,
-  attach: (source, id, params) =>
-    void Aravis.attachBrick("raster-stack", id, { inputs: [source], params }),
-};
+// Mirror Link streams its scans through the motion node; seams build its
+// scan-specific preview pipes (docs/spec/application/mirror-link.md).
 const mirrorLink = mirrorLinkSession(
   asBroker(Pipe),
-  undistortSeam,
+  seams.undistort,
   rawPipes,
-  sliceSeam,
-  scaleSeam,
-  compressSeam,
-  alternatingSeam,
-  rasterStackSeam,
+  seams.slice,
+  seams.scale,
+  seams.compress,
+  seams.alternating,
+  seams.rasterStack,
 );
 hub.add(mirrorLink);
 
 hub.add(
   multiFoveaSession(
     asBroker(Pipe),
-    undistortSeam,
+    seams.undistort,
     {
       rawPipes,
-      compress: compressSeam,
+      compress: seams.compress,
       finished: (foveaPath) =>
         postToMain({ type: "recording:finished", path: foveaPath }),
     },
@@ -230,16 +167,16 @@ hub.add(
 hub.add(
   disparityScopeSession(
     asBroker(Pipe),
-    undistortSeam,
-    sliceSeam,
-    scaleSeam,
-    stereoSeam,
-    heatmapSeam,
-    compositeSeam,
+    seams.undistort,
+    seams.slice,
+    seams.scale,
+    seams.stereo,
+    seams.heatmap,
+    seams.composite,
     rawPipes,
     // record_compression="zlib": route ALL recorded raw streams through the
     // per-frame zlib brick (the recorder consumes the /zlib sibling).
-    compressSeam,
+    seams.compress,
   ),
 );
 
@@ -249,28 +186,28 @@ hub.add(
 // broker, the undistort seam (L/R homography + C intrinsic pipes), the shared
 // raw-pipe registry (capture + recording), and the zlib compress seam.
 hub.add(
-  splitTrackingSession(asBroker(Pipe), undistortSeam, rawPipes, compressSeam),
+  splitTrackingSession(asBroker(Pipe), seams.undistort, rawPipes, seams.compress),
 );
 
 // --- calibrate-intrinsic: per-camera checkerboard/marker calibration -------
 hub.add(
-  calibrateIntrinsicSession(asBroker(Pipe), rawPipes, compressSeam),
+  calibrateIntrinsicSession(asBroker(Pipe), rawPipes, seams.compress),
 );
 
 // --- calibrate-drift: per-fovea drift measurement -------------------------
-hub.add(calibrateDriftSession(asBroker(Pipe), rawPipes, compressSeam));
+hub.add(calibrateDriftSession(asBroker(Pipe), rawPipes, seams.compress));
 
 // --- calibrate-dynamics: live pulsed-LED mirror calibration --------------
 hub.add(calibrateDynamicsSession(asBroker(Pipe), rawPipes));
 
 // --- calibrate-distortion: projector-alignment/homography check -----------
 hub.add(
-  calibrateDistortionSession(asBroker(Pipe), rawPipes, undistortSeam, Aravis.pushHomography, compressSeam),
+  calibrateDistortionSession(asBroker(Pipe), rawPipes, seams.undistort, Aravis.pushHomography, seams.compress),
 );
 
 // --- calibrate-extrinsic: extrinsic calibration wizard --------------------
 hub.add(
-  calibrateExtrinsicSession(asBroker(Pipe), rawPipes, compressSeam),
+  calibrateExtrinsicSession(asBroker(Pipe), rawPipes, seams.compress),
 );
 
 // Container playback lives entirely inside the viewer window (src/viewer/
@@ -278,21 +215,12 @@ hub.add(
 // survives orchestrator restarts by construction.
 
 // --- system: process-wide concerns + camera handoff for non-migrated modules
+const foldTopology = topologyFold();
 const system = hub.add(
   systemSession(
     () => hub.hardwareSessions(),
     () => hub.frameStatsSnapshot(),
-    // The live node graph rides perfSnapshot — pipes from the native
-    // enumerator (exact bytesTotal for MB/s), stats from the same probed
-    // workloads map, session wiring via registerGraphWiring, and the
-    // REAL-REPORT layer (Topology.report() + any registered JS sources)
-    // replacing adapter synthesis by id (unified-topology).
-    (workloads) =>
-      buildTopology({
-        listPipes: () => Pipe.list(),
-        workloads: () => workloads,
-        reports: nodeReports,
-      }),
+    (workloads) => foldTopology(graphReport(), workloads),
     () => hub.controlMeter.snapshot(),
   ),
 );

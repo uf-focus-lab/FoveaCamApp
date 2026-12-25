@@ -7,8 +7,7 @@
 // Native PORT/PIPE NAPI seam: the three
 // CoreObjects (`OutPort`, `InPort`, `PipeLink`), the pipe() connect (tag +
 // payload-type checked, params validated with named invalid_arguments — the
-// stereo-params precedent), the live-link registry feeding Topology.report()
-// edges-only rows, and the hardware-free TEST source/sink hooks test 44/42
+// stereo-params precedent), the live-link registry feeding Graph.report(), and the hardware-free TEST source/sink hooks test 44/42
 // drive (the createPairTestSource precedent — present but inert in
 // production). The typed machinery lives in PortPipe.h; this TU only erases.
 //
@@ -33,7 +32,6 @@
 
 #include "CoreObject.h"
 #include "PortPipe.h"
-#include "Topology.h"
 #include "napi-helper.h"
 
 using namespace Napi;
@@ -55,36 +53,15 @@ void unregisterLink(Link *link) {
                 g_links.end());
 }
 
-// One EDGES-ONLY NodeReport row per live link: `{ id: toId, kind: "",
-// edgesOnly: true, inputs: [{from, port, type, lossy}] }` — the JS fold unions
-// the input into the consumer's real node (or synthesizes a placeholder whose
-// kind derives from the id path). FIFO links carry the hwm/capacity on the
-// edge; latest/ring are lossy.
-void appendLinkReports(Napi::Env env, Napi::Array &rows) {
+std::vector<LinkRow> links() {
   std::scoped_lock lk(g_linksMutex);
-  for (Link *l : g_links) {
-    auto row = Topology::node(env, l->toId, "", "native");
-    row.Set("edgesOnly", Boolean::New(env, true));
-    auto type = Object::New(env);
-    if (l->tag == "track" || l->tag == "detect") {
-      type.Set("kind", String::New(env, l->tag));
-    } else {
-      type.Set("kind", String::New(env, "analysis"));
-      type.Set("schema", String::New(env, l->tag));
-    }
-    const int lossy = l->type == LinkOptions::Type::Fifo ? 0 : 1;
-    Topology::addInput(env, row, l->fromId, l->port, type, lossy);
-    if (l->type == LinkOptions::Type::Fifo) {
-      const LinkStats s = l->stats();
-      auto inputs = row.Get("inputs").As<Array>();
-      auto edge = inputs.Get(inputs.Length() - 1).As<Object>();
-      auto q = Object::New(env);
-      q.Set("highWater", Number::New(env, static_cast<double>(s.highWater)));
-      q.Set("capacity", Number::New(env, static_cast<double>(s.capacity)));
-      edge.Set("queue", q);
-    }
-    rows.Set(rows.Length(), row);
+  std::vector<LinkRow> rows;
+  for (const Link *l : g_links) {
+    const bool lossless = l->type == LinkOptions::Type::Fifo;
+    rows.push_back({l->fromId, l->toId, l->port, l->tag, lossless,
+                    lossless ? l->stats() : LinkStats{}});
   }
+  return rows;
 }
 
 // ---- pipe() options parse (NAPI thread; named invalid_arguments) ------------

@@ -57,7 +57,7 @@ target_link_libraries(firmware_bench PUBLIC firmware_host)
 # firmware; serial-service needs only its headers; the rest link the shared
 # libraries.
 file(GLOB TEST_SRCS CONFIGURE_DEPENDS ${PROJECT_HOME}/*.cpp)
-list(FILTER TEST_SRCS EXCLUDE REGEX "/(conversions|led-strip-tracker)[.]cpp$")
+list(FILTER TEST_SRCS EXCLUDE REGEX "/(conversions|led-strip-tracker|stream-graph|stream-lifetime)[.]cpp$")
 foreach(SRC ${TEST_SRCS})
   get_filename_component(TEST_NAME ${SRC} NAME_WE)
   add_executable(${TEST_NAME} ${SRC})
@@ -102,6 +102,19 @@ add_executable(conversions
 target_include_directories(conversions PRIVATE ${CORE_DIR}/lib)
 target_link_libraries(conversions PRIVATE PkgConfig::ARAVIS)
 add_test(NAME conversions COMMAND conversions)
+
+# The stream graph and its lifetime rules, without Node.
+file(GLOB GRAPH_SRCS CONFIGURE_DEPENDS ${CORE_DIR}/lib/Graph/*.cpp)
+add_library(fovea_graph STATIC ${GRAPH_SRCS} ${CORE_DIR}/src/ShmWrite.cpp
+  ${CORE_DIR}/src/ThreadMeter.cpp ${CORE_DIR}/lib/utils/debug.cpp)
+target_include_directories(fovea_graph PUBLIC ${CORE_DIR}/include ${CORE_DIR}/lib)
+target_compile_options(fovea_graph PUBLIC $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O1>)
+foreach(TEST_NAME stream-graph stream-lifetime)
+  add_executable(${TEST_NAME} ${TEST_NAME}.cpp)
+  target_link_libraries(${TEST_NAME} PRIVATE fovea_graph)
+  add_test(NAME ${TEST_NAME} COMMAND ${TEST_NAME})
+  set_tests_properties(${TEST_NAME} PROPERTIES TIMEOUT 120)
+endforeach()
 
 find_package(OpenCV QUIET COMPONENTS core imgproc imgcodecs video tracking
   PATHS /opt/homebrew/opt/opencv /usr/local/opt/opencv)

@@ -1,0 +1,117 @@
+// ------------------------------------------------------
+// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+// This source code is licensed under the MIT license.
+// You may find the full license in project root directory.
+// -------------------------------------------------------
+/// <reference path="./kinds.d.ts" />
+import type { PipeSpec, ProbeSnapshot } from "core/Pipe";
+
+declare module "core/Graph" {
+  /** Path to the resolved native module injected by JS loader */
+  export const __origin__: string;
+
+  /** The node kinds, generated from their C++ declarations (`kinds.d.ts`). */
+  export interface Kinds {}
+
+  /** What a node publishes; a frame's own size may be smaller, up to the max. */
+  export type Output = Omit<PipeSpec, "id" | "ringDepth">;
+
+  /** The ring that lets another process or a JS worker read a node. */
+  export interface Expose {
+    ringDepth?: number;
+  }
+
+  export type Node = {
+    [K in keyof Kinds]: { kind: K } & (Kinds[K]["inputs"] extends readonly []
+      ? { inputs?: readonly [] }
+      : { inputs: Kinds[K]["inputs"] }) &
+      ({} extends Kinds[K]["params"]
+        ? { params?: Kinds[K]["params"] }
+        : { params: Kinds[K]["params"] }) &
+      (Kinds[K]["output"] extends true ? { output: Output; expose?: Expose } : {});
+  }[keyof Kinds];
+
+  /** Keeps `pipe` producing for a reader outside the graph. `maxHz` is the rate
+   *  its ring is written at, 0 (the default) for a reader that taps the frames
+   *  in process. `by` names the service that reads, on its input `port`. */
+  export interface Hold {
+    pipe: string;
+    maxHz?: number;
+    by?: string;
+    port?: string;
+  }
+
+  export type StreamType =
+    | { kind: "frame"; pixelFormat: string; dtype: string }
+    | { kind: "track" }
+    | { kind: "detect" }
+    | { kind: "analysis"; schema: string };
+
+  export interface Input {
+    from: string;
+    port: string;
+    type: StreamType;
+    lossy?: boolean;
+  }
+
+  /** Something that runs outside the graph and is drawn with it. A service two
+   *  owners declare is one node with the inputs of both; one without a `kind`
+   *  only adds inputs. */
+  export interface Service {
+    kind?: string;
+    transport?: "native" | "worker" | "port" | "sink";
+    inputs?: readonly Input[];
+    output?: StreamType | null;
+  }
+
+  /** One owner's part of the graph. */
+  export interface Description {
+    nodes?: Readonly<Record<string, Node>>;
+    holds?: readonly Hold[];
+    services?: Readonly<Record<string, Service>>;
+    /** Display names of nodes, by id. */
+    labels?: Readonly<Record<string, string>>;
+  }
+
+  export interface Applied {
+    epoch: number;
+    /** The ring, for an exposed node. */
+    shmName?: string;
+  }
+
+  export interface Row {
+    id: string;
+    kind: string;
+    transport: "pipe" | "native" | "worker" | "port" | "sink";
+    owners: string[];
+    label?: string;
+    inputs: (Input & { queue?: { highWater: number; capacity: number } })[];
+    output: StreamType | null;
+    epoch?: number;
+    state?: "parked" | "running" | "failed";
+    error?: string;
+    stats?: ProbeSnapshot;
+    pipe?: { consumers: number; bytesTotal: number; readers: { by: string; maxHz: number }[] };
+  }
+
+  /** Makes the part of the graph `owner` declared equal `description`, or throws
+   *  and changes nothing; `{}` is teardown. A node with the same kind, inputs
+   *  and output takes new params while it runs where its kind can; anything else
+   *  replaces the node and what depends on it. Returns the owner's nodes and
+   *  the pipes it holds. */
+  export function apply(owner: string, description: Description): Record<string, Applied>;
+
+  /** The running graph with its meters. For a slow poll, not per frame. */
+  export function report(): Row[];
+
+  export function kinds(): Record<
+    string,
+    {
+      ports: string[];
+      params: { name: string; type: string; optional: boolean }[];
+      live: boolean;
+      output: boolean;
+      test: boolean;
+    }
+  >;
+}

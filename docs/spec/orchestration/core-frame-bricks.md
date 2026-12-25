@@ -43,9 +43,9 @@ from the gaps (`seq - lastSeq - 1`).
 ## raw-pipe {#raw-pipe}
 
 The recorder and capture nodes subscribe to full-depth sensor data through
-`Aravis.attachBrick("raw", pipeId, { camera })`. Use `"raw12p"` for the original
-packed bytes. `Aravis.detachBrick(pipeId)` removes the binding. The brick row
-in `Topology.report()` carries its ingest and offer counts.
+a `raw` node, or a `raw12p` node for the original packed bytes
+([declared graph](./stream-graph.md#description)). The node's row in `Graph.report()`
+carries its ingest and offer counts.
 
 **extract-before-release:** the subscriber runs on the camera CAPTURE thread, in
 the Stream base's synchronous fan-out; it extracts `frame->raw` and copies it for

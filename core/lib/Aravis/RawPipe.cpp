@@ -4,17 +4,11 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Aravis.attachRawPipe(camera, pipeId)     unpacked sensor container
-// Aravis.attachRaw12pPipe(camera, pipeId)  packed wire bytes
-// Both detach through Aravis.detachBrick(pipeId).
+// `raw` publishes the unpacked sensor container, `raw12p` the packed wire bytes.
 
 #include <algorithm>
 
-#include <napi-helper.h>
-
 #include "RawPipe.h"
-
-using namespace Napi;
 
 namespace Arv {
 
@@ -82,10 +76,10 @@ void offerRaw(const Pixels &mat, uint64_t seq, const Pipe::FrameInfo &info,
     meter->emit("shm", steadyNowMs());
 }
 
-RawFrameBrick::RawFrameBrick(std::string id, std::string kind, Brick::Input input,
-                             const Pipe::PipeSpec &spec)
-    : Brick(std::move(id), std::move(kind), {std::move(input)}),
-      maxBytes_(spec.maxBytes ? spec.maxBytes : spec.bytesPerFrame),
+RawFrameBrick::RawFrameBrick(const Graph::Build &a)
+    : Brick(a, a.inputs.empty() ? std::vector<Edge>{}
+                                : std::vector<Edge>{{a.inputs[0]->id, "frame", -1,
+                                                     a.spec().pixelFormat, a.spec().dtype}}),
       fanout_(std::make_unique<RawFrameFanout>()) {}
 
 RawFrameBrick::~RawFrameBrick() { fanout_->close(); }
@@ -165,48 +159,33 @@ private:
 
 class RawBrick : public RawFrameBrick {
 public:
-  RawBrick(std::string id, Brick::Input input, Arv::Stream::Ptr source,
-           const Pipe::PipeSpec &spec)
-      : RawFrameBrick(id, "raw", std::move(input), spec), source_(std::move(source)),
-        sink_(Pipe::PipeHub::instance().sink(this->id)),
-        maxW_(spec.maxWidth ? spec.maxWidth : spec.width),
-        maxH_(spec.maxHeight ? spec.maxHeight : spec.height),
-        channels_(spec.channels),
-        meter_(this->id, {"frame"}, {"shm"}, steadyNowMs()) {}
+  explicit RawBrick(const Graph::Build &a)
+      : RawFrameBrick(a), source_(cameraOf(a, 0).stream),
+        meter_(id, {"frame"}, {"shm"}, steadyNowMs()) {}
 
   void gate(bool active) override {
     std::scoped_lock lock(mutex_);
     if (active && !subscriber_)
-      subscriber_ = subscribeTo<RawPipeSubscriber>(source_.get(), sink_, maxW_,
-                                                   maxH_, channels_, slotBytes(),
-                                                   &meter_, fanout());
+      subscriber_ = subscribeTo<RawPipeSubscriber>(
+          source_.get(), output.get(), output->spec().maxWidth, output->spec().maxHeight,
+          output->spec().channels, slotBytes(), &meter_, fanout());
     else if (!active)
       subscriber_.reset();
   }
-  Meter::Snapshot probe() const override {
+  std::optional<Meter::Snapshot> probe() const override {
     return meter_.probe(steadyNowMs());
   }
-  StreamStatus status() override {
+  Graph::Status status() override {
     std::scoped_lock lock(mutex_);
-    return subscriber_ ? source_->status() : StreamStatus{};
+    return statusOf(subscriber_ ? source_->status() : StreamStatus{});
   }
 
 private:
   const Arv::Stream::Ptr source_;
-  Pipe::FrameSink *const sink_;
-  const uint32_t maxW_, maxH_, channels_;
   Meter::ThreadMeter meter_; // single writer: the capture thread
   std::mutex mutex_;
   Subscription<RawPipeSubscriber> subscriber_;
 };
-
-std::string cameraNodeId(const Arv::Camera::Ptr &camera) {
-  try {
-    return std::string("camera/") + camera->get_serial();
-  } catch (...) {
-    return "camera/?";
-  }
-}
 
 } // namespace
 
@@ -320,56 +299,45 @@ namespace {
 
 class Raw12pBrick : public RawFrameBrick {
 public:
-  Raw12pBrick(std::string id, std::string sourceId, Arv::Stream::Ptr source,
-              const Pipe::PipeSpec &spec)
-      : RawFrameBrick(id, "raw12p",
-                      {std::move(sourceId), "frame", -1, spec.pixelFormat, spec.dtype},
-                      spec),
-        source_(std::move(source)),
-        sink_(Pipe::PipeHub::instance().sink(this->id)),
-        maxRowBytes_(spec.maxWidth ? spec.maxWidth : spec.width),
-        maxRows_(spec.maxHeight ? spec.maxHeight : spec.height),
-        meter_(this->id, {"frame"}, {"shm"}, steadyNowMs()) {}
+  explicit Raw12pBrick(const Graph::Build &a)
+      : RawFrameBrick(a), source_(cameraOf(a, 0).stream),
+        meter_(id, {"frame"}, {"shm"}, steadyNowMs()) {}
 
   void gate(bool active) override {
     std::scoped_lock lock(mutex_);
     if (active && !tap_)
-      tap_ = std::make_unique<Raw12pTap>(source_.get(), sink_, maxRowBytes_,
-                                        maxRows_, slotBytes(), &meter_, fanout());
+      tap_ = std::make_unique<Raw12pTap>(source_.get(), output.get(),
+                                         output->spec().maxWidth, output->spec().maxHeight,
+                                         slotBytes(), &meter_, fanout());
     else if (!active)
       tap_.reset();
   }
 
-  Meter::Snapshot probe() const override { return meter_.probe(steadyNowMs()); }
+  std::optional<Meter::Snapshot> probe() const override { return meter_.probe(steadyNowMs()); }
 
-  StreamStatus status() override {
+  Graph::Status status() override {
     std::scoped_lock lock(mutex_);
-    return tap_ ? source_->status() : StreamStatus{};
+    return statusOf(tap_ ? source_->status() : StreamStatus{});
   }
 
 private:
   const Arv::Stream::Ptr source_;
-  Pipe::FrameSink *const sink_;
-  const uint32_t maxRowBytes_, maxRows_;
   Meter::ThreadMeter meter_;
   std::mutex mutex_;
   std::unique_ptr<Raw12pTap> tap_;
 };
 
+const Graph::Kind::Add raw{{
+    .name = "raw",
+    .ports = {"frame"},
+    .make = [](const Graph::Build &a) { return std::make_shared<RawBrick>(a); },
+}};
+const Graph::Kind::Add raw12p{{
+    .name = "raw12p",
+    .ports = {"frame"},
+    .make = [](const Graph::Build &a) { return std::make_shared<Raw12pBrick>(a); },
+}};
+
 } // namespace
-
-Brick::Ptr makeRawBrick(const BrickAttach &a) {
-  auto camera = convert<Arv::Camera::Ptr>(a.camera);
-  Brick::Input input{cameraNodeId(camera), "frame", -1, a.spec.pixelFormat,
-                     a.spec.dtype};
-  return std::make_shared<RawBrick>(a.id, std::move(input),
-                                    Arv::Stream::get(camera), a.spec);
-}
-
-Brick::Ptr makeRaw12pBrick(const BrickAttach &a) {
-  auto camera = convert<Arv::Camera::Ptr>(a.camera);
-  return std::make_shared<Raw12pBrick>(a.id, cameraNodeId(camera),
-                                      Arv::Stream::get(camera), a.spec);
-}
 
 } // namespace Arv

@@ -26,6 +26,7 @@
 // gate-fires-on-in-process-connect + clean orderly teardown.
 // NO hardware (fake camera). Run: /opt/homebrew/bin/node core/test/13-worker-pipe.ts
 
+import { attachBrick, detachBrick, advertise, drop, close } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { Worker } from "node:worker_threads";
 import { basename, dirname, join } from "node:path";
@@ -52,8 +53,8 @@ const channels = 4; // BGRA8
 const bytes = width * height * channels;
 const px = width * height;
 
-P.advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width, height, channels, stride: width * channels, bytesPerFrame: bytes, ringDepth: 4 });
-assert.equal(A.attachBrick("convert", id, { camera }), true, "attachCameraPipe (converter thread runs)");
+advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width, height, channels, stride: width * channels, bytesPerFrame: bytes, ringDepth: 4 });
+assert.equal(attachBrick("convert", id, { camera }), true, "attachCameraPipe (converter thread runs)");
 const { shmName } = P.connect(id); // main brokers → drives the consumer gate → converter produces
 assert(typeof shmName === "string" && shmName.length > 0, "broker returned a shm segment name");
 
@@ -105,9 +106,9 @@ console.log(`13-worker-pipe: worker read ${result.got} live BGRA frames + ran co
 // --- ORDERLY teardown (the test-15 converter-subset release order) -----
 await w.terminate(); // worker env torn down — reader + core.node must survive it
 P.disconnect(id);
-A.detachBrick(id); // drops the ConverterStream (join) + its Arv::Stream ref
-P.close(id);
-P.drop(id);
+detachBrick(id); // drops the ConverterStream (join) + its Arv::Stream ref
+close(id);
+drop(id);
 camera.release(); // drops the Camera/Stream CoreObject; last Arv::Stream ref → destroyed
 
 // Every reference dropped + every thread joined → the event loop empties and the

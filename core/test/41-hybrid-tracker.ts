@@ -1,4 +1,3 @@
-import { cameraConverter } from "./support/bricks.ts";
 // ------------------------------------------------------
 // Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
 // This source code is licensed under the MIT license.
@@ -19,6 +18,7 @@ import { cameraConverter } from "./support/bricks.ts";
 // parity, and stall→drop metering — identical to the KCF path.
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/41-hybrid-tracker.ts
 
+import { attachBrick, detachBrick, advertise, drop, close, cameraConverter } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { Testing, Aravis, __origin__, cleanup } from "core";
 
@@ -167,11 +167,11 @@ async function take(tr: Tracker, n: number, ms = 8000): Promise<Result[]> {
   const serial = String(camera.serial ?? "0");
 
   const cnvId = `camera/${serial}/convert`;
-  P.advertise({
+  advertise({
     id: cnvId, pixelFormat: "BGRA8", dtype: "U8", width, height,
     channels: 4, stride: width * 4, bytesPerFrame: width * height * 4, ringDepth: 4,
   });
-  assert.equal(A.attachBrick("convert", cnvId, { camera }), true, "converter attaches");
+  assert.equal(attachBrick("convert", cnvId, { camera }), true, "converter attaches");
 
   const chained = T.createChainedHybridTracker(cnvId);
   assert.equal(P.consumers(cnvId), 0, "convert pipe has no SHM consumers (tap-only demand)");
@@ -213,8 +213,8 @@ async function take(tr: Tracker, n: number, ms = 8000): Promise<Result[]> {
   console.log(`41-hybrid-tracker: chained override→release re-armed (${resumed.length}/${after.length} resumed).`);
 
   chained.release();
-  assert.equal(A.detachBrick(cnvId), true, "detach converter");
-  P.close(cnvId); P.drop(cnvId);
+  assert.equal(detachBrick(cnvId), true, "detach converter");
+  close(cnvId); drop(cnvId);
   camera.release?.();
 }
 

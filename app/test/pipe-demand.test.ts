@@ -15,12 +15,13 @@ it("asks for every frame unless the caller only shows it, and follows the displa
   const calls: unknown[][] = [];
   const handle = (pipeId: string) => ({ pipeId, epoch: 1, shmName: "x" }) as unknown as PipeHandle;
   const broker = {
+    list: () => ["a", "b"].map((id) => ({ id, spec: { id, ringDepth: 4 } as PipeSpec, epoch: 1 })),
     advertise: () => 1, drop() {},
     connect: (id: string, hz?: number) => (calls.push(["connect", id, hz]), handle(id)),
     disconnect: (id: string, _epoch?: number, hz?: number) => (calls.push(["disconnect", id, hz]), 0),
   };
   const hub = new Hub();
-  hub.add(pipeSession({ broker, specs: [{ id: "a" }, { id: "b" }] as PipeSpec[] }).session);
+  hub.add(pipeSession({ broker }).session);
   const port = { onMessage: undefined as undefined | ((m: { data: unknown }) => void) };
   const renderer = {
     onmessage: null as null | ((event: { data: unknown }) => void), start() {}, close() {},

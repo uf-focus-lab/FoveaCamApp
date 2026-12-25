@@ -10,27 +10,27 @@
 // spec: docs/spec/orchestration/core-streams.md#demand
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/112-demand.ts
 
+import { attachBrick, detachBrick, createSource, releaseSource, advertise, drop, brickStats } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { Aravis, Pipe, Testing, Tracker, cleanup } from "core";
 import type { Mat } from "core/Vision";
-import { brickStats } from "./support/bricks.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const width = 64, height = 48, channels = 4;
 const image = Object.assign(new Uint8Array(width * height * channels).fill(90), { shape: [height, width], channels }) as unknown as Mat;
 
 const attach = (id: string, source: string) => {
-  Pipe.advertise({
+  advertise({
     id, width, height, channels, pixelFormat: "RGBA8", dtype: "U8",
     stride: width * channels, bytesPerFrame: width * height * channels, ringDepth: 4,
   });
-  Aravis.attachBrick("fovea", id, { inputs: [source], params: { rect: { x: 0, y: 0, width, height } } });
+  attachBrick("fovea", id, { inputs: [source], params: { rect: { x: 0, y: 0, width, height } } });
 };
 const retire = (id: string) => {
-  Aravis.detachBrick(id);
-  Pipe.drop(id);
+  detachBrick(id);
+  drop(id);
 };
-const dispatched = (id: string) => (Testing.sourceStats(id) ?? brickStats(id))?.dispatch?.frames ?? 0;
+const dispatched = (id: string) => (brickStats(id) ?? brickStats(id))?.dispatch?.frames ?? 0;
 const ringWrites = (id: string) => brickStats(id)?.dispatch?.ring.count ?? 0;
 const frames = async (ids: string[], ms: number) => {
   const before = ids.map(dispatched), rings = ids.map(ringWrites);
@@ -42,7 +42,7 @@ const frames = async (ids: string[], ms: number) => {
 {
   const eyes = ["L", "R"].map((eye) => ({ source: `camera/${eye}/convert`, crop: `camera/${eye}/slice/a`, second: `camera/${eye}/slice/b` }));
   for (const { source, crop, second } of eyes) {
-    Testing.createSource(source);
+    createSource(source);
     attach(crop, source);
     attach(second, crop);
     Pipe.connect(second, 60);
@@ -76,14 +76,14 @@ const frames = async (ids: string[], ms: number) => {
   for (const { source, crop, second } of eyes) {
     retire(second);
     retire(crop);
-    Testing.releaseSource(source);
+    releaseSource(source);
   }
 }
 
 // ---- demand changes on a running chain -------------------------------------
 {
   const SOURCE = "camera/test/convert", CROP = "camera/test/slice/a", VIEW = "camera/test/slice/a/slice/b", FULL = "camera/test/slice/c";
-  Testing.createSource(SOURCE, image, 200, true);
+  createSource(SOURCE, image, 200, true);
   attach(CROP, SOURCE);
   attach(VIEW, CROP);
   attach(FULL, SOURCE);
@@ -121,7 +121,7 @@ const frames = async (ids: string[], ms: number) => {
   assert.throws(() => Pipe.connect(VIEW, -1), /maxHz/);
   assert.throws(() => Pipe.connect(VIEW, NaN), /maxHz/);
   for (const id of [VIEW, FULL, CROP]) retire(id);
-  Testing.releaseSource(SOURCE);
+  releaseSource(SOURCE);
 }
 cleanup();
 console.log("OK: display rates shed at the source, control consumers get every frame");

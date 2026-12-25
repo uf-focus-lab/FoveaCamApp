@@ -4,27 +4,18 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Hardware-free native self-test for the destroyed-mutex teardown race
-// (core/test/38-stream-teardown-race.ts). Deliberately isolated from cameras /
-// the ClockCalibrator so the ONLY thing under stress is Stream destruction vs
-// concurrent Subscriber::close(unsubscribe=true).
-//
-// The race: Subscriber::close() captures a raw
-// Stream* under its state guard, releases the guard, then locks stream->mutex in
-// unsubscribe(). If the owning object's ~Stream frees that mutex in the gap, the
-// lock hits a destroyed std::mutex — macOS libc++ reports EINVAL -> system_error
-// -> thrown from the noexcept ~Subscriber -> std::terminate (exit 6). Pre-fix
-// this self-test aborts/segfaults within a few iterations; post-fix (eject-all-
-// and-drain in Stream::shutdown + the closes_in_flight_ gate) it runs clean.
+// A stream's lifetime rules under contention: destroying a stream ejects and
+// drains its subscribers, a close never waits on the fan-out it interrupts, and
+// a stream that fails to start closes its subscribers with the reason.
+// spec: docs/spec/orchestration/core-streams.md#lifetime-order
 
 #include <atomic>
 #include <cstddef>
+#include <cstdio>
 #include <semaphore>
 #include <memory>
 #include <thread>
 #include <vector>
-
-#include <napi.h>
 
 #include <Stream/Stream.h>
 
@@ -148,52 +139,54 @@ void checkStartupFailure() {
     throw std::runtime_error("Terminated stream accepted a subscriber");
 }
 
-} // namespace
-
-// __streamTeardownRaceSelfTest(iterations?, closers?) — churns, per iteration:
-//   * build a Stream + `closers` subscribers (which start the producer thread),
-//   * release ONE destroyer thread (delete stream -> ~Stream) and `closers`
-//     closer threads (delete subscriber -> close(unsubscribe=true)) at the SAME
-//     instant, so ~Stream and the cross-thread closes genuinely overlap.
-// Returns the iteration count. A crash/abort mid-run IS the pre-fix proof; a
-// clean return over thousands of iterations is the post-fix soak.
-Napi::Value streamTeardownRaceSelfTest(const Napi::CallbackInfo &info) {
-  auto env = info.Env();
-  const uint32_t iterations = info.Length() > 0 && info[0].IsNumber()
-                                  ? info[0].As<Napi::Number>().Uint32Value()
-                                  : 4000;
-  const uint32_t closers = info.Length() > 1 && info[1].IsNumber()
-                               ? info[1].As<Napi::Number>().Uint32Value()
-                               : 6;
-  checkStartupFailure();
-  checkRecycledSubscriber();
-  for (uint32_t i = 0; i < iterations; i++) {
-    auto *s = new RaceStream();
+// Closers unsubscribe while the producer pushes at full rate.
+void checkCloseDuringFanout(int rounds, int width) {
+  RaceStream stream;
+  for (int round = 0; round < rounds; ++round) {
     std::vector<Subscription<RaceSub>> subs;
-    subs.reserve(closers);
-    for (uint32_t c = 0; c < closers; c++)
-      subs.push_back(subscribeTo<RaceSub>(s));
-    // Let the producer fan out for a beat so the stream mutex is hot.
-    for (int w = 0; w < 64; w++)
+    for (int i = 0; i < width; ++i)
+      subs.push_back(subscribeTo<RaceSub>(&stream));
+    std::vector<std::thread> closers;
+    for (auto &sub : subs)
+      closers.emplace_back([&sub] { sub.reset(); });
+    for (auto &closer : closers)
+      closer.join();
+  }
+}
+
+// The stream is destroyed at the same instant its subscribers close.
+void checkDestroyDuringClose(int rounds, int width) {
+  for (int round = 0; round < rounds; ++round) {
+    auto stream = std::make_unique<RaceStream>();
+    std::vector<Subscription<RaceSub>> subs;
+    for (int i = 0; i < width; ++i)
+      subs.push_back(subscribeTo<RaceSub>(stream.get()));
+    for (int i = 0; i < 64; ++i)
       std::this_thread::yield();
-    // Release all racers simultaneously.
     std::atomic<bool> go{false};
-    std::vector<std::thread> racers;
-    racers.reserve(closers + 1);
-    racers.emplace_back([&] {
-      while (!go.load(std::memory_order_acquire))
-        std::this_thread::yield();
-      delete s; // ~Stream: pre-fix leaves subs dangling; post-fix ejects+drains
-    });
-    for (uint32_t c = 0; c < closers; c++)
-      racers.emplace_back([&, c] {
+    const auto racer = [&go](auto step) {
+      return std::thread([&go, step = std::move(step)]() mutable {
         while (!go.load(std::memory_order_acquire))
           std::this_thread::yield();
-        subs[c].reset(); // close + unsubscribe before ~RaceSub
+        step();
       });
+    };
+    std::vector<std::thread> racers;
+    racers.push_back(racer([&] { stream.reset(); }));
+    for (auto &sub : subs)
+      racers.push_back(racer([&sub] { sub.reset(); }));
     go.store(true, std::memory_order_release);
-    for (auto &t : racers)
-      t.join();
+    for (auto &thread : racers)
+      thread.join();
   }
-  return Napi::Number::New(env, iterations);
+}
+
+} // namespace
+
+int main() {
+  checkStartupFailure();
+  checkRecycledSubscriber();
+  checkCloseDuringFanout(1000, 8);
+  checkDestroyDuringClose(4000, 6);
+  std::puts("stream lifetime: ok");
 }

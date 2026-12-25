@@ -1,21 +1,26 @@
 // Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
 // Licensed under the MIT license.
-#include <napi-helper.h>
 
 #include "AlternatingStream.h"
 #include "Brick.h"
 
 namespace Arv {
 
-Brick::Ptr makeAlternatingBrick(const BrickAttach &a) {
-  const auto periodNs = convert<int64_t>(a.params.Get("periodNs"));
-  if (periodNs <= 0)
-    throw std::invalid_argument("alternating: positive periodNs required");
-  auto stream = std::make_shared<AlternatingStream>(a.input(0), a.id,
-                                                     periodNs);
-  return std::make_shared<StreamBrick<AlternatingStream>>(
-      a.id, "alternating", std::vector<Brick::Input>{{a.inputs.at(0)}},
-      std::move(stream), a.spec);
-}
+namespace {
+
+const Graph::Kind::Add alternating{{
+    .name = "alternating",
+    .ports = {"frame"},
+    .params = {{"periodNs", "bigint"}},
+    .make = [](const Graph::Build &a) -> Graph::Node::Ptr {
+      const auto period = *a.params.integer("periodNs");
+      if (period <= 0)
+        throw std::invalid_argument("alternating: `periodNs` must be above 0");
+      return std::make_shared<StreamBrick<AlternatingStream>>(
+          a, std::make_shared<AlternatingStream>(framesOf(a, 0), a.id, period));
+    },
+}};
+
+} // namespace
 
 } // namespace Arv

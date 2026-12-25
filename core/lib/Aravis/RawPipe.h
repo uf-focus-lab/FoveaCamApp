@@ -35,15 +35,13 @@ public:
   void detach() final;
   void openTap(const TapChannel::Ptr &channel);
   void closeTap(const TapChannel::Ptr &channel);
-  size_t slotBytes() const { return maxBytes_; }
+  size_t slotBytes() const { return output->spec().maxBytes; }
 
 protected:
-  RawFrameBrick(std::string id, std::string kind, Brick::Input input,
-                const Pipe::PipeSpec &spec);
+  explicit RawFrameBrick(const Graph::Build &a);
   RawFrameFanout &fanout() { return *fanout_; }
 
 private:
-  const size_t maxBytes_;
   std::unique_ptr<RawFrameFanout> fanout_;
 };
 

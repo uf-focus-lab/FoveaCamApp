@@ -17,8 +17,9 @@ const log = (event: string) => ctl.log.push(event);
 vi.mock("@orchestrator/calibration", () => ({
   acquireTriple: () => ctl.acquire!(),
 }));
-vi.mock("@orchestrator/graph-topology", () => ({
-  registerGraphWiring: () => () => log("graph wiring removed"),
+vi.mock("@orchestrator/graph", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@orchestrator/graph")>()),
+  drawGraph: () => () => log("graph wiring removed"),
 }));
 vi.mock("@orchestrator/store-hub", () => ({
   read: () => ctl.read!(),

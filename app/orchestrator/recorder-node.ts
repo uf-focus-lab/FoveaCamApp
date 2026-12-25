@@ -15,7 +15,7 @@
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { registerWorkload, type WorkloadHandle } from "./metering.js";
-import { registerGraphWiring, type GraphWiring } from "./graph-topology.js";
+import { applyGraph, type Hold, type Input } from "./graph.js";
 import { report } from "./diagnostics.js";
 import type { StreamType, ContainerDtype } from "@lib/orchestrator/graph-contract.js";
 import type { StreamStats, FinalizeStats } from "./recorder/types.js";
@@ -326,6 +326,13 @@ export class RecorderFinalizedError extends Error {
 /** Injected pipe-connect seam (production: `broker.connect`; tests: a fake). */
 export type RecorderConnect = (pipeId: string) => RecorderPipeConnection;
 
+/** One recorded pipe. With its `spec` the recorder holds the node on the graph;
+ *  without, it takes both from `connect`. */
+export interface RecordedPipe {
+  pipeId: string;
+  spec?: RecorderPipeConnection["spec"];
+}
+
 export interface RecorderNodeOptions {
   /** Graph node id — `recorder/<session>`. */
   id: string;
@@ -333,10 +340,9 @@ export interface RecorderNodeOptions {
    *  — one file per recording, no per-recording directory. */
   path: string;
   /** name → pipe. Names are the container channel names. */
-  streams: Record<string, { pipeId: string }>;
-  /** Connect each named pipe (refcount++ → gate → producer runs). The brick
-   *  taps the producer seam directly. */
-  connect: RecorderConnect;
+  streams: Record<string, RecordedPipe>;
+  /** Connects a pipe given without its spec. */
+  connect?: RecorderConnect;
   /** ISO session timestamp → the `fovea:session` metadata record. */
   timestamp: string;
   /** Wide camera intrinsics + distortion singleton → written ONCE at start as
@@ -403,7 +409,7 @@ export interface RecorderNodeHandle {
   /** Connect a frame pipe and start recording it MID-RECORDING (multi-fovea
    *  churn). Legal only before `stop()` — a call racing finalize throws
    *  `RecorderFinalizedError`. Re-using a live name throws. */
-  addStream(name: string, opts: { pipeId: string }): void;
+  addStream(name: string, pipe: RecordedPipe): void;
   /** Stop recording a frame stream: the brick detaches its tap synchronously
    *  (queued frames still write; the MCAP channel STAYS registered), then the
    *  pipe is disconnected immediately. No-op for unknown/removed names. */
@@ -471,7 +477,6 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
     id,
     path,
     streams,
-    connect,
     timestamp,
     chunkBytes = DEFAULT_CHUNK_BYTES,
     maxQueuedFrames = DEFAULT_MAX_QUEUED_FRAMES,
@@ -486,38 +491,49 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
 
   const filePath = recordingFilePath(path);
 
-  // --- connect every INITIAL named pipe (refcount++ → gate → producer runs) --
-  // `connections` is keyed by stream name so churn (add/remove) can release
-  // exactly the right pipe; the graph `edges` array is MUTATED in place
-  // (registerGraphWiring holds the object, wiringToReports re-reads it live).
-  const connections = new Map<string, RecorderPipeConnection>();
-  const edges: GraphWiring["edges"] = [];
-  const streamNames: string[] = [];
-
-  const frameEdge = (pipeId: string, name: string, conn: RecorderPipeConnection) => ({
-    from: pipeId,
-    to: id,
-    port: name,
-    type: FRAME_STREAM(conn.spec.pixelFormat, conn.spec.dtype),
-    lossy: false, // bounded queue — lossless up to the window, drops accounted
-  });
-
-  const releaseAllConnections = (): void => {
-    for (const c of connections.values()) c.release();
-    connections.clear();
+  // --- hold every INITIAL named pipe (its producer runs) ---------------------
+  const taps = new Map<string, { hold: Hold } | { input: Input; release(): void }>();
+  const declare = (): void => {
+    const all = [...taps.values()];
+    applyGraph(id, {
+      services: { [id]: { kind: "recorder", transport: "sink", inputs: all.flatMap((tap) => ("input" in tap ? [tap.input] : [])) } },
+      holds: all.flatMap((tap) => ("hold" in tap ? [tap.hold] : [])),
+    });
   };
-
-  const initial: Array<{ name: string; pipeId: string; conn: RecorderPipeConnection }> = [];
-  try {
-    for (const [name, { pipeId }] of Object.entries(streams)) {
-      const conn = connect(pipeId);
-      connections.set(name, conn);
-      streamNames.push(name);
-      edges.push(frameEdge(pipeId, name, conn));
-      initial.push({ name, pipeId, conn });
+  /** Holds `name`'s pipe and returns its advert. */
+  function open(name: string, { pipeId, spec }: RecordedPipe): RecorderPipeConnection["spec"] {
+    if (spec) {
+      taps.set(name, { hold: { pipe: pipeId, by: id, port: name } });
+      return spec;
     }
+    if (!options.connect) throw new Error(`${id}: ${pipeId} has neither a spec nor a connect`);
+    const connected = options.connect(pipeId);
+    taps.set(name, {
+      input: { from: pipeId, port: name, type: FRAME_STREAM(connected.spec.pixelFormat, connected.spec.dtype), lossy: false },
+      release: () => connected.release(),
+    });
+    return connected.spec;
+  }
+  function close(name: string): void {
+    const tap = taps.get(name);
+    if (!tap) return;
+    taps.delete(name);
+    if ("release" in tap) tap.release();
+    declare();
+  }
+  function closeAll(): void {
+    for (const tap of taps.values()) if ("release" in tap) tap.release();
+    taps.clear();
+    applyGraph(id, {});
+  }
+
+  const initial: Array<{ name: string; pipeId: string; spec: RecorderPipeConnection["spec"] }> = [];
+  try {
+    for (const [name, pipe] of Object.entries(streams))
+      initial.push({ name, pipeId: pipe.pipeId, spec: open(name, pipe) });
+    declare();
   } catch (err) {
-    releaseAllConnections();
+    closeAll();
     throw err;
   }
 
@@ -568,13 +584,13 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
     // Build failure unwind: never leave a connected pipe behind a throw —
     // recording-service releases only its own acquisition,
     // the node's connects are ours to release.
-    releaseAllConnections();
+    closeAll();
     throw err;
   }
   // Tap every initial stream (advert-verbatim metadata).
   try {
-    for (const { name, pipeId, conn } of initial)
-      native.addStream(handle, name, pipeId, channelMetadata(conn.spec), postsNotices(name));
+    for (const { name, pipeId, spec } of initial)
+      native.addStream(handle, name, pipeId, channelMetadata(spec), postsNotices(name));
   } catch (err) {
     try {
       native.abort(handle);
@@ -582,17 +598,11 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
     } catch {
       /* best-effort — the throw below is the primary signal */
     }
-    releaseAllConnections();
+    closeAll();
     throw err;
   }
 
-  // --- graph row + meter (per-stream ingest + drops + written/bytes) --------
-  const wiring: GraphWiring = {
-    nodes: [{ id, kind: "recorder", output: null, transport: "sink" }],
-    edges,
-  };
-  const unregisterWiring = registerGraphWiring(wiring);
-  const meter = registerWorkload(id, { inputs: streamNames, outputs: ["written", "bytes"] });
+  const meter = registerWorkload(id, { inputs: Object.keys(streams), outputs: ["written", "bytes"] });
 
   const folds = new Map<string, StreamFold>();
   let uiStats: Record<string, RecorderStreamStats> = {};
@@ -678,44 +688,32 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
   }, pollMs);
   (pollTimer as { unref?: () => void }).unref?.();
 
-  /** Release the pipe + drop the graph edge for a REMOVED frame stream. */
-  function releaseStream(name: string): void {
-    const conn = connections.get(name);
-    if (conn) {
-      connections.delete(name);
-      conn.release();
-    }
-    const i = edges.findIndex((e) => e.to === id && e.port === name);
-    if (i >= 0) edges.splice(i, 1);
-  }
-
   const startedAt = performance.now();
   let stopped = false;
   return {
     id,
     filePath,
     stats: () => uiStats,
-    addStream(name: string, opts: { pipeId: string }): void {
+    addStream(name: string, pipe: RecordedPipe): void {
       if (finalizing || stopped)
         throw new RecorderFinalizedError(`addStream("${name}") after finalize`);
-      if (connections.has(name))
+      if (taps.has(name))
         throw new RecorderFinalizedError(`stream "${name}" already recording`);
-      const conn = connect(opts.pipeId);
-      connections.set(name, conn);
-      edges.push(frameEdge(opts.pipeId, name, conn));
       try {
-        native.addStream(handle, name, opts.pipeId, channelMetadata(conn.spec), postsNotices(name));
+        const spec = open(name, pipe);
+        declare();
+        native.addStream(handle, name, pipe.pipeId, channelMetadata(spec), postsNotices(name));
       } catch (err) {
-        releaseStream(name);
+        close(name);
         throw err;
       }
     },
     removeStream(name: string): void {
-      if (!connections.has(name)) return;
+      if (!taps.has(name)) return;
       // The brick detaches the tap SYNCHRONOUSLY (queued frames still write,
       // the channel stays registered), so the pipe releases immediately.
       native.removeStream(handle, name);
-      releaseStream(name);
+      close(name);
     },
     addDataStream(name: string): void {
       if (finalizing || stopped)
@@ -851,9 +849,8 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
         report(id, "recorder writer is wedged; its native handle is left open");
       }
       // Disconnect every pipe still connected AFTER the brick stopped tapping.
-      releaseAllConnections();
+      closeAll();
       meter.dispose();
-      unregisterWiring();
       return stats;
     },
   };

@@ -1,18 +1,85 @@
-import { Aravis, Pipe, Topology } from "core";
+// The imperative verbs the core tests are written in, over `Graph.apply`: every
+// brick is its own owner, named by its pipe id.
+import { Graph, Pipe } from "core";
 import type { Camera } from "core/Aravis";
+import type { Description, Kinds, Node } from "core/Graph";
+import type { PipeSpec } from "core/Pipe";
+import type { Mat } from "core/Vision";
 
-export function brickStats(id: string) {
-  return Topology.report().find((row) => row.id === id && row.kind !== "pipe")?.stats;
+const specs = new Map<string, PipeSpec>();
+const bricks = new Map<string, Description>();
+
+export function advertise(spec: PipeSpec): number {
+  specs.set(spec.id, spec);
+  return Pipe.advertise(spec);
 }
 
-export function allBrickStats() {
-  return Object.fromEntries(Topology.report().flatMap((row) =>
-    row.kind === "pipe" ? [] : [[row.id, row.stats]],
-  ));
+type Options = { camera?: Camera; inputs?: readonly string[]; params?: object };
+
+/** Replaces the advertised pipe by the brick's own; it stays when that fails. */
+export function attachBrick(kind: keyof Kinds | "test-raw", id: string, { camera, inputs = [], params = {} }: Options = {}): true {
+  const spec = specs.get(id);
+  if (!spec) throw new Error(`unknown pipe ${id}`);
+  const { id: _, ringDepth, ...output } = spec;
+  const node = { kind, inputs, params, output, expose: { ringDepth } };
+  const nodes: Record<string, object> = { [id]: node };
+  if (camera) {
+    const source = `camera/${camera.serial}`;
+    nodes[source] = { kind: "camera", params: { device: camera } };
+    node.inputs = [source];
+  }
+  const description = { nodes } as unknown as Description;
+  if (!bricks.has(id)) Pipe.drop(id);
+  try {
+    Graph.apply(id, description);
+  } catch (error) {
+    if (!bricks.has(id)) Pipe.advertise(spec);
+    throw error;
+  }
+  bricks.set(id, description);
+  return true;
 }
+
+export function setBrickParams(id: string, params: object): boolean {
+  const nodes = bricks.get(id)?.nodes;
+  if (!nodes) return false;
+  const next: Description = { nodes: { ...nodes, [id]: { ...nodes[id]!, params } as Node } };
+  Graph.apply(id, next);
+  bricks.set(id, next);
+  return true;
+}
+
+export function detachBrick(id: string): boolean {
+  if (!bricks.delete(id)) return false;
+  Graph.apply(id, {});
+  return true;
+}
+
+export function drop(id: string): void {
+  if (!detachBrick(id) && Pipe.list().some((pipe) => pipe.id === id)) Pipe.drop(id);
+  specs.delete(id);
+}
+
+export function close(id: string): void {
+  if (Pipe.list().some((pipe) => pipe.id === id)) Pipe.close(id);
+}
+
+/** Stands in for a converter: `image` at `fps`, or what `pushFrame` hands it. */
+export function createSource(id: string, image?: Mat, fps?: number, hostClock?: boolean, exposureUs?: number): true {
+  const params = image ? { image, fps, hostClock, exposureUs } : {};
+  Graph.apply(id, { nodes: { [id]: { kind: "test-source", params } } } as unknown as Description);
+  bricks.set(id, {});
+  return true;
+}
+export const releaseSource = detachBrick;
+
+export const brickStats = (id: string) => Graph.report().find((row) => row.id === id && row.kind !== "pipe")?.stats;
+
+export const allBrickStats = () =>
+  Object.fromEntries(Graph.report().flatMap((row) => (row.kind === "pipe" || row.kind === "camera" ? [] : [[row.id, row.stats]])));
 
 export function cameraConverter(camera: Camera, id: string, width: number, height: number) {
-  Pipe.advertise({
+  advertise({
     id,
     pixelFormat: "RGBA8",
     dtype: "U8",
@@ -23,9 +90,6 @@ export function cameraConverter(camera: Camera, id: string, width: number, heigh
     bytesPerFrame: width * height * 4,
     ringDepth: 4,
   });
-  Aravis.attachBrick("convert", id, { camera });
-  return () => {
-    Aravis.detachBrick(id);
-    Pipe.drop(id);
-  };
+  attachBrick("convert", id, { camera });
+  return () => drop(id);
 }

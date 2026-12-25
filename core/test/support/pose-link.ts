@@ -7,6 +7,7 @@
 // A homography undistort brick linked to a motion stream's pose, fed by a
 // host-clocked synthetic camera, and the checks the fake-controller and
 // simulator tests share.
+import { attachBrick, detachBrick, createSource, releaseSource, advertise, drop } from "./bricks.ts";
 import assert from "node:assert/strict";
 import { Aravis, Pipe, Testing, steadyNowNs } from "core";
 import { type Calibration, type ExposureRecord, type EyeModel, type Vec2, __steeringHomography, open } from "core/Motion";
@@ -118,9 +119,9 @@ export class PoseBrick {
   constructor(name: string, camera = true) {
     this.source = `test/${name}/source`;
     this.pipe = `test/${name}/undistort`;
-    assert.equal(camera ? Testing.createSource(this.source, image, 250, true, EXPOSURE_US) : Testing.createSource(this.source), true);
-    Pipe.advertise({ id: this.pipe, width: WIDTH, height: HEIGHT, channels: 4, pixelFormat: "RGBA8", dtype: "U8", stride: WIDTH * 4, bytesPerFrame: image.byteLength, ringDepth: 4 });
-    assert.equal(Aravis.attachBrick("undistort", this.pipe, { inputs: [this.source], params: { homography: true } }), true);
+    assert.equal(camera ? createSource(this.source, image, 250, true, EXPOSURE_US) : createSource(this.source), true);
+    advertise({ id: this.pipe, width: WIDTH, height: HEIGHT, channels: 4, pixelFormat: "RGBA8", dtype: "U8", stride: WIDTH * 4, bytesPerFrame: image.byteLength, ringDepth: 4 });
+    assert.equal(attachBrick("undistort", this.pipe, { inputs: [this.source], params: { homography: true } }), true);
     this.epoch = Pipe.connect(this.pipe).epoch;
     assert.equal(Testing.traceUndistort(this.pipe, 4096), true);
   }
@@ -141,13 +142,13 @@ export class PoseBrick {
     if (this.epoch === null) return;
     Pipe.disconnect(this.pipe, this.epoch);
     this.epoch = null;
-    Aravis.detachBrick(this.pipe);
-    Pipe.drop(this.pipe);
+    detachBrick(this.pipe);
+    drop(this.pipe);
   }
 
   release() {
     this.detach();
-    Testing.releaseSource(this.source);
+    releaseSource(this.source);
   }
 }
 

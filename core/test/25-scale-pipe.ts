@@ -26,7 +26,7 @@
 //   6. DETACH idempotency + orderly teardown → natural exit 0.
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/25-scale-pipe.ts
 
-import { brickStats } from "./support/bricks.ts";
+import { attachBrick, setBrickParams, detachBrick, advertise, drop, close, brickStats } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
@@ -72,12 +72,12 @@ const R0 = { x: 64, y: 48, width: 128, height: 96 };   // initial slice crop
 const R1 = { x: 200, y: 100, width: 240, height: 160 }; // steered slice crop
 
 const advertiseFull = (id: string) =>
-  P.advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width: W, height: H, channels: CH, stride: W * CH, bytesPerFrame: fullBytes, ringDepth: 4 });
+  advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width: W, height: H, channels: CH, stride: W * CH, bytesPerFrame: fullBytes, ringDepth: 4 });
 const advertiseSlice = (id: string) =>
-  P.advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width: R0.width, height: R0.height, channels: CH, stride: R0.width * CH, bytesPerFrame: R0.width * R0.height * CH, ringDepth: 4, maxWidth: MAXW, maxHeight: MAXH, maxBytes });
+  advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width: R0.width, height: R0.height, channels: CH, stride: R0.width * CH, bytesPerFrame: R0.width * R0.height * CH, ringDepth: 4, maxWidth: MAXW, maxHeight: MAXH, maxBytes });
 // A scale pipe with a generous max footprint (out dims ride the slot header).
 const advertiseScale = (id: string, capW: number, capH: number) =>
-  P.advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width: capW, height: capH, channels: CH, stride: capW * CH, bytesPerFrame: capW * capH * CH, ringDepth: 4, maxWidth: capW, maxHeight: capH, maxBytes: capW * capH * CH });
+  advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width: capW, height: capH, channels: CH, stride: capW * CH, bytesPerFrame: capW * capH * CH, ringDepth: 4, maxWidth: capW, maxHeight: capH, maxBytes: capW * capH * CH });
 
 const rawId = `camera/${serial}/convert`;
 const undId = `camera/${serial}/undistort`;
@@ -95,9 +95,9 @@ advertiseScale(scDsId, W, H);
 advertiseScale(scDwId, W, H);
 advertiseScale(scFovId, MAXW, MAXH);
 
-assert.equal(A.attachBrick("convert", rawId, { camera }), true, "converter attaches");
-assert.equal(A.attachBrick("undistort", undId, { inputs: [rawId], params: { cal } }), true, "undistort attaches (chained on convert)");
-assert.equal(A.attachBrick("fovea", slcId, { inputs: [undId], params: { rect: R0 } }), true, "slice (fovea) attaches on undistort");
+assert.equal(attachBrick("convert", rawId, { camera }), true, "converter attaches");
+assert.equal(attachBrick("undistort", undId, { inputs: [rawId], params: { cal } }), true, "undistort attaches (chained on convert)");
+assert.equal(attachBrick("fovea", slcId, { inputs: [undId], params: { rect: R0 } }), true, "slice (fovea) attaches on undistort");
 
 // Expected dims (C++ lround == JS Math.round for positive halves).
 const DW = Math.floor(W / 2);
@@ -108,17 +108,17 @@ const FOV0 = { w: Math.round(R0.width * 0.5), h: Math.round(R0.height * 0.5) };
 const FOV1 = { w: Math.round(R1.width * 0.5), h: Math.round(R1.height * 0.5) };
 
 // --- attach the scale bricks; assert guards ---------------------------------
-assert.equal(A.attachBrick("scale", scIdId, { inputs: [rawId], params: { ratio: 1 } }), true, "ratio:1 scale attaches on convert");
-assert.equal(A.attachBrick("scale", scHalfId, { inputs: [undId], params: { ratio: 0.5 } }), true, "ratio:0.5 scale attaches on undistort");
-assert.equal(A.attachBrick("scale", scDsId, { inputs: [undId], params: { dsize: { width: DS.w, height: DS.h } } }), true, "dsize scale attaches");
-assert.equal(A.attachBrick("scale", scDwId, { inputs: [undId], params: { dwidth: DW } }), true, "dwidth scale attaches");
-assert.equal(A.attachBrick("scale", scFovId, { inputs: [slcId], params: { ratio: 0.5 } }), true, "scale attaches on the slice (fovea source resolved)");
+assert.equal(attachBrick("scale", scIdId, { inputs: [rawId], params: { ratio: 1 } }), true, "ratio:1 scale attaches on convert");
+assert.equal(attachBrick("scale", scHalfId, { inputs: [undId], params: { ratio: 0.5 } }), true, "ratio:0.5 scale attaches on undistort");
+assert.equal(attachBrick("scale", scDsId, { inputs: [undId], params: { dsize: { width: DS.w, height: DS.h } } }), true, "dsize scale attaches");
+assert.equal(attachBrick("scale", scDwId, { inputs: [undId], params: { dwidth: DW } }), true, "dwidth scale attaches");
+assert.equal(attachBrick("scale", scFovId, { inputs: [slcId], params: { ratio: 0.5 } }), true, "scale attaches on the slice (fovea source resolved)");
 // Guards: unknown pipe, unknown source, invalid/ambiguous params.
-assert.throws(() => A.attachBrick("scale", "camera/none/scale/x", { inputs: [undId], params: { ratio: 0.5 } }), /unknown pipe/, "unknown target pipe throws");
-assert.throws(() => A.attachBrick("scale", scDsId, { inputs: ["camera/none/undistort"], params: { ratio: 0.5 } }), /no frame producer/, "unknown source pipe throws");
-assert.throws(() => A.attachBrick("scale", scDsId, { inputs: [undId], params: {} }), /EXACTLY one/, "zero params throws");
-assert.throws(() => A.attachBrick("scale", scDsId, { inputs: [undId], params: { ratio: 1, dwidth: 10 } }), /EXACTLY one/, "ambiguous params throws");
-assert.throws(() => A.attachBrick("scale", scDsId, { inputs: [undId], params: { ratio: -1 } }), /ratio/, "non-positive ratio throws");
+assert.throws(() => attachBrick("scale", "camera/none/scale/x", { inputs: [undId], params: { ratio: 0.5 } }), /unknown pipe/, "unknown target pipe throws");
+assert.throws(() => attachBrick("scale", scDsId, { inputs: ["camera/none/undistort"], params: { ratio: 0.5 } }), /is no node/, "unknown source pipe throws");
+assert.throws(() => attachBrick("scale", scDsId, { inputs: [undId], params: {} }), /exactly one/, "zero params throws");
+assert.throws(() => attachBrick("scale", scDsId, { inputs: [undId], params: { ratio: 1, dwidth: 10 } }), /exactly one/, "ambiguous params throws");
+assert.throws(() => attachBrick("scale", scDsId, { inputs: [undId], params: { ratio: -1 } }), /ratio/, "non-positive ratio throws");
 
 type Src = { rh: object; dest: ArrayBuffer; lastSeq: bigint };
 const open = (id: string, bytes: number): Src => ({ rh: reader.open(P.connect(id).shmName), dest: new ArrayBuffer(bytes), lastSeq: 0n });
@@ -195,7 +195,7 @@ const scFov = open(scFovId, maxBytes);
 
 // --- 4: variable input dims — steer the slice, scale tracks new dims + origin -
 {
-  assert.equal(A.setBrickParams(slcId, { rect: R1 }), true, "steer the slice crop");
+  assert.equal(setBrickParams(slcId, { rect: R1 }), true, "steer the slice crop");
   let ok = 0;
   const deadline = Date.now() + 6000;
   while (ok < 2 && Date.now() < deadline) {
@@ -212,10 +212,10 @@ const scFov = open(scFovId, maxBytes);
 
 // --- 5: reactive setScaleParams — swap params, applied on the next frame ------
 {
-  assert.equal(A.setBrickParams("camera/none/scale/x", { ratio: 0.5 }), false, "unknown pipe -> false");
-  assert.throws(() => A.setBrickParams(scFovId, { ratio: 1, dsize: { width: 1, height: 1 } }), /EXACTLY one/, "ambiguous params throw");
+  assert.equal(setBrickParams("camera/none/scale/x", { ratio: 0.5 }), false, "unknown pipe -> false");
+  assert.throws(() => setBrickParams(scFovId, { ratio: 1, dsize: { width: 1, height: 1 } }), /exactly one/, "ambiguous params throw");
   const NS = { w: 40, h: 30 };
-  assert.equal(A.setBrickParams(scFovId, { dsize: { width: NS.w, height: NS.h } }), true, "retune slice-scale to dsize");
+  assert.equal(setBrickParams(scFovId, { dsize: { width: NS.w, height: NS.h } }), true, "retune slice-scale to dsize");
   let ok = 0;
   const deadline = Date.now() + 6000;
   while (ok < 2 && Date.now() < deadline) {
@@ -231,23 +231,23 @@ const scFov = open(scFovId, maxBytes);
 
 // --- 6: detach idempotency ---------------------------------------------------
 reader.close(scFov.rh); P.disconnect(scFovId);
-assert.equal(A.detachBrick(scFovId), true, "detach slice-scale");
-assert.equal(A.detachBrick(scFovId), false, "detach is idempotent");
+assert.equal(detachBrick(scFovId), true, "detach slice-scale");
+assert.equal(detachBrick(scFovId), false, "detach is idempotent");
 assert.equal(brickStats(scFovId), undefined, "detached id absent from the registry");
-P.close(scFovId); P.drop(scFovId);
+close(scFovId); drop(scFovId);
 console.log("25-scale-pipe: detach idempotency OK.");
 
 // --- orderly teardown → natural exit --------------------------
 for (const [s, id] of [[scId, scIdId], [scHalf, scHalfId], [scDs, scDsId], [scDw, scDwId]] as const) {
   reader.close(s.rh); P.disconnect(id);
-  assert.equal(A.detachBrick(id), true, `detach ${id}`);
-  P.close(id); P.drop(id);
+  assert.equal(detachBrick(id), true, `detach ${id}`);
+  close(id); drop(id);
 }
 reader.close(raw.rh); P.disconnect(rawId);
-assert.equal(A.detachBrick(slcId), true, "detach slice");
-assert.equal(A.detachBrick(undId), true, "detach undistort");
-A.detachBrick(rawId);
-for (const id of [rawId, undId, slcId]) { P.close(id); P.drop(id); }
+assert.equal(detachBrick(slcId), true, "detach slice");
+assert.equal(detachBrick(undId), true, "detach undistort");
+detachBrick(rawId);
+for (const id of [rawId, undId, slcId]) { close(id); drop(id); }
 camera.release();
 
 console.log("25-scale-pipe: orderly teardown complete — exiting naturally.");

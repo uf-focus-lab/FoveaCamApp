@@ -17,9 +17,8 @@ import {
 } from "@lib/orchestrator/pipe-contract.js";
 
 /** The publisher-broker surface the session drives — exactly the `core.Pipe`
- *  shape needed here (a subset of its exports). `advertise` returns the epoch. */
+ *  shape needed here (a subset of its exports). */
 export interface PipeBroker {
-  advertise(spec: PipeSpec): number;
   /** `maxHz` is the rate the consumer reads the ring at: every frame when
    *  absent, `NO_RING` when it only taps the producer in process. */
   connect(pipeId: string, maxHz?: number): PipeHandle;
@@ -27,7 +26,7 @@ export interface PipeBroker {
    *  count; no effect for an unknown pipe, an `epoch` that is no longer live or
    *  a rate no consumer holds. */
   disconnect(pipeId: string, epoch?: number, maxHz?: number): number;
-  drop(pipeId: string): void;
+  list(): { id: string; spec: PipeSpec; epoch: number }[];
 }
 
 /** The rate of a consumer that keeps a producer running without a ring write. */
@@ -65,9 +64,6 @@ export const asBroker = (p: typeof import("core/Pipe")): PipeBroker =>
   p as unknown as PipeBroker;
 
 export interface PipeSessionDeps {
-  /** Pipes to advertise on build (e.g. static `camera/<serial>/convert`).
-   *  Dynamic pipes are added later via the returned `advertise`/`unadvertise`. */
-  specs?: PipeSpec[];
   /** The publisher broker — `asBroker(Pipe)` in production, a fake in tests. */
   broker: PipeBroker;
   /** Reconcile the references held by any channel that disconnects. */
@@ -79,13 +75,13 @@ export interface PipeSessionDeps {
  *  seeded `state.pipes` Record so subscribed renderers react. */
 export interface PipeSessionHandle {
   session: ServerSession<typeof pipes>;
-  advertise(spec: PipeSpec): number; // returns the epoch
-  unadvertise(pipeId: string): void;
+  /** Publish the pipes the broker holds now: those with a ring to read. */
+  sync(): void;
 }
 
 export function pipeSession(deps: PipeSessionDeps): PipeSessionHandle {
-  const { broker, specs = [] } = deps;
-  const advertised: Record<string, PipeAdvert> = {};
+  const { broker } = deps;
+  let advertised: Record<string, PipeAdvert> = {};
   // Raw connects, one rate each, per channel and pipe epoch, so a renderer that went
   // away (reload / crash / abrupt close) has them reconciled. A channel with no
   // ctx isn't tracked (it never had a stable owner).
@@ -111,25 +107,24 @@ export function pipeSession(deps: PipeSessionDeps): PipeSessionHandle {
     }
   }
 
-  const push = () => srv.setState("pipes", { ...advertised });
-  const advertise = (spec: PipeSpec): number => {
-    const epoch = broker.advertise(spec);
-    advertised[spec.id] = { spec, epoch };
-    push();
-    return epoch;
-  };
-  const unadvertise = (pipeId: string): void => {
-    broker.drop(pipeId);
-    forgetPipe(pipeId);
-    delete advertised[pipeId];
-    push();
+  const readable = (): Record<string, PipeAdvert> =>
+    Object.fromEntries(broker.list().flatMap(({ id, spec, epoch }) => {
+      // The native spec states an unset maximum as 0.
+      const stated = Object.fromEntries(Object.entries(spec).filter(([key, value]) => value || !key.startsWith("max")));
+      return spec.ringDepth ? [[id, { spec: stated as PipeSpec, epoch }]] : [];
+    }));
+  const sync = (): void => {
+    const now = readable();
+    const gone = Object.keys(advertised).filter((id) => now[id]?.epoch !== advertised[id]!.epoch);
+    if (!gone.length && Object.keys(now).length === Object.keys(advertised).length) return;
+    for (const id of gone) forgetPipe(id);
+    advertised = now;
+    srv.setState("pipes", { ...advertised });
   };
 
   const session = defineSession("pipes", pipes, (s) => {
     srv = s;
-    for (const spec of specs) {
-      advertised[spec.id] = { spec, epoch: broker.advertise(spec) };
-    }
+    advertised = readable();
     s.setState("pipes", { ...advertised });
     return {
       commands: {
@@ -177,7 +172,6 @@ export function pipeSession(deps: PipeSessionDeps): PipeSessionHandle {
 
   return {
     session,
-    advertise,
-    unadvertise,
+    sync,
   };
 }

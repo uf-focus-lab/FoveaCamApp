@@ -28,7 +28,7 @@
 //   6. ORDERLY teardown → natural exit 0, zero leak warns.
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/20-fovea-pipe.ts
 
-import { brickStats, allBrickStats } from "./support/bricks.ts";
+import { attachBrick, setBrickParams, detachBrick, advertise, drop, close, brickStats, allBrickStats } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
@@ -73,9 +73,9 @@ const maxBytes = MAXW * MAXH * CH;
 const R0 = { x: 64, y: 48, width: 128, height: 96 }; // initial crop
 
 const advertiseFull = (id: string) =>
-  P.advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width: W, height: H, channels: CH, stride: W * CH, bytesPerFrame: fullBytes, ringDepth: 4 });
+  advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width: W, height: H, channels: CH, stride: W * CH, bytesPerFrame: fullBytes, ringDepth: 4 });
 const advertiseFovea = (id: string) =>
-  P.advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width: R0.width, height: R0.height, channels: CH, stride: R0.width * CH, bytesPerFrame: R0.width * R0.height * CH, ringDepth: 4, maxWidth: MAXW, maxHeight: MAXH, maxBytes });
+  advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width: R0.width, height: R0.height, channels: CH, stride: R0.width * CH, bytesPerFrame: R0.width * R0.height * CH, ringDepth: 4, maxWidth: MAXW, maxHeight: MAXH, maxBytes });
 
 const rawId = `camera/${serial}/convert`; // path-like spelling
 const undId = `camera/${serial}/undistort`;
@@ -84,11 +84,11 @@ const fovUndId = `camera/${serial}/undistort/fovea/0`;
 
 advertiseFull(rawId); advertiseFull(undId);
 advertiseFovea(fovRawId); advertiseFovea(fovUndId);
-assert.equal(A.attachBrick("convert", rawId, { camera }), true, "raw converter attaches");
+assert.equal(attachBrick("convert", rawId, { camera }), true, "raw converter attaches");
 // v2 chain: undistort taps the convert brick; foveas tap convert/undistort.
-assert.equal(A.attachBrick("undistort", undId, { inputs: [rawId], params: { cal } }), true, "undistort attaches (chained on convert)");
-assert.equal(A.attachBrick("fovea", fovRawId, { inputs: [rawId], params: { rect: R0 } }), true, "raw fovea attaches (chained on convert)");
-assert.equal(A.attachBrick("fovea", fovUndId, { inputs: [undId], params: { rect: R0 } }), true, "undistorted fovea attaches (chained on undistort)");
+assert.equal(attachBrick("undistort", undId, { inputs: [rawId], params: { cal } }), true, "undistort attaches (chained on convert)");
+assert.equal(attachBrick("fovea", fovRawId, { inputs: [rawId], params: { rect: R0 } }), true, "raw fovea attaches (chained on convert)");
+assert.equal(attachBrick("fovea", fovUndId, { inputs: [undId], params: { rect: R0 } }), true, "undistorted fovea attaches (chained on undistort)");
 // The fused map-ROI form is retired: cal + a source pipeId must be rejected.
 
 type Src = { rh: object; dest: ArrayBuffer; lastSeq: bigint };
@@ -159,8 +159,8 @@ const fovRaw = open(fovRawId, maxBytes), fovUnd = open(fovUndId, maxBytes);
 // --- 3: mid-flight setFoveaRect → per-frame ACTIVE w/h changes ---------------
 {
   const R1 = { x: 200, y: 100, width: 240, height: 160 }; // grown, still ≤ max
-  assert.equal(A.setBrickParams(fovRawId, { rect: R1 }), true, "setFoveaRect on a live pipe");
-  assert.equal(A.setBrickParams("camera/none/fovea/9", { rect: R1 }), false, "unknown id -> false");
+  assert.equal(setBrickParams(fovRawId, { rect: R1 }), true, "setFoveaRect on a live pipe");
+  assert.equal(setBrickParams("camera/none/fovea/9", { rect: R1 }), false, "unknown id -> false");
   let seen = 0;
   const deadline = Date.now() + 5000;
   while (seen < 2 && Date.now() < deadline) {
@@ -192,12 +192,12 @@ const fovRaw = open(fovRawId, maxBytes), fovUnd = open(fovUndId, maxBytes);
 
 // Release the identity fixtures before the churn phase.
 reader.close(fovUnd.rh); P.disconnect(fovUndId);
-assert.equal(A.detachBrick(fovUndId), true, "detach undistorted fovea");
-P.close(fovUndId); P.drop(fovUndId);
+assert.equal(detachBrick(fovUndId), true, "detach undistorted fovea");
+close(fovUndId); drop(fovUndId);
 reader.close(fovRaw.rh); P.disconnect(fovRawId);
-assert.equal(A.detachBrick(fovRawId), true, "detach raw fovea");
-assert.equal(A.detachBrick(fovRawId), false, "detach is idempotent");
-P.close(fovRawId); P.drop(fovRawId);
+assert.equal(detachBrick(fovRawId), true, "detach raw fovea");
+assert.equal(detachBrick(fovRawId), false, "detach is idempotent");
+close(fovRawId); drop(fovRawId);
 
 // --- 4: spawn/cancel churn on ONE reused id (multi-fovea's mid-flight case) --
 {
@@ -205,7 +205,7 @@ P.close(fovRawId); P.drop(fovRawId);
   const names = new Set<string>();
   for (let gen = 0; gen < 6; gen++) {
     advertiseFovea(id);
-    assert.equal(A.attachBrick("fovea", id, { inputs: [rawId], params: { rect: R0 } }), true, `spawn #${gen}`);
+    assert.equal(attachBrick("fovea", id, { inputs: [rawId], params: { rect: R0 } }), true, `spawn #${gen}`);
     const h = P.connect(id);
     names.add(h.shmName); // epoch-suffixed segment name
     const s: Src = { rh: reader.open(h.shmName), dest: new ArrayBuffer(maxBytes), lastSeq: 0n };
@@ -218,9 +218,9 @@ P.close(fovRawId); P.drop(fovRawId);
     assert(got >= 2, `generation ${gen} flowed frames (${got})`);
     reader.close(s.rh);
     P.disconnect(id);
-    assert.equal(A.detachBrick(id), true, `cancel #${gen}`);
-    P.close(id);
-    P.drop(id);
+    assert.equal(detachBrick(id), true, `cancel #${gen}`);
+    close(id);
+    drop(id);
   }
   assert.equal(names.size, 6, `every churn generation got a FRESH segment (epochs bumped: ${names.size}/6)`);
   assert.equal(brickStats(id), undefined, "churned id absent from the registry");
@@ -230,9 +230,9 @@ P.close(fovRawId); P.drop(fovRawId);
 // --- 6: ORDERLY teardown → natural exit -----------------------
 reader.close(raw.rh); reader.close(und.rh);
 P.disconnect(rawId); P.disconnect(undId);
-A.detachBrick(rawId);
-assert.equal(A.detachBrick(undId), true, "detach undistort");
-for (const id of [rawId, undId]) { P.close(id); P.drop(id); }
+detachBrick(rawId);
+assert.equal(detachBrick(undId), true, "detach undistort");
+for (const id of [rawId, undId]) { close(id); drop(id); }
 camera.release();
 
 console.log("20-fovea-pipe: orderly teardown complete — exiting naturally.");

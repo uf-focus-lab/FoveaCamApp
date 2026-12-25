@@ -23,8 +23,6 @@
 #include <thread>
 #include <vector>
 
-#include <napi.h>
-
 #include "Demand.h"
 #include "ShmWrite.h"
 #include "ThreadMeter.h"
@@ -41,7 +39,7 @@ struct PipeSpec {
   uint32_t channels = 1;
   uint32_t stride = 0;
   uint64_t bytesPerFrame = 0;
-  uint32_t ringDepth = ShmRing::SLOT_COUNT;
+  uint32_t ringDepth = ShmRing::SLOT_COUNT; // 0 = no ring, in-process readers only
   // Ring is sized to a per-FOVEA max, not the camera resolution; each frame
   // carries its own active w/h ≤ max. spec: docs/spec/orchestration/core-pipe.md#sizing
   uint32_t maxWidth = 0;  // ring capacity (defaults to width if 0)
@@ -93,10 +91,8 @@ public:
   virtual double wantedHz() const { return Demand::EVERY_FRAME; }
 };
 
-/** Fired when a pipe's consumer presence crosses the 0↔1 boundary. B's
- *  `attachCameraPipe` registers one to subscribe/unsubscribe its converter to
- *  the ConverterStream — so the refcount is the SINGLE gate driving "idle when
- *  no pipe open" (the converter auto-parks once its subscriber detaches). */
+/** Fired when a pipe's consumer presence crosses the 0↔1 boundary: the one
+ *  switch that starts and parks the node behind it. */
 using ConsumerGate = std::function<void(bool active)>;
 
 /** native-recorder: an in-process tap at the publisher seam, fired on the
@@ -132,7 +128,8 @@ public:
  *  thread (single writer, 1:1). spec: docs/spec/orchestration/core-pipe.md#seam */
 class Publisher : public FrameSink {
 public:
-  /** `epoch` = the segment generation (bumped on re-advertise of an id). */
+  using Ptr = std::shared_ptr<Publisher>;
+  /** `epoch` tells one publisher of an id from the next. */
   Publisher(PipeSpec spec, uint32_t epoch);
   ~Publisher() override = default;
   Publisher(const Publisher &) = delete;
@@ -154,7 +151,8 @@ public:
 
   /** Consumer refcount (broker). Each consumer states the rate it reads the
    *  ring at (`NO_RING` for none) and leaves with the same rate; a rate no
-   *  consumer holds throws. The 0↔1 edges fire the consumer gate.
+   *  consumer holds throws, and so does a ring rate on a pipe without a ring.
+   *  The 0↔1 edges fire the consumer gate.
    *  spec: docs/spec/orchestration/core-pipe.md#refcount-gate */
   uint32_t connect(double hz = Demand::EVERY_FRAME);
   uint32_t disconnect(double hz = Demand::EVERY_FRAME);
@@ -189,7 +187,7 @@ public:
   const PipeSpec &spec() const { return spec_; }
   const std::string &shmName() const { return shmName_; }
   /** Segment generation = the pipe's epoch (reuse-safe identity). */
-  uint32_t epoch() const { return segment_ ? segment_->generation : 0; }
+  uint32_t epoch() const { return epoch_; }
 
   /** Out-of-loop probe of the native producer meter (orchestrator thread). */
   Meter::Snapshot probe() const;
@@ -206,6 +204,7 @@ private:
                  const ShmRing::FrameMeta &meta, size_t activeBytes);
 
   PipeSpec spec_;
+  const uint32_t epoch_;
   std::string shmName_;
   std::unique_ptr<ShmRing::Segment> segment_;
   Meter::ThreadMeter meter_; // written only by the producer thread (offer)
@@ -251,9 +250,8 @@ private:
 };
 
 struct PipeEntry {
-  napi_env env = nullptr;
-  PipeSpec spec;
-  std::unique_ptr<Publisher> publisher;
+  const void *owner = nullptr; // null: a graph node's output
+  Publisher::Ptr publisher;
   std::unique_ptr<SyntheticProducer> producer;
 };
 
@@ -267,19 +265,24 @@ public:
    *  a different spec throws. A first advertise, or one after `drop`, bumps a
    *  per-id epoch → a NEW segment name, so stale consumers on the old segment
    *  see CLOSED. spec: docs/spec/orchestration/core-pipe.md#epoch */
-  uint32_t advertise(napi_env env, const PipeSpec &spec);
-  void shutdown(napi_env env);
+  uint32_t advertise(const void *owner, const PipeSpec &spec);
+  /** Drops every pipe `owner` advertised. */
+  void shutdown(const void *owner);
+  /** A publisher of the id's next epoch, unknown to the hub until `install`. */
+  Publisher::Ptr create(const PipeSpec &spec);
+  void install(const Publisher::Ptr &publisher);
+  void withdraw(const Publisher::Ptr &publisher);
   /** Release one consumer of `id`. Returns the remaining count; 0 and no
    *  effect for an unknown id or an epoch that is no longer live. */
   uint32_t disconnect(const std::string &id, std::optional<uint32_t> epoch,
                       double hz = Demand::EVERY_FRAME);
   Publisher &publisher(const std::string &id);   // throws if unknown
-  FrameSink *sink(const std::string &id);        // nullptr if unknown
-  /** Register a pipe's consumer-presence gate — B's `attachCameraPipe`
-   *  drives its converter subscribe/unsubscribe from it. Throws if unknown. */
-  void setConsumerGate(const std::string &id, ConsumerGate gate);
+  Publisher::Ptr shared(const std::string &id);  // nullptr if unknown
+  FrameSink *sink(const std::string &id) { return shared(id).get(); }
+  void setConsumerGate(const std::string &id, ConsumerGate gate); // throws if unknown
   void attachSynthetic(const std::string &id, double fps, uint8_t seed);
   void injectStall(const std::string &id, double ms);
+  /** Drops an advertised pipe; a graph node's output throws. */
   void drop(const std::string &id);
   /** One advertised pipe's identity/liveness row (topology discovery WITHOUT
    *  connecting). */
@@ -299,9 +302,5 @@ private:
   std::map<std::string, PipeEntry> pipes_;
   std::map<std::string, uint32_t> epochs_; // per-id, PERSISTS across drop
 };
-
-/** Register the `core.Pipe` broker surface (advertise/connect/disconnect/close/
- *  probe + the test `attachSynthetic`/`injectStall`) onto `exports`. */
-void exportPipeNamespace(Napi::Env env, Napi::Object &exports);
 
 } // namespace Pipe

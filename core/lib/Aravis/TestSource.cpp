@@ -4,16 +4,13 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Testing.createSource(id)                 frames arrive through pushFrame
-// Testing.createSource(id, image, fps, hostClock?)  the same RGBA8/Mono8 image
-//                                          every tick, stamped with tick counts
-//                                          or with host time
-// Testing.attachRaw(pipeId, image, fps)    a raw brick that offers the same Mono8 or
-//                                          Mono16 image from its own thread
+// The kind `test-source` stands in for a converter: it repeats `image` at `fps`,
+// stamped with tick counts or with host time, or emits what `pushFrame` hands
+// it. The kind `test-raw` stands in for a raw camera pipe: it repeats a Mono8 or
+// Mono16 image from its own thread.
+//
 // Testing.pushFrame(id, { deviceTimestamp, width?, height?, buffer?,
 //                         texture?, shift?, originX?, originY? })
-// Testing.releaseSource(id)
-// Testing.sourceStats(id)                  the source's metric block
 // Testing.threadNames()                    the name of every live thread
 // Testing.shortThreadName(id, limit)       a node id as a thread name
 // Testing.feedFrame(pipeId, sourceFormat, fill)  convert + offer one frame
@@ -23,7 +20,6 @@
 #include <cmath>
 #include <algorithm>
 #include <cstring>
-#include <map>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -42,7 +38,6 @@
 
 #include "ClockCalibration.h"
 #include "RawPipe.h"
-#include "TestSource.h"
 
 using namespace Napi;
 
@@ -125,10 +120,9 @@ private:
 
 class RepeatingRawBrick : public RawFrameBrick {
 public:
-  RepeatingRawBrick(const Pipe::PipeSpec &spec, cv::Mat image, double fps)
-      : RawFrameBrick(spec.id, "raw", {"test"}, spec),
-        sink_(*Pipe::PipeHub::instance().sink(spec.id)), image_(std::move(image)), fps_(fps),
-        meter_(spec.id, {"frame"}, {"shm"}, steadyNowMs()) {}
+  RepeatingRawBrick(const Graph::Build &a, cv::Mat image, double fps)
+      : RawFrameBrick(a), image_(std::move(image)), fps_(fps),
+        meter_(id, {"frame"}, {"shm"}, steadyNowMs()) {}
   ~RepeatingRawBrick() override { gate(false); }
 
   void gate(bool active) override {
@@ -140,7 +134,7 @@ public:
     else
       thread_.join();
   }
-  Meter::Snapshot probe() const override { return meter_.probe(steadyNowMs()); }
+  std::optional<Meter::Snapshot> probe() const override { return meter_.probe(steadyNowMs()); }
 
 private:
   void run() {
@@ -160,12 +154,11 @@ private:
       ShmRing::FrameMeta meta;
       meta.arrivalNs = steadyNowNs();
       meta.deviceTimestamp = meta.systemTimestamp = static_cast<uint64_t>(meta.arrivalNs);
-      offerRaw(image_, ++seq_, info, meta, sink_, fanout(), &meter_);
+      offerRaw(image_, ++seq_, info, meta, *output, fanout(), &meter_);
       std::this_thread::sleep_until(next += period);
     }
   }
 
-  Pipe::FrameSink &sink_;
   const Pixels image_;
   const double fps_;
   Meter::ThreadMeter meter_;
@@ -174,17 +167,58 @@ private:
   std::thread thread_;
 };
 
-std::mutex g_mutex;
-struct TestSource {
-  napi_env env;
-  PushStream::Ptr stream;
+class SourceBrick : public Brick {
+public:
+  SourceBrick(const Graph::Build &a, PushStream::Ptr stream) : Brick(a), stream(std::move(stream)) {}
+  FrameSource frames() const override { return stream; }
+  std::optional<Meter::Snapshot> probe() const override { return stream->probe(); }
+  Graph::Status status() override { return statusOf(stream->status()); }
+
+  const PushStream::Ptr stream;
 };
-auto &g_sources = *new std::map<std::string, TestSource>();
+
+cv::Mat imageIn(const Graph::Value &params) {
+  const auto *t = params.tensor("image");
+  if (!t)
+    return {};
+  const auto depth = t->type == Graph::Tensor::Type::U8 ? CV_8U : CV_16U;
+  return cv::Mat(t->shape, CV_MAKETYPE(depth, t->channels), const_cast<uint8_t *>(t->bytes.data())).clone();
+}
+
+const Graph::Kind::Add testSource{{
+    .name = "test-source",
+    .params = {{"image", "Mat", true}, {"fps", "number", true}, {"hostClock", "boolean", true}, {"exposureUs", "number", true}},
+    .output = false,
+    .test = true,
+    .make = [](const Graph::Build &a) -> Graph::Node::Ptr {
+      auto image = imageIn(a.params);
+      if (image.empty())
+        return std::make_shared<SourceBrick>(a, std::make_shared<PushStream>(a.id));
+      const double fps = a.params.number("fps").value_or(0);
+      if (!(fps > 0 && fps <= 10000))
+        throw std::invalid_argument("test-source: `fps` must be in (0, 10000]");
+      if (image.type() != CV_8UC4 && image.type() != CV_8UC1)
+        throw std::invalid_argument("test-source: `image` must be RGBA8 or Mono8");
+      const auto format = image.type() == CV_8UC4 ? RGBA8 : Mono8;
+      return std::make_shared<SourceBrick>(
+          a, std::make_shared<PushStream>(a.id, std::move(image), format, fps,
+                                          a.params.flag("hostClock").value_or(false),
+                                          static_cast<uint32_t>(a.params.integer("exposureUs").value_or(0))));
+    },
+}};
+
+const Graph::Kind::Add testRaw{{
+    .name = "test-raw",
+    .params = {{"image", "Mat"}, {"fps", "number"}},
+    .test = true,
+    .make = [](const Graph::Build &a) -> Graph::Node::Ptr {
+      return std::make_shared<RepeatingRawBrick>(a, imageIn(a.params), *a.params.number("fps"));
+    },
+}};
 
 PushStream::Ptr lookup(const std::string &id) {
-  std::scoped_lock lock(g_mutex);
-  auto it = g_sources.find(id);
-  return it != g_sources.end() ? it->second.stream : nullptr;
+  const auto source = Bricks::find<SourceBrick>(id);
+  return source ? source->stream : nullptr;
 }
 
 uint32_t optionalU32(const Napi::Object &o, const char *key, uint32_t fallback) {
@@ -204,46 +238,6 @@ void drawTexture(cv::Mat &m, int shift) {
     for (int y = 0; y < m.rows; y++)
       m.at<cv::Vec4b>(y, x) = {g, g, g, 255};
   }
-}
-
-FN(createSource) {
-  auto env = info.Env();
-  try {
-    const auto id = info[0].As<String>().Utf8Value();
-    PushStream::Ptr source;
-    if (info.Length() > 1 && !info[1].IsUndefined()) {
-      cv::Mat image = convert<cv::MatView>(info[1]).clone();
-      const double fps = info[2].As<Number>().DoubleValue();
-      JS_ASSERT(std::isfinite(fps) && fps > 0 && fps <= 10000, RangeError, "createSource: fps must be in (0, 10000]",
-                env.Undefined());
-      JS_ASSERT(image.type() == CV_8UC4 || image.type() == CV_8UC1, TypeError,
-                "createSource: image must be RGBA8 or Mono8", env.Undefined());
-      const PixelFormat format = image.type() == CV_8UC4 ? RGBA8 : Mono8;
-      const bool hostClock = info.Length() > 3 && info[3].ToBoolean().Value();
-      const uint32_t exposureUs = info.Length() > 4 && info[4].IsNumber() ? info[4].As<Number>().Uint32Value() : 0;
-      source = std::make_shared<PushStream>(id, std::move(image), format, fps, hostClock, exposureUs);
-    } else {
-      source = std::make_shared<PushStream>(id);
-    }
-    std::scoped_lock lock(g_mutex);
-    g_sources[id] = {env, std::move(source)};
-    return Boolean::New(env, true);
-  }
-  JS_EXCEPT(env.Undefined())
-}
-
-FN(attachRaw) {
-  auto env = info.Env();
-  try {
-    const auto &spec = Pipe::PipeHub::instance().publisher(info[0].As<String>().Utf8Value()).spec();
-    cv::Mat image = convert<cv::MatView>(info[1]).clone();
-    JS_ASSERT(image.type() == CV_8UC1 || image.type() == CV_16UC1, TypeError,
-              "attachRaw: image must be Mono8 or Mono16", env.Undefined());
-    Bricks::add(env, std::make_shared<RepeatingRawBrick>(spec, std::move(image),
-                                                         info[2].As<Number>().DoubleValue()));
-    return env.Undefined();
-  }
-  JS_EXCEPT(env.Undefined())
 }
 
 FN(pushFrame) {
@@ -282,32 +276,6 @@ FN(pushFrame) {
     cf->originY = optionalU32(o, "originY", 0);
     source->push(cf);
     return Boolean::New(env, true);
-  }
-  JS_EXCEPT(env.Undefined())
-}
-
-FN(releaseSource) {
-  auto env = info.Env();
-  try {
-    PushStream::Ptr removed;
-    {
-      std::scoped_lock lock(g_mutex);
-      auto it = g_sources.find(info[0].As<String>().Utf8Value());
-      if (it != g_sources.end()) {
-        removed = std::move(it->second.stream);
-        g_sources.erase(it);
-      }
-    }
-    return Boolean::New(env, removed != nullptr);
-  }
-  JS_EXCEPT(env.Undefined())
-}
-
-FN(sourceStats) {
-  auto env = info.Env();
-  try {
-    const auto source = lookup(info[0].As<String>().Utf8Value());
-    return source ? meterSnapshotToJs(env, source->probe()) : env.Null();
   }
   JS_EXCEPT(env.Undefined())
 }
@@ -389,22 +357,9 @@ FN(feedFrame) {
 
 } // namespace
 
-FrameSource findSource(const std::string &id) { return lookup(id); }
-
-void shutdown(napi_env env) {
-  std::scoped_lock lock(g_mutex);
-  std::erase_if(g_sources, [env](const auto &entry) {
-    return entry.second.env == env;
-  });
-}
-
 void exportTo(Env env, Napi::Object &exports) {
   auto t = Napi::Object::New(env);
-  t.Set("createSource", Function::New<createSource>(env, "createSource"));
-  t.Set("attachRaw", Function::New<attachRaw>(env, "attachRaw"));
   t.Set("pushFrame", Function::New<pushFrame>(env, "pushFrame"));
-  t.Set("releaseSource", Function::New<releaseSource>(env, "releaseSource"));
-  t.Set("sourceStats", Function::New<sourceStats>(env, "sourceStats"));
   t.Set("threadNames", Function::New<threadNamesJs>(env, "threadNames"));
   t.Set("shortThreadName", Function::New<shortThreadName>(env, "shortThreadName"));
   t.Set("feedFrame", Function::New<feedFrame>(env, "feedFrame"));

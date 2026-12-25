@@ -3,11 +3,6 @@
 // This source code is licensed under the MIT license.
 // You may find the full license in project root directory.
 // -------------------------------------------------------
-//
-// attachBrick("fovea", id, { inputs: [sourceId], params: { rect } })
-// setBrickParams(id, { rect }) steers the crop from the next frame.
-
-#include <napi-helper.h>
 
 #include "Brick.h"
 #include "FoveaStream.h"
@@ -16,23 +11,30 @@ namespace Arv {
 
 namespace {
 
-class FoveaBrick : public StreamBrick<FoveaStream> {
-public:
-  using StreamBrick::StreamBrick;
-  void setParams(const Napi::Object &p) override {
-    stream->setParams(convert<cv::Rect>(p.Get("rect")));
-  }
-};
+cv::Rect rectIn(const Graph::Value &params) {
+  const auto &rect = params["rect"];
+  const auto side = [&](const char *key) {
+    rect.need(key);
+    return static_cast<int>(*rect.number(key));
+  };
+  return {side("x"), side("y"), side("width"), side("height")};
+}
+
+const Graph::Kind::Add fovea{{
+    .name = "fovea",
+    .ports = {"frame"},
+    .params = {{"rect", "Rect"}},
+    .live = true,
+    .make = [](const Graph::Build &a) -> Graph::Node::Ptr {
+      return std::make_shared<StreamBrick<FoveaStream>>(
+          a,
+          std::make_shared<FoveaStream>(framesOf(a, 0), a.id, rectIn(a.params), a.maxWidth(),
+                                        a.maxHeight()),
+          std::vector<Graph::Node::Edge>{},
+          [](FoveaStream &s, const Graph::Value &p) { s.setParams(rectIn(p)); });
+    },
+}};
 
 } // namespace
-
-Brick::Ptr makeFoveaBrick(const BrickAttach &a) {
-  auto stream = std::make_shared<FoveaStream>(
-      a.input(0), a.id, convert<cv::Rect>(a.params.Get("rect")), a.maxWidth(),
-      a.maxHeight());
-  return std::make_shared<FoveaBrick>(a.id, "fovea",
-                                      std::vector<Brick::Input>{{a.inputs[0]}},
-                                      std::move(stream), a.spec);
-}
 
 } // namespace Arv

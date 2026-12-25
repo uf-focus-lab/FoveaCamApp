@@ -18,7 +18,7 @@
 //   4. detach idempotency + orderly teardown → natural exit 0.
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/29-raw-pipe.ts
 
-import { brickStats } from "./support/bricks.ts";
+import { attachBrick, detachBrick, advertise, drop, close, brickStats } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { basename, dirname, join } from "node:path";
 import { createRequire } from "node:module";
@@ -74,7 +74,7 @@ const ID = "camera/fake/raw";
 // lags up to the depth. `pixelFormat` is an opaque label here (the raw
 // subscriber copies bytes verbatim; only channels/bytes are validated).
 const RING = 8;
-P.advertise({
+advertise({
   id: ID,
   pixelFormat: "Mono8",
   dtype: BPE > 1 ? "U16" : "U8",
@@ -87,7 +87,7 @@ P.advertise({
 });
 
 // --- 1: consumer-gated — attached but not connected → parked (no frames) ------
-assert.equal(A.attachBrick("raw", ID, { camera }), true, "attachRawPipe succeeds");
+assert.equal(attachBrick("raw", ID, { camera }), true, "attachRawPipe succeeds");
 await sleep(250); // if the producer were running it would ingest many frames
 {
   const p = brickStats(ID);
@@ -146,11 +146,11 @@ const dst = new ArrayBuffer(bytesPerFrame);
 // --- 4: detach idempotency + orderly teardown → natural exit -----------------
 reader.close(rh);
 P.disconnect(ID);
-assert.equal(A.detachBrick(ID), true, "detach removes the binding");
-assert.equal(A.detachBrick(ID), false, "detach is idempotent");
+assert.equal(detachBrick(ID), true, "detach removes the binding");
+assert.equal(detachBrick(ID), false, "detach is idempotent");
 assert.equal(brickStats(ID), undefined, "detached id absent from the registry");
-P.close(ID);
-P.drop(ID);
+close(ID);
+drop(ID);
 camera.release?.();
 cleanup();
 console.log("29-raw-pipe: detach idempotency + orderly teardown complete — exiting naturally.");

@@ -18,7 +18,7 @@
 //   4. RING — drop-OLDEST accounting (non-blocking producer, dropped > 0,
 //      delivered ends with the newest items, order preserved).
 //   5. PROBE counters + idempotent release.
-//   6. TOPOLOGY — the link's edges-only row appears in Topology.report() on
+//   6. TOPOLOGY — the link's input row appears in Graph.report() on
 //      connect (with lossy/queue attributes per type) and retires on release.
 //   7. TEARDOWN under load — connect/release loops while the producer floods
 //      (the Stream eject/drain discipline; no hang, no crash).
@@ -26,18 +26,17 @@
 // Run UNSANDBOXED: node core/test/44-port-pipe.ts
 
 import assert from "node:assert/strict";
-import { Port, Topology, cleanup } from "core";
+import { Port, Graph, cleanup } from "core";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const P = Port as unknown as {
   createTestTrackSource(nodeId: string): Source;
   createTestTrackSink(nodeId: string, tag?: string, port?: string): Sink;
 };
-const T = Topology as unknown as {
+const T = Graph as unknown as {
   report(): Array<{
     id: string;
     kind: string;
-    edgesOnly?: boolean;
     inputs: Array<{
       from: string;
       port: string;
@@ -242,9 +241,9 @@ async function waitFor(pred: () => boolean, ms = 8000): Promise<void> {
   const sink = P.createTestTrackSink("test/44/topo-sink");
   const link = src.track_out.pipe(sink.track_in, { type: "fifo", depth: 8 });
   {
-    const row = T.report().find((r) => r.edgesOnly && r.id === "test/44/topo-sink");
-    assert(row, "edges-only row appears on connect");
-    assert.equal(row!.kind, "", "edges-only row leaves the node kind to the owner");
+    const row = T.report().find((r) => r.id === "test/44/topo-sink");
+    assert(row, "a linked node appears on connect");
+    assert.equal(row!.kind, "", "a linked node leaves its kind to its declarer");
     const edge = row!.inputs[0]!;
     assert.equal(edge.from, "test/44/topo-src", "edge from = producer node");
     assert.equal(edge.port, "measure", "edge port = in-port name");
@@ -255,15 +254,15 @@ async function waitFor(pred: () => boolean, ms = 8000): Promise<void> {
   // A latest link is lossy on the graph.
   const link2 = src.track_out.pipe(sink.track_in);
   {
-    const rows = T.report().filter((r) => r.edgesOnly && r.id === "test/44/topo-sink");
-    assert.equal(rows.length, 2, "one edges-only row per live link");
-    assert(rows.some((r) => r.inputs[0]!.lossy === true), "latest edge is lossy");
+    const inputs = T.report().find((r) => r.id === "test/44/topo-sink")!.inputs;
+    assert.equal(inputs.length, 2, "one input per live link");
+    assert(inputs.some((input) => input.lossy === true), "latest edge is lossy");
   }
   link2.release();
   link.release();
   link.release(); // idempotent (CoreObject contract)
   {
-    const rows = T.report().filter((r) => r.edgesOnly && r.id === "test/44/topo-sink");
+    const rows = T.report().filter((r) => r.id === "test/44/topo-sink");
     assert.equal(rows.length, 0, "edges retire on release");
   }
   sink.release();

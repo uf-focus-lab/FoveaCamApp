@@ -36,7 +36,7 @@ import { ActuationArbiter, type ActuationLease } from "./actuation.js";
 import { nodeId } from "@lib/orchestrator/graph-contract.js";
 import type { StreamType } from "@lib/orchestrator/graph-contract.js";
 import type { WorkloadSnapshot } from "@lib/orchestrator/stats.js";
-import { registerGraphWiring, type GraphWiring, type WiredNode } from "./graph-topology.js";
+import { applyGraph, type Input } from "./graph.js";
 import { registerNativeProbe } from "./native-probes.js";
 import { report } from "./diagnostics.js";
 import { identityCalibration } from "@lib/motion-calibration";
@@ -225,24 +225,21 @@ export class MotionNode {
   private readonly open: MotionOpener;
   private readonly options: Options | undefined;
 
-  private readonly wiringNode: WiredNode = {
-    id: nodeId.controller(),
-    kind: "controller",
-    output: null,
-    transport: "native",
-  };
-  private readonly wiring: GraphWiring = { nodes: [this.wiringNode], edges: [] };
-  private readonly unregisterWiring: () => void;
+  private inputs: Input[] = [];
   private readonly unregisterProbe: () => void;
 
   constructor(opts: { open?: MotionOpener; options?: Options } = {}) {
     this.open = opts.open ?? defaultOpener();
     this.options = opts.options;
-    this.unregisterWiring = registerGraphWiring(this.wiring);
+    this.draw();
     this.unregisterProbe = registerNativeProbe((): Record<string, WorkloadSnapshot> => {
       const probe = this.motion ? this.probe() : null;
-      return probe ? { motion: probe.loop as unknown as WorkloadSnapshot } : {};
+      return probe ? { [nodeId.controller()]: probe.loop as unknown as WorkloadSnapshot } : {};
     });
+  }
+
+  private draw(): void {
+    applyGraph(nodeId.controller(), { services: { [nodeId.controller()]: { kind: "controller", inputs: this.inputs } } });
   }
 
   // --- controller binding ------------------------------------------------------
@@ -264,7 +261,6 @@ export class MotionNode {
     motion.setCalibration(this.calibration);
     motion.setReadout(this.readout);
     this.unsubscribeGrant = c.onGrant(grant => this.motion?.setProfile(profileOf(grant)));
-    this.wiringNode.statsKey = "motion";
     for (const lease of this.leases) lease.linkSources(motion);
   }
 
@@ -283,7 +279,6 @@ export class MotionNode {
     this.motion = null;
     this.probeCache = null;
     this.unread.clear();
-    delete this.wiringNode.statsKey;
     this.unsubscribeGrant?.();
     this.unsubscribeGrant = null;
     for (const lease of this.leases) lease.unlinkSources();
@@ -353,13 +348,10 @@ export class MotionNode {
     const lease = new MotionLeaseImpl(this, owner, eyes, this.arbiter.acquire(owner, { profile: opts.profile }));
     for (const eye of eyes) this.eyeOwner[eye] = lease;
     this.leases.add(lease);
-    if (opts.from !== undefined)
-      this.wiring.edges.push({
-        from: opts.from,
-        to: nodeId.controller(),
-        port: owner,
-        type: opts.type ?? { kind: "analysis", schema: "motion" },
-      });
+    if (opts.from !== undefined) {
+      this.inputs.push({ from: opts.from, port: owner, type: opts.type ?? { kind: "analysis", schema: "motion" } });
+      this.draw();
+    }
     return lease;
   }
 
@@ -498,8 +490,8 @@ export class MotionNode {
   retire(lease: MotionLeaseImpl): void {
     this.leases.delete(lease);
     for (const eye of LANES) if (this.eyeOwner[eye] === lease) this.eyeOwner[eye] = null;
-    const i = this.wiring.edges.findIndex(e => e.to === nodeId.controller() && e.port === lease.owner);
-    if (i >= 0) this.wiring.edges.splice(i, 1);
+    this.inputs = this.inputs.filter(({ port }) => port !== lease.owner);
+    this.draw();
     if (this.leases.size === 0 && Object.keys(this.readout).length) {
       this.readout = {};
       this.motion?.setReadout({ C: 0, L: 0, R: 0 });
@@ -519,7 +511,7 @@ export class MotionNode {
   dispose(): void {
     this.closeMotion();
     this.unregisterProbe();
-    this.unregisterWiring();
+    applyGraph(nodeId.controller(), {});
   }
 }
 

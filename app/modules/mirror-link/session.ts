@@ -2484,7 +2484,6 @@ export default function mirrorLinkSession(
         vergeNode = createPidNode<EyeAngles>({
           id: nodeId.win("mirror-link", "pid"),
           kind: "pid",
-          owner: "win/mirror-link",
           inputs: [
             { from: MATCH_IDS.L, port: "l" },
             { from: MATCH_IDS.R, port: "r" },

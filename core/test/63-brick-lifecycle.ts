@@ -4,8 +4,9 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 
+import { attachBrick, detachBrick, createSource, releaseSource, advertise, drop } from "./support/bricks.ts";
 import assert from "node:assert/strict";
-import { Aravis, Pipe, Testing, Topology } from "core";
+import { Aravis, Pipe, Testing, Graph } from "core";
 
 const source = "test/brick/source";
 const gray = "test/brick/monochrome";
@@ -27,7 +28,7 @@ const spec = {
   bytesPerFrame: image.byteLength,
   ringDepth: 4,
 };
-const row = () => Topology.report().find((r) => r.id === id);
+const row = () => Graph.report().find((r) => r.id === id);
 const eventually = async (ready: () => boolean) => {
   const deadline = Date.now() + 3000;
   while (!ready()) {
@@ -36,8 +37,8 @@ const eventually = async (ready: () => boolean) => {
   }
 };
 
-Testing.createSource(source, image, 60);
-Testing.createSource(gray, Object.assign(new Uint8Array(width * height), {
+createSource(source, image, 60);
+createSource(gray, Object.assign(new Uint8Array(width * height), {
   shape: [height, width],
   channels: 1,
 }), 60);
@@ -52,29 +53,29 @@ try {
   ] as const;
   let lastEpoch = 0;
   for (const [kind, inputs, params] of cases) {
-    const epoch = Pipe.advertise(kind === "stereo"
+    const epoch = advertise(kind === "stereo"
       ? { ...spec, pixelFormat: "Disparity32F", dtype: "F32", channels: 1 }
       : spec);
     try {
       assert.ok(epoch > lastEpoch, kind);
       lastEpoch = epoch;
-      assert.throws(() => Aravis.attachBrick(kind, id, { inputs: ["missing"], params }));
+      assert.throws(() => attachBrick(kind, id, { inputs: ["missing"], params }));
       assert.equal(row()?.kind, "pipe", kind);
-      assert.equal(Aravis.attachBrick(kind, id, { inputs, params }), true);
+      assert.equal(attachBrick(kind, id, { inputs, params }), true);
       assert.equal(row()?.state, "parked", kind);
-      Pipe.connect(id);
+      const { epoch: connected } = Pipe.connect(id);
       await eventually(() => row()?.state === "running"
         && Object.values(row()?.stats?.outputs ?? {}).some((s) => s.count > 0));
-      Pipe.disconnect(id, epoch);
+      Pipe.disconnect(id, connected);
       await eventually(() => row()?.state === "parked");
-      assert.equal(Aravis.detachBrick(id), true, kind);
-      assert.equal(Aravis.detachBrick(id), false, kind);
+      assert.equal(detachBrick(id), true, kind);
+      assert.equal(detachBrick(id), false, kind);
     } finally {
-      Aravis.detachBrick(id);
-      Pipe.drop(id);
+      detachBrick(id);
+      drop(id);
     }
   }
 } finally {
-  Testing.releaseSource(gray);
-  Testing.releaseSource(source);
+  releaseSource(gray);
+  releaseSource(source);
 }

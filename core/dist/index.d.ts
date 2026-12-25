@@ -81,13 +81,6 @@ declare module "core" {
 
     export namespace Testing {
         function enableFakeCamera(): void;
-        /** `hostClock` stamps each ticked frame with host time instead of a tick count. */
-        function createSource(id: string, image?: import("core/Vision").Mat, fps?: number, hostClock?: boolean, exposureUs?: number): boolean;
-        function releaseSource(id: string): boolean;
-        /** A raw brick on `pipeId` that offers the same Mono8 or Mono16 image `fps` times a second. */
-        function attachRaw(pipeId: string, image: import("core/Vision").Mat, fps: number): void;
-        /** The metric block of a source standing in for its brick, or null. */
-        function sourceStats(id: string): import("core/Pipe").ProbeSnapshot | null;
         /** The name of every live thread of this process, "" for an unnamed one. */
         function threadNames(): string[];
         /** The thread name of node `id` where names hold `limit` characters. */
@@ -231,5 +224,5 @@ declare module "core" {
     export * as Log from "core/Log";
     export * as Shm from "core/Shm";
     export * as Pipe from "core/Pipe";
-    export * as Topology from "core/Topology";
+    export * as Graph from "core/Graph";
 }

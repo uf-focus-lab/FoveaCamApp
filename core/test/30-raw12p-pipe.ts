@@ -28,7 +28,7 @@
 //
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/30-raw12p-pipe.ts
 
-import { brickStats } from "./support/bricks.ts";
+import { attachBrick, detachBrick, advertise, drop, close, brickStats } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { basename, dirname, join } from "node:path";
 import { createRequire } from "node:module";
@@ -91,7 +91,7 @@ const RING = 8; // recorder-territory depth: a lagging FIFO consumer stays lossl
 // Advertise in the PACKED representation: maxWidth/maxHeight/maxBytes bound the
 // packed footprint (the tap publishes width=rowBytes, height=rows), while width/
 // height carry the TRUE image dims and stride carries the packed row bytes.
-P.advertise({
+advertise({
   id: ID,
   pixelFormat: "Mono8", // opaque label (fake wire format); packing is byte-copy
   dtype: "U8", // the packed payload is a raw byte stream
@@ -107,7 +107,7 @@ P.advertise({
 });
 
 // --- 1: consumer-gated — attached but not connected → parked (no frames) ------
-assert.equal(A.attachBrick("raw12p", ID, { camera }), true, "attachRaw12pPipe succeeds");
+assert.equal(attachBrick("raw12p", ID, { camera }), true, "attachRaw12pPipe succeeds");
 await sleep(250); // if the tap were running it would ingest many frames
 {
   const p = brickStats(ID);
@@ -177,7 +177,7 @@ let sawDeviceTs = false;
 }
 
 // --- 4: detach STOPS publishing + idempotency + orderly teardown -------------
-assert.equal(A.detachBrick(ID), true, "detach removes the binding");
+assert.equal(detachBrick(ID), true, "detach removes the binding");
 const seqAfterDetach = (() => {
   // Drain to the current latest, then confirm no NEW frame lands post-detach.
   let last = 0;
@@ -197,13 +197,13 @@ await sleep(250); // a live tap would publish several frames in this window
   );
   console.log("30-raw12p: detach stops publishing OK.");
 }
-assert.equal(A.detachBrick(ID), false, "detach is idempotent");
+assert.equal(detachBrick(ID), false, "detach is idempotent");
 assert.equal(brickStats(ID), undefined, "detached id absent from registry");
 
 reader.close(rh);
 P.disconnect(ID);
-P.close(ID);
-P.drop(ID);
+close(ID);
+drop(ID);
 camera.release?.();
 cleanup();
 console.log("30-raw12p: detach idempotency + orderly teardown complete — exiting naturally.");

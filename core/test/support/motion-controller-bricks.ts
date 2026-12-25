@@ -6,6 +6,7 @@
 //
 // A synthetic camera feeding a native frame brick, and the brick's SHM output
 // read back frame by frame, for motion tests that link exposures to bricks.
+import { attachBrick, detachBrick, createSource, releaseSource, advertise, drop, close } from "./bricks.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
@@ -42,9 +43,9 @@ export class BrickPipe {
   constructor(name: string, kind: "raster-stack" | "alternating", params: Record<string, unknown>) {
     this.source = `test/${name}/source`;
     this.pipe = `test/${name}/result`;
-    assert.equal(Testing.createSource(this.source), true);
-    Pipe.advertise({ id: this.pipe, width: WIDTH, height: HEIGHT, stride: STRIDE, bytesPerFrame: BYTES, channels: 4, pixelFormat: "RGBA8", dtype: "U8", ringDepth: 4 });
-    assert.equal(Aravis.attachBrick(kind, this.pipe, { inputs: [this.source], params }), true);
+    assert.equal(createSource(this.source), true);
+    advertise({ id: this.pipe, width: WIDTH, height: HEIGHT, stride: STRIDE, bytesPerFrame: BYTES, channels: 4, pixelFormat: "RGBA8", dtype: "U8", ringDepth: 4 });
+    assert.equal(attachBrick(kind, this.pipe, { inputs: [this.source], params }), true);
     this.connection = Pipe.connect(this.pipe);
     this.handle = reader.open(this.connection.shmName);
   }
@@ -69,14 +70,14 @@ export class BrickPipe {
   detach() {
     reader.close(this.handle);
     Pipe.disconnect(this.pipe, this.connection.epoch);
-    Aravis.detachBrick(this.pipe);
-    Pipe.close(this.pipe);
-    Pipe.drop(this.pipe);
+    detachBrick(this.pipe);
+    close(this.pipe);
+    drop(this.pipe);
   }
 
   release() {
     this.detach();
-    Testing.releaseSource(this.source);
+    releaseSource(this.source);
   }
 }
 

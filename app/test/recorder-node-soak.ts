@@ -29,25 +29,14 @@ import { describe, it, expect } from "vitest";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Aravis, Pipe, Testing, cleanup } from "core";
+import { Aravis, Graph, Pipe, Testing, cleanup } from "core";
 import { McapIndexedReader } from "@mcap/core";
-import {
-  createRecorderNode,
-  type RecorderPipeConnection,
-} from "@orchestrator/recorder-node";
+import { applyGraph, graphReport, setGraph, type Node } from "@orchestrator/graph";
+import { motionNode } from "@orchestrator/motion-node";
+import { createRecorderNode } from "@orchestrator/recorder-node";
 
 const SOAK_MS = Number(process.env.SOAK_MS ?? 12_000);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-const A = Aravis;
-const P = Pipe as unknown as {
-  advertise(spec: Record<string, unknown>): number;
-  connect(id: string, maxHz?: number): { shmName: string };
-  disconnect(id: string, epoch?: number, maxHz?: number): number;
-  list(): { id: string; bytesTotal: number }[];
-  close(id: string): void;
-  drop(id: string): void;
-};
 
 interface McapReadable {
   size(): Promise<bigint>;
@@ -57,7 +46,7 @@ interface McapReadable {
 describe("recorder node churn soak (dynamic streams + descriptors + camera matrix)", () => {
   it(`records ~${SOAK_MS}ms churning streams+descriptors, then decodes with exact accounting`, async () => {
     Testing.enableFakeCamera();
-    const cams = await A.Camera.list();
+    const cams = await Aravis.Camera.list();
     expect(cams.length).toBeGreaterThan(0);
     const camera = cams[0]!;
 
@@ -80,54 +69,23 @@ describe("recorder node churn soak (dynamic streams + descriptors + camera matri
     const CHURNED = "extra-fovea";
     const ALL_PIPES = [...STATIC, CHURNED];
     const pipeIdFor = (name: string) => `camera/${camera.serial ?? "1"}/raw/${name}`;
-    const specById = new Map<string, Record<string, unknown>>();
-    const attached: string[] = [];
-    for (const name of ALL_PIPES) {
-      const id = pipeIdFor(name);
-      const spec = {
-        id,
-        pixelFormat,
-        dtype,
-        width: Ww,
-        height: Hh,
-        channels: CH,
-        stride,
-        bytesPerFrame,
-        significantBits: SIG_BITS,
-        ringDepth: 4,
-      };
-      specById.set(id, spec);
-      P.advertise(spec);
-      const ok = A.attachBrick("raw", id, { camera });
-      expect(ok, `attachRawPipe(${id})`).toBe(true);
-      attached.push(id);
-    }
-
-    // --- connect seam (broker stand-in) — copies advert fields VERBATIM ----
-    const connect = (pipeId: string): RecorderPipeConnection => {
-      const { shmName } = P.connect(pipeId, 0);
-      const spec = specById.get(pipeId)!;
-      return {
-        shmName,
-        spec: {
-          pixelFormat: spec.pixelFormat as string,
-          dtype: spec.dtype as string,
-          width: spec.width as number,
-          height: spec.height as number,
-          channels: spec.channels as number,
-          bytesPerFrame: spec.bytesPerFrame as number,
-          stride: spec.stride as number,
-          significantBits: spec.significantBits as number,
-          maxBytes: spec.bytesPerFrame as number,
-        },
-        release: () => void P.disconnect(pipeId, undefined, 0),
-      };
-    };
+    const output = { pixelFormat, dtype, width: Ww, height: Hh, channels: CH, stride, bytesPerFrame };
+    const recorded = (name: string) => ({ pipeId: pipeIdFor(name), spec: { ...output, significantBits: SIG_BITS } });
+    const source = `camera/${camera.serial}`;
+    setGraph(Graph);
+    motionNode();
+    const idle = graphReport();
+    applyGraph("soak", {
+      nodes: {
+        [source]: { kind: "camera", params: { device: camera } },
+        ...Object.fromEntries(ALL_PIPES.map((name): [string, Node] => [pipeIdFor(name), { kind: "raw", inputs: [source], output }])),
+      },
+    });
 
     const dir = await mkdtemp(join(tmpdir(), "fovea-churn-soak-"));
     // Only the STATIC streams start with the recording; CHURNED is added later.
     const streams = Object.fromEntries(
-      STATIC.map((name) => [name, { pipeId: pipeIdFor(name) }]),
+      STATIC.map((name) => [name, recorded(name)]),
     );
 
     const cameraMatrix = {
@@ -145,7 +103,6 @@ describe("recorder node churn soak (dynamic streams + descriptors + camera matri
       // cleanup dir, mirroring the app's `<save dir>/<seq>` default.
       path: join(dir, "0001"),
       streams,
-      connect,
       timestamp: new Date().toISOString(),
       cameraMatrix,
     });
@@ -168,7 +125,7 @@ describe("recorder node churn soak (dynamic streams + descriptors + camera matri
       const frac = (Date.now() - started) / SOAK_MS;
       // ADD churn FIRST so a newly-added stream posts a descriptor this same tick.
       if (!addedExtra && frac > 0.3) {
-        node.addStream(CHURNED, { pipeId: pipeIdFor(CHURNED) });
+        node.addStream(CHURNED, recorded(CHURNED));
         addedExtra = true;
       }
       if (!addedTrack2 && frac > 0.5) {
@@ -209,7 +166,7 @@ describe("recorder node churn soak (dynamic streams + descriptors + camera matri
     // that written + drops must reconcile with. Nothing reads the rings.
     const publishedAtStop: Record<string, number> = {};
     for (const name of STATIC) {
-      const pipe = P.list().find(({ id }) => id === pipeIdFor(name))!;
+      const pipe = Pipe.list().find(({ id }) => id === pipeIdFor(name))!;
       publishedAtStop[name] = pipe.bytesTotal / bytesPerFrame;
     }
 
@@ -217,12 +174,8 @@ describe("recorder node churn soak (dynamic streams + descriptors + camera matri
     const finalize = await node.stop();
     const finalStats = node.stats();
 
-    // Retire producers (consumers already released inside node.stop()).
-    for (const id of attached) {
-      A.detachBrick(id);
-      P.close(id);
-      P.drop(id);
-    }
+    applyGraph("soak", {});
+    expect(graphReport()).toEqual(idle);
     camera.release?.();
 
     // --- decode -----------------------------------------------------------

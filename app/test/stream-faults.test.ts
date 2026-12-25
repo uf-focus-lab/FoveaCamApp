@@ -1,17 +1,16 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { registerNodeReports } from "@orchestrator/native-probes";
+import { memoryGraph, setGraph, type Row } from "@orchestrator/graph";
 import { onReport } from "@orchestrator/diagnostics";
 import { watchStreamFaults } from "@orchestrator/stream-faults";
 import { streamFaultLines } from "@lib/orchestrator/stream-faults";
 import { createSSRApp, h } from "vue";
 import { renderToString } from "vue/server-renderer";
 import CameraFault from "@src/components/CameraFault.vue";
-import type { NodeReport } from "@lib/orchestrator/graph-contract";
 
 const DEVICE = "[Aravis] arv_camera_start_acquisition: [AcquisitionStart] USB3Vision write_memory error (access-denied)";
-const node = (id: string, from: string, state: NodeReport["state"], error?: string): NodeReport =>
-  ({ id, kind: "convert", transport: "pipe", inputs: [{ from, port: "frame", type: { kind: "frame" } as never }], output: null, state, error });
+const node = (id: string, from: string, state: Row["state"], error?: string): Row =>
+  ({ id, kind: "convert", owners: [], transport: "pipe", inputs: [{ from, port: "frame", type: { kind: "frame" } as never }], output: null, state, error });
 
 describe("stream faults", () => {
   beforeEach(() => vi.useFakeTimers());
@@ -19,7 +18,7 @@ describe("stream faults", () => {
 
   it("publishes and reports a camera whose stream refused to start, once", () => {
     let reports = [node("camera/SL/convert", "camera/SL", "running"), node("camera/SR/convert", "camera/SR", "running")];
-    const unregister = registerNodeReports(() => reports);
+    setGraph({ ...memoryGraph(), report: () => reports });
     const seen: string[] = [], published: object[] = [], disposers: (() => void)[] = [];
     vi.spyOn(console, "error").mockImplementation(() => {});
     onReport((_, message) => seen.push(message));
@@ -40,7 +39,7 @@ describe("stream faults", () => {
 
     disposers.forEach(d => d());
     expect(published.at(-1)).toEqual({});
-    unregister();
+    setGraph(memoryGraph());
   });
 
   it("covers only the failed camera's view, with the device error in the tooltip", async () => {

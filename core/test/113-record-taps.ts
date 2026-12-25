@@ -10,6 +10,7 @@
 // spec: docs/spec/orchestration/capture-recording.md#counter-invariants
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/113-record-taps.ts
 
+import { attachBrick, detachBrick, createSource, releaseSource, advertise, drop, brickStats } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,7 +19,6 @@ import { inflateSync } from "node:zlib";
 import { McapIndexedReader } from "@mcap/core";
 import { Aravis, Pipe, Recorder, Testing, cleanup } from "core";
 import type { Mat } from "core/Vision";
-import { brickStats } from "./support/bricks.ts";
 import { recording } from "./support/recording.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -43,10 +43,10 @@ const messages = async (path: string, topic = "frames") => {
   const width = 64, height = 48, channels = 4, SOURCE = "camera/test/convert", CROP = "camera/test/slice/a", NEXT = "camera/test/slice/a/slice/b";
   const image = Object.assign(Uint8Array.from({ length: width * height * channels }, (_, i) => i % 251), { shape: [height, width], channels }) as unknown as Mat;
   const attach = (id: string, source: string) => {
-    Pipe.advertise({ id, width, height, channels, pixelFormat: "RGBA8", dtype: "U8", stride: width * channels, bytesPerFrame: width * height * channels, ringDepth: 4 });
-    Aravis.attachBrick("fovea", id, { inputs: [source], params: { rect: { x: 0, y: 0, width, height } } });
+    advertise({ id, width, height, channels, pixelFormat: "RGBA8", dtype: "U8", stride: width * channels, bytesPerFrame: width * height * channels, ringDepth: 4 });
+    attachBrick("fovea", id, { inputs: [source], params: { rect: { x: 0, y: 0, width, height } } });
   };
-  Testing.createSource(SOURCE, image, 200, true);
+  createSource(SOURCE, image, 200, true);
   attach(CROP, SOURCE);
   attach(NEXT, CROP);
   Pipe.connect(CROP, 0);
@@ -80,8 +80,8 @@ const messages = async (path: string, topic = "frames") => {
   const recorded = await messages(path);
   assert.equal(recorded.length, counters.written);
   for (const { data } of recorded) assert.deepEqual(Buffer.from(data), Buffer.from((image as unknown as Uint8Array).buffer));
-  for (const id of [NEXT, CROP]) { Aravis.detachBrick(id); Pipe.drop(id); }
-  Testing.releaseSource(SOURCE);
+  for (const id of [NEXT, CROP]) { detachBrick(id); drop(id); }
+  releaseSource(SOURCE);
 }
 
 // ---- a compressed recording ------------------------------------------------
@@ -90,10 +90,10 @@ const compressed = async (size: number, fps: number, level: number, ms: number, 
   let state = 1;
   const noise = Uint8Array.from({ length: bytes }, () => 100 + ((state = Math.imul(state, 1103515245) + 12345) >>> 28));
   const geometry = { width: size, height: size, channels: 1, dtype: "U8", stride: size, bytesPerFrame: bytes, ringDepth: 4 };
-  Pipe.advertise({ ...geometry, id: RAW, pixelFormat: "Mono8" });
-  Pipe.advertise({ ...geometry, id: ZLIB, pixelFormat: "Mono8/zlib", maxBytes: bytes + (bytes >> 8) + 64 });
-  Testing.attachRaw(RAW, Object.assign(noise, { shape: [size, size], channels: 1 }) as unknown as Mat, fps);
-  Aravis.attachBrick("compress", ZLIB, { inputs: [RAW], params: { level } });
+  advertise({ ...geometry, id: RAW, pixelFormat: "Mono8" });
+  advertise({ ...geometry, id: ZLIB, pixelFormat: "Mono8/zlib", maxBytes: bytes + (bytes >> 8) + 64 });
+  attachBrick("test-raw", RAW, { params: { image: Object.assign(noise, { shape: [size, size], channels: 1 }), fps } });
+  attachBrick("compress", ZLIB, { inputs: [RAW], params: { level } });
   const path = join(dir, `zlib-${size}.fcap`);
   const recorder = recording("recorder/zlib", path);
   Recorder.addStream(recorder, "frames", ZLIB, {}, false);
@@ -105,10 +105,10 @@ const compressed = async (size: number, fps: number, level: number, ms: number, 
   await Recorder.finalize(recorder, ms / 1000);
   const { frames: counters, raw: source } = Recorder.stats(recorder) as Record<string, ReturnType<typeof Recorder.stats>[string]>;
   Recorder.destroy(recorder);
-  Aravis.detachBrick(ZLIB);
-  Pipe.drop(ZLIB);
-  Aravis.detachBrick(RAW);
-  Pipe.drop(RAW);
+  detachBrick(ZLIB);
+  drop(ZLIB);
+  detachBrick(RAW);
+  drop(RAW);
   invariants(counters);
   const recorded = await messages(path);
   assert.equal(recorded.length, counters.written);

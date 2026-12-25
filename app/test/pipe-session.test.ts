@@ -30,16 +30,19 @@ function spec(id: string): PipeSpec {
 
 function fakeBroker() {
   const consumers = new Map<string, number>();
-  const advertised: string[] = [];
   const epochs = new Map<string, number>();
+  const live = new Map<string, PipeSpec>();
+  const advertise = (s: PipeSpec): void => {
+    live.set(s.id, s);
+    consumers.set(s.id, 0);
+    epochs.set(s.id, (epochs.get(s.id) ?? 0) + 1);
+  };
+  const drop = (id: string): void => {
+    live.delete(id);
+    consumers.delete(id);
+  };
   const broker: PipeBroker = {
-    advertise: vi.fn((s: PipeSpec) => {
-      advertised.push(s.id);
-      consumers.set(s.id, 0);
-      const e = (epochs.get(s.id) ?? 0) + 1; // bumps per (re-)advertise
-      epochs.set(s.id, e);
-      return e;
-    }),
+    list: () => [...live].map(([id, spec]) => ({ id, spec, epoch: epochs.get(id)! })),
     connect: vi.fn((id: string): PipeHandle => {
       consumers.set(id, (consumers.get(id) ?? 0) + 1);
       return {
@@ -57,16 +60,14 @@ function fakeBroker() {
       consumers.set(id, n);
       return n;
     }),
-    drop: vi.fn((id: string) => {
-      consumers.delete(id);
-    }),
   };
-  return { broker, consumers, advertised, epochs };
+  return { broker, consumers, epochs, advertise, drop };
 }
 
 function harness(specs: PipeSpec[]) {
-  const { broker, consumers, advertised, epochs } = fakeBroker();
-  const { session, advertise, unadvertise } = pipeSession({ specs, broker });
+  const { broker, consumers, epochs, advertise, drop } = fakeBroker();
+  specs.forEach(advertise);
+  const { session, sync } = pipeSession({ broker });
   const [serverEp, clientEp] = createEndpointPair();
   const server = new Channel(serverEp);
   const client = new Channel(clientEp);
@@ -83,10 +84,9 @@ function harness(specs: PipeSpec[]) {
       client.request<T>(topic.command("pipes", cmd), arg),
     pipes: () => pipesState,
     consumers,
-    advertised,
     epochs,
-    advertise,
-    unadvertise,
+    advertise: (s: PipeSpec) => (advertise(s), sync()),
+    unadvertise: (id: string) => (drop(id), sync()),
   };
 }
 
@@ -94,7 +94,6 @@ describe("pipe session", () => {
   it("advertises its specs into the discovery Record on build", async () => {
     const h = harness([spec("preview:L"), spec("preview:R")]);
     await flush();
-    expect(h.advertised).toEqual(["preview:L", "preview:R"]);
     expect(Object.keys(h.pipes()).sort()).toEqual(["preview:L", "preview:R"]);
     expect(h.pipes()["preview:L"].epoch).toBe(1);
   });
@@ -103,18 +102,27 @@ describe("pipe session", () => {
     const h = harness([]);
     await flush();
     expect(h.pipes()).toEqual({});
-    const epoch = h.advertise(spec("fovea:s:1"));
+    h.advertise(spec("fovea:s:1"));
     await flush();
-    expect(epoch).toBe(1);
     expect(Object.keys(h.pipes())).toEqual(["fovea:s:1"]);
     expect(h.pipes()["fovea:s:1"].epoch).toBe(1);
     h.unadvertise("fovea:s:1");
     await flush();
     expect(h.pipes()).toEqual({}); // vanished from discovery
     // Reuse the id → epoch bumps (reuse-safe identity).
-    expect(h.advertise(spec("fovea:s:1"))).toBe(2);
+    h.advertise(spec("fovea:s:1"));
     await flush();
     expect(h.pipes()["fovea:s:1"].epoch).toBe(2);
+  });
+
+  it("publishes only pipes with a ring, and only when they change", async () => {
+    const h = harness([spec("a"), { ...spec("tapped"), ringDepth: 0, maxWidth: 0 }]);
+    await flush();
+    expect(Object.keys(h.pipes())).toEqual(["a"]);
+    const before = h.pipes();
+    h.advertise({ ...spec("also-tapped"), ringDepth: 0 });
+    await flush();
+    expect(h.pipes()).toBe(before);
   });
 
   it("connectPipe brokers to core.Pipe.connect and returns the handle", async () => {
@@ -136,8 +144,8 @@ describe("pipe session", () => {
   });
 
   it("a lease releases its own epoch exactly once", () => {
-    const { broker, consumers } = fakeBroker();
-    broker.advertise(spec("preview:L"));
+    const { broker, consumers, advertise } = fakeBroker();
+    advertise(spec("preview:L"));
     const lease = leasePipe(broker, "preview:L");
     expect(lease.handle.epoch).toBe(1);
     lease.release();
@@ -148,8 +156,8 @@ describe("pipe session", () => {
   });
 
   it("a lease releases the rate it connected with", () => {
-    const { broker } = fakeBroker();
-    broker.advertise(spec("preview:L"));
+    const { broker, advertise } = fakeBroker();
+    advertise(spec("preview:L"));
     leasePipe(broker, "preview:L", NO_RING).release();
     expect(broker.connect).toHaveBeenCalledWith("preview:L", NO_RING);
     expect(broker.disconnect).toHaveBeenCalledWith("preview:L", 1, NO_RING);
@@ -169,10 +177,10 @@ describe("pipe session", () => {
 
 describe("pipe session connect-ledger reconciliation", () => {
   function ledgerHarness() {
-    const { broker, consumers } = fakeBroker();
+    const { broker, consumers, advertise, drop } = fakeBroker();
+    advertise(spec("camera/1/convert"));
     let fireChannelClosed: ((ch: Channel) => void) | null = null;
-    const { session, advertise, unadvertise } = pipeSession({
-      specs: [spec("camera/1/convert")],
+    const { session, sync } = pipeSession({
       broker,
       onChannelClosed: (fn) => {
         fireChannelClosed = fn;
@@ -198,8 +206,8 @@ describe("pipe session connect-ledger reconciliation", () => {
       server,
       call,
       peerCall,
-      advertise,
-      unadvertise,
+      advertise: (s: PipeSpec) => (advertise(s), sync()),
+      unadvertise: (id: string) => (drop(id), sync()),
       close: () => fireChannelClosed!(server),
     };
   }

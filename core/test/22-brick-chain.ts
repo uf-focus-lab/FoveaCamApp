@@ -32,7 +32,7 @@
 //   7. ORDERLY teardown → natural exit 0, zero leak warns.
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/22-brick-chain.ts
 
-import { brickStats } from "./support/bricks.ts";
+import { attachBrick, detachBrick, drop, close, brickStats, advertise } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
@@ -64,16 +64,16 @@ const serial = String(camera.serial ?? "0");
 
 const CH = 4; // BGRA8
 const bytes = W * H * CH;
-const advertise = (id: string) =>
-  P.advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width: W, height: H, channels: CH, stride: W * CH, bytesPerFrame: bytes, ringDepth: 4 });
+const advertisePipe = (id: string) =>
+  advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width: W, height: H, channels: CH, stride: W * CH, bytesPerFrame: bytes, ringDepth: 4 });
 
 const cnvId = `camera/${serial}/convert`;
 const wrpId = `camera/${serial}/undistort`; // homography variant
-advertise(cnvId); advertise(wrpId);
-assert.equal(A.attachBrick("convert", cnvId, { camera }), true, "converter attaches");
-assert.equal(A.attachBrick("undistort", wrpId, { inputs: [cnvId], params: { homography: true, ringCapacity: 64 } }), true, "homography undistort attaches (chained on convert)");
+advertisePipe(cnvId); advertisePipe(wrpId);
+assert.equal(attachBrick("convert", cnvId, { camera }), true, "converter attaches");
+assert.equal(attachBrick("undistort", wrpId, { inputs: [cnvId], params: { homography: true, ringCapacity: 64 } }), true, "homography undistort attaches (chained on convert)");
 // Chained attach rejects a pipe with no brick.
-assert.throws(() => A.attachBrick("undistort", wrpId, { inputs: ["camera/none/convert"], params: { homography: true } }), /frame producer|raw12p/, "unknown source pipe throws");
+assert.throws(() => attachBrick("undistort", wrpId, { inputs: ["camera/none/convert"], params: { homography: true } }), /is no node/, "unknown source pipe throws");
 
 type Src = { rh: object; dest: ArrayBuffer; lastSeq: bigint };
 const open = (id: string, nBytes = bytes): Src => ({ rh: reader.open(P.connect(id).shmName), dest: new ArrayBuffer(nBytes), lastSeq: 0n });
@@ -162,8 +162,8 @@ console.log("22-brick-chain: control-surface guards OK (owner-applied dt).");
 // --- 6: chain depth 3 — fovea crops the WARPED output byte-exact --------------
 const fovId = `camera/${serial}/undistort/fovea/0`;
 const R0 = { x: 96, y: 64, width: 128, height: 96 };
-P.advertise({ id: fovId, pixelFormat: "BGRA8", dtype: "U8", width: R0.width, height: R0.height, channels: CH, stride: R0.width * CH, bytesPerFrame: R0.width * R0.height * CH, ringDepth: 4 });
-assert.equal(A.attachBrick("fovea", fovId, { inputs: [wrpId], params: { rect: R0 } }), true, "fovea attaches on the homography brick");
+advertise({ id: fovId, pixelFormat: "BGRA8", dtype: "U8", width: R0.width, height: R0.height, channels: CH, stride: R0.width * CH, bytesPerFrame: R0.width * R0.height * CH, ringDepth: 4 });
+assert.equal(attachBrick("fovea", fovId, { inputs: [wrpId], params: { rect: R0 } }), true, "fovea attaches on the homography brick");
 const fov = open(fovId, R0.width * R0.height * CH);
 {
   const wrpByTs = new Map<string, Uint8Array>();
@@ -198,8 +198,8 @@ const fov = open(fovId, R0.width * R0.height * CH);
 // undistort edge (the fovea chain behaviour was already asserted byte-exact
 // above — that IS the "Leaky chain still behaves" check).
 reader.close(fov.rh); P.disconnect(fovId);
-assert.equal(A.detachBrick(fovId), true, "detach fovea");
-P.close(fovId); P.drop(fovId);
+assert.equal(detachBrick(fovId), true, "detach fovea");
+close(fovId); drop(fovId);
 
 // --- 8: FIFO backpressure — every converted frame reaches undistort IN ORDER --
 // The convert→undistort edge is a bounded blocking FIFO: slow the
@@ -252,11 +252,11 @@ P.close(fovId); P.drop(fovId);
 
 // --- 7: orderly teardown → natural exit -----------------------
 reader.close(wrp.rh); P.disconnect(wrpId);
-assert.equal(A.detachBrick(wrpId), true, "detach undistort");
-P.close(wrpId); P.drop(wrpId);
+assert.equal(detachBrick(wrpId), true, "detach undistort");
+close(wrpId); drop(wrpId);
 reader.close(cnv.rh); P.disconnect(cnvId);
-A.detachBrick(cnvId);
-P.close(cnvId); P.drop(cnvId);
+detachBrick(cnvId);
+close(cnvId); drop(cnvId);
 camera.release();
 
 console.log("22-brick-chain: orderly teardown complete — exiting naturally.");

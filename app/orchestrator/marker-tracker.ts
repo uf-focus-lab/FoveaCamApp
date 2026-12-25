@@ -347,7 +347,6 @@ export function startServo(
     createPidNode<Pos>({
       id: nodeId.win(owner, "pid", side),
       kind: "pid",
-      owner: nodeId.win(owner),
       inputs: [{ from: nodeId.detect(tracker.serial), port: "marker", type: { kind: "detect" } }],
       outputs: [{ to: nodeId.controller(), port: side }],
       controllers: { pos: pid },

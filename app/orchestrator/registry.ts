@@ -22,6 +22,7 @@ import { keepTriggerLines, restoreTriggerLines, type TriggerLineSnapshot } from 
 import { keepCameraSettings, restoreCameraSettings, type CameraSettings, type SettingsCamera } from "./camera-settings.js";
 import { awaitHardwareClear } from "./hardware-gate.js";
 import { createBrick, frameSpec } from "./brick.js";
+import { releaseNodes } from "./graph.js";
 
 // The SHM PREVIEW write runs on the native per-camera converter thread
 // (`ConverterStream`, via `Aravis.attachCameraPipe`), published through
@@ -179,6 +180,7 @@ function closeShared(s: Shared): Promise<void> {
  * pending discovery pass settles; whatever that pass opened closes after it.
  */
 export async function releaseAll(): Promise<void> {
+  releaseNodes();
   const closeAll = () => Promise.all([...shared.values()].map(closeShared).concat([...closing]));
   await closeAll();
   await discovery;

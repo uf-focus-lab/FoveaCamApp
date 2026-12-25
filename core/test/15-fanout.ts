@@ -21,6 +21,7 @@
 // `cleanup()`/`process.exit` WITHOUT the orderly release).
 // NO hardware (fake camera). Run: /opt/homebrew/bin/node core/test/15-fanout.ts
 
+import { attachBrick, detachBrick, advertise, drop, close } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
@@ -45,8 +46,8 @@ let stop = false, converterFrames = 0, detectorTicks = 0, kcfResults = 0;
 // --- consumer 1: converter → BGRA pipe, read back via the reader ------
 const pipeId = "fan:pipe";
 const bytes = width * height * 4;
-P.advertise({ id: pipeId, pixelFormat: "BGRA8", dtype: "U8", width, height, channels: 4, stride: width * 4, bytesPerFrame: bytes, ringDepth: 4 });
-A.attachBrick("convert", pipeId, { camera });
+advertise({ id: pipeId, pixelFormat: "BGRA8", dtype: "U8", width, height, channels: 4, stride: width * 4, bytesPerFrame: bytes, ringDepth: 4 });
+attachBrick("convert", pipeId, { camera });
 const rh = reader.open(P.connect(pipeId).shmName);
 const dest = new ArrayBuffer(bytes);
 const converterLoop = (async () => {
@@ -89,9 +90,9 @@ stop = true;
 await Promise.race([Promise.allSettled([converterLoop, detectorLoop, kcfLoop]), sleep(3000)]);
 reader.close(rh);
 P.disconnect(pipeId);
-A.detachBrick(pipeId); // drops the ConverterStream (join) + its Arv::Stream ref
-P.close(pipeId);
-P.drop(pipeId);
+detachBrick(pipeId); // drops the ConverterStream (join) + its Arv::Stream ref
+close(pipeId);
+drop(pipeId);
 tracker.release(); // drops KcfTrackerStream (join) + its Arv::Stream ref
 detStream.release(); // the detector's Stream<MarkerDetectResults> holds the camera.stream ref
 camera.release(); // drops the Camera/Stream CoreObject; last Arv::Stream ref → destroyed

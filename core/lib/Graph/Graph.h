@@ -1,0 +1,194 @@
+// Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+#pragma once
+
+// The stream graph as data: owners declare nodes, `apply` makes the running
+// graph match, `report` reads it back. No N-API.
+// spec: docs/spec/orchestration/stream-graph.md
+
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <Pipe.h>
+#include <ThreadMeter.h>
+
+#include "Value.h"
+
+namespace PortPipe {
+struct InPort;
+}
+
+namespace Graph {
+
+struct Kind;
+struct Build;
+
+struct Status {
+  std::string state = "parked"; // parked, running or failed
+  std::string error;
+};
+
+/** One running node. Everything but `gate` is called by the applying thread;
+ *  `probe` and `status` read whatever thread the node runs on. */
+class Node {
+public:
+  using Ptr = std::shared_ptr<Node>;
+  struct Edge {
+    std::string from;
+    std::string port = "frame";
+    int lossy = -1;          // -1: lossy when the source is a pipe
+    std::string pixelFormat; // empty: the source's declared format
+    std::string dtype;
+    std::string schema; // non-empty: an analysis edge
+  };
+
+  virtual ~Node() = default;
+
+  const std::string id;
+  const std::string kind;
+  const std::vector<Edge> inputs;
+  const Pipe::Publisher::Ptr output; // null for a kind without one
+
+  /** Runs on the 0↔1 transitions of the output's consumers. */
+  virtual void gate(bool) {}
+  /** After this returns no thread of the node touches its inputs or output. */
+  virtual void detach() { gate(false); }
+  /** New params in full; only a `live` kind is asked. A throw changes nothing. */
+  virtual void setParams(const Value &) {}
+  virtual std::optional<Meter::Snapshot> probe() const { return std::nullopt; }
+  virtual Status status() { return {}; }
+  /** A native IN port another node links to, e.g. "exposures". */
+  virtual std::shared_ptr<PortPipe::InPort> inPort(const std::string &) { return nullptr; }
+
+protected:
+  /** `edges` default to the build's inputs on the kind's ports. */
+  explicit Node(const Build &a, std::vector<Edge> edges = {});
+};
+
+/** What a kind builds a node from; every input is running or built. */
+struct Build {
+  std::string id;
+  const Kind &kind;
+  const Value &params;
+  std::vector<Node::Ptr> inputs;
+  Pipe::Publisher::Ptr output;
+
+  const Pipe::PipeSpec &spec() const { return output->spec(); }
+  uint32_t maxWidth() const { return spec().maxWidth; }
+  uint32_t maxHeight() const { return spec().maxHeight; }
+};
+
+struct Param {
+  std::string name;
+  std::string type; // as TypeScript writes it
+  bool optional = false;
+};
+
+/** A node kind: `static const Graph::Kind::Add kind{{...}}` in the kind's own
+ *  file is all it takes to add one. */
+struct Kind {
+  std::string name;
+  std::vector<std::string> ports; // one per input, in order
+  std::vector<Param> params;
+  bool live = false;   // takes new params while it runs
+  bool output = true;  // publishes frames
+  bool test = false;   // for tests: left out of the generated types
+  std::function<Node::Ptr(const Build &)> make;
+
+  struct Add {
+    explicit Add(Kind kind);
+  };
+  static const std::map<std::string, Kind> &all();
+};
+
+/** The shared-memory ring other processes and JS workers read a node by. */
+struct Expose {
+  uint32_t ringDepth = ShmRing::SLOT_COUNT;
+  bool operator==(const Expose &) const = default;
+};
+
+struct NodeSpec {
+  std::string kind;
+  std::vector<std::string> inputs;
+  Value params;
+  std::optional<Pipe::PipeSpec> output; // `id` and `ringDepth` are ignored
+  std::optional<Expose> expose;
+  bool operator==(const NodeSpec &) const = default;
+};
+
+/** Keeps a node producing at up to `maxHz` for a reader outside the graph. */
+struct Hold {
+  std::string pipe;
+  double maxHz = Pipe::NO_RING;
+  std::string by; // the service that reads, or empty
+  std::string port;
+  auto operator<=>(const Hold &) const = default;
+};
+
+/** Something that runs outside the graph and is drawn with it. */
+struct Service {
+  std::string kind;
+  std::string transport = "native";
+  std::vector<Node::Edge> inputs;
+  std::optional<Node::Edge> output; // the type it emits; `from` is unused
+};
+
+struct Description {
+  std::map<std::string, NodeSpec> nodes;
+  std::vector<Hold> holds;
+  std::map<std::string, Service> services;
+  std::map<std::string, std::string> labels; // display names of nodes
+};
+
+struct Applied {
+  uint32_t epoch = 0;
+  std::string shmName; // empty without `expose`
+};
+
+struct Row {
+  std::string id, kind, transport;
+  std::vector<std::string> owners;
+  std::vector<Node::Edge> inputs;
+  std::vector<Hold> holds; // readers of this node
+  Pipe::Publisher::Ptr output;
+  std::string label;
+  std::optional<Node::Edge> emits;
+  std::optional<Meter::Snapshot> stats;
+  Status status;
+};
+
+class Engine {
+public:
+  static Engine &instance();
+
+  /** Makes `owner`'s part of the graph equal `description`, or throws and
+   *  changes nothing. An empty description is teardown and never throws.
+   *  Returns the owner's nodes. */
+  std::map<std::string, Applied> apply(const std::string &owner, Description description);
+  std::vector<Row> report() const;
+  std::vector<std::string> owners() const;
+  Node::Ptr find(const std::string &id) const;
+
+private:
+  struct Live {
+    NodeSpec spec;
+    Node::Ptr node;
+  };
+  struct Plan;
+
+  Plan plan(const std::string &owner, const Description &next) const;
+  void build(Plan &plan);
+  void commit(const std::string &owner, Description next, Plan &plan);
+
+  mutable std::mutex applying_; // one apply or report at a time
+  mutable std::mutex mutex_;    // `live_`, for `find` on any thread
+  std::map<std::string, Live> live_;
+  std::vector<std::string> order_; // producers first
+  std::map<std::string, Description> owners_;
+};
+
+} // namespace Graph

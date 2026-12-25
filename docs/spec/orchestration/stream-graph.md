@@ -1,11 +1,73 @@
 # The typed stream node graph
 
-> Source of truth: `app/lib/orchestrator/graph-contract.ts` (types + `nodeId`),
-> `app/orchestrator/graph-topology.ts` (served snapshot),
-> `app/lib/orchestrator/pipe-contract.ts` + `pipe-consumer.ts` + `shm-client.ts`
-> (consumption), `app/orchestrator/pipe-session.ts` (broker + compose),
-> `core` Pipe / ConverterStream / UndistortStream / Tracker,
-> `app/orchestrator/vision-worker*.ts`.
+> Source of truth: `core/lib/Graph` (the engine), `core/src/Graph.cpp` (its one
+> N-API file), `core/dist/Graph/index.d.ts` (the description's types),
+> `app/orchestrator/graph.ts` (sessions' entry), `app/orchestrator/pipe-session.ts`
+> (discovery), `app/lib/orchestrator/graph-contract.ts` (`nodeId`, the drawn topology).
+
+## The declared graph {#description}
+
+A session does not build and tear down producers. It applies a **description**, plain
+data that names the nodes it needs, and the engine makes the running graph equal the
+sum of all descriptions.
+
+```ts
+Graph.apply("manual-control", {
+  nodes: {
+    [warped]: { kind: "undistort", inputs: [convert], params: { homography: true }, output, expose: {} },
+  },
+  holds: [{ pipe: warped, maxHz: 60, by: "win/manual-control/display", port: "L" }],
+  services: { "win/manual-control/display": { kind: "display", transport: "worker" } },
+  labels: { "camera/24155467": "R" },
+});
+```
+
+- **Reconcile.** Same id, kind, inputs, `output` and `expose`: the params are patched
+  live; anything else replaces the node and what depends on it.
+- **All or nothing.** A description that names an unknown kind, input, port or param,
+  makes a cycle, or whose build fails throws and changes nothing.
+- **Ownership.** A node lives while an owner names it, or a live node or hold reads it.
+  Two owners may name one node with the same spec; a different spec throws.
+- **Teardown.** Applying `{}` ends an owner; the engine retires holds, then consumers,
+  then producers. No session orders disposers. When the JS environment ends, every
+  owner ends.
+- **Replacement.** New nodes start before the old ones stop, and a replaced pipe gets a
+  new epoch, so readers reconnect.
+- **Expose.** A node has a shared-memory ring only with `expose`; without it, only
+  nodes and recorders in this process can read it.
+- **Holds.** A hold keeps a pipe producing for a reader outside the graph. `maxHz` is
+  the rate its ring is written at; 0 is for a reader that taps the frames in process.
+  `by` and `port` draw it as that service's input. The rates a pipe's readers state
+  bound the [demand](./core-streams.md#demand) on its producers.
+- **Services and labels** are only drawn: workers, controllers, recorders and trackers
+  that run outside the engine, and the display names of nodes.
+- **Params** are stated in full: a field left out has its default.
+
+`Graph.apply` returns `{ id: { epoch, shmName? } }` of the owner's nodes and of the
+pipes it holds. `Graph.report()` returns the live graph with its meters, for a slow
+poll; after an owner ends it equals what it was before.
+
+`app/orchestrator/graph.ts` is the only caller. `ownGraph(scope, owner)` ends the owner
+when the activation drains; `releaseNodes()` ends the nodes of every owner before the
+camera registry closes all cameras. In vitest an in-memory graph with the same rules
+stands in, so a session's test asserts what it declared and needs no brick fakes.
+
+### Node kinds {#kinds}
+
+A kind is one C++ file: its name, ports, params with their types, whether its params
+patch live, and how to build it, in one `Graph::Kind::Add`. `core/scripts/code-gen.cjs`
+writes `core/dist/Graph/kinds.d.ts` from the registered kinds, so a description is
+type-checked against the C++. The engine has no N-API and no list of kinds; its tests
+(`test/stream-graph.cpp`, `test/stream-lifetime.cpp`) run under ctest without Node.
+
+A `camera` node hands an open `Camera` to its readers and has no output of its own; the
+[registry](./orchestrator-runtime.md) still opens and closes cameras.
+
+### Wrappers {#wrappers}
+
+The `create*Pipe` helpers ([pipes](./pipes.md)) serve sessions that do not yet declare
+their graph. Each brick they attach is one owner, named by its pipe id, with one node
+(`graph-seams.ts`). `registerGraphWiring` does the same for what they draw.
 
 ## 1. Model
 
@@ -83,6 +145,8 @@ never per-frame allocation.
 
 ## 3. Bricks
 
+Each brick is a [node kind](#kinds).
+
 | Brick | Impl | Output |
 |---|---|---|
 | camera source | Arv stream thread (`core`) | raw frames (native) |
@@ -120,40 +184,18 @@ receive segment names.
 - **Workers:** vision workers SHM-read pipes directly (reader addon path
   passed by the host) — read-only; the broker/gate stays orchestrator-side.
 
-## 5. Composition
+## 5. Discovery
 
-The renderer **composes** its window's graph at runtime: the `pipes` session
-exposes `compose`/`decompose` commands that validate a `NodeSpec` request
-(typed inputs against each brick's declared I/O), materialize the brick, and
-wire it under `win/<windowId>/...` (the channel's windowId — spoof-proof,
-`processes.md` §3). Window close auto-tears the namespace via
-`hub.onWindowClosed`. Multi-fovea is the flagship: per-target fovea nodes +
-KCF spawn/cancel mid-flight as targets come and go.
-
-The command surface (`pipe-contract.ts`): `compose({id, kind, inputs,
-params?}) → NodeAdvert` and `decompose(id)`, with two id-rooted modes
-(`pipe-session.ts`):
-
-- **`win/<windowId>/...`** — validated against the CALLER's channel identity
-  (spoof-proof: composing outside your own `win/` namespace is rejected);
-  owned by that window; decompose/window-close tears it down.
-- **`camera/...`** — REFCOUNT semantics: compose = ensure-materialized + ref
-  (N windows share one brick), decompose = unref, refs→0 = teardown through
-  the kind's registered `NodeMaterializer`. Kinds without a materializer
-  (convert/undistort, already advertised by the session) are ref-only.
-
-Materializers (`PipeSessionDeps.materializers`, one per brick kind) own
-create/teardown of the native resources; every (re)materialization bumps the
-node's epoch so consumers reconnect. The broker, materializers, and window
-hooks are injected — vitest drives the whole surface core-free.
+The `pipes` session publishes every pipe that has a ring, with its epoch, after each
+applied description, and connects renderers to them by channel
+([broker](./pipes.md#pipe-session)). Renderers cannot declare nodes.
 
 ## 6. Observability
 
-`graphTopology()` (orchestrator, `graph-topology.ts`) folds the live node
-set + edges + per-node meter badges into `PerfSnapshot.graph` on the same
+`graph-topology.ts` folds `Graph.report()` and the meters of JS services into `PerfSnapshot.graph` on the same
 1 Hz profiler poll — exact `bytesPerSec` from bytesTotal deltas per
-(id, epoch), aggregate consumer sinks (`<pipeId>/consumers`), and session
-wirings. Meters are keyed by node id where pipe-backed (`metering.md`). The
+(id, epoch), and one sink per pipe for readers the graph does not name
+(`<pipeId>/consumers`). Meters are keyed by node id where pipe-backed (`metering.md`). The
 profiler's graph panel renders it with layout keyed on (id, epoch) membership
 — stats refreshes never move nodes; composition churn re-layouts
 (`app/src/profiler/GraphPanel.vue`). A renderer-side derivation

@@ -49,8 +49,7 @@ among live windows:
 - Main tags each orchestrator channel with the sender's id at the connect
   handshake (authoritative — `processes.md` §3) → `hub.windowIdOf(ch)`.
 - On BrowserWindow destroy main sends `window:closed` → `hub.onWindowClosed`
-  hooks tear down the window's composed graph namespace
-  (`stream-graph.md` §5). A reload does NOT fire this — the id lives on.
+  hooks release what the window held. A reload does NOT fire this — the id lives on.
 
 ## 4. State-in-URL
 

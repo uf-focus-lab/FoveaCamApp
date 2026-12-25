@@ -3,43 +3,21 @@
 Behavioral contracts for the orchestrator's node-graph reporting and metering.
 Source pointers are per section; the code carries only load-bearing invariants inline.
 
-## graphTopology fold {#graph-topology}
+## Topology fold {#graph-topology}
 
 Source: `app/orchestrator/graph-topology.ts`
 
-The universal node-reporting fold assembles the live stream-node graph the profiler
-renders, served inside `system.perfSnapshot` (the existing 1 Hz poll).
+The profiler's graph is [`Graph.report()`](./stream-graph.md#description), served in
+`system.perfSnapshot` on its 1 Hz poll. The fold adds only what the engine cannot know:
 
-One shape, every node type: nodes self-report as `NodeReport` (contract in
-`@lib/orchestrator/graph-contract`) and `buildTopologyFromReports` is a mechanical
-fold — nodes = reports (stats folded by id from the workloads map when a report carries
-none), edges = flatten(report.inputs). A node missing from the graph means it isn't
-reporting, never that derivation guessed wrong.
+- the meter of a service that runs in JS, by node id from the workloads map;
+- bytes per second, from the byte counters of successive reports of one epoch;
+- one `<pipeId>/consumers` sink for the readers no hold names, which are views in other
+  processes;
+- `roles`, from the labels of `camera/<serial>` nodes.
 
-### Migration adapters
-
-Today only part of the pipeline self-reports, so two adapters synthesize reports from
-the legacy surfaces:
-
-- `pipeListToReports` wraps `Pipe.list()` rows — reproduces the camera-root
-  synthesis (implicit `camera/<serial>` node + the physical camera→brick input; the
-  convert/undistort/fovea bricks all tap the raw camera stream inside their fused
-  native pipelines, so a fovea does NOT read the undistort pipe even though its id
-  nests under /undistort/). Removed once the native `Topology.report()` NAPI lands.
-- `wiringToReports` wraps the `registerGraphWiring` stage-1 shim (sessions register
-  fixed compositions on activate, dispose on drain) — edges move into the target
-  node's `inputs`, legacy `statsKey` folding preserved. Dies when sessions/workers
-  post `NodeReport`s directly.
-
-`buildTopology(deps)` keeps a stable signature/behavior as a thin composition:
-adapters → (optional) real reports from `deps.reports` (merged AFTER the adapters — a
-real report REPLACES an adapter-synthesized node of the same id) →
-`buildTopologyFromReports`. `system.ts` needs no changes.
-
-### Defensive read
-
-A malformed report / probe row degrades to a partial node, never throws — one bad row
-must not blank the graph or break snapshot export.
+An input from a pipe is latest-wins unless it says `lossy: false`. A latest-wins edge
+shows its drop rate, a lossless one its queue's high-water mark.
 
 ## Workload metering {#metering}
 

@@ -5,8 +5,8 @@ brick nodes. Source pointers are per section; the code carries only load-bearing
 invariants inline.
 
 Common invariants across brick nodes:
-- Seam-injected: brick nodes never import native core. `index.ts` wires the real
-  `Aravis.attach*`/`detach*`/param setters; vitest drives fakes and never loads the addon.
+- Seam-injected: the wrappers never import native core. `graph-seams.ts` turns each into
+  a [declared node](./stream-graph.md#wrappers); vitest drives fakes.
 - Consumer gate: a chained brick runs only while someone reads its output pipe
   (refcount on `connectPipe`).
 - Variable-size slot sizing: variable-size outputs (slice/scale) over-provision the ring slot.
@@ -15,20 +15,11 @@ Common invariants across brick nodes:
 
 Source: `app/orchestrator/pipe-session.ts`
 
-Advertises typed SHM pipes, brokers the one-time `connectPipe`/`disconnectPipe`
-handshake to the native `core.Pipe` publisher (refcount consumers), and
-materializes/tears down composed nodes on renderer demand. Nothing per-frame passes
-through here.
-
-Compose is two-mode:
-- `camera/`-rooted ids: refcount semantics — compose = ensure-materialized + ref
-  (idempotent across windows; two windows composing the same fovea share one brick);
-  decompose = unref; refs→0 = teardown via the brick's materializer (fovea:
-  detach+drop; convert/undistort have no materializer — pre-advertised, refs are
-  bookkeeping and the consumer gate parks them naturally).
-- `win/<windowId>/`-rooted ids: window-owned, exclusive — the id must sit under the
-  caller's authoritative windowId (`hub.windowIdOf(channel)`; a renderer cannot
-  spoof it) and is torn down with the window.
+Publishes the pipes that have a ring and brokers the one-time `connectPipe`/
+`disconnectPipe` handshake to `core.Pipe`, which counts consumers. After every applied
+description `sync()` compares the native list with the published one: a new epoch
+replaces the advert and forgets the connections to the old one. Nothing per-frame
+passes through here.
 
 `connectPipe` takes the `maxHz` the consumer can use and `disconnectPipe` releases
 it. **`usePipeFrame` gets every frame; `usePipeView` states the display's rate and is
@@ -38,9 +29,7 @@ over 12 animation frames every 5 s while a view is open, at least 60 Hz, and a v
 moves its connection to a new rate. A hidden window cannot tell and says 120 Hz. See
 [demand](./core-streams.md#demand).
 
-Window close (`hub.onWindowClosed` — fires on DESTROY, not reload) auto-unrefs
-everything that window composed and tears down its win/ nodes. The broker +
-materializers + window hooks are injected.
+A channel that closes (reload, crash, window close) releases every connection it held.
 
 ## Undistort pipe {#undistort-pipe}
 
@@ -204,7 +193,7 @@ center view IS the demand.
 
 Source: `app/orchestrator/compress-pipe.ts`
 
-A core-free wrapper over `Aravis.attachCompressPipe`: the native thread taps an
+A core-free wrapper over the `compress` node: the native thread taps an
 already-advertised source brick (raw12p / raw / convert / …) and republishes each frame as
 an INDEPENDENT zlib blob (per-frame, so the container stays seekable) into a sibling output
 pipe advertised here. The output advert carries the source format with the `/zlib` suffix

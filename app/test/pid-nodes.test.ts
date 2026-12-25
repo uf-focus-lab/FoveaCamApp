@@ -14,10 +14,7 @@ import {
   isOverrideHeld,
   outputOf,
 } from "@orchestrator/pid-node";
-import {
-  buildTopology,
-  resetTopologyStateForTest,
-} from "@orchestrator/graph-topology";
+import { graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
 import { pidOverrideState } from "@lib/orchestrator/pid-override-contract";
 
 // --- PID.setParams -----------------------------------------------------------
@@ -121,7 +118,6 @@ function makeNode(seed?: (v: Volts) => void) {
   const node = createPidNode<Volts>({
     id: "win/pid-test/pid",
     kind: "pid",
-    owner: "win/pid-test",
     inputs: [{ from: "win/pid-test/scope", port: "in" }],
     outputs: [{ to: "controller/dev/tty", port: "cmd" }],
     controllers: { pan, verge },
@@ -131,7 +127,7 @@ function makeNode(seed?: (v: Volts) => void) {
 }
 
 describe("createPidNode — override slot", () => {
-  beforeEach(resetTopologyStateForTest);
+  beforeEach(() => setGraph(memoryGraph()));
 
   it("runs the control fn and returns its result when NOT engaged", () => {
     const { node } = makeNode();
@@ -213,57 +209,17 @@ describe("createPidNode — override slot", () => {
 // --- graph wiring / report shape ---------------------------------------------
 
 describe("createPidNode — graph wiring registration", () => {
-  beforeEach(resetTopologyStateForTest);
+  beforeEach(() => setGraph(memoryGraph()));
 
-  it("report() carries the node identity + INCOMING edges only", () => {
+  it("draws the pid node and its scope → pid → controller edges until disposed", () => {
     const { node } = makeNode();
-    const report = node.report();
-    expect(report).toMatchObject({
-      id: "win/pid-test/pid",
-      kind: "pid",
-      transport: "native",
-      owner: "win/pid-test",
-      output: { kind: "analysis", schema: "pid" },
-    });
-    // Only the scope→pid input; the pid→controller edge is the controller's
-    // input (edge ownership by the consumer).
-    expect(report.inputs).toEqual([
-      {
-        from: "win/pid-test/scope",
-        port: "in",
-        type: { kind: "analysis", schema: "pid" },
-      },
+    const type = { kind: "analysis", schema: "pid" };
+    expect(graphReport()).toMatchObject([
+      { id: "win/pid-test/pid", kind: "pid", transport: "native", output: type, inputs: [{ from: "win/pid-test/scope", port: "in", type }] },
+      { id: "controller/dev/tty", inputs: [{ from: "win/pid-test/pid", port: "cmd", type }] },
     ]);
     node.dispose();
-  });
-
-  it("registers the pid node + scope→pid and pid→controller edges in the topology", () => {
-    const { node } = makeNode();
-    const topo = buildTopology({
-      listPipes: () => [],
-      workloads: () => ({}),
-      now: () => 0,
-    });
-    const pid = topo.nodes.find((n) => n.id === "win/pid-test/pid");
-    expect(pid).toMatchObject({ kind: "pid", owner: "win/pid-test", transport: "native" });
-    expect(topo.edges).toContainEqual(
-      expect.objectContaining({ from: "win/pid-test/scope", to: "win/pid-test/pid", port: "in" }),
-    );
-    expect(topo.edges).toContainEqual(
-      expect.objectContaining({ from: "win/pid-test/pid", to: "controller/dev/tty", port: "cmd" }),
-    );
-    node.dispose();
-  });
-
-  it("dispose() retires the wiring — the node disappears from the topology", () => {
-    const { node } = makeNode();
-    node.dispose();
-    const topo = buildTopology({
-      listPipes: () => [],
-      workloads: () => ({}),
-      now: () => 0,
-    });
-    expect(topo.nodes.find((n) => n.id === "win/pid-test/pid")).toBeUndefined();
+    expect(graphReport()).toEqual([]);
   });
 });
 
@@ -276,7 +232,6 @@ describe("pid-override contract fragment", () => {
 
   it("applyPidOverride maps {value} → engage and returns the mirrored state", () => {
     const { node } = makeNode();
-    resetTopologyStateForTest();
     const state = applyPidOverride(node.override, { value: { l: 2, r: 3 } });
     expect(node.override.engaged).toBe(true);
     expect(state).toEqual({ engaged: true, value: { l: 2, r: 3 } });
@@ -286,7 +241,6 @@ describe("pid-override contract fragment", () => {
   it("applyPidOverride maps {release:true} → release and returns released state", () => {
     const seed = vi.fn<[Volts], void>();
     const { node } = makeNode(seed);
-    resetTopologyStateForTest();
     node.override.engage({ l: 5, r: 6 });
     const state = applyPidOverride(node.override, { release: true });
     expect(seed).toHaveBeenCalledWith({ l: 5, r: 6 });

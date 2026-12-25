@@ -7,6 +7,7 @@
 // Calibrate-distortion uses the latest homography for each frame. Verify
 // byte parity with its former worker, including fractional border samples
 // and pixels left blank after a second fit reuses the brick's output buffer.
+import { attachBrick, detachBrick, createSource, releaseSource, advertise, drop, close } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
@@ -34,13 +35,13 @@ const translate = (x: number, y: number) => Object.assign(
   new Float64Array([1, 0, x, 0, 1, y, 0, 0, 1]),
   { shape: [3, 3] as [number, number], channels: 1 },
 );
-assert.equal(Testing.createSource(source), true);
+assert.equal(createSource(source), true);
 try {
-  const epoch = Pipe.advertise({
+  const epoch = advertise({
     id, width, height, channels, pixelFormat: "RGBA8", dtype: "U8",
     stride: width * channels, bytesPerFrame: image.byteLength, ringDepth: 4,
   });
-  assert.equal(Aravis.attachBrick("undistort", id, {
+  assert.equal(attachBrick("undistort", id, {
     inputs: [source], params: { homography: true, ringCapacity: 2, transparentBorder: true },
   }), true);
   const handle = reader.open(Pipe.connect(id).shmName);
@@ -70,7 +71,7 @@ try {
     Pipe.disconnect(id, epoch);
   }
 } finally {
-  Aravis.detachBrick(id);
-  Pipe.drop(id);
-  Testing.releaseSource(source);
+  detachBrick(id);
+  drop(id);
+  releaseSource(source);
 }

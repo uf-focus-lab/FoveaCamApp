@@ -1,6 +1,8 @@
 # core SHM producer/publisher pipe
 
-Behavior spec for `core/include/Pipe.h` + `core/src/Pipe.cpp` (`namespace Pipe`).
+Behavior spec for `core/include/Pipe.h` + `core/lib/Graph/Pipe.cpp` (`namespace Pipe`);
+`core/src/Pipe.cpp` is its N-API. Producers publish as
+[graph nodes](./stream-graph.md#description).
 Invariant: SHM rings are IPC / JS-worker boundaries ONLY; brick→brick handoffs
 never read the ring. The code carries `// spec:` pointers to the anchors below.
 
@@ -114,7 +116,7 @@ the per-channel connect ledger is keyed by `pipeId#epoch` and holds each connect
 ## test source {#test-source}
 
 `Aravis.attachTestSource(pipeId, image, fps)` / `detachTestSource(pipeId)` register a
-static RGBA8 or Mono8 image as a paced source that `attachFoveaPipe` accepts as a slice
+static RGBA8 or Mono8 image as a paced source that a `fovea` node accepts as a slice
 source. Core tests use it to feed chained bricks with exact pixels.
 
 `bytesTotal()` is the total ACTIVE bytes ring-written since advertise — one

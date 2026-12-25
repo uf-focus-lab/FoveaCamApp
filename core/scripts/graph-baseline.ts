@@ -16,12 +16,13 @@
 // as the app connects them), 60 Hz recordings, the duration of each teardown step,
 // and an activate/idle soak.
 
+import { attachBrick, detachBrick, drop, advertise } from "../test/support/bricks.ts";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { cpus, loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
-import { Aravis, Pipe, Recorder, Testing, Topology, Tracker, cleanup, steadyNowNs } from "core";
-import type { BrickOptions } from "core/Aravis";
+import { Aravis, Pipe, Recorder, Testing, Graph, Tracker, cleanup, steadyNowNs } from "core";
+import type { Description } from "core/Graph";
 import type { ProbeSnapshot } from "core/Pipe";
 import type { Mat } from "core/Vision";
 import { recording } from "../test/support/recording.ts";
@@ -59,78 +60,71 @@ const rawChannels = probe.raw.channels ?? 1, rawBytes = probe.raw.BYTES_PER_ELEM
 probe.release?.();
 
 type Step = { name: string; ms: number };
-type Graph = { stop(): Step[] };
+type Running = { stop(): Step[] };
+
+const frames = (format: string, width: number, height: number, channels: number, dtype = "U8") => {
+  const bytes = dtype === "F32" ? 4 : dtype === "U16" ? 2 : 1;
+  return { pixelFormat: format, dtype, width, height, channels, stride: width * channels * bytes, bytesPerFrame: width * height * channels * bytes };
+};
 
 /** Every pipe a consumer holds open in the app: views, match workers, capture. The
  *  views read at `viewHz`; with one, raw and zlib are held as a recorder holds them. */
-function activate(viewHz?: number): Graph {
-  const recorderHz = viewHz && 0;
-  const retirers: { step: string; run: () => void }[] = [];
-  const advertise = (id: string, width: number, height: number, pixelFormat: string, channels: number, elementBytes = 1, dtype = "U8") =>
-    Pipe.advertise({ id, width, height, channels, pixelFormat, dtype, stride: width * channels * elementBytes,
-      bytesPerFrame: width * height * channels * elementBytes, ringDepth: 4 });
-  const brick = <K extends keyof BrickOptions>(step: string, kind: K, id: string, options: BrickOptions[K],
-    { width = W, height = H, format = "RGBA8", channels = 4, elementBytes = 1, dtype = "U8", viewed = true, hz = undefined as number | undefined } = {}) => {
-    advertise(id, width, height, format, channels, elementBytes, dtype);
-    Aravis.attachBrick(kind, id, options);
-    if (viewed) Pipe.connect(id, hz);
-    retirers.push({ step, run: () => { Aravis.detachBrick(id); Pipe.drop(id); } });
-    return id;
+function activate(viewHz = Infinity): Running {
+  const rgba = frames("RGBA8", W, H, 4);
+  const expose = { ringDepth: 4 };
+  const strip = { x: 0, y: 360, width: W, height: 360 }, tile = { x: 480, y: 360, width: 480, height: 360 };
+  const raw = frames("Mono8", camW, camH, rawChannels, rawBytes > 1 ? "U16" : "U8");
+  const nodes = {
+    "camera/C/convert": { kind: "test-source", params: { image, fps: WIDE_FPS, hostClock: true } },
+    "camera/L/convert": { kind: "test-source", params: { image, fps: FOVEA_FPS, hostClock: true } },
+    "camera/R/convert": { kind: "test-source", params: { image, fps: FOVEA_FPS, hostClock: true } },
+    "camera/C/undistort": { kind: "undistort", inputs: ["camera/C/convert"], params: { cal: calibration }, output: rgba },
+    "camera/L/undistort": { kind: "undistort", inputs: ["camera/L/convert"], params: { homography: true }, output: rgba, expose },
+    "camera/R/undistort": { kind: "undistort", inputs: ["camera/R/convert"], params: { homography: true }, output: rgba, expose },
+    "camera/C/undistort/slice/scope-strip": { kind: "fovea", inputs: ["camera/C/undistort"], params: { rect: strip }, output: rgba },
+    "camera/C/undistort/slice/scope-tile": { kind: "fovea", inputs: ["camera/C/undistort"], params: { rect: tile }, output: rgba, expose },
+    "camera/C/undistort/slice/scope-strip/scale/match": { kind: "scale", inputs: ["camera/C/undistort/slice/scope-strip"], params: { ratio: 0.5 }, output: rgba, expose },
+    "camera/L/convert/scale/scope-needle": { kind: "scale", inputs: ["camera/L/convert"], params: { dsize: { width: 240, height: 180 } }, output: frames("RGBA8", 240, 180, 4), expose },
+    "camera/R/convert/scale/scope-needle": { kind: "scale", inputs: ["camera/R/convert"], params: { dsize: { width: 240, height: 180 } }, output: frames("RGBA8", 240, 180, 4), expose },
+    "stereo/scope": { kind: "stereo", inputs: ["camera/L/undistort", "camera/R/undistort"], params: { minDisparity: -256, numDisparities: 512 }, output: frames("Disparity32F", W, H, 1, "F32") },
+    "stereo/scope/heatmap/view": { kind: "heatmap", inputs: ["stereo/scope"], params: { min: -256, max: 255 }, output: rgba, expose },
+    "camera/fake": { kind: "camera", params: { device: camera } },
+    "camera/fake/convert": { kind: "convert", inputs: ["camera/fake"], output: frames("RGBA8", camW, camH, 4), expose },
+    "camera/fake/raw": { kind: "raw", inputs: ["camera/fake"], output: raw, expose },
+    "camera/fake/raw/zlib": { kind: "compress", inputs: ["camera/fake/raw"], output: { ...raw, pixelFormat: "Mono8/zlib" }, expose },
   };
-  const source = (id: string, fps: number) => {
-    Testing.createSource(id, image, fps, true);
-    retirers.push({ step: "sources", run: () => void Testing.releaseSource(id) });
-    return id;
-  };
-
-  const convert = { C: source("camera/C/convert", WIDE_FPS), L: source("camera/L/convert", FOVEA_FPS), R: source("camera/R/convert", FOVEA_FPS) };
-  const wide = brick("undistort", "undistort", "camera/C/undistort", { inputs: [convert.C], params: { cal: calibration } }, { viewed: false });
-  const warped = (["L", "R"] as const).map((eye) =>
-    brick("undistort", "undistort", `camera/${eye}/undistort`, { inputs: [convert[eye]], params: { homography: true } }, { hz: viewHz }));
+  const recorded = Number.isFinite(viewHz) ? 0 : Infinity;
+  const holds = [
+    ...["camera/L/undistort", "camera/R/undistort", "camera/C/undistort/slice/scope-tile", "stereo/scope/heatmap/view", "camera/fake/convert"]
+      .map((pipe) => ({ pipe, maxHz: viewHz })),
+    ...["camera/C/undistort/slice/scope-strip/scale/match", "camera/L/convert/scale/scope-needle", "camera/R/convert/scale/scope-needle"]
+      .map((pipe) => ({ pipe, maxHz: Infinity })),
+    ...["camera/fake/raw", "camera/fake/raw/zlib"].map((pipe) => ({ pipe, maxHz: recorded })),
+  ];
+  Graph.apply("baseline", { nodes, holds } as unknown as Description);
   const tilt = new Float64Array([1.01, 0.01, -6, -0.01, 0.99, 4, 1e-6, 0, 1]);
-  for (const id of warped) Aravis.pushHomography(id, steadyNowNs(), tilt);
+  for (const eye of ["L", "R"]) Aravis.pushHomography(`camera/${eye}/undistort`, steadyNowNs(), tilt);
 
-  const stripRect = { x: 0, y: 360, width: W, height: 360 };
-  const strip = brick("slices", "fovea", "camera/C/undistort/slice/scope-strip", { inputs: [wide], params: { rect: stripRect } }, { viewed: false });
-  brick("slices", "fovea", "camera/C/undistort/slice/scope-tile", { inputs: [wide], params: { rect: { x: 480, y: 360, width: 480, height: 360 } } }, { hz: viewHz });
-
-  brick("scales", "scale", "camera/C/undistort/slice/scope-strip/scale/match", { inputs: [strip], params: { ratio: 0.5 } }, { width: W, height: H });
-  for (const eye of ["L", "R"] as const)
-    brick("scales", "scale", `camera/${eye}/convert/scale/scope-needle`, { inputs: [convert[eye]], params: { dsize: { width: 240, height: 180 } } }, { width: 240, height: 180 });
-
-  const stereo = brick("stereo", "stereo", "stereo/scope", { inputs: [warped[0]!, warped[1]!], params: { minDisparity: -256, numDisparities: 512 } },
-    { format: "Disparity32F", channels: 1, elementBytes: 4, dtype: "F32", viewed: false });
-  brick("stereo", "heatmap", "stereo/scope/heatmap/view", { inputs: [stereo], params: { min: -256, max: 255 } }, { hz: viewHz });
-
-  const tracker = Tracker.createChainedHybridTracker(wide, "camera/C/undistort/kcf");
+  const tracker = Tracker.createChainedHybridTracker("camera/C/undistort", "camera/C/undistort/kcf");
   tracker.arm({ x: 640, y: 460, width: 160, height: 160 });
   const results = tracker[Symbol.asyncIterator]();
   void (async () => { while (!(await results.next()).done); })().catch(() => {});
-  retirers.push({ step: "tracker", run: () => tracker.release() });
-
-  brick("camera", "convert", "camera/fake/convert", { camera: camera! }, { width: camW, height: camH, hz: viewHz });
-  const rawFormat = { width: camW, height: camH, format: "Mono8", channels: rawChannels, elementBytes: rawBytes, dtype: rawBytes > 1 ? "U16" : "U8", hz: recorderHz };
-  const raw = brick("camera", "raw", "camera/fake/raw", { camera: camera! }, rawFormat);
-  brick("camera", "compress", "camera/fake/raw/zlib", { inputs: [raw] }, rawFormat);
 
   return {
-    stop() {
-      const steps = new Map<string, number>();
-      for (const { step, run } of retirers.reverse()) {
-        const start = performance.now();
-        run();
-        steps.set(step, (steps.get(step) ?? 0) + performance.now() - start);
-      }
-      return [...steps].map(([name, ms]) => ({ name, ms }));
-    },
+    stop: () => [
+      { name: "tracker", run: () => tracker.release() },
+      { name: "graph", run: () => void Graph.apply("baseline", {}) },
+    ].map(({ name, run }) => {
+      const start = performance.now();
+      run();
+      return { name, ms: performance.now() - start };
+    }),
   };
 }
 
-const SOURCES = ["camera/C/convert", "camera/L/convert", "camera/R/convert"];
-const producers = () => new Map<string, ProbeSnapshot>([
-  ...SOURCES.map((id) => [id, Testing.sourceStats(id)!] as const),
-  ...Topology.report().flatMap((row) => (row.kind !== "pipe" && row.stats ? [[row.id, row.stats] as const] : [])),
-]);
+const producers = () => new Map<string, ProbeSnapshot>(
+  Graph.report().flatMap((row) => (row.kind !== "pipe" && row.stats ? [[row.id, row.stats] as const] : [])),
+);
 const table = (head: string[], rows: (string | number)[][]) => {
   console.log(`| ${head.join(" | ")} |\n|${head.map((_, i) => (i ? "--:" : "---")).join("|")}|`);
   for (const row of rows) console.log(`| ${row.join(" | ")} |`);
@@ -173,10 +167,11 @@ const sharedMemory = () => {
   }
 };
 const resources = () => ({ threads: Testing.threadNames().length, files: openFiles(), shm: sharedMemory(),
-  pipes: Pipe.list().length, rssMb: Math.round(process.memoryUsage().rss / 1e6) });
+  report: Graph.report().map((row) => row.id).sort().join(), rssMb: Math.round(process.memoryUsage().rss / 1e6) });
 
 console.log(`Machine: ${cpus()[0]?.model}, ${cpus().length} cores, load ${loadavg().map((v) => v.toFixed(1)).join(" ")}; node ${process.version}; ${W}×${H} RGBA8, wide ${WIDE_FPS} fps, foveas ${FOVEA_FPS} fps, fake camera ${camW}×${camH}.\n`);
 
+const idleReport = resources().report;
 const graph = activate();
 await sleep(2000);
 const before = producers();
@@ -213,12 +208,12 @@ async function record60(streams: number, bytesPerRow: number, zlib: boolean) {
   const recorder = recording("recorder/baseline", join(dir, "run.fcap"));
   const raws = Array.from({ length: streams }, (_, i) => `camera/rec${i}/raw`);
   const recorded = raws.map((raw) => {
-    Pipe.advertise({ ...spec, id: raw, pixelFormat: "Mono8" });
-    Testing.attachRaw(raw, frame, 60);
+    advertise({ ...spec, id: raw, pixelFormat: "Mono8" });
+    attachBrick("test-raw", raw, { params: { image: frame, fps: 60 } });
     const id = zlib ? `${raw}/zlib` : raw;
     if (zlib) {
-      Pipe.advertise({ ...spec, id, pixelFormat: "Mono8/zlib", maxBytes: pixels.length + (pixels.length >> 8) + 64 });
-      Aravis.attachBrick("compress", id, { inputs: [raw] });
+      advertise({ ...spec, id, pixelFormat: "Mono8/zlib", maxBytes: pixels.length + (pixels.length >> 8) + 64 });
+      attachBrick("compress", id, { inputs: [raw] });
     }
     Recorder.addStream(recorder, raw, id, {}, false);
     Pipe.connect(id, 0);
@@ -229,7 +224,7 @@ async function record60(streams: number, bytesPerRow: number, zlib: boolean) {
   await Recorder.finalize(recorder, SECONDS);
   const counters = Recorder.stats(recorder);
   Recorder.destroy(recorder);
-  for (const id of new Set([...recorded, ...raws])) { Aravis.detachBrick(id); Pipe.drop(id); }
+  for (const id of new Set([...recorded, ...raws])) { detachBrick(id); drop(id); }
   rmSync(dir, { recursive: true, force: true });
   return raws.map((raw, i) => {
     const c = counters[raw]!, s = stats.get(recorded[i]!)!, source = stats.get(raw)!;
@@ -248,7 +243,7 @@ console.log(`### Soak: ${CYCLES} activate/idle cycles\n`);
 const rows: (string | number)[][] = [];
 const record = (cycle: number | string) => {
   const r = resources();
-  rows.push([cycle, r.threads, r.files, r.shm, r.pipes, r.rssMb]);
+  rows.push([cycle, r.threads, r.files, r.shm, r.report === idleReport ? "idle" : `${r.report.split(",").length} rows`, r.rssMb]);
 };
 record("idle before");
 const totals = new Map<string, number[]>();
@@ -269,7 +264,7 @@ const slope = (points: [number, number][]) => {
   return points.reduce((sum, [at, rss]) => sum + (at - x) * (rss - y), 0) / points.reduce((sum, [at]) => sum + (at - x) ** 2, 0);
 };
 if (settled.length > 2) console.log(`RSS slope over the last two thirds: ${(slope(settled) * 100).toFixed(2)} MB per 100 cycles\n`);
-table(["cycle", "threads", "open files", "SHM descriptors", "pipes", "RSS MB"], rows);
+table(["cycle", "threads", "open files", "SHM descriptors", "Graph.report()", "RSS MB"], rows);
 table(["teardown step", "median ms", "max ms"], [...totals].map(([name, all]) => {
   const sorted = [...all].sort((x, y) => x - y);
   return [name, sorted[sorted.length >> 1]!.toFixed(1), sorted.at(-1)!.toFixed(1)];

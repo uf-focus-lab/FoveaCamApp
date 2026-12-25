@@ -4,11 +4,11 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Native pipe workloads come from the topology reports. Non-pipe native
+// Native pipe workloads come from the graph's report. Non-pipe native
 // handles and workers can register independent workload probes.
 // spec: docs/spec/orchestration/orchestrator-runtime.md#native-probes
 
-import type { NodeReport } from "@lib/orchestrator/graph-contract.js";
+import { graphReport } from "./graph.js";
 import type { CopyStat, DispatchStat, FrameAgeStat, QueueStat, WorkloadSnapshot } from "@lib/orchestrator/stats.js";
 
 /** A native probe batch — a set of workload snapshots keyed by name, read at
@@ -85,60 +85,13 @@ function normalizeDispatch(value: unknown): DispatchStat | undefined {
   return complete ? dispatch : undefined;
 }
 
-// --- Universal node reports --------------------------------------------------
-//
-// Same seam, one level up: alongside the per-name workload probes, a source
-// can report whole `NodeReport` batches — id + kind + transport + ACTUAL input
-// connections + optional stats in the converged `WorkloadSnapshot` schema.
-// `buildTopology` merges these AFTER its compat adapters (a real report wins
-// by id over an adapter-synthesized node); the native `Topology.report()`
-// NAPI will register here, as will JS workers/sessions as they migrate off
-// `registerGraphWiring`.
-
-/** A node-report batch — the universal reporting shape, read at snapshot
- *  time. Returns `[]` when nothing is live (no stale rows). */
-export type NodeReportSource = () => NodeReport[];
-
-const reportSources = new Set<NodeReportSource>();
-
-/** Register a node-report batch; returns a disposer (call on teardown). */
-export function registerNodeReports(source: NodeReportSource): () => void {
-  reportSources.add(source);
-  return () => reportSources.delete(source);
-}
-
-/** Concatenate every registered node-report batch — fed to `buildTopology`'s
- *  `reports` dep. Same isolation contract as `nativeProbes()`: a throwing or
- *  malformed source is skipped, never breaking the snapshot; stats rows are
- *  coerced to the full `WorkloadSnapshot` schema on the way through. */
-export function nodeReports(): NodeReport[] {
-  const out: NodeReport[] = [];
-  for (const source of reportSources) {
-    try {
-      const batch = source();
-      if (!Array.isArray(batch)) continue;
-      for (const report of batch) {
-        if (!report || typeof report.id !== "string") continue;
-        out.push(
-          report.stats
-            ? { ...report, stats: normalizeProbeRow(report.stats) }
-            : report,
-        );
-      }
-    } catch {
-      // a reporting node must never break the perf snapshot
-    }
-  }
-  return out;
-}
-
-/** Merge every registered native probe batch — spliced into
+/** The graph's meters and every registered native probe batch — spliced into
  *  `perfSnapshot.workloads`. A throwing probe is skipped, never breaking the
  *  snapshot. */
 export function nativeProbes(): Record<string, WorkloadSnapshot> {
   const out: Record<string, WorkloadSnapshot> = {};
-  for (const report of nodeReports())
-    if (report.stats) out[report.id] = report.stats;
+  for (const { id, stats } of graphReport())
+    if (stats) out[id] = stats as WorkloadSnapshot;
   for (const source of sources) {
     try {
       for (const [name, row] of Object.entries(source()))

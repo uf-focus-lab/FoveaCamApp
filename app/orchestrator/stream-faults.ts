@@ -2,10 +2,9 @@
 // spec: docs/spec/orchestration/orchestrator-runtime.md#stream-faults
 
 import type { Role } from "@lib/camera-config";
-import type { NodeReport } from "@lib/orchestrator/graph-contract";
 import { streamFaultLines, type StreamFaults } from "@lib/orchestrator/stream-faults";
 import { report } from "./diagnostics.js";
-import { nodeReports } from "./native-probes.js";
+import { graphReport, type Row } from "./graph.js";
 import type { LeaseSet } from "./session-resources.js";
 
 const POLL_MS = 1000;
@@ -15,7 +14,7 @@ const ROLES = ["L", "C", "R"] as const satisfies readonly Role[];
 const deviceError = (error: string) => error.split("crashed: ").at(-1)!.split("\n")[0].trim();
 
 /** The error of each camera with a failed node reading directly from it. */
-export function streamFaults(serials: Record<Role, string>, reports: readonly NodeReport[]): StreamFaults {
+export function streamFaults(serials: Record<Role, string>, reports: readonly Row[]): StreamFaults {
   const faults: StreamFaults = {};
   for (const role of ROLES) {
     const failed = reports.find(r => r.state === "failed" && r.inputs.some(i => i.from === `camera/${serials[role]}`));
@@ -35,7 +34,7 @@ export function watchStreamFaults(
   const serials = { L: leases.L.camera.serial, C: leases.C.camera.serial, R: leases.R.camera.serial };
   let known: StreamFaults = {};
   const poll = () => {
-    const now = streamFaults(serials, nodeReports());
+    const now = streamFaults(serials, graphReport());
     const fresh = ROLES.filter(role => now[role] && !known[role]);
     if (ROLES.some(role => now[role] !== known[role])) publish(now);
     known = now;

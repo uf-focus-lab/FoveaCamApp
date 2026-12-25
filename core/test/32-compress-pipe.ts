@@ -30,12 +30,12 @@
 //      natural exit 0.
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/32-compress-pipe.ts
 
-import { brickStats } from "./support/bricks.ts";
+import { attachBrick, detachBrick, advertise, drop, close, brickStats } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { basename, dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { inflateSync } from "node:zlib";
-import { Testing, Aravis, Pipe, Topology, __origin__, cleanup } from "core";
+import { Testing, Aravis, Pipe, Graph, __origin__, cleanup } from "core";
 
 type ReaderHandle = object;
 type Meta = { deviceTimestamp?: bigint; systemTimestamp?: bigint };
@@ -71,7 +71,7 @@ const P = Pipe as unknown as {
   list(): Array<{ id: string; spec: { pixelFormat: string } }>;
 };
 const A = Aravis;
-const T = Topology as unknown as {
+const T = Graph as unknown as {
   report(): Array<{
     id: string;
     kind: string;
@@ -127,8 +127,8 @@ const sourceSpec = {
   maxBytes: bytesPerFrame,
   ringDepth: 16,
 };
-P.advertise(sourceSpec);
-P.advertise({
+advertise(sourceSpec);
+advertise({
   id: OUT,
   pixelFormat: `${pixelFormat}/zlib`,
   dtype,
@@ -145,14 +145,14 @@ P.advertise({
   ringDepth: 16,
 });
 
-assert.equal(A.attachBrick(kind, SRC, { camera }), true, "attachRaw12pPipe succeeds");
-assert.equal(A.attachBrick("compress", OUT, { inputs: [SRC], params: { level: -1 } }), true,
+assert.equal(attachBrick(kind, SRC, { camera }), true, "attachRaw12pPipe succeeds");
+assert.equal(attachBrick("compress", OUT, { inputs: [SRC], params: { level: -1 } }), true,
   "attachCompressPipe succeeds");
 
 // A second camera subscriber must not make this disconnected brick look live.
 const ACTIVE = "test/compress/active-camera";
-P.advertise({ ...sourceSpec, id: ACTIVE });
-A.attachBrick(kind, ACTIVE, { camera });
+advertise({ ...sourceSpec, id: ACTIVE });
+attachBrick(kind, ACTIVE, { camera });
 P.connect(ACTIVE);
 try {
   const until = Date.now() + 3000;
@@ -160,9 +160,9 @@ try {
     assert.ok(Date.now() < until, "other camera subscriber published");
     await sleep(10);
   }
-  assert.equal(Topology.report().find((p) => p.id === SRC)?.state, "parked");
+  assert.equal(Graph.report().find((p) => p.id === SRC)?.state, "parked");
 } finally {
-  P.drop(ACTIVE);
+  drop(ACTIVE);
 }
 
 // --- 1: consumer-gated — source + runner idle until the OUTPUT is connected ---
@@ -260,7 +260,7 @@ const readOut = async (want: number): Promise<Ok> => {
     "output advert pixelFormat carries the /zlib suffix");
 
   const row = T.report().find((n) => n.id === OUT);
-  assert(row, "compress pipe appears in Topology.report()");
+  assert(row, "compress pipe appears in Graph.report()");
   assert.equal(row!.kind, "compress", "topology kind == compress");
   assert(row!.inputs.some((i) => i.from === SRC),
     "topology input edge == the raw12p source pipe");
@@ -376,35 +376,23 @@ const readOut = async (want: number): Promise<Ok> => {
   console.log(`32-compress: drop-path accounting balanced — delivered=${WINDOW} drops=${meteredDrops} span=${publishedSpan} (published == delivered + drops; overload dormant, see comment) OK.`);
 }
 
-// Replacing an active packed source closes the old tap. The compressor reports
-// the lost source and requires reattachment instead of waiting on an orphan.
-assert.equal(A.attachBrick(kind, SRC, { camera }), true);
-{
-  const deadline = Date.now() + 3000;
-  for (;;) {
-    const report = Topology.report().find((row) => row.id === OUT);
-    if (report?.state === "failed") {
-      assert.match(report.error ?? "", /source .* detached/);
-      break;
-    }
-    assert.ok(Date.now() < deadline, "compressor reports detached source");
-    await sleep(10);
-  }
-}
+// A source lives while a node reads it, whoever declared it.
+detachBrick(SRC);
+assert.equal(Graph.report().find((row) => row.id === SRC)?.state, "running", "a read source outlives its owner");
 
 // --- 4: detach tears down cleanly → natural exit ------------------------------
 reader.close(orh);
 reader.close(srh);
-assert.equal(A.detachBrick(OUT), true, "detach removes the binding");
-assert.equal(A.detachBrick(OUT), false, "detach is idempotent");
+assert.equal(detachBrick(OUT), true, "detach removes the binding");
+assert.equal(detachBrick(OUT), false, "detach is idempotent");
 assert.equal(brickStats(OUT), undefined, "detached id absent from registry");
-A.detachBrick(SRC);
+assert.equal(brickStats(SRC), undefined, "the source goes with its last reader");
 P.disconnect(OUT);
-P.close(OUT);
-P.drop(OUT);
+close(OUT);
+drop(OUT);
 P.disconnect(SRC);
-P.close(SRC);
-P.drop(SRC);
+close(SRC);
+drop(SRC);
 camera.release?.();
 cleanup();
 console.log("32-compress-pipe: orderly teardown complete — exiting naturally.");

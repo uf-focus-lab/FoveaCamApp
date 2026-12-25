@@ -21,7 +21,7 @@
 #include "AsyncTask.h"
 #include "MotionStream.h"
 #include "PortPipe.h"
-#include "Topology.h"
+#include "GraphModule.h"
 #include "napi-helper.h"
 #include "utils/debug.h"
 #include <Aravis/ClockCalibration.h>

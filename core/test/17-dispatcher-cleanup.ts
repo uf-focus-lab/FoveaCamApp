@@ -20,6 +20,7 @@
 // no MARKER prints (the sweep's per-test timeout fails it).
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/17-dispatcher-cleanup.ts
 
+import { attachBrick, detachBrick, advertise, drop, close } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
@@ -43,8 +44,8 @@ const bytes = width * height * 4;
 
 // --- a converter thread (the hang scenario) ---------------------------------
 const id = "disp:pipe";
-P.advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width, height, channels: 4, stride: width * 4, bytesPerFrame: bytes, ringDepth: 4 });
-A.attachBrick("convert", id, { camera });
+advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width, height, channels: 4, stride: width * 4, bytesPerFrame: bytes, ringDepth: 4 });
+attachBrick("convert", id, { camera });
 const rh = reader.open(P.connect(id).shmName);
 const dest = new ArrayBuffer(bytes);
 let got = 0, lastSeq = 0n;
@@ -76,9 +77,9 @@ await sleep(600); // let KCF produce + leave a next() Future pending
 // won't be freed by cleanup(); leaving it attached would leak its Arv ref).
 reader.close(rh);
 P.disconnect(id);
-A.detachBrick(id);
-P.close(id);
-P.drop(id);
+detachBrick(id);
+close(id);
+drop(id);
 
 // THE moment of truth: cleanup() with a live Dispatcher (a KCF next() Future
 // still pending) + the fake camera. Pre-fix this hung in `Dispatcher::~Context`.

@@ -13,8 +13,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { registerWorkload } from "./metering.js";
-import { registerGraphWiring } from "./graph-topology.js";
-import type { GraphEdge } from "@lib/orchestrator/graph-contract.js";
+import { drawGraph } from "./graph.js";
 import { readerAddonPath } from "./vision-worker-host.js";
 import { report } from "./diagnostics.js";
 import type { FramePayload, Serializable } from "@lib/orchestrator/protocol.js";
@@ -108,12 +107,16 @@ const bundledWorker = (): string => join(dirname(fileURLToPath(import.meta.url))
 export function createCaptureNode(options: CaptureNodeOptions): CaptureNodeHandle {
   const { id, graphInputs, acquireStreams } = options;
   const ports = Object.keys(graphInputs);
-  const edges: GraphEdge[] = Object.entries(graphInputs).map(([port, from]) => port === "center"
-    ? { from, to: id, port, type: { kind: "frame", pixelFormat: "bgra", dtype: "U8" }, lossy: true }
-    : { from, to: id, port, type: { kind: "frame", pixelFormat: "sensor", dtype: "U16" }, lossy: false });
-  const unregisterWiring = registerGraphWiring({
-    nodes: [{ id, kind: "capture", output: null, transport: "sink" }],
-    edges,
+  const undraw = drawGraph(id, {
+    services: {
+      [id]: {
+        kind: "capture",
+        transport: "sink",
+        inputs: Object.entries(graphInputs).map(([port, from]) => port === "center"
+          ? { from, port, type: { kind: "frame", pixelFormat: "bgra", dtype: "U8" }, lossy: true }
+          : { from, port, type: { kind: "frame", pixelFormat: "sensor", dtype: "U16" }, lossy: false }),
+      },
+    },
   });
   const meter = registerWorkload(id, { inputs: ports, outputs: ["captured", "stackMs"] });
 
@@ -260,7 +263,7 @@ export function createCaptureNode(options: CaptureNodeOptions): CaptureNodeHandl
         await worker.terminate();
       } finally {
         meter.dispose();
-        unregisterWiring();
+        undraw();
       }
     },
   };

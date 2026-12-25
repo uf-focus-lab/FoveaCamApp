@@ -216,13 +216,10 @@ calibration.
 
 Source: `app/orchestrator/native-probes.ts`
 
-The free-running C++ threads — the SHM pipe producers (`Pipe.probeAll()`) and the KCF tracker
-(`tk.probe()`) — expose native meters in the `WorkloadSnapshot` shape, probed OUT-OF-LOOP.
-This tiny registry folds those probes into `system.perfSnapshot.workloads` alongside the JS
-meters WITHOUT `system.ts` touching `core`: the orchestrator index injects `Pipe.probeAll`,
-the tracking session injects its tracker's probe, and `system.ts` merges them. Keeps the
-snapshot builder native-free (so its vitest keeps running) and lets the profiler render a
-native producer/tracker stream identically to a JS one.
+`nativeProbes()` is the meters of `Graph.report()` plus the batches that trackers and
+workers register while they run. `system.perfSnapshot.workloads` merges it with the JS
+meters, so the profiler shows a native thread like a JS loop. A batch that throws is
+skipped.
 
 ## Stream faults {#stream-faults}
 

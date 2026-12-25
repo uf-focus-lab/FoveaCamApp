@@ -6,7 +6,7 @@ import { postToMain } from "./main-link.js";
 import type { ServerSession } from "@orchestrator/runtime";
 import type { ResourceScope } from "@orchestrator/resource-session";
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
-import { registerGraphWiring } from "@orchestrator/graph-topology";
+import { drawGraph } from "@orchestrator/graph";
 import { publishSerials, releaseLeases } from "@orchestrator/session-resources";
 import { createRawRecording } from "@orchestrator/raw-recording";
 import { createCaptureHelper, rawTripleShot, type CaptureHelper } from "@orchestrator/capture-helper";
@@ -47,10 +47,9 @@ export async function openTriple<C extends Contract>(
   if (!triple) return null;
   const { L, C, R } = triple.leases;
   scope.defer(
-    registerGraphWiring({
-      roles: { [L.camera.serial]: "L", [C.camera.serial]: "C", [R.camera.serial]: "R" },
-      nodes: [],
-      edges: [],
+    drawGraph("triple", {
+      labels: Object.fromEntries(([["L", L], ["C", C], ["R", R]] as const)
+        .map(([role, { camera }]) => [nodeId.camera(camera.serial), role])),
     }),
   );
   publishSerials(triple.leases, scope, s);

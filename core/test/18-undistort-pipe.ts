@@ -25,7 +25,7 @@
 //   5. ORDERLY teardown → natural exit 0, zero leak warns.
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/18-undistort-pipe.ts
 
-import { allBrickStats } from "./support/bricks.ts";
+import { attachBrick, detachBrick, drop, close, allBrickStats, advertise } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
@@ -68,19 +68,19 @@ const calibration = (k1: number) => ({
 const channels = 4; // BGRA8 everywhere (the access modifier via spec.pixelFormat)
 const bytes = width * height * channels;
 const px = width * height;
-const advertise = (id: string) =>
-  P.advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width, height, channels, stride: width * channels, bytesPerFrame: bytes, ringDepth: 4 });
+const advertisePipe = (id: string) =>
+  advertise({ id, pixelFormat: "BGRA8", dtype: "U8", width, height, channels, stride: width * channels, bytesPerFrame: bytes, ringDepth: 4 });
 
 const rawId = `camera:${serial}`;
 const idnId = `undistort:${serial}`; // zero-distortion (identity maps)
 const dstId = `undistort:${serial}@barrel`; // strong barrel k1 (the @-suffix convention)
-advertise(rawId); advertise(idnId); advertise(dstId);
+advertisePipe(rawId); advertisePipe(idnId); advertisePipe(dstId);
 
-assert.equal(A.attachBrick("convert", rawId, { camera }), true, "raw converter attaches");
+assert.equal(attachBrick("convert", rawId, { camera }), true, "raw converter attaches");
 // v2 form: chained on the CONVERT brick by pipeId ({cal} = intrinsic variant).
-assert.equal(A.attachBrick("undistort", idnId, { inputs: [rawId], params: { cal: calibration(0) } }), true, "identity undistort attaches (chained on convert pipe)");
+assert.equal(attachBrick("undistort", idnId, { inputs: [rawId], params: { cal: calibration(0) } }), true, "identity undistort attaches (chained on convert pipe)");
 // Legacy form: Camera + positional calibration (private #convert chain).
-assert.equal(A.attachBrick("undistort", dstId, { inputs: [rawId], params: { cal: calibration(-0.4) } }), true, "barrel undistort attaches (legacy camera arg)");
+assert.equal(attachBrick("undistort", dstId, { inputs: [rawId], params: { cal: calibration(-0.4) } }), true, "barrel undistort attaches (legacy camera arg)");
 
 // Connect all three (main brokers; connect drives each pipe's consumer gate).
 const open = (id: string) => ({ rh: reader.open(P.connect(id).shmName), dest: new ArrayBuffer(bytes), lastSeq: 0n });
@@ -165,11 +165,11 @@ console.log("18-undistort-pipe: gate park+resume OK.");
 // --- 5. ORDERLY teardown --------------------------------------
 reader.close(raw.rh); reader.close(dst.rh); reader.close(re.rh);
 P.disconnect(rawId); P.disconnect(dstId); P.disconnect(idnId);
-assert.equal(A.detachBrick(idnId), true, "detach identity");
-assert.equal(A.detachBrick(dstId), true, "detach barrel");
-assert.equal(A.detachBrick(dstId), false, "detach is idempotent");
-A.detachBrick(rawId);
-for (const id of [rawId, idnId, dstId]) { P.close(id); P.drop(id); }
+assert.equal(detachBrick(idnId), true, "detach identity");
+assert.equal(detachBrick(dstId), true, "detach barrel");
+assert.equal(detachBrick(dstId), false, "detach is idempotent");
+detachBrick(rawId);
+for (const id of [rawId, idnId, dstId]) { close(id); drop(id); }
 camera.release(); // last Arv ref -> destroyed; event loop empties
 
 // Natural exit 0 (no cleanup/process.exit) IS the clean-teardown proof.

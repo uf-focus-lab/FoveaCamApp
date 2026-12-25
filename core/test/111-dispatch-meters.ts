@@ -9,29 +9,29 @@
 // every producer thread carries its node id. No hardware (synthetic sources).
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/111-dispatch-meters.ts
 
+import { attachBrick, detachBrick, createSource, releaseSource, drop, brickStats, advertise } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { Aravis, Pipe, Testing, cleanup, steadyNowNs } from "core";
 import type { ProbeSnapshot } from "core/Pipe";
 import type { Mat } from "core/Vision";
-import { brickStats } from "./support/bricks.ts";
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const width = 64, height = 48, channels = 4;
 const frameBytes = width * height * channels;
 const image = Object.assign(new Uint8Array(frameBytes), { shape: [height, width], channels }) as unknown as Mat;
 
-const advertise = (id: string) => Pipe.advertise({
+const advertisePipe = (id: string) => advertise({
   id, width, height, channels, pixelFormat: "RGBA8", dtype: "U8",
   stride: width * channels, bytesPerFrame: frameBytes, ringDepth: 4,
 });
 const slice = (id: string, source: string) => {
-  advertise(id);
-  Aravis.attachBrick("fovea", id, { inputs: [source], params: { rect: { x: 0, y: 0, width, height } } });
+  advertisePipe(id);
+  attachBrick("fovea", id, { inputs: [source], params: { rect: { x: 0, y: 0, width, height } } });
   Pipe.connect(id);
 };
 const retire = (id: string) => {
-  Aravis.detachBrick(id);
-  Pipe.drop(id);
+  detachBrick(id);
+  drop(id);
 };
 const between = (before: ProbeSnapshot, after: ProbeSnapshot) => ({
   frames: after.dispatch!.frames - before.dispatch!.frames,
@@ -45,15 +45,15 @@ const between = (before: ProbeSnapshot, after: ProbeSnapshot) => ({
 const SOURCE = "camera/test/convert", CROP = "camera/test/slice/a", CHAINED = "camera/test/slice/a/slice/b";
 const OTHER = "camera/test/slice/c", TICKS = "camera/ticks/convert", TICKED = "camera/ticks/slice/a";
 
-Testing.createSource(SOURCE, image, 200, true);
+createSource(SOURCE, image, 200, true);
 slice(CROP, SOURCE);
 slice(OTHER, SOURCE);
 slice(CHAINED, CROP);
 await sleep(300);
 
-const source0 = Testing.sourceStats(SOURCE)!, crop0 = brickStats(CROP)!;
+const source0 = brickStats(SOURCE)!, crop0 = brickStats(CROP)!;
 await sleep(500);
-const source = between(source0, Testing.sourceStats(SOURCE)!), crop = between(crop0, brickStats(CROP)!);
+const source = between(source0, brickStats(SOURCE)!), crop = between(crop0, brickStats(CROP)!);
 
 assert(source.frames > 20, `the source dispatched ${source.frames} frames`);
 assert.equal(source.taps, 2 * source.frames, "both bricks were handed every frame");
@@ -68,7 +68,7 @@ const stats = brickStats(CROP)!;
 assert(stats.dispatch!.totalMs >= stats.dispatch!.tap.ms + stats.dispatch!.ring.ms, "the total holds both copies");
 assert(stats.frameAge!.meanMs >= 0 && stats.frameAge!.meanMs < 1000, `mean age ${stats.frameAge!.meanMs} ms`);
 assert(stats.frameAge!.maxMs >= stats.frameAge!.lastMs);
-assert.equal(Testing.sourceStats(SOURCE)!.frameAge, undefined, "no ring write, no age");
+assert.equal(brickStats(SOURCE)!.frameAge, undefined, "no ring write, no age");
 
 const names = Testing.threadNames();
 for (const id of [SOURCE, CROP, OTHER, CHAINED])
@@ -81,7 +81,7 @@ assert.notEqual(left, right, "two eyes differ within 15 characters");
 assert.equal(Testing.shortThreadName("recorder/manual-control", 15), "/manual-control");
 
 const AHEAD = "camera/ahead/convert", AHEAD_CROP = "camera/ahead/slice/a";
-Testing.createSource(AHEAD);
+createSource(AHEAD);
 slice(AHEAD_CROP, AHEAD);
 while (!brickStats(AHEAD_CROP)!.frameAge) {
   Testing.pushFrame(AHEAD, { deviceTimestamp: steadyNowNs() + 50_000_000n, width, height });
@@ -89,16 +89,16 @@ while (!brickStats(AHEAD_CROP)!.frameAge) {
 }
 assert(brickStats(AHEAD_CROP)!.frameAge!.lastMs < 0, "a stamp ahead of the host clock reads as a negative age");
 retire(AHEAD_CROP);
-Testing.releaseSource(AHEAD);
+releaseSource(AHEAD);
 
-Testing.createSource(TICKS, image, 100);
+createSource(TICKS, image, 100);
 slice(TICKED, TICKS);
 await sleep(200);
 assert(brickStats(TICKED)!.dispatch!.ring.count > 0);
 assert.equal(brickStats(TICKED)!.frameAge, undefined, "a tick count is not a host time");
 
 for (const id of [TICKED, CHAINED, OTHER, CROP]) retire(id);
-for (const id of [SOURCE, TICKS]) Testing.releaseSource(id);
+for (const id of [SOURCE, TICKS]) releaseSource(id);
 await sleep(50);
 assert(!Testing.threadNames().some((name) => name.startsWith("camera/")), "no producer thread outlives its brick");
 cleanup();

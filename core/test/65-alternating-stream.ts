@@ -3,6 +3,7 @@
 //
 // Exercise the native brick and SHM output with a synthetic camera. No rig.
 
+import { attachBrick, detachBrick, createSource, releaseSource, advertise, drop, close } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
@@ -40,10 +41,10 @@ const neutral = [128, 128, 128, 255];
 const brightA = [255, 128, 0, 253];
 const brightB = [255, 128, 0, 254];
 
-assert.equal(Testing.createSource(source), true);
-Pipe.advertise({ id: pipe, width, height, stride, bytesPerFrame, channels: 4, pixelFormat: "RGBA8", dtype: "U8", ringDepth: 4 });
-assert.throws(() => Aravis.attachBrick("alternating", pipe, { inputs: [source], params: { periodNs: 0n } }), /periodNs/);
-assert.equal(Aravis.attachBrick("alternating", pipe, { inputs: [source], params: { periodNs } }), true);
+assert.equal(createSource(source), true);
+advertise({ id: pipe, width, height, stride, bytesPerFrame, channels: 4, pixelFormat: "RGBA8", dtype: "U8", ringDepth: 4 });
+assert.throws(() => attachBrick("alternating", pipe, { inputs: [source], params: { periodNs: 0n } }), /periodNs/);
+assert.equal(attachBrick("alternating", pipe, { inputs: [source], params: { periodNs } }), true);
 const connection = Pipe.connect(pipe);
 const handle = reader.open(connection.shmName);
 const destination = new ArrayBuffer(bytesPerFrame);
@@ -89,10 +90,10 @@ try {
 } finally {
   reader.close(handle);
   Pipe.disconnect(pipe, connection.epoch);
-  Aravis.detachBrick(pipe);
-  Pipe.close(pipe);
-  Pipe.drop(pipe);
-  Testing.releaseSource(source);
+  detachBrick(pipe);
+  close(pipe);
+  drop(pipe);
+  releaseSource(source);
 }
 
 console.log("Alternating contrast, cadence recovery, and SHM metadata passed.");

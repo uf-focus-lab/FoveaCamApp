@@ -29,10 +29,7 @@ vi.mock("core/Regression", () => ({ default: class {}, RegressionConfig: class {
 
 import { startServo, type MarkerTracker } from "@orchestrator/marker-tracker";
 import { onReport } from "@orchestrator/diagnostics";
-import {
-  buildTopology,
-  resetTopologyStateForTest,
-} from "@orchestrator/graph-topology";
+import { graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
 
 // --- fakes -------------------------------------------------------------------
 
@@ -96,7 +93,7 @@ let fake: FakeLease;
 let motion: MotionLease;
 
 beforeEach(() => {
-  resetTopologyStateForTest();
+  setGraph(memoryGraph());
   fake = new FakeLease();
   motion = fake as unknown as MotionLease;
 });
@@ -298,27 +295,12 @@ describe("marker servo — PID node graph wiring", () => {
     const R = fakeTracker("SER-R");
     const servo = startServo(asTracker(L), asTracker(R), { motion, owner: "cal-x" });
 
-    const topo = buildTopology({ listPipes: () => [], workloads: () => ({}), now: () => 0 });
-    for (const side of ["left", "right"] as const) {
+    const row = (id: string) => graphReport().find((r) => r.id === id);
+    for (const [side, serial] of [["left", "SER-L"], ["right", "SER-R"]] as const) {
       const id = `win/cal-x/pid/${side}`;
-      expect(topo.nodes.find((n) => n.id === id)).toMatchObject({
-        kind: "pid",
-        owner: "win/cal-x",
-        transport: "native",
-      });
+      expect(row(id)).toMatchObject({ kind: "pid", transport: "native", inputs: [{ from: `camera/${serial}/detect`, port: "marker" }] });
+      expect(row("controller")!.inputs).toContainEqual(expect.objectContaining({ from: id, port: side }));
     }
-    expect(topo.edges).toContainEqual(
-      expect.objectContaining({ from: "camera/SER-L/detect", to: "win/cal-x/pid/left", port: "marker" }),
-    );
-    expect(topo.edges).toContainEqual(
-      expect.objectContaining({ from: "camera/SER-R/detect", to: "win/cal-x/pid/right", port: "marker" }),
-    );
-    expect(topo.edges).toContainEqual(
-      expect.objectContaining({ from: "win/cal-x/pid/left", to: "controller", port: "left" }),
-    );
-    expect(topo.edges).toContainEqual(
-      expect.objectContaining({ from: "win/cal-x/pid/right", to: "controller", port: "right" }),
-    );
 
     servo.stop();
   });
@@ -334,8 +316,7 @@ describe("marker servo — PID node graph wiring", () => {
     expect(servo.override.left).toBe(servo.nodes.left!.override);
 
     servo.stop();
-    const topo = buildTopology({ listPipes: () => [], workloads: () => ({}), now: () => 0 });
-    expect(topo.nodes.find((n) => n.id === "win/cal-y/pid/left")).toBeUndefined();
+    expect(graphReport().find((r) => r.id === "win/cal-y/pid/left")).toBeUndefined();
   });
 });
 

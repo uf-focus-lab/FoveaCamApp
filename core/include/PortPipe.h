@@ -85,8 +85,13 @@ struct OutPort {
 // ---- link registry (PortPipe.cpp; NAPI thread + link teardown) --------------
 void registerLink(Link *link);
 void unregisterLink(Link *link);
-/** Emit one EDGES-ONLY NodeReport row per live link (Topology.report()). */
-void appendLinkReports(Napi::Env env, Napi::Array &rows);
+struct LinkRow {
+  std::string from, to, port, tag;
+  bool lossless = false;
+  LinkStats stats;
+};
+/** Every live link, for `Graph.report`. */
+std::vector<LinkRow> links();
 
 // ---- JS wrapper factories (PortPipe.cpp — the CoreObjects live there) -------
 Napi::Value createOutPortJs(Napi::Env env, OutPort::Ptr port);

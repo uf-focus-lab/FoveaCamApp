@@ -4,8 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// attachBrick("undistort", id, { inputs: [convertId], params })
-//   params = { cal } (intrinsic) | { homography: true, ringCapacity?, transparentBorder? }
+// An intrinsic undistort takes `cal`; a homography one takes `homography: true`.
 // Aravis.pushHomography(pipeId, hostNs, h: Float64Array[9])
 // Testing.traceUndistort(pipeId, capacity), Testing.undistortTrace(pipeId)
 
@@ -20,28 +19,54 @@ namespace Arv {
 
 using UndistortBrick = StreamBrick<UndistortStream>;
 
-Brick::Ptr makeUndistortBrick(const BrickAttach &a) {
-  auto source = a.input(0);
-  const auto &p = a.params;
-  std::shared_ptr<UndistortStream> stream;
-  if (p.Has("homography") && p.Get("homography").ToBoolean().Value()) {
-    double capacity = 4096;
-    readNumber(p, "ringCapacity", capacity);
-    const bool transparentBorder =
-        p.Has("transparentBorder") && p.Get("transparentBorder").ToBoolean().Value();
-    stream = std::make_shared<UndistortStream>(
-        std::move(source), static_cast<size_t>(capacity), a.id, transparentBorder);
-  } else {
-    if (!p.Has("cal"))
-      throw std::invalid_argument("undistort: params need `cal` or `homography`");
-    stream = std::make_shared<UndistortStream>(
-        std::move(source), convert<CameraCalibration::Ptr>(p.Get("cal")), a.id);
-  }
-  // Lossless and ordered: the fold must not default this edge to lossy.
-  return std::make_shared<UndistortBrick>(
-      a.id, "undistort", std::vector<Brick::Input>{{a.inputs[0], "frame", 0}},
-      std::move(stream), a.spec);
+namespace {
+
+cv::Mat matIn(const Graph::Value &v, const char *key) {
+  using Type = Graph::Tensor::Type;
+  static const std::map<Type, int> depths = {
+      {Type::U8, CV_8U},   {Type::I8, CV_8S},   {Type::U16, CV_16U}, {Type::I16, CV_16S},
+      {Type::I32, CV_32S}, {Type::F32, CV_32F}, {Type::F64, CV_64F}};
+  v.need(key);
+  const auto &t = *v.tensor(key);
+  return cv::Mat(t.shape, CV_MAKETYPE(depths.at(t.type), t.channels),
+                 const_cast<uint8_t *>(t.bytes.data()))
+      .clone();
 }
+
+CameraCalibration::Ptr calibrationIn(const Graph::Value &v) {
+  auto cal = CameraCalibration::create();
+  const auto &size = v.need("sensor_size");
+  size.need("width");
+  size.need("height");
+  cal->sensor_size = {static_cast<int>(*size.number("width")), static_cast<int>(*size.number("height"))};
+  cal->camera_matrix = matIn(v, "camera_matrix");
+  cal->dist_coeffs = matIn(v, "dist_coeffs");
+  return cal;
+}
+
+const Graph::Kind::Add undistort{{
+    .name = "undistort",
+    .ports = {"frame"},
+    .params = {{"cal", "CameraCalibration", true},
+               {"homography", "true", true},
+               {"ringCapacity", "number", true},
+               {"transparentBorder", "boolean", true}},
+    .make = [](const Graph::Build &a) -> Graph::Node::Ptr {
+      const auto &p = a.params;
+      auto source = framesOf(a, 0);
+      const auto stream =
+          p.flag("homography").value_or(false)
+              ? std::make_shared<UndistortStream>(
+                    std::move(source), static_cast<size_t>(p.integer("ringCapacity").value_or(4096)),
+                    a.id, p.flag("transparentBorder").value_or(false))
+              : std::make_shared<UndistortStream>(std::move(source), calibrationIn(p.need("cal")),
+                                                  a.id);
+      return std::make_shared<UndistortBrick>(
+          a, stream, std::vector<Graph::Node::Edge>{{a.inputs[0]->id, "frame", /*lossy=*/0}});
+    },
+}};
+
+} // namespace
 
 FN(pushHomography) {
   auto env = info.Env();

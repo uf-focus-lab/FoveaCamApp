@@ -6,21 +6,15 @@
 //
 // Graph-visible PID controller node: control math a module ran inline becomes a
 // first-class topology node, consuming an upstream analysis result and producing a
-// downstream command at the upstream RESULT rate (never per-frame). Registers its
-// own graph wiring and owns the renderer-driven override slot (pin output, reset
+// downstream command at the upstream RESULT rate (never per-frame). Draws
+// itself on the graph and owns the renderer-driven override slot (pin output, reset
 // controllers while engaged, velocity-form reseed for jump-free release).
 // spec: docs/spec/orchestration/controller.md#pid-node
 
 import type { PID, PID2D } from "@lib/pid.js";
-import {
-  registerGraphWiring,
-  type GraphWiring,
-} from "./graph-topology.js";
+import { drawGraph } from "./graph.js";
 import { registerWorkload } from "./metering.js";
-import type {
-  NodeReport,
-  StreamType,
-} from "@lib/orchestrator/graph-contract.js";
+import type { StreamType } from "@lib/orchestrator/graph-contract.js";
 import type {
   PidOverrideCommand,
   PidOverrideState,
@@ -48,8 +42,6 @@ export interface PidNodeOptions<V> {
   /** Node id — build via `nodeId.win(windowId, "pid")` (never inline). */
   id: string;
   kind: "pid";
-  /** Composing owner (`win/<windowId>`), if any — surfaces node ownership. */
-  owner?: string;
   /** Live input edges (topology only — the node reads its result via `step`). */
   inputs: PidNodeInput[];
   /** Live output edges (topology only — the caller forwards `step`'s result). */
@@ -119,9 +111,6 @@ export interface PidNodeHandle<V> {
    *  reads its result via `step`). Feeds the graph edge's RX rate. */
   ingest(port: string): void;
   readonly override: OverrideSlot<V>;
-  /** The node's self-report (inputs = incoming edges; the outgoing edge is the
-   *  consumer's input, registered via the wiring shim). */
-  report(): NodeReport;
   /** Retire the topology wiring entry. */
   dispose(): void;
 }
@@ -137,7 +126,7 @@ const PID_STREAM: StreamType = { kind: "analysis", schema: "pid" };
  * `dispose()` retires it.
  */
 export function createPidNode<V>(opts: PidNodeOptions<V>): PidNodeHandle<V> {
-  const { id, kind, owner, controllers, seed } = opts;
+  const { id, kind, controllers, seed } = opts;
   const output = opts.output ?? PID_STREAM;
   const controllerList = Object.values(controllers);
 
@@ -168,40 +157,15 @@ export function createPidNode<V>(opts: PidNodeOptions<V>): PidNodeHandle<V> {
     },
   };
 
-  // --- topology wiring (shim) -----------------------------------
-  const inputType = (i: PidNodeInput): StreamType => i.type ?? PID_STREAM;
-  const wiring: GraphWiring = {
-    nodes: [
-      {
-        id,
-        kind,
-        ...(owner !== undefined ? { owner } : {}),
-        output,
-        transport: "native",
-      },
-    ],
-    edges: [
-      // scope → pid (edge INTO this node)
-      ...opts.inputs.map((i) => ({
-        from: i.from,
-        to: id,
-        port: i.port,
-        type: inputType(i),
-      })),
-      // pid → controller (edge into the DOWNSTREAM node; the shim files it
-      // under that node's inputs, creating a placeholder if it isn't declared).
-      ...opts.outputs.map((o) => ({
-        from: id,
-        to: o.to,
-        port: o.port,
-        type: o.type ?? output,
-      })),
-    ],
-  };
-  const unregister = registerGraphWiring(wiring);
+  const undraw = drawGraph(id, {
+    services: {
+      [id]: { kind, output, inputs: opts.inputs.map(({ from, port, type = PID_STREAM }) => ({ from, port, type })) },
+      ...Object.fromEntries(opts.outputs.map((o) =>
+        [o.to, { inputs: opts.outputs.filter(({ to }) => to === o.to).map(({ port, type = output }) => ({ from: id, port, type })) }])),
+    },
+  });
 
-  // Self-meter keyed by the NODE id (the fold reads workloads by id when no
-  // statsKey is set): without it the pid → controller edge would have no tx
+  // Self-meter keyed by the NODE id (the fold reads workloads by id): without it the pid → controller edge would have no tx
   // rate, and the controller's serial meter (empty `inputs`) would supply a
   // false 0 Hz rx — the profiler edge reading "0Hz" during live control.
   // `step` emits one unit per output port per tick (held or computed — either
@@ -232,25 +196,9 @@ export function createPidNode<V>(opts: PidNodeOptions<V>): PidNodeHandle<V> {
       meter.ingest(port);
     },
     override,
-    report(): NodeReport {
-      return {
-        id,
-        kind,
-        transport: "native",
-        ...(owner !== undefined ? { owner } : {}),
-        output,
-        // NodeReport carries only INCOMING edges (the outgoing edge is the
-        // consumer's input) — mirrors the wiring's input half.
-        inputs: opts.inputs.map((i) => ({
-          from: i.from,
-          port: i.port,
-          type: inputType(i),
-        })),
-      };
-    },
     dispose() {
       meter.dispose();
-      unregister();
+      undraw();
     },
   };
 }

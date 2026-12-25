@@ -13,6 +13,7 @@
 // camera; the live capture path (real Arv::Stream frames) needs hardware.
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/11-capture-pipe.ts
 
+import { attachBrick, detachBrick, advertise, drop, close } from "./support/bricks.ts";
 import assert from "node:assert/strict";
 import { basename, dirname, join } from "node:path";
 import { createRequire } from "node:module";
@@ -54,7 +55,7 @@ const A = Aravis;
   const channels = 4; // BGRA8
   const bytesPerFrame = width * height * channels; // 192
 
-  P.advertise({
+  advertise({
     id,
     pixelFormat: "BGRA8",
     dtype: "U8",
@@ -98,9 +99,9 @@ const A = Aravis;
   const mismatched = Testing.feedFrame(id, "Mono8", 10); // same size → offered
   assert.equal(mismatched, true);
 
-  P.close(id);
+  close(id);
   reader.close(rh);
-  P.drop(id);
+  drop(id);
 }
 
 // >8-bit source regression: a 12-bit/16-bit camera format (`raw` is CV_16UC1)
@@ -114,7 +115,7 @@ const A = Aravis;
   const channels = 4; // BGRA8 output (the pipe is always 8-bit BGRA8)
   const bytesPerFrame = width * height * channels; // 192, 8-bit
 
-  P.advertise({
+  advertise({
     id,
     pixelFormat: "BGRA8",
     dtype: "U8",
@@ -155,9 +156,9 @@ const A = Aravis;
     }
   }
 
-  P.close(id);
+  close(id);
   reader.close(rh);
-  P.drop(id);
+  drop(id);
 }
 
 // ---- attach→frames→detach through the REAL capture path -----
@@ -180,7 +181,7 @@ const A = Aravis;
   const id = "capture:fake";
   const channels = 4; // BGRA8
   const bytesPerFrame = width * height * channels;
-  P.advertise({
+  advertise({
     id,
     pixelFormat: "BGRA8",
     dtype: "U8",
@@ -192,11 +193,10 @@ const A = Aravis;
     ringDepth: 4,
   });
 
-  const handle = P.connect(id); // consumer connected before frames write
+  assert.equal(attachBrick("convert", id, { camera }), true, "attach succeeds");
+  const handle = P.connect(id);
   const rh = reader.open(handle.shmName);
   const dest = new ArrayBuffer(bytesPerFrame);
-
-  assert.equal(A.attachBrick("convert", id, { camera }), true, "attach succeeds");
 
   // Read a few converted frames off the fake camera stream.
   let lastSeq = 0n;
@@ -222,12 +222,12 @@ const A = Aravis;
   assert(got >= 3, `attached capture delivered frames (got ${got})`);
 
   // Detach drops the CaptureSink (unsubscribes); idempotent.
-  assert.equal(A.detachBrick(id), true, "detach removes the binding");
-  assert.equal(A.detachBrick(id), false, "detach is idempotent");
+  assert.equal(detachBrick(id), true, "detach removes the binding");
+  assert.equal(detachBrick(id), false, "detach is idempotent");
 
   reader.close(rh);
-  P.close(id);
-  P.drop(id);
+  close(id);
+  drop(id);
 }
 
 cleanup();

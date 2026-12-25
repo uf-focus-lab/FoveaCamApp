@@ -4,8 +4,6 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// attachBrick("compress", id, { inputs: [rawId], params: { level? } })
-//
 // Republishes raw or packed raw12p frames zlib-compressed (every frame
 // decompresses alone) into a pipe advertised as `<format>/zlib`. The input is
 // a bounded queue on the raw brick's in-process tap, never its ring: every
@@ -48,7 +46,6 @@ public:
     if (thread_.joinable())
       thread_.join();
   }
-  bool ended() const { return ended_.load(std::memory_order_acquire); }
   CompressRunner(const CompressRunner &) = delete;
   CompressRunner &operator=(const CompressRunner &) = delete;
 
@@ -61,7 +58,6 @@ private:
         if (!channel_->poll(in, /*wait=*/true))
           continue; // spurious wake (Leaky) — no new frame yet
       } catch (Threading::EOS &) {
-        ended_.store(true, std::memory_order_release);
         return; // channel closed (teardown / source detach)
       }
       if (!in)
@@ -124,20 +120,14 @@ private:
   std::vector<uint8_t> dst_;        // compressBound(slot) scratch (runner only)
   uint64_t lastSeq_ = 0;            // runner thread only
   uint32_t unreported_ = 0;         // drops since the last blob, runner thread only
-  std::atomic<bool> ended_{false};
   std::thread thread_;
 };
 
 class CompressBrick : public Brick {
 public:
-  CompressBrick(std::string id, std::string sourceId,
-                std::weak_ptr<RawFrameBrick> source, size_t srcSlotBytes,
-                uint32_t srcChannels, int level)
-      : Brick(id, "compress", {{sourceId}}), sourceId_(std::move(sourceId)),
-        source_(std::move(source)),
-        sink_(Pipe::PipeHub::instance().sink(this->id)),
-        srcSlotBytes_(srcSlotBytes), srcChannels_(srcChannels), level_(level),
-        meter_(this->id, {"frame"}, {"shm"}, steadyNowMs()) {}
+  CompressBrick(const Graph::Build &a, std::shared_ptr<RawFrameBrick> source, int level)
+      : Brick(a), source_(std::move(source)), level_(level),
+        meter_(id, {"frame"}, {"shm"}, steadyNowMs()) {}
   ~CompressBrick() override {
     std::scoped_lock lock(mutex_);
     close();
@@ -145,45 +135,33 @@ public:
 
   void gate(bool active) override {
     std::scoped_lock lock(mutex_);
-    if (active && !runner_ && failure_.empty())
+    if (active && !runner_)
       open();
     else if (!active)
       close();
   }
-  Meter::Snapshot probe() const override {
+  std::optional<Meter::Snapshot> probe() const override {
     return meter_.probe(steadyNowMs());
   }
-  StreamStatus status() override {
+  Graph::Status status() override {
     std::scoped_lock lock(mutex_);
-    if (runner_ && runner_->ended())
-      failure_ = "source " + sourceId_ + " detached";
-    if (auto source = source_.lock(); runner_ && source) {
-      auto sourceStatus = source->status();
-      if (sourceStatus.state == StreamState::Failed)
-        failure_ = std::move(sourceStatus.reason);
-    }
-    if (!failure_.empty())
-      return {StreamState::Failed, failure_};
-    return {runner_ ? StreamState::Running : StreamState::Parked, {}};
+    if (!runner_)
+      return {};
+    const auto source = source_->status();
+    return source.state == "failed" ? source : Graph::Status{"running", {}};
   }
 
 private:
   void open() {
-    auto source = source_.lock();
-    auto &hub = Pipe::PipeHub::instance();
-    if (!source || !hub.sink(sourceId_)) {
-      failure_ = "source " + sourceId_ + " detached";
-      return;
-    }
+    const auto &source = source_->output->spec();
     channel_ = std::make_shared<WindowTapChannel>(QUEUED_FRAMES);
-    hub.publisher(id).setBacklog(channel_);
+    output->setBacklog(channel_);
+    source_->openTap(channel_);
     try {
-      source->openTap(channel_);
-      auto &pub = hub.publisher(sourceId_);
-      pub.connect(Pipe::NO_RING);
-      sourceEpoch_ = pub.epoch();
-      runner_ = std::make_unique<CompressRunner>(channel_, sink_, srcSlotBytes_,
-                                                  srcChannels_, level_, meter_);
+      source_->output->connect(Pipe::NO_RING);
+      connected_ = true;
+      runner_ = std::make_unique<CompressRunner>(channel_, output.get(), source_->slotBytes(),
+                                                 source.channels, level_, meter_);
     } catch (...) {
       close();
       throw;
@@ -193,51 +171,37 @@ private:
   void close() {
     if (!channel_)
       return;
-    if (runner_ && runner_->ended())
-      failure_ = "source " + sourceId_ + " detached";
-    if (auto source = source_.lock())
-      source->closeTap(channel_);
-    else
-      channel_->close();
+    source_->closeTap(channel_);
     runner_.reset();
     channel_ = nullptr;
-    auto &hub = Pipe::PipeHub::instance();
-    if (sourceEpoch_) {
-      hub.disconnect(sourceId_, sourceEpoch_, Pipe::NO_RING);
-      sourceEpoch_.reset();
-    }
+    if (std::exchange(connected_, false))
+      source_->output->disconnect(Pipe::NO_RING);
   }
 
-  const std::string sourceId_;
-  const std::weak_ptr<RawFrameBrick> source_;
-  Pipe::FrameSink *const sink_;
-  const size_t srcSlotBytes_;
-  const uint32_t srcChannels_;
+  const std::shared_ptr<RawFrameBrick> source_;
   const int level_;
   Meter::ThreadMeter meter_;
   std::mutex mutex_;
-  std::string failure_;
   std::shared_ptr<WindowTapChannel> channel_;
-  std::optional<uint32_t> sourceEpoch_;
+  bool connected_ = false;
   std::unique_ptr<CompressRunner> runner_;
 };
 
-} // namespace
+const Graph::Kind::Add compress{{
+    .name = "compress",
+    .ports = {"frame"},
+    .params = {{"level", "number", true}},
+    .make = [](const Graph::Build &a) -> Graph::Node::Ptr {
+      auto source = std::dynamic_pointer_cast<RawFrameBrick>(a.inputs[0]);
+      if (!source)
+        throw std::invalid_argument("compress: " + a.inputs[0]->id + " is not a raw or raw12p node");
+      const auto level = a.params.integer("level").value_or(Z_DEFAULT_COMPRESSION);
+      if (level < -1 || level > 9)
+        throw std::invalid_argument("compress: `level` must be from -1 through 9");
+      return std::make_shared<CompressBrick>(a, std::move(source), static_cast<int>(level));
+    },
+}};
 
-Brick::Ptr makeCompressBrick(const BrickAttach &a) {
-  const auto &sourceId = a.inputs.at(0);
-  auto source = Bricks::find<RawFrameBrick>(sourceId);
-  if (!source)
-    throw std::invalid_argument("compress: " + sourceId +
-                                " is not a raw or raw12p brick");
-  double level = Z_DEFAULT_COMPRESSION;
-  readNumber(a.params, "level", level);
-  if (level < -1 || level > 9 || std::floor(level) != level)
-    throw std::invalid_argument("compress: level must be an integer in [-1, 9]");
-  const auto &srcSpec = Pipe::PipeHub::instance().publisher(sourceId).spec();
-  return std::make_shared<CompressBrick>(
-      a.id, sourceId, source, source->slotBytes(),
-      srcSpec.channels ? srcSpec.channels : 1, static_cast<int>(level));
-}
+} // namespace
 
 } // namespace Arv

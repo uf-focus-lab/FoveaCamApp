@@ -456,14 +456,10 @@ inline const char *dtypeOf(PixelFormat f) {
 // past the buffer's validity).
 class PipeOfferSubscriber : public Subscriber<ConvertedFrame::Ptr> {
 public:
-  // `maxBound=false`: fixed-geometry pipes (converter/undistort) — a frame must
-  // match the advertised w/h EXACTLY. `maxBound=true` (fovea): w/h are the
-  // ring's MAX footprint — any active frame ≤ max is offered, its per-frame
-  // w/h riding the slot header (Publisher::offer re-validates ≤ max).
-  PipeOfferSubscriber(Pipe::FrameSink *sink, uint32_t width, uint32_t height,
-                      bool maxBound = false)
-      : sink_(sink), width_(width),
-        height_(height), maxBound_(maxBound) {}
+  // A frame above the pipe's max footprint is skipped; its own size rides the
+  // slot header.
+  PipeOfferSubscriber(Pipe::FrameSink *sink, uint32_t maxWidth, uint32_t maxHeight)
+      : sink_(sink), maxWidth_(maxWidth), maxHeight_(maxHeight) {}
 
   double wantedHz() const override { return sink_ ? sink_->wantedHz() : 0; }
 
@@ -472,12 +468,9 @@ protected:
     if (!cf || !sink_)
       return;
     const Pixels &m = cf->mat;
-    // Geometry guard: exact-match for fixed pipes (a size/format change ⇒ the
-    // producer re-advertises); within-max for dynamic fovea pipes (active w/h).
     const auto w = static_cast<uint32_t>(m.cols());
     const auto h = static_cast<uint32_t>(m.rows());
-    if (maxBound_ ? (w > width_ || h > height_ || w == 0 || h == 0)
-                  : (w != width_ || h != height_))
+    if (w > maxWidth_ || h > maxHeight_ || w == 0 || h == 0)
       return;
     Pipe::FrameInfo info;
     info.width = static_cast<uint32_t>(m.cols());
@@ -504,12 +497,8 @@ protected:
 
 private:
   Pipe::FrameSink *const sink_;
-  const uint32_t width_;
-  const uint32_t height_;
-  const bool maxBound_;
+  const uint32_t maxWidth_;
+  const uint32_t maxHeight_;
 };
-
-// Meter::Snapshot → JS object, the WorkloadSnapshot schema.
-Napi::Value meterSnapshotToJs(Napi::Env env, const Meter::Snapshot &s);
 
 } // namespace Arv

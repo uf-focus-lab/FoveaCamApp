@@ -1447,7 +1447,6 @@ export default function disparityScopeSession(
       pidNode = createPidNode<PidReadout>({
         id: pidId,
         kind: "pid",
-        owner: "win/disparity-scope",
         inputs: [
           { from: matchIds.L, port: "l" },
           { from: matchIds.R, port: "r" },
