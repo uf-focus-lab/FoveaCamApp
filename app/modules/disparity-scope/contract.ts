@@ -129,6 +129,8 @@ export const disparity = defineContract({
     /** The auto-follow gate hit the lost-latch and released while the toggle
      *  stays on — the drawer Status reads "lost" (spec §tracker). Cleared on (re-)arm. */
     tracker_lost: false as boolean,
+    /** Why no tracker runs; the target then follows the pointer only. */
+    tracker_fault: null as string | null,
     /** True while a pointer drag pins the target (session-local; spec §drag).
      *  Drives the UI override badge (not the PID slot). */
     overridden: false as boolean,

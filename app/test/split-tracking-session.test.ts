@@ -64,16 +64,20 @@ import { nodeId } from "@lib/orchestrator/graph-contract";
 
 let node: MotionNode;
 const applied = vi.fn<(owner: string, description: Description) => void>();
+/** Node kinds that do not start. */
+const refused = new Set<string>();
 let motion: FakeMotion;
 let close: (() => Promise<void>) | null = null;
 
 beforeEach(() => {
   const memory = memoryGraph();
   applied.mockClear();
+  refused.clear();
   setGraph({
     ...memory,
     apply(owner, description) {
       applied(owner, description);
+      if (Object.values(description.nodes ?? {}).some(({ kind }) => refused.has(kind))) throw new Error("no such tracker");
       const rows = memory.apply(owner, description);
       const live = new Set(memory.report().map(({ id }) => id));
       for (const [id, tracker] of Object.entries(h.trackers)) if (!live.has(id)) tracker.end();
@@ -233,6 +237,30 @@ it("tracks each fovea's warped picture, and swaps both engines at once", async (
   await close!();
   close = null;
   expect(graphReport().filter(({ id }) => id.startsWith("camera/"))).toEqual([]);
+});
+
+it("opens without a tracker that does not start, says so, and takes the next one", async () => {
+  refused.add("hybrid");
+  const { call, telemetry } = await setup();
+  expect(telemetry).toMatchObject({ ready: true, tracker_fault: "no such tracker" });
+  await call("steerEye", { eye: "L", volt: { x: 20, y: -10 } });
+  expect(motion.follow).toHaveBeenLastCalledWith("L", { volts: { x: 20, y: -10 } });
+  await call("setTrackerType", { type: "kcf" });
+  await vi.waitFor(() => expect(telemetry.tracker_fault).toBeNull());
+  expect(graphReport().filter(({ kind }) => kind === "kcf")).toHaveLength(2);
+});
+
+it("goes back to the running tracker when the other does not start, and to none when neither does", async () => {
+  const { call, telemetry } = await setup();
+  refused.add("kcf");
+  await call("armCenter", { eye: "L" });
+  await call("setTrackerType", { type: "kcf" });
+  expect(graphReport().filter(({ kind }) => kind === "hybrid")).toHaveLength(2);
+  expect(telemetry).toMatchObject({ tracker_fault: null, tracking: { L: true, R: false } });
+  refused.add("hybrid");
+  await call("setTrackerType", { type: "kcf" });
+  await vi.waitFor(() => expect(telemetry.tracker_fault).toBe("no such tracker"));
+  expect(telemetry).toMatchObject({ tracking: { L: false, R: false } });
 });
 
 it("links each fovea to its eye's mirror pose and unlinks it before the graph goes", async () => {

@@ -124,6 +124,8 @@ const FOCAL = 1000;
 const CENTER = { x: 1000, y: 500 };
 
 let node: MotionNode;
+/** Node kinds that do not start. */
+const refused = new Set<string>();
 let motion: FakeMotion;
 let close: (() => Promise<void>) | null = null;
 
@@ -134,10 +136,12 @@ beforeEach(() => {
   const memory = memoryGraph();
   applied.mockClear();
   patched.mockClear();
+  refused.clear();
   setGraph({
     ...memory,
     apply(owner, description) {
       applied(owner, description);
+      if (Object.values(description.nodes ?? {}).some(({ kind }) => refused.has(kind))) throw new Error("no such tracker");
       const nodes = memory.apply(owner, description);
       if (!memory.report().some(({ id }) => id === nodeId.undistortKcf("C"))) h.tracker.end();
       return nodes;
@@ -444,4 +448,35 @@ it("swaps the tracker and follows on, re-armed", async () => {
   h.tracker.push({ found: true, center: { x: 1100, y: 500 }, bbox: { x: 0, y: 0, width: 1, height: 1 }, overridden: false });
   await settle();
   await vi.waitFor(() => expect(telemetry.tracker_bbox).toEqual({ x: 0, y: 0, width: 1, height: 1 }));
+});
+
+it("opens on the pointer alone when no tracker starts, says so, and takes the next one armed", async () => {
+  refused.add("hybrid");
+  const { call, set, state, telemetry } = await setup();
+  expect(telemetry).toMatchObject({ ready: true, tracker_fault: "no such tracker" });
+  const p = { x: 1100, y: 600 };
+  await call("pointer", { p, buttons: 1, phase: "down" });
+  await call("pointer", { p, buttons: 0, phase: "up" });
+  expect(state.target).toEqual(p);
+  set("tracker_enabled", true);
+  set("tracker_type", "kcf");
+  await settle();
+  await vi.waitFor(() => expect(telemetry.tracker_fault).toBeNull());
+  h.tracker.push({ found: true, center: { x: 1100, y: 500 }, bbox: { x: 0, y: 0, width: 1, height: 1 }, overridden: false });
+  await vi.waitFor(() => expect(telemetry.tracker_bbox).toEqual({ x: 0, y: 0, width: 1, height: 1 }));
+});
+
+it("goes back to the running tracker when the other does not start, and to none when neither does", async () => {
+  const { set, state, telemetry } = await setup();
+  refused.add("kcf");
+  set("tracker_type", "kcf");
+  await settle();
+  expect(row(nodeId.undistortKcf("C"))!.kind).toBe("hybrid");
+  expect(state.tracker_type).toBe("hybrid");
+  expect(telemetry.tracker_fault).toBeNull();
+  refused.add("hybrid");
+  set("tracker_type", "kcf");
+  await settle();
+  expect(row(nodeId.undistortKcf("C"))).toBeUndefined();
+  await vi.waitFor(() => expect(telemetry.tracker_fault).toBe("no such tracker"));
 });

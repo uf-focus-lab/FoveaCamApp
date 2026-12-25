@@ -777,7 +777,10 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
           <span>Status</span>
           <!-- "lost" = the auto-follow gate hit the lost-latch (spec §tracker);
                re-enable or drag to re-arm. -->
-          <span>{{
+          <span v-if="telemetry.tracker_fault" class="tracker-fault" :title="`${telemetry.tracker_fault}\nThe target follows the pointer only`">
+            <StateGlyph state="fault" /> not running
+          </span>
+          <span v-else>{{
             telemetry.tracker_bbox
               ? "tracking"
               : state.tracker_enabled

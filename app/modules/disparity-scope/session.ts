@@ -15,6 +15,7 @@ import type { CalibratedTriple } from "@orchestrator/calibration";
 import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { activeController } from "@orchestrator/controller";
 import { modelledVolts, type MotionLease } from "@orchestrator/motion-node";
+import { errorLine } from "@lib/util/errors";
 import { report } from "@orchestrator/diagnostics";
 import { createTriggerSync, type PairExposureRequest } from "@orchestrator/trigger-sync";
 import { readAnaglyphStyle, subscribeAnaglyphStyle } from "@orchestrator/anaglyph-style";
@@ -157,10 +158,10 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
 
     // --- chained tracker state (spec §tracker) ---
     /** Session-owned tracker thread on the C undistort chain. Engine is
-     *  runtime-selectable (`state.tracker_type`), both drop-in (tracker-swap.ts). */
+     *  runtime-selectable (`state.tracker_type`), both drop-in. */
     let tk: KcfTracker | null = null;
-    /** The tracker engine actually running — swap degrade fallback + dedupe. */
-    let runningTrackerType: TrackerType = "hybrid";
+    /** The tracker engine actually running; null when none started. */
+    let runningTrackerType: TrackerType | null = null;
     /** A `tracker_type` change requested during a drag, DEFERRED to drag end. */
     let pendingTrackerType: TrackerType | null = null;
     /** Native kcf → imm measurement links — re-established on every swap. */
@@ -285,14 +286,29 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       s.telemetry({ tracker_lost: false }); // (re-)armed — the latch cleared
     }
 
-    /** Runs `type` on the wide picture and reads its results. */
-    function startTracker(type: TrackerType): void {
+    /** Runs the first of `types` that starts on the wide picture and reads its
+     *  results. When none does, the target follows the pointer only. */
+    function startTracker(types: readonly TrackerType[]): void {
       if (!graph || !triple) return;
-      graph.apply(describe(triple, type));
-      runningTrackerType = type;
-      tk = trackerOf(trackerNode(triple));
-      pipeMeasurements(tk);
-      consumeWithHeartbeat(tk);
+      tk = runningTrackerType = null;
+      let fault: string | null = null;
+      for (const type of types) {
+        try {
+          graph.apply(describe(triple, type));
+          tk = trackerOf(trackerNode(triple));
+          pipeMeasurements(tk);
+          consumeWithHeartbeat(tk);
+          runningTrackerType = type;
+          break;
+        } catch (error) {
+          fault ??= errorLine(error);
+          report("disparity-scope", `tracker ${type} did not start: ${errorLine(error)}`, "warning");
+          releaseMeasureLinks();
+          tk = null;
+          graph.apply(describe(triple, null));
+        }
+      }
+      s.telemetry({ tracker_fault: runningTrackerType ? null : fault });
     }
 
     function pipeMeasurements(tracker: KcfTracker): void {
@@ -311,18 +327,14 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
      *  tracker being read cannot be replaced, so the old one goes first. */
     function swapTracker(type: TrackerType): void {
       if (!graph || !triple || type === runningTrackerType) return;
-      const before = runningTrackerType, wasArmed = trackerArmed;
+      const before = runningTrackerType, wasArmed = trackerArmed || !before && s.state.tracker_enabled;
+      trackerArmed = false;
       releaseMeasureLinks();
       graph.apply(describe(triple, null));
       trackerActive = false;
       syncFollow();
-      try {
-        startTracker(type);
-      } catch (error) {
-        report("disparity-scope", `tracker ${type} did not start: ${String(error)}`, "warning");
-        startTracker(before);
-        s.setState("tracker_type", before);
-      }
+      startTracker(before ? [type, before] : [type]);
+      if (runningTrackerType && runningTrackerType !== type) s.setState("tracker_type", runningTrackerType);
       if (wasArmed) armTracker(s.state.target);
     }
 
@@ -1017,10 +1029,10 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       }
       scope.defer(() => {
         releaseMeasureLinks();
-        tk = null;
+        tk = runningTrackerType = null;
         trackerArmed = trackerActive = false;
       });
-      startTracker(s.state.tracker_type);
+      startTracker([s.state.tracker_type]);
       monitor.done("tracker");
 
       monitor.start("controller");
@@ -1197,6 +1209,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       lastPausedTele = false;
       s.resetTelemetry([
         "ready",
+        "tracker_fault",
         "calibrated",
         "status",
         "tracker_bbox",

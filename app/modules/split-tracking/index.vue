@@ -116,10 +116,13 @@ function statusOf(eye: Eye): { text: string; tone: string } {
   if (telemetry.tracking[eye]) return { text: "tracking", tone: "ok" };
   const t = telemetry.tracked[eye];
   if (t && !t.found) return { text: "lost", tone: "danger" };
+  if (telemetry.tracker_fault) return { text: "no tracker", tone: "danger" };
   const b = blockedFor(eye);
   if (b) return { text: b.eye ? b.text.slice(2) : b.text, tone: b.state === "fault" ? "danger" : "warn" };
   return { text: "idle", tone: "muted" };
 }
+
+const statusTitle = (eye: Eye) => blockedFor(eye)?.title ?? telemetry.tracker_fault ?? undefined;
 
 const deg = (rad: number) => (rad * 180 / Math.PI).toFixed(3);
 
@@ -300,8 +303,8 @@ const drawer_height = ref(0);
       <div class="field">
         <span class="label">Status</span>
         <div class="status-rows">
-          <div class="status" :class="L.status.tone" :title="blockedFor('L')?.title"><span class="dot"></span><span class="text">{{ ROLE.L }} — {{ L.status.text }}</span></div>
-          <div class="status" :class="R.status.tone" :title="blockedFor('R')?.title"><span class="dot"></span><span class="text">{{ ROLE.R }} — {{ R.status.text }}</span></div>
+          <div class="status" :class="L.status.tone" :title="statusTitle('L')"><span class="dot"></span><span class="text">{{ ROLE.L }} — {{ L.status.text }}</span></div>
+          <div class="status" :class="R.status.tone" :title="statusTitle('R')"><span class="dot"></span><span class="text">{{ ROLE.R }} — {{ R.status.text }}</span></div>
         </div>
       </div>
 

@@ -26,6 +26,7 @@ import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestr
 import { activeController } from "@orchestrator/controller";
 import { modelledAngles, modelledVolts } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
+import { errorLine } from "@lib/util/errors";
 import { report } from "@orchestrator/diagnostics";
 import { ORIGIN_POS, VOLT_TELEMETRY_INTERVAL_MS } from "@orchestrator/fovea-pipeline";
 import { ownGraph, type OwnedGraph } from "@orchestrator/graph";
@@ -71,7 +72,7 @@ export default function splitTrackingSession(): ServerSession<typeof splitTracki
 
     // --- per-eye tracker + servo state (fully independent per side) ----------
     const tk: Record<Eye, KcfTracker | null> = { L: null, R: null };
-    let runningTrackerType: TrackerType = "hybrid";
+    let runningTrackerType: TrackerType | null = null;
     /** JS-side auto-follow gate per eye — while false the tracker keeps running
      *  but its results are IGNORED (paused / lost-released). */
     const armed: Record<Eye, boolean> = { L: false, R: false };
@@ -266,15 +267,26 @@ export default function splitTrackingSession(): ServerSession<typeof splitTracki
       clearEyeBlock(eye);
     }
 
-    /** Runs `type` on both foveas and reads its results. */
-    function startTrackers(type: TrackerType): void {
+    /** Runs the first of `types` that starts on both foveas and reads its
+     *  results. When none does, the mirrors take the pads only. */
+    function startTrackers(types: readonly TrackerType[]): void {
       if (!graph || !triple) return;
-      graph.apply(splitTrackingGraph(triple, type));
-      runningTrackerType = type;
-      for (const eye of EYES) {
-        tk[eye] = trackerOf(trackerNode(triple, eye));
-        void drainTracker(eye, tk[eye]!);
+      runningTrackerType = null;
+      let fault: string | null = null;
+      for (const type of types) {
+        try {
+          graph.apply(splitTrackingGraph(triple, type));
+          const started = { L: trackerOf(trackerNode(triple, "L")), R: trackerOf(trackerNode(triple, "R")) };
+          for (const eye of EYES) void drainTracker(eye, tk[eye] = started[eye]);
+          runningTrackerType = type;
+          break;
+        } catch (error) {
+          fault ??= errorLine(error);
+          report("split-tracking", `tracker ${type} did not start: ${errorLine(error)}`, "warning");
+          graph.apply(splitTrackingGraph(triple, null));
+        }
       }
+      s.telemetry({ tracker_fault: runningTrackerType ? null : fault });
     }
 
     /** Hands both eyes to the other engine; an armed eye re-arms. A tracker
@@ -283,15 +295,13 @@ export default function splitTrackingSession(): ServerSession<typeof splitTracki
       if (!graph || !triple || type === runningTrackerType) return;
       const before = runningTrackerType, wasArmed = { ...armed };
       graph.apply(splitTrackingGraph(triple, null));
-      for (const eye of EYES) armed[eye] = false;
-      try {
-        startTrackers(type);
-      } catch (error) {
-        report("split-tracking", `tracker ${type} did not start: ${String(error)}`, "warning");
-        startTrackers(before);
+      for (const eye of EYES) {
+        tk[eye] = null;
+        release(eye);
       }
+      startTrackers(before ? [type, before] : [type]);
       for (const eye of EYES) if (wasArmed[eye]) armEye(eye);
-      if (runningTrackerType !== s.state.tracker_type) s.setState("tracker_type", runningTrackerType);
+      if (runningTrackerType && runningTrackerType !== s.state.tracker_type) s.setState("tracker_type", runningTrackerType);
     }
 
     // --- lifecycle --------------------------------------------------------
@@ -330,7 +340,7 @@ export default function splitTrackingSession(): ServerSession<typeof splitTracki
       monitor.done("pipes");
 
       monitor.start("trackers");
-      startTrackers(s.state.tracker_type as TrackerType);
+      startTrackers([s.state.tracker_type as TrackerType]);
       monitor.done("trackers");
 
       monitor.start("controller");
@@ -396,7 +406,7 @@ export default function splitTrackingSession(): ServerSession<typeof splitTracki
         trackedTele = { L: null, R: null };
         trackingState = { L: false, R: false };
         motionStatus.set(null);
-        s.resetTelemetry(["ready", "tracked", "tracking", "volt", "blocked"]);
+        s.resetTelemetry(["ready", "tracker_fault", "tracked", "tracking", "volt", "blocked"]);
       },
       commands: {
         async steerEye({ eye, volt: v }) {

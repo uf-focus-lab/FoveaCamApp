@@ -89,6 +89,8 @@ export const splitTracking = defineContract({
      *  mirror pose at their exposure, and the last result's frame age, error
      *  and correction. */
     servo: { L: emptyServoStats(), R: emptyServoStats() } as Record<Eye, ServoTelemetry>,
+    /** Why no tracker runs; the mirrors then take the pads only. */
+    tracker_fault: null as string | null,
     /** Why actuation is blocked; the servos hold while set. */
     blocked: null as StatusView | null,
     // Recording + capture (capture-recorder-everywhere).
