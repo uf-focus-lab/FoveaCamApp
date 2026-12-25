@@ -1,6 +1,6 @@
-# FoveaCam controller protocol 4.4.0
+# FoveaCam controller protocol 4.5.0
 
-The host requires firmware 4.4.0 exactly. The host streams each mirror's path
+The host requires firmware 4.5.0 exactly. The host streams each mirror's path
 as timed cubic segments and schedules camera triggers ahead of time. The
 controller plays the segments from a fixed-rate tick, fires the triggers,
 enforces the electrical limits and brakes when data runs out.
@@ -77,6 +77,7 @@ on the byte only.
 | 0x0B | STORE | GET LIST, READ. SET WRITE, COMMIT, DELETE, FORMAT, RELOAD | Per operation |
 | 0x0C | BIND | SET `Bind` | `BindReply` |
 | 0x0D | DIAG | GET. SET `Diag` | `DiagReport`. Echo, then the action |
+| 0x0E | REPEAT | SET `Repeat` | `SegmentsAck` |
 | 0x0F | LOG | SYN | UTF-8 text |
 
 GET requests carry an empty payload, except STORE.
@@ -265,6 +266,25 @@ segment  u16 duration_us, i16 p1x, p1y, p2x, p2y, p3x, p3y          // 14 bytes
 - `SegmentsAck`, 23 bytes: `lane` u8, `now` u64, `playing_seq` u32,
   `tail_seq` u32, `free` u16, tail pose `x` i16, `y` i16. The host uses it for
   flow control and clock sync.
+
+### REPEAT
+
+```
+u8 lane, u32 first_seq, u64 t_start, u16 back, u16 count (1..256)   // 17 bytes
+```
+
+- Queues `count` segments from `first_seq` on, each the same as the one `back`
+  before it, one behind the other from `t_start` on. `count` may exceed `back`:
+  the segments it queues are repeated in turn.
+- In every other way it is a SEGMENTS request of those segments: the same
+  sequence numbers, places, refusals and reply, and the queue it leaves plays,
+  runs out and is replaced as any other. **A scan therefore goes on only as far
+  as the host has repeated it**, and then takes the underrun brake.
+- Only the first segment is checked against the profile and the join: each of
+  the others was admitted behind the one it follows here.
+- The ring keeps the last 4096 segments queued, played or not. Gap when the
+  first one repeated is no longer among them, or is from before the lane was
+  last reset (drivers enabled or disabled).
 
 ### Playback
 

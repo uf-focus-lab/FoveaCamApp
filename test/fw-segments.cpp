@@ -11,6 +11,9 @@
 
 #include <Arduino.h>
 
+#include <cstdlib>
+#include <map>
+
 #include "fw-sim/bench.h"
 #include "fw-sim/path.h"
 #include "fw-sim/sim.h"
@@ -338,6 +341,132 @@ void halting() {
   std::puts("HALT brakes to the reported pose and drops the queue: OK");
 }
 
+Protocol::RawPacket repeat(uint8_t lane, uint32_t first, uint64_t start, uint16_t back, uint16_t count) {
+  return await(set(Protocol::REPEAT, Packet::Repeat{{}, lane, first, start, back, count}));
+}
+
+// A lap of 10 segments of 500 µs on `lane`, drawn once, then only repeated.
+struct Laps {
+  static constexpr uint16_t T = 500, N = 10;
+  static constexpr uint32_t PERIOD = uint32_t(T) * N;
+  uint8_t index;
+  uint32_t first, tail;
+  uint64_t start, end;
+
+  explicit Laps(uint8_t index, double amplitude = 300) : index(index) {
+    first = lane(index).tail_seq;
+    // On a tick, so every lap is sampled alike.
+    start = tickOf(now() + 2000);
+    CHECK(append(index, first, start, Path::cut(fromHeld(Path::swing(amplitude, PERIOD), index), 0, N, T)) ==
+          Status::Ok);
+    tail = first + N;
+    end = start + PERIOD;
+  }
+  Protocol::RawPacket grant(uint16_t segments) {
+    const auto reply = repeat(index, tail, end, N, segments);
+    if (status(reply) == Status::Ok) {
+      tail += segments;
+      end += uint64_t(segments) * T;
+    }
+    return reply;
+  }
+};
+
+void repeating() {
+  // More laps than the ring holds, granted a few at a time: each is written
+  // as the first was, to the bit, and its segments are numbered on.
+  const char *asked = std::getenv("LAPS");
+  const unsigned LAPS = asked ? unsigned(std::atoi(asked)) : 1000;
+  Laps l(0);
+  CHECK(l.tail < L::LANE_SEGMENTS);
+  const uint32_t before = lane(0).tail_seq - Laps::N;
+  // A tick that changes nothing may go unwritten: what the lane holds counts.
+  std::map<size_t, Dac::Point> lap;
+  size_t from = writes.size();
+  unsigned done = 0, compared = 0;
+  while (done < LAPS) {
+    while (l.end < now() + 100'000 && l.tail < l.first + LAPS * Laps::N) {
+      const auto reply = l.grant(uint16_t(std::min<uint32_t>(170, l.first + LAPS * Laps::N - l.tail)));
+      CHECK(status(reply) == Status::Ok);
+      const auto ack = as<Packet::SegmentsAck>(reply);
+      CHECK(ack.tail_seq == l.tail && ack.tail_seq - ack.playing_seq + ack.free == L::LANE_SEGMENTS);
+    }
+    run(50'000);
+    for (; from < writes.size() && writes[from].at < l.start + uint64_t(LAPS) * Laps::PERIOD; from++) {
+      const auto &w = writes[from];
+      if (w.lane != 0 || tickOf(w.at) < l.start)
+        continue;
+      const uint64_t into = tickOf(w.at) - l.start;
+      done = unsigned(into / Laps::PERIOD) + 1;
+      const size_t k = size_t(into % Laps::PERIOD / L::TICK_US);
+      if (into < 2 * Laps::PERIOD) {
+        lap.emplace(k, w.d);
+      } else {
+        CHECK(lap.count(k) && lap[k] == w.d);
+        compared++;
+      }
+    }
+  }
+  run(5000);
+  CHECK(compared > 0 && compared >= (LAPS - 2) * (lap.size() - 1));
+  CHECK(lane(0).tail_seq == before + LAPS * Laps::N && lane(0).flags == 0);
+  CHECK(pushes(Protocol::FAULT).empty());
+  std::printf("%u laps repeated to the bit, %u writes compared: OK\n", LAPS, compared);
+}
+
+void repeatRefusals() {
+  Laps l(0);
+  CHECK(status(repeat(0, l.tail, l.end, 0, 1)) == Status::Malformed);
+  CHECK(status(repeat(0, l.tail, l.end, 1, 0)) == Status::Malformed);
+  CHECK(status(repeat(0, l.tail, l.end, 1, L::REPEATS_PER_PACKET + 1)) == Status::Malformed);
+  CHECK(status(repeat(2, l.tail, l.end, 1, 1)) == Status::Malformed);
+  // Behind a packet that never came, and off by a microsecond.
+  CHECK(status(repeat(0, l.tail + 1, l.end + Laps::T, Laps::N, 1)) == Status::Gap);
+  CHECK(status(repeat(0, l.tail, l.end + 1, Laps::N, 1)) == Status::Gap);
+  // From the middle of a swing onto its end: checked as a segment sent there.
+  CHECK(status(repeat(0, l.tail, l.end, Laps::N - 2, 1)) == Status::Slew);
+  CHECK(lane(0).tail_seq == l.tail);
+  // Longer than the period it repeats, it repeats itself.
+  CHECK(status(l.grant(3 * Laps::N)) == Status::Ok);
+  // A replacement cuts the laps anywhere, as it cuts any queue.
+  run(l.start + Laps::PERIOD * 3 / 2 - now());
+  const uint32_t cut = l.first + 2 * Laps::N;
+  const Dac::Point rest = pose(lane(0));
+  CHECK(append(0, cut, l.start + 2 * Laps::PERIOD, {hold(rest, 1000)}) == Status::Ok);
+  // What it cut is gone, what it kept can be repeated.
+  CHECK(status(repeat(0, cut + 1, l.start + 2 * Laps::PERIOD + 1000, 1 + Laps::N, Laps::N)) == Status::Ok);
+  run(3 * Laps::PERIOD + 3000);
+  auto s = lane(0);
+  CHECK(s.playing_seq == s.tail_seq && s.tail_seq == cut + 1 + Laps::N && s.flags == 0);
+  CHECK(output(0) == rest);
+  CHECK(pushes(Protocol::FAULT).empty());
+  // Nothing from before the drivers were last enabled, nor from further back
+  // than the ring.
+  enable(false);
+  enable(true);
+  CHECK(status(repeat(0, s.tail_seq, now() + 1000, 1, 1)) == Status::Gap);
+  std::puts("repeats refused by name, cut and continued like any segments: OK");
+}
+
+// A host that stops granting leaves the lane its brake: it runs to the end of
+// the laps granted, not on.
+void repeatRunsOut() {
+  Laps l(0);
+  CHECK(status(l.grant(2 * Laps::N + 3)) == Status::Ok);
+  run(l.end - now() - 100);
+  CHECK(pushes(Protocol::FAULT).empty());
+  run(200);
+  CHECK(lane(0).flags & Packet::LANE_BRAKING);
+  const Dac::Point rest = pose(lane(0));
+  run(5000);
+  const auto faults = pushes(Protocol::FAULT);
+  CHECK(faults.size() == 1);
+  const auto fault = as<Packet::Fault>(faults[0].packet);
+  CHECK(fault.kind == uint8_t(Packet::FaultKind::Underrun) && fault.at == l.end && fault.seq == l.tail - 1);
+  resumesFrom(0, rest);
+  std::puts("the last lap granted ends in the underrun brake: OK");
+}
+
 void lateTick() {
   constexpr uint16_t T = 2000;
   const auto g = fromHeld(Path::swing(2000, 10 * T), 0);
@@ -385,7 +514,7 @@ void reenable() {
 int main() {
   boot();
   const auto version = as<Packet::Version>(await(get(Protocol::VERSION)));
-  CHECK(version.major == 4 && version.minor == 4 && version.patch == 0);
+  CHECK(version.major == 4 && version.minor == 5 && version.patch == 0);
   arrival();
   playback();
   gaps();
@@ -393,6 +522,9 @@ int main() {
   replacement();
   underrun();
   halting();
+  repeating();
+  repeatRefusals();
+  repeatRunsOut();
   lateTick();
   reenable();
 }

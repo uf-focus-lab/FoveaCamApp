@@ -233,6 +233,7 @@ void handle(const Protocol::RawPacket &packet) {
     CASE(SET, Bias, set);
     CASE(SET, LogLevel, set);
     CASE(SET, Segments, set);
+    CASE(SET, Repeat, set);
     CASE(SET, Triggers, set);
     CASE(SET, Halt, setEmpty);
     CASE(GET, Store, store);

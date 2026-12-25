@@ -218,6 +218,22 @@ PACKED(SegmentsAck) {
 END_PACKED
 static_assert(sizeof(SegmentsAck) == 23);
 
+// ---- REPEAT -----------------------------------------------------------------
+
+// SET: queues `count` segments, 1..Limits::REPEATS_PER_PACKET, from `first_seq`
+// on, each repeating the one `back` before it; `count` may exceed `back`. In
+// every other way a SEGMENTS request of the same segments. Gap when the lane
+// no longer holds the first it repeats.
+FIXED_SIZE_PACKET(Repeat, REPEAT) {
+  uint8_t lane; // Lane
+  uint32_t first_seq;
+  Timestamp t_start;
+  uint16_t back;
+  uint16_t count;
+};
+END_PACKED
+static_assert(sizeof(Repeat) == 17);
+
 // ---- TRIGGERS ---------------------------------------------------------------
 
 PACKED(Trigger) {

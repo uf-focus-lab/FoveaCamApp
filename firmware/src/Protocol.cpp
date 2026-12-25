@@ -123,18 +123,30 @@ HANDLE_SET(LogLevel) {
   acknowledge<Prototype>(seq, payload);
 }
 
-HANDLE_SET(Segments) {
-  if (payload.head.lane >= ::Packet::LANES)
-    return reject(seq, Status::Malformed, "Unknown lane");
+// Queues motion on `lane` by `append(now)` and answers with the queue.
+template <class P, class Append>
+void queueMotion(Protocol::Sequence seq, uint8_t lane, Append append) {
+  if (lane >= ::Packet::LANES)
+    return P::reject(seq, Status::Malformed, "Unknown lane");
   if (!Safety::enabled() || !Safety::settled())
-    return reject(seq, Status::Disabled, "Mirror drivers are disabled");
+    return P::reject(seq, Status::Disabled, "Mirror drivers are disabled");
   const uint64_t now = Global::now();
-  if (auto failure = Motion::append(payload.head, payload.items, now))
-    return refuse(seq, PROPERTY, failure);
-  const auto lane = Motion::status(payload.head.lane);
-  acknowledge<Prototype>(
-      seq, ::Packet::SegmentsAck{payload.head.lane, now, lane.playing_seq,
-                                 lane.tail_seq, lane.free, lane.x, lane.y});
+  if (auto failure = append(now)) return refuse(seq, P::PROPERTY, failure);
+  const auto s = Motion::status(lane);
+  acknowledge<P>(seq, ::Packet::SegmentsAck{lane, now, s.playing_seq, s.tail_seq,
+                                            s.free, s.x, s.y});
+}
+
+HANDLE_SET(Segments) {
+  queueMotion<Prototype>(seq, payload.head.lane, [&](uint64_t now) {
+    return Motion::append(payload.head, payload.items, now);
+  });
+}
+
+HANDLE_SET(Repeat) {
+  queueMotion<Prototype>(seq, payload.lane, [&](uint64_t now) {
+    return Motion::repeat(payload, now);
+  });
 }
 
 HANDLE_SET(Triggers) {
