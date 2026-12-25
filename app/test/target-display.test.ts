@@ -53,12 +53,18 @@ describe("a capture", () => {
 describe("the readout", () => {
   const rows = (name: string) => {
     const state = STATES[name]!;
-    return [displayRow(state), panelRow(state), drawingRow(state), targetRow(state, state.failure)].map(({ state, code }) => `${state} ${code}`.trim());
+    return [displayRow(state), panelRow(state), drawingRow(state), targetRow(state)].map(({ state, code }) => `${state} ${code}`.trim());
   };
 
   it("tells degraded from stopped in every state", () => {
     expect(Object.fromEntries(Object.keys(STATES).map(name => [name, rows(name)]))).toMatchInlineSnapshot(`
       {
+        "Bad address": [
+          "fault bad_address",
+          "idle",
+          "idle",
+          "idle no_display",
+        ],
         "Connected, calibrated": [
           "ok",
           "ok",
@@ -69,24 +75,36 @@ describe("the readout", () => {
           "warning hidden",
           "idle",
           "warning not_presented",
-          "idle",
+          "idle not_presented",
         ],
         "Connected, no viewer": [
           "warning no_viewer",
           "idle",
           "warning no_viewer",
-          "idle",
+          "idle no_viewer",
         ],
         "Connecting, size read by GET": [
-          "pending",
+          "pending connecting",
           "ok",
-          "idle unconfirmed",
+          "warning unconfirmed",
+          "idle no_display",
+        ],
+        "Connector cannot listen": [
+          "warning EADDRINUSE",
           "idle",
+          "warning unconfirmed",
+          "idle no_display",
         ],
         "Connector off, server gets PUT": [
-          "idle connector off",
+          "warning connector_off",
           "idle",
-          "idle unconfirmed",
+          "warning unconfirmed",
+          "idle no_display",
+        ],
+        "Covered and not calibrated": [
+          "warning covered",
+          "ok",
+          "ok",
           "idle",
         ],
         "Covered by the page's controls": [
@@ -95,17 +113,29 @@ describe("the readout", () => {
           "ok",
           "fault display_covered",
         ],
+        "Covered, no target": [
+          "warning covered",
+          "ok",
+          "ok",
+          "idle",
+        ],
         "Display does not answer": [
           "fault no_ack",
           "ok",
           "fault timeout",
           "idle",
         ],
+        "In a window, no target": [
+          "ok",
+          "warning windowed",
+          "ok",
+          "idle",
+        ],
         "No server": [
+          "idle off",
           "idle",
           "idle",
-          "idle",
-          "idle",
+          "idle no_display",
         ],
         "Not calibrated": [
           "warning uncalibrated",
@@ -116,8 +146,8 @@ describe("the readout", () => {
         "Older server, PUT only": [
           "warning not_a_connector",
           "idle",
-          "idle unconfirmed",
-          "idle",
+          "warning unconfirmed",
+          "idle no_display",
         ],
         "Page, connected": [
           "ok",
@@ -125,21 +155,27 @@ describe("the readout", () => {
           "ok",
           "idle",
         ],
+        "Page, connector cannot listen": [
+          "fault EADDRINUSE",
+          "idle",
+          "idle",
+          "idle no_display",
+        ],
         "Page, connector off": [
-          "fault connector off",
+          "fault connector_off",
           "idle",
           "idle",
-          "idle",
+          "idle no_display",
         ],
         "Page, waiting": [
           "idle waiting",
           "idle",
           "idle",
-          "idle",
+          "idle no_display",
         ],
         "Panel not set": [
           "ok",
-          "idle panel_unset",
+          "warning panel_unset",
           "ok",
           "idle",
         ],
@@ -153,7 +189,7 @@ describe("the readout", () => {
           "warning unreachable",
           "idle",
           "fault put_failed",
-          "idle",
+          "idle no_display",
         ],
         "Showing the target": [
           "ok",
@@ -163,7 +199,7 @@ describe("the readout", () => {
         ],
         "Target in a window": [
           "ok",
-          "idle windowed",
+          "warning windowed",
           "ok",
           "warning windowed",
         ],
@@ -171,7 +207,7 @@ describe("the readout", () => {
           "ok",
           "ok",
           "ok",
-          "fault failed",
+          "fault panel_small",
         ],
         "Target replaced": [
           "ok",
@@ -198,19 +234,36 @@ describe("the readout", () => {
           "warning uncalibrated",
         ],
         "This app's server": [
+          "warning put_only",
           "idle",
-          "idle",
-          "idle unconfirmed",
-          "idle",
+          "warning unconfirmed",
+          "idle no_display",
         ],
         "This app's server, port taken": [
-          "idle",
+          "warning put_only",
           "idle",
           "fault put_failed",
+          "idle no_display",
+        ],
+        "Unlisted panel, named display": [
+          "ok",
+          "ok",
+          "ok",
           "idle",
+        ],
+        "Unreachable, not calibrated": [
+          "warning unreachable",
+          "ok",
+          "warning unconfirmed",
+          "idle no_display",
         ],
       }
     `);
+  });
+
+  it("names every remaining condition in the tooltip", () => {
+    expect(displayRow(STATES["Covered and not calibrated"]!).title).toMatch(/controls lie over[^]*Millimetres are a guess/);
+    expect(displayRow(STATES["Unreachable, not calibrated"]!).title).toMatch(/ETIMEDOUT[^]*Millimetres are a guess/);
   });
 
   it("keeps the same readings in every state", async () => {

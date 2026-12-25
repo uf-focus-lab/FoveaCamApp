@@ -210,7 +210,9 @@ server and a page offer the same. `show` completes two animation frames after th
 compositor has the picture, the panel may not. A server also answers `GET /display` like `describe`; the
 settings read it while no peer is connected, and nothing is ever controlled through it.
 
-**The app remembers the scale and the panel of a full-screen display under its device-pixel size and pixel ratio, and sends the scale to a page that lost it (`calibration`, method `client`).** Two displays with the same pixels therefore share one entry: calibrate again after swapping them. The entries are in the store document `telecanvas-displays`.
+**The app holds one `watch` per connection when the peer offers it, and otherwise asks with `describe`.** A `watch` tells of every change at once, so a cover that comes and goes between two looks still voids the target; a second caller of it gets `busy`.
+
+**The app remembers a full-screen display's width in millimetres and its panel under `display.id`, or without one under device-pixel size and pixel ratio, which cannot tell equal-sized monitors apart, and gives a page that lost its scale the one that fits (`calibration`, method `client`).** After swapping monitors with equal pixels and no `display.id`, calibrate again. The entries are in the store document `telecanvas-displays`.
 
 An `https:` page may not open `ws://` to another machine, only to its own. On another device use the page that
 a TeleCanvas server serves over `http:`.
@@ -223,11 +225,13 @@ Source: `app/src/components/telecanvas/CanvasReadout.vue`, shared by the setting
 | --- | --- |
 | Display | Pages, device pixels, millimetres, density, calibration method. `~` marks the browser's guess |
 | Panel | The panel's own resolution, set by the operator, and whether the page draws exactly that |
-| Canvas | Last confirmed revision and its latency; `unconfirmed` after a PUT |
+| Canvas | Last confirmed revision and its latency; amber `unconfirmed` after a PUT |
 | Target | Revision and scale of the [calibration target](../application/calibration.md#target-display); show, clear |
 
-Amber says that something is degraded (`uncalibrated`, `display_scaled`, `windowed`, `covered`, `no_viewer`, `hidden`, a dial that tries
-again), red that something stops. `node scripts/preview-telecanvas.mjs` (from `app/`) writes a page with every state.
+Amber says that something is degraded (`uncalibrated`, `panel_unset`, `display_scaled`, `windowed`, `covered`, `no_viewer`, `hidden`,
+`put_only`, `connector_off`, a dial that tries again), red that something stops (`bad_address`).
+**Display names the first reason of: address, connection, viewers, `covered`, `uncalibrated`; its tooltip lists them all.**
+A refused target shows its own fault until the next show or clear, or until the mode, the connection or the display changes. `node scripts/preview-telecanvas.mjs` (from `app/`) writes a page with every state.
 
 ## Unified time (time-align) {#time-align}
 

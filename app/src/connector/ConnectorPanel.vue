@@ -88,7 +88,7 @@ const peers = computed(() => {
     const at = rows.findIndex(({ dial: url }) => url === dial.url), status = dialStatus(dial), label = dial.url.replace(/^ws:\/\/|\/connect$/g, "");
     if (at >= 0) return { ...rows.splice(at, 1)[0]!, key: dial.url, away: undefined, dial };
     return { ...participant(label, `Dialled · ${dial.url}`, "link"), key: dial.url, last: undefined, dial,
-      away: { status, text: dial.fault?.code ?? dial.state, title: dial.fault ? `${dial.fault.message}${dial.fault.code === "replaced" ? "" : "\nTrying again"}` : dial.state } };
+      away: { status, text: dial.fault?.code ?? (dial.state === "idle" ? "off" : dial.state), title: dial.fault ? `${dial.fault.message}${dial.fault.code === "replaced" ? "" : "\nTrying again"}` : dial.state === "idle" ? "The connector is off" : "Connecting" } };
   });
   const agent = participant("agent", "Agent API");
   const inbound = rows.map(row => ({ ...row, key: row.name, away: undefined, dial: undefined }));
@@ -164,20 +164,21 @@ function run(command: string, moves: boolean) {
             <span class="last" :title="peer.last.title"><i>{{ peer.last.arrow }}</i> {{ peer.last.command }}</span>
             <span class="age" title="Last operation">{{ formatAge(now - peer.last.operation.t) }}</span>
           </template>
+          <span v-else-if="peer.connectedAt !== undefined" class="outcome"><StateGlyph state="ok" :size="12" title="Connected" /></span>
         </button>
         <StopButton v-if="peer.last && stoppable(peer.last.operation)" :key="peer.last.operation.seq" class="stop" :operation="peer.last.operation" />
         <span v-if="peer.dial" class="dial-acts">
           <UiButton v-if="peer.dial.state === 'error'" variant="quiet" icon="refresh" title="Dial now" :aria-label="`Dial ${peer.name} now`" @click="bridge.redialConnectorPeer(peer.dial.url)" />
-          <UiButton v-if="peer.dial.owner === 'settings'" variant="quiet" icon="close" title="Stop dialling" :aria-label="`Stop dialling ${peer.name}`" :disabled="applying" @click="removeDial(peer.dial.url)" />
+          <UiButton v-if="peer.dial.owner === 'settings'" variant="quiet" icon="close" title="Remove" :aria-label="`Remove ${peer.name}`" :disabled="applying" @click="removeDial(peer.dial.url)" />
         </span>
       </div>
-      <div v-if="fault" class="none fault" role="alert" :title="fault"><StateGlyph state="fault" :size="14" /><span>{{ fault }}</span></div>
-      <div v-else-if="!peers.length" class="none">No accessories</div>
+      <div v-if="!peers.length" class="none">No accessories</div>
     </RowScroller>
     <form class="dial-add" @submit.prevent="addDial">
       <input v-model="dialText" type="text" :class="{ invalid: dialInvalid }" placeholder="host:port" title="Dial a peer that waits for the app, by its address" aria-label="Address of a peer to dial" :aria-invalid="dialInvalid" spellcheck="false" />
       <StateGlyph v-if="dialInvalid" class="bad" state="fault" title="Not an address" :size="12" />
       <UiButton variant="quiet" icon="plus" title="Dial" aria-label="Dial" :disabled="applying || dialInvalid || !dialText.trim()" @click="addDial" />
+      <span class="refused" role="alert" :title="fault || undefined"><template v-if="fault"><StateGlyph state="fault" :size="12" /><span>{{ fault }}</span></template></span>
     </form>
     <RowScroller class="commands" label="Commands">
       <div v-for="group in groups" :key="group.owner" class="group">
@@ -207,15 +208,15 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding:
 .port { flex: none; inline-size: 64px; margin-inline: 2px; }
 .code { display: flex; align-items: center; gap: 4px; padding-inline-start: 8px; border-inline-start: 1px solid var(--ui-divider); color: var(--ui-muted); }
 
-/* Four rows are reserved, so three accessories and the agent do not move the run buttons. */
-.peers { --least-rows: 4; --most-rows: 5; }
+/* Fixed heights: peers come and go without moving the run buttons. */
+.peers { --least-rows: 5; --most-rows: 5; }
 .commands { --least-rows: 4; --most-rows: 4; }
 .peer-row, .none { box-sizing: border-box; block-size: 20px; margin-block-end: 2px; scroll-snap-align: start; }
 .peer-row:last-child, .none, .group:last-child { margin-block-end: 0; }
 .peer, .none { padding: 0 4px; }
 .none { display: flex; align-items: center; gap: 6px; color: var(--text-faint); white-space: nowrap; }
-.none.fault { color: var(--danger-text); }
-.fault > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.refused { flex: 1; display: flex; align-items: center; gap: 5px; min-inline-size: 0; color: var(--danger-text); white-space: nowrap; }
+.refused > span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .peer-row { display: grid; grid-template-columns: 20px minmax(0, 130px) 36px 18px minmax(0, 1fr) 40px 40px; column-gap: 5px; align-items: center; }
 .peer-row > .stop { grid-area: 1 / 4; }
 .peer {
@@ -249,5 +250,5 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding:
 .unavailable { text-decoration: line-through; }
 .commands .run { --ui-control-height: 20px; gap: 3px; padding: 0 6px 0 3px; font-weight: normal; }
 .commands .run.armed { border-color: var(--ui-accent); background: var(--ui-accent); color: var(--bg-panel-alt); }
-@media (max-height: 420px) { .peers { --least-rows: 1; --most-rows: 2; } .commands { --least-rows: 2; --most-rows: 2; } }
+@media (max-height: 420px) { .peers { --least-rows: 2; --most-rows: 2; } .commands { --least-rows: 2; --most-rows: 2; } }
 </style>

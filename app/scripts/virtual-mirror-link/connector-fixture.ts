@@ -23,7 +23,7 @@ const bench: ConnectorPeer = {
 };
 const canvas: ConnectorPeer = {
   name: "telecanvas", kind: "display", address: "192.168.1.60", dial: "ws://192.168.1.60:8100/connect", connectedAt: Date.now() - 95_000,
-  commands: ["describe", "show", "clear", "identify", "calibration"].map(name => command(name, null, name !== "show")),
+  commands: ["describe", "watch", "show", "clear", "identify", "calibration"].map(name => command(name, null, name !== "show")),
 };
 const dials: ConnectorDial[] = [
   { url: canvas.dial!, owner: "telecanvas", state: "connected", fault: null, name: canvas.name },

@@ -101,7 +101,8 @@ than it could; hover over it for the reason.
   millimetres. `~` marks sizes the browser only guesses: calibrate the scale on the
   display's own page (the ruler, a credit card, or the diagonal), because markers are
   drawn at physical sizes. The app remembers the scale of a full-screen display.
-- **Panel** — choose the panel's own resolution from its data sheet. If it differs from
+- **Panel** — choose the panel's own resolution from its data sheet; a size the list lacks appears
+  once the page draws it full screen. If it differs from
   the pixels the page draws (`display_scaled`), the system rescales the image; pick a
   display mode that uses the panel's full resolution before you calibrate.
 - **Canvas** — the last image the display confirmed, and how long that took.

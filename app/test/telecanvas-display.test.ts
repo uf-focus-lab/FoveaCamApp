@@ -14,8 +14,8 @@ const stops: (() => unknown)[] = [];
 beforeAll(() => { agentContracts(); });
 afterEach(async () => { for (const stop of stops.splice(0)) await stop(); });
 
-async function setUp({ legacy = false, dial = !legacy } = {}) {
-  const tv = new FakeTeleCanvas(legacy), port = await tv.listen(), hub = new ConnectorHub(), displays = new Map<string, KnownDisplay>();
+async function setUp({ legacy = false, dial = !legacy, watchable = false } = {}) {
+  const tv = new FakeTeleCanvas(legacy, watchable), port = await tv.listen(), hub = new ConnectorHub(), displays = new Map<string, KnownDisplay>();
   const request = async (url: string, init: RequestInit) => { const r = await fetch(url, init); if (!r.ok) throw new Error(`HTTP ${r.status}`); return r; };
   const display = new TeleCanvasDisplay({
     dispatcher: hub.dispatcher, onChange: () => {}, known: key => displays.get(key), remember: (key, value) => { displays.set(key, value); },
@@ -110,9 +110,9 @@ describe("a known display", () => {
 
   it("gets its scale back when its page has forgotten it, once per page", async () => {
     const { tv, display, displays, hub } = await setUp();
-    expect(displays.get("3840x2160@2")).toEqual({ pxPerMm: 1920 / 597.73 });
+    expect(displays.get("3840x2160@2")).toEqual({ widthMm: expect.closeTo(597.73, 6) });
     tv.viewers = [viewer({ ...lost, id: "v2" })];
-    expect((await display.status()).display!.viewers).toMatchObject([{ calibrated: true, method: "client", pxPerMm: 1920 / 597.73 }]);
+    expect((await display.status()).display!.viewers).toMatchObject([{ calibrated: true, method: "client", pxPerMm: expect.closeTo(1920 / 597.73, 9) }]);
     tv.viewers = [viewer({ ...lost, id: "v2" })];
     expect((await display.status()).display!.viewers).toMatchObject([{ calibrated: false }]);
     expect(hub.log.all().filter(o => o.command === "telecanvas.calibration")).toHaveLength(1);
@@ -125,6 +125,15 @@ describe("a known display", () => {
     await vi.waitFor(() => expect(tv.viewers[0]!.method).toBe("client"));
   });
 
+  it("is recognized by its identity in another display mode, and gets the scale that fits it", async () => {
+    const { tv, display, displays } = await setUp(), identity = { id: "dell", name: "U2723QE" };
+    tv.viewers = [viewer({ display: identity })];
+    await display.status();
+    expect(displays.get("display dell")).toEqual({ widthMm: expect.closeTo(597.73, 6) });
+    tv.viewers = [viewer({ ...lost, id: "v2", display: identity, px: { w: 4096, h: 2304 }, css: { w: 2048, h: 1152 } })];
+    expect((await display.status()).display!.viewers[0]!.pxPerMm).toBeCloseTo(2048 / 597.73, 9);
+  });
+
   it("is recognized only full screen, and keeps the panel the operator set", async () => {
     const { tv, display, displays, invoke } = await setUp();
     tv.viewers = [viewer({ ...lost, id: "v2", fullscreen: false })];
@@ -133,8 +142,38 @@ describe("a known display", () => {
     await display.status();
     display.setPanel({ w: 3840, h: 2160 });
     expect(await display.status()).toMatchObject({ panel: { w: 3840, h: 2160 } });
-    expect(displays.get("3840x2160@2")).toEqual({ pxPerMm: 1920 / 597.73, panel: { w: 3840, h: 2160 } });
+    expect(displays.get("3840x2160@2")).toEqual({ widthMm: expect.closeTo(597.73, 6), panel: { w: 3840, h: 2160 } });
     expect(await invoke("target.show")).toMatchObject({ warnings: [] });
+  });
+});
+
+describe("a display that can be watched", () => {
+  it("is not polled, and a cover that comes and goes between two looks voids the target", async () => {
+    const { tv, display, invoke } = await setUp({ watchable: true });
+    await invoke("target.show");
+    const asked = () => tv.calls.filter(c => c === "describe").length, before = asked();
+    for (const overlay of [true, false]) { tv.viewers = [viewer({ overlay })]; tv.changed(); }
+    await vi.waitFor(async () => expect(await display.status()).toMatchObject({ targetFault: "display_covered" }));
+    expect(asked()).toBe(before);
+    expect(await invoke("target.describe")).toMatchObject({ fault: "display_covered" });
+  });
+
+  it("does not void the target by its own drawing, nor by the scale it takes back", async () => {
+    const { tv, displays, invoke, display } = await setUp({ watchable: true });
+    displays.set("3840x2160@2", { widthMm: 597.73 });
+    tv.viewers = [viewer({ calibrated: false, method: "none", pxPerMm: 96 / 25.4, id: "v2" })];
+    tv.changed();
+    expect(await invoke("target.show")).toMatchObject({ method: "client", spec: { scale: "display" } });
+    expect(await invoke("target.describe")).toMatchObject({ fault: null });
+    expect(await display.status()).toMatchObject({ targetFault: null, targetRefusal: null });
+  });
+
+  it("is watched once per connection, and again after it reconnects", async () => {
+    const { tv } = await setUp({ watchable: true });
+    const watches = () => tv.calls.filter(c => c === "watch").length;
+    await vi.waitFor(() => expect(watches()).toBe(1));
+    tv.hangUp();
+    await vi.waitFor(() => expect(watches()).toBe(2), 4000);
   });
 });
 
@@ -205,10 +244,14 @@ describe("the calibration target", () => {
     await vi.waitFor(() => expect(tv.drawn).toEqual(["a"]));
     await expect(invoke("target.show", { distanceMm: 12_000 })).rejects.toMatchObject({ code: "panel_small" });
     await vi.waitFor(() => expect(tv.drawn).toEqual(["a", "a"]));
+    expect(await display.status()).toMatchObject({ targetRefusal: { code: "panel_small" } });
     tv.viewers = [viewer({ visible: false })];
     await expect(invoke("target.show")).rejects.toMatchObject({ code: "not_presented" });
     tv.viewers = [];
     await expect(invoke("target.show")).rejects.toMatchObject({ code: "no_viewer" });
+    expect(await display.status()).toMatchObject({ targetRefusal: { code: "no_viewer" } });
+    tv.viewers = [viewer()];
+    expect(await display.status()).toMatchObject({ targetRefusal: null });
   });
 
   it("gives way to a window that opens, and is offered only while a display is connected", async () => {

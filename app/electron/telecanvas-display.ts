@@ -7,14 +7,14 @@
 import type { ConnectorDispatcher, ProviderRoute } from "../lib/connector/dispatcher";
 import {
   ConnectorError, connectorError, TARGET_PROVIDER,
-  type CommandList, type ConnectorCommand, type InvokeOptions,
+  type CommandList, type ConnectorCommand, type ConnectorFault, type InvokeOptions,
 } from "../lib/connector/types";
 import { drawTarget, targetVoid, type ShownTarget, type TargetRequest, type TargetState, type TargetVoid } from "../lib/target-display";
 import { REVISIONS } from "../lib/target-pattern";
 import type { CanvasDelivery, CanvasStatus } from "../lib/telecanvas";
 import {
-  CANVAS_CALIBRATION, CANVAS_DESCRIBE, CANVAS_SHOW, canvasDescription, canvasShown, DESCRIBE_LIMITS, displayKey, displayUrl, primaryViewer, SHOW_LIMITS, showArgs,
-  TELECANVAS_PEER, type CanvasDescription, type KnownDisplay, type Size,
+  CANVAS_CALIBRATION, CANVAS_DESCRIBE, CANVAS_SHOW, CANVAS_WATCH, canvasDescription, canvasShown, DESCRIBE_LIMITS, displayKey, displayUrl, primaryViewer, SHOW_LIMITS, showArgs,
+  TELECANVAS_PEER, WATCH_LIMITS, type CanvasDescription, type KnownDisplay, type Size,
 } from "../lib/telecanvas-peer";
 
 /** The name under which the windows' canvas is sent. */
@@ -68,8 +68,12 @@ export class TeleCanvasDisplay implements ProviderRoute {
   private targetFault: TargetVoid | null = null;
   private delivery: CanvasDelivery | null = null;
   private display: CanvasDescription | null = null;
-  /** Viewers that this connection has already sent a remembered scale. */
-  private readonly restored = new Set<string>();
+  private targetRefusal: ConnectorFault | null = null;
+  /** The display tells every change by itself. */
+  private watching = false;
+  private watch: AbortController | null = null;
+  /** Viewers that this connection has sent a remembered scale, and whether they took it. */
+  private readonly restored = new Map<string, Promise<boolean>>();
   private displayFault: ConnectorError | null = null;
 
   constructor(private readonly deps: TeleCanvasDisplayDeps) {}
@@ -96,7 +100,7 @@ export class TeleCanvasDisplay implements ProviderRoute {
   setPutUrl(url: string): void {
     if (url === this.putUrl) return;
     this.putUrl = url;
-    this.delivery = null;
+    this.delivery = this.targetRefusal = null;
     this.refill();
   }
 
@@ -149,14 +153,42 @@ export class TeleCanvasDisplay implements ProviderRoute {
     const { dispatcher } = this.deps, connected = dispatcher.offers(CANVAS_SHOW);
     if (connected === this.connected) return;
     this.connected = connected;
-    this.target = this.targetFault = this.display = this.displayFault = this.delivery = null;
+    this.target = this.targetFault = this.targetRefusal = this.display = this.displayFault = this.delivery = null;
+    this.watch?.abort();
+    this.watch = null;
+    this.watching = false;
     this.held = false;
     this.restored.clear();
     if (connected) dispatcher.register(TARGET_PROVIDER, this, TARGET_COMMANDS);
     else dispatcher.drop(TARGET_PROVIDER, this);
     this.refill();
     this.deps.onChange();
-    if (connected) void this.describe().catch(() => {});
+    if (!connected) return;
+    void this.describe().catch(() => {});
+    if (dispatcher.offers(CANVAS_WATCH)) void this.follow();
+  }
+
+  /** The app's one watch of this connection. Without it, or once it fails, the display is asked when someone wants to know. */
+  private async follow(): Promise<void> {
+    const watch = this.watch = new AbortController();
+    const tell = (value: unknown) => {
+      let display;
+      try { display = canvasDescription(value); } catch { return watch.abort(); }
+      this.watching = true;
+      this.look(display);
+      void this.exchangeScales(display);
+      this.deps.onChange();
+    };
+    await this.deps.dispatcher.repeat(WHO, CANVAS_WATCH, {}, { ...WATCH_LIMITS, signal: watch.signal, onProgress: tell }).catch(() => {});
+    if (this.watch === watch) this.watching = false;
+  }
+
+  /** Every description of the connected display passes here. */
+  private look(display: CanvasDescription): void {
+    const shape = (it: CanvasDescription) => { const v = primaryViewer(it); return v && `${v.id} ${v.px.w}x${v.px.h} ${v.pxPerMm}`; };
+    if (this.display && shape(display) !== shape(this.display)) this.targetRefusal = null;
+    [this.display, this.displayFault] = [display, null];
+    if (this.target) this.targetFault ??= targetVoid(this.target, display);
   }
 
   /** One after another: the display takes one `describe` at a time. */
@@ -171,8 +203,7 @@ export class TeleCanvasDisplay implements ProviderRoute {
       const read = async () => canvasDescription(await this.deps.dispatcher.repeat(WHO, CANVAS_DESCRIBE, {}, DESCRIBE_LIMITS));
       let display = await read();
       if (await this.exchangeScales(display)) display = await read();
-      [this.display, this.displayFault] = [display, null];
-      if (this.target) this.targetFault ??= targetVoid(this.target, display);
+      this.look(display);
       return display;
     } catch (error) {
       const fault = connectorError(error);
@@ -182,43 +213,44 @@ export class TeleCanvasDisplay implements ProviderRoute {
     }
   }
 
-  /** Remembers the scale of every calibrated full-screen page, and gives it back to one that lost it. */
+  /** Remembers the size of every calibrated full-screen page, and gives one that lost its scale the scale that fits. */
   private async exchangeScales({ viewers }: CanvasDescription): Promise<boolean> {
-    let changed = false;
-    for (const viewer of viewers) {
-      if (!viewer.fullscreen) continue;
-      const { id, calibrated, pxPerMm } = viewer, key = displayKey(viewer), known = this.deps.known(key);
+    const restoring = viewers.map((viewer) => {
+      const { id, calibrated, pxPerMm, css, fullscreen } = viewer, key = displayKey(viewer);
+      if (!fullscreen || !key) return false;
+      const known = this.deps.known(key), widthMm = css.w / pxPerMm;
       if (calibrated) {
-        if (pxPerMm !== known?.pxPerMm) this.deps.remember(key, { ...known, pxPerMm });
-      } else if (known?.pxPerMm && !this.restored.has(id)) {
-        this.restored.add(id);
-        await this.deps.dispatcher.invoke(WHO, CANVAS_CALIBRATION, { viewer: id, pxPerMm: known.pxPerMm }, DESCRIBE_LIMITS)
-          .then(() => { changed = true; }, () => {});
+        if (Math.abs(widthMm - (known?.widthMm ?? 0)) > 1e-6) this.deps.remember(key, { ...known, widthMm });
+        return false;
       }
-    }
-    return changed;
+      if (!known?.widthMm) return false;
+      const sent = this.restored.get(id) ?? this.deps.dispatcher
+        .invoke(WHO, CANVAS_CALIBRATION, { viewer: id, pxPerMm: css.w / known.widthMm }, DESCRIBE_LIMITS).then(() => true, () => false);
+      this.restored.set(id, sent);
+      return sent;
+    });
+    return (await Promise.all(restoring)).includes(true);
   }
 
   private panel(display: CanvasDescription | null): Size | null {
-    const viewer = display && primaryViewer(display);
-    return viewer && this.deps.known(displayKey(viewer))?.panel || null;
+    const viewer = display && primaryViewer(display), key = viewer && displayKey(viewer);
+    return key && this.deps.known(key)?.panel || null;
   }
 
   /** The operator's word on the primary viewer's panel. */
   setPanel(panel: Size | null): void {
-    const viewer = this.display && primaryViewer(this.display);
-    if (!viewer) return;
-    const key = displayKey(viewer);
+    const viewer = this.display && primaryViewer(this.display), key = viewer && displayKey(viewer);
+    if (!key) return;
     this.deps.remember(key, { ...this.deps.known(key), panel: panel ?? undefined });
     this.deps.onChange();
   }
 
-  /** Asks the display first; never rejects. */
+  /** Asks the display first, unless it tells by itself; never rejects. */
   async status(): Promise<CanvasStatus> {
-    if (this.connected) await this.describe().catch(() => {});
-    else await this.readDisplay();
-    const { connected, display, displayFault, delivery, target, targetFault } = this;
-    return { connected, display, displayFault: displayFault && { code: displayFault.code, message: displayFault.message }, panel: this.panel(display), delivery, target, targetFault };
+    if (!this.connected) await this.readDisplay();
+    else if (!this.watching) await this.describe().catch(() => {});
+    const { connected, display, displayFault, delivery, target, targetFault, targetRefusal } = this;
+    return { connected, display, displayFault: displayFault && { code: displayFault.code, message: displayFault.message }, panel: this.panel(display), delivery, target, targetFault, targetRefusal };
   }
 
   /** A server reached only by PUT may still tell its size; an older one does not. */
@@ -243,7 +275,9 @@ export class TeleCanvasDisplay implements ProviderRoute {
     onAck?.();
     if (command === "describe") return this.targetState();
     await this.showing;
+    this.targetRefusal = null;
     this.release();
+    this.deps.onChange();
     return null;
   }
 
@@ -259,7 +293,7 @@ export class TeleCanvasDisplay implements ProviderRoute {
   /** After a failed show the display goes back to the canvas. */
   private async show(request: TargetRequest, signal: AbortSignal | undefined): Promise<ShownTarget> {
     this.held = true;
-    this.target = this.targetFault = null;
+    this.target = this.targetFault = this.targetRefusal = null;
     try {
       await this.sending;
       const display = await this.describe(), viewer = primaryViewer(display);
@@ -275,9 +309,13 @@ export class TeleCanvasDisplay implements ProviderRoute {
       this.request = request;
       this.delivery = { route: "show", revision, ms, fault: null };
       this.target = { ...shown, drawing: revision, ms };
+      // The watch may already have told of a change since this drawing.
+      if (this.display && this.display.revision >= revision) this.look(this.display);
       this.deps.onChange();
       return this.target;
     } catch (error) {
+      const { code, message } = connectorError(error);
+      if (this.connected && code !== "cancelled") this.targetRefusal = { code, message };
       this.release();
       throw error;
     }
@@ -297,6 +335,7 @@ export class TeleCanvasDisplay implements ProviderRoute {
   }
 
   dispose(): void {
+    this.watch?.abort();
     clearTimeout(this.retry);
     this.canvas = null;
   }
