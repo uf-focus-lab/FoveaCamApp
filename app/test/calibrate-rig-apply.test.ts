@@ -28,7 +28,7 @@ import { fitExtrinsicRegression, loadConversions, loadMotionCalibration, reloadC
 import { controllerRecord, saveToController, storeHubHostCopy } from "@orchestrator/controller-calibration";
 import { ControllerStore, setActiveControllerStore } from "@orchestrator/controller-store";
 import { saveRecord } from "@orchestrator/record-store";
-import { read, update } from "@orchestrator/store-hub";
+import { clear, read, update, write } from "@orchestrator/store-hub";
 import { extrinsicInner, intrinsicInner } from "@lib/calibration-records";
 import type { SteeringFitInput } from "@lib/controller-calibration";
 import { gazeAt } from "@lib/rig-records";
@@ -105,7 +105,7 @@ async function rig({ stored = true, mirrors = true, steering = true } = {}) {
   }
   const triple = { leases: { L: { camera: L }, C: { camera: C }, R: { camera: R } }, configPath } as unknown as CalibratedTriple;
   await reloadCalibration(triple);
-  return { triple, controller, connect, store, ids, load: () => loadConversions(L, C, R), host: () => read<Record<string, unknown>>(configPath, {}) };
+  return { triple, controller, fake, connect, store, ids, load: () => loadConversions(L, C, R), host: () => read<Record<string, unknown>>(configPath, {}) };
 }
 
 /** Pictures the solve did not see, of a rig that is `x`. */
@@ -382,6 +382,22 @@ describe("the controller's copy", () => {
     expect(behaviour(await r.load()).focal).toBeCloseTo(TRUE[0]!, 2);
   });
 
+  it("does not replace a newer set from elsewhere until Resend is pressed", async () => {
+    const r = await rig(), application = await solvedOn(r), slots = r.store.snapshot().records;
+    r.controller.enabled = true;
+    await application.write();
+    r.controller.enabled = false;
+    // Another computer, with a store of its own.
+    const elsewhere = new ControllerStore(r.controller, { hostCopy: { load: async () => ({}), save: async () => {}, loadLastBinding: async () => null, saveLastBinding: async () => {}, loadPending: async () => null, savePending: async () => {} }, now: r.fake.clock.now, sleep: r.fake.clock.sleep });
+    r.fake.clock.advance(1000);
+    await elsewhere.save([{ kind: "rig", subject: "rig", cameraSerial: 0, id: "ab".repeat(16), payload: slots.find(s => s.kind === "rig")!.decoded!.payload } as never]);
+    const store = await r.connect();
+    await expect(store.flush()).rejects.toMatchObject({ code: "newer_on_controller" });
+    expect((await savedRunOf(r.triple))!.view).toMatchObject({ controller: "local", refusal: { code: "newer_on_controller" } });
+    await resend(r.triple);
+    expect((await savedRunOf(r.triple))!.view).toMatchObject({ controller: "saved", refusal: null });
+  });
+
   it("says why the controller refused", async () => {
     const r = await rig(), application = await solvedOn(r);
     vi.spyOn(r.controller.device as unknown as { store: () => Promise<never> }, "store").mockRejectedValue(new Error("flash worn"));
@@ -440,6 +456,33 @@ describe("revert", () => {
     // And the run can be saved again.
     await (await solvedOn(r)).write();
     expect(behaviour(await r.load()).focal).toBeCloseTo(TRUE[0]!, 2);
+  });
+
+  /** Every document of the store folder, to put back as a copy of the folder would. */
+  const documents = () => (readdirSync(join(folder, "store"), { recursive: true }) as string[]).filter(f => f.endsWith(".json")).map(f => f.slice(0, -5).split("/"));
+
+  it("gives what was applied, not what it replaced, after a format and a restore", async () => {
+    const r = await rig();
+    await (await solvedOn(r)).write();
+    await r.store.format();
+    await r.store.restore();
+    expect(behaviour(await r.load())).toMatchObject({ focal: expect.closeTo(TRUE[0]!, 2), baseline: expect.closeTo(BASELINE, 4) });
+  });
+
+  it.each([[true, "old"], [false, "new"]])("can be done by hand with a copy of the store folder, formatted first: %s gives the %s set", async (formatted, gives) => {
+    const r = await rig(), old = behaviour(await r.load()), copy = await Promise.all(documents().map(async path => [path, await read<unknown>(path, null)] as const));
+    await (await solvedOn(r)).write();
+    if (formatted) await r.store.format();
+    setActiveControllerStore(null);
+    const kept = new Set(copy.map(([path]) => path.join("/")));
+    for (const path of documents()) if (!kept.has(path.join("/"))) await clear(path);
+    for (const [path, value] of copy) await write(path, value);
+    const store = await r.connect();
+    if (!formatted) await store.format();
+    await store.restore();
+    const now = behaviour(await r.load());
+    if (gives === "old") expect(now).toMatchObject({ focal: expect.closeTo(old.focal, 3), baseline: old.baseline, settle: old.settle, delays: old.delays });
+    else expect(now.focal).toBeCloseTo(TRUE[0]!, 2);
   });
 
   const later = () => new Promise(resolve => setTimeout(resolve, 5));

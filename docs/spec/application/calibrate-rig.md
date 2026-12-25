@@ -132,7 +132,7 @@ session compares the result with the calibration in force and publishes `telemet
 - **Reset.** Drift returns to zero, roll included: the new steering contains it. Settle time, zoom override, delays and the other rig values stay.
 - **Mirror Dynamics.** Nothing is written: the controller's Mirror records stay bound and in use, and the drive mode with them. The window marks them `stale`. A host profile names the steering it was measured with and reads as stale with another.
 - **One write.** The host's documents, the snapshot for [Revert](#revert) and the records owed to the controller are [one commit](../orchestration/store.md#commit): a crash leaves the old set, or the new one at the next load. Once its journal is written the run counts as applied; another press completes that write and starts no new one.
-- **`saved.controller`** is `saved`, `pending` until the mirror output is off, or `local` when the controller refused or is not connected (`refusal`). A set owed to the controller [counts as stored](../orchestration/calibration-store.md#loading-order): every app uses it, also after a restart. `resend` sends it again; a newer Apply or Revert replaces what waits.
+- **`saved.controller`** is `saved`, `pending` until the mirror output is off, or `local` when the controller refused, got a newer set from elsewhere (`newer_on_controller`) or is not connected (`refusal`). A set owed to the controller [counts as stored](../orchestration/calibration-store.md#loading-order): every app uses it, also after a restart. `resend` sends it again, also over a newer set; a newer Apply or Revert replaces what waits.
 
 ### Carried, not judged {#carried}
 

@@ -49,12 +49,15 @@ import { MIRROR_DYNAMICS_STORE } from "@lib/mirror-dynamics";
 import { finishCommit } from "@lib/store-commit";
 
 export const HOST_COPY_STORE = "controller-records";
+const LAST_BINDING_STORE = "controller-last-binding";
 export const PENDING_STORE = "controller-pending";
 
 /** The host copy in the config store: `["controller-records", <serial>]`. */
 export const storeHubHostCopy: HostCopy = {
   load: async controller => ({ ...(await read<Record<string, string>>([HOST_COPY_STORE, controller], {})) }),
   save: (controller, records) => write([HOST_COPY_STORE, controller], records),
+  loadLastBinding: controller => read<string | null>([LAST_BINDING_STORE, controller], null),
+  saveLastBinding: (controller, id) => write([LAST_BINDING_STORE, controller], id),
   async loadPending(controller) {
     await finishCommit({ read, write });
     return read<PendingWrites | null>([PENDING_STORE, controller], null);

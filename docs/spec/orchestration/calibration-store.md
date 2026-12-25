@@ -96,7 +96,9 @@ Source: `saveToController` in `app/orchestrator/controller-calibration.ts`
   force, the drift goes to the controller under that steering's ID, and the host's drift stays.
 - **Deferred writes.** `saveToController` answers `saved` or `pending`. While
   the drivers are on (or the controller answers Busy) the records wait, the
-  latest per kind and subject; a later save writes them with its own, which count. Every acknowledged disable and autonomous disarm writes them; a
+  latest per kind and subject; a set the controller got from elsewhere meanwhile
+  is not replaced on its own (`newer_on_controller`), only by a save or by
+  Resend in Whole Rig. A later save writes them with its own, which count. Every acknowledged disable and autonomous disarm writes them; a
   failed write keeps them. They are kept in the config store
   (`["controller-pending", <serial>]`), so the next connection of the same
   controller, also after a restart, writes them or shows them waiting. Orchestrator
@@ -112,7 +114,9 @@ Source: `saveToController` in `app/orchestrator/controller-calibration.ts`
 
 ## Restore and format {#restore}
 
-- Restore writes back the host copy's newest binding (by revision) and every
+- Restore writes back the binding the controller was last seen with
+  (`["controller-last-binding", <serial>]`; in a host copy of before that was
+  kept, the one of the highest revision, which a format restarts) and every
   record it names, then the binding. A missing record fails the restore
   before the binding is written.
 - Format erases the store (disabled only).

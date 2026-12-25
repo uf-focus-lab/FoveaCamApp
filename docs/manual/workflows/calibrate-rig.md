@@ -43,6 +43,7 @@ Without a platform the axes and the lever stay unknown; the rest can still be pi
 - `mirrors` turns `stale`. The mirrors go on as before; measure [Mirror Dynamics](./calibrate-dynamics.md) again when convenient.
 - **Pending**: switch the mirror output off, and the controller takes its copy. All apps use the new calibration already, also after a restart.
 - **Local**: the controller refused its copy or is not connected. Connect it, then press **Resend**.
+- `newer_on_controller` means that the controller got another calibration meanwhile, from another computer. **Resend** replaces it with this one.
 
 **Revert**, pressed twice, puts back the calibration from before, drift included. It works after a restart too, until
 anything it would replace is calibrated or edited again; its tooltip then names what changed.

@@ -158,7 +158,7 @@ async function underWay(triple: CalibratedTriple, id: string): Promise<boolean> 
 export async function resend(triple: CalibratedTriple): Promise<void> {
   const store = activeControllerStore();
   if (!store?.controller.connected) throw new ConnectorError("no_controller", "The controller is not connected.");
-  await store.flush();
+  await store.flush({ replaceNewer: true });
   await reloadCalibration(triple);
 }
 
@@ -192,7 +192,7 @@ function controllerCopy(run: SavedRun): Pick<RigSaved, "controller" | "refusal">
   if (!store?.controller.connected || store.key !== run.controller) return local("no_controller", "The controller is not connected.");
   const waits = run.sent.some(text => { const { kind, subject } = recordFromText(text)!; return store.waiting(slotOf(kind, subject)); });
   if (!waits) return { controller: "saved", refusal: null };
-  return store.lastRefusal && !store.controller.enabled ? local("store_refused", store.lastRefusal) : { controller: "pending", refusal: null };
+  return store.lastRefusal && !store.controller.enabled ? local(store.lastRefusal.code, store.lastRefusal.message) : { controller: "pending", refusal: null };
 }
 
 /** Changes with everything `savedRunOf` reads from the controller. */
@@ -200,7 +200,7 @@ export function controllerMark(): string {
   const store = activeControllerStore();
   if (!store) return "";
   const { revision, pending, validity } = store.snapshot();
-  return [store.key, revision, pending, validity.state, store.lastRefusal, store.controller.enabled].join();
+  return [store.key, revision, pending, validity.state, store.lastRefusal?.message, store.controller.enabled].join();
 }
 
 /** What the newest run wrote for these cameras, and the way back while all of it is still what is stored. */
