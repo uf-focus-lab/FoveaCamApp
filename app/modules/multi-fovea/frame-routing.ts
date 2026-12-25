@@ -5,8 +5,14 @@ import type { ExposureRecord } from "core/Motion";
 import type { MotionExposureRecord } from "@src/viewer/motion-record";
 import type { GainObservation, RawFoveaPreview, RollingTelemetry, TargetExposure } from "./contract";
 import type { Eye } from "@lib/eyes";
+import type { Stages } from "@lib/surface/stages";
 
 type Held = { payload: StreamPayload; raw?: RawFoveaPreview };
+
+/** The digital gain a displayed frame still lacks. */
+export const gainStages = ({ meta }: StreamPayload): Stages =>
+  meta?.gain?.digitalGainDb && !meta.gainApplied ? { gainDb: meta.gain.digitalGainDb } : {};
+
 type DecodeRaw = (eye: Eye, id: string, input: Omit<RawFoveaPreview, "pipeId"> & { data: ArrayBuffer; digitalGainDb: number },
                   done: (rgba: ArrayBuffer, luma: number) => void) => void;
 type View = { eye: Eye; payload: StreamPayload; exposure: TargetExposure };

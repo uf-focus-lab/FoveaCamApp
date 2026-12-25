@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { expect, it, vi } from "vitest";
 import { idleRolling, type RollingTelemetry, type TargetExposure } from "@modules/multi-fovea/contract";
-import { TargetFrames } from "@modules/multi-fovea/frame-routing";
+import { gainStages, TargetFrames } from "@modules/multi-fovea/frame-routing";
 import { rigTargets } from "./helpers/rig-targets";
 
 const PULSE_US = 2_000;
@@ -178,4 +178,16 @@ it("routes a frame flown at a lost track's held aim as lost, and feeds it to no 
   expect(value(frames, "A", "R")).toBe(8);
   expect(adjust).not.toHaveBeenCalled();
   expect(gain).not.toHaveBeenCalled();
+});
+
+it("shows a frame with the digital gain it still lacks", () => {
+  const frames = new TargetFrames(new Map());
+  const gain = { requestedGainDb: 12, physicalGainDb: 6, digitalGainDb: 6 };
+  frames.sync(running([exposure("A", 1, { L: 20_000, R: 20_000 }, { gain: { L: gain } })]));
+  frames.receive("L", image(10, 20_000, 9));
+  frames.receive("R", image(10, 20_000, 9));
+  expect(gainStages(frames.frame("A", "L")!)).toEqual({ gainDb: 6 });
+  expect(gainStages(frames.frame("A", "R")!)).toEqual({});
+  const decoded = frames.frame("A", "L")!;
+  expect(gainStages({ ...decoded, meta: { ...decoded.meta, gainApplied: true } as never })).toEqual({});
 });
