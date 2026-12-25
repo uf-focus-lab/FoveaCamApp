@@ -273,7 +273,7 @@ export async function openHardwareRig(settings: LiveSettings,
             const { code } = error as { code?: string };
             if (code === "Superseded") {
               exposeSignal.throwIfAborted();
-              throw cut ? mirrorCut(cut) : error;
+              throw cut ? mirrorCut(cut) : new Error("Exposure plan replaced by a newer mirror command");
             }
             throw Object.assign(new Error("Drive refused · " + (code ?? errorMessage(error))), { refused: true });
           }
