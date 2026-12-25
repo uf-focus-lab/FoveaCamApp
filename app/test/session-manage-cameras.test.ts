@@ -4,7 +4,7 @@
 // and the session reports busy while the test runs. With a controller, the
 // hardware legs expose each camera once while both mirrors hold.
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Channel } from "@lib/orchestrator/protocol";
 import { createEndpointPair, flush } from "./fake-endpoint";
 
@@ -20,6 +20,7 @@ const lease = (serial: string) => ({
   camera: {
     serial,
     exposure: 0,
+    getFeatureInt: () => 16,
     frame_rate_range: { min: 0, max: 30 },
     softwareTrigger: () => {
       if (ctl.frames) ctl.frames[serial] = (ctl.frames[serial] ?? 0) + 1;
@@ -52,19 +53,9 @@ vi.mock("@orchestrator/camera-trigger", () => ({
   disableHardwareTrigger: async (l: { camera: { serial: string } }) =>
     void ctl.events.push(`free-run:${l.camera.serial}`),
 }));
-vi.mock("@orchestrator/native-probes", () => ({
-  registerNativeProbe: () => () => {},
-  nativeProbes: () =>
-    Object.fromEntries(
-      Object.entries(ctl.frames ?? {}).map(([serial, count]) => [
-        `camera/${serial}/convert`,
-        { outputs: { frame: { count } } },
-      ]),
-    ),
-}));
-
 import type { Motion } from "core/Motion";
 import { nodeId } from "@lib/orchestrator/graph-contract";
+import { graphReport, memoryGraph, setGraph, type Row } from "@orchestrator/graph";
 import { MotionNode, setMotionNodeForTest } from "@orchestrator/motion-node";
 import manageCamerasSession from "@modules/manage-cameras/session";
 import { makeFakeDevice, makeFakeMotion, type FakeMotion } from "./helpers/fake-device";
@@ -91,8 +82,21 @@ function setup(roles: Record<string, string>) {
   };
 }
 
+/** The in-memory graph, with each converter's output count read from `ctl.frames`. */
+function countingGraph() {
+  const graph = memoryGraph();
+  const count = ({ id }: Row) => ctl.frames?.[id.split("/")[1]!] ?? 0;
+  return {
+    ...graph,
+    report: () => graph.report().map((row): Row =>
+      row.kind === "convert" ? { ...row, stats: { outputs: { frame: { count: count(row) } } } as unknown as Row["stats"] } : row),
+  };
+}
+
+beforeEach(() => setGraph(countingGraph()));
 afterEach(() => {
   vi.useRealTimers();
+  expect(graphReport().filter(({ epoch }) => epoch)).toEqual([]);
   ctl.frames = null;
   setMotionNodeForTest(null);
 });
@@ -168,6 +172,27 @@ describe("manage-cameras teardown", () => {
       "release:A",
       "release:B",
     ]);
+  });
+});
+
+describe("manage-cameras graph", () => {
+  it("declares each leased camera with its role, and holds the converters only while testing", async () => {
+    const h = setup({ A: "L", B: "R" });
+    await h.call("refresh");
+    const rows = () => graphReport().filter(({ epoch }) => epoch).map(({ id, label, state }) => [id, label, state]);
+    expect(rows()).toEqual([
+      ["camera/A", "L", "parked"], ["camera/A/convert", undefined, "parked"],
+      ["camera/B", "R", "parked"], ["camera/B/convert", undefined, "parked"],
+    ]);
+    let open!: () => void;
+    ctl.softwareGate = new Promise<void>((resolve) => (open = resolve));
+    const testing = h.call("testTrigger");
+    await settle();
+    expect(rows().filter(([, , state]) => state === "running").map(([id]) => id)).toEqual(["camera/A/convert", "camera/B/convert"]);
+    open();
+    await testing;
+    expect(rows().some(([, , state]) => state === "running")).toBe(false);
+    await h.close();
   });
 });
 

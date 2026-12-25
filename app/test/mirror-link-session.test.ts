@@ -296,8 +296,7 @@ vi.mock("@orchestrator/capture-helper", () => ({
   rawTripleShot: () => ({ meta: { fovea: {}, left: {}, right: {} } }),
 }));
 
-vi.mock("@orchestrator/registry", () => ({
-}));
+vi.mock("@orchestrator/registry", () => ({}));
 
 vi.mock("@orchestrator/raw-pipe", () => ({
   rawPipeSpec: (_c: unknown, id: string) => ({ id }),

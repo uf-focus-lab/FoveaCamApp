@@ -41,7 +41,8 @@ import {
 } from "@orchestrator/camera-trigger";
 import { motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
-import { nativeProbes } from "@orchestrator/native-probes";
+import { applyGraph, graphReport } from "@orchestrator/graph";
+import { cameraNodes, type Nodes } from "@orchestrator/graph-nodes";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { firstErrorLine } from "@lib/trigger-sync";
 import {
@@ -75,6 +76,7 @@ function safe<T>(fn: () => T, fallback: T): T {
 
 type Entry = {
   lease: CameraLease;
+  nodes: Nodes;
   serial: string;
   role?: string;
   writer: CoalescedWriter;
@@ -87,6 +89,7 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
     let views: Record<string, CameraView> = {};
     /** In-flight trigger self-test — `testTrigger` re-entrancy latch. */
     let triggerTestRun: Promise<void> | null = null;
+    let testing = false;
     /** Bumped by idle: a refresh that began before it releases what it opened. */
     let generation = 0;
     let idleAbort = new AbortController();
@@ -221,6 +224,13 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
         lease.release();
         return;
       }
+      let nodes: Nodes;
+      try {
+        nodes = cameraNodes(camera);
+      } catch (error) {
+        lease.release();
+        throw error;
+      }
       const writer = new CoalescedWriter({
         write: (key, value) => {
           // Inputs send correctly-typed values — assign straight through; a
@@ -242,8 +252,8 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
             `persist ${key}: ${err instanceof Error ? err.message : err}`,
           ),
       });
-      entries.set(serial, { lease, serial, role: config.role, writer });
-      // The raw preview rides the `camera:<serial>` native pipe (renderer usePipeFrame).
+      entries.set(serial, { lease, nodes, serial, role: config.role, writer });
+      declare();
     }
 
     async function openCamera(serial: string, gen: number): Promise<void> {
@@ -255,14 +265,25 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
       else if (gen === generation) s.fail(`Camera ${serial} is in use by another process.`);
     }
 
+    /** The leased cameras with their roles; a trigger test keeps their converters running. */
+    function declare(): void {
+      const cameras = [...entries.values()];
+      applyGraph("manage-cameras", {
+        nodes: Object.assign({}, ...cameras.map((e) => e.nodes)) as Nodes,
+        labels: Object.fromEntries(cameras.flatMap((e) => (e.role ? [[nodeId.camera(e.serial), e.role]] : []))),
+        holds: testing ? cameras.map((e) => ({ pipe: nodeId.convert(e.serial) })) : [],
+      });
+    }
+
     function closeEntry(serial: string): void {
       const e = entries.get(serial);
       if (!e) return;
       // Drop queued writes, flush the debounced persists (store-only — safe
       // after release thanks to the captured config path).
       void e.writer.dispose();
-      e.lease.release();
       entries.delete(serial);
+      declare();
+      e.lease.release();
     }
 
     const persist = (camera: Camera, patch: Record<string, unknown>) =>
@@ -319,20 +340,14 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
     }
 
     // --- Trigger self-test (§Trigger test) ------------------------------------
-    // Frame-arrival probe: the camera's convert-pipe producer exposes a native
-    // meter whose output `count` is MONOTONIC since producer start (same schema
-    // as every JS workload — cumulative, never windowed), so a before/after diff
-    // isolates a single triggered frame. Chosen over a temporary pipe consumer:
-    // no new SHM consumer/ArrayBuffer, no new lease — manage-cameras already
-    // leases the camera and its producer is already running.
-    /** Null = the probe row is absent (producer parked/detached) — the test
-     *  cannot observe frames and must verdict "unavailable", never "fail". */
+    // Frame-arrival probe: the converter's output count only grows, so a
+    // before/after difference isolates a single triggered frame.
+    /** Null when the converter is not running: the test cannot observe frames and
+     *  must verdict "unavailable", never "fail". */
     function producedFrames(serial: string): number | null {
-      const probe = nativeProbes()[nodeId.convert(serial)];
-      if (!probe) return null;
-      let total = 0;
-      for (const stat of Object.values(probe.outputs ?? {})) total += stat.count ?? 0;
-      return total;
+      const row = graphReport().find(({ id }) => id === nodeId.convert(serial));
+      if (row?.state !== "running" || !row.stats) return null;
+      return Object.values(row.stats.outputs).reduce((total, { count }) => total + count, 0);
     }
 
     const FRAME_POLL_MS = 50;
@@ -495,6 +510,7 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
           if (!e) return;
           if (key === "role") {
             e.role = value as string | undefined;
+            declare();
             await persist(e.lease.camera, { role: value });
             publishViews();
             return;
@@ -582,6 +598,8 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
             try {
               const pair = pairEntries();
               if (!pair) return;
+              testing = true;
+              declare();
               const held = holdMirrors();
               motion = "motion" in held ? held.motion : null;
               // Sequential (never overlap two reconfigure flows / triggers).
@@ -597,6 +615,8 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
               reportTriggerTestFailures(result);
             } finally {
               await motion?.release();
+              testing = false;
+              declare();
               triggerTestRun = null;
             }
           })();
@@ -624,6 +644,7 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
             console.error("[manage-cameras] reset:", err);
           }
           e.role = undefined;
+          declare();
           await write(cameraConfigPath(c), {});
           publishViews();
         },

@@ -23,9 +23,10 @@ export default function liveViewSession(): ServerSession<typeof liveview> {
     const opening = new Set<Promise<void>>();
 
     function show(next: CameraLease | null): void {
-      applyGraph("liveview", next ? { nodes: cameraNodes(next.camera) } : {});
+      applyGraph("liveview", {});
       lease?.release();
       lease = next;
+      if (next) applyGraph("liveview", { nodes: cameraNodes(next.camera) });
     }
 
     function stream(serial: string): void {
@@ -37,15 +38,13 @@ export default function liveViewSession(): ServerSession<typeof liveview> {
       request = mine;
       // Retry with backoff: a camera mid-release briefly fails to open.
       const done = retryUntil(() => acquire(serial), { signal: mine.signal })
-        .then(
-          (held) => {
-            if (request === mine) show(held);
-            else held?.release();
-          },
-          (e) => {
-            if (request === mine) s.fail(e instanceof Error ? e.message : String(e));
-          },
-        )
+        .then((held) => {
+          if (request === mine) show(held);
+          else held?.release();
+        })
+        .catch((e) => {
+          if (request === mine) s.fail(e instanceof Error ? e.message : String(e));
+        })
         .finally(() => opening.delete(done));
       opening.add(done);
     }
