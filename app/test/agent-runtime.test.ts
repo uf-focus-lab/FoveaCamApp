@@ -49,6 +49,7 @@ describe("authoritative passive agent runtime",()=>{
       const observers=()=>(s as unknown as {agentObservers:Set<unknown>}).agentObservers.size;
       const read=(after?:number)=>runtime.request({kind:"events",after}) as Promise<{sequence:number;gap:boolean;events:unknown[]}>;
       expect(observers()).toBe(0);
+      expect(await new AgentRuntime(new Hub()).request({kind:"events",after:0})).toMatchObject({gap:true,events:[]});
       const {sequence}=await read();
       expect(observers()).toBe(1);
       s.setState("zoom",11);

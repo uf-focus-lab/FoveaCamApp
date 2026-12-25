@@ -11,10 +11,11 @@ export const LISTENER_IDLE_MS = 10_000;
  * Async deadlines stop waiting; synchronous JS/native work cannot be interrupted. */
 export class AgentRuntime {
   private readonly events: { sequence: number; time: number; value: unknown; bytes: number }[] = [];
-  private sequence = 0;
+  /** The first sequence stands for everything before the first read. */
+  private sequence = 1;
   private eventBytes = 0;
   /** The newest sequence no longer kept. */
-  private dropped = 0;
+  private dropped = 1;
   private unobserve: (() => void) | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly hooks = new Map<string, { revision: number; session: string; dispose: () => void }>();

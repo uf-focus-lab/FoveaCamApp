@@ -8,9 +8,15 @@ import { ServerSession } from "@orchestrator/runtime";
 
 const contract = defineContract({
   state: { gain: 0, pipes: {} as Record<string, number> },
-  telemetry: { result: null as { score: number } | null },
+  telemetry: { result: null as { score: number } | null, points: { sum: 0 } },
   frames: [] as const,
   commands: {},
+  streams: {
+    points: {
+      packer: () => (patch: object) => patch,
+      merger: () => (current: object, wire: unknown) => ({ ...current, ...(wire as object) }),
+    },
+  },
 });
 const settle = () => new Promise(resolve => setTimeout(resolve, 20));
 const { port1, port2 } = new MessageChannel();
@@ -81,6 +87,23 @@ describe("a session's subscribers", () => {
     await settle();
     expect(seeds).toEqual([1, 1]);
     views.forEach(view => view.unmount());
+  });
+
+  it("read a credited stream beside the seed, which never carries it", async () => {
+    session.telemetry({ points: { sum: 3 } });
+    const first = mount();
+    await settle();
+    expect(first.telemetry).toMatchObject({ result: { score: 0.5 }, points: { sum: 3 } });
+    session.telemetry({ points: { sum: 4 }, result: { score: 0.6 } });
+    const values: number[] = [];
+    const late = mount();
+    watch(() => late.telemetry.points.sum, (sum) => values.push(sum), { flush: "sync" });
+    await settle();
+    expect(late.telemetry).toMatchObject({ result: { score: 0.6 }, points: { sum: 4 } });
+    expect(first.telemetry.points.sum).toBe(4);
+    expect(values.at(-1)).toBe(4);
+    first.unmount();
+    late.unmount();
   });
 
   it("keep an edit made before the seed arrived", async () => {
