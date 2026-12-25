@@ -34,12 +34,13 @@ no renderer decode path).
 
 Source: `app/lib/orchestrator/shm-client.ts`
 
-The canonical preview transport hands the renderer an `shm` descriptor, not pixels: the
-actual read runs in the unsandboxed main-window preload (which alone can load the native
-reader addon), and the bytes come back over a dedicated `MessagePort` as a TRANSFERRED
+For pages that need the pixels themselves (views draw through the
+[frame surface](./frame-surface.md) and do not use this). The renderer gets an `shm`
+descriptor, not pixels: the actual read runs in the window's surface worker (which alone
+can load the native reader addon), and the bytes come back over a dedicated `MessagePort` as a TRANSFERRED
 `ArrayBuffer`. This module owns that port handshake, the ping-pong buffer pool that
 recycles transferred buffers (so a steady stream doesn't churn allocations), the per-read
-timeout, and the message protocol with the preload. `client.ts` just calls `read()` in its
+timeout, and the message protocol with the worker. `client.ts` just calls `read()` in its
 frame flush and `release()` when a materialized frame is replaced/dropped.
 
 ### Buffer-ownership invariants (mirrored by shm-client.test.ts)
@@ -49,7 +50,7 @@ MessagePort transfer moves ownership away and back — this is the whole ballgam
   is displaced.
 - null → no new frame this read; buffer is reclaimed to the pool here.
 - error → buffer reclaimed to the pool here; read rejects (→ null).
-- timeout → read rejects; the buffer is still in the preload's hands, so it is reclaimed by
+- timeout → read rejects; the buffer is still in the worker's hands, so it is reclaimed by
   the STALE-response path when the late read-done arrives with no matching pending entry.
 - stale → read-done with no pending entry (already timed out / disposed) → buffer reclaimed
   to the pool.
@@ -139,7 +140,7 @@ docs/spec/orchestration/orchestrator-runtime.md#probe.)
 Source: `app/lib/orchestrator/pipe-consumer.ts`
 
 Renderer-side pipe consumer loop: given a `PipeHandle` (from `connectPipe`), it polls the
-segment through the preload reader addon (`io.readPipe` — reuses the shared buffer pool), tracks
+segment through the surface worker's reader addon (`io.readPipe` — reuses the shared buffer pool), tracks
 `lastSeq` itself, and emits `FramePayload`s to a display sink. On the explicit CLOSED signal
 it stops and releases its buffers. Nothing per-frame crosses the Channel — the JS handshake
 happened once at connect. Vue-free (the display ref/binding lives in `client.ts`); `io` is

@@ -14,7 +14,7 @@ relies on (`read`/`write`/`update`/`clear`/`list`/`subscribe`/`writeCounts`) and
 reactive semantics: a `subscribe()` listener fires on ANY window's edit, including a
 window on a DIFFERENT orchestrator instance (a per-process hub cannot see across
 instances). `write`/`update`/`clear` forward to main and locally apply the value main
-returns, so this process's own subscribers (anaglyph-style retune, etc.) update without a
+returns, so this process's own subscribers (recording method, etc.) update without a
 double-echo (main skips the originator).
 
 Renderer `Store` clients talk to main directly (ipcRenderer), not through the
@@ -89,7 +89,7 @@ Source: `app/lib/config-schema.ts`
 
 SINGLE SOURCE OF TRUTH for the shared `["config"]` document's cross-process schema — the doc
 path, value unions, defaults, and clamp bounds that BOTH the renderer (`@lib/config`,
-Vue-bound) and the orchestrator readers (`@orchestrator/{record-compression,anaglyph-style}`,
+Vue-bound) and the orchestrator readers (`@orchestrator/record-compression`,
 which must stay Vue-free) need to agree on. It exists
 because `@lib/config` imports Vue, so a session-reachable reader cannot pull it in without
 bundling Vue into the utility process. Without this module the readers would HAND-MIRROR the

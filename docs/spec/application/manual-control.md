@@ -33,35 +33,24 @@ the modelled mirror volts (`A2P.C(V2A(volts))`), so the two boxes physically sep
 DEGRADE on uncalibrated rigs — `A2P.C` throws without an undistort; return {0,0} and let
 the renderer hide the boxes.
 
-## Display worker & views {#views}
+## Views {#views}
 
 `modules/manual-control/graph.ts` declares the app's [stream graph](../orchestration/stream-graph.md#description)
-as one function of the leased triple and the composite's params. Nothing else builds or
-retires a node.
+as one function of the leased triple. Nothing else builds or retires a node.
 
-The center tile offers four views: `sliced | disparity | anaglyph | sgbm` (`coerceView`
-maps any other value to `sliced`). Only `sliced` still rides the shared `display`
-vision-worker kernel; the other three are native pipes (the same bricks disparity-scope
-uses), consumer-gated — the renderer connects the SELECTED pipe and the rest park.
+The center tile offers `sliced | disparity | anaglyph | sgbm` (`coerceView` maps any other
+value to `sliced`). All four are [display stages](../orchestration/frame-surface.md#stages) of
+the window over pipes that exist anyway, shared with disparity-scope (`center-view.ts`):
 
-- **sliced** — the magnified center crop, off the JS event loop in the `display` kernel. Main
-  pushes `voltParams` (the fovea homographies `A2H∘V2A(volts)` + the depth Q-matrix at the
-  modelled mirror pose) on each pose tick where the pose moved, and `sliceAtParam` (the
-  undistorted center pixel the crop centers on) on each target change. The kernel ONLY serves this view (no `view`/depth params —
-  it defaults to `sliced` and stays there).
-- **disparity / anaglyph** — the composite node (`stereo/manual-composite`) over the L/R
-  warped pictures: `difference`, or an anaglyph in the configured style. A view or style
-  change is a live param of the node, sent only while one of these two views is up.
-- **sgbm** — the STEREO SGBM brick (`nodeId.stereo("manual")`, pinned `SIGNED_DISPARITY_WINDOW`)
-  feeding a HEATMAP (`nodeId.heatmap(…, "view")`, pinned `SIGNED_DISPARITY_HEATMAP_RANGE`), over
-  the same warped L/R sources.
+- **sliced** — the center picture cropped at the target by the zoom (`slice.ts`).
+- **disparity / anaglyph** — the L/R warped pictures, as their difference or an anaglyph in
+  the configured style.
+- **sgbm** — the disparity map of the SGBM brick (`nodeId.stereo("manual")`, pinned
+  `SIGNED_DISPARITY_WINDOW`) with colors over `DISPARITY_RANGE`. The brick runs only while
+  this view is up.
 
-The renderer binds each L/C/R main view to its own `camera/<serial>/undistort` pipe DIRECTLY
-(C intrinsic, L/R homography — the mirror-pose-tracked warp), at pipe rate independent of the
-kernel. 
-The display worker holds the L/R converters and the center picture at 60 Hz, the rate of
-the screen it draws for: a faster camera's ring is written 60 times a second for it, and
-the camera itself runs on. Views and captures state their own rates.
+Each L/C/R main view shows its own `camera/<serial>/undistort` pipe (C intrinsic, L/R
+homography — the mirror-pose-tracked warp).
 
 ## Trigger-sync capture {#trigger-sync}
 
@@ -102,8 +91,8 @@ it lands; then it sends the latest target.
 
 A pose tick every `VOLT_TELEMETRY_INTERVAL_MS`:
 
-- reads the modelled mirror pose (`poseAt(now)`) and, when it moved, publishes `volt`,
-  `L_PX`/`R_PX` and the display worker's `voltParams`;
+- reads the modelled mirror pose (`poseAt(now)`) and, when it moved, publishes `volt` and
+  `L_PX`/`R_PX`;
 - reloads the calibration when another controller became active or the mirror-dynamics
   profile stopped qualifying, and re-sends the target when the motion node is bound to a
   controller that has not received it;
@@ -141,7 +130,7 @@ guard. `busy()` refuses a mid-recording/mid-capture drain.
 
 ## Teardown ordering {#teardown}
 
-Every await that does not take a resource (config and anaglyph-style reads) happens before
+Every await that does not take a resource (config reads) happens before
 the camera lease, followed by a `scope.cancelled` check, so no await remains after the first
 resource.
 

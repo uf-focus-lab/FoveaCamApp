@@ -25,11 +25,9 @@ passes through here.
 `connectPipe` takes the `maxHz` the consumer can use and `disconnectPipe` releases
 it. **`usePipeFrame` gets every frame; `usePipeView` states the display's rate and is
 for pictures only.** Anything that feeds a decision (gain, vergence, a count) reads
-`usePipeFrame`, or frames it needs are shed. The rate (`display-rate.ts`) is measured
-over 12 animation frames every 5 s while a view is open, at least 60 Hz, and a view
-moves its connection to a new rate. A hidden window cannot tell and says 120 Hz. Manual
-Control's window tells its session the same rate (`display_hz`): the display worker reads its
-cameras at it. See
+`usePipeFrame`, or frames it needs are shed. The rate (`display-rate.ts`) is the one the
+window's [frame surface](./frame-surface.md#loop) measures, at least 60 Hz, and a view
+moves its connection to a new rate. Until it is measured the window says 120 Hz. See
 [demand](./core-streams.md#demand).
 
 A channel that closes (reload, crash, window close) releases every connection it held.
@@ -155,29 +153,6 @@ forwarded. Params are reactive (applied on the next tick). On-demand (the
 ChainedStream contract): the brick runs iff its pipe has consumers (or a downstream
 tap subscribes); parked, its SGBM cost is exactly zero.
 
-## Heatmap pipe {#heatmap-pipe}
-
-Source: `heatmapNode` in `app/orchestrator/graph-nodes.ts`
-
-A native chained brick (`HeatmapStream`) that colormaps a 1-channel source pipe (CV_32F
-or CV_8U — the stereo disparity map is the flagship input) to an RGBA8 pipe
-(COLORMAP_TURBO). Normalization is reactive: explicit `{min, max}` bounds, or
-absent → per-frame min/max auto-normalize. Active dims + origin + timestamps forwarded
-from the source (trusted-time). On-demand: while it runs its tap keeps the upstream
-(stereo) brick awake — the renderer connecting/disconnecting this one pipe starts/stops
-the whole SGBM chain.
-
-## Composite pipe {#composite-pipe}
-
-Source: `compositeNode` in `app/orchestrator/graph-nodes.ts`
-
-A two-input native brick (`CompositeStream`) — a per-pixel BGRA op (anaglyph / L-vs-R
-difference) over a left/right pair of frame pipes, publishing an RGBA8 pipe. Ticks on
-every LEFT arrival paired with the LATEST RIGHT frame (latest-wins); output is in
-left-frame coordinates and the left frame's timestamps/origin are forwarded. The mode is
-reactive. On-demand: the brick runs iff its pipe has consumers — selecting the
-center view IS the demand.
-
 ## Compress pipe {#compress-pipe}
 
 Source: `compressedNode` in `app/orchestrator/graph-nodes.ts`
@@ -197,16 +172,3 @@ shed, and the next blob carries the count to the recorder (`droppedUpstream`).
 **A stop closes the source, drains what is queued, then finalizes.** Frames that
 arrived before the stop are waited for up to `DRAIN_TIMEOUT` (2 s); one that is not
 delivered counts as `droppedUpstream`.
-
-## Anaglyph style setting {#anaglyph-style}
-
-Source: `app/orchestrator/anaglyph-style.ts`
-
-The app-level anaglyph style setting, orchestrator side. Reads the configured
-left-eye/right-eye color arrangement from the shared `["config"]` document — the same
-store-hub read pattern `record-compression.ts` uses (NOT `@lib/config`, which pulls Vue
-into this Vue-free process). Unlike the recording method (read once at recording start),
-the style is LIVE: `subscribeAnaglyphStyle` rides the store-hub's in-process broadcast so a
-Settings change retunes the composite brick without a reconnect. The style union +
-validation live in `docs/schema/anaglyph.ts` (the single source of truth, Vue-free) —
-imported directly here so it cannot drift.

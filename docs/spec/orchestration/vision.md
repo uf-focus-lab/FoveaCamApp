@@ -104,9 +104,7 @@ reference.
 ## Core Vision surface {#core-vision}
 
 `core/Vision` keeps only in-memory operations: no image load or save (`load`, `loadSync`
-and `saveSync` are gone) and, of the geometry helpers, only `area`. `Vision.heatmap`
-accepts single-channel 8U, 16U, 16F, 32F and 64F matrices and throws "Unsupported matrix
-type" for anything else, including 16S. `MarkerDetector.type` reports the
+and `saveSync` are gone) and, of the geometry helpers, only `area`. `MarkerDetector.type` reports the
 dictionary the detector was built with.
 
 ## Vision worker (host + entry + protocol) {#vision-worker}
@@ -129,17 +127,3 @@ shmNames + reader-addon path and pumps params/results over a MessagePort; on rel
 `terminate()` (tied to the session's ResourceScope). The protocol
 (`vision-worker-protocol.ts`) is fork-independent (numbers + transferred ArrayBuffers only,
 imports neither core nor the frame transport) so it compiles into both bundles.
-
-## Display kernel + transport {#display-kernel}
-
-Sources: `app/orchestrator/display-kernel.ts`, `display-transport.ts`
-
-The shared DISPLAY vision kernel (calibration-free) runs INSIDE the vision worker,
-producing tracking-single + manual-control's processed views (magnified slice,
-perspective-wrapped foveae, combined diff/depth) plus multi-fovea's center relay, off the JS
-event loop. Each session computes its calibration-derived matrices on the main thread and
-ships them as params (fovea homographies, depth Q-matrix, slice center). The C input
-is the `undistort:<serial>` pipe — frames arrive ALREADY undistorted from the native remap
-producer, so there is no in-worker `new Undistort(cal)` and no cal transport; all
-display ops are synchronous. `display-transport.ts` holds the fork-independent, worker-safe
-transport types (numbers only).

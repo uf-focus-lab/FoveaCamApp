@@ -67,9 +67,8 @@ export interface AppConfig {
   // view AND the standalone viewer's 3D mode. Written as "<left><right>": R = red,
   // B = blue, C = cyan. Default "RC" = the historical red-left / cyan-right. The
   // style→channel mapping is the shared `docs/schema/anaglyph` table (one source
-  // of truth for the cards, the viewer compose, and the native CompositeStream
-  // brick). Applies LIVE: the disparity session watches this doc and retunes the
-  // composite brick without reconnect; the viewer recomposes on the next frame.
+  // of truth for the cards and the frame surface's mix stage). Applies LIVE: each
+  // view redraws with it.
   anaglyph_style?: AnaglyphStyle;
   // ---- Viewer video export ---------------------------------------------
   // Global PARALLEL-export toggle. false (default) = new exports QUEUE and

@@ -10,15 +10,16 @@
 |---|---|---|
 | **Electron main** | `electron/main.ts` | Window manager + manifest restore, the orchestrator fork, port brokering, dialogs/shell |
 | **Orchestrator** | `utilityProcess` fork of `.dist/electron/orchestrator.js` (`orchestrator/index.ts`) | `core` (the native addon), cameras, serial controller, sessions, the store, SHM pipe brokering. **The only process that touches Aravis** — GigE camera access is per-process exclusive. |
-| **Renderer windows** | one `BrowserWindow` per entry (`docs/spec/arch/windows.md`) | Vue UI only. **Core-free** (type-only imports allowed). Pixels arrive via SHM pipes or session frame topics. |
+| **Renderer windows** | one `BrowserWindow` per entry (`docs/spec/arch/windows.md`) | Vue UI only. **Core-free** (type-only imports allowed). Live pixels never reach the page: the surface worker draws them. |
+| **Surface worker** | web worker per app window, `app/lib/surface/surface.worker.ts` | The window's [frame surface](../orchestration/frame-surface.md): ring reads through the reader addon and display-only GPU stages. Never a device or a control decision. |
 | **Vision workers** | `worker_thread` per vision session, bundled `.dist/electron/vision-worker.js` | Per-session pixel work (KCF, warp, diff, detection kernels) off the orchestrator loop; SHM-reads camera pipes directly. |
 | **Recorder worker** | `worker_thread` | `.fcap` MCAP writing (`recorder.md`). |
 | **Viewer worker** | `worker_thread` per viewer WINDOW (spawned by `preload-viewer.cjs`; bundled `.dist/electron/viewer-worker.js`) | STANDALONE recording playback: MCAP read + core-Vision decode + pacing, entirely inside the window's process — never touches the orchestrator (`recorder.md` §3). The scoped exception to the core-free-renderer rule. |
 | **Native threads** (inside the orchestrator process, owned by `core`) | Arv capture sinks, format converters, undistort remap, KCF tracker, SHM pipe publishers | Free-running per-frame work; each exposes a meter block the orchestrator probes out-of-loop (`metering.md`). |
 
-## 2. Boundaries (the two greps)
+## 2. Boundaries
 
-Two lint-by-grep rules keep the bundles honest, enforced by CI-equivalent
+Three lint-by-grep rules keep the bundles honest, enforced by CI-equivalent
 checks:
 
 - **Orchestrator-reachable code is Vue-free.** Nothing under
@@ -28,6 +29,8 @@ checks:
 - **The renderer is core-free.** No renderer file imports `core` at runtime;
   `import type { … } from "core/..."` is fine (erased at compile). All
   hardware/vision access goes through an orchestrator session or an SHM pipe.
+- **The renderer loads nothing native but the ring reader**, and only in the
+  surface worker.
 
 ## 3. Ports and handshakes
 
@@ -65,7 +68,8 @@ boot failure:
   rejects. Preload bundles use the module wrapper's own `require`.
 
 Preload kinds are part of the window taxonomy (`windows.md`): `renderer`
-(bridge + SHM reader addon, `sandbox: false`) and `profiler` (sandboxed,
+(bridge + the path of the SHM reader addon, `sandbox: false`; its web workers have
+Node) and `profiler` (sandboxed,
 bridge only).
 
 ## 5. Build entries

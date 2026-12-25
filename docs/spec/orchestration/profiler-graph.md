@@ -139,7 +139,7 @@ when their sum takes 90 % of the thread. `copies` and `MB` count every copy made
 frame (its title lists them by destination: `tap`, `ring`, `record`). `age` is host
 steady time minus the device timestamp when the pipe took the newest frame, metered only
 for stamps within 60 s of the host clock; the title gives the maximum of the trailing
-10 s. A stream view's inspector shows the same age when the canvas first shows the frame.
+10 s. A stream view's inspector shows the same age when the frame is drawn.
 What was not measured reads `—`, with the reason in its title. A producer the graph
 reports as `parked` says so and is never stalled: no consumer asks for its frames. One that is asked and
 made none since the last sample is `stalled`; a gap over twice the period only turns amber.

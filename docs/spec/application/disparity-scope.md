@@ -28,12 +28,11 @@ undistort nodes and a split pipeline of GENERAL-PURPOSE nodes.
   `origin + rectCenter/s` is an ABSOLUTE undistorted-wide position — no target or drag
   flag ever rides a worker.
 - **PID node** (`win/disparity-scope/pid`) — the app-specific JOIN. See [match join](#match-join).
-- **Views.** Sliced/guide views ARE the slice pipes (renderer `usePipeFrame`). The
-  L-vs-R difference AND anaglyph center views are a real two-input COMPOSITE brick
-  (`stereo/composite`, mode retuned from `state.view`) on the two fovea undistort
-  pipes. Only the per-side match heatmaps remain session frame channels. SGBM disparity
-  + heatmap are separate bricks (`createStereoPipe` → `createHeatmapPipe`), PARKED until
-  the renderer connects the heatmap pipe (no subscriber, no compute).
+- **Views.** Sliced/guide views ARE the slice pipes. The difference and anaglyph center
+  views are [display stages](../orchestration/frame-surface.md#stages) over the two fovea
+  undistort pipes, and the SGBM view colors the disparity map; the SGBM brick is PARKED
+  until that view connects its pipe. Only the per-side match heatmaps remain session frame
+  channels, as 8-bit maps the window colors.
 
 ### Needle geometry — the too-small-needle defect {#needle-geometry}
 
@@ -44,7 +43,7 @@ the needle scaler (whose `foveaTileSize` dsize divides by magnification AGAIN)
 demagnifies TWICE (~9× linear / 81× area too small vs the strip). The raw convert pipe
 is the full fovea FOV at fovea-native resolution, so `foveaTileSize` is the SINGLE,
 correct ÷magnification (matching `getFoveaTile` semantics). The warped pipes stay the
-stereo/composite source (`warpedSources`) — those bricks WANT the wide-aligned warp.
+stereo source (`warpedSources`) — that brick WANTS the wide-aligned warp.
 
 Base-dims/zoom pairing (`needleGeometry`): a MEASURED magnification is a
 fovea-px-per-center-px ratio → divide the FOVEA source dims; a NOMINAL zoom (window

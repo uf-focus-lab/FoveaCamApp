@@ -137,7 +137,7 @@ describe("shm-client transfer pool", () => {
     expect(await p).toBeNull();
     expect(client.stats()).toMatchObject({ timeouts: 1, inFlight: 0 });
 
-    // The buffer was still in the preload's hands; the late (now pending-less)
+    // The buffer was still in the worker's hands; the late (now pending-less)
     // reply is the STALE path that returns it to the pool.
     reply(port, { id: req.id, payload: { ...shmPayload(), data: req.buffer }, buffer: req.buffer });
     const p2 = client.read(shmPayload());

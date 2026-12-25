@@ -714,8 +714,8 @@ state either (each strip is mounted only while its eye's decoder is enabled and 
 `off`).
 
 The center view binds the intrinsic `undistort:<serial>` pipe (raw convert fallback
-uncalibrated) and is the ONLY steering surface; no display worker, no
-stereo/composite/heatmap bricks. Overlays on the center view, all in wide px:
+uncalibrated) and is the ONLY steering surface; no stereo
+brick. Overlays on the center view, all in wide px:
 
 - the target dot at `telemetry.target` (center theme color),
 - the scan PATH — `telemetry.scan_path_px` as one SVG path, CLOSED iff

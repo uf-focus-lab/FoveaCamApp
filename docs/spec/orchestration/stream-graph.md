@@ -113,11 +113,6 @@ stereo/<name>                       two-input SGBM join (StereoStream brick;
                                     F32 disparity out — a root: a cross-camera
                                     join belongs to neither camera; its
                                     left/right edges carry the wiring)
-stereo/composite                    two-input composite join (CompositeStream
-                                    brick; RGBA8 anaglyph|difference — same
-                                    root rule as stereo/<name>)
-<sourceId>/heatmap/<name>           colormap pipe (HeatmapStream brick; F32/U8
-                                    1-channel → RGBA8; nests under its source)
 camera/<serial>/kcf-multi           native multi-target KCF track stream
 camera/<serial>/undistort/kcf       chained KCF on the undistort brick (§3.5)
 camera/<serial>/detect              native marker detector stream
@@ -175,8 +170,6 @@ Each brick is a [node kind](#kinds).
 | fovea crop | `FoveaStream` — a ChainedStream taking a plain ROI crop of its upstream brick's frames (the undistort brick, or convert for raw crops); undistortion happens ONCE upstream and N foveas share it | `camera/<serial>/undistort/fovea/<n>` pipe |
 | scale | `ScaleStream` — ChainedStream `cv::resize` with reactive params (`ratio`/`dwidth`/`dheight`/`dsize`); out dims recomputed per frame from the active input dims; origin forwarded unscaled | `<sourceId>/scale/<name>` pipe |
 | stereo (SGBM) | `StereoStream` — the first TWO-input chained brick: SGBM over a left/right tap pair (latest-wins; ticks on left arrivals), F32 disparity out in left-frame coords; parked unless demanded (the on-demand SGBM view) | `stereo/<name>` pipe (F32) |
-| heatmap | `HeatmapStream` — ChainedStream colormap (TURBO) of a 1-channel F32/U8 source to RGBA8; reactive `{min,max}` (absent = per-frame auto-normalize) | `<sourceId>/heatmap/<name>` pipe |
-| composite | `CompositeStream` — two-input RGBA8 color join (StereoStream skeleton, no SGBM): reactive `{mode: anaglyph\|difference}`; anaglyph = LEFT's R + RIGHT's G/B (red = left eye), difference = per-channel `absdiff`; left-paced, latest-wins right; alpha 255 | `stereo/<name>` pipe (RGBA8) |
 | compress | `CompressRunner`/`CompressBinding` (`CompressStream.cpp` — no class named `CompressStream`) — taps any frame brick, republishes each frame as an INDEPENDENT zlib blob (seekable) into a `/zlib` sibling pipe; ring-v5 `payloadBytes` carries the variable length. Driven by the app-level `record_compression` setting: under `"zlib"` the generic recording facility (`raw-recording`) routes ALL its raw streams here; multi-fovea keeps per-stream toggles that gate WHICH streams use it. Its input is a queue of 8 that never blocks the producer: a frame shed from it is reported to the recorder as `droppedUpstream` | `<sourceId>/zlib` pipe |
 | KCF tracker | native thread, latest-frame-wins; a CHAINED variant (`camera/<serial>/undistort/kcf`) tracks the undistorted view on its own thread | track results (async generator + meter) |
 | marker detector | `detector.stream` (native) | detection sets |
@@ -192,9 +185,11 @@ receive segment names.
 
 ## 4. Consumption
 
-- **Renderer:** `usePipeFrame(pipeId)` (client.ts) — discovers the advert in
+- **Views:** `usePipeView(pipeId)` hands the ring to the window's
+  [frame surface](./frame-surface.md), which draws it in a worker.
+- **Renderer pixel consumers:** `usePipeFrame(pipeId)` (client.ts) — discovers the advert in
   the `pipes` session state, `connectPipe`s once for a handle, then reads
-  frames via the preload's SHM reader addon into pooled buffers; reconnects
+  frames through the window's [surface worker](./frame-surface.md#protocol) into pooled buffers; reconnects
   on epoch bumps, clears on close, and releases exactly the handle (epoch) it
   connected, including one that lands after a newer bind. The advertised set is a keyed Record —
   pipes appear/disappear at runtime and views react by diffing it.

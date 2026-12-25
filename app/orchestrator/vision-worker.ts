@@ -40,8 +40,7 @@ import { startPixelPump } from "./pixel-pump.js";
 import type { VisionShmReader } from "./vision-shm-reader.js";
 
 /** Kernel registry — keyed by `params.kind`. `template-match` is the generic
- *  needle-into-haystack correlator (disparity-scope spawns two); `display`
- *  serves manual-control; `checker` serves intrinsic calibration; `ring` reads
+ *  needle-into-haystack correlator (disparity-scope spawns two); `checker` serves intrinsic calibration; `ring` reads
  *  mirror-link's optical ring code (mirror-link spawns two `template-match`
  *  workers of its own for the shared vergence loop); `tile-match` finds a fovea
  *  and its tiles in the wide view for calibrate-drift. */

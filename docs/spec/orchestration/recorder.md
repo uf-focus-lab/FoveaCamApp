@@ -111,8 +111,8 @@ process that hosts the whole data layer — MCAP read (`source.ts`, indexed +
 footerless streaming fallback), frame decode (`decode.ts`, loads `core/Vision`
 lazily — the one exception to the core-free-renderer boundary), and
 timestamp-paced playback (`player.ts`). Decoded Mats cross worker → preload →
-window over transferred buffers (zero copies) and render through FrameView's
-ImageData path; playback state (position/play/seek) is window-local. Playback
+window over transferred buffers (zero copies) and draw through the window's
+[frame surface](./frame-surface.md); playback state (position/play/seek) is window-local. Playback
 therefore survives orchestrator restarts and never competes with live control
 loops. Auto-open on `recording:finished` and Cmd/Ctrl-O both route through
 main.ts's `manager.openViewer` (one window per file).
