@@ -142,7 +142,7 @@ function move(run: RigRun): [label: string, title: string] {
   }
 }
 const BLOCKS: Record<string, string> = {
-  not_ready: "Not ready", no_display: "Connect a display", halted: "Switch mirror output on", ambiguous_platform: "Leave one platform", unavailable: "Fix the platform",
+  not_ready: "Not ready", no_cameras: "Connect the cameras", no_controller: "Connect the controller", no_lens: "Run Intrinsic first", no_display: "Connect a display", halted: "Switch mirror output on", ambiguous_platform: "Leave one platform", unavailable: "Fix the platform",
   output: "Switch mirror output off",
 };
 /** Faults after which the display needs the operator. */
@@ -202,7 +202,7 @@ function next(known: Known, canvas: CanvasStatus): Doing {
   if (saved && settled(known) && (result || saved.controller !== "saved")) return writtenAs(saved);
   if (!result) {
     if (lastFault && lastFault.code !== "stopped") return fault(ready ?? "Start again", lastFault);
-    if (block) return fault(ready ?? "Blocked", block, block.code === "not_ready" ? "pending" : block.code === "no_display" ? "decide" : "fault");
+    if (block) return fault(ready ?? "Blocked", block, block.code === "not_ready" ? "pending" : ["no_cameras", "no_controller", "no_lens", "no_display"].includes(block.code) ? "decide" : "fault");
     const warning = displayWarning(canvas);
     if (warning) return fault("Check display, then Start", warning, "warning");
     return { state: "decide", label: "Start", code: "", title: "Ready: the display stands in front of the rig" };

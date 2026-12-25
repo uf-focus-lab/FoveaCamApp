@@ -83,7 +83,7 @@ const PHASES: Record<string, Telemetry> = {
 
 function show(phase: Telemetry) {
   for (const key of Object.keys(telemetry)) delete telemetry[key];
-  Object.assign(telemetry, structuredClone(calibrateDynamics.telemetry), { stored: STORED }, phase);
+  Object.assign(telemetry, structuredClone(calibrateDynamics.telemetry), { stored: STORED, blocked: null }, phase);
 }
 /** Every Vue warning and error an app raised: a standing failure in every state. */
 function listen(app: App) {
@@ -188,6 +188,16 @@ describe("Mirror Dynamics workbench", () => {
     const message = (html: string) => /<p class="[^"]*\bmessage\b[^"]*"[^>]*>([\s\S]*?)<\/p>/.exec(html)![1].replace(/<[^>]+>/g, "");
     expect(message(await render({ ...failed, phase: "running" }))).toBe("Aim · LED beyond the aim limit · L needs 27.8 V · limit ±25 V");
     expect(message(await render(failed))).toBe("");
+  });
+
+  it("names what the rig lacks and holds Start until it is there", async () => {
+    const start = (html: string) => /<button[^>]*title="[^"]*"[^>]*>(?:(?!<\/button>)[\s\S])*Start(?:(?!<\/button>)[\s\S])*<\/button>/.exec(html)![0];
+    const blocked = { code: "no_cameras", message: "Connect the L and R cameras" }, idle = { settings: SETTINGS, blocked };
+    const html = await render(idle);
+    expect(start(html)).toMatch(/ disabled/);
+    expect(start(html)).toContain("no_cameras · Connect the L and R cameras");
+    expect(html).toContain("Connect the L and R cameras</p>");
+    expect(start(await render({ settings: SETTINGS }))).not.toMatch(/ disabled/);
   });
 
   it("asks for an answer only while a run can take one", async () => {

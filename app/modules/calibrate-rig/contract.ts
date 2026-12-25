@@ -140,6 +140,9 @@ export type RigSaved = {
   held: RigFault | null;
 };
 
+/** Until the session has looked at the rig. */
+export const NOT_READY: RigFault = Object.freeze({ code: "not_ready", message: "The app is not ready." });
+
 export const calibrateRig = defineContract({
   hardware: true,
   state: {
@@ -150,7 +153,7 @@ export const calibrateRig = defineContract({
     /** `halted` while the mirror output is off. */
     motion_status: null as StatusView | null,
     /** Why `start` would be refused; null when it would run. */
-    blocked: null as RigFault | null,
+    blocked: NOT_READY as RigFault | null,
     platform: NO_PLATFORM as RigPlatform,
     run: NO_RUN as RigRun,
     seen: NONE_SEEN as RigSeen,

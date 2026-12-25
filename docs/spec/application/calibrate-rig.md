@@ -22,7 +22,7 @@ idle ─ start ─> showing ──> capturing ──> waiting ─ nextPlacement 
 | `apply` | Saves the result as one set; not offered to accessories |
 | `revert` | Puts back what the last `apply` replaced; not offered to accessories |
 
-`start` is refused with `no_display`, `not_ready`, `halted`, `busy`, `ambiguous_platform`, `invalid_args`, or
+`start` is refused with `no_cameras`, `no_controller`, `no_lens`, `no_display`, `not_ready`, `halted`, `busy`, `ambiguous_platform`, `invalid_args`, or
 `unavailable` with the platform's own reason, such as "Not homed".
 
 ## Rules {#rules}

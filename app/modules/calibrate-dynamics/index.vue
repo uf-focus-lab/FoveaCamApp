@@ -166,14 +166,16 @@ const canRerun = computed(() => running.value && !telemetry.busy && (current.val
  *  A run that ended leaves its failed step on the muted rail, not in the message. */
 const failedStep = computed(() => running.value && telemetry.step && telemetry.steps[telemetry.step] === "failed" ? telemetry.step : null);
 const message = computed(() => commandError.value || (telemetry.cut ? cutText(telemetry.cut) : "") || telemetry.message ||
-  (failedStep.value ? NAMES[failedStep.value] + " · " + (verdicts.value[failedStep.value] ?? "failed") : ""));
+  (failedStep.value ? NAMES[failedStep.value] + " · " + (verdicts.value[failedStep.value] ?? "failed") : "") ||
+  (!running.value && startBlocked.value?.message || ""));
 const messageIsError = computed(() => !!commandError.value || !!telemetry.cut || telemetry.phase === "fault" || !!failedStep.value ||
   (!running.value && !!telemetry.message));
 const NAMES: Record<StepId, string> = { aim: "Aim", pattern: "Pattern", axes: "Axes", scan: "Scan", fit: "Fit", verify: "Verify" };
 const atVerify = computed(() => current.value === "verify");
 const nextTitle = computed(() => atVerify.value ? "Verify is the last step"
   : canAdvance.value ? "Run the next step" : telemetry.busy ? "Wait for the step to finish" : "Runs when this step passes");
-const startTitle = computed(() => telemetry.phase === "fault"
+const startBlocked = computed(() => shown.value.source === "sim" ? null : telemetry.blocked);
+const startTitle = computed(() => startBlocked.value ? `${startBlocked.value.code} · ${startBlocked.value.message}` : telemetry.phase === "fault"
   ? "Rig restoration failed: " + telemetry.message + " · Check the rig, then close and reopen Mirror Dynamics"
   : "Lease the rig and start Aim");
 const STEP_VERDICT: Record<StepId, () => string | undefined> = {
@@ -311,7 +313,7 @@ function exportDraft() {
           <UiButton v-if="!running && cutUnarmed" class="primary" variant="primary" icon="refresh" :pending="pending === 'rearm'"
             :title="'Mirror output stays off after the controller cut it · Switch it back on, then Start'" @click="rearm">Re-arm</UiButton>
           <UiButton v-else-if="!running" class="primary" variant="primary" icon="play" :pending="pending === 'prepare'"
-            :disabled="telemetry.phase === 'fault'" :title="startTitle" @click="control('prepare')">Start</UiButton>
+            :disabled="telemetry.phase === 'fault' || !!startBlocked" :title="startTitle" @click="control('prepare')">Start</UiButton>
           <UiButton v-else-if="atVerify && footerSave.slot === 'save'" class="primary" :class="{ decide: footerSave.blocker?.decide, worse: footerSave.worse }"
             :variant="footerSave.canSave && !footerSave.worse ? 'primary' : 'default'"
             :icon="footerSave.blocker?.icon ?? (footerSave.worse ? 'warning' : 'file-export')" :pending="saving" :disabled="!footerSave.canSave"

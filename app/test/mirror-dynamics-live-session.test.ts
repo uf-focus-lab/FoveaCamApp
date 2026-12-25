@@ -21,6 +21,7 @@ const rig = vi.hoisted(() => {
     calls,
     leases: { L: camera("L"), C: camera("C"), R: camera("R") },
     connected: true,
+    found: ["L", "C", "R"],
     failRestore: false,
     stored: null as unknown,
     storedRecord: stored,
@@ -103,6 +104,7 @@ vi.mock("@modules/calibrate-dynamics/live-alignment", () => {
 });
 vi.mock("@orchestrator/registry", () => ({
   matchTriple: async () => { rig.calls.push("lease"); return rig.leases; },
+  connectedRoles: async () => new Map(rig.found.map(role => [role, role])),
   retryUntil: (fn: () => unknown) => fn(),
 }));
 vi.mock("@orchestrator/camera-settings", async original => ({
@@ -137,6 +139,7 @@ vi.mock("@modules/calibrate-dynamics/live-camera", () => ({
 }));
 
 import calibrateDynamicsSession from "@modules/calibrate-dynamics/session";
+import { rigBlock } from "@modules/calibrate-dynamics/hardware-rig";
 import { inlineFrameWork } from "@modules/calibrate-dynamics/frame-work";
 
 const settings = { hz: 1000, dutyPct: 1, thresholdPct: 10, gainDb: 1, amplitudeV: 0.5 };
@@ -173,6 +176,16 @@ afterEach(() => {
 });
 
 describe("Mirror Dynamics live session", () => {
+  it("names what the rig lacks", async () => {
+    expect(await rigBlock()).toBeNull();
+    rig.found = ["C"];
+    expect(await rigBlock()).toEqual({ code: "no_cameras", message: "Connect the L and R cameras" });
+    rig.connected = false;
+    expect(await rigBlock()).toMatchObject({ code: "no_controller" });
+    rig.found = ["L", "C", "R"];
+    rig.connected = true;
+  });
+
   it("fails Aim at neutral when the wide view finds no LED and restores the rig on stop", async () => {
     const harness = startHarness(true);
     try {

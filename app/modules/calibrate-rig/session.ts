@@ -29,7 +29,7 @@ import { openTriple } from "@orchestrator/triple-app";
 import { until } from "@orchestrator/until";
 import { applicationOf, baselineOf, controllerMark, resend, savedRunOf, type RigApplication, type RunBaseline } from "./apply";
 import { createCaptureSequence, type CaptureRig } from "./capture-sequence";
-import { calibrateRig, NO_PLATFORM, NONE_SEEN, type RigFault, type RigPlatform, type RigRun, type RigSeen, type Role } from "./contract";
+import { calibrateRig, NOT_READY, NO_PLATFORM, NONE_SEEN, type RigFault, type RigPlatform, type RigRun, type RigSeen, type Role } from "./contract";
 import { createDetectorFeed, type DetectorFeed } from "./detector-feed";
 import { createEvidenceLog } from "./evidence";
 import { rigGraph, ROLES } from "./graph";
@@ -41,9 +41,18 @@ const SETTLED_V = 0.05, SETTLED_MS = 120, SETTLE_TIMEOUT_MS = 3_000;
 const RANGE_MARGIN = 0.98;
 const HALTED = "The mirror output is switched off.";
 
-function startBlock(t: { ready: boolean; display: boolean; platform: RigPlatform; motion_status: StatusView | null; running: boolean }): RigFault | null {
+/** The rig as `start` needs it, and why it cannot be used. */
+function rigBlock(t: { cameras: boolean | null; controller: boolean; lens: boolean; aimable: boolean }): RigFault | null {
+  if (t.cameras === false) return { code: "no_cameras", message: "The L, C and R cameras are not all connected, or another app holds them. Connect them, then reopen the app." };
+  if (!t.cameras) return NOT_READY;
+  if (!t.controller) return { code: "no_controller", message: "The mirror controller is not connected." };
+  if (!t.lens) return { code: "no_lens", message: "The wide camera has no saved lens. Run its Intrinsic calibration once." };
+  return t.aimable ? null : NOT_READY;
+}
+
+function startBlock(t: { rig: RigFault | null; display: boolean; platform: RigPlatform; motion_status: StatusView | null; running: boolean }): RigFault | null {
   if (t.running) return { code: "busy", message: "A run is in progress." };
-  if (!t.ready) return { code: "not_ready", message: "The app is not ready." };
+  if (t.rig) return t.rig;
   if (!t.display) return { code: "no_display", message: "No TeleCanvas display is connected." };
   if (t.motion_status?.kind === "halted") return { code: "halted", message: HALTED };
   if (t.platform.state === "unavailable") return { code: "unavailable", message: `${t.platform.name}: ${t.platform.reason}` };
@@ -71,14 +80,17 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
         return { state: "unavailable", name: name!, reason: reason.join(": ") };
       }
     };
+    /** Null until the cameras were looked for. */
+    let cameras: boolean | null = null;
+    const rig = () => rigBlock({ cameras, controller: motionNode().connected, lens: !!triple?.undistort, aimable: !!session?.aimable });
     const blocked = (running = sequence.active || writing) =>
-      startBlock({ ready: !!session?.aimable && !!triple?.undistort, display: display(), platform: platform(), motion_status: motionStatus.current(), running });
+      startBlock({ rig: rig(), display: display(), platform: platform(), motion_status: motionStatus.current(), running });
     let last = "";
     const judge = () => {
       const now = { blocked: blocked(), platform: platform(), saved: saved?.view ?? null }, key = JSON.stringify(now);
       if (key === last) return;
       last = key;
-      s.telemetry({ ready: now.blocked?.code !== "not_ready", ...now });
+      s.telemetry({ ready: !rig(), ...now });
     };
 
     let seen: RigSeen = NONE_SEEN;
@@ -214,8 +226,12 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
     }
 
     async function activate(scope: ResourceScope): Promise<void> {
+      cameras = null;
+      judge();
       const t = await openTriple(scope, s);
-      if (!t) return;
+      if (scope.cancelled) return;
+      cameras = !!t;
+      if (!t) return judge();
       triple = t;
       scope.defer(() => { triple = null; });
       graph = ownGraph(scope, "calibrate-rig");

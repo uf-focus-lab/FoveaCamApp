@@ -332,6 +332,16 @@ export async function acquireMany(
   return leased;
 }
 
+/** The connected cameras that have a stored role, by serial; opens none. */
+export async function connectedRoles(): Promise<Map<string, Role>> {
+  const roleOf = new Map<string, Role>();
+  for (const info of await listCameraInfo()) {
+    const { role } = await read<{ role?: Role }>(cameraConfigPath(info), {});
+    if (role === "L" || role === "C" || role === "R") roleOf.set(info.serial, role);
+  }
+  return roleOf;
+}
+
 /**
  * One pass: read every connected camera's stored role *without opening it*
  * (`cameraConfigPath` only needs vendor/model/serial), lease only
@@ -343,11 +353,7 @@ export async function acquireMany(
  * for a beat, not present-but-failing.
  */
 export async function matchTriple(): Promise<Record<Role, CameraLease> | null> {
-  const roleOf = new Map<string, Role>();
-  for (const info of await listCameraInfo()) {
-    const { role } = await read<{ role?: Role }>(cameraConfigPath(info), {});
-    if (role === "L" || role === "C" || role === "R") roleOf.set(info.serial, role);
-  }
+  const roleOf = await connectedRoles();
   const leased = await acquireMany([...roleOf.keys()]);
   const matched: Partial<Record<Role, CameraLease>> = {};
   for (const [serial, role] of roleOf) {

@@ -92,7 +92,7 @@ function camera(serial: Role) {
   });
 }
 
-async function open() {
+async function open({ found = true, connected = true } = {}) {
   const { sim } = captureHarness({ painter: reckon, placements: [facing(1500)] }), { steering, direction, baselineMm } = sim.rig;
   ctl.sim = sim;
   const cameras = { C: camera("C"), L: camera("L"), R: camera("R") };
@@ -103,6 +103,8 @@ async function open() {
     conv: { A2V: { L: steering.L.toVolts, R: steering.R.toVolts }, V2A: { L: steering.L.toAngle, R: steering.R.toAngle } },
     undistort: { calibration: undefined, angular: (pts: P[]) => pts.map(p => { const t = direction(p); return { x: Math.atan(t.x), y: Math.atan(t.y) }; }) },
   };
+  if (!found) ctl.triple = null;
+  if (!connected) await node.unbindController();
   const session = calibrateRigSession(), [a, b] = createEndpointPair(), server = new Channel(a), client = new Channel(b);
   const listeners: (() => void)[] = [], { connectors } = sim.fake;
   let there = true;
@@ -169,6 +171,15 @@ describe("the calibrate-rig session", () => {
     await vi.waitFor(() => expect(h.tele.blocked).toBeNull());
     await expect(h.call("revert")).rejects.toThrow("no earlier calibration");
   }, 60_000);
+
+  it("names the part of the rig that is missing", async () => {
+    const bare = await open({ found: false });
+    await vi.waitFor(() => expect(bare.tele).toMatchObject({ blocked: { code: "no_cameras" } }));
+    expect(bare.listed().start!.unavailable).not.toBeNull();
+    await expect(bare.call("start", {})).rejects.toThrow("not all connected");
+    const still = await open({ connected: false });
+    await vi.waitFor(() => expect(still.tele).toMatchObject({ blocked: { code: "no_controller" } }));
+  });
 
   it("refuses to start without a display, and says so in its list", async () => {
     const h = await open();

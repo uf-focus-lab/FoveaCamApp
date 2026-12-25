@@ -20,6 +20,8 @@ import type { Block, ChannelFit, FlashObservation, LiveEye, LiveSettings, RingOb
 type Plain<T> = T extends object ? { [K in keyof T]: Plain<T[K]> } : T;
 export type Record2 = Plain<MirrorRecord>;
 
+export type RigBlock = { code: "not_ready" | "no_controller" | "no_cameras"; message: string };
+
 export type RigIdentity = {
   controllerSerial: string;
   cameraSerials: Record<LiveEye | "C", string>;
@@ -70,6 +72,8 @@ export const calibrateDynamics = defineContract({
   telemetry: {
     preparedAt: 0 as number,
     phase: "idle" as "idle" | "preparing" | "running" | "restoring" | "fault",
+    /** Why a run on the rig cannot start, looked at while none runs; a simulated run does not ask. */
+    blocked: { code: "not_ready", message: "Looking for the rig" } as RigBlock | null,
     /** Error that ended the run or the last step, verbatim. */
     message: "" as string,
     settings: null as LiveSettings | null,

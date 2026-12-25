@@ -18,7 +18,7 @@ import { FrameEvidence } from "./frame-evidence";
 import { cleanSpot, type FrameAnalyzer, type FrameOps, type FrameResult, type ViewSize } from "./frame-work";
 import { createFrameWorkers } from "./frame-workers";
 import { compareRecords, recordToVerify, recordToWrite, unresolvedAxes, type AxisChoices } from "./records";
-import { openHardwareRig } from "./hardware-rig";
+import { openHardwareRig, rigBlock } from "./hardware-rig";
 import { BASELINE_FILTER_HZ, BASELINE_SETTLE_US, CORNER_PER_SETTING, magnitude, NOMINAL_MIRROR, provisional, response,
   type PlantAxis } from "./plant";
 import {
@@ -225,6 +225,9 @@ function measuredRecord(eye: LiveEye, channels: ChannelFit[], rig: Rig, profileH
   } };
 }
 
+/** How often the rig is looked for while no run holds it. */
+const RIG_LOOK_MS = 2000;
+
 type Run = { abort: AbortController; promise: Promise<void>; intents: Intent[]; wake: (() => void) | null };
 
 export default function calibrateDynamicsSession(openSim: (settings: LiveSettings) => Promise<Rig> = settings =>
@@ -389,6 +392,20 @@ export default function calibrateDynamicsSession(openSim: (settings: LiveSetting
       run.wake?.();
     }
 
+    let looking = false;
+    async function lookForRig(): Promise<void> {
+      if (run || looking) return;
+      looking = true;
+      try {
+        const blocked = await rigBlock();
+        if (available && !run) s.telemetry({ blocked });
+      } catch (error) {
+        if (available) s.telemetry({ blocked: { code: "not_ready", message: errorMessage(error) } });
+      } finally {
+        looking = false;
+      }
+    }
+
     function remember(settings: LiveSettings) {
       const { source: _source, simFault: _fault, ...kept } = settings;
       s.telemetry({ preferred: { ...kept } });
@@ -404,12 +421,18 @@ export default function calibrateDynamicsSession(openSim: (settings: LiveSetting
           const preferred = readPreferences(stored);
           if (preferred) s.telemetry({ preferred });
         }).catch(() => {});
+        void lookForRig();
+        const timer = setInterval(() => void lookForRig(), RIG_LOOK_MS);
         scope.defer(async () => {
+          clearInterval(timer);
           available = false;
           await stop();
         });
       },
-      idle: () => reset(),
+      idle() {
+        reset();
+        s.resetTelemetry(["blocked"]);
+      },
       busy: () => run ? "mirror calibration in progress" : null,
       commands: {
         prepare(settings) {

@@ -15,6 +15,11 @@ grant is baseline, checked after energizing and before every exposure
 batch. The header shows the granted profile. The fit models the baseline
 filter, a 5th-order Bessel with its corner at 0.6 of the 120 Hz setting.
 
+While no run holds the rig the session looks for it every 2 s, leasing nothing, and
+publishes what is missing (`blocked`: `no_controller`, `no_cameras`). **Start** is off
+until nothing is, and its title and the message line name what to connect; a simulated
+run does not ask.
+
 The motion lease starts from an identity calibration in volts
 (`identityCalibration`), so every target and record is in differential
 drive volts. Cleanup halts, steers to neutral, restores the cameras and

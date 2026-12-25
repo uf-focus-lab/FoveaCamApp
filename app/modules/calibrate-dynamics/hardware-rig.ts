@@ -8,7 +8,7 @@ import { motionNode, type LeaseFault } from "@orchestrator/motion-node";
 import { ExposureJoin } from "@orchestrator/exposure-record";
 import { hostNowNs } from "@orchestrator/time-align";
 import { sizeOf } from "@orchestrator/graph-nodes";
-import { matchTriple, retryUntil, type CameraLease } from "@orchestrator/registry";
+import { connectedRoles, matchTriple, retryUntil, type CameraLease } from "@orchestrator/registry";
 import { rawPipeSpec } from "@orchestrator/pipe-spec";
 import { ownGraph } from "@orchestrator/graph";
 import { readRaw } from "./graph";
@@ -20,7 +20,7 @@ import type { ControllerDisarm } from "@lib/orchestrator/contracts";
 import { armVisitCameras, holdTriggeredCameras } from "@orchestrator/camera-settings";
 import { exposureMismatch } from "@lib/camera-timing";
 import { steer } from "./aim";
-import type { RigIdentity } from "./contract";
+import type { RigBlock, RigIdentity } from "./contract";
 import { alignmentPose, locateWideLed, refineAlignment, WideMiss } from "./live-alignment";
 import { drainPreview, openLiveCamera, type LiveCamera, type LiveFrame } from "./live-camera";
 import type { Pt } from "./procedure";
@@ -46,6 +46,14 @@ function sideOf(eye: NonNullable<ExposureRecord["left"]>, dPerVolt: number): Exp
     segments: eye.segments.map(s => ({ tUs: Number(s.tUs), durationUs: s.durationUs, p0: s.p0, p1: s.p1, p2: s.p2, p3: s.p3 })),
     mirror: eye.mirror.map(m => ({ tUs: Number(m.tUs), x: m.x / dPerVolt, y: m.y / dPerVolt })),
   };
+}
+
+/** What a run needs and does not find; leases nothing. */
+export async function rigBlock(): Promise<RigBlock | null> {
+  if (!activeController()?.connected) return { code: "no_controller", message: "Connect the controller" };
+  const found = new Set((await connectedRoles()).values()), missing = (["L", "C", "R"] as const).filter(role => !found.has(role));
+  if (!missing.length) return null;
+  return { code: "no_cameras", message: missing.length === 1 ? `Connect the ${missing[0]} camera` : `Connect the ${missing.slice(0, -1).join(", ")} and ${missing.at(-1)} cameras` };
 }
 
 /** Leases the controller, cameras and mirrors for one calibration run.
