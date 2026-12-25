@@ -24,6 +24,8 @@ Steps 2, 3, and 4 all need the full three-camera set present and role-matched at
 | Distortion check | The full camera set already intrinsically *and* extrinsically calibrated. | Nothing — inspection only. A live warped overlay you read by eye. | Any time you want to verify alignment after Intrinsic/Extrinsic or a rig disturbance. |
 | Drift | The full camera set already intrinsically *and* extrinsically calibrated. | A small per-eye angular offset and, from **Measure**, a small turn of each camera — saved to the camera set's configuration. | Daily, or whenever pointing looks slightly off but the geometry is otherwise sound. Faster than redoing Extrinsic. |
 
+**[Whole Rig](./calibrate-rig.md)** measures the lens of the wide camera, both eyes and the baseline in one run from a display. It needs a saved calibration to start from.
+
 For optical timing, use [Mirror Dynamics](./calibrate-dynamics.md) with a stationary pulsed LED. This measurement is independent of the geometric calibration.
 
 ## Run and verify a full calibration

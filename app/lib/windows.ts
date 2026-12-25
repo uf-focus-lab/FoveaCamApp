@@ -144,6 +144,11 @@ export const APP_REGISTRY = {
     session: "calibrate-drift",
     group: "calibration",
   },
+  "calibrate-rig": {
+    title: "Whole Rig",
+    session: "calibrate-rig",
+    group: "calibration",
+  },
   "calibrate-dynamics": {
     title: "Mirror Dynamics",
     session: "calibrate-dynamics",

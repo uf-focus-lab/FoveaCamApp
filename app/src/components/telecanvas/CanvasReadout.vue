@@ -21,6 +21,10 @@ const props = defineProps<{
   canvas: CanvasStatus;
   connector: ConnectorState;
   showing: boolean;
+  /** Only what the display reports, without the choice of the server. */
+  compact?: boolean;
+  /** A run draws on the display: nothing here may change it. */
+  locked?: boolean;
 }>();
 const emit = defineEmits<{ choose: [patch: Partial<TeleCanvasTarget>]; listen: []; panel: [size: Size | null]; showTarget: []; clearTarget: [] }>();
 
@@ -59,13 +63,13 @@ const canListen = computed(() => !props.connector.config.enabled && (props.targe
 </script>
 
 <template>
-  <section class="canvas-readout" aria-label="TeleCanvas">
-    <div class="line">
+  <section class="canvas-readout" :class="{ compact }" aria-label="TeleCanvas">
+    <div v-if="!compact" class="line">
       <span class="label" title="Where the app's projection is shown">TeleCanvas</span>
       <UiSegmented :model-value="target.mode" label="TeleCanvas" :options="modes" @update:model-value="$event && emit('choose', { mode: $event })" />
     </div>
 
-    <div class="line address">
+    <div v-if="!compact" class="line address">
       <template v-if="target.mode === 'client'">
         <span class="label" title="A TeleCanvas server; empty = off">Server</span>
         <input type="text" :value="target.url" :class="{ invalid }" placeholder="http://host:8100/" aria-label="TeleCanvas server" spellcheck="false" :aria-invalid="invalid"
@@ -91,7 +95,7 @@ const canListen = computed(() => !props.connector.config.enabled && (props.targe
       <span class="label" :title="name === 'target' ? 'Calibration target' : undefined">{{ label }}</span>
       <StateGlyph :state="name === 'target' && showing ? 'pending' : state" :title="title" />
       <span class="cells">
-        <select v-if="name === 'panel'" class="panel-size" :value="panel" title="The panel's own resolution, from its data sheet" aria-label="Panel resolution" :disabled="!viewer || !displayKey(viewer)"
+        <select v-if="name === 'panel'" class="panel-size" :value="panel" title="The panel's own resolution, from its data sheet" aria-label="Panel resolution" :disabled="locked || !viewer || !displayKey(viewer)"
           @change="choosePanel(($event.target as HTMLSelectElement).value)">
           <option value="">—</option>
           <option v-for="size in panels" :key="size" :value="size">{{ size.replace("x", "×") }}</option>
@@ -103,8 +107,8 @@ const canListen = computed(() => !props.connector.config.enabled && (props.targe
         <UiButton v-if="name === 'display' && canListen" class="plug" variant="quiet" title="Turn the connector on" aria-label="Turn the connector on" @click="emit('listen')"><PlugIcon plug="hollow" /></UiButton>
         <template v-if="name === 'target'">
           <UiButton variant="quiet" icon="play" :title="hindrance ? `${hindrance.code} · ${hindrance.title}` : canvas.target ? 'Show it again' : 'Show the calibration target'" aria-label="Show the calibration target"
-            :disabled="!!hindrance" :pending="showing" @click="emit('showTarget')" />
-          <UiButton variant="quiet" icon="close" title="Back to the app's canvas" aria-label="Clear the calibration target" :disabled="!canvas.target" @click="emit('clearTarget')" />
+            :disabled="locked || !!hindrance" :pending="showing" @click="emit('showTarget')" />
+          <UiButton variant="quiet" icon="close" title="Back to the app's canvas" aria-label="Clear the calibration target" :disabled="locked || !canvas.target" @click="emit('clearTarget')" />
         </template>
       </span>
     </div>
@@ -154,5 +158,6 @@ select { block-size: 24px; border: 1px solid var(--ui-border); border-radius: 3p
   .line { gap: 5px; }
   .label { font-size: 12px; }
   .density, .method { display: none; }
+  .compact .line { block-size: 24px; }
 }
 </style>

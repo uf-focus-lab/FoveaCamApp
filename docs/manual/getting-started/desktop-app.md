@@ -43,6 +43,7 @@ Click any button to open that app in its own window. The Welcome window reappear
 | [Extrinsic](../workflows/calibrate-extrinsic.md) | Calibration | Mirror/stereo geometry calibration — fits the voltage↔angle model for each eye. |
 | [Distortion](../workflows/calibrate-distortion.md) | Calibration | Validation view of fovea→wide alignment (inspection only — not lens distortion, despite the name). |
 | [Drift](../workflows/calibrate-drift.md) | Calibration | MEMS drift calibration. |
+| [Whole Rig](../workflows/calibrate-rig.md) | Calibration | Wide lens, both eyes and baseline in one run from a display. |
 
 See [Calibration overview](../workflows/calibration.md) for how the four calibration apps fit together.
 

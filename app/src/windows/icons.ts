@@ -16,6 +16,7 @@ export {
 export {
   faTelevision,
   faCrosshairs,
+  faCubes,
   faSatelliteDish,
   faGears,
   faFlagCheckered,

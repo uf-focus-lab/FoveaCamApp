@@ -1,11 +1,11 @@
 # Calibration run {#calibrate-rig}
 
 Sources, in `app/modules/calibrate-rig/`: `capture-sequence.ts` (the run), `capture-plan.ts`, `aim.ts`, `looks.ts`,
-`session.ts` (cameras and mirrors), `rig-solver.ts` (thread), `evidence.ts`
+`session.ts` (cameras and mirrors), `rig-solver.ts` (thread), `evidence.ts`, `apply.ts`, `view.ts` and `RigPanel.vue` (the window)
 
 One run captures the [calibration target](./calibration.md#target-display) with all three cameras and solves the
-whole rig from it, by the [unified calibration](../../proposals/unified-calibration.md). It measures and writes
-nothing: there is no Apply yet, and no window.
+whole rig from it, by the [unified calibration](../../proposals/unified-calibration.md). It writes nothing
+until [Apply](#apply) is pressed. Its window is called **Whole Rig**.
 
 ```text
 idle ─ start ─> showing ──> capturing ──> waiting ─ nextPlacement ─> showing …
@@ -19,6 +19,7 @@ idle ─ start ─> showing ──> capturing ──> waiting ─ nextPlacement 
 | `nextPlacement` | The display stands where the run may go on |
 | `stop` | Ends the capture and solves what it has; while solving, ends the solve |
 | `status` | The run as `telemetry.run` has it |
+| `apply` | Saves what `telemetry.apply` marks; not offered to accessories |
 
 `start` is refused with `no_display`, `not_ready`, `halted`, `busy`, `ambiguous_platform`, `invalid_args`, or
 `unavailable` with the platform's own reason, such as "Not homed".
@@ -112,3 +113,30 @@ run cut short still reads. `python3 scripts/rig-solve.py run FILE` solves it aga
 | `picture` | role (`wide`, `visit`, `half`, `after`), camera, pose, visit, command (rad), volts, exposure, and the 4 results: time, revision, middle, ids, centroids, sigma, peak |
 | `pose` | whether its pictures count, the fault, the angles asked for, and the platform's answer to `describe`: quaternion, pan and tilt, joints |
 | `result` | the solve |
+
+## Apply {#apply}
+
+After a solve the session compares it with the calibration it opened with and publishes `telemetry.apply`: each saved
+number, old and new, and whether it `writes`. `apply` writes exactly that comparison, once.
+
+- **Pinned only.** Weak, `inconsistent` and unobservable quantities keep their saved values. `inconsistent` is a quantity that is not pinned and that the two halves of the capture disagree on.
+- **Lens and eyes together.** A saved steering fits only the lens it was made with, so the wide camera's lens and both eyes' steering are one record set, written when every lens and eye quantity with a tolerance is pinned; `held` names those that are not.
+- **Baseline** is written on its own, when it is pinned and the display gave the millimetres. With `scale` `baseline` it was an input and stays.
+- **Refusals.** `nothing_solved`, `busy`, `already_applied`, `solve_diverged` (nothing is written, whatever the verdicts), `nothing_pinned`.
+- **Records.** The lens is an Intrinsic record of the wide camera. Each eye is an Extrinsic record labelled "Calibration run", whose datapoints are computed from the solved model: a 13 × 13 grid over ±150 V of a marker facing the rig at 3 m, with the baseline that is in force afterwards. The loader fits them as it fits captured ones.
+- **Drift** is set to zero with new steering, which already contains it. The mirror dynamics profile is bound to the steering and has to be measured again.
+- **Controller.** The same records go to the controller as from the Intrinsic and Extrinsic apps: `applied` is `saved`, `pending` while the drivers are on, or `local` when the controller did not take them.
+- `<eye>.pointing` is the rms over the wide frame of what a calibration misses the solved model by at 3 m, for the saved one and for the new records.
+
+## The window {#the-window}
+
+One screen that never changes its layout between states; `node scripts/preview-calibrate-rig.mjs` shows every state.
+
+- **Next action.** One phrase with its state and the fault code verbatim: what runs, or what the operator does.
+- **Facts.** Platform or "no platform", what sets the millimetres, the fit, the held-out poses, every fault code with its count, the evidence path.
+- **Cameras.** The live view from the camera's existing pipe with the dots of its last picture (`telemetry.seen`, sent once per picture, never per frame), the coverage map, dots, exposure and bloom.
+- **Quantities.** 14 rows for each camera; the wide camera's hold the lens, the baseline, the axes, the lever and the display distance known worst. The bar fills as sigma shrinks, on a log scale, and its mark is the tolerance.
+- **Display.** The [TeleCanvas readout](../orchestration/orchestrator-runtime.md#telecanvas-readout) without the choice of server, locked during a run.
+- **Saved numbers.** Old and new; a new value that is not written is struck through.
+
+`start` is also blocked in `telemetry.blocked` by a platform that is not ready; `telemetry.platform` has its own reason.
