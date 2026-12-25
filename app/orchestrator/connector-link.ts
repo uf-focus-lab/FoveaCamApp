@@ -16,7 +16,7 @@ import type { Hub, ServerSession } from "./runtime.js";
 const REFRESH_MS = 100;
 
 /** Returns the receiver for messages from main. */
-export function attachConnector(hub: Hub, post: (message: AppConnectorMessage) => void): (data: unknown) => boolean {
+export function attachConnector(hub: Hub, post: (message: AppConnectorMessage) => void): (message: AppConnectorMessage) => void {
   const endpoints = new Map<string, ConnectorEndpoint>();
   const peers = new Map<string, CommandList>();
   const peerListeners = new Set<(peers: readonly CommandList[]) => void>();
@@ -46,10 +46,7 @@ export function attachConnector(hub: Hub, post: (message: AppConnectorMessage) =
     publishCommands(session, list => post({ type: "connector", session: name, message: { type: "commands", peer: name, list } }));
   });
 
-  return (data) => {
-    const envelope = data as AppConnectorMessage | null;
-    if (envelope?.type !== "connector") return false;
-    const { session, message } = envelope;
+  return ({ session, message }) => {
     if (message.type === "commands") {
       if (message.list.length) peers.set(message.peer, { peer: message.peer, list: message.list });
       else peers.delete(message.peer);
@@ -58,7 +55,6 @@ export function attachConnector(hub: Hub, post: (message: AppConnectorMessage) =
     } else if (session !== null && message.type !== "hello" && (message.type !== "error" || message.id !== null)) {
       endpoints.get(session)?.receive(message);
     }
-    return true;
   };
 }
 

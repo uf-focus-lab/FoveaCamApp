@@ -8,6 +8,7 @@
 // node and publishes its state. Idle until `connect`.
 // spec: docs/spec/orchestration/controller.md#controller-session
 
+import { postToMain } from "../main-link.js";
 import { defineSession, type ServerSession } from "../runtime.js";
 import { Controller, activeController, setActiveController } from "../controller.js";
 import { motionNode, type MotionNode } from "../motion-node.js";
@@ -146,7 +147,7 @@ async function flushDeferred(store: ControllerStore): Promise<boolean> {
  *  dies; it stays recorded while the drivers may be on. */
 function announcePort(path: string | null): void {
   try {
-    process.parentPort?.postMessage({ type: "controller:port", path });
+    postToMain({ type: "controller:port", path });
   } catch {
     /* parent may already be gone */
   }

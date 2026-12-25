@@ -16,6 +16,7 @@
 // triple's steering calibration. NO Vue (orchestrator zero-Vue boundary).
 // Tracker + servo behavior is unverified on hardware.
 
+import { postToMain } from "@orchestrator/main-link";
 import { type ServerSession } from "@orchestrator/runtime";
 import {
   defineResourceSession,
@@ -132,7 +133,7 @@ export default function splitTrackingSession(
             }
           : null,
       finished: (foveaPath) =>
-        process.parentPort?.postMessage({ type: "recording:finished", path: foveaPath }),
+        postToMain({ type: "recording:finished", path: foveaPath }),
       telemetry: (patch) => s.telemetry(patch),
     });
 

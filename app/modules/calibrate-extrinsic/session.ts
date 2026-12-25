@@ -8,6 +8,7 @@
 // review/regression-fit → PRV interactive test) building the per-fovea extrinsic
 // dataset. Behavior spec: docs/spec/application/calibrate-extrinsic.md.
 
+import { postToMain } from "@orchestrator/main-link";
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import { matchTriple, retryUntil, type CameraLease } from "@orchestrator/registry";
@@ -139,7 +140,7 @@ export default function calibrateExtrinsicSession(
             }
           : null,
       finished: (foveaPath) =>
-        process.parentPort?.postMessage({ type: "recording:finished", path: foveaPath }),
+        postToMain({ type: "recording:finished", path: foveaPath }),
       telemetry: (patch) => s.telemetry(patch),
     });
     let trackers: Record<Role, MarkerTracker> | null = null;

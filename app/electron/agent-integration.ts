@@ -2,6 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ConnectorConfig } from "../lib/connector/types";
 import { AgentError, type AgentEnableOptions, type AgentOperation } from "../lib/agent/types";
+import type { AgentResultMessage } from "../lib/orchestrator/instance-messages";
 import type { InstanceView } from "./orchestrator-instances";
 import { exactHttpOrigin } from "./utility-http-access";
 
@@ -48,15 +49,12 @@ export class AgentInstanceRequests {
       catch (error) { clearTimeout(timer); this.pending.delete(id); reject(error); }
     });
   }
-  receive(instance: string, data: unknown): boolean {
-    const msg = data as { type?: string; id?: number; ok?: boolean; value?: unknown; error?: { code?: string; message?: string; status?: number } };
-    if (msg?.type !== "agent:result") return false;
-    const pending = this.pending.get(msg.id!);
-    if (!pending || pending.instance !== instance) return true;
-    this.pending.delete(msg.id!); clearTimeout(pending.timer);
+  receive(instance: string, msg: AgentResultMessage): void {
+    const pending = this.pending.get(msg.id);
+    if (!pending || pending.instance !== instance) return;
+    this.pending.delete(msg.id); clearTimeout(pending.timer);
     if (msg.ok) pending.resolve(msg.value);
-    else pending.reject(new AgentError(msg.error?.code ?? "operation_failed", msg.error?.message ?? "Operation failed", msg.error?.status ?? 422));
-    return true;
+    else pending.reject(new AgentError(msg.error.code, msg.error.message, msg.error.status));
   }
   rejectInstance(instance: string): void { this.rejectWhere(p => p.instance === instance, new AgentError("stale_instance", "Instance exited", 410)); }
   disable(): void { this.rejectWhere(() => true, new AgentError("disabled", "Agent API disabled", 503)); }

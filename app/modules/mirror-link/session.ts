@@ -10,6 +10,7 @@
 // are timed triggers at fixed offsets from the eye's phase anchor. Behavior
 // spec: docs/spec/application/mirror-link.md.
 
+import { postToMain } from "@orchestrator/main-link";
 import { zigzagMetadata } from "./raster-timing";
 import { OpticalLock, phaseSamplingPlan } from "./optical-lock";
 import { createRasterStackPipe, type RasterStackPipeSeam } from "@orchestrator/raster-stack-pipe";
@@ -2567,10 +2568,7 @@ export default function mirrorLinkSession(
             }
           : null,
       finished: (foveaPath) =>
-        process.parentPort?.postMessage({
-          type: "recording:finished",
-          path: foveaPath,
-        }),
+        postToMain({ type: "recording:finished", path: foveaPath }),
       telemetry: (patch) => s.telemetry(patch),
     });
 

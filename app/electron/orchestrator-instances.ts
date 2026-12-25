@@ -18,6 +18,8 @@ import {
   shouldRunJanitor,
   type OrchestratorDownReport,
 } from "./orchestrator-exit.js";
+import type { ExitFacts } from "./instance-exits.js";
+import type { MainToInstance } from "@lib/orchestrator/instance-messages";
 
 /** Lifecycle phase. `live` = running (a hardware instance may still be waiting
  *  on hardware-clear); `draining` = shutdown requested, bounded wait for the
@@ -29,7 +31,7 @@ export type InstancePhase = "live" | "draining" | "dead";
 export interface InstanceProc {
   /** `transfer` carries a MessagePort on the connect handshake; the registry
    *  itself never uses it (control messages only). */
-  postMessage(message: unknown, transfer?: unknown[]): void;
+  postMessage(message: MainToInstance, transfer?: unknown[]): void;
   readonly pid?: number | undefined;
 }
 
@@ -67,6 +69,8 @@ export interface InstanceRegistryDeps {
    *  disarms MEMS + stops cameras). Resolves true only when it confirmed the
    *  hardware disarmed. */
   runJanitor(inst: InstanceView, reason: string): Promise<boolean>;
+  /** The process is gone: how it ended, for the exit history. */
+  recordExit?(inst: InstanceView, facts: ExitFacts): void;
   /** Push a typed down report to the instance's owned windows (crash surface —
    *  scoped to the instance's windows). */
   notifyDown(inst: InstanceView, report: OrchestratorDownReport): void;
@@ -111,6 +115,8 @@ interface InstanceRec {
   /** ...and confirmed the hardware disarmed. */
   janitorOk: boolean;
   finalizing: boolean;
+  /** Main's deadline ended the process before an ack. */
+  reaped: boolean;
   /** Latest time by which this instance is expected to be released. */
   releaseBy: number;
   serialPath: string | null;
@@ -293,6 +299,7 @@ export class OrchestratorInstances {
       janitorDone: false,
       janitorOk: false,
       finalizing: false,
+      reaped: false,
       releaseBy: this.now(),
       serialPath: null,
       windows: new Set(),
@@ -392,7 +399,9 @@ export class OrchestratorInstances {
     rec.releaseBy = this.now() + ms + KILL_GRACE_MS + JANITOR_TIMEOUT_MS;
     rec.drainTimer = this.schedule(() => {
       rec.drainTimer = null;
-      if (rec.phase === "draining") this.reap(rec);
+      if (rec.phase !== "draining") return;
+      rec.reaped = true;
+      this.reap(rec);
     }, ms);
   }
 
@@ -450,6 +459,7 @@ export class OrchestratorInstances {
       expected: rec.expected,
       code,
     });
+    this.deps.recordExit?.(view(rec), { acked: rec.quiesced, reaped: rec.reaped, code });
     this.deps.notifyDown(view(rec), report);
     if (shouldRunJanitor(report)) {
       rec.releaseBy = this.now() + JANITOR_TIMEOUT_MS;

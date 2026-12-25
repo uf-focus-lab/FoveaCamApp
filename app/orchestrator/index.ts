@@ -21,7 +21,6 @@ import { Hub, setFrameTransportFactory, type ServerSession } from "./runtime.js"
 import { AgentRuntime } from "./agent-runtime.js";
 import { respondAgentRequest } from "./agent-transport.js";
 import { attachConnector } from "./connector-link.js";
-import type { AgentOperation } from "../lib/agent/types.js";
 import {
   armHardwareGate,
   hardwareCleared,
@@ -38,6 +37,9 @@ import { onReport, onSpan, span } from "./diagnostics.js";
 import { systemSession } from "./sessions/system.js";
 import { controllerSession, quiesceController } from "./sessions/controller.js";
 import { motionNode } from "./motion-node.js";
+import { createTeardown } from "./teardown.js";
+import { postToMain } from "./main-link.js";
+import type { MainToInstance } from "../lib/orchestrator/instance-messages.js";
 import liveViewSession from "@modules/single-capture/session";
 import manageCamerasSession from "@modules/manage-cameras/session";
 import manualControlSession from "@modules/manual-control/session";
@@ -121,10 +123,10 @@ registerNodeReports(
 );
 
 // --- live camera view: frame-path validation slice -----------------------
-const liveview = hub.add(liveViewSession());
+hub.add(liveViewSession());
 
 // --- manage-cameras: per-camera config + preview -------------------------
-const manageCameras = hub.add(manageCamerasSession());
+hub.add(manageCamerasSession());
 
 // --- controller: serial MEMS mirror device (dormant until `connect`) ------
 // Create the long-lived motion node up front: it registers the `controller`
@@ -176,7 +178,7 @@ const compositeSeam: import("./composite-pipe.js").CompositePipeSeam = {
 
 // --- manual-control: manual steering + capture + recording ----------------
 // Center-tile native views (spec §views) share the disparity-scope seams.
-const manualControl = hub.add(
+hub.add(
   manualControlSession(
     asBroker(Pipe),
     undistortSeam,
@@ -212,7 +214,7 @@ const mirrorLink = mirrorLinkSession(
 );
 hub.add(mirrorLink);
 
-const multiFovea = hub.add(
+hub.add(
   multiFoveaSession(
     asBroker(Pipe),
     undistortSeam,
@@ -220,12 +222,12 @@ const multiFovea = hub.add(
       rawPipes,
       compress: compressSeam,
       finished: (foveaPath) =>
-        process.parentPort?.postMessage({ type: "recording:finished", path: foveaPath }),
+        postToMain({ type: "recording:finished", path: foveaPath }),
     },
   ),
 );
 
-const disparityScope = hub.add(
+hub.add(
   disparityScopeSession(
     asBroker(Pipe),
     undistortSeam,
@@ -246,28 +248,28 @@ const disparityScope = hub.add(
 // triple; mirrors what manual-control/calibrate-extrinsic receive: the pipe
 // broker, the undistort seam (L/R homography + C intrinsic pipes), the shared
 // raw-pipe registry (capture + recording), and the zlib compress seam.
-const splitTracking = hub.add(
+hub.add(
   splitTrackingSession(asBroker(Pipe), undistortSeam, rawPipes, compressSeam),
 );
 
 // --- calibrate-intrinsic: per-camera checkerboard/marker calibration -------
-const calibrateIntrinsic = hub.add(
+hub.add(
   calibrateIntrinsicSession(asBroker(Pipe), rawPipes, compressSeam),
 );
 
 // --- calibrate-dynamics: live pulsed-LED mirror calibration --------------
-const calibrateDynamics = hub.add(calibrateDynamicsSession(asBroker(Pipe), rawPipes));
+hub.add(calibrateDynamicsSession(asBroker(Pipe), rawPipes));
 
 // --- calibrate-drift: per-fovea drift measurement -------------------------
-const calibrateDrift = hub.add(calibrateDriftSession(asBroker(Pipe), rawPipes, compressSeam));
+hub.add(calibrateDriftSession(asBroker(Pipe), rawPipes, compressSeam));
 
 // --- calibrate-distortion: projector-alignment/homography check -----------
-const calibrateDistortion = hub.add(
+hub.add(
   calibrateDistortionSession(asBroker(Pipe), rawPipes, undistortSeam, Aravis.pushHomography, compressSeam),
 );
 
 // --- calibrate-extrinsic: extrinsic calibration wizard --------------------
-const calibrateExtrinsic = hub.add(
+hub.add(
   calibrateExtrinsicSession(asBroker(Pipe), rawPipes, compressSeam),
 );
 
@@ -275,27 +277,10 @@ const calibrateExtrinsic = hub.add(
 // worker.ts via preload-viewer) and never touches this process — playback
 // survives orchestrator restarts by construction.
 
-// Camera-owning sessions — the force-idle set shared by `system.releaseCameras`
-// and the multi-window drain path below.
-const cameraOwning: ServerSession<any>[] = [
-  liveview,
-  manageCameras,
-  manualControl,
-  mirrorLink,
-  multiFovea,
-  disparityScope,
-  splitTracking,
-  calibrateIntrinsic,
-  calibrateDrift,
-  calibrateDynamics,
-  calibrateDistortion,
-  calibrateExtrinsic,
-];
-
 // --- system: process-wide concerns + camera handoff for non-migrated modules
 const system = hub.add(
   systemSession(
-    () => cameraOwning,
+    () => hub.hardwareSessions(),
     () => hub.frameStatsSnapshot(),
     // The live node graph rides perfSnapshot — pipes from the native
     // enumerator (exact bytesTotal for MB/s), stats from the same probed
@@ -342,12 +327,13 @@ if (Number.isFinite(forkTs)) span("boot.sessionsRegistered", Date.now() - forkTs
 // `releaseAll()` backstop any handle outside session control (same order as
 // `system.releaseCameras`).
 async function drainForWindowSwitch(): Promise<{ ok: boolean; reason?: string }> {
-  for (const s of cameraOwning) {
+  const sessions = hub.hardwareSessions();
+  for (const s of sessions) {
     const reason = s.busyReason();
     if (reason) return { ok: false, reason: `${s.name}: ${reason}` };
   }
-  for (const s of cameraOwning) s.releaseResources();
-  await Promise.all(cameraOwning.map((s) => s.drained()));
+  for (const s of sessions) s.releaseResources();
+  await Promise.all(sessions.map((s) => s.drained()));
   await releaseAll();
   return { ok: true };
 }
@@ -359,93 +345,17 @@ async function drainForWindowSwitch(): Promise<{ ok: boolean; reason?: string }>
 // errors. The crash half (SIGABRT/SIGSEGV, where nothing here runs) is main's
 // janitor process — it fires whenever we exit without posting `quiesced`.
 
-/** A recording may take this long to finalize once the mirrors are safe. */
-const FINALIZE_DRAIN_MS = 30_000;
-const DRAIN_MS = 1_500;
-const RELEASE_MS = 1_000;
-
-/** Disarm the mirrors first, then drain camera-owning sessions, then release
- *  every camera. Once the mirrors are safe a session still finalizing a
- *  recording is reported to main, which then extends only its reap deadline. */
-async function drainAndQuiesce(): Promise<{ disarmed: boolean; released: boolean }> {
-  const disarmed = await quiesceController().catch((e) => {
-    console.error("[shutdown] MEMS disable failed:", e);
-    return false;
-  });
-  const finalizing = cameraOwning.some((s) => s.busyReason() !== null);
-  if (disarmed && finalizing) {
-    try {
-      process.parentPort.postMessage({ type: "finalizing" });
-    } catch {
-      /* parent may already be gone */
-    }
-  }
-  try {
-    for (const s of cameraOwning) s.releaseResources();
-    await Promise.race([
-      Promise.all(cameraOwning.map((s) => s.drained())).then(mirrorLink.closeCheckerCollections),
-      new Promise((r) => setTimeout(r, disarmed && finalizing ? FINALIZE_DRAIN_MS : DRAIN_MS)),
-    ]);
-  } catch {
-    /* drain is best-effort on the way out */
-  }
-  return { disarmed, released: await releaseCameras() };
-}
-
-/** True once every camera is closed; an instance never granted hardware-clear
- *  opened none. */
-async function releaseCameras(): Promise<boolean> {
-  if (!hardwareCleared()) return true;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      closeRegistry().then(() => true),
-      new Promise<boolean>((r) => { timer = setTimeout(() => r(false), RELEASE_MS); }),
-    ]);
-  } catch (e) {
-    console.error("[shutdown] camera release failed:", e);
-    return false;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-let quiescing = false;
-/** GRACEFUL shutdown (main's `shutdown` message): disarm, drain, release, then
- *  post the clean-exit ACK and WAIT — main reaps us (kill) once it records the
- *  ack. Anything short of a confirmed disarm and camera release posts no ack
- *  and exits, so main runs the janitor. */
-function quiesceAndAck(): void {
-  if (quiescing) return;
-  quiescing = true;
-  void (async () => {
-    const { disarmed, released } = await drainAndQuiesce();
-    if (!disarmed || !released) return exit();
-    try {
-      process.parentPort.postMessage({ type: "quiesced" });
-    } catch {
-      /* parent may already be gone */
-    }
-    // No process.exit here — main's kill() (→ SIGTERM below) reaps us after it
-    // has the ack.
-  })();
-}
-
-/** COLD / CRASH exit: disarm hardware, then die. Posts NO ack, so main treats
- *  the exit as crash/killed and its janitor backstops. Used by uncaught JS
- *  errors and a cold SIGTERM (killed without a prior `shutdown`). */
-function quiesceAndExit(): void {
-  if (quiescing) return;
-  quiescing = true;
-  void drainAndQuiesce().finally(exit);
-}
-
-/** An un-acked exit. `process.exit` can hang on a wedged native writer and
- *  nothing in main bounds a live instance, so the process kills itself; main's
- *  janitor then sweeps the mirrors and cameras. */
-function exit(): void {
-  process.kill(process.pid, "SIGKILL");
-}
+const teardown = createTeardown({
+  disarm: () => quiesceController(),
+  sessions: () => hub.hardwareSessions(),
+  afterDrain: () => mirrorLink.closeCheckerCollections(),
+  camerasGranted: hardwareCleared,
+  closeCameras: closeRegistry,
+  post: postToMain,
+  // `process.exit` can hang on a wedged native writer and nothing in main bounds
+  // a live instance; main's janitor sweeps the mirrors and cameras after it.
+  die: () => process.kill(process.pid, "SIGKILL"),
+});
 
 // No headless park: with no app window there is no hardware instance at all —
 // the process is disposed on the last owned window's close, so there is nothing
@@ -457,7 +367,7 @@ function exit(): void {
 // never reach these handlers).
 process.on("uncaughtException", (err) => {
   console.error("[orchestrator] uncaughtException:", err);
-  quiesceAndExit();
+  void teardown.run("uncaught");
 });
 // A rejection is NOT a crash: teardown paths (worker termination, dropped
 // pipes on app exit) reject benignly. Exiting here would turn every sub-app
@@ -471,54 +381,45 @@ process.on("unhandledRejection", (reason) => {
 // --- accept renderer connections brokered by the main process ------------
 let firstPort = true;
 const agentRuntime = new AgentRuntime(hub);
-const receiveConnector = attachConnector(hub, (message) => process.parentPort.postMessage(message));
+const receiveConnector = attachConnector(hub, postToMain);
 process.parentPort.on("message", (e) => {
-  if (receiveConnector(e.data)) return;
-  if (e.data?.type === "agent:request") {
-    const { id, operation } = e.data as { id: number; operation: AgentOperation };
-    void respondAgentRequest(
-      operation => agentRuntime.request(operation),
-      message => process.parentPort.postMessage(message),
-      id, operation,
-    );
-    return;
-  }
-  const data = e.data as
-    | { type?: string; id?: number; windowId?: string | null }
-    | null;
-  if (data?.type === "shutdown") {
-    quiesceAndAck();
-    return;
-  }
-  // Disposable-orchestrator gate: main confirmed the previous
-  // hardware instance released the devices — open the acquisition gate. Deferred
-  // camera-owning activations + controller.connect proceed from here.
-  if (data?.type === "hardware-clear") {
-    signalHardwareClear();
-    return;
-  }
-  if (data?.type === "window:drain") {
-    const id = data.id ?? 0;
-    void drainForWindowSwitch()
-      .catch((err) => ({ ok: false, reason: String(err) }))
-      .then((result) =>
-        process.parentPort.postMessage({ type: "window:drain-result", id, ...result }),
+  const message = e.data as MainToInstance;
+  switch (message.type) {
+    case "connector":
+      return void receiveConnector(message);
+    case "agent:request":
+      return void respondAgentRequest(
+        operation => agentRuntime.request(operation), postToMain, message.id, message.operation,
       );
-    return;
+    case "shutdown":
+      return void teardown.run("requested");
+    // The previous hardware instance released the devices: deferred camera
+    // activations and controller.connect proceed.
+    case "hardware-clear":
+      return signalHardwareClear();
+    case "window:drain":
+      return void drainForWindowSwitch()
+        .catch((err) => ({ ok: false, reason: String(err) }))
+        .then((result) => postToMain({ type: "window:drain-result", id: message.id, ...result }));
+    // The authoritative teardown signal for per-window state
+    // (`win/<windowId>/...` composition).
+    case "window:closed":
+      return hub.windowClosed(message.windowId);
+    case "channel:connect":
+      if (firstPort && e.ports.length > 0) {
+        firstPort = false;
+        if (Number.isFinite(forkTs)) span("boot.firstPortAttached", Date.now() - forkTs);
+      }
+      // The window's stable id keys the sessions' per-window behaviour.
+      for (const port of e.ports) hub.attach(port, { windowId: message.windowId });
+      return;
+    // store-hub.ts listens for these itself.
+    case "store:res":
+    case "store:changed":
+      return;
+    default:
+      message satisfies never;
   }
-  // main reports a BrowserWindow destroyed — the authoritative teardown
-  // signal for per-window state (`win/<windowId>/...` composition).
-  if (data?.type === "window:closed") {
-    if (typeof data.windowId === "string") hub.windowClosed(data.windowId);
-    return;
-  }
-  if (firstPort && e.ports.length > 0) {
-    firstPort = false;
-    if (Number.isFinite(forkTs)) span("boot.firstPortAttached", Date.now() - forkTs);
-  }
-  // The connect handoff carries the sender window's stable id — the Hub
-  // tags each channel so sessions can key per-window behavior on it.
-  for (const port of e.ports) hub.attach(port, { windowId: data?.windowId });
 });
 
 // Orderly shutdown: release session resources (cameras, serial, intervals) then
@@ -538,11 +439,12 @@ process.on("SIGTERM", () => {
   // just exit cleanly. A COLD SIGTERM (killed without a prior `shutdown`)
   // disarms first; main's janitor still backstops a wedge. Either way the
   // ack-based decision main already made stands (code is ignored there).
-  if (quiescing) {
+  if (teardown.running) {
+    teardown.reaped();
     shutdown();
     process.exit(0);
   } else {
-    quiesceAndExit();
+    void teardown.run("terminated");
   }
 });
 process.on("exit", shutdown);

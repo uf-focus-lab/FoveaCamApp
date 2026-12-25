@@ -175,9 +175,37 @@ Quit path (`app/electron/shutdown.ts`, shared by quit and dev restart):
    "Hardware not disarmed" and exit with the state file in place, so the watchdog
    quiesces.
 
-Open risk until the wave 2 firmware adds the MCU host timeout: a live orchestrator
-that hangs (native or JS) while its window stays open is not detected. The mirrors
-stay as they were until the window closes; then the reap and the janitor apply.
+Below the three nets, the controller disarms itself when no acknowledged request
+arrives for 3 s ([lease](../controller/serial-protocol.md#lease-and-disarm)). The device keeps the
+lease alive from the orchestrator's JS loop, so an orchestrator whose loop hangs loses
+the mirrors within that time even while its window stays open. The hang itself is not
+reported, and its cameras stay open until the window closes; then the reap and the
+janitor apply.
+
+### Teardown log and exit history {#exit-history}
+
+Sources: `app/orchestrator/teardown.ts` (steps, in the instance),
+`app/electron/instance-exits.ts` (history, in MAIN).
+
+The instance logs one line per teardown step (`mirrors`, `sessions`, `cameras`) with its
+outcome and duration, naming the sessions a timed-out drain still waited for, then one
+line for the end: acked, not acked with the steps responsible, or a cold exit, which
+never acks by design. The same events go to MAIN, which logs one line for every exit and
+adds it to `crash-logs/instance-exits.json` in the data directory: counts since the file
+began and the last 50 exits.
+
+| Outcome | Meaning |
+| --- | --- |
+| `acked` | Mirrors disarmed and cameras closed. A session drain that timed out does not prevent this |
+| `mirrors-not-disarmed` | The controller did not acknowledge the disable |
+| `cameras-not-released` | A camera did not close in time |
+| `reap-deadline` | MAIN's deadline ended a teardown that was still running |
+| `cold-exit` | The instance ended itself after an uncaught error or a SIGTERM |
+| `died-in-teardown` | The process ended during a step |
+| `died` | The process ended with no teardown |
+
+Read it in the profiler's System tab, or with `return api.instanceExits()` through
+[`/agent/v1/execute/main`](../orchestration/agent-api.md).
 
 ## Crash diagnostics {#crash-diagnostics}
 

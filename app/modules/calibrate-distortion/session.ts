@@ -9,6 +9,7 @@
 // motion-node follow per center detection). Per-fovea projection: main
 // computes a homography per detection and feeds the native projection pipes.
 
+import { postToMain } from "@orchestrator/main-link";
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
@@ -85,7 +86,7 @@ export default function calibrateDistortionSession(
             }
           : null,
       finished: (foveaPath) =>
-        process.parentPort?.postMessage({ type: "recording:finished", path: foveaPath }),
+        postToMain({ type: "recording:finished", path: foveaPath }),
       telemetry: (patch) => s.telemetry(patch),
     });
 

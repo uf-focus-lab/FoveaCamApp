@@ -19,6 +19,7 @@ import { DEFAULT_CONNECTOR_CONFIG, type ConnectorConfig } from "../lib/connector
 import { validateConnectorConfig } from "../lib/connector/validation";
 import { AgentError, type AgentEnableOptions } from "../lib/agent/types";
 import { APPS, allEntries, appById } from "@lib/windows";
+import type { InstanceExits } from "@lib/orchestrator/instance-exits";
 import { wireDecode, wireEncode } from "@lib/store-codec";
 import { AgentInstanceRequests, AgentMainExecution, agentCliStartup, isTrustedAgentURL } from "./agent-integration";
 import { AGENT_NAME, USER_NAME } from "./connector-hub";
@@ -36,6 +37,7 @@ export interface ServiceDeps {
   storeMain: StoreMain;
   registry(): OrchestratorInstances;
   manager(): WindowManager;
+  instanceExits(): InstanceExits;
   webContentsByWindowId: ReadonlyMap<string, WebContents>;
 }
 
@@ -58,7 +60,7 @@ export function createServices(deps: ServiceDeps) {
   const instances = () => deps.registry().live().map(i => ({ id: i.id, appId: i.sessionName, phase: i.phase }));
   const agentRequests = new AgentInstanceRequests(id => deps.registry().get(id));
   const agentMainExecution = new AgentMainExecution(() => ({
-    app, manager: deps.manager(), instances,
+    app, manager: deps.manager(), instances, instanceExits: deps.instanceExits,
     request: (id: string, operation: Parameters<typeof agentRequests.request>[1]) => agentRequests.request(id, operation),
     invoke: (command: string, args?: unknown) => utilityServer.connector.dispatcher.invoke(AGENT_NAME, command, args),
   }));

@@ -2,6 +2,7 @@
 // plus recording over its raw streams. Teardown order lives here once.
 // spec: docs/spec/orchestration/orchestrator-runtime.md#resource-session
 
+import { postToMain } from "./main-link.js";
 import type { ServerSession } from "@orchestrator/runtime";
 import type { ResourceScope } from "@orchestrator/resource-session";
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
@@ -130,7 +131,7 @@ export function captureAndRecord<C extends Contract>(
         ? { "left-fovea": triple.leases.L.camera, center: triple.leases.C.camera, "right-fovea": triple.leases.R.camera }
         : null,
     finished: (foveaPath) =>
-      process.parentPort?.postMessage({ type: "recording:finished", path: foveaPath }),
+      postToMain({ type: "recording:finished", path: foveaPath }),
     telemetry,
   });
 

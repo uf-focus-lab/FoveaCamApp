@@ -13,6 +13,7 @@
 import { MessageChannelMain, utilityProcess, type WebContents } from "electron";
 import { mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import type { InstanceToMain, MainToInstance } from "@lib/orchestrator/instance-messages";
 import type { ProbeCamera } from "@lib/orchestrator/probe";
 import { isStoreClientMessage } from "@lib/store-client";
 import type { AgentInstanceRequests } from "./agent-integration";
@@ -21,6 +22,7 @@ import { enrichDownReport } from "./crash-report";
 import type { createHardwareSafety } from "./hardware-safety";
 import { createInstanceCaptureSpool } from "./instance-capture-spool";
 import { broadcast, onFrom, pushTo } from "./ipc";
+import { InstanceExitHistory } from "./instance-exits";
 import { LogRing, type TeeFn } from "./log-ring";
 import type { OrchestratorDownReport } from "./orchestrator-exit";
 import { OrchestratorInstances, type InstanceProc, type InstanceView } from "./orchestrator-instances";
@@ -53,6 +55,7 @@ export function createInstances(deps: InstanceDeps) {
   // The orchestrator's stdout/stderr tail and fork time, for crash diagnostics.
   const instanceLogs = new Map<string, { ring: LogRing; spawnTs: number }>();
   const instanceProcs = new Map<string, Electron.UtilityProcess>();
+  const exits = new InstanceExitHistory(path.join(deps.crashLogsDir, "instance-exits.json"));
 
   /** The newest minidump at or after the fork; instances share the folder, so
    *  "newer than this fork" is the best attribution. */
@@ -124,30 +127,38 @@ export function createInstances(deps: InstanceDeps) {
     proc.stdout?.on("data", (c: Buffer) => ring.push(c, teeOut));
     proc.stderr?.on("data", (c: Buffer) => ring.push(c, teeErr));
     proc.on("spawn", () => hardware.writeWatchdogState());
-    const store = storeMain.attachProcess((m) => proc.postMessage(m));
-    const connector = deps.connector.attachApp(message => proc.postMessage(message));
-    proc.on("message", (data: unknown) => {
-      if (agentRequests.receive(id, data)) return;
-      if (connector.receive(data)) return;
-      if (isStoreClientMessage(data)) return store.handleMessage(data);
-      const msg = data as { type?: string; id?: number; ok?: boolean; reason?: string; path?: string };
-      switch (msg?.type) {
+    const send = (message: MainToInstance, transfer?: unknown[]) =>
+      proc.postMessage(message, transfer as Electron.MessagePortMain[] | undefined);
+    const store = storeMain.attachProcess((m) => send(m));
+    const connector = deps.connector.attachApp(message => send(message));
+    proc.on("message", (message: InstanceToMain) => {
+      switch (message.type) {
         case "quiesced":
           return registry.onAck(id);
         case "finalizing":
           return registry.onFinalizing(id);
+        case "teardown":
+          return exits.report(id, message.event);
         case "controller:port":
-          registry.setSerialPath(id, typeof msg.path === "string" ? msg.path : null);
+          registry.setSerialPath(id, message.path);
           return hardware.writeWatchdogState();
         case "recording:finished":
-          if (typeof msg.path === "string" && msg.path) deps.openViewer(msg.path);
-          return;
+          return deps.openViewer(message.path);
         case "window:drain-result": {
-          if (msg.id === undefined) return;
           const map = instanceDrains.get(id);
-          map?.get(msg.id)?.(msg.ok ? { status: "ok" } : { status: "refused", reason: msg.reason });
-          map?.delete(msg.id);
+          map?.get(message.id)?.(message.ok ? { status: "ok" } : { status: "refused", reason: message.reason });
+          map?.delete(message.id);
+          return;
         }
+        case "agent:result":
+          return agentRequests.receive(id, message);
+        case "connector":
+          return void connector.receive(message);
+        case "store:req":
+        case "store:subscribe":
+          return store.handleMessage(message);
+        default:
+          message satisfies never;
       }
     });
     spool.watchExit(proc, (code) => {
@@ -168,8 +179,7 @@ export function createInstances(deps: InstanceDeps) {
     });
     instanceProcs.set(id, proc);
     return {
-      postMessage: (message: unknown, transfer?: unknown[]) =>
-        proc.postMessage(message, transfer as Electron.MessagePortMain[] | undefined),
+      postMessage: send,
       get pid() {
         return proc.pid;
       },
@@ -223,7 +233,11 @@ export function createInstances(deps: InstanceDeps) {
   const registry: OrchestratorInstances = new OrchestratorInstances({
     fork: forkInstance,
     sendHardwareClear: (inst) => inst.proc.postMessage({ type: "hardware-clear" }),
-    sendShutdown: (inst) => inst.proc.postMessage({ type: "shutdown" }),
+    sendShutdown: (inst) => {
+      exits.requested(inst.id);
+      inst.proc.postMessage({ type: "shutdown" });
+    },
+    recordExit: (inst, facts) => exits.ended(inst.id, inst.sessionName, facts),
     kill: (inst) => instanceProcs.get(inst.id)?.kill(),
     forceKill: (inst) => forceKillInstance(inst.id),
     // The deduped janitor disarms all hardware in a fresh process, whichever instance died.
@@ -301,5 +315,5 @@ export function createInstances(deps: InstanceDeps) {
     event.sender.postMessage("orchestrator:port", null, [port2]);
   });
 
-  return { registry, drainSessions, spawnProbe, killProbe, probedCameras: () => probedCameras };
+  return { registry, exits: () => exits.snapshot(), drainSessions, spawnProbe, killProbe, probedCameras: () => probedCameras };
 }

@@ -12,6 +12,7 @@ import type { SaveRunCommit, SaveRunState } from "@lib/save-run";
 import type { ConnectorConfig, ConnectorState, Operation } from "../lib/connector/types";
 import type { AgentStatus, AgentEnableOptions } from "../lib/agent/types";
 import type { OrchestratorDownReport } from "@lib/orchestrator/client";
+import type { InstanceExits } from "@lib/orchestrator/instance-exits";
 import type { ProbeCamera } from "@lib/orchestrator/probe";
 import type { TeleCanvasMode, TeleCanvasStatus, TeleCanvasTarget } from "@lib/telecanvas";
 import type { AvailableUpdate } from "@lib/update-check";
@@ -61,6 +62,8 @@ export const bridgeInvokes = {
   revealPerfSnapshot: "perf-snapshot:reveal",
   revealRecording: "viewer:reveal",
   revealCrashFile: "crash:reveal",
+  /** How app instances ended, across launches. */
+  getInstanceExits: "instance-exits:get",
   /** Save dialog for an export; the chosen path, or null when cancelled. */
   showExportSaveDialog: "export:save-dialog",
   /** The probe's current list, null before its first. Subscribe to `onProbeCameras` before awaiting this seed. */
@@ -178,6 +181,7 @@ export interface InvokeChannels {
   "perf-snapshot:reveal": { args: [file: string]; ret: void };
   "viewer:reveal": { args: [file: string]; ret: void };
   "crash:reveal": { args: [file: string]; ret: void };
+  "instance-exits:get": { args: []; ret: InstanceExits };
   "telecanvas:get-status": { args: []; ret: TeleCanvasStatus };
   "telecanvas:get-target": { args: []; ret: TeleCanvasTarget };
   "export:save-dialog": { args: [defaultName: string, ext: string]; ret: string | null };

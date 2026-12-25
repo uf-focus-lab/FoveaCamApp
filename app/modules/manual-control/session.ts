@@ -9,6 +9,7 @@
 // the slew. A thin coordinator over the shared display worker. Behavior spec:
 // docs/spec/application/manual-control.md.
 
+import { postToMain } from "@orchestrator/main-link";
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
@@ -344,7 +345,7 @@ export default function manualControlSession(
       },
       // Notify main so the viewer window auto-opens the finished `.fovea`.
       finished: (foveaPath) =>
-        process.parentPort?.postMessage({ type: "recording:finished", path: foveaPath }),
+        postToMain({ type: "recording:finished", path: foveaPath }),
       telemetry: (patch) => s.telemetry(patch),
     });
 

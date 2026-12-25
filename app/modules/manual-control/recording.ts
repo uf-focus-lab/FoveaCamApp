@@ -37,7 +37,7 @@ export interface RecordingDeps {
    *  runs); the node releases it on stop. Injected from the session (broker). */
   connect: RecorderConnect;
   /** Notify main a recording finished so the viewer auto-opens it. Injected
-   *  (production: `process.parentPort` post). */
+   *  (production: `postToMain`). */
   finished(foveaPath: string): void;
   telemetry(patch: {
     recording_active?: boolean;

@@ -8,6 +8,7 @@
 // the currently-selected camera for live checker/marker detection. Behavior
 // spec: docs/spec/application/calibrate-intrinsic.md.
 
+import { postToMain } from "@orchestrator/main-link";
 import { defineSession, type ServerSession } from "@orchestrator/runtime";
 import { cameraConfigPath, listCameraInfo } from "@orchestrator/camera";
 import { acquire, retryUntil, type CameraLease } from "@orchestrator/registry";
@@ -161,7 +162,7 @@ export default function calibrateIntrinsicSession(
       compress,
       streams: () => (activeLease ? { camera: activeLease.camera } : null),
       finished: (foveaPath) =>
-        process.parentPort?.postMessage({ type: "recording:finished", path: foveaPath }),
+        postToMain({ type: "recording:finished", path: foveaPath }),
       telemetry: (patch) => s.telemetry(patch),
     });
 
