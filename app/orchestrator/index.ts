@@ -9,7 +9,7 @@
 // hands us one `MessagePortMain` per renderer connection. This file is the session
 // registration list plus the two cross-cutting sessions (`system`, `controller`).
 
-import { Shm, Pipe, Aravis, Graph, steadyNowNs, cleanup, installCrashHandler } from "core";
+import { Shm, Pipe, Graph, steadyNowNs, cleanup, installCrashHandler } from "core";
 import { onClockMetrics } from "core/Aravis";
 import { setHostClock } from "./time-align.js";
 import { wireClockMetrics } from "./clock-calibration.js";
@@ -150,7 +150,7 @@ hub.add(
 
 // --- calibrate-intrinsic: per-camera checkerboard/marker calibration -------
 hub.add(
-  calibrateIntrinsicSession(asBroker(Pipe), rawPipes, seams.compress),
+  calibrateIntrinsicSession(),
 );
 
 // --- calibrate-drift: per-fovea drift measurement -------------------------
@@ -160,13 +160,11 @@ hub.add(calibrateDriftSession());
 hub.add(calibrateDynamicsSession(asBroker(Pipe), rawPipes));
 
 // --- calibrate-distortion: projector-alignment/homography check -----------
-hub.add(
-  calibrateDistortionSession(asBroker(Pipe), rawPipes, seams.undistort, Aravis.pushHomography, seams.compress),
-);
+hub.add(calibrateDistortionSession());
 
 // --- calibrate-extrinsic: extrinsic calibration wizard --------------------
 hub.add(
-  calibrateExtrinsicSession(asBroker(Pipe), rawPipes, seams.compress),
+  calibrateExtrinsicSession(),
 );
 
 // --- calibrate-rig: the whole rig from one target on a display ------------

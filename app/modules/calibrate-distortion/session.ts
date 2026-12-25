@@ -9,37 +9,21 @@
 // motion-node follow per center detection). Per-fovea projection: main
 // computes a homography per detection and feeds the native projection pipes.
 
-import { postToMain } from "@orchestrator/main-link";
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
-import { acquireTriple, type CalibratedTriple } from "@orchestrator/calibration";
+import type { CalibratedTriple } from "@orchestrator/calibration";
 import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
-import { registerGraphWiring } from "@orchestrator/graph-topology";
+import { ownGraph } from "@orchestrator/graph";
+import { tripleNodes, undistortNode } from "@orchestrator/graph-nodes";
 import { modelledVolts } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
-import { guarded } from "@orchestrator/diagnostics";
+import { pushHomography } from "core/Aravis";
 import { findHomography } from "core/Vision";
 import { area, type Point2d } from "core/Geometry";
 import { type MarkerTracker } from "@orchestrator/marker-tracker";
-import { publishSerials, DisposerBag, releaseLeases } from "@orchestrator/session-resources";
 import { detectionViews, retarget } from "@orchestrator/marker-calibration";
-import {
-  advertiseHomographyUndistortPipe,
-  retireUndistortPipe,
-  type PushHomography,
-  type UndistortPipeSeam,
-} from "@orchestrator/undistort-pipe";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import type { PipeBroker } from "@orchestrator/pipe-session";
-import { createRawRecording } from "@orchestrator/raw-recording";
-import {
-  createCaptureHelper,
-  rawTripleShot,
-  type CaptureHelper,
-} from "@orchestrator/capture-helper";
-import { captureRecordBusy, captureRecordCommands } from "@orchestrator/triple-app";
-import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
-import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
+import { captureAndRecord, openTriple } from "@orchestrator/triple-app";
 import {
   bilinearInterpolate,
   CORNER_OBJ_POINTS,
@@ -53,41 +37,16 @@ import { calibrateDistortion, type ProjectionView } from "./contract";
 type Role = "L" | "C" | "R";
 const ORIGIN: Pos = { x: 0, y: 0 };
 
-export default function calibrateDistortionSession(
-  broker: PipeBroker,
-  rawPipes: RawPipeRegistry,
-  undistort: UndistortPipeSeam,
-  pushHomography: PushHomography,
-  compress?: CompressPipeSeam,
-): ServerSession<typeof calibrateDistortion> {
+export default function calibrateDistortionSession(): ServerSession<typeof calibrateDistortion> {
   return defineResourceSession("calibrate-distortion", calibrateDistortion, (s) => {
     let triple: CalibratedTriple | null = null;
-    // Capture: degraded raw-stack over the leased triple (no per-shot mirror pose → no wrap).
-    let captureHelper: CaptureHelper | null = null;
     let trackers: Record<Role, MarkerTracker> | null = null;
     let motion: MotionSession | null = null;
     let centerAngle: Point2d | null = null;
     const motionStatus = createLeaseStatus("calibrate-distortion", (motion_status) => s.telemetry({ motion_status }));
 
-    // Recording — the raw L/C/R sensor streams (advert-verbatim).
-    const recording = createRawRecording({
-      connectors: () => s.connectors,
-      id: "recorder/calibrate-distortion",
-      broker,
-      rawPipes,
-      compress,
-      streams: () =>
-        triple
-          ? {
-              "left-fovea": triple.leases.L.camera,
-              center: triple.leases.C.camera,
-              "right-fovea": triple.leases.R.camera,
-            }
-          : null,
-      finished: (foveaPath) =>
-        postToMain({ type: "recording:finished", path: foveaPath }),
-      telemetry: (patch) => s.telemetry(patch),
-    });
+    const files = captureAndRecord("calibrate-distortion", s,
+      "calibrate-distortion: raw stacks, no per-shot mirror pose (no wrap)");
 
     function publishDetections(): void {
       if (!trackers) return;
@@ -119,27 +78,19 @@ export default function calibrateDistortionSession(
       const monitor = s.progressMonitor([
         { id: "lease", label: "Leasing cameras" },
         { id: "trackers", label: "Starting trackers" },
-        { id: "projection", label: "Starting projection pipes" },
         { id: "controller", label: "Wiring controller" },
       ]);
       monitor.start("lease");
-      const t = await scope.use(() => acquireTriple(s, scope.signal), releaseLeases);
+      const t = await openTriple(scope, s);
       if (!t) return; // frozen at "Leasing cameras" (contention/fail)
       monitor.done("lease");
       triple = t;
-      // DISPLAY-ONLY: label the leased triple by role (L/C/R) in the profiler.
-      scope.defer(
-        registerGraphWiring({
-          roles: {
-            [t.leases.L.camera.serial]: "L",
-            [t.leases.C.camera.serial]: "C",
-            [t.leases.R.camera.serial]: "R",
-          },
-          nodes: [],
-          edges: [],
-        }),
-      );
-      scope.defer(async () => void (await recording.stop())); // finalize before leases release (LIFO)
+      const projectionPipes = { L: nodeId.undistort(t.leases.L.camera.serial), R: nodeId.undistort(t.leases.R.camera.serial) };
+      const { nodes, labels } = tripleNodes({ leases: t.leases });
+      for (const role of ["L", "R"] as const)
+        nodes[projectionPipes[role]] = undistortNode(t.leases[role].camera, { homography: true, ringCapacity: 2, transparentBorder: true });
+      ownGraph(scope, "calibrate-distortion").apply({ nodes, labels });
+      files.attach(scope, t);
       scope.defer(() => {
         triple = null;
       });
@@ -153,18 +104,6 @@ export default function calibrateDistortionSession(
         trackers = stopTriple(trackers);
       });
       monitor.done("trackers");
-
-      monitor.start("projection");
-      const projectionPipe = (role: "L" | "R"): string => {
-        const id = advertiseHomographyUndistortPipe(undistort, t.leases[role].camera, {
-          ringCapacity: 2,
-          transparentBorder: true,
-        });
-        scope.defer(() => retireUndistortPipe(undistort, id));
-        return id;
-      };
-      const projectionPipes = { L: projectionPipe("L"), R: projectionPipe("R") };
-      monitor.done("projection");
 
       let projection: Record<"L" | "R", ProjectionView> = { L: null, R: null };
       const projBusy = { L: false, R: false };
@@ -202,28 +141,25 @@ export default function calibrateDistortionSession(
       monitor.start("controller");
       // Detection subscriptions — each fovea recomputes+ships its projection on
       // its own detection; the center recomputes both (it moves `centerAngle`).
-      const taps = new DisposerBag();
-      scope.defer(() => taps.dispose());
-      taps.push(
+      scope.push(
         trackers.L.onDetection(() => {
           publishDetections();
           void computeProjection("L");
         }),
       );
-      taps.push(
+      scope.push(
         trackers.C.onDetection(() => {
           onCenterDetection();
           void computeProjection("L");
           void computeProjection("R");
         }),
       );
-      taps.push(
+      scope.push(
         trackers.R.onDetection(() => {
           publishDetections();
           void computeProjection("R");
         }),
       );
-      publishSerials(t.leases, taps, s);
       // Publish the triple's config path so the renderer opens the per-triple doc
       // for live marker spacing.
       s.setState("configPath", t.configPath);
@@ -236,41 +172,6 @@ export default function calibrateDistortionSession(
       });
       scope.defer(() => {
         motion = null;
-      });
-
-      // --- capture -----------------------------------------------------------
-      const capCenterId = nodeId.convert(t.leases.C.camera.serial);
-      captureHelper = createCaptureHelper({
-        connectors: () => s.connectors,
-        id: nodeId.win("calibrate-distortion", "capture"),
-        broker,
-        rawPipes,
-        graphInputs: {
-          left: `camera/${t.leases.L.camera.serial}/raw`,
-          right: `camera/${t.leases.R.camera.serial}/raw`,
-          center: capCenterId,
-        },
-        cameras: () =>
-          triple ? { left: triple.leases.L.camera, right: triple.leases.R.camera } : null,
-        snapshot: (reset, indexed) =>
-          triple
-            ? rawTripleShot({
-                reset,
-                indexed,
-                stackCount: 5,
-                note: "calibrate-distortion: raw stacks, no per-shot mirror pose (no wrap)",
-              })
-            : null,
-        recordingActive: () => recording.active,
-        telemetry: (patch) => s.telemetry(patch),
-      });
-      captureHelper.build();
-      // Drain an in-flight shot + stop the node while the center pipe + cameras
-      // are still live (before leases release).
-      scope.defer(async () => {
-        await captureHelper?.activeCapture;
-        await captureHelper?.stop();
-        captureHelper = null;
       });
 
       monitor.done("controller");
@@ -290,10 +191,10 @@ export default function calibrateDistortionSession(
           s.setState("targetId", { ...s.state.targetId, [role]: id });
           retarget(trackers, role, id);
         },
-        ...captureRecordCommands(() => captureHelper, recording),
+        ...files.commands,
       },
       busy() {
-        return captureRecordBusy(captureHelper, recording);
+        return files.busy();
       },
     };
   });

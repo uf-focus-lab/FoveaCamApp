@@ -8,7 +8,6 @@
 // review/regression-fit → PRV interactive test) building the per-fovea extrinsic
 // dataset. Behavior spec: docs/spec/application/calibrate-extrinsic.md.
 
-import { postToMain } from "@orchestrator/main-link";
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import { matchTriple, retryUntil, type CameraLease } from "@orchestrator/registry";
@@ -24,7 +23,7 @@ import { hostNowNs } from "@orchestrator/time-align";
 import { report } from "@orchestrator/diagnostics";
 import { startServo, type MarkerTracker, type Servo } from "@orchestrator/marker-tracker";
 import { applyPidOverride } from "@orchestrator/pid-node";
-import { publishSerials, DisposerBag, releaseLeases } from "@orchestrator/session-resources";
+import { publishSerials, releaseLeases } from "@orchestrator/session-resources";
 import {
   bindDetections,
   createTrackerTriple,
@@ -37,20 +36,12 @@ import { saveRecord } from "@orchestrator/record-store";
 import { activeController, type Controller } from "@orchestrator/controller";
 import { saveToController } from "@orchestrator/controller-calibration";
 import type { RigInputs } from "@lib/controller-calibration";
-import { registerGraphWiring } from "@orchestrator/graph-topology";
+import { ownGraph } from "@orchestrator/graph";
+import { detectService, tripleNodes } from "@orchestrator/graph-nodes";
 import { registerNativeProbe } from "@orchestrator/native-probes";
 import type { WorkloadSnapshot } from "@lib/orchestrator/stats";
-import type { PipeBroker } from "@orchestrator/pipe-session";
-import { createRawRecording } from "@orchestrator/raw-recording";
-import {
-  createCaptureHelper,
-  rawTripleShot,
-  type CaptureHelper,
-} from "@orchestrator/capture-helper";
-import { captureRecordBusy, captureRecordCommands } from "@orchestrator/triple-app";
+import { captureAndRecord } from "@orchestrator/triple-app";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
-import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
 import { getCameraKey } from "@lib/camera-config";
 import { extrinsicInner } from "@lib/calibration-records";
 import { type Undistort } from "core/Vision";
@@ -82,36 +73,13 @@ type TripleConfig = RigInputs & { drift_l?: Point2d; drift_r?: Point2d };
 const CONFIG_PATH = ["config"];
 type MarkerConfig = { cal_marker_size_mm?: number; cal_marker_ratio?: number };
 
-export default function calibrateExtrinsicSession(
-  broker: PipeBroker,
-  rawPipes: RawPipeRegistry,
-  compress?: CompressPipeSeam,
-): ServerSession<typeof calibrateExtrinsic> {
+export default function calibrateExtrinsicSession(): ServerSession<typeof calibrateExtrinsic> {
   return defineResourceSession("calibrate-extrinsic", calibrateExtrinsic, (s) => {
     let leases: Record<Role, CameraLease> | null = null;
-    // Capture: DEGRADED raw-stack (no undistort — this tool produces it; spec §capture).
-    let captureHelper: CaptureHelper | null = null;
     let undistort: Undistort | null = null;
 
-    // Recording — the raw L/C/R sensor streams (spec §capture).
-    const recording = createRawRecording({
-      connectors: () => s.connectors,
-      id: "recorder/calibrate-extrinsic",
-      broker,
-      rawPipes,
-      compress,
-      streams: () =>
-        leases
-          ? {
-              "left-fovea": leases.L.camera,
-              center: leases.C.camera,
-              "right-fovea": leases.R.camera,
-            }
-          : null,
-      finished: (foveaPath) =>
-        postToMain({ type: "recording:finished", path: foveaPath }),
-      telemetry: (patch) => s.telemetry(patch),
-    });
+    const files = captureAndRecord("calibrate-extrinsic", s,
+      "calibrate-extrinsic: no undistort (pre-calibration) — raw stacks, no wrap"); // spec §capture
     let trackers: Record<Role, MarkerTracker> | null = null;
     let servo: Servo | null = null;
     let motion: MotionLease | null = null;
@@ -379,53 +347,24 @@ export default function calibrateExtrinsicSession(
       }
       leases = matched;
       undistort = u;
-      // Teardown is LIFO: the LEASE release is registered FIRST so it runs
-      // LAST — the recording defer below it finalizes while the cameras are
-      // still leased.
+      // Runs last, after everything that reads the cameras.
       scope.defer(() => {
         releaseLeases(leases);
         leases = null;
         undistort = null;
       });
-      scope.defer(async () => void (await recording.stop()));
+      // The detectors meter under the ids of the rows drawn here.
+      ownGraph(scope, "calibrate-extrinsic").apply({
+        ...tripleNodes({ leases: matched }),
+        services: Object.assign({}, ...Object.values(matched).map(({ camera }) => detectService(camera))),
+      });
+      files.attach(scope, { leases: matched, undistort: null });
       monitor.done("intrinsic");
       monitor.start("records");
       records = await read<ExtrinsicRecord[]>(SCRATCH_PATH, []);
       if (scope.cancelled) return; // frozen at "Loading records" (scope cancel)
       s.telemetry({ records, saved: false });
       monitor.done("records");
-
-      // Profiler visibility: register the three detector threads' node rows +
-      // camera→detect edges + the leased triple's role labels. The trackers
-      // default their native meter name to `nodeId.detect(serial)` and expose
-      // `probe` (marker-tracker.ts), so the probe registration below keys the
-      // live thread stats onto exactly these node rows.
-      scope.defer(
-        registerGraphWiring({
-          roles: {
-            [matched.L.camera.serial]: "L",
-            [matched.C.camera.serial]: "C",
-            [matched.R.camera.serial]: "R",
-          },
-          nodes: (["L", "C", "R"] as const).map((role) => ({
-            id: nodeId.detect(matched[role].camera.serial),
-            kind: "detect",
-            owner: "win/calibrate-extrinsic",
-            output: { kind: "detect" } as const,
-            transport: "native" as const,
-          })),
-          edges: (["L", "C", "R"] as const).map((role) => ({
-            from: nodeId.camera(matched[role].camera.serial),
-            to: nodeId.detect(matched[role].camera.serial),
-            port: "frame",
-            type: {
-              kind: "frame",
-              pixelFormat: "Mono8",
-              dtype: "U8",
-            } as const,
-          })),
-        }),
-      );
 
       monitor.start("actuation");
       motion = motionNode().acquire("calibrate-extrinsic");
@@ -491,10 +430,9 @@ export default function calibrateExtrinsicSession(
           return out;
         }),
       );
-      const taps = new DisposerBag();
-      bindDetections(trackers, taps, publishDetections);
+      bindDetections(trackers, scope, publishDetections);
       // Raw L/C/R previews ride the native `camera:<serial>` pipe (usePipeFrame).
-      publishSerials(leases, taps, s);
+      publishSerials(leases, scope, s);
       // Publish the triple's config path so the renderer opens the per-triple doc
       // for live marker spacing.
       s.setState(
@@ -502,46 +440,12 @@ export default function calibrateExtrinsicSession(
         await tripleConfigPath(leases.L.camera, leases.C.camera, leases.R.camera),
       );
       scope.defer(() => s.setState("configPath", []));
-      scope.defer(() => taps.dispose());
       // Stops the servo before the trackers and the motion lease go.
       scope.defer(() => stopServo());
       scope.defer(() => sequence.stop("The app closed."));
       monitor.done("trackers");
 
       enterStep(s.state.step);
-
-      // --- capture (DEGRADED — no undistort) ---------------------------------
-      const capCenterId = nodeId.convert(leases.C.camera.serial);
-      captureHelper = createCaptureHelper({
-        connectors: () => s.connectors,
-        id: nodeId.win("calibrate-extrinsic", "capture"),
-        broker,
-        rawPipes,
-        graphInputs: {
-          left: `camera/${leases.L.camera.serial}/raw`,
-          right: `camera/${leases.R.camera.serial}/raw`,
-          center: capCenterId,
-        },
-        cameras: () =>
-          leases ? { left: leases.L.camera, right: leases.R.camera } : null,
-        snapshot: (reset, indexed) =>
-          leases
-            ? rawTripleShot({
-                reset,
-                indexed,
-                stackCount: 5,
-                note: "calibrate-extrinsic: no undistort (pre-calibration) — raw stacks, no wrap",
-              })
-            : null,
-        recordingActive: () => recording.active,
-        telemetry: (patch) => s.telemetry(patch),
-      });
-      captureHelper.build();
-      scope.defer(async () => {
-        await captureHelper?.activeCapture;
-        await captureHelper?.stop();
-        captureHelper = null;
-      });
 
       s.telemetry({ ready: true });
 
@@ -688,7 +592,7 @@ export default function calibrateExtrinsicSession(
           }
           if (fit === saving) s.telemetry({ saved: true });
         },
-        ...captureRecordCommands(() => captureHelper, recording),
+        ...files.commands,
       },
       watch: {
         step(step) {
@@ -710,7 +614,7 @@ export default function calibrateExtrinsicSession(
       },
       busy() {
         if (sequence.active) return "calibration sequence in progress";
-        return captureRecordBusy(captureHelper, recording);
+        return files.busy();
       },
     };
   });

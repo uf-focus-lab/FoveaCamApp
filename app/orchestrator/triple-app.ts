@@ -81,6 +81,8 @@ export function captureRecordBusy(helper: CaptureHelper | null, recording: Recor
   return null;
 }
 
+type Leased = Pick<CalibratedTriple, "leases" | "undistort">;
+
 /** Raw-stack capture and raw L/C/R recording for one app. Create it with the
  *  session, spread `commands` into the session's commands, and `attach` it right
  *  after `openTriple` so both stop before the leases are released. */
@@ -89,11 +91,11 @@ export function captureAndRecord<C extends Contract>(
   s: ServerSession<C>,
   note: string,
   /** The center picture a capture keeps; the converted one by default. */
-  center = ({ leases }: CalibratedTriple): string => nodeId.convert(leases.C.camera.serial),
+  center = ({ leases }: Leased): string => nodeId.convert(leases.C.camera.serial),
 ) {
   const telemetry = (patch: Record<string, unknown>) =>
     (s as unknown as { telemetry(patch: Record<string, unknown>): void }).telemetry(patch);
-  let triple: CalibratedTriple | null = null;
+  let triple: Leased | null = null;
   let capture: CaptureHelper | null = null;
 
   const recording = createRawRecording({
@@ -108,7 +110,7 @@ export function captureAndRecord<C extends Contract>(
     telemetry,
   });
 
-  function attach(scope: ResourceScope, leased: CalibratedTriple): void {
+  function attach(scope: ResourceScope, leased: Leased): void {
     triple = leased;
     scope.defer(async () => {
       await recording.stop();

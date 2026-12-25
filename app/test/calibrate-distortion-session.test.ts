@@ -9,16 +9,18 @@ import { setActiveController } from "@orchestrator/controller";
 import { makeFakeDevice, makeFakeMotion, settle, type FakeMotion } from "./helpers/fake-device";
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import type { UndistortPipeSeam } from "@orchestrator/undistort-pipe";
 import { createEndpointPair, flush } from "./fake-endpoint";
+import { graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
 
 const h = vi.hoisted(() => ({
   triple: {} as unknown,
   detect: {} as Record<string, () => void>,
   fit: vi.fn(),
+  push: vi.fn(() => true),
   center: { x: 1, y: 2 } as { x: number; y: number } | null,
 }));
 
+vi.mock("core/Aravis", () => ({ pushHomography: h.push }));
 vi.mock("core/Vision", () => ({ findHomography: h.fit }));
 vi.mock("core/Geometry", () => ({ area: () => 1 }));
 vi.mock("@lib/marker", () => ({
@@ -31,7 +33,6 @@ vi.mock("@orchestrator/calibration", () => ({
   acquireTriple: async () => h.triple,
   loadMotionCalibration: async () => ({ calibration: { id: "steered" }, dispose: () => {} }),
 }));
-vi.mock("@orchestrator/graph-topology", () => ({ registerGraphWiring: () => () => {} }));
 vi.mock("@orchestrator/marker-calibration", () => ({
   createTrackerTriple: () => Object.fromEntries(["L", "C", "R"].map((role) => [role, {
     get centerAbsolute() {
@@ -91,39 +92,29 @@ function setupTriple(cleanup: string[] = []) {
   };
 }
 
-const broker = {
-  connect: () => ({ shmName: "/c", spec: { channels: 4, bytesPerFrame: 4 } }),
-  disconnect: () => {},
-};
-const seam = (): UndistortPipeSeam => ({
-  advertise: () => 1,
-  unadvertise: () => {},
-  attach: vi.fn(),
-  detach: () => {},
-});
 
 it("publishes each eye's latest fit to its projection pipe and rejects fits finishing after idle", async () => {
   const lhs = nodeId.undistort("L");
   const rhs = nodeId.undistort("R");
   const cleanup: string[] = [];
   setupTriple(cleanup);
-  const undistort: UndistortPipeSeam = {
-    advertise: () => 1,
-    unadvertise: (id) => cleanup.push(`unadvertise ${id}`),
-    attach: vi.fn(),
-    detach: (id) => cleanup.push(`detach ${id}`),
-  };
-  const push = vi.fn(() => true);
-  const session = calibrateDistortionSession(broker as never, {} as never, undistort, push);
+  const { push } = h, memory = memoryGraph();
+  push.mockClear();
+  setGraph({
+    ...memory,
+    apply(owner, description) {
+      if (owner === "calibrate-distortion" && !description.nodes) cleanup.push("graph");
+      return memory.apply(owner, description);
+    },
+  });
+  const session = calibrateDistortionSession();
   const [a] = createEndpointPair();
   const ch = new Channel(a);
   session.subscribe(ch);
   for (let i = 0; i < 8; i++) await flush();
 
-  expect(undistort.attach).toHaveBeenCalledTimes(2);
-  expect(undistort.attach).toHaveBeenCalledWith(nodeId.convert("L"), lhs, {
-    homography: true, ringCapacity: 2, transparentBorder: true,
-  });
+  const inputs = (id: string) => graphReport().find((row) => row.id === id)?.inputs.map(({ from }) => from);
+  expect([lhs, rhs].map(inputs)).toEqual([[nodeId.convert("L")], [nodeId.convert("R")]]);
   h.detect.L();
   expect(h.fit).not.toHaveBeenCalled();
 
@@ -142,15 +133,13 @@ it("publishes each eye's latest fit to its projection pipe and rejects fits fini
   await flush();
 
   expect(push).toHaveBeenCalledTimes(2);
-  expect(cleanup).toEqual([
-    `detach ${rhs}`, `unadvertise ${rhs}`, `detach ${lhs}`, `unadvertise ${lhs}`,
-    "release L", "release C", "release R",
-  ]);
+  expect(cleanup).toEqual(["graph", "release L", "release C", "release R"]);
+  expect(graphReport().filter(({ epoch }) => epoch)).toEqual([]);
 });
 
 it("shows halted while the mirror output is off, until the next center detection after it returns", async () => {
   setupTriple();
-  const session = calibrateDistortionSession(broker as never, {} as never, seam(), vi.fn(() => true));
+  const session = calibrateDistortionSession();
   const [a, b] = createEndpointPair();
   const tele: Record<string, any> = {};
   new Channel(b).on(topic.telemetry("calibrate-distortion"), patch => Object.assign(tele, patch));
@@ -172,7 +161,7 @@ it("shows halted while the mirror output is off, until the next center detection
 
 it("follows the center marker's angle once calibrated, origin volts when it is lost", async () => {
   setupTriple();
-  const session = calibrateDistortionSession(broker as never, {} as never, seam(), vi.fn(() => true));
+  const session = calibrateDistortionSession();
   const ch = new Channel(createEndpointPair()[0]);
   session.subscribe(ch);
   await settle();

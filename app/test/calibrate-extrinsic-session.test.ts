@@ -27,7 +27,7 @@ const h = vi.hoisted(() => ({
   saved: vi.fn(async (_results: unknown[]) => ({})),
 }));
 
-const lease = (serial: string) => ({ camera: { serial, vendor: "v", model: "m" }, release: () => {} });
+const lease = (serial: string) => ({ camera: { serial, vendor: "v", model: "m", pixel_format: "Mono8", getFeatureInt: () => 16 }, release: () => {} });
 
 vi.mock("@orchestrator/registry", () => ({
   matchTriple: async () => ({ L: lease("L"), C: lease("C"), R: lease("R") }),
@@ -82,7 +82,6 @@ vi.mock("@orchestrator/store-hub", () => ({
   write: async (p: string[], value: unknown) => void h.writes.push({ path: p.join("/"), value }),
 }));
 vi.mock("@orchestrator/controller-calibration", () => ({ saveToController: h.saved }));
-vi.mock("@orchestrator/graph-topology", () => ({ registerGraphWiring: () => () => {} }));
 vi.mock("@orchestrator/native-probes", () => ({ registerNativeProbe: () => () => {} }));
 vi.mock("@orchestrator/session-resources", async (orig) => ({
   ...(await orig<object>()),
@@ -132,10 +131,7 @@ afterEach(async () => {
 });
 
 async function setup() {
-  const session = calibrateExtrinsicSession(
-    { connect: () => ({ shmName: "/c", spec: { channels: 1, bytesPerFrame: 1 } }), disconnect: () => {} } as never,
-    {} as never,
-  );
+  const session = calibrateExtrinsicSession();
   const [a, b] = createEndpointPair();
   const server = new Channel(a);
   const client = new Channel(b);

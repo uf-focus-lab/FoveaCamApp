@@ -44,7 +44,19 @@ export interface ResourceScope {
   ): Promise<T | null>;
 }
 
-class Scope implements ResourceScope {
+/** A scope a session opens itself, for resources that live shorter than its activation. */
+export function openScope(name: string): OwnedScope {
+  return new Scope(name, () => false);
+}
+
+export interface OwnedScope extends ResourceScope {
+  /** Supersedes the scope: `signal` aborts, a pending `use` releases what it gets. */
+  cancel(): void;
+  /** Runs every cleanup, LIFO, awaiting async ones. */
+  drain(): Promise<void>;
+}
+
+class Scope implements OwnedScope {
   private readonly cleanups: Array<() => void | Promise<void>> = [];
   private readonly late: Promise<void>[] = [];
   private readonly controller = new AbortController();
@@ -56,7 +68,7 @@ class Scope implements ResourceScope {
   ) {}
 
   get cancelled(): boolean {
-    return this.draining || this.superseded();
+    return this.draining || this.controller.signal.aborted || this.superseded();
   }
 
   get signal(): AbortSignal {

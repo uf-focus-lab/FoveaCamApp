@@ -4,7 +4,7 @@
 // spec: docs/spec/orchestration/stream-graph.md#description
 
 import type { Camera } from "core/Aravis";
-import type { Expose, Node, Output } from "core/Graph";
+import type { Expose, Node, Output, Service } from "core/Graph";
 import type { CalibratedTriple } from "./calibration.js";
 import { nodeId } from "@lib/orchestrator/graph-contract.js";
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract.js";
@@ -129,6 +129,15 @@ export const scaleNode = (source: string, max: FrameSize, params: Params<"scale"
   inputs: [source],
   params,
   ...outputOf(frameSpec("", max.width, max.height, { max })),
+});
+
+/** A native marker detector on a camera's raw frames, run from JavaScript. */
+export const detectService = ({ serial, pixel_format }: Pick<Camera, "serial" | "pixel_format">): Record<string, Service> => ({
+  [nodeId.detect(serial)]: {
+    kind: "detect",
+    output: { kind: "detect" },
+    inputs: [{ from: nodeId.camera(serial), port: "frame", type: { kind: "frame", pixelFormat: pixel_format, dtype: "U8" }, lossy: true }],
+  },
 });
 
 export type TrackerType = "hybrid" | "kcf";
