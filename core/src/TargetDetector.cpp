@@ -372,10 +372,8 @@ Detection detect(const cv::Mat &raw, const Layout &layout, const Options &o) {
       found.push_back({i, std::nullopt});
       seeds.emplace_back(p, J);
     }
-    cv::parallel_for_({0, int(found.size())}, [&](const cv::Range &range) {
-      for (int i = range.start; i < range.end; i++)
-        found[i].dot = centroid(image, o.greens, seeds[i].first, seeds[i].second, layout.cell);
-    });
+    for (size_t i = 0; i < found.size(); i++)
+      found[i].dot = centroid(image, o.greens, seeds[i].first, seeds[i].second, layout.cell);
     uv.clear(), xy.clear();
     for (const auto &f : found)
       if (f.dot) {

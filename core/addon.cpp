@@ -6,6 +6,7 @@
 #include "Platform.h"
 #include <cstdlib>
 #include <napi.h>
+#include <opencv2/core/utility.hpp>
 #include <thread>
 
 #include "CoreObject.h"
@@ -70,6 +71,8 @@ static Object init(Env env, Object exports) {
   try {
     VERBOSE("Initializing core module (ENV=%p, PID=%d)",
             static_cast<napi_env>(env), getpid());
+    // docs/spec/orchestration/core-streams.md#threads
+    cv::setNumThreads(1);
     Dispatcher::init(env);
     // Aravis Module
     auto Aravis = Object::New(env);

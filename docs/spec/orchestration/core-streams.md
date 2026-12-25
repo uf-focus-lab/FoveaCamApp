@@ -16,6 +16,29 @@ finishes constructing the concrete subscriber before allowing the producer to
 dispatch to it. The returned `Subscription` disconnects before deletion, and
 its deleter is retained if ownership moves into a `std::shared_ptr`.
 
+## A brick's thread does its own work {#threads}
+
+Source: `init` in `core/addon.cpp`
+
+**A brick does its work on its own thread, and nothing spins while it waits.** OpenCV's own
+pool is off in every process that loads the addon (`cv::setNumThreads(1)`). It gives each
+picture operation to one worker per core, and each worker then looks for more work in a busy
+loop; with several cameras the next operation always arrives before the workers sleep.
+
+Measured on an M1 Max with Disparity Scope's graph on synthetic cameras (wide 100 fps, foveas
+50 fps, 1440×1080): the process went from 3.3 to 1.9 cores.
+
+| Brick | Shared pool, busy ms | Own thread, busy ms | Age where its picture is shown, ms |
+|---|--:|--:|--:|
+| wide `undistort` (remap) | 5.6 | 8.0 | 6.5 → 8.7 |
+| fovea `undistort` (warp) | 8.3 | 6.4 | 8.8 → 7.0 |
+| `scale` | 1.7 | 1.8 | 1.9 → 1.9 |
+| `stereo` | 6.0 | 10.5 | 15.2 → 17.4 |
+
+One operation alone on an idle machine is slower without the pool (a 720×540 `stereo` with 64
+disparities 10 → 32 ms): such a brick shows fewer frames per second instead of taking the
+other bricks' cores.
+
 ## Thread names and dispatch cost {#dispatch-cost}
 
 A stream's thread carries its node id (`threadName()`), else the class name.
