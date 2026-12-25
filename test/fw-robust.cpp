@@ -626,6 +626,41 @@ void deafHost() {
               total - before);
 }
 
+std::vector<int32_t> faults(Packet::FaultKind kind) {
+  std::vector<int32_t> values;
+  for (auto &f : pushes(Protocol::FAULT))
+    if (const auto fault = as<Packet::Fault>(f.packet); fault.kind == uint8_t(kind))
+      values.push_back(fault.value);
+  return values;
+}
+
+// Requests are answered although the USB driver counts 90 bytes too few.
+void miscounted() {
+  discard();
+  Sim::serialUncounted = 90;
+  for (int i = 0; i < 20; i++) CHECK(status(await(get(Protocol::STATE), 5000)) == Status::Ok);
+  run(20'000);
+  CHECK(faults(Packet::FaultKind::UsbCount) == std::vector<int32_t>{-90});
+  Sim::serialUncounted = 0;
+  std::puts("USB byte count 90 too low: every request answered at once: OK");
+}
+
+void cutFrame() {
+  discard();
+  for (const auto &cut : {std::vector<uint8_t>{40, 1, 2, 3}, std::vector<uint8_t>(600, 0xFF)}) {
+    sendBytes(cut);
+    run(L::FRAME_TIMEOUT_US + 1000);
+    CHECK(status(await(get(Protocol::STATE), 5000)) == Status::Ok);
+    run(20'000);
+    CHECK(faults(Packet::FaultKind::FrameTimeout) == std::vector<int32_t>{0});
+  }
+  // Without the pause a cut frame costs the request after it, and no more.
+  sendBytes({40, 1, 2, 3});
+  get(Protocol::STATE);
+  CHECK(status(await(get(Protocol::STATE), 5000)) == Status::Ok);
+  std::puts("a cut frame never holds up later requests: OK");
+}
+
 void lease() {
   enable(true);
   const uint64_t enabled = now();
@@ -676,6 +711,8 @@ void inOneBoot() {
   flood();
   jitter();
   deafHost();
+  miscounted();
+  cutFrame();
   lease();
   logBudget();
   CHECK(Sim::firmwareAllocations() == 1);

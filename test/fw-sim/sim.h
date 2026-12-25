@@ -22,6 +22,8 @@ namespace Sim {
 extern int serialFd;
 // Simulated time one Serial.read() byte costs.
 extern uint32_t serialByteNs;
+// Bytes Serial.available() leaves out of its count.
+extern int serialUncounted;
 // While false, Serial reads only bytes already taken from the fd.
 extern bool serialRxOpen;
 // While false the host is not reading: Serial has no room to write.

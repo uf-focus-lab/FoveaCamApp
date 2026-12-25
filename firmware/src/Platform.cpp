@@ -103,6 +103,15 @@ __attribute__((naked)) void warningEntry() {
                ".ltorg");
 }
 
+// The core's receive interrupt and its reader share a byte count. The reader
+// masks the interrupt without a barrier, so one may still run inside it; its
+// packet is then missing from the count. The core unmasks on return.
+int readSerial() {
+  NVIC_DISABLE_IRQ(IRQ_USB1);
+  asm volatile("dsb\n\tisb" ::: "memory");
+  return Serial.read();
+}
+
 void watchdogStart(uint32_t timeout_ms, void (*warning)(const Frame &)) {
   uint32_t halfSeconds = (timeout_ms + 499) / 500;
   if (halfSeconds < 2) halfSeconds = 2;

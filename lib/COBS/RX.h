@@ -46,7 +46,13 @@ public:
 
   const uint8_t *data() const { return buffer; }
   size_t len() const { return complete ? length : 0; }
-  // Frames dropped as malformed or oversized.
+  // Bytes of a frame came, but not its delimiter.
+  bool partial() const { return started || discarding; }
+  void abandon() {
+    if (partial()) ++discarded_;
+    reset();
+  }
+  // Frames dropped as malformed, oversized or abandoned.
   uint32_t discarded() const { return discarded_; }
 
 private:

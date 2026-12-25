@@ -102,6 +102,7 @@ private:
   static constexpr size_t TX_CAPACITY = 4096;
   void pump();
   uint8_t rxBuf[4096];
+  void refill();
   size_t rxHead = 0, rxLen = 0;
   uint8_t txBuf[TX_CAPACITY];
   size_t txLen = 0;

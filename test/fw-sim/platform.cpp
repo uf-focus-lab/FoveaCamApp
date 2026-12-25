@@ -15,6 +15,8 @@
 #include <new>
 #include <unistd.h>
 
+#include <Arduino.h>
+
 #include "Platform.h"
 
 #include "sim.h"
@@ -77,6 +79,8 @@ bool Platform::writeRetained(const uint32_t (&in)[RETAINED_WORDS]) {
   std::memcpy(Sim::chip.ram, in, sizeof in);
   return true;
 }
+
+int Platform::readSerial() { return Serial.read(); }
 
 void Platform::watchdogStart(uint32_t timeout_ms,
                              void (*warn)(const Platform::Frame &)) {
