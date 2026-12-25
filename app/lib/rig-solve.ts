@@ -24,6 +24,8 @@ const { abs, max, min, sqrt, hypot, PI } = Math;
 const DROP = 5;
 /** One pose in this many is predicted, not fitted. */
 const HOLDOUT = 7;
+/** An eye with fewer mirror visits in a placement spares none of them. */
+const SPARES = 3;
 
 /** What the runtime needs. Unknowns without a tolerance get no verdict. */
 export const TOLERANCE: Record<string, number> = { "wide.f": 1.6, "wide.cx": 1, "wide.cy": 1, "wide.k1": 5e-3, "wide.k2": 0.1, "wide.p1": 5e-4, "wide.p2": 5e-4 };
@@ -78,7 +80,7 @@ export interface RigSolution extends RigEstimate {
   slipped: number[];
   /** Per fitted frame, the dots that left. */
   dropped: number[][];
-  holdout: { poses: number; foveaMrad: number | null; widePx: number | null; sights: RigSight[] };
+  holdout: { poses: number; visits: number; foveaMrad: number | null; widePx: number | null; sights: RigSight[] };
   /** What the model may lack. */
   checks: ModelChecks;
   maps: ResidualMaps;
@@ -186,7 +188,8 @@ export function* rigSolveSteps(capture: RigCapture, { previous, holdOut = true }
   const prior = priorOf(placements, platform);
   const order = [...new Set(capture.frames.map(f => f.pose))].sort((a, b) => a - b);
   const held = new Set(holdOut && order.length >= HOLDOUT ? order.filter((_, i) => i % HOLDOUT === HOLDOUT >> 1) : []);
-  const frames = capture.frames.filter(f => !held.has(f.pose));
+  const heldVisits = holdOut ? sparedVisits(capture, held) : new Set<number>();
+  const frames = capture.frames.filter(f => !held.has(f.pose) && !heldVisits.has(f.visit));
   const problem = new Problem(capture.half, frames, prior, platform ? POSE_SIGMA : FREE_POSE_SIGMA);
   let state: State = { x: prior.mean.slice(), own: problem.zero() }, iterations = 0;
   function* report<T>(stage: RigStage, steps: Generator<void, T>): Generator<RigProgress, T> {
@@ -222,7 +225,7 @@ export function* rigSolveSteps(capture: RigCapture, { previous, holdOut = true }
 
   let sum = 0, count = 0;
   frames.forEach((_, i) => problem.residuals(state, i).forEach((r, n) => { if (problem.used[i]![n]) { sum += r * r; count++; } }));
-  const holdout = predictHeld(capture, held, state.x, problem.poseSigma);
+  const holdout = predictHeld(capture, held, heldVisits, state.x, problem.poseSigma);
   const slipped = platform ? problem.blocks.filter((_, b) => max(abs(state.own[b]![0]!), abs(state.own[b]![1]!)) > FULL_STEP / 2).map(b => b.pose) : [];
   const depths = Array.from({ length: placements }, (_, k) => hypot(...state.x.subarray(targetAt(k) + 3, targetAt(k) + 6)));
   const maps = residualMaps(problem, state), moves = disagreements(problem, state), raw = covariance;
@@ -265,12 +268,24 @@ export function* rigSolveSteps(capture: RigCapture, { previous, holdOut = true }
   };
 }
 
-/** Held-out poses: placed by their wide dots alone, then the eyes predicted at
+/** One mirror visit of each eye in every placement whose held poses show that eye nothing, each time another one. */
+function sparedVisits(capture: RigCapture, heldPoses: Set<number>): Set<number> {
+  const spared = new Set<number>();
+  for (const eye of EYES) for (const placement of new Set(capture.frames.map(f => f.placement))) {
+    const frames = capture.frames.filter(f => f.camera === eye && f.placement === placement);
+    const visits = [...new Set(frames.map(f => f.visit))].sort((a, b) => a - b);
+    if (visits.length >= SPARES && !frames.some(f => heldPoses.has(f.pose))) spared.add(visits[placement % visits.length]!);
+  }
+  return spared;
+}
+
+/** Held-out poses and visits: each pose placed by its wide dots alone, then the eyes predicted at
  *  the commanded volts. rms per axis, mrad (fovea, one offset per visit) and px (wide). */
-function predictHeld(capture: RigCapture, held: Set<number>, x: Float64Array, poseSigma: readonly number[]): RigSolution["holdout"] {
+function predictHeld(capture: RigCapture, held: Set<number>, visits: Set<number>, x: Float64Array, poseSigma: readonly number[]): RigSolution["holdout"] {
   const fovea: number[] = [], wide: number[] = [], sights: RigSight[] = [], frozen = { mean: x, sigma: new Float64Array(x.length) }, uv = new Float64Array(2);
-  for (const pose of held) {
-    const frames = capture.frames.filter(f => f.pose === pose), seen = frames.filter(f => f.camera === "C");
+  const poses = new Set([...held, ...capture.frames.filter(f => visits.has(f.visit)).map(f => f.pose)]);
+  for (const pose of poses) {
+    const ofPose = capture.frames.filter(f => f.pose === pose), seen = ofPose.filter(f => f.camera === "C"), frames = held.has(pose) ? ofPose : ofPose.filter(f => visits.has(f.visit));
     if (!seen.length) continue;
     const problem = new Problem(capture.half, seen, frozen, poseSigma);
     let state: State = { x, own: problem.zero() };
@@ -292,7 +307,7 @@ function predictHeld(capture: RigCapture, held: Set<number>, x: Float64Array, po
     }
   }
   const mean = (v: number[]) => v.reduce((a, b) => a + b, 0) / v.length;
-  return { poses: held.size, foveaMrad: fovea.length ? sqrt(mean(fovea.map(v => v * v))) : null, widePx: wide.length ? mean(wide) : null, sights };
+  return { poses: held.size, visits: visits.size, foveaMrad: fovea.length ? sqrt(mean(fovea.map(v => v * v))) : null, widePx: wide.length ? mean(wide) : null, sights };
 }
 
 /** The point of the target at the centre of a frame, mm, from its dots alone. */

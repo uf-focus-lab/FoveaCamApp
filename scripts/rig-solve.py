@@ -52,6 +52,7 @@ SIGMA_FLOOR = 0.02                              # px
 FULL_STEP = math.radians(1.8 / 6)
 GEAR_HARMONICS = (1, 6)                         # joint pulley, motor pulley, per joint turn
 HOLDOUT = 7                                     # one pose in this many is predicted, not fitted
+SPARES = 3                                      # an eye with fewer visits in a placement spares none
 WIDE = ("f", "cx", "cy", "k1", "k2", "p1", "p2")
 EYE = ("rx", "ry", "rz", "x", "y", "z", "f", "k", "incidence", "fold", "d", "ex", "ey", "s") + tuple(f"T{a}{m}" for a in "xy" for m in range(9))
 AXES = ("pan.x", "pan.z", "pan.qx", "pan.qz", "tilt.y", "tilt.z", "tilt.qy", "tilt.qz")
@@ -678,7 +679,8 @@ def solve(capture, previous=None, hold_out=True):
     prior = (x.copy(), sigma)
     order = sorted({f.pose for f in capture.frames})
     held = {p for i, p in enumerate(order) if i % HOLDOUT == HOLDOUT // 2} if hold_out and len(order) >= HOLDOUT else set()
-    fitted = Capture([f for f in capture.frames if f.pose not in held], capture.half, capture.scale, capture.baseline_mm, capture.platform)
+    held_visits = spared_visits(capture, held) if hold_out else set()
+    fitted = Capture([f for f in capture.frames if f.pose not in held and f.visit not in held_visits], capture.half, capture.scale, capture.baseline_mm, capture.platform)
     problem = Problem(model, fitted, prior, POSE_SIGMA if capture.platform else FREE_POSE_SIGMA)
     poses, visits = problem.zero()
     first_poses(model, fitted, x, poses, prior)
@@ -697,7 +699,7 @@ def solve(capture, previous=None, hold_out=True):
         x, poses, visits, good = problem.finish(x, poses, visits, free)
         cov = problem.covariance(x, poses, visits)
     used = np.concatenate([r[u] for r, u in zip(problem.residuals(x, poses, visits), problem.used)])
-    holdout = predict_held(model, capture, held, x, problem.pose_sigma)
+    holdout = predict_held(model, capture, held, held_visits, x, problem.pose_sigma)
     faults = [] if good else ["solve_diverged"]
     slipped = [p for p in poses if capture.platform and np.max(np.abs(poses[p][:2])) > FULL_STEP / 2]
     if not capture.platform:
@@ -748,11 +750,23 @@ def solve(capture, previous=None, hold_out=True):
                     time.perf_counter() - began, float(np.sqrt(np.mean(used**2) / 2)))
 
 
-def predict_held(model, capture, held, x, pose_sigma):
-    """Held-out poses: placed by their wide dots alone, then the eyes predicted at
+def spared_visits(capture, held):
+    """One mirror visit of each eye in every placement whose held poses show that eye nothing, each time another one."""
+    spared = set()
+    for eye in "LR":
+        for k in {f.placement for f in capture.frames}:
+            frames = [f for f in capture.frames if f.camera == eye and f.placement == k]
+            visits = sorted({f.visit for f in frames})
+            if len(visits) >= SPARES and not any(f.pose in held for f in frames):
+                spared.add(visits[k % len(visits)])
+    return spared
+
+
+def predict_held(model, capture, held, held_visits, x, pose_sigma):
+    """Held-out poses and visits: each pose placed by its wide dots alone, then the eyes predicted at
     the commanded volts. rms per axis, mrad (fovea, one offset per visit) and px (wide)."""
     fovea, wide = [], []
-    for p in sorted(held):
+    for p in sorted(held | {f.pose for f in capture.frames if f.visit in held_visits}):
         frames = [f for f in capture.frames if f.pose == p]
         if not any(f.camera == "C" for f in frames):
             continue
@@ -761,13 +775,13 @@ def predict_held(model, capture, held, x, pose_sigma):
         if not capture.platform:
             poses[p] = hand_held(model, next(f for f in frames if f.camera == "C"), x)
         _, poses, _, _ = problem.fit(x, poses, visits, np.zeros(len(x), bool), cameras="C", tolerance=1e-3)
-        for f in frames:
+        for f in (f for f in frames if p in held or f.visit in held_visits):
             e = f.seen - model.project(x, f, poses[p], np.zeros(2), False)
             if f.camera == "C":
                 wide.append(np.median(np.abs(e)) / 0.6745)
             else:
                 fovea.append(np.median(e, 0) / x[model.at[f"{f.camera}.f"]] * 1e3)
-    return {"poses": len(held), "fovea_mrad": float(np.sqrt(np.mean(np.square(fovea)))) if fovea else None, "wide_px": float(np.mean(wide)) if wide else None}
+    return {"poses": len(held), "visits": len(held_visits), "fovea_mrad": float(np.sqrt(np.mean(np.square(fovea)))) if fovea else None, "wide_px": float(np.mean(wide)) if wide else None}
 
 
 # --------------------------------------------------- today's stored records

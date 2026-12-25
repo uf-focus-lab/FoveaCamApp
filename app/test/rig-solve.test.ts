@@ -17,7 +17,7 @@ type Case = {
   oracle: {
     names: string[]; x: number[]; sigma: number[]; poses: Record<string, number[]>; visits: Record<string, number[]>;
     verdicts: Record<string, string>; derived: Record<string, [number, number]>; faults: string[]; slipped: number[]; dropped: number[][];
-    holdout: { poses: number; fovea_mrad: number | null; wide_px: number | null };
+    holdout: { poses: number; visits: number; fovea_mrad: number | null; wide_px: number | null };
     checks: {
       lens_px: [number, number]; panel_mm: [number, number]; backlash: [number, number]; apart: Record<string, [number, number, string]>;
       mirror: Record<"L" | "R", { drift: [number, number]; rms: number }>;
@@ -52,6 +52,7 @@ describe("solveRigSync", () => {
     expect(r.slipped).toEqual(o.slipped);
     expect(r.dropped).toEqual(o.dropped);
     expect(r.holdout.poses).toBe(o.holdout.poses);
+    expect(r.holdout.visits).toBe(o.holdout.visits);
     if (o.holdout.fovea_mrad !== null) close(r.holdout.foveaMrad!, o.holdout.fovea_mrad);
     close(r.holdout.widePx!, o.holdout.wide_px!);
 
@@ -74,6 +75,17 @@ describe("solveRigSync", () => {
       const [x, y] = gazeAt(r.x, eye, volts, z), said = [(wide[0] - camera.cx) / camera.fx, (wide[1] - camera.cy) / camera.fy], bend = 1 + camera.distortion[0]! * Math.hypot(x / z, y / z) ** 2;
       expect(Math.hypot((x / z) * bend - said[0]!, (y / z) * bend - said[1]!)).toBeLessThan(0.2e-3);
     }
+  });
+
+  it("spares sights of both eyes in every placement of one pose", () => {
+    const { frames, ...rest } = captureOf(named("no platform, scaled by the baseline"));
+    const visitsOf = (pose: number, eye: string) => new Set(frames.filter(f => f.pose === pose && f.camera === eye).map(f => f.visit)).size;
+    const poses = [...new Set(frames.map(f => f.pose))].filter(p => visitsOf(p, "L") >= 2 && visitsOf(p, "R") >= 2);
+    // Two placements that each had one pose, seen by both eyes three times over.
+    const capture = { ...rest, frames: poses.slice(0, 3).flatMap((pose, placement) => [0, 100, 200].flatMap(again => frames.filter(f => f.pose === pose && (f.camera !== "C" || !again)).map(f => ({ ...f, placement, visit: f.visit < 0 ? -1 : f.visit + again })))) };
+    const { holdout } = solveRigSync(capture), placements = new Set(capture.frames.map(f => f.placement));
+    expect(holdout).toMatchObject({ poses: 0, visits: 2 * placements.size });
+    for (const eye of ["L", "R"]) expect(new Set(holdout.sights.filter(s => s.eye === eye).map(s => s.placement))).toEqual(placements);
   });
 
   it("differentiates as the oracle does", () => {
