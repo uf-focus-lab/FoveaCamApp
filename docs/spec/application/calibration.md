@@ -313,8 +313,16 @@ contexts (the renderer's calibration visualizer) as well as the core-importing `
 (which re-exports these). Everything here is plain arithmetic over `Point2d`/`Point3d`
 (type-only imports, erased at build → no `core/` at runtime): the single source of truth for
 the pinhole marker model — obj-space corners, bilinear corner interpolation, relative→absolute
-placement, and the rotate-and-perspective-project used to synthesize the calibration solve's
-projected corners. Do NOT duplicate these — import from here.
+placement, and `transformPoints`, which gives the calibration solve's projected corners.
+Do NOT duplicate these — import from here.
+
+`transformPoints(points, toward, distance)` is a marker that faces the camera from the direction
+`toward` (angles of `x/z` and `y/z`, x right, y down). It turns by the yaw about its own vertical,
+then by the pitch about the camera's horizontal: a board standing in the room, seen from a rig that
+tilts on a panning base. At a direction (x, y) the image is `1/cos² x` wide and `1/cos x` tall for
+y = 0, the reverse for x = 0; in a corner the horizontal sides stay level and the vertical ones lean
+by `tan x · sin y · cos y`. A rig that pans on a tilting base leans the horizontal sides instead and
+needs the turns in the other order.
 
 ## Coordinate conversions {#coordinate-conversions}
 

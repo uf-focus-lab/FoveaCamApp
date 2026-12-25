@@ -96,17 +96,21 @@ def _area(q):
     return abs(np.sum(q[:, 0] * n[:, 1] - n[:, 0] * q[:, 1])) / 2
 
 
+def _facing(points, toward):
+    """app/lib/projection-geom.ts transformPoints: a marker facing the camera from this angle, 1000 sides away."""
+    pitch = -toward[1]
+    yaw = math.atan(math.tan(toward[0]) * math.cos(pitch))
+    sp, cp, sy, cy = math.sin(pitch), math.cos(pitch), math.sin(yaw), math.cos(yaw)
+    turn = np.array([[cy, 0, sy], [sp * sy, cp, -sp * cy], [-cp * sy, sp, cp * cy]])
+    p = np.c_[points, np.zeros(len(points))] @ turn.T + 1000 * turn[:, 2]
+    return 1000 * (p[:, :2] / p[:, 2:] - turn[:2, 2] / turn[2, 2])
+
+
 def _homographies(dataset):
     """app/lib/marker.ts findPinholeProjection: the fovea image to an upright marker."""
     import cv2
     angles = np.array([[d["angle"]["x"], d["angle"]["y"]] for d in dataset])
-    projected = []
-    for d, (rx, ry) in zip(dataset, angles):
-        o = np.vstack([[0, 0], _points(d["obj_points"])])
-        y, z = o[:, 1] * math.cos(rx) - 1000 * math.sin(rx), o[:, 1] * math.sin(rx) + 1000 * math.cos(rx)
-        x, z = o[:, 0] * math.cos(ry) + z * math.sin(ry), -o[:, 0] * math.sin(ry) + z * math.cos(ry)
-        p = np.stack([x, y], 1) * 1000 / z[:, None]
-        projected.append(p[1:] - p[0])
+    projected = [_facing(_points(d["obj_points"]), a) for d, a in zip(dataset, angles)]
     images = [_points(d["img_points"]) for d in dataset]
     scale = np.mean([math.sqrt(_area(i[:4]) / _area(p[:4])) for i, p in zip(images, projected)])
     H = [cv2.findHomography(i, i[:4].mean(0) + p * scale)[0].ravel() for i, p in zip(images, projected)]
