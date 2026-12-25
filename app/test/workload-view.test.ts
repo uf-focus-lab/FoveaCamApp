@@ -265,8 +265,7 @@ describe("the workloads table", () => {
   });
 
   it("tells a missing timestamp from a producer that makes nothing", () => {
-    expect(ageTitle(row({ dispatch: { ...dispatch(3, 1), ring: { count: 3, bytes: 30, ms: 1 } } }))).toContain("stamp is not on the host's clock");
-    expect(ageTitle(row({ dispatch: dispatch(3, 1) }))).toContain("enter a ring");
+    expect(ageTitle(row({ dispatch: dispatch(3, 1) }))).toContain("stamped on the host's clock");
     expect(ageTitle(row({}))).toContain("No frame");
   });
 

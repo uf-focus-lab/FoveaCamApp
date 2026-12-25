@@ -37,10 +37,10 @@ describe("retryUntil", () => {
 
 // --- matchTriple: role-matching against a fake `core/Aravis` -------------
 
-type FakeCamera = { serial: string; model: string; vendor: string; release: () => void };
+type FakeCamera = { serial: string; model: string; vendor: string; getFeatureInt: () => number; release: () => void };
 
 function fakeCamera(serial: string): FakeCamera {
-  return { serial, model: "M", vendor: "V", release: vi.fn() };
+  return { serial, model: "M", vendor: "V", getFeatureInt: () => 16, release: vi.fn() };
 }
 
 describe("matchTriple", () => {

@@ -281,4 +281,4 @@ export const copiesTitle = (row: WorkloadRow): string => !row.dispatch ? whyNoFr
 
 export const ageTitle = (row: WorkloadRow): string => row.frameAge ? `Longest in 10 s: ${row.frameAge.maxMs.toFixed(1)} ms`
   : !row.dispatch ? whyNoFrames(row)
-  : row.dispatch.copies.some((c) => c.to === "ring") ? "Frames arrive, but their stamp is not on the host's clock" : "Measured where frames enter a ring; none of these do";
+  : "No frame stamped on the host's clock went through a pipe";

@@ -3,7 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-type FakeCamera = { serial: string; release: ReturnType<typeof vi.fn> };
+type FakeCamera = { serial: string; getFeatureInt: () => number; release: ReturnType<typeof vi.fn> };
 
 const ctl = vi.hoisted(() => ({
   list: undefined as unknown as () => Promise<FakeCamera[]>,
@@ -18,7 +18,7 @@ vi.mock("@orchestrator/camera", () => ({
 }));
 vi.mock("@orchestrator/store-hub", () => ({ read: async (_p: unknown, d: unknown) => d }));
 
-const camera = (serial: string): FakeCamera => ({ serial, release: vi.fn() });
+const camera = (serial: string): FakeCamera => ({ serial, getFeatureInt: () => 16, release: vi.fn() });
 
 beforeEach(() => {
   vi.resetModules();

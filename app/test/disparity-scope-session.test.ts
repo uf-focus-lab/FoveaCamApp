@@ -431,9 +431,9 @@ it("steers both crops without declaring the graph again", async () => {
 it("tells the match workers the ring of a replaced node", async () => {
   await setup();
   const before = { ...h.workers[MATCH_L] };
-  const picture = nodeId.convert("L"), { nodes } = applied.mock.calls.find(([owner]) => owner === "disparity-scope")![1];
+  const picture = nodeId.convert("L"), { nodes, holds } = applied.mock.calls.filter(([owner]) => owner === "disparity-scope").at(-1)![1];
   const wider = { ...nodes![picture], expose: { ringDepth: 8 } } as never;
-  applyGraph("disparity-scope", { nodes: { ...nodes, [picture]: wider }, holds: applied.mock.calls.at(-1)![1].holds });
+  applyGraph("disparity-scope", { nodes: { ...nodes, [picture]: wider }, holds });
   expect(h.workers[MATCH_L]!.needle).not.toBe(before.needle);
   expect(h.workers[MATCH_L]!.haystack).toBe(before.haystack);
 });
