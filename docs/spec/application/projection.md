@@ -58,10 +58,20 @@ camera previews/undistorts projectable), or `{kind:"viewer", recording, tileKey}
 VIEWER tile, mirrored over a broadcast bridge — see [Viewer-source panes](#viewer-source)).
 This module is the VERSIONED serialize/parse boundary for those descriptors (a single pane
 for the DnD payload; the whole layout tree via split-tree.ts's `parsePane`) —
-`PANE_CODEC_VERSION` is 2 (v1 frame/pipe descriptors still parse; the viewer kind is
-additive). Every decode is defensive — a malformed / future-version string parses to `null`
+`PANE_CODEC_VERSION` is 3 (2 added the viewer kind, 3 the second stream and the stages;
+older documents still parse). Every decode is defensive — a malformed / future-version string parses to `null`
 rather than throwing, so a stale URL or foreign drag never crashes a window. Renderer- and
 main-safe (pure data + JSON); no Vue, no DOM.
+
+### Streams and stages {#stages}
+
+Source: `describeTile`, `app/src/composables/tile-stages.ts`
+
+**A projection draws what its tile draws.** The descriptor carries the second stream of a mix
+(anaglyph, difference) and the tile's [display stages](../orchestration/frame-surface.md#stages).
+While the tile still shows the same streams, the projection follows its stages live, so the
+sliced view moves with the target. Once the tile shows something else, the projection keeps
+its streams and the last stages. A mix whose second stream is missing cannot be projected.
 
 ### Viewer-source panes {#viewer-source}
 

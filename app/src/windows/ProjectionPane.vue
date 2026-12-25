@@ -35,10 +35,11 @@ import FrameView from "../components/FrameView.vue";
 import { makeMat } from "@lib/mat";
 import type { Mat } from "core/Vision";
 import { subscribeViewerFrame, type MirroredPicture, type ViewerFrameMsg } from "@src/viewer/viewer-frame-bridge";
-import { paneLabel, parseDragPayload, serializeDragPayload, type Pane } from "@lib/projection/descriptor";
+import { paneLabel, parseDragPayload, serializeDragPayload, type Pane, type PaneSource } from "@lib/projection/descriptor";
 import { dropZoneAt, PANE_MIME } from "@lib/projection/dnd";
 import type { DropZone } from "@lib/projection/split-tree";
 import { TerminationMachine, type PaneLifecycle } from "@lib/projection/termination";
+import { followTile } from "@src/composables/tile-stages";
 import { PROJECTION_CTL } from "./projection-context";
 
 const props = defineProps<{ pane: Pane }>();
@@ -64,10 +65,15 @@ const frameSession =
     ? useSession(frameContract, props.pane.source.session, { passive: true })
     : null;
 const source = props.pane.source;
-const live: Readonly<Ref<FrameFeed | null>> =
-  source.kind === "pipe" ? usePipeView(source.id)
-  : source.kind === "frame" && frameSession ? frameSession.view(source.frame)
+const feedOf = (source: PaneSource | undefined): Readonly<Ref<FrameFeed | null>> =>
+  source?.kind === "pipe" ? usePipeView(source.id)
+  : source?.kind === "frame" ? useSession(frameContract, source.session, { passive: true }).view(source.frame)
   : shallowRef(null);
+const live = feedOf(source);
+const other = feedOf(props.pane.other);
+const lastOther = shallowRef<FrameFeed | null>(null);
+watch(other, (feed) => { if (feed) lastOther.value = feed; }, { immediate: true });
+const stages = followTile(props.pane);
 
 // The last feed shown: a frozen pane keeps its last picture.
 const lastFeed = shallowRef<FrameFeed | null>(null);
@@ -244,6 +250,8 @@ function onDrop(e: DragEvent): void {
         v-if="!isViewer"
         class="pane-stream"
         :feed="shown"
+        :other="other ?? lastOther"
+        :stages="stages"
         :projectable="false"
         :theme="pane.theme ?? 'gray'"
         :invert="pane.invert"

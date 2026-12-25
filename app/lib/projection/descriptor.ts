@@ -11,13 +11,11 @@
 // window. Renderer- and main-safe (pure data + JSON); no Vue, no DOM.
 // spec: docs/spec/application/projection.md#descriptor
 
-/** Codec schema version. Bump on an incompatible shape change. The bump to 2
- *  ADDED the `viewer` source kind — a purely additive change: a v1 document's
- *  `frame`/`pipe` shapes are unchanged, so parsing ACCEPTS any version in
- *  `[1, PANE_CODEC_VERSION]` (`acceptsCodecVersion`). Still forward-incompatible
- *  by design — an OLD (v1-only) window must not misread a NEWER descriptor, and
- *  a future `> PANE_CODEC_VERSION` document is rejected here for the same reason. */
-export const PANE_CODEC_VERSION = 2 as const;
+import { parseStages, type Stages } from "../surface/stages.js";
+
+/** Codec schema version: 2 added the `viewer` source, 3 the second stream and the
+ *  stages. Older documents still parse; a newer one is refused, not misread. */
+export const PANE_CODEC_VERSION = 3 as const;
 
 /** Accept a serialized codec version: any known version up to the current one
  *  (additive kinds only, so an older document still decodes cleanly). */
@@ -48,12 +46,18 @@ export type Pane = {
   theme?: string;
   /** Raster brightness inversion, captured when opening or dragging a pane. */
   invert?: boolean;
+  /** The second stream of a mix. */
+  other?: PaneSource;
+  /** The display stages of the tile. */
+  stages?: Stages;
+  /** The tile it came from, whose stages it keeps following. */
+  tile?: string;
 };
 
 /** An id-less pane spec — what a StreamView/FrameView advertises for its
  *  projectable feed. The concrete `Pane` id is minted at open/drag time
  *  (`paneFromDescriptor`), so the source component never has to track one. */
-export type PaneDescriptor = { source: PaneSource; title?: string; theme?: string; invert?: boolean };
+export type PaneDescriptor = Omit<Pane, "id">;
 
 /** Promote a descriptor to a full `Pane`, minting a fresh id. */
 export function paneFromDescriptor(desc: PaneDescriptor): Pane {
@@ -61,6 +65,9 @@ export function paneFromDescriptor(desc: PaneDescriptor): Pane {
   if (desc.title) pane.title = desc.title;
   if (desc.theme) pane.theme = desc.theme;
   if (desc.invert !== undefined) pane.invert = desc.invert;
+  if (desc.other) pane.other = desc.other;
+  if (desc.stages) pane.stages = desc.stages;
+  if (desc.tile) pane.tile = desc.tile;
   return pane;
 }
 
@@ -117,6 +124,11 @@ export function parsePaneObject(v: unknown): Pane | null {
   if (typeof v.title === "string") pane.title = v.title;
   if (typeof v.theme === "string") pane.theme = v.theme;
   if (typeof v.invert === "boolean") pane.invert = v.invert;
+  const other = parsePaneSource(v.other);
+  if (other) pane.other = other;
+  const stages = parseStages(v.stages);
+  if (stages) pane.stages = stages;
+  if (typeof v.tile === "string" && v.tile) pane.tile = v.tile;
   return pane;
 }
 
@@ -172,6 +184,9 @@ function toWire(pane: Pane): Record<string, unknown> {
   if (pane.title !== undefined) w.title = pane.title;
   if (pane.theme !== undefined) w.theme = pane.theme;
   if (pane.invert !== undefined) w.invert = pane.invert;
+  if (pane.other) w.other = pane.other;
+  if (pane.stages) w.stages = pane.stages;
+  if (pane.tile) w.tile = pane.tile;
   return w;
 }
 
@@ -204,4 +219,19 @@ export function sameSource(a: PaneSource, b: PaneSource): boolean {
   if (a.kind === "viewer" && b.kind === "viewer")
     return a.recording === b.recording && a.tileKey === b.tileKey;
   return false;
+}
+
+/** The streams and stages of a tile, or null while a projection of it would show nothing. */
+export function describeTile(
+  { feed, other, stages }: { feed?: { source?: PaneSource } | null; other?: { source?: PaneSource } | null; stages?: Stages },
+): Pick<PaneDescriptor, "source" | "other" | "stages"> | null {
+  if (!feed?.source) return null;
+  if (!stages || !Object.keys(stages).length) return { source: feed.source };
+  if (!stages.mix) return { source: feed.source, stages };
+  return other?.source ? { source: feed.source, other: other.source, stages } : null;
+}
+
+/** Whether two panes show the same streams, whatever their stages. */
+export function samePicture(a: Pick<PaneDescriptor, "source" | "other">, b: Pick<PaneDescriptor, "source" | "other">): boolean {
+  return sameSource(a.source, b.source) && (a.other && b.other ? sameSource(a.other, b.other) : !a.other && !b.other);
 }

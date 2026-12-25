@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Mat } from "core/Vision";
 import type { Size, Point } from "core/Geometry";
-import { computed, useTemplateRef } from "vue";
+import { computed, useId, useTemplateRef } from "vue";
 
 import { inspectorMode } from "@lib/util/perf";
 import FrameView from "./FrameView.vue";
@@ -9,7 +9,9 @@ import { rendererLoopLag } from "@lib/orchestrator/client";
 import { surface, type FrameFeed } from "@lib/surface/client";
 import { pagePicture } from "@lib/surface/page-picture";
 import type { Stages } from "@lib/surface/stages";
-import type { PaneDescriptor } from "@lib/projection/descriptor";
+import { describeTile, type PaneDescriptor } from "@lib/projection/descriptor";
+import { publishTile } from "@src/composables/tile-stages";
+import { windowId } from "@lib/url-state";
 import { NoCheck } from "@lib/util/vue";
 
 // A live stream with its meters. The frame surface counts them; this component
@@ -139,17 +141,19 @@ const overlay = computed(() => {
 // feed carries its stream address, so any
 // frame- or pipe-backed view is projectable with no extra wiring. Null (no
 // frame yet / no address / `projectable` false) keeps only the fullscreen icon.
+const tile = `${windowId() ?? ""}/${useId()}`;
 const projection = computed<PaneDescriptor | null>(() => {
   if (!props.projectable) return null;
-  const source = props.feed?.source;
-  if (!source) return null;
-  return {
-    source,
+  const shows = describeTile(props);
+  return shows && {
+    ...shows,
+    tile,
     title: props.title ?? undefined,
     theme: props.theme !== "gray" ? props.theme : undefined,
     invert: props.invert || undefined,
   };
 });
+if (props.projectable) publishTile(tile, () => projection.value);
 </script>
 
 <template>

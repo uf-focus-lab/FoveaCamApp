@@ -125,13 +125,13 @@ describe("serializeDragPayload / parseDragPayload", () => {
   });
 });
 
-describe("codec version 2 (additive viewer source, v1 back-compat)", () => {
+describe("codec version 3 (additive viewer source, v1 back-compat)", () => {
   it("PANE_CODEC_VERSION is 2", () => {
-    expect(PANE_CODEC_VERSION).toBe(2);
+    expect(PANE_CODEC_VERSION).toBe(3);
   });
   it("serializePane stamps the current version", () => {
     const doc = JSON.parse(serializePane(viewerPane));
-    expect(doc.v).toBe(2);
+    expect(doc.v).toBe(3);
   });
   it("still parses a v1 frame pane (additive bump — old descriptors accepted)", () => {
     const v1 = JSON.stringify({ v: 1, pane: { id: "p1", source: framePane.source } });
@@ -142,7 +142,7 @@ describe("codec version 2 (additive viewer source, v1 back-compat)", () => {
     expect(parseDragPayload(v1)).toEqual({ pane: pipePane, srcWindowId: "w1", origin: "app" });
   });
   it("rejects a future version above the current one", () => {
-    expect(parsePane(JSON.stringify({ v: 3, pane: viewerPane }))).toBeNull();
+    expect(parsePane(JSON.stringify({ v: 4, pane: viewerPane }))).toBeNull();
   });
 });
 

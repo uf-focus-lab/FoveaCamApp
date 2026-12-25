@@ -4,8 +4,8 @@
 // spec: docs/spec/orchestration/frame-surface.md#stages
 
 import type { Rect } from "core/Geometry";
-import type { AnaglyphStyle } from "../../../docs/schema/anaglyph.js";
-import type { Colormap } from "./colormaps.js";
+import { ANAGLYPH_CHANNELS, type AnaglyphStyle } from "../../../docs/schema/anaglyph.js";
+import { COLORMAPS, type Colormap } from "./colormaps.js";
 
 export type PictureFormat = "rgba8" | "rgb8" | "gray8" | "f32";
 export const CHANNELS: Record<PictureFormat, number> = { rgba8: 4, rgb8: 3, gray8: 1, f32: 1 };
@@ -53,4 +53,28 @@ export function extentOf(a: Pick<Picture, "width" | "height">, b: Pick<Picture, 
   if (!mix || !b) return { x: 0, y: 0, width: a.width, height: a.height };
   const height = Math.min(a.height, b.height);
   return { x: 0, y: 0, width: mix.mode === "beside" ? a.width + b.width : Math.min(a.width, b.width), height };
+}
+
+const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const record = (v: unknown): Record<string, unknown> => (typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {});
+
+/** The stages of a serialized document, or null when a part of it is not one. */
+export function parseStages(document: unknown): Stages | null {
+  if (typeof document !== "object" || document === null) return null;
+  const valid: { [K in keyof Required<Stages>]: (v: unknown) => boolean } = {
+    crop: (v) => ["x", "y", "width", "height"].every((k) => finite(record(v)[k])),
+    mix: (v) => {
+      const { mode, style } = record(v);
+      return mode === "difference" || mode === "beside" || (mode === "anaglyph" && typeof style === "string" && Object.hasOwn(ANAGLYPH_CHANNELS, style));
+    },
+    channel: (v) => v === 0 || v === 1 || v === 2,
+    range: (v) => finite(record(v).min) && finite(record(v).max),
+    gainDb: finite,
+    black: finite,
+    gamma: finite,
+    colormap: (v) => (COLORMAPS as readonly unknown[]).includes(v),
+    invert: (v) => typeof v === "boolean",
+    filter: (v) => v === "linear" || v === "nearest",
+  };
+  return Object.entries(document).every(([k, v]) => valid[k as keyof Stages]?.(v)) ? (document as Stages) : null;
 }
