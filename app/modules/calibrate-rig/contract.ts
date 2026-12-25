@@ -53,7 +53,7 @@ export type RigRunResult = {
   solveMs: number;
 };
 
-/** `waiting`: for the operator to move the display and call `nextPlacement`. */
+/** `waiting`: for the operator to do what `next` says and call `nextPlacement`. */
 export type RigPhase = "idle" | "showing" | "capturing" | "waiting" | "solving";
 
 /** `datum_changed`: homed or zeroed while the run went on, so its angles count for nothing from there on.
@@ -73,8 +73,9 @@ export type RigRun = {
   pose: Progress;
   visit: Progress;
   /** What the operator does before `nextPlacement`: stand the display at another distance, turn it
-   *  upside down where it is, or give it another distance and tilt. */
-  next: "move_display" | "turn_display" | "tilt_display" | null;
+   *  upside down where it is, or give it another distance and tilt. `release_platform`: someone else drives
+   *  the platform; the run goes on with the same pose. */
+  next: "move_display" | "turn_display" | "tilt_display" | "release_platform" | null;
   /** The placement before `next` failed and is taken again; `lastFault` says why. */
   repeat: boolean;
   /** In the last picture of each camera. */

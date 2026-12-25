@@ -713,7 +713,8 @@ def solve(capture, previous=None, hold_out=True):
     used = np.concatenate([r[u] for r, u in zip(problem.residuals(x, poses, visits), problem.used)])
     holdout = predict_held(model, capture, held, held_visits, x, problem.pose_sigma)
     faults = [] if good else ["solve_diverged"]
-    slipped = [p for p in poses if capture.platform and np.max(np.abs(poses[p][:2])) > capture.step() / 2]
+    claims = {f.pose: len(f.command) for f in problem.frames}    # roll too when the platform tells it
+    slipped = [p for p in poses if capture.platform and np.max(np.abs(poses[p][:claims[p]])) > capture.step() / 2]
     if not capture.platform:
         faults.append("no_platform")
     depths = [np.linalg.norm(x[model.slices[k]][3:]) for k in range(model.placements)]

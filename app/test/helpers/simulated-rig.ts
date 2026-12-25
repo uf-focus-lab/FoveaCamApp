@@ -109,6 +109,8 @@ export interface SimulatedRig {
   accessory: SimulatedAccessory | null;
   /** Homes or zeroes it elsewhere: the same angles are now this much further, degrees of pan, tilt and roll. */
   rehome(by: [number, number, number]): void;
+  /** It reports its roll with the wrong sign. */
+  rollFlipped: boolean;
   /** Awaited by every move before it answers. */
   settling: ((move: number) => unknown) | null;
   /** The placement that stands before the rig. */
@@ -169,8 +171,8 @@ export function simulateRig({ x, inForce = {}, platform, seed = 1, painter = pai
         const snapped = snap && sim.accessory;
         command = [pan * RAD, tilt * RAD];
         stands = snapped ? wholeSteps(pan, tilt) : { pan: stepped(pan), tilt: stepped(tilt) };
-        roll = snapped ? 0.1 * Math.sin(7 * pan + 3 * tilt) : 0;
-        joint = [(stands.pan + off[0]!) * RAD + sim.lost, (stands.tilt + off[1]!) * RAD, (roll + off[2]!) * RAD];
+        roll = snapped ? 0.15 * Math.cos((Math.PI * pan) / 12 + tilt) : 0;
+        joint = [(stands.pan + off[0]!) * RAD + sim.lost, (stands.tilt + off[1]!) * RAD, ((sim.rollFlipped ? -roll : roll) + off[2]!) * RAD];
         play = POSE_SIGMA.map(s => normal() * s);
         clock += 1_500_000_000n;
         sim.moves.push(`${pan.toFixed(1)},${tilt.toFixed(1)}`);
@@ -222,7 +224,7 @@ export function simulateRig({ x, inForce = {}, platform, seed = 1, painter = pai
   }
 
   const sim: SimulatedRig = {
-    accessory: accessory ?? null, settling: null,
+    accessory: accessory ?? null, settling: null, rollFlipped: false,
     rehome(by) { off = off.map((v, i) => v + by[i]!); datum = { count: datum.count + 2, at: datum.at + 60_000 }; },
     fake, output: true, lost: 0, platformFault: null, placement: 0, pictures: 0, moves: [], closed: 0, coverStuck: false,
     viewer: { id: "v1", px: { w: 3840, h: 2160 }, css: { w: 1920, h: 1080 }, mm: { w: 2 * HALF[0], h: 2 * HALF[1] }, dpr: 2, pxPerMm: 1 / (2 * DEFAULT_DISPLAY.pitchMm),

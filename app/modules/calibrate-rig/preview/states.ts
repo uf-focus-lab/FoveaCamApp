@@ -158,6 +158,7 @@ export const STATES: Record<string, RigState> = {
   "Capturing, snap unsupported": state({ run: { ...CAPTURING, platformId: null, platformNotes: ["snap_unsupported", "unidentified"] }, seen: SEEN }),
   "Ended early, another platform": state({ canvas: READY, run: { ...PARTIAL_RUN, result: { ...PARTIAL_RUN.result!, ended: { code: "platform_changed", message: "platform was 2e8a:000a/PTZ and is now 2e8a:000a/Arm." } } }, apply: applied({ held: ["wide.f", "L.z", "L.f", "L.d", "R.z", "R.f", "R.d"] }) }),
   "Result, datum changed": state({ canvas: READY, run: { ...DONE, platformNotes: ["datum_changed", "snap_unsupported"] }, apply: applied() }),
+  "Waiting, platform taken": state({ run: { ...CAPTURING, phase: "waiting", next: "release_platform", lastFault: { code: "superseded", message: "Someone else drives the platform." } }, seen: { ...NONE_SEEN, C: SEEN.C } }),
 };
 
 /** The motion status the session publishes for a state. */

@@ -42,15 +42,14 @@ export function fullStepOf(steps: unknown): number | undefined {
 export function createCarrier(platform: PlatformLink, first: PlatformReport | null, sleep: (ms: number) => Promise<void>) {
   let known = first, id = idOf(first), datum = datumOf(first), snaps = Array.isArray(first?.steps), byHand = false, stood = false;
 
-  /** A newer move of someone else is no fault: ours is sent again until it is the one that ends. */
+  /** A move replaced by someone else's is sent again once; the second `superseded` is the caller's to yield to. */
   async function arrive<T>(move: () => Promise<T>): Promise<T> {
-    for (;;) {
-      try {
-        return await move();
-      } catch (error) {
-        if (connectorError(error).code !== "superseded") throw error;
-        await sleep(SUPERSEDED_RETRY_MS);
-      }
+    try {
+      return await move();
+    } catch (error) {
+      if (connectorError(error).code !== "superseded") throw error;
+      await sleep(SUPERSEDED_RETRY_MS);
+      return await move();
     }
   }
 

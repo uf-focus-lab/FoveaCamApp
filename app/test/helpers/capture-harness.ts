@@ -37,7 +37,7 @@ export function captureHarness({ placements, log, solver, ...options }: HarnessO
       };
     }),
     publish(run) {
-      const asks = run.phase === "waiting" && runs.at(-1)?.phase !== "waiting";
+      const asks = run.phase === "waiting" && run.next !== "release_platform" && runs.at(-1)?.phase !== "waiting";
       runs.push(run);
       // The operator moves the display at once, and gives up on one that is not seen.
       if (asks && ++moves > placements.length) void sequence.stop();

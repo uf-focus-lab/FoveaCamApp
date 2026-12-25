@@ -380,11 +380,29 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
       return await whileOn(() => platformStep(platform, async () => (await carrier[how](to, signal)) ?? null, signal));
     }
 
+    /** Who else drives the platform keeps it until the operator continues; then `move` starts over. */
+    async function yielding<T>(move: () => Promise<T>): Promise<T> {
+      for (const { phase } = state; ;) {
+        try {
+          return await move();
+        } catch (error) {
+          if (signal.aborted || connectorError(error).code !== "superseded") throw error;
+          report({ lastFault: { code: "superseded", message: "Someone else drives the platform." } });
+          await operator("release_platform", false, signal);
+          report({ phase, next: null, lastFault: null });
+        }
+      }
+    }
+
     /** Carries the rig to a pose from the side every pose is reached from; null when nobody can say where it stands. */
     async function reach(to: PlatformAngles, from: PlatformAngles | undefined): Promise<Stand | null> {
       if (!carrier) return { command: [0, 0], byHand: false, report: null, reached: null };
-      if (from?.tilt !== to.tilt || from.pan >= to.pan) await carry(leadIn(to));
-      const reached = await carry(to, "poseAt");
+      let aside = from?.tilt !== to.tilt || from.pan >= to.pan;
+      const reached = await yielding(async () => {
+        if (aside) await carry(leadIn(to));
+        aside = true;
+        return await carry(to, "poseAt");
+      });
       try {
         return await carrier.stand(to, reached, signal, count);
       } catch (error) {
@@ -572,7 +590,7 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
     /** Draws the target for where the display stands, and finds the exposures. */
     async function prepare(): Promise<void> {
       report({ phase: "showing" });
-      await carry(HOME);
+      await yielding(() => carry(HOME));
       // The larger dots of a far target are seen from everywhere.
       await show(FAR_MM);
       for (let drawn = false; ;) {
@@ -607,7 +625,7 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
           if (stand) await capturePose(at, stand, plan.bloom.includes(i));
         }
         // Level again, so that the operator sees where the rig looks.
-        await carry(HOME);
+        await yielding(() => carry(HOME));
       } catch (error) {
         if (signal.aborted || error instanceof RunFault) throw error;
         const named = connectorError(error);

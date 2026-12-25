@@ -10,7 +10,7 @@
 
 import {
   add, at, CENTER, cross, dot, EYE_AT, EYES, panAxis, panFoot, parameterNames, POSE, projection, scale, sub, targetAt, TARGETS_AT, tiltAxis,
-  tiltFoot, VISIT, type Eye, type RigCapture,
+  tiltFoot, VISIT, type Eye, type PlatformTurn, type RigCapture,
 } from "./rig-model.js";
 import {
   backlashOf, CHANCE, DISAGREE, disagreements, leftover, mirrorErrors, quadraticForm, residualMaps, spread, type Measured, type ModelChecks, type ResidualMaps,
@@ -228,7 +228,7 @@ export function* rigSolveSteps(capture: RigCapture, { previous, holdOut = true }
   let sum = 0, count = 0;
   frames.forEach((_, i) => problem.residuals(state, i).forEach((r, n) => { if (problem.used[i]![n]) { sum += r * r; count++; } }));
   const holdout = predictHeld(capture, held, heldVisits, state.x, problem.poseSigma);
-  const slipped = platform ? problem.blocks.filter((block, b) => !block.byHand && max(abs(state.own[b]![0]!), abs(state.own[b]![1]!)) > stepOf(capture) / 2).map(b => b.pose) : [];
+  const slipped = platform ? problem.blocks.filter((block, b) => !block.byHand && max(...claimedOf(frames[block.frames[0]!]!).map(k => abs(state.own[b]![k]!))) > stepOf(capture) / 2).map(b => b.pose) : [];
   const depths = Array.from({ length: placements }, (_, k) => hypot(...state.x.subarray(targetAt(k) + 3, targetAt(k) + 6)));
   const maps = residualMaps(problem, state), moves = disagreements(problem, state), raw = covariance;
   let { x, own } = state, back = (g: Float64Array) => g;
@@ -270,6 +270,9 @@ export function* rigSolveSteps(capture: RigCapture, { previous, holdOut = true }
     dropped: problem.used.map(u => [...u.keys()].filter(n => !u[n])), rms: sqrt(sum / count / 2),
   };
 }
+
+/** The angles a platform tells of a pose: pan, tilt, and roll when its command has one. */
+const claimedOf = ({ command }: { command: PlatformTurn }) => [...command.keys()];
 
 /** One mirror visit of each eye in every placement whose held poses show that eye nothing, each time another one. */
 function sparedVisits(capture: RigCapture, heldPoses: Set<number>): Set<number> {

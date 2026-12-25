@@ -48,6 +48,12 @@ describe("the platform's angles are a prior", () => {
     expect(poseSigmaOf({ platform: true, fullStep: FULL_STEP / 10 })).toEqual([0.3e-3, 0.3e-3, 0.3e-3, 0.05, 0.05, 0.05]);
   });
 
+  it("names a roll that is not what it says", async () => {
+    const h = harness();
+    h.sim.rollFlipped = true;
+    expect((await h.sequence.start({ side: 3 })).faults).toContain("platform_slip");
+  }, 60_000);
+
   it("gives the solver the step it reports", async () => {
     const steps: (number | undefined)[] = [], solver = vi.fn((terms: { fullStep?: number }) => { steps.push(terms.fullStep); return { add: async () => null, solve: async () => { throw new ConnectorError("stopped", ""); }, close() {} }; });
     await harness({ accessory: { ...ACCESSORY, perRev: 9_600 }, solver: solver as never }).sequence.start({ placements: 1, side: 2 }).catch(() => {});
@@ -127,17 +133,37 @@ describe("who it is", () => {
 });
 
 describe("standstill", () => {
-  it("looks only once the move has answered, and sends a superseded one again", async () => {
-    let moving = false, superseded = 0;
+  it("looks only once the move has answered, and sends a superseded one again once", async () => {
+    let moving = false, superseded = 0, again = -1;
     const h = harness({ before: () => expect(moving).toBe(false) });
     h.sim.settling = async n => {
       moving = true;
       await new Promise(resolve => setTimeout(resolve, 5));
-      if (n === 5 && superseded < 3) { superseded++; throw new ConnectorError("superseded", "A newer move replaced this one."); }
+      if ((n === 3 || n === 5) && again !== n) { superseded++; again = n; throw new ConnectorError("superseded", "A newer move replaced this one."); }
       moving = false;
     };
     expect(await h.sequence.start({ placements: 1, side: 2 })).toMatchObject({ poses: 5, skipped: {}, ended: null });
-    expect(superseded).toBe(3);
+    expect(superseded).toBe(2);
+    expect(h.runs.some(r => r.phase === "waiting")).toBe(false);
+  }, 30_000);
+
+  it.each([["on the way to a pose", 5], ["on the way home before a placement", 0], ["on the way home after it", 8]])("yields to another driver %s until the operator continues", async (_, taken) => {
+    const h = harness();
+    let driving = true, asked = 0;
+    h.sim.settling = n => {
+      if (n !== taken || !driving) return;
+      asked++;
+      throw new ConnectorError("superseded", "A newer move replaced this one.");
+    };
+    const run = h.sequence.start({ placements: 1, side: 2 });
+    await vi.waitFor(() => expect(h.runs.at(-1)).toMatchObject({ phase: "waiting", next: "release_platform", lastFault: { code: "superseded" } }), { timeout: 20_000 });
+    const { pose } = h.runs.at(-1)!;
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(asked).toBe(2);
+    driving = false;
+    h.sequence.nextPlacement();
+    expect(await run).toMatchObject({ poses: 5, skipped: {}, ended: null });
+    expect(h.runs.find((r, i) => h.runs[i - 1]?.next === "release_platform" && r.next === null)).toMatchObject({ phase: taken ? "capturing" : "showing", pose, lastFault: null });
   }, 30_000);
 
   it("ends a stopped run only once the platform stands still", async () => {

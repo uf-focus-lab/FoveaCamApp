@@ -28,6 +28,7 @@ describe("the calibration run's window", () => {
     ["Halted", ["fault", "Switch mirror output on", "halted"]],
     ["Display covered", ["fault", "Uncover the display", "display_covered"]],
     ["Ended early, platform fault", ["fault", "Ended: fix the platform", "motor_stalled"]],
+    ["Waiting, platform taken", ["warning", "Let the platform go", "superseded"]],
     ["Ended early, another platform", ["fault", "Ended: start again", "platform_changed"]],
     ["Solving", ["pending", "Solving", ""]],
     ["Result, held", ["warning", "Held 4 · Start again", "not_pinned"]],
