@@ -128,18 +128,7 @@ const rawPipes = createRawPipeRegistry(seams.raw);
 hub.add(manualControlSession());
 
 // --- mirror-link: streamed fovea scan patterns -----------------------------
-// Mirror Link streams its scans through the motion node; seams build its
-// scan-specific preview pipes (docs/spec/application/mirror-link.md).
-const mirrorLink = mirrorLinkSession(
-  asBroker(Pipe),
-  seams.undistort,
-  rawPipes,
-  seams.slice,
-  seams.scale,
-  seams.compress,
-  seams.alternating,
-  seams.rasterStack,
-);
+const mirrorLink = mirrorLinkSession();
 hub.add(mirrorLink);
 
 hub.add(

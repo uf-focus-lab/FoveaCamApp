@@ -1,38 +1,41 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
+import { applyGraph, graphReport, memoryGraph, ownGraph, setGraph } from "@orchestrator/graph";
+import { cameraNodes, cropNode } from "@orchestrator/graph-nodes";
+import { matchNodeIds, matchNodes, setMatchScales } from "@orchestrator/match-chain";
+import { nodeId } from "@lib/orchestrator/graph-contract";
 
-const calls = vi.hoisted(() => [] as unknown[][]);
-vi.mock("@orchestrator/scale-pipe", () => ({
-  createScalePipe: (...args: unknown[]) => {
-    calls.push(args.slice(1));
-    return { pipeId: args[2] };
-  },
-}));
+const camera = (serial: string) => ({ serial, getFeatureInt: (k: string) => (k === "Width" ? 1440 : 1080) });
+const triple = { leases: { L: { camera: camera("SL") }, R: { camera: camera("SR") }, C: { camera: camera("SC") } } } as never;
+const wide = { width: 640, height: 480 }, strip = nodeId.slice("SC", "strip");
+const chain = { app: "app", strip, needle: "needle" };
+const sources = {
+  ...cameraNodes(camera("SL") as never), ...cameraNodes(camera("SR") as never), ...cameraNodes(camera("SC") as never),
+  [strip]: cropNode(nodeId.convert("SC"), wide, { x: 0, y: 0, ...wide }),
+};
+const row = (id: string) => graphReport().find((r) => r.id === id)!;
 
-import { createNeedleScale, createStripScale, matchNodeIds, matchWiring } from "@orchestrator/match-chain";
+afterEach(() => setGraph(memoryGraph()));
 
-describe("match chain", () => {
-  it("scales the strip up to twice the wide frame and each needle from its raw convert pipe", () => {
-    calls.length = 0;
-    createStripScale({} as never, "strip", { width: 640, height: 480 }, 0.25);
-    const camera = { serial: "S1", getFeatureInt: (k: string) => (k === "Width" ? 1440 : 1080) };
-    createNeedleScale({} as never, camera as never, "scope-needle", { width: 40, height: 30 });
-    expect(calls).toEqual([
-      ["strip", "strip/scale/match", { params: { ratio: 0.25 }, maxWidth: 1280, maxHeight: 960 }],
-      ["camera/S1/convert", "camera/S1/convert/scale/scope-needle",
-        { params: { dsize: { width: 40, height: 30 } }, maxWidth: 1440, maxHeight: 1080 }],
-    ]);
+it("scales the strip up to twice the wide frame and each needle from its raw convert pipe", () => {
+  const { nodes } = matchNodes(chain, triple, wide, { ratio: 0.25, dsize: { width: 40, height: 30 } });
+  expect(nodes[nodeId.scale(strip, "match")]).toMatchObject({ inputs: [strip], params: { ratio: 0.25 }, output: { maxBytes: 1280 * 960 * 4 } });
+  expect(nodes[nodeId.scale(nodeId.convert("SL"), "needle")]).toMatchObject({
+    inputs: ["camera/SL/convert"], params: { dsize: { width: 40, height: 30 } }, output: { maxBytes: 1440 * 1080 * 4 },
   });
+});
 
-  it("wires each eye's needle and the shared strip into its match worker", () => {
-    const ids = matchNodeIds("app");
-    const wiring = matchWiring(ids, "win/app", { L: "nL", R: "nR" }, "strip");
-    expect(wiring.nodes.map(n => [n.id, n.kind, n.owner, n.transport])).toEqual([
-      [ids.L, "template-match", "win/app", "worker"],
-      [ids.R, "template-match", "win/app", "worker"],
+it("feeds each eye's needle and the shared strip to its match worker, and retunes them in place", () => {
+  const ids = matchNodeIds("app");
+  const { nodes, services, holds } = matchNodes(chain, triple, wide, { ratio: 0.25, dsize: { width: 40, height: 30 } });
+  const graph = ownGraph({ defer: () => {} }, "app");
+  graph.apply({ nodes: { ...sources, ...nodes }, services, holds });
+  for (const eye of ["L", "R"] as const)
+    expect(row(ids[eye]).inputs.map(({ from, port }) => [from, port])).toEqual([
+      [nodeId.scale(nodeId.convert(`S${eye}`), "needle"), "needle"], [nodeId.scale(strip, "match"), "haystack"],
     ]);
-    expect(wiring.edges.map(e => [e.from, e.to, e.port])).toEqual([
-      ["nL", ids.L, "needle"], ["strip", ids.L, "haystack"],
-      ["nR", ids.R, "needle"], ["strip", ids.R, "haystack"],
-    ]);
-  });
+  const { epoch } = row(nodeId.scale(strip, "match"));
+  setMatchScales(graph, chain, triple, { ratio: 0.5, dsize: { width: 80, height: 60 } });
+  expect(row(nodeId.scale(strip, "match")).epoch).toBe(epoch);
+  applyGraph("app", {});
+  expect(graphReport()).toEqual([]);
 });

@@ -95,10 +95,13 @@ const ctl = vi.hoisted(() => ({
   triggerOn: [] as string[],
   triggerOff: [] as string[],
   reports: [] as string[],
-  wirings: [] as Array<{
-    nodes: Array<{ id: string; kind: string }>;
-    edges: unknown[];
-  }>,
+  /** Node ids in the order they started and ended. */
+  started: [] as string[],
+  ended: [] as string[],
+  /** Runs right before an applied description ends nodes. */
+  ending: null as null | ((ids: string[]) => void),
+  /** Makes the next applied description fail. */
+  graphError: null as Error | null,
   workers: [] as Array<{ init: { pipes: Array<{ role: string; shmName?:string }>; meterName?:string; params?:Record<string,any> }; result?:(r:any)=>void; params?:Record<string,any>; sample?:CheckerCapture }>,
   /** When set, every worker's `sendParams` throws it. */
   sendParamsError: null as Error | null,
@@ -221,16 +224,6 @@ vi.mock("@orchestrator/diagnostics", () => ({
   },
 }));
 
-vi.mock("@orchestrator/graph-topology", () => ({
-  registerGraphWiring: (w: (typeof ctl.wirings)[number]) => {
-    ctl.wirings.push(w);
-    return () => {
-      const i = ctl.wirings.indexOf(w);
-      if (i >= 0) ctl.wirings.splice(i, 1);
-    };
-  },
-}));
-
 vi.mock("@orchestrator/vision-worker-host", () => ({
   createVisionWorker: (init: (typeof ctl.workers)[number]["init"],result:(r:any)=>void) => {
     if(ctl.decoderSpawnFailure && init.meterName===`win/mirror-link/chip-decoder/${ctl.decoderSpawnFailure}`)throw new Error("decoder spawn failed");
@@ -247,6 +240,7 @@ vi.mock("@orchestrator/vision-worker-host", () => ({
         if (ctl.sendParamsError) throw ctl.sendParamsError;
         w.params=params;
       },
+      setInput: () => {},
       terminate: () => {
         const i = ctl.workers.indexOf(w);
         if (i >= 0) ctl.workers.splice(i, 1);
@@ -297,11 +291,6 @@ vi.mock("@orchestrator/capture-helper", () => ({
 
 vi.mock("@orchestrator/registry", () => ({}));
 
-vi.mock("@orchestrator/raw-pipe", () => ({
-  CAPTURE_RING_DEPTH: 4,
-  rawPipeSpec: (_c: unknown, id: string) => ({ id }),
-}));
-
 vi.mock("@orchestrator/store-hub", () => ({
   read: async () => structuredClone(ctl.preferences),
   update: async (_path: unknown, patch: Record<string, unknown>) => {
@@ -326,6 +315,7 @@ import { splitScanProfiles } from "@modules/mirror-link/scan";
 const savedProfiles = (patch: Partial<ScanProfile>) => splitScanProfiles({ ...DEFAULT_SCAN_PROFILE, ...patch });
 const savedDisplay = (patch: Partial<EyeDisplayProfile>) =>
   ({ L: { ...DEFAULT_EYE_DISPLAY_PROFILE, ...patch }, R: { ...DEFAULT_EYE_DISPLAY_PROFILE, ...patch } });
+import { graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
 import mirrorLinkSession from "@modules/mirror-link/session";
 import {
   scanAngles,
@@ -463,6 +453,27 @@ async function settle(n = 12): Promise<void> {
 
 let perfNow = 0;
 
+/** The in-memory graph, its node changes in `ctl` and its rings named by node id. */
+function watchedGraph() {
+  const graph = memoryGraph();
+  const nodes = () => graph.report().filter(({ epoch }) => epoch).map(({ id }) => id);
+  setGraph({
+    ...graph,
+    apply(owner, description) {
+      if (ctl.graphError && description.nodes) throw ctl.graphError;
+      const before = nodes(), applied = graph.apply(owner, description), after = nodes();
+      const gone = before.filter(id => !after.includes(id));
+      if (gone.length) ctl.ending?.(gone);
+      ctl.ended.push(...gone);
+      ctl.started.push(...after.filter(id => !before.includes(id)));
+      return Object.fromEntries(Object.entries(applied).map(([id, ring]) => [id, { ...ring, shmName: `/fv.${id}` }]));
+    },
+  });
+}
+const nodeOf = (id: string | null) => graphReport().find((row) => row.id === id);
+const inputsOf = (id: string | null) => nodeOf(id)?.inputs.map(({ from }) => from);
+const readerRows = () => graphReport().filter(({ kind }) => kind === "chip-decoder");
+
 async function harness(
   opts: {
     calibrated?: boolean;
@@ -473,7 +484,7 @@ async function harness(
     decoderSpawnFailure?: "L"|"R";
     optical?: { focalY: number; L: number | null; R: number | null; override?: number };
     state?: Record<string, unknown>;
-    rawAcquireError?: Error;
+    graphError?: Error;
   } = {},
 ) {
   ctl.controller = { connected: true, serialNumber: opts.controllerSerial };
@@ -487,7 +498,10 @@ async function harness(
   ctl.triggerOn.length = 0;
   ctl.triggerOff.length = 0;
   ctl.reports.length = 0;
-  ctl.wirings.length = 0;
+  ctl.started.length = ctl.ended.length = 0;
+  ctl.ending = null;
+  ctl.graphError = opts.graphError ?? null;
+  watchedGraph();
   ctl.workers.length = 0;
   ctl.sendParamsError = null;
   ctl.decoderSpawnFailure=opts.decoderSpawnFailure??null;
@@ -502,80 +516,7 @@ async function harness(
     Object.assign(triple,{magnification:{L:opts.optical.L,R:opts.optical.R},zoomOverride:opts.optical.override??null});
   }
   ctl.triple = triple;
-  const alternatingSeam = {
-    advertise: vi.fn(() => 1),
-    unadvertise: vi.fn(),
-    attach: vi.fn(),
-    detach: vi.fn(),
-  };
-  const rasterSeam = {
-    advertise: vi.fn(() => 1),
-    unadvertise: vi.fn(),
-    attach: vi.fn(),
-    detach: vi.fn(),
-  };
-  const broker = {
-    advertise: () => 1,
-    connect: vi.fn((id: string) => ({
-      shmName: `/fv.${id}`,
-      epoch: 17,
-      // The broker's record (width 80) differs from cameraPipeSpec's (64): the flip
-      // pipe must be advertised with the BROKER's.
-      spec: {
-        id,
-        width: 80,
-        height: 48,
-        channels: 4,
-        bytesPerFrame: 80 * 48 * 4,
-      },
-    })),
-    disconnect: vi.fn(() => 0),
-    drop: () => {},
-  };
-  const undistortSeam = {
-    advertised: [] as string[],
-    attached: [] as Array<{ src: string; id: string; homography: boolean }>,
-    detached: [] as string[],
-    unadvertised: [] as string[],
-    advertise: (spec: { id: string }) => {
-      undistortSeam.advertised.push(spec.id);
-      return 1;
-    },
-    unadvertise: (id: string) => void undistortSeam.unadvertised.push(id),
-    attach: (src: string, id: string, o: { homography?: boolean }) =>
-      void undistortSeam.attached.push({
-        src,
-        id,
-        homography: o.homography === true,
-      }),
-    detach: (id: string) => void undistortSeam.detached.push(id),
-  };
-  const rawPipes = { acquire: () => {
-    if (opts.rawAcquireError) throw opts.rawAcquireError;
-    return { release: () => {} };
-  } };
-  const session = mirrorLinkSession(
-    broker as never,
-    undistortSeam as never,
-    rawPipes as never,
-    {
-      advertise: () => 1,
-      unadvertise() {},
-      attach() {},
-      steer() {},
-      detach() {},
-    },
-    {
-      advertise: () => 1,
-      unadvertise() {},
-      attach() {},
-      retune() {},
-      detach() {},
-    },
-    undefined,
-    alternatingSeam,
-    rasterSeam,
-  );
+  const session = mirrorLinkSession();
   const [serverEp, clientEp] = createEndpointPair();
   const server = new Channel(serverEp);
   const client = new Channel(clientEp);
@@ -651,10 +592,6 @@ async function harness(
     fault,
     lastScan,
     triple,
-    alternatingSeam,
-    rasterSeam,
-    broker,
-    undistortSeam,
   };
 }
 
@@ -693,10 +630,10 @@ describe("spec building", () => {
   it("releases a partially built vergence chain and can engage again", async () => {
     const h = await harness();
     ctl.spawnFailure = "win/mirror-link/match/R";
-    const connected = h.broker.connect.mock.calls.length, disconnected = h.broker.disconnect.mock.calls.length;
+    const before = graphReport();
     expect(await h.call("startVergence")).toBe(false);
     expect(ctl.workers.filter(w => w.init.meterName?.includes("/match/"))).toHaveLength(0);
-    expect(h.broker.disconnect.mock.calls.length - disconnected).toBe(h.broker.connect.mock.calls.length - connected);
+    expect(graphReport()).toEqual(before);
     ctl.spawnFailure = null;
     expect(await h.call("startVergence")).toBe(true);
     expect(ctl.workers.filter(w => w.init.meterName?.includes("/match/"))).toHaveLength(2);
@@ -771,7 +708,7 @@ describe("streamed scans", () => {
     expect(await h.call("startScan")).toBe(true);
     await settle(30);
     const { exposes, cancelled, scans } = ctl.motion;
-    const before = [exposes.length, cancelled.length, ctl.triggerOn.length, h.alternatingSeam.advertise.mock.calls.length, ctl.workers.length];
+    const before = [exposes.length, cancelled.length, ctl.triggerOn.length, ctl.started.length, ctl.workers.length];
     const pipes = h.state.scanPipes, flown = scans.length;
     expect(h.tele.scan_settling).toBe(false);
     for (let k = 1; k <= 10; k++) {
@@ -786,7 +723,7 @@ describe("streamed scans", () => {
     close(h.lastScan("L")!.program.center.angles, { x: 0.02, y: 0 });
     const kept = scans.slice(flown).filter(c => c.eye === "L").map(c => c.program.keepTurns ?? false);
     expect(kept).toEqual([...kept.slice(1).fill(true), false]);
-    expect([exposes.length, cancelled.length, ctl.triggerOn.length, h.alternatingSeam.advertise.mock.calls.length, ctl.workers.length]).toEqual(before);
+    expect([exposes.length, cancelled.length, ctl.triggerOn.length, ctl.started.length, ctl.workers.length]).toEqual(before);
     expect(h.state.scanPipes).toBe(pipes);
   });
 
@@ -962,13 +899,13 @@ describe("streamed scans", () => {
     expect(right.every(e => e.everyUs === 90_000)).toBe(true);
     expect(right.map(e => e.slot)).toEqual([0, 1, 2, 3]);
     expect(new Set(right.map(e => e.program)).size).toBe(1);
-    expect(h.rasterSeam.attach).toHaveBeenCalledTimes(2);
+    expect(ctl.started.filter(id => id.includes("/raster-stack/"))).toHaveLength(2);
     const pipes = h.session.state.scanPipes;
     expect(pipes.R).toContain("/raster-stack/");
     expect(ctl.motion.links.map(l => [l.camera, l.sink])).toEqual([["L", pipes.L], ["R", pipes.R]]);
     await h.call("stopScan");
     expect(h.session.state.scanPipes).toEqual({ L: null, R: null });
-    expect(h.rasterSeam.detach).toHaveBeenCalledWith(pipes.R);
+    expect(ctl.ended).toEqual([pipes.L, pipes.R]);
     expect(ctl.motion.links.every(l => l.unlinked)).toBe(true);
     expect(ctl.events.indexOf(`unlink R ${pipes.R}`)).toBeGreaterThan(-1);
   });
@@ -1009,7 +946,7 @@ describe("streamed scans", () => {
     const [first, last] = [left.slice(0, 4), left.slice(-4)];
     expect(last.map(e => e.slot)).toEqual([0, 1, 2, 3]);
     expect(last[0]!.program).not.toBe(first[0]!.program);
-    expect(h.rasterSeam.attach).toHaveBeenCalledTimes(2);
+    expect(ctl.started.filter(id => id.includes("/raster-stack/"))).toHaveLength(2);
     expect(moved.phaseAnchorNs - before.phaseAnchorNs).toBe(BigInt(h.tele.snake_feedback.L.offsetUs * 1000));
     expect(moved.phaseAnchorNs).not.toBe(before.phaseAnchorNs);
   });
@@ -1297,7 +1234,7 @@ describe("zigzag scan", () => {
     const h = await harness({ modes: ["Timed"], state: { scan_mode: "zigzag", zigzag_batch_rows: 3 } });
     expect(await h.call("startScan")).toBe(false);
     expect(h.tele.scan_blocked).toMatchObject({ kind: "exposure", title: expect.stringContaining("does not match every window") });
-    expect(h.rasterSeam.attach).not.toHaveBeenCalled();
+    expect(ctl.started.filter(id => id.includes("/raster-stack/"))).toEqual([]);
   });
 
   it("alternates frames when row batches open within the readout, and the check passes the same windows", async () => {
@@ -1344,10 +1281,7 @@ describe("rectification", () => {
   it("default on: one homography pipe per eye, ONE nominal H per side, re-pushed when the center pose moves", async () => {
     const h = await harness({ state: { decoder_eyes: { L: { enabled: true, view: "off" }, R: { enabled: true, view: "off" } } } });
     expect(h.session.state.rectify).toBe(true);
-    expect(h.undistortSeam.attached.filter((a) => a.homography)).toEqual([
-      { src: "camera/SL/convert", id: RECT.L, homography: true },
-      { src: "camera/SR/convert", id: RECT.R, homography: true },
-    ]);
+    expect([RECT.L, RECT.R].map(inputsOf)).toEqual([["camera/SL/convert"], ["camera/SR/convert"]]);
     expect(h.state.rectifyPipes).toEqual(RECT);
     expect(ctl.hPushes.map((p) => p.id)).toEqual([RECT.L, RECT.R]);
     expect(ctl.hPushes[0]!.hostNs).toBe(ctl.hostNs);
@@ -1371,31 +1305,22 @@ describe("rectification", () => {
 
   it("uncalibrated: no rectify pipes, nothing pushed", async () => {
     const h = await harness({ calibrated: false });
-    expect(h.undistortSeam.attached).toHaveLength(0);
+    expect(ctl.started.filter(id => id.endsWith("/undistort"))).toEqual([]);
     expect(ctl.hPushes).toHaveLength(0);
     expect(h.session.state.rectifyPipes).toEqual({ L: null, R: null });
   });
 
   it("toggle off retires consumers first (views, then the reader); on again rebuilds", async () => {
     const h = await harness({ state: { decoder_eyes: { L: { enabled: true, view: "off" }, R: { enabled: true, view: "off" } } } });
-    const seen: Array<{ id: string; views: unknown; reader: boolean }> = [];
-    h.undistortSeam.detach = (id: string) =>
-      void seen.push({
-        id,
-        views: { ...h.session.state.rectifyPipes },
-        reader: ctl.workers.some((w) =>
-          (w.init.pipes as Array<{ shmName: string }>).some(
-            (p) => p.shmName === `/fv.${id}`,
-          ),
-        ),
-      });
+    const seen: Array<{ ids: string[]; views: unknown; reader: boolean }> = [];
+    ctl.ending = (ids) => void seen.push({
+      ids,
+      views: { ...h.session.state.rectifyPipes },
+      reader: ctl.workers.some((w) => w.init.pipes.some((p) => ids.some((id) => p.shmName === `/fv.${id}`))),
+    });
     await h.setState("rectify", false);
     await settle();
-    expect(seen).toEqual([
-      { id: RECT.L, views: { L: null, R: null }, reader: false },
-      { id: RECT.R, views: { L: null, R: null }, reader: false },
-    ]);
-    expect(h.undistortSeam.unadvertised).toEqual([RECT.L, RECT.R]);
+    expect(seen).toEqual([{ ids: [RECT.L, RECT.R], views: { L: null, R: null }, reader: false }]);
     expect(h.state.rectifyPipes).toEqual({ L: null, R: null });
     expect(readerShm()).toEqual([
       "/fv.camera/SL/convert",
@@ -1408,15 +1333,13 @@ describe("rectification", () => {
     expect(readerShm()).toEqual([`/fv.${RECT.L}`, `/fv.${RECT.R}`]);
   });
 
-  it("teardown retires the rectify pipes after the reader, before the center undistort", async () => {
+  it("teardown ends the graph after its readers and leaves no node", async () => {
     const h = await harness({ state: { decoder_eyes: { L: { enabled: true, view: "off" }, R: { enabled: true, view: "off" } } } });
+    ctl.ending = () => void expect(ctl.workers).toEqual([]);
     h.session.unsubscribe(h.server);
     await settle(30);
-    expect(h.undistortSeam.detached).toEqual([
-      RECT.L,
-      RECT.R,
-      "camera/SC/undistort",
-    ]);
+    expect(ctl.ended).toEqual(expect.arrayContaining([RECT.L, RECT.R, "camera/SC/undistort", "camera/SL"]));
+    expect(graphReport()).toEqual([]);
     expect(h.session.state.rectifyPipes).toEqual({ L: null, R: null });
   });
 });
@@ -1465,7 +1388,7 @@ describe("gain profiles, persistence and drag release", () => {
 
   it("restores the preview gain override and the leases when activation fails after it", async () => {
     ctl.preferences = { display_profiles: savedDisplay({ preview_gain: 7 }) };
-    const h = await harness({ rawAcquireError: new Error("ring allocation failed") });
+    const h = await harness({ graphError: new Error("ring allocation failed") });
     expect(h.triple.leases.L.camera.gain).toBe(7);
     h.session.unsubscribe(h.server);
     await h.session.drained();
@@ -1939,7 +1862,7 @@ describe("independent per-eye chip decoders",()=>{
     const h=await harness({state:{decoder_eyes:{L:{enabled:true,view:"off"},R:{enabled:true,view:"off"}}}});
     expect(decoders().map(w=>w.init.meterName)).toEqual(["win/mirror-link/chip-decoder/L","win/mirror-link/chip-decoder/R"]);
     expect(decoders().map(w=>w.init.pipes.map(p=>p.role))).toEqual([["L"],["R"]]);
-    expect(ctl.wirings.flatMap(w=>w.nodes).filter(n=>n.kind==="chip-decoder")).toHaveLength(2);
+    expect(readerRows()).toHaveLength(2);
     await h.call("startScan");
     const peer=decoders().find(w=>w.init.pipes[0].role==="R")!;
     const revision=peer.params!.roles.R.profileRevision;
@@ -1951,17 +1874,13 @@ describe("independent per-eye chip decoders",()=>{
     expect(decoders().find(w=>w.init.pipes[0].role==="R")).toBe(peer);
     h.session.unsubscribe(h.server);await h.session.drained();
     expect(decoders()).toHaveLength(0);
-    expect(ctl.wirings.flatMap(w=>w.nodes).filter(n=>n.kind==="chip-decoder")).toHaveLength(0);
+    expect(readerRows()).toHaveLength(0);
   });
-  it("rolls back the first eye and both pipe references when the second eye fails during activation",async()=>{
+  it("rolls back the first eye and both graph rows when the second eye fails during activation",async()=>{
     const h=await harness({decoderSpawnFailure:"R",state:{rectify:false,display_profiles:savedDisplay({rectify:false}),decoder_eyes:{L:{enabled:true,view:"off"},R:{enabled:true,view:"off"}}}});
     await settle(40);
     expect(decoders()).toHaveLength(0);
-    expect(ctl.wirings.flatMap(w=>w.nodes).filter(n=>n.kind==="chip-decoder")).toHaveLength(0);
-    for(const id of ["camera/SL/convert","camera/SR/convert"]){
-      expect(h.broker.connect.mock.calls.filter(c=>c[0]===id)).toHaveLength(1);
-      expect(h.broker.disconnect.mock.calls.filter(c=>c[0]===id)).toEqual([[id, 17, undefined]]);
-    }
+    expect(readerRows()).toHaveLength(0);
     h.session.unsubscribe(h.server);await h.session.drained();
     expect(decoders()).toHaveLength(0);
   });
@@ -1973,7 +1892,7 @@ describe("independent per-eye chip decoders",()=>{
       decoder_eyes: { L: { enabled: true, view: "off" }, R: { enabled: true, kind: "checker", view: "off" } },
     } });
     await h.call("startScan");
-    expect(h.alternatingSeam.attach).not.toHaveBeenCalled();
+    expect(ctl.started.filter(id => id.includes("/alternating/"))).toEqual([]);
     const profiles = structuredClone(h.session.state.scan_profiles);
     profiles.L.alternating = true;
     await h.setState("scan_profiles", profiles);
@@ -1982,7 +1901,7 @@ describe("independent per-eye chip decoders",()=>{
     const { L, R } = h.session.state.scanPipes;
     expect(L).toContain("/alternating/");
     expect(R).toContain("/alternating/");
-    expect(h.alternatingSeam.attach).toHaveBeenCalledWith("camera/SL/convert", L, expect.any(BigInt));
+    expect(inputsOf(L)).toEqual(["camera/SL/convert"]);
     const left = decoders().find(worker => worker.init.pipes[0].role === "L");
     const checker = ctl.workers.find(worker => worker.init.meterName === "win/mirror-link/checker-decoder/R");
     expect(left?.init.pipes[0].shmName).toBe("/fv.camera/SL/convert");
@@ -1997,8 +1916,7 @@ describe("independent per-eye chip decoders",()=>{
     expect(checker?.init.pipes[0].shmName).toBe("/fv.camera/SR/convert");
     await h.call("stopScan");
     expect(h.session.state.scanPipes).toEqual({ L: null, R: null });
-    expect(h.alternatingSeam.detach).toHaveBeenCalledWith(L);
-    expect(h.alternatingSeam.detach).toHaveBeenCalledWith(R);
+    expect(ctl.ended).toEqual(expect.arrayContaining([L, R]));
     expect(decoders().find(worker => worker.init.pipes[0].role === "L")?.init.pipes[0].shmName)
       .toBe("/fv.camera/SL/convert");
     h.session.unsubscribe(h.server);

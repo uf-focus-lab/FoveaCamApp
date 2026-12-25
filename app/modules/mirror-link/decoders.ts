@@ -13,21 +13,19 @@ import { DecoderEpoch } from "@lib/decoder-epoch";
 import { EYES, type Eye } from "@lib/eyes";
 import { makeMat } from "@lib/mat";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import type { PipeSpec } from "@lib/orchestrator/pipe-contract";
 import type { RingReadout } from "@lib/ring-code";
 import { errorLine } from "@lib/util/errors";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import { report } from "@orchestrator/diagnostics";
 import type { CaptureAccessories } from "@orchestrator/accessories";
-import { registerGraphWiring } from "@orchestrator/graph-topology";
-import { leasePipe, type PipeBroker } from "@orchestrator/pipe-session";
 import type { ServerSession } from "@orchestrator/runtime";
 import { createVisionWorker, type VisionWorkerHandle } from "@orchestrator/vision-worker-host";
-import { visionPipeInput, type VisionResult } from "@orchestrator/vision-worker-protocol";
+import type { PipeInput, VisionResult } from "@orchestrator/vision-worker-protocol";
 import type { Point2d } from "core/Geometry";
 import type { createCheckerCollections } from "./checker-collections";
 import { mirrorLink, type DecoderKind, type ScanTelemetry } from "./contract";
 import { projectedDecoderAxis } from "./decoder-axis";
+import type { EyeReader } from "./graph";
 import { eyeScanPlan, planPath, type EyeScanPlan } from "./scan-program";
 
 /** The parts of an eye's running scan the decoders read. */
@@ -35,15 +33,17 @@ type DecodedEye = { plan: EyeScanPlan; revision: number; center: Point2d; applie
 
 export interface DecoderDeps {
   s: ServerSession<typeof mirrorLink>;
-  broker: PipeBroker;
+  /** Runs a worker's reader on one eye's pipe; `moved` tells it the pipe's node was replaced. */
+  openReader(id: string, reader: EyeReader, moved: () => void): { input: PipeInput; epoch: number };
+  closeReader(id: string): void;
   checkerCollections: ReturnType<typeof createCheckerCollections>;
   triple(): CalibratedTriple | null;
   run(): { eyes: Record<Eye, DecodedEye> } | null;
   scanActive(): boolean;
   /** The eye's published scan readout, while scanning. */
   scanReadout(side: Eye): ScanTelemetry | null;
-  /** The eye's alternating scan pipe, if one is built. */
-  alternating(side: Eye): { pipeId: string } | undefined;
+  /** The eye's scan pipe subtracts its alternating exposures. */
+  alternating(side: Eye): boolean;
   /** The eye's decoder input is its rectify pipe. */
   isRectified(side: Eye): boolean;
   /** The pipe the eye's decoder of `kind` reads. */
@@ -51,13 +51,13 @@ export interface DecoderDeps {
 }
 
 export function createDecoders(deps: DecoderDeps) {
-  const { s, broker, checkerCollections, triple, run, scanActive, scanReadout, alternating, isRectified, source } = deps;
+  const { s, checkerCollections, openReader, closeReader, triple, run, scanActive, scanReadout, alternating, isRectified, source } = deps;
 
   type DecoderNode = {
     kind: DecoderKind;
     pipeId: string;
     pipeEpoch: number;
-    spec: PipeSpec;
+    input: PipeInput;
     worker: VisionWorkerHandle;
     dispose(): void;
   };
@@ -107,7 +107,7 @@ export function createDecoders(deps: DecoderDeps) {
   }>> = {};
   /** The sawtooth's sweep direction in the decoder's image, from its path
    *  projected through the nominal pose. */
-  function linearDecoderAxes(side: Eye, spec?: PipeSpec): { primary: Point2d } | undefined {
+  function linearDecoderAxes(side: Eye, spec?: PipeInput): { primary: Point2d } | undefined {
     const t = triple();
     const eye = run()?.eyes[side];
     if (!t?.undistort || !spec || !eye || eye.plan.mode !== "sawtooth") return;
@@ -137,7 +137,7 @@ export function createDecoders(deps: DecoderDeps) {
       clearChecker(side);
       context = checkerContext[side] = { signature, id: `${side}-${++nextCheckerContext}` };
     }
-    const axes = linearDecoderAxes(side, decoderNodes[side]?.spec);
+    const axes = linearDecoderAxes(side, decoderNodes[side]?.input);
     const options: CheckerDecoderOptions & { enabled: boolean } = {
       contextId: context.id,
       enabled: checkerActive(side),
@@ -217,11 +217,11 @@ export function createDecoders(deps: DecoderDeps) {
           reason: "Zigzag scans do not support chip decoding." } };
         changed = true;
       }
-      const axes = linearDecoderAxes(side, decoderNodes[side]?.spec);
+      const axes = linearDecoderAxes(side, decoderNodes[side]?.input);
       return [side, {
         enabled: scanActive() && enabled && !unsupported,
         debug: mode === "ellipse" && options.view !== "off" && !unsupported,
-        scanMode, packetPlugin, algorithm, alternating: !!alternating(side), profileRevision: decoderEpoch.revision(side), profile,
+        scanMode, packetPlugin, algorithm, alternating: alternating(side), profileRevision: decoderEpoch.revision(side), profile,
         alternatingPeriodNs: alternating(side) && algorithm === "adaptive"
           ? (run()?.eyes[side].applied.periodUs ?? eyeScanPlan(profile).periodUs) * 1000 : undefined,
         linearAxis: axes?.primary,
@@ -292,24 +292,21 @@ export function createDecoders(deps: DecoderDeps) {
       const graphKind = kind === "checker" ? "checker-decoder" : "chip-decoder";
       const node=`${nodeId.win("mirror-link",graphKind)}/${side}`;
       const pipeId = source(t, side, kind);
-      const { handle, release } = leasePipe(broker, pipeId);
-      let unregister:(()=>void)|undefined;
+      const { input, epoch } = openReader(node, { kind: graphKind, eye: side, pipe: pipeId }, () => {
+        if (decoderNodes[side]?.input !== input) return;
+        disposeDecoderEye(side);
+        buildRingNode();
+      });
       try {
-        const pipe = visionPipeInput(side, handle);
-        unregister=registerGraphWiring({
-          nodes:[{id:node,kind:graphKind,owner:"win/mirror-link",output:{kind:"analysis",schema:graphKind},transport:"worker"}],
-          edges:[{from:pipeId,to:node,port:side,type:{kind:"frame",pixelFormat:"RGBA8",dtype:"U8"}}],
-        });
         const params = decoderParams(), roles = params.roles as Record<string, unknown>;
         const initial = kind === "checker" ? { kind: "mirror-checker", enabled: false } : { kind: "ring", ...params, roles: { [side]: roles[side] } };
-        const worker = createVisionWorker({ pipes: [pipe], params: initial, meterName: node },
+        const worker = createVisionWorker({ pipes: [input], params: initial, meterName: node },
           result => kind === "checker" ? onCheckerResult(result, side) : onRingResult(result, side));
-        const retireWiring = unregister;
-        decoderNodes[side] = { kind, pipeId, pipeEpoch: handle.epoch, spec: handle.spec, worker, dispose() {
-          try { worker.terminate(); } finally { try { retireWiring(); } finally { release(); } }
+        decoderNodes[side] = { kind, pipeId, pipeEpoch: epoch, input, worker, dispose() {
+          try { worker.terminate(); } finally { closeReader(node); }
         }};
       } catch(e) {
-        try { unregister?.(); } finally { release(); }
+        closeReader(node);
         throw e;
       }
       // Ownership has transferred to the decoder. If initialization fails
