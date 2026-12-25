@@ -26,7 +26,6 @@ vi.mock("@orchestrator/calibration", async (orig) => ({
   acquireTriple: async () => ctl.triple,
   loadMotionCalibration: async () => ({ calibration: { id: "steering" }, dispose: () => {} }),
 }));
-vi.mock("@orchestrator/graph-topology", () => ({ registerGraphWiring: () => () => {} }));
 vi.mock("@orchestrator/session-resources", async (orig) => ({ ...(await orig<object>()), publishSerials: () => {} }));
 vi.mock("@orchestrator/save-directory", () => ({ newSaveFolder: async () => ctl.folder }));
 vi.mock("@modules/calibrate-rig/rig-solver", async () => {
@@ -50,17 +49,27 @@ vi.mock("@modules/calibrate-rig/apply", async (orig) => ({
 }));
 vi.mock("@orchestrator/until", () => ({ until: async (check: () => boolean) => void check() }));
 vi.mock("@modules/calibrate-rig/detector-feed", () => ({
-  createDetectorFeed: ({ serial }: { serial: string }) => ({
-    setLayout: (layout: never) => ctl.sim.rig.setLayout(layout),
+  createDetectorFeed: (serial: string) => ({
+    restart: () => {},
     next: (_after: bigint, _us: number, signal: AbortSignal) => ctl.sim.rig.next(serial as Role, 0n, signal),
     close: async () => {},
   }),
 }));
 
+import { memoryGraph, setGraph } from "@orchestrator/graph";
 import calibrateRigSession from "@modules/calibrate-rig/session";
 
 let motion: FakeMotion, node: MotionNode;
 beforeEach(() => {
+  const memory = memoryGraph();
+  setGraph({
+    ...memory,
+    apply(owner, description) {
+      const detector = description.nodes?.["camera/C/target"];
+      if (detector?.kind === "target") ctl.sim.rig.setLayout(detector.params.layout as never);
+      return memory.apply(owner, description);
+    },
+  });
   ctl.folder = mkdtempSync(join(tmpdir(), "calibrate-rig-"));
   node = new MotionNode({ open: () => (motion = makeFakeMotion()) as unknown as Motion });
   setMotionNodeForTest(node);

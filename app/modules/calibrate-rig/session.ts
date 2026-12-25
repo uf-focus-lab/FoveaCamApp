@@ -18,6 +18,7 @@ import type { CalibratedTriple } from "@orchestrator/calibration";
 import { holdExposure, type ExposureHold } from "@orchestrator/camera-settings";
 import { modelledVolts, motionNode } from "@orchestrator/motion-node";
 import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import { ownGraph, type OwnedGraph } from "@orchestrator/graph";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import type { ServerSession } from "@orchestrator/runtime";
 import { findPlatform } from "@orchestrator/platform-link";
@@ -31,11 +32,9 @@ import { createCaptureSequence, type CaptureRig } from "./capture-sequence";
 import { calibrateRig, NO_PLATFORM, NONE_SEEN, type RigFault, type RigPlatform, type RigRun, type RigSeen, type Role } from "./contract";
 import { createDetectorFeed, type DetectorFeed } from "./detector-feed";
 import { createEvidenceLog } from "./evidence";
+import { rigGraph, ROLES } from "./graph";
 import { createRigSolver } from "./rig-solver";
 
-const ROLES = ["C", "L", "R"] as const;
-/** A marker then looks the same to all three cameras. */
-const MARKER_SCALE: Record<Role, number> = { C: 1, L: 1 / 8, R: 1 / 8 };
 /** Both modelled mirrors this close to their target, for this long, stand still. */
 const SETTLED_V = 0.05, SETTLED_MS = 120, SETTLE_TIMEOUT_MS = 3_000;
 /** Part of the mirror's voltage range a run uses. */
@@ -56,6 +55,7 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
   return defineResourceSession("calibrate-rig", calibrateRig, (s) => {
     let triple: CalibratedTriple | null = null;
     let session: MotionSession | null = null;
+    let graph: OwnedGraph | null = null;
     let aimed: Record<Eye, Point2d> | null = null;
     const motionStatus = createLeaseStatus("calibrate-rig", (motion_status) => { s.telemetry({ motion_status }); judge(); });
 
@@ -149,15 +149,17 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
       const close = async () => {
         const failures: string[] = [];
         aimed = null;
-        await Promise.all(ROLES.map(async role => {
-          await feeds[role]?.close().catch(error => failures.push(String(error)));
+        const ends = ROLES.map(role => feeds[role]?.close());
+        graph?.apply(rigGraph(t, null));
+        await Promise.all(ROLES.map(async (role, i) => {
+          await ends[i]?.catch(error => failures.push(String(error)));
           failures.push(...(await holds[role]?.restore() ?? []).map(what => `${role} ${what}`));
         }));
         if (failures.length) throw new ConnectorError("not_restored", `Cameras not restored: ${failures.join(", ")}`);
       };
       try {
         for (const role of ROLES) {
-          feeds[role] = createDetectorFeed(leases[role].camera, MARKER_SCALE[role]);
+          feeds[role] = createDetectorFeed(leases[role].camera.serial);
           holds[role] = holdExposure(leases[role]);
         }
       } catch (error) {
@@ -180,7 +182,10 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
         steering: { L: steering("L"), R: steering("R") },
         gainRange: { C: gain("C"), L: gain("L"), R: gain("R") },
         now: hostNowNs,
-        setLayout(layout) { for (const role of ROLES) feeds[role].setLayout(layout); },
+        setLayout(layout) {
+          graph!.apply(rigGraph(t, layout));
+          for (const role of ROLES) feeds[role].restart();
+        },
         next: (role, after, signal) => feeds[role].next(after, exposureUs[role], signal),
         async expose(role, us, gainDb) {
           await holds[role]!.set(us, gainDb);
@@ -213,6 +218,9 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
       if (!t) return;
       triple = t;
       scope.defer(() => { triple = null; });
+      graph = ownGraph(scope, "calibrate-rig");
+      graph.apply(rigGraph(t, null));
+      scope.defer(() => { graph = null; });
       session = useMotionLease(scope, {
         owner: "calibrate-rig", triple: t, halted: motionStatus.halted,
         aim() { if (aimed) session?.follow("both", { volts: [aimed.L, aimed.R] }); },
