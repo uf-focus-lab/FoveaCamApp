@@ -96,7 +96,8 @@ constexpr uint64_t UNPACED_US = 10'000;
 constexpr size_t POSE_WINDOWS = 64;
 constexpr int64_t POSE_MATCH_NS = 2'000'000;
 
-// How far ahead the triggers of a repeating exposure are scheduled.
+// How far ahead the triggers of a repeating exposure are scheduled, at least;
+// further where its motion is planned deeper.
 constexpr uint64_t REPEAT_HORIZON_US = 100'000;
 
 // A moving queue holds, past the lead, a stall of the planner loop and the
@@ -105,8 +106,8 @@ constexpr uint64_t REPEAT_HORIZON_US = 100'000;
 // STALL_HALF_LIFE_NS), up to STALL_MAX_US.
 constexpr double STALL_MAX_US = 150'000, STALL_MARGIN = 1.5;
 constexpr double STALL_HALF_LIFE_NS = 10e9;
-// Inputs taking longer than this hold the planner: the queues are topped up
-// between them.
+// Inputs taking longer than this hold the planner: between them replies
+// are read and the queues, triggers included, topped up.
 constexpr int64_t FED_WITHIN_NS = 4'000'000;
 // Restarts closer together than RESTART_CLEAN_NS wait a backoff that
 // doubles from RESTART_FIRST_NS up to RESTART_MAX_NS.
@@ -372,6 +373,16 @@ struct Stream::Inbox {
       queue.push_back({std::move(command), input, key});
     }
     cv.notify_one();
+  }
+
+  // Takes what the controller sent, which waits behind no input.
+  std::deque<Item> replies() {
+    std::scoped_lock lk(mtx);
+    const auto first = std::stable_partition(queue.begin(), queue.end(),
+                                             [](const Item &i) { return i.input != nullptr; });
+    std::deque<Item> taken(std::make_move_iterator(first), std::make_move_iterator(queue.end()));
+    queue.erase(first, queue.end());
+    return taken;
   }
 };
 
@@ -718,6 +729,10 @@ struct Stream::Planner {
 
   // Mirror behind command on a constant-velocity path, per d axis.
   Vec2 lagOf(int e) const { return lanes[e].lane->lag(); }
+
+  // How far ahead a trigger is queued. It waits for no plan: a lead raised
+  // for a slow one is not its own.
+  uint32_t triggerLead() const { return s.options_.leadUs; }
 
   uint32_t commandLead() const { return leadOf(calibration, profile); }
 
@@ -1342,7 +1357,7 @@ struct Stream::Planner {
         failLocally(t, Status::Overlap);
         return false;
       }
-    if (t.openUs < uint64_t(now()) + leadUs) {
+    if (t.openUs < uint64_t(now()) + triggerLead()) {
       failLocally(t, Status::Late);
       return false;
     }
@@ -1399,6 +1414,9 @@ struct Stream::Planner {
   void scheduleRepeats(double n) {
     if (!s.clock_.valid())
       return;
+    // As far as the motion they fire on is planned: a stall that motion
+    // outlasts drops no slot.
+    const uint64_t horizon = std::max({REPEAT_HORIZON_US, fillUs(0), fillUs(1)});
     for (auto it = repeats.begin(); it != repeats.end();) {
       const uint64_t id = it->first;
       Repeat &r = it->second;
@@ -1407,9 +1425,9 @@ struct Stream::Planner {
         r.anchorUs = firstOpen(q) + (q.atNs ? 0 : TRIGGER_FREEZE_US);
       while (!q.count || r.issued < q.count) {
         const uint64_t open = r.anchorUs + uint64_t(r.nextSlot) * q.everyUs;
-        if (double(open) >= n + REPEAT_HORIZON_US)
+        if (double(open) >= n + horizon)
           break;
-        if (double(open) < now() + leadUs || open < r.fromUs) {
+        if (double(open) < now() + triggerLead() || open < r.fromUs) {
           r.nextSlot++;
           continue;
         }
@@ -1981,8 +1999,10 @@ struct Stream::Planner {
     // overruns its estimate keeps the previous plan flying.
     else if ((lanes[0].replan || lanes[1].replan) && !(binds() && host < bindAtNs) &&
              !anyInFlight() && !tourHeadQueued() &&
-             lanes[0].lost.empty() && lanes[1].lost.empty() && (holding(reserveUs()) || !keepFed()))
+             lanes[0].lost.empty() && lanes[1].lost.empty() && (holding(reserveUs()) || !keepFed())) {
+      syncTriggers();
       replan();
+    }
     else if ((!lanes[0].replan && !lanes[1].replan) || retrackOnly)
       topUp();
     pruneOffPath();
@@ -2923,9 +2943,14 @@ struct Stream::Planner {
     l.backoffNs = RETRY_FIRST_NS;
   }
 
-  // Whether it sent the queues on.
+  // Whether it sent the queues on. Repeating triggers go on with the motion
+  // they fire on.
   bool keepFed() {
-    if (!started || halting || hostStale || !topUp())
+    if (!started || halting || hostStale)
+      return false;
+    scheduleRepeats(now());
+    syncTriggers();
+    if (!topUp())
       return false;
     flush();
     return true;
@@ -3936,6 +3961,24 @@ void Stream::post(std::function<void(Planner &)> command, Source source, uint64_
   inbox_->post(std::move(command), source == Source::Link ? "link" : "input", key);
 }
 
+// A test's stall, before a queued input or a service.
+void Stream::sleepStall() {
+  if (!stalling_.load(std::memory_order_acquire))
+    return;
+  uint32_t ms = 0;
+  {
+    std::scoped_lock lk(stallMtx_);
+    if (stalls_.times && hostNow() >= stalls_.nextNs) {
+      ms = stalls_.ms;
+      stalls_.nextNs = hostNow() + stalls_.everyNs;
+      if (!--stalls_.times)
+        stalling_ = false;
+    }
+  }
+  if (ms)
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+}
+
 void Stream::run() {
   raisePriority();
   planner_->sendHalt();
@@ -3951,6 +3994,8 @@ void Stream::run() {
     }
     if (stopping)
       break;
+    std::stable_partition(batch.begin(), batch.end(),
+                          [](const Inbox::Item &i) { return i.input == nullptr; });
     const int64_t begin = hostNow();
     meter_->begin(begin / 1'000'000);
     // A keyed input is superseded by a later one of its key, unless another
@@ -3974,24 +4019,16 @@ void Stream::run() {
         meter_->ingest(item.input, hostNow() / 1'000'000);
       if (superseded[i])
         continue;
-      if (hostNow() - begin > FED_WITHIN_NS)
+      if (hostNow() - begin > FED_WITHIN_NS) {
+        for (const Inbox::Item &reply : inbox_->replies())
+          reply.command(*planner_);
         planner_->keepFed();
+      }
+      if (item.input)
+        sleepStall();
       item.command(*planner_);
     }
-    if (stalling_.load(std::memory_order_acquire)) {
-      uint32_t ms = 0;
-      {
-        std::scoped_lock lk(stallMtx_);
-        if (stalls_.times && hostNow() >= stalls_.nextNs) {
-          ms = stalls_.ms;
-          stalls_.nextNs = hostNow() + stalls_.everyNs;
-          if (!--stalls_.times)
-            stalling_ = false;
-        }
-      }
-      if (ms)
-        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
-    }
+    sleepStall();
     planner_->paced(hostNow());
     const uint64_t packets = metrics_.segmentPackets;
     planner_->service();

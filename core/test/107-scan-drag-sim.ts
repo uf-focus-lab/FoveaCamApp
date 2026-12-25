@@ -10,7 +10,8 @@
 // the drag has settled the residual is a still scan's. Then the exposures are
 // replaced by later ones of the same scan, and the scan by one at 40 Hz that
 // carries on from the phase the mirror is at: neither leaves a period without
-// its frame.
+// its frame. A planner held up during the drag (`stalled`) loses none either,
+// nor one handed many edits at once that take long to apply (`burst`).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { steadyNowNs } from "core";
@@ -31,7 +32,12 @@ const drags: Record<string, (k: number) => [x: number, amp: number, axis: number
   centre: k => [745 + 40 * k, 1, 90],
   size: k => [745, 1 - 0.3 * k, 90],
   axis: k => [745, 1, 90 + 30 * k],
+  stalled: k => [745, 1 - 0.3 * k, 90],
 };
+/** How long and how often a replan of a wide shape holds the planner, ms. */
+const STALL = { ms: 120, everyMs: 300, times: 5 };
+/** Edits that reach the planner together, and how long each holds it, ms. */
+const BURST = { edits: 12, ms: 30, times: 3 };
 
 const rig = await openRig("lifted", EYES);
 const { m, sim } = rig;
@@ -47,6 +53,7 @@ try {
     const request = m.expose({ cameras: ["L"], pulseUs: PULSE_US, atNs: slotNs, everyUs: PERIOD_US, throughTransfers: true });
     await sleep(1000);
     const dragFrom = steadyNowNs();
+    if (name === "stalled") m.__stall(STALL.ms, STALL);
     const calls: number[] = [];
     for (let k = 1; k <= EDITS; k++) {
       const t0 = performance.now();
@@ -62,12 +69,12 @@ try {
     m.cancelExposure(request);
     await sleep(200);
     const records = rig.exposures.slice(first).filter(r => r.requestId === request);
+    assert(records.every(r => r.status === "Ok"), JSON.stringify(records.filter(r => r.status !== "Ok").map(r => [r.status, r.reason])));
     const during = records.filter(r => r.triggerNs! > dragFrom && r.triggerNs! < dragTo);
     const after = records.filter(r => r.triggerNs! > dragTo + 100_000_000n);
     const gaps = records.slice(1).map((r, i) => Number(r.triggerNs! - records[i]!.triggerNs!) / 1e3);
     const worst = (rs: typeof records) => Math.max(...rs.map(r => r.left!.residualRad!)) * 1e6;
     console.log(`${name}: ${during.length} frames in the drag, ${after.length} after, longest gap ${Math.max(...gaps).toFixed(0)} us, residual ${worst(during).toFixed(0)} / ${worst(after).toFixed(0)} urad, scan() ${Math.max(...calls).toFixed(1)} ms`);
-    assert(records.every(r => r.status === "Ok"), JSON.stringify(records.filter(r => r.status !== "Ok").map(r => [r.status, r.reason])));
     assert(Math.max(...gaps) < 1.5 * PERIOD_US, `${name}: a gap of ${Math.max(...gaps)} us`);
     assert(worst(during) > 5 * worst(after) && worst(during) < 1000, `${name}: the drag's residual ${worst(during)} urad`);
     assert(worst(after) < 50, `${name}: the settled residual ${worst(after)} urad`);
@@ -106,6 +113,22 @@ try {
     console.log(`${name}: ${records.length} frames ${records.map(r => r.status).filter(s => s !== "Ok")}, gaps ${Math.min(...gaps).toFixed(0)} to ${Math.max(...gaps).toFixed(0)} us, residual ${residual.toFixed(0)} urad`);
     assert(records.every(r => r.status === "Ok"));
     assert(Math.max(...gaps) < 1.5 * periodUs, `${name}: a gap of ${Math.max(...gaps)} us`);
+  }
+
+  {
+    const edits = Array.from({ length: BURST.edits }, (_, i) => program(745, 1 - 0.01 * i, 90, true, 25_000));
+    for (const p of edits) await m.prepareScan("L", p);
+    const first = rig.exposures.length;
+    for (let k = 0; k < BURST.times; k++) {
+      m.__stall(BURST.ms, { times: BURST.edits });
+      for (const p of edits) m.scan("L", p, { phaseAnchorNs: anchorNs });
+      await sleep(800);
+    }
+    const records = rig.exposures.slice(first).filter(r => r.requestId === request);
+    assert(records.every(r => r.status === "Ok"), `burst: ${JSON.stringify(records.filter(r => r.status !== "Ok").map(r => [r.status, r.reason]))}`);
+    const gaps = records.slice(1).map((r, i) => Number(r.triggerNs! - records[i]!.triggerNs!) / 1e3);
+    console.log(`burst: ${records.length} frames, longest gap ${Math.max(...gaps).toFixed(0)} us`);
+    assert(Math.max(...gaps) < 1.5 * 25_000, `burst: a gap of ${Math.max(...gaps)} us`);
   }
 } finally {
   await rig.close();

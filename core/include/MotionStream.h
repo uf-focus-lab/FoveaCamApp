@@ -515,6 +515,7 @@ private:
   LinkPtr link(const PortPipe::OutPort &source, const char *tag, const std::string &port,
                std::function<void(Stream &, const P &)> deliver);
   void run();
+  void sleepStall();
   Fault timed(int e, const Reference &ref, const Shape &asked, bool fastest, SweepRule rule,
               double quality, bool scanTurns, Program::Timed &out) const;
   // The planner's refusal of `ref` on eye `e`; fills `prepared` with what is
