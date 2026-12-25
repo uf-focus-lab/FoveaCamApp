@@ -253,6 +253,13 @@ describe("calibrate-drift with a stored drift", () => {
     }
   });
 
+  it("shows the drift in use when the controller's steering is not the host's", async () => {
+    const h = setup();
+    ctl.disk.set(CONFIG, { drift_l: { x: 0.5, y: 0.5 }, drift_r: null });
+    await settle();
+    expect(h.tele.saved).toEqual({ L: STORED.drift_l, R: STORED.drift_r });
+  });
+
   it("the servo origin is the raw own angle that sees the marker", async () => {
     setup();
     await settle();
