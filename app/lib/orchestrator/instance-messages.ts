@@ -32,6 +32,8 @@ export type StepOutcome =
   | "timed-out"
   | "failed";
 
+export const SAFE_OUTCOMES: ReadonlySet<StepOutcome> = new Set(["disarmed", "drained", "released", "never-held"]);
+
 export type TeardownEvent =
   | { at: "begin"; cause: TeardownCause }
   | { at: "step"; step: TeardownStep }

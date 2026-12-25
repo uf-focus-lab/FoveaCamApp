@@ -8,7 +8,13 @@
 // close the cameras, each step timed and reported to MAIN with a named outcome.
 // spec: docs/spec/application/windows.md#quiescence
 
-import type { InstanceToMain, StepOutcome, TeardownCause, TeardownStep } from "@lib/orchestrator/instance-messages";
+import {
+  SAFE_OUTCOMES as SAFE,
+  type InstanceToMain,
+  type StepOutcome,
+  type TeardownCause,
+  type TeardownStep,
+} from "../lib/orchestrator/instance-messages.js";
 
 /** A recording may take this long to finalize once the mirrors are safe. */
 export const FINALIZE_DRAIN_MS = 30_000;
@@ -38,8 +44,6 @@ export interface TeardownDeps {
 }
 
 type StepResult = { outcome: StepOutcome; detail?: string };
-
-const SAFE: ReadonlySet<StepOutcome> = new Set(["disarmed", "drained", "released", "never-held"]);
 
 const TIMED_OUT = Symbol("timed out");
 
@@ -91,12 +95,19 @@ export function createTeardown(deps: TeardownDeps) {
   async function drain(budgetMs: number): Promise<StepResult> {
     const sessions = deps.sessions();
     const waiting = new Set(sessions.map((session) => session.name));
-    for (const session of sessions) session.releaseResources();
+    const refused: string[] = [];
+    for (const session of sessions) {
+      try {
+        session.releaseResources();
+      } catch (error) {
+        refused.push(`${session.name}: ${error}`);
+      }
+    }
     const all = Promise.all(sessions.map((session) => session.drained().then(() => waiting.delete(session.name))));
     const result = await within(all.then(() => deps.afterDrain()), budgetMs);
-    return result === TIMED_OUT
-      ? { outcome: "timed-out", detail: `after ${budgetMs} ms, waiting for ${[...waiting].join(", ") || "the checker spool"}` }
-      : { outcome: "drained" };
+    if (result === TIMED_OUT)
+      return { outcome: "timed-out", detail: `after ${budgetMs} ms, waiting for ${[...waiting].join(", ") || "the checker spool"}` };
+    return refused.length ? { outcome: "failed", detail: refused.join(", ") } : { outcome: "drained" };
   }
 
   async function releaseCameras(): Promise<StepResult> {
@@ -106,15 +117,35 @@ export function createTeardown(deps: TeardownDeps) {
       : { outcome: "released" };
   }
 
-  /** Only the first call runs; what follows depends on its cause alone. */
+  function busy(session: DrainableSession): boolean {
+    try {
+      return session.busyReason() !== null;
+    } catch (error) {
+      log.error(`[teardown] ${session.name} could not say whether it is busy:`, error);
+      return false;
+    }
+  }
+
+  /** Only the first call runs; what follows depends on its cause alone. A
+   *  teardown that does not ack ends the process, whatever failed in it. */
   async function run(why: TeardownCause): Promise<void> {
     if (cause) return;
     cause = why;
+    try {
+      await conduct(why);
+    } catch (error) {
+      log.error("[teardown] failed:", error);
+    } finally {
+      if (!acked) deps.die();
+    }
+  }
+
+  async function conduct(why: TeardownCause): Promise<void> {
     const started = now();
     tell({ type: "teardown", event: { at: "begin", cause: why } });
 
     const mirrors = await step("mirrors", async () => ({ outcome: (await deps.disarm()) ? "disarmed" : "not-disarmed" }));
-    const finalizing = mirrors.outcome === "disarmed" && deps.sessions().some((session) => session.busyReason() !== null);
+    const finalizing = mirrors.outcome === "disarmed" && deps.sessions().some(busy);
     if (finalizing) tell({ type: "finalizing" });
     const sessions = await step("sessions", () => drain(finalizing ? FINALIZE_DRAIN_MS : DRAIN_MS));
     const cameras = await step("cameras", releaseCameras);
@@ -122,18 +153,18 @@ export function createTeardown(deps: TeardownDeps) {
     const total = `${Math.round(now() - started)} ms`;
     if (why !== "requested") {
       log.error(`[teardown] cold exit (${why}) after ${total}: never acked by design, MAIN's janitor sweeps`);
-      return deps.die();
+      return;
     }
     const unsafe = [describe("mirrors", mirrors), describe("cameras", cameras)]
       .filter((_, i) => !SAFE.has([mirrors, cameras][i]!.outcome));
     if (unsafe.length) {
       log.error(`[teardown] not acked after ${total}: ${unsafe.join("; ")}`);
-      return deps.die();
+      return;
     }
-    acked = true;
-    log.log(`[teardown] acked after ${total}${SAFE.has(sessions.outcome) ? "" : `, ${describe("sessions", sessions)}`}`);
     // MAIN reaps this process once it has the ack.
     tell({ type: "quiesced" });
+    acked = true;
+    log.log(`[teardown] acked after ${total}${SAFE.has(sessions.outcome) ? "" : `, ${describe("sessions", sessions)}`}`);
   }
 
   return {

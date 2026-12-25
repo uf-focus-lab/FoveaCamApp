@@ -257,11 +257,11 @@ hub.add(
   calibrateIntrinsicSession(asBroker(Pipe), rawPipes, compressSeam),
 );
 
-// --- calibrate-dynamics: live pulsed-LED mirror calibration --------------
-hub.add(calibrateDynamicsSession(asBroker(Pipe), rawPipes));
-
 // --- calibrate-drift: per-fovea drift measurement -------------------------
 hub.add(calibrateDriftSession(asBroker(Pipe), rawPipes, compressSeam));
+
+// --- calibrate-dynamics: live pulsed-LED mirror calibration --------------
+hub.add(calibrateDynamicsSession(asBroker(Pipe), rawPipes));
 
 // --- calibrate-distortion: projector-alignment/homography check -----------
 hub.add(
