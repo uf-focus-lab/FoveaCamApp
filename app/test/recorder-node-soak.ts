@@ -29,14 +29,12 @@ import { describe, it, expect } from "vitest";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createRequire } from "node:module";
 import { Aravis, Pipe, Testing, cleanup } from "core";
 import { McapIndexedReader } from "@mcap/core";
 import {
   createRecorderNode,
   type RecorderPipeConnection,
 } from "@orchestrator/recorder-node";
-import { readerAddonPath } from "@orchestrator/vision-worker-host";
 
 const SOAK_MS = Number(process.env.SOAK_MS ?? 12_000);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -44,8 +42,9 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const A = Aravis;
 const P = Pipe as unknown as {
   advertise(spec: Record<string, unknown>): number;
-  connect(id: string): { shmName: string };
-  disconnect(id: string): number;
+  connect(id: string, maxHz?: number): { shmName: string };
+  disconnect(id: string, epoch?: number, maxHz?: number): number;
+  list(): { id: string; bytesTotal: number }[];
   close(id: string): void;
   drop(id: string): void;
 };
@@ -206,21 +205,12 @@ describe("recorder node churn soak (dynamic streams + descriptors + camera matri
       node.stats(); // exercise the low-rate UI-stats path during the soak
     }
 
-    // Sample each STATIC producer's published latest seq on a MAIN-side reader
-    // BEFORE finalize (connections unmap on release) — the independent ground
-    // truth for "published" against which written + drops must reconcile.
-    const addon = createRequire(import.meta.url)(readerAddonPath()) as {
-      open(name: string): object;
-      latestSeq(h: object): bigint;
-      close(h: object): void;
-    };
+    // What each pipe accepted from its producer: the independent ground truth
+    // that written + drops must reconcile with. Nothing reads the rings.
     const publishedAtStop: Record<string, number> = {};
     for (const name of STATIC) {
-      const { shmName } = P.connect(pipeIdFor(name)); // extra refcount; released below
-      const h = addon.open(shmName);
-      publishedAtStop[name] = Number(addon.latestSeq(h));
-      addon.close(h);
-      P.disconnect(pipeIdFor(name));
+      const pipe = P.list().find(({ id }) => id === pipeIdFor(name))!;
+      publishedAtStop[name] = pipe.bytesTotal / bytesPerFrame;
     }
 
     const elapsedSec = (Date.now() - started) / 1000;

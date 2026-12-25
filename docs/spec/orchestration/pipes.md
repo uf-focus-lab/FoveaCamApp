@@ -214,6 +214,7 @@ source); →0 parks it.
 **It compresses every frame in order, or says how many it could not.** Its queue
 holds 8 frames and never blocks the camera; when it is full the oldest frame is
 shed, and the next blob carries the count to the recorder (`droppedUpstream`).
+What is still queued when a recording stops is not part of it, and is in no counter.
 
 ## Anaglyph style setting {#anaglyph-style}
 
