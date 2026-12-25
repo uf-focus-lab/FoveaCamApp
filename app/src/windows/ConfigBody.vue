@@ -26,6 +26,8 @@ import {
   enumerateRecords,
   recordsForTriple,
   connectedEyeKeys,
+  aggregateBlock,
+  contentText,
   recordRow,
   categoryTitle,
   DEFAULT_BASELINE_MM,
@@ -330,12 +332,8 @@ const tripleRecords = computed<CalibrationRecord[]>(() =>
 );
 const recordRows = computed(() => tripleRecords.value.map(recordRow));
 const selectedCount = computed(() => selectedIds.value.size);
-// Aggregate is EXTRINSIC-only (intrinsic solves aren't concatenable) and never
-// crosses kinds — the header button gates on an all-extrinsic selection.
-const selectedAllExtrinsic = computed(() => {
-  const sel = tripleRecords.value.filter((r) => selectedIds.value.has(r.id));
-  return sel.length >= 2 && sel.every((r) => r.inner.kind === "extrinsic");
-});
+const selectedRecords = computed(() => tripleRecords.value.filter((r) => selectedIds.value.has(r.id)));
+const aggregateBlocked = computed(() => aggregateBlock(selectedRecords.value));
 // The inspect visualizer is extrinsic-only — its dataset, or null for intrinsic.
 const inspectDataset = computed(() =>
   inspecting.value?.inner.kind === "extrinsic" ? inspecting.value.inner.dataset : null,
@@ -415,15 +413,8 @@ async function doDiscardRecord(rec: CalibrationRecord): Promise<void> {
 }
 
 async function aggregateSelected(): Promise<void> {
-  const sel = tripleRecords.value.filter((r) => selectedIds.value.has(r.id));
-  if (sel.length < 2 || !selectedTripleKey.value) return;
-  // Never aggregate across kinds — and only extrinsic records aggregate at all
-  // (intrinsic solves aren't a concatenable capture array). The header button is
-  // already gated to extrinsic-only selections; guard here too.
-  if (sel.some((r) => r.inner.kind !== "extrinsic")) {
-    notify("Only extrinsic records can be aggregated.");
-    return;
-  }
+  const sel = selectedRecords.value;
+  if (aggregateBlocked.value || !selectedTripleKey.value) return;
   const first = sel[0]!.outer.associations[0];
   const agg = await aggregateRecords(sel, {
     created: new Date().toISOString(),
@@ -839,14 +830,8 @@ onMounted(() => {
                    who hadn't selected two rows yet. -->
               <button
                 class="btn"
-                :disabled="!selectedAllExtrinsic"
-                :title="
-                  selectedAllExtrinsic
-                    ? 'Aggregate the selected records into a new record (sources are kept)'
-                    : selectedCount >= 2
-                      ? 'Only extrinsic records can be aggregated'
-                      : 'Select 2+ extrinsic records to aggregate'
-                "
+                :disabled="!!aggregateBlocked"
+                :title="aggregateBlocked ?? 'Aggregate the selected records into a new record (sources are kept)'"
                 @click="aggregateSelected"
               >
                 <Icon :icon="faLayerGroup" />
@@ -876,18 +861,10 @@ onMounted(() => {
               <span class="rec-main">
                 <span class="rec-title">
                   <span class="rec-kind" :class="row.kind">{{ row.kind }}</span>
-                  {{ row.count }}
-                  {{
-                    row.kind === "intrinsic"
-                      ? row.count === 1
-                        ? "view"
-                        : "views"
-                      : row.count === 1
-                        ? "datapoint"
-                        : "datapoints"
-                  }}
+                  {{ contentText(row) }}
                   <span v-if="row.role" class="rec-role">{{ row.role }}</span>
                   <span v-if="row.aggregated" class="rec-tag">aggregate</span>
+                  <span v-else-if="row.label" class="rec-tag" :title="row.computed ? 'Computed from a solve of the whole rig, not captured' : undefined">{{ row.label }}</span>
                 </span>
                 <span class="rec-time">{{ row.localeTime }}</span>
               </span>
@@ -910,7 +887,7 @@ onMounted(() => {
                   :disabled="row.kind !== 'extrinsic'"
                   :title="
                     row.kind === 'extrinsic'
-                      ? 'Inspect (observed vs projected)'
+                      ? `Inspect (${row.computed ? 'computed' : 'observed'} vs projected)`
                       : 'The visualizer is available for extrinsic records only'
                   "
                   @click="inspectRecord(tripleRecords.find((r) => r.id === row.id)!)"
@@ -1074,7 +1051,7 @@ onMounted(() => {
           </button>
         </h3>
         <div class="viz-body">
-          <CalibrationVisualizer v-if="inspectDataset" :dataset="inspectDataset" />
+          <CalibrationVisualizer v-if="inspectDataset" :dataset="inspectDataset" :computed="!!inspecting?.inner.computed" />
         </div>
         <div class="modal-actions">
           <button @click="inspecting = null">Close</button>

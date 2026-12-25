@@ -6,7 +6,8 @@
 // `tripleConfigPath` would surface here.
 
 import { describe, expect, it } from "vitest";
-import { getCameraKey } from "@lib/camera-config";
+import { getCameraKey, type ExtrinsicDataset } from "@lib/camera-config";
+import { aggregateRecords, extrinsicInner, intrinsicInner, makeRecord } from "@lib/calibration-records";
 import {
   enumerateCalibrationData,
   deleteCalibrationEntry,
@@ -16,6 +17,9 @@ import {
   resolveBaseline,
   connectedTripleHash,
   orderTriples,
+  recordRow,
+  contentText,
+  aggregateBlock,
   defaultTripleSelection,
   DEFAULT_BASELINE_MM,
   type CalStore,
@@ -211,5 +215,26 @@ describe("defaultTripleSelection", () => {
   });
   it("is null when no triples are configured", () => {
     expect(defaultTripleSelection(orderTriples([], null))).toBeNull();
+  });
+});
+
+describe("computed records", () => {
+  const point = { marker: 1 } as unknown as ExtrinsicDataset[number];
+  const record = (inner: Parameters<typeof makeRecord>[0]) => makeRecord(inner, { created: "2026-12-25T00:00:00.000Z", associations: [] });
+
+  it("are never shown as captured ones", async () => {
+    const captured = await record(extrinsicInner([point, point])), computed = await record({ ...extrinsicInner([point, point]), computed: true });
+    expect([captured, computed].map(r => contentText(recordRow(r)))).toEqual(["2 datapoints", "2 computed datapoints"]);
+    expect(contentText(recordRow(await record({ ...intrinsicInner({ rvecs: [] }), computed: true })))).toBe("computed lens");
+    // The mark is part of the record, so losing it makes another one.
+    expect(captured.id).not.toBe(computed.id);
+  });
+
+  it("are not aggregated", async () => {
+    const captured = await record(extrinsicInner([point])), other = await record(extrinsicInner([point, point])), computed = await record({ ...extrinsicInner([point]), computed: true });
+    expect(aggregateBlock([captured, other])).toBeNull();
+    expect(aggregateBlock([captured])).toMatch(/Select 2/);
+    expect(aggregateBlock([captured, computed])).toMatch(/Computed/);
+    await expect(aggregateRecords([captured, computed], { created: "x" })).rejects.toThrow(/computed/);
   });
 });

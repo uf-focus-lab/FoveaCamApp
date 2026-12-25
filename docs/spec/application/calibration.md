@@ -22,6 +22,10 @@ share one model:
   the source record ids. Editing the outer metadata NEVER changes the id (only the inner
   data does).
 
+`inner.computed` marks a record made from a solve of the whole rig, such as those of a
+[calibration run](./calibrate-rig.md#apply). Its datapoints are shown as computed, never as captured or observed
+ones, and `aggregateRecords` refuses it. As part of the inner data the mark cannot be lost without changing the id.
+
 Records live in per-kind store directories, keyed by their 32-hex id: extrinsic →
 `["calibrate-extrinsic", <id>]` (`EXTRINSIC_STORE`), intrinsic →
 `["calibrate-intrinsic", <id>]` (`INTRINSIC_STORE`). Schema v2 removed the flat

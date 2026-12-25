@@ -52,6 +52,8 @@ export interface ExtrinsicInner {
    *  (`createDataSet`). The array ORDER is significant and preserved through
    *  the hash (arrays are not reordered by canonicalization). */
   dataset: ExtrinsicDataset;
+  /** Made from a solve of the whole rig, not from pictures of its own. */
+  computed?: true;
 }
 
 /**
@@ -68,6 +70,8 @@ export interface IntrinsicInner {
   kind: "intrinsic";
   /** The `CameraCalibration` payload without `date`. */
   calibration: Record<string, unknown>;
+  /** Made from a solve of the whole rig, not from pictures of its own. */
+  computed?: true;
 }
 
 /** A record's immutable inner data (discriminated by `kind`). */
@@ -387,7 +391,7 @@ export function tripleAssociationMatcher(
  *
  * Aggregation is meaningful only for extrinsic records (intrinsic records hold a
  * solved calibration, not a concatenable capture array) — mixing kinds, or any
- * intrinsic input, throws. The config UI guards against offering it cross-kind.
+ * intrinsic input, throws; so does a computed record. The config UI guards against offering it cross-kind.
  */
 export async function aggregateRecords(
   records: readonly CalibrationRecord[],
@@ -395,6 +399,8 @@ export async function aggregateRecords(
 ): Promise<CalibrationRecord> {
   if (records.some((r) => r.inner.kind !== "extrinsic"))
     throw new Error("aggregateRecords: only extrinsic records can be aggregated");
+  if (records.some((r) => r.inner.computed))
+    throw new Error("aggregateRecords: computed datapoints are not captured ones");
   const dataset: ExtrinsicDataset = records.flatMap(
     (r) => (r.inner as ExtrinsicInner).dataset,
   );
