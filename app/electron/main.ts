@@ -30,6 +30,8 @@ import { createWindows } from "./windows";
 import { onCorrupt as onCorruptStore, storeFile } from "../orchestrator/store.js";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
+// A dev run given its own data directory keeps its whole profile there.
+if (process.env.VITE_DEV_SERVER_URL && process.env.FOVEA_DATA_PATH) app.setPath("userData", path.resolve(process.env.FOVEA_DATA_PATH));
 const DATA = app.getPath("userData");
 // MAIN's own store authority resolves its root from FOVEA_DATA_PATH, like its children.
 process.env.FOVEA_DATA_PATH ??= DATA;

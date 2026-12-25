@@ -236,6 +236,9 @@ instances. Settings / TeleCanvas windows are singleton, UNBOUND, orchestrator-fr
 window with no instance to back it. Main itself sets `FOVEA_DATA_PATH` for its own
 process (not just children) so its reused fs primitives resolve the store root.
 
+A dev run started with `FOVEA_DATA_PATH` set keeps its whole profile there, `userData`
+included: a test of the real app never touches the owner's settings.
+
 ## Update check {#update-check}
 
 Sources: `app/lib/update-check.ts` (rules), `app/electron/update-check.ts` (MAIN),
