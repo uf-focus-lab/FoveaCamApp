@@ -200,13 +200,14 @@ drop has one cause, so `droppedQueue + droppedRing + droppedUpstream == dropped`
 |---|---|---|
 | `droppedQueue` | `queue-overflow` | while the writer was mid-encode/write |
 | `droppedRing` | `ring-recycled` | while the writer was between items: a burst outran it |
-| `droppedUpstream` | `compress-behind` | by the compressor, before the recorder saw it |
+| `droppedUpstream` | `compress-behind` | by the compressor, before the recorder saw it or still queued when the stop timed out |
 
 ### Two clocks
 
 Every native frame notice carries two clocks:
-- `logTimeNs` — the container time axis the frame was written at (the brick's steady
-  clock, shared across every channel, so the viewer's relative-time seek domain stays
+- `logTimeNs` — the container time axis the frame arrived from the camera (host
+  steady clock, stamped once at capture and forwarded, so time spent queued does not
+  shift it; shared across every channel, so the viewer's relative-time seek domain stays
   single-clock — see `viewer/source.ts`).
 - `tNs` — the frame's trusted capture time (device time when stamped, else equal to
   `logTimeNs`); the value joined against exposure records.

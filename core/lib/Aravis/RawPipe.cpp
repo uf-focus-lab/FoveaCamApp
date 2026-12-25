@@ -70,6 +70,7 @@ void offerRaw(const Pixels &mat, uint64_t seq, const Pipe::FrameInfo &info,
   frame.mat = mat;
   frame.deviceTimestamp = meta.deviceTimestamp;
   frame.systemTimestamp = meta.systemTimestamp;
+  frame.arrivalNs = meta.arrivalNs;
   frame.seq = seq;
   {
     Meter::DispatchScope scope(meter);
@@ -149,6 +150,7 @@ protected:
     // timestamps between nodes are always trusted — never restamped here).
     meta.deviceTimestamp = frame->device_timestamp;
     meta.systemTimestamp = frame->system_timestamp;
+    meta.arrivalNs = frame->arrival_ns;
     offerRaw(m, ++seq_, info, meta, *sink_, fanout_, meter_);
   }
 
@@ -296,6 +298,7 @@ public:
     meta.deviceTimestamp = static_cast<uint64_t>(
         static_cast<int64_t>(arv_buffer_get_timestamp(buffer)) + clockOffsetNs);
     meta.systemTimestamp = arv_buffer_get_system_timestamp(buffer);
+    meta.arrivalNs = steadyNowNs();
     // The frame copies what it keeps before the buffer is requeued.
     offerRaw(cv::Mat(static_cast<int>(rows), static_cast<int>(rowBytes), CV_8UC1,
                      const_cast<void *>(data)),

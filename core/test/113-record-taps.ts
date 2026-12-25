@@ -27,14 +27,14 @@ const invariants = (c: ReturnType<typeof Recorder.stats>[string]) => {
   assert.equal(c.written + c.dropped, c.ingested, "written + dropped == ingested");
   assert.equal(c.droppedQueue + c.droppedRing + c.droppedUpstream, c.dropped, "every drop has a cause");
 };
-const messages = async (path: string) => {
+const messages = async (path: string, topic = "frames") => {
   const file = readFileSync(path);
   const reader = await McapIndexedReader.Initialize({ readable: {
     size: async () => BigInt(file.length),
     read: async (offset, length) => file.subarray(Number(offset), Number(offset + length)),
   } });
-  const out: Uint8Array[] = [];
-  for await (const { data } of reader.readMessages({ topics: ["frames"] })) out.push(data);
+  const out: { data: Uint8Array; logTime: bigint }[] = [];
+  for await (const { data, logTime } of reader.readMessages({ topics: [topic] })) out.push({ data, logTime });
   return out;
 };
 
@@ -79,13 +79,13 @@ const messages = async (path: string) => {
   Recorder.destroy(recorder);
   const recorded = await messages(path);
   assert.equal(recorded.length, counters.written);
-  for (const data of recorded) assert.deepEqual(Buffer.from(data), Buffer.from((image as unknown as Uint8Array).buffer));
+  for (const { data } of recorded) assert.deepEqual(Buffer.from(data), Buffer.from((image as unknown as Uint8Array).buffer));
   for (const id of [NEXT, CROP]) { Aravis.detachBrick(id); Pipe.drop(id); }
   Testing.releaseSource(SOURCE);
 }
 
 // ---- a compressed recording ------------------------------------------------
-const compressed = async (size: number, fps: number, level: number, ms: number) => {
+const compressed = async (size: number, fps: number, level: number, ms: number, end: "stop" | "remove" = "stop") => {
   const bytes = size * size, RAW = "camera/test/raw", ZLIB = `${RAW}/zlib`;
   let state = 1;
   const noise = Uint8Array.from({ length: bytes }, () => 100 + ((state = Math.imul(state, 1103515245) + 12345) >>> 28));
@@ -97,11 +97,13 @@ const compressed = async (size: number, fps: number, level: number, ms: number) 
   const path = join(dir, `zlib-${size}.fcap`);
   const recorder = recording("recorder/zlib", path);
   Recorder.addStream(recorder, "frames", ZLIB, {}, false);
+  Recorder.addStream(recorder, "raw", RAW, {}, false);
   Pipe.connect(ZLIB, 0);
   await sleep(ms);
   const raw = brickStats(RAW)!, zlib = brickStats(ZLIB)!;
+  if (end === "remove") for (const name of ["frames", "raw"]) Recorder.removeStream(recorder, name);
   await Recorder.finalize(recorder, ms / 1000);
-  const counters = Recorder.stats(recorder).frames!;
+  const { frames: counters, raw: source } = Recorder.stats(recorder) as Record<string, ReturnType<typeof Recorder.stats>[string]>;
   Recorder.destroy(recorder);
   Aravis.detachBrick(ZLIB);
   Pipe.drop(ZLIB);
@@ -110,7 +112,11 @@ const compressed = async (size: number, fps: number, level: number, ms: number) 
   invariants(counters);
   const recorded = await messages(path);
   assert.equal(recorded.length, counters.written);
-  assert.equal(Buffer.compare(inflateSync(recorded.at(-1)!), noise), 0);
+  assert.equal(Buffer.compare(inflateSync(recorded.at(-1)!.data), noise), 0);
+  assert(Math.abs(counters.ingested - source.ingested) <= 1, `every exposure is written or counted: ${counters.ingested} of ${source.ingested}`);
+  const uncompressed = await messages(path, "raw"), times = new Set(uncompressed.map(({ logTime }) => logTime));
+  if (!source.dropped) for (const { logTime } of recorded.slice(0, -1)) assert(times.has(logTime), "queueing does not move a frame in time");
+  if (end === "stop") assert(recorded.at(-1)!.logTime >= uncompressed.at(-2)!.logTime, "the last frame before the stop is written");
   assert.equal(raw.dispatch!.ring.count, 0, "the raw ring has no reader");
   assert.equal(raw.busyMs, 0, "a raw brick renders nothing: its cost is dispatch");
   assert.equal(zlib.queue!.capacity, 8);
@@ -127,6 +133,10 @@ const compressed = async (size: number, fps: number, level: number, ms: number) 
   assert.equal(zlib.queue!.highWater, 8, "the queue filled before a frame was shed");
   assert(zlib.busyMs > 10 * zlib.dispatch!.totalMs, "compression is busy time, the offer is not");
   assert(raw.inputs.frame!.count > 2 * counters.written, "the camera thread never waited for it");
+}
+{
+  const { counters } = await compressed(1024, 60, 9, 1000, "remove");
+  assert(counters.droppedUpstream >= 8, "a stream removed at once counts what was queued");
 }
 rmSync(dir, { recursive: true, force: true });
 cleanup();

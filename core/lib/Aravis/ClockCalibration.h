@@ -61,19 +61,11 @@
 
 #include <napi.h>
 
+#include <HostClock.h>
+
 namespace Arv {
 
 class Camera;
-
-/** THE native host time authority: libc++ std::chrono::steady_clock, integer
- *  nanoseconds. All calibration offsets are expressed in THIS domain. */
-inline int64_t steadyNowNs() {
-  return std::chrono::duration_cast<std::chrono::nanoseconds>(
-             std::chrono::steady_clock::now().time_since_epoch())
-      .count();
-}
-
-inline int64_t steadyNowMs() { return steadyNowNs() / 1000000; }
 
 /** One calibration result (mirror of the JS `ClockCalibration`, method
  *  "latch"). `hostNs = rawDeviceNs + offsetNs`, both in steadyNowNs domain. */

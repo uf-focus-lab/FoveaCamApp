@@ -98,7 +98,8 @@ protected:
     cf->mat = image_;
     cf->seq = ++seq_;
     cf->format = format_;
-    cf->systemTimestamp = static_cast<uint64_t>(steadyNowNs());
+    cf->arrivalNs = steadyNowNs();
+    cf->systemTimestamp = static_cast<uint64_t>(cf->arrivalNs);
     cf->deviceTimestamp = hostClock_ ? cf->systemTimestamp : ++ticks_;
     cf->exposureUs = exposureUs_;
     meter_.emit("frame", steadyNowMs());
@@ -157,7 +158,8 @@ private:
     while (running_) {
       meter_.ingest("frame", steadyNowMs());
       ShmRing::FrameMeta meta;
-      meta.deviceTimestamp = meta.systemTimestamp = static_cast<uint64_t>(steadyNowNs());
+      meta.arrivalNs = steadyNowNs();
+      meta.deviceTimestamp = meta.systemTimestamp = static_cast<uint64_t>(meta.arrivalNs);
       offerRaw(image_, ++seq_, info, meta, sink_, fanout(), &meter_);
       std::this_thread::sleep_until(next += period);
     }

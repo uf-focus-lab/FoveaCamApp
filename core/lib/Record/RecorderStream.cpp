@@ -19,6 +19,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 #include <Aravis/ClockCalibration.h> // Arv::steadyNowNs — THE host time authority
 #include <utils/debug.h>
@@ -27,6 +28,13 @@
 namespace Record {
 
 namespace {
+constexpr std::chrono::seconds DRAIN_TIMEOUT{2};
+
+// The producer's queue as it stands: the one a compressor opened last.
+std::shared_ptr<Pipe::Backlog> backlogOf(const std::string &pipeId) {
+  auto &hub = Pipe::PipeHub::instance();
+  return hub.sink(pipeId) ? hub.publisher(pipeId).backlog() : nullptr;
+}
 } // namespace
 
 RecorderStream::RecorderStream(RecorderConfig cfg)
@@ -79,6 +87,7 @@ void RecorderStream::addStream(const std::string &name,
       s->metadata = metadata;
       s->wantsExtras = wantsExtras;
       s->live = true;
+      s->cut = 0;
     } else {
       auto owned = std::make_unique<Stream>();
       owned->name = name;
@@ -105,9 +114,15 @@ void RecorderStream::addStream(const std::string &name,
     s->live = false;
     throw std::runtime_error("recorder addStream: unknown pipe " + pipeId);
   }
+  s->tapped = true;
+  std::scoped_lock lock(m_);
+  s->backlog = backlogOf(pipeId);
+  s->lastSeq = s->backlog ? s->backlog->newest() : 0;
 }
 
 void RecorderStream::detachTap(Stream &s) {
+  if (!std::exchange(s.tapped, false))
+    return;
   // The publisher may already be gone (pipe dropped) — then its tap vector
   // died with it and there is nothing to remove.
   try {
@@ -119,17 +134,34 @@ void RecorderStream::detachTap(Stream &s) {
 }
 
 void RecorderStream::detachAllTaps() {
-  std::vector<Stream *> live;
+  std::vector<Stream *> all;
   {
     std::scoped_lock lock(m_);
-    for (auto &[name, s] : streams_)
-      if (s->live) {
-        s->live = false;
-        live.push_back(s.get());
-      }
+    for (auto &[name, s] : streams_) {
+      end(*s);
+      all.push_back(s.get());
+    }
   }
-  for (Stream *s : live)
+  for (Stream *s : all)
     detachTap(*s);
+}
+
+// Close the stream's count: what its producer still holds is a named drop.
+void RecorderStream::end(Stream &s) {
+  if (!std::exchange(s.live, false) || !s.backlog)
+    return;
+  if (!s.cut)
+    s.cut = s.backlog->newest();
+  if (s.cut <= s.lastSeq)
+    return;
+  const uint64_t lost = s.cut - s.lastSeq;
+  s.ingested.fetch_add(lost, std::memory_order_relaxed);
+  s.dropped.fetch_add(lost, std::memory_order_relaxed);
+  s.droppedUpstream.fetch_add(lost, std::memory_order_relaxed);
+}
+
+bool RecorderStream::admits(const Stream &s, const Pipe::FrameInfo &info) const {
+  return s.live && !failure_ && (!finalizing_ || (info.seq && info.seq <= s.cut));
 }
 
 void RecorderStream::removeStream(const std::string &name) {
@@ -139,8 +171,9 @@ void RecorderStream::removeStream(const std::string &name) {
     auto it = streams_.find(name);
     if (it == streams_.end() || !it->second->live)
       return;
-    it->second->live = false;
     s = it->second.get();
+    s->backlog = backlogOf(s->pipeId);
+    end(*s);
   }
   // Frames already queued still write (the channel stays registered); the tap
   // detach below returns only after no in-flight ingest remains, so the caller
@@ -220,10 +253,10 @@ void RecorderStream::ingest(Stream &s, const void *data,
       static_cast<size_t>(info.width) * info.channels * elemBytes;
   const size_t activeBytes =
       opaque ? info.payloadBytes : rowBytes * info.height;
-  // Trusted-time mapping (the JS worker's exact rule): logTime = the container
-  // AXIS (host steady clock, stamped at arrival); tNs = the frame's TRUSTED
+  // logTime = the container AXIS: the host time the frame left the camera, so
+  // time queued on the way here does not shift it; tNs = the frame's TRUSTED
   // device time when the source stamps it (forwarded verbatim), else the axis.
-  const int64_t logTimeNs = Arv::steadyNowNs();
+  const int64_t logTimeNs = meta.arrivalNs ? meta.arrivalNs : Arv::steadyNowNs();
   const int64_t tNs = meta.deviceTimestamp
                           ? static_cast<int64_t>(meta.deviceTimestamp)
                           : logTimeNs;
@@ -231,8 +264,9 @@ void RecorderStream::ingest(Stream &s, const void *data,
   std::vector<uint8_t> buf;
   {
     std::scoped_lock lock(m_);
-    if (finalizing_ || !s.live)
-      return; // not admitted — never counted (the tap is being detached)
+    if (!admits(s, info))
+      return; // not part of the recording, never counted
+    s.lastSeq = info.seq;
     s.ingested.fetch_add(1 + info.droppedBefore, std::memory_order_relaxed);
     s.dropped.fetch_add(info.droppedBefore, std::memory_order_relaxed);
     s.droppedUpstream.fetch_add(info.droppedBefore, std::memory_order_relaxed);
@@ -283,7 +317,7 @@ void RecorderStream::ingest(Stream &s, const void *data,
 
   {
     std::scoped_lock lock(m_);
-    if (finalizing_ || !s.live) {
+    if (!admits(s, info)) {
       // Lost the race against finalize/remove after admission — account it so
       // written + dropped == ingested stays exact.
       s.dropped.fetch_add(1, std::memory_order_relaxed);
@@ -476,26 +510,59 @@ void RecorderStream::fail(const std::string &reason) {
 // ---- finalize / abort --------------------------------------------------------
 
 void RecorderStream::beginFinalize(double durationSec) {
-  bool already;
+  std::vector<Stream *> ended;
   {
     std::scoped_lock lock(m_);
-    already = finalizing_;
+    if (finalizing_ && !failure_)
+      return;
+    if (!finalizing_)
+      draining_ = durationSec;
     finalizing_ = true;
+    for (auto &[name, s] : streams_) {
+      if (!s->live)
+        continue;
+      s->backlog = backlogOf(s->pipeId);
+      if (s->backlog && !failure_) {
+        s->cut = s->backlog->newest();
+      } else {
+        end(*s);
+        ended.push_back(s.get());
+      }
+    }
   }
-  detachAllTaps(); // NAPI thread — publisher-registry access stays serialized
-  if (already)
-    return;
+  for (Stream *s : ended)
+    detachTap(*s);
+}
+
+void RecorderStream::drainProducers() {
+  std::vector<std::pair<std::shared_ptr<Pipe::Backlog>, uint64_t>> queues;
+  std::optional<double> durationSec;
   {
     std::scoped_lock lock(m_);
+    durationSec = std::exchange(draining_, std::nullopt);
+    if (!durationSec)
+      return;
+    for (auto &[name, s] : streams_)
+      if (s->live)
+        queues.emplace_back(s->backlog, s->cut);
+  }
+  const auto until = std::chrono::steady_clock::now() + DRAIN_TIMEOUT;
+  for (auto &[backlog, cut] : queues)
+    backlog->settled(cut, until);
+  {
+    std::scoped_lock lock(m_);
+    for (auto &[name, s] : streams_)
+      end(*s);
     Item item;
     item.kind = ItemKind::Finalize;
-    item.durationSec = durationSec;
+    item.durationSec = *durationSec;
     queue_.push_back(std::move(item));
   }
   cv_.notify_one();
 }
 
 FinalizeResult RecorderStream::waitFinalize() {
+  drainProducers();
   std::unique_lock lk(doneM_);
   doneCv_.wait(lk, [&] { return done_; });
   return result_;

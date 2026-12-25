@@ -49,6 +49,7 @@ struct OwnedFrame : Shared<OwnedFrame> {
   PixelFormat format = RGBA8;
   uint64_t deviceTimestamp = 0;
   uint64_t systemTimestamp = 0;
+  int64_t arrivalNs = 0;
   uint32_t exposureUs = 0;
   uint64_t exposureMidpoint() const { return exposureMidpointNs(deviceTimestamp, exposureUs); }
   // The producer's frame counter: a consumer meters the frames it never saw
@@ -71,6 +72,7 @@ struct ConvertedFrame : Shared<ConvertedFrame> {
   PixelFormat format = RGBA8; // stamped so in-process taps carry the frame typing
   uint64_t deviceTimestamp = 0;
   uint64_t systemTimestamp = 0;
+  int64_t arrivalNs = 0;
   uint32_t exposureUs = 0; // the source's exposure, 0 when unknown
   double convertMs = 0;
   uint64_t seq = 0; // counts this producer's frames from 1
@@ -90,6 +92,7 @@ struct ConvertedFrame : Shared<ConvertedFrame> {
       of->format = format;
       of->deviceTimestamp = deviceTimestamp;
       of->systemTimestamp = systemTimestamp;
+      of->arrivalNs = arrivalNs;
       of->exposureUs = exposureUs;
       of->originX = originX;
       of->originY = originY;
@@ -200,16 +203,42 @@ private:
   const size_t capacity_;
 };
 
-class WindowTapChannel : public TapChannel {
+class WindowTapChannel : public TapChannel, public Pipe::Backlog {
 public:
   explicit WindowTapChannel(size_t capacity) : capacity_(capacity) {}
+  uint64_t newest() const override {
+    std::scoped_lock lock(mutex_);
+    return newest_;
+  }
+  bool settled(uint64_t seq, std::chrono::steady_clock::time_point until) override {
+    std::unique_lock lock(mutex_);
+    ++draining_;
+    const bool done = finished_.wait_until(
+        lock, until, [&] { return closed_ || finishedSeq_ >= seq; });
+    --draining_;
+    return done && finishedSeq_ >= seq;
+  }
+  // The reader is through with every frame up to `seq`.
+  void finish(uint64_t seq) {
+    {
+      std::scoped_lock lock(mutex_);
+      finishedSeq_ = seq;
+    }
+    finished_.notify_all();
+  }
   void write(const OwnedFrame::Ptr &frame) override {
     {
       std::scoped_lock lock(mutex_);
       if (closed_)
         throw Threading::EOS();
-      if (frames_.size() == capacity_)
-        frames_.pop_front(); // the reader finds the gap in `seq`
+      newest_ = frame->seq;
+      if (frames_.size() == capacity_) {
+        // The reader finds the gap in `seq`. A stop waits for what is queued,
+        // so nothing newer may push it out.
+        if (draining_)
+          return;
+        frames_.pop_front();
+      }
       frames_.push_back(frame);
       highWater_ = std::max(highWater_, frames_.size());
     }
@@ -234,6 +263,7 @@ public:
       frames_.clear();
     }
     arrived_.notify_all();
+    finished_.notify_all();
   }
   bool metered() const override { return true; }
   uint32_t takeHighWater() override {
@@ -243,9 +273,11 @@ public:
   uint32_t capacity() const override { return static_cast<uint32_t>(capacity_); }
 
 private:
-  std::mutex mutex_;
-  std::condition_variable arrived_;
+  mutable std::mutex mutex_;
+  std::condition_variable arrived_, finished_;
   std::deque<OwnedFrame::Ptr> frames_;
+  uint64_t newest_ = 0, finishedSeq_ = 0;
+  uint32_t draining_ = 0;
   size_t highWater_ = 0;
   bool closed_ = false;
   const size_t capacity_;
@@ -253,14 +285,11 @@ private:
 
 // Per-chain transport selector.
 struct ChannelKind {
-  enum Type { Leaky, Fifo, Window } type = Leaky;
-  size_t capacity = 0; // Fifo and Window
+  enum Type { Leaky, Fifo } type = Leaky;
+  size_t capacity = 0; // Fifo
   static ChannelKind leaky() { return {}; }
   static ChannelKind fifo(size_t cap) { return {Fifo, cap}; }
-  static ChannelKind window(size_t cap) { return {Window, cap}; }
   TapChannel::Ptr make() const {
-    if (type == Window)
-      return std::make_shared<WindowTapChannel>(capacity);
     if (type == Fifo)
       return std::static_pointer_cast<TapChannel>(
           std::make_shared<FifoTapChannel>(capacity));
@@ -392,6 +421,7 @@ protected:
     cf->format = target_;
     cf->deviceTimestamp = frame->device_timestamp;
     cf->systemTimestamp = frame->system_timestamp;
+    cf->arrivalNs = frame->arrival_ns;
     cf->exposureUs = frame->exposure_us;
     cf->convertMs = convertMs;
     cf->seq = ++seq_;
@@ -468,6 +498,7 @@ protected:
     meta.convertMs = cf->convertMs;
     meta.deviceTimestamp = cf->deviceTimestamp;
     meta.systemTimestamp = cf->systemTimestamp;
+    meta.arrivalNs = cf->arrivalNs;
     sink_->offer(m.data(), info, meta, [&] { return cf->sharedBytes(); });
   }
 

@@ -9,6 +9,7 @@
 #include <opencv2/imgproc.hpp>
 
 #include <arv.h>
+#include <HostClock.h>
 #include <Codec/Packed12.h>
 #include <opencv2/opencv.hpp>
 
@@ -96,6 +97,9 @@ public:
             clockOffsetNs)),
         system_timestamp(arv_buffer_get_system_timestamp(buffer)),
         timestamp(device_timestamp), exposure_us(exposureUs) {};
+
+  // When the frame left the camera, host time.
+  const int64_t arrival_ns = steadyNowNs();
 
   const cv::Mat raw;
   const PixelFormat format;

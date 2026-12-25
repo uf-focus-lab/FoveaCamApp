@@ -181,12 +181,13 @@ public:
   Meter::Snapshot probe() const;
 
   /** R-1 finalize, phase 1 (NAPI THREAD — all publisher-registry access stays
-   *  NAPI-serialized): refuse new admissions, detach every tap (the queue
-   *  content at this instant IS the drain snapshot), enqueue the finalize
-   *  marker. Idempotent. */
+   *  NAPI-serialized): fix the last frame of every stream. A producer with
+   *  a `Backlog` keeps its tap for the frames it has queued up to that one;
+   *  every other tap is detached. Idempotent. */
   void beginFinalize(double durationSec);
-  /** Phase 2 (any thread — drive from an AsyncTask): block until the writer
-   *  drained the snapshot + wrote the summary/footer, an abort short-circuited
+  /** Phase 2 (any thread — drive from an AsyncTask): wait `DRAIN_TIMEOUT` at
+   *  most for the producers' queues, count what they did not deliver as
+   *  droppedUpstream, then block until the writer drained its own queue + wrote the summary/footer, an abort short-circuited
    *  it, or a write failed. */
   FinalizeResult waitFinalize();
   /** Crash-shape (NAPI THREAD): detach taps, discard the queue, close the fd
@@ -223,7 +224,11 @@ private:
     std::string pipeId;
     MetaMap metadata;
     bool wantsExtras = false;
-    bool live = false;      // tap attached (guards double-add / late taps)
+    bool live = false;      // admits frames (guards double-add / late taps)
+    bool tapped = false;    // NAPI thread only
+    std::shared_ptr<Pipe::Backlog> backlog;
+    uint64_t lastSeq = 0;   // the last frame the backlog's producer delivered
+    uint64_t cut = 0;       // frames up to this one belong to a stopping recording
     uint16_t channelId = 0; // registered lazily on first frame (writer thread)
     bool registered = false;
     uint32_t writeSeq = 0;              // writer thread only
@@ -244,6 +249,9 @@ private:
   void recycle(Stream &s, std::vector<uint8_t> &&buffer); // under `m_`
   void detachTap(Stream &s);
   void detachAllTaps();
+  bool admits(const Stream &s, const Pipe::FrameInfo &info) const; // under `m_`
+  void end(Stream &s);                                             // under `m_`
+  void drainProducers();
   void writerMain();
   void fail(const std::string &reason);
   void writeItem(Item &item);
@@ -261,6 +269,7 @@ private:
   std::map<std::string, bool> dataLive_;      // admits postData
   std::map<std::string, uint16_t> dataChannelId_; // writer thread only
   bool finalizing_ = false; // set under m_: refuse new taps/admissions
+  std::optional<double> draining_; // under m_: the duration to finalize with
   std::optional<std::string> failure_; // under m_
 
   std::atomic<bool> abortRequested_{false};

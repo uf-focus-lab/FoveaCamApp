@@ -60,7 +60,7 @@ connected first), then on each edge. NAPI-thread only.
 **A consumer states the ring rate it reads at:** `connect(id, maxHz)`, and
 `disconnect(id, epoch, maxHz)` with the same value. Absent means every frame. 0
 means none: it keeps the producer running for an in-process tap, and the frame is
-not copied to the ring. The ring is written at the highest rate its consumers
+not copied to the ring. A disconnect at a rate no consumer holds throws. The ring is written at the highest rate its consumers
 state ([demand](./core-streams.md#demand)).
 
 ## quiesce {#quiesce}

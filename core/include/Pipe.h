@@ -11,6 +11,7 @@
 // brokers a ONE-TIME connect handshake. spec: docs/spec/orchestration/core-pipe.md
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -63,6 +64,7 @@ struct FrameInfo {
   uint32_t bytesPerElement = 1; // cv::Mat::elemSize1(); 4 for CV_32FC1 disparity
   size_t payloadBytes = 0; // >0 = opaque variable-length payload (compression)
   uint32_t droppedBefore = 0; // frames the producer lost since its last offer
+  uint64_t seq = 0; // the source's frame number, from a producer with a `Backlog`
 };
 
 /** Yields the frame's pixels, tight-packed and immutable, for a consumer that
@@ -105,6 +107,17 @@ using RecordTap =
     std::function<void(const void *data, const FrameInfo &info,
                        const ShmRing::FrameMeta &meta, const ShareFrame &share)>;
 
+/** What a queueing producer accepted and has not offered yet, by frame number.
+ *  Any thread. */
+class Backlog {
+public:
+  virtual ~Backlog() = default;
+  virtual uint64_t newest() const = 0;
+  /** Waits until the producer is through with every frame up to `seq`; false
+   *  when it stopped or `until` passed first. */
+  virtual bool settled(uint64_t seq, std::chrono::steady_clock::time_point until) = 0;
+};
+
 /** Source of frames feeding exactly one publisher (via its `FrameSink`).
  *  Scaffold/test: `SyntheticProducer`. 1c/1d: capture/CV producer threads. */
 class FrameProducer {
@@ -141,7 +154,7 @@ public:
 
   /** Consumer refcount (broker). Each consumer states the rate it reads the
    *  ring at (`NO_RING` for none) and leaves with the same rate; a rate no
-   *  consumer holds leaves nothing. The 0↔1 edges fire the consumer gate.
+   *  consumer holds throws. The 0↔1 edges fire the consumer gate.
    *  spec: docs/spec/orchestration/core-pipe.md#refcount-gate */
   uint32_t connect(double hz = Demand::EVERY_FRAME);
   uint32_t disconnect(double hz = Demand::EVERY_FRAME);
@@ -168,6 +181,10 @@ public:
    *  capture state). spec: docs/spec/orchestration/core-pipe.md#record-tap */
   void addRecordTap(uintptr_t token, RecordTap tap);
   void removeRecordTap(uintptr_t token);
+
+  /** The producer's queue, when it has one; NAPI thread only. */
+  void setBacklog(std::shared_ptr<Backlog> backlog) { backlog_ = std::move(backlog); }
+  const std::shared_ptr<Backlog> &backlog() const { return backlog_; }
 
   const PipeSpec &spec() const { return spec_; }
   const std::string &shmName() const { return shmName_; }
@@ -199,6 +216,7 @@ private:
   Demand::Shed shed_;             // producer thread only
   std::atomic<bool> closed_{false};
   std::atomic<uint64_t> bytesTotal_{0}; // producer-thread writer, relaxed reads
+  std::shared_ptr<Backlog> backlog_;
   ConsumerGate gate_; // NAPI-thread only (connect/disconnect/setConsumerGate)
 
   // native-recorder taps: fired under `tapMutex_` in offer() (producer thread);

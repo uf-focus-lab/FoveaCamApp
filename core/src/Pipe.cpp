@@ -220,8 +220,11 @@ uint32_t Publisher::connect(double hz) {
 
 uint32_t Publisher::disconnect(double hz) {
   const auto held = rates_.find(hz);
-  if (held == rates_.end())
-    return consumers();
+  if (held == rates_.end()) {
+    std::ostringstream message;
+    message << "pipe " << spec_.id << " has no consumer at " << hz << " Hz to disconnect";
+    throw std::invalid_argument(message.str());
+  }
   rates_.erase(held);
   ringHz_.store(rates_.empty() ? 0 : *rates_.rbegin(), std::memory_order_release);
   const uint32_t next = refcount_.fetch_sub(1, std::memory_order_acq_rel) - 1;

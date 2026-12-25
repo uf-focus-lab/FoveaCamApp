@@ -60,6 +60,8 @@ struct FrameMeta {
   double convertMs = 0;
   uint64_t deviceTimestamp = 0;
   uint64_t systemTimestamp = 0;
+  /** Host time the frame left the camera, stamped once and forwarded; 0 = unknown. */
+  int64_t arrivalNs = 0;
 };
 
 // Boot sweep policy: FoveaCam runs a single orchestrator process. On startup,

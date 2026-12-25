@@ -30,7 +30,7 @@ constexpr size_t QUEUED_FRAMES = 8;
 
 class CompressRunner {
 public:
-  CompressRunner(TapChannel::Ptr channel, Pipe::FrameSink *sink,
+  CompressRunner(std::shared_ptr<WindowTapChannel> channel, Pipe::FrameSink *sink,
                  size_t srcSlotBytes, uint32_t srcChannels, int level,
                  Meter::ThreadMeter &meter)
       : channel_(std::move(channel)), sink_(sink), srcChannels_(srcChannels),
@@ -71,6 +71,7 @@ private:
       lastSeq_ = in->seq;
       meter_.queueDepth(channel_->takeHighWater(), channel_->capacity(), steadyNowMs());
       compressAndOffer(in);
+      channel_->finish(in->seq);
     }
   }
 
@@ -101,11 +102,13 @@ private:
     info.originY = in->originY;
     info.payloadBytes = static_cast<size_t>(dstLen); // v5 opaque blob length
     info.droppedBefore = std::exchange(unreported_, 0);
+    info.seq = in->seq;
     ShmRing::FrameMeta meta;
     meta.tCapture = static_cast<double>(t);
     // Trusted-time: forward the source's device/system time (never restamp).
     meta.deviceTimestamp = in->deviceTimestamp;
     meta.systemTimestamp = in->systemTimestamp;
+    meta.arrivalNs = in->arrivalNs;
     {
       Meter::DispatchScope scope(&meter_);
       sink_->offer(dst_.data(), info, meta); // v5 opaque copy of dstLen bytes
@@ -113,7 +116,7 @@ private:
     meter_.emit("shm", steadyNowMs());
   }
 
-  TapChannel::Ptr channel_;         // the source's in-process OwnedFrame tap
+  const std::shared_ptr<WindowTapChannel> channel_; // the source's in-process tap
   Pipe::FrameSink *const sink_;
   const uint32_t srcChannels_;
   const int level_;
@@ -172,7 +175,8 @@ private:
       failure_ = "source " + sourceId_ + " detached";
       return;
     }
-    channel_ = ChannelKind::window(QUEUED_FRAMES).make();
+    channel_ = std::make_shared<WindowTapChannel>(QUEUED_FRAMES);
+    hub.publisher(id).setBacklog(channel_);
     try {
       source->openTap(channel_);
       auto &pub = hub.publisher(sourceId_);
@@ -213,7 +217,7 @@ private:
   Meter::ThreadMeter meter_;
   std::mutex mutex_;
   std::string failure_;
-  TapChannel::Ptr channel_;
+  std::shared_ptr<WindowTapChannel> channel_;
   std::optional<uint32_t> sourceEpoch_;
   std::unique_ptr<CompressRunner> runner_;
 };
