@@ -17,22 +17,20 @@ const row = (id: string) => graphReport().find((r) => r.id === id)!;
 afterEach(() => setGraph(memoryGraph()));
 
 it("scales the strip up to twice the wide frame and each needle from its raw convert pipe", () => {
-  const { nodes } = matchNodes(chain, triple, wide, { ratio: 0.25, dsize: { width: 40, height: 30 } });
+  const nodes = matchNodes(chain, triple, wide, { ratio: 0.25, dsize: { width: 40, height: 30 } });
   expect(nodes[nodeId.scale(strip, "match")]).toMatchObject({ inputs: [strip], params: { ratio: 0.25 }, output: { maxBytes: 1280 * 960 * 4 } });
   expect(nodes[nodeId.scale(nodeId.convert("SL"), "needle")]).toMatchObject({
     inputs: ["camera/SL/convert"], params: { dsize: { width: 40, height: 30 } }, output: { maxBytes: 1440 * 1080 * 4 },
   });
 });
 
-it("feeds each eye's needle and the shared strip to its match worker, and retunes them in place", () => {
+it("feeds each eye's needle and the shared strip to its match, and retunes them in place", () => {
   const ids = matchNodeIds("app");
-  const { nodes, services, holds } = matchNodes(chain, triple, wide, { ratio: 0.25, dsize: { width: 40, height: 30 } });
+  const nodes = matchNodes(chain, triple, wide, { ratio: 0.25, dsize: { width: 40, height: 30 } });
   const graph = ownGraph({ defer: () => {} }, "app");
-  graph.apply({ nodes: { ...sources, ...nodes }, services, holds });
+  graph.apply({ nodes: { ...sources, ...nodes } });
   for (const eye of ["L", "R"] as const)
-    expect(row(ids[eye]).inputs.map(({ from, port }) => [from, port])).toEqual([
-      [nodeId.scale(nodeId.convert(`S${eye}`), "needle"), "needle"], [nodeId.scale(strip, "match"), "haystack"],
-    ]);
+    expect(row(ids[eye]).inputs.map(({ from }) => from)).toEqual([nodeId.scale(nodeId.convert(`S${eye}`), "needle"), nodeId.scale(strip, "match")]);
   const { epoch } = row(nodeId.scale(strip, "match"));
   setMatchScales(graph, chain, triple, { ratio: 0.5, dsize: { width: 80, height: 60 } });
   expect(row(nodeId.scale(strip, "match")).epoch).toBe(epoch);

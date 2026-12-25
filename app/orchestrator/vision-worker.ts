@@ -29,7 +29,6 @@ import type {
   VisionResult,
   VisionWorkerIn,
 } from "./vision-worker-protocol.js";
-import { createTemplateMatchKernel } from "./template-match-kernel.js";
 import { createTileMatchKernel } from "./tile-match-kernel.js";
 import { createRingKernel } from "./ring-kernel.js";
 import { createCheckerKernel } from "@modules/calibrate-intrinsic/vision";
@@ -39,13 +38,10 @@ import { pixelLeaseCapacity, runPixelIngress, type PixelIngressInit } from "./pi
 import { startPixelPump } from "./pixel-pump.js";
 import type { VisionShmReader } from "./vision-shm-reader.js";
 
-/** Kernel registry — keyed by `params.kind`. `template-match` is the generic
- *  needle-into-haystack correlator (disparity-scope spawns two); `checker` serves intrinsic calibration; `ring` reads
- *  mirror-link's optical ring code (mirror-link spawns two `template-match`
- *  workers of its own for the shared vergence loop); `tile-match` finds a fovea
- *  and its tiles in the wide view for calibrate-drift. */
+/** Kernel registry — keyed by `params.kind`. `checker` serves intrinsic calibration;
+ *  `ring` reads mirror-link's optical ring code; `tile-match` finds a fovea and its
+ *  tiles in the wide view for calibrate-drift. */
 const KERNELS: Record<string, KernelFactory> = {
-  "template-match": createTemplateMatchKernel,
   "tile-match": createTileMatchKernel,
   checker: createCheckerKernel,
   ring: createRingKernel,

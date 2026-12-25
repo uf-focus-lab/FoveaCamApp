@@ -62,7 +62,6 @@ const h = vi.hoisted(() => {
     imms,
     createImm,
     triple: {} as unknown,
-    workers: {} as Record<string, Record<string, string>>,
     expose: null as ((request: unknown) => () => void) | null,
     poseReady: null as null | (() => boolean),
   };
@@ -91,16 +90,6 @@ vi.mock("@orchestrator/trigger-sync", () => ({
       setActive: () => {},
       setIntent: async () => {},
       stop: async () => {},
-    };
-  },
-}));
-vi.mock("@orchestrator/vision-worker-host", () => ({
-  createVisionWorker: ({ pipes, meterName }: { pipes: { role: string; shmName: string }[]; meterName: string }) => {
-    const inputs = h.workers[meterName] = Object.fromEntries(pipes.map(({ role, shmName }) => [role, shmName]));
-    return {
-      sendParams: () => {},
-      setInput: ({ role, shmName }: { role: string; shmName: string }) => { inputs[role] = shmName; },
-      terminate: () => { delete h.workers[meterName]; },
     };
   },
 }));
@@ -401,18 +390,16 @@ it("shows halted while the output is off and the next drag follows the tracks ag
 const MATCH_L = nodeId.win("disparity-scope", "match", "L");
 const row = (id: string) => graphReport().find((r) => r.id === id);
 
-it("declares the match chain, its workers and the tracker, and leaves nothing behind", async () => {
+it("declares the match chain and the tracker, and leaves nothing behind", async () => {
   await setup();
-  expect(row(MATCH_L)!.inputs.map(({ from, port }) => [port, from])).toEqual([
-    ["needle", nodeId.scale(nodeId.convert("L"), "scope-needle")],
-    ["haystack", nodeId.scale(nodeId.slice("C", "scope-strip"), "match")],
+  expect(row(MATCH_L)!.inputs.map(({ from }) => from)).toEqual([
+    nodeId.scale(nodeId.convert("L"), "scope-needle"),
+    nodeId.scale(nodeId.slice("C", "scope-strip"), "match"),
   ]);
   expect(row(nodeId.undistortKcf("C"))).toMatchObject({ kind: "hybrid", inputs: [{ from: nodeId.undistort("C") }] });
-  expect(Object.keys(h.workers)).toHaveLength(2);
   await close!();
   close = null;
   expect(graphReport().filter(({ id }) => id !== nodeId.controller())).toEqual([]);
-  expect(h.workers).toEqual({});
 });
 
 it("steers both crops without declaring the graph again", async () => {
@@ -422,16 +409,6 @@ it("steers both crops without declaring the graph again", async () => {
   await call("pointer", { p: { x: 1100, y: 600 }, buttons: 1, phase: "down" });
   expect(patched.mock.calls.map(([, id]) => id)).toEqual([nodeId.slice("C", "scope-tile"), nodeId.slice("C", "scope-strip")]);
   expect(applied).not.toHaveBeenCalled();
-});
-
-it("tells the match workers the ring of a replaced node", async () => {
-  await setup();
-  const before = { ...h.workers[MATCH_L] };
-  const picture = nodeId.convert("L"), { nodes, holds } = applied.mock.calls.filter(([owner]) => owner === "disparity-scope").at(-1)![1];
-  const wider = { ...nodes![picture], expose: { ringDepth: 8 } } as never;
-  applyGraph("disparity-scope", { nodes: { ...nodes, [picture]: wider }, holds });
-  expect(h.workers[MATCH_L]!.needle).not.toBe(before.needle);
-  expect(h.workers[MATCH_L]!.haystack).toBe(before.haystack);
 });
 
 it("swaps the tracker and follows on, re-armed", async () => {

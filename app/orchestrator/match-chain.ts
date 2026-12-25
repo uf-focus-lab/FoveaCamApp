@@ -2,18 +2,18 @@
 //
 // The fovea-into-wide match-vergence chain that Disparity Scope and MirrorLink both
 // declare: the strip scaled to the needles' pixel scale, one needle per raw fovea,
-// and the two template-match workers that read them.
+// and one `template-match` per eye that reads both.
 // spec: docs/spec/application/disparity-scope.md#topology
 
 import { EYES, type Eye } from "@lib/eyes";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import type { Size } from "core/Geometry";
 import type { CalibratedTriple } from "./calibration";
-import type { Hold, OwnedGraph, Service } from "./graph";
+import type { OwnedGraph } from "./graph";
 import { scaleNode, sizeOf, type Nodes } from "./graph-nodes";
 
 export interface MatchChain {
-  /** The app whose workers these are. */
+  /** The app whose nodes these are. */
   app: string;
   /** The pipe the strip is cut from the wide picture on. */
   strip: string;
@@ -38,20 +38,17 @@ export function matchNodeIds(app: string): Record<Eye, string> {
 /** The strip may grow to twice the wide frame. A needle comes from its RAW
  *  convert pipe: a homography-warped fovea is already demagnified once
  *  (spec §needle-geometry). */
-export function matchNodes(chain: MatchChain, triple: Pick<CalibratedTriple, "leases">, wide: Size, { ratio, dsize }: MatchScales) {
+export function matchNodes(chain: MatchChain, triple: Pick<CalibratedTriple, "leases">, wide: Size, { ratio, dsize }: MatchScales, heatmap = false): Nodes {
   const ids = matchNodeIds(chain.app);
   const haystack = nodeId.scale(chain.strip, "match");
   const nodes: Nodes = { [haystack]: scaleNode(chain.strip, { width: wide.width * 2, height: wide.height * 2 }, { ratio }) };
-  const services: Record<string, Service> = {};
-  const holds: Hold[] = [];
   for (const eye of EYES) {
     const { camera } = triple.leases[eye];
     const needle = needlePipe(chain, triple, eye);
     nodes[needle] = scaleNode(nodeId.convert(camera.serial), sizeOf(camera), { dsize });
-    services[ids[eye]] = { kind: "template-match", transport: "worker", output: { kind: "analysis", schema: "template-match" } };
-    holds.push({ pipe: needle, maxHz: Infinity, by: ids[eye], port: "needle" }, { pipe: haystack, maxHz: Infinity, by: ids[eye], port: "haystack" });
+    nodes[ids[eye]] = { kind: "template-match", inputs: [needle, haystack], params: { heatmap } };
   }
-  return { nodes, services, holds };
+  return nodes;
 }
 
 /** Retunes a running chain. */

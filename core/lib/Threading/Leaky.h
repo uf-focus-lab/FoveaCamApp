@@ -18,7 +18,7 @@ private:
   std::mutex mutex;
   std::condition_variable cond;
   std::shared_ptr<T> ptr = nullptr;
-  bool open = true;
+  std::atomic<bool> open{true};
   // Lock-free mirror of `ptr != nullptr`. With single-consumer `take`
   // semantics, non-null IS the new-data predicate (the producer only ever
   // stores non-null; only the consumer clears), so emptiness probes need no
@@ -83,8 +83,8 @@ public:
   // should prefer `take` over `next`.
   bool take(std::shared_ptr<T> &dst, bool wait = false) {
     // Lock-free fast path: a non-waiting poll on an empty slot never touches
-    // the mutex (a racing concurrent write is caught on the next poll).
-    if (!wait && !full_.load(std::memory_order_acquire))
+    // the mutex (a racing concurrent write or close is caught on the next poll).
+    if (!wait && open && !full_.load(std::memory_order_acquire))
       return false;
     std::unique_lock<std::mutex> lock(mutex);
     while (wait && open && ptr == nullptr)

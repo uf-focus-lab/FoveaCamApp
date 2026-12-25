@@ -7,6 +7,7 @@ import type { CoreObject, InPort, OutPort } from "../types";
 import type { CameraCalibration, Mat } from "core/Vision";
 import type { Point2d, Rect } from "core/Geometry";
 import type { Camera } from "core/Aravis";
+import type { Mat } from "core/Vision";
 
 declare module "core/Tracker" {
   export interface TrackResult {
@@ -26,6 +27,21 @@ declare module "core/Tracker" {
     seq: number;
     /** Source frame's camera-clock timestamp — correlate with recorder/pipe. */
     deviceTimestamp: bigint;
+  }
+
+  /** What a `template-match` node shows. */
+  export interface MatchResult {
+    /** The needle's place in the haystack's own pixels. */
+    rect: Rect;
+    /** -1 to 1; 0 for a needle without texture. */
+    score: number;
+    /** The haystack's corner in its source frame. */
+    origin: Point2d;
+    /** Of the haystack frame. */
+    seq: number;
+    deviceTimestamp: number;
+    /** With the param `heatmap`: the score of the needle centred at each haystack pixel, 255 for 1. */
+    heatmap?: Mat<Uint8Array>;
   }
 
   /** One stream's probed view (mirror of the native `Meter::StreamStat`). */

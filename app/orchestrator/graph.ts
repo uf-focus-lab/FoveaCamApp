@@ -146,7 +146,7 @@ const same = (a: unknown, b: unknown): boolean => {
 const shape = ({ params: _, ...rest }: Node) => ({ ...rest, inputs: rest.inputs ?? [] });
 
 /** The kinds that keep running when their source is replaced. */
-const FOLLOWS = new Set<Node["kind"]>(["kcf", "hybrid", "servo", "marker-servo", "marker-aim", "mirror-out"]);
+const FOLLOWS = new Set<Node["kind"]>(["kcf", "hybrid", "servo", "template-match", "marker-servo", "marker-aim", "mirror-out"]);
 
 /** The engine's ownership, reconcile and checking rules, without producers. */
 export function memoryGraph(): GraphApi & { emit(id: string, result: unknown): void } {

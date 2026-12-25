@@ -118,6 +118,8 @@ protected:
   const std::shared_ptr<Taps> taps_ = std::make_shared<Taps>();
   std::mutex mutex_; // the kind's own state
 
+  Meter::ThreadMeter meter_;
+
 private:
   static std::vector<std::string> portNames(const Kind &kind) {
     std::vector<std::string> names;
@@ -128,7 +130,6 @@ private:
 
   const typename Motion::PortSource<Out>::Ptr out_ = Motion::PortSource<Out>::create();
   const std::shared_ptr<PortPipe::OutPort> port_;
-  Meter::ThreadMeter meter_;
   const std::string output_;
   std::vector<PortPipe::Link::Ptr> links_;
 };

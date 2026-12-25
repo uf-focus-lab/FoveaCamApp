@@ -98,7 +98,6 @@ import {
   createVisionWorker,
   type VisionWorkerHandle,
 } from "@orchestrator/vision-worker-host";
-import type { VisionResult } from "@orchestrator/vision-worker-protocol";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { createTriggerOpChain } from "@lib/trigger-sync";
 import {
@@ -129,7 +128,7 @@ import {
   VERGE_MIN_DISTANCE_MM,
   VSHIFT_LIMIT_DEG,
 } from "@lib/vergence/tuning";
-import type { TemplateMatchValues } from "@orchestrator/template-match-kernel";
+import type { MatchResult } from "core/Tracker";
 import { hostNowNs } from "@orchestrator/time-align";
 import { PID, PID2D } from "@lib/pid";
 import { deg } from "@lib/util/math";
@@ -2204,14 +2203,13 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
 
     // --- the join + the control step (spec disparity-scope §match-join) ------
 
-    function onMatch(side: Eye, r: VisionResult): void {
+    function onMatch(side: Eye, v: MatchResult): void {
       if (
         !vergenceEngaged ||
         (vergenceOwner === "automatic" &&
           (automaticVergenceRun?.expired || startsPending > 0))
       )
         return;
-      const v = r.values as unknown as TemplateMatchValues;
       vergeNode?.ingest(side === "L" ? "l" : "r");
       const { rect } = matchLoop.lift(v);
       // ABSOLUTE wide px, not strip-local: the wide view draws these directly.
@@ -2330,10 +2328,10 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         publishVergenceBlocked({ kind: "noFrame", detail: "wide" });
         return false;
       }
-      const workers: Partial<Record<Eye, VisionWorkerHandle>> = {};
+      const taps: (() => void)[] = [];
       const node = {
         dispose() {
-          for (const side of EYES) workers[side]?.terminate();
+          for (const release of taps) release();
           matchLoop.reset();
           vergeNode?.dispose();
           vergeNode = null;
@@ -2349,17 +2347,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
 
         matching = true;
         declare();
-        for (const side of EYES)
-          workers[side] = createVisionWorker(
-            {
-              pipes: graph!.inputsOf(MATCH[side], (input) => workers[side]?.setInput(input)),
-              // No debugger window in this app — the correlation heatmap is never
-              // consumed, so it is never computed.
-              params: { kind: "template-match", emitHeatmap: false },
-              meterName: MATCH[side],
-            },
-            (r) => onMatch(side, r),
-          );
+        for (const side of EYES) taps.push(graph!.tap<MatchResult>(MATCH[side], "display", (r) => onMatch(side, r)));
         vergeNode = createPidNode<EyeAngles>({
           id: PID_NODE,
           kind: "pid",

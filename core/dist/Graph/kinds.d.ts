@@ -100,6 +100,11 @@ declare module "core/Graph" {
       params: { layout: TargetDetectorLayout; markerScale?: number };
       output: false;
     };
+    "template-match": {
+      inputs: readonly [needle: string, haystack: string];
+      params: { heatmap?: boolean };
+      output: false;
+    };
     "undistort": {
       inputs: readonly [frame: string];
       params: { cal?: CameraCalibration; homography?: true; ringCapacity?: number; transparentBorder?: boolean };

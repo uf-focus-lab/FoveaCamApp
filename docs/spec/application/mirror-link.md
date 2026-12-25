@@ -80,7 +80,7 @@ ring-reader's on-demand shape, not disparity-scope's always-on one):
 | `camera/<C>/undistort/slice/vergence-strip` | target-centred match strip off the C undistort, re-steered on every `steer` |
 | `…/slice/vergence-strip/scale/match` | the strip at the match scale `s` |
 | `camera/<L\|R>/convert/scale/vergence-needle` | each RAW fovea at `foveaTileSize` |
-| `win/mirror-link/match/L`, `…/R` | the two template-match workers |
+| `win/mirror-link/match/L`, `…/R` | the two `template-match` nodes |
 | `win/mirror-link/pid` | the join + the three DOF controllers |
 
 The needle source is the RAW convert pipe, never a homography-undistorted one

@@ -32,5 +32,7 @@ export function jsControlEdges(rows: readonly Row[]): string[] {
 export const JS_READERS: Record<string, readonly TapUse[]> = {
   "modules/calibrate-distortion/session.ts": ["telemetry"],
   "orchestrator/marker-servo.ts": ["telemetry"],
+  "modules/disparity-scope/session.ts": ["display"],
+  "modules/mirror-link/session.ts": ["display"],
   "modules/split-tracking/session.ts": ["display"],
 };

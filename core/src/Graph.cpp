@@ -581,6 +581,14 @@ Napi::Value valueOut(Napi::Env env, const Value &value) {
       for (const auto &[name, field] : v)
         out.Set(name, valueOut(env, field));
       return out;
+    } else if constexpr (std::is_same_v<T, Tensor>) {
+      if (v.type != Tensor::Type::U8)
+        return env.Null();
+      auto out = Napi::Uint8Array::New(env, v.bytes.size());
+      std::ranges::copy(v.bytes, out.Data());
+      out.Set("shape", convert(env, v.shape));
+      out.Set("channels", v.channels);
+      return out;
     } else {
       return env.Null();
     }

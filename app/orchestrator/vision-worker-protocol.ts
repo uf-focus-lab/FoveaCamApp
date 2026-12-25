@@ -15,7 +15,7 @@ import type { WorkloadSnapshot } from "@lib/orchestrator/stats.js";
 import type { CheckerCapture } from "@lib/checker-decoder.js";
 
 /** Pipe role, kernel-defined. The camera-triple kernels use "L"/"C"/"R";
- *  generic kernels name their inputs (template-match: "needle"/"haystack" —
+ *  generic kernels name their inputs (tile-match: "fovea"/"wide" —
  *  split-disparity-nodes proposal). Widened from the literal triple union so
  *  reusable kernels don't force camera semantics into the protocol. */
 export type Role = string;

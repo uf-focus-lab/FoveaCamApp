@@ -33,6 +33,8 @@ export interface ScopeAim {
   strip: Rect;
   tile: Rect;
   scales: MatchScales;
+  /** Someone looks at the match scores. */
+  heatmap?: boolean;
 }
 
 /** The wide picture everything is cut from. Uncalibrated, it is the converted
@@ -43,20 +45,19 @@ export const widePipe = (triple: Triple): string => tripleNodes(triple, true).pi
 export function disparityScopeGraph(triple: Triple, aim: ScopeAim, tracker: TrackerType | null): Description {
   const { nodes, labels, pictures } = tripleNodes(triple, true);
   const [wide, fovea] = [sizeOf(triple.leases.C.camera), sizeOf(triple.leases.L.camera)];
-  const match = matchNodes(chainOf(triple), triple, wide, aim.scales);
+  const match = matchNodes(chainOf(triple), triple, wide, aim.scales, aim.heatmap);
   const kcf = trackerNode(triple);
   return {
     nodes: {
       ...nodes,
       [stripPipe(triple)]: cropNode(pictures.C, wide, aim.strip),
       [tilePipe(triple)]: cropNode(pictures.C, wide, aim.tile),
-      ...match.nodes,
+      ...match,
       ...(tracker && { [kcf]: { kind: tracker, inputs: [pictures.C] } }),
       // Foveated gaze makes disparity signed, so the search window is symmetric.
       [STEREO]: stereoNode(pictures.L, pictures.R, fovea, SIGNED_DISPARITY_WINDOW),
     },
     services: {
-      ...match.services,
       ...Object.fromEntries((["L", "R"] as const).map((eye) => [IMM[eye], {
         kind: "imm", output: MOTION, inputs: [{ from: PID_NODE, port: "pid", type: { kind: "analysis" as const, schema: "pid" } }],
       }])),
@@ -64,7 +65,6 @@ export function disparityScopeGraph(triple: Triple, aim: ScopeAim, tracker: Trac
         inputs: (["L", "R"] as const).map((eye) => ({ from: IMM[eye], port: `track ${eye}`, type: MOTION })),
       },
     },
-    holds: match.holds,
     labels,
   };
 }

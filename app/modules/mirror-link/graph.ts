@@ -61,9 +61,7 @@ export function mirrorLinkGraph(triple: Triple, { rectified, scan, vergence, rea
   const services: Record<string, Service> = {}, holds: Hold[] = [];
   if (vergence) {
     const wide = sizeOf(leases.C.camera), match = matchNodes(chainOf(triple), triple, wide, vergence.scales);
-    Object.assign(nodes, { [stripPipe(triple)]: cropNode(pictures.C, wide, vergence.strip) }, match.nodes);
-    Object.assign(services, match.services);
-    holds.push(...match.holds);
+    Object.assign(nodes, { [stripPipe(triple)]: cropNode(pictures.C, wide, vergence.strip) }, match);
   }
   for (const [id, { kind, eye, pipe }] of readers) {
     services[id] = { kind, transport: "worker", output: { kind: "analysis", schema: kind } };

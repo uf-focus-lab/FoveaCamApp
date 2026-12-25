@@ -132,7 +132,7 @@ Output dims are recomputed per frame from the params + that frame's active input
 (variable-size sources — e.g. a slice pipe — just work). The source frame's crop origin
 is forwarded UNSCALED (source full-res coordinates): consumers un-scale their local
 coords with the ratio they commanded, then add the origin. disparity-scope puts one in
-front of each template-match input so the match kernel does no resizing.
+front of each template-match input so the match does no resizing.
 
 ## Slice pipe {#slice-pipe}
 

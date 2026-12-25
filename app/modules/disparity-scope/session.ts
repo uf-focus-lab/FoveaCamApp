@@ -23,7 +23,6 @@ import { ownGraph, type OwnedGraph } from "@orchestrator/graph";
 import { sizeOf, type TrackerType } from "@orchestrator/graph-nodes";
 import { captureAndRecord, openTriple } from "@orchestrator/triple-app";
 import { ORIGIN_POS, radians, VOLT_TELEMETRY_INTERVAL_MS } from "@orchestrator/fovea-pipeline";
-import { createVisionWorker, type VisionWorkerHandle } from "@orchestrator/vision-worker-host";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import {
   applyPidOverride,
@@ -31,7 +30,6 @@ import {
   outputOf,
   type PidNodeHandle,
 } from "@orchestrator/pid-node";
-import type { VisionResult } from "@orchestrator/vision-worker-protocol";
 import {
   disparity,
   DEFAULT_TUNING,
@@ -50,7 +48,7 @@ import {
   type VergenceControllers,
 } from "@lib/vergence/vergence";
 import { hostNowNs } from "@orchestrator/time-align";
-import type { TemplateMatchValues } from "@orchestrator/template-match-kernel";
+import type { MatchResult } from "core/Tracker";
 import {
   consumeTracker,
   createDisparityTrackerFeed,
@@ -68,7 +66,6 @@ import {
   type GainSet,
 } from "./autotune";
 import { EYES, steering, TRACK, type Pinhole } from "./steering";
-import { makeMat } from "@lib/mat";
 import { PID, PID2D } from "@lib/pid";
 import { distanceToVerge, fixation, vergeToDistance, vergenceToDistance } from "@lib/stereo";
 import { RECT, VEC } from "@lib/util/geometry";
@@ -119,11 +116,8 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       "disparity-scope: raw stacks, no per-shot mirror pose (no wrap)", widePipe);
     let motion: MotionSession | null = null;
     const calibrated = () => motion?.calibrated ?? false;
-    /** The two per-side template-match workers. */
-    const workers: { L: VisionWorkerHandle | null; R: VisionWorkerHandle | null } = {
-      L: null,
-      R: null,
-    };
+    /** A window shows the match scores. */
+    let heatmap = false;
     /** Wide (C) frame dims — the crop/scale geometry base (read once on activate). */
     let wide: Size = { width: 0, height: 0 };
     /** Fovea (L/R) source frame dims — the NEEDLE scale base when the measured
@@ -236,6 +230,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       strip: matchLoop.stripRect(s.state.target),
       tile: matchLoop.tileRect(s.state.target),
       scales: matchLoop.scales(),
+      heatmap,
     }, tracker);
 
     // --- chained tracker: arm + result feed -------------------------
@@ -707,16 +702,10 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
     // --- per-side match results → the pid JOIN (spec §match-join) ----------
 
 
-    function onMatch(side: Eye, r: VisionResult): void {
-      const v = r.values as unknown as TemplateMatchValues;
+    function onMatch(side: Eye, v: MatchResult): void {
       pidNode?.ingest(side === "L" ? "l" : "r"); // meter the match → pid edge
       // The correlation heatmap → this side's session frame channel.
-      for (const f of r.frames)
-        if (f.name === "match")
-          s.frame(
-            side === "L" ? "match_left" : "match_right",
-            makeMat(new Uint8Array(f.buffer), [f.height, f.width], f.channels),
-          );
+      if (v.heatmap) s.frame(side === "L" ? "match_left" : "match_right", v.heatmap);
       const { rect: rectFull } = matchLoop.lift(v);
       s.telemetry(
         side === "L"
@@ -1001,33 +990,15 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       monitor.done("tracker");
 
       monitor.start("controller");
-      // Two generic match workers (meterName = node id → per-side self-meter on
-      // each node badge). The correlation heatmap is a Debugger-only DIAGNOSTIC:
-      // start emitHeatmap OFF and gate it on real frame interest — computing it
-      // every tick with no debugger open is wasted work.
+      // The scores are drawn only while a debugger shows them.
       const HEATMAP_FRAMES = ["match_left", "match_right"] as const;
-      let heatmapEmitting = false;
       const syncHeatmapInterest = (): void => {
         const want = HEATMAP_FRAMES.some((f) => s.frameInterested(f));
-        if (want === heatmapEmitting) return;
-        heatmapEmitting = want;
-        workers.L?.sendParams({ emitHeatmap: want });
-        workers.R?.sendParams({ emitHeatmap: want });
+        if (want === heatmap) return;
+        heatmap = want;
+        for (const eye of EYES) graph?.setParams<"template-match">(MATCH[eye], { heatmap });
       };
-      for (const side of ["L", "R"] as const) {
-        workers[side] = createVisionWorker(
-          {
-            pipes: graph.inputsOf(MATCH[side], (input) => workers[side]?.setInput(input)),
-            params: { kind: "template-match", emitHeatmap: false },
-            meterName: MATCH[side],
-          },
-          (r) => onMatch(side, r),
-        );
-        scope.defer(() => {
-          workers[side]?.terminate();
-          workers[side] = null;
-        });
-      }
+      for (const side of EYES) scope.defer(graph.tap<MatchResult>(MATCH[side], "display", (r) => onMatch(side, r)));
       scope.defer(s.onFrameInterestChange(syncHeatmapInterest));
       syncHeatmapInterest(); // a debugger already open declared interest early
       // The PID node — the app-specific JOIN (spec §match-join): match L/R + the

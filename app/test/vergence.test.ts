@@ -1,5 +1,5 @@
 // disparity-scope's `stepVergence` control law (PURE — the
-// template-match mechanism lives in @orchestrator/template-match-kernel, fed
+// matching itself is the native `template-match` node, fed
 // by slice/scale bricks). `stepVergence` is the actual risk surface (error
 // decomposition, PID wiring, sign conventions, low-score hold behavior) and
 // is pure math over synthetic projections — matched-point pairs + scores,

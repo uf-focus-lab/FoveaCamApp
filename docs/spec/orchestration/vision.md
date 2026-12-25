@@ -9,7 +9,7 @@ Sources: `app/orchestrator/tile-match-kernel.ts`, `app/lib/tile-match.ts`
 
 Places a fovea frame, and features inside it, in the wide view to a fraction of a wide pixel. The
 [drift self-calibration](../application/calibration.md#self-calibration) is its only user. The
-template-match kernel below answers one needle at whole pixels; this one answers a batch per frame.
+template match below answers one needle at whole pixels; this one answers a batch per frame.
 
 - Inputs `fovea` and `wide` arrive from scale nodes at one common scale, `wideScale` matching pixels
   per wide pixel. The wide input's frame-bound crop origin makes positions absolute.
@@ -26,35 +26,23 @@ template-match kernel below answers one needle at whole pixels; this one answers
   their predicted place. Both eyes take them from the same lattice, so equal ids are one feature. A
   tile needs texture on both axes, a score of 0.8 and a peak inside its search window.
 
-## Template-match kernel {#template-match}
+## Template match {#template-match}
 
-Source: `app/orchestrator/template-match-kernel.ts`
+Source: `core/src/TemplateMatch.cpp`, node kind `template-match`
 
-General-purpose template-match kernel: one `needle` pipe correlated into one `haystack`
-pipe — nothing app-specific inside.
+One `needle` picture found in one `haystack` picture, on the node's own thread.
 
-- Both inputs arrive pre-sized: a scale node in front of each input owns all
-  geometry, so this kernel does NO resizing — the caller computes tile/strip sizing
-  (e.g. disparity's `foveaTileSize` / `matchMagnification`) and retunes the scalers.
-- Each haystack arrival drives one match tick (the needle is retained across ticks,
-  refreshed whenever its pipe produces).
-- A featureless needle (standard deviation below one source unit in every channel)
-  scores 0 everywhere instead of an undefined CCOEFF_NORMED value
-  (`Vision::matchNormalized`); the hybrid tracker refuses to arm on such a ROI.
-- Output is haystack-local: `rect` (matched needle footprint in the haystack frame's
-  pixels) + `score` (CCOEFF_NORMED peak) + `origin` (the haystack frame's frame-bound
-  crop origin, forwarded by the slice/scale chain in the v4 slot header).
-  `origin + rect-center / <caller's downsample>` lifts a match to absolute source-frame
-  coordinates — the kernel never needs a target, and no app state rides its params.
-- The emitted `match` heatmap is padded back to the haystack's exact dims (`emitHeatmap`):
-  the correlation map is only (sh−th+1)×(sw−tw+1) placement-space pixels, but the sole
-  consumer (the debugger's stacked pixel-column cross-reference) needs each heatmap pixel
-  (x,y) to be the score of the needle CENTERED at haystack pixel (x,y), so it aligns
-  column-for-column with the full-res strip above it. The scalar `values`
-  (peak/rect/score) stay computed on the UNPADDED map (placement space).
-
-Used by disparity-scope twice (match/L, match/R); reusable by anything that needs "where
-does this tile sit in that stream".
+- Both inputs arrive at one scale from the scale nodes in front; the node resizes nothing.
+- Every haystack frame is one match against the newest needle. A needle larger than the haystack
+  comes only while the scales change: that frame is skipped.
+- The match is the peak of the normalized correlation after a 9 px Gaussian (sigma 10), so one noisy
+  pixel does not win over a broader lobe.
+- A needle without texture (standard deviation below one source unit in every channel) scores 0
+  everywhere (`Vision::matchNormalized`); the hybrid tracker refuses to arm on such a region.
+- A result is the needle's `rect` in haystack pixels, the `score`, and the haystack's crop `origin`,
+  `seq` and capture time. `origin + rect center / scale` is a place in the source frame.
+- With the param `heatmap` its tap also shows the scores, 8 bit and as large as the haystack: pixel
+  (x, y) is the score of the needle centred there, so it lines up with the strip above it.
 
 ## IMM motion predictor {#imm-predictor}
 

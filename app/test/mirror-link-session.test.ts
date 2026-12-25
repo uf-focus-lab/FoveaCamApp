@@ -102,14 +102,14 @@ const ctl = vi.hoisted(() => ({
   ending: null as null | ((ids: string[]) => void),
   /** Makes the next applied description fail. */
   graphError: null as Error | null,
+  /** Shows a node's taps a result. */
+  emit: null as null | ((id: string, result: unknown) => void),
   /** A node id that cannot start. */
   refusedNode: null as string | null,
   workers: [] as Array<{ init: { pipes: Array<{ role: string; shmName?:string }>; meterName?:string; params?:Record<string,any> }; result?:(r:any)=>void; params?:Record<string,any>; sample?:CheckerCapture }>,
   /** When set, every worker's `sendParams` throws it. */
   sendParamsError: null as Error | null,
   decoderSpawnFailure: null as "L"|"R"|null,
-  /** A worker meter name whose spawn throws. */
-  spawnFailure: null as string | null,
   hostNs: 1_000_000_000n,
   permitted: true,
   /** The triple `acquireTriple` hands out — built per test (fake cameras). */
@@ -239,7 +239,6 @@ vi.mock("@orchestrator/diagnostics", () => ({
 vi.mock("@orchestrator/vision-worker-host", () => ({
   createVisionWorker: (init: (typeof ctl.workers)[number]["init"],result:(r:any)=>void) => {
     if(ctl.decoderSpawnFailure && init.meterName===`win/mirror-link/chip-decoder/${ctl.decoderSpawnFailure}`)throw new Error("decoder spawn failed");
-    if(ctl.spawnFailure && init.meterName===ctl.spawnFailure)throw new Error("worker spawn failed");
     const w:typeof ctl.workers[number] = { init,result,params:init.params };
     ctl.workers.push(w);
     return {
@@ -478,6 +477,7 @@ let perfNow = 0;
 /** The in-memory graph, its node changes in `ctl` and its rings named by node id. */
 function watchedGraph() {
   const graph = memoryGraph();
+  ctl.emit = graph.emit;
   const nodes = () => graph.report().filter(({ epoch }) => epoch).map(({ id }) => id);
   setGraph({
     ...graph,
@@ -495,6 +495,7 @@ function watchedGraph() {
 }
 const nodeOf = (id: string | null) => graphReport().find((row) => row.id === id);
 const inputsOf = (id: string | null) => nodeOf(id)?.inputs.map(({ from }) => from);
+const matches = () => graphReport().filter(({ kind }) => kind === "template-match");
 const readerRows = () => graphReport().filter(({ kind }) => kind === "chip-decoder");
 
 async function harness(
@@ -653,14 +654,14 @@ function chainVolts(center: Point2d, offset: Point2d) {
 describe("spec building", () => {
   it("releases a partially built vergence chain and can engage again", async () => {
     const h = await harness();
-    ctl.spawnFailure = "win/mirror-link/match/R";
+    ctl.refusedNode = "win/mirror-link/match/R";
     const before = graphReport();
     expect(await h.call("startVergence")).toBe(false);
-    expect(ctl.workers.filter(w => w.init.meterName?.includes("/match/"))).toHaveLength(0);
+    expect(matches()).toHaveLength(0);
     expect(graphReport()).toEqual(before);
-    ctl.spawnFailure = null;
+    ctl.refusedNode = null;
     expect(await h.call("startVergence")).toBe(true);
-    expect(ctl.workers.filter(w => w.init.meterName?.includes("/match/"))).toHaveLength(2);
+    expect(matches()).toHaveLength(2);
   });
 
 });
@@ -1739,7 +1740,7 @@ describe("automatic vergence timeout", () => {
     const h = await harness();
     await h.call("steer", { x: 20, y: 15 });
     expect(await h.call("finishSteer")).toBe(true);
-    expect(ctl.workers).toHaveLength(2);
+    expect(matches()).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(1999);
     expect(h.session.state.auto_vergence).toBe(true);
     const held = { verge: h.session.state.verge, shift: h.session.state.shift };
@@ -1748,7 +1749,7 @@ describe("automatic vergence timeout", () => {
     expect(h.session.state.auto_vergence).toBe(false);
     expect(h.tele.vergence_status).toBe("off");
     expect(h.tele.vergence_blocked).toBeNull();
-    expect(ctl.workers).toHaveLength(0);
+    expect(matches()).toHaveLength(0);
     expect({
       verge: h.session.state.verge,
       shift: h.session.state.shift,
@@ -1789,7 +1790,7 @@ describe("automatic vergence timeout", () => {
     await h.call("finishSteer");
     await vi.advanceTimersByTimeAsync(1000);
     expect(h.session.state.auto_vergence).toBe(false);
-    expect(ctl.workers).toHaveLength(0);
+    expect(matches()).toHaveLength(0);
   });
 
   it("manual engagement stays continuous, including a manually owned loop followed by a drag release", async () => {
@@ -1803,9 +1804,9 @@ describe("automatic vergence timeout", () => {
     await h.call("finishSteer");
     await vi.advanceTimersByTimeAsync(30_000);
     expect(h.session.state.auto_vergence).toBe(true);
-    expect(ctl.workers).toHaveLength(2);
+    expect(matches()).toHaveLength(2);
     await h.call("stopVergence");
-    expect(ctl.workers).toHaveLength(0);
+    expect(matches()).toHaveLength(0);
   });
 
   it("manual start supersedes an expiry already queued behind a camera operation", async () => {
@@ -1823,7 +1824,7 @@ describe("automatic vergence timeout", () => {
     g.open();
     await manual;
     expect(h.session.state.auto_vergence).toBe(true);
-    expect(ctl.workers).toHaveLength(2);
+    expect(matches()).toHaveLength(2);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(h.session.state.auto_vergence).toBe(true);
     await h.call("stopVergence");
@@ -1834,7 +1835,7 @@ describe("automatic vergence timeout", () => {
     await h.call("finishSteer");
     await vi.advanceTimersByTimeAsync(500);
     await h.call("stopVergence");
-    expect(ctl.workers).toHaveLength(0);
+    expect(matches()).toHaveLength(0);
     await h.call("startVergence");
     await vi.advanceTimersByTimeAsync(2000);
     expect(h.session.state.auto_vergence).toBe(true);
@@ -1846,12 +1847,12 @@ describe("automatic vergence timeout", () => {
     await h.call("finishSteer");
     await h.call("startScan");
     expect(h.session.state.auto_vergence).toBe(false);
-    expect(ctl.workers).toHaveLength(0);
+    expect(matches()).toHaveLength(0);
     await h.call("stopScan");
     await h.call("finishSteer");
     h.session.unsubscribe(h.server);
     await h.session.drained();
-    expect(ctl.workers).toHaveLength(0);
+    expect(matches()).toHaveLength(0);
     h.session.subscribe(h.server);
     await settle(45);
     await h.call("startVergence");
@@ -2543,10 +2544,9 @@ describe("accessory commands", () => {
 
   /** One matched pair whose disparity asks for a nearer verge. */
   function matchPair(seq: number) {
-    const [l, r] = ["L", "R"].map(side => ctl.workers.find(w => w.init.meterName.endsWith(`match/${side}`))!);
-    const at = (x: number) => ({ values: { rect: { x, y: 20, width: 8, height: 8 }, score: 0.9, origin: { x: 0, y: 0 }, seq } });
-    l!.result(at(10));
-    r!.result(at(40));
+    const at = (x: number) => ({ rect: { x, y: 20, width: 8, height: 8 }, score: 0.9, origin: { x: 0, y: 0 }, seq });
+    ctl.emit!("win/mirror-link/match/L", at(10));
+    ctl.emit!("win/mirror-link/match/R", at(40));
   }
 
   it("vergence holds while the output is off, and only a drag after it returns moves the mirrors", async () => {
