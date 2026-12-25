@@ -1,6 +1,7 @@
 const { BuildSystem } = require("cmake-js");
 const { existsSync, rmSync, mkdirSync, copyFileSync } = require("fs");
 const { resolve } = require("path");
+const { execFileSync } = require("child_process");
 const { findOpenCVOptions, getElectronVersion } = require("./env.cjs");
 
 const cmd = process.argv[2];
@@ -61,6 +62,9 @@ async function main() {
     if (existsSync(electronPackage)) {
         await make("electron", getElectronVersion(), arch, { CXX_FLAGS: "-DV8_MEMORY_CAGE" });
     }
+    // The importable modules and the node kinds' types are read from the addon just built.
+    if (["build", "rebuild", "install"].includes(cmd))
+        execFileSync(process.execPath, [resolve(__dirname, "code-gen.cjs")], { stdio: "inherit" });
 }
 
 main().catch((error) => {

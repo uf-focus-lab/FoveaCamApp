@@ -76,7 +76,7 @@ stands in, so a session's test asserts what it declared and needs no brick fakes
 
 A kind is one C++ file: its name, its ports with the formats each accepts, its params with
 their types, whether they patch live, whether it follows a replaced source, and how to
-build it, in one `Graph::Kind::Add`. `core/scripts/code-gen.cjs`
+build it, in one `Graph::Kind::Add`. `core/scripts/code-gen.cjs`, which every core build runs,
 writes `core/dist/Graph/kinds.d.ts` from the registered kinds, so a description is
 type-checked against the C++. The engine has no N-API and no list of kinds; its tests
 (`test/stream-graph.cpp`, `test/stream-lifetime.cpp`) run under ctest without Node.
