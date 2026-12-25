@@ -105,6 +105,14 @@ export interface SimulatedRig {
   /** Joint minus command from now on, rad of pan: a lost step stays lost. */
   lost: number;
   platformFault: ConnectorError | null;
+  /** Of an accessory with `steps`. */
+  accessory: SimulatedAccessory | null;
+  /** Homes or zeroes it elsewhere: the same angles are now this much further, degrees of pan, tilt and roll. */
+  rehome(by: [number, number, number]): void;
+  /** It reports its roll with the wrong sign. */
+  rollFlipped: boolean;
+  /** Awaited by every move before it answers. */
+  settling: ((move: number) => unknown) | null;
   /** The placement that stands before the rig. */
   placement: number;
   pictures: number;
@@ -113,7 +121,16 @@ export interface SimulatedRig {
   closed: number;
 }
 
+/** An accessory that tells its datum, motor steps and identity, and snaps to full steps. */
+export interface SimulatedAccessory {
+  id: string | null;
+  microsteps: number | null;
+  perRev: number;
+}
+export const ACCESSORY: SimulatedAccessory = { id: "1209:beef/PTZ", microsteps: 16, perRev: 19_200 };
+
 export interface SimulationOptions {
+  accessory?: SimulatedAccessory;
   /** Names and values of the hidden truth, two placements or more. */
   x: Float64Array;
   /** Unknowns the calibration in force has wrong, and by how much. */
@@ -132,29 +149,38 @@ export function placedAt(x: ArrayLike<number>, targets: readonly (readonly numbe
 /** Peak of a dot at the shortest exposure and gain 0, display at full level. */
 const GLOW: Record<Role, number> = { C: 0.5, L: 0.12, R: 0.3 };
 
-export function simulateRig({ x, inForce = {}, platform, seed = 1, painter = paint, before }: SimulationOptions): SimulatedRig {
+export function simulateRig({ x, inForce = {}, platform, seed = 1, painter = paint, before, accessory }: SimulationOptions): SimulatedRig {
   const names = parameterNames((x.length - targetAt(0)) / 6), wrong = x.slice(), normal = normalOf(seed);
   for (const [name, by] of Object.entries(inForce)) wrong[names.indexOf(name)]! += by;
   const records = toRecords(wrong);
   let clock = 1_000_000_000n, expected: TargetLayout | null = null, glass: TargetSpec | null = null, level = 1, revision = 0;
-  let stands = { pan: 0, tilt: 0 }, joint = [0, 0], command: [number, number] = [0, 0], play = POSE_SIGMA.map(s => normal() * s);
+  let stands = { pan: 0, tilt: 0 }, joint = [0, 0, 0], datum = { count: 1, at: 1_000 }, off = [0, 0, 0], roll = 0, command: [number, number] = [0, 0], play = POSE_SIGMA.map(s => normal() * s);
   let volts: Record<Eye, Point2d> = { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } }, shake: Record<Eye, number[]> = { L: [0, 0], R: [0, 0] };
   const cache = new Map<string, Promise<TargetDetection[]>>(), served = new Map<string, number>(), index: Record<Role, number> = { C: 0, L: 0, R: 0 };
 
+  const ZERO = { heading: 0.02, pitch: -0.01, roll: 0.004 };
+  const poseOf = () => ({ heading: ZERO.heading - stands.pan / 360, pitch: ZERO.pitch + stands.tilt / 360, roll: ZERO.roll + roll / 360, unit: "rev" });
+  const stepsOf = ({ perRev, microsteps }: SimulatedAccessory) => [0, 1, 2].map(() => ({ counts: 0, perRev, microsteps }));
   const describe = () => ({ revision, viewers: [sim.viewer], primary: sim.viewer.visible ? sim.viewer.id : null });
   const fake = fakeConnectors({
     ...(platform && { platform: {
-      moveTo({ pan, tilt }: { pan: number; tilt: number }) {
+      async moveTo({ pan, tilt, snap }: { pan: number; tilt: number; snap?: string }) {
         if (sim.platformFault) throw sim.platformFault;
+        if (snap && sim.accessory && !sim.accessory.microsteps) throw new ConnectorError("unsupported", "Full-step snapping needs the microstep setting of every joint");
+        if (sim.settling) await sim.settling(sim.moves.length);
+        const snapped = snap && sim.accessory;
         command = [pan * RAD, tilt * RAD];
-        stands = { pan: stepped(pan), tilt: stepped(tilt) };
-        joint = [stands.pan * RAD + sim.lost, stands.tilt * RAD];
+        stands = snapped ? wholeSteps(pan, tilt) : { pan: stepped(pan), tilt: stepped(tilt) };
+        roll = snapped ? 0.15 * Math.cos((Math.PI * pan) / 12 + tilt) : 0;
+        joint = [(stands.pan + off[0]!) * RAD + sim.lost, (stands.tilt + off[1]!) * RAD, ((sim.rollFlipped ? -roll : roll) + off[2]!) * RAD];
         play = POSE_SIGMA.map(s => normal() * s);
         clock += 1_500_000_000n;
         sim.moves.push(`${pan.toFixed(1)},${tilt.toFixed(1)}`);
+        return snapped ? { ...stands, pose: poseOf(), steps: stepsOf(snapped) } : undefined;
       },
       limits: () => ({ pan: [-45, 45], tilt: [-30, 30] }),
-      describe: () => ({ kind: "pan-tilt", state: "ready", homed: true, ...stands, quaternion: [1, 0, 0, 0], joints: [0, 0, 0] }),
+      describe: () => ({ kind: "pan-tilt", state: "ready", homed: true, ...stands, quaternion: [1, 0, 0, 0], joints: [0, 0, 0],
+        ...(sim.accessory && { id: sim.accessory.id, datum: { ...datum }, steps: stepsOf(sim.accessory), pose: poseOf(), zero: ZERO }) }),
       stop: () => { sim.moves.push("stop"); },
     } }),
   });
@@ -187,7 +213,7 @@ export function simulateRig({ x, inForce = {}, platform, seed = 1, painter = pai
   async function results(camera: Role): Promise<TargetDetection> {
     const { us, gainDb } = sim.exposures[camera], stands = camera === "C" ? null : volts[camera];
     const view = { camera, placement: sim.placement, command, volts: stands && ([stands.x, stands.y] as const) };
-    const pose = [joint[0]! - command[0] + play[0]!, joint[1]! - command[1] + play[1]!, ...play.slice(2)];
+    const pose = [joint[0]! - command[0] + play[0]!, joint[1]! - command[1] + play[1]!, joint[2]! + play[2]!, ...play.slice(3)];
     const brightness = (GLOW[camera] * us * 60 * 10 ** (gainDb / 20) * level) / 2e6, error = camera === "C" ? [0, 0] : shake[camera];
     const job = { x, shown: glass!, expected: expected!, view, pose, error, brightness, frames: 4 }, key = JSON.stringify({ ...job, x: 0 });
     if (cache.size > 12) for (const old of [...cache.keys()].slice(0, 6)) cache.delete(old);
@@ -198,6 +224,8 @@ export function simulateRig({ x, inForce = {}, platform, seed = 1, painter = pai
   }
 
   const sim: SimulatedRig = {
+    accessory: accessory ?? null, settling: null, rollFlipped: false,
+    rehome(by) { off = off.map((v, i) => v + by[i]!); datum = { count: datum.count + 2, at: datum.at + 60_000 }; },
     fake, output: true, lost: 0, platformFault: null, placement: 0, pictures: 0, moves: [], closed: 0, coverStuck: false,
     viewer: { id: "v1", px: { w: 3840, h: 2160 }, css: { w: 1920, h: 1080 }, mm: { w: 2 * HALF[0], h: 2 * HALF[1] }, dpr: 2, pxPerMm: 1 / (2 * DEFAULT_DISPLAY.pitchMm),
       calibrated: true, method: "ruler", visible: true, fullscreen: true },
@@ -237,6 +265,8 @@ export function simulateRig({ x, inForce = {}, platform, seed = 1, painter = pai
 
 /** Whole microsteps, degrees. */
 const stepped = (angle: number) => Math.round(angle / 0.01875) * 0.01875;
+/** The full-step poses of a parallel machine lie on no lattice of pan and tilt. */
+const wholeSteps = (pan: number, tilt: number) => ({ pan: pan + 0.11 + 0.05 * Math.sin(5 * tilt + pan), tilt: tilt - 0.07 + 0.05 * Math.sin(3 * pan + tilt) });
 /** One full motor step. */
 export const LOST_STEP = FULL_STEP;
 

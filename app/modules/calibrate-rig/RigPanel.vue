@@ -116,7 +116,7 @@ function fit(role: string) {
         :disabled="!running && !!blocked" :pending="pending === 'start' && !running || pending === 'stop'"
         :title="startTitle" @click="startOrStop">{{ running ? "Stop" : armed === "start" ? "Discard?" : "Start" }}</UiButton>
       <UiButton class="run" icon="check" :variant="clear ? 'primary' : 'default'" :disabled="!clear" :pending="pending === 'next'"
-        :title="run.phase === 'waiting' && !clear ? now.title : 'The display stands still in its new place'" @click="emit('next')">{{ run.phase === "waiting" && run.repeat ? "Repeat" : "Continue" }}</UiButton>
+        :title="run.phase === 'waiting' && (!clear || run.next === 'release_platform') ? now.title : 'The display stands still in its new place'" @click="emit('next')">{{ run.phase === "waiting" && run.repeat ? "Repeat" : "Continue" }}</UiButton>
       <span class="places" title="Places the display is put at"><UiIcon name="monitor" />×</span>
       <UiNumberField v-model="placements" class="placements" label="Placements" title="Places the display is put at" :min="1" :max="MAX_PLACEMENTS" :step="1" :digits="0"
         :empty-value="0" :placeholder="defaultPlacements" :disabled="running" />
@@ -132,7 +132,7 @@ function fit(role: string) {
     </header>
 
     <div class="facts">
-      <span class="fact platform" :title="platform.title"><StateGlyph :state="platform.state" :title="platform.title" :size="12" /><span class="clip">{{ platform.label }}</span><code v-if="platform.code" class="fault">{{ platform.code }}</code></span>
+      <span class="fact platform" :title="platform.title"><StateGlyph :state="platform.state" :title="platform.title" :size="12" /><span class="clip">{{ platform.label }}</span><code v-if="platform.code" :class="platform.state">{{ platform.code }}</code></span>
       <span class="fact scale" :title="scale.title"><StateGlyph :state="scale.state" :title="scale.title" :size="12" />mm: {{ scale.label }}</span>
       <span v-for="f in facts" :key="f.name" class="fact" :class="[f.name, f.state]" :title="f.title"><StateGlyph :state="f.state" :title="f.title" :size="12" />{{ f.name }} {{ f.text }}</span>
       <span class="chips" :title="faults.map(f => `${f.code}: ${f.title}`).join('\n') || undefined">
@@ -234,7 +234,8 @@ code, .row, .change, .counts, dl, .tally { font-family: var(--ui-mono); }
 .facts { flex: 0 0 22px; min-block-size: 0; box-sizing: border-box; display: flex; align-items: center; gap: 14px; padding-inline: 8px; white-space: nowrap; color: var(--text-muted); border-block-end: 1px solid var(--border); }
 .fact { flex: none; display: flex; align-items: center; gap: 5px; }
 .platform { inline-size: 184px; overflow: hidden; }
-.platform .fault { flex: none; }
+.platform code { flex: none; }
+.platform .warning { color: var(--warn); }
 .scale { inline-size: 104px; }
 .fit { inline-size: 90px; }
 .check { inline-size: 190px; }

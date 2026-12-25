@@ -28,6 +28,15 @@ Measures the wide lens, both mirror eyes and the baseline in one run, from a dot
 
 Without a platform the axes and the lever stay unknown; the rest can still be pinned.
 
+`superseded` means that someone else drives the platform. The run waits and moves nothing. Let them finish, then press **Continue**: it goes on with the same pose.
+
+A code beside the platform:
+
+- `datum_changed` means that the platform was homed or zeroed during the run. The run goes on, and later poses count as if you had placed the display by hand. Do not home or zero it until the run ends.
+- `snap_unsupported` means that it does not move to whole motor steps. The run works as before.
+- `unidentified` means that it has no id of its own. Nothing is wrong, but the run cannot tell if another one takes its place.
+- `platform_changed` means that another platform answered. The run ended; start again.
+
 ## Apply
 
 **Apply** saves the wide lens, both eyes and the baseline together, or nothing. The table beside it shows each number, old and new. `aim` is what the saved and the new calibration miss the check pictures by, in mrad; an amber sign means that the new one misses more, by up to 0.2 mrad allowed.
@@ -52,6 +61,16 @@ anything it would replace is calibrated or edited again; its tooltip then names 
 - New Mirror Dynamics and settle time edits do not withdraw it.
 
 Check the result in [Distortion Check](./calibrate-distortion.md).
+
+## Check on the real platform
+
+These are assumptions until they are measured, the first one first:
+
+1. **Step error.** The solve takes the platform's angles to be good to 6 % of a full crank step, as if a crank's step turned the platform by the same angle. Compare the poses it reports with the poses the solve finds.
+2. **Roll sign.** Positive roll lowers the rig's right side. `platform_slip` in every run points to a wrong sign. A roll that grows evenly with pan or tilt raises no code, because it looks like a tilted axis, so check the sign by eye once.
+3. **Snap near the limits.** A whole step just outside the range falls back to a plain move.
+4. **Stop.** The platform stands still within 10 s of **Stop**.
+5. **Datum and id.** Both survive a pause; homing and a reload of its page change the datum, not the id.
 
 ## The first run on a rig
 

@@ -9,7 +9,7 @@
 // spec: docs/proposals/unified-calibration.md (6.3)
 
 import { parameterNames, V_UNIT, type Eye, type RigCapture, type RigFrame } from "./rig-model.js";
-import { FREE_POSE_SIGMA, handHeld, placeTarget, POSE_SIGMA, priorOf, Problem, type State } from "./rig-problem.js";
+import { handHeld, looseOf, placeTarget, poseSigmaOf, priorOf, Problem, type State } from "./rig-problem.js";
 import { deriveFrom, judge, run, stagesOf, type RigEstimate } from "./rig-solve.js";
 
 /** Median residual, in sigma, above which a step or two will not do. */
@@ -33,13 +33,13 @@ export interface RigPreviewEstimate extends RigEstimate {
 
 /** `add` takes every frame of one pose, in the order of capture. Null when the
  *  pose has no wide view to place it by; it is then left out. */
-export function createRigPreview({ half, platform }: Pick<RigCapture, "half" | "platform">) {
-  const frames: RigFrame[] = [], own = new Map<number, Float64Array>(), poseSigma = platform ? POSE_SIGMA : FREE_POSE_SIGMA;
+export function createRigPreview({ half, platform, fullStep }: Pick<RigCapture, "half" | "platform" | "fullStep">) {
+  const frames: RigFrame[] = [], own = new Map<number, Float64Array>(), poseSigma = poseSigmaOf({ platform, fullStep });
   const sensor = new Uint32Array(SENSOR_CELLS[0] * SENSOR_CELLS[1]), travel = { L: new Uint32Array(TRAVEL_CELLS ** 2), R: new Uint32Array(TRAVEL_CELLS ** 2) };
   let placements = 0, prior = priorOf(0, platform), x: Float64Array = prior.mean.slice();
 
   const place = (f: RigFrame) => {
-    const wider = priorOf(f.placement + 1, platform), next = wider.mean.slice();
+    const wider = priorOf(f.placement + 1, platform, f.byHand ? [f.placement] : []), next = wider.mean.slice();
     next.set(x); wider.mean.set(prior.mean); wider.sigma.set(prior.sigma);
     placeTarget(next, wider.mean, f);
     prior = wider; x = next; placements = f.placement + 1;
@@ -60,7 +60,7 @@ export function createRigPreview({ half, platform }: Pick<RigCapture, "half" | "
       // The new pose alone, by its wide view, then everything from there.
       const alone = new Problem(half, wide, prior, poseSigma), frozen = new Uint8Array(x.length);
       let state: State = { x, own: alone.zero() };
-      if (!platform) state.own[0]!.set(handHeld(wide[0]!, x));
+      if (!platform || wide[0]!.byHand) state.own[0]!.set(handHeld(wide[0]!, x));
       ({ state } = run(alone.fit(state, { free: frozen, huber: Infinity, cameras: "C", tolerance: 1e-2, limit: 5 })));
       const here = state.own[0]!;
       frames.push(...pose);
@@ -74,7 +74,7 @@ export function createRigPreview({ half, platform }: Pick<RigCapture, "half" | "
       problem.blocks.forEach((b, i) => own.set(b.pose, state.own[i]!));
       pose.forEach(cover);
       const { covariance } = problem.covariance(state), { derived } = deriveFrom(x, covariance);
-      return { names, x, covariance, derived, verdicts: judge(covariance, derived, platform), medianResidual: residual(),
+      return { names, x, covariance, derived, verdicts: judge(covariance, derived, platform, looseOf(frames)), medianResidual: residual(),
         coverage: { poses: own.size, sensor: sensor.slice(), travel: { L: travel.L.slice(), R: travel.R.slice() } } };
     },
   };

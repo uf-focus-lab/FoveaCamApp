@@ -57,7 +57,8 @@ export async function buildPreview({ name, page, title }) {
 
   const script = files.find(f => f.type === "chunk");
   const style = files.find(f => f.type === "asset" && f.fileName.endsWith(".css"));
-  if (files.length !== 2 || !style || !script || script.imports.length || script.dynamicImports.length) {
+  // The viewer's worker files come along; the page starts none.
+  if (files.filter(f => !f.fileName.includes(".worker-")).length !== 2 || !style || !script || script.imports.length || script.dynamicImports.length) {
     throw new Error("Expected one self-contained script and one stylesheet");
   }
 

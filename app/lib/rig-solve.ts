@@ -9,14 +9,14 @@
 // spec: docs/proposals/unified-calibration.md (2.6-2.8, 6)
 
 import {
-  add, at, CENTER, cross, dot, EYE_AT, EYES, FULL_STEP, panAxis, panFoot, parameterNames, POSE, projection, scale, sub, targetAt, TARGETS_AT, tiltAxis,
-  tiltFoot, VISIT, type Eye, type RigCapture,
+  add, at, CENTER, cross, dot, EYE_AT, EYES, panAxis, panFoot, parameterNames, POSE, projection, scale, sub, targetAt, TARGETS_AT, tiltAxis,
+  tiltFoot, VISIT, type Eye, type PlatformTurn, type RigCapture,
 } from "./rig-model.js";
 import {
   backlashOf, CHANCE, DISAGREE, disagreements, leftover, mirrorErrors, quadraticForm, residualMaps, spread, type Measured, type ModelChecks, type ResidualMaps,
 } from "./rig-checks.js";
 import { leastSquares, median } from "./dense.js";
-import { centralFrame, FREE_POSE_SIGMA, GAIN, handHeld, placeTarget, POSE_SIGMA, priorOf, Problem, type State } from "./rig-problem.js";
+import { centralFrame, GAIN, handHeld, looseOf, placeTarget, poseSigmaOf, priorOf, Problem, stepOf, type State } from "./rig-problem.js";
 
 const { abs, max, min, sqrt, hypot, PI } = Math;
 
@@ -124,11 +124,11 @@ export function deriveFrom(x: Float64Array, covariance: Float64Array) {
 /** How well the runtime needs a quantity: the bound of `pinned`. */
 export const toleranceOf = (name: string) => TOLERANCE[name] ?? DERIVED_TOLERANCE[name] ?? 1;
 
-/** What the runtime can rely on, by the sigmas alone. */
-export function judge(covariance: Float64Array, derived: Record<string, Measured>, platform: boolean): Record<string, RigVerdict> {
+/** What the runtime can rely on, by the sigmas alone; the target of a `loose` placement has none. */
+export function judge(covariance: Float64Array, derived: Record<string, Measured>, platform: boolean, loose: ReadonlySet<number> = new Set()): Record<string, RigVerdict> {
   const S = sqrt(covariance.length), of = (n: string, sigma: number): [string, RigVerdict] => [n, verdictOf(sigma, toleranceOf(n))];
   return Object.fromEntries([...Object.keys(TOLERANCE).map(n => of(n, sqrt(covariance[at(n) * (S + 1)]!))),
-    ...Object.entries(derived).filter(([n]) => platform || n === "baseline").map(([n, d]) => of(n, d.sigma))]);
+    ...Object.entries(derived).filter(([n]) => (platform && !loose.has(Number(/^target(\d+)\./.exec(n)?.[1]))) || n === "baseline").map(([n, d]) => of(n, d.sigma))]);
 }
 
 /** Every length times what makes the pivots `baselineMm` apart. */
@@ -186,13 +186,13 @@ export function stagesOf(names: string[]) {
 /** The solve as steps: it yields after every iteration, so a caller can show it, breathe, or stop. */
 export function* rigSolveSteps(capture: RigCapture, { previous, holdOut = true }: RigSolveOptions = {}): Generator<RigProgress, RigSolution> {
   const placements = 1 + max(...capture.frames.map(f => f.placement)), names = parameterNames(placements), { platform } = capture;
-  const prior = priorOf(placements, platform);
   const order = [...new Set(capture.frames.map(f => f.pose))].sort((a, b) => a - b);
-  const placementOf = new Map(capture.frames.map(f => [f.pose, f.placement])), only = (pose: number) => !order.some(p => p !== pose && placementOf.get(p) === placementOf.get(pose));
+  const placementOf = new Map(capture.frames.map(f => [f.pose, `${f.placement} ${!!f.byHand}`])), only = (pose: number) => !order.some(p => p !== pose && placementOf.get(p) === placementOf.get(pose));
   const held = new Set(holdOut && order.length >= HOLDOUT ? order.filter((p, i) => i % HOLDOUT === HOLDOUT >> 1 && !only(p)) : []);
   const heldVisits = holdOut ? sparedVisits(capture, held) : new Set<number>();
   const frames = capture.frames.filter(f => !held.has(f.pose) && !heldVisits.has(f.visit));
-  const problem = new Problem(capture.half, frames, prior, platform ? POSE_SIGMA : FREE_POSE_SIGMA);
+  const loose = looseOf(frames), prior = priorOf(placements, platform, loose);
+  const problem = new Problem(capture.half, frames, prior, poseSigmaOf(capture));
   let state: State = { x: prior.mean.slice(), own: problem.zero() }, iterations = 0;
   function* report<T>(stage: RigStage, steps: Generator<void, T>): Generator<RigProgress, T> {
     for (let r = steps.next(); ; r = steps.next()) {
@@ -206,7 +206,7 @@ export function* rigSolveSteps(capture: RigCapture, { previous, holdOut = true }
     if (!f) throw new NoDotsError(k);
     placeTarget(state.x, prior.mean, f);
   }
-  if (!platform) frames.forEach((f, i) => { if (f.camera === "C") state.own[problem.blockOf[i]!]!.set(handHeld(f, state.x)); });
+  frames.forEach((f, i) => { if (f.camera === "C" && (!platform || f.byHand)) state.own[problem.blockOf[i]!]!.set(handHeld(f, state.x)); });
   if (previous) state.x.set(previous.x.subarray(0, TARGETS_AT));
   for (const { stage, free, cameras, movePoses } of stagesOf(names)) state = yield* report(stage, problem.settle(state, free, cameras, movePoses));
   frames.forEach((_, i) => { problem.used[i] = Uint8Array.from(problem.residuals(state, i), r => (r <= DROP ? 1 : 0)); });
@@ -228,7 +228,7 @@ export function* rigSolveSteps(capture: RigCapture, { previous, holdOut = true }
   let sum = 0, count = 0;
   frames.forEach((_, i) => problem.residuals(state, i).forEach((r, n) => { if (problem.used[i]![n]) { sum += r * r; count++; } }));
   const holdout = predictHeld(capture, held, heldVisits, state.x, problem.poseSigma);
-  const slipped = platform ? problem.blocks.filter((_, b) => max(abs(state.own[b]![0]!), abs(state.own[b]![1]!)) > FULL_STEP / 2).map(b => b.pose) : [];
+  const slipped = platform ? problem.blocks.filter((block, b) => !block.byHand && max(...claimedOf(frames[block.frames[0]!]!).map(k => abs(state.own[b]![k]!))) > stepOf(capture) / 2).map(b => b.pose) : [];
   const depths = Array.from({ length: placements }, (_, k) => hypot(...state.x.subarray(targetAt(k) + 3, targetAt(k) + 6)));
   const maps = residualMaps(problem, state), moves = disagreements(problem, state), raw = covariance;
   let { x, own } = state, back = (g: Float64Array) => g;
@@ -240,7 +240,7 @@ export function* rigSolveSteps(capture: RigCapture, { previous, holdOut = true }
     holdout.sights = holdout.sights.map(sight => ({ ...sight, z: sight.z * r.s }));
   }
   holdout.x = x;
-  const { derived, gradients } = deriveFrom(x, covariance), verdicts = { ...judge(covariance, derived, platform), ...alone };
+  const { derived, gradients } = deriveFrom(x, covariance), verdicts = { ...judge(covariance, derived, platform, loose), ...alone };
 
   // Halves that disagree: a quantity is known no better than they agree on it, and
   // no sigma is better than the worst disagreement makes it.
@@ -252,7 +252,7 @@ export function* rigSolveSteps(capture: RigCapture, { previous, holdOut = true }
   if (stretch) for (const [n, g] of Object.entries(gradientOf)) atBest(n, verdictOf(max(apart[n]?.distance ?? 0, stretch * sqrt(quadraticForm(raw, g))), toleranceOf(n)));
 
   const checks: ModelChecks = { lensPx: leftover(maps.sensor), panelMm: leftover(maps.panel), mirror: mirrorErrors(problem, state), apart,
-    backlash: platform ? backlashOf(problem, state, slipped) : { value: 0, sigma: 0 } };
+    backlash: platform ? backlashOf(problem, state, [...slipped, ...problem.blocks.filter(b => b.byHand).map(b => b.pose)]) : { value: 0, sigma: 0 } };
   const { lensPx, panelMm, backlash, mirror } = checks, shows = ({ value, sigma }: Measured, least: number) => abs(value) > max(least, DISAGREE * sigma);
   const faults = ([
     ["solve_diverged", !good], ["no_platform", !platform], ["single_depth", max(...depths) < 1.2 * min(...depths)],
@@ -270,6 +270,9 @@ export function* rigSolveSteps(capture: RigCapture, { previous, holdOut = true }
     dropped: problem.used.map(u => [...u.keys()].filter(n => !u[n])), rms: sqrt(sum / count / 2),
   };
 }
+
+/** The angles a platform tells of a pose: pan, tilt, and roll when its command has one. */
+const claimedOf = ({ command }: { command: PlatformTurn }) => [...command.keys()];
 
 /** One mirror visit of each eye in every placement whose held poses show that eye nothing, each time another one. */
 function sparedVisits(capture: RigCapture, heldPoses: Set<number>): Set<number> {
@@ -292,7 +295,7 @@ function predictHeld(capture: RigCapture, held: Set<number>, visits: Set<number>
     if (!seen.length) continue;
     const problem = new Problem(capture.half, seen, frozen, poseSigma);
     let state: State = { x, own: problem.zero() };
-    if (!capture.platform) state.own[0]!.set(handHeld(seen[0]!, x));
+    if (!capture.platform || seen[0]!.byHand) state.own[0]!.set(handHeld(seen[0]!, x));
     ({ state } = run(problem.fit(state, { free: new Uint8Array(x.length), cameras: "C", tolerance: 1e-3 })));
     const wideView = projection(x, capture.half, seen[0]!, state.own[0]!);
     for (const f of frames) {

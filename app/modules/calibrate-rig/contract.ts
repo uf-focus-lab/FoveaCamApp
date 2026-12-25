@@ -53,8 +53,12 @@ export type RigRunResult = {
   solveMs: number;
 };
 
-/** `waiting`: for the operator to move the display and call `nextPlacement`. */
+/** `waiting`: for the operator to do what `next` says and call `nextPlacement`. */
 export type RigPhase = "idle" | "showing" | "capturing" | "waiting" | "solving";
+
+/** `datum_changed`: homed or zeroed while the run went on, so its angles count for nothing from there on.
+ *  `snap_unsupported`: poses are not on whole full steps. `unidentified`: it has no `id`. */
+export type PlatformNote = "datum_changed" | "snap_unsupported" | "unidentified";
 
 export type RigRun = {
   phase: RigPhase;
@@ -62,12 +66,16 @@ export type RigRun = {
   halted: boolean;
   /** Null before a run. Without one, what depends on it stays unobservable. */
   platform: boolean | null;
+  /** What the platform calls itself; null for none, or for one that is not identified. */
+  platformId: string | null;
+  platformNotes: PlatformNote[];
   placement: Progress;
   pose: Progress;
   visit: Progress;
   /** What the operator does before `nextPlacement`: stand the display at another distance, turn it
-   *  upside down where it is, or give it another distance and tilt. */
-  next: "move_display" | "turn_display" | "tilt_display" | null;
+   *  upside down where it is, or give it another distance and tilt. `release_platform`: someone else drives
+   *  the platform; the run goes on with the same pose. */
+  next: "move_display" | "turn_display" | "tilt_display" | "release_platform" | null;
   /** The placement before `next` failed and is taken again; `lastFault` says why. */
   repeat: boolean;
   /** In the last picture of each camera. */
@@ -92,7 +100,7 @@ export type RigRun = {
 };
 
 export const NO_RUN: RigRun = Object.freeze({
-  phase: "idle", halted: false, platform: null,
+  phase: "idle", halted: false, platform: null, platformId: null, platformNotes: [],
   placement: { index: 0, of: 0 }, pose: { index: 0, of: 0 }, visit: { index: 0, of: 0 }, next: null, repeat: false,
   dots: { C: null, L: null, R: null }, targetDots: null, scale: null, exposureUs: { C: null, L: null, R: null }, bloomPx: { C: null, L: null, R: null },
   preview: null, coverage: null, faults: {}, lastFault: null, warnings: [], result: null, evidence: null,
