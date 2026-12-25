@@ -11,6 +11,8 @@
 // Testing.pushFrame(id, { deviceTimestamp, width?, height?, buffer?,
 //                         texture?, shift?, originX?, originY? })
 // Testing.releaseSource(id)
+// Testing.sourceStats(id)                  the source's metric block
+// Testing.threadNames()                    the name of every live thread
 // Testing.feedFrame(pipeId, sourceFormat, fill)  convert + offer one frame
 
 #include <chrono>
@@ -20,6 +22,15 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <vector>
+
+#ifdef __APPLE__
+#include <libproc.h>
+#include <unistd.h>
+#elif defined(__linux__)
+#include <filesystem>
+#include <fstream>
+#endif
 
 #include <Threading/FIFO.h>
 #include <napi-helper.h>
@@ -37,9 +48,10 @@ namespace {
 class PushStream : public ::Stream<ConvertedFrame::Ptr> {
 public:
   using Ptr = std::shared_ptr<PushStream>;
-  PushStream() = default;
-  PushStream(cv::Mat image, PixelFormat format, double fps, bool hostClock, uint32_t exposureUs)
-      : image_(std::move(image)), format_(format), hostClock_(hostClock), exposureUs_(exposureUs),
+  explicit PushStream(const std::string &id)
+      : meter_(id, {}, {"frame"}, steadyNowMs()) {}
+  PushStream(const std::string &id, cv::Mat image, PixelFormat format, double fps, bool hostClock, uint32_t exposureUs)
+      : meter_(id, {}, {"frame"}, steadyNowMs()), image_(std::move(image)), format_(format), hostClock_(hostClock), exposureUs_(exposureUs),
         period_(std::chrono::duration_cast<std::chrono::steady_clock::duration>(
             std::chrono::duration<double>(1.0 / fps))) {}
   ~PushStream() {
@@ -53,8 +65,10 @@ public:
   }
 
   void push(ConvertedFrame::Ptr frame) { fifo_.write(frame); }
+  Meter::Snapshot probe() const { return meter_.probe(steadyNowMs()); }
 
 protected:
+  Meter::ThreadMeter *dispatchMeter() override { return &meter_; }
   void start() override { next_ = std::chrono::steady_clock::now(); }
   void stop() override {}
   ConvertedFrame::Ptr iterate() override {
@@ -77,10 +91,12 @@ protected:
     cf->systemTimestamp = static_cast<uint64_t>(steadyNowNs());
     cf->deviceTimestamp = hostClock_ ? cf->systemTimestamp : ++ticks_;
     cf->exposureUs = exposureUs_;
+    meter_.emit("frame", steadyNowMs());
     return cf;
   }
 
 private:
+  Meter::ThreadMeter meter_;
   const cv::Mat image_;
   const PixelFormat format_ = RGBA8;
   const bool hostClock_ = false;
@@ -141,9 +157,9 @@ FN(createSource) {
       const PixelFormat format = image.type() == CV_8UC4 ? RGBA8 : Mono8;
       const bool hostClock = info.Length() > 3 && info[3].ToBoolean().Value();
       const uint32_t exposureUs = info.Length() > 4 && info[4].IsNumber() ? info[4].As<Number>().Uint32Value() : 0;
-      source = std::make_shared<PushStream>(std::move(image), format, fps, hostClock, exposureUs);
+      source = std::make_shared<PushStream>(id, std::move(image), format, fps, hostClock, exposureUs);
     } else {
-      source = std::make_shared<PushStream>();
+      source = std::make_shared<PushStream>(id);
     }
     std::scoped_lock lock(g_mutex);
     g_sources[id] = {env, std::move(source)};
@@ -208,6 +224,48 @@ FN(releaseSource) {
   JS_EXCEPT(env.Undefined())
 }
 
+FN(sourceStats) {
+  auto env = info.Env();
+  try {
+    const auto source = lookup(info[0].As<String>().Utf8Value());
+    return source ? meterSnapshotToJs(env, source->probe()) : env.Null();
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
+std::vector<std::string> threadNames() {
+  std::vector<std::string> names;
+#ifdef __APPLE__
+  const pid_t pid = getpid();
+  std::vector<uint64_t> threads(4096);
+  const int bytes = proc_pidinfo(pid, PROC_PIDLISTTHREADS, 0, threads.data(),
+                                 static_cast<int>(threads.size() * sizeof(uint64_t)));
+  threads.resize(bytes > 0 ? static_cast<size_t>(bytes) / sizeof(uint64_t) : 0);
+  for (const uint64_t thread : threads) {
+    proc_threadinfo info{};
+    if (proc_pidinfo(pid, PROC_PIDTHREADINFO, thread, &info, sizeof(info)) > 0)
+      names.emplace_back(info.pth_name);
+  }
+#elif defined(__linux__)
+  std::error_code gone;
+  for (const auto &task : std::filesystem::directory_iterator("/proc/self/task", gone)) {
+    std::string name;
+    if (std::getline(std::ifstream(task.path() / "comm"), name))
+      names.push_back(name);
+  }
+#endif
+  return names;
+}
+
+FN(threadNamesJs) {
+  auto env = info.Env();
+  const auto names = threadNames();
+  auto out = Array::New(env, names.size());
+  for (uint32_t i = 0; i < names.size(); i++)
+    out.Set(i, String::New(env, names[i]));
+  return out;
+}
+
 FN(feedFrame) {
   auto env = info.Env();
   try {
@@ -261,6 +319,8 @@ void exportTo(Env env, Napi::Object &exports) {
   t.Set("createSource", Function::New<createSource>(env, "createSource"));
   t.Set("pushFrame", Function::New<pushFrame>(env, "pushFrame"));
   t.Set("releaseSource", Function::New<releaseSource>(env, "releaseSource"));
+  t.Set("sourceStats", Function::New<sourceStats>(env, "sourceStats"));
+  t.Set("threadNames", Function::New<threadNamesJs>(env, "threadNames"));
   t.Set("feedFrame", Function::New<feedFrame>(env, "feedFrame"));
   exports.Set("Testing", t);
 }

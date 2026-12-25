@@ -24,6 +24,8 @@
 // that turns a `Snapshot` into a JS object lives in the caller (Pipe.cpp).
 
 #include <atomic>
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <string>
@@ -41,6 +43,33 @@ struct StreamStat {
   uint64_t count = 0;
   double ratePerSec = 0;
   double maxIntervalMs = 0;
+};
+
+/** Where a dispatched frame's bytes were copied to. */
+enum class CopyTo : uint32_t { Tap, Ring, Record };
+constexpr uint32_t COPY_KINDS = 3;
+
+struct CopyStat {
+  uint64_t count = 0;
+  uint64_t bytes = 0;
+  double ms = 0;
+};
+
+/** What handing frames to subscribers cost the producer thread, apart from the
+ *  render time in `busyMs`. `waitMs` is time blocked on a full FIFO tap. */
+struct DispatchStat {
+  uint64_t frames = 0;
+  double totalMs = 0;
+  double waitMs = 0;
+  CopyStat copies[COPY_KINDS];
+};
+
+/** Host time minus the frame's device timestamp, taken at the ring write. */
+struct AgeStat {
+  uint64_t count = 0;
+  double lastMs = 0;
+  double meanMs = 0;
+  double maxMs = 0; // trailing 10 s
 };
 
 /** Probed snapshot (mirror of the JS `WorkloadSnapshot`). Plain data. */
@@ -63,6 +92,8 @@ struct Snapshot {
   uint32_t queueDepth = 0;
   uint32_t queueHighWater = 0;
   uint32_t queueCapacity = 0;
+  DispatchStat dispatch; // frames == 0: never dispatched under a scope
+  AgeStat frameAge;      // count == 0: no frame carried a trusted timestamp
 };
 
 class ThreadMeter {
@@ -87,6 +118,10 @@ public:
    *  `capacity` is the FIFO bound. The first call flips the snapshot's
    *  `hasQueue` on. Same 10s/1s-bin aging as `maxIntervalMs`. */
   void queueDepth(uint32_t depth, uint32_t capacity, int64_t nowMs);
+  /** Add one frame's dispatch cost; `ageMs` is NaN when unknown. */
+  void dispatched(const DispatchStat &frame, double ageMs, int64_t nowMs);
+
+  const std::string &name() const { return name_; }
 
   // ---- probe side (any thread) ----
   /** Seqlock-read a consistent copy and compute the metrics at `nowMs`. */
@@ -115,6 +150,11 @@ private:
     uint32_t queueLastDepth = 0;
     uint32_t queueCapacity = 0;
     bool hasQueue = false;
+    DispatchStat dispatch = {};
+    uint64_t ageCount = 0;
+    double ageLastMs = 0;
+    double ageSumMs = 0;
+    Ring ageRing = {};
   };
 
   int32_t indexOf(const std::vector<std::string> &names, const std::string &s) const;
@@ -137,6 +177,41 @@ private:
   int64_t createdAtMs_;
   Block block_;
   std::atomic<uint64_t> version_{0}; // even = stable, odd = writer in progress
+};
+
+/** Collects the copies one frame's dispatch makes on this thread and writes
+ *  them to `meter` when it ends. Subscribers report to the innermost scope of
+ *  their thread, so a producer is charged without knowing who listens. */
+class DispatchScope {
+public:
+  explicit DispatchScope(ThreadMeter *meter);
+  ~DispatchScope();
+  DispatchScope(const DispatchScope &) = delete;
+  DispatchScope &operator=(const DispatchScope &) = delete;
+
+  static void copied(CopyTo to, size_t bytes, double ms);
+  static void waited(double ms);
+  static void aged(double ms);
+
+private:
+  ThreadMeter *const meter_;
+  DispatchScope *const outer_;
+  const std::chrono::steady_clock::time_point start_;
+  DispatchStat frame_;
+  double ageMs_;
+};
+
+class Stopwatch {
+public:
+  double ms() const {
+    return std::chrono::duration<double, std::milli>(
+               std::chrono::steady_clock::now() - start_)
+        .count();
+  }
+
+private:
+  const std::chrono::steady_clock::time_point start_ =
+      std::chrono::steady_clock::now();
 };
 
 } // namespace Meter

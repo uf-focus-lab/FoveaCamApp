@@ -55,7 +55,6 @@
 #include "ThreadMeter.h"
 #include "TrackResult.h" // the measure_in payload (tracker link)
 #include "napi-helper.h"
-#include "utils/thread.h" // set_thread_name (glibc: ≤15 chars)
 
 using namespace Napi;
 
@@ -707,9 +706,8 @@ public:
 
 protected:
   // Stream producer hooks (predict thread).
-  void start() override {
-    set_thread_name("imm-predict"); // ≤15 chars (glibc)
-  }
+  void start() override {}
+  std::string threadName() override { return name_; }
   void stop() override {}
 
   ImmResult::Ptr iterate() override {

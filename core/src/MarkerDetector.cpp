@@ -240,6 +240,7 @@ public:
   ~MarkerStream() { shutdown(); }
   Meter::Snapshot probe() const { return meter_.probe(Arv::steadyNowMs()); }
   Stream<Arv::Frame::Ptr> *upstream() override { return stream.get(); }
+  Meter::ThreadMeter *dispatchMeter() override { return &meter_; }
   Result::Ptr transform(const Arv::Frame::Ptr &input) override {
     const int64_t t = Arv::steadyNowMs();
     const uint64_t d = upstreamDrops();

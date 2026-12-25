@@ -68,6 +68,32 @@ Napi::Value meterSnapshotToJs(Napi::Env env, const Meter::Snapshot &s) {
           Napi::Number::New(env, static_cast<double>(s.queueCapacity)));
     o.Set("queue", q);
   }
+  if (s.dispatch.frames) {
+    const auto copies = [&](Meter::CopyTo to) {
+      const auto &stat = s.dispatch.copies[static_cast<uint32_t>(to)];
+      auto c = Napi::Object::New(env);
+      c.Set("count", Napi::Number::New(env, static_cast<double>(stat.count)));
+      c.Set("bytes", Napi::Number::New(env, static_cast<double>(stat.bytes)));
+      c.Set("ms", Napi::Number::New(env, stat.ms));
+      return c;
+    };
+    auto d = Napi::Object::New(env);
+    d.Set("frames", Napi::Number::New(env, static_cast<double>(s.dispatch.frames)));
+    d.Set("totalMs", Napi::Number::New(env, s.dispatch.totalMs));
+    d.Set("waitMs", Napi::Number::New(env, s.dispatch.waitMs));
+    d.Set("tap", copies(Meter::CopyTo::Tap));
+    d.Set("ring", copies(Meter::CopyTo::Ring));
+    d.Set("record", copies(Meter::CopyTo::Record));
+    o.Set("dispatch", d);
+  }
+  if (s.frameAge.count) {
+    auto a = Napi::Object::New(env);
+    a.Set("count", Napi::Number::New(env, static_cast<double>(s.frameAge.count)));
+    a.Set("lastMs", Napi::Number::New(env, s.frameAge.lastMs));
+    a.Set("meanMs", Napi::Number::New(env, s.frameAge.meanMs));
+    a.Set("maxMs", Napi::Number::New(env, s.frameAge.maxMs));
+    o.Set("frameAge", a);
+  }
   return o;
 }
 

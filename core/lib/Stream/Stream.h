@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include <ThreadMeter.h>
 #include <pointer.h>
 #include <type_name.h>
 #include <utils/debug.h>
@@ -181,6 +182,14 @@ protected:
   virtual void start() = 0;
   virtual void stop() = 0;
   virtual T iterate() = 0;
+  // Charged with what each dispatch costs this thread; null meters nothing.
+  // Only a meter this producer thread alone writes may be returned.
+  virtual Meter::ThreadMeter *dispatchMeter() { return nullptr; }
+  // The graph node id where the stream has one.
+  virtual std::string threadName() {
+    const auto *meter = dispatchMeter();
+    return meter ? meter->name() : type_name<T>();
+  }
 
   void loop() noexcept {
     try {
@@ -237,6 +246,7 @@ protected:
         return false;
       targets.assign(subscribers.begin(), subscribers.end());
     }
+    Meter::DispatchScope scope(dispatchMeter());
     for (const auto &[sub, generation] : targets) {
       {
         std::scoped_lock lock(mutex);
@@ -292,9 +302,7 @@ protected:
     unfreeze.wait(lock, [this] { return __activate__(); });
   }
   void thread_main() {
-    set_thread_name(("Stream<" + type_name<T>() + "> @ " +
-                     std::to_string(reinterpret_cast<uintptr_t>(this)))
-                        .c_str());
+    set_thread_name(threadName().c_str());
     while (true) {
       VERBOSE("Stream<%s> [%p] waiting", type_name<T>().c_str(), this);
       wait_activate();

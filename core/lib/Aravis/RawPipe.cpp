@@ -46,7 +46,10 @@ public:
 
   void publish(const cv::Mat &mat, const ShmRing::FrameMeta &meta) {
     auto frame = OwnedFrame::create();
+    const Meter::Stopwatch copying;
     frame->mat = mat.clone();
+    Meter::DispatchScope::copied(Meter::CopyTo::Tap, mat.total() * mat.elemSize(),
+                                 copying.ms());
     frame->deviceTimestamp = meta.deviceTimestamp;
     frame->systemTimestamp = meta.systemTimestamp;
     frame->seq = ++sequence_;
@@ -140,9 +143,12 @@ protected:
     // timestamps between nodes are always trusted — never restamped here).
     meta.deviceTimestamp = frame->device_timestamp;
     meta.systemTimestamp = frame->system_timestamp;
-    sink_->offer(m.data, info, meta); // synchronous copy into the ring
-    if (fanout_.active())
-      fanout_.publish(m, meta);
+    {
+      Meter::DispatchScope scope(meter_);
+      sink_->offer(m.data, info, meta); // synchronous copy into the ring
+      if (fanout_.active())
+        fanout_.publish(m, meta);
+    }
     if (meter_) {
       const int64_t done = steadyNowMs(); // one clock read, not two
       meter_->end(done);
@@ -295,11 +301,14 @@ public:
     meta.deviceTimestamp = static_cast<uint64_t>(
         static_cast<int64_t>(arv_buffer_get_timestamp(buffer)) + clockOffsetNs);
     meta.systemTimestamp = arv_buffer_get_system_timestamp(buffer);
-    sink_->offer(data, info, meta); // synchronous copy into the ring, pre-requeue
-    if (fanout_.active()) {
-      cv::Mat packed(static_cast<int>(rows), static_cast<int>(rowBytes),
-                     CV_8UC1, const_cast<void *>(data));
-      fanout_.publish(packed, meta);
+    {
+      Meter::DispatchScope scope(meter_);
+      sink_->offer(data, info, meta); // synchronous copy into the ring, pre-requeue
+      if (fanout_.active()) {
+        cv::Mat packed(static_cast<int>(rows), static_cast<int>(rowBytes),
+                       CV_8UC1, const_cast<void *>(data));
+        fanout_.publish(packed, meta);
+      }
     }
     if (meter_) {
       const int64_t done = steadyNowMs(); // one clock read, not two

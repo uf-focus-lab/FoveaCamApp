@@ -231,7 +231,7 @@ private:
   }
 
   void deliver() {
-    set_thread_name("port-link"); // ≤15 chars (glibc)
+    set_thread_name((in_->nodeId + "." + in_->name).c_str());
     try {
       switch (type) {
       case LinkOptions::Type::Latest: {

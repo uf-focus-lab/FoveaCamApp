@@ -298,6 +298,7 @@ public:
   const std::string &name() const override { return name_; }
 
 protected:
+  Meter::ThreadMeter *dispatchMeter() override { return &meter_; }
   TrackResult::Ptr process(const Arv::OwnedFrame::Ptr &in) override {
     const int64_t t = Arv::steadyNowMs();
     if (const uint64_t gap = input_.seqGap(in)) // tap outran us (latest-wins)
@@ -790,6 +791,7 @@ public:
 
 protected:
   Stream<Arv::Frame::Ptr> *upstream() override { return upstream_.get(); }
+  Meter::ThreadMeter *dispatchMeter() override { return &meter_; }
 
   MultiTrackResult::Ptr transform(const Arv::Frame::Ptr &frame) override {
     const int64_t t = Arv::steadyNowMs();
@@ -1001,6 +1003,7 @@ public:
 
 protected:
   Stream<MultiTrackResult::Ptr> *upstream() override { return tracker_.get(); }
+  std::string threadName() override { return tracker_->name() + "/" + id_; }
 
   TrackResult::Ptr transform(const MultiTrackResult::Ptr &batch) override {
     for (const auto &t : batch->targets) {

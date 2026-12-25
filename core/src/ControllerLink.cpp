@@ -26,6 +26,7 @@
 #include <convert.h>
 
 #include "utils/debug.h"
+#include "utils/thread.h"
 
 namespace Controller {
 
@@ -411,6 +412,7 @@ void Link::discardStaleInput() {
 }
 
 void Link::rxLoop() {
+  set_thread_name("controller-rx");
   // Replies and the queued tail of writes pace the motion planner, which
   // runs user-interactive.
 #if defined(__APPLE__)

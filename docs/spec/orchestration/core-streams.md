@@ -16,6 +16,23 @@ finishes constructing the concrete subscriber before allowing the producer to
 dispatch to it. The returned `Subscription` disconnects before deletion, and
 its deleter is retained if ownership moves into a `std::shared_ptr`.
 
+## Thread names and dispatch cost {#dispatch-cost}
+
+A stream's thread carries its node id (`threadName()`), else the class name.
+Names over the platform limit (63 characters on macOS, 15 on Linux) keep their
+tail.
+
+`Stream::dispatch` opens a `Meter::DispatchScope` when `dispatchMeter()` returns
+the thread's own `ThreadMeter`. Inside it, each subscriber charges its cost to
+that producer: tap copies, ring writes, record taps, the wait on a full FIFO and
+the frame's age at the ring write. The scope is flushed once per frame, so a
+meter still has one writer. A meter shared by several threads must not be
+returned. A brick that renders inside a subscriber's callback has that render in
+its own `busyMs`, not in the dispatch cost.
+
+Both reach JavaScript as `dispatch` and `frameAge` in the probe snapshot
+([profiler view](./profiler-graph.md#workloads)).
+
 ## lost-wakeup {#lost-wakeup}
 
 `shutdown()` sets `flag_terminate` UNDER `mutex`, then `notify_all`.

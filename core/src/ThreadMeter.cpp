@@ -11,6 +11,8 @@
 #include "ThreadMeter.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 
 namespace Meter {
 
@@ -89,6 +91,7 @@ ThreadMeter::ThreadMeter(std::string name, std::vector<std::string> inputs,
   for (Ring &r : block_.outputs)
     r.binStart = nowMs;
   block_.queueRing.binStart = nowMs;
+  block_.ageRing.binStart = nowMs;
 }
 
 int32_t ThreadMeter::indexOf(const std::vector<std::string> &names,
@@ -176,6 +179,70 @@ void ThreadMeter::queueDepth(uint32_t depth, uint32_t capacity, int64_t nowMs) {
   version_.store(v + 2, std::memory_order_release); // even
 }
 
+void ThreadMeter::dispatched(const DispatchStat &frame, double ageMs,
+                             int64_t nowMs) {
+  const uint64_t v = version_.load(std::memory_order_relaxed);
+  version_.store(v + 1, std::memory_order_release); // odd
+  std::atomic_thread_fence(std::memory_order_seq_cst); // StoreStore (see ingest)
+  auto &total = block_.dispatch;
+  total.frames++;
+  total.totalMs += frame.totalMs;
+  total.waitMs += frame.waitMs;
+  for (uint32_t i = 0; i < COPY_KINDS; ++i) {
+    total.copies[i].count += frame.copies[i].count;
+    total.copies[i].bytes += frame.copies[i].bytes;
+    total.copies[i].ms += frame.copies[i].ms;
+  }
+  if (!std::isnan(ageMs)) {
+    block_.ageCount++;
+    block_.ageLastMs = ageMs;
+    block_.ageSumMs += ageMs;
+    recordValue(block_.ageRing, nowMs, ageMs);
+  }
+  version_.store(v + 2, std::memory_order_release); // even
+}
+
+// ---- dispatch scope --------------------------------------------------------
+
+static thread_local DispatchScope *t_scope = nullptr;
+
+DispatchScope::DispatchScope(ThreadMeter *meter)
+    : meter_(meter), outer_(t_scope), start_(std::chrono::steady_clock::now()),
+      ageMs_(std::numeric_limits<double>::quiet_NaN()) {
+  t_scope = this;
+}
+
+DispatchScope::~DispatchScope() {
+  t_scope = outer_;
+  if (!meter_)
+    return;
+  using namespace std::chrono;
+  const auto now = steady_clock::now();
+  frame_.totalMs = duration<double, std::milli>(now - start_).count();
+  meter_->dispatched(
+      frame_, ageMs_,
+      duration_cast<milliseconds>(now.time_since_epoch()).count());
+}
+
+void DispatchScope::copied(CopyTo to, size_t bytes, double ms) {
+  if (!t_scope)
+    return;
+  auto &copy = t_scope->frame_.copies[static_cast<uint32_t>(to)];
+  copy.count++;
+  copy.bytes += bytes;
+  copy.ms += ms;
+}
+
+void DispatchScope::waited(double ms) {
+  if (t_scope)
+    t_scope->frame_.waitMs += ms;
+}
+
+void DispatchScope::aged(double ms) {
+  if (t_scope)
+    t_scope->ageMs_ = ms;
+}
+
 // ---- probe side (any thread) — seqlock read of a consistent copy -----------
 
 Snapshot ThreadMeter::probe(int64_t nowMs) const {
@@ -218,6 +285,13 @@ Snapshot ThreadMeter::probe(int64_t nowMs) const {
     s.queueHighWater =
         static_cast<uint32_t>(ringValueMax(copy.queueRing, nowMs));
     s.queueCapacity = copy.queueCapacity;
+  }
+  s.dispatch = copy.dispatch;
+  if (copy.ageCount) {
+    s.frameAge.count = copy.ageCount;
+    s.frameAge.lastMs = copy.ageLastMs;
+    s.frameAge.meanMs = copy.ageSumMs / static_cast<double>(copy.ageCount);
+    s.frameAge.maxMs = ringValueMax(copy.ageRing, nowMs);
   }
   return s;
 }

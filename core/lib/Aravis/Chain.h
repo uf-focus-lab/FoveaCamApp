@@ -249,6 +249,7 @@ protected:
   virtual bool render(const P &params, const OwnedFrame &in,
                       BrickOutput &out) = 0;
   virtual void paramsChanged() {}
+  Meter::ThreadMeter *dispatchMeter() override { return &core_.meter(); }
 
   void stop() override {
     ChainedStream::stop();
@@ -297,6 +298,7 @@ protected:
                       const OwnedFrame &right, BrickOutput &out) = 0;
   virtual void paramsChanged() {}
   virtual void park() {}
+  Meter::ThreadMeter *dispatchMeter() override { return &core_.meter(); }
 
   void interrupt() {
     left_.interrupt();

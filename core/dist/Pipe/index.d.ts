@@ -65,6 +65,27 @@ declare module "core/Pipe" {
      *  latest-wins/Leaky-fed producers. `highWater` = windowed (10s) max sampled
      *  depth, `depth` = last sample, `capacity` = the FIFO bound. */
     queue?: { depth: number; highWater: number; capacity: number };
+    /** Cost of handing frames to subscribers on the producer thread, apart from
+     *  the render time in `busyMs` (a raw or raw12p brick has no render, so its
+     *  `busyMs` holds this cost). Absent until the first dispatch. */
+    dispatch?: DispatchStat;
+    /** Host time minus the frame's device timestamp at the ring write. Absent
+     *  without a ring write or a timestamp in the host clock domain. */
+    frameAge?: { count: number; lastMs: number; meanMs: number; maxMs: number };
+  }
+  export interface CopyStat { count: number; bytes: number; ms: number }
+  /** Cumulative since the producer was attached. */
+  export interface DispatchStat {
+    frames: number;
+    totalMs: number;
+    /** Blocked on a full FIFO tap. */
+    waitMs: number;
+    /** Deep copies into in-process taps. */
+    tap: CopyStat;
+    /** Writes into the shared-memory ring. */
+    ring: CopyStat;
+    /** Time in a recording's tap on this thread; it copies the frame once. */
+    record: CopyStat;
   }
   /** Out-of-loop probe of a pipe's native producer meter. Read at ~1 Hz;
    *  never per-frame — the free-running producer thread records lock-free. */

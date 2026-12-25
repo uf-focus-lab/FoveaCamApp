@@ -5,12 +5,10 @@
 // -------------------------------------------------------
 #pragma once
 
-// Portable thread naming. The pthread signatures diverge by platform:
-//   - macOS: pthread_setname_np(const char *) names the CALLING thread.
-//   - Linux (glibc): pthread_setname_np(pthread_t, const char *) and the name
-//     is truncated to 15 bytes + NUL (longer names return ERANGE — harmless,
-//     the return value is ignored since this is only a debugging aid).
-// Callers always name the current thread, so wrap both forms behind one call.
+// Names the calling thread. A name over the platform's limit keeps its tail:
+// node ids share their head (`camera/<serial>/...`) and differ at the end.
+
+#include <cstring>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -32,9 +30,18 @@ inline void set_thread_name(const char *name) {
     if (MultiByteToWideChar(CP_UTF8, 0, name, -1, wide, 64))
       setName(GetCurrentThread(), wide);
   }
-#elif defined(__APPLE__)
-  pthread_setname_np(name);
 #else
-  pthread_setname_np(pthread_self(), name);
+#if defined(__APPLE__)
+  constexpr size_t LIMIT = 63;
+#else
+  constexpr size_t LIMIT = 15;
+#endif
+  const size_t length = std::strlen(name);
+  const char *tail = length > LIMIT ? name + (length - LIMIT) : name;
+#if defined(__APPLE__)
+  pthread_setname_np(tail);
+#else
+  pthread_setname_np(pthread_self(), tail);
+#endif
 #endif
 }

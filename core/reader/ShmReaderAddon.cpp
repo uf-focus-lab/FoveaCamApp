@@ -10,6 +10,8 @@
 // the full N-API writer surface) — `ShmRead.h` + `ShmLayout.h` are enough.
 #include "../include/ShmRead.h"
 
+#include <chrono>
+#include <cmath>
 #include <memory>
 #include <napi.h>
 #include <stdexcept>
@@ -109,6 +111,18 @@ Value latestSeq(const CallbackInfo &info) {
   }
 }
 
+// Host steady clock minus the frame's stamp; NaN for a stamp outside that domain.
+double frameAgeMs(uint64_t deviceTimestamp) {
+  constexpr double PLAUSIBLE_MS = 60'000;
+  if (!deviceTimestamp)
+    return NAN;
+  const auto now = std::chrono::steady_clock::now().time_since_epoch();
+  const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now).count() -
+                  static_cast<int64_t>(deviceTimestamp);
+  const double ms = static_cast<double>(ns) / 1e6;
+  return std::abs(ms) < PLAUSIBLE_MS ? ms : NAN;
+}
+
 // Shared `Ok` → JS marshaller (readInto + readSeqInto produce the same object).
 Object okResult(Napi::Env env, const ShmRing::ReadResult &r) {
   auto result = Object::New(env);
@@ -130,6 +144,8 @@ Object okResult(Napi::Env env, const ShmRing::ReadResult &r) {
   meta.Set("convertMs", r.meta.convertMs);
   if (r.meta.deviceTimestamp)
     meta.Set("deviceTimestamp", BigInt::New(env, r.meta.deviceTimestamp));
+  if (const double age = frameAgeMs(r.meta.deviceTimestamp); !std::isnan(age))
+    meta.Set("ageMs", age);
   if (r.meta.systemTimestamp)
     meta.Set("systemTimestamp", BigInt::New(env, r.meta.systemTimestamp));
   result.Set("meta", meta);

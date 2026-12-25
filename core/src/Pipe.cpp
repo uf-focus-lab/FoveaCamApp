@@ -16,11 +16,14 @@
 #include "Pipe.h"
 #include "Topology.h"
 #include "Aravis/ClockCalibration.h"
+#include "utils/thread.h"
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 
@@ -75,6 +78,18 @@ PipeSpec withCapacityDefaults(PipeSpec spec) {
   return spec;
 }
 
+// Age of a device timestamp in the host clock domain; none for a stamp from an
+// uncalibrated camera or a test's tick count, which lies outside any real age.
+std::optional<double> trustedAgeMs(uint64_t deviceTimestamp) {
+  constexpr double PLAUSIBLE_MS = 60'000;
+  if (!deviceTimestamp)
+    return std::nullopt;
+  const double ms =
+      static_cast<double>(Arv::steadyNowNs() -
+                          static_cast<int64_t>(deviceTimestamp)) /
+      1e6;
+  return std::abs(ms) < PLAUSIBLE_MS ? std::optional(ms) : std::nullopt;
+}
 
 } // namespace
 
@@ -130,7 +145,7 @@ void Publisher::offer(const void *data, const FrameInfo &info,
   // Seqlock-write the ACTIVE frame tight-packed into the head of the max slot,
   // row-by-row (honor stride), ON the producer's thread. The consumer reads the
   // active w/h from the slot header and consumes only `activeBytes`.
-  const auto writeStart = std::chrono::steady_clock::now();
+  const Meter::Stopwatch writing;
   const uint32_t slot = segment_->beginSlot();
   auto *dst = static_cast<uint8_t *>(segment_->slotData(slot));
   const auto *src = static_cast<const uint8_t *>(data);
@@ -154,16 +169,22 @@ void Publisher::offer(const void *data, const FrameInfo &info,
   // rate × nominal-bytes wrong; count what was actually ring-written).
   bytesTotal_.fetch_add(activeBytes, std::memory_order_relaxed);
   // Attribute the actual write (memcpy) time to busy — the pipe's own cost.
-  meter_.addBusy(std::chrono::duration<double, std::milli>(
-                     std::chrono::steady_clock::now() - writeStart)
-                     .count());
+  const double writeMs = writing.ms();
+  meter_.addBusy(writeMs);
+  Meter::DispatchScope::copied(Meter::CopyTo::Ring, activeBytes, writeMs);
+  if (const auto age = trustedAgeMs(meta.deviceTimestamp))
+    Meter::DispatchScope::aged(*age);
   // native-recorder taps: fire AFTER the ring write, on this (producer) thread,
   // for exactly the frames the ring accepted — so a tap records byte-for-byte
   // what a ring consumer would have read. Untapped pipes pay one relaxed load.
   if (hasTaps_.load(std::memory_order_relaxed)) {
     std::scoped_lock lock(tapMutex_);
-    for (auto &[token, tap] : taps_)
+    for (auto &[token, tap] : taps_) {
+      const Meter::Stopwatch recording;
       tap(data, info, meta);
+      Meter::DispatchScope::copied(Meter::CopyTo::Record, activeBytes,
+                                   recording.ms());
+    }
   }
 }
 
@@ -247,6 +268,7 @@ void SyntheticProducer::start(FrameSink &sink) {
     return;
   stop_.store(false, std::memory_order_release);
   thread_ = std::thread([this, &sink] {
+    set_thread_name(spec_.id.c_str());
     std::vector<uint8_t> buf(spec_.bytesPerFrame);
     const auto period = std::chrono::duration<double, std::milli>(1000.0 / fps_);
     const FrameInfo info{spec_.width, spec_.height, spec_.channels,

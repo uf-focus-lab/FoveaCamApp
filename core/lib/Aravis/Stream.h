@@ -70,6 +70,7 @@ private:
   void start() override;
   void stop() override;
   Frame::Ptr iterate() override;
+  std::string threadName() override { return "camera/" + camera->get_serial(); }
 };
 
 } // namespace Arv

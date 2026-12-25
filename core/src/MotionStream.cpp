@@ -3980,6 +3980,7 @@ void Stream::sleepStall() {
 }
 
 void Stream::run() {
+  set_thread_name("motion");
   raisePriority();
   planner_->sendHalt();
   for (;;) {

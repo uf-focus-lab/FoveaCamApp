@@ -50,6 +50,7 @@ public:
 
 private:
   void run() {
+    set_thread_name(meter_.name().c_str());
     while (true) {
       OwnedFrame::Ptr in;
       try {
@@ -99,7 +100,10 @@ private:
     // Trusted-time: forward the source's device/system time (never restamp).
     meta.deviceTimestamp = in->deviceTimestamp;
     meta.systemTimestamp = in->systemTimestamp;
-    sink_->offer(dst_.data(), info, meta); // v5 opaque copy of dstLen bytes
+    {
+      Meter::DispatchScope scope(&meter_);
+      sink_->offer(dst_.data(), info, meta); // v5 opaque copy of dstLen bytes
+    }
     const int64_t done = steadyNowMs();
     meter_.end(done);
     meter_.emit("shm", done);

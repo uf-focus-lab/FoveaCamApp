@@ -84,6 +84,10 @@ declare module "core" {
         /** `hostClock` stamps each ticked frame with host time instead of a tick count. */
         function createSource(id: string, image?: import("core/Vision").Mat, fps?: number, hostClock?: boolean, exposureUs?: number): boolean;
         function releaseSource(id: string): boolean;
+        /** The metric block of a source standing in for its brick, or null. */
+        function sourceStats(id: string): import("core/Pipe").ProbeSnapshot | null;
+        /** The name of every live thread of this process, "" for an unnamed one. */
+        function threadNames(): string[];
         function pushFrame(id: string, frame: {
             deviceTimestamp: bigint;
             exposureUs?: number;

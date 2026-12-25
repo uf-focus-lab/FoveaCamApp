@@ -193,7 +193,11 @@ protected:
     if (!cf || !channel_)
       return;
     auto of = OwnedFrame::create();
+    const Meter::Stopwatch copying;
     cf->mat.copyTo(of->mat); // DEEP copy — the ownership transfer
+    Meter::DispatchScope::copied(Meter::CopyTo::Tap,
+                                 of->mat.total() * of->mat.elemSize(),
+                                 copying.ms());
     of->format = cf->format;
     of->deviceTimestamp = cf->deviceTimestamp;
     of->systemTimestamp = cf->systemTimestamp;
@@ -204,7 +208,10 @@ protected:
     of->seq = ++seq_;
     try {
       OwnedFrame::Ptr sp = std::move(of);
+      const Meter::Stopwatch writing;
       channel_->write(sp); // FIFO: may block here (backpressure) until drained
+      if (channel_->metered())
+        Meter::DispatchScope::waited(writing.ms());
     } catch (Threading::EOS &) {
       throw Unsubscribe(); // downstream closed the channel — eject self
     }
@@ -261,6 +268,7 @@ public:
 
 protected:
   Stream<Frame::Ptr> *upstream() override { return upstream_.get(); }
+  Meter::ThreadMeter *dispatchMeter() override { return &meter_; }
 
   void stop() override {
     TransformStream::stop();
