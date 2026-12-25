@@ -18,26 +18,33 @@ its deleter is retained if ownership moves into a `std::shared_ptr`.
 
 ## A brick's thread does its own work {#threads}
 
-Source: `init` in `core/addon.cpp`
+Source: `init` in `core/addon.cpp`, `core/include/Crew.h`
 
 **A brick does its work on its own thread, and nothing spins while it waits.** OpenCV's own
-pool is off in every process that loads the addon (`cv::setNumThreads(1)`). It gives each
+pool is off in every process that loads the addon (`cv::setNumThreads(1)`): it gives each
 picture operation to one worker per core, and each worker then looks for more work in a busy
 loop; with several cameras the next operation always arrives before the workers sleep.
 
+**A brick that would need more than half its frame period cuts its picture in four bands** and
+does them with a `Crew`: three helpers of its own that sleep between pictures. These are the
+wide `undistort` and `stereo` (`sgbm` in mode `3way`). `stereo`'s bands overlap as OpenCV's own
+stripes do, so its map differs from the whole one near the seams by no more than noise. The wide
+camera's marker detection (7 ms) is also past the half, but reads only the newest frame: it
+detects fewer frames per second and nothing waits for it.
+
 Measured on an M1 Max with Disparity Scope's graph on synthetic cameras (wide 100 fps, foveas
-50 fps, 1440×1080): the process went from 3.3 to 1.9 cores.
+50 fps, 1440×1080), busy ms per frame:
 
-| Brick | Shared pool, busy ms | Own thread, busy ms | Age where its picture is shown, ms |
+| | OpenCV's pool | One thread | Now |
 |---|--:|--:|--:|
-| wide `undistort` (remap) | 5.6 | 8.0 | 6.5 → 8.7 |
-| fovea `undistort` (warp) | 8.3 | 6.4 | 8.8 → 7.0 |
-| `scale` | 1.7 | 1.8 | 1.9 → 1.9 |
-| `stereo` | 6.0 | 10.5 | 15.2 → 17.4 |
+| wide `undistort` (remap) | 5.6 | 8.0 | 2.9 |
+| fovea `undistort` (warp) | 8.3 | 6.4 | 6.4 |
+| `scale` | 1.7 | 1.8 | 1.7 |
+| `stereo`, matched at 1/4 | 6.0 | 10.5 | 4.7 |
+| cores of the process | 3.3 | 1.9 | 2.1 |
 
-One operation alone on an idle machine is slower without the pool (a 720×540 `stereo` with 64
-disparities 10 → 32 ms): such a brick shows fewer frames per second instead of taking the
-other bricks' cores.
+A `stereo` of 720×540 with 64 disparities alone takes 13 ms, 36 on one thread, 12 with a pool
+of four.
 
 ## Thread names and dispatch cost {#dispatch-cost}
 

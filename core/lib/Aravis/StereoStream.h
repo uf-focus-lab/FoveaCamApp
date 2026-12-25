@@ -16,6 +16,8 @@
 #include <opencv2/ximgproc/disparity_filter.hpp>
 #endif
 
+#include <Crew.h>
+
 #include "Chain.h"
 
 namespace Arv {
@@ -56,8 +58,8 @@ class StereoStream : public PairedBrick<StereoParams> {
 public:
   StereoStream(Source left, Source right, std::string name,
                const StereoParams &params)
-      : PairedBrick(std::move(left), std::move(right), std::move(name),
-                    "disparity", params) {}
+      : PairedBrick(std::move(left), std::move(right), name, "disparity", params),
+        crew_(std::move(name)) {}
   ~StereoStream() override {
     interrupt();
     shutdown();
@@ -66,6 +68,7 @@ public:
 protected:
   void paramsChanged() override {
     matcher_.release();
+    bandMatchers_.clear();
 #ifdef HAVE_OPENCV_XIMGPROC_WLS
     rightMatcher_.release();
     wlsFilter_.release();
@@ -76,17 +79,13 @@ protected:
               const OwnedFrame &right, BrickOutput &out) override {
     if (!matcher_)
       matcher_ = buildMatcher(p);
-    Pixels lg = toGray(left.mat, leftGray_), rg = toGray(right.mat, rightGray_);
     const int s = std::max(1, p.matchScale);
-    if (s > 1) {
-      cv::resize(lg, leftSmall_, cv::Size(), 1.0 / s, 1.0 / s,
-                 cv::INTER_AREA);
-      cv::resize(rg, rightSmall_, cv::Size(), 1.0 / s, 1.0 / s,
-                 cv::INTER_AREA);
-      lg = leftSmall_;
-      rg = rightSmall_;
-    }
-    matcher_->compute(lg, rg, disp16_); // CV_16S fixed point
+    Pixels lg, rg;
+    crew_.run(2, [&](int side) {
+      (side ? rg : lg) = side ? matchView(right.mat, s, rightGray_, rightSmall_)
+                              : matchView(left.mat, s, leftGray_, leftSmall_);
+    });
+    match(p, lg, rg); // CV_16S fixed point
     const cv::Mat *disp = &disp16_;
 #ifdef HAVE_OPENCV_XIMGPROC_WLS
     if (p.wls) {
@@ -140,6 +139,36 @@ private:
         /*disp12MaxDiff=*/1, /*preFilterCap=*/0, /*uniquenessRatio=*/5,
         /*speckleWindowSize=*/50, /*speckleRange=*/2, p.mode);
   }
+  // SGBM_3WAY in bands, each with the lead-in rows OpenCV gives its own; the
+  // speckles go over the whole map, so no blob is cut at a seam.
+  void match(const StereoParams &p, const Pixels &lg, const Pixels &rg) {
+    if (p.algorithm != StereoAlgorithm::SGBM || p.mode != cv::StereoSGBM::MODE_SGBM_3WAY || lg.rows() < MIN_BAND_ROWS * Crew::SIZE)
+      return matcher_->compute(lg, rg, disp16_);
+    while (bandMatchers_.size() < Crew::SIZE) {
+      bandMatchers_.push_back(buildMatcher(p));
+      bandMatchers_.back()->setSpeckleWindowSize(0);
+    }
+    disp16_.create(lg.size(), CV_16S);
+    const int step = (lg.rows() + Crew::SIZE - 1) / Crew::SIZE;
+    const int below = p.blockSize / 2 + 2, above = below + int(std::ceil(0.1 * step));
+    crew_.bands(lg.rows(), [&](int from, int to) {
+      const int k = from / step, top = std::max(0, from - above), bottom = std::min(lg.rows(), to + below);
+      auto &disp = bandDisp_[k];
+      bandMatchers_[k]->compute(lg.rowRange({top, bottom}), rg.rowRange({top, bottom}), disp);
+      cv::Mat band = disp16_.rowRange(from, to);
+      disp.rowRange(from - top, to - top).copyTo(band);
+    });
+    const int one = cv::StereoMatcher::DISP_SCALE;
+    cv::filterSpeckles(disp16_, (matcher_->getMinDisparity() - 1) * one, matcher_->getSpeckleWindowSize(),
+                       one * matcher_->getSpeckleRange(), speckles_);
+  }
+  static Pixels matchView(const Pixels &in, int scale, cv::Mat &gray, cv::Mat &small) {
+    const Pixels g = toGray(in, gray);
+    if (scale == 1)
+      return g;
+    cv::resize(g, small, cv::Size(), 1.0 / scale, 1.0 / scale, cv::INTER_AREA);
+    return small;
+  }
   static Pixels toGray(const Pixels &in, cv::Mat &buf) {
     if (in.channels() == 1)
       return in;
@@ -148,6 +177,10 @@ private:
   }
   cv::Mat leftGray_, rightGray_, leftSmall_, rightSmall_, disp16_, dispF32_;
   cv::Ptr<cv::StereoMatcher> matcher_; // rebuilt on param change
+  static constexpr int MIN_BAND_ROWS = 32;
+  std::vector<cv::Ptr<cv::StereoMatcher>> bandMatchers_;
+  cv::Mat bandDisp_[Crew::SIZE], speckles_;
+  Crew crew_;
 #ifdef HAVE_OPENCV_XIMGPROC_WLS
   cv::Mat dispRight16_, dispFiltered16_;
   cv::Ptr<cv::StereoMatcher> rightMatcher_;

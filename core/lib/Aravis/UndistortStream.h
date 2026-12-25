@@ -23,6 +23,7 @@
 #include <thread>
 #include <vector>
 
+#include <Crew.h>
 #include <MotionPose.h>
 #include <Vision.h>
 
@@ -41,9 +42,9 @@ public:
 
   UndistortStream(Source source, const CameraCalibration::Ptr &cal,
                   std::string name)
-      : FrameBrick(std::move(source), std::move(name), "undistorted", {},
+      : FrameBrick(std::move(source), name, "undistorted", {},
                    ChannelKind::fifo(kFifoCapacity)),
-        homography_(false), ring_(2) {
+        homography_(false), ring_(2), crew_(std::move(name)) {
     cv::initUndistortRectifyMap(cal->camera_matrix, cal->dist_coeffs, {},
                                 cal->camera_matrix, cal->sensor_size, CV_32FC1,
                                 map1_, map2_);
@@ -53,7 +54,7 @@ public:
       : FrameBrick(std::move(source), name, "undistorted", {},
                    ChannelKind::fifo(kFifoCapacity)),
         homography_(true), transparentBorder_(transparentBorder), ring_(ringCapacity),
-        pose_(Motion::PoseInbox::create(std::move(name))) {}
+        crew_(name), pose_(Motion::PoseInbox::create(std::move(name))) {}
   ~UndistortStream() override {
     interrupt();
     shutdown();
@@ -96,7 +97,11 @@ protected:
     if (!homography_) {
       if (in.mat.size() != map1_.size())
         return false;
-      cv::remap(in.mat, buf_, map1_, map2_, cv::INTER_LINEAR);
+      buf_.create(in.mat.size(), in.mat.type());
+      crew_.bands(buf_.rows, [&](int from, int to) {
+        cv::Mat band = buf_.rowRange(from, to);
+        cv::remap(in.mat, band, map1_.rowRange(from, to), map2_.rowRange(from, to), cv::INTER_LINEAR);
+      });
     } else if (Motion::Homography h; homographyOf(in, h)) {
       const cv::Mat H(3, 3, CV_64F, h.data());
       if (transparentBorder_) {
@@ -157,6 +162,7 @@ private:
   const bool transparentBorder_ = false;
   cv::Mat map1_, map2_; // built at attach, read-only after
   ParamRing ring_;      // homography history: JS writer, brick-thread reader
+  Crew crew_;
   const Motion::PoseInbox::Ptr pose_ = Motion::PoseInbox::create("");
   std::atomic<double> stallMs_{0};
   std::mutex traceMtx_;
