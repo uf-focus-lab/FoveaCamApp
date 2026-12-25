@@ -91,6 +91,16 @@ async function saveDriftToController(triple: CalibratedTriple, drift: EyeDrifts)
   await saveToController(results);
 }
 
+/** The measured magnification of each eye, for this session and the next steering record it stores. */
+function setMagnification(triple: CalibratedTriple, measured: Record<Eye, number | null>): void {
+  for (const [eye, key] of [["L", "LE"], ["R", "RE"]] as const) {
+    const magnification = measured[eye];
+    if (magnification === null) continue;
+    triple.magnification = { ...triple.magnification, [eye]: magnification };
+    triple.inputs[key] = { ...triple.inputs[key], magnification };
+  }
+}
+
 type Role = "L" | "C" | "R";
 const EYE = { left: "L", right: "R" } as const;
 
@@ -266,6 +276,7 @@ export default function calibrateDriftSession(
       return {
         baselineMm: resolveBaseline(t.baselineMm),
         saved,
+        magnification: { L: t.magnification.L ?? null, R: t.magnification.R ?? null },
         view: {
           toDirection(px) {
             const a = undistort.angular([px], false)[0]!;
@@ -449,6 +460,7 @@ export default function calibrateDriftSession(
         async applyDrift() {
           if (!triple) throw new ConnectorError("not_ready", "The app is not ready.");
           const next = selfCalibration.result(saved);
+          setMagnification(triple, selfCalibration.magnification);
           await storeDrift(triple, next, true);
           return next;
         },

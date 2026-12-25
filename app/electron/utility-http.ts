@@ -2,6 +2,7 @@ import http from "node:http";
 import type { Socket } from "node:net";
 import type { AgentAdapter } from "../lib/agent/types";
 import { CONNECTOR_PATH } from "../lib/connector/types";
+import { TARGET_PATH } from "../lib/target-display";
 import { AgentHttpServer } from "./agent-http";
 import { ConnectorHub } from "./connector-hub";
 import type { UtilityBinding } from "./utility-http-access";
@@ -38,7 +39,7 @@ function refuseUpgrade(socket: NodeJS.WritableStream, status: number, reason: st
   socket.end("HTTP/1.1 " + status + " " + reason + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
 }
 
-/** One main-process listener for `/connect` and `/agent`. The connector hub outlives
+/** One main-process listener for `/connect`, `/target` and `/agent`. The connector hub outlives
  *  every listener; trusted execution ends with the listener it was enabled on. */
 export class UtilityHttpServer {
   readonly connector = new ConnectorHub();
@@ -46,7 +47,8 @@ export class UtilityHttpServer {
   private current: Listener | null = null;
   private transition: Promise<unknown> = Promise.resolve();
 
-  constructor(adapter: AgentAdapter) {
+  /** `targetPage`: the calibration target's HTML, read for each request. */
+  constructor(adapter: AgentAdapter, private readonly targetPage?: () => Promise<string>) {
     this.agent = new AgentHttpServer(adapter, () => this.binding, this.connector);
   }
 
@@ -127,6 +129,7 @@ export class UtilityHttpServer {
       if (this.current !== listener) return refuse(res, 503, "listener_changing", "The listener is changing");
       const { path, url } = parseTarget(req);
       if (!url) return refuse(res, 400, "invalid_path", "Expected an origin-relative path");
+      if (path === TARGET_PATH && this.targetPage && req.method === "GET") return void this.serveTarget(res, this.targetPage);
       if (path !== "/agent" && !path.startsWith("/agent/")) return refuse(res, 404, "not_found", "Unknown endpoint");
       void this.agent.handle(req, res, url);
     });
@@ -149,6 +152,16 @@ export class UtilityHttpServer {
     listener.binding.port = (server.address() as { port: number }).port;
     server.on("error", error => console.error("[connector] listener:", error));
     return listener;
+  }
+
+  private async serveTarget(res: http.ServerResponse, page: () => Promise<string>): Promise<void> {
+    try {
+      const html = await page();
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      res.end(html);
+    } catch (error) {
+      refuse(res, 500, "no_page", (error as Error).message);
+    }
   }
 
   private async close(listener: Listener): Promise<void> {

@@ -96,17 +96,21 @@ def _area(q):
     return abs(np.sum(q[:, 0] * n[:, 1] - n[:, 0] * q[:, 1])) / 2
 
 
+def _facing(points, toward):
+    """app/lib/projection-geom.ts transformPoints: a marker facing the camera from this angle, 1000 sides away."""
+    pitch = -toward[1]
+    yaw = math.atan(math.tan(toward[0]) * math.cos(pitch))
+    sp, cp, sy, cy = math.sin(pitch), math.cos(pitch), math.sin(yaw), math.cos(yaw)
+    turn = np.array([[cy, 0, sy], [sp * sy, cp, -sp * cy], [-cp * sy, sp, cp * cy]])
+    p = np.c_[points, np.zeros(len(points))] @ turn.T + 1000 * turn[:, 2]
+    return 1000 * (p[:, :2] / p[:, 2:] - turn[:2, 2] / turn[2, 2])
+
+
 def _homographies(dataset):
     """app/lib/marker.ts findPinholeProjection: the fovea image to an upright marker."""
     import cv2
     angles = np.array([[d["angle"]["x"], d["angle"]["y"]] for d in dataset])
-    projected = []
-    for d, (rx, ry) in zip(dataset, angles):
-        o = np.vstack([[0, 0], _points(d["obj_points"])])
-        y, z = o[:, 1] * math.cos(rx) - 1000 * math.sin(rx), o[:, 1] * math.sin(rx) + 1000 * math.cos(rx)
-        x, z = o[:, 0] * math.cos(ry) + z * math.sin(ry), -o[:, 0] * math.sin(ry) + z * math.cos(ry)
-        p = np.stack([x, y], 1) * 1000 / z[:, None]
-        projected.append(p[1:] - p[0])
+    projected = [_facing(_points(d["obj_points"]), a) for d, a in zip(dataset, angles)]
     images = [_points(d["img_points"]) for d in dataset]
     scale = np.mean([math.sqrt(_area(i[:4]) / _area(p[:4])) for i, p in zip(images, projected)])
     H = [cv2.findHomography(i, i[:4].mean(0) + p * scale)[0].ravel() for i, p in zip(images, projected)]
@@ -756,7 +760,7 @@ def cmd_kernel(rig, args):
               + f"  inliers {s['inlierRatio']:.0%} of {s['features']}, {sum(len(f.a) == 2 for f in ts)} in all three cameras")
 
 
-RIGID = ("x", "y", "turn", "zoom")   # the magnification error is solved, not reported
+RIGID = ("x", "y", "turn", "zoom")   # zoom is the error of the assumed magnification
 RIGID_NAMES = {"gaze": "gaze", "vergence": "vergence", "y_L": "tiltL", "y_R": "tiltR", "turn_L": "rollL", "turn_R": "rollR"}
 
 
@@ -783,8 +787,10 @@ def rigid_solution(features, rig):
     """The oracle's answer for one rigid turn per eye, named as in drift-solve.ts."""
     r = solve(features, rig, free=RIGID, bound={"zoom": math.inf})
     order = [r.names.index(n) for n in RIGID_NAMES]
+    scale = {e: 1 / (1 + r.value(f"zoom_{e}")) for e in EYES}
     return {"names": list(RIGID_NAMES.values()), "theta": r.theta[order].tolist(), "cov": r.cov[np.ix_(order, order)].tolist(), "sigma": r.sigmas[order].tolist(),
-            "verdict": {name: r.verdict[n] for n, name in RIGID_NAMES.items()}, "inliers": [bool(i) for i in r.inliers], "faults": r.faults}
+            "verdict": {name: r.verdict[n] for n, name in RIGID_NAMES.items()}, "inliers": [bool(i) for i in r.inliers], "faults": r.faults,
+            "magnification": {e: {"value": scale[e], "sigma": r.sigma(f"zoom_{e}") * scale[e] ** 2} for e in EYES}}
 
 
 def cmd_golden(rig, args):
@@ -806,7 +812,7 @@ def cmd_golden(rig, args):
             if i % 11 == 3:
                 f.a, f.q = {"R": f.a["R"]}, {"R": f.q["R"]}
         cases.append({"name": name, "baselineMm": rig.baseline, "samples": samples_of(features),
-                      "truth": {e: {"x": drift[e][0], "y": drift[e][1], "roll": drift[e][2]} for e in EYES},
+                      "truth": {e: {"x": drift[e][0], "y": drift[e][1], "roll": drift[e][2], "magnification": 1 / (1 + drift[e][4])} for e in EYES},
                       "good": [bool(g) for g in good], "oracle": rigid_solution(features, rig)})
     with open(args.file, "w") as out:
         out.write(json.dumps({"generator": "python3 scripts/drift-selfcal.py --nominal golden app/test/fixtures/drift-solve.json",

@@ -169,6 +169,7 @@ const hardware = createHardwareSafety({
   shuttingDown: () => shuttingDown,
 });
 const services = createServices({
+  dir: DIR,
   data: DATA,
   isDev: IS_DEV,
   rendererDist: RENDERER_DIST,

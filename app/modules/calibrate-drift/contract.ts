@@ -27,6 +27,17 @@ import { captureCommands, captureTelemetry, recordingCommands, recordingTelemetr
  *  marker's 4 corners), same simplification as calibrate-intrinsic. */
 export type DetectionView = { points: Point2d[] } | null;
 
+/** One eye's fovea-to-wide magnification: the stored one and the one the scene shows. */
+export type MagnificationEstimate = {
+  stored: number | null;
+  value: number;
+  /** One sigma as a fraction of `value`. */
+  sigma: number;
+  pinned: boolean;
+  /** `applyDrift` stores `value`; otherwise `stored` stays. */
+  applies: boolean;
+};
+
 /** Model minus observation at one match, wide px. */
 export type ResidualArrow = { eye: Eye; at: Point2d; before: Point2d; after: Point2d; inlier: boolean };
 
@@ -49,6 +60,7 @@ export type SelfCalibration = {
   estimate: Record<DriftParameter, ParameterEstimate> | null;
   /** The parameters `applyDrift` stores; the others keep their saved value. */
   applies: DriftParameter[];
+  magnification: Record<Eye, MagnificationEstimate> | null;
   inlierRatio: number | null;
   residuals: ResidualArrow[];
   /** What the steering fits themselves miss over the mirror angle; shown, never stored. */
@@ -75,7 +87,7 @@ export type SelfCalibrationResult = {
 
 export const NO_SELF_CALIBRATION: SelfCalibration = Object.freeze({
   phase: "idle", index: 0, total: 0, grid: null, box: null, samples: 0, poses: 0,
-  visited: 0, found: { L: 0, R: 0 }, coverage: null, estimate: null, applies: [], inlierRatio: null,
+  visited: 0, found: { L: 0, R: 0 }, coverage: null, estimate: null, applies: [], magnification: null, inlierRatio: null,
   residuals: [], errorMap: null, matchMs: null, knownRange: null, lastFault: null, applyFault: null, applied: false,
 });
 
@@ -143,7 +155,7 @@ export const calibrateDrift = defineContract({
     selfCalibrate: cmd<{ cols?: number; rows?: number; rangeX?: number; rangeY?: number; knownRange?: number }, SelfCalibrationResult>(),
     /** End the running self-calibration; what it measured so far stays. */
     stopSequence: cmd(),
-    /** Save the parameters that `applies` lists; the others keep their saved values. Returns the drift now saved.
+    /** Save the parameters that `applies` lists, and each magnification that `applies`; the others keep their saved values. Returns the drift now saved.
      *  Fails with `drift_unobservable`, `drift_jump` or `matches_disagree`. */
     applyDrift: cmd<void, EyeDrifts>(),
     /** The saved drift per eye and the last self-calibration's estimate, in radians. */

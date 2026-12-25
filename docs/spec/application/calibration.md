@@ -158,12 +158,12 @@ scene only bounds it. An app's auto vergence cannot reveal it either: it closes 
 ### Solver {#drift-solver}
 
 `solveDrift` is a robust weighted least squares over the six parameters and one error of the assumed
-magnification per eye, which is not reported: the extrinsic record's magnification, measured on near
-markers, is 1 to 2 % above that of a room-sized scene, and unsolved it would reject right matches at
-the frame's edge. Each pose carries its own
-unknown pointing error (`noise.pose`, 0.3 mrad per axis), so many features at one pose never count as
-many poses. That is the steering fit's error, which differs from pose to pose; the mirrors themselves
-return to a pose within 0.01 mrad (one sigma, `scripts/drift-rig.py`). Weights start from an L1 fit, anneal to a redescending loss and end as a hard gate at
+magnification per eye: the extrinsic record's magnification comes from [marker sizes](#magnification)
+and is 1 to 2 % above that of a scene; unsolved it would reject right matches at the frame's edge.
+Each pose carries its own unknown pointing error (`noise.pose`, 0.3 mrad per axis), so many features
+at one pose never count as many poses. That is the steering fit's error, which differs from pose to
+pose; the mirrors themselves return to a pose within 0.01 mrad (one sigma, `scripts/drift-rig.py`).
+Weights start from an L1 fit, anneal to a redescending loss and end as a hard gate at
 four sigma. `scripts/drift-selfcal.py` is the numpy reference; `golden FILE` writes the vectors the
 tests hold the port to (values within 1e-10 rad).
 `kernel DIR ...` runs the app's matcher, sample builder and solver (`scripts/drift-kernel.mjs`) on
@@ -260,15 +260,33 @@ A caller gives `selfCalibrate` a longer `doneMs` than the default minute.
 `applyDrift` is not listed: it writes the configuration every app steers with, so the operator presses
 Apply. It moves nothing: the open lease steers without drift.
 
+### Magnification {#magnification}
+
+The stored fovea-to-wide magnification multiplies the wide scale to that of a fovea image **after** its
+homography. An extrinsic fit takes it as the mean over the poses of `sqrt(fovea area / wide area)` of the
+same marker. The homographies are scaled to the same mean, so the mean, not the value on the axis,
+belongs to the warped image. The wide view shows a black marker about one pixel too small on each
+axis, which makes the ratio 2 % too large for a 55 px marker.
+
+The self-calibration measures it from scene matches instead. Apply hands it to the controller's
+Steering record where its [sigma](#drift-solver) is at most 0.2 % and it differs from the assumed one by at most 5 %;
+otherwise the stored one stays. Later saves of the session carry it on. It is not kept in the triple
+config: without a valid controller record the extrinsic fit's value is used, and a new extrinsic
+calibration replaces it. A `zoom_override` still comes first.
+
 ### Self-calibration strip {#self-calibration-strip}
 
 Sources: `SelfCalibrateStrip.vue`, `ResidualArrows.vue`, `self-calibrate-view.ts`
 
 - The map is the extrinsic sequence's: pending, current, sampled and skipped poses.
 - One bar per parameter spans the largest change that may be saved. A dashed tick is the saved
-  value, a solid one the estimate, the band one sigma. Check = pinned, amber warning = weak,
-  ring = a weak vergence offset that will not be applied, red = changes by more than may be saved.
+  value, a solid one the estimate, the band one sigma. Check = pinned, amber warning = inconsistent,
+  ring = weak and left as saved, red = changes by more than may be saved.
   No parameter shows a check while the matches disagree.
+- Below them, each eye's magnification: stored → measured, on a bar of ±5 %. Check = Apply stores it,
+  ring = weak, amber warning = differs by more than 5 %.
+- Apply writes nothing the strip does not show. It stores the parameters `applies` lists and the
+  magnifications that apply; every other value is struck through, and the tooltip of Apply names them.
 - Residuals lie over the wide view from each match, before the solve (gray) and after it (in the
   eye's color), all drawn at the scale of the bar in the corner; rings are rejected matches. At most
   400 are drawn.
@@ -363,8 +381,16 @@ contexts (the renderer's calibration visualizer) as well as the core-importing `
 (which re-exports these). Everything here is plain arithmetic over `Point2d`/`Point3d`
 (type-only imports, erased at build → no `core/` at runtime): the single source of truth for
 the pinhole marker model — obj-space corners, bilinear corner interpolation, relative→absolute
-placement, and the rotate-and-perspective-project used to synthesize the calibration solve's
-projected corners. Do NOT duplicate these — import from here.
+placement, and `transformPoints`, which gives the calibration solve's projected corners.
+Do NOT duplicate these — import from here.
+
+`transformPoints(points, toward, distance)` is a marker that faces the camera from the direction
+`toward` (angles of `x/z` and `y/z`, x right, y down). It turns by the yaw about its own vertical,
+then by the pitch about the camera's horizontal: a board standing in the room, seen from a rig that
+tilts on a panning base. At a direction (x, y) the image is `1/cos² x` wide and `1/cos x` tall for
+y = 0, the reverse for x = 0; in a corner the horizontal sides stay level and the vertical ones lean
+by `tan x · sin y · cos y`. A rig that pans on a tilting base leans the horizontal sides instead and
+needs the turns in the other order.
 
 ## Coordinate conversions {#coordinate-conversions}
 

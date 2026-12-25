@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  appliedParameters, createDriftAccumulator, driftFault, driftFrom, DRIFT_NOISE, DRIFT_PARAMETERS, enclosed, solveDrift,
+  appliedParameters, createDriftAccumulator, driftFault, driftFrom, DRIFT_NOISE, DRIFT_PARAMETERS, enclosed, magnificationFrom, solveDrift,
   type DriftEstimate, type DriftParameter, type MatchSample,
 } from "@lib/drift-solve";
 import type { PointingDrift } from "@lib/pointing-drift";
@@ -13,9 +13,10 @@ type Case = {
   name: string;
   baselineMm: number;
   samples: MatchSample[];
-  truth: Record<"L" | "R", Required<PointingDrift>>;
+  truth: Record<"L" | "R", Required<PointingDrift> & { magnification: number }>;
   good: boolean[];
-  oracle: { names: string[]; theta: number[]; cov: number[][]; sigma: number[]; verdict: Record<string, string>; inliers: boolean[]; faults: string[] };
+  oracle: { names: string[]; theta: number[]; cov: number[][]; sigma: number[]; verdict: Record<string, string>; inliers: boolean[]; faults: string[];
+    magnification: Record<"L" | "R", { value: number; sigma: number }> };
 };
 const { cases } = JSON.parse(readFileSync(new URL("./fixtures/drift-solve.json", import.meta.url), "utf8")) as { cases: Case[] };
 const named = (name: string) => cases.find(c => c.name === name)!;
@@ -40,6 +41,10 @@ describe("solveDrift", () => {
       expect(r.parameters[name].verdict, name).toBe(c.oracle.verdict[name]);
       DRIFT_PARAMETERS.forEach((_, j) => expect(Math.abs(r.covariance[i]![j]! - c.oracle.cov[i]![j]!)).toBeLessThan(1e-12));
     });
+    for (const eye of ["L", "R"] as const) {
+      expect(r.magnification[eye].value).toBeCloseTo(c.oracle.magnification[eye].value, 10);
+      expect(r.magnification[eye].sigma / c.oracle.magnification[eye].sigma).toBeCloseTo(1, 8);
+    }
     const seen = new Map(r.residuals.map(({ feature, inlier }) => [feature, inlier]));
     expect([...seen.values()]).toEqual(c.oracle.inliers);
   });
@@ -53,6 +58,17 @@ describe("solveDrift", () => {
     }
     expect(r.parameters.vergence.verdict).toBe("weak");
     expect(driftFault(r, NONE)).toBeNull();
+  });
+
+  it("measures the magnification where the matches spread over the frame, else keeps the stored one", () => {
+    const c = named("0.5 to 20 m"), assumed = { L: 9.31, R: 9.34 }, measured = magnificationFrom(solve(c), assumed);
+    for (const eye of ["L", "R"] as const) {
+      const { value, sigma } = solve(c).magnification[eye];
+      expect(measured[eye]).toBeCloseTo(assumed[eye] * value, 12);
+      expect(Math.abs(value - c.truth[eye].magnification)).toBeLessThan(4.5 * sigma);
+    }
+    const good = { value: 0.98, sigma: 0.5e-3 };
+    expect(magnificationFrom({ magnification: { L: { ...good, sigma: 3e-3 }, R: { ...good, value: 1.06 } } }, assumed)).toEqual({ L: null, R: null });
   });
 
   it("known ranges pin the vergence offset", () => {

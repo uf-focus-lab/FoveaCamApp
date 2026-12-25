@@ -101,6 +101,8 @@ export interface DriftEstimate {
   parameters: Record<DriftParameter, ParameterEstimate>;
   /** Of the noise alone, in the order of `DRIFT_PARAMETERS`. */
   covariance: number[][];
+  /** True over assumed fovea-to-wide magnification, per eye. */
+  magnification: Record<Eye, { value: number; sigma: number }>;
   poses: number;
   features: number;
   inlierRatio: number;
@@ -160,7 +162,7 @@ const times = (m: number[][], v: number[]): number[] => m.map(row => row.reduce(
 // ---- the equations ---------------------------------------------------------------
 
 /** Unknowns per eye: pointing x, pointing y, turn, and the error of the fovea's assumed magnification.
- *  The last is solved so that it bends nothing else; no caller sees it. */
+ *  The last is solved so that it bends nothing else. */
 const K = 4;
 const N = 2 * K;
 /** The equations keep the turn apart: that of the image in place of `turn`, that of the field swept by the mirror last. */
@@ -401,11 +403,12 @@ function estimateFrom(poses: readonly PoseEstimate[], { baselineMm, prior = PRIO
   covariance[vergence]![vergence]! += (baselineMm * rangeSigma) ** 2;
 
   // The jackknife over poses; for a turn also half of what the field and the images disagree by.
-  const without = parts.length < 2 ? [] : parts.map(p => times(COMBINE, solveRigid(sumOf([p], -1, total), prior).drift));
-  const spread = DRIFT_PARAMETERS.map((_, i) => {
-    const mean = without.reduce((sum, v) => sum + v[i]!, 0) / without.length;
-    return without.length ? sqrt((1 - 1 / without.length) * without.reduce((sum, v) => sum + (v[i]! - mean) ** 2, 0)) : 0;
-  });
+  const without = parts.length < 2 ? [] : parts.map(p => solveRigid(sumOf([p], -1, total), prior).drift);
+  const jackknife = (of: (drift: number[]) => number) => {
+    const values = without.map(of), mean = values.reduce((sum, v) => sum + v, 0) / values.length;
+    return values.length ? sqrt((1 - 1 / values.length) * values.reduce((sum, v) => sum + (v - mean) ** 2, 0)) : 0;
+  };
+  const spread = COMBINE.map(row => jackknife(d => row.reduce((sum, x, i) => sum + x * d[i]!, 0)));
   if (without.length) {
     const apart = times(withPrior(total.matrix, prior), total.vector);
     for (const [e, name] of (["rollL", "rollR"] as const).entries()) {
@@ -421,10 +424,16 @@ function estimateFrom(poses: readonly PoseEstimate[], { baselineMm, prior = PRIO
     return [name, { value: values[i]!, sigma: max(noise, spread[i]!), verdict }];
   })) as Record<DriftParameter, ParameterEstimate>;
 
+  const magnification = Object.fromEntries(EYES.map((eye, e) => {
+    // The solved error stretches the offsets, which the assumed magnification divided.
+    const k = K * e + 3, value = 1 / (1 + drift[k]!);
+    return [eye, { value, sigma: max(sqrt(excess * cov[k]![k]!), jackknife(d => d[k]!)) * value ** 2 }];
+  })) as DriftEstimate["magnification"];
+
   const features = poses.reduce((sum, p) => sum + p.features, 0);
   const covers = (eye: Eye) => enclosed(poses.flatMap(({ angles }) => angles[eye] ?? []), field!);
   const estimate: DriftEstimate = {
-    parameters, covariance, poses: poses.length, features, inlierRatio: poses.reduce((sum, p) => sum + p.inliers, 0) / features,
+    parameters, covariance, magnification, poses: poses.length, features, inlierRatio: poses.reduce((sum, p) => sum + p.inliers, 0) / features,
     coverage: field ? { L: covers("L"), R: covers("R") } : null,
   };
   return { estimate, unknowns };
@@ -563,6 +572,19 @@ export function driftFrom(estimate: DriftEstimate, current: EyeDrifts): EyeDrift
     };
   };
   return { L: of("L", "tiltL", "rollL"), R: of("R", "tiltR", "rollR") };
+}
+
+/** The sigma a magnification needs to be stored, and the largest change of one apply. */
+export const MAGNIFICATION_SIGMA = 2e-3;
+export const MAX_MAGNIFICATION_CHANGE = 0.05;
+
+/** Each eye's magnification as the scene shows it, given what the matches assumed; null keeps the stored one. */
+export function magnificationFrom({ magnification }: Pick<DriftEstimate, "magnification">, assumed: Record<Eye, number>): Record<Eye, number | null> {
+  const of = (eye: Eye) => {
+    const { value, sigma } = magnification[eye];
+    return sigma <= MAGNIFICATION_SIGMA && abs(value - 1) <= MAX_MAGNIFICATION_CHANGE ? assumed[eye] * value : null;
+  };
+  return { L: of("L"), R: of("R") };
 }
 
 /** The largest step from `current`, as a fraction of its limit. */
