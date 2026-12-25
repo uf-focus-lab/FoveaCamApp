@@ -33,6 +33,7 @@ import type {
   Visit,
   VisitsOptions,
 } from "core/Motion";
+import type { InPort } from "core/types";
 import type { Controller, ProfileGrant } from "./controller.js";
 import { ActuationArbiter, type ActuationLease } from "./actuation.js";
 import { nodeId } from "@lib/orchestrator/graph-contract.js";
@@ -213,6 +214,8 @@ export class MotionNode {
   private readonly exposureListeners = new Set<(record: ExposureRecord) => void>();
   private readonly faultListeners = new Set<(fault: LeaseFault) => void>();
   private calibration: Calibration = IDENTITY_CALIBRATION;
+  private readonly recordSinks = new Map<InPort<ExposureRecord>, (() => void) | null>();
+  private readonly calibrationListeners = new Set<(calibration: Calibration) => void>();
   private readout: Partial<Record<CameraName, number>> = {};
   private readonly applied = new Map<string, Calibration>();
   /** The last planner fault: its PlannerFault name for a plan fault, else its
@@ -262,6 +265,7 @@ export class MotionNode {
     motion.setReadout(this.readout);
     this.unsubscribeGrant = c.onGrant(grant => this.motion?.setProfile(profileOf(grant)));
     for (const lease of this.leases) lease.linkSources(motion);
+    for (const sink of this.recordSinks.keys()) this.recordSinks.set(sink, motion.linkRecords(sink));
   }
 
   /** Disables the drivers, then closes the motion stream. True when the
@@ -282,6 +286,10 @@ export class MotionNode {
     this.unsubscribeGrant?.();
     this.unsubscribeGrant = null;
     for (const lease of this.leases) lease.unlinkSources();
+    for (const [sink, unlink] of this.recordSinks) {
+      unlink?.();
+      this.recordSinks.set(sink, null);
+    }
     try {
       motion.onExposure(null);
       motion.onFault(null);
@@ -375,7 +383,24 @@ export class MotionNode {
     return this.motion?.poseAt(hostNs) ?? null;
   }
 
-  /** Every exposure record of every session (the recorder's feed). */
+  /** Every exposure record of every session goes to the IN port `sink`, across
+   *  controller connections. */
+  linkRecords(sink: InPort<ExposureRecord>): () => void {
+    this.recordSinks.set(sink, this.motion?.linkRecords(sink) ?? null);
+    return () => {
+      this.recordSinks.get(sink)?.();
+      this.recordSinks.delete(sink);
+    };
+  }
+
+  /** Every calibration the node applied in this process, then each new one. */
+  onCalibration(cb: (calibration: Calibration) => void): () => void {
+    this.applied.forEach(calibration => cb(calibration));
+    this.calibrationListeners.add(cb);
+    return () => this.calibrationListeners.delete(cb);
+  }
+
+  /** Every exposure record of every session. */
   onExposure(cb: (record: ExposureRecord) => void): () => void {
     this.exposureListeners.add(cb);
     return () => this.exposureListeners.delete(cb);
@@ -413,11 +438,6 @@ export class MotionNode {
     return this.calibration.id ?? "";
   }
 
-  /** A calibration the node applied in this process, by ID. */
-  calibrationById(id: string): Calibration | null {
-    return this.applied.get(id) ?? null;
-  }
-
   // --- lease internals -------------------------------------------------------------
 
   /** @internal */
@@ -441,9 +461,9 @@ export class MotionNode {
   applyCalibration(lease: MotionLeaseImpl, calibration: Calibration): void {
     if (this.eyeOwner.L !== lease || this.eyeOwner.R !== lease)
       throw new Error("Calibration needs both eyes");
+    this.remember(calibration);
     this.motion?.setCalibration(calibration);
     this.calibration = calibration;
-    this.remember(calibration);
   }
 
   private remember(calibration: Calibration): void {
@@ -451,6 +471,7 @@ export class MotionNode {
     this.applied.delete(id);
     this.applied.set(id, calibration);
     while (this.applied.size > APPLIED_CALIBRATIONS) this.applied.delete(this.applied.keys().next().value!);
+    this.calibrationListeners.forEach(cb => cb(calibration));
   }
 
   /** @internal Brakes `eyes` of the lease, both lanes at once when no other

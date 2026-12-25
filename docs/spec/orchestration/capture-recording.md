@@ -112,9 +112,8 @@ producer-seam record taps on the recorded pipes (raw camera
 publishers, `CompressStream` /zlib outputs, derived bricks — advert-verbatim,
 byte-for-byte what the ring carries), bounded drop-oldest queues, and a free-running
 writer thread hosting the hand-rolled McapWriter.
-Nothing per-frame crosses JS in either direction — the host polls stats + per-frame
-notices on a low-rate timer. Notices are posted for the exposure lanes, or for every
-stream while an `onWritten` listener is attached.
+Nothing per-frame crosses JS in either direction — the host polls stats, and per-frame
+notices while an `onWritten` listener is attached, on a low-rate timer.
 
 ### What the host owns
 
@@ -124,7 +123,8 @@ stream while an `onWritten` listener is attached.
   the brick's cumulative counters (same `StreamCounters` shape, same drop
   attribution). Each stream's `fps` is its own written frames over the elapsed time
   of the last `FPS_WINDOW_MS`; streams are never summed.
-- The drained frame notices, fed to the [exposure join](#exposure-records) and `onWritten`.
+- The drained frame notices, fed to `onWritten`; what went wrong with the
+  [exposures](#exposure-records), as warnings.
 - The container-layout inputs (`schema.ts` constants + advert-verbatim channel
   metadata) — passed into the brick so `docs/schema` stays the single source of truth.
 
@@ -135,14 +135,19 @@ a JS worker — a legitimate SHM/JS boundary; `core/test/29-raw-pipe.ts` is cano
 
 ### Exposure records {#exposure-records}
 
-Source: `app/lib/exposure-record.ts`
+Source: `core/src/ExposureJoin.cpp`
 
-Every recording opens the data channel `motion/exposures` (`EXPOSURE_TOPIC`)
-and subscribes to the motion node's exposure records for its lifetime.
+Every recording opens the data channel `motion/exposures` (`EXPOSURE_TOPIC`) and
+links the motion stream's exposure records to its IN port `exposures` for its lifetime,
+across controller connections (`MotionNode.linkRecords`). The recorder pairs them with its
+frames where it writes them: the frame's sequence and log time come from the writer thread,
+never through JavaScript. `app/lib/exposure-record.ts` holds the same rules for displays and
+calibrations; `core/test/115-exposure-join.ts` proves both write the same bytes.
 
 - Each record becomes one message per fovea eye it names, in the viewer's
   `MotionExposureRecord` shape (`app/src/viewer/motion-record.ts`): exposure ID,
-  stream `left` / `right`, target (the visit ID), status, trigger and release
+  stream `left` / `right`, target (the visit ID; with `visits`, the name the session gave
+  the visit through `nameVisit`, or none), status, trigger and release
   host times, strobe rise and fall, the command segments that drove the window
   on the host clock, the intended pose, calibration ID, profile and the track
   updates it used. Bigints are decimal strings.
@@ -162,7 +167,7 @@ and subscribes to the motion node's exposure records for its lifetime.
 - An exposure still unmatched after 1 s, or at stop, is written with sequence
   `-1` and its trigger time as log time.
 - Eye streams are the first recorded streams named `left…` and `right…` unless
-  the caller names them; their frame notices are always on.
+  the caller names them.
 - Session metadata carries `formatVersion` (`RECORDING_FORMAT_VERSION`, now
   `"4"`) and `bindingRevision` / `bindingReassigned` (JSON; the connected
   controller's binding by default, `null` when none is known).
@@ -172,8 +177,9 @@ and subscribes to the motion node's exposure records for its lifetime.
 
 - `motion/calibrations` carries one `RecordedCalibration` per calibration ID,
   written when the first exposure record naming it arrives, so it precedes
-  every exposure that uses it. The calibration comes from the exposure source
-  (`calibrationById`; the motion node keeps the last 16 it applied). Each eye
+  every exposure that uses it. The recorder gets the document of every calibration the
+  motion node applied (it keeps the last 16) or applies meanwhile, before the first record
+  can name it. Each eye
   records its V2A cubic, drift and angle → homography regression; the
   homographies ride on the calibration `motionCalibration` built.
 - Raw volts (`identity`) write nothing. An unknown ID, or a cubic eye without a

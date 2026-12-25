@@ -72,6 +72,8 @@
 #include <Pipe.h>
 #include <ThreadMeter.h>
 
+#include "ExposureJoin.h"
+#include "PortPipe.h"
 #include "Record/McapWriter.h"
 
 namespace Record {
@@ -103,6 +105,14 @@ struct RecorderConfig {
   std::string descriptorEncoding; // "json"
   std::string telemetryEncoding;  // "json"
   std::string telemetryTopic;     // "telemetry"
+  // The exposures of the recorded frames: the data channel they go to, the one
+  // their calibrations go to, and the frame stream of each eye, empty for none.
+  struct Exposures {
+    std::string topic, calibrationTopic;
+    std::string streams[2]; // L, R
+    bool namedVisits = false;
+  };
+  std::optional<Exposures> exposures;
 };
 
 /** Cumulative per-stream counters (recorder-node.ts StreamCounters shape). */
@@ -135,7 +145,7 @@ struct FinalizeResult {
   McapWriter::Stats stats{};
 };
 
-class RecorderStream {
+class RecorderStream : public std::enable_shared_from_this<RecorderStream> {
 public:
   explicit RecorderStream(RecorderConfig cfg);
   ~RecorderStream(); // abort-shape if never finalized; joins the writer thread
@@ -169,6 +179,18 @@ public:
    *  the OWNING frame's seq + logTime (correlation contract unchanged). */
   void appendTelemetry(uint32_t seq, int64_t logTimeNs,
                        const std::string &payloadJson);
+
+  /** The IN port of the motion stream's exposure records; null without
+   *  `exposures`. Each record is joined with its written frame in this process. */
+  std::shared_ptr<PortPipe::InPort> exposuresIn();
+  void nameVisit(uint32_t visitId, std::string target);
+  /** The document written when a record first names the calibration `id`; an
+   *  empty one is not written. */
+  void setCalibration(const std::string &id, std::string json);
+  /** Writes what still waits for a frame and takes no more records. */
+  void finishExposures();
+  /** What went wrong with the exposures since the last call. */
+  std::vector<std::string> takeExposureNotes();
 
   /** Drain pending frame notices (host poll — out-of-loop, bounded buffer). */
   std::vector<FrameNotice> takeNotices();
@@ -224,6 +246,7 @@ private:
     std::string pipeId;
     MetaMap metadata;
     bool wantsExtras = false;
+    int eye = -1;           // whose exposures its frames are, L or R
     bool live = false;      // admits frames (guards double-add / late taps)
     bool tapped = false;    // NAPI thread only
     std::shared_ptr<Pipe::Backlog> backlog;
@@ -290,6 +313,13 @@ private:
   static constexpr size_t kNoticeCap = 4096;
   std::mutex noticeM_;
   std::deque<FrameNotice> notices_;
+
+  void addExposure(const ExposureJoin::Exposure &record);
+  std::mutex joinM_; // the next four; taken before `m_`
+  std::unique_ptr<ExposureJoin> join_; // null without exposures and once finished
+  std::map<std::string, std::string> calibrations_;
+  std::vector<std::string> exposureNotes_;
+  int64_t flushedNs_ = 0;
 
   Meter::ThreadMeter meter_; // single writer = the writer thread
   std::thread thread_;

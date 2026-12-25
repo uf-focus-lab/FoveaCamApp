@@ -80,7 +80,6 @@ export default function multiFoveaSession(finished: (foveaPath: string) => void 
     function recorder() {
       return createMultiFoveaRecording({
         connectors: () => s.connectors,
-        targetOf: record => rolling?.targetOf(record) ?? null,
         cameras: () => triple && { L: triple.leases.L.camera, C: triple.leases.C.camera, R: triple.leases.R.camera },
         wideCamera: wideCameraMeta,
         compressStreams: () => ({ ...s.state.record_compress }),
@@ -302,6 +301,7 @@ export default function multiFoveaSession(finished: (foveaPath: string) => void 
           },
           releasePreviews,
           roster: snapshot => recording?.roster(snapshot),
+          visitNamed: (visitId, target) => recording?.nameVisit(visitId, target),
           publish: status => {
             const strips = (status.phase === "starting" || status.phase === "running") &&
               status.targets.some(t => t.enabled && t.program.kind === "strip" && t.location.kind === "track");

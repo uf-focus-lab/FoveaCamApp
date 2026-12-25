@@ -86,6 +86,8 @@ const camera = () => ({
   async reconfigure(fn: () => void) { fn(); },
 });
 
+const visitNamed = vi.fn();
+
 function rig(lease: ReturnType<typeof fakeLease>, wide?: LiveRig["wide"]) {
   const published: RollingTelemetry[] = [];
   const rosters: RecordedRoster[] = [];
@@ -101,6 +103,7 @@ function rig(lease: ReturnType<typeof fakeLease>, wide?: LiveRig["wide"]) {
     releasePreviews: () => {},
     publish: status => published.push(status),
     roster: snapshot => rosters.push(snapshot),
+    visitNamed,
   };
   return { deps, published, rosters, last: () => published.at(-1)! };
 }
@@ -239,7 +242,8 @@ describe("multi-fovea tour on the motion lease", () => {
     expect(rosters.at(-1)!.targets.find(t => t.id === "B")!.enabled).toBe(false);
 
     lease.emit(record(lease.lists.at(-1)![0].id!, ["L", "R"]));
-    expect(session.targetOf(record(lease.lists.at(-1)![0].id!, ["L", "R"]))).toBe("A");
+    expect(visitNamed).toHaveBeenLastCalledWith(lease.lists.at(-1)![1].id, "C");
+    expect(visitNamed).toHaveBeenCalledWith(lease.lists.at(-1)![0].id, "A");
     expect(last().exposures.at(-1)).toMatchObject({ id: "A", paired: true });
 
     await session.stop();

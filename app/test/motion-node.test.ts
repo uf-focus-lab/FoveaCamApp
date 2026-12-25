@@ -499,13 +499,16 @@ describe("MotionNode refusals and records", () => {
     expect(motion().setReadout).toHaveBeenLastCalledWith({ C: 0, L: 0, R: 0 });
   });
 
-  it("keeps the calibrations it applied by ID", () => {
+  it("tells of the calibrations it applied and applies", () => {
     const lease = node.acquire("a");
     lease.setCalibration(STEERED);
     lease.setCalibration({ ...STEERED, id: "next" });
-    expect(node.calibrationById("steered")).toBe(STEERED);
-    expect(node.calibrationById("next")?.id).toBe("next");
-    expect(node.calibrationById("other")).toBeNull();
+    const ids: (string | undefined)[] = [];
+    const stop = node.onCalibration(({ id }) => ids.push(id));
+    lease.setCalibration({ ...STEERED, id: "last" });
+    stop();
+    lease.setCalibration({ ...STEERED, id: "unheard" });
+    expect(ids).toEqual(["steered", "next", "last"]);
   });
 
   it("routes exposure records to the leases they touch and to every node listener", () => {

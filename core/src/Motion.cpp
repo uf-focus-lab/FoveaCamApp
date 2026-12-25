@@ -825,6 +825,7 @@ public:
                                INSTANCE_METHOD(MotionObject, linkSetpoint),
                                INSTANCE_METHOD(MotionObject, linkExposures),
                                INSTANCE_METHOD(MotionObject, linkPose),
+                               INSTANCE_METHOD(MotionObject, linkRecords),
                                INSTANCE_METHOD(MotionObject, onExposure),
                                INSTANCE_METHOD(MotionObject, onFault),
                                INSTANCE_METHOD(MotionObject, poseAt),
@@ -1321,6 +1322,14 @@ private:
 
   FN(onExposure) { return subscribe(info, &Bridge::onExposure); }
   FN(onFault) { return subscribe(info, &Bridge::onFault); }
+
+  FN(linkRecords) {
+    auto env = info.Env();
+    try {
+      return unlinker(env, stream().linkRecords(*inPortOf(info[0], "exposures")));
+    }
+    JS_EXCEPT(env.Undefined())
+  }
 
   FN(poseAt) {
     auto env = info.Env();

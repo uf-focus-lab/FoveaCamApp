@@ -36,6 +36,8 @@ void Stream::Planner::publish(const Trigger &t, const Packet::Exposure &x, Expos
   if (rec.unrecorded)
     count(&Metrics::unrecorded);
   s.exposures_->emit(rec);
+  if (s.recordLinks_.load(std::memory_order_relaxed))
+    s.recordsOut_->push(std::make_shared<ExposureRecord>(rec));
   if (source == ExposureJoiner::Source::Controller && x.t_trigger)
     publishEvents(rec);
 }

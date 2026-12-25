@@ -55,6 +55,23 @@ RecorderStream::RecorderStream(RecorderConfig cfg)
       cfg_.telemetrySchemaData.size());
   telemetryChannelId_ = writer_.registerChannel(
       telSchema, cfg_.telemetryTopic, cfg_.telemetryEncoding, {});
+  if (const auto &e = cfg_.exposures)
+    join_ = std::make_unique<ExposureJoin>(
+        std::array{!e->streams[0].empty(), !e->streams[1].empty()}, e->namedVisits,
+        ExposureJoin::Out{
+            .post = [this](std::string json) { postData(cfg_.exposures->topic, json); },
+            .calibration =
+                [this](const std::string &id) {
+                  const auto known = calibrations_.find(id);
+                  if (known == calibrations_.end()) {
+                    exposureNotes_.push_back("Calibration " + id + " of the exposure records is unknown");
+                  } else if (!known->second.empty()) {
+                    addDataStream(cfg_.exposures->calibrationTopic);
+                    postData(cfg_.exposures->calibrationTopic, known->second);
+                  }
+                },
+            .slip = [this](std::string detail) { exposureNotes_.push_back("Exposure pairing " + detail); },
+        });
   thread_ = std::thread([this] { writerMain(); });
 }
 
@@ -95,6 +112,9 @@ void RecorderStream::addStream(const std::string &name,
       owned->metadata = metadata;
       owned->wantsExtras = wantsExtras;
       owned->live = true;
+      for (int eye = 0; cfg_.exposures && eye < 2; eye++)
+        if (cfg_.exposures->streams[eye] == name)
+          owned->eye = eye;
       s = owned.get();
       streams_[name] = std::move(owned);
     }
@@ -244,6 +264,55 @@ void RecorderStream::postData(const std::string &name,
   item.payload.assign(name.begin(), name.end());
   queue_.push_back(std::move(item));
   cv_.notify_one();
+}
+
+// ---- exposures ---------------------------------------------------------------
+
+std::shared_ptr<PortPipe::InPort> RecorderStream::exposuresIn() {
+  if (!cfg_.exposures)
+    return nullptr;
+  auto weak = weak_from_this();
+  return PortPipe::makeInPort<Motion::ExposureRecordPtr>(
+      cfg_.id, "exposures", Motion::RECORD_TAG, [weak](const Motion::ExposureRecordPtr &record) {
+        if (const auto self = weak.lock())
+          self->addExposure(record);
+      });
+}
+
+void RecorderStream::nameVisit(uint32_t visitId, std::string target) {
+  std::scoped_lock lock(joinM_);
+  if (join_)
+    join_->nameVisit(visitId, std::move(target));
+}
+
+void RecorderStream::setCalibration(const std::string &id, std::string json) {
+  std::scoped_lock lock(joinM_);
+  calibrations_[id] = std::move(json);
+}
+
+void RecorderStream::addExposure(const ExposureJoin::Exposure &record) {
+  constexpr int64_t FLUSH_NS = 250'000'000;
+  std::scoped_lock lock(joinM_);
+  if (!join_)
+    return;
+  const int64_t now = Arv::steadyNowNs();
+  join_->addExposure(record, now);
+  if (now - flushedNs_ < FLUSH_NS)
+    return;
+  flushedNs_ = now;
+  join_->flush(now, false);
+}
+
+void RecorderStream::finishExposures() {
+  std::scoped_lock lock(joinM_);
+  if (join_)
+    join_->flush(Arv::steadyNowNs(), true);
+  join_.reset();
+}
+
+std::vector<std::string> RecorderStream::takeExposureNotes() {
+  std::scoped_lock lock(joinM_);
+  return std::exchange(exposureNotes_, {});
 }
 
 void RecorderStream::appendTelemetry(uint32_t seq, int64_t logTimeNs,
@@ -397,6 +466,11 @@ void RecorderStream::writeItem(Item &item) {
     meter_.emit("written", Arv::steadyNowMs());
     s.written.fetch_add(1, std::memory_order_relaxed);
     s.bytes.fetch_add(item.bytes, std::memory_order_relaxed);
+    if (s.eye >= 0) {
+      std::scoped_lock lock(joinM_);
+      if (join_)
+        join_->addFrame(s.eye, {seq, item.logTimeNs, item.tNs}, Arv::steadyNowNs());
+    }
     if (s.wantsExtras) {
       std::scoped_lock lock(noticeM_);
       if (notices_.size() >= kNoticeCap)

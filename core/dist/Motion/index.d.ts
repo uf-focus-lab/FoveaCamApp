@@ -634,6 +634,8 @@ declare module "core/Motion" {
      * side may close first, and the brick then passes frames through.
      */
     linkPose(eye: "L" | "R", sink: string | InPort<PoseView>): () => void;
+    /** Sends every exposure record, in order, to an IN port of tag "motion-record" (a recorder's), with no JS per record. Unlinks like linkTrack. */
+    linkRecords(sink: InPort<ExposureRecord>): () => void;
     onExposure(cb: ((record: ExposureRecord) => void) | null): void;
     onFault(cb: ((fault: MotionFault) => void) | null): void;
     /** Commanded pose at a host time, from the sent path, and the modelled mirror pose; null before the clock is known. */

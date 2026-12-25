@@ -75,7 +75,6 @@ function makeDeps(overrides: Partial<MultiFoveaRecordingDeps> = {}) {
   const telemetry: unknown[] = [];
   const deps: MultiFoveaRecordingDeps = {
     connectors: () => fakeConnectors().connectors,
-    targetOf: record => record.visitId === 4 ? "A" : null,
     cameras: () => ({ L: camera("SL"), C: camera("SC"), R: camera("SR") }),
     wideCamera: () => ({ sensor_size: { width: 640, height: 480 } }),
     compressStreams: () => ({ left: false, center: false, right: false }),
@@ -125,8 +124,9 @@ describe("multi-fovea recording controller", () => {
     const rec = createMultiFoveaRecording(deps);
     const roster = { targets: [{ id: "A", label: "Ring", enabled: true, eyes: "both" as const }] };
     rec.roster(roster);
+    rec.nameVisit(4, "A");
     await rec.start(await recordingPath());
-    expect(nodes[0]!.exposures?.targetOf?.({ visitId: 4 } as never)).toBe("A");
+    expect(nodes[0]!.exposures?.visits).toEqual(new Map([[4, "A"]]));
     const paused = { targets: [{ ...roster.targets[0], enabled: false }] };
     rec.roster(paused);
     await rec.stop();

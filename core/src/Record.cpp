@@ -21,7 +21,11 @@
 
 #include <napi.h>
 
+#include <Aravis/ClockCalibration.h>
+#include "ExposureJoin.h" // before napi-helper's macros
 #include "AsyncTask.h"
+#include "PortPipe.h"
+#include "CoreObject.h"
 #include "Record/McapWriter.h"
 #include "Record/RecorderStream.h"
 #include "ThreadMeter.h"
@@ -287,6 +291,16 @@ Napi::Value recorderCreate(const Napi::CallbackInfo &info) {
     cfg.descriptorEncoding = strField(o, "descriptorEncoding");
     cfg.telemetryEncoding = strField(o, "telemetryEncoding");
     cfg.telemetryTopic = strField(o, "telemetryTopic");
+    if (const auto e = o.Get("exposures"); e.IsObject()) {
+      const auto eo = e.As<Napi::Object>();
+      auto &exposures = cfg.exposures.emplace();
+      exposures.topic = strField(eo, "topic");
+      exposures.calibrationTopic = strField(eo, "calibrationTopic");
+      for (int eye = 0; eye < 2; eye++)
+        if (const auto name = eo.Get(eye ? "R" : "L"); name.IsString())
+          exposures.streams[eye] = name.As<Napi::String>().Utf8Value();
+      exposures.namedVisits = eo.Get("namedVisits").ToBoolean();
+    }
     auto rec = std::make_shared<Record::RecorderStream>(std::move(cfg));
     std::scoped_lock lock(g_recMutex);
     const int handle = g_nextRecorder++;
@@ -384,6 +398,142 @@ Napi::Value recorderAppendTelemetry(const Napi::CallbackInfo &info) {
     return env.Undefined();
   }
   JS_EXCEPT(env.Undefined())
+}
+
+// exposuresIn(handle) -> the IN port of the motion stream's records
+Napi::Value recorderExposuresIn(const Napi::CallbackInfo &info) {
+  auto env = info.Env();
+  try {
+    std::scoped_lock lock(g_recMutex);
+    auto *rec = recLookup(info[0].As<Napi::Number>().Int32Value());
+    JS_ASSERT(rec != nullptr, Error, "Recorder.exposuresIn: bad handle", env.Undefined());
+    return PortPipe::createInPortJs(env, rec->exposuresIn());
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
+Napi::Value recorderNameVisit(const Napi::CallbackInfo &info) {
+  auto env = info.Env();
+  try {
+    std::scoped_lock lock(g_recMutex);
+    if (auto *rec = recLookup(info[0].As<Napi::Number>().Int32Value()))
+      rec->nameVisit(info[1].As<Napi::Number>().Uint32Value(), info[2].As<Napi::String>().Utf8Value());
+    return env.Undefined();
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
+Napi::Value recorderSetCalibration(const Napi::CallbackInfo &info) {
+  auto env = info.Env();
+  try {
+    std::scoped_lock lock(g_recMutex);
+    if (auto *rec = recLookup(info[0].As<Napi::Number>().Int32Value()))
+      rec->setCalibration(info[1].As<Napi::String>().Utf8Value(), info[2].As<Napi::String>().Utf8Value());
+    return env.Undefined();
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
+Napi::Value recorderFinishExposures(const Napi::CallbackInfo &info) {
+  auto env = info.Env();
+  try {
+    std::scoped_lock lock(g_recMutex);
+    if (auto *rec = recLookup(info[0].As<Napi::Number>().Int32Value()))
+      rec->finishExposures();
+    return env.Undefined();
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
+Napi::Value textsOut(Napi::Env env, const std::vector<std::string> &texts) {
+  auto out = Napi::Array::New(env, texts.size());
+  for (uint32_t i = 0; i < texts.size(); i++)
+    out.Set(i, Napi::String::New(env, texts[i]));
+  return out;
+}
+
+Napi::Value recorderTakeExposureNotes(const Napi::CallbackInfo &info) {
+  auto env = info.Env();
+  try {
+    std::scoped_lock lock(g_recMutex);
+    auto *rec = recLookup(info[0].As<Napi::Number>().Int32Value());
+    return textsOut(env, rec ? rec->takeExposureNotes() : std::vector<std::string>{});
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
+// __testExposureJoin() -> { port, records(), join(joinsL, joinsR, named) }:
+// keeps the records a motion stream sends to `port`; a join takes them by index.
+Napi::Value testExposureJoin(const Napi::CallbackInfo &info) {
+  using Call = const Napi::CallbackInfo &;
+  auto env = info.Env();
+  try {
+    struct Records {
+      std::mutex mutex;
+      std::vector<Motion::ExposureRecordPtr> list;
+    };
+    struct Bench {
+      std::vector<std::string> posts, notes;
+      std::unique_ptr<Record::ExposureJoin> join;
+    };
+    static const auto nanoseconds = [](const Napi::Value &v) {
+      bool lossless = false;
+      return v.As<Napi::BigInt>().Int64Value(&lossless);
+    };
+    auto records = std::make_shared<Records>();
+    auto o = Napi::Object::New(env);
+    o.Set("port", PortPipe::createInPortJs(env, PortPipe::makeInPort<Motion::ExposureRecordPtr>(
+                                                    "bench", "exposures", Motion::RECORD_TAG,
+                                                    [records](const Motion::ExposureRecordPtr &record) {
+                                                      std::scoped_lock lock(records->mutex);
+                                                      records->list.push_back(record);
+                                                    })));
+    o.Set("records", Function::New(env, [records](Call call) -> Napi::Value {
+      std::scoped_lock lock(records->mutex);
+      return Napi::Number::New(call.Env(), double(records->list.size()));
+    }));
+    o.Set("join", Function::New(env, [records](Call call) -> Napi::Value {
+      auto env = call.Env();
+      auto bench = std::make_shared<Bench>();
+      auto *b = bench.get();
+      b->join = std::make_unique<Record::ExposureJoin>(
+          std::array{call[0].ToBoolean().Value(), call[1].ToBoolean().Value()}, call[2].ToBoolean().Value(),
+          Record::ExposureJoin::Out{
+              .post = [b](std::string json) { b->posts.push_back(std::move(json)); },
+              .calibration = [b](const std::string &id) { b->notes.push_back("calibration " + id); },
+              .slip = [b](std::string detail) { b->notes.push_back(std::move(detail)); },
+          });
+      auto o = Napi::Object::New(env);
+      o.Set("nameVisit", Function::New(env, [bench](Call call) {
+        bench->join->nameVisit(call[0].As<Napi::Number>().Uint32Value(), call[1].As<Napi::String>().Utf8Value());
+      }));
+      o.Set("record", Function::New(env, [bench, records](Call call) {
+        std::scoped_lock lock(records->mutex);
+        bench->join->addExposure(records->list.at(call[0].As<Napi::Number>().Uint32Value()), nanoseconds(call[1]));
+      }));
+      o.Set("frame", Function::New(env, [bench](Call call) {
+        bench->join->addFrame(call[0].As<Napi::Number>().Int32Value(),
+                              {call[1].As<Napi::Number>().Uint32Value(), nanoseconds(call[2]), nanoseconds(call[3])},
+                              nanoseconds(call[4]));
+      }));
+      o.Set("flush", Function::New(env, [bench](Call call) {
+        bench->join->flush(nanoseconds(call[0]), call[1].ToBoolean());
+      }));
+      o.Set("take", Function::New(env, [bench](Call call) -> Napi::Value {
+        auto out = Napi::Object::New(call.Env());
+        out.Set("posts", textsOut(call.Env(), std::exchange(bench->posts, {})));
+        out.Set("notes", textsOut(call.Env(), std::exchange(bench->notes, {})));
+        return out;
+      }));
+      return o;
+    }));
+    return o;
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
+Napi::Value testJsonNumber(const Napi::CallbackInfo &info) {
+  return Napi::String::New(info.Env(), Record::jsonNumber(info[0].As<Napi::Number>().DoubleValue()));
 }
 
 // takeNotices(handle) -> [{stream, seq, logTimeNs, tNs}] (extras dispatch,
@@ -567,6 +717,13 @@ void exportRecorderNamespace(Napi::Env env, Napi::Object &exports) {
   ns.Set("postData", Function::New<recorderPostData>(env, "postData"));
   ns.Set("appendTelemetry",
          Function::New<recorderAppendTelemetry>(env, "appendTelemetry"));
+  ns.Set("exposuresIn", Function::New<recorderExposuresIn>(env, "exposuresIn"));
+  ns.Set("nameVisit", Function::New<recorderNameVisit>(env, "nameVisit"));
+  ns.Set("setCalibration", Function::New<recorderSetCalibration>(env, "setCalibration"));
+  ns.Set("finishExposures", Function::New<recorderFinishExposures>(env, "finishExposures"));
+  ns.Set("takeExposureNotes", Function::New<recorderTakeExposureNotes>(env, "takeExposureNotes"));
+  ns.Set("__testExposureJoin", Function::New<testExposureJoin>(env, "__testExposureJoin"));
+  ns.Set("__testJsonNumber", Function::New<testJsonNumber>(env, "__testJsonNumber"));
   ns.Set("takeNotices", Function::New<recorderTakeNotices>(env, "takeNotices"));
   ns.Set("stats", Function::New<recorderStats>(env, "stats"));
   ns.Set("probe", Function::New<recorderProbe>(env, "probe"));

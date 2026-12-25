@@ -74,6 +74,8 @@ export interface LiveRig {
   /** The roster changed: targets added, removed, renamed, paused or moved
    *  between eyes. */
   roster?(snapshot: RecordedRoster): void;
+  /** The target of a visit, before the visit is sent. */
+  visitNamed?(visitId: number, target: string): void;
 }
 
 function rosterRevisions(roster: TargetRoster, previous: RollingTelemetry["eyeEnabledSince"] = {}) {
@@ -287,11 +289,6 @@ export class RollingSession {
     if (key === this.lastRoster) return;
     this.lastRoster = key;
     this.deps.roster?.(snapshot);
-  }
-
-  /** The target an exposure record belongs to; its ID matches the roster's. */
-  targetOf(record: ExposureRecord): string | null {
-    return record.visitId === null ? null : this.bindings.get(record.visitId)?.id ?? null;
   }
 
   private assignEyes(targets: TargetDefinition[]) {
@@ -656,7 +653,10 @@ export class RollingSession {
       return b && b.id + "@" + b.revision;
     }));
     const changed = new Set(enabled.filter(t => !running.has(t.id + "@" + t.revision)).map(t => t.id));
-    for (const [id, binding] of bindings) this.bindings.set(id, binding);
+    for (const [id, binding] of bindings) {
+      this.bindings.set(id, binding);
+      this.deps.visitNamed?.(id, binding.id);
+    }
     const refusedBefore = this.refusals.size;
     const jumps = this.deps.tourJumps?.() ?? {};
     const jumpsChanged = entries.length > 0 && !sameJumps(jumps, this.sentJumps);

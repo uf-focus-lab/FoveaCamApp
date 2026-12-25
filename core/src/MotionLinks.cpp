@@ -118,6 +118,15 @@ Stream::LinkPtr Stream::linkExposures(uint8_t camera, const PortPipe::InPort &si
   return adopt([&] { return out->connect(sink, {PortPipe::LinkOptions::Type::Fifo, 64}); });
 }
 
+Stream::LinkPtr Stream::linkRecords(const PortPipe::InPort &sink) {
+  if (sink.tag != RECORD_TAG || sink.payload != std::type_index(typeid(ExposureRecordPtr)))
+    throw std::invalid_argument(std::string("motion records feed a \"") + RECORD_TAG + "\" port, not \"" + sink.tag +
+                                "\" (" + sink.nodeId + ":" + sink.name + ")");
+  auto out = PortPipe::makeOutPort<ExposureRecordPtr>("motion", "records", RECORD_TAG, recordsOut_, recordsOut_.get());
+  recordLinks_ = 1;
+  return adopt([&] { return out->connect(sink, {PortPipe::LinkOptions::Type::Fifo, 64}); });
+}
+
 namespace {
 
 // A pose view handed to a brick once; releasing the link closes the view.

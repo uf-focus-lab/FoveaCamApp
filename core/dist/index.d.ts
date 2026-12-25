@@ -161,6 +161,12 @@ declare module "core" {
             descriptorEncoding: string;
             telemetryEncoding: string;
             telemetryTopic: string;
+            /** Joins the controller's exposure records with the frames of the
+             *  streams of `L` and `R` as they are written, one JSON record per
+             *  eye on `topic`; the calibration a record first names goes to
+             *  `calibrationTopic`. `namedVisits`: a visit's target is the name it
+             *  was given, else none; without it, its ID. */
+            exposures?: { topic: string; calibrationTopic: string; L?: string; R?: string; namedVisits?: boolean };
         }
         /** Open the container (session/wide-camera metadata + telemetry channel
          *  written up front), spawn the writer thread. Returns the handle. */
@@ -188,6 +194,15 @@ declare module "core" {
             logTimeNs: bigint,
             payloadJson: string,
         ): void;
+        /** The IN port `Motion.linkRecords` feeds. */
+        function exposuresIn(handle: number): unknown;
+        function nameVisit(handle: number, visitId: number, target: string): void;
+        /** The document of a calibration; an empty one is never written. */
+        function setCalibration(handle: number, id: string, json: string): void;
+        /** Writes the exposures still waiting for a frame and takes no more. */
+        function finishExposures(handle: number): void;
+        /** What went wrong with the exposures since the last call. */
+        function takeExposureNotes(handle: number): string[];
         function takeNotices(handle: number): FrameNotice[];
         function stats(handle: number): Record<string, StreamCounters>;
         /** The writer thread's profiling metric block (same snapshot shape as

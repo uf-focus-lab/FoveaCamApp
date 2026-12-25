@@ -16,20 +16,21 @@ import { createRequire } from "node:module";
 import type { PipeSpec } from "@lib/orchestrator/pipe-contract";
 import { resolve } from "node:path";
 import { registerWorkload, type WorkloadHandle } from "./metering.js";
-import { applyGraph, type Hold } from "./graph.js";
+import { nodeId } from "@lib/orchestrator/graph-contract";
+import { applyGraph, type Hold, type Service } from "./graph.js";
 import { report } from "./diagnostics.js";
 import type { StreamStats, FinalizeStats } from "./recorder/types.js";
 import type { ExposureRecord } from "core/Motion";
 import { RECORDING_FORMAT_KEY, RECORDING_FORMAT_VERSION } from "@src/viewer/motion-record";
-import { ExposureJoin, encodeExposureRecord, type Lane } from "@lib/exposure-record";
-import { motionNode } from "./motion-node.js";
+import type { InPort } from "core/types";
+import type { Lane } from "@lib/exposure-record";
+import { motionNode, type MotionNode } from "./motion-node.js";
 import { activeControllerStore } from "./controller-store.js";
 
 function currentBinding(): { revision: number; reassigned: number } | null {
   const binding = activeControllerStore()?.snapshot().binding;
   return binding ? { revision: binding.revision, reassigned: binding.reassigned } : null;
 }
-import { hostNowNs } from "./time-align.js";
 import {
   FOVEA_EXTENSION,
   FOVEA_PROFILE,
@@ -233,6 +234,7 @@ export interface RecorderNative {
     descriptorEncoding: string;
     telemetryEncoding: string;
     telemetryTopic: string;
+    exposures?: { topic: string; calibrationTopic: string; L?: string; R?: string; namedVisits?: boolean };
   }): number;
   addStream(
     handle: number,
@@ -245,6 +247,11 @@ export interface RecorderNative {
   addDataStream(handle: number, name: string): void;
   removeDataStream(handle: number, name: string): void;
   postData(handle: number, name: string, payloadJson: string): void;
+  exposuresIn(handle: number): InPort<ExposureRecord>;
+  nameVisit(handle: number, visitId: number, target: string): void;
+  setCalibration(handle: number, id: string, json: string): void;
+  finishExposures(handle: number): void;
+  takeExposureNotes(handle: number): string[];
   takeNotices(handle: number): FrameNotice[];
   stats(handle: number): Record<string, StreamCounters>;
   finalize(handle: number, durationSec: number): Promise<NativeFinalizeResult>;
@@ -354,14 +361,12 @@ export interface RecorderExposureOptions {
   /** Each eye's raw frame stream. Default: the first stream named `left…` and
    *  the first named `right…`. */
   streams?: Partial<Record<Lane, string>>;
-  /** The target an exposure belongs to. Default: its visit ID. */
-  targetOf?(record: ExposureRecord): string | null;
-  /** Default: the motion node. `calibrationById` resolves the calibration an
-   *  exposure names, for the `motion/calibrations` channel. */
-  source?: {
-    onExposure(cb: (record: ExposureRecord) => void): () => void;
-    calibrationById?(id: string): Calibration | null;
-  };
+  /** The target each visit exposes, by visit ID; `nameVisit` adds to it. An
+   *  exposure of a visit without a name has no target. Default: the visit ID is
+   *  the target. */
+  visits?: ReadonlyMap<number, string>;
+  /** Default: the motion node. */
+  source?: Pick<MotionNode, "linkRecords" | "onCalibration">;
 }
 
 /** Each eye's raw frame stream by name prefix. */
@@ -399,12 +404,21 @@ export interface RecorderNodeHandle {
    *  once the container is finalizing. */
   postRoster(roster: RecordedRoster): void;
   postAccessories(event: RecordedAccessories): void;
+  /** Names the target of a visit's exposures, before the visit is sent. */
+  nameVisit(visitId: number, target: string): void;
   /** Finalize the container (drain: detach every tap, drain the queue
    *  snapshot, write the mcap summary/index, close), disconnect pipes, and
    *  retire the graph node. Resolves with the finalize stats. */
   stop(): Promise<FinalizeStats>;
 }
 
+
+const EXPOSURE = { kind: "analysis", schema: "exposure" } as const;
+
+/** A recorder, which joins the controller's exposures with its frames. */
+export const recorderServices = (id: string): Record<string, Service> => ({
+  [id]: { kind: "recorder", transport: "sink", inputs: [{ from: nodeId.controller(), port: "exposures", type: EXPOSURE }] },
+});
 
 /** Advert → the brick's channel metadata map: format fields copied VERBATIM
  *  (the recorder is a format-agnostic socket — no interpretation). Shared by
@@ -451,15 +465,14 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
   const native = options.native ?? defaultNative();
   const binding = options.binding !== undefined ? options.binding : currentBinding();
   const exposureStreamNames = options.exposures?.streams ?? exposureStreams(Object.keys(streams));
-  const exposureLanes = new Set(Object.values(exposureStreamNames));
-  const postsNotices = (name: string): boolean => options.onWritten !== undefined || exposureLanes.has(name);
+  const postsNotices = options.onWritten !== undefined;
 
   const filePath = recordingFilePath(path);
 
   // --- hold every INITIAL named pipe (its producer runs) ---------------------
   const taps = new Map<string, Hold>();
   const declare = (): void => void applyGraph(id, {
-    services: { [id]: { kind: "recorder", transport: "sink" } },
+    services: recorderServices(id),
     holds: [...taps.values()],
   });
   function open(name: string, { pipeId, spec }: RecordedPipe): RecordedPipeSpec {
@@ -526,6 +539,10 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       descriptorEncoding: DESCRIPTOR_MESSAGE_ENCODING,
       telemetryEncoding: TELEMETRY_MESSAGE_ENCODING,
       telemetryTopic: TELEMETRY_TOPIC,
+      exposures: {
+        topic: EXPOSURE_TOPIC, calibrationTopic: CALIBRATION_TOPIC, ...exposureStreamNames,
+        namedVisits: options.exposures?.visits !== undefined,
+      },
     });
   } catch (err) {
     // Build failure unwind: never leave a connected pipe behind a throw —
@@ -537,7 +554,7 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
   // Tap every initial stream (advert-verbatim metadata).
   try {
     for (const { name, pipeId, spec } of initial)
-      native.addStream(handle, name, pipeId, channelMetadata(spec), postsNotices(name));
+      native.addStream(handle, name, pipeId, channelMetadata(spec), postsNotices);
   } catch (err) {
     try {
       native.abort(handle);
@@ -560,49 +577,17 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
   // deterministically (the brick also refuses late admissions; both guard).
   let finalizing = false;
 
-  const join = new ExposureJoin({
-    streams: exposureStreamNames,
-    ...(options.exposures?.targetOf ? { targetOf: options.exposures.targetOf } : {}),
-    onSlip: (eye, detail) => report(id, `Exposure pairing ${eye}: ${detail}`, "warning"),
-    post: record => {
-      if (!exposuresClosed) native.postData(handle, EXPOSURE_TOPIC, encodeExposureRecord(record));
-    },
-  });
-  let exposuresClosed = false;
-  native.addDataStream(handle, EXPOSURE_TOPIC);
-  const exposureSource = options.exposures?.source ?? motionNode();
-  const calibrationsWritten = new Set<string>();
-  let calibrationChannel = false;
   let rosterChannel = false;
   let accessoriesChannel = false;
-  const writeCalibration = (calibrationId: string): void => {
-    if (calibrationId === IDENTITY_CALIBRATION_ID || calibrationsWritten.has(calibrationId)) return;
-    calibrationsWritten.add(calibrationId);
-    const calibration = exposureSource.calibrationById?.(calibrationId);
-    if (!calibration) {
-      report(id, `Calibration ${calibrationId} of the exposure records is unknown`, "warning");
-      return;
-    }
-    const recorded = recordedCalibration(calibration);
-    if (!recorded) {
-      report(id, `Calibration ${calibrationId} lacks the homographies recordings need`, "warning");
-      return;
-    }
-    if (!recorded.left && !recorded.right) return;
-    if (!calibrationChannel) {
-      calibrationChannel = true;
-      native.addDataStream(handle, CALIBRATION_TOPIC);
-    }
-    native.postData(handle, CALIBRATION_TOPIC, JSON.stringify(recorded));
-  };
-  let stopExposures: (() => void) | null = exposureSource.onExposure(record => {
-    try {
-      if (record.calibrationId) writeCalibration(record.calibrationId);
-      join.addRecord(record, hostNowNs());
-    } catch (error) {
-      report(id, `Exposure record dropped: ${String(error)}`, "warning");
-    }
+  native.addDataStream(handle, EXPOSURE_TOPIC);
+  options.exposures?.visits?.forEach((target, visitId) => native.nameVisit(handle, visitId, target));
+  native.setCalibration(handle, IDENTITY_CALIBRATION_ID, "");
+  const exposureSource = options.exposures?.source ?? motionNode();
+  const stopCalibrations = exposureSource.onCalibration((calibration) => {
+    const recorded = calibration.id && calibration.id !== IDENTITY_CALIBRATION_ID ? recordedCalibration(calibration) : null;
+    if (recorded) native.setCalibration(handle, recorded.id, recorded.left || recorded.right ? JSON.stringify(recorded) : "");
   });
+  const unlinkRecords = exposureSource.linkRecords(native.exposuresIn(handle));
 
   let failure: string | null = null;
   const checkFailure = (): void => {
@@ -617,14 +602,8 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
   const pollOnce = (): void => {
     checkFailure();
     uiStats = foldStreamStats(meter, folds, native.stats(handle));
-    // The frames are already written natively; their notices only feed the
-    // exposure join and `onWritten`.
-    const now = hostNowNs();
-    for (const notice of native.takeNotices(handle)) {
-      options.onWritten?.(notice);
-      join.addFrame(notice, now);
-    }
-    join.flush(now);
+    if (options.onWritten) for (const notice of native.takeNotices(handle)) options.onWritten(notice);
+    for (const note of native.takeExposureNotes(handle)) report(id, note, "warning");
   };
   const pollTimer = setInterval(() => {
     try {
@@ -649,7 +628,7 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       try {
         const spec = open(name, pipe);
         declare();
-        native.addStream(handle, name, pipe.pipeId, channelMetadata(spec), postsNotices(name));
+        native.addStream(handle, name, pipe.pipeId, channelMetadata(spec), postsNotices);
       } catch (err) {
         close(name);
         throw err;
@@ -692,6 +671,7 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       }
       native.postData(handle, ACCESSORIES_TOPIC, JSON.stringify(event));
     },
+    nameVisit: (visitId, target) => native.nameVisit(handle, visitId, target),
     async stop(): Promise<FinalizeStats> {
       if (stopped) return { messageCount: "0", chunkCount: 0, bytes: 0 };
       stopped = true;
@@ -718,14 +698,10 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       } catch {
         /* stats/notices are best-effort on the way down */
       }
-      stopExposures?.();
-      stopExposures = null;
-      try {
-        join.flush(hostNowNs(), true);
-      } catch (error) {
-        report(id, `Exposure records lost at stop: ${String(error)}`, "warning");
-      }
-      exposuresClosed = true;
+      stopCalibrations();
+      unlinkRecords();
+      native.finishExposures(handle);
+      for (const note of native.takeExposureNotes(handle)) report(id, note, "warning");
       // Finalize with the hard deadline: a wedged writer must NEVER hang
       // teardown / hardware quiescence. On expiry: abort (crash-shape
       // container left on disk — the documented contract) and return truncated.

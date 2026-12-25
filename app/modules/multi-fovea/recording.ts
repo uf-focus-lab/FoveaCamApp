@@ -6,7 +6,6 @@
 
 import type { SessionConnectors } from "@lib/connector/types";
 import { closeSync, lstatSync, openSync, unlinkSync } from "node:fs";
-import type { ExposureRecord } from "core/Motion";
 import {
   createRecorderNode,
   recordingFilePath,
@@ -37,8 +36,6 @@ export interface MultiFoveaRecordingDeps {
   /** Wide camera singleton metadata — intrinsics/distortion from the
    *  calibration triple; null on an uncalibrated rig (record omitted). */
   wideCamera(): Record<string, unknown> | null;
-  /** The target an exposure record belongs to. */
-  targetOf(record: ExposureRecord): string | null;
   /** Live per-stream compression switches, read at `start` (spec §recording). */
   compressStreams(): CompressConfig;
   /** Test seam: read the app-level compression method at recording START
@@ -59,9 +56,14 @@ export interface MultiFoveaRecordingController {
   readonly active: boolean;
   start(path: string): Promise<boolean>;
   stop(): Promise<boolean>;
+  /** The target of a visit's exposures, before the visit is sent. */
+  nameVisit(visitId: number, target: string): void;
   /** Record the roster as it stands now. */
   roster(snapshot: RecordedRoster): void;
 }
+
+/** Visits a new recording can still name. */
+const MAX_VISITS = 1024;
 
 export function createMultiFoveaRecording(
   deps: MultiFoveaRecordingDeps,
@@ -70,6 +72,7 @@ export function createMultiFoveaRecording(
   const readMethod = deps.readMethod ?? readRecordCompression;
   let node: RecorderNodeHandle | null = null;
   let latest: RecordedRoster | null = null;
+  const visits = new Map<number, string>();
 
   const service = createRecordingService({
     connectors: deps.connectors,
@@ -115,7 +118,7 @@ export function createMultiFoveaRecording(
           maxQueuedFrames: 32,
           // Wide camera singleton metadata (omitted uncalibrated; spec §recording).
           cameraMatrix: deps.wideCamera() ?? undefined,
-          exposures: { targetOf: deps.targetOf },
+          exposures: { visits },
         },
         release: () => void applyGraph(owner, {}),
       };
@@ -129,6 +132,12 @@ export function createMultiFoveaRecording(
 
     start: path => service.start(path),
     stop: () => service.stop(),
+    nameVisit(visitId, target) {
+      visits.delete(visitId);
+      visits.set(visitId, target);
+      if (visits.size > MAX_VISITS) visits.delete(visits.keys().next().value!);
+      node?.nameVisit(visitId, target);
+    },
     roster(snapshot) {
       latest = snapshot;
       node?.postRoster(snapshot);

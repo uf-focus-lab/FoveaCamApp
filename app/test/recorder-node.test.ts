@@ -31,10 +31,9 @@ import {
 } from "@orchestrator/recorder-node";
 import { applyGraph, graphReport, memoryGraph, setGraph, type Description } from "@orchestrator/graph";
 import { outputOf } from "@orchestrator/graph-nodes";
-import type { ExposureRecord } from "core/Motion";
+import type { Calibration } from "core/Motion";
 import { CALIBRATION_TOPIC, EXPOSURE_TOPIC, TARGETS_TOPIC } from "@orchestrator/recorder/schema";
 import { identityCalibration, motionCalibration } from "@lib/motion-calibration";
-import { exposureRecord } from "./helpers/fake-device";
 
 describe("foldStreamStats (brick counters → meter deltas + UI stats)", () => {
   function fakeMeter() {
@@ -196,6 +195,8 @@ describe("channelMetadata (advert → VERBATIM channel metadata)", () => {
 // The host, driven over a FAKE native seam.
 // ============================================================================
 
+const PORT = {} as ReturnType<RecorderNative["exposuresIn"]>;
+
 type CreateOpts = Parameters<RecorderNative["create"]>[0];
 
 /** A controllable fake `core.Recorder`: records every call; finalize is a
@@ -232,6 +233,11 @@ function fakeNative(opts: { notices?: FrameNotice[]; stats?: Record<string, Stre
     addDataStream: record("addDataStream") as RecorderNative["addDataStream"],
     removeDataStream: record("removeDataStream") as RecorderNative["removeDataStream"],
     postData: record("postData") as RecorderNative["postData"],
+    exposuresIn: () => PORT,
+    nameVisit: record("nameVisit") as RecorderNative["nameVisit"],
+    setCalibration: record("setCalibration") as RecorderNative["setCalibration"],
+    finishExposures: record("finishExposures") as RecorderNative["finishExposures"],
+    takeExposureNotes: () => [],
     takeNotices() {
       const out = state.notices;
       state.notices = [];
@@ -268,7 +274,7 @@ function recorded(pipeId: string, packed = false): RecordedPipe {
   return { pipeId, spec: { id: pipeId, channels: 1, ringDepth: 4, ...geometry } };
 }
 /** The pipes recorders hold now. */
-const held = () => graphReport().filter((row) => row.kind === "recorder").flatMap((row) => row.inputs.map(({ from }) => from));
+const held = () => graphReport().filter((row) => row.kind === "recorder").flatMap((row) => row.inputs.map(({ from }) => from)).filter((from) => from.startsWith("pipe/"));
 
 beforeEach(() => {
   setGraph(memoryGraph());
@@ -350,25 +356,6 @@ describe("createRecorderNode (thin native driver)", () => {
       stride: "150", // verbatim
       significantBits: "12", // verbatim (NOT derived from the suffixed name)
     });
-  });
-
-  it("posts notices only for the exposure lanes", () => {
-    const { native, state } = fakeNative();
-    createRecorderNode({
-      id: "recorder/gating",
-      path: "/tmp/rec-gating",
-      streams: {
-        "left-fovea": recorded("pipe/L"),
-        center: recorded("pipe/C"),
-        "right-fovea": recorded("pipe/R"),
-      },
-      timestamp: "t",
-      native,
-    });
-    const byName = Object.fromEntries(
-      state.of("addStream").map((c) => [c.args[1], c.args[4]]),
-    );
-    expect(byName).toEqual({ "left-fovea": true, center: false, "right-fovea": true });
   });
 
   it("posts notices for every stream when onWritten listens", () => {
@@ -698,55 +685,47 @@ describe("createRecorderNode stop()", () => {
 
 describe("createRecorderNode exposure records", () => {
   function source() {
-    let cb: ((r: ExposureRecord) => void) | null = null;
+    const known: Calibration[] = [];
+    const listeners = new Set<(c: Calibration) => void>();
     return {
-      onExposure: vi.fn((fn: (r: ExposureRecord) => void) => {
-        cb = fn;
-        return () => {
-          cb = null;
-        };
+      linked: [] as unknown[],
+      linkRecords: vi.fn(function (this: { linked: unknown[] }, port: unknown) {
+        this.linked.push(port);
+        return () => void this.linked.splice(this.linked.indexOf(port), 1);
       }),
-      emit: (r: ExposureRecord) => cb?.(r),
-      get attached() {
-        return cb !== null;
+      onCalibration(cb: (c: Calibration) => void) {
+        known.forEach(cb);
+        listeners.add(cb);
+        return () => void listeners.delete(cb);
+      },
+      apply(c: Calibration) {
+        known.push(c);
+        listeners.forEach(cb => cb(c));
       },
     };
   }
 
-  const strobed = (id: number, riseNs: bigint): ExposureRecord =>
-    exposureRecord({
-      id,
-      cameras: ["L"],
-      triggerNs: riseNs - 10_000n,
-      left: {
-        riseUs: 0n, riseNs, fallUs: 500n, fallNs: riseNs + 500_000n,
-        segments: [], mirror: [], lagUs: 0, intended: null, trackUpdates: [],
-      } as unknown as ExposureRecord["left"],
-    });
-
-  it("writes one record per eye with the sequence of the frame it exposed", async () => {
+  it("joins the controller's records with each eye's frames natively until it stops", async () => {
     const { native, state } = fakeNative();
     const exposures = source();
     const node = createRecorderNode({
       id: "recorder/exposures", path: "/tmp/rec-exposures",
       streams: { "left-raw": recorded("pipe/L"), center: recorded("pipe/C") },
       timestamp: "t", native,
-      exposures: { source: exposures },
+      exposures: { source: exposures, visits: new Map([[4, "A"]]) },
     });
+    expect(state.createOpts!.exposures).toEqual({
+      topic: EXPOSURE_TOPIC, calibrationTopic: CALIBRATION_TOPIC, L: "left-raw", namedVisits: true });
     expect(state.of("addDataStream").map(c => c.args[1])).toContain(EXPOSURE_TOPIC);
-    exposures.emit(strobed(1, 50_000_000n));
-    exposures.emit(strobed(2, 90_000_000n));
-    state.notices.push({ stream: "left-raw", seq: 4, logTimeNs: 50_100_007n, tNs: 50_100_000n });
+    expect(exposures.linked).toEqual([PORT]);
+    node.nameVisit(5, "B");
+    expect(state.of("nameVisit").map(c => c.args.slice(1))).toEqual([[4, "A"], [5, "B"]]);
     const stopping = node.stop();
     state.finalize({ messageCount: 1n, chunkCount: 1, bytes: 50 });
     await stopping;
-    expect(exposures.attached).toBe(false);
-    const posted = state.of("postData").map(c => ({ topic: c.args[1], doc: JSON.parse(c.args[2] as string) }));
-    expect(posted.map(p => p.topic)).toEqual([EXPOSURE_TOPIC, EXPOSURE_TOPIC]);
-    expect(posted.map(p => [p.doc.exposureId, p.doc.stream, p.doc.sequence, p.doc.logTime])).toEqual([
-      [1, "left", 4, "50100007"],
-      [2, "left", -1, "89990000"],
-    ]);
+    expect(exposures.linked).toEqual([]);
+    const order = state.calls.map(c => c.method);
+    expect(order.indexOf("finishExposures")).toBeLessThan(order.indexOf("finalize"));
   });
 
   const TERMS10 = ["x^{3}", "x^{2} * y", "x * y^{2}", "y^{3}", "x^{2}", "x * y", "y^{2}", "x", "y", ""];
@@ -764,12 +743,9 @@ describe("createRecorderNode exposure records", () => {
     homographies: { L: a2h, R: a2h },
   });
 
-  function calibrationRecorder(calibrations: ReturnType<typeof motionCalibration>[]) {
+  function recorder() {
     const { native, state } = fakeNative();
-    const exposures = {
-      ...source(),
-      calibrationById: (id: string) => calibrations.find(c => c.id === id) ?? null,
-    };
+    const exposures = source();
     const node = createRecorderNode({
       id: "recorder/calibrations", path: "/tmp/rec-calibrations",
       streams: { "left-raw": recorded("pipe/L") },
@@ -780,38 +756,23 @@ describe("createRecorderNode exposure records", () => {
     return { node, state, exposures, posted };
   }
 
-  it("writes each calibration once, before the first exposure that names it", async () => {
-    const { node, state, exposures, posted } = calibrationRecorder([calibrated]);
-    exposures.emit(exposureRecord({ id: 1, calibrationId: "cal-1" }));
-    exposures.emit(exposureRecord({ id: 2, calibrationId: "cal-1" }));
-    const stopping = node.stop();
-    state.finalize({ messageCount: 1n, chunkCount: 1, bytes: 50 });
-    await stopping;
-    expect(state.of("addDataStream").map(c => c.args[1])).toEqual([EXPOSURE_TOPIC, CALIBRATION_TOPIC]);
-    const docs = posted();
-    expect(docs[0]!.topic).toBe(CALIBRATION_TOPIC);
-    expect(docs.filter(d => d.topic === CALIBRATION_TOPIC)).toHaveLength(1);
-    expect(docs.filter(d => d.topic === EXPOSURE_TOPIC).length).toBeGreaterThan(0);
-    expect(docs[0]!.doc).toEqual({
+  it("gives the brick the document of every calibration, none for raw volts", () => {
+    const { state, exposures } = recorder();
+    exposures.apply(identityCalibration());
+    exposures.apply(calibrated);
+    const [identity, cal1, ...rest] = state.of("setCalibration").map(c => c.args.slice(1) as [string, string]);
+    expect(rest).toEqual([]);
+    expect(identity).toEqual(["identity", ""]);
+    expect(cal1![0]).toBe("cal-1");
+    expect(JSON.parse(cal1![1])).toEqual({
       id: "cal-1",
       left: { v2a: { x: cubic(0.01).parameters.x, y: cubic(0.01).parameters.y }, drift: { x: 0.5, y: -0.5 }, a2h },
       right: { v2a: { x: cubic(0.02).parameters.x, y: cubic(0.02).parameters.y }, drift: { x: 0, y: 0 }, a2h },
     });
   });
 
-  it("writes no calibration for raw volts or an unknown ID", async () => {
-    const { node, state, exposures, posted } = calibrationRecorder([identityCalibration()]);
-    exposures.emit(exposureRecord({ id: 1, calibrationId: "identity" }));
-    exposures.emit(exposureRecord({ id: 2, calibrationId: "missing" }));
-    const stopping = node.stop();
-    state.finalize({ messageCount: 1n, chunkCount: 1, bytes: 50 });
-    await stopping;
-    expect(posted().filter(d => d.topic === CALIBRATION_TOPIC)).toHaveLength(0);
-    expect(state.of("addDataStream").map(c => c.args[1])).toEqual([EXPOSURE_TOPIC]);
-  });
-
   it("writes roster snapshots until the container finalizes", async () => {
-    const { node, state, posted } = calibrationRecorder([]);
+    const { node, state, posted } = recorder();
     node.postRoster({ targets: [{ id: "t1", label: "A" }] });
     node.postRoster({ targets: [{ id: "t1", label: "A", enabled: false }, { id: "t2", eyes: "L" }] });
     const stopping = node.stop();
@@ -823,7 +784,7 @@ describe("createRecorderNode exposure records", () => {
   });
 
   it("writes accessories' answers and notes to one channel until the container finalizes", async () => {
-    const { node, state, posted } = calibrationRecorder([]);
+    const { node, state, posted } = recorder();
     node.postAccessories({ kind: "peers", requestedAt: 1, requestedAtSteadyNs: "2", peers: { strip: { answer: { seed: 7 } } } });
     node.postAccessories({ kind: "note", note: "pattern 7", at: 3, atSteadyNs: "4" });
     const stopping = node.stop();
@@ -834,7 +795,7 @@ describe("createRecorderNode exposure records", () => {
     expect(posted().filter(d => d.topic === "accessories").map(d => d.doc.kind)).toEqual(["peers", "note"]);
   });
 
-  it("finds each eye's stream by name and keeps its notices on", () => {
+  it("finds each eye's stream by name", () => {
     expect(exposureStreams(["center", "right-fovea/raw", "left", "left-2"])).toEqual({ L: "left", R: "right-fovea/raw" });
     expect(exposureStreams(["center"])).toEqual({});
   });

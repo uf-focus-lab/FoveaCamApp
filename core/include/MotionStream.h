@@ -329,6 +329,9 @@ struct ExposureRecord {
   Profile profile = Profile::Baseline;
 };
 
+using ExposureRecordPtr = std::shared_ptr<ExposureRecord>;
+constexpr const char *RECORD_TAG = "motion-record";
+
 struct FaultRecord {
   enum class Source : uint8_t { Controller, Planner };
   Source source = Source::Planner;
@@ -513,6 +516,9 @@ public:
   // A brick's IN port (EXPOSURE_TAG) receiving an event for every exposure
   // of `camera` that fired, on its link thread.
   LinkPtr linkExposures(uint8_t camera, const PortPipe::InPort &sink);
+  // An IN port (RECORD_TAG) receiving every exposure record, in order, on its
+  // link thread.
+  LinkPtr linkRecords(const PortPipe::InPort &sink);
   // A brick's IN port (POSE_TAG) reading the intended mirror pose of `eye`
   // (LEFT or RIGHT) at any host time, with the steering map in force.
   LinkPtr linkPose(uint8_t eye, const PortPipe::InPort &sink);
@@ -685,6 +691,9 @@ private:
   const PortQueue<ExposureEvent::Ptr>::Ptr exposureOut_[3] = {
       PortQueue<ExposureEvent::Ptr>::create(), PortQueue<ExposureEvent::Ptr>::create(),
       PortQueue<ExposureEvent::Ptr>::create()};
+
+  const PortQueue<ExposureRecordPtr>::Ptr recordsOut_ = PortQueue<ExposureRecordPtr>::create();
+  std::atomic<int> recordLinks_{0}; // records are copied out while there is one
 
   const std::shared_ptr<Inlet> inlet_;
   mutable std::mutex linksMtx_;

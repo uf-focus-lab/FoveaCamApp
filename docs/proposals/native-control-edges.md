@@ -37,7 +37,9 @@
 | `servo` | track or marker | `aim` | law (px → angle or volts), gain, step limit, goal, `hold` |
 | `marker` | frame | `marker` | detector scale |
 | `mirror-out` | aim | – | track number or eye, max age |
-| `exposure-join` | the recorder's notices | records | stream of each eye, names of visits |
+
+The exposure join is not a node: **the join lives in the recorder, on the thread that writes the
+frame**, and its `exposures` port takes the firmware's records from the motion stream.
 
 A `fovea` crop takes an optional `track` input: the crop follows the tracked centre
 in-process. `undistort`, `scale` and the trackers are unchanged.
@@ -91,7 +93,7 @@ display, telemetry, calibration solvers.
 
 ## 6. Order and what stays in JS
 
-(a) ports, transports, gate with the full debt list; (b) `exposure-join`; (c) `predictor`,
+(a) ports, transports, gate with the full debt list; (b) the exposure join; (c) `predictor`,
 `servo`, `mirror-out` for Split and Multi Tracking; (d) `template-match`, `vergence` for
 Disparity Scope, then MirrorLink; (e) `marker` and the marker servo.
 
