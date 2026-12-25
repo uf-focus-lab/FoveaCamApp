@@ -8,7 +8,9 @@
 //
 // Republishes raw or packed raw12p frames zlib-compressed (every frame
 // decompresses alone) into a pipe advertised as `<format>/zlib`. The input is
-// the raw brick's in-process latest-wins tap, never its ring; while the
+// a bounded queue on the raw brick's in-process tap, never its ring: every
+// frame in order, and the oldest is shed, never the camera delayed, when
+// compression falls behind. While the
 // output has consumers the brick also holds a consumer on the source pipe so
 // the capture tap runs. spec: docs/spec/orchestration/pipes.md#compress-pipe
 
@@ -23,6 +25,8 @@
 namespace Arv {
 
 namespace {
+
+constexpr size_t QUEUED_FRAMES = 8;
 
 class CompressRunner {
 public:
@@ -62,28 +66,29 @@ private:
       }
       if (!in)
         continue;
-      // Latest-wins drops on the capture-thread fan-out since the last frame
-      // (seq-gap accounting — the raw tap is Leaky, so a slow compressor
-      // sheds stale frames, metered here exactly like a ChainedStream tap).
       if (lastSeq_ && in->seq > lastSeq_ + 1)
-        meter_.drop(static_cast<uint32_t>(in->seq - lastSeq_ - 1));
+        drop(in->seq - lastSeq_ - 1);
       lastSeq_ = in->seq;
+      meter_.queueDepth(channel_->takeHighWater(), channel_->capacity(), steadyNowMs());
       compressAndOffer(in);
     }
   }
 
+  void drop(uint64_t n) {
+    meter_.drop(n);
+    unreported_ += static_cast<uint32_t>(n);
+  }
+
   void compressAndOffer(const OwnedFrame::Ptr &in) {
-    const cv::Mat &m = in->mat; // tight copy of the source frame
-    const size_t srcBytes = static_cast<size_t>(m.total()) * m.elemSize();
     const int64_t t = steadyNowMs();
     meter_.ingest("frame", t);
     meter_.begin(t);
     uLongf dstLen = static_cast<uLongf>(dst_.size());
-    const int rc = ::compress2(dst_.data(), &dstLen, m.data,
-                               static_cast<uLong>(srcBytes), level_);
+    const int rc = ::compress2(dst_.data(), &dstLen, in->mat.data(),
+                               static_cast<uLong>(in->mat.bytes()), level_);
+    meter_.end(steadyNowMs());
     if (rc != Z_OK) {
-      meter_.end(steadyNowMs());
-      meter_.drop();
+      drop(1);
       return;
     }
     Pipe::FrameInfo info;
@@ -95,6 +100,7 @@ private:
     info.originX = in->originX;
     info.originY = in->originY;
     info.payloadBytes = static_cast<size_t>(dstLen); // v5 opaque blob length
+    info.droppedBefore = std::exchange(unreported_, 0);
     ShmRing::FrameMeta meta;
     meta.tCapture = static_cast<double>(t);
     // Trusted-time: forward the source's device/system time (never restamp).
@@ -104,9 +110,7 @@ private:
       Meter::DispatchScope scope(&meter_);
       sink_->offer(dst_.data(), info, meta); // v5 opaque copy of dstLen bytes
     }
-    const int64_t done = steadyNowMs();
-    meter_.end(done);
-    meter_.emit("shm", done);
+    meter_.emit("shm", steadyNowMs());
   }
 
   TapChannel::Ptr channel_;         // the source's in-process OwnedFrame tap
@@ -115,7 +119,8 @@ private:
   const int level_;
   Meter::ThreadMeter &meter_; // single writer: this runner
   std::vector<uint8_t> dst_;        // compressBound(slot) scratch (runner only)
-  uint64_t lastSeq_ = 0;            // runner-thread-only seq-gap cursor
+  uint64_t lastSeq_ = 0;            // runner thread only
+  uint32_t unreported_ = 0;         // drops since the last blob, runner thread only
   std::atomic<bool> ended_{false};
   std::thread thread_;
 };
@@ -167,11 +172,11 @@ private:
       failure_ = "source " + sourceId_ + " detached";
       return;
     }
-    channel_ = ChannelKind::leaky().make();
+    channel_ = ChannelKind::window(QUEUED_FRAMES).make();
     try {
       source->openTap(channel_);
       auto &pub = hub.publisher(sourceId_);
-      pub.connect();
+      pub.connect(Pipe::NO_RING);
       sourceEpoch_ = pub.epoch();
       runner_ = std::make_unique<CompressRunner>(channel_, sink_, srcSlotBytes_,
                                                   srcChannels_, level_, meter_);
@@ -194,7 +199,7 @@ private:
     channel_ = nullptr;
     auto &hub = Pipe::PipeHub::instance();
     if (sourceEpoch_) {
-      hub.disconnect(sourceId_, sourceEpoch_);
+      hub.disconnect(sourceId_, sourceEpoch_, Pipe::NO_RING);
       sourceEpoch_.reset();
     }
   }

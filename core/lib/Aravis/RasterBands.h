@@ -2,6 +2,7 @@
 // Licensed under the MIT license.
 #pragma once
 
+#include "Pixels.h"
 #include "RasterJoin.h"
 #include <deque>
 
@@ -15,7 +16,7 @@ public:
     return total_.empty() || total_.size() == size;
   }
   void reset() { *this = RasterBands{}; }
-  void append(const cv::Mat &image, size_t phase,
+  void append(const Pixels &image, size_t phase,
               const std::vector<double> &widths, bool ambient, cv::Mat &output);
 
 private:
@@ -28,9 +29,9 @@ private:
   };
   void join(Strip &a, const Strip &b, int sign);
   void evict();
-  cv::Range locate(const cv::Mat &image, int count, double exposure) const;
-  void accumulate(Strip &strip, const cv::Mat &band, double exposure);
-  void learnBackground(const cv::Mat &image, bool uneven, bool last);
+  cv::Range locate(const Pixels &image, int count, double exposure) const;
+  void accumulate(Strip &strip, const Pixels &band, double exposure);
+  void learnBackground(const Pixels &image, bool uneven, bool last);
 
   std::deque<Strip> strips_;
   cv::Mat total_, background_, second_, scaled_;

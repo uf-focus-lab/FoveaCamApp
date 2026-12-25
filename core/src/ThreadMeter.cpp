@@ -186,6 +186,7 @@ void ThreadMeter::dispatched(const DispatchStat &frame, double ageMs,
   std::atomic_thread_fence(std::memory_order_seq_cst); // StoreStore (see ingest)
   auto &total = block_.dispatch;
   total.frames++;
+  total.taps += frame.taps;
   total.totalMs += frame.totalMs;
   total.waitMs += frame.waitMs;
   for (uint32_t i = 0; i < COPY_KINDS; ++i) {
@@ -231,6 +232,11 @@ void DispatchScope::copied(CopyTo to, size_t bytes, double ms) {
   copy.count++;
   copy.bytes += bytes;
   copy.ms += ms;
+}
+
+void DispatchScope::handed() {
+  if (t_scope)
+    t_scope->frame_.taps++;
 }
 
 void DispatchScope::waited(double ms) {

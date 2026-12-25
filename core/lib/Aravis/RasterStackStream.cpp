@@ -39,6 +39,7 @@ public:
   }
 
 protected:
+  double inputHz() override { return Demand::EVERY_FRAME; }
   void stop() override {
     FrameBrick::stop();
     resetStack();
@@ -74,7 +75,7 @@ protected:
       enhanceSpatial(in.mat);
     } else {
       if (frames_.size() == widths_.size()) frames_.pop_front();
-      frames_.push_back(in.mat); // the tap owns a copy
+      frames_.push_back(in.mat);
       if (frames_.size() == widths_.size() &&
           (uniform_ || phase < widths_.size()))
         combine(phase);
@@ -88,7 +89,7 @@ protected:
       }
     }
     const int alpha[] = {3, 3};
-    cv::mixChannels(&in.mat, 1, &buf_, 1, alpha, 1);
+    cv::mixChannels(in.mat, buf_, alpha, 1);
     out.mat = buf_;
     return true;
   }
@@ -120,7 +121,7 @@ private:
     bands_.reset();
   }
 
-  void enhanceSpatial(const cv::Mat &image) {
+  void enhanceSpatial(const Pixels &image) {
     // Bright features smaller than the opening survive subtraction.
     cv::morphologyEx(image, background_, cv::MORPH_OPEN, kernel_);
     cv::subtract(image, background_, buf_);
@@ -139,7 +140,7 @@ private:
     for (size_t i = 0; i < count; ++i) {
       if (!uniform_)
         frames_[i].convertTo(scaled_, CV_16U, 256 * minWidth_ / width(i));
-      const auto &sample = uniform_ ? frames_[i] : scaled_;
+      const Pixels sample = uniform_ ? frames_[i] : Pixels(scaled_);
       if (i == 0)
         sample.copyTo(background_);
       else
@@ -165,7 +166,7 @@ private:
         } else {
           // Preserve the brighter sample even when the tail exposure is
           // shorter. Only the signal shared by the pair is added back.
-          cv::max(frames_[(j + count - 1) % count], frames_[j], pair_);
+          cv::max(cv::InputArray(frames_[(j + count - 1) % count]), frames_[j], pair_);
           cv::min(previous_, corrected_, shared_);
           cv::add(pair_, shared_, pair_);
         }
@@ -191,7 +192,7 @@ private:
   const double minWidth_;
   const bool uniform_;
   const cv::Mat kernel_ = cv::getStructuringElement(cv::MORPH_RECT, {9, 9});
-  std::deque<cv::Mat> frames_;
+  std::deque<Pixels> frames_;
   cv::Mat background_, scaled_, corrected_, pair_, previous_, shared_;
   uint32_t originX_ = 0, originY_ = 0;
 };

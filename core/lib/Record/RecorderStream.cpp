@@ -6,8 +6,9 @@
 //
 // See RecorderStream.h for the design (threads, drop contract, trusted-time
 // mapping, lifecycle). This TU implements:
-//   - the producer-thread tap body (ONE tight-pack copy into a pooled slot,
-//     bounded drop-oldest window per stream, never blocks the producer);
+//   - the producer-thread tap body (keeps the producer's shared frame, or
+//     copies once into a pooled slot; bounded drop-oldest window per stream,
+//     never blocks the producer);
 //   - the writer thread (sole McapWriter + ThreadMeter owner): lazy channel
 //     registration on first frame (exactly the JS worker's `registered` set),
 //     frame/telemetry/data writes, notice publication, R-1 finalize drain;
@@ -95,8 +96,9 @@ void RecorderStream::addStream(const std::string &name,
     auto &pub = Pipe::PipeHub::instance().publisher(pipeId);
     pub.addRecordTap(reinterpret_cast<uintptr_t>(s),
                      [this, s](const void *data, const Pipe::FrameInfo &info,
-                               const ShmRing::FrameMeta &meta) {
-                       ingest(*s, data, info, meta);
+                               const ShmRing::FrameMeta &meta,
+                               const Pipe::ShareFrame &share) {
+                       ingest(*s, data, info, meta, share);
                      });
   } catch (...) {
     std::scoped_lock lock(m_);
@@ -210,7 +212,8 @@ void RecorderStream::appendTelemetry(uint32_t seq, int64_t logTimeNs,
 
 void RecorderStream::ingest(Stream &s, const void *data,
                             const Pipe::FrameInfo &info,
-                            const ShmRing::FrameMeta &meta) {
+                            const ShmRing::FrameMeta &meta,
+                            const Pipe::ShareFrame &share) {
   const size_t elemBytes = info.bytesPerElement ? info.bytesPerElement : 1;
   const bool opaque = info.payloadBytes > 0;
   const size_t rowBytes =
@@ -230,15 +233,16 @@ void RecorderStream::ingest(Stream &s, const void *data,
     std::scoped_lock lock(m_);
     if (finalizing_ || !s.live)
       return; // not admitted — never counted (the tap is being detached)
-    s.ingested.fetch_add(1, std::memory_order_relaxed);
+    s.ingested.fetch_add(1 + info.droppedBefore, std::memory_order_relaxed);
+    s.dropped.fetch_add(info.droppedBefore, std::memory_order_relaxed);
+    s.droppedUpstream.fetch_add(info.droppedBefore, std::memory_order_relaxed);
     if (s.pending >= cfg_.maxQueued) {
       // Bounded window: shed the OLDEST queued frame of THIS stream
       // (drop-oldest — newest data wins). Attribution: writer mid-encode →
       // queue-caused; writer idle between items → the burst outran the drain.
       for (auto it = queue_.begin(); it != queue_.end(); ++it) {
         if (it->kind == ItemKind::Frame && it->stream == &s) {
-          if (s.pool.size() < cfg_.maxQueued + 1)
-            s.pool.push_back(std::move(it->payload));
+          recycle(s, std::move(it->payload));
           queue_.erase(it);
           --s.pending;
           s.dropped.fetch_add(1, std::memory_order_relaxed);
@@ -250,24 +254,31 @@ void RecorderStream::ingest(Stream &s, const void *data,
         }
       }
     }
-    if (!s.pool.empty()) {
+    if (!share && !s.pool.empty()) {
       buf = std::move(s.pool.back());
       s.pool.pop_back();
     }
   }
 
-  // THE one recorder-added copy: tight-pack the producer's (possibly strided)
-  // buffer into the slot — exactly the bytes the ring records (opaque v5
-  // payloads verbatim; dim-derived frames row-packed honoring stride).
-  buf.resize(activeBytes);
-  const auto *src = static_cast<const uint8_t *>(data);
-  if (opaque) {
-    std::memcpy(buf.data(), src, activeBytes);
+  // Keep the producer's shared frame; without one, tight-pack the (possibly
+  // strided) buffer, exactly the bytes the ring records.
+  std::shared_ptr<const uint8_t> shared;
+  if (share) {
+    shared = share();
   } else {
-    const size_t stride = info.stride ? info.stride : rowBytes;
-    for (uint32_t y = 0; y < info.height; ++y)
-      std::memcpy(buf.data() + static_cast<size_t>(y) * rowBytes,
-                  src + static_cast<size_t>(y) * stride, rowBytes);
+    const Meter::Stopwatch copying;
+    buf.resize(activeBytes);
+    const auto *src = static_cast<const uint8_t *>(data);
+    if (opaque) {
+      std::memcpy(buf.data(), src, activeBytes);
+    } else {
+      const size_t stride = info.stride ? info.stride : rowBytes;
+      for (uint32_t y = 0; y < info.height; ++y)
+        std::memcpy(buf.data() + static_cast<size_t>(y) * rowBytes,
+                    src + static_cast<size_t>(y) * stride, rowBytes);
+    }
+    Meter::DispatchScope::copied(Meter::CopyTo::Record, activeBytes, copying.ms());
+    Meter::DispatchScope::handed();
   }
 
   {
@@ -277,20 +288,26 @@ void RecorderStream::ingest(Stream &s, const void *data,
       // written + dropped == ingested stays exact.
       s.dropped.fetch_add(1, std::memory_order_relaxed);
       s.droppedQueue.fetch_add(1, std::memory_order_relaxed);
-      if (s.pool.size() < cfg_.maxQueued + 1)
-        s.pool.push_back(std::move(buf));
+      recycle(s, std::move(buf));
       return;
     }
     Item item;
     item.kind = ItemKind::Frame;
     item.stream = &s;
+    item.shared = std::move(shared);
     item.payload = std::move(buf);
+    item.bytes = activeBytes;
     item.logTimeNs = logTimeNs;
     item.tNs = tNs;
     queue_.push_back(std::move(item));
     ++s.pending;
   }
   cv_.notify_one();
+}
+
+void RecorderStream::recycle(Stream &s, std::vector<uint8_t> &&buffer) {
+  if (buffer.capacity() && s.pool.size() < cfg_.maxQueued + 1)
+    s.pool.push_back(std::move(buffer));
 }
 
 // ---- the writer thread -------------------------------------------------------
@@ -320,11 +337,11 @@ void RecorderStream::writeItem(Item &item) {
     writer_.addMessage(s.channelId, seq,
                        static_cast<uint64_t>(item.logTimeNs),
                        static_cast<uint64_t>(item.logTimeNs),
-                       item.payload.data(), item.payload.size());
+                       item.shared ? item.shared.get() : item.payload.data(), item.bytes);
     meter_.end(Arv::steadyNowMs());
     meter_.emit("written", Arv::steadyNowMs());
     s.written.fetch_add(1, std::memory_order_relaxed);
-    s.bytes.fetch_add(item.payload.size(), std::memory_order_relaxed);
+    s.bytes.fetch_add(item.bytes, std::memory_order_relaxed);
     if (s.wantsExtras) {
       std::scoped_lock lock(noticeM_);
       if (notices_.size() >= kNoticeCap)
@@ -423,8 +440,7 @@ void RecorderStream::writerMain() {
       // Recycle the slot buffer (bounded pool — no per-frame allocation at
       // steady state; SHM-consumer-reuse-buffer discipline).
       std::scoped_lock lock(m_);
-      if (item.stream->pool.size() < cfg_.maxQueued + 1)
-        item.stream->pool.push_back(std::move(item.payload));
+      recycle(*item.stream, std::move(item.payload));
     }
   }
   // Abort or write failure: crash-shape file.
@@ -523,6 +539,7 @@ std::map<std::string, StreamCounters> RecorderStream::stats() const {
     c.dropped = s->dropped.load(std::memory_order_relaxed);
     c.droppedQueue = s->droppedQueue.load(std::memory_order_relaxed);
     c.droppedRing = s->droppedRing.load(std::memory_order_relaxed);
+    c.droppedUpstream = s->droppedUpstream.load(std::memory_order_relaxed);
     c.written = s->written.load(std::memory_order_relaxed);
     c.bytes = s->bytes.load(std::memory_order_relaxed);
     out[name] = c;

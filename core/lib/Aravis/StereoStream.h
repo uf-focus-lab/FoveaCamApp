@@ -76,19 +76,17 @@ protected:
               const OwnedFrame &right, BrickOutput &out) override {
     if (!matcher_)
       matcher_ = buildMatcher(p);
-    toGray(left.mat, leftGray_);
-    toGray(right.mat, rightGray_);
+    Pixels lg = toGray(left.mat, leftGray_), rg = toGray(right.mat, rightGray_);
     const int s = std::max(1, p.matchScale);
-    const cv::Mat *lg = &leftGray_, *rg = &rightGray_;
     if (s > 1) {
-      cv::resize(leftGray_, leftSmall_, cv::Size(), 1.0 / s, 1.0 / s,
+      cv::resize(lg, leftSmall_, cv::Size(), 1.0 / s, 1.0 / s,
                  cv::INTER_AREA);
-      cv::resize(rightGray_, rightSmall_, cv::Size(), 1.0 / s, 1.0 / s,
+      cv::resize(rg, rightSmall_, cv::Size(), 1.0 / s, 1.0 / s,
                  cv::INTER_AREA);
-      lg = &leftSmall_;
-      rg = &rightSmall_;
+      lg = leftSmall_;
+      rg = rightSmall_;
     }
-    matcher_->compute(*lg, *rg, disp16_); // CV_16S fixed point
+    matcher_->compute(lg, rg, disp16_); // CV_16S fixed point
     const cv::Mat *disp = &disp16_;
 #ifdef HAVE_OPENCV_XIMGPROC_WLS
     if (p.wls) {
@@ -100,8 +98,8 @@ protected:
         wlsFilter_->setLambda(p.wlsLambda);
         wlsFilter_->setSigmaColor(p.wlsSigma);
       }
-      rightMatcher_->compute(*rg, *lg, dispRight16_);
-      wlsFilter_->filter(disp16_, *lg, dispFiltered16_, dispRight16_);
+      rightMatcher_->compute(rg, lg, dispRight16_);
+      wlsFilter_->filter(disp16_, lg, dispFiltered16_, dispRight16_);
       disp = &dispFiltered16_;
     }
 #endif
@@ -142,13 +140,11 @@ private:
         /*disp12MaxDiff=*/1, /*preFilterCap=*/0, /*uniquenessRatio=*/5,
         /*speckleWindowSize=*/50, /*speckleRange=*/2, p.mode);
   }
-  static void toGray(const cv::Mat &in, cv::Mat &out) {
-    if (in.channels() == 4)
-      cv::cvtColor(in, out, cv::COLOR_RGBA2GRAY); // pipes are honest RGBA8
-    else if (in.channels() == 3)
-      cv::cvtColor(in, out, cv::COLOR_RGB2GRAY);
-    else
-      out = in; // already single-channel
+  static Pixels toGray(const Pixels &in, cv::Mat &buf) {
+    if (in.channels() == 1)
+      return in;
+    cv::cvtColor(in, buf, in.channels() == 4 ? cv::COLOR_RGBA2GRAY : cv::COLOR_RGB2GRAY);
+    return buf;
   }
   cv::Mat leftGray_, rightGray_, leftSmall_, rightSmall_, disp16_, dispF32_;
   cv::Ptr<cv::StereoMatcher> matcher_; // rebuilt on param change

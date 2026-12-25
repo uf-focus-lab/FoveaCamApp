@@ -55,7 +55,7 @@ protected:
       cv::absdiff(left.mat, right.mat, buf_);
       setAlpha255(buf_);
     } else {
-      buf_.create(left.mat.rows, left.mat.cols, CV_8UC4);
+      buf_.create(left.mat.size(), CV_8UC4);
       buf_.setTo(cv::Scalar(0, 0, 0, 255));
       const int(&src)[3] = kAnaglyphChannelSrc[static_cast<int>(p.style)];
       int leftPairs[6], rightPairs[6];
@@ -68,9 +68,9 @@ protected:
           pairs[0] = pairs[1] = ch;
       }
       if (nL)
-        cv::mixChannels(&left.mat, 1, &buf_, 1, leftPairs, nL);
+        cv::mixChannels(left.mat, buf_, leftPairs, nL);
       if (nR)
-        cv::mixChannels(&right.mat, 1, &buf_, 1, rightPairs, nR);
+        cv::mixChannels(right.mat, buf_, rightPairs, nR);
     }
     out.mat = buf_;
     out.format = RGBA8;

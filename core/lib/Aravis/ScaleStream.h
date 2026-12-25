@@ -64,7 +64,7 @@ public:
 protected:
   bool render(const ScaleParams &params, const OwnedFrame &in,
               BrickOutput &out) override {
-    const int iw = in.mat.cols, ih = in.mat.rows;
+    const int iw = in.mat.cols(), ih = in.mat.rows();
     cv::Size size = params.compute(iw, ih);
     size.width = std::min(size.width, maxW_);
     size.height = std::min(size.height, maxH_);

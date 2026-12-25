@@ -22,6 +22,11 @@ namespace Arv {
 
 class RawFrameFanout;
 
+// One frame of a raw pipe into its ring, record taps and compressors.
+void offerRaw(const Pixels &mat, uint64_t seq, const Pipe::FrameInfo &info,
+              const ShmRing::FrameMeta &meta, Pipe::FrameSink &sink,
+              RawFrameFanout &fanout, Meter::ThreadMeter *meter);
+
 // A camera-rooted brick that can feed a compressor with the same bytes it
 // publishes to SHM, in tight rows. Packed and unpacked inputs share the tap.
 class RawFrameBrick : public Brick {

@@ -4,13 +4,13 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// What a producer is charged for its subscribers: one deep copy per in-process
-// tap, one ring write per connected pipe, the frame's age at that write; and
+// What a producer is charged for its subscribers: one deep copy per frame
+// however many taps share it, one ring write per connected pipe, the frame's age there; and
 // every producer thread carries its node id. No hardware (synthetic sources).
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/111-dispatch-meters.ts
 
 import assert from "node:assert/strict";
-import { Aravis, Pipe, Testing, cleanup } from "core";
+import { Aravis, Pipe, Testing, cleanup, steadyNowNs } from "core";
 import type { ProbeSnapshot } from "core/Pipe";
 import type { Mat } from "core/Vision";
 import { brickStats } from "./support/bricks.ts";
@@ -35,6 +35,7 @@ const retire = (id: string) => {
 };
 const between = (before: ProbeSnapshot, after: ProbeSnapshot) => ({
   frames: after.dispatch!.frames - before.dispatch!.frames,
+  taps: after.dispatch!.taps - before.dispatch!.taps,
   tap: after.dispatch!.tap.count - before.dispatch!.tap.count,
   tapBytes: after.dispatch!.tap.bytes - before.dispatch!.tap.bytes,
   ring: after.dispatch!.ring.count - before.dispatch!.ring.count,
@@ -55,7 +56,8 @@ await sleep(500);
 const source = between(source0, Testing.sourceStats(SOURCE)!), crop = between(crop0, brickStats(CROP)!);
 
 assert(source.frames > 20, `the source dispatched ${source.frames} frames`);
-assert.equal(source.tap, 2 * source.frames, "one deep copy per tap per frame");
+assert.equal(source.taps, 2 * source.frames, "both bricks were handed every frame");
+assert.equal(source.tap, source.frames, "they share one deep copy per frame");
 assert.equal(source.tapBytes, source.tap * frameBytes);
 assert.equal(source.ring, 0, "the source has no pipe");
 assert.equal(crop.tap, crop.frames, "the crop feeds one downstream brick");
@@ -69,9 +71,25 @@ assert(stats.frameAge!.maxMs >= stats.frameAge!.lastMs);
 assert.equal(Testing.sourceStats(SOURCE)!.frameAge, undefined, "no ring write, no age");
 
 const names = Testing.threadNames();
-const tail = (id: string) => (process.platform === "linux" ? id.slice(-15) : id);
 for (const id of [SOURCE, CROP, OTHER, CHAINED])
-  assert.equal(names.filter((name) => name === tail(id)).length, 1, `one thread named ${id}`);
+  assert.equal(names.filter((name) => name === Testing.shortThreadName(id, process.platform === "linux" ? 15 : 63)).length, 1, `one thread named ${id}`);
+
+const [left, right] = ["24155467", "24155481"].map((serial) =>
+  Testing.shortThreadName(`camera/${serial}/convert/scale/scope-needle`, 15));
+assert.equal(left, "5467:ope-needle");
+assert.notEqual(left, right, "two eyes differ within 15 characters");
+assert.equal(Testing.shortThreadName("recorder/manual-control", 15), "/manual-control");
+
+const AHEAD = "camera/ahead/convert", AHEAD_CROP = "camera/ahead/slice/a";
+Testing.createSource(AHEAD);
+slice(AHEAD_CROP, AHEAD);
+while (!brickStats(AHEAD_CROP)!.frameAge) {
+  Testing.pushFrame(AHEAD, { deviceTimestamp: steadyNowNs() + 50_000_000n, width, height });
+  await sleep(20);
+}
+assert(brickStats(AHEAD_CROP)!.frameAge!.lastMs < 0, "a stamp ahead of the host clock reads as a negative age");
+retire(AHEAD_CROP);
+Testing.releaseSource(AHEAD);
 
 Testing.createSource(TICKS, image, 100);
 slice(TICKED, TICKS);

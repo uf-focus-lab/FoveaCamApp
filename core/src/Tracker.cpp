@@ -50,7 +50,7 @@ static cv::Ptr<cv::TrackerKCF> makeKcf() {
 
 // OpenCV learns its KCF template on the first update. Deferring it offsets
 // all later boxes by the target's first frame of motion.
-static cv::Ptr<cv::TrackerKCF> seedKcf(const cv::Mat &frame, cv::Rect roi) {
+static cv::Ptr<cv::TrackerKCF> seedKcf(const Arv::Pixels &frame, cv::Rect roi) {
   auto tracker = makeKcf();
   tracker->init(frame, roi);
   tracker->update(frame, roi);
@@ -60,7 +60,7 @@ static cv::Ptr<cv::TrackerKCF> seedKcf(const cv::Mat &frame, cv::Rect roi) {
 // Normalize any tracker source frame to the 1-or-3-channel 8-bit layout KCF
 // accepts, reusing `buf` (the 4ch chained tap MUST be reduced).
 // spec: docs/spec/orchestration/core-trackers.md#ascolor8
-static const cv::Mat &asColor8(const cv::Mat &src, cv::Mat &buf) {
+static Arv::Pixels asColor8(const Arv::Pixels &src, cv::Mat &buf) {
   switch (src.channels()) {
   case 1:
     cv::cvtColor(src, buf, cv::COLOR_GRAY2BGR);
@@ -138,9 +138,9 @@ public:
   // gray). Returns a result, or null for a frame that yields none (the (re-)init
   // frame). `meter` gets begin/end (busy) around engine work + emit("track") per
   // produced result; ingest/drop stay with the caller (they differ per variant).
-  TrackResult::Ptr step(const cv::Mat &src, uint64_t deviceTimestamp,
+  TrackResult::Ptr step(const Arv::Pixels &src, uint64_t deviceTimestamp,
                         Meter::ThreadMeter &meter, double stallMs) {
-    const cv::Rect frameRect(0, 0, src.cols, src.rows);
+    const cv::Rect frameRect(0, 0, src.cols(), src.rows());
 
     // Override RELEASE → schedule a re-arm at the last override center, sized
     // to the last armed roi (or the documented default if never armed).
@@ -213,8 +213,8 @@ protected:
   // armed `roi` (already frame-bound-clamped, ≥4px) and returns false on a
   // degenerate init (state machine stays idle until re-armed). `engineUpdate`
   // runs one tracking step, returning the per-frame verdict.
-  virtual bool engineInit(const cv::Mat &src, const cv::Rect &roi) = 0;
-  virtual EngineResult engineUpdate(const cv::Mat &src) = 0;
+  virtual bool engineInit(const Arv::Pixels &src, const cv::Rect &roi) = 0;
+  virtual EngineResult engineUpdate(const Arv::Pixels &src) = 0;
 
 private:
   Threading::Guard<cv::Rect> pending_ = {cv::Rect()};
@@ -229,8 +229,8 @@ private:
 
 class KcfCore : public TrackerCore {
 protected:
-  bool engineInit(const cv::Mat &src, const cv::Rect &roi) override {
-    const cv::Mat &frame = asColor8(src, colorBuf_);
+  bool engineInit(const Arv::Pixels &src, const cv::Rect &roi) override {
+    const auto frame = asColor8(src, colorBuf_);
     try {
       tracker_ = seedKcf(frame, roi);
       return true;
@@ -238,8 +238,8 @@ protected:
       return false; // degenerate init — stay idle until re-armed
     }
   }
-  EngineResult engineUpdate(const cv::Mat &src) override {
-    const cv::Mat &frame = asColor8(src, colorBuf_);
+  EngineResult engineUpdate(const Arv::Pixels &src) override {
+    const auto frame = asColor8(src, colorBuf_);
     EngineResult er;
     cv::Rect bbox;
     try {
@@ -342,9 +342,9 @@ public:
   static constexpr int kMaxRadius = 256;         // search radius cap (px)
 
 protected:
-  bool engineInit(const cv::Mat &src, const cv::Rect &roi) override {
-    const cv::Mat &gray = toGray(src, grayBuf_);
-    const cv::Rect r = roi & cv::Rect(0, 0, gray.cols, gray.rows);
+  bool engineInit(const Arv::Pixels &src, const cv::Rect &roi) override {
+    const auto gray = toGray(src, grayBuf_);
+    const cv::Rect r = roi & cv::Rect(0, 0, gray.cols(), gray.rows());
     if (r.width < 4 || r.height < 4 || Vision::isFeatureless(gray(r)))
       return false;
     gray(r).copyTo(anchor_); // deep copy — owns memory (survives Frame release)
@@ -356,8 +356,8 @@ protected:
     return true;
   }
 
-  EngineResult engineUpdate(const cv::Mat &src) override {
-    const cv::Mat &gray = toGray(src, grayBuf_);
+  EngineResult engineUpdate(const Arv::Pixels &src) override {
+    const auto gray = toGray(src, grayBuf_);
     EngineResult er;
     if (anchor_.empty())
       return er;
@@ -395,7 +395,7 @@ protected:
         // disagrees we are likely drifting → freeze the adaptive template.
         if (mapAnc_.at<float>(loc) >= kTrackThresh) {
           const cv::Rect pr = centeredRect(c, tmpl_);
-          if ((pr & cv::Rect(0, 0, gray.cols, gray.rows)) == pr)
+          if ((pr & cv::Rect(0, 0, gray.cols(), gray.rows())) == pr)
             cv::addWeighted(adaptive_, 1.0 - kAdaptAlpha, gray(pr), kAdaptAlpha,
                             0.0, adaptive_);
         }
@@ -444,7 +444,7 @@ private:
   // one channel — matchTemplate would otherwise sum correlation over the
   // gray-replicated BGR/RGBA channels for no gain). Raw camera is Mono8
   // (passthrough); the chained tap is RGBA8. Reuses `buf`.
-  static const cv::Mat &toGray(const cv::Mat &src, cv::Mat &buf) {
+  static Arv::Pixels toGray(const Arv::Pixels &src, cv::Mat &buf) {
     switch (src.channels()) {
     case 1:
       return src; // Mono8 passthrough
@@ -505,9 +505,9 @@ private:
 
   // Match `tmpl` in `sub`, returning the best center in FULL-frame coords via
   // `origin + scale` (scale > 1 maps a pyrDown sub-image back to full res).
-  bool peak(const cv::Mat &sub, const cv::Mat &tmpl, const cv::Point &origin,
+  bool peak(const Arv::Pixels &sub, const cv::Mat &tmpl, const cv::Point &origin,
             double scale, cv::Point2d &center, double &score) {
-    if (sub.cols < tmpl.cols || sub.rows < tmpl.rows)
+    if (sub.cols() < tmpl.cols || sub.rows() < tmpl.rows)
       return false;
     Vision::matchNormalized(sub, tmpl, mapRec_);
     double mx;
@@ -846,8 +846,8 @@ protected:
       };
     }
 
-    const cv::Mat *colorFrame = nullptr;
-    auto kcfFrame = [&]() -> const cv::Mat & {
+    std::optional<Arv::Pixels> colorFrame;
+    auto kcfFrame = [&]() -> const Arv::Pixels & {
       if (!colorFrame) {
         if (undistorted()) {
           if (source.toMono) {
@@ -857,7 +857,7 @@ protected:
           }
           cv::remap(source.raw, und_, map1_, map2_, cv::INTER_LINEAR);
         }
-        colorFrame = &asColor8(undistorted() ? und_ : frame->raw, color_);
+        colorFrame = asColor8(undistorted() ? und_ : frame->raw, color_);
       }
       return *colorFrame;
     };

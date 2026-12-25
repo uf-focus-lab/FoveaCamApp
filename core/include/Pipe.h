@@ -17,12 +17,14 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include <napi.h>
 
+#include "Demand.h"
 #include "ShmWrite.h"
 #include "ThreadMeter.h"
 
@@ -60,7 +62,15 @@ struct FrameInfo {
   uint32_t originY = 0;
   uint32_t bytesPerElement = 1; // cv::Mat::elemSize1(); 4 for CV_32FC1 disparity
   size_t payloadBytes = 0; // >0 = opaque variable-length payload (compression)
+  uint32_t droppedBefore = 0; // frames the producer lost since its last offer
 };
+
+/** Yields the frame's pixels, tight-packed and immutable, for a consumer that
+ *  keeps them past the offer. Valid only during the offer. */
+using ShareFrame = std::function<std::shared_ptr<const uint8_t>()>;
+
+/** The rate of a consumer that holds a pipe open without reading its ring. */
+constexpr double NO_RING = 0;
 
 /** THE producer→publisher seam. Every producer plugs in here: B's Aravis
  *  capture hook, the JS handoff, and the test driver. The
@@ -75,7 +85,10 @@ public:
    *  pipe's max slot bytes, active w/h ≤ the max footprint), else the
    *  frame is dropped (a bookkeeping drop, never a throw). */
   virtual void offer(const void *data, const FrameInfo &info,
-                     const ShmRing::FrameMeta &meta) = 0;
+                     const ShmRing::FrameMeta &meta,
+                     const ShareFrame &share = nullptr) = 0;
+  /** The rate its consumers want; any thread. */
+  virtual double wantedHz() const { return Demand::EVERY_FRAME; }
 };
 
 /** Fired when a pipe's consumer presence crosses the 0↔1 boundary. B's
@@ -86,11 +99,11 @@ using ConsumerGate = std::function<void(bool active)>;
 
 /** native-recorder: an in-process tap at the publisher seam, fired on the
  *  producer thread for every accepted frame with the producer's ORIGINAL
- *  buffer. The callee must copy synchronously and NEVER block (drop-oldest
- *  enqueue only). spec: docs/spec/orchestration/core-pipe.md#record-tap */
+ *  buffer. The callee takes `share()` where the producer has one, else copies
+ *  synchronously, and NEVER blocks (drop-oldest enqueue only). spec: docs/spec/orchestration/core-pipe.md#record-tap */
 using RecordTap =
     std::function<void(const void *data, const FrameInfo &info,
-                       const ShmRing::FrameMeta &meta)>;
+                       const ShmRing::FrameMeta &meta, const ShareFrame &share)>;
 
 /** Source of frames feeding exactly one publisher (via its `FrameSink`).
  *  Scaffold/test: `SyntheticProducer`. 1c/1d: capture/CV producer threads. */
@@ -114,16 +127,24 @@ public:
 
   /** FrameSink: seqlock-write the frame into the next ring slot (row-by-row,
    *  honoring `info.stride`), on the producer's thread. Records the native
-   *  meter (the producer thread is the meter's sole writer). Writes only while
-   *  ≥1 consumer is connected and the pipe is open; a size mismatch is dropped. */
+   *  meter (the producer thread is the meter's sole writer). Accepts frames
+   *  only while ≥1 consumer is connected and the pipe is open, and writes the
+   *  ring at the highest rate a ring reader wants; a size mismatch is dropped. */
   void offer(const void *data, const FrameInfo &info,
-             const ShmRing::FrameMeta &meta) override;
+             const ShmRing::FrameMeta &meta,
+             const ShareFrame &share = nullptr) override;
+  double wantedHz() const override {
+    return hasTaps_.load(std::memory_order_acquire)
+               ? Demand::EVERY_FRAME
+               : ringHz_.load(std::memory_order_acquire);
+  }
 
-  /** Consumer refcount (broker). At zero the ring write pauses (segment stays
-   *  reconnectable). The 0↔1 edges fire the consumer gate.
+  /** Consumer refcount (broker). Each consumer states the rate it reads the
+   *  ring at (`NO_RING` for none) and leaves with the same rate; a rate no
+   *  consumer holds leaves nothing. The 0↔1 edges fire the consumer gate.
    *  spec: docs/spec/orchestration/core-pipe.md#refcount-gate */
-  uint32_t connect();
-  uint32_t disconnect();
+  uint32_t connect(double hz = Demand::EVERY_FRAME);
+  uint32_t disconnect(double hz = Demand::EVERY_FRAME);
   uint32_t consumers() const { return refcount_.load(std::memory_order_acquire); }
 
   /** Register the consumer-presence gate. Fires `gate(refcount>0)` IMMEDIATELY
@@ -156,20 +177,26 @@ public:
   /** Out-of-loop probe of the native producer meter (orchestrator thread). */
   Meter::Snapshot probe() const;
 
-  /** Total ACTIVE bytes ring-written since advertise — one add per offer, so
-   *  per-edge MB/s is exact even for variable-size fovea frames. Monotonic,
+  /** Total ACTIVE bytes delivered to the ring or a record tap since advertise,
+   *  one add per offer, so per-edge MB/s is exact even for variable-size fovea frames. Monotonic,
    *  relaxed atomic. spec: docs/spec/orchestration/core-pipe.md#epoch */
   uint64_t bytesTotal() const { return bytesTotal_.load(std::memory_order_relaxed); }
 
   bool isClosed() const { return closed_.load(std::memory_order_acquire); }
 
 private:
+  void writeRing(const void *data, const FrameInfo &info,
+                 const ShmRing::FrameMeta &meta, size_t activeBytes);
+
   PipeSpec spec_;
   std::string shmName_;
   std::unique_ptr<ShmRing::Segment> segment_;
   Meter::ThreadMeter meter_; // written only by the producer thread (offer)
 
   std::atomic<uint32_t> refcount_{0};
+  std::multiset<double> rates_; // NAPI thread only, one per consumer
+  std::atomic<double> ringHz_{0}; // the highest of `rates_`
+  Demand::Shed shed_;             // producer thread only
   std::atomic<bool> closed_{false};
   std::atomic<uint64_t> bytesTotal_{0}; // producer-thread writer, relaxed reads
   ConsumerGate gate_; // NAPI-thread only (connect/disconnect/setConsumerGate)
@@ -226,7 +253,8 @@ public:
   void shutdown(napi_env env);
   /** Release one consumer of `id`. Returns the remaining count; 0 and no
    *  effect for an unknown id or an epoch that is no longer live. */
-  uint32_t disconnect(const std::string &id, std::optional<uint32_t> epoch);
+  uint32_t disconnect(const std::string &id, std::optional<uint32_t> epoch,
+                      double hz = Demand::EVERY_FRAME);
   Publisher &publisher(const std::string &id);   // throws if unknown
   FrameSink *sink(const std::string &id);        // nullptr if unknown
   /** Register a pipe's consumer-presence gate — B's `attachCameraPipe`

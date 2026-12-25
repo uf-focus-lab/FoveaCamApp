@@ -24,14 +24,33 @@ tail.
 
 `Stream::dispatch` opens a `Meter::DispatchScope` when `dispatchMeter()` returns
 the thread's own `ThreadMeter`. Inside it, each subscriber charges its cost to
-that producer: tap copies, ring writes, record taps, the wait on a full FIFO and
-the frame's age at the ring write. The scope is flushed once per frame, so a
+that producer: the shared copy (`tap`) and the number of consumers handed it
+(`taps`), ring writes, copies a recorder had to make (`record`), the wait on a full
+FIFO and the frame's age when the pipe took it. The scope is flushed once per frame, so a
 meter still has one writer. A meter shared by several threads must not be
 returned. A brick that renders inside a subscriber's callback has that render in
-its own `busyMs`, not in the dispatch cost.
+its own `busyMs`, not in the dispatch cost. `busyMs` and dispatch never overlap; a
+raw brick renders nothing, so it reports dispatch only.
 
 Both reach JavaScript as `dispatch` and `frameAge` in the probe snapshot
 ([profiler view](./profiler-graph.md#workloads)).
+
+## Demand {#demand}
+
+**A brick produces at the highest rate its consumers can use, and sheds the rest
+before it renders.** Each subscriber states `wantedHz()`; `Stream::demandHz()` is
+their maximum, and a brick passes its own demand to its input. The default is every
+frame, so a recorder, a tracker, a control loop and a JS worker always get every
+frame. Only a view states a rate: its display's. The camera is never throttled or
+triggered for it; frames are shed after capture.
+
+`Demand::Shed` keeps the first frame of each `1/hz` slot of the frames' own clock,
+so two eyes shed the same instants and a second brick at the same rate sheds
+nothing more. A source within 10 % of the rate is not shed at all. A shed frame is
+not a drop.
+
+A brick whose output depends on every input frame (`alternating`, `raster-stack`)
+demands every frame whatever its own consumers want.
 
 ## lost-wakeup {#lost-wakeup}
 

@@ -17,25 +17,28 @@ code).
 
 `ConvertedFrame.mat` IS the ConverterStream's REUSED buffer (a header over it),
 valid ONLY during the synchronous dispatch to subscribers — the existing onView
-view-tap contract ("the Mat is the reused buffer; copy out to retain"). The single
+view-tap contract ("the Mat is the reused buffer; copy out to retain"). The
 pipe subscriber's `offer()` copies it into the ring inline, before the next frame
-overwrites the buffer. Any future BUFFERING consumer of a ConverterStream MUST
-copy. `ConvertedFrame.format` is stamped so in-process taps can carry the frame's
+overwrites the buffer. A consumer that retains the frame calls `shared()`. `ConvertedFrame.format` is stamped so in-process taps can carry the frame's
 typing without consulting the producer. `originX/originY` are the fovea crop origin
 in SOURCE coordinates, FRAME-BOUND to this product (a JS rect echo races); they
 flow through `FrameInfo` into the v4 slot header.
 
 ## owned-frame {#owned-frame}
 
-`OwnedFrame` is the OWNED element type of the
-in-process brick→brick Leaky tap. Unlike `ConvertedFrame` (a header over the
-producer's REUSED buffer), an `OwnedFrame.mat` OWNS its heap buffer — the tap
-publisher deep-copies at publish time, so ownership transfer (shared_ptr) retires
-the reuse-contract hazard: a downstream brick may retain/consume it on its own
-thread at its own pace. Allocated ONLY while ≥1 downstream tap is subscribed (zero
-cost otherwise — no TapPublisher, no copy). `seq` is a monotonic per-tap sequence;
-downstream meters latest-wins drops from the gaps (`seq - lastSeq - 1` frames were
-overwritten unconsumed).
+**A producer copies a frame at most once, whatever the number of in-process
+consumers.** The first consumer that calls `ConvertedFrame::shared()` during the
+dispatch makes the copy; every other one gets the same
+`shared_ptr<const OwnedFrame>`. A frame nobody taps is never copied, and the ring
+write reads the producer's own buffer.
+
+An `OwnedFrame` owns its pixels, so it may outlive the producer's buffer and the
+camera's. `Pixels` (`core/lib/Aravis/Pixels.h`) carries them: it converts to an
+OpenCV input and to nothing writable, so a brick that changes its input must
+`clone()` first or it does not compile.
+
+`seq` counts the frames the producer kept; a consumer meters latest-wins drops
+from the gaps (`seq - lastSeq - 1`).
 
 ## raw-pipe {#raw-pipe}
 
@@ -45,8 +48,8 @@ packed bytes. `Aravis.detachBrick(pipeId)` removes the binding. The brick row
 in `Topology.report()` carries its ingest and offer counts.
 
 **extract-before-release:** the subscriber runs on the camera CAPTURE thread, in
-the Stream base's synchronous fan-out; it extracts `frame->raw` and copies it into
-the ring (`sink->offer`) BEFORE the Frame is released. The synchronous dispatch
+the Stream base's synchronous fan-out; it extracts `frame->raw` and copies it for
+its tappers and the ring BEFORE the Frame is released. The synchronous dispatch
 satisfies the hard "extract before release" invariant (the `Frame::Ptr` is alive
 for the whole push). CONSUMER-GATED: no recorder/capture attached → the
 subscriber does not exist → zero capture-thread cost.

@@ -430,6 +430,8 @@ Napi::Value recorderStats(const Napi::CallbackInfo &info) {
               Napi::Number::New(env, static_cast<double>(c.droppedQueue)));
       row.Set("droppedRing",
               Napi::Number::New(env, static_cast<double>(c.droppedRing)));
+      row.Set("droppedUpstream",
+              Napi::Number::New(env, static_cast<double>(c.droppedUpstream)));
       row.Set("written", Napi::Number::New(env, static_cast<double>(c.written)));
       row.Set("bytes", Napi::Number::New(env, static_cast<double>(c.bytes)));
       out.Set(name, row);

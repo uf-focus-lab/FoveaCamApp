@@ -9,9 +9,9 @@ void RasterBands::join(Strip &a, const Strip &b, int sign) {
   if (sign < 0) a.next.valid = false;
 }
 
-cv::Range RasterBands::locate(const cv::Mat &image, int count,
+cv::Range RasterBands::locate(const Pixels &image, int count,
                               double exposure) const {
-  const int h = image.rows, n = count;
+  const int h = image.rows(), n = count;
   const int core = std::min(h, (2 * h + n - 1) / (n - 1));
   const int span = std::min(h, core + 32);
   // Locate the strongest band using sparse samples of temporal contrast.
@@ -23,7 +23,7 @@ cv::Range RasterBands::locate(const cv::Mat &image, int count,
   for (int y = 0; y < h; ++y) {
     const auto *row = image.ptr<cv::Vec4b>(y);
     const auto *bg = background_.ptr<cv::Vec4b>(y);
-    for (int x = 0; x < image.cols; x += 8) {
+    for (int x = 0; x < image.cols(); x += 8) {
       int contrast = 0;
       for (int c = 0; c < 3; ++c)
         contrast = std::max(
@@ -49,12 +49,12 @@ void RasterBands::evict() {
   strips_.pop_front();
 }
 
-void RasterBands::accumulate(Strip &strip, const cv::Mat &band,
+void RasterBands::accumulate(Strip &strip, const Pixels &band,
                              double exposure) {
-  auto region = total_.rowRange(strip.y, strip.y + band.rows);
+  auto region = total_.rowRange(strip.y, strip.y + band.rows());
   if (!strip.signal.empty())
     cv::subtract(region, strip.signal, region, cv::noArray(), CV_32S);
-  auto bg = background_.rowRange(strip.y, strip.y + band.rows);
+  auto bg = background_.rowRange(strip.y, strip.y + band.rows());
   if (exposure != 1) bg.convertTo(scaled_, CV_8U, exposure);
   cv::subtract(band, exposure == 1 ? bg : scaled_, strip.signal);
   cv::add(region, strip.signal, region, cv::noArray(), CV_32S);
@@ -64,7 +64,7 @@ void RasterBands::accumulate(Strip &strip, const cv::Mat &band,
 // exposures the minimum of three samples is ambient. A short tail may
 // arrive before we know the phase, so discard one low outlier among four.
 // Keep the estimate in full-exposure units to avoid amplifying rounding.
-void RasterBands::learnBackground(const cv::Mat &image, bool uneven,
+void RasterBands::learnBackground(const Pixels &image, bool uneven,
                                   bool last) {
   if (strips_.empty()) return;
   if (uneven) {
@@ -81,7 +81,7 @@ void RasterBands::learnBackground(const cv::Mat &image, bool uneven,
   cv::min(background_, image, background_);
 }
 
-void RasterBands::append(const cv::Mat &image, size_t phase,
+void RasterBands::append(const Pixels &image, size_t phase,
                          const std::vector<double> &widths, bool ambient,
                          cv::Mat &output) {
   const auto count = widths.size();

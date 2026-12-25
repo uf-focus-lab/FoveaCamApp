@@ -57,6 +57,12 @@ SINGLE gate for "idle when no pipe open". `setConsumerGate` fires
 `gate(refcount>0)` IMMEDIATELY on registration (reconciling a consumer that
 connected first), then on each edge. NAPI-thread only.
 
+**A consumer states the ring rate it reads at:** `connect(id, maxHz)`, and
+`disconnect(id, epoch, maxHz)` with the same value. Absent means every frame. 0
+means none: it keeps the producer running for an in-process tap, and the frame is
+not copied to the ring. The ring is written at the highest rate its consumers
+state ([demand](./core-streams.md#demand)).
+
 ## quiesce {#quiesce}
 
 `quiesceConsumers()` is a defense-in-depth teardown backstop, fired by
@@ -72,13 +78,15 @@ registered; NAPI-thread only; idempotent.
 ## record-tap {#record-tap}
 
 `RecordTap` is an in-process tap at the publisher seam (native-recorder). Fired on
-the PRODUCER'S thread for every frame the ring accepts (after validation, ≥1
-consumer connected, pipe open) with the producer's ORIGINAL (possibly strided)
-buffer — exactly the payload the ring records, so a recorder tapping here captures
-byte-for-byte what a ring consumer would read (advert-verbatim, v5 opaque payloads
-included). The callee MUST copy synchronously (the buffer is reused) and MUST
-NEVER block (it runs on the capture/convert/compress thread) — a bounded
-drop-oldest enqueue only. This is a brick→brick handoff (rings are IPC/JS
+the PRODUCER'S thread for every frame the pipe accepts (after validation, ≥1
+consumer connected, pipe open), before and independent of the ring write, with the
+producer's ORIGINAL (possibly strided) buffer — the payload a ring consumer would
+read (advert-verbatim, v5 opaque payloads included). A tap raises the pipe's
+demand to every frame. To retain the pixels the callee calls the `ShareFrame` it is
+handed, which returns the producer's [one shared copy](./core-frame-bricks.md#owned-frame);
+without one it copies synchronously, since the buffer is reused. It MUST NEVER
+block (it runs on the capture/convert/compress thread) — a bounded drop-oldest
+enqueue only. This is a brick→brick handoff (rings are IPC/JS
 boundaries ONLY; the native recorder never reads the ring).
 
 `addRecordTap`/`removeRecordTap` are keyed by an opaque `token`. `offer()` holds
@@ -100,8 +108,8 @@ never binds the reused id. Epochs persist across `drop`.
 `Pipe.disconnect(id, epoch?)` is bound to the epoch it connected: an unknown id or a
 stale epoch returns 0 and changes nothing, so a consumer of a dropped and
 re-advertised pipe cannot release the new epoch's refcount. On the orchestrator side
-`leasePipe(broker, id)` returns `{ handle, release() }` (idempotent, epoch-bound), and
-the per-channel connect ledger is keyed by `pipeId#epoch`.
+`leasePipe(broker, id, maxHz?)` returns `{ handle, release() }` (idempotent, epoch-bound), and
+the per-channel connect ledger is keyed by `pipeId#epoch` and holds each connect's rate.
 
 ## test source {#test-source}
 

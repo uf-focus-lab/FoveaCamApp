@@ -111,7 +111,7 @@ Publisher::Publisher(PipeSpec spec, uint32_t epoch)
 }
 
 void Publisher::offer(const void *data, const FrameInfo &info,
-                      const ShmRing::FrameMeta &meta) {
+                      const ShmRing::FrameMeta &meta, const ShareFrame &share) {
   const int64_t now = Arv::steadyNowMs();
   // The producer thread is the meter's SOLE writer: record the arrival. (Convert
   // cost lives in B's converter meter now — C-21; attributing it here too would
@@ -135,28 +135,42 @@ void Publisher::offer(const void *data, const FrameInfo &info,
     meter_.drop(); // over the max footprint → the pipe must be re-advertised
     return;
   }
-  // Paused (no consumers) or closed → no ring write, but arrivals stay metered.
-  // (Defensive net, Q6: the consumer gate detaches the producer at refcount 0,
-  // so in practice offer() isn't even called then.)
+  // The consumer gate detaches the producer at refcount 0; this is the net.
   if (closed_.load(std::memory_order_acquire) ||
       refcount_.load(std::memory_order_acquire) == 0)
     return;
+  const bool toRing =
+      shed_.keep(meta.deviceTimestamp, ringHz_.load(std::memory_order_acquire));
+  if (toRing) {
+    writeRing(data, info, meta, activeBytes);
+    meter_.emit("shm", now);
+  }
+  const bool toTaps = hasTaps_.load(std::memory_order_acquire);
+  if (toTaps) {
+    std::scoped_lock lock(tapMutex_);
+    for (auto &[token, tap] : taps_)
+      tap(data, info, meta, share);
+  }
+  if (!toRing && !toTaps)
+    return;
+  bytesTotal_.fetch_add(activeBytes, std::memory_order_relaxed);
+  if (const auto age = trustedAgeMs(meta.deviceTimestamp))
+    Meter::DispatchScope::aged(*age);
+}
 
-  // Seqlock-write the ACTIVE frame tight-packed into the head of the max slot,
-  // row-by-row (honor stride), ON the producer's thread. The consumer reads the
-  // active w/h from the slot header and consumes only `activeBytes`.
+// Seqlock-write the ACTIVE frame tight-packed into the head of the max slot, on
+// the producer's thread. The reader consumes only `activeBytes`.
+void Publisher::writeRing(const void *data, const FrameInfo &info,
+                          const ShmRing::FrameMeta &meta, size_t activeBytes) {
+  const bool opaque = info.payloadBytes > 0;
   const Meter::Stopwatch writing;
   const uint32_t slot = segment_->beginSlot();
   auto *dst = static_cast<uint8_t *>(segment_->slotData(slot));
   const auto *src = static_cast<const uint8_t *>(data);
   if (opaque) {
-    // Verbatim contiguous copy of the compressed blob (payload is opaque; row
-    // shape is meaningless). The slot records payloadBytes so the reader copies
-    // exactly this length back out.
     std::memcpy(dst, src, info.payloadBytes);
   } else {
-    const size_t rowBytes =
-        static_cast<size_t>(info.width) * info.channels * elemBytes;
+    const size_t rowBytes = info.height ? activeBytes / info.height : 0;
     const size_t stride = info.stride ? info.stride : rowBytes;
     for (uint32_t y = 0; y < info.height; ++y)
       std::memcpy(dst + static_cast<size_t>(y) * rowBytes,
@@ -164,28 +178,9 @@ void Publisher::offer(const void *data, const FrameInfo &info,
   }
   segment_->publish(slot, meta, info.width, info.height, info.originX,
                     info.originY, opaque ? info.payloadBytes : 0, activeBytes);
-  meter_.emit("shm", now);
-  // C-24 item 3: exact per-edge byte flow (variable-size fovea frames make
-  // rate × nominal-bytes wrong; count what was actually ring-written).
-  bytesTotal_.fetch_add(activeBytes, std::memory_order_relaxed);
-  // Attribute the actual write (memcpy) time to busy — the pipe's own cost.
   const double writeMs = writing.ms();
   meter_.addBusy(writeMs);
   Meter::DispatchScope::copied(Meter::CopyTo::Ring, activeBytes, writeMs);
-  if (const auto age = trustedAgeMs(meta.deviceTimestamp))
-    Meter::DispatchScope::aged(*age);
-  // native-recorder taps: fire AFTER the ring write, on this (producer) thread,
-  // for exactly the frames the ring accepted — so a tap records byte-for-byte
-  // what a ring consumer would have read. Untapped pipes pay one relaxed load.
-  if (hasTaps_.load(std::memory_order_relaxed)) {
-    std::scoped_lock lock(tapMutex_);
-    for (auto &[token, tap] : taps_) {
-      const Meter::Stopwatch recording;
-      tap(data, info, meta);
-      Meter::DispatchScope::copied(Meter::CopyTo::Record, activeBytes,
-                                   recording.ms());
-    }
-  }
 }
 
 void Publisher::addRecordTap(uintptr_t token, RecordTap tap) {
@@ -206,12 +201,16 @@ void Publisher::removeRecordTap(uintptr_t token) {
     hasTaps_.store(false, std::memory_order_release);
 }
 
-uint32_t Publisher::connect() {
+uint32_t Publisher::connect(double hz) {
+  const auto held = rates_.insert(hz);
+  ringHz_.store(*rates_.rbegin(), std::memory_order_release);
   const uint32_t n = refcount_.fetch_add(1, std::memory_order_acq_rel) + 1;
   if (n == 1 && gate_) {
     try {
       gate_(true);
     } catch (...) {
+      rates_.erase(held);
+      ringHz_.store(0, std::memory_order_release);
       refcount_.fetch_sub(1, std::memory_order_acq_rel);
       throw;
     }
@@ -219,10 +218,12 @@ uint32_t Publisher::connect() {
   return n;
 }
 
-uint32_t Publisher::disconnect() {
-  uint32_t cur = refcount_.load(std::memory_order_acquire);
-  if (cur == 0)
-    return 0;
+uint32_t Publisher::disconnect(double hz) {
+  const auto held = rates_.find(hz);
+  if (held == rates_.end())
+    return consumers();
+  rates_.erase(held);
+  ringHz_.store(rates_.empty() ? 0 : *rates_.rbegin(), std::memory_order_release);
   const uint32_t next = refcount_.fetch_sub(1, std::memory_order_acq_rel) - 1;
   if (next == 0 && gate_)
     gate_(false); // →0 edge: park the converter
@@ -347,7 +348,7 @@ std::vector<PipeHub::ListEntry> PipeHub::list() {
 }
 
 uint32_t PipeHub::disconnect(const std::string &id,
-                             std::optional<uint32_t> epoch) {
+                             std::optional<uint32_t> epoch, double hz) {
   Publisher *pub = nullptr;
   {
     std::lock_guard<std::mutex> lock(m_);
@@ -359,7 +360,7 @@ uint32_t PipeHub::disconnect(const std::string &id,
       return 0;
   }
   // The consumer gate fires outside the hub lock; hub mutation is NAPI-thread.
-  return pub->disconnect();
+  return pub->disconnect(hz);
 }
 
 Publisher &PipeHub::publisher(const std::string &id) {
@@ -513,12 +514,22 @@ Value advertise(const CallbackInfo &info) {
   }
 }
 
+// The rate argument of connect/disconnect: absent = every frame, 0 = no ring.
+double rateArgument(const Value &value) {
+  if (value.IsUndefined())
+    return Demand::EVERY_FRAME;
+  const double hz = value.IsNumber() ? value.As<Number>().DoubleValue() : -1;
+  if (!(hz >= 0))
+    throw std::invalid_argument("maxHz must be a number of at least 0");
+  return hz;
+}
+
 Value connect(const CallbackInfo &info) {
   auto env = info.Env();
   try {
     const auto id = info[0].As<String>().Utf8Value();
     auto &pub = PipeHub::instance().publisher(id);
-    pub.connect();
+    pub.connect(rateArgument(info[1]));
     auto handle = Object::New(env);
     handle.Set("pipeId", String::New(env, id));
     handle.Set("shmName", String::New(env, pub.shmName()));
@@ -543,7 +554,7 @@ Value disconnect(const CallbackInfo &info) {
     std::optional<uint32_t> epoch;
     if (info[1].IsNumber())
       epoch = info[1].As<Number>().Uint32Value();
-    return Number::New(env, PipeHub::instance().disconnect(id, epoch));
+    return Number::New(env, PipeHub::instance().disconnect(id, epoch, rateArgument(info[2])));
   } catch (const std::exception &e) {
     Error::New(env, e.what()).ThrowAsJavaScriptException();
     return env.Undefined();

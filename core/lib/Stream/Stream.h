@@ -7,6 +7,7 @@
 
 #include "Threading/Guard.h"
 #include "utils/error.h"
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include <thread>
 #include <vector>
 
+#include <Demand.h>
 #include <ThreadMeter.h>
 #include <pointer.h>
 #include <type_name.h>
@@ -177,6 +179,16 @@ protected:
     if (std::this_thread::get_id() != producer_id_)
       dispatched_.wait(lock, [&] { return dispatching_ != subscriber; });
   };
+
+  /** The highest rate any subscriber wants, 0 with none. Asked per frame on the
+   *  producer thread; a chained brick answers with its own subscribers' rate. */
+  double demandHz() {
+    std::scoped_lock lock(mutex);
+    double hz = 0;
+    for (const auto &[sub, generation] : subscribers)
+      hz = std::max(hz, sub->wantedHz());
+    return hz;
+  }
 
   // Called by Stream thread
   virtual void start() = 0;
@@ -379,6 +391,10 @@ protected:
   virtual void onClose(const TracedError::Ptr &) noexcept {}
 
 public:
+  /** The rate this consumer can use. Called under the stream's mutex: it may
+   *  ask a stream downstream, never one upstream. */
+  virtual double wantedHz() const { return Demand::EVERY_FRAME; }
+
   // Result of the original subscription request. A consumer can check it
   // before it starts draining a FIFO whose push may hold the state guard.
   bool wasAccepted() const { return accepted_; }

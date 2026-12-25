@@ -52,14 +52,14 @@ private:
   int polarity_ = -1;
 };
 
-inline void alternatingDifference(const cv::Mat &current,
-                                  const cv::Mat &previous, int direction,
+inline void alternatingDifference(const Pixels &current,
+                                  const Pixels &previous, int direction,
                                   cv::Mat &output) {
   // Do the weighted subtraction in one vectorized pass, before saturation.
   // Restore opacity from the current frame after processing RGB.
   cv::addWeighted(current, direction, previous, -direction, 128, output);
   const int alpha[] = {3, 3};
-  cv::mixChannels(&current, 1, &output, 1, alpha, 1);
+  cv::mixChannels(current, output, alpha, 1);
 }
 
 class AlternatingStream : public FrameBrick<NoParams> {
@@ -77,9 +77,10 @@ public:
   }
 
 protected:
+  double inputHz() override { return Demand::EVERY_FRAME; }
   void stop() override {
     FrameBrick::stop();
-    previous_.release();
+    previous_ = {};
     phase_.advance(0, 0);
   }
 
@@ -94,7 +95,7 @@ protected:
     } else {
       alternatingDifference(in.mat, previous_, direction, buf_);
     }
-    previous_ = in.mat; // tap copy is owned and can outlive this render
+    previous_ = in.mat;
     originX_ = in.originX;
     originY_ = in.originY;
     out.mat = buf_;
@@ -114,7 +115,7 @@ private:
   static constexpr int64_t MATCH_NS = 2'000'000, WAIT_NS = 40'000'000;
   AlternatingPhase phase_;
   const Motion::ExposureInbox::Ptr exposures_;
-  cv::Mat previous_;
+  Pixels previous_;
   uint32_t originX_ = 0;
   uint32_t originY_ = 0;
 };

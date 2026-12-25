@@ -34,12 +34,14 @@ declare module "core/Pipe" {
    *  segment. Returns the epoch. */
   export function advertise(spec: PipeSpec): number;
   /** One-time consumer handshake: ensures the publisher, refcount++, returns
-   *  the handle. */
-  export function connect(id: string): PipeHandle;
-  /** Release a consumer (refcount--); returns the new consumer count. At zero
-   *  the publisher pauses production but the pipe stays advertised. An unknown
-   *  id, or an `epoch` that is no longer live, is a no-op returning 0. */
-  export function disconnect(id: string, epoch?: number): number;
+   *  the handle. `maxHz` is the rate the consumer reads the ring at: every
+   *  frame when absent, none when 0 (the producer runs for its taps alone). */
+  export function connect(id: string, maxHz?: number): PipeHandle;
+  /** Release a consumer (refcount--) by the `maxHz` it connected with; returns
+   *  the new consumer count. At zero the publisher pauses production but the
+   *  pipe stays advertised. An unknown id, an `epoch` that is no longer live,
+   *  or a rate no consumer holds, is a no-op. */
+  export function disconnect(id: string, epoch?: number, maxHz?: number): number;
   /** Current consumer refcount. */
   export function consumers(id: string): number;
   /** Producer-side close: `state=CLOSED` after the final frame, stop the
@@ -60,31 +62,32 @@ declare module "core/Pipe" {
     inputs: Record<string, { count: number; ratePerSec: number; maxIntervalMs: number }>;
     outputs: Record<string, { count: number; ratePerSec: number; maxIntervalMs: number }>;
     drops: { total: number; ratePerSec: number; byReason: Record<string, number> };
-    /** FIFO-input queue metering. Present
-     *  ONLY on a FIFO-fed brick's meter (e.g. the undistort brick); absent on
-     *  latest-wins/Leaky-fed producers. `highWater` = windowed (10s) max sampled
-     *  depth, `depth` = last sample, `capacity` = the FIFO bound. */
+    /** Input queue metering. Present ONLY on a queue-fed brick's meter
+     *  (undistort, compress); absent on latest-wins producers. `highWater` = windowed (10s) max sampled
+     *  depth, `depth` = last sample, `capacity` = its bound. */
     queue?: { depth: number; highWater: number; capacity: number };
     /** Cost of handing frames to subscribers on the producer thread, apart from
-     *  the render time in `busyMs` (a raw or raw12p brick has no render, so its
-     *  `busyMs` holds this cost). Absent until the first dispatch. */
+     *  the render time in `busyMs` (0 for a raw or raw12p brick). Absent until
+     *  the first dispatch. */
     dispatch?: DispatchStat;
-    /** Host time minus the frame's device timestamp at the ring write. Absent
-     *  without a ring write or a timestamp in the host clock domain. */
+    /** Host time minus the frame's device timestamp when the pipe accepts it.
+     *  Absent without a consumer or a timestamp in the host clock domain. */
     frameAge?: { count: number; lastMs: number; meanMs: number; maxMs: number };
   }
   export interface CopyStat { count: number; bytes: number; ms: number }
   /** Cumulative since the producer was attached. */
   export interface DispatchStat {
     frames: number;
+    /** In-process consumers handed a frame. */
+    taps: number;
     totalMs: number;
     /** Blocked on a full FIFO tap. */
     waitMs: number;
-    /** Deep copies into in-process taps. */
+    /** The owned copy a frame's in-process consumers share: at most one each. */
     tap: CopyStat;
     /** Writes into the shared-memory ring. */
     ring: CopyStat;
-    /** Time in a recording's tap on this thread; it copies the frame once. */
+    /** Copies a recording makes of a frame its producer does not share. */
     record: CopyStat;
   }
   /** Out-of-loop probe of a pipe's native producer meter. Read at ~1 Hz;

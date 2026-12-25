@@ -26,7 +26,9 @@
 // OLDEST queued frame of that stream (drop-oldest, newest data wins):
 //   - writer mid-encode (busy)   → droppedQueue (encode/write can't keep up);
 //   - writer between items       → droppedRing  (burst outran the drain).
-// `written + dropped == ingested`; `droppedQueue + droppedRing == dropped` —
+// A producer's own losses (`FrameInfo::droppedBefore`) count as ingested and
+// dropped, as droppedUpstream.
+// `written + dropped == ingested`; the three causes add up to `dropped` —
 // the exact invariants recorder-node.ts's foldStreamStats + the RecordButton
 // hover attribution pin.
 //
@@ -109,6 +111,7 @@ struct StreamCounters {
   uint64_t dropped = 0;
   uint64_t droppedQueue = 0;
   uint64_t droppedRing = 0;
+  uint64_t droppedUpstream = 0; // lost before the tap, by a producer that says so
   uint64_t written = 0;
   uint64_t bytes = 0;
 };
@@ -205,7 +208,9 @@ private:
   struct Item {
     ItemKind kind;
     Stream *stream = nullptr;       // Frame
-    std::vector<uint8_t> payload;   // Frame: tight-packed bytes (pooled)
+    std::shared_ptr<const uint8_t> shared; // Frame: the producer's own copy, or
+    std::vector<uint8_t> payload;   // tight-packed bytes of ours (pooled)
+    size_t bytes = 0;               // Frame: size of either
     std::string text;               // Telemetry/Data payload; Data(Channel) name
     uint32_t seq = 0;               // Telemetry: owning frame seq; Data: doc seq
     int64_t logTimeNs = 0;
@@ -227,6 +232,7 @@ private:
     std::atomic<uint64_t> dropped{0};
     std::atomic<uint64_t> droppedQueue{0};
     std::atomic<uint64_t> droppedRing{0};
+    std::atomic<uint64_t> droppedUpstream{0};
     std::atomic<uint64_t> written{0};
     std::atomic<uint64_t> bytes{0};
     std::vector<std::vector<uint8_t>> pool; // recycled slot buffers (queue mutex)
@@ -234,7 +240,8 @@ private:
 
   // Producer-thread tap body (bounded drop-oldest enqueue; never blocks).
   void ingest(Stream &s, const void *data, const Pipe::FrameInfo &info,
-              const ShmRing::FrameMeta &meta);
+              const ShmRing::FrameMeta &meta, const Pipe::ShareFrame &share);
+  void recycle(Stream &s, std::vector<uint8_t> &&buffer); // under `m_`
   void detachTap(Stream &s);
   void detachAllTaps();
   void writerMain();

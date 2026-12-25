@@ -51,7 +51,8 @@ public:
   ChainInput(Source source, ChannelKind kind)
       : source_(std::move(source)), kind_(kind) {}
 
-  void open() {
+  void open(std::function<double()> wanted) {
+    lastSeq_ = 0;
     auto ch = kind_.make();
     {
       auto ref = tap_.ref();
@@ -60,7 +61,7 @@ public:
         ch->close();
     }
     try {
-      pub_ = subscribeTo<TapPublisher>(source_.get(), ch);
+      pub_ = subscribeTo<TapPublisher>(source_.get(), ch, std::move(wanted));
       if (!pub_->wasAccepted())
         throw std::runtime_error("chain source stream already terminated");
     } catch (...) {
@@ -114,7 +115,7 @@ public:
     return gap;
   }
 
-  bool fifo() const { return kind_.type == ChannelKind::Fifo; }
+  bool metered() const { return kind_.type != ChannelKind::Leaky; }
   uint32_t highWater() const { return highWater_; }
   uint32_t capacity() const { return static_cast<uint32_t>(kind_.capacity); }
 
@@ -149,7 +150,9 @@ protected:
       : input_(std::move(source), kind) {}
 
   void interrupt() { input_.interrupt(); }
-  void start() override { input_.open(); }
+  void start() override {
+    input_.open([this] { return inputHz(); });
+  }
   void stop() override { input_.close(); }
 
   Out iterate() override {
@@ -157,6 +160,8 @@ protected:
     return in ? process(in) : nullptr;
   }
 
+  /** The rate this stream wants from its source; any thread. */
+  virtual double inputHz() { return Demand::EVERY_FRAME; }
   virtual Out process(const OwnedFrame::Ptr &input) = 0;
 
   ChainInput input_;
@@ -169,7 +174,7 @@ struct NoParams {};
 // What a brick produces from one input frame. Starts as the input's metadata;
 // `mat` must stay valid until the next render (the ConvertedFrame contract).
 struct BrickOutput {
-  cv::Mat mat;
+  Pixels mat;
   PixelFormat format;
   uint32_t originX = 0;
   uint32_t originY = 0;
@@ -220,6 +225,7 @@ public:
     cf->systemTimestamp = lead.systemTimestamp;
     cf->exposureUs = lead.exposureUs;
     cf->convertMs = processMs;
+    cf->seq = ++seq_;
     cf->originX = out.originX;
     cf->originY = out.originY;
     meter_.emit(output_, steadyNowMs());
@@ -231,6 +237,7 @@ private:
   P params_; // brick thread only
   const std::string output_;
   Meter::ThreadMeter meter_; // single writer: the brick thread
+  uint64_t seq_ = 0;         // brick thread only
 };
 
 // A single-input brick: implements render() against the current params.
@@ -249,6 +256,9 @@ protected:
   virtual bool render(const P &params, const OwnedFrame &in,
                       BrickOutput &out) = 0;
   virtual void paramsChanged() {}
+  /** A brick whose output depends on more than one input frame overrides this
+   *  with EVERY_FRAME. */
+  double inputHz() override { return demandHz(); }
   Meter::ThreadMeter *dispatchMeter() override { return &core_.meter(); }
 
   void stop() override {
@@ -262,8 +272,10 @@ protected:
       meter.drop(gap);
     const int64_t t = steadyNowMs();
     meter.ingest("frame", t);
-    if (input_.fifo())
+    if (input_.metered())
       meter.queueDepth(input_.highWater(), input_.capacity(), t);
+    if (!shed_.keep(in->deviceTimestamp, inputHz()))
+      return nullptr;
     if (core_.takeParams())
       paramsChanged();
     return core_.run(*in, [&](BrickOutput &out) {
@@ -275,6 +287,7 @@ protected:
 
 private:
   BrickCore<P> core_;
+  Demand::Shed shed_; // brick thread only
 };
 
 // A two-input brick: each LEFT frame pairs with the newest RIGHT frame.
@@ -306,9 +319,10 @@ protected:
   }
 
   void start() override {
-    left_.open();
+    const auto wanted = [this] { return demandHz(); };
+    left_.open(wanted);
     try {
-      right_.open();
+      right_.open(wanted);
     } catch (...) {
       left_.close();
       throw;
@@ -341,6 +355,8 @@ protected:
       rightSeen_ = lastRight_->seq;
       meter.ingest("right", t);
     }
+    if (!shed_.keep(left->deviceTimestamp, demandHz()))
+      return nullptr;
     if (core_.takeParams())
       paramsChanged();
     const auto right = lastRight_;
@@ -356,6 +372,7 @@ private:
   BrickCore<P> core_;
   OwnedFrame::Ptr lastRight_; // brick thread only
   uint64_t rightSeen_ = 0;    // brick thread only
+  Demand::Shed shed_;         // brick thread only
 };
 
 } // namespace Arv

@@ -84,10 +84,14 @@ declare module "core" {
         /** `hostClock` stamps each ticked frame with host time instead of a tick count. */
         function createSource(id: string, image?: import("core/Vision").Mat, fps?: number, hostClock?: boolean, exposureUs?: number): boolean;
         function releaseSource(id: string): boolean;
+        /** A raw brick on `pipeId` that offers the same Mono8 or Mono16 image `fps` times a second. */
+        function attachRaw(pipeId: string, image: import("core/Vision").Mat, fps: number): void;
         /** The metric block of a source standing in for its brick, or null. */
         function sourceStats(id: string): import("core/Pipe").ProbeSnapshot | null;
         /** The name of every live thread of this process, "" for an unnamed one. */
         function threadNames(): string[];
+        /** The thread name of node `id` where names hold `limit` characters. */
+        function shortThreadName(id: string, limit: number): string;
         function pushFrame(id: string, frame: {
             deviceTimestamp: bigint;
             exposureUs?: number;
@@ -122,12 +126,14 @@ declare module "core" {
 
     export namespace Recorder {
         /** Cumulative per-stream counters (recorder-node StreamCounters shape:
-         *  written + dropped == ingested; droppedQueue + droppedRing == dropped). */
+         *  written + dropped == ingested; the three causes add up to dropped). */
         interface StreamCounters {
             ingested: number;
             dropped: number;
             droppedQueue: number;
             droppedRing: number;
+            /** Lost before the tap by a producer that reports it (compress). */
+            droppedUpstream: number;
             written: number;
             bytes: number;
         }

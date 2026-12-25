@@ -8,11 +8,14 @@
 // Testing.createSource(id, image, fps, hostClock?)  the same RGBA8/Mono8 image
 //                                          every tick, stamped with tick counts
 //                                          or with host time
+// Testing.attachRaw(pipeId, image, fps)    a raw brick that offers the same Mono8 or
+//                                          Mono16 image from its own thread
 // Testing.pushFrame(id, { deviceTimestamp, width?, height?, buffer?,
 //                         texture?, shift?, originX?, originY? })
 // Testing.releaseSource(id)
 // Testing.sourceStats(id)                  the source's metric block
 // Testing.threadNames()                    the name of every live thread
+// Testing.shortThreadName(id, limit)       a node id as a thread name
 // Testing.feedFrame(pipeId, sourceFormat, fill)  convert + offer one frame
 
 #include <chrono>
@@ -22,6 +25,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #ifdef __APPLE__
@@ -37,6 +41,7 @@
 #include <Vision.h>
 
 #include "ClockCalibration.h"
+#include "RawPipe.h"
 #include "TestSource.h"
 
 using namespace Napi;
@@ -74,7 +79,9 @@ protected:
   ConvertedFrame::Ptr iterate() override {
     if (image_.empty()) {
       try {
-        return fifo_.read();
+        auto pushed = fifo_.read();
+        pushed->seq = ++seq_;
+        return pushed;
       } catch (Threading::EOS &) {
         throw StopIteration();
       }
@@ -85,8 +92,11 @@ protected:
         throw StopIteration();
     }
     next_ += period_;
+    if (hostClock_ && !shed_.keep(static_cast<uint64_t>(steadyNowNs()), demandHz()))
+      return nullptr;
     auto cf = ConvertedFrame::create();
     cf->mat = image_;
+    cf->seq = ++seq_;
     cf->format = format_;
     cf->systemTimestamp = static_cast<uint64_t>(steadyNowNs());
     cf->deviceTimestamp = hostClock_ ? cf->systemTimestamp : ++ticks_;
@@ -104,10 +114,62 @@ private:
   const std::chrono::steady_clock::duration period_{};
   std::chrono::steady_clock::time_point next_{};
   uint64_t ticks_ = 0;
+  uint64_t seq_ = 0;
+  Demand::Shed shed_;
   std::mutex mutex_;
   std::condition_variable wake_;
   bool stopping_ = false;
   Threading::FIFO<ConvertedFrame::Ptr> fifo_;
+};
+
+class RepeatingRawBrick : public RawFrameBrick {
+public:
+  RepeatingRawBrick(const Pipe::PipeSpec &spec, cv::Mat image, double fps)
+      : RawFrameBrick(spec.id, "raw", {"test"}, spec),
+        sink_(*Pipe::PipeHub::instance().sink(spec.id)), image_(std::move(image)), fps_(fps),
+        meter_(spec.id, {"frame"}, {"shm"}, steadyNowMs()) {}
+  ~RepeatingRawBrick() override { gate(false); }
+
+  void gate(bool active) override {
+    if (active == thread_.joinable())
+      return;
+    running_ = active;
+    if (active)
+      thread_ = std::thread([this] { run(); });
+    else
+      thread_.join();
+  }
+  Meter::Snapshot probe() const override { return meter_.probe(steadyNowMs()); }
+
+private:
+  void run() {
+    set_thread_name(id.c_str());
+    const auto period = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+        std::chrono::duration<double>(1.0 / fps_));
+    auto next = std::chrono::steady_clock::now();
+    Pipe::FrameInfo info;
+    info.width = static_cast<uint32_t>(image_.cols());
+    info.height = static_cast<uint32_t>(image_.rows());
+    info.channels = 1;
+    info.stride = static_cast<uint32_t>(image_.step());
+    info.bytesPerElement = static_cast<uint32_t>(image_.elemSize1());
+    info.bytes = image_.bytes();
+    while (running_) {
+      meter_.ingest("frame", steadyNowMs());
+      ShmRing::FrameMeta meta;
+      meta.deviceTimestamp = meta.systemTimestamp = static_cast<uint64_t>(steadyNowNs());
+      offerRaw(image_, ++seq_, info, meta, sink_, fanout(), &meter_);
+      std::this_thread::sleep_until(next += period);
+    }
+  }
+
+  Pipe::FrameSink &sink_;
+  const Pixels image_;
+  const double fps_;
+  Meter::ThreadMeter meter_;
+  uint64_t seq_ = 0;
+  std::atomic<bool> running_{false};
+  std::thread thread_;
 };
 
 std::mutex g_mutex;
@@ -168,6 +230,20 @@ FN(createSource) {
   JS_EXCEPT(env.Undefined())
 }
 
+FN(attachRaw) {
+  auto env = info.Env();
+  try {
+    const auto &spec = Pipe::PipeHub::instance().publisher(info[0].As<String>().Utf8Value()).spec();
+    cv::Mat image = convert<cv::MatView>(info[1]).clone();
+    JS_ASSERT(image.type() == CV_8UC1 || image.type() == CV_16UC1, TypeError,
+              "attachRaw: image must be Mono8 or Mono16", env.Undefined());
+    Bricks::add(env, std::make_shared<RepeatingRawBrick>(spec, std::move(image),
+                                                         info[2].As<Number>().DoubleValue()));
+    return env.Undefined();
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
 FN(pushFrame) {
   auto env = info.Env();
   try {
@@ -178,23 +254,24 @@ FN(pushFrame) {
     const int w = static_cast<int>(std::max(1u, optionalU32(o, "width", 8)));
     const int h = static_cast<int>(std::max(1u, optionalU32(o, "height", 8)));
     auto cf = ConvertedFrame::create();
-    cf->mat = cv::Mat(h, w, CV_8UC4, cv::Scalar(0));
+    cv::Mat image(h, w, CV_8UC4, cv::Scalar(0));
     if (o.Has("buffer") && o.Get("buffer").IsTypedArray()) {
       auto ta = o.Get("buffer").As<TypedArray>();
-      const size_t need = cf->mat.total() * 4;
+      const size_t need = image.total() * 4;
       JS_ASSERT(ta.TypedArrayType() == napi_uint8_array &&
                     ta.ByteLength() == need,
                 TypeError, "pushFrame: buffer must be a Uint8Array of w*h*4",
                 env.Undefined());
-      std::memcpy(cf->mat.data,
+      std::memcpy(image.data,
                   static_cast<const uint8_t *>(ta.ArrayBuffer().Data()) +
                       ta.ByteOffset(),
                   need);
     }
     if (o.Has("texture") && o.Get("texture").ToBoolean().Value())
-      drawTexture(cf->mat, o.Has("shift") && o.Get("shift").IsNumber()
+      drawTexture(image, o.Has("shift") && o.Get("shift").IsNumber()
                                ? o.Get("shift").As<Number>().Int32Value()
                                : 0);
+    cf->mat = image;
     cf->format = RGBA8;
     cf->deviceTimestamp = convert<uint64_t>(o.Get("deviceTimestamp"));
     cf->systemTimestamp = cf->deviceTimestamp;
@@ -266,6 +343,11 @@ FN(threadNamesJs) {
   return out;
 }
 
+FN(shortThreadName) {
+  return String::New(info.Env(), short_thread_name(info[0].As<String>().Utf8Value(),
+                                                   info[1].As<Number>().Uint32Value()));
+}
+
 FN(feedFrame) {
   auto env = info.Env();
   try {
@@ -317,10 +399,12 @@ void shutdown(napi_env env) {
 void exportTo(Env env, Napi::Object &exports) {
   auto t = Napi::Object::New(env);
   t.Set("createSource", Function::New<createSource>(env, "createSource"));
+  t.Set("attachRaw", Function::New<attachRaw>(env, "attachRaw"));
   t.Set("pushFrame", Function::New<pushFrame>(env, "pushFrame"));
   t.Set("releaseSource", Function::New<releaseSource>(env, "releaseSource"));
   t.Set("sourceStats", Function::New<sourceStats>(env, "sourceStats"));
   t.Set("threadNames", Function::New<threadNamesJs>(env, "threadNames"));
+  t.Set("shortThreadName", Function::New<shortThreadName>(env, "shortThreadName"));
   t.Set("feedFrame", Function::New<feedFrame>(env, "feedFrame"));
   exports.Set("Testing", t);
 }

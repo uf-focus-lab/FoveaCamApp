@@ -59,12 +59,13 @@ struct CopyStat {
  *  render time in `busyMs`. `waitMs` is time blocked on a full FIFO tap. */
 struct DispatchStat {
   uint64_t frames = 0;
+  uint64_t taps = 0; // in-process consumers handed a frame
   double totalMs = 0;
   double waitMs = 0;
   CopyStat copies[COPY_KINDS];
 };
 
-/** Host time minus the frame's device timestamp, taken at the ring write. */
+/** Host time minus the frame's device timestamp, taken when a pipe accepts it. */
 struct AgeStat {
   uint64_t count = 0;
   double lastMs = 0;
@@ -190,6 +191,7 @@ public:
   DispatchScope &operator=(const DispatchScope &) = delete;
 
   static void copied(CopyTo to, size_t bytes, double ms);
+  static void handed();
   static void waited(double ms);
   static void aged(double ms);
 

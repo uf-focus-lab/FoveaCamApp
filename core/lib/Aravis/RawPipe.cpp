@@ -18,8 +18,8 @@ using namespace Napi;
 
 namespace Arv {
 
-// Publish one owned copy into the latest-wins taps. The camera thread only
-// copies for in-process consumers and never waits for the compressor.
+// Hands the frame's one owned copy to the in-process consumers. The camera
+// thread never waits for them.
 class RawFrameFanout {
 public:
   void add(const TapChannel::Ptr &ch) {
@@ -44,20 +44,11 @@ public:
 
   bool active() const { return count_.load(std::memory_order_acquire) != 0; }
 
-  void publish(const cv::Mat &mat, const ShmRing::FrameMeta &meta) {
-    auto frame = OwnedFrame::create();
-    const Meter::Stopwatch copying;
-    frame->mat = mat.clone();
-    Meter::DispatchScope::copied(Meter::CopyTo::Tap, mat.total() * mat.elemSize(),
-                                 copying.ms());
-    frame->deviceTimestamp = meta.deviceTimestamp;
-    frame->systemTimestamp = meta.systemTimestamp;
-    frame->seq = ++sequence_;
-
+  void publish(const ConvertedFrame &frame) {
     std::scoped_lock lock(mutex_);
     std::erase_if(channels_, [&](const auto &ch) {
       try {
-        ch->write(frame);
+        ch->write(frame.shared());
         return false;
       } catch (const Threading::EOS &) {
         return true;
@@ -70,8 +61,25 @@ private:
   std::mutex mutex_;
   std::vector<TapChannel::Ptr> channels_;
   std::atomic<size_t> count_{0};
-  uint64_t sequence_ = 0; // camera thread only
 };
+
+void offerRaw(const Pixels &mat, uint64_t seq, const Pipe::FrameInfo &info,
+              const ShmRing::FrameMeta &meta, Pipe::FrameSink &sink,
+              RawFrameFanout &fanout, Meter::ThreadMeter *meter) {
+  ConvertedFrame frame;
+  frame.mat = mat;
+  frame.deviceTimestamp = meta.deviceTimestamp;
+  frame.systemTimestamp = meta.systemTimestamp;
+  frame.seq = seq;
+  {
+    Meter::DispatchScope scope(meter);
+    sink.offer(mat.data(), info, meta, [&] { return frame.sharedBytes(); });
+    if (fanout.active())
+      fanout.publish(frame);
+  }
+  if (meter)
+    meter->emit("shm", steadyNowMs());
+}
 
 RawFrameBrick::RawFrameBrick(std::string id, std::string kind, Brick::Input input,
                              const Pipe::PipeSpec &spec)
@@ -124,8 +132,6 @@ protected:
     }
     if (meter_)
       meter_->ingest("frame", t);
-    if (meter_)
-      meter_->begin(t);
     Pipe::FrameInfo info;
     info.width = w;
     info.height = h;
@@ -143,17 +149,7 @@ protected:
     // timestamps between nodes are always trusted — never restamped here).
     meta.deviceTimestamp = frame->device_timestamp;
     meta.systemTimestamp = frame->system_timestamp;
-    {
-      Meter::DispatchScope scope(meter_);
-      sink_->offer(m.data, info, meta); // synchronous copy into the ring
-      if (fanout_.active())
-        fanout_.publish(m, meta);
-    }
-    if (meter_) {
-      const int64_t done = steadyNowMs(); // one clock read, not two
-      meter_->end(done);
-      meter_->emit("shm", done);
-    }
+    offerRaw(m, ++seq_, info, meta, *sink_, fanout_, meter_);
   }
 
 private:
@@ -162,6 +158,7 @@ private:
   const size_t maxBytes_;
   Meter::ThreadMeter *const meter_; // owned by the brick; single writer here
   RawFrameFanout &fanout_;
+  uint64_t seq_ = 0; // capture thread only
 };
 
 class RawBrick : public RawFrameBrick {
@@ -281,10 +278,8 @@ public:
         meter_->drop();
       return;
     }
-    if (meter_) {
+    if (meter_)
       meter_->ingest("frame", t);
-      meter_->begin(t);
-    }
     Pipe::FrameInfo info;
     info.width = rowBytes;
     info.height = rows;
@@ -301,20 +296,10 @@ public:
     meta.deviceTimestamp = static_cast<uint64_t>(
         static_cast<int64_t>(arv_buffer_get_timestamp(buffer)) + clockOffsetNs);
     meta.systemTimestamp = arv_buffer_get_system_timestamp(buffer);
-    {
-      Meter::DispatchScope scope(meter_);
-      sink_->offer(data, info, meta); // synchronous copy into the ring, pre-requeue
-      if (fanout_.active()) {
-        cv::Mat packed(static_cast<int>(rows), static_cast<int>(rowBytes),
-                       CV_8UC1, const_cast<void *>(data));
-        fanout_.publish(packed, meta);
-      }
-    }
-    if (meter_) {
-      const int64_t done = steadyNowMs(); // one clock read, not two
-      meter_->end(done);
-      meter_->emit("shm", done);
-    }
+    // The frame copies what it keeps before the buffer is requeued.
+    offerRaw(cv::Mat(static_cast<int>(rows), static_cast<int>(rowBytes), CV_8UC1,
+                     const_cast<void *>(data)),
+             ++seq_, info, meta, *sink_, fanout_, meter_);
   }
 
 private:
@@ -324,6 +309,7 @@ private:
   const size_t maxBytes_;
   Meter::ThreadMeter *const meter_; // owned by the binding; single writer here
   RawFrameFanout &fanout_;
+  uint64_t seq_ = 0; // capture thread only
   Subscription<StreamKeepAlive> keepAlive_; // holds the capture loop open
 };
 

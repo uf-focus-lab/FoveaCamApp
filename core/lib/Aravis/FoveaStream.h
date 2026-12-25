@@ -30,7 +30,7 @@ protected:
               BrickOutput &out) override {
     cv::Rect r(std::max(rect.x, 0), std::max(rect.y, 0),
                std::min(rect.width, maxW_), std::min(rect.height, maxH_));
-    r &= cv::Rect(0, 0, in.mat.cols, in.mat.rows);
+    r &= cv::Rect(0, 0, in.mat.cols(), in.mat.rows());
     if (r.empty())
       return false;
     in.mat(r).copyTo(buf_);

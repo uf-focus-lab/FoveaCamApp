@@ -79,6 +79,7 @@ Napi::Value meterSnapshotToJs(Napi::Env env, const Meter::Snapshot &s) {
     };
     auto d = Napi::Object::New(env);
     d.Set("frames", Napi::Number::New(env, static_cast<double>(s.dispatch.frames)));
+    d.Set("taps", Napi::Number::New(env, static_cast<double>(s.dispatch.taps)));
     d.Set("totalMs", Napi::Number::New(env, s.dispatch.totalMs));
     d.Set("waitMs", Napi::Number::New(env, s.dispatch.waitMs));
     d.Set("tap", copies(Meter::CopyTo::Tap));
