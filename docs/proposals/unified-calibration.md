@@ -1,6 +1,9 @@
 # Unified calibration (proposal)
 
-Status: PROPOSED 2026-12-24. Nothing here is built.
+Status: PROPOSED 2026-12-24. Built and tested on synthetic data only: the pattern
+(`app/lib/target-pattern.ts`), the reference detector (`scripts/target-detect.py`) and the
+reference solver with its adapter to today's records (`scripts/rig-solve.py`). Nothing has seen
+the rig. Numbers marked **[syn]** come from those tools.
 
 One app, one capture and one solve replace Calibrate Intrinsic, Calibrate Extrinsic and
 Calibrate Distortion. Calibrate Drift becomes the same solve with almost everything frozen.
@@ -132,7 +135,7 @@ A bow of 0.5 mm that is not fitted costs 0.77 mrad of wide direction at 3 m and 
 the display turned 30°; fitted, it costs nothing measurable **[sim]**. So w is always solved.
 
 A physical board uses the same equations: dots are marker corners, w has a 1 mm prior, and each
-separately mounted board gets its own pose.
+separately mounted board gets its own pose. In the solver a board is a placement of its own.
 
 ## 2.3 Platform (optional)
 
@@ -145,9 +148,16 @@ S(e, q, θ) X = q + R(e, θ)(X − q)          rotation about the line through q
 θ_i = commanded_i + m(motor phase) + ε_i   ε_i: robust prior 0.3 mrad
 ```
 
+Every pose also has a small roll (prior 0.05 mrad) and play (0.05 mm per axis), so a pose is six
+numbers with or without a platform; without one the axes are frozen and the six are free.
+
 Eight numbers for two lines: three are the rig's attitude on the platform, three its lever arm,
 one the axes' non-orthogonality, one the offset between them. `m` is an optional periodic term
 for the pulley (360° and 60° of the joint). Angles are always free.
+
+A lost full step (5.24 mrad) is absorbed and named: the dots place the pose, the robust prior
+pulls with a bounded force, and a pose off by more than half a step is listed under
+`platform_slip` **[syn]**.
 
 What the drive delivers: a full step is 5.24 mrad at the joint, and open loop the joint lands
 within about 0.26 mrad with or without microstepping. Moves therefore go to a 1.2° grid (four full
@@ -204,6 +214,15 @@ C = P_e + R_e ( M (e_x, e_y, −d)ᵀ + 2 s n )             virtual camera centr
 g = R (0, 0, 1)ᵀ                                        gaze
 u_f = f_e · D(k_e; π(Rᵀ (X_r − C))) + centre            D: radial factor, π: divide by z
 ```
+
+The same in the camera's axes, which is what the solver computes and differentiates:
+
+```
+q = Mᵀ ( R_eᵀ (X_r − P_e) − 2 s n ) − (e_x, e_y, −d)ᵀ,   u_f = f_e · D(k_e; π(q)) + centre
+```
+
+The fold azimuth φ is 0 for the left eye and π for the right, so the linear terms of T have
+opposite signs in the two eyes.
 
 Three consequences, checked numerically against the formulas:
 
@@ -301,15 +320,21 @@ taken from the live wide view of the pattern's own corner markers:
 | --- | --- | --- | --- | --- |
 | Dot diameter | Z / 640 | 4.7 mm | 5 px | 46 px |
 | Dot pitch | 2.5 × diameter | 11.7 mm | 12.5 px | 116 px |
-| Marker, 4X4_250 | 3 × 3 dot cells minus a quiet border | 28 mm | 30 px | 280 px |
+| Marker, 4X4_250 | 6 modules, plus a light frame of one module, inside 3 × 3 dot cells | 24 mm, 32 with frame | 26 px | 233 px |
 | Marker spacing | Every 6 cells, staggered | 70 mm | 75 px | 700 px |
 | Dots on 27 inches | | about 1100 | all | about 85 per frame |
 
 - The fovea frame (1440 × 1080) spans about 12 × 9 cells, so it always contains at least one whole
   marker and usually two.
 - The panel needs about 40 identities at 3 m and 150 at 1.5 m, hence the 250-code dictionary, which
-  the detector already has. The pattern carries a revision number in
-  its four corner markers, so a frame states which pattern it shows.
+  the detector already has. Codes 0-185 name places; 186-249 name a corner and one of 16
+  revisions. On a panel that needs more, the pattern covers the central part the codes can name.
+- The detector finds dark markers on light only, so on the black background each marker has a
+  light frame. The frame stays a dot's diameter away from every dot.
+- A fovea frame without a corner marker cannot tell the revision, because placements look alike
+  by design. The wide frame of the same pose vouches for it.
+- A fovea frame is searched for markers at 1/8 size, where they look as they do to the wide
+  camera: 50 of 50 random frames were named, against 48 at 1/4 **[syn]**.
 - Markers name the dots. They are never used as measurements when dots are present.
 - Dots, not rings or saddles: at 46 px a disc and a ring reach 0.004 px and 0.003 px **[sim]**,
   far below every other error, and a disc survives at 5 px in the wide view where a ring does not.
@@ -323,9 +348,16 @@ taken from the live wide view of the pattern's own corner markers:
 
 The centre of an imaged disc is not the image of its centre. For a dot of this size the shift is
 under 0.01 px at 30° **[sim]**, but it grows with the square of the diameter, to 1.2 fovea px at
-30 mm and 1.5 m. The solver removes it exactly: it predicts the disc's image conic
-`C' = H⁻ᵀ diag(1, 1, −ρ²) H⁻¹`, takes its centre `C'⁻¹ (0,0,1)ᵀ`, and compares that with the
-centroid. No approximation, no threshold on angle.
+30 mm and 1.5 m. The solver removes it: the centre of the image conic
+`C' = H⁻ᵀ diag(1, 1, −ρ²) H⁻¹` is the image of a slightly moved point, so each dot is moved before
+it is projected:
+
+```
+q' = q − (ρ² / q_z) ( z − (z · m) m )       m: target normal, z: optical axis, both in the camera
+```
+
+It is exact for a pinhole at any angle, and applies to all three cameras. The detector returns
+plain centroids and knows nothing of it.
 
 ## 3.3 Target page
 
@@ -333,8 +365,8 @@ TeleCanvas works in millimetres after an on-screen ruler adjustment, does not kn
 and answers a PUT when the server has stored the drawing, not when it is painted. A calibration
 target needs device pixels and an acknowledgement. So:
 
-- A page served by the existing TeleCanvas host (`staticDir`), drawing on a canvas at
-  `devicePixelRatio`, one canvas pixel per display pixel, full screen.
+- A page served by the existing TeleCanvas host (`staticDir`), full screen, showing
+  `targetSvg(layout, "px")` with one SVG unit per device pixel. (Not built.)
 - It joins the connector as an accessory of kind `display`:
 
 | Command | Reply |
@@ -346,7 +378,8 @@ target needs device pixels and an acknowledgement. So:
 - Faults: `not_fullscreen`, `scaled` (canvas pixels are resampled), `display_gone`.
 - The pattern is static through a placement, so `done` once is all the synchronisation needed. The
   revision in the corner markers rejects any stale frame.
-- Without the page, the plain TeleCanvas SVG still shows the pattern, with `scaled` as a warning:
+- Without the page, the plain TeleCanvas SVG still shows the pattern
+  (`components/telecanvas/TargetPattern.vue`, in millimetres), with `scaled` as a warning:
   dot centres remain exact if the viewer scales evenly.
 - The same layout exports as a PDF for a rigid printed board.
 
@@ -375,10 +408,32 @@ response. Build only if the dot residuals show structure the lens model cannot f
 | Refinement at frame edges | | Refit the homography on found dots, then extend outwards |
 | Averaging frames | | Mean of N frames, 16 bit |
 
-`dotCentroids`, native, about 100 lines: local background from an annulus, intensity-weighted
-centroid of value above background with a soft edge, two passes re-centring the window. It returns
-centre, peak, second moments and saturated count. Dots are rejected when saturated, clipped by the
-frame, or when their second moments disagree with the predicted ellipse by 20 %.
+`dotCentroids`, native, about 100 lines, ported from `centroid` in `scripts/target-detect.py`.
+Radii are in lattice cells around the predicted dot, mapped to the image by the local Jacobian:
+
+1. Background: the mean of the ring from 0.46 to 0.58 cells.
+2. Centroid of value minus background, weight 1 to 0.38 cells, falling to 0 at 0.46. Signed:
+   nothing is thresholded or clipped at zero, so background noise cannot bias it.
+3. Repeat, re-centred, until it moves less than 1e-4 px.
+
+It returns centre, peak, second moment, sigma and saturated count. A dot is rejected when it is
+saturated, when its cell leaves the frame, or when its second moment is 20 % off the frame's median.
+
+The predictions come from a homography, plus a cubic of its residual once 40 dots are found; it is
+fitted first to the dots beside the markers, then twice to the whole frame. A marker that the others
+contradict is dropped as `misread`. Faults: `no_markers`, `wrong_revision`, `identity_conflict`,
+`no_dots`, `overexposed`.
+
+Error against the true centroid, Bayer green, 4 frames averaged, 8 frames per row **[syn]**:
+
+| Frame | Dots | rms, px | Bias, px | 99 %, px |
+| --- | --- | --- | --- | --- |
+| Wide, 3 m | 1039 | 0.012 | < 0.001 | 0.034 |
+| Wide, 1.5 m | 4287 | 0.009 | < 0.001 | 0.029 |
+| Wide, 3 m, sharp lens (blur 0.4 px) | 1041 | 0.024 | < 0.001 | 0.065 |
+| Fovea, 3 m, display pixels resolved | 76 | 0.006 | < 0.001 | 0.017 |
+| Fovea, 1.5 m | 69 | 0.006 | < 0.001 | 0.019 |
+| Fovea, 1.5 m, defocus 6 px | 69 | 0.006 | < 0.001 | 0.020 |
 
 It runs in the vision worker, on 16-bit raw green pixels before demosaicing (12-bit readout), and
 never on the undistorted or preview image. Undistorting first would bake the old lens into the
@@ -439,23 +494,51 @@ A capture folder, replayable without the rig:
 
 ## 6.1 Method
 
-Levenberg-Marquardt on normalised residuals:
+Gauss-Newton on normalised residuals; a step that raises the cost is halved:
 
 ```
 minimise  Σ ρ( |u_dot − û_dot| / σ_dot )  +  Σ (parameter − prior)² / σ²
 ρ = Huber at 2.5;  σ_dot from peak and size, floor 0.02 px
 ```
 
-Per-pose and per-visit unknowns are eliminated by Schur complement, leaving about 90 shared ones.
-For two placements that is about 180 000 dots from 98 poses and 980 fovea visits, taking at most
-1000 wide dots per pose. (**[sim]** used 47 000.)
+Per-pose (6) and per-visit (2 per eye) unknowns are eliminated by Schur complement, leaving 106
+shared ones for two placements. Damping (Levenberg-Marquardt) was tried and crawls along the
+valley between focal length and distance; halving the step converges.
 
-1. Homographies give the first target poses and f.
-2. Wide camera, target and poses together.
-3. Each eye alone: R_e, P_e, linear T, f_e, with d at its prior.
-4. Everything, w and cubic T included.
+1. Homographies give the first target poses.
+2. Wide camera, target, platform axes and poses together.
+3. The eyes against those poses: R_e, P_e, linear T, f_e; plain least squares, since the mirror's
+   own error is the residual there.
+4. Everything.
 5. Drop dots beyond 5 sigma once, repeat 4.
 6. Covariance gives sigmas and verdicts.
+
+In 2 and 4 the Huber limit starts infinite and follows three times the median residual down to
+2.5: a limit far below the residuals of a rough start makes every dot an outlier. The last
+iterations of 4 and 5 use the exact curvature of the Huber cost, without which the answer is not
+settled to the 1e-9 the TypeScript check needs.
+
+With `scale: baseline` the solve uses the stated pitch, then multiplies every length by the
+configured baseline over the solved one. Weak parameters are held at the previous record in a
+second pass; the verdict stays what this capture alone could say.
+
+**Recovery [syn].** One run per case from a start off by 4 mm, 5 mrad, 4 % of gain and 1 % of focal
+length, 49 poses per placement; error and sigma beside 2.6. Over 12 smaller runs the errors are
+their sigmas within 15 %.
+
+| Parameter | 1.5 + 3 m: error, sigma | 3 m: error, sigma | Today's markers: sigma |
+| --- | --- | --- | --- |
+| f wide, px | 0.23, 0.23 | 0.76, 1.44 | 25 |
+| P_e z, mm | 0.24, 0.36 | 0.09, 1.49 | 23 |
+| R_e pitch, mrad | 0.006, 0.049 | 0.07, 0.11 | 3.8 |
+| T gain, % | 0.05, 0.07 | 0.14, 0.17 | 0.7 |
+| f_e, % | 0.007, 0.007 | 0.09, 0.09 | 0.9 |
+| d, mm | 0.07, 0.39 | 3.2, 3.1 | 20 |
+| Display to rotation centre, mm | 0.02, 0.12 | 0.14, 0.49 | 6.8 |
+
+The marker column is tighter than in 2.6 because the solver also uses broad priors from the
+drawings (100 px on f, 30 mm on P_e); the verdicts are the same. 20 % wrong dots, platform
+angles wrong by up to 1 mrad and two lost steps in one run are absorbed. The wrong-model runs of 6.3 have not been made.
 
 **Holdout.** One pose in seven is left out and predicted. Its fovea error in mrad is the
 number the app leads with, beside the previous record's error on the same poses.
@@ -463,9 +546,19 @@ number the app leads with, beside the previous record's error on the same poses.
 ## 6.2 Where it runs
 
 TypeScript, `app/lib/rig-solve.ts`, in the analysis worker, following `app/lib/drift-solve.ts`,
-which is already checked against a numpy oracle. Analytic derivatives. Each iteration is around
-10⁹ multiply-adds, on the order of a second; 15-25 iterations. Native code is justified only if
-that estimate fails in measurement.
+checked against `scripts/rig-solve.py` on `app/test/fixtures/rig-solve.json`. About 600 lines.
+Analytic derivatives.
+
+**250 wide dots per pose are enough**; the mirror limits the rest. Two placements **[syn]**, numpy,
+one thread:
+
+| Wide dots per pose | Dots | Iterations | Time | f, px | P_e z, mm | d, mm | Gain, % |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1000 | 105 000 | 37 | 18 s | 0.23 | 0.36 | 0.39 | 0.07 |
+| 250 | 56 000 | 59 | 23 s | 0.27 | 0.37 | 0.40 | 0.08 |
+
+The normal equations alone take 0.74 s per iteration in plain JavaScript at 1000 wide dots and
+980 fovea visits, 0.56 s at 250: half a minute for a run. Native code is not needed.
 
 During capture the wide-only problem is re-solved after each row on a subset of 50 dots per pose,
 which drives the live coverage and confidence display.
@@ -528,8 +621,12 @@ that is right at every depth. It runs once per frame in the host (`SteeringMap`,
 | Firmware | Stores Steering | No change | No change |
 
 Stage 3 changes no kernel, core or firmware code: an adapter writes today's record from the new
-model. The error left at stage 3 is the P_z and P_y parallax between the working depth and the real
-one. Stage 5 needs a core rebuild and no flash at any point.
+model (`to_records` in `scripts/rig-solve.py`): it pairs the kernel's angle to a point at the working
+depth, with B the distance between the solved pivots, with the volts whose gaze meets that point.
+On a synthetic rig with pivots about 4 mm off their nominal place, set for 3 m **[syn]**: pointing
+0.04-0.05 mrad rms at 3 m (0.27 at the corners of the travel), 0.7-1.3 mrad at 1.5 m, 0.6-1.0 at 20 m;
+A2H 0.6 px rms and 1.7 px at the worst frame corner. The error left at stage 3 is the P_z and P_y
+parallax between the working depth and the real one. Stage 5 needs a core rebuild and no flash at any point.
 
 ---
 
@@ -685,7 +782,7 @@ improves a single look. Stage 1 answers that before the large stages begin.
 | The left mirror's gain is still moving | Any calibration ages | The repeat visits in every run, and a gain comparison with the previous record |
 | Temperature moves focus or mirrors within a run | Structured residuals | First pose repeated at the end; a difference is reported as `rig_drifted` |
 | Panel ripple finer than the cubic | 0.02-0.04 mrad frontal at 0.05 mm | Accept; the 180° repeat shows it |
-| Wide dots at 5 px are undersampled in green | Centroid bias | Stage 2 synthetic test; raise to Z / 500 if it fails |
+| Wide dots at 5 px are undersampled in green | Centroid error | Passes 0.02 px at a blur of 0.7 px, fails at 0.4 px (0.024) **[syn]**; raise to Z / 500 if the wide lens is that sharp |
 | The mirror's two axes cross-couple or have hysteresis | T not single valued | Shown by the opposite-side visit; then the model needs history, which belongs to Dynamics |
 
 # 12. Decisions for the owner
