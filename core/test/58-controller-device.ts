@@ -31,13 +31,13 @@ const declared = [...limitsHeader.matchAll(/^constexpr \w+ (\w+) =/gm)].map((m) 
 assert.deepEqual(Object.keys(Protocol.Limits).sort(), declared.sort(), "every Limits.h constant is exported");
 assert.equal(Protocol.Limits.LEASE_US, 3_000_000);
 assert.equal(Protocol.Limits.NEUTRAL_BIAS, 29490);
-assert.deepEqual({ ...Protocol.Version }, { major: 4, minor: 3, patch: 0 });
+assert.deepEqual({ ...Protocol.Version }, { major: 4, minor: 4, patch: 0 });
 assert.equal(Protocol.Status.Overlap, 18);
 
 {
   const old = await FakeController.start({ version: [3, 4, 0] });
   const device = new Device(old.path);
-  await assert.rejects(device.verifyVersion(), /firmware 3\.4\.0 is incompatible\. Flash firmware 4\.3\.0\./);
+  await assert.rejects(device.verifyVersion(), /firmware 3\.4\.0 is incompatible\. Flash firmware 4\.4\.0\./);
   device.close();
   await old.stop();
 }
@@ -46,7 +46,7 @@ const fake = await FakeController.start();
 const device = new Device(fake.path);
 try {
   assert.equal(device.connected, true);
-  assert.deepEqual(await device.verifyVersion(), { major: 4, minor: 3, patch: 0 });
+  assert.deepEqual(await device.verifyVersion(), { major: 4, minor: 4, patch: 0 });
 
   const s = await device.state();
   assert.equal(s.enabled, false);

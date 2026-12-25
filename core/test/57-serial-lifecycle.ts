@@ -78,7 +78,7 @@ const next = requests(pty.fd);
 try {
   const incompatible = device.verifyVersion();
   writeSync(pty.fd, ack(Prop.VERSION, next(Prop.VERSION).seq, [3, 4, 0]));
-  await assert.rejects(incompatible, /Flash firmware 4\.3\.0/);
+  await assert.rejects(incompatible, /Flash firmware 4\.4\.0/);
 
   const version = device.verifyVersion();
   const truncated = Buffer.from([4, 4, 0]);
