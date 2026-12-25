@@ -373,7 +373,8 @@ q' = q − (ρ² / q_z) ( z − (z · m) m )       m: target normal, z: optical 
 ```
 
 It is exact for a pinhole at any angle, and applies to all three cameras. The detector returns
-plain centroids and knows nothing of it.
+plain centroids, and beside each the shift its own homography predicts, for consumers without a
+solver.
 
 ## 3.3 Target page
 
@@ -418,13 +419,11 @@ response. Build only if the dot residuals show structure the lens model cannot f
 
 | Need | Exists | To add |
 | --- | --- | --- |
-| Marker identity, all cameras | `MarkerDetector`, sub-pixel corners | |
-| Predicted dot positions | `findHomography` from the markers | Grid bookkeeping, TypeScript |
-| Dot centroid | Weighted threshold centroid (`core/src/Vision.cpp:447`) is a relative | `Vision.dotCentroids(image, seeds, radius)` |
-| Refinement at frame edges | | Refit the homography on found dots, then extend outwards |
-| Averaging frames | | Mean of N frames, 16 bit |
+| Named dots of a frame | Target detector node, `camera/<serial>/target` | |
+| Averaging frames | | Mean of each dot's centres over N results |
 
-`dotCentroids`, native, about 100 lines, ported from `centroid` in `scripts/target-detect.py`.
+The node (`core/src/TargetDetector.cpp`, `docs/spec/orchestration/core-frame-bricks.md#target`) is
+the port of `scripts/target-detect.py`.
 Radii are in lattice cells around the predicted dot, mapped to the image by the local Jacobian:
 
 1. Background: the mean of the ring from 0.46 to 0.58 cells.
@@ -437,8 +436,8 @@ saturated, when its cell leaves the frame, or when its second moment is 20 % off
 
 The predictions come from a homography, plus a cubic of its residual once 40 dots are found; it is
 fitted first to the dots beside the markers, then twice to the whole frame. A marker that the others
-contradict is dropped as `misread`. Faults: `no_markers`, `wrong_revision`, `identity_conflict`,
-`no_dots`, `overexposed`.
+contradict is dropped as `misread`. Faults: `no_target`, `wrong_revision`, `revision_mixed`,
+`identity_conflict`, `too_few_dots`, `overexposed`.
 
 Error against the true centroid, Bayer green, 4 frames averaged, 8 frames per row **[syn]**:
 
@@ -451,7 +450,7 @@ Error against the true centroid, Bayer green, 4 frames averaged, 8 frames per ro
 | Fovea, 1.5 m | 69 | 0.006 | < 0.001 | 0.019 |
 | Fovea, 1.5 m, defocus 6 px | 69 | 0.006 | < 0.001 | 0.020 |
 
-It runs in the vision worker, on 16-bit raw green pixels before demosaicing (12-bit readout), and
+It runs on its own native thread, on 16-bit raw green pixels before demosaicing (12-bit readout), and
 never on the undistorted or preview image. Undistorting first would bake the old lens into the
 new solve.
 

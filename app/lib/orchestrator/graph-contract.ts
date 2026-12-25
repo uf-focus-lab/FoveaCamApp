@@ -220,6 +220,8 @@ export const nodeId = {
   imm: (trackerId: string): string => `${trackerId}/imm`,
   /** Marker detector stream (non-pipe transport). */
   detect: (serial: string): string => `camera/${serial}/detect`,
+  /** Calibration target detector: reads the camera's raw frames, never the undistorted view. */
+  target: (serial: string): string => `camera/${serial}/target`,
   /** Dynamic fovea crop pipe (slot reuse is epoch-guarded). The id nests under
    *  /undistort/ (it IS a crop of the undistorted space) and the PHYSICAL
    *  dataflow matches — the brick chains on the camera's shared undistort (or

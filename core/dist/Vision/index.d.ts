@@ -307,6 +307,84 @@ declare module "core/Vision" {
   export type MarkerDetectResult = { id: number } & Size & Point2d[];
   export type MarkerDetectResults = MarkerDetectResult[] & { frame: Frame };
 
+  /** The part of a `layoutTarget()` result (app/lib/target-pattern.ts) the detector reads. */
+  export interface TargetDetectorLayout {
+    dot: number;
+    cell: number;
+    module: number;
+    dots: readonly { id: number; u: number; v: number }[];
+    markers: readonly { id: number; u: number; v: number }[];
+  }
+
+  /** `spec: docs/spec/orchestration/core-frame-bricks.md#target` */
+  export type TargetDetectorFault =
+    | "no_target"
+    | "wrong_revision"
+    | "revision_mixed"
+    | "too_few_dots"
+    | "identity_conflict"
+    | "overexposed";
+
+  /** The calibration target in one raw frame, in raw frame pixels. */
+  export interface TargetDetection {
+    width: number;
+    height: number;
+    detectMs: number;
+    /** With a fault, dots are present only for `identity_conflict` and `overexposed`. */
+    fault: TargetDetectorFault | null;
+    /** From a corner marker; null when the frame shows none. */
+    revision: number | null;
+    /** The display point at the frame's center, device px. */
+    middle: { u: number; v: number } | null;
+    /** The markers that agree on one place, corners clockwise from the top left. */
+    markers: { id: number; corners: Point2d[] }[];
+    misread: number[];
+    /** Parallel columns, one entry per dot (`xy` and `shift` two). */
+    dots: {
+      /** Lattice index: column `id % columns`, row `floor(id / columns)`. */
+      ids: Int32Array;
+      /** Centroid of the dot's image: what the solver takes with the dot's radius. */
+      xy: Float64Array;
+      /** `xy - shift` is the image of the dot's own center. Never use both this and the radius. */
+      shift: Float64Array;
+      /** Expected error of `xy` per axis from the background's noise, px. */
+      sigma: Float32Array;
+      /** Above the background, of full scale. */
+      peak: Float32Array;
+    };
+    /** `predicted` dots lie whole in the frame; the rest says where they went. */
+    counts: { predicted: number; found: number; missing: number; saturated: number; misshapen: number };
+  }
+
+  export interface TargetDetectorResult extends TargetDetection {
+    seq: number;
+    /** Host-domain ns once the camera is calibrated, as on every frame. */
+    deviceTimestamp: bigint;
+    exposureMidpoint: bigint;
+  }
+
+  /** One recorded or averaged raw frame. `full`: its saturated value, when not
+   *  the format's own. `mat` must not change while pending. */
+  export function detectTarget(
+    mat: Mat,
+    options: { layout: TargetDetectorLayout; pixelFormat: import("core/Aravis").PixelFormat; full?: number; markerScale?: number },
+  ): Promise<TargetDetection>;
+
+  /** Finds the calibration target in a camera's newest raw frame, on its own thread. */
+  export interface TargetDetector extends CoreObject<TargetDetector>, AsyncIterable<TargetDetectorResult> {
+    /** Applies from the next frame: a new placement or revision. */
+    setLayout(layout: TargetDetectorLayout): void;
+    /** The thread's meter, and the last frame's detection time. */
+    probe(): ProbeSnapshot & { detectMs: number };
+  }
+
+  /** `markerScale`: image scale of the marker search, 1 for the wide camera and
+   *  1/8 for a fovea. `name`: the graph node id, `nodeId.target(serial)`. */
+  export function createTargetDetector(
+    camera: import("core/Aravis").Camera,
+    options: { layout: TargetDetectorLayout; markerScale?: number; name?: string },
+  ): TargetDetector;
+
   type PreDefinedDictionary =
     | "4X4_50"
     | "4X4_100"

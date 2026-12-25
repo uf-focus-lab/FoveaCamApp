@@ -79,3 +79,33 @@ reader carry actual dims — consumers must not assume full-res). Input dims mus
 match (unequal → drop + `meter_.drop`, the transient during steer/retune). Reactive
 params (validated NAPI-side, applied on the brick thread): the matcher is rebuilt
 when a pending parameter changes.
+
+## Target detector {#target}
+
+Sources: `core/src/TargetDetector.cpp` (detection), `core/src/TargetStream.cpp` (node)
+
+`Vision.createTargetDetector(camera, { layout, markerScale, name })` finds the calibration target
+(`app/lib/target-pattern.ts`) in a camera's newest frame on its own thread. Its node is
+`camera/<serial>/target` (`nodeId.target`), fed by the camera, not by the undistort or convert pipe:
+the solver fits the lens, so it needs pixels no lens model has touched, and of a Bayer frame only
+the green ones. Frames that arrive during a detection are dropped and metered. `setLayout` applies
+from the next frame. `Vision.detectTarget` runs the same detection on one recorded or averaged frame.
+
+A result carries the markers that agree on one place, the revision a corner marker names (null when
+the frame shows none, as most fovea frames do), and for each dot its lattice index, `xy`, `shift`,
+`sigma` and `peak`. `xy` is the centroid of the dot's image, which is what the solver compares
+together with the dot's radius. A tilted circle's centroid is not the image of its center; `xy - shift`
+is. Use one correction or the other. `middle` is the display point at the frame's center: compare it
+with where the eye was sent, because placements look alike and one misread marker names another place.
+
+| Fault | Meaning | Dots |
+| --- | --- | --- |
+| `no_target` | No marker of the layout | none |
+| `wrong_revision` | A corner marker the layout does not have, and none that it has | none |
+| `revision_mixed` | A corner of the layout shows another revision's marker | none |
+| `too_few_dots` | Under 12 dots | none |
+| `identity_conflict` | Under 70 % of the predicted dots are there | kept |
+| `overexposed` | Over half of the dots saturate | the unsaturated |
+
+`test/target-detector.cpp` compares it with the numpy reference `scripts/target-detect.py` on rendered
+frames: the same names and centers.
