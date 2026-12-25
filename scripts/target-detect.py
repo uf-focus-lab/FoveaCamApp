@@ -18,14 +18,18 @@ Input: the green pixels of a Bayer frame, before demosaicing and undistortion.
    background's noise cannot bias it.
 
 The centroid of a uniform disc is the center of its image ellipse, not the image
-of its center: `disc_center` gives the point to compare it with. scripts/rig-solve.py
-applies that; the detector returns plain centroids.
+of its center. The detector returns plain centroids, which scripts/rig-solve.py
+expects, and beside each its `shift` from the image of the dot's own center.
+
+core/src/TargetDetector.cpp is the native port. test/target-detector.cpp holds it
+to this file on the frames `cases` writes.
 
 Pixel coordinates are OpenCV's: the center of the first pixel is (0, 0).
 Display coordinates (u, v) count device pixels from the panel's top left edge.
 
   target-detect.py report           errors on synthetic frames of both cameras
   target-detect.py figures DIR      the same as histograms, and the rendered frames
+  target-detect.py cases DIR        frames with what this detector finds in them
 """
 import argparse
 import json
@@ -45,7 +49,7 @@ WIDE_F, FOVEA_F = 3200.0, 28800.0
 FLAT, EDGE, FAR = 0.38, 0.46, 0.58
 SEED = 0.3                 # a centroid further than this from its prediction is another dot
 SHAPE = 0.2                # allowed relative difference of a dot's second moment
-FOUND = 0.8                # share of the predicted dots a believed identity must find
+FOUND = 0.7                # share of the predicted dots a believed identity must find
 MIN_DOTS = 12
 FIRST_CORNER = 186         # markers from here name a corner and the revision
 
@@ -72,8 +76,11 @@ class Layout:
         return (np.asarray(uv, float) - [self.width / 2, self.height / 2]) * self.pitchMm
 
     def corners(self, marker):
+        return self.corners_at(self.markers[marker])
+
+    def corners_at(self, place):
         h = 3 * self.module
-        return self.markers[marker] + np.array([[-h, -h], [h, -h], [h, h], [-h, h]], float)
+        return place + np.array([[-h, -h], [h, -h], [h, h], [-h, h]], float)
 
 
 def fixture_layouts():
@@ -149,13 +156,13 @@ def filled(raw, mask):
 
 
 def find_markers(image, layout, scale):
-    """{id: corners} of the markers the layout has. `scale` shrinks a fovea frame."""
+    """{id: corners} of the markers the layout has, and of the others. `scale` shrinks a fovea frame."""
     small = cv2.resize(image.astype(np.float32), None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale != 1 else image
     lo, hi = np.min(small), np.max(small)
     small = np.clip((small - lo) * 255 / max(hi - lo, 1e-9), 0, 255).astype(np.uint8)
     corners, ids, _ = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_250)).detectMarkers(small)
     out = {} if ids is None else {int(i): (c[0].astype(float) + 0.5) / scale - 0.5 for i, c in zip(ids.ravel(), corners)}
-    return {i: c for i, c in out.items() if i in layout.markers}, sorted(i for i in out if i not in layout.markers)
+    return {i: c for i, c in out.items() if i in layout.markers}, {i: c for i, c in out.items() if i not in layout.markers}
 
 
 def agree(markers, layout):
@@ -165,13 +172,25 @@ def agree(markers, layout):
         H = homography(layout.corners(i), c)
         near = []
         for j, d in markers.items():
-            side = np.linalg.norm(d[1] - d[0]) / (6 * layout.module)
             reach = np.linalg.norm(layout.markers[j] - layout.markers[i]) / layout.cell
-            if np.linalg.norm(apply(H, layout.corners(j)).mean(0) - d.mean(0)) < (0.4 + 0.1 * reach) * layout.cell * side:
+            if off_place(H, layout.markers[j], d, layout) < 0.4 + 0.1 * reach:
                 near.append(j)
         if len(near) > len(best):
             best = near
     return best
+
+
+def off_place(H, place, corners, layout):
+    """Distance of a marker from where H puts `place`, in lattice cells of its own size."""
+    side = np.linalg.norm(corners[1] - corners[0]) / (6 * layout.module)
+    return np.linalg.norm(apply(H, layout.corners_at(place)).mean(0) - corners.mean(0)) / (layout.cell * side)
+
+
+def mixed(H, foreign, named, layout):
+    """Whether a corner of this layout shows another revision's marker."""
+    own = [i for i in named if i >= FIRST_CORNER]
+    corner = lambda i: layout.markers.get(own[0] - (own[0] - FIRST_CORNER) % 4 + (i - FIRST_CORNER) % 4)
+    return bool(own) and any(i >= FIRST_CORNER and corner(i) is not None and off_place(H, corner(i), c, layout) < 2 for i, c in foreign.items())
 
 
 @dataclass
@@ -224,6 +243,7 @@ class Detection:
     xy: np.ndarray
     sigma: np.ndarray
     peak: np.ndarray
+    shift: np.ndarray = field(default_factory=lambda: np.zeros((0, 2)))   # xy minus the image of the dot's center
     revision: int | None = None
     markers: dict = field(default_factory=dict)
     rejected: dict = field(default_factory=dict)       # reason -> dot ids
@@ -240,20 +260,24 @@ def detect(raw, layout, mask=None, full=1.0, shrink=1.0, expect=None):
     marker search's image scale. `expect`: a display point the frame should show at
     its center, from the current calibration; it settles a single misread marker.
 
-    Faults: `no_markers`, `wrong_revision`, `identity_conflict`, `no_dots`."""
+    Faults: `no_target`, `wrong_revision`, `revision_mixed`, `identity_conflict`,
+    `too_few_dots`, `overexposed`."""
     raw = np.asarray(raw, float); mask = np.ones(raw.shape, bool) if mask is None else mask
     h, w = raw.shape
-    seen, misread = find_markers(filled(raw, mask), layout, shrink)
+    seen, foreign = find_markers(filled(raw, mask), layout, shrink)
+    misread = sorted(foreign)
     named = agree(seen, layout) if seen else []
     if any(i >= FIRST_CORNER for i in misread) and not any(i >= FIRST_CORNER for i in named):
         return nothing("wrong_revision", misread=sorted(misread + list(seen)))
     if not named:
-        return nothing("no_markers", misread=misread)
+        return nothing("no_target", misread=misread)
     misread = sorted(misread + [i for i in seen if i not in named])
     uv, xy = np.concatenate([layout.corners(i) for i in named]), np.concatenate([seen[i] for i in named])
     middle = np.array([[(w - 1) / 2, (h - 1) / 2]])
     if expect is not None and np.linalg.norm(apply(np.linalg.inv(homography(uv, xy)), middle)[0] - expect) > 3 * layout.cell:
         return nothing("identity_conflict", misread=sorted(misread + named))
+    if mixed(homography(uv, xy), foreign, named, layout):
+        return nothing("revision_mixed", misread=misread, markers={i: seen[i] for i in named})
     places = np.array([layout.markers[i] for i in named])
     beside = np.min(np.max(np.abs(layout.uv[:, None] - places), 2), 1) < 4.5 * layout.cell
 
@@ -269,7 +293,7 @@ def detect(raw, layout, mask=None, full=1.0, shrink=1.0, expect=None):
         at, found = look(plane, candidates)
         hit = np.array([c is not None for c in found], bool)
         if hit.sum() < MIN_DOTS:
-            return nothing("no_dots", misread=misread, markers={i: seen[i] for i in named})
+            return nothing("too_few_dots", misread=misread, markers={i: seen[i] for i in named})
         points = np.array([c.xy for c in found if c is not None])
         plane = PlaneMap(layout.uv[at[hit]], points, hit.sum() >= 40)
     good = [c for c in found if c is not None]
@@ -283,7 +307,7 @@ def detect(raw, layout, mask=None, full=1.0, shrink=1.0, expect=None):
     rejected = {"missing": ids[~hit].tolist(), "saturated": ids[hit][burnt].tolist(), "misshapen": ids[hit][odd].tolist()}
     faults = ["identity_conflict"] if keep.sum() + burnt.sum() < FOUND * len(ids) else ["overexposed"] if burnt.mean() > 0.5 else []
     revision = {(i - FIRST_CORNER) // 4 for i in named if i >= FIRST_CORNER}
-    return Detection(ids[hit][keep], points[keep], np.array([c.sigma for c in good])[keep], peak[keep], min(revision) if revision else None,
+    return Detection(ids[hit][keep], points[keep], np.array([c.sigma for c in good])[keep], peak[keep], (disc_center(plane.H, layout.uv[at], layout.dot / 2) - apply(plane.H, layout.uv[at]))[hit][keep], min(revision) if revision else None,
                      {i: seen[i] for i in named}, {k: v for k, v in rejected.items() if v}, misread, faults)
 
 
@@ -366,6 +390,10 @@ class Optics:
     frames: int = 4            # averaged
     stripes: bool = True       # green subpixels, resolved by a fovea
     supersample: int = 5
+    halo: float = 0.0          # part of the light scattered around it, over `HALO` px
+
+
+HALO = {"wide": 5.0, "fovea": 45.0}          # sigma: a dot's diameter
 
 
 def render(view, layout, optics, rng, light=None, size=SIZE):
@@ -393,6 +421,9 @@ def render(view, layout, optics, rng, light=None, size=SIZE):
         image[row] = value.reshape(s, w, s).mean((0, 2))
     if optics.blur:
         image = cv2.GaussianBlur(image, (0, 0), optics.blur)
+    if optics.halo:
+        scattered = cv2.GaussianBlur(image, (0, 0), HALO["wide" if view.focal == WIDE_F else "fovea"])
+        image = (1 - optics.halo) * image + optics.halo * scattered
     image = image[margin:-margin, margin:-margin] * (optics.level - optics.dark) + optics.dark
     noise = np.sqrt((optics.read**2 + image / optics.electrons) / optics.frames)
     image = np.round((image + rng.normal(size=image.shape) * noise) * 4095 * optics.frames) / (4095 * optics.frames)
@@ -428,6 +459,69 @@ CASES = {
     "fovea 1.5 m, defocus 6 px": ("fovea", 1500, Optics(blur=6.0), {}),
     "fovea 3 m, dim, one frame": ("fovea", 3000, Optics(blur=1.0, level=0.15, frames=1), {}),
 }
+
+
+def hidden(layout):
+    """The panel with every fifth dot dark."""
+    light, r = panel(layout), layout.dot
+    for u, v in layout.uv[::5].astype(int):
+        light[v - r:v + r, u - r:u + r] = 0
+    return light
+
+
+def torn(layout):
+    """The panel half way from one revision to the next."""
+    other = Layout(layout.spec, layout.ids, layout.uv, {i + 4 * (i >= FIRST_CORNER): c for i, c in layout.markers.items()})
+    light = panel(layout)
+    light[:, layout.width // 2:] = panel(other)[:, layout.width // 2:]
+    return light
+
+
+SHARP, SOFT, TILT = Optics(), Optics(blur=1.0), {"30": 0.5236, "45": 0.7854}
+PORT = {                       # camera, distance, optics, pose, light
+    "wide-3m": ("wide", 3000, SHARP, {}, panel),
+    "wide-1.5m": ("wide", 1500, SHARP, {}, panel),
+    "fovea-3m": ("fovea", 3000, SOFT, {}, panel),
+    "fovea-1.5m": ("fovea", 1500, SOFT, {}, panel),
+    **{f"wide-3m-tilt-{a}": ("wide", 3000, SHARP, dict(yaw=t), panel) for a, t in TILT.items()},
+    **{f"wide-1.5m-tilt-{a}": ("wide", 1500, SHARP, dict(yaw=t), panel) for a, t in TILT.items()},
+    **{f"fovea-3m-tilt-{a}": ("fovea", 3000, SOFT, dict(yaw=t), panel) for a, t in TILT.items()},
+    **{f"fovea-1.5m-tilt-{a}": ("fovea", 1500, SOFT, dict(yaw=t), panel) for a, t in TILT.items()},
+    "wide-3m-hidden": ("wide", 3000, SHARP, {}, hidden),
+    "fovea-1.5m-hidden": ("fovea", 1500, SOFT, {}, hidden),
+    "wide-3m-bloom": ("wide", 3000, Optics(halo=0.05), {}, panel),
+    "fovea-1.5m-bloom": ("fovea", 1500, Optics(blur=1.0, halo=0.05), {}, panel),
+    "wide-3m-defocus": ("wide", 3000, Optics(blur=1.2), {}, panel),
+    "fovea-1.5m-defocus": ("fovea", 1500, Optics(blur=6.0), {}, panel),
+    "wide-3m-torn": ("wide", 3000, SHARP, {}, torn),
+}
+FULL = 4 * 4095                # a mean of four 12-bit frames, exactly
+
+
+def write_case(folder, name, camera, distance, optics, pose, light, seed=3):
+    layout = fixture_layouts()[distance]
+    found, discs, view, raw = trial(camera, distance, optics, seed, light=light(layout), **pose)
+    cv2.imwrite(str(folder / f"{name}.png"), np.round(raw * FULL).astype(np.uint16))
+    file = cv2.FileStorage(str(folder / f"{name}.yml"), cv2.FILE_STORAGE_WRITE)
+    centers = dict(zip(layout.ids.tolist(), view.centers(layout)))
+    truth = np.array([np.concatenate([discs[i], centers[i]]) for i in found.ids]).reshape(-1, 4)
+    for key, value in {
+        "dot": float(layout.dot), "cell": float(layout.cell), "module": float(layout.module), "ids": layout.ids.astype(np.int32), "uv": layout.uv,
+        "markerIds": np.array(list(layout.markers), np.int32), "markerUv": np.array(list(layout.markers.values())),
+        "full": float(FULL), "markerScale": SHRINK[camera], "fault": (found.faults or [""])[0], "revision": -1 if found.revision is None else int(found.revision),
+        "seen": np.array(sorted(found.markers), np.int32), "misread": np.array(found.misread, np.int32),
+        "found": found.ids.astype(np.int32), "xy": found.xy, "shift": found.shift, "sigma": found.sigma, "peak": found.peak, "truth": truth,
+        **{k: len(found.rejected.get(k, [])) for k in ("missing", "saturated", "misshapen")},
+    }.items():
+        if not (isinstance(value, np.ndarray) and value.size == 0):
+            file.write(key, value)
+    file.release()
+
+
+def cases(folder):
+    folder = pathlib.Path(folder); folder.mkdir(parents=True, exist_ok=True)
+    for name, case in PORT.items():
+        write_case(folder, name, *case)
 
 
 def measure(name, trials):
@@ -475,14 +569,16 @@ def figures(folder, trials):
 
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument("command", choices=("report", "figures")); a.add_argument("folder", nargs="?"); a.add_argument("--trials", type=int, default=4)
+    a.add_argument("command", choices=("report", "figures", "cases")); a.add_argument("folder", nargs="?"); a.add_argument("--trials", type=int, default=4)
     o = a.parse_args()
     if o.command == "report":
         report(o.trials)
-    elif o.folder:
-        figures(o.folder, o.trials)
+    elif not o.folder:
+        a.error(f"{o.command} needs a folder")
+    elif o.command == "cases":
+        cases(o.folder)
     else:
-        a.error("figures needs a folder")
+        figures(o.folder, o.trials)
 
 
 if __name__ == "__main__":

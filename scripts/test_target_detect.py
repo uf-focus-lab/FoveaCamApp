@@ -82,7 +82,7 @@ class Frames(unittest.TestCase):
         layouts = td.fixture_layouts()
         found, _, view, raw = self.run_case("fovea", 3000, td.Optics(blur=1.0), 5)
         mask = td.green_mask(raw.shape)
-        self.assertEqual(td.detect(raw * 0 + 0.02, layouts[3000], mask, shrink=td.SHRINK["fovea"]).faults, ["no_markers"])
+        self.assertEqual(td.detect(raw * 0 + 0.02, layouts[3000], mask, shrink=td.SHRINK["fovea"]).faults, ["no_target"])
         aim = td.apply(np.linalg.inv(view.H), view.center[None])[0]
         look = lambda layout, expect: td.detect(raw, layout, mask, shrink=td.SHRINK["fovea"], expect=expect)
         self.assertEqual(look(layouts[3000], aim).faults, [])
@@ -92,6 +92,11 @@ class Frames(unittest.TestCase):
         _, _, _, raw = self.run_case("wide", 3000, td.Optics())
         found = td.detect(raw, td.fixture_layouts()[1500], td.green_mask(raw.shape))
         self.assertEqual((found.faults, len(found.ids)), (["wrong_revision"], 0))
+
+    def test_a_frame_between_two_revisions_is_refused(self):
+        layout = td.fixture_layouts()[3000]
+        found, _, _, _ = td.trial("wide", 3000, td.Optics(**FAST), 1, light=td.torn(layout))
+        self.assertEqual((found.faults, len(found.ids)), (["revision_mixed"], 0))
 
     def test_a_hidden_part_loses_only_its_own_dots(self):
         _, _, view, raw = self.run_case("wide", 3000, td.Optics())
