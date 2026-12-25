@@ -33,11 +33,15 @@ export type InstanceExit = {
   steps: ExitStep[];
   /** The step that was running when the process ended. */
   during?: TeardownStep;
+  /** Whether the janitor confirmed the hardware disarmed; absent until it ends. */
+  swept?: boolean;
   /** From MAIN's request or the teardown's start to the exit. */
   ms?: number;
 };
 
 export type InstanceExits = {
+  /** Where an unreadable count file was moved before this count began. */
+  setAside?: string;
   since: string;
   acked: number;
   unacked: number;

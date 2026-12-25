@@ -9,7 +9,7 @@
 // in a file, so a launch adds to the ones before it.
 // spec: docs/spec/application/windows.md#exit-history
 
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { ExitOutcome, ExitStep, InstanceExit, InstanceExits } from "@lib/orchestrator/instance-exits";
 import type { TeardownCause, TeardownEvent, TeardownStep } from "@lib/orchestrator/instance-messages";
@@ -35,10 +35,11 @@ export function nameExit(facts: ExitFacts, trace: Pick<Trace, "cause" | "steps">
   if (facts.reaped) return "reap-deadline";
   if (!trace?.cause) return "died";
   const outcome = (step: TeardownStep) => trace.steps.find((done) => done.step === step)?.outcome;
+  const mirrors = outcome("mirrors");
+  if (mirrors && mirrors !== "disarmed") return "mirrors-not-disarmed";
   const cameras = outcome("cameras");
   if (!cameras) return "died-in-teardown";
   if (trace.cause !== "requested") return "cold-exit";
-  if (outcome("mirrors") !== "disarmed") return "mirrors-not-disarmed";
   return cameras === "released" || cameras === "never-held" ? "died-in-teardown" : "cameras-not-released";
 }
 
@@ -51,7 +52,10 @@ export class InstanceExitHistory {
     private readonly now: () => number = Date.now,
     private readonly log: Pick<Console, "log" | "warn"> = console,
   ) {
-    this.exits = this.read() ?? { since: new Date(now()).toISOString(), acked: 0, unacked: 0, outcomes: {}, recent: [] };
+    this.exits = this.read() ?? {
+      ...this.setAside(),
+      since: new Date(now()).toISOString(), acked: 0, unacked: 0, outcomes: {}, recent: [],
+    };
   }
 
   snapshot(): InstanceExits {
@@ -97,6 +101,14 @@ export class InstanceExitHistory {
     this.write();
   }
 
+  /** The janitor that followed this instance's exit ended. */
+  swept(instance: string, ok: boolean): void {
+    const exit = this.exits.recent.findLast((past) => past.instance === instance);
+    if (!exit) return;
+    exit.swept = ok;
+    this.write();
+  }
+
   private trace(instance: string): Trace {
     let trace = this.traces.get(instance);
     if (!trace) this.traces.set(instance, (trace = { startedAt: this.now(), cause: null, steps: [] }));
@@ -111,6 +123,20 @@ export class InstanceExitHistory {
     } catch {
       return null;
     }
+  }
+
+  /** Keep a file that exists but does not read, so its counts are not lost. */
+  private setAside(): { setAside?: string } {
+    if (!existsSync(this.file)) return {};
+    const kept = `${this.file}.unreadable-${this.now()}`;
+    try {
+      renameSync(this.file, kept);
+    } catch (error) {
+      this.log.warn("[teardown] could not keep the unreadable exit history:", error);
+      return {};
+    }
+    this.log.warn(`[teardown] the exit history was unreadable; kept as ${kept}`);
+    return { setAside: kept };
   }
 
   private write(): void {

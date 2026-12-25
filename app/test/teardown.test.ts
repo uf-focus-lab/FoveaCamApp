@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InstanceToMain, TeardownEvent } from "@lib/orchestrator/instance-messages";
 import { createTeardown, DRAIN_MS, FINALIZE_DRAIN_MS, RELEASE_MS, type TeardownDeps } from "@orchestrator/teardown";
 import { InstanceExitHistory } from "../electron/instance-exits";
+import { exitRows } from "../src/profiler/exit-view";
 
 const never = () => new Promise<never>(() => {});
 const session = (name: string, over: Partial<{ busy: string; drained: () => Promise<unknown> }> = {}) => ({
@@ -143,6 +144,38 @@ describe("an instance teardown", () => {
     expect(h.end({ reaped: true }).recent[0]).toMatchObject({ outcome: "reap-deadline", during: "mirrors" });
   });
 
+  it.each(["requested", "uncaught", "terminated"] as const)("ends whatever throws (%s)", async (cause) => {
+    const boom = () => { throw new Error("boom"); };
+    const releases = vi.fn();
+    const h = harness({
+      sessions: () => [
+        { ...session("mute"), busyReason: boom },
+        { ...session("stuck"), releaseResources: boom },
+        { ...session("last"), releaseResources: releases },
+      ],
+    });
+    await h.teardown.run(cause);
+    expect(releases).toHaveBeenCalledOnce();
+    expect(outcomes(h.posted)).toEqual(["mirrors disarmed", "sessions failed", "cameras released"]);
+    expect(h.die).toHaveBeenCalledTimes(cause === "requested" ? 0 : 1);
+
+    const wrecked = harness({ sessions: boom, camerasGranted: boom });
+    await wrecked.teardown.run(cause);
+    expect(wrecked.posted).not.toContainEqual({ type: "quiesced" });
+    expect(wrecked.die).toHaveBeenCalledOnce();
+  });
+
+  it("releases every session before it waits for one, so their order cannot matter", async () => {
+    const order: string[] = [];
+    const one = (name: string) => ({
+      ...session(name),
+      releaseResources: () => void order.push(`release ${name}`),
+      drained: async () => void order.push(`wait ${name}`),
+    });
+    await harness({ sessions: () => [one("a"), one("b")] }).teardown.run("requested");
+    expect(order).toEqual(["release a", "release b", "wait a", "wait b"]);
+  });
+
   it("goes on when MAIN is gone", async () => {
     const h = harness({ post: () => { throw new Error("closed"); } });
     await h.teardown.run("requested");
@@ -167,10 +200,44 @@ describe("MAIN's exit history", () => {
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(exits);
   });
 
-  it("starts over on an unreadable file", () => {
+  it("starts over on an unreadable file and keeps it", () => {
     const file = path.join(dir, "exits.json");
     writeFileSync(file, "{");
-    expect(new InstanceExitHistory(file, Date.now, quiet).snapshot()).toMatchObject({ acked: 0, unacked: 0 });
+    const history = new InstanceExitHistory(file, Date.now, quiet);
+    const { setAside, ...counts } = history.snapshot();
+    expect(counts).toMatchObject({ acked: 0, unacked: 0 });
+    expect(readFileSync(setAside!, "utf8")).toBe("{");
+    history.ended("hw-1", "app", { acked: true, reaped: false, code: 0 });
+    expect(new InstanceExitHistory(file, Date.now, quiet).snapshot()).toMatchObject({ acked: 1, setAside });
+    expect(new InstanceExitHistory(path.join(dir, "none.json"), Date.now, quiet).snapshot()).not.toHaveProperty("setAside");
+  });
+
+  it("names an armed mirror even when the instance's last message was lost", () => {
+    const history = new InstanceExitHistory(path.join(dir, "exits.json"), Date.now, quiet);
+    const upTo = (instance: string, mirrors: "disarmed" | "not-disarmed") => {
+      history.report(instance, step({ at: "begin", cause: "requested" }));
+      history.report(instance, step({ at: "done", step: "mirrors", outcome: mirrors, ms: 1 }));
+      history.report(instance, step({ at: "step", step: "cameras" }));
+      history.ended(instance, "app", { acked: false, reaped: false, code: null });
+    };
+    upTo("armed", "not-disarmed");
+    upTo("safe", "disarmed");
+    expect(history.snapshot().recent.map(({ outcome }) => outcome)).toEqual(["mirrors-not-disarmed", "died-in-teardown"]);
+    expect(exitRows(history.snapshot()).map(({ outcome, count, failed }) => [outcome, count, failed])).toEqual([
+      ["acked", 0, ""],
+      ["mirrors-not-disarmed", 1, "mirrors not-disarmed, cameras unfinished"],
+      ["died-in-teardown", 1, "cameras unfinished"],
+    ]);
+  });
+
+  it("records what the janitor made of an exit", () => {
+    const history = new InstanceExitHistory(path.join(dir, "exits.json"), Date.now, quiet);
+    for (const id of ["a", "b"]) history.ended(id, "app", { acked: false, reaped: false, code: 6 });
+    history.swept("a", true);
+    history.swept("b", false);
+    history.swept("unknown", true);
+    expect(history.snapshot().recent.map(({ swept }) => swept)).toEqual([true, false]);
+    expect(exitRows(history.snapshot())[1]).toMatchObject({ outcome: "died", count: 2, failed: "sweep failed" });
   });
 
   it("tells a process that died from one that died tearing down", () => {

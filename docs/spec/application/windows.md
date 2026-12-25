@@ -134,7 +134,9 @@ death, even on crash. Three nested nets:
    30 s. Every exit without the ack (a failed disarm or release, an uncaught
    exception, a cold SIGTERM) ends in a self-SIGKILL: `process.exit` can hang on a
    wedged writer and main's reap deadline covers only an instance it is tearing
-   down. Main's janitor then sweeps the mirrors and cameras.
+   down. Nothing that throws during a teardown can prevent that exit. Main's janitor
+   then sweeps the mirrors and cameras. Every session is released before any drain is
+   awaited, so the order of the sessions cannot matter.
 2. **Janitor** — a one-shot cleanup `utilityProcess` (`orchestrator/janitor.ts`)
    forked by main on ANY non-clean instance death: fresh process, fresh device claims.
    It disables every serial port matching the default controller ids plus every port
@@ -192,12 +194,15 @@ outcome and duration, naming the sessions a timed-out drain still waited for, th
 line for the end: acked, not acked with the steps responsible, or a cold exit, which
 never acks by design. The same events go to MAIN, which logs one line for every exit and
 adds it to `crash-logs/instance-exits.json` in the data directory: counts since the file
-began and the last 50 exits.
+began, the last 50 exits, and whether the janitor confirmed each un-acked one. MAIN starts
+the janitor before it writes. A file that cannot be read is renamed to
+`instance-exits.json.unreadable-<ms>`, and the new count names it. A step whose outcome was
+reported decides the name before a missing report does.
 
 | Outcome | Meaning |
 | --- | --- |
 | `acked` | Mirrors disarmed and cameras closed. A session drain that timed out does not prevent this |
-| `mirrors-not-disarmed` | The controller did not acknowledge the disable |
+| `mirrors-not-disarmed` | The controller did not acknowledge the disable, whatever ended the instance |
 | `cameras-not-released` | A camera did not close in time |
 | `reap-deadline` | MAIN's deadline ended a teardown that was still running |
 | `cold-exit` | The instance ended itself after an uncaught error or a SIGTERM |

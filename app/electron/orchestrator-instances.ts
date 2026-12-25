@@ -71,6 +71,8 @@ export interface InstanceRegistryDeps {
   runJanitor(inst: InstanceView, reason: string): Promise<boolean>;
   /** The process is gone: how it ended, for the exit history. */
   recordExit?(inst: InstanceView, facts: ExitFacts): void;
+  /** The janitor for this instance ended. */
+  recordSweep?(inst: InstanceView, ok: boolean): void;
   /** Push a typed down report to the instance's owned windows (crash surface —
    *  scoped to the instance's windows). */
   notifyDown(inst: InstanceView, report: OrchestratorDownReport): void;
@@ -459,24 +461,24 @@ export class OrchestratorInstances {
       expected: rec.expected,
       code,
     });
-    this.deps.recordExit?.(view(rec), { acked: rec.quiesced, reaped: rec.reaped, code });
-    this.deps.notifyDown(view(rec), report);
+    // The sweep starts first; telling the windows and the history can wait.
     if (shouldRunJanitor(report)) {
       rec.releaseBy = this.now() + JANITOR_TIMEOUT_MS;
+      const swept = (ok: boolean) => {
+        rec.janitorDone = true;
+        rec.janitorOk = ok;
+        this.tryGrantHardware();
+        this.deps.recordSweep?.(view(rec), ok);
+      };
       void this.deps
         .runJanitor(view(rec), `${rec.id} ${report.reason} (code ${code})`)
-        .then((ok) => {
-          rec.janitorDone = true;
-          rec.janitorOk = ok;
-          this.tryGrantHardware();
-        }, () => {
-          rec.janitorDone = true;
-          this.tryGrantHardware();
-        });
+        .then(swept, () => swept(false));
     }
+    this.deps.notifyDown(view(rec), report);
     this.tryGrantHardware();
     this.emitAlive();
     this.emitPids();
+    this.deps.recordExit?.(view(rec), { acked: rec.quiesced, reaped: rec.reaped, code });
   }
 
   /** Grant hardware-clear to the single waiting hardware instance once every

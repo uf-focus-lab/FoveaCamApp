@@ -74,6 +74,8 @@ function harness(quiesceMs = 4000): Harness {
       return new Promise<boolean>((r) => janitorResolvers.push((ok = true) => r(ok)));
     },
     notifyDown: (inst: InstanceView, report) => events.push(`down:${inst.id}:${report.reason}`),
+    recordExit: (inst, facts) => events.push(`exit:${inst.id}:${JSON.stringify(facts)}`),
+    recordSweep: (inst, ok) => events.push(`swept:${inst.id}:${ok}`),
     onHardwareAliveChange: (alive) => events.push(`alive:${alive}`),
     schedule: timers.schedule,
     cancel: timers.cancel,
@@ -82,6 +84,35 @@ function harness(quiesceMs = 4000): Harness {
   };
   return { reg: new OrchestratorInstances(deps), events, procs, janitorResolvers, timers, clock };
 }
+
+describe("OrchestratorInstances — the exit record", () => {
+  it("starts the sweep before it tells anyone, and records its result", async () => {
+    const h = harness();
+    const a = h.reg.open();
+    h.events.length = 0;
+    h.reg.onExit(a.id, 6);
+    expect(h.events).toEqual([
+      `janitor:${a.id}`, `down:${a.id}:crash`, "alive:false",
+      `exit:${a.id}:{"acked":false,"reaped":false,"code":6}`,
+    ]);
+    h.janitorResolvers[0]!(false);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(h.events.at(-1)).toBe(`swept:${a.id}:false`);
+  });
+
+  it("tells an ack from a reap", () => {
+    const h = harness();
+    const facts = (end: (id: string) => void) => {
+      const { id } = h.reg.open();
+      h.reg.teardown(id);
+      end(id);
+      h.reg.onExit(id, null);
+      return JSON.parse(h.events.findLast((e) => e.startsWith(`exit:${id}:`))!.slice(`exit:${id}:`.length));
+    };
+    expect(facts((id) => h.reg.onAck(id))).toEqual({ acked: true, reaped: false, code: null });
+    expect(facts(() => h.timers.fire(h.timers.pendingIds()[0]!))).toEqual({ acked: false, reaped: true, code: null });
+  });
+});
 
 describe("OrchestratorInstances — fork + hardware-clear", () => {
   it("forks and clears the first hardware instance immediately (no prior holder)", () => {

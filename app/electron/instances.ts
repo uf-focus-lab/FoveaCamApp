@@ -238,6 +238,7 @@ export function createInstances(deps: InstanceDeps) {
       inst.proc.postMessage({ type: "shutdown" });
     },
     recordExit: (inst, facts) => exits.ended(inst.id, inst.sessionName, facts),
+    recordSweep: (inst, ok) => exits.swept(inst.id, ok),
     kill: (inst) => instanceProcs.get(inst.id)?.kill(),
     forceKill: (inst) => forceKillInstance(inst.id),
     // The deduped janitor disarms all hardware in a fresh process, whichever instance died.
