@@ -2,6 +2,7 @@
 import { createGlRenderer } from "@lib/surface/renderer";
 import { CHANNELS, type Picture, type PictureFormat, type Stages } from "@lib/surface/stages";
 import { renderStages } from "./helpers/surface-reference";
+import { DRAWN } from "./helpers/surface-fixture";
 
 /** Texels shown as they are must match exactly; where the GPU blends or raises to a power it rounds its own way. */
 const EXACT = 0, ROUNDED = 1;
@@ -16,7 +17,7 @@ function noise(format: PictureFormat, width = 61, height = 37): Picture {
 }
 const rgba = noise("rgba8"), rgb = noise("rgb8", 50, 41), gray = noise("gray8"), depth = noise("f32");
 const own = [61, 37] as const;
-type Case = [name: string, a: Picture, b: Picture | null, stages: Stages, size: readonly [number, number], tolerance: number];
+type Case = [name: string, a: Picture, b: Picture | null, stages: Stages, size: readonly [number, number], tolerance: number, wanted?: Uint8Array];
 const cases: Case[] = [
   ["rgba", rgba, null, {}, own, EXACT],
   ["rgb", rgb, null, {}, [50, 41], EXACT],
@@ -37,6 +38,7 @@ const cases: Case[] = [
   ["linear zoom", rgba, null, {}, [200, 121], ROUNDED],
   ["linear shrink", rgba, null, {}, [17, 11], ROUNDED],
   ["linear crop past the edge", rgba, null, { crop: { x: 50, y: 30, width: 20, height: 10 } }, [64, 32], ROUNDED],
+  ...DRAWN.map(({ name, a, b, stages, wanted }): Case => [`${name}, as the CPU drew it`, a, b, stages, [a.width, a.height], EXACT, wanted]),
 ];
 
 function pixels(bitmap: ImageBitmap): Uint8ClampedArray {
@@ -61,12 +63,12 @@ export async function run() {
 
   const rows: { name: string; worst: number; off: number; tolerance: number }[] = [];
   const check = (list: Case[], prefix = "") => {
-    for (const [name, a, b, stages, [width, height], tolerance] of list) {
+    for (const [name, a, b, stages, [width, height], tolerance, drawnBefore] of list) {
       const slots = [{}, {}];
       renderer.upload(slots[0]!, a);
       if (b) renderer.upload(slots[1]!, b);
       const drawn = pixels(renderer.draw(slots[0]!, b && slots[1]!, stages, width, height)!);
-      const wanted = renderStages(a, b, stages, width, height);
+      const wanted = drawnBefore ?? renderStages(a, b, stages, width, height);
       let worst = 0, off = 0;
       for (let i = 0; i < wanted.length; i++) {
         const d = Math.abs(wanted[i]! - drawn[i]!);

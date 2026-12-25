@@ -42,7 +42,8 @@ answers with the first frame's size, meters twice a second, and the display rate
 `FrameFeed`, which changes only with the ring or the picture size.
 
 A page picture (viewer frame, still) is copied once per new picture and transferred.
-A capture asks for a `snapshot`: one copy of the frame that is up, with its metadata.
+A capture asks for a `snapshot`: copies of the frames that are up, with their metadata. The
+frames of one request are taken together; no new frame lands between two of them.
 
 Consumers that measure pixels in the page (detection, strip axis, stereo adjust, the
 Multi Tracking tiles) still use `usePipeFrame` / `usePipeSamples`; the worker serves
@@ -90,9 +91,10 @@ The range is in the picture's own units, so the SGBM view shows the disparity ma
 A shrunk picture averages up to 8 × 8 samples per pixel; `nearest` keeps texels as squares.
 Difference and anaglyph pair the newest left with the newest right frame.
 
-`npm run test:surface` (from `app/`) draws fixed pictures on the real GPU and compares them
-with the CPU reference in `test/helpers/surface-reference.ts`: equal without scaling, within
-1 of 255 for gain, gamma and scale.
+`npm run test:surface` (from `app/`, and part of the unit suite) draws fixed pictures on the
+real GPU and compares them with the CPU reference in `test/helpers/surface-reference.ts`:
+equal without scaling, within 1 of 255 for gain, gamma and scale. Both also equal what the
+CPU bricks they replaced drew, and OpenCV's Turbo table (`test/fixtures/surface-stages.cpp`).
 
 ## Renderer {#renderers}
 

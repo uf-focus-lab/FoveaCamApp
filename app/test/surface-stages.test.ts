@@ -6,6 +6,7 @@ import { renderStages } from "./helpers/surface-reference";
 import { colormapTable } from "@lib/surface/colormaps";
 import { containRect, framePoint } from "@lib/surface/coordinates";
 import { sliceRect } from "@modules/manual-control/slice";
+import { DRAWN, TURBO_RGB } from "./helpers/surface-fixture";
 import { thumbCrop } from "@modules/multi-fovea/rolling-view";
 
 const gray = (values: number[], width = values.length): Picture =>
@@ -45,6 +46,15 @@ describe("display stages", () => {
     expect([...renderStages(L, R, { mix: { mode: "difference" } }, 1, 1)]).toEqual([90, 80, 70, 255]);
     expect(reds(L, { mix: { mode: "beside" } }, 2, 1, R)).toEqual([10, 100]);
     expect(extentOf(L, R, { mix: { mode: "beside" } })).toEqual({ x: 0, y: 0, width: 2, height: 1 });
+  });
+});
+
+describe("what the CPU bricks drew", () => {
+  it("has OpenCV's Turbo table", () => {
+    expect([...colormapTable("turbo")].filter((_, i) => i % 4 < 3)).toEqual([...TURBO_RGB]);
+  });
+  it.each(DRAWN)("$name", ({ a, b, stages, wanted }) => {
+    expect([...renderStages(a, b, stages, a.width, a.height)]).toEqual([...wanted]);
   });
 });
 
