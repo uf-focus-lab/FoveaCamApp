@@ -47,26 +47,31 @@ const frames = async (ids: string[], ms: number) => {
     attach(second, crop);
     Pipe.connect(second, 60);
   }
-  const send = async (periodNs: number, count: number, from: number) => {
+  const send = async (stamps: number[]) => {
     const before = eyes.map(({ crop, second }) => [dispatched(crop), dispatched(second)] as const);
-    for (let i = 0; i < count; i++) {
+    for (const stamp of stamps) {
       const seen = eyes.map(({ crop }) => brickStats(crop)?.inputs.frame.count ?? 0);
       eyes.forEach(({ source }, eye) =>
-        Testing.pushFrame(source, { deviceTimestamp: BigInt(from + i * periodNs + eye * 200), width, height }));
+        Testing.pushFrame(source, { deviceTimestamp: BigInt(stamp + eye * 200), width, height }));
       while (eyes.some(({ crop }, eye) => (brickStats(crop)?.inputs.frame.count ?? 0) === seen[eye])) await sleep(0);
       await sleep(2);
     }
     return eyes.map(({ crop, second }, eye) => [dispatched(crop) - before[eye]![0], dispatched(second) - before[eye]![1]] as const);
   };
   await sleep(50);
-  const fast = await send(1e7, 120, 1e12 + 3e6);
+  const steady = (periodNs: number, count: number, from: number) => Array.from({ length: count }, (_, i) => Math.round(from + i * periodNs));
+  const fast = await send(steady(1e7, 120, 1e12 + 3e6));
   for (const [crop, second] of fast) {
-    assert(crop >= 71 && crop <= 73, `100 Hz for 1.2 s at 60 Hz: ${crop} frames`);
+    assert(crop >= 71 && crop <= 75, `100 Hz for 1.2 s at 60 Hz: ${crop} frames`);
     assert.equal(second, crop, "a second shed at the same rate removes nothing");
   }
   assert.deepEqual(fast[0], fast[1], "both eyes keep the same exposures");
-  for (const [crop] of await send(Math.round(1e9 / 60), 60, 2e12))
+  for (const [crop] of await send(steady(1e9 / 60, 60, 2e12)))
     assert.equal(crop, 60, "a source at the wanted rate loses no frame");
+  const jittery = steady(2e7, 60, 3e12).map((at, i) => at + (i % 2 ? 0 : 1.2e7));
+  for (const [crop] of await send(jittery)) assert.equal(crop, 60, "nor does a 50 Hz source whose frames come 8 ms and 32 ms apart");
+  const triggered = steady(1e9 / 30, 30, 4e12).flatMap((at) => [at, at + 8e6]);
+  for (const [crop] of await send(triggered)) assert.equal(crop, 60, "nor do two targets triggered 8 ms apart");
   for (const { crop } of eyes) assert.equal(brickStats(crop)!.drops.total, 0, "a shed frame is not a drop");
   for (const { source, crop, second } of eyes) {
     retire(second);
@@ -93,7 +98,7 @@ const frames = async (ids: string[], ms: number) => {
   assert(lifted[SOURCE]!.frames > 2 * shown[SOURCE]!.frames, `every frame again: ${lifted[SOURCE]!.frames}`);
   assert(lifted[VIEW]!.ring <= 43, `the view's ring still at its own rate: ${lifted[VIEW]!.ring}`);
 
-  Pipe.disconnect(FULL, undefined, 40);
+  assert.throws(() => Pipe.disconnect(FULL, undefined, 40), /no consumer at 40 Hz/);
   assert.equal(Pipe.consumers(FULL), 1, "a rate no consumer holds releases nothing");
   Pipe.disconnect(FULL);
   await sleep(100);

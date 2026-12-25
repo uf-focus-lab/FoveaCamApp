@@ -41,13 +41,14 @@ Both reach JavaScript as `dispatch` and `frameAge` in the probe snapshot
 before it renders.** Each subscriber states `wantedHz()`; `Stream::demandHz()` is
 their maximum, and a brick passes its own demand to its input. The default is every
 frame, so a recorder, a tracker, a control loop and a JS worker always get every
-frame. Only a view states a rate: its display's. The camera is never throttled or
+frame. Only a view states a rate, its display's ([`usePipeView`](./pipes.md)). The camera is never throttled or
 triggered for it; frames are shed after capture.
 
-`Demand::Shed` keeps the first frame of each `1/hz` slot of the frames' own clock,
-so two eyes shed the same instants and a second brick at the same rate sheds
-nothing more. A source within 10 % of the rate is not shed at all. A shed frame is
-not a drop.
+`Demand::Shed` keeps one frame per `1/hz` slot of the frames' own clock and lends one
+slot either way. An irregular or triggered source therefore loses nothing while it is
+no faster than the rate. A faster one never has a slot to lend and keeps the first
+frame of each slot, so two eyes shed the same instants and a second brick at the same
+rate sheds nothing more. A shed frame is not a drop.
 
 A brick whose output depends on every input frame (`alternating`, `raster-stack`)
 demands every frame whatever its own consumers want.
