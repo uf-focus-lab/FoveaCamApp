@@ -31,8 +31,6 @@ const ctl = vi.hoisted(() => ({
   visionWorkers: [] as Array<{ onResult: (r: unknown) => void; init: Record<string, unknown> }>,
   detectors: [] as string[], // MarkerDetector dictionaries, in construction order
   markerResults: [] as unknown[], // what the detector stream yields
-  wirings: [] as Array<Record<string, unknown>>, // registerGraphWiring payloads
-  wiringDisposed: 0,
   probes: 0,
   probesDisposed: 0,
   reports: [] as string[],
@@ -105,14 +103,7 @@ vi.mock("@orchestrator/store-hub", () => {
 vi.mock("@orchestrator/vision-worker-host", () => ({
   createVisionWorker: (init: Record<string, unknown>, onResult: (r: unknown) => void) => {
     ctl.visionWorkers.push({ onResult, init });
-    return { sendParams: () => {}, terminate: () => {} };
-  },
-}));
-
-vi.mock("@orchestrator/graph-topology", () => ({
-  registerGraphWiring: (w: Record<string, unknown>) => {
-    ctl.wirings.push(w);
-    return () => ctl.wiringDisposed++;
+    return { sendParams: () => {}, setInput: () => {}, terminate: () => {} };
   },
 }));
 
@@ -160,6 +151,7 @@ vi.mock("@orchestrator/diagnostics", () => ({
   timeSpan: async <T,>(_n: string, fn: () => Promise<T>) => fn(),
 }));
 
+import { graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
 import calibrateIntrinsicSession from "@modules/calibrate-intrinsic/session";
 import { MIN_SOLVE_SAMPLES } from "@modules/calibrate-intrinsic/contract";
 import { INTRINSIC_STORE } from "@lib/calibration-records";
@@ -168,7 +160,7 @@ import { INTRINSIC_STORE } from "@lib/calibration-records";
 
 function fakeLease(serial: string) {
   return {
-    camera: { serial, stream: {}, pixel_format: "Mono8" },
+    camera: { serial, stream: {}, pixel_format: "Mono8", getFeatureInt: (key: string) => (key === "Width" ? 4 : 3) },
     release: vi.fn(),
   };
 }
@@ -192,8 +184,6 @@ function harness() {
   ctl.visionWorkers.length = 0;
   ctl.detectors.length = 0;
   ctl.markerResults.length = 0;
-  ctl.wirings.length = 0;
-  ctl.wiringDisposed = 0;
   ctl.probes = 0;
   ctl.probesDisposed = 0;
   ctl.reports.length = 0;
@@ -203,14 +193,8 @@ function harness() {
   ctl.calibrate = async () => SOLVE_OK;
   ctl.subPix = async (pts) => pts;
 
-  const broker = {
-    connect: vi.fn((id: string) => ({
-      shmName: `/fv.${id}`,
-      spec: { width: 4, height: 3, channels: 4, bytesPerFrame: 48 },
-    })),
-    disconnect: vi.fn(),
-  };
-  const session = calibrateIntrinsicSession(broker as never, {} as never);
+  setGraph(memoryGraph());
+  const session = calibrateIntrinsicSession();
   const [serverEp, clientEp] = createEndpointPair();
   const server = new Channel(serverEp);
   const client = new Channel(clientEp);
@@ -242,7 +226,6 @@ function harness() {
 
   return {
     session,
-    broker,
     call,
     setState,
     checkerResult,
@@ -570,40 +553,30 @@ describe("calibrateNow", () => {
 });
 
 describe("profiler visibility", () => {
-  it("registers the checker worker as a graph node wired to the convert pipe", async () => {
+  const row = (id: string) => graphReport().find((r) => r.id === id);
+
+  it("declares the checker worker on the convert pipe, metered under its id", async () => {
     const h = harness();
     await h.call("refresh");
     await h.call("select", { serial: "CAM1" });
     await settle();
-    const wiring = ctl.wirings.find((w) =>
-      (w.nodes as Array<{ id: string }>).some((n) => n.id.includes("checker")),
-    )!;
-    expect(wiring).toBeDefined();
-    const node = (wiring.nodes as Array<Record<string, unknown>>)[0]!;
-    expect(node.transport).toBe("worker");
-    const edge = (wiring.edges as Array<Record<string, unknown>>)[0]!;
-    expect(edge.from).toBe("camera/CAM1/convert");
-    expect(edge.to).toBe(node.id);
-    // Meter name == node id: the worker self-meter folds onto the node.
-    expect(ctl.visionWorkers[0]!.init.meterName).toBe(node.id);
+    const { init } = ctl.visionWorkers[0]!;
+    expect(init.pipes).toMatchObject([{ role: "C", width: 4, height: 3 }]);
+    expect(row(String(init.meterName))).toMatchObject({ kind: "checker", transport: "worker", inputs: [{ from: "camera/CAM1/convert", port: "C" }] });
     await h.call("deselect");
     await settle();
-    expect(ctl.wiringDisposed).toBeGreaterThan(0); // unregistered on teardown
+    expect(graphReport()).toEqual([]);
   });
 
-  it("registers the marker detector node + a JS-side probe (no native probe API)", async () => {
+  it("declares the marker detector on the camera and meters it", async () => {
     const h = harness();
     await h.call("refresh");
     h.setState("method", "MARKER");
     await settle();
     await h.call("select", { serial: "CAM1" });
     await settle();
-    const wiring = ctl.wirings.find((w) =>
-      (w.nodes as Array<{ id: string }>).some((n) => n.id === "camera/CAM1/detect"),
-    )!;
-    expect(wiring).toBeDefined();
-    const edge = (wiring.edges as Array<Record<string, unknown>>)[0]!;
-    expect(edge.from).toBe("camera/CAM1");
+    expect(row("camera/CAM1/detect")!.inputs.map(({ from }) => from)).toEqual(["camera/CAM1"]);
+    expect(row("camera/CAM1/convert")!.state).toBe("parked");
     expect(ctl.probes).toBe(1);
     await h.call("deselect");
     await settle();
