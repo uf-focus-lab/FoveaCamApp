@@ -151,6 +151,7 @@ describe("decoder transport boundaries", () => {
   it("publishes compact per-eye deltas while snapshots and trusted hooks retain complete readouts", async () => {
     const hub = new Hub(); const session = hub.add(new ServerSession("mirror-link", mirrorLink));
     const runtime = new AgentRuntime(hub);
+    await runtime.request({ kind: "events" });
     const [a, b] = createEndpointPair(); const client = new Channel(a); const server = new Channel(b);
     session.attach(server); const patches: any[] = [];
     const decoderPatches: any[] = [];

@@ -3,19 +3,40 @@ import type { Hub } from "./runtime.js";
 import { summarizeAgentEvent } from "./agent-event-summary.js";
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as new (...args: string[]) => (...args: unknown[]) => Promise<unknown>;
+/** Sessions are observed from an `events` request until this long after the last
+ * one; the SSE stream asks every 500 ms. */
+export const LISTENER_IDLE_MS = 10_000;
+
 /** Trusted code has full orchestrator authority. This is deliberately not a sandbox.
  * Async deadlines stop waiting; synchronous JS/native work cannot be interrupted. */
 export class AgentRuntime {
   private readonly events: { sequence: number; time: number; value: unknown; bytes: number }[] = [];
   private sequence = 0;
   private eventBytes = 0;
-  private readonly unobserve: () => void;
+  /** The newest sequence no longer kept. */
+  private dropped = 0;
+  private unobserve: (() => void) | null = null;
+  private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly hooks = new Map<string, { revision: number; session: string; dispose: () => void }>();
   private readonly hookRevisions = new Map<string, number>();
   private readonly cleanups = new Map<string, () => unknown>();
   private activeExecutions = 0;
-  constructor(private readonly hub: Hub) {
-    this.unobserve = hub.observeAgent(value => this.emit(value));
+  constructor(private readonly hub: Hub) {}
+  private listen(): void {
+    this.unobserve ??= this.hub.observeAgent(value => this.emit(value));
+    clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => this.unlisten(), LISTENER_IDLE_MS);
+    this.idleTimer.unref?.();
+  }
+  /** A cursor from before now reads a gap: later events may be missed. */
+  private unlisten(): void {
+    clearTimeout(this.idleTimer);
+    if (!this.unobserve) return;
+    this.unobserve();
+    this.unobserve = null;
+    this.events.length = 0;
+    this.eventBytes = 0;
+    this.dropped = ++this.sequence;
   }
   private emit(value: unknown): void {
     let encoded: string;
@@ -27,6 +48,7 @@ export class AgentRuntime {
     while (this.events.length > 256 || this.eventBytes > 2 * 1024 * 1024) {
       const removed = this.events.shift()!;
       this.eventBytes -= removed.bytes;
+      this.dropped = removed.sequence;
     }
   }
   private async runTrusted(run: () => Promise<unknown>): Promise<unknown> {
@@ -58,7 +80,7 @@ export class AgentRuntime {
       case "snapshot": return this.hub.agentSession(operation.session).agentSnapshot();
       case "patch-state": return this.hub.agentSession(operation.session).agentPatchState(operation.patch, operation.revision);
       case "command": return this.hub.agentSession(operation.session).agentCommand(operation.command, operation.argument);
-      case "events": return { sequence: this.sequence, gap: operation.after !== undefined && operation.after < (this.events[0]?.sequence ?? 1) - 1, events: this.events.filter(e => e.sequence > (operation.after ?? 0)).map(({ bytes: _bytes, ...event }) => event) };
+      case "events": this.listen(); return { sequence: this.sequence, gap: operation.after !== undefined && operation.after < this.dropped, events: this.events.filter(e => e.sequence > (operation.after ?? 0)).map(({ bytes: _bytes, ...event }) => event) };
       case "patch-command": {
         this.code(operation.code);
         const compiled = new AsyncFunction("api", "argument", "context", operation.code);
@@ -102,6 +124,7 @@ export class AgentRuntime {
     }
   }
   async cleanup(): Promise<unknown> {
+    this.unlisten();
     this.hub.agentCleanup();
     for (const hook of this.hooks.values()) hook.dispose(); this.hooks.clear();
     const errors: string[] = [];
@@ -120,5 +143,5 @@ export class AgentRuntime {
 
     return { cleaned: true, errors: [...errors], timedOut, runningExecutions: this.activeExecutions, sideEffectsReversed: false };
   }
-  dispose(): void { this.unobserve(); void this.cleanup(); this.events.length = 0; }
+  dispose(): void { void this.cleanup(); this.events.length = 0; }
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { Hub, ServerSession } from "../orchestrator/runtime";
-import { AgentRuntime } from "../orchestrator/agent-runtime";
+import { AgentRuntime, LISTENER_IDLE_MS } from "../orchestrator/agent-runtime";
 import { cmd, defineContract, Channel } from "../lib/orchestrator/protocol";
 import { manualControl } from "../modules/manual-control/contract";
 import { validateSchema } from "../lib/agent/schema";
@@ -41,6 +41,28 @@ describe("authoritative passive agent runtime",()=>{
     expect((s.agentSnapshot() as any).telemetry.ready).toBe(true);
     await runtime.request({kind:"execute",code:"api.registerCleanup('reset',()=>api.session('manual-control').setState('zoom',9)); return 4"});
     await runtime.cleanup();expect(s.state.zoom).toBe(9);expect(await runtime.request({kind:"patches"})).toMatchObject({hooks:[],commands:[],cleanups:[]});runtime.dispose();
+  });
+  it("observes sessions only while something reads events",async()=>{
+    vi.useFakeTimers();
+    try {
+      const hub=new Hub();const s=hub.add(new ServerSession("manual-control",manualControl));const runtime=new AgentRuntime(hub);
+      const observers=()=>(s as unknown as {agentObservers:Set<unknown>}).agentObservers.size;
+      const read=(after?:number)=>runtime.request({kind:"events",after}) as Promise<{sequence:number;gap:boolean;events:unknown[]}>;
+      expect(observers()).toBe(0);
+      const {sequence}=await read();
+      expect(observers()).toBe(1);
+      s.setState("zoom",11);
+      expect(await read(sequence)).toMatchObject({gap:false,events:[{value:{session:s.name}}]});
+      await vi.advanceTimersByTimeAsync(LISTENER_IDLE_MS-1);expect(observers()).toBe(1);
+      const last=await read(sequence);
+      await vi.advanceTimersByTimeAsync(LISTENER_IDLE_MS);expect(observers()).toBe(0);
+      s.setState("zoom",12);
+      const resumed=await read(last.sequence);
+      expect(resumed).toMatchObject({gap:true,events:[]});
+      expect(await read(resumed.sequence)).toMatchObject({gap:false});
+      await runtime.cleanup();expect(observers()).toBe(0);
+      runtime.dispose();
+    } finally { vi.useRealTimers(); }
   });
   it("validates nested types and rejects unsupported input types",()=>{
     expect(validateSchema({type:"object",properties:{value:{type:"number"}},required:["value"],additionalProperties:false},{value:2})).toBeNull();
