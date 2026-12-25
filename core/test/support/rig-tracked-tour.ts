@@ -81,7 +81,7 @@ export type CaseResult = {
   underruns: number;
   restarts: number;
   // How far the simulated controller was behind the wall clock, ms.
-  simBehind: { worst: number; mean: number };
+  simBehind: { worst: number; mean: number; withheld: number };
   planning: MotionProbe["planning"];
   ageMs: number[];
   errPx: number[];
@@ -100,6 +100,11 @@ export type CaseResult = {
   // far (null otherwise).
   aims: { eye: Eye; truePx: number; drawnPx: number; shiftPx: number | null }[];
 };
+
+/** The command and the modelled mirror stay within this. */
+export const CAP_V = 98.05;
+/** What no starvation of the host excuses. */
+export const guardFault = (kind: string) => /^(guardClamped|refused)\//.test(kind);
 
 const quantile = (a: number[], f: number) => a.length ? [...a].sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(a.length * f))] : NaN;
 export const med = (a: number[]) => quantile(a, 0.5);
@@ -161,15 +166,21 @@ export async function openRig(profile: "lifted" | "baseline", eyeModels?: Record
 
   const host = watchHost();
   // Flies again, twice at most, what the machine starved the host or the
-  // simulator in. A case that does something of its own while it flies calls
-  // `fly`.
+  // simulator in, unless it did what no starvation excuses. Every flight's
+  // own result is printed. A case that does something of its own while it
+  // flies calls `fly`.
+  let flownAgain = 0;
   async function run(o: CaseOptions, again = 2): Promise<CaseResult> {
     const startMs = host.nowMs();
     const r = await fly(o);
-    const starvedMs = Math.max(host.worst(startMs), r.simBehind.worst);
-    if (starvedMs <= SURVIVED_STALL_MS) return r;
-    console.log(`the machine withheld the processor for ${starvedMs.toFixed(0)} ms${again ? ": flown again" : ""}`);
-    if (!again) return r;
+    const hostMs = host.worst(startMs), simMs = r.simBehind.withheld;
+    if (Math.max(hostMs, simMs) <= SURVIVED_STALL_MS) return r;
+    const wrong = !!r.refusedAtCall || !!r.planFaults || r.peakV > CAP_V || Object.keys(r.faults).some(guardFault);
+    const last = wrong || !again;
+    console.log(`starved flight ${3 - again} of 3: the system withheld the processor from the host for ${hostMs.toFixed(0)} ms, from the simulator for ${simMs.toFixed(0)} ms (the slowest plan took ${(r.planning.maxUs / 1000).toFixed(1)} ms); ` +
+      `${JSON.stringify(r.statuses)} ${JSON.stringify(r.faults)} underruns ${r.underruns} restarts ${r.restarts} age ${med(r.ageMs).toFixed(0)}/${p95(r.ageMs).toFixed(0)} ms peak ${r.peakV.toFixed(2)} V${r.refusedAtCall ? ` refused ${r.refusedAtCall}` : ""}: ${last ? "judged as it is" : "flown again"}`);
+    if (last) return r;
+    flownAgain++;
     await sleep(FORGOTTEN_MS);
     return run(o, again - 1);
   }
@@ -274,6 +285,7 @@ export async function openRig(profile: "lifted" | "baseline", eyeModels?: Record
     await sleep(300);
     poll = false;
     await watch;
+    console.log(`${flownAgain} flights flown again`);
     await host.close();
     m.close();
     device.close();

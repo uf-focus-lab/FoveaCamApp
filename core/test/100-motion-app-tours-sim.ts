@@ -28,15 +28,16 @@
 // under the same bounds; the baseline caps only pace the tracked strip's tour
 // slower.
 // A case that fails while the machine withheld the processor longer than the
-// stall the stream is built to survive says so and flies again; one stalled
-// on every attempt fails as inconclusive.
+// stall the stream is built to survive says so and flies again, but for a
+// refusal, a guard fault or a command past the range; one stalled on every
+// attempt fails as inconclusive.
 // PROFILE=lifted,baseline (default both), ONLY=<case>, SECONDS=<per case>,
 // VERBOSE=1.
 import assert from "node:assert/strict";
 import { steadyNowNs } from "core";
 import type { ExposureRecord, Visit } from "core/Motion";
 import { createImmPredictor } from "core/Tracker";
-import { CX, CY, F, med, openRig, p95 } from "./support/rig-tracked-tour.ts";
+import { CAP_V, CX, CY, F, guardFault, med, openRig, p95 } from "./support/rig-tracked-tour.ts";
 import { FORGOTTEN_MS, SURVIVED_STALL_MS, watchHost } from "./support/host-stall.ts";
 import { sleep } from "./support/sim.ts";
 
@@ -301,9 +302,12 @@ for (const profile of PROFILES) {
         } else rows.push(`${x.name} ${hz.toFixed(1)} Hz gap med ${med(gaps).toFixed(0)} p95 ${p95(gaps).toFixed(0)} max ${gapMax.toFixed(0)} ms${resumed !== null ? ` restarted ${resumed.toFixed(0)} ms` : ""}`);
       }
       const name = `${profile}/${c.name}`;
-      const stalledMs = fail.length ? Math.max(host.worst(startMs), behind.worst) : 0;
+      const guarded = Object.keys(kinds).some(guardFault) || rig.worst() > CAP_V;
+      if (guarded) fail.push(`guard fault or ${rig.worst().toFixed(1)} V`);
+      const excusable = fail.length > 0 && !guarded && !refusals.length && !planFaults;
+      const stalledMs = excusable ? Math.max(host.worst(startMs), behind.withheld) : 0;
       const stalled = stalledMs > SURVIVED_STALL_MS;
-      const verdict = !fail.length ? "pass" : stalled ? `inconclusive (host stalled ${stalledMs.toFixed(0)} ms)` : "FAIL";
+      const verdict = !fail.length ? "pass" : stalled ? `inconclusive (host stalled ${stalledMs.toFixed(0)} ms, flight ${attempt} of ${ATTEMPTS})` : "FAIL";
       if (stalled) await sleep(FORGOTTEN_MS);
       if (stalled && attempt < ATTEMPTS) flights.splice(flights.findIndex((f) => f.c === c && f.attempt === attempt) + 1, 0, { c, attempt: attempt + 1 });
       else if (fail.length) failures.push(`${name}: ${stalled ? `${verdict}: ` : ""}${fail.join("; ")}`);

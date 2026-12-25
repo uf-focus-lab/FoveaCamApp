@@ -19,14 +19,13 @@
 // FEED=set|imm, ONLY=<case substring>, SECONDS=<per case>; DEBUG=1 probes,
 // VERBOSE=1 prints faults.
 import assert from "node:assert/strict";
-import { type CaseOptions, type Feed, med, openRig, p95 } from "./support/rig-tracked-tour.ts";
+import { CAP_V, type CaseOptions, type Feed, guardFault, med, openRig, p95 } from "./support/rig-tracked-tour.ts";
 
 const FEEDS = (process.env.FEED ? [process.env.FEED] : ["imm", "set"]) as Feed[];
 const ONLY = process.env.ONLY;
 const SECONDS = Number(process.env.SECONDS ?? 4);
-// The command stays within this; the bound sample is at most this old
-// (median, p95).
-const CAP_V = 98.05, AGE_MED_MS = 60, AGE_P95_MS = 80;
+// The bound sample is at most this old (median, p95).
+const AGE_MED_MS = 60, AGE_P95_MS = 80;
 // The farthest centre the range lets a line along the strip take on L, px,
 // and how far the drawn centre plus its shift may miss the segment.
 const LINE_EDGE_PX = 913, SHIFTED_MISS_PX = 5;
@@ -52,6 +51,7 @@ try {
       for (const eye of ["L", "R"] as const)
         if (r.okLate[eye] < 4) fail.push(`${eye} starved (${r.okLate[eye]} Ok in the second half)`);
       if (r.planFaults) fail.push(`${r.planFaults} plan faults ${JSON.stringify(r.faults)}`);
+      if (Object.keys(r.faults).some(guardFault)) fail.push(`guarded ${JSON.stringify(r.faults)}`);
       if (r.faultedProbes) fail.push(`faulted in ${r.faultedProbes} probes`);
       if (r.underruns) fail.push(`${r.underruns} underruns`);
       if (r.peakV > CAP_V) fail.push(`peak ${r.peakV.toFixed(2)} V`);
