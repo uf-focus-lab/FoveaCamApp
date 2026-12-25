@@ -880,30 +880,36 @@ void burstOfEdits(Rig &rig, Report &report) {
 
 // A planner stalled past the trigger horizon on a still target: the windows
 // it lost are told, each once.
-void windowsMissed(Rig &rig, Report &report) {
-  constexpr uint32_t EVERY_US = 5000;
+void windowsMissed(Rig &rig, Report &report, unsigned requests, uint64_t horizonUs) {
+  constexpr uint32_t EVERY_US = 20'000;
   rig.strobes(200);
   ExposeRequest r;
   r.cameras = CAMERA_L;
   r.pulseUs = 200;
   r.everyUs = EVERY_US;
   r.always = true;
-  rig.stream().expose(r);
+  const int64_t at = rig.now() + 50 * MS;
+  const uint32_t apartUs = EVERY_US / requests;
+  for (unsigned i = 0; i < requests; i++) {
+    r.atNs = at + int64_t(i) * apartUs * 1000;
+    rig.stream().expose(r);
+  }
   rig.world.run(SEC);
   const Mark from = mark(rig);
   const uint64_t before = rig.stream().probe().windowsMissed;
-  rig.stream().stall(180);
+  rig.stream().stall(300);
   rig.world.run(SEC);
   const auto own = since(rig, from.exposures, [](const ExposureRecord &) { return true; });
   uint64_t absent = 0, told = 0;
   for (size_t i = 1; i < own.size(); i++)
-    absent += (own[i]->plannedOpenUs - own[i - 1]->plannedOpenUs + EVERY_US / 2) / EVERY_US - 1;
+    absent += (own[i]->plannedOpenUs - own[i - 1]->plannedOpenUs + apartUs / 2) / apartUs - 1;
   for (size_t i = from.faults; i < rig.faults.size(); i++)
     told += rig.faults[i].kind == "windowsMissed" ? rig.faults[i].count : 0;
   const Metrics now = rig.stream().probe();
   report.say("%zu windows, %d absent, %d told, %d counted, horizon %d us", own.size(), int(absent), int(told), int(now.windowsMissed - before),
              int(now.triggerHorizonUs));
   report.expect(absent > 5 && absent == told && told == now.windowsMissed - before, "not every window lost is told");
+  report.expect(now.triggerHorizonUs == horizonUs, "not %d us", int(horizonUs));
 }
 
 // ---- 109: a settled edit's exposures replace the ones before ------------------------------
@@ -1977,7 +1983,9 @@ std::vector<Scenario> scenarios() {
   for (const Drag &drag : drags)
     out.push_back({std::string("107/") + drag.name, {.eyes = MIRROR_LINK_EYES},
                    [&drag](Rig &rig, Report &report) { dragScan(rig, report, drag); }});
-  out.push_back({"exposures/windows-missed", {.eyes = MIRROR_LINK_EYES}, windowsMissed});
+  for (const auto &[requests, horizonUs] : {std::pair{1u, uint64_t(168'000)}, std::pair{32u, uint64_t(120'000)}})
+    out.push_back({"exposures/windows-missed-" + std::to_string(requests), {.eyes = MIRROR_LINK_EYES},
+                   [requests, horizonUs](Rig &rig, Report &report) { windowsMissed(rig, report, requests, horizonUs); }});
   out.push_back({"107/burst", {.eyes = MIRROR_LINK_EYES}, burstOfEdits});
   out.push_back({"108/edits", {}, tourEdits});
   for (const auto &[name, ampDeg] : {std::pair("1", 1.0), std::pair("1.22", 1.22), std::pair("1.5", 1.5)})

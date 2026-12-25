@@ -69,8 +69,8 @@ a settled scan costs a few packets a second.
   the ring holds (probe `program.laps`: "too long"), when its caps cannot
   follow it, so no lap is drawn as the last, or without a mirror record.
   Tours and scans on tracks are streamed.
-- Repeating exposures are queued as far ahead as the laps are granted, but
-  together fill at most three quarters of the controller's trigger queue.
+- Repeating exposures are queued as far ahead as the laps are granted, or as
+  [the trigger queue](#trigger-horizon) allows.
 
 ## A scan's phase {#anchors}
 
@@ -106,10 +106,13 @@ underruns within 2 s of one another on a full reserve, end the tour with a
 
 ## Windows ahead {#trigger-horizon}
 
-The windows of repeating exposures are queued as far ahead as the motion is
-planned, at least 100 ms (`triggerHorizonUs` in `probe()`). A planner stalled
-for longer loses those that open meanwhile: one `windowsMissed` fault a stall,
-with their number.
+**The trigger horizon is the queue divided by the window rate, at most 1 s**:
+the windows of repeating exposures are queued as far ahead as the motion is
+planned, and together fill at most three quarters of the controller's 256
+triggers, shared evenly. Two requests at 50 Hz reach the full second, 64 of
+them 60 ms. `probe()` tells the shortest as `triggerHorizonUs`. A planner
+stalled for longer loses the windows that open meanwhile: one `windowsMissed`
+fault a stall, with their number.
 
 ## Virtual time {#virtual-time}
 
