@@ -312,8 +312,10 @@ export function createInstances(deps: InstanceDeps) {
     }
     if (!target) return;
     const { port1, port2 } = new MessageChannelMain();
-    target.postMessage({ type: "channel:connect", windowId }, [port1]);
-    event.sender.postMessage("orchestrator:port", null, [port2]);
+    // The page gets the first port; the second, with the ring grants, ends in its preload.
+    const rings = new MessageChannelMain();
+    target.postMessage({ type: "channel:connect", windowId }, [port1, rings.port1]);
+    event.sender.postMessage("orchestrator:port", null, [port2, rings.port2]);
   });
 
   return { registry, exits: () => exits.snapshot(), drainSessions, spawnProbe, killProbe, probedCameras: () => probedCameras };

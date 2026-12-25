@@ -276,14 +276,16 @@ process.parentPort.on("message", (e) => {
     // (`win/<windowId>/...` composition).
     case "window:closed":
       return hub.windowClosed(message.windowId);
-    case "channel:connect":
-      if (firstPort && e.ports.length > 0) {
+    case "channel:connect": {
+      const [port, rings] = e.ports;
+      if (!port) return;
+      if (firstPort) {
         firstPort = false;
         if (Number.isFinite(forkTs)) span("boot.firstPortAttached", Date.now() - forkTs);
       }
       // The window's stable id keys the sessions' per-window behaviour.
-      for (const port of e.ports) hub.attach(port, { windowId: message.windowId });
-      return;
+      return hub.attach(port, { windowId: message.windowId, rings });
+    }
     // store-hub.ts listens for these itself.
     case "store:res":
     case "store:changed":

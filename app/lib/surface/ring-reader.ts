@@ -4,6 +4,7 @@
 // copies frames for the page's own readers: they ask over a port and get their
 // buffer back filled. spec: docs/spec/orchestration/orchestrator-protocol.md#shm-client
 import type { FramePayload } from "@lib/orchestrator/protocol.js";
+import type { RingGrants } from "./ring-grants.js";
 import { withShmReadResult, type ShmReadResult } from "@lib/orchestrator/frame-payload.js";
 import {
   PIPE_READ,
@@ -51,7 +52,7 @@ const isNotYet = (r: unknown): r is ReaderNotYet =>
 const isGone = (r: unknown): r is ReaderGone =>
   typeof r === "object" && r !== null && (r as ReaderGone).gone === true;
 
-export function serveRingReads(reader: ReaderAddon, port: MessagePort): void {
+export function serveRingReads(reader: ReaderAddon, port: MessagePort, grants?: RingGrants): void {
   const handles = new Map<string, { gen: number; handle: ReaderHandle }>();
 
   function handleFor(seg: string, gen: number): ReaderHandle {
@@ -229,6 +230,12 @@ export function serveRingReads(reader: ReaderAddon, port: MessagePort): void {
     }
   }
 
-  port.onmessage = (message) => handleReadMessage(port, message.data);
+  const receive = (data: unknown) => handleReadMessage(port, data);
+  const ringOf = (data: unknown) => {
+    const msg = data as ShmReadRequest | PipeReadRequest | PipeReadSeqRequest | undefined;
+    return msg?.kind === SHM_READ ? msg.payload.shm?.seg : msg?.kind === PIPE_READ || msg?.kind === PIPE_READ_SEQ ? msg.shmName : undefined;
+  };
+  const take = grants?.gate(ringOf, receive) ?? receive;
+  port.onmessage = (message) => take(message.data);
   port.start();
 }

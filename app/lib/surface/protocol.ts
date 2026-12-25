@@ -12,10 +12,12 @@ export const SURFACE_PORT = "fovea:surface-port";
 /** The preload's word to the page that the worker itself failed. */
 export const SURFACE_DOWN = "fovea:surface-down";
 
-/** From the preload to the worker it created, once. */
+/** From the preload to the worker it created: the reader once, then each granted ring. */
 export interface SurfaceBoot {
   /** Path of the ring reader addon, absent in a window without rings. */
   reader?: string;
+  /** Name of a ring that the orchestrator connected for this window. */
+  granted?: string;
 }
 
 export interface RingSpec {

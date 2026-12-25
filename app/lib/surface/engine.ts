@@ -20,6 +20,10 @@ const RATE_FRAMES = 13;
 /** One slow reading is a busy worker; this many in a row are a slower display. */
 const SLOWER_READINGS = 10;
 const SMOOTHING = 0.8;
+/** How often the rings are looked at between animation frames. */
+export const ARRIVAL_MS = 1;
+/** Without an animation frame for this long the window is hidden. */
+const HIDDEN_MS = 50;
 
 type Reads = { handle: ReaderHandle; spec: RingSpec; back: ArrayBuffer; failed: number };
 type Source = {
@@ -51,6 +55,8 @@ type View = {
   stages: Stages;
   dirty: boolean;
   failed: boolean;
+  /** The animation frame it was last drawn in. */
+  drawnIn: number;
 };
 
 export interface SurfaceHost {
@@ -59,6 +65,8 @@ export interface SurfaceHost {
   webgl(events: { lost(): void; restored(): void }): Renderer | null;
   now(): number;
   requestFrame(run: (at: number) => void): void;
+  /** Runs `run` after about `ARRIVAL_MS`. */
+  soon(run: () => void): void;
 }
 
 const smooth = (previous: number | undefined, value: number) =>
@@ -78,6 +86,10 @@ export class SurfaceEngine {
   private readonly reports: ReturnType<typeof setInterval>;
   private stopped = false;
   private scheduled = false;
+  private watching = false;
+  /** Counts animation frames; `frameAt` is when the last one ran. */
+  private frame = 0;
+  private frameAt = 0;
   private times: number[] = [];
   private hz = 0;
   private slower = 0;
@@ -146,7 +158,7 @@ export class SurfaceEngine {
       case "view": {
         const { canvas } = message;
         const output = canvas.getContext("bitmaprenderer")!;
-        return void this.views.set(message.view, { canvas, output, width: 0, height: 0, other: null, stages: {}, dirty: false, failed: false });
+        return void this.views.set(message.view, { canvas, output, width: 0, height: 0, other: null, stages: {}, dirty: false, failed: false, drawnIn: -1 });
       }
       case "size":
         return this.edit(message.view, { width: message.width, height: message.height });
@@ -274,6 +286,7 @@ export class SurfaceEngine {
     if (view.canvas.height !== view.height) view.canvas.height = view.height;
     view.output.transferFromImageBitmap(bitmap);
     view.dirty = false;
+    view.drawnIn = this.frame;
     this.presenting.push(a);
   }
 
@@ -290,16 +303,37 @@ export class SurfaceEngine {
     // What the last animation frame drew is on the screen now.
     for (const source of this.presenting.splice(0))
       if (source.sensorAt !== undefined) source.ageMs = smooth(source.ageMs, this.host.now() - source.sensorAt);
+    this.frame++;
+    this.frameAt = this.host.now();
+    const reading = this.readAll();
+    for (const [id, view] of this.views) if (view.dirty) this.show(id, view);
+    this.measure(at);
+    if (reading) this.watch();
+    if (reading || !this.hz) this.schedule();
+    else this.times = [];
+  }
+
+  private readAll(): boolean {
     let reading = false;
     for (const [id, source] of this.sources) {
       if (!source.ring) continue;
       reading = true;
       this.read(id, source, source.ring);
     }
-    for (const [id, view] of this.views) if (view.dirty) this.show(id, view);
-    this.measure(at);
-    if (reading || !this.hz) this.schedule();
-    else this.times = [];
+    return reading;
+  }
+
+  /** Draws a frame as it arrives, so that it makes the display's next refresh. */
+  private watch(): void {
+    if (this.watching) return;
+    this.watching = true;
+    this.host.soon(() => {
+      this.watching = false;
+      if (this.stopped || this.host.now() - this.frameAt > HIDDEN_MS || !this.readAll()) return;
+      // Twice in one refresh would be drawn for nothing.
+      for (const [id, view] of this.views) if (view.dirty && view.drawnIn !== this.frame) this.show(id, view);
+      this.watch();
+    });
   }
 
   private measure(at: number): void {

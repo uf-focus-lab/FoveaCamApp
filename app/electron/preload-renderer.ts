@@ -14,5 +14,5 @@ import { installSurface } from "./preload-surface";
 declare const require: NodeRequire;
 
 const reader = `electron-${process.versions.electron}-${process.arch}-shm-reader.node`;
-installSurface({ reader: path.join(path.dirname(require.resolve("core")), ".bin", reader) });
-installBridge();
+const grants = installSurface({ reader: path.join(path.dirname(require.resolve("core")), ".bin", reader) });
+installBridge({ grants });

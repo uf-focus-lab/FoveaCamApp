@@ -245,8 +245,21 @@ export class Channel {
   // Local readers per topic this side holds open on the peer.
   private readonly frameReaders = new Map<string, number>();
 
-  constructor(private readonly endpoint: Endpoint, private readonly meter?: ControlMeter) {
+  private readonly grantedRings = new Set<string>();
+
+  constructor(
+    private readonly endpoint: Endpoint,
+    private readonly meter?: ControlMeter,
+    private readonly grant?: (ring: string) => void,
+  ) {
     endpoint.onMessage((msg) => this.dispatch(msg));
+  }
+
+  /** Lets the peer's window read this ring. Its surface worker opens no other. */
+  grantRing(name: string): void {
+    if (this.grantedRings.has(name)) return;
+    this.grantedRings.add(name);
+    this.grant?.(name);
   }
 
   private reply(method: string, response: Res): void {
@@ -404,6 +417,7 @@ export class Channel {
    *  call time — a coalesced frame sits in `framePending` first) and post. */
   private postFrame(topic: string, payload: FramePayload): void {
     payload.meta!.tPublish = Date.now();
+    if (payload.shm) this.grantRing(payload.shm.seg);
     const stats = this.touchStats(topic);
     stats.sent++;
     stats.bytes += payload.data?.byteLength ?? 0;

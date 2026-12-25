@@ -799,9 +799,10 @@ export class Hub {
     return () => this.channelClosedHooks.delete(fn);
   }
 
-  attach(port: MessagePortMain, meta?: { windowId?: string | null }): void {
+  /** `rings` leads to the window's preload, which passes the granted ring names on. */
+  attach(port: MessagePortMain, meta?: { windowId?: string | null; rings?: MessagePortMain }): void {
     port.start();
-    const ch = new Channel(mainEndpoint(port), this.controlMeter);
+    const ch = new Channel(mainEndpoint(port), this.controlMeter, (ring) => meta?.rings?.postMessage(ring));
     this.channels.add(ch);
     if (meta?.windowId) this.channelWindows.set(ch, meta.windowId);
     for (const s of this.sessions) s.attach(ch);
@@ -823,6 +824,7 @@ export class Hub {
       for (const s of this.sessions) reportThrow(s.name, () => s.detach(ch));
       this.channels.delete(ch);
       this.channelWindows.delete(ch);
+      meta?.rings?.close();
       ch.close(); // rejects any pending outbound requests, clears frame gate state
     });
   }

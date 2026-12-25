@@ -219,6 +219,12 @@ export function connect(): Promise<Channel> {
       resolve(ch);
     }
     window.addEventListener("message", onPort);
+    // Main owns the process and sees its exit, which a closed port does not show reliably.
+    // Closing the channel rejects every request that still waits for an answer.
+    window.foveaBridge.onOrchestratorDown((report) => {
+      orchestratorDown.value = report;
+      void channel?.then((ch) => ch.close());
+    });
     window.foveaBridge.connectOrchestrator();
   }));
 }
@@ -259,19 +265,6 @@ export type OrchestratorDownReport = {
  *  ignores the broadcast. A `clean` report is recorded but the surface hides
  *  it (a graceful shutdown is not a user-facing failure). */
 export const orchestratorDown = shallowRef<OrchestratorDownReport | null>(null);
-
-// If the orchestrator process dies, every request awaiting a response on the
-// current channel would otherwise hang forever (a module `await`ing a command
-// inside <suspense> never resolves). `main.ts` owns the child process and
-// detects the exit reliably, so it broadcasts here instead of relying on
-// MessagePort close semantics across a process crash. Full transparent
-// reconnect (respawn + re-subscribe already-mounted sessions) is out of scope.
-window.foveaBridge.onOrchestratorDown((report) => {
-  // Only surface in windows that actually connected to the orchestrator — a
-  // passive/never-connected window is not "associated with the dead task".
-  if (channel) orchestratorDown.value = report;
-  channel?.then((ch) => ch.close());
-});
 
 // Renderer-side event-loop lag probe — started once at module load, module-scope
 // singleton so every `StreamView` inspector overlay reads the same numbers

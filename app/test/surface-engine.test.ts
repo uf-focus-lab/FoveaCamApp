@@ -33,6 +33,7 @@ function setup({ webgl = true, broken = [] as number[] } = {}) {
     context.events!.lost();
   };
   let next: ((at: number) => void) | undefined;
+  let later: (() => void) | undefined;
   const engine = new SurfaceEngine({
     post: (message) => void posted.push(message),
     reader: () => ({
@@ -52,7 +53,16 @@ function setup({ webgl = true, broken = [] as number[] } = {}) {
     webgl: (events) => ((context.events = events), webgl ? renderer : null),
     now: () => Date.now(),
     requestFrame: (run) => void (next = run),
+    soon: (run) => void (later = run),
   });
+  /** A look at the rings between two animation frames. */
+  const look = (ms = 1) => {
+    const run = later;
+    later = undefined;
+    vi.advanceTimersByTime(ms);
+    run?.();
+    return !!run;
+  };
   const frame = () => {
     const run = next;
     next = undefined;
@@ -70,7 +80,7 @@ function setup({ webgl = true, broken = [] as number[] } = {}) {
   const open = (source: number, shmName: string) =>
     engine.handle({ t: "ring", source, ring: { shmName, bytes: 4, format: "gray8", width: 2, height: 1 } });
   const show = (id: number, source: number, other: number | null = null) => engine.handle({ t: "show", view: id, source, other, stages: {} });
-  return { engine, rings, publish, posted, view, open, show, frame, context, lose };
+  return { engine, rings, publish, posted, view, open, show, frame, look, context, lose };
 }
 const of = <T extends FromSurface["t"]>(posted: FromSurface[], t: T) => posted.filter((m) => m.t === t) as Extract<FromSurface, { t: T }>[];
 
@@ -222,4 +232,32 @@ it("says once that a ring cannot be read, and rests while no ring is open", () =
   s.engine.handle({ t: "close", source: 10 });
   s.frame();
   expect(s.frame()).toBe(false);
+});
+
+it("draws a frame as it arrives, once per refresh, and sleeps while the window is hidden", () => {
+  const { publish, view, open, show, frame, look } = setup();
+  publish("a", 1);
+  open(1, "a");
+  const { shown } = view(1);
+  show(1, 1);
+  frame();
+  expect(shown).toHaveLength(1);
+  publish("a", 2);
+  look();
+  expect(shown).toHaveLength(1);
+  frame();
+  expect(shown).toHaveLength(2);
+  frame();
+  look();
+  publish("a", 3);
+  look();
+  expect(shown).toHaveLength(3);
+  publish("a", 4);
+  look();
+  expect(shown).toHaveLength(3);
+  look(100);
+  expect(look()).toBe(false);
+  frame();
+  expect(shown).toHaveLength(4);
+  expect(look()).toBe(true);
 });

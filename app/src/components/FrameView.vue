@@ -71,6 +71,11 @@ const props = defineProps({
     required: false,
     default: {},
   },
+  /** Tooltips of overlay lines, by name. */
+  overlayHints: {
+    type: NoCheck<Record<string, string>>(),
+    default: () => ({}),
+  },
   invert: {
     type: Boolean,
     default: false,
@@ -232,7 +237,7 @@ const overlayEntries = computed(() => {
   if (!props.overlay) return [];
   const entries = Object.entries(props.overlay);
   const pad = Math.max(...entries.map(([k]) => k.length)) + 1;
-  return entries.map(([k, v]) => k.padEnd(pad, " ") + ": " + v);
+  return entries.map(([k, v]) => ({ name: k, line: k.padEnd(pad, " ") + ": " + v }));
 });
 
 const style = computed<StyleValue>(() => {
@@ -382,8 +387,9 @@ function mouseEdge(point: FramePointer | null) {
         :font-size="4"
       >
         <div
-          v-for="(line, i) in overlayEntries"
-          :key="i"
+          v-for="{ name, line } in overlayEntries"
+          :key="name"
+          :title="overlayHints[name]"
           style="margin: 0.2em 0"
         >
           {{ line }}

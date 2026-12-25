@@ -23,14 +23,18 @@ asks for a port (`fovea:surface-port`) and gets nothing else.
 - The addon's path comes from the preload; no message of the page carries a path.
 - The page's own helper workers (stereo match, raw gain, LED detection, the Mirror
   Dynamics reader) are started by the surface worker, **by name from a fixed table**.
-- What a page can still do through its port: open a shared-memory ring by name, as the
-  page's own reads always could, and send these fixed programs pictures.
-- The dev server needs `worker-src 'self'`, so there a page could start any file the dev
-  server serves as a worker with Node. The packaged policy is `'none'`.
+- **The worker opens only rings that the orchestrator connected for this window.** Each
+  connection has a second port that ends in the preload, never in the page. The orchestrator
+  sends the ring's name on it when it answers `connectPipe` or sends a session frame, and the
+  preload tells the worker (`ring-grants.ts`). A request that arrives before its grant waits,
+  at most 1 s, and is then refused by name.
+- A dev run has the same policy as the built app: `/@worker/…` of the dev server serves each
+  worker as one file (`devWorkers` in `vite.config.ts`), because the page's policy would also
+  refuse the module imports of a worker that the preload started.
 
 `npm run check:boundaries` refuses Node, the orchestrator, `new Worker` and a second
 native module in anything a page or the worker reaches. `npm run test:isolation` attacks
-every built window and injects markup through the TeleCanvas preview.
+every window, built and on a dev server, and injects markup through the TeleCanvas preview.
 
 ## Messages {#protocol}
 
@@ -53,17 +57,26 @@ those reads over a port, off the page's thread.
 
 Source: `app/lib/surface/engine.ts`
 
-Each animation frame the worker reads the newest frame of every open ring once, into the
-back one of two buffers, and draws the views whose picture or stages changed. A ring that
-many views show is read and uploaded once. The loop stops while no ring is open.
+**A frame is drawn when it arrives and shown at the next refresh the compositor still takes.**
+The worker looks at every open ring at each animation frame and once a millisecond between
+them, reads a new frame into the back one of two buffers, and draws the views whose picture or
+stages changed, each at most once between two animation frames. A ring that many views show is
+read and uploaded once. The loop stops while no ring is open; without animation frames, in a
+hidden window, nothing is read.
+
+Medians for three 1440x1080 views at 120 Hz with 97 fps sources, from a Chromium trace: capture
+to hand-over 5.1 ms (per view: read 0.2, upload 0.2, draw 1.5, hand-over below 0.1), then **7.7 ms
+in the compositor**, which waits for its own deadline and the refresh after it. That part is
+Chromium's. Capture to screen is 13.1 ms; it is 17.4 when rings are read at animation frames only.
 
 - **A replaced ring keeps its last picture until the new one delivers.** The page binds
   the successor first and closes the old source on its first frame, or after 1 s.
 - Ten failed reads in a row are reported once.
 - The display rate is measured from the loop and is what the window states as `maxHz` when
   it [connects](./pipes.md#pipe-session).
-- **Frame Age** in the inspector is the sensor time to the animation frame after the draw,
-  when the picture is on the screen, on the worker's clock.
+- **Frame Age** in the inspector is the sensor time to the animation frame after the draw, on
+  the worker's clock. The screen shows the picture up to one refresh later, which a worker
+  cannot measure.
 
 ## Failures {#failures}
 

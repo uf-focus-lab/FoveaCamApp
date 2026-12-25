@@ -4,8 +4,8 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// The renderer's entire main-process surface (contextIsolation), exposed as
-// `foveaBridge` by the preload: one table of channels, one of bridge methods. A
+// The renderers' entire main-process surface (contextIsolation), of which each preload
+// exposes its window's part (bridge-access.ts) as `foveaBridge`: one table of channels, one of bridge methods. A
 // MessagePort cannot cross a bridge call; ports arrive via `window.postMessage`.
 // Imports stay type-only: each preload bundle inlines this module.
 import type { SaveRunCommit, SaveRunState } from "@lib/save-run";
@@ -23,7 +23,7 @@ export type { ProbeCamera };
 export type { TeleCanvasMode, TeleCanvasStatus };
 
 /** Bridge method → channel. `FoveaBridge` is derived from these tables and the
- *  channel types below; the preload installs them as-is. */
+ *  channel types below; a window's preload installs its own rows. */
 export const bridgeInvokes = {
   getAgentStatus: "agent:status",
   enableAgent: "agent:enable",
@@ -32,6 +32,8 @@ export const bridgeInvokes = {
   getConnectorState: "connector:state",
   /** Turn the connector on or off, or change its scope, its port or the peers it dials. Remembered. */
   applyConnectorSettings: "connector:apply",
+  /** Show or clear the calibration target on the TeleCanvas display. */
+  showDisplayTarget: "telecanvas:show-target",
   /** Run a command that takes no arguments, logged as `user`. */
   invokeConnectorCommand: "connector:invoke",
   /** Stop the running command logged as `seq`, whoever started it; rejects if it already ended. */
@@ -65,7 +67,9 @@ export const bridgeInvokes = {
   openPerfSnapshotFolder: "perf-snapshot:open-folder",
   /** Only files inside the perf-snapshots folder are revealed. */
   revealPerfSnapshot: "perf-snapshot:reveal",
+  /** Show this viewer window's recording in its folder. */
   revealRecording: "viewer:reveal",
+  /** Only crash logs and dumps are revealed. */
   revealCrashFile: "crash:reveal",
   /** How app instances ended, across launches. */
   getInstanceExits: "instance-exits:get",
@@ -115,7 +119,7 @@ export const bridgeSends = {
   fitDecoderInspector: "window:fit-decoder-inspector",
   /** Keep this window above all others. */
   setWindowPinned: "window:set-pinned",
-  /** Fork this viewer window's playback engine; its port arrives as `viewer:port`. */
+  /** Fork this viewer window's playback engine over the file main opened it for; its port arrives as `viewer:port`. */
   spawnViewerEngine: "viewer:spawn",
   /** Arms main's close intercept while this viewer has exports. */
   setViewerExportsActive: "viewer:exports-active",
@@ -187,11 +191,12 @@ export interface InvokeChannels {
   "perf-snapshot:write": { args: [content: string]; ret: string };
   "perf-snapshot:open-folder": { args: []; ret: string };
   "perf-snapshot:reveal": { args: [file: string]; ret: void };
-  "viewer:reveal": { args: [file: string]; ret: void };
+  "viewer:reveal": { args: []; ret: void };
   "crash:reveal": { args: [file: string]; ret: void };
   "instance-exits:get": { args: []; ret: InstanceExits };
   "telecanvas:get-status": { args: []; ret: TeleCanvasStatus };
   "telecanvas:get-canvas": { args: []; ret: CanvasStatus };
+  "telecanvas:show-target": { args: [show: boolean]; ret: void };
   "telecanvas:set-panel": { args: [panel: Size | null]; ret: void };
   "export:save-dialog": { args: [defaultName: string, ext: string]; ret: string | null };
   "probe:cameras": { args: []; ret: ProbeCamera[] | null };
@@ -222,7 +227,7 @@ export interface SendChannels {
   "window:open-debug": [session: string, kind?: string];
   "window:fit-decoder-inspector": [layout: DecoderInspectorLayout];
   "window:set-pinned": [pinned: boolean];
-  "viewer:spawn": [file: string];
+  "viewer:spawn": [];
   "viewer:exports-active": [active: boolean];
   "viewer:close-confirmed": [];
 }

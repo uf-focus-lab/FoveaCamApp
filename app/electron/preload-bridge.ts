@@ -9,14 +9,22 @@
 // main world via `window.postMessage`. Each preload entry is its own build pass, so
 // this module and bridge.ts inline; sandboxed preloads cannot require sibling chunks.
 import { contextBridge, ipcRenderer } from "electron";
+import type { WindowClass } from "@lib/windows";
 import { bridgeInvokes, bridgeListens, bridgeSends, type FoveaBridge } from "./bridge";
+import { WINDOW_CLASS_ARG, WINDOW_METHODS } from "./bridge-access";
+
+const kind = process.argv.find((arg) => arg.startsWith(WINDOW_CLASS_ARG))?.slice(WINDOW_CLASS_ARG.length) as WindowClass | undefined;
+const own = new Set<string>(kind && WINDOW_METHODS[kind]);
 
 const table = <M extends string, C extends string>(methods: Record<M, C>, wrap: (channel: C) => unknown) =>
-  Object.fromEntries(Object.entries<C>(methods).map(([method, channel]) => [method, wrap(channel)]));
+  Object.fromEntries(Object.entries<C>(methods).filter(([method]) => own.has(method)).map(([method, channel]) => [method, wrap(channel)]));
 
-export function installBridge() {
+/** `grants` gets the names of the rings that the orchestrator lets this window read. */
+export function installBridge({ grants }: { grants?: (ring: string) => void } = {}) {
   ipcRenderer.on("orchestrator:port", (e) => {
-    window.postMessage("orchestrator:port", "*", e.ports);
+    const [page, rings] = e.ports;
+    if (rings && grants) rings.onmessage = ({ data }) => grants(data);
+    window.postMessage("orchestrator:port", "*", [page!]);
   });
 
   const bridge = {

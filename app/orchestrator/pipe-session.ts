@@ -110,6 +110,7 @@ export function pipeSession(deps: PipeSessionDeps): PipeSessionHandle {
           const handle = broker.connect(pipeId, maxHz);
           const ch = ctx?.channel;
           if (ch) {
+            ch.grantRing(handle.shmName);
             let held = connectLedger.get(ch);
             if (!held) connectLedger.set(ch, (held = new Map()));
             const key = heldKey(pipeId, handle.epoch);

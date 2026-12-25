@@ -137,6 +137,8 @@ const overlay = computed(() => {
   return result;
 });
 
+const HINTS = { "Frame Age": "From the sensor to the refresh after the draw. The screen shows it up to one refresh later: the browser's own delay, about 8 ms at 120 Hz." };
+
 // Projectable pane descriptor for the project-to-window button — implicit: the
 // feed carries its stream address, so any
 // frame- or pipe-backed view is projectable with no extra wiring. Null (no
@@ -164,6 +166,7 @@ if (props.projectable) publishTile(tile, () => projection.value);
     :stages="stages"
     :stalled="feed ? stallSeconds : null"
     :overlay="overlay"
+    :overlay-hints="HINTS"
     :title="title"
     :footnote="footnote"
     :theme="theme"
