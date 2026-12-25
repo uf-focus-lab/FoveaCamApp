@@ -16,7 +16,7 @@ import {
   UNMATCHED_SEQUENCE,
   encodeExposureRecord,
   eyeExposures,
-} from "@orchestrator/exposure-record";
+} from "@lib/exposure-record";
 import { exposureRecord } from "./helpers/fake-device";
 
 const OFFSET_NS = 5_000_000n;

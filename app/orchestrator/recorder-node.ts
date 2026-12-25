@@ -21,7 +21,7 @@ import { report } from "./diagnostics.js";
 import type { StreamStats, FinalizeStats } from "./recorder/types.js";
 import type { ExposureRecord } from "core/Motion";
 import { RECORDING_FORMAT_KEY, RECORDING_FORMAT_VERSION } from "@src/viewer/motion-record";
-import { ExposureJoin, encodeExposureRecord, type Lane } from "./exposure-record.js";
+import { ExposureJoin, encodeExposureRecord, type Lane } from "@lib/exposure-record";
 import { motionNode } from "./motion-node.js";
 import { activeControllerStore } from "./controller-store.js";
 

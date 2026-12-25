@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { McapWriter } from "@mcap/core";
 import { afterAll, describe, expect, it } from "vitest";
 import type { ExposureRecord } from "core/Motion";
-import { encodeExposureRecord, eyeExposures } from "@orchestrator/exposure-record";
+import { encodeExposureRecord, eyeExposures } from "@lib/exposure-record";
 import { openFovea } from "@src/viewer/source";
 import { createPlayer, nullMeter } from "@src/viewer/player";
 import { D_PER_VOLT } from "@src/viewer/recorded-calibration";

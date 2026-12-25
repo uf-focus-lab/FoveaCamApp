@@ -3,7 +3,7 @@ import { deflateSync } from "node:zlib";
 import { McapWriter } from "@mcap/core";
 import { expect, it } from "vitest";
 import { readDynamicsRecording, sensorRaster } from "@modules/calibrate-dynamics/recording";
-import { encodeExposureRecord } from "@orchestrator/exposure-record";
+import { encodeExposureRecord } from "@lib/exposure-record";
 import { EXPOSURE_TOPIC } from "../../docs/schema/fovea";
 
 it("opens a recording by its exposure records: strobe timing, matched sequence and commanded volts", async () => {

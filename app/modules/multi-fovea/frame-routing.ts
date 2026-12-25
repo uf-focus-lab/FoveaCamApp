@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import type { StreamPayload } from "@lib/orchestrator/client";
-import { ExposureJoin } from "@orchestrator/exposure-record";
+import { ExposureJoin } from "@lib/exposure-record";
 import type { ExposureRecord } from "core/Motion";
 import type { MotionExposureRecord } from "@src/viewer/motion-record";
 import type { GainObservation, RawFoveaPreview, RollingTelemetry, TargetExposure } from "./contract";

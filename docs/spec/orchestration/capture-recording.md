@@ -135,7 +135,7 @@ a JS worker — a legitimate SHM/JS boundary; `core/test/29-raw-pipe.ts` is cano
 
 ### Exposure records {#exposure-records}
 
-Source: `app/orchestrator/exposure-record.ts`
+Source: `app/lib/exposure-record.ts`
 
 Every recording opens the data channel `motion/exposures` (`EXPOSURE_TOPIC`)
 and subscribes to the motion node's exposure records for its lifetime.

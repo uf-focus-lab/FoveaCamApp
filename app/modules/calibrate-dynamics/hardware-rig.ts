@@ -5,7 +5,7 @@ import { errorMessage } from "@lib/util/errors";
 import type { Calibration, ExposureRecord, MirrorRecord } from "core/Motion";
 import { activeController } from "@orchestrator/controller";
 import { motionNode, type LeaseFault } from "@orchestrator/motion-node";
-import { ExposureJoin } from "@orchestrator/exposure-record";
+import { ExposureJoin } from "@lib/exposure-record";
 import { hostNowNs } from "@orchestrator/time-align";
 import { sizeOf } from "@orchestrator/graph-nodes";
 import { connectedRoles, matchTriple, retryUntil, type CameraLease } from "@orchestrator/registry";
