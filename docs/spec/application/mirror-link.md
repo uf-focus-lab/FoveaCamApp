@@ -62,15 +62,10 @@ shape, scanning or not.
 
 ### Auto vergence {#auto-vergence}
 
-The SAME fovea-into-wide template-match loop Disparity Scope runs — one control law, one
-tuning surface, one set of hold semantics, hoisted to `@lib/vergence/` so neither app
-imports across module boundaries. Read
-[disparity-scope §match-join](./disparity-scope.md#match-join) and
-[§control-law](./disparity-scope.md#control-law) (with
-[§capture-epoch-target](./disparity-scope.md#capture-epoch-target),
-[§derivative-on-measurement](./disparity-scope.md#derivative-on-measurement) and
-[§seed-space](./disparity-scope.md#seed-space)) for the law itself; only the differences
-are spelled out here.
+Disparity Scope's own nodes and law, over the same tuning: read
+[match join](./disparity-scope.md#match-join), [control law](./disparity-scope.md#control-law),
+[capture-epoch target](./disparity-scope.md#capture-epoch-target) and
+[operator writes](./disparity-scope.md#seed-space) there. Only the differences are here.
 
 **Nodes** (all under `win/mirror-link`, built on ENGAGE and disposed on disengage — the
 ring-reader's on-demand shape, not disparity-scope's always-on one):
@@ -81,7 +76,13 @@ ring-reader's on-demand shape, not disparity-scope's always-on one):
 | `…/slice/vergence-strip/scale/match` | the strip at the match scale `s` |
 | `camera/<L\|R>/convert/scale/vergence-needle` | each RAW fovea at `foveaTileSize` |
 | `win/mirror-link/match/L`, `…/R` | the two `template-match` nodes |
-| `win/mirror-link/pid` | the join + the three DOF controllers |
+| `win/mirror-link/vergence` | the join and the law, with each eye's manual trim as `turn` |
+| `win/mirror-link/mirror/L`, `…/R` | the `mirror-out` nodes that feed the eyes' planner tracks |
+
+**Who moves the mirrors.** Engaged and idle, each lane follows its track, and no JavaScript runs
+between a fovea frame and the mirror it moves. The session gives the lanes to the tracks on engaging, after
+a scan, after a halt ends and on a new controller, and takes them back with a plain follow
+before it disengages. A scan plays its own program around the pose the loop holds.
 
 The needle source is the RAW convert pipe, never a homography-undistorted one
 ([§needle-geometry](./disparity-scope.md#needle-geometry)) — the §views rectify pipes
@@ -91,21 +92,20 @@ exist for the operator's views and the ring reader, not for the match.
 triple's stored `zoom_override`, then the calibration-measured fovea↔wide ratio, then 1
 ([§magnification](./disparity-scope.md#magnification)).
 
-**Holds.** `hold: match low score` and `hold: match stale` are the shared ones. The one
-app-specific hold is `paused: scanning`: while the scan runs each fovea frame is a RING,
-not the dot the needle was cut from, so a step would servo on noise — the integrators keep
-their values and the loop resumes the moment the scan stops. Engagement is allowed at any
-time, scanning or not. `hold: mirrors not following`: the loop steps only while the
-mirrors follow. Halted, it does not step; a step the mirrors refuse returns the integrators
-to the last pose they took.
+**Holds.** `hold: match low score` and `hold: match stale` are the shared ones.
+`paused: scanning`: during a scan each fovea frame is a RING, not the dot the needle was cut
+from, so the node holds, and goes on when the scan stops. Engagement is allowed at any
+time, scanning or not. `hold: mirrors not following`: the loop steps only while the mirrors
+follow. Halted, it does not step. When the planner refuses a step's pose (the mirrors stay on
+the one before), the session writes the loop back to the pose of at least 100 ms earlier.
 
-**Seams with the sliders.** On ENGAGE the controllers are seeded with `seedVergence` from
+**Seams with the sliders.** On ENGAGE the node is written with `seedVergence` from
 the current commanded ANGLES (never a volts round-trip —
 [§seed-space](./disparity-scope.md#seed-space)); with `pan = 0` and the sliders as the only
 authority, that reconstruction reproduces the held pose exactly. While engaged the
-integrated `verge`/`v_shift` are mirrored into `state.verge`/`state.shift` at ~10 Hz so the
-sliders show the result. A MANUAL slider write (one that differs from the mirror) re-seeds
-that one controller; a `steer` re-references the loop by resetting `pan` to 0 (the new ray
+node's `verge`/`v_shift` are mirrored into `state.verge`/`state.shift` at ~10 Hz so the
+sliders show the result. A MANUAL slider write (one that differs from the mirror) writes
+that one quantity; a `steer` re-references the loop by resetting `pan` to 0 (the new ray
 is the new intent) and re-steering the strip. On DISENGAGE the mirror is flushed and `pan`
 — which has no slider — folds into `target`/`target_angle`, so the disengaged chain
 reproduces the engaged pose bit-for-bit and the mirrors hold.

@@ -1,25 +1,27 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 //
 // Disparity Scope's stream graph: the triple's pictures, the strip and tile cut
-// around the target, the match chain, the object tracker and the foveas'
-// disparity. Nodes nobody reads stay parked.
+// around the target, the match chain, the object tracker, the vergence that puts both
+// eyes on the target, and the foveas' disparity. Nodes nobody reads stay parked.
 // spec: docs/spec/application/disparity-scope.md#topology
 
 import type { Rect } from "core/Geometry";
 import type { CalibratedTriple } from "@orchestrator/calibration";
-import type { Description } from "@orchestrator/graph";
+import type { Description, Node } from "@orchestrator/graph";
 import { cropNode, sizeOf, stereoNode, tripleNodes, type TrackerType } from "@orchestrator/graph-nodes";
 import { matchNodeIds, matchNodes, type MatchChain, type MatchScales } from "@orchestrator/match-chain";
 import { SIGNED_DISPARITY_WINDOW } from "@lib/vergence/disparity-window";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import type { Eye } from "@lib/eyes";
+import { EYES, type Eye } from "@lib/eyes";
 
 const APP = "disparity-scope";
-export const PID_NODE = nodeId.win(APP, "pid");
+export const VERGENCE = nodeId.win(APP, "vergence");
 export const MATCH = matchNodeIds(APP);
-export const IMM: Record<Eye, string> = { L: nodeId.win(APP, "imm", "L"), R: nodeId.win(APP, "imm", "R") };
+/** Feeds the eye's track in the planner. */
+export const MIRROR: Record<Eye, string> = { L: nodeId.win(APP, "mirror", "L"), R: nodeId.win(APP, "mirror", "R") };
 const STEREO = nodeId.stereo("scope");
-const MOTION = { kind: "analysis", schema: "motion" } as const;
+
+export type VergenceParams = Extract<Node, { kind: "vergence" }>["params"];
 
 type Triple = Pick<CalibratedTriple, "leases" | "undistort">;
 const serialC = ({ leases }: Triple): string => leases.C.camera.serial;
@@ -35,13 +37,14 @@ export interface ScopeAim {
   scales: MatchScales;
   /** Someone looks at the match scores. */
   heatmap?: boolean;
+  vergence: VergenceParams;
 }
 
 /** The wide picture everything is cut from. Uncalibrated, it is the converted
  *  one and the control law holds. */
 export const widePipe = (triple: Triple): string => tripleNodes(triple, true).pictures.C;
 
-/** Without a `tracker` nothing tracks; an iteration ends with its node. */
+/** Without a `tracker` the target is the operator's. */
 export function disparityScopeGraph(triple: Triple, aim: ScopeAim, tracker: TrackerType | null): Description {
   const { nodes, labels, pictures } = tripleNodes(triple, true);
   const [wide, fovea] = [sizeOf(triple.leases.C.camera), sizeOf(triple.leases.L.camera)];
@@ -54,16 +57,10 @@ export function disparityScopeGraph(triple: Triple, aim: ScopeAim, tracker: Trac
       [tilePipe(triple)]: cropNode(pictures.C, wide, aim.tile),
       ...match,
       ...(tracker && { [kcf]: { kind: tracker, inputs: [pictures.C] } }),
+      [VERGENCE]: { kind: "vergence", inputs: tracker ? [MATCH.L, MATCH.R, kcf] : [MATCH.L, MATCH.R], params: aim.vergence },
+      ...Object.fromEntries(EYES.map((eye) => [MIRROR[eye], { kind: "mirror-out", inputs: [VERGENCE], params: { eye } } as Node])),
       // Foveated gaze makes disparity signed, so the search window is symmetric.
       [STEREO]: stereoNode(pictures.L, pictures.R, fovea, SIGNED_DISPARITY_WINDOW),
-    },
-    services: {
-      ...Object.fromEntries((["L", "R"] as const).map((eye) => [IMM[eye], {
-        kind: "imm", output: MOTION, inputs: [{ from: PID_NODE, port: "pid", type: { kind: "analysis" as const, schema: "pid" } }],
-      }])),
-      [nodeId.controller()]: {
-        inputs: (["L", "R"] as const).map((eye) => ({ from: IMM[eye], port: `track ${eye}`, type: MOTION })),
-      },
     },
     labels,
   };

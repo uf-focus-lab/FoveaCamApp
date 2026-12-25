@@ -1,0 +1,243 @@
+// Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+//
+// The node kind `vergence`: both eyes onto one target of the wide picture, a tracked
+// one or an operator's.
+// spec: docs/spec/application/disparity-scope.md#actuation
+
+#include "Vergence.h"
+
+#include "ControlNode.h"
+#include "MatchResult.h"
+#include "SteerResult.h"
+#include "TrackPredictor.h"
+
+namespace {
+
+using namespace Graph;
+using Motion::Dof;
+using Motion::Vec2;
+using Motion::Vergence;
+
+constexpr const char *EYES[] = {"L", "R"};
+
+const char *nameOf(Vergence::Verdict v) {
+  switch (v) {
+  case Vergence::Verdict::Held: return "held";
+  case Vergence::Verdict::Stepped: return "stepped";
+  case Vergence::Verdict::LowScore: return "low score";
+  case Vergence::Verdict::Stale: return "stale";
+  case Vergence::Verdict::Skewed: return "skewed";
+  }
+  return "";
+}
+
+Dof dofIn(const Value &v) {
+  const auto at = [&](const char *key) { return v.need(key).asNumber().value(); };
+  return {{at("panX"), at("panY")}, at("verge"), at("v_shift")};
+}
+Value valueOfDof(const Dof &d) {
+  return Value::Object{{"panX", d.pan.x}, {"panY", d.pan.y}, {"verge", d.verge}, {"v_shift", d.shift}};
+}
+/** One number per quantity; pan's serves both axes. */
+Dof perDof(const Value &v) {
+  const auto at = [&](const char *key) { return v.need(key).asNumber().value(); };
+  return {{at("pan"), at("pan")}, at("verge"), at("v_shift")};
+}
+
+class VergenceNode final : public ControlNode<SteerResult::Ptr> {
+public:
+  /** Misses in a row that lose the object. */
+  static constexpr int LOST_AFTER = 10;
+
+  explicit VergenceNode(const Build &a)
+      : ControlNode(a, "steer", STEER_TAG), predictor_(TrackPredictor::create(a.id + "/predictor")) {
+    setParams(a.params);
+  }
+  ~VergenceNode() override { stop(); }
+
+  void setParams(const Value &p) override {
+    Vergence::Params next;
+    if (const auto &lens = p["lens"]; lens.present())
+      next.lens = Vergence::Lens{*pointIn(lens.need("focal")), *pointIn(lens.need("center"))};
+    next.baselineMm = *p.number("baselineMm");
+    next.gains = perDof(p.need("gains"));
+    next.limits = perDof(p.need("limits"));
+    next.sensitivity = *p.number("sensitivity");
+    next.maxStep = p.number("maxStep").value_or(next.maxStep);
+    next.minScore = *p.number("minScore");
+    next.hold = p.flag("hold").value_or(false);
+    next.maxAgeMs = p.number("maxAgeMs").value_or(next.maxAgeMs);
+    next.partnerMs = p.number("partnerMs").value_or(next.partnerMs);
+    next.skewMs = p.number("skewMs");
+    const double scale = *p.number("scale");
+    const auto &set = p["set"];
+    const auto n = set.present() ? int64_t(set.number("n").value()) : 0;
+    const auto point = set.present() ? pointIn(set["point"]) : std::nullopt;
+    const auto dof = set.present() && set["dof"].present() ? std::optional(dofIn(set["dof"])) : std::nullopt;
+    const auto follow = int64_t(p.number("follow").value_or(0));
+    std::array<Vec2, 2> turn;
+    for (size_t e = 0; e < 2; ++e)
+      turn[e] = pointIn(p["turn"][EYES[e]]).value_or(Vec2{});
+
+    std::scoped_lock lock(mutex_);
+    law_.setParams(next);
+    if (next.lens)
+      predictor_->lens(next.lens->focal, next.lens->center);
+    scale_ = scale;
+    turn_ = turn;
+    bool send = false;
+    if (follow != follow_) {
+      follow_ = follow;
+      send = std::exchange(tracking_, false);
+      lost_ = false;
+      misses_ = 0;
+    }
+    if (n != set_) {
+      set_ = n;
+      send = true;
+      if (point)
+        law_.aim(*point, Arv::steadyNowNs());
+      if (dof)
+        law_.set(*dof);
+    }
+    if (send)
+      rest();
+  }
+
+protected:
+  std::shared_ptr<PortPipe::InPort> reader(size_t i, const PortPipe::OutPort &from) override {
+    if (i == 2)
+      return reading<TrackResult::Ptr>(i, from, "track", [this](const TrackResult::Ptr &r) {
+        if (r)
+          take(*r);
+      });
+    return reading<MatchResult::Ptr>(i, from, MATCH_TAG, [this, eye = int(i)](const MatchResult::Ptr &r) {
+      if (r)
+        take(eye, *r);
+    });
+  }
+
+private:
+  void take(int eye, const MatchResult &r) {
+    const Vec2 center{r.origin.x + (r.rect.x + r.rect.width / 2.0) / scale_,
+                      r.origin.y + (r.rect.y + r.rect.height / 2.0) / scale_};
+    const auto pairs = law_.pairs();
+    const auto verdict = law_.match(eye, {center, r.score, r.seq, r.stampNs}, Arv::steadyNowNs());
+    if (!verdict)
+      return;
+    verdict_ = *verdict;
+    // The next tracked frame carries the new pose itself.
+    if (law_.pairs() != pairs && !tracking_)
+      rest();
+    describe();
+  }
+
+  void take(const TrackResult &r) {
+    ++tracked_;
+    const auto sample = predictor_->track(r);
+    if (!follow_ || lost_)
+      return;
+    if (r.overridden || r.found)
+      misses_ = 0;
+    else if (++misses_ >= LOST_AFTER) {
+      lost_ = true;
+      tracking_ = false;
+      rest();
+    }
+    if (r.found && !r.overridden) {
+      tracking_ = true;
+      box_ = r.bbox;
+      law_.aim({r.center.x, r.center.y}, Arv::steadyNowNs());
+      if (sample && law_.params().lens)
+        steer(*sample);
+    }
+    describe();
+  }
+
+  /** Both eyes on the target's ray, standing still. */
+  void rest() {
+    if (!law_.params().lens)
+      return;
+    Motion::TrackSample still;
+    still.direction = law_.params().lens->angle(law_.target());
+    still.atNs = Arv::steadyNowNs();
+    steer(still);
+  }
+
+  void steer(const Motion::TrackSample &ray) {
+    auto s = SteerResult::create();
+    for (int e = 0; e < 2; ++e) {
+      const Vec2 turn{law_.offset(e).x + turn_[e].x, law_.offset(e).y + turn_[e].y};
+      s->eye[e] = Motion::TrackSample::create();
+      s->eye[e]->direction = {ray.direction.x + turn.x, ray.direction.y + turn.y};
+      s->eye[e]->velocity = ray.velocity;
+      s->eye[e]->distanceMm = law_.distanceMm();
+      s->eye[e]->atNs = ray.atNs;
+      s->eye[e]->maxAgeUs = ray.maxAgeUs;
+    }
+    send(std::move(s));
+  }
+
+  void describe() {
+    show([&]() -> Value {
+      const auto at = law_.target();
+      const auto [l, r] = law_.scores();
+      Value::Object o{{"set", double(set_)},
+                      {"dof", valueOfDof(law_.dof())},
+                      {"target", valueOf(at.x, at.y)},
+                      {"verdict", nameOf(verdict_)},
+                      {"pairs", double(law_.pairs())},
+                      {"scores", Value::Object{{EYES[0], l}, {EYES[1], r}}},
+                      {"track", Value::Object{{"follow", double(follow_)},
+                                              {"results", double(tracked_)},
+                                              {"tracking", tracking_},
+                                              {"lost", lost_},
+                                              {"bbox", tracking_ ? Value(Value::Object{{"x", box_.x},
+                                                                                      {"y", box_.y},
+                                                                                      {"width", box_.width},
+                                                                                      {"height", box_.height}})
+                                                                 : Value()}}}};
+      if (const auto error = law_.error())
+        o["error"] = valueOfDof(*error);
+      return o;
+    });
+  }
+
+  Vergence law_;
+  const std::unique_ptr<TrackPredictor> predictor_;
+  double scale_ = 1; // match pixels per wide pixel
+  std::array<Vec2, 2> turn_; // of each eye alone, rad
+  int64_t set_ = 0, follow_ = 0;
+  bool tracking_ = false, lost_ = false;
+  int misses_ = 0;
+  uint64_t tracked_ = 0;
+  cv::Rect box_;
+  Vergence::Verdict verdict_ = Vergence::Verdict::Held;
+};
+
+const Kind::Add vergence{{
+    .name = "vergence",
+    .ports = {{"match L", {MATCH_TAG}}, {"match R", {MATCH_TAG}}, {.name = "track", .accepts = {"track"}, .optional = true}},
+    .params = {{"scale", "number"},
+               {"lens", "{ focal: Point2d; center: Point2d }", true},
+               {"baselineMm", "number"},
+               {"gains", "{ pan: number; verge: number; v_shift: number }"},
+               {"limits", "{ pan: number; verge: number; v_shift: number }"},
+               {"sensitivity", "number"},
+               {"maxStep", "number", true},
+               {"minScore", "number"},
+               {"hold", "boolean", true},
+               {"follow", "number", true},
+               {"set", "{ n: number; point?: Point2d; dof?: { panX: number; panY: number; verge: number; v_shift: number } }", true},
+               {"turn", "{ L: Point2d; R: Point2d }", true},
+               {"maxAgeMs", "number", true},
+               {"partnerMs", "number", true},
+               {"skewMs", "number", true}},
+    .live = true,
+    .output = false,
+    .follows = true,
+    .emits = STEER_TAG,
+    .make = connected<VergenceNode>,
+}};
+
+} // namespace

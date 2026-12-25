@@ -54,6 +54,7 @@
 #include "PortPipe.h"    // measure_in / predict_out ports (native-port-pipe.md)
 #include "Stream/Stream.h"
 #include "ThreadMeter.h"
+#include "TrackPredictor.h"
 #include "TrackResult.h" // the measure_in payload (tracker link)
 #include "napi-helper.h"
 
@@ -361,12 +362,14 @@ public:
   ImmResult::Ptr ingest(const ImmMeasurement &m) {
     std::scoped_lock lock(mutex_);
     meter_.ingest("measure", Arv::steadyNowMs());
+    lastTrack_ = nullptr;
     if (!passesSpeedGate(m))
       return lastIngest_;
     auto out = core_.ingest(m);
     lastIngest_ = out;
     if (out && out->found && !out->overridden)
-      publishTrack(static_cast<int64_t>(m.deviceTimestamp));
+      if (const auto track = trackAt(static_cast<int64_t>(m.deviceTimestamp)))
+        motionOut_->push(track);
     return out;
   }
 
@@ -382,6 +385,13 @@ public:
     if (offset) offset_ = *offset;
     if (distanceMm) distanceMm_ = *distanceMm;
     if (maxAgeUs) maxAgeUs_ = *maxAgeUs;
+  }
+
+  /** What the object of `r` does, when it is known. */
+  Motion::TrackSample::Ptr track(const TrackResult &r) {
+    ingestFromPort(r);
+    std::scoped_lock lock(mutex_);
+    return lastTrack_;
   }
 
   /** Unset disables the gate. */
@@ -491,9 +501,9 @@ private:
     return true;
   }
 
-  void publishTrack(int64_t atNs) {
+  Motion::TrackSample::Ptr trackAt(int64_t atNs) {
     Vec3 x, y;
-    if (!frame_ || !core_.state(x, y)) return;
+    if (!frame_ || !core_.state(x, y)) return nullptr;
     const double zx = (x[0] - frame_->cx) / frame_->fx;
     const double zy = (y[0] - frame_->cy) / frame_->fy;
     auto t = Motion::TrackSample::create();
@@ -502,7 +512,7 @@ private:
     t->distanceMm = distanceMm_;
     t->atNs = atNs;
     t->maxAgeUs = maxAgeUs_;
-    motionOut_->push(t);
+    return lastTrack_ = t;
   }
 
   void setPeriodNs(double rateHz) {
@@ -527,11 +537,24 @@ private:
   ImmResult::Ptr lastIngest_; // most recent zero-coast result (mutex_)
   std::atomic<int64_t> periodNs_{1666666}; // ~600 Hz default
   std::optional<Frame> frame_;
+  Motion::TrackSample::Ptr lastTrack_; // of the last measurement
   Motion::Vec2 offset_;
   double distanceMm_ = Motion::PARALLEL;
   uint32_t maxAgeUs_ = 200'000;
   const Motion::PortSource<Motion::TrackSample::Ptr>::Ptr motionOut_ =
       Motion::PortSource<Motion::TrackSample::Ptr>::create();
+};
+
+class StreamPredictor final : public TrackPredictor {
+public:
+  explicit StreamPredictor(const std::string &name) : stream_(ImmStream::create({}, 0, 60, name)) {}
+  void lens(Motion::Vec2 f, Motion::Vec2 c) override {
+    stream_->setTrackOutput(ImmStream::Frame{f.x, f.y, c.x, c.y}, {}, {}, {});
+  }
+  Motion::TrackSample::Ptr track(const TrackResult &r) override { return stream_->track(r); }
+
+private:
+  const ImmStream::Ptr stream_;
 };
 
 // --- convert helpers --------------------------------------------------------
@@ -842,4 +865,8 @@ void exportImmNamespace(Napi::Env env, Napi::Object &exports) {
   ImmPredictorObject::Export(env, exports); // register the class for Create()
   exports.Set("createImmPredictor",
               Napi::Function::New<createImmPredictor>(env, "createImmPredictor"));
+}
+
+std::unique_ptr<TrackPredictor> TrackPredictor::create(const std::string &name) {
+  return std::make_unique<StreamPredictor>(name);
 }

@@ -10,7 +10,7 @@
 // achieved-rate maturity window, the curated engage-failure line, and the
 // engage/disengage op chain. Vue/DOM-free so the sessions' gates unit-test
 // without a session (trigger-sync-core.test.ts) — same idiom as
-// match-join.ts / tracker-feed.ts. The match-join-COUPLED parts (pair window,
+// match-join.ts. The match-join-COUPLED parts (pair window,
 // engaged staleness scale) live in disparity-scope's own trigger-sync.ts.
 
 import type { PairTriggerBudget } from "@lib/camera-config";

@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "EyeServo.h"
+#include "Vergence.h"
 #include "Crew.h"
 #include "MarkerServo.h"
 #include "MotionClock.h"
@@ -453,6 +454,81 @@ static void records() {
   EXPECT(!joined().offPath);
 }
 
+static bool near(double a, double b, double by = 1e-9) { return std::fabs(a - b) <= by; }
+
+// The vergence law as docs/spec/application/disparity-scope.md#control-law has it.
+static void vergence() {
+  using V = Vergence;
+  constexpr int64_t MS = 1'000'000;
+  const V::Lens lens{{1000, 1000}, {500, 400}};
+  const auto px = [&](double x, double y) { return Vec2{500 + 1000 * std::tan(x), 400 + 1000 * std::tan(y)}; };
+  const auto law = [&] {
+    V v;
+    V::Params p;
+    p.lens = lens;
+    p.gains = {{0.01, 0.01}, 0.02, 0.03};
+    p.limits = {{0.05, 0.05}, 1, 0.02};
+    p.minScore = 0.5;
+    v.setParams(p);
+    v.aim(px(0.1, 0.05), 0);
+    return v;
+  };
+  const auto pair = [&](V &v, uint64_t seq, Vec2 l, Vec2 r, int64_t now, double score = 0.9) {
+    v.match(0, {l, score, seq, now - 50 * MS}, now);
+    return v.match(1, {r, score, seq, now - 50 * MS}, now);
+  };
+  auto v = law();
+  // Left right of right: the eyes look past the target and part vertically.
+  EXPECT(!v.match(0, {px(0.12, 0.04), 0.9, 1, 950 * MS}, 1000 * MS));
+  EXPECT(v.match(1, {px(0.10, 0.08), 0.9, 1, 950 * MS}, 1001 * MS) == V::Verdict::Stepped);
+  const auto e = *v.error();
+  EXPECT(near(e.pan.x, -0.01) && near(e.pan.y, -0.01) && near(e.verge, -0.02) && near(e.shift, 0.02));
+  // The first step takes the longest allowed time; verge does not go below parallel.
+  EXPECT(near(v.dof().pan.x, -0.01 * 0.01 * 10) && v.dof().verge == 0 && near(v.dof().shift, 0.03 * 0.02 * 10));
+  EXPECT(v.distanceMm() == PARALLEL);
+  EXPECT(near(v.offset(0).y - v.offset(1).y, 2 * v.dof().shift));
+  // One step a pair, by the time since the last.
+  EXPECT(!v.match(1, {px(0.10, 0.08), 0.9, 1, 950 * MS}, 1002 * MS));
+  const double before = v.dof().pan.x;
+  EXPECT(pair(v, 2, px(0.09, 0.05), px(0.11, 0.05), 1005 * MS) == V::Verdict::Stepped);
+  EXPECT(near(v.dof().pan.x, before) && near(v.dof().verge, 0.02 * 0.02 * 4));
+  EXPECT(near(v.distanceMm(), 200 / (v.dof().verge * v.dof().verge), 1e-3));
+
+  // The error is to where the target was when the frame was exposed.
+  v = law();
+  v.aim(px(0.3, 0.05), 980 * MS);
+  pair(v, 1, px(0.1, 0.05), px(0.1, 0.05), 1000 * MS);
+  EXPECT(near(v.error()->pan.x, 0));
+  pair(v, 2, px(0.1, 0.05), px(0.1, 0.05), 1040 * MS);
+  EXPECT(near(v.error()->pan.x, 0.2));
+
+  // What does not step leaves the pose alone, and a hold still tells the error.
+  v = law();
+  EXPECT(pair(v, 1, px(0, 0), px(0, 0), 1000 * MS, 0.4) == V::Verdict::LowScore);
+  EXPECT(pair(v, 2, px(0, 0), px(0, 0), 1033 * MS, std::nan("")) == V::Verdict::LowScore);
+  v.match(0, {px(0, 0), 0.9, 3, 1040 * MS}, 1066 * MS);
+  EXPECT(v.match(1, {px(0, 0), 0.9, 3, 1040 * MS}, 1400 * MS) == V::Verdict::Stale);
+  v.match(0, {px(0, 0), 0.9, 4, 1450 * MS}, 1466 * MS);
+  EXPECT(v.match(1, {px(0, 0), 0.9, 17, 1450 * MS}, 1466 * MS) == V::Verdict::Stale);
+  const double held = v.dof().pan.x;
+  auto p = v.params();
+  p.hold = true;
+  v.setParams(p);
+  EXPECT(pair(v, 20, px(0, 0), px(0, 0), 1500 * MS) == V::Verdict::Held);
+  EXPECT(near(v.error()->pan.x, 0.1) && v.dof().pan.x == held);
+  p.skewMs = 10;
+  v.setParams(p);
+  v.match(0, {px(0, 0), 0.9, 21, 1500 * MS}, 1533 * MS);
+  EXPECT(v.match(1, {px(0, 0), 0.9, 21, 1515 * MS}, 1533 * MS) == V::Verdict::Skewed);
+
+  // Every write and every step stays within the limits.
+  v.set({{1, -1}, 5, 1});
+  EXPECT(v.dof().pan.x == 0.05 && v.dof().pan.y == -0.05 && v.dof().verge == 1 && v.dof().shift == 0.02);
+  p.limits.verge = 0.5;
+  v.setParams(p);
+  EXPECT(v.dof().verge == 0.5);
+}
+
 // One eye's servo as docs/spec/application/split-tracking.md#visual-servo has it.
 static EyeServo servoWith(Gains gains, double maxStep) {
   EyeServo s;
@@ -460,7 +536,6 @@ static EyeServo servoWith(Gains gains, double maxStep) {
   s.start(Vec2{0, 0});
   return s;
 }
-static bool near(double a, double b, double by = 1e-9) { return std::fabs(a - b) <= by; }
 
 static void servo() {
   constexpr int64_t TICK = 1'000'000'000;
@@ -650,6 +725,7 @@ void crew() {
 int main() {
   crew();
   servo();
+  vergence();
   markerServo();
   reserve();
   depth();

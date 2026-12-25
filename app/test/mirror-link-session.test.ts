@@ -82,6 +82,8 @@ const ctl = vi.hoisted(() => ({
     /** The period the planner flies a `fastest` call at, when not the one asked. */
     flies: null as null | ((call: ScanCall) => number | null),
     readouts: [] as unknown[],
+    /** What feeds each planner track, and where it stood last. */
+    tracks: {} as Record<number, { source?: string; pose?: Record<string, any> }>,
     exposureCbs: [] as Array<(r: any) => void>,
     faultCbs: [] as Array<(f: any) => void>,
     acquired: 0,
@@ -104,6 +106,8 @@ const ctl = vi.hoisted(() => ({
   graphError: null as Error | null,
   /** Shows a node's taps a result. */
   emit: null as null | ((id: string, result: unknown) => void),
+  /** The newest params of every node. */
+  params: {} as Record<string, unknown>,
   /** A node id that cannot start. */
   refusedNode: null as string | null,
   workers: [] as Array<{ init: { pipes: Array<{ role: string; shmName?:string }>; meterName?:string; params?:Record<string,any> }; result?:(r:any)=>void; params?:Record<string,any>; sample?:CheckerCapture }>,
@@ -155,6 +159,9 @@ vi.mock("@orchestrator/motion-node", () => {
       m.exposes.push({ id, cameras: [...req.cameras], pulseUs: req.pulseUs, atNs: req.atNs, everyUs: req.everyUs, slot: req.slot, program: req.program });
       return id;
     },
+    setTrack: (id: number, pose: Record<string, any>) => void (m.tracks[id] = { ...m.tracks[id], pose }),
+    attachTrackSource: (id: number, source: string) => void (m.tracks[id] = { ...m.tracks[id], source }),
+    dropTrack: (id: number) => void delete m.tracks[id],
     setReadout: (readout: unknown) => void m.readouts.push(readout),
     linkExposures: (camera: string, sink: string) => {
       const link = { camera, sink, unlinked: false };
@@ -322,6 +329,7 @@ vi.mock("@orchestrator/calibration", () => ({
 
 import { DEFAULT_EYE_DISPLAY_PROFILE, DEFAULT_SCAN_PROFILE, mirrorLink, type EyeDisplayProfile, type ScanProfile } from "@modules/mirror-link/contract";
 import { splitScanProfiles } from "@modules/mirror-link/scan";
+import type { VergenceParams } from "@modules/mirror-link/graph";
 
 const savedProfiles = (patch: Partial<ScanProfile>) => splitScanProfiles({ ...DEFAULT_SCAN_PROFILE, ...patch });
 const savedDisplay = (patch: Partial<EyeDisplayProfile>) =>
@@ -486,10 +494,15 @@ function watchedGraph() {
       if (ctl.refusedNode && description.nodes?.[ctl.refusedNode]) throw new Error("no such node");
       const before = nodes(), applied = graph.apply(owner, description), after = nodes();
       const gone = before.filter(id => !after.includes(id));
+      for (const [id, { params }] of Object.entries(description.nodes ?? {})) ctl.params[id] = params;
       if (gone.length) ctl.ending?.(gone);
       ctl.ended.push(...gone);
       ctl.started.push(...after.filter(id => !before.includes(id)));
       return Object.fromEntries(Object.entries(applied).map(([id, ring]) => [id, { ...ring, shmName: `/fv.${id}` }]));
+    },
+    patch(owner, id, params) {
+      ctl.params[id] = params;
+      return graph.patch(owner, id, params);
     },
   });
 }
@@ -514,7 +527,7 @@ async function harness(
   ctl.controller = { connected: true, serialNumber: opts.controllerSerial };
   ctl.hostNs = 1_000_000_000n;
   Object.assign(ctl.motion, {
-    follows: [], refuseFollow: false, scans: [], exposes: [], cancelled: [], calibrations: 0, links: [], searching: null, playing: null, reach: null, refuse: null, flies: null, readouts: [],
+    follows: [], refuseFollow: false, scans: [], exposes: [], cancelled: [], calibrations: 0, links: [], searching: null, playing: null, reach: null, refuse: null, flies: null, readouts: [], tracks: {},
     exposureCbs: [], faultCbs: [], acquired: 0, released: 0, nextRequest: 1,
   });
   ctl.captureSnapshot = null;
@@ -2542,31 +2555,77 @@ describe("accessory commands", () => {
     expect(h.tele.scan_blocked).toBeNull();
   });
 
-  /** One matched pair whose disparity asks for a nearer verge. */
-  function matchPair(seq: number) {
-    const at = (x: number) => ({ rect: { x, y: 20, width: 8, height: 8 }, score: 0.9, origin: { x: 0, y: 0 }, seq });
-    ctl.emit!("win/mirror-link/match/L", at(10));
-    ctl.emit!("win/mirror-link/match/R", at(40));
+  /** The params the `vergence` node last got. */
+  const loop = () => ctl.params["win/mirror-link/vergence"] as VergenceParams;
+  let pairs = 0;
+  /** The node shows a pair and the pose it is on now. */
+  function pair(dof: object = {}, verdict = "stepped") {
+    const { set } = loop();
+    ctl.emit!("win/mirror-link/vergence", { set: set!.n, dof: { ...set!.dof, ...dof }, verdict, pairs: ++pairs });
   }
+
+  it("the idle lanes follow the tracks the loop feeds, from the pose they hold", async () => {
+    const h = await harness();
+    await h.call("steer", { x: 30, y: 20 });
+    await h.setState("verge", 0.3);
+    await h.call("startVergence");
+    expect(ctl.motion.tracks[1]!.source).toBe("win/mirror-link/mirror/L");
+    expect(ctl.motion.tracks[2]!.source).toBe("win/mirror-link/mirror/R");
+    expect(loop()).toMatchObject({ hold: false, set: { point: { x: 30, y: 20 } } });
+    expect(loop().set!.dof!.verge).toBeCloseTo(0.3, 6);
+    expect(ctl.motion.tracks[1]!.pose!.distanceMm).toBeCloseTo(BASELINE / 0.09, 3);
+    expect(ctl.motion.follows.slice(-2)).toEqual([{ eye: "L", target: { track: 1 } }, { eye: "R", target: { track: 2 } }]);
+
+    pair({ verge: 0.4 });
+    await h.tick();
+    expect(h.tele.vergence_status).toBe("tracking");
+    expect(h.session.state.verge).toBe(0.4);
+    await h.call("stopVergence");
+    expect(ctl.motion.follows.at(-1)).toMatchObject({ eye: "both", target: { distanceMm: expect.closeTo(BASELINE / 0.16, 6) } });
+    expect(ctl.motion.tracks).toEqual({});
+  });
+
+  it("a slider and a steer are writes of the loop's pose", async () => {
+    const h = await harness();
+    await h.call("startVergence");
+    pair({ panX: 0.01, verge: 0.2 });
+    await h.setState("verge", 0.5);
+    expect(loop().set!.dof).toMatchObject({ panX: 0.01, verge: 0.5 });
+    await h.call("steer", { x: 12, y: 8 });
+    expect(loop().set).toMatchObject({ point: { x: 12, y: 8 }, dof: { panX: 0, panY: 0, verge: 0.5 } });
+  });
+
+  it("the loop holds the scan's centre, and the lanes go back to their tracks after it", async () => {
+    const h = await harness();
+    await h.call("startVergence");
+    pair({ verge: 0.2 });
+    await h.call("startScan");
+    expect(loop()).toMatchObject({ hold: true, set: { dof: { verge: 0.2 } } });
+    pair({}, "held");
+    await h.tick();
+    expect(h.tele.vergence_status).toBe("paused: scanning");
+    await h.call("stopScan");
+    expect(loop().hold).toBe(false);
+    expect(ctl.motion.follows.at(-1)).toEqual({ eye: "R", target: { track: 2 } });
+  });
 
   it("vergence holds while the output is off, and only a drag after it returns moves the mirrors", async () => {
     const h = await harness();
-    let now = performance.now();
-    const clock = vi.spyOn(performance, "now").mockImplementation(() => now += 33);
     await h.call("steer", { x: 30, y: 20 });
     await h.call("startVergence");
-    matchPair(1);
+    pair({ verge: 0.2 });
     await h.tick();
     expect(h.tele.vergence_status).toBe("tracking");
     ctl.permitted = false;
     try {
       h.fault({ source: "actuation", kind: "halted", detail: "Mirror output was switched off" });
       await h.call("steer", { x: 32, y: 20 });
-      const verge = h.session.state.verge;
+      expect(loop().hold).toBe(true);
       const sent = ctl.motion.follows.length;
-      for (let i = 2; i < 20; i++) { matchPair(i); await vi.advanceTimersByTimeAsync(33); }
+      pair({}, "held");
+      await h.tick();
       expect(h.tele.vergence_status).toBe("hold: mirrors not following");
-      expect(h.session.state.verge).toBe(verge);
+      expect(h.session.state.verge).toBe(0.2);
       ctl.permitted = true;
       await h.call("stopVergence");
       await h.tick();
@@ -2575,28 +2634,25 @@ describe("accessory commands", () => {
       expect(ctl.motion.follows.length).toBeGreaterThan(sent);
     } finally {
       ctl.permitted = true;
-      clock.mockRestore();
     }
   });
 
   it("vergence returns to the last pose the mirrors took when a step is refused", async () => {
     const h = await harness();
-    let now = performance.now();
-    const clock = vi.spyOn(performance, "now").mockImplementation(() => now += 33);
-    await h.call("steer", { x: 30, y: 20 });
     await h.call("startVergence");
-    matchPair(1);
-    await h.tick();
-    const { verge } = h.session.state;
-    ctl.motion.refuseFollow = true;
-    try {
-      for (let i = 2; i < 40; i++) { matchPair(i); await vi.advanceTimersByTimeAsync(33); }
-      expect(h.tele.vergence_status).toBe("hold: mirrors not following");
-      expect(h.session.state.verge).toBeCloseTo(verge, 2);
-    } finally {
-      ctl.motion.refuseFollow = false;
-      clock.mockRestore();
+    for (const verge of [0.2, 0.3, 0.4]) {
+      pair({ verge });
+      await h.tick(120);
     }
+    h.fault({ source: "planner", kind: "plan", lane: "L", detail: "Range" });
+    expect(loop().set!.dof!.verge).toBe(0.3);
+    pair();
+    await h.tick();
+    expect(h.tele.vergence_status).toBe("hold: mirrors not following");
+    await h.tick(120);
+    pair();
+    await h.tick();
+    expect(h.tele.vergence_status).toBe("tracking");
   });
 
   it("hears a cancel that arrives while it writes camera registers", async () => {

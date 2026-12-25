@@ -13,7 +13,7 @@ import { ownGraph, type Description, type Node } from "./graph.js";
 import { markerNodes } from "./graph-nodes.js";
 import type { Roles } from "./marker-calibration.js";
 import type { MotionLease } from "./motion-node.js";
-import type { OverrideSlot } from "./pid-node.js";
+import type { OverrideSlot } from "./pid-override.js";
 
 type Params = Extract<Node, { kind: "marker-servo" }>["params"];
 export type MarkerServoParams = Omit<Params, "hold" | "run">;
@@ -117,7 +117,6 @@ export function startMarkerServo({ owner, cameras, lease, params, onRefusal, ...
       get engaged() { return pins[eye] !== null; },
       get value() { return pins[eye]; },
       engage: pin,
-      update: pin,
       release: () => pin(null),
     };
   };

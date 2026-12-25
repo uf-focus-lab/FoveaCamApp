@@ -44,6 +44,40 @@ declare module "core/Tracker" {
     heatmap?: Mat<Uint8Array>;
   }
 
+  /** What the eyes share: pan is the ray's correction (rad), `verge` the square root of
+   *  baseline over distance, `v_shift` half the vertical angle between them (rad). */
+  export interface Dof {
+    panX: number;
+    panY: number;
+    verge: number;
+    v_shift: number;
+  }
+
+  /** What a `vergence` node shows with every pair of matches and every tracked frame. */
+  export interface VergenceResult {
+    /** The `n` of the last write it took. */
+    set: number;
+    dof: Dof;
+    /** In the wide picture. */
+    target: Point2d;
+    /** What came of the newest pair. */
+    verdict: "held" | "stepped" | "low score" | "stale" | "skewed";
+    /** Counts the pairs, stepped or held. */
+    pairs: number;
+    scores: { L: number; R: number };
+    /** Of the newest pair: how far each quantity is from where it should be (rad). */
+    error?: Dof;
+    track: {
+      /** The run asked for, and whether its object was lost since. */
+      follow: number;
+      lost: boolean;
+      tracking: boolean;
+      bbox: Rect | null;
+      /** Counts what the tracker brought, misses included. */
+      results: number;
+    };
+  }
+
   /** One stream's probed view (mirror of the native `Meter::StreamStat`). */
   export interface WorkloadStat {
     count: number;

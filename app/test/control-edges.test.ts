@@ -10,7 +10,6 @@ import type { CalibratedTriple } from "@orchestrator/calibration";
 import { applyGraph, graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
 import { JS_READERS, jsControlEdges } from "@orchestrator/control-path";
 import { markerNodes, recordedNodes } from "@orchestrator/graph-nodes";
-import { createPidNode } from "@orchestrator/pid-node";
 import { markerAimNodes, markerServoGraph } from "@orchestrator/marker-servo";
 import { recorderServices } from "@orchestrator/recorder-node";
 import { nodeId } from "@lib/orchestrator/graph-contract";
@@ -29,22 +28,18 @@ const rect = { x: 0, y: 0, width: 100, height: 100 };
 const scales = { ratio: 1, dsize: { width: 50, height: 50 } };
 
 const controller = () => applyGraph(nodeId.controller(), { services: { [nodeId.controller()]: { kind: "controller", inputs: [] } } });
-const pid = (id: string, from: string[], port: string) => createPidNode({
-  id, kind: "pid", inputs: from.map((from, i) => ({ from, port: String(i) })), outputs: [{ to: nodeId.controller(), port }], controllers: {},
-});
-
+const dof = { pan: 1, verge: 1, v_shift: 1 };
+const vergence = { scale: 1, baselineMm: 200, gains: dof, limits: dof, sensitivity: 1, minScore: 0 };
 const servo = { gains: { kp: 1, ki: 0, kd: 0 }, goal: { x: 0, y: 0 } };
 
 const APPS: Record<string, () => void> = {
   "split-tracking": () => applyGraph("app", splitTrackingGraph(triple, "hybrid", { L: servo, R: servo })),
   "multi-fovea": () => applyGraph("app", multiFoveaGraph(triple, true)),
   "disparity-scope": () => {
-    applyGraph("app", Scope.disparityScopeGraph(triple, { strip: rect, tile: rect, scales }, "hybrid"));
-    pid(Scope.PID_NODE, [Scope.MATCH.L, Scope.MATCH.R, Scope.trackerNode(triple)], "pid");
+    applyGraph("app", Scope.disparityScopeGraph(triple, { strip: rect, tile: rect, scales, vergence }, "hybrid"));
   },
   "mirror-link": () => {
-    applyGraph("app", Link.mirrorLinkGraph(triple, { rectified: new Set(), scan: {}, vergence: { strip: rect, scales }, readers: new Map() }));
-    pid(Link.PID_NODE, [Link.MATCH.L, Link.MATCH.R], "mirror-link");
+    applyGraph("app", Link.mirrorLinkGraph(triple, { rectified: new Set(), scan: {}, vergence: { strip: rect, scales, params: vergence }, readers: new Map() }));
   },
   "marker servo": () => {
     const { cal, ...at } = { cal: {} as never, id: 1, kp: 1 };
@@ -64,19 +59,6 @@ const APPS: Record<string, () => void> = {
 
 /** What still passes through JavaScript. Only ever gets shorter. */
 const CONTROL_EDGE_DEBT: Record<string, string[]> = {
-  "disparity-scope": [
-    "camera/C/undistort/kcf -> win/disparity-scope/pid",
-    "win/disparity-scope/match/L -> win/disparity-scope/pid",
-    "win/disparity-scope/match/R -> win/disparity-scope/pid",
-    "win/disparity-scope/pid -> controller",
-    "win/disparity-scope/pid -> win/disparity-scope/imm/L",
-    "win/disparity-scope/pid -> win/disparity-scope/imm/R",
-  ],
-  "mirror-link": [
-    "win/mirror-link/match/L -> win/mirror-link/pid",
-    "win/mirror-link/match/R -> win/mirror-link/pid",
-    "win/mirror-link/pid -> controller",
-  ],
 };
 
 beforeEach(() => {

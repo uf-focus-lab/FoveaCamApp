@@ -678,6 +678,7 @@ FN(kindsJs) {
     }
     o.Set("ports", ports);
     o.Set("accepts", accepts);
+    o.Set("needs", double(kind.needs()));
     o.Set("params", params);
     o.Set("live", kind.live);
     o.Set("output", kind.output);

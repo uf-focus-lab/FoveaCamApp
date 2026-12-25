@@ -6,6 +6,7 @@
 
 #include "ControlNode.h"
 #include "MotionStream.h"
+#include "SteerResult.h"
 
 namespace {
 
@@ -15,7 +16,11 @@ template <class Aim> class MirrorOut final : public ControlNode<Aim> {
   using Base = ControlNode<Aim>;
 
 public:
-  explicit MirrorOut(const Build &a, const char *tag) : Base(a, "command", tag), tag_(tag) { setParams(a.params); }
+  explicit MirrorOut(const Build &a, const char *tag)
+      : Base(a, "command", tag), tag_(tag),
+        eye_(a.params.oneOf<int>("eye", {{"L", 0}, {"R", 1}}, 0)) {
+    setParams(a.params);
+  }
   ~MirrorOut() override { this->stop(); }
 
   void setParams(const Value &p) override {
@@ -29,6 +34,12 @@ public:
 
 protected:
   std::shared_ptr<PortPipe::InPort> reader(size_t i, const PortPipe::OutPort &from) override {
+    if constexpr (std::is_same_v<Aim, Motion::TrackSample::Ptr>)
+      if (from.tag == STEER_TAG)
+        return this->template reading<SteerResult::Ptr>(i, from, STEER_TAG, [this](const SteerResult::Ptr &s) {
+          if (s)
+            take(s->eye[eye_]);
+        });
     return this->template reading<Aim>(i, from, tag_, [this](const Aim &aim) {
       if (aim)
         take(aim);
@@ -75,14 +86,15 @@ private:
   };
 
   const char *const tag_;
+  const int eye_; // of a `steer`, which aims both
   int64_t maxAgeNs_ = 0;
   const std::shared_ptr<Held> held_ = std::make_shared<Held>();
 };
 
 const Kind::Add mirrorOut{{
     .name = "mirror-out",
-    .ports = {{"aim", {"aim", "motion-track"}}},
-    .params = {{"maxAgeMs", "number", true}},
+    .ports = {{"aim", {"aim", "motion-track", STEER_TAG}}},
+    .params = {{"maxAgeMs", "number", true}, {"eye", "\"L\" | \"R\"", true}},
     .live = true,
     .output = false,
     .follows = true,
@@ -93,7 +105,7 @@ const Kind::Add mirrorOut{{
         return node;
       };
       const auto from = a.inputs[0]->outPort();
-      if (from && from->tag == Motion::TRACK_TAG)
+      if (from && (from->tag == Motion::TRACK_TAG || from->tag == STEER_TAG))
         return made(std::make_shared<MirrorOut<Motion::TrackSample::Ptr>>(a, Motion::TRACK_TAG));
       return made(std::make_shared<MirrorOut<Motion::Setpoint::Ptr>>(a, Motion::SETPOINT_TAG));
     },

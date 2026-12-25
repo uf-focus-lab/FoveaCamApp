@@ -13,8 +13,12 @@ import { cameraPipeSpec, cropNode, outputOf, rawNodes, sizeOf, tripleNodes, undi
 import { matchNodeIds, matchNodes, type MatchChain, type MatchScales } from "@orchestrator/match-chain";
 
 const APP = "mirror-link";
-export const PID_NODE = nodeId.win(APP, "pid");
+export const VERGENCE = nodeId.win(APP, "vergence");
+/** Feeds the eye's track in the planner. */
+export const MIRROR: Record<Eye, string> = { L: nodeId.win(APP, "mirror", "L"), R: nodeId.win(APP, "mirror", "R") };
 export const MATCH = matchNodeIds(APP);
+
+export type VergenceParams = Extract<Node, { kind: "vergence" }>["params"];
 
 type Triple = Pick<CalibratedTriple, "leases" | "undistort">;
 export const stripPipe = ({ leases }: Triple): string => nodeId.slice(leases.C.camera.serial, "vergence-strip");
@@ -38,7 +42,7 @@ export interface LinkGraph {
   rectified: ReadonlySet<Eye>;
   scan: Partial<Record<Eye, { pipeId: string; node: ScanNode }>>;
   /** Null while the vergence loop is off. */
-  vergence: { strip: Rect; scales: MatchScales } | null;
+  vergence: { strip: Rect; scales: MatchScales; params: VergenceParams } | null;
   readers: ReadonlyMap<string, EyeReader>;
 }
 
@@ -61,7 +65,10 @@ export function mirrorLinkGraph(triple: Triple, { rectified, scan, vergence, rea
   const services: Record<string, Service> = {}, holds: Hold[] = [];
   if (vergence) {
     const wide = sizeOf(leases.C.camera), match = matchNodes(chainOf(triple), triple, wide, vergence.scales);
-    Object.assign(nodes, { [stripPipe(triple)]: cropNode(pictures.C, wide, vergence.strip) }, match);
+    Object.assign(nodes, { [stripPipe(triple)]: cropNode(pictures.C, wide, vergence.strip) }, match, {
+      [VERGENCE]: { kind: "vergence", inputs: [MATCH.L, MATCH.R], params: vergence.params },
+      ...Object.fromEntries(EYES.map((eye) => [MIRROR[eye], { kind: "mirror-out", inputs: [VERGENCE], params: { eye } } as Node])),
+    });
   }
   for (const [id, { kind, eye, pipe }] of readers) {
     services[id] = { kind, transport: "worker", output: { kind: "analysis", schema: kind } };

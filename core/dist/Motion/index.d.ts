@@ -560,7 +560,7 @@ declare module "core/Motion" {
   }
 
   /** A brick feeding a track: its `motion_out` port, or the port itself. */
-  export type TrackSource = OutPort<TrackSample> | { readonly motion_out: OutPort<TrackSample> };
+  export type TrackSource = OutPort<TrackSample> | { readonly motion_out: OutPort<TrackSample> } | string;
   /** A brick feeding a setpoint: its `setpoint_out` port, the port itself, or a graph node by its ID. */
   export type SetpointSource = OutPort<SetpointSample> | { readonly setpoint_out: OutPort<SetpointSample> } | string;
 

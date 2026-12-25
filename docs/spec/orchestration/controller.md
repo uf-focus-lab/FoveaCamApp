@@ -757,18 +757,13 @@ and `steerable()` apply the rule, `halted(on)` reports it, and a session's
 sync stays in free-run until then, so the fovea views keep streaming. The
 marker servos of Drift and Extrinsic go on from the live pose.
 
-## PID node {#pid-node}
+## PID override {#pid-override}
 
-Source: `app/orchestrator/pid-node.ts`
+Source: `app/orchestrator/pid-override.ts`
 
-A graph-visible PID controller node. It consumes an upstream result (for
-example a marker detection) at the result rate and produces a command for the
-`controller` node, registering its edges in the graph.
-
-- While the override is engaged, `step()` skips the control function, resets
-  every controller and outputs the override.
-- `release()` reseeds the controllers from the last override, so control
-  resumes without a jump.
+A client pins the output of a control law and lets go of it again. The slot only holds the
+value: the session gives it to the native node that runs the law, which outputs it, steps
+nothing meanwhile, and goes on from it afterwards.
 
 ## Clock calibration {#clock-calibration}
 

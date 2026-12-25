@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ranges>
 #include <set>
 #include <stdexcept>
 
@@ -30,7 +31,7 @@ const Kind &kindOf(const std::string &id, const NodeSpec &spec) {
 // Names, arity and presence; a value's own rules are the kind's.
 void check(const std::string &id, const NodeSpec &spec) {
   const auto &kind = kindOf(id, spec);
-  if (spec.inputs.size() != kind.ports.size())
+  if (spec.inputs.size() < kind.needs() || spec.inputs.size() > kind.ports.size())
     reject(id, "(" + spec.kind + ") takes " + std::to_string(kind.ports.size()) + " inputs, not " +
                    std::to_string(spec.inputs.size()));
   if (spec.output.has_value() != kind.output)
@@ -61,8 +62,18 @@ void checkFormat(const std::string &id, const NodeSpec &spec, size_t i, const No
                  " of " + spec.inputs[i]);
 }
 
-bool sameShape(const NodeSpec &a, const NodeSpec &b) {
-  return a.kind == b.kind && a.inputs == b.inputs && a.output == b.output && a.expose == b.expose;
+// Whether the running node can go on as `next`, whose params may differ.
+bool sameShape(const NodeSpec &running, const NodeSpec &next, const Kind &kind) {
+  const auto kept = std::ranges::equal(running.inputs | std::views::take(kind.needs()), next.inputs | std::views::take(kind.needs()));
+  return running.kind == next.kind && (kind.follows ? kept : running.inputs == next.inputs) &&
+         running.output == next.output && running.expose == next.expose;
+}
+
+std::vector<Node::Edge> edgesOf(const Kind &kind, const std::vector<std::string> &inputs) {
+  std::vector<Node::Edge> edges;
+  for (const auto &input : inputs)
+    edges.push_back({input, kind.ports[edges.size()].name});
+  return edges;
 }
 
 // Producers before consumers; a cycle throws.
@@ -218,11 +229,12 @@ Engine::Plan Engine::plan(const std::string &owner, const Description &next) con
     const auto &spec = *plan.nodes.at(id);
     const auto &kind = kindOf(id, spec);
     const auto it = live_.find(id);
-    const bool moved = std::ranges::any_of(
+    const bool rewired = it != live_.end() && it->second.spec.inputs != spec.inputs;
+    const bool moved = rewired || std::ranges::any_of(
         spec.inputs, [&](const auto &input) { return plan.replace.contains(input); });
     const bool retuned = it != live_.end() && !(it->second.spec.params == spec.params);
-    if (it == live_.end() || !sameShape(it->second.spec, spec) || (retuned && !kind.live) ||
-        (moved && !(kind.follows && std::ranges::all_of(spec.inputs, formatKept)))) {
+    if (it == live_.end() || !sameShape(it->second.spec, spec, kind) || (retuned && !kind.live) ||
+        (moved && !(kind.follows && std::ranges::all_of(spec.inputs | std::views::take(kind.needs()), formatKept)))) {
       plan.replace.insert(id);
       continue;
     }
@@ -318,7 +330,12 @@ void Engine::commit(const std::string &owner, Description next, Plan &plan) {
       const auto next = plan.built.find(input);
       inputs.push_back(next == plan.built.end() ? live_.at(input).node : next->second.node);
     }
-    quietly([&] { live_.at(id).node->relink(inputs); });
+    auto &[spec, node] = live_.at(id);
+    if (spec.inputs != plan.nodes.at(id)->inputs) {
+      spec.inputs = plan.nodes.at(id)->inputs;
+      node->inputs = edgesOf(kindOf(id, spec), spec.inputs);
+    }
+    quietly([&] { node->relink(inputs); });
   }
   for (const auto &id : plan.gone) {
     const auto node = live_.at(id).node;

@@ -68,13 +68,14 @@ for (const k of NAMESPACES) {
 
 /** The node kinds as TypeScript, from what each kind's C++ file declares. */
 function kinds(all) {
+    const inputs = (ports) => `readonly [${ports.map((port) => `${port.replaceAll(" ", "")}: string`).join(", ")}]`;
     const lines = Object.entries(all)
         .filter(([, kind]) => !kind.test)
-        .map(([name, { ports, params, output }]) => {
+        .map(([name, { ports, needs, params, output }]) => {
             const fields = params.map((p) => `${p.name}${p.optional ? "?" : ""}: ${p.type}`);
             return [
                 `    ${JSON.stringify(name)}: {`,
-                `      inputs: readonly [${ports.map((port) => `${port}: string`).join(", ")}];`,
+                `      inputs: ${needs < ports.length ? `${inputs(ports.slice(0, needs))} | ` : ""}${inputs(ports)};`,
                 `      params: {${fields.length ? ` ${fields.join("; ")} ` : ""}};`,
                 `      output: ${output};`,
                 "    };",

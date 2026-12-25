@@ -1,19 +1,14 @@
 // Two-stage auto-tune — run machine + optimizer SMOKE TEST against a toy
-// delayed plant driven through the real `stepVergence`/`followTarget` law
+// delayed plant under the law of core/include/Vergence.h: the pose is the integrals
 // (simulation is used only to smoke-test the optimizer itself). This asserts
 // the pipeline produces finite, bounded gains that improve the SIM cost vs
 // DEFAULT_TUNING — it is
 // NOT a claim about the rig (spec docs/spec/application/disparity-scope.md#autotune).
 
 import { describe, expect, it } from "vitest";
-import { PID, PID2D } from "@lib/pid";
+import { inverseTriangulate, vergeToDistance } from "@lib/stereo";
+import { clamp } from "@lib/util/math";
 import type { Point2d } from "core/Geometry";
-import type { CoordinateConversions } from "@lib/coordinate-conversions";
-import {
-  followTarget,
-  stepVergence,
-  type ScopeProjection,
-} from "@lib/vergence/vergence";
 import {
   AutotuneRun,
   DOF_ORDER,
@@ -26,7 +21,6 @@ import {
   type AutotuneStage,
   type DofErrors,
   type GainSet,
-  type GainTriple,
 } from "@modules/disparity-scope/autotune";
 import {
   regulationCost,
@@ -34,11 +28,6 @@ import {
   type StepTraceSample,
 } from "@modules/disparity-scope/step-cost";
 import { DEFAULT_TUNING } from "@modules/disparity-scope/contract";
-
-const identityConv: Pick<CoordinateConversions, "P2A" | "A2V"> = {
-  P2A: { C: (p: Point2d) => p },
-  A2V: { L: (a: Point2d) => a, R: (a: Point2d) => a },
-};
 
 // Physical envelope mirroring the session's (rad; contract limit constants).
 const SHIFT_LIM = 0.0873;
@@ -56,27 +45,25 @@ const DEFAULT_GAINS: GainSet = {
 };
 
 type Pose = { l: Point2d; r: Point2d };
-type Controllers = { pan: PID2D; verge: PID; v_shift: PID };
+type Dofs = Record<keyof DofErrors, number>;
+type Projection = Pose & { target: Point2d };
 
-function makeControllers(): Controllers {
-  const MEAS = { derivativeOn: "measurement" as const };
-  const axis = { ...MEAS, limits: [-SHIFT_LIM, SHIFT_LIM] as [number, number] };
-  return {
-    pan: new PID2D({ x: axis, y: axis }),
-    verge: new PID({ ...MEAS, limits: [0, VERGE_MAX] }),
-    v_shift: new PID({ ...MEAS, limits: [-VSHIFT_LIM, VSHIFT_LIM] }),
+/** The integral law, one tick a step. */
+class Law {
+  readonly value: Dofs = { panX: 0, panY: 0, verge: 0, v_shift: 0 };
+  gains = DEFAULT_GAINS;
+  static readonly LIMITS: Record<keyof DofErrors, [number, number]> = {
+    panX: [-SHIFT_LIM, SHIFT_LIM], panY: [-SHIFT_LIM, SHIFT_LIM], verge: [0, VERGE_MAX], v_shift: [-VSHIFT_LIM, VSHIFT_LIM],
   };
-}
-
-function applyGainsTo(ctl: Controllers, g: GainSet): void {
-  const p = (t: GainTriple) => ({ kp: t[0], ki: t[1], kd: t[2] });
-  ctl.pan.setParams({ x: p(g.pan), y: p(g.pan) });
-  ctl.verge.setParams(p(g.depth));
-  ctl.v_shift.setParams(p(g.v_shift));
+  step(errors: DofErrors) {
+    const { pan, depth, v_shift } = this.gains;
+    const ki: Dofs = { panX: pan[1], panY: pan[1], verge: depth[1], v_shift: v_shift[1] };
+    for (const dof of DOF_ORDER) this.value[dof] = clamp(this.value[dof] + ki[dof] * errors[dof], Law.LIMITS[dof]);
+  }
 }
 
 // The session's error decomposition over an identity-conv projection.
-function decompose(p: ScopeProjection): DofErrors {
+function decompose(p: Projection): DofErrors {
   const { l: aL, r: aR, target: aT } = p;
   return {
     panX: (aT.x - aL.x + (aT.x - aR.x)) / 2,
@@ -103,7 +90,7 @@ class Sim {
   t = 0;
   readonly base: Point2d = { x: 0.1, y: 0.05 };
   target: Point2d = { ...this.base };
-  readonly ctl = makeControllers();
+  readonly law = new Law();
   lastErrors: DofErrors | null = null;
   /** Test hook: distort the measured errors (e.g. sever one DOF's channel). */
   mangle: (e: DofErrors) => DofErrors = (e) => e;
@@ -112,25 +99,17 @@ class Sim {
   private line: Pose[] = [];
 
   constructor(gains: GainSet, readonly tau = 2, readonly delay = 3) {
-    applyGainsTo(this.ctl, gains);
-    this.ctl.verge.value = VERGE0; // converged on the scene plane
+    this.law.gains = gains;
+    this.law.value.verge = VERGE0; // converged on the scene plane
     const v = this.follow();
     this.cmd = v;
     this.pose = { l: { ...v.l }, r: { ...v.r } };
     for (let i = 0; i < this.delay; i++) this.line.push(this.snapshot());
   }
 
-  private held() {
-    return {
-      pan: this.ctl.pan.value,
-      verge: this.ctl.verge.value,
-      v_shift: this.ctl.v_shift.value,
-    };
-  }
-
   private follow(): Pose {
-    const v = followTarget(this.target, this.held(), identityConv, BASELINE);
-    return { l: v.left, r: v.right };
+    const { panX, panY, verge, v_shift } = this.law.value;
+    return inverseTriangulate({ x: this.target.x + panX, y: this.target.y + panY }, BASELINE, vergeToDistance(verge, BASELINE), v_shift);
   }
 
   private snapshot(): Pose {
@@ -155,31 +134,15 @@ class Sim {
     }
     this.line.push(this.snapshot());
     const meas = this.project(this.line.shift()!);
-    const projection: ScopeProjection = {
-      l: meas.l,
-      r: meas.r,
-      target: { ...this.target },
-      scores: { l: 1, r: 1 },
-      overridden: false,
-    };
+    const projection = { ...meas, target: { ...this.target } };
     const errors = this.mangle(decompose(projection));
     this.lastErrors = errors;
     const mode =
       run && !run.done
         ? run.feed({ t: this.t, errors, scoreOk: true }).mode
         : "step";
-    if (mode === "step") {
-      const r = stepVergence(
-        projection,
-        this.ctl,
-        identityConv,
-        { baseline: BASELINE, minScore: 0.1 },
-        1,
-      );
-      if (r) this.cmd = { l: r.left, r: r.right };
-    } else if (mode === "drive") {
-      this.cmd = this.follow();
-    }
+    if (mode === "step") this.law.step(errors);
+    if (mode !== "hold") this.cmd = this.follow();
   }
 }
 
@@ -196,37 +159,12 @@ function attachRun(
   const run = new AutotuneRun(
     stage,
     {
-      dof: {
-        panX: {
-          get: () => sim.ctl.pan.x.value,
-          set: (v) => {
-            sim.ctl.pan.x.value = v;
-          },
-          range: [-SHIFT_LIM, SHIFT_LIM],
-        },
-        panY: {
-          get: () => sim.ctl.pan.y.value,
-          set: (v) => {
-            sim.ctl.pan.y.value = v;
-          },
-          range: [-SHIFT_LIM, SHIFT_LIM],
-        },
-        verge: {
-          get: () => sim.ctl.verge.value,
-          set: (v) => {
-            sim.ctl.verge.value = v;
-          },
-          range: [0, VERGE_MAX],
-        },
-        v_shift: {
-          get: () => sim.ctl.v_shift.value,
-          set: (v) => {
-            sim.ctl.v_shift.value = v;
-          },
-          range: [-VSHIFT_LIM, VSHIFT_LIM],
-        },
-      },
-      applyGains: (g) => applyGainsTo(sim.ctl, g),
+      dof: Object.fromEntries(DOF_ORDER.map((dof) => [dof, {
+        get: () => sim.law.value[dof],
+        set: (v: number) => void (sim.law.value[dof] = v),
+        range: Law.LIMITS[dof],
+      }])) as AutotuneHooks["dof"],
+      applyGains: (g) => void (sim.law.gains = g),
       setTargetOffset: (px) => {
         sim.target = { x: sim.base.x + px, y: sim.base.y };
       },
@@ -283,7 +221,7 @@ function measureStepCost(gains: GainSet): number {
       trace[dof].push({
         t: sim.t - t0,
         error: sim.lastErrors![dof],
-        command: sim.ctl.pan.x.value,
+        command: sim.law.value.panX,
       });
   }
   let peak = 0;
@@ -316,8 +254,8 @@ describe("AutotuneRun — relay stage on the toy plant", () => {
     expect(progress[progress.length - 1]!.phase).toBe("done");
     expect(progress.some((p) => p.phase === "eval")).toBe(false);
     // The run returned to the pre-tune pose (relay restores each DOF center).
-    expect(sim.ctl.pan.x.value).toBeCloseTo(0, 6);
-    expect(sim.ctl.verge.value).toBeCloseTo(VERGE0, 6);
+    expect(sim.law.value.panX).toBeCloseTo(0, 6);
+    expect(sim.law.value.verge).toBeCloseTo(VERGE0, 6);
   });
 
   it("a dead DOF gets a per-DOF failure verdict; the others still tune", () => {

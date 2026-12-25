@@ -105,14 +105,14 @@ and the steps after it as skipped, and the error banner stays above the overlay.
 
 Source: `app/lib/orchestrator/pid-override-contract.ts`
 
-The single, module-agnostic definition of the state field + command that expose a PID node's
+The single, module-agnostic definition of the state field + command that expose a control law's
 override slot across the orchestrator↔renderer boundary (a pointer drag pins the output while
 the control law is held reset) — the role a per-module `contract.ts` plays, factored out so
 ANY module gets the identical shape. Strictly Vue-free (imports only
 `@lib/orchestrator/protocol`): module contracts are imported by the orchestrator bundle too,
 so pulling Vue here would break the Vue-free-orchestrator rule. The renderer proxy that
 consumes it (`usePidOverride`) lives in the client lib; the orchestrator mapping
-(`applyPidOverride`) lives in `@orchestrator/pid-node`.
+(`applyPidOverride`) lives in `@orchestrator/pid-override`.
 
 ## RPC channel {#protocol}
 

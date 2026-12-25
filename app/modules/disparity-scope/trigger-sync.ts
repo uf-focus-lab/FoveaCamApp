@@ -9,27 +9,14 @@
 // engaged staleness scale. The generic pure core (engage preconditions, rate
 // window, failure line, op chain, TriggerTelemetry) lives in @lib/trigger-sync,
 // shared with manual-control. Types-only so the session's gates unit-test
-// without the session (trigger-sync.test.ts) — same idiom as match-join.ts /
-// tracker-feed.ts.
+// without the session (trigger-sync.test.ts).
 
-import { MATCH_STALE_MS, pairEpochSkewed } from "@lib/vergence/match-join";
+/** How far apart a free-running pair of matches may arrive. */
+export const MATCH_STALE_MS = 300;
 
-/** Pair window (ns) = half the trigger interval — see match-join.ts header. */
+/** Pair window (ns) = half the trigger interval. */
 export function pairWindowNs(minIntervalMs: number): number {
   return (minIntervalMs * 1e6) / 2;
-}
-
-/** The onMatch pair gate exactly as the session consults it: only an ENGAGED
- *  trigger session gates on capture epochs — free-run pairing (engaged=false,
- *  or no budget yet) is byte-identical to the pre-trigger-sync behavior. */
-export function pairEpochGateTrips(
-  engaged: boolean,
-  minIntervalMs: number | null,
-  epochA: number,
-  epochB: number,
-): boolean {
-  if (!engaged || minIntervalMs === null) return false;
-  return pairEpochSkewed(epochA, epochB, pairWindowNs(minIntervalMs));
 }
 
 /** Engaged staleness AGE bound: triggered pairs arrive at the scheduler's

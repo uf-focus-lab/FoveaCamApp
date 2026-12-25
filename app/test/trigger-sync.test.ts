@@ -12,35 +12,15 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  MATCH_STALE_MS,
   matchStaleMsFor,
-  pairEpochGateTrips,
   pairWindowNs,
 } from "@modules/disparity-scope/trigger-sync";
-import { MATCH_STALE_MS } from "@lib/vergence/match-join";
 
 describe("pairWindowNs", () => {
   it("is half the trigger interval, in ns", () => {
     expect(pairWindowNs(20)).toBe(10e6);
     expect(pairWindowNs(2.5)).toBe(1.25e6);
-  });
-});
-
-describe("pairEpochGateTrips (engaged-only)", () => {
-  const T0 = 7_000_000_000;
-
-  it("NEVER trips while disengaged — free-run pairing is untouched", () => {
-    // Epochs a full second apart (wildly skewed): free-run must still pair.
-    expect(pairEpochGateTrips(false, 20, T0, T0 + 1e9)).toBe(false);
-    expect(pairEpochGateTrips(false, null, NaN, T0)).toBe(false);
-  });
-
-  it("never trips without a derived budget (engaged but no interval yet)", () => {
-    expect(pairEpochGateTrips(true, null, T0, T0 + 1e9)).toBe(false);
-  });
-
-  it("engaged: same-slot pairs, adjacent-slot trips", () => {
-    expect(pairEpochGateTrips(true, 20, T0, T0 + 1e6)).toBe(false);
-    expect(pairEpochGateTrips(true, 20, T0, T0 + 20e6)).toBe(true);
   });
 });
 

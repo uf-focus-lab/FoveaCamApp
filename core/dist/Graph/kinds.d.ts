@@ -57,7 +57,7 @@ declare module "core/Graph" {
     };
     "mirror-out": {
       inputs: readonly [aim: string];
-      params: { maxAgeMs?: number };
+      params: { maxAgeMs?: number; eye?: "L" | "R" };
       output: false;
     };
     "multi-track": {
@@ -109,6 +109,11 @@ declare module "core/Graph" {
       inputs: readonly [frame: string];
       params: { cal?: CameraCalibration; homography?: true; ringCapacity?: number; transparentBorder?: boolean };
       output: true;
+    };
+    "vergence": {
+      inputs: readonly [matchL: string, matchR: string] | readonly [matchL: string, matchR: string, track: string];
+      params: { scale: number; lens?: { focal: Point2d; center: Point2d }; baselineMm: number; gains: { pan: number; verge: number; v_shift: number }; limits: { pan: number; verge: number; v_shift: number }; sensitivity: number; maxStep?: number; minScore: number; hold?: boolean; follow?: number; set?: { n: number; point?: Point2d; dof?: { panX: number; panY: number; verge: number; v_shift: number } }; turn?: { L: Point2d; R: Point2d }; maxAgeMs?: number; partnerMs?: number; skewMs?: number };
+      output: false;
     };
   }
 }

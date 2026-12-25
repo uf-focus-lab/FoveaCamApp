@@ -4,18 +4,13 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// The MirrorLink seam between the SHARED vergence loop (@lib/vergence) and the
-// scan pattern: the session's pose chain (`anglesAt` → A2V) must BE
-// `followTarget`'s forward map at zero offset, and the trajectory samples
-// (the compiled voltage waveform through that chain) are centred on it — the facts the app's
-// geometry rests on. Pure: the chain is rebuilt here from the same exported
-// pieces the session composes, over a fake conversion set.
+// MirrorLink's pose chain: the scan is centred on the vergence ray, and a loop engages on
+// exactly the pose the sliders hold.
 // spec: docs/spec/application/mirror-link.md#targeting , #actuation
 
 import { describe, expect, it } from "vitest";
 import type { Point2d } from "core/Geometry";
 import {
-  followTarget,
   seedVergence,
   type VergenceSeed,
 } from "@lib/vergence/vergence";
@@ -28,21 +23,7 @@ import { eyeScanPlan, nominalScan, scanOffsetAt } from "@modules/mirror-link/sca
 const BASELINE = 200;
 const SEED_PARALLEL_EPS = 1e-9;
 
-/** A deliberately NON-linear angle→volt map per eye (the real regressions are),
- *  so a first-order check is not trivially exact. */
-const conv = {
-  P2A: { C: (p: Point2d) => ({ x: p.x * 4e-4, y: p.y * 4e-4 }) },
-  A2V: {
-    L: (a: Point2d) => ({
-      x: 42 * Math.tan(a.x) + 3,
-      y: 39 * Math.tan(a.y) - 1,
-    }),
-    R: (a: Point2d) => ({
-      x: 41 * Math.tan(a.x) - 2,
-      y: 38 * Math.tan(a.y) + 4,
-    }),
-  },
-};
+const conv = { P2A: { C: (p: Point2d) => ({ x: p.x * 4e-4, y: p.y * 4e-4 }) } };
 
 const target: Point2d = { x: 260, y: -140 };
 const targetAngle = conv.P2A.C(target);
@@ -62,33 +43,9 @@ function anglesAt(offset: Point2d, dof: VergenceSeed = held) {
     dof.v_shift,
   );
 }
-const voltsAt = (offset: Point2d, dof: VergenceSeed = held) => {
-  const a = anglesAt(offset, dof);
-  return { l: conv.A2V.L(a.l), r: conv.A2V.R(a.r) };
-};
-
 const ZERO: Point2d = { x: 0, y: 0 };
 const close = (a: number, b: number, eps = 1e-12) =>
   expect(Math.abs(a - b)).toBeLessThanOrEqual(eps);
-
-describe("mirror-link pose chain = followTarget", () => {
-  it("reproduces followTarget exactly at zero offset", () => {
-    const chain = voltsAt(ZERO);
-    const follow = followTarget(target, held, conv, BASELINE);
-    close(chain.l.x, follow.left.x);
-    close(chain.l.y, follow.left.y);
-    close(chain.r.x, follow.right.x);
-    close(chain.r.y, follow.right.y);
-  });
-
-  it("agrees for a parallel, unshifted, uncorrected pose too", () => {
-    const flat: VergenceSeed = { pan: ZERO, verge: 0, v_shift: 0 };
-    const chain = voltsAt(ZERO, flat);
-    const follow = followTarget(target, flat, conv, BASELINE);
-    close(chain.l.x, follow.left.x);
-    close(chain.r.y, follow.right.y);
-  });
-});
 
 describe("scan programs are offsets about the vergence ray", () => {
   const offsets = (p: typeof mirrorLink.state.scan_profiles.L, n = 400) => {

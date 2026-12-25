@@ -52,7 +52,7 @@ public:
 
   const std::string id;
   const std::string kind;
-  const std::vector<Edge> inputs;
+  std::vector<Edge> inputs; // changed by the engine only, on the JS thread
   const Pipe::Publisher::Ptr output; // null for a kind without one
 
   /** Runs on the 0↔1 transitions of the output's consumers. */
@@ -77,8 +77,8 @@ public:
   virtual void checkHandOver(Node &next);
   /** Moves those readers to `next`; asked only after `checkHandOver`. */
   virtual void handOver(Node &next);
-  /** Reads `inputs`, whose formats are the old ones, from the next frame on;
-   *  asked only of a kind that `follows`. */
+  /** Reads `inputs`, whose formats are the old ones, from the next frame on; an
+   *  optional one may have come or gone. Asked only of a kind that `follows`. */
   virtual void relink(const std::vector<Ptr> &) {}
 
 protected:
@@ -107,6 +107,8 @@ struct Port {
   /** What it reads: pixel formats, or what a kind without frames `emits`.
    *  Empty: the kind checks for itself. */
   std::vector<std::string> accepts = {};
+  /** Only a last port may go unread; a node gains or loses that input while it runs. */
+  bool optional = false;
 };
 
 struct Param {
@@ -120,6 +122,8 @@ struct Param {
 struct Kind {
   std::string name;
   std::vector<Port> ports; // one per input, in order
+  /** How many inputs a node has at least. */
+  size_t needs() const { return ports.size() - (!ports.empty() && ports.back().optional); }
   std::vector<Param> params;
   bool live = false;   // takes new params while it runs
   bool output = true;  // publishes frames

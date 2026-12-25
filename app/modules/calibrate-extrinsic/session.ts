@@ -23,7 +23,7 @@ import { hostNowNs } from "@orchestrator/time-align";
 import { report } from "@orchestrator/diagnostics";
 import type { MarkerTracker } from "@orchestrator/marker-tracker";
 import { startMarkerServo, type MarkerServo } from "@orchestrator/marker-servo";
-import { applyPidOverride } from "@orchestrator/pid-node";
+import { applyPidOverride } from "@orchestrator/pid-override";
 import { publishSerials, releaseLeases } from "@orchestrator/session-resources";
 import {
   bindDetections,

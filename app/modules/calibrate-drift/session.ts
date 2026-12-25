@@ -21,7 +21,7 @@ import { modelledAngles, motionNode, type MotionLease } from "@orchestrator/moti
 import { hostNowNs } from "@orchestrator/time-align";
 import type { MarkerTracker } from "@orchestrator/marker-tracker";
 import { startMarkerServo, type MarkerServo } from "@orchestrator/marker-servo";
-import { applyPidOverride } from "@orchestrator/pid-node";
+import { applyPidOverride } from "@orchestrator/pid-override";
 import {
   bindDetections,
   createTrackerTriple,

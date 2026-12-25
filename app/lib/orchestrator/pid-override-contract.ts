@@ -9,7 +9,7 @@
 // orchestrator↔renderer boundary, factored out so any module gets the identical shape.
 // Strictly Vue-free (imports only @lib/orchestrator/protocol) since module contracts are
 // imported by the orchestrator bundle too. Consumer usePidOverride lives in the client
-// lib; the orchestrator mapping applyPidOverride lives in @orchestrator/pid-node.
+// lib; the orchestrator mapping applyPidOverride lives in @orchestrator/pid-override.
 // spec: docs/spec/orchestration/orchestrator-protocol.md#pid-override-contract
 
 import { cmd, type Command } from "./protocol.js";

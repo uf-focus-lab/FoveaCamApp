@@ -1,10 +1,12 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 //
-// Test-only nodes `test-track` and `test-marker`: what a tracker or a marker detector
-// reports of a still target, seen through the mirror whose pose is linked to it.
+// Test-only nodes `test-track`, `test-marker` and `test-match`: what a tracker, a marker
+// detector or a match reports of a still target, seen through the mirror whose pose is
+// linked to it.
 
 #include "ControlNode.h"
 #include "MarkerResult.h"
+#include "MatchResult.h"
 #include "MotionPose.h"
 #include "TrackResult.h"
 
@@ -86,6 +88,13 @@ private:
       r->seq = seq;
       r->deviceTimestamp = uint64_t(stamp);
       return r;
+    } else if constexpr (std::is_same_v<Result, MatchResult>) {
+      auto r = MatchResult::create();
+      r->rect = cv::Rect(cvRound(at.x) - 10, cvRound(at.y) - 10, 20, 20);
+      r->score = found_ ? 0.9 : 0.1;
+      r->seq = seq + 1;
+      r->stampNs = stamp;
+      return r;
     } else {
       auto r = Result::create(cv::Size(int(2 * goal_.x), int(2 * goal_.y)), stamp);
       const cv::Point2f c(float(at.x), float(at.y));
@@ -116,6 +125,17 @@ const Kind::Add testMarker{{
     .emits = MARKER_TAG,
     .test = true,
     .make = [](const Build &a) -> Node::Ptr { return std::make_shared<TestTrack<MarkerDetectionResult>>(a); },
+}};
+
+const Kind::Add testMatch{{
+    .name = "test-match",
+    .ports = {},
+    .params = PARAMS,
+    .live = true,
+    .output = false,
+    .emits = MATCH_TAG,
+    .test = true,
+    .make = [](const Build &a) -> Node::Ptr { return std::make_shared<TestTrack<MatchResult>>(a); },
 }};
 
 const Kind::Add testTrack{{

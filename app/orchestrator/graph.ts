@@ -143,10 +143,12 @@ const same = (a: unknown, b: unknown): boolean => {
   const [x, y] = [a, b].map((o) => Object.entries(o).filter(([, value]) => value !== undefined));
   return x!.length === y!.length && x!.every(([key, value]) => same(value, (b as Record<string, unknown>)[key]));
 };
-const shape = ({ params: _, ...rest }: Node) => ({ ...rest, inputs: rest.inputs ?? [] });
+/** The inputs a kind cannot do without; one beyond comes and goes while the node runs. */
+const NEEDS: Partial<Record<Node["kind"], number>> = { vergence: 2 };
+const shape = ({ params: _, ...rest }: Node) => ({ ...rest, inputs: (rest.inputs ?? []).slice(0, NEEDS[rest.kind]) });
 
 /** The kinds that keep running when their source is replaced. */
-const FOLLOWS = new Set<Node["kind"]>(["kcf", "hybrid", "servo", "template-match", "marker-servo", "marker-aim", "mirror-out"]);
+const FOLLOWS = new Set<Node["kind"]>(["kcf", "hybrid", "servo", "template-match", "vergence", "marker-servo", "marker-aim", "mirror-out"]);
 
 /** The engine's ownership, reconcile and checking rules, without producers. */
 export function memoryGraph(): GraphApi & { emit(id: string, result: unknown): void } {

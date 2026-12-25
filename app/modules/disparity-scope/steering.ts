@@ -1,38 +1,28 @@
-// ------------------------------------------------------
-// Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
-// This source code is licensed under the MIT license.
-// You may find the full license in project root directory.
-// -------------------------------------------------------
+// Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 //
-// The vergence DOFs as planner track parameters: one track per eye on the
-// target ray, offset by pan ± v_shift, converging at the verge distance.
+// The vergence quantities as the session writes them: their limits, and when a silent tracker counts as stalled.
 // spec: docs/spec/application/disparity-scope.md#actuation
 
-import type { Point2d } from "core/Geometry";
-import { vergeToDistance } from "@lib/stereo";
+import { clamp } from "@lib/util/math";
 import type { PidReadout } from "./contract";
 
-export const EYES = ["L", "R"] as const;
-export type Eye = (typeof EYES)[number];
+export { EYES } from "@lib/eyes";
 
-export const TRACK: Record<Eye, number> = { L: 1, R: 2 };
+/** Both eyes on the target's ray, parallel. */
+export const ZERO_DOF: PidReadout = { verge: 0, panX: 0, panY: 0, v_shift: 0 };
 
-/** Wide-camera pinhole intrinsics, px. */
-export type Pinhole = { fx: number; fy: number; cx: number; cy: number };
-
-export interface Steering {
-  /** Added to the target ray per eye (rad). */
-  offset: Record<Eye, Point2d>;
-  /** Convergence distance (mm); `Infinity` for parallel rays. */
-  distanceMm: number;
-}
-
-export function steering(d: PidReadout, baselineMm: number): Steering {
+export function clampDof(d: PidReadout, limit: { pan: number; verge: number; v_shift: number }): PidReadout {
   return {
-    offset: {
-      L: { x: d.panX, y: d.panY + d.v_shift },
-      R: { x: d.panX, y: d.panY - d.v_shift },
-    },
-    distanceMm: vergeToDistance(d.verge, baselineMm),
+    verge: clamp(d.verge, [0, limit.verge]),
+    panX: clamp(d.panX, [-limit.pan, limit.pan]),
+    panY: clamp(d.panY, [-limit.pan, limit.pan]),
+    v_shift: clamp(d.v_shift, [-limit.v_shift, limit.v_shift]),
   };
 }
+
+/** About five tracker periods: ten misses cover only a tracker that still answers. */
+export const TRACKER_STALL_DEADLINE_MS = 150;
+
+/** An age from a broken clock counts as stalled. */
+export const trackerResultStale = (ageMs: number, deadlineMs = TRACKER_STALL_DEADLINE_MS): boolean =>
+  !(ageMs >= 0 && ageMs <= deadlineMs);

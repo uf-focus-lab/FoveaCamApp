@@ -1,7 +1,7 @@
-// disparity-scope over the motion node: each lane follows its eye's track,
-// the IMM bricks feed the tracks natively only while the tracker follows, a
-// drag places both tracks on the raw cursor ray at infinity, faults surface as
-// telemetry, and the lease is released on idle.
+// disparity-scope over the motion node: each lane follows its eye's track, which the
+// `vergence` node feeds through `mirror-out`. The session only writes that node's
+// parameters and reads what it shows; faults surface as telemetry, and the lease is
+// released on idle.
 
 import { afterEach, beforeEach, expect, it, vi, type Mock } from "vitest";
 import type { Motion } from "core/Motion";
@@ -10,67 +10,18 @@ import { setActiveController } from "@orchestrator/controller";
 import { makeFakeDevice, makeFakeMotion, plannerFault, settle, type FakeMotion } from "./helpers/fake-device";
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import { createEndpointPair, flush } from "./fake-endpoint";
+import type { Point2d } from "core/Geometry";
+import { ZERO_DOF } from "@modules/disparity-scope/steering";
+import { disparity } from "@modules/disparity-scope/contract";
 
-type Params = { frame?: unknown; offset?: { x: number; y: number }; distanceMm?: number };
-
-const h = vi.hoisted(() => {
-  const tracker = {
-    queue: [] as unknown[],
-    wake: null as (() => void) | null,
-    closed: false,
-    end() {
-      this.closed = true;
-      this.wake?.();
-    },
-    push(r: unknown) {
-      this.queue.push(r);
-      this.wake?.();
-    },
-  };
-  function createTracker() {
-    tracker.closed = false;
-    return {
-      track_out: { pipe: () => ({ release: () => {} }) },
-      arm: () => {},
-      override: () => {},
-      releaseOverride: () => {},
-      async *[Symbol.asyncIterator]() {
-        while (!tracker.closed) {
-          if (tracker.queue.length) yield tracker.queue.shift();
-          else await new Promise<void>((resolve) => (tracker.wake = resolve));
-        }
-      },
-    };
-  }
-  const imms: Array<{ name: string; params: Params[]; released: boolean }> = [];
-  function createImm(options: { name: string }) {
-    const rec = { name: options.name, params: [] as Params[], released: false };
-    imms.push(rec);
-    return {
-      measure_in: {},
-      motion_out: {},
-      setParams: (p: Params) => rec.params.push(p),
-      probe: () => ({}),
-      release: () => {
-        rec.released = true;
-      },
-    };
-  }
-  return {
-    tracker,
-    createTracker,
-    imms,
-    createImm,
-    triple: {} as unknown,
-    expose: null as ((request: unknown) => () => void) | null,
-    poseReady: null as null | (() => boolean),
-  };
-});
-
-vi.mock("core/Tracker", () => ({
-  tracker: h.createTracker,
-  createImmPredictor: h.createImm,
+const h = vi.hoisted(() => ({
+  tracker: { arm: vi.fn(), override: vi.fn(), releaseOverride: vi.fn() },
+  triple: {} as unknown,
+  expose: null as ((request: unknown) => () => void) | null,
+  poseReady: null as null | (() => boolean),
 }));
+
+vi.mock("core/Tracker", () => ({ tracker: () => h.tracker }));
 vi.mock("@orchestrator/calibration", () => ({
   acquireTriple: async () => h.triple,
   loadMotionCalibration: async () => ({
@@ -104,6 +55,7 @@ vi.mock("@orchestrator/capture-helper", () => ({
 import { applyGraph, graphReport, memoryGraph, setGraph, type Description } from "@orchestrator/graph";
 import disparityScopeSession from "@modules/disparity-scope/session";
 import { nodeId } from "@lib/orchestrator/graph-contract";
+import { MIRROR, VERGENCE, type VergenceParams } from "@modules/disparity-scope/graph";
 
 const FOCAL = 1000;
 const CENTER = { x: 1000, y: 500 };
@@ -112,13 +64,14 @@ let node: MotionNode;
 /** Node kinds that do not start. */
 const refused = new Set<string>();
 let motion: FakeMotion;
+let memory: ReturnType<typeof memoryGraph>;
 let close: (() => Promise<void>) | null = null;
 
 const applied = vi.fn<(owner: string, description: Description) => void>();
 const patched = vi.fn<(owner: string, id: string, params: object) => void>();
 
 beforeEach(() => {
-  const memory = memoryGraph();
+  memory = memoryGraph();
   applied.mockClear();
   patched.mockClear();
   refused.clear();
@@ -127,17 +80,14 @@ beforeEach(() => {
     apply(owner, description) {
       applied(owner, description);
       if (Object.values(description.nodes ?? {}).some(({ kind }) => refused.has(kind))) throw new Error("no such tracker");
-      const nodes = memory.apply(owner, description);
-      if (!memory.report().some(({ id }) => id === nodeId.undistortKcf("C"))) h.tracker.end();
-      return nodes;
+      return memory.apply(owner, description);
     },
     patch(owner, id, params) {
       patched(owner, id, params);
       return memory.patch(owner, id, params);
     },
   });
-  h.imms.length = 0;
-  h.tracker.queue.length = 0;
+  for (const fn of Object.values(h.tracker)) fn.mockClear();
   node = new MotionNode({
     open: () => {
       motion = makeFakeMotion();
@@ -210,10 +160,27 @@ async function setup() {
   };
 }
 
-const lastParams = (eye: "L" | "R", key: keyof Params) => {
-  const imm = h.imms.find((i) => i.name === nodeId.win("disparity-scope", "imm", eye))!;
-  return imm.params.filter((p) => key in p).at(-1)?.[key];
+/** What the `vergence` node runs on: the newest declaration or patch. */
+const params = (): VergenceParams => {
+  const patches = patched.mock.calls.map((c, i) => ({ at: patched.mock.invocationCallOrder[i]!, id: c[1], params: c[2] }));
+  const declared = applied.mock.calls.map(([, d], i) => ({ at: applied.mock.invocationCallOrder[i]!, id: VERGENCE, params: d.nodes?.[VERGENCE]?.params }));
+  return [...patches, ...declared].filter((c) => c.id === VERGENCE && c.params).sort((a, b) => a.at - b.at).at(-1)!.params as VergenceParams;
 };
+
+let pairs = 0, results = 0;
+/** The node shows a pair, or with `track` a tracker result. */
+function show(change: { verdict?: string; dof?: object; target?: Point2d; track?: object; set?: number } = {}) {
+  const { set, follow } = params();
+  if (change.track) results++;
+  else pairs++;
+  memory.emit(VERGENCE, {
+    set: set!.n, dof: ZERO_DOF, target: { x: 0, y: 0 }, verdict: "stepped", pairs, scores: { L: 0.9, R: 0.9 },
+    error: ZERO_DOF, ...change,
+    track: { follow, results, tracking: false, lost: false, bbox: null, ...change.track },
+  });
+}
+const BBOX = { x: 0, y: 0, width: 1, height: 1 };
+const seen = (target: Point2d) => show({ target, track: { tracking: true, bbox: BBOX } });
 
 it("calibrates with the session baseline and points each lane at its eye's track", async () => {
   await setup();
@@ -221,42 +188,68 @@ it("calibrates with the session baseline and points each lane at its eye's track
   expect(motion.setCalibration).toHaveBeenLastCalledWith({ id: "steered", geometry: { baselineMm: 200 } });
   expect(motion.follow).toHaveBeenCalledWith("L", { track: 1 });
   expect(motion.follow).toHaveBeenCalledWith("R", { track: 2 });
-  expect(motion.linkTrack).toHaveBeenCalledTimes(2);
-  expect(h.imms).toHaveLength(2);
+  expect(motion.linkTrack.mock.calls).toEqual([[1, MIRROR.L], [2, MIRROR.R]]);
+  // They stand still on the target until the node's first result.
+  expect(motion.setTrack.mock.calls.map(([id, track]) => [id, track.direction])).toEqual([[1, { x: 0, y: 0 }], [2, { x: 0, y: 0 }]]);
 });
 
-it("feeds the tracks natively only while the tracker follows", async () => {
-  const { call, set } = await setup();
-  for (const eye of ["L", "R"] as const) expect(lastParams(eye, "frame")).toBeUndefined();
+it("gives the law the operator's tuning, the lens and the limits", async () => {
+  const { set } = await setup();
+  const tuning = { ...disparity.state.tuning, pan: [1, 2, 3], depth: [4, 5, 6], v_shift: [7, 8, 9], min_score: 0.25, sensitivity: 0.5 };
+  set("tuning", tuning);
+  await settle();
+  expect(params()).toMatchObject({
+    lens: { focal: { x: FOCAL, y: FOCAL }, center: CENTER }, baselineMm: 200,
+    gains: { pan: 2, verge: 5, v_shift: 8 }, minScore: 0.25, sensitivity: 0.5, maxStep: 10,
+  });
+});
 
+it("asks the node to follow only while the tracker is armed", async () => {
+  const { call, set, state } = await setup();
+  expect(params().follow).toBe(0);
   set("tracker_enabled", true);
   await settle();
-  h.tracker.push({ found: true, center: { x: 1100, y: 500 }, bbox: { x: 0, y: 0, width: 1, height: 1 }, overridden: false });
-  await settle();
-  for (const eye of ["L", "R"] as const)
-    expect(lastParams(eye, "frame")).toEqual({ fx: FOCAL, fy: FOCAL, cx: CENTER.x, cy: CENTER.y });
+  const run = params().follow!;
+  expect(run).toBeGreaterThan(0);
+  expect(h.tracker.arm).toHaveBeenCalledOnce();
+  seen({ x: 1100, y: 500 });
+  await vi.waitFor(() => expect(state.target).toEqual({ x: 1100, y: 500 }));
 
-  motion.setTrack.mockClear();
   await call("pointer", { p: { x: 900, y: 400 }, buttons: 1, phase: "down" });
-  for (const eye of ["L", "R"] as const) expect(lastParams(eye, "frame")).toBeNull();
-  expect(motion.setTrack).toHaveBeenCalled();
+  expect(params()).toMatchObject({ follow: 0, hold: true });
+  expect(h.tracker.override).toHaveBeenLastCalledWith({ x: 900, y: 400 });
+  await call("pointer", { p: { x: 900, y: 400 }, buttons: 0, phase: "up" });
+  expect(params().follow).toBeGreaterThan(run);
+  expect(params().hold).toBe(false);
+  expect(h.tracker.releaseOverride).toHaveBeenCalledOnce();
 });
 
-it("places the tracks at open with a finite distance or none, never Infinity", async () => {
-  const { call } = await setup();
-  await call("setPid", { dof: "verge", value: 0 });
-  await call("setPid", { dof: "verge", value: -0.03 });
-  const samples = motion.setTrack.mock.calls.map((c) => c[1] as { distanceMm?: number });
-  expect(samples.length).toBeGreaterThan(0);
-  for (const sample of samples) if ("distanceMm" in sample) expect(Number.isFinite(sample.distanceMm)).toBe(true);
+it("a lost object leaves the eyes on the last target until armed again", async () => {
+  const { set, state, telemetry } = await setup();
+  set("tracker_enabled", true);
+  await settle();
+  seen({ x: 1100, y: 500 });
+  await vi.waitFor(() => expect(telemetry.tracker_bbox).toEqual(BBOX));
+  show({ target: { x: 1100, y: 500 }, track: { lost: true } });
+  await vi.waitFor(() => expect(telemetry).toMatchObject({ tracker_bbox: null, tracker_lost: true }));
+  expect(params().follow).toBe(0);
+  expect(state.target).toEqual({ x: 1100, y: 500 });
+});
+
+it("a tracker that goes silent counts as lost", async () => {
+  const { set, telemetry } = await setup();
+  set("tracker_enabled", true);
+  await settle();
+  seen({ x: 1100, y: 500 });
+  await vi.waitFor(() => expect(telemetry.tracker_lost).toBe(true), 2000);
+  expect(params().follow).toBe(0);
 });
 
 it("opens aimed at the centre of the wide frame", async () => {
   const { state } = await setup();
   expect(state.target).toEqual(CENTER);
-  expect(motion.setTrack).toHaveBeenCalled();
-  for (const [, sample] of motion.setTrack.mock.calls)
-    expect((sample as { direction: unknown }).direction).toEqual({ x: 0, y: 0 });
+  const opened = applied.mock.calls.find(([, d]) => d.nodes?.[VERGENCE])![1].nodes![VERGENCE]!.params as VergenceParams;
+  expect(opened.set).toMatchObject({ point: CENTER, dof: ZERO_DOF });
 });
 
 it("reopens on the last aim", async () => {
@@ -264,41 +257,41 @@ it("reopens on the last aim", async () => {
   const p = { x: 1100, y: 600 };
   await call("pointer", { p, buttons: 1, phase: "down" });
   await call("pointer", { p, buttons: 0, phase: "up" });
+  applied.mockClear();
   await reopen();
   expect(state.target).toEqual(p);
+  const opened = applied.mock.calls.find(([, d]) => d.nodes?.[VERGENCE])![1].nodes![VERGENCE]!.params as VergenceParams;
+  expect(opened.set).toMatchObject({ point: p });
 });
 
-it("a drag places both tracks on the raw cursor ray at infinity", async () => {
+it("a drag puts both eyes on the raw cursor ray, parallel, and later moves keep that pose", async () => {
   const { call } = await setup();
   await call("setPid", { dof: "panX", value: 0.01 });
-  motion.setTrack.mockClear();
-
+  expect(params().set!.dof).toMatchObject({ panX: 0.01 });
+  const { n } = params().set!;
   await call("pointer", { p: { x: 1100, y: 600 }, buttons: 1, phase: "down" });
-  const ray = { x: Math.atan(0.1), y: Math.atan(0.1) };
-  const byId = new Map(motion.setTrack.mock.calls.map((c) => [c[0], c[1] as Record<string, unknown>]));
-  for (const id of [1, 2]) {
-    const sample = byId.get(id)!;
-    expect(sample).not.toHaveProperty("distanceMm");
-    expect((sample.direction as { x: number }).x).toBeCloseTo(ray.x, 12);
-    expect((sample.direction as { y: number }).y).toBeCloseTo(ray.y, 12);
-  }
-  for (const eye of ["L", "R"] as const) {
-    expect(lastParams(eye, "offset")).toEqual({ x: 0, y: 0 });
-    expect(lastParams(eye, "distanceMm")).toBe(Infinity);
-  }
+  expect(params()).toMatchObject({ hold: true, set: { n: n + 1, point: { x: 1100, y: 600 }, dof: ZERO_DOF } });
+  await call("pointer", { p: { x: 1110, y: 600 }, buttons: 1, phase: "move" });
+  expect(params().set).toEqual({ n: n + 2, point: { x: 1110, y: 600 }, dof: undefined });
 });
 
-it("a pinned override steers from its DOF state with v_shift split across the eyes", async () => {
+it("a pinned override writes its quantities and holds the law until released", async () => {
   const { call } = await setup();
-  motion.setTrack.mockClear();
-  await call("pidOverride", { engaged: true, value: { verge: 0.5, panX: 0.01, panY: 0, v_shift: 0.002 } });
-  const byId = new Map(motion.setTrack.mock.calls.map((c) => [c[0], c[1] as Record<string, unknown>]));
-  const direction = (id: number) => byId.get(id)!.direction as { x: number; y: number };
-  expect(byId.get(1)!.distanceMm).toBeCloseTo(200 / 0.25, 9);
-  expect(direction(1).x).toBeCloseTo(direction(2).x, 12);
-  expect(direction(1).y - direction(2).y).toBeCloseTo(0.004, 12);
-  expect(lastParams("L", "offset")).toEqual({ x: 0.01, y: 0.002 });
-  expect(lastParams("R", "offset")).toEqual({ x: 0.01, y: -0.002 });
+  const value = { verge: 0.5, panX: 0.01, panY: 0, v_shift: 0.002 };
+  await call("pidOverride", { value });
+  expect(params()).toMatchObject({ hold: true, set: { dof: value } });
+  await call("pidOverride", { release: true });
+  expect(params().hold).toBe(false);
+});
+
+it("ignores what the node showed before the operator's last write", async () => {
+  const { call, telemetry } = await setup();
+  const { n } = params().set!;
+  await call("setPid", { dof: "verge", value: 0.4 });
+  show({ set: n, dof: { ...ZERO_DOF, verge: 0.1 } });
+  await vi.waitFor(() => expect(telemetry.pids).toMatchObject({ verge: 0.4 }));
+  show({ dof: { ...ZERO_DOF, verge: 0.41 } });
+  await vi.waitFor(() => expect(telemetry.pids).toMatchObject({ verge: 0.41 }));
 });
 
 it("exposes trigger-sync pairs as one native repeating request", async () => {
@@ -341,12 +334,12 @@ it("publishes a planner fault by name", async () => {
   expect(telemetry.fault).toMatchObject({ kind: "refused", text: "Unreachable" });
 });
 
-it("releases the lease and the bricks on idle", async () => {
+it("releases the lease and the tracks on idle", async () => {
   await setup();
   await close!();
   close = null;
   expect(node.owners()).toEqual({ L: null, R: null });
-  expect(h.imms.every((i) => i.released)).toBe(true);
+  for (const link of motion.linkTrack.mock.results) expect(link.value as Mock).toHaveBeenCalled();
 });
 
 it("links each fovea to its eye's mirror pose and unlinks it before the graph goes", async () => {
@@ -407,7 +400,7 @@ it("steers both crops without declaring the graph again", async () => {
   applied.mockClear();
   patched.mockClear();
   await call("pointer", { p: { x: 1100, y: 600 }, buttons: 1, phase: "down" });
-  expect(patched.mock.calls.map(([, id]) => id)).toEqual([nodeId.slice("C", "scope-tile"), nodeId.slice("C", "scope-strip")]);
+  expect(patched.mock.calls.map(([, id]) => id)).toEqual([nodeId.slice("C", "scope-tile"), nodeId.slice("C", "scope-strip"), VERGENCE]);
   expect(applied).not.toHaveBeenCalled();
 });
 
@@ -418,7 +411,7 @@ it("swaps the tracker and follows on, re-armed", async () => {
   set("tracker_type", "kcf");
   await settle();
   expect(row(nodeId.undistortKcf("C"))!.kind).toBe("kcf");
-  h.tracker.push({ found: true, center: { x: 1100, y: 500 }, bbox: { x: 0, y: 0, width: 1, height: 1 }, overridden: false });
+  seen({ x: 1100, y: 500 });
   await settle();
   await vi.waitFor(() => expect(telemetry.tracker_bbox).toEqual({ x: 0, y: 0, width: 1, height: 1 }));
 });
@@ -435,7 +428,7 @@ it("opens on the pointer alone when no tracker starts, says so, and takes the ne
   set("tracker_type", "kcf");
   await settle();
   await vi.waitFor(() => expect(telemetry.tracker_fault).toBeNull());
-  h.tracker.push({ found: true, center: { x: 1100, y: 500 }, bbox: { x: 0, y: 0, width: 1, height: 1 }, overridden: false });
+  seen({ x: 1100, y: 500 });
   await vi.waitFor(() => expect(telemetry.tracker_bbox).toEqual({ x: 0, y: 0, width: 1, height: 1 }));
 });
 

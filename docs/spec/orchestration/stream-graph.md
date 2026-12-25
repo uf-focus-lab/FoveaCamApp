@@ -169,7 +169,9 @@ source is linked before the old one is let go. A node being read cannot be repla
 | `servo` | `track`, and the mirror pose linked to its `pose` port | the eye's own angle; [the law](../application/split-tracking.md#visual-servo) |
 | `marker-servo` | the eye's `marker`, the wide camera's `marker`, and the linked pose | the eye's own volts or angle; [the law](../application/calibration.md#marker-servo) |
 | `marker-aim` | the wide camera's `marker` | one angle for both eyes |
-| `mirror-out` | an aim or a track | the same, to the lane [the lease](./controller.md#motion-lease) drives with it |
+| `template-match` | needle and strip | `match`; [the kernel](./vision.md) |
+| `vergence` | both eyes' `match`, and a `track` that may come and go while it runs | `steer`, both eyes' aims; [the law](../application/disparity-scope.md#control-law) |
+| `mirror-out` | an aim, a track, or one `eye` of a `steer` | the same, to the lane [the lease](./controller.md#motion-lease) drives with it |
 
 **`mirror-out` passes on nothing older than `maxAgeMs` (200)**, counted from the frame's own
 stamp: the eye holds and the node's fault says `stale` until a fresh sample comes.
