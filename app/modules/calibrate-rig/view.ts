@@ -7,16 +7,18 @@ import type { StatusView } from "@lib/motion-status";
 import type { ScaleSource } from "@lib/target-pattern";
 import type { CanvasStatus } from "@lib/telecanvas";
 import { primaryViewer } from "@lib/telecanvas-peer";
+import { displayRow, panelRow, type Shown } from "@src/components/telecanvas/canvas-readout";
 import type { Status } from "@src/ui/status";
-import type { RigApply, RigChange, RigFault, RigPlatform, RigQuantity, RigRun, RigVerdictName, Role } from "./contract";
+import type { RigApply, RigChange, RigFault, RigSaved, RigPlatform, RigQuantity, RigRun, RigVerdictName, Role } from "./contract";
 
 // ---- quantities -------------------------------------------------------------
 
-type Unit = { unit: string; scale: number; digits: number; sigmaDigits: number };
+type Unit = { unit: string; scale: number; digits: number; sigmaDigits: number; /** Shown is what differs from it. */ nominal?: number };
 const PX: Unit = { unit: "px", scale: 1, digits: 1, sigmaDigits: 2 };
 const MM: Unit = { unit: "mm", scale: 1, digits: 1, sigmaDigits: 2 };
 const MRAD: Unit = { unit: "mrad", scale: 1e3, digits: 2, sigmaDigits: 2 };
 const MRAD_PER_V: Unit = { unit: "µrad/V", scale: 1e6 / 155, digits: 1, sigmaDigits: 2 };
+const DEG: Unit = { unit: "°", scale: 180 / Math.PI, digits: 2, sigmaDigits: 3 };
 const NONE: Unit = { unit: "", scale: 1, digits: 4, sigmaDigits: 4 };
 
 /** name, label, tooltip, unit. */
@@ -44,14 +46,20 @@ const eyeRows = (eye: "L" | "R"): Row[] => ([
   ["y", "y", "Mirror from the wide camera, down", MM],
   ["z", "z", "Mirror from the wide camera, ahead", MM],
   ["f", "f", "Fovea focal length", PX],
-  ["incidence", "incid.", "Angle the view meets the mirror at, at rest", MRAD],
-  ["fold", "fold", "Which way the mirror folds the view", MRAD],
+  ["incidence", "incid.", "Angle the view meets the mirror at, at rest", DEG],
+  ["fold", "fold", `Which way the mirror folds the view, from its nominal ${eye === "L" ? 0 : 180}°`, { ...MRAD, nominal: eye === "L" ? 0 : Math.PI }],
   ["d", "arm", "From the mirror to the camera's entrance pupil", MM],
   ["Tx0", "X/x", "Mirror turn about X per volt of x", MRAD_PER_V],
   ["Tx1", "X/y", "Mirror turn about X per volt of y", MRAD_PER_V],
   ["Ty0", "Y/x", "Mirror turn about Y per volt of x", MRAD_PER_V],
   ["Ty1", "Y/y", "Mirror turn about Y per volt of y", MRAD_PER_V],
 ] as const).map(([name, label, title, unit]) => [`${eye}.${name}`, label, title, unit]);
+
+/** Solved with a prior and written, but without a limit of their own: name, how many, which. */
+const CARRIED: Record<"eye" | "wide", [count: number, title: string]> = {
+  eye: [18, "Carried, not judged: decentre ex and ey, mirror surface s, fovea distortion k, and the 14 higher terms of the mirror turns"],
+  wide: [7, "Not judged and not saved: the display's shape"],
+};
 
 const ROWS: Record<Role, readonly Row[]> = { L: eyeRows("L"), C: SHARED_ROWS, R: eyeRows("R") };
 
@@ -76,47 +84,66 @@ export interface QuantityRow {
   quality: number | null;
   state: Status;
   verdict: RigVerdictName | null;
+  /** The result cannot be saved because of it. */
+  held: boolean;
+  /** Has no limit, so no verdict. */
+  carried: boolean;
 }
 
 export const PINNED_AT = 2 / 3;
 const qualityOf = ({ sigma, tolerance }: RigQuantity) => sigma > 0 ? Math.min(1, Math.max(0, (2 - Math.log10(sigma / tolerance)) / 3)) : 0;
 
 function quantityRow([name, label, title, u]: Row, q: RigQuantity | undefined): QuantityRow {
-  if (!q) return { name, label, title: `${title}\nNot measured`, value: "—", sigma: "—", unit: u.unit, quality: null, state: "idle", verdict: null };
+  if (!q) return { name, label, title: `${title}\nNot measured`, value: "—", sigma: "—", unit: u.unit, quality: null, state: "idle", verdict: null, held: false, carried: false };
   const known = q.verdict !== "unobservable" && Number.isFinite(q.sigma), sigma = q.sigma * u.scale, top = 10 ** (4 - Math.min(3, u.sigmaDigits));
   const [state, meaning] = VERDICT[q.verdict], tolerance = Number((q.tolerance * u.scale).toPrecision(2));
   return {
     name, label, unit: u.unit, state, verdict: q.verdict, quality: qualityOf(q),
-    value: known ? fixed(q.value * u.scale, u.digits) : "—",
+    held: false, carried: false,
+    value: known ? fixed((q.value - (u.nominal ?? 0)) * u.scale, u.digits) : "—",
     sigma: known ? `±${sigma < top ? sigma.toFixed(u.sigmaDigits) : `>${top}`}` : "—",
     title: `${title}\n${meaning} · pinned at ±${tolerance}${u.unit && ` ${u.unit}`}`,
   };
 }
 
 /** The quantities of one camera; the wide camera's column also holds the rig's, and the display's worst-known distance. */
-export function quantityRows(run: RigRun, role: Role): QuantityRow[] {
+export function quantityRows(run: RigRun, role: Role, apply: RigApply | null = null): QuantityRow[] {
   const quantities = (run.result?.reading ?? run.preview)?.quantities ?? [], by = new Map(quantities.map(q => [q.name, q]));
-  const rows = ROWS[role].map(row => quantityRow(row, by.get(row[0])));
-  if (role !== "C") return rows;
+  const held = new Set(apply?.held), rows = ROWS[role].map(row => {
+    const shown = quantityRow(row, by.get(row[0]));
+    return held.has(row[0]) ? { ...shown, held: true, title: `${shown.title}\nHolds the result back` } : shown;
+  });
+  const [count, title] = CARRIED[role === "C" ? "wide" : "eye"];
+  const carried: QuantityRow = { name: "carried", label: role === "C" ? "shape" : "carried", title, value: `${count}`, sigma: "", unit: "terms", quality: null, state: "idle", verdict: null, held: false, carried: true };
+  if (role !== "C") return [...rows, carried];
   const distances = quantities.filter(q => /^target\d+\.distance$/.test(q.name)).sort((a, b) => (b.sigma || 0) - (a.sigma || 0));
   const each = distances.map(q => `${Number(q.name.match(/\d+/)![0]) + 1}: ${fixed(q.value, 1)} ±${q.sigma.toFixed(2)} mm`).sort();
-  return [...rows, quantityRow(["target.distance", "display", ["Distance of the display, the least known", ...each].join("\n"), MM], distances[0])];
+  return [...rows, quantityRow(["target.distance", "display", ["Distance of the display, the least known", ...each].join("\n"), MM], distances[0]), carried];
 }
 
 /** "9/14": how many of the rows are pinned. */
-export const pinnedOf = (rows: readonly QuantityRow[]) => `${rows.filter(r => r.verdict === "pinned").length}/${rows.length}`;
+export const pinnedOf = (rows: readonly QuantityRow[]) => `${rows.filter(r => r.verdict === "pinned").length}/${rows.filter(r => !r.carried).length}`;
 
 // ---- what the run is at ------------------------------------------------------
 
 export interface Doing { state: Status; label: string; /** Verbatim, when a fault or a block has one. */ code: string; title: string }
 
-const MOVES: Record<NonNullable<RigRun["next"]>, [label: string, title: string]> = {
-  move_display: ["Move display", "Stand the display at another distance, then Continue"],
-  turn_display: ["Turn display upside down", "Turn the display upside down where it stands, then Continue"],
-  tilt_display: ["Move and tilt display", "Give the display another distance and a tilt, then Continue"],
-};
+/** The two distances a run needs, and what lies between them. */
+const NEAR_FAR_MM = [1500, 3000] as const, MIDDLE_MM = Math.sqrt(NEAR_FAR_MM[0] * NEAR_FAR_MM[1]);
+/** What the display's next place is; the distance is the one of the two that is missing. */
+function move(run: RigRun): [label: string, title: string] {
+  const last = run.preview?.quantities.find(q => q.name === `target${run.placement.index - 1}.distance`);
+  // Before anything measured it, the plan's order: near, then far.
+  const far = last && last.sigma < last.value / 10 ? last.value < MIDDLE_MM : run.placement.index % 2 === 1, wanted = `≈${far ? "3" : "1.5"} m`;
+  switch (run.next) {
+    case "turn_display": return ["Turn display upside down", "Turn the display upside down where it stands, then Continue"];
+    case "tilt_display": return [`Move to ${wanted} and tilt`, `Stand the display about ${wanted.slice(1)} from the rig and tilt it another way, then Continue`];
+    default: return [`Move display to ${wanted}`, `Stand the display about ${wanted.slice(1)} from the rig, then Continue`];
+  }
+}
 const BLOCKS: Record<string, string> = {
   not_ready: "Not ready", no_display: "Connect a display", halted: "Switch mirror output on", ambiguous_platform: "Leave one platform", unavailable: "Ready the platform",
+  output: "Switch mirror output off",
 };
 /** Faults after which the display needs the operator. */
 const DISPLAY_FAULTS: Record<string, string> = { display_covered: "Uncover the display", no_viewer: "Open TeleCanvas on the display", not_presented: "Show the TeleCanvas page" };
@@ -131,40 +158,70 @@ export function displayFault({ display, targetFault }: CanvasStatus): RigFault |
   return display.viewers.length ? { code: "not_presented", message: "Every page of the display is hidden." } : { code: "no_viewer", message: "No page has the TeleCanvas open." };
 }
 
+/** What makes the display worse than it could be, but stops nothing. */
+function displayWarning(canvas: CanvasStatus): RigFault | null {
+  if (!canvas.display) return null;
+  const shown = { canvas } as Shown, row = [panelRow(shown), displayRow(shown)].find(({ state, code }) => state === "warning" && code);
+  return row ? { code: row.code, message: row.title } : null;
+}
+
+/** Why Start cannot work: the session's reason, else what this window sees of the display. */
+export const startBlock = (blocked: RigFault | null, canvas: CanvasStatus): RigFault | null => blocked ?? displayFault(canvas);
+
+export interface Known { run: RigRun; blocked: RigFault | null; apply: RigApply | null; saved: RigSaved | null; motion_status: StatusView | null }
+
 /** The one thing that matters now: what runs, or what the operator does next. `refused`: the last button press failed. */
-export function doing({ run, blocked, apply, motion_status }: { run: RigRun; blocked: RigFault | null; apply: RigApply | null; motion_status: StatusView | null }, display: RigFault | null, refused: RigFault | null): Doing {
+export function doing({ run, blocked, apply, saved, motion_status }: Known, canvas: CanvasStatus, refused: RigFault | null): Doing {
+  const display = displayFault(canvas);
   if (run.phase !== "idle") {
     if (run.phase === "solving") return { state: "pending", label: "Solving", code: "", title: "Solving everything at once" };
     if (run.halted) return { state: "fault", label: BLOCKS.halted!, code: "halted", title: motion_status?.title ?? "The mirror output is off; the run goes on once it is back" };
     if (display) return fault(DISPLAY_FAULTS[display.code]!, display);
-    if (run.phase === "waiting" && run.next) return { state: "decide", label: MOVES[run.next][0], code: "", title: MOVES[run.next][1] };
+    if (run.phase === "waiting" && run.repeat) return fault("Repeat placement", run.lastFault ?? { code: "no_poses", message: "" }, "warning");
+    if (run.phase === "waiting" && run.next) { const [label, title] = move(run); return { state: "decide", label, code: "", title }; }
     return { state: "pending", label: run.phase === "showing" ? "Drawing target" : "Keep still", code: "", title: "Nothing may move but the rig's own platform and mirrors" };
   }
   if (refused) return fault("Refused", refused);
-  const { result, lastFault } = run;
+  const { result, lastFault } = run, block = startBlock(blocked, canvas);
+  /** What to do before Start works. */
+  const ready = block && (blocked ? BLOCKS[block.code] : DISPLAY_FAULTS[block.code]);
   if (!result) {
-    if (lastFault) return fault("Nothing measured", lastFault, lastFault.code === "stopped" ? "idle" : "fault");
-    if (blocked) return fault(BLOCKS[blocked.code] ?? "Blocked", blocked, blocked.code === "not_ready" ? "pending" : blocked.code === "no_display" ? "decide" : "fault");
+    if (lastFault && lastFault.code !== "stopped") return fault(ready ?? "Start again", lastFault);
+    if (block) return fault(ready ?? "Blocked", block, block.code === "not_ready" ? "pending" : block.code === "no_display" ? "decide" : "fault");
+    const warning = displayWarning(canvas);
+    if (warning) return fault("Check display, then Start", warning, "warning");
     return { state: "decide", label: "Start", code: "", title: "Ready: the display stands in front of the rig" };
   }
-  if (apply?.applied) return apply.applied === "local"
-    ? { state: "warning", label: "Saved on this Mac only", code: "local", title: "The controller did not take its copy, and the app prefers the controller's" }
-    : { state: "ok", label: apply.applied === "pending" ? "Saved, controller pending" : "Saved", code: "", title: apply.applied === "pending" ? "The controller takes its copy when the mirror output goes off" : "Saved on this Mac and on the controller" };
-  if (apply?.fault) return fault("Nothing to save", apply.fault, apply.fault.code === "nothing_pinned" ? "warning" : "fault");
-  if (result.ended && result.ended.code !== "stopped") return fault("Ended early", result.ended);
+  if (apply?.saved && saved) return writtenAs(saved);
+  const ended = result.ended?.code === "stopped" ? null : result.ended;
+  if (ended && (!apply || apply.held.length)) return fault(`Ended: ${(ready ?? "Start again").replace(/^./, c => c.toLowerCase())}`, ended);
+  if (apply?.held.length) return fault(`Held: ${apply.held.length}`, apply.fault!, "warning");
+  if (apply?.fault) return fault("Not better: Start again", apply.fault, apply.fault.code === "solve_diverged" ? "fault" : "warning");
+  if (ended) return fault("Ended: check, then Apply", ended, "warning");
   return apply ? { state: "decide", label: "Check, then Apply", code: result.ended?.code ?? "", title: result.ended?.message ?? "The run is complete" } : { state: "pending", label: "Comparing", code: "", title: "Comparing with the saved calibration" };
 }
 
-export interface Step { fill: number; state: "done" | "now" | "wait" | "todo" }
+/** Where the last write stands, and what is left to do. */
+function writtenAs({ action, controller }: RigSaved): Doing {
+  const done = action === "applied" ? "Saved" : "Reverted";
+  if (controller === "saved") return { state: "ok", label: done, code: "", title: `${done} on this computer and on the controller` };
+  return controller === "pending" ? { state: "warning", label: BLOCKS.output!, code: "pending", title: `${done} on this computer and in use; the controller takes its copy when the mirror output goes off` }
+    : { state: "warning", label: `Press ${action === "applied" ? "Apply" : "Revert"} again`, code: "local", title: `${done} on this computer only: the controller did not take it, and its older set goes first` };
+}
+
+export interface Step { fill: number; state: "done" | "now" | "wait" | "failed" | "todo" }
 /** One segment for each placement, filled by its visits. */
-export function steps({ phase, placement, pose, visit, result }: RigRun): Step[] {
+export function steps({ phase, placement, pose, visit, repeat, result }: RigRun): Step[] {
+  const part = pose.of ? Math.min(1, (Math.max(0, pose.index - 1) + (visit.of ? visit.index / visit.of : 0)) / pose.of) : 0;
   return Array.from({ length: placement.of }, (_, i): Step => {
     const n = i + 1;
-    if (phase === "idle" || phase === "solving") return n <= (result?.placements ?? 0) ? { fill: 1, state: "done" } : { fill: 0, state: "todo" };
-    if (phase === "waiting") return n <= placement.index ? { fill: 1, state: "done" } : { fill: 0, state: n === placement.index + 1 ? "wait" : "todo" };
+    if (phase === "waiting") {
+      if (n === placement.index && repeat) return { fill: 0, state: "failed" };
+      return n <= placement.index ? { fill: 1, state: "done" } : { fill: 0, state: n === placement.index + 1 && !repeat ? "wait" : "todo" };
+    }
     if (n !== placement.index) return n < placement.index ? { fill: 1, state: "done" } : { fill: 0, state: "todo" };
-    const done = pose.of ? (Math.max(0, pose.index - 1) + (visit.of ? visit.index / visit.of : 0)) / pose.of : 0;
-    return { fill: Math.min(1, done), state: "now" };
+    if (phase !== "idle" && phase !== "solving") return { fill: part, state: "now" };
+    return part === 1 || n <= (result?.placements ?? 0) && part === 0 ? { fill: 1, state: "done" } : { fill: part, state: "todo" };
   });
 }
 
@@ -182,6 +239,23 @@ const SCALES: Record<ScaleSource, Doing> = {
 export function scaleOf(run: RigRun, { display }: CanvasStatus): Doing {
   const viewer = display && primaryViewer(display), scale = run.scale ?? (viewer ? viewer.calibrated ? "display" : "baseline" : null);
   return scale ? SCALES[scale] : { state: "idle", label: "—", code: "", title: "What sets the millimetres" };
+}
+
+export interface Fact { state: Status; text: string; title: string }
+/** Above it the model misses the dots by clearly more than their noise. */
+const FIT_LIMIT = 1.5;
+/** An eye's attitude is pinned at 0.2 mrad; 0.6 px is that in the wide picture. */
+const CHECK_LIMIT = { foveaMrad: 0.2, widePx: 0.6 };
+const within = (values: readonly (number | null | undefined)[], limits: readonly number[]): Status =>
+  values.every(v => v == null) ? "idle" : values.some((v, i) => (v ?? 0) > limits[i]!) ? "warning" : "ok";
+export function fitOf(run: RigRun): Fact {
+  const residual = (run.result?.reading ?? run.preview)?.residual;
+  return { state: within([residual], [FIT_LIMIT]), text: residual == null ? "—" : `${residual.toFixed(2)} σ`, title: `What the dots miss the model by, in standard deviations: about 1 when it fits, too much above ${FIT_LIMIT}` };
+}
+export function checkOf({ result }: RigRun): Fact {
+  const { poses, foveaMrad, widePx } = result?.holdout ?? { poses: 0, foveaMrad: null, widePx: null };
+  return { state: within([foveaMrad, widePx], [CHECK_LIMIT.foveaMrad, CHECK_LIMIT.widePx]), text: `${foveaMrad?.toFixed(3) ?? "—"} mrad ${widePx?.toFixed(2) ?? "—"} px`,
+    title: `${poses || "No"} poses the solve did not see, predicted from it: foveae and wide camera\nToo much above ${CHECK_LIMIT.foveaMrad} mrad or ${CHECK_LIMIT.widePx} px` };
 }
 
 export function platformOf(platform: RigPlatform, run: RigRun): Doing {
@@ -224,7 +298,7 @@ export const cellLevels = (counts: readonly number[], enough: number) => counts.
 
 // ---- apply ------------------------------------------------------------------
 
-export interface ChangeRow { name: string; label: string; title: string; unit: string; from: string; to: string; writes: boolean }
+export interface ChangeRow { name: string; label: string; title: string; unit: string; from: string; to: string; /** Saved by Apply; a derived one only follows from the rest. */ use: "writes" | "held" | "derived" | "none"; state: Status }
 const CHANGES: readonly Row[] = [
   ["wide.f", "f", "Wide focal length", PX],
   ["wide.cx", "cx", "Wide principal point, across", PX],
@@ -234,37 +308,56 @@ const CHANGES: readonly Row[] = [
   ["wide.p1", "p1", "Wide tangential distortion", NONE],
   ["wide.p2", "p2", "Wide tangential distortion", NONE],
   ["baseline", "base", "Baseline between the two eyes", MM],
-  ...(["L", "R"] as const).flatMap((eye): Row[] => {
-    const side = eye === "L" ? "Left" : "Right";
-    return [
-      [`${eye}.pointing`, `aim ${eye}`, `${side} eye: how far the saved steering points beside the solved rig at 3 m, before and after`, MRAD],
-      [`${eye}.zoom`, `zoom ${eye}`, `${side} fovea image over wide image`, { ...NONE, digits: 3 }],
-      [`${eye}.drift.x`, `δx ${eye}`, `${side} drift, pan, part of the steering afterwards`, MRAD],
-      [`${eye}.drift.y`, `δy ${eye}`, `${side} drift, tilt, part of the steering afterwards`, MRAD],
-    ];
-  }),
 ];
-/** Every number Apply would touch, old and new; `writes` false: the old one stays. */
-export function changeRows(apply: RigApply | null): ChangeRow[] {
+const EYE_NAMES = { L: "Left", R: "Right" } as const, AXES = ["x", "y", "roll"] as const;
+
+/** Every number Apply changes, old and new, and what became of the measured mirrors. */
+export function changeRows(apply: RigApply | null, saved: RigSaved | null = null): ChangeRow[] {
   const by = new Map<string, RigChange>(apply?.changes.map(c => [c.name, c]));
-  return CHANGES.map(([name, label, title, u]) => {
-    const c = by.get(name), text = (v: number | null | undefined) => v == null ? "—" : fixed(v * u.scale, u.digits);
-    return { name, label, unit: u.unit, from: text(c?.from), to: text(c?.to), writes: !!c?.writes,
-      title: [title, c && (c.writes ? apply!.applied ? "Saved" : "Apply saves the new value" : "The saved value stays")].filter(Boolean).join("\n") };
-  });
+  const [use, state]: [ChangeRow["use"], Status] = !apply ? ["none", "idle"] : apply.fault ? ["held", "idle"] : ["writes", "ok"];
+  const text = (v: number | null | undefined, u: Unit) => v == null ? "—" : fixed(v * u.scale, u.digits);
+  const row = ([name, label, title, u]: Row): ChangeRow => ({ name, label, title, unit: u.unit, from: text(by.get(name)?.from, u), to: text(by.get(name)?.to, u), use, state });
+  const measured = apply?.mirrorDynamics, written = saved && (!apply || apply.saved) ? saved.mirrorDynamics : null;
+  const after = written ?? (measured === "none" || use !== "writes" ? measured : "stale"), named = { none: "none", current: "ok", stale: "stale" };
+  return [
+    ...CHANGES.map(row),
+    ...(["L", "R"] as const).flatMap((eye): ChangeRow[] => {
+      const drift = AXES.map(axis => by.get(`${eye}.drift.${axis}`)?.from), size = apply && Math.hypot(drift[0] ?? 0, drift[1] ?? 0);
+      return [
+        { ...row([`${eye}.pointing`, `aim ${eye}`, `${EYE_NAMES[eye]} eye: what it misses the pictures the solve did not see by, rms, at the placement nearest 3 m\nNot saved: it follows from the rest`, MRAD]), use: apply ? "derived" : "none", state: "idle" },
+        row([`${eye}.zoom`, `zoom ${eye}`, `${EYE_NAMES[eye]} fovea image over wide image`, { ...NONE, digits: 3 }]),
+        { name: `${eye}.drift`, label: `drift ${eye}`, unit: "mrad", use, state, from: text(size, MRAD), to: apply ? "0.00" : "—",
+          title: [`${EYE_NAMES[eye]} drift returns to zero: the new steering contains it`, apply && AXES.map((axis, i) => `${axis} ${text(drift[i] ?? 0, MRAD)}`).join(" · ") + " mrad"].filter(Boolean).join("\n") },
+      ];
+    }),
+    { name: "mirrors", label: "mirrors", unit: "", use: after ? "derived" : "none", state: after === "stale" ? "warning" : "idle", from: measured ? named[measured] : "—", to: after ? named[after] : "—",
+      title: `Mirror Dynamics${after === "stale" ? `: ${written || measured === "stale" ? "stale" : "stale after Apply"}, for they were measured through other steering; measure them again` : ": only used with the steering they were measured through"}` },
+  ];
 }
 
-/** Why Apply does nothing now; null = it works. */
-export function applyBlock(run: RigRun, apply: RigApply | null): string | null {
-  if (run.phase !== "idle") return "A run is in progress";
-  if (!run.result || !apply) return "Nothing measured yet";
-  return apply.applied ? "Already saved" : apply.fault?.message ?? null;
+/** The one button beside the saved numbers: it saves a result, then takes it back. */
+export interface Save { action: "apply" | "revert"; label: string; /** Why it does nothing now; null = it works. */ block: string | null; title: string }
+export function saveOf({ run, apply, saved }: Known): Save {
+  const retry = saved?.controller === "local", undo = !!saved?.revertable && (!apply || apply.saved && !retry || saved.action === "reverted" && retry);
+  if (undo && run.phase === "idle") return { action: "revert", label: "Revert", block: null, title: `Go back to the calibration before ${new Date(saved.at).toLocaleString()}: lens, both eyes, baseline, drift and Mirror Dynamics` };
+  const block = run.phase !== "idle" ? "A run is in progress" : !run.result || !apply ? "Nothing measured yet" : apply.saved && !retry ? "Already saved" : apply.fault ? `${apply.fault.code} · ${apply.fault.message}` : null;
+  return { action: "apply", label: "Apply", block, title: !apply ? "Save the result" : apply.saved ? "Send the saved result to the controller again" : consequences(apply) };
 }
 
-/** What Apply does, naming what keeps the lens and the eyes from being saved. */
-export function applyTitle(apply: RigApply | null): string {
-  if (!apply) return "Save the result";
-  const baseline = apply.changes.some(c => c.name === "baseline" && c.writes);
-  if (apply.held.length) return `Save the baseline only. The lens and the eyes are saved together, and these are not pinned: ${apply.held.join(", ")}`;
-  return `Save the lens and both eyes${baseline ? ", and the baseline" : "; the baseline stays"}`;
+function consequences({ changes, mirrorDynamics }: RigApply): string {
+  const base = changes.find(c => c.name === "baseline");
+  return [
+    "Saves on this computer and on the controller, all or nothing:", "· wide lens", "· left and right steering and zoom",
+    `· baseline ${base?.to?.toFixed(1)} mm${base && base.from === base.to ? ", unchanged: it gave the millimetres" : ""}`,
+    "Resets:", "· drift L and R to 0, roll included", ...(mirrorDynamics === "none" ? [] : ["· Mirror Dynamics: stale until measured again"]),
+    "The eyes' datapoints are then computed, not captured.",
+  ].join("\n");
+}
+
+/** Under the button: what holds the result, or where the last write stands. */
+export function saveMark({ apply, saved }: Known): Doing | null {
+  if (apply?.held.length) return { state: "warning", label: `Held ${apply.held.length}`, code: "", title: `Not pinned: ${apply.held.join(", ")}` };
+  if (!saved || apply && !apply.saved && saved.action === "applied") return null;
+  const { state, title } = writtenAs(saved);
+  return { state, title: `${title}\n${new Date(saved.at).toLocaleString()}`, code: "", label: saved.controller === "pending" ? "Pending" : saved.controller === "local" ? "Local only" : saved.action === "applied" ? "Saved" : "Reverted" };
 }

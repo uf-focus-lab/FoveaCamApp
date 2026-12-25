@@ -68,6 +68,8 @@ export type RigRun = {
   /** What the operator does before `nextPlacement`: stand the display at another distance, turn it
    *  upside down where it is, or give it another distance and tilt. */
   next: "move_display" | "turn_display" | "tilt_display" | null;
+  /** The placement before `next` failed and is taken again; `lastFault` says why. */
+  repeat: boolean;
   /** In the last picture of each camera. */
   dots: { C: number | null; L: number | null; R: number | null };
   /** Dots of the whole target; null before it is drawn. */
@@ -91,7 +93,7 @@ export type RigRun = {
 
 export const NO_RUN: RigRun = Object.freeze({
   phase: "idle", halted: false, platform: null,
-  placement: { index: 0, of: 0 }, pose: { index: 0, of: 0 }, visit: { index: 0, of: 0 }, next: null,
+  placement: { index: 0, of: 0 }, pose: { index: 0, of: 0 }, visit: { index: 0, of: 0 }, next: null, repeat: false,
   dots: { C: null, L: null, R: null }, targetDots: null, scale: null, exposureUs: { C: null, L: null, R: null }, bloomPx: { C: null, L: null, R: null },
   preview: null, coverage: null, faults: {}, lastFault: null, warnings: [], result: null, evidence: null,
 });
@@ -106,18 +108,31 @@ export const NONE_SEEN: RigSeen = Object.freeze({ C: [], L: [], R: [] });
 export type RigPlatform = { state: "absent" | "ready" | "unavailable" | "ambiguous"; name: string; reason: string };
 export const NO_PLATFORM: RigPlatform = Object.freeze({ state: "absent", name: "", reason: "" });
 
-/** One saved number and what Apply makes of it. Lens: px; `baseline`: mm; `<eye>.zoom`; `<eye>.drift.x|y`: rad;
- *  `<eye>.pointing`: rad, what the records miss the solved model by, rms at 3 m. */
-export type RigChange = { name: string; from: number | null; to: number; writes: boolean };
-/** What `apply` would write after a solve. */
+/** One saved number and what Apply makes of it. Lens: px; `baseline`: mm; `<eye>.zoom`; `<eye>.drift.x|y|roll`: rad;
+ *  `<eye>.pointing`: rad, what the calibration misses the held-out pictures by, rms. */
+export type RigChange = { name: string; from: number | null; to: number | null };
+/** `stale`: measured with other steering, so not used. */
+export type MirrorDynamicsState = "none" | "current" | "stale";
+/** What `apply` would write after a solve: the lens, both eyes and the baseline as one set, or nothing. */
 export type RigApply = {
   changes: RigChange[];
-  /** The lens and the eyes are one record set; these quantities of it are not pinned, so all of it stays. */
+  /** Judged quantities that are not pinned; any of them holds the whole set. */
   held: string[];
-  /** Why `apply` writes nothing at all; null when it writes something. */
+  /** Why `apply` writes nothing. */
   fault: RigFault | null;
-  /** `pending`: the controller takes its copy when the drivers go off. `local`: the controller has no copy. */
-  applied: "saved" | "pending" | "local" | null;
+  /** Mirror Dynamics now; `apply` makes a current one stale. */
+  mirrorDynamics: MirrorDynamicsState;
+  saved: boolean;
+};
+
+/** The set the newest run or its `revert` wrote, while it is the one in force. */
+export type RigSaved = {
+  action: "applied" | "reverted";
+  at: string;
+  /** `pending`: the controller takes it when the mirror output goes off. `local`: the controller did not take it. */
+  controller: "saved" | "pending" | "local";
+  mirrorDynamics: MirrorDynamicsState;
+  revertable: boolean;
 };
 
 export const calibrateRig = defineContract({
@@ -135,6 +150,7 @@ export const calibrateRig = defineContract({
     seen: NONE_SEEN as RigSeen,
     /** Null before a solve. */
     apply: null as RigApply | null,
+    saved: null as RigSaved | null,
   },
   frames: [] as const,
   commands: {
@@ -145,8 +161,11 @@ export const calibrateRig = defineContract({
     /** The display stands where the run may go on. */
     nextPlacement: cmd(),
     status: cmd<void, RigRun>(),
-    /** Writes what `telemetry.apply` marks. Fails with `nothing_solved`, `busy`, `solve_diverged`, `nothing_pinned` or `already_applied`. */
-    apply: cmd<void, RigApply>(),
+    /** Writes the whole set, or sends it to the controller again when that failed. Fails with `nothing_solved`, `busy`,
+     *  `solve_diverged`, `not_pinned`, `worse_than_saved`, `baseline_changed` or `already_applied`. */
+    apply: cmd(),
+    /** Writes back the calibration the newest run replaced. Fails with `nothing_saved` or `busy`. */
+    revert: cmd(),
   },
 });
 

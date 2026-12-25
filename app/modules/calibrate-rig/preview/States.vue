@@ -1,7 +1,7 @@
 <!-- One state of the calibration run's window without a rig, at the size of the page: `node scripts/preview-calibrate-rig.mjs`; #name chooses it. -->
 <script setup lang="ts">
 import "./no-bridge";
-import { computed, ref } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import type { StreamPayload } from "@lib/orchestrator/client";
 import RigPanel from "../RigPanel.vue";
 import { motionOf, STATES } from "./states";
@@ -12,6 +12,10 @@ const name = ref(named());
 window.addEventListener("hashchange", () => { name.value = named(); });
 const state = computed(() => STATES[name.value]!);
 const placements = ref(0);
+watch(state, async ({ press }) => {
+  await nextTick();
+  if (press) Array.from(document.querySelectorAll("button")).find(b => b.textContent?.trim() === press)?.click();
+}, { immediate: true });
 
 /** A dim, even picture. */
 const picture = (level: number): StreamPayload => {
@@ -25,7 +29,7 @@ const streams = { L: picture(46), C: picture(38), R: picture(46) };
 <template>
   <main>
     <nav><select v-model="name" aria-label="State"><option v-for="one in names" :key="one">{{ one }}</option></select></nav>
-    <RigPanel v-model:placements="placements" :telemetry="{ ...state, motion_status: motionOf(state) }" :streams="streams" :display="state.canvas"
+    <RigPanel :key="name" v-model:placements="placements" :telemetry="{ ...state, motion_status: motionOf(state) }" :streams="streams" :display="state.canvas"
       :refused="state.refused" :pending="null" :pending-writes="state.pendingWrites" />
   </main>
 </template>

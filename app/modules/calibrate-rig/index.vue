@@ -26,7 +26,7 @@ const pendingWrites = usePendingWrites();
 
 const placements = ref(0);
 const refused = shallowRef<RigFault | null>(null);
-const pending = ref<"start" | "stop" | "next" | "apply" | null>(null);
+const pending = ref<"start" | "stop" | "next" | "apply" | "revert" | null>(null);
 async function attempt(name: NonNullable<typeof pending.value>, call: () => Promise<unknown>) {
   refused.value = null;
   pending.value = name;
@@ -46,6 +46,6 @@ const start = () => attempt("start", () => session.call("start", placements.valu
 <template>
   <RigPanel v-model:placements="placements" :telemetry="telemetry" :streams="streams" :display="display" :refused="refused" :pending="pending" :pending-writes="pendingWrites"
     @start="start" @stop="attempt('stop', () => session.call('stop', undefined))" @next="attempt('next', () => session.call('nextPlacement', undefined))"
-    @apply="attempt('apply', () => session.call('apply', undefined))"
+    @apply="attempt('apply', () => session.call('apply', undefined))" @revert="attempt('revert', () => session.call('revert', undefined))"
     @panel="setPanel" @show-target="command(TARGET_SHOW)" @clear-target="command(TARGET_CLEAR)" />
 </template>

@@ -87,6 +87,15 @@ describe("a run with a platform", () => {
     expect(result).toMatchObject({ skipped: { display_covered: 2 }, ended: null });
   }, 30_000);
 
+  it("takes a placement that gave no pose again, and says so", async () => {
+    const { sequence, sim, runs } = harness({ before: ({ index }, sim) => { if (index === 0) { sim.coverStuck = true; sim.changeViewer({ overlay: true }); } } });
+    const uncover = setInterval(() => { if (runs.at(-1)?.repeat) { sim.coverStuck = false; sim.changeViewer({ overlay: false }); } });
+    const result = await sequence.start({ placements: 1, side: 2 }).finally(() => clearInterval(uncover));
+    expect(result).toMatchObject({ placements: 1, poses: 5, ended: null });
+    expect(runs.find(r => r.phase === "waiting")).toMatchObject({ repeat: true, placement: { index: 1 }, lastFault: { code: "display_covered" } });
+    expect(runs.at(-1)!.repeat).toBe(false);
+  }, 30_000);
+
   it("does not use frames of another revision", async () => {
     const { sequence } = harness({ before: ({ camera, index }, sim) => { if (camera === "C" && index === 30) sim.redraw(); } });
     const result = await sequence.start({ placements: 1, side: 2 });

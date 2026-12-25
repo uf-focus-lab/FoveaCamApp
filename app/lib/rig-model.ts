@@ -201,6 +201,8 @@ export interface Projection {
   moves: Float64Array;
   /** Pixel of the dot (x, y) into `out[0..1]`; `lift` is mm off the panel's surface. */
   point(x: number, y: number, out: Float64Array, lift?: number): void;
+  /** Depth of the last point in the rig frame, mm. */
+  readonly z: number;
   /** Pixel into `out`, its derivatives into `du` and `dv`. */
   rows(x: number, y: number, out: Float64Array, du: Float64Array, dv: Float64Array): void;
 }
@@ -318,5 +320,5 @@ export function projection(x: Float64Array, half: readonly [number, number], f: 
     for (const add of visits) add();
     return B;
   };
-  return { camera: f.camera, basis: K, get moves() { return (moves ??= derive()); }, point, rows };
+  return { camera: f.camera, basis: K, get moves() { return (moves ??= derive()); }, get z() { return Z; }, point, rows };
 }

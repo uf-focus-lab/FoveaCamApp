@@ -146,6 +146,8 @@ const canListen = computed(() => !props.connector.config.enabled && (props.targe
 select:disabled { opacity: .48; }
 .address input.invalid { padding-inline-end: 28px; border-color: var(--danger-text); }
 .address .bad { position: absolute; inset-inline-end: 8px; }
+.compact .label { flex: 0 0 7ch; }
+.compact .code { flex: 1; }
 .plug { inline-size: var(--ui-control-height); padding: 0; }
 .port { flex: none; inline-size: 76px; }
 .url { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -159,5 +161,7 @@ select { block-size: 24px; border: 1px solid var(--ui-border); border-radius: 3p
   .label { font-size: 12px; }
   .density, .method { display: none; }
   .compact .line { block-size: 24px; }
+  .compact .cells { inline-size: 160px; gap: 5px; }
+  .compact .cell, .compact .code, .compact .panel-size { font-size: 11px; }
 }
 </style>

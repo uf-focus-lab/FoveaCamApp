@@ -15,54 +15,116 @@ import { namedQuantities, TOLERANCE, type RigFaultCode, type RigVerdict } from "
 import type { ScaleSource } from "@lib/target-pattern";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 
-const sent = vi.hoisted(() => ({ save: vi.fn(async (_results: Record<string, unknown>[]) => "saved" as const) }));
-vi.mock("@orchestrator/controller-calibration", async (orig) => ({ ...(await orig<object>()), saveToController: sent.save }));
+const kill = vi.hoisted(() => ({ after: Infinity }));
+/** The store's writes, until the process "dies" after `kill.after` of them. */
+vi.mock("@orchestrator/store-hub", async orig => {
+  const real = await orig<typeof import("@orchestrator/store-hub")>();
+  const alive = <A extends unknown[], R>(of: (...args: A) => R) => (...args: A) => { if (--kill.after < 0) throw new Error("killed"); return of(...args); };
+  return { ...real, write: alive(real.write) };
+});
 
-import { fitExtrinsicRegression, loadConversions, tripleConfigPath } from "@orchestrator/calibration";
-import { update } from "@orchestrator/store-hub";
-import { applicationOf } from "@modules/calibrate-rig/apply";
+import { EYES } from "@lib/eyes";
+import { fitExtrinsicRegression, loadConversions, loadMotionCalibration, reloadCalibration, tripleConfigPath } from "@orchestrator/calibration";
+import { controllerRecord, storeHubHostCopy } from "@orchestrator/controller-calibration";
+import { ControllerStore, setActiveControllerStore } from "@orchestrator/controller-store";
+import { saveRecord } from "@orchestrator/record-store";
+import { read, update } from "@orchestrator/store-hub";
+import { extrinsicInner, intrinsicInner } from "@lib/calibration-records";
+import type { SteeringFitInput } from "@lib/controller-calibration";
+import { gazeAt } from "@lib/rig-records";
+import type { RigSight } from "@lib/rig-solve";
+import { applicationOf, baselineOf, PREVIOUS_FILE, savedRunOf } from "@modules/calibrate-rig/apply";
+import { makeStoreDevice } from "./helpers/fake-store-device";
 
 const { oracle } = JSON.parse(readFileSync(new URL("./fixtures/rig-solve.json", import.meta.url), "utf8")).cases[0] as { oracle: { x: number[] } };
 const TRUE = Float64Array.from(oracle.x), names = parameterNames((TRUE.length - targetAt(0)) / 6), QUANTITIES = [...Object.keys(TOLERANCE), "baseline"];
+const BASELINE = namedQuantities(TRUE).baseline!;
 
 let folder = "", previous: string | undefined;
 beforeEach(() => {
   folder = mkdtempSync(join(tmpdir(), "calibrate-rig-apply-"));
   previous = process.env.FOVEA_DATA_PATH;
   process.env.FOVEA_DATA_PATH = folder;
-  sent.save.mockClear();
+  kill.after = Infinity;
 });
 afterEach(() => {
+  setActiveControllerStore(null);
   if (previous === undefined) delete process.env.FOVEA_DATA_PATH;
   else process.env.FOVEA_DATA_PATH = previous;
   rmSync(folder, { recursive: true });
 });
 const stored = (kind: string) => existsSync(join(folder, "store", kind)) ? readdirSync(join(folder, "store", kind)) : [];
 
-const camera = (serial: string) => ({ vendor: "V", model: "M", serial, getFeatureInt: (n: string) => (n === "Width" ? 1440 : 1080) });
-/** A triple whose saved calibration has the lens and the eyes a little wrong. */
-async function savedTriple(serials = "abc"): Promise<CalibratedTriple> {
-  const wrong = TRUE.slice();
-  for (const [name, by] of Object.entries({ "wide.f": 12, "wide.cx": 2, "L.ry": 2e-3, "R.rx": -1.5e-3 })) wrong[names.indexOf(name)]! += by;
-  const { camera: lens } = toRecords(wrong), [C, L, R] = [...serials].map(camera) as never[];
-  const undistort = new Undistort({ date: new Date(0), sensor_size: { width: 1440, height: 1080 }, camera_matrix: makeMat(Float64Array.of(lens.fx, 0, lens.cx, 0, lens.fy, lens.cy, 0, 0, 1), [3, 3]),
-    dist_coeffs: makeMat(Float64Array.from(lens.distortion), [1, 5]), rvecs: [], tvecs: [], rms: 0 } as never);
-  const [LE, RE] = await Promise.all((["L", "R"] as const).map(e => fitExtrinsicRegression(toExtrinsicDataset(wrong, e, { baselineMm: 200 }))));
-  const inputs = { CI: { undistort, date: null, rms: null }, LE: LE!, RE: RE!, config: { drift_l: { x: 1e-3, y: 0 } } };
-  const configPath = await tripleConfigPath(L!, C!, R!);
-  await update(configPath, { drift_l: { x: 1e-3, y: 0 }, settle_time_us: 900 });
-  return { leases: { L: { camera: L }, C: { camera: C }, R: { camera: R } }, inputs, conv: useCoordinateConversions(inputs), undistort, magnification: { L: LE!.magnification, R: RE!.magnification },
-    zoomOverride: null, baselineMm: null, settleTimeUs: 900, configPath } as unknown as CalibratedTriple;
+/** The rig with the lens and the eyes a little wrong: the calibration before a run. */
+const WRONG = TRUE.slice();
+for (const [name, by] of Object.entries({ "wide.f": 12, "wide.cx": 2, "L.ry": 2e-3, "R.rx": -1.5e-3 })) WRONG[names.indexOf(name)]! += by;
+const lensOf = (x: Float64Array) => {
+  const { camera: lens } = toRecords(x);
+  return { sensor_size: { width: 1440, height: 1080 }, camera_matrix: makeMat(Float64Array.of(lens.fx, 0, lens.cx, 0, lens.fy, lens.cy, 0, 0, 1), [3, 3]),
+    dist_coeffs: makeMat(Float64Array.from(lens.distortion), [1, 5]), rvecs: [], tvecs: [] };
+};
+const camera = (serial: string) => ({ vendor: "V", model: "M", serial, getFeatureInt: (n: string) => (n === "Width" ? 1440 : 1080) }) as never;
+const gain = { value: 0.0125, min: 0.01, max: 0.015 }, axis = { resonanceHz: { value: 900, min: 850, max: 950 }, q: { value: 4, min: 3, max: 5 }, gainRadPerVolt: gain, delayUs: { value: 20, min: 0, max: 50 }, tiltLimitRad: 0.125 };
+const MIRROR = { x: axis, y: axis, filter: { model: "bessel5" as const, measuredHz: 120, profileHz: [120, 0] as [number, number], cornerPerSetting: 0.625 }, voltageLimit: 85, slewVoltsPerMs: 40 };
+const DRIFT = { x: 0.25 / 256, y: -0.5 / 256 };
+
+/** The store's documents are cached by path, so each rig has its own serials. */
+let rigs = 0;
+/** A calibrated rig: records and config on the host, and with `stored` a whole set on the controller that only it knows the baseline of. */
+async function rig({ stored = true } = {}) {
+  const n = ++rigs * 10, serials = { L: `${n + 1}`, C: `${n + 2}`, R: `${n + 3}` };
+  const [L, C, R] = [camera(serials.L), camera(serials.C), camera(serials.R)], configPath = await tripleConfigPath(L, C, R), ids: Record<string, string> = {};
+  const cameraKey = (role: "L" | "C" | "R") => `V_M_${serials[role]}`;
+  for (const role of EYES) ids[role] = await saveRecord(extrinsicInner([...toExtrinsicDataset(WRONG, role, { baselineMm: 190 }), ...toExtrinsicDataset(WRONG, role, { baselineMm: 190, grid: 2 }).slice(0, rigs % 4)]), { cameraKey: cameraKey(role), role });
+  ids.C = await saveRecord(intrinsicInner({ ...lensOf(WRONG), rms: n }), { cameraKey: cameraKey("C"), role: "C" });
+  await update(configPath, { nickname: "rig", drift_l: { ...DRIFT, roll: 1e-3 }, settle_time_us: 900 });
+
+  const fake = makeStoreDevice(), controller = { device: fake.device as never, serialNumber: `c${n}`, connected: true, enabled: false };
+  /** The controller as the next connection, or the next process, finds it. */
+  const connect = async () => {
+    const store = new ControllerStore(controller, { hostCopy: storeHubHostCopy, now: fake.clock.now, sleep: fake.clock.sleep });
+    fake.clock.advance(1000);
+    await store.resume();
+    await store.sync(true);
+    await store.bind({ L: +serials.L, C: +serials.C, R: +serials.R });
+    setActiveControllerStore(store);
+    return store;
+  };
+  const store = await connect();
+  if (stored) {
+    const fits = { L: await fitExtrinsicRegression(toExtrinsicDataset(WRONG, "L", { baselineMm: 190 })), R: await fitExtrinsicRegression(toExtrinsicDataset(WRONG, "R", { baselineMm: 190 })) };
+    await store.save(await Promise.all([
+      ...EYES.map(role => controllerRecord({ kind: "steering", role, camera: serials[role], id: ids[role]!, fit: fits[role] as unknown as SteeringFitInput, drift: role === "L" ? DRIFT : null, magnification: fits[role].magnification })),
+      controllerRecord({ kind: "camera", role: "C", camera: serials.C, id: ids.C!, calibration: lensOf(WRONG) as never }),
+      controllerRecord({ kind: "rig", config: { baseline_mm: 190, settle_time_us: 1500, trigger_delay_us: 12, response_delay_us: 34, ring_lead_us: 56 } }),
+      ...EYES.map(role => controllerRecord({ kind: "mirror", role, record: MIRROR })),
+    ]), { L: +serials.L, C: +serials.C, R: +serials.R });
+  }
+  const triple = { leases: { L: { camera: L }, C: { camera: C }, R: { camera: R } }, configPath } as unknown as CalibratedTriple;
+  await reloadCalibration(triple);
+  return { triple, controller, connect, store, ids, load: () => loadConversions(L, C, R), host: () => read<Record<string, unknown>>(configPath, {}) };
 }
-function solution(verdicts: Record<string, RigVerdict> = {}, faults: RigFaultCode[] = []) {
-  return { x: TRUE, faults, holdout: { poses: 4, foveaMrad: 0.02, widePx: 0.03 }, derived: { baseline: { value: namedQuantities(TRUE).baseline!, sigma: 0.2 } },
+
+/** Pictures the solve did not see, of a rig that is `x`. */
+function sightsOf(x: Float64Array): RigSight[] {
+  const { distortion: [k1, k2, p1, p2], fx, cx, cy } = toRecords(x).camera;
+  // Near ones too, which no records made for 3 m can point at.
+  return [3000, 1500].flatMap((z, placement) => EYES.flatMap(eye => [-60, 0, 60].flatMap(a => [-40, 40].map(b => {
+    const [gx, gy] = gazeAt(x, eye, [a, b], z), u = gx / z, v = gy / z, r2 = u * u + v * v, d = 1 + r2 * (k1! + r2 * k2!);
+    return { eye, placement, volts: [a, b] as const, z, wide: [fx * (u * d + 2 * p1! * u * v + p2! * (r2 + 2 * u * u)) + cx, fx * (v * d + p1! * (r2 + 2 * v * v) + 2 * p2! * u * v) + cy] as const };
+  }))));
+}
+function solution(verdicts: Record<string, RigVerdict> = {}, faults: RigFaultCode[] = [], seen = TRUE) {
+  return { x: TRUE, faults, holdout: { poses: 4, foveaMrad: 0.02, widePx: 0.03, sights: sightsOf(seen) }, derived: { baseline: { value: BASELINE, sigma: 0.2 } },
     verdicts: { ...Object.fromEntries(QUANTITIES.map(n => [n, "pinned" as const])), ...verdicts } };
 }
-const apply = async (of: ReturnType<typeof solution>, scale: ScaleSource = "display", serials?: string) => {
-  const triple = await savedTriple(serials);
-  return { triple, application: await applicationOf(of, scale, triple) };
+const solvedOn = async ({ triple }: Awaited<ReturnType<typeof rig>>, of = solution(), scale: ScaleSource = "display") => applicationOf(of, scale, triple, { baseline: await baselineOf(triple), folder });
+const PROBE = { x: 0.08, y: -0.05 };
+/** What a loaded calibration does, to compare two of them. */
+const behaviour = ({ LE, RE, CI, config }: Awaited<ReturnType<typeof loadConversions>>) => {
+  const [l, r] = [LE, RE].map(fit => fit.A2V.predict(PROBE));
+  return { l: l!, r: r!, focal: CI.undistort!.focal.x, baseline: config.baseline_mm ?? null, drift: [config.drift_l?.x ?? 0, config.drift_l?.y ?? 0, config.drift_l?.roll ?? 0], settle: config.settle_time_us, delays: [config.trigger_delay_us, config.response_delay_us, config.ring_lead_us] };
 };
-const written = (view: { changes: { name: string; writes: boolean }[] }) => view.changes.filter(c => c.writes).map(c => c.name);
 
 describe("the computed Extrinsic datapoints", () => {
   it("are fitted by the record's loader to the steering of the solve", async () => {
@@ -86,54 +148,173 @@ describe("the computed Extrinsic datapoints", () => {
 });
 
 describe("apply", () => {
-  it("writes nothing before the press, then the whole calibration, and the loaders read it back", async () => {
-    const { application, triple } = await apply(solution());
-    const { view } = application;
-    expect(view).toMatchObject({ fault: null, held: [], applied: null });
-    expect(view.changes.every(c => c.writes)).toBe(true);
-    expect([stored("calibrate-extrinsic"), stored("calibrate-intrinsic")]).toEqual([[], []]);
-    expect(sent.save).not.toHaveBeenCalled();
+  it("writes nothing before the press, then the lens, both eyes and their baseline, and the loaders read the set back", async () => {
+    const r = await rig({ stored: false }), application = await solvedOn(r), before = stored("calibrate-extrinsic").length, { view } = application;
+    expect(view).toMatchObject({ fault: null, held: [], saved: false });
     const of = (name: string) => view.changes.find(c => c.name === name)!;
-    expect(of("wide.f").from! - of("wide.f").to).toBeCloseTo(12, 6);
-    expect(of("L.pointing").from).toBeGreaterThan(1e-3);
-    for (const eye of ["L", "R"]) expect(of(`${eye}.pointing`).to).toBeLessThan(0.2e-3);
+    expect(of("wide.f").from! - of("wide.f").to!).toBeCloseTo(12, 6);
+    expect(of("L.drift.roll")).toMatchObject({ from: 1e-3, to: 0 });
+    for (const eye of EYES) { expect(of(`${eye}.pointing`).from).toBeGreaterThan(1e-3); expect(of(`${eye}.pointing`).to).toBeLessThan(0.2e-3); }
 
-    expect(await application.write()).toMatchObject({ applied: "saved" });
-    expect([stored("calibrate-extrinsic").length, stored("calibrate-intrinsic").length]).toEqual([2, 1]);
-    const { L, C, R } = triple.leases, loaded = await loadConversions(L.camera, C.camera, R.camera);
-    expect(loaded.config).toMatchObject({ drift_l: null, drift_r: null, settle_time_us: 900, baseline_mm: namedQuantities(TRUE).baseline });
-    expect(loaded.CI.undistort!.focal.x).toBeCloseTo(of("wide.f").to, 6);
-    const angle = { x: 0.08, y: -0.05 }, [was, is] = [triple.inputs.LE.A2V.predict(angle), loaded.LE.A2V.predict(angle)];
-    expect(Math.hypot(was.x - is.x, was.y - is.y)).toBeLessThan(1e-6);
-    expect(sent.save.mock.calls[0]![0].map(r => [r.kind, r.role])).toEqual([["steering", "L"], ["steering", "R"], ["camera", "C"], ["rig", undefined]]);
+    await application.write();
+    expect(application.view.saved).toBe(true);
+    expect(stored("calibrate-extrinsic").length).toBe(before + 2);
+    const loaded = await r.load();
+    expect(await r.host()).toMatchObject({ nickname: "rig", drift_l: null, drift_r: null, settle_time_us: 900, baseline_mm: BASELINE });
+    expect(loaded.CI.undistort!.focal.x).toBeCloseTo(of("wide.f").to!, 3);
+    expect(loaded.config.baseline_mm).toBeCloseTo(BASELINE, 4);
+    const fit = await fitExtrinsicRegression(toExtrinsicDataset(TRUE, "L", { baselineMm: BASELINE })), want = fit.A2V.predict(PROBE), got = loaded.LE.A2V.predict(PROBE);
+    expect(Math.hypot(want.x - got.x, want.y - got.y)).toBeLessThan(1e-3);
+    expect((await savedRunOf(r.triple))!.view).toMatchObject({ action: "applied", controller: "saved", revertable: true });
     await expect(application.write()).rejects.toMatchObject({ code: "already_applied" });
   });
 
-  it("keeps the lens and both eyes when one of their quantities is not pinned, and says which", async () => {
-    const { application, triple } = await apply(solution({ "R.d": "weak" }), "display", "def");
-    expect(application.view).toMatchObject({ held: ["R.d"], fault: null });
-    expect(written(application.view)).toEqual(["baseline"]);
-    await application.write();
-    expect([stored("calibrate-extrinsic"), stored("calibrate-intrinsic")]).toEqual([[], []]);
-    expect(sent.save.mock.calls[0]![0].map(r => r.kind)).toEqual(["rig"]);
-    expect(triple.inputs.config.drift_l).toEqual({ x: 1e-3, y: 0 });
+  it("holds the whole set while one judged quantity is not pinned", async () => {
+    const r = await rig(), application = await solvedOn(r, solution({ "R.d": "weak", baseline: "weak" })), before = await r.host();
+    expect(application.view).toMatchObject({ held: ["R.d", "baseline"], fault: { code: "not_pinned" } });
+    await expect(application.write()).rejects.toMatchObject({ code: "not_pinned" });
+    expect(await r.host()).toEqual(before);
+    expect(await savedRunOf(r.triple)).toBeNull();
   });
 
-  it("never saves a baseline that the millimetres came from", async () => {
-    const { application } = await apply(solution(), "baseline", "ghi");
-    expect(written(application.view)).not.toContain("baseline");
-    expect(written(application.view)).toContain("L.zoom");
+  it("keeps the baseline that gave the millimetres, though only the controller knows it", async () => {
+    const r = await rig(), of = { ...solution(), derived: { baseline: { value: 190, sigma: 0 } } }, application = await solvedOn(r, { ...of, verdicts: { ...of.verdicts, baseline: "weak" } }, "baseline");
+    expect((await r.host()).baseline_mm).toBeUndefined();
+    expect(application.view.changes.find(c => c.name === "baseline")).toMatchObject({ from: 190, to: 190 });
+    await application.write();
+    expect(behaviour(await r.load())).toMatchObject({ baseline: 190, settle: 1500, delays: [12, 34, 56] });
   });
 
   it.each([
-    ["nothing_pinned", solution({ "wide.f": "unobservable", baseline: "weak" })],
     ["solve_diverged", solution({}, ["solve_diverged"])],
-  ])("refuses with %s and leaves the store alone", async (code, of) => {
-    const { application } = await apply(of, "display", "jkl");
+    // The pictures show a rig that is as the saved calibration says.
+    ["worse_than_saved", solution({}, [], WRONG)],
+  ])("refuses with %s", async (code, of) => {
+    const application = await solvedOn(await rig(), of);
     expect(application.view.fault).toMatchObject({ code });
-    expect(written(application.view)).toEqual([]);
     await expect(application.write()).rejects.toMatchObject({ code });
-    expect([stored("calibrate-extrinsic"), stored("calibrate-intrinsic")]).toEqual([[], []]);
-    expect(sent.save).not.toHaveBeenCalled();
+  });
+
+  it("refuses once the stored baseline is another", async () => {
+    const r = await rig(), application = await solvedOn(r);
+    await update(r.triple.configPath, { baseline_mm: 210 });
+    await expect(application.write()).rejects.toMatchObject({ code: "baseline_changed" });
+    expect(application.view.fault).toMatchObject({ code: "baseline_changed" });
+    expect(existsSync(join(folder, PREVIOUS_FILE))).toBe(false);
+  });
+
+  it("does not go on with mirrors measured through the old steering", async () => {
+    const r = await rig(), load = () => loadMotionCalibration(r.triple, { serialNumber: "x", firmware: null, bias: 90 });
+    expect((await load()).calibration.mirror?.records[0].voltageLimit).toBe(85);
+    await (await solvedOn(r)).write();
+    expect((await load()).calibration.mirror?.records[0].voltageLimit).not.toBe(85);
+    const saved = (await savedRunOf(r.triple))!;
+    expect(saved.view.mirrorDynamics).toBe("stale");
+    await saved.revert();
+    expect((await load()).calibration.mirror?.records[0].voltageLimit).toBe(85);
+    expect((await savedRunOf(r.triple))!.view.mirrorDynamics).toBe("current");
+  });
+});
+
+describe("a write cut short", () => {
+  it("leaves the old set or, on the next load, the new one", async () => {
+    const outcomes: string[] = [];
+    for (let after = 0; ; after++) {
+      const r = await rig({ stored: false });
+      setActiveControllerStore(null);
+      const old = behaviour(await r.load()), application = await solvedOn(r);
+      kill.after = after;
+      const died = await application.write().then(() => false, () => true);
+      kill.after = Infinity;
+      const now = behaviour(await r.load());
+      if (now.focal === old.focal) expect(now).toEqual(old);
+      else {
+        expect(now).toMatchObject({ baseline: BASELINE, drift: [0, 0, 0] });
+        for (const eye of ["l", "r"] as const) expect(now[eye]).not.toEqual(old[eye]);
+      }
+      outcomes.push(now.focal === old.focal ? "old" : "new");
+      if (!died) break;
+    }
+    expect(outcomes.slice(0, 2)).toEqual(["old", "new"]);
+    expect(outcomes.length).toBeGreaterThan(6);
+    expect(new Set(outcomes.slice(1))).toEqual(new Set(["new"]));
+  });
+});
+
+describe("the controller's copy", () => {
+  it("waits while the mirror output is on, outlives the process, and is written with it off", async () => {
+    const r = await rig();
+    r.controller.enabled = true;
+    await (await solvedOn(r)).write();
+    expect((await savedRunOf(r.triple))!.view.controller).toBe("pending");
+    const next = await r.connect();
+    expect(next.pending).toBe(4);
+    expect((await savedRunOf(r.triple))!.view.controller).toBe("pending");
+    // Every app uses the new set already.
+    expect(behaviour(await r.load()).baseline).toBeCloseTo(BASELINE, 4);
+    r.controller.enabled = false;
+    await next.flush();
+    expect((await savedRunOf(r.triple))!.view.controller).toBe("saved");
+    expect((await r.connect()).pending).toBe(0);
+  });
+
+  it("can be sent again when the controller did not take it, and its old set stands whole until then", async () => {
+    const r = await rig(), old = behaviour(await r.load()), application = await solvedOn(r);
+    r.controller.connected = false;
+    await application.write();
+    expect((await savedRunOf(r.triple))!.view.controller).toBe("local");
+    expect(behaviour(await r.load())).toEqual({ ...old, drift: [...old.drift.slice(0, 2), 0] });
+    r.controller.connected = true;
+    await application.write();
+    expect((await savedRunOf(r.triple))!.view.controller).toBe("saved");
+    expect(behaviour(await r.load()).focal).toBeCloseTo(TRUE[0]!, 2);
+    await expect(application.write()).rejects.toMatchObject({ code: "already_applied" });
+  });
+
+  it("never lends its steering to a newer lens of the host", async () => {
+    const r = await rig({ stored: false }), fit = await fitExtrinsicRegression(toExtrinsicDataset(WRONG, "L", { baselineMm: 190 }));
+    await r.store.save(await Promise.all(EYES.map(role => controllerRecord({ kind: "steering", role, camera: r.triple.leases[role].camera.serial, id: r.ids[role]!, fit: fit as unknown as SteeringFitInput }))));
+    const named = (await r.load()).LE.A2V;
+    expect("feature_names" in named || named.constructor === Object).toBe(true);
+    const application = await solvedOn(r);
+    r.controller.connected = false;
+    await application.write();
+    const loaded = await r.load(), want = (await fitExtrinsicRegression(toExtrinsicDataset(TRUE, "L", { baselineMm: BASELINE }))).A2V.predict(PROBE), got = loaded.LE.A2V.predict(PROBE);
+    expect(Math.hypot(want.x - got.x, want.y - got.y)).toBeLessThan(1e-6);
+    expect(loaded.CI.undistort!.focal.x).toBeCloseTo(TRUE[0]!, 6);
+  });
+});
+
+describe("revert", () => {
+  it.each([true, false])("puts back what was in force, controller set first: %s", async stored => {
+    const r = await rig({ stored }), old = behaviour(await r.load()), host = await r.host(), application = await solvedOn(r);
+    await application.write();
+    // Another process: only the store and the run's folder are left.
+    await r.connect();
+    await (await savedRunOf(r.triple))!.revert();
+    const back = behaviour(await r.load());
+    for (const eye of ["l", "r"] as const) expect(Math.hypot(back[eye].x - old[eye].x, back[eye].y - old[eye].y)).toBeLessThan(1e-3);
+    expect(back).toMatchObject({ focal: expect.closeTo(old.focal, 3), baseline: old.baseline, settle: old.settle, delays: old.delays });
+    back.drift.forEach((v, i) => expect(v).toBeCloseTo(old.drift[i]!, 8));
+    expect(await r.host()).toEqual(host);
+    expect((await savedRunOf(r.triple))!.view).toMatchObject({ action: "reverted", controller: "saved", revertable: false });
+
+    // Formatting and restoring the controller gives what was reverted to, not the run.
+    const store = await r.connect();
+    await store.format();
+    await store.restore();
+    expect(behaviour(await r.load()).focal).toBeCloseTo(old.focal, 3);
+
+    // And the run can be saved again.
+    await (await solvedOn(r)).write();
+    expect(behaviour(await r.load()).focal).toBeCloseTo(TRUE[0]!, 2);
+  });
+
+  it("is not offered over a later calibration", async () => {
+    const r = await rig({ stored: false });
+    await (await solvedOn(r)).write();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    await saveRecord(extrinsicInner(toExtrinsicDataset(WRONG, "L", { baselineMm: 200, grid: 5 + (rigs % 7) })), { cameraKey: `V_M_${r.triple.leases.L.camera.serial}`, role: "L" });
+    expect(await savedRunOf(r.triple)).toBeNull();
   });
 });

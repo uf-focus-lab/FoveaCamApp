@@ -19,7 +19,7 @@ import { reckon } from "./helpers/simulated-rig";
 import { createEndpointPair, flush } from "./fake-endpoint";
 
 type P = { x: number; y: number };
-const ctl = vi.hoisted(() => ({ triple: null as unknown, folder: "", sim: null as unknown as ReturnType<typeof import("./helpers/capture-harness").captureHarness>["sim"], serials: {} as Record<string, string> }));
+const ctl = vi.hoisted(() => ({ triple: null as unknown, folder: "", sim: null as unknown as ReturnType<typeof import("./helpers/capture-harness").captureHarness>["sim"], store: new Map<string, unknown>(), write: async () => {} }));
 
 vi.mock("@orchestrator/calibration", async (orig) => ({
   ...(await orig<object>()),
@@ -33,6 +33,19 @@ vi.mock("@modules/calibrate-rig/rig-solver", async () => {
   const { createSolverWork } = await import("@modules/calibrate-rig/rig-solver-work");
   return { createRigSolver: (terms: RigTerms) => { const work = createSolverWork(terms); return { add: async (pose: never) => work.add(pose), solve: async () => work.solve(), close() {} }; } };
 });
+vi.mock("@orchestrator/store-hub", () => ({
+  read: async (path: string | string[], fallback: unknown) => ctl.store.get([path].flat().join("/")) ?? fallback,
+  write: async (path: string | string[], value: unknown) => void ctl.store.set([path].flat().join("/"), value),
+  list: async () => [],
+}));
+// What the comparison and the write do has its own test; here only when they may run.
+vi.mock("@modules/calibrate-rig/apply", async (orig) => ({
+  ...(await orig<object>()),
+  applicationOf: async (...args: never[]) => {
+    const real = await (await orig<typeof import("@modules/calibrate-rig/apply")>()).applicationOf(...args as unknown as Parameters<typeof import("@modules/calibrate-rig/apply").applicationOf>);
+    return { get view() { return real.view; }, write: () => ctl.write() };
+  },
+}));
 vi.mock("@orchestrator/until", () => ({ until: async (check: () => boolean) => void check() }));
 vi.mock("@modules/calibrate-rig/detector-feed", () => ({
   createDetectorFeed: ({ serial }: { serial: string }) => ({
@@ -62,7 +75,7 @@ afterEach(() => {
 function camera(serial: Role) {
   const state = { exposure: 8_000, exposure_auto: "Continuous", frame_rate: 40, frame_rate_enable: true, gain: 5, gain_auto: "Continuous", trigger_source: "Line0", pixel_format: "BayerRG12p" };
   return Object.assign(state, {
-    serial, gain_available: true, gain_auto_available: true, exposure_range: { min: 10, max: 200_000 }, frame_rate_range: { min: 1, max: 60 }, gain_range: { min: 0, max: 48 },
+    serial, vendor: "v", model: "m", gain_available: true, gain_auto_available: true, exposure_range: { min: 10, max: 200_000 }, frame_rate_range: { min: 1, max: 60 }, gain_range: { min: 0, max: 48 },
     getFeature: (name: string) => (name === "TriggerMode" ? "Off" : ""), setFeature() {}, getExposureMode: () => "Timed", setExposureMode: () => true,
     getFeatureInt: (name: string) => (name === "Width" ? 1440 : 1080),
   });
@@ -114,13 +127,35 @@ describe("the calibrate-rig session", () => {
     expect(h.cameras.L).toMatchObject({ exposure: 8_000, exposure_auto: "Continuous", frame_rate: 40, gain: 5, gain_auto: "Continuous" });
     expect(recordedCameraSettings("L")).toBeUndefined();
     // One facing display does not tell the lens from the distance.
-    await vi.waitFor(() => expect(h.tele.apply).toMatchObject({ applied: null, held: expect.arrayContaining(["wide.f"]) }));
+    await vi.waitFor(() => expect(h.tele.apply).toMatchObject({ saved: false, held: expect.arrayContaining(["wide.f"]) }));
     expect((h.tele.seen as { C: number[] }).C.length).toBe(2 * (h.tele.run as RigRun).dots.C!);
-    expect(h.listed()).not.toHaveProperty("apply");
+    for (const own of ["apply", "revert"]) expect(h.listed()).not.toHaveProperty(own);
     const { evidence } = await h.call("status") as RigRun;
     const lines = gunzipSync(readFileSync(evidence!.path)).toString().trim().split("\n").map(line => JSON.parse(line));
     expect(evidence!.bytes).toBe(readFileSync(evidence!.path).length);
     expect([lines[0].kind, lines.at(-1).kind, lines.filter(l => l.kind === "picture").length]).toEqual(["run", "result", 1 + 10 + 3 + 1]);
+  }, 60_000);
+
+  it("never writes a calibration beside a run, nor runs beside a write", async () => {
+    const h = await open();
+    await vi.waitFor(() => expect(h.tele.ready).toBe(true));
+    const run = h.call("start", { placements: 1 });
+    await vi.waitFor(() => expect(h.run().phase).not.toBe("idle"));
+    await expect(h.call("apply")).rejects.toThrow("in progress");
+    await expect(h.call("revert")).rejects.toThrow("in progress");
+    await run;
+    await vi.waitFor(() => expect(h.tele.apply).not.toBeNull());
+
+    let written!: () => void;
+    ctl.write = () => new Promise<void>(resolve => { written = resolve; });
+    const write = h.call("apply");
+    await vi.waitFor(() => expect(h.tele.blocked).toMatchObject({ code: "busy" }));
+    await expect(h.call("start", { placements: 1 })).rejects.toThrow("in progress");
+    await expect(h.call("apply")).rejects.toThrow("in progress");
+    written();
+    await write;
+    await vi.waitFor(() => expect(h.tele.blocked).toBeNull());
+    await expect(h.call("revert")).rejects.toThrow("no earlier calibration");
   }, 60_000);
 
   it("refuses to start without a display, and says so in its list", async () => {

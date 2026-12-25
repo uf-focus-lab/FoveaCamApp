@@ -9,13 +9,13 @@
 // spec: docs/proposals/unified-calibration.md (2.6-2.8, 6)
 
 import {
-  add, at, cross, dot, EYE_AT, EYES, FULL_STEP, panAxis, panFoot, parameterNames, POSE, projection, scale, sub, targetAt, TARGETS_AT, tiltAxis,
-  tiltFoot, VISIT, type RigCapture,
+  add, at, CENTER, cross, dot, EYE_AT, EYES, FULL_STEP, panAxis, panFoot, parameterNames, POSE, projection, scale, sub, targetAt, TARGETS_AT, tiltAxis,
+  tiltFoot, VISIT, type Eye, type RigCapture,
 } from "./rig-model.js";
 import {
   backlashOf, CHANCE, DISAGREE, disagreements, leftover, mirrorErrors, quadraticForm, residualMaps, spread, type Measured, type ModelChecks, type ResidualMaps,
 } from "./rig-checks.js";
-import { median } from "./dense.js";
+import { leastSquares, median } from "./dense.js";
 import { centralFrame, FREE_POSE_SIGMA, GAIN, handHeld, placeTarget, POSE_SIGMA, priorOf, Problem, type State } from "./rig-problem.js";
 
 const { abs, max, min, sqrt, hypot, PI } = Math;
@@ -58,6 +58,16 @@ export interface RigEstimate {
   derived: Record<string, Measured>;
 }
 
+/** What the centre of a fovea frame looked at, in a pose the solve did not see. */
+export interface RigSight {
+  eye: Eye;
+  placement: number;
+  volts: readonly [number, number];
+  /** Where the wide camera sees that point, px, and its depth in the rig frame, mm. */
+  wide: readonly [number, number];
+  z: number;
+}
+
 export interface RigSolution extends RigEstimate {
   /** Six numbers per fitted pose: pan, tilt, roll errors (rad) and play (mm). */
   poses: Map<number, Float64Array>;
@@ -68,7 +78,7 @@ export interface RigSolution extends RigEstimate {
   slipped: number[];
   /** Per fitted frame, the dots that left. */
   dropped: number[][];
-  holdout: { poses: number; foveaMrad: number | null; widePx: number | null };
+  holdout: { poses: number; foveaMrad: number | null; widePx: number | null; sights: RigSight[] };
   /** What the model may lack. */
   checks: ModelChecks;
   maps: ResidualMaps;
@@ -222,6 +232,7 @@ export function* rigSolveSteps(capture: RigCapture, { previous, holdOut = true }
     const r = rescaled(names, x, covariance, capture.baselineMm || 200);
     ({ x, covariance, back } = r);
     own = own.map(v => v.map((w, k) => (k >= 3 && k < POSE ? w * r.s : w)));
+    holdout.sights = holdout.sights.map(sight => ({ ...sight, z: sight.z * r.s }));
   }
   const { derived, gradients } = deriveFrom(x, covariance), verdicts = { ...judge(covariance, derived, platform), ...alone };
 
@@ -257,7 +268,7 @@ export function* rigSolveSteps(capture: RigCapture, { previous, holdOut = true }
 /** Held-out poses: placed by their wide dots alone, then the eyes predicted at
  *  the commanded volts. rms per axis, mrad (fovea, one offset per visit) and px (wide). */
 function predictHeld(capture: RigCapture, held: Set<number>, x: Float64Array, poseSigma: readonly number[]): RigSolution["holdout"] {
-  const fovea: number[] = [], wide: number[] = [], frozen = { mean: x, sigma: new Float64Array(x.length) }, uv = new Float64Array(2);
+  const fovea: number[] = [], wide: number[] = [], sights: RigSight[] = [], frozen = { mean: x, sigma: new Float64Array(x.length) }, uv = new Float64Array(2);
   for (const pose of held) {
     const frames = capture.frames.filter(f => f.pose === pose), seen = frames.filter(f => f.camera === "C");
     if (!seen.length) continue;
@@ -265,7 +276,12 @@ function predictHeld(capture: RigCapture, held: Set<number>, x: Float64Array, po
     let state: State = { x, own: problem.zero() };
     if (!capture.platform) state.own[0]!.set(handHeld(seen[0]!, x));
     ({ state } = run(problem.fit(state, { free: new Uint8Array(x.length), cameras: "C", tolerance: 1e-3 })));
+    const wideView = projection(x, capture.half, seen[0]!, state.own[0]!);
     for (const f of frames) {
+      if (f.camera !== "C") {
+        wideView.point(...centreOf(f.dots), uv);
+        sights.push({ eye: f.camera, placement: f.placement, volts: f.volts!, wide: [uv[0]!, uv[1]!], z: wideView.z });
+      }
       const view = projection(x, capture.half, f, state.own[0]!), du: number[] = [], dv: number[] = [];
       for (let i = 0; i < f.dots.length; i += 4) {
         view.point(f.dots[i]!, f.dots[i + 1]!, uv);
@@ -276,7 +292,14 @@ function predictHeld(capture: RigCapture, held: Set<number>, x: Float64Array, po
     }
   }
   const mean = (v: number[]) => v.reduce((a, b) => a + b, 0) / v.length;
-  return { poses: held.size, foveaMrad: fovea.length ? sqrt(mean(fovea.map(v => v * v))) : null, widePx: wide.length ? mean(wide) : null };
+  return { poses: held.size, foveaMrad: fovea.length ? sqrt(mean(fovea.map(v => v * v))) : null, widePx: wide.length ? mean(wide) : null, sights };
+}
+
+/** The point of the target at the centre of a frame, mm, from its dots alone. */
+function centreOf(dots: Float64Array): [number, number] {
+  const at = [...Array(dots.length / 4).keys()].map(i => 4 * i);
+  const [x, y] = leastSquares(at.map(i => [dots[i + 2]! - CENTER[0], dots[i + 3]! - CENTER[1], 1]), at.map(i => [dots[i]!, dots[i + 1]!]))[2]!;
+  return [x!, y!];
 }
 
 export function run<T>(steps: Generator<unknown, T>): T {

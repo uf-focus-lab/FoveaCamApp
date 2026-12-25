@@ -159,7 +159,7 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
     const signal = ctx?.signal ? AbortSignal.any([ctx.signal, stop.signal]) : stop.signal;
     const work = run(options, platform, signal, here).finally(() => {
       running = null;
-      report({ phase: "idle", halted: false, next: null });
+      report({ phase: "idle", halted: false, next: null, repeat: false });
     });
     here.done = work.catch(() => {});
     return work;
@@ -186,11 +186,12 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
         previews = previews.then(() => solver.add(frames)).then(got => got && report({ preview: got.reading, coverage: got.coverage }))
           .catch(error => count(connectorError(error)));
       } });
-      for (let first = true; captured.placements < plan.length; first = false) {
+      for (let first = true, repeat = false; captured.placements < plan.length; first = false) {
         const placement = plan[captured.placements]!;
-        if (!first) await operator(placement.before ?? "move_display", signal);
-        report({ placement: { index: captured.placements + 1, of: plan.length }, next: null, lastFault: null });
-        if (await capture(placement)) captured.placements++;
+        if (!first) await operator(placement.before ?? "move_display", repeat, signal);
+        report({ placement: { index: captured.placements + 1, of: plan.length }, next: null, repeat: false, lastFault: null });
+        repeat = !await capture(placement);
+        if (!repeat) captured.placements++;
       }
     } catch (error) {
       ended = signal.aborted ? { code: "stopped", message: "The run was stopped." } : fault(connectorError(error));
@@ -203,11 +204,11 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
     try {
       const { solver } = here;
       if (!solver) throw new ConnectorError(ended?.code ?? "no_dots", ended?.message ?? "Nothing was captured.");
-      report({ phase: "solving", halted: false, next: null });
+      report({ phase: "solving", halted: false, next: null, repeat: false });
       await previews;
       const started = performance.now(), solved = await solver.solve();
       solution = solved.solution;
-      const { faults, slipped, holdout } = solution;
+      const { faults, slipped, holdout: { sights: _sights, ...holdout } } = solution;
       const result: RigRunResult = { ...captured, skipped: state.faults, ended, faults, slipped, holdout, reading: solved.reading, solveMs: Math.round(performance.now() - started) };
       write({ kind: "result", ...result });
       report({ result });
@@ -219,8 +220,8 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
     }
   }
 
-  async function operator(next: NonNullable<RigRun["next"]>, signal: AbortSignal): Promise<void> {
-    report({ phase: "waiting", next });
+  async function operator(next: NonNullable<RigRun["next"]>, repeat: boolean, signal: AbortSignal): Promise<void> {
+    report({ phase: "waiting", next, repeat });
     await new Promise<void>((resolve, reject) => {
       moved = resolve;
       signal.addEventListener("abort", () => reject(connectorError(signal.reason)), { once: true });

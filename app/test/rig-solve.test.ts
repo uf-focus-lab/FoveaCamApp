@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { Definite, leastSquares, smallestSingularVector } from "@lib/dense";
 import { basisSize, columnsOf, projection, type RigCapture, type RigFrame } from "@lib/rig-model";
 import { createRigPreview, type RigPreviewEstimate } from "@lib/rig-preview";
-import { kernelEye, gazePivot, pointingError, throughPivot, toRecords } from "@lib/rig-records";
+import { gazeAt, kernelEye, gazePivot, pointingError, throughPivot, toRecords } from "@lib/rig-records";
 import { NoDotsError, solveRig, solveRigSync, TOLERANCE, type RigProgress } from "@lib/rig-solve";
 
 type Stored = Omit<RigCapture, "frames"> & { frames: (Omit<RigFrame, "dots"> & { dots: number[][] })[] };
@@ -65,6 +65,16 @@ describe("solveRigSync", () => {
       expect(r.checks.apart[n]!.half).toBe(half);
     }
   }, 30_000);
+
+  it("says where the poses it did not see looked", () => {
+    const r = solveRigSync(captureOf(named("two placements"))), { camera } = toRecords(r.x), { sights } = r.holdout;
+    expect(sights.length).toBeGreaterThan(0);
+    for (const { eye, volts, wide, z } of sights) {
+      // Near the lens axis the distortion is a fraction of the 0.2 mrad allowed.
+      const [x, y] = gazeAt(r.x, eye, volts, z), said = [(wide[0] - camera.cx) / camera.fx, (wide[1] - camera.cy) / camera.fy], bend = 1 + camera.distortion[0]! * Math.hypot(x / z, y / z) ** 2;
+      expect(Math.hypot((x / z) * bend - said[0]!, (y / z) * bend - said[1]!)).toBeLessThan(0.2e-3);
+    }
+  });
 
   it("differentiates as the oracle does", () => {
     const c = named("two placements"), { frame, x } = c.oracle, capture = captureOf(c), f = capture.frames[frame.index]!;
