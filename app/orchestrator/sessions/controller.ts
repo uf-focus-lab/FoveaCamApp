@@ -14,7 +14,7 @@ import { Controller, activeController, setActiveController } from "../controller
 import { motionNode, type MotionNode } from "../motion-node.js";
 import { report, timeSpan } from "../diagnostics.js";
 import { clearCalibration, setCalibration } from "../time-align.js";
-import { awaitHardwareClear } from "../hardware-gate.js";
+import { awaitHardwareClear, rigAllowed } from "../hardware-gate.js";
 import { controller, type MotionStat, type StoredRecordDetail } from "@lib/orchestrator/contracts";
 import {
   ControllerStore,
@@ -329,6 +329,7 @@ export function controllerSession(
       expose: (_state, { connected }) => ({ enable: connected ? null : "no controller is connected", disable: null }),
       commands: {
         async connect() {
+          if (!rigAllowed()) return false;
           // Do not open the exclusive serial port before main confirms the
           // previous instance released it.
           await awaitHardwareClear();

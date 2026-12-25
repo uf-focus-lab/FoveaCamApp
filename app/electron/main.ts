@@ -18,6 +18,7 @@ import { installAppMenu } from "./app-menu";
 import { createHardwareSafety } from "./hardware-safety";
 import { createInstances } from "./instances";
 import { handle, handleFrom, pushTo } from "./ipc";
+import { profileOf } from "./profile";
 import { createServices } from "./services";
 import { createShutdown } from "./shutdown";
 import { StoreMain } from "./store-main";
@@ -30,11 +31,12 @@ import { createWindows } from "./windows";
 import { onCorrupt as onCorruptStore, storeFile } from "../orchestrator/store.js";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
-// A dev run given its own data directory keeps its whole profile there.
-if (process.env.VITE_DEV_SERVER_URL && process.env.FOVEA_DATA_PATH) app.setPath("userData", path.resolve(process.env.FOVEA_DATA_PATH));
+const profile = profileOf(process.env, app.isPackaged);
+if (profile.redirected) app.setPath("userData", profile.redirected);
 const DATA = app.getPath("userData");
-// MAIN's own store authority resolves its root from FOVEA_DATA_PATH, like its children.
-process.env.FOVEA_DATA_PATH ??= DATA;
+// MAIN's own store authority and every child read both from the environment.
+process.env.FOVEA_DATA_PATH = DATA;
+process.env.FOVEA_NO_RIG = profile.rig ? "" : "1";
 
 // .dist/electron holds main, orchestrator and preloads; .dist/renderer the window entries.
 const DIST = path.join(DIR, "..");

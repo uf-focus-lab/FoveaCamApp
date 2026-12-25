@@ -11,6 +11,7 @@
 // alive (Aravis is per-process exclusive) and RESUMES it at Welcome.
 // spec: docs/spec/orchestration/orchestrator-runtime.md#probe
 
+import { rigAllowed } from "./hardware-gate.js";
 import { getCameraKey } from "@lib/camera-config";
 import { read } from "./store-hub.js";
 import { shouldPostCameras, type ProbeCamera } from "@lib/orchestrator/probe.js";
@@ -35,6 +36,7 @@ async function roleOf(info: { vendor: string; model: string; serial: string }): 
 /** Enumerate connected cameras as plain info, ALWAYS releasing the native
  *  handles (never a lease / stream). Roles come from saved config. */
 async function enumerate(): Promise<ProbeCamera[]> {
+  if (!rigAllowed()) return [];
   const { Camera } = await import("core/Aravis");
   const cameras = await Camera.list();
   try {

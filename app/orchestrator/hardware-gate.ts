@@ -12,6 +12,9 @@
 // opened exactly once by signalHardwareClear(). Vue-free.
 // spec: docs/spec/orchestration/orchestrator-runtime.md#hardware-gate
 
+/** False in a dev run on a profile of its own: another app may be driving the rig. */
+export const rigAllowed = (): boolean => !process.env.FOVEA_NO_RIG;
+
 let armed = false;
 let cleared = false;
 let resolveClear: (() => void) | null = null;

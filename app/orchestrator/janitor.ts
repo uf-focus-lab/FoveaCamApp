@@ -15,6 +15,7 @@
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { controller } from "@lib/orchestrator/contracts";
+import { rigAllowed } from "./hardware-gate.js";
 
 export const JANITOR_DEADLINE_MS = 8000;
 const DISABLE_ATTEMPTS = 3;
@@ -322,8 +323,10 @@ async function main(mode: string): Promise<boolean> {
   // Trace a native crash in the janitor itself — the last line of
   // hardware-quiescence defense — before it dies.
   (await import("core")).installCrashHandler();
+  // Without the right to the rig this run armed nothing, and what is armed is not its own.
+  const quiesce = rigAllowed() ? quiesceAll : async () => true;
   if (mode !== "watchdog") {
-    const ok = await quiesceAll(recordedSerialPaths());
+    const ok = await quiesce(recordedSerialPaths());
     log(ok ? "done" : "FAILED");
     return ok;
   }
@@ -344,7 +347,7 @@ async function main(mode: string): Promise<boolean> {
     pidAlive,
     sleep,
     waitForOrphanGone,
-    quiesce: quiesceAll,
+    quiesce,
     removeState: (file) => {
       try {
         if (existsSync(file)) unlinkSync(file);

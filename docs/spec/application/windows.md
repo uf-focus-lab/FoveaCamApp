@@ -236,8 +236,15 @@ instances. Settings / TeleCanvas windows are singleton, UNBOUND, orchestrator-fr
 window with no instance to back it. Main itself sets `FOVEA_DATA_PATH` for its own
 process (not just children) so its reused fs primitives resolve the store root.
 
-A dev run started with `FOVEA_DATA_PATH` set keeps its whole profile there, `userData`
-included: a test of the real app never touches the owner's settings.
+An unpackaged dev run started with `FOVEA_DATA_PATH` set keeps its whole profile there,
+`userData` included: a test of the real app never touches the owner's settings. A packaged
+app ignores the variable. MAIN overwrites it with the directory in use, so MAIN and every
+child (instances, probe, janitor, watchdog) read one path.
+
+The single-instance lock belongs to a profile, so a redirected run can start beside the
+owner's app. It therefore gets no rig: no camera is listed or opened, no controller is
+connected, and its janitor and watchdog disarm nothing. `FOVEA_DATA_PATH_RIG=1` gives it
+the rig, for a machine where no other app runs.
 
 ## Update check {#update-check}
 

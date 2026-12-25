@@ -17,7 +17,7 @@ import { timeSpan } from "./diagnostics.js";
 import { clear, read, write } from "./store-hub.js";
 import { keepTriggerLines, restoreTriggerLines, type TriggerLineSnapshot } from "./camera-trigger.js";
 import { keepCameraSettings, restoreCameraSettings, type CameraSettings, type SettingsCamera } from "./camera-settings.js";
-import { awaitHardwareClear } from "./hardware-gate.js";
+import { awaitHardwareClear, rigAllowed } from "./hardware-gate.js";
 import { releaseNodes } from "./graph.js";
 
 interface Shared {
@@ -248,7 +248,7 @@ async function registerShared(camera: Camera): Promise<Shared> {
  *  A failure closes everything this pass opened. */
 function openMissing(wanted: Set<string>, meta: Record<string, unknown>): Promise<void> {
   return discover(async () => {
-    if (closed || [...wanted].every((serial) => shared.has(serial))) return;
+    if (closed || !rigAllowed() || [...wanted].every((serial) => shared.has(serial))) return;
     // Disposable-orchestrator gate: defer opening the exclusive device until
     // main confirms the previous hardware instance released it. No-op once
     // cleared / while the gate is disarmed (unit tests).

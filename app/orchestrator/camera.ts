@@ -10,6 +10,7 @@
 import type { Camera } from "core/Aravis";
 import { getCameraKey, initCamera } from "@lib/camera-config";
 import type { CameraInfo } from "@lib/orchestrator/contracts";
+import { rigAllowed } from "./hardware-gate.js";
 import { read } from "./store-hub.js";
 
 /** Store path for a camera's persisted config. Accepts a live `Camera` or
@@ -29,6 +30,7 @@ export const cameraInfo = (c: Camera): CameraInfo => ({
 
 /** Enumerate connected cameras as plain info, releasing the native handles. */
 export async function listCameraInfo(): Promise<CameraInfo[]> {
+  if (!rigAllowed()) return [];
   const { Camera } = await import("core/Aravis");
   const cameras = await Camera.list();
   try {
