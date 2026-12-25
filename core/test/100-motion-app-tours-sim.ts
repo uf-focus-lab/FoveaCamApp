@@ -159,7 +159,8 @@ for (const profile of PROFILES) {
           if (visits.length) await m.visits(visits, { repeat: true });
           else m.halt();
         } catch (e: any) {
-          refusals.push(`${e.code} ${e.message}`);
+          // A later edit took its place.
+          if (e.code !== "Superseded") refusals.push(`${e.code} ${e.message}`);
         }
       };
 

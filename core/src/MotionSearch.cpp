@@ -7,14 +7,16 @@
 
 namespace Motion {
 
-Target Stream::resolve(const Aim &aim) const {
-  if (aim.track) {
-    std::scoped_lock lk(configMtx_);
-    if (const auto it = tracks_.find(*aim.track); it != tracks_.end())
-      return Target::tracked(trackFrom(*aim.track, it->second, clock_));
-    return unsampled(*aim.track);
-  }
-  return aim.target;
+Target Stream::resolve(const Aim &aim, const std::map<uint32_t, TrackInput> &tracks) const {
+  if (!aim.track)
+    return aim.target;
+  const auto it = tracks.find(*aim.track);
+  return it == tracks.end() ? unsampled(*aim.track) : Target::tracked(trackFrom(*aim.track, it->second, clock_));
+}
+
+std::map<uint32_t, TrackInput> Stream::tracks() const {
+  std::scoped_lock lk(configMtx_);
+  return tracks_;
 }
 
 Fault scanTiming(const Lane &lane, const Reference &ref, const Shape &asked, uint32_t leadUs,
@@ -209,12 +211,12 @@ Fault Stream::reach(int e, const Target &target) const {
                                                                          : Fault::None;
 }
 
-std::optional<Refusal> Stream::draw(Find find, uint8_t eyes, Program (&programs)[2]) const {
+std::optional<Refusal> Stream::draw(Find find, const Claim &claim, Program (&programs)[2]) const {
   for (int e = 0; e < 2; e++) {
     Program &p = programs[e];
-    if (!(eyes & (1 << e)) || p.kind != Program::Kind::Scan)
+    if (!(claim.eyes & (1 << e)) || p.kind != Program::Kind::Scan)
       continue;
-    const Reference ref{resolve(p.aim), p.shape, anchorFrom(p.phaseAnchorNs, clock_)};
+    const Reference ref{resolve(p.aim, claim.tracks), p.shape, anchorFrom(p.phaseAnchorNs, clock_)};
     if (const auto r = check(find, e, ref, p.fastestPeriodUs, p.prepared, 1, true, p.keepTurns);
         !r || r->fault != Fault::None)
       return r;
@@ -230,13 +232,13 @@ std::optional<Refusal> Stream::draw(Find find, uint8_t eyes, Program (&programs)
   return Refusal{};
 }
 
-std::optional<Refusal> Stream::draw(Find find, std::vector<VisitRequest> &list, double quality) const {
+std::optional<Refusal> Stream::draw(Find find, const Claim &claim, std::vector<VisitRequest> &list, double quality) const {
   for (size_t i = 0; i < list.size(); i++)
     for (int e = 0; e < 2; e++) {
       VisitRequest &v = list[i];
       if (!(v.eyes & (1 << e)))
         continue;
-      const Reference ref{resolve(v.aim), v.shape, anchorFrom(v.phaseAnchorNs, clock_)};
+      const Reference ref{resolve(v.aim, claim.tracks), v.shape, anchorFrom(v.phaseAnchorNs, clock_)};
       if (v.shape.kind == Shape::Kind::None) {
         if (const Fault f = reach(e, ref.target); f != Fault::None)
           return Refusal{f, e, int32_t(i)};
@@ -263,11 +265,12 @@ std::optional<Refusal> Stream::draw(Find find, std::vector<VisitRequest> &list, 
 // ---- Requests -------------------------------------------------------------------
 
 Stream::Claim Stream::claim(uint8_t eyes) {
+  auto seen = tracks();
   std::scoped_lock lk(claimMtx_);
   for (int e = 0; e < 2; e++)
     if (eyes & (1 << e))
       claims_[e]++;
-  return {eyes, {claims_[0], claims_[1]}};
+  return {eyes, {claims_[0], claims_[1]}, std::move(seen)};
 }
 
 uint8_t Stream::current(const Claim &c) const {
@@ -310,7 +313,7 @@ std::optional<Refusal> Stream::request(const Claim &claim, const std::function<s
 
 std::optional<Refusal> Stream::scan(const Claim &claim, Program (&programs)[2], Find find) {
   return request(
-      claim, [&] { return draw(find, claim.eyes, programs); },
+      claim, [&] { return draw(find, claim, programs); },
       [&](uint8_t eyes) {
         post([eyes, copy = std::array<Program, 2>{programs[0], programs[1]}](Planner &p) {
           const Program both[2] = {copy[0], copy[1]};
@@ -323,7 +326,7 @@ std::optional<Refusal> Stream::visits(const Claim &claim, std::vector<VisitReque
                                       Jumps jumps, Find find) {
   jumps.quality = std::clamp(jumps.quality, 0.0, 1.0);
   return request(
-      claim, [&] { return draw(find, list, jumps.quality); },
+      claim, [&] { return draw(find, claim, list, jumps.quality); },
       [&](uint8_t) {
         post([list, repeat, jumps](Planner &p) mutable { p.setVisits(std::move(list), repeat, jumps); });
       });
@@ -338,11 +341,11 @@ Refusal Stream::visits(std::vector<VisitRequest> list, bool repeat, Jumps jumps)
 }
 
 Refusal Stream::prepareScan(uint8_t eyes, Program (&programs)[2]) const {
-  return *draw(Find::Search, eyes, programs);
+  return *draw(Find::Search, {eyes, {}, tracks()}, programs);
 }
 
 Refusal Stream::prepareVisits(std::vector<VisitRequest> &list, double quality) const {
-  return *draw(Find::Search, list, quality);
+  return *draw(Find::Search, {LEFT | RIGHT, {}, tracks()}, list, quality);
 }
 
 } // namespace Motion

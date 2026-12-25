@@ -38,7 +38,8 @@ closed link. **A search posts only for the eyes no later claim has taken**, so
 none that ends late starts motion again; with no eye left its promise rejects
 as `Superseded`. An `expose` waits for no search: it is scheduled on what the
 lanes do when it is made. A calibration or profile that changes under a search
-starts it over.
+starts it over; a track that moves on under it changes nothing, for a request
+is judged on the tracks as they were when it was made.
 
 The host is stale once a probe has waited 1.5 s for its answer, whatever it is
 busy with. The controller drops the drivers after a 3 s lease on its own.

@@ -275,7 +275,7 @@ void Stream::dropTrack(uint32_t id) {
 Refusal Stream::follow(uint8_t eyes, const Aim (&aim)[2]) {
   for (int e = 0; e < 2; e++)
     if (eyes & (1 << e))
-      if (const Fault f = reach(e, resolve(aim[e])); f != Fault::None)
+      if (const Fault f = reach(e, resolve(aim[e], tracks())); f != Fault::None)
         return {f, e};
   claim(eyes);
   submitFollow(eyes, aim, Source::Call);

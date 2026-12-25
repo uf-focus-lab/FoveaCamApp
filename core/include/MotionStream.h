@@ -467,6 +467,9 @@ public:
   struct Claim {
     uint8_t eyes;
     uint64_t of[2];
+    // The tracks as they were then: what a search is judged on, however far
+    // they move while it lasts.
+    std::map<uint32_t, TrackInput> tracks;
   };
   Claim claim(uint8_t eyes);
   // Known: only looks up what was found before, and answers none, changing
@@ -557,8 +560,9 @@ private:
   std::future<void> haltLast();
   void sleepStall();
   // What each lane draws; none when `find` is Known and it was never found.
-  std::optional<Refusal> draw(Find find, uint8_t eyes, Program (&programs)[2]) const;
-  std::optional<Refusal> draw(Find find, std::vector<VisitRequest> &list, double quality) const;
+  std::optional<Refusal> draw(Find find, const Claim &claim, Program (&programs)[2]) const;
+  std::optional<Refusal> draw(Find find, const Claim &claim, std::vector<VisitRequest> &list, double quality) const;
+  std::map<uint32_t, TrackInput> tracks() const;
   // Draws until the claim is superseded or the calibration held still
   // meanwhile, then hands the claim's current eyes to `accept`.
   std::optional<Refusal> request(const Claim &claim, const std::function<std::optional<Refusal>()> &draw,
@@ -573,7 +577,7 @@ private:
   std::optional<Refusal> check(Find find, int e, Reference ref, std::optional<uint32_t> fastest,
                 std::optional<Program::Prepared> &prepared, double quality, bool scanTurns,
                 bool keepTurns = false) const;
-  Target resolve(const Aim &aim) const;
+  Target resolve(const Aim &aim, const std::map<uint32_t, TrackInput> &tracks) const;
   // The lane's refusal of a target outside its range.
   Fault reach(int e, const Target &target) const;
 

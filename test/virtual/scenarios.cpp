@@ -1387,6 +1387,28 @@ void addSearches(std::vector<Scenario> &out) {
     report.say("drawn for calibration %d, then %s", int(generation), programs(rig).c_str());
     report.expect(generation == 2 && programs(rig) == "scan/scan", "drawn for the old calibration");
   });
+  out.push_back({"search/track-moves-on", {}, [=](Rig &rig, Report &report) {
+                   const auto at = [&](double x) {
+                     TrackInput t;
+                     t.direction = directionOf(x, WIDE_ROW_PX);
+                     t.atNs = rig.now();
+                     rig.stream().setTrack(1, t);
+                   };
+                   at(765);
+                   rig.world.run(20 * MS);
+                   std::vector<VisitRequest> list(1);
+                   list[0].aim.track = 1;
+                   list[0].shape = strip(CODE_US, 0.4 * DEG, 0);
+                   list[0].dwellUs = CODE_US;
+                   const Motion::Stream::Claim claim = rig.stream().claim(LEFT | RIGHT);
+                   at(1000);
+                   const Refusal answer = *rig.stream().visits(claim, list, true, {}, Motion::Stream::Find::Search);
+                   at(765);
+                   rig.world.run(300 * MS);
+                   report.say("%s, then %s", answer.fault == Fault::None ? "started" : faultName(answer.fault), programs(rig).c_str());
+                   report.expect(answer.fault == Fault::None && programs(rig) == "tour/tour",
+                                 "refused for where the track went meanwhile");
+                 }});
   add("exposed-meanwhile", [=](Rig &rig, Report &report) {
     rig.strobes(SCAN_PULSE_US);
     const Mark from = mark(rig);
