@@ -4,25 +4,46 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// TeleCanvas as MAIN runs it: MAIN watches the config document, runs the host
-// utilityProcess in host mode (TeleCanvasManager), and broadcasts the push target and
-// host status to every window, whichever orchestrator instance it is on.
+// TeleCanvas as MAIN runs it: the config document selects the display, the host process
+// runs in host mode, and one writer sends every window's canvas and the calibration target.
 // spec: docs/spec/orchestration/orchestrator-runtime.md#telecanvas
 
 import { utilityProcess } from "electron";
 import os from "node:os";
 import path from "node:path";
 import { APP_CONFIG_PATH } from "@lib/config-schema";
-import { IDLE_TELECANVAS_TARGET, teleCanvasTargetOf, type TeleCanvasTarget } from "@lib/telecanvas";
-import { broadcast, handle } from "./ipc";
+import { teleCanvasDialUrl, teleCanvasPutUrl, teleCanvasTargetOf } from "@lib/telecanvas";
+import type { KnownDisplay } from "@lib/telecanvas-peer";
+import type { ConnectorHub } from "./connector-hub";
+import { broadcast, handle, onFrom } from "./ipc";
 import type { StoreMain } from "./store-main";
+import { TeleCanvasDisplay } from "./telecanvas-display";
 import { TeleCanvasManager, type HostHandle } from "./telecanvas-manager";
 
-const sameTarget = (a: TeleCanvasTarget, b: TeleCanvasTarget) =>
-  a.mode === b.mode && a.url === b.url && a.port === b.port;
+/** One `KnownDisplay` per `displayKey`. */
+const DISPLAYS_PATH = ["telecanvas-displays"];
+const HTTP_MS = 5_000;
 
-export function createTeleCanvasService({ dir, storeMain }: { dir: string; storeMain: StoreMain }) {
-  let target: TeleCanvasTarget = { ...IDLE_TELECANVAS_TARGET };
+async function request(url: string, init: RequestInit): Promise<Response> {
+  const response = await fetch(url, { ...init, signal: AbortSignal.timeout(HTTP_MS) });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response;
+}
+
+export function createTeleCanvasService({ dir, storeMain, connector }: { dir: string; storeMain: StoreMain; connector: ConnectorHub }) {
+  let displays: Record<string, KnownDisplay> = {};
+  const display = new TeleCanvasDisplay({
+    known: key => displays[key],
+    remember(key, value) {
+      displays = { ...displays, [key]: value };
+      void storeMain.setKey(DISPLAYS_PATH, key, value).catch(error => console.error("[telecanvas] display not saved:", error));
+    },
+    dispatcher: connector.dispatcher,
+    put: async (url, svg) => { await request(url, { method: "PUT", body: svg }); },
+    getJson: async url => (await request(url, {})).json(),
+    onChange: () => broadcast("telecanvas:canvas-changed"),
+  });
+  connector.onList(changed => display.onList(changed));
 
   function fork(port: number): HostHandle {
     const proc = utilityProcess.fork(path.join(dir, "telecanvas-host.js"), [], {
@@ -42,25 +63,38 @@ export function createTeleCanvasService({ dir, storeMain }: { dir: string; store
   const manager = new TeleCanvasManager({
     fork,
     interfaces: () => os.networkInterfaces(),
-    // A host (re)listen re-announces the target, so the Pusher refills a fresh host.
     onStatus: (status) => {
       broadcast("telecanvas:status", status);
-      broadcast("telecanvas:target", target);
+      if (status.listening) display.refill();
     },
   });
 
   handle("telecanvas:get-status", () => manager.status());
-  handle("telecanvas:get-target", () => target);
+  handle("telecanvas:get-canvas", () => display.status());
+  handle("telecanvas:set-panel", (panel) => display.setPanel(panel));
+  const watched = new Set<number>();
+  onFrom("telecanvas:push", ({ sender }, svg) => {
+    const { id } = sender;
+    if (!watched.has(id)) {
+      watched.add(id);
+      sender.once("destroyed", () => { watched.delete(id); display.forget(id); });
+    }
+    display.push(id, svg);
+  });
 
   /** Follow the config document; call after the store migrations ran. */
-  function start(): Promise<unknown> {
-    return storeMain.watch(APP_CONFIG_PATH, {}, (config) => {
-      const next = teleCanvasTargetOf(config);
-      if (sameTarget(next, target)) return;
-      target = next;
-      manager.apply(next.mode, next.port);
+  async function start(): Promise<void> {
+    await storeMain.watch<Record<string, KnownDisplay>>(DISPLAYS_PATH, {}, (known) => { displays = known ?? {}; });
+    let applied = "";
+    await storeMain.watch(APP_CONFIG_PATH, {}, (config) => {
+      const target = teleCanvasTargetOf(config), key = JSON.stringify(target);
+      if (key === applied) return;
+      applied = key;
+      manager.apply(target.mode, target.port);
+      display.setPutUrl(teleCanvasPutUrl(target));
+      connector.dialTeleCanvas(teleCanvasDialUrl(target));
     });
   }
 
-  return { start, killAll: () => manager.killAll() };
+  return { start, killAll: () => { display.dispose(); manager.killAll(); } };
 }

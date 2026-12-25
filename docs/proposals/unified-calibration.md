@@ -376,29 +376,13 @@ It is exact for a pinhole at any angle, and applies to all three cameras. The de
 plain centroids, and beside each the shift its own homography predicts, for consumers without a
 solver.
 
-## 3.3 Target page
+## 3.3 Target display
 
-TeleCanvas works in millimetres after an on-screen ruler adjustment, does not know its pixel size
-and answers a PUT when the server has stored the drawing, not when it is painted. A calibration
-target needs device pixels and an acknowledgement. So:
-
-- A page served by the existing TeleCanvas host (`staticDir`), full screen, showing
-  `targetSvg(layout, "px")` with one SVG unit per device pixel. (Not built.)
-- It joins the connector as an accessory of kind `display`:
-
-| Command | Reply |
-| --- | --- |
-| `info` | Width, height in device pixels, pixel ratio, full screen or not |
-| `show {revision, layout}` | `ack` on receipt, `done` two animation frames after drawing |
-| `blank` | As above |
-
-- Faults: `not_fullscreen`, `scaled` (canvas pixels are resampled), `display_gone`.
-- The pattern is static through a placement, so `done` once is all the synchronisation needed. The
-  revision in the corner markers rejects any stale frame.
-- Without the page, the plain TeleCanvas SVG still shows the pattern
-  (`components/telecanvas/TargetPattern.vue`, in millimetres), with `scaled` as a warning:
-  dot centres remain exact if the viewer scales evenly.
-- The same layout exports as a PDF for a rigid printed board.
+Built: the app shows the pattern on a TeleCanvas display through `target.show`, `target.describe`
+and `target.clear`, in the display's own pixels and with an answer once it is painted
+([spec](../spec/application/calibration.md#target-display)). The pattern is static through a
+placement, so one `done` is all the synchronisation needed; the revision in the corner markers
+rejects any stale frame. The same layout exports as a PDF for a rigid printed board (not built).
 
 ## 3.4 Exposure
 

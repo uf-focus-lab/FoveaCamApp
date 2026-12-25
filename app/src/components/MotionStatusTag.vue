@@ -1,0 +1,23 @@
+<!-- -------------------------------------------------
+Copyright (c) 2026 Yuxuan Zhang, dev@z-yx.cc
+This source code is licensed under the MIT license.
+You may find the full license in project root directory.
+--------------------------------------------------- -->
+<!-- A motion status in a stream's title row: glyph and name, detail in the tooltip. -->
+<script setup lang="ts">
+import type { StatusView } from "@lib/motion-status";
+import { STATUS_TONE } from "@src/ui/status";
+import StateGlyph from "./StateGlyph.vue";
+
+defineProps<{ status: StatusView | null }>();
+</script>
+
+<template>
+  <span v-if="status" class="motion-status-tag" :style="{ color: STATUS_TONE[status.state] }" :title="status.title">
+    <StateGlyph :state="status.state" :title="status.title" />{{ status.text }}
+  </span>
+</template>
+
+<style scoped>
+.motion-status-tag { display: inline-flex; align-items: center; gap: .5ch; margin-left: 1ch; white-space: nowrap; }
+</style>

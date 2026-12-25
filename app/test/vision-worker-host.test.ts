@@ -185,10 +185,12 @@ describe("createVisionWorker (C-22b host)", () => {
       utilization: 0.9,
       busyMs: 900,
       inputs: { L: { count: 35, ratePerSec: 35 } },
-      outputs: { result: { count: 35, ratePerSec: 35, maxIntervalMs: 40 } },
+      outputs: { result: { count: 35, ratePerSec: 35, maxIntervalMs: 40, serviceMs: { count: 35, mean: 25, max: 31 } } },
       drops: { total: 25, ratePerSec: 25, byReason: {} },
     };
+    expect(h.workload()).toBeNull();
     fake.emit("message", { kind: "stats", workload } as never);
+    expect(h.workload()!.outputs.result!.serviceMs).toEqual({ count: 35, mean: 25, max: 31 });
     expect(nativeProbes()["win/disparity-scope/disparity"]).toMatchObject({
       utilization: 0.9,
       drops: { total: 25 },

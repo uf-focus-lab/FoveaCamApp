@@ -19,6 +19,8 @@ export interface TileMatchRequest {
   homography: number[];
   /** Wide px, native, between which the fovea's frame center is searched. */
   look: { x: [number, number]; y: [number, number] };
+  /** Take out of the fovea the light it showed in every request so far: it does not come over the mirror. */
+  still?: boolean;
   /** Also match the lattice tiles inside the fovea. */
   tiles: boolean;
 }

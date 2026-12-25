@@ -1,26 +1,36 @@
-// A bridge that plays the connector hub: `?connector=disabled|idle|error|agent|one|three|burst|platform|platforms`,
+// A bridge that plays the connector hub: `?connector=disabled|idle|error|agent|one|three|burst|platform|platforms|dials`,
 // with `&view=window` for the log window and `&update=X.Y.Z` for the release mark. Settings, code access and run buttons answer.
 import type { FoveaBridge } from "../../electron/bridge";
 import type { AgentStatus } from "../../lib/agent/types";
 import { isRunning, NO_CONNECTOR } from "../../src/connector/model";
-import type { CommandSummary, ConnectorConfig, ConnectorPeer, ConnectorState, Operation } from "../../lib/connector/types";
+import type { CommandSummary, ConnectorConfig, ConnectorDial, ConnectorPeer, ConnectorState, Operation } from "../../lib/connector/types";
 
-const SCENARIOS = ["disabled", "idle", "error", "agent", "one", "three", "burst", "platform", "platforms"] as const;
+const SCENARIOS = ["disabled", "idle", "error", "agent", "one", "three", "burst", "platform", "platforms", "dials"] as const;
 type Scenario = typeof SCENARIOS[number];
 const command = (name: string, unavailable: string | null = null, runnable = false, description = "", moves = false): CommandSummary =>
   ({ name, unavailable, runnable, description, moves });
 
 const strip: ConnectorPeer = {
-  name: "strip-1", kind: "strip", address: "192.168.1.31", connectedAt: Date.now() - 754_000,
+  name: "strip-1", kind: "strip", dial: null, address: "192.168.1.31", connectedAt: Date.now() - 754_000,
   commands: [command("describe", null, true, "The pattern now shown"), command("show"), command("randomize", null, true, "Show a new random pattern")],
 };
 const platform: ConnectorPeer = {
-  name: "tristepper", kind: "platform", address: "192.168.1.44", connectedAt: Date.now() - 68_000,
+  name: "tristepper", kind: "platform", dial: null, address: "192.168.1.44", connectedAt: Date.now() - 68_000,
   commands: [command("moveTo", "Homing"), command("limits", null, true), command("stop", null, true, "Stop every axis now")],
 };
 const bench: ConnectorPeer = {
-  name: "bench-notebook-with-a-long-name", kind: "notebook", address: "192.168.1.50", connectedAt: Date.now() - 4_000, commands: [],
+  name: "bench-notebook-with-a-long-name", kind: "notebook", dial: null, address: "192.168.1.50", connectedAt: Date.now() - 4_000, commands: [],
 };
+const canvas: ConnectorPeer = {
+  name: "telecanvas", kind: "display", address: "192.168.1.60", dial: "ws://192.168.1.60:8100/connect", connectedAt: Date.now() - 95_000,
+  commands: ["describe", "show", "clear", "identify", "calibration"].map(name => command(name, null, name !== "show")),
+};
+const dials: ConnectorDial[] = [
+  { url: canvas.dial!, owner: "telecanvas", state: "connected", fault: null, name: canvas.name },
+  { url: "ws://bench.local:9000/connect", owner: "settings", state: "error", fault: { code: "unreachable", message: "connect ECONNREFUSED 192.168.1.9:9000" }, name: null },
+  { url: "ws://192.168.1.61:9000/connect", owner: "settings", state: "connecting", fault: null, name: null },
+  { url: "ws://192.168.1.62:9000/connect", owner: "settings", state: "error", fault: { code: "replaced", message: "A newer connection with the same name took over." }, name: null },
+];
 const controller = { name: "controller", commands: [command("enable", null, true, "", true), command("disable", null, true)] };
 const apps: ConnectorState["apps"] = [{ name: "mirror-link", commands: [
   command("getConfig", null, true), command("setConfig", null, false, "", true), command("startScan", null, true, "", true),
@@ -47,17 +57,23 @@ function sampleOperations(count: number): Operation[] {
 }
 
 function scenarioState(scenario: Scenario): ConnectorState {
-  const config: ConnectorConfig = { enabled: scenario !== "disabled", scope: ["three", "burst"].includes(scenario) ? "lan" : "local", port: 17420 };
-  const peers = { platform: [platform], platforms: [platform, { ...platform, name: "gimbal" }], one: [strip], three: [strip, platform, bench], burst: [strip, platform, bench] }[scenario as string] ?? [];
+  const config: ConnectorConfig = { enabled: scenario !== "disabled", scope: ["three", "burst"].includes(scenario) ? "lan" : "local", port: 17420, dial: scenario === "dials" ? dials.slice(1).map(({ url }) => url) : [] };
+  const peers = { dials: [canvas, strip], platform: [platform], platforms: [platform, { ...platform, name: "gimbal" }], one: [strip], three: [strip, platform, bench], burst: [strip, platform, bench] }[scenario as string] ?? [];
   const error = scenario === "error" ? "Port 17420 is already in use" : null;
-  return listen({ ...NO_CONNECTOR, config, error, peers, apps, lastTrafficAt: peers.length ? Date.now() : null }, scenario === "agent");
+  return listen({ ...NO_CONNECTOR, config, error, peers, dials: scenario === "dials" ? dials : [], apps, lastTrafficAt: peers.length ? Date.now() : null }, scenario === "agent");
 }
 
 function listen(state: ConnectorState, http = false): ConnectorState {
   const { config } = state;
-  if (!config.enabled || state.error) return { ...state, activity: "disabled", urls: [], peers: [] };
+  const running = config.enabled && !state.error;
+  const dial = (url: string, owner: ConnectorDial["owner"]): ConnectorDial => {
+    const known = state.dials.find(dial => dial.url === url);
+    return known && known.state !== "idle" && running ? known : { url, owner, state: running ? "connecting" : "idle", fault: null, name: null };
+  };
+  const dials = [...state.dials.filter(({ owner }) => owner === "telecanvas").map(({ url }) => dial(url, "telecanvas")), ...config.dial.map(url => dial(url, "settings"))];
+  if (!config.enabled || state.error) return { ...state, activity: "disabled", urls: [], peers: [], dials };
   const hosts = config.scope === "lan" ? ["192.168.1.20", "169.254.41.7"] : ["127.0.0.1"];
-  return { ...state, activity: state.peers.length || http ? "active" : "idle", urls: hosts.map(host => `ws://${host}:${config.port}/connect`) };
+  return { ...state, dials, activity: state.peers.length || http ? "active" : "idle", urls: hosts.map(host => `ws://${host}:${config.port}/connect`) };
 }
 
 export function installConnectorFixture(bridge: FoveaBridge, name: string | null, logged?: Operation[]) {
@@ -105,6 +121,7 @@ export function installConnectorFixture(bridge: FoveaBridge, name: string | null
       return push(listen({ ...state, error: null, config: { ...state.config, ...patch } }));
     },
     watchConnectorLog: async on => { watching = on; return on ? [...operations] : []; },
+    redialConnectorPeer: async url => { push({ ...state, dials: state.dials.map(dial => dial.url === url ? { ...dial, state: "connecting" as const, fault: null } : dial) }); },
     exportConnectorLog: async () => true,
     invokeConnectorCommand: async command => simulate("user", command, 900),
     cancelConnectorOperation: async seq => {

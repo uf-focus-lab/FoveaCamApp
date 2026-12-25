@@ -25,14 +25,15 @@ vi.mock("@orchestrator/store-hub", () => ({
   update: async () => {},
 }));
 vi.mock("@orchestrator/controller", () => ({ activeController: () => null }));
-vi.mock("@orchestrator/motion-session", async () => {
+vi.mock("@orchestrator/motion-session", async (importOriginal) => {
   const { motionNode } = await import("@orchestrator/motion-node");
   return {
+    ...(await importOriginal<typeof import("@orchestrator/motion-session")>()),
     useMotionLease: (scope: { defer(f: () => unknown): void }, o: { owner: string; aim(): void }) => {
       const lease = motionNode().acquire(o.owner);
       scope.defer(() => lease.release());
       queueMicrotask(o.aim);
-      return { lease, calibrated: true };
+      return { lease, calibrated: true, steerable: () => true };
     },
   };
 });

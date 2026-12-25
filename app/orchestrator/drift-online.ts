@@ -9,8 +9,7 @@ import {
   appliedParameters, createDriftAccumulator, driftFault, driftFrom, PINNED_SIGMA, parametersOf,
   type AccumulatorOptions, type DriftEstimate, type DriftFault, type DriftParameter, type MatchSample,
 } from "@lib/drift-solve";
-import type { Eye } from "@lib/eyes";
-import type { EyeDrifts, PointingDrift } from "@lib/pointing-drift";
+import type { EyeDrifts } from "@lib/pointing-drift";
 
 /** Largest step one apply may take, rad: a fifth of what an operator may save. */
 export const ONLINE_MAX_CHANGE: Record<DriftParameter, number> = {
@@ -21,7 +20,7 @@ const SIGNIFICANT = 3;
 
 export type OnlineDecision =
   | { action: "hold"; estimate: DriftEstimate | null; fault: DriftFault | null }
-  | { action: "apply"; estimate: DriftEstimate; drift: Record<Eye, PointingDrift> };
+  | { action: "apply"; estimate: DriftEstimate; drift: EyeDrifts };
 
 export interface OnlineDriftOptions extends AccumulatorOptions {
   /** The drift the eyes steer with now. */

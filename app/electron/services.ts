@@ -12,7 +12,7 @@
 
 import { app, BrowserWindow, clipboard, dialog, type IpcMainInvokeEvent, type WebContents } from "electron";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { readFile, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { watchLog } from "../lib/connector/log";
 import { DEFAULT_CONNECTOR_CONFIG, type ConnectorConfig } from "../lib/connector/types";
@@ -29,8 +29,6 @@ import { UtilityHttpServer } from "./utility-http";
 import type { WindowManager } from "./window-manager";
 
 export interface ServiceDeps {
-  /** Where the bundled Node entries and `target.html` lie. */
-  dir: string;
   data: string;
   isDev: boolean;
   rendererDist: string;
@@ -81,7 +79,7 @@ export function createServices(deps: ServiceDeps) {
       return { appId: id, instances: instances() };
     },
     execute: code => agentMainExecution.execute(code),
-  }, () => readFile(path.join(deps.dir, "target.html"), "utf8"));
+  });
   const agentServer = utilityServer.agent;
   agentServer.onStatus(status => {
     if (!status.enabled) { agentRequests.disable(); removeAgentDescriptor(); }
@@ -200,6 +198,7 @@ export function createServices(deps: ServiceDeps) {
       try {
         await disableAgentNow();
       } finally {
+        connector.setListener(effective, null, null);
         await utilityServer.stop();
       }
     }).catch(error => console.error("[connector] listener shutdown failed:", error));
@@ -217,6 +216,7 @@ export function createServices(deps: ServiceDeps) {
     return connector.dispatcher.invoke(USER_NAME, command, undefined, { doneMs: 0 });
   });
 
+  handleFrom("connector:redial", (event, url) => { assertAgentSender(event); connector.redial(url); });
   handleFrom("connector:cancel", (event, seq) => { assertAgentSender(event); connector.dispatcher.cancel(seq, USER_NAME); });
 
   const logWatchers = new Map<number, () => void>();

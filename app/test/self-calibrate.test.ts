@@ -93,6 +93,7 @@ function simulate(over: { truth?: Record<Eye, PointingDrift>; saved?: EyeDrifts;
       return { L: of("L"), R: of("R") };
     },
     ended: () => (halted ? new ConnectorError("halted", "The mirror output is switched off.") : null),
+    matchMs: () => ({ L: { count: 6, mean: 20, max: 30 }, R: null }),
     close: vi.fn(),
   };
   const states: SelfCalibration[] = [];
@@ -178,8 +179,8 @@ describe("a run", () => {
     expect(last.grid!.points.every(p => p.state === "sampled")).toBe(true);
     expect(last.residuals.length).toBeLessThanOrEqual(MAX_ARROWS);
     const drift = cal.result(NONE);
-    expect(drift.L.roll).toBeCloseTo(TRUTH.L.roll, 3);
-    expect(drift.L.x - drift.R.x).toBeCloseTo(0, 12);
+    expect(drift.L!.roll).toBeCloseTo(TRUTH.L.roll, 3);
+    expect(drift.L!.x - drift.R!.x).toBeCloseTo(0, 12);
   });
 
   it("measures the whole drift again from a saved one", async () => {
@@ -187,9 +188,9 @@ describe("a run", () => {
     const { cal } = simulate({ saved });
     await cal.run({});
     const { L, R } = cal.result(saved);
-    expect((L.x + R.x) / 2).toBeCloseTo(2e-3, 3);
-    expect(L.y).toBeCloseTo(TRUTH.L.y, 3);
-    expect(L.x - R.x).toBeCloseTo(1e-3, 12);
+    expect((L!.x + R!.x) / 2).toBeCloseTo(2e-3, 3);
+    expect(L!.y).toBeCloseTo(TRUTH.L.y, 3);
+    expect(L!.x - R!.x).toBeCloseTo(1e-3, 12);
   });
 
   it("a target of known range pins the vergence offset", async () => {
@@ -199,7 +200,7 @@ describe("a run", () => {
     expect(estimate!.vergence.verdict).toBe("pinned");
     expect(Math.abs(estimate!.vergence.value - wanted(TRUTH).vergence)).toBeLessThan(4 * estimate!.vergence.sigma);
     const { L, R } = cal.result(NONE);
-    expect(L.x - R.x).toBeCloseTo(estimate!.vergence.value, 12);
+    expect(L!.x - R!.x).toBeCloseTo(estimate!.vergence.value, 12);
     // One tape measured every feature on the target: its error does not average away.
     expect(estimate!.vergence.sigma).toBeGreaterThan((BASELINE * 10) / 5000 ** 2);
     const near = simulate({ inverse: () => 1 / 2000 });
@@ -210,8 +211,39 @@ describe("a run", () => {
     const { cal, states } = simulate({ blind: raw => raw.x > 0.1 });
     const result = await cal.run({});
     expect(result).toMatchObject({ skipped: 5, sampled: 20, fault: null });
-    expect(states.at(-1)!.lastFault!.code).toBe("no_match");
+    const last = states.at(-1)!;
+    expect(last.lastFault!.code).toBe("no_match");
+    expect(last).toMatchObject({ visited: 25, poses: 20, found: { L: 20, R: 20 }, matchMs: { L: { max: 30 }, R: null } });
+    expect(last.coverage!.L).toBeCloseTo(0.75, 1);
+    expect(last.applies).toEqual(DRIFT_PARAMETERS.filter(name => name !== "vergence"));
+    expect(last.errorMap!.L.y.some(v => v === null)).toBe(true);
     expect(states.at(-1)!.grid!.points.filter(p => p.state === "skipped")).toHaveLength(5);
+  });
+
+  it("poses on one line are too little of the field, by name", async () => {
+    const { cal, states } = simulate({ blind: raw => Math.abs(raw.y) > 0.09 || Math.abs(raw.y) < 0.03 || raw.y > 0 });
+    const line = await cal.run({ cols: 9 });
+    expect(line.sampled).toBeGreaterThanOrEqual(6);
+    expect(line.fault).toMatchObject({ code: "drift_unobservable", requirement: "coverage" });
+    expect(states.at(-1)!.visited).toBe(45);
+  });
+
+  it("goes back once to what a still light hid", async () => {
+    const { cal, rig, states } = simulate(), match = rig.match;
+    rig.match = async (asks, options, signal) => {
+      const answers = await match(asks, options, signal);
+      if (options.still) return answers;
+      return { L: answers.L.map(a => ({ ...a, frame: a.frame && { ...a.frame, score: 0.4 } })), R: answers.R };
+    };
+    expect(await cal.run({})).toMatchObject({ sampled: 25, skipped: 0, fault: null });
+    expect(states.at(-1)!.grid!.points.every(p => p.state === "sampled" && !p.fault)).toBe(true);
+    expect(states.some(s => s.index === 1 && s.poses > 0)).toBe(true);
+  });
+
+  it("converges on a near scene at the edge of the range by looking a little further in", async () => {
+    const { cal, moves } = simulate({ range: 0.14, inverse: () => 1 / 3000 });
+    expect(await cal.run({})).toMatchObject({ sampled: 25, skipped: 0 });
+    expect(Math.max(...moves.flatMap(m => [m.L.x, -m.L.x, m.R.x, -m.R.x]))).toBeLessThanOrEqual(0.14);
   });
 
   it("a scene no eye can place leaves nothing to apply", async () => {

@@ -16,7 +16,8 @@ vi.mock("@orchestrator/vision-worker-host", () => ({
     const worker = { emit: (values: unknown) => onResult({ values }), sent: [] as { request: unknown }[], params };
     w.workers.push(worker);
     w.log.push(`+worker${n}`);
-    return { sendParams: (p: { request: unknown }) => worker.sent.push(p), terminate: () => w.log.push(`-worker${n}`) };
+    return { sendParams: (p: { request: unknown }) => worker.sent.push(p), terminate: () => w.log.push(`-worker${n}`),
+      workload: () => (n ? null : { outputs: { result: { serviceMs: { count: 6, mean: 20, max: 31 } } } }) };
   },
 }));
 vi.mock("@orchestrator/graph-topology", () => ({ registerGraphWiring: () => () => w.log.push("-wiring") }));
@@ -56,6 +57,7 @@ describe("the match nodes of a self-calibration", () => {
   it("compose source first and retire consumers first", () => {
     const matcher = make();
     expect(w.log).toEqual(["+undistort", "+slice", "+scale", "+scale", "+worker0", "+scale", "+worker1"]);
+    expect(matcher.matchMs()).toEqual({ L: { count: 6, mean: 20, max: 31 }, R: null });
     expect(w.workers[0]!.params).toEqual({ kind: "tile-match", foveaSize: { width: 1440, height: 1080 }, wideScale: 3 });
     w.log.length = 0;
     matcher.close();

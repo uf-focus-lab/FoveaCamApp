@@ -15,8 +15,11 @@ import {
 } from "@lib/orchestrator/pid-override-contract";
 import type { Point2d } from "core/Geometry";
 import type { Eye, Pos } from "@lib/eyes";
-import type { EyeDrifts, PointingDrift } from "@lib/pointing-drift";
+import type { StatusView } from "@lib/motion-status";
+import type { EyeDrifts } from "@lib/pointing-drift";
 import type { DriftFault, DriftParameter, ParameterEstimate } from "@lib/drift-solve";
+import type { PointingErrorMap } from "@lib/pointing-error-map";
+import type { SampleStats } from "@lib/orchestrator/stats";
 import type { PlatformBox, SequenceFault, SequenceGrid } from "@modules/calibrate-extrinsic/contract";
 import { captureCommands, captureTelemetry, recordingCommands, recordingTelemetry } from "@lib/orchestrator/contracts";
 
@@ -47,13 +50,23 @@ export type SelfCalibration = {
   grid: SequenceGrid | null;
   box: PlatformBox | null;
   samples: number;
+  /** Poses that count: both eyes found, with shared features. */
   poses: number;
+  /** Poses looked at so far, and at how many of them each eye was found in the wide view. */
+  visited: number;
+  found: Record<Eye, number>;
+  /** Part of the grid's area inside the outline of each eye's poses, 0 to 1. */
+  coverage: Record<Eye, number> | null;
   estimate: Record<DriftParameter, ParameterEstimate> | null;
   /** The parameters `applyDrift` stores; the others keep their saved value. */
   applies: DriftParameter[];
   magnification: Record<Eye, MagnificationEstimate> | null;
   inlierRatio: number | null;
   residuals: ResidualArrow[];
+  /** What the steering fits themselves miss over the mirror angle; shown, never stored. */
+  errorMap: PointingErrorMap | null;
+  /** Kernel time of each eye's match worker per answered frame, ms, over the run. */
+  matchMs: Record<Eye, SampleStats | null> | null;
   /** Range of the target on the wide axis, m; null = none given. */
   knownRange: number | null;
   /** Of the last skipped pose or the sequence itself. */
@@ -73,8 +86,9 @@ export type SelfCalibrationResult = {
 };
 
 export const NO_SELF_CALIBRATION: SelfCalibration = Object.freeze({
-  phase: "idle", index: 0, total: 0, grid: null, box: null, samples: 0, poses: 0, estimate: null, applies: [], magnification: null, inlierRatio: null,
-  residuals: [], knownRange: null, lastFault: null, applyFault: null, applied: false,
+  phase: "idle", index: 0, total: 0, grid: null, box: null, samples: 0, poses: 0,
+  visited: 0, found: { L: 0, R: 0 }, coverage: null, estimate: null, applies: [], magnification: null, inlierRatio: null,
+  residuals: [], errorMap: null, matchMs: null, knownRange: null, lastFault: null, applyFault: null, applied: false,
 });
 
 export const calibrateDrift = defineContract({
@@ -97,6 +111,8 @@ export const calibrateDrift = defineContract({
     servoGain: 0.5,
   },
   telemetry: {
+    /** `halted` while the mirror output is off. */
+    motion_status: null as StatusView | null,
     ready: false as boolean,
     detection: { L: null, C: null, R: null } as Record<"L" | "C" | "R", DetectionView>,
     /** Wide-camera angle the center tracker currently sees (drives the
@@ -107,8 +123,6 @@ export const calibrateDrift = defineContract({
     /** Modelled mirror pose per eye in raw own angles (rad, no drift); null
      *  before any plan. */
     mirror: null as { left: Pos; right: Pos } | null,
-    /** The mirror output is off. */
-    mirrorHalted: false as boolean,
     /** Half the wide camera's angular field (rad), the pads' extent; null
      *  without a wide calibration. */
     field: null as number | null,
@@ -141,8 +155,9 @@ export const calibrateDrift = defineContract({
     selfCalibrate: cmd<{ cols?: number; rows?: number; rangeX?: number; rangeY?: number; knownRange?: number }, SelfCalibrationResult>(),
     /** End the running self-calibration; what it measured so far stays. */
     stopSequence: cmd(),
-    /** Save the parameters that `applies` lists, and each magnification that `applies`. Fails with `drift_unobservable`, `drift_jump` or `matches_disagree`. */
-    applyDrift: cmd<void, { L: PointingDrift; R: PointingDrift }>(),
+    /** Save the parameters that `applies` lists, and each magnification that `applies`; the others keep their saved values. Returns the drift now saved.
+     *  Fails with `drift_unobservable`, `drift_jump` or `matches_disagree`. */
+    applyDrift: cmd<void, EyeDrifts>(),
     /** The saved drift per eye and the last self-calibration's estimate, in radians. */
     getDrift: cmd<void, { saved: EyeDrifts; estimate: Record<DriftParameter, ParameterEstimate> | null }>(),
     // Recording: records the raw L/C/R sensor streams (advert-verbatim, the

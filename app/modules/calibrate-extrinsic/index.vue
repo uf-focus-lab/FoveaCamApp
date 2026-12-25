@@ -23,6 +23,7 @@ import type { Point2d } from "core/Geometry";
 import { calibrateExtrinsic, type SequenceFault } from "./contract";
 import { connectorError } from "@lib/connector/types";
 import { useConnectorState } from "@src/connector/use-connector";
+import MotionStatusTag from "@src/components/MotionStatusTag.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import Recording from "@src/record";
 import Capture from "@src/capture";
@@ -184,6 +185,7 @@ function bbox(points: Point2d[]): string {
     >
       <div class="view">
         <StreamView class="stream" :title="ROLE.L" :payload="frameL" :theme="THEME.L">
+          <template #title><MotionStatusTag :status="telemetry.motion_status" /></template>
           <MarkerDetection
             v-if="telemetry.detection.L"
             :points="telemetry.detection.L.points"
@@ -259,6 +261,7 @@ function bbox(points: Point2d[]): string {
       </div>
       <div class="view">
         <StreamView class="stream" :title="ROLE.R" :payload="frameR" :theme="THEME.R">
+          <template #title><MotionStatusTag :status="telemetry.motion_status" /></template>
           <MarkerDetection
             v-if="telemetry.detection.R"
             :points="telemetry.detection.R.points"
@@ -401,7 +404,9 @@ function bbox(points: Point2d[]): string {
 
   <div v-else-if="state.step === 'PRV'" class="cameras">
     <div class="view">
-      <StreamView class="stream" :title="ROLE.L" :payload="frameL" :theme="THEME.L" />
+      <StreamView class="stream" :title="ROLE.L" :payload="frameL" :theme="THEME.L">
+        <template #title><MotionStatusTag :status="telemetry.motion_status" /></template>
+      </StreamView>
       <PosView :pos="telemetry.preview.pos.L" :lim="mirrorRange" :color="THEME.L" style="width: 100%" />
     </div>
     <div class="view">
@@ -423,7 +428,9 @@ function bbox(points: Point2d[]): string {
       </StreamView>
     </div>
     <div class="view">
-      <StreamView class="stream" :title="ROLE.R" :payload="frameR" :theme="THEME.R" />
+      <StreamView class="stream" :title="ROLE.R" :payload="frameR" :theme="THEME.R">
+        <template #title><MotionStatusTag :status="telemetry.motion_status" /></template>
+      </StreamView>
       <PosView :pos="telemetry.preview.pos.R" :lim="mirrorRange" :color="THEME.R" style="width: 100%" />
     </div>
     <NavBack @back="session.call('setStep', { step: 'FIN' })">

@@ -56,6 +56,9 @@ function logOf(gray: Gray): Flat {
   return makeMat(Float32Array.from(gray, v => levels[v]! - mean), [...gray.shape]) as Flat;
 }
 
+const pairwise = (a: Gray, b: Gray, of: (a: number, b: number) => number): Gray =>
+  makeMat(Uint8Array.from(a, (v, i) => of(v, b[i]!)), [...a.shape]) as Gray;
+
 async function minusLocalMean(image: Flat, sigma: number): Promise<Flat> {
   const mean = await gaussianAsync(image, 2 * Math.ceil(3 * sigma) + 1, sigma);
   for (let i = 0; i < image.length; i++) image[i]! -= mean[i]!;
@@ -112,6 +115,8 @@ export function createTileMatchKernel(initial: Record<string, unknown>): VisionK
   let request: TileMatchRequest | null = null;
   let skip = { fovea: 0, wide: 0 };
   let left = 0;
+  /** The least each fovea pixel ever showed: over many mirror poses, the light that skips the mirror. */
+  let still: Gray | null = null;
   let wide: { flat: Flat; origin: Point2d } | null = null;
 
   async function flattenWide({ mat, originX = 0, originY = 0 }: KernelFrame) {
@@ -128,10 +133,10 @@ export function createTileMatchKernel(initial: Record<string, unknown>): VisionK
     return { x0, y0, mat: slice(flat, { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }) };
   }
 
-  async function answer(asked: TileMatchRequest, view: NonNullable<typeof wide>, frame: KernelFrame): Promise<TileMatchAnswer> {
-    const [h = 0, w = 0] = frame.mat.shape;
+  async function answer(asked: TileMatchRequest, view: NonNullable<typeof wide>, gray: Gray): Promise<TileMatchAnswer> {
+    const [h = 0, w = 0] = gray.shape;
     const sx = w / foveaSize.width, sy = h / foveaSize.height;
-    const upright = wrapPerspective(logOf(cvtColor(frame.mat, "RGBA2GRAY")), scaled(asked.homography, sx, sy));
+    const upright = wrapPerspective(logOf(gray), scaled(asked.homography, sx, sy));
     const fovea = await minusLocalMean(upright, FLATTEN * wideScale);
     const out: TileMatchAnswer = { epoch: asked.epoch, frame: null, tiles: [] };
 
@@ -197,14 +202,16 @@ export function createTileMatchKernel(initial: Record<string, unknown>): VisionK
         wide = flat;
       }
       if (!fovea || skip.fovea-- > 0 || !wide) return null;
-      const values = await answer(asked, wide, fovea);
+      const gray = cvtColor(fovea.mat, "RGBA2GRAY");
+      still = still ? pairwise(still, gray, Math.min) : gray;
+      const values = await answer(asked, wide, asked.still ? pairwise(gray, still, (a, b) => a - b) : gray);
       if (request !== asked) return null;
       left--;
       return { values: values as unknown as Record<string, unknown>, frames: [] };
     },
     dispose() {
       request = null;
-      wide = null;
+      wide = still = null;
     },
   };
 }

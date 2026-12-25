@@ -209,14 +209,6 @@ export default defineConfig(({ command }) => {
                                 const { generateAgentContracts } = await import(pathToFileURL(source).href);
                                 this.emitFile({ type: "asset", fileName: "agent-contracts.json", source: JSON.stringify(generateAgentContracts()) });
                             },
-                        }, {
-                            name: "target-page",
-                            async generateBundle() {
-                                const { bundleTargetPage } = await import(pathToFileURL(resolve(PROJECT_ROOT, "scripts/target-page.mjs")).href);
-                                const { html, inputs } = await bundleTargetPage();
-                                for (const input of inputs) this.addWatchFile(input);
-                                this.emitFile({ type: "asset", fileName: "target.html", source: html });
-                            },
                         }],
                         build: {
                             sourcemap,

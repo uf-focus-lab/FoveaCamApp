@@ -57,6 +57,7 @@ async function configure(bridge: typeof window.foveaBridge, onDocumentChanged: D
       listeners.add(callback);
       return () => listeners.delete(callback);
     },
+    getProbeCameras: async () => cameras,
     onProbeCameras: (callback: (values: typeof cameras) => void) => {
       queueMicrotask(() => callback(cameras));
       return () => {};

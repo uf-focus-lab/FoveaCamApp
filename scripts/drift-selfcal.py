@@ -172,15 +172,21 @@ class Noise:
 class Result:
     names: list
     theta: np.ndarray
-    cov: np.ndarray
+    cov: np.ndarray                # from the noise, times the poses' own scatter where that is above `noise.pose`
+    spread: np.ndarray             # what each parameter scatters by across subsets of the data
     verdict: dict
     inliers: np.ndarray            # per feature
     residuals: np.ndarray          # per feature, rad: (xsum, yL, yR) against the wide view
     min_vergence: float            # dxL - dxR is at least this, from 1/Z >= 0
     faults: list
+    excess: float                  # what `cov` was multiplied by
+
+    @property
+    def sigmas(self):
+        return np.maximum(np.sqrt(np.diag(self.cov)), self.spread)
 
     def sigma(self, name):
-        return math.sqrt(self.cov[self.names.index(name), self.names.index(name)])
+        return float(self.sigmas[self.names.index(name)])
 
     def value(self, name):
         return float(self.theta[self.names.index(name)])
@@ -266,6 +272,31 @@ def combinations(free):
     return names, rows
 
 
+MIN_POSES = 6
+
+
+def subset_spread(features, rig, noise, free, inliers, drift_of, P, C):
+    """One sigma of every parameter from subsets of the data: the jackknife over poses, and for a
+    rigid turn also half the difference between the turn of the field and that of the images."""
+    poses = np.array([f.pose for f in features])
+    held = [p for p in np.unique(poses) if inliers[poses == p].any()]
+    if len(held) < 2:
+        return np.zeros(len(C))
+    without = np.array([C @ drift_of((inliers & (poses != p)).astype(float)) for p in held])
+    spread = np.sqrt((len(held) - 1) / len(held) * np.sum((without - without.mean(0)) ** 2, axis=0))
+    if "turn" in free:
+        apart = [n for f in free for n in (("field", "roll") if f == "turn" else (f,))]
+        A, b, owner = system([f for f, ok in zip(features, inliers) if ok], rig, noise, apart)
+        Q = np.zeros(A.shape[1])
+        Q[:2 * len(apart)] = P[0]
+        x = -np.linalg.solve(A.T @ A + np.diag(Q), A.T @ b)
+        for e in range(2):
+            field, image = (x[e * len(apart) + apart.index(n)] for n in ("field", "roll"))
+            i = 2 + 2 * (free.index("turn") - 1) + e
+            spread[i] = max(spread[i], abs(field - image) / 2)
+    return spread
+
+
 def solve(features, rig, noise=None, free=PER_EYE, prior=10e-3, bound=None):
     """Robust drift estimate. `prior` (rad) is the zero-mean weight that keeps an
     unobservable parameter at 0 with an honest sigma instead of a singular solve;
@@ -302,16 +333,22 @@ def solve(features, rig, noise=None, free=PER_EYE, prior=10e-3, bound=None):
     x, _, N = step(inliers.astype(float))
 
     names, C = combinations(free)
-    cov = C @ np.linalg.inv(N)[:k, :k] @ C.T
+    V = np.linalg.inv(N)
+    # The poses' own errors against what `noise.pose` lets them be once the drift has absorbed its part.
+    expected = np.sum(1 - np.diag(V)[k:] / max(noise.pose, 1e-9) ** 2)
+    excess = max(1.0, np.sum(x[k:] ** 2) / max(noise.pose, 1e-9) ** 2 / expected) if expected >= 1 else 1.0
+    cov = C @ V[:k, :k] @ C.T * excess
     theta = C @ x[:k]
-    sigma = np.sqrt(np.diag(cov))
-    verdict = {m: "pinned" if s <= bound[m.split("_")[0]] else "weak" for m, s in zip(names, sigma)}
+    spread = subset_spread(features, rig, noise, free, inliers, lambda w: step(w)[0][:k], P, C)
+    noisy = np.sqrt(np.diag(cov))
+    limits = np.array([bound[m.split("_")[0]] for m in names])
+    verdict = {m: "weak" if n > l else "inconsistent" if s > l else "pinned" for m, n, s, l in zip(names, noisy, spread, limits)}
 
     raw = [(_ray(f, "L", free)[0] - _ray(f, "R", free)[0])[0] for f, ok in zip(features, inliers) if ok and len(f.a) == 2]
     faults = []
     if inliers.mean() < 0.5:
         faults.append("matches_disagree")
-    faults += ["drift_unobservable"] if any(v == "weak" for m, v in verdict.items() if m != "vergence") else []
+    faults += ["drift_unobservable"] if len({f.pose for f in features}) < MIN_POSES or "pinned" not in verdict.values() else []
     residuals = np.full((len(features), 3), np.nan)
     for i, f in enumerate(features):
         for e, eye in enumerate(EYES):
@@ -319,8 +356,8 @@ def solve(features, rig, noise=None, free=PER_EYE, prior=10e-3, bound=None):
                 residuals[i, 1 + e] = _ray(f, eye, free)[0][1] - f.wide[1]
         if len(f.a) == 2:
             residuals[i, 0] = sum(_ray(f, e, free)[0][0] for e in EYES) / 2 - f.wide[0]
-    return Result(names, theta, cov, verdict, inliers, residuals,
-                  -float(min(raw)) if raw else -math.inf, faults)
+    return Result(names, theta, cov, spread, verdict, inliers, residuals,
+                  -float(min(raw)) if raw else -math.inf, faults, float(excess))
 
 
 # ---------------------------------------------------------------- synthetic
@@ -751,18 +788,18 @@ def rigid_solution(features, rig):
     r = solve(features, rig, free=RIGID, bound={"zoom": math.inf})
     order = [r.names.index(n) for n in RIGID_NAMES]
     scale = {e: 1 / (1 + r.value(f"zoom_{e}")) for e in EYES}
-    return {"names": list(RIGID_NAMES.values()), "theta": r.theta[order].tolist(), "cov": r.cov[np.ix_(order, order)].tolist(),
+    return {"names": list(RIGID_NAMES.values()), "theta": r.theta[order].tolist(), "cov": r.cov[np.ix_(order, order)].tolist(), "sigma": r.sigmas[order].tolist(),
             "verdict": {name: r.verdict[n] for n, name in RIGID_NAMES.items()}, "inliers": [bool(i) for i in r.inliers], "faults": r.faults,
             "magnification": {e: {"value": scale[e], "sigma": r.sigma(f"zoom_{e}") * scale[e] ** 2} for e in EYES}}
 
 
 def cmd_golden(rig, args):
-    five = {k: 10.0 for k in (6, 8, 12, 16, 18)}
+    nine = {k: 10.0 for k in (6, 7, 8, 11, 12, 13, 16, 17, 18)}   # as many looks as the app takes at a known range
     cases = []
     for name, seed, options in (
             ("0.5 to 20 m", 0, {}),
             ("30 % wrong matches", 1, {"bad": 0.3}),
-            ("range known at five poses", 2, {"depth": (4900, 5100), "known": five}),
+            ("range known at nine poses", 2, {"depth": (4900, 5100), "known": nine}),
             ("one pose", 3, {"poses": 1, "per_pose": 24}),
             ("unrelated matches", 4, {"bad": 1.0})):
         rng = np.random.default_rng(seed)

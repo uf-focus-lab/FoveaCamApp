@@ -4,8 +4,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  createDriftAccumulator, driftFault, driftFrom, DRIFT_PARAMETERS, magnificationFrom, solveDrift,
-  type DriftParameter, type MatchSample,
+  appliedParameters, createDriftAccumulator, driftFault, driftFrom, DRIFT_NOISE, DRIFT_PARAMETERS, enclosed, magnificationFrom, solveDrift,
+  type DriftEstimate, type DriftParameter, type MatchSample,
 } from "@lib/drift-solve";
 import type { PointingDrift } from "@lib/pointing-drift";
 
@@ -15,7 +15,7 @@ type Case = {
   samples: MatchSample[];
   truth: Record<"L" | "R", Required<PointingDrift> & { magnification: number }>;
   good: boolean[];
-  oracle: { names: string[]; theta: number[]; cov: number[][]; verdict: Record<string, string>; inliers: boolean[]; faults: string[];
+  oracle: { names: string[]; theta: number[]; cov: number[][]; sigma: number[]; verdict: Record<string, string>; inliers: boolean[]; faults: string[];
     magnification: Record<"L" | "R", { value: number; sigma: number }> };
 };
 const { cases } = JSON.parse(readFileSync(new URL("./fixtures/drift-solve.json", import.meta.url), "utf8")) as { cases: Case[] };
@@ -37,7 +37,7 @@ describe("solveDrift", () => {
     expect(c.oracle.names).toEqual(DRIFT_PARAMETERS);
     DRIFT_PARAMETERS.forEach((name, i) => {
       expect(Math.abs(r.parameters[name].value - c.oracle.theta[i]!), name).toBeLessThan(1e-10);
-      expect(r.parameters[name].sigma / Math.sqrt(c.oracle.cov[i]![i]!), name).toBeCloseTo(1, 8);
+      expect(r.parameters[name].sigma / c.oracle.sigma[i]!, name).toBeCloseTo(1, 8);
       expect(r.parameters[name].verdict, name).toBe(c.oracle.verdict[name]);
       DRIFT_PARAMETERS.forEach((_, j) => expect(Math.abs(r.covariance[i]![j]! - c.oracle.cov[i]![j]!)).toBeLessThan(1e-12));
     });
@@ -72,7 +72,7 @@ describe("solveDrift", () => {
   });
 
   it("known ranges pin the vergence offset", () => {
-    const c = named("range known at five poses"), { vergence } = solve(c).parameters;
+    const c = named("range known at nine poses"), { vergence } = solve(c).parameters;
     expect(vergence.verdict).toBe("pinned");
     expect(Math.abs(vergence.value - truthOf(c).vergence)).toBeLessThan(4 * vergence.sigma);
   });
@@ -103,9 +103,17 @@ describe("driftFault", () => {
     expect(driftFault(solve(named("one pose")), NONE)?.code).toBe("drift_unobservable");
     expect(driftFault(null, NONE)?.code).toBe("drift_unobservable");
   });
-  it("a weak parameter of an apply is named", () => {
-    const weak = { ...good, parameters: { ...good.parameters, rollR: { value: 0, sigma: 3e-3, verdict: "weak" as const } } };
-    expect(driftFault(weak, NONE)).toEqual({ code: "drift_unobservable", message: "Not pinned: rollR ± 3.00 mrad." });
+  it("names the one requirement that is not met", () => {
+    const of = (over: Partial<DriftEstimate>) => driftFault({ ...good, ...over }, NONE);
+    expect(of({ poses: 5 })).toEqual({ code: "drift_unobservable", requirement: "poses", message: "Too few poses: 5 of the 6 needed." });
+    expect(of({ features: 12 })).toMatchObject({ requirement: "features", message: "Too few features: 12 of the 20 needed." });
+    expect(of({ coverage: { L: 0.6, R: 0.12 } })).toMatchObject({ requirement: "coverage", message: "Too little of the field: R 12 % of the 25 % needed." });
+    const loose = Object.fromEntries(DRIFT_PARAMETERS.map(n => [n, { value: 0, sigma: 3e-3, verdict: "weak" }])) as DriftEstimate["parameters"];
+    expect(of({ parameters: loose })).toMatchObject({ requirement: "parameters", message: expect.stringContaining("rollR ± 3.00 mrad") });
+  });
+  it("one parameter that is not pinned does not hold back the others", () => {
+    for (const verdict of ["weak", "inconsistent"] as const)
+      expect(driftFault({ ...good, parameters: { ...good.parameters, rollR: { value: 1, sigma: 3e-3, verdict } } }, NONE)).toBeNull();
   });
   it("matches that agree on no drift", () => {
     expect(driftFault(solve(named("unrelated matches")), NONE)?.code).toBe("matches_disagree");
@@ -120,19 +128,96 @@ describe("driftFrom", () => {
   it("keeps the current vergence offset while it is weak", () => {
     const est = solve(named("0.5 to 20 m"));
     const { L, R } = driftFrom(est, { L: { x: 3e-3, y: 0 }, R: { x: -1e-3, y: 0 } });
-    expect(L.x - R.x).toBeCloseTo(4e-3, 12);
-    expect((L.x + R.x) / 2).toBeCloseTo(est.parameters.gaze.value, 12);
-    expect(L.roll).toBe(est.parameters.rollL.value);
+    expect(L!.x - R!.x).toBeCloseTo(4e-3, 12);
+    expect((L!.x + R!.x) / 2).toBeCloseTo(est.parameters.gaze.value, 12);
+    expect(L!.roll).toBe(est.parameters.rollL.value);
   });
   it("takes it once it is pinned", () => {
-    const c = named("range known at five poses"), est = solve(c);
+    const c = named("range known at nine poses"), est = solve(c);
     const { L, R } = driftFrom(est, NONE);
-    expect(L.x - R.x).toBeCloseTo(est.parameters.vergence.value, 12);
+    expect(L!.x - R!.x).toBeCloseTo(est.parameters.vergence.value, 12);
+  });
+
+  it("writes the pinned parameters and nothing else", () => {
+    const est = solve(named("0.5 to 20 m"));
+    const only = (...names: DriftParameter[]): DriftEstimate => ({ ...est, parameters: Object.fromEntries(DRIFT_PARAMETERS.map(n =>
+      [n, { value: 7e-3, sigma: 1e-4, verdict: names.includes(n) ? "pinned" : n === "gaze" ? "weak" : "inconsistent" }])) as DriftEstimate["parameters"] });
+    const saved = { L: { x: 1e-3, y: 2e-3, roll: 4e-3 }, R: { x: 3e-3, y: -1e-3 } };
+    expect(driftFrom(only("tiltL"), saved)).toEqual({ L: { ...saved.L, y: 7e-3 }, R: saved.R });
+    // A record without a roll does not gain one, and an eye never saved stays unsaved.
+    expect(driftFrom(only("tiltR"), saved)).toEqual({ L: saved.L, R: { ...saved.R, y: 7e-3 } });
+    expect(driftFrom(only("tiltR"), NONE)).toEqual({ L: null, R: { x: 0, y: 7e-3 } });
+    expect(driftFrom(only("rollR"), saved).R).toEqual({ ...saved.R, roll: 7e-3 });
+    const { L, R } = driftFrom(only("gaze", "tiltL", "tiltR"), saved);
+    expect([L!.x + R!.x, L!.x - R!.x, L!.roll, "roll" in R!]).toEqual([expect.closeTo(14e-3, 12), expect.closeTo(-2e-3, 12), 4e-3, false]);
+  });
+});
+
+/** Two recorded runs, rebuilt from their residuals. */
+const { runs } = JSON.parse(readFileSync(new URL("./fixtures/drift-rig-runs.json", import.meta.url), "utf8")) as
+  { runs: { name: string; baselineMm: number; field: { x: number; y: number }; samples: MatchSample[] }[] };
+const [forward, reverse] = runs.map(({ samples, baselineMm, field }) => solveDrift(samples, { baselineMm, field, noise: { ...DRIFT_NOISE, fovea: 0.04e-3 } })!);
+
+describe("two runs on the rig that found different poses", () => {
+  it("pin pan and tilt, whose sigmas cover the difference, and call both rolls inconsistent", () => {
+    for (const run of [forward!, reverse!]) {
+      expect(appliedParameters(run)).toEqual(["gaze", "tiltL", "tiltR"]);
+      expect([run.parameters.rollL.verdict, run.parameters.rollR.verdict]).toEqual(["inconsistent", "inconsistent"]);
+      expect(driftFault(run, NONE)).toBeNull();
+    }
+    for (const name of DRIFT_PARAMETERS) {
+      const a = forward!.parameters[name], b = reverse!.parameters[name];
+      expect(Math.abs(a.value - b.value) / Math.hypot(a.sigma, b.sigma), name).toBeLessThan(1.5);
+    }
+  });
+
+  it("cover two thirds of the field", () => {
+    for (const { coverage } of [forward!, reverse!]) for (const part of [coverage!.L, coverage!.R]) expect(Math.abs(part - 0.68)).toBeLessThan(0.1);
+  });
+
+  it("show the same error of the steering fit where both looked", () => {
+    const at = (s: typeof forward) => new Map(s!.pointing.map(p => [`${p.eye}${p.pose}`, p.error.y]));
+    const a = at(forward), b = at(reverse), shared = [...a.keys()].filter(k => b.has(k));
+    const rms = (v: number[]) => Math.sqrt(v.reduce((s, x) => s + x * x, 0) / v.length);
+    expect(rms(shared.map(k => a.get(k)! - b.get(k)!))).toBeLessThan(0.4 * rms(shared.map(k => a.get(k)!)));
+  });
+});
+
+describe("a steering error that varies smoothly over the field", () => {
+  /** Deterministic numbers in [-1, 1]. */
+  const random = (seed: number) => { let s = seed * 7919 + 1; return () => ((s = (s * 48271) % 2147483647) / 2147483647) * 2 - 1; };
+  it("leaves every sigma of the turns wide enough", () => {
+    const { samples, baselineMm } = named("0.5 to 20 m"), clean = solveDrift(samples, { baselineMm })!;
+    let within = 0, all = 0;
+    for (let seed = 1; seed <= 25; seed++) {
+      const r = random(seed), waves = Array.from({ length: 8 }, () => [r() * 15, r() * 15, r() * Math.PI, r() * 0.35e-3]);
+      const bent = samples.map(s => {
+        const e = waves.map(([kx, ky, phase, size], i) => ({ on: (i % 2 ? "L" : "R") === s.eye, v: size! * Math.cos(kx! * s.angle.x + ky! * s.angle.y + phase!) }));
+        return { ...s, offset: { ...s.offset, y: s.offset.y - e.reduce((sum, w) => sum + (w.on ? w.v : 0), 0) } };
+      });
+      const got = solveDrift(bent, { baselineMm })!;
+      for (const name of ["rollL", "rollR"] as const) {
+        all++;
+        if (Math.abs(got.parameters[name].value - clean.parameters[name].value) < 2 * got.parameters[name].sigma) within++;
+      }
+    }
+    expect(within / all).toBeGreaterThan(0.85);
+  });
+});
+
+describe("enclosed", () => {
+  const field = { x: 0.1, y: 0.1 };
+  it("is the outline's part of the field, and nothing for poses on a line", () => {
+    const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1], [0, 0]].map(([x, y]) => ({ x: x! / 10, y: y! / 10 }));
+    expect(enclosed(corners, field)).toBeCloseTo(1, 12);
+    expect(enclosed(corners.slice(0, 3), field)).toBeCloseTo(0.5, 12);
+    expect(enclosed([-1, 0, 1].map(x => ({ x: x / 10, y: 0.02 })), field)).toBeCloseTo(0, 12);
+    expect(enclosed([], field)).toBe(0);
   });
 });
 
 describe("createDriftAccumulator", () => {
-  it.each(["0.5 to 20 m", "range known at five poses"])("agrees with the batch solve on right matches: %s", name => {
+  it.each(["0.5 to 20 m", "range known at nine poses"])("agrees with the batch solve on right matches: %s", name => {
     const c = named(name), acc = createDriftAccumulator({ baselineMm: c.baselineMm });
     for (const pose of byPose(c)) expect(acc.add(pose)).toBe("new");
     const batch = solve(c), online = acc.estimate()!;

@@ -7,7 +7,7 @@
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import type { CalibratedTriple } from "@orchestrator/calibration";
-import { useMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { rawSteering } from "@lib/motion-calibration";
 import { driftBetween, withoutDrift, type EyeDrifts, type PointingDrift } from "@lib/pointing-drift";
 import { foveaPixelOffset } from "@lib/fovea-angle";
@@ -37,6 +37,7 @@ import {
 } from "@orchestrator/marker-calibration";
 import type { Point2d } from "core/Geometry";
 import type { Eye, Pos } from "@lib/eyes";
+import type { StatusView } from "@lib/motion-status";
 import type { PipeBroker } from "@orchestrator/pipe-session";
 import type { RawPipeRegistry } from "@orchestrator/raw-pipe";
 import type { CompressPipeSeam } from "@orchestrator/compress-pipe";
@@ -112,10 +113,10 @@ const RANGE_MARGIN = 0.98;
 const HALTED = "The mirror output is switched off.";
 
 /** Why a self-calibration cannot start, from what the app publishes; null = it can. */
-function startBlock(t: { ready: boolean; mirrorHalted: boolean; mirror: unknown; field: unknown; selfCalibration: { phase: string } }) {
+function startBlock(t: { ready: boolean; motion_status: StatusView | null; mirror: unknown; field: unknown; selfCalibration: { phase: string } }) {
   if (!t.ready || !t.mirror) return { code: "not_ready", message: "The app is not ready." };
   if (!t.field) return { code: "not_ready", message: "The wide camera has no intrinsic calibration." };
-  if (t.mirrorHalted) return { code: "halted", message: HALTED };
+  if (t.motion_status?.kind === "halted") return { code: "halted", message: HALTED };
   if (t.selfCalibration.phase !== "idle") return { code: "busy", message: "A self-calibration is running." };
   return null;
 }
@@ -146,6 +147,7 @@ export default function calibrateDriftSession(
     let motion: MotionLease | null = null;
     let session: MotionSession | null = null;
     let saved: EyeDrifts = { L: null, R: null };
+    const motionStatus = createLeaseStatus("calibrate-drift", (motion_status) => s.telemetry({ motion_status }));
     const media = captureAndRecord("calibrate-drift", s, { broker, rawPipes, compress },
       "calibrate-drift: raw stacks, no per-shot mirror pose (no wrap)");
 
@@ -248,7 +250,7 @@ export default function calibrateDriftSession(
 
     const selfCalibration = createSelfCalibration({
       blocked: () => startBlock({
-        ready: !!trackers && !!seams, mirrorHalted: !motionNode().actuationPermitted, mirror: mirrorPos(), field: triple?.undistort,
+        ready: !!trackers && !!seams, motion_status: motionStatus.current(), mirror: mirrorPos(), field: triple?.undistort,
         selfCalibration: { phase: "idle" },
       }),
       publish: (state) => s.telemetry({ selfCalibration: state }),
@@ -311,6 +313,7 @@ export default function calibrateDriftSession(
           return { L: pose!.left, R: pose!.right };
         },
         match: matcher.match,
+        matchMs: matcher.matchMs,
         ended,
         close() {
           try {
@@ -368,6 +371,7 @@ export default function calibrateDriftSession(
       // from the live pose for every newly bound controller.
       session = useMotionLease(scope, {
         owner: "calibrate-drift", triple: t, aim: startDriftServo, adjust: rawSteering,
+        halted: motionStatus.halted,
       });
       motion = session.lease;
       scope.defer(() => {
@@ -384,10 +388,10 @@ export default function calibrateDriftSession(
 
       // Publish the mirror pose and the live derived drift at a modest rate.
       const timer = setInterval(() => {
+        session?.steerable(); // the servo steers on its own: a halt ends here, restarting it
         const c = mirrorPos();
         s.telemetry({
           mirror: c,
-          mirrorHalted: !motionNode().actuationPermitted,
           derived: {
             L: gateOnLock(deriveDrift("L", c?.left ?? null), trackers?.L),
             R: gateOnLock(deriveDrift("R", c?.right ?? null), trackers?.R),
@@ -409,7 +413,8 @@ export default function calibrateDriftSession(
       activate: (scope) => activateSession(scope),
       idle() {
         selfCalibration.reset();
-        s.resetTelemetry(["ready", "detection", "center_angle", "derived", "mirror", "mirrorHalted", "field", "selfCalibration"]);
+        s.resetTelemetry(["ready", "detection", "center_angle", "derived", "mirror", "field", "selfCalibration"]);
+        motionStatus.set(null);
       },
       commands: {
         async setTargetId({ role, id }) {

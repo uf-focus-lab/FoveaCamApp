@@ -50,7 +50,7 @@ async function apply() {
 
 const blocked = computed(() => measureBlock(telemetry.value));
 const applyBlocked = computed(() => applyBlock(measured.value));
-const status = computed(() => stripStatus(measured.value, refused.value, telemetry.value.mirrorHalted));
+const status = computed(() => stripStatus(measured.value, refused.value, telemetry.value.motion_status));
 const disagree = computed(() => measured.value.applyFault?.code === "matches_disagree");
 const rows = computed(() => [
   ...parameterRows(measured.value, telemetry.value.saved, disagree.value).map(row => ({ ...row, key: row.name as string, old: null, unit: "mrad" })),

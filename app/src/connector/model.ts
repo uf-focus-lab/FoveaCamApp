@@ -7,12 +7,12 @@
 // What the titlebar item, its popup and the log window show, as plain functions.
 // spec: docs/spec/application/shared-ui.md#connector
 
-import { DEFAULT_CONNECTOR_CONFIG, type CommandSummary, type ConnectorState, type Operation } from "@lib/connector/types";
+import { DEFAULT_CONNECTOR_CONFIG, type CommandSummary, type ConnectorDial, type ConnectorState, type Operation } from "@lib/connector/types";
 import { LOG_CAPACITY } from "@lib/connector/log";
 import type { Status } from "@src/ui/status";
 
 export const NO_CONNECTOR: ConnectorState = {
-  config: DEFAULT_CONNECTOR_CONFIG, activity: "disabled", lastTrafficAt: null, urls: [], error: null, peers: [], apps: [],
+  config: DEFAULT_CONNECTOR_CONFIG, activity: "disabled", lastTrafficAt: null, urls: [], error: null, peers: [], dials: [], apps: [],
 };
 
 export interface PlugGlyph {
@@ -96,8 +96,14 @@ export function operationStatus({ status, error }: Pick<Operation, "status" | "e
   return status === "done" ? "ok" : NO_FAULT[error?.code ?? ""] ?? "fault";
 }
 
-/** Agent operations are logged but main cannot cancel them. */
-export const stoppable = ({ status, command }: Pick<Operation, "status" | "command">) => isRunning({ status }) && !command.startsWith("agent:");
+/** A dial that tries again is degraded; one that gave its name away has stopped. */
+export function dialStatus({ state, fault }: ConnectorDial): Status {
+  if (state === "error") return fault?.code === "replaced" ? "fault" : "warning";
+  return state === "connecting" ? "pending" : state === "connected" ? "ok" : "idle";
+}
+
+/** Agent operations and dials are logged but are no commands, so main cannot cancel them. */
+export const stoppable = ({ status, command }: Pick<Operation, "status" | "command">) => isRunning({ status }) && !/^(agent|connector):/.test(command);
 
 export function formatDuration(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)} ms`;

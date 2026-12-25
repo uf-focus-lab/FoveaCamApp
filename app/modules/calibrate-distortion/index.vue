@@ -26,6 +26,7 @@ import Capture from "@src/capture";
 import StreamView from "@src/components/StreamView.vue";
 import "@src/ui/controls.css";
 import { refusalTitle } from "@src/components/controller-status";
+import MotionStatusTag from "@src/components/MotionStatusTag.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import ConfigEntry from "@src/components/ConfigEntry.vue";
 import MarkerTargetInputs from "@src/components/MarkerTargetInputs.vue";
@@ -83,11 +84,12 @@ function toMat(H: number[]) {
       <StreamView
         class="stream"
         :class="{ 'ui-refused': telemetry.refused.L }"
-        :title="[ROLE.L, formatPos(telemetry.mirror?.left)].join(' | ')"
+        :title="telemetry.motion_status ? ROLE.L : [ROLE.L, formatPos(telemetry.mirror?.left)].join(' | ')"
         :payload="frameL"
         :theme="THEME.L"
       >
         <template #title>
+          <MotionStatusTag :status="telemetry.motion_status" />
           <StateGlyph v-if="telemetry.refused.L" state="warning" :title="refusalTitle(telemetry.refused.L)" />
         </template>
         <circle
@@ -137,11 +139,12 @@ function toMat(H: number[]) {
       <StreamView
         class="stream"
         :class="{ 'ui-refused': telemetry.refused.R }"
-        :title="[ROLE.R, formatPos(telemetry.mirror?.right)].join(' | ')"
+        :title="telemetry.motion_status ? ROLE.R : [ROLE.R, formatPos(telemetry.mirror?.right)].join(' | ')"
         :payload="frameR"
         :theme="THEME.R"
       >
         <template #title>
+          <MotionStatusTag :status="telemetry.motion_status" />
           <StateGlyph v-if="telemetry.refused.R" state="warning" :title="refusalTitle(telemetry.refused.R)" />
         </template>
         <circle

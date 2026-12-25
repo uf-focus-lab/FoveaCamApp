@@ -12,6 +12,7 @@
 import { cmd, defineContract } from "@lib/orchestrator/protocol";
 import type { Point2d } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
+import type { StatusView } from "@lib/motion-status";
 import { captureCommands, captureTelemetry, recordingCommands, recordingTelemetry } from "@lib/orchestrator/contracts";
 import type { EyeRefusals } from "@lib/mirror-refusal";
 
@@ -33,6 +34,8 @@ export const calibrateDistortion = defineContract({
   telemetry: {
     /** Refused mirror target per eye, until the next accepted follow. */
     refused: { L: null, R: null } as EyeRefusals,
+    /** `halted` while the mirror output is off. */
+    motion_status: null as StatusView | null,
     ready: false as boolean,
     detection: { L: null, C: null, R: null } as Record<"L" | "C" | "R", DetectionView>,
     projection: { L: null, R: null } as Record<"L" | "R", ProjectionView>,

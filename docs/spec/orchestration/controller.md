@@ -554,6 +554,13 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
   dropped, and the new slots begin after the rest. Until one of its triggers
   went to the controller, a slot a repeating request is too late for is passed
   over without a record: the first exposure is the first slot it can take.
+  Its triggers are queued as far ahead as the motion they fire on (100 ms at
+  least), before a replan starts, and a lead raised for a slow plan is not
+  theirs: a planner stall that motion outlasts drops no slot (rig: replans of
+  a wide MirrorLink edit held the planner about 100 ms and emptied a 100 ms
+  trigger queue over 150 ms of motion). Between queued inputs that take long
+  the planner reads the controller's replies first, then tops up segments and
+  triggers alike, so a burst of edits drops no slot either.
 - Per eye, `segments` is the commanded path and `atRise` / `atFall` the
   command at the strobe edges, a staircase of 50 µs ticks: on a moving path it
   reads up to a tick's travel apart from visit to visit while `mirror` at the
@@ -742,7 +749,8 @@ While the mirror output is off a session sends no target and shows `halted`; the
 first steering step after the output returns sends every target again. `follow`
 and `steerable()` apply the rule, `halted(on)` reports it, and a session's
 `LeaseStatus` keeps `halted` over every other status until the halt ends. Trigger
-sync stays in free-run until then, so the fovea views keep streaming.
+sync stays in free-run until then, so the fovea views keep streaming. Drift's
+servo restarts from the live pose; Extrinsic, on its own lease, only shows it.
 
 ## PID node {#pid-node}
 

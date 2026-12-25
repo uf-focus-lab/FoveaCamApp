@@ -621,7 +621,7 @@ describe("state and log", () => {
   it("is disabled, idle, active while an accessory is connected, and for 10 s after an HTTP request", async () => {
     const { server, hub, port } = await launch();
     expect(hub.state().activity).toBe("disabled");
-    hub.setListener({ enabled: true, scope: "local", port }, server.binding, null);
+    hub.setListener({ enabled: true, scope: "local", port, dial: [] }, server.binding, null);
     expect(hub.state()).toMatchObject({ activity: "idle", urls: [`ws://127.0.0.1:${port}/connect`], lastTrafficAt: null });
     const { ws } = await accessory(port, "strip", [show, { name: "clear", unavailable: null }]);
     await listed(hub, "strip", 2);

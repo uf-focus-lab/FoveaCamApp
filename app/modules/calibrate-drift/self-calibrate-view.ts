@@ -5,6 +5,7 @@
 
 import { DRIFT_PARAMETERS, MAGNIFICATION_SIGMA, MAX_CHANGE, MAX_MAGNIFICATION_CHANGE, parametersOf, type DriftParameter } from "@lib/drift-solve";
 import { EYES, type Eye } from "@lib/eyes";
+import type { StatusView } from "@lib/motion-status";
 import type { EyeDrifts } from "@lib/pointing-drift";
 import { STOPPED } from "@modules/calibrate-extrinsic/sequence-view";
 import type { Status } from "@src/ui/status";
@@ -58,7 +59,7 @@ export function parameterRows({ estimate, applies }: Pick<SelfCalibration, "esti
       value: signed(e.value * 1e3, 2),
       sigma: `±${e.sigma < 0.01 ? (e.sigma * 1e3).toFixed(2) : ">9.99"}`,
       status: e.verdict === "inconsistent" ? "warning" : kept ? "idle" : e.verdict === "weak" || disagree ? "warning" : jump ? "fault" : "ok",
-      statusTitle: (e.verdict === "inconsistent" ? "Inconsistent, differs between poses by more than its sigma" : e.verdict === "weak" ? "Weak"
+      statusTitle: (e.verdict === "inconsistent" ? "Inconsistent, the poses disagree by more than the noise" : e.verdict === "weak" ? "Weak"
         : disagree ? "The matches disagree" : jump ? `Changes by ${mrad(change)}, too much to save` : "Pinned") + (kept ? " · the saved value stays" : ""),
       kept,
     };
@@ -113,22 +114,22 @@ export function applyBlock({ phase, estimate, applyFault, applied }: SelfCalibra
 }
 
 /** Why Measure does nothing now; null = it works. */
-export function measureBlock({ ready, mirror, field, mirrorHalted }: { ready: boolean; mirror: unknown; field: number | null; mirrorHalted: boolean }): string | null {
+export function measureBlock({ ready, mirror, field, motion_status }: { ready: boolean; mirror: unknown; field: number | null; motion_status: StatusView | null }): string | null {
   if (!ready || !mirror) return "Not ready";
   if (!field) return "The wide camera has no intrinsic calibration";
-  return mirrorHalted ? "The mirror output is off" : null;
+  return motion_status?.title ?? null;
 }
 
 type Fault = { code: string; message: string };
 
 /** The strip's one state: what runs, what stopped it, or how good the result is. */
-export function stripStatus(state: SelfCalibration, refused: Fault | null, halted = false): { state: Status; title: string; code: string } {
+export function stripStatus(state: SelfCalibration, refused: Fault | null, motion: StatusView | null = null): { state: Status; title: string; code: string } {
   const { phase, grid, estimate, lastFault, applyFault, applied } = state;
   if (phase !== "idle") return { state: "pending", title: "Measuring", code: lastFault?.code ?? "" };
   const ended = refused ?? (lastFault && (!grid || grid.points.some(p => p.state === "pending")) ? lastFault : null);
   if (ended) return { state: STOPPED.includes(ended.code) ? "idle" : "fault", title: ended.message, code: ended.code };
   if (applyFault) return { state: "fault", title: applyFault.message, code: applyFault.code };
-  if (!estimate) return halted ? { state: "warning", title: "The mirror output is off", code: "halted" } : { state: "idle", title: "Not measured", code: "" };
+  if (!estimate) return motion ? { state: motion.state, title: motion.title, code: motion.text } : { state: "idle", title: "Not measured", code: "" };
   const skipped = grid?.points.filter(p => p.state === "skipped").length ?? 0;
   if (skipped) return { state: "warning", title: `${skipped} poses skipped`, code: lastFault?.code ?? "" };
   const unsure = DRIFT_PARAMETERS.filter(name => estimate[name].verdict === "inconsistent").map(name => NAMES[name][0]);

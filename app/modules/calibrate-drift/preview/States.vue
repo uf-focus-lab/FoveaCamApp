@@ -9,7 +9,7 @@ import { SAVED, STATES } from "./states";
 
 const width = ref(440);
 const sessionOf = (selfCalibration: object) => ({
-  telemetry: { ready: true, mirror: {}, field: 0.24, mirrorHalted: false, saved: SAVED, selfCalibration },
+  telemetry: { ready: true, mirror: {}, field: 0.24, motion_status: null, saved: SAVED, selfCalibration },
   call: async () => {},
 }) as unknown as Session<CalibrateDriftContract>;
 </script>

@@ -20,13 +20,15 @@ the same reason double-registration replaces-and-warns instead of throwing.
 
 `WorkloadSnapshot` (plain data, `stats.ts`): `{ name, window{startedAt,
 snapshotAt, uptimeMs}, utilization, busyMs, inputs/outputs:
-Record<string, CounterRate & {maxIntervalMs}>, drops{total, ratePerSec,
+Record<string, CounterRate & {maxIntervalMs, serviceMs?{count, mean, max}}>, drops{total, ratePerSec,
 byReason} }`.
 
 - **Interval vs cumulative:** the meter's own rates are cumulative since
   registration; the profiler diffs successive snapshots (same `startedAt`,
   advancing `snapshotAt`) for "last tick" numbers, falling back to cumulative
   when not diffable (`workload-view.ts`, pure + unit-tested).
+- **Service time:** `serviceMs` is the time spent on each event since the workload started. Vision
+  workers fill it for `result` with the kernel time of the calls that answered; idle calls do not count.
 - **Max-interval ring:** per stream, 10 × 1 s bins track the worst
   inter-arrival gap over the trailing 10 s; an in-progress stall reports live
   as `now − lastEvent`. A stream whose worst gap exceeds 2× its nominal

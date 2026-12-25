@@ -10,7 +10,9 @@ import { ConnectorError, connectorError } from "@lib/connector/types";
 import type { CommandContext } from "@orchestrator/runtime";
 import { appliedParameters, driftFault, driftFrom, MAGNIFICATION_SIGMA, magnificationFrom, solveDrift, type DriftSolution, type MatchSample } from "@lib/drift-solve";
 import { EYES, type Eye } from "@lib/eyes";
-import type { EyeDrifts, PointingDrift } from "@lib/pointing-drift";
+import type { SampleStats } from "@lib/orchestrator/stats";
+import type { EyeDrifts } from "@lib/pointing-drift";
+import { pointingErrorMap } from "@lib/pointing-error-map";
 import type { TileMatchAnswer, TileMatchRequest } from "@lib/tile-match";
 import type { SequencePoint } from "@modules/calibrate-extrinsic/contract";
 import { NO_SELF_CALIBRATION, type MagnificationEstimate, type SelfCalibration, type SelfCalibrationResult } from "./contract";
@@ -27,6 +29,10 @@ const SKIP = 2;
 const CENTRED = 4e-3;
 /** Three-camera features a pose needs to count. */
 const MIN_PAIRS = 3;
+/** Poses after which a fovea's still light is told from the scene. */
+const STILL_AFTER = 8;
+/** A pose lost to one of these may be found once the still light is known. */
+const RETRIED = ["no_match", "few_features"];
 
 export type MatchAsk = Pick<TileMatchRequest, "homography" | "look">;
 
@@ -42,7 +48,9 @@ export interface SelfCalibrationRig {
   reaches(eye: Eye, raw: Point2d): boolean;
   /** Moves both eyes and resolves once both rest there, with the raw angles they stand at. */
   move(raw: Record<Eye, Point2d>, signal: AbortSignal): Promise<Record<Eye, Point2d>>;
-  match(asks: Record<Eye, MatchAsk>, options: Pick<TileMatchRequest, "tiles" | "frames" | "skip">, signal: AbortSignal): Promise<Record<Eye, TileMatchAnswer[]>>;
+  match(asks: Record<Eye, MatchAsk>, options: Pick<TileMatchRequest, "tiles" | "frames" | "skip" | "still">, signal: AbortSignal): Promise<Record<Eye, TileMatchAnswer[]>>;
+  /** The match workers' own time per answered frame so far, ms. */
+  matchMs(): Record<Eye, SampleStats | null>;
   /** Why no pose can be reached any more, or null: it ends the run instead of one pose. */
   ended(): ConnectorError | null;
   close(): void;
@@ -93,13 +101,15 @@ export function createSelfCalibration(deps: SelfCalibrateDeps) {
   }
 
   /** Look, and look again from where the scene really is, until both eyes share a view. */
-  async function visit(rig: SelfCalibrationRig, pose: number, gaze: Point2d, inverseDepth: number, signal: AbortSignal) {
+  async function visit(rig: SelfCalibrationRig, pose: number, gaze: Point2d, inverseDepth: number, still: boolean, found: Record<Eye, Set<number>>, signal: AbortSignal) {
     const { view, baselineMm, saved } = rig;
     const go = async (inverse: number) => {
-      const raw = aimAt(gaze, inverse, baselineMm, saved);
-      const past = EYES.filter(eye => !rig.reaches(eye, raw[eye]));
-      if (past.length) throw new ConnectorError("out_of_range", `The ${past.join(" and ")} mirror does not reach this direction.`);
-      return rig.move(raw, signal);
+      // The range fits parallel eyes; converging on a near scene, the outer one may need the gaze pulled in.
+      const at = clipRange(gaze, g => {
+        const raw = aimAt(g, inverse, baselineMm, saved);
+        return EYES.every(eye => rig.reaches(eye, raw[eye]));
+      });
+      return rig.move(aimAt(at, inverse, baselineMm, saved), signal);
     };
     const ask = (raw: Record<Eye, Point2d>, inverse: number | null) => {
       const of = (eye: Eye): MatchAsk =>
@@ -108,18 +118,19 @@ export function createSelfCalibration(deps: SelfCalibrateDeps) {
     };
     const missing = (answers: Record<Eye, TileMatchAnswer[]>) => {
       const lost = EYES.filter(eye => !answers[eye].some(located));
+      for (const eye of EYES) found[eye][lost.includes(eye) ? "delete" : "add"](pose);
       return lost.length ? new ConnectorError("no_match", `The ${lost.join(" and ")} fovea was not found in the wide view.`) : null;
     };
 
     let raw = await go(inverseDepth);
-    const coarse = await rig.match(ask(raw, null), { tiles: false, frames: 1, skip: SKIP }, signal);
+    const coarse = await rig.match(ask(raw, null), { tiles: false, frames: 1, skip: SKIP, still }, signal);
     const fault = missing(coarse);
     if (fault) throw fault;
     const at = { L: coarse.L.find(located)!.frame!.at, R: coarse.R.find(located)!.frame!.at };
     const inverse = inverseDepthOf(at, raw, baselineMm, saved, view);
     if (EYES.some(eye => Math.abs(view.toDirection(at[eye]).x - Math.tan(gaze.x)) > CENTRED)) raw = await go(inverse);
 
-    const fine = await rig.match(ask(raw, inverse), { tiles: true, frames: FRAMES, skip: SKIP }, signal);
+    const fine = await rig.match(ask(raw, inverse), { tiles: true, frames: FRAMES, skip: SKIP, still }, signal);
     const lost = missing(fine);
     if (lost) throw lost;
     const answers = { L: fine.L.filter(located), R: fine.R.filter(located) };
@@ -146,12 +157,14 @@ export function createSelfCalibration(deps: SelfCalibrateDeps) {
       solution = null;
       report({ ...NO_SELF_CALIBRATION, phase: "running", knownRange });
       let rig: SelfCalibrationRig | null = null;
-      let skipped = 0, sampled = 0;
+      const skipped = new Set<number>(), visited = new Set<number>();
+      const found: Record<Eye, Set<number>> = { L: new Set(), R: new Set() };
+      let sampled = 0;
       try {
-        rig = await deps.open();
-        const { view, baselineMm, saved, reaches } = rig;
+        const held = rig = await deps.open();
+        const { view, baselineMm, saved, reaches } = held;
         assumed = view.zoom;
-        stored = rig.magnification;
+        stored = held.magnification;
         const clipped = clipRange(range, gaze => {
           const raw = aimAt(gaze, 0, baselineMm, saved);
           return EYES.every(eye => reaches(eye, raw[eye]));
@@ -162,37 +175,47 @@ export function createSelfCalibration(deps: SelfCalibrateDeps) {
 
         const samples: MatchSample[] = [];
         let inverseDepth = knownRange ? 1 / (knownRange * 1000) : 0;
-        for (const [i, { gaze, point }] of looks.entries()) {
+        const take = async (i: number, still: boolean) => {
+          const { gaze, point } = looks[i]!;
           signal.throwIfAborted();
+          report({ index: i + 1 });
+          visited.add(i);
           let fault: { code: string; message: string } | undefined;
           try {
-            const seen = await visit(rig, i, gaze, inverseDepth, signal);
+            const seen = await visit(held, i, gaze, inverseDepth, still, found, signal);
             samples.push(...seen.samples);
             inverseDepth = seen.inverse;
             sampled++;
-            solution = solveDrift(samples, { baselineMm, noise: TILE_NOISE, rangeSigma: knownRange ? rangeSigma(knownRange * 1000) : 0 });
+            skipped.delete(i);
+            solution = solveDrift(samples, { baselineMm, noise: TILE_NOISE, field: clipped, rangeSigma: knownRange ? rangeSigma(knownRange * 1000) : 0 });
           } catch (error) {
-            const end = signal.aborted ? connectorError(signal.reason) : rig.ended();
+            const end = signal.aborted ? connectorError(signal.reason) : held.ended();
             if (end) throw end;
             const { code, message } = connectorError(error);
             fault = { code, message };
-            skipped++;
+            skipped.add(i);
           }
-          if (point !== null) grid[point] = { ...grid[point]!, state: fault ? "skipped" : "sampled", ...(fault && { fault }) };
+          if (point !== null) grid[point] = { ...points[point]!, state: fault ? "skipped" : "sampled", ...(fault && { fault }) };
           report({
-            index: Math.min(i + 2, looks.length),
             grid: { cols, rows, points: [...grid] },
             samples: samples.length, poses: sampled,
+            visited: visited.size, found: { L: found.L.size, R: found.R.size }, coverage: solution?.coverage ?? null,
             estimate: solution?.parameters ?? null,
             applies: solution ? appliedParameters(solution) : [],
             magnification: magnification(),
             inlierRatio: solution?.inlierRatio ?? null,
             residuals: solution ? arrowsOf(solution.residuals, view) : [],
+            errorMap: solution && pointingErrorMap(solution.pointing, clipped),
+            matchMs: held.matchMs(),
             applyFault: driftFault(solution, saved),
             ...(fault && { lastFault: fault }),
           });
-        }
-        return { sampled, skipped, estimate: state.estimate, fault: state.applyFault };
+          return fault?.code;
+        };
+        const again: number[] = [];
+        for (const i of looks.keys()) if (RETRIED.includes(await take(i, i >= STILL_AFTER) ?? "")) again.push(i);
+        if (looks.length > STILL_AFTER) for (const i of again) await take(i, true);
+        return { sampled, skipped: skipped.size, estimate: state.estimate, fault: state.applyFault };
       } catch (error) {
         const { code, message } = connectorError(error);
         report({ lastFault: { code, message } });
@@ -223,7 +246,7 @@ export function createSelfCalibration(deps: SelfCalibrateDeps) {
     run,
     stop,
     /** The drift to store in place of `saved`; throws the named fault that forbids it. */
-    result(saved: EyeDrifts): Record<Eye, PointingDrift> {
+    result(saved: EyeDrifts): EyeDrifts {
       if (running) throw new ConnectorError("busy", "A self-calibration is running.");
       const fault = driftFault(solution, saved);
       if (fault) {

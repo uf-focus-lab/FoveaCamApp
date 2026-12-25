@@ -17,6 +17,8 @@ template-match kernel below answers one needle at whole pixels; this one answers
   dropped, `frames` are answered, then it idles. An answer whose request was replaced is dropped.
 - The fovea goes through the request's homography. Both images are matched as log brightness minus
   a local mean, so exposure, gain and a brightness slope across the frame cancel.
+- The kernel keeps the least value each fovea pixel had in any answered frame. With `still` it is
+  subtracted first: over many mirror poses only light that skips the mirror is left in it.
 - The whole frame is searched inside `look` (wide pixels its center may lie at): `frame.at`, its
   NCC `score`, and `second`, the best other peak (local maximum) outside its lobe; the slope of a
   broad peak does not count.

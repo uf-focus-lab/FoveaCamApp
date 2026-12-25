@@ -160,20 +160,58 @@ scene only bounds it. An app's auto vergence cannot reveal it either: it closes 
 `solveDrift` is a robust weighted least squares over the six parameters and one error of the assumed
 magnification per eye: the extrinsic record's magnification comes from [marker sizes](#magnification)
 and is 1 to 2 % above that of a scene; unsolved it would reject right matches at the frame's edge.
-Each pose carries its own
-unknown mirror error (`noise.pose`, 0.3 mrad per axis), so many features at one pose never count as
-many poses. Weights start from an L1 fit, anneal to a redescending loss and end as a hard gate at
+Each pose carries its own unknown pointing error (`noise.pose`, 0.3 mrad per axis), so many features
+at one pose never count as many poses. That is the steering fit's error, which differs from pose to
+pose; the mirrors themselves return to a pose within 0.01 mrad (one sigma, `scripts/drift-rig.py`).
+Weights start from an L1 fit, anneal to a redescending loss and end as a hard gate at
 four sigma. `scripts/drift-selfcal.py` is the numpy reference; `golden FILE` writes the vectors the
 tests hold the port to (values within 1e-10 rad).
 `kernel DIR ...` runs the app's matcher, sample builder and solver (`scripts/drift-kernel.mjs`) on
 recorded three-camera captures and prints them beside the numpy ones.
 
-- A parameter is `pinned` when its sigma is at most 0.2 mrad (roll 1 mrad), else `weak`.
-- A weak `vergence` is never applied: the saved difference between the eyes stays.
-- `driftFault` names why an estimate may not be applied, first match first:
-  - `drift_unobservable`: fewer than 6 poses or 20 features, or an applied parameter is weak.
+**Sigma.** A parameter's sigma is the larger of its noise sigma and its spread across subsets of the data.
+
+- The noise sigma comes from the covariance, widened where the poses' own errors scatter more than
+  `noise.pose` lets them (by the root of their square sum over its expected value, never below 1).
+- The spread is the jackknife over poses. For a roll it is at least half the difference between the
+  turn of the field the mirror sweeps and the turn of the images: a rigid turn makes them equal.
+
+| Verdict | When | More poses help |
+| --- | --- | --- |
+| `pinned` | sigma at most 0.2 mrad, roll 1 mrad | |
+| `weak` | the noise sigma alone is above that | yes |
+| `inconsistent` | the noise would pin it, but the subsets disagree by more than that | no: a fit or a match is wrong |
+
+An error of the steering fit that varies smoothly over the field is no noise, and its mean over the
+poses is drift by definition. With 0.4 mrad of it the true roll lies within two sigma in 19 of 20
+simulated runs, the field's mean tilt only in 7 to 9 of 10: a run at other poses may differ by more
+than its sigma says.
+
+**Apply.** Apply writes only parameters that are pinned; weak and inconsistent parameters keep their
+saved values. `applies` lists them. A roll that was never saved stays absent, and an eye nothing is
+written to keeps its record as it is.
+
+- `driftFault` names why nothing of an estimate may be applied, first match first:
+  - `drift_unobservable`: its `requirement` is `poses` (fewer than 6), `features` (fewer than 20),
+    `coverage` (the outline of an eye's poses encloses less than a quarter of the grid; poses on one
+    line enclose nothing) or `parameters` (none is pinned).
   - `matches_disagree`: fewer than half of the features agree with one drift.
-  - `drift_jump`: a parameter would change by more than 10 mrad (roll 20 mrad).
+  - `drift_jump`: a pinned parameter would change by more than 10 mrad (roll 20 mrad).
+
+### Pointing-error map {#pointing-error-map}
+
+Source: `app/lib/pointing-error-map.ts`
+
+Each pose keeps an error of its own once the drift is out. It repeats from run to run, so it belongs to
+the steering fit. `pointingErrorMap` fits it per eye with a quadratic in both mirror angles (six
+coefficients per axis, pulled weakly to 0) and publishes it as `errorMap`. It is shown, never applied or stored.
+
+- `measured` is the rms of the errors at the poses, `rms` and `peak` those of the fitted field there.
+- `left` is what the field leaves at the poses it was fitted to; `heldOut` what it leaves at each pose
+  when fitted to the others. Only a `heldOut` well below `measured` says that a correction would help.
+- `x`, `y`: the field on 7 × 7 points over ± `field`, rad, x right, y down, row by row from the top
+  left; null outside the outline of the poses. Pan errors are the mean of both eyes, the only part
+  that can be seen, and both eyes carry it.
 
 ### Self-calibration {#self-calibration}
 
@@ -186,6 +224,7 @@ range. The lease is the marker flow's, without drift; the marker servo stops for
 starts again after it. At each direction:
 
 1. Both eyes aim at one point on that wide ray, at the depth of the last pose (infinity at first).
+   Where converging would take an eye past its range, the point moves in toward the axis.
 2. Both modelled mirrors must stay within 0.1 mrad of the target for 120 ms.
 3. The whole fovea frame is found in the wide view, from infinity to 1 m along the ray and
    ±15 mrad across. A score below 0.5, or a second place within 0.05, is `no_match`.
@@ -195,7 +234,11 @@ starts again after it. At each direction:
 6. The drift is solved again from all poses so far, and published.
 
 Two frames are skipped before each match: they may have been exposed before the mirrors came to
-rest. A pose that fails is skipped with its fault on the map. A switched-off output (`halted`), a
+rest. From the ninth pose on the matcher takes out of each fovea the light that stayed the same
+at every pose (`still`): a bright lamp in the room reaches the sensor past the mirror and lies over the
+image wherever the eye looks. Poses lost to `no_match` or `few_features` get a second look at the end.
+
+A pose that fails is skipped with its fault on the map. A switched-off output (`halted`), a
 lost controller or Stop end the run; what was measured stays. Nothing is written until `applyDrift`.
 
 A `knownRange` (metres, 1 to 1000) is the distance of a target at the center of the wide view. Eight
@@ -203,6 +246,11 @@ more looks around it follow the grid, 8 × 6 mrad apart, and features within 5 m
 carry that range, each with 10 mm of relief. The error of the measured range itself, 10 mm or
 0.2 %, whichever is larger, is one error for all of them (`rangeSigma`) and adds `B · σZ / Z²` to
 the sigma of `vergence`: 0.5 mrad at 2 m, 0.13 mrad at 4 m. The offset is pinned from about 3.5 m on.
+
+Telemetry says how much of the scene was usable: `visited` poses, `found` per eye (the eye alone was
+placed in the wide view), `poses` that count, and `coverage` per eye. `matchMs` is each match worker's
+kernel time per answered frame (count, mean, max over the run), from its
+[own meter](../orchestration/metering.md).
 
 The session composes undistorted wide → slice → scale and raw fovea → scale into one tile-match
 worker per eye, for the time of the run, and reads one batched answer per frame.
@@ -221,7 +269,7 @@ belongs to the warped image. The wide view shows a black marker about one pixel 
 axis, which makes the ratio 2 % too large for a 55 px marker.
 
 The self-calibration measures it from scene matches instead. Apply hands it to the controller's
-Steering record where its sigma is at most 0.2 % and it differs from the assumed one by at most 5 %;
+Steering record where its [sigma](#drift-solver) is at most 0.2 % and it differs from the assumed one by at most 5 %;
 otherwise the stored one stays. Later saves of the session carry it on. It is not kept in the triple
 config: without a valid controller record the extrinsic fit's value is used, and a new extrinsic
 calibration replaces it. A `zoom_override` still comes first.
@@ -232,9 +280,8 @@ Sources: `SelfCalibrateStrip.vue`, `ResidualArrows.vue`, `self-calibrate-view.ts
 
 - The map is the extrinsic sequence's: pending, current, sampled and skipped poses.
 - One bar per parameter spans the largest change that may be saved. A dashed tick is the saved
-  value, a solid one the estimate, the band one sigma. Check = pinned, amber warning = weak or
-  inconsistent (poses disagree by more than its sigma), ring = left as saved, red = changes by more
-  than may be saved. The solver reports no `inconsistent` yet.
+  value, a solid one the estimate, the band one sigma. Check = pinned, amber warning = inconsistent,
+  ring = weak and left as saved, red = changes by more than may be saved.
   No parameter shows a check while the matches disagree.
 - Below them, each eye's magnification: stored → measured, on a bar of ±5 %. Check = Apply stores it,
   ring = weak, amber warning = differs by more than 5 %.
@@ -294,6 +341,8 @@ reaches a bound controller.
 - `telemetry.mirror` is that raw own angle per eye, `telemetry.field` half the wide camera's
   angular field (the largest own angle of its frame corners), the pads' extent.
 - Pad drags pin the servo output in own angles; the renderer shows degrees.
+- `telemetry.motion_status` reads `halted` while the mirror output is off, in Drift and in
+  Distortion ([shared rule](../orchestration/controller.md#motion-session)); both fovea views show it.
 
 With the mirrors on the markers, Update re-derives the stored drift.
 
@@ -322,6 +371,66 @@ The wide-frame angle a fovea pixel looks at with the eye held at own angle `from
 and the fovea frame center go through the fovea-to-wide homography at `from`; their difference,
 divided by the wide focal length times the fovea↔wide zoom, is added to `tan(from)` per axis.
 calibrate-drift's servo error uses it; calibrate-dynamics' LED alignment applies the same math.
+
+## Calibration target on TeleCanvas {#target-display}
+
+Sources: `app/lib/target-pattern.ts` (geometry), `app/lib/target-display.ts` (for one viewer, and the rules),
+`app/electron/telecanvas-display.ts` (commands)
+
+The [calibration target](../../proposals/unified-calibration.md) is an SVG in millimetres, shown on the
+primary viewer of the [TeleCanvas peer](../orchestration/orchestrator-runtime.md#telecanvas-peer). Main offers
+it as provider `target` while that peer is connected:
+
+| Command | Does |
+| --- | --- |
+| `target.show { distanceMm?, revision?, level? }` | Draws the target and completes with `ShownTarget`; without a revision, the next of 0-15 |
+| `target.describe` | `{ target, fault }`: what is shown, and why a capture of it would be void |
+| `target.clear` | Gives the display back to the app's canvas |
+
+The target holds the display until it is cleared, a `show` fails, the peer leaves or another app window opens.
+
+- **Pixels.** Dot pitch, dot diameter and marker modules are whole device pixels of the viewer, and every edge lies between two pixels.
+- **Panel.** Pixel alignment is claimed only of a full-screen page whose device pixels are the panel's own resolution as the operator set it; the browser cannot see a system that rescales the page, so use a display mode that draws the panel's own pixels.
+- **Scale.** A calibrated viewer gives the pitch (`scale: "display"`, its method recorded); otherwise the pattern is sized for a 27 inch panel and the rig's baseline gives the lengths (`scale: "baseline"`), and nobody is asked for a distance.
+- **Synchronisation.** A capture uses frames taken after `show` is done plus the panel delay, and is void if the display's revision changed or its page was covered before it finished.
+- **Revision.** The corner markers carry the target's revision, and a wide frame that shows another one, or no corner marker, is rejected.
+
+The app learns of a cover only by asking, so a capture calls `target.describe` before its first frame and after its last. A fault that any look finds, the settings' own once a second included, stays until the next `target.show`. A cover that comes and goes between two looks is missed.
+
+The panel delay, `PANEL_DELAY_MS`, is 100 ms: assumed, not measured. No session captures the target yet;
+`firstTargetFrameNs` and `wideFrameFault` are the two checks it needs besides `target.describe`.
+
+| Warning | The target is usable, but |
+| --- | --- |
+| `uncalibrated` | Its lengths come from the baseline |
+| `not_fullscreen` | The page is a window, so its pixels cannot be compared with the panel's |
+| `panel_unset` | Nobody has set the panel's own resolution |
+| `display_scaled` | The page's pixels are not the panel's: the browser or the system resamples it |
+
+| Fault | Meaning |
+| --- | --- |
+| `target_changed` | Something else was drawn, or the page left, hid, resized or was recalibrated |
+| `display_covered` | The page drew its own controls over the target |
+| `wrong_revision`, `no_corner_marker` | The wide frame shows another target, or does not tell which |
+| `panel_small`, `pixels_coarse` | The target does not fit, or its dots are under 6 px; nothing is drawn |
+| `no_viewer`, `not_presented` | No page is open, or none confirmed the drawing |
+
+A browser draws marker modules exactly; the edge of a dot is antialiased by its own rule, the only part that
+differs from the computed raster. `scripts/target-detect.py screen` measures the effect on screenshots of
+headless Chrome, 8 frames per case, in camera pixels:
+
+| Page | Camera | Distance | Raster rms | Browser rms |
+| --- | --- | --- | --- | --- |
+| 3840 × 2160, ratio 1 | wide | 1.5 m | 0.0086 | 0.0086 |
+| | wide | 3 m | 0.0120 | 0.0123 |
+| | fovea | 1.5 m | 0.0063 | 0.0063 |
+| | fovea | 3 m | 0.0056 | 0.0067 |
+| 5120 × 2880, ratio 2 | wide | 1.5 m | 0.0089 | 0.0089 |
+| | wide | 3 m | 0.0085 | 0.0085 |
+| | fovea | 1.5 m | 0.0058 | 0.0065 |
+| | fovea | 3 m | 0.0058 | 0.0058 |
+
+`node scripts/target-pattern.mjs viewer DIR 3840x2160 1` writes the pages to photograph and their layouts.
 
 ## Marker-projection geometry {#projection-geom}
 

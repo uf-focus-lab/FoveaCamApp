@@ -1,6 +1,7 @@
 // The self-calibration strip in every state of the preview page: what may be
 // pressed, what it says, and that no state changes its layout.
 
+import { statusView } from "@lib/motion-status";
 import { describe, expect, it } from "vitest";
 import { createSSRApp, h } from "vue";
 import { renderToString } from "vue/server-renderer";
@@ -10,7 +11,7 @@ import { SAVED, STATES } from "@modules/calibrate-drift/preview/states";
 import SelfCalibrateStrip from "@modules/calibrate-drift/SelfCalibrateStrip.vue";
 import { applyBlock, applyTitle, arrowPath, arrowScale, magnificationRows, measureBlock, parameterRows, stripStatus } from "@modules/calibrate-drift/self-calibrate-view";
 
-const APPLICABLE = ["Measured", "One zoom weak, one too far", "Measured with a known range", "Rolls inconsistent, not applied", "Poses skipped", "Stopped"];
+const APPLICABLE = ["Measured", "One zoom weak, one too far", "Measured with a known range", "Rolls inconsistent, not applied", "Poses skipped", "A roll not pinned", "Stopped"];
 
 describe("the self-calibration strip", () => {
   it("offers Apply only for a finished estimate nothing speaks against", () => {
@@ -25,13 +26,13 @@ describe("the self-calibration strip", () => {
     expect(of("Measured")).toBe("ok");
     expect(of("Poses skipped")).toBe("warning");
     expect(of("Rolls inconsistent, not applied")).toBe("warning");
-    for (const name of ["Matches disagree", "Too large a change", "A roll not pinned", "Mirrors switched off"]) expect(of(name), name).toBe("fault");
+    for (const name of ["Matches disagree", "Too large a change", "Mirrors switched off"]) expect(of(name), name).toBe("fault");
     expect(of("Stopped")).toBe("idle");
     expect(stripStatus(STATES.Measured!, { code: "busy", message: "x" })).toEqual({ state: "fault", title: "x", code: "busy" });
   });
 
   it("says at a glance that nothing can be measured while the mirrors are off", () => {
-    expect(stripStatus(NO_SELF_CALIBRATION, null, true)).toMatchObject({ state: "warning", code: "halted" });
+    expect(stripStatus(NO_SELF_CALIBRATION, null, statusView({ kind: "halted" }))).toMatchObject({ state: "fault", code: "halted" });
     expect(stripStatus(STATES.Measured!, null, true).state).toBe("ok");
   });
 
@@ -42,9 +43,9 @@ describe("the self-calibration strip", () => {
   });
 
   it("names what keeps Measure from running", () => {
-    const ready = { ready: true, mirror: {}, field: 0.2, mirrorHalted: false };
+    const ready = { ready: true, mirror: {}, field: 0.2, motion_status: null };
     expect(measureBlock(ready)).toBeNull();
-    for (const over of [{ ready: false }, { mirror: null }, { field: null }, { mirrorHalted: true }]) expect(measureBlock({ ...ready, ...over })).toBeTruthy();
+    for (const over of [{ ready: false }, { mirror: null }, { field: null }, { motion_status: statusView({ kind: "halted" }) }]) expect(measureBlock({ ...ready, ...over })).toBeTruthy();
   });
 
   it("reads each parameter in mrad beside its saved value", () => {
@@ -53,7 +54,7 @@ describe("the self-calibration strip", () => {
     expect(by.gaze).toMatchObject({ value: "+1.94", sigma: "±0.11", status: "ok" });
     expect(by.gaze!.saved).toBeCloseTo(0.075, 9);
     expect(by.vergence).toMatchObject({ status: "idle", statusTitle: "Weak · the saved value stays" });
-    expect(by.rollL).toMatchObject({ status: "warning", bar: { value: expect.closeTo(0.29, 9) } });
+    expect(by.rollL).toMatchObject({ status: "idle", kept: true, bar: { value: expect.closeTo(0.29, 9) } });
     expect(parameterRows(NO_SELF_CALIBRATION, { L: null, R: null }).every(r => r.bar === null && r.value === "—")).toBe(true);
   });
 
@@ -63,7 +64,6 @@ describe("the self-calibration strip", () => {
     expect(partial.rollL).toMatchObject({ status: "warning", kept: true, statusTitle: expect.stringMatching(/^Inconsistent.*saved value stays$/) });
     expect(partial.gaze).toMatchObject({ status: "ok", kept: false });
     expect(applyTitle(Object.values(partial))).toBe("Save the measured drift and zoom, but not Vergence, Roll L, Roll R");
-    expect(of("A roll inconsistent, blocks Apply").rollL).toMatchObject({ status: "warning", kept: false });
     expect(applyTitle([{ label: "Pan", kept: false }])).toBe("Save the measured drift and zoom");
   });
 
@@ -78,7 +78,7 @@ describe("the self-calibration strip", () => {
       expect(row.kept).toBe(magnification ? !magnification[row.eye].applies : false);
     expect(magnificationRows({ L: { stored: null, value: 6, sigma: 1e-3, pinned: true, applies: true }, R: STATES.Measured!.magnification!.R })[0])
       .toMatchObject({ old: "—", value: "6.00", bar: { value: 0 } });
-    const session = { telemetry: { ready: true, mirror: {}, field: 0.2, mirrorHalted: false, saved: SAVED, selfCalibration: STATES["One zoom weak, one too far"] }, call: async () => {} };
+    const session = { telemetry: { ready: true, mirror: {}, field: 0.2, motion_status: null, saved: SAVED, selfCalibration: STATES["One zoom weak, one too far"] }, call: async () => {} };
     const html = await renderToString(createSSRApp({ render: () => h(SelfCalibrateStrip, { session: session as never }) }));
     expect(html.match(/class="kept"[^>]*>[^<]*/g)?.map(m => m.split(">")[1])).toEqual(["+0.41", "9.05", "9.71"]);
   });
@@ -94,7 +94,7 @@ describe("the self-calibration strip", () => {
   it("keeps the same elements in every state", async () => {
     const shapes = new Set<string>();
     for (const state of Object.values({ ...STATES, none: NO_SELF_CALIBRATION })) {
-      const session = { telemetry: { ready: true, mirror: {}, field: 0.2, mirrorHalted: false, saved: SAVED, selfCalibration: state }, call: async () => {} };
+      const session = { telemetry: { ready: true, mirror: {}, field: 0.2, motion_status: null, saved: SAVED, selfCalibration: state }, call: async () => {} };
       const html = await renderToString(createSSRApp({ render: () => h(SelfCalibrateStrip, { session: session as never }) }));
       shapes.add(JSON.stringify([html.match(/<button/g)?.length, html.match(/class="(line|parameter|number)/g)?.length, html.match(/state-glyph/g)?.length]));
     }

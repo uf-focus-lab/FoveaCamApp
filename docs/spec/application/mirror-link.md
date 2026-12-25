@@ -897,8 +897,10 @@ is `reference + phaseUs × 1000 + lockOffsetNs`. Optical lock changes only
 
 **Telemetry.** `perf.motion = {running, exposures: {ok, late, missed, other},
 lateness_us, stalled}` counts `lease.onExposure` records (Cancelled is ignored).
-When no OK record arrives for two periods, the session warns once per run; it names
-the trigger/strobe cabling only for an eye whose camera stream did start.
+When no OK record arrives for ten periods in a row, counted from the end of the last
+edit's settle, the session warns once per run; ten periods at 50 Hz outlast the 150 ms
+the motion stream rides out on its own. It names the trigger/strobe cabling only for an
+eye whose camera stream did start.
 `stream_faults[role]` is the device error of a camera whose stream failed
 ([stream faults](../orchestration/orchestrator-runtime.md#stream-faults)): a red
 error glyph with the camera's letter leads the scan status, and one covers that camera's view; both carry

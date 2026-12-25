@@ -24,6 +24,8 @@ const ctl = vi.hoisted(() => ({
   servo: { running: 0 },
   mirrors: { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } } as Record<"L" | "R", { x: number; y: number }>,
   seen: true,
+  /** Turn of the fovea images that the swept field does not share, rad. */
+  turn: 0,
   closed: 0,
   zoom: { L: 6, R: 6 },
   records: {} as Record<string, unknown>,
@@ -69,6 +71,7 @@ vi.mock("@orchestrator/until", () => ({ until: async (check: () => boolean) => v
 vi.mock("@modules/calibrate-drift/tile-matcher", () => ({
   createTileMatcher: () => ({
     close: () => void ctl.closed++,
+    matchMs: () => ({ L: null, R: null }),
     async match(_asks: Record<Eye, MatchAsk>, { frames, tiles }: { frames: number; tiles: boolean }) {
       await ctl.gate;
       const of = (eye: Eye): TileMatchAnswer => {
@@ -80,7 +83,7 @@ vi.mock("@modules/calibrate-drift/tile-matcher", () => ({
           epoch: 1, frame: { at, score: 0.9, second: 0.1 },
           tiles: tiles ? lattice(at.y, 30).flatMap(y => lattice(at.x, 40).map(x => ({
             id: (y / 20) * 10_000 + x / 20, wide: { x, y }, score: 0.95,
-            fovea: { x: 200 + ctl.zoom[eye] * (x - at.x), y: 150 + ctl.zoom[eye] * (y - at.y) },
+            fovea: { x: 200 + ctl.zoom[eye] * (x - at.x + ctl.turn * (y - at.y)), y: 150 + ctl.zoom[eye] * (y - at.y - ctl.turn * (x - at.x)) },
           }))) : [],
         };
       };
@@ -102,6 +105,7 @@ const stand = () => motion.setPose({ controllerUs: 0, left: eyePose(ctl.mirrors.
 beforeEach(() => {
   ctl.updates.length = ctl.closed = ctl.servo.running = 0;
   ctl.seen = true;
+  ctl.turn = 0;
   ctl.zoom = { L: ZOOM, R: ZOOM };
   ctl.records = {};
   ctl.saved.mockClear();
@@ -190,6 +194,20 @@ describe("self-calibration in the drift app", () => {
     await h.call("clearDrift", { role: "ALL" });
     expect(ctl.updates.at(-1)!.patch).toEqual({ drift_l: null, drift_r: null });
     await vi.waitFor(() => expect(h.cal().applied).toBe(false));
+  });
+
+  it("saves pan and tilt and leaves a saved roll alone when field and images turn differently", async () => {
+    ctl.turn = 6e-3;
+    ctl.records.abc = { drift_l: { x: 0, y: 0, roll: 5e-3 }, drift_r: { x: 0, y: 0 } };
+    const h = await open();
+    expect(await h.call("selfCalibrate", FAST)).toMatchObject({ fault: null, estimate: { rollL: { verdict: "inconsistent" }, rollR: { verdict: "inconsistent" } } });
+    await vi.waitFor(() => expect(h.cal().phase).toBe("idle"));
+    expect(h.cal().applies).toEqual(["gaze", "tiltL", "tiltR"]);
+    await h.call("applyDrift");
+    const { drift_l, drift_r, ...rest } = ctl.updates.at(-1)!.patch as Record<string, P & { roll?: number }>;
+    expect(rest).toEqual({});
+    expect(drift_l).toEqual({ x: expect.closeTo(1.5e-3, 4), y: expect.closeTo(1e-3, 4), roll: 5e-3 });
+    expect(drift_r).toEqual({ x: expect.closeTo(1.5e-3, 4), y: expect.closeTo(-2e-3, 4) });
   });
 
   it("stores the magnification the scene shows, also with what is saved after it", async () => {
