@@ -204,7 +204,6 @@ const KIND_COLORS: Record<string, string> = {
   pid: "#4f7da8",
   detect: "#8a6d2b",
   fovea: "#2b8a83",
-  composite: "#5a7d8a",
   view: "#555c66",
   renderer: "#48566a",
   record: "#8a2b4f",

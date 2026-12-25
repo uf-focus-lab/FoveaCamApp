@@ -270,8 +270,8 @@ describe("the workloads table", () => {
   });
 
   it("keeps the camera and the end of a long path", () => {
-    expect(["camera/24155467/undistort/slice/scope-strip/scale/match", "camera/24155467/convert", "stereo/scope/heatmap/view"].map(shortName))
-      .toEqual([{ head: "24155467/…/scale/", tail: "match" }, { head: "24155467/", tail: "convert" }, { head: "stereo/…/heatmap/", tail: "view" }]);
+    expect(["camera/24155467/undistort/slice/scope-strip/scale/match", "camera/24155467/convert", "stereo/scope"].map(shortName))
+      .toEqual([{ head: "24155467/…/scale/", tail: "match" }, { head: "24155467/", tail: "convert" }, { head: "stereo/", tail: "scope" }]);
   });
 
   it("holds its order while the numbers move, and puts new producers last", () => {

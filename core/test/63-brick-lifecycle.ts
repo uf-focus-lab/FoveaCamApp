@@ -9,7 +9,6 @@ import assert from "node:assert/strict";
 import { Aravis, Pipe, Testing, Graph } from "core";
 
 const source = "test/brick/source";
-const gray = "test/brick/monochrome";
 const id = "test/brick/output";
 const width = 128;
 const height = 48;
@@ -38,17 +37,11 @@ const eventually = async (ready: () => boolean) => {
 };
 
 createSource(source, image, 60);
-createSource(gray, Object.assign(new Uint8Array(width * height), {
-  shape: [height, width],
-  channels: 1,
-}), 60);
 try {
   const cases = [
     ["undistort", [source], { homography: true }],
     ["fovea", [source], { rect: { x: 0, y: 0, width, height } }],
     ["scale", [source], { ratio: 1 }],
-    ["composite", [source, source], { mode: "difference" }],
-    ["heatmap", [gray], {}],
     ["stereo", [source, source], { numDisparities: 16, matchScale: 1 }],
   ] as const;
   let lastEpoch = 0;
@@ -76,6 +69,5 @@ try {
     }
   }
 } finally {
-  releaseSource(gray);
   releaseSource(source);
 }

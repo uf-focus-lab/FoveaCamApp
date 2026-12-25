@@ -12,10 +12,7 @@
 //   · the disparity-scope center-view label (app/modules/disparity-scope/
 //     index.vue),
 //   · the standalone viewer's 3D compose (app/src/windows/ViewerWindow.vue).
-// The native CompositeStream brick (core/lib/Aravis/CompositeStream.{h,cpp})
-// hand-mirrors `ANAGLYPH_CHANNELS` (a C++ enum + static table); the drift guard
-// is the pinned core test `core/test/27-composite-pipe.ts` (RC default + BR
-// swap), NOT a generated header — the table is four rows and near-static.
+//   · the frame surface's mix stage (app/lib/surface).
 //
 // A STYLE is written "<left>/<right>" = the LEFT-eye color / the RIGHT-eye
 // color: R = red, B = blue, C = cyan (= green + blue). The four supported

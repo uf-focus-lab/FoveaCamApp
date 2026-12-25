@@ -13,11 +13,11 @@ import { createCaptureNode } from "@orchestrator/capture-node";
 import { createCaptureHelper, rawSingleShot } from "@orchestrator/capture-helper";
 import { asBroker, pipeSession } from "@orchestrator/pipe-session";
 import {
-  cameraNodes, cameraPipeSpec, compositeNode, cropNode,
-  heatmapNode, outputOf, recordedNodes, scaleNode, sizeOf, stereoNode, undistortNode,
+  cameraNodes, cameraPipeSpec, cropNode,
+  outputOf, recordedNodes, scaleNode, sizeOf, stereoNode, undistortNode,
 } from "@orchestrator/graph-nodes";
 import { createRawRecording } from "@orchestrator/raw-recording";
-import { COMPOSITE, manualControlGraph } from "@modules/manual-control/graph";
+import { centerPipe, manualControlGraph } from "@modules/manual-control/graph";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,8 +35,6 @@ function everyKind(camera: Camera): NonNullable<Description["nodes"]> {
     ...recordedNodes({ camera }, () => true).nodes,
     [flat]: undistortNode(camera, { homography: true }),
     "soak/stereo": stereoNode(flat, flat, size, { minDisparity: -8, numDisparities: 16 }),
-    "soak/heatmap": heatmapNode("soak/stereo", size, { min: -8, max: 8 }),
-    "soak/composite": compositeNode(flat, flat, size, { mode: "difference" }),
     "soak/crop": cropNode(flat, size, { x: 0, y: 0, width: 64, height: 64 }),
     "soak/scale": scaleNode(flat, size, { ratio: 0.5 }),
     "soak/alternating": { kind: "alternating", inputs: [convert], params: { periodNs: 1_000_000n }, ...picture },
@@ -76,14 +74,15 @@ it("runs Manual Control's graph, a zlib recording and a shot over one camera", a
   setGraph(Graph);
   const lease = { camera };
   const triple = { leases: { L: lease, C: lease, R: lease }, undistort: null } as never;
+  const center = centerPipe(triple);
   const convert = `camera/${camera.serial}/convert`;
-  const graph = manualControlGraph(triple, { mode: "anaglyph", style: "RC" }, 60);
+  const graph = manualControlGraph(triple);
   applyGraph("manual-control", graph);
-  Pipe.connect(COMPOSITE);
-  await vi.waitFor(() => expect(produced(COMPOSITE)).toBeGreaterThan(0), 5000);
+  Pipe.connect(center);
+  await vi.waitFor(() => expect(produced(center)).toBeGreaterThan(0), 5000);
   const epochs = () => graphReport().map(({ id, epoch }) => [id, epoch]);
   const before = epochs();
-  applyGraph("manual-control", manualControlGraph(triple, { mode: "difference", style: "RB" }, 60));
+  applyGraph("manual-control", manualControlGraph(triple));
   expect(epochs()).toEqual(before);
 
   const dir = mkdtempSync(join(tmpdir(), "fovea-graph-"));
@@ -111,7 +110,7 @@ it("runs Manual Control's graph, a zlib recording and a shot over one camera", a
   await capture.stop();
 
   expect(produced(convert)).toBeGreaterThan(0);
-  Pipe.disconnect(COMPOSITE);
+  Pipe.disconnect(center);
   applyGraph("manual-control", {});
   expect(graphReport().filter(({ epoch }) => epoch)).toEqual([]);
   rmSync(dir, { recursive: true });

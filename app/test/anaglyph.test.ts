@@ -1,7 +1,7 @@
 // Coverage for the SHARED anaglyph style → channel mapping (docs/schema/
 // anaglyph.ts) — the single source of truth every surface reads: the Settings
-// cards, the disparity-scope label, the viewer 3D compose, and (mirrored) the
-// native CompositeStream brick. Pins the derived channel table (incl. the
+// cards, the disparity-scope label, the viewer 3D compose, and the
+// frame surface's mix stage. Pins the derived channel table (incl. the
 // conflict resolution), the card selection/label model, coercion, and the
 // declared config default RC.
 

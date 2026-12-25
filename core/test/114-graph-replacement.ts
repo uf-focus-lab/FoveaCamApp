@@ -79,7 +79,7 @@ reader.close(next);
 const before = JSON.stringify(Graph.report().map(({ id, epoch, state }) => [id, epoch, state]));
 assert.throws(() => Graph.apply("app", graph(314, { bytesPerFrame: W * H * 4, maxBytes: W * H * 8 })), /is being recorded and cannot change its format/);
 assert.throws(() => Graph.apply("app", graph(314, {}, "hybrid")), /is being read and cannot be replaced/);
-assert.throws(() => Graph.apply("app", { nodes: { ...graph(314).nodes, map: { kind: "heatmap", inputs: [FLAT], output } } } as unknown as Description), /reads Disparity32F, Mono8 as `frame`, not the RGBA8/);
+assert.throws(() => Graph.apply("app", { nodes: { ...graph(314).nodes, depth: { kind: "stereo", inputs: [FLAT, FLAT], output: { ...output, pixelFormat: "Disparity32F", dtype: "F32", channels: 1 } }, sorted: { kind: "alternating", inputs: ["depth"], params: { periodNs: 1_000_000n }, output } } } as unknown as Description), /reads RGBA8 as `frame`, not the Disparity32F/);
 assert.equal(JSON.stringify(Graph.report().map(({ id, epoch, state }) => [id, epoch, state])), before);
 await flowing("after the refusals");
 

@@ -160,7 +160,7 @@ export const nodeId = {
    *  /undistort/ because that IS its input. */
   undistortKcf: (serial: string): string => `camera/${serial}/undistort/kcf`,
   /** IMM motion-predictor node chained after a tracker: nests under its SOURCE
-   *  tracker id — that IS its input, same rule as scale/heatmap. Reads
+   *  tracker id — that IS its input, same rule as scale. Reads
    *  `…/undistort/kcf/imm` in the LR graph. */
   imm: (trackerId: string): string => `${trackerId}/imm`,
   /** Marker detector stream (non-pipe transport). */

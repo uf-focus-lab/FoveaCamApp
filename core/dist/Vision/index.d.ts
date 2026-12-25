@@ -128,11 +128,6 @@ declare module "core/Vision" {
     mode?: InterpolationFlag, // default: "LINEAR"
   ): Awaitable<T>;
 
-  export function heatmap(
-    mat: Mat,
-    norm?: boolean, // default: false
-  ): Mat<Uint8Array>; // RGBA8
-
   export function gaussian<T extends Mat>(
     mat: T,
     ksize: Size | number,

@@ -80,10 +80,6 @@ vi.mock("@orchestrator/calibration", () => ({
   }),
 }));
 vi.mock("@orchestrator/store-hub", () => ({ read: async () => ({}) }));
-vi.mock("@orchestrator/anaglyph-style", () => ({
-  readAnaglyphStyle: async () => "red-cyan",
-  subscribeAnaglyphStyle: () => () => {},
-}));
 vi.mock("@orchestrator/trigger-sync", () => ({
   createTriggerSync: (opts: { poseReady: () => boolean; expose: (request: unknown) => () => void }) => {
     h.expose = opts.expose;

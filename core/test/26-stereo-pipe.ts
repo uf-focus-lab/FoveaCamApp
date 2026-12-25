@@ -4,9 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Stereo SGBM + heatmap bricks (stereo-disparity-and-heatmap-nodes): the FIRST
-// two-input chained brick (cv::StereoSGBM → CV_32F disparity pipe) + the
-// colormap brick (F32/U8 1-channel → RGBA8 TURBO). NO hardware (fake camera).
+// Stereo SGBM brick: two inputs -> a CV_32F disparity pipe. NO hardware (fake camera).
 //
 // The stereo pair is SYNTHESIZED with two slice (fovea) crops of the SAME
 // convert source, offset horizontally by D px: a feature at source x appears at
@@ -18,18 +16,15 @@
 // Proves:
 //   1. ATTACH GUARDS — unknown target pipe / unknown source pipe / bad params
 //      throw with named errors.
-//   2. ON-DEMAND — with NO consumer anywhere, the stereo brick stays
-//      PARKED (zero produced frames). Connecting the HEATMAP pipe (the only
-//      consumer, two bricks downstream) wakes the WHOLE chain — heatmap tap →
-//      stereo → two slice taps → convert → camera; disconnecting parks it again.
-//   3. HEATMAP OUTPUT — RGBA8 at the disparity's active dims, alpha 255.
-//   4. DISPARITY VALUES — reading the F32 pipe directly: ≥5% valid pixels and
-//      a per-frame median within [D/2, 3D/2] (SGBM is approximate; the pair
-//      may be one frame skewed).
-//   5. REACTIVE PARAMS — setStereoParams/setHeatmapParams apply live (frames
-//      keep flowing); unknown pipe → false; invalid params throw.
-//   6. DETACH idempotency + orderly reverse teardown → natural exit 0.
-// Run UNSANDBOXED: /opt/homebrew/bin/node core/test/26-stereo-heatmap-pipe.ts
+//   2. ON-DEMAND — with NO consumer the stereo brick stays PARKED (zero produced
+//      frames). Connecting its pipe wakes the WHOLE chain — stereo → two slice
+//      taps → convert → camera; disconnecting parks it again.
+//   3. DISPARITY VALUES — ≥5% valid pixels and a per-frame median within
+//      [D/2, 3D/2] (SGBM is approximate; the pair may be one frame skewed).
+//   4. REACTIVE PARAMS — a patch applies live (frames keep flowing); unknown
+//      pipe → false; invalid params throw.
+//   5. DETACH idempotency + orderly reverse teardown → natural exit 0.
+// Run UNSANDBOXED: /opt/homebrew/bin/node core/test/26-stereo-pipe.ts
 
 import { attachBrick, setBrickParams, detachBrick, advertise, drop, close, brickStats } from "./support/bricks.ts";
 import assert from "node:assert/strict";
@@ -70,7 +65,6 @@ const rawId = `camera/${serial}/convert`;
 const slcLId = `camera/${serial}/convert/slice/stereo-l`;
 const slcRId = `camera/${serial}/convert/slice/stereo-r`;
 const stId = `stereo/test`;
-const hmId = `${stId}/heatmap/view`;
 
 const fullBytes = W * H * CH;
 advertise({ id: rawId, pixelFormat: "RGBA8", dtype: "U8", width: W, height: H, channels: CH, stride: W * CH, bytesPerFrame: fullBytes, ringDepth: 4 });
@@ -78,10 +72,9 @@ const advertiseSlice = (id: string, r: { width: number; height: number }) =>
   advertise({ id, pixelFormat: "RGBA8", dtype: "U8", width: r.width, height: r.height, channels: CH, stride: r.width * CH, bytesPerFrame: r.width * r.height * CH, ringDepth: 4, maxWidth: SW, maxHeight: SH, maxBytes: SW * SH * CH });
 advertiseSlice(slcLId, RL);
 advertiseSlice(slcRId, RR);
-// F32 disparity pipe (4 bytes/px, 1 channel) + RGBA8 heatmap, both slice-sized.
+// F32 disparity pipe (4 bytes/px, 1 channel), slice-sized.
 const f32Bytes = SW * SH * 4;
 advertise({ id: stId, pixelFormat: "Disparity32F", dtype: "F32", width: SW, height: SH, channels: 1, stride: SW * 4, bytesPerFrame: f32Bytes, ringDepth: 4, maxWidth: SW, maxHeight: SH, maxBytes: f32Bytes });
-advertise({ id: hmId, pixelFormat: "RGBA8", dtype: "U8", width: SW, height: SH, channels: CH, stride: SW * CH, bytesPerFrame: SW * SH * CH, ringDepth: 4, maxWidth: SW, maxHeight: SH, maxBytes: SW * SH * CH });
 
 assert.equal(attachBrick("convert", rawId, { camera }), true, "converter attaches");
 assert.equal(attachBrick("fovea", slcLId, { inputs: [rawId], params: { rect: RL } }), true, "left slice attaches");
@@ -92,7 +85,6 @@ assert.throws(() => attachBrick("stereo", "stereo/none", { inputs: [slcLId, slcR
 assert.throws(() => attachBrick("stereo", stId, { inputs: ["camera/none/convert", slcRId], params: {} }), /is no node/, "unknown LEFT source throws (named)");
 assert.throws(() => attachBrick("stereo", stId, { inputs: [slcLId, "camera/none/convert"], params: {} }), /is no node/, "unknown RIGHT source throws (named)");
 assert.throws(() => attachBrick("stereo", stId, { inputs: [slcLId, slcRId], params: { numDisparities: 0 } }), /numDisparities/, "bad numDisparities throws");
-assert.throws(() => attachBrick("heatmap", "stereo/none/heatmap/x", { inputs: [stId], params: {} }), /unknown pipe/, "heatmap unknown target throws");
 
 // matchScale 1: this test pins the FULL-RES legacy behavior (dims == slice
 // dims, values directly comparable) — the brick DEFAULT is the scaled bench
@@ -100,7 +92,6 @@ assert.throws(() => attachBrick("heatmap", "stereo/none/heatmap/x", { inputs: [s
 // numDisparities 64: unambiguous within the fake pattern's period, and the
 // invalidated left margin stays a minority of the crop.
 assert.equal(attachBrick("stereo", stId, { inputs: [slcLId, slcRId], params: { numDisparities: 64, matchScale: 1 } }), true, "stereo attaches on the two slices");
-assert.equal(attachBrick("heatmap", hmId, { inputs: [stId], params: {} }), true, "heatmap attaches on the stereo pipe (findStereo)");
 
 type Src = { rh: object; dest: ArrayBuffer; lastSeq: bigint };
 const open = (id: string, bytes: number): Src => ({ rh: reader.open(P.connect(id).shmName), dest: new ArrayBuffer(bytes), lastSeq: 0n });
@@ -119,42 +110,7 @@ await sleep(400);
   assert.equal(p.outputs.disparity.count, 0, "stereo brick PARKED before any consumer (no subscriber → no compute)");
 }
 
-// --- 2b + 3: connecting the HEATMAP pipe wakes the whole chain ----------------
-const hm = open(hmId, SW * SH * CH);
-{
-  let ok = 0;
-  const deadline = Date.now() + 15_000;
-  while (ok < 3 && Date.now() < deadline) {
-    const r = pull(hm);
-    if (r) {
-      assert.equal(r.width, SW, "heatmap active width = disparity width");
-      assert.equal(r.height, SH, "heatmap active height");
-      const px = new Uint8Array(hm.dest, 0, SW * SH * CH);
-      assert.equal(px[3], 255, "RGBA alpha = 255");
-      ok++;
-    } else await sleep(5);
-  }
-  assert(ok >= 3, `heatmap frames flowed (${ok}) — demand propagated heatmap → stereo → slices → convert`);
-  const p = brickStats(stId);
-  assert(p.outputs.disparity.count >= 3, "stereo brick WOKE on the heatmap consumer (two bricks downstream)");
-  assert(p.inputs.left.count >= 3 && p.inputs.right.count >= 1, "both stereo inputs metered");
-  const hp = brickStats(hmId);
-  assert(hp.outputs.heatmap ? hp.outputs.heatmap.count >= 3 : Object.values(hp.outputs).some((o: any) => o.count >= 3), "heatmap outputs metered");
-  console.log("26-stereo-heatmap: on-demand wake through the 2-brick chain + RGBA8 heatmap OK.");
-}
-
-// --- 2c: disconnecting parks the chain again ----------------------------------
-reader.close(hm.rh); P.disconnect(hmId);
-await sleep(300); // let the in-flight tick drain
-const parkedCount = brickStats(stId).outputs.disparity.count as number;
-await sleep(500);
-{
-  const again = brickStats(stId).outputs.disparity.count as number;
-  assert(again - parkedCount <= 1, `stereo brick parked after the heatmap consumer left (Δ=${again - parkedCount})`);
-  console.log("26-stereo-heatmap: park on disconnect OK.");
-}
-
-// --- 4: disparity values (F32 pipe read directly) -----------------------------
+// --- 2b + 3: connecting the pipe wakes the chain; its values are disparities ----
 const st = open(stId, f32Bytes);
 {
   const medians: number[] = [];
@@ -179,16 +135,16 @@ const st = open(stId, f32Bytes);
   medians.sort((a, b) => a - b);
   const med = medians[Math.floor(medians.length / 2)];
   assert(med >= D * 0.5 && med <= D * 1.5, `median disparity ${med.toFixed(1)} within ±50% of the injected ${D}px shift`);
-  console.log(`26-stereo-heatmap: F32 disparity plausible (median ${med.toFixed(1)}px vs injected ${D}px).`);
+  const p = brickStats(stId);
+  assert(p.inputs.left.count >= 3 && p.inputs.right.count >= 1, "both stereo inputs metered");
+  console.log(`26-stereo: F32 disparity plausible (median ${med.toFixed(1)}px vs injected ${D}px).`);
 }
 
-// --- 5: reactive params --------------------------------------------------------
+// --- 4: reactive params --------------------------------------------------------
 {
   assert.equal(setBrickParams("stereo/none", { blockSize: 7 }), false, "unknown stereo pipe → false");
   assert.throws(() => setBrickParams(stId, { numDisparities: -4 }), /numDisparities/, "invalid retune throws");
   assert.equal(setBrickParams(stId, { numDisparities: 32, blockSize: 7, matchScale: 1 }), true, "stereo retune accepted");
-  assert.equal(setBrickParams("stereo/none/heatmap/x", { min: 0 }), false, "unknown heatmap pipe → false");
-  assert.equal(setBrickParams(hmId, { min: 0, max: 64 }), true, "heatmap retune accepted");
   let ok = 0;
   const deadline = Date.now() + 10_000;
   while (ok < 2 && Date.now() < deadline) {
@@ -197,15 +153,18 @@ const st = open(stId, f32Bytes);
     else await sleep(5);
   }
   assert(ok >= 2, `frames keep flowing after live retunes (${ok})`);
-  console.log("26-stereo-heatmap: reactive setStereoParams/setHeatmapParams OK.");
+  console.log("26-stereo: reactive params OK.");
 }
 
-// --- 6: detach idempotency + orderly reverse teardown --------------------------
+// --- 5: detach idempotency + orderly reverse teardown --------------------------
 reader.close(st.rh); P.disconnect(stId);
-assert.equal(detachBrick(hmId), true, "detach heatmap");
-assert.equal(detachBrick(hmId), false, "heatmap detach idempotent");
-assert.equal(brickStats(hmId), undefined, "heatmap gone from the registry");
-close(hmId); drop(hmId);
+await sleep(300); // let the in-flight tick drain
+{
+  const parked = brickStats(stId).outputs.disparity.count as number;
+  await sleep(500);
+  const delta = (brickStats(stId).outputs.disparity.count as number) - parked;
+  assert(delta <= 1, `stereo brick parked after its consumer left (Δ=${delta})`);
+}
 assert.equal(detachBrick(stId), true, "detach stereo");
 assert.equal(detachBrick(stId), false, "stereo detach idempotent");
 assert.equal(brickStats(stId), undefined, "stereo gone from the registry");
@@ -216,4 +175,4 @@ detachBrick(rawId);
 for (const id of [rawId, slcLId, slcRId]) { close(id); drop(id); }
 camera.release();
 
-console.log("26-stereo-heatmap: orderly teardown complete — exiting naturally.");
+console.log("26-stereo: orderly teardown complete — exiting naturally.");

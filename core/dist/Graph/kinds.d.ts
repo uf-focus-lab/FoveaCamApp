@@ -15,11 +15,6 @@ declare module "core/Graph" {
       params: { device: Camera };
       output: false;
     };
-    "composite": {
-      inputs: readonly [left: string, right: string];
-      params: { mode?: "anaglyph" | "difference"; style?: "RB" | "RC" | "BR" | "CR" };
-      output: true;
-    };
     "compress": {
       inputs: readonly [frame: string];
       params: { level?: number };
@@ -33,11 +28,6 @@ declare module "core/Graph" {
     "fovea": {
       inputs: readonly [frame: string];
       params: { rect: Rect };
-      output: true;
-    };
-    "heatmap": {
-      inputs: readonly [frame: string];
-      params: { min?: number; max?: number };
       output: true;
     };
     "hybrid": {

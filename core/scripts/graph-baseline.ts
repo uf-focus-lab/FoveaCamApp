@@ -6,7 +6,7 @@
 //
 // Data-plane baseline of a representative graph, without hardware: the shape
 // Disparity Scope composes (three cameras, wide undistort with two crops and a
-// tracker, warped foveas into stereo and heatmap), driven by synthetic RGBA8
+// tracker, warped foveas into stereo), driven by synthetic RGBA8
 // sources that stand in for the three converters, plus Aravis's fake camera for
 // one real capture thread (convert + raw + compress).
 //
@@ -94,8 +94,7 @@ function activate(viewHz = Infinity, synthetic = true): Running {
     "camera/C/undistort/slice/scope-strip/scale/match": { kind: "scale", inputs: ["camera/C/undistort/slice/scope-strip"], params: { ratio: 0.5 }, output: rgba, expose },
     "camera/L/convert/scale/scope-needle": { kind: "scale", inputs: ["camera/L/convert"], params: { dsize: { width: 240, height: 180 } }, output: frames("RGBA8", 240, 180, 4), expose },
     "camera/R/convert/scale/scope-needle": { kind: "scale", inputs: ["camera/R/convert"], params: { dsize: { width: 240, height: 180 } }, output: frames("RGBA8", 240, 180, 4), expose },
-    "stereo/scope": { kind: "stereo", inputs: ["camera/L/undistort", "camera/R/undistort"], params: { minDisparity: -256, numDisparities: 512 }, output: frames("Disparity32F", W, H, 1, "F32") },
-    "stereo/scope/heatmap/view": { kind: "heatmap", inputs: ["stereo/scope"], params: { min: -256, max: 255 }, output: rgba, expose },
+    "stereo/scope": { kind: "stereo", inputs: ["camera/L/undistort", "camera/R/undistort"], params: { minDisparity: -256, numDisparities: 512 }, output: frames("Disparity32F", W, H, 1, "F32"), expose },
     "camera/fake": { kind: "camera", params: { device: camera } },
     "camera/fake/convert": { kind: "convert", inputs: ["camera/fake"], output: frames("RGBA8", camW, camH, 4), expose },
     "camera/fake/raw": { kind: "raw", inputs: ["camera/fake"], output: raw, expose },
@@ -103,7 +102,7 @@ function activate(viewHz = Infinity, synthetic = true): Running {
   };
   const recorded = Number.isFinite(viewHz) ? 0 : Infinity;
   const holds = [
-    ...["camera/L/undistort", "camera/R/undistort", "camera/C/undistort/slice/scope-tile", "stereo/scope/heatmap/view", "camera/fake/convert"]
+    ...["camera/L/undistort", "camera/R/undistort", "camera/C/undistort/slice/scope-tile", "stereo/scope", "camera/fake/convert"]
       .map((pipe) => ({ pipe, maxHz: viewHz })),
     ...["camera/C/undistort/slice/scope-strip/scale/match", "camera/L/convert/scale/scope-needle", "camera/R/convert/scale/scope-needle"]
       .map((pipe) => ({ pipe, maxHz: Infinity })),

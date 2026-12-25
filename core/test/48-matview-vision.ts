@@ -6,7 +6,7 @@
 //
 // MatView adoption in the Vision kernels — NO hardware. The hot READ-ONLY
 // kernels (slice, cvtColor, gaussian, diff, minMaxLoc, matchTemplate,
-// heatmap, wrapPerspective, disparity) now take a zero-copy Mat header over
+// wrapPerspective, disparity) now take a zero-copy Mat header over
 // the caller's TypedArray instead of memcpy'ing the input. Proves:
 //   1. CONFORMANCE — each adopted kernel still computes the same result
 //      (golden per-pixel expectations / planted-feature checks).
@@ -40,7 +40,6 @@ const V = Vision as unknown as {
   diff(a: Mat, b: Mat, norm?: boolean): Mat;
   minMaxLoc(m: Mat): { min: { x: number; y: number; value: number }; max: { x: number; y: number; value: number } };
   matchTemplate(h: Mat, n: Mat, method?: string): Promise<MatF32>;
-  heatmap(m: Mat, norm?: boolean): Mat;
   wrapPerspective(m: Mat, h: MatF32 | Float64Array, mode?: string): Mat;
   disparity(l: Mat, r: Mat, numDisparities?: number, blockSize?: number): Mat16S;
 };
@@ -191,38 +190,6 @@ const W = 320, H = 240;
   const peak = V.minMaxLoc(ccoeff as unknown as Mat).max;
   assert.deepEqual({ x: peak.x, y: peak.y }, { x: NX, y: NY }, "textured needle still matches");
   console.log("48-matview-vision: matchTemplate conformance + no-mutation OK.");
-}
-
-// --- 7: heatmap — golden RGBA mapping; norm path must not mutate --------------
-{
-  const src = mat(64, 32, 1, (x, y) => (x * 4 + y) % 256);
-  const hm = await assertNoMutation(src, "heatmap", () => V.heatmap(src));
-  assert.equal(hm.channels, 4, "heatmap is RGBA");
-  for (const [x, y] of [[5, 9], [60, 30]] as const) {
-    const v = src[y * 64 + x];
-    const i = (y * 64 + x) * 4;
-    assert.equal(hm[i + 0], v, "heatmap R = v");
-    assert.equal(hm[i + 2], 255 - v, "heatmap B = 255 - v");
-    assert.equal(hm[i + 1], Math.min(v, 255 - v), "heatmap G = min(R,B)");
-    assert.equal(hm[i + 3], 255, "heatmap A = opaque");
-  }
-  // norm=true is the normalize path — it must not write IN PLACE on its input.
-  await assertNoMutation(src, "heatmap norm", () => V.heatmap(src, true));
-  const signed = new Int16Array(64 * 32) as unknown as Mat;
-  signed.shape = [32, 64];
-  signed.channels = 1;
-  assert.throws(() => V.heatmap(signed), /Unsupported matrix type/, "16S input is rejected");
-  console.log("48-matview-vision: heatmap conformance + no-mutation OK.");
-}
-
-// --- 7b: MarkerDetector reports the dictionary it was built with --------------
-{
-  const Detector = (Vision as unknown as {
-    MarkerDetector: new (type: string) => { type: string };
-  }).MarkerDetector;
-  assert.equal(new Detector("6X6_250").type, "6X6_250");
-  assert.equal(new Detector("4X4_100").type, "4X4_100");
-  console.log("48-matview-vision: MarkerDetector.type OK.");
 }
 
 // --- 8: wrapPerspective — identity homography reproduces the input -------------

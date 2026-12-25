@@ -181,60 +181,6 @@ static FN(resize) {
   JS_EXCEPT(env.Undefined())
 }
 
-static FN(heatmap) {
-  const auto env = info.Env();
-  try {
-    // READ-ONLY: the caller's buffer is a zero-copy view, so every step lands
-    // in a distinct working Mat and the caller's buffer is never written. The
-    // no-op 8U/no-norm path shares the view's header (read-only below).
-    const auto view = convert<cv::MatView>(info[0]);
-    auto norm = optionalArgument<bool>(info[1], false);
-    if (view.channels() != 1)
-      throw JS::Error(env, "Heatmap input must be single channel matrix");
-    cv::Mat mat; // the 8U mono working image
-    switch (view.type()) {
-    case CV_8UC1:
-      if (norm)
-        cv::normalize(view, mat, 0xff, 0, NORM_MINMAX);
-      else
-        mat = view; // header share — strictly read from here on
-      break;
-    case CV_16UC1:
-      if (norm) {
-        cv::Mat n;
-        cv::normalize(view, n, 0xffff, 0, NORM_MINMAX);
-        n.convertTo(mat, CV_8UC1, 255.0 / 65535.0);
-      } else {
-        view.convertTo(mat, CV_8UC1, 255.0 / 65535.0);
-      }
-      break;
-    case CV_16FC1:
-    case CV_32FC1:
-    case CV_64FC1:
-      if (norm) {
-        cv::Mat n;
-        cv::normalize(view, n, 1.0, 0, NORM_MINMAX);
-        n.convertTo(mat, CV_8UC1, 255.0);
-      } else {
-        view.convertTo(mat, CV_8UC1, 255.0);
-      }
-      break;
-    default:
-      throw JS::Error(env, "Unsupported matrix type " + to_string(view.type()) +
-                               " for heatmap conversion");
-    }
-    cv::Mat channels[4];                             // RGBA8
-    channels[0] = mat;                               // R
-    channels[2] = 255 - mat;                         // B
-    channels[1] = cv::min(channels[0], channels[2]); // G = min(R, B)
-    channels[3] = cv::Mat(mat.size(), CV_8UC1, cv::Scalar(255)); // A
-    cv::Mat out;
-    cv::merge(channels, 4, out);
-    return convert(env, out);
-  }
-  JS_EXCEPT(env.Undefined())
-}
-
 inline Size2i toSize(const Napi::Value &value) {
   if (value.IsNumber()) {
     auto k = convert<int>(value);
@@ -1248,7 +1194,6 @@ void exportVisionNamespace(Napi::Env env, Napi::Object &exports) {
   EXPORT(exports, cvtColor);
   EXPORT(exports, slice);
   EXPORT(exports, resize);
-  EXPORT(exports, heatmap);
   EXPORT(exports, gaussian);
   EXPORT(exports, gaussianAsync);
   EXPORT(exports, diff);
