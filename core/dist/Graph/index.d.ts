@@ -4,6 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 /// <reference path="./kinds.d.ts" />
+import type { Point2d, Rect } from "core/Geometry";
 import type { PipeSpec, ProbeSnapshot } from "core/Pipe";
 
 declare module "core/Graph" {
