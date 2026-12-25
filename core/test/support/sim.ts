@@ -97,6 +97,14 @@ export class Sim {
     await this.waitLine((l) => l === `ok ${cmd}`, from, 5000, `ctl(${cmd})`);
   }
 
+  /** How far the simulated clock was behind the wall clock since last asked, ms. */
+  async behind(): Promise<{ worst: number; mean: number }> {
+    const from = this.mark();
+    this.proc.stdin.write("behind\n");
+    const [, worst, mean] = (await this.waitLine((l) => l.startsWith("behind "), from, 5000, "behind")).line.split(" ");
+    return { worst: Number(worst) / 1000, mean: Number(mean) / 1000 };
+  }
+
   /** Live level of a camera's strobe pin, as the firmware reads it. */
   async strobeLevel(cam: Cam): Promise<number> {
     const from = this.mark();

@@ -24,6 +24,8 @@
 //   polarity <cam> <high|low>                      level the strobe asserts;
 //       default Board::STROBE_ACTIVE_LEVEL. Re-drives the released level now
 //   read <cam>                                     emit `level <cam> <level>`
+//   behind                                         emit `behind <worst> <mean>`:
+//       µs the simulated clock was behind the wall clock since last asked
 //   quit                                           exit 0
 //
 // Options: --loop-us <n>         wall-clock sleep between bursts (default 50)
@@ -35,8 +37,9 @@
 //
 // stdout: `pty <path>`, `pin <num> <level>` (enable rail and trigger lines),
 // `dac cs=<L|R|LR> <hex word>` (decoded MEMS bus words), `pwm ...` (filter
-// clock), `level <cam> <level>`, `ok/err <line>`, `bye`.
+// clock), `level <cam> <level>`, `behind <worst> <mean>`, `ok/err <line>`, `bye`.
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <csignal>
@@ -145,12 +148,24 @@ void onWord(uint8_t csMask, const uint8_t *bytes, size_t len) {
   Sim::emit("dac cs=%s %s", CS[csMask & 3], hex);
 }
 
+// How far the simulated clock was behind the wall clock at each burst.
+struct {
+  uint64_t worst = 0, sum = 0, n = 0;
+} behind;
+
 std::string controlBuf;
 
 void handleControlLine(const std::string &line) {
   if (line.empty()) return;
   if (line == "quit") {
     running = false;
+    Sim::emit("ok %s", line.c_str());
+    return;
+  }
+  if (line == "behind") {
+    Sim::emit("behind %llu %llu", (unsigned long long)behind.worst,
+              (unsigned long long)(behind.n ? behind.sum / behind.n : 0));
+    behind = {};
     Sim::emit("ok %s", line.c_str());
     return;
   }
@@ -277,6 +292,10 @@ int main(int argc, char **argv) {
         start + uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
                              Clock::now() - epoch)
                              .count());
+    const uint64_t late = wall > Sim::nowUs() ? wall - Sim::nowUs() : 0;
+    behind.worst = std::max(behind.worst, late);
+    behind.sum += late;
+    behind.n++;
     if (rxIntervalUs) Sim::serialRxOpen = wall - lastRx >= rxIntervalUs;
     for (unsigned n = 0; n < PASSES_PER_BURST && Sim::nowUs() < wall; n++) {
       {

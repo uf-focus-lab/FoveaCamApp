@@ -192,6 +192,7 @@ for (const profile of PROFILES) {
       const f0 = rig.faults.length, e0 = rig.exposures.length, p0 = m.probe();
       await send();
       const tStart = steadyNowNs(), startMs = host.nowMs();
+      await rig.sim.behind();
       let faultedProbes = 0, stopStart = false, stoppedNs = 0n, startedNs = 0n, startedLive = false;
       const states = new Set<string>();
       let lastResend = -Infinity;
@@ -228,6 +229,7 @@ for (const profile of PROFILES) {
       running = false;
       await feed;
       const p1 = m.probe();
+      const behind = await rig.sim.behind();
       await m.visits([]);
       unlink?.();
       imm?.release();
@@ -304,7 +306,7 @@ for (const profile of PROFILES) {
       const verdict = !fail.length ? "pass" : stalled ? `inconclusive (host stalled ${stalledMs.toFixed(0)} ms)` : "FAIL";
       if (stalled && attempt < ATTEMPTS) flights.splice(flights.findIndex((f) => f.c === c && f.attempt === attempt) + 1, 0, { c, attempt: attempt + 1 });
       else if (fail.length) failures.push(`${name}: ${stalled ? `${verdict}: ` : ""}${fail.join("; ")}`);
-      console.log(`${verdict} ${name.padEnd(16)} ${rows.join(" | ")} | ${JSON.stringify(statuses)} ${JSON.stringify(kinds)} underruns ${underruns} restarts ${restarts} replans ${p1.replans - p0.replans} (${((p1.replans - p0.replans) / Number((tEnd - tStart) / 1_000_000n) * 1000).toFixed(1)}/s) late ${p1.lateRetries - p0.lateRetries} states ${[...states].join(",")}${fail.length ? ` | ${fail.join("; ")}` : ""}`);
+      console.log(`${verdict} ${name.padEnd(16)} ${rows.join(" | ")} | ${JSON.stringify(statuses)} ${JSON.stringify(kinds)} underruns ${underruns} restarts ${restarts} replans ${p1.replans - p0.replans} (${((p1.replans - p0.replans) / Number((tEnd - tStart) / 1_000_000n) * 1000).toFixed(1)}/s) late ${p1.lateRetries - p0.lateRetries} states ${[...states].join(",")} behind ${behind.worst.toFixed(1)}/${behind.mean.toFixed(2)} ms reserve ${(p1.planning.reserveUs / 1000).toFixed(0)} reply ${(p1.planning.replyUs / 1000).toFixed(0)} ms${fail.length ? ` | ${fail.join("; ")}` : ""}`);
     }
   } finally {
     const worst = rig.worst();

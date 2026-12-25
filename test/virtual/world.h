@@ -88,6 +88,9 @@ public:
   void at(int64_t atNs, std::function<void()> task) { tasks_.emplace(atNs, std::move(task)); }
   // Runs until `done`, at most `limitNs`; whether it was.
   bool runUntil(const std::function<bool()> &done, int64_t limitNs);
+  // The controller, a process like fovea-fw-sim, is starved until it and its
+  // clock are `ns` behind, and stays there.
+  void fallBehind(int64_t ns) { behindNs_ = ns; }
   // The controller goes on alone: the host's threads are not scheduled.
   void stallHost(int64_t ns);
 
@@ -131,6 +134,7 @@ private:
 
   void advance(int64_t untilNs);
   void controllerPass(int64_t ns);
+  void loopOnce(int64_t ns);
   void deliverToController();
   void collectFromController();
   void receive();
@@ -140,6 +144,7 @@ private:
   void onTrigger(unsigned camera);
 
   const Costs costs_;
+  int64_t behindNs_ = 0, lagNs_ = 0;
   int64_t now_ = BOOT_NS;
   bool advancing_ = false, inCycle_ = false, posted_ = false, frozen_ = false;
   const Job *job_ = nullptr;

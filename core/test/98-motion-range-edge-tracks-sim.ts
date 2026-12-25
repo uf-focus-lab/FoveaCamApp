@@ -67,7 +67,7 @@ try {
         if (o.motion !== "tri" && miss > SHIFTED_MISS_PX) fail.push(`shifted centres miss by ${miss.toFixed(1)} px`);
       }
       if (fail.length) failed.push(name);
-      console.log(`${fail.length ? "FAIL" : "pass"} ${name.padEnd(30)} Ok L ${r.ok.L} R ${r.ok.R} skipped ${r.skipped} | age med ${med(r.ageMs).toFixed(1)} p95 ${p95(r.ageMs).toFixed(1)} ms | err med ${med(r.errPx).toFixed(1)} p95 ${p95(r.errPx).toFixed(1)} px | peak ${r.peakV.toFixed(2)} V | ${JSON.stringify(r.statuses)} ${JSON.stringify(r.faults)} faulted ${r.faultedProbes} shifted ${r.shifts} records ${r.aims.filter((a) => a.shiftPx != null).length} edge ${Math.max(...r.aims.filter((a) => a.eye === "L").map((a) => a.drawnPx)).toFixed(1)} px${fail.length ? ` | ${fail.join("; ")}` : ""}`);
+      console.log(`${fail.length ? "FAIL" : "pass"} ${name.padEnd(30)} Ok L ${r.ok.L} R ${r.ok.R} skipped ${r.skipped} | age med ${med(r.ageMs).toFixed(1)} p95 ${p95(r.ageMs).toFixed(1)} ms | err med ${med(r.errPx).toFixed(1)} p95 ${p95(r.errPx).toFixed(1)} px | peak ${r.peakV.toFixed(2)} V | ${JSON.stringify(r.statuses)} ${JSON.stringify(r.faults)} faulted ${r.faultedProbes} shifted ${r.shifts} records ${r.aims.filter((a) => a.shiftPx != null).length} edge ${Math.max(...r.aims.filter((a) => a.eye === "L").map((a) => a.drawnPx)).toFixed(1)} px behind ${r.simBehind.worst.toFixed(1)}/${r.simBehind.mean.toFixed(2)} ms reserve ${(r.planning.reserveUs / 1000).toFixed(0)} reply ${(r.planning.replyUs / 1000).toFixed(0)} ms${fail.length ? ` | ${fail.join("; ")}` : ""}`);
     }
 } finally {
   const worst = rig.worst();

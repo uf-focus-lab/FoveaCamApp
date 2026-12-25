@@ -222,6 +222,20 @@ void World::advance(int64_t untilNs) {
 // ---- the controller ---------------------------------------------------------
 
 void World::controllerPass(int64_t ns) {
+  if (lagNs_ < behindNs_) {
+    lagNs_ += ns;
+    return;
+  }
+  // Catches up at ten times its pace.
+  for (int k = 0; k < 9 && lagNs_ > behindNs_; k++) {
+    const int64_t more = std::min(ns, lagNs_ - behindNs_);
+    lagNs_ -= more;
+    loopOnce(0);
+  }
+  loopOnce(ns);
+}
+
+void World::loopOnce(int64_t ns) {
   if (now_ >= controllerPollAt_) {
     controllerPollAt_ += costs_.controllerPollNs;
     deliverToController();
@@ -231,7 +245,7 @@ void World::controllerPass(int64_t ns) {
     Sim::Firmware firmware;
     loop();
   }
-  const int64_t since = now_ + ns - BOOT_NS;
+  const int64_t since = now_ + ns - lagNs_ - BOOT_NS;
   Sim::advanceTo(bootUs_ + uint64_t(since + int64_t(double(since) * costs_.driftPpm / 1e6)) / 1000);
 }
 

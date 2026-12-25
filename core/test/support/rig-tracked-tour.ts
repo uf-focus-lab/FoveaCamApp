@@ -79,6 +79,9 @@ export type CaseResult = {
   planFaults: number;
   underruns: number;
   restarts: number;
+  // How far the simulated controller was behind the wall clock, ms.
+  simBehind: { worst: number; mean: number };
+  planning: Metrics["planning"];
   ageMs: number[];
   errPx: number[];
   revisions: number[];
@@ -193,6 +196,7 @@ export async function openRig(profile: "lifted" | "baseline", eyeModels?: Record
     let refusedAtCall: string | null = null;
     try { await m.visits(visitsOn(id, o.shape, o.eyes), { repeat: true }); } catch (e: any) { refusedAtCall = `${e.code} ${e.message}`; }
     const tStart = steadyNowNs();
+    await sim.behind();
     caseWorst = 0;
     let faultedProbes = 0;
     for (let k = 0; k < o.seconds * 4; k++) {
@@ -204,6 +208,7 @@ export async function openRig(profile: "lifted" | "baseline", eyeModels?: Record
     feeding = false;
     await feed;
     const p1 = m.probe();
+    const simBehind = await sim.behind();
     const peakV = caseWorst / D;
     home();
     unlink?.();
@@ -243,7 +248,7 @@ export async function openRig(profile: "lifted" | "baseline", eyeModels?: Record
       ok, okLate, statuses, faults: kinds,
       planFaults: fs.filter((f) => f.source === "planner" && f.kind === "plan").length,
       underruns: p1.underruns - p0.underruns, restarts: p1.restarts - p0.restarts,
-      ageMs, errPx, revisions: p1.lanes.map((l) => l.program.revision), refusedAtCall,
+      simBehind, planning: p1.planning, ageMs, errPx, revisions: p1.lanes.map((l) => l.program.revision), refusedAtCall,
       faultedProbes, peakV, skipped, shifts: p1.trackShifts - p0.trackShifts, aims,
     };
   }
