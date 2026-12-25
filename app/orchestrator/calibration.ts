@@ -357,6 +357,7 @@ export async function acquireTriple<C extends Contract>(
   return null;
 }
 
+/** The ID of the whole static calibration in force. */
 export function mirrorStaticHash({ inputs, baselineMm }: Pick<CalibratedTriple, "inputs" | "baselineMm">) {
   const { LE, RE, CI, config } = inputs;
   const fit = ({ features, targets, expansions, parameters }: typeof LE.A2V | typeof LE.A2H) =>
@@ -364,12 +365,18 @@ export function mirrorStaticHash({ inputs, baselineMm }: Pick<CalibratedTriple, 
   const eye = ({ A2V, V2A, A2H, magnification }: typeof LE) =>
     ({ A2V: fit(A2V), V2A: fit(V2A), A2H: fit(A2H), magnification });
   const center = CI.undistort?.calibration;
-  // The roll moves no mirror: a profile measured without it stays valid.
   const pointing = (drift: PointingDrift | null | undefined) => drift && pointingOf(drift);
   return stableHash(canonicalize({
     L: eye(LE), R: eye(RE), baselineMm, driftL: pointing(config.drift_l), driftR: pointing(config.drift_r),
     sensor: center?.sensor_size, intrinsic: center?.camera_matrix, distortion: center?.dist_coeffs,
   }));
+}
+
+/** What a mirror-dynamics profile depends on: each eye's volts to angle. The lens, the drift, the
+ *  baseline and the fovea images may be calibrated again without measuring the mirrors again. */
+export function mirrorSteeringHash({ inputs }: Pick<CalibratedTriple, "inputs">) {
+  const fit = ({ features, targets, expansions, parameters }: typeof inputs.LE.V2A) => ({ features, targets, expansions, parameters });
+  return stableHash(canonicalize({ L: fit(inputs.LE.V2A), R: fit(inputs.RE.V2A) }));
 }
 
 /** The controller settings a mirror-dynamics profile is bound to. */
@@ -429,18 +436,15 @@ export async function watchMirrorDynamics(
     if (binding && typeof binding.revision === "string" && isRecordId(binding.revision)) {
       const profilePath = [MIRROR_DYNAMICS_STORE, "profiles", binding.revision];
       listeners.push(subscribe(profilePath, invalidate));
-      listeners.push(subscribe(triple.configPath, invalidate));
-      listeners.push(subscribeDirectory(INTRINSIC_STORE, invalidate));
       listeners.push(subscribeDirectory(EXTRINSIC_STORE, invalidate));
       const profile = await read<MirrorDynamicsProfile | null>(profilePath, null);
-      rig.staticHash = await mirrorStaticHash(triple);
+      rig.staticHash = await mirrorSteeringHash(triple);
       let result = await resolveMirrorDynamics(rig, binding, profile, Date.now());
       if (result.mode === "qualified" && !invalidated) {
         // The window leases its static mapping once, even across successive runs.
         const { L, C, R } = triple.leases;
         const inputs = await loadConversions(L.camera, C.camera, R.camera);
-        const current = await mirrorStaticHash({ inputs, baselineMm: posFinite(inputs.config.baseline_mm) });
-        if (current !== rig.staticHash) result = mirrorBaseline("Static calibration changed since acquisition");
+        if (await mirrorSteeringHash({ inputs }) !== rig.staticHash) result = mirrorBaseline("Steering changed since acquisition");
         else expireAt(result.expiresAtMs);
       }
       decision = invalidated ? mirrorBaseline("Mirror calibration changed during lookup") : result;
