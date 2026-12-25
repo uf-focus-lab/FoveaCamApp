@@ -29,6 +29,8 @@ const props = withDefaults(
     color?: string;
     /** Color for PROJECTED (solve) points. */
     projColor?: string;
+    /** The datapoints come from a solve, not from pictures: rings instead of dots. */
+    computed?: boolean;
   }>(),
   { color: "var(--accent-bright)", projColor: "var(--warn)" },
 );
@@ -47,6 +49,7 @@ const stroke = computed(() => span.value / 900);
 
 <template>
   <g class="cal-marks">
+    <title v-if="props.computed">Computed datapoints, not captured</title>
     <g v-for="(pt, pi) in proj.points" :key="pi">
       <line
         v-for="(o, ci) in pt.observed"
@@ -74,7 +77,9 @@ const stroke = computed(() => span.value / 900);
         :cx="o.x"
         :cy="o.y"
         :r="dot"
-        :fill="color"
+        :fill="props.computed ? 'none' : color"
+        :stroke="props.computed ? color : undefined"
+        :stroke-width="props.computed ? stroke : undefined"
       />
     </g>
   </g>

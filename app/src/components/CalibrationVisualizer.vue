@@ -73,7 +73,7 @@ const projColor = "var(--warn)";
       />
       <!-- Shared observed-vs-projected marks (same component the live overlay
            mounts inside a StreamView slot). -->
-      <CalibrationMarks :dataset="dataset" :color="color" :proj-color="projColor" />
+      <CalibrationMarks :dataset="dataset" :computed="props.computed" :color="color" :proj-color="projColor" />
     </svg>
     <div v-if="!overlay" class="legend">
       <span class="li"><span class="swatch dot" :style="{ background: color }"></span>{{ source }}</span>
