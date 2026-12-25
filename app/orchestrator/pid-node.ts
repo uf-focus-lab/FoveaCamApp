@@ -159,7 +159,7 @@ export function createPidNode<V>(opts: PidNodeOptions<V>): PidNodeHandle<V> {
 
   const undraw = drawGraph(id, {
     services: {
-      [id]: { kind, output, inputs: opts.inputs.map(({ from, port, type = PID_STREAM }) => ({ from, port, type })) },
+      [id]: { kind, transport: "js", output, inputs: opts.inputs.map(({ from, port, type = PID_STREAM }) => ({ from, port, type })) },
       ...Object.fromEntries(opts.outputs.map((o) =>
         [o.to, { inputs: opts.outputs.filter(({ to }) => to === o.to).map(({ port, type = output }) => ({ from: id, port, type })) }])),
     },

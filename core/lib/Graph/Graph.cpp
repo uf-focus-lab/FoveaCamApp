@@ -447,7 +447,8 @@ std::vector<Row> Engine::report() const {
     for (const auto &hold : description.holds) {
       rows[at.at(hold.pipe)].holds.push_back(hold);
       if (const auto by = at.find(hold.by); by != at.end())
-        rows[by->second].inputs.push_back({hold.pipe, hold.port.empty() ? "in" : hold.port});
+        rows[by->second].inputs.push_back({.from = hold.pipe, .port = hold.port.empty() ? "in" : hold.port,
+                                           .ring = hold.maxHz > Pipe::NO_RING});
     }
     for (const auto &[id, label] : description.labels)
       if (const auto it = at.find(id); it != at.end())

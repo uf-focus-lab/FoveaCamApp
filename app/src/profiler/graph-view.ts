@@ -322,6 +322,7 @@ function flowValue(f: EdgeFlow): string | null {
  *  inter-arrival gaps), drop rate, consumer refcount. */
 export function edgeDetail(e: GraphEdge): HoverDetail {
   const rows: HoverDetail["rows"] = [["port", e.port]];
+  if (e.transport) rows.push(["via", { native: "native", ring: "shared memory", js: "JavaScript" }[e.transport]]);
   const tx = txOf(e);
   const rx = e.rx;
   const txValue = tx && flowValue(tx);

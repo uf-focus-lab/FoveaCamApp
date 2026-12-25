@@ -35,7 +35,7 @@ export function readRaw(graph: OwnedGraph, leases: Leases, read: Iterable<Eye | 
   }
   const description: Description = {
     nodes, labels,
-    services: { [APP]: { kind: "analysis", transport: "native" } },
+    services: { [APP]: { kind: "analysis", transport: "js" } },
     holds: roles.map((role) => ({ pipe: specs[role].id, maxHz: Infinity, by: APP, port: role })),
   };
   const applied = graph.apply(description);

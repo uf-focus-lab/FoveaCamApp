@@ -59,7 +59,9 @@ declare module "core/Graph" {
    *  only adds inputs. */
   export interface Service {
     kind?: string;
-    transport?: "native" | "worker" | "port" | "sink";
+    /** `js` and `worker` run JavaScript: no sample on its way to a mirror or a
+     *  recording may pass them. */
+    transport?: "native" | "js" | "worker" | "sink";
     inputs?: readonly Input[];
     output?: StreamType | null;
   }
@@ -82,10 +84,12 @@ declare module "core/Graph" {
   export interface Row {
     id: string;
     kind: string;
-    transport: "pipe" | "native" | "worker" | "port" | "sink";
+    transport: "pipe" | "native" | "js" | "worker" | "sink";
     owners: string[];
     label?: string;
-    inputs: (Input & { queue?: { highWater: number; capacity: number } })[];
+    /** How each input arrives: a pointer in this process, a shared-memory ring,
+     *  or through JavaScript. */
+    inputs: (Input & { transport: "native" | "ring" | "js"; queue?: { highWater: number; capacity: number } })[];
     output: StreamType | null;
     epoch?: number;
     state?: "parked" | "running" | "failed";

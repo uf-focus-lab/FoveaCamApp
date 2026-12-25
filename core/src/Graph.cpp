@@ -446,6 +446,10 @@ Napi::Value reportOut(Napi::Env env) {
       row.stats = row.output->probe();
     }
 
+  const auto runsJs = [&](const std::string &id) {
+    const auto it = at.find(id);
+    return it != at.end() && (rows[it->second].transport == "js" || rows[it->second].transport == "worker");
+  };
   auto out = Array::New(env, rows.size());
   for (size_t i = 0; i < rows.size(); ++i) {
     const auto &row = rows[i];
@@ -474,6 +478,7 @@ Napi::Value reportOut(Napi::Env env) {
       input.Set("from", edge.from);
       input.Set("port", edge.port);
       input.Set("type", typeOut(env, edge));
+      input.Set("transport", edge.ring ? "ring" : runsJs(row.id) || runsJs(edge.from) ? "js" : "native");
       if (edge.lossy >= 0)
         input.Set("lossy", edge.lossy != 0);
       if (const auto queue = queues.find({row.id, k}); queue != queues.end()) {

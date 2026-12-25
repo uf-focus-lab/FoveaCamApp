@@ -90,6 +90,7 @@ export function topologyFold(): (rows: readonly Row[], workloads: Record<string,
           to: row.id,
           port: input.port,
           type: input.type as StreamType,
+          transport: input.transport,
           ratePerSec: rx?.hz,
           ...defined({
             tx,
@@ -108,7 +109,7 @@ export function topologyFold(): (rows: readonly Row[], workloads: Record<string,
         const id = `${row.id}/consumers`, tx = sent(row.id);
         nodes.push({ id, kind: "view", output: null, transport: "sink" });
         edges.push({
-          from: row.id, to: id, port: "in", type: row.output as StreamType, consumers, lossy: true,
+          from: row.id, to: id, port: "in", type: row.output as StreamType, transport: "ring", consumers, lossy: true,
           ratePerSec: tx?.hz, bytesPerSec: tx?.bytesPerSec, ...defined({ tx }),
         });
       }

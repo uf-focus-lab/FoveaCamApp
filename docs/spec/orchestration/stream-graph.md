@@ -142,7 +142,21 @@ edge is camera→fovea.
 | `pipe` | SHM seqlock ring, readable cross-process | converter/undistort/fovea outputs |
 | `port` | worker_thread MessagePort | vision kernel results |
 | `channel` | orchestrator↔renderer session channel | frame topics, telemetry |
+| `js` | a result handled by JavaScript in the orchestrator | taps, solvers |
+| `worker` | a result handled by a JavaScript worker | vision kernels |
 | `sink` | consumes only | renderer views, recorder |
+
+`report()` names each edge's transport: `ring` for a hold that reads shared memory, `js`
+where either end runs JavaScript, else `native`.
+
+### Control paths {#control-paths}
+
+**No JavaScript runs between a sensor sample and the mirror command or recorded frame it
+causes.** `jsControlEdges` (`app/orchestrator/control-path.ts`) walks back from every
+`mirror-out`, `controller` and `recorder` and lists the `js` edges on the way.
+`app/test/control-edges.test.ts` builds every app's declared graph without hardware and
+compares the list with `CONTROL_EDGE_DEBT`: a new edge fails it, and so does an entry that is
+gone. JavaScript may read results for a display, for telemetry and in a calibration solver.
 
 **SHM pipes** are the frame backbone: a C++ publisher thread owns the
 seqlock/memcpy off the JS loop; `PipeSpec` declares format/dtype/dims/

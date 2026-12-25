@@ -34,7 +34,7 @@ export type StreamTransport =
   | "native" // C++ thread → C++ thread, in-process
   | "pipe" // SHM seqlock ring (readable cross-process)
   | "worker" // JS worker_thread compute node (vision kernels)
-  | "port" // worker_thread MessagePort
+  | "js" // JavaScript on the orchestrator's loop
   | "channel" // orchestrator↔renderer session channel (frames/telemetry)
   | "sink"; // consumes only (renderer view, recorder file)
 
@@ -96,6 +96,8 @@ export type GraphEdge = {
   to: string; // consumer node id
   port: string; // consumer's input port name ("C", "L", "R", "in", ...)
   type: StreamType;
+  /** How it arrives: a pointer in process, a shared-memory ring, or through JavaScript. */
+  transport?: "native" | "ring" | "js";
   /** Pipe-backed edges: live consumer refcount on the producer's pipe. */
   consumers?: number;
   /** TX: what the PRODUCER put on the wire (its output meter + pipe byte

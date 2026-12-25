@@ -20,6 +20,7 @@
 
 namespace PortPipe {
 struct InPort;
+struct OutPort;
 }
 
 namespace Graph {
@@ -44,6 +45,7 @@ public:
     std::string pixelFormat; // empty: the source's declared format
     std::string dtype;
     std::string schema; // non-empty: an analysis edge
+    bool ring = false;  // read through shared memory
   };
 
   virtual ~Node() = default;
@@ -63,6 +65,12 @@ public:
   virtual Status status() { return {}; }
   /** A native IN port another node links to, e.g. "exposures". */
   virtual std::shared_ptr<PortPipe::InPort> inPort(const std::string &) { return nullptr; }
+  /** The native OUT port of a node of results; `name` picks one of several. */
+  virtual std::shared_ptr<PortPipe::OutPort> outPort(const std::string & = {}) { return nullptr; }
+  /** Hands `tap` every result until the handle goes: for display and telemetry,
+   *  never on the way to a mirror. Null for a node without results. */
+  using Tap = std::function<void(const Value &)>;
+  virtual std::shared_ptr<void> tap(Tap) { return nullptr; }
 
   /** Throws when a reader the graph does not know (a record tap, a link, an
    *  iterator) cannot go on with `next`, the node built in this one's place. */
@@ -153,7 +161,7 @@ struct Hold {
 /** Something that runs outside the graph and is drawn with it. */
 struct Service {
   std::string kind;
-  std::string transport = "native";
+  std::string transport = "native"; // "js" and "worker" run JavaScript
   std::vector<Node::Edge> inputs;
   std::optional<Node::Edge> output; // the type it emits; `from` is unused
 };

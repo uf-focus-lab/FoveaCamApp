@@ -219,8 +219,8 @@ export function memoryGraph(): GraphApi {
       const rows = new Map<string, Row>();
       const frame = (node: Node | undefined) => node && "output" in node
         ? { kind: "frame" as const, pixelFormat: node.output.pixelFormat, dtype: node.output.dtype } : null;
-      const read = (from: string, port: string) =>
-        ({ from, port, type: frame(live.get(from)?.node) ?? { kind: "frame" as const, pixelFormat: "RGBA8", dtype: "U8" } });
+      const read = (from: string, port: string, transport: Row["inputs"][number]["transport"] = "native") =>
+        ({ from, port, transport, type: frame(live.get(from)?.node) ?? { kind: "frame" as const, pixelFormat: "RGBA8", dtype: "U8" } });
       for (const [id, { node, epoch }] of live)
         rows.set(id, {
           id, kind: node.kind, transport: "output" in node ? "pipe" : "native", owners: [], epoch, state: "parked",
@@ -233,7 +233,7 @@ export function memoryGraph(): GraphApi {
           const row = rows.get(id) ?? { id, kind: "", transport: "native" as const, owners: [], inputs: [], output: null };
           if (!row.kind) Object.assign(row, { kind: service.kind ?? "", transport: service.transport ?? "native", output: service.output ?? null });
           row.owners.push(owner);
-          row.inputs.push(...(service.inputs ?? []));
+          row.inputs.push(...(service.inputs ?? []).map((input) => ({ ...input, transport: "native" as const })));
           rows.set(id, row);
         }
       }
@@ -243,14 +243,19 @@ export function memoryGraph(): GraphApi {
           held.state = "running";
           held.pipe!.consumers++;
           held.pipe!.readers.push({ by, maxHz });
-          rows.get(by)?.inputs.push(read(pipe, port));
+          rows.get(by)?.inputs.push(read(pipe, port, maxHz > 0 ? "ring" : "native"));
         }
         for (const [id, label] of Object.entries(labels ?? {})) {
           const row = rows.get(id);
           if (row) row.label = label;
         }
       }
-      return [...rows.values()];
+      const runsJs = (id: string) => ["js", "worker"].includes(rows.get(id)?.transport ?? "");
+      return [...rows.values()].map((row) => ({
+        ...row,
+        inputs: row.inputs.map((input) =>
+          input.transport === "native" && (runsJs(row.id) || runsJs(input.from)) ? { ...input, transport: "js" as const } : input),
+      }));
     },
   };
 }
