@@ -77,6 +77,7 @@ static void pitched() {
         printf("  pitch, %s, back %u µs, size %.1f: %.1f %% drawn, row %u µs, valid %.1f %%\n",
                modelled ? "rig" : "ideal", flyback, part, 100 * ref.shape.size() / asked, r.row_us, 100 * valid / period);
         EXPECT(valid > 0.3 * period);
+        EXPECT(ref.shape.size() > (part < 1 || !modelled ? 0.999 : 0.85) * asked);
       }
   }
 }

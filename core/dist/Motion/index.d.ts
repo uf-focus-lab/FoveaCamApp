@@ -688,7 +688,11 @@ declare module "core/Motion" {
       | { angles: Vec2 | [Vec2, Vec2] }
       | { direction: Vec2 }
     ),
-  ): TestSource & { readonly setpoint_out: OutPort<SetpointSample> } | string;
+  ): (TestSource & {
+    readonly setpoint_out: OutPort<SetpointSample>;
+    /** Samples the stream refused, by PlannerFault. */
+    refused(): Record<string, number>;
+  }) | string;
   /** Test only: the native volts → homography chain of an eye model with `a2h`, 3×3 row-major; null without one. */
   export function __steeringHomography(eyeModel: EyeModel, volts: Vec2): number[] | null;
 }
