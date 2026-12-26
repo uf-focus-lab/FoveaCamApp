@@ -112,6 +112,17 @@ int readSerial() {
   return Serial.read();
 }
 
+// The core's flush timer shares the transmit buffer's position with its writer.
+// The compiled writer reads that position before it holds the timer off: a
+// flush in between sends the write into the buffer already gone and the old
+// bytes of the next one to the host.
+void writeSerial(const uint8_t *data, size_t size) {
+  NVIC_DISABLE_IRQ(IRQ_USB1);
+  asm volatile("dsb\n\tisb" ::: "memory");
+  Serial.write(data, size);
+  NVIC_ENABLE_IRQ(IRQ_USB1);
+}
+
 void watchdogStart(uint32_t timeout_ms, void (*warning)(const Frame &)) {
   uint32_t halfSeconds = (timeout_ms + 499) / 500;
   if (halfSeconds < 2) halfSeconds = 2;
