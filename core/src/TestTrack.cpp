@@ -100,7 +100,8 @@ private:
         r->rect.x = r->rivals[seq % 5].corner.x;
         r->rivals.erase(r->rivals.begin() + int(seq % 5));
       }
-      r->seq = seq + 1;
+      // The app's two eyes are matched in one wide picture: its number is the same for both.
+      r->seq = uint64_t(double(stamp) * hz_ / 1e9);
       r->stampNs = r->needleNs = stamp;
       return r;
     } else {

@@ -337,7 +337,8 @@ void gapAxes(const Rows &g, unsigned row, Axis (&axes)[2]) {
   axes[1] = {g.y(row), 0, g.y(next), 0};
 }
 
-// Minimum turns for rows of `row_us`; the back gap lasts at least `back_us`.
+// Minimum turns for rows of `row_us`; the back gap lasts at least `back_us`,
+// and a turn what the row leaves of the pitch, where it has one.
 bool turnsFor(Raster &r, uint32_t row_us, uint32_t back_us, const TurnLimits &l) {
   r.row_us = row_us;
   r.blank_us = r.flyback_us = 1;
@@ -349,6 +350,12 @@ bool turnsFor(Raster &r, uint32_t row_us, uint32_t back_us, const TurnLimits &l)
     gapAxes(g, 0, axes);
     if (!fastestTurn(axes, l, inner))
       return false;
+    if (r.pitch_us) {
+      if (row_us + inner.duration() > r.pitch_us ||
+          (row_us + inner.duration() < r.pitch_us && !turnOf(axes, r.pitch_us - row_us, l, inner)) ||
+          row_us + inner.duration() != r.pitch_us)
+        return false;
+    }
   }
   gapAxes(g, r.rows - 1u, axes);
   if (!fastestTurn(axes, l, back))
@@ -382,6 +389,8 @@ bool fastestTurns(Raster &r, const TurnLimits &l, uint32_t period_us) {
            rowsAndTurns(probe) + probe.back.duration() <= period_us;
   };
   uint32_t lo = 1, hi = period_us / r.rows;
+  if (r.rows > 1 && r.pitch_us)
+    hi = std::min(hi, r.pitch_us);
   while (lo < hi) {
     const uint32_t mid = lo + (hi - lo + 1) / 2;
     if (fits(mid))
@@ -534,7 +543,7 @@ void Shape::appendKey(std::vector<double> &k) const {
     const Raster &r = raster;
     k.insert(k.end(), {double(r.rows), double(r.row_us), double(r.blank_us), double(r.flyback_us),
                        r.amp_x_rad, r.amp_y_rad, r.axis_rad, double(r.bidirectional),
-                       double(r.ramp_us)});
+                       double(r.ramp_us), double(r.pitch_us)});
     for (const Turn &turn : {r.turn, r.back}) {
       k.insert(k.end(), {double(turn.ramp_us), double(turn.coast_us), double(turn.parabola),
                          double(turn.smooth), double(turn.commanded), double(turn.settle_us),

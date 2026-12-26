@@ -171,10 +171,13 @@ Every offset is in radians in the WIDE angular frame, around the center ray `A0 
 | --- | --- | --- | --- | --- |
 | Ring (`ellipse`) | `ring {periodUs: T, ampRad: a, ratio, axisRad: θ}` | 2T (two orbits) | the first orbit | 0.5 |
 | Sawtooth (`sawtooth`) | `raster {rows: 1, ampXRad: a, ampYRad: 0, axisRad: θ}`, `fastest: {periodUs: T}` | T | `saw_window` fractions of the planner's sweep | planner |
-| Snake (`zigzag`) | `snake {rows, rowUs, blankUs, flybackUs, ampXRad, ampYRad}`, `fastest: {periodUs: N × (D + B) + F}` | N × (D + B) + F | first to last sweep of each batch | planner |
+| Snake (`zigzag`) | `snake {rows, rowUs, blankUs, flybackUs, ampXRad, ampYRad}`, `fastest: {periodUs: N × (D + B) + F, keepPitch: true}` | N × (D + B) + F | first to last sweep of each batch | planner |
 
 Sawtooth and Snake ask for the kernel's minimum-time turns at a fixed period: the planner
-lengthens the rows to fill it, so the valid window is as large as the mirror allows.
+lengthens the sawtooth's row to fill it, so the valid window is as large as the mirror
+allows. A snake's rows stay D + B apart: a row is as long as its turn leaves, longer or
+shorter than D (5120 µs rows fly as 2303 µs on the rig at 0.55°, their sweeps 3.2 ms): the
+emitter plays them at that pitch, and a row drawn off it shears the picture.
 The sawtooth's row is sent with a placeholder flyback (`SAW_FLYBACK_US`, at most half
 the period) that the minimum-time return replaces. The planner keeps the period exactly:
 a code read along the sweep holds still only at the emitter's period. Together a scan's
@@ -323,12 +326,13 @@ unit-tested with a fake camera in `mirror-link-exposure.test.ts`) and
 frame. Sawtooth exposes `saw_window` fractions of its sweep; a window that
 would run into the next one's readout ends that much earlier. Snake exposes rows in groups
 of `zigzag_batch_rows` (zero: all rows), each from its first row's sweep start to its last
-row's sweep end. A window opens at least the camera's readout
+row's sweep end; what the first and last rows hold into the flyback is left out. A window opens at least the camera's readout
 (`readoutSpacingUs`, sent to the stream with `lease.setReadout`) after the one before it
 closes, the stream's own overlap rule. Snake batches closer than that alternate frames:
 odd batches expose in the next period, the frame period doubles, and a window that would
-still run into the next one's readout ends that much earlier. Each window is one repeating
-exposure request:
+still run into the next one's readout ends that much earlier. Windows are listed in opening
+order, the even batches before the odd, and `batches` names the batch each exposes. Each
+window is one repeating exposure request:
 `{cameras: [eye], pulseUs, atNs: next slot of anchor + offset, everyUs: period,
 throughTransfers: true, slot: window index, program}`, where `program` is new for every
 set of requests. The exposures start once the eye is on its path. They then keep firing
@@ -340,16 +344,18 @@ far off that path it was.
 `raster-stack` pipe per eye. It joins the latest exposure of each batch into one
 preview frame. The session links the eye's fired exposures into the brick
 (`lease.linkExposures(eye, pipeId)`, unlinked before the brick retires), so each frame's
-batch is its exposure's `slot` and a new `program` (an optical-lock move) continues the
-stack instead of restarting it. Unlinked, the brick falls back to timestamp cadence.
+batch is `batches` at its exposure's `slot` and a new `program` (an optical-lock move)
+continues the stack instead of restarting it. Unlinked, the brick falls back to timestamp
+cadence.
 The Alternating pipe is linked the same way and pairs frames on their exposures'
 planned opens. Above eight batches the preview keeps the strongest
 horizontal band of each frame. For unequal batches, ambient is estimated from the
 second-lowest of four startup samples. `zigzag_ambient` (default true) subtracts a
 morphological background (one exposure) or the exposure-scaled per-pixel minimum (2–8
-exposures). Adjacent pairs combine their background-subtracted signals, and the residual
-attenuation across each join is gain-corrected from 40-pixel crossing groups. This
-affects only the preview, and recorded data is never cropped.
+exposures). Neighboring batches combine their background-subtracted signals, and the
+residual attenuation across each join is gain-corrected from 40-pixel crossing groups;
+above eight batches, only where neighbors are exposed in turn. This affects only the
+preview, and recorded data is never cropped.
 
 Sawtooth with **Alternating** binds a native `alternating` pipe per eye with
 `periodNs` equal to the scan period.
@@ -942,16 +948,49 @@ Idle, the scope draws the nominal timing with no valid band and `validFraction: 
 ### Optical lock {#optical-lock}
 
 Snake only. A phase worker reads the eye's raster-stack pipe (stacked), or else its
-convert pipe, and scores the row alignment (`optical-lock.ts`, `observe(cost)`). It
-needs at least four batches and twelve rows. The detector finds each frame's batch from
-the gaps between the exposures as drawn, alternate frames included, and takes one sample
-per pass of the pattern: 256 rows by four at 30 ms a batch, alternating, deliver 17 frames
-a second. After each change the gate waits for the
-first new program plus two periods. Each accepted sample adds the lock delta (search
-span ±300 µs) to `lockOffsetNs` and reissues the eye's scan and exposures on the new
-anchor, with a new exposure `program` label: the linked raster stack keeps its batches
-across the step. The program itself never changes. `snake_feedback[eye]` publishes
-`{status, offsetUs, driftUs, cost}`. Turning `snake_lock` off stops that eye's worker and
+convert pipe, and scores the row alignment (`optical-detector.ts`). It needs at least four
+batches, twelve rows and a flyback that sets one gap apart from the others.
+
+**What the emitter must show.** One LED blinking, on as long as off, a whole number of
+times in one row stride (D + B), with the frame period a whole number of blinks too. Every
+row then draws the same upright stripes, and a phase error displaces the rows drawn one
+way against those drawn the other. For 5120 + 2464 µs rows and a 30,336 µs flyback, a
+1896 µs blink: four a row. The whole picture must lie inside the view. The rows line up
+again every half blink; the lock finds the nearest such phase within ±500 µs of the dial, or
+of the phase it last held. Several LEDs blinking in step lock as one.
+
+**Detector.** The camera stamps the end of an exposure, so a frame's place in the pattern
+comes from the gaps between the windows' closes, ±1 ms. A stacked picture is scored four
+times a pass, once a whole pass has followed the pattern: a drop empties the stack. Single
+exposures are scored once a pass. A picture without a score carries a fault:
+`dark` (no light), `clipped` (light at the edge of the view), `small` (under two pixels a
+row) or `flat` (nothing upright, or opposite strokes in antiphase).
+
+**Loop** (`optical-lock.ts`). A sample counts once a whole pass has been exposed at the
+offset flown: one period and one window, about 4 s at 256 rows. Three samples make an
+observation. The search steps 60 µs at a time toward the lower cost until both sides rise
+0.05 above the valley, and three times the spread of an observation's samples (its upper
+quartile over the search): scores that disagree at one phase show no valley. `Tracking` then probes both sides of it in turn and
+follows the clocks' drift, up to 70 µs an observation. The offset from where the lock
+started, the dial and any correction kept, stays within 500 µs plus 70 µs for every
+observation tracked: past it, or with no valley in the span, the lock is `Out of range` and
+returns to its last held phase, or to its start. A `flat` picture is the search's highest
+cost; any other fault restarts it from the phase held. Every step
+adds to `lockOffsetNs` and reissues the eye's scan and exposures on the new anchor, with a
+new exposure `program` label: the linked raster stack keeps its batches across the step.
+The program itself never changes.
+
+`snake_feedback[eye]` publishes `{status, offsetUs, driftUs, cost, best, fault, frames, lit,
+spacingMs, matched, dropped, restarts}` at least once a second: the frames seen since the worker started and
+those with light in them, the median time between the last pass's frames, the share of
+its gaps that follow the pattern, the frames missed, and how often the pattern broke off and
+the stack restarted. `scan_eyes[eye]` has the drawn row and pitch and the peaks against the
+mirror's limits (`drawn`), the size and ringing (`residual`), and `batches`, which recordings
+keep too. The Optical lock control's tooltip says from them what the
+search is waiting for and gives the emitter's row and frame times from the profile shown;
+alignment reads in percent, `1 − exp(cost)`. A reserved glyph slot holds a warning glyph at
+`No signal` and `Out of range` and a fault glyph at `Check timing`, `Unavailable` and
+`Refused` (`LOCK_GLYPH`). Turning `snake_lock` off stops that eye's worker and
 keeps its offset. A new Start resets it.
 
 ## Recording {#recording}

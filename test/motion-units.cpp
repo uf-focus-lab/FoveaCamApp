@@ -540,7 +540,11 @@ static void vergence() {
   // One step a pair, by the time since the last.
   EXPECT(!v.match(1, {px(0.10, 0.08), 0.9, 1, 950 * MS}, 1002 * MS));
   const double before = v.dof().pan.x;
-  EXPECT(pair(v, 2, px(0.07, 0.05), px(0.13, 0.05), 1005 * MS) == V::Verdict::Stepped);
+  auto slower = v.params();
+  slower.sensitivity = 0.05;
+  v.setParams(slower);
+  EXPECT(!pair(v, 2, px(0.07, 0.05), px(0.13, 0.05), 1080 * MS)); // the mirrors did not stand yet
+  EXPECT(pair(v, 3, px(0.07, 0.05), px(0.13, 0.05), 1081 * MS) == V::Verdict::Stepped);
   EXPECT(near(v.dof().pan.x, before) && near(v.dof().verge, 0.02 * 0.06 * 4));
   EXPECT(near(v.distanceMm(), 200 / (v.dof().verge * v.dof().verge), 1e-3));
 
@@ -563,7 +567,7 @@ static void vergence() {
   v.aim(px(0.3, 0.05), 980 * MS);
   pair(v, 1, px(0.1, 0.05), px(0.1, 0.05), 1000 * MS);
   EXPECT(near(v.error()->pan.x, 0));
-  pair(v, 2, px(0.1, 0.05), px(0.1, 0.05), 1040 * MS);
+  pair(v, 2, px(0.1, 0.05), px(0.1, 0.05), 1090 * MS);
   EXPECT(near(v.error()->pan.x, 0.2));
 
   // What does not step leaves the pose alone, and a hold still tells the error.
@@ -578,13 +582,13 @@ static void vergence() {
   auto p = v.params();
   p.hold = true;
   v.setParams(p);
-  pair(v, 19, px(0, 0), px(0, 0), 1510 * MS);
-  EXPECT(pair(v, 20, px(0, 0), px(0, 0), 1530 * MS) == V::Verdict::Held);
+  pair(v, 19, px(0, 0), px(0, 0), 1560 * MS);
+  EXPECT(pair(v, 20, px(0, 0), px(0, 0), 1580 * MS) == V::Verdict::Held);
   EXPECT(near(v.error()->pan.x, 0.1) && v.dof().pan.x == held);
   p.skewMs = 10;
   v.setParams(p);
-  v.match(0, {px(0, 0), 0.9, 21, 1500 * MS}, 1533 * MS);
-  EXPECT(v.match(1, {px(0, 0), 0.9, 21, 1515 * MS}, 1533 * MS) == V::Verdict::Skewed);
+  v.match(0, {px(0, 0), 0.9, 21, 1550 * MS}, 1583 * MS);
+  EXPECT(v.match(1, {px(0, 0), 0.9, 21, 1565 * MS}, 1583 * MS) == V::Verdict::Skewed);
 
   // While no mirror follows, the error is told and nothing is integrated.
   v = law();
@@ -595,7 +599,7 @@ static void vergence() {
   EXPECT(v.dof().pan.x == 0 && near(v.error()->pan.x, 0.1));
   // A producer that starts again counts from one, and each eye looks for its place anew,
   // in pictures from then on.
-  EXPECT(pair(v, 1, px(0, 0), px(0, 0), 2000 * MS) == V::Verdict::Stale);
+  EXPECT(pair(v, 1, px(0, 0), px(0, 0), 2000 * MS) == std::nullopt);
   for (int n = 1; n <= V::TAKE_AFTER; n++)
     EXPECT(pair(v, uint64_t(n + 1), px(0, 0), px(0, 0), (2100 + 33 * n) * MS) == (n < V::TAKE_AFTER ? V::Verdict::Confirming : V::Verdict::Stepped));
 
@@ -684,6 +688,13 @@ static void vergence() {
     EXPECT(v.dof().verge == pose.verge && v.dof().pan.x == pose.pan.x);
     EXPECT(faded(others, 10) == 0);
   }
+  // A target moved by the auto-tune: no picture of the way there steps, and the places stay known.
+  v = law();
+  v.aim(px(0.12, 0.05), 1000 * MS);
+  v.moved(1000 * MS);
+  EXPECT(!pair(v, 1, px(0.11, 0.05), px(0.11, 0.05), 1079 * MS));
+  EXPECT(pair(v, 2, px(0.11, 0.05), px(0.11, 0.05), 1081 * MS) == V::Verdict::Stepped);
+
   // A released drag puts the eyes on the hand's Verge while pictures of the parallel ones are still
   // under way: they move nothing, and it settles from there (rig, 2026-12-26: 1.73 went on to 3.98 deg).
   {
@@ -750,13 +761,13 @@ static void vergence() {
   int once = 0;
   for (int n = 1; n <= 12; n++)
     for (int eye = 0; eye < 2; eye++) {
-      const V::Match m{.center = px(0.11, 0.05), .score = 0.9, .seq = uint64_t(n), .stampNs = n * 10 * MS,
-                       .viewNs = (n - 1) / (eye ? 3 : 2) * 30 * MS + 1 * MS};
-      once += v.match(eye, m, n * 10 * MS) == V::Verdict::Stepped;
+      const V::Match m{.center = px(0.11, 0.05), .score = 0.9, .seq = uint64_t(n), .stampNs = (100 + n * 30) * MS,
+                       .viewNs = (130 + (n - 1) / (eye ? 3 : 2) * (eye ? 90 : 60)) * MS};
+      once += v.match(eye, m, m.stampNs) == V::Verdict::Stepped;
     }
   EXPECT(once == 4 && v.read(0).pictures - v.read(1).pictures == 2 && v.read(1).matches == 20); // eight are law's
 
-  // Neither picture of a match may show the pose before a write.
+  // Neither picture of a match may show the pose before a write or a step.
   v = law();
   v.seed(1000 * MS);
   const auto taken = [&](uint64_t n, int64_t wide, int64_t view) {
@@ -764,7 +775,7 @@ static void vergence() {
     v.match(0, m, 1100 * MS);
     return v.match(1, m, 1100 * MS);
   };
-  EXPECT(taken(1, 1040 * MS, 1029 * MS) == V::Verdict::Stale && taken(2, 1029 * MS, 1040 * MS) == V::Verdict::Stale);
+  EXPECT(!taken(1, 1040 * MS, 1029 * MS) && !taken(2, 1029 * MS, 1040 * MS));
   EXPECT(taken(3, 1041 * MS, 1041 * MS) == V::Verdict::Confirming && v.dof().pan.x == 0);
 
   // A score without a sharp peak is no place.

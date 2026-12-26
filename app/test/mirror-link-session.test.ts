@@ -339,6 +339,7 @@ const savedProfiles = (patch: Partial<ScanProfile>) => splitScanProfiles({ ...DE
 const savedDisplay = (patch: Partial<EyeDisplayProfile>) =>
   ({ L: { ...DEFAULT_EYE_DISPLAY_PROFILE, ...patch }, R: { ...DEFAULT_EYE_DISPLAY_PROFILE, ...patch } });
 import { graphReport, setGraph } from "@orchestrator/graph";
+import { hostNowNs } from "@orchestrator/time-align";
 import { memoryGraph } from "./helpers/memory-graph";
 import mirrorLinkSession from "@modules/mirror-link/session";
 import {
@@ -727,6 +728,10 @@ describe("graph edits and the cameras", () => {
   });
 });
 
+/** The snake detector's result for the frame just exposed. */
+const phaseSample = (values: object = { cost: -1, fault: null }) => ({ kind: "result" as const, frames: [],
+  values: { frames: 8, lit: 8, spacingMs: 60, matched: 1, deviceTimestamp: Number(hostNowNs()), ...values } });
+
 describe("streamed scans", () => {
   const DEG = Math.PI / 180;
   const LEAD_NS = 30_000_000n;
@@ -993,15 +998,17 @@ describe("streamed scans", () => {
     const h = await harness({ maxFps: 500, configureCameras: fastFoveas, state: { scan_mode: "zigzag", zigzag_rows: 8, zigzag_batch_rows: 2,
       zigzag_row_duration_us: 4000, zigzag_row_blank_us: 1000, zigzag_flyback_blank_us: 5000 } });
     expect(await h.call("startScan"), h.tele.scan_blocked).toBe(true);
-    expect(h.lastScan("R")!.program).toMatchObject({ shape: { kind: "snake", rows: 8 }, fastest: { periodUs: 45_000 } });
+    expect(h.lastScan("R")!.program).toMatchObject({ shape: { kind: "snake", rows: 8 }, fastest: { periodUs: 45_000, keepPitch: true } });
     // The fake planner draws 4375 µs rows on a 5375 µs stride; each batch runs from its first row's sweep to its last's.
     // A batch opens 1 ms after the one before closes, inside the 2 ms readout: odd batches expose the next frame.
     const right = ctl.motion.exposes.filter(e => e.cameras[0] === "R");
     expect(right.map(e => e.pulseUs)).toEqual([9750, 9750, 9750, 9750]);
     const periodNs = 90_000_000;
-    expect(right.map(e => ((Number(e.atNs - right[0]!.atNs) % periodNs) + periodNs) % periodNs)).toEqual([0, 55.75e6, 21.5e6, 77.25e6]);
+    expect(right.map(e => ((Number(e.atNs - right[0]!.atNs) % periodNs) + periodNs) % periodNs)).toEqual([0, 21.5e6, 55.75e6, 77.25e6]);
     expect(right.every(e => e.everyUs === 90_000)).toBe(true);
     expect(right.map(e => e.slot)).toEqual([0, 1, 2, 3]);
+    expect(h.tele.scan_eyes.R.batches).toEqual([0, 2, 1, 3]);
+    expect(h.tele.scan_eyes.R.drawn).toMatchObject({ row_us: 4375, pitch_us: 5375 });
     expect(new Set(right.map(e => e.program)).size).toBe(1);
     expect(ctl.started.filter(id => id.includes("/raster-stack/"))).toHaveLength(2);
     const pipes = h.session.state.scanPipes;
@@ -1022,7 +1029,7 @@ describe("streamed scans", () => {
     await vi.advanceTimersByTimeAsync(50);
     expect(await started, h.tele.scan_blocked).toBe(true);
     expect(ctl.motion.scans.map(s => s.eye)).toEqual(["L", "R"]);
-    expect(h.lastScan("R")!.program.fastest).toEqual({ periodUs: 45_000 });
+    expect(h.lastScan("R")!.program.fastest).toEqual({ periodUs: 45_000, keepPitch: true });
     expect(h.lastScan("R")!.program.shape).toMatchObject({ kind: "snake", rows: 8, rowUs: 4000 });
     expect(ctl.motion.exposes.filter(e => e.cameras[0] === "R").every(e => e.everyUs === 2 * 65_000)).toBe(true);
     expect(ctl.motion.readouts.at(-1)).toEqual({ L: 2000, R: 2000 });
@@ -1036,17 +1043,18 @@ describe("streamed scans", () => {
     await h.call("startScan");
     await settle(30);
     const phase = ctl.workers.find(w => w.init.meterName === "snake-phase/L")!;
-    expect(phase.init.params).toMatchObject({ kind: "snake-phase", rows: 16, stacked: true, samples: [2] });
+    expect(phase.init.params).toMatchObject({ kind: "snake-phase", rows: 16, stacked: true, samples: [0, 1, 2, 3] });
     expect(phase.init.params.gapsUs).toHaveLength(4);
     const before = h.lastScan("L")!;
-    phase.result!({ kind: "result", frames: [], values: { cost: -1 } });
+    phase.result!(phaseSample());
     expect(h.lastScan("L")).toBe(before);
     // Batches inside the 2 ms readout alternate frames: the previous offset drains over two 200 ms frames.
     await h.tick(800);
-    phase.result!({ kind: "result", frames: [], values: { cost: -1 } });
+    for (let look = 0; look < 3; look++) phase.result!(phaseSample({ cost: null, fault: "flat" }));
     await settle();
     const moved = h.lastScan("L")!;
     expect(moved.program).toEqual(before.program);
+    expect(h.tele.snake_feedback.L).toMatchObject({ status: "Searching", fault: "flat" });
     const left = ctl.motion.exposes.filter(e => e.cameras[0] === "L");
     const [first, last] = [left.slice(0, 4), left.slice(-4)];
     expect(last.map(e => e.slot)).toEqual([0, 1, 2, 3]);
@@ -1056,6 +1064,25 @@ describe("streamed scans", () => {
     expect(moved.phaseAnchorNs).not.toBe(before.phaseAnchorNs);
   });
 
+  it("reports what the detector sees, and why it has no cost, without moving the scan", async () => {
+    const h = await harness({ maxFps: 500, configureCameras: fastFoveas, state: { scan_mode: "zigzag", zigzag_rows: 16, zigzag_batch_rows: 4,
+      zigzag_row_duration_us: 4000, zigzag_row_blank_us: 1000, zigzag_flyback_blank_us: 20_000,
+      snake_lock: { L: true, R: false } } });
+    await h.call("startScan");
+    await settle(30);
+    const phase = ctl.workers.find(w => w.init.meterName === "snake-phase/L")!;
+    expect(h.tele.snake_feedback.L).toMatchObject({ status: "Searching", frames: 0, matched: null, cost: null });
+    const before = h.lastScan("L");
+    phase.result!(phaseSample({ frames: 40, lit: 0, matched: .5 }));
+    await settle();
+    expect(h.tele.snake_feedback.L).toMatchObject({ status: "Searching", frames: 40, lit: 0, spacingMs: 60, matched: .5 });
+    await h.tick(800);
+    phase.result!(phaseSample({ cost: null, fault: "small" }));
+    await settle();
+    expect(h.tele.snake_feedback.L).toMatchObject({ status: "No signal", cost: null, fault: "small" });
+    expect(h.lastScan("L")).toBe(before);
+  });
+
   it("optical lock waits out an edit and steps from its phase", async () => {
     const h = await harness({ maxFps: 500, configureCameras: fastFoveas, state: { scan_mode: "zigzag", zigzag_rows: 16, zigzag_batch_rows: 4,
       zigzag_row_duration_us: 4000, zigzag_row_blank_us: 1000, zigzag_flyback_blank_us: 20_000,
@@ -1063,7 +1090,7 @@ describe("streamed scans", () => {
     await h.call("startScan");
     await settle(30);
     await h.tick(800);
-    const sample = () => ctl.workers.filter(w => w.init.meterName === "snake-phase/L").at(-1)!.result!({ kind: "result", frames: [], values: { cost: -1 } });
+    const sample = () => ctl.workers.filter(w => w.init.meterName === "snake-phase/L").at(-1)!.result!(phaseSample());
     const before = h.lastScan("L")!;
     let play!: () => void;
     ctl.motion.playing = new Promise(resolve => { play = resolve; });
@@ -1081,7 +1108,7 @@ describe("streamed scans", () => {
     await vi.advanceTimersByTimeAsync(1000);
     await settle(30);
     await h.tick(800);
-    sample();
+    for (let look = 0; look < 3; look++) sample();
     await settle();
     expect(h.tele.snake_feedback.L.offsetUs).not.toBe(0);
     expect(h.lastScan("L")!.phaseAnchorNs - edited.phaseAnchorNs).toBe(BigInt(h.tele.snake_feedback.L.offsetUs * 1000));
@@ -1377,7 +1404,9 @@ describe("zigzag scan", () => {
     const h = await harness({ state: { scan_mode: "zigzag", zigzag_batch_rows: 1 } });
     expect(await h.call("startScan")).toBe(true);
     expect(h.tele.scan.period_us).toBe(2 * 160_000);
-    expect(h.tele.scan.windows[1].t_offset_us).toBeGreaterThan(160_000);
+    const opens = h.tele.scan.windows.map((w: { t_offset_us: number }) => w.t_offset_us);
+    expect(opens).toEqual([...opens].sort((a, b) => a - b));
+    expect(opens[opens.length >> 1]).toBeGreaterThan(160_000);
     expect(h.tele.scan.mismatch).toBe(false);
   });
 

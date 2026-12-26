@@ -248,7 +248,7 @@ public:
   // Give `ref` the closest shape this lane's limits draw in the time asked
   // for. With `period_us`, a raster gets minimum-time turns around its target
   // at the phase anchor; a nonzero one keeps that period and lengthens the
-  // rows.
+  // rows, within the raster's pitch where it has one.
   // Turns that do not fit ring more, as little more as fits; where turns at
   // the caps do not fit either, or a ring is too fast for them, the shape
   // shrinks about its centre. Fault::Range when `ref` itself leaves the

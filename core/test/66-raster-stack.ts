@@ -33,13 +33,17 @@ advertise(spec);
 assert.throws(() => attachBrick("raster-stack", pipe, {
   inputs: [source], params: { intervalsNs, pulseWidthsUs: [], ambient: true },
 }), /pulseWidthsUs/);
+for (const batches of [[0, 1], [0, 1, 1], [0, 1, 3]])
+  assert.throws(() => attachBrick("raster-stack", pipe, {
+    inputs: [source], params: { intervalsNs, pulseWidthsUs, batches, ambient: true },
+  }), /batches/);
 
 let connection: ReturnType<typeof Pipe.connect> | undefined;
 let handle: object | undefined;
 let sequence = 0n;
 const destination = new ArrayBuffer(bytesPerFrame);
 
-async function attach(gaps: bigint[], widths: number[], ambient: boolean) {
+async function attach(gaps: bigint[], widths: number[], ambient: boolean, batches?: number[]) {
   if (handle && connection) {
     reader.close(handle);
     Pipe.disconnect(pipe, connection.epoch);
@@ -49,7 +53,7 @@ async function attach(gaps: bigint[], widths: number[], ambient: boolean) {
     advertise(spec);
   }
   assert.equal(attachBrick("raster-stack", pipe, {
-    inputs: [source], params: { intervalsNs: gaps, pulseWidthsUs: widths, ambient },
+    inputs: [source], params: { intervalsNs: gaps, pulseWidthsUs: widths, ambient, ...(batches && { batches }) },
   }), true);
   connection = Pipe.connect(pipe);
   handle = reader.open(connection.shmName);
@@ -143,6 +147,26 @@ try {
     await check(852, 40, 0, [bg + 120, bg, bg], bg);
     await check(884, 40, 0, [bg + 120, bg, bg], bg);
   }
+  // Even batches in one frame, odd in the next: batches 0 and 1 are neighbors
+  // two exposures apart, and share the light on their seam.
+  await attach([10_000_000n, 10_000_000n, 10_000_000n, 17_000_000n], Array(4).fill(8000), false, [0, 2, 1, 3]);
+  await check(600, 40, 0, [100, 40, 40], 40);
+  await check(610, 40, 2, [100, 40, 100], 40);
+  await check(620, 40, 0, [100, 40, 100], 40);
+  await check(630, 40, 1, [160, 100, 100], 40);
+  await check(647, 40, 0, [160, 100, 100], 40);
+  await check(657, 40, 2, [160, 100, 100], 40);
+
+  const alternating = Array<bigint>(10).fill(10_000_000n);
+  alternating[9] = 17_000_000n;
+  await attach(alternating, Array(10).fill(8000), false, [0, 2, 4, 6, 8, 1, 3, 5, 7, 9]);
+  for (let i = 0; i < 20; ++i) {
+    const frame = new Uint8Array(bytesPerFrame);
+    frame[(i % 10) * 4] = 60;
+    const output = await pushAndRead(700 + i * 10 + (i >= 10 ? 7 : 0), frame);
+    if (i >= 9) assert.deepEqual(Array.from({ length: 10 }, (_, k) => output[k * 4]), Array(10).fill(60), `step ${i}`);
+  }
+
   // A shared row with a 40% shutter dip, measured from the horizontal
   // shoulders. The isolated dark feature must survive gain correction.
   for (const n of [4, 10]) {

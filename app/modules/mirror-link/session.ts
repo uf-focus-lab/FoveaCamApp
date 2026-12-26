@@ -12,7 +12,8 @@
 
 import { postToMain } from "@orchestrator/main-link";
 import { zigzagMetadata } from "./raster-timing";
-import { OpticalLock, phaseSamplingPlan } from "./optical-lock";
+import type { PhaseFrames, PhaseResult, PictureFault } from "./optical-detector";
+import { OpticalLock, phaseSamplingPlan, type LockStatus } from "./optical-lock";
 import { captureJsonReplacer } from "@lib/capture-preview";
 import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { setImmediate as yieldTurn } from "node:timers/promises";
@@ -663,7 +664,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     }
 
     /** The scan view the eye's plan asks for. */
-    function wantedScanPipe({ plan: { profile }, applied: { periodUs, windows } }: EyeRun): { node: ScanNode; pattern: string } | null {
+    function wantedScanPipe({ plan: { profile }, applied: { periodUs, windows, batches } }: EyeRun): { node: ScanNode; pattern: string } | null {
       if (profile.scan_mode === "sawtooth" && profile.alternating)
         return { node: { kind: "alternating", params: { periodNs: usToNs(periodUs) } }, pattern: `alternating ${periodUs}` };
       const ambient = profile.zigzag_ambient;
@@ -673,7 +674,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         return usToNs(gap > 0 ? gap : gap + periodUs);
       });
       return {
-        node: { kind: "raster-stack", params: { intervalsNs, pulseWidthsUs: windows.map(w => w.pulseUs), ambient } },
+        node: { kind: "raster-stack", params: { intervalsNs, pulseWidthsUs: windows.map(w => w.pulseUs), batches, ambient } },
         pattern: JSON.stringify([periodUs, windows, ambient]),
       };
     }
@@ -1182,6 +1183,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           period_us: applied.periodUs,
           ...(p.scan_mode === "zigzag" ? { zigzag: zigzagMetadata(p) } : {}),
           windows: applied.windows.map(w => ({ t_offset_us: w.tOffsetUs, pulse_us: w.pulseUs })),
+          batches: applied.batches,
+          drawn: { row_us: applied.timing.rowUs, pitch_us: applied.timing.rowUs + applied.timing.turnUs, limit_use: applied.timing.limitUse },
           valid_fraction: applied.validFraction,
           fastest: applied.timing.fastest,
           residual: scanResidual({
@@ -1218,7 +1221,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     // exposures shift together. A sample counts once every exposure taken at
     // the previous offset has drained.
 
-    const phaseWorkers: Partial<Record<Eye, { revision: number; dispose(): void }>> = {};
+    const phaseWorkers: Partial<Record<Eye, { dispose(): void }>> = {};
     const phaseFeedback: typeof mirrorLink.telemetry.snake_feedback = { L: null, R: null };
 
     function stopPhase(side: Eye): void {
@@ -1240,9 +1243,10 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         }
         if (phaseWorkers[side]) continue;
         const params = phaseSamplingPlan(eye.applied);
-        const loop = new OpticalLock(eye.plan.profile.zigzag_row_duration_us);
-        const publish = (status: string, cost: number | null = null) => {
-          phaseFeedback[side] = { status, cost, offsetUs: lockOffsetNs[side] / 1000, driftUs: loop.driftNs / 1000 };
+        let loop = new OpticalLock(eye.plan.profile.zigzag_row_duration_us), { revision } = eye;
+        let seen: PhaseFrames = { frames: 0, lit: 0, spacingMs: null, matched: null, dropped: 0, restarts: 0 };
+        const publish = (status: LockStatus, cost: number | null = null, fault: PictureFault | null = null) => {
+          phaseFeedback[side] = { status, cost, best: loop.best, fault, ...seen, offsetUs: lockOffsetNs[side] / 1000, driftUs: loop.driftNs / 1000 };
           s.telemetry({ snake_feedback: { ...phaseFeedback } });
         };
         if (!params) { publish("Check timing"); continue; }
@@ -1254,23 +1258,35 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
             stopPhase(side);
             syncPhaseWorkers();
           });
-          let gateNs = eye.settledAtNs + usToNs(2 * eye.applied.periodUs);
           const handle = {
-            revision: eye.revision,
             dispose() {
               try { worker.terminate(); } finally { closeReader(id); }
             },
           };
           const current = () => phaseWorkers[side] === handle && run?.eyes[side] === eye;
+          let stepping = false;
+          /** The first frame whose whole pass was exposed at the offset flown. */
+          const freshNs = () => eye.settledAtNs + usToNs(eye.applied.periodUs + Math.max(...eye.applied.windows.map(w => w.pulseUs)));
           const worker = createVisionWorker({ pipes: [input], params, meterName: id }, result => {
+            if (!current()) return;
+            const { cost, fault = null, deviceTimestamp, ...frames } = result.values as PhaseResult;
+            seen = frames;
             // A step replays the program flown: an edit on its way would be undone.
-            if (!current() || settlesPending > 0 || hostNowNs() < gateNs) return;
-            const cost = typeof result.values.cost === "number" ? result.values.cost : null;
-            const delta = loop.observe(cost);
+            const due = cost !== undefined && !stepping && settlesPending === 0 && BigInt(Math.round(deviceTimestamp)) >= freshNs();
+            if (!due) {
+              const last = phaseFeedback[side];
+              publish(last?.status ?? loop.state, last?.cost, last?.fault);
+              return;
+            }
+            if (revision !== eye.revision) {
+              loop = new OpticalLock(eye.plan.profile.zigzag_row_duration_us);
+              revision = eye.revision;
+            }
+            const delta = loop.observe(cost, fault);
             if (delta) {
               lockOffsetNs[side] += delta;
               const anchorNs = anchorFor(side, eye.plan, eye.referenceNs);
-              gateNs = BigInt(Number.MAX_SAFE_INTEGER) * 1000n;
+              stepping = true;
               void playEye(side, eye.plan, eye.center, { phaseAnchorNs: anchorNs }, eye.plan.profile).then((played) => {
                 if (!current()) return;
                 if (played.refusal) {
@@ -1281,8 +1297,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
                 }
                 eye.anchorNs = anchorNs;
                 exposeEye(side, eye);
-                gateNs = eye.settledAtNs + usToNs(2 * eye.applied.periodUs);
-                publish(loop.state, cost);
+                stepping = false;
+                publish(loop.state, cost, fault);
               }, (e) => {
                 lockOffsetNs[side] -= delta;
                 stopPhase(side);
@@ -1291,7 +1307,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
               });
               return;
             }
-            publish(loop.state, cost);
+            publish(loop.state, cost, fault);
           });
           phaseWorkers[side] = handle;
           publish("Searching");
@@ -1873,6 +1889,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         planned_timing: structuredClone(eye.applied.timing) as unknown as Serializable,
         period_us: eye.applied.periodUs,
         windows: eye.applied.windows.map(w => ({ t_offset_us: w.tOffsetUs, pulse_us: w.pulseUs })),
+        batches: eye.applied.batches,
         valid_fraction: eye.applied.validFraction,
         phase_reference_ns: current.eyes[side].referenceNs.toString(),
         phase_anchor_ns: eye.anchorNs.toString(),

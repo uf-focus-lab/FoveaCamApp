@@ -72,6 +72,9 @@ struct Raster {
   bool bidirectional;
   uint32_t ramp_us = 3000;
   Turn turn, back;
+  // Nonzero: minimum-time turns start every row but the first this long after
+  // the one before, a row and its blank together.
+  uint32_t pitch_us = 0;
 
   uint32_t stride() const { return row_us + blank_us; }
   // The gap after `row`: its blank, and the flyback after the last row.
@@ -150,8 +153,8 @@ struct Shape {
 };
 
 // `r` with every blank at its minimum duration under `l`. A nonzero
-// `period_us` keeps that period and lengthens the rows instead. False when
-// the rows alone exceed `l`.
+// `period_us` keeps that period and lengthens the rows instead, within its
+// pitch where it has one. False when the rows alone exceed `l`.
 bool fastestTurns(Raster &r, const TurnLimits &l, uint32_t period_us = 0);
 
 } // namespace Motion

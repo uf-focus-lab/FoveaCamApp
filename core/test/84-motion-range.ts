@@ -7,8 +7,8 @@
 // Range against the fake controller, in both profiles with Mirror records
 // capped at 5 V: the records' limit is the lane's range in each profile; an
 // out-of-range follow (volts or angles) or visit throws with its lane and
-// index, a raster too fast for its turns with its shortest period; a linked setpoint out of range and a track measured out of range
-// are refused through onFault; a track coasting past the range brakes inside
+// index, a raster too fast for its turns with its shortest period; a linked setpoint out of range is refused to
+// its source and a track measured out of range through onFault; a track coasting past the range brakes inside
 // it. The running ring keeps playing through every refusal, the command
 // never leaves the range and no lane underruns.
 import assert from "node:assert/strict";
@@ -116,10 +116,11 @@ for (const profile of ["baseline", "lifted"] as const) {
     const unlink = motion.linkSetpoint("L", source);
     await sleep(300);
     unlink();
+    const [refused, emitted] = [source.refused(), source.emitted()];
     source.release();
-    const linked = faults.slice(from);
-    assert(linked.length >= 3, `${profile}: linked setpoints refused: ${json(linked)}`);
-    assert(linked.every((f) => f.kind === "plan" && f.detail === "Range" && f.lane === "L"), json(linked));
+    assert.deepEqual(Object.keys(refused), ["Range"], `${profile}: linked setpoints refused: ${json(refused)} of ${emitted}`);
+    assert(refused.Range! >= 3 && refused.Range! >= emitted - 1, `${profile}: every one: ${json(refused)} of ${emitted}`);
+    assert.deepEqual(faults.slice(from), []);
 
     await sleep(100);
     const probe = motion.probe();
@@ -148,7 +149,7 @@ for (const profile of ["baseline", "lifted"] as const) {
     const after = (await fake.query()).lanes.map((l) => l.underruns);
     assert.deepEqual(after, underruns, `${profile}: no underrun`);
     report.push(
-      `${profile}: range ${limits.map((v) => v.toFixed(2)).join("/")} V, a 10 ms snake flown at ${(quick.reach * 100).toFixed(0)} % of its size within ${quick.residualD.toFixed(0)} d, ${calls.length} calls and ${linked.length} linked setpoints refused, coast braked at ${coasted.x.toFixed(2)} V`,
+      `${profile}: range ${limits.map((v) => v.toFixed(2)).join("/")} V, a 10 ms snake flown at ${(quick.reach * 100).toFixed(0)} % of its size within ${quick.residualD.toFixed(0)} d, ${calls.length} calls and ${refused.Range} linked setpoints refused, coast braked at ${coasted.x.toFixed(2)} V`,
     );
   } finally {
     sampling = false;

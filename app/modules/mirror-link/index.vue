@@ -1107,7 +1107,7 @@ const statusR = computed(() => ringStatus("R"));
         </div>
         <div class="scan-profiles">
           <div v-for="side in eyes" :key="side" class="scan-profile">
-            <ScanPatternPane :locked="state.snake_lock[side]" :feedback="telemetry.snake_feedback[side]?.status"
+            <ScanPatternPane :locked="state.snake_lock[side]" :feedback="telemetry.snake_feedback[side]"
               @lock="state.snake_lock = state.scan_synced ? { L: $event, R: $event } : { ...state.snake_lock, [side]: $event }"
               :state="profiles[side]" :eye="side" :settling="settling(side)" :scope="geometry.scan_scope?.[side]" :flying="geometry.scan_eyes[side]"
               :refused="geometry.scan_refused[side]"

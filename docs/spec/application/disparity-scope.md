@@ -201,9 +201,9 @@ about the ray to the target, rather than steering four angles that noise lets dr
   running mean of the vergence error over 10 pairs exceeds 0.1°.
 - **Which place an eye goes by**, where its view fits in several and the match names
   [the others](../orchestration/vision.md#template-match). Places are seen from the target.
-  1. By the matches it may step on, an eye goes by the place nearest to its last one; after an
-     operator's write, a new tracker run or pictures that start over, nearest to the target, in
-     pictures exposed once the mirrors stand (30 ms).
+  1. By the matches it may step on, in pictures exposed once the mirrors stand (30 ms after a write
+     or the loop's own step), an eye goes by the place nearest to its last one; after an operator's
+     write, a new tracker run or pictures that start over, by the one nearest to the target.
   2. A first place, and one further from the last than half the spacing or a quarter of the view,
      counts once it was the nearest in 8 of the eye's last 10 pictures, straying by no more than half
      the spacing or a twentieth of the view; the loop steps once for a new picture of both eyes, and
@@ -215,13 +215,16 @@ about the ray to the target, rather than steering four angles that noise lets dr
 
   An eye without a place holds both: `ambiguous` by rule 3, else `confirming`, which reads `hunting`.
   A wrong place that stays put for 8 pictures is taken. A write that moves neither the target nor the
-  pose keeps the places; the 30 ms are an estimate from the mirrors' limits.
+  pose keeps the places; of a picture's matches the first clear one counts; the 30 ms are an
+  estimate from the mirrors' limits: mirrors that take longer give the loop pictures of the way there, and it may never
+  lock. `lagMs` tells.
   How well the others score decides nothing. The result says `repeating` (`vergence_repeating`) by rule 4. An eye that starts more than half a period off
   settles on the wrong repeat if nothing else in view tells them apart; the operator's Verge is for that.
 - The telemetry `match_left` and `match_right` carry `sharp` and the `rivals`: how far each other
   place is from the match (wide px) and its score, to judge the thresholds on the rig.
 - `vergence_eyes` has, per eye and pair: `place`, where its newest match is from the target (wide px),
-  `turn`, its commanded turn away from the target's ray (rad), and how many `pictures` and `matches`
+  `turn`, its commanded turn away from the target's ray (rad), `lagMs`, from its newest step of 2 px
+  or more to the first match that showed half of it, and how many `pictures` and `matches`
   it brought so far. Their rates are the fovea's and the wide camera's; their ratio is how often one
   picture is matched. A stray place stays put while its eye turns; a real one does not.
 - **The pose is the integral.** Each quantity moves by `gain × error × dt`, with `dt` the time
@@ -255,7 +258,7 @@ once, standing still, and its results carry `n`, so the session knows which of t
 write. A drag writes `point`, and on pointer-down all quantities as zero; a slider, a reset, a
 pinned override and the auto-tune write `dof`, which names only the quantities it changes: the
 others stay where the law has them. The auto-tune's carry `keep`: the eyes go by the places they
-had, so its steps are not delayed. Releasing an override goes on from the pinned
+had, in pictures from when the mirrors stand. Releasing an override goes on from the pinned
 values.
 
 ## Auto-tune {#autotune}

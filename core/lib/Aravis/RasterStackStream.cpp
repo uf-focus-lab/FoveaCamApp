@@ -20,11 +20,12 @@ class RasterStackStream : public FrameBrick<NoParams> {
 public:
   RasterStackStream(Source source, std::string name,
                     std::vector<uint64_t> intervals, std::vector<double> widths,
-                    bool ambient)
+                    std::vector<size_t> slots, bool ambient)
       : FrameBrick(std::move(source), name, "raster-stack", {}),
         cadence_(intervals), anchor_(std::move(intervals)),
         exposures_(Motion::ExposureInbox::create(std::move(name))),
-        widths_(std::move(widths)), ambient_(ambient),
+        widths_(std::move(widths)), slots_(std::move(slots)),
+        inOrder_(std::is_sorted(slots_.begin(), slots_.end())), ambient_(ambient),
         minWidth_(*std::min_element(widths_.begin(), widths_.end())),
         uniform_(*std::max_element(widths_.begin(), widths_.end()) ==
                  minWidth_) {}
@@ -66,7 +67,7 @@ protected:
     originY_ = in.originY;
 
     if (widths_.size() > 8) {
-      bands_.append(in.mat, phase, widths_, ambient_, buf_);
+      bands_.append(in.mat, phase, widths_, inOrder_, ambient_, buf_);
     } else if (widths_.size() == 1) {
       if (!ambient_) {
         out.mat = in.mat;
@@ -77,7 +78,7 @@ protected:
       if (frames_.size() == widths_.size()) frames_.pop_front();
       frames_.push_back(in.mat);
       if (frames_.size() == widths_.size() &&
-          (uniform_ || phase < widths_.size()))
+          ((uniform_ && inOrder_) || phase < widths_.size()))
         combine(phase);
       else {
         frames_.front().copyTo(buf_);
@@ -151,12 +152,12 @@ private:
     if (count == 2)
       cv::morphologyEx(background_, background_, cv::MORPH_OPEN, kernel_);
 
-    // The newest and oldest batches are also neighbors in the rolling
-    // window. Skip the physical flyback pair when the cadence identifies it.
-    const size_t first = phase < count ? count - 1 - phase : 0;
-    const bool includeWrap = phase == count && count > 2;
-    for (size_t i = 0; i < count + includeWrap; ++i) {
-      const size_t j = (first + i) % count;
+    // Pair the batches top to bottom. Until the cadence names them, the
+    // rolling window's order, its newest and oldest also being neighbors.
+    const bool located = phase < count;
+    const bool includeWrap = !located && count > 2;
+    for (size_t i = 0, last = 0; i < count + includeWrap; ++i) {
+      const size_t j = located ? (slots_[i] + count - 1 - phase) % count : i % count;
       if (!uniform_)
         background_.convertTo(scaled_, CV_8U, width(j) / (256 * minWidth_));
       cv::subtract(frames_[j], uniform_ ? background_ : scaled_, corrected_);
@@ -166,7 +167,7 @@ private:
         } else {
           // Preserve the brighter sample even when the tail exposure is
           // shorter. Only the signal shared by the pair is added back.
-          cv::max(cv::InputArray(frames_[(j + count - 1) % count]), frames_[j], pair_);
+          cv::max(cv::InputArray(frames_[last]), frames_[j], pair_);
           cv::min(previous_, corrected_, shared_);
           cv::add(pair_, shared_, pair_);
         }
@@ -178,6 +179,7 @@ private:
           cv::max(buf_, pair_, buf_);
       }
       std::swap(previous_, corrected_);
+      last = j;
     }
   }
 
@@ -188,6 +190,9 @@ private:
   bool linked_ = false;
   RasterBands bands_;
   const std::vector<double> widths_;
+  // The slot that exposes each batch, top to bottom.
+  const std::vector<size_t> slots_;
+  const bool inOrder_;
   const bool ambient_;
   const double minWidth_;
   const bool uniform_;
@@ -202,6 +207,7 @@ const Graph::Kind::Add rasterStack{{
     .ports = {{"frame", {"RGBA8"}}},
     .params = {{"intervalsNs", "readonly bigint[]"},
                {"pulseWidthsUs", "readonly number[]"},
+               {"batches", "readonly number[]", true},
                {"ambient", "boolean", true}},
     .make = [](const Graph::Build &a) -> Graph::Node::Ptr {
       const auto &gaps = *a.params.array("intervalsNs");
@@ -219,9 +225,20 @@ const Graph::Kind::Add rasterStack{{
         intervals.push_back(static_cast<uint64_t>(interval));
         widths.push_back(width);
       }
+      // The batch each slot exposes; without `batches`, top to bottom.
+      std::vector<size_t> slots(gaps.size(), gaps.size());
+      const auto *batches = a.params.array("batches");
+      if (batches && batches->size() != slots.size())
+        throw std::invalid_argument("raster-stack: batches must name each exposure's batch once");
+      for (size_t i = 0; i < slots.size(); ++i) {
+        const auto batch = batches ? (*batches)[i].asInteger().value_or(-1) : int64_t(i);
+        if (batch < 0 || size_t(batch) >= slots.size() || slots[batch] != slots.size())
+          throw std::invalid_argument("raster-stack: batches must name each exposure's batch once");
+        slots[batch] = i;
+      }
       return std::make_shared<StreamBrick<RasterStackStream>>(
           a, std::make_shared<RasterStackStream>(framesOf(a, 0), a.id, std::move(intervals),
-                                                 std::move(widths),
+                                                 std::move(widths), std::move(slots),
                                                  a.params.flag("ambient").value_or(true)));
     },
 }};

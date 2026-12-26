@@ -24,8 +24,8 @@ export type EyeScanPlan = {
   profile: ScanProfile;
   mode: ScanMode;
   shape: Shape;
-  /** Snake/raster: minimum-time turns that keep `periodUs`. */
-  fastest?: { periodUs: number };
+  /** Snake/raster: minimum-time turns that keep `periodUs`, and the snake's rows a row and its blank apart. */
+  fastest?: { periodUs: number; keepPitch?: boolean };
   /** Frame period: the exposure pattern repeats every `periodUs`. */
   periodUs: number;
   /** Shape phase zero, after the run's phase reference. */
@@ -41,8 +41,10 @@ export type AppliedScan = {
   timing: ScanTiming;
   periodUs: number;
   sweeps: Sweep[];
-  /** Exposures per period, offsets from the phase anchor, inside the sweeps. */
+  /** Exposures per period in the order they open, offsets from the phase anchor, inside the sweeps. */
   windows: WindowMarker[];
+  /** The batch of rows each window exposes, top to bottom; a pattern without batches has one. */
+  batches: number[];
   /** Constant-speed share of the frame period that the windows can use. */
   validFraction: number;
 };
@@ -70,7 +72,7 @@ export function eyeScanPlan(p: ScanProfile): EyeScanPlan {
         blankUs: p.zigzag_row_blank_us, flybackUs: p.zigzag_flyback_blank_us,
         ampXRad: p.zigzag_amp_x * DEG, ampYRad: p.zigzag_amp_y * DEG,
       },
-      fastest: { periodUs },
+      fastest: { periodUs, keepPitch: true },
       periodUs,
       phaseUs: phaseShiftUs(periodUs, rasterPhaseRad(p)),
       hz: 1e6 / periodUs,
@@ -138,12 +140,12 @@ function clearReadout(windows: WindowMarker[], periodUs: number, readoutUs: numb
  *  `saw_window` of its sweep as far as the readout before the next leaves,
  *  the snake's batches from the first row's sweep to the last row's. Batches
  *  that open within `readoutUs` of the previous close alternate frames: even
- *  batches in one, odd in the next. */
+ *  batches in one, then odd in the next. */
 export function appliedScan(plan: EyeScanPlan, timing: ScanTiming, readoutUs = 0): AppliedScan {
   const p = plan.profile;
   let periodUs = plan.mode === "ellipse" ? 2 * timing.periodUs : timing.periodUs;
   const sweeps = timing.sweeps.map(s => ({ startUs: s.startUs, lengthUs: s.lengthUs }));
-  let windows: WindowMarker[] = [];
+  let windows: WindowMarker[] = [], batches = [0];
   if (plan.mode === "ellipse") {
     windows = sweeps.map(s => ({ tOffsetUs: s.startUs, pulseUs: s.lengthUs }));
   } else if (plan.mode === "sawtooth" && sweeps[0]) {
@@ -153,19 +155,26 @@ export function appliedScan(plan: EyeScanPlan, timing: ScanTiming, readoutUs = 0
     windows = [{ tOffsetUs: start, pulseUs: Math.max(1, Math.round(s.startUs + w1 * s.lengthUs) - start) }];
     if (readoutUs > 0) windows = clearReadout(windows, periodUs, readoutUs);
   } else if (plan.mode === "zigzag" && sweeps.length) {
-    const batch = p.zigzag_batch_rows || sweeps.length;
-    for (let first = 0; first < sweeps.length; first += batch) {
-      const last = sweeps[Math.min(sweeps.length, first + batch) - 1]!;
-      const start = sweeps[first]!.startUs;
-      windows.push({ tOffsetUs: start, pulseUs: last.startUs + last.lengthUs - start });
+    const n = sweeps.length, batch = p.zigzag_batch_rows || n, strideUs = timing.rowUs + timing.turnUs;
+    // The first and last rows run on into the flyback, out of the picture:
+    // they are exposed as far as their neighbours.
+    const next = sweeps[1], before = sweeps[n - 2];
+    const topUs = Math.max(sweeps[0]!.startUs, next ? next.startUs - strideUs : -Infinity);
+    const endUs = Math.min(sweeps[n - 1]!.startUs + sweeps[n - 1]!.lengthUs, before ? before.startUs + before.lengthUs + strideUs : Infinity);
+    for (let first = 0; first < n; first += batch) {
+      const last = Math.min(n, first + batch) - 1;
+      const start = first ? sweeps[first]!.startUs : topUs;
+      windows.push({ tOffsetUs: start, pulseUs: (last < n - 1 ? sweeps[last]!.startUs + sweeps[last]!.lengthUs : endUs) - start });
     }
+    batches = windows.map((_, k) => k);
     if (readoutUs > 0 && minCloseToOpenUs(periodUs, windows) < readoutUs) {
-      windows = clearReadout(windows.map((w, k) => (k % 2 ? { ...w, tOffsetUs: w.tOffsetUs + periodUs } : w)),
-        2 * periodUs, readoutUs);
+      const odd = windows.filter((_, k) => k % 2).map(w => ({ ...w, tOffsetUs: w.tOffsetUs + periodUs }));
+      batches = [...batches.filter(k => k % 2 === 0), ...batches.filter(k => k % 2)];
+      windows = clearReadout([...windows.filter((_, k) => k % 2 === 0), ...odd], 2 * periodUs, readoutUs);
       periodUs *= 2;
     }
   }
-  return { plan, timing, periodUs, sweeps, windows, validFraction: timing.validFraction * timing.periodUs / periodUs };
+  return { plan, timing, periodUs, sweeps, windows, batches, validFraction: timing.validFraction * timing.periodUs / periodUs };
 }
 
 /** One controller tick: windows closer than this are the same window. */
@@ -228,11 +237,12 @@ export function nominalTiming(plan: EyeScanPlan): ScanTiming {
 
 /** The offset (rad) at `tUs` into the frame period of a drawn scan. */
 export function scanOffsetAt(scan: AppliedScan, tUs: number): Point2d {
-  const { plan, sweeps, timing: { reach, rowUs, turnUs } } = scan;
+  // The path repeats every program period, the exposures maybe every two.
+  const { plan, sweeps, timing: { reach, rowUs, turnUs, periodUs } } = scan;
   const p = plan.profile;
-  const t = ((tUs % scan.periodUs) + scan.periodUs) % scan.periodUs;
+  const t = ((tUs % periodUs) + periodUs) % periodUs;
   if (plan.mode === "ellipse")
-    return patternOffset("ellipse", t / scan.timing.periodUs, p.scan_axis_deg, p.scan_amp * reach, p.scan_ratio);
+    return patternOffset("ellipse", t / periodUs, p.scan_axis_deg, p.scan_amp * reach, p.scan_ratio);
   const snake = plan.mode === "zigzag";
   const ax = (snake ? p.zigzag_amp_x : p.scan_amp) * reach * DEG;
   const ay = snake ? p.zigzag_amp_y * reach * DEG : 0;
@@ -246,7 +256,7 @@ export function scanOffsetAt(scan: AppliedScan, tUs: number): Point2d {
   const axis = snake ? 0 : p.scan_axis_deg;
   for (let k = 0; k < rows; k++) {
     const s = sweeps[k]!;
-    const at = t > s.startUs + s.lengthUs ? t - scan.periodUs : t;
+    const at = t > s.startUs + s.lengthUs ? t - periodUs : t;
     if (at >= s.startUs && at <= s.startUs + s.lengthUs)
       return rotate({ x: lineX(k, at), y: rowY(k) }, axis);
   }
@@ -256,8 +266,8 @@ export function scanOffsetAt(scan: AppliedScan, tUs: number): Point2d {
   if (sweeps[k]!.startUs > t) k = rows - 1;
   const next = (k + 1) % rows;
   const endUs = sweeps[k]!.startUs + sweeps[k]!.lengthUs;
-  const gap = ((sweeps[next]!.startUs - endUs) % scan.periodUs + scan.periodUs) % scan.periodUs || scan.periodUs;
-  const f = Math.min(1, ((t - endUs) % scan.periodUs + scan.periodUs) % scan.periodUs / gap);
+  const gap = ((sweeps[next]!.startUs - endUs) % periodUs + periodUs) % periodUs || periodUs;
+  const f = Math.min(1, ((t - endUs) % periodUs + periodUs) % periodUs / gap);
   return rotate({
     x: transfer(lineX(k, endUs), lineX(next, sweeps[next]!.startUs), speed(k), speed(next), gap, f),
     y: transfer(rowY(k), rowY(next), 0, 0, gap, f),

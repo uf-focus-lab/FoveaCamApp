@@ -2005,6 +2005,8 @@ bool Lane::smoothGaps(Shape &shape) const {
 bool Lane::fastestBlend(Reference &ref, uint32_t period_us, bool swung) const {
   const Raster base = ref.shape.raster;
   const unsigned rows = base.rows;
+  // Rows a fixed time apart: a turn is what its row leaves of it.
+  const uint32_t pitch = period_us && rows > 1 ? base.pitch_us : 0;
   // Shortest duration from 2 µs on that fits, searched outward from `from`.
   const auto least = [](uint32_t from, const auto &fits) -> uint32_t {
     uint32_t hi = std::max<uint32_t>(from, 2);
@@ -2071,12 +2073,19 @@ bool Lane::fastestBlend(Reference &ref, uint32_t period_us, bool swung) const {
       if (!turns(row, 0, probe))
         return false;
       used = length(probe);
+      if (pitch) {
+        const int64_t turn = int64_t(row) + probe.blank_us - pitch;
+        const int64_t back = int64_t(row) + probe.blank_us + probe.flyback_us +
+                             int64_t(rows - 1) * pitch - period_us;
+        used = uint64_t(period_us + std::max(turn * int64_t(rows), back));
+      }
       return used <= period_us;
     };
     // Turns lengthen as the rows shorten: the first estimate is the longest
     // the rows can be. Shorter rows shorten the period until their turns
     // lengthen more than the rows shorten.
-    uint32_t row_us = period_us / rows, over = 0;
+    const uint32_t longest = pitch ? std::min(pitch, period_us / rows) : period_us / rows;
+    uint32_t row_us = longest, over = 0;
     uint64_t used = 0, shortest = UINT64_MAX;
     while (!fits(row_us, used)) {
       if (!used || used > shortest + shortest / 50 || row_us < 16)
@@ -2086,7 +2095,7 @@ bool Lane::fastestBlend(Reference &ref, uint32_t period_us, bool swung) const {
       const uint64_t turning = used - uint64_t(rows) * row_us;
       const uint32_t estimate = turning < period_us ? uint32_t((period_us - turning) / rows) : 0;
       row_us -= std::max<uint32_t>(row_us / 16, 1);
-      if (over == period_us / rows && estimate)
+      if (over == longest && estimate)
         row_us = std::min(row_us, estimate);
       used = 0;
     }
@@ -2099,6 +2108,17 @@ bool Lane::fastestBlend(Reference &ref, uint32_t period_us, bool swung) const {
     for (int k = 0; k < 8 && !exact && row_us > 1; k++) {
       if (!turns(row_us, 0, out))
         return false;
+      if (pitch) {
+        if (row_us + out.blank_us < pitch &&
+            (swung ? !swingFor(ref, out, false, pitch - row_us, &settled[0]) : !turnFor(ref, out, false, pitch - row_us)))
+          return false;
+        if (row_us + out.blank_us < pitch)
+          return false;
+        if (const uint32_t late = row_us + out.blank_us - pitch) {
+          row_us -= std::min(row_us - 1, late);
+          continue;
+        }
+      }
       if (const uint64_t over = length(out); over > period_us) {
         row_us -= std::min<uint32_t>(row_us - 1, uint32_t((over - period_us + rows - 1) / rows) + 1);
         continue;

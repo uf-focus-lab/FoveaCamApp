@@ -129,8 +129,8 @@ public:
         law_.set(dofIn(dof, law_.dof()));
         following_->place(law_.dof());
       }
-      if (!set.flag("keep").value_or(false) && aimed() != before)
-        law_.seed(Arv::steadyNowNs());
+      if (const int64_t now = Arv::steadyNowNs(); aimed() != before)
+        set.flag("keep").value_or(false) ? law_.moved(now) : law_.seed(now);
     }
     if (send)
       rest();
@@ -232,7 +232,7 @@ private:
         const auto read = law_.read(e);
         const auto turn = law_.turned(e);
         return Value(Value::Object{{"place", valueOf(read.place.x, read.place.y)}, {"turn", valueOf(turn.x, turn.y)},
-                                   {"pictures", double(read.pictures)}, {"matches", double(read.matches)}});
+                                   {"lagMs", read.lagNs ? Value(double(*read.lagNs) / 1e6) : Value()}, {"pictures", double(read.pictures)}, {"matches", double(read.matches)}});
       };
       Value::Object o{{"set", double(set_)},
                       {"dof", valueOfDof(law_.dof())},
@@ -310,8 +310,11 @@ Napi::Value Graph::vergenceLaw(const Napi::CallbackInfo &info) {
         law->setParams(paramsIn(p));
       if (const auto &dof = in["dof"]; dof.present())
         law->set(dofIn(dof, law->dof()));
-      if (const auto target = pointIn(in["target"]))
+      if (const auto target = pointIn(in["target"])) {
+        if (target->x != law->target().x || target->y != law->target().y)
+          law->moved(now);
         law->aim(*target, now);
+      }
       Value::Object out;
       if (const auto &pair = in["pair"]; pair.present())
         for (int eye = 0; eye < 2; ++eye)

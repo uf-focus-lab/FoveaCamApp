@@ -32,7 +32,7 @@ if (process.platform === "win32") {
 }
 
 const PULSE_US = 12300, READOUT_US = 8640, LISTS = 80;
-const CODE_US = 20_000, CODED_LISTS = 40, STALLED_LISTS = 80, LATE_AHEAD_US = 40_000;
+const CODE_US = 20_000, CODED_LISTS = 40, STALLED_LISTS = 80, MOST_STALLED = 480, LATE_AHEAD_US = 40_000;
 const OVERLAP = 18, MALFORMED = 1, LATE = 6;
 
 // An empty list between them: a list on its own would take over behind the
@@ -84,7 +84,11 @@ try {
   }
   let seed = 5;
   const random = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
-  for (let k = 0; k < STALLED_LISTS; k++) {
+  // Whether a chunk comes too late is up to the stall: they go on until one did.
+  const tooLate = async () => (await fake.query()).log.triggers.filter((t) => t.status === LATE).length;
+  let stalled = 0;
+  for (; stalled < STALLED_LISTS || (stalled < MOST_STALLED && !await tooLate()); stalled++) {
+    const k = stalled;
     const list: Visit[] = [
       { id: 2000 + 3 * k, eye: "both", target: at(-1, 0.01 * (k % 3)), dwellUs: 2000, pulseUs: 2000 },
       { id: 2001 + 3 * k, eye: "L", target: at(0, 0), shape: { kind: "ring", periodUs: CODE_US, ampRad: 0.3 }, dwellUs: CODE_US, ...clock },
@@ -103,7 +107,7 @@ try {
   const refused = log.triggers.filter((t) => t.status === OVERLAP || t.status === MALFORMED);
   const firedRefused = log.triggers.filter((t) => t.status === LATE).length;
   const farLate = lateAhead.filter((us) => us > LATE_AHEAD_US).length;
-  summary = `${LISTS} + ${CODED_LISTS} + ${STALLED_LISTS} lists, ${JSON.stringify(counts)}, ${firedRefused} chunks refused as already fired, ${farLate} triggers failed Late over ${LATE_AHEAD_US / 1000} ms ahead`;
+  summary = `${LISTS} + ${CODED_LISTS} + ${stalled} lists, ${JSON.stringify(counts)}, ${firedRefused} chunks refused as already fired, ${farLate} triggers failed Late over ${LATE_AHEAD_US / 1000} ms ahead`;
   assert.equal(refused.length, 0, `trigger chunks refused: ${JSON.stringify(refused)} (${summary})`);
   assert.equal((counts.Overlap ?? 0) + (counts.Malformed ?? 0), 0, summary);
   assert.ok((counts.Ok ?? 0) > LISTS, summary);
