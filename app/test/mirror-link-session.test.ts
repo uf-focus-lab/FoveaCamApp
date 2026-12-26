@@ -1049,6 +1049,7 @@ describe("streamed scans", () => {
     phase.result!(phaseSample());
     expect(h.lastScan("L")).toBe(before);
     // Batches inside the 2 ms readout alternate frames: the previous offset drains over two 200 ms frames.
+    await h.tick(400);
     await h.tick(800);
     phase.result!(phaseSample());
     await settle();
@@ -1076,10 +1077,11 @@ describe("streamed scans", () => {
     phase.result!(phaseSample({ frames: 40, lit: 0, matched: .5 }));
     await settle();
     expect(h.tele.snake_feedback.L).toMatchObject({ status: "Searching", frames: 40, lit: 0, spacingMs: 60, matched: .5 });
+    await h.tick(400);
     await h.tick(800);
     phase.result!(phaseSample({ misaligned: null, fault: "small" }));
     await settle();
-    expect(h.tele.snake_feedback.L).toMatchObject({ status: "No signal", misaligned: null, fault: "small" });
+    expect(h.tele.snake_feedback.L).toMatchObject({ status: "Unreadable", misaligned: null, fault: "small" });
     expect(h.lastScan("L")).toBe(before);
   });
 
@@ -1089,6 +1091,7 @@ describe("streamed scans", () => {
       snake_lock: { L: true, R: false } } });
     await h.call("startScan");
     await settle(30);
+    await h.tick(400);
     await h.tick(800);
     const sample = () => ctl.workers.filter(w => w.init.meterName === "snake-phase/L").at(-1)!.result!(phaseSample());
     const before = h.lastScan("L")!;
@@ -1099,6 +1102,7 @@ describe("streamed scans", () => {
     await settle(30);
     const edited = h.lastScan("L")!;
     expect(edited.phaseAnchorNs).not.toBe(before.phaseAnchorNs);
+    await h.tick(400);
     await h.tick(800);
     sample();
     await settle();
@@ -1107,11 +1111,41 @@ describe("streamed scans", () => {
     play();
     await vi.advanceTimersByTimeAsync(1000);
     await settle(30);
+    await h.tick(400);
     await h.tick(800);
     sample();
     await settle();
     expect(h.tele.snake_feedback.L.offsetUs).not.toBe(0);
     expect(h.lastScan("L")!.phaseAnchorNs - edited.phaseAnchorNs).toBe(BigInt(h.tele.snake_feedback.L.offsetUs * 1000));
+  });
+
+  it.each([
+    ["the fine phase", (h: Awaited<ReturnType<typeof harness>>) => h.client.emit(topic.setState("mirror-link"), { key: "zigzag_phase", value: 1 })],
+    ["the scan's shape", (h: Awaited<ReturnType<typeof harness>>) => h.setState("zigzag_amp_x", 1)],
+    ["the scan gain", (h: Awaited<ReturnType<typeof harness>>) => h.call("patchDisplayProfile", { side: "L", patch: { scan_gains: { zigzag: 9 } } })],
+  ])("editing %s ends the optical lock's Tracking at once, until pictures taken after it", async (_, edit) => {
+    const h = await harness({ maxFps: 500, configureCameras: fastFoveas, state: { scan_mode: "zigzag", zigzag_rows: 16, zigzag_batch_rows: 4,
+      zigzag_row_duration_us: 4000, zigzag_row_blank_us: 1000, zigzag_flyback_blank_us: 20_000,
+      snake_lock: { L: true, R: false } } });
+    await h.call("startScan");
+    await settle(30);
+    await h.tick(400);
+    await h.tick(800);
+    const look = () => ctl.workers.filter(w => w.init.meterName === "snake-phase/L").at(-1)!.result!(phaseSample({ misaligned: .05, fault: null }));
+    look(); look(); await settle();
+    expect(h.tele.snake_feedback.L.status).toBe("Tracking");
+    const { offsetUs } = h.tele.snake_feedback.L;
+    await edit(h);
+    await settle(30);
+    expect(h.tele.snake_feedback.L).toMatchObject({ status: "Searching", misaligned: null, offsetUs });
+    look(); look(); await settle();
+    expect(h.tele.snake_feedback.L.status).toBe("Searching");
+    await vi.advanceTimersByTimeAsync(1000);
+    await settle(30);
+    await h.tick(400);
+    await h.tick(800);
+    look(); look(); await settle();
+    expect(h.tele.snake_feedback.L.status).toBe("Tracking");
   });
 
   it("counts exposure records and warns once when none confirm for ten periods", async () => {
@@ -2646,9 +2680,9 @@ describe("accessory commands", () => {
   });
 
   it.each([
-    ["R is refused", (h: Harness) => { ctl.motion.refuse = call => call.eye === "R" ? "Range" : null; return h.call("startScan"); }],
-    ["arming fails", (h: Harness) => { h.triple.leases.R.reconfigure = async () => { throw new Error("gone"); }; return h.call("startScan"); }],
-    ["it is cancelled once L flies", (h: Harness) => {
+    ["R is refused", (h: Awaited<ReturnType<typeof harness>>) => { ctl.motion.refuse = call => call.eye === "R" ? "Range" : null; return h.call("startScan"); }],
+    ["arming fails", (h: Awaited<ReturnType<typeof harness>>) => { h.triple.leases.R.reconfigure = async () => { throw new Error("gone"); }; return h.call("startScan"); }],
+    ["it is cancelled once L flies", (h: Awaited<ReturnType<typeof harness>>) => {
       const call = new AbortController(), { reconfigure } = h.triple.leases.R;
       h.triple.leases.R.reconfigure = async (fn: any) => { setImmediate(() => call.abort(new Error("gone"))); return reconfigure(fn); };
       return invoke(h, "startScan", undefined, call.signal).catch(() => false);

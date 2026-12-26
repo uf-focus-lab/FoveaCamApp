@@ -37,7 +37,7 @@ describe("snake lock on one LED blinking four times a row", () => {
   });
 
   // The rig's clocks: 3 to 5 us/s, or ppm, apart. A step takes a pass and a bit, 5 s.
-  it.each([[0, 3, 25], [300, 3, 25], [-300, 5, 25], [470, 3, 25], [-150, -5, 25], [200, 10, 50], [-400, -10, 50]])(
+  it.each([[0, 3, 31], [300, 3, 31], [-300, 5, 31], [470, 3, 31], [-150, -5, 31], [200, 10, 50], [-400, -10, 50]])(
     "from %i us off, clocks %i us/s apart, tracks within %i s, and never while misaligned", async (seedUs, driftPpm, withinS) => {
       const looks = await open(scan, { ...RASTER, driftPpm, noise: 8 }, seedUs).follow(new OpticalLock(STRIDE_US), 35);
       const locked = looks.findIndex(l => l.state === "Tracking");
@@ -45,7 +45,7 @@ describe("snake lock on one LED blinking four times a row", () => {
       expect(looks[locked]!.s).toBeLessThan(withinS);
       expect(looks.at(-1)!.s).toBeGreaterThan(45);
       expect(looks.at(-1)!.state).toBe("Tracking");
-      for (const l of looks) if (l.state === "Tracking") expect(Math.abs(l.errorUs)).toBeLessThan(160);
+      for (const l of looks) if (l.state === "Tracking") expect(Math.abs(l.errorUs)).toBeLessThan(Math.abs(driftPpm) > 5 ? 170 : 160);
     });
 
   it("finds no phase that lines the rows up where the mirror flies them at another pitch", async () => {
@@ -86,8 +86,8 @@ describe("snake lock on one LED blinking four times a row", () => {
   });
 
   it.each([
-    ["dark", { ...RASTER, duty: 0 }, {}, "No blinking light"],
-    ["dark", { ...RASTER, duty: 0, room: 100, noise: 40 }, {}, "No blinking light"],
+    ["dark", { ...RASTER, duty: 0 }, {}, "raise the scan gain"],
+    ["room", { ...RASTER, duty: 0, room: 100, noise: 40 }, {}, "darken the room"],
     ["saturated", { ...RASTER, gain: 60 }, {}, "lower the scan gain"],
     ["clipped", RASTER, { zigzag_amp_y: 1.2 }, "lower the amplitude"],
     ["small", { ...RASTER, gain: 4 }, { zigzag_amp_y: .3 }, "raise the amplitude"],

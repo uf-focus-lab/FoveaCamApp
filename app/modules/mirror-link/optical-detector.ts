@@ -6,15 +6,18 @@ const GAP_TOLERANCE_US = 1000;
 
 /** A pixel this bright is lit, and one this bright says no more than that. */
 const LIT = 65, FULL = 250;
+/** The width lit and the width lit by both ways add up to twice the LED's duty: this, half on and half off. */
+const EVEN = [.82, 1.12] as const;
 
-/** Why a picture has no row alignment to read: no blinking light, too much
- *  of it at full scale, light at the edge of the view, or too few pixels a row. */
-export type PictureFault = 'dark' | 'saturated' | 'clipped' | 'small';
+/** Why a picture has no row alignment to read: no light, only the
+ *  room's, too much at full scale, light at the edge of the view, too few pixels
+ *  a row, or stripes that are not as wide as their gaps. */
+export type PictureFault = 'dark' | 'room' | 'saturated' | 'clipped' | 'small' | 'uneven';
 
 /** How far the rows drawn one way sit from those drawn the other: the share
  *  of the width that only one of them lights. Both draw the same stripes, so
  *  it is 0 where they line up and grows in step with the phase error to 1 in
- *  antiphase, whatever the brightness. The median of a few bands of rows, so
+ *  antiphase, at any brightness below full scale. The median of a few bands of rows, so
  *  a tilted picture does not blur it; the turns at both sides are left out. */
 export function rowMisalignment(data: Uint8Array, width: number, height: number, channels: number, rows: number): number | PictureFault {
     const stride = width * channels, green = channels > 1 ? 1 : 0;
@@ -41,23 +44,31 @@ export function rowMisalignment(data: Uint8Array, width: number, height: number,
     const across = Array.from({ length: 24 }, (_, k) =>
         xs.subarray(left + Math.floor(w * k / 24), left + Math.floor(w * (k + 1) / 24)).reduce((a, b) => a + b, 0));
     const gap = across.slice(3, -3).some(n => n < count / 48);
-    if (cut && !gap && w > width * .9) return 'dark';
-    if (full > count / 2) return 'saturated';
+    if (cut && !gap && w > width * .9) return 'room';
+    if (full > count * .6) return 'saturated';
     if (cut) return 'clipped';
     if (w < 100 || Math.round(h / rows) < 2) return 'small';
     const from = left + Math.round(w * .14), to = right - Math.round(w * .14), pad = h * .05;
     const bands = Math.min(8, Math.floor(rows / 4)), each = (h - 2 * pad) / bands;
-    const shares = Array.from({ length: bands }, (_, k) => {
+    // Columns count less toward both ends, so a stripe cut off there does not tilt the shares.
+    const weights = Float32Array.from({ length: to - from }, (_, i) => (1 - Math.cos(2 * Math.PI * (i + .5) / (to - from))) / (to - from));
+    const read = Array.from({ length: bands }, (_, k) => {
         const y0 = Math.round(top + pad + k * each), y1 = Math.round(top + pad + (k + 1) * each);
         const profile = new Float32Array(to - from);
         for (let y = y0; y < y1; y++)
             for (let x = from, i = y * stride + from * channels + green; x < to; x++, i += channels) profile[x - from]! += data[i]!;
         const sorted = profile.slice().sort();
-        // Lit by both ways. In antiphase nothing is: there, the mean is one way's light.
-        const both = Math.max(sorted[Math.floor(sorted.length * .9)]!, sorted.reduce((a, b) => a + b, 0) / sorted.length / .6);
-        return profile.filter(v => v > .25 * both && v <= .68 * both).length / profile.length;
+        const mean = profile.reduce((sum, v, i) => sum + v * weights[i]!, 0);
+        // Lit by both ways. In antiphase nothing is, and twice the mean stands in for it.
+        const full = Math.max(sorted[Math.floor(sorted.length * .9)]!, 2 * mean);
+        const share = (level: number) => profile.reduce((sum, v, i) => v > level * full ? sum + weights[i]! : sum, 0);
+        return { lit: share(.25), both: share(.8) };
     });
-    return shares.sort((a, b) => a - b)[bands >> 1]!;
+    const median = (key: 'lit' | 'both') => read.map(r => r[key]).sort((a, b) => a - b)[bands >> 1]!;
+    const lit = median('lit'), both = median('both');
+    // A bright stroke taken for both adds up to more.
+    if (lit + both < EVEN[0] || lit + both > EVEN[1]) return 'uneven';
+    return lit - both;
 }
 
 const alike = (a: number, b: number) => Math.abs(a - b) < GAP_TOLERANCE_US;

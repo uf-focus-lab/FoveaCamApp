@@ -60,7 +60,7 @@ it.each([-470, -205, -103, 0, 108, 220, 470])('lines up a phase %i us off within
     }
 });
 
-it('goes the other way when a step makes it worse, and that way first from then on', () => {
+it('goes the other way when a step makes it worse, and learns from tracking which way the clocks drift', () => {
     const pll = new OpticalLock(STRIDE_US);
     expect(pll.observe(reads(200))).toBeCloseTo(200_000, -4);
     expect(pll.observe(reads(400))).toBeCloseTo(-400_000, -4);
@@ -68,7 +68,18 @@ it('goes the other way when a step makes it worse, and that way first from then 
     expect(pll.state).toBe('Searching');
     pll.observe(reads(0));
     expect(pll.state).toBe('Tracking');
-    expect(pll.observe(reads(70))).toBeLessThan(0);
+    // Half as far while it does not know.
+    expect(pll.observe(reads(70))).toBeCloseTo(-35_000, -3);
+    expect(pll.observe(reads(115))).toBeCloseTo(105_000, -3);
+    expect(pll.observe(reads(20))).toBe(0);
+    expect(pll.observe(reads(70))).toBeCloseTo(70_000, -3);
+    // An edit moves the picture, not the clocks.
+    pll.restart();
+    expect(pll.state).toBe('Searching');
+    pll.observe(reads(20));
+    pll.observe(reads(20));
+    expect(pll.state).toBe('Tracking');
+    expect(pll.observe(reads(70))).toBeCloseTo(70_000, -3);
 });
 
 it('tracks only what was measured at the phase flown', () => {
@@ -99,7 +110,7 @@ it('is out of range where no phase lines the rows up, back where it held, until 
 it('waits where it is without a picture, and searches again with one', () => {
     const pll = new OpticalLock(STRIDE_US);
     expect(pll.observe(null)).toBe(0);
-    expect(pll.state).toBe('No signal');
+    expect(pll.state).toBe('Unreadable');
     pll.observe(.5);
     // Unread, a step stands: only a picture can tell that it went the wrong way.
     expect(pll.observe(null)).toBe(0);
@@ -144,8 +155,115 @@ describe('row misalignment', () => {
     });
     it('takes light across the whole view, without gaps, for the room\'s', () => {
         const room = (rows: number) => new Uint8Array(400 * 200).map((_, i) => i < rows * 400 ? 130 : 0);
-        for (const rows of [15, 100, 200]) expect(rowMisalignment(room(rows), 400, 200, 1, 32)).toBe('dark');
+        for (const rows of [15, 100, 200]) expect(rowMisalignment(room(rows), 400, 200, 1, 32)).toBe('room');
         expect(rowMisalignment(new Uint8Array(400 * 200), 400, 200, 1, 32)).toBe('dark');
+    });
+});
+
+/** A scan of a blinking LED as the lock sees it: opposite rows `errorUs` off
+ *  phase, one stroke as bright as `stroke`, `blinks` a row, on for `duty`. */
+describe('the lock on what the detector reads', () => {
+    const WIDTH = 480, ROWS = 32, PITCH = 5;
+    type Emitter = { stroke: number; duty: number; blinks: number };
+    /** The LED at `us`, 0 to 1. */
+    const blink = ({ duty, blinks }: Emitter, us: number) => {
+        const c = ((us / STRIDE_US * blinks) % 1 + 1) % 1, edge = 40 / STRIDE_US * blinks;
+        const inside = c < duty ? Math.min(c, duty - c) : -Math.min(c - duty, 1 - c);
+        return Math.max(0, Math.min(1, .5 + inside / edge));
+    };
+    const picture = (rowAt: (row: number, us: number) => number) => {
+        const data = new Uint8Array(WIDTH * (ROWS * PITCH + 40));
+        for (let row = 0; row < ROWS; row++) {
+            const line = new Uint8Array(WIDTH);
+            // Slower at one side: a quarter brighter there.
+            for (let x = 20; x < WIDTH - 20; x++) {
+                const us = (x - 20) / (WIDTH - 40) * STRIDE_US;
+                line[x] = Math.min(255, rowAt(row, us) * (1 + .25 * us / STRIDE_US));
+            }
+            for (let y = 0; y < PITCH; y++) data.set(line, (20 + row * PITCH + y) * WIDTH);
+        }
+        return rowMisalignment(data, WIDTH, ROWS * PITCH + 40, 1, ROWS);
+    };
+    // The spot is wider than a row: rows of both ways light every line.
+    const read = (e: Emitter, errorUs: number) => {
+        const both = new Map<number, number>();
+        return picture((_, us) => {
+            if (!both.has(us)) both.set(us, e.stroke * (blink(e, us + errorUs) + blink(e, us - errorUs)));
+            return both.get(us)!;
+        });
+    };
+    /** Follows it for `forS`: the looks, their time and how far off each left the scan. */
+    const follow = (emitter: Emitter, seedUs: number, driftUsPerS: number, cache: Map<number, ReturnType<typeof read>>, forS = 120) => {
+        const lock = new OpticalLock(STRIDE_US), half = STRIDE_US / emitter.blinks / 2;
+        const looks: { s: number; state: string; offUs: number }[] = [];
+        for (let s = 6; s < forS;) {
+            const error = lock.offsetNs / 1000 - seedUs + driftUsPerS * s;
+            const near = error - Math.round(error / half) * half, at = Math.round(near / 3) * 3;
+            if (!cache.has(at)) cache.set(at, read(emitter, at));
+            const seen = cache.get(at)!;
+            const moved = lock.observe(typeof seen === 'number' ? seen : null);
+            const left = error + moved / 1000;
+            looks.push({ s, state: lock.state, offUs: Math.abs(left - Math.round(left / half) * half) });
+            // A step takes a whole pass to see.
+            s += moved ? 5 : 1;
+        }
+        return looks;
+    };
+    const seeds = [-430, -300, -200, -120, 0, 80, 160, 250, 350, 474];
+
+    // On for less than that and its strokes near full scale, an LED off phase looks like one on for longer in phase.
+    it('never shows Tracking over 160 us off, whatever the gain, duty, phase and drift', () => {
+        for (const stroke of [70, 100, 130, 150, 170, 190, 210, 230, 255])
+            for (const duty of [.35, .4, .45, .48, .5, .55, .6, .65]) {
+                if (stroke > 170 && stroke < 230 && duty < .45) continue;
+                const cache = new Map();
+                for (const seed of seeds) for (const drift of [3, -3, 5, -5]) {
+                    const worst = Math.max(0, ...follow({ stroke, duty, blinks: 4 }, seed, drift, cache).filter(l => l.state === 'Tracking').map(l => l.offUs));
+                    expect(worst, JSON.stringify({ stroke, duty, seed, drift })).toBeLessThan(160);
+                }
+            }
+    });
+
+    it.each([70, 85, 100])('tracks within 31 s, and stays, with strokes at %i of 255', stroke => {
+        const cache = new Map();
+        for (const seed of seeds) for (const drift of [3, -3, 5, -5]) {
+            const looks = follow({ stroke, duty: .5, blinks: 4 }, seed, drift, cache);
+            const locked = looks.find(l => l.state === 'Tracking');
+            expect(locked?.s, JSON.stringify({ seed, drift })).toBeLessThan(31);
+            expect(looks.at(-1)!.state).toBe('Tracking');
+        }
+    });
+
+    it.each([3, 5, 8])('lines up %i blinks a row too', blinks => {
+        const cache = new Map();
+        for (const seed of seeds) {
+            const looks = follow({ stroke: 100, duty: .5, blinks }, seed, 3, cache);
+            expect(looks.some(l => l.state === 'Tracking'), `${seed}`).toBe(true);
+            for (const l of looks) if (l.state === 'Tracking') expect(l.offUs).toBeLessThan(230);
+        }
+    });
+
+    it('never tracks an LED that sends data', () => {
+        for (const manchester of [true, false]) for (let seed = 0; seed < 20; seed++) {
+            const random = noise(seed), bits = Array.from({ length: (ROWS + 2) * 16 }, () => random() < .5 ? 1 : 0);
+            const at = (row: number, us: number) => {
+                const t = ((row + 1) + Math.min(.999, (row % 2 ? STRIDE_US - us : us) / STRIDE_US)) * 16;
+                return manchester ? bits[t >> 1]! ^ (t & 1) : bits[Math.floor(t)]!;
+            };
+            const seen = picture((row, us) => 100 * (at(row, us) + (at(row - 1, us) + at(row + 1, us)) / 2));
+            const lock = new OpticalLock(STRIDE_US);
+            for (let look = 0; look < 20; look++) {
+                lock.observe(typeof seen === 'number' ? seen : null);
+                expect(lock.state, String(seen)).not.toBe('Tracking');
+            }
+        }
+    });
+
+    it('takes a stroke near full scale for what it is', () => {
+        for (const [stroke, us] of [[190, 237], [210, 300], [230, 300], [190, 400]] as const) {
+            const seen = read({ stroke, duty: .5, blinks: 4 }, us);
+            if (typeof seen === 'number') expect(Math.abs(seen - us / ANTIPHASE_US)).toBeLessThan(.12);
+        }
     });
 });
 
