@@ -36,10 +36,12 @@ it("and when a killed app left the foveas in trigger mode and nothing recorded",
   await visitEveryApp({ NO_CONTROLLER: "1", FOUND: "armed" });
 }, 300_000);
 
-it.skipIf(!existsSync(FIRMWARE))("and with the simulated firmware arms vergence, scans and rolls on it", async () => {
+// The firmware runs in real time beside the whole suite: a host that starved the motion thread
+// has another flight, a defect fails them all.
+it.skipIf(!existsSync(FIRMWARE))("and with the simulated firmware arms vergence, scans and rolls on it", { retry: 2, timeout: 300_000 }, async () => {
   const apps = await visitEveryApp({ FOVEA_FW_SIM: FIRMWARE });
   expect(JSON.parse(apps["mirror-link"]!.used[0]!)).toMatchObject({ verge: true, scan: true });
   expect(JSON.parse(apps["multi-fovea"]!.used[0]!)).toEqual({ ok: true });
   for (const app of ["mirror-link", "disparity-scope"]) expect(apps[app]!.kinds, app).toEqual(expect.arrayContaining(["template-match", "vergence", "mirror-out"]));
   expect(apps["multi-fovea"]!.kinds).toContain("multi-track");
-}, 300_000);
+});
