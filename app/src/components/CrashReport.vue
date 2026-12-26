@@ -12,15 +12,19 @@ You may find the full license in project root directory.
   but hidden (a graceful shutdown is not a user-facing failure).
 
   DELIBERATELY MINIMAL + neutral-styled; all styles live here (no scattered hex
-  elsewhere). "Reopen app" asks main to replace the app window and its dead
+  elsewhere). A bar of `CRASH_BAR_HEIGHT` between the title bar and the content,
+  so it covers neither; Diagnostics unfolds over the content. "Reopen app" asks main to replace the app window and its dead
   instance with fresh ones.
 -->
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { orchestratorDown } from "@lib/orchestrator/client";
+import StateGlyph from "./StateGlyph.vue";
+import { CRASH_BAR_HEIGHT, crashShown } from "./crash-bar";
+
+defineProps<{ top: number }>();
 
 const report = computed(() => orchestratorDown.value);
-const show = computed(() => !!report.value && report.value.reason !== "clean");
 
 const headline = computed(() => {
   const r = report.value;
@@ -65,11 +69,11 @@ async function reopen(): Promise<void> {
 </script>
 
 <template>
-  <div v-if="show" class="crash-report" role="alert">
+  <div v-if="crashShown" class="crash-report" role="alert" :style="{ top: top + 'px', '--bar': CRASH_BAR_HEIGHT + 'px' }">
     <div class="crash-head">
       <div class="crash-body">
-        <span class="crash-dot" aria-hidden="true"></span>
-        <span class="crash-text">{{ headline }}</span>
+        <StateGlyph state="fault" aria-hidden="true" />
+        <span class="crash-text" :title="headline">{{ headline }}</span>
       </div>
       <button
         class="crash-reopen"
@@ -117,35 +121,28 @@ async function reopen(): Promise<void> {
 </template>
 
 <style scoped lang="scss">
-/* One app error identity: --danger family, --font-mono. A fixed overlay
-   banner (does not reflow page content) that is instantly visible — no fade-in.
-   Bottom-anchored, so the diagnostics block grows UPWARD on expand and its log
-   tail scrolls internally — the page never shifts. */
+/* One app error identity: --danger family, --font-mono; instantly visible, no fade-in. */
 .crash-report {
   position: fixed;
-  z-index: 9999;
-  left: 50%;
-  bottom: 24px;
-  transform: translateX(-50%);
-  max-width: min(560px, calc(100vw - 32px));
+  z-index: 900;
+  left: 0;
+  right: 0;
+  box-sizing: border-box;
+  height: var(--bar);
   display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 16px;
-  border-radius: 8px;
+  align-items: center;
+  gap: 16px;
+  padding: 0 12px;
   background: var(--danger-bg);
-  border: 1px solid var(--danger-strong);
+  border-bottom: 1px solid var(--danger-strong);
   color: var(--danger-text);
   font-family: var(--font-mono);
   font-size: 13px;
   line-height: 1.4;
-  box-shadow: 0 6px 24px var(--shadow);
 }
 
 .crash-head {
-  display: flex;
-  align-items: center;
-  gap: 16px;
+  display: contents;
 }
 
 .crash-body {
@@ -156,23 +153,19 @@ async function reopen(): Promise<void> {
   flex: 1 1 auto;
 }
 
-.crash-dot {
-  flex: none;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--danger-strong);
-}
-
 .crash-text {
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .crash-reopen {
   flex: none;
+  order: 1;
   cursor: pointer;
-  padding: 6px 12px;
-  border-radius: 6px;
+  padding: 2px 10px;
+  border-radius: 4px;
   border: 1px solid var(--danger-strong);
   background: transparent;
   color: var(--danger-text);
@@ -196,11 +189,9 @@ async function reopen(): Promise<void> {
   }
 }
 
-/* Collapsed by default. Expanding reveals a fixed-height, internally-scrolling
-   log tail + reveal affordances — the banner never grows unbounded. */
+/* Collapsed by default. The log tail scrolls within its own height. */
 .crash-diag {
-  border-top: 1px solid var(--danger-strong);
-  padding-top: 8px;
+  flex: none;
 }
 
 .crash-diag-summary {
@@ -229,7 +220,17 @@ async function reopen(): Promise<void> {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-top: 8px;
+  position: absolute;
+  top: 100%;
+  right: 0;
+  box-sizing: border-box;
+  width: min(640px, 100vw);
+  padding: 10px 12px;
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-strong);
+  border-top: none;
+  border-radius: 0 0 8px 8px;
+  box-shadow: 0 6px 24px var(--shadow);
 }
 
 .crash-log {

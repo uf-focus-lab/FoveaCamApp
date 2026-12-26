@@ -206,7 +206,7 @@ public:
    *  NAPI-serialized): fix the last frame of every stream. A producer with
    *  a `Backlog` keeps its tap for the frames it has queued up to that one;
    *  every other tap is detached. Idempotent. */
-  void beginFinalize(double durationSec);
+  void beginFinalize(double durationSec, uint64_t exposureRecordsDropped = 0);
   /** Phase 2 (any thread — drive from an AsyncTask): wait `DRAIN_TIMEOUT` at
    *  most for the producers' queues, count what they did not deliver as
    *  droppedUpstream, then block until the writer drained its own queue + wrote the summary/footer, an abort short-circuited
@@ -297,6 +297,7 @@ private:
   std::map<std::string, uint16_t> dataChannelId_; // writer thread only
   bool finalizing_ = false; // set under m_: refuse new taps/admissions
   std::optional<double> draining_; // under m_: the duration to finalize with
+  uint64_t exposureRecordsDropped_ = 0; // set before `draining_`
   std::optional<std::string> failure_; // under m_
 
   std::atomic<bool> abortRequested_{false};

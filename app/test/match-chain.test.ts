@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from "vitest";
-import { applyGraph, graphReport, memoryGraph, ownGraph, setGraph } from "@orchestrator/graph";
+import { applyGraph, graphReport, ownGraph, setGraph } from "@orchestrator/graph";
+import { memoryGraph } from "./helpers/memory-graph";
 import { cameraNodes, cropNode } from "@orchestrator/graph-nodes";
 import { matchNodeIds, matchNodes, setMatchScales } from "@orchestrator/match-chain";
 import { nodeId } from "@lib/orchestrator/graph-contract";

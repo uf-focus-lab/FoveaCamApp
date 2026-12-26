@@ -28,6 +28,7 @@ const char *nameOf(Vergence::Verdict v) {
   case Vergence::Verdict::Held: return "held";
   case Vergence::Verdict::Stepped: return "stepped";
   case Vergence::Verdict::LowScore: return "low score";
+  case Vergence::Verdict::Ambiguous: return "ambiguous";
   case Vergence::Verdict::Stale: return "stale";
   case Vergence::Verdict::Skewed: return "skewed";
   case Vergence::Verdict::NotFollowing: return "not following";
@@ -80,6 +81,7 @@ public:
 
   Status status() override {
     switch (verdict_) {
+    case Vergence::Verdict::Ambiguous: return {"running", "match ambiguous: two places fit alike, one about as near as the other"};
     case Vergence::Verdict::Stale: return {"running", "match stale: its frame or its partner is too old to step on"};
     case Vergence::Verdict::NotFollowing: return {"running", "mirrors not following: nothing is integrated"};
     default: return {"running", {}};
@@ -106,6 +108,7 @@ public:
     bool send = false;
     if (follow != follow_) {
       follow_ = follow;
+      law_.seed();
       send = std::exchange(tracking_, false);
       lost_ = false;
       misses_ = 0;
@@ -113,6 +116,7 @@ public:
     if (n != set_) {
       set_ = n;
       send = true;
+      law_.seed();
       if (point)
         law_.aim(*point, Arv::steadyNowNs());
       if (const auto &dof = set["dof"]; dof.present()) {
@@ -139,14 +143,19 @@ protected:
 
 private:
   void take(int eye, const MatchResult &r) {
-    const Vec2 center{r.origin.x + (r.rect.x + r.rect.width / 2.0) / scale_,
-                      r.origin.y + (r.rect.y + r.rect.height / 2.0) / scale_};
+    const auto centerAt = [&](const cv::Point &corner) {
+      return Vec2{r.origin.x + (corner.x + r.rect.width / 2.0) / scale_,
+                  r.origin.y + (corner.y + r.rect.height / 2.0) / scale_};
+    };
+    std::vector<Vec2> rivals;
+    for (const auto &at : r.rivals)
+      rivals.push_back(centerAt(at));
     const auto pairs = law_.pairs();
     const int64_t now = Arv::steadyNowNs();
     const bool on = following_->on(now);
     if (!on)
       law_.set(following_->pose());
-    const auto verdict = law_.match(eye, {center, r.score, r.seq, r.stampNs}, now, on);
+    const auto verdict = law_.match(eye, {centerAt(r.rect.tl()), r.score, r.seq, r.stampNs, std::move(rivals)}, now, on);
     if (!verdict)
       return;
     verdict_ = *verdict;
@@ -214,6 +223,8 @@ private:
                       {"dof", valueOfDof(law_.dof())},
                       {"target", valueOf(at.x, at.y)},
                       {"verdict", nameOf(verdict_)},
+                      {"settled", law_.settled()},
+                      {"repeating", law_.repeating()},
                       {"pairs", double(law_.pairs())},
                       {"scores", Value::Object{{EYES[0], l}, {EYES[1], r}}},
                       {"track", Value::Object{{"follow", double(follow_)},

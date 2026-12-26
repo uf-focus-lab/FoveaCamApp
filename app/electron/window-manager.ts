@@ -146,12 +146,16 @@ export interface WindowManagerDeps {
   notifyRefusal(reason: string): void;
 }
 
+/** How long a closing window may take to unload its page. */
+const CLOSE_MS = 3000;
+
 export class WindowManager {
   private readonly tracked = new Set<ManagedWindow>();
   // Serializes switches: a second openApp while one is mid-drain queues
   // behind it instead of racing the drain/spawn sequence.
   private switching: Promise<void> = Promise.resolve();
   private inSwitch = false;
+  private readonly closing = new Map<ManagedWindow, () => void>();
   private quitting = false;
 
   constructor(private readonly deps: WindowManagerDeps) {}
@@ -183,6 +187,7 @@ export class WindowManager {
   /** Main.ts must call this from the BrowserWindow "closed" event. */
   onWindowClosed(win: ManagedWindow): void {
     this.tracked.delete(win);
+    this.closing.get(win)?.();
     // Cascade-close owned children whose CLASS opts into it. A
     // `survive` child (projection/viewer default) stays open with its frozen
     // last frame; a `cascade` child closes with its owner.
@@ -201,6 +206,21 @@ export class WindowManager {
     // where the closed app window was. The BrowserWindow is destroyed by now —
     // main.ts's adapter answers these from its last-known snapshot.
     if (this.appWindow() === null) this.open("welcome", {}, displayStateOf(win));
+  }
+
+  /** Closes `win` and waits until it is gone: a BrowserWindow first unloads its page. */
+  private async close(win: ManagedWindow): Promise<void> {
+    if (win.isDestroyed()) return;
+    const gone = Promise.withResolvers<void>();
+    const late = setTimeout(() => gone.reject(new Error("The previous sub-app did not close in time.")), CLOSE_MS);
+    this.closing.set(win, gone.resolve);
+    try {
+      win.close();
+      await gone.promise;
+    } finally {
+      clearTimeout(late);
+      this.closing.delete(win);
+    }
   }
 
   /** App is quitting — stop enforcing the welcome rule and refuse new windows. */
@@ -321,7 +341,7 @@ export class WindowManager {
           owner,
           ...this.childrenOf(owner).filter((child) => WINDOWS[child.class].onOwnerClose === "cascade"),
         ];
-        if (!owner.isDestroyed()) owner.close();
+        await this.close(owner);
         if (clearAfterClose) {
           await clearAfterClose(writers);
           resetLocal = !!preferences?.localStoragePrefixes?.length;

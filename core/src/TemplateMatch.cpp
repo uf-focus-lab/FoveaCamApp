@@ -48,6 +48,10 @@ protected:
   std::shared_ptr<PortPipe::InPort> reader(size_t, const PortPipe::OutPort &) override { return nullptr; }
 
 private:
+  static constexpr double RIVAL = 0.92, VALLEY = 0.85;
+  /** Below it a second place is as likely noise. */
+  static constexpr double RIVAL_SCORE = 0.35;
+
   static Arv::FrameSource framesOf(const Ptr &node) {
     const auto brick = std::dynamic_pointer_cast<Arv::Brick>(node);
     return brick ? brick->frames() : nullptr;
@@ -114,6 +118,7 @@ private:
     auto r = MatchResult::create();
     r->rect = {peak, tile_.size()};
     r->score = score;
+    r->rivals = rivals(peak, score);
     r->origin = {int(hay.originX), int(hay.originY)};
     r->seq = hay.seq;
     r->stampNs = int64_t(hay.deviceTimestamp);
@@ -124,10 +129,34 @@ private:
                       {"origin", valueOf(r->origin.x, r->origin.y)},
                       {"seq", double(r->seq)},
                       {"deviceTimestamp", double(r->stampNs)}};
+      Value::Array rivals;
+      for (const auto &at : r->rivals)
+        rivals.push_back(valueOf(at.x, at.y));
+      o["rivals"] = std::move(rivals);
       if (heatmap_)
         o["heatmap"] = heatmap();
       return o;
     });
+  }
+
+  /** The other places that score at least RIVAL of the peak, and RIVAL_SCORE, each on a
+   *  lobe of its own: the scores fall below VALLEY of the peak all around it. */
+  std::vector<cv::Point> rivals(cv::Point peak, double score) {
+    std::vector<cv::Point> found;
+    const double enough = std::max(RIVAL * score, RIVAL_SCORE);
+    if (score < enough)
+      return found;
+    cv::compare(smooth_, VALLEY * score, high_, cv::CMP_GT);
+    const int count = cv::connectedComponents(high_, lobes_);
+    std::vector<std::pair<float, cv::Point>> best(size_t(count), {0, {}});
+    for (int y = 0; y < lobes_.rows; ++y)
+      for (int x = 0; x < lobes_.cols; ++x)
+        if (auto &top = best[size_t(lobes_.at<int>(y, x))]; smooth_.at<float>(y, x) > top.first)
+          top = {smooth_.at<float>(y, x), {x, y}};
+    for (int lobe = 1; lobe < count; ++lobe)
+      if (lobe != lobes_.at<int>(peak) && best[size_t(lobe)].first >= enough)
+        found.push_back(best[size_t(lobe)].second);
+    return found;
   }
 
   /** The scores where each pixel is the needle's middle, as large as the haystack. */
@@ -145,7 +174,7 @@ private:
   std::atomic<bool> heatmap_{false};
   std::string fault_;
   // The node's thread only.
-  cv::Mat tile_, strip_, map_, smooth_;
+  cv::Mat tile_, strip_, map_, smooth_, high_, lobes_;
   std::thread thread_;
 };
 

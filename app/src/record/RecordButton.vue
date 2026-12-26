@@ -3,15 +3,16 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { FontAwesomeIcon as Icon } from "@fortawesome/vue-fontawesome";
 import { faCircle } from "@fortawesome/free-solid-svg-icons";
 import { overlay } from "@src/components/Overlay.vue";
+import { sessionDown } from "@src/components/crash-bar";
 import { current_recording } from ".";
 import RecordControls from "./RecordControls.vue";
 
-const unavailable = computed(() => current_recording.value ? current_recording.value.unavailable : "Recording is not available in this app");
+const unavailable = computed(() => sessionDown.value ? "Orchestrator stopped" : current_recording.value ? current_recording.value.unavailable : "Recording is not available in this app");
 const isRecording = computed(
   () => current_recording.value?.active.value ?? false,
 );
 const actionLabel = computed(() => isRecording.value ? "Stop recording" : "Recording settings");
-const tooltip = computed(() => isRecording.value ? actionLabel.value : unavailable.value || actionLabel.value);
+const tooltip = computed(() => isRecording.value && !sessionDown.value ? actionLabel.value : unavailable.value || actionLabel.value);
 const streams = computed(() => current_recording.value?.streams);
 const hover = ref(false);
 
@@ -23,7 +24,7 @@ let triggerBusy = false;
 async function handleRecorderTrigger(): Promise<void> {
   if (triggerBusy) return;
   const rec = current_recording.value;
-  if (!rec) return; // no recording context here → no-op
+  if (!rec || sessionDown.value) return; // no recording context here → no-op
   triggerBusy = true;
   try {
     if (rec.active.value) {
@@ -72,7 +73,7 @@ function handleClick() {
       :class="{ active: isRecording }"
       :title="tooltip"
       :aria-label="actionLabel"
-      :disabled="!isRecording && !!unavailable"
+      :disabled="sessionDown || !isRecording && !!unavailable"
       @click="handleClick"
       @mouseenter="hover = true"
       @mouseleave="hover = false"

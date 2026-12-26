@@ -54,7 +54,7 @@ Flash, power-cycle the drivers, run the controller self-test; `VERSION` reads
 4. Edit the amplitude and the phase live: no window missed, the peak below
    170 V.
 
-Settings, Settled scans is Streamed until changed: fly it so first, then
+Settings, Scan laps is Streamed until changed: fly it so first, then
 Repeated.
 
 Any clamp, a visible step, 170 V or more, or a rail still on after the lease:
@@ -64,7 +64,7 @@ roll back, which is to flash the 4.4.0 firmware (sha256 `ec0741b1…`) and run t
 **Then:**
 
 1. MirrorLink sawtooth 1° 50 Hz for 10 minutes: probe `program.laps` is
-   "repeated". The same 10 minutes with Settled scans on Streamed, on the
+   "repeated". The same 10 minutes with Scan laps on Streamed, on the
    same firmware, are what to compare with: `underruns` and
    `restarts`, the coded strip's decode rate, and the phase against the
    emitter.

@@ -12,7 +12,8 @@
 // stands in for the worker.
 
 import { beforeEach, describe, it, expect, vi } from "vitest";
-import { applyGraph, graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
+import { applyGraph, graphReport, setGraph } from "@orchestrator/graph";
+import { memoryGraph } from "./helpers/memory-graph";
 import { cameraNodes } from "@orchestrator/graph-nodes";
 import {
   createCaptureHelper,

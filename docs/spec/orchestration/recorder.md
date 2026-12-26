@@ -84,8 +84,8 @@ own byte count.
 
 Metadata records (not channels): `fovea:session` (ISO wall-clock anchor at
 start, `formatVersion` `"4"`, the controller `bindingRevision` and
-`bindingReassigned`), `fovea:wide-camera` (below), `fovea:finalize` (durationSec, written
-at finalize — its presence marks a clean close).
+`bindingReassigned`), `fovea:wide-camera` (below), `fovea:finalize` (`durationSec`, and `exposureRecordsDropped`: records lost
+before the join, whose frames have no `motion/exposures` message; written at finalize — its presence marks a clean close).
 
 Recordings made before the `accessories` channel may hold an `external_telemetry`
 channel (`fovea.external_telemetry.v1`) and its topic list in

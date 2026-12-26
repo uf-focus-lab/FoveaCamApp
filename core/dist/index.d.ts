@@ -231,7 +231,7 @@ declare module "core" {
         }
         /** Finalize: detach every tap, drain the queue snapshot, write the
          *  summary/footer. Resolves after the writer finished. */
-        function finalize(handle: number, durationSec: number): Promise<FinalizeResult>;
+        function finalize(handle: number, durationSec: number, exposureRecordsDropped?: number): Promise<FinalizeResult>;
         /** Crash-shape stop (no footer); unblocks a pending finalize. */
         function abort(handle: number): void;
         /** The write failure that stopped the recording, or null. A failed

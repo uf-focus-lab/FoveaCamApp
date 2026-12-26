@@ -152,7 +152,8 @@ vi.mock("@orchestrator/diagnostics", () => ({
   timeSpan: async <T,>(_n: string, fn: () => Promise<T>) => fn(),
 }));
 
-import { graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
+import { graphReport, setGraph } from "@orchestrator/graph";
+import { memoryGraph } from "./helpers/memory-graph";
 import calibrateIntrinsicSession from "@modules/calibrate-intrinsic/session";
 import { MIN_SOLVE_SAMPLES } from "@modules/calibrate-intrinsic/contract";
 import { INTRINSIC_STORE } from "@lib/calibration-records";

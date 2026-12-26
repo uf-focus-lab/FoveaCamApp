@@ -52,7 +52,8 @@ vi.mock("@orchestrator/capture-helper", () => ({
   rawTripleShot: () => null,
 }));
 
-import { applyGraph, graphReport, memoryGraph, setGraph, type Description } from "@orchestrator/graph";
+import { applyGraph, graphReport, setGraph, type Description } from "@orchestrator/graph";
+import { memoryGraph } from "./helpers/memory-graph";
 import disparityScopeSession from "@modules/disparity-scope/session";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { MIRROR, VERGENCE, type CropParams, type VergenceParams } from "@modules/disparity-scope/graph";
@@ -169,12 +170,12 @@ const params = (): VergenceParams => {
 
 let pairs = 0, results = 0;
 /** The node shows a pair, or with `track` a tracker result. */
-function show(change: { verdict?: string; dof?: object; target?: Point2d; track?: object; set?: number } = {}) {
+function show(change: { verdict?: string; settled?: boolean; repeating?: boolean; error?: object; dof?: object; target?: Point2d; track?: object; set?: number } = {}) {
   const { set, follow } = params();
   if (change.track) results++;
   else pairs++;
   memory.emit(VERGENCE, {
-    set: set!.n, dof: ZERO_DOF, target: { x: 0, y: 0 }, verdict: "stepped", pairs, scores: { L: 0.9, R: 0.9 },
+    set: set!.n, dof: ZERO_DOF, target: { x: 0, y: 0 }, verdict: "stepped", settled: false, repeating: false, pairs, scores: { L: 0.9, R: 0.9 },
     error: ZERO_DOF, ...change,
     track: { follow, results, tracking: false, lost: false, bbox: null, ...change.track },
   });
@@ -314,6 +315,38 @@ it("ignores what the node showed before the operator's last write", async () => 
   await vi.waitFor(() => expect(telemetry.pids).toMatchObject({ verge: 0.4 }));
   show({ dof: { ...ZERO_DOF, verge: 0.41 } });
   await vi.waitFor(() => expect(telemetry.pids).toMatchObject({ verge: 0.41 }));
+});
+
+it("calls the loop locked only once it has settled", async () => {
+  const { telemetry } = await setup();
+  const says = async (change: Parameters<typeof show>[0], lock: string, status: string) => {
+    show(change);
+    await vi.waitFor(() => expect(telemetry).toMatchObject({ vergence_lock: lock, status }));
+  };
+  expect(telemetry.vergence_lock).toBeNull();
+  await says({}, "hunting", "hunting");
+  await says({ settled: true }, "locked", "locked");
+  await says({ verdict: "ambiguous" }, "ambiguous", "ambiguous");
+  await says({ verdict: "low score" }, "low-score", "low score");
+  await says({ verdict: "not following" }, "not-following", "mirrors not following");
+  await says({ settled: true }, "locked", "locked");
+  await vi.waitFor(() => expect(telemetry.vergence_lock).toBe("stale"), 2000); // no more pairs
+});
+
+it("the timeout runs from the last step that brought the target nearer", async () => {
+  const { telemetry, set } = await setup();
+  set("tuning", { ...disparity.state.tuning, timeout: 300 });
+  await settle();
+  const error = (panX: number) => ({ panX, panY: 0, verge: 0, v_shift: 0 });
+  show({ error: error(0.02), repeating: true });
+  for (let i = 1; i <= 12; i++) {
+    await new Promise((done) => setTimeout(done, 50));
+    show({ error: error(0.02 * 0.8 ** i) });
+    expect(telemetry.status).not.toBe("frozen");
+  }
+  expect(params().hold ?? false).toBe(false);
+  await vi.waitFor(() => { show({ error: error(0.02) }); expect(telemetry.status).toBe("frozen"); }, 2000);
+  expect(params().hold).toBe(true);
 });
 
 it("exposes trigger-sync pairs as one native repeating request", async () => {

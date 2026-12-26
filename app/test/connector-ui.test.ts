@@ -4,7 +4,7 @@ import type { ConnectorPeer, ConnectorState, Operation } from "@lib/connector/ty
 import { LOG_CAPACITY } from "@lib/connector/log";
 import {
   commandGroups, connectUrls, formatDuration, formatElapsed, involves, lastOperationOf, mergeOperations, NO_CONNECTOR, operationStatus, participants,
-  plugGlyph, seenBy, stoppable,
+  plugGlyph, reachOf, reachPatch, seenBy, stoppable,
 } from "@src/connector/model";
 import { ARMED_MS, useArmed } from "@src/connector/arm";
 
@@ -31,6 +31,23 @@ describe("titlebar plug", () => {
       "Connector · off", `Connector · idle · ${urls[0]}`, `Connector · strip · ${urls[0]}`, `Connector · agent · ${urls[0]}`,
       "Connector · Port 17420 is already in use", "Connector · Port 9 is already in use",
     ]);
+  });
+});
+
+describe("exposure", () => {
+  const lan = { ...on, scope: "lan" as const }, marks = (patch: Partial<ConnectorState>) => plugGlyph(state({ activity: "idle", urls, ...patch }));
+  it("marks a plug that lets in the LAN or code, and names each", () => {
+    expect(marks({ config: on }).exposed).toBe(false);
+    expect(marks({ config: lan })).toMatchObject({ exposed: true, mark: "none", title: expect.stringMatching(/\nLAN on/) });
+    expect(marks({ config: on, code: true })).toMatchObject({ exposed: true, title: expect.stringMatching(/\nCode on/) });
+    expect(marks({ config: lan, code: true, activity: "active", peers: [peer("strip")] })).toMatchObject({ exposed: true, mark: "count", title: expect.stringMatching(/LAN on.*\nCode on/) });
+  });
+  it("says nothing while nothing listens", () => {
+    expect(marks({ config: { ...lan, enabled: false }, activity: "disabled", urls: [], code: true })).toMatchObject({ exposed: false, title: "Connector · off" });
+  });
+  it("reads and writes the switch as one choice", () => {
+    expect([reachOf(NO_CONNECTOR.config), reachOf(on), reachOf(lan)]).toEqual(["off", "local", "lan"]);
+    expect([reachPatch("off"), reachPatch("lan")]).toEqual([{ enabled: false }, { enabled: true, scope: "lan" }]);
   });
 });
 
@@ -87,7 +104,8 @@ describe("command groups", () => {
     }));
     expect(groups.map(({ owner, peer }) => [owner, peer])).toEqual([["mirror-link", false], ["strip", true]]);
     expect(groups[0].commands[0]).toMatchObject({ id: "mirror-link.capture", available: false, title: "The controller is off" });
-    expect(groups[1].commands[0]).toMatchObject({ id: "strip.describe", available: true, title: "Shown pattern", runnable: true });
+    expect(groups[1].commands[0]).toMatchObject({ id: "strip.describe", available: true, title: "Shown pattern", label: "describe", runnable: true });
+    expect(groups[0].commands[0]!.label).toBe("capture…");
   });
 });
 

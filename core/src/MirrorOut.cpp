@@ -31,7 +31,7 @@ public:
   }
   Status status() override {
     const int64_t gap = Arv::steadyNowNs() - arrivedNs_;
-    if (gap > maxAgeNs_)
+    if (gap > std::max<int64_t>(maxAgeNs_, 2 * periodNs_))
       return {"starved", "starved: no aim for " + std::to_string(gap / 1'000'000) + " ms, the eye holds"};
     return {"running", held_->stale ? "stale: the eye holds, its last sample was too old to act on" : ""};
   }
@@ -53,7 +53,7 @@ protected:
 private:
   void take(const Aim &aim) {
     const int64_t now = Arv::steadyNowNs(), age = now - aim->atNs;
-    arrivedNs_ = now;
+    periodNs_ = now - arrivedNs_.exchange(now);
     const bool stale = age > maxAgeNs_;
     if (stale)
       ++held_->dropped, this->meter_.drop();
@@ -93,6 +93,7 @@ private:
   const char *const tag_;
   const int eye_; // of a `steer`, which aims both
   std::atomic<int64_t> maxAgeNs_ = 0;
+  std::atomic<int64_t> periodNs_ = 0; // between the last two aims
   std::atomic<int64_t> arrivedNs_ = Arv::steadyNowNs();
   const std::shared_ptr<Held> held_ = std::make_shared<Held>();
 };

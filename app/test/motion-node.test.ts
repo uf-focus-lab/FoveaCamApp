@@ -26,7 +26,8 @@ import { ControllerStore, setActiveControllerStore } from "@orchestrator/control
 import { encodeRecord, type RecordInput } from "@lib/calibration-codec";
 import { rigPayload } from "@lib/controller-calibration";
 import { makeStoreDevice } from "./helpers/fake-store-device";
-import { graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
+import { graphReport, setGraph } from "@orchestrator/graph";
+import { memoryGraph } from "./helpers/memory-graph";
 import { onReport } from "@orchestrator/diagnostics";
 import {
   exposureRecord,

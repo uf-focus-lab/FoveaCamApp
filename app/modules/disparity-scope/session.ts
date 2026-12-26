@@ -35,6 +35,7 @@ import {
   type PidReadout,
 } from "./contract";
 import { hostNowNs } from "@orchestrator/time-align";
+import { LOCK_STALE_MS, lockOf, type VergenceLock } from "@lib/vergence/lock";
 import { createMatchGeometry } from "@lib/vergence/match-loop";
 import { setMatchScales } from "@orchestrator/match-chain";
 import { chainOf, disparityScopeGraph, MATCH, MIRROR, stripPipe, tilePipe, trackerNode, VERGENCE, widePipe, type CropParams, type VergenceParams } from "./graph";
@@ -63,6 +64,9 @@ const DT_MAX_FRAMES = 10;
 function cloneTuning(t: Tuning): Tuning {
   return { ...t };
 }
+
+/** An error counts as less only by this much, so that noise is no progress. */
+const CONVERGING = 0.95;
 
 export default function disparityScopeSession(): ServerSession<typeof disparity> {
   return defineResourceSession("disparity-scope", disparity, (s) => {
@@ -93,6 +97,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
 
     let windowStart = now();
     let status = "initializing";
+    let lock: VergenceLock | null = null, repeating = false, lastPairAt = 0;
     /** False until the first activation aims the scope; re-opening keeps the aim. */
     let aimedOnce = false;
 
@@ -556,19 +561,40 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       }
       if (r.verdict === "skewed") status = "pair skew";
       if (r.verdict === "stale") status = "match stale";
-      if (r.pairs !== shown.pairs && !motion?.halted) onPair(r);
+      const paired = r.pairs !== shown.pairs;
+      if (paired) lastPairAt = now();
+      if (triple?.undistort && (paired || r.verdict === "stale" || r.verdict === "skewed")) showLock(lockOf(r));
+      if (r.repeating !== repeating) s.telemetry({ vergence_repeating: repeating = r.repeating });
+      if (paired && !motion?.halted) onPair(r);
       shown = { pairs: r.pairs, results: track.results };
       syncVergence();
     }
 
+    function showLock(next: VergenceLock | null): void {
+      if (next !== lock) s.telemetry({ vergence_lock: lock = next });
+    }
+
     function onPair(r: VergenceResult): void {
-      if (dragging) windowStart = now(); // a drag is activity
+      if (dragging) windowStart = now(), leastError = Infinity; // a drag is activity
+      else if (r.verdict === "stepped" && nearer(r) && windowStart !== -Infinity) windowStart = now();
       if (autotuneRun && !dragging) autotuneStep(r);
       else status = pairStatus(r);
       if (aimed && !following) follow();
     }
 
-    function pairStatus({ verdict }: VergenceResult): string {
+    let leastError = Infinity;
+    /** The loop still converges: the error is less than ever since the last write. */
+    function nearer({ set, error }: VergenceResult): boolean {
+      if (!error) return false;
+      if (set !== leastOf) leastOf = set, leastError = Infinity;
+      const now = Math.hypot(error.panX, error.panY, error.verge, error.v_shift);
+      if (!(now < CONVERGING * leastError)) return false;
+      leastError = now;
+      return true;
+    }
+    let leastOf = 0;
+
+    function pairStatus({ verdict, settled }: VergenceResult): string {
       if (!triple?.undistort) return "no calibration";
       if (dragging || override.engaged) return "manual";
       if (autoVergenceDisabled()) {
@@ -577,7 +603,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       }
       if (frozen()) return "frozen";
       if (verdict === "not following") return "mirrors not following";
-      return verdict === "low score" ? verdict : "tracking";
+      return verdict === "low score" || verdict === "ambiguous" ? verdict : settled ? "locked" : "hunting";
     }
 
     // --- actuation (spec §actuation) -------------------------------------------
@@ -791,6 +817,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
           // publishes at the same throttle.
           triggerSync.tick();
           syncVergence();
+          if (lock && now() - lastPairAt > LOCK_STALE_MS) showLock("stale");
           publishPose();
         }, VOLT_TELEMETRY_INTERVAL_MS);
         scope.defer(() => clearInterval(timer));
@@ -844,6 +871,9 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       override = createOverrideSlot();
       publishOverride();
       status = "initializing";
+      lock = null;
+      repeating = false;
+      leastError = Infinity;
       wide = { width: 0, height: 0 };
       fovea = { width: 0, height: 0 };
       // The transition latches must reset with the telemetry, or an identical
@@ -855,6 +885,8 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
         "tracker_fault",
         "calibrated",
         "status",
+        "vergence_lock",
+        "vergence_repeating",
         "tracker_bbox",
         "match_magnification",
         "zoom_override",

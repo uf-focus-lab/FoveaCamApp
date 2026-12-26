@@ -86,7 +86,7 @@ agree on whatever you steered at. It is a *loop*, not a one-shot — leave it on
 keeps up as the rig drifts.
 
 1. Steer the wide view at what you want both foveas on.
-2. Release the target drag to engage **Auto Vergence**, or press its button. The line beside it reads `tracking` and **Verge Distance** /
+2. Release the target drag to engage **Auto Vergence**, or press its button. The line beside it reads `hunting`, then `tracking` once it has settled, and **Verge Distance** /
    **Vertical Shift** start moving on their own — those two sliders *are* what the loop
    drives.
 3. Press **Stop Vergence** to hand control back; the mirrors hold exactly where the loop
@@ -103,7 +103,7 @@ Starting a scan ends drag-release alignment. A manually started loop pauses whil
 scanned fovea frame is a smear along the scan path, not the patch the match needs. It picks up again the moment
 you stop the scan, from the values it had. So the usual order is converge first, then scan.
 
-Other things the status line can say: `hold: match low score` — neither view is confident
+Other things the status line can say: `hold: match ambiguous` — the target repeats, so more than one place fits; `hold: match low score` — neither view is confident
 enough to steer on; `hold: match stale` — one fovea's frames stopped arriving.
 
 Moving **Verge Distance** or **Vertical Shift** yourself while the loop runs is allowed:

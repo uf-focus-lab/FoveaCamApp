@@ -228,11 +228,11 @@ Source: `app/src/components/telecanvas/CanvasReadout.vue`, shared by the setting
 | --- | --- |
 | Display | Pages, device pixels, millimetres, density, calibration method. `~` marks the browser's guess |
 | Panel | The panel's own resolution, set by the operator, and whether the page draws exactly that |
-| Canvas | Last confirmed revision and its latency; amber `unconfirmed` after a PUT |
+| Canvas | Last confirmed revision and its latency; `unconfirmed` after a PUT: amber, or grey in "This app" mode, which has no other way |
 | Target | Revision and scale of the [calibration target](../application/calibration.md#target-display); show, clear |
 
 Amber says that something is degraded (`uncalibrated`, `panel_unset`, `display_scaled`, `windowed`, `covered`, `no_viewer`, `hidden`,
-`put_only`, `connector_off`, a dial that tries again), red that something stops (`bad_address`).
+`connector_off`, a dial that tries again), red that something stops (`bad_address`), grey that nothing is wrong (`put_only`, `no_display`).
 **Display names the first reason of: address, connection, viewers, `covered`, `uncalibrated`; its tooltip lists them all.**
 A refused target shows its own fault until the next show or clear, or until the mode, the connection or the display changes. `node scripts/preview-telecanvas.mjs` (from `app/`) writes a page with every state.
 

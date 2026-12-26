@@ -13,7 +13,8 @@ import {
   createMultiFoveaRecording,
   type MultiFoveaRecordingDeps,
 } from "../modules/multi-fovea/recording";
-import { applyGraph, graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
+import { applyGraph, graphReport, setGraph } from "@orchestrator/graph";
+import { memoryGraph } from "./helpers/memory-graph";
 import { multiFoveaGraph } from "../modules/multi-fovea/graph";
 import type { RecordCompression } from "@orchestrator/record-compression";
 import type {

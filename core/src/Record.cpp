@@ -604,7 +604,7 @@ Napi::Value recorderProbe(const Napi::CallbackInfo &info) {
   JS_EXCEPT(env.Undefined())
 }
 
-// finalize(handle, durationSec) -> Promise<{outcome, reason?, messageCount,
+// finalize(handle, durationSec, exposureRecordsDropped = 0) -> Promise<{outcome, reason?, messageCount,
 // chunkCount, bytes}>. Phase 1 (tap detach + drain marker) runs HERE on the
 // NAPI thread; the AsyncTask thread only waits for the writer's completion
 // signal and shares ownership, so destroy() may run while it waits.
@@ -621,7 +621,7 @@ Napi::Value recorderFinalize(const Napi::CallbackInfo &info) {
     JS_ASSERT(rec != nullptr, Error, "Recorder.finalize: bad handle",
               env.Undefined());
     const double durationSec = info[1].As<Napi::Number>().DoubleValue();
-    rec->beginFinalize(durationSec);
+    rec->beginFinalize(durationSec, info[2].IsNumber() ? uint64_t(info[2].As<Napi::Number>().Int64Value()) : 0);
     return AsyncTask<Record::FinalizeResult>::run(
         env, [rec] { return rec->waitFinalize(); }, "Recorder.finalize");
   }

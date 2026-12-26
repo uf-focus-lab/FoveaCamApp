@@ -165,6 +165,8 @@ export interface ConnectorDial {
 export interface ConnectorState {
   config: ConnectorConfig;
   activity: ConnectorActivity;
+  /** Code access is on: whoever has the token can run JavaScript, patches and hooks. */
+  code: boolean;
   /** Last message, HTTP request or logged operation, epoch ms. */
   lastTrafficAt: number | null;
   /** WebSocket URLs an accessory can use; empty while disabled. */

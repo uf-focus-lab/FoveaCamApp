@@ -1,6 +1,9 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { profileOf } from "../electron/profile";
+import { acquire } from "@orchestrator/registry";
+import { listCameraInfo } from "@orchestrator/camera";
+import { controllerSession } from "@orchestrator/sessions/controller";
 
 const native = vi.hoisted(() => ({ lists: 0, matches: 0 }));
 vi.mock("core/Aravis", () => ({ Camera: { list: async () => (native.lists++, []) } }));
@@ -24,9 +27,6 @@ describe("without the right to the rig", () => {
   afterEach(() => vi.unstubAllEnvs());
   it("no camera is listed or opened and no controller is looked for", async () => {
     vi.stubEnv("FOVEA_NO_RIG", "1");
-    const { acquire } = await import("@orchestrator/registry");
-    const { listCameraInfo } = await import("@orchestrator/camera");
-    const { controllerSession } = await import("@orchestrator/sessions/controller");
     expect(await listCameraInfo()).toEqual([]);
     expect(await acquire("CAM1")).toBeNull();
     expect(await controllerSession().agentCommand("connect", undefined)).toBeFalsy();
@@ -34,5 +34,5 @@ describe("without the right to the rig", () => {
     vi.stubEnv("FOVEA_NO_RIG", "");
     await listCameraInfo();
     expect(native.lists).toBe(1);
-  });
+  }, 60_000); // loads modules as it goes
 });

@@ -55,7 +55,8 @@ vi.mock("@orchestrator/camera-trigger", () => ({
 }));
 import type { Motion } from "core/Motion";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import { graphReport, memoryGraph, setGraph, type Row } from "@orchestrator/graph";
+import { graphReport, setGraph, type Row } from "@orchestrator/graph";
+import { memoryGraph } from "./helpers/memory-graph";
 import { MotionNode, setMotionNodeForTest } from "@orchestrator/motion-node";
 import manageCamerasSession from "@modules/manage-cameras/session";
 import { makeFakeDevice, makeFakeMotion, type FakeMotion } from "./helpers/fake-device";

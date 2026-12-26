@@ -1008,7 +1008,10 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         cancelReplace();
         try {
           if (current) for (const side of EYES) cancelEye(current.eyes[side]);
-          if (streamed) aim();
+          if (streamed) {
+            tracked = false; // an eye's scan took its lane from the loop
+            aim();
+          }
           retireScanPipes();
         } finally {
           await disarmCameras();
@@ -2225,6 +2228,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       s.telemetry(side === "L" ? { match_left: abs } : { match_right: abs });
     }
 
+    let vergenceRepeating = false;
     function onVergence(r: VergenceResult): void {
       if (!vergenceEngaged || superseded()) return;
       if (r.verdict === "not following") notFollowingAt = now();
@@ -2232,12 +2236,15 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         : motion?.halted || now() - notFollowingAt < DOF_WRITE_INTERVAL_MS ? NOT_FOLLOWING
         : r.verdict === "stale" ? "hold: match stale"
         : r.verdict === "low score" ? "hold: match low score"
+        : r.verdict === "ambiguous" ? "hold: match ambiguous"
+        : r.verdict === "stepped" && !r.settled ? "hunting"
         : "tracking";
       // Shown before the last write, the pose is not the node's any more.
       if (r.set === write.n && !scanActive && !centring) {
         dof = { pan: { x: r.dof.panX, y: r.dof.panY }, verge: r.dof.verge, v_shift: r.dof.v_shift };
         writeBackDof(); // republishes the geometry
       }
+      if (r.repeating !== vergenceRepeating) s.telemetry({ vergence_repeating: vergenceRepeating = r.repeating });
       publishVergenceStatus();
     }
 
@@ -2306,7 +2313,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         matching = true;
         declare();
         for (const side of EYES) taps.push(graph!.tap<MatchResult>(MATCH[side], "display", (r) => onMatch(side, r)));
-        taps.push(graph!.tap<VergenceResult>(VERGENCE, "display", onVergence));
+        taps.push(graph!.tap<VergenceResult>(VERGENCE, "control", onVergence));
         linkTracks();
       } catch (e) {
         vergenceNode = null;
@@ -2316,7 +2323,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       vergenceEngaged = true;
       vergenceOwner = owner;
       notFollowingAt = -Infinity;
-      vergenceStatus = scanActive ? "paused: scanning" : "tracking";
+      vergenceStatus = scanActive ? "paused: scanning" : "hunting";
       s.setState("auto_vergence", true);
       publishVergenceBlocked(null);
       publishVergenceStatus();
@@ -2704,6 +2711,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         ring.L = ring.R = null;
         s.resetTelemetry([
           "vergence_status",
+          "vergence_repeating",
           "vergence_blocked",
           "match_left",
           "match_right",

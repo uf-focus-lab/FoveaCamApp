@@ -106,7 +106,11 @@ export function restoreCameraSettings(camera: SettingsCamera, s: CameraSettings)
   if (activation != null && triggered) write("TriggerActivation", () => camera.setFeature("TriggerActivation", activation));
   const overlap = s.trigger_overlap;
   if (overlap != null) write("TriggerOverlap", () => {
-    if (camera.getFeature("TriggerOverlap") !== overlap) camera.setFeature("TriggerOverlap", overlap);
+    if (camera.getFeature("TriggerOverlap") === overlap) return;
+    // "Off" is on offer only while a trigger is armed.
+    if (!triggered) camera.setFeature("TriggerMode", "On");
+    try { camera.setFeature("TriggerOverlap", overlap); }
+    finally { if (!triggered) camera.setFeature("TriggerMode", "Off"); }
   });
   const exposure = s.exposure;
   const autoExposure = s.exposure_auto;

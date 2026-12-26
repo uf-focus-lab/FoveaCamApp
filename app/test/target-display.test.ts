@@ -234,13 +234,13 @@ describe("the readout", () => {
           "warning uncalibrated",
         ],
         "This app's server": [
-          "warning put_only",
+          "idle put_only",
           "idle",
-          "warning unconfirmed",
+          "idle unconfirmed",
           "idle no_display",
         ],
         "This app's server, port taken": [
-          "warning put_only",
+          "idle put_only",
           "idle",
           "fault put_failed",
           "idle no_display",

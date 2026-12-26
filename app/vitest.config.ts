@@ -33,6 +33,7 @@ export default defineConfig({
   test: {
     include: ["test/**/*.test.ts"],
     environment: "node",
+    setupFiles: ["test/helpers/memory-graph.ts"],
     // Compiled for the window, not the server: these tests mount components and watch them re-render.
     testTransformMode: { web: ["mirror-dynamics-workbench", "drag-rate", "ui-number-field"].map(name => resolve(PROJECT_ROOT, `test/${name}.test.ts`)) },
   },

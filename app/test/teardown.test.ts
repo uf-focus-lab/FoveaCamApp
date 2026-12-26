@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InstanceToMain, TeardownEvent } from "@lib/orchestrator/instance-messages";
 import { createTeardown, DRAIN_MS, FINALIZE_DRAIN_MS, RELEASE_MS, type TeardownDeps } from "@orchestrator/teardown";
 import { InstanceExitHistory } from "../electron/instance-exits";
-import { exitRows } from "../src/profiler/exit-view";
+import { exitGroups, exitRows } from "../src/profiler/exit-view";
 
 const never = () => new Promise<never>(() => {});
 const session = (name: string, over: Partial<{ busy: string; drained: () => Promise<unknown> }> = {}) => ({
@@ -238,6 +238,15 @@ describe("MAIN's exit history", () => {
     history.swept("unknown", true);
     expect(history.snapshot().recent.map(({ swept }) => swept)).toEqual([true, false]);
     expect(exitRows(history.snapshot())[1]).toMatchObject({ outcome: "died", count: 2, failed: "sweep failed" });
+  });
+
+  it("adds the causes up to the un-acked exits", () => {
+    const history = new InstanceExitHistory(path.join(dir, "exits.json"), Date.now, quiet);
+    for (const id of ["a", "b"]) history.ended(id, "app", { acked: false, reaped: false, code: 6 });
+    history.ended("c", "app", { acked: true, reaped: false, code: 0 });
+    const { acked, unacked, causes } = exitGroups(history.snapshot());
+    expect([acked.count, unacked, causes.map(({ outcome, count }) => [outcome, count])]).toEqual([1, 2, [["died", 2]]]);
+    expect(unacked).toBe(history.snapshot().unacked);
   });
 
   it("tells a process that died from one that died tearing down", () => {

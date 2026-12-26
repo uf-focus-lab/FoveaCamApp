@@ -11,7 +11,7 @@ import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import { useArmed } from "./arm";
 import CopyButton from "./CopyButton.vue";
-import { commandGroups, connectUrls, dialStatus, formatAge, isRunning, lastOperationOf, operationStatus, seenBy, stoppable } from "./model";
+import { bestHost, CODE_TITLE, commandGroups, connectUrls, dialStatus, exposure, formatAge, isRunning, LAN_TITLE, lastOperationOf, operationStatus, reachOf, reachPatch, seenBy, stoppable } from "./model";
 import OperationLog from "./OperationLog.vue";
 import RowScroller from "./RowScroller.vue";
 import StopButton from "./StopButton.vue";
@@ -48,11 +48,15 @@ function setPort(next: number) {
   void apply({ port: next });
 }
 const fault = computed(() => refused.value || state.value.error);
-const scopes = [{ value: "local", label: "This Mac" }, { value: "lan", label: "LAN" }] as const;
+const reaches = [{ value: "off", label: "Off" }, { value: "local", label: "This Mac" }, { value: "lan", label: "LAN" }] as const;
+const exposed = computed(() => exposure(state.value));
 
 const addresses = computed(() => connectUrls(state.value));
 const chosenHost = ref("");
-const address = computed(() => addresses.value.find(({ host }) => host === chosenHost.value) ?? addresses.value[0]);
+const address = computed(() => {
+  const best = bestHost(addresses.value.map(({ host }) => host));
+  return addresses.value.find(({ host }) => host === chosenHost.value) ?? addresses.value.find(({ host }) => host === best)!;
+});
 const listening = computed(() => state.value.urls.length > 0);
 const url = computed(() => state.value.urls[addresses.value.indexOf(address.value)] ?? "");
 
@@ -124,25 +128,29 @@ function run(command: string, moves: boolean) {
 <template>
   <div class="connector-panel">
     <header>
-      <UiToggle :model-value="config.enabled" label="Connector" title="Connector" :disabled="applying"
-        @update:model-value="apply({ enabled: $event })" />
-      <UiSegmented :model-value="config.scope" label="Reachable from" :options="scopes"
-        @update:model-value="$event && apply({ scope: $event })" />
+      <UiSegmented class="reach" title="Where accessories and HTTP clients can connect from" :class="{ lan: exposed.lan }" :model-value="reachOf(config)" label="Listen" :options="reaches"
+        @update:model-value="$event && apply(reachPatch($event))">
+        <template #option="{ option }">
+          <span v-if="option.value === 'lan'" class="lan-option" :title="LAN_TITLE"><StateGlyph :class="{ hidden: !exposed.lan }" state="warning" :size="12" />LAN</span>
+          <template v-else>{{ option.label }}</template>
+        </template>
+      </UiSegmented>
       <div class="url" :class="{ off: !listening }" :title="state.urls.join('\n')">
         <span>ws://</span>
-        <select v-if="addresses.length > 1" v-model="chosenHost" title="Address" aria-label="Address">
-          <option v-for="{ host }, i in addresses" :key="host" :value="i ? host : ''">{{ host }}</option>
+        <select v-if="addresses.length > 1" :value="address.host" @change="chosenHost = ($event.target as HTMLSelectElement).value" title="Address" aria-label="Address">
+          <option v-for="{ host } in addresses" :key="host" :value="host">{{ host }}</option>
         </select>
-        <span v-else>{{ address.host }}</span>
+        <span v-else class="host">{{ address.host }}</span>
         <span>:</span>
         <UiNumberField class="port" :model-value="port" label="Port" :min="0" :max="65535" :step="1" :digits="0"
           :disabled="applying" @update:model-value="setPort" />
         <span>{{ address.path }}</span>
         <CopyButton :text="url" title="Copy URL" :disabled="!listening" />
       </div>
-      <div class="code" title="JavaScript, patches and hooks · bearer token · off at every launch">
+      <div class="code" :class="{ on: code?.enabled }" :title="CODE_TITLE">
+        <StateGlyph :class="{ hidden: !code?.enabled }" state="warning" :size="12" :title="CODE_TITLE" />
         <span>Code</span>
-        <UiToggle :model-value="code?.enabled ?? false" label="Code access" title="JavaScript, patches and hooks · bearer token · off at every launch" :disabled="codeBusy || !listening"
+        <UiToggle :model-value="code?.enabled ?? false" label="Code access" :title="CODE_TITLE" :disabled="codeBusy || !listening"
           @update:model-value="setCodeAccess" />
         <CopyButton :copy="() => bridge.copyAgentConnection()" title="Copy code connection and token" :disabled="!code?.enabled" />
       </div>
@@ -186,11 +194,14 @@ function run(command: string, moves: boolean) {
         <span class="owner" :title="group.owner">{{ group.owner }}</span>
         <span class="list">
           <template v-for="command in group.commands" :key="command.id">
-            <UiButton v-if="command.runnable" class="run" :icon="armed === command.id ? 'play-armed' : 'play'" :title="command.title"
-              :aria-label="armed === command.id ? `Run ${command.id}, armed` : `Run ${command.id}`"
-              :class="{ unavailable: !command.available, armed: armed === command.id }"
-              :disabled="!command.available" :pending="running.has(command.id)" @click="run(command.id, command.moves)">{{ command.name }}</UiButton>
-            <span v-else class="command" :class="{ unavailable: !command.available }" :title="command.title">{{ command.name }}</span>
+            <span class="command" :class="{ unavailable: !command.available }" :title="command.title">
+              <UiButton v-if="command.runnable" class="run" :icon="armed === command.id ? 'play-armed' : 'play'" :title="command.title"
+                :aria-label="[`Run ${command.id}`, command.moves && 'moves hardware', armed === command.id && 'armed'].filter(Boolean).join(', ')"
+                :class="{ armed: armed === command.id }" :disabled="!command.available" :pending="running.has(command.id)" @click="run(command.id, command.moves)">
+                <span class="text">{{ command.label }}</span><StateGlyph v-if="command.moves" class="moves" state="warning" :size="11" title="Moves hardware" />
+              </UiButton>
+              <template v-else><span class="text">{{ command.label }}</span><StateGlyph v-if="command.moves" class="moves" state="warning" :size="11" title="Moves hardware" /></template>
+            </span>
           </template>
         </span>
       </div>
@@ -203,14 +214,24 @@ function run(command: string, moves: boolean) {
 <style scoped>
 .connector-panel { display: flex; flex-direction: column; block-size: 100%; font-size: 12px; line-height: 16px; }
 header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 8px; border-block-end: 1px solid var(--ui-divider); }
-.url { flex: 1 1 250px; display: flex; align-items: center; min-inline-size: 0; font-family: var(--ui-mono); font-size: 11px; white-space: nowrap; }
+.url { flex: 1 0 auto; display: flex; align-items: center; font-family: var(--ui-mono); font-size: 11px; white-space: nowrap; }
 .url.off > span, .url.off select { color: var(--text-faint); }
-.url select { min-inline-size: 0; block-size: 22px; padding: 0 2px; border: 1px solid var(--ui-border); border-radius: 3px; background: var(--ui-surface); color: inherit; font: inherit; }
+/* As wide as the longest IPv4 address, so the port and Copy stay in place. */
+.url select, .url .host { flex: none; box-sizing: border-box; inline-size: calc(15ch + 22px); }
+.url .host { padding-inline-start: 7px; }
+.url select { block-size: 22px; padding: 0 2px; border: 1px solid var(--ui-border); border-radius: 3px; background: var(--ui-surface); color: inherit; font: inherit; }
 .port { flex: none; inline-size: 64px; margin-inline: 2px; }
+.hidden { visibility: hidden; }
+.lan-option { display: inline-flex; align-items: center; gap: 3px; }
+/* Amber, as the glyphs beside them: the listener lets in more than this Mac's commands. */
+.reach.lan :deep(.is-selected) { background: color-mix(in srgb, var(--warn) 20%, var(--ui-bg)); color: var(--warn); }
+.code.on > span { color: var(--warn); }
+.code.on :deep(.ui-toggle-track), .code.on :deep(.ui-toggle:not(:disabled):hover .ui-toggle-track) { background: var(--warn); }
+.code.on :deep(.ui-toggle-track span) { background: var(--ui-bg); }
 .code { display: flex; align-items: center; gap: 4px; padding-inline-start: 8px; border-inline-start: 1px solid var(--ui-divider); color: var(--ui-muted); }
 
 /* Fixed heights: peers come and go without moving the run buttons. */
-.peers { --least-rows: 5; --most-rows: 5; }
+.peers { --least-rows: 2; --most-rows: 2; }
 .commands { --least-rows: 4; --most-rows: 4; }
 .peer-row, .none { box-sizing: border-box; block-size: 20px; margin-block-end: 2px; scroll-snap-align: start; }
 .peer-row:last-child, .none, .group:last-child { margin-block-end: 0; }
@@ -245,11 +266,12 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding:
 .group { display: grid; grid-template-columns: minmax(0, 110px) minmax(0, 1fr); column-gap: 10px; margin-block-end: 2px; padding-inline-start: 4px; }
 .owner { line-height: 20px; }
 .list { display: flex; flex-wrap: wrap; gap: 2px 10px; }
-.command, .commands .run { font-family: var(--ui-mono); font-size: 11px; line-height: 20px; scroll-snap-align: start; }
-.command { color: var(--text-dim); }
+.command { display: inline-flex; align-items: center; gap: 3px; color: var(--text-dim); font-family: var(--ui-mono); font-size: 11px; line-height: 20px; scroll-snap-align: start; }
 .command.unavailable { color: var(--text-faint); }
-.unavailable { text-decoration: line-through; }
-.commands .run { --ui-control-height: 20px; gap: 3px; padding: 0 6px 0 3px; font-weight: normal; }
+.unavailable .text { text-decoration: line-through; }
+.armed .moves { color: inherit !important; }
+.commands .run { font: inherit; --ui-control-height: 20px; gap: 3px; padding: 0 6px 0 3px; font-weight: normal; }
+.commands .run :deep(.button-label) { display: inline-flex; align-items: center; gap: 3px; }
 .commands .run.armed { border-color: var(--ui-accent); background: var(--ui-accent); color: var(--bg-panel-alt); }
-@media (max-height: 420px) { .peers { --least-rows: 2; --most-rows: 2; } .commands { --least-rows: 2; --most-rows: 2; } }
+@media (max-height: 420px) { .commands { --least-rows: 2; --most-rows: 2; } }
 </style>

@@ -3,13 +3,14 @@
      records waiting to be written. -->
 <script setup lang="ts">
 import { computed } from "vue";
+import { orchestratorDown } from "@lib/orchestrator/client";
 import StateGlyph from "./StateGlyph.vue";
 import PendingWrites from "./PendingWrites.vue";
 import { controllerSession, usePendingWrites } from "./controller-session";
 import { calibrationStatus } from "./controller-status";
 
 const telemetry = controllerSession().telemetry;
-const status = computed(() => calibrationStatus(telemetry));
+const status = computed(() => calibrationStatus(telemetry, orchestratorDown.value !== null));
 const pending = usePendingWrites();
 </script>
 

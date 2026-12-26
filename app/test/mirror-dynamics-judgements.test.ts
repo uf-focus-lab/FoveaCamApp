@@ -245,11 +245,13 @@ describe("Scan and Verify", () => {
 });
 
 describe("Thread load", () => {
-  it("reads the calling thread's own CPU time: a busy second-half reads about half", () => {
+  it("reads the calling thread's own CPU time, however much of it a busy machine leaves", () => {
+    const cpuMs = () => { const { user, system } = process.threadCpuUsage(); return (user + system) / 1000; };
     const sample = threadLoadSampler();
-    const start = performance.now();
-    while (performance.now() - start < 60) { /* busy */ }
-    expect(sample()).toBeGreaterThan(50);
+    const from = cpuMs(), start = performance.now();
+    while (cpuMs() - from < 60) { /* busy */ }
+    const share = 100 * (cpuMs() - from) / (performance.now() - start);
+    expect(Math.abs(sample() - share)).toBeLessThan(5);
     const slept = Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60);
     expect(slept).toBe("timed-out");
     expect(sample()).toBeLessThan(20);

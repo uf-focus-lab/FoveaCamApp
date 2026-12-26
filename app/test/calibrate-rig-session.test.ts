@@ -56,7 +56,8 @@ vi.mock("@modules/calibrate-rig/detector-feed", () => ({
   }),
 }));
 
-import { memoryGraph, setGraph } from "@orchestrator/graph";
+import { setGraph } from "@orchestrator/graph";
+import { memoryGraph } from "./helpers/memory-graph";
 import calibrateRigSession from "@modules/calibrate-rig/session";
 
 let motion: FakeMotion, node: MotionNode;

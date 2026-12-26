@@ -86,8 +86,9 @@ type CalibrationSource = {
   store: ControllerStoreInfo | null;
 };
 
-/** The calibration validity glyph; idle while the controller is disconnected. */
-export function calibrationStatus({ connected, calibration, store }: CalibrationSource): { state: Status; title: string } {
+/** The calibration validity glyph; idle while the controller is disconnected or its orchestrator stopped. */
+export function calibrationStatus({ connected, calibration, store }: CalibrationSource, orchestratorStopped = false): { state: Status; title: string } {
+  if (orchestratorStopped) return { state: "idle", title: "Controller calibration unknown · orchestrator stopped" };
   if (!connected) return { state: "idle", title: "Controller calibration unknown · controller disconnected" };
   return { state: CALIBRATION_STATUS[calibration.state], title: calibrationTitle(calibration, store?.pending ?? 0) };
 }

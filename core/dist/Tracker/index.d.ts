@@ -35,6 +35,8 @@ declare module "core/Tracker" {
     rect: Rect;
     /** -1 to 1; 0 for a needle without texture. */
     score: number;
+    /** The corners of other places that fit about as well. */
+    rivals: Point2d[];
     /** The haystack's corner in its source frame. */
     origin: Point2d;
     /** Of the haystack frame. */
@@ -61,7 +63,11 @@ declare module "core/Tracker" {
     /** In the wide picture. */
     target: Point2d;
     /** What came of the newest pair. */
-    verdict: "held" | "stepped" | "low score" | "stale" | "skewed" | "not following";
+    verdict: "held" | "stepped" | "low score" | "ambiguous" | "stale" | "skewed" | "not following";
+    /** It steps, and for a second neither moved nor erred by more than a fraction of a degree. */
+    settled: boolean;
+    /** The target looks the same in more than one place. */
+    repeating: boolean;
     /** Counts the pairs, stepped or held. */
     pairs: number;
     scores: { L: number; R: number };

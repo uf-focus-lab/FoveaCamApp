@@ -521,7 +521,6 @@ static void vergence() {
   v.match(0, {px(0, 0), 0.9, 21, 1500 * MS}, 1533 * MS);
   EXPECT(v.match(1, {px(0, 0), 0.9, 21, 1515 * MS}, 1533 * MS) == V::Verdict::Skewed);
 
-  // Every write and every step stays within the limits.
   // While no mirror follows, the error is told and nothing is integrated.
   v = law();
   for (uint64_t n = 1; n <= 40; n++) {
@@ -532,6 +531,84 @@ static void vergence() {
   // A producer that starts again counts from one.
   EXPECT(pair(v, 1, px(0, 0), px(0, 0), 2000 * MS) == V::Verdict::Stepped);
 
+  // A target that repeats every PERIOD rad: five places fit, the best one takes turns. The
+  // eyes see it `turned` rad towards each other too little until verge² makes up for it.
+  constexpr double PERIOD = 0.06;
+  struct Rig {
+    double turned = 0;
+    uint64_t seq = 0;
+    int64_t now = 0;
+  } rig;
+  const auto see = [&](int n, auto &&turnedAt) {
+    std::optional<V::Verdict> verdict;
+    int held = 0;
+    for (int i = 0; i < n; i++) {
+      rig.turned = turnedAt(i);
+      rig.now += 33 * MS;
+      ++rig.seq;
+      const auto d = v.dof();
+      const Vec2 t = lens.angle(v.target());
+      for (int eye = 0; eye < 2; eye++) {
+        const double x = t.x + d.pan.x + (eye ? 1 : -1) * (rig.turned - d.verge * d.verge) / 2;
+        V::Match m{{}, 0.9, rig.seq, rig.now};
+        for (int k = -2; k <= 2; k++)
+          (k + 2 == int(rig.seq % 5) ? m.center : m.rivals.emplace_back()) = px(x + k * PERIOD, t.y);
+        verdict = v.match(eye, m, rig.now);
+      }
+      held += verdict == V::Verdict::Ambiguous;
+    }
+    return held;
+  };
+  const auto turned = [&] { return v.dof().verge * v.dof().verge; };
+  const auto start = [&] {
+    v = law();
+    auto q = v.params();
+    q.gains.verge = 0.2;
+    v.setParams(q);
+    rig = {};
+  };
+  start();
+  EXPECT(see(120, [](int) { return 0.02; }) == 0 && near(turned(), 0.02, 1e-3) && v.settled() && v.repeating());
+  // The depth changes by more than a period, slowly: followed, never a period off.
+  EXPECT(see(600, [](int i) { return 0.02 + 0.08 * i / 600; }) == 0 && near(turned(), 0.1, 3e-3));
+  // Half a period at once for each eye: it could be either, so it stays.
+  const auto stood = v.dof();
+  EXPECT(see(60, [](int) { return 0.1 + PERIOD; }) == 60 && v.dof().verge == stood.verge && !v.settled());
+  // On a new place each eye takes what is nearest to it.
+  v.aim(px(0.12, 0.05), rig.now);
+  v.seed();
+  EXPECT(see(120, [](int) { return 0.09; }) == 0 && near(turned(), 0.09, 1e-3) && v.settled());
+  // One match that misses its rivals does not carry the eye over to another period.
+  const auto one = [&](double x) {
+    rig.now += 33 * MS;
+    ++rig.seq;
+    v.match(0, {px(x, 0.05), 0.9, rig.seq, rig.now}, rig.now);
+    return v.match(1, {px(0.12, 0.05), 0.9, rig.seq, rig.now}, rig.now);
+  };
+  EXPECT(one(0.12 + PERIOD) == V::Verdict::Ambiguous);
+  for (int i = 0; i < V::CLEAR_AFTER; i++)
+    one(0.12);
+  EXPECT(!v.repeating() && one(0.12 + PERIOD) == V::Verdict::Stepped);
+
+  // Settled after a second of standing on the target, and not while it hunts.
+  const auto run = [&](auto &&off) {
+    v = law();
+    int64_t t = 0;
+    for (uint64_t n = 1; n <= 60; n++, t += 33 * MS) {
+      const double x = 0.1 + off(n);
+      pair(v, n, px(x, 0.05), px(x, 0.05), t);
+    }
+    return v.settled();
+  };
+  EXPECT(run([](uint64_t) { return 0.0; }));
+  EXPECT(run([](uint64_t n) { return n % 2 ? 0.001 : -0.001; })); // a pixel's noise
+  EXPECT(!run([](uint64_t n) { return 0.02 * std::sin(double(n) / 5); }));
+  EXPECT(!run([](uint64_t) { return 0.5; })); // against the limit, never there
+  EXPECT(run([](uint64_t) { return 0.0; }));
+  v.set(v.dof());
+  EXPECT(!v.settled());
+
+  // Every write and every step stays within the limits.
   v.set({{1, -1}, 5, 1});
   EXPECT(v.dof().pan.x == 0.05 && v.dof().pan.y == -0.05 && v.dof().verge == 1 && v.dof().shift == 0.02);
   p.limits.verge = 0.5;

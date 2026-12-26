@@ -41,7 +41,7 @@ import { nodeId } from "@lib/orchestrator/graph-contract.js";
 import type { StreamType } from "@lib/orchestrator/graph-contract.js";
 import type { WorkloadSnapshot } from "@lib/orchestrator/stats.js";
 import { applyGraph, type Input } from "./graph.js";
-import { registerNativeProbe } from "./native-probes.js";
+import { normalizeProbeRow, registerNativeProbe } from "./native-probes.js";
 import { report } from "./diagnostics.js";
 import { DEFAULT_SCAN_LAPS } from "@lib/config-schema";
 import { identityCalibration } from "@lib/motion-calibration";
@@ -245,7 +245,10 @@ export class MotionNode {
     this.draw();
     this.unregisterProbe = registerNativeProbe((): Record<string, WorkloadSnapshot> => {
       const probe = this.motion ? this.probe() : null;
-      return probe ? { [nodeId.controller()]: probe.loop as unknown as WorkloadSnapshot } : {};
+      if (!probe) return {};
+      const { loop, exposureRecordsDropped: lost } = probe, { total, ...drops } = normalizeProbeRow(loop as unknown as WorkloadSnapshot).drops;
+      return { [nodeId.controller()]: { ...loop as unknown as WorkloadSnapshot,
+        drops: { ...drops, total: total + lost, byReason: { ...drops.byReason, ...(lost && { "exposure records": lost }) } } } };
     });
   }
 
@@ -401,6 +404,11 @@ export class MotionNode {
 
   /** Every exposure record of every session goes to the IN port `sink`, across
    *  controller connections. */
+  /** Since the motion stream opened: records whose reader fell behind. */
+  get exposureRecordsDropped(): number {
+    return this.motion?.probe().exposureRecordsDropped ?? 0;
+  }
+
   linkRecords(sink: InPort<ExposureRecord>): () => void {
     this.recordSinks.set(sink, this.motion?.linkRecords(sink) ?? null);
     return () => {

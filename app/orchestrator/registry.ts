@@ -213,13 +213,15 @@ async function registerShared(camera: Camera): Promise<Shared> {
   // Crash backstop (spec disparity-scope §trigger-sync): a session that died
   // with this camera hardware-triggered must never strand the next one with a
   // frozen free-run feed — clear trigger mode best-effort on every fresh open.
+  // The settings first, as when a session lets go: TriggerMode does not go off
+  // while ExposureMode is TriggerWidth.
+  await restoreStrandedSettings(camera);
   try {
     camera.clearTriggers();
   } catch {
     // trigger features unavailable — the camera is free-run already
   }
   await restoreStrandedLines(camera);
-  await restoreStrandedSettings(camera);
   // Unified time: clock calibration is owned by the native hardware-owner
   // THREAD (initial at device init + incremental drift) — NO JS latch driver
   // runs here: two latch drivers interleaving corrupt each other's

@@ -107,6 +107,15 @@ declare module "core/Graph" {
    *  was replaced. */
   export function apply(owner: string, description: Description): Record<string, Applied>;
 
+  /** The rules of `apply` on a graph that only the arguments describe: throws as it
+   *  would, else says every node afterwards, producers first, and those built anew.
+   *  Builds nothing, so anything may stand in for a camera. */
+  export function check(
+    owner: string,
+    description: Description,
+    running: { owners: Readonly<Record<string, Description>>; nodes: Readonly<Record<string, Node>> },
+  ): { order: string[]; replaced: string[] };
+
   /** New params for one node, in full, without planning the graph: for a caller
    *  that steers at frame rate. False where only `apply` can make the change:
    *  the kind takes none while it runs, or another owner declares the node. */

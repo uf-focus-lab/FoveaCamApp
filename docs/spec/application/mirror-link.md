@@ -92,7 +92,7 @@ exist for the operator's views and the ring reader, not for the match.
 triple's stored `zoom_override`, then the calibration-measured fovea↔wide ratio, then 1
 ([§magnification](./disparity-scope.md#magnification)).
 
-**Holds.** `hold: match low score` and `hold: match stale` are the shared ones.
+**Holds.** `hold: match low score`, `hold: match stale` and `hold: match ambiguous` are the shared ones.
 `paused: scanning`: during a scan each fovea frame is a RING, not the dot the needle was cut
 from, so the node holds, and goes on when the scan stops. Engagement is allowed at any
 time, scanning or not. `hold: mirrors not following`: the loop steps only while the mirrors
@@ -110,7 +110,7 @@ is the new intent) and re-steering the strip. On DISENGAGE the mirror is flushed
 — which has no slider — folds into `target`/`target_angle`, so the disengaged chain
 reproduces the engaged pose bit-for-bit and the mirrors hold.
 
-**Telemetry.** `vergence_status` (`off` / `tracking` / `paused: scanning` / `hold: …` /
+**Telemetry.** `vergence_status` (`off` / `hunting` / `tracking`, once [settled](./disparity-scope.md#lock) / `paused: scanning` / `hold: …` /
 `no calibration`), `vergence_blocked` (the refusal reason, the `scan_blocked` shape — the
 status reads `off — <status text>`, e.g. `off — no cameras`, with its title in the hover, not only a tray toast), and
 `match_left`/`match_right` as `{rect, score}` in ABSOLUTE wide px, which the wide view draws
@@ -756,7 +756,8 @@ scanning — emphasis is a FILL, never a border, and both pairs clear AA) and
 a compact status span — pattern, rate, exposure window and valid share while active, as
 cells of one row, or a row per eye led by its letter when any of them differs. The window
 is `start…end` ms within the frame period (T or 2T), or a count of several; the period,
-every window, the share and the `Timed` fallback are in the `title`. A narrow window
+every window, the share and the `Timed` fallback are in the `title`. A share under 50 %, the target at 1°, is
+amber with a warning glyph, and its `title` names the window. A narrow window
 drops the window cell, then the share, whole. `preparing` from Start until the scan runs, `idle` /
 `idle — <status>` (`scan_blocked`, rendered by `app/lib/motion-status.ts`: the eye and
 planner fault, e.g. `idle — L Accel`, or the failed precondition: `no controller`,

@@ -21,7 +21,8 @@ vi.mock("@orchestrator/vision-worker-host", () => ({
       workload: () => (n ? null : { outputs: { result: { serviceMs: { count: 6, mean: 20, max: 31 } } } }) };
   },
 }));
-import { graphReport, memoryGraph, setGraph, type GraphApi } from "@orchestrator/graph";
+import { graphReport, setGraph, type GraphApi } from "@orchestrator/graph";
+import { memoryGraph } from "./helpers/memory-graph";
 import { createTileMatcher, searchRect } from "@modules/calibrate-drift/tile-matcher";
 
 const camera = (serial: string) => ({ serial, getFeatureInt: (f: string) => (f === "Width" ? 1440 : 1080) });

@@ -15,7 +15,9 @@ function fakeCamera(): SettingsCamera & { writes: string[]; features: Record<str
     exposure_range: { min: 10, max: 40_000 }, frame_rate_range: { min: 1, max: 60 }, gain_range: { min: 0, max: 48 },
     setExposureMode: (mode: string) => { writes.push("ExposureMode=" + mode); features.ExposureMode = mode; return true; },
     getFeature: (name: string) => features[name],
-    setFeature: (name: string, value: string) => { writes.push(name + "=" + value); features[name] = value; },
+    setFeature: (name: string, value: string) => {
+      if (name === "TriggerOverlap" && value === "Off" && features.TriggerMode !== "On") throw new Error("[TriggerOverlap] Value 0 not found");
+      writes.push(name + "=" + value); features[name] = value; },
   } as unknown as SettingsCamera & { writes: string[]; features: Record<string, string> };
   for (const key of Object.keys(state))
     Object.defineProperty(camera, key, { enumerable: true, get: () => state[key], set: v => { writes.push(key + "=" + v); state[key] = v; } });
@@ -47,7 +49,7 @@ describe("overridden camera settings", () => {
       gain: 0, gain_auto: "Continuous", trigger_source: "Line0", pixel_format: "BayerRG12p" });
     expect(failures).toEqual([]);
     expect(camera.features.ExposureMode).toBe("Timed");
-    expect(camera.features.TriggerOverlap).toBe("Off");
+    expect(camera.features).toMatchObject({ TriggerOverlap: "Off", TriggerMode: "Off" });
     expect(camera.writes).not.toContain("TriggerActivation=RisingEdge");
     expect(camera).toMatchObject({ exposure: 33_246, frame_rate_enable: true, frame_rate: 40, gain: 0,
       gain_auto: "Continuous", trigger_source: "Line0", pixel_format: "BayerRG12p" });

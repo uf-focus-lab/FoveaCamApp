@@ -42,7 +42,7 @@ export const listenCode = (error: string) => /already in use/.test(error) ? "EAD
 /** Why no display is connected yet. */
 function connection({ target, connector }: Shown): Reason {
   const { mode, url } = target, dialled = teleCanvasDialUrl(target);
-  if (mode === "host") return { state: "warning", code: "put_only", title: "The app's own server takes the canvas but reports no display" };
+  if (mode === "host") return { state: "idle", code: "put_only", title: "The app's own server takes the canvas but reports no display" };
   if (mode === "client" && !url) return { state: "idle", code: "off", title: "No server set" };
   if (mode === "client" && !dialled) return { state: "fault", code: "bad_address", title: `Not an address: ${url}` };
   // A page has no other way in; a server still gets the canvas by PUT.
@@ -88,7 +88,7 @@ export function panelRow({ canvas: { display, panel } }: Shown): ReadoutRow {
     : { state: "warning", code: "display_scaled", title: `The page draws ${shown} and the system rescales it to the panel: choose a display mode that draws the panel's own pixels`, cells: [] };
 }
 
-export function drawingRow({ canvas: { delivery, display, connected } }: Shown): ReadoutRow {
+export function drawingRow({ target, canvas: { delivery, display, connected } }: Shown): ReadoutRow {
   const cells = [
     cell("revision", "Last drawing the display confirmed", delivery?.revision != null ? `r${delivery.revision}` : connected && display ? `r${display.revision}` : null),
     cell("latency", delivery?.route === "put" ? "From sending to the server's answer" : "From sending to the display's confirmation", delivery?.ms != null ? `${Math.round(delivery.ms)} ms` : null),
@@ -96,7 +96,8 @@ export function drawingRow({ canvas: { delivery, display, connected } }: Shown):
   if (!delivery) return { state: "idle", code: "", title: "Nothing sent yet", cells };
   const { fault, route } = delivery;
   if (fault) return { state: ["no_viewer", "not_presented", "busy"].includes(fault.code) ? "warning" : "fault", code: fault.code, title: fault.message, cells };
-  if (route === "put") return { state: "warning", code: "unconfirmed", title: "The server stored it; nothing tells whether a display shows it", cells };
+  // The app's own server has no other way; a display that should confirm and does not is a loss.
+  if (route === "put") return { state: target.mode === "host" ? "idle" : "warning", code: "unconfirmed", title: "The server stored it; nothing tells whether a display shows it", cells };
   return { state: "ok", code: "", title: "The display shows the newest canvas", cells };
 }
 

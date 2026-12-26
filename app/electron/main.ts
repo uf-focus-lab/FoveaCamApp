@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { validateWritablePath } from "@lib/util/fs";
 import { withoutAgentCliOptions } from "./agent-integration";
 import { installAppMenu } from "./app-menu";
+import { POPUP_DOCUMENT } from "./connector-popup";
 import { createHardwareSafety } from "./hardware-safety";
 import { createInstances } from "./instances";
 import { handle, handleFrom, pushTo } from "./ipc";
@@ -99,7 +100,7 @@ onCorruptStore((file, movedTo) => {
   });
 });
 /** Main's own documents have their own channels; no window reads or writes them as a store document. */
-const MAIN_DOCUMENTS = new Set(["connector", "telecanvas-displays"]);
+const MAIN_DOCUMENTS = new Set(["connector", POPUP_DOCUMENT, "telecanvas-displays"]);
 function windowPath(path: string[]): string[] {
   if (MAIN_DOCUMENTS.has(path[0]!)) throw new Error(`No window may open the ${path[0]} document.`);
   return path;
@@ -314,7 +315,7 @@ app
     isDev: IS_DEV,
     openApp: (id) => void manager.openApp(id),
     openSettings: () => void manager.open("config"),
-    openConnector: () => void manager.open("connector"),
+    openConnector: windows.openConnector,
     openRecording: () => void openRecordingDialog(),
     checkForUpdates: app.isPackaged ? () => void updates.checkNow() : undefined,
   }))

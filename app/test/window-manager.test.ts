@@ -17,6 +17,8 @@ class FakeWindow implements ManagedWindow {
   destroyed = false;
   focused = 0;
   onClosed: (() => void) | null = null;
+  /** A BrowserWindow is gone only some time after `close`. */
+  unloadMs = 0;
   constructor(readonly desc: WindowDescriptor) {}
   get class() {
     return this.desc.class;
@@ -38,8 +40,9 @@ class FakeWindow implements ManagedWindow {
   }
   close() {
     // Mirrors BrowserWindow: close destroys, then fires "closed".
-    this.destroyed = true;
-    this.onClosed?.();
+    const gone = () => { this.destroyed = true; this.onClosed?.(); };
+    if (this.unloadMs) setTimeout(gone, this.unloadMs);
+    else gone();
   }
   isDestroyed() {
     return this.destroyed;
@@ -723,6 +726,7 @@ describe("WindowManager — quit and restart", () => {
     await manager.openApp("mirror-link");
     const old = spawned[0] as FakeWindow;
     old.maximized = true;
+    old.unloadMs = 20;
     await manager.replaceApp(old);
     const fresh = manager.appWindow() as FakeWindow;
     expect(fresh).not.toBe(old);

@@ -56,6 +56,23 @@ try {
   assert(Graph.patch("test", "match", { heatmap: false }));
   await next("a result without scores", (r) => r.heatmap === undefined);
 
+  // Blobs wider than the smoothing: at random, then the same again every 40 px.
+  const blob = Array.from({ length: 30 * 30 }, (_, i) => ((i * 7919 + 13) ** 2 % 9973) % 200);
+  const blobs = (period: number) => (x: number, y: number) => blob[Math.floor(y / 8) * 30 + Math.floor((x % period) / 8)]!;
+  const cut = (period: number) => picture(SIZE.width, SIZE.height, (x, y) => blobs(period)(x + 45, y + AT.y));
+  apply(picture(120, 80, blobs(120)), cut(120), { heatmap: false });
+  await next("one place", (r) => !r.rivals.length && Math.abs(r.rect.x - 45) < 5);
+  // So faint that chance scores about as well elsewhere: a second place says nothing.
+  const noise = Array.from({ length: SIZE.width * SIZE.height }, (_, i) => ((i * 6151 + 7) ** 2 % 9949) % 200);
+  const faint = (x: number, y: number) => 0.25 * blobs(40)(x + 45, y + AT.y) + 0.75 * noise[y * SIZE.width + x]!;
+  apply(picture(120, 80, blobs(40)), picture(SIZE.width, SIZE.height, faint), { heatmap: false });
+  const weak = await next("a faint match", (r) => r.score > 0.05 && r.score < 0.35);
+  assert.deepEqual(weak.rivals, [], JSON.stringify(weak));
+  apply(picture(120, 80, blobs(40)), cut(40), { heatmap: false });
+  const twice = await next("a picture that repeats", (r) => r.rivals.length > 0);
+  for (const at of twice.rivals) assert(Math.abs((at.x - twice.rect.x + 400) % 40) <= 1 && Math.abs(at.y - twice.rect.y) <= 1, JSON.stringify(twice));
+  apply(view(0), needle, { heatmap: false });
+
   const before = epoch(), { rect: moved } = await expected(view(11));
   assert.notDeepEqual(moved, rect);
   apply(view(11), needle, { heatmap: false });

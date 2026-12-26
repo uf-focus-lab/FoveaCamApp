@@ -11,9 +11,12 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <utility>
+#include <vector>
 
 #include <Motion/Calibration.h>
 
@@ -52,8 +55,16 @@ public:
     double score = 0;
     uint64_t seq = 0;
     int64_t stampNs = 0;
+    std::vector<Vec2> rivals = {}; // other places that fit about as well
   };
-  enum class Verdict { Held, Stepped, LowScore, Stale, Skewed, NotFollowing };
+  enum class Verdict { Held, Stepped, LowScore, Ambiguous, Stale, Skewed, NotFollowing };
+
+  /** Settled: for LOCK_NS the steps moved no angle by more than LOCK_SPREAD, and the mean
+   *  error is below LOCK_ERROR (rad). */
+  static constexpr int64_t LOCK_NS = 1'000'000'000;
+  static constexpr double LOCK_SPREAD = 0.05 * M_PI / 180, LOCK_ERROR = 0.1 * M_PI / 180;
+  /** Matches without a rival before the target counts as one that does not repeat. */
+  static constexpr int CLEAR_AFTER = 5;
 
   void setParams(const Params &p) {
     params_ = p;
@@ -62,7 +73,10 @@ public:
   const Params &params() const { return params_; }
 
   Dof dof() const { return dof_; }
-  void set(Dof dof) { dof_ = clamped(dof); }
+  void set(Dof dof) {
+    dof_ = clamped(dof);
+    unsettle();
+  }
 
   /** The target from `now` on. */
   void aim(Vec2 px, int64_t now) {
@@ -74,28 +88,40 @@ public:
 
   /** Takes one eye's match, 0 = left. The match that completes a pair decides it, once
    *  per pair; nothing while the other eye's is still to come. The law steps only while
-   *  the mirrors `follow`. */
+   *  the mirrors `follow`. On a target that repeats it goes by the place nearest to the
+   *  last one, and holds when another is less than twice as far. */
   std::optional<Verdict> match(int eye, const Match &m, int64_t now, bool follow = true) {
     // A producer that was replaced counts from the start again.
     if (latest_[eye] && m.seq < latest_[eye]->seq)
       restart();
     latest_[eye] = Arrived{m, now};
+    latest_[eye]->center = seen_[eye].choose(m, targetAt(m.stampNs), m.score >= params_.minScore);
     const auto &other = latest_[1 - eye];
     if (!other || m.seq < other->seq)
       return std::nullopt;
     if (params_.skewMs && std::abs(double(m.stampNs - other->stampNs)) > *params_.skewMs * 1e6)
       return Verdict::Skewed;
     if (double(now - other->at) > params_.partnerMs * 1e6 || m.seq - other->seq > PARTNER_FRAMES ||
-        double(now - m.stampNs) > params_.maxAgeMs * 1e6)
+        double(now - m.stampNs) > params_.maxAgeMs * 1e6) {
+      settled_ = false;
       return Verdict::Stale;
+    }
     if (other->seq <= stepped_)
       return std::nullopt;
     stepped_ = other->seq;
     ++pairs_;
-    return step(now, m.stampNs, follow);
+    const auto verdict = step(now, m.stampNs, follow);
+    if (verdict != Verdict::Stepped)
+      unsettle();
+    return verdict;
   }
 
   uint64_t pairs() const { return pairs_; }
+  bool settled() const { return settled_; }
+  /** The target looks the same in more than one place. */
+  bool repeating() const { return seen_[0].repeating > 0 || seen_[1].repeating > 0; }
+  /** From here on each eye goes by the place nearest to the target. */
+  void seed() { seen_ = {}; }
   /** Of the newest pair: how far each quantity is from where it should be. */
   std::optional<Dof> error() const { return error_; }
   std::array<double, 2> scores() const { return {score(0), score(1)}; }
@@ -114,6 +140,65 @@ private:
     Vec2 px;
   };
 
+  /** After a step: the angles it left, and the error it was for. */
+  struct Step {
+    int64_t at;
+    std::array<double, 4> angles, error;
+  };
+
+  /** Which of the places that fit an eye goes by. */
+  struct Seen {
+    Vec2 last; // the last one, from the target
+    int repeating = 0;
+    double spacing = 0;
+    bool between = false; // two are about as near
+
+    Vec2 choose(const Match &m, Vec2 target, bool trusted) {
+      const auto away = [&](Vec2 p) { return std::hypot(p.x - target.x - last.x, p.y - target.y - last.y); };
+      std::vector<Vec2> places = m.rivals;
+      places.push_back(m.center);
+      std::ranges::sort(places, {}, away);
+      const Vec2 nearest = places[0];
+      double next = std::numeric_limits<double>::infinity();
+      if (places.size() > 1) {
+        repeating = CLEAR_AFTER;
+        next = away(places[1]);
+        spacing = std::hypot(places[1].x - nearest.x, places[1].y - nearest.y);
+      } else if (repeating) {
+        --repeating;
+        next = spacing - away(nearest);
+      }
+      between = 2 * away(nearest) > next;
+      if (!between && trusted)
+        last = {nearest.x - target.x, nearest.y - target.y};
+      return nearest;
+    }
+  };
+
+  void unsettle() {
+    steps_.clear();
+    settled_ = false;
+  }
+
+  void settle(int64_t now) {
+    const auto &e = *error_;
+    steps_.push_back({now,
+                      {dof_.pan.x, dof_.pan.y, dof_.verge * dof_.verge, dof_.shift},
+                      {e.pan.x, e.pan.y, e.verge, e.shift}});
+    while (steps_.size() > 1 && steps_[1].at <= now - LOCK_NS)
+      steps_.pop_front();
+    settled_ = steps_.front().at <= now - LOCK_NS;
+    for (size_t i = 0; settled_ && i < 4; ++i) {
+      double low = steps_.front().angles[i], high = low, sum = 0;
+      for (const auto &s : steps_) {
+        low = std::min(low, s.angles[i]);
+        high = std::max(high, s.angles[i]);
+        sum += s.error[i];
+      }
+      settled_ = high - low <= LOCK_SPREAD && std::abs(sum) <= LOCK_ERROR * double(steps_.size());
+    }
+  }
+
   double score(int eye) const { return latest_[eye] ? latest_[eye]->score : 0; }
 
   /** Where the target was when the frame was exposed; the newest when that is unknown. */
@@ -127,6 +212,7 @@ private:
   void restart() {
     latest_ = {};
     stepped_ = 0;
+    seed();
   }
 
   Verdict step(int64_t now, int64_t stampNs, bool follow) {
@@ -143,12 +229,15 @@ private:
       return Verdict::NotFollowing;
     if (!(score(0) >= params_.minScore) || !(score(1) >= params_.minScore))
       return Verdict::LowScore;
+    if (seen_[0].between || seen_[1].between)
+      return Verdict::Ambiguous;
     const double dt = last_ ? std::min(double(now - *last_) / 1e6 * params_.sensitivity, params_.maxStep) : params_.maxStep;
     last_ = now;
     const auto &k = params_.gains;
     dof_ = clamped({{dof_.pan.x + k.pan.x * error_->pan.x * dt, dof_.pan.y + k.pan.x * error_->pan.y * dt},
                     dof_.verge + k.verge * error_->verge * dt,
                     dof_.shift + k.shift * error_->shift * dt});
+    settle(now);
     return Verdict::Stepped;
   }
 
@@ -165,6 +254,9 @@ private:
   std::optional<Dof> error_;
   std::optional<int64_t> last_;
   uint64_t stepped_ = 0, pairs_ = 0;
+  std::array<Seen, 2> seen_;
+  std::deque<Step> steps_;
+  bool settled_ = false;
 };
 
 /** Whether both mirrors take what the law sends them, and the pose they took last. The
