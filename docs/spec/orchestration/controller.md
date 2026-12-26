@@ -343,7 +343,8 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   in the range.
 - A live lane whose planned end is already past when the host wakes has run dry: the host reports the
   underrun itself where the controller, holding at zero velocity, stays silent. It is the same fault,
-  with the same restart and withdrawal of the lane's visits; the controller suspends no trigger of its own.
+  with the same restart and withdrawal of the lane's visits. The controller suspends no trigger: one due
+  before the host wakes still fires, on the held pose.
 
 ### Scan timing {#motion-scan-timing}
 

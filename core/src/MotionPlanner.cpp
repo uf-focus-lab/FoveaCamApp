@@ -431,8 +431,10 @@ void Stream::Planner::service() {
   foundShapes();
   triedVisits();
   sampleDepth(n);
-  for (int e = 0; e < 2; e++)
-    lanes[e].live = active(e) && drawsOn(e, now());
+  for (int e = 0; e < 2; e++) {
+    LaneCtl &l = lanes[e];
+    l.live = active(e) && !l.resync && !l.faulted && (l.live || drawsOn(e, now()));
+  }
 }
 
 void Stream::Planner::hostGate(int64_t host) {

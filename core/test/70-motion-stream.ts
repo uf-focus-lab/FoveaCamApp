@@ -230,7 +230,11 @@ try {
     await sleep(1050);
     const after = await fake.query();
     const reported = faults.slice(faultsBefore).filter((f) => f.kind === "underrun");
-    assert.deepEqual(reported.map((f) => f.lane).sort(), ["L", "R"], `one underrun per lane at ${speed} V/s`);
+    const dry = await Promise.all([0, 1].map(async (lane) => {
+      const played = await fake.played(lane, before.nowUs);
+      return played.flatMap((x, i) => { const ms = (played[i + 1]?.start - x.start - x.dur) / 1e3; return ms > 0.01 ? Math.round(ms) : []; });
+    }));
+    assert.deepEqual(reported.map((f) => f.lane).sort(), ["L", "R"], `one underrun per lane at ${speed} V/s: dry for ${JSON.stringify(dry)} ms`);
     assert(motion.probe().restarts > restarts, `restarted at ${speed} V/s`);
     // So slow, the end tangent rounds to zero: the controller holds in silence.
     if (speed < 0.01)

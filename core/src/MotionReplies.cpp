@@ -378,7 +378,8 @@ void Stream::Planner::reportSilentStops(double n) {
   for (int e = 0; e < 2; e++) {
     const LaneCtl &l = lanes[e];
     const Tail &tail = l.lane->tail();
-    if (!l.live || l.resync || l.faulted || tail.join.moving() || double(tail.t_us) >= n)
+    if (!l.live || l.resync || l.faulted || l.queue.inFlight() || tail.join.moving() ||
+        double(tail.t_us) >= n)
       continue;
     Packet::Fault f{};
     f.kind = uint8_t(Packet::FaultKind::Underrun);

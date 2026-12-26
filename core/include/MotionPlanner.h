@@ -167,7 +167,7 @@ struct Stream::Planner : TriggerSchedule::Host {
       int64_t reportedNs;
     };
     std::optional<Brake> brake;
-    // Its program drew on when the last service ended.
+    // Its program has drawn since the lane last started, stopped or faulted.
     bool live = false;
     // Braked to rest on a planner fault until `retryAtNs`.
     bool faulted = false;
