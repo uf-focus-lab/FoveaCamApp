@@ -204,11 +204,8 @@ const USE: Record<string, (w: AppWindow, visit: number) => Promise<unknown>[]> =
       { id: "a", label: "a", enabled: true, eyes: "stereo", distanceMm: null, location: { kind: "fixed", angle: { x: 0.02, y: 0 } }, program: { kind: "object", exposureUs: 2000 } },
       { id: "b", label: "b", enabled: true, eyes: "stereo", distanceMm: null, location: { kind: "fixed", angle: { x: -0.02, y: 0 } }, program: { kind: "object", exposureUs: 2000 } },
     ] });
-    const pair = async () => (await w.command("perfSnapshot", undefined, "system")).clocks?.controller;
-    let clock = await pair();
-    for (const by = performance.now() + 3000; !clock && performance.now() < by; await sleep(100)) clock = await pair();
     await sleep(400);
-    return { ...started, clock: clock && { ageMs: Number(clock.ageNs) / 1e6, errorUs: Number(clock.jitterNs) / 1e3 } };
+    return started;
   })())],
   "calibrate-extrinsic": (w) => [tolerate(w.command("setStep", { step: "PRV" }))],
 };
