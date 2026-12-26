@@ -40,7 +40,7 @@ describe("retryUntil", () => {
 type FakeCamera = { serial: string; model: string; vendor: string; getFeatureInt: () => number; release: () => void };
 
 function fakeCamera(serial: string): FakeCamera {
-  return { serial, model: "M", vendor: "V", getFeatureInt: () => 16, release: vi.fn() };
+  return { serial, model: "M", vendor: "V", getFeature: (name: string): string => { throw new Error(`[${name}] Not found`); }, getFeatureInt: () => 16, release: vi.fn() };
 }
 
 describe("matchTriple", () => {
@@ -99,6 +99,17 @@ describe("matchTriple", () => {
     const { matchTriple } = await import("@orchestrator/registry");
     const result = await matchTriple();
     expect(result).toBeNull();
+  });
+
+  it("throws the reason of the role whose camera could not be set up, and keeps nothing", async () => {
+    cameras = [fakeCamera("L"), fakeCamera("C"), fakeCamera("R")];
+    cameras[2]!.getFeatureInt = () => { throw new Error("read timeout"); };
+    for (const role of ["L", "C", "R"] as const) roleOf.set(role, role);
+
+    const { matchTriple } = await import("@orchestrator/registry");
+    await expect(matchTriple()).rejects.toThrow(/^Camera R was not set up: read timeout$/);
+    // Once after its role was read, once after it was opened.
+    for (const camera of cameras) expect(camera.release).toHaveBeenCalledTimes(2);
   });
 
   it("keeps only the first camera when two share the same stored role", async () => {

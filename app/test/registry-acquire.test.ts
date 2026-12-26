@@ -3,7 +3,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-type FakeCamera = { serial: string; getFeatureInt: () => number; release: ReturnType<typeof vi.fn> };
+type FakeCamera = { serial: string; getFeature: (name: string) => string; getFeatureInt: () => number; release: ReturnType<typeof vi.fn> };
 
 const ctl = vi.hoisted(() => ({
   list: undefined as unknown as () => Promise<FakeCamera[]>,
@@ -18,7 +18,7 @@ vi.mock("@orchestrator/camera", () => ({
 }));
 vi.mock("@orchestrator/store-hub", () => ({ read: async (_p: unknown, d: unknown) => d }));
 
-const camera = (serial: string): FakeCamera => ({ serial, getFeatureInt: () => 16, release: vi.fn() });
+const camera = (serial: string): FakeCamera => ({ serial, getFeature: (name) => { throw new Error(`[${name}] Not found`); }, getFeatureInt: () => 16, release: vi.fn() });
 
 beforeEach(() => {
   vi.resetModules();
@@ -45,15 +45,23 @@ describe("registry acquire", () => {
     expect(opened[0].release).toHaveBeenCalledTimes(1);
   });
 
-  it("closes what a failed bulk pass opened", async () => {
+  it("names a camera that cannot be set up, closes it and opens the others", async () => {
     const cams = [camera("A"), camera("B"), camera("C")];
     ctl.list = async () => cams;
     ctl.applyStoredConfig = async (c) => {
       if (c.serial === "B") throw new Error("config write refused");
     };
-    const { acquireMany } = await import("@orchestrator/registry");
-    await expect(acquireMany(["A", "B", "C"])).rejects.toThrow("config write refused");
-    for (const c of cams) expect(c.release).toHaveBeenCalledTimes(1);
+    const { acquire, acquireMany, openRefusal } = await import("@orchestrator/registry");
+    const leases = await acquireMany(["A", "B", "C"]);
+    expect([...leases.keys()]).toEqual(["A", "C"]);
+    expect(openRefusal("B")).toBe("Camera B was not set up: config write refused");
+    expect(cams.map((c) => c.release.mock.calls.length)).toEqual([0, 1, 0]);
+
+    ctl.list = async () => [camera("B")];
+    await expect(acquire("B")).rejects.toThrow("Camera B was not set up: config write refused");
+    ctl.list = async () => [];
+    expect(await acquire("B")).toBeNull();
+    expect(openRefusal("B")).toBeUndefined();
   });
 
   it("releases earlier leases when a later serial's discovery throws", async () => {

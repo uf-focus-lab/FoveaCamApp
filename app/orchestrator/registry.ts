@@ -20,14 +20,13 @@ import { keepTriggerLines, restoreTriggerLines, runFree, type TriggerLineSnapsho
 import { keepCameraSettings, restoreCameraSettings, type CameraSettings, type SettingsCamera } from "./camera-settings.js";
 import { awaitHardwareClear, rigAllowed } from "./hardware-gate.js";
 import { releaseNodes } from "./graph.js";
+import { errorLine } from "@lib/util/errors";
 
 interface Shared {
   readonly serial: string;
   camera: Camera;
   refs: number;
   closed: boolean; // native handle released (guards double-release)
-  /** The FrameStart trigger source the camera was armed on when opened; put back on the last release. */
-  foundTrigger?: string;
 }
 
 /** A lease on one shared camera. Drop it with `release()` when done. */
@@ -83,13 +82,6 @@ function closeShared(s: Shared): Promise<void> {
   if (s.closed) return Promise.resolve();
   s.closed = true;
   if (shared.get(s.serial) === s) shared.delete(s.serial);
-  if (s.foundTrigger) {
-    try {
-      s.camera.setTrigger(s.foundTrigger);
-    } catch (error) {
-      console.error(`[registry] ${s.serial}: could not re-arm its ${s.foundTrigger} trigger (${String(error).split("\n")[0]})`);
-    }
-  }
   const p = Promise.resolve(s.camera.release());
   // Track until settled: `s` is already out of `shared` by the time this
   // resolves, so a `releaseAll` call that lands *after* this starts but
@@ -163,16 +155,6 @@ export async function retryUntil<T>(
   }
 }
 
-/** The source of the camera's FrameStart trigger when it is armed, else null. */
-function armedTrigger(camera: Camera): string | null {
-  try {
-    if (camera.getFeature("TriggerSelector") !== "FrameStart" || camera.getFeature("TriggerMode") !== "On") return null;
-    return camera.trigger_source || null;
-  } catch {
-    return null;
-  }
-}
-
 const triggerLinesPath = (serial: string) => ["camera-trigger-lines", serial];
 
 keepTriggerLines({
@@ -219,9 +201,6 @@ async function whileLocked(write: () => void): Promise<void> {
  *  entry (stored config applied). Shared by `acquire()`'s first-lease path
  *  and `acquireMany()`'s bulk-discovery path so both agree on setup. */
 async function registerShared(camera: Camera): Promise<Shared> {
-  const foundTrigger = armedTrigger(camera);
-  await restoreStrandedSettings(camera);
-  await restoreStrandedLines(camera);
   // Unified time: clock calibration is owned by the native hardware-owner
   // THREAD (initial at device init + incremental drift) — NO JS latch driver
   // runs here: two latch drivers interleaving corrupt each other's
@@ -233,9 +212,10 @@ async function registerShared(camera: Camera): Promise<Shared> {
     camera,
     refs: 0,
     closed: false,
-    ...(foundTrigger ? { foundTrigger } : {}),
   };
   try {
+    await restoreStrandedSettings(camera);
+    await restoreStrandedLines(camera);
     await whileLocked(() => runFree(camera));
     await timeSpan("camera.applyStoredConfig", () => applyStoredConfig(camera), {
       serial: camera.serial,
@@ -243,16 +223,24 @@ async function registerShared(camera: Camera): Promise<Shared> {
     readGeometry(camera);
   } catch (e) {
     await closeShared(s);
-    throw e;
+    const why = errorLine(e);
+    throw new Error(why.includes(camera.serial) ? why : `Camera ${camera.serial} was not set up: ${why}`, { cause: e });
   }
   shared.set(camera.serial, s);
   return s;
 }
 
-/** Open and register `wanted` serials not yet shared, in one discovery pass.
- *  A failure closes everything this pass opened. */
+/** Why a connected camera was left out of its last open: it could not be put in the state
+ *  every app starts from. */
+const refusals = new Map<string, string>();
+
+export const openRefusal = (serial: string): string | undefined => refusals.get(serial);
+
+/** Open and register `wanted` serials not yet shared, in one discovery pass. A camera that
+ *  cannot be set up is closed and named in `refusals`; the others open. */
 function openMissing(wanted: Set<string>, meta: Record<string, unknown>): Promise<void> {
   return discover(async () => {
+    for (const serial of wanted) refusals.delete(serial);
     if (closed || !rigAllowed() || [...wanted].every((serial) => shared.has(serial))) return;
     // Disposable-orchestrator gate: defer opening the exclusive device until
     // main confirms the previous hardware instance released it. No-op once
@@ -264,29 +252,33 @@ function openMissing(wanted: Set<string>, meta: Record<string, unknown>): Promis
     await Promise.all([...wanted].map(awaitPendingClose));
     const { Camera } = await import("core/Aravis");
     const cameras = await timeSpan("camera.enumerate", () => Camera.list(), meta);
-    const registered: Shared[] = [];
-    try {
-      while (cameras.length) {
-        const camera = cameras.shift()!;
-        if (closed || shared.has(camera.serial) || !wanted.has(camera.serial)) camera.release();
-        else registered.push(await registerShared(camera));
+    for (const camera of cameras) {
+      if (closed || shared.has(camera.serial) || !wanted.has(camera.serial)) {
+        camera.release();
+        continue;
       }
-    } catch (e) {
-      for (const camera of cameras) camera.release();
-      await Promise.all(registered.filter((r) => r.refs === 0).map(closeShared));
-      throw e;
+      try {
+        await registerShared(camera);
+      } catch (e) {
+        refusals.set(camera.serial, errorLine(e));
+      }
     }
   });
 }
 
 /**
  * Lease the camera with this serial, opening + applying its stored config on the
- * first lease. Returns `null` if the camera is not connected.
+ * first lease. Returns `null` if the camera is not connected; throws the reason when it is
+ * and cannot be set up.
  */
 export async function acquire(serial: string): Promise<CameraLease | null> {
   if (!shared.has(serial)) await openMissing(new Set([serial]), { serial });
   const s = shared.get(serial);
-  if (!s || closed) return null;
+  if (closed) return null;
+  if (!s) {
+    if (refusals.has(serial)) throw new Error(refusals.get(serial));
+    return null;
+  }
   s.refs++;
 
   let released = false;
@@ -315,7 +307,7 @@ export async function acquire(serial: string): Promise<CameraLease | null> {
  * own `Camera.list()` for every not-yet-shared serial (up to N discovery+open
  * passes for N cameras). Used by activations that know in advance exactly
  * which cameras they want (e.g. a calibrated L/C/R triple). A serial with no
- * entry in the returned map was not connected.
+ * entry in the returned map was not connected, or `openRefusal` names why not.
  */
 export async function acquireMany(
   serials: string[],
@@ -325,6 +317,7 @@ export async function acquireMany(
   const leased = new Map<string, CameraLease>();
   try {
     for (const serial of serials) {
+      if (refusals.has(serial)) continue;
       const lease = await acquire(serial);
       if (lease) leased.set(serial, lease);
     }
@@ -353,7 +346,8 @@ export async function connectedRoles(): Promise<Map<string, Role>> {
  * are covered. Shared by every session that needs the calibrated triple —
  * wrap with `retryUntil(matchTriple)` at the call site, since a camera still
  * mid-release by another process is simply absent from `listCameraInfo()`
- * for a beat, not present-but-failing.
+ * for a beat, not present-but-failing. A role whose only camera could not be set up throws
+ * its reason.
  */
 export async function matchTriple(): Promise<Record<Role, CameraLease> | null> {
   const roleOf = await connectedRoles();
@@ -368,5 +362,7 @@ export async function matchTriple(): Promise<Record<Role, CameraLease> | null> {
   if (matched.L && matched.C && matched.R)
     return matched as Record<Role, CameraLease>;
   for (const l of Object.values(matched)) l?.release();
+  const refused = [...roleOf].flatMap(([serial, role]) => (matched[role] ? [] : refusals.get(serial) ?? []));
+  if (refused.length) throw new Error(refused.join(" · "));
   return null;
 }

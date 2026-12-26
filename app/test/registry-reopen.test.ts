@@ -30,7 +30,7 @@ describe("registry reopen-while-closing", () => {
       serial: "SN1",
       model: "M",
       vendor: "V",
-      getFeatureInt: () => 16,
+      getFeature: (name: string): string => { throw new Error(`[${name}] Not found`); }, getFeatureInt: () => 16,
       // First handle's release hangs until the test lets it settle —
       // modelling the native close still in flight.
       release: vi.fn(() => releaseGate),

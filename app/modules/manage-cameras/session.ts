@@ -29,6 +29,7 @@ import { cameraConfigPath, cameraInfo, listCameraInfo } from "@orchestrator/came
 import {
   acquire,
   acquireMany,
+  openRefusal,
   retryUntil,
   type CameraLease,
 } from "@orchestrator/registry";
@@ -46,6 +47,7 @@ import { readGeometry } from "@orchestrator/camera-geometry";
 import { cameraNodes, type Nodes } from "@orchestrator/graph-nodes";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { firstErrorLine } from "@lib/trigger-sync";
+import { errorLine } from "@lib/util/errors";
 import {
   CAMERA_CONTROLS,
   PAIR_LINKED_CONTROLS,
@@ -257,13 +259,20 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
       declare();
     }
 
-    async function openCamera(serial: string, gen: number): Promise<void> {
-      // Retry with backoff — a failure here is a still-settling handoff race,
-      // not an absent camera (it was just listed).
-      const lease = await retryUntil(() => acquire(serial), { signal: idleAbort.signal });
-      if (lease) await registerEntry(serial, lease, gen);
-      // Can't lease a just-listed camera → held by another process; surface it.
-      else if (gen === generation) s.fail(`Camera ${serial} is in use by another process.`);
+    /** Why the camera, listed a moment ago, stays out; null once it is an entry. */
+    async function openCamera(serial: string, held: CameraLease | undefined, gen: number): Promise<string | null> {
+      try {
+        const refusal = held ? undefined : openRefusal(serial);
+        if (refusal) return refusal;
+        // Retry with backoff: a handoff from another process may still be settling.
+        const lease = held ?? await retryUntil(() => acquire(serial), { signal: idleAbort.signal });
+        if (!lease) return `Camera ${serial} is in use by another process.`;
+        await registerEntry(serial, lease, gen);
+        return null;
+      } catch (error) {
+        const why = errorLine(error);
+        return why.includes(serial) ? why : `Camera ${serial}: ${why}`;
+      }
     }
 
     /** The leased cameras with their roles; a trigger test keeps the converters it watches running. */
@@ -327,9 +336,14 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
         // One bulk discovery pass for the new cameras; per-serial retry only for
         // whichever ones a handoff race dropped.
         const leased = await acquireMany(toOpen);
-        for (const [serial, lease] of leased) await registerEntry(serial, lease, gen);
-        for (const serial of toOpen)
-          if (!entries.has(serial) && gen === generation) await openCamera(serial, gen);
+        const faults: string[] = [];
+        for (const serial of [...leased.keys(), ...toOpen.filter((serial) => !leased.has(serial))]) {
+          const held = leased.get(serial);
+          if (!held && gen !== generation) break;
+          const fault = await openCamera(serial, held, gen);
+          if (fault) faults.push(fault);
+        }
+        if (faults.length && gen === generation) s.fail(faults.join(" · "));
       }
       if (gen !== generation) return [];
       for (const serial of [...entries.keys()])

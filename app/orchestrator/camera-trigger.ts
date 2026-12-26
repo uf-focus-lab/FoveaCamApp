@@ -144,27 +144,44 @@ export function forgetTriggerLines(serial: string): void {
   try { lineMemory.forget(serial); } catch { /* best effort */ }
 }
 
+/** False when the camera lacks the feature; any other failed read throws. */
+function hasFeature(camera: CameraLease["camera"], name: string): boolean {
+  try {
+    camera.getFeature(name);
+    return true;
+  } catch (e) {
+    if (errorLine(e).endsWith(`[${name}] Not found`)) return false;
+    throw e;
+  }
+}
+
 /** Puts a camera into free run whatever it was left in. Throws, naming the camera, what still
- *  differs; a camera without trigger features runs free already. */
+ *  differs or could not be read; a feature the camera lacks needs nothing. */
 export function runFree(camera: CameraLease["camera"]): void {
   const is = (name: string, value: string) => camera.getFeature(name) === value;
-  try {
-    if (!is("TriggerSelector", "FrameStart")) camera.setFeature("TriggerSelector", "FrameStart");
-    camera.getFeature("TriggerMode");
-  } catch {
-    return;
-  }
   const refused: string[] = [];
   const put = (name: string, value: string, write: () => void) => {
     let why = "";
-    try { is(name, value); } catch { return; }
-    try { write(); } catch (e) { why = ` (${errorLine(e)})`; }
-    if (!is(name, value)) refused.push(`${name} is not ${value}${why}`);
+    try {
+      if (!hasFeature(camera, name)) return;
+      write();
+    } catch (e) {
+      why = ` (${errorLine(e)})`;
+    }
+    try {
+      if (is(name, value)) return;
+    } catch (e) {
+      why ||= ` (${errorLine(e)})`;
+    }
+    refused.push(`${name} is not ${value}${why}`);
   };
+  put("TriggerSelector", "FrameStart", () => { if (!is("TriggerSelector", "FrameStart")) camera.setFeature("TriggerSelector", "FrameStart"); });
   // Blackfly S rejects TriggerMode=Off while ExposureMode is TriggerWidth, and offers
   // TriggerOverlap=Off only while a trigger is armed.
   put("ExposureMode", "Timed", () => { if (!is("ExposureMode", "Timed") && !camera.setExposureMode("Timed")) camera.setFeature("ExposureMode", "Timed"); });
-  if (is("TriggerMode", "On")) put("TriggerOverlap", "Off", () => camera.setFeature("TriggerOverlap", "Off"));
+  let armed = false;
+  try { armed = is("TriggerMode", "On"); } catch { /* the last write names it */ }
+  if (armed) put("TriggerOverlap", "Off", () => camera.setFeature("TriggerOverlap", "Off"));
   put("TriggerMode", "Off", () => camera.clearTriggers());
   if (refused.length) throw new Error(`Camera ${camera.serial} does not run free: ${refused.join(", ")}`);
 }

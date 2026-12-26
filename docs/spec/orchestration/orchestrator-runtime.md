@@ -92,8 +92,14 @@ Source: `app/orchestrator/registry.ts`
 
 One discovery queue serializes camera opens. `acquire` and `acquireMany` re-check the
 shared set, then the hardware gate, pending closes and `Camera.list`, register the wanted
-cameras, and on failure release the rest and close the entries they opened. A camera is
-registered only after its stored config applied. `releaseAll()`
+cameras. A session sets every camera setting it depends on when it starts; a restore record
+is a courtesy, not a requirement. So an open puts back what a killed session recorded, puts
+the camera into free run (`runFree`: timed exposure, no overlap, no trigger), read back, and
+applies its stored config. **A camera that cannot be put in the state an app needs is named
+and left out; the others open.** `openRefusal(serial)` says which feature it refused;
+`acquire` and `matchTriple` throw it, Manage Cameras lists the others beside it. A feature the
+camera lacks needs nothing; one that cannot be read or written is tried again for 3 s, then
+refused. **A camera is left free-running.** `releaseAll()`
 closes the open cameras, waits for the discovery queue, then closes whatever that pass
 opened. `closeRegistry()` latches the registry closed (later opens refuse) and releases
 everything; the orchestrator calls it on shutdown.

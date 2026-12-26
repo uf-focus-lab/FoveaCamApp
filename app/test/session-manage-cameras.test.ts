@@ -14,6 +14,7 @@ const ctl = vi.hoisted(() => ({
   acquireMany: null as null | ((serials: string[]) => Promise<Map<string, unknown>>),
   softwareGate: null as null | Promise<void>,
   frames: null as null | Record<string, number>,
+  refusals: {} as Record<string, string>,
 }));
 
 const lease = (serial: string) => ({
@@ -36,6 +37,7 @@ vi.mock("@orchestrator/camera", () => ({
 }));
 vi.mock("@orchestrator/registry", () => ({
   acquire: async (serial: string) => lease(serial),
+  openRefusal: (serial: string) => ctl.refusals[serial],
   acquireMany: (serials: string[]) => ctl.acquireMany!(serials),
   retryUntil: async (fn: () => Promise<unknown>, o?: { signal?: AbortSignal }) =>
     o?.signal?.aborted ? null : fn(),
@@ -68,6 +70,7 @@ async function settle(n = 12) {
 function setup(roles: Record<string, string>) {
   ctl.events.length = 0;
   ctl.roles = roles;
+  ctl.refusals = {};
   ctl.softwareGate = null;
   ctl.acquireMany = async (serials) => new Map(serials.map((s) => [s, lease(s)]));
   const session = manageCamerasSession();
@@ -100,6 +103,17 @@ afterEach(() => {
   expect(graphReport().filter(({ epoch }) => epoch)).toEqual([]);
   ctl.frames = null;
   setMotionNodeForTest(null);
+});
+
+describe("a camera that refuses free run", () => {
+  it("is named and left out; the others are listed", async () => {
+    const h = setup({ A: "L", B: "R", C: "C" });
+    ctl.refusals = { B: "Camera B does not run free: TriggerMode is not Off" };
+    ctl.acquireMany = async (serials) => new Map(serials.filter((s) => s !== "B").map((s) => [s, lease(s)]));
+    await expect(h.call("refresh")).resolves.toEqual([{ serial: "A" }, { serial: "C" }]);
+    expect(h.session.agentSnapshot().status.error).toBe(ctl.refusals.B);
+    await h.close();
+  });
 });
 
 describe("manage-cameras teardown", () => {

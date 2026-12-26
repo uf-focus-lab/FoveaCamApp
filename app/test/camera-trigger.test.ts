@@ -17,6 +17,7 @@ import {
   enableHardwareTrigger,
   enableSoftwareTrigger,
   readTriggerConfig,
+  runFree,
 } from "@orchestrator/camera-trigger";
 import type { CameraLease } from "@orchestrator/registry";
 
@@ -235,6 +236,33 @@ describe("enableSoftwareTrigger", () => {
       "LineSource=ExposureActive",
       "LineInverter:bool=true",
     ]);
+  });
+});
+
+describe("runFree", () => {
+  const armed = { TriggerSelector: "FrameStart", TriggerMode: "On", TriggerOverlap: "ReadOut", ExposureMode: "TriggerWidth" };
+  function rigCamera(features: Record<string, string>, failing: string[] = []) {
+    const read = (name: string) => {
+      if (failing.includes(name)) throw new Error(`[${name}] USB3Vision read_memory error (access-denied)`);
+      if (!(name in features)) throw new Error(`[Aravis] arv_camera_get_string: [${name}] Not found`);
+      return features[name]!;
+    };
+    return { features, serial: "CAM", getFeature: read, setFeature: (name: string, value: string) => { read(name); features[name] = value; },
+      setExposureMode: (mode: string) => { features.ExposureMode = mode; return true; }, clearTriggers: () => { features.TriggerMode = "Off"; } } as unknown as CameraLease["camera"] & { features: Record<string, string> };
+  }
+
+  it("frees an armed camera", () => {
+    const camera = rigCamera({ ...armed });
+    runFree(camera);
+    expect(camera.features).toEqual({ TriggerSelector: "FrameStart", TriggerMode: "Off", TriggerOverlap: "Off", ExposureMode: "Timed" });
+  });
+
+  it("asks nothing of a camera without trigger features", () => {
+    expect(() => runFree(rigCamera({}))).not.toThrow();
+  });
+
+  it.each(Object.keys(armed).filter((name) => name !== "TriggerOverlap"))("names a camera whose %s cannot be read", (name) => {
+    expect(() => runFree(rigCamera({ ...armed }, [name]))).toThrow(new RegExp(`^Camera CAM does not run free: .*${name} is not \\w+ \\(.*access-denied`));
   });
 });
 
