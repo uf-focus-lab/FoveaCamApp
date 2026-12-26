@@ -40,7 +40,7 @@ const stranded = new Set<string>();
 /** What Aravis's fake camera lacks: its lines, exposure modes and automatic modes are held
  *  here, and a camera waiting for a line goes on by itself. */
 function withRigFeatures(camera: Cam, serial: string): Cam {
-  const armed = FOUND === "refusing" ? serial === "FAKE-R" : FOUND && serial !== "FAKE-C";
+  const armed = FOUND === "refusing" ? serial === "FAKE-R" : FOUND && FOUND !== "held" && serial !== "FAKE-C";
   const stuck = armed && FOUND !== "armed";
   const held: Record<string, string> = { ExposureMode: "Timed", LineSelector: "Line2", LineMode: "Input", LineSource: "Off", LineInverter: "false", TriggerActivation: "RisingEdge", TriggerOverlap: "Off" };
   const native = { get: camera.getFeature.bind(camera), set: camera.setFeature.bind(camera) };
@@ -66,7 +66,9 @@ const opens: Record<string, number> = {};
 /** Every fake handle is the same device: `serial` tells them apart. */
 Camera.devices = async () => Object.values(SERIAL).map((serial) => ({ id: `Fake-${serial}`, serial }));
 Camera.open = async (id) => {
-  const serial = id.slice("Fake-".length), [camera, ...others] = await openFake();
+  const serial = id.slice("Fake-".length);
+  if (FOUND === "held" && serial === "FAKE-R") throw new Error("[Aravis] Failed to claim USB interface");
+  const [camera, ...others] = await openFake();
   if (!camera || others.length || camera.vendor !== "Aravis") throw new Error("The rig is within reach: refused");
   opens[serial] = (opens[serial] ?? 0) + 1;
   return withRigFeatures(camera, serial);

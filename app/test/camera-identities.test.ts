@@ -83,3 +83,24 @@ it("counts the cameras that report another serial than the bus lists", async () 
   await serials();
   expect(lib.serialCheck).toEqual({ opened: 2, differed: 1 });
 });
+
+it("names a camera another program holds within about 3 s, and opens the others at once", async () => {
+  await serials();
+  rig.held.add("id-1");
+  const from = performance.now();
+  let first = Infinity;
+  const other = lib.acquire("B").then((lease) => (first = performance.now() - from, lease));
+  expect((await other)?.camera.serial).toBe("B");
+  expect(first).toBeLessThan(500);
+  const leases = await lib.acquireMany(["A", "B"]);
+  expect([...leases.keys()]).toEqual(["B"]);
+  expect(lib.openRefusal("A")).toBe("Camera A did not open: in use by another program");
+  expect(performance.now() - from).toBeLessThan(4500);
+});
+
+it("names a camera held before it could say what it is by the serial the bus lists", async () => {
+  rig.held.add("id-2");
+  await serials();
+  expect(lib.unidentifiedCameras()).toEqual(["Camera B did not open: in use by another program"]);
+  expect(lib.unidentifiedCameras(3000)).toEqual([]);
+});

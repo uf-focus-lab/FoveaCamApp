@@ -35,13 +35,14 @@ describe("registry reopen-while-closing", () => {
       // modelling the native close still in flight.
       release: vi.fn(() => releaseGate),
     });
-    const list = vi.fn(async () => [makeCamera()]);
-    vi.doMock("core/Aravis", () => ({ Camera: { list } }));
+    const open = vi.fn(async () => makeCamera());
+    vi.doMock("core/Aravis", () => ({ Camera: { devices: async () => [{ id: "id", serial: "SN1" }], open } }));
+    vi.stubEnv("FOVEA_CAMERA_IDENTITIES", JSON.stringify({ id: { serial: "SN1", model: "M", vendor: "V" } }));
 
     const { acquire } = await import("@orchestrator/registry");
     const lease = await acquire("SN1");
     expect(lease).not.toBeNull();
-    expect(list).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledTimes(1);
 
     lease!.release(); // refs -> 0: close starts, but its release() is gated
 
@@ -53,12 +54,12 @@ describe("registry reopen-while-closing", () => {
     // Give the reopen every chance to (incorrectly) run ahead of the close.
     await new Promise((r) => setTimeout(r, 20));
     expect(reopened).toBe(false);
-    expect(list).toHaveBeenCalledTimes(1); // no second discovery pass yet
+    expect(open).toHaveBeenCalledTimes(1); // not opened again yet
 
     resolveRelease();
     const lease2 = await second;
     expect(lease2).not.toBeNull();
-    expect(list).toHaveBeenCalledTimes(2); // reopened only after close settled
+    expect(open).toHaveBeenCalledTimes(2); // reopened only after close settled
   });
 
   it("applyStoredConfig retries pixel-format restore across a transient device lock", async () => {
@@ -103,6 +104,7 @@ describe("registry reopen-while-closing", () => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.doUnmock("core/Aravis");
   vi.doUnmock("@orchestrator/store");
   vi.doUnmock("@orchestrator/store-hub");

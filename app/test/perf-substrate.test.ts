@@ -4,6 +4,7 @@ import { createEndpointPair, flush } from "./fake-endpoint";
 
 vi.mock("@orchestrator/camera", () => ({
   listCameraInfo: vi.fn(async () => []),
+  serialCheck: { opened: 3, differed: 0 },
 }));
 
 vi.mock("@orchestrator/registry", () => ({

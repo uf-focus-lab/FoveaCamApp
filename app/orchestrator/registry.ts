@@ -12,7 +12,7 @@
 
 import type { Camera } from "core/Aravis";
 import type { Role } from "@lib/camera-config";
-import { applyStoredConfig, cameraConfigPath, connectedCameras, forgetIdentity, listCameraInfo, openDevice } from "./camera.js";
+import { applyStoredConfig, cameraConfigPath, connectedCameras, forgetIdentity, listCameraInfo, notOpened, openDevice, unidentifiedCameras } from "./camera.js";
 import { readGeometry } from "./camera-geometry.js";
 import { timeSpan } from "./diagnostics.js";
 import { clear, read, write } from "./store-hub.js";
@@ -236,8 +236,20 @@ const refusals = new Map<string, string>();
 
 export const openRefusal = (serial: string): string | undefined => refusals.get(serial);
 
+const OPEN_RETRY_MS = 3000;
+
+/** Another process may hold the device a moment longer. */
+async function openWithin(id: string): Promise<Camera> {
+  for (const until = Date.now() + OPEN_RETRY_MS; ; await new Promise((r) => setTimeout(r, 250)))
+    try {
+      return await openDevice(id);
+    } catch (error) {
+      if (closed || Date.now() >= until) throw error;
+    }
+}
+
 /** Open and register `wanted` serials not yet shared, in one discovery pass. A camera that
- *  cannot be set up is closed and named in `refusals`; the others open. */
+ *  does not open within OPEN_RETRY_MS or cannot be set up is named in `refusals`; the others open. */
 function openMissing(wanted: Set<string>, meta: Record<string, unknown>): Promise<void> {
   return discover(async () => {
     for (const serial of wanted) refusals.delete(serial);
@@ -251,25 +263,19 @@ function openMissing(wanted: Set<string>, meta: Record<string, unknown>): Promis
     // cross-process one, it "succeeds" onto a still-locked device.
     await Promise.all([...wanted].map(awaitPendingClose));
     const cameras = await timeSpan("camera.enumerate", connectedCameras, meta);
-    for (const [id, { serial }] of cameras) {
-      if (closed || shared.has(serial) || !wanted.has(serial)) continue;
-      // One another process still holds counts as not connected yet.
-      const camera = await timeSpan("camera.open", () => openDevice(id), { serial }).catch((error) => {
-        console.warn(`[registry] ${serial} did not open: ${errorLine(error)}`);
-        return null;
-      });
-      if (!camera) continue;
-      if (closed || camera.serial !== serial) {
+    // Together: one held elsewhere does not keep the others waiting for its retries.
+    await Promise.all([...cameras].map(async ([id, { serial }]) => {
+      if (closed || !wanted.has(serial) || shared.has(serial)) return;
+      try {
+        const camera = await timeSpan("camera.open", () => openWithin(id), { serial })
+          .catch((error) => { throw new Error(notOpened(serial, error), { cause: error }); });
+        if (!closed && camera.serial === serial) return void (await registerShared(camera));
         if (camera.serial !== serial) forgetIdentity(id);
         camera.release();
-        continue;
+      } catch (error) {
+        refusals.set(serial, errorLine(error));
       }
-      try {
-        await registerShared(camera);
-      } catch (e) {
-        refusals.set(camera.serial, errorLine(e));
-      }
-    }
+    }));
   });
 }
 
@@ -370,6 +376,7 @@ export async function matchTriple(): Promise<Record<Role, CameraLease> | null> {
     return matched as Record<Role, CameraLease>;
   for (const l of Object.values(matched)) l?.release();
   const refused = [...roleOf].flatMap(([serial, role]) => (matched[role] ? [] : refusals.get(serial) ?? []));
+  if (!matched.L || !matched.C || !matched.R) refused.push(...unidentifiedCameras(OPEN_RETRY_MS));
   if (refused.length) throw new Error(refused.join(" · "));
   return null;
 }

@@ -25,7 +25,7 @@
 // events (refresh, setPixelFormat, reset, role change).
 
 import { defineSession, type ServerSession } from "@orchestrator/runtime";
-import { cameraConfigPath, cameraInfo, listCameraInfo } from "@orchestrator/camera";
+import { cameraConfigPath, cameraInfo, listCameraInfo, unidentifiedCameras } from "@orchestrator/camera";
 import {
   acquire,
   acquireMany,
@@ -332,19 +332,19 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
       if (gen !== generation) return [];
       const present = new Set(found.map((c) => c.serial));
       const toOpen = found.map((c) => c.serial).filter((s) => !entries.has(s));
+      const faults = unidentifiedCameras();
       if (toOpen.length > 0) {
         // One bulk discovery pass for the new cameras; per-serial retry only for
         // whichever ones a handoff race dropped.
         const leased = await acquireMany(toOpen);
-        const faults: string[] = [];
         for (const serial of [...leased.keys(), ...toOpen.filter((serial) => !leased.has(serial))]) {
           const held = leased.get(serial);
           if (!held && gen !== generation) break;
           const fault = await openCamera(serial, held, gen);
           if (fault) faults.push(fault);
         }
-        if (faults.length && gen === generation) s.fail(faults.join(" · "));
       }
+      if (faults.length && gen === generation) s.fail(faults.join(" · "));
       if (gen !== generation) return [];
       for (const serial of [...entries.keys()])
         if (!present.has(serial)) closeEntry(serial);

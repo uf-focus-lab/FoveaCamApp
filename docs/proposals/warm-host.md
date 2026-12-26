@@ -175,5 +175,15 @@ before and after, with the 95th percentile under 1 s.
 - **The disarm latch is reversible**: no ENABLE between the disarm and the next app's start. The link renews
   the firmware lease as long as JS answers (`core/src/ControllerLink.cpp:672`), so a live host without an app
   could stay armed.
-- **MAIN owns the switch's deadline**: 2 s from the request to the leak check's pass, then the host recycles.
+- **MAIN owns the switch's deadline** (proposed, not measured): 2 s from the request to the leak check's pass, then the host recycles.
 - **ENABLE is spaced 0.5 s** from the one before, by the host, not by the app's luck.
+
+## Tests the warm host must pass {#invariants}
+
+1. No app active means the controller itself reports disabled.
+2. An unacknowledged disarm never reaches the next app.
+3. No command from a departed window can enable the mirrors.
+4. A switch that never settles is recycled within MAIN's bound, janitor included.
+5. A second visit starts with the same state as a first.
+6. Every camera reads back its stored settings, free-running, before an app gets it.
+7. Opening an app opens each camera once.

@@ -102,7 +102,9 @@ is a courtesy, not a requirement. So an open puts back what a killed session rec
 the camera into free run (`runFree`: timed exposure, no overlap, no trigger), read back, and
 applies its stored config. **A camera that cannot be put in the state an app needs is named
 and left out; the others open.** `openRefusal(serial)` says which feature it refused;
-`acquire` and `matchTriple` throw it, Manage Cameras lists the others beside it. A feature the
+`acquire` and `matchTriple` throw it, Manage Cameras lists the others beside it. One that does not
+open is tried for 3 s, then named the same way ("in use by another program"); one so held that it was
+never asked what it is, is named by the serial the bus lists. A feature the
 camera lacks needs nothing; one that cannot be read or written is tried again for 3 s, then
 refused. **Every open sets what it needs**; a close does not leave the camera free-running. `releaseAll()`
 closes the open cameras, waits for the discovery queue, then closes whatever that pass
@@ -157,7 +159,7 @@ session graph. Main PAUSES it while a hardware app instance is alive (Aravis is 
 exclusive) and RESUMES it back at the Welcome screen.
 
 A camera plugged in or out is noticed at the next listing; one another program holds stays listed,
-and the app that needs it keeps trying to open it.
+and the app that opens it names it.
 
 It posts the first enumeration after start or resume, even an empty one, so Welcome can tell
 "probed, none" from "not probed yet"; after that it posts only on a change. Main keeps the

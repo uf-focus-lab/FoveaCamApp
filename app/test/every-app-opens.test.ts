@@ -52,6 +52,15 @@ it("a fovea that refuses free run is named, by Manage Cameras beside the other t
   expect(manual).toMatchObject({ app: "manual-control", status: expect.stringMatching(named) });
 }, 300_000);
 
+it("a fovea another program holds is named with the reason, and the others show their pictures", async () => {
+  const [manage, live, manual] = await fly({ NO_CONTROLLER: "1", FOUND: "held", ONLY: "manage-cameras,liveview,manual-control" }).then((visits) =>
+    ["manage-cameras", "liveview", "manual-control"].map((app) => visits.find((visit) => visit.app === app)));
+  const named = /^(activate: )?Camera FAKE-R did not open: in use by another program$/;
+  expect(manage).toMatchObject({ listed: ["FAKE-L", "FAKE-C"], picture: expect.any(Number), status: expect.stringMatching(named) });
+  expect(live).toMatchObject({ picture: expect.any(Number) });
+  expect(manual).toMatchObject({ status: expect.stringMatching(named) });
+}, 300_000);
+
 // A trigger is refused so when its replacement reaches the controller after it fired: more than
 // 4 ms late, for which the suite around this test may starve the host long enough. Flown again.
 const LATE = "multi-fovea: Motion fault: Late: Trigger already fired";

@@ -15,6 +15,8 @@ const ctl = vi.hoisted(() => ({
 vi.mock("@orchestrator/camera", () => ({
   applyStoredConfig: (c: FakeCamera) => ctl.applyStoredConfig(c),
   cameraConfigPath: () => [],
+  notOpened: (serial: string, error: Error) => `Camera ${serial} did not open: ${error.message}`,
+  unidentifiedCameras: () => [],
   openDevice: async (id: string) => (ctl.opens.push(id), ctl.bus.find((c) => c.serial === id)),
   connectedCameras: async () => new Map((ctl.bus = await ctl.list()).map((c) => [c.serial, { serial: c.serial }])),
 }));

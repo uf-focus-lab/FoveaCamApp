@@ -51,7 +51,7 @@ ArvCamera *checkCamera(ArvCamera *cam) {
 }
 
 inline ArvCamera *initCamera(std::string id) {
-  ArvCamera *cam = arv_camera_new(id.c_str(), nullptr);
+  ArvCamera *cam = arv_camera_new(id.c_str(), &Error::error);
   Error::check("arv_camera_new");
   return checkCamera(cam);
 }

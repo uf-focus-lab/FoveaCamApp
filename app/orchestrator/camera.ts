@@ -11,6 +11,7 @@ import type { Camera } from "core/Aravis";
 import { getCameraKey, initCamera } from "@lib/camera-config";
 import type { CameraInfo } from "@lib/orchestrator/contracts";
 import type { CameraIdentities } from "@lib/orchestrator/instance-messages";
+import { errorLine } from "@lib/util/errors";
 import { rigAllowed } from "./hardware-gate.js";
 import { read } from "./store-hub.js";
 
@@ -29,6 +30,9 @@ export const cameraInfo = (c: Camera): CameraInfo => ({
   vendor: c.vendor,
 });
 
+let library: Promise<typeof import("core/Aravis")> | null = null;
+const aravis = () => (library ??= import("core/Aravis"));
+
 /** What each connected camera said it is, by device id. MAIN holds it for its lifetime and
  *  hands it to every process that lists cameras; it is never stored. */
 let identities: CameraIdentities = JSON.parse(process.env.FOVEA_CAMERA_IDENTITIES ?? "{}");
@@ -45,7 +49,7 @@ function know(next: CameraIdentities): void {
 
 /** Opens the device, or rejects with the reason; counts whether the bus named its serial. */
 export async function openDevice(id: string): Promise<Camera> {
-  const { Camera } = await import("core/Aravis");
+  const { Camera } = await aravis();
   const camera = await Camera.open(id);
   const listed = listedSerials.get(id);
   serialCheck.opened++;
@@ -56,18 +60,30 @@ export async function openDevice(id: string): Promise<Camera> {
   return camera;
 }
 
+/** Devices on the bus that could not say what they are, with the reason. */
+let unidentified = new Map<string, { why: string; since: number }>();
+/** Those that have been so for `ms`. */
+export const unidentifiedCameras = (ms = 0): string[] =>
+  [...unidentified.values()].flatMap(({ why, since }) => (performance.now() - since >= ms ? why : []));
+
+const HELD = /claim|busy|access|in use|control/i;
+/** Names a camera that did not open. */
+export function notOpened(serial: string, error: unknown): string {
+  const why = errorLine(error);
+  return `Camera ${serial} did not open: ${HELD.test(why) ? "in use by another program" : why}`;
+}
+
 async function listConnected(): Promise<Map<string, CameraInfo>> {
-  const { Camera } = await import("core/Aravis");
+  const { Camera } = await aravis();
   const devices = await Camera.devices();
   listedSerials = new Map(devices.map(({ id, serial }) => [id, serial]));
-  const found = new Map<string, CameraInfo>();
-  for (const { id } of devices) {
+  const found = new Map<string, CameraInfo>(), unknown: typeof unidentified = new Map();
+  for (const { id, serial } of devices) {
     if (identities[id]) {
       found.set(id, identities[id]);
       continue;
     }
-    // A camera another process holds is not listed until it can say what it is.
-    const camera = await openDevice(id).catch(() => null);
+    const camera = await openDevice(id).catch((error) => void unknown.set(id, { why: notOpened(serial, error), since: unidentified.get(id)?.since ?? performance.now() }));
     if (!camera) continue;
     try {
       found.set(id, cameraInfo(camera));
@@ -75,6 +91,7 @@ async function listConnected(): Promise<Map<string, CameraInfo>> {
       camera.release();
     }
   }
+  unidentified = unknown;
   know(Object.fromEntries(found));
   return found;
 }

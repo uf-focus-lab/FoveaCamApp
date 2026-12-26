@@ -34,6 +34,7 @@ vi.mock("@orchestrator/camera", () => ({
   cameraConfigPath: (c: { serial: string }) => ["cameras", c.serial],
   cameraInfo: (c: { serial: string }) => ({ serial: c.serial }),
   listCameraInfo: async () => Object.keys(ctl.roles).map((serial) => ({ serial })),
+  unidentifiedCameras: () => [],
 }));
 vi.mock("@orchestrator/registry", () => ({
   acquire: async (serial: string) => lease(serial),
