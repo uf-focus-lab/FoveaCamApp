@@ -471,6 +471,18 @@ or a cache-mismatch ACK receives a full current snapshot. Slow renderer
 subscribers can coalesce display updates while the decoder continues processing
 published frames.
 
+### Checker delivery {#checker-delivery}
+
+Decoding never runs on a window's main thread, and a window receives at most one
+decode result per display frame. Each eye's worker decodes the newest frame when it
+is free; the frames that passed meanwhile are its `superseded` drops in the profiler.
+`checker` is a credited stream: a window acknowledges a result once it has displayed
+a frame with it, and the session holds only the newest of each eye until then, so
+switching the decoder off clears the overlay on the next frame. The cells cross
+threads as one array (`lib/checker-transport.ts`), taken apart only for hover and
+inspection, and are drawn as one path. `node test/checker-page.mjs` measures a page
+with both eyes at the rig's cell count.
+
 ### Frozen decoder inspectors {#checker-inspection}
 
 The per-eye Checker worker detects a spot lattice on the fovea pipe during

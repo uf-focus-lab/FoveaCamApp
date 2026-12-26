@@ -154,7 +154,7 @@ function reportStats(now: number, scheduled = false): void {
       drops: {
         total: meter.dropsTotal,
         ratePerSec: (meter.dropsTotal - meter.lastDrops) / dt,
-        byReason: pixelPump ? { "shm-overwritten": meter.dropsTotal } : {},
+        byReason: { [pixelPump ? "shm-overwritten" : "superseded"]: meter.dropsTotal },
       },
       ...(pixelPump && {
         pixelIngress: pixelPump.queue(),

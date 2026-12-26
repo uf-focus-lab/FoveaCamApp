@@ -24,6 +24,7 @@ import type { PreviewCapture } from "@lib/capture-preview";
 import type { ScanResidual } from "./residual";
 import type { ScanScope } from "./scan-program";
 import type { CheckerReadout } from "@lib/checker-decoder";
+import { createCheckerEyeMerger, createCheckerPacker } from "@lib/checker-transport";
 import type { DecoderCellId, DecoderInspection, DecoderInspectionRequest } from "@lib/decoder-inspection";
 import type { CheckerCollectionProgress } from "./checker-collections";
 export const MAX_CHECKER_SAMPLES = 32;
@@ -382,7 +383,10 @@ export const mirrorLink = defineContract({
   // The only session frames: the per-eye ring debug strips (spec §ring-views);
   // every other view binds a native pipe directly.
   frames: ["ring-L", "ring-R"] as const,
-  streams: { ring: { packer: createDecoderEyePacker, merger: createDecoderEyeMerger } },
+  streams: {
+    ring: { packer: createDecoderEyePacker, merger: createDecoderEyeMerger },
+    checker: { packer: createCheckerPacker, merger: createCheckerEyeMerger },
+  },
   commands: {
     inspectDecoder: cmd<{ requests: Partial<Record<"L" | "R", DecoderInspectionRequest>> }, Partial<Record<"L" | "R", number>>>(),
     getDecoderInspection: cmd<{ side: "L" | "R"; id: number }, DecoderInspection | null>(),

@@ -3,6 +3,7 @@
 // How each vision kernel's results cross the worker port, shared by the worker
 // and its host. The kernel factories stay in the worker bundle.
 
+import { createCheckerPacker, createCheckerUnpacker } from "@lib/checker-transport.js";
 import { createDecoderResultPacker, createDecoderResultUnpacker } from "@lib/decoder-transport.js";
 
 type Values = Record<string, unknown>;
@@ -27,7 +28,11 @@ const TRANSPORTS: Record<string, KernelTransport> = {
     pump: "ordered",
     codec: { packer: createDecoderResultPacker, unpacker: createDecoderResultUnpacker },
   },
-  "mirror-checker": { credited: true, retainFrames: true },
+  "mirror-checker": {
+    credited: true,
+    retainFrames: true,
+    codec: { packer: createCheckerPacker, unpacker: createCheckerUnpacker },
+  },
 };
 
 export const kernelTransport = (kind: unknown): KernelTransport => TRANSPORTS[String(kind)] ?? {};

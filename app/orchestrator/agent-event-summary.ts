@@ -1,8 +1,22 @@
+import { checkerCells, type CheckerEyes } from "../lib/checker-transport.js";
 import type { RingReadout } from "../lib/ring-code.js";
 
 /** Only the bounded observational event log is summarized. Trusted hooks and
  * explicit snapshots continue to receive the complete authoritative readout. */
 export function summarizeAgentEvent(value: unknown): unknown {
+  return summarizeChecker(summarizeRing(value));
+}
+
+function summarizeChecker(value: unknown): unknown {
+  const envelope = value as { session?: string; event?: { kind?: string; patch?: { checker?: CheckerEyes } } } | null;
+  const event = envelope?.event;
+  if (envelope?.session !== "mirror-link" || event?.kind !== "telemetry" || !event.patch?.checker) return value;
+  const eyes = Object.fromEntries(Object.entries(event.patch.checker).map(([side, readout]) =>
+    [side, readout && { ok: readout.ok, reason: readout.reason, source: readout.source, pitch: readout.pitch, cells: checkerCells(readout) }]));
+  return { ...envelope, event: { ...event, patch: { ...event.patch, checker: eyes } } };
+}
+
+function summarizeRing(value: unknown): unknown {
   const envelope = value as { session?: string; event?: { kind?: string; patch?: Record<string, unknown> } } | null;
   const event = envelope?.event;
   if (envelope?.session !== "mirror-link" || event?.kind !== "telemetry" || !event.patch?.ring) return value;
