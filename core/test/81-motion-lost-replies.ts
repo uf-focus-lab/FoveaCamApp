@@ -37,14 +37,19 @@ motion.onExposure((r) => exposures.push(r));
 motion.onFault((f) => faults.push(f));
 const report: string[] = [];
 const json = (v: unknown) => JSON.stringify(v, (_, x) => (typeof x === "bigint" ? Number(x) : x));
-// Records not Ok, but for the Short of a trigger the fake controller's own
-// loop fired late (within its tolerance, closing on time) since `fired`.
-async function offRecords(records: ExposureRecord[], fired: number) {
-  const late = (await fake.query()).log.lateFires.slice(fired);
-  const jittered = new Set(late.filter((f) => f.firedAt - f.open <= 2000).map((f) => f.id));
-  return records.filter((r) => r.status !== "Ok" && !(r.status === "Short" && jittered.has(r.id)));
+const FAKE_TOLERANCE_US = 2000;
+type Fire = { id: number; open: number; queuedAt: number; firedAt: number };
+const lateFires = async () => new Map((await fake.query()).log.lateFires.map((f: Fire) => [f.id, f]));
+const firedPast = (f?: Fire) => !!f && f.firedAt - f.open > FAKE_TOLERANCE_US;
+/** Off its slot by the fake controller's own loop alone (a JS worker on a
+ *  loaded host): the trigger was queued at least 1 ms before its open time and
+ *  fired late, Late past the tolerance and Short within it. */
+const lateByLoop = (r: ExposureRecord, f?: Fire) =>
+  !!f && f.queuedAt + 1000 <= f.open && r.status === (firedPast(f) ? "Late" : "Short");
+async function offRecords(records: ExposureRecord[]) {
+  const fires = await lateFires();
+  return records.filter((r) => r.status !== "Ok" && !lateByLoop(r, fires.get(r.id)));
 }
-const lateFired = async () => (await fake.query()).log.lateFires.length;
 
 const underruns = async () => (await fake.query()).lanes.reduce((n, l) => n + l.underruns, 0);
 const dropsOf = async (prop: number) => (await fake.query()).log.droppedReplies.filter((d) => d.prop === prop).length;
@@ -103,17 +108,17 @@ try {
 
   // ---- a lost TRIGGERS reply: every exposure still fires ----
   await quiet("triggers", async () => {
-    const from = exposures.length, fired = await lateFired();
+    const from = exposures.length;
     await drop(Prop.TRIGGERS);
     await sleep(400);
     const records = exposures.slice(from).filter((r) => r.requestId === ring);
     assert(records.length > 20, `${records.length} records`);
-    const off = await offRecords(records, fired);
+    const off = await offRecords(records);
     assert.equal(off.length, 0, json(off.map((r) => [r.id, r.status, Number(r.plannedOpenUs)])));
     const opens = records.map((r) => r.occurrence).sort((a, b) => a - b);
     const missing = opens.slice(1).filter((o, i) => o - opens[i]! !== 1);
     assert.equal(missing.length, 0, `slots skipped: ${json(missing)}`);
-    report.push(`lost triggers: ${records.length} exposures, none off, no slot missed`);
+    report.push(`lost triggers: ${records.length} exposures, none off but by the controller's loop, no slot missed`);
   });
 
   // ---- a TRIGGERS reply past the motion deadline: expired as lost, the
@@ -121,7 +126,6 @@ try {
   {
     const from = exposures.length, fault = faults.length;
     const { lostReplies: lost, staleReplies: stale } = device.stats;
-    const fired = await lateFired();
     await fake.holdReply(Prop.TRIGGERS, 120_000);
     await sleep(600);
     const records = exposures.slice(from).filter((r) => r.requestId === ring);
@@ -130,12 +134,12 @@ try {
     assert(device.stats.lostReplies > lost, "the held reply expired as lost");
     assert(device.stats.staleReplies > stale, "the late reply was discarded");
     assert(records.length > 40, `${records.length} records`);
-    const off = await offRecords(records, fired);
+    const off = await offRecords(records);
     assert.equal(off.length, 0, json(off.map((r) => [r.id, r.status, r.reason, Number(r.plannedOpenUs)])));
     const opens = records.map((r) => r.occurrence).sort((a, b) => a - b);
     assert.equal(opens.slice(1).filter((o, i) => o - opens[i]! !== 1).length, 0, "no slot missed");
     assert.equal(faults.slice(fault).filter((f) => f.source === "planner").length, 0, json(faults.slice(fault)));
-    report.push(`late triggers reply: ${records.length} exposures, ${records.filter((r) => r.status === "Short").length} Short from the controller's loop, rest Ok`);
+    report.push(`late triggers reply: ${records.length} exposures, ${records.filter((r) => r.status !== "Ok").length} off by the controller's loop, rest Ok`);
   }
 
   // ---- a controller stalled past the motion deadline: what it fires past
@@ -143,19 +147,17 @@ try {
   // time and is Short, the rest stays Ok ----
   {
     const from = exposures.length;
-    const fired = await lateFired();
     await fake.stall(80);
     await sleep(600);
-    const fires = (await fake.query()).log.lateFires.slice(fired);
-    const late = fires.filter((f) => f.firedAt - f.open > 2000).map((f) => f.id);
-    const shortened = new Set(fires.filter((f) => f.firedAt - f.open <= 2000).map((f) => f.id));
     const records = exposures.slice(from).filter((r) => r.requestId === ring);
-    const lateRecords = records.filter((r) => r.status === "Late").map((r) => r.id).sort((a, b) => a - b);
+    const fires = await lateFires();
+    const late = records.filter((r) => r.status === "Late");
     assert(late.length >= 5, `${late.length} triggers fired late in the stall`);
-    assert.deepEqual(lateRecords, late, "Late records are exactly the triggers the stall fired late");
-    const rest = records.filter((r) => r.status !== "Late" && !(r.status === "Short" && shortened.has(r.id)));
-    assert(rest.every((r) => r.status === "Ok"), json(records.map((r) => [r.id, r.status])) + ` shortened ${json([...shortened])}`);
-    report.push(`stalled controller: ${late.length} triggers fired late, reported Late; ${records.length - rest.length - late.length} fired late within tolerance, Short; ${rest.length} Ok`);
+    assert.deepEqual(late.map((r) => r.id), records.filter((r) => firedPast(fires.get(r.id))).map((r) => r.id), "Late records are exactly the triggers fired past the tolerance");
+    const off = await offRecords(records);
+    assert.equal(off.length, 0, json(off.map((r) => [r.id, r.status, r.reason])));
+    const short = records.filter((r) => r.status === "Short").length;
+    report.push(`stalled controller: ${late.length} triggers fired late, reported Late; ${short} fired late within tolerance, Short; ${records.length - late.length - short} Ok`);
   }
 
   // ---- a lost STATE reply is ignored ----
