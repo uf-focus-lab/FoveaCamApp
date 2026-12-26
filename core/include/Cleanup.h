@@ -27,7 +27,9 @@ private:
     Hook callback;
   } Entry;
   class Registry {
-    UID counter = 1; // 0 is reserved for cleared hooks.
+    // Never starts again, so the UID of a hook that ran names no later one; 0
+    // names none.
+    static inline UID counter = 1;
     std::list<Entry> hooks;
 
   public:
