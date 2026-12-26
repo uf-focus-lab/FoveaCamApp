@@ -47,7 +47,7 @@ describe('MirrorLink Snake', () => {
         expect(scanProgram(plan, { x: .1, y: -.2 })).toEqual({
             shape: { kind: 'snake', rows: 4, rowUs: 1000, blankUs: 200, flybackUs: 700, ampXRad: 2 * Math.PI / 180, ampYRad: Math.PI / 180 },
             center: { angles: { x: .1, y: -.2 } },
-            fastest: { periodUs: 5500 },
+            fastest: { periodUs: 5500, keepPitch: true },
         });
     });
 

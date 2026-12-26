@@ -1045,7 +1045,7 @@ private:
           eyes == (LEFT | RIGHT) ? Target::direction({}) : Target::angle({});
     else
       aimsOf(eyes, center, aim);
-    const Shape shape = shapeOf(program.Get("shape"));
+    Shape shape = shapeOf(program.Get("shape"));
     int64_t anchor = 0;
     if (info[2].IsObject() && info[2].As<Object>().Has("phaseAnchorNs"))
       anchor = nanos(info[2].As<Object>().Get("phaseAnchorNs"), "phaseAnchorNs");
@@ -1058,8 +1058,11 @@ private:
     }
     std::optional<uint32_t> fastest;
     const auto turns = program.Get("fastest");
-    if (turns.IsObject())
+    if (turns.IsObject()) {
       fastest = micros(turns.As<Object>(), "periodUs", 0);
+      if (turns.As<Object>().Get("keepPitch").ToBoolean().Value())
+        shape.raster.pitch_us = shape.raster.stride();
+    }
     else if (turns.ToBoolean().Value())
       fastest = 0;
     if (fastest && shape.kind != Shape::Kind::Raster)

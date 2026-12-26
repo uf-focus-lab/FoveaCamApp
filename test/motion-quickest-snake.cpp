@@ -54,6 +54,33 @@ static void kept() {
   }
 }
 
+// Rows as far apart as the emitter plays them, and the period with them.
+static void pitched() {
+  for (const bool modelled : {true, false}) {
+    const Lane lane(modelled ? Rig::rigConfig(0, true) : LaneConfig{});
+    for (const uint32_t flyback : {22'571u, 30'336u})
+      for (const double part : {1.0, 0.5}) {
+        Reference ref = ownerSnake();
+        ref.shape.raster.flyback_us = flyback;
+        ref.shape.raster.pitch_us = ref.shape.raster.stride();
+        ref.shape.scale(part);
+        const uint32_t period = ref.shape.period();
+        const double asked = ref.shape.size();
+        EXPECT(lane.closest(ref, period) == Fault::None);
+        const Raster &r = ref.shape.raster;
+        EXPECT(ref.shape.period() == period && r.stride() == 7584);
+        std::vector<Shape::Sweep> sweeps;
+        EXPECT(lane.sweeps(ref, sweeps, 0, 0, 0) == Fault::None && sweeps.size() == 256);
+        double valid = 0;
+        for (const Shape::Sweep &s : sweeps)
+          valid += s.length_us;
+        printf("  pitch, %s, back %u µs, size %.1f: %.1f %% drawn, row %u µs, valid %.1f %%\n",
+               modelled ? "rig" : "ideal", flyback, part, 100 * ref.shape.size() / asked, r.row_us, 100 * valid / period);
+        EXPECT(valid > 0.3 * period);
+      }
+  }
+}
+
 static void insensitive() {
   const double hz = 320, q = 29, v = 0.02;
   const Shaper zvd = Shaper::of(2, hz, q), ei = Shaper::of(2, hz, q, v);
@@ -74,6 +101,7 @@ static void insensitive() {
 
 int main() {
   kept();
+  pitched();
   insensitive();
   printf("motion-quickest-snake: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
