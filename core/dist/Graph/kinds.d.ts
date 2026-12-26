@@ -67,7 +67,7 @@ declare module "core/Graph" {
     };
     "raster-stack": {
       inputs: readonly [frame: string];
-      params: { intervalsNs: readonly bigint[]; pulseWidthsUs: readonly number[]; ambient?: boolean };
+      params: { intervalsNs: readonly bigint[]; pulseWidthsUs: readonly number[]; batches?: readonly number[]; ambient?: boolean };
       output: true;
     };
     "raw": {

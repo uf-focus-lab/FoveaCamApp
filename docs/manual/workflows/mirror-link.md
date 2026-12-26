@@ -205,10 +205,16 @@ shift together, and the shape never changes. Switching off keeps the last correc
 until the next **Start Scan**. The dial remains the initial estimate. Lock is off at
 app launch.
 
+Light one LED, on as long as off, blinking a whole number of times in a row plus its
+blank and in a whole frame. The control's tooltip gives both times for the current plan,
+and says what a lock that does not track is waiting for.
+
 Use at least four batches and 12 total rows. **Check timing** means a requirement is
 unmet. **No signal** waits for visible horizontal detail and resolvable row spacing.
-**Out of range** means no distinct minimum was found within ±300 µs. Adjust the dial
-closer and try again. The lock cannot identify the correct whole row.
+**Out of range** means no distinct minimum was found within ±500 µs. Adjust the dial
+closer and try again. **Refused** means the mirror could not take the phase step. A
+warning sign marks a lock that waits for the picture, a fault sign one that stopped. The
+lock cannot identify the correct whole row.
 
 For the other patterns, follow these steps.
 

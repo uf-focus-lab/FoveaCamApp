@@ -385,7 +385,9 @@ past which a turn is the bang-bang arc at the caps), then the shape shrinks to
 turns that ring many times more draw. Both values are empirical, from sims 100
 and 103. A scan blends straight into one of another period when the two are
 within 5 % of a period of the same phase (`IN_STEP`, empirical, from sim 107);
-further apart it is a transfer onto a new path. On a lane
+further apart it is a transfer onto a new path. `keepPitch` also keeps the rows
+rowUs + blankUs apart: a row lengthens only into its own blank, and the flyback
+keeps the rest of the period. On a lane
 with a mirror record a fastest turn is the command's own: a time-optimal
 parabolic bang-bang between the rows' command lines under the slew,
 acceleration and range caps (less the fitted cubics' rounding), convolved

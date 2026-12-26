@@ -4,6 +4,7 @@
 
 namespace Arv {
 void RasterBands::join(Strip &a, const Strip &b, int sign) {
+  if (!joined_) return;
   if (sign > 0) a.next = RasterJoin::measure(a.signal, a.y, b.signal, b.y);
   a.next.apply<int>(total_, a.signal, a.y, b.signal, b.y, sign);
   if (sign < 0) a.next.valid = false;
@@ -82,8 +83,9 @@ void RasterBands::learnBackground(const Pixels &image, bool uneven,
 }
 
 void RasterBands::append(const Pixels &image, size_t phase,
-                         const std::vector<double> &widths, bool ambient,
-                         cv::Mat &output) {
+                         const std::vector<double> &widths, bool inOrder,
+                         bool ambient, cv::Mat &output) {
+  joined_ = inOrder;
   const auto count = widths.size();
   const bool uneven = widths.back() != widths.front();
   const size_t warmup = uneven ? 4 : 3;

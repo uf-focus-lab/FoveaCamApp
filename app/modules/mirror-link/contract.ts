@@ -24,6 +24,7 @@ import { DEFAULT_AUTO_VERGENCE_TIMEOUT_S } from "./vergence-timeout";
 import type { PreviewCapture } from "@lib/capture-preview";
 import type { ScanLimit } from "@lib/scan-limit";
 import type { ScanResidual } from "./residual";
+import type { LockFeedback } from "./optical-lock";
 import type { ScanScope } from "./scan-program";
 import type { CheckerReadout } from "@lib/checker-decoder";
 import { createCheckerEyeMerger, createCheckerPacker } from "@lib/checker-transport";
@@ -64,6 +65,10 @@ export type ScanTelemetry = {
   period_us: number;
   /** Exposures per period, offsets from the phase anchor. */
   windows: { t_offset_us: number; pulse_us: number }[];
+  /** The place, top to bottom, of the rows each window exposes. */
+  batches: number[];
+  /** What the planner drew: a row, a row and its turn, and the peaks as parts of the mirror's limits. */
+  drawn: { row_us: number; pitch_us: number; limit_use: { acceleration: number; slew: number; voltage: number } };
   /** Exposed share of the period. */
   valid_fraction: number;
   /** The planner's minimum-time turns drew the sweeps. */
@@ -334,10 +339,8 @@ export const mirrorLink = defineContract({
     scan_eyes: { L: null, R: null } as { L: ScanTelemetry | null; R: ScanTelemetry | null },
     /** The last program each eye's planner refused; cleared by the next accepted one. */
     scan_refused: { L: null, R: null } as Record<"L" | "R", ScanRefusal | null>,
-    /** Snake optical lock: the phase-anchor offset it holds and its drift estimate. */
-    snake_feedback: { L: null, R: null } as Record<"L" | "R", {
-      status: string; offsetUs: number; driftUs: number; cost: number | null;
-    } | null>,
+    /** Snake optical lock: the phase-anchor offset it holds, its drift estimate, and what its detector sees. */
+    snake_feedback: { L: null, R: null } as Record<"L" | "R", LockFeedback | null>,
     scan_scope: { L: null, R: null } as { L: ScanScope | null; R: ScanScope | null },
     /** A search for the turns of a start or an edit has lasted a moment (spec §actuation). */
     scan_preparing: false as boolean,

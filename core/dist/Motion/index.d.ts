@@ -211,8 +211,8 @@ declare module "core/Motion" {
     shape: Shape;
     /** Volts, angles or a track; default the origin. */
     center?: Target;
-    /** Snake/raster only: replaces blankUs/flybackUs/rampUs with minimum-time turns at the lane's limits (with a mirror record, input-shaped against its resonance); `periodUs` keeps exactly that period by lengthening the rows. Turns that do not fit it settle less and ring more, down to bang-bang arcs at the caps; where those do not fit either, the shape shrinks about its centre (ScanTiming.reach). */
-    fastest?: boolean | { periodUs: number };
+    /** Snake/raster only: replaces blankUs/flybackUs/rampUs with minimum-time turns at the lane's limits (with a mirror record, input-shaped against its resonance); `periodUs` keeps exactly that period by lengthening the rows; with `keepPitch` a row starts every rowUs + blankUs, as the emitter plays them, and only takes from its own blank. Turns that do not fit it settle less and ring more, down to bang-bang arcs at the caps; where those do not fit either, the shape shrinks about its centre (ScanTiming.reach). */
+    fastest?: boolean | { periodUs: number; keepPitch?: boolean };
     /** With a kept `fastest` period: draws the shape on the rows and turns last found for its raster, at any centre, size or axis, where the caps allow, and searches for its own otherwise. For an edit in progress: the timing stays, the residual reports the rest. */
     keepTurns?: boolean;
     /** Distance from the drawn path, d, within which the sweeps are declared; default ScanTiming.toleranceD's rule. */
@@ -690,7 +690,11 @@ declare module "core/Motion" {
       | { angles: Vec2 | [Vec2, Vec2] }
       | { direction: Vec2 }
     ),
-  ): TestSource & { readonly setpoint_out: OutPort<SetpointSample> } | string;
+  ): (TestSource & {
+    readonly setpoint_out: OutPort<SetpointSample>;
+    /** Samples the stream refused, by PlannerFault. */
+    refused(): Record<string, number>;
+  }) | string;
   /** Test only: the native volts → homography chain of an eye model with `a2h`, 3×3 row-major; null without one. */
   export function __steeringHomography(eyeModel: EyeModel, volts: Vec2): number[] | null;
 }

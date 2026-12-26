@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include <mutex>
 #include <thread>
 #include <stdexcept>
@@ -1046,7 +1047,7 @@ private:
           eyes == (LEFT | RIGHT) ? Target::direction({}) : Target::angle({});
     else
       aimsOf(eyes, center, aim);
-    const Shape shape = shapeOf(program.Get("shape"));
+    Shape shape = shapeOf(program.Get("shape"));
     int64_t anchor = 0;
     if (info[2].IsObject() && info[2].As<Object>().Has("phaseAnchorNs"))
       anchor = nanos(info[2].As<Object>().Get("phaseAnchorNs"), "phaseAnchorNs");
@@ -1059,8 +1060,11 @@ private:
     }
     std::optional<uint32_t> fastest;
     const auto turns = program.Get("fastest");
-    if (turns.IsObject())
+    if (turns.IsObject()) {
       fastest = micros(turns.As<Object>(), "periodUs", 0);
+      if (turns.As<Object>().Get("keepPitch").ToBoolean().Value())
+        shape.raster.pitch_us = shape.raster.stride();
+    }
     else if (turns.ToBoolean().Value())
       fastest = 0;
     if (fastest && shape.kind != Shape::Kind::Raster)
@@ -1447,7 +1451,17 @@ private:
 };
 
 using TrackSynth = SyntheticSource<TrackSample::Ptr>;
-using SetpointSynth = SyntheticSource<Setpoint::Ptr>;
+
+// Setpoints that count the ones the stream refused, by fault.
+class SetpointSynth : public SyntheticSource<Setpoint::Ptr> {
+public:
+  using SyntheticSource::SyntheticSource;
+  struct Refused {
+    std::mutex mtx;
+    std::map<std::string, uint32_t> counts;
+  };
+  std::shared_ptr<Refused> refused;
+};
 
 template <class Self, class P> class SyntheticObject
     : public CoreObject<Self, typename SyntheticSource<P>::Ptr> {
@@ -1506,12 +1520,21 @@ public:
                        {CORE_OBJECT_REGISTER(MotionSetpointSourceObject, env),
                         INSTANCE_METHOD(MotionSetpointSourceObject, emitted),
                         INSTANCE_METHOD(MotionSetpointSourceObject, end),
+                        INSTANCE_METHOD(MotionSetpointSourceObject, refused),
                         INSTANCE_GETTER(MotionSetpointSourceObject, setpoint_out)});
   }
   CORE_OBJECT_DECL(MotionSetpointSourceObject)
   MotionSetpointSourceObject(const CallbackInfo &info) : SyntheticObject(info) {}
   FN(emitted) { return emittedValue(info.Env()); }
   FN(end) { return endSource(info.Env()); }
+  FN(refused) {
+    auto o = Object::New(info.Env());
+    const auto refused = std::static_pointer_cast<SetpointSynth>(this->core())->refused;
+    std::scoped_lock lk(refused->mtx);
+    for (const auto &[fault, count] : refused->counts)
+      o.Set(fault, Number::New(info.Env(), count));
+    return o;
+  }
   GET(setpoint_out) { return port(info.Env(), "setpoint", SETPOINT_TAG); }
 };
 
@@ -1575,14 +1598,22 @@ static FN(__testSetpointSource) {
     shape.distanceMm = numberOr(o, "distanceMm", PARALLEL);
     const Vec2 velocity = o.Has("velocity") ? vec2(o.Get("velocity"), "velocity") : Vec2{};
     const int64_t t0 = Arv::steadyNowNs();
+    const auto refused = std::make_shared<SetpointSynth::Refused>();
     auto source = std::make_shared<SetpointSynth>(
         nodeOf(o, "test-setpoint"), rateOf(o), [=](int64_t now) {
           auto p = Setpoint::create(shape);
+          p->answer = [refused](Fault f, int) {
+            if (f == Fault::None)
+              return;
+            std::scoped_lock lk(refused->mtx);
+            refused->counts[faultName(f)]++;
+          };
           for (auto &value : p->value)
             value = value + velocity * (double(now - t0) / 1e9);
           p->atNs = now;
           return p;
         });
+    source->refused = refused;
     return MotionSetpointSourceObject::Create(env, source);
   }
   JS_EXCEPT(env.Undefined())
