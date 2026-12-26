@@ -7,22 +7,37 @@
 // What the titlebar item, its popup and the log window show, as plain functions.
 // spec: docs/spec/application/shared-ui.md#connector
 
-import { DEFAULT_CONNECTOR_CONFIG, type CommandSummary, type ConnectorDial, type ConnectorState, type Operation } from "@lib/connector/types";
+import { DEFAULT_CONNECTOR_CONFIG, type CommandSummary, type ConnectorConfig, type ConnectorDial, type ConnectorState, type Operation } from "@lib/connector/types";
 import { LOG_CAPACITY } from "@lib/connector/log";
 import type { Status } from "@src/ui/status";
 
 export const NO_CONNECTOR: ConnectorState = {
-  config: DEFAULT_CONNECTOR_CONFIG, activity: "disabled", lastTrafficAt: null, urls: [], error: null, peers: [], dials: [], apps: [],
+  config: DEFAULT_CONNECTOR_CONFIG, activity: "disabled", code: false, lastTrafficAt: null, urls: [], error: null, peers: [], dials: [], apps: [],
 };
 
 export interface PlugGlyph {
   plug: "hollow" | "solid";
   /** `count`: that many peers. `dot`: Agent traffic only. `fault`: the last settings did not take. */
   mark: "none" | "count" | "dot" | "fault";
+  /** More than accessories on this Mac can reach it, or more than commands can be run. */
+  exposed: boolean;
   title: string;
 }
 
-export function plugGlyph({ activity, error, peers, urls }: ConnectorState): PlugGlyph {
+export const LAN_TITLE = "Any device on the network can connect and run commands";
+export const CODE_TITLE = "JavaScript, patches and hooks · bearer token · off at every launch";
+/** What a running listener lets in beyond commands from this Mac. */
+export function exposure({ urls, config, code }: Pick<ConnectorState, "urls" | "config" | "code">): { lan: boolean; code: boolean } {
+  return { lan: urls.length > 0 && config.scope === "lan", code: code && urls.length > 0 };
+}
+
+export function plugGlyph(state: ConnectorState): PlugGlyph {
+  const { lan, code } = exposure(state);
+  const { title, ...shape } = plugShape(state);
+  return { ...shape, exposed: lan || code, title: [title, ...lan ? [`LAN on · ${LAN_TITLE}`] : [], ...code ? [`Code on · ${CODE_TITLE}`] : []].join("\n") };
+}
+
+function plugShape({ activity, error, peers, urls }: ConnectorState): Omit<PlugGlyph, "exposed"> {
   if (error) return { plug: activity === "disabled" ? "hollow" : "solid", mark: "fault", title: `Connector · ${error}` };
   if (activity === "disabled") return { plug: "hollow", mark: "none", title: "Connector · off" };
   const address = urls[0] ?? "";
@@ -30,6 +45,11 @@ export function plugGlyph({ activity, error, peers, urls }: ConnectorState): Plu
   const who = peers.length ? peers.map(peer => peer.name).join(", ") : "agent";
   return { plug: "solid", mark: peers.length ? "count" : "dot", title: `Connector · ${who} · ${address}` };
 }
+
+/** Where the listener can be reached from: the connector's one switch. */
+export type Reach = "off" | ConnectorConfig["scope"];
+export const reachOf = ({ enabled, scope }: ConnectorConfig): Reach => enabled ? scope : "off";
+export const reachPatch = (reach: Reach): Partial<ConnectorConfig> => reach === "off" ? { enabled: false } : { enabled: true, scope: reach };
 
 export interface ConnectUrl {
   host: string;
@@ -73,14 +93,16 @@ export function participants({ apps, peers }: ConnectorState, log: readonly Oper
 export interface CommandGroup {
   owner: string;
   peer: boolean;
-  commands: { id: string; name: string; title: string; available: boolean; runnable: boolean; moves: boolean }[];
+  /** `label` ends in `…` where the command needs arguments. */
+  commands: { id: string; label: string; title: string; available: boolean; runnable: boolean; moves: boolean }[];
 }
 
 export function commandGroups({ apps, peers }: ConnectorState): CommandGroup[] {
   const group = (peer: boolean) => ({ name: owner, commands }: { name: string; commands: CommandSummary[] }): CommandGroup => ({
     owner, peer,
     commands: commands.map(({ name, description, unavailable, runnable, moves = false }) => ({
-      id: `${owner}.${name}`, name, title: unavailable ?? description ?? "", available: unavailable === null, runnable, moves,
+      id: `${owner}.${name}`, label: runnable ? name : `${name}…`, available: unavailable === null, runnable, moves,
+      title: unavailable ?? [description, moves && "Moves hardware", !runnable && "Needs arguments"].filter(Boolean).join(" · "),
     })),
   });
   return [...apps.map(group(false)), ...peers.map(group(true))].filter(({ commands }) => commands.length);

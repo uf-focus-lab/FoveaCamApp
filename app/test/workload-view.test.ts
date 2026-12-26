@@ -271,6 +271,16 @@ describe("the workloads table", () => {
     expect(ageTitle(parked)).toContain("Parked");
   });
 
+  it("calls a node stalled only when none of its streams moves", () => {
+    const at = (snapshotAt: number, outputs: number) => ({ w: snap({
+      window: { startedAt: 0, snapshotAt, uptimeMs: snapshotAt + 1 },
+      inputs: { command: { count: 40, ratePerSec: 20, maxIntervalMs: 17_129 } },
+      outputs: { state: { count: outputs, ratePerSec: 60, maxIntervalMs: 20 } },
+    }) });
+    expect(stateOf(workloadRows(at(1000, 160), at(0, 100))[0]!)).toBe("running");
+    expect(stateOf(workloadRows(at(1000, 100), at(0, 100))[0]!)).toBe("stalled");
+  });
+
   it("tells a missing timestamp from a producer that makes nothing", () => {
     expect(ageTitle(row({ dispatch: dispatch(3, 1) }))).toContain("stamped on the host's clock");
     expect(ageTitle(row({}))).toContain("No frame");

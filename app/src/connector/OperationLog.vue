@@ -90,7 +90,7 @@ function details(operation: Operation) {
         <option v-for="name in names" :key="name" :value="name">{{ name }}</option>
       </select>
       <span class="count" title="Operations">{{ matching.length }}</span>
-      <UiButton class="faults" :class="{ some: faults.length }" variant="quiet" icon="error" title="Faults only" :aria-label="`Faults only, ${faults.length}`"
+      <UiButton class="faults" :class="{ some: faults.length }" icon="error" title="Faults only" :aria-label="`Faults only, ${faults.length}`"
         :pressed="faultsOnly" :disabled="!faults.length && !faultsOnly" @click="faultsOnly = !faultsOnly">{{ faults.length }}</UiButton>
       <span class="fill"></span>
       <UiButton class="newest" variant="quiet" icon="chevron-down" title="Newest" aria-label="Newest" :disabled="following" @click="toNewest" />

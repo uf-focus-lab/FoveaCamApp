@@ -32,7 +32,7 @@ import { stateOf, workloadRows, type WorkloadRow } from "./workload-view";
 import WorkloadTable from "./WorkloadTable.vue";
 import StateGlyph from "../components/StateGlyph.vue";
 import type { InstanceExits } from "@lib/orchestrator/instance-exits";
-import { exitRows } from "./exit-view";
+import { exitGroups } from "./exit-view";
 import { pipes } from "@lib/orchestrator/pipe-contract";
 import type { GraphTopology } from "@lib/orchestrator/graph-contract";
 import { deriveTopology, selectTopology } from "./graph-view";
@@ -114,7 +114,7 @@ const serialRows = computed(() => {
     { label: "tx", text: rate(serialRate.txBytesPerSec, serialRate.txPacketsPerSec) },
     { label: "rx", text: rate(serialRate.rxBytesPerSec, serialRate.rxPacketsPerSec) },
     { label: "outq", title: "Output queue (high water)", text: connected && outqSupported ? `${outqBytes} B (${outqHighWater} B)` : "—" },
-    { label: "soft-fail", text: connected ? `${txSoftFail}` : "—", warn: connected && txSoftFail > 0 },
+    { label: "soft-fail", title: "Writes the serial port could not take whole at once, since the connection opened; the rest was queued and sent in order", text: connected ? `${txSoftFail}` : "—", warn: connected && txSoftFail > 0 },
     { label: "ACK RTT", title: `p50 / p95 / max over ${ackRttMs.count} samples; baseline p50`,
       text: connected && ackRttMs.count ? `${[ackRttMs.p50, ackRttMs.p95, ackRttMs.max].map((ms) => fmt(ms, 2)).join(" / ")} ms (${fmt(ackRttMs.baselineP50, 2)})` : "—" },
   ] as { label: string; title?: string; text: string; warn?: boolean }[];
@@ -320,6 +320,7 @@ async function readExits(): Promise<void> {
 }
 onMounted(readExits);
 watch(sessionEnded, readExits);
+const exitCounts = computed(() => exits.value && exitGroups(exits.value));
 const unackedTitle = "Instances that ended without confirming mirrors disarmed and cameras closed";
 const exitsTooltip = computed(() => exits.value
   ? [`Since ${new Date(exits.value.since).toLocaleString()}`,
@@ -503,8 +504,8 @@ watch(activeTab, (t) => {
           <span :class="controllerTone">{{ controllerState }}</span>
           <label>profile</label>
           <span class="profile"><ProfileMark :grant="grant" /></span>
-          <label>disarm</label>
-          <span v-if="ctrl.telemetry.connected" :class="{ warn: ctrl.telemetry.disarm !== 'none' }" :title="disarmTooltip">{{ ctrl.telemetry.disarm }}</span>
+          <label title="Why the mirror drivers were last disabled">last disarm</label>
+          <span v-if="ctrl.telemetry.connected" class="muted" :title="disarmTooltip">{{ ctrl.telemetry.disarm }}</span>
           <span v-else>—</span>
           <label>firmware</label>
           <span>{{ ctrl.telemetry.firmware || "—" }}</span>
@@ -553,10 +554,11 @@ watch(activeTab, (t) => {
             <span :title="`${motion.clock.samples} samples`">
               {{ fmt(motion.clock.residualUs, 0) }} µs · {{ fmt(motion.clock.driftPpm) }} ppm
             </span>
-            <label title="Controller loop gap · tick jitter · late DAC write, maxima since the previous sample">controller</label>
+            <label title="Maxima since the previous sample">controller</label>
             <span>
-              {{ motion.controller.maxLoopGapUs }} · {{ motion.controller.tickJitterUs }} ·
-              {{ motion.controller.maxLateWriteUs }} µs
+              <span title="Longest gap between two passes of the main loop"><i>loop</i> {{ motion.controller.maxLoopGapUs }}</span> ·
+              <span title="Tick jitter"><i>jitter</i> {{ motion.controller.tickJitterUs }}</span> ·
+              <span title="Latest DAC write past its time"><i>late</i> {{ motion.controller.maxLateWriteUs }} µs</span>
             </span>
             <label>calibration</label>
             <span class="mono">{{ motion.calibrationId || "—" }}</span>
@@ -647,19 +649,24 @@ watch(activeTab, (t) => {
         </table>
       </section>
 
-      <section v-if="exits" v-show="activeTab === 'system'">
+      <section v-if="exits && exitCounts" v-show="activeTab === 'system'">
         <h2 :title="exitsTooltip">
           Instance exits <span v-if="exits.setAside" class="warn">earlier counts unreadable</span>
         </h2>
         <table class="exits">
           <tbody>
-            <tr class="unacked" :class="{ fault: exits.unacked > 0 }" :title="unackedTitle">
-              <td><StateGlyph :state="exits.unacked > 0 ? 'fault' : 'ok'" :title="unackedTitle" /> un-acked</td>
-              <td class="num">{{ exits.unacked }}</td>
+            <tr :title="exitCounts.acked.title">
+              <td><StateGlyph state="ok" :title="exitCounts.acked.title" /> acked</td>
+              <td class="num">{{ exitCounts.acked.count }}</td>
               <td></td>
             </tr>
-            <tr v-for="row in exitRows(exits)" :key="row.outcome" :title="row.title">
-              <td><StateGlyph :state="row.outcome === 'acked' ? 'ok' : 'fault'" :title="row.title" /> {{ row.outcome }}</td>
+            <tr class="unacked" :class="{ fault: exitCounts.unacked > 0 }" :title="unackedTitle">
+              <td><StateGlyph :state="exitCounts.unacked > 0 ? 'fault' : 'ok'" :title="unackedTitle" /> un-acked</td>
+              <td class="num">{{ exitCounts.unacked }}</td>
+              <td></td>
+            </tr>
+            <tr v-for="row in exitCounts.causes" :key="row.outcome" class="cause" :title="row.title">
+              <td>{{ row.outcome }}</td>
               <td class="num">{{ row.count }}</td>
               <td class="mono fault">{{ row.failed }}</td>
             </tr>
@@ -874,6 +881,10 @@ watch(activeTab, (t) => {
   .dim {
     color: var(--text-disabled);
   }
+  .muted, .kv i {
+    color: var(--text-muted);
+    font-style: normal;
+  }
   .ok {
     color: var(--ok);
   }
@@ -897,6 +908,9 @@ watch(activeTab, (t) => {
     width: auto;
     td { padding-inline-end: 2ch; }
     td:first-child > .state-glyph { vertical-align: -2px; margin-inline-end: 0.6ch; }
+    .cause td { color: var(--text-muted); }
+    .cause td:first-child { padding-inline-start: calc(14px + 3ch); }
+    .cause td.fault { color: var(--danger-text); }
   }
 
   .profile {

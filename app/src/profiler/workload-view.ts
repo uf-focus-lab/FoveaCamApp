@@ -226,8 +226,10 @@ export function workloadRows(
 
 // ---- the table ---------------------------------------------------------------
 
+/** One quiet stream of a node that delivers on another is a gap, not a stall. */
+const silent = (row: WorkloadRow) => row.stalled && [...row.inputs, ...row.outputs].every((s) => s.ratePerSec === 0);
 export const stateOf = (row: WorkloadRow): "saturated" | "starved" | "stalled" | "parked" | "running" =>
-  row.utilization >= UTILIZATION_HIGH ? "saturated" : row.parked ? "parked" : row.starved ? "starved" : [...row.inputs, ...row.outputs].some((s) => s.stalled && s.ratePerSec === 0) ? "stalled" : "running";
+  row.utilization >= UTILIZATION_HIGH ? "saturated" : row.parked ? "parked" : row.starved ? "starved" : silent(row) ? "stalled" : "running";
 
 const sum = (row: WorkloadRow, what: "count" | "bytes") => row.dispatch?.copies.reduce((total, copy) => total + copy[what], 0) ?? -1;
 const fastest = (streams: readonly WorkloadCounterRow[]) => Math.max(-1, ...streams.map((s) => s.ratePerSec));
@@ -236,7 +238,7 @@ const STATES = ["running", "parked", "stalled", "starved", "saturated"];
 /** Heading, title and what a click sorts by. */
 export const WORKLOAD_COLUMNS = [
   { id: "name", label: "producer", title: "The graph node, which also names its thread", key: (w: WorkloadRow) => w.name },
-  { id: "state", label: "state", title: "parked: no consumer asks for frames · starved: nothing comes in, the eye holds · stalled: frames are asked for and none came since the last sample · saturated: busy and dispatch take 90 % of the thread", key: (w: WorkloadRow) => STATES.indexOf(stateOf(w)) },
+  { id: "state", label: "state", title: "parked: no consumer asks for frames · starved: nothing comes in, the eye holds · stalled: frames are asked for and no stream moved since the last sample · saturated: busy and dispatch take 90 % of the thread", key: (w: WorkloadRow) => STATES.indexOf(stateOf(w)) },
   { id: "in", label: "in Hz", title: "Fastest input", key: (w: WorkloadRow) => fastest(w.inputs) },
   { id: "out", label: "out Hz", title: "Fastest output", key: (w: WorkloadRow) => fastest(w.outputs) },
   { id: "gap", label: "gap ms", title: "Longest wait between two frames in the last 10 s · amber: over twice the period", key: (w: WorkloadRow) => w.maxIntervalMs ?? -1 },

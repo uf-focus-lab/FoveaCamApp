@@ -20,6 +20,7 @@ import ErrorBoundary from "../components/ErrorBoundary.vue";
 import SessionStatus from "../components/SessionStatus.vue";
 import ProgressMonitor from "../components/ProgressMonitor.vue";
 import CrashReport from "../components/CrashReport.vue";
+import { CRASH_BAR_HEIGHT, crashShown, sessionDown } from "../components/crash-bar";
 import ErrorTray from "../components/ErrorTray.vue";
 import { reportToTray, useSessionStatus } from "@lib/orchestrator/client";
 import TeleCanvasPusher from "../components/telecanvas/Pusher.vue";
@@ -49,7 +50,7 @@ async function resetSubApp() {
 }
 
 const titleBarHeight = ref(0);
-const noCapture = computed(() => current_capture.value ? current_capture.value.unavailable : "Capture is not available in this app");
+const noCapture = computed(() => sessionDown.value ? "Orchestrator stopped" : current_capture.value ? current_capture.value.unavailable : "Capture is not available in this app");
 const captureTooltip = computed(() => noCapture.value || "Capture preview (Cmd/Ctrl-S); save immediately (Cmd/Ctrl-Shift-S)");
 
 // Spin-up progress overlay: observe the hosted session's
@@ -173,7 +174,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="main" :style="{ top: titleBarHeight + 'px' }">
+  <CrashReport :top="titleBarHeight" />
+  <div class="main" :style="{ top: titleBarHeight + (crashShown ? CRASH_BAR_HEIGHT : 0) + 'px' }">
     <div v-if="captureNotice" class="capture-notice" :class="{ failed: captureFailed }"
       role="status" aria-live="polite" @click="captureNotice = ''">
       {{ captureNotice }}
@@ -181,7 +183,7 @@ onUnmounted(() => {
     <SessionStatus :name="meta?.session" />
     <ErrorBoundary v-if="moduleComponent">
       <suspense>
-        <component :is="moduleComponent" />
+        <div class="session" :class="{ stopped: sessionDown }" :inert="sessionDown"><component :is="moduleComponent" /></div>
         <template #fallback>
           <Loading />
         </template>
@@ -194,8 +196,6 @@ onUnmounted(() => {
       :error="sessionStatus?.progress ? sessionStatus.error : null"
       @close="progressDismissed = true"
     />
-    <!-- Orchestrator crash banner — self-hiding on clean. -->
-    <CrashReport />
     <!-- Always-on TeleCanvas push (renders nothing; async config → Suspense). -->
     <Suspense v-if="!meta?.offline"><TeleCanvasPusher /></Suspense>
   </div>
@@ -241,7 +241,7 @@ onUnmounted(() => {
       class="icon-button"
       title="Reset Sub-app"
       aria-label="Reset Sub-app"
-      :disabled="resetting || quickSaving"
+      :disabled="resetting || quickSaving || sessionDown"
       @click="resetSubApp"
     >
       <Icon :icon="faArrowRotateLeft" />
@@ -280,6 +280,11 @@ onUnmounted(() => {
   * {
     user-select: none;
   }
+}
+
+.session {
+  display: contents;
+  &.stopped > :deep(*) { opacity: 0.5; }
 }
 
 .unknown-app {

@@ -110,6 +110,7 @@ export const bridgeSends = {
   /** This window's whole canvas as inner SVG; main sends the newest one to the display. */
   pushTeleCanvas: "telecanvas:push",
   openTeleCanvasWindow: "window:open-telecanvas",
+  /** Under `at`, in this page's pixels, or under the end of its title bar. */
   openConnectorWindow: "window:open-connector",
   /** Open or switch to an app; main enforces exclusivity and the drain. */
   openAppWindow: "window:open-app",
@@ -225,7 +226,7 @@ export interface SendChannels {
   "window:open-config": [];
   "telecanvas:push": [svg: string];
   "window:open-telecanvas": [];
-  "window:open-connector": [];
+  "window:open-connector": [at?: { x: number; y: number }];
   "window:open-app": [appId: string];
   "window:open-projection": [pane: string];
   "window:toggle-debug": [session: string, kind?: string];

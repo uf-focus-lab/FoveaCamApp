@@ -90,6 +90,11 @@ export function installConnectorFixture(bridge: FoveaBridge, name: string | null
   };
   const subscribe = <T>(set: Set<T>) => (listener: T) => { set.add(listener); return () => { set.delete(listener); }; };
   const push = (next: ConnectorState) => { state = next; for (const listener of listeners.state) listener(state); return state; };
+  function setCode(enabled: boolean) {
+    agent = enabled ? { ...agent, enabled, host: "127.0.0.1", port: state.config.port } : { ...agent, enabled };
+    push({ ...state, code: enabled });
+    return agent;
+  }
   function record(operation: Operation) {
     operations[operation.seq - 1] = operation;
     if (watching) for (const listener of listeners.log) listener([operation]);
@@ -117,7 +122,7 @@ export function installConnectorFixture(bridge: FoveaBridge, name: string | null
         push({ ...state, error: "Port 1 is already in use" });
         throw new Error(state.error!);
       }
-      agent = { ...agent, enabled: false };
+      setCode(false);
       return push(listen({ ...state, error: null, config: { ...state.config, ...patch } }));
     },
     watchConnectorLog: async on => { watching = on; return on ? [...operations] : []; },
@@ -132,8 +137,8 @@ export function installConnectorFixture(bridge: FoveaBridge, name: string | null
     onConnectorState: subscribe(listeners.state),
     onConnectorOperations: subscribe(listeners.log),
     getAgentStatus: async () => agent,
-    enableAgent: async () => (agent = { ...agent, enabled: true, host: "127.0.0.1", port: state.config.port }),
-    disableAgent: async () => (agent = { ...agent, enabled: false }),
+    enableAgent: async () => setCode(true),
+    disableAgent: async () => setCode(false),
     copyAgentConnection: async () => {}, // Simulate success without the system clipboard.
     onAgentStatus: subscribe(listeners.agent),
   } satisfies Partial<FoveaBridge>);

@@ -20,6 +20,7 @@ import { isDecoderInspectorWindow } from "@lib/windows";
 import { debugWindowChrome, type DebugSaveAction } from "../ui/window-chrome";
 import TitleBar from "../components/TitleBar.vue";
 import CrashReport from "../components/CrashReport.vue";
+import { CRASH_BAR_HEIGHT, crashShown } from "../components/crash-bar";
 import { asDebugKind, debugKindTitle, debugLoaderFor } from "./debug-registry";
 
 const props = defineProps<{ session: string; kind?: string }>();
@@ -57,13 +58,13 @@ watchEffect(async () => {
 </script>
 
 <template>
-  <div class="main" :class="{ inspector }" :style="{ top: titleBarHeight + 'px' }">
+  <!-- Owned sub-window of the app: surface the same orchestrator crash bar. -->
+  <CrashReport :top="titleBarHeight" />
+  <div class="main" :class="{ inspector }" :style="{ top: titleBarHeight + (crashShown ? CRASH_BAR_HEIGHT : 0) + 'px' }">
     <component :is="component" v-if="component" />
     <div v-else class="notice">
       No {{ kind }} registered for "{{ session }}"
     </div>
-    <!-- Owned sub-window of the app: surface the same orchestrator crash banner. -->
-    <CrashReport />
   </div>
   <TitleBar
     :title="title"

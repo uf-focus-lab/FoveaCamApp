@@ -756,7 +756,8 @@ scanning — emphasis is a FILL, never a border, and both pairs clear AA) and
 a compact status span — pattern, rate, exposure window and valid share while active, as
 cells of one row, or a row per eye led by its letter when any of them differs. The window
 is `start…end` ms within the frame period (T or 2T), or a count of several; the period,
-every window, the share and the `Timed` fallback are in the `title`. A narrow window
+every window, the share and the `Timed` fallback are in the `title`. A share under 50 %, the target at 1°, is
+amber with a warning glyph, and its `title` names the window. A narrow window
 drops the window cell, then the share, whole. `preparing` from Start until the scan runs, `idle` /
 `idle — <status>` (`scan_blocked`, rendered by `app/lib/motion-status.ts`: the eye and
 planner fault, e.g. `idle — L Accel`, or the failed precondition: `no controller`,

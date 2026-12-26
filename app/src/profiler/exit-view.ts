@@ -22,6 +22,12 @@ export function failedSteps(exit: InstanceExit): string {
   ].join(", ");
 }
 
+/** The confirmed exits, and the others by cause, the most frequent first: `unacked` is their sum. */
+export function exitGroups(exits: InstanceExits): { acked: ExitRow; unacked: number; causes: ExitRow[] } {
+  const [acked, ...causes] = exitRows(exits);
+  return { acked: acked!, unacked: causes.reduce((sum, { count }) => sum + count, 0), causes };
+}
+
 /** Acked first, then the most frequent. */
 export function exitRows(exits: InstanceExits): ExitRow[] {
   return (Object.keys(EXIT_OUTCOMES) as ExitOutcome[])

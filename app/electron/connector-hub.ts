@@ -109,6 +109,7 @@ export class ConnectorHub {
   private readonly listListeners = new Set<(changed: CommandList) => void>();
   private listener: { config: ConnectorConfig; binding: UtilityBinding | null; error: string | null } =
     { config: DEFAULT_CONNECTOR_CONFIG, binding: null, error: null };
+  private code = false;
   private lastTrafficAt: number | null = null;
   private lastHttpAt = -Infinity;
   private httpTimer: ReturnType<typeof setTimeout> | undefined;
@@ -134,6 +135,13 @@ export class ConnectorHub {
     this.changed();
   }
 
+  /** Whether the token-guarded part of the Agent API is on; the state only shows it. */
+  setCode(on: boolean): void {
+    if (this.code === on) return;
+    this.code = on;
+    this.changed();
+  }
+
   /** The TeleCanvas server to dial beside the settings' own list. */
   dialTeleCanvas(url: string | null): void {
     this.dialer.want("telecanvas", url ? [url] : []);
@@ -155,7 +163,7 @@ export class ConnectorHub {
     const stopping = this.dispatcher.stopping();
     const commands = new Map(this.dispatcher.lists().map(list => [list.peer, summarize(list, stopping)]));
     return {
-      config, error,
+      config, error, code: this.code,
       activity: !binding ? "disabled" : active ? "active" : "idle",
       lastTrafficAt: this.lastTrafficAt,
       urls: binding ? utilityAddresses(binding.lan).map(host => `ws://${host}:${binding.port}${CONNECTOR_PATH}`) : [],
