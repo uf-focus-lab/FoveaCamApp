@@ -1,5 +1,6 @@
 <!-- Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license. -->
 <script setup lang="ts">
+import type { LockFeedback } from './optical-lock';
 import { computed } from 'vue';
 import UiToggle from '@src/ui/UiToggle.vue';
 import RangeSlider from '@src/ui/RangeSlider.vue';
@@ -17,7 +18,7 @@ import type { ScopePatch } from './scope-interaction';
 const props = defineProps<{
   state: ScanProfile;
   locked?: boolean;
-  feedback?: string;
+  feedback?: LockFeedback | null;
   scope?: ScanScopeTelemetry | null;
   /** The eye's running scan. */
   flying?: ScanTelemetry | null;

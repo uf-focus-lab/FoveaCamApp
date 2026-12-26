@@ -74,11 +74,19 @@ describe("snake", () => {
   it("batches rows from the first row's sweep to the last row's, at the authored period", () => {
     const plan = eyeScanPlan(profile({ scan_mode: "zigzag", zigzag_rows: 4, zigzag_batch_rows: 2,
       zigzag_row_duration_us: 9000, zigzag_row_blank_us: 1000, zigzag_flyback_blank_us: 10_000 }));
-    expect(plan.fastest).toEqual({ periodUs: 50_000 });
+    expect(plan.fastest).toEqual({ periodUs: 50_000, keepPitch: true });
     const sweeps = [0, 1, 2, 3].map(k => ({ startUs: k * 11_000, lengthUs: 10_500 }));
-    const drawn = appliedScan(plan, timing({ periodUs: 50_000, rows: 4, sweeps, validFraction: .84 }));
+    const drawn = appliedScan(plan, timing({ periodUs: 50_000, rows: 4, rowUs: 10_500, turnUs: 500, sweeps, validFraction: .84 }));
     expect(drawn.windows).toEqual([{ tOffsetUs: 0, pulseUs: 21_500 }, { tOffsetUs: 22_000, pulseUs: 21_500 }]);
     expect(drawn.validFraction).toBe(.84);
+  });
+
+  it("exposes the outer rows no longer than the others, whatever they hold into the flyback", () => {
+    const plan = eyeScanPlan(profile({ scan_mode: "zigzag", zigzag_rows: 4, zigzag_batch_rows: 2,
+      zigzag_row_duration_us: 9000, zigzag_row_blank_us: 1000, zigzag_flyback_blank_us: 10_000 }));
+    const sweeps = [{ startUs: -3000, lengthUs: 13_000 }, { startUs: 10_000, lengthUs: 9500 }, { startUs: 20_000, lengthUs: 9500 }, { startUs: 30_000, lengthUs: 12_000 }];
+    const drawn = appliedScan(plan, timing({ periodUs: 50_000, rows: 4, rowUs: 9000, turnUs: 1000, sweeps }));
+    expect(drawn.windows).toEqual([{ tOffsetUs: 0, pulseUs: 19_500 }, { tOffsetUs: 20_000, pulseUs: 19_500 }]);
   });
 });
 
