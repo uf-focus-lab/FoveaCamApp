@@ -12,7 +12,7 @@ import { computed, onMounted, useTemplateRef } from "vue";
 import ElementSize from "@lib/element-size";
 import { orchestratorDown } from "@lib/orchestrator/client";
 import { controllerSession, useControllerGrant } from "./controller-session";
-import { DISARM_REASON, grantTitle } from "./controller-status";
+import { DISARM_REASON, grantTitle, missedTitle } from "./controller-status";
 import ProfileMark from "./ProfileMark.vue";
 import StateGlyph from "./StateGlyph.vue";
 
@@ -52,6 +52,7 @@ const tooltip = computed(() => {
   ];
   if (telemetry.safeMode) lines.push("Safe mode: enable refused until reset");
   lines.push(grantTitle(telemetry.grant));
+  if (telemetry.missedProfile) lines.push(missedTitle(telemetry.missedProfile, telemetry.grant));
   if (telemetry.disarm !== "none") lines.push(`Last disarm: ${DISARM_REASON[telemetry.disarm]}`);
   return lines.join("\n");
 });

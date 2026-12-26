@@ -367,6 +367,8 @@ export const controller = defineContract({
      *  every voltage view. Null until the session publishes it. */
     differentialVolts: null as number | null,
     grant: { profile: "baseline", grant: "notRequested" } as ControllerGrant,
+    /** What an app asked for while the output was already on with the granted profile. */
+    missedProfile: null as "baseline" | "lifted" | null,
     serialRate: {
       txBytesPerSec: 0,
       rxBytesPerSec: 0,

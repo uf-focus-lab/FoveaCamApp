@@ -240,7 +240,7 @@ export function controllerSession(
 
     function status() {
       const c = ctrl();
-      const state = c?.state;
+      const state = c?.state, missed = node().missedProfile;
       return {
         connected: !!c?.connected,
         enabled: !!c?.enabled,
@@ -250,6 +250,7 @@ export function controllerSession(
         firmware: c?.firmware ? `${c.firmware.major}.${c.firmware.minor}.${c.firmware.patch}` : "",
         bias: c?.bias ?? 0,
         grant: c?.grant ?? { profile: "baseline", grant: "notRequested" },
+        missedProfile: missed === c?.grant.profile ? null : missed,
         differentialVolts: Protocol.Limits.DIFFERENTIAL_VOLTS,
       };
     }

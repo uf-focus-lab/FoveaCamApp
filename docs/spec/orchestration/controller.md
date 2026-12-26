@@ -681,8 +681,8 @@ Commands: `follow`, `scan`, `visits`, `expose`, `setTrack`, `dropTrack`,
 - `onExposure` delivers records that touch the lease's eyes or carry one of its
   request IDs. `onFault` delivers faults on its lanes, lane-free faults and
   actuation faults.
-- `acquire(owner, {profile: "baseline"})` makes the lease's energize request
-  the baseline profile (see the [arbiter](#actuation-arbiter)). The grant says
+- `acquire(owner, {profile: "baseline"})` asks for the baseline profile
+  if the lease switches the output on (see the [arbiter](#actuation-arbiter)). The grant says
   what the controller applied; a session that needs baseline checks it.
 - Track IDs are exclusive across leases. `attachTrackSource(id, source)` links a
   native producer to a track and relinks it after a reconnect.
@@ -718,17 +718,20 @@ Source: `app/orchestrator/actuation.ts`
 The drivers are wanted on while the operator allows it, the process is not
 quiescing and at least one lease asked to energize. Every change runs in one
 chain. ENABLE and each DISABLE attempt are bounded by `REPLY_TIMEOUT_MS`; a
-DISABLE is retried once. **The host sends no ENABLE within 0.5 s of the last ENABLE it sent or the last
-disarm it saw finish** (answered or given up; also the one a connect does to drivers it finds on): the
-controller would refuse it. It waits out the rest, and the Controller indicator's tooltip reads
-"Controller enabling". Drivers that are on answer an ENABLE at once, so that one does not wait. A DISABLE never waits: whatever takes the
-drivers off ends that wait. A failed ENABLE counts as possibly on and is disabled
-when the lease ends. An unplug while possibly on leaves quiesce unconfirmed.
+DISABLE is retried once. **The host sends no ENABLE within 0.5 s of the last
+ENABLE it sent or the last disarm it saw finish** (answered or given up; also the
+one a connect does to drivers it finds on): the controller would refuse it. It
+waits out the rest, and the Controller indicator's tooltip reads "Controller
+enabling". A DISABLE never waits: whatever takes the drivers off ends that wait.
+A failed ENABLE counts as possibly on and is disabled when the lease ends. An
+unplug while possibly on leaves quiesce unconfirmed.
 
-While any energized lease asked for `baseline`, ENABLE requests baseline;
-otherwise it requests the default. A change of the wanted profile while on
-sends ENABLE again with the new request, so the last baseline lease out
-restores the default for the leases that remain.
+**The profile is chosen when the output is switched on; a lease that asks for another while it is on is
+told which one it got.** ENABLE requests baseline when a lease that waits for it asked for `baseline`,
+else lifted. The controller keeps its profile until ENABLE goes off, and the host does not switch off and
+on for a later lease: that lease's `missed` names what it asked for, the grant what runs, and the Controller
+indicator's tooltip reads "Profile: asked baseline, running lifted". The next time the output is switched on
+the leases of then choose again.
 
 ## Motion calibration {#motion-calibration}
 

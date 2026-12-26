@@ -26,6 +26,8 @@ export interface Actuator {
 
 export interface ActuationLease {
   readonly owner: string;
+  /** The profile it asked for, while the drivers run on another request. */
+  readonly missed: Profile | null;
   /** Resolves once the drivers are on for this lease; rejects when they may
    *  not be (operator off, quiescing, no device, failed ENABLE). */
   energize(): Promise<void>;
@@ -35,8 +37,8 @@ export interface ActuationLease {
 }
 
 export interface ActuationOptions {
-  /** Requests the baseline profile while this lease is energized; the
-   *  controller's grant says what was applied. */
+  /** Asks for the baseline profile. It is chosen when the output is switched on: `missed` says
+   *  that this lease came later than that, the controller's grant what was applied. */
   profile?: "baseline";
 }
 
@@ -50,8 +52,8 @@ export class ActuationArbiter {
   /** Leases that asked to energize and were not released since. */
   private readonly energized = new Set<ActuationLease>();
   private readonly baseline = new WeakSet<ActuationLease>();
-  /** The profile the acknowledged ENABLE requested. */
-  private onProfile: Profile | null = null;
+  /** The profile requested when the drivers were switched on. */
+  private onProfile: Profile = "lifted";
   private operatorOn = true;
   private quiesced = false;
   /** ENABLE was acknowledged and no DISABLE was sent since. */
@@ -110,8 +112,12 @@ export class ActuationArbiter {
 
   acquire(owner: string, opts: ActuationOptions = {}): ActuationLease {
     let released = false;
+    const missed = () => (this.on && this.energized.has(lease) && this.asked(lease) !== this.onProfile ? this.asked(lease) : null);
     const lease: ActuationLease = {
       owner,
+      get missed() {
+        return missed();
+      },
       energize: async () => {
         if (released) throw new Error(`The ${owner} actuation lease was released`);
         if (!this.permitted) throw new Error("Mirror output is disabled");
@@ -171,32 +177,38 @@ export class ActuationArbiter {
     return this.permitted && this.energized.size > 0;
   }
 
-  /** Baseline while any energized lease asks for it, else the default. */
-  private wantedProfile(): Profile | undefined {
-    for (const lease of this.energized) if (this.baseline.has(lease)) return "baseline";
-    return undefined;
+  /** What the drivers do not run on though an energized lease asked for it. */
+  get missed(): Profile | null {
+    for (const lease of this.energized) if (lease.missed) return lease.missed;
+    return null;
+  }
+
+  private asked(lease: ActuationLease): Profile {
+    return this.baseline.has(lease) ? "baseline" : "lifted";
+  }
+
+  /** Baseline when any energized lease asks for it. */
+  private wantedProfile(): Profile {
+    return [...this.energized].some((lease) => this.asked(lease) === "baseline") ? "baseline" : "lifted";
   }
 
   /** One pass toward the wanted state; returns the error of a failed ENABLE
    *  or an unacknowledged DISABLE. A repeated ENABLE is harmless, so anything
-   *  short of an acknowledged one is sent again, as is one that requested
-   *  another profile. */
+   *  short of an acknowledged one is sent again. The profile is chosen here:
+   *  drivers that are on stay on the one they have. */
   private async reconcile(): Promise<unknown> {
     const c = this.device;
     if (!c) return null;
     let error: unknown = null;
-    const due = () => this.device === c && this.wanted() && c.connected
-      && (!this.on || this.onProfile !== (this.wantedProfile() ?? null));
-    // One that is on answers an ENABLE at once.
-    if (due() && !this.on) await this.enableAllowed();
+    const due = () => this.device === c && this.wanted() && c.connected && !this.on;
+    if (due()) await this.enableAllowed();
     if (due()) {
       const profile = this.wantedProfile();
       try {
-        this.on = false;
-        await bounded(profile ? c.enable(profile) : c.enable(), this.replyTimeoutMs)
+        await bounded(c.enable(profile), this.replyTimeoutMs)
           .finally(() => { this.lastSwitch = performance.now(); });
         this.on = this.device === c;
-        this.onProfile = profile ?? null;
+        this.onProfile = profile;
       } catch (e) {
         error = e;
       }

@@ -173,15 +173,6 @@ describe("ActuationArbiter", () => {
       expect(told).toEqual([true, false]);
     });
 
-    it("another profile while on is asked for at once", async () => {
-      const { c, arbiter } = throttling();
-      await arbiter.acquire("tour").energize();
-      const began = performance.now();
-      await arbiter.acquire("study", { profile: "baseline" }).energize();
-      expect(performance.now() - began).toBeLessThan(200);
-      expect(c.enable).toHaveBeenLastCalledWith("baseline");
-    });
-
     it("counts from a connect that found the drivers on", async () => {
       const { c, arbiter } = throttling();
       await c.enable();
@@ -318,22 +309,29 @@ describe("ActuationArbiter", () => {
     expect(c.disable).toHaveBeenCalledTimes(1);
   });
 
-  it("requests baseline while a baseline lease is energized and restores the default after", async () => {
+  it.each([
+    { first: "lifted", second: "baseline" },
+    { first: "baseline", second: "lifted" },
+  ] as const)("the output goes on $first; a lease that asks for $second later is told, and gets it the next time", async ({ first, second }) => {
     const arbiter = new ActuationArbiter();
     const c = makeFakeDevice();
     arbiter.bind(c);
-    const tour = arbiter.acquire("tour");
-    await tour.energize();
-    expect(c.enable).toHaveBeenLastCalledWith();
-    const study = arbiter.acquire("study", { profile: "baseline" });
-    await study.energize();
-    expect(c.enable).toHaveBeenLastCalledWith("baseline");
-    await study.release();
-    expect(c.enable).toHaveBeenCalledTimes(3);
-    expect(c.enable).toHaveBeenLastCalledWith();
+    const asking = (profile: "lifted" | "baseline") => arbiter.acquire(profile, profile === "baseline" ? { profile } : {});
+    const a = asking(first), b = asking(second);
+    await a.energize();
+    expect([a.missed, b.missed, arbiter.missed]).toEqual([null, null, null]);
+    await b.energize();
+    expect([a.missed, b.missed, arbiter.missed]).toEqual([null, second, second]);
+    await a.release();
+    expect(b.missed).toBe(second);
+    expect(c.enable).toHaveBeenCalledTimes(1);
+    expect(c.enable).toHaveBeenLastCalledWith(first);
     expect(c.disable).not.toHaveBeenCalled();
-    await tour.release();
-    expect(c.disable).toHaveBeenCalledTimes(1);
+
+    await arbiter.operator(false);
+    await arbiter.operator(true);
+    expect(c.enable).toHaveBeenLastCalledWith(second);
+    expect(arbiter.missed).toBeNull();
   });
 
   it("a baseline lease alone enables with baseline and disables on release", async () => {
@@ -349,6 +347,6 @@ describe("ActuationArbiter", () => {
     expect(c.disable).toHaveBeenCalledTimes(1);
     const next = arbiter.acquire("tour");
     await next.energize();
-    expect(c.enable).toHaveBeenLastCalledWith();
+    expect(c.enable).toHaveBeenLastCalledWith("lifted");
   });
 });

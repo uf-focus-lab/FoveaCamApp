@@ -4,6 +4,7 @@ import {
   calibrationStatus,
   calibrationTitle,
   grantTitle,
+  missedTitle,
   profileMark,
   recordStatus,
 } from "@src/components/controller-status";
@@ -13,6 +14,7 @@ it("names the profile and the refused grant", () => {
   expect(grantTitle({ profile: "lifted", grant: "granted" })).toBe("Lifted profile");
   expect(grantTitle({ profile: "baseline", grant: "bindMismatch" }))
     .toBe("Baseline profile, 120 Hz filter · a camera does not match the binding");
+  expect(missedTitle("baseline", { profile: "lifted", grant: "granted" })).toBe("Profile: asked baseline, running lifted");
 });
 
 it("names the failing role and reason of the controller calibration", () => {

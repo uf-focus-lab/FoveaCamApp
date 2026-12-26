@@ -41,6 +41,11 @@ export function grantTitle({ profile, grant }: ControllerGrant): string {
   return "Profile unknown";
 }
 
+/** The profile is chosen when the output is switched on; who asked for another later did not get it. */
+export function missedTitle(asked: "baseline" | "lifted", { profile }: ControllerGrant): string {
+  return `Profile: asked ${asked}, running ${profile}`;
+}
+
 const ROLE_NAME = { L: "left camera", R: "right camera", C: "center camera", rig: "rig" } as const;
 
 /** lifted: the lifted profile is granted; refused: baseline after a refused

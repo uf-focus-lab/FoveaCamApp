@@ -35,6 +35,7 @@ import type {
   VisitsOptions,
 } from "core/Motion";
 import type { InPort } from "core/types";
+import type { Profile } from "core/Controller";
 import type { Controller, ProfileGrant } from "./controller.js";
 import { ActuationArbiter, type ActuationLease } from "./actuation.js";
 import { nodeId } from "@lib/orchestrator/graph-contract.js";
@@ -110,7 +111,7 @@ export interface AcquireOptions {
   /** Graph node feeding the controller node, drawn as an edge. */
   from?: string;
   type?: StreamType;
-  /** Requests the baseline profile while this lease energizes the drivers. */
+  /** Asks for the baseline profile when this lease switches the drivers on. */
   profile?: "baseline";
 }
 
@@ -361,6 +362,11 @@ export class MotionNode {
 
   get actuationPermitted(): boolean {
     return this.arbiter.permitted;
+  }
+
+  /** A profile an energized lease asked for while the drivers were already on another. */
+  get missedProfile(): Profile | null {
+    return this.arbiter.missed;
   }
 
   /** The drivers go on once the controller takes an ENABLE again. */

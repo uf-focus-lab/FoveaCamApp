@@ -216,8 +216,8 @@ headroom) lets a segment's controls pass that range by up to the headroom.
 
 An ENABLE that changes nothing is answered at once with the active profile
 and grant and is never throttled: ENABLE on while enabled, whatever profile
-it asks for, and ENABLE off while disabled. Changing the profile takes
-ENABLE off, then on. An ENABLE on that powers up is refused with Throttled
+it asks for, and ENABLE off while disabled. The profile is chosen when the
+output is switched on: changing it takes ENABLE off, then on. An ENABLE on that powers up is refused with Throttled
 within 500 ms of the previous power-up or of the end of the previous disarm.
 ENABLE off is never throttled.
 
