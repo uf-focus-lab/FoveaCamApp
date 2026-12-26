@@ -64,6 +64,8 @@ declare module "core/Tracker" {
     place: Point2d;
     /** Its commanded turn away from the target's ray, vergence included (rad). */
     turn: Point2d;
+    /** From the newest step of 2 px or more to the first match that showed half of it (ms). */
+    lagMs: number | null;
     /** So many of its pictures came, in so many matches: one for each wide picture. */
     pictures: number;
     matches: number;

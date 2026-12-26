@@ -170,7 +170,7 @@ const params = (): VergenceParams => {
 
 let pairs = 0, results = 0;
 /** The node shows a pair, or with `track` a tracker result. */
-const EYE = { place: { x: 0, y: 0 }, turn: { x: 0, y: 0 }, pictures: 1, matches: 2 };
+const EYE = { place: { x: 0, y: 0 }, turn: { x: 0, y: 0 }, lagMs: 40, pictures: 1, matches: 2 };
 function show(change: { verdict?: string; settled?: boolean; repeating?: boolean; error?: object; dof?: object; target?: Point2d; track?: object; set?: number } = {}) {
   const { set, follow } = params();
   if (change.track) results++;

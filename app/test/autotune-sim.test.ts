@@ -52,7 +52,10 @@ const LIMITS: Record<keyof DofErrors, [number, number]> = {
 const LENS = { focal: { x: 1000, y: 1000 }, center: { x: 0, y: 0 } };
 const px = (angle: Point2d): Point2d => ({ x: Math.tan(angle.x) * LENS.focal.x, y: Math.tan(angle.y) * LENS.focal.y });
 
-/** The native law, one tick a millisecond. */
+/** One tick is a frame. */
+const FRAME_MS = 33;
+
+/** The native law. */
 class Law {
   value: Dofs = { panX: 0, panY: 0, verge: 0, v_shift: 0 };
   gains = DEFAULT_GAINS;
@@ -60,12 +63,12 @@ class Law {
   private readonly native = Testing.vergenceLaw();
 
   set(now: number, dof: Partial<Dofs>): void {
-    this.value = this.native({ now, params: this.params(), dof }).dof;
+    this.value = this.native({ now: now * FRAME_MS, params: this.params(), dof }).dof;
   }
   /** Steps on the pair exposed `delay` ticks ago unless held; its errors either way. */
   step(now: number, delay: number, seen: Pose, target: Point2d): DofErrors {
     const { dof, error } = this.native({
-      now, params: this.params(), target: px(target), pair: { L: px(seen.l), R: px(seen.r), score: 1, seq: now, at: now - delay },
+      now: now * FRAME_MS, params: this.params(), target: px(target), pair: { L: px(seen.l), R: px(seen.r), score: 1, seq: now, at: (now - delay) * FRAME_MS },
     });
     this.value = dof;
     return error!;
@@ -75,7 +78,7 @@ class Law {
     return {
       lens: LENS, baselineMm: BASELINE, gains: { pan, verge: depth, v_shift },
       limits: { pan: SHIFT_LIM, verge: VERGE_MAX, v_shift: VSHIFT_LIM },
-      sensitivity: 1, maxStep: 1, minScore: 0, hold: this.hold,
+      sensitivity: 1 / FRAME_MS, maxStep: 3, minScore: 0, hold: this.hold,
     };
   }
 }
@@ -205,9 +208,9 @@ function runToCompletion(sim: Sim, run: AutotuneRun, cap = 30000): number {
  *  combined objective the run's eval scores (stepped-DOF cost + cross-DOF
  *  regulation), measured outside the optimizer (the smoke test's before/after
  *  yardstick). */
-function measureStepCost(gains: GainSet): number {
+function measureStepCost(gains: GainSet, wait = 0): number {
   const sim = new Sim(gains);
-  for (let i = 0; i < 300; i++) sim.tick(null); // settle at the base target
+  for (let i = 0; i < 300 + wait; i++) sim.tick(null); // settle at the base target
   sim.target = { x: sim.base.x + 0.02, y: sim.base.y };
   const t0 = sim.t;
   const trace: Record<keyof DofErrors, StepTraceSample[]> = {
@@ -296,9 +299,9 @@ describe("AutotuneRun — full stage (relay + CMA-ES polish) SIMULATION SMOKE TE
     expect(last.bestCost!).toBeLessThan(last.baselineCost!);
     // THE smoke assertion: independently measured scripted-step cost improves
     // vs DEFAULT_TUNING under the identical protocol.
-    const before = measureStepCost(DEFAULT_GAINS);
-    const after = measureStepCost(gains);
-    expect(after).toBeLessThan(before);
+    // The law steps every fourth frame here: from each of them the target may jump.
+    const cost = (of: GainSet) => [0, 1, 2, 3].reduce((sum, wait) => sum + measureStepCost(of, wait), 0);
+    expect(cost(gains)).toBeLessThan(cost(DEFAULT_GAINS) / 2);
   });
 
   it("is deterministic per seed (same plant, same gains out)", () => {

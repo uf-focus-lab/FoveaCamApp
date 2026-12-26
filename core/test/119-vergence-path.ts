@@ -39,7 +39,7 @@ const track: Params = { hz: 60, latencyMs: 10, goal: CENTER, pxPerRad: FOCAL, ta
 const START = { x: 0.01, y: -0.01 };
 const vergence: Params = {
   scale: 1, lens: { focal: { x: FOCAL, y: FOCAL }, center: CENTER }, baselineMm: 200,
-  gains: { pan: 0.004, verge: 0.02, v_shift: 0.004 }, limits: { pan: 0.08, verge: 1.1, v_shift: 0.03 },
+  gains: { pan: 0.012, verge: 0.06, v_shift: 0.012 }, limits: { pan: 0.08, verge: 1.1, v_shift: 0.03 },
   sensitivity: 1, minScore: 0.5, hold: true, set: { n: 1, point: pxOf(START) },
 };
 const matches: Record<string, Params> = { L: match("L"), R: match("R") };
@@ -106,7 +106,7 @@ try {
   await waitUntil(() => last.settled, 6000, "settled");
   const stood = last.dof;
   patch("L", matches.L!, { period: 30 });
-  await pairsOn(90);
+  await pairsOn(40);
   assert(last.settled && last.repeating && last.verdict === "stepped" && Math.abs(last.dof.verge - stood.verge) < 0.01, JSON.stringify([stood, last]));
   // Half a period further at once: either side is as near.
   patch("L", matches.L!, { target: { x: PARTS.L.x + 15 / FOCAL, y: PARTS.L.y } });

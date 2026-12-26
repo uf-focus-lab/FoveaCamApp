@@ -232,7 +232,7 @@ private:
         const auto read = law_.read(e);
         const auto turn = law_.turned(e);
         return Value(Value::Object{{"place", valueOf(read.place.x, read.place.y)}, {"turn", valueOf(turn.x, turn.y)},
-                                   {"pictures", double(read.pictures)}, {"matches", double(read.matches)}});
+                                   {"lagMs", read.lagNs ? Value(double(*read.lagNs) / 1e6) : Value()}, {"pictures", double(read.pictures)}, {"matches", double(read.matches)}});
       };
       Value::Object o{{"set", double(set_)},
                       {"dof", valueOfDof(law_.dof())},

@@ -75,7 +75,7 @@ public:
   /** Of the view's width: how far from its last place an eye takes one at once, and how far a
    *  place may stray while an eye that stands takes it. */
   static constexpr double NEAR = 0.25, STILL = 0.05;
-  /** The mirrors stand this long after a write: an estimate from their limits. */
+  /** The mirrors stand this long after a write or a step: an estimate from their limits. */
   static constexpr int64_t MOVE_NS = 30'000'000;
   /** Two places are about as near when their distances differ by less than this share of the gap between them. */
   static constexpr double TIE = 0.15;
@@ -103,8 +103,8 @@ public:
   Vec2 target() const { return targets_.empty() ? Vec2{} : targets_.back().px; }
 
   /** Takes one eye's match, 0 = left. The match that completes a pair of new pictures, one of
-   *  each eye, decides it; nothing until then, however many wide ones one is found in. The
-   *  law steps only while the mirrors `follow`, and holds while an eye does not know which
+   *  each eye, decides it; nothing until then, however many wide ones one is found in, and
+   *  nothing while the mirrors may still move. The law steps only while the mirrors `follow`, and holds while an eye does not know which
    *  place it goes by. */
   std::optional<Verdict> match(int eye, const Match &m, int64_t now, bool follow = true) {
     // A producer that was replaced counts from the start again.
@@ -112,11 +112,12 @@ public:
       restart(now);
     const int64_t view = m.viewNs.value_or(m.stampNs);
     const bool fresh = !latest_[eye] || view != latest_[eye]->view;
-    latest_[eye] = Arrived{m, now, view, std::min(m.stampNs, view) < from_};
+    latest_[eye] = Arrived{m, now, view};
     ++read_[eye].matches;
     read_[eye].pictures += fresh;
-    if (clear(m) && !latest_[eye]->before)
-      latest_[eye]->center = seen_[eye].choose(m, targetAt(m.stampNs), fresh);
+    time(eye, now);
+    if (clear(m) && stood(*latest_[eye]))
+      latest_[eye]->center = seen_[eye].choose(m, targetAt(m.stampNs), view);
     const auto &other = latest_[1 - eye];
     if (!other || m.seq < other->seq)
       return std::nullopt;
@@ -130,6 +131,8 @@ public:
     if (other->seq <= stepped_)
       return std::nullopt;
     stepped_ = other->seq;
+    if (!stood(*latest_[0]) || !stood(*latest_[1]))
+      return std::nullopt;
     if (latest_[0]->view <= viewed_[0] || latest_[1]->view <= viewed_[1])
       return std::nullopt;
     viewed_ = {latest_[0]->view, latest_[1]->view};
@@ -159,6 +162,7 @@ public:
   struct Read {
     uint64_t matches = 0, pictures = 0;
     Vec2 place;
+    std::optional<int64_t> lagNs; // from the last step told to the match that first showed it
   };
   Read read(int eye) const {
     auto r = read_[eye];
@@ -167,10 +171,7 @@ public:
     return r;
   }
   /** Eye `eye`'s whole turn away from the target's ray, vergence included (rad). */
-  Vec2 turned(int eye) const {
-    const auto o = offset(eye);
-    return {o.x + (eye ? 1 : -1) * dof_.verge * dof_.verge / 2, o.y};
-  }
+  Vec2 turned(int eye) const { return turned(eye, dof_); }
   std::array<double, 2> scores() const { return {score(0), score(1)}; }
 
   /** Eye `eye`'s turn away from the target's ray. */
@@ -178,10 +179,14 @@ public:
   double distanceMm() const { return dof_.verge > 0 ? params_.baselineMm / (dof_.verge * dof_.verge) : PARALLEL; }
 
 private:
+  static Vec2 turned(int eye, const Dof &d) {
+    const double side = eye ? -1 : 1; // the eyes turn towards each other, and apart in height
+    return {d.pan.x + side * d.verge * d.verge / 2, d.pan.y + side * d.shift};
+  }
+
   static constexpr uint64_t PARTNER_FRAMES = 12;
   struct Arrived : Match {
     int64_t at = 0, view = 0; // when it came, and the stamp of the fovea's picture
-    bool before = false; // it shows a pose from before the last write
   };
   struct Target {
     int64_t from = 0;
@@ -204,12 +209,13 @@ private:
     };
     std::optional<Vec2> last; // the place it goes by
     std::deque<Picture> pictures;
+    std::optional<int64_t> view; // the stamp of the newest
     double width = std::numeric_limits<double>::infinity(); // of the eye's view
     bool tied = false;       // two are about as near: none counts
     bool confirming = false; // it is not the nearest for long enough
 
-    /** `fresh`: the first match of a picture. */
-    Vec2 choose(const Match &m, Vec2 target, bool fresh) {
+    /** `of`: the stamp of the picture, of which the first match counts. */
+    Vec2 choose(const Match &m, Vec2 target, int64_t of) {
       std::vector<Vec2> places = m.rivals;
       places.push_back(m.center);
       for (auto &p : places)
@@ -220,8 +226,9 @@ private:
       double gap = std::numeric_limits<double>::infinity();
       for (size_t i = 1; i < places.size(); ++i)
         gap = std::min(gap, apart(places[i], nearest));
-      if (fresh)
+      if (view != of)
         pictures.push_back({nearest, gap});
+      view = of;
       if (pictures.size() > OVER)
         pictures.pop_front();
 
@@ -277,6 +284,27 @@ private:
     }
   }
 
+  /** Both pictures of a match show the mirrors where they were told last. */
+  bool stood(const Arrived &m) const { return std::min(m.stampNs, m.view) >= from_; }
+
+  /** The first match that has an eye's place over half the way of its last step tells the lag. */
+  void time(int eye, int64_t now) {
+    if (!told_[eye])
+      return;
+    const auto &t = *told_[eye];
+    const auto &m = *latest_[eye];
+    const Vec2 target = targetAt(m.stampNs);
+    Vec2 by{m.center.x - target.x - t.place.x, m.center.y - target.y - t.place.y};
+    for (const Vec2 p : m.rivals)
+      if (const Vec2 other{p.x - target.x - t.place.x, p.y - target.y - t.place.y}; Seen::apart(other, {}) < Seen::apart(by, {}))
+        by = other;
+    const double share = (by.x * t.by.x + by.y * t.by.y) / (t.by.x * t.by.x + t.by.y * t.by.y);
+    if (share < 0.5)
+      return;
+    read_[eye].lagNs = now - t.at;
+    told_[eye].reset();
+  }
+
   /** The law steps on nothing else. */
   bool clear(const Match &m) const { return m.score >= params_.minScore && m.sharp; }
   double score(int eye) const { return latest_[eye] ? latest_[eye]->score : 0; }
@@ -291,6 +319,7 @@ private:
 
   void restart(int64_t now) {
     latest_ = {};
+    told_ = {};
     stepped_ = 0;
     viewed_ = NEVER;
     seed(now);
@@ -310,8 +339,6 @@ private:
       return Verdict::Held;
     if (!follow)
       return Verdict::NotFollowing;
-    if (latest_[0]->before || latest_[1]->before)
-      return Verdict::Stale;
     if (!clear())
       return Verdict::LowScore;
     if (seen_[0].tied || seen_[1].tied)
@@ -331,18 +358,24 @@ private:
     };
     // A place moves with its eye: by a quarter of the spacing, it is still nearer than the next
     // one by more than a tie. One picture that names another place is enough to go carefully.
-    const double most = std::min(seen_[0].reach(1), seen_[1].reach(1)) / 2, turn = turnedPx(dof_, after(1));
+    const Dof from = dof_, all = after(1);
+    double turn = 0;
+    for (int e = 0; e < 2; ++e)
+      turn = std::max(turn, Seen::apart(turnedPx(e, from, all), {}));
+    const double most = std::min(seen_[0].reach(1), seen_[1].reach(1)) / 2;
     dof_ = after(turn > most ? most / turn : 1);
+    from_ = now + MOVE_NS;
+    for (int e = 0; e < 2; ++e)
+      if (const Vec2 by = turnedPx(e, from, dof_); Seen::apart(by, {}) >= SHOWN)
+        told_[e] = Told{now, read(e).place, by};
     settle(now);
     return Verdict::Stepped;
   }
 
-  /** How far the eye that turns the most turns, in px of the wide picture. */
-  double turnedPx(const Dof &from, const Dof &to) const {
-    const double inward = (to.verge * to.verge - from.verge * from.verge) / 2, shift = to.shift - from.shift;
-    const Vec2 pan = to.pan - from.pan;
-    return std::max(std::hypot((pan.x - inward) * params_.lens->focal.x, (pan.y + shift) * params_.lens->focal.y),
-                    std::hypot((pan.x + inward) * params_.lens->focal.x, (pan.y - shift) * params_.lens->focal.y));
+  /** How far eye `eye` turns from one pose to another, in px of the wide picture. */
+  Vec2 turnedPx(int eye, const Dof &from, const Dof &to) const {
+    const Vec2 a = turned(eye, from), b = turned(eye, to);
+    return {(b.x - a.x) * params_.lens->focal.x, (b.y - a.y) * params_.lens->focal.y};
   }
 
   Dof clamped(Dof d) const {
@@ -361,6 +394,13 @@ private:
   static constexpr std::array<int64_t, 2> NEVER{std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::min()};
   std::array<int64_t, 2> viewed_ = NEVER; // the stamps of the pictures the last pair was of
   std::array<Read, 2> read_;
+  /** A step large enough to be seen: when it was told, the eye's place then and how far it goes (px). */
+  static constexpr double SHOWN = 2;
+  struct Told {
+    int64_t at;
+    Vec2 place, by;
+  };
+  std::array<std::optional<Told>, 2> told_;
   std::array<Seen, 2> seen_;
   int64_t from_ = std::numeric_limits<int64_t>::min(); // when the mirrors stood after the last write
   std::deque<Step> steps_;
