@@ -217,6 +217,33 @@ try {
     assert.equal((await after).now, 7n);
   }
 
+  // The flush of an old USB buffer repeats pushes: a STATE or FAULT no newer
+  // than the last of its kind reaches no listener.
+  {
+    const states: bigint[] = [], faults: [string, string | null, bigint][] = [];
+    device.onState((s) => states.push(s.now));
+    device.onFault((f) => faults.push([f.kind, f.lane, f.at]));
+    const fault = (kind: number, lane: number, at: bigint) => {
+      const b = Buffer.alloc(20);
+      b[0] = kind;
+      b[1] = lane;
+      b.writeUInt16LE(1, 2);
+      b.writeBigUInt64LE(at, 4);
+      return frame(Method.SYN, Prop.FAULT, 0, b);
+    };
+    const push = (now: bigint) => frame(Method.SYN, Prop.STATE, 0, state({ now }));
+    const { stalePushes } = device.stats;
+    writeSync(pty.fd, Buffer.concat([
+      push(100n), fault(1, 0, 90n), fault(4, 0xff, 80n), fault(1, 1, 90n),
+      push(100n), push(60n), fault(1, 0, 90n), fault(4, 0xff, 70n),
+      fault(1, 0, 110n), push(120n),
+    ]));
+    for (const t0 = performance.now(); !states.includes(120n) && performance.now() - t0 < 2000; ) await new Promise((r) => setTimeout(r, 5));
+    assert.deepEqual(states, [100n, 120n]);
+    assert.deepEqual(faults, [["underrun", "L", 90n], ["lateTick", null, 80n], ["underrun", "R", 90n], ["underrun", "L", 110n]]);
+    assert.equal(device.stats.stalePushes - stalePushes, 4);
+  }
+
   // A reply dispatched before close still settles; pending requests reject;
   // a push already queued loses its subscription.
   let pushes = 0;
@@ -225,7 +252,7 @@ try {
   const answeredSeq = next(Prop.LOG_LEVEL).seq;
   const unanswered = device.state();
   const before = device.stats.rxPackets;
-  writeSync(pty.fd, Buffer.concat([ack(Prop.LOG_LEVEL, answeredSeq, [3]), frame(Method.SYN, Prop.STATE, 0, state({}))]));
+  writeSync(pty.fd, Buffer.concat([ack(Prop.LOG_LEVEL, answeredSeq, [3]), frame(Method.SYN, Prop.STATE, 0, state({ now: 130n }))]));
   const until = performance.now() + 2000;
   while (device.stats.rxPackets < before + 2) assert(performance.now() < until, "receiver did not read replies");
   device.close();

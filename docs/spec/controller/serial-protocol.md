@@ -750,7 +750,9 @@ are safe to send again; ENABLE, BIAS and STORE writes are throttled or change
 revisions and are re-read before they are repeated. The sequence number of a
 failed request stays out of use for 30 s, so a late reply is dropped instead
 of answering a newer request. Replies no request awaits are counted (`staleReplies` in the
-link stats) and dropped; corrupted frames and lost replies are counted as
+link stats) and dropped. A STATE push no newer (`now`) than the last one, or a FAULT
+push no newer (`at`) than the last of its kind and lane, repeats old bytes: it is
+counted (`stalePushes`) and dropped. Corrupted frames and lost replies are counted as
 `rxCorrupted` and `lostReplies`.
 
 A controller that answers late is a broken link. Once a request is unanswered
@@ -762,3 +764,8 @@ late or not at all"; every pending and later request then fails `closed`.
 One lost or corrupted reply never closes a link that answers. The host logs a
 corrupted reply with its bytes, the size of the read it ended in and the time
 since the read before, at most eight a second.
+
+## Open
+
+- DIAG calls `Serial.flush()` with the USB interrupt on, the one place left where
+  the flush timer can meet it. It should hold the interrupt off as frame writes do.

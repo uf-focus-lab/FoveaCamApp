@@ -612,6 +612,7 @@ private:
     out.Set("txQueuedBytes", Number::New(env, double(s.txQueuedBytes)));
     out.Set("keepAlives", Number::New(env, double(s.keepAlives)));
     out.Set("staleReplies", Number::New(env, double(s.staleReplies)));
+    out.Set("stalePushes", Number::New(env, double(s.stalePushes)));
     out.Set("rxCorrupted", Number::New(env, double(s.rxCorrupted)));
     out.Set("lostReplies", Number::New(env, double(s.lostReplies)));
     out.Set("motionDeadlineMs", Number::New(env, double(s.motionDeadlineNs) / 1e6));
