@@ -241,6 +241,7 @@ export function controllerSession(
     function status() {
       const c = ctrl();
       const state = c?.state, missed = node().missedProfile;
+      const grant = c?.grant ?? { profile: "baseline" as const, grant: "notRequested" as const };
       return {
         connected: !!c?.connected,
         enabled: !!c?.enabled,
@@ -249,8 +250,8 @@ export function controllerSession(
         safeMode: !!state?.safeMode,
         firmware: c?.firmware ? `${c.firmware.major}.${c.firmware.minor}.${c.firmware.patch}` : "",
         bias: c?.bias ?? 0,
-        grant: c?.grant ?? { profile: "baseline", grant: "notRequested" },
-        missedProfile: missed === c?.grant.profile ? null : missed,
+        grant,
+        missedProfile: missed === grant.profile ? null : missed,
         differentialVolts: Protocol.Limits.DIFFERENTIAL_VOLTS,
       };
     }

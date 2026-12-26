@@ -133,7 +133,9 @@ it("gives up a camera it is trying to open when the app drains or quits", async 
     expect(await trying).toBeNull();
     expect(performance.now() - from).toBeLessThan(400);
     rig.held.clear();
-    await expect(lib.acquire("A"), "no new try either").rejects.toThrow();
+    rig.opens = [];
+    expect(await lib.acquire("A").catch(() => null)).toBeNull();
+    expect(rig.opens, "no new try either").toEqual([]);
     rig.held.add("id-1");
     lib.allowOpens();
   }

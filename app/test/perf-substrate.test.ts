@@ -44,6 +44,7 @@ vi.mock("@orchestrator/motion-node", () => {
     unbindController: vi.fn(async () => true),
     disarmed: vi.fn(async () => {}),
     operator: vi.fn(async () => {}),
+    onEnabling: vi.fn(),
     probe: vi.fn(() => null),
     owners: vi.fn(() => ({ L: null, R: null })),
     calibrationId: "identity",
