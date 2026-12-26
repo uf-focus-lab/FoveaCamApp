@@ -37,6 +37,7 @@ import Capture from "@src/capture";
 import StreamView from "@src/components/StreamView.vue";
 import PosView from "@src/components/PosView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
+import { sessionDown } from "@src/components/crash-bar";
 import UiIcon from "@src/ui/UiIcon.vue";
 import { lockMark, type LockMark } from "./vergence-lock";
 import InlineSelect from "@src/components/InlineSelect.vue";
@@ -395,7 +396,7 @@ function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
 }
 
 /** The status slot: a fault first, else the vergence lock (values in `vergence-lock.ts`). */
-const mark = computed(() => telemetry.fault ?? lockMark(telemetry.vergence_lock));
+const mark = computed(() => telemetry.fault ?? (sessionDown.value ? null : lockMark(telemetry.vergence_lock)));
 const markIcon = computed(() => telemetry.fault || !mark.value ? undefined : (mark.value as LockMark).icon);
 const depthText = computed(() => telemetry.realized_distance === Infinity ? "\u221E" : telemetry.realized_distance.toFixed(2));
 const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry.fault.text : telemetry.fault ? `${telemetry.status} — ${telemetry.fault.text}` : telemetry.status);
