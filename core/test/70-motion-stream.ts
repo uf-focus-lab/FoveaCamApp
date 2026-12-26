@@ -176,11 +176,15 @@ try {
     motion.__stall(400);
     await sleep(1050);
     const stalled = await fake.query();
+    const seen = () => JSON.stringify({
+      lanes: [moving.lanes, stalled.lanes], faults: faults.slice(faultsBefore).map((f) => [f.kind, f.lane, f.detail]),
+      segments: stalled.log.segments.slice(moving.log.segments.length).slice(0, 40).map((x) => [x.lane, x.status, ...[x.atUs, x.tStart].map((us) => Math.round((us - moving.nowUs) / 1e3))]),
+    });
     for (const lane of [0, 1]) {
       assert.equal(
         stalled.lanes[lane].underruns - moving.lanes[lane].underruns,
         1,
-        `one underrun on lane ${lane}`,
+        `one underrun on lane ${lane}: ${seen()}`,
       );
       assert.equal(stalled.lanes[lane].brakes - moving.lanes[lane].brakes, 1, `one brake on lane ${lane}`);
     }
