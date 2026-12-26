@@ -165,9 +165,9 @@ try {
       `25 ms stall: min depth L ${(after.lanes[0].minDepthUs! / 1e3).toFixed(1)} ms R ${(after.lanes[1].minDepthUs! / 1e3).toFixed(1)} ms`,
     );
 
-    // Fast enough that every segment ends with a nonzero quantized tangent:
-    // the controller only faults an underrun that ends in motion.
-    update = motion.setTrack(1, { direction: { x: 0, y: 0 }, velocity: { x: 20, y: -10 }, atNs: steadyNowNs(), maxAgeUs: 60e6 });
+    // The controller counts a queue that ends as run dry only if its last segment ends in motion. So fast,
+    // even the shortest one, 250 µs, ends a unit from its control point: 13.2 per ms / 3 / 4 = 1.1.
+    update = motion.setTrack(1, { direction: { x: 0, y: 0 }, velocity: { x: 80, y: -40 }, atNs: steadyNowNs(), maxAgeUs: 60e6 });
     await sleep(200);
     const moving = await fake.query();
     const faultsBefore = faults.length;
@@ -176,7 +176,13 @@ try {
     motion.__stall(400);
     await sleep(1050);
     const stalled = await fake.query();
+    const ends = await Promise.all([0, 1].map(async (lane) => {
+      const played = await fake.played(lane, moving.nowUs);
+      const last = played.find((x, i) => played[i + 1]?.start - x.start - x.dur > 20_000);
+      return last && { durUs: last.dur, tangent: [last.p3x - last.p2x, last.p3y - last.p2y] };
+    }));
     const seen = () => JSON.stringify({
+      ends,
       lanes: [moving.lanes, stalled.lanes], faults: faults.slice(faultsBefore).map((f) => [f.kind, f.lane, f.detail]),
       segments: stalled.log.segments.slice(moving.log.segments.length).slice(0, 40).map((x) => [x.lane, x.status, ...[x.atUs, x.tStart].map((us) => Math.round((us - moving.nowUs) / 1e3))]),
     });

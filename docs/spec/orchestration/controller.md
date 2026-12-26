@@ -341,6 +341,8 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   whose first plan was never drawn) replans from that rest: nothing planned
   after it is kept, so it takes any program it can draw from rest anywhere
   in the range.
+- Known limit: a queue that ends on a segment whose end tangent rounds to zero, a short remainder or
+  slow motion, stops unreported while the stream is live, and its triggers are not suspended.
 
 ### Scan timing {#motion-scan-timing}
 
