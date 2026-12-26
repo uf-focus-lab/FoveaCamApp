@@ -195,8 +195,10 @@ bool Stream::Planner::drawsOn(int e, double n) const {
 }
 
 bool Stream::Planner::aboutToStand(int e, double n) const {
-  const Tail &tail = lanes[e].lane->tail();
-  return !lanes[e].resync && !tail.join.moving() && double(tail.t_us) >= n && double(tail.t_us) < n + spliceLeadUs;
+  const LaneCtl &l = lanes[e];
+  const uint64_t end = l.queue.sentEndUs();
+  return !l.resync && (touring || l.asked != Replan::None) && !l.lane->tail().join.moving() &&
+         l.lane->tail().t_us == end && double(end) >= n && double(end) < n + spliceLeadUs;
 }
 
 Target Stream::Planner::targetOf(const Aim &aim) const {

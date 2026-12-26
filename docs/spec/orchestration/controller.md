@@ -347,6 +347,8 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   and withdrawal of the lane's visits. The controller suspends no trigger: one due before the host
   wakes still fires, on the held pose.
 - A standing mirror that runs dry holds its place: nothing is reported, and the other eye's scan plays on.
+  A splice asked for while such a queue plays out within the lead waits for its end: the controller
+  refuses one that neither continues the queue nor starts from rest.
 - An edit that waits for the clock pair to tighten leaves the lanes on their plans, topped up.
 
 ### Scan timing {#motion-scan-timing}

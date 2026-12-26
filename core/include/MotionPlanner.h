@@ -411,8 +411,9 @@ struct Stream::Planner : TriggerSchedule::Host {
   // where only a replan's splice may start it again, nor resting idle or
   // faulted.
   bool drawsOn(int e, double n) const;
-  // Whether lane `e` plays out within the lead: too late to follow its last
-  // segment, too soon to start from where it stands.
+  // Whether lane `e`, asked for a splice, plays out what it was sent within
+  // the lead: too late to follow its last segment, too soon to start from
+  // where it stands.
   bool aboutToStand(int e, double n) const;
   Target targetOf(const Aim &aim) const;
   uint64_t updateOf(const Aim &aim) const;
