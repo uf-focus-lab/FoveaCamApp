@@ -1,4 +1,4 @@
-// Minimal (μ/μ_w, λ)-CMA-ES — stage 2 of the vergence two-stage tune
+// Minimal (μ/μ_w, λ)-CMA-ES
 // Pure optimizer conformance:
 // convergence on sphere + Rosenbrock within budget, bound respect, and
 // determinism under the seeded RNG (the asynchronous ask/tell contract the
@@ -7,10 +7,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CmaEs,
-  fromLogSpace,
-  toLogSpace,
   xorshift,
-  GAIN_LOG_FLOOR,
   type CmaOptions,
 } from "@modules/disparity-scope/cma-es";
 
@@ -149,7 +146,7 @@ describe("CmaEs (bounds + budget + contract)", () => {
   });
 });
 
-describe("xorshift RNG + log-space helpers", () => {
+describe("xorshift RNG", () => {
   it("produces a deterministic uniform stream in [0, 1)", () => {
     const a = xorshift(99);
     const b = xorshift(99);
@@ -174,11 +171,5 @@ describe("xorshift RNG + log-space helpers", () => {
     expect(Math.abs(sum / N)).toBeLessThan(0.05);
     expect(sq / N).toBeGreaterThan(0.9);
     expect(sq / N).toBeLessThan(1.1);
-  });
-
-  it("log-space transform round-trips positive gains and floors zeros", () => {
-    const g = [0.02, 1.0, 0.5];
-    expect(fromLogSpace(toLogSpace(g)).map((v) => +v.toFixed(12))).toEqual(g);
-    expect(fromLogSpace(toLogSpace([0]))[0]).toBeCloseTo(GAIN_LOG_FLOOR);
   });
 });

@@ -513,7 +513,7 @@ static void vergence() {
     V v;
     V::Params p;
     p.lens = lens;
-    p.gains = {{0.01, 0.01}, 0.02, 0.03};
+    p.share = {{0.5, 0.5}, 0.5, 0.5};
     p.limits = {{0.05, 0.05}, 1, 0.02};
     p.minScore = 0.5;
     v.setParams(p);
@@ -533,19 +533,16 @@ static void vergence() {
   EXPECT(v.match(1, {px(0.10, 0.08), 0.9, 1, 950 * MS}, 1001 * MS) == V::Verdict::Stepped);
   const auto e = *v.error();
   EXPECT(near(e.pan.x, -0.01) && near(e.pan.y, -0.01) && near(e.verge, -0.02) && near(e.shift, 0.02));
-  // The first step takes the longest allowed time; verge does not go below parallel.
-  EXPECT(near(v.dof().pan.x, -0.01 * 0.01 * 10) && v.dof().verge == 0 && near(v.dof().shift, 0.03 * 0.02 * 10));
+  // A step takes its share of the error; verge does not go below parallel.
+  EXPECT(near(v.dof().pan.x, -0.01 / 2) && v.dof().verge == 0 && near(v.dof().shift, 0.02 / 2));
   EXPECT(v.distanceMm() == PARALLEL);
   EXPECT(near(v.offset(0).y - v.offset(1).y, 2 * v.dof().shift));
-  // One step a pair, by the time since the last.
+  // One step a pair, and none before the mirrors stand.
   EXPECT(!v.match(1, {px(0.10, 0.08), 0.9, 1, 950 * MS}, 1002 * MS));
   const double before = v.dof().pan.x;
-  auto slower = v.params();
-  slower.sensitivity = 0.05;
-  v.setParams(slower);
-  EXPECT(!pair(v, 2, px(0.07, 0.05), px(0.13, 0.05), 1080 * MS)); // the mirrors did not stand yet
+  EXPECT(!pair(v, 2, px(0.07, 0.05), px(0.13, 0.05), 1080 * MS));
   EXPECT(pair(v, 3, px(0.07, 0.05), px(0.13, 0.05), 1081 * MS) == V::Verdict::Stepped);
-  EXPECT(near(v.dof().pan.x, before) && near(v.dof().verge, 0.02 * 0.06 * 4));
+  EXPECT(near(v.dof().pan.x, before) && near(v.dof().verge * v.dof().verge, 0.06 / 2));
   EXPECT(near(v.distanceMm(), 200 / (v.dof().verge * v.dof().verge), 1e-3));
 
   // At parallel one stray pair turns nothing; pairs that go on saying so do.
@@ -634,9 +631,6 @@ static void vergence() {
   const auto turned = [&] { return v.dof().verge * v.dof().verge; };
   const auto start = [&] {
     v = law();
-    auto q = v.params();
-    q.gains.verge = 0.2;
-    v.setParams(q);
     rig = {};
   };
   start();
@@ -699,9 +693,6 @@ static void vergence() {
   // under way: they move nothing, and it settles from there (rig, 2026-12-26: 1.73 went on to 3.98 deg).
   {
     v = law();
-    auto q = v.params();
-    q.gains.verge = 0.2;
-    v.setParams(q);
     const double hand = 0.0302, right = 0.0315;
     const Vec2 t = lens.angle(v.target());
     double most = 0, before = 0;

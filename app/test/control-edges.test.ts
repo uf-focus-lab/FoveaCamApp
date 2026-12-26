@@ -30,7 +30,7 @@ const scales = { ratio: 1, dsize: { width: 50, height: 50 } };
 
 const controller = () => applyGraph(nodeId.controller(), { services: { [nodeId.controller()]: { kind: "controller", inputs: [] } } });
 const dof = { pan: 1, verge: 1, v_shift: 1 };
-const vergence = { scale: 1, baselineMm: 200, gains: dof, limits: dof, sensitivity: 1, minScore: 0 };
+const vergence = { scale: 1, baselineMm: 200, share: dof, limits: dof, minScore: 0 };
 const servo = { gains: { kp: 1, ki: 0, kd: 0 }, goal: { x: 0, y: 0 } };
 
 const APPS: Record<string, () => void> = {

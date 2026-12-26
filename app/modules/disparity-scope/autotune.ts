@@ -4,16 +4,14 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Two-stage vergence auto-tune run — the phase state machine the session feeds
-// with match-pair samples: relay first stage → optional CMA-ES joint polish,
-// session-driven, drawer-gated, never automatic. PURE over injected hooks: the
-// session owns pose/gain application; every terminal path is a callback, never
-// a throw. Real experiments run on hardware; simulation only smoke-tests the
-// optimizer. Behavior spec: docs/spec/application/disparity-scope.md#autotune.
+// Vergence auto-tune run — the state machine the session feeds with match-pair
+// samples: CMA-ES searches the shares of pan and depth per step, scored on
+// scripted target steps. PURE over injected hooks: the session owns pose and
+// gain application; every terminal path is a callback, never a throw.
+// Behavior spec: docs/spec/application/disparity-scope.md#autotune.
 
-import type { Gains } from "@lib/vergence/tuning";
-import { integralGain, RelayExperiment, type RelayVerdict } from "./relay-tune";
-import { CmaEs, fromLogSpace, toLogSpace } from "./cma-es";
+import { DEFAULT_VERGENCE_TUNING, MOST_SHARE, type Gains } from "@lib/vergence/tuning";
+import { CmaEs } from "./cma-es";
 import {
   regulationCost,
   stepCost,
@@ -28,18 +26,11 @@ export type DofErrors = Record<DofName, number>;
 
 export type GainSet = Gains;
 
-export type AutotuneStage = "relay" | "full";
-export type AutotunePhase = "relay" | "eval" | "done" | "failed" | "aborted";
+export type AutotunePhase = "eval" | "done" | "failed" | "aborted";
 
 export type AutotuneProgress = {
   phase: AutotunePhase;
-  stage: AutotuneStage;
-  /** Relay: the DOF under experiment. */
-  dof: DofName | null;
-  dofsDone: number;
-  /** Relay: consistent cycles observed so far on the current DOF. */
-  cycles: number;
-  /** Eval: candidates scored / total budget (incl. baseline + seed). */
+  /** Candidates scored / total budget (incl. baseline). */
   evals: number;
   budget: number;
   bestCost: number | null;
@@ -51,7 +42,7 @@ export type AutotuneProgress = {
 };
 
 export type FeedSample = {
-  /** Tune-clock time in loop-dt units (strictly increasing). */
+  /** ms (strictly increasing). */
   t: number;
   /** Per-DOF `setpoint − measurement` errors from the current match pair. */
   errors: DofErrors;
@@ -59,21 +50,9 @@ export type FeedSample = {
   scoreOk: boolean;
 };
 
-/** What the session should do with THIS control tick:
- *  - `hold`  — keep the held volts (terminal, or waiting);
- *  - `drive` — a relay command moved a DOF: reposition via the follow map;
- *  - `step`  — eval running: step the real control law at the candidate gains. */
-export type FeedDirective = { mode: "hold" | "drive" | "step" };
-
-export interface AutotuneDof {
-  get(): number;
-  /** Clamped to the DOF's physical range by the owner. */
-  set(v: number): void;
-  range: [number, number];
-}
-
 export interface AutotuneHooks {
-  dof: Record<DofName, AutotuneDof>;
+  /** The loop's commanded pose. */
+  pose(): DofErrors;
   /** Apply a candidate gain set to the LIVE controllers (not persisted). */
   applyGains(g: GainSet): void;
   /** Scripted step: offset the target by `px` along +x from the tune base. */
@@ -87,94 +66,64 @@ export interface AutotuneHooks {
 }
 
 export interface AutotuneOptions {
-  /** Pre-tune gains: the eval baseline AND the fallback for failed DOFs. */
+  /** Pre-tune gains: the first candidate, so the result is never worse on the rig's own score. */
   initialGains: GainSet;
-  /** Relay start half-amplitude as a fraction of the DOF range. */
-  amplitudeRatio?: number;
-  /** Hard cap on the relay half-amplitude fraction. */
-  maxAmplitudeRatio?: number;
-  cyclesRequired?: number;
-  /** Relay per-level baseline window (loop-dt units, like every time below). */
-  settleTime?: number;
-  levelTimeout?: number;
-  /** Per-DOF hard relay budget → failure verdict. */
-  dofTimeout?: number;
-  /** Eval: settle window before each scripted step. */
+  /** Settle window before each scripted step (ms). */
   evalSettle?: number;
-  /** Eval: recorded window after each scripted step. */
+  /** Recorded window after each scripted step (ms). */
   evalWindow?: number;
-  /** CMA-ES candidate budget (baseline + seed evals ride on top). */
+  /** CMA-ES candidate budget (the baseline rides on top). */
   evalBudget?: number;
   /** Scripted target step (px along +x). */
   stepPx?: number;
-  /** Log-space box half-width around the relay seed (decades). */
-  boundsDecades?: number;
   seed?: number;
-  /** Tune-clock value at run start (feeds the starvation watchdog). */
+  /** Time at run start (feeds the starvation watchdog). */
   startT?: number;
-  /** No trusted sample for this long → the run fails closed. */
+  /** No trusted sample for this long (ms) → the run fails closed. */
   starveTimeout?: number;
 }
 
 const OPT_DEFAULTS = {
-  amplitudeRatio: 0.02,
-  maxAmplitudeRatio: 0.1,
-  cyclesRequired: 3,
-  settleTime: 30,
-  levelTimeout: 300,
-  dofTimeout: 1200,
-  evalSettle: 90,
-  evalWindow: 240,
-  evalBudget: 48,
+  evalSettle: 900,
+  evalWindow: 2400,
+  evalBudget: 24,
   stepPx: 40,
-  boundsDecades: 1,
   seed: 1,
   startT: 0,
-  starveTimeout: 600,
+  starveTimeout: 6000,
 } as const;
+
+/** A candidate's score is the mean over so many jumps. */
+const JUMPS = 4;
 
 /** Cross-coupling weight on the non-stepped DOFs' regulation cost. */
 const EVAL_REG_WEIGHT = 1;
 
-const DOF_GROUP: Record<DofName, keyof GainSet> = {
-  panX: "pan",
-  panY: "pan",
-  verge: "depth",
-  v_shift: "v_shift",
-};
-
-/** Merge per-DOF relay verdicts into a gain set: pan takes the lower of its two
- *  axes' gains, a failed DOF keeps its initial one. Exported for tests. */
-export function mergeRelayGains(
-  initial: GainSet,
-  results: Partial<Record<DofName, number>>,
-): GainSet {
-  const pan = [results.panX, results.panY].filter((gain) => gain !== undefined);
-  return {
-    pan: pan.length ? Math.min(...pan) : initial.pan,
-    depth: results.verge ?? initial.depth,
-    v_shift: results.v_shift ?? initial.v_shift,
-  };
-}
-
+/** What is searched: a sideways jump does not exercise the vertical share. */
 export function gainsToVector(g: GainSet): number[] {
-  return [g.pan, g.depth, g.v_shift];
+  return [g.pan, g.depth];
 }
 
-export function vectorToGains(v: readonly number[]): GainSet {
-  return { pan: v[0]!, depth: v[1]!, v_shift: v[2]! };
+export function vectorToGains(v: readonly number[], { v_shift }: GainSet): GainSet {
+  return { pan: v[0]!, depth: v[1]!, v_shift };
 }
 
 type EvalCandidate = {
-  kind: "baseline" | "seed" | "cma";
+  /** Null: the pre-tune gains. */
   x: readonly number[] | null;
   gains: GainSet;
+  jumps: number;
+  cost: number;
+  /** Samples to wait before a jump: each comes at another one of the loop's cycle. */
+  wait: number;
   settleUntil: number;
   jumped: boolean;
   jumpT: number;
   recordUntil: number;
   trace: Record<DofName, StepTraceSample[]>;
 };
+
+const noTrace = (): EvalCandidate["trace"] => ({ panX: [], panY: [], verge: [], v_shift: [] });
 
 export class AutotuneRun {
   private readonly o: Required<AutotuneOptions>;
@@ -183,39 +132,33 @@ export class AutotuneRun {
   private lastFeedT: number;
   private lastGoodT: number;
 
-  // relay stage
-  private dofIdx = 0;
-  private exp: RelayExperiment | null = null;
-  private readonly relayGains: Partial<Record<DofName, number>> = {};
-  private readonly relayFailures: {
-    dof: DofName;
-    reason: Extract<RelayVerdict, { ok: false }>["reason"];
-  }[] = [];
-
-  // eval stage
-  private cma: CmaEs | null = null;
-  private seedGains: GainSet | null = null;
-  private specials: ("baseline" | "seed")[] = [];
+  private readonly cma: CmaEs;
+  private started = false;
   private current: EvalCandidate | null = null;
   private offset = 0;
-  private bestGains: GainSet | null = null;
+  private bestGains: GainSet;
 
   constructor(
-    readonly stage: AutotuneStage,
     private readonly hooks: AutotuneHooks,
     opts: AutotuneOptions,
   ) {
     this.o = { ...OPT_DEFAULTS, ...opts };
     this.lastFeedT = this.o.startT;
     this.lastGoodT = this.o.startT;
+    this.bestGains = this.o.initialGains;
+    const x0 = gainsToVector(DEFAULT_VERGENCE_TUNING);
+    this.cma = new CmaEs({
+      x0,
+      sigma0: MOST_SHARE / 4,
+      lo: x0.map(() => 0),
+      hi: x0.map(() => MOST_SHARE),
+      seed: this.o.seed,
+      maxEvals: this.o.evalBudget,
+    });
     this.p = {
-      phase: "relay",
-      stage,
-      dof: DOF_ORDER[0]!,
-      dofsDone: 0,
-      cycles: 0,
+      phase: "eval",
       evals: 0,
-      budget: stage === "full" ? this.o.evalBudget + 2 : 0,
+      budget: this.o.evalBudget + 1,
       bestCost: null,
       baselineCost: null,
       message: null,
@@ -246,15 +189,16 @@ export class AutotuneRun {
     this.finish("failed", null, message);
   }
 
-  feed(s: FeedSample): FeedDirective {
-    if (this.terminal) return { mode: "hold" };
+  /** Whether the law may step until the next sample. */
+  feed(s: FeedSample): boolean {
+    if (this.terminal) return false;
     this.lastFeedT = s.t;
     if (s.scoreOk) this.lastGoodT = s.t;
     else if (s.t - this.lastGoodT > this.o.starveTimeout) {
       this.finish("failed", null, "no trusted matches (score below min)");
-      return { mode: "hold" };
+      return false;
     }
-    return this.p.phase === "relay" ? this.feedRelay(s) : this.feedEval(s);
+    return this.feedEval(s);
   }
 
   private publish(patch: Partial<AutotuneProgress>): void {
@@ -268,138 +212,38 @@ export class AutotuneRun {
     message: string | null,
   ): void {
     this.terminal = true;
-    this.publish({ phase, gains, message, dof: null });
+    this.publish({ phase, gains, message });
     this.hooks.finished({ phase, gains, message });
   }
 
-  // --- relay stage ---------------------------------------------------------
-
-  private feedRelay(s: FeedSample): FeedDirective {
-    const dof = DOF_ORDER[this.dofIdx]!;
-    if (!this.exp) {
-      const d = this.hooks.dof[dof];
-      const range = d.range[1] - d.range[0];
-      this.exp = new RelayExperiment({
-        center: d.get(),
-        limits: d.range,
-        amplitude: this.o.amplitudeRatio * range,
-        maxAmplitude: this.o.maxAmplitudeRatio * range,
-        command: (v) => d.set(v),
-        cyclesRequired: this.o.cyclesRequired,
-        settleTime: this.o.settleTime,
-        levelTimeout: this.o.levelTimeout,
-        timeout: this.o.dofTimeout,
-      });
-      this.publish({ dof, cycles: 0 });
-    }
-    if (!s.scoreOk) return { mode: "drive" }; // hold the pose, clock still runs
-    const verdict = this.exp.sample(s.t, s.errors[dof]);
-    if (this.exp.cycles !== this.p.cycles) this.publish({ cycles: this.exp.cycles });
-    if (verdict) {
-      if (verdict.ok) this.relayGains[dof] = integralGain(verdict.ku, verdict.tu);
-      else this.relayFailures.push({ dof, reason: verdict.reason });
-      this.exp = null;
-      this.dofIdx++;
-      this.publish({
-        dofsDone: this.dofIdx,
-        dof: DOF_ORDER[this.dofIdx] ?? null,
-        cycles: 0,
-      });
-      if (this.dofIdx >= DOF_ORDER.length) this.finishRelay();
-    }
-    return { mode: "drive" };
-  }
-
-  /** Per-DOF failure verdicts, human-readable — the reason (and the
-   *  near-target hint for a verge that would not cycle: at ∞/parallel the
-   *  depth axis has nothing to push against) must reach the status line. */
-  private relayFailureList(): string | null {
-    if (!this.relayFailures.length) return null;
-    const label = {
-      "no-oscillation": "no oscillation",
-      timeout: "no stable cycle in time",
-      "under-resolved": "cycle faster than the match rate",
-    } as const;
-    return this.relayFailures
-      .map(({ dof, reason }) => {
-        const hint =
-          dof === "verge" && reason !== "under-resolved"
-            ? " — try a nearer target"
-            : "";
-        return `${dof}: ${label[reason]}${hint}`;
-      })
-      .join("; ");
-  }
-
-  private relayMessage(): string | null {
-    const list = this.relayFailureList();
-    return list ? `kept prior gains for ${list}` : null;
-  }
-
-  private finishRelay(): void {
-    if (this.relayFailures.length >= DOF_ORDER.length) {
-      this.finish(
-        "failed",
-        null,
-        `relay failed on every DOF (${this.relayFailureList()})`,
-      );
-      return;
-    }
-    const merged = mergeRelayGains(this.o.initialGains, this.relayGains);
-    if (this.stage === "relay") {
-      this.hooks.applyGains(merged);
-      this.finish("done", merged, this.relayMessage());
-      return;
-    }
-    this.seedGains = merged;
-    const x0 = toLogSpace(gainsToVector(merged));
-    this.cma = new CmaEs({
-      x0,
-      sigma0: this.o.boundsDecades / 3,
-      lo: x0.map((v) => v - this.o.boundsDecades),
-      hi: x0.map((v) => v + this.o.boundsDecades),
-      seed: this.o.seed,
-      maxEvals: this.o.evalBudget,
-    });
-    this.specials = ["baseline", "seed"];
-    this.publish({ phase: "eval", dof: null, cycles: 0 });
-  }
-
-  // --- eval stage (CMA-ES joint polish) --------------------------------------
-
   private startNextCandidate(t: number): boolean {
-    let kind: EvalCandidate["kind"];
     let x: readonly number[] | null = null;
-    let gains: GainSet;
-    const special = this.specials.shift();
-    if (special) {
-      kind = special;
-      gains = special === "baseline" ? this.o.initialGains : this.seedGains!;
-    } else {
-      const batch = this.cma!.ask();
-      if (batch.length === 0) {
+    if (this.started) {
+      x = this.cma.ask()[0] ?? null;
+      if (!x) {
         this.finishEval();
         return false;
       }
-      kind = "cma";
-      x = batch[0]!;
-      gains = vectorToGains(fromLogSpace(x));
     }
+    this.started = true;
+    const gains = x ? vectorToGains(x, this.o.initialGains) : this.o.initialGains;
     this.hooks.applyGains(gains);
     this.current = {
-      kind,
       x,
       gains,
+      jumps: 0,
+      cost: 0,
+      wait: 0,
       settleUntil: t + this.o.evalSettle,
       jumped: false,
       jumpT: 0,
       recordUntil: 0,
-      trace: { panX: [], panY: [], verge: [], v_shift: [] },
+      trace: noTrace(),
     };
     return true;
   }
 
-  private candidateCost(c: EvalCandidate): number {
+  private jumpCost(c: EvalCandidate): number {
     if (c.trace.panX.length < MIN_TRACE_SAMPLES) return UNMEASURABLE_COST;
     const base = stepCost(c.trace.panX);
     let peak = 0;
@@ -410,57 +254,52 @@ export class AutotuneRun {
     return base + EVAL_REG_WEIGHT * reg;
   }
 
-  private feedEval(s: FeedSample): FeedDirective {
-    if (!this.current && !this.startNextCandidate(s.t)) return { mode: "hold" };
+  private feedEval(s: FeedSample): boolean {
+    if (!this.current && !this.startNextCandidate(s.t)) return false;
     const c = this.current!;
-    if (s.t < c.settleUntil) return { mode: "step" };
+    if (s.t < c.settleUntil || c.wait-- > 0) return true;
     if (!c.jumped) {
       c.jumped = true;
       this.offset = this.offset === 0 ? this.o.stepPx : 0;
       this.hooks.setTargetOffset(this.offset);
       c.jumpT = s.t;
       c.recordUntil = s.t + this.o.evalWindow;
-      return { mode: "step" };
+      return true;
     }
     if (s.t < c.recordUntil) {
+      const pose = this.hooks.pose();
       if (s.scoreOk)
         for (const dof of DOF_ORDER)
           c.trace[dof].push({
             t: s.t - c.jumpT,
             error: s.errors[dof],
-            command: this.hooks.dof[dof].get(),
+            command: pose[dof],
           });
-      return { mode: "step" };
+      return true;
     }
-    const cost = this.candidateCost(c);
+    c.cost += this.jumpCost(c) / JUMPS;
+    if (++c.jumps < JUMPS) {
+      Object.assign(c, { jumped: false, wait: c.jumps, settleUntil: s.t + this.o.evalSettle, trace: noTrace() });
+      return true;
+    }
+    const cost = c.cost;
     this.current = null;
-    if (c.kind === "baseline") {
-      this.publish({ evals: this.p.evals + 1, baselineCost: cost });
-      return { mode: "step" };
-    }
-    if (c.kind === "cma") this.cma!.tell(c.x!, cost);
+    if (c.x) this.cma.tell(c.x, cost);
+    else this.publish({ baselineCost: cost });
+    this.publish({ evals: this.p.evals + 1 });
     if (cost < (this.p.bestCost ?? Infinity)) {
       this.bestGains = c.gains;
-      this.publish({ evals: this.p.evals + 1, bestCost: cost });
-    } else {
-      this.publish({ evals: this.p.evals + 1 });
+      this.publish({ bestCost: cost });
     }
-    if (this.specials.length === 0 && this.cma!.done) {
-      // Terminal restore just ran — hold this tick rather than stepping the
-      // restored controllers against the stale projection.
-      this.finishEval();
-      return { mode: "hold" };
-    }
-    return { mode: "step" };
+    if (!this.cma.done) return true;
+    this.finishEval();
+    return false;
   }
 
   private finishEval(): void {
-    // The seed is always evaluated before any CMA candidate, so `bestGains`
-    // can only be null on an unmeasurable protocol — fall back to the seed.
-    const best = this.bestGains ?? this.seedGains!;
-    this.hooks.applyGains(best);
+    this.hooks.applyGains(this.bestGains);
     this.hooks.setTargetOffset(0);
     this.offset = 0;
-    this.finish("done", best, this.relayMessage());
+    this.finish("done", this.bestGains, null);
   }
 }

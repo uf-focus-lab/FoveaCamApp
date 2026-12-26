@@ -66,6 +66,8 @@ declare module "core/Tracker" {
     turn: Point2d;
     /** From the newest step of 2 px or more to the first match that showed half of it (ms). */
     lagMs: number | null;
+    /** Of `place` over the last second, one standard deviation (px): the noise of the match while the eyes are held. */
+    spread: Point2d;
     /** So many of its pictures came, in so many matches: one for each wide picture. */
     pictures: number;
     matches: number;

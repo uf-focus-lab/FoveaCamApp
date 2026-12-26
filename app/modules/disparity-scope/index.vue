@@ -119,11 +119,6 @@ function setTuning<K extends keyof Tuning>(key: K, value: Tuning[K]): void {
   state.tuning = { ...state.tuning, [key]: value };
 }
 
-const sensitivityScale = logScale(0.01, 1.0);
-const sensitivity_ratio = computed<number>({
-  get: () => sensitivityScale.toRatio(state.tuning.sensitivity),
-  set: (r) => setTuning("sensitivity", sensitivityScale.fromRatio(r)),
-});
 const timeoutScale = logScale(100, 10000, { infinityAt: 0, round: true });
 // Ratio 0 (hard left) is the -1 "auto-vergence disabled" sentinel — the log
 // scale proper starts one step in. Ratio 1 stays the 0 = ∞ sentinel (forever).
@@ -173,7 +168,6 @@ const expand_y = computed<number>({
 function resetAllParams(): void {
   state.tuning = {
     ...state.tuning,
-    sensitivity: DEFAULT_TUNING.sensitivity,
     scale: DEFAULT_TUNING.scale,
     min_score: DEFAULT_TUNING.min_score,
     expand_x: DEFAULT_TUNING.expand_x,
@@ -256,7 +250,7 @@ const kernel_h = computed<number>({
 // --- auto-tune (spec §autotune) — drawer-gated hardware experiments --------------
 const tuneActive = computed(() => {
   const p = telemetry.autotune;
-  return p !== null && (p.phase === "relay" || p.phase === "eval");
+  return p?.phase === "eval";
 });
 // The condition currently blocking a run, mirroring the session's
 // `autotuneRefusal()` order — null means runnable. Feeds both the :disabled
@@ -280,11 +274,6 @@ const tuneLine = computed(() => {
       ? ` best ${p.bestCost.toFixed(3)} (base ${p.baselineCost.toFixed(3)})`
       : "";
   switch (p.phase) {
-    case "relay":
-      // {dof: null, dofsDone: 4} is the completing transient — no cycle count.
-      return p.dof
-        ? `relay ${p.dof} ${p.cycles} cyc (${p.dofsDone}/4)`
-        : `relay — ${p.dofsDone}/4`;
     case "eval":
       return `eval ${p.evals}/${p.budget}${costs}`;
     case "done":
@@ -300,27 +289,13 @@ const tuneLine = computed(() => {
   }
 });
 const TUNE_TITLE =
-  "Relay auto-tune, per DOF: small (2–10% of range) square-wave experiments " +
-  "about the held pose measure each DOF's ultimate gain/period, then apply " +
-  "conservative Tyreus-Luyben gains. Runs a live experiment on the physical " +
-  "hardware — needs a calibrated triple and a static matchable target; " +
-  "starting a tune disengages the tracker. Experimental: not yet validated " +
-  "on hardware.";
-const POLISH_TITLE =
-  "Relay tune, then CMA-ES joint polish: scripted target steps scored by " +
-  "ITAE + overshoot + actuation effort, budget-capped (takes minutes). " +
-  "Same rig requirements as tune.";
+  "Tunes Pan and Depth on scripted target steps with the mirrors moving, " +
+  "over about six minutes; needs a static, well-matched target";
 // State-dependent titles: name WHY the button is disabled right now.
 const tuneTitle = computed(() =>
   tuneBlocked.value ? `Disabled: ${tuneBlocked.value}. ${TUNE_TITLE}` : TUNE_TITLE,
 );
-const polishTitle = computed(() =>
-  tuneBlocked.value
-    ? `Disabled: ${tuneBlocked.value}. ${POLISH_TITLE}`
-    : POLISH_TITLE,
-);
-const startTune = (stage: "relay" | "full") =>
-  session.call("autotune", { stage });
+const startTune = () => session.call("autotune", undefined);
 const abortTune = () => session.call("autotuneAbort", undefined);
 
 // --- trigger-sync capture (spec §trigger-sync) ------------------------------
@@ -490,16 +465,6 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
           <button class="reset" title="Reset to defaults" @click="resetAllParams"><Icon :icon="faArrowRotateLeft" /></button>
         </h4>
         <RangeSlider
-          v-model="sensitivity_ratio"
-          :min="0"
-          :max="1"
-          :neutral="sensitivityScale.toRatio(DEFAULT_TUNING.sensitivity)"
-          :step="0.001"
-        >
-          <span>Sensitivity</span>
-          <span>{{ state.tuning.sensitivity.toFixed(3) }}</span>
-        </RangeSlider>
-        <RangeSlider
           v-model="scale_ratio"
           :min="0"
           :max="1"
@@ -597,7 +562,7 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
       </div>
       <!-- Column 2: the loop's gains and the tune that finds them -->
       <div class="options">
-        <h4 title="How fast each quantity closes its error">
+        <h4 title="Share of the measured error taken per step">
           <span>Gains</span>
           <button class="reset" title="Reset to defaults" @click="resetGains"><Icon :icon="faArrowRotateLeft" /></button>
         </h4>
@@ -629,11 +594,8 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
           >abort</button>
         </h4>
         <div class="entry tune-actions">
-          <button class="tune" :disabled="!tuneRunnable" :title="tuneTitle" @click="startTune('relay')">
+          <button class="tune" :disabled="!tuneRunnable" :title="tuneTitle" @click="startTune">
             tune
-          </button>
-          <button class="tune" :disabled="!tuneRunnable" :title="polishTitle" @click="startTune('full')">
-            tune + polish
           </button>
         </div>
         <div class="entry">

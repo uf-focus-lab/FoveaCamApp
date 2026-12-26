@@ -50,9 +50,8 @@ Run start(double turned) {
   Run r;
   V::Params p;
   p.lens = V::Lens{{FOCAL, FOCAL}, {W / 2., H / 2.}};
-  p.gains = {{0.02, 0.02}, 0.2, 0.02};
+  p.share = {{0.5, 0.5}, 0.5, 0.5};
   p.limits = {{0.087, 0.087}, 1.15, 0.035};
-  p.sensitivity = 0.1;
   p.minScore = 0.15;
   r.law.setParams(p);
   r.law.aim(TARGET, 0);
@@ -169,6 +168,68 @@ void told(const char *what, const Run &r) {
 
 } // namespace
 
+constexpr std::array<std::pair<int, int>, 5> LAGS{{{0, 0}, {20, 0}, {33, 8}, {45, 0}, {60, 0}}};
+
+struct Rig {
+  double right;    // the turn that is right (rad)
+  double from = 0; // where a drag leaves the eyes; 0: they start at parallel
+  double named = 0; // so often the right eye's match names the next LED
+  double noise = 0.1; // of a place (px)
+  int lag = 0, jitter = 0; // from a picture to its match (ms)
+  int wides = 1;   // wide pictures per fovea picture
+  double share = 0.5;
+};
+
+/** Ten seconds of places as the cameras would name them: the wide one may run faster than the foveas,
+ *  a match comes `lag` after its pictures, and the mirrors take 10 ms. */
+Run lagged(const Rig &rig) {
+  auto r = start(0);
+  auto p = r.law.params();
+  p.share = {{rig.share, rig.share}, rig.share, rig.share};
+  r.law.setParams(p);
+  r.settledAt = 0;
+  const double pan = rig.from > 0 ? 0 : 14 / FOCAL;
+  cv::RNG rng{9};
+  std::vector<std::pair<int64_t, Dof>> sent{{std::numeric_limits<int64_t>::min(), r.law.dof()}};
+  std::array<double, 2> x{};
+  int64_t view = 0, came = 0, began = 0;
+  bool follow = rig.from <= 0;
+  for (int i = 0; i < 300 * rig.wides; ++i) {
+    const int64_t shown = int64_t(i + 1) * 33 * MS / rig.wides;
+    if (i % rig.wides == 0) { // a new picture, from where the eyes stand
+      const auto pose = std::ranges::find_if(sent.rbegin(), sent.rend(), [&](const auto &t) { return t.first <= shown - 10 * MS; })->second;
+      for (int eye = 0; eye < 2; ++eye)
+        x[size_t(eye)] = TARGET.x + FOCAL * (pose.pan.x + pan + (eye ? 1 : -1) * (rig.right - pose.verge * pose.verge) / 2);
+      view = shown;
+    }
+    const int64_t now = came = std::max(came, shown + int64_t((rig.lag + rig.jitter * rng.uniform(-1., 1.)) * MS));
+    if (!follow && shown >= 330 * MS) { // the hand lets go
+      follow = true;
+      began = now;
+      r.law.set({{0, 0}, std::sqrt(rig.from), 0});
+      r.law.seed(now);
+    }
+    for (int eye = 0; eye < 2; ++eye) {
+      const double at = x[size_t(eye)];
+      V::Match m{{at + rng.gaussian(rig.noise), TARGET.y}, eye ? 0.25 : 0.4, uint64_t(i + 1), shown};
+      if (eye && rng.uniform(0., 1.) < rig.named)
+        m.rivals.push_back({at + 16, TARGET.y - rng.uniform(0, 12)});
+      if (eye && rig.named > 0 && rng.uniform(0., 1.) < 0.14)
+        m.rivals.push_back({at - 33, TARGET.y - 10});
+      m.width = TILE.width;
+      m.viewNs = view;
+      const auto verdict = r.law.match(eye, m, now, follow);
+      r.stepped += verdict == V::Verdict::Stepped, r.ambiguous += verdict == V::Verdict::Ambiguous;
+    }
+    if (sent.back().second.verge != r.law.dof().verge || sent.back().second.pan.x != r.law.dof().pan.x)
+      sent.emplace_back(now, r.law.dof());
+    r.least = std::min(r.least, r.turned()), r.most = std::max(r.most, r.turned());
+    if (!r.settledAt && r.law.settled())
+      r.settledAt = double(now - began) / 1e9;
+  }
+  return r;
+}
+
 int main() try {
   // Nothing to see: the eyes stay for 10 s, from parallel and from a pose.
   for (const double from : {0.0, 0.03}) {
@@ -225,48 +286,26 @@ int main() try {
   }
 
   // The strip's end as the rig named its places from parallel, 2026-12-26: one LED further is not as
-  // near, though both are far from the target, and one on the near side fits as well. The wide camera
-  // runs faster than the foveas, a match comes `lag` after its pictures, and the mirrors take 10 ms.
-  for (const auto &[lag, jitter] : {std::pair{0, 0}, {20, 0}, {33, 8}, {45, 0}, {60, 0}})
+  // near, though both are far from the target, and one on the near side fits as well.
+  for (const double share : {0.5, V::MOST_SHARE})
+  for (const auto &[lag, jitter] : LAGS)
     for (const int wides : {1, 2, 3})
       for (const double named : {0.75, 1.}) {
-        auto r = start(0);
-        const double right = 142 / FOCAL, pan = 14 / FOCAL; // of the places the eyes named best
-        cv::RNG rng{9};
-        std::vector<std::pair<int64_t, Dof>> sent{{std::numeric_limits<int64_t>::min(), r.law.dof()}};
-        std::array<double, 2> x{};
-        int64_t view = 0, came = 0;
-        for (int i = 0; i < 300 * wides; ++i) {
-          const int64_t shown = int64_t(i + 1) * 33 * MS / wides;
-          if (i % wides == 0) { // a new picture, from where the eyes stand
-            const auto pose = std::ranges::find_if(sent.rbegin(), sent.rend(), [&](const auto &t) { return t.first <= shown - 10 * MS; })->second;
-            for (int eye = 0; eye < 2; ++eye)
-              x[size_t(eye)] = TARGET.x + FOCAL * (pose.pan.x + pan + (eye ? 1 : -1) * (right - pose.verge * pose.verge) / 2);
-            view = shown;
-          }
-          const int64_t now = came = std::max(came, shown + int64_t((lag + jitter * rng.uniform(-1., 1.)) * MS));
-          for (int eye = 0; eye < 2; ++eye) {
-            const double at = x[size_t(eye)];
-            V::Match m{{at + rng.gaussian(0.1), TARGET.y}, eye ? 0.25 : 0.4, uint64_t(i + 1), shown};
-            if (eye && rng.uniform(0., 1.) < named)
-              m.rivals.push_back({at + 16, TARGET.y - rng.uniform(0, 12)});
-            if (eye && rng.uniform(0., 1.) < 0.14)
-              m.rivals.push_back({at - 33, TARGET.y - 10});
-            m.width = TILE.width;
-            m.viewNs = view;
-            const auto verdict = r.law.match(eye, m, now);
-            r.stepped += verdict == V::Verdict::Stepped, r.ambiguous += verdict == V::Verdict::Ambiguous;
-          }
-          if (sent.back().second.verge != r.law.dof().verge || sent.back().second.pan.x != r.law.dof().pan.x)
-            sent.emplace_back(now, r.law.dof());
-          r.least = std::min(r.least, r.turned()), r.most = std::max(r.most, r.turned());
-          if (!r.settledAt && r.law.settled())
-            r.settledAt = double(now) / 1e9;
-        }
-        told(("strip end, lag " + std::to_string(lag) + ", " + std::to_string(wides) + " wide per picture, a rival in " + std::to_string(named)).c_str(), r);
-        check(std::abs(deg(r.turned() - right)) < 0.1 && r.settledAt && r.most < right * 1.1, "the strip's end is not found from parallel");
+        const auto r = lagged({.right = 142 / FOCAL, .named = named, .lag = lag, .jitter = jitter, .wides = wides, .share = share});
+        told(("strip end, share " + std::to_string(share) + ", lag " + std::to_string(lag) + ", " + std::to_string(wides) + " wide per picture, a rival in " + std::to_string(named)).c_str(), r);
+        check(std::abs(deg(r.turned()) - deg(142 / FOCAL)) < 0.1 && r.settledAt && r.most < 142 / FOCAL * 1.1, "the strip's end is not found from parallel");
         const auto measured = r.law.read(0).lagNs;
         check(measured && *measured >= lag * MS && *measured <= (lag + jitter + 10 + 2 * 33) * MS, "the lag is not measured");
+      }
+  // One place, from parallel and from where a drag left the eyes: how soon it locks. The largest share
+  // follows more of the scatter: 95 of 100 runs lock within 5.2 s without any lag, and sooner with it.
+  for (const double share : {0.5, V::MOST_SHARE})
+  for (const auto &[lag, jitter] : LAGS)
+    for (const int wides : {1, 3})
+      for (const auto &[right, from, within] : {std::array{1., 0., 2.2}, {1.8, 0., 2.2}, {3., 0., 2.4}, {1.8, 1.5, 2.}, {1., 1.3, 2.}}) {
+        const auto r = lagged({.right = right * M_PI / 180, .from = from * M_PI / 180, .noise = 0.5, .lag = lag, .jitter = jitter, .wides = wides, .share = share});
+        told(("one place, share " + std::to_string(share) + ", lag " + std::to_string(lag) + ", " + std::to_string(wides) + " wide per picture, from " + std::to_string(from)).c_str(), r);
+        check(std::abs(deg(r.turned()) - right) < 0.1 && r.settledAt && r.settledAt < (share < V::MOST_SHARE ? within : 5.2) && deg(r.most) < std::max(right, from) + 0.2, "one place takes too long");
       }
 
   // One place: it gets there.

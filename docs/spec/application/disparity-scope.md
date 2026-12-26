@@ -224,11 +224,14 @@ about the ray to the target, rather than steering four angles that noise lets dr
   place is from the match (wide px) and its score, to judge the thresholds on the rig.
 - `vergence_eyes` has, per eye and pair: `place`, where its newest match is from the target (wide px),
   `turn`, its commanded turn away from the target's ray (rad), `lagMs`, from its newest step of 2 px
-  or more to the first match that showed half of it, and how many `pictures` and `matches`
+  or more to the first match that showed half of it, `spread`, the standard deviation of `place` over
+  the last second (px, the match's noise while the loop is held), and how many `pictures` and `matches`
   it brought so far. Their rates are the fovea's and the wide camera's; their ratio is how often one
   picture is matched. A stray place stays put while its eye turns; a real one does not.
-- **The pose is the integral.** Each quantity moves by `gain × error × dt`, with `dt` the time
-  since the last step in ms × `sensitivity`, at most 10, and stays within its limits.
+- **The pose is the integral: a step takes a share of the measured error of each quantity, half of it
+  by default and at most 0.6, and stays within its limits.** Verge takes its share of the angle, `verge²`. Every
+  picture a step is judged on shows the last step already; taking nearly all of the error, the loop
+  would follow the scatter of the matches and may never settle.
 
 ### Settled {#lock}
 
@@ -263,15 +266,13 @@ values.
 
 ## Auto-tune {#autotune}
 
-Two-stage gain auto-tune: relay first stage + CMA-ES joint polish, session-driven,
-drawer-gated, NEVER automatic.
-**Hardware-gated**: both stages are physical experiments (real optics in the loop);
-everything below is code-complete + unit/simulation-tested but must be verified on the
-hardware rig. Pure core: `relay-tune.ts`, `cma-es.ts`,
-`step-cost.ts`, `autotune.ts` (the phase machine over injected hooks — throws
-never cross into the session; every failure is a verdict/callback).
+CMA-ES searches the shares of pan and depth together, session-driven, drawer-gated, NEVER automatic.
+**Hardware-gated**: a run is a physical experiment (real optics in the loop); everything below is
+simulation-tested and must be verified on the rig. Pure core: `cma-es.ts`, `step-cost.ts`,
+`autotune.ts` (the state machine over injected hooks: throws never cross into the session; every
+failure is a callback).
 
-- **Entry** (`autotune` command, `{stage: "relay" | "full"}`): requires a
+- **Entry** (`autotune` command): requires a
   calibrated triple (the `calibrated` telemetry flag — `ready` alone also
   covers the uncalibrated convert-fallback path), no drag, no generic
   override — refusals surface as a `failed` progress record, never an error.
@@ -285,35 +286,20 @@ never cross into the session; every failure is a verdict/callback).
   MANUAL-HOLD machinery (`disengageAutoVergence` — the `-Infinity` window
   latch), so nothing steps and no tracker is followed; status reads "autotune".
 - **Sampling** — the run is a solver in JavaScript that reads each pair's per-DOF errors from
-  the node's results. It writes `set` and trial gains and lifts `hold` while a candidate
+  the node's results. It writes trial gains and lifts `hold` while a candidate
   is measured; samples the
   loop itself would not step on (`clear`) are skipped (a persistent low-score stream FAILS the run closed,
   and an out-of-loop watchdog on the volt-telemetry timer FAILS a run whose
   feed died entirely — both are failures, not aborts: "aborted" is reserved
   for user action).
-- **Clock**: tune time = `elapsed-ms × sensitivity` (captured at start), the
-  loop's dt frame — relay Tu and the gains from it land in the same
-  units the controllers integrate, and tuning durations scale with the loop's
-  own timescale.
-- **Relay stage** (per DOF: panX, panY, verge, v_shift): square wave about the
-  current DOF value, written with `set`. Safety envelope: start half-amplitude = 2 % of the
-  DOF's physical range, escalation ×2 bounded ≤ 10 %, every command clamped to
-  the range (the node clamps again), and the relay center is
-  BIASED just inside a hard limit (the verge-at-∞ case) so the wave stays
-  two-sided; a settle window per amplitude level re-references the error mean.
-  Conclusion needs N consistent cycles (period + amplitude spread ≤ 35 %);
-  Ku = 4d/(πa); gain = Ku/2.2 / (2.2·Tu), the integral term of Tyreus–Luyben. Per-DOF failure verdicts (no-oscillation /
-  timeout / under-resolved period) keep that DOF's prior gain — pan takes the
-  lower of its two axes' gains (conservative).
-- **Polish stage** (`full` only): CMA-ES over the three gains in log10
-  space, box-bounded ±1 decade around the relay seed, budget-capped. Each
-  candidate: apply gains live (NOT persisted) → settle → scripted target step
-  (alternating ±`stepPx` from the pre-tune target) → record the trace → cost =
+- **Search**: CMA-ES over the two shares, each from 0 to the law's limit, starting at the defaults,
+  budget-capped. Each candidate: apply gains live (NOT persisted), then four times: settle → scripted target step
+  (alternating ±`stepPx` from the pre-tune target), each at another sample of the loop's cycle → record the trace.
+  Its cost is the mean of the four:
   `stepCost(panX)` (ITAE + overshoot² + command total-variation, normalized by
   the observed peak — the transport-delay lead-in is harmless) + the other
-  DOFs' regulation cost. The PRE-TUNE gains are evaluated first (the
-  telemetry `baselineCost` anchor), then the relay seed, then CMA candidates;
-  the final gains are the best MEASURED set (seed fallback).
+  DOFs' regulation cost. The PRE-TUNE gains are the first candidate (`baselineCost`); the final gains
+  are the best MEASURED set.
 - **Terminal** (done/failed/aborted): done persists the gains into
   `state.tuning`; failure/abort restores the pre-tune
   tuning. Every path restores the pre-tune DOF pose + target, pushes the
@@ -325,8 +311,8 @@ never cross into the session; every failure is a verdict/callback).
   the tracker, and a tuning write (which keeps the USER's tuning, only
   resyncing the live controllers). Idle teardown discards silently: candidate gains never reach the next
   activation.
-- **Telemetry**: one `autotune` progress record (phase relay/eval/done/
-  failed/aborted, DOF + cycles, evals/budget, best + baseline cost, message,
+- **Telemetry**: one `autotune` progress record (phase eval/done/
+  failed/aborted, evals/budget, best + baseline cost, message,
   resulting gains) drives the drawer's Auto-Tune group; reset on idle.
 
 ## Actuation {#actuation}

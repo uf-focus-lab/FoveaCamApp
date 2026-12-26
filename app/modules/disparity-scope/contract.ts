@@ -26,7 +26,7 @@ import {
 import type { VergenceLock } from "@lib/vergence/lock";
 import type { VergenceResult } from "core/Tracker";
 import type { MatchInfo } from "@lib/vergence/match-loop";
-import type { AutotuneProgress, AutotuneStage } from "./autotune";
+import type { AutotuneProgress } from "./autotune";
 import type { TriggerTelemetry } from "@lib/trigger-sync";
 import type { StatusView } from "@lib/motion-status";
 
@@ -176,10 +176,9 @@ export const disparity = defineContract({
      *  keeps following. `false` = resume (clears the latch; the Timeout
      *  slider's -1 sentinel still governs independently). */
     pauseVergence: cmd<boolean>(),
-    /** Start a two-stage gain auto-tune (spec §autotune): `relay` = per-DOF
-     *  relay experiments only; `full` = relay + CMA-ES joint polish. Requires
+    /** Start a gain auto-tune (spec §autotune). Requires
      *  a calibrated session, tracker disarmed, no drag/override. */
-    autotune: cmd<{ stage: AutotuneStage }>(),
+    autotune: cmd(),
     /** Abort a running auto-tune — restores the pre-tune tuning + pose. */
     autotuneAbort: cmd(),
     /** Engage/update/release the vergence PID node's output override. `{value}`

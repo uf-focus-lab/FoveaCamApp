@@ -57,10 +57,8 @@ Vergence::Params paramsIn(const Value &p) {
   if (const auto &lens = p["lens"]; lens.present())
     next.lens = Vergence::Lens{*pointIn(lens.need("focal")), *pointIn(lens.need("center"))};
   next.baselineMm = *p.number("baselineMm");
-  next.gains = perDof(p.need("gains"));
+  next.share = perDof(p.need("share"));
   next.limits = perDof(p.need("limits"));
-  next.sensitivity = *p.number("sensitivity");
-  next.maxStep = p.number("maxStep").value_or(next.maxStep);
   next.minScore = *p.number("minScore");
   next.hold = p.flag("hold").value_or(false);
   next.maxAgeMs = p.number("maxAgeMs").value_or(next.maxAgeMs);
@@ -232,7 +230,7 @@ private:
         const auto read = law_.read(e);
         const auto turn = law_.turned(e);
         return Value(Value::Object{{"place", valueOf(read.place.x, read.place.y)}, {"turn", valueOf(turn.x, turn.y)},
-                                   {"lagMs", read.lagNs ? Value(double(*read.lagNs) / 1e6) : Value()}, {"pictures", double(read.pictures)}, {"matches", double(read.matches)}});
+                                   {"lagMs", read.lagNs ? Value(double(*read.lagNs) / 1e6) : Value()}, {"spread", valueOf(read.spread.x, read.spread.y)}, {"pictures", double(read.pictures)}, {"matches", double(read.matches)}});
       };
       Value::Object o{{"set", double(set_)},
                       {"dof", valueOfDof(law_.dof())},
@@ -278,10 +276,8 @@ const Kind::Add vergence{{
     .params = {{"scale", "number"},
                {"lens", "{ focal: Point2d; center: Point2d }", true},
                {"baselineMm", "number"},
-               {"gains", "{ pan: number; verge: number; v_shift: number }"},
+               {"share", "{ pan: number; verge: number; v_shift: number }"},
                {"limits", "{ pan: number; verge: number; v_shift: number }"},
-               {"sensitivity", "number"},
-               {"maxStep", "number", true},
                {"minScore", "number"},
                {"hold", "boolean", true},
                {"follow", "number", true},

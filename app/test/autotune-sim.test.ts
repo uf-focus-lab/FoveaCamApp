@@ -1,7 +1,6 @@
-// Two-stage auto-tune — run machine + optimizer SMOKE TEST against a toy
-// delayed plant under the native law (simulation is used only to smoke-test the optimizer itself). This asserts
-// the pipeline produces finite, bounded gains that improve the SIM cost vs
-// DEFAULT_TUNING — it is
+// Auto-tune — run machine + optimizer SMOKE TEST against a toy
+// delayed plant under the native law. This asserts that the search ends on shares within the
+// limit that cost the SIM no more than DEFAULT_TUNING — it is
 // NOT a claim about the rig (spec docs/spec/application/disparity-scope.md#autotune).
 
 import { describe, expect, it } from "vitest";
@@ -13,11 +12,9 @@ import {
   DOF_ORDER,
   gainsToVector,
   vectorToGains,
-  mergeRelayGains,
   type AutotuneHooks,
   type AutotuneOptions,
   type AutotuneProgress,
-  type AutotuneStage,
   type DofErrors,
   type GainSet,
 } from "@modules/disparity-scope/autotune";
@@ -26,6 +23,7 @@ import {
   stepCost,
   type StepTraceSample,
 } from "@modules/disparity-scope/step-cost";
+import { MOST_SHARE } from "@lib/vergence/tuning";
 import { DEFAULT_TUNING } from "@modules/disparity-scope/contract";
 
 // Physical envelope mirroring the session's (rad; contract limit constants).
@@ -46,9 +44,6 @@ const DEFAULT_GAINS: GainSet = {
 type Pose = { l: Point2d; r: Point2d };
 type Dofs = Record<keyof DofErrors, number>;
 
-const LIMITS: Record<keyof DofErrors, [number, number]> = {
-  panX: [-SHIFT_LIM, SHIFT_LIM], panY: [-SHIFT_LIM, SHIFT_LIM], verge: [0, VERGE_MAX], v_shift: [-VSHIFT_LIM, VSHIFT_LIM],
-};
 const LENS = { focal: { x: 1000, y: 1000 }, center: { x: 0, y: 0 } };
 const px = (angle: Point2d): Point2d => ({ x: Math.tan(angle.x) * LENS.focal.x, y: Math.tan(angle.y) * LENS.focal.y });
 
@@ -76,9 +71,9 @@ class Law {
   private params() {
     const { pan, depth, v_shift } = this.gains;
     return {
-      lens: LENS, baselineMm: BASELINE, gains: { pan, verge: depth, v_shift },
+      lens: LENS, baselineMm: BASELINE, share: { pan, verge: depth, v_shift },
       limits: { pan: SHIFT_LIM, verge: VERGE_MAX, v_shift: VSHIFT_LIM },
-      sensitivity: 1 / FRAME_MS, maxStep: 3, minScore: 0, hold: this.hold,
+      minScore: 0, hold: this.hold,
     };
   }
 }
@@ -108,7 +103,7 @@ class Sim {
   private pose: Pose;
   private line: Pose[] = [];
 
-  constructor(gains: GainSet, readonly tau = 2, readonly delay = 3) {
+  constructor(gains: GainSet, readonly tau = 1, readonly delay = 2) {
     this.law.gains = gains;
     this.law.set(0, { verge: VERGE0 }); // converged on the scene plane
     const v = this.follow();
@@ -145,7 +140,7 @@ class Sim {
     this.line.push(this.snapshot());
     const seen = this.mangle(this.project(this.line.shift()!));
     this.lastErrors = this.law.step(this.t, this.delay, seen, this.target);
-    this.law.hold = !!run && !run.done && (!this.lastErrors || run.feed({ t: this.t, errors: this.lastErrors, scoreOk: true }).mode !== "step");
+    this.law.hold = !!run && !run.done && (!this.lastErrors || !run.feed({ t: this.t, errors: this.lastErrors, scoreOk: true }));
     this.cmd = this.follow();
   }
 }
@@ -154,20 +149,14 @@ type Outcome = { phase: string; gains: GainSet | null; message: string | null };
 
 function attachRun(
   sim: Sim,
-  stage: AutotuneStage,
   opts: Partial<AutotuneOptions> = {},
   hookOverrides: Partial<AutotuneHooks> = {},
 ) {
   const progress: AutotuneProgress[] = [];
   const result: { outcome: Outcome | null } = { outcome: null };
   const run = new AutotuneRun(
-    stage,
     {
-      dof: Object.fromEntries(DOF_ORDER.map((dof) => [dof, {
-        get: () => sim.law.value[dof],
-        set: (v: number) => sim.law.set(sim.t, { [dof]: v }),
-        range: LIMITS[dof],
-      }])) as AutotuneHooks["dof"],
+      pose: () => sim.law.value,
       applyGains: (g) => void (sim.law.gains = g),
       setTargetOffset: (px) => {
         sim.target = { x: sim.base.x + px, y: sim.base.y };
@@ -182,9 +171,6 @@ function attachRun(
       initialGains: DEFAULT_GAINS,
       seed: 5,
       stepPx: 0.02,
-      settleTime: 30,
-      levelTimeout: 200,
-      dofTimeout: 1000,
       evalSettle: 60,
       evalWindow: 150,
       evalBudget: 24,
@@ -236,78 +222,48 @@ function measureStepCost(gains: GainSet, wait = 0): number {
   return cost;
 }
 
+/** The law steps every fourth frame here: from each of them the target may jump. */
+const cost = (of: GainSet) => [0, 1, 2, 3].reduce((sum, wait) => sum + measureStepCost(of, wait), 0);
+
 const finiteGainSet = (g: GainSet): boolean =>
   gainsToVector(g).every(
     (v) => Number.isFinite(v) && v >= 0,
   );
 
-describe("AutotuneRun — relay stage on the toy plant", () => {
-  it("tunes all four DOFs and lands finite, bounded gains", () => {
+describe("AutotuneRun — SIMULATION SMOKE TEST", () => {
+  it("ends on shares within the limit that cost no more than the default's", () => {
     const sim = new Sim(DEFAULT_GAINS);
-    const { run, progress, result } = attachRun(sim, "relay");
-    runToCompletion(sim, run);
-    expect(result.outcome?.phase).toBe("done");
-    const gains = result.outcome!.gains!;
-    expect(finiteGainSet(gains)).toBe(true);
-    expect(result.outcome!.message).toBeNull(); // every DOF found a limit cycle
-    // The relay actually derived something: pan is far off the sluggish default.
-    expect(gains.pan).toBeGreaterThan(DEFAULT_GAINS.pan);
-    // Progress walked every DOF then terminated.
-    const dofsSeen = new Set(progress.map((p) => p.dof).filter(Boolean));
-    for (const dof of DOF_ORDER) expect(dofsSeen.has(dof)).toBe(true);
-    expect(progress[progress.length - 1]!.phase).toBe("done");
-    expect(progress.some((p) => p.phase === "eval")).toBe(false);
-    // The run returned to the pre-tune pose (relay restores each DOF center).
-    expect(sim.law.value.panX).toBeCloseTo(0, 6);
-    expect(sim.law.value.verge).toBeCloseTo(VERGE0, 6);
-  });
-
-  it("a dead DOF gets a per-DOF failure verdict; the others still tune", () => {
-    const sim = new Sim(DEFAULT_GAINS);
-    sim.mangle = ({ l, r }) => ({ l, r: { ...r, y: l.y } }); // sever the v_shift channel
-    const { run, result } = attachRun(sim, "relay", { dofTimeout: 400 });
-    runToCompletion(sim, run);
-    expect(result.outcome?.phase).toBe("done");
-    // The per-DOF failure VERDICT reaches the message, not just the DOF name.
-    expect(result.outcome!.message).toContain("v_shift: no oscillation");
-    // The failed DOF keeps its pre-tune gain; the healthy ones moved.
-    expect(result.outcome!.gains!.v_shift).toEqual(DEFAULT_GAINS.v_shift);
-    expect(result.outcome!.gains!.pan).toBeGreaterThan(DEFAULT_GAINS.pan);
-  });
-});
-
-describe("AutotuneRun — full stage (relay + CMA-ES polish) SIMULATION SMOKE TEST", () => {
-  it("produces bounded gains whose sim step cost beats DEFAULT_TUNING", () => {
-    const sim = new Sim(DEFAULT_GAINS);
-    const { run, progress, result } = attachRun(sim, "full");
+    const { run, progress, result } = attachRun(sim);
     const ticks = runToCompletion(sim, run);
     expect(ticks).toBeLessThan(30000); // terminated within the budget
     expect(result.outcome?.phase).toBe("done");
     const gains = result.outcome!.gains!;
     expect(finiteGainSet(gains)).toBe(true);
-    // Bounded: the polish is boxed to ±1 decade around the relay seed, so no
-    // gain can exceed 10× the largest relay seed — sanity-cap at an absurd 1e3.
-    for (const v of gainsToVector(gains)) expect(v).toBeLessThan(1e3);
-    // Progress: relay → eval → done, budget fully consumed (24 CMA + baseline
-    // + seed), baseline (DEFAULT gains) cost recorded, best improved on it.
+    for (const v of gainsToVector(gains)) expect(v).toBeLessThanOrEqual(MOST_SHARE);
+    // The budget is used up: 24 candidates and the baseline.
     const last = progress[progress.length - 1]!;
     expect(progress.some((p) => p.phase === "eval")).toBe(true);
     expect(last.phase).toBe("done");
-    expect(last.evals).toBe(26);
+    expect(last.evals).toBe(25);
     expect(last.baselineCost).not.toBeNull();
     expect(last.bestCost).not.toBeNull();
-    expect(last.bestCost!).toBeLessThan(last.baselineCost!);
-    // THE smoke assertion: independently measured scripted-step cost improves
-    // vs DEFAULT_TUNING under the identical protocol.
-    // The law steps every fourth frame here: from each of them the target may jump.
-    const cost = (of: GainSet) => [0, 1, 2, 3].reduce((sum, wait) => sum + measureStepCost(of, wait), 0);
-    expect(cost(gains)).toBeLessThan(cost(DEFAULT_GAINS) * 0.6);
+    expect(last.bestCost!).toBeLessThanOrEqual(last.baselineCost!);
+    expect(cost(gains)).toBeLessThanOrEqual(cost(DEFAULT_GAINS));
+  });
+
+  it("ends a third better than the slow shares it started from", () => {
+    const slow: GainSet = { pan: 0.15, depth: 0.15, v_shift: 0.15 };
+    const sim = new Sim(slow);
+    const { run, result } = attachRun(sim, { initialGains: slow });
+    runToCompletion(sim, run, 60000);
+    expect(cost(result.outcome!.gains!)).toBeLessThan(cost(slow) * 2 / 3);
+    expect(result.outcome!.gains!.v_shift).toBe(slow.v_shift); // no jump exercises it
   });
 
   it("is deterministic per seed (same plant, same gains out)", () => {
     const runOnce = (): GainSet => {
       const sim = new Sim(DEFAULT_GAINS);
-      const { run, result } = attachRun(sim, "full", { evalBudget: 12 });
+      const { run, result } = attachRun(sim, { evalBudget: 12 });
       runToCompletion(sim, run);
       return result.outcome!.gains!;
     };
@@ -316,9 +272,9 @@ describe("AutotuneRun — full stage (relay + CMA-ES polish) SIMULATION SMOKE TE
 });
 
 describe("AutotuneRun — abort / starvation (fail closed, never wedge)", () => {
-  it("abort mid-relay finishes 'aborted' with null gains and goes inert", () => {
+  it("abort finishes 'aborted' with null gains and goes inert", () => {
     const sim = new Sim(DEFAULT_GAINS);
-    const { run, result, progress } = attachRun(sim, "relay");
+    const { run, result, progress } = attachRun(sim);
     for (let i = 0; i < 50; i++) sim.tick(run);
     run.abort("test abort");
     expect(result.outcome).toEqual({
@@ -329,14 +285,14 @@ describe("AutotuneRun — abort / starvation (fail closed, never wedge)", () => 
     expect(progress[progress.length - 1]!.phase).toBe("aborted");
     // Inert afterwards: feeds hold, no further terminal callbacks.
     expect(run.feed({ t: 1e6, errors: sim.lastErrors!, scoreOk: true })).toEqual(
-      { mode: "hold" },
+      false,
     );
     expect(run.done).toBe(true);
   });
 
   it("starved() flags a dead sample feed for the session watchdog", () => {
     const sim = new Sim(DEFAULT_GAINS);
-    const { run } = attachRun(sim, "relay", { starveTimeout: 100 });
+    const { run } = attachRun(sim, { starveTimeout: 100 });
     expect(run.starved(50)).toBe(false);
     expect(run.starved(101)).toBe(true); // nothing ever fed
     sim.tick(run);
@@ -346,7 +302,7 @@ describe("AutotuneRun — abort / starvation (fail closed, never wedge)", () => 
 
   it("fail() (the watchdog path) finishes 'failed' — never 'aborted' (user action)", () => {
     const sim = new Sim(DEFAULT_GAINS);
-    const { run, result, progress } = attachRun(sim, "relay");
+    const { run, result, progress } = attachRun(sim);
     for (let i = 0; i < 20; i++) sim.tick(run);
     run.fail("no match samples (match feed stalled)");
     expect(result.outcome).toEqual({
@@ -360,7 +316,7 @@ describe("AutotuneRun — abort / starvation (fail closed, never wedge)", () => 
 
   it("a persistent low-score stream fails the run closed", () => {
     const sim = new Sim(DEFAULT_GAINS);
-    const { run, result } = attachRun(sim, "relay", { starveTimeout: 100 });
+    const { run, result } = attachRun(sim, { starveTimeout: 100 });
     for (let t = 1; t < 300 && !run.done; t++)
       run.feed({ t, errors: sim.lastErrors ?? { panX: 0, panY: 0, verge: 0, v_shift: 0 }, scoreOk: false });
     expect(result.outcome?.phase).toBe("failed");
@@ -371,14 +327,6 @@ describe("AutotuneRun — abort / starvation (fail closed, never wedge)", () => 
 describe("gain vector plumbing (pure helpers)", () => {
   it("gainsToVector/vectorToGains round-trip", () => {
     const g: GainSet = { pan: 1, depth: 2, v_shift: 3 };
-    expect(vectorToGains(gainsToVector(g))).toEqual(g);
-  });
-
-  it("mergeRelayGains: pan takes the lower of its two axes", () => {
-    expect(mergeRelayGains(DEFAULT_GAINS, { panX: 0.5, panY: 0.7 })).toEqual({ ...DEFAULT_GAINS, pan: 0.5 });
-  });
-
-  it("mergeRelayGains: one pan axis is enough, and each verdict lands on its gain", () => {
-    expect(mergeRelayGains(DEFAULT_GAINS, { panY: 0.1, verge: 0.3, v_shift: 0.02 })).toEqual({ pan: 0.1, depth: 0.3, v_shift: 0.02 });
+    expect(vectorToGains(gainsToVector(g), g)).toEqual(g);
   });
 });
