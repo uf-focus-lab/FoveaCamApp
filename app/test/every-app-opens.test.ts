@@ -32,6 +32,10 @@ it("every app opens its cameras through the native graph", async () => {
   await visitEveryApp({ NO_CONTROLLER: "1" });
 }, 300_000);
 
+it("and when a killed app left the foveas in trigger mode and nothing recorded", async () => {
+  await visitEveryApp({ NO_CONTROLLER: "1", FOUND: "armed" });
+}, 300_000);
+
 it.skipIf(!existsSync(FIRMWARE))("and with the simulated firmware arms vergence, scans and rolls on it", async () => {
   const apps = await visitEveryApp({ FOVEA_FW_SIM: FIRMWARE });
   expect(JSON.parse(apps["mirror-link"]!.used[0]!)).toMatchObject({ verge: true, scan: true });

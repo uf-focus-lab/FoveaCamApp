@@ -16,7 +16,7 @@ import { applyStoredConfig, cameraConfigPath, listCameraInfo } from "./camera.js
 import { readGeometry } from "./camera-geometry.js";
 import { timeSpan } from "./diagnostics.js";
 import { clear, read, write } from "./store-hub.js";
-import { keepTriggerLines, restoreTriggerLines, type TriggerLineSnapshot } from "./camera-trigger.js";
+import { keepTriggerLines, restoreTriggerLines, runFree, type TriggerLineSnapshot } from "./camera-trigger.js";
 import { keepCameraSettings, restoreCameraSettings, type CameraSettings, type SettingsCamera } from "./camera-settings.js";
 import { awaitHardwareClear, rigAllowed } from "./hardware-gate.js";
 import { releaseNodes } from "./graph.js";
@@ -205,22 +205,22 @@ async function restoreStrandedSettings(camera: Camera): Promise<void> {
   else await clear(cameraSettingsPath(camera.serial)).catch(() => {});
 }
 
+/** A handle just released may hold the device locked a moment longer. */
+async function whileLocked(write: () => void): Promise<void> {
+  for (const until = Date.now() + 3000; ; await new Promise((r) => setTimeout(r, 250)))
+    try {
+      return write();
+    } catch (error) {
+      if (Date.now() >= until) throw error;
+    }
+}
+
 /** Promote a freshly-opened `Camera` into the registry as a new `Shared`
  *  entry (stored config applied). Shared by `acquire()`'s first-lease path
  *  and `acquireMany()`'s bulk-discovery path so both agree on setup. */
 async function registerShared(camera: Camera): Promise<Shared> {
   const foundTrigger = armedTrigger(camera);
-  // Crash backstop (spec disparity-scope §trigger-sync): a session that died
-  // with this camera hardware-triggered must never strand the next one with a
-  // frozen free-run feed — clear trigger mode best-effort on every fresh open.
-  // The settings first, as when a session lets go: TriggerMode does not go off
-  // while ExposureMode is TriggerWidth.
   await restoreStrandedSettings(camera);
-  try {
-    camera.clearTriggers();
-  } catch {
-    // trigger features unavailable — the camera is free-run already
-  }
   await restoreStrandedLines(camera);
   // Unified time: clock calibration is owned by the native hardware-owner
   // THREAD (initial at device init + incremental drift) — NO JS latch driver
@@ -236,6 +236,7 @@ async function registerShared(camera: Camera): Promise<Shared> {
     ...(foundTrigger ? { foundTrigger } : {}),
   };
   try {
+    await whileLocked(() => runFree(camera));
     await timeSpan("camera.applyStoredConfig", () => applyStoredConfig(camera), {
       serial: camera.serial,
     });

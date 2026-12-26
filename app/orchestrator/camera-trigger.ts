@@ -144,6 +144,31 @@ export function forgetTriggerLines(serial: string): void {
   try { lineMemory.forget(serial); } catch { /* best effort */ }
 }
 
+/** Puts a camera into free run whatever it was left in. Throws, naming the camera, what still
+ *  differs; a camera without trigger features runs free already. */
+export function runFree(camera: CameraLease["camera"]): void {
+  const is = (name: string, value: string) => camera.getFeature(name) === value;
+  try {
+    if (!is("TriggerSelector", "FrameStart")) camera.setFeature("TriggerSelector", "FrameStart");
+    camera.getFeature("TriggerMode");
+  } catch {
+    return;
+  }
+  const refused: string[] = [];
+  const put = (name: string, value: string, write: () => void) => {
+    let why = "";
+    try { is(name, value); } catch { return; }
+    try { write(); } catch (e) { why = ` (${errorLine(e)})`; }
+    if (!is(name, value)) refused.push(`${name} is not ${value}${why}`);
+  };
+  // Blackfly S rejects TriggerMode=Off while ExposureMode is TriggerWidth, and offers
+  // TriggerOverlap=Off only while a trigger is armed.
+  put("ExposureMode", "Timed", () => { if (!is("ExposureMode", "Timed") && !camera.setExposureMode("Timed")) camera.setFeature("ExposureMode", "Timed"); });
+  if (is("TriggerMode", "On")) put("TriggerOverlap", "Off", () => camera.setFeature("TriggerOverlap", "Off"));
+  put("TriggerMode", "Off", () => camera.clearTriggers());
+  if (refused.length) throw new Error(`Camera ${camera.serial} does not run free: ${refused.join(", ")}`);
+}
+
 /**
  * Switches `lease`'s camera into hardware-triggered mode and configures
  * `lineSelector` as an ExposureActive output (strobe) via the generic

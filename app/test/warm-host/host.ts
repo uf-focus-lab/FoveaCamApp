@@ -23,7 +23,7 @@ import * as fsStore from "@orchestrator/store";
 import { StoreMain } from "../../electron/store-main";
 import { Sim } from "../../../core/test/support/sim";
 
-const { BUNDLE = "", CYCLES = "", KEEP = "", PICTURE_MS = "4000", LEASE = "", BRIEF = "", NO_CONTROLLER = "" } = process.env;
+const { BUNDLE = "", CYCLES = "", KEEP = "", PICTURE_MS = "4000", LEASE = "", BRIEF = "", NO_CONTROLLER = "", FOUND = "" } = process.env;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const out = (row: object) => console.log(`@${JSON.stringify(row, (_, v) => (typeof v === "bigint" ? Number(v) : v))}`);
 
@@ -34,16 +34,28 @@ const { Camera } = Aravis;
 type Cam = InstanceType<typeof Camera>;
 const SERIAL = { L: "FAKE-L", C: "FAKE-C", R: "FAKE-R" } as const;
 const openFake = Camera.list.bind(Camera);
+/** Foveas found armed and still so: the fake camera would go on with its pictures. */
+const stranded = new Set<string>();
 /** What Aravis's fake camera lacks: its lines, exposure modes and automatic modes are held
  *  here, and a camera waiting for a line goes on by itself. */
 function withRigFeatures(camera: Cam, serial: string): Cam {
+  const armed = FOUND && serial !== "FAKE-C";
   const held: Record<string, string> = { ExposureMode: "Timed", LineSelector: "Line2", LineMode: "Input", LineSource: "Off", LineInverter: "false", TriggerActivation: "RisingEdge", TriggerOverlap: "Off" };
   const native = { get: camera.getFeature.bind(camera), set: camera.setFeature.bind(camera) };
+  if (armed) {
+    Object.assign(held, { ExposureMode: "TriggerWidth", TriggerActivation: "LevelHigh", TriggerOverlap: "ReadOut", LineMode: "Output", LineSource: "ExposureActive" });
+    native.set("TriggerMode", "On");
+    stranded.add(serial);
+  }
+  const clearTriggers = camera.clearTriggers.bind(camera);
+  /** As a Blackfly S has it. */
+  const mayRunFree = () => { if (held.ExposureMode === "TriggerWidth") throw new Error("TriggerMode is locked"); };
   const own = (value: unknown) => ({ value, writable: true });
   return Object.defineProperties(camera, {
     serial: own(serial), exposure_auto: own("Off"), gain_auto: own("Off"), exposure_mode: own("Timed"), trigger_source_options: own(["Line0", "Line2", "Line3", "Software"]),
-    getExposureMode: own(() => held.ExposureMode), setExposureMode: own((mode: string) => { held.ExposureMode = mode; return true; }),
-    getFeature: own((name: string) => held[name] ?? native.get(name)), setFeature: own((name: string, v: string) => { if (name in held) held[name] = v; else native.set(name, v); }),
+    getExposureMode: own(() => held.ExposureMode), setExposureMode: own((mode: string) => { if (armed && FOUND === "stuck") return false; held.ExposureMode = mode; return true; }),
+    clearTriggers: own(() => { mayRunFree(); clearTriggers(); stranded.delete(serial); }),
+    getFeature: own((name: string) => held[name] ?? native.get(name)), setFeature: own((name: string, v: string) => { if (name === "TriggerMode" && v === "Off") mayRunFree(); if (name in held) { if (!(name === "ExposureMode" && FOUND === "stuck")) held[name] = v; } else native.set(name, v); }),
     getFeatureBool: own((name: string) => held[name] === "true"), setFeatureBool: own((name: string, v: boolean) => { held[name] = String(v); }),
     setTrigger: own(() => {}),
   });
@@ -255,10 +267,12 @@ for (let visit = 0; visit < VISITS; visit++) {
   const connected = await tolerate(w.command("connect", undefined, "controller")), enabled = await tolerate(w.command("enable", undefined, "controller"));
   OPEN[app]?.(w);
   const held = new Set<string>();
-  /** Reads every ring the app offers, as its views would. */
+  /** Reads every ring the app offers, as its views would: a picture from each camera behind them. */
   const look = () => {
     for (const id of Object.keys(w.pipes())) if (!held.has(id)) { held.add(id); void tolerate(w.command("connectPipe", { pipeId: id, maxHz: 60 }, "pipes")); }
-    return Graph.report().some((row) => held.has(row.id) && (row.pipe?.bytesTotal ?? 0) > 0);
+    const shown = Graph.report().filter((row) => held.has(row.id) && (row.pipe?.bytesTotal ?? 0) > 0);
+    const asked = Object.values(SERIAL).filter((serial) => [...held].some((id) => id.includes(serial)));
+    return shown.length > 0 && asked.every((serial) => !stranded.has(serial) && shown.some(({ id }) => id.includes(serial)));
   };
   const picture = app === "calibrate-dynamics" || (await until(look, Number(PICTURE_MS))) === null ? null : since();
   const spun = (await until(() => !w.status.progress, 6000)) === null ? `stuck at ${w.status.progress?.find((p: any) => p.state === "active")?.label}` : since();
