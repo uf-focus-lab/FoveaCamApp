@@ -948,39 +948,74 @@ Idle, the scope draws the nominal timing with no valid band and `validFraction: 
 ### Optical lock {#optical-lock}
 
 Snake only. A phase worker reads the eye's raster-stack pipe (stacked), or else its
-convert pipe, and scores the row alignment (`optical-detector.ts`). It needs at least four
+convert pipe, and reads the row alignment (`optical-detector.ts`). It needs at least four
 batches, twelve rows and a flyback that sets one gap apart from the others.
 
 **What the emitter must show.** One LED blinking, on as long as off, a whole number of
-times in one row stride (D + B), with the frame period a whole number of blinks too. Every
+times in one row stride (D + B) and in the frame period. Every
 row then draws the same upright stripes, and a phase error displaces the rows drawn one
 way against those drawn the other. For 5120 + 2464 µs rows and a 30,336 µs flyback, a
-1896 µs blink: four a row. The whole picture must lie inside the view. The rows line up
-again every half blink; the lock finds the nearest such phase within ±500 µs of the dial, or
-of the phase it last held. Several LEDs blinking in step lock as one.
+1896 µs blink, four a row. The steps are sized for four: other whole numbers line up too, in
+more steps, and the µs in the tooltip hold for four. The whole picture must lie inside the
+view, below full scale. The rows line up again every half blink (948 µs); the lock finds one
+of the two nearest such phases. Several LEDs blinking in step lock as one.
 
 **Detector.** The camera stamps the end of an exposure, so a frame's place in the pattern
-comes from the gaps between the windows' closes, ±1 ms. A stacked picture is scored four
+comes from the gaps between the windows' closes, ±1 ms. A stacked picture is read four
 times a pass, once a whole pass has followed the pattern: a drop empties the stack. Single
-exposures are scored once a pass. A picture without a score carries a fault:
-`dark` (no light), `clipped` (light at the edge of the view), `small` (under two pixels a
-row) or `flat` (nothing upright, or opposite strokes in antiphase).
+exposures are read once a pass. `rowMisalignment` averages the rows of a band into one
+profile across the picture. Where rows of both ways light a column it is at its brightest;
+where only one way does, at half of that. `misaligned` is the share of the width between a
+quarter and four fifths of the brightest, counted less toward both sides, the median of
+eight bands: 0 where the rows
+line up, 1 in antiphase, a quarter blink (474 µs) off, and in proportion between, at any
+brightness below full scale. An LED always on reads 1 at every phase. A picture that cannot be read
+carries a fault, the first that holds: `dark` (hardly a lit pixel), `room` (light across the
+whole view with no gap in it), `saturated` (over 60 % of the lit pixels at
+full scale, where one stroke is as bright as two), `clipped` (light at the edge of the view),
+`small` (under two pixels a row) or `uneven`: the lit width and the width lit by both ways add
+up to twice the LED's duty, so to 1 with the LED on half of the time, and to more where a
+bright stroke passes for both. The 1 is derived; the limits 0.82 and 1.12 are margins measured
+on pictures from the rig. Outside them the picture says nothing.
 
 **Loop** (`optical-lock.ts`). A sample counts once a whole pass has been exposed at the
-offset flown: one period and one window, about 4 s at 256 rows. Three samples make an
-observation. The search steps 60 µs at a time toward the lower cost until both sides rise
-0.05 above the valley, and three times the spread of an observation's samples (its upper
-quartile over the search): scores that disagree at one phase show no valley. `Tracking` then probes both sides of it in turn and
-follows the clocks' drift, up to 70 µs an observation. The offset from where the lock
-started, the dial and any correction kept, stays within 500 µs plus 70 µs for every
-observation tracked: past it, or with no valley in the span, the lock is `Out of range` and
-returns to its last held phase, or to its start. A `flat` picture is the search's highest
-cost; any other fault restarts it from the phase held. Every step
+offset flown: one period and one window, about 4 s at 256 rows, 5 s a step in all. The rules:
+
+- A picture says how far off the phase is, not which way. The lock steps by the distance
+  read, first the way that helped last; if the next picture is worse, it goes as far the other
+  way. The first correction made while tracking tries half as far: only it shows which way the
+  clocks drift. The way is kept across edits until the next Start.
+- `Tracking` rests on what is measured at the phase flown: two pictures in a row at most 30 %
+  misaligned. One worse picture ends it, and so does a step that could land beyond that if it
+  went the wrong way.
+- An edit of the phase, the gain or the scan ends `Tracking` at once. It is earned again from
+  pictures of which all was exposed after the edit.
+- A lock corrects from 12.5 % (60 µs) on.
+
+From any phase this takes one to four steps: `Tracking` within 31 s with clocks up to 5 µs/s
+(5 ppm) apart, as on the rig, and within 50 s at 10 µs/s. Shown `Tracking`, the rows are
+within 160 µs of alignment at up to 5 µs/s, 170 µs at 10, mostly within 65.
+
+Two failed tries both ways above 30 %, or a phase further than a half blink from the one last
+tracked (or the start), are `Out of range`: the lock returns there and waits for a picture
+that is aligned. A fault leaves it where it is, `Unreadable`, and it searches on from there
+with the next picture. The offset from the dial has no
+limit of its own while tracking: the clocks drift by 500 µs in two to three minutes, and a
+lock that follows them must go as far. The tooltip shows it. Every step
 adds to `lockOffsetNs` and reissues the eye's scan and exposures on the new anchor, with a
 new exposure `program` label: the linked raster stack keeps its batches across the step.
 The program itself never changes.
 
-`snake_feedback[eye]` publishes `{status, offsetUs, driftUs, cost, best, fault, frames, lit,
+Known limits:
+
+- An LED on for less than 45 % of the time, with one stroke at 75–85 % of full scale, can read
+  aligned up to about 290 µs off.
+- Aligned rows can read `Unreadable`: at 55 % duty when very dim (strokes at 35–50 of 255), and
+  with a wide spot near full scale.
+- After an edit or a long unreadable spell the lock can settle one half blink over: the rows
+  line up, but on and off are swapped. The eye sees no difference; a decoder would.
+
+`snake_feedback[eye]` publishes `{status, offsetUs, misaligned, fault, frames, lit,
 spacingMs, matched, dropped, restarts}` at least once a second: the frames seen since the worker started and
 those with light in them, the median time between the last pass's frames, the share of
 its gaps that follow the pattern, the frames missed, and how often the pattern broke off and
@@ -988,9 +1023,10 @@ the stack restarted. `scan_eyes[eye]` has the drawn row and pitch and the peaks 
 mirror's limits (`drawn`), the size and ringing (`residual`), and `batches`, which recordings
 keep too. The Optical lock control's tooltip says from them what the
 search is waiting for and gives the emitter's row and frame times from the profile shown;
-alignment reads in percent, `1 − exp(cost)`. A reserved glyph slot holds a warning glyph at
-`No signal` and `Out of range` and a fault glyph at `Check timing`, `Unavailable` and
-`Refused` (`LOCK_GLYPH`). Turning `snake_lock` off stops that eye's worker and
+alignment reads in percent, `1 − misaligned`, with the µs that is. A reserved glyph slot holds a warning glyph at
+`Unreadable` and `Out of range` and a fault glyph at `Check timing`, `Unavailable` and
+`Refused` (`lockGlyph`), and a warning glyph at `Searching` only while under 90 % of the gaps
+fit the exposure pattern. Turning `snake_lock` off stops that eye's worker and
 keeps its offset. A new Start resets it.
 
 ## Recording {#recording}

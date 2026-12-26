@@ -13,7 +13,7 @@
 import { postToMain } from "@orchestrator/main-link";
 import { zigzagMetadata } from "./raster-timing";
 import type { PhaseFrames, PhaseResult, PictureFault } from "./optical-detector";
-import { OpticalLock, phaseSamplingPlan, type LockStatus } from "./optical-lock";
+import { OpticalLock, phaseSamplingPlan, unknownDrift, type ClockDrift, type LockStatus } from "./optical-lock";
 import { captureJsonReplacer } from "@lib/capture-preview";
 import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { setImmediate as yieldTurn } from "node:timers/promises";
@@ -791,6 +791,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     let exposurePrograms = 0;
     /** Optical-lock offset of each eye's phase anchor (ns). */
     const lockOffsetNs: Record<Eye, number> = { L: 0, R: 0 };
+    /** Learned by the lock, kept while a scan runs: an edit may replace the lock, not the clocks. */
+    const clockDrift: Record<Eye, ClockDrift> = { L: unknownDrift(), R: unknownDrift() };
 
     function anchorFor(side: Eye, plan: EyeScanPlan, referenceNs: bigint): bigint {
       return referenceNs + BigInt(Math.round(plan.phaseUs * 1000 + lockOffsetNs[side]));
@@ -1139,6 +1141,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       } finally {
         activeScan = null;
         lockOffsetNs.L = lockOffsetNs.R = 0;
+        for (const side of EYES) clockDrift[side] = unknownDrift();
         splitReadouts = { L: null, R: null };
         s.telemetry({ scan: null, scan_eyes: splitReadouts });
         for (const [what, fn] of [["ring enable", pushRingEnabled], ["ring readout reset", resetRingTelemetry]] as const)
@@ -1219,7 +1222,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     // exposures shift together. A sample counts once every exposure taken at
     // the previous offset has drained.
 
-    const phaseWorkers: Partial<Record<Eye, { dispose(): void }>> = {};
+    const phaseWorkers: Partial<Record<Eye, { dispose(): void; edited(): void }>> = {};
     const phaseFeedback: typeof mirrorLink.telemetry.snake_feedback = { L: null, R: null };
 
     function stopPhase(side: Eye): void {
@@ -1241,10 +1244,11 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         }
         if (phaseWorkers[side]) continue;
         const params = phaseSamplingPlan(eye.applied);
-        let loop = new OpticalLock(eye.plan.profile.zigzag_row_duration_us), { revision } = eye;
+        const loop = new OpticalLock(eye.plan.profile.zigzag_row_duration_us + eye.plan.profile.zigzag_row_blank_us, clockDrift[side]);
+        let { revision } = eye, editedNs = 0n;
         let seen: PhaseFrames = { frames: 0, lit: 0, spacingMs: null, matched: null, dropped: 0, restarts: 0 };
-        const publish = (status: LockStatus, cost: number | null = null, fault: PictureFault | null = null) => {
-          phaseFeedback[side] = { status, cost, best: loop.best, fault, ...seen, offsetUs: lockOffsetNs[side] / 1000, driftUs: loop.driftNs / 1000 };
+        const publish = (status: LockStatus, misaligned: number | null = null, fault: PictureFault | null = null) => {
+          phaseFeedback[side] = { status, misaligned, fault, ...seen, offsetUs: lockOffsetNs[side] / 1000 };
           s.telemetry({ snake_feedback: { ...phaseFeedback } });
         };
         if (!params) { publish("Check timing"); continue; }
@@ -1260,27 +1264,32 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
             dispose() {
               try { worker.terminate(); } finally { closeReader(id); }
             },
+            edited() {
+              editedNs = hostNowNs();
+              loop.restart();
+              publish(loop.state);
+            },
           };
           const current = () => phaseWorkers[side] === handle && run?.eyes[side] === eye;
           let stepping = false;
-          /** The first frame whose whole pass was exposed at the offset flown. */
-          const freshNs = () => eye.settledAtNs + usToNs(eye.applied.periodUs + Math.max(...eye.applied.windows.map(w => w.pulseUs)));
+          /** The first frame whose whole pass was exposed at the offset flown and since the last edit. */
+          const freshNs = () => [eye.settledAtNs, editedNs, settledNs].reduce((a, b) => (b > a ? b : a)) + usToNs(eye.applied.periodUs + Math.max(...eye.applied.windows.map(w => w.pulseUs)));
           const worker = createVisionWorker({ pipes: [input], params, meterName: id }, result => {
             if (!current()) return;
-            const { cost, fault = null, deviceTimestamp, ...frames } = result.values as PhaseResult;
+            const { misaligned, fault = null, deviceTimestamp, ...frames } = result.values as PhaseResult;
             seen = frames;
             // A step replays the program flown: an edit on its way would be undone.
-            const due = cost !== undefined && !stepping && settlesPending === 0 && BigInt(Math.round(deviceTimestamp)) >= freshNs();
+            const due = misaligned !== undefined && !stepping && settlesPending === 0 && BigInt(Math.round(deviceTimestamp)) >= freshNs();
             if (!due) {
               const last = phaseFeedback[side];
-              publish(last?.status ?? loop.state, last?.cost, last?.fault);
+              publish(last?.status ?? loop.state, last?.misaligned, last?.fault);
               return;
             }
             if (revision !== eye.revision) {
-              loop = new OpticalLock(eye.plan.profile.zigzag_row_duration_us);
+              loop.restart();
               revision = eye.revision;
             }
-            const delta = loop.observe(cost, fault);
+            const delta = loop.observe(misaligned);
             if (delta) {
               lockOffsetNs[side] += delta;
               const anchorNs = anchorFor(side, eye.plan, eye.referenceNs);
@@ -1296,7 +1305,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
                 eye.anchorNs = anchorNs;
                 exposeEye(side, eye);
                 stepping = false;
-                publish(loop.state, cost, fault);
+                publish(loop.state, misaligned, fault);
               }, (e) => {
                 lockOffsetNs[side] -= delta;
                 stopPhase(side);
@@ -1305,7 +1314,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
               });
               return;
             }
-            publish(loop.state, cost, fault);
+            publish(loop.state, misaligned, fault);
           });
           phaseWorkers[side] = handle;
           publish("Searching");
@@ -1339,13 +1348,16 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     }
 
     /** Whether an eye flies something other than its profile and center ask for. */
-    const edited = () => !!run && EYES.some((side) => {
-      const eye = run!.eyes[side], plan = planFor(side);
+    const eyeEdited = (side: Eye) => {
+      if (!run) return false;
+      const eye = run.eyes[side], plan = planFor(side);
       return !same(plan.profile, eye.plan.profile) || pathOf(plan, eyeCenter(side)) !== pathOf(eye.plan, eye.center);
-    });
+    };
+    const edited = () => EYES.some(eyeEdited);
 
     function scheduleReplace(): void {
       if (!scanActive) return;
+      for (const side of EYES) if (eyeEdited(side)) phaseWorkers[side]?.edited();
       // Reverting a refused edit asks for what already flies: the settle clears the refusal.
       if (edited() || EYES.some(side => refusals[side])) setSettling(true);
       if (settleTimer) clearTimeout(settleTimer);
@@ -1611,9 +1623,12 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         saveDisplay();
       }
       if (writtenGains[side] !== want) await lease.reconfigure(() => {
+        phaseWorkers[side]?.edited();
         if (!gainSnapshots[side]) gainSnapshots[side] = snapshotGain(lease.camera);
         recordCameraSettings(lease.camera.serial, gainSettings(gainSnapshots[side]!));
-        applyGain(lease.camera, want);
+        try { applyGain(lease.camera, want); }
+        // A picture exposed during the write may show either gain.
+        finally { phaseWorkers[side]?.edited(); }
         writtenGains[side] = want;
       });
       if (side === "L") tell("gain", want);

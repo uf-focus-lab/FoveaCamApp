@@ -199,21 +199,24 @@ inactive for this pattern.
 
 Set the whole row and fine phase until the image is recognizable. Then enable
 **Optical lock** to minimize the horizontal displacement between alternating rows.
-Each eye measures independently, from the stacked preview. Allow several complete
-images for **Searching**. **Tracking** keeps correcting the phase and estimates
-clock drift. The lock moves only the timing of the scan: the path and its exposures
+Each eye measures independently, from the stacked preview. **Searching** takes 10 to
+30 seconds. **Tracking** means the last images measured are aligned, and keeps
+correcting the phase as the clocks drift. The lock moves only the timing of the scan: the path and its exposures
 shift together, and the shape never changes. Switching off keeps the last correction
 until the next **Start Scan**. The dial remains the initial estimate. Lock is off at
 app launch.
 
 Light one LED, on as long as off, blinking a whole number of times in a row plus its
-blank and in a whole frame. The control's tooltip gives both times for the current plan,
+blank and in a frame; four a row locks fastest. Set the scan gain so that the stripes stay below full
+brightness: near 0 dB for an LED in direct view. The control's tooltip gives both times for the current plan,
 and says what a lock that does not track is waiting for.
 
 Use at least four batches and 12 total rows. **Check timing** means a requirement is
-unmet. **No signal** waits for visible horizontal detail and resolvable row spacing.
-**Out of range** means no distinct minimum was found within ±500 µs. Adjust the dial
-closer and try again. **Refused** means the mirror could not take the phase step. A
+unmet. **Unreadable** waits for a picture it can read: the tooltip says whether the light is
+missing, only the room's, saturated, cut off by the edge of the view, its rows too close together, or its stripes not as wide
+as their gaps.
+**Out of range** means no phase within half a blink lines the rows up. Check the blink
+against the tooltip, or turn the dial. **Refused** means the mirror could not take the phase step. A
 warning sign marks a lock that waits for the picture, a fault sign one that stopped. The
 lock cannot identify the correct whole row.
 
