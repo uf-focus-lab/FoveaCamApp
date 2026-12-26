@@ -341,8 +341,9 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   whose first plan was never drawn) replans from that rest: nothing planned
   after it is kept, so it takes any program it can draw from rest anywhere
   in the range.
-- Known limit: a queue that ends on a segment whose end tangent rounds to zero, a short remainder or
-  slow motion, stops unreported while the stream is live, and its triggers are not suspended.
+- A live lane whose planned end is already past when the host wakes has run dry: the host reports the
+  underrun itself where the controller, holding at zero velocity, stays silent. It is the same fault,
+  with the same restart and withdrawal of the lane's visits; the controller suspends no trigger of its own.
 
 ### Scan timing {#motion-scan-timing}
 

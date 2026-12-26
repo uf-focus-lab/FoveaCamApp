@@ -219,6 +219,31 @@ try {
     assert(worst < 1.5, `poseAt through the underrun brake within ${worst.toFixed(3)} d`);
   }
 
+  section("a stop the controller does not report");
+  for (const speed of [1, 0.001]) {
+    motion.setTrack(1, { direction: { x: 0, y: 0 }, velocity: { x: speed, y: -speed / 2 }, atNs: steadyNowNs(), maxAgeUs: 60e6 });
+    await sleep(500);
+    const before = await fake.query();
+    const faultsBefore = faults.length;
+    const restarts = motion.probe().restarts;
+    motion.__stall(400);
+    await sleep(1050);
+    const after = await fake.query();
+    const reported = faults.slice(faultsBefore).filter((f) => f.kind === "underrun");
+    assert.deepEqual(reported.map((f) => f.lane).sort(), ["L", "R"], `one underrun per lane at ${speed} V/s`);
+    assert(motion.probe().restarts > restarts, `restarted at ${speed} V/s`);
+    // So slow, the end tangent rounds to zero: the controller holds in silence.
+    if (speed < 0.01)
+      for (const lane of [0, 1]) assert.equal(after.lanes[lane].underruns, before.lanes[lane].underruns, `lane ${lane} silent`);
+    for (const f of reported) {
+      const lane = f.lane === "L" ? 0 : 1, pose = motion.poseAt(f.atNs + 5_000_000n)!;
+      const [truth] = await fake.eval(lane, [pose.controllerUs]);
+      const { d } = lane ? pose.right! : pose.left!;
+      assert(Math.hypot(d.x - truth.x, d.y - truth.y) < 1.5, `poseAt through the stop at ${speed} V/s: ${JSON.stringify([d, truth])}`);
+    }
+  }
+  update = motion.setTrack(1, { direction: { x: 0, y: 0 }, velocity: { x: 80, y: -40 }, atNs: steadyNowNs(), maxAgeUs: 60e6 });
+
   section("exposure record from a request");
   {
     motion.setCalibration({ id: "cal-test" });
@@ -424,7 +449,8 @@ try {
     assert.equal(later.log.segments.length, closed.log.segments.length, "nothing streamed after close");
     for (const lane of later.lanes) assert(lane.queued === 0 && !lane.braking, "lanes at rest");
   }
-  const counted = faults.filter((f) => f.source === "planner" && f.kind !== "plan" && f.kind !== "disarm");
+  // The 400 ms stalls silence the planner on purpose.
+  const counted = faults.filter((f) => f.source === "planner" && !["plan", "disarm", "plannerSilent"].includes(f.kind));
   assert.equal(counted.length, 0, `planner faults: ${JSON.stringify(counted, (_, v) => (typeof v === "bigint" ? Number(v) : v))}`);
 } catch (error) {
   const withheld = host.worst(from);

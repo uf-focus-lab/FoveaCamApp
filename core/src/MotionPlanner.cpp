@@ -399,6 +399,7 @@ void Stream::Planner::service() {
   if (haltInFlight || hostStale)
     return;
   const double n = now();
+  reportSilentStops(n);
   for (int e = 0; e < 2; e++) {
     LaneCtl &l = lanes[e];
     if (n > RETIRE_US)
@@ -430,6 +431,8 @@ void Stream::Planner::service() {
   foundShapes();
   triedVisits();
   sampleDepth(n);
+  for (int e = 0; e < 2; e++)
+    lanes[e].live = active(e) && drawsOn(e, now());
 }
 
 void Stream::Planner::hostGate(int64_t host) {

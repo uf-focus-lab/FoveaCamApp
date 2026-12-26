@@ -167,6 +167,8 @@ struct Stream::Planner : TriggerSchedule::Host {
       int64_t reportedNs;
     };
     std::optional<Brake> brake;
+    // Its program drew on when the last service ended.
+    bool live = false;
     // Braked to rest on a planner fault until `retryAtNs`.
     bool faulted = false;
     int64_t retryAtNs = 0, retriedAtNs = 0, backoffNs = RETRY_FIRST_NS;
@@ -542,6 +544,9 @@ struct Stream::Planner : TriggerSchedule::Host {
   void onTriggers(uint32_t firstId, const std::vector<Trigger> &chunk, bool resent,
                   const Controller::Result<Packet::TriggersAck> &r, int64_t sent, int64_t received);
   void onFault(const Packet::Fault &f, int64_t received);
+  // A live lane whose planned end is already past has run dry. The
+  // controller reports an end in motion; one at zero velocity is reported here.
+  void reportSilentStops(double n);
 
   // ---- planning ----------------------------------------------------------
 

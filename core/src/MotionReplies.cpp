@@ -374,4 +374,21 @@ void Stream::Planner::onFault(const Packet::Fault &f, int64_t received) {
   }
 }
 
+void Stream::Planner::reportSilentStops(double n) {
+  for (int e = 0; e < 2; e++) {
+    const LaneCtl &l = lanes[e];
+    const Tail &tail = l.lane->tail();
+    if (!l.live || l.resync || l.faulted || tail.join.moving() || double(tail.t_us) >= n)
+      continue;
+    Packet::Fault f{};
+    f.kind = uint8_t(Packet::FaultKind::Underrun);
+    f.lane = uint8_t(e);
+    f.count = 1;
+    f.at = tail.t_us;
+    f.seq = l.queue.tail() - 1;
+    // As if told when it stopped: a STATE asked for since gives its rest.
+    onFault(f, s.clock_.toHost(double(tail.t_us)));
+  }
+}
+
 } // namespace Motion
