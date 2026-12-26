@@ -29,7 +29,8 @@ import {
   type RecordedPipe,
   exposureStreams,
 } from "@orchestrator/recorder-node";
-import { applyGraph, graphReport, memoryGraph, setGraph, type Description } from "@orchestrator/graph";
+import { applyGraph, graphReport, setGraph, type Description } from "@orchestrator/graph";
+import { memoryGraph } from "./helpers/memory-graph";
 import { outputOf } from "@orchestrator/graph-nodes";
 import type { Calibration } from "core/Motion";
 import { CALIBRATION_TOPIC, EXPOSURE_TOPIC, TARGETS_TOPIC } from "@orchestrator/recorder/schema";

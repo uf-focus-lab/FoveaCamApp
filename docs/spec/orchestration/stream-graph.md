@@ -69,7 +69,7 @@ poll; after an owner ends it equals what it was before.
 
 `app/orchestrator/graph.ts` is the only caller. `ownGraph(scope, owner)` ends the owner
 when the activation drains; `releaseNodes()` ends the nodes of every owner before the
-camera registry closes all cameras. In vitest an in-memory graph with the same rules
+camera registry closes all cameras. In vitest a graph in memory, planned by the native engine (`Graph.check`),
 stands in, so a session's test asserts what it declared and needs no brick fakes.
 
 ### Node kinds {#kinds}

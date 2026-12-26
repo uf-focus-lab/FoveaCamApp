@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { memoryGraph, setGraph, type Row } from "@orchestrator/graph";
+import { setGraph, type Row } from "@orchestrator/graph";
+import { memoryGraph } from "./helpers/memory-graph";
 import { onReport } from "@orchestrator/diagnostics";
 import { watchStreamFaults } from "@orchestrator/stream-faults";
 import { streamFaultLines } from "@lib/orchestrator/stream-faults";

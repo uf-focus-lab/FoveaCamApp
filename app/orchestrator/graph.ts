@@ -1,11 +1,10 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 //
 // The process's stream graph as data: sessions apply descriptions of what they
-// need, the native engine makes the running graph equal them. Until `setGraph`
-// gives it the engine (vitest), an in-memory graph with the same rules stands in.
+// need, the native engine makes the running graph equal them.
 // spec: docs/spec/orchestration/stream-graph.md#description
 
-import type { Applied, Description, Node, Output, Row, Service } from "core/Graph";
+import type { Applied, Description, Node, Output, Row } from "core/Graph";
 import type { ResourceScope } from "./resource-session.js";
 import type { PipeInput } from "./vision-worker-protocol.js";
 
@@ -21,7 +20,8 @@ export interface GraphApi {
 /** What a result may reach JavaScript for; none of them is on the way to a mirror. */
 export type TapUse = "display" | "telemetry" | "solver" | "control";
 
-let engine: GraphApi = memoryGraph();
+/** Until `setGraph`: the graph the tests' setup file stands in. */
+let engine = (globalThis as { graphForTests?: () => GraphApi }).graphForTests?.() as GraphApi;
 let changed = (): void => {};
 const owners = new Map<string, Description>();
 /** Workers told of a replaced ring, for as long as their owner holds it for them. */
@@ -131,157 +131,4 @@ export function ownGraph(scope: Pick<ResourceScope, "defer">, owner: string): Ow
 export function drawGraph(owner: string, drawn: Pick<Description, "services" | "labels">): () => void {
   applyGraph(owner, drawn);
   return () => void applyGraph(owner, {});
-}
-
-const fail = (id: string, why: string): never => {
-  throw new Error(`graph: ${id} ${why}`);
-};
-const same = (a: unknown, b: unknown): boolean => {
-  if (Object.is(a, b)) return true;
-  if (typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
-  if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
-  const [x, y] = [a, b].map((o) => Object.entries(o).filter(([, value]) => value !== undefined));
-  return x!.length === y!.length && x!.every(([key, value]) => same(value, (b as Record<string, unknown>)[key]));
-};
-/** The inputs a kind cannot do without; one beyond comes and goes while the node runs. */
-const NEEDS: Partial<Record<Node["kind"], number>> = { vergence: 2, fovea: 1 };
-const needed = (node: Node) => (node.inputs ?? []).slice(0, NEEDS[node.kind]);
-const shape = (node: Node) => { const { params: _, ...rest } = node; return { ...rest, inputs: needed(node) }; };
-
-/** The kinds that keep running when their source is replaced. */
-const FOLLOWS = new Set<Node["kind"]>(["kcf", "hybrid", "servo", "template-match", "vergence", "marker-servo", "marker-aim", "mirror-out"]);
-
-const FIELDS = new Set<string>(["nodes", "holds", "services", "labels"] satisfies (keyof Description)[]);
-
-/** The engine's ownership, reconcile and checking rules, without producers. */
-export function memoryGraph(): GraphApi & { emit(id: string, result: unknown): void } {
-  const declared = new Map<string, Description>();
-  let live = new Map<string, { node: Node; epoch: number }>();
-  const taps = new Map<string, Set<(result: unknown) => void>>();
-  let epoch = 0;
-
-  function merged(): Map<string, Node> {
-    const nodes = new Map<string, Node>();
-    const add = (id: string, node: Node): void => {
-      const other = nodes.get(id);
-      if (other && !same(other, node)) fail(id, "is declared differently by two owners");
-      nodes.set(id, node);
-    };
-    for (const { nodes: named } of declared.values())
-      for (const [id, node] of Object.entries(named ?? {})) add(id, node);
-    const open = [...declared.values()].flatMap((d) => (d.holds ?? []).map((hold) => hold.pipe));
-    const path = new Set<string>(), done = new Set<string>();
-    const visit = (id: string): void => {
-      if (path.has(id)) fail(id, "is part of a cycle");
-      if (done.has(id)) return;
-      const node = nodes.get(id) ?? live.get(id)?.node ?? fail(id, "is read but is no node");
-      nodes.set(id, node);
-      path.add(id);
-      for (const input of node.inputs ?? []) visit(input);
-      path.delete(id);
-      done.add(id);
-      order.push(id);
-    };
-    const order: string[] = [];
-    for (const id of [...nodes.keys(), ...open]) visit(id);
-    for (const { holds } of declared.values())
-      for (const { pipe, maxHz = 0 } of holds ?? []) {
-        const node = nodes.get(pipe) as { output?: object; expose?: object };
-        if (!node.output) fail(pipe, "has no output to hold");
-        if (maxHz > 0 && !node.expose) fail(pipe, "is held at a ring rate without `expose`");
-      }
-    return new Map(order.map((id) => [id, nodes.get(id)!]));
-  }
-
-  return {
-    apply(owner, description) {
-      const unknown = Object.keys(description).find((field) => !FIELDS.has(field));
-      if (unknown) throw new Error(`graph: a description has no field \`${unknown}\``);
-      const before = declared.get(owner);
-      declared.set(owner, description);
-      let nodes: Map<string, Node>;
-      try {
-        nodes = merged();
-      } catch (error) {
-        if (before) declared.set(owner, before);
-        else declared.delete(owner);
-        throw error;
-      }
-      const next: typeof live = new Map();
-      for (const [id, node] of nodes) {
-        const old = live.get(id);
-        const kept = old && same(shape(old.node), shape(node))
-          && (FOLLOWS.has(node.kind) || needed(node).every((input) => next.get(input)!.epoch === live.get(input)?.epoch));
-        next.set(id, { node, epoch: kept ? old.epoch : ++epoch });
-      }
-      const replaced = [...next].filter(([id, { epoch }]) => live.has(id) && live.get(id)!.epoch !== epoch).map(([id]) => id);
-      live = next;
-      const mine = [...replaced, ...Object.keys(description.nodes ?? {}), ...(description.holds ?? []).map((hold) => hold.pipe)];
-      return Object.fromEntries(mine.map((id) => {
-        const { node, epoch } = live.get(id)!;
-        return [id, { epoch, ...("expose" in node && node.expose ? { shmName: `${id}#${epoch}` } : {}) }];
-      }));
-    },
-    patch(owner, id, params) {
-      const node = declared.get(owner)?.nodes?.[id];
-      if (!node) throw new Error(`graph: ${id} is not declared by ${owner}`);
-      if ([...declared].some(([other, { nodes }]) => other !== owner && nodes?.[id])) return false;
-      const next = { ...node, params } as Node;
-      declared.set(owner, { ...declared.get(owner), nodes: { ...declared.get(owner)!.nodes, [id]: next } });
-      live.set(id, { ...live.get(id)!, node: next });
-      return true;
-    },
-    tap(id, read) {
-      if (!live.has(id)) fail(id, "is no node");
-      const all = taps.get(id) ?? taps.set(id, new Set()).get(id)!;
-      all.add(read);
-      return () => void all.delete(read);
-    },
-    /** What the node `id` would show its taps. */
-    emit(id, result) {
-      for (const read of [...(taps.get(id) ?? [])]) read(result);
-    },
-    report() {
-      const rows = new Map<string, Row>();
-      const frame = (node: Node | undefined) => node && "output" in node
-        ? { kind: "frame" as const, pixelFormat: node.output.pixelFormat, dtype: node.output.dtype } : null;
-      const read = (from: string, port: string, transport: Row["inputs"][number]["transport"] = "native") =>
-        ({ from, port, transport, type: frame(live.get(from)?.node) ?? { kind: "frame" as const, pixelFormat: "RGBA8", dtype: "U8" } });
-      for (const [id, { node, epoch }] of live)
-        rows.set(id, {
-          id, kind: node.kind, transport: "output" in node ? "pipe" : "native", owners: [], epoch, state: "parked",
-          inputs: (node.inputs ?? []).map((from, i) => read(from, String(i))), output: frame(node),
-          ...("output" in node ? { pipe: { consumers: 0, bytesTotal: 0, readers: [] } } : {}),
-        });
-      for (const [owner, { nodes, services }] of declared) {
-        for (const id of Object.keys(nodes ?? {})) rows.get(id)!.owners.push(owner);
-        for (const [id, service] of Object.entries<Service>(services ?? {})) {
-          const row = rows.get(id) ?? { id, kind: "", transport: "native" as const, owners: [], inputs: [], output: null };
-          if (!row.kind) Object.assign(row, { kind: service.kind ?? "", transport: service.transport ?? "native", output: service.output ?? null });
-          row.owners.push(owner);
-          row.inputs.push(...(service.inputs ?? []).map((input) => ({ ...input, transport: "native" as const })));
-          rows.set(id, row);
-        }
-      }
-      for (const { holds, labels } of declared.values()) {
-        for (const { pipe, maxHz = 0, by = "", port = "in" } of holds ?? []) {
-          const held = rows.get(pipe)!;
-          held.state = "running";
-          held.pipe!.consumers++;
-          held.pipe!.readers.push({ by, maxHz });
-          rows.get(by)?.inputs.push(read(pipe, port, maxHz > 0 ? "ring" : "native"));
-        }
-        for (const [id, label] of Object.entries(labels ?? {})) {
-          const row = rows.get(id);
-          if (row) row.label = label;
-        }
-      }
-      const runsJs = (id: string) => ["js", "worker"].includes(rows.get(id)?.transport ?? "");
-      return [...rows.values()].map((row) => ({
-        ...row,
-        inputs: row.inputs.map((input) =>
-          input.transport === "native" && (runsJs(row.id) || runsJs(input.from)) ? { ...input, transport: "js" as const } : input),
-      }));
-    },
-  };
 }

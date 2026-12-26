@@ -4,7 +4,8 @@
 
 import { beforeEach, expect, it, vi } from "vitest";
 import type { Camera } from "core/Aravis";
-import { graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
+import { graphReport, setGraph } from "@orchestrator/graph";
+import { memoryGraph } from "./helpers/memory-graph";
 import { onReport } from "@orchestrator/diagnostics";
 import { startMarkerServo, type MarkerServoOptions, type MarkerServoResult } from "@orchestrator/marker-servo";
 

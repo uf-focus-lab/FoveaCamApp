@@ -52,7 +52,8 @@ vi.mock("@orchestrator/capture-helper", () => ({
   rawTripleShot: () => null,
 }));
 
-import { applyGraph, graphReport, memoryGraph, setGraph, type Description } from "@orchestrator/graph";
+import { applyGraph, graphReport, setGraph, type Description } from "@orchestrator/graph";
+import { memoryGraph } from "./helpers/memory-graph";
 import disparityScopeSession from "@modules/disparity-scope/session";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { MIRROR, VERGENCE, type CropParams, type VergenceParams } from "@modules/disparity-scope/graph";

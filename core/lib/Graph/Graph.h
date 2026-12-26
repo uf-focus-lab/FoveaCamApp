@@ -206,6 +206,13 @@ public:
   /** New params for a `live` node `owner` alone declares, without planning;
    *  false when only `apply` can make the change. */
   bool patch(const std::string &owner, const std::string &id, const Value &params);
+  /** What an apply on this running graph would do: every node afterwards, producers
+   *  first, and those built anew. Throws as `apply` does; builds nothing. */
+  struct Outcome {
+    std::vector<std::string> order, replaced;
+  };
+  static Outcome check(const std::string &owner, const Description &next, std::map<std::string, Description> owners,
+                       std::map<std::string, NodeSpec> live);
   std::vector<Row> report() const;
   std::vector<std::string> owners() const;
   bool owns(const std::string &owner) const; // whether `owner` declares anything

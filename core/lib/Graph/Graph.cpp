@@ -29,7 +29,7 @@ const Kind &kindOf(const std::string &id, const NodeSpec &spec) {
 }
 
 // Names, arity and presence; a value's own rules are the kind's.
-void check(const std::string &id, const NodeSpec &spec) {
+void checkSpec(const std::string &id, const NodeSpec &spec) {
   const auto &kind = kindOf(id, spec);
   if (spec.inputs.size() < kind.needs() || spec.inputs.size() > kind.ports.size())
     reject(id, "(" + spec.kind + ") takes " + std::to_string(kind.ports.size()) + " inputs, not " +
@@ -204,7 +204,7 @@ Engine::Plan Engine::plan(const std::string &owner, const Description &next) con
   }
 
   for (const auto &[id, spec] : next.nodes)
-    check(id, spec);
+    checkSpec(id, spec);
   for (const auto &hold : next.holds) {
     const auto &spec = *plan.nodes.at(hold.pipe);
     if (!spec.output)
@@ -382,6 +382,16 @@ std::map<std::string, Applied> Engine::apply(const std::string &owner, Descripti
   return applied;
 }
 
+Engine::Outcome Engine::check(const std::string &owner, const Description &next,
+                              std::map<std::string, Description> owners, std::map<std::string, NodeSpec> live) {
+  Engine dry;
+  dry.owners_ = std::move(owners);
+  for (auto &[id, spec] : live)
+    dry.live_.emplace(id, Live{std::move(spec), nullptr});
+  auto plan = dry.plan(owner, next);
+  return {std::move(plan.order), {plan.replace.begin(), plan.replace.end()}};
+}
+
 bool Engine::patch(const std::string &owner, const std::string &id, const Value &params) {
   std::scoped_lock lock(applying_);
   NodeSpec *mine = nullptr;
@@ -397,7 +407,7 @@ bool Engine::patch(const std::string &owner, const std::string &id, const Value 
     return false;
   auto next = *mine;
   next.params = params;
-  check(id, next);
+  checkSpec(id, next);
   if (next == *mine)
     return true;
   auto &live = live_.at(id);

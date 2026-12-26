@@ -28,7 +28,8 @@ vi.mock("@orchestrator/capture-helper", () => ({
   rawTripleShot: () => null,
 }));
 
-import { graphReport, memoryGraph, setGraph, type Description } from "@orchestrator/graph";
+import { graphReport, setGraph, type Description } from "@orchestrator/graph";
+import { memoryGraph } from "./helpers/memory-graph";
 import type { Eye } from "@lib/eyes";
 import type { ServoResult } from "core/Graph";
 import { mirrorNode, servoNode, type ServoParams } from "@modules/split-tracking/graph";

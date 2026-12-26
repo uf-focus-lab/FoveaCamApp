@@ -180,10 +180,13 @@ Value valueIn(const Napi::Value &value, const std::string &what, int depth = 0) 
   return out;
 }
 
-// A native object goes by the param's declared type; everything else is data.
-Value paramIn(const Param &param, const Napi::Value &value, const std::string &what) {
+// A native object goes by the param's declared type; everything else is data. A `dry`
+// description is never built: anything stands in for the object.
+Value paramIn(const Param &param, const Napi::Value &value, const std::string &what, bool dry) {
   if (param.type != "Camera" || value.IsUndefined())
     return valueIn(value, what);
+  if (dry)
+    return param.type;
   const auto camera = std::make_shared<Arv::Camera::Ptr>(convert<Arv::Camera::Ptr>(value));
   return Handle::of(camera, camera->get());
 }
@@ -264,7 +267,7 @@ Pipe::PipeSpec outputIn(const Napi::Value &value, const std::string &what) {
 }
 
 // The `params` of `o` as the kind declares them.
-Value paramsIn(const std::string &id, const std::string &kindName, const JsObject &o) {
+Value paramsIn(const std::string &id, const std::string &kindName, const JsObject &o, bool dry = false) {
   const auto kind = Kind::all().find(kindName);
   Value::Object params;
   eachField(o, "params", id + ".params", [&](const std::string &name, const Napi::Value &param) {
@@ -274,13 +277,13 @@ Value paramsIn(const std::string &id, const std::string &kindName, const JsObjec
       for (const auto &p : kind->second.params)
         if (p.name == name)
           declared = &p;
-    if (auto v = declared ? paramIn(*declared, param, what) : valueIn(param, what); v.present())
+    if (auto v = declared ? paramIn(*declared, param, what, dry) : valueIn(param, what); v.present())
       params.emplace(name, std::move(v));
   });
   return params;
 }
 
-NodeSpec nodeIn(const std::string &id, const Napi::Value &value) {
+NodeSpec nodeIn(const std::string &id, const Napi::Value &value, bool dry) {
   const auto o = objectIn(value, id);
   only(o, {"kind", "inputs", "params", "output", "expose"}, id);
   NodeSpec spec;
@@ -290,7 +293,7 @@ NodeSpec nodeIn(const std::string &id, const Napi::Value &value) {
       malformed(id + ".inputs", "node ids");
     spec.inputs.push_back(input.As<String>().Utf8Value());
   });
-  spec.params = paramsIn(id, spec.kind, o);
+  spec.params = paramsIn(id, spec.kind, o, dry);
   if (const auto output = o.Get("output"); !output.IsUndefined())
     spec.output = outputIn(output, id + ".output");
   if (const auto expose = o.Get("expose"); !expose.IsUndefined()) {
@@ -353,12 +356,12 @@ Service serviceIn(const std::string &id, const Napi::Value &value) {
   return service;
 }
 
-Description descriptionIn(const Napi::Value &value) {
+Description descriptionIn(const Napi::Value &value, bool dry = false) {
   const auto o = objectIn(value, "a description");
   only(o, {"nodes", "holds", "services", "labels"}, "a description");
   Description d;
   eachField(o, "nodes", "nodes", [&](const std::string &id, const Napi::Value &node) {
-    d.nodes.emplace(id, nodeIn(id, node));
+    d.nodes.emplace(id, nodeIn(id, node, dry));
   });
   eachItem(o, "holds", "holds", [&](const Napi::Value &hold) { d.holds.push_back(holdIn(hold)); });
   eachField(o, "services", "services", [&](const std::string &id, const Napi::Value &service) {
@@ -547,6 +550,29 @@ FN(apply) {
   JS_EXCEPT(env.Undefined())
 }
 
+// check(owner, description, { owners, nodes }) -> { order, replaced }
+FN(checkJs) {
+  auto env = info.Env();
+  try {
+    const auto running = objectIn(info[2], "the running graph");
+    std::map<std::string, Description> owners;
+    std::map<std::string, NodeSpec> live;
+    eachField(running, "owners", "owners", [&](const std::string &owner, const Napi::Value &description) {
+      owners.emplace(owner, descriptionIn(description, true));
+    });
+    eachField(running, "nodes", "nodes", [&](const std::string &id, const Napi::Value &node) {
+      live.emplace(id, nodeIn(id, node, true));
+    });
+    const auto outcome = Engine::check(info[0].As<String>().Utf8Value(), descriptionIn(info[1], true),
+                                       std::move(owners), std::move(live));
+    auto out = JsObject::New(env);
+    out.Set("order", convert(env, outcome.order));
+    out.Set("replaced", convert(env, outcome.replaced));
+    return out;
+  }
+  JS_EXCEPT(env.Undefined())
+}
+
 FN(patch) {
   auto env = info.Env();
   try {
@@ -699,6 +725,7 @@ Napi::Value toJs(Napi::Env env, const Value &value) { return valueOut(env, value
 void exportTo(Napi::Env env, Napi::Object &exports) {
   auto graph = JsObject::New(env);
   graph.Set("apply", Function::New<apply>(env, "apply"));
+  graph.Set("check", Function::New<checkJs>(env, "check"));
   graph.Set("patch", Function::New<patch>(env, "patch"));
   graph.Set("tap", Function::New<tap>(env, "tap"));
   graph.Set("report", Function::New<report>(env, "report"));

@@ -51,7 +51,8 @@ vi.mock("@lib/stereo", () => ({
   deriveFoveaIntrinsics: () => ({}),
 }));
 
-import { graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
+import { graphReport, setGraph } from "@orchestrator/graph";
+import { memoryGraph } from "./helpers/memory-graph";
 import manualControlSession from "@modules/manual-control/session";
 
 let node: MotionNode;

@@ -10,7 +10,8 @@ import { makeFakeDevice, makeFakeMotion, settle, type FakeMotion } from "./helpe
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { createEndpointPair, flush } from "./fake-endpoint";
-import { graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
+import { graphReport, setGraph } from "@orchestrator/graph";
+import { memoryGraph } from "./helpers/memory-graph";
 
 const h = vi.hoisted(() => ({
   triple: {} as unknown,

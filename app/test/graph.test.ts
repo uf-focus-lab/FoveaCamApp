@@ -6,7 +6,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Camera } from "core/Aravis";
 import { frameSpec } from "@orchestrator/pipe-spec";
-import { applyGraph, graphReport, memoryGraph, ownGraph, releaseNodes, setGraph, type Node } from "@orchestrator/graph";
+import { applyGraph, graphReport, ownGraph, releaseNodes, setGraph, type Description, type Node } from "@orchestrator/graph";
+import { memoryGraph } from "./helpers/memory-graph";
 
 const output = { pixelFormat: "RGBA8", dtype: "U8", width: 4, height: 4, channels: 4, stride: 16, bytesPerFrame: 64 };
 const camera = { kind: "camera", params: { device: { serial: "1" } as Camera } } as const;
@@ -49,10 +50,24 @@ describe("the declared graph", () => {
     ["a cycle", { nodes: { s: scale(1, "t"), t: scale(1, "s") } }, /cycle/],
     ["another owner's spec", { nodes: { "camera/1": camera, c: { ...convert, expose: undefined } } }, /declared differently/],
     ["a ring rate without a ring", { nodes: { s: scale(1) }, holds: [{ pipe: "s", maxHz: 60 }] }, /without `expose`/],
+    ["an unknown field", { nodes: {}, pictures: {} }, /a description has no field `pictures`/],
+    ["an unknown field of a node", { nodes: { s: { ...scale(1), input: "c" } } }, /s has no field `input`/],
+    ["an unknown field of a hold", { holds: [{ pipe: "c", rate: 1 }] }, /a hold has no field `rate`/],
+    ["an unknown field of an output", { nodes: { s: { ...scale(1), output: { ...output, format: "x" } } } }, /s.output has no field `format`/],
+    ["an unknown field of a service", { services: { w: { kind: "w", input: [] } } }, /w has no field `input`/],
+    ["an unknown kind", { nodes: { s: { kind: "scales" } } }, /unknown kind scales/],
+    ["an unknown param", { nodes: { s: { ...scale(1), params: { ratio: 1, ration: 1 } } } }, /no param `ration`/],
+    ["a missing param", { nodes: { u: { kind: "camera" } } }, /needs the param `device`/],
+    ["too many inputs", { nodes: { s: { ...scale(1), inputs: ["c", "c"] } } }, /takes 1 inputs, not 2/],
+    ["a missing output", { nodes: { s: { ...scale(1), output: undefined } } }, /needs an output/],
+    ["an output of nothing", { nodes: { u: { ...camera, output } } }, /has no output/],
+    ["an output without a size", { nodes: { s: { ...scale(1), output: { ...output, bytesPerFrame: 0 } } } }, /without bytesPerFrame/],
+    ["a format the port cannot read", { nodes: { s: { ...scale(1), inputs: ["camera/1"] } } }, /not the camera of camera\/1/],
+    ["a ring of one slot", { nodes: { s: { ...scale(1), expose: { ringDepth: 1 } } } }, /ringDepth must be from 2/],
   ])("refuses %s and changes nothing", (_, description, message) => {
     applyGraph("a", { nodes: base });
     const before = graphReport();
-    expect(() => applyGraph("b", description)).toThrow(message);
+    expect(() => applyGraph("b", description as Description)).toThrow(message);
     expect(graphReport()).toEqual(before);
   });
 
