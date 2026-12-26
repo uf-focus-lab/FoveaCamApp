@@ -13,7 +13,7 @@
 import { postToMain } from "@orchestrator/main-link";
 import { zigzagMetadata } from "./raster-timing";
 import type { PhaseFrames, PhaseResult, PictureFault } from "./optical-detector";
-import { OpticalLock, phaseSamplingPlan, type LockStatus } from "./optical-lock";
+import { OpticalLock, phaseSamplingPlan, unknownDrift, type ClockDrift, type LockStatus } from "./optical-lock";
 import { captureJsonReplacer } from "@lib/capture-preview";
 import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { setImmediate as yieldTurn } from "node:timers/promises";
@@ -791,6 +791,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     let exposurePrograms = 0;
     /** Optical-lock offset of each eye's phase anchor (ns). */
     const lockOffsetNs: Record<Eye, number> = { L: 0, R: 0 };
+    /** Learned by the lock, kept while a scan runs: an edit may replace the lock, not the clocks. */
+    const clockDrift: Record<Eye, ClockDrift> = { L: unknownDrift(), R: unknownDrift() };
 
     function anchorFor(side: Eye, plan: EyeScanPlan, referenceNs: bigint): bigint {
       return referenceNs + BigInt(Math.round(plan.phaseUs * 1000 + lockOffsetNs[side]));
@@ -1139,6 +1141,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       } finally {
         activeScan = null;
         lockOffsetNs.L = lockOffsetNs.R = 0;
+        for (const side of EYES) clockDrift[side] = unknownDrift();
         splitReadouts = { L: null, R: null };
         s.telemetry({ scan: null, scan_eyes: splitReadouts });
         for (const [what, fn] of [["ring enable", pushRingEnabled], ["ring readout reset", resetRingTelemetry]] as const)
@@ -1241,7 +1244,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         }
         if (phaseWorkers[side]) continue;
         const params = phaseSamplingPlan(eye.applied);
-        const loop = new OpticalLock(eye.plan.profile.zigzag_row_duration_us + eye.plan.profile.zigzag_row_blank_us);
+        const loop = new OpticalLock(eye.plan.profile.zigzag_row_duration_us + eye.plan.profile.zigzag_row_blank_us, clockDrift[side]);
         let { revision } = eye, editedNs = 0n;
         let seen: PhaseFrames = { frames: 0, lit: 0, spacingMs: null, matched: null, dropped: 0, restarts: 0 };
         const publish = (status: LockStatus, misaligned: number | null = null, fault: PictureFault | null = null) => {
@@ -1623,7 +1626,9 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         phaseWorkers[side]?.edited();
         if (!gainSnapshots[side]) gainSnapshots[side] = snapshotGain(lease.camera);
         recordCameraSettings(lease.camera.serial, gainSettings(gainSnapshots[side]!));
-        applyGain(lease.camera, want);
+        try { applyGain(lease.camera, want); }
+        // A picture exposed during the write may show either gain.
+        finally { phaseWorkers[side]?.edited(); }
         writtenGains[side] = want;
       });
       if (side === "L") tell("gain", want);

@@ -974,10 +974,9 @@ carries a fault, the first that holds: `dark` (hardly a lit pixel), `room` (ligh
 whole view with no gap in it), `saturated` (over 60 % of the lit pixels at
 full scale, where one stroke is as bright as two), `clipped` (light at the edge of the view),
 `small` (under two pixels a row) or `uneven`: the lit width and the width lit by both ways add
-up to twice the LED's duty, so to about the whole width, and more where a bright stroke passes
-for both. Outside 0.82–1.12 the picture says nothing. One case remains: an LED on for less
-than 45 % of the time, with one stroke at 75–85 % of full scale, can read aligned up to
-about 290 µs off.
+up to twice the LED's duty, so to 1 with the LED on half of the time, and to more where a
+bright stroke passes for both. The 1 is derived; the limits 0.82 and 1.12 are margins measured
+on pictures from the rig. Outside them the picture says nothing.
 
 **Loop** (`optical-lock.ts`). A sample counts once a whole pass has been exposed at the
 offset flown: one period and one window, about 4 s at 256 rows, 5 s a step in all. The rules:
@@ -985,7 +984,7 @@ offset flown: one period and one window, about 4 s at 256 rows, 5 s a step in al
 - A picture says how far off the phase is, not which way. The lock steps by the distance
   read, first the way that helped last; if the next picture is worse, it goes as far the other
   way. The first correction made while tracking tries half as far: only it shows which way the
-  clocks drift. The way is kept across edits.
+  clocks drift. The way is kept across edits until the next Start.
 - `Tracking` rests on what is measured at the phase flown: two pictures in a row at most 30 %
   misaligned. One worse picture ends it, and so does a step that could land beyond that if it
   went the wrong way.
@@ -1006,6 +1005,15 @@ lock that follows them must go as far. The tooltip shows it. Every step
 adds to `lockOffsetNs` and reissues the eye's scan and exposures on the new anchor, with a
 new exposure `program` label: the linked raster stack keeps its batches across the step.
 The program itself never changes.
+
+Known limits:
+
+- An LED on for less than 45 % of the time, with one stroke at 75–85 % of full scale, can read
+  aligned up to about 290 µs off.
+- Aligned rows can read `Unreadable`: at 55 % duty when very dim (strokes at 35–50 of 255), and
+  with a wide spot near full scale.
+- After an edit or a long unreadable spell the lock can settle one half blink over: the rows
+  line up, but on and off are swapped. The eye sees no difference; a decoder would.
 
 `snake_feedback[eye]` publishes `{status, offsetUs, misaligned, fault, frames, lit,
 spacingMs, matched, dropped, restarts}` at least once a second: the frames seen since the worker started and

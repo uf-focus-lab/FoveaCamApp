@@ -22,6 +22,9 @@ export function phaseSamplingPlan({ plan, windows, batches, periodUs }: AppliedS
     return { kind: 'snake-phase', rows: stacked ? p.zigzag_rows : p.zigzag_batch_rows, gapsUs, stacked, samples };
 }
 
+/** The way that helped last, and whether a correction while tracking showed it: that is the way the clocks drift. */
+export interface ClockDrift { way: number; known: boolean }
+export const unknownDrift = (): ClockDrift => ({ way: 1, known: false });
 export type PhaseState = 'Searching' | 'Tracking' | 'Unreadable' | 'Out of range';
 
 /** The loop's states, and what keeps it from running. */
@@ -97,16 +100,13 @@ export class OpticalLock {
     /** The phase error of rows in antiphase: a quarter blink. */
     private readonly antiphaseNs: number;
     private step: { fromNs: number; farNs: number; misaligned: number; turned: boolean } | null = null;
-    /** The way that helped last, and whether a correction while tracking showed it: that is the way the clocks drift. */
-    private way = 1;
-    private drifts = false;
     private good = 0;
     private failures = 0;
     /** The phase last tracked, or the start. */
     private heldNs = 0;
     state: PhaseState = 'Searching';
     offsetNs = 0;
-    constructor(strideUs: number) {
+    constructor(strideUs: number, private readonly drift: ClockDrift = unknownDrift()) {
         this.antiphaseNs = strideUs * 1000 / BLINKS_PER_ROW / 4;
     }
     /** The scan or the picture was edited: only pictures from here on count. */
@@ -144,8 +144,8 @@ export class OpticalLock {
         }
         if (step) {
             this.failures = 0;
-            this.way = Math.sign(step.turned ? -step.farNs : step.farNs);
-            this.drifts ||= 2 * step.misaligned <= GOOD;
+            this.drift.way = Math.sign(step.turned ? -step.farNs : step.farNs);
+            this.drift.known ||= 2 * step.misaligned <= GOOD;
         }
         if (this.state === 'Tracking') this.heldNs = this.offsetNs;
         if (misaligned <= CORRECT) return 0;
@@ -154,9 +154,9 @@ export class OpticalLock {
             this.good = 0;
         }
         // Where the first round helped neither way, the blink may be shorter.
-        const farNs = this.way * misaligned * this.antiphaseNs / 2 ** this.failures;
+        const farNs = this.drift.way * misaligned * this.antiphaseNs / 2 ** this.failures;
         // Half of it while tracking does not know the way yet: the wrong one keeps within bounds too.
-        const byNs = this.state === 'Tracking' && !this.drifts ? farNs / 2 : farNs;
+        const byNs = this.state === 'Tracking' && !this.drift.known ? farNs / 2 : farNs;
         // The rows line up again every half blink: further out is another row's.
         if (Math.abs(this.offsetNs + farNs - this.heldNs) > 2 * this.antiphaseNs) return this.settle('Out of range', this.heldNs);
         this.step = { fromNs: this.offsetNs, farNs, misaligned, turned: false };

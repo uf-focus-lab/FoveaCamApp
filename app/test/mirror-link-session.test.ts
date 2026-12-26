@@ -1122,7 +1122,12 @@ describe("streamed scans", () => {
   it.each([
     ["the fine phase", (h: Awaited<ReturnType<typeof harness>>) => h.client.emit(topic.setState("mirror-link"), { key: "zigzag_phase", value: 1 })],
     ["the scan's shape", (h: Awaited<ReturnType<typeof harness>>) => h.setState("zigzag_amp_x", 1)],
-    ["the scan gain", (h: Awaited<ReturnType<typeof harness>>) => h.call("patchDisplayProfile", { side: "L", patch: { scan_gains: { zigzag: 9 } } })],
+    ["the scan gain, a slow write,", (h: Awaited<ReturnType<typeof harness>>) => {
+      const { camera } = h.triple.leases.L;
+      let { gain } = camera;
+      Object.defineProperty(camera, "gain", { configurable: true, get: () => gain, set: (v: number) => { gain = v; ctl.hostNs += 500_000_000n; } });
+      return h.call("patchDisplayProfile", { side: "L", patch: { scan_gains: { zigzag: 9 } } });
+    }],
   ])("editing %s ends the optical lock's Tracking at once, until pictures taken after it", async (_, edit) => {
     const h = await harness({ maxFps: 500, configureCameras: fastFoveas, state: { scan_mode: "zigzag", zigzag_rows: 16, zigzag_batch_rows: 4,
       zigzag_row_duration_us: 4000, zigzag_row_blank_us: 1000, zigzag_flyback_blank_us: 20_000,
@@ -1146,6 +1151,35 @@ describe("streamed scans", () => {
     await h.tick(800);
     look(); look(); await settle();
     expect(h.tele.snake_feedback.L.status).toBe("Tracking");
+  });
+
+  it("keeps the way the clocks drift when a timing edit replaces the optical lock", async () => {
+    const h = await harness({ maxFps: 500, configureCameras: fastFoveas, state: { scan_mode: "zigzag", zigzag_rows: 16, zigzag_batch_rows: 4,
+      zigzag_row_duration_us: 4000, zigzag_row_blank_us: 1000, zigzag_flyback_blank_us: 20_000,
+      snake_lock: { L: true, R: false } } });
+    await h.call("startScan");
+    const locks = () => ctl.workers.filter(w => w.init.meterName === "snake-phase/L");
+    const wait = async () => { await vi.advanceTimersByTimeAsync(1000); await settle(30); await h.tick(400); await h.tick(800); };
+    const look = async (misaligned: number) => {
+      await wait();
+      const before = h.tele.snake_feedback.L.offsetUs;
+      locks().at(-1)!.result!(phaseSample({ misaligned, fault: null }));
+      await settle(30);
+      return h.tele.snake_feedback.L.offsetUs - before;
+    };
+    await look(.05); await look(.05);
+    expect(await look(.14)).toBeGreaterThan(0);
+    expect(await look(.3)).toBeLessThan(0);
+    await look(.05); await look(.05);
+    expect(h.tele.snake_feedback.L.status).toBe("Tracking");
+    const replaced = locks().at(-1);
+    await h.setState("zigzag_row_duration_us", 4400);
+    await wait();
+    expect(locks().at(-1)).not.toBe(replaced);
+    expect(h.tele.snake_feedback.L.status).toBe("Searching");
+    await look(.05); await look(.05);
+    expect(h.tele.snake_feedback.L.status).toBe("Tracking");
+    expect(await look(.14)).toBeCloseTo(-.14 * 5400 / 16, 0);
   });
 
   it("counts exposure records and warns once when none confirm for ten periods", async () => {
