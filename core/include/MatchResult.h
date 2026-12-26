@@ -9,6 +9,8 @@
 #include <pointer.h>
 
 constexpr const char *MATCH_TAG = "match";
+/** Below this score a second place is as likely noise, and none is named. */
+constexpr double RIVAL_SCORE = 0.35;
 
 struct MatchResult : Shared<MatchResult> {
   cv::Rect rect;    // in the haystack's own pixels

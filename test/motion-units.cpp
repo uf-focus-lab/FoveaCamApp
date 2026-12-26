@@ -588,7 +588,52 @@ static void vergence() {
   EXPECT(one(0.12 + PERIOD) == V::Verdict::Ambiguous);
   for (int i = 0; i < V::CLEAR_AFTER; i++)
     one(0.12);
-  EXPECT(!v.repeating() && one(0.12 + PERIOD) == V::Verdict::Stepped);
+  EXPECT(!v.repeating());
+  // The place it follows fades, with one other in sight or two: it holds until a new start.
+  const auto faded = [&](int others, int n) {
+    int held = 0;
+    for (int i = 0; i < n; i++) {
+      rig.now += 33 * MS;
+      ++rig.seq;
+      std::optional<V::Verdict> verdict;
+      for (int eye = 0; eye < 2; eye++) {
+        V::Match m{px(0.12 + PERIOD, 0.05), 0.9, rig.seq, rig.now};
+        if (others > 1)
+          m.rivals.push_back(px(0.12 + 2 * PERIOD, 0.05));
+        verdict = v.match(eye, m, rig.now);
+      }
+      held += verdict == V::Verdict::Ambiguous;
+    }
+    return held;
+  };
+  for (const int others : {1, 2}) {
+    start();
+    v.aim(px(0.12, 0.05), rig.now);
+    see(120, [](int) { return 0.02; });
+    const auto pose = v.dof();
+    EXPECT(faded(others, 30) == 30 && v.repeating() && !v.settled());
+    EXPECT(v.dof().verge == pose.verge && v.dof().pan.x == pose.pan.x);
+    v.seed();
+    EXPECT(faded(1, 1) == 0);
+  }
+  // Too faint to name the other places: held while the target counts as one that repeats.
+  start();
+  auto low = v.params();
+  low.minScore = 0.1;
+  v.setParams(low);
+  see(30, [](int) { return 0.02; });
+  const auto faint = [&] {
+    rig.now += 33 * MS;
+    ++rig.seq;
+    std::optional<V::Verdict> verdict;
+    for (int eye = 0; eye < 2; eye++)
+      verdict = v.match(eye, {px(0, 0), 0.3, rig.seq, rig.now, {}, true}, rig.now);
+    return verdict;
+  };
+  for (int i = 0; i < 3 * V::CLEAR_AFTER; i++)
+    EXPECT(faint() == V::Verdict::Ambiguous && v.repeating());
+  v.seed();
+  EXPECT(faint() == V::Verdict::Stepped);
 
   // Settled after a second of standing on the target, and not while it hunts.
   const auto run = [&](auto &&off) {

@@ -49,8 +49,6 @@ protected:
 
 private:
   static constexpr double RIVAL = 0.92, VALLEY = 0.85;
-  /** Below it a second place is as likely noise. */
-  static constexpr double RIVAL_SCORE = 0.35;
 
   static Arv::FrameSource framesOf(const Ptr &node) {
     const auto brick = std::dynamic_pointer_cast<Arv::Brick>(node);

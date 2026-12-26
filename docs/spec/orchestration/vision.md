@@ -46,7 +46,7 @@ One `needle` picture found in one `haystack` picture, on the node's own thread.
 
 **`rivals`** are the other places that score at least 92 % of the best, and 0.35 at least, each on
 a lobe of its own: the scores fall below 85 % of the best all around it. Below 0.35 a second peak is
-as likely noise.
+as likely noise, and a vergence loop on a target that repeats holds.
 
 ## IMM motion predictor {#imm-predictor}
 

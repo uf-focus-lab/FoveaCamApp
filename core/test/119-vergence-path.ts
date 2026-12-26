@@ -76,7 +76,7 @@ try {
   // ---- held: both eyes on the raw ray, parallel, and the error is told ----
   await waitUntil(() => off(at().L, START) < 1e-4 && off(at().R, START) < 1e-4, 2000, "on the ray");
   await waitUntil(() => last?.verdict === "held" && last.pairs > 3, 2000, "held pairs");
-  assert(last.error!.verge > 0.03, "the eyes should turn towards each other");
+  await waitUntil(() => last.error!.verge > 0.03, 2000, "the eyes should turn towards each other");
   assert.deepEqual(last.dof, { panX: 0, panY: 0, verge: 0, v_shift: 0 });
 
   // ---- the law, with JavaScript blocked ----

@@ -155,7 +155,7 @@ private:
     const bool on = following_->on(now);
     if (!on)
       law_.set(following_->pose());
-    const auto verdict = law_.match(eye, {centerAt(r.rect.tl()), r.score, r.seq, r.stampNs, std::move(rivals)}, now, on);
+    const auto verdict = law_.match(eye, {centerAt(r.rect.tl()), r.score, r.seq, r.stampNs, std::move(rivals), r.score < RIVAL_SCORE}, now, on);
     if (!verdict)
       return;
     verdict_ = *verdict;

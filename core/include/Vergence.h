@@ -56,6 +56,7 @@ public:
     uint64_t seq = 0;
     int64_t stampNs = 0;
     std::vector<Vec2> rivals = {}; // other places that fit about as well
+    bool faint = false;            // too weak a match to name any
   };
   enum class Verdict { Held, Stepped, LowScore, Ambiguous, Stale, Skewed, NotFollowing };
 
@@ -89,7 +90,8 @@ public:
   /** Takes one eye's match, 0 = left. The match that completes a pair decides it, once
    *  per pair; nothing while the other eye's is still to come. The law steps only while
    *  the mirrors `follow`. On a target that repeats it goes by the place nearest to the
-   *  last one, and holds when another is less than twice as far. */
+   *  last one. It holds when another is less than twice as far, when the nearest is more
+   *  than half a repeat away, and when a match is too faint to name the others. */
   std::optional<Verdict> match(int eye, const Match &m, int64_t now, bool follow = true) {
     // A producer that was replaced counts from the start again.
     if (latest_[eye] && m.seq < latest_[eye]->seq)
@@ -150,8 +152,8 @@ private:
   struct Seen {
     Vec2 last; // the last one, from the target
     int repeating = 0;
-    double spacing = 0;
-    bool between = false; // two are about as near
+    double spacing = std::numeric_limits<double>::infinity(); // the least between two places so far
+    bool between = false; // it may be another repeat
 
     Vec2 choose(const Match &m, Vec2 target, bool trusted) {
       const auto away = [&](Vec2 p) { return std::hypot(p.x - target.x - last.x, p.y - target.y - last.y); };
@@ -159,16 +161,16 @@ private:
       places.push_back(m.center);
       std::ranges::sort(places, {}, away);
       const Vec2 nearest = places[0];
-      double next = std::numeric_limits<double>::infinity();
+      between = 2 * away(nearest) > spacing;
       if (places.size() > 1) {
         repeating = CLEAR_AFTER;
-        next = away(places[1]);
-        spacing = std::hypot(places[1].x - nearest.x, places[1].y - nearest.y);
+        between |= 2 * away(nearest) > away(places[1]);
+        for (size_t i = 1; i < places.size(); ++i)
+          spacing = std::min(spacing, std::hypot(places[i].x - nearest.x, places[i].y - nearest.y));
       } else if (repeating) {
-        --repeating;
-        next = spacing - away(nearest);
+        between |= m.faint;
+        repeating -= !between;
       }
-      between = 2 * away(nearest) > next;
       if (!between && trusted)
         last = {nearest.x - target.x, nearest.y - target.y};
       return nearest;
