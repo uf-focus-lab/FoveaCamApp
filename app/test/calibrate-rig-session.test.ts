@@ -148,7 +148,7 @@ describe("the calibrate-rig session", () => {
     const lines = gunzipSync(readFileSync(evidence!.path)).toString().trim().split("\n").map(line => JSON.parse(line));
     expect(evidence!.bytes).toBe(readFileSync(evidence!.path).length);
     expect([lines[0].kind, lines.at(-1).kind, lines.filter(l => l.kind === "picture").length]).toEqual(["run", "result", 1 + 10 + 3 + 1]);
-  }, 60_000);
+  });
 
   it("never writes a calibration beside a run, nor runs beside a write", async () => {
     const h = await open();
@@ -171,7 +171,7 @@ describe("the calibrate-rig session", () => {
     await write;
     await vi.waitFor(() => expect(h.tele.blocked).toBeNull());
     await expect(h.call("revert")).rejects.toThrow("no earlier calibration");
-  }, 60_000);
+  });
 
   it("names the part of the rig that is missing", async () => {
     const bare = await open({ found: false });

@@ -3,7 +3,7 @@
 // parameters and reads what it shows; faults surface as telemetry, and the lease is
 // released on idle.
 
-import { afterEach, beforeEach, expect, it, vi, type Mock } from "vitest";
+import { onTestFinished, afterEach, beforeEach, expect, it, vi, type Mock } from "vitest";
 import type { Motion } from "core/Motion";
 import { MotionNode, setMotionNodeForTest } from "@orchestrator/motion-node";
 import { setActiveController } from "@orchestrator/controller";
@@ -338,14 +338,21 @@ it("the timeout runs from the last step that brought the target nearer", async (
   set("tuning", { ...disparity.state.tuning, timeout: 300 });
   await settle();
   const error = (panX: number) => ({ panX, panY: 0, verge: 0, v_shift: 0 });
+  const start = performance.now();
+  let passed = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => start + passed);
+  onTestFinished(() => clock.mockRestore());
   show({ error: error(0.02), repeating: true });
+  expect(telemetry.vergence_repeating).toBe(true);
   for (let i = 1; i <= 12; i++) {
-    await new Promise((done) => setTimeout(done, 50));
+    passed += 250;
     show({ error: error(0.02 * 0.8 ** i) });
     expect(telemetry.status).not.toBe("frozen");
   }
   expect(params().hold ?? false).toBe(false);
-  await vi.waitFor(() => { show({ error: error(0.02) }); expect(telemetry.status).toBe("frozen"); }, 2000);
+  passed += 350;
+  show({ error: error(0.02) });
+  expect(telemetry.status).toBe("frozen");
   expect(params().hold).toBe(true);
 });
 

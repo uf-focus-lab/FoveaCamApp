@@ -70,14 +70,14 @@ describe("a run with a platform", () => {
     for (const q of recovered(result.reading, x)) if (q.verdict === "pinned") expect(Math.abs(q.error), q.name).toBeLessThan(6 * q.sigma);
     expect(runs.at(-1)!.preview).not.toBeNull();
     expect(runs.at(-1)!.coverage!.poses).toBe(30);
-  }, 60_000);
+  });
 
   it("draws a covered display again and loses nothing", async () => {
     const { sequence, sim } = harness({ before: ({ camera, index }, sim) => { if (camera === "L" && index === 40) sim.changeViewer({ overlay: true }); } });
     const result = await sequence.start({ placements: 1, side: 2 });
     expect(result).toMatchObject({ poses: 5, visits: expect.any(Number), skipped: { display_covered: 1 }, ended: null });
     expect(sim.viewer.overlay).toBe(false);
-  }, 30_000);
+  });
 
   it("ends the placement when the display stays covered, and keeps its poses", async () => {
     const { sequence } = harness({ before: ({ camera, index }, sim) => { if (camera === "L" && index === 60) { sim.coverStuck = true; sim.changeViewer({ overlay: true }); } } });
@@ -85,7 +85,7 @@ describe("a run with a platform", () => {
     expect(result.poses).toBeGreaterThan(0);
     expect(result.poses).toBeLessThan(5);
     expect(result).toMatchObject({ skipped: { display_covered: 2 }, ended: null });
-  }, 30_000);
+  });
 
   it("takes a placement that gave no pose again, and says so", async () => {
     const { sequence, sim, runs } = harness({ before: ({ index }, sim) => { if (index === 0) { sim.coverStuck = true; sim.changeViewer({ overlay: true }); } } });
@@ -94,7 +94,7 @@ describe("a run with a platform", () => {
     expect(result).toMatchObject({ placements: 1, poses: 5, ended: null });
     expect(runs.find(r => r.phase === "waiting")).toMatchObject({ repeat: true, placement: { index: 1 }, lastFault: { code: "display_covered" } });
     expect(runs.at(-1)!.repeat).toBe(false);
-  }, 30_000);
+  });
 
   it("does not use frames of another revision", async () => {
     const { sequence } = harness({ before: ({ camera, index }, sim) => { if (camera === "C" && index === 30) sim.redraw(); } });
@@ -102,7 +102,7 @@ describe("a run with a platform", () => {
     expect(result).toMatchObject({ poses: 5, ended: null });
     expect(Object.keys(result.skipped).every(code => ["wrong_revision", "target_changed"].includes(code))).toBe(true);
     expect(Object.values(result.skipped).reduce((a, b) => a + b)).toBe(1);
-  }, 30_000);
+  });
 
   it("names a step the platform lost", async () => {
     const { sequence } = harness({ before: (_, sim) => { if (sim.moves.length === 9) sim.lost = LOST_STEP; } });
@@ -110,7 +110,7 @@ describe("a run with a platform", () => {
     expect(result.ended).toBeNull();
     expect(result.faults).toContain("platform_slip");
     expect(result.slipped.length).toBeGreaterThan(0);
-  }, 60_000);
+  });
 
   it("sends nothing while the output is off and goes on once it is back", async () => {
     let sent = 0;
@@ -124,7 +124,7 @@ describe("a run with a platform", () => {
     expect(runs.some(r => r.halted)).toBe(true);
     expect(sim.moves.length).toBeGreaterThan(sent);
     expect(result).toMatchObject({ poses: 5, skipped: {}, ended: null });
-  }, 30_000);
+  });
 
   it("solves what it has when stopped, and gives the cameras back", async () => {
     const { sequence, sim } = harness({ before: ({ camera, index }) => { if (camera === "L" && index === 70) void sequence.stop(); } });
@@ -133,7 +133,7 @@ describe("a run with a platform", () => {
     expect(result.poses).toBeGreaterThan(1);
     expect(sequence.solution).not.toBeNull();
     expect([sim.closed, sim.moves.at(-1), sequence.active]).toEqual([1, "stop", false]);
-  }, 30_000);
+  });
 
   it("solves with where the motor steps put the platform, and refuses one that cannot move", async () => {
     const { sequence, sim, lines } = harness();
@@ -145,14 +145,14 @@ describe("a run with a platform", () => {
     const platform = sim.fake.connectors.peers().find(p => p.peer === "platform")!;
     platform.list.find(c => c.name === "moveTo")!.unavailable = "Not homed";
     await expect(async () => sequence.start({ placements: 1 })).rejects.toMatchObject({ code: "unavailable", message: "platform: Not homed" });
-  }, 30_000);
+  });
 
   it("ends with the platform's own fault", async () => {
     const { sequence } = harness({ before: (_, sim) => { if (sim.moves.length === 7) sim.platformFault = new ConnectorError("stall", "A motor stalled."); } });
     const result = await sequence.start({ side: 3 });
     expect(result.ended).toEqual({ code: "stall", message: "A motor stalled." });
     expect(result.poses).toBeGreaterThan(1);
-  }, 30_000);
+  });
 });
 
 describe("a run that cannot start", () => {
@@ -176,5 +176,5 @@ describe("a run without a platform", () => {
       expect(Math.abs(found[name]!.error), name).toBeLessThan(5 * found[name]!.sigma);
     }
     expect(found["wide.f"]!.verdict).toBe("unobservable");
-  }, 60_000);
+  });
 });

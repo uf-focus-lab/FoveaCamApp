@@ -45,7 +45,9 @@ freshly built addon.
 
    The runner never builds core and never runs the rig tests in its `all`
    sweep. It runs `<this node> <file>.ts` per test with a 3-minute timeout,
-   keeps going past a failure, and lists every failure at the end.
+   keeps going past a failure, and lists every failure at the end. A real-time test that fails while
+   the host withholds the processor exits with 75 and is flown again, 6 times at most; it never
+   passes for that.
 
 ## The split: hardware-free vs rig-gated
 

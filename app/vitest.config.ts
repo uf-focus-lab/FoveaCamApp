@@ -33,7 +33,10 @@ export default defineConfig({
   test: {
     include: ["test/**/*.test.ts"],
     environment: "node",
-    setupFiles: ["test/helpers/memory-graph.ts"],
+    // They end a test that hangs. No verdict is a matter of how fast the machine is.
+    testTimeout: 60_000,
+    hookTimeout: 60_000,
+    setupFiles: ["test/helpers/patient.ts", "test/helpers/memory-graph.ts"],
     // Compiled for the window, not the server: these tests mount components and watch them re-render.
     testTransformMode: { web: ["mirror-dynamics-workbench", "drag-rate", "ui-number-field"].map(name => resolve(PROJECT_ROOT, `test/${name}.test.ts`)) },
   },

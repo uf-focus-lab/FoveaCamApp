@@ -19,6 +19,7 @@ import { steadyNowNs } from "core";
 import { Device } from "core/Controller";
 import { type ExposureRecord, type MotionFault, open } from "core/Motion";
 import { MotionController, type SegmentsEntry } from "./support/motion-controller.ts";
+import { HOST_BUSY, watchHost } from "./support/host-stall.ts";
 import { sleep, waitUntil } from "./support/sim.ts";
 
 if (process.platform === "win32") {
@@ -27,6 +28,8 @@ if (process.platform === "win32") {
 }
 
 const LATE = 6;
+/** A replacement goes out 3 ms ahead: a host 2 ms late already changes what the fake sees. */
+const host = watchHost(2), from = host.nowMs();
 const fake = await MotionController.start();
 const device = new Device(fake.path);
 await device.verifyVersion();
@@ -409,7 +412,13 @@ try {
   }
   const counted = faults.filter((f) => f.source === "planner" && f.kind !== "plan" && f.kind !== "disarm");
   assert.equal(counted.length, 0, `planner faults: ${JSON.stringify(counted, (_, v) => (typeof v === "bigint" ? Number(v) : v))}`);
+} catch (error) {
+  const withheld = host.worst(from);
+  if (!withheld) throw error;
+  console.error(`The host withheld the processor for ${withheld.toFixed(0)} ms: ${error}`);
+  process.exitCode = HOST_BUSY;
 } finally {
+  await host.close();
   motion.close();
   device.close();
   await fake.stop();

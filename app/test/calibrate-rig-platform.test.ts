@@ -35,7 +35,7 @@ describe("the platform's angles are a prior", () => {
       expect(commands[i]![2]! * DEG).toBeCloseTo((reached!.pose.roll - platform.zero.roll) * 360, 9);
     });
     expect(expectRecovered(result, h.x).length).toBeGreaterThan(25);
-  }, 60_000);
+  });
 
   it("trusts them to a part of its own full step, never closer than to that of a 6:1 motor", () => {
     const step = (microsteps: number | null, perRev: number) => ({ counts: 0, perRev, microsteps });
@@ -52,13 +52,13 @@ describe("the platform's angles are a prior", () => {
     const h = harness();
     h.sim.rollFlipped = true;
     expect((await h.sequence.start({ side: 3 })).faults).toContain("platform_slip");
-  }, 60_000);
+  });
 
   it("gives the solver the step it reports", async () => {
     const steps: (number | undefined)[] = [], solver = vi.fn((terms: { fullStep?: number }) => { steps.push(terms.fullStep); return { add: async () => null, solve: async () => { throw new ConnectorError("stopped", ""); }, close() {} }; });
     await harness({ accessory: { ...ACCESSORY, perRev: 9_600 }, solver: solver as never }).sequence.start({ placements: 1, side: 2 }).catch(() => {});
     expect(steps).toEqual([expect.closeTo(2 * FULL_STEP, 12)]);
-  }, 30_000);
+  });
 
   it.each([
     ["does not know its microsteps", { accessory: { ...ACCESSORY, microsteps: null } }, ["snap_unsupported"]],
@@ -71,7 +71,7 @@ describe("the platform's angles are a prior", () => {
     expect(posesOf(h).some(p => p.reached)).toBe(false);
     expect(commandsOf(h).every(c => c.length === 2)).toBe(true);
     expectRecovered(result, h.x);
-  }, 60_000);
+  });
 });
 
 describe("one datum", () => {
@@ -91,7 +91,7 @@ describe("one datum", () => {
     const pinned = expectRecovered(result, h.x);
     for (const name of ["wide.f", "L.x", "L.z", "R.x", "R.z", "L.f", "R.f", "baseline"]) expect(pinned, name).toContain(name);
     expect(h.runs.some(r => r.preview && r.platformNotes.includes("datum_changed"))).toBe(true);
-  }, 60_000);
+  });
 
   it("leaves out a pose when it cannot tell", async () => {
     const h = harness(), { invoke } = h.sim.fake.connectors;
@@ -101,7 +101,7 @@ describe("one datum", () => {
       return await invoke(name, ...rest) as never;
     };
     expect(await h.sequence.start({ placements: 1, side: 2 })).toMatchObject({ poses: 4, skipped: { timeout: 1 }, ended: null });
-  }, 30_000);
+  });
 });
 
 describe("who it is", () => {
@@ -112,7 +112,7 @@ describe("who it is", () => {
     expect(result.ended).toEqual({ code: "platform_changed", message: "platform was 1209:beef/PTZ and is now 1209:beef/Other." });
     expect(result.poses).toBeGreaterThan(1);
     expect(h.lines[0]).toMatchObject({ kind: "run", accessory: { id: ACCESSORY.id, datum: { count: 1, at: 1_000 } }, fullStep: expect.closeTo(FULL_STEP, 12) });
-  }, 30_000);
+  });
 
   it("learns it later when the first question goes unanswered", async () => {
     const h = harness(), { invoke } = h.sim.fake.connectors;
@@ -123,13 +123,13 @@ describe("who it is", () => {
     };
     expect(await h.sequence.start({ placements: 1, side: 2 })).toMatchObject({ poses: 5, ended: null });
     expect(h.runs.at(-1)).toMatchObject({ platformId: ACCESSORY.id, platformNotes: ["snap_unsupported"] });
-  }, 30_000);
+  });
 
   it("runs with one that has no name", async () => {
     const h = harness({ accessory: { ...ACCESSORY, id: null } });
     expect(await h.sequence.start({ placements: 1, side: 2 })).toMatchObject({ poses: 5, ended: null });
     expect(h.runs.at(-1)).toMatchObject({ platformId: null, platformNotes: ["unidentified"] });
-  }, 30_000);
+  });
 });
 
 describe("standstill", () => {
@@ -145,7 +145,7 @@ describe("standstill", () => {
     expect(await h.sequence.start({ placements: 1, side: 2 })).toMatchObject({ poses: 5, skipped: {}, ended: null });
     expect(superseded).toBe(2);
     expect(h.runs.some(r => r.phase === "waiting")).toBe(false);
-  }, 30_000);
+  });
 
   it.each([["on the way to a pose", 5], ["on the way home before a placement", 0], ["on the way home after it", 8]])("yields to another driver %s until the operator continues", async (_, taken) => {
     const h = harness();
@@ -164,7 +164,7 @@ describe("standstill", () => {
     h.sequence.nextPlacement();
     expect(await run).toMatchObject({ poses: 5, skipped: {}, ended: null });
     expect(h.runs.find((r, i) => h.runs[i - 1]?.next === "release_platform" && r.next === null)).toMatchObject({ phase: taken ? "capturing" : "showing", pose, lastFault: null });
-  }, 30_000);
+  });
 
   it("ends a stopped run only once the platform stands still", async () => {
     const h = harness();

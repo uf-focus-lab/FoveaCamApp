@@ -89,7 +89,7 @@ describe("a dialled peer", () => {
     await canvas(false, first.port);
     await vi.waitFor(() => expect(dials()).toEqual([connected]), 6000);
     expect(log(it).length).toBeLessThanOrEqual(tries + 1);
-  }, 12_000);
+  });
 
   it("gives its name to a newer peer and does not fight for it, and takes it back once free", async () => {
     const one = await canvas(), two = await canvas(), { hub: it, set, dials } = hub([at(one.port)]);

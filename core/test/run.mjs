@@ -57,14 +57,19 @@ const timeoutOf = (f) => {
   return seconds ? Number(seconds) * 1000 : PER_TEST_TIMEOUT_MS;
 };
 
+/** The exit code of a real-time test that failed while the host withheld the processor (support/host-stall.ts). */
+const HOST_BUSY = 75, FLIGHTS = 6;
+
 function run(file) {
   process.stdout.write(`\n\x1b[1m▶ ${file}\x1b[0m\n`);
-  const r = spawnSync(process.execPath, [join(DIR, file)], {
-    stdio: "inherit",
-    timeout: timeoutOf(file),
-  });
+  let r;
+  for (let flight = 0; flight < FLIGHTS && (!r || r.status === HOST_BUSY); flight++)
+    r = spawnSync(process.execPath, [join(DIR, file)], {
+      stdio: "inherit",
+      timeout: timeoutOf(file),
+    });
   const ok = r.status === 0 && !r.error;
-  const why = r.error ? r.error.code || r.error.message : `exit ${r.status}`;
+  const why = r.error ? r.error.code || r.error.message : r.status === HOST_BUSY ? `the host was too busy ${FLIGHTS} times` : `exit ${r.status}`;
   process.stdout.write(
     ok ? `\x1b[32m✓ ${file}\x1b[0m\n` : `\x1b[31m✗ ${file} (${why})\x1b[0m\n`,
   );

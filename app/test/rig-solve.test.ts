@@ -65,7 +65,7 @@ describe("solveRigSync", () => {
       close(r.checks.apart[n]!.distance, distance, n, 1e-6); close(r.checks.apart[n]!.sigmas, sigmas, n, 1e-5);
       expect(r.checks.apart[n]!.half).toBe(half);
     }
-  }, 30_000);
+  });
 
   it("says where the poses it did not see looked", () => {
     const r = solveRigSync(captureOf(named("two placements"))), { camera } = toRecords(r.x), { sights } = r.holdout;

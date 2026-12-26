@@ -20,10 +20,14 @@ for (let last = performance.now(); ; ) {
   last = now;
 }`;
 
-export function watchHost() {
+/** The exit code of a run that failed while the host withheld the processor: the runner flies it again. */
+export const HOST_BUSY = 75;
+
+/** `lateMs`: the shortest late wake that counts. */
+export function watchHost(lateMs = LATE_MS) {
   const late: { atMs: number; ms: number }[] = [];
   const nowMs = () => Number(steadyNowNs()) / 1e6;
-  const worker = new Worker(PROBE, { eval: true, workerData: LATE_MS });
+  const worker = new Worker(PROBE, { eval: true, workerData: lateMs });
   worker.on("message", (ms: number) => late.push({ atMs: nowMs(), ms }));
   worker.unref();
   return {

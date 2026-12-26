@@ -54,7 +54,7 @@ it.each([0, 300])("fails, instead of hanging, when ffmpeg exits while frames are
   const overview = await run(ffmpeg, output, delayMs);
   expect(overview.jobs[0]).toMatchObject({ state: "failed", error: expect.stringMatching(/code 3.*broken/s) });
   await expect(stat(output)).rejects.toThrow();
-}, 5_000);
+});
 
 it("keeps the output of a successful export", async () => {
   const output = join(dir, "out.mp4");
@@ -62,7 +62,7 @@ it("keeps the output of a successful export", async () => {
   const overview = await run(ffmpeg, output);
   expect(overview.jobs[0]?.state).toBe("done");
   await expect(stat(output)).resolves.toBeTruthy();
-}, 10_000);
+});
 
 it("leaves an existing file alone when the job fails before ffmpeg starts", async () => {
   const output = join(dir, "out.mp4");
