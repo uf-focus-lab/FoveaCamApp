@@ -86,7 +86,9 @@ try {
   const sent = commands.filter((c) => c.ageMs !== undefined).length;
   await sleep(200);
   assert.equal(commands.filter((c) => c.ageMs !== undefined).length, sent, "nothing older than 5 ms is acted on");
-  await waitUntil(() => !!Graph.report().find((r) => r.id === "out")!.error?.startsWith("stale"), 1000, "named stale");
+  const named = [];
+  for (let i = 0; i < 40; i++) await sleep(5), named.push(Graph.report().find((r) => r.id === "out")!.error);
+  assert(named.filter((error) => !error?.startsWith("stale")).length < 4, `not starved between two frames: ${named.join("; ")}`);
   patch("out", out, { maxAgeMs: 200 });
   await waitUntil(() => !Graph.report().find((r) => r.id === "out")!.error, 1000, "fresh again");
 
