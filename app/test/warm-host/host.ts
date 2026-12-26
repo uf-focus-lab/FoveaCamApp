@@ -41,7 +41,7 @@ Camera.list = async () => {
     const [camera, ...others] = await openFake();
     if (!camera || others.length || camera.vendor !== "Aravis") throw new Error("The rig is within reach: refused");
     // Features the fake lacks; reading them would make every open wait out the stored-config retry.
-    cameras.push(Object.defineProperties(camera, { serial: { value: serial }, exposure_auto: { value: "Off", writable: true }, gain_auto: { value: "Off", writable: true }, exposure_mode: { value: "Timed", writable: true } }));
+    cameras.push(Object.defineProperties(camera, { serial: { value: serial }, exposure_auto: { value: "Off", writable: true }, gain_auto: { value: "Off", writable: true }, exposure_mode: { value: "Timed", writable: true }, setExposureMode: { value: () => true } }));
   }
   return cameras;
 };
@@ -107,9 +107,14 @@ const agent = async (operation: AgentOperation) => {
 
 class Port extends EventEmitter {
   peer!: Port;
+  closed = false;
   start() {}
   postMessage(data: unknown) { const copy = structuredClone(data); setImmediate(() => this.peer.emit("message", { data: copy })); }
-  close() { setImmediate(() => { this.emit("close"); this.peer.emit("close"); }); }
+  close() {
+    if (this.closed) return;
+    this.closed = this.peer.closed = true;
+    setImmediate(() => { this.emit("close"); this.peer.emit("close"); });
+  }
 }
 const portPair = () => { const a = new Port(), b = new Port(); a.peer = b; b.peer = a; return [a, b] as const; };
 
