@@ -354,8 +354,7 @@ it("the timeout runs from the last step that brought the target nearer", async (
   expect(params().hold ?? false).toBe(false);
   passed += 350;
   show({ error: error(0.02) });
-  await settle();
-  expect(telemetry.status).toBe("frozen");
+  await vi.waitFor(() => expect(telemetry.status).toBe("frozen"));
   expect(params().hold).toBe(true);
 });
 

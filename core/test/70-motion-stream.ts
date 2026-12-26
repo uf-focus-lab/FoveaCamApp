@@ -169,8 +169,9 @@ try {
     const moving = await fake.query();
     const faultsBefore = faults.length;
     const restarts = motion.probe().restarts;
-    motion.__stall(150);
-    await sleep(800);
+    // Longer than the queues are ever filled, whatever delays they were filled for.
+    motion.__stall(400);
+    await sleep(1050);
     const stalled = await fake.query();
     for (const lane of [0, 1]) {
       assert.equal(
