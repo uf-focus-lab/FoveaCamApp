@@ -5,6 +5,7 @@
 // spec: docs/spec/orchestration/stream-graph.md#description
 
 import type { Applied, Description, Node, Output, Row } from "core/Graph";
+import { span } from "./diagnostics.js";
 import type { ResourceScope } from "./resource-session.js";
 import type { PipeInput } from "./vision-worker-protocol.js";
 
@@ -95,14 +96,17 @@ const inputOf = (role: string, pipe: string, { shmName }: Applied): PipeInput =>
 export function ownGraph(scope: Pick<ResourceScope, "defer">, owner: string): OwnedGraph {
   let current: Description = {};
   let rings: Record<string, Applied> = {};
-  let open = true;
+  let open = true, started = false;
   scope.defer(() => {
     open = false;
     applyGraph(owner, {});
   });
   const apply = (description: Description) => {
     if (!open) throw new Error(`graph: ${owner} has gone`);
+    const from = performance.now();
     const applied = applyGraph(owner, description);
+    if (!started) span("graph.start", performance.now() - from, { owner });
+    started = true;
     current = description;
     rings = applied;
     return applied;

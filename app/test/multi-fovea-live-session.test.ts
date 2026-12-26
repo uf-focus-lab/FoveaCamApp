@@ -17,6 +17,7 @@ import type { RecordedRoster } from "../../docs/schema/fovea";
 
 vi.mock("@orchestrator/diagnostics", () => ({
   report: vi.fn(),
+  span: vi.fn(),
   guarded: (_scope: string, fn: () => void) => fn(),
 }));
 vi.mock("@orchestrator/camera-settings", () => ({
