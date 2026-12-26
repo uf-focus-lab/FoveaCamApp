@@ -291,9 +291,9 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
       const t = await openTriple(scope, s);
       if (!t) return;
       monitor.done("lease");
-      const declared = tripleNodes({ leases: t.leases });
+      const { nodes, labels } = tripleNodes({ leases: t.leases });
       ownGraph(scope, "calibrate-drift").apply({
-        ...declared, nodes: { ...declared.nodes, ...markerNodes({ L: t.leases.L.camera, C: t.leases.C.camera, R: t.leases.R.camera }) },
+        labels, nodes: { ...nodes, ...markerNodes({ L: t.leases.L.camera, C: t.leases.C.camera, R: t.leases.R.camera }) },
       });
       media.attach(scope, t);
       triple = t;
