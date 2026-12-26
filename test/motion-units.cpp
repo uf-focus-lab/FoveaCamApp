@@ -688,6 +688,13 @@ static void vergence() {
     EXPECT(v.dof().verge == pose.verge && v.dof().pan.x == pose.pan.x);
     EXPECT(faded(others, 10) == 0);
   }
+  // A target moved by the auto-tune: no picture of the way there steps, and the places stay known.
+  v = law();
+  v.aim(px(0.12, 0.05), 1000 * MS);
+  v.moved(1000 * MS);
+  EXPECT(!pair(v, 1, px(0.11, 0.05), px(0.11, 0.05), 1079 * MS));
+  EXPECT(pair(v, 2, px(0.11, 0.05), px(0.11, 0.05), 1081 * MS) == V::Verdict::Stepped);
+
   // A released drag puts the eyes on the hand's Verge while pictures of the parallel ones are still
   // under way: they move nothing, and it settles from there (rig, 2026-12-26: 1.73 went on to 3.98 deg).
   {

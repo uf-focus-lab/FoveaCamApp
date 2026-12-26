@@ -215,7 +215,9 @@ about the ray to the target, rather than steering four angles that noise lets dr
 
   An eye without a place holds both: `ambiguous` by rule 3, else `confirming`, which reads `hunting`.
   A wrong place that stays put for 8 pictures is taken. A write that moves neither the target nor the
-  pose keeps the places; of a picture's matches the first clear one counts; the 30 ms are an estimate from the mirrors' limits.
+  pose keeps the places; of a picture's matches the first clear one counts; the 30 ms are an
+  estimate from the mirrors' limits: mirrors that take longer give the loop pictures of the way there, and it may never
+  lock. `lagMs` tells.
   How well the others score decides nothing. The result says `repeating` (`vergence_repeating`) by rule 4. An eye that starts more than half a period off
   settles on the wrong repeat if nothing else in view tells them apart; the operator's Verge is for that.
 - The telemetry `match_left` and `match_right` carry `sharp` and the `rivals`: how far each other
@@ -256,7 +258,7 @@ once, standing still, and its results carry `n`, so the session knows which of t
 write. A drag writes `point`, and on pointer-down all quantities as zero; a slider, a reset, a
 pinned override and the auto-tune write `dof`, which names only the quantities it changes: the
 others stay where the law has them. The auto-tune's carry `keep`: the eyes go by the places they
-had, so its steps are not delayed. Releasing an override goes on from the pinned
+had, in pictures from when the mirrors stand. Releasing an override goes on from the pinned
 values.
 
 ## Auto-tune {#autotune}

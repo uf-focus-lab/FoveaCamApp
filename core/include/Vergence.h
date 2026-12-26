@@ -152,8 +152,10 @@ public:
    *  stand on what was written at `now`. */
   void seed(int64_t now) {
     seen_ = {};
-    from_ = now + MOVE_NS;
+    moved(now);
   }
+  /** The mirrors move from `now` on: only pictures from when they stand count. */
+  void moved(int64_t now) { from_ = now + MOVE_NS; }
   /** Of the newest pair: how far each quantity is from where it should be. */
   std::optional<Dof> error() const { return error_; }
   /** The newest pair is one the law would step on. */
@@ -364,7 +366,7 @@ private:
       turn = std::max(turn, Seen::apart(turnedPx(e, from, all), {}));
     const double most = std::min(seen_[0].reach(1), seen_[1].reach(1)) / 2;
     dof_ = after(turn > most ? most / turn : 1);
-    from_ = now + MOVE_NS;
+    moved(now);
     for (int e = 0; e < 2; ++e)
       if (const Vec2 by = turnedPx(e, from, dof_); Seen::apart(by, {}) >= SHOWN)
         told_[e] = Told{now, read(e).place, by};
