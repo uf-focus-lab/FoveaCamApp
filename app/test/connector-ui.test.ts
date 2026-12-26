@@ -37,13 +37,13 @@ describe("titlebar plug", () => {
 describe("exposure", () => {
   const lan = { ...on, scope: "lan" as const }, marks = (patch: Partial<ConnectorState>) => plugGlyph(state({ activity: "idle", urls, ...patch }));
   it("marks a plug that lets in the LAN or code, and names each", () => {
-    expect(marks({ config: on }).exposed).toBe(false);
-    expect(marks({ config: lan })).toMatchObject({ exposed: true, mark: "none", title: expect.stringMatching(/\nLAN on/) });
-    expect(marks({ config: on, code: true })).toMatchObject({ exposed: true, title: expect.stringMatching(/\nCode on/) });
-    expect(marks({ config: lan, code: true, activity: "active", peers: [peer("strip")] })).toMatchObject({ exposed: true, mark: "count", title: expect.stringMatching(/LAN on.*\nCode on/) });
+    expect(marks({ config: on })).toMatchObject({ lan: false, code: false });
+    expect(marks({ config: lan })).toMatchObject({ lan: true, code: false, mark: "none", title: expect.stringMatching(/\nLAN on/) });
+    expect(marks({ config: on, code: true })).toMatchObject({ lan: false, code: true, title: expect.stringMatching(/\nCode on/) });
+    expect(marks({ config: lan, code: true, activity: "active", peers: [peer("strip")] })).toMatchObject({ lan: true, code: true, mark: "count", title: expect.stringMatching(/LAN on.*\nCode on/) });
   });
   it("says nothing while nothing listens", () => {
-    expect(marks({ config: { ...lan, enabled: false }, activity: "disabled", urls: [], code: true })).toMatchObject({ exposed: false, title: "Connector · off" });
+    expect(marks({ config: { ...lan, enabled: false }, activity: "disabled", urls: [], code: true })).toMatchObject({ lan: false, code: false, title: "Connector · off" });
   });
   it("reads and writes the switch as one choice", () => {
     expect([reachOf(NO_CONNECTOR.config), reachOf(on), reachOf(lan)]).toEqual(["off", "local", "lan"]);

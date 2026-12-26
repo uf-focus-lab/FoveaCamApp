@@ -29,13 +29,14 @@ watch(() => state.value.lastTrafficAt, (at) => {
 
 <template>
   <span class="connector-item ui-controls native-controls">
-    <button type="button" class="connector-button" :class="[state.activity, glyph.mark, { exposed: glyph.exposed }]"
+    <button type="button" class="connector-button" :class="[state.activity, glyph.mark, { exposed: glyph.lan || glyph.code }]"
       :title="glyph.title" :aria-label="glyph.title" @click="openWindow">
       <span ref="icon" class="icon"><PlugIcon :plug="glyph.plug" /></span>
       <span v-if="glyph.mark === 'count'" class="mark">{{ state.peers.length }}</span>
       <span v-else-if="glyph.mark === 'fault'" class="mark">!</span>
       <span v-else-if="glyph.mark === 'dot'" class="mark bare"></span>
-      <StateGlyph v-if="glyph.exposed" class="exposure" state="warning" :size="10" aria-hidden="true" />
+      <StateGlyph v-if="glyph.lan" class="exposure lan" state="warning" :size="10" aria-hidden="true" />
+      <StateGlyph v-if="glyph.code" class="exposure code" state="warning" icon="code" :size="10" aria-hidden="true" />
     </button>
   </span>
 </template>
@@ -58,5 +59,7 @@ watch(() => state.value.lastTrafficAt, (at) => {
 }
 .fault .mark { background: var(--danger); }
 .mark.bare { inset: 1px 0 auto auto; min-inline-size: 7px; block-size: 7px; padding: 0; outline: 1.5px solid var(--bg-chrome); }
-.exposure { position: absolute; inset: auto -2px 0 auto; border-radius: 3px; background: var(--bg-chrome); pointer-events: none; }
+.exposure { position: absolute; inset-block-end: 0; border-radius: 3px; background: var(--bg-chrome); pointer-events: none; }
+.exposure.lan { inset-inline-end: -2px; }
+.exposure.code { inset-inline-start: -2px; }
 </style>

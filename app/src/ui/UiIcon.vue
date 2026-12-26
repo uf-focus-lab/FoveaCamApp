@@ -13,6 +13,7 @@ const outlinePaths: Readonly<Record<string, string | undefined>> = {
   'copy': 'M7.5 7h9v10h-9ZM4 13V3h9',
   'update': 'M10 3v9.5M6 9l4 4 4-4M4 16.5h12',
   'two-peaks': 'M2.500 15.500 6.500 5l3.500 8 3.500-8 4 10.500',
+  'code': 'M7 5.5 2.500 10 7 14.500M13 5.500 17.500 10 13 14.500',
   'clear-list': 'M3 5h14M3 10h6M3 15h5M12 10.5l5 5M17 10.5l-5 5',
 };
 const lucideNames = new Set(['sun', 'moon', 'unlink', 'monitor', 'sliders']);

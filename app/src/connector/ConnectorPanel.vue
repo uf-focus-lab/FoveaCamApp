@@ -11,7 +11,7 @@ import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import { useArmed } from "./arm";
 import CopyButton from "./CopyButton.vue";
-import { bestHost, CODE_TITLE, commandGroups, connectUrls, dialStatus, exposure, formatAge, isRunning, LAN_TITLE, lastOperationOf, operationStatus, reachOf, reachPatch, seenBy, stoppable } from "./model";
+import { bestHost, CODE_ENDS, CODE_TITLE, commandGroups, connectUrls, dialStatus, exposure, formatAge, isRunning, LAN_TITLE, lastOperationOf, operationStatus, reachOf, reachPatch, seenBy, stoppable } from "./model";
 import OperationLog from "./OperationLog.vue";
 import RowScroller from "./RowScroller.vue";
 import StopButton from "./StopButton.vue";
@@ -62,6 +62,7 @@ const url = computed(() => state.value.urls[addresses.value.indexOf(address.valu
 
 const code = shallowRef<AgentStatus>();
 const codeBusy = ref(false);
+const codeTitle = `${CODE_TITLE}\n${CODE_ENDS}`;
 const stopCode = bridge.onAgentStatus(status => { code.value = status; });
 const readCodeAccess = async () => { code.value = await bridge.getAgentStatus(); };
 void readCodeAccess();
@@ -128,10 +129,10 @@ function run(command: string, moves: boolean) {
 <template>
   <div class="connector-panel">
     <header>
-      <UiSegmented class="reach" title="Where accessories and HTTP clients can connect from" :class="{ lan: exposed.lan }" :model-value="reachOf(config)" label="Listen" :options="reaches"
+      <UiSegmented class="reach" :title="'Where accessories and HTTP clients can connect from' + (code?.enabled ? '\n' + 'A change turns Code off' : '')" :class="{ lan: exposed.lan }" :model-value="reachOf(config)" label="Listen" :options="reaches"
         @update:model-value="$event && apply(reachPatch($event))">
         <template #option="{ option }">
-          <span v-if="option.value === 'lan'" class="lan-option" :title="LAN_TITLE"><StateGlyph :class="{ hidden: !exposed.lan }" state="warning" :size="12" />LAN</span>
+          <span v-if="option.value === 'lan'" class="lan-option" :title="code?.enabled && !exposed.lan ? LAN_TITLE + '\nChoosing it turns Code off' : LAN_TITLE"><StateGlyph :class="{ hidden: !exposed.lan }" state="warning" :size="12" />LAN</span>
           <template v-else>{{ option.label }}</template>
         </template>
       </UiSegmented>
@@ -147,10 +148,10 @@ function run(command: string, moves: boolean) {
         <span>{{ address.path }}</span>
         <CopyButton :text="url" title="Copy URL" :disabled="!listening" />
       </div>
-      <div class="code" :class="{ on: code?.enabled }" :title="CODE_TITLE">
-        <StateGlyph :class="{ hidden: !code?.enabled }" state="warning" :size="12" :title="CODE_TITLE" />
+      <div class="code" :class="{ on: code?.enabled }" :title="codeTitle">
+        <StateGlyph :class="{ hidden: !code?.enabled }" state="warning" icon="code" :size="12" :title="codeTitle" />
         <span>Code</span>
-        <UiToggle :model-value="code?.enabled ?? false" label="Code access" :title="CODE_TITLE" :disabled="codeBusy || !listening"
+        <UiToggle :model-value="code?.enabled ?? false" label="Code access" :title="codeTitle" :disabled="codeBusy || !listening"
           @update:model-value="setCodeAccess" />
         <CopyButton :copy="() => bridge.copyAgentConnection()" title="Copy code connection and token" :disabled="!code?.enabled" />
       </div>

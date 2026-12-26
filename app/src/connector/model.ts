@@ -19,13 +19,17 @@ export interface PlugGlyph {
   plug: "hollow" | "solid";
   /** `count`: that many peers. `dot`: Agent traffic only. `fault`: the last settings did not take. */
   mark: "none" | "count" | "dot" | "fault";
-  /** More than accessories on this Mac can reach it, or more than commands can be run. */
-  exposed: boolean;
+  /** More than this Mac can reach it. */
+  lan: boolean;
+  /** More than commands can be run. */
+  code: boolean;
   title: string;
 }
 
 export const LAN_TITLE = "Any device on the network can connect and run commands";
 export const CODE_TITLE = "JavaScript, patches and hooks · bearer token · off at every launch";
+/** Code belongs to the address it was switched on for. */
+export const CODE_ENDS = "A new address or port turns it off";
 /** What a running listener lets in beyond commands from this Mac. */
 export function exposure({ urls, config, code }: Pick<ConnectorState, "urls" | "config" | "code">): { lan: boolean; code: boolean } {
   return { lan: urls.length > 0 && config.scope === "lan", code: code && urls.length > 0 };
@@ -34,10 +38,10 @@ export function exposure({ urls, config, code }: Pick<ConnectorState, "urls" | "
 export function plugGlyph(state: ConnectorState): PlugGlyph {
   const { lan, code } = exposure(state);
   const { title, ...shape } = plugShape(state);
-  return { ...shape, exposed: lan || code, title: [title, ...lan ? [`LAN on · ${LAN_TITLE}`] : [], ...code ? [`Code on · ${CODE_TITLE}`] : []].join("\n") };
+  return { ...shape, lan, code, title: [title, ...lan ? [`LAN on · ${LAN_TITLE}`] : [], ...code ? [`Code on · ${CODE_TITLE}`] : []].join("\n") };
 }
 
-function plugShape({ activity, error, peers, urls }: ConnectorState): Omit<PlugGlyph, "exposed"> {
+function plugShape({ activity, error, peers, urls }: ConnectorState): Omit<PlugGlyph, "lan" | "code"> {
   if (error) return { plug: activity === "disabled" ? "hollow" : "solid", mark: "fault", title: `Connector · ${error}` };
   if (activity === "disabled") return { plug: "hollow", mark: "none", title: "Connector · off" };
   const best = bestHost(urls.map(url => new URL(url).hostname));

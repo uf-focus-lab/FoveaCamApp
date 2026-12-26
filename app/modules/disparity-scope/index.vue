@@ -462,14 +462,16 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
         <span class="value">{{ degrees(telemetry.vergence).toFixed(2) }}&deg;</span>
         <span>Depth</span>
         <span class="value depth">{{ depthText }} m</span>
-        <StateGlyph :class="{ hidden: !mark }" :state="mark?.state ?? 'warning'" :icon="markIcon" :title="mark?.title" />
-        <StateGlyph :class="{ hidden: !repeating }" :state="repeating?.state ?? 'idle'" icon="two-peaks" :title="repeating?.title" />
-        <span class="status" :title="[statusText, mark?.title].filter(Boolean).join('\n')">{{ statusText }}</span>
-        <!-- Drags ride the tracker override (spec §drag); this badge mirrors
-             the propagated flag, NOT the programmatic-only PID slot. -->
-        <span class="override" :class="{ hidden: !telemetry.overridden }"
-          title="Target pinned by pointer drag (tracker override; both eyes follow the cursor ray in parallel, vergence at infinity)"
-          ><UiIcon name="pin" :size="14" /></span>
+        <div class="state">
+          <StateGlyph :class="{ hidden: !mark }" :state="mark?.state ?? 'warning'" :icon="markIcon" :title="mark?.title" />
+          <span class="status" :title="[statusText, mark?.title].filter(Boolean).join('\n')">{{ statusText }}</span>
+          <StateGlyph :class="{ hidden: !repeating }" :state="repeating?.state ?? 'idle'" icon="two-peaks" :title="repeating?.title" />
+          <!-- Drags ride the tracker override (spec §drag); this badge mirrors
+               the propagated flag, NOT the programmatic-only PID slot. -->
+          <span class="override" :class="{ hidden: !telemetry.overridden }"
+            title="Target pinned by pointer drag (tracker override; both eyes follow the cursor ray in parallel, vergence at infinity)"
+            ><UiIcon name="pin" :size="14" /></span>
+        </div>
       </div>
       <!-- The Debugger sub-window toggle lives in the title bar (AppMeta.debugWindow). -->
     </div>
@@ -795,14 +797,15 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
 .report {
   user-select: none;
   font-family: var(--font-mono);
-  // One line of fixed cells, as wide as the streams above it.
+  // Numbers above, the state below them, as wide as the streams.
   font-size: clamp(var(--fs-xs), 1vw, 1.4em);
   font-weight: 500;
   box-sizing: border-box;
   width: 30vw;
   padding: 1em 0;
   display: grid;
-  grid-template-columns: auto 6.5ch auto 8ch 14px minmax(0, 1fr) 14px;
+  grid-template-columns: auto 6.5ch auto minmax(0, 1fr);
+  row-gap: 0.3em;
   column-gap: 0.8ch;
   align-items: center;
   white-space: nowrap;
@@ -811,7 +814,15 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
     font-weight: 600;
     font-variant-numeric: tabular-nums;
   }
+  .state {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: 0.8ch;
+  }
   .status {
+    flex: 1;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     font-weight: 600;

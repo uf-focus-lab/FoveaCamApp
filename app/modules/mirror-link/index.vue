@@ -987,7 +987,7 @@ const statusR = computed(() => ringStatus("R"));
             </span>
             <span v-if="flightShown" class="flight" :class="{ split: flightRows[0]?.length === 5 }">
               <template v-for="(row, eye) in flightRows" :key="eye">
-                <span v-for="(value, i) in row.slice(0, -1)" :key="i" :class="{ window: i === row.length - 2 }">{{ value }}</span>
+                <span v-for="(value, i) in row.slice(0, -1)" :key="i" :class="{ pattern: i === row.length - 4, window: i === row.length - 2 }">{{ value }}</span>
                 <span class="valid" :class="{ short: shortRows[eye] }" :title="shortRows[eye] ?? undefined">{{ row[row.length - 1] }}<StateGlyph
                   :class="{ hidden: !shortRows[eye] }" state="warning" :size="12" :title="shortRows[eye] ?? undefined" /></span>
               </template>
@@ -1416,7 +1416,7 @@ const statusR = computed(() => ringStatus("R"));
     .flight { --cells: 3; &.split { --cells: 4; } .window { display: none; } }
   }
   @container scan-status (max-width: 209px) {
-    .flight { --cells: 2; &.split { --cells: 3; } .valid { display: none; } }
+    .flight { --cells: 2; &.split { --cells: 3; } .pattern { display: none; } }
   }
   // A failed camera's mark takes 3.5em of the same width.
   @container scan-status (max-width: 345px) {
@@ -1424,7 +1424,7 @@ const statusR = computed(() => ringStatus("R"));
   }
   @container scan-status (max-width: 255px) {
     .failed { margin-inline-end: 0; }
-    .failed + .flight { --cells: 3; .valid { display: none; } }
+    .failed + .flight { --cells: 3; .pattern { display: none; } }
   }
   .status-text {
     min-width: 0;

@@ -758,7 +758,8 @@ cells of one row, or a row per eye led by its letter when any of them differs. T
 is `start…end` ms within the frame period (T or 2T), or a count of several; the period,
 every window, the share and the `Timed` fallback are in the `title`. A share under 50 %, the target at 1°, is
 amber with a warning glyph, and its `title` names the window. A narrow window
-drops the window cell, then the share, whole. `preparing` from Start until the scan runs, `idle` /
+drops the exposure window, then the pattern, which the path beside it shows, whole; the share
+stays at every width. `preparing` from Start until the scan runs, `idle` /
 `idle — <status>` (`scan_blocked`, rendered by `app/lib/motion-status.ts`: the eye and
 planner fault, e.g. `idle — L Accel`, or the failed precondition: `no controller`,
 `uncalibrated`, `no cameras`, `L camera rate`, `L readout`, `L exposure`; `idle — stopped`

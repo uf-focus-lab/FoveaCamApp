@@ -111,7 +111,7 @@ export function installConnectorFixture(bridge: FoveaBridge, name: string | null
   }
   if (scenario === "burst") setInterval(() => simulate("strip-1", "mirror-link.capture", 250), 400);
 
-  const update = new URLSearchParams(location.search).get("update");
+  const query = new URLSearchParams(location.search), update = query.get("update");
   Object.assign(bridge, {
     getHardwareAlarm: async () => null,
     getAvailableUpdate: async () => update ? { version: update, url: "" } : null,
@@ -143,6 +143,7 @@ export function installConnectorFixture(bridge: FoveaBridge, name: string | null
     copyAgentConnection: async () => {}, // Simulate success without the system clipboard.
     onAgentStatus: subscribe(listeners.agent),
   } satisfies Partial<FoveaBridge>);
+  if (query.has("code")) setCode(true);
 }
 
 export async function mountConnectorPreview(query: URLSearchParams) {
