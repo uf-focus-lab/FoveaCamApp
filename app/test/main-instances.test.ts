@@ -68,6 +68,21 @@ it("routes every message to the part of MAIN that owns it", async () => {
   expect(await drained).toEqual({ ok: false, reason: "recording" });
 });
 
+it("says when a drained app's mirrors were not confirmed off, and ends the instance either way", async () => {
+  const said = vi.spyOn(console, "error").mockImplementation(() => {});
+  for (const disarmed of [true, false]) {
+    said.mockClear();
+    const h = open();
+    const drained = h.instances.drainSessions();
+    const { id } = h.proc.sent.find(({ type }) => type === "window:drain")!;
+    h.post({ type: "window:drain-result", id: id!, ok: true, disarmed });
+    expect(await drained).toEqual({ ok: true });
+    expect(h.proc.sent.at(-1)).toEqual({ type: "shutdown" });
+    expect(said.mock.calls.flat().filter((line) => /not|without its mirrors/.test(String(line)))).toHaveLength(disarmed ? 0 : 1);
+  }
+  said.mockRestore();
+});
+
 it("records a teardown's steps, its ack and its exit", () => {
   const h = open();
   h.instances.registry.teardown(h.inst.id);

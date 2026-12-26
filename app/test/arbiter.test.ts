@@ -67,6 +67,23 @@ describe("ActuationArbiter", () => {
     expect(c.disable).toHaveBeenCalledTimes(2);
   });
 
+  it("is disarmed once the last lease's DISABLE is acknowledged, and not without", async () => {
+    const arbiter = new ActuationArbiter({ replyTimeoutMs: 10 });
+    expect(await arbiter.disarmed()).toBe(true);
+    const c = makeFakeDevice();
+    arbiter.bind(c);
+    const lease = arbiter.acquire("visit");
+    await lease.energize();
+    expect(await arbiter.disarmed()).toBe(false);
+    void lease.release();
+    expect(await arbiter.disarmed()).toBe(true);
+    const next = arbiter.acquire("visit");
+    await next.energize();
+    c.disable.mockImplementation(() => new Promise<void>(() => {}));
+    void next.release().catch(() => {});
+    expect(await arbiter.disarmed()).toBe(false);
+  });
+
   it("bounds an unanswered ENABLE so a quiesce is not stuck behind it", async () => {
     const arbiter = new ActuationArbiter({ replyTimeoutMs: 10 });
     const c = makeFakeDevice();

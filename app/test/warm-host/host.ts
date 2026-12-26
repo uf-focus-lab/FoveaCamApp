@@ -8,11 +8,12 @@ import { EventEmitter } from "node:events";
 import { readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { Aravis, Graph, Pipe, Testing } from "core";
 import { getCameraKey } from "@lib/camera-config";
 import { makeMat } from "@lib/mat";
 import type { AgentOperation } from "@lib/agent/types";
-import type { InstanceToMain, MainToInstance } from "@lib/orchestrator/instance-messages";
+import type { DrainResult, InstanceToMain, MainToInstance } from "@lib/orchestrator/instance-messages";
 import type { PipeAdvert } from "@lib/orchestrator/pipe-contract";
 import { Channel, topic, type SessionSeed, type StatePatch } from "@lib/orchestrator/protocol";
 import { createStoreAuthority } from "@lib/store-authority";
@@ -61,18 +62,22 @@ function withRigFeatures(camera: Cam, serial: string): Cam {
     setTrigger: own(() => {}),
   });
 }
-/** Every fake handle a sweep hands out is the same device: `serial` tells them apart. */
-Camera.list = async () => {
-  const cameras: Cam[] = [];
-  for (const serial of Object.values(SERIAL)) {
-    const [camera, ...others] = await openFake();
-    if (!camera || others.length || camera.vendor !== "Aravis") throw new Error("The rig is within reach: refused");
-    cameras.push(withRigFeatures(camera, serial));
-  }
-  return cameras;
+const opens: Record<string, number> = {};
+/** Every fake handle is the same device: `serial` tells them apart. */
+Camera.devices = async () => Object.values(SERIAL).map((serial) => `Fake-${serial}`);
+Camera.open = async (id) => {
+  const serial = id.slice("Fake-".length), [camera, ...others] = await openFake();
+  if (!camera || others.length || camera.vendor !== "Aravis") throw new Error("The rig is within reach: refused");
+  opens[serial] = (opens[serial] ?? 0) + 1;
+  return withRigFeatures(camera, serial);
 };
+Camera.list = async () => { throw new Error("An app opens the cameras it needs, not all of them"); };
 const sim = NO_CONTROLLER ? null : new Sim(["--loop-us", "250"]);
 const pty = (await sim?.pty()) ?? null;
+/** The driver enable pin as the firmware drives it: whether the mirrors are powered. */
+let powered = false;
+const ENABLE_PIN = 6;
+if (sim) createInterface({ input: sim.proc.stdout }).on("line", (line) => { if (line.startsWith(`pin ${ENABLE_PIN} `)) powered = line.endsWith("1"); });
 const { SerialPort } = createRequire(import.meta.url)("serialport") as typeof import("serialport");
 SerialPort.list = async () => (pty ? [{ path: pty, vendorId: "16c0", productId: "0483" }] : []) as never;
 
@@ -86,6 +91,8 @@ const key = (serial: string) => getCameraKey({ vendor: "Aravis", model: "Fake", 
   probe!.release();
 }
 const put = (path: string[], value: unknown) => authority.patch(path, [{ replace: value }]);
+/** As the Welcome window's probe leaves them. */
+await put(["camera-identities"], Object.fromEntries(Object.values(SERIAL).map((serial) => [`Fake-${serial}`, { vendor: "Aravis", model: "Fake", serial }])));
 const quad = (side: number, x = 256, y = 256) => [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => ({ x: x + (a! * side) / 2, y: y + (b! * side) / 2 }));
 const poses = [-60, -30, 0, 30, 60].flatMap((x) => [-60, -30, 0, 30, 60].map((y) => ({ x, y })));
 for (const [role, serial] of Object.entries(SERIAL)) {
@@ -267,6 +274,7 @@ out({ at: "boot", keep: !!KEEP, idling: atBoot, ...resources(true) });
 for (let visit = 0; visit < VISITS; visit++) {
   const app = APPS[visit % APPS.length]!, lap = Math.floor(visit / APPS.length);
   const opened = performance.now(), since = () => performance.now() - opened;
+  for (const serial in opens) delete opens[serial];
   const w = openWindow(app);
   const connected = await tolerate(w.command("connect", undefined, "controller")), enabled = await tolerate(w.command("enable", undefined, "controller"));
   OPEN[app]?.(w);
@@ -287,15 +295,16 @@ for (let visit = 0; visit < VISITS; visit++) {
 
   const from = performance.now();
   // A switch today: MAIN drains the old app, then its window goes.
-  const drain = await ask<{ ok: boolean; reason?: string }>((id) => ({ type: "window:drain", id }));
+  const drain = await ask<DrainResult>((id) => ({ type: "window:drain", id }));
   const drained = performance.now() - from;
+  const left = powered;
   w.close();
-  await sleep(120);
+  // The controller session publishes twice a second.
+  await sleep(BRIEF ? 120 : 620);
   const after = await agent({ kind: "snapshot", session: "controller" });
   const row = resources(!BRIEF && (lap === 0 || visit % 26 === 25 || visit === VISITS - 1));
-  out({ at: "visit", visit, app, picture, spun, running, kinds, seen, drained, drain: drain.ok ? "ok" : drain.reason, connected, enabled, used,
-    armed: after.telemetry.enabled, owners: after.telemetry.motion?.lanes.map((l: any) => `${l.state}/${l.owner}`), listed: w.telemetry.list?.map(({ serial }: { serial: string }) => serial), blocked: w.telemetry.scan_blocked ?? w.telemetry.blocked, errors: [...new Set(w.errors)], status: w.status.error, ...row });
-  if (after.telemetry.enabled) await agent({ kind: "command", session: "controller", command: "disable", argument: undefined });
+  out({ at: "visit", visit, app, picture, spun, running, kinds, seen, drained, opens: { ...opens }, drain: drain.ok ? "ok" : drain.reason, disarmed: drain.ok && drain.disarmed, powered: left, poweredAfter: powered, connected, enabled, used,
+    owners: after.telemetry.motion?.lanes.map((l: any) => `${l.state}/${l.owner}`), listed: w.telemetry.list?.map(({ serial }: { serial: string }) => serial), blocked: w.telemetry.scan_blocked ?? w.telemetry.blocked, errors: [...new Set(w.errors)], status: w.status.error, ...row });
   if (BRIEF) continue;
   if (lap === 0 || visit % 26 === 25) out({ at: "idling", visit, app, ...await idling(500) });
   await sleep(Math.max(0, 520 - since())); // the controller takes one enable per 0.5 s

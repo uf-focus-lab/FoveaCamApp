@@ -164,7 +164,10 @@ process, so the Welcome launcher never wedges.
   (a busy session) keeps the current app; on `timeout` the instance is torn down and
   the switch continues. The child idles each camera-owning session with
   `releaseResources()` (Agent and passive observers stay subscribed), awaits every
-  `drained()`, then `releaseAll()`.
+  `drained()`, then `releaseAll()`. **A drain ends with a verdict**: `disarmed` is true when
+  the controller acknowledged a DISABLE since the last ENABLE, or nothing could be energized.
+  Without it MAIN logs the instance; its teardown disables once more, and without that
+  acknowledgment never acks, so the janitor sweeps.
 - **Down reports** reach the instance's owned and attached windows and every unbound
   (projection/debug) window whose channel was brokered to it.
 - **Reopen** — CrashReport's "Reopen app" calls `foveaBridge.restartApp()`. Main

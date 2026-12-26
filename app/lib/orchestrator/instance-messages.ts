@@ -62,6 +62,9 @@ export type MainToInstance =
   | AppConnectorMessage
   | StoreServerMessage;
 
+/** How a switch drain ended. `disarmed`: the controller confirmed the mirrors off. */
+export type DrainResult = { ok: true; disarmed: boolean } | { ok: false; reason?: string };
+
 export type InstanceToMain =
   /** The clean-exit ack: mirrors disarmed and cameras closed. */
   | { type: "quiesced" }
@@ -72,7 +75,7 @@ export type InstanceToMain =
   | { type: "controller:port"; path: string | null }
   /** Opens the viewer on the finished recording. */
   | { type: "recording:finished"; path: string }
-  | { type: "window:drain-result"; id: number; ok: boolean; reason?: string }
+  | ({ type: "window:drain-result"; id: number } & DrainResult)
   | AgentResultMessage
   | AppConnectorMessage
   | StoreClientMessage;

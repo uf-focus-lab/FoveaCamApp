@@ -37,7 +37,7 @@ import { controllerSession, quiesceController } from "./sessions/controller.js";
 import { motionNode } from "./motion-node.js";
 import { createTeardown } from "./teardown.js";
 import { postToMain } from "./main-link.js";
-import type { MainToInstance } from "../lib/orchestrator/instance-messages.js";
+import type { DrainResult, MainToInstance } from "../lib/orchestrator/instance-messages.js";
 import { followScanLaps } from "./scan-laps.js";
 import liveViewSession from "@modules/single-capture/session";
 import manageCamerasSession from "@modules/manage-cameras/session";
@@ -199,7 +199,8 @@ if (Number.isFinite(forkTs)) span("boot.sessionsRegistered", Date.now() - forkTs
 // otherwise release every session's resources, await their async idles, and let
 // `releaseAll()` backstop any handle outside session control (same order as
 // `system.releaseCameras`).
-async function drainForWindowSwitch(): Promise<{ ok: boolean; reason?: string }> {
+// `disarmed` is the controller's word: every lease is gone and it acknowledged the disable.
+async function drainForWindowSwitch(): Promise<DrainResult> {
   const sessions = hub.hardwareSessions();
   for (const s of sessions) {
     const reason = s.busyReason();
@@ -208,7 +209,7 @@ async function drainForWindowSwitch(): Promise<{ ok: boolean; reason?: string }>
   for (const s of sessions) s.releaseResources();
   await Promise.all(sessions.map((s) => s.drained()));
   await releaseAll();
-  return { ok: true };
+  return { ok: true, disarmed: await motionNode().confirmedOff() };
 }
 
 // --- hardware quiescence (safety invariant) --------------------------------
@@ -272,7 +273,7 @@ process.parentPort.on("message", (e) => {
       return signalHardwareClear();
     case "window:drain":
       return void drainForWindowSwitch()
-        .catch((err) => ({ ok: false, reason: String(err) }))
+        .catch((err): DrainResult => ({ ok: false, reason: String(err) }))
         .then((result) => postToMain({ type: "window:drain-result", id: message.id, ...result }));
     // The authoritative teardown signal for per-window state
     // (`win/<windowId>/...` composition).

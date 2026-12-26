@@ -28,7 +28,7 @@ import type { OrchestratorDownReport } from "./orchestrator-exit";
 import { OrchestratorInstances, type InstanceProc, type InstanceView } from "./orchestrator-instances";
 import type { StoreMain } from "./store-main";
 
-type DrainOutcome = { status: "ok" } | { status: "refused"; reason?: string } | { status: "timeout" };
+type DrainOutcome = { status: "ok"; disarmed: boolean } | { status: "refused"; reason?: string } | { status: "timeout" };
 
 /** A window as main made it, by the id of its page. */
 export type KnownWindow = { windowId: string; caller: WindowCaller };
@@ -150,7 +150,7 @@ export function createInstances(deps: InstanceDeps) {
           return deps.openViewer(message.path);
         case "window:drain-result": {
           const map = instanceDrains.get(id);
-          map?.get(message.id)?.(message.ok ? { status: "ok" } : { status: "refused", reason: message.reason });
+          map?.get(message.id)?.(message.ok ? { status: "ok", disarmed: message.disarmed } : { status: "refused", reason: message.reason });
           map?.delete(message.id);
           return;
         }
@@ -177,7 +177,7 @@ export function createInstances(deps: InstanceDeps) {
       // A dead instance has nothing left to drain.
       const map = instanceDrains.get(id);
       if (map) {
-        for (const resolve of map.values()) resolve({ status: "ok" });
+        for (const resolve of map.values()) resolve({ status: "ok", disarmed: false });
         instanceDrains.delete(id);
       }
     });
@@ -289,12 +289,14 @@ export function createInstances(deps: InstanceDeps) {
 
   /** The switch drain: only a refusal keeps the current app. A timed-out drain
    *  may have disposed its sessions, so it is torn down like a success. The new
-   *  instance waits for this one to be dead and swept. */
+   *  instance waits for this one to be dead, and swept by the janitor unless its
+   *  teardown acknowledges the mirrors off. */
   async function drainSessions(): Promise<{ ok: boolean; reason?: string }> {
     const cur = registry.currentHardware();
     if (!cur) return { ok: true };
     const result = await drainInstance(cur);
     if (result.status === "refused") return { ok: false, reason: result.reason };
+    if (result.status === "ok" && !result.disarmed) console.error(`[main] ${cur.id} drained without its mirrors confirmed off`);
     registry.teardown(cur.id);
     return { ok: true };
   }

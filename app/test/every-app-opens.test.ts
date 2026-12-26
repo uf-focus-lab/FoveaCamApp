@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
 
-interface Visit { at: string; app: string; picture: number | null; spun: number | string; errors: string[]; running: number; kinds: string[]; used: string[]; graph: string[]; drain: string; listed?: string[]; status: string | null }
+interface Visit { at: string; app: string; picture: number | null; spun: number | string; errors: string[]; running: number; kinds: string[]; used: string[]; graph: string[]; opens: Record<string, number>; drain: string; disarmed: boolean; powered: boolean; poweredAfter: boolean; listed?: string[]; status: string | null }
 
 const FIRMWARE = process.env.FOVEA_FW_SIM ?? join(__dirname, "../../test/build/fovea-fw-sim");
 /** What synthetic cameras cannot do, said by the app; none of it is the graph's. */
@@ -26,10 +26,13 @@ function checkEveryApp(visits: Visit[]): Record<string, Visit> {
   expect(visits).toHaveLength(12);
   for (const visit of visits) {
     const { app, picture, spun, running, graph, drain } = visit;
-    expect({ app, errors: unexpected(visit), graph, drain }).toEqual({ app, errors: [], graph: [], drain: "ok" });
+    expect({ app, errors: unexpected(visit), graph, drain, disarmed: visit.disarmed, powered: visit.powered || visit.poweredAfter })
+      .toEqual({ app, errors: [], graph: [], drain: "ok", disarmed: true, powered: false });
     expect(picture, `${app} shows a picture`).toEqual(expect.any(Number));
     expect(spun, `${app} is ready`).toEqual(expect.any(Number));
     expect(running, app).toBeGreaterThan(0);
+    expect(Object.values(visit.opens), `${app} opens each camera once`).toEqual(Object.keys(visit.opens).map(() => 1));
+    expect(Object.keys(visit.opens), `${app} opens a camera`).not.toEqual([]);
   }
   return Object.fromEntries(visits.map((visit) => [visit.app, visit]));
 }
