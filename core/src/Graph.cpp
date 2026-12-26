@@ -719,9 +719,6 @@ FN(kindsJs) {
 
 } // namespace
 
-Value fromJs(const Napi::Value &value, const std::string &what) { return valueIn(value, what); }
-Napi::Value toJs(Napi::Env env, const Value &value) { return valueOut(env, value); }
-
 void exportTo(Napi::Env env, Napi::Object &exports) {
   auto graph = JsObject::New(env);
   graph.Set("apply", Function::New<apply>(env, "apply"));

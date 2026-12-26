@@ -6,10 +6,7 @@
 
 #include "Vergence.h"
 
-#include <napi-helper.h>
-
 #include "ControlNode.h"
-#include "GraphModule.h"
 #include "MatchResult.h"
 #include "SteerResult.h"
 #include "TrackPredictor.h"
@@ -294,34 +291,3 @@ const Kind::Add vergence{{
 }};
 
 } // namespace
-
-Napi::Value Graph::vergenceLaw(const Napi::CallbackInfo &info) {
-  return Napi::Function::New(info.Env(), [law = std::make_shared<Vergence>()](const Napi::CallbackInfo &call) -> Napi::Value {
-    const auto env = call.Env();
-    try {
-      const auto in = fromJs(call[0], "vergenceLaw");
-      const auto ns = [](double ms) { return int64_t(ms * 1e6); };
-      const int64_t now = ns(*in.number("now"));
-      if (const auto &p = in["params"]; p.present())
-        law->setParams(paramsIn(p));
-      if (const auto &dof = in["dof"]; dof.present())
-        law->set(dofIn(dof, law->dof()));
-      if (const auto target = pointIn(in["target"])) {
-        if (target->x != law->target().x || target->y != law->target().y)
-          law->moved(now);
-        law->aim(*target, now);
-      }
-      Value::Object out;
-      if (const auto &pair = in["pair"]; pair.present())
-        for (int eye = 0; eye < 2; ++eye)
-          if (const auto verdict = law->match(eye, {*pointIn(pair.need(EYES[eye])), *pair.number("score"),
-                                                    uint64_t(*pair.number("seq")), ns(*pair.number("at"))}, now))
-            out["verdict"] = nameOf(*verdict);
-      out["dof"] = valueOfDof(law->dof());
-      if (const auto error = law->error())
-        out["error"] = valueOfDof(*error);
-      return toJs(env, out);
-    }
-    JS_EXCEPT(env.Undefined())
-  }, "vergenceLaw");
-}

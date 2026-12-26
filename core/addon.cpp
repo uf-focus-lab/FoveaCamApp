@@ -89,7 +89,6 @@ static Object init(Env env, Object exports) {
     Aravis.Set("onClockMetrics", Function::New<Arv::onClockMetrics>(env, "onClockMetrics"));
     auto testing = exports.Get("Testing").As<Object>();
     testing.Set("enableFakeCamera", Function::New<Arv::enableFakeCamera>(env, "enableFakeCamera"));
-    testing.Set("vergenceLaw", Function::New<Graph::vergenceLaw>(env, "vergenceLaw"));
     testing.Set("undistortStall", Function::New<Arv::undistortStall>(env, "undistortStall"));
     testing.Set("traceUndistort", Function::New<Arv::traceUndistort>(env, "traceUndistort"));
     testing.Set("undistortTrace", Function::New<Arv::undistortTrace>(env, "undistortTrace"));
