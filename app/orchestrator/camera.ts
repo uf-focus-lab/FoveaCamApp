@@ -68,6 +68,7 @@ let opening = new AbortController();
  *  asking a new camera what it is, or the last app letting go. `cancelOpens` ends the tries. */
 export async function openWithin(id: string, ms = OPEN_RETRY_MS): Promise<Camera> {
   const { signal } = opening;
+  if (signal.aborted) throw new Error("The app is closing");
   for (const until = Date.now() + ms; ; )
     try {
       return await openDevice(id);
@@ -77,9 +78,13 @@ export async function openWithin(id: string, ms = OPEN_RETRY_MS): Promise<Camera
     }
 }
 
+/** No camera is tried from here on, until `allowOpens`. */
 export function cancelOpens(): void {
   opening.abort();
-  opening = new AbortController();
+}
+
+export function allowOpens(): void {
+  if (opening.signal.aborted) opening = new AbortController();
 }
 
 /** Devices on the bus that did not open to say what they are, with the reason. */
@@ -109,7 +114,7 @@ async function listConnected(): Promise<Map<string, CameraInfo>> {
         camera.release();
       }
     } catch (error) {
-      unknown.set(id, notOpened(serial, error));
+      if (!opening.signal.aborted) unknown.set(id, notOpened(serial, error));
       return null;
     }
   }));

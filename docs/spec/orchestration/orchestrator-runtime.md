@@ -105,8 +105,9 @@ and left out; the others open.** `openRefusal(serial)` says which feature it ref
 `acquire` and `matchTriple` throw it, Manage Cameras lists the others beside it. One that does not
 open is tried for 3 s, whether to use it or to ask a new one what it is, then named the same way with
 the reason ("in use by another program" where the bus says busy or no access; one never asked, by the
-serial the bus lists). So Welcome's probe asking a new camera is never named. A drain and the process's
-end give up the tries. A device listed without a serial or a GUID is left out. A feature the
+serial the bus lists). So Welcome's probe asking a new camera is never named. A drain gives up the tries and
+refuses new ones until it is done, as does the process's end. The opens of an app are started together, but natively
+one camera is constructed at a time, and releasing another waits for it. A device listed without a serial or a GUID is left out. A feature the
 camera lacks needs nothing; one that cannot be read or written is tried again for 3 s, then
 refused. **Every open sets what it needs**; a close does not leave the camera free-running. `releaseAll()`
 closes the open cameras, waits for the discovery queue, then closes whatever that pass

@@ -27,7 +27,7 @@ import {
   signalHardwareClear,
   onHardwareWaitChange,
 } from "./hardware-gate.js";
-import { cancelOpens } from "./camera.js";
+import { allowOpens, cancelOpens } from "./camera.js";
 import { closeRegistry, releaseAll, stopOpening } from "./registry.js";
 import { pipeSession, asBroker } from "./pipe-session.js";
 import { setGraph } from "./graph.js";
@@ -209,8 +209,12 @@ async function drainForWindowSwitch(): Promise<DrainResult> {
   }
   for (const s of sessions) s.releaseResources();
   cancelOpens();
-  await Promise.all(sessions.map((s) => s.drained()));
-  await releaseAll();
+  try {
+    await Promise.all(sessions.map((s) => s.drained()));
+    await releaseAll();
+  } finally {
+    allowOpens();
+  }
   return { ok: true, disarmed: await motionNode().confirmedOff() };
 }
 

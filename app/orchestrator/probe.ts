@@ -13,7 +13,7 @@
 
 import { rigAllowed } from "./hardware-gate.js";
 import { getCameraKey } from "@lib/camera-config";
-import { cancelOpens, listCameraInfo } from "./camera.js";
+import { allowOpens, cancelOpens, listCameraInfo } from "./camera.js";
 import { read } from "./store-hub.js";
 import { shouldPostCameras, type ProbeCamera } from "@lib/orchestrator/probe.js";
 
@@ -68,6 +68,7 @@ process.parentPort.on("message", (e) => {
     cancelOpens();
   } else if (data?.type === "probe:resume") {
     paused = false;
+    allowOpens();
     void tick(); // enumerate immediately so Welcome updates without a 2s wait
   }
 });
