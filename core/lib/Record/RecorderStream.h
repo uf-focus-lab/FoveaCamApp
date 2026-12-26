@@ -320,6 +320,7 @@ private:
   std::unique_ptr<ExposureJoin> join_; // null without exposures and once finished
   std::map<std::string, std::string> calibrations_;
   std::vector<std::string> exposureNotes_;
+  std::atomic<uint64_t> unrecorded_{0};
   int64_t flushedNs_ = 0;
 
   Meter::ThreadMeter meter_; // single writer = the writer thread

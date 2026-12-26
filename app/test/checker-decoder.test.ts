@@ -65,10 +65,44 @@ describe("MirrorLink checker decoder", () => {
     }
   });
 
+  it.each([[10, 46], [8, 46], [15, 46], [46, 10]])("reads a lattice of %i px rows and %i px columns", (rowPitch, columnPitch) => {
+    const { image, trajectory, centers } = frame({ rowPitch, columnPitch, angle: 0, warp: false });
+    const read = createCheckerReader().read(image, { contextId: "L/a", trajectory: { ...trajectory, columns: 64, rows: 64 } }, stamp());
+    expect(read.ok).toBe(true);
+    expect(read.cells.length).toBeGreaterThanOrEqual(centers.length * .9);
+    expect(read.pitch?.row).toBeCloseTo(rowPitch, 0);
+    expect(read.pitch?.column).toBeCloseTo(columnPitch, 0);
+  });
+
   it("rejects a densely filled scan-aligned rectangular grid", () => {
     const { image, trajectory } = frame({ fullGrid: true, warp: false });
     const read = createCheckerReader().read(image, { contextId: "L/a", trajectory }, stamp());
     expect(read).toMatchObject({ ok: false, reason: "no scan-aligned lattice", cells: [] });
+  });
+
+  it.each([1, 2, 3, 4, 5, 6, 7, 8])("reads no lattice in random dots or in a lattice of jittered spots, seed %i", seed => {
+    let state = seed * 7919;
+    const random = () => (state = (state * 48271) % 2147483647) / 2147483647;
+    const read = (centers: { x: number; y: number }[]) => {
+      const width = 540, height = 440, data = new Uint8Array(width * height).fill(11);
+      for (const { x, y } of centers)
+        for (let py = Math.max(0, Math.floor(y - 6)); py < Math.min(height, y + 6); py++)
+          for (let px = Math.max(0, Math.floor(x - 6)); px < Math.min(width, x + 6); px++) {
+            const i = py * width + px;
+            data[i] = Math.max(data[i]!, Math.round(11 + 195 * Math.exp(-(((px - x) / 1.6) ** 2 + ((py - y) / 1.5) ** 2) / 2)));
+          }
+      return createCheckerReader().read({ data, width, height, channels: 1 }, { contextId: "L/a", trajectory: { scanAxis: { x: 0, y: 1 } } }, stamp());
+    };
+    for (const count of [60, 250, 700])
+      expect(read(Array.from({ length: count }, () => ({ x: random() * 540, y: random() * 440 })))).toMatchObject({ ok: false, cells: [] });
+    // Each spot anywhere within its own cell: the density of a lattice, no row or column.
+    for (const [rowPitch, columnPitch] of [[17, 24], [10, 46], [46, 10]] as const) {
+      const centers = [];
+      for (let r = 0; r * rowPitch < 440; r++)
+        for (let c = r % 2; c * columnPitch < 540; c += 2)
+          centers.push({ x: (c + 2 * (random() - .5)) * columnPitch, y: (r + 2 * (random() - .5)) * rowPitch });
+      expect(read(centers)).toMatchObject({ ok: false, cells: [] });
+    }
   });
 
   it("stamps the result with the frame's context and origin", () => {

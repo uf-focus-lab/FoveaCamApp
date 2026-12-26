@@ -1036,7 +1036,8 @@ describe("streamed scans", () => {
     await h.call("startScan");
     await settle(30);
     const phase = ctl.workers.find(w => w.init.meterName === "snake-phase/L")!;
-    expect(phase.init.params).toMatchObject({ kind: "snake-phase", rows: 16, batches: 4, stacked: true });
+    expect(phase.init.params).toMatchObject({ kind: "snake-phase", rows: 16, stacked: true, samples: [2] });
+    expect(phase.init.params.gapsUs).toHaveLength(4);
     const before = h.lastScan("L")!;
     phase.result!({ kind: "result", frames: [], values: { cost: -1 } });
     expect(h.lastScan("L")).toBe(before);

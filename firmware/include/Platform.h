@@ -47,6 +47,8 @@ struct Frame {
 
 // The next byte the host sent, or -1.
 int readSerial();
+// Queues `size` bytes for the host. The caller made sure of the room.
+void writeSerial(const uint8_t *data, size_t size);
 
 // Starts the watchdog: unless feed() runs within `timeout_ms`, `warning`
 // runs at the highest interrupt priority WATCHDOG_WARNING_MS before the

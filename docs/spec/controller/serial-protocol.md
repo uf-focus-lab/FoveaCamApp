@@ -720,6 +720,10 @@ by LogDropped faults; FAULT pushes coalesce repeats. A frame over 254 bytes or
 malformed is discarded without a reply. Only a valid acknowledged request renews the
 lease.
 
+The USB driver's flush timer sends the transmit buffer from an interrupt. The
+controller holds that interrupt off while it writes a frame: a flush in the middle
+of one would send old bytes of the buffer and lose the frame.
+
 The controller writes a frame whole or not at all, so a dropped reply never
 leaves a frame without its delimiter. It answers requests in the order it
 received them, except ENABLE, which answers when the power sequence ends.
@@ -746,7 +750,9 @@ are safe to send again; ENABLE, BIAS and STORE writes are throttled or change
 revisions and are re-read before they are repeated. The sequence number of a
 failed request stays out of use for 30 s, so a late reply is dropped instead
 of answering a newer request. Replies no request awaits are counted (`staleReplies` in the
-link stats) and dropped; corrupted frames and lost replies are counted as
+link stats) and dropped. A STATE push no newer (`now`) than the last one, or a FAULT
+push no newer (`at`) than the last of its kind and lane, repeats old bytes: it is
+counted (`stalePushes`) and dropped. Corrupted frames and lost replies are counted as
 `rxCorrupted` and `lostReplies`.
 
 A controller that answers late is a broken link. Once a request is unanswered
@@ -758,3 +764,8 @@ late or not at all"; every pending and later request then fails `closed`.
 One lost or corrupted reply never closes a link that answers. The host logs a
 corrupted reply with its bytes, the size of the read it ended in and the time
 since the read before, at most eight a second.
+
+## Open
+
+- DIAG calls `Serial.flush()` with the USB interrupt on, the one place left where
+  the flush timer can meet it. It should hold the interrupt off as frame writes do.

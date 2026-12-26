@@ -81,6 +81,7 @@ bool Platform::writeRetained(const uint32_t (&in)[RETAINED_WORDS]) {
 }
 
 int Platform::readSerial() { return Serial.read(); }
+void Platform::writeSerial(const uint8_t *data, size_t size) { Serial.write(data, size); }
 
 void Platform::watchdogStart(uint32_t timeout_ms,
                              void (*warn)(const Platform::Frame &)) {

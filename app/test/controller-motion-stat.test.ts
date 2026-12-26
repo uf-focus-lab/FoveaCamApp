@@ -14,7 +14,7 @@ const lane = { state: "streaming", depthUs: 40_000, minDepthUs: 30_000, playingS
 const probe = {
   lanes: [lane, { ...lane, state: "idle", minDepthUs: null, program: { kind: "idle", laps: "streamed" } }],
   clock: { residualUs: 12, driftPpm: 3, samples: 40 },
-  replans: 5, lateRetries: 2, underruns: 1, faults: 4,
+  replans: 5, lateRetries: 2, underruns: 1, unrecorded: 3, faults: 4,
   planning: { maxUs: 800, leadUs: 3000 },
   controller: { maxLoopGapUs: 90, tickJitterUs: 4, maxLateWriteUs: 7, envelopePeak: [850, 120] },
 } as unknown as MotionProbe;
@@ -27,6 +27,7 @@ describe("motionStat", () => {
     const stat = motionStat(probe, { L: "a", R: null }, "cal", { lastPlannerFault: "Slew", tick: ticks.take() });
     expect(stat.lanes.map(l => l.laps)).toEqual(["repeated", null]);
     expect(stat.lateRetries).toBe(2);
+    expect(stat.unrecorded).toBe(3);
     expect(stat.plannerFaults).toBe(4);
     expect(stat.lastPlannerFault).toBe("Slew");
     expect(stat.controller).toEqual({

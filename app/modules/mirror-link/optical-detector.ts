@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import type { KernelFactory } from '@orchestrator/vision-kernel';
 
-export const GAP_TOLERANCE_US = 1000;
+const GAP_TOLERANCE_US = 1000;
 
 /** Opposite strokes displace detail in opposite directions. Estimate that
  * component from a vertical second difference at one row pitch, normalized
@@ -41,42 +41,45 @@ export function rowMismatch(data: Uint8Array, width: number, height: number, cha
     return Math.log(comb / detail) / 2;
 }
 
-/** Detect the extra flyback interval on the camera clock. Use the same
- * interior batches on each pass, with one batch left for command delivery. */
+const alike = (a: number, b: number) => Math.abs(a - b) < GAP_TOLERANCE_US;
+
+/** Whether the gaps tell every place in the pattern apart: no rotation repeats it. */
+export const placeable = (gapsUs: readonly number[]) =>
+    gapsUs.slice(1).every((_, r) => !gapsUs.every((g, k) => alike(g, gapsUs[(k + r + 1) % gapsUs.length]!)));
+
+/** Finds a frame's place in the exposure pattern on the camera clock: the gap
+ * before exposure `k` of the pattern is `gapsUs[k]`. Every gap rules out the
+ * places it does not fit; the place is known once one is left. Scores the
+ * exposures `samples` of each pass and reports their mean at the last. */
 export const createPhaseKernel: KernelFactory = params => {
-    const rows = Number(params.rows), batches = Number(params.batches);
-    const interval = Number(params.intervalUs), wrap = Number(params.wrapUs);
-    const stacked = Boolean(params.stacked), sampleIndex = Number(params.sampleIndex);
-    let prev = 0, previousSeq = -1, index = -1;
-    const scores: number[] = [];
+    const rows = Number(params.rows);
+    const gaps = params.gapsUs as number[], samples = params.samples as number[];
+    const all = gaps.map((_, k) => k);
+    const after = (places: number[], dt: number) =>
+        places.map(k => (k + 1) % gaps.length).filter(k => alike(dt, gaps[k]!));
+    let prev = 0, previousSeq = -1, places = all;
+    let scores: (number | null)[] = [];
     return {
         process(frames) {
             const f = frames.L ?? frames.R;
             if (!f?.deviceTimestamp) return null;
-            // A skipped exposure can make two interior gaps look just like
-            // flyback. Reacquire on a pair of consecutive camera samples.
+            // Only the gap between consecutive camera samples counts: two
+            // around a skipped one can add up to a flyback.
             const consecutive = prev > 0 && f.seq === previousSeq + 1;
             const dt = (f.deviceTimestamp - prev) / 1000;
             previousSeq = f.seq;
             prev = f.deviceTimestamp;
-            if (!consecutive || dt <= 0) {
-                index = -1;
-                return null;
-            }
-            if (Math.abs(dt - wrap) < GAP_TOLERANCE_US) {
-                index = 0;
-                scores.length = 0;
-            } else if (index < 0 || Math.abs(dt - interval) >= GAP_TOLERANCE_US) {
-                index = -1;
-                return null;
-            } else index++;
-            if (!index || index > batches - 2 || (stacked && index !== sampleIndex)) return null;
+            const next = consecutive ? after(places, dt) : [];
+            if (!next.length) scores = [];
+            places = next.length ? next : consecutive ? after(all, dt) : [];
+            if (!places.length) places = all;
+            const at = places.length === 1 ? samples.indexOf(places[0]!) : -1;
+            if (at < 0) return null;
+            if (at === 0) scores = [];
             const { mat } = f;
-            const score = rowMismatch(mat, mat.shape[1]!, mat.shape[0]!, mat.channels, rows);
-            if (stacked) return { values: { cost: score, deviceTimestamp: prev }, frames: [] };
-            if (score !== null) scores.push(score);
-            if (index !== batches - 2) return null;
-            const cost = scores.length === index ? scores.reduce((a,b) => a+b,0) / index : null;
+            scores.push(rowMismatch(mat, mat.shape[1]!, mat.shape[0]!, mat.channels, rows));
+            if (at !== samples.length - 1 || scores.length !== samples.length) return null;
+            const cost = scores.includes(null) ? null : scores.reduce<number>((a, b) => a + b!, 0) / scores.length;
             return { values: { cost, deviceTimestamp: prev }, frames: [] };
         },
         setParams() {}, dispose() {},

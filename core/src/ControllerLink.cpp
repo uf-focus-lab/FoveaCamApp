@@ -599,11 +599,31 @@ static bool decodePush(const Protocol::RawPacket &packet, T &out) {
   return false;
 }
 
+bool Link::newer(const Packet::State &push) {
+  if (statePushedUs_ && push.now <= *statePushedUs_) {
+    stalePushes_++;
+    return false;
+  }
+  statePushedUs_ = push.now;
+  return true;
+}
+
+// Pushes of different kinds leave the controller out of time order.
+bool Link::newer(const Packet::Fault &push) {
+  const auto [last, first] = faultPushedUs_.try_emplace({push.kind, push.lane}, push.at);
+  if (!first && push.at <= last->second) {
+    stalePushes_++;
+    return false;
+  }
+  last->second = push.at;
+  return true;
+}
+
 void Link::handlePush(Property property, const Protocol::RawPacket &packet) {
   switch (property) {
   case Property::STATE: {
     Packet::State state;
-    if (decodePush(packet, state)) {
+    if (decodePush(packet, state) && newer(state)) {
       observe(property, packet);
       stateListeners_->emit(state);
     }
@@ -617,7 +637,7 @@ void Link::handlePush(Property property, const Protocol::RawPacket &packet) {
   }
   case Property::FAULT: {
     Packet::Fault fault;
-    if (decodePush(packet, fault))
+    if (decodePush(packet, fault) && newer(fault))
       faultListeners_->emit(fault);
     return;
   }
@@ -762,6 +782,11 @@ void Link::sweep(int64_t now, bool idle) {
            static_cast<unsigned long long>(stale - staleReported_));
       staleReported_ = stale;
     }
+    if (const uint64_t stale = stalePushes_; stale != stalePushesReported_) {
+      WARN("Discarded %llu repeated STATE or FAULT pushes",
+           static_cast<unsigned long long>(stale - stalePushesReported_));
+      stalePushesReported_ = stale;
+    }
   }
   for (auto &[entry, response] : expired)
     entry.done(std::move(response));
@@ -827,6 +852,7 @@ Stats Link::stats() {
   out.txQueuedBytes = tailBytes_;
   out.keepAlives = keepAlives_;
   out.staleReplies = staleReplies_;
+  out.stalePushes = stalePushes_;
   out.rxCorrupted = rxCorrupted_;
   out.lostReplies = lostReplies_;
   out.motionDeadlineNs = motionDeadlineNs_;

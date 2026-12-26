@@ -15,6 +15,7 @@
 #include "Firmware.h"
 #include "Global.h"
 #include "Motion.h"
+#include "Platform.h"
 #include "Safety.h"
 #include "Store.h"
 #include "Throttle.h"
@@ -44,7 +45,7 @@ bool Protocol::push(Protocol::RawPacket &packet) {
                   int32_t(dropped));
     return false;
   }
-  Serial.write(COBS::tx.data(), COBS::tx.size());
+  Platform::writeSerial(COBS::tx.data(), COBS::tx.size());
   return true;
 }
 

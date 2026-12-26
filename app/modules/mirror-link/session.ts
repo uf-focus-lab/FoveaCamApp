@@ -1237,7 +1237,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           continue;
         }
         if (phaseWorkers[side]) continue;
-        const params = phaseSamplingPlan(eye.plan.profile);
+        const params = phaseSamplingPlan(eye.applied);
         const loop = new OpticalLock(eye.plan.profile.zigzag_row_duration_us);
         const publish = (status: string, cost: number | null = null) => {
           phaseFeedback[side] = { status, cost, offsetUs: lockOffsetNs[side] / 1000, driftUs: loop.driftNs / 1000 };

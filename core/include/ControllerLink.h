@@ -13,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -79,6 +80,7 @@ struct Stats {
   uint64_t txQueuedBytes = 0;
   uint64_t keepAlives = 0;
   uint64_t staleReplies = 0;
+  uint64_t stalePushes = 0;
   uint64_t rxCorrupted = 0;
   uint64_t lostReplies = 0;
   int64_t motionDeadlineNs = 0;
@@ -163,6 +165,10 @@ private:
  * sequence number out of use for RETIRED_TTL_NS, so its late reply is
  * discarded instead of answering a newer request. Replies nothing awaits are
  * counted in `Stats::staleReplies` and dropped.
+ *
+ * A STATE push no newer than the last one, or a FAULT push no newer than the
+ * last of its kind and lane, repeats old bytes: it is counted in
+ * `Stats::stalePushes` and reaches no listener.
  *
  * Lost replies: the controller answers in request order, ENABLE excepted
  * (it answers once the power sequence ends). A reply therefore proves every
@@ -300,6 +306,8 @@ private:
   void handlePush(Protocol::Property property,
                   const Protocol::RawPacket &packet);
   void observe(Protocol::Property property, const Protocol::RawPacket &packet);
+  bool newer(const Packet::State &push);
+  bool newer(const Packet::Fault &push);
   void tick(bool idle);
   void readState();
   void watchLateness(int64_t now, bool idle);
@@ -338,10 +346,14 @@ private:
 
   std::atomic<uint64_t> txBytes_{0}, txPackets_{0}, rxBytes_{0},
       rxPackets_{0}, txSoftFail_{0}, keepAlives_{0},
-      staleReplies_{0}, rxCorrupted_{0}, lostReplies_{0};
+      staleReplies_{0}, stalePushes_{0}, rxCorrupted_{0}, lostReplies_{0};
   std::atomic<int64_t> motionDeadlineNs_{MOTION_FLOOR_NS};
   std::atomic<int64_t> rttP95Ns_{0};
-  uint64_t staleReported_ = 0;
+  uint64_t staleReported_ = 0, stalePushesReported_ = 0;
+  // Controller time of the last STATE push and of the last FAULT push of each
+  // kind and lane; the receive thread's alone.
+  std::optional<uint64_t> statePushedUs_;
+  std::map<std::pair<uint8_t, uint8_t>, uint64_t> faultPushedUs_;
   std::atomic<uint32_t> outqHighWater_{0};
   std::atomic<bool> outqSupported_{true};
 

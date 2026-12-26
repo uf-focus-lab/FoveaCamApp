@@ -88,17 +88,25 @@ void interrupts();
 // dtr() follows Sim::serialDtr, baud() Sim::serialBaud. flush() returns at
 // once. No begin(): the Teensy's waits up to 2 s for a host to hold the
 // port, so the firmware never calls it.
+namespace Platform {
+int readSerial();
+void writeSerial(const uint8_t *data, size_t size);
+} // namespace Platform
+
 class HostSerial {
 public:
   int available();
-  int read();
   int availableForWrite();
-  size_t write(const uint8_t *data, size_t len);
   void flush() {}
   bool dtr();
   uint32_t baud();
 
 private:
+  // Only Platform masks the USB interrupt that the core's reader and writer race.
+  friend int Platform::readSerial();
+  friend void Platform::writeSerial(const uint8_t *, size_t);
+  int read();
+  size_t write(const uint8_t *data, size_t len);
   static constexpr size_t TX_CAPACITY = 4096;
   void pump();
   uint8_t rxBuf[4096];
