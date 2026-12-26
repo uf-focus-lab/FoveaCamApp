@@ -17,6 +17,7 @@ import { createConnectorPopup } from "./connector-popup";
 import { attachDecoderInspector, registerDecoderInspectorIpc } from "./decoder-inspector";
 import { handleFrom, on, onFrom, pushTo, registerCaller } from "./ipc";
 import { KILL_GRACE_MS, QUIESCE_MS, type OrchestratorInstances } from "./orchestrator-instances";
+import type { KnownWindow } from "./instances";
 import type { StoreMain } from "./store-main";
 import { getIcon } from "./util";
 import { confine, isEntryURL, isolationOf } from "./window-isolation";
@@ -32,7 +33,7 @@ export interface WindowDeps {
   drainSessions(): Promise<{ ok: boolean; reason?: string }>;
   attachViewer(win: BrowserWindow, file: string): void;
   devRestart(): void;
-  windowIdBySender: Map<number, string>;
+  windowBySender: Map<number, KnownWindow>;
   webContentsByWindowId: Map<string, WebContents>;
 }
 
@@ -43,7 +44,7 @@ async function waitUntil(pred: () => boolean, timeoutMs: number): Promise<void> 
 }
 
 export function createWindows(deps: WindowDeps) {
-  const { isDev, devUrl, storeMain, windowIdBySender, webContentsByWindowId } = deps;
+  const { isDev, devUrl, storeMain, windowBySender, webContentsByWindowId } = deps;
   const registry = () => deps.registry();
   const pendingLocalPreferenceResets = new WeakSet<WebContents>();
   // Bound once at spawn: a capture preview shares its app's run.
@@ -145,7 +146,7 @@ export function createWindows(deps: WindowDeps) {
     if (desc.windowId) {
       const windowId = desc.windowId;
       const senderId = win.webContents.id;
-      windowIdBySender.set(senderId, windowId);
+      windowBySender.set(senderId, { windowId, caller: { class: desc.class, app: desc.appId ?? desc.owner?.appId } });
       webContentsByWindowId.set(windowId, win.webContents);
       if (desc.class === "app" && desc.appId) {
         saveRuns.set(windowId, createSaveRun(desc.appId, resolveDefaultSavePath));
@@ -159,7 +160,7 @@ export function createWindows(deps: WindowDeps) {
       win.on("closed", () => {
         stopSaveUpdates?.();
         saveRuns.delete(windowId);
-        windowIdBySender.delete(senderId);
+        windowBySender.delete(senderId);
         webContentsByWindowId.delete(windowId);
         if (desc.class === "connector") return;
         // The `win/<id>` teardown goes to the bound instance, else the current one;
@@ -192,7 +193,7 @@ export function createWindows(deps: WindowDeps) {
   const openConnector = () => void popup.open(BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null);
 
   function saveRunFor(sender: WebContents) {
-    const windowId = windowIdBySender.get(sender.id);
+    const windowId = windowBySender.get(sender.id)?.windowId;
     const run = windowId && saveRuns.get(windowId);
     if (!run) throw new Error("No active save run for this window");
     return run;
@@ -274,7 +275,7 @@ export function createWindows(deps: WindowDeps) {
   // CrashReport's reopen: a window bound to a dead instance is replaced in place;
   // the new instance waits for the janitor through the hardware-clear gate.
   handleFrom("window:restart-app", async ({ sender: wc }) => {
-    const senderId = windowIdBySender.get(wc.id);
+    const senderId = windowBySender.get(wc.id)?.windowId;
     const sender = manager.windows().find((w) => w.windowId === senderId);
     const owner = sender?.class === "app" ? sender : sender?.owner;
     if (!owner?.windowId || owner !== manager.appWindow())

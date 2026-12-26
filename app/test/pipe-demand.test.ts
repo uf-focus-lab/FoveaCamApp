@@ -37,7 +37,7 @@ async function connected(broker: object) {
     start() {}, close() {},
     on(event: string, listener: (m: { data: unknown }) => void) { if (event === "message") port.onMessage = listener; },
     postMessage(data: unknown) { queueMicrotask(() => renderer.onmessage?.({ data })); },
-  } as unknown as Parameters<typeof hub.attach>[0]);
+  } as unknown as Parameters<typeof hub.attach>[0], { caller: { class: "projection" } });
   const settle = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
   return { client, sync, settle, open: () => window.dispatchEvent(Object.assign(new Event("message"), { data: "orchestrator:port", ports: [renderer] })) };
 }

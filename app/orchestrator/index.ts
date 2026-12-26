@@ -286,7 +286,7 @@ process.parentPort.on("message", (e) => {
         if (Number.isFinite(forkTs)) span("boot.firstPortAttached", Date.now() - forkTs);
       }
       // The window's stable id keys the sessions' per-window behaviour.
-      return hub.attach(port, { windowId: message.windowId, rings });
+      return hub.attach(port, { windowId: message.windowId, caller: message.caller, rings });
     }
     // store-hub.ts listens for these itself.
     case "store:res":

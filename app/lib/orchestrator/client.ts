@@ -496,7 +496,7 @@ function bindPipe<T>(
   follow: PipeFollower<T>,
   rate?: Readonly<Ref<number | undefined>>,
 ): Readonly<Ref<T | null>> {
-  const session = useSession(pipes, "pipes");
+  const session = useSession(pipes, "pipes", { passive: true });
   const value = shallowRef<T | null>(null);
   type Held = { handle: PipeHandle; maxHz?: number };
   /** `opened` is the epoch of the ring being read. */

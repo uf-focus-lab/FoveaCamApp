@@ -43,6 +43,8 @@ import type {
 } from "./frame-transport.js";
 
 import { agentContracts } from "@lib/agent/contracts";
+import type { WindowCaller } from "../lib/orchestrator/instance-messages.js";
+import { permitFor, permitted, type Permit } from "./session-access.js";
 import { AgentError, type AgentContractMetadata } from "../lib/agent/types.js";
 import { validateSchema } from "../lib/agent/schema.js";
 import { pendingCall } from "../lib/connector/endpoint.js";
@@ -510,16 +512,18 @@ export class ServerSession<C extends Contract> {
     for (const command of [...this.patchedCommands]) this.agentPatchCommand(command, null);
   }
 
-  /** Wire one client connection to this session (commands + state writes). */
-  attach(ch: Channel): void {
+  /** Wire one client connection to this session (commands + state writes). The hub
+   *  passes the window's `permit`; without one the caller is this process. */
+  attach(ch: Channel, permit?: Permit): void {
     this.channels.add(ch);
     for (const [key, delivery] of this.streams)
       ch.on(topic.streamAck(this.name, key), ({ id, reseed }: { id: number; reseed?: true }) =>
         delivery.acknowledge(ch, id, !!reseed));
     for (const cname of this.commands.keys())
-      ch.handle(topic.command(this.name, cname), (arg: unknown) =>
-        this.invokeCommand(cname, arg, { channel: ch }),
-      );
+      ch.handle(topic.command(this.name, cname), (arg: unknown) => {
+        permit?.(this.name, { command: cname });
+        return this.invokeCommand(cname, arg, { channel: ch });
+      });
     // Replay a cached last-payload to a channel that declares interest
     // in a frame topic *after* it was already published — see `frame()`.
     // Every session attached to `ch` gets this callback; a lookup miss for a
@@ -537,6 +541,7 @@ export class ServerSession<C extends Contract> {
         report(this.name, `setState: unknown key ${String(key)}`);
         return;
       }
+      if (!permitted(permit, this.name, { write: String(key) })) return;
       if (edit !== undefined) {
         let seen = this.edits.get(ch);
         if (!seen) this.edits.set(ch, seen = new Map());
@@ -800,18 +805,19 @@ export class Hub {
   }
 
   /** `rings` leads to the window's preload, which passes the granted ring names on. */
-  attach(port: MessagePortMain, meta?: { windowId?: string | null; rings?: MessagePortMain }): void {
+  attach(port: MessagePortMain, meta?: { windowId?: string | null; caller?: WindowCaller | null; rings?: MessagePortMain }): void {
     port.start();
     const ch = new Channel(mainEndpoint(port), this.controlMeter, (ring) => meta?.rings?.postMessage(ring));
     this.channels.add(ch);
     if (meta?.windowId) this.channelWindows.set(ch, meta.windowId);
-    for (const s of this.sessions) s.attach(ch);
+    const permit = permitFor(meta?.caller);
+    for (const s of this.sessions) s.attach(ch, permit);
     // Config-store RPC no longer rides the orchestrator channel — renderer
     // `Store` clients talk to MAIN directly (config-store-main-authority.md).
     // Per-session interest: route subscribe/unsubscribe to the named session.
     ch.on(topic.subscribe, (payload: SessionSubscriptionPayload) => {
       const { name, passive, scope } = parseSubscriptionPayload(payload);
-      this.byName.get(name)?.subscribeScope(ch, passive, scope);
+      if (passive || permitted(permit, name, "activate")) this.byName.get(name)?.subscribeScope(ch, passive, scope);
     });
     ch.on(topic.unsubscribe, (payload: SessionSubscriptionPayload) => {
       const { name, passive, scope } = parseSubscriptionPayload(payload);

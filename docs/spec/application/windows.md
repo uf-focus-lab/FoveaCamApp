@@ -81,6 +81,32 @@ Main's own documents (`connector`, `telecanvas-displays`) are closed to every wi
 Connector window is the only one that configures the listener or code access; the plug in the
 other title bars shows the state and opens it.
 
+A document write is refused unless `WRITABLE_DOCUMENTS` (`electron/store-access.ts`) lists the
+document for the caller's class: `config` for apps, the viewer and Settings; triples, calibration
+records and the calibration overlay for Settings alone. Clearing and trashing follow the same table.
+
+### Session access {#session-access}
+
+Source: `app/orchestrator/session-access.ts`, enforced by `Hub.attach` in `runtime.ts`
+
+The bridge ends where a window's port begins, so the same rule holds behind it. Main stamps each
+port with the window's class and app from its own table (`windowBySender`); nothing the page sends
+is read. `SESSION_ACCESS` names, per class, the commands, state writes and activation it may use.
+What it does not name is refused with `not_permitted`, and reported once per class and command.
+
+| Window | Commands | Writes state | Activates |
+| --- | --- | --- | --- |
+| App | Its own session: all. Controller: connect, disconnect, enable | Its own session | Its own session, controller |
+| Debug | On its app's session: capture shot, preview, save, discard; decoder inspection get, save | — | — |
+| Projection | — | — | — |
+| Profiler | — | — | System |
+| Settings | Controller: refresh, restore, format, reassign camera, read record | — | — |
+
+All five may read the performance snapshot, and any session passively; apps, debug windows and
+projections may connect pipes. The other classes get no port. Connector and Agent calls do not
+come through a port and keep their own gate. `test/session-access.test.ts` compares the table with
+the commands each window's source names, so it can be neither short nor generous.
+
 Window identity: `spawn()` is the single chokepoint. It resolves a stable
 `windowId` (recovered from a restored URL, else minted `<appId|class>-<n>`,
 unique among LIVE windows) and ALWAYS stamps it into `search` as `?win=` — the

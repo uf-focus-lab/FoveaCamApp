@@ -9,6 +9,7 @@
 
 import type { AgentOperation } from "../agent/types.js";
 import type { AppConnectorMessage } from "../connector/types.js";
+import type { WindowClass } from "../windows.js";
 import type { StoreClientMessage, StoreServerMessage } from "../store-client.js";
 
 /** In the order an instance runs them. */
@@ -43,6 +44,10 @@ export type AgentResultMessage =
   | { type: "agent:result"; id: number; ok: true; value: unknown }
   | { type: "agent:result"; id: number; ok: false; error: { code: string; message: string; status: number } };
 
+/** Who holds a channel, from main's own window table. `app` is the app a window shows,
+ *  or the one that owns it. */
+export type WindowCaller = { class: WindowClass; app?: string };
+
 export type MainToInstance =
   /** Disarm, drain, release, then ack with `quiesced`. */
   | { type: "shutdown" }
@@ -52,7 +57,7 @@ export type MainToInstance =
   | { type: "window:drain"; id: number }
   | { type: "window:closed"; windowId: string }
   /** Carries one MessagePort: a window's channel. */
-  | { type: "channel:connect"; windowId: string | null }
+  | { type: "channel:connect"; windowId: string | null; caller: WindowCaller | null }
   | { type: "agent:request"; id: number; operation: AgentOperation }
   | AppConnectorMessage
   | StoreServerMessage;

@@ -18,6 +18,7 @@ import { Channel, topic, type SessionSeed, type StatePatch } from "@lib/orchestr
 import { createStoreAuthority } from "@lib/store-authority";
 import { DEFAULT_LIVE_SETTINGS } from "@modules/calibrate-dynamics/study";
 import { isStoreClientMessage } from "@lib/store-client";
+import { APP_REGISTRY, type AppId } from "@lib/windows";
 import * as fsStore from "@orchestrator/store";
 import { StoreMain } from "../../electron/store-main";
 import { Sim } from "../../../core/test/support/sim";
@@ -115,7 +116,7 @@ const portPair = () => { const a = new Port(), b = new Port(); a.peer = b; b.pee
 let windows = 0;
 function openWindow(session: string) {
   const windowId = `soak-${++windows}`, [mine, theirs] = portPair(), [rings] = portPair();
-  toHost({ type: "channel:connect", windowId }, [theirs, rings]);
+  toHost({ type: "channel:connect", windowId, caller: { class: "app", app: (Object.keys(APP_REGISTRY) as AppId[]).find((id) => APP_REGISTRY[id].session === session) } }, [theirs, rings]);
   const channel = new Channel({ post: (d) => mine.postMessage(d), onMessage: (cb) => mine.on("message", (e) => cb(e.data)), close: () => mine.close() });
   const state: Record<string, any> = {}, telemetry: Record<string, any> = {};
   const status: Record<string, any> = {}, errors: string[] = [];
@@ -127,7 +128,7 @@ function openWindow(session: string) {
     channel.on(topic.state(name), patch);
     if (own) channel.on(topic.telemetry(name), (t: object) => void Object.assign(telemetry, t));
     if (own) channel.on(topic.status(name), (t: object) => void Object.assign(status, t));
-    channel.emit(topic.subscribe, { name, scope: 1, passive: name === "system" });
+    channel.emit(topic.subscribe, { name, scope: 1, passive: name === "system" || name === "pipes" });
   }
   channel.on(topic.error, ({ scope, message }: { scope: string; message: string }) => void errors.push(`${scope}: ${message}`));
   return {

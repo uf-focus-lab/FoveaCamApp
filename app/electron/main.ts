@@ -17,11 +17,12 @@ import { withoutAgentCliOptions } from "./agent-integration";
 import { installAppMenu } from "./app-menu";
 import { POPUP_DOCUMENT } from "./connector-popup";
 import { createHardwareSafety } from "./hardware-safety";
-import { createInstances } from "./instances";
+import { createInstances, type KnownWindow } from "./instances";
 import { handle, handleFrom, pushTo } from "./ipc";
 import { profileOf } from "./profile";
 import { createServices } from "./services";
 import { createShutdown } from "./shutdown";
+import { writablePath } from "./store-access";
 import { StoreMain } from "./store-main";
 import { migrateStoreOnBoot } from "./store-migrate";
 import { createTeleCanvasService } from "./telecanvas-service";
@@ -105,14 +106,16 @@ function windowPath(path: string[]): string[] {
   if (MAIN_DOCUMENTS.has(path[0]!)) throw new Error(`No window may open the ${path[0]} document.`);
   return path;
 }
+const writable = ({ sender }: Electron.IpcMainInvokeEvent, path: string[]) =>
+  windowPath(writablePath(windowBySender.get(sender.id)?.caller.class, path));
 handleFrom("store:read", (e, path, fallback) => storeMain.read(e.sender, windowPath(path), fallback));
 handle("store:read-once", (path, fallback) => storeMain.readOnce(windowPath(path), fallback));
-handleFrom("store:patch", (e, path, ops) => storeMain.patch(e.sender, windowPath(path), ops));
-handleFrom("store:clear", (e, path) => storeMain.clear(e.sender, windowPath(path)));
+handleFrom("store:patch", (e, path, ops) => storeMain.patch(e.sender, writable(e, path), ops));
+handleFrom("store:clear", (e, path) => storeMain.clear(e.sender, writable(e, path)));
 handle("store:list", (path) => storeMain.list(path));
 // Calibration records are never hard-deleted: the file goes to the OS trash first.
 handleFrom("store:trash", async (e, storePath) => {
-  const file = storeFile(windowPath(storePath));
+  const file = storeFile(writable(e, storePath));
   if (existsSync(file)) {
     try {
       await shell.trashItem(file);
@@ -174,7 +177,7 @@ void app.whenReady().then(() => confineSession(session.defaultSession, net, REND
 // ---- Composition -----------------------------------------------------------
 let shuttingDown = false;
 let quitReady = false;
-const windowIdBySender = new Map<number, string>();
+const windowBySender = new Map<number, KnownWindow>();
 const webContentsByWindowId = new Map<string, WebContents>();
 
 const hardware = createHardwareSafety({
@@ -204,7 +207,7 @@ const instances: ReturnType<typeof createInstances> = createInstances({
   agentRequests: services.agentRequests,
   connector: services.connector,
   hardware,
-  windowIdBySender,
+  windowBySender,
   webContentsByWindowId,
   openViewer: (file) => void windows.manager.open("viewer", { path: file }),
 });
@@ -225,7 +228,7 @@ const windows: ReturnType<typeof createWindows> = createWindows({
   drainSessions: instances.drainSessions,
   attachViewer: viewers.attachWindow,
   devRestart: () => void shutdown("relaunch"),
-  windowIdBySender,
+  windowBySender,
   webContentsByWindowId,
 });
 const { manager } = windows;

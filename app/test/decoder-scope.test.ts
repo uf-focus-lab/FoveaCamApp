@@ -45,7 +45,7 @@ describe("MirrorLink decoder observation scopes", () => {
       on(event: string, listener: (message: { data: unknown }) => void) { route.set(event, listener); },
       postMessage(data: unknown) { queueMicrotask(() => renderer.onmessage?.({ data })); },
     };
-    hub.attach(host as unknown as Parameters<Hub["attach"]>[0]);
+    hub.attach(host as unknown as Parameters<Hub["attach"]>[0], { caller: { class: "app", app: "mirror-link" } });
     const message = Object.assign(new Event("message"), { data: "orchestrator:port", ports: [renderer] });
     windowStub.dispatchEvent(message);
 

@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { EventEmitter } from "node:events";
 import { Hub, ServerSession, defineSession } from "@orchestrator/runtime";
 import { Channel, cmd, defineContract, topic } from "@lib/orchestrator/protocol";
+import type { WindowCaller } from "@lib/orchestrator/instance-messages";
 import { createEndpointPair, flush } from "./fake-endpoint";
 
 vi.mock("@orchestrator/diagnostics", async (orig) => ({
@@ -126,5 +127,77 @@ describe("renderer setState", () => {
     await flush();
     expect(session.state.gain).toBe(13);
     expect(echoes).toContainEqual({ key: "gain", value: 13 });
+  });
+});
+
+describe("a window's channel", () => {
+  /** A hub with an app, the controller and the pipes, and one window's port. */
+  function windowOf(caller: WindowCaller | null) {
+    const hub = new Hub();
+    const ran: string[] = [], activated: string[] = [];
+    const add = (name: string, commands: string[]) => {
+      const session = hub.add(new ServerSession<any>(name, defineContract({
+        state: { gain: 1 }, telemetry: {}, frames: [] as const, commands: {},
+      })));
+      for (const command of commands) session.command(command as never, (() => void ran.push(`${name}.${command}`)) as never);
+      return session.onActivate(() => activated.push(name));
+    };
+    const app = add("mirror-link", ["startScan", "saveCapture", "getDecoderInspection"]);
+    add("controller", ["formatStore", "enable", "refreshStore"]);
+    add("pipes", ["connectPipe"]);
+    add("system", ["perfSnapshot"]);
+    const [server, client] = createEndpointPair();
+    let deliver: (event: { data: unknown }) => void = () => {};
+    server.onMessage((data) => deliver({ data }));
+    hub.attach({
+      start() {}, close() {}, postMessage: (data: unknown) => server.post(data),
+      on: (event: string, fn: typeof deliver) => { if (event === "message") deliver = fn; },
+    } as never, { caller });
+    const channel = new Channel(client);
+    const call = (command: string) => channel.request(topic.command(...command.split(".") as [string, string]))
+      .then(() => "ok", (error: { code?: string }) => error.code);
+    return { app, ran, activated, channel, call };
+  }
+
+  it.each<[WindowCaller | null, string[], string[]]>([
+    [{ class: "projection" }, ["pipes.connectPipe", "system.perfSnapshot"],
+      ["controller.formatStore", "controller.enable", "mirror-link.startScan", "mirror-link.saveCapture"]],
+    [{ class: "debug", app: "mirror-link" }, ["pipes.connectPipe", "mirror-link.saveCapture", "mirror-link.getDecoderInspection"],
+      ["controller.formatStore", "controller.enable", "mirror-link.startScan"]],
+    [{ class: "debug", app: "manual-control" }, ["pipes.connectPipe"], ["mirror-link.saveCapture"]],
+    [{ class: "profiler" }, ["system.perfSnapshot"], ["controller.formatStore", "mirror-link.startScan", "pipes.connectPipe"]],
+    [{ class: "config" }, ["controller.formatStore", "controller.refreshStore"], ["controller.enable", "mirror-link.startScan"]],
+    [{ class: "app", app: "mirror-link" }, ["mirror-link.startScan", "controller.enable", "pipes.connectPipe"], ["controller.formatStore"]],
+    [null, [], ["pipes.connectPipe", "system.perfSnapshot"]],
+  ])("%j runs its own commands and no others", async (caller, allowed, refused) => {
+    const { call, ran } = windowOf(caller);
+    for (const command of allowed) expect(await call(command), command).toBe("ok");
+    for (const command of refused) expect(await call(command), command).toBe("not_permitted");
+    expect(ran).toEqual(allowed);
+  });
+
+  it.each([
+    [{ class: "projection" }, 1, []],
+    [{ class: "debug", app: "mirror-link" }, 1, []],
+    [{ class: "profiler" }, 1, ["system"]],
+    [{ class: "config" }, 1, []],
+    [{ class: "app", app: "mirror-link" }, 5, ["mirror-link", "controller"]],
+  ] as [WindowCaller, number, string[]][])("%j writes and activates only what is its own", async (caller, gain, active) => {
+    const { app, channel, activated } = windowOf(caller);
+    channel.emit(topic.setState("mirror-link"), { key: "gain", value: 5 });
+    for (const name of ["mirror-link", "controller", "system"]) channel.emit(topic.subscribe, { name, scope: 1 });
+    await flush();
+    expect(app.state.gain).toBe(gain);
+    expect(activated).toEqual(active);
+  });
+
+  it("observes any session passively", async () => {
+    const { channel, activated } = windowOf({ class: "projection" });
+    const seeds: unknown[] = [];
+    channel.on(topic.seed("mirror-link", 2), (seed) => seeds.push(seed));
+    channel.emit(topic.subscribe, { name: "mirror-link", scope: 2, passive: true });
+    await flush();
+    expect(seeds).toHaveLength(1);
+    expect(activated).toEqual([]);
   });
 });

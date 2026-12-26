@@ -36,9 +36,9 @@ checks:
 
 - A renderer asks `orchestrator:connect` (preload bridge → main). Main creates
   a `MessageChannelMain` pair, posts one end to the orchestrator as
-  `{ type: "channel:connect", windowId }` (the sender's stable window id —
+  `{ type: "channel:connect", windowId, caller }` (the sender's stable window id —
   authoritative, keyed off `event.sender`; a renderer cannot spoof it), and
-  the other end to the renderer. `Hub.attach(port, { windowId })` tags the
+  the other end to the renderer. `Hub.attach(port, { windowId, caller })` tags the
   channel — `hub.windowIdOf(ch)` is the per-window key used by composition
   validation (`stream-graph.md`).
 - **Window drain:** main sends `{ type: "window:drain", id }` before an app

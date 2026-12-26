@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { InstanceToMain } from "@lib/orchestrator/instance-messages";
-import { createInstances, type InstanceDeps } from "../electron/instances";
+import { onFrom } from "../electron/ipc";
+import { createInstances, type InstanceDeps, type KnownWindow } from "../electron/instances";
 
 const forked = vi.hoisted(() => [] as unknown[]);
 vi.mock("electron", async () => {
@@ -19,7 +20,7 @@ vi.mock("electron", async () => {
         return proc;
       },
     },
-    MessageChannelMain: class {},
+    MessageChannelMain: class { port1 = {}; port2 = {}; },
   };
 });
 vi.mock("../electron/ipc", () => ({ broadcast: vi.fn(), onFrom: vi.fn(), pushTo: vi.fn() }));
@@ -38,7 +39,7 @@ function open() {
     agentRequests: { receive: vi.fn(), rejectInstance: vi.fn() },
     connector: { attachApp: () => connector },
     hardware: { writeWatchdogState: vi.fn(), ensureJanitor: vi.fn(async () => true) },
-    windowIdBySender: new Map(), webContentsByWindowId: new Map(),
+    windowBySender: new Map<number, KnownWindow>(), webContentsByWindowId: new Map(),
     openViewer: vi.fn(),
   };
   const instances = createInstances(deps as unknown as InstanceDeps);
@@ -87,4 +88,16 @@ it("records a death without an ack and what its sweep did", async () => {
   h.proc.emit("exit", 6);
   await vi.waitFor(() => expect(h.instances.exits().recent[0]).toMatchObject({ outcome: "died", code: 6, swept: true }));
   expect(h.deps.hardware.ensureJanitor).toHaveBeenCalledOnce();
+});
+
+it("names a channel's window from its own table, whatever the page sends", () => {
+  vi.mocked(onFrom).mockClear();
+  const h = open();
+  const connect = vi.mocked(onFrom).mock.calls.find(([channel]) => channel === "orchestrator:connect")![1] as (event: unknown, ...sent: unknown[]) => void;
+  h.deps.windowBySender.set(7, { windowId: "projection-1", caller: { class: "projection" } });
+  const forged = { class: "app", app: "manual-control", caller: { class: "app", app: "manual-control" } };
+  connect({ sender: { id: 7, postMessage: vi.fn() } }, forged);
+  expect(h.proc.sent.at(-1)).toEqual({ type: "channel:connect", windowId: "projection-1", caller: { class: "projection" } });
+  connect({ sender: { id: 8, postMessage: vi.fn() } }, forged);
+  expect(h.proc.sent.at(-1)).toEqual({ type: "channel:connect", windowId: null, caller: null });
 });

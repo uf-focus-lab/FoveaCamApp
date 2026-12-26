@@ -13,7 +13,7 @@
 import { MessageChannelMain, utilityProcess, type WebContents } from "electron";
 import { mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { InstanceToMain, MainToInstance } from "@lib/orchestrator/instance-messages";
+import type { InstanceToMain, MainToInstance, WindowCaller } from "@lib/orchestrator/instance-messages";
 import type { ProbeCamera } from "@lib/orchestrator/probe";
 import { isStoreClientMessage } from "@lib/store-client";
 import type { AgentInstanceRequests } from "./agent-integration";
@@ -30,6 +30,9 @@ import type { StoreMain } from "./store-main";
 
 type DrainOutcome = { status: "ok" } | { status: "refused"; reason?: string } | { status: "timeout" };
 
+/** A window as main made it, by the id of its page. */
+export type KnownWindow = { windowId: string; caller: WindowCaller };
+
 export interface InstanceDeps {
   dir: string;
   data: string;
@@ -39,7 +42,7 @@ export interface InstanceDeps {
   agentRequests: AgentInstanceRequests;
   connector: ConnectorHub;
   hardware: ReturnType<typeof createHardwareSafety>;
-  windowIdBySender: ReadonlyMap<number, string>;
+  windowBySender: ReadonlyMap<number, KnownWindow>;
   webContentsByWindowId: ReadonlyMap<string, WebContents>;
   openViewer(file: string): void;
 }
@@ -300,7 +303,8 @@ export function createInstances(deps: InstanceDeps) {
   // instance; if it is dead it gets the down report and no port. Unbound windows
   // (projection, debug) reach the current app instance; Welcome never connects.
   onFrom("orchestrator:connect", (event) => {
-    const windowId = deps.windowIdBySender.get(event.sender.id) ?? null;
+    const known = deps.windowBySender.get(event.sender.id);
+    const windowId = known?.windowId ?? null;
     const bound = windowId ? registry.boundInstance(windowId) : null;
     let target: InstanceProc | null;
     if (bound) {
@@ -316,7 +320,7 @@ export function createInstances(deps: InstanceDeps) {
     const { port1, port2 } = new MessageChannelMain();
     // The page gets the first port; the second, with the ring grants, ends in its preload.
     const rings = new MessageChannelMain();
-    target.postMessage({ type: "channel:connect", windowId }, [port1, rings.port1]);
+    target.postMessage({ type: "channel:connect", windowId, caller: known?.caller ?? null }, [port1, rings.port1]);
     event.sender.postMessage("orchestrator:port", null, [port2, rings.port2]);
   });
 
