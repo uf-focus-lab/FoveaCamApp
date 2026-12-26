@@ -1,0 +1,281 @@
+// The production orchestrator bundle in one node process, as a warm host would run it:
+// Aravis's fake camera under three serials, the firmware simulator as the controller, and
+// this file as MAIN and as every app window. Prints one JSON line per app visit.
+// Run by ../warm-switch-soak.mjs. spec: docs/proposals/warm-host.md#soak
+
+import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { readdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { Aravis, Graph, Pipe, Testing } from "core";
+import { getCameraKey } from "@lib/camera-config";
+import { makeMat } from "@lib/mat";
+import type { AgentOperation } from "@lib/agent/types";
+import type { InstanceToMain, MainToInstance } from "@lib/orchestrator/instance-messages";
+import type { PipeAdvert } from "@lib/orchestrator/pipe-contract";
+import { Channel, topic, type SessionSeed, type StatePatch } from "@lib/orchestrator/protocol";
+import { createStoreAuthority } from "@lib/store-authority";
+import { DEFAULT_LIVE_SETTINGS } from "@modules/calibrate-dynamics/study";
+import { isStoreClientMessage } from "@lib/store-client";
+import * as fsStore from "@orchestrator/store";
+import { StoreMain } from "../../electron/store-main";
+import { Sim } from "../../../core/test/support/sim";
+
+const { BUNDLE = "", CYCLES = "", KEEP = "", PICTURE_MS = "4000", LEASE = "", BRIEF = "" } = process.env;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const out = (row: object) => console.log(`@${JSON.stringify(row, (_, v) => (typeof v === "bigint" ? Number(v) : v))}`);
+
+// ---- nothing of a real rig is within reach ------------------------------------------
+
+Testing.enableFakeCamera();
+const { Camera } = Aravis;
+type Cam = InstanceType<typeof Camera>;
+const SERIAL = { L: "FAKE-L", C: "FAKE-C", R: "FAKE-R" } as const;
+const openFake = Camera.list.bind(Camera);
+/** Every fake handle a sweep hands out is the same device: `serial` tells them apart. */
+Camera.list = async () => {
+  const cameras: Cam[] = [];
+  for (const serial of Object.values(SERIAL)) {
+    const [camera, ...others] = await openFake();
+    if (!camera || others.length || camera.vendor !== "Aravis") throw new Error("The rig is within reach: refused");
+    // Features the fake lacks; reading them would make every open wait out the stored-config retry.
+    cameras.push(Object.defineProperties(camera, { serial: { value: serial }, exposure_auto: { value: "Off", writable: true }, gain_auto: { value: "Off", writable: true }, exposure_mode: { value: "Timed", writable: true } }));
+  }
+  return cameras;
+};
+const sim = BRIEF ? null : new Sim(["--loop-us", "250"]);
+const pty = await sim?.pty();
+const { SerialPort } = createRequire(import.meta.url)("serialport") as typeof import("serialport");
+SerialPort.list = async () => (pty ? [{ path: pty, vendorId: "16c0", productId: "0483" }] : []) as never;
+
+// ---- the store: three roles and a linear calibration --------------------------------
+
+const authority = createStoreAuthority(fsStore);
+const key = (serial: string) => getCameraKey({ vendor: "Aravis", model: "Fake", serial } as Cam);
+{
+  const [probe] = await openFake();
+  if (key("x") !== getCameraKey({ vendor: probe!.vendor, model: probe!.model, serial: "x" } as Cam)) throw new Error("Not the fake camera");
+  probe!.release();
+}
+const put = (path: string[], value: unknown) => authority.patch(path, [{ replace: value }]);
+const quad = (side: number, x = 256, y = 256) => [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => ({ x: x + (a! * side) / 2, y: y + (b! * side) / 2 }));
+const poses = [-60, -30, 0, 30, 60].flatMap((x) => [-60, -30, 0, 30, 60].map((y) => ({ x, y })));
+for (const [role, serial] of Object.entries(SERIAL)) {
+  await put(["cameras", key(serial)], { role });
+  await put(["calibrate-intrinsic", key(serial)], {
+    sensor_size: { width: 512, height: 512 }, date: new Date(0), rms: 0.1,
+    camera_matrix: makeMat(Float64Array.of(1000, 0, 256, 0, 1000, 256, 0, 0, 1), [3, 3]),
+    dist_coeffs: makeMat(new Float64Array(5), [1, 5]), rvecs: [], tvecs: [],
+  });
+  if (role !== "C")
+    await put(["calibrate-extrinsic", key(serial)], poses.map((voltage) => {
+      const angle = { x: voltage.x * 2e-3, y: voltage.y * 2e-3 };
+      return { voltage, angle, img_points: quad(200), wide_img_points: quad(25, 256 + 1000 * angle.x, 256 + 1000 * angle.y),
+        obj_points: quad(1, 0, 0).map((p) => ({ ...p, z: 0 })) };
+    }));
+}
+
+// ---- MAIN ------------------------------------------------------------------------------
+
+const store = new StoreMain(() => {});
+const parent = Object.assign(new EventEmitter(), { postMessage: (message: InstanceToMain) => void fromHost(structuredClone(message)) });
+const toHost = (message: MainToInstance, ports: unknown[] = []) => setImmediate(() => parent.emit("message", { data: structuredClone(message), ports }));
+const served = store.attachProcess((message) => toHost(message));
+const asked = new Map<number, (message: any) => void>();
+let ids = 0, quiesced = false;
+const events: string[] = [];
+function fromHost(message: InstanceToMain): void {
+  if (isStoreClientMessage(message)) return served.handleMessage(message);
+  if (message.type === "agent:result" || message.type === "window:drain-result") return void asked.get(message.id)?.(message);
+  if (message.type === "quiesced") quiesced = true;
+  if (message.type === "teardown" && message.event.at === "done") events.push(`${message.event.step} ${message.event.outcome} ${message.event.ms} ms`);
+}
+const ask = <T>(build: (id: number) => MainToInstance) => new Promise<T>((resolve) => {
+  const id = ++ids;
+  asked.set(id, (message) => { asked.delete(id); resolve(message); });
+  toHost(build(id));
+});
+const agent = async (operation: AgentOperation) => {
+  const result = await ask<{ ok: boolean; value: any; error?: { message: string } }>((id) => ({ type: "agent:request", id, operation }));
+  if (!result.ok) throw new Error(result.error?.message);
+  return result.value;
+};
+
+// ---- an app window -------------------------------------------------------------------
+
+class Port extends EventEmitter {
+  peer!: Port;
+  start() {}
+  postMessage(data: unknown) { const copy = structuredClone(data); setImmediate(() => this.peer.emit("message", { data: copy })); }
+  close() { setImmediate(() => { this.emit("close"); this.peer.emit("close"); }); }
+}
+const portPair = () => { const a = new Port(), b = new Port(); a.peer = b; b.peer = a; return [a, b] as const; };
+
+let windows = 0;
+function openWindow(session: string) {
+  const windowId = `soak-${++windows}`, [mine, theirs] = portPair(), [rings] = portPair();
+  toHost({ type: "channel:connect", windowId }, [theirs, rings]);
+  const channel = new Channel({ post: (d) => mine.postMessage(d), onMessage: (cb) => mine.on("message", (e) => cb(e.data)), close: () => mine.close() });
+  const state: Record<string, any> = {}, telemetry: Record<string, any> = {};
+  const status: Record<string, any> = {}, errors: string[] = [];
+  let pipes: Record<string, PipeAdvert> = {};
+  for (const name of [session, "pipes", "controller", "system"]) {
+    const own = name === session;
+    const patch = ({ key, value }: StatePatch) => { if (own) state[key] = value; if (name === "pipes" && key === "pipes") pipes = value as typeof pipes; };
+    channel.on(topic.seed(name, 1), (seed: SessionSeed) => { seed.state.forEach(patch); if (own) { Object.assign(telemetry, seed.telemetry); Object.assign(status, seed.status); } });
+    channel.on(topic.state(name), patch);
+    if (own) channel.on(topic.telemetry(name), (t: object) => void Object.assign(telemetry, t));
+    if (own) channel.on(topic.status(name), (t: object) => void Object.assign(status, t));
+    channel.emit(topic.subscribe, { name, scope: 1, passive: name === "system" });
+  }
+  channel.on(topic.error, ({ scope, message }: { scope: string; message: string }) => void errors.push(`${scope}: ${message}`));
+  return {
+    state, telemetry, status, errors, pipes: () => pipes,
+    command: (name: string, arg?: unknown, of = session): Promise<any> => channel.request(topic.command(of, name), arg),
+    set: (name: string, value: unknown) => channel.emit(topic.setState(session), { key: name, value }),
+    close: () => { mine.close(); toHost({ type: "window:closed", windowId }); },
+  };
+}
+type AppWindow = ReturnType<typeof openWindow>;
+
+const until = async (done: () => boolean, ms: number) => {
+  const from = performance.now();
+  while (!done() && performance.now() - from < ms) await sleep(2);
+  return done() ? performance.now() - from : null;
+};
+const tolerate = (work: Promise<unknown>) => work.then((v) => (v === undefined ? "ok" : JSON.stringify(v)?.slice(0, 120)), (e) => `refused: ${String(e?.message ?? e).split("\n")[0]!.slice(0, 120)}`);
+
+/** What an operator does in the app, beyond opening it. */
+const USE: Record<string, (w: AppWindow, visit: number) => Promise<unknown>[]> = {
+  "manual-control": (w, visit) => [
+    tolerate(w.command("steer", { mode: "angle", value: { x: 0.01, y: 0.01 } })),
+    ...(visit % 3 ? [] : [tolerate((async () => {
+      const started = await w.command("startRecording", { path: join(process.env.FOVEA_DATA_PATH!, `clip-${visit}`) });
+      await sleep(300);
+      return { started, stopped: await w.command("stopRecording") };
+    })())]),
+  ],
+  "mirror-link": (w) => [tolerate((async () => ({ verge: await w.command("startVergence"), scan: (await sleep(300), await w.command("startScan")), flown: await sleep(300) }))())],
+  "disparity-scope": (w) => [tolerate((async () => {
+    for (const phase of ["down", "move", "up"]) await w.command("pointer", { p: { x: 250, y: 250 }, buttons: phase === "up" ? 0 : 1, phase });
+  })())],
+  "split-tracking": (w) => ["L", "R"].map((eye) => tolerate(w.command("armCenter", { eye }))),
+  "calibrate-dynamics": (w) => [tolerate((async () => {
+    await until(() => w.telemetry.blocked === null, 6000);
+    await w.command("prepare", DEFAULT_LIVE_SETTINGS);
+    await until(() => w.telemetry.phase === "fault" || Graph.report().some((row) => row.epoch), 4000);
+    await sleep(500);
+    return w.telemetry.message ?? w.telemetry.phase;
+  })())],
+  "multi-fovea": (w) => [tolerate((async () => {
+    const started = await w.command("startRolling", { targets: [
+      { id: "a", label: "a", enabled: true, eyes: "stereo", distanceMm: null, location: { kind: "fixed", angle: { x: 0.02, y: 0 } }, program: { kind: "object", exposureUs: 2000 } },
+      { id: "b", label: "b", enabled: true, eyes: "stereo", distanceMm: null, location: { kind: "fixed", angle: { x: -0.02, y: 0 } }, program: { kind: "object", exposureUs: 2000 } },
+    ] });
+    await sleep(400);
+    return started;
+  })())],
+  "calibrate-extrinsic": (w) => [tolerate(w.command("setStep", { step: "PRV" }))],
+};
+const OPEN: Record<string, (w: AppWindow) => void> = {
+  "manage-cameras": (w) => void tolerate(w.command("refresh")),
+  liveview: (w) => w.set("serial", SERIAL.C),
+  "calibrate-intrinsic": (w) => void tolerate(w.command("select", { serial: SERIAL.C })),
+};
+/** Calibrate Dynamics opens nothing before it has a controller. */
+const APPS = ["liveview", "manage-cameras", "manual-control", "mirror-link", "multi-fovea", "disparity-scope", "split-tracking",
+  "calibrate-intrinsic", "calibrate-drift", ...(BRIEF ? [] : ["calibrate-dynamics"]), "calibrate-distortion", "calibrate-extrinsic", "calibrate-rig"];
+
+const VISITS = Number(CYCLES) || APPS.length;
+
+// ---- what is left behind ----------------------------------------------------------------
+
+const tally = (names: string[]) => names.reduce<Record<string, number>>((all, name) => ({ ...all, [name || "(unnamed)"]: (all[name || "(unnamed)"] ?? 0) + 1 }), {});
+const listing = (command: string, args: string[]) => { try { return execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { return ""; } };
+const openRings = () => listing("/usr/sbin/lsof", ["-p", String(process.pid)]).split("\n").filter((line) => /PSXSHM/.test(line)).length;
+/** RSS less what malloc keeps of freed blocks. */
+function malloc() {
+  const text = listing("/usr/bin/vmmap", ["--summary", String(process.pid)]);
+  const mb = (v = "0K") => Number.parseFloat(v) * ({ K: 1e-3, M: 1, G: 1e3 }[v.at(-1)!] ?? 0);
+  return mb(text.split("\n").find((line) => /^DefaultMallocZone_\S+/.test(line))?.replace(/^DefaultMallocZone_\S+/, "").trim().split(/\s+/)[5]);
+}
+function resources(deep: boolean) {
+  (globalThis as { gc?: () => void }).gc?.();
+  const { rss, heapUsed, external, arrayBuffers } = process.memoryUsage();
+  return {
+    graph: Graph.report().filter((row) => row.epoch).map((row) => row.id), drawn: Graph.report().filter((row) => !row.epoch).map((row) => row.id),
+    pipes: Pipe.list().map(({ id }) => id), threads: tally(Testing.threadNames()), files: readdirSync("/dev/fd").length,
+    js: tally(process.getActiveResourcesInfo()), rss: rss / 1e6, heap: heapUsed / 1e6, external: external / 1e6, buffers: arrayBuffers / 1e6,
+    ...(deep ? { shm: openRings(), malloc: malloc() } : {}),
+  };
+}
+/** The share of one CPU, and the turns of the JS loop per second, with nothing open. */
+async function idling(ms: number) {
+  const cpu = process.cpuUsage(), loop = performance.eventLoopUtilization();
+  await sleep(ms);
+  const { user, system } = process.cpuUsage(cpu);
+  return { cpu: (user + system) / 1000 / ms, loop: performance.eventLoopUtilization(loop).utilization };
+}
+const snapshots = async () => Object.fromEntries((await agent({ kind: "sessions" }) as { name: string }[]).map((s) => [s.name, s]));
+
+// ---- the soak -----------------------------------------------------------------------------
+
+process.parentPort = parent as never;
+await import(BUNDLE);
+toHost({ type: "hardware-clear" });
+await sleep(300);
+const atBoot = await idling(500);
+const kept = KEEP ? await openFake() : [];
+const first = await snapshots();
+out({ at: "boot", keep: !!KEEP, idling: atBoot, ...resources(true) });
+
+for (let visit = 0; visit < VISITS; visit++) {
+  const app = APPS[visit % APPS.length]!, lap = Math.floor(visit / APPS.length);
+  const opened = performance.now(), since = () => performance.now() - opened;
+  const w = openWindow(app);
+  const connected = await tolerate(w.command("connect", undefined, "controller")), enabled = await tolerate(w.command("enable", undefined, "controller"));
+  OPEN[app]?.(w);
+  const held = new Set<string>();
+  /** Reads every ring the app offers, as its views would. */
+  const look = () => {
+    for (const id of Object.keys(w.pipes())) if (!held.has(id)) { held.add(id); void tolerate(w.command("connectPipe", { pipeId: id, maxHz: 60 }, "pipes")); }
+    return Graph.report().some((row) => held.has(row.id) && (row.pipe?.bytesTotal ?? 0) > 0);
+  };
+  const picture = app === "calibrate-dynamics" || (await until(look, Number(PICTURE_MS))) === null ? null : since();
+  const spun = (await until(() => !w.status.progress, 6000)) === null ? `stuck at ${w.status.progress?.find((p: any) => p.state === "active")?.label}` : since();
+  const used = await Promise.all((!BRIEF && USE[app]?.(w, lap)) || []);
+  await sleep(BRIEF ? 0 : 250);
+  const running = Graph.report().filter((row) => row.epoch).length, seen = Object.keys(w.pipes()).length;
+
+  const from = performance.now();
+  // A switch today: MAIN drains the old app, then its window goes.
+  const drain = await ask<{ ok: boolean; reason?: string }>((id) => ({ type: "window:drain", id }));
+  const drained = performance.now() - from;
+  w.close();
+  await sleep(120);
+  const after = await agent({ kind: "snapshot", session: "controller" });
+  const row = resources(!BRIEF && (lap === 0 || visit % 26 === 25 || visit === VISITS - 1));
+  out({ at: "visit", visit, app, picture, spun, running, seen, drained, drain: drain.ok ? "ok" : drain.reason, connected, enabled, used,
+    armed: after.telemetry.enabled, owners: after.telemetry.motion?.lanes.map((l: any) => `${l.state}/${l.owner}`), blocked: w.telemetry.scan_blocked ?? w.telemetry.blocked, errors: [...new Set(w.errors)], status: w.status.error, ...row });
+  if (after.telemetry.enabled) await agent({ kind: "command", session: "controller", command: "disable", argument: undefined });
+  if (BRIEF) continue;
+  if (lap === 0 || visit % 26 === 25) out({ at: "idling", visit, app, ...await idling(500) });
+  await sleep(Math.max(0, 520 - since())); // the controller takes one enable per 0.5 s
+}
+
+const last = await snapshots();
+const residue: Record<string, Record<string, unknown>> = {};
+for (const app of APPS) for (const part of ["state", "telemetry", "status"] as const)
+  for (const [name, value] of Object.entries((last[app] as any)[part]))
+    if (JSON.stringify(value) !== JSON.stringify((first[app] as any)[part][name])) (residue[app] ??= {})[`${part}.${name}`] = JSON.stringify(value)?.slice(0, 160);
+out({ at: "residue", residue });
+if (LEASE) await sleep(Number(LEASE));
+toHost({ type: "shutdown" });
+await until(() => quiesced, 8000);
+for (const camera of kept) camera.release();
+await sleep(200);
+out({ at: "end", quiesced, teardown: events, ...resources(true) });
+process.emit("SIGTERM");
+await sleep(300);
+process.exit(quiesced ? 0 : 1);
