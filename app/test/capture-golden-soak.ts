@@ -9,8 +9,12 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { Pipe, cleanup } from "core";
+import * as Graph from "core/Graph";
 import { createCaptureNode, type CaptureNodeHandle } from "@orchestrator/capture-node";
+import { setGraph } from "@orchestrator/graph";
 import { buildCaptureWorker } from "./capture-worker-build";
+
+setGraph(Graph);
 
 const STREAM: Record<string, string> = { "golden/left": "left", "golden/right": "right", "golden/center": "center", "golden/single": "single" };
 
