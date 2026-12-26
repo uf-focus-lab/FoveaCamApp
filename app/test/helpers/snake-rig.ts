@@ -1,6 +1,9 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 // A fovea sweeping one blinking LED with the 256-row, 4-per-batch snake, its
 // exposures stacked by the native brick and read by the lock's own detector.
+// Not modelled: jitter of the mirror or the stamps, dropped frames, the
+// exposures' slot labels (the brick runs unlinked, on their cadence), and the
+// windows a step skips while the scan is exposed anew.
 import { createRequire } from "node:module";
 import { basename, dirname, join } from "node:path";
 import { Graph, Pipe, Testing, __origin__ } from "core";
@@ -30,8 +33,10 @@ export type Emitter = {
   periodUs: number; duty: number;
   /** Its clock against the camera's. */
   driftPpm: number;
+  /** Where each LED is in the picture (px), and its blink's lead (cycles). */
+  leds: { x: number; y: number; lead: number }[];
 };
-export const RASTER: Emitter = { periodUs: 1896, duty: .5, driftPpm: 0 };
+export const RASTER: Emitter = { periodUs: 1896, duty: .5, driftPpm: 0, leds: [{ x: 0, y: 0, lead: 0 }] };
 
 /** The rig's profile as its planner draws it: the mirror holds a row's line
  *  well past both ends of it, the first one from the flyback on. */
@@ -96,21 +101,24 @@ export class SnakeRig {
   }
 
   private render(tOffsetUs: number, openUs: number, pulseUs: number): Uint8Array {
-    const { periodUs, duty, driftPpm } = this.emitter;
+    const { periodUs, duty, driftPpm, leds } = this.emitter;
     const rows = new Map<number, Float32Array>();
     for (let t = 0; t < pulseUs; t += STEP_US) {
       // The moved anchor moves the mirror and its exposures together.
       const at = openUs + t + this.offsetUs - this.seedUs;
       // Half a row and a quarter cycle in: on phase, a row reads the same both ways.
       const cycle = ((at * (1 + driftPpm / 1e6) - 1e6 - ROW_US / 2) / periodUs + duty / 2) % 1;
-      if ((cycle + 1) % 1 >= duty) continue;
+      const lit = leds.filter(led => (cycle + led.lead + 2) % 1 < duty);
+      if (!lit.length) continue;
       const o = scanOffsetAt(this.scan, tOffsetUs + t);
-      const y = Math.round((HEIGHT / 2 + o.y / DEG * PX_PER_DEG) * 4) / 4;
-      let line = rows.get(y);
-      if (!line) rows.set(y, line = new Float32Array(WIDTH));
-      const x = WIDTH / 2 + o.x / DEG * PX_PER_DEG / 2;
-      for (let i = Math.max(0, Math.ceil(x - 15)); i <= Math.min(WIDTH - 1, x + 15); i++)
-        line[i]! += Math.exp(-(((i - x) / SPOT_PX.x) ** 2) / 2);
+      for (const led of lit) {
+        const y = Math.round((HEIGHT / 2 + led.y + o.y / DEG * PX_PER_DEG) * 4) / 4;
+        let line = rows.get(y);
+        if (!line) rows.set(y, line = new Float32Array(WIDTH));
+        const x = WIDTH / 2 + led.x + o.x / DEG * PX_PER_DEG / 2;
+        for (let i = Math.max(0, Math.ceil(x - 15)); i <= Math.min(WIDTH - 1, x + 15); i++)
+          line[i]! += Math.exp(-(((i - x) / SPOT_PX.x) ** 2) / 2);
+      }
     }
     const light = new Float32Array(WIDTH * HEIGHT);
     let top = HEIGHT, bottom = 0;
@@ -148,7 +156,7 @@ export class SnakeRig {
   }
 
   /** Closes the loop as the session does, each step from a whole pass at the
-   *  offset flown, for `steps` observations; the phase error (µs) at each. */
+   *  offset flown, for `steps` scores; the phase error (µs) at each. */
   async follow(lock: OpticalLock, steps: number): Promise<{ state: string; errorUs: number }[]> {
     const { windows, periodUs } = this.scan, trace: { state: string; errorUs: number }[] = [];
     const passUs = periodUs + Math.max(...windows.map(w => w.pulseUs));

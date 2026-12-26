@@ -12,7 +12,7 @@ const open = (...args: ConstructorParameters<typeof SnakeRig>) => rig = new Snak
 afterEach(() => { rig?.close(); rig = null; });
 
 const title = ({ cost = null, fault = null, ...seen }: PhaseResult) =>
-  lockTitle({ status: "Searching", offsetUs: 0, driftUs: 0, best: cost, cost, fault, ...seen } satisfies LockFeedback, STRIDE_US);
+  lockTitle({ status: "Searching", offsetUs: 0, driftUs: 0, best: cost, cost, fault, ...seen } satisfies LockFeedback, { strideUs: STRIDE_US, periodUs: 1_971_840 });
 const scan = rigScan(), opens = scan.windows.map(w => w.tOffsetUs);
 
 describe("snake lock on one LED blinking four times a row", () => {
@@ -32,22 +32,31 @@ describe("snake lock on one LED blinking four times a row", () => {
   });
 
   it.each([[0, 0], [150, 0], [-200, 0], [100, 5], [-100, -5]])("locks from %i µs off, clocks %i ppm apart", async (seedUs, driftPpm) => {
-    const trace = await open(scan, { ...RASTER, driftPpm }, seedUs).follow(new OpticalLock(ROW_US), 18);
+    const trace = await open(scan, { ...RASTER, driftPpm }, seedUs).follow(new OpticalLock(ROW_US), 45);
     const locked = trace.findIndex(t => t.state === "Tracking");
     expect(locked).toBeGreaterThan(0);
-    expect(locked).toBeLessThan(10);
+    expect(locked).toBeLessThan(30);
     expect(trace.slice(locked).every(t => t.state === "Tracking")).toBe(true);
-    for (const t of trace.slice(-8)) expect(Math.abs(t.errorUs)).toBeLessThan(RASTER.periodUs / 10);
+    for (const t of trace.slice(-12)) expect(Math.abs(t.errorUs)).toBeLessThan(RASTER.periodUs / 10);
   });
 
   it("finds no phase that lines the rows up where the mirror flies them at another pitch", async () => {
-    const trace = await open(rigScan({}, 7656.25)).follow(new OpticalLock(ROW_US), 20);
+    const trace = await open(rigScan({}, 7656.25)).follow(new OpticalLock(ROW_US), 60);
     expect(trace.some(t => t.state === "Tracking")).toBe(false);
     expect(trace.at(-1)!.state).toBe("Out of range");
   });
 
+  it.each([
+    ["blinking in step", [-120, 0, 120].map(y => ({ x: 0, y, lead: 0 }))],
+    ["blinking in turn", [-90, -30, 30, 90].map((y, k) => ({ x: 0, y, lead: k % 2 / 2 }))],
+  ])("holds several LEDs %s as it holds one", async (_, leds) => {
+    const trace = await open(scan, { ...RASTER, leds }, 100).follow(new OpticalLock(ROW_US), 45);
+    expect(trace.at(-1)!.state).toBe("Tracking");
+    for (const t of trace.slice(-12)) expect(Math.abs(t.errorUs)).toBeLessThan(RASTER.periodUs / 10);
+  });
+
   it("never locks on an LED always on", async () => {
-    const trace = await open(scan, { ...RASTER, duty: 1 }).follow(new OpticalLock(ROW_US), 20);
+    const trace = await open(scan, { ...RASTER, duty: 1 }).follow(new OpticalLock(ROW_US), 60);
     expect(trace.some(t => t.state === "Tracking")).toBe(false);
     expect(trace.at(-1)!.state).toBe("Out of range");
   });
@@ -58,7 +67,7 @@ describe("snake lock on one LED blinking four times a row", () => {
     const { last, scores } = await open(scan, RASTER, 0, { intervalsUs }).watch(3);
     expect(scores.every(c => c === null)).toBe(true);
     expect(last.fault).toBe("small");
-    expect(title(last)).toContain("2 px a row");
+    expect(title(last)).toContain("under 2 px apart");
   });
 
   it("takes no sample, and says so, while the frames miss the pattern", async () => {
@@ -67,7 +76,7 @@ describe("snake lock on one LED blinking four times a row", () => {
     expect(last.frames).toBeGreaterThan(170);
     expect(last.lit).toBe(last.frames);
     expect(last.matched).toBeLessThan(.1);
-    expect(title(last)).toMatch(/^\d% of the frames, 60\.7 ms apart/);
+    expect(title(last)).toMatch(/^Only \d% of the gaps between frames \(60\.7 ms\)/);
   });
 
   it.each([

@@ -35,13 +35,16 @@ it.each([[256, 4, 5000], [256, 4, 0], [96, 24, 5000], [120, 24, 5000]])('samples
     expect(sampled.length).toBeGreaterThanOrEqual(2 * perPass.length);
 });
 
+/** One observation: three scores at the same phase. */
+const look = (pll: OpticalLock, cost: number) => [0, 0, 0].reduce(sum => sum + pll.observe(cost), 0);
+
 it.each([-205, -103, 0, 108, 220])('acquires a %i us seed and follows fractional drift', seed => {
     const pll = new OpticalLock(5120);
     for (let cycle = 0; cycle < 240; cycle++) {
         const target = seed + cycle * .37;
         const error = pll.offsetNs / 1000 - target;
         const cost = -2 + Math.log1p((error / 40) ** 2) * .30 + .001 * Math.sin(cycle);
-        pll.observe(cost);
+        look(pll, cost);
         if (cycle > 85) {
             expect(pll.state).toBe('Tracking');
             // The probe itself, near 11 µs here, and the noise.
@@ -55,8 +58,8 @@ it('rejects missing and featureless measurements', () => {
     const pll = new OpticalLock(5120);
     expect(pll.observe(null)).toBe(0);
     expect(pll.state).toBe('No signal');
-    expect(pll.observe(-1)).toBe(60000);
-    for (let i = 2; i < 22; i++) pll.observe(-1);
+    expect(look(pll, -1)).toBe(60000);
+    for (let i = 2; i < 22; i++) look(pll, -1);
     expect(pll.state).toBe('Out of range');
     expect(pll.offsetNs).toBe(0);
 });
@@ -87,12 +90,12 @@ it('brackets the portrait minimum measured on the physical rig', () => {
         const pll = new OpticalLock(5120);
         costs.forEach((cost, i) => {
             expect(pll.offsetNs).toBe(i * 60000);
-            pll.observe(cost);
+            look(pll, cost);
         });
         expect(pll.state).toBe('Tracking');
         expect(pll.offsetNs / 1000).toBeGreaterThan(200);
         expect(pll.offsetNs / 1000).toBeLessThan(220);
-        // A missing sample restarts the search around the current offset.
+        // A missing sample restarts the search around the phase held.
         pll.observe(null);
         expect(pll.state).toBe('No signal');
         expect(pll.driftNs).toBe(0);
@@ -117,4 +120,53 @@ it('anchors only to a measured flyback between consecutive frames', async () => 
     expect(await sample(8, 100.3)).toBeNull();
     expect(await sample(9, 110.3)).toBeNull();
     expect(await sample(10, 120.3)).toMatchObject({ values: { cost: null, deviceTimestamp: 120_300_000 } });
+});
+
+it('scores a stack only once a whole pass has followed the pattern', async () => {
+    const kernel = createPhaseKernel({ rows: 32, gapsUs: [20_000, 10_000, 10_000, 10_000], stacked: true, samples: [1] });
+    const mat = makeMat(new Uint8Array(80 * 60), [60, 80], 1);
+    const scoredAt: number[] = [];
+    let last: object = {}, seq = 0;
+    for (let k = 0; k < 24; k++) {
+        seq++;
+        // The exposure before a flyback is missed: its stack holds two batches at the next sample.
+        if (k === 14) continue;
+        const ms = 100 + 50 * Math.floor(k / 4) + 10 * (k % 4);
+        const out = await kernel.process({ L: { seq, deviceTimestamp: ms * 1e6, mat } });
+        if (out) last = out.values;
+        if (out && 'cost' in out.values) scoredAt.push(k);
+    }
+    expect(scoredAt).toEqual([5, 9, 13, 21]);
+    expect(last).toMatchObject({ dropped: 1, restarts: 1 });
+});
+
+// Mulberry32: the same noise on every run.
+const noise = (seed: number) => () => {
+    seed = seed + 0x6d2b79f5 | 0;
+    let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+};
+
+it.each([.03, .1, .5, 2])('never tracks scores that say nothing, spread %f, and ends out of range', spread => {
+    for (let seed = 0; seed < 200; seed++) {
+        const pll = new OpticalLock(5120), random = noise(seed);
+        for (let i = 0; i < 200; i++) {
+            pll.observe(-2 + spread * (random() - .5));
+            expect(pll.state).not.toBe('Tracking');
+            expect(Math.abs(pll.offsetNs)).toBeLessThanOrEqual(500_000);
+        }
+        expect(pll.state).toBe('Out of range');
+    }
+});
+
+it('follows a valley no faster than the clocks can drift apart, and then names it', () => {
+    const pll = new OpticalLock(5120);
+    let target = 0;
+    for (let i = 0; i < 600 && pll.state !== 'Out of range'; i++) {
+        look(pll, -2 + ((pll.offsetNs / 1000 - target) / 100) ** 2);
+        if (pll.state === 'Tracking') target += 85;
+        expect(Math.abs(pll.offsetNs / 1000)).toBeLessThan(560 + 70 * i);
+    }
+    expect(pll.state).not.toBe('Tracking');
 });

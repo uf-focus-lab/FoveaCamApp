@@ -10,7 +10,7 @@ import { DEFAULT_ZIGZAG_PROFILE, type ScanProfile, type ScanRefusal } from './co
 import { SCAN_AMP_RANGE, ZIGZAG_PERIOD_US_RANGE, ZIGZAG_ROWS_RANGE } from './scan';
 import { defaultZigzagBatchRows, nearestBatchRows, zigzagCadenceWarning } from './scan-controls';
 import ScanDial from './ScanDial.vue';
-import { lockTitle, type LockFeedback } from './optical-lock';
+import { LOCK_GLYPH, lockTitle, type LockFeedback } from './optical-lock';
 import { rasterTiming } from './raster-timing';
 import type { ScopePatch } from './scope-interaction';
 
@@ -34,7 +34,8 @@ const periodMs = computed(() => raster.value.periodUs / 1000);
 const cadenceWarning = computed(() => zigzagCadenceWarning(props.state, props.maxHz, props.timed));
 const defaultBatchRows = computed(() => defaultZigzagBatchRows(props.state, props.maxHz, props.timed));
 const batchTitle = computed(() => defaultBatchRows.value === null ? 'No batch size fits this timing' : 'Batch rows');
-const lockHint = computed(() => lockTitle(props.locked ? props.feedback : null, raster.value.strideUs));
+const lockHint = computed(() => lockTitle(props.locked ? props.feedback : null, raster.value));
+const lockGlyph = computed(() => props.locked && props.feedback ? LOCK_GLYPH[props.feedback.status] : null);
 const minBatchRows = computed(() => defaultBatchRows.value ?? props.state.zigzag_rows);
 const maxRows = computed(() => Math.min(ZIGZAG_ROWS_RANGE.max,
   Math.floor((ZIGZAG_PERIOD_US_RANGE.max - props.state.zigzag_flyback_blank_us) /
@@ -135,6 +136,7 @@ const axes = [
     <div class="phase-row">
       <label class="option" :title="lockHint">
         <UiToggle label="Optical lock" :title="lockHint" :model-value="!!locked" @update:model-value="emit('lock', $event)" />
+        <StateGlyph class="lock-glyph" :class="{ hidden: !lockGlyph }" :state="lockGlyph ?? 'idle'" :title="lockHint" />
         <span class="lock-label">{{ locked ? (feedback?.status ?? 'Armed') : 'Optical lock' }}</span>
       </label>
       <ScanDial :model-value="state.zigzag_phase" phase-label="Fine phase"

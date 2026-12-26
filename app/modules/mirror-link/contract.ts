@@ -65,6 +65,10 @@ export type ScanTelemetry = {
   period_us: number;
   /** Exposures per period, offsets from the phase anchor. */
   windows: { t_offset_us: number; pulse_us: number }[];
+  /** The place, top to bottom, of the rows each window exposes. */
+  batches: number[];
+  /** What the planner drew: a row, a row and its turn, and the peaks as parts of the mirror's limits. */
+  drawn: { row_us: number; pitch_us: number; limit_use: { acceleration: number; slew: number; voltage: number } };
   /** Exposed share of the period. */
   valid_fraction: number;
   /** The planner's minimum-time turns drew the sweeps. */

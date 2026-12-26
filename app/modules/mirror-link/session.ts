@@ -13,7 +13,7 @@
 import { postToMain } from "@orchestrator/main-link";
 import { zigzagMetadata } from "./raster-timing";
 import type { PhaseFrames, PhaseResult, PictureFault } from "./optical-detector";
-import { OpticalLock, phaseSamplingPlan } from "./optical-lock";
+import { OpticalLock, phaseSamplingPlan, type LockStatus } from "./optical-lock";
 import { captureJsonReplacer } from "@lib/capture-preview";
 import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { setImmediate as yieldTurn } from "node:timers/promises";
@@ -1183,6 +1183,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           period_us: applied.periodUs,
           ...(p.scan_mode === "zigzag" ? { zigzag: zigzagMetadata(p) } : {}),
           windows: applied.windows.map(w => ({ t_offset_us: w.tOffsetUs, pulse_us: w.pulseUs })),
+          batches: applied.batches,
+          drawn: { row_us: applied.timing.rowUs, pitch_us: applied.timing.rowUs + applied.timing.turnUs, limit_use: applied.timing.limitUse },
           valid_fraction: applied.validFraction,
           fastest: applied.timing.fastest,
           residual: scanResidual({
@@ -1242,8 +1244,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         if (phaseWorkers[side]) continue;
         const params = phaseSamplingPlan(eye.applied);
         let loop = new OpticalLock(eye.plan.profile.zigzag_row_duration_us), { revision } = eye;
-        let seen: PhaseFrames = { frames: 0, lit: 0, spacingMs: null, matched: null };
-        const publish = (status: string, cost: number | null = null, fault: PictureFault | null = null) => {
+        let seen: PhaseFrames = { frames: 0, lit: 0, spacingMs: null, matched: null, dropped: 0, restarts: 0 };
+        const publish = (status: LockStatus, cost: number | null = null, fault: PictureFault | null = null) => {
           phaseFeedback[side] = { status, cost, best: loop.best, fault, ...seen, offsetUs: lockOffsetNs[side] / 1000, driftUs: loop.driftNs / 1000 };
           s.telemetry({ snake_feedback: { ...phaseFeedback } });
         };
@@ -1296,7 +1298,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
                 eye.anchorNs = anchorNs;
                 exposeEye(side, eye);
                 stepping = false;
-                publish(loop.state, cost);
+                publish(loop.state, cost, fault);
               }, (e) => {
                 lockOffsetNs[side] -= delta;
                 stopPhase(side);
@@ -1887,6 +1889,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         planned_timing: structuredClone(eye.applied.timing) as unknown as Serializable,
         period_us: eye.applied.periodUs,
         windows: eye.applied.windows.map(w => ({ t_offset_us: w.tOffsetUs, pulse_us: w.pulseUs })),
+        batches: eye.applied.batches,
         valid_fraction: eye.applied.validFraction,
         phase_reference_ns: current.eyes[side].referenceNs.toString(),
         phase_anchor_ns: eye.anchorNs.toString(),

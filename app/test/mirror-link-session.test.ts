@@ -1007,6 +1007,8 @@ describe("streamed scans", () => {
     expect(right.map(e => ((Number(e.atNs - right[0]!.atNs) % periodNs) + periodNs) % periodNs)).toEqual([0, 21.5e6, 55.75e6, 77.25e6]);
     expect(right.every(e => e.everyUs === 90_000)).toBe(true);
     expect(right.map(e => e.slot)).toEqual([0, 1, 2, 3]);
+    expect(h.tele.scan_eyes.R.batches).toEqual([0, 2, 1, 3]);
+    expect(h.tele.scan_eyes.R.drawn).toMatchObject({ row_us: 4375, pitch_us: 5375 });
     expect(new Set(right.map(e => e.program)).size).toBe(1);
     expect(ctl.started.filter(id => id.includes("/raster-stack/"))).toHaveLength(2);
     const pipes = h.session.state.scanPipes;
@@ -1048,10 +1050,11 @@ describe("streamed scans", () => {
     expect(h.lastScan("L")).toBe(before);
     // Batches inside the 2 ms readout alternate frames: the previous offset drains over two 200 ms frames.
     await h.tick(800);
-    phase.result!(phaseSample());
+    for (let look = 0; look < 3; look++) phase.result!(phaseSample({ cost: null, fault: "flat" }));
     await settle();
     const moved = h.lastScan("L")!;
     expect(moved.program).toEqual(before.program);
+    expect(h.tele.snake_feedback.L).toMatchObject({ status: "Searching", fault: "flat" });
     const left = ctl.motion.exposes.filter(e => e.cameras[0] === "L");
     const [first, last] = [left.slice(0, 4), left.slice(-4)];
     expect(last.map(e => e.slot)).toEqual([0, 1, 2, 3]);
@@ -1105,7 +1108,7 @@ describe("streamed scans", () => {
     await vi.advanceTimersByTimeAsync(1000);
     await settle(30);
     await h.tick(800);
-    sample();
+    for (let look = 0; look < 3; look++) sample();
     await settle();
     expect(h.tele.snake_feedback.L.offsetUs).not.toBe(0);
     expect(h.lastScan("L")!.phaseAnchorNs - edited.phaseAnchorNs).toBe(BigInt(h.tele.snake_feedback.L.offsetUs * 1000));

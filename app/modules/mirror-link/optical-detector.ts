@@ -73,6 +73,10 @@ export type PhaseFrames = {
     spacingMs: number | null;
     /** Share of the last pass's gaps that follow the exposure pattern. */
     matched: number | null;
+    /** Frames the detector missed, by their sequence numbers. */
+    dropped: number;
+    /** Times the pattern broke off, and the stack with it. */
+    restarts: number;
 };
 /** `cost` only where a sample was taken; null with the `fault` that hid it. */
 export type PhaseResult = PhaseFrames & { deviceTimestamp: number; cost?: number | null; fault?: PictureFault | null };
@@ -83,7 +87,8 @@ const REPORT_NS = 1e9;
  * stamps the end of an exposure: the gap from the end of the exposure before
  * to that of exposure `k` is `gapsUs[k]`. Every gap rules out the places it
  * does not fit; the place is known once one is left. A stacked picture is
- * scored at each of `samples`, single exposures all together at the last. */
+ * scored at each of `samples` once a whole pass has followed the pattern,
+ * single exposures all together at the last. */
 export const createPhaseKernel: KernelFactory = params => {
     const rows = Number(params.rows);
     const gaps = params.gapsUs as number[], samples = params.samples as number[];
@@ -92,10 +97,12 @@ export const createPhaseKernel: KernelFactory = params => {
         places.map(k => (k + 1) % gaps.length).filter(k => alike(dt, gaps[k]!));
     let prev = 0, previousSeq = -1, places = all;
     let scores: (number | PictureFault)[] = [];
-    let frames = 0, lit = 0, reportedAt = 0;
+    let frames = 0, lit = 0, dropped = 0, restarts = 0, reportedAt = 0;
+    /** Frames in a row that follow the pattern. */
+    let run = 0;
     let pass: { us: number; fits: boolean }[] = [];
     const seen = (): PhaseFrames => ({
-        frames, lit,
+        frames, lit, dropped, restarts,
         spacingMs: pass.length ? pass.map(g => g.us).sort((a, b) => a - b)[pass.length >> 1]! / 1000 : null,
         matched: pass.length ? pass.filter(g => g.fits).length / pass.length : null,
     });
@@ -103,6 +110,7 @@ export const createPhaseKernel: KernelFactory = params => {
     const sample = (mat: Mat<Uint8Array>): number | PictureFault | null => {
         const at = places.length === 1 ? samples.indexOf(places[0]!) : -1;
         if (at < 0) return null;
+        if (params.stacked && run < gaps.length) return null;
         const score = rowMismatch(mat, mat.shape[1]!, mat.shape[0]!, mat.channels, rows);
         if (params.stacked) return score;
         if (at === 0) scores = [];
@@ -122,6 +130,9 @@ export const createPhaseKernel: KernelFactory = params => {
             const dt = (f.deviceTimestamp - prev) / 1000;
             const next = consecutive ? after(places, dt) : [];
             if (prev > 0) pass = [...pass, { us: dt, fits: next.length > 0 }].slice(-gaps.length);
+            if (prev > 0) dropped += Math.max(0, f.seq - previousSeq - 1);
+            if (!next.length && run > 1) restarts++;
+            run = next.length ? run + 1 : 1;
             previousSeq = f.seq;
             prev = f.deviceTimestamp;
             if (!next.length) scores = [];
