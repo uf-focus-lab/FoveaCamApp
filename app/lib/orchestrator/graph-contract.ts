@@ -64,7 +64,7 @@ export type GraphNode = {
   /** Reuse-safe identity generation: a re-created node with the same id
    *  bumps epoch — treat (id, epoch) as the stable layout key. */
   epoch?: number;
-  state?: "parked" | "running" | "failed";
+  state?: "parked" | "running" | "starved" | "failed";
   error?: string;
   stats?: NodeStats;
   /** Pipe-transport extras of the node's row — the live SHM

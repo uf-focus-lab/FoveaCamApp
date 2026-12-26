@@ -61,7 +61,7 @@ declare module "core/Tracker" {
     /** In the wide picture. */
     target: Point2d;
     /** What came of the newest pair. */
-    verdict: "held" | "stepped" | "low score" | "stale" | "skewed";
+    verdict: "held" | "stepped" | "low score" | "stale" | "skewed" | "not following";
     /** Counts the pairs, stepped or held. */
     pairs: number;
     scores: { L: number; R: number };

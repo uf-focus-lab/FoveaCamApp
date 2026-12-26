@@ -11,6 +11,7 @@
 // spec: docs/spec/orchestration/profiler-graph.md#workloads
 
 import type { WorkloadCounterSnapshot } from "@lib/orchestrator/contracts";
+import type { GraphNode } from "@lib/orchestrator/graph-contract";
 import { SATURATED_UTILIZATION, type DispatchStat, type FrameAgeStat, type WorkloadSnapshot } from "@lib/orchestrator/stats";
 
 export type WorkloadCounterRow = {
@@ -54,6 +55,9 @@ export type WorkloadRow = {
   dispatching: number;
   /** No consumer asks for frames, so it rightly makes none. */
   parked: boolean;
+  starved: boolean;
+  /** What the node says is wrong with it. */
+  note: string | null;
   /** A stream paused for over `STALL_FACTOR` of its period though frames are wanted. */
   stalled: boolean;
   /** The worst gap of any of its streams. */
@@ -157,6 +161,8 @@ function ageRow(cur: FrameAgeStat | undefined, prev: FrameAgeStat | undefined): 
   return { lastMs: cur.lastMs, maxMs: Math.max(cur.maxMs, cur.lastMs) };
 }
 
+export type NodeState = Pick<GraphNode, "state" | "error">;
+
 /**
  * The transform. `cur`/`prev` are `perfSnapshot.workloads` from the current
  * and previous poll ticks (`prev` null on the first tick). Workloads present
@@ -167,8 +173,8 @@ function ageRow(cur: FrameAgeStat | undefined, prev: FrameAgeStat | undefined): 
 export function workloadRows(
   cur: Record<string, WorkloadSnapshot>,
   prev: Record<string, WorkloadSnapshot> | null,
-  /** Nodes the graph reports as parked. */
-  parkedNodes: ReadonlySet<string> = new Set(),
+  /** What the graph says of its nodes. */
+  nodes: ReadonlyMap<string, NodeState> = new Map(),
 ): WorkloadRow[] {
   return Object.keys(cur)
     .sort()
@@ -179,7 +185,7 @@ export function workloadRows(
       const dtMs = canDiff ? c.window.snapshotAt - p.window.snapshotAt : null;
       const dtSec = dtMs !== null ? dtMs / 1000 : null;
 
-      const parked = parkedNodes.has(name);
+      const { state, error = null } = nodes.get(name) ?? {}, parked = state === "parked";
       const busy = clamp01(dtMs !== null ? (c.busyMs - p!.busyMs) / dtMs : c.utilization);
       const handing = (w: WorkloadSnapshot) => w.dispatch?.totalMs ?? 0;
       const dispatching = clamp01(dtMs !== null ? (handing(c) - handing(p!)) / dtMs : handing(c) / c.window.uptimeMs);
@@ -202,6 +208,8 @@ export function workloadRows(
         busy,
         dispatching,
         parked,
+        starved: state === "starved",
+        note: error,
         stalled: streams.some((stream) => stream.stalled),
         maxIntervalMs: streams.length ? Math.max(...streams.map((stream) => stream.maxIntervalMs)) : null,
         interval: dtMs !== null,
@@ -218,17 +226,17 @@ export function workloadRows(
 
 // ---- the table ---------------------------------------------------------------
 
-export const stateOf = (row: WorkloadRow): "saturated" | "stalled" | "parked" | "running" =>
-  row.utilization >= UTILIZATION_HIGH ? "saturated" : row.parked ? "parked" : [...row.inputs, ...row.outputs].some((s) => s.stalled && s.ratePerSec === 0) ? "stalled" : "running";
+export const stateOf = (row: WorkloadRow): "saturated" | "starved" | "stalled" | "parked" | "running" =>
+  row.utilization >= UTILIZATION_HIGH ? "saturated" : row.parked ? "parked" : row.starved ? "starved" : [...row.inputs, ...row.outputs].some((s) => s.stalled && s.ratePerSec === 0) ? "stalled" : "running";
 
 const sum = (row: WorkloadRow, what: "count" | "bytes") => row.dispatch?.copies.reduce((total, copy) => total + copy[what], 0) ?? -1;
 const fastest = (streams: readonly WorkloadCounterRow[]) => Math.max(-1, ...streams.map((s) => s.ratePerSec));
-const STATES = ["running", "parked", "stalled", "saturated"];
+const STATES = ["running", "parked", "stalled", "starved", "saturated"];
 
 /** Heading, title and what a click sorts by. */
 export const WORKLOAD_COLUMNS = [
   { id: "name", label: "producer", title: "The graph node, which also names its thread", key: (w: WorkloadRow) => w.name },
-  { id: "state", label: "state", title: "parked: no consumer asks for frames · stalled: frames are asked for and none came since the last sample · saturated: busy and dispatch take 90 % of the thread", key: (w: WorkloadRow) => STATES.indexOf(stateOf(w)) },
+  { id: "state", label: "state", title: "parked: no consumer asks for frames · starved: nothing comes in, the eye holds · stalled: frames are asked for and none came since the last sample · saturated: busy and dispatch take 90 % of the thread", key: (w: WorkloadRow) => STATES.indexOf(stateOf(w)) },
   { id: "in", label: "in Hz", title: "Fastest input", key: (w: WorkloadRow) => fastest(w.inputs) },
   { id: "out", label: "out Hz", title: "Fastest output", key: (w: WorkloadRow) => fastest(w.outputs) },
   { id: "gap", label: "gap ms", title: "Longest wait between two frames in the last 10 s · amber: over twice the period", key: (w: WorkloadRow) => w.maxIntervalMs ?? -1 },

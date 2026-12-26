@@ -96,8 +96,8 @@ triple's stored `zoom_override`, then the calibration-measured fovea↔wide rati
 `paused: scanning`: during a scan each fovea frame is a RING, not the dot the needle was cut
 from, so the node holds, and goes on when the scan stops. Engagement is allowed at any
 time, scanning or not. `hold: mirrors not following`: the loop steps only while the mirrors
-follow. Halted, it does not step. When the planner refuses a step's pose (the mirrors stay on
-the one before), the session writes the loop back to the pose of at least 100 ms earlier.
+follow ([§control-law](./disparity-scope.md#control-law)). A scan started by hand holds the
+loop from the start's first search on, so the scan is centred on the pose the loop had then.
 
 **Seams with the sliders.** On ENGAGE the node is written with `seedVergence` from
 the current commanded ANGLES (never a volts round-trip —

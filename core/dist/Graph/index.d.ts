@@ -93,7 +93,7 @@ declare module "core/Graph" {
     inputs: (Input & { transport: "native" | "ring" | "js"; queue?: { highWater: number; capacity: number } })[];
     output: StreamType | null;
     epoch?: number;
-    state?: "parked" | "running" | "failed";
+    state?: "parked" | "running" | "starved" | "failed";
     error?: string;
     stats?: ProbeSnapshot;
     pipe?: { consumers: number; bytesTotal: number; readers: { by: string; maxHz: number }[] };

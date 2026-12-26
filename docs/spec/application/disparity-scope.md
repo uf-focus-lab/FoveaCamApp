@@ -179,6 +179,12 @@ about the ray to the target, rather than steering four angles that noise lets dr
   pixels, so the pinhole of the `lens` parameter turns them into angles. Feeding back on
   the image-MATCHED position (not the calibration-predicted one) lets a constant
   extrinsic offset be absorbed by the loop instead of biasing convergence.
+- **It steps only while the mirrors follow.** Each aim carries an answer the planner gives once
+  it took the sample: whether an eye follows that track, on that very direction, with the
+  output on (`Following` in `Vergence.h`). Without both eyes' yes, or with an answer due for over 100 ms, the node
+  goes back to the last pose both took, says `not following`, and sends that pose with each
+  pair until it is taken. So a halt, a refusal, a scan, or a lost link or controller integrates nothing,
+  and the eyes go on from where they stood.
 - **Low score**: either match below `minScore` (or no number) steps nothing.
 - **The pose is the integral.** Each quantity moves by `ki × error × dt`, with `dt` the time
   since the last step in ms × `sensitivity`, at most 10, and stays within its limits. The

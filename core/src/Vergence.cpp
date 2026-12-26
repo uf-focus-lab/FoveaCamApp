@@ -27,6 +27,7 @@ const char *nameOf(Vergence::Verdict v) {
   case Vergence::Verdict::LowScore: return "low score";
   case Vergence::Verdict::Stale: return "stale";
   case Vergence::Verdict::Skewed: return "skewed";
+  case Vergence::Verdict::NotFollowing: return "not following";
   }
   return "";
 }
@@ -54,6 +55,14 @@ public:
     setParams(a.params);
   }
   ~VergenceNode() override { stop(); }
+
+  Status status() override {
+    switch (verdict_) {
+    case Vergence::Verdict::Stale: return {"running", "match stale: its frame or its partner is too old to step on"};
+    case Vergence::Verdict::NotFollowing: return {"running", "mirrors not following: nothing is integrated"};
+    default: return {"running", {}};
+    }
+  }
 
   void setParams(const Value &p) override {
     Vergence::Params next;
@@ -97,8 +106,10 @@ public:
       send = true;
       if (point)
         law_.aim(*point, Arv::steadyNowNs());
-      if (dof)
+      if (dof) {
         law_.set(*dof);
+        following_->place(law_.dof());
+      }
     }
     if (send)
       rest();
@@ -122,10 +133,16 @@ private:
     const Vec2 center{r.origin.x + (r.rect.x + r.rect.width / 2.0) / scale_,
                       r.origin.y + (r.rect.y + r.rect.height / 2.0) / scale_};
     const auto pairs = law_.pairs();
-    const auto verdict = law_.match(eye, {center, r.score, r.seq, r.stampNs}, Arv::steadyNowNs());
+    const int64_t now = Arv::steadyNowNs();
+    const bool on = following_->on(now);
+    if (!on)
+      law_.set(following_->pose());
+    const auto verdict = law_.match(eye, {center, r.score, r.seq, r.stampNs}, now, on);
     if (!verdict)
       return;
     verdict_ = *verdict;
+    if (*verdict == Vergence::Verdict::Stale)
+      meter_.drop();
     // The next tracked frame carries the new pose itself.
     if (law_.pairs() != pairs && !tracking_)
       rest();
@@ -166,6 +183,7 @@ private:
 
   void steer(const Motion::TrackSample &ray) {
     auto s = SteerResult::create();
+    auto answers = Motion::Following::sent(following_, law_.dof(), Arv::steadyNowNs());
     for (int e = 0; e < 2; ++e) {
       const Vec2 turn{law_.offset(e).x + turn_[e].x, law_.offset(e).y + turn_[e].y};
       s->eye[e] = Motion::TrackSample::create();
@@ -174,6 +192,7 @@ private:
       s->eye[e]->distanceMm = law_.distanceMm();
       s->eye[e]->atNs = ray.atNs;
       s->eye[e]->maxAgeUs = ray.maxAgeUs;
+      s->eye[e]->answer = std::move(answers[size_t(e)]);
     }
     send(std::move(s));
   }
@@ -204,6 +223,7 @@ private:
   }
 
   Vergence law_;
+  const Motion::Following::Ptr following_ = std::make_shared<Motion::Following>();
   const std::unique_ptr<TrackPredictor> predictor_;
   double scale_ = 1; // match pixels per wide pixel
   std::array<Vec2, 2> turn_; // of each eye alone, rad
@@ -212,7 +232,7 @@ private:
   int misses_ = 0;
   uint64_t tracked_ = 0;
   cv::Rect box_;
-  Vergence::Verdict verdict_ = Vergence::Verdict::Held;
+  std::atomic<Vergence::Verdict> verdict_ = Vergence::Verdict::Held;
 };
 
 const Kind::Add vergence{{

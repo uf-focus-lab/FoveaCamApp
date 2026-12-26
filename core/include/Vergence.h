@@ -10,6 +10,9 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <optional>
 
 #include <Motion/Calibration.h>
@@ -50,7 +53,7 @@ public:
     uint64_t seq = 0;
     int64_t stampNs = 0;
   };
-  enum class Verdict { Held, Stepped, LowScore, Stale, Skewed };
+  enum class Verdict { Held, Stepped, LowScore, Stale, Skewed, NotFollowing };
 
   void setParams(const Params &p) {
     params_ = p;
@@ -70,8 +73,12 @@ public:
   Vec2 target() const { return targets_.empty() ? Vec2{} : targets_.back().px; }
 
   /** Takes one eye's match, 0 = left. The match that completes a pair decides it, once
-   *  per pair; nothing while the other eye's is still to come. */
-  std::optional<Verdict> match(int eye, const Match &m, int64_t now) {
+   *  per pair; nothing while the other eye's is still to come. The law steps only while
+   *  the mirrors `follow`. */
+  std::optional<Verdict> match(int eye, const Match &m, int64_t now, bool follow = true) {
+    // A producer that was replaced counts from the start again.
+    if (latest_[eye] && m.seq < latest_[eye]->seq)
+      restart();
     latest_[eye] = Arrived{m, now};
     const auto &other = latest_[1 - eye];
     if (!other || m.seq < other->seq)
@@ -85,7 +92,7 @@ public:
       return std::nullopt;
     stepped_ = other->seq;
     ++pairs_;
-    return step(now, m.stampNs);
+    return step(now, m.stampNs, follow);
   }
 
   uint64_t pairs() const { return pairs_; }
@@ -117,7 +124,12 @@ private:
     return target();
   }
 
-  Verdict step(int64_t now, int64_t stampNs) {
+  void restart() {
+    latest_ = {};
+    stepped_ = 0;
+  }
+
+  Verdict step(int64_t now, int64_t stampNs, bool follow) {
     error_.reset();
     if (!params_.lens)
       return Verdict::Held;
@@ -127,6 +139,8 @@ private:
     error_ = Dof{{t.x - (l.x + r.x) / 2, t.y - (l.y + r.y) / 2}, r.x - l.x, (r.y - l.y) / 2};
     if (params_.hold)
       return Verdict::Held;
+    if (!follow)
+      return Verdict::NotFollowing;
     if (!(score(0) >= params_.minScore) || !(score(1) >= params_.minScore))
       return Verdict::LowScore;
     const double dt = last_ ? std::min(double(now - *last_) / 1e6 * params_.sensitivity, params_.maxStep) : params_.maxStep;
@@ -151,6 +165,70 @@ private:
   std::optional<Dof> error_;
   std::optional<int64_t> last_;
   uint64_t stepped_ = 0, pairs_ = 0;
+};
+
+/** Whether both mirrors take what the law sends them, and the pose they took last. The
+ *  answers come from another thread than the rest. */
+class Following {
+public:
+  using Ptr = std::shared_ptr<Following>;
+  /** How long an answer may be outstanding. */
+  static constexpr int64_t ANSWER_NS = 100'000'000;
+
+  /** A pose goes out; the answer to pass on for each eye. */
+  static std::array<std::function<void(bool)>, 2> sent(const Ptr &self, Dof dof, int64_t now) {
+    std::scoped_lock lock(self->mutex_);
+    if (self->told() == self->sent_)
+      self->waitingNs_ = now;
+    const uint64_t n = ++self->sent_;
+    const auto of = [&](int e) {
+      return [self, n, dof, e](bool taken) {
+        std::scoped_lock lock(self->mutex_);
+        if (n <= self->eyes_[e].n)
+          return;
+        auto &eye = self->eyes_[e];
+        eye.n = n;
+        eye.taken = taken;
+        if (taken) {
+          eye.took = n;
+          if (n > self->placed_)
+            eye.dof = dof;
+        }
+      };
+    };
+    return {of(0), of(1)};
+  }
+  /** The operator puts the eyes on `dof`: taken or not, the loop goes on from there. */
+  void place(Dof dof) {
+    std::scoped_lock lock(mutex_);
+    placed_ = sent_;
+    for (auto &e : eyes_)
+      e.dof = dof;
+  }
+  /** Both eyes took the newest pose, or its answer is still due. */
+  bool on(int64_t now) const {
+    std::scoped_lock lock(mutex_);
+    return eyes_[0].taken && eyes_[1].taken && (told() == sent_ || now - waitingNs_ <= ANSWER_NS);
+  }
+  /** The newest pose both eyes took. */
+  Dof pose() const {
+    std::scoped_lock lock(mutex_);
+    return eyes_[eyes_[1].took < eyes_[0].took].dof;
+  }
+
+private:
+  struct Eye {
+    uint64_t n = 0; // of the last answer
+    bool taken = false;
+    uint64_t took = 0; // the last one taken, and its pose
+    Dof dof;
+  };
+  uint64_t told() const { return std::min(eyes_[0].n, eyes_[1].n); }
+
+  mutable std::mutex mutex_;
+  std::array<Eye, 2> eyes_;
+  uint64_t sent_ = 0, placed_ = 0;
+  int64_t waitingNs_ = 0;
 };
 
 } // namespace Motion

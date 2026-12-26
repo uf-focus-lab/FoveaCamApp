@@ -2620,9 +2620,8 @@ describe("accessory commands", () => {
     try {
       h.fault({ source: "actuation", kind: "halted", detail: "Mirror output was switched off" });
       await h.call("steer", { x: 32, y: 20 });
-      expect(loop().hold).toBe(true);
       const sent = ctl.motion.follows.length;
-      pair({}, "held");
+      pair({ verge: 0.2 }, "not following");
       await h.tick();
       expect(h.tele.vergence_status).toBe("hold: mirrors not following");
       expect(h.session.state.verge).toBe(0.2);
@@ -2640,19 +2639,52 @@ describe("accessory commands", () => {
   it("vergence returns to the last pose the mirrors took when a step is refused", async () => {
     const h = await harness();
     await h.call("startVergence");
-    for (const verge of [0.2, 0.3, 0.4]) {
-      pair({ verge });
-      await h.tick(120);
+    pair({ verge: 0.3 });
+    await h.tick(120);
+    const written = loop().set!.n;
+    for (let i = 0; i < 40; i++) {
+      h.fault({ source: "planner", kind: "plan", lane: "L", detail: "Range" });
+      pair({ verge: 0.3 }, "not following");
+      await h.tick(33);
+      expect(h.tele.vergence_status).toBe("hold: mirrors not following");
     }
-    h.fault({ source: "planner", kind: "plan", lane: "L", detail: "Range" });
-    expect(loop().set!.dof!.verge).toBe(0.3);
-    pair();
-    await h.tick();
-    expect(h.tele.vergence_status).toBe("hold: mirrors not following");
+    expect(h.session.state.verge).toBe(0.3);
+    expect(loop().set!.n).toBe(written); // the node takes the step back, no message does
     await h.tick(120);
     pair();
     await h.tick();
     expect(h.tele.vergence_status).toBe("tracking");
+  });
+
+  it("a scan started by hand keeps the centre it was asked at, whatever the loop shows meanwhile", async () => {
+    const h = await harness();
+    await h.call("startVergence");
+    pair({ panX: 0.01, verge: 0.2 });
+    let found!: () => void;
+    ctl.motion.searching = new Promise(resolve => { found = resolve; });
+    const started = h.call("startScan");
+    await h.tick();
+    expect(loop()).toMatchObject({ hold: true, set: { dof: { panX: 0.01, verge: 0.2 } } });
+    const before = loop().set!;
+    ctl.emit!("win/mirror-link/vergence", { set: before.n, dof: { ...before.dof, panX: 0.08, verge: 0.9 }, verdict: "stepped", pairs: ++pairs });
+    found();
+    ctl.motion.searching = null;
+    expect(await started).toBe(true);
+    const centre = ctl.motion.scans.at(-1)!;
+    await h.call("stopScan");
+    expect(h.session.state.verge).toBe(0.2);
+    expect(JSON.stringify(centre, (_, v) => typeof v === "bigint" ? String(v) : v)).not.toContain("0.08");
+    expect(loop()).toMatchObject({ hold: false, set: { dof: { panX: 0.01, verge: 0.2 } } });
+  });
+
+  it("starts again from the pose the mirrors last had when the controller returns", async () => {
+    const h = await harness();
+    await h.call("startVergence");
+    pair({ panX: 0.004, verge: 0.3 });
+    for (let i = 0; i < 40; i++) pair({ panX: 0.004, verge: 0.3 }, "not following");
+    h.fault({ source: "actuation", kind: "halted", detail: "Controller closed" });
+    await h.call("steer", { x: 0, y: 0 });
+    expect(ctl.motion.tracks[1]!.pose!.distanceMm).toBeCloseTo(BASELINE / 0.09, 3);
   });
 
   it("hears a cancel that arrives while it writes camera registers", async () => {

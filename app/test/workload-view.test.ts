@@ -243,13 +243,20 @@ describe("workloadRows — dispatch and frame age", () => {
 describe("the workloads table", () => {
   const none = { count: 0, bytes: 0, ms: 0 };
   const dispatch = (frames: number, totalMs: number) => ({ frames, taps: 0, totalMs, waitMs: 0, tap: none, ring: none, record: none });
-  const row = (over: Partial<WorkloadSnapshot>, parked: string[] = []) => workloadRows({ w: snap(over) }, null, new Set(parked))[0]!;
+  const row = (over: Partial<WorkloadSnapshot>, parked: string[] = []) =>
+    workloadRows({ w: snap(over) }, null, new Map(parked.map((id) => [id, { state: "parked" }])))[0]!;
 
   it("calls a thread saturated when its work and its dispatch together take it", () => {
     const copying = row({ utilization: 0.3, dispatch: dispatch(10, 650) });
     expect(copying).toMatchObject({ busy: 0.3, dispatching: 0.65, utilization: 0.95 });
     expect(stateOf(copying)).toBe("saturated");
     expect(stateOf(row({ utilization: 0.3, dispatch: dispatch(10, 100) }))).toBe("running");
+  });
+
+  it("names a node whose input went away, and what it says is wrong", () => {
+    const [starved] = workloadRows({ w: snap({}) }, null, new Map([["w", { state: "starved", error: "starved: no aim for 412 ms" }]]));
+    expect(stateOf(starved!)).toBe("starved");
+    expect(starved!.note).toBe("starved: no aim for 412 ms");
   });
 
   it("says a producer is parked, never stalled, however long its gap grows", () => {

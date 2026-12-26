@@ -89,6 +89,19 @@ try {
   assert(last.dof.verge > 0.1 && Math.abs(last.dof.v_shift - 0.004) < 1e-3);
   assert.deepEqual(row().inputs.slice(0, 2).map(({ transport }) => transport), ["native", "native"]);
 
+  // ---- a mirror that goes elsewhere: the loop asks on, integrates nothing, and picks up there ----
+  const pairsOn = async (n: number) => { const from = last.pairs; await waitUntil(() => last.pairs >= from + n, 5000, `${n} pairs`); };
+  const taken = last.dof;
+  motion.follow("L", { angles: START });
+  patch("L", matches.L!, { target: { x: 0.05, y: 0.02 } });
+  await pairsOn(40);
+  assert.equal(last.verdict, "not following");
+  assert(last.error!.panX !== 0 && Math.abs(last.dof.verge - taken.verge) < 0.02, `wound up: ${JSON.stringify([taken, last.dof])}`);
+  patch("L", matches.L!, { target: PARTS.L });
+  motion.follow("L", { track: 1 });
+  await waitUntil(() => last.verdict === "stepped", 1000, "following again");
+  await waitUntil(() => onto(START), 4000, "verged after it");
+
   // ---- a match nobody can trust ----
   patch("L", matches.L!, { found: false });
   await waitUntil(() => last.verdict === "low score", 1000, "low score");
@@ -148,6 +161,24 @@ try {
   set({ set: { n: 6, point: pxOf(START) } });
   await sleep(300);
   assert(off(rest.L, at().L) < 1e-6 && off(rest.R, at().R) < 1e-6);
+
+  // ---- the controller goes: nothing is integrated, and the next one starts where this one was ----
+  motion.follow("L", { track: 1 });
+  motion.follow("R", { track: 2 });
+  set({ turn: undefined, set: { n: 7, point: pxOf(START) } });
+  await waitUntil(() => last.verdict === "stepped" && onto(START), 4000, "verged before the cut");
+  const cut = last.dof;
+  device.close();
+  patch("L", matches.L!, { target: { x: 0.05, y: 0.02 } });
+  await pairsOn(40);
+  assert.equal(last.verdict, "not following");
+  assert(Math.abs(last.dof.verge - cut.verge) < 0.02 && Math.abs(last.dof.panX - cut.panX) < 2e-3, `wound up: ${JSON.stringify([cut, last.dof])}`);
+
+  // ---- a dead input is named, though nothing arrives to say so ----
+  const out = () => Graph.report().find(({ id }) => id === "outL")!;
+  assert.equal(out().state, "running");
+  patch("L", matches.L!, { hz: 0.4 });
+  await waitUntil(() => out().state === "starved" && /^starved: no aim for \d+ ms/.test(out().error!), 2000, "starved");
   for (const end of [...ends, untap]) end();
   Graph.apply("test", {});
   console.log("OK: both eyes verge natively, held, stepped, tracked, lost, dragged and halted");

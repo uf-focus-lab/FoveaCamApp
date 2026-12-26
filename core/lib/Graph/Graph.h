@@ -29,7 +29,7 @@ struct Kind;
 struct Build;
 
 struct Status {
-  std::string state = "parked"; // parked, running or failed
+  std::string state = "parked"; // parked, running, starved or failed
   std::string error;
 };
 

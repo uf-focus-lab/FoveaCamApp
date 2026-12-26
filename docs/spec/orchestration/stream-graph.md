@@ -174,7 +174,8 @@ source is linked before the old one is let go. A node being read cannot be repla
 | `mirror-out` | an aim, a track, or one `eye` of a `steer` | the same, to the lane [the lease](./controller.md#motion-lease) drives with it |
 
 **`mirror-out` passes on nothing older than `maxAgeMs` (200)**, counted from the frame's own
-stamp: the eye holds and the node's fault says `stale` until a fresh sample comes.
+stamp: the eye holds and the node's fault says `stale` until a fresh sample comes. When nothing
+at all arrived for that long its state is `starved`.
 
 **SHM pipes** are the frame backbone: a C++ publisher thread owns the
 seqlock/memcpy off the JS loop; `PipeSpec` declares format/dtype/dims/

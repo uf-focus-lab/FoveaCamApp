@@ -216,7 +216,7 @@ async function tick(): Promise<void> {
     workloads.value = workloadRows(
       s.workloads ?? {},
       prev.snapshot?.workloads ?? null,
-      new Set(s.graph?.nodes.filter((n) => n.state === "parked").map((n) => n.id)),
+      new Map(s.graph?.nodes.map((n) => [n.id, n])),
     );
     graphTopology.value = selectTopology(s.graph, () =>
       deriveTopology(

@@ -522,11 +522,81 @@ static void vergence() {
   EXPECT(v.match(1, {px(0, 0), 0.9, 21, 1515 * MS}, 1533 * MS) == V::Verdict::Skewed);
 
   // Every write and every step stays within the limits.
+  // While no mirror follows, the error is told and nothing is integrated.
+  v = law();
+  for (uint64_t n = 1; n <= 40; n++) {
+    v.match(0, {px(0, 0), 0.9, n, int64_t(n) * 33 * MS}, int64_t(n) * 33 * MS, false);
+    EXPECT(v.match(1, {px(0, 0), 0.9, n, int64_t(n) * 33 * MS}, int64_t(n) * 33 * MS, false) == V::Verdict::NotFollowing);
+  }
+  EXPECT(v.dof().pan.x == 0 && near(v.error()->pan.x, 0.1));
+  // A producer that starts again counts from one.
+  EXPECT(pair(v, 1, px(0, 0), px(0, 0), 2000 * MS) == V::Verdict::Stepped);
+
   v.set({{1, -1}, 5, 1});
   EXPECT(v.dof().pan.x == 0.05 && v.dof().pan.y == -0.05 && v.dof().verge == 1 && v.dof().shift == 0.02);
   p.limits.verge = 0.5;
   v.setParams(p);
   EXPECT(v.dof().verge == 0.5);
+}
+
+// A reader that stands still costs records, counted, and never the thread that pushes.
+static void exposureQueue() {
+  using Queue = PortQueue<ExposureEvent::Ptr>;
+  std::atomic<bool> release = false;
+  std::atomic<int> read = 0;
+  struct Reader : Subscriber<ExposureEvent::Ptr> {
+    Reader(std::atomic<bool> *release, std::atomic<int> *read) : release(release), read(read) {}
+    void push(const ExposureEvent::Ptr &e) override {
+      while (e && !*release)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      *read += e != nullptr;
+    }
+    std::atomic<bool> *release;
+    std::atomic<int> *read;
+  };
+  auto queue = Queue::create();
+  auto reader = subscribeTo<Reader>(queue.get(), &release, &read);
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  const auto start = std::chrono::steady_clock::now();
+  for (int i = 0; i < 3000; i++)
+    queue->push(ExposureEvent::create());
+  EXPECT(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(200));
+  const uint64_t dropped = queue->dropped();
+  EXPECT(dropped >= 3000 - Queue::DEPTH - 1 && dropped <= 3000 - Queue::DEPTH);
+  release = true;
+  for (int i = 0; i < 2000 && uint64_t(read) + dropped < 3000; i++)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  EXPECT(uint64_t(read) + dropped == 3000);
+}
+
+// The loop goes on from the pose both mirrors took last.
+static void following() {
+  const auto f = std::make_shared<Following>();
+  const auto at = [](double pan) { return Dof{{pan, 0}, 0, 0}; };
+  EXPECT(!f->on(0)); // nobody has taken anything yet
+  auto a = Following::sent(f, at(0.1), 1 * MS);
+  a[0](true);
+  EXPECT(!f->on(1 * MS));
+  a[1](true);
+  EXPECT(f->on(1000 * MS) && f->pose().pan.x == 0.1);
+  // An answer may be on its way for a while, not for ever.
+  auto b = Following::sent(f, at(0.2), 1000 * MS);
+  EXPECT(f->on(1050 * MS) && !f->on(1101 * MS) && f->pose().pan.x == 0.1);
+  auto c = Following::sent(f, at(0.3), 1090 * MS);
+  EXPECT(!f->on(1101 * MS));
+  // One eye refuses: the pose is the last both took.
+  c[0](true);
+  c[1](false);
+  EXPECT(!f->on(1110 * MS) && f->pose().pan.x == 0.1);
+  b[0](false); // overtaken
+  auto d = Following::sent(f, at(0.4), 1120 * MS);
+  d[0](true), d[1](true);
+  EXPECT(f->on(1120 * MS) && f->pose().pan.x == 0.4);
+  // An operator's pose stands, whatever an answer to an older one says.
+  auto e = Following::sent(f, at(0.5), 1130 * MS);
+  f->place(at(-0.2));
+  e[0](true), e[1](true);
+  EXPECT(f->pose().pan.x == -0.2);
 }
 
 // One eye's servo as docs/spec/application/split-tracking.md#visual-servo has it.
@@ -726,6 +796,8 @@ int main() {
   crew();
   servo();
   vergence();
+  following();
+  exposureQueue();
   markerServo();
   reserve();
   depth();

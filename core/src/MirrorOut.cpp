@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 //
 // The node kind `mirror-out`: hands aims to the motion stream, which a session's lease
-// links it to. It passes nothing on that comes from a sample too old to act on.
+// links it to. It passes nothing on that comes from a sample too old to act on, and
+// says so when nothing comes at all.
 // spec: docs/spec/orchestration/stream-graph.md#control-paths
 
 #include "ControlNode.h"
@@ -29,6 +30,9 @@ public:
     maxAgeNs_ = int64_t(ms * 1e6);
   }
   Status status() override {
+    const int64_t gap = Arv::steadyNowNs() - arrivedNs_;
+    if (gap > maxAgeNs_)
+      return {"starved", "starved: no aim for " + std::to_string(gap / 1'000'000) + " ms, the eye holds"};
     return {"running", held_->stale ? "stale: the eye holds, its last sample was too old to act on" : ""};
   }
 
@@ -48,10 +52,11 @@ protected:
 
 private:
   void take(const Aim &aim) {
-    const int64_t age = Arv::steadyNowNs() - aim->atNs;
+    const int64_t now = Arv::steadyNowNs(), age = now - aim->atNs;
+    arrivedNs_ = now;
     const bool stale = age > maxAgeNs_;
     if (stale)
-      ++held_->dropped;
+      ++held_->dropped, this->meter_.drop();
     if (!held_->stale.exchange(stale) && stale)
       this->show([&]() -> Value { return held_->shown(); });
     if (stale)
@@ -87,7 +92,8 @@ private:
 
   const char *const tag_;
   const int eye_; // of a `steer`, which aims both
-  int64_t maxAgeNs_ = 0;
+  std::atomic<int64_t> maxAgeNs_ = 0;
+  std::atomic<int64_t> arrivedNs_ = Arv::steadyNowNs();
   const std::shared_ptr<Held> held_ = std::make_shared<Held>();
 };
 

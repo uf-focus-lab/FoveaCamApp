@@ -521,6 +521,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     // exposures are queued at fixed offsets from the eye's phase anchor.
 
     let scanActive = false;
+    /** A scan is being started about the pose the loop was on. */
+    let centring = false;
     /** Invalidates a queued drag-release engagement when intent changes. */
     let targetingEpoch = 0;
     let startsPending = 0;
@@ -856,7 +858,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         return;
       }
       if (fault.source !== "planner" || fault.kind !== "plan") return;
-      if (tracked) return stepRefused();
+      if (tracked) return; // the `vergence` node takes the step back itself
       if (!run) return;
       const side = fault.lane;
       if (side !== "L" && side !== "R") return;
@@ -944,6 +946,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       };
       resetRunStats();
       let streamed = false;
+      centring = true;
+      if (vergenceEngaged) writeDof(dof);
       try {
         await findTurns(EYES.map(side => ({ side, plan: plans[side], center: eyeCenter(side) })), { signal });
         await leaveIfCancelled();
@@ -982,8 +986,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         }
         run = { id: ++runIds, eyes };
         scanActive = true;
-        tracked = false;
-        if (vergenceEngaged) writeDof(dof); // the node holds the pose the scan is centred on
+        tracked = centring = false;
         syncScanPipes();
         for (const side of EYES) {
           await applyEyeGain(side, plans[side].mode);
@@ -1000,7 +1003,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       } catch (e) {
         const current = run;
         run = null;
-        scanActive = false;
+        scanActive = centring = false;
         syncVergence();
         cancelReplace();
         try {
@@ -2136,9 +2139,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     /** The last write, which the node takes once per `n`. */
     let write: NonNullable<VergenceParams["set"]> = { n: 0 };
     let sentParams = "";
-    /** The pose at the last two write-backs: what the mirrors took before a refused step. */
-    let settled: VergenceSeed[] = [];
-    let refusedAt = -Infinity;
+    /** When a pair last found the mirrors elsewhere. */
+    let notFollowingAt = -Infinity;
 
     const superseded = () => vergenceOwner === "automatic" && (automaticVergenceRun?.expired || startsPending > 0);
 
@@ -2153,7 +2155,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         limits: { pan: SHIFT_LIMIT, verge: vergeLimit(), v_shift: VSHIFT_LIMIT },
         sensitivity, maxStep: MAX_STEP, minScore: min_score,
         // A scan's needle is a ring, not the dot it is matched against.
-        hold: scanActive || !!motion?.halted || superseded(),
+        hold: scanActive || centring || superseded(),
         set: write,
         turn: { L: { ...eyeTrim.L }, R: { ...eyeTrim.R } },
       };
@@ -2173,12 +2175,6 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       dof = next;
       write = { n: write.n + 1, point: target, dof: { panX: next.pan.x, panY: next.pan.y, verge: next.verge, v_shift: next.v_shift } };
       syncVergence();
-    }
-
-    /** The mirrors stay where they were: so does the loop. */
-    function stepRefused(): void {
-      refusedAt = now();
-      if (vergenceEngaged && settled[0]) writeDof(settled[0]);
     }
 
     function publishVergenceStatus(): void {
@@ -2203,7 +2199,6 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       const t = now();
       if (!force && t - lastDofWrite < DOF_WRITE_INTERVAL_MS) return;
       lastDofWrite = t;
-      settled = [...settled.slice(-1), dof];
       s.setState("verge", dof.verge);
       s.setState("shift", deg(dof.v_shift));
       publishScanGeometry(); // `pan` moves the pattern without touching state
@@ -2230,13 +2225,14 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
 
     function onVergence(r: VergenceResult): void {
       if (!vergenceEngaged || superseded()) return;
-      vergenceStatus = scanActive ? "paused: scanning"
-        : motion?.halted || now() - refusedAt < DOF_WRITE_INTERVAL_MS ? NOT_FOLLOWING
+      if (r.verdict === "not following") notFollowingAt = now();
+      vergenceStatus = scanActive || centring ? "paused: scanning"
+        : motion?.halted || now() - notFollowingAt < DOF_WRITE_INTERVAL_MS ? NOT_FOLLOWING
         : r.verdict === "stale" ? "hold: match stale"
         : r.verdict === "low score" ? "hold: match low score"
         : "tracking";
       // Shown before the last write, the pose is not the node's any more.
-      if (r.set === write.n && !scanActive && !motion?.halted) {
+      if (r.set === write.n && !scanActive && !centring) {
         dof = { pan: { x: r.dof.panX, y: r.dof.panY }, verge: r.dof.verge, v_shift: r.dof.v_shift };
         writeBackDof(); // republishes the geometry
       }
@@ -2257,7 +2253,6 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         SEED_PARALLEL_EPS,
       );
       writeDof(seed);
-      settled = [seed];
     }
 
     /** Local mirror of the published refusal — the runtime hands no telemetry
@@ -2318,7 +2313,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       }
       vergenceEngaged = true;
       vergenceOwner = owner;
-      refusedAt = -Infinity;
+      notFollowingAt = -Infinity;
       vergenceStatus = scanActive ? "paused: scanning" : "tracking";
       s.setState("auto_vergence", true);
       publishVergenceBlocked(null);

@@ -31,7 +31,7 @@ const rate = (row: WorkloadRow, side: "inputs" | "outputs") => row[side].length 
     <tbody>
       <tr v-for="w in shown" :key="w.name" :class="stateOf(w)">
         <td class="name" :title="`${w.name}\nThread ${w.name}`"><span class="path"><span class="head">{{ shortName(w.name).head }}</span><span>{{ shortName(w.name).tail }}</span></span></td>
-        <td class="state">{{ stateOf(w) }}</td>
+        <td class="state" :title="w.note ?? undefined">{{ stateOf(w) }}</td>
         <td class="in" :title="streamsTitle(w.inputs)">{{ w.parked ? "—" : rate(w, "inputs") }}</td>
         <td class="out" :title="streamsTitle(w.outputs)">{{ w.parked ? "—" : rate(w, "outputs") }}</td>
         <td class="gap" :class="{ stall: w.stalled }" :title="streamsTitle([...w.inputs, ...w.outputs])">{{ w.parked ? "—" : num(w.maxIntervalMs) }}</td>
@@ -73,7 +73,7 @@ th.load { inline-size: 80px; }
 i.busy { background: var(--accent-bright); }
 i.handing { background: color-mix(in srgb, var(--accent-bright) 45%, transparent); }
 .parked td { color: var(--text-faint); }
-.gap.stall, .stalled .state { color: var(--warn); }
+.gap.stall, .stalled .state, .starved .state { color: var(--warn); }
 .saturated td { background: color-mix(in srgb, var(--danger) 14%, transparent); }
 .saturated .state { color: var(--danger-text); font-weight: 700; }
 .saturated i.busy { background: var(--danger-strong); }

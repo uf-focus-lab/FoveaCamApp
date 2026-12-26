@@ -153,7 +153,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
         sensitivity,
         maxStep: DT_MAX_FRAMES,
         minScore: min_score,
-        hold: dragging || override.engaged || !!motion?.halted || (trial ? !trial.step : frozen()),
+        hold: dragging || override.engaged || (trial ? !trial.step : frozen()),
         follow: trackerArmed && !dragging ? armRun : 0,
         set: write,
         partnerMs: matchStaleMsFor(triggerSync.engaged, triggerSync.minIntervalMs),
@@ -580,6 +580,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
         return trackerActive ? `${base} · following` : base;
       }
       if (frozen()) return "frozen";
+      if (verdict === "not following") return "mirrors not following";
       return verdict === "low score" ? verdict : "tracking";
     }
 
