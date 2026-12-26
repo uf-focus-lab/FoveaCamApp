@@ -28,6 +28,7 @@ const char *nameOf(Vergence::Verdict v) {
   case Vergence::Verdict::Held: return "held";
   case Vergence::Verdict::Stepped: return "stepped";
   case Vergence::Verdict::LowScore: return "low score";
+  case Vergence::Verdict::Confirming: return "confirming";
   case Vergence::Verdict::Ambiguous: return "ambiguous";
   case Vergence::Verdict::Stale: return "stale";
   case Vergence::Verdict::Skewed: return "skewed";
@@ -82,7 +83,7 @@ public:
   Status status() override {
     switch (verdict_) {
     case Vergence::Verdict::Ambiguous: return {"running", "match ambiguous: two places fit alike, one about as near as the other"};
-    case Vergence::Verdict::Stale: return {"running", "match stale: its frame or its partner is too old to step on"};
+    case Vergence::Verdict::Stale: return {"running", "match stale: its frame or its partner is too old to step on, or shows the pose before a write"};
     case Vergence::Verdict::NotFollowing: return {"running", "mirrors not following: nothing is integrated"};
     default: return {"running", {}};
     }
@@ -108,7 +109,7 @@ public:
     bool send = false;
     if (follow != follow_) {
       follow_ = follow;
-      law_.seed();
+      law_.seed(Arv::steadyNowNs());
       send = std::exchange(tracking_, false);
       lost_ = false;
       misses_ = 0;
@@ -116,13 +117,20 @@ public:
     if (n != set_) {
       set_ = n;
       send = true;
-      law_.seed();
+      const auto aimed = [&] {
+        const auto at = law_.target();
+        const auto d = law_.dof();
+        return std::array{at.x, at.y, d.pan.x, d.pan.y, d.verge, d.shift};
+      };
+      const auto before = aimed();
       if (point)
         law_.aim(*point, Arv::steadyNowNs());
       if (const auto &dof = set["dof"]; dof.present()) {
         law_.set(dofIn(dof, law_.dof()));
         following_->place(law_.dof());
       }
+      if (!set.flag("keep").value_or(false) && aimed() != before)
+        law_.seed(Arv::steadyNowNs());
     }
     if (send)
       rest();
@@ -155,7 +163,8 @@ private:
     const bool on = following_->on(now);
     if (!on)
       law_.set(following_->pose());
-    const auto verdict = law_.match(eye, {centerAt(r.rect.tl()), r.score, r.seq, r.stampNs, std::move(rivals), r.faint, r.sharp, r.tall}, now, on);
+    const auto verdict = law_.match(eye, {centerAt(r.rect.tl()), r.score, r.seq, r.stampNs, std::move(rivals), r.sharp, r.tall,
+                                         r.rect.width / scale_, r.needleNs}, now, on);
     if (!verdict)
       return;
     verdict_ = *verdict;
@@ -269,7 +278,7 @@ const Kind::Add vergence{{
                {"minScore", "number"},
                {"hold", "boolean", true},
                {"follow", "number", true},
-               {"set", "{ n: number; point?: Point2d; dof?: { panX?: number; panY?: number; verge?: number; v_shift?: number } }", true},
+               {"set", "{ n: number; point?: Point2d; dof?: { panX?: number; panY?: number; verge?: number; v_shift?: number }; keep?: boolean }", true},
                {"turn", "{ L: Point2d; R: Point2d }", true},
                {"maxAgeMs", "number", true},
                {"partnerMs", "number", true},

@@ -342,6 +342,7 @@ it("calls the loop locked only once it has settled", async () => {
   expect(telemetry.vergence_lock).toBeNull();
   await says({}, "hunting", "hunting");
   await says({ settled: true }, "locked", "locked");
+  await says({ verdict: "confirming" }, "hunting", "hunting");
   await says({ verdict: "ambiguous" }, "ambiguous", "ambiguous");
   await says({ verdict: "low score" }, "low-score", "low score");
   await says({ verdict: "not following" }, "not-following", "mirrors not following");

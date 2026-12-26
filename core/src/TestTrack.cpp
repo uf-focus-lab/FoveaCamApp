@@ -93,7 +93,6 @@ private:
       auto r = MatchResult::create();
       r->rect = cv::Rect(cvRound(at.x) - 10, cvRound(at.y) - 10, 20, 20);
       r->score = found_ ? 0.9 : 0.1;
-      r->faint = !found_;
       r->sharp = true;
       if (period_) {
         for (int k = -2; k <= 2; ++k)
@@ -102,7 +101,7 @@ private:
         r->rivals.erase(r->rivals.begin() + int(seq % 5));
       }
       r->seq = seq + 1;
-      r->stampNs = stamp;
+      r->stampNs = r->needleNs = stamp;
       return r;
     } else {
       auto r = Result::create(cv::Size(int(2 * goal_.x), int(2 * goal_.y)), stamp);

@@ -57,7 +57,7 @@ Run start(double turned) {
   r.law.setParams(p);
   r.law.aim(TARGET, 0);
   r.law.set({{0, 0}, std::sqrt(turned), 0});
-  r.law.seed();
+  r.law.seed(-V::MOVE_NS);
   return r;
 }
 
@@ -94,9 +94,9 @@ void run(Run &r, const Scene &s, double turned, double seconds) {
       V::Match m{centerAt(place->corner), place->score, r.seq, now};
       for (const auto &rival : place->rivals)
         m.rivals.push_back(centerAt(rival.corner));
-      m.faint = place->faint;
       m.sharp = place->sharp;
       m.tall = place->tall;
+      m.width = TILE.width;
       verdict = r.law.match(eye, m, now);
       r.score = place->score;
     }
@@ -194,13 +194,70 @@ int main() try {
     check(std::abs(deg(r.most - r.least)) < 0.1, "a bar moves the eyes");
   }
 
+  // A blank wall: wrong places score above the right one, each for a moment, and name no other.
+  for (const double from : {0.0, 0.03}) {
+    auto r = start(from);
+    cv::RNG where{3};
+    std::array<Vec2, 2> at;
+    for (int i = 1; i <= 1800; ++i) {
+      const int64_t now = i * 33 * MS;
+      for (int eye = 0; eye < 2; ++eye) {
+        at[size_t(eye)] = {TARGET.x + where.uniform(-double(TILE.width), double(TILE.width)), TARGET.y};
+        V::Match m{at[size_t(eye)], 0.21, uint64_t(i), now};
+        m.width = TILE.width;
+        r.low += r.law.match(eye, m, now) == V::Verdict::Stepped;
+      }
+      r.least = std::min(r.least, r.turned()), r.most = std::max(r.most, r.turned());
+    }
+    std::cout << "blank wall, wrong places: " << deg(r.least) << ".." << deg(r.most) << " deg, " << r.low << " steps\n";
+    check(deg(r.most - r.least) < 0.1, "wrong places on a blank wall move the eyes");
+  }
+  for (const double stain : {0.7, 1.5, 3.}) {
+    cv::RNG rng{5};
+    cv::Mat blots(H, W, CV_32F);
+    rng.fill(blots, cv::RNG::NORMAL, 0, 40 * stain);
+    cv::GaussianBlur(blots, blots, {}, 12);
+    Scene wall{dark(40) + blots, 2, {glareOf(0), glareOf(1)}};
+    auto r = start(0.03);
+    run(r, wall, 0.03, 10);
+    told(("blank wall, stains " + std::to_string(stain)).c_str(), r);
+    check(std::abs(deg(r.most - 0.03)) < 0.15 && std::abs(deg(r.least - 0.03)) < 0.15, "a blank wall moves the eyes off the target");
+  }
+
+  // The strip's end as the rig named its places from parallel, 2026-12-26: one LED further is not as
+  // near, though both are far from the target, and now and then one on the near side fits as well.
+  {
+    auto r = start(0);
+    const double right = 142 / FOCAL, pan = 14 / FOCAL; // of the places the eyes named best
+    cv::RNG rng{9};
+    for (int i = 1; i <= 300; ++i) {
+      const int64_t now = i * 33 * MS;
+      for (int eye = 0; eye < 2; ++eye) {
+        const double side = eye ? 1 : -1, x = TARGET.x + FOCAL * (r.law.offset(eye).x + pan + side * (right - r.turned()) / 2);
+        V::Match m{{x + rng.gaussian(0.1), TARGET.y}, eye ? 0.25 : 0.4, uint64_t(i), now};
+        if (eye && rng.uniform(0., 1.) < 0.75)
+          m.rivals.push_back({x + 16, TARGET.y - rng.uniform(0, 12)});
+        if (eye && rng.uniform(0., 1.) < 0.14)
+          m.rivals.push_back({x - 33, TARGET.y - 10});
+        m.width = TILE.width;
+        const auto verdict = r.law.match(eye, m, now);
+        r.stepped += verdict == V::Verdict::Stepped, r.ambiguous += verdict == V::Verdict::Ambiguous;
+      }
+      r.most = std::max(r.most, r.turned());
+      if (!r.settledAt && r.law.settled())
+        r.settledAt = double(now) / 1e9;
+    }
+    told("strip end as named on the rig", r);
+    check(std::abs(deg(r.turned() - right)) < 0.1 && r.settledAt && r.most < right * 1.1, "the strip's end is not found from parallel");
+  }
+
   // One place: it gets there.
   {
     Scene end{ledBar(5.2, RIPPLE, 690)};
     auto r = start(0);
     run(r, end, 0.032, 6);
     told("strip end", r);
-    check(std::abs(deg(r.turned() - 0.032)) < 0.1 && r.settledAt > 0 && r.settledAt < 1.8, "the strip's end is not found");
+    check(std::abs(deg(r.turned() - 0.032)) < 0.1 && r.settledAt > 0 && r.settledAt < 2.2, "the strip's end is not found");
   }
 
   // Dim things around the lamps say where along the strip the eyes are.
@@ -209,7 +266,7 @@ int main() try {
     auto r = start(from);
     run(r, room, 0.032, 6);
     told(("mid strip in a room, from " + std::to_string(deg(from)) + " deg").c_str(), r);
-    check(std::abs(deg(r.turned() - 0.032)) < 0.1 && r.settledAt > 0 && r.settledAt < 1.8, "the strip in a room is not found");
+    check(std::abs(deg(r.turned() - 0.032)) < 0.1 && r.settledAt > 0 && r.settledAt < 2.2, "the strip in a room is not found");
   }
 
   // An edge as tall as the view fixes the vergence, though it fits everywhere along itself.
@@ -218,7 +275,7 @@ int main() try {
     auto r = start(0);
     run(r, edge, 0.032, 6);
     told(("pole, slant " + std::to_string(slant) + ", period " + std::to_string(period)).c_str(), r);
-    check(std::abs(deg(r.turned() - 0.032)) < 0.1 && r.settledAt > 0 && r.settledAt < 2.2, "a pole is not found");
+    check(std::abs(deg(r.turned() - 0.032)) < 0.1 && r.settledAt > 0 && r.settledAt < 2.6, "a pole is not found");
     check(std::abs(deg(r.law.dof().shift)) < 0.05 && std::abs(deg(r.law.dof().pan.y)) < 0.05, "a pole moves the eyes up or down");
   }
 

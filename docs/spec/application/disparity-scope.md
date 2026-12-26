@@ -201,14 +201,21 @@ about the ray to the target, rather than steering four angles that noise lets dr
   running mean of the vergence error over 10 pairs exceeds 0.1°.
 - **Which place an eye goes by**, where its view fits in several and the match names
   [the others](../orchestration/vision.md#template-match). Places are seen from the target.
-  1. An eye goes by the place nearest to its last one; after a drag, any other write or a new tracker
-     run, nearest to the target itself.
-  2. A place further than half their spacing from the last one has to stay the nearest for 10 matches.
-  3. Two places about as near, within 0.75 of each other's distance, are none.
-  4. The places and their spacing, the least seen, count until 5 matches in a row name no other.
+  1. By the matches it may step on, an eye goes by the place nearest to its last one; after an
+     operator's write, a new tracker run or pictures that start over, nearest to the target, in
+     pictures exposed once the mirrors stand (30 ms).
+  2. A first place, and one further from the last than half the spacing or a quarter of the view,
+     counts once it was the nearest for 10 matches in a row, straying by no more than a twentieth of
+     the view; a step turns no eye by more than a quarter of the spacing or an eighth of the view.
+  3. Two places are none when one is about as near as the other: by less than 0.15 of the gap between
+     them.
+  4. The target repeats while 3 of the last 10 matches name another place; the spacing is the median
+     of how far off it is.
 
-  An eye without a place holds both: `ambiguous`. How well the others score decides nothing. The result
-  says `repeating` (`vergence_repeating`) by rule 4. An eye that starts more than half a period off
+  An eye without a place holds both: `ambiguous` by rule 3, else `confirming`, which reads `hunting`.
+  A wrong place that stays put for 10 matches is taken. A write that moves neither the target nor the
+  pose keeps the places; the 30 ms are an estimate from the mirrors' limits.
+  How well the others score decides nothing. The result says `repeating` (`vergence_repeating`) by rule 4. An eye that starts more than half a period off
   settles on the wrong repeat if nothing else in view tells them apart; the operator's Verge is for that.
 - The telemetry `match_left` and `match_right` carry `sharp` and the `rivals`: how far each other
   place is from the match (wide px) and its score, to judge the thresholds on the rig.
@@ -219,11 +226,11 @@ about the ray to the target, rather than steering four angles that noise lets dr
 
 **Settled means: for a second of steps no angle moved by more than 0.05°, and the mean error is
 below 0.1°.** The angles are pan, the vergence angle `verge²` and the vertical shift. Anything but
-a step starts the second again, except `ambiguous` for up to 5 pairs in a row. A loop that hunts, or stands against a limit short of the target,
+a step starts the second again, except `ambiguous` or `confirming` for up to 5 pairs in a row. A loop that hunts, or stands against a limit short of the target,
 is not settled.
 
-`vergence_lock` (`app/lib/vergence/lock.ts`) says it to the view: `locked`, `hunting` (it steps and
-is not settled), `ambiguous`, `low-score`, `stale` (also with no pair for 500 ms), `not-following`,
+`vergence_lock` (`app/lib/vergence/lock.ts`) says it to the view: `locked`, `hunting` (it steps or confirms
+a place, and is not settled), `ambiguous`, `low-score`, `stale` (also with no pair for 500 ms), `not-following`,
 `held` (by the operator, a drag, the timeout or the auto-tune), or null before the first pair and
 without a calibration. The status text names the same states; `tracking` is not one of them.
 
@@ -242,7 +249,8 @@ last aim.
 once, standing still, and its results carry `n`, so the session knows which of them came before the
 write. A drag writes `point`, and on pointer-down all quantities as zero; a slider, a reset, a
 pinned override and the auto-tune write `dof`, which names only the quantities it changes: the
-others stay where the law has them. Releasing an override goes on from the pinned
+others stay where the law has them. The auto-tune's carry `keep`: the eyes go by the places they
+had, so its steps are not delayed. Releasing an override goes on from the pinned
 values.
 
 ## Auto-tune {#autotune}

@@ -2239,7 +2239,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         : r.verdict === "stale" ? "hold: match stale"
         : r.verdict === "low score" ? "hold: match low score"
         : r.verdict === "ambiguous" ? "hold: match ambiguous"
-        : r.verdict === "stepped" && !r.settled ? "hunting"
+        : (r.verdict === "stepped" || r.verdict === "confirming") && !r.settled ? "hunting"
         : "tracking";
       // Shown before the last write, the pose is not the node's any more.
       if (r.set === write.n && !scanActive && !centring) {

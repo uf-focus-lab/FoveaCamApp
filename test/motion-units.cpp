@@ -518,6 +518,9 @@ static void vergence() {
     p.minScore = 0.5;
     v.setParams(p);
     v.aim(px(0.1, 0.05), 0);
+    // Each eye has its place already.
+    for (int i = 0; i < 2 * V::TAKE_AFTER; ++i)
+      v.match(i % 2, {px(0.1, 0.05), 0.9}, 0);
     return v;
   };
   const auto pair = [&](V &v, uint64_t seq, Vec2 l, Vec2 r, int64_t now, double score = 0.9) {
@@ -526,7 +529,7 @@ static void vergence() {
   };
   auto v = law();
   // Left right of right: the eyes look past the target and part vertically.
-  EXPECT(!v.match(0, {px(0.12, 0.04), 0.9, 1, 950 * MS}, 1000 * MS));
+  EXPECT(v.match(0, {px(0.12, 0.04), 0.9, 1, 950 * MS}, 1000 * MS) != V::Verdict::Stepped);
   EXPECT(v.match(1, {px(0.10, 0.08), 0.9, 1, 950 * MS}, 1001 * MS) == V::Verdict::Stepped);
   const auto e = *v.error();
   EXPECT(near(e.pan.x, -0.01) && near(e.pan.y, -0.01) && near(e.verge, -0.02) && near(e.shift, 0.02));
@@ -551,7 +554,7 @@ static void vergence() {
 
   // An edge as tall as the view tells nothing of up and down.
   v = law();
-  v.match(0, {px(0.12, 0.04), 0.9, 1, 950 * MS, {}, false, true, true}, 1000 * MS);
+  v.match(0, {px(0.12, 0.04), 0.9, 1, 950 * MS, {}, true, true}, 1000 * MS);
   EXPECT(v.match(1, {px(0.10, 0.08), 0.9, 1, 950 * MS}, 1001 * MS) == V::Verdict::Stepped);
   EXPECT(v.dof().pan.x != 0 && v.dof().pan.y == 0 && v.dof().shift == 0);
 
@@ -589,8 +592,9 @@ static void vergence() {
     EXPECT(v.match(1, {px(0, 0), 0.9, n, int64_t(n) * 33 * MS}, int64_t(n) * 33 * MS, false) == V::Verdict::NotFollowing);
   }
   EXPECT(v.dof().pan.x == 0 && near(v.error()->pan.x, 0.1));
-  // A producer that starts again counts from one.
-  EXPECT(pair(v, 1, px(0, 0), px(0, 0), 2000 * MS) == V::Verdict::Stepped);
+  // A producer that starts again counts from one, and each eye looks for its place anew.
+  for (uint64_t n = 1; n <= V::TAKE_AFTER; n++)
+    EXPECT(pair(v, n, px(0, 0), px(0, 0), 2000 * MS) == (n < V::TAKE_AFTER ? V::Verdict::Confirming : V::Verdict::Stepped));
 
   // A target that repeats every PERIOD rad: five places fit, the best one takes turns. The
   // eyes see it `turned` rad towards each other too little until verge² makes up for it.
@@ -616,7 +620,7 @@ static void vergence() {
           (k + 2 == int(rig.seq % 5) ? m.center : m.rivals.emplace_back()) = px(x + k * PERIOD, t.y);
         verdict = v.match(eye, m, rig.now);
       }
-      held += verdict == V::Verdict::Ambiguous;
+      held += verdict == V::Verdict::Ambiguous || verdict == V::Verdict::Confirming;
     }
     return held;
   };
@@ -637,8 +641,8 @@ static void vergence() {
   EXPECT(see(60, [](int) { return 0.1 + PERIOD; }) == 60 && v.dof().verge == stood.verge && !v.settled());
   // On a new place each eye takes what is nearest to it.
   v.aim(px(0.12, 0.05), rig.now);
-  v.seed();
-  EXPECT(see(120, [](int) { return 0.09; }) == 0 && near(turned(), 0.09, 1e-3) && v.settled());
+  v.seed(rig.now);
+  EXPECT(see(120, [](int) { return 0.09; }) == V::TAKE_AFTER - 1 && near(turned(), 0.09, 1e-3) && v.settled());
   // One match that misses its rivals does not carry the eye over to another period.
   const auto one = [&](double x) {
     rig.now += 33 * MS;
@@ -646,12 +650,12 @@ static void vergence() {
     v.match(0, {px(x, 0.05), 0.9, rig.seq, rig.now}, rig.now);
     return v.match(1, {px(0.12, 0.05), 0.9, rig.seq, rig.now}, rig.now);
   };
-  EXPECT(one(0.12 + PERIOD) == V::Verdict::Ambiguous);
-  for (int i = 0; i < V::CLEAR_AFTER; i++)
+  EXPECT(one(0.12 + PERIOD) == V::Verdict::Confirming);
+  for (int i = 0; i < V::OVER - V::NAMED; i++)
     one(0.12);
   EXPECT(!v.repeating());
-  // The place it follows fades: with others in sight it changes after TAKE_AFTER matches, with a
-  // single one already when the target no longer counts as repeating.
+  // The place it follows fades: with others in sight it changes after TAKE_AFTER matches; a single
+  // one is no other place once the target no longer counts as repeating.
   const auto faded = [&](int others, int n) {
     int held = 0;
     for (int i = 0; i < n; i++) {
@@ -664,37 +668,94 @@ static void vergence() {
           m.rivals.push_back(px(0.12 + 2 * PERIOD, 0.05));
         verdict = v.match(eye, m, rig.now);
       }
-      held += verdict == V::Verdict::Ambiguous;
+      held += verdict == V::Verdict::Ambiguous || verdict == V::Verdict::Confirming;
     }
     return held;
   };
-  for (const auto &[others, until] : {std::pair{1, V::CLEAR_AFTER - 1}, {2, V::TAKE_AFTER - 1}}) {
+  for (const auto &[others, until] : {std::pair{1, V::OVER - V::NAMED}, {2, V::TAKE_AFTER - 1}}) {
     start();
     v.aim(px(0.12, 0.05), rig.now);
     see(120, [](int) { return 0.02; });
     const auto pose = v.dof();
-    EXPECT(faded(others, until) == until && v.repeating() && v.settled() == (until <= V::CLEAR_AFTER));
+    EXPECT(faded(others, until) == until && v.repeating() && !v.settled());
     EXPECT(v.dof().verge == pose.verge && v.dof().pan.x == pose.pan.x);
     EXPECT(faded(others, 10) == 0);
   }
-  // The nearest wins, however well the others fit; two about as near do not. Further than half
-  // their spacing it has to stay the nearest for a while, and a stray one does not.
-  const auto first = [&](double nearest, double other, bool stray = false) {
+  // A released drag puts the eyes on the hand's Verge while pictures of the parallel ones are still
+  // under way: they move nothing, and it settles from there (rig, 2026-12-26: 1.73 went on to 3.98 deg).
+  {
+    v = law();
+    auto q = v.params();
+    q.gains.verge = 0.2;
+    v.setParams(q);
+    const double hand = 0.0302, right = 0.0315;
+    const Vec2 t = lens.angle(v.target());
+    double most = 0, before = 0;
+    for (int n = 1; n <= 60; n++) {
+      const int64_t now = (1000 + n * 33) * MS;
+      if (n == 3) {
+        v.set({{0, 0}, std::sqrt(hand), 0});
+        v.seed(now - 10 * MS);
+      }
+      const double sent = turned();
+      for (int eye = 0; eye < 2; eye++) // of a frame ago
+        v.match(eye, {px(t.x + (eye ? 1 : -1) * (right - before) / 2, t.y), 0.5, uint64_t(n), now - 33 * MS}, now, n > 2);
+      before = sent;
+      most = std::max(most, turned());
+    }
+    EXPECT(most < right + 2e-3 && near(turned(), right, 1e-3));
+  }
+
+  // The nearest wins, however well the others fit; two about as near do not. A first place has to
+  // stay the nearest for TAKE_AFTER matches, and so has one beyond half the spacing.
+  const auto steps = [&](bool known, auto &&at) { // of twelve pairs
     v = law();
     v.aim(px(0, 0), 0);
-    int64_t t = 0;
+    v.seed(-V::MOVE_NS);
+    for (int i = 0; known && i < 2 * V::TAKE_AFTER; ++i)
+      v.match(i % 2, {px(0, 0), 0.9, 0, 0, {px(0.06, 0)}}, 0);
     int stepped = 0;
-    for (uint64_t n = 1; n <= 12; n++, t += 33 * MS)
-      for (int eye = 0; eye < 2; eye++)
-        stepped += v.match(eye, {px(stray && n % 4 == 0 ? -0.2 : nearest, 0), 0.9, n, t, {px(other, 0)}}, t) == V::Verdict::Stepped;
+    for (int n = 1; n <= 12; n++)
+      for (int eye = 0; eye < 2; eye++) {
+        V::Match m = at(n);
+        m.score = 0.9, m.seq = uint64_t(n), m.stampNs = n * 33 * MS;
+        stepped += v.match(eye, m, m.stampNs) == V::Verdict::Stepped;
+      }
     return stepped;
   };
-  EXPECT(first(0.01, 0.05) == 12 && first(0.03, 0.05) == 3 && first(0.03, -0.06) == 12);
-  EXPECT(!first(0.03, 0.033) && !first(0.03, -0.031) && !first(0.1, 0.16, true));
+  const auto two = [&](double nearest, double other) {
+    return [&, nearest, other](int) { return V::Match{.center = px(nearest, 0), .rivals = {px(other, 0)}}; };
+  };
+  constexpr int LATER = 12 - V::TAKE_AFTER + 1;
+  EXPECT(steps(false, two(0.01, 0.07)) == LATER && steps(false, two(0.03, -0.05)) == LATER);
+  EXPECT(steps(true, two(0.01, 0.07)) == 12 && steps(true, two(0.04, 0.10)) == LATER);
+  EXPECT(!steps(true, two(0.03, -0.031)) && !steps(false, two(0.03, -0.034)) && steps(true, two(0.01, 0.03)) == 12);
+  // The spacing is what most matches say, and a rival now and then is no repeat.
+  EXPECT(steps(true, [&](int n) { return V::Match{.center = px(0.01, 0), .rivals = {px(n % 5 ? 0.07 : 0.0135, 0)}}; }) >= 10);
+  const auto lone = [&](int n) {
+    return V::Match{.center = px(n < 11 ? 0 : 0.02, 0), .rivals = n % 5 ? std::vector<Vec2>{} : std::vector{px(n < 11 ? 0.004 : 0.024, 0)}};
+  };
+  EXPECT(steps(false, lone) == LATER && !v.repeating());
+  // Without a rival a place is as large as a quarter of the view: one that jumps about is none.
+  const auto wall = [&](double by) {
+    return [&, by](int n) { return V::Match{.center = px(n % 2 ? by : 0, 0), .width = 160}; };
+  };
+  EXPECT(steps(false, wall(0.06)) == 0 && steps(false, wall(0.007)) == LATER);
+
+  // Neither picture of a match may show the pose before a write.
+  v = law();
+  v.seed(1000 * MS);
+  const auto taken = [&](uint64_t n, int64_t wide, int64_t view) {
+    const V::Match m{.center = px(0.15, 0.05), .score = 0.9, .seq = n, .stampNs = wide, .viewNs = view};
+    v.match(0, m, 1100 * MS);
+    return v.match(1, m, 1100 * MS);
+  };
+  EXPECT(taken(1, 1029 * MS, 1040 * MS) == V::Verdict::Stale && taken(2, 1040 * MS, 1029 * MS) == V::Verdict::Stale);
+  EXPECT(taken(3, 1030 * MS, 1030 * MS) == V::Verdict::Confirming && v.dof().pan.x == 0);
 
   // A score without a sharp peak is no place.
   v = law();
-  v.match(0, {px(0, 0), 0.9, 1, 0, {}, false, false}, 0);
+  v.match(0, {px(0, 0), 0.9, 1, 0, {}, false}, 0);
   EXPECT(v.match(1, {px(0, 0), 0.9, 1, 0}, 0) == V::Verdict::LowScore && v.dof().pan.x == 0);
 
   // Settled after a second of standing on the target, and not while it hunts.

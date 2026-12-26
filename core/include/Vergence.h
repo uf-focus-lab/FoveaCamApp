@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -54,24 +55,32 @@ public:
     Vec2 center;
     double score = 0;
     uint64_t seq = 0;
-    int64_t stampNs = 0;
+    int64_t stampNs = 0;           // of the wide picture
     std::vector<Vec2> rivals = {}; // other places that fit about as well
-    bool faint = false;            // too weak a match to name any
     bool sharp = true;             // it fits here and not beside it
     bool tall = false;             // it fits as well above or below: its height says nothing
+    double width = std::numeric_limits<double>::infinity(); // of the fovea's view, wide px
+    std::optional<int64_t> viewNs = {}; // of the fovea's picture, if not the wide one's
   };
-  enum class Verdict { Held, Stepped, LowScore, Ambiguous, Stale, Skewed, NotFollowing };
+  enum class Verdict { Held, Stepped, LowScore, Confirming, Ambiguous, Stale, Skewed, NotFollowing };
 
   /** Settled: for LOCK_NS the steps moved no angle by more than LOCK_SPREAD, and the mean
    *  error is below LOCK_ERROR (rad). */
   static constexpr int64_t LOCK_NS = 1'000'000'000;
   static constexpr double LOCK_SPREAD = 0.05 * M_PI / 180, LOCK_ERROR = 0.1 * M_PI / 180;
-  /** Matches without a rival before the target counts as one that does not repeat. */
-  static constexpr int CLEAR_AFTER = 5;
-  /** Matches in a row that name another place the nearest before an eye changes to it. */
+  /** Pairs in a row without a place that leave a settled loop settled. */
+  static constexpr int LONE = 5;
+  /** Matches in a row that name a place the nearest before an eye takes it. */
   static constexpr int TAKE_AFTER = 10;
-  /** Two places are about as near when their distances are within this ratio. */
-  static constexpr double TIE = 0.75;
+  /** Of the last OVER matches, so many name another place where the target repeats. */
+  static constexpr int NAMED = 3, OVER = 10;
+  /** Of the view's width: how far from its last place an eye takes one at once, and how far a
+   *  place may stray while an eye that stands takes it. */
+  static constexpr double NEAR = 0.25, STILL = 0.05;
+  /** The mirrors stand this long after a write: an estimate from their limits. */
+  static constexpr int64_t MOVE_NS = 30'000'000;
+  /** Two places are about as near when their distances differ by less than this share of the gap between them. */
+  static constexpr double TIE = 0.15;
   /** Pairs that the mean error at parallel runs over. */
   static constexpr double INWARD_OVER = 10;
 
@@ -102,8 +111,9 @@ public:
     // A producer that was replaced counts from the start again.
     if (latest_[eye] && m.seq < latest_[eye]->seq)
       restart();
-    latest_[eye] = Arrived{m, now};
-    latest_[eye]->center = seen_[eye].choose(m, targetAt(m.stampNs), clear(m));
+    latest_[eye] = Arrived{m, now, std::min(m.stampNs, m.viewNs.value_or(m.stampNs)) < from_};
+    if (clear(m) && !latest_[eye]->before)
+      latest_[eye]->center = seen_[eye].choose(m, targetAt(m.stampNs));
     const auto &other = latest_[1 - eye];
     if (!other || m.seq < other->seq)
       return std::nullopt;
@@ -119,8 +129,8 @@ public:
     stepped_ = other->seq;
     ++pairs_;
     const auto verdict = step(now, m.stampNs, follow);
-    held_ = verdict == Verdict::Ambiguous ? held_ + 1 : 0;
-    if (verdict != Verdict::Stepped && (!held_ || held_ > CLEAR_AFTER)) // a lone hold moves nothing
+    held_ = verdict == Verdict::Ambiguous || verdict == Verdict::Confirming ? held_ + 1 : 0;
+    if (verdict != Verdict::Stepped && (!held_ || held_ > LONE)) // a lone hold moves nothing
       unsettle();
     return verdict;
   }
@@ -128,9 +138,13 @@ public:
   uint64_t pairs() const { return pairs_; }
   bool settled() const { return settled_; }
   /** The target looks the same in more than one place. */
-  bool repeating() const { return seen_[0].repeating > 0 || seen_[1].repeating > 0; }
-  /** From here on each eye goes by the place nearest to the target. */
-  void seed() { seen_ = {}; }
+  bool repeating() const { return seen_[0].repeats() || seen_[1].repeats(); }
+  /** Each eye goes by the place nearest to the target, in pictures from when the mirrors
+   *  stand on what was written at `now`. */
+  void seed(int64_t now) {
+    seen_ = {};
+    from_ = now + MOVE_NS;
+  }
   /** Of the newest pair: how far each quantity is from where it should be. */
   std::optional<Dof> error() const { return error_; }
   /** The newest pair is one the law would step on. */
@@ -145,6 +159,7 @@ private:
   static constexpr uint64_t PARTNER_FRAMES = 12;
   struct Arrived : Match {
     int64_t at = 0;
+    bool before = false; // it shows a pose from before the last write
   };
   struct Target {
     int64_t from = 0;
@@ -157,39 +172,58 @@ private:
     std::array<double, 4> angles, error;
   };
 
-  /** Which of the places that fit an eye goes by; places are seen from the target. It is the
-   *  nearest to the last one, unless two are about as near; one further than half their spacing
-   *  has to stay the nearest for TAKE_AFTER matches. */
+  /** Which of the places that fit an eye goes by, seen from the target; of the matches the
+   *  loop may step on. */
   struct Seen {
-    Vec2 last, next; // the one it went by, and the one it may change to
-    int times = 0;   // matches in a row that `next` was the nearest
-    int repeating = 0;
-    double spacing = std::numeric_limits<double>::infinity(); // the least between two places
-    bool between = false; // none of them counts
+    std::optional<Vec2> last; // the one it goes by
+    Vec2 next;                // the one it may take, where that was seen first
+    int times = 0;            // matches in a row that `next` was the nearest
+    std::deque<double> gaps;  // of each of the last matches: from the nearest place to the next one
+    double width = std::numeric_limits<double>::infinity(); // of the eye's view
+    bool tied = false;        // two are about as near: none counts
+    bool confirming() const { return times && times < TAKE_AFTER; }
 
-    Vec2 choose(const Match &m, Vec2 target, bool trusted) {
+    Vec2 choose(const Match &m, Vec2 target) {
       const auto apart = [](Vec2 a, Vec2 b) { return std::hypot(a.x - b.x, a.y - b.y); };
       std::vector<Vec2> places = m.rivals;
       places.push_back(m.center);
       for (auto &p : places)
         p = {p.x - target.x, p.y - target.y};
-      std::ranges::sort(places, {}, [&](Vec2 p) { return apart(p, last); });
+      const Vec2 from = last.value_or(Vec2{});
+      std::ranges::sort(places, {}, [&](Vec2 p) { return apart(p, from); });
       const Vec2 nearest = places[0];
-      if (places.size() > 1) {
-        repeating = CLEAR_AFTER;
-        for (size_t i = 1; i < places.size(); ++i)
-          spacing = std::min(spacing, apart(places[i], nearest));
-      } else if (repeating && !m.faint && !--repeating) // a faint match cannot name others
-        spacing = std::numeric_limits<double>::infinity();
-      if (2 * apart(nearest, last) <= spacing)
-        times = TAKE_AFTER;
+      double gap = std::numeric_limits<double>::infinity();
+      for (size_t i = 1; i < places.size(); ++i)
+        gap = std::min(gap, apart(places[i], nearest));
+      gaps.push_back(gap);
+      if (gaps.size() > OVER)
+        gaps.pop_front();
+
+      width = m.width;
+      if (last && apart(nearest, *last) <= reach())
+        times = 0;
+      else if (times && apart(nearest, next) <= std::min(reach(), m.width * STILL))
+        ++times;
       else
-        times = times && 2 * apart(nearest, next) <= spacing ? times + 1 : 1;
-      next = nearest;
-      between = times < TAKE_AFTER || (places.size() > 1 && apart(nearest, last) > TIE * apart(places[1], last));
-      if (!between && trusted)
+        times = 1, next = nearest;
+      tied = places.size() > 1 && apart(places[1], from) - apart(nearest, from) < TIE * apart(places[1], nearest);
+      if (!tied && !confirming())
         last = nearest;
       return {nearest.x + target.x, nearest.y + target.y};
+    }
+
+    /** How far from its last place an eye takes one at once. */
+    double reach() const { return std::min(spacing() / 2, width * NEAR); }
+    bool repeats() const { return std::isfinite(spacing()); }
+    /** Between two places; infinite where the target does not repeat. */
+    double spacing() const {
+      std::vector<double> named;
+      std::ranges::copy_if(gaps, std::back_inserter(named), [](double g) { return std::isfinite(g); });
+      if (named.size() < NAMED)
+        return std::numeric_limits<double>::infinity();
+      const auto middle = named.begin() + std::ptrdiff_t(named.size() / 2);
+      std::ranges::nth_element(named, middle);
+      return *middle;
     }
   };
 
@@ -232,7 +266,7 @@ private:
   void restart() {
     latest_ = {};
     stepped_ = 0;
-    seed();
+    seen_ = {};
   }
 
   Verdict step(int64_t now, int64_t stampNs, bool follow) {
@@ -249,10 +283,14 @@ private:
       return Verdict::Held;
     if (!follow)
       return Verdict::NotFollowing;
+    if (latest_[0]->before || latest_[1]->before)
+      return Verdict::Stale;
     if (!clear())
       return Verdict::LowScore;
-    if (seen_[0].between || seen_[1].between)
+    if (seen_[0].tied || seen_[1].tied)
       return Verdict::Ambiguous;
+    if (seen_[0].confirming() || seen_[1].confirming())
+      return Verdict::Confirming;
     const double dt = last_ ? std::min(double(now - *last_) / 1e6 * params_.sensitivity, params_.maxStep) : params_.maxStep;
     last_ = now;
     const auto &k = params_.gains;
@@ -260,11 +298,23 @@ private:
     // it once the errors, taken together, say so.
     inward_ = dof_.verge > 0 ? 0 : inward_ + (error_->verge - inward_) / INWARD_OVER;
     const double verge = dof_.verge > 0 || inward_ > LOCK_ERROR ? error_->verge : 0;
-    dof_ = clamped({{dof_.pan.x + k.pan.x * error_->pan.x * dt, dof_.pan.y + k.pan.x * error_->pan.y * dt},
-                    dof_.verge + k.verge * verge * dt,
-                    dof_.shift + k.shift * error_->shift * dt});
+    const Dof by{error_->pan * (k.pan.x * dt), k.verge * verge * dt, k.shift * error_->shift * dt};
+    const auto after = [&](double share) {
+      return clamped({dof_.pan + by.pan * share, dof_.verge + by.verge * share, dof_.shift + by.shift * share});
+    };
+    // A place moves with its eye: by half its reach, so that two steps in one picture lose none.
+    const double most = std::min(seen_[0].reach(), seen_[1].reach()) / 2, turn = turnedPx(dof_, after(1));
+    dof_ = after(turn > most ? most / turn : 1);
     settle(now);
     return Verdict::Stepped;
+  }
+
+  /** How far the eye that turns the most turns, in px of the wide picture. */
+  double turnedPx(const Dof &from, const Dof &to) const {
+    const double inward = (to.verge * to.verge - from.verge * from.verge) / 2, shift = to.shift - from.shift;
+    const Vec2 pan = to.pan - from.pan;
+    return std::max(std::hypot((pan.x - inward) * params_.lens->focal.x, (pan.y + shift) * params_.lens->focal.y),
+                    std::hypot((pan.x + inward) * params_.lens->focal.x, (pan.y - shift) * params_.lens->focal.y));
   }
 
   Dof clamped(Dof d) const {
@@ -281,9 +331,10 @@ private:
   std::optional<int64_t> last_;
   uint64_t stepped_ = 0, pairs_ = 0;
   std::array<Seen, 2> seen_;
+  int64_t from_ = std::numeric_limits<int64_t>::min(); // when the mirrors stood after the last write
   std::deque<Step> steps_;
   bool settled_ = false;
-  int held_ = 0; // pairs in a row that were ambiguous
+  int held_ = 0; // pairs in a row that were without a place
   double inward_ = 0; // at parallel: the running mean of the vergence error
 };
 

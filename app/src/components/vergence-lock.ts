@@ -7,7 +7,7 @@ export interface LockMark { state: Status; title: string; icon?: string }
 
 const MARKS: Record<VergenceLock, LockMark> = {
   "locked": { state: "ok", title: "Vergence locked on the target" },
-  "hunting": { state: "warning", title: "Vergence hunts: it steps back and forth without settling" },
+  "hunting": { state: "warning", title: "Vergence hunts: it steps without settling, or confirms the place it found" },
   "ambiguous": { state: "warning", icon: "two-peaks", title: "Two places match equally well and are about as near: the loop holds" },
   "low-score": { state: "warning", title: "No clear match to step on: too weak, or it fits as well right beside" },
   "stale": { state: "warning", title: "The match is too old to step on" },

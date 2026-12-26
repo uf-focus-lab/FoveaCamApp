@@ -67,7 +67,7 @@ declare module "core/Tracker" {
     /** In the wide picture. */
     target: Point2d;
     /** What came of the newest pair. */
-    verdict: "held" | "stepped" | "low score" | "ambiguous" | "stale" | "skewed" | "not following";
+    verdict: "held" | "stepped" | "low score" | "confirming" | "ambiguous" | "stale" | "skewed" | "not following";
     /** It steps, and for a second neither moved nor erred by more than a fraction of a degree. */
     /** The newest pair is one the law steps on. */
     clear: boolean;

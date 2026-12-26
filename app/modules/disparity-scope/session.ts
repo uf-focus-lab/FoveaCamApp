@@ -170,10 +170,10 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
 
     /** The Verge the operator wrote last, null after a reset. */
     let operatorVerge: number | null = null;
-    /** An operator's write: the eyes go there at once, standing still. */
-    function command(change: { point?: Point2d; dof?: Partial<PidReadout> }): void {
+    /** The eyes go there at once, standing still; `keep`: and go by the places they had. */
+    function command(change: { point?: Point2d; dof?: Partial<PidReadout>; keep?: boolean }): void {
       if (change.dof) dof = clampDof({ ...dof, ...change.dof }, limits());
-      write = { n: write.n + 1, point: change.point, dof: change.dof && pick(dof, Object.keys(change.dof) as (keyof PidReadout)[]) };
+      write = { n: write.n + 1, point: change.point, ...(change.keep && { keep: true }), dof: change.dof && pick(dof, Object.keys(change.dof) as (keyof PidReadout)[]) };
       syncVergence();
       if (aimed && !following) follow();
     }
@@ -487,7 +487,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
             const limit = limits()[key === "panX" || key === "panY" ? "pan" : key];
             return [key, {
               get: () => dof[key],
-              set: (v: number) => command({ dof: { [key]: v } }),
+              set: (v: number) => command({ dof: { [key]: v }, keep: true }),
               range: [key === "verge" ? 0 : -limit, limit],
             }];
           })) as AutotuneHooks["dof"],
@@ -501,7 +501,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
             const point = { x: baseTarget.x + px, y: baseTarget.y };
             s.setState("target", point);
             steerCrops();
-            command({ point });
+            command({ point, keep: true });
           },
           progress: (p) => {
             if (epoch === tuneEpoch) s.telemetry({ autotune: p });

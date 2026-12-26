@@ -11,7 +11,7 @@ export const LOCK_STALE_MS = 500;
 
 export function lockOf({ verdict, settled }: Pick<VergenceResult, "verdict" | "settled">): VergenceLock {
   switch (verdict) {
-    case "stepped": return settled ? "locked" : "hunting";
+    case "stepped": case "confirming": return settled ? "locked" : "hunting";
     case "low score": return "low-score";
     case "not following": return "not-following";
     case "skewed": return "stale";
