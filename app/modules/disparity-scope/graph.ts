@@ -5,7 +5,6 @@
 // eyes on the target, and the foveas' disparity. Nodes nobody reads stay parked.
 // spec: docs/spec/application/disparity-scope.md#topology
 
-import type { Rect } from "core/Geometry";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import type { Description, Node } from "@orchestrator/graph";
 import { cropNode, sizeOf, stereoNode, tripleNodes, type TrackerType } from "@orchestrator/graph-nodes";
@@ -22,6 +21,7 @@ export const MIRROR: Record<Eye, string> = { L: nodeId.win(APP, "mirror", "L"), 
 const STEREO = nodeId.stereo("scope");
 
 export type VergenceParams = Extract<Node, { kind: "vergence" }>["params"];
+export type CropParams = Extract<Node, { kind: "fovea" }>["params"];
 
 type Triple = Pick<CalibratedTriple, "leases" | "undistort">;
 const serialC = ({ leases }: Triple): string => leases.C.camera.serial;
@@ -32,8 +32,8 @@ export const chainOf = (triple: Triple): MatchChain => ({ app: APP, strip: strip
 
 /** What the session steers. */
 export interface ScopeAim {
-  strip: Rect;
-  tile: Rect;
+  strip: CropParams;
+  tile: CropParams;
   scales: MatchScales;
   /** Someone looks at the match scores. */
   heatmap?: boolean;
@@ -53,8 +53,8 @@ export function disparityScopeGraph(triple: Triple, aim: ScopeAim, tracker: Trac
   return {
     nodes: {
       ...nodes,
-      [stripPipe(triple)]: cropNode(pictures.C, wide, aim.strip),
-      [tilePipe(triple)]: cropNode(pictures.C, wide, aim.tile),
+      [stripPipe(triple)]: cropNode(pictures.C, wide, aim.strip, tracker && kcf),
+      [tilePipe(triple)]: cropNode(pictures.C, wide, aim.tile, tracker && kcf),
       ...match,
       ...(tracker && { [kcf]: { kind: tracker, inputs: [pictures.C] } }),
       [VERGENCE]: { kind: "vergence", inputs: tracker ? [MATCH.L, MATCH.R, kcf] : [MATCH.L, MATCH.R], params: aim.vergence },

@@ -72,11 +72,15 @@ export function createMatchGeometry(opts: { geometry(): MatchGeometry; tuning():
     };
   }
 
-  /** The wide frame's view of one fovea, `wide / zoom`, around `center`; expanded for the strip. */
-  function tileRect(center: Point2d, expand = { x: 1, y: 1 }): Rect {
-    const z = Math.max(1, matchZoom());
-    const { wide } = opts.geometry();
-    return clampToWide(RECT.fromCenter(center, { width: wide.width / z * expand.x, height: wide.height / z * expand.y }));
+  /** The wide frame's view of one fovea, `wide / zoom`. */
+  function tileSize(): Size {
+    const z = Math.max(1, matchZoom()), { wide } = opts.geometry();
+    return { width: wide.width / z, height: wide.height / z };
+  }
+  /** The tile expanded by `expand_x`/`expand_y`. */
+  function stripSize(): Size {
+    const { width, height } = tileSize(), t = opts.tuning();
+    return { width: width * t.expand_x, height: height * t.expand_y };
   }
 
   /** A side's match lifted to wide px: its full-res rect (strip-local) and center. */
@@ -88,7 +92,9 @@ export function createMatchGeometry(opts: { geometry(): MatchGeometry; tuning():
 
   return {
     matchZoom,
-    tileRect,
+    tileSize,
+    stripSize,
+    tileRect: (center: Point2d): Rect => clampToWide(RECT.fromCenter(center, tileSize())),
     lift,
     measuredZoom,
     clampToWide,
@@ -97,11 +103,7 @@ export function createMatchGeometry(opts: { geometry(): MatchGeometry; tuning():
       return stripScale;
     },
 
-    /** The match strip: the center tile expanded by `expand_x`/`expand_y`. */
-    stripRect(center: Point2d): Rect {
-      const t = opts.tuning();
-      return tileRect(center, { x: t.expand_x, y: t.expand_y });
-    },
+    stripRect: (center: Point2d): Rect => clampToWide(RECT.fromCenter(center, stripSize())),
 
     /** Resolves the strip scale and the needle size that lands at the same
      *  px per wide px (CCOEFF matching is not scale-invariant). */

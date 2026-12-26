@@ -19,7 +19,7 @@ export interface GraphApi {
 }
 
 /** What a result may reach JavaScript for; none of them is on the way to a mirror. */
-export type TapUse = "display" | "telemetry" | "solver";
+export type TapUse = "display" | "telemetry" | "solver" | "control";
 
 let engine: GraphApi = memoryGraph();
 let changed = (): void => {};

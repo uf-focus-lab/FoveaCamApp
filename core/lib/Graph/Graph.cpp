@@ -65,7 +65,7 @@ void checkFormat(const std::string &id, const NodeSpec &spec, size_t i, const No
 // Whether the running node can go on as `next`, whose params may differ.
 bool sameShape(const NodeSpec &running, const NodeSpec &next, const Kind &kind) {
   const auto kept = std::ranges::equal(running.inputs | std::views::take(kind.needs()), next.inputs | std::views::take(kind.needs()));
-  return running.kind == next.kind && (kind.follows ? kept : running.inputs == next.inputs) &&
+  return running.kind == next.kind && kept &&
          running.output == next.output && running.expose == next.expose;
 }
 
@@ -221,7 +221,9 @@ Engine::Plan Engine::plan(const std::string &owner, const Description &next) con
     for (size_t i = 0; i < spec.inputs.size(); ++i)
       checkFormat(id, spec, i, *plan.nodes.at(spec.inputs[i]));
   }
-  const auto formatKept = [&](const std::string &input) {
+  const auto readsOn = [&](const Kind &kind, const std::string &input) {
+    if (!kind.follows)
+      return !plan.replace.contains(input);
     const auto it = live_.find(input);
     return it != live_.end() && it->second.spec.output == plan.nodes.at(input)->output;
   };
@@ -234,7 +236,8 @@ Engine::Plan Engine::plan(const std::string &owner, const Description &next) con
         spec.inputs, [&](const auto &input) { return plan.replace.contains(input); });
     const bool retuned = it != live_.end() && !(it->second.spec.params == spec.params);
     if (it == live_.end() || !sameShape(it->second.spec, spec, kind) || (retuned && !kind.live) ||
-        (moved && !(kind.follows && std::ranges::all_of(spec.inputs | std::views::take(kind.needs()), formatKept)))) {
+        (moved && !std::ranges::all_of(spec.inputs | std::views::take(kind.needs()),
+                                       [&](const auto &input) { return readsOn(kind, input); }))) {
       plan.replace.insert(id);
       continue;
     }

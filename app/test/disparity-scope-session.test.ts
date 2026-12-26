@@ -55,7 +55,7 @@ vi.mock("@orchestrator/capture-helper", () => ({
 import { applyGraph, graphReport, memoryGraph, setGraph, type Description } from "@orchestrator/graph";
 import disparityScopeSession from "@modules/disparity-scope/session";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import { MIRROR, VERGENCE, type VergenceParams } from "@modules/disparity-scope/graph";
+import { MIRROR, VERGENCE, type CropParams, type VergenceParams } from "@modules/disparity-scope/graph";
 
 const FOCAL = 1000;
 const CENTER = { x: 1000, y: 500 };
@@ -222,6 +222,27 @@ it("asks the node to follow only while the tracker is armed", async () => {
   expect(params().follow).toBeGreaterThan(run);
   expect(params().hold).toBe(false);
   expect(h.tracker.releaseOverride).toHaveBeenCalledOnce();
+});
+
+it("the crops follow the tracked object in their nodes, and stay on the last target after it", async () => {
+  const { set, state, telemetry } = await setup();
+  const crops = () => ["scope-tile", "scope-strip"].map((crop) =>
+    patched.mock.calls.filter(([, id]) => id === nodeId.slice("C", crop)).map(([,, p]) => p as CropParams));
+  set("tracker_enabled", true);
+  await settle();
+  const armed = crops();
+  for (const steps of armed) expect(steps.at(-1)!.track).toMatchObject({ follow: params().follow });
+  expect(armed[1]!.at(-1)!.track!.width).toBeGreaterThan(armed[0]!.at(-1)!.track!.width);
+  for (const x of [1100, 1120, 1140]) seen({ x, y: 500 });
+  await vi.waitFor(() => expect(state.target).toEqual({ x: 1140, y: 500 }));
+  expect(crops().map((steps) => steps.length)).toEqual(armed.map((steps) => steps.length));
+  show({ target: { x: 1140, y: 500 }, track: { lost: true } });
+  await vi.waitFor(() => expect(telemetry.tracker_lost).toBe(true));
+  for (const steps of crops()) {
+    const { rect, track } = steps.at(-1)!;
+    expect(track).toBeUndefined();
+    expect(rect.x + rect.width / 2).toBeCloseTo(1140);
+  }
 });
 
 it("a lost object leaves the eyes on the last target until armed again", async () => {

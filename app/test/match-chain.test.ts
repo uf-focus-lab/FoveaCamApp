@@ -10,7 +10,7 @@ const wide = { width: 640, height: 480 }, strip = nodeId.slice("SC", "strip");
 const chain = { app: "app", strip, needle: "needle" };
 const sources = {
   ...cameraNodes(camera("SL") as never), ...cameraNodes(camera("SR") as never), ...cameraNodes(camera("SC") as never),
-  [strip]: cropNode(nodeId.convert("SC"), wide, { x: 0, y: 0, ...wide }),
+  [strip]: cropNode(nodeId.convert("SC"), wide, { rect: { x: 0, y: 0, ...wide } }),
 };
 const row = (id: string) => graphReport().find((r) => r.id === id)!;
 

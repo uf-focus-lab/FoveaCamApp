@@ -154,11 +154,18 @@ where either end runs JavaScript, else `native`.
 **No JavaScript runs between a sensor sample and the mirror command or recorded frame it
 causes.** `jsControlEdges` (`app/orchestrator/control-path.ts`) walks back from every
 `mirror-out`, `controller` and `recorder` and lists the `js` edges on the way.
-`app/test/control-edges.test.ts` builds every app's declared graph without hardware and
-compares the list with `CONTROL_EDGE_DEBT`: a new edge fails it, and so does an entry that is
-gone. JavaScript may read results for a display, for telemetry and in a calibration solver.
+`app/test/control-edges.test.ts` builds every app's declared graph without hardware and allows
+none. JavaScript may read results for a display, for telemetry and in a calibration solver.
 `OwnedGraph.tap(id, use, read)` is how: `read` gets a node's newest result, a busy loop misses
-some, and the node never waits. Every file that taps is on `JS_READERS`.
+some, and the node never waits.
+
+The graph shows only what is declared in it, so the test also reads the sources. Every file of
+`app/modules` and `app/orchestrator` that taps a node, gives frames to a worker or iterates a
+result stream is on `JS_READERS` with what for; a reader that is not listed fails the test. One
+on whose result a mirror depends is `control` and has an entry in **`CONTROL_DEBT`**: app, edge, where it
+happens, and until when it stays. The entry fails once its call is gone. What the test cannot
+see is a reader that names a wrong use, or a window's command that carries a measurement: those
+in Multi Tracking are listed by hand.
 
 A **control node** (`core/include/ControlNode.h`) turns results into results on the thread that
 brings them. Each input is one in-process link that keeps only the latest result; a replaced

@@ -35,7 +35,7 @@ function everyKind(camera: Camera): NonNullable<Description["nodes"]> {
     ...recordedNodes({ camera }, () => true).nodes,
     [flat]: undistortNode(camera, { homography: true }),
     "soak/stereo": stereoNode(flat, flat, size, { minDisparity: -8, numDisparities: 16 }),
-    "soak/crop": cropNode(flat, size, { x: 0, y: 0, width: 64, height: 64 }),
+    "soak/crop": cropNode(flat, size, { rect: { x: 0, y: 0, width: 64, height: 64 } }),
     "soak/scale": scaleNode(flat, size, { ratio: 0.5 }),
     "soak/alternating": { kind: "alternating", inputs: [convert], params: { periodNs: 1_000_000n }, ...picture },
     "soak/stack": { kind: "raster-stack", inputs: [convert], params: { intervalsNs: [1_000_000n], pulseWidthsUs: [10] }, ...picture },

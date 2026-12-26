@@ -78,7 +78,8 @@ public:
   /** Moves those readers to `next`; asked only after `checkHandOver`. */
   virtual void handOver(Node &next);
   /** Reads `inputs`, whose formats are the old ones, from the next frame on; an
-   *  optional one may have come or gone. Asked only of a kind that `follows`. */
+   *  optional one may have come, gone or been replaced. Asked only of a kind that
+   *  `follows` or has an optional port. */
   virtual void relink(const std::vector<Ptr> &) {}
 
 protected:

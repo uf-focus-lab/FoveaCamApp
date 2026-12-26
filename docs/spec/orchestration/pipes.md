@@ -145,6 +145,11 @@ v4 slot header — the property downstream consumers use to lift local coordinat
 the source frame). Its named id (`nodeId.slice(serial, name)`) is outside the numbered slot
 space of the fovea crops a session composes per target.
 
+An optional second input `track` moves the crop natively: while the param `track: {follow, width,
+height}` names a run (`follow` ≠ 0), the crop has that size around the object the tracker found
+last in that run. Before the first find, and without `track`, it is `rect`. A miss leaves it
+where it is. The tracker may come, go or be replaced while the crop runs.
+
 ## Stereo disparity pipe {#stereo-pipe}
 
 Source: `stereoNode` in `app/orchestrator/graph-nodes.ts`

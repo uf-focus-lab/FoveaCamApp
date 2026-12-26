@@ -8,7 +8,7 @@ import { beforeEach, expect, it } from "vitest";
 import type { Camera } from "core/Aravis";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import { applyGraph, graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
-import { JS_READERS, jsControlEdges } from "@orchestrator/control-path";
+import { CONTROL_DEBT, JS_READERS, jsControlEdges, type JsReader } from "@orchestrator/control-path";
 import { markerNodes, recordedNodes } from "@orchestrator/graph-nodes";
 import { markerAimNodes, markerServoGraph } from "@orchestrator/marker-servo";
 import { recorderServices } from "@orchestrator/recorder-node";
@@ -42,7 +42,7 @@ const APPS: Record<string, () => void> = {
     applyGraph("target", { services: { ...services, [predictor]: linked } });
   },
   "disparity-scope": () => {
-    applyGraph("app", Scope.disparityScopeGraph(triple, { strip: rect, tile: rect, scales, vergence }, "hybrid"));
+    applyGraph("app", Scope.disparityScopeGraph(triple, { strip: { rect }, tile: { rect }, scales, vergence }, "hybrid"));
   },
   "mirror-link": () => {
     applyGraph("app", Link.mirrorLinkGraph(triple, { rectified: new Set(), scan: {}, vergence: { strip: rect, scales, params: vergence }, readers: new Map() }));
@@ -63,27 +63,48 @@ const APPS: Record<string, () => void> = {
   },
 };
 
-/** What still passes through JavaScript. Only ever gets shorter. */
-const CONTROL_EDGE_DEBT: Record<string, string[]> = {};
-
 beforeEach(() => {
   setGraph(memoryGraph());
   controller();
 });
 
-it.each(Object.keys(APPS))("%s has only the JavaScript edges on the list", (app) => {
+it.each(Object.keys(APPS))("%s declares no JavaScript edge", (app) => {
   APPS[app]!();
-  expect(jsControlEdges(graphReport())).toEqual(CONTROL_EDGE_DEBT[app] ?? []);
+  expect(jsControlEdges(graphReport())).toEqual([]);
 });
 
-it("only the listed files read results in JavaScript", () => {
-  const app = join(__dirname, "..");
-  const found: Record<string, string[]> = {};
+const root = join(__dirname, "..");
+const READS: Record<JsReader, RegExp> = {
+  tap: /\.tap(?:<[^(]*>)?\([^;]*?"(display|telemetry|solver|control)"/g,
+  worker: /\b(?:createVisionWorker|new Worker|openHelper)\(/g,
+  iterate: /\bfor await\b|\[Symbol\.asyncIterator\]\(/g,
+};
+/** Hands workers to their callers, which are on the list. */
+const HOSTS = ["orchestrator/vision-worker-host.ts"];
+
+it("only the listed files read samples or results in JavaScript", () => {
+  const found: Record<string, Partial<Record<JsReader, string[]>>> = {};
   for (const dir of ["modules", "orchestrator"])
-    for (const file of readdirSync(join(app, dir), { recursive: true, encoding: "utf8" }))
-      if (file.endsWith(".ts")) {
-        const uses = [...readFileSync(join(app, dir, file), "utf8").matchAll(/\.tap(?:<[^(]*>)?\([^;]*?"(display|telemetry|solver)"/g)];
-        if (uses.length) found[`${dir}/${file}`] = [...new Set(uses.map(([, use]) => use!))].sort();
+    for (const name of readdirSync(join(root, dir), { recursive: true, encoding: "utf8" })) {
+      const file = `${dir}/${name}`;
+      if (!/\.(ts|vue)$/.test(name) || HOSTS.includes(file)) continue;
+      const text = readFileSync(join(root, file), "utf8");
+      for (const [reader, pattern] of Object.entries(READS) as [JsReader, RegExp][]) {
+        const hits = [...text.matchAll(pattern)];
+        // Only a tap says at the call what it is for.
+        if (hits.length) (found[file] ??= {})[reader] = reader === "tap" ? [...new Set(hits.map(([, use]) => use!))].sort()
+          : [...JS_READERS[file]?.[reader] ?? ["unlisted"]];
       }
+    }
   expect(found).toEqual(JS_READERS);
+});
+
+it("every control reader is on the debt list, and every debt still exists", () => {
+  const owing = new Set(CONTROL_DEBT.map(({ file }) => file));
+  for (const [file, uses] of Object.entries(JS_READERS))
+    if (Object.values(uses).some((use) => use!.includes("control"))) expect(owing, file).toContain(file);
+  for (const { file, call, stays } of CONTROL_DEBT) {
+    expect(readFileSync(join(root, file), "utf8"), `${file} no longer has ${call}`).toContain(call);
+    expect(stays).toMatch(/^(until|for good:) /);
+  }
 });

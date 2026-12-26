@@ -26,8 +26,8 @@ declare module "core/Graph" {
       output: true;
     };
     "fovea": {
-      inputs: readonly [frame: string];
-      params: { rect: Rect };
+      inputs: readonly [frame: string] | readonly [frame: string, track: string];
+      params: { rect: Rect; track?: { follow: number; width: number; height: number } };
       output: true;
     };
     "hybrid": {

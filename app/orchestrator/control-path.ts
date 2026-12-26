@@ -27,12 +27,71 @@ export function jsControlEdges(rows: readonly Row[]): string[] {
   return [...found].sort();
 }
 
-/** Who reads results in JavaScript, and what for. A new reader belongs here only when
- *  nothing it computes from a sample moves a mirror or enters a recording. */
-export const JS_READERS: Record<string, readonly TapUse[]> = {
-  "modules/calibrate-distortion/session.ts": ["telemetry"],
-  "orchestrator/marker-servo.ts": ["telemetry"],
-  "modules/disparity-scope/session.ts": ["display"],
-  "modules/mirror-link/session.ts": ["display"],
-  "modules/split-tracking/session.ts": ["display"],
+/** How JavaScript gets at samples: a graph tap, a worker that is given frames, a
+ *  stream it iterates. */
+export type JsReader = "tap" | "worker" | "iterate";
+/** What for; `control`: a mirror or a recording depends on it, which takes an entry
+ *  in {@link CONTROL_DEBT}. */
+export type ReaderUse = TapUse | "file";
+
+/** Every file whose JavaScript reads samples or results. */
+export const JS_READERS: Record<string, Partial<Record<JsReader, readonly ReaderUse[]>>> = {
+  "modules/calibrate-distortion/session.ts": { tap: ["telemetry"] },
+  "modules/calibrate-drift/tile-matcher.ts": { worker: ["solver"] },
+  "modules/calibrate-dynamics/frame-workers.ts": { worker: ["solver"] },
+  "modules/calibrate-dynamics/recording.ts": { iterate: ["file"] },
+  "modules/calibrate-dynamics/source.ts": { worker: ["file"] },
+  "modules/calibrate-intrinsic/session.ts": { worker: ["solver"] },
+  "modules/calibrate-rig/detector-feed.ts": { iterate: ["solver"] },
+  "modules/calibrate-rig/rig-solver.ts": { worker: ["solver"] },
+  "modules/disparity-scope/session.ts": { tap: ["control", "display"] },
+  "modules/mirror-link/decoders.ts": { worker: ["display"] },
+  "modules/mirror-link/session.ts": { tap: ["display"], worker: ["control"] },
+  "modules/multi-fovea/auto-detection.ts": { worker: ["control"] },
+  "modules/multi-fovea/session.ts": { iterate: ["control"] },
+  "modules/multi-fovea/stereo-adjust.ts": { worker: ["control"] },
+  "modules/split-tracking/session.ts": { tap: ["display"] },
+  "orchestrator/capture-node.ts": { worker: ["file"] },
+  "orchestrator/marker-servo.ts": { tap: ["telemetry"] },
+  "orchestrator/pixel-pump.ts": { worker: ["display"] },
 };
+
+/** What JavaScript still decides between a sample and a mirror: `file` has the
+ *  reader or the command, `call` is where it happens. Only ever gets shorter. */
+export const CONTROL_DEBT: readonly { app: string; edge: string; file: string; call: string; stays: string }[] = [
+  {
+    app: "disparity-scope", edge: "vergence -> Autotune -> vergence",
+    file: "modules/disparity-scope/session.ts", call: "autotuneStep(",
+    stays: "for good: a calibration experiment the operator starts, on trial gains and scripted steps",
+  },
+  {
+    app: "mirror-link", edge: "snake-phase worker -> optical lock -> scan",
+    file: "modules/mirror-link/session.ts", call: "loop.observe(",
+    stays: "until the phase detector is a node; it replays the scan at most once per settled period",
+  },
+  {
+    app: "multi-fovea", edge: "multi-tracker -> estimates -> tour",
+    file: "modules/multi-fovea/session.ts", call: "onTrackBatch(",
+    stays: "until the planner orders visits itself; the eyes follow each object natively, JavaScript replans the order",
+  },
+  {
+    app: "multi-fovea", edge: "stereo match in the window -> vergence -> tour",
+    file: "modules/multi-fovea/stereo-adjust.ts", call: '"observeStereo"',
+    stays: "until a visit's match is a `template-match` node; it corrects later visits, never the one flown",
+  },
+  {
+    app: "multi-fovea", edge: "strip axis in the window -> scan direction -> tour",
+    file: "modules/multi-fovea/RollingPanel.vue", call: '"observeFixedStripAxis"',
+    stays: "until the strip detector is a node",
+  },
+  {
+    app: "multi-fovea", edge: "brightness in the window -> gain -> tour",
+    file: "modules/multi-fovea/target-frames.ts", call: '"observeGain"',
+    stays: "until brightness is measured natively; it sets the gain of later exposures, no angle",
+  },
+  {
+    app: "multi-fovea", edge: "LED detector in the window -> new targets -> tour",
+    file: "modules/multi-fovea/auto-detection.ts", call: "onDetections(",
+    stays: "for good: it picks objects, as a click does",
+  },
+];

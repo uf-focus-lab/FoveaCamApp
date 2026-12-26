@@ -37,7 +37,7 @@ import {
 import { hostNowNs } from "@orchestrator/time-align";
 import { createMatchGeometry } from "@lib/vergence/match-loop";
 import { setMatchScales } from "@orchestrator/match-chain";
-import { chainOf, disparityScopeGraph, MATCH, MIRROR, stripPipe, tilePipe, trackerNode, VERGENCE, widePipe, type VergenceParams } from "./graph";
+import { chainOf, disparityScopeGraph, MATCH, MIRROR, stripPipe, tilePipe, trackerNode, VERGENCE, widePipe, type CropParams, type VergenceParams } from "./graph";
 import { matchStaleMsFor, pairWindowNs } from "./trigger-sync";
 import {
   AutotuneRun,
@@ -49,7 +49,7 @@ import { clampDof, EYES, pick, trackerResultStale, ZERO_DOF } from "./steering";
 import { restTracks, TRACK } from "@orchestrator/vergence-tracks";
 import { distanceToVerge, vergeToDistance, vergenceToDistance } from "@lib/stereo";
 import { RECT, VEC } from "@lib/util/geometry";
-import type { Point2d, Size } from "core/Geometry";
+import type { Point2d, Rect, Size } from "core/Geometry";
 import type { Eye, Pos } from "@lib/eyes";
 import { tracker as trackerOf, type KcfTracker, type MatchResult, type VergenceResult } from "core/Tracker";
 
@@ -88,7 +88,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
     /** The operator's last write, which the node takes once per `n`. */
     let write: NonNullable<VergenceParams["set"]> = { n: 0 };
     /** The vergence params last sent. */
-    let sent = "";
+    let sent = "", steered = 0;
     const motionStatus = createLeaseStatus("disparity-scope", fault => s.telemetry({ fault }));
 
     let windowStart = now();
@@ -143,7 +143,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
         maxStep: DT_MAX_FRAMES,
         minScore: min_score,
         hold: dragging || override.engaged || (trial ? !trial.step : frozen()),
-        follow: trackerArmed && !dragging ? armRun : 0,
+        follow: followRun(),
         set: write,
         partnerMs: matchStaleMsFor(triggerSync.engaged, triggerSync.minIntervalMs),
         skewMs: triggerSync.engaged && triggerSync.minIntervalMs !== null
@@ -158,6 +158,9 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       if (next === sent) return;
       sent = next;
       graph.setParams<"vergence">(VERGENCE, params);
+      if (params.follow === steered) return;
+      steered = params.follow!;
+      steerCrops();
     }
 
     /** An operator's write: the eyes go there at once, standing still. */
@@ -189,11 +192,21 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
 
     // --- crop/scale geometry (spec §topology) ------------------------------
 
+    /** The run whose tracked object the law and the crops follow, 0 = the target alone. */
+    const followRun = () => trackerArmed && !dragging ? armRun : 0;
+    const cropAt = (rect: Rect, size: Size): CropParams =>
+      ({ rect, track: followRun() ? { follow: followRun(), ...size } : undefined });
+    const crops = () => ({
+      strip: cropAt(matchLoop.stripRect(s.state.target), matchLoop.stripSize()),
+      tile: cropAt(matchLoop.tileRect(s.state.target), matchLoop.tileSize()),
+    });
+
     /** Re-steer both crops to the current target/zoom/expansion. */
     function steerCrops(): void {
       if (!graph || !triple) return;
-      graph.setParams<"fovea">(tilePipe(triple), { rect: matchLoop.tileRect(s.state.target) });
-      graph.setParams<"fovea">(stripPipe(triple), { rect: matchLoop.stripRect(s.state.target) });
+      const { strip, tile } = crops();
+      graph.setParams<"fovea">(tilePipe(triple), tile);
+      graph.setParams<"fovea">(stripPipe(triple), strip);
     }
 
     /** Retune the strip and both needles to one px-per-wide-px scale. */
@@ -206,8 +219,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
     const describe = (t: CalibratedTriple, tracker: TrackerType | null) => {
       const scales = matchLoop.scales();
       return disparityScopeGraph(t, {
-        strip: matchLoop.stripRect(s.state.target),
-        tile: matchLoop.tileRect(s.state.target),
+        ...crops(),
         scales,
         heatmap,
         vergence: { ...vergenceParams(), set: { n: write.n, point: s.state.target, dof } }, // a new node takes it whole
@@ -537,10 +549,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
           trackerActive = true;
           // Tracking is activity, but it never ends a manual hold.
           if (windowStart !== -Infinity) windowStart = now();
-          if (current) {
-            s.setState("target", r.target);
-            steerCrops();
-          }
+          if (current) s.setState("target", r.target);
           s.telemetry({ tracker_bbox: track.bbox });
           publishOverridden(false);
         }
@@ -726,7 +735,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       for (const side of EYES) scope.defer(graph.tap<MatchResult>(MATCH[side], "display", (r) => onMatch(side, r)));
       scope.defer(s.onFrameInterestChange(syncHeatmapInterest));
       syncHeatmapInterest(); // a debugger already open declared interest early
-      scope.defer(graph.tap<VergenceResult>(VERGENCE, "display", onVergence));
+      scope.defer(graph.tap<VergenceResult>(VERGENCE, "control", onVergence));
 
       // The motion lease (spec §actuation): each eye's `mirror-out` feeds its track; the
       // lanes follow the tracks once the triple's steering calibration has landed.

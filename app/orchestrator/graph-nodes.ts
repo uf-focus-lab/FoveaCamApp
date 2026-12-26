@@ -99,12 +99,12 @@ export const stereoNode = (left: string, right: string, max: FrameSize, params: 
   ...outputOf(frameSpec("", max.width, max.height, { pixelFormat: "Disparity32F", dtype: "F32", channels: 1, bytesPerElement: 4, max })),
 });
 
-/** A live crop of `source`; each frame carries its own size and origin. */
-export const cropNode = (source: string, max: FrameSize, rect: Params<"fovea">["rect"]): Node => ({
+/** A live crop of `source`, which `tracker` may move; each frame carries its own size and origin. */
+export const cropNode = (source: string, max: FrameSize, params: Params<"fovea">, tracker?: string | null): Node => ({
   kind: "fovea",
-  inputs: [source],
-  params: { rect },
-  ...outputOf(frameSpec("", rect.width, rect.height, { max })),
+  inputs: tracker ? [source, tracker] : [source],
+  params,
+  ...outputOf(frameSpec("", params.rect.width, params.rect.height, { max })),
 });
 
 /** `source` resized by one sizing param, live, up to `max`. */

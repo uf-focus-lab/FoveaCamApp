@@ -41,7 +41,7 @@ function matchGraph(triple: Triple, zoom: Record<Eye, number>): Description {
   const { nodes, labels, pictures } = tripleNodes(triple, false);
   const wide = sizeOf(triple.leases.C.camera), strip = stripPipe(triple), hay = nodeId.scale(strip, "match");
   const services: Record<string, Service> = {}, holds: Hold[] = [];
-  nodes[strip] = cropNode(pictures.C, wide, { x: 0, y: 0, ...wide });
+  nodes[strip] = cropNode(pictures.C, wide, { rect: { x: 0, y: 0, ...wide } });
   nodes[hay] = scaleNode(strip, { width: wide.width * 2, height: wide.height * 2 }, { ratio: WIDE_SCALE });
   for (const eye of EYES) {
     const { camera } = triple.leases[eye], size = sizeOf(camera), scale = WIDE_SCALE / zoom[eye];

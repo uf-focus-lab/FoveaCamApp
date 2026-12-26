@@ -16,8 +16,9 @@ undistort nodes and a split pipeline of GENERAL-PURPOSE nodes.
 - **Undistort pipes.** C = INTRINSIC undistort. L/R = HOMOGRAPHY undistort, each
   linked to its eye's mirror pose by the lease (`linkPose`; see
   [pose link](../orchestration/pipes.md#pose-link)).
-- **Slice nodes** on the C undistort (the fovea crop brick, reused), live-steered by
-  `steerCrops` as target/zoom move: `slice/scope-strip` (target-centered match strip)
+- **Slice nodes** on the C undistort (the fovea crop brick, reused), steered by
+  `steerCrops` as the operator moves the target or the zoom, and by the tracker's results in the
+  node itself while one is followed ([slice pipe](../orchestration/pipes.md#slice-pipe)): `slice/scope-strip` (target-centered match strip)
   and `slice/scope-tile` (display center tile).
 - **Scale nodes** (the match kernel does NO resizing), retuned by
   `retuneScalers` on zoom/magnification/tuning change: the strip's `scale/match`
