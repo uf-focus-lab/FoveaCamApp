@@ -99,7 +99,7 @@ applies its stored config. **A camera that cannot be put in the state an app nee
 and left out; the others open.** `openRefusal(serial)` says which feature it refused;
 `acquire` and `matchTriple` throw it, Manage Cameras lists the others beside it. A feature the
 camera lacks needs nothing; one that cannot be read or written is tried again for 3 s, then
-refused. **A camera is left free-running.** `releaseAll()`
+refused. **Every open sets what it needs**; a close does not leave the camera free-running. `releaseAll()`
 closes the open cameras, waits for the discovery queue, then closes whatever that pass
 opened. `closeRegistry()` latches the registry closed (later opens refuse) and releases
 everything; the orchestrator calls it on shutdown.
