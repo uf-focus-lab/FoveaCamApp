@@ -205,8 +205,6 @@ const gainSettings = ({ gain, gain_auto }: { gain: number; gain_auto?: "Off" | "
 /** Physical saturation limits for the vergence DOF, in radians. */
 const SHIFT_LIMIT = radians(SHIFT_LIMIT_DEG);
 const VSHIFT_LIMIT = radians(VSHIFT_LIMIT_DEG);
-/** The longest time one step of the law may take, in tuned ms. */
-const MAX_STEP = 4;
 /** `seedVergence`'s parallel-ray guard (spec §seed-space). */
 const SEED_PARALLEL_EPS = 1e-9;
 /** Below this a `verge`/`shift` write is the loop's own mirror, not a slider move. */
@@ -2167,14 +2165,14 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     const superseded = () => vergenceOwner === "automatic" && (automaticVergenceRun?.expired || startsPending > 0);
 
     function vergenceParams(): VergenceParams {
-      const { undistort } = triple!, { pan, depth, v_shift, sensitivity, min_score } = s.state.tuning;
+      const { undistort } = triple!, { pan, depth, v_shift, min_score } = s.state.tuning;
       return {
         scale: matchLoop.stripScale,
         lens: { focal: { ...undistort!.focal }, center: { ...undistort!.center } },
         baselineMm: s.state.baseline,
-        gains: { pan, verge: depth, v_shift },
+        share: { pan, verge: depth, v_shift },
         limits: { pan: SHIFT_LIMIT, verge: vergeLimit(), v_shift: VSHIFT_LIMIT },
-        sensitivity, maxStep: MAX_STEP, minScore: min_score,
+        minScore: min_score,
         // A scan's needle is a ring, not the dot it is matched against.
         hold: scanActive || centring || superseded(),
         set: write,

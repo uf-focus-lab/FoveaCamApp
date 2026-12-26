@@ -170,7 +170,7 @@ const params = (): VergenceParams => {
 
 let pairs = 0, results = 0;
 /** The node shows a pair, or with `track` a tracker result. */
-const EYE = { place: { x: 0, y: 0 }, turn: { x: 0, y: 0 }, lagMs: 40, pictures: 1, matches: 2 };
+const EYE = { place: { x: 0, y: 0 }, turn: { x: 0, y: 0 }, lagMs: 40, spread: { x: 0, y: 0 }, pictures: 1, matches: 2 };
 function show(change: { verdict?: string; settled?: boolean; repeating?: boolean; error?: object; dof?: object; target?: Point2d; track?: object; set?: number } = {}) {
   const { set, follow } = params();
   if (change.track) results++;
@@ -198,12 +198,12 @@ it("calibrates with the session baseline and points each lane at its eye's track
 
 it("gives the law the operator's tuning, the lens and the limits", async () => {
   const { set } = await setup();
-  const tuning = { ...disparity.state.tuning, pan: 2, depth: 5, v_shift: 8, min_score: 0.25, sensitivity: 0.5 };
+  const tuning = { ...disparity.state.tuning, pan: 0.2, depth: 0.3, v_shift: 0.4, min_score: 0.25 };
   set("tuning", tuning);
   await settle();
   expect(params()).toMatchObject({
     lens: { focal: { x: FOCAL, y: FOCAL }, center: CENTER }, baselineMm: 200,
-    gains: { pan: 2, verge: 5, v_shift: 8 }, minScore: 0.25, sensitivity: 0.5, maxStep: 10,
+    share: { pan: 0.2, verge: 0.3, v_shift: 0.4 }, minScore: 0.25,
   });
 });
 

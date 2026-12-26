@@ -112,7 +112,7 @@ declare module "core/Graph" {
     };
     "vergence": {
       inputs: readonly [matchL: string, matchR: string] | readonly [matchL: string, matchR: string, track: string];
-      params: { scale: number; lens?: { focal: Point2d; center: Point2d }; baselineMm: number; gains: { pan: number; verge: number; v_shift: number }; limits: { pan: number; verge: number; v_shift: number }; sensitivity: number; maxStep?: number; minScore: number; hold?: boolean; follow?: number; set?: { n: number; point?: Point2d; dof?: { panX?: number; panY?: number; verge?: number; v_shift?: number }; keep?: boolean }; turn?: { L: Point2d; R: Point2d }; maxAgeMs?: number; partnerMs?: number; skewMs?: number };
+      params: { scale: number; lens?: { focal: Point2d; center: Point2d }; baselineMm: number; share: { pan: number; verge: number; v_shift: number }; limits: { pan: number; verge: number; v_shift: number }; minScore: number; hold?: boolean; follow?: number; set?: { n: number; point?: Point2d; dof?: { panX?: number; panY?: number; verge?: number; v_shift?: number }; keep?: boolean }; turn?: { L: Point2d; R: Point2d }; maxAgeMs?: number; partnerMs?: number; skewMs?: number };
       output: false;
     };
   }

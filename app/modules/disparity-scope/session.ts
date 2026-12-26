@@ -42,8 +42,6 @@ import { chainOf, disparityScopeGraph, MATCH, MIRROR, stripPipe, tilePipe, track
 import { matchStaleMsFor, pairWindowNs } from "./trigger-sync";
 import {
   AutotuneRun,
-  type AutotuneStage,
-  type AutotuneHooks,
   type GainSet,
 } from "./autotune";
 import { clampDof, EYES, pick, trackerResultStale, ZERO_DOF } from "./steering";
@@ -59,7 +57,6 @@ const now = () => performance.now();
 
 const SHIFT_LIMIT = radians(SHIFT_LIMIT_DEG);
 const VSHIFT_LIMIT = radians(VSHIFT_LIMIT_DEG);
-const DT_MAX_FRAMES = 10;
 
 function cloneTuning(t: Tuning): Tuning {
   return { ...t };
@@ -136,16 +133,14 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
     let trial: { gains: GainSet | null; step: boolean } | null = null;
 
     function vergenceParams(): VergenceParams {
-      const { undistort } = triple!, { sensitivity, min_score } = s.state.tuning;
+      const { undistort } = triple!, { min_score } = s.state.tuning;
       const gains = trial?.gains ?? s.state.tuning;
       return {
         scale: matchLoop.stripScale,
         lens: undistort ? { focal: { ...undistort.focal }, center: { ...undistort.center } } : undefined,
         baselineMm: s.state.baseline,
-        gains: { pan: gains.pan, verge: gains.depth, v_shift: gains.v_shift },
+        share: { pan: gains.pan, verge: gains.depth, v_shift: gains.v_shift },
         limits: limits(),
-        sensitivity,
-        maxStep: DT_MAX_FRAMES,
         minScore: min_score,
         hold: dragging || override.engaged || (trial ? !trial.step : frozen()),
         follow: followRun(),
@@ -358,18 +353,14 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       );
     }
 
-    // --- two-stage auto-tune (spec §autotune) ---
+    // --- auto-tune (spec §autotune) ---
     // Session-driven, drawer-gated; experiments run on hardware. The node holds; the
-    // run writes the DOFs a relay wants, and lets the law step for a trial.
+    // run lets the law step for a trial.
     let autotuneRun: AutotuneRun | null = null;
     /** Bumped on every run start AND the idle silent-discard — stale run
      *  callbacks (progress/finished after teardown) become no-ops. */
     let tuneEpoch = 0;
     let tuneT0 = 0;
-    /** Sensitivity captured at run start: the tune clock's ms → loop-dt-unit
-     *  factor (gains are defined against loop-dt; a mid-run slider write must
-     *  not warp the clock or the derived Tu). */
-    let tuneSensitivity = DEFAULT_TUNING.sensitivity;
     /** Restore-on-terminal snapshot (abort restores tuning + pose + target). */
     let preTune: {
       tuning: Tuning;
@@ -380,7 +371,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
      *  resync the live controllers (see the `tuning` watch). */
     let tuneKeepTuning = false;
 
-    const tuneNow = (): number => (now() - tuneT0) * tuneSensitivity;
+    const tuneNow = (): number => now() - tuneT0;
 
     function tuningWith(g: GainSet): Tuning {
       return {
@@ -404,14 +395,10 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       return null;
     }
 
-    function publishAutotuneRefusal(stage: AutotuneStage, message: string): void {
+    function publishAutotuneRefusal(message: string): void {
       s.telemetry({
         autotune: {
           phase: "failed",
-          stage,
-          dof: null,
-          dofsDone: 0,
-          cycles: 0,
           evals: 0,
           budget: 0,
           bestCost: null,
@@ -455,7 +442,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       tuneKeepTuning = false;
     }
 
-    function startAutotune(stage: AutotuneStage): void {
+    function startAutotune(): void {
       // SILENT while a run is live: a double-click's
       // second command must never overwrite the live progress record with a
       // "failed" one — that would re-enable the tune buttons and hide abort
@@ -463,7 +450,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       if (autotuneRun) return;
       const refusal = autotuneRefusal();
       if (refusal) {
-        publishAutotuneRefusal(stage, refusal);
+        publishAutotuneRefusal(refusal);
         return;
       }
       // Enter the manual-hold machinery: the latch keeps normal stepping out
@@ -477,20 +464,11 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
         target: { ...s.state.target },
       };
       tuneT0 = now();
-      tuneSensitivity = s.state.tuning.sensitivity;
       const epoch = ++tuneEpoch;
       const baseTarget = { ...s.state.target };
       autotuneRun = new AutotuneRun(
-        stage,
         {
-          dof: Object.fromEntries((["panX", "panY", "verge", "v_shift"] as const).map((key) => {
-            const limit = limits()[key === "panX" || key === "panY" ? "pan" : key];
-            return [key, {
-              get: () => dof[key],
-              set: (v: number) => command({ dof: { [key]: v }, keep: true }),
-              range: [key === "verge" ? 0 : -limit, limit],
-            }];
-          })) as AutotuneHooks["dof"],
+          pose: () => dof,
           applyGains: (g) => {
             if (epoch !== tuneEpoch || !trial) return;
             trial.gains = g; // live, not persisted
@@ -514,13 +492,12 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       );
     }
 
-    /** Feeds a live tune one pair and does what it says: hold, take the DOF its relay
-     *  wrote, or let the law step at the trial gains. */
+    /** Feeds a live tune one pair; it says whether the law steps at the trial gains. */
     function autotuneStep({ error, clear }: VergenceResult): void {
       status = "autotune";
       if (!error || !autotuneRun) return;
-      const { mode } = autotuneRun.feed({ t: tuneNow(), errors: error, scoreOk: clear });
-      if (trial) trial.step = mode === "step";
+      const step = autotuneRun.feed({ t: tuneNow(), errors: error, scoreOk: clear });
+      if (trial) trial.step = step;
       syncVergence();
     }
 
@@ -979,11 +956,9 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
             publishPaused();
           }
         },
-        // Two-stage auto-tune (spec §autotune): relay per DOF, optionally
-        // followed by the CMA-ES joint polish. Drawer-gated, never automatic;
-        // runs on hardware.
-        async autotune({ stage }) {
-          startAutotune(stage);
+        // Spec §autotune: drawer-gated, never automatic; runs on hardware.
+        async autotune() {
+          startAutotune();
         },
         async autotuneAbort() {
           cancelAutotune("stopped by user");

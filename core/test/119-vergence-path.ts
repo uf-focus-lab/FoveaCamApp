@@ -39,8 +39,8 @@ const track: Params = { hz: 60, latencyMs: 10, goal: CENTER, pxPerRad: FOCAL, ta
 const START = { x: 0.01, y: -0.01 };
 const vergence: Params = {
   scale: 1, lens: { focal: { x: FOCAL, y: FOCAL }, center: CENTER }, baselineMm: 200,
-  gains: { pan: 0.012, verge: 0.06, v_shift: 0.012 }, limits: { pan: 0.08, verge: 1.1, v_shift: 0.03 },
-  sensitivity: 1, minScore: 0.5, hold: true, set: { n: 1, point: pxOf(START) },
+  share: { pan: 0.5, verge: 0.5, v_shift: 0.5 }, limits: { pan: 0.08, verge: 1.1, v_shift: 0.03 },
+  minScore: 0.5, hold: true, set: { n: 1, point: pxOf(START) },
 };
 const matches: Record<string, Params> = { L: match("L"), R: match("R") };
 const apply = (tracked: boolean) => Graph.apply("test", { nodes: {

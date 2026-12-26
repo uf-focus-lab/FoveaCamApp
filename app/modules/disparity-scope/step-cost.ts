@@ -4,7 +4,7 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Scripted-target-step cost — PURE trace scoring for the CMA-ES polish stage:
+// Scripted-target-step cost — PURE trace scoring for the auto-tune:
 // ITAE + overshoot penalty + actuation-effort term, all normalized by the step
 // magnitude so costs compare across step sizes. Behavior spec:
 // docs/spec/application/disparity-scope.md#autotune.

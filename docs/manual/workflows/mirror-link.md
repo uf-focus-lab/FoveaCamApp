@@ -113,8 +113,9 @@ somewhere new re-aims it at the new spot.
 **The gains** in Auto Vergence settings are the same three Disparity Scope has — **Pan** (how
 fast the pair centres on the target), **Depth** (the convergence distance) and **Vertical**
 (the toe between the eyes). **Min Match Score** is the confidence below which the loop refuses
-to steer. The reset button in the heading puts all three back. The defaults are a slow, safe
-loop; raise a gain if its error closes too slowly, lower it if it overshoots.
+to steer. The reset button in the heading puts all three back. Each is the
+share of the measured error the loop takes per step, 0.5 by default; lower it if the eyes keep
+moving on a noisy picture.
 
 While the loop runs, a small dashed circle in each fovea's colour marks where that fovea
 was found in the wide view. If the status sits at `hold: match low score`, look at those

@@ -40,9 +40,9 @@ public:
   struct Params {
     std::optional<Lens> lens; // unset: it never steps
     double baselineMm = 200;
-    Dof gains;  // per ms and `sensitivity`; pan.x serves both axes
+    Dof share;  // of the measured error, taken in one step; pan.x serves both axes
     Dof limits; // pan and shift to both sides, verge from 0
-    double sensitivity = 1, maxStep = 10, minScore = 0;
+    double minScore = 0;
     bool hold = false;
     double maxAgeMs = 200;     // of a match
     double partnerMs = 300;    // between the two arrivals of a pair
@@ -79,6 +79,8 @@ public:
   static constexpr int64_t MOVE_NS = 30'000'000;
   /** Two places are about as near when their distances differ by less than this share of the gap between them. */
   static constexpr double TIE = 0.15;
+  /** A step takes no more of the error: near all of it, the scatter of the matches keeps the loop moving. */
+  static constexpr double MOST_SHARE = 0.6;
   /** Pairs that the mean error at parallel runs over. */
   static constexpr double INWARD_OVER = 10;
 
@@ -118,6 +120,10 @@ public:
     time(eye, now);
     if (clear(m) && stood(*latest_[eye]))
       latest_[eye]->center = seen_[eye].choose(m, targetAt(m.stampNs), view);
+    auto &places = places_[eye];
+    places.emplace_back(now, read(eye).place);
+    while (places.front().first <= now - LOCK_NS)
+      places.pop_front();
     const auto &other = latest_[1 - eye];
     if (!other || m.seq < other->seq)
       return std::nullopt;
@@ -165,11 +171,19 @@ public:
     uint64_t matches = 0, pictures = 0;
     Vec2 place;
     std::optional<int64_t> lagNs; // from the last step told to the match that first showed it
+    Vec2 spread; // of the places of the last second (px, one standard deviation)
   };
   Read read(int eye) const {
     auto r = read_[eye];
     if (const auto &m = latest_[eye])
       r.place = {m->center.x - targetAt(m->stampNs).x, m->center.y - targetAt(m->stampNs).y};
+    Vec2 mean, square;
+    const auto &all = places_[eye];
+    for (const auto &[at, p] : all) {
+      mean = {mean.x + p.x / double(all.size()), mean.y + p.y / double(all.size())};
+      square = {square.x + p.x * p.x / double(all.size()), square.y + p.y * p.y / double(all.size())};
+    }
+    r.spread = {std::sqrt(std::max(0.0, square.x - mean.x * mean.x)), std::sqrt(std::max(0.0, square.y - mean.y * mean.y))};
     return r;
   }
   /** Eye `eye`'s whole turn away from the target's ray, vergence included (rad). */
@@ -347,16 +361,15 @@ private:
       return Verdict::Ambiguous;
     if (seen_[0].confirming || seen_[1].confirming)
       return Verdict::Confirming;
-    const double dt = last_ ? std::min(double(now - *last_) / 1e6 * params_.sensitivity, params_.maxStep) : params_.maxStep;
-    last_ = now;
-    const auto &k = params_.gains;
     // Parallel is a limit, so scatter there could only turn the eyes in, never back: they leave
     // it once the errors, taken together, say so.
     inward_ = dof_.verge > 0 ? 0 : inward_ + (error_->verge - inward_) / INWARD_OVER;
     const double verge = dof_.verge > 0 || inward_ > LOCK_ERROR ? error_->verge : 0;
-    const Dof by{error_->pan * (k.pan.x * dt), k.verge * verge * dt, k.shift * error_->shift * dt};
-    const auto after = [&](double share) {
-      return clamped({dof_.pan + by.pan * share, dof_.verge + by.verge * share, dof_.shift + by.shift * share});
+    const auto after = [&](double part) {
+      const auto of = [&](double share) { return std::clamp(share, 0.0, MOST_SHARE) * part; };
+      return clamped({dof_.pan + error_->pan * of(params_.share.pan.x),
+                      std::sqrt(std::max(0.0, dof_.verge * dof_.verge + verge * of(params_.share.verge))),
+                      dof_.shift + error_->shift * of(params_.share.shift)});
     };
     // A place moves with its eye: by a quarter of the spacing, it is still nearer than the next
     // one by more than a tie. One picture that names another place is enough to go carefully.
@@ -391,11 +404,11 @@ private:
   std::array<std::optional<Arrived>, 2> latest_;
   std::deque<Target> targets_;
   std::optional<Dof> error_;
-  std::optional<int64_t> last_;
   uint64_t stepped_ = 0, pairs_ = 0;
   static constexpr std::array<int64_t, 2> NEVER{std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::min()};
   std::array<int64_t, 2> viewed_ = NEVER; // the stamps of the pictures the last pair was of
   std::array<Read, 2> read_;
+  std::array<std::deque<std::pair<int64_t, Vec2>>, 2> places_;
   /** A step large enough to be seen: when it was told, the eye's place then and how far it goes (px). */
   static constexpr double SHOWN = 2;
   struct Told {

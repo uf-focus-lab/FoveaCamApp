@@ -4,12 +4,11 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Minimal dependency-free (μ/μ_w, λ)-CMA-ES over a bounded vector — stage 2 of
-// the two-stage vergence tune.
+// Minimal dependency-free (μ/μ_w, λ)-CMA-ES over a bounded vector, for the
+// vergence auto-tune.
 // Asynchronous evaluation contract: `ask()` exposes the current generation's
 // candidates, `tell(candidate, cost)` scores one; the distribution updates when
 // the generation completes. Deterministic under the seeded xorshift RNG.
-// Gains ride in log10 space (helpers below) so a ±1-decade bound is a box.
 
 export interface Rng {
   /** Uniform in [0, 1). */
@@ -48,19 +47,8 @@ export function xorshift(seed: number): Rng {
   };
 }
 
-export const GAIN_LOG_FLOOR = 1e-5;
-
-/** Gains → log10 space (floored so a zero gain stays representable). */
-export function toLogSpace(g: readonly number[], floor = GAIN_LOG_FLOOR): number[] {
-  return g.map((v) => Math.log10(Math.max(v, floor)));
-}
-
-export function fromLogSpace(x: readonly number[]): number[] {
-  return x.map((v) => 10 ** v);
-}
-
 export interface CmaOptions {
-  /** Initial mean (e.g. the relay-seeded gains in log space). */
+  /** Initial mean (e.g. the default shares). */
   x0: readonly number[];
   /** Initial step size (same space as `x0`). */
   sigma0: number;

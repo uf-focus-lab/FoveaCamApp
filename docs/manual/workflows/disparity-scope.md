@@ -101,7 +101,7 @@ above.
 
 The drawer's columns, left to right:
 
-- **Parameters** — **Sensitivity** (loop step per elapsed time), **Template
+- **Parameters** — **Template
   Scale** (match detail; on a calibrated rig the true match scale comes from
   calibration and this reads out the measured magnification), **Min Match Score**
   (the confidence below which a correction is not trusted), **Timeout** (the
@@ -113,7 +113,7 @@ The drawer's columns, left to right:
   holds the **Zoom Ratio**, which sizes the sliced-view crop. Each column's
   ↺ **reset** button (hover any icon button for its tooltip) restores its
   defaults.
-- **Gains** — how fast each quantity closes its error: **Pan** (centring the pair on
+- **Gains** — the share of its measured error each quantity takes per step: **Pan** (centring the pair on
   the target), **Depth** (convergence distance) and **Vertical** (the toe between the
   eyes), with one **reset**; below them, **Auto-Tune**.
 - **Vergence Angles** — two-way sliders for **Verge**, **Pan X**, **Pan Y**, and
@@ -212,34 +212,26 @@ verified on hardware.*
 
 ### Auto-tuning the gains
 
-The **Auto-Tune** group (below the gains) can derive the three gains
+The **Auto-Tune** group (below the gains) can derive **Pan** and **Depth**
 experimentally. These are **real
-experiments on the rig** — the mirrors move — so the buttons only enable with a
-calibrated triple and no drag in flight; run them on a static, well-matched
-target (for the depth gains, converge on a **near** target first — a
-parallel/infinity pose gives the depth axis nothing to push against).
+experiments on the rig** — the mirrors move — so the button only enables with a
+calibrated triple and no drag in flight; run it on a static, well-matched
+target.
 Starting a tune while the tracker is following **disengages the tracker**
 (the toggle turns off — the tune scripts the target itself, so a live tracker
 would fight the experiment) and runs from the held pose. *This feature is code-complete but not yet verified on
 hardware.*
 
-- **tune** — the relay stage: each axis in turn is wiggled with a small square
-  wave (2–10 % of its range, hard-bounded) until a steady oscillation appears,
-  and a conservative gain (after Tyreus–Luyben) is computed from it. Seconds per axis.
-  An axis that will not oscillate keeps its previous gain (the status line
-  names it).
-- **tune + polish** — relay first, then a joint optimization (CMA-ES): the
-  target is stepped sideways repeatedly and each candidate gain set is scored
-  on tracking error, overshoot, and control effort. Budget-capped; takes
-  minutes.
+- **tune** — steps the target sideways repeatedly and scores each candidate gain set on tracking
+  error, overshoot and control effort. It starts from the defaults, keeps the best set it measured
+  (your own included), and takes about six minutes.
 - **abort** (shown while running) — stops the experiment and restores the
   pre-tune gains and pose. Any takeover (dragging the view, moving a Vergence
   Angles slider, re-enabling the tracker, editing a gain) also aborts — except
   that editing a gain keeps **your** edited value rather than restoring the
   pre-tune gains (only the pose is restored).
 
-The status line tracks progress (axis and cycles during relay, evaluations and
-best cost during polish). On completion the new gains land in the Gains column,
+The status line tracks progress (evaluations and best cost). On completion the new gains land in the Gains column,
 and the loop stays **held** at the pre-tune pose — drag on the view or re-enable
 the tracker to resume closed-loop control with the new gains.
 
