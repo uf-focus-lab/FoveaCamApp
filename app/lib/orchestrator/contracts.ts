@@ -14,6 +14,7 @@ import type { Command, FramePayload, FrameTopicStats, Serializable } from "./pro
 import type { ControlStats } from "./control-meter.js";
 import type { GraphTopology } from "./graph-contract.js";
 import type { WorkloadSnapshot } from "./stats.js";
+import type { ScanLimit } from "../scan-limit.js";
 import type { PreviewCapture } from "../capture-preview";
 
 /** Minimal camera descriptor — plain data, safe to cross the boundary. */
@@ -236,6 +237,8 @@ export type MotionLaneStat = {
   owner: string | null;
   /** How the scan it flies is sent; null for other motion. */
   laps: "streamed" | "repeated" | "too long" | null;
+  /** The mirror limit that shortens, loosens or shrinks its scan; null while none does. */
+  limit: ScanLimit | null;
 };
 
 /** The motion thread's health, sampled with the serial probe; null while no

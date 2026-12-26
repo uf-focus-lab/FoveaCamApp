@@ -297,9 +297,15 @@ public:
     // The tolerance the sweeps hold, and the mirror's largest predicted
     // departure from the rows' lines inside them.
     double tolerance_d = 0, error_d = 0, error_rad = 0;
+    // The command's peaks over the period, as parts of the lane's limits.
+    struct Use {
+      double accel = 0, slew = 0, range = 0;
+    } use;
   };
   Fault sweeps(const Reference &ref, std::vector<Shape::Sweep> &out, uint32_t lead_us = 0,
                double tolerance_d = 0, uint32_t least_us = 0, Residual *residual = nullptr) const;
+  // Of what is planned between two command times.
+  Residual::Use use(double from_us, double to_us) const;
   // Fault::None when one period of `ref` keeps the command within the caps
   // and its target, a track where measured, within the range, and a brake
   // from the command, carrying a track's own rate too, rests inside it.

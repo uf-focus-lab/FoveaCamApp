@@ -534,6 +534,7 @@ watch(activeTab, (t) => {
                 <th title="Buffered motion ahead of the controller clock">depth</th>
                 <th title="Lowest depth since the previous sample">min</th>
                 <th title="How a scan's laps are sent">laps</th>
+                <th title="Mirror limit that shortens, loosens or shrinks the scan">limit</th>
                 <th>owner</th>
               </tr>
             </thead>
@@ -544,6 +545,7 @@ watch(activeTab, (t) => {
                 <td class="num">{{ fmt(lane.depthUs / 1000) }} ms</td>
                 <td class="num">{{ lane.minDepthUs === null ? "—" : `${fmt(lane.minDepthUs / 1000)} ms` }}</td>
                 <td>{{ lane.laps ?? "—" }}</td>
+                <td>{{ lane.limit ?? "—" }}</td>
                 <td class="mono">{{ lane.owner ?? "—" }}</td>
               </tr>
             </tbody>

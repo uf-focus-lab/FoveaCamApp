@@ -26,12 +26,14 @@ self.onmessage = ({ data, ports: [port] }: MessageEvent) => {
   session.attach(server);
   server.on(topic.subscribe, ({ passive, scope }: SessionSubscription) => session.subscribeScope(server, passive ?? false, scope));
   void data;
-  let seq = 0;
+  let seq = 0, shares = 0;
   const checker: Record<"L" | "R", CheckerReadout | null> = { L: null, R: null };
   timer = setInterval(() => {
     const side = seq % 2 ? "R" : "L", base = readouts[seq % readouts.length]!;
     checker[side] = { ...base, source: { ...base.source, seq: ++seq } };
     session.telemetry({ checker: { ...checker }, scan_preparing: seq % 4 < 2 } as never);
+    // The exposed share changes ten times a second, sent with the time in `hz`.
+    if (seq % 10 === 0) session.telemetry({ scan_eyes: { L: { valid_fraction: ++shares % 100 / 100, hz: performance.timeOrigin + performance.now() }, R: null } } as never);
   }, 1000 / HZ / 2);
 };
 let timer: ReturnType<typeof setInterval>;

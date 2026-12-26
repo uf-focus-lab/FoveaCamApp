@@ -1190,6 +1190,30 @@ Fault Lane::drawableNow(const Reference &ref, Vec2 drift) const {
   return first;
 }
 
+Lane::Residual::Use Lane::use(double from_us, double to_us) const {
+  Residual::Use peaks;
+  for (const Emitted &g : history()) {
+    const double T = g.segment.duration_us;
+    if (double(g.t_us) + T <= from_us || double(g.t_us) >= to_us)
+      continue;
+    constexpr int SAMPLES = 8;
+    for (int i = 0; i <= SAMPLES; i++) {
+      const Sample q = evaluate(g.p0, g.segment, float(T * i / SAMPLES));
+      peaks.range = std::max(peaks.range, peak(Vec2{q.x, q.y}));
+      peaks.slew = std::max(peaks.slew, peak(Vec2{q.vx, q.vy}));
+    }
+    // A cubic's acceleration is linear: it peaks at an end.
+    const Vec2 p[4] = {{double(g.p0.x), double(g.p0.y)},
+                       {double(g.segment.p1x), double(g.segment.p1y)},
+                       {double(g.segment.p2x), double(g.segment.p2y)},
+                       {double(g.segment.p3x), double(g.segment.p3y)}};
+    for (int i = 0; i < 2; i++)
+      peaks.accel = std::max(peaks.accel, 6 * peak(p[i + 2] - p[i + 1] * 2.0 + p[i]) / (T * T));
+  }
+  const Limits &l = config_.limits;
+  return {peaks.accel / l.accel(), peaks.slew / l.slew(), peaks.range / l.range_d};
+}
+
 Fault Lane::sweeps(const Reference &ref, std::vector<Shape::Sweep> &out, uint32_t lead_us,
                    double tolerance_d, uint32_t least_us, Residual *residual) const {
   out.clear();
@@ -1271,6 +1295,8 @@ Fault Lane::sweeps(const Reference &ref, std::vector<Shape::Sweep> &out, uint32_
       command[size_t(k)] = {q.x, q.y};
     }
   }
+  if (residual)
+    residual->use = drawn.use(first, first + P);
   const double anchor = first;
   // Worst deviation from the row lines over the plants, per mirror time
   // of the last period.

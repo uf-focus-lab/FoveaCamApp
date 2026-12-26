@@ -19,4 +19,7 @@ it("a page shows checker results without falling behind them", { timeout: 180_00
   expect(page.framesToClear).toBeLessThanOrEqual(3);
   expect(page.elements).toBeLessThan(50);
   expect(page.mainThreadMs).toBeLessThan(BUDGET_MS);
+  // The exposed share goes on changing meanwhile, ten times a second for six seconds.
+  expect(page.shares).toBeGreaterThan(30);
+  expect(page.shareLateMs).toBeLessThan(500);
 });

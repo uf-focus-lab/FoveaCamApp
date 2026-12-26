@@ -59,6 +59,7 @@ import {
   type ZigzagAmplitudeManual,
 } from "./preferences";
 import { defaultScanAmplitude, defaultZigzagAmplitude, maximumScanAmplitude, verticalScanFov } from "./amplitude";
+import { scanLimit } from "@lib/scan-limit";
 import { clampScanProfileHz, scanMaxHz } from "./scan-controls";
 import { clampAutoVergenceTimeout } from "./vergence-timeout";
 import {
@@ -1188,6 +1189,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
             // The planner gives no spread for a repeating scan.
             departures: [{ rad: applied.timing.residualRad, d: applied.timing.residualD }],
           }),
+          limited_by: scanLimit(applied.timing),
           exposure_mode: timing.exposure_mode,
           exposure_us: { L: side === "L" ? timing.exposure_us : 0, R: side === "R" ? timing.exposure_us : 0 },
           frame_rate: { L: side === "L" ? timing.frame_rate : 0, R: side === "R" ? timing.frame_rate : 0 },

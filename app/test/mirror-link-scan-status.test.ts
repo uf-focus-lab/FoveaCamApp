@@ -34,6 +34,12 @@ describe("scan status", () => {
     expect(shortWindows({ L: at(0.47), R: at(0.3) }, label, { L: "x" })).toEqual([expect.stringMatching(/^R .*30%/)]);
   });
 
+  it("says in the hover which limit shortens the window, and the path error", () => {
+    const eyes = { L: scan({ valid_fraction: .252, limited_by: "slew", residual: { errorRad: 5.56e-4 } as ScanTelemetry["residual"] }), R: null };
+    expect(shortWindows(eyes, label)[0]).toMatch(/at 1° · limited by slew, residual 0\.56 mrad$/);
+    expect(flightTitle(eyes, label)).toMatch(/valid · limited by slew, residual 0\.56 mrad$/);
+  });
+
   it("names each failed camera with its own error", () => {
     expect(failedCameras({ R: "x", L: "y", C: "z" }).map(({ role }) => role)).toEqual(["L", "C", "R"]);
     expect(failedCameras({ C: "z" })).toEqual([{ role: "C", title: "Center camera failed: z" }]);

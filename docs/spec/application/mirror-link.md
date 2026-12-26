@@ -471,6 +471,17 @@ or a cache-mismatch ACK receives a full current snapshot. Slow renderer
 subscribers can coalesce display updates while the decoder continues processing
 published frames.
 
+### What limits a scan {#scan-limit}
+
+The planner keeps the rate and the size asked for: turns that need longer first shorten
+the sweeps, then settle less and ring more, and only then shrink the scan. `limited_by`
+(`scan_eyes`, per eye) names the mirror limit behind it, `acceleration`, `slew` or
+`voltage`: the one whose cap the command's peaks use most of (`ScanTiming.limitUse`), while
+the sweeps fill less than half the period, ring past 3 d, or fall short of the size.
+Otherwise it is null, and always for a mirror without a record. The `title` of Valid and of
+the status adds it with the path error (`residual.errorRad`, in mrad); the profiler's lane
+table has it as `limit`.
+
 ### Checker delivery {#checker-delivery}
 
 Decoding never runs on a window's main thread, and a window receives at most one

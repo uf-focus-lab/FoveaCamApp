@@ -43,7 +43,7 @@ type ExposeCall = { id: number; cameras: string[]; pulseUs: number; atNs: bigint
 /** The fake planner's minimum-time turns. */
 const TURN_US = 1000, BACK_US = 3000;
 /** What the fake planner draws: a ring sweeps its whole orbit; fastest rows fill the period between fixed turns. */
-const LEFT = { reach: .9, toleranceD: 60, residualD: 55, residualRad: 4e-4 };
+const LEFT = { reach: .9, toleranceD: 60, residualD: 55, residualRad: 4e-4, limitUse: { acceleration: .9, slew: .7, voltage: .4 } };
 function fakeTiming(program: Program) {
   const shape = program.shape;
   if (shape.kind === "ring")
@@ -874,7 +874,7 @@ describe("streamed scans", () => {
     expect(h.lastScan("L")!.program.shape).toEqual(before);
     expect(h.tele.scan_refused).toMatchObject({ L: { fault: "Range", keys: ["scan_amp"] }, R: { fault: "Range", keys: ["scan_amp"] } });
     expect(h.tele.scan).not.toBeNull();
-    expect(h.tele.scan_eyes.L).toMatchObject({ valid_fraction: .5, residual: { reach: .9, errorRad: 4e-4 } });
+    expect(h.tele.scan_eyes.L).toMatchObject({ valid_fraction: .5, residual: { reach: .9, errorRad: 4e-4 }, limited_by: "acceleration" });
     expect(h.tele.scan_flown.L).toHaveLength(49);
     expect(h.tele.scan_flown.L[0]).not.toEqual(h.tele.scan_path.L[0]);
     ctl.motion.refuse = null;

@@ -190,6 +190,8 @@ declare module "core/Motion" {
     /** The mirror's largest predicted departure from the rows' lines inside the sweeps, ringing included. */
     residualD: number;
     residualRad: number;
+    /** The command's peaks over the period as parts of the lane's limits; 0 for a mirror not modelled. */
+    limitUse: { acceleration: number; slew: number; voltage: number };
   }
 
   export interface ScanPhase {

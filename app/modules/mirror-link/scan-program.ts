@@ -204,7 +204,7 @@ export function exposedSpan({ plan, timing, sweeps, windows }: AppliedScan): num
   return covered.length ? Math.min(1, covered.reduce((a, b) => a + b, 0) / covered.length) : 0;
 }
 
-const EXACT = { fastest: false, reach: 1, toleranceD: 0, residualD: 0, residualRad: 0 };
+const EXACT = { fastest: false, reach: 1, toleranceD: 0, residualD: 0, residualRad: 0, limitUse: { acceleration: 0, slew: 0, voltage: 0 } };
 
 /** What the drawing assumes before the planner answers: the authored rows,
  *  an instant sawtooth return, a whole-orbit ring sweep. */

@@ -15,7 +15,8 @@ import {
 const DEG = Math.PI / 180;
 const profile = (patch: Partial<ScanProfile> = {}): ScanProfile => ({ ...DEFAULT_SCAN_PROFILE, ...patch });
 const timing = (patch: Partial<ScanTiming>): ScanTiming => ({
-  periodUs: 0, rows: 1, rowUs: 0, turnUs: 0, backUs: 0, sweeps: [], validFraction: 0, fastest: true, reach: 1, toleranceD: 3, residualD: 0, residualRad: 0, ...patch,
+  periodUs: 0, rows: 1, rowUs: 0, turnUs: 0, backUs: 0, sweeps: [], validFraction: 0, fastest: true, reach: 1, toleranceD: 3, residualD: 0, residualRad: 0,
+  limitUse: { acceleration: 0, slew: 0, voltage: 0 }, ...patch,
 });
 
 describe("ring", () => {
