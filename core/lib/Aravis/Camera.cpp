@@ -19,6 +19,8 @@ static std::mutex deviceList;
 
 std::vector<Camera::Listed> Camera::devices() {
   std::scoped_lock lk(deviceList);
+  // A search of the network waits 1 s for GigE cameras, also where there are none.
+  arv_disable_interface("GigEVision");
   arv_update_device_list();
   std::vector<Listed> devices;
   for (unsigned int i = 0, count = arv_get_n_devices(); i < count; i++)

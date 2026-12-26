@@ -9,7 +9,7 @@
 | Unit | Runs | Owns |
 |---|---|---|
 | **Electron main** | `electron/main.ts` | Window manager + manifest restore, the orchestrator fork, port brokering, dialogs/shell |
-| **Orchestrator** | `utilityProcess` fork of `.dist/electron/orchestrator.js` (`orchestrator/index.ts`) | `core` (the native addon), cameras, serial controller, sessions, the store, SHM pipe brokering. **The only process that touches Aravis** — GigE camera access is per-process exclusive. |
+| **Orchestrator** | `utilityProcess` fork of `.dist/electron/orchestrator.js` (`orchestrator/index.ts`) | `core` (the native addon), cameras, serial controller, sessions, the store, SHM pipe brokering. **The only process that touches Aravis** — camera access is per-process exclusive. |
 | **Renderer windows** | one `BrowserWindow` per entry (`docs/spec/arch/windows.md`) | Vue UI only. **Core-free** (type-only imports allowed). Live pixels never reach the page: the surface worker draws them. |
 | **Surface worker** | web worker per app window, `app/lib/surface/surface.worker.ts` | The window's [frame surface](../orchestration/frame-surface.md): ring reads through the reader addon and display-only GPU stages. Never a device or a control decision. |
 | **Vision workers** | `worker_thread` per vision session, bundled `.dist/electron/vision-worker.js` | Per-session pixel work (KCF, warp, diff, detection kernels) off the orchestrator loop; SHM-reads camera pipes directly. |

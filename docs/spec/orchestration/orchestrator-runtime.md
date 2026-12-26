@@ -93,7 +93,7 @@ Source: `app/orchestrator/registry.ts`
 One discovery queue serializes camera opens. `acquire` and `acquireMany` re-check the
 shared set, then the hardware gate and pending closes, list the devices and open the wanted
 ones. **Opening an app opens each camera once.** `connectedCameras()` lists the bus without opening
-anything: what a camera is (vendor, model, serial) is read from it once after it is plugged in and
+anything (**the app looks for USB cameras only**: a GigE camera is not found): what a camera is (vendor, model, serial) is read from it once after it is plugged in and
 kept by its device id in MAIN's memory, never stored, which hands it to each new process. A device
 that leaves the bus is forgotten, and one that opens as another camera is asked again.
 `perfSnapshot.cameraSerials` counts the opened cameras and those that report another serial than the
