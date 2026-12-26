@@ -2561,7 +2561,7 @@ describe("accessory commands", () => {
   /** The node shows a pair and the pose it is on now. */
   function pair(dof: object = {}, verdict = "stepped") {
     const { set } = loop();
-    ctl.emit!("win/mirror-link/vergence", { set: set!.n, dof: { ...set!.dof, ...dof }, verdict, pairs: ++pairs });
+    ctl.emit!("win/mirror-link/vergence", { set: set!.n, dof: { ...set!.dof, ...dof }, verdict, settled: true, pairs: ++pairs });
   }
 
   it("the idle lanes follow the tracks the loop feeds, from the pose they hold", async () => {

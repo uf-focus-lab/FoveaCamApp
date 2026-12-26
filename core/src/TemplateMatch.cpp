@@ -48,6 +48,8 @@ protected:
   std::shared_ptr<PortPipe::InPort> reader(size_t, const PortPipe::OutPort &) override { return nullptr; }
 
 private:
+  static constexpr double RIVAL = 0.92, VALLEY = 0.85;
+
   static Arv::FrameSource framesOf(const Ptr &node) {
     const auto brick = std::dynamic_pointer_cast<Arv::Brick>(node);
     return brick ? brick->frames() : nullptr;
@@ -114,6 +116,7 @@ private:
     auto r = MatchResult::create();
     r->rect = {peak, tile_.size()};
     r->score = score;
+    r->rival = rival(peak, score);
     r->origin = {int(hay.originX), int(hay.originY)};
     r->seq = hay.seq;
     r->stampNs = int64_t(hay.deviceTimestamp);
@@ -121,6 +124,7 @@ private:
     show([&]() -> Value {
       Value::Object o{{"rect", Value::Object{{"x", r->rect.x}, {"y", r->rect.y}, {"width", r->rect.width}, {"height", r->rect.height}}},
                       {"score", r->score},
+                      {"rival", r->rival ? valueOf(r->rival->x, r->rival->y) : Value()},
                       {"origin", valueOf(r->origin.x, r->origin.y)},
                       {"seq", double(r->seq)},
                       {"deviceTimestamp", double(r->stampNs)}};
@@ -128,6 +132,20 @@ private:
         o["heatmap"] = heatmap();
       return o;
     });
+  }
+
+  /** The best place apart from the peak that scores RIVAL of it, with scores below VALLEY
+   *  of it all around the peak in between: a pattern that repeats has one. */
+  std::optional<cv::Point> rival(cv::Point peak, double score) {
+    if (!(score > 0))
+      return std::nullopt;
+    cv::threshold(smooth_, lobes_, VALLEY * score, 1, cv::THRESH_BINARY);
+    lobes_.convertTo(apart_, CV_8U);
+    cv::floodFill(apart_, peak, 0);
+    double second = 0;
+    cv::Point at;
+    cv::minMaxLoc(smooth_, nullptr, &second, nullptr, &at, apart_);
+    return second >= RIVAL * score ? std::optional(at) : std::nullopt;
   }
 
   /** The scores where each pixel is the needle's middle, as large as the haystack. */
@@ -145,7 +163,7 @@ private:
   std::atomic<bool> heatmap_{false};
   std::string fault_;
   // The node's thread only.
-  cv::Mat tile_, strip_, map_, smooth_;
+  cv::Mat tile_, strip_, map_, smooth_, lobes_, apart_;
   std::thread thread_;
 };
 

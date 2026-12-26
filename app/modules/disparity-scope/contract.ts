@@ -23,6 +23,7 @@ import {
   VSHIFT_LIMIT_DEG,
   type VergenceTuning,
 } from "@lib/vergence/tuning";
+import type { VergenceLock } from "@lib/vergence/lock";
 import type { AutotuneProgress, AutotuneStage } from "./autotune";
 import type { TriggerTelemetry } from "@lib/trigger-sync";
 import type { StatusView } from "@lib/motion-status";
@@ -98,6 +99,8 @@ export const disparity = defineContract({
      *  holds "no calibration") — auto-tune runnability gates on THIS. */
     calibrated: false as boolean,
     status: "initializing" as string,
+    /** Null while the loop has nothing to say: no calibration, no pair yet. */
+    vergence_lock: null as VergenceLock | null,
     /** Wide (center) frame size (renderer clamps overlays to it). */
     size: { width: 0, height: 0 },
     /** The planner's modelled mirror volts per eye. */

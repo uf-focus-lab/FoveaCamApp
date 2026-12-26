@@ -43,6 +43,7 @@ public:
     goal_ = pointIn(p["goal"]).value_or(Vec2{});
     pxPerRad_ = p.number("pxPerRad").value_or(1000);
     found_ = p.flag("found").value_or(true);
+    period_ = p.number("period").value_or(0);
   }
 
 protected:
@@ -92,6 +93,11 @@ private:
       auto r = MatchResult::create();
       r->rect = cv::Rect(cvRound(at.x) - 10, cvRound(at.y) - 10, 20, 20);
       r->score = found_ ? 0.9 : 0.1;
+      if (period_) {
+        r->rival = r->rect.tl() + cv::Point(int(period_), 0);
+        if (seq % 2)
+          std::swap(r->rect.x, r->rival->x);
+      }
       r->seq = seq + 1;
       r->stampNs = stamp;
       return r;
@@ -108,13 +114,14 @@ private:
   std::condition_variable wake_;
   std::thread thread_;
   double hz_ = 50, pxPerRad_ = 1000;
+  double period_ = 0; // px between the two places a match finds in turn, 0 for one place
   int64_t latencyNs_ = 0;
   Vec2 target_, goal_;
   bool found_ = true, ended_ = false;
 };
 
 const std::vector<Param> PARAMS = {{"hz", "number", true}, {"latencyMs", "number", true}, {"target", "Point2d", true},
-               {"goal", "Point2d", true}, {"pxPerRad", "number", true}, {"found", "boolean", true}};
+               {"goal", "Point2d", true}, {"pxPerRad", "number", true}, {"found", "boolean", true}, {"period", "number", true}};
 
 const Kind::Add testMarker{{
     .name = "test-marker",

@@ -2232,6 +2232,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         : motion?.halted || now() - notFollowingAt < DOF_WRITE_INTERVAL_MS ? NOT_FOLLOWING
         : r.verdict === "stale" ? "hold: match stale"
         : r.verdict === "low score" ? "hold: match low score"
+        : r.verdict === "ambiguous" ? "hold: match ambiguous"
+        : r.verdict === "stepped" && !r.settled ? "hunting"
         : "tracking";
       // Shown before the last write, the pose is not the node's any more.
       if (r.set === write.n && !scanActive && !centring) {
@@ -2316,7 +2318,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       vergenceEngaged = true;
       vergenceOwner = owner;
       notFollowingAt = -Infinity;
-      vergenceStatus = scanActive ? "paused: scanning" : "tracking";
+      vergenceStatus = scanActive ? "paused: scanning" : "hunting";
       s.setState("auto_vergence", true);
       publishVergenceBlocked(null);
       publishVergenceStatus();
