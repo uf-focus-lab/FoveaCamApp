@@ -59,6 +59,16 @@ declare module "core/Tracker" {
     v_shift: number;
   }
 
+  export type VergenceEye = {
+    /** Where the eye's newest match has it, from the target (wide px). */
+    place: Point2d;
+    /** Its commanded turn away from the target's ray, vergence included (rad). */
+    turn: Point2d;
+    /** So many of its pictures came, in so many matches: one for each wide picture. */
+    pictures: number;
+    matches: number;
+  };
+
   /** What a `vergence` node shows with every pair of matches and every tracked frame. */
   export interface VergenceResult {
     /** The `n` of the last write it took. */
@@ -77,6 +87,7 @@ declare module "core/Tracker" {
     /** Counts the pairs, stepped or held. */
     pairs: number;
     scores: { L: number; R: number };
+    eyes: { L: VergenceEye; R: VergenceEye };
     /** Of the newest pair: how far each quantity is from where it should be (rad). */
     error?: Dof;
     track: {

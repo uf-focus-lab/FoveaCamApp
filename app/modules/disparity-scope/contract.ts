@@ -24,6 +24,7 @@ import {
   type VergenceTuning,
 } from "@lib/vergence/tuning";
 import type { VergenceLock } from "@lib/vergence/lock";
+import type { VergenceResult } from "core/Tracker";
 import type { MatchInfo } from "@lib/vergence/match-loop";
 import type { AutotuneProgress, AutotuneStage } from "./autotune";
 import type { TriggerTelemetry } from "@lib/trigger-sync";
@@ -101,6 +102,8 @@ export const disparity = defineContract({
     vergence_lock: null as VergenceLock | null,
     /** The target looks the same in more than one place: the loop follows the nearest. */
     vergence_repeating: false as boolean,
+    /** Each eye's place and turn, and how many pictures and matches it brought. */
+    vergence_eyes: null as VergenceResult["eyes"] | null,
     /** Wide (center) frame size (renderer clamps overlays to it). */
     size: { width: 0, height: 0 },
     /** The planner's modelled mirror volts per eye. */

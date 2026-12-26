@@ -170,12 +170,14 @@ const params = (): VergenceParams => {
 
 let pairs = 0, results = 0;
 /** The node shows a pair, or with `track` a tracker result. */
+const EYE = { place: { x: 0, y: 0 }, turn: { x: 0, y: 0 }, pictures: 1, matches: 2 };
 function show(change: { verdict?: string; settled?: boolean; repeating?: boolean; error?: object; dof?: object; target?: Point2d; track?: object; set?: number } = {}) {
   const { set, follow } = params();
   if (change.track) results++;
   else pairs++;
   memory.emit(VERGENCE, {
     set: set!.n, dof: ZERO_DOF, target: { x: 0, y: 0 }, verdict: "stepped", clear: true, settled: false, repeating: false, pairs, scores: { L: 0.9, R: 0.9 },
+    eyes: { L: EYE, R: EYE },
     error: ZERO_DOF, ...change,
     track: { follow, results, tracking: false, lost: false, bbox: null, ...change.track },
   });
@@ -362,6 +364,7 @@ it("the timeout runs from the last step that brought the target nearer", async (
   show({ error: error(0.02), repeating: true });
   await settle();
   expect(telemetry.vergence_repeating).toBe(true);
+  expect(telemetry.vergence_eyes).toEqual({ L: EYE, R: EYE });
   for (let i = 1; i <= 12; i++) {
     passed += 250;
     show({ error: error(0.02 * 0.8 ** i) });

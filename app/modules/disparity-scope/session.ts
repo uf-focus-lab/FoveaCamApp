@@ -557,7 +557,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       if (r.verdict === "skewed") status = "pair skew";
       if (r.verdict === "stale") status = "match stale";
       const paired = r.pairs !== shown.pairs;
-      if (paired) lastPairAt = now();
+      if (paired) lastPairAt = now(), s.telemetry({ vergence_eyes: r.eyes });
       if (triple?.undistort && (paired || r.verdict === "stale" || r.verdict === "skewed")) showLock(lockOf(r));
       if (r.repeating !== repeating) s.telemetry({ vergence_repeating: repeating = r.repeating });
       if (paired && !motion?.halted) onPair(r);
@@ -882,6 +882,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
         "status",
         "vergence_lock",
         "vergence_repeating",
+        "vergence_eyes",
         "tracker_bbox",
         "match_magnification",
         "zoom_override",

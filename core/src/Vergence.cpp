@@ -228,6 +228,12 @@ private:
     show([&]() -> Value {
       const auto at = law_.target();
       const auto [l, r] = law_.scores();
+      const auto eye = [&](int e) {
+        const auto read = law_.read(e);
+        const auto turn = law_.turned(e);
+        return Value(Value::Object{{"place", valueOf(read.place.x, read.place.y)}, {"turn", valueOf(turn.x, turn.y)},
+                                   {"pictures", double(read.pictures)}, {"matches", double(read.matches)}});
+      };
       Value::Object o{{"set", double(set_)},
                       {"dof", valueOfDof(law_.dof())},
                       {"target", valueOf(at.x, at.y)},
@@ -236,6 +242,7 @@ private:
                       {"settled", law_.settled()},
                       {"repeating", law_.repeating()},
                       {"pairs", double(law_.pairs())},
+                      {"eyes", Value::Object{{EYES[0], eye(0)}, {EYES[1], eye(1)}}},
                       {"scores", Value::Object{{EYES[0], l}, {EYES[1], r}}},
                       {"track", Value::Object{{"follow", double(follow_)},
                                               {"results", double(tracked_)},

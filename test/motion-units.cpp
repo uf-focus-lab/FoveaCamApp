@@ -520,7 +520,7 @@ static void vergence() {
     v.aim(px(0.1, 0.05), 0);
     // Each eye has its place already.
     for (int i = 0; i < 2 * V::TAKE_AFTER; ++i)
-      v.match(i % 2, {px(0.1, 0.05), 0.9}, 0);
+      v.match(i % 2, {px(0.1, 0.05), 0.9, 0, i}, 0);
     return v;
   };
   const auto pair = [&](V &v, uint64_t seq, Vec2 l, Vec2 r, int64_t now, double score = 0.9) {
@@ -578,7 +578,8 @@ static void vergence() {
   auto p = v.params();
   p.hold = true;
   v.setParams(p);
-  EXPECT(pair(v, 20, px(0, 0), px(0, 0), 1500 * MS) == V::Verdict::Held);
+  pair(v, 19, px(0, 0), px(0, 0), 1510 * MS);
+  EXPECT(pair(v, 20, px(0, 0), px(0, 0), 1530 * MS) == V::Verdict::Held);
   EXPECT(near(v.error()->pan.x, 0.1) && v.dof().pan.x == held);
   p.skewMs = 10;
   v.setParams(p);
@@ -592,9 +593,11 @@ static void vergence() {
     EXPECT(v.match(1, {px(0, 0), 0.9, n, int64_t(n) * 33 * MS}, int64_t(n) * 33 * MS, false) == V::Verdict::NotFollowing);
   }
   EXPECT(v.dof().pan.x == 0 && near(v.error()->pan.x, 0.1));
-  // A producer that starts again counts from one, and each eye looks for its place anew.
-  for (uint64_t n = 1; n <= V::TAKE_AFTER; n++)
-    EXPECT(pair(v, n, px(0, 0), px(0, 0), 2000 * MS) == (n < V::TAKE_AFTER ? V::Verdict::Confirming : V::Verdict::Stepped));
+  // A producer that starts again counts from one, and each eye looks for its place anew,
+  // in pictures from then on.
+  EXPECT(pair(v, 1, px(0, 0), px(0, 0), 2000 * MS) == V::Verdict::Stale);
+  for (int n = 1; n <= V::TAKE_AFTER; n++)
+    EXPECT(pair(v, uint64_t(n + 1), px(0, 0), px(0, 0), (2100 + 33 * n) * MS) == (n < V::TAKE_AFTER ? V::Verdict::Confirming : V::Verdict::Stepped));
 
   // A target that repeats every PERIOD rad: five places fit, the best one takes turns. The
   // eyes see it `turned` rad towards each other too little until verge² makes up for it.
@@ -654,7 +657,7 @@ static void vergence() {
   for (int i = 0; i < V::OVER - V::NAMED; i++)
     one(0.12);
   EXPECT(!v.repeating());
-  // The place it follows fades: with others in sight it changes after TAKE_AFTER matches; a single
+  // The place it follows fades: with others in sight it changes after TAKE_AFTER pictures; a single
   // one is no other place once the target no longer counts as repeating.
   const auto faded = [&](int others, int n) {
     int held = 0;
@@ -707,13 +710,13 @@ static void vergence() {
   }
 
   // The nearest wins, however well the others fit; two about as near do not. A first place has to
-  // stay the nearest for TAKE_AFTER matches, and so has one beyond half the spacing.
+  // be the nearest in TAKE_AFTER pictures, and so has one beyond half the spacing.
   const auto steps = [&](bool known, auto &&at) { // of twelve pairs
     v = law();
     v.aim(px(0, 0), 0);
     v.seed(-V::MOVE_NS);
     for (int i = 0; known && i < 2 * V::TAKE_AFTER; ++i)
-      v.match(i % 2, {px(0, 0), 0.9, 0, 0, {px(0.06, 0)}}, 0);
+      v.match(i % 2, {px(0, 0), 0.9, 0, i, {px(0.06, 0)}}, 0);
     int stepped = 0;
     for (int n = 1; n <= 12; n++)
       for (int eye = 0; eye < 2; eye++) {
@@ -742,6 +745,17 @@ static void vergence() {
   };
   EXPECT(steps(false, wall(0.06)) == 0 && steps(false, wall(0.007)) == LATER);
 
+  // One step for a new picture of both eyes, however many wide ones each is found in.
+  v = law();
+  int once = 0;
+  for (int n = 1; n <= 12; n++)
+    for (int eye = 0; eye < 2; eye++) {
+      const V::Match m{.center = px(0.11, 0.05), .score = 0.9, .seq = uint64_t(n), .stampNs = n * 10 * MS,
+                       .viewNs = (n - 1) / (eye ? 3 : 2) * 30 * MS + 1 * MS};
+      once += v.match(eye, m, n * 10 * MS) == V::Verdict::Stepped;
+    }
+  EXPECT(once == 4 && v.read(0).pictures - v.read(1).pictures == 2 && v.read(1).matches == 20); // eight are law's
+
   // Neither picture of a match may show the pose before a write.
   v = law();
   v.seed(1000 * MS);
@@ -750,8 +764,8 @@ static void vergence() {
     v.match(0, m, 1100 * MS);
     return v.match(1, m, 1100 * MS);
   };
-  EXPECT(taken(1, 1029 * MS, 1040 * MS) == V::Verdict::Stale && taken(2, 1040 * MS, 1029 * MS) == V::Verdict::Stale);
-  EXPECT(taken(3, 1030 * MS, 1030 * MS) == V::Verdict::Confirming && v.dof().pan.x == 0);
+  EXPECT(taken(1, 1040 * MS, 1029 * MS) == V::Verdict::Stale && taken(2, 1029 * MS, 1040 * MS) == V::Verdict::Stale);
+  EXPECT(taken(3, 1041 * MS, 1041 * MS) == V::Verdict::Confirming && v.dof().pan.x == 0);
 
   // A score without a sharp peak is no place.
   v = law();

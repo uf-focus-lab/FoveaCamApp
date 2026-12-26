@@ -226,30 +226,37 @@ int main() try {
 
   // The strip's end as the rig named its places from parallel, 2026-12-26: one LED further is not as
   // near, though both are far from the target, and now and then one on the near side fits as well.
-  {
-    auto r = start(0);
-    const double right = 142 / FOCAL, pan = 14 / FOCAL; // of the places the eyes named best
-    cv::RNG rng{9};
-    for (int i = 1; i <= 300; ++i) {
-      const int64_t now = i * 33 * MS;
-      for (int eye = 0; eye < 2; ++eye) {
-        const double side = eye ? 1 : -1, x = TARGET.x + FOCAL * (r.law.offset(eye).x + pan + side * (right - r.turned()) / 2);
-        V::Match m{{x + rng.gaussian(0.1), TARGET.y}, eye ? 0.25 : 0.4, uint64_t(i), now};
-        if (eye && rng.uniform(0., 1.) < 0.75)
-          m.rivals.push_back({x + 16, TARGET.y - rng.uniform(0, 12)});
-        if (eye && rng.uniform(0., 1.) < 0.14)
-          m.rivals.push_back({x - 33, TARGET.y - 10});
-        m.width = TILE.width;
-        const auto verdict = r.law.match(eye, m, now);
-        r.stepped += verdict == V::Verdict::Stepped, r.ambiguous += verdict == V::Verdict::Ambiguous;
+  // The wide camera runs faster than the foveas: each of their pictures is matched several times.
+  for (const int wides : {1, 2, 3})
+    for (const double named : {0.75, 1.}) {
+      auto r = start(0);
+      const double right = 142 / FOCAL, pan = 14 / FOCAL; // of the places the eyes named best
+      cv::RNG rng{9};
+      std::array<double, 2> x{};
+      int64_t view = 0;
+      for (int i = 0; i < 300 * wides; ++i) {
+        const int64_t now = int64_t(i + 1) * 33 * MS / wides;
+        for (int eye = 0; i % wides == 0 && eye < 2; ++eye) // a new picture, from where the eye looks
+          x[size_t(eye)] = TARGET.x + FOCAL * (r.law.offset(eye).x + pan + (eye ? 1 : -1) * (right - r.turned()) / 2), view = now;
+        for (int eye = 0; eye < 2; ++eye) {
+          const double at = x[size_t(eye)];
+          V::Match m{{at + rng.gaussian(0.1), TARGET.y}, eye ? 0.25 : 0.4, uint64_t(i + 1), now};
+          if (eye && rng.uniform(0., 1.) < named)
+            m.rivals.push_back({at + 16, TARGET.y - rng.uniform(0, 12)});
+          if (eye && rng.uniform(0., 1.) < 0.14)
+            m.rivals.push_back({at - 33, TARGET.y - 10});
+          m.width = TILE.width;
+          m.viewNs = view;
+          const auto verdict = r.law.match(eye, m, now);
+          r.stepped += verdict == V::Verdict::Stepped, r.ambiguous += verdict == V::Verdict::Ambiguous;
+        }
+        r.least = std::min(r.least, r.turned()), r.most = std::max(r.most, r.turned());
+        if (!r.settledAt && r.law.settled())
+          r.settledAt = double(now) / 1e9;
       }
-      r.most = std::max(r.most, r.turned());
-      if (!r.settledAt && r.law.settled())
-        r.settledAt = double(now) / 1e9;
+      told(("strip end as named on the rig, " + std::to_string(wides) + " wide per picture, a rival in " + std::to_string(named)).c_str(), r);
+      check(std::abs(deg(r.turned() - right)) < 0.1 && r.settledAt && r.most < right * 1.1, "the strip's end is not found from parallel");
     }
-    told("strip end as named on the rig", r);
-    check(std::abs(deg(r.turned() - right)) < 0.1 && r.settledAt && r.most < right * 1.1, "the strip's end is not found from parallel");
-  }
 
   // One place: it gets there.
   {

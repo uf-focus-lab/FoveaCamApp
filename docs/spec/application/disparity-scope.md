@@ -205,20 +205,25 @@ about the ray to the target, rather than steering four angles that noise lets dr
      operator's write, a new tracker run or pictures that start over, nearest to the target, in
      pictures exposed once the mirrors stand (30 ms).
   2. A first place, and one further from the last than half the spacing or a quarter of the view,
-     counts once it was the nearest for 10 matches in a row, straying by no more than a twentieth of
-     the view; a step turns no eye by more than a quarter of the spacing or an eighth of the view.
+     counts once it was the nearest in 8 of the eye's last 10 pictures, straying by no more than half
+     the spacing or a twentieth of the view; the loop steps once for a new picture of both eyes, and
+     turns none by more than an eighth of the view or a quarter of the spacing, be it named only once.
   3. Two places are none when one is about as near as the other: by less than 0.15 of the gap between
      them.
-  4. The target repeats while 3 of the last 10 matches name another place; the spacing is the median
-     of how far off it is.
+  4. The target repeats while 3 of the last 10 pictures of the eye name another place; the spacing is
+     the median of how far off it is.
 
   An eye without a place holds both: `ambiguous` by rule 3, else `confirming`, which reads `hunting`.
-  A wrong place that stays put for 10 matches is taken. A write that moves neither the target nor the
+  A wrong place that stays put for 8 pictures is taken. A write that moves neither the target nor the
   pose keeps the places; the 30 ms are an estimate from the mirrors' limits.
   How well the others score decides nothing. The result says `repeating` (`vergence_repeating`) by rule 4. An eye that starts more than half a period off
   settles on the wrong repeat if nothing else in view tells them apart; the operator's Verge is for that.
 - The telemetry `match_left` and `match_right` carry `sharp` and the `rivals`: how far each other
   place is from the match (wide px) and its score, to judge the thresholds on the rig.
+- `vergence_eyes` has, per eye and pair: `place`, where its newest match is from the target (wide px),
+  `turn`, its commanded turn away from the target's ray (rad), and how many `pictures` and `matches`
+  it brought so far. Their rates are the fovea's and the wide camera's; their ratio is how often one
+  picture is matched. A stray place stays put while its eye turns; a real one does not.
 - **The pose is the integral.** Each quantity moves by `gain × error × dt`, with `dt` the time
   since the last step in ms × `sensitivity`, at most 10, and stays within its limits.
 
