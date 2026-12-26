@@ -1,9 +1,17 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { makeMat } from '@lib/mat';
-import { createPhaseKernel, rowMismatch } from '../modules/mirror-link/optical-detector';
+import { createPhaseKernel, rowMisalignment } from '../modules/mirror-link/optical-detector';
 import { OpticalLock, phaseSamplingPlan } from '../modules/mirror-link/optical-lock';
 import { appliedScan, eyeScanPlan, nominalTiming } from '../modules/mirror-link/scan-program';
 import { mirrorLink } from '../modules/mirror-link/contract';
+
+// Mulberry32: the same noise on every run.
+const noise = (seed: number) => () => {
+    seed = seed + 0x6d2b79f5 | 0;
+    let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+};
 
 const snake = (rows: number, batchRows: number, readoutUs: number) => {
     const plan = eyeScanPlan({
@@ -27,7 +35,7 @@ it.each([[256, 4, 5000], [256, 4, 0], [96, 24, 5000], [120, 24, 5000]])('samples
     const sampled: number[] = [];
     for (const [i, { us, slot }] of closes.entries()) {
         const out = await kernel.process({ L: { seq: i + 1, deviceTimestamp: us * 1000 + (i % 3) * 100_000, mat } });
-        if (out && 'cost' in out.values) sampled.push(slot);
+        if (out && 'misaligned' in out.values) sampled.push(slot);
     }
     // Rolling pictures are read at four places a pass, single exposures once all are in.
     const perPass = params.stacked ? params.samples : params.samples.slice(-1);
@@ -35,71 +43,110 @@ it.each([[256, 4, 5000], [256, 4, 0], [96, 24, 5000], [120, 24, 5000]])('samples
     expect(sampled.length).toBeGreaterThanOrEqual(2 * perPass.length);
 });
 
-/** One observation: three scores at the same phase. */
-const look = (pll: OpticalLock, cost: number) => [0, 0, 0].reduce(sum => sum + pll.observe(cost), 0);
+/** Rows of 7584 µs, four blinks each: antiphase is 474 µs off. */
+const STRIDE_US = 7584, ANTIPHASE_US = 474;
+/** How far the nearest phase that lines the rows up is, one every half blink. */
+const offBy = (us: number) => Math.min(Math.abs(us) % (2 * ANTIPHASE_US), 2 * ANTIPHASE_US - Math.abs(us) % (2 * ANTIPHASE_US));
+/** What a picture `us` off reads, over the blur of its edges. */
+const reads = (us: number) => Math.max(.05, offBy(us) / ANTIPHASE_US);
 
-it.each([-205, -103, 0, 108, 220])('acquires a %i us seed and follows fractional drift', seed => {
-    const pll = new OpticalLock(5120);
-    for (let cycle = 0; cycle < 240; cycle++) {
-        const target = seed + cycle * .37;
-        const error = pll.offsetNs / 1000 - target;
-        const cost = -2 + Math.log1p((error / 40) ** 2) * .30 + .001 * Math.sin(cycle);
-        look(pll, cost);
-        if (cycle > 85) {
-            expect(pll.state).toBe('Tracking');
-            // The probe itself, near 11 µs here, and the noise.
-            expect(Math.abs(error)).toBeLessThan(15);
-        }
+it.each([-470, -205, -103, 0, 108, 220, 470])('lines up a phase %i us off within three steps, and keeps it', seed => {
+    const pll = new OpticalLock(STRIDE_US);
+    for (let look = 0; look < 300; look++) {
+        const error = pll.offsetNs / 1000 - seed + look * 3;
+        pll.observe(reads(error));
+        if (look >= 5) expect(pll.state).toBe('Tracking');
+        if (pll.state === 'Tracking') expect(offBy(error)).toBeLessThan(.3 * ANTIPHASE_US);
     }
-    expect(Math.abs(pll.driftNs - 370)).toBeLessThan(100);
 });
 
-it('rejects missing and featureless measurements', () => {
-    const pll = new OpticalLock(5120);
-    expect(pll.observe(null)).toBe(0);
-    expect(pll.state).toBe('No signal');
-    expect(look(pll, -1)).toBe(60000);
-    for (let i = 2; i < 22; i++) look(pll, -1);
+it('goes the other way when a step makes it worse, and that way first from then on', () => {
+    const pll = new OpticalLock(STRIDE_US);
+    expect(pll.observe(reads(200))).toBeCloseTo(200_000, -4);
+    expect(pll.observe(reads(400))).toBeCloseTo(-400_000, -4);
+    expect(pll.observe(reads(0))).toBe(0);
+    expect(pll.state).toBe('Searching');
+    pll.observe(reads(0));
+    expect(pll.state).toBe('Tracking');
+    expect(pll.observe(reads(70))).toBeLessThan(0);
+});
+
+it('tracks only what was measured at the phase flown', () => {
+    const pll = new OpticalLock(STRIDE_US);
+    pll.observe(.05);
+    expect(pll.state).toBe('Searching');
+    pll.observe(.05);
+    expect(pll.state).toBe('Tracking');
+    // A step that may land out of bounds is not shown as tracking.
+    expect(pll.observe(.2)).not.toBe(0);
+    expect(pll.state).toBe('Searching');
+});
+
+it('is out of range where no phase lines the rows up, back where it held, until the picture does', () => {
+    const pll = new OpticalLock(STRIDE_US);
+    for (let look = 0; look < 12; look++) {
+        pll.observe(1);
+        expect(pll.state).not.toBe('Tracking');
+    }
     expect(pll.state).toBe('Out of range');
     expect(pll.offsetNs).toBe(0);
+    expect(pll.observe(1)).toBe(0);
+    pll.observe(.05);
+    pll.observe(.05);
+    expect(pll.state).toBe('Tracking');
 });
 
-it('penalizes displaced opposite strokes in the green channel', () => {
-    const pixels = new Uint8Array(400 * 200 * 4);
-    const score = () => rowMismatch(pixels,400,200,4,32);
-    expect(score()).toBe('dark');
-    expect(rowMismatch(new Uint8Array(400 * 200).map((_, i) => i % 400 > 20 && i % 400 < 380 && i > 8000 && i < 72000 ? 120 : 0), 400, 200, 1, 32)).toBe('flat');
-    const render = (phase: number) => {
-        for (let y = 20; y < 180; y++)
-            for (let x = 20; x < 380; x++) {
-                const edge = 198 + Math.floor(y / 10) + (Math.floor(y / 5) % 2) * phase;
-                pixels[(y * 400 + x) * 4 + 1] = x > edge ? 230 : 75;
-            }
-        return score();
-    };
-    const good = render(0);
-    expect(good).toBeTypeOf('number');
-    expect(render(8)).toBeGreaterThan(good as number);
+it('waits where it is without a picture, and searches again with one', () => {
+    const pll = new OpticalLock(STRIDE_US);
+    expect(pll.observe(null)).toBe(0);
+    expect(pll.state).toBe('No signal');
+    pll.observe(.5);
+    // Unread, a step stands: only a picture can tell that it went the wrong way.
+    expect(pll.observe(null)).toBe(0);
+    expect(pll.offsetNs).toBe(237_000);
+    pll.observe(.5);
+    expect(pll.state).toBe('Searching');
 });
 
-it('brackets the portrait minimum measured on the physical rig', () => {
-    for (const costs of [
-        [-1.4459, -1.6391, -1.7817, -2.0079, -2.0812, -1.7757],
-        [-1.7647, -1.9648, -2.1102, -2.3393, -2.4335, -2.1190],
-    ]) {
-        const pll = new OpticalLock(5120);
-        costs.forEach((cost, i) => {
-            expect(pll.offsetNs).toBe(i * 60000);
-            look(pll, cost);
-        });
-        expect(pll.state).toBe('Tracking');
-        expect(pll.offsetNs / 1000).toBeGreaterThan(200);
-        expect(pll.offsetNs / 1000).toBeLessThan(220);
-        // A missing sample restarts the search around the phase held.
-        pll.observe(null);
-        expect(pll.state).toBe('No signal');
-        expect(pll.driftNs).toBe(0);
+it('never strays further than a half blink from the phase it held', () => {
+    for (let seed = 0; seed < 200; seed++) {
+        const pll = new OpticalLock(STRIDE_US), random = noise(seed);
+        for (let look = 0; look < 200; look++) {
+            // Never good enough to track.
+            pll.observe(.31 + .69 * random());
+            expect(pll.state).not.toBe('Tracking');
+            expect(Math.abs(pll.offsetNs)).toBeLessThanOrEqual(4 * ANTIPHASE_US * 1000);
+        }
     }
+});
+
+describe('row misalignment', () => {
+    /** Opposite rows' stripes `shift` of a half cycle either way, 5 px a row, as bright as `level` each. */
+    const picture = (shift: number, level: number) => new Uint8Array(400 * 200).map((_, i) => {
+        const x = i % 400, y = Math.floor(i / 400);
+        if (x < 20 || x >= 380 || y < 20 || y >= 180) return 0;
+        const on = (way: number) => ((x - 20) / 90 + way * shift / 4 + 10) % 1 < .5;
+        // The spot is wider than a row: each lights its neighbours.
+        return Math.min(255, level * (+on(1) + +on(-1)));
+    });
+    const read = (shift: number, level = 110) => rowMisalignment(picture(shift, level), 400, 200, 1, 32);
+
+    it.each([0, .1, .25, .5, .75, .9, 1])('reads %f of the way to antiphase as that', shift => {
+        for (const level of [70, 90, 120]) expect(read(shift, level)).toBeCloseTo(shift, 1);
+    });
+    it('reads the green channel', () => {
+        const grey = picture(.5, 110), pixels = new Uint8Array(grey.length * 4);
+        grey.forEach((v, i) => { pixels[4 * i + 1] = v; });
+        expect(rowMisalignment(pixels, 400, 200, 4, 32)).toBe(read(.5));
+    });
+    it('reads nothing off a saturated picture, whose single strokes look like both', () => {
+        for (const shift of [0, .5, 1]) expect(read(shift, 255)).toBe('saturated');
+    });
+    it('takes light across the whole view, without gaps, for the room\'s', () => {
+        const room = (rows: number) => new Uint8Array(400 * 200).map((_, i) => i < rows * 400 ? 130 : 0);
+        for (const rows of [15, 100, 200]) expect(rowMisalignment(room(rows), 400, 200, 1, 32)).toBe('dark');
+        expect(rowMisalignment(new Uint8Array(400 * 200), 400, 200, 1, 32)).toBe('dark');
+    });
 });
 
 it('anchors only to a measured flyback between consecutive frames', async () => {
@@ -119,7 +166,7 @@ it('anchors only to a measured flyback between consecutive frames', async () => 
     // The next valid flyback follows a 300 us phase move.
     expect(await sample(8, 100.3)).toBeNull();
     expect(await sample(9, 110.3)).toBeNull();
-    expect(await sample(10, 120.3)).toMatchObject({ values: { cost: null, deviceTimestamp: 120_300_000 } });
+    expect(await sample(10, 120.3)).toMatchObject({ values: { misaligned: null, deviceTimestamp: 120_300_000 } });
 });
 
 it('scores a stack only once a whole pass has followed the pattern', async () => {
@@ -134,39 +181,8 @@ it('scores a stack only once a whole pass has followed the pattern', async () =>
         const ms = 100 + 50 * Math.floor(k / 4) + 10 * (k % 4);
         const out = await kernel.process({ L: { seq, deviceTimestamp: ms * 1e6, mat } });
         if (out) last = out.values;
-        if (out && 'cost' in out.values) scoredAt.push(k);
+        if (out && 'misaligned' in out.values) scoredAt.push(k);
     }
     expect(scoredAt).toEqual([5, 9, 13, 21]);
     expect(last).toMatchObject({ dropped: 1, restarts: 1 });
-});
-
-// Mulberry32: the same noise on every run.
-const noise = (seed: number) => () => {
-    seed = seed + 0x6d2b79f5 | 0;
-    let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
-    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
-    return ((t ^ t >>> 14) >>> 0) / 4294967296;
-};
-
-it.each([.03, .1, .5, 2])('never tracks scores that say nothing, spread %f, and ends out of range', spread => {
-    for (let seed = 0; seed < 200; seed++) {
-        const pll = new OpticalLock(5120), random = noise(seed);
-        for (let i = 0; i < 200; i++) {
-            pll.observe(-2 + spread * (random() - .5));
-            expect(pll.state).not.toBe('Tracking');
-            expect(Math.abs(pll.offsetNs)).toBeLessThanOrEqual(500_000);
-        }
-        expect(pll.state).toBe('Out of range');
-    }
-});
-
-it('follows a valley no faster than the clocks can drift apart, and then names it', () => {
-    const pll = new OpticalLock(5120);
-    let target = 0;
-    for (let i = 0; i < 600 && pll.state !== 'Out of range'; i++) {
-        look(pll, -2 + ((pll.offsetNs / 1000 - target) / 100) ** 2);
-        if (pll.state === 'Tracking') target += 85;
-        expect(Math.abs(pll.offsetNs / 1000)).toBeLessThan(560 + 70 * i);
-    }
-    expect(pll.state).not.toBe('Tracking');
 });

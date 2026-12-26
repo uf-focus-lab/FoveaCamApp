@@ -24,7 +24,6 @@ const WIDTH = 720, HEIGHT = 1080, STEP_US = 20;
 /** Pixels per degree down the picture; across, half of it keeps the frames small. */
 const PX_PER_DEG = 500, SPOT_PX = { x: 5, y: 5 };
 const DEG = Math.PI / 180;
-const GAIN = 8;
 /** The rows the planner draws for this profile on the rig's mirrors, at 0.55°. */
 const ROW_US = 2303;
 
@@ -33,9 +32,15 @@ export type Emitter = {
   periodUs: number; duty: number;
   /** Its clock against the camera's. */
   driftPpm: number;
+  /** How bright one stroke draws it: twice 7 is just below full scale. */
+  gain?: number;
+  /** Light of the room, over the whole view; `noise` the spread of a pixel. */
+  room?: number; noise?: number;
   /** Where each LED is in the picture (px), and its blink's lead (cycles). */
   leds: { x: number; y: number; lead: number }[];
 };
+/** The lock after a score: seconds since the start, and the phase error (µs) it flies on with. */
+export type Look = { s: number; state: string; misaligned: number | null; fault: string | null; errorUs: number };
 export const RASTER: Emitter = { periodUs: 1896, duty: .5, driftPpm: 0, leds: [{ x: 0, y: 0, lead: 0 }] };
 
 /** The rig's profile as its planner draws it: the mirror holds a row's line
@@ -54,6 +59,14 @@ export function rigScan(profile: Partial<typeof mirrorLink.state.scan_profiles.L
   return appliedScan(plan, { ...nominal, rowUs: ROW_US, turnUs: strideUs - ROW_US, sweeps }, 8116);
 }
 
+/** Mulberry32: the same noise on every run. */
+export const noise = (seed: number) => () => {
+  seed = seed + 0x6d2b79f5 | 0;
+  let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+  t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+  return ((t ^ t >>> 14) >>> 0) / 4294967296;
+};
+
 export class SnakeRig {
   private readonly source = `test/snake-lock/${++rigs}/source`;
   private readonly pipe = `test/snake-lock/${rigs}/stack`;
@@ -62,6 +75,7 @@ export class SnakeRig {
   private readonly picture = new Uint8Array(WIDTH * HEIGHT * 4);
   private readonly kernel;
   private seq = 0n;
+  private readonly random = noise(1);
   /** Exposures taken so far, and the scan's phase anchor (µs). */
   private taken = 0;
   offsetUs = 0;
@@ -101,7 +115,7 @@ export class SnakeRig {
   }
 
   private render(tOffsetUs: number, openUs: number, pulseUs: number): Uint8Array {
-    const { periodUs, duty, driftPpm, leds } = this.emitter;
+    const { periodUs, duty, driftPpm, leds, gain = 7, room = 0, noise = 0 } = this.emitter;
     const rows = new Map<number, Float32Array>();
     for (let t = 0; t < pulseUs; t += STEP_US) {
       // The moved anchor moves the mirror and its exposures together.
@@ -129,8 +143,13 @@ export class SnakeRig {
         for (let i = 0; i < WIDTH; i++) light[j * WIDTH + i]! += g * line[i]!;
       }
     const out = new Uint8Array(WIDTH * HEIGHT * 4).fill(8);
+    if (room || noise) for (let i = 0; i < out.length; i += 4) {
+      const v = 8 + room + noise * (this.random() - .5);
+      light[i / 4]! += (v - 8) / gain;
+    }
+    if (room || noise) { top = 0; bottom = HEIGHT - 1; }
     for (let i = top * WIDTH; i < (bottom + 1) * WIDTH; i++) {
-      const v = Math.min(255, 8 + light[i]! * GAIN);
+      const v = Math.min(255, 8 + light[i]! * gain);
       out[i * 4] = out[i * 4 + 1] = out[i * 4 + 2] = v;
     }
     return out;
@@ -150,24 +169,32 @@ export class SnakeRig {
     for (let i = 0; i < passes * this.scan.windows.length; i++) {
       const { result } = await this.expose();
       if (result) last = { ...last, ...result };
-      if (result?.cost !== undefined) scores.push(result.cost);
+      if (result?.misaligned !== undefined) scores.push(result.misaligned);
     }
     return { last: last!, scores };
   }
 
+  /** The phase error at `us`, to the nearest phase that lines the rows up: one every half blink. */
+  private errorUs(us: number) {
+    const half = this.emitter.periodUs / 2;
+    const error = this.offsetUs - this.seedUs + (us - 1e6) * this.emitter.driftPpm / 1e6;
+    return error - Math.round(error / half) * half;
+  }
+
   /** Closes the loop as the session does, each step from a whole pass at the
-   *  offset flown, for `steps` scores; the phase error (µs) at each. */
-  async follow(lock: OpticalLock, steps: number): Promise<{ state: string; errorUs: number }[]> {
-    const { windows, periodUs } = this.scan, trace: { state: string; errorUs: number }[] = [];
+   *  offset flown, for `steps` scores. */
+  async follow(lock: OpticalLock, steps: number): Promise<Look[]> {
+    const { windows, periodUs } = this.scan, trace: Look[] = [];
     const passUs = periodUs + Math.max(...windows.map(w => w.pulseUs));
     // Unlinked, the brick names its first pass only from the flyback on.
     let freshUs = 1e6 + 2 * passUs;
     while (trace.length < steps) {
       const { us, result } = await this.expose();
-      if (result?.cost === undefined || us < freshUs) continue;
-      const delta = lock.observe(result.cost, result.fault);
-      trace.push({ state: lock.state, errorUs: this.offsetUs - this.seedUs + (us - 1e6) * this.emitter.driftPpm / 1e6 });
+      if (result?.misaligned === undefined || us < freshUs) continue;
+      const delta = lock.observe(result.misaligned);
       this.offsetUs += delta / 1000;
+      trace.push({ s: us / 1e6 - 1, state: lock.state, misaligned: result.misaligned, fault: result.fault ?? null,
+        errorUs: this.errorUs(us) });
       if (delta) freshUs = us + passUs;
     }
     return trace;

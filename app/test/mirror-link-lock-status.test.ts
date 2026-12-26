@@ -10,10 +10,10 @@ vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
 
 const state = { ...DEFAULT_SCAN_PROFILE, scan_mode: "zigzag" as const, zigzag_rows: 256, zigzag_batch_rows: 4,
   zigzag_row_duration_us: 5120, zigzag_row_blank_us: 2464, zigzag_flyback_blank_us: 30_336 };
-const HINT = "One LED, half on, half off · whole blinks per 7.584 ms row and per 1971.840 ms frame";
+const HINT = "One LED, half on, half off · 4 blinks per 7.584 ms row, whole blinks per 1971.840 ms frame";
 const timing = { strideUs: 7584, periodUs: 1_971_840 };
 const feedback = (patch: Partial<LockFeedback>): LockFeedback => ({
-  status: "Searching", offsetUs: 30, driftUs: 0, cost: -2, best: -2.4, fault: null,
+  status: "Searching", offsetUs: 30, misaligned: .14, fault: null,
   frames: 200, lit: 200, spacingMs: 60.7, matched: 1, ...patch,
 });
 const statuses = Object.keys(LOCK_GLYPH) as LockStatus[];
@@ -49,18 +49,18 @@ describe("optical lock status", () => {
 
   it("gives every fault a cause and a remedy, on one line", () => {
     for (const status of ["No signal", "Out of range"] as const)
-      for (const fault of ["dark", "clipped", "small", "flat"] as const) {
-        const title = lockTitle(feedback({ status, cost: null, fault }), timing);
+      for (const fault of ["dark", "saturated", "clipped", "small"] as const) {
+        const title = lockTitle(feedback({ status, misaligned: null, fault }), timing);
         expect(title).toContain(" · ");
         expect(title).not.toContain("\n");
       }
-    expect(lockTitle(feedback({ fault: "flat" }), timing)).toContain(HINT);
+    expect(lockTitle(feedback({ fault: "saturated" }), timing)).toContain("lower the scan gain");
     expect(lockTitle(feedback({ status: "Out of range" }), timing)).toContain(HINT);
     expect(lockTitle(feedback({ matched: .4 }), timing)).toContain("raise the rows per exposure");
   });
 
-  it("reads alignment in percent, never as a cost", () => {
+  it("reads alignment in percent", () => {
     expect(lockTitle(feedback({ status: "Tracking" }), timing)).toBe("Rows 86% aligned, +30 µs from the dial");
-    expect(lockTitle(feedback({}), timing)).toContain("rows 86% aligned, best 91%");
+    expect(lockTitle(feedback({}), timing)).toContain("rows 86% aligned");
   });
 });

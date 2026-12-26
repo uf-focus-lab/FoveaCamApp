@@ -2,15 +2,8 @@
 import { placeable, type PhaseFrames, type PictureFault } from './optical-detector';
 import type { AppliedScan } from './scan-program';
 
-const clamp = (v: number, n: number) => Math.max(-n, Math.min(n, v));
-
-/** The lock searches at most this far (µs) from the dial, or from the phase it last held: half a blink of 1 ms and less, far from the next row. */
-const SEARCH_SPAN_US = 500;
-/** The cost of a picture whose opposite strokes cancel its stripes. */
-const WORST = 0;
-
-/** The tracking loop's gains, and the drift between two observations it follows. */
-const GAIN = .4, DRIFT_GAIN = .2, MAX_DRIFT_NS = 70_000;
+/** Blinks of the emitter in one row and its blank. */
+const BLINKS_PER_ROW = 4;
 
 /** The detector's plan for a drawn snake, or null when it has too few batches
  *  or too short rows to read the comb, or gaps that do not tell them apart. */
@@ -45,19 +38,17 @@ export const LOCK_GLYPH: Record<LockStatus, 'warning' | 'fault' | null> = {
     'Refused': 'fault',
 };
 
-/** An eye's lock as published: `cost` of the last sample and the `best` of
- *  this search or lock, lower is better aligned. */
+/** An eye's lock as published: `misaligned` of the last sample, 0 to 1. */
 export type LockFeedback = PhaseFrames & {
-    status: LockStatus; offsetUs: number; driftUs: number;
-    cost: number | null; best: number | null; fault: PictureFault | null;
+    status: LockStatus; offsetUs: number;
+    misaligned: number | null; fault: PictureFault | null;
 };
 
 /** What the emitter must show, for a snake's row stride and frame period. */
 export const emitterHint = ({ strideUs, periodUs }: { strideUs: number; periodUs: number }) =>
-    `One LED, half on, half off · whole blinks per ${(strideUs / 1000).toFixed(3)} ms row and per ${(periodUs / 1000).toFixed(3)} ms frame`;
+    `One LED, half on, half off · ${BLINKS_PER_ROW} blinks per ${(strideUs / 1000).toFixed(3)} ms row, whole blinks per ${(periodUs / 1000).toFixed(3)} ms frame`;
 
-/** The share of the picture's detail that opposite strokes agree on. */
-const aligned = (cost: number) => `${Math.round(100 * Math.max(0, 1 - Math.exp(cost)))}%`;
+const aligned = (misaligned: number) => `${Math.round(100 * (1 - misaligned))}%`;
 const signed = (us: number) => (us < 0 ? '−' : '+') + Math.abs(us).toFixed(0);
 
 /** What the lock waits for or holds, for the hover; without feedback, what it needs. */
@@ -65,7 +56,7 @@ export function lockTitle(f: LockFeedback | null | undefined, timing: { strideUs
     const hint = emitterHint(timing);
     if (!f) return `Lines up opposite rows near the fine phase dial · ${hint}`;
     switch (f.status) {
-        case 'Tracking': return `Rows ${f.cost === null ? '' : `${aligned(f.cost)} `}aligned, ${signed(f.offsetUs)} µs from the dial`;
+        case 'Tracking': return `Rows ${f.misaligned === null ? '' : `${aligned(f.misaligned)} `}aligned, ${signed(f.offsetUs)} µs from the dial`;
         case 'Check timing': return 'The exposures cannot be told apart · use 12 rows or more, rows of 1 ms or more, 4 exposures or more a frame and a longer flyback';
         case 'Unavailable': return 'The picture of the scan could not be read · stop and start the scan';
         case 'Refused': return 'The mirror could not take the phase step · lower the amplitude, then turn the lock off and on';
@@ -74,141 +65,81 @@ export function lockTitle(f: LockFeedback | null | undefined, timing: { strideUs
     if (f.matched !== null && f.matched < .9)
         return `Only ${Math.round(f.matched * 100)}% of the gaps between frames (${f.spacingMs?.toFixed(1)} ms) fit the exposure pattern · raise the rows per exposure`;
     switch (f.fault) {
-        case 'dark': return 'No light in the picture · put one LED in the scan, or raise the scan gain';
+        case 'dark': return 'No blinking light in the picture · put one LED in the scan, or raise the scan gain';
+        case 'saturated': return 'The light is saturated · lower the scan gain';
         case 'clipped': return 'The light reaches the edge of the view · lower the amplitude';
         case 'small': return 'The rows are under 2 px apart · raise the amplitude or use fewer rows';
-        case 'flat': return `No upright stripes · ${hint}`;
     }
-    if (f.status === 'Out of range') return `No phase within ${SEARCH_SPAN_US} µs of the dial, or of the last one held, lines the rows up · turn the fine phase dial · ${hint}`;
-    return f.cost === null || f.best === null ? 'Waiting for a whole frame at this phase'
-        : `Comparing phases around the dial · rows ${aligned(f.cost)} aligned, best ${aligned(f.best)}`;
+    if (f.status === 'Out of range') return `No phase near the dial lines the rows up · ${hint}`;
+    return f.misaligned === null ? 'Waiting for a whole frame at this phase' : `Stepping the phase · rows ${aligned(f.misaligned)} aligned`;
 }
 
-/** A valley counts once both sides rise this much above it. */
-const RISE = .05;
-/** Scores averaged into one observation, and how many times their spread (its
- *  upper quartile over the search) a side must rise: scores that disagree at
- *  one phase show no valley. Random ones pass for one in 7000 searches. */
-const LOOKS = 3, RISE_SPREADS = 3;
-/** Tracking probes where the cost rises this much. */
-const PROBE_RISE = .01;
+/** Misaligned by no more than this, twice in a row, the lock tracks; by more, it does not. */
+const GOOD = .3;
+/** The lock corrects from here on: well above the blur of a picture that is aligned. */
+const CORRECT = .125;
 
-/** A bounded, local extremum-seeking PLL on the scan's phase anchor. The
- * image error is unsigned: a coarse bracket finds the valley and its
- * curvature, then small probes on alternate sides of it say which way it
- * moved, and a PI loop follows, the drift of the clocks included. It strays
- * from its start no further than the search and the clocks' drift reach. Each
- * score must come from frames taken at the offset last returned. */
+/** A picture says how far off the phase is, not which way. So step by that
+ *  far, the way that helped last; if the next picture is worse, go as far the
+ *  other way. `Tracking` always rests on pictures taken at the phase flown,
+ *  and is given up before a step that could leave its bound. Each sample must
+ *  come from frames taken at the offset last returned. */
 export class OpticalLock {
-    private readonly step: number;
-    private scan = new Map<number, number>();
-    private pos = 0;
-    private center = 0;
-    private curvature = 0;
-    private probe = 0;
-    private last: { us: number; cost: number } | null = null;
-    private baseline = 0;
-    private bad = 0;
-    /** Where the search starts: the phase last held. */
-    private held = 0;
-    /** How far from its start the lock may be. */
-    private reachUs = SEARCH_SPAN_US;
-    private looks: number[] = [];
-    private spreads: number[] = [];
+    /** The phase error of rows in antiphase: a quarter blink. */
+    private readonly antiphaseNs: number;
+    private step: { fromNs: number; byNs: number; misaligned: number; turned: boolean } | null = null;
+    private way = 1;
+    private good = 0;
+    private failures = 0;
+    /** The phase last tracked, or the start. */
+    private heldNs = 0;
     state: PhaseState = 'Searching';
     offsetNs = 0;
-    driftNs = 0;
-    constructor(durationUs: number) {
-        this.step = Math.min(60, durationUs / 85);
+    constructor(strideUs: number) {
+        this.antiphaseNs = strideUs * 1000 / BLINKS_PER_ROW / 4;
     }
-    /** The lowest cost of this search, or of this lock. */
-    get best(): number | null {
-        return this.state === 'Tracking' ? this.baseline : this.scan.size ? Math.min(...this.scan.values()) : null;
-    }
-    private move(targetUs: number) {
-        const delta = Math.round(targetUs * 1000 - this.offsetNs);
+    private move(targetNs: number) {
+        const delta = Math.round(targetNs - this.offsetNs);
         this.offsetNs += delta;
         return delta;
     }
-    private restart() {
-        this.scan.clear();
-        this.last = null;
-        this.pos = this.probe = this.bad = this.driftNs = 0;
-        this.center = this.held;
-        this.state = 'Searching';
-        return this.move(this.center);
+    private settle(state: PhaseState, targetNs: number) {
+        this.state = state;
+        this.step = null;
+        this.good = this.failures = 0;
+        return this.move(targetNs);
     }
-    private giveUp(targetUs: number) {
-        this.state = 'Out of range';
-        return this.move(targetUs);
-    }
-    observe(cost: number | null, fault: PictureFault | null = null) {
-        if (this.state === 'Out of range') return 0;
-        if (fault === 'flat') cost = WORST;
-        if (cost === null || !Number.isFinite(cost)) {
-            this.looks = [];
-            const delta = this.restart();
-            this.state = 'No signal';
-            return delta;
+    /** The phase step (ns) this sample asks for. */
+    observe(misaligned: number | null): number {
+        if (misaligned === null) return this.settle('No signal', this.offsetNs);
+        if (this.state === 'Out of range' && misaligned > GOOD) return 0;
+        this.good = misaligned <= GOOD ? this.good + 1 : 0;
+        this.state = this.good > 1 ? 'Tracking' : 'Searching';
+        const step = this.step;
+        this.step = null;
+        if (step && misaligned >= step.misaligned) {
+            if (!step.turned) {
+                this.step = { ...step, turned: true };
+                return this.move(step.fromNs - step.byNs);
+            }
+            // Neither way is better.
+            if (step.misaligned > GOOD && ++this.failures > 1) return this.settle('Out of range', this.heldNs);
+            return this.move(step.fromNs);
         }
-        if (this.state === 'No signal') this.state = 'Searching';
-        this.looks.push(cost);
-        if (this.looks.length < LOOKS) return 0;
-        const seen = this.looks.splice(0);
-        this.spreads = [...this.spreads, Math.max(...seen) - Math.min(...seen)].slice(-20);
-        const mean = seen.reduce((a, b) => a + b) / LOOKS;
-        return this.state === 'Tracking' ? this.track(mean) : this.search(mean);
-    }
-    private search(cost: number) {
-        this.state = 'Searching';
-        this.scan.set(this.pos, cost);
-        const [best, low] = [...this.scan].sort((a, b) => a[1] - b[1])[0]!;
-        const spread = [...this.spreads].sort((a, b) => a - b)[Math.floor(this.spreads.length * .75)]!;
-        const needed = Math.max(RISE, RISE_SPREADS * spread);
-        const side = (sign: 1 | -1) => {
-            for (let k = best + sign; this.scan.has(k); k += sign)
-                if (this.scan.get(k)! - low > needed) return { us: (k - best) * this.step, rise: this.scan.get(k)! - low };
-            return null;
-        };
-        const l = side(-1), r = side(1);
-        if (l && r) {
-            // The parabola through the valley and its two sides.
-            this.curvature = (r.rise / r.us - l.rise / l.us) / (r.us - l.us);
-            const slope = r.rise / r.us - this.curvature * r.us;
-            this.center += best * this.step + clamp(-slope / (2 * this.curvature), this.step);
-            this.probe = -Math.min(this.step, Math.sqrt(PROBE_RISE / this.curvature));
-            this.baseline = low;
-            this.last = null;
-            this.state = 'Tracking';
-            this.held = this.center;
-            return this.move(this.center + this.probe);
+        if (step) {
+            this.failures = 0;
+            this.way = Math.sign(step.turned ? -step.byNs : step.byNs);
         }
-        // Expand on the improving side. Never chase a whole-row alias.
-        const reach = Math.floor(SEARCH_SPAN_US / this.step);
-        const ends = [Math.max(...this.scan.keys()) + 1, Math.min(...this.scan.keys()) - 1];
-        const next = (r && !l ? ends.reverse() : l || best >= 0 ? ends : ends.reverse()).find(k =>
-            Math.abs(k) <= reach && Math.abs(this.center + k * this.step) <= this.reachUs);
-        if (next === undefined) return this.giveUp(this.held);
-        this.pos = next;
-        return this.move(this.center + this.step * next);
-    }
-    private track(cost: number) {
-        this.bad = cost > this.baseline + .22 ? this.bad + 1 : 0;
-        if (this.bad >= 3) return this.restart();
-        this.baseline = Math.min(this.baseline, cost);
-        const at = { us: this.offsetNs / 1000, cost };
-        if (this.last && at.us !== this.last.us) {
-            const valley = (at.us + this.last.us) / 2 - (cost - this.last.cost) / (2 * this.curvature * (at.us - this.last.us));
-            const error = clamp(valley - this.center, this.step);
-            this.driftNs = clamp(this.driftNs + error * 1000 * DRIFT_GAIN, MAX_DRIFT_NS);
-            this.center += error * GAIN;
+        if (this.state === 'Tracking') this.heldNs = this.offsetNs;
+        if (misaligned <= CORRECT) return 0;
+        if (2 * misaligned > GOOD) {
+            this.state = 'Searching';
+            this.good = 0;
         }
-        this.last = at;
-        this.center += this.driftNs / 1000;
-        this.reachUs += MAX_DRIFT_NS / 1000;
-        if (Math.abs(this.center) > this.reachUs) return this.giveUp(0);
-        this.held = this.center;
-        this.probe *= -1;
-        return this.move(this.center + this.probe);
+        const byNs = this.way * misaligned * this.antiphaseNs;
+        // The rows line up again every half blink: further out is another row's.
+        if (Math.abs(this.offsetNs + byNs - this.heldNs) > 2 * this.antiphaseNs) return this.settle('Out of range', this.heldNs);
+        this.step = { fromNs: this.offsetNs, byNs, misaligned, turned: false };
+        return this.move(this.offsetNs + byNs);
     }
 }

@@ -1241,10 +1241,11 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         }
         if (phaseWorkers[side]) continue;
         const params = phaseSamplingPlan(eye.applied);
-        let loop = new OpticalLock(eye.plan.profile.zigzag_row_duration_us), { revision } = eye;
+        const newLoop = () => new OpticalLock(eye.plan.profile.zigzag_row_duration_us + eye.plan.profile.zigzag_row_blank_us);
+        let loop = newLoop(), { revision } = eye;
         let seen: PhaseFrames = { frames: 0, lit: 0, spacingMs: null, matched: null, dropped: 0, restarts: 0 };
-        const publish = (status: LockStatus, cost: number | null = null, fault: PictureFault | null = null) => {
-          phaseFeedback[side] = { status, cost, best: loop.best, fault, ...seen, offsetUs: lockOffsetNs[side] / 1000, driftUs: loop.driftNs / 1000 };
+        const publish = (status: LockStatus, misaligned: number | null = null, fault: PictureFault | null = null) => {
+          phaseFeedback[side] = { status, misaligned, fault, ...seen, offsetUs: lockOffsetNs[side] / 1000 };
           s.telemetry({ snake_feedback: { ...phaseFeedback } });
         };
         if (!params) { publish("Check timing"); continue; }
@@ -1267,20 +1268,20 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           const freshNs = () => eye.settledAtNs + usToNs(eye.applied.periodUs + Math.max(...eye.applied.windows.map(w => w.pulseUs)));
           const worker = createVisionWorker({ pipes: [input], params, meterName: id }, result => {
             if (!current()) return;
-            const { cost, fault = null, deviceTimestamp, ...frames } = result.values as PhaseResult;
+            const { misaligned, fault = null, deviceTimestamp, ...frames } = result.values as PhaseResult;
             seen = frames;
             // A step replays the program flown: an edit on its way would be undone.
-            const due = cost !== undefined && !stepping && settlesPending === 0 && BigInt(Math.round(deviceTimestamp)) >= freshNs();
+            const due = misaligned !== undefined && !stepping && settlesPending === 0 && BigInt(Math.round(deviceTimestamp)) >= freshNs();
             if (!due) {
               const last = phaseFeedback[side];
-              publish(last?.status ?? loop.state, last?.cost, last?.fault);
+              publish(last?.status ?? loop.state, last?.misaligned, last?.fault);
               return;
             }
             if (revision !== eye.revision) {
-              loop = new OpticalLock(eye.plan.profile.zigzag_row_duration_us);
+              loop = newLoop();
               revision = eye.revision;
             }
-            const delta = loop.observe(cost, fault);
+            const delta = loop.observe(misaligned);
             if (delta) {
               lockOffsetNs[side] += delta;
               const anchorNs = anchorFor(side, eye.plan, eye.referenceNs);
@@ -1296,7 +1297,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
                 eye.anchorNs = anchorNs;
                 exposeEye(side, eye);
                 stepping = false;
-                publish(loop.state, cost, fault);
+                publish(loop.state, misaligned, fault);
               }, (e) => {
                 lockOffsetNs[side] -= delta;
                 stopPhase(side);
@@ -1305,7 +1306,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
               });
               return;
             }
-            publish(loop.state, cost, fault);
+            publish(loop.state, misaligned, fault);
           });
           phaseWorkers[side] = handle;
           publish("Searching");

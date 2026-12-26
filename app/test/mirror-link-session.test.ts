@@ -729,7 +729,7 @@ describe("graph edits and the cameras", () => {
 });
 
 /** The snake detector's result for the frame just exposed. */
-const phaseSample = (values: object = { cost: -1, fault: null }) => ({ kind: "result" as const, frames: [],
+const phaseSample = (values: object = { misaligned: .5, fault: null }) => ({ kind: "result" as const, frames: [],
   values: { frames: 8, lit: 8, spacingMs: 60, matched: 1, deviceTimestamp: Number(hostNowNs()), ...values } });
 
 describe("streamed scans", () => {
@@ -1050,11 +1050,11 @@ describe("streamed scans", () => {
     expect(h.lastScan("L")).toBe(before);
     // Batches inside the 2 ms readout alternate frames: the previous offset drains over two 200 ms frames.
     await h.tick(800);
-    for (let look = 0; look < 3; look++) phase.result!(phaseSample({ cost: null, fault: "flat" }));
+    phase.result!(phaseSample());
     await settle();
     const moved = h.lastScan("L")!;
     expect(moved.program).toEqual(before.program);
-    expect(h.tele.snake_feedback.L).toMatchObject({ status: "Searching", fault: "flat" });
+    expect(h.tele.snake_feedback.L).toMatchObject({ status: "Searching", misaligned: .5, fault: null });
     const left = ctl.motion.exposes.filter(e => e.cameras[0] === "L");
     const [first, last] = [left.slice(0, 4), left.slice(-4)];
     expect(last.map(e => e.slot)).toEqual([0, 1, 2, 3]);
@@ -1064,22 +1064,22 @@ describe("streamed scans", () => {
     expect(moved.phaseAnchorNs).not.toBe(before.phaseAnchorNs);
   });
 
-  it("reports what the detector sees, and why it has no cost, without moving the scan", async () => {
+  it("reports what the detector sees, and why it reads no alignment, without moving the scan", async () => {
     const h = await harness({ maxFps: 500, configureCameras: fastFoveas, state: { scan_mode: "zigzag", zigzag_rows: 16, zigzag_batch_rows: 4,
       zigzag_row_duration_us: 4000, zigzag_row_blank_us: 1000, zigzag_flyback_blank_us: 20_000,
       snake_lock: { L: true, R: false } } });
     await h.call("startScan");
     await settle(30);
     const phase = ctl.workers.find(w => w.init.meterName === "snake-phase/L")!;
-    expect(h.tele.snake_feedback.L).toMatchObject({ status: "Searching", frames: 0, matched: null, cost: null });
+    expect(h.tele.snake_feedback.L).toMatchObject({ status: "Searching", frames: 0, matched: null, misaligned: null });
     const before = h.lastScan("L");
     phase.result!(phaseSample({ frames: 40, lit: 0, matched: .5 }));
     await settle();
     expect(h.tele.snake_feedback.L).toMatchObject({ status: "Searching", frames: 40, lit: 0, spacingMs: 60, matched: .5 });
     await h.tick(800);
-    phase.result!(phaseSample({ cost: null, fault: "small" }));
+    phase.result!(phaseSample({ misaligned: null, fault: "small" }));
     await settle();
-    expect(h.tele.snake_feedback.L).toMatchObject({ status: "No signal", cost: null, fault: "small" });
+    expect(h.tele.snake_feedback.L).toMatchObject({ status: "No signal", misaligned: null, fault: "small" });
     expect(h.lastScan("L")).toBe(before);
   });
 
@@ -1108,7 +1108,7 @@ describe("streamed scans", () => {
     await vi.advanceTimersByTimeAsync(1000);
     await settle(30);
     await h.tick(800);
-    for (let look = 0; look < 3; look++) sample();
+    sample();
     await settle();
     expect(h.tele.snake_feedback.L.offsetUs).not.toBe(0);
     expect(h.lastScan("L")!.phaseAnchorNs - edited.phaseAnchorNs).toBe(BigInt(h.tele.snake_feedback.L.offsetUs * 1000));

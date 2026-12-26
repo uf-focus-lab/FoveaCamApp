@@ -4,24 +4,27 @@ import type { KernelFactory } from '@orchestrator/vision-kernel';
 
 const GAP_TOLERANCE_US = 1000;
 
-/** A pixel this bright is the emitter's. */
-const LIT = 65;
+/** A pixel this bright is lit, and one this bright says no more than that. */
+const LIT = 65, FULL = 250;
 
-/** Why a picture has no row alignment to read: no light, light at the edge
- *  of the view, too few pixels a row, or nothing upright in it. */
-export type PictureFault = 'dark' | 'clipped' | 'small' | 'flat';
+/** Why a picture has no row alignment to read: no blinking light, too much
+ *  of it at full scale, light at the edge of the view, or too few pixels a row. */
+export type PictureFault = 'dark' | 'saturated' | 'clipped' | 'small';
 
-/** Opposite strokes displace detail in opposite directions. Estimate that
- * component from a vertical second difference at one row pitch, normalized
- * by horizontal detail. Ignore the edges, turns and shutter boundaries. */
-export function rowMismatch(data: Uint8Array, width: number, height: number, channels: number, rows: number): number | PictureFault {
+/** How far the rows drawn one way sit from those drawn the other: the share
+ *  of the width that only one of them lights. Both draw the same stripes, so
+ *  it is 0 where they line up and grows in step with the phase error to 1 in
+ *  antiphase, whatever the brightness. The median of a few bands of rows, so
+ *  a tilted picture does not blur it; the turns at both sides are left out. */
+export function rowMisalignment(data: Uint8Array, width: number, height: number, channels: number, rows: number): number | PictureFault {
     const stride = width * channels, green = channels > 1 ? 1 : 0;
     const xs = new Uint32Array(width), ys = new Uint32Array(height);
-    let count = 0;
+    let count = 0, full = 0;
     for (let y = 0; y < height; y += 2) {
         for (let x = 0, i = y * stride + green; x < width; x += 2, i += channels * 2) {
             if (data[i]! < LIT) continue;
             xs[x]!++; ys[y]!++; count++;
+            if (data[i]! >= FULL) full++;
         }
     }
     if (count < 400) return 'dark';
@@ -31,24 +34,30 @@ export function rowMismatch(data: Uint8Array, width: number, height: number, cha
         return i - sign;
     };
     const left = edge(xs, 1), right = edge(xs, -1), top = edge(ys, 1), bottom = edge(ys, -1);
-    const w = right - left, h = bottom - top, pitch = Math.round(h / rows);
+    const w = right - left, h = bottom - top;
     const mx = width * .01, my = height * .01;
-    if (left < mx || top < my || right >= width - mx || bottom >= height - my) return 'clipped';
-    if (w < 100 || pitch < 2) return 'small';
-    const dx = Math.round(w * .094), margin = Math.round(w * .14), dy = pitch * stride;
-    const pad = Math.max(pitch * 3, Math.round(h * .15));
-    let comb = 0, detail = 0, samples = 0;
-    for (let y = top + pad; y < bottom - pad; ++y) {
-        for (let x = left + margin; x < right - margin - dx; x += 2) {
-            const i = y * stride + x * channels + green, j = i + dx * channels;
-            const edges = data[i - dy]! + data[i + dy]!, mid = 2 * data[i]!;
-            comb += (edges - mid) ** 2;
-            detail += (edges + mid - data[j - dy]! - 2 * data[j]! - data[j + dy]!) ** 2;
-            samples++;
-        }
-    }
-    if (!samples || detail < samples * 32 ** 2 || !comb) return 'flat';
-    return Math.log(comb / detail) / 2;
+    const cut = left < mx || top < my || right >= width - mx || bottom >= height - my;
+    // The room lights the whole width evenly; a blinking LED leaves gaps in it.
+    const across = Array.from({ length: 24 }, (_, k) =>
+        xs.subarray(left + Math.floor(w * k / 24), left + Math.floor(w * (k + 1) / 24)).reduce((a, b) => a + b, 0));
+    const gap = across.slice(3, -3).some(n => n < count / 48);
+    if (cut && !gap && w > width * .9) return 'dark';
+    if (full > count / 2) return 'saturated';
+    if (cut) return 'clipped';
+    if (w < 100 || Math.round(h / rows) < 2) return 'small';
+    const from = left + Math.round(w * .14), to = right - Math.round(w * .14), pad = h * .05;
+    const bands = Math.min(8, Math.floor(rows / 4)), each = (h - 2 * pad) / bands;
+    const shares = Array.from({ length: bands }, (_, k) => {
+        const y0 = Math.round(top + pad + k * each), y1 = Math.round(top + pad + (k + 1) * each);
+        const profile = new Float32Array(to - from);
+        for (let y = y0; y < y1; y++)
+            for (let x = from, i = y * stride + from * channels + green; x < to; x++, i += channels) profile[x - from]! += data[i]!;
+        const sorted = profile.slice().sort();
+        // Lit by both ways. In antiphase nothing is: there, the mean is one way's light.
+        const both = Math.max(sorted[Math.floor(sorted.length * .9)]!, sorted.reduce((a, b) => a + b, 0) / sorted.length / .6);
+        return profile.filter(v => v > .25 * both && v <= .68 * both).length / profile.length;
+    });
+    return shares.sort((a, b) => a - b)[bands >> 1]!;
 }
 
 const alike = (a: number, b: number) => Math.abs(a - b) < GAP_TOLERANCE_US;
@@ -78,8 +87,8 @@ export type PhaseFrames = {
     /** Times the pattern broke off, and the stack with it. */
     restarts: number;
 };
-/** `cost` only where a sample was taken; null with the `fault` that hid it. */
-export type PhaseResult = PhaseFrames & { deviceTimestamp: number; cost?: number | null; fault?: PictureFault | null };
+/** `misaligned` only where a sample was taken; null with the `fault` that hid it. */
+export type PhaseResult = PhaseFrames & { deviceTimestamp: number; misaligned?: number | null; fault?: PictureFault | null };
 
 const REPORT_NS = 1e9;
 
@@ -111,7 +120,7 @@ export const createPhaseKernel: KernelFactory = params => {
         const at = places.length === 1 ? samples.indexOf(places[0]!) : -1;
         if (at < 0) return null;
         if (params.stacked && run < gaps.length) return null;
-        const score = rowMismatch(mat, mat.shape[1]!, mat.shape[0]!, mat.channels, rows);
+        const score = rowMisalignment(mat, mat.shape[1]!, mat.shape[0]!, mat.channels, rows);
         if (params.stacked) return score;
         if (at === 0) scores = [];
         scores.push(score);
@@ -142,7 +151,7 @@ export const createPhaseKernel: KernelFactory = params => {
             if (score === null && prev - reportedAt < REPORT_NS) return null;
             reportedAt = prev;
             const values: PhaseResult = { ...seen(), deviceTimestamp: prev };
-            if (score !== null) Object.assign(values, typeof score === 'number' ? { cost: score, fault: null } : { cost: null, fault: score });
+            if (score !== null) Object.assign(values, typeof score === 'number' ? { misaligned: score, fault: null } : { misaligned: null, fault: score });
             return { values, frames: [] };
         },
         setParams() {}, dispose() {},
