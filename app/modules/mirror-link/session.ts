@@ -1008,7 +1008,10 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         cancelReplace();
         try {
           if (current) for (const side of EYES) cancelEye(current.eyes[side]);
-          if (streamed) aim();
+          if (streamed) {
+            tracked = false; // an eye's scan took its lane from the loop
+            aim();
+          }
           retireScanPipes();
         } finally {
           await disarmCameras();

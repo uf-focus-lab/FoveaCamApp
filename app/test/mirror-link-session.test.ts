@@ -84,6 +84,8 @@ const ctl = vi.hoisted(() => ({
     readouts: [] as unknown[],
     /** What feeds each planner track, and where it stood last. */
     tracks: {} as Record<number, { source?: string; pose?: Record<string, any> }>,
+    /** What each lane was told last. */
+    lanes: {} as Record<string, unknown>,
     exposureCbs: [] as Array<(r: any) => void>,
     faultCbs: [] as Array<(f: any) => void>,
     acquired: 0,
@@ -138,6 +140,7 @@ vi.mock("@orchestrator/motion-node", () => {
       const taken = m.follows.at(-1)?.target;
       if (m.refuseFollow && JSON.stringify(target) !== JSON.stringify(taken)) throw Object.assign(new Error("Range"), { code: "Range" });
       m.follows.push({ eye, target: structuredClone(target) });
+      for (const lane of eye === "both" ? ["L", "R"] : [eye]) m.lanes[lane] = structuredClone(target);
     },
     prepareScan: async () => { await m.searching; return true; },
     scan: (eye: string, program: Program, opts: ScanPhase) => {
@@ -145,6 +148,7 @@ vi.mock("@orchestrator/motion-node", () => {
       const code = m.refuse?.(call);
       if (code) throw Object.assign(new Error(`planner refused: ${code}`), { code });
       m.scans.push(call);
+      m.lanes[eye] = "scan";
       const flown = m.flies?.(call);
       const timing = {
         ...fakeTiming(flown ? { ...program, fastest: { periodUs: flown } } : program),
@@ -334,7 +338,8 @@ import type { VergenceParams } from "@modules/mirror-link/graph";
 const savedProfiles = (patch: Partial<ScanProfile>) => splitScanProfiles({ ...DEFAULT_SCAN_PROFILE, ...patch });
 const savedDisplay = (patch: Partial<EyeDisplayProfile>) =>
   ({ L: { ...DEFAULT_EYE_DISPLAY_PROFILE, ...patch }, R: { ...DEFAULT_EYE_DISPLAY_PROFILE, ...patch } });
-import { graphReport, memoryGraph, setGraph } from "@orchestrator/graph";
+import { graphReport, setGraph } from "@orchestrator/graph";
+import { memoryGraph } from "./helpers/memory-graph";
 import mirrorLinkSession from "@modules/mirror-link/session";
 import {
   scanAngles,
@@ -511,6 +516,7 @@ const inputsOf = (id: string | null) => nodeOf(id)?.inputs.map(({ from }) => fro
 const matches = () => graphReport().filter(({ kind }) => kind === "template-match");
 const readerRows = () => graphReport().filter(({ kind }) => kind === "chip-decoder");
 
+type Harness = Awaited<ReturnType<typeof harness>>;
 async function harness(
   opts: {
     calibrated?: boolean;
@@ -527,7 +533,7 @@ async function harness(
   ctl.controller = { connected: true, serialNumber: opts.controllerSerial };
   ctl.hostNs = 1_000_000_000n;
   Object.assign(ctl.motion, {
-    follows: [], refuseFollow: false, scans: [], exposes: [], cancelled: [], calibrations: 0, links: [], searching: null, playing: null, reach: null, refuse: null, flies: null, readouts: [], tracks: {},
+    follows: [], refuseFollow: false, scans: [], exposes: [], cancelled: [], calibrations: 0, links: [], searching: null, playing: null, reach: null, refuse: null, flies: null, readouts: [], tracks: {}, lanes: {},
     exposureCbs: [], faultCbs: [], acquired: 0, released: 0, nextRequest: 1,
   });
   ctl.captureSnapshot = null;
@@ -2607,6 +2613,28 @@ describe("accessory commands", () => {
     await h.call("stopScan");
     expect(loop().hold).toBe(false);
     expect(ctl.motion.follows.at(-1)).toEqual({ eye: "R", target: { track: 2 } });
+  });
+
+  it.each([
+    ["R is refused", (h: Harness) => { ctl.motion.refuse = call => call.eye === "R" ? "Range" : null; return h.call("startScan"); }],
+    ["arming fails", (h: Harness) => { h.triple.leases.R.reconfigure = async () => { throw new Error("gone"); }; return h.call("startScan"); }],
+    ["it is cancelled once L flies", (h: Harness) => {
+      const call = new AbortController(), { reconfigure } = h.triple.leases.R;
+      h.triple.leases.R.reconfigure = async (fn: any) => { setImmediate(() => call.abort(new Error("gone"))); return reconfigure(fn); };
+      return invoke(h, "startScan", undefined, call.signal).catch(() => false);
+    }],
+  ])("both eyes go back to the loop's pose when a scan cannot start: %s", async (_, start) => {
+    const h = await harness();
+    await h.call("startVergence");
+    pair({ verge: 0.3 });
+    const follow = { L: { track: 1 }, R: { track: 2 } };
+    expect(ctl.motion.lanes).toEqual(follow);
+    expect(await start(h)).toBe(false);
+    await settle();
+    expect(ctl.motion.scans.map(({ eye }) => eye)).toContain("L");
+    expect(ctl.motion.lanes).toEqual(follow);
+    for (const id of [1, 2]) expect(ctl.motion.tracks[id]!.pose!.distanceMm).toBeCloseTo(BASELINE / 0.09, 3);
+    expect(loop().hold).toBe(false);
   });
 
   it("vergence holds while the output is off, and only a drag after it returns moves the mirrors", async () => {
