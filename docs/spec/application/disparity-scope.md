@@ -187,8 +187,23 @@ about the ray to the target, rather than steering four angles that noise lets dr
   pair until it is taken. So a halt, a refusal, a scan, or a lost link or controller integrates nothing,
   and the eyes go on from where they stood.
 - **Low score**: either match below `minScore` (or no number) steps nothing.
+- **Ambiguous**: a target that repeats fits in more than one place. A match names its
+  [rival](../orchestration/vision.md#template-match); the node then goes by whichever of the two is nearer to
+  the eye's last match, and steps nothing until 5 pairs in a row came without one.
 - **The pose is the integral.** Each quantity moves by `gain × error × dt`, with `dt` the time
   since the last step in ms × `sensitivity`, at most 10, and stays within its limits.
+
+### Settled {#lock}
+
+**Settled means: for a second of steps no angle moved by more than 0.05°, and the mean error is
+below 0.1°.** The angles are pan, the vergence angle `verge²` and the vertical shift. Anything but
+a step starts the second again. A loop that hunts, or stands against a limit short of the target,
+is not settled.
+
+`vergence_lock` (`app/lib/vergence/lock.ts`) says it to the view: `locked`, `hunting` (it steps and
+is not settled), `ambiguous`, `low-score`, `stale` (also with no pair for 500 ms), `not-following`,
+`held` (by the operator, a drag, the timeout or the auto-tune), or null before the first pair and
+without a calibration. The status text names the same states; `tracking` is not one of them.
 
 ### Capture-epoch target {#capture-epoch-target}
 

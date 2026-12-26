@@ -144,11 +144,14 @@ const same = (a: unknown, b: unknown): boolean => {
   return x!.length === y!.length && x!.every(([key, value]) => same(value, (b as Record<string, unknown>)[key]));
 };
 /** The inputs a kind cannot do without; one beyond comes and goes while the node runs. */
-const NEEDS: Partial<Record<Node["kind"], number>> = { vergence: 2 };
-const shape = ({ params: _, ...rest }: Node) => ({ ...rest, inputs: (rest.inputs ?? []).slice(0, NEEDS[rest.kind]) });
+const NEEDS: Partial<Record<Node["kind"], number>> = { vergence: 2, fovea: 1 };
+const needed = (node: Node) => (node.inputs ?? []).slice(0, NEEDS[node.kind]);
+const shape = (node: Node) => { const { params: _, ...rest } = node; return { ...rest, inputs: needed(node) }; };
 
 /** The kinds that keep running when their source is replaced. */
 const FOLLOWS = new Set<Node["kind"]>(["kcf", "hybrid", "servo", "template-match", "vergence", "marker-servo", "marker-aim", "mirror-out"]);
+
+const FIELDS = new Set<string>(["nodes", "holds", "services", "labels"] satisfies (keyof Description)[]);
 
 /** The engine's ownership, reconcile and checking rules, without producers. */
 export function memoryGraph(): GraphApi & { emit(id: string, result: unknown): void } {
@@ -192,6 +195,8 @@ export function memoryGraph(): GraphApi & { emit(id: string, result: unknown): v
 
   return {
     apply(owner, description) {
+      const unknown = Object.keys(description).find((field) => !FIELDS.has(field));
+      if (unknown) throw new Error(`graph: a description has no field \`${unknown}\``);
       const before = declared.get(owner);
       declared.set(owner, description);
       let nodes: Map<string, Node>;
@@ -206,7 +211,7 @@ export function memoryGraph(): GraphApi & { emit(id: string, result: unknown): v
       for (const [id, node] of nodes) {
         const old = live.get(id);
         const kept = old && same(shape(old.node), shape(node))
-          && (FOLLOWS.has(node.kind) || (node.inputs ?? []).every((input) => next.get(input)!.epoch === live.get(input)?.epoch));
+          && (FOLLOWS.has(node.kind) || needed(node).every((input) => next.get(input)!.epoch === live.get(input)?.epoch));
         next.set(id, { node, epoch: kept ? old.epoch : ++epoch });
       }
       const replaced = [...next].filter(([id, { epoch }]) => live.has(id) && live.get(id)!.epoch !== epoch).map(([id]) => id);

@@ -56,6 +56,17 @@ try {
   assert(Graph.patch("test", "match", { heatmap: false }));
   await next("a result without scores", (r) => r.heatmap === undefined);
 
+  // Blobs wider than the smoothing: at random, then the same again every 40 px.
+  const blob = Array.from({ length: 30 * 30 }, (_, i) => ((i * 7919 + 13) ** 2 % 9973) % 200);
+  const blobs = (period: number) => (x: number, y: number) => blob[Math.floor(y / 8) * 30 + Math.floor((x % period) / 8)]!;
+  const cut = (period: number) => picture(SIZE.width, SIZE.height, (x, y) => blobs(period)(x + 45, y + AT.y));
+  apply(picture(120, 80, blobs(120)), cut(120), { heatmap: false });
+  await next("one place", (r) => !r.rival && Math.abs(r.rect.x - 45) < 5);
+  apply(picture(120, 80, blobs(40)), cut(40), { heatmap: false });
+  const twice = await next("a picture that repeats", (r) => !!r.rival);
+  assert(Math.abs(Math.abs(twice.rival!.x - twice.rect.x) % 40) <= 1 && Math.abs(twice.rival!.y - twice.rect.y) <= 1, JSON.stringify(twice));
+  apply(view(0), needle, { heatmap: false });
+
   const before = epoch(), { rect: moved } = await expected(view(11));
   assert.notDeepEqual(moved, rect);
   apply(view(11), needle, { heatmap: false });

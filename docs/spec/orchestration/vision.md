@@ -44,6 +44,9 @@ One `needle` picture found in one `haystack` picture, on the node's own thread.
 - With the param `heatmap` its tap also shows the scores, 8 bit and as large as the haystack: pixel
   (x, y) is the score of the needle centred there, so it lines up with the strip above it.
 
+A result names a **`rival`** when another place scores at least 92 % of the best and the scores
+fall below 85 % of it all around the best place in between: two peaks, not one broad one.
+
 ## IMM motion predictor {#imm-predictor}
 
 Source: `core/src/ImmPredictor.cpp`

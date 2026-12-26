@@ -28,6 +28,7 @@ const char *nameOf(Vergence::Verdict v) {
   case Vergence::Verdict::Held: return "held";
   case Vergence::Verdict::Stepped: return "stepped";
   case Vergence::Verdict::LowScore: return "low score";
+  case Vergence::Verdict::Ambiguous: return "ambiguous";
   case Vergence::Verdict::Stale: return "stale";
   case Vergence::Verdict::Skewed: return "skewed";
   case Vergence::Verdict::NotFollowing: return "not following";
@@ -80,6 +81,7 @@ public:
 
   Status status() override {
     switch (verdict_) {
+    case Vergence::Verdict::Ambiguous: return {"running", "match ambiguous: two places fit alike"};
     case Vergence::Verdict::Stale: return {"running", "match stale: its frame or its partner is too old to step on"};
     case Vergence::Verdict::NotFollowing: return {"running", "mirrors not following: nothing is integrated"};
     default: return {"running", {}};
@@ -139,14 +141,17 @@ protected:
 
 private:
   void take(int eye, const MatchResult &r) {
-    const Vec2 center{r.origin.x + (r.rect.x + r.rect.width / 2.0) / scale_,
-                      r.origin.y + (r.rect.y + r.rect.height / 2.0) / scale_};
+    const auto centerAt = [&](const cv::Point &corner) {
+      return Vec2{r.origin.x + (corner.x + r.rect.width / 2.0) / scale_,
+                  r.origin.y + (corner.y + r.rect.height / 2.0) / scale_};
+    };
+    const auto rival = r.rival ? std::optional(centerAt(*r.rival)) : std::nullopt;
     const auto pairs = law_.pairs();
     const int64_t now = Arv::steadyNowNs();
     const bool on = following_->on(now);
     if (!on)
       law_.set(following_->pose());
-    const auto verdict = law_.match(eye, {center, r.score, r.seq, r.stampNs}, now, on);
+    const auto verdict = law_.match(eye, {centerAt(r.rect.tl()), r.score, r.seq, r.stampNs, rival}, now, on);
     if (!verdict)
       return;
     verdict_ = *verdict;
@@ -214,6 +219,7 @@ private:
                       {"dof", valueOfDof(law_.dof())},
                       {"target", valueOf(at.x, at.y)},
                       {"verdict", nameOf(verdict_)},
+                      {"settled", law_.settled()},
                       {"pairs", double(law_.pairs())},
                       {"scores", Value::Object{{EYES[0], l}, {EYES[1], r}}},
                       {"track", Value::Object{{"follow", double(follow_)},

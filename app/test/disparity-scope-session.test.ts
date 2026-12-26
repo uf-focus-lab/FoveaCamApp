@@ -169,12 +169,12 @@ const params = (): VergenceParams => {
 
 let pairs = 0, results = 0;
 /** The node shows a pair, or with `track` a tracker result. */
-function show(change: { verdict?: string; dof?: object; target?: Point2d; track?: object; set?: number } = {}) {
+function show(change: { verdict?: string; settled?: boolean; dof?: object; target?: Point2d; track?: object; set?: number } = {}) {
   const { set, follow } = params();
   if (change.track) results++;
   else pairs++;
   memory.emit(VERGENCE, {
-    set: set!.n, dof: ZERO_DOF, target: { x: 0, y: 0 }, verdict: "stepped", pairs, scores: { L: 0.9, R: 0.9 },
+    set: set!.n, dof: ZERO_DOF, target: { x: 0, y: 0 }, verdict: "stepped", settled: false, pairs, scores: { L: 0.9, R: 0.9 },
     error: ZERO_DOF, ...change,
     track: { follow, results, tracking: false, lost: false, bbox: null, ...change.track },
   });
@@ -314,6 +314,22 @@ it("ignores what the node showed before the operator's last write", async () => 
   await vi.waitFor(() => expect(telemetry.pids).toMatchObject({ verge: 0.4 }));
   show({ dof: { ...ZERO_DOF, verge: 0.41 } });
   await vi.waitFor(() => expect(telemetry.pids).toMatchObject({ verge: 0.41 }));
+});
+
+it("calls the loop locked only once it has settled", async () => {
+  const { telemetry } = await setup();
+  const says = async (change: Parameters<typeof show>[0], lock: string, status: string) => {
+    show(change);
+    await vi.waitFor(() => expect(telemetry).toMatchObject({ vergence_lock: lock, status }));
+  };
+  expect(telemetry.vergence_lock).toBeNull();
+  await says({}, "hunting", "hunting");
+  await says({ settled: true }, "locked", "locked");
+  await says({ verdict: "ambiguous" }, "ambiguous", "ambiguous");
+  await says({ verdict: "low score" }, "low-score", "low score");
+  await says({ verdict: "not following" }, "not-following", "mirrors not following");
+  await says({ settled: true }, "locked", "locked");
+  await vi.waitFor(() => expect(telemetry.vergence_lock).toBe("stale"), 2000); // no more pairs
 });
 
 it("exposes trigger-sync pairs as one native repeating request", async () => {

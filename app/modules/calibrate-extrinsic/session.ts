@@ -324,9 +324,9 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
         leases = null;
         undistort = null;
       });
-      const declared = tripleNodes({ leases: matched });
+      const { nodes, labels } = tripleNodes({ leases: matched });
       ownGraph(scope, "calibrate-extrinsic").apply({
-        ...declared, nodes: { ...declared.nodes, ...markerNodes({ L: matched.L.camera, C: matched.C.camera, R: matched.R.camera }) },
+        labels, nodes: { ...nodes, ...markerNodes({ L: matched.L.camera, C: matched.C.camera, R: matched.R.camera }) },
       });
       files.attach(scope, { leases: matched, undistort: null });
       monitor.done("intrinsic");

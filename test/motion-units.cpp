@@ -521,7 +521,6 @@ static void vergence() {
   v.match(0, {px(0, 0), 0.9, 21, 1500 * MS}, 1533 * MS);
   EXPECT(v.match(1, {px(0, 0), 0.9, 21, 1515 * MS}, 1533 * MS) == V::Verdict::Skewed);
 
-  // Every write and every step stays within the limits.
   // While no mirror follows, the error is told and nothing is integrated.
   v = law();
   for (uint64_t n = 1; n <= 40; n++) {
@@ -532,6 +531,43 @@ static void vergence() {
   // A producer that starts again counts from one.
   EXPECT(pair(v, 1, px(0, 0), px(0, 0), 2000 * MS) == V::Verdict::Stepped);
 
+  // Two places that fit alike: it holds near the last one, however they take turns.
+  v = law();
+  EXPECT(pair(v, 1, px(0.1, 0.05), px(0.1, 0.05), 33 * MS) == V::Verdict::Stepped);
+  const auto stood = v.dof();
+  const auto periodic = [&](uint64_t n) {
+    const Vec2 here = px(0.1, 0.05), next = px(0.16, 0.05);
+    const int64_t at = int64_t(n) * 33 * MS;
+    v.match(0, {n % 2 ? next : here, 0.9, n, at, n % 2 ? here : next}, at);
+    return v.match(1, {n % 2 ? here : next, 0.9, n, at, n % 2 ? next : here}, at);
+  };
+  for (uint64_t n = 2; n <= 40; n++)
+    EXPECT(periodic(n) == V::Verdict::Ambiguous && near(v.error()->pan.x, 0) && near(v.error()->verge, 0));
+  EXPECT(v.dof().pan.x == stood.pan.x && v.dof().verge == stood.verge && !v.settled());
+  int clear = 0;
+  while (pair(v, uint64_t(41 + clear), px(0.1, 0.05), px(0.1, 0.05), (41 + clear) * 33 * MS) == V::Verdict::Ambiguous)
+    clear++;
+  EXPECT(clear == V::CLEAR_PAIRS - 1);
+
+  // Settled after a second of standing on the target, and not while it hunts.
+  const auto run = [&](auto &&off) {
+    v = law();
+    int64_t t = 0;
+    for (uint64_t n = 1; n <= 60; n++, t += 33 * MS) {
+      const double x = 0.1 + off(n);
+      pair(v, n, px(x, 0.05), px(x, 0.05), t);
+    }
+    return v.settled();
+  };
+  EXPECT(run([](uint64_t) { return 0.0; }));
+  EXPECT(run([](uint64_t n) { return n % 2 ? 0.001 : -0.001; })); // a pixel's noise
+  EXPECT(!run([](uint64_t n) { return 0.02 * std::sin(double(n) / 5); }));
+  EXPECT(!run([](uint64_t) { return 0.5; })); // against the limit, never there
+  EXPECT(run([](uint64_t) { return 0.0; }));
+  v.set(v.dof());
+  EXPECT(!v.settled());
+
+  // Every write and every step stays within the limits.
   v.set({{1, -1}, 5, 1});
   EXPECT(v.dof().pan.x == 0.05 && v.dof().pan.y == -0.05 && v.dof().verge == 1 && v.dof().shift == 0.02);
   p.limits.verge = 0.5;

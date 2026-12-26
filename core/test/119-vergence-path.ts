@@ -102,6 +102,17 @@ try {
   await waitUntil(() => last.verdict === "stepped", 1000, "following again");
   await waitUntil(() => onto(START), 4000, "verged after it");
 
+  // ---- a target that repeats: the best place takes turns, the eyes stay ----
+  await waitUntil(() => last.settled, 6000, "settled");
+  const stood = last.dof;
+  patch("L", matches.L!, { period: 80 });
+  await waitUntil(() => last.verdict === "ambiguous", 1000, "ambiguous");
+  await pairsOn(30);
+  assert(last.verdict === "ambiguous" && !last.settled && Math.abs(last.dof.verge - stood.verge) < 0.01, JSON.stringify([stood, last]));
+  patch("L", matches.L!, { period: 0 });
+  await waitUntil(() => last.verdict === "stepped", 1000, "one place again");
+  await waitUntil(() => onto(START), 4000, "verged after it");
+
   // ---- a match nobody can trust ----
   patch("L", matches.L!, { found: false });
   await waitUntil(() => last.verdict === "low score", 1000, "low score");
