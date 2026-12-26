@@ -58,6 +58,7 @@ public:
     std::vector<Vec2> rivals = {}; // other places that fit about as well
     bool faint = false;            // too weak a match to name any
     bool sharp = true;             // it fits here and not beside it
+    bool tall = false;             // it fits as well above or below: its height says nothing
   };
   enum class Verdict { Held, Stepped, LowScore, Ambiguous, Stale, Skewed, NotFollowing };
 
@@ -67,6 +68,8 @@ public:
   static constexpr double LOCK_SPREAD = 0.05 * M_PI / 180, LOCK_ERROR = 0.1 * M_PI / 180;
   /** Matches without a rival before the target counts as one that does not repeat. */
   static constexpr int CLEAR_AFTER = 5;
+  /** Pairs that the mean error at parallel runs over. */
+  static constexpr double INWARD_OVER = 10;
 
   void setParams(const Params &p) {
     params_ = p;
@@ -127,6 +130,8 @@ public:
   void seed() { seen_ = {}; }
   /** Of the newest pair: how far each quantity is from where it should be. */
   std::optional<Dof> error() const { return error_; }
+  /** The newest pair is one the law would step on. */
+  bool clear() const { return latest_[0] && latest_[1] && clear(*latest_[0]) && clear(*latest_[1]); }
   std::array<double, 2> scores() const { return {score(0), score(1)}; }
 
   /** Eye `eye`'s turn away from the target's ray. */
@@ -228,19 +233,25 @@ private:
                t = params_.lens->angle(targetAt(stampNs));
     // The eyes turn opposite ways for a shift, hence its sign.
     error_ = Dof{{t.x - (l.x + r.x) / 2, t.y - (l.y + r.y) / 2}, r.x - l.x, (r.y - l.y) / 2};
+    if (latest_[0]->tall || latest_[1]->tall)
+      error_->pan.y = error_->shift = 0;
     if (params_.hold)
       return Verdict::Held;
     if (!follow)
       return Verdict::NotFollowing;
-    if (!clear(*latest_[0]) || !clear(*latest_[1]))
+    if (!clear())
       return Verdict::LowScore;
     if (seen_[0].between || seen_[1].between)
       return Verdict::Ambiguous;
     const double dt = last_ ? std::min(double(now - *last_) / 1e6 * params_.sensitivity, params_.maxStep) : params_.maxStep;
     last_ = now;
     const auto &k = params_.gains;
+    // Parallel is a limit, so scatter there could only turn the eyes in, never back: they leave
+    // it once the errors, taken together, say so.
+    inward_ = dof_.verge > 0 ? 0 : inward_ + (error_->verge - inward_) / INWARD_OVER;
+    const double verge = dof_.verge > 0 || inward_ > LOCK_ERROR ? error_->verge : 0;
     dof_ = clamped({{dof_.pan.x + k.pan.x * error_->pan.x * dt, dof_.pan.y + k.pan.x * error_->pan.y * dt},
-                    dof_.verge + k.verge * error_->verge * dt,
+                    dof_.verge + k.verge * verge * dt,
                     dof_.shift + k.shift * error_->shift * dt});
     settle(now);
     return Verdict::Stepped;
@@ -262,6 +273,7 @@ private:
   std::array<Seen, 2> seen_;
   std::deque<Step> steps_;
   bool settled_ = false;
+  double inward_ = 0; // at parallel: the running mean of the vergence error
 };
 
 /** Whether both mirrors take what the law sends them, and the pose they took last. The

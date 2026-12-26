@@ -35,8 +35,10 @@ declare module "core/Tracker" {
     rect: Rect;
     /** -1 to 1; 0 for a needle without texture. */
     score: number;
-    /** The scores fall off all around the place. */
+    /** Better than noise can score, and the scores fall off to the left and right of the place. */
     sharp: boolean;
+    /** It fits as well above or below: only its x means anything. */
+    tall: boolean;
     /** The corners of other places that fit about as well. */
     rivals: (Point2d & { score: number })[];
     /** The haystack's corner in its source frame. */
@@ -67,6 +69,8 @@ declare module "core/Tracker" {
     /** What came of the newest pair. */
     verdict: "held" | "stepped" | "low score" | "ambiguous" | "stale" | "skewed" | "not following";
     /** It steps, and for a second neither moved nor erred by more than a fraction of a degree. */
+    /** The newest pair is one the law steps on. */
+    clear: boolean;
     settled: boolean;
     /** The target looks the same in more than one place. */
     repeating: boolean;

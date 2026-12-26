@@ -175,7 +175,7 @@ function show(change: { verdict?: string; settled?: boolean; repeating?: boolean
   if (change.track) results++;
   else pairs++;
   memory.emit(VERGENCE, {
-    set: set!.n, dof: ZERO_DOF, target: { x: 0, y: 0 }, verdict: "stepped", settled: false, repeating: false, pairs, scores: { L: 0.9, R: 0.9 },
+    set: set!.n, dof: ZERO_DOF, target: { x: 0, y: 0 }, verdict: "stepped", clear: true, settled: false, repeating: false, pairs, scores: { L: 0.9, R: 0.9 },
     error: ZERO_DOF, ...change,
     track: { follow, results, tracking: false, lost: false, bbox: null, ...change.track },
   });

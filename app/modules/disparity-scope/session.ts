@@ -516,13 +516,10 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
 
     /** Feeds a live tune one pair and does what it says: hold, take the DOF its relay
      *  wrote, or let the law step at the trial gains. */
-    function autotuneStep({ error, scores, verdict }: VergenceResult): void {
+    function autotuneStep({ error, clear }: VergenceResult): void {
       status = "autotune";
       if (!error || !autotuneRun) return;
-      const minScore = s.state.tuning.min_score;
-      const { mode } = autotuneRun.feed({
-        t: tuneNow(), errors: error, scoreOk: verdict !== "low score" && scores.L >= minScore && scores.R >= minScore,
-      });
+      const { mode } = autotuneRun.feed({ t: tuneNow(), errors: error, scoreOk: clear });
       if (trial) trial.step = mode === "step";
       syncVergence();
     }

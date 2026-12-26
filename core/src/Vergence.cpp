@@ -155,7 +155,7 @@ private:
     const bool on = following_->on(now);
     if (!on)
       law_.set(following_->pose());
-    const auto verdict = law_.match(eye, {centerAt(r.rect.tl()), r.score, r.seq, r.stampNs, std::move(rivals), r.score < RIVAL_SCORE, r.sharp}, now, on);
+    const auto verdict = law_.match(eye, {centerAt(r.rect.tl()), r.score, r.seq, r.stampNs, std::move(rivals), r.faint, r.sharp, r.tall}, now, on);
     if (!verdict)
       return;
     verdict_ = *verdict;
@@ -223,6 +223,7 @@ private:
                       {"dof", valueOfDof(law_.dof())},
                       {"target", valueOf(at.x, at.y)},
                       {"verdict", nameOf(verdict_)},
+                      {"clear", law_.clear()},
                       {"settled", law_.settled()},
                       {"repeating", law_.repeating()},
                       {"pairs", double(law_.pairs())},

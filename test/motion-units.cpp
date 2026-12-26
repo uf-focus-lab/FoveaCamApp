@@ -511,9 +511,23 @@ static void vergence() {
   // One step a pair, by the time since the last.
   EXPECT(!v.match(1, {px(0.10, 0.08), 0.9, 1, 950 * MS}, 1002 * MS));
   const double before = v.dof().pan.x;
-  EXPECT(pair(v, 2, px(0.09, 0.05), px(0.11, 0.05), 1005 * MS) == V::Verdict::Stepped);
-  EXPECT(near(v.dof().pan.x, before) && near(v.dof().verge, 0.02 * 0.02 * 4));
+  EXPECT(pair(v, 2, px(0.07, 0.05), px(0.13, 0.05), 1005 * MS) == V::Verdict::Stepped);
+  EXPECT(near(v.dof().pan.x, before) && near(v.dof().verge, 0.02 * 0.06 * 4));
   EXPECT(near(v.distanceMm(), 200 / (v.dof().verge * v.dof().verge), 1e-3));
+
+  // At parallel one stray pair turns nothing; pairs that go on saying so do.
+  v = law();
+  pair(v, 1, px(0.095, 0.05), px(0.105, 0.05), 1000 * MS);
+  EXPECT(v.dof().verge == 0);
+  for (uint64_t i = 2; i <= 6; ++i)
+    pair(v, i, px(0.095, 0.05), px(0.105, 0.05), int64_t(i) * 33 * MS + 1000 * MS);
+  EXPECT(v.dof().verge > 0);
+
+  // An edge as tall as the view tells nothing of up and down.
+  v = law();
+  v.match(0, {px(0.12, 0.04), 0.9, 1, 950 * MS, {}, false, true, true}, 1000 * MS);
+  EXPECT(v.match(1, {px(0.10, 0.08), 0.9, 1, 950 * MS}, 1001 * MS) == V::Verdict::Stepped);
+  EXPECT(v.dof().pan.x != 0 && v.dof().pan.y == 0 && v.dof().shift == 0);
 
   // The error is to where the target was when the frame was exposed.
   v = law();

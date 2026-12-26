@@ -97,7 +97,9 @@ private:
     auto r = MatchResult::create();
     r->rect = {place->corner, cv::Size2d(matcher_.size())};
     r->score = place->score;
+    r->faint = place->faint;
     r->sharp = place->sharp;
+    r->tall = place->tall;
     r->rivals = place->rivals;
     r->origin = {int(hay.originX), int(hay.originY)};
     r->seq = hay.seq;
@@ -107,6 +109,7 @@ private:
       Value::Object o{{"rect", Value::Object{{"x", r->rect.x}, {"y", r->rect.y}, {"width", r->rect.width}, {"height", r->rect.height}}},
                       {"score", r->score},
                       {"sharp", r->sharp},
+                      {"tall", r->tall},
                       {"origin", valueOf(r->origin.x, r->origin.y)},
                       {"seq", double(r->seq)},
                       {"deviceTimestamp", double(r->stampNs)}};

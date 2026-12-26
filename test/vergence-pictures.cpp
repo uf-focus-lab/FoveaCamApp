@@ -24,12 +24,13 @@ void check(bool ok, const std::string &what) {
 constexpr double FOCAL = 1900, ZOOM = 9;
 constexpr int W = 1440, H = 600;
 const Vec2 TARGET{700, 300};
-const cv::Size TILE(162, 121);
+cv::Size TILE(162, 121);
 
 struct Scene {
   cv::Mat wide;                     // float, in the wide camera's px
   double noise = 2;                 // of either camera
   std::array<cv::Mat, 2> glare;     // stray light of each fovea, as large as TILE
+  double smooth = 0;                // px: sigma of what a scaled picture spreads it over
   double left = 0, right = 0;       // each fovea's own offset at the right pose (rad)
 };
 
@@ -60,9 +61,11 @@ Run start(double turned) {
   return r;
 }
 
-cv::Mat seen(const cv::Mat &at, double noise, cv::RNG &rng) {
+cv::Mat seen(const cv::Mat &at, double noise, double smooth, cv::RNG &rng) {
   cv::Mat n(at.size(), CV_32F), out;
   rng.fill(n, cv::RNG::NORMAL, 0, noise);
+  if (smooth)
+    cv::GaussianBlur(n, n, {}, smooth);
   cv::Mat(at + n).convertTo(out, CV_8U);
   return out;
 }
@@ -74,7 +77,7 @@ void run(Run &r, const Scene &s, double turned, double seconds) {
   for (int i = 0; i < int(seconds * 30); ++i) {
     ++r.seq;
     const int64_t now = int64_t(r.seq) * 33 * MS;
-    const auto haystack = seen(s.wide(strip), s.noise, r.rng);
+    const auto haystack = seen(s.wide(strip), s.noise, s.smooth, r.rng);
     std::optional<V::Verdict> verdict;
     for (int eye = 0; eye < 2; ++eye) {
       const auto o = r.law.offset(eye);
@@ -85,14 +88,15 @@ void run(Run &r, const Scene &s, double turned, double seconds) {
       cv::getRectSubPix(s.wide, TILE, {float(at.x - 0.5), float(at.y - 0.5)}, view);
       if (!s.glare[size_t(eye)].empty())
         view = view + s.glare[size_t(eye)];
-      eyes[size_t(eye)].needle(seen(view, s.noise, r.rng));
+      eyes[size_t(eye)].needle(seen(view, s.noise, s.smooth, r.rng));
       const auto place = eyes[size_t(eye)].find(haystack);
       const auto centerAt = [&](cv::Point2d c) { return Vec2{strip.x + c.x + TILE.width / 2., strip.y + c.y + TILE.height / 2.}; };
       V::Match m{centerAt(place->corner), place->score, r.seq, now};
       for (const auto &rival : place->rivals)
         m.rivals.push_back(centerAt(rival.corner));
-      m.faint = place->score < RIVAL_SCORE;
+      m.faint = place->faint;
       m.sharp = place->sharp;
+      m.tall = place->tall;
       verdict = r.law.match(eye, m, now);
       r.score = place->score;
     }
@@ -130,6 +134,17 @@ cv::Mat glareOf(int eye) {
     for (int x = 0; x < m.cols; ++x) {
       const double in = eye ? x : m.cols - 1 - x;
       m.at<float>(y, x) = float(60 * std::exp(-std::pow((y - 95) / 6., 2)) * std::max(0., 1 - in / 110) * (1 + .6 * std::cos(2 * CV_PI * x / 5.2)));
+    }
+  return m;
+}
+
+/** A lit pole through the whole height, `slant` px to the side per row; `period` px between its lamps, if any. */
+cv::Mat pole(double slant, double period = 0) {
+  auto m = dark(12);
+  for (int y = 0; y < H; ++y)
+    for (int x = 0; x < W; ++x) {
+      const double from = x - TARGET.x - slant * (y - TARGET.y);
+      m.at<float>(y, x) += float(120 * std::exp(-std::pow(from / 6., 4)) * (period ? .6 + .4 * std::cos(2 * CV_PI * y / period) : 1));
     }
   return m;
 }
@@ -175,6 +190,39 @@ int main() try {
     run(r, end, 0.032, 6);
     told("strip end", r);
     check(std::abs(deg(r.turned() - 0.032)) < 0.1 && r.settledAt > 0 && r.settledAt < 1.8, "the strip's end is not found");
+  }
+
+  // An edge as tall as the view fixes the vergence, though it fits everywhere along itself.
+  for (const auto &[slant, period] : {std::pair{0., 0.}, {0.05, 0.}, {-0.05, 0.}, {0., 20.8}}) {
+    Scene edge{pole(slant, period)};
+    auto r = start(0);
+    run(r, edge, 0.032, 6);
+    told(("pole, slant " + std::to_string(slant) + ", period " + std::to_string(period)).c_str(), r);
+    check(std::abs(deg(r.turned() - 0.032)) < 0.1 && r.settledAt > 0 && r.settledAt < 2.2, "a pole is not found");
+    check(std::abs(deg(r.law.dof().shift)) < 0.05 && std::abs(deg(r.law.dof().pan.y)) < 0.05, "a pole moves the eyes up or down");
+  }
+
+  // Noise scores higher the smaller the needle.
+  for (const cv::Size tile : {cv::Size{80, 60}, cv::Size{54, 40}, cv::Size{40, 30}}) {
+    TILE = tile;
+    auto r = start(0);
+    run(r, Scene{dark(40), 12, {}, 1.5}, 0.03, 10);
+    told(("noise, needle " + std::to_string(tile.width)).c_str(), r);
+    check(!r.stepped && !r.repeating, "noise on a small needle passes for a match");
+  }
+  TILE = {162, 121};
+
+  // At infinity matches scatter to both sides and the eyes can turn to one only.
+  {
+    auto r = start(0);
+    for (int i = 1; i <= 1800; ++i) {
+      const int64_t now = i * 33 * MS;
+      for (int eye = 0; eye < 2; ++eye)
+        r.law.match(eye, {{TARGET.x + r.rng.gaussian(1), TARGET.y}, 0.5, uint64_t(i), now}, now);
+      r.most = std::max(r.most, r.turned());
+    }
+    std::cout << "scatter at infinity: up to " << deg(r.most) << " deg, ends " << deg(r.turned()) << "\n";
+    check(deg(r.most) < 0.02, "scatter turns the eyes in from parallel");
   }
 
   // A strip over the whole view: from the right pose, and from a pose half a period off, which each eye shares.

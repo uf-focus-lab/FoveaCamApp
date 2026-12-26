@@ -191,9 +191,14 @@ about the ray to the target, rather than steering four angles that noise lets dr
   pair until it is taken. So a halt, a refusal, a scan, or a lost link or controller integrates nothing,
   and the eyes go on from where they stood.
 - **Low score**: the loop steps only on a match that is both above the score floor (`minScore`, 0.15
-  by default) and sharp (its peak clearly above what is right beside it); otherwise it holds, named
+  by default) and [sharp](../orchestration/vision.md#template-match) (better than noise can score, its
+  peak clearly above what is right beside it); otherwise it holds, named
   `low-score`. A lit bar without detail, stray light and a dark scene stop here, so the loop never
   integrates to its limit on them (`test/vergence-pictures.cpp`).
+- **An upright edge** as tall as the view (`tall`, of either eye) steps pan along the rows and verge;
+  the vertical pan and shift stay.
+- **At parallel** verge cannot go back, so scatter would only turn the eyes in: they leave it once the
+  running mean of the vergence error over 10 pairs exceeds 0.1°.
 - **A target that repeats** fits in more than one place, and a match names
   [its rivals](../orchestration/vision.md#template-match). Each eye goes by the place nearest to its
   last one, seen from the target; after a drag, any other write or a new tracker run, nearest to
@@ -266,8 +271,8 @@ never cross into the session; every failure is a verdict/callback).
   latch), so nothing steps and no tracker is followed; status reads "autotune".
 - **Sampling** — the run is a solver in JavaScript that reads each pair's per-DOF errors from
   the node's results. It writes `set` and trial gains and lifts `hold` while a candidate
-  is measured; samples below
-  `min_score` are skipped (a persistent low-score stream FAILS the run closed,
+  is measured; samples the
+  loop itself would not step on (`clear`) are skipped (a persistent low-score stream FAILS the run closed,
   and an out-of-loop watchdog on the volt-telemetry timer FAILS a run whose
   feed died entirely — both are failures, not aborts: "aborted" is reserved
   for user action).
