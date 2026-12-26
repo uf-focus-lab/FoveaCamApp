@@ -247,8 +247,8 @@ function fakeNative(opts: { notices?: FrameNotice[]; stats?: Record<string, Stre
     stats() {
       return state.stats;
     },
-    finalize() {
-      calls.push({ method: "finalize", args: [] });
+    finalize(_handle, ...args) {
+      calls.push({ method: "finalize", args });
       return new Promise<NativeFinalizeResult>((res) => {
         resolveFinalize = res;
       });
@@ -690,6 +690,7 @@ describe("createRecorderNode exposure records", () => {
     const listeners = new Set<(c: Calibration) => void>();
     return {
       linked: [] as unknown[],
+      exposureRecordsDropped: 3,
       linkRecords: vi.fn(function (this: { linked: unknown[] }, port: unknown) {
         this.linked.push(port);
         return () => void this.linked.splice(this.linked.indexOf(port), 1);
@@ -721,9 +722,11 @@ describe("createRecorderNode exposure records", () => {
     expect(exposures.linked).toEqual([PORT]);
     node.nameVisit(5, "B");
     expect(state.of("nameVisit").map(c => c.args.slice(1))).toEqual([[4, "A"], [5, "B"]]);
+    exposures.exposureRecordsDropped += 2;
     const stopping = node.stop();
     state.finalize({ messageCount: 1n, chunkCount: 1, bytes: 50 });
     await stopping;
+    expect(state.of("finalize")[0]!.args[1]).toBe(2);
     expect(exposures.linked).toEqual([]);
     const order = state.calls.map(c => c.method);
     expect(order.indexOf("finishExposures")).toBeLessThan(order.indexOf("finalize"));

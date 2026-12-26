@@ -542,7 +542,7 @@ void RecorderStream::writerMain() {
       try {
         char buf[32];
         std::snprintf(buf, sizeof(buf), "%g", item.durationSec);
-        writer_.addMetadata(cfg_.finalizeMetaName, {{"durationSec", buf}});
+        writer_.addMetadata(cfg_.finalizeMetaName, {{"durationSec", buf}, {"exposureRecordsDropped", std::to_string(exposureRecordsDropped_)}});
         result.stats = writer_.end();
       } catch (const std::exception &e) {
         fail(e.what());
@@ -604,14 +604,16 @@ void RecorderStream::fail(const std::string &reason) {
 
 // ---- finalize / abort --------------------------------------------------------
 
-void RecorderStream::beginFinalize(double durationSec) {
+void RecorderStream::beginFinalize(double durationSec, uint64_t exposureRecordsDropped) {
   std::vector<Stream *> ended;
   {
     std::scoped_lock lock(m_);
     if (finalizing_ && !failure_)
       return;
-    if (!finalizing_)
+    if (!finalizing_) {
       draining_ = durationSec;
+      exposureRecordsDropped_ = exposureRecordsDropped;
+    }
     finalizing_ = true;
     for (auto &[name, s] : streams_) {
       if (!s->live)

@@ -254,7 +254,7 @@ export interface RecorderNative {
   takeExposureNotes(handle: number): string[];
   takeNotices(handle: number): FrameNotice[];
   stats(handle: number): Record<string, StreamCounters>;
-  finalize(handle: number, durationSec: number): Promise<NativeFinalizeResult>;
+  finalize(handle: number, durationSec: number, exposureRecordsDropped: number): Promise<NativeFinalizeResult>;
   abort(handle: number): void;
   /** The write failure that stopped the recording, or null. */
   failure(handle: number): string | null;
@@ -366,7 +366,7 @@ export interface RecorderExposureOptions {
    *  the target. */
   visits?: ReadonlyMap<number, string>;
   /** Default: the motion node. */
-  source?: Pick<MotionNode, "linkRecords" | "onCalibration">;
+  source?: Pick<MotionNode, "linkRecords" | "onCalibration" | "exposureRecordsDropped">;
 }
 
 /** Each eye's raw frame stream by name prefix. */
@@ -587,6 +587,7 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
     const recorded = calibration.id && calibration.id !== IDENTITY_CALIBRATION_ID ? recordedCalibration(calibration) : null;
     if (recorded) native.setCalibration(handle, recorded.id, recorded.left || recorded.right ? JSON.stringify(recorded) : "");
   });
+  const droppedBefore = exposureSource.exposureRecordsDropped;
   const unlinkRecords = exposureSource.linkRecords(native.exposuresIn(handle));
 
   let failure: string | null = null;
@@ -702,12 +703,14 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       unlinkRecords();
       native.finishExposures(handle);
       for (const note of native.takeExposureNotes(handle)) report(id, note, "warning");
+      const lost = Math.max(0, exposureSource.exposureRecordsDropped - droppedBefore);
+      if (lost) report(id, `${lost} exposure records dropped: their frames are in the recording without a ${EXPOSURE_TOPIC} message`, "warning");
       // Finalize with the hard deadline: a wedged writer must NEVER hang
       // teardown / hardware quiescence. On expiry: abort (crash-shape
       // container left on disk — the documented contract) and return truncated.
       let settled = false;
       const finalizePromise: Promise<FinalizeStats | null> = native
-        .finalize(handle, durationSec)
+        .finalize(handle, durationSec, lost)
         .then((s): FinalizeStats => {
           if (s.outcome === "failed" && failure === null)
             report(id, `recording stopped: ${s.reason ?? "write failed"}`);
