@@ -63,11 +63,13 @@ const HOST_BUSY = 75, FLIGHTS = 6;
 function run(file) {
   process.stdout.write(`\n\x1b[1m▶ ${file}\x1b[0m\n`);
   let r;
-  for (let flight = 0; flight < FLIGHTS && (!r || r.status === HOST_BUSY); flight++)
+  for (let flight = 1; flight <= FLIGHTS && (!r || r.status === HOST_BUSY); flight++) {
+    if (flight > 1) process.stdout.write(`\x1b[33m↻ ${file}: flight ${flight} of ${FLIGHTS}\x1b[0m\n`);
     r = spawnSync(process.execPath, [join(DIR, file)], {
       stdio: "inherit",
       timeout: timeoutOf(file),
     });
+  }
   const ok = r.status === 0 && !r.error;
   const why = r.error ? r.error.code || r.error.message : r.status === HOST_BUSY ? `the host was too busy ${FLIGHTS} times` : `exit ${r.status}`;
   process.stdout.write(

@@ -29,7 +29,10 @@ if (process.platform === "win32") {
 
 const LATE = 6;
 /** A replacement goes out 3 ms ahead: a host 2 ms late already changes what the fake sees. */
-const host = watchHost(2), from = host.nowMs();
+const host = watchHost(2);
+let part = "", from = 0;
+/** Only what the host withheld within the failing section excuses it. */
+const section = (name: string) => { part = name; from = host.nowMs(); };
 const fake = await MotionController.start();
 const device = new Device(fake.path);
 await device.verifyVersion();
@@ -59,7 +62,7 @@ async function okOrFakeLate(records: ExposureRecord[]) {
 }
 
 try {
-  // ---- start from rest ----
+  section("start from rest");
   motion.follow("both", { volts: { x: 10, y: -5 } });
   await waitUntil(() => motion.probe().lanes.every((l) => l.state === "streaming"), 2000, "streaming");
   await sleep(300);
@@ -73,7 +76,7 @@ try {
     assert(q.log.segments.every((s) => s.status === 0), "every SEGMENTS accepted");
   }
 
-  // ---- depth held while following a moving track ----
+  section("depth held while following a moving track");
   const t0 = steadyNowNs();
   let update = motion.setTrack(1, { direction: { x: 0, y: 0 }, velocity: { x: 4, y: 2 }, atNs: t0, maxAgeUs: 60e6 });
   motion.follow("both", { track: 1 });
@@ -90,7 +93,7 @@ try {
     assert(probe.lanes.every((l) => l.minDepthUs! > 35_000), "probe sees the depth");
   }
 
-  // ---- one replacement per input change ----
+  section("one replacement per input change");
   for (let k = 0; k < 5; k++) {
     const before = (await fake.query()).log.segments.length;
     update = motion.setTrack(1, {
@@ -111,7 +114,7 @@ try {
     assert(log.slice(before).every((s) => s.status === 0));
   }
 
-  // ---- Late refusal retried with a later splice ----
+  section("Late refusal retried with a later splice");
   {
     await fake.set({ spliceLeadUs: 8000 });
     const before = (await fake.query()).log.segments.length;
@@ -130,7 +133,7 @@ try {
     assert.equal(q.lanes[0].underruns + q.lanes[1].underruns, 0, "no underrun through the retry");
   }
 
-  // ---- poseAt matches the played path ----
+  section("poseAt matches the played path");
   {
     assert.equal(motion.probe().profile, "baseline");
     let worst = 0;
@@ -147,7 +150,7 @@ try {
     report.push(`poseAt worst ${worst.toFixed(3)} d`);
   }
 
-  // ---- sender stalls ----
+  section("sender stalls");
   {
     await fake.resetDepth();
     const before = await fake.query();
@@ -206,7 +209,7 @@ try {
     assert(worst < 1.5, `poseAt through the underrun brake within ${worst.toFixed(3)} d`);
   }
 
-  // ---- exposure record from a request ----
+  section("exposure record from a request");
   {
     motion.setCalibration({ id: "cal-test" });
     await sleep(200);
@@ -251,7 +254,7 @@ try {
     }
   }
 
-  // ---- exposures from visits ----
+  section("exposures from visits");
   {
     const from = exposures.length;
     await motion.visits(
@@ -287,7 +290,7 @@ try {
     assert.equal(leftover.length, 0, `visit exposures after the tour ended: ${leftover.length}`);
   }
 
-  // ---- one-off exposures during a scan leave queued motion alone ----
+  section("one-off exposures during a scan leave queued motion alone");
   {
     await motion.scan("both", { shape: { kind: "ring", periodUs: 50_000, ampRad: 0.2 } });
     await sleep(600);
@@ -316,7 +319,7 @@ try {
     report.push(`exposures during a scan: ${ok.length} Ok, ${packets(scanning, exposing)} SEGMENTS packets in 500 ms (${packets(quiet, scanning)} without)`);
   }
 
-  // ---- a refused request leaves the previous motion running ----
+  section("a refused request leaves the previous motion running");
   {
     const from = faults.length;
     assert.throws(() => motion.follow("both", { volts: { x: 300, y: 0 } }), { code: "Range", lane: "L" });
@@ -331,7 +334,7 @@ try {
     assert(radius.every((r) => Math.abs(r - radius[0]) < 3 && r > 10), `ring goes on: ${radius}`);
   }
 
-  // ---- a planner fault holds the lane, is reported and retried ----
+  section("a planner fault holds the lane, is reported and retried");
   {
     const from = faults.length;
     motion.setCalibration({ id: "cal-test", limits: { accelDPerMs2: 1 } });
@@ -354,7 +357,7 @@ try {
     report.push(`planner fault: ${planFaults.length} reports, backoff ${gaps.map((g) => g.toFixed(0)).join("/")} ms`);
   }
 
-  // ---- poseAt follows the controller's brake after HALT ----
+  section("poseAt follows the controller's brake after HALT");
   {
     await sleep(300);
     const h0 = steadyNowNs();
@@ -382,7 +385,7 @@ try {
     report.push(`brake after HALT: poseAt worst ${worst.toFixed(3)} d`);
   }
 
-  // ---- a disarm stops streaming until enabled again ----
+  section("a disarm stops streaming until enabled again");
   {
     await motion.scan("both", { shape: { kind: "ring", periodUs: 50_000, ampRad: 0.2 } });
     await waitUntil(() => motion.probe().streaming, 1000, "streaming");
@@ -400,7 +403,7 @@ try {
     await sleep(100);
   }
 
-  // ---- close halts and stops streaming ----
+  section("close halts and stops streaming");
   {
     const before = await fake.query();
     motion.close();
@@ -416,7 +419,7 @@ try {
 } catch (error) {
   const withheld = host.worst(from);
   if (!withheld) throw error;
-  console.error(`The host withheld the processor for ${withheld.toFixed(0)} ms: ${error}`);
+  console.error(`${part}: the host withheld the processor for ${withheld.toFixed(0)} ms: ${error}`);
   process.exitCode = HOST_BUSY;
 } finally {
   await host.close();
