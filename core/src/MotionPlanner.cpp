@@ -194,6 +194,17 @@ bool Stream::Planner::drawsOn(int e, double n) const {
   return !resting(e) || (active(e) && !l.faulted);
 }
 
+bool Stream::Planner::aboutToStand(double n) const {
+  const auto stops = [&](int e) { return lanes[e].asked != Replan::None && !active(e); };
+  const auto ends = [&](int e) {
+    const LaneCtl &l = lanes[e];
+    const uint64_t end = l.queue.sentEndUs();
+    return !l.resync && (touring || l.asked != Replan::None) && !l.lane->tail().join.moving() &&
+           l.lane->tail().t_us == end && double(end) >= n && double(end) < n + spliceLeadUs;
+  };
+  return (ends(0) || ends(1)) && !stops(0) && !stops(1);
+}
+
 Target Stream::Planner::targetOf(const Aim &aim) const {
   if (aim.track) {
     const auto it = tracks.find(*aim.track);
@@ -399,6 +410,7 @@ void Stream::Planner::service() {
   if (haltInFlight || hostStale)
     return;
   const double n = now();
+  reportSilentStops(n);
   for (int e = 0; e < 2; e++) {
     LaneCtl &l = lanes[e];
     if (n > RETIRE_US)
@@ -410,18 +422,20 @@ void Stream::Planner::service() {
   triggers.reportSkips(n);
   retryFaulted(host);
   scheduleRepeats(n);
+  const bool ending = aboutToStand(n);
   const bool resyncing = (lanes[0].resync && active(0)) || (lanes[1].resync && active(1));
   if (resyncing)
     restart(host);
   // A replan starts on queues holding a stall's reserve, so one that
   // overruns its estimate keeps the previous plan flying.
   else if (asked() != Replan::None && (tight || !resting(0) || !resting(1)) && !(binds() && host < bindAtNs) &&
-           !anyInFlight() && !tourHeadQueued() &&
+           !anyInFlight() && !tourHeadQueued() && !ending &&
            !lanes[0].repair.lost() && !lanes[1].repair.lost() && (holding(reserveUs()) || !keepFed())) {
     triggers.sync();
     replan();
   }
-  else if (asked() <= Replan::Bind)
+  // An edit that waits leaves the lanes on their plans.
+  else if (asked() <= Replan::Bind || !tight || ending)
     topUp();
   triggers.pruneOffPath();
   flush();
@@ -430,6 +444,10 @@ void Stream::Planner::service() {
   foundShapes();
   triedVisits();
   sampleDepth(n);
+  for (int e = 0; e < 2; e++) {
+    LaneCtl &l = lanes[e];
+    l.live = active(e) && !l.resync && !l.faulted && (l.live || drawsOn(e, now()));
+  }
 }
 
 void Stream::Planner::hostGate(int64_t host) {

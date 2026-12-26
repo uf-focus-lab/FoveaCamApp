@@ -167,6 +167,8 @@ struct Stream::Planner : TriggerSchedule::Host {
       int64_t reportedNs;
     };
     std::optional<Brake> brake;
+    // Its program has drawn since the lane last started, stopped or faulted.
+    bool live = false;
     // Braked to rest on a planner fault until `retryAtNs`.
     bool faulted = false;
     int64_t retryAtNs = 0, retriedAtNs = 0, backoffNs = RETRY_FIRST_NS;
@@ -409,6 +411,10 @@ struct Stream::Planner : TriggerSchedule::Host {
   // where only a replan's splice may start it again, nor resting idle or
   // faulted.
   bool drawsOn(int e, double n) const;
+  // Whether a lane asked for a splice plays out what it was sent within the
+  // lead: too late to follow its last segment, too soon to start from where
+  // it stands. A Stop does not wait for that.
+  bool aboutToStand(double n) const;
   Target targetOf(const Aim &aim) const;
   uint64_t updateOf(const Aim &aim) const;
 
@@ -542,6 +548,10 @@ struct Stream::Planner : TriggerSchedule::Host {
   void onTriggers(uint32_t firstId, const std::vector<Trigger> &chunk, bool resent,
                   const Controller::Result<Packet::TriggersAck> &r, int64_t sent, int64_t received);
   void onFault(const Packet::Fault &f, int64_t received);
+  // A live lane has run dry when, by its plan, the mirror would have moved at
+  // least one DAC step since its queue's end. The controller stays silent
+  // where the end's motion rounds to none.
+  void reportSilentStops(double n);
 
   // ---- planning ----------------------------------------------------------
 

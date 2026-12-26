@@ -344,6 +344,14 @@ void Stream::Planner::onFault(const Packet::Fault &f, int64_t received) {
                   clampWorstD[rec.lane] / double(L::D_PER_VOLT));
     rec.detail = detail;
   }
+  // Of a stop the host has told of, the controller only corrects where it was.
+  const bool told = K(f.kind) == K::Underrun && rec.lane >= 0 && lanes[rec.lane].resync &&
+                    lanes[rec.lane].resyncWhy == "underrun";
+  if (told) {
+    if (auto &brake = lanes[rec.lane].brake)
+      brake->t0 = f.at;
+    return;
+  }
   publish(rec);
   switch (K(f.kind)) {
   case K::Underrun:
@@ -371,6 +379,27 @@ void Stream::Planner::onFault(const Packet::Fault &f, int64_t received) {
     break;
   default:
     break;
+  }
+}
+
+void Stream::Planner::reportSilentStops(double n) {
+  for (int e = 0; e < 2; e++) {
+    LaneCtl &l = lanes[e];
+    const Tail tail = l.lane->tail();
+    if (!l.live || l.resync || l.faulted || l.queue.inFlight() || tail.join.moving() ||
+        double(tail.t_us) >= n)
+      continue;
+    const Vec2 missed = l.lane->at(n) - l.lane->at(double(tail.t_us));
+    if (std::max(std::fabs(missed.x), std::fabs(missed.y)) < 1)
+      continue;
+    Packet::Fault f{};
+    f.kind = uint8_t(Packet::FaultKind::Underrun);
+    f.lane = uint8_t(e);
+    f.count = 1;
+    f.at = tail.t_us;
+    f.seq = l.queue.tail() - 1;
+    // As if told when it stopped: a STATE asked for since gives its rest.
+    onFault(f, s.clock_.toHost(double(tail.t_us)));
   }
 }
 

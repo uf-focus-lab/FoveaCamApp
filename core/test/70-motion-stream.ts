@@ -28,11 +28,12 @@ if (process.platform === "win32") {
 }
 
 const LATE = 6;
+const D_PER_VOLT = 65535 / 400;
 /** A replacement goes out 3 ms ahead: a host 2 ms late already changes what the fake sees. */
 const host = watchHost(2);
-let part = "", from = 0;
+let part = "", from = 0, excused = 0;
 /** Only what the host withheld within the failing section excuses it. */
-const section = (name: string) => { part = name; from = host.nowMs(); };
+const section = (name: string, excusedMs = 0) => { part = name; from = host.nowMs(); excused = excusedMs; };
 const fake = await MotionController.start();
 const device = new Device(fake.path);
 await device.verifyVersion();
@@ -150,6 +151,43 @@ try {
     report.push(`poseAt worst ${worst.toFixed(3)} d`);
   }
 
+  /** The pauses of `lane` since `us`, one that lasts still with them, ms. */
+  const dryMs = async (lane: number, us: number) => {
+    const played = await fake.played(lane, us), { nowUs } = await fake.query();
+    return played.flatMap((x, i) => {
+      const ms = ((played[i + 1]?.start ?? Math.max(nowUs, x.start + x.dur)) - x.start - x.dur) / 1e3;
+      return ms > 0.01 ? [Math.round(ms)] : [];
+    });
+  };
+  // Nothing here turns on a few milliseconds: only a longer delay of the host excuses it.
+  const COUNTED_MS = 20;
+  const withheld = () => report.push(`${part}: host withheld ${host.worst(from).toFixed(0)} ms`);
+
+  section("a standing mirror that runs dry is no stop", COUNTED_MS);
+  {
+    // The scan is filled past the standing mirror, and no stall before this one has deepened either.
+    const PERIOD_US = 200_000;
+    await motion.scan("L", { shape: { kind: "ring", periodUs: PERIOD_US, ampRad: 0.2 } });
+    motion.follow("R", { volts: { x: 10, y: -5 } });
+    await sleep(1000);
+    const before = await fake.query(), told = faults.length, { underruns, restarts } = motion.probe();
+    motion.__stall(130);
+    await sleep(600);
+    const after = motion.probe();
+    const dry = await Promise.all([0, 1].map((lane) => dryMs(lane, before.nowUs)));
+    assert(dry[1].length > 0, "the standing mirror ran dry");
+    assert.deepEqual(dry[0], [], "the scan never paused");
+    assert.deepEqual(faults.slice(told).filter((f) => f.kind === "underrun"), [], "nothing to report");
+    assert.deepEqual([after.underruns, after.restarts], [underruns, restarts], "nothing restarted");
+    for (let us = 0; us < 500_000; us += 10_000) {
+      const [now, lap] = await fake.eval(0, [before.nowUs + us, before.nowUs + us - PERIOD_US]);
+      assert(Math.hypot(now.x - lap.x, now.y - lap.y) < 3, `the scan keeps its path ${us / 1e3} ms on: ${JSON.stringify([now, lap])}`);
+    }
+  }
+  withheld();
+  motion.follow("both", { track: 1 });
+  await sleep(300);
+
   section("sender stalls");
   {
     await fake.resetDepth();
@@ -218,6 +256,68 @@ try {
     }
     assert(worst < 1.5, `poseAt through the underrun brake within ${worst.toFixed(3)} d`);
   }
+
+  section("a stop the controller does not report", COUNTED_MS);
+  // The mirror should have moved by a DAC step, 6.1 mV, since its queue ended. 1e-3 V/s takes 6 s for that.
+  for (const { speed, late = false } of [{ speed: 20 }, { speed: 1 }, { speed: 1, late: true }, { speed: 0.001 }]) {
+    const at = `${speed} V/s${late ? ", told late by the controller too" : ""}`;
+    motion.setTrack(1, { direction: { x: 0, y: 0 }, velocity: { x: speed, y: -speed / 2 }, atNs: steadyNowNs(), maxAgeUs: 60e6 });
+    await sleep(500);
+    const before = await fake.query();
+    const faultsBefore = faults.length;
+    const { restarts, underruns } = motion.probe();
+    if (late) await fake.lateUnderruns();
+    motion.__stall(400);
+    await sleep(1050);
+    const after = await fake.query();
+    const reported = faults.slice(faultsBefore).filter((f) => f.kind === "underrun");
+    const dry = await Promise.all([0, 1].map((lane) => dryMs(lane, before.nowUs)));
+    assert(dry.every((ms) => ms.length > 0), `both ran dry at ${at}`);
+    const crept = speed * (Math.max(...dry.flat()) / 1e3) * D_PER_VOLT;
+    const lanes = crept < 1 ? [] : ["L", "R"];
+    if (speed < 0.01) assert(crept < 1, `it creeps less than a step: ${crept.toFixed(2)} d`);
+    report.push(`${at}: ${crept.toFixed(2)} d missed`);
+    assert.deepEqual(reported.map((f) => f.lane).sort(), lanes, `underruns at ${at}: dry for ${JSON.stringify(dry)} ms`);
+    const now = motion.probe();
+    assert.equal(now.underruns - underruns, lanes.length, `counted once per lane at ${at}`);
+    if (lanes.length) assert(now.restarts > restarts, `restarted at ${at}`);
+    else assert.equal(now.restarts, restarts, `no restart at ${at}`);
+    if (late) {
+      assert.equal(now.restarts - restarts, 2, "restarted once per lane");
+      const sent = after.log.faults.slice(before.log.faults.length).filter((f) => f.kind === 1);
+      assert.deepEqual(sent.map((f) => f.lane).sort(), [0, 1], "the controller told of each as well");
+    }
+    for (const f of reported) {
+      const lane = f.lane === "L" ? 0 : 1, pose = motion.poseAt(f.atNs + 5_000_000n)!;
+      const [truth] = await fake.eval(lane, [pose.controllerUs]);
+      const { d } = lane ? pose.right! : pose.left!;
+      assert(Math.hypot(d.x - truth.x, d.y - truth.y) < 1.5, `poseAt through the stop at ${at}: ${JSON.stringify([d, truth])}`);
+    }
+  }
+  withheld();
+
+  section("an edit that waits for the clock leaves both mirrors fed", COUNTED_MS);
+  {
+    motion.follow("both", { volts: { x: 10, y: -5 } });
+    await sleep(300);
+    // Half of a reply this slow is more than a splice's lead; the clock's quicker replies age out.
+    await fake.set({ ackDelayUs: 12_000 });
+    await sleep(8000);
+    const before = await fake.query(), told = faults.length;
+    motion.follow("both", { volts: { x: 9, y: -5 } });
+    await sleep(400);
+    const waited = await fake.query();
+    const dry = await Promise.all([0, 1].map((lane) => dryMs(lane, before.nowUs)));
+    assert.equal(waited.lanes[0].hold.x, before.lanes[0].hold.x, "the edit waits");
+    assert.deepEqual(dry, [[], []], "neither mirror's queue ran dry");
+    assert.deepEqual(faults.slice(told).filter((f) => f.kind === "underrun"), []);
+    await fake.set({ ackDelayUs: 0 });
+    await waitUntil(() => Math.abs((motion.poseAt(steadyNowNs())?.left?.volts.x ?? 0) - 9) < 0.02, 2000, "the edit lands");
+  }
+  withheld();
+  motion.follow("both", { track: 1 });
+  update = motion.setTrack(1, { direction: { x: 0, y: 0 }, velocity: { x: 80, y: -40 }, atNs: steadyNowNs(), maxAgeUs: 60e6 });
+  await sleep(300);
 
   section("exposure record from a request");
   {
@@ -424,11 +524,12 @@ try {
     assert.equal(later.log.segments.length, closed.log.segments.length, "nothing streamed after close");
     for (const lane of later.lanes) assert(lane.queued === 0 && !lane.braking, "lanes at rest");
   }
-  const counted = faults.filter((f) => f.source === "planner" && f.kind !== "plan" && f.kind !== "disarm");
+  // The 400 ms stalls silence the planner on purpose.
+  const counted = faults.filter((f) => f.source === "planner" && !["plan", "disarm", "plannerSilent"].includes(f.kind));
   assert.equal(counted.length, 0, `planner faults: ${JSON.stringify(counted, (_, v) => (typeof v === "bigint" ? Number(v) : v))}`);
 } catch (error) {
   const withheld = host.worst(from);
-  if (!withheld) throw error;
+  if (withheld <= excused) throw error;
   console.error(`${part}: the host withheld the processor for ${withheld.toFixed(0)} ms: ${error}`);
   process.exitCode = HOST_BUSY;
 } finally {

@@ -341,8 +341,21 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   whose first plan was never drawn) replans from that rest: nothing planned
   after it is kept, so it takes any program it can draw from rest anywhere
   in the range.
-- Known limit: a queue that ends on a segment whose end tangent rounds to zero, a short remainder or
-  slow motion, stops unreported while the stream is live, and its triggers are not suspended.
+- **A live lane has run dry when, by its plan, the mirror should have moved at least one DAC step on
+  either axis since its queue's end**, seen when the host wakes: the host reports the underrun itself. The
+  controller stays silent where the end's motion rounds to none, a short last segment or a slow target. It
+  is the same fault, told once, with the same restart and withdrawal of the lane's visits. The controller
+  suspends no trigger: one due before the host wakes still fires, on the held pose.
+- A mirror that should not have moved holds its place, whether it stands or creeps, such as a target that
+  drifts a step in seconds: nothing is reported, it goes on from there, and the other eye plays on. A scan
+  whose queue ends at a reversal is reported once its plan is a step past it.
+- A splice asked for while such a queue plays out within the lead (3 ms, up to 50 ms after late refusals)
+  waits for its end, both eyes topped up: the controller refuses one that neither continues the queue nor
+  starts from rest. So a live edit may wait that long. A Stop of one eye never waits.
+- Known limits: a replan reads the clock again after that check, so a queue may still end within its lead;
+  the controller refuses the splice (`Gap`) and the lane restarts.
+- Known limits: a restart after a real stop replans without waiting for the clock pair to tighten.
+- An edit that waits for the clock pair to tighten leaves the lanes on their plans, topped up.
 
 ### Scan timing {#motion-scan-timing}
 
