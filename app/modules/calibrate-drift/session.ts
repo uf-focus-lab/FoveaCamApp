@@ -329,7 +329,7 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
       // live pose with every newly bound controller and after a halt.
       session = useMotionLease(scope, {
         owner: "calibrate-drift", triple: t, aim: startDriftServo, adjust: rawSteering,
-        halted: motionStatus.halted,
+        outputOff: motionStatus.halted,
       });
       motion = session.lease;
       scope.defer(() => {

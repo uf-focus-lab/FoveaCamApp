@@ -223,12 +223,12 @@ describe("manual-control actuation", () => {
     expect(telemetry.motion_status).toMatchObject({ kind: "halted", state: "fault", text: "halted" });
     expect(h.poseReady!()).toBe(false);
     await node.operator(true);
-    await flush();
+    await vi.waitFor(() => expect(telemetry.motion_status).toBeNull());
     expect(motion().follow).not.toHaveBeenCalled();
+    expect(h.poseReady!()).toBe(false);
     await call("steer", { mode: "angle", value: { x: 0.2, y: 0 } });
     await flush();
     expect(motion().follow).toHaveBeenLastCalledWith("both", { angles: [{ x: 0.2, y: 0 }, { x: -0.2, y: 0 }] });
-    expect(telemetry.motion_status).toBeNull();
   });
 
   it("exposes trigger-sync pairs as one native repeating request", async () => {

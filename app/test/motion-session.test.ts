@@ -158,7 +158,7 @@ describe("openMotionLease with the output off", () => {
     };
     h.lease = lease;
     const aim = vi.fn();
-    const session = openMotionLease({ owner: "test", triple: {} as never, aim, halted: status.halted });
+    const session = openMotionLease({ owner: "test", triple: {} as never, aim, outputOff: status.halted });
     await settle();
     return { lease, aim, session, status, halt: () => { h.permitted = false; fault({ source: "actuation", kind: "halted", detail: "off" }); } };
   }
@@ -174,11 +174,12 @@ describe("openMotionLease with the output off", () => {
     expect(session.halted).toBe(true);
     expect(status.current()).toMatchObject({ kind: "halted", state: "fault" });
     h.permitted = true;
+    await vi.waitFor(() => expect(status.current()).toBeNull());
+    expect(session.halted).toBe(true);
     expect(aim).not.toHaveBeenCalled();
     expect(session.follow("L", target)).toBe(true);
     expect(aim).toHaveBeenCalledOnce();
     expect(lease.follow).toHaveBeenCalledOnce();
-    expect(status.current()).toBeNull();
     await session.release();
   });
 

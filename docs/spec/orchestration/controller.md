@@ -776,10 +776,11 @@ unavailable"; `release()` stops the watch, unlinks the poses and releases the
 lease. `useMotionLease(scope, …)` registers that release on an activation
 scope. Every triple-steering app uses it.
 
-While the mirror output is off a session sends no target and shows `halted`; the
-first steering step after the output returns sends every target again. `follow`
+While the mirror output is off a session sends no target and shows `halted`. **What it shows
+follows the output; the mirrors wait for a command**: `halted` goes when the output is on again
+(`outputOff`), and the first steering step after that sends every target again. `follow`
 and `steerable()` apply the rule, `halted(on)` reports it, and a session's
-`LeaseStatus` keeps `halted` over every other status until the halt ends. Trigger
+`LeaseStatus` keeps `halted` over every other status until the output is on. Trigger
 sync stays in free-run until then, so the fovea views keep streaming. The
 marker servos of Drift and Extrinsic go on from the live pose.
 

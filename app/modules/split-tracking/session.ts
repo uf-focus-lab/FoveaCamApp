@@ -300,8 +300,8 @@ export default function splitTrackingSession(): ServerSession<typeof splitTracki
         refused: (refused) => s.telemetry({ refused }),
         halted: (on) => {
           if (on) for (const eye of EYES) release(eye);
-          motionStatus.halted(on);
         },
+        outputOff: motionStatus.halted,
       });
       linkPoses();
       scope.defer(() => {

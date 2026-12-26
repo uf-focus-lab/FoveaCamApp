@@ -571,10 +571,13 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
         aim,
         adjust: (c) => ({ ...c, geometry: { ...c.geometry, baselineMm: s.state.baseline } }),
         halted: (on) => {
-          if (on) following = false;
+          if (on) {
+            following = false;
+            status = "held";
+          }
           syncVergence();
-          motionStatus.halted(on);
         },
+        outputOff: motionStatus.halted,
       });
       scope.defer(() => {
         motion = null;

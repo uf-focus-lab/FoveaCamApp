@@ -262,8 +262,8 @@ values.
 
 ## Actuation {#actuation}
 
-While the mirror output is off the status reads `halted` and the vergence loop does not step; the
-next drag, slider write, resume or tracker enable follows the tracks again
+While the mirror output is off the status reads `halted` and the vergence loop does not step. Once
+it is on the status reads `held`, and the next drag, slider write, resume or tracker enable follows the tracks again
 ([motion session](../orchestration/controller.md#motion-session)).
 
 The session holds a motion lease on both eyes from activation to idle. Each lane follows

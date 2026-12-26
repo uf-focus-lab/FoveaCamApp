@@ -2661,8 +2661,10 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         halted: (on) => {
           if (on) tracked = false;
           syncVergence();
-          if (on && !scanActive) publishScanBlocked({ kind: "halted" });
-          else if (!on && scanBlocked?.kind === "halted") publishScanBlocked(null);
+        },
+        outputOff: (off) => {
+          if (off && !scanActive) publishScanBlocked({ kind: "halted" });
+          else if (!off && scanBlocked?.kind === "halted") publishScanBlocked(null);
         },
       });
       scope.defer(() => {

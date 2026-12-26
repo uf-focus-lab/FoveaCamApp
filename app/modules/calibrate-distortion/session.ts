@@ -176,7 +176,7 @@ export default function calibrateDistortionSession(): ServerSession<typeof calib
 
       motion = useMotionLease(scope, {
         owner: "calibrate-distortion", triple: t, aim: () => {},
-        refused: (refused) => s.telemetry({ refused }), halted: motionStatus.halted,
+        refused: (refused) => s.telemetry({ refused }), outputOff: motionStatus.halted,
       });
       const held = motion;
       scope.defer(() => {

@@ -135,6 +135,9 @@ export interface MotionSessionOptions extends Omit<LeaseCalibrationOptions, "lea
   refused?: (refused: EyeRefusals) => void;
   /** True when the output is off, false once a steering step restarts motion. */
   halted?: (on: boolean) => void;
+  /** Whether the output is off, for what the app shows: it ends when the output comes on again,
+   *  while the mirrors still stand until the next steering step. */
+  outputOff?: (off: boolean) => void;
 }
 
 export interface MotionSession {
@@ -171,6 +174,7 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
   const timer = setInterval(() => {
     calibration.refresh();
     grant();
+    showOutput();
   }, REFRESH_MS);
   calibration.refresh();
   const follower = followWithRefusals(opts.owner, opts.refused);
@@ -186,10 +190,18 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
         it.end = null;
       } else it.end ??= lease.drive(eye, it.source);
   };
+  let off = false;
+  const showOutput = () => {
+    const node = motionNode(), next = !node.actuationPermitted || off && node.enabling;
+    if (next === off) return;
+    off = next;
+    opts.outputOff?.(off);
+  };
   const setHalted = (on: boolean) => {
     if (on === halted) return;
     halted = on;
     grant();
+    showOutput();
     opts.halted?.(on);
   };
   const unsubscribeHalt = lease.onFault(f => {
@@ -265,7 +277,7 @@ const STATUS_HOLD_MS = 2000;
 export interface LeaseStatus {
   /** Runs a lease call: a throw becomes the status (reported once per label
    *  until it is accepted again) and false; an accepted call clears a status
-   *  older than the hold. `halted` stands until the halt ends. */
+   *  older than the hold. `halted` stands until the output is on. */
   run(label: string, fn: () => void): boolean;
   fault(f: LeaseFault): void;
   halted(on: boolean): void;

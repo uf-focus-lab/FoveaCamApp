@@ -310,7 +310,7 @@ export default function manualControlSession(): ServerSession<typeof manualContr
         owner: "manual-control",
         triple: t, aim, refused: (refused) => s.telemetry({ refused }),
         poseLinks: { L: nodeId.undistort(t.leases.L.camera.serial), R: nodeId.undistort(t.leases.R.camera.serial) },
-        halted: motionStatus.halted,
+        outputOff: motionStatus.halted,
       });
       scope.defer(() => {
         motion = null;

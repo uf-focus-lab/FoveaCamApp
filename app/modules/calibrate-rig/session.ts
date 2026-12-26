@@ -238,7 +238,7 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
       graph.apply(rigGraph(t, null));
       scope.defer(() => { graph = null; });
       session = useMotionLease(scope, {
-        owner: "calibrate-rig", triple: t, halted: motionStatus.halted,
+        owner: "calibrate-rig", triple: t, outputOff: motionStatus.halted,
         aim() { if (aimed) session?.follow("both", { volts: [aimed.L, aimed.R] }); },
       });
       scope.defer(() => { session = null; aimed = null; });
