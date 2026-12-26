@@ -38,12 +38,16 @@ One `needle` picture found in one `haystack` picture, on the node's own thread.
 - The pictures are compared by their upright edges: grey, a 3 px Gaussian (sigma 0.8), then the
   derivative along the rows. Brightness that both have, such as an overexposed bar or a glare,
   correlates at 0.9 anywhere along itself and tells nothing of left and right.
+- **Each edge counts against the edges around it**: it is divided by √(1 + e / 16²), with `e` the mean
+  squared slope (8 per grey level and px) under a Gaussian of sigma 3 px. Otherwise the edges of a lamp
+  outweigh all else in view, and what stands around it, which tells where along it the eyes are,
+  counts for nothing. A slope well below 16, such as noise, stays as small as it is.
 - The match is the peak of the normalized correlation after a 3 px Gaussian (sigma 1), refined
   below a pixel by the parabola through its neighbours. The haystack's outermost places are never a
   peak: nobody can tell whether the scores go on rising there. The rig's needle, 162 by 121 px, scores
-  about 0.05 in noise, 0.25 to 0.4 on the middle of the overexposed strip and 0.5 on its end.
+  about 0.05 in noise and 0.3 to 0.6 on the overexposed strip, its middle and its end.
 - **A score counts from 21 / √(needle area in px) on**: 0.15 for the rig's needle, 0.30 for 80 by 60 px.
-  White noise peaks at 7 / √area, noise smoothed over 1.5 px at 17 / √area.
+  Noise peaks at up to 12 / √area.
 - **`sharp`**: the score counts, and the scores fall below 85 % of the peak within a quarter of the
   needle to the left and right.
 - **`tall`**: they do not fall off above and below, or come up again there: a pole, a door frame, an
@@ -58,7 +62,7 @@ One `needle` picture found in one `haystack` picture, on the node's own thread.
 
 **`rivals`** are the other places that score at least 92 % of the best, and count, each on
 a lobe of its own: the scores fall below 85 % of the best all around it. Below that a second peak is
-as likely noise, and a vergence loop on a target that repeats holds.
+as likely noise.
 
 ## IMM motion predictor {#imm-predictor}
 

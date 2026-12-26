@@ -297,21 +297,20 @@ it("a drag puts both eyes on the raw cursor ray, parallel, and later moves keep 
   expect(params().set).toEqual({ n: n + 2, point: { x: 1110, y: 600 }, dof: undefined });
 });
 
-it("a drag released on a target that repeats takes up the operator's last Verge", async () => {
+it("a released drag takes up the operator's last Verge", async () => {
   const { call } = await setup();
-  const drag = async (repeating: boolean) => {
+  const drag = async () => {
     for (const phase of ["down", "move"] as const) await call("pointer", { p: { x: 1100, y: 600 }, buttons: 1, phase });
-    show({ repeating });
     const { n } = params().set!;
     await call("pointer", { p: { x: 1100, y: 600 }, buttons: 0, phase: "up" });
     return params().set!.n === n ? "as dragged" : params().set!.dof;
   };
-  expect(await drag(true)).toBe("as dragged");
+  expect(await drag()).toBe("as dragged");
   await call("setPid", { dof: "verge", value: 0.3 });
-  expect(await drag(true)).toEqual({ verge: 0.3 });
-  expect(await drag(false)).toBe("as dragged");
+  expect(await drag()).toEqual({ verge: 0.3 });
+  expect(await drag()).toEqual({ verge: 0.3 });
   await call("reset_vergence", undefined);
-  expect(await drag(true)).toBe("as dragged");
+  expect(await drag()).toBe("as dragged");
 });
 
 it("a pinned override writes its quantities and holds the law until released", async () => {

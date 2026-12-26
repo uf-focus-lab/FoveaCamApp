@@ -68,6 +68,10 @@ public:
   static constexpr double LOCK_SPREAD = 0.05 * M_PI / 180, LOCK_ERROR = 0.1 * M_PI / 180;
   /** Matches without a rival before the target counts as one that does not repeat. */
   static constexpr int CLEAR_AFTER = 5;
+  /** Matches in a row that name another place the nearest before an eye changes to it. */
+  static constexpr int TAKE_AFTER = 10;
+  /** Two places are about as near when their distances are within this ratio. */
+  static constexpr double TIE = 0.75;
   /** Pairs that the mean error at parallel runs over. */
   static constexpr double INWARD_OVER = 10;
 
@@ -93,9 +97,7 @@ public:
 
   /** Takes one eye's match, 0 = left. The match that completes a pair decides it, once
    *  per pair; nothing while the other eye's is still to come. The law steps only while
-   *  the mirrors `follow`. On a target that repeats it goes by the place nearest to the
-   *  last one. It holds when another is less than twice as far, when the nearest is more
-   *  than half a repeat away, and when a match is too faint to name the others. */
+   *  the mirrors `follow`, and holds while an eye does not know which place it goes by. */
   std::optional<Verdict> match(int eye, const Match &m, int64_t now, bool follow = true) {
     // A producer that was replaced counts from the start again.
     if (latest_[eye] && m.seq < latest_[eye]->seq)
@@ -117,7 +119,8 @@ public:
     stepped_ = other->seq;
     ++pairs_;
     const auto verdict = step(now, m.stampNs, follow);
-    if (verdict != Verdict::Stepped)
+    held_ = verdict == Verdict::Ambiguous ? held_ + 1 : 0;
+    if (verdict != Verdict::Stepped && (!held_ || held_ > CLEAR_AFTER)) // a lone hold moves nothing
       unsettle();
     return verdict;
   }
@@ -154,32 +157,39 @@ private:
     std::array<double, 4> angles, error;
   };
 
-  /** Which of the places that fit an eye goes by. */
+  /** Which of the places that fit an eye goes by; places are seen from the target. It is the
+   *  nearest to the last one, unless two are about as near; one further than half their spacing
+   *  has to stay the nearest for TAKE_AFTER matches. */
   struct Seen {
-    Vec2 last; // the last one, from the target
+    Vec2 last, next; // the one it went by, and the one it may change to
+    int times = 0;   // matches in a row that `next` was the nearest
     int repeating = 0;
-    double spacing = std::numeric_limits<double>::infinity(); // the least between two places so far
-    bool between = false; // it may be another repeat
+    double spacing = std::numeric_limits<double>::infinity(); // the least between two places
+    bool between = false; // none of them counts
 
     Vec2 choose(const Match &m, Vec2 target, bool trusted) {
-      const auto away = [&](Vec2 p) { return std::hypot(p.x - target.x - last.x, p.y - target.y - last.y); };
+      const auto apart = [](Vec2 a, Vec2 b) { return std::hypot(a.x - b.x, a.y - b.y); };
       std::vector<Vec2> places = m.rivals;
       places.push_back(m.center);
-      std::ranges::sort(places, {}, away);
+      for (auto &p : places)
+        p = {p.x - target.x, p.y - target.y};
+      std::ranges::sort(places, {}, [&](Vec2 p) { return apart(p, last); });
       const Vec2 nearest = places[0];
-      between = 2 * away(nearest) > spacing;
       if (places.size() > 1) {
         repeating = CLEAR_AFTER;
-        between |= 2 * away(nearest) > away(places[1]);
         for (size_t i = 1; i < places.size(); ++i)
-          spacing = std::min(spacing, std::hypot(places[i].x - nearest.x, places[i].y - nearest.y));
-      } else if (repeating) {
-        between |= m.faint;
-        repeating -= !between;
-      }
+          spacing = std::min(spacing, apart(places[i], nearest));
+      } else if (repeating && !m.faint && !--repeating) // a faint match cannot name others
+        spacing = std::numeric_limits<double>::infinity();
+      if (2 * apart(nearest, last) <= spacing)
+        times = TAKE_AFTER;
+      else
+        times = times && 2 * apart(nearest, next) <= spacing ? times + 1 : 1;
+      next = nearest;
+      between = times < TAKE_AFTER || (places.size() > 1 && apart(nearest, last) > TIE * apart(places[1], last));
       if (!between && trusted)
-        last = {nearest.x - target.x, nearest.y - target.y};
-      return nearest;
+        last = nearest;
+      return {nearest.x + target.x, nearest.y + target.y};
     }
   };
 
@@ -273,6 +283,7 @@ private:
   std::array<Seen, 2> seen_;
   std::deque<Step> steps_;
   bool settled_ = false;
+  int held_ = 0; // pairs in a row that were ambiguous
   double inward_ = 0; // at parallel: the running mean of the vergence error
 };
 

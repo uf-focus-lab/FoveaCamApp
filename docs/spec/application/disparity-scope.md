@@ -81,14 +81,14 @@ Pointer drag → the TRACKER's override (see [Chained tracker](#tracker)). Down/
   follow a drag onto unmatched content: the strip recenters on the dragged target, the
   foveas' actual gaze leaves the strip, both scores drop below `minScore`, control
   holds, the foveas never move).
-- **On a target that repeats, the release puts Verge back to the operator's last**, if there is one
-  since a reset, so the loop starts at the depth meant and not at the repeat nearest to infinity.
+- **The release puts Verge back to the operator's last**, if there is one since a reset, so the loop
+  starts at the depth meant and not at the place nearest to infinity.
 - The pointer handler writes the cursor point to the `vergence` node, which sends both eyes
   there at once, so the drag doesn't lag a match tick, and
   refreshes the freeze window NOW (`dragging` reaches the join one
   match tick late — a drag started while frozen must servo immediately).
 - The all-zero controller state equals the follow command, so on release the tracker
-  RE-ARMS at the drag end and the law goes on from the parallel pose, then re-converges
+  RE-ARMS at the drag end and the law goes on from that pose, then re-converges
   every DOF from scratch.
 - A drag is `hold` and `follow: 0` on the node. So is the generic `pidOverride` command,
   except that a tracked object is still followed.
@@ -199,20 +199,19 @@ about the ray to the target, rather than steering four angles that noise lets dr
   the vertical pan and shift stay.
 - **At parallel** verge cannot go back, so scatter would only turn the eyes in: they leave it once the
   running mean of the vergence error over 10 pairs exceeds 0.1°.
-- **A target that repeats** fits in more than one place, and a match names
-  [its rivals](../orchestration/vision.md#template-match). Each eye goes by the place nearest to its
-  last one, seen from the target; after a drag, any other write or a new tracker run, nearest to
-  the target itself. So the loop follows a changing depth and locks. The result says `repeating`
-  (`vergence_repeating`) until 5 matches in a row name no rival. The least spacing seen is remembered
-  until the next new start.
+- **Which place an eye goes by**, where its view fits in several and the match names
+  [the others](../orchestration/vision.md#template-match). Places are seen from the target.
+  1. An eye goes by the place nearest to its last one; after a drag, any other write or a new tracker
+     run, nearest to the target itself.
+  2. A place further than half their spacing from the last one has to stay the nearest for 10 matches.
+  3. Two places about as near, within 0.75 of each other's distance, are none.
+  4. The places and their spacing, the least seen, count until 5 matches in a row name no other.
+
+  An eye without a place holds both: `ambiguous`. How well the others score decides nothing. The result
+  says `repeating` (`vergence_repeating`) by rule 4. An eye that starts more than half a period off
+  settles on the wrong repeat if nothing else in view tells them apart; the operator's Verge is for that.
 - The telemetry `match_left` and `match_right` carry `sharp` and the `rivals`: how far each other
   place is from the match (wide px) and its score, to judge the thresholds on the rig.
-- **Ambiguous**: another place is less than twice as far as the nearest, or the nearest is more than
-  half the remembered spacing away (the place it followed faded), or a target that repeats matches
-  [too faintly](../orchestration/vision.md#template-match) to name the others. The loop steps nothing.
-  A new start or a target that comes back ends it. An eye that starts more than half a period off
-  settles on the wrong repeat: nothing in the picture tells them apart. A target that never scores
-  enough to name a rival is not seen to repeat.
 - **The pose is the integral.** Each quantity moves by `gain × error × dt`, with `dt` the time
   since the last step in ms × `sensitivity`, at most 10, and stays within its limits.
 
@@ -220,7 +219,7 @@ about the ray to the target, rather than steering four angles that noise lets dr
 
 **Settled means: for a second of steps no angle moved by more than 0.05°, and the mean error is
 below 0.1°.** The angles are pan, the vergence angle `verge²` and the vertical shift. Anything but
-a step starts the second again. A loop that hunts, or stands against a limit short of the target,
+a step starts the second again, except `ambiguous` for up to 5 pairs in a row. A loop that hunts, or stands against a limit short of the target,
 is not settled.
 
 `vergence_lock` (`app/lib/vergence/lock.ts`) says it to the view: `locked`, `hunting` (it steps and

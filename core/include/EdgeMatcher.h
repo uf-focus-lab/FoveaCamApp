@@ -28,7 +28,7 @@ public:
 
   void needle(cv::InputArray in) { edges(in, needle_); }
   cv::Size size() const { return needle_.size(); }
-  /** Noise peaks at 7/sqrt(area) of the needle, smooth noise at 17. */
+  /** Noise peaks at up to 12/sqrt(area) of the needle. */
   double floor() const { return FLOOR / std::sqrt(double(std::max(1, size().area()))); }
   /** Of the last find: the score of every corner. */
   const cv::Mat &scores() const { return scores_; }
@@ -61,9 +61,13 @@ private:
   static constexpr double FLOOR = 21, RIVAL = 0.92, VALLEY = 0.85;
   /** A sharp peak ends within this share of the needle. */
   static constexpr int SHARP = 4;
+  /** Around an edge, the px that say how strong edges are there; and the slope, 8 per grey level and
+   *  px, below which a picture is noise. */
+  static constexpr double AROUND = 3, NOISE = 16;
 
   /** What changes along the rows: a lit bar, a glare or a shade that both pictures have says
-   *  nothing about left and right. */
+   *  nothing about left and right. Each edge counts against those around it, so that a lamp
+   *  does not outweigh all else in view. */
   void edges(cv::InputArray in, cv::Mat &out) {
     if (in.channels() == 1)
       in.copyTo(gray_);
@@ -71,6 +75,13 @@ private:
       cv::cvtColor(in, gray_, in.channels() == 4 ? cv::COLOR_RGBA2GRAY : cv::COLOR_RGB2GRAY);
     cv::GaussianBlur(gray_, calm_, {3, 3}, 0.8);
     cv::Sobel(calm_, out, CV_32F, 1, 0);
+    cv::Sobel(calm_, down_, CV_32F, 0, 1);
+    cv::magnitude(out, down_, strength_);
+    cv::multiply(strength_, strength_, strength_, 1 / (NOISE * NOISE));
+    cv::GaussianBlur(strength_, strength_, {}, AROUND);
+    cv::add(strength_, 1, strength_);
+    cv::sqrt(strength_, strength_);
+    cv::divide(out, strength_, out);
   }
 
   /** Where the scores stand above VALLEY of the peak are lobes. The peak is sharp when it is the top
@@ -149,5 +160,5 @@ private:
     double score = 0;
   };
   std::vector<Top> tops_;
-  cv::Mat needle_, haystack_, gray_, calm_, raw_, scores_, high_, lobes_, boxes_, centers_;
+  cv::Mat needle_, haystack_, gray_, calm_, down_, strength_, raw_, scores_, high_, lobes_, boxes_, centers_;
 };

@@ -917,8 +917,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
           } else {
             dragging = false;
             windowStart = now(); // drag end restarts the convergence window
-            // From parallel, a target that repeats would lock on the repeat nearest to infinity.
-            if (repeating && operatorVerge !== null && !override.engaged) command({ dof: { verge: operatorVerge } });
+            if (operatorVerge !== null && !override.engaged) command({ dof: { verge: operatorVerge } });
             publishOverridden(false);
             if (tk) {
               // releaseOverride RE-ARMS the tracker at the drag end; the law goes

@@ -14,9 +14,10 @@ const picture = (width: number, height: number, at: (x: number, y: number) => nu
     const p = i >> 2;
     return i % 4 === 3 ? 255 : at(p % width, Math.floor(p / width)) + (i % 4) * 9;
   }), { shape: [height, width], channels: 4 });
-const texture = (x: number, y: number) => ((x * 73 + y * 151 + ((x * y) % 97) * 31) >> 2) % 200;
-const view = (dx: number) => picture(120, 80, (x, y) => texture(x + dx, y));
-const AT = { x: 41, y: 23 }, SIZE = { width: 30, height: 20 };
+const grain = (x: number, y: number) => ((x * 73 + y * 151 + ((x * y) % 97) * 31) >> 2) % 200;
+const texture = (x: number, y: number) => grain(x >> 1, y >> 1);
+const view = (dx: number) => picture(240, 160, (x, y) => texture(x + dx, y));
+const AT = { x: 81, y: 47 }, SIZE = { width: 60, height: 40 };
 const needle = picture(SIZE.width, SIZE.height, (x, y) => texture(x + AT.x, y + AT.y));
 
 const source = (image: Mat) => ({ kind: "test-source", inputs: [], params: { image, fps: 60, hostClock: true } });
@@ -42,7 +43,7 @@ try {
   assert.deepEqual([found.rect.width, found.rect.height], [SIZE.width, SIZE.height]);
   assert.deepEqual(found.origin, { x: 0, y: 0 });
   assert(found.seq > 0 && found.deviceTimestamp > 0);
-  assert.deepEqual([found.heatmap!.shape, found.heatmap!.channels], [[80, 120], 1]);
+  assert.deepEqual([found.heatmap!.shape, found.heatmap!.channels], [[160, 240], 1]);
   const { max } = minMaxLoc(found.heatmap!);
   assert.deepEqual([max.x, max.y], [AT.x + SIZE.width / 2, AT.y + SIZE.height / 2]);
 
@@ -53,7 +54,7 @@ try {
   const blob = Array.from({ length: 30 * 30 }, (_, i) => ((i * 7919 + 13) ** 2 % 9973) % 200);
   const blobs = (period: number) => (x: number, y: number) => blob[Math.floor(y / 8) * 30 + Math.floor((x % period) / 8)]!;
   const cut = (period: number) => picture(SIZE.width, SIZE.height, (x, y) => blobs(period)(x + 45, y + AT.y));
-  apply(picture(120, 80, blobs(120)), cut(120), { heatmap: false });
+  apply(picture(240, 160, blobs(240)), cut(240), { heatmap: false });
   await next("one place", (r) => !r.rivals.length && Math.abs(r.rect.x - 45) < 1);
   // So faint that chance scores about as well elsewhere: a second place says nothing.
   const WIDE = { width: 100, height: 70 };
@@ -62,13 +63,13 @@ try {
   apply(picture(240, 110, blobs(40)), picture(WIDE.width, WIDE.height, faint), { heatmap: false });
   const weak = await next("a faint match", (r) => r.rect.width === WIDE.width && r.score > 0 && r.score < 0.15);
   assert.deepEqual(weak.rivals, [], JSON.stringify(weak));
-  apply(picture(120, 80, blobs(40)), cut(40), { heatmap: false });
+  apply(picture(240, 160, blobs(40)), cut(40), { heatmap: false });
   const twice = await next("a picture that repeats", (r) => r.rivals.length > 0);
-  for (const at of twice.rivals) assert(Math.abs((at.x - twice.rect.x + 400) % 40) <= 1 && Math.abs(at.y - twice.rect.y) <= 1 && at.score > 0.8 * twice.score, JSON.stringify(twice));
+  for (const at of twice.rivals) assert(Math.abs(at.x - twice.rect.x - 40 * Math.round((at.x - twice.rect.x) / 40)) <= 1 && Math.abs(at.y - twice.rect.y) <= 1 && at.score > 0.8 * twice.score, JSON.stringify(twice));
   // A bar without an end or a detail fits everywhere along itself.
-  const bar = (x: number, y: number) => 30 + 180 * Math.exp(-(((y - 40) / 5) ** 2)) + ((x * 31 + y * 17) % 3);
-  apply(picture(120, 80, bar), picture(SIZE.width, SIZE.height, (x, y) => bar(x + 7, y + AT.y) + ((x * 5 + y * 3) % 2)), { heatmap: false });
-  await next("a bar is no place", (r) => !r.sharp || r.score < 0.15);
+  const bar = (x: number, y: number) => 30 + 180 * Math.exp(-(((y - 80) / 5) ** 2)) + ((x * 31 + y * 17) % 3);
+  apply(picture(240, 160, bar), picture(SIZE.width, SIZE.height, (x, y) => bar(x + 7, y + AT.y) + ((x * 5 + y * 3) % 2)), { heatmap: false });
+  await next("a bar is no place", (r) => !r.sharp);
   apply(view(0), needle, { heatmap: false });
 
   const before = epoch();

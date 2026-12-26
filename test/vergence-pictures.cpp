@@ -138,6 +138,17 @@ cv::Mat glareOf(int eye) {
   return m;
 }
 
+/** Dim things around the strip: boxes and labels, up to `level` above the wall. */
+cv::Mat with(cv::Mat m, double level) {
+  cv::RNG rng{11};
+  for (int i = 0; i < 260; ++i) {
+    const cv::Rect box(rng.uniform(0, W), rng.uniform(int(TARGET.y) - 90, int(TARGET.y) + 90), rng.uniform(4, 60), rng.uniform(4, 30));
+    if (std::abs(box.y + box.height / 2. - TARGET.y) > 18 + box.height / 2.)
+      m(box & cv::Rect(0, 0, W, H)) += cv::Scalar(rng.uniform(0.2, 1.) * level);
+  }
+  return m;
+}
+
 /** A lit pole through the whole height, `slant` px to the side per row; `period` px between its lamps, if any. */
 cv::Mat pole(double slant, double period = 0) {
   auto m = dark(12);
@@ -190,6 +201,15 @@ int main() try {
     run(r, end, 0.032, 6);
     told("strip end", r);
     check(std::abs(deg(r.turned() - 0.032)) < 0.1 && r.settledAt > 0 && r.settledAt < 1.8, "the strip's end is not found");
+  }
+
+  // Dim things around the lamps say where along the strip the eyes are.
+  for (const double from : {0., 0.026, 0.045}) {
+    Scene room{with(ledBar(5.2, RIPPLE), 30), 2, {glareOf(0), glareOf(1)}};
+    auto r = start(from);
+    run(r, room, 0.032, 6);
+    told(("mid strip in a room, from " + std::to_string(deg(from)) + " deg").c_str(), r);
+    check(std::abs(deg(r.turned() - 0.032)) < 0.1 && r.settledAt > 0 && r.settledAt < 1.8, "the strip in a room is not found");
   }
 
   // An edge as tall as the view fixes the vergence, though it fits everywhere along itself.
