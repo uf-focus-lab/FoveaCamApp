@@ -115,6 +115,16 @@ void TriggerSchedule::expose(const ExposeRequest &r, uint64_t requestId) {
     repeats_[requestId] = std::move(repeat);
     return;
   }
+  Trigger t = triggerOf(r, requestId);
+  t.openUs = host_.firstOpenUs(r);
+  schedule(std::move(t));
+}
+
+void TriggerSchedule::refuse(const ExposeRequest &r, uint64_t requestId) {
+  fail(triggerOf(r, requestId), Status::Cancelled);
+}
+
+Trigger TriggerSchedule::triggerOf(const ExposeRequest &r, uint64_t requestId) {
   Trigger t;
   t.key = nextKey_++;
   t.cameras = r.cameras;
@@ -122,8 +132,7 @@ void TriggerSchedule::expose(const ExposeRequest &r, uint64_t requestId) {
   t.requestId = requestId;
   t.slot = r.slot;
   t.program = r.program;
-  t.openUs = host_.firstOpenUs(r);
-  schedule(std::move(t));
+  return t;
 }
 
 bool TriggerSchedule::schedule(Trigger t) {

@@ -70,6 +70,8 @@ public:
   // One trigger per pulse length of a visit's window, or its skip.
   void visit(Trigger trigger, const uint32_t (&pulseUs)[CAMERAS]);
   void expose(const ExposeRequest &request, uint64_t requestId);
+  // Ends a single exposure that was never planned as Cancelled.
+  void refuse(const ExposeRequest &request, uint64_t requestId);
   // `keptUs`: triggers opening this soon past the freeze stay.
   void cancel(uint64_t requestId, uint32_t keptUs = 0);
   void cancelCamera(uint8_t camera);
@@ -157,6 +159,7 @@ private:
   };
 
   uint64_t readoutOf(uint8_t cameras) const;
+  Trigger triggerOf(const ExposeRequest &request, uint64_t requestId);
   void pace(Trigger &trigger);
   void insert(Trigger trigger);
   // Queues `trigger` unless it overlaps another of its cameras or opens too

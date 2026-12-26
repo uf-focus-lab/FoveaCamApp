@@ -425,8 +425,10 @@ declare module "core/Motion" {
       bins: number;
       driftPpm: number;
       residualUs: number;
-      /** The most the pair can be off. No plan is made before it is below the lead and the trigger freeze. */
+      /** The most the pair can be off. Nothing starts before it is below the lead and the trigger freeze. */
       errorUs: number;
+      /** Something has waited for that for more than 500 ms. */
+      settling: boolean;
       rttMinUs: number;
       refHostNs: bigint;
       refControllerUs: number;

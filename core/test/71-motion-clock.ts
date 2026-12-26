@@ -82,4 +82,31 @@ for (let run = 0; run < 10; run++) {
     await slow.stop();
   }
 }
+// ---- replies too slow for good: named after 500 ms, for as long as it lasts ----
+{
+  const slow = await MotionController.start({ skewPpm: SKEW_PPM });
+  const link = new Device(slow.path);
+  await link.verifyVersion();
+  await link.enable();
+  await slow.set({ ackDelayUs: 40_000 });
+  const stream = open(link);
+  const kinds: string[] = [], ends: string[] = [];
+  stream.onFault((f) => kinds.push(f.kind));
+  stream.onExposure((r) => ends.push(r.status));
+  try {
+    stream.follow("both", { volts: { x: 0, y: 0 } });
+    stream.expose({ cameras: ["L"], pulseUs: 2000 });
+    await waitUntil(() => stream.probe().clock.settling, 5000, "clock settling");
+    await waitUntil(() => ends.length > 0, 1000, "the waiting exposure ends");
+    assert.deepEqual([kinds.filter((k) => k === "clockSettling").length, ends], [1, ["Cancelled"]]);
+    assert(stream.probe().lanes.every((l) => l.state !== "streaming"), "it moves before the pair is tight");
+    await slow.set({ ackDelayUs: 0 });
+    await waitUntil(() => stream.probe().lanes.every((l) => l.state === "streaming"), 5000, "streaming");
+    assert(!stream.probe().clock.settling, "it still says so");
+  } finally {
+    stream.close();
+    link.close();
+    await slow.stop();
+  }
+}
 console.log("71-motion-clock: drift and jitter tracked within 100 µs OK.");

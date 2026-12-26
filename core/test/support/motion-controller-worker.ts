@@ -58,6 +58,7 @@ const Status = {
 const h0 = process.hrtime.bigint();
 let skew = config.skewPpm * 1e-6;
 let jitterUs = config.ackJitterUs;
+let delayUs = 0;
 let spliceLeadUs = config.spliceLeadUs;
 let grantLifted = config.grantLifted;
 let profile = 0;
@@ -340,7 +341,7 @@ function send(bytes: Buffer) {
 }
 // Replies keep request order, as on the wire; jitter only delays them.
 function reply(bytes: Buffer) {
-  const delay = jitterUs > 0 ? Math.random() * jitterUs : 0;
+  const delay = delayUs + (jitterUs > 0 ? Math.random() * jitterUs : 0);
   if (delay < 1 && !outbox.length) return send(bytes);
   outbox.push({ due: Math.max(nowUs() + delay, outbox.at(-1)?.due ?? 0), bytes });
 }
@@ -753,6 +754,7 @@ function query(cmd: string, args: Record<string, unknown>) {
   }
   if (cmd === "set") {
     if (typeof args.spliceLeadUs === "number") spliceLeadUs = args.spliceLeadUs;
+    if (typeof args.ackDelayUs === "number") delayUs = args.ackDelayUs;
     if (typeof args.ackJitterUs === "number") jitterUs = args.ackJitterUs;
     if (typeof args.skewPpm === "number") skew = args.skewPpm * 1e-6;
     if (typeof args.profile === "number") profile = args.profile;

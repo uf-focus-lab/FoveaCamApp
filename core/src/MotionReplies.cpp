@@ -39,24 +39,53 @@ void Stream::Planner::pollState(int64_t host) {
   delivery.state(host);
 }
 
-// Everything is planned in the controller's time: nothing is until the pair is
-// tight, so that no trigger reaches the controller past its freeze.
-bool Stream::Planner::clockSettled(int64_t host) {
-  if (!answeredNs)
+bool Stream::Planner::clockTight(int64_t host) {
+  if (!answered)
     return false;
   if (s.clock_.errorUs(host) < s.options_.leadUs + TRIGGER_FREEZE_US) {
-    started = true;
-    for (const auto &work : std::exchange(waiting, {}))
-      work();
+    settled();
     return true;
   }
+  settlingNs = settlingNs ? settlingNs : host;
   stateWanted = true;
   pollState(host);
-  if (!clockTold && host - answeredNs > CLOCK_WAIT_NS) {
-    clockTold = true;
-    fault("clockSettling", -1, "the controller answers too slowly to time a trigger; waiting");
+  if (host - settlingNs > CLOCK_WAIT_NS) {
+    if (!settling) {
+      settle(true);
+      fault("clockSettling", -1, "the controller answers too slowly to time a trigger");
+    }
+    giveUpWaiting(false);
   }
   return false;
+}
+
+void Stream::Planner::settled() {
+  settlingNs = 0;
+  if (settling)
+    settle(false);
+}
+
+void Stream::Planner::settle(bool still) {
+  settling = still;
+  std::scoped_lock lk(s.metricsMtx_);
+  s.metrics_.settling = still;
+}
+
+void Stream::Planner::expose(const ExposeRequest &request, uint64_t requestId) {
+  waiting.emplace_back(requestId, request);
+}
+
+void Stream::Planner::cancelExposure(uint64_t requestId) {
+  if (!std::erase_if(waiting, [&](const auto &w) { return w.first == requestId; }))
+    triggers.cancel(requestId);
+}
+
+void Stream::Planner::giveUpWaiting(bool all) {
+  std::erase_if(waiting, [&](const auto &w) {
+    if (!w.second.everyUs)
+      triggers.refuse(w.second, w.first);
+    return all || !w.second.everyUs;
+  });
 }
 
 void Stream::Planner::onStateReply(const std::optional<Packet::State> &st, int64_t asked, int64_t received) {
@@ -142,11 +171,11 @@ void Stream::Planner::onHalt(const Controller::Result<Packet::HaltAck> &r, int64
   haltInFlight = false;
   if (!r.ok()) {
     fault("halt", -1, refusal(r.response));
-    answered(received);
+    answered = true;
     return;
   }
   s.clock_.add(sent, received, r.ack.now);
-  answered(received);
+  answered = true;
   triggers.halted(r.ack.tail_id);
   for (int e = 0; e < 2; e++) {
     LaneCtl &l = lanes[e];

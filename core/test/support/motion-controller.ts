@@ -171,7 +171,7 @@ export class MotionController {
   played(lane: number, from: number) {
     return this.call<PlayedSegment[]>("played", { lane, from });
   }
-  set(values: { spliceLeadUs?: number; ackJitterUs?: number; skewPpm?: number; profile?: number; grantLifted?: boolean }) {
+  set(values: { spliceLeadUs?: number; ackJitterUs?: number; ackDelayUs?: number; skewPpm?: number; profile?: number; grantLifted?: boolean }) {
     if (values.skewPpm !== undefined) this.skewPpm = values.skewPpm;
     return this.call<boolean>("set", values);
   }

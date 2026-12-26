@@ -284,10 +284,12 @@ struct Stream::Planner : TriggerSchedule::Host {
   // within RESTART_CLEAN_NS of the one before.
   int starvedTours = 0, restartsInRow = 0;
   int64_t starvedNs = 0;
-  // The opening halt was answered, and when; it starts once the clock pair is tight.
-  int64_t answeredNs = 0;
-  bool clockTold = false;
-  std::vector<std::function<void()>> waiting; // for the start
+  // The opening halt was answered; it starts once the clock pair is tight.
+  bool answered = false;
+  // Exposure requests that wait for the pair, and since when anything does.
+  std::vector<std::pair<uint64_t, ExposeRequest>> waiting;
+  int64_t settlingNs = 0;
+  bool settling = false; // for longer than CLOCK_WAIT_NS
   bool started = false, haltInFlight = false, enabled = false;
   bool stateInFlight = false, stateWanted = false;
   int64_t lastStateNs = 0, lastStateSentNs = 0, lastProbeNs = 0;
@@ -524,14 +526,16 @@ struct Stream::Planner : TriggerSchedule::Host {
   void takeBack(int e, uint64_t fromUs);
   // Asks for a STATE now and then, or soon while one is wanted.
   void pollState(int64_t host);
-  void answered(int64_t at) { answeredNs = answeredNs ? answeredNs : at; }
-  bool clockSettled(int64_t host);
-  void onceStarted(std::function<void()> work) {
-    if (started)
-      work();
-    else
-      waiting.push_back(std::move(work));
-  }
+  // Whether the clock pair is tight enough to time a trigger. While it is not,
+  // STATE is asked for without a pause; what waits for longer than
+  // CLOCK_WAIT_NS is named, and single exposures are given up.
+  bool clockTight(int64_t host);
+  void settled();
+  void settle(bool still);
+  void expose(const ExposeRequest &request, uint64_t requestId);
+  void cancelExposure(uint64_t requestId);
+  // Single exposures end as Cancelled records; `all` drops the repeating ones too.
+  void giveUpWaiting(bool all);
   void onStateReply(const std::optional<Packet::State> &st, int64_t asked, int64_t received);
   void onSegments(int e, const SegmentPacket &out, const Controller::Result<Packet::SegmentsAck> &r,
                   int64_t sent, int64_t received);

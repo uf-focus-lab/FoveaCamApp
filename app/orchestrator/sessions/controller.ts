@@ -69,7 +69,7 @@ export function motionStat(
     calibrationId,
     lateRetries: probe.lateRetries,
     plannerFaults: probe.faults,
-    lastPlannerFault: extra.lastPlannerFault ?? null,
+    lastPlannerFault: probe.clock.settling ? "clockSettling" : extra.lastPlannerFault ?? null,
     controller: {
       maxLoopGapUs: probe.controller.maxLoopGapUs,
       tickJitterUs: probe.controller.tickJitterUs,

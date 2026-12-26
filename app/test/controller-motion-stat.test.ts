@@ -37,6 +37,11 @@ describe("motionStat", () => {
     expect(ticks.take()).toBeNull();
   });
 
+  it("names a clock pair that takes too long, for as long as it does", () => {
+    const of = (settling: boolean) => motionStat({ ...probe, clock: { ...probe.clock, settling } }, { L: null, R: null }, "cal", { lastPlannerFault: "Slew" });
+    expect([of(true), of(false)].map(({ lastPlannerFault }) => lastPlannerFault)).toEqual(["clockSettling", "Slew"]);
+  });
+
   it("reports unknown tick maxima before a controller state", () => {
     const stat = motionStat(probe, { L: null, R: null }, "cal");
     expect([stat.controller.maxTickBusyUs, stat.controller.maxTickPlaybackUs, stat.lastPlannerFault]).toEqual([null, null, null]);

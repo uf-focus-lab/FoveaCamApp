@@ -412,6 +412,7 @@ struct PlanningMetrics {
 struct Metrics {
   Meter::Snapshot loop;
   ClockModel::Summary clock;
+  bool settling = false; // something waits for the clock pair for longer than it may
   LaneMetrics lanes[2];
   uint64_t replans = 0, lateRetries = 0, underruns = 0, restarts = 0,
            faults = 0, segmentPackets = 0, segments = 0, triggerPackets = 0,

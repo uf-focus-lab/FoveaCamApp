@@ -705,6 +705,7 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
   clock.Set("driftPpm", Number::New(env, m.clock.driftPpm));
   clock.Set("residualUs", Number::New(env, m.clock.residualUs));
   clock.Set("errorUs", Number::New(env, m.clock.errorUs));
+  clock.Set("settling", Boolean::New(env, m.settling));
   clock.Set("rttMinUs", Number::New(env, m.clock.rttMinUs));
   clock.Set("refHostNs", bigSigned(env, m.clock.refHostNs));
   clock.Set("refControllerUs", Number::New(env, m.clock.refControllerUs));

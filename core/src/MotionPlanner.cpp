@@ -382,8 +382,18 @@ void Stream::Planner::hold(uint8_t eyes) {
 
 void Stream::Planner::service() {
   const int64_t host = hostNow();
-  if (!started && !clockSettled(host))
+  // Everything is planned in the controller's time: nothing starts from rest, and
+  // no request is taken, until the pair is tight.
+  const bool starts = !started || !waiting.empty() || (asked() != Replan::None && resting(0) && resting(1));
+  const bool tight = !starts || clockTight(host);
+  started = started || tight;
+  if (!started)
     return;
+  if (!starts)
+    settled();
+  if (tight)
+    for (const auto &[id, request] : std::exchange(waiting, {}))
+      triggers.expose(request, id);
   hostGate(host);
   pollState(host);
   if (haltInFlight || hostStale)
@@ -405,7 +415,7 @@ void Stream::Planner::service() {
     restart(host);
   // A replan starts on queues holding a stall's reserve, so one that
   // overruns its estimate keeps the previous plan flying.
-  else if (asked() != Replan::None && !(binds() && host < bindAtNs) &&
+  else if (asked() != Replan::None && (tight || !resting(0) || !resting(1)) && !(binds() && host < bindAtNs) &&
            !anyInFlight() && !tourHeadQueued() &&
            !lanes[0].repair.lost() && !lanes[1].repair.lost() && (holding(reserveUs()) || !keepFed())) {
     triggers.sync();

@@ -501,6 +501,8 @@ describe("MotionNode refusals and records", () => {
     expect(node.lastPlannerFault).toBe("Slew");
     motion().emitFault(plannerFault({ lane: null, kind: "hostStale", detail: "" }));
     expect(node.lastPlannerFault).toBe("hostStale");
+    motion().emitFault(plannerFault({ lane: null, kind: "clockSettling", detail: "" }));
+    expect(node.lastPlannerFault).toBe("hostStale"); // the probe says it while it lasts
   });
 
   it("passes camera readouts through, keeps them across a reconnect and clears them with the last lease", async () => {
