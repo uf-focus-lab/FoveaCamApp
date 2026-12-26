@@ -62,6 +62,11 @@ export const JS_READERS: Record<string, Partial<Record<JsReader, readonly Reader
  *  reader or the command, `call` is where it happens. Only ever gets shorter. */
 export const CONTROL_DEBT: readonly { app: string; edge: string; file: string; call: string; stays: string }[] = [
   {
+    app: "disparity-scope", edge: "vergence -> the convergence window -> vergence",
+    file: "modules/disparity-scope/session.ts", call: "leastError = Infinity; // a drag is activity",
+    stays: "until the node counts its own Timeout: a pair that still converges restarts it, and past it the loop holds",
+  },
+  {
     app: "mirror-link", edge: "vergence -> the operator's pose -> centre of the next scan",
     file: "modules/mirror-link/session.ts", call: "writeBackDof(); //",
     stays: "for good: a scan starts where the operator sees the eyes, once per start",
