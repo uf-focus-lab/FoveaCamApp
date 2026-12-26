@@ -37,6 +37,7 @@ function harness(over: Partial<TeardownDeps> = {}) {
     disarm: async () => (order.push("disarm"), true),
     sessions: () => [session("a")],
     afterDrain: () => void order.push("after-drain"),
+    stopOpening: () => void order.push("stop-opening"),
     camerasGranted: () => true,
     closeCameras: async () => void order.push("close-cameras"),
     post: (message) => void posted.push(message),
@@ -63,7 +64,7 @@ describe("an instance teardown", () => {
   it("disarms, drains, releases, then acks", async () => {
     const h = harness();
     await h.teardown.run("requested");
-    expect(h.order).toEqual(["disarm", "after-drain", "close-cameras"]);
+    expect(h.order).toEqual(["disarm", "stop-opening", "after-drain", "close-cameras"]);
     expect(outcomes(h.posted)).toEqual(["mirrors disarmed", "sessions drained", "cameras released"]);
     expect(h.posted.at(-1)).toEqual({ type: "quiesced" });
     expect(h.die).not.toHaveBeenCalled();

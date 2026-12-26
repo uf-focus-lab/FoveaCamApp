@@ -96,10 +96,7 @@ export class Controller {
       device.onState(state => this.applyState(state));
       device.onFault(fault => this.faultListeners.forEach(cb => cb(fault)));
       device.onLog(text => this.logListeners.forEach(cb => cb(text)));
-      device.onClosed(reason => {
-        this._enabled = false;
-        this.closedListener?.(reason);
-      });
+      device.onClosed(reason => this.closedListener?.(reason));
       // A surviving controller can still be enabled within its lease.
       await withDeadline(this.disable());
       await withDeadline(device.setLogLevel(opts.logLevel ?? "INFO"));
@@ -110,7 +107,8 @@ export class Controller {
     return !this.closed && this.device.connected;
   }
 
-  /** True from the moment ENABLE is sent until a DISABLE is acknowledged. */
+  /** True from the moment ENABLE is sent until a DISABLE is acknowledged; a link lost before then
+   *  leaves it so. */
   get enabled(): boolean {
     return this._enabled;
   }

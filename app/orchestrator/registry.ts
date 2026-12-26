@@ -12,7 +12,7 @@
 
 import type { Camera } from "core/Aravis";
 import type { Role } from "@lib/camera-config";
-import { applyStoredConfig, cameraConfigPath, connectedCameras, forgetIdentity, listCameraInfo, notOpened, openDevice, unidentifiedCameras } from "./camera.js";
+import { applyStoredConfig, cameraConfigPath, cancelOpens, connectedCameras, forgetIdentity, listCameraInfo, notOpened, openWithin, unidentifiedCameras } from "./camera.js";
 import { readGeometry } from "./camera-geometry.js";
 import { timeSpan } from "./diagnostics.js";
 import { clear, read, write } from "./store-hub.js";
@@ -61,7 +61,7 @@ const closingBySerial = new Map<string, Promise<void>>();
 // Discovery (hardware gate → pending close → list → open → register) runs one
 // pass at a time, so two acquisitions of one serial never both open it.
 let discovery: Promise<unknown> = Promise.resolve();
-// Set by `closeRegistry` at process end: no camera opens after it.
+// Set by `stopOpening` at process end: no camera opens after it.
 let closed = false;
 
 function discover<T>(pass: () => Promise<T>): Promise<T> {
@@ -113,9 +113,15 @@ export async function releaseAll(): Promise<void> {
   await closeAll();
 }
 
+/** Process end: no camera opens from here on, and one being tried is given up. */
+export function stopOpening(): void {
+  closed = true;
+  cancelOpens();
+}
+
 /** Process end: refuse every later open, then release everything. */
 export function closeRegistry(): Promise<void> {
-  closed = true;
+  stopOpening();
   return releaseAll();
 }
 
@@ -236,20 +242,8 @@ const refusals = new Map<string, string>();
 
 export const openRefusal = (serial: string): string | undefined => refusals.get(serial);
 
-const OPEN_RETRY_MS = 3000;
-
-/** Another process may hold the device a moment longer. */
-async function openWithin(id: string): Promise<Camera> {
-  for (const until = Date.now() + OPEN_RETRY_MS; ; await new Promise((r) => setTimeout(r, 250)))
-    try {
-      return await openDevice(id);
-    } catch (error) {
-      if (closed || Date.now() >= until) throw error;
-    }
-}
-
 /** Open and register `wanted` serials not yet shared, in one discovery pass. A camera that
- *  does not open within OPEN_RETRY_MS or cannot be set up is named in `refusals`; the others open. */
+ *  does not open (see `openWithin`) or cannot be set up is named in `refusals`; the others open. */
 function openMissing(wanted: Set<string>, meta: Record<string, unknown>): Promise<void> {
   return discover(async () => {
     for (const serial of wanted) refusals.delete(serial);
@@ -317,8 +311,7 @@ export async function acquire(serial: string): Promise<CameraLease | null> {
 /**
  * Lease every serial in `serials` that's connected, in at most one discovery
  * pass total — vs. calling `acquire()` per serial, which pays its
- * own `Camera.list()` for every not-yet-shared serial (up to N discovery+open
- * passes for N cameras). Used by activations that know in advance exactly
+ * own listing and waits for the open before it. Used by activations that know in advance exactly
  * which cameras they want (e.g. a calibrated L/C/R triple). A serial with no
  * entry in the returned map was not connected, or `openRefusal` names why not.
  */
@@ -357,10 +350,9 @@ export async function connectedRoles(): Promise<Map<string, Role>> {
  * the L/C/R matches in one bulk discovery call (`acquireMany`), drop the
  * rest. Returns null (releasing any partial match) unless all three roles
  * are covered. Shared by every session that needs the calibrated triple —
- * wrap with `retryUntil(matchTriple)` at the call site, since a camera still
- * mid-release by another process is simply absent from `listCameraInfo()`
- * for a beat, not present-but-failing. A role whose only camera could not be set up throws
- * its reason.
+ * wrap with `retryUntil(matchTriple)` at the call site, since a camera
+ * just plugged in may not be on the bus yet. A role whose only camera did not open or could
+ * not be set up throws its reason.
  */
 export async function matchTriple(): Promise<Record<Role, CameraLease> | null> {
   const roleOf = await connectedRoles();
@@ -376,7 +368,7 @@ export async function matchTriple(): Promise<Record<Role, CameraLease> | null> {
     return matched as Record<Role, CameraLease>;
   for (const l of Object.values(matched)) l?.release();
   const refused = [...roleOf].flatMap(([serial, role]) => (matched[role] ? [] : refusals.get(serial) ?? []));
-  if (!matched.L || !matched.C || !matched.R) refused.push(...unidentifiedCameras(OPEN_RETRY_MS));
+  if (!matched.L || !matched.C || !matched.R) refused.push(...unidentifiedCameras());
   if (refused.length) throw new Error(refused.join(" · "));
   return null;
 }

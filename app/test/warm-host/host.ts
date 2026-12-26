@@ -67,7 +67,7 @@ const opens: Record<string, number> = {};
 Camera.devices = async () => Object.values(SERIAL).map((serial) => ({ id: `Fake-${serial}`, serial }));
 Camera.open = async (id) => {
   const serial = id.slice("Fake-".length);
-  if (FOUND === "held" && serial === "FAKE-R") throw new Error("[Aravis] Failed to claim USB interface");
+  if (FOUND === "held" && serial === "FAKE-R") throw new Error("[Aravis] arv_camera_new: Failed to claim USB control interface to 'Fake-R': LIBUSB_ERROR_BUSY");
   const [camera, ...others] = await openFake();
   if (!camera || others.length || camera.vendor !== "Aravis") throw new Error("The rig is within reach: refused");
   opens[serial] = (opens[serial] ?? 0) + 1;

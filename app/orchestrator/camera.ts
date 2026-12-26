@@ -7,6 +7,7 @@
 // Orchestrator-side camera helpers shared by the camera-owning sessions
 // (live-view, manage-cameras, calibration): config persistence and enumeration.
 
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Camera } from "core/Aravis";
 import { getCameraKey, initCamera } from "@lib/camera-config";
 import type { CameraInfo } from "@lib/orchestrator/contracts";
@@ -60,13 +61,32 @@ export async function openDevice(id: string): Promise<Camera> {
   return camera;
 }
 
-/** Devices on the bus that could not say what they are, with the reason. */
-let unidentified = new Map<string, { why: string; since: number }>();
-/** Those that have been so for `ms`. */
-export const unidentifiedCameras = (ms = 0): string[] =>
-  [...unidentified.values()].flatMap(({ why, since }) => (performance.now() - since >= ms ? why : []));
+const OPEN_RETRY_MS = 3000;
+let opening = new AbortController();
 
-const HELD = /claim|busy|access|in use|control/i;
+/** Opens the device, trying for OPEN_RETRY_MS while another process holds it: Welcome's probe may be
+ *  asking a new camera what it is, or the last app letting go. `cancelOpens` ends the tries. */
+export async function openWithin(id: string, ms = OPEN_RETRY_MS): Promise<Camera> {
+  const { signal } = opening;
+  for (const until = Date.now() + ms; ; )
+    try {
+      return await openDevice(id);
+    } catch (error) {
+      if (signal.aborted || Date.now() >= until) throw error;
+      await sleep(250, undefined, { signal }).catch(() => { throw error; });
+    }
+}
+
+export function cancelOpens(): void {
+  opening.abort();
+  opening = new AbortController();
+}
+
+/** Devices on the bus that did not open to say what they are, with the reason. */
+let unidentified = new Map<string, string>();
+export const unidentifiedCameras = (): string[] => [...unidentified.values()];
+
+const HELD = /LIBUSB_ERROR_(BUSY|ACCESS)/;
 /** Names a camera that did not open. */
 export function notOpened(serial: string, error: unknown): string {
   const why = errorLine(error);
@@ -77,20 +97,23 @@ async function listConnected(): Promise<Map<string, CameraInfo>> {
   const { Camera } = await aravis();
   const devices = await Camera.devices();
   listedSerials = new Map(devices.map(({ id, serial }) => [id, serial]));
-  const found = new Map<string, CameraInfo>(), unknown: typeof unidentified = new Map();
-  for (const { id, serial } of devices) {
-    if (identities[id]) {
-      found.set(id, identities[id]);
-      continue;
-    }
-    const camera = await openDevice(id).catch((error) => void unknown.set(id, { why: notOpened(serial, error), since: unidentified.get(id)?.since ?? performance.now() }));
-    if (!camera) continue;
+  const unknown = new Map<string, string>();
+  const infos = await Promise.all(devices.map(async ({ id, serial }) => {
+    if (identities[id]) return identities[id];
     try {
-      found.set(id, cameraInfo(camera));
-    } finally {
-      camera.release();
+      // One that was tried in full already is asked once per listing.
+      const camera = await openWithin(id, unidentified.has(id) ? 0 : undefined);
+      try {
+        return cameraInfo(camera);
+      } finally {
+        camera.release();
+      }
+    } catch (error) {
+      unknown.set(id, notOpened(serial, error));
+      return null;
     }
-  }
+  }));
+  const found = new Map(devices.flatMap(({ id }, i) => (infos[i] ? [[id, infos[i]] as const] : [])));
   unidentified = unknown;
   know(Object.fromEntries(found));
   return found;

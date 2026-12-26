@@ -23,8 +23,10 @@ std::vector<Camera::Listed> Camera::devices() {
   std::vector<Listed> devices;
   for (unsigned int i = 0, count = arv_get_n_devices(); i < count; i++)
     if (const char *id = arv_get_device_id(i)) {
-      const char *serial = arv_get_device_serial_nbr(i);
-      devices.push_back({id, serial ? serial : ""});
+      // A USB device opens by its GUID, the physical id: an empty one would open any device without one.
+      const char *serial = arv_get_device_serial_nbr(i), *guid = arv_get_device_physical_id(i);
+      if (serial && *serial && guid && *guid)
+        devices.push_back({id, serial});
     }
   return devices;
 }

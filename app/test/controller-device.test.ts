@@ -157,13 +157,13 @@ describe("Controller", () => {
     await expect(c.enable()).rejects.toThrow(/not connected/);
   });
 
-  it("drops enabled and tells the session when the link closes", async () => {
+  it("tells the session when the link closes, and the output may still be on", async () => {
     const { c, handlers } = await connected();
     const closed = vi.fn();
     c.onClosed(closed);
     await c.enable();
     handlers.closed!("unplugged");
-    expect(c.enabled).toBe(false);
+    expect(c.enabled).toBe(true);
     expect(closed).toHaveBeenCalledWith("unplugged");
   });
 });

@@ -34,6 +34,8 @@ export interface TeardownDeps {
   sessions(): readonly DrainableSession[];
   /** Runs once every session drained. */
   afterDrain(): unknown;
+  /** No session that drains waits for a camera to open. */
+  stopOpening(): void;
   camerasGranted(): boolean;
   closeCameras(): Promise<unknown>;
   post(message: InstanceToMain): void;
@@ -147,6 +149,7 @@ export function createTeardown(deps: TeardownDeps) {
     const mirrors = await step("mirrors", async () => ({ outcome: (await deps.disarm()) ? "disarmed" : "not-disarmed" }));
     const finalizing = mirrors.outcome === "disarmed" && deps.sessions().some(busy);
     if (finalizing) tell({ type: "finalizing" });
+    deps.stopOpening();
     const sessions = await step("sessions", () => drain(finalizing ? FINALIZE_DRAIN_MS : DRAIN_MS));
     const cameras = await step("cameras", releaseCameras);
 

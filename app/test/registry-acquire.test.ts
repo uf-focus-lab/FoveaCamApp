@@ -17,7 +17,8 @@ vi.mock("@orchestrator/camera", () => ({
   cameraConfigPath: () => [],
   notOpened: (serial: string, error: Error) => `Camera ${serial} did not open: ${error.message}`,
   unidentifiedCameras: () => [],
-  openDevice: async (id: string) => (ctl.opens.push(id), ctl.bus.find((c) => c.serial === id)),
+  cancelOpens: () => {},
+  openWithin: async (id: string) => (ctl.opens.push(id), ctl.bus.find((c) => c.serial === id)),
   connectedCameras: async () => new Map((ctl.bus = await ctl.list()).map((c) => [c.serial, { serial: c.serial }])),
 }));
 vi.mock("@orchestrator/store-hub", () => ({ read: async (_p: unknown, d: unknown) => d }));

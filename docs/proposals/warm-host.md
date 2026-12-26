@@ -99,7 +99,8 @@ recycles, and a host is retired after 50 switches in any case.
 Paths are in `app/orchestrator` unless they say otherwise.
 
 **Motion.** Nothing: every session's idle releases its leases by owner (`resource-session.ts:209`), the
-last one out disables the drivers, and the simulated driver pin was off when every drain returned. The
+last one out disables the drivers. The simulated driver pin was off when the drain returned in the
+brief run, one visit to each of the 12 apps; the 500-visit table below predates that reading. The
 disarm of the process's end is one-way: `sessions/controller.ts:123` (`quiescing`), `teardown.ts:65`
 (`cause`), `registry.ts:65` (`closed`).
 
@@ -172,7 +173,8 @@ before and after, with the 95th percentile under 1 s.
 
 - **Sessions are constructed per visit** (`open(rig)` of step 7). First: without it the state of one visit
   reaches the next.
-- **The disarm latch is reversible**: no ENABLE between the disarm and the next app's start. The link renews
+- **The disarm latch is reversible**: no ENABLE between the disarm and the next app's start. It also resets
+  the operator's switch (`operatorOn`, `actuation.ts`), which a disarm leaves off for every app after it. The link renews
   the firmware lease as long as JS answers (`core/src/ControllerLink.cpp:672`), so a live host without an app
   could stay armed.
 - **MAIN owns the switch's deadline** (proposed, not measured): 2 s from the request to the leak check's pass, then the host recycles.

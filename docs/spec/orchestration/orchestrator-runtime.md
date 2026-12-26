@@ -103,8 +103,10 @@ the camera into free run (`runFree`: timed exposure, no overlap, no trigger), re
 applies its stored config. **A camera that cannot be put in the state an app needs is named
 and left out; the others open.** `openRefusal(serial)` says which feature it refused;
 `acquire` and `matchTriple` throw it, Manage Cameras lists the others beside it. One that does not
-open is tried for 3 s, then named the same way ("in use by another program"); one so held that it was
-never asked what it is, is named by the serial the bus lists. A feature the
+open is tried for 3 s, whether to use it or to ask a new one what it is, then named the same way with
+the reason ("in use by another program" where the bus says busy or no access; one never asked, by the
+serial the bus lists). So Welcome's probe asking a new camera is never named. A drain and the process's
+end give up the tries. A device listed without a serial or a GUID is left out. A feature the
 camera lacks needs nothing; one that cannot be read or written is tried again for 3 s, then
 refused. **Every open sets what it needs**; a close does not leave the camera free-running. `releaseAll()`
 closes the open cameras, waits for the discovery queue, then closes whatever that pass

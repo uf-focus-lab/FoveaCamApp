@@ -79,8 +79,8 @@ export interface InstanceRegistryDeps {
    *  scoped to the instance's windows). */
   notifyDown(inst: InstanceView, report: OrchestratorDownReport): void;
   /** Fires whenever a hardware orchestrator process becomes alive / all die —
-   *  main pauses the enumerate-only probe while a hardware instance is alive so
-   *  its `Camera.list()` never contends with the app's exclusive acquisition. */
+   *  main pauses the probe while a hardware instance is alive so that asking a
+   *  new camera what it is never contends with the app's exclusive acquisition. */
   onHardwareAliveChange?(alive: boolean): void;
   /** Fires whenever the set of live orchestrator pids changes — main refreshes
    *  the crash-watchdog state file so it guards whichever instances are alive. */

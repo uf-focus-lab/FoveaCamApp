@@ -3,14 +3,16 @@
 
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const rig = vi.hoisted(() => ({ devices: {} as Record<string, string>, opens: [] as string[], held: new Set<string>(), listed: {} as Record<string, string>, told: [] as unknown[] }));
+const rig = vi.hoisted(() => ({ devices: {} as Record<string, string>, opens: [] as string[], held: new Set<string>(), listed: {} as Record<string, string>, told: [] as unknown[], why: "" }));
+
+const BUSY = "[Aravis] arv_camera_new: Failed to claim USB control interface to 'V-M-A-0': LIBUSB_ERROR_BUSY";
 
 vi.mock("core/Aravis", () => ({
   Camera: {
     devices: async () => Object.entries(rig.devices).map(([id, serial]) => ({ id, serial: rig.listed[id] ?? serial })),
     open: async (id: string) => {
       rig.opens.push(id);
-      if (rig.held.has(id)) throw new Error("claimed");
+      if (rig.held.has(id)) throw new Error(rig.why);
       return { serial: rig.devices[id], vendor: "V", model: "M", release() {}, clearTriggers() {}, getFeature: (name: string) => { throw new Error(`[${name}] Not found`); }, getFeatureInt: () => 16 };
     },
   },
@@ -31,7 +33,7 @@ const serials = async () => (await lib.listCameraInfo()).map((c) => c.serial);
 const told = () => (rig.told.at(-1) as { identities: object }).identities;
 
 beforeEach(async () => {
-  Object.assign(rig, { devices: { "id-1": "A", "id-2": "B" }, opens: [], listed: {}, told: [] });
+  Object.assign(rig, { devices: { "id-1": "A", "id-2": "B" }, opens: [], listed: {}, told: [], why: BUSY });
   rig.held.clear();
   (process as unknown as { parentPort: object }).parentPort = { postMessage: (message: unknown) => rig.told.push(message) };
   await start();
@@ -98,9 +100,37 @@ it("names a camera another program holds within about 3 s, and opens the others 
   expect(performance.now() - from).toBeLessThan(4500);
 });
 
-it("names a camera held before it could say what it is by the serial the bus lists", async () => {
+it("names a camera held before it could say what it is by the serial the bus lists, after the same tries", async () => {
   rig.held.add("id-2");
   await serials();
   expect(lib.unidentifiedCameras()).toEqual(["Camera B did not open: in use by another program"]);
-  expect(lib.unidentifiedCameras(3000)).toEqual([]);
+  rig.opens = [];
+  await serials();
+  expect(rig.opens).toEqual(["id-2"]);
+});
+
+it("names no other program for a camera our own probe still asks what it is", async () => {
+  rig.held.add("id-2");
+  setTimeout(() => rig.held.clear(), 700);
+  expect(await serials()).toEqual(["A", "B"]);
+  expect(lib.unidentifiedCameras()).toEqual([]);
+});
+
+it("shows the reason itself where the device is not held", async () => {
+  await serials();
+  rig.held.add("id-1");
+  rig.why = BUSY.replace("BUSY", "NO_DEVICE");
+  await expect(lib.acquire("A")).rejects.toThrow(`Camera A did not open: ${rig.why}`);
+});
+
+it("gives up a camera it is trying to open when the app drains or quits", async () => {
+  await serials();
+  rig.held.add("id-1");
+  for (const cancel of [lib.cancelOpens, lib.stopOpening]) {
+    const from = performance.now();
+    const trying = lib.acquire("A").catch(() => null);
+    setTimeout(cancel, 100);
+    expect(await trying).toBeNull();
+    expect(performance.now() - from).toBeLessThan(400);
+  }
 });
