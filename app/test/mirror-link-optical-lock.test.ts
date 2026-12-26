@@ -1,7 +1,37 @@
 import { expect, it } from 'vitest';
 import { makeMat } from '@lib/mat';
 import { createPhaseKernel, rowMismatch } from '../modules/mirror-link/optical-detector';
-import { OpticalLock } from '../modules/mirror-link/optical-lock';
+import { OpticalLock, phaseSamplingPlan } from '../modules/mirror-link/optical-lock';
+import { appliedScan, eyeScanPlan, nominalTiming } from '../modules/mirror-link/scan-program';
+import { mirrorLink } from '../modules/mirror-link/contract';
+
+const snake = (rows: number, batchRows: number, readoutUs: number) => {
+    const plan = eyeScanPlan({
+        ...mirrorLink.state.scan_profiles.L, scan_mode: 'zigzag', zigzag_rows: rows, zigzag_batch_rows: batchRows,
+        zigzag_row_duration_us: 7000, zigzag_row_blank_us: 500, zigzag_flyback_blank_us: 20_000,
+    });
+    return appliedScan(plan, nominalTiming(plan), readoutUs);
+};
+
+// Readout longer than the row blank: even batches in one frame, odd in the next.
+it.each([[256, 4, 5000], [256, 4, 0], [96, 24, 5000], [120, 24, 5000]])('samples %i rows in batches of %i, readout %i us', async (rows, batchRows, readoutUs) => {
+    const scan = snake(rows, batchRows, readoutUs);
+    const batches = Math.ceil(rows / batchRows);
+    expect(scan.windows).toHaveLength(batches);
+    expect(scan.periodUs).toBe((readoutUs ? 2 : 1) * (rows * 7500 + 20_000));
+    const params = phaseSamplingPlan(scan)!;
+    const kernel = createPhaseKernel(params);
+    const mat = makeMat(new Uint8Array(80 * 60), [60, 80], 1);
+    const opens = Array.from({ length: 4 }, (_, n) => scan.windows.map((w, k) => ({ us: 1e6 + n * scan.periodUs + w.tOffsetUs, k })))
+        .flat().sort((a, b) => a.us - b.us);
+    const sampled: number[] = [];
+    for (const [i, { us, k }] of opens.entries())
+        if (await kernel.process({ L: { seq: i + 1, deviceTimestamp: us * 1000 + (i % 3) * 100_000, mat } })) sampled.push(k);
+    // Once a pattern, where the central rows of the stack are fresh.
+    expect(sampled.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(sampled).size).toBe(1);
+    if (params.stacked) expect(sampled[0]).toBe(Math.floor(batches * .8));
+});
 
 it.each([-205, -103, 0, 108, 220])('acquires a %i us seed and follows fractional drift', seed => {
     const pll = new OpticalLock(5120);
@@ -67,7 +97,7 @@ it('brackets the portrait minimum measured on the physical rig', () => {
 
 it('anchors only to a measured flyback between consecutive frames', async () => {
     const kernel = createPhaseKernel({
-        rows: 32, batches: 4, intervalUs: 10_000, wrapUs: 20_000, stacked: true, sampleIndex: 2,
+        rows: 32, gapsUs: [20_000, 10_000, 10_000, 10_000], stacked: true, samples: [2],
     });
     const mat = makeMat(new Uint8Array(80 * 60), [60, 80], 1);
     const sample = (seq: number, ms: number) => kernel.process({ L: { seq, deviceTimestamp: ms * 1e6, mat } });

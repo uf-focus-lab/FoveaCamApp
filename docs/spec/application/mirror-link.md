@@ -918,7 +918,10 @@ Idle, the scope draws the nominal timing with no valid band and `validFraction: 
 
 Snake only. A phase worker reads the eye's raster-stack pipe (stacked), or else its
 convert pipe, and scores the row alignment (`optical-lock.ts`, `observe(cost)`). It
-needs at least four batches and twelve rows. After each change the gate waits for the
+needs at least four batches and twelve rows. The detector finds each frame's batch from
+the gaps between the exposures as drawn, alternate frames included, and takes one sample
+per pass of the pattern: 256 rows by four at 30 ms a batch, alternating, deliver 17 frames
+a second. After each change the gate waits for the
 first new program plus two periods. Each accepted sample adds the lock delta (search
 span ±300 µs) to `lockOffsetNs` and reissues the eye's scan and exposures on the new
 anchor, with a new exposure `program` label: the linked raster stack keeps its batches
