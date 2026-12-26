@@ -16,6 +16,7 @@ const partial = defineContract({
   state: {}, telemetry: { ready: false }, frames: [] as const, commands: {},
 });
 
+// A window asks for its next result once it has displayed the last, which takes a timer here.
 describe("MirrorLink decoder observation scopes", () => {
   it("acknowledges status-first seeds, survives mixed-scope disposal, and drops pending-connect registrations", async () => {
     const windowStub = new EventTarget() as EventTarget & { foveaBridge: unknown };
@@ -72,12 +73,12 @@ describe("MirrorLink decoder observation scopes", () => {
       publish(2);
       await turn();
       expect(preview.telemetry.ready).toBe(true);
-      expect(passive.telemetry.ring.L?.source?.seq).toBe(2);
+      await vi.waitFor(() => expect(passive.telemetry.ring.L?.source?.seq).toBe(2));
       expect(status.error).toBeNull();
       partialScope.stop();
       publish(3);
       await turn();
-      expect(passive.telemetry.ring.L?.source?.seq).toBe(3);
+      await vi.waitFor(() => expect(passive.telemetry.ring.L?.source?.seq).toBe(3));
 
       oldScope.run(() => useSession(contract, name));
       await turn();
