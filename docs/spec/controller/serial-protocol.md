@@ -720,6 +720,10 @@ by LogDropped faults; FAULT pushes coalesce repeats. A frame over 254 bytes or
 malformed is discarded without a reply. Only a valid acknowledged request renews the
 lease.
 
+The USB driver's flush timer sends the transmit buffer from an interrupt. The
+controller holds that interrupt off while it writes a frame: a flush in the middle
+of one would send old bytes of the buffer and lose the frame.
+
 The controller writes a frame whole or not at all, so a dropped reply never
 leaves a frame without its delimiter. It answers requests in the order it
 received them, except ENABLE, which answers when the power sequence ends.
