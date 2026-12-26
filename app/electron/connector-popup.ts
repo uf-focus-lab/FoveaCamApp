@@ -67,13 +67,18 @@ export function createConnectorPopup({ storeMain, show }: { storeMain: StoreMain
       dismissedAt = Date.now();
       win.close();
     });
-    win.on("close", () => {
+    let resized: Size | undefined;
+    win.on("resize", () => {
       const [width, height] = win.getSize() as [number, number];
-      if (size?.width === width && size.height === height) return;
-      size = { width, height };
+      resized = { width, height };
+    });
+    // A page that closes itself emits no `close`.
+    win.on("closed", () => {
+      current = undefined;
+      if (!resized) return;
+      size = resized;
       void storeMain.write([POPUP_DOCUMENT], size).catch((error) => console.error("[connector] window size not kept:", error));
     });
-    win.on("closed", () => { current = undefined; });
   }
 
   return { open, attach };

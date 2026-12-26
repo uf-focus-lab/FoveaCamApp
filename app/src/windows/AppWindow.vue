@@ -175,7 +175,7 @@ onUnmounted(() => {
 
 <template>
   <CrashReport :top="titleBarHeight" />
-  <div class="main" :style="{ top: titleBarHeight + (crashShown ? CRASH_BAR_HEIGHT : 0) + 'px' }">
+  <div class="main" :class="{ stopped: sessionDown }" :inert="sessionDown" :style="{ top: titleBarHeight + (crashShown ? CRASH_BAR_HEIGHT : 0) + 'px' }">
     <div v-if="captureNotice" class="capture-notice" :class="{ failed: captureFailed }"
       role="status" aria-live="polite" @click="captureNotice = ''">
       {{ captureNotice }}
@@ -183,7 +183,7 @@ onUnmounted(() => {
     <SessionStatus :name="meta?.session" />
     <ErrorBoundary v-if="moduleComponent">
       <suspense>
-        <div class="session" :class="{ stopped: sessionDown }" :inert="sessionDown"><component :is="moduleComponent" /></div>
+        <component :is="moduleComponent" />
         <template #fallback>
           <Loading />
         </template>
@@ -282,10 +282,7 @@ onUnmounted(() => {
   }
 }
 
-.session {
-  display: contents;
-  &.stopped > :deep(*) { opacity: 0.5; }
-}
+.main.stopped > :deep(*:not(.session-error)) { opacity: 0.5; }
 
 .unknown-app {
   color: var(--text-muted);

@@ -113,6 +113,7 @@ export function installConnectorFixture(bridge: FoveaBridge, name: string | null
 
   const update = new URLSearchParams(location.search).get("update");
   Object.assign(bridge, {
+    getHardwareAlarm: async () => null,
     getAvailableUpdate: async () => update ? { version: update, url: "" } : null,
     onUpdateAvailable: () => () => {},
     openUpdatePage: async () => {},

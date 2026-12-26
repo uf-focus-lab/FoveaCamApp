@@ -28,7 +28,14 @@ export function installProfilerFixtures(channel) {
   const loopLag = { mean: .48, max: 1.72 };
   channel.on(topic.subscribe, ({ name }) => {
     if (name === 'system') channel.emit(topic.telemetry(name), { ...system.telemetry, cameraCount: 3, loopLag });
-    if (name === 'controller') channel.emit(topic.telemetry(name), { ...controller.telemetry, dv: 200 });
+    if (name === 'controller') channel.emit(topic.telemetry(name), { ...controller.telemetry, dv: 200, connected: true, disarm: 'lease',
+      motion: {
+        lanes: ['L', 'R'].map(() => ({ state: 'streaming', depthUs: 48_000, minDepthUs: 31_000, laps: null, owner: 'sample' })),
+        clock: { residualUs: 12, driftPpm: 3.1, samples: 120 }, replans: 4, underruns: 0, faults: 0, planningMaxUs: 820, leadUs: 20_000,
+        calibrationId: 'sample', lateRetries: 0, plannerFaults: 0, lastPlannerFault: null,
+        controller: { maxLoopGapUs: 211, tickJitterUs: 0, maxLateWriteUs: 24, envelopePeak: [0, 0], maxTickBusyUs: null, maxTickPlaybackUs: null },
+      },
+      serialPressure: { ...controller.telemetry.serialPressure, txSoftFail: 1515 } });
     if (name === 'manual-control') channel.emit(topic.telemetry(name), manualControl.telemetry);
   });
   channel.handle(topic.command('system', 'perfSnapshot'), () => {
@@ -57,6 +64,7 @@ export function installProfilerFixtures(channel) {
 }
 
 export const profilerBridge = {
+  getInstanceExits: async () => ({ since: '2026-12-01T09:00:00Z', acked: 41, unacked: 3, outcomes: { acked: 41, died: 2, 'cold-exit': 1 }, recent: [] }),
   setWindowPinned: () => {},
   writePerfSnapshot: async () => 'perf-snapshots/sample-replay.json',
   openPerfSnapshotFolder: async () => {},

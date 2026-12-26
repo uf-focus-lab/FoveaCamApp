@@ -982,9 +982,9 @@ const statusR = computed(() => ringStatus("R"));
               <span v-for="{ role, title } in failed" :key="role" :title="title"><StateGlyph state="fault" :title="title" />{{ role }}</span>
             </span>
             <span v-if="flightShown" class="flight" :class="{ split: flightRows[0]?.length === 5 }">
-              <template v-for="(row, eye) in flightRows">
-                <span v-for="(value, i) in row.slice(0, -1)" :key="row[0] + i" :class="{ window: i === row.length - 2 }">{{ value }}</span>
-                <span :key="row[0] + 'valid'" class="valid" :class="{ short: shortRows[eye] }" :title="shortRows[eye] ?? undefined">{{ row[row.length - 1] }}<StateGlyph
+              <template v-for="(row, eye) in flightRows" :key="eye">
+                <span v-for="(value, i) in row.slice(0, -1)" :key="i" :class="{ window: i === row.length - 2 }">{{ value }}</span>
+                <span class="valid" :class="{ short: shortRows[eye] }" :title="shortRows[eye] ?? undefined">{{ row[row.length - 1] }}<StateGlyph
                   :class="{ hidden: !shortRows[eye] }" state="warning" :size="12" :title="shortRows[eye] ?? undefined" /></span>
               </template>
             </span>

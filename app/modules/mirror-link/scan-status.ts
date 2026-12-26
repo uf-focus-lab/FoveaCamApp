@@ -27,13 +27,19 @@ export const validText = (fraction: number) => `${Math.round(fraction * 100)}%`;
 /** The least share of the period to expose at 1°, in percent. */
 export const VALID_TARGET = 50;
 /** Judged on the percent shown, so the number and its mark agree. */
-export const windowShort = (fraction: number) => Math.round(fraction * 100) < VALID_TARGET;
+const windowShort = (fraction: number) => Math.round(fraction * 100) < VALID_TARGET;
+
+const shortWindowText = ({ windows, valid_fraction }: ScanTelemetry) =>
+  `window ${windows.map(windowText).join(" + ")} ms, ${validText(valid_fraction)} of the period · target ${VALID_TARGET}% at 1°`;
+/** Why this eye's window is too short, or null. */
+export const shortWindow = (scan: ScanTelemetry): string | null =>
+  windowShort(scan.valid_fraction) ? `Exposure ${shortWindowText(scan)}` : null;
 
 /** Per row of `scanRows`: why its window is too short, or null. */
 export function shortWindows(eyes: Eyes, label: Label, faults: StreamFaults = {}): (string | null)[] {
   const seen = flying(eyes).filter(({ side }) => !faults[side]);
   return seen.slice(0, scanRows(eyes, label, faults).length).map(({ side, scan }) => windowShort(scan.valid_fraction)
-    ? `${side} exposure window ${scan.windows.map(windowText).join(" + ")} ms, ${validText(scan.valid_fraction)} of the period · target ${VALID_TARGET}% at 1°` : null);
+    ? `${side} exposure ${shortWindowText(scan)}` : null);
 }
 
 /** Each eye's period, windows and valid share in full, for the hover. */

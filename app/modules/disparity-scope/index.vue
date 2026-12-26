@@ -395,7 +395,7 @@ function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
 }
 
 /** The status slot: a fault first, else the vergence lock (values in `vergence-lock.ts`). */
-const mark = computed(() => telemetry.fault ?? lockMark((telemetry as { vergence_lock?: unknown }).vergence_lock));
+const mark = computed(() => telemetry.fault ?? lockMark(telemetry.vergence_lock));
 const markIcon = computed(() => telemetry.fault || !mark.value ? undefined : (mark.value as LockMark).icon);
 const depthText = computed(() => telemetry.realized_distance === Infinity ? "\u221E" : telemetry.realized_distance.toFixed(2));
 const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry.fault.text : telemetry.fault ? `${telemetry.status} — ${telemetry.fault.text}` : telemetry.status);
@@ -792,14 +792,14 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
   user-select: none;
   font-family: var(--font-mono);
   // One line of fixed cells, as wide as the streams above it.
-  font-size: clamp(var(--fs-xs), 1.15vw, 1.4em);
+  font-size: clamp(var(--fs-xs), 1vw, 1.4em);
   font-weight: 500;
   box-sizing: border-box;
   width: 30vw;
   padding: 1em 0;
   display: grid;
-  grid-template-columns: auto 7ch auto 9ch 14px minmax(0, 1fr) 14px;
-  column-gap: 1ch;
+  grid-template-columns: auto 6.5ch auto 8ch 14px minmax(0, 1fr) 14px;
+  column-gap: 0.8ch;
   align-items: center;
   white-space: nowrap;
   .value {

@@ -267,6 +267,7 @@ header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding:
 .unavailable .text { text-decoration: line-through; }
 .armed .moves { color: inherit !important; }
 .commands .run { font: inherit; --ui-control-height: 20px; gap: 3px; padding: 0 6px 0 3px; font-weight: normal; }
+.commands .run :deep(.button-label) { display: inline-flex; align-items: center; gap: 3px; }
 .commands .run.armed { border-color: var(--ui-accent); background: var(--ui-accent); color: var(--bg-panel-alt); }
 @media (max-height: 420px) { .commands { --least-rows: 2; --most-rows: 2; } }
 </style>

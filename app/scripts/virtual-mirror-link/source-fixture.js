@@ -121,6 +121,7 @@ if (wide && appId === 'disparity-scope') {
   registerPipe(nodeId.slice(serials.C, 'scope-strip'), centerPreviews.sliced);
   registerPipe(nodeId.stereo('scope'), disparityOf(centerPreviews.sgbm));
   telemetry.status = 'Tracking';
+  telemetry.vergence_lock = query.get('lock');
 }
 if (wide && appId === 'manual-control') {
   registerPipe(nodeId.stereo('manual'), disparityOf(centerPreviews.sgbm));
@@ -468,7 +469,11 @@ window.foveaBridge = new Proxy({
   connectOrchestrator,
   readStore, readStoreOnce: readStore,
   onStoreChanged: listen,
-  onOrchestratorDown: listen,
+  // `?down`: the orchestrator dies after a moment.
+  onOrchestratorDown: listener => {
+    if (query.has('down')) setTimeout(listener, 1500, { reason: 'crash', code: 6, lastLines: ['sample: abort() called'] });
+    return dispose;
+  },
   onWindowState: listen,
   patchStore: async (path, encodedOps) => {
     const key = path.join('/');
