@@ -45,7 +45,7 @@ import {
   type AutotuneHooks,
   type GainSet,
 } from "./autotune";
-import { clampDof, EYES, trackerResultStale, ZERO_DOF } from "./steering";
+import { clampDof, EYES, pick, trackerResultStale, ZERO_DOF } from "./steering";
 import { restTracks, TRACK } from "@orchestrator/vergence-tracks";
 import { distanceToVerge, vergeToDistance, vergenceToDistance } from "@lib/stereo";
 import { RECT, VEC } from "@lib/util/geometry";
@@ -61,17 +61,7 @@ const VSHIFT_LIMIT = radians(VSHIFT_LIMIT_DEG);
 const DT_MAX_FRAMES = 10;
 
 function cloneTuning(t: Tuning): Tuning {
-  return {
-    pan: [...t.pan],
-    depth: [...t.depth],
-    v_shift: [...t.v_shift],
-    sensitivity: t.sensitivity,
-    scale: t.scale,
-    min_score: t.min_score,
-    expand_x: t.expand_x,
-    expand_y: t.expand_y,
-    timeout: t.timeout,
-  };
+  return { ...t };
 }
 
 export default function disparityScopeSession(): ServerSession<typeof disparity> {
@@ -147,8 +137,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
         scale: matchLoop.stripScale,
         lens: undistort ? { focal: { ...undistort.focal }, center: { ...undistort.center } } : undefined,
         baselineMm: s.state.baseline,
-        // The pose is the integrals: only their gain reaches the mirrors.
-        gains: { pan: gains.pan[1], verge: gains.depth[1], v_shift: gains.v_shift[1] },
+        gains: { pan: gains.pan, verge: gains.depth, v_shift: gains.v_shift },
         limits: limits(),
         sensitivity,
         maxStep: DT_MAX_FRAMES,
@@ -174,7 +163,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
     /** An operator's write: the eyes go there at once, standing still. */
     function command(change: { point?: Point2d; dof?: Partial<PidReadout> }): void {
       if (change.dof) dof = clampDof({ ...dof, ...change.dof }, limits());
-      write = { n: write.n + 1, point: change.point, dof: change.dof && dof };
+      write = { n: write.n + 1, point: change.point, dof: change.dof && pick(dof, Object.keys(change.dof) as (keyof PidReadout)[]) };
       syncVergence();
       if (aimed && !following) follow();
     }
@@ -221,7 +210,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
         tile: matchLoop.tileRect(s.state.target),
         scales,
         heatmap,
-        vergence: vergenceParams(),
+        vergence: { ...vergenceParams(), set: { n: write.n, point: s.state.target, dof } }, // a new node takes it whole
       }, tracker);
     };
 
@@ -377,15 +366,13 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
     function tuningWith(g: GainSet): Tuning {
       return {
         ...cloneTuning(s.state.tuning),
-        pan: [...g.pan],
-        depth: [...g.depth],
-        v_shift: [...g.v_shift],
+        ...g,
       };
     }
 
     function currentGainSet(): GainSet {
       const t = s.state.tuning;
-      return { pan: [...t.pan], depth: [...t.depth], v_shift: [...t.v_shift] };
+      return { pan: t.pan, depth: t.depth, v_shift: t.v_shift };
     }
 
     function autotuneRefusal(): string | null {

@@ -785,9 +785,9 @@ toggle the hardware override; the button's own explanation rides the ROW's `titl
 longest strings: the window readouts, the frequency readout and the status line): the
 mirror controls (Verge Distance, Vertical Shift); the vergence loop — the Auto Vergence
 toggle with its status FIRST (the thing you press and the thing you read, above the knobs
-that tune them), then the SHARED tuning block (Pan / Depth / Vertical PID groups, each
-with a one-line hover on its heading and a `faArrowRotateLeft` reset, plus Min Match
-Score) — the SAME groups, keys, defaults, ranges, per-term hovers and reset glyph as
+that tune them), then the SHARED tuning block (one Gains group: Pan, Depth, Vertical, each with a
+one-line hover, one reset; plus Min Match
+Score) — the SAME keys, defaults, ranges and hovers as
 Disparity Scope's, out of `@lib/vergence/tuning`; the **Scan Pattern** pane
 (`ScanPatternPane.vue`, below); and Preview Gain, Scan Gain, the Ring Reader toggle,
 the **Rectify** toggle (the Ring Reader row's Off | On

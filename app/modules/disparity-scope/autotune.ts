@@ -11,7 +11,8 @@
 // a throw. Real experiments run on hardware; simulation only smoke-tests the
 // optimizer. Behavior spec: docs/spec/application/disparity-scope.md#autotune.
 
-import { RelayExperiment, tyreusLuyben, type RelayVerdict } from "./relay-tune";
+import type { Gains } from "@lib/vergence/tuning";
+import { integralGain, RelayExperiment, type RelayVerdict } from "./relay-tune";
 import { CmaEs, fromLogSpace, toLogSpace } from "./cma-es";
 import {
   regulationCost,
@@ -25,9 +26,7 @@ export type DofName = "panX" | "panY" | "verge" | "v_shift";
 export const DOF_ORDER: readonly DofName[] = ["panX", "panY", "verge", "v_shift"];
 export type DofErrors = Record<DofName, number>;
 
-export type GainTriple = [number, number, number];
-/** kp/ki/kd per tuning group — mirrors the contract `Tuning` gain subset. */
-export type GainSet = { pan: GainTriple; depth: GainTriple; v_shift: GainTriple };
+export type GainSet = Gains;
 
 export type AutotuneStage = "relay" | "full";
 export type AutotunePhase = "relay" | "eval" | "done" | "failed" | "aborted";
@@ -144,47 +143,26 @@ const DOF_GROUP: Record<DofName, keyof GainSet> = {
   v_shift: "v_shift",
 };
 
-export function cloneGains(g: GainSet): GainSet {
-  return { pan: [...g.pan], depth: [...g.depth], v_shift: [...g.v_shift] };
-}
-
-/** Merge per-DOF relay verdicts into a gain set: pan takes the elementwise MIN
- *  of its two axes' triples (conservative), a failed DOF keeps its initial
- *  triple. Exported for tests. */
+/** Merge per-DOF relay verdicts into a gain set: pan takes the lower of its two
+ *  axes' gains, a failed DOF keeps its initial one. Exported for tests. */
 export function mergeRelayGains(
   initial: GainSet,
-  results: Partial<Record<DofName, { kp: number; ki: number; kd: number }>>,
+  results: Partial<Record<DofName, number>>,
 ): GainSet {
-  const triple = (r: { kp: number; ki: number; kd: number }): GainTriple => [
-    r.kp,
-    r.ki,
-    r.kd,
-  ];
-  const merged = cloneGains(initial);
-  const px = results.panX;
-  const py = results.panY;
-  if (px && py)
-    merged.pan = [
-      Math.min(px.kp, py.kp),
-      Math.min(px.ki, py.ki),
-      Math.min(px.kd, py.kd),
-    ];
-  else if (px || py) merged.pan = triple((px ?? py)!);
-  if (results.verge) merged.depth = triple(results.verge);
-  if (results.v_shift) merged.v_shift = triple(results.v_shift);
-  return merged;
+  const pan = [results.panX, results.panY].filter((gain) => gain !== undefined);
+  return {
+    pan: pan.length ? Math.min(...pan) : initial.pan,
+    depth: results.verge ?? initial.depth,
+    v_shift: results.v_shift ?? initial.v_shift,
+  };
 }
 
 export function gainsToVector(g: GainSet): number[] {
-  return [...g.pan, ...g.depth, ...g.v_shift];
+  return [g.pan, g.depth, g.v_shift];
 }
 
 export function vectorToGains(v: readonly number[]): GainSet {
-  return {
-    pan: [v[0]!, v[1]!, v[2]!],
-    depth: [v[3]!, v[4]!, v[5]!],
-    v_shift: [v[6]!, v[7]!, v[8]!],
-  };
+  return { pan: v[0]!, depth: v[1]!, v_shift: v[2]! };
 }
 
 type EvalCandidate = {
@@ -208,9 +186,7 @@ export class AutotuneRun {
   // relay stage
   private dofIdx = 0;
   private exp: RelayExperiment | null = null;
-  private readonly relayGains: Partial<
-    Record<DofName, { kp: number; ki: number; kd: number }>
-  > = {};
+  private readonly relayGains: Partial<Record<DofName, number>> = {};
   private readonly relayFailures: {
     dof: DofName;
     reason: Extract<RelayVerdict, { ok: false }>["reason"];
@@ -320,7 +296,7 @@ export class AutotuneRun {
     const verdict = this.exp.sample(s.t, s.errors[dof]);
     if (this.exp.cycles !== this.p.cycles) this.publish({ cycles: this.exp.cycles });
     if (verdict) {
-      if (verdict.ok) this.relayGains[dof] = tyreusLuyben(verdict.ku, verdict.tu);
+      if (verdict.ok) this.relayGains[dof] = integralGain(verdict.ku, verdict.tu);
       else this.relayFailures.push({ dof, reason: verdict.reason });
       this.exp = null;
       this.dofIdx++;

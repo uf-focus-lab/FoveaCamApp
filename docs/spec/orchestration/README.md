@@ -20,6 +20,6 @@ Known deviations:
 
 | Path | JavaScript in it |
 | --- | --- |
-| MirrorLink vergence | Match in a worker, then join and PID in the session (`app/modules/mirror-link/session.ts`) |
+| MirrorLink vergence | Native nodes `template-match` → `vergence` → `mirror-out`; the session writes parameters |
 | Vision workers | A 2 ms timer polls the rings (`app/orchestrator/pixel-ingress.ts`) |
 | Multi Tracking | The renderer joins frames to exposures and copies each frame (`app/modules/multi-fovea/frame-routing.ts`) |

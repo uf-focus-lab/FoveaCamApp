@@ -75,7 +75,7 @@ Pointer drag → the TRACKER's override (see [Chained tracker](#tracker)). Down/
 `tk.override(p)`; the session switches to DIRECT FOLLOW:
 
 - Pointer-down RESETS pan/verge/v_shift, so BOTH eyes ride exactly ON the raw cursor
-  ray — parallel, vergence at INFINITY, no residual corrections — with no PID stepping
+  ray — parallel, vergence at INFINITY, no residual corrections — with the loop not stepping
   and NO match-score gate (the match-gated loop could never
   follow a drag onto unmatched content: the strip recenters on the dragged target, the
   foveas' actual gaze leaves the strip, both scores drop below `minScore`, control
@@ -186,9 +186,8 @@ about the ray to the target, rather than steering four angles that noise lets dr
   pair until it is taken. So a halt, a refusal, a scan, or a lost link or controller integrates nothing,
   and the eyes go on from where they stood.
 - **Low score**: either match below `minScore` (or no number) steps nothing.
-- **The pose is the integral.** Each quantity moves by `ki × error × dt`, with `dt` the time
-  since the last step in ms × `sensitivity`, at most 10, and stays within its limits. The
-  tuning's `kp` and `kd` reach no mirror.
+- **The pose is the integral.** Each quantity moves by `gain × error × dt`, with `dt` the time
+  since the last step in ms × `sensitivity`, at most 10, and stays within its limits.
 
 ### Capture-epoch target {#capture-epoch-target}
 
@@ -204,7 +203,8 @@ last aim.
 `set` is a numbered write `{n, point?, dof?}`: the node takes it once, puts the eyes there at
 once, standing still, and its results carry `n`, so the session knows which of them came before the
 write. A drag writes `point`, and on pointer-down all quantities as zero; a slider, a reset, a
-pinned override and the auto-tune write `dof`. Releasing an override goes on from the pinned
+pinned override and the auto-tune write `dof`, which names only the quantities it changes: the
+others stay where the law has them. Releasing an override goes on from the pinned
 values.
 
 ## Auto-tune {#autotune}
@@ -238,7 +238,7 @@ never cross into the session; every failure is a verdict/callback).
   feed died entirely — both are failures, not aborts: "aborted" is reserved
   for user action).
 - **Clock**: tune time = `elapsed-ms × sensitivity` (captured at start), the
-  loop's dt frame — relay Tu and the Tyreus–Luyben gains land in the same
+  loop's dt frame — relay Tu and the gains from it land in the same
   units the controllers integrate, and tuning durations scale with the loop's
   own timescale.
 - **Relay stage** (per DOF: panX, panY, verge, v_shift): square wave about the
@@ -248,10 +248,10 @@ never cross into the session; every failure is a verdict/callback).
   BIASED just inside a hard limit (the verge-at-∞ case) so the wave stays
   two-sided; a settle window per amplitude level re-references the error mean.
   Conclusion needs N consistent cycles (period + amplitude spread ≤ 35 %);
-  Ku = 4d/(πa), Tu → Tyreus–Luyben. Per-DOF failure verdicts (no-oscillation /
-  timeout / under-resolved period) keep that DOF's prior gains — pan takes the
-  elementwise MIN of its two axes' triples (conservative).
-- **Polish stage** (`full` only): CMA-ES over the 9-D gain vector in log10
+  Ku = 4d/(πa); gain = Ku/2.2 / (2.2·Tu), the integral term of Tyreus–Luyben. Per-DOF failure verdicts (no-oscillation /
+  timeout / under-resolved period) keep that DOF's prior gain — pan takes the
+  lower of its two axes' gains (conservative).
+- **Polish stage** (`full` only): CMA-ES over the three gains in log10
   space, box-bounded ±1 decade around the relay seed, budget-capped. Each
   candidate: apply gains live (NOT persisted) → settle → scripted target step
   (alternating ±`stepPx` from the pre-tune target) → record the trace → cost =

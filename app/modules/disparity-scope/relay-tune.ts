@@ -8,8 +8,8 @@
 // (stage 1 of the two-stage tune).
 // Drives one DOF with a ±amplitude square wave about its current value through
 // the supplied `command` callback, detects the induced limit cycle from the
-// (t, error) sample stream, and derives ultimate gain/period → Tyreus–Luyben
-// velocity-form gains. Every failure mode is a VERDICT, never an exception.
+// (t, error) sample stream, and derives ultimate gain/period → the
+// integral gain. Every failure mode is a VERDICT, never an exception.
 // Behavior spec: docs/spec/application/disparity-scope.md#autotune.
 
 import { clamp } from "@lib/util/math";
@@ -255,13 +255,8 @@ export class RelayExperiment {
   }
 }
 
-/** Tyreus–Luyben PID gains from the ultimate gain/period (parallel form:
- *  `kp·e + ki·∫e + kd·de`). Conservative by
- *  design: Kc = Ku/2.2, τI = 2.2·Tu, τD = Tu/6.3. */
-export function tyreusLuyben(
-  ku: number,
-  tu: number,
-): { kp: number; ki: number; kd: number } {
-  const kp = ku / 2.2;
-  return { kp, ki: kp / (2.2 * tu), kd: (kp * tu) / 6.3 };
+/** The gain of an integral-only loop from the ultimate gain and period: the integral
+ *  term of the conservative Tyreus–Luyben rule, Kc = Ku/2.2 over τI = 2.2·Tu. */
+export function integralGain(ku: number, tu: number): number {
+  return ku / 2.2 / (2.2 * tu);
 }

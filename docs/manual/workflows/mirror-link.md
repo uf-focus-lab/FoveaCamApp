@@ -110,13 +110,11 @@ Moving **Verge Distance** or **Vertical Shift** yourself while the loop runs is 
 the loop takes your value as its new starting point and carries on from there. Steering
 somewhere new re-aims it at the new spot.
 
-**The PID sliders** in Auto Vergence settings are the same three groups Disparity Scope has —
-**Pan** (how the pair is centred on the target), **Depth** (the convergence distance) and
-**Vertical** (the toe between the eyes) — each with **Kp** how hard it corrects, **Ki** how
-it removes the last bit of standing error and **Kd** damping if it overshoots. **Min Match
-Score** is the confidence below which the loop refuses to steer. The reset button in each
-heading puts that group back. The defaults are a slow, safe loop; raise Kp first if it
-crawls.
+**The gains** in Auto Vergence settings are the same three Disparity Scope has — **Pan** (how
+fast the pair centres on the target), **Depth** (the convergence distance) and **Vertical**
+(the toe between the eyes). **Min Match Score** is the confidence below which the loop refuses
+to steer. The reset button in the heading puts all three back. The defaults are a slow, safe
+loop; raise a gain if its error closes too slowly, lower it if it overshoots.
 
 While the loop runs, a small dashed circle in each fovea's colour marks where that fovea
 was found in the wide view. If the status sits at `hold: match low score`, look at those

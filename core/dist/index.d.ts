@@ -83,6 +83,18 @@ declare module "core" {
         function enableFakeCamera(): void;
         /** The name of every live thread of this process, "" for an unnamed one. */
         function threadNames(): string[];
+        /** The law of the graph kind `vergence`: each call gives it what it names, times in ms. */
+        function vergenceLaw(): (input: {
+            now: number;
+            params?: Omit<import("core/Graph").Kinds["vergence"]["params"], "scale" | "set" | "follow" | "turn">;
+            dof?: Partial<Record<"panX" | "panY" | "verge" | "v_shift", number>>;
+            target?: { x: number; y: number };
+            pair?: { L: { x: number; y: number }; R: { x: number; y: number }; score: number; seq: number; at: number };
+        }) => {
+            dof: Record<"panX" | "panY" | "verge" | "v_shift", number>;
+            error?: Record<"panX" | "panY" | "verge" | "v_shift", number>;
+            verdict?: string;
+        };
         /** The thread name of node `id` where names hold `limit` characters. */
         function shortThreadName(id: string, limit: number): string;
         function pushFrame(id: string, frame: {

@@ -8,7 +8,7 @@
 import { describe, expect, it } from "vitest";
 import {
   RelayExperiment,
-  tyreusLuyben,
+  integralGain,
   type RelayOptions,
   type RelayVerdict,
 } from "@modules/disparity-scope/relay-tune";
@@ -171,22 +171,11 @@ describe("RelayExperiment (limit-cycle detection on a lag+delay plant)", () => {
   });
 });
 
-describe("tyreusLuyben (ultimate gain/period → conservative PID gains)", () => {
-  it("matches the tabulated relations kp = Ku/2.2, ki = kp/(2.2 Tu), kd = kp Tu/6.3", () => {
-    const g = tyreusLuyben(10, 5);
-    expect(g.kp).toBeCloseTo(10 / 2.2);
-    expect(g.ki).toBeCloseTo(10 / 2.2 / (2.2 * 5));
-    expect(g.kd).toBeCloseTo(((10 / 2.2) * 5) / 6.3);
-  });
+describe("integralGain (ultimate gain/period → the loop's gain)", () => {
+  it("is Ku/2.2 over 2.2 Tu", () => expect(integralGain(10, 5)).toBeCloseTo(10 / 2.2 / (2.2 * 5)));
 
-  it("all gains scale linearly with Ku and stay positive", () => {
-    const a = tyreusLuyben(1, 8);
-    const b = tyreusLuyben(3, 8);
-    expect(b.kp / a.kp).toBeCloseTo(3);
-    expect(b.ki / a.ki).toBeCloseTo(3);
-    expect(b.kd / a.kd).toBeCloseTo(3);
-    expect(a.kp).toBeGreaterThan(0);
-    expect(a.ki).toBeGreaterThan(0);
-    expect(a.kd).toBeGreaterThan(0);
+  it("scales linearly with Ku and stays positive", () => {
+    expect(integralGain(1, 8)).toBeGreaterThan(0);
+    expect(integralGain(3, 8) / integralGain(1, 8)).toBeCloseTo(3);
   });
 });

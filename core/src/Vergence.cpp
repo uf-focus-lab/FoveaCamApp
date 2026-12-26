@@ -6,7 +6,10 @@
 
 #include "Vergence.h"
 
+#include <napi-helper.h>
+
 #include "ControlNode.h"
+#include "GraphModule.h"
 #include "MatchResult.h"
 #include "SteerResult.h"
 #include "TrackPredictor.h"
@@ -32,9 +35,11 @@ const char *nameOf(Vergence::Verdict v) {
   return "";
 }
 
-Dof dofIn(const Value &v) {
-  const auto at = [&](const char *key) { return v.need(key).asNumber().value(); };
-  return {{at("panX"), at("panY")}, at("verge"), at("v_shift")};
+/** `from` with the quantities that `v` names. */
+Dof dofIn(const Value &v, const Dof &from) {
+  return {{v.number("panX").value_or(from.pan.x), v.number("panY").value_or(from.pan.y)},
+          v.number("verge").value_or(from.verge),
+          v.number("v_shift").value_or(from.shift)};
 }
 Value valueOfDof(const Dof &d) {
   return Value::Object{{"panX", d.pan.x}, {"panY", d.pan.y}, {"verge", d.verge}, {"v_shift", d.shift}};
@@ -43,6 +48,23 @@ Value valueOfDof(const Dof &d) {
 Dof perDof(const Value &v) {
   const auto at = [&](const char *key) { return v.need(key).asNumber().value(); };
   return {{at("pan"), at("pan")}, at("verge"), at("v_shift")};
+}
+
+Vergence::Params paramsIn(const Value &p) {
+  Vergence::Params next;
+  if (const auto &lens = p["lens"]; lens.present())
+    next.lens = Vergence::Lens{*pointIn(lens.need("focal")), *pointIn(lens.need("center"))};
+  next.baselineMm = *p.number("baselineMm");
+  next.gains = perDof(p.need("gains"));
+  next.limits = perDof(p.need("limits"));
+  next.sensitivity = *p.number("sensitivity");
+  next.maxStep = p.number("maxStep").value_or(next.maxStep);
+  next.minScore = *p.number("minScore");
+  next.hold = p.flag("hold").value_or(false);
+  next.maxAgeMs = p.number("maxAgeMs").value_or(next.maxAgeMs);
+  next.partnerMs = p.number("partnerMs").value_or(next.partnerMs);
+  next.skewMs = p.number("skewMs");
+  return next;
 }
 
 class VergenceNode final : public ControlNode<SteerResult::Ptr> {
@@ -65,24 +87,11 @@ public:
   }
 
   void setParams(const Value &p) override {
-    Vergence::Params next;
-    if (const auto &lens = p["lens"]; lens.present())
-      next.lens = Vergence::Lens{*pointIn(lens.need("focal")), *pointIn(lens.need("center"))};
-    next.baselineMm = *p.number("baselineMm");
-    next.gains = perDof(p.need("gains"));
-    next.limits = perDof(p.need("limits"));
-    next.sensitivity = *p.number("sensitivity");
-    next.maxStep = p.number("maxStep").value_or(next.maxStep);
-    next.minScore = *p.number("minScore");
-    next.hold = p.flag("hold").value_or(false);
-    next.maxAgeMs = p.number("maxAgeMs").value_or(next.maxAgeMs);
-    next.partnerMs = p.number("partnerMs").value_or(next.partnerMs);
-    next.skewMs = p.number("skewMs");
+    const auto next = paramsIn(p);
     const double scale = *p.number("scale");
     const auto &set = p["set"];
     const auto n = set.present() ? int64_t(set.number("n").value()) : 0;
     const auto point = set.present() ? pointIn(set["point"]) : std::nullopt;
-    const auto dof = set.present() && set["dof"].present() ? std::optional(dofIn(set["dof"])) : std::nullopt;
     const auto follow = int64_t(p.number("follow").value_or(0));
     std::array<Vec2, 2> turn;
     for (size_t e = 0; e < 2; ++e)
@@ -106,8 +115,8 @@ public:
       send = true;
       if (point)
         law_.aim(*point, Arv::steadyNowNs());
-      if (dof) {
-        law_.set(*dof);
+      if (const auto &dof = set["dof"]; dof.present()) {
+        law_.set(dofIn(dof, law_.dof()));
         following_->place(law_.dof());
       }
     }
@@ -248,7 +257,7 @@ const Kind::Add vergence{{
                {"minScore", "number"},
                {"hold", "boolean", true},
                {"follow", "number", true},
-               {"set", "{ n: number; point?: Point2d; dof?: { panX: number; panY: number; verge: number; v_shift: number } }", true},
+               {"set", "{ n: number; point?: Point2d; dof?: { panX?: number; panY?: number; verge?: number; v_shift?: number } }", true},
                {"turn", "{ L: Point2d; R: Point2d }", true},
                {"maxAgeMs", "number", true},
                {"partnerMs", "number", true},
@@ -261,3 +270,31 @@ const Kind::Add vergence{{
 }};
 
 } // namespace
+
+Napi::Value Graph::vergenceLaw(const Napi::CallbackInfo &info) {
+  return Napi::Function::New(info.Env(), [law = std::make_shared<Vergence>()](const Napi::CallbackInfo &call) -> Napi::Value {
+    const auto env = call.Env();
+    try {
+      const auto in = fromJs(call[0], "vergenceLaw");
+      const auto ns = [](double ms) { return int64_t(ms * 1e6); };
+      const int64_t now = ns(*in.number("now"));
+      if (const auto &p = in["params"]; p.present())
+        law->setParams(paramsIn(p));
+      if (const auto &dof = in["dof"]; dof.present())
+        law->set(dofIn(dof, law->dof()));
+      if (const auto target = pointIn(in["target"]))
+        law->aim(*target, now);
+      Value::Object out;
+      if (const auto &pair = in["pair"]; pair.present())
+        for (int eye = 0; eye < 2; ++eye)
+          if (const auto verdict = law->match(eye, {*pointIn(pair.need(EYES[eye])), *pair.number("score"),
+                                                    uint64_t(*pair.number("seq")), ns(*pair.number("at"))}, now))
+            out["verdict"] = nameOf(*verdict);
+      out["dof"] = valueOfDof(law->dof());
+      if (const auto error = law->error())
+        out["error"] = valueOfDof(*error);
+      return toJs(env, out);
+    }
+    JS_EXCEPT(env.Undefined())
+  }, "vergenceLaw");
+}

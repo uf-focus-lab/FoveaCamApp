@@ -195,7 +195,7 @@ it("calibrates with the session baseline and points each lane at its eye's track
 
 it("gives the law the operator's tuning, the lens and the limits", async () => {
   const { set } = await setup();
-  const tuning = { ...disparity.state.tuning, pan: [1, 2, 3], depth: [4, 5, 6], v_shift: [7, 8, 9], min_score: 0.25, sensitivity: 0.5 };
+  const tuning = { ...disparity.state.tuning, pan: 2, depth: 5, v_shift: 8, min_score: 0.25, sensitivity: 0.5 };
   set("tuning", tuning);
   await settle();
   expect(params()).toMatchObject({
@@ -267,7 +267,7 @@ it("reopens on the last aim", async () => {
 it("a drag puts both eyes on the raw cursor ray, parallel, and later moves keep that pose", async () => {
   const { call } = await setup();
   await call("setPid", { dof: "panX", value: 0.01 });
-  expect(params().set!.dof).toMatchObject({ panX: 0.01 });
+  expect(params().set!.dof).toEqual({ panX: 0.01 });
   const { n } = params().set!;
   await call("pointer", { p: { x: 1100, y: 600 }, buttons: 1, phase: "down" });
   expect(params()).toMatchObject({ hold: true, set: { n: n + 1, point: { x: 1100, y: 600 }, dof: ZERO_DOF } });
@@ -288,6 +288,7 @@ it("ignores what the node showed before the operator's last write", async () => 
   const { call, telemetry } = await setup();
   const { n } = params().set!;
   await call("setPid", { dof: "verge", value: 0.4 });
+  expect(params().set!.dof).toEqual({ verge: 0.4 });
   show({ set: n, dof: { ...ZERO_DOF, verge: 0.1 } });
   await vi.waitFor(() => expect(telemetry.pids).toMatchObject({ verge: 0.4 }));
   show({ dof: { ...ZERO_DOF, verge: 0.41 } });

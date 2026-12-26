@@ -108,7 +108,14 @@ try {
   const pose = last.dof;
   await sleep(200);
   assert.deepEqual(last.dof, pose);
+
+  // ---- a write of one quantity leaves the others where the law has them ----
+  set({ hold: true, set: { n: 20, dof: { verge: pose.verge / 2 } } });
+  await waitUntil(() => last.set === 20, 1000, "the write");
+  assert.deepEqual(last.dof, { ...pose, verge: pose.verge / 2 });
+  set({ hold: false, set: { n: 21, dof: { verge: pose.verge } } });
   patch("L", matches.L!, { found: true });
+  await waitUntil(() => onto(START), 4000, "verged after the write");
 
   // ---- a tracker comes while the node runs ----
   const { epoch } = row();

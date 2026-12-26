@@ -1,13 +1,12 @@
 // Two-stage auto-tune — run machine + optimizer SMOKE TEST against a toy
-// delayed plant under the law of core/include/Vergence.h: the pose is the integrals
-// (simulation is used only to smoke-test the optimizer itself). This asserts
+// delayed plant under the native law (simulation is used only to smoke-test the optimizer itself). This asserts
 // the pipeline produces finite, bounded gains that improve the SIM cost vs
 // DEFAULT_TUNING — it is
 // NOT a claim about the rig (spec docs/spec/application/disparity-scope.md#autotune).
 
 import { describe, expect, it } from "vitest";
 import { inverseTriangulate, vergeToDistance } from "@lib/stereo";
-import { clamp } from "@lib/util/math";
+import { Testing } from "core";
 import type { Point2d } from "core/Geometry";
 import {
   AutotuneRun,
@@ -39,38 +38,46 @@ const SCENE_Z = 555.6;
 const VERGE0 = Math.sqrt(BASELINE / SCENE_Z);
 
 const DEFAULT_GAINS: GainSet = {
-  pan: [...DEFAULT_TUNING.pan],
-  depth: [...DEFAULT_TUNING.depth],
-  v_shift: [...DEFAULT_TUNING.v_shift],
+  pan: DEFAULT_TUNING.pan,
+  depth: DEFAULT_TUNING.depth,
+  v_shift: DEFAULT_TUNING.v_shift,
 };
 
 type Pose = { l: Point2d; r: Point2d };
 type Dofs = Record<keyof DofErrors, number>;
-type Projection = Pose & { target: Point2d };
 
-/** The integral law, one tick a step. */
+const LIMITS: Record<keyof DofErrors, [number, number]> = {
+  panX: [-SHIFT_LIM, SHIFT_LIM], panY: [-SHIFT_LIM, SHIFT_LIM], verge: [0, VERGE_MAX], v_shift: [-VSHIFT_LIM, VSHIFT_LIM],
+};
+const LENS = { focal: { x: 1000, y: 1000 }, center: { x: 0, y: 0 } };
+const px = (angle: Point2d): Point2d => ({ x: Math.tan(angle.x) * LENS.focal.x, y: Math.tan(angle.y) * LENS.focal.y });
+
+/** The native law, one tick a millisecond. */
 class Law {
-  readonly value: Dofs = { panX: 0, panY: 0, verge: 0, v_shift: 0 };
+  value: Dofs = { panX: 0, panY: 0, verge: 0, v_shift: 0 };
   gains = DEFAULT_GAINS;
-  static readonly LIMITS: Record<keyof DofErrors, [number, number]> = {
-    panX: [-SHIFT_LIM, SHIFT_LIM], panY: [-SHIFT_LIM, SHIFT_LIM], verge: [0, VERGE_MAX], v_shift: [-VSHIFT_LIM, VSHIFT_LIM],
-  };
-  step(errors: DofErrors) {
-    const { pan, depth, v_shift } = this.gains;
-    const ki: Dofs = { panX: pan[1], panY: pan[1], verge: depth[1], v_shift: v_shift[1] };
-    for (const dof of DOF_ORDER) this.value[dof] = clamp(this.value[dof] + ki[dof] * errors[dof], Law.LIMITS[dof]);
-  }
-}
+  hold = false;
+  private readonly native = Testing.vergenceLaw();
 
-// The session's error decomposition over an identity-conv projection.
-function decompose(p: Projection): DofErrors {
-  const { l: aL, r: aR, target: aT } = p;
-  return {
-    panX: (aT.x - aL.x + (aT.x - aR.x)) / 2,
-    panY: (aT.y - aL.y + (aT.y - aR.y)) / 2,
-    verge: aR.x - aL.x,
-    v_shift: (aR.y - aL.y) / 2,
-  };
+  set(now: number, dof: Partial<Dofs>): void {
+    this.value = this.native({ now, params: this.params(), dof }).dof;
+  }
+  /** Steps on the pair exposed `delay` ticks ago unless held; its errors either way. */
+  step(now: number, delay: number, seen: Pose, target: Point2d): DofErrors {
+    const { dof, error } = this.native({
+      now, params: this.params(), target: px(target), pair: { L: px(seen.l), R: px(seen.r), score: 1, seq: now, at: now - delay },
+    });
+    this.value = dof;
+    return error!;
+  }
+  private params() {
+    const { pan, depth, v_shift } = this.gains;
+    return {
+      lens: LENS, baselineMm: BASELINE, gains: { pan, verge: depth, v_shift },
+      limits: { pan: SHIFT_LIM, verge: VERGE_MAX, v_shift: VSHIFT_LIM },
+      sensitivity: 1, maxStep: 1, minScore: 0, hold: this.hold,
+    };
+  }
 }
 
 /** Miscalibrated actuation map (an A2V regression error): the reconstruction's
@@ -92,15 +99,15 @@ class Sim {
   target: Point2d = { ...this.base };
   readonly law = new Law();
   lastErrors: DofErrors | null = null;
-  /** Test hook: distort the measured errors (e.g. sever one DOF's channel). */
-  mangle: (e: DofErrors) => DofErrors = (e) => e;
+  /** Test hook: distort what the matches show (e.g. sever one DOF's channel). */
+  mangle: (seen: Pose) => Pose = (seen) => seen;
   private cmd: Pose;
   private pose: Pose;
   private line: Pose[] = [];
 
   constructor(gains: GainSet, readonly tau = 2, readonly delay = 3) {
     this.law.gains = gains;
-    this.law.value.verge = VERGE0; // converged on the scene plane
+    this.law.set(0, { verge: VERGE0 }); // converged on the scene plane
     const v = this.follow();
     this.cmd = v;
     this.pose = { l: { ...v.l }, r: { ...v.r } };
@@ -133,16 +140,10 @@ class Sim {
       this.pose[eye].y += (GAIN_ERR * this.cmd[eye].y - this.pose[eye].y) / this.tau;
     }
     this.line.push(this.snapshot());
-    const meas = this.project(this.line.shift()!);
-    const projection = { ...meas, target: { ...this.target } };
-    const errors = this.mangle(decompose(projection));
-    this.lastErrors = errors;
-    const mode =
-      run && !run.done
-        ? run.feed({ t: this.t, errors, scoreOk: true }).mode
-        : "step";
-    if (mode === "step") this.law.step(errors);
-    if (mode !== "hold") this.cmd = this.follow();
+    const seen = this.mangle(this.project(this.line.shift()!));
+    this.lastErrors = this.law.step(this.t, this.delay, seen, this.target);
+    this.law.hold = !!run && !run.done && run.feed({ t: this.t, errors: this.lastErrors, scoreOk: true }).mode !== "step";
+    this.cmd = this.follow();
   }
 }
 
@@ -161,8 +162,8 @@ function attachRun(
     {
       dof: Object.fromEntries(DOF_ORDER.map((dof) => [dof, {
         get: () => sim.law.value[dof],
-        set: (v: number) => void (sim.law.value[dof] = v),
-        range: Law.LIMITS[dof],
+        set: (v: number) => sim.law.set(sim.t, { [dof]: v }),
+        range: LIMITS[dof],
       }])) as AutotuneHooks["dof"],
       applyGains: (g) => void (sim.law.gains = g),
       setTargetOffset: (px) => {
@@ -233,12 +234,12 @@ function measureStepCost(gains: GainSet): number {
 }
 
 const finiteGainSet = (g: GainSet): boolean =>
-  ([...g.pan, ...g.depth, ...g.v_shift] as number[]).every(
+  gainsToVector(g).every(
     (v) => Number.isFinite(v) && v >= 0,
   );
 
 describe("AutotuneRun — relay stage on the toy plant", () => {
-  it("tunes all four DOFs and lands finite, bounded Tyreus-Luyben gains", () => {
+  it("tunes all four DOFs and lands finite, bounded gains", () => {
     const sim = new Sim(DEFAULT_GAINS);
     const { run, progress, result } = attachRun(sim, "relay");
     runToCompletion(sim, run);
@@ -247,7 +248,7 @@ describe("AutotuneRun — relay stage on the toy plant", () => {
     expect(finiteGainSet(gains)).toBe(true);
     expect(result.outcome!.message).toBeNull(); // every DOF found a limit cycle
     // The relay actually derived something: pan is far off the sluggish default.
-    expect(gains.pan[0]).toBeGreaterThan(DEFAULT_GAINS.pan[0]);
+    expect(gains.pan).toBeGreaterThan(DEFAULT_GAINS.pan);
     // Progress walked every DOF then terminated.
     const dofsSeen = new Set(progress.map((p) => p.dof).filter(Boolean));
     for (const dof of DOF_ORDER) expect(dofsSeen.has(dof)).toBe(true);
@@ -260,15 +261,15 @@ describe("AutotuneRun — relay stage on the toy plant", () => {
 
   it("a dead DOF gets a per-DOF failure verdict; the others still tune", () => {
     const sim = new Sim(DEFAULT_GAINS);
-    sim.mangle = (e) => ({ ...e, v_shift: 0 }); // sever the v_shift channel
+    sim.mangle = ({ l, r }) => ({ l, r: { ...r, y: l.y } }); // sever the v_shift channel
     const { run, result } = attachRun(sim, "relay", { dofTimeout: 400 });
     runToCompletion(sim, run);
     expect(result.outcome?.phase).toBe("done");
     // The per-DOF failure VERDICT reaches the message, not just the DOF name.
     expect(result.outcome!.message).toContain("v_shift: no oscillation");
-    // The failed DOF keeps its pre-tune triple; the healthy ones moved.
+    // The failed DOF keeps its pre-tune gain; the healthy ones moved.
     expect(result.outcome!.gains!.v_shift).toEqual(DEFAULT_GAINS.v_shift);
-    expect(result.outcome!.gains!.pan[0]).toBeGreaterThan(DEFAULT_GAINS.pan[0]);
+    expect(result.outcome!.gains!.pan).toBeGreaterThan(DEFAULT_GAINS.pan);
   });
 });
 
@@ -366,34 +367,15 @@ describe("AutotuneRun — abort / starvation (fail closed, never wedge)", () => 
 
 describe("gain vector plumbing (pure helpers)", () => {
   it("gainsToVector/vectorToGains round-trip", () => {
-    const g: GainSet = { pan: [1, 2, 3], depth: [4, 5, 6], v_shift: [7, 8, 9] };
+    const g: GainSet = { pan: 1, depth: 2, v_shift: 3 };
     expect(vectorToGains(gainsToVector(g))).toEqual(g);
   });
 
-  it("mergeRelayGains: pan = elementwise min of both axes (conservative)", () => {
-    const merged = mergeRelayGains(DEFAULT_GAINS, {
-      panX: { kp: 1, ki: 0.5, kd: 2 },
-      panY: { kp: 0.8, ki: 0.7, kd: 3 },
-    });
-    expect(merged.pan).toEqual([0.8, 0.5, 2]);
-    expect(merged.depth).toEqual(DEFAULT_GAINS.depth); // no verdict → kept
-    expect(merged.v_shift).toEqual(DEFAULT_GAINS.v_shift);
+  it("mergeRelayGains: pan takes the lower of its two axes", () => {
+    expect(mergeRelayGains(DEFAULT_GAINS, { panX: 0.5, panY: 0.7 })).toEqual({ ...DEFAULT_GAINS, pan: 0.5 });
   });
 
-  it("mergeRelayGains: single-axis pan verdict and per-group mapping", () => {
-    const merged = mergeRelayGains(DEFAULT_GAINS, {
-      panY: { kp: 0.4, ki: 0.1, kd: 0.2 },
-      verge: { kp: 2, ki: 0.3, kd: 1 },
-      v_shift: { kp: 0.05, ki: 0.02, kd: 0.01 },
-    });
-    expect(merged.pan).toEqual([0.4, 0.1, 0.2]);
-    expect(merged.depth).toEqual([2, 0.3, 1]);
-    expect(merged.v_shift).toEqual([0.05, 0.02, 0.01]);
-  });
-
-  it("mergeRelayGains never mutates the initial set", () => {
-    const initial = structuredClone(DEFAULT_GAINS);
-    mergeRelayGains(initial, { verge: { kp: 9, ki: 9, kd: 9 } });
-    expect(initial).toEqual(DEFAULT_GAINS);
+  it("mergeRelayGains: one pan axis is enough, and each verdict lands on its gain", () => {
+    expect(mergeRelayGains(DEFAULT_GAINS, { panY: 0.1, verge: 0.3, v_shift: 0.02 })).toEqual({ pan: 0.1, depth: 0.3, v_shift: 0.02 });
   });
 });

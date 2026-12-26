@@ -20,13 +20,13 @@ import { nodeId } from "@lib/orchestrator/graph-contract";
 import { degrees, clamp } from "@lib/util";
 import { logScale } from "@lib/conversion";
 import { distanceToVerge } from "@lib/stereo";
+import { GAINS } from "@lib/vergence/tuning";
 import {
   disparity,
   DEFAULT_TUNING,
   VERGE_MIN_DISTANCE_MM,
   SHIFT_LIMIT_DEG,
   VSHIFT_LIMIT_DEG,
-  type Gains,
   type Tuning,
 } from "./contract";
 // Core-free display math (NOT ./vergence — that module runtime-imports
@@ -179,44 +179,10 @@ function resetAllParams(): void {
   };
 }
 
-// --- per-DOF gain groups (Pan / Depth / Vertical) ---------------------------
-type GainKey = "pan" | "depth" | "v_shift";
-function gainRef(key: GainKey, idx: 0 | 1 | 2) {
-  return computed<number>({
-    get: () => state.tuning[key][idx],
-    set: (v) => {
-      const next = [...state.tuning[key]] as Gains;
-      next[idx] = v;
-      setTuning(key, next);
-    },
-  });
+function resetGains(): void {
+  const { pan, depth, v_shift } = DEFAULT_TUNING;
+  state.tuning = { ...state.tuning, pan, depth, v_shift };
 }
-function resetGain(key: GainKey): void {
-  setTuning(key, [...DEFAULT_TUNING[key]] as Gains);
-}
-type GainGroup = {
-  key: GainKey;
-  title: string;
-  /** One-line explanation of what this DOF does, on the heading. */
-  hint: string;
-  range: [number, number];
-  step: number;
-  terms: [ReturnType<typeof gainRef>, ReturnType<typeof gainRef>, ReturnType<typeof gainRef>];
-};
-const gainGroups: GainGroup[] = [
-  { key: "pan", title: "Pan PID", hint: "Common-mode aim: how the PAIR is centred on the target.", range: [0, 1], step: 0.01, terms: [gainRef("pan", 0), gainRef("pan", 1), gainRef("pan", 2)] },
-  { key: "depth", title: "Depth PID", hint: "Convergence distance: nulls the horizontal disparity between the foveas.", range: [0, 10], step: 0.02, terms: [gainRef("depth", 0), gainRef("depth", 1), gainRef("depth", 2)] },
-  { key: "v_shift", title: "Vertical PID", hint: "Vertical toe: nulls the residual vertical disparity between the foveas.", range: [0, 1], step: 0.01, terms: [gainRef("v_shift", 0), gainRef("v_shift", 1), gainRef("v_shift", 2)] },
-];
-
-/** kp / ki / kd, in order — one label + hover per term, across all three
- *  groups (shared verbatim with mirror-link's identical block). */
-const GAIN_LABELS = ["Kp", "Ki", "Kd"] as const;
-const GAIN_TITLES = [
-  "Proportional gain: how much of the measured error this DOF corrects each step.",
-  "Integral gain: removes the steady-state offset the proportional term leaves behind.",
-  "Derivative gain: damps overshoot; leave at 0 unless the loop rings.",
-] as const;
 
 // --- vergence PID debug/manual-nudge sliders --------------------------------
 type Dof = "verge" | "panX" | "panY" | "v_shift";
@@ -624,28 +590,55 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
           >{{ captureStatus.text }}</span>
         </div>
       </div>
-      <!-- Columns 2-4: per-DOF gain PIDs (Pan / Depth / Vertical) -->
-      <div class="options" v-for="g in gainGroups" :key="g.key">
-        <h4 :title="g.hint">
-          <span>{{ g.title }}</span>
-          <button class="reset" title="Reset to defaults" @click="resetGain(g.key)"><Icon :icon="faArrowRotateLeft" /></button>
+      <!-- Column 2: the loop's gains and the tune that finds them -->
+      <div class="options">
+        <h4 title="How fast each quantity closes its error">
+          <span>Gains</span>
+          <button class="reset" title="Reset to defaults" @click="resetGains"><Icon :icon="faArrowRotateLeft" /></button>
         </h4>
         <RangeSlider
-          v-for="(term, i) in g.terms"
-          :key="i"
-          :model-value="term.value"
-          @update:model-value="term.value = $event"
-          :title="GAIN_TITLES[i]"
+          v-for="g in GAINS"
+          :key="g.key"
+          :model-value="state.tuning[g.key]"
+          @update:model-value="setTuning(g.key, $event)"
+          :title="g.title"
           :min="g.range[0]"
           :max="g.range[1]"
-          :neutral="DEFAULT_TUNING[g.key][i]"
+          :neutral="DEFAULT_TUNING[g.key]"
           :step="g.step"
         >
-          <span>{{ GAIN_LABELS[i] }}</span>
-          <span>{{ term.value.toFixed(2) }}</span>
+          <span>{{ g.label }}</span>
+          <span>{{ state.tuning[g.key].toFixed(2) }}</span>
         </RangeSlider>
+        <!-- Auto-tune (spec §autotune): drawer-gated hardware experiments, never
+             automatic. Buttons disable while not runnable (title names the
+             blocking condition); abort is ALWAYS rendered — visibility only —
+             so the header slot is truly reserved (no line-height shift). -->
+        <h4>
+          <span>Auto-Tune</span>
+          <button
+            class="reset"
+            :style="{ visibility: tuneActive ? 'visible' : 'hidden' }"
+            title="Abort the running auto-tune — restores the pre-tune gains and pose"
+            @click="abortTune"
+          >abort</button>
+        </h4>
+        <div class="entry tune-actions">
+          <button class="tune" :disabled="!tuneRunnable" :title="tuneTitle" @click="startTune('relay')">
+            tune
+          </button>
+          <button class="tune" :disabled="!tuneRunnable" :title="polishTitle" @click="startTune('full')">
+            tune + polish
+          </button>
+        </div>
+        <div class="entry">
+          <span>Status</span>
+          <!-- title mirrors the line: the narrow column ellipsizes long
+               failure/done messages, hover recovers the full text. -->
+          <span class="tune-status" :title="tuneLine">{{ tuneLine }}</span>
+        </div>
       </div>
-      <!-- Column 5: Vergence Angles -->
+      <!-- Column 3: Vergence Angles -->
       <div class="options">
         <h4
           title="Live loop readout — dragging a slider takes over: auto-vergence corrections freeze and the dragged value applies. A running tracker stays on and the foveas keep following it through your manual values. Drag on the view or toggle the tracker off and on to hand control back."
@@ -682,7 +675,7 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
           <span>{{ degrees(pidVshift).toFixed(2) }}&deg;</span>
         </RangeSlider>
         <fieldset class="debug">
-          <legend>PID Debug</legend>
+          <legend>Loop</legend>
           <div>
             <span>Status</span>
             <span :title="faultTitle"><StateGlyph class="fault-glyph" :class="{ hidden: !telemetry.fault }" :state="telemetry.fault?.state ?? 'warning'"
@@ -705,7 +698,7 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
           <div><span>V-Shift</span><span>{{ degrees(pidVshift).toFixed(3) }}&deg;</span></div>
         </fieldset>
       </div>
-      <!-- Column 6: Wide-angle Tracker -->
+      <!-- Column 4: Wide-angle Tracker -->
       <div class="options">
         <h4>
           <span>Tracker</span>
@@ -753,33 +746,6 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
                   : "armed"
                 : "off"
           }}</span>
-        </div>
-        <!-- Auto-tune (spec §autotune): drawer-gated hardware experiments, never
-             automatic. Buttons disable while not runnable (title names the
-             blocking condition); abort is ALWAYS rendered — visibility only —
-             so the header slot is truly reserved (no line-height shift). -->
-        <h4>
-          <span>Auto-Tune</span>
-          <button
-            class="reset"
-            :style="{ visibility: tuneActive ? 'visible' : 'hidden' }"
-            title="Abort the running auto-tune — restores the pre-tune gains and pose"
-            @click="abortTune"
-          >abort</button>
-        </h4>
-        <div class="entry tune-actions">
-          <button class="tune" :disabled="!tuneRunnable" :title="tuneTitle" @click="startTune('relay')">
-            tune
-          </button>
-          <button class="tune" :disabled="!tuneRunnable" :title="polishTitle" @click="startTune('full')">
-            tune + polish
-          </button>
-        </div>
-        <div class="entry">
-          <span>Status</span>
-          <!-- title mirrors the line: the narrow column ellipsizes long
-               failure/done messages, hover recovers the full text. -->
-          <span class="tune-status" :title="tuneLine">{{ tuneLine }}</span>
         </div>
       </div>
     </div>

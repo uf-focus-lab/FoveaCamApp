@@ -152,5 +152,5 @@ Size** sliders set the corner count and square size in millimetres).
 ## Related
 
 - [Disparity Scope](./disparity-scope.md) — closed-loop auto-vergence with a
-  tracker and PID tuning.
+  tracker and gain tuning.
 - [Tracking - Multi](./multi-fovea.md) — track several targets at once.

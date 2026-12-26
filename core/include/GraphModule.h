@@ -3,6 +3,7 @@
 
 #include <napi.h>
 
+#include <Graph/Graph.h>
 #include <ThreadMeter.h>
 
 namespace Graph {
@@ -11,6 +12,13 @@ namespace Graph {
 void exportTo(Napi::Env env, Napi::Object &exports);
 /** Applies an empty description for every owner of `env`. */
 void shutdown(napi_env env);
+
+/** Plain data from and to JS; `what` names it in an error. */
+Value fromJs(const Napi::Value &value, const std::string &what);
+Napi::Value toJs(Napi::Env env, const Value &value);
+
+/** `Testing.vergenceLaw`: the law of the kind `vergence`, driven step by step. */
+Napi::Value vergenceLaw(const Napi::CallbackInfo &info);
 
 } // namespace Graph
 

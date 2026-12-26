@@ -20,6 +20,10 @@ export function clampDof(d: PidReadout, limit: { pan: number; verge: number; v_s
   };
 }
 
+/** The quantities `keys` of `d`: a write names only what it changes. */
+export const pick = (d: PidReadout, keys: readonly (keyof PidReadout)[]): Partial<PidReadout> =>
+  Object.fromEntries(keys.map(key => [key, d[key]]));
+
 /** About five tracker periods: ten misses cover only a tracker that still answers. */
 export const TRACKER_STALL_DEADLINE_MS = 150;
 

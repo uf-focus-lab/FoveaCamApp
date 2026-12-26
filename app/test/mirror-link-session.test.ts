@@ -2590,9 +2590,9 @@ describe("accessory commands", () => {
     await h.call("startVergence");
     pair({ panX: 0.01, verge: 0.2 });
     await h.setState("verge", 0.5);
-    expect(loop().set!.dof).toMatchObject({ panX: 0.01, verge: 0.5 });
+    expect(loop().set!.dof).toEqual({ verge: 0.5 });
     await h.call("steer", { x: 12, y: 8 });
-    expect(loop().set).toMatchObject({ point: { x: 12, y: 8 }, dof: { panX: 0, panY: 0, verge: 0.5 } });
+    expect(loop().set).toMatchObject({ point: { x: 12, y: 8 }, dof: { panX: 0, panY: 0 } });
   });
 
   it("the loop holds the scan's centre, and the lanes go back to their tracks after it", async () => {

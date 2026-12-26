@@ -2,7 +2,7 @@
 
 Disparity Scope is the closed-loop vergence bench. You lock onto a target in the
 wide (center) view; the app extracts a template around it, matches it against the
-left and right fovea streams, and drives the mirror vergence with a PID so both
+left and right fovea streams, and drives the mirror vergence in closed loop so both
 foveas converge onto the same point at the right depth. This is where you tune
 that control loop, watch how well the two eyes agree, and inspect the raw
 template-match evidence in a dedicated debugger window.
@@ -57,13 +57,13 @@ Dragging on the lower wide view takes manual control of the vergence loop:
 1. Press on the wide view. On pointer-down the loop **resets** its pan, vertical,
    and verge corrections.
 2. Drag. Both eyes track the raw cursor ray **in parallel** — vergence goes to
-   infinity and the PID does not step, so the foveas follow your pointer
+   infinity and the loop does not step, so the foveas follow your pointer
    regardless of match quality. The **override** badge is lit and the status
    reads manual.
-3. Release. The tracker re-arms at that point and the PID resumes smoothly from
+3. Release. The tracker re-arms at that point and the loop resumes smoothly from
    the parallel pose, then re-converges every axis from scratch.
 
-This is deliberate: the earlier "keep the PID running during the drag" behavior
+This is deliberate: the earlier "keep the loop running during the drag" behavior
 could never chase a drag onto new content, because the match score collapses and
 the loop holds. Parallel follow lets you point the rig anywhere first, then let
 it converge.
@@ -113,8 +113,9 @@ The drawer's columns, left to right:
   holds the **Zoom Ratio**, which sizes the sliced-view crop. Each column's
   ↺ **reset** button (hover any icon button for its tooltip) restores its
   defaults.
-- **Pan PID**, **Depth PID**, **Vertical PID** — the Kp / Ki / Kd gains for each
-  degree of freedom, each with its own **reset**.
+- **Gains** — how fast each quantity closes its error: **Pan** (centring the pair on
+  the target), **Depth** (convergence distance) and **Vertical** (the toe between the
+  eyes), with one **reset**; below them, **Auto-Tune**.
 - **Vergence Angles** — two-way sliders for **Verge**, **Pan X**, **Pan Y**, and
   **V-Shift**: they read out the live loop state, and dragging one takes over —
   the auto-vergence corrections freeze immediately (even mid-track) and the
@@ -135,7 +136,7 @@ The drawer's columns, left to right:
   **disabled** (auto-vergence is already off there; the slider is the way
   back). Pausing or resuming during an auto-tune run aborts the run first.
 
-  The **PID Debug** panel reads out live Status, Pan X / Y, Verge, commanded
+  The **Loop** panel reads out live Status, Pan X / Y, Verge, commanded
   Distance and V-Shift. A warning glyph beside the status marks a refused
   mirror command or planner fault; hover it for the name. The ↺
   **reset** zeroes the loop state — under auto the eyes re-converge fresh;
@@ -211,8 +212,8 @@ verified on hardware.*
 
 ### Auto-tuning the gains
 
-The **Auto-Tune** group (in the Tracker column) can derive the PID gains
-experimentally instead of hand-tuning the nine sliders. These are **real
+The **Auto-Tune** group (below the gains) can derive the three gains
+experimentally. These are **real
 experiments on the rig** — the mirrors move — so the buttons only enable with a
 calibrated triple and no drag in flight; run them on a static, well-matched
 target (for the depth gains, converge on a **near** target first — a
@@ -224,8 +225,8 @@ hardware.*
 
 - **tune** — the relay stage: each axis in turn is wiggled with a small square
   wave (2–10 % of its range, hard-bounded) until a steady oscillation appears,
-  and conservative Tyreus–Luyben gains are computed from it. Seconds per axis.
-  An axis that will not oscillate keeps its previous gains (the status line
+  and a conservative gain (after Tyreus–Luyben) is computed from it. Seconds per axis.
+  An axis that will not oscillate keeps its previous gain (the status line
   names it).
 - **tune + polish** — relay first, then a joint optimization (CMA-ES): the
   target is stepped sideways repeatedly and each candidate gain set is scored
@@ -238,7 +239,7 @@ hardware.*
   pre-tune gains (only the pose is restored).
 
 The status line tracks progress (axis and cycles during relay, evaluations and
-best cost during polish). On completion the new gains land in the PID columns,
+best cost during polish). On completion the new gains land in the Gains column,
 and the loop stays **held** at the pre-tune pose — drag on the view or re-enable
 the tracker to resume closed-loop control with the new gains.
 

@@ -51,7 +51,7 @@ import { distanceToVerge, vergeToDistance } from "@lib/stereo";
 import {
   DEFAULT_VERGENCE_TUNING,
   VERGE_MIN_DISTANCE_MM,
-  type Gains,
+  GAINS,
   type VergenceTuning,
 } from "@lib/vergence/tuning";
 import RingOverlay from "./RingOverlay.vue";
@@ -649,60 +649,16 @@ const vergenceStatus = computed<{ text: string; tone: string; title: string }>(
 );
 
 // --- the shared vergence tuning block (identical to Disparity Scope) ---------
-type GainKey = "pan" | "depth" | "v_shift";
 function setTuning<K extends keyof VergenceTuning>(
   key: K,
   value: VergenceTuning[K],
 ): void {
   state.tuning = { ...state.tuning, [key]: value };
 }
-function gainRef(key: GainKey, idx: 0 | 1 | 2) {
-  return computed<number>({
-    get: () => state.tuning[key][idx],
-    set: (v) => {
-      const next = [...state.tuning[key]] as Gains;
-      next[idx] = v;
-      setTuning(key, next);
-    },
-  });
+function resetGains(): void {
+  const { pan, depth, v_shift } = DEFAULT_VERGENCE_TUNING;
+  state.tuning = { ...state.tuning, pan, depth, v_shift };
 }
-function resetGain(key: GainKey): void {
-  setTuning(key, [...DEFAULT_VERGENCE_TUNING[key]] as Gains);
-}
-const gainGroups = [
-  {
-    key: "pan" as const,
-    title: "Pan PID",
-    hint: "Common-mode aim: how the PAIR is centred on the wide-view target.",
-    range: [0, 1] as const,
-    step: 0.01,
-  },
-  {
-    key: "depth" as const,
-    title: "Depth PID",
-    hint: "Convergence distance: nulls the horizontal disparity between the foveas.",
-    range: [0, 10] as const,
-    step: 0.02,
-  },
-  {
-    key: "v_shift" as const,
-    title: "Vertical PID",
-    hint: "Vertical toe: nulls the residual vertical disparity between the foveas.",
-    range: [0, 1] as const,
-    step: 0.01,
-  },
-].map((g) => ({
-  ...g,
-  terms: [gainRef(g.key, 0), gainRef(g.key, 1), gainRef(g.key, 2)] as const,
-}));
-/** kp / ki / kd, in order — one label + hover per term, across all three
- *  groups (the Disparity Scope block's shape). */
-const GAIN_LABELS = ["Kp", "Ki", "Kd"] as const;
-const GAIN_TITLES = [
-  "Proportional gain: how much of the measured error this DOF corrects each step.",
-  "Integral gain: removes the steady-state offset the proportional term leaves behind.",
-  "Derivative gain: damps overshoot; leave at 0 unless the loop rings.",
-] as const;
 const minScore = computed<number>({
   get: () => state.tuning.min_score,
   set: (v) => setTuning("min_score", v),
@@ -1244,27 +1200,26 @@ const statusR = computed(() => ringStatus("R"));
           <span>Auto Vergence Timeout</span>
           <span>{{ state.auto_vergence_timeout_s.toFixed(1) }} s</span>
         </RangeSlider>
-        <!-- The shared vergence tuning block — the same groups, keys,
-             defaults, ranges and hovers as Disparity Scope's. -->
-        <template v-for="g in gainGroups" :key="g.key">
-          <h4 :title="g.hint">
-            <span>{{ g.title }}</span>
-            <UiButton class="reset" icon="refresh" :aria-label="`Reset ${g.title} to defaults`" title="Reset to defaults" @click="resetGain(g.key)" />
-          </h4>
-          <RangeSlider
-            v-for="(term, i) in g.terms"
-            :key="i"
-            v-model="term.value" tick-marks="major" :aria-label="`${g.title} ${GAIN_LABELS[i]}`"
-            :title="GAIN_TITLES[i]"
-            :min="g.range[0]"
-            :max="g.range[1]"
-            :neutral="DEFAULT_VERGENCE_TUNING[g.key][i]"
-            :step="g.step"
-          >
-            <span>{{ GAIN_LABELS[i] }}</span>
-            <span>{{ term.value.toFixed(2) }}</span>
-          </RangeSlider>
-        </template>
+        <!-- The shared vergence tuning block — Disparity Scope's. -->
+        <h4 title="How fast each quantity closes its error">
+          <span>Gains</span>
+          <UiButton class="reset" icon="refresh" aria-label="Reset gains to defaults" title="Reset to defaults" @click="resetGains" />
+        </h4>
+        <RangeSlider
+          v-for="g in GAINS"
+          :key="g.key"
+          :model-value="state.tuning[g.key]"
+          @update:model-value="setTuning(g.key, $event)"
+          tick-marks="major" :aria-label="`${g.label} gain`"
+          :title="g.title"
+          :min="g.range[0]"
+          :max="g.range[1]"
+          :neutral="DEFAULT_VERGENCE_TUNING[g.key]"
+          :step="g.step"
+        >
+          <span>{{ g.label }}</span>
+          <span>{{ state.tuning[g.key].toFixed(2) }}</span>
+        </RangeSlider>
         <RangeSlider
           v-model="minScore" tick-marks="both" aria-label="Min Match Score"
           title="Minimum match confidence the loop will steer on — below it the mirrors hold."

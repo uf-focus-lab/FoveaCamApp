@@ -21,7 +21,6 @@ import {
   SHIFT_LIMIT_DEG,
   VERGE_MIN_DISTANCE_MM,
   VSHIFT_LIMIT_DEG,
-  type Gains,
   type VergenceTuning,
 } from "@lib/vergence/tuning";
 import type { AutotuneProgress, AutotuneStage } from "./autotune";
@@ -35,8 +34,8 @@ const ZERO: Point2d = { x: 0, y: 0 };
 /** Matched fovea footprint + confidence, lifted into wide-frame pixels. */
 export type MatchInfo = { rect: Rect; score: number };
 
-/** All control tuning; persisted authoritatively by the orchestrator. The gain
- *  triples + match knobs are the SHARED vergence surface (@lib/vergence/tuning
+/** All control tuning. The gains
+ *  + match knobs are the SHARED vergence surface (@lib/vergence/tuning
  *  — identical in every app running the loop); `timeout` is this app's own. */
 export type Tuning = VergenceTuning & {
   /** Convergence window (ms); 0 = no timeout (iterate forever, slider max);
@@ -44,7 +43,6 @@ export type Tuning = VergenceTuning & {
   timeout: number;
 };
 
-export type { Gains };
 export { VERGE_MIN_DISTANCE_MM, SHIFT_LIMIT_DEG, VSHIFT_LIMIT_DEG };
 
 export const DEFAULT_TUNING: Tuning = {
@@ -52,7 +50,7 @@ export const DEFAULT_TUNING: Tuning = {
   timeout: 2000,
 };
 
-/** Current value of each constrained-DOF PID integrator — debug readout +
+/** Current value of each constrained DOF — readout +
  *  the payload shape for `setPid`'s manual nudge. */
 export type PidReadout = { verge: number; panX: number; panY: number; v_shift: number };
 

@@ -224,7 +224,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       if (!graph || !triple) return {};
       return graph.apply(mirrorLinkGraph(triple, {
         rectified, readers, scan: scanPipes,
-        vergence: matching ? { strip: matchLoop.stripRect(target), scales: matchLoop.scales(), params: vergenceParams() } : null,
+        vergence: matching ? { strip: matchLoop.stripRect(target), scales: matchLoop.scales(), params: { ...vergenceParams(), set: wholeWrite() } } : null,
       }));
     };
 
@@ -509,7 +509,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         ? triple.undistort.angular([px], false)[0]
         : { x: 0, y: 0 };
       // A steer re-references the loop: the new ray is the new intent.
-      if (vergenceEngaged) writeDof({ ...dof, pan: { x: 0, y: 0 } });
+      if (vergenceEngaged) writeDof({ pan: { x: 0, y: 0 } });
       steerStrip();
       s.telemetry({ target, target_angle: targetAngle });
       publishScanGeometry();
@@ -2150,8 +2150,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         scale: matchLoop.stripScale,
         lens: { focal: { ...undistort!.focal }, center: { ...undistort!.center } },
         baselineMm: s.state.baseline,
-        // The pose is the integrals: only their gain reaches the mirrors.
-        gains: { pan: pan[1], verge: depth[1], v_shift: v_shift[1] },
+        gains: { pan, verge: depth, v_shift },
         limits: { pan: SHIFT_LIMIT, verge: vergeLimit(), v_shift: VSHIFT_LIMIT },
         sensitivity, maxStep: MAX_STEP, minScore: min_score,
         // A scan's needle is a ring, not the dot it is matched against.
@@ -2170,10 +2169,13 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       graph.setParams<"vergence">(VERGENCE, params);
     }
 
-    /** Puts the node on `next` and the current target at once. */
-    function writeDof(next: VergenceSeed): void {
-      dof = next;
-      write = { n: write.n + 1, point: target, dof: { panX: next.pan.x, panY: next.pan.y, verge: next.verge, v_shift: next.v_shift } };
+    const wholeWrite = (): VergenceParams["set"] =>
+      ({ n: write.n, point: target, dof: { panX: dof.pan.x, panY: dof.pan.y, verge: dof.verge, v_shift: dof.v_shift } });
+
+    /** Puts the node on the current target and what `change` names at once. */
+    function writeDof({ pan, ...change }: Partial<VergenceSeed>): void {
+      dof = { ...dof, ...(pan && { pan }), ...change };
+      write = { n: write.n + 1, point: target, dof: { ...(pan && { panX: pan.x, panY: pan.y }), ...change } };
       syncVergence();
     }
 
@@ -2184,7 +2186,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     /** The sliders' values, taken once the pointer lets go of them. */
     function seedDofFromState(): void {
       if (!vergenceEngaged) return;
-      writeDof({ ...dof, verge: s.state.verge, v_shift: radians(s.state.shift) });
+      writeDof({ verge: s.state.verge, v_shift: radians(s.state.shift) });
       lastDofWrite = now(); // resume the mirror from THIS value, not the old one
     }
 
@@ -2736,13 +2738,13 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         // controller (the write-back's own values compare equal and no-op).
         verge() {
           const byHand = !vergenceEngaged || Math.abs(s.state.verge - dof.verge) > DOF_EPS;
-          if (vergenceEngaged && byHand) writeDof({ ...dof, verge: s.state.verge });
+          if (vergenceEngaged && byHand) writeDof({ verge: s.state.verge });
           publishScanGeometry();
           if (byHand) motion?.steerable();
         },
         shift() {
           const byHand = !vergenceEngaged || Math.abs(radians(s.state.shift) - dof.v_shift) > DOF_EPS;
-          if (vergenceEngaged && byHand) writeDof({ ...dof, v_shift: radians(s.state.shift) });
+          if (vergenceEngaged && byHand) writeDof({ v_shift: radians(s.state.shift) });
           publishScanGeometry();
           if (byHand) motion?.steerable();
         },
