@@ -15,14 +15,13 @@ import { fileURLToPath } from "node:url";
 import { validateWritablePath } from "@lib/util/fs";
 import { withoutAgentCliOptions } from "./agent-integration";
 import { installAppMenu } from "./app-menu";
-import { POPUP_DOCUMENT } from "./connector-popup";
 import { createHardwareSafety } from "./hardware-safety";
 import { createInstances, type KnownWindow } from "./instances";
 import { handle, handleFrom, pushTo } from "./ipc";
 import { profileOf } from "./profile";
 import { createServices } from "./services";
 import { createShutdown } from "./shutdown";
-import { writablePath } from "./store-access";
+import { serveStore } from "./store-handlers";
 import { StoreMain } from "./store-main";
 import { migrateStoreOnBoot } from "./store-migrate";
 import { createTeleCanvasService } from "./telecanvas-service";
@@ -31,7 +30,7 @@ import { createViewers } from "./viewers";
 import { confineSession } from "./window-isolation";
 import { consumeManifest, planFromManifest, saveManifest } from "./window-manifest";
 import { createWindows } from "./windows";
-import { onCorrupt as onCorruptStore, storeFile } from "../orchestrator/store.js";
+import { onCorrupt as onCorruptStore } from "../orchestrator/store.js";
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const profile = profileOf(process.env, app.isPackaged);
@@ -100,31 +99,7 @@ onCorruptStore((file, movedTo) => {
     detail: movedTo,
   });
 });
-/** Main's own documents have their own channels; no window reads or writes them as a store document. */
-const MAIN_DOCUMENTS = new Set(["connector", POPUP_DOCUMENT, "telecanvas-displays"]);
-function windowPath(path: string[]): string[] {
-  if (MAIN_DOCUMENTS.has(path[0]!)) throw new Error(`No window may open the ${path[0]} document.`);
-  return path;
-}
-const writable = ({ sender }: Electron.IpcMainInvokeEvent, path: string[]) =>
-  windowPath(writablePath(windowBySender.get(sender.id)?.caller.class, path));
-handleFrom("store:read", (e, path, fallback) => storeMain.read(e.sender, windowPath(path), fallback));
-handle("store:read-once", (path, fallback) => storeMain.readOnce(windowPath(path), fallback));
-handleFrom("store:patch", (e, path, ops) => storeMain.patch(e.sender, writable(e, path), ops));
-handleFrom("store:clear", (e, path) => storeMain.clear(e.sender, writable(e, path)));
-handle("store:list", (path) => storeMain.list(path));
-// Calibration records are never hard-deleted: the file goes to the OS trash first.
-handleFrom("store:trash", async (e, storePath) => {
-  const file = storeFile(writable(e, storePath));
-  if (existsSync(file)) {
-    try {
-      await shell.trashItem(file);
-    } catch (error) {
-      console.error(`[store] trashItem failed for ${file}: ${error}`);
-    }
-  }
-  await storeMain.clear(e.sender, storePath);
-});
+serveStore(storeMain, (sender) => windowBySender.get(sender.id)?.caller.class);
 
 // The renderer never names a path: the file is whatever the user picked.
 const JSON_FILTERS = [{ name: "JSON", extensions: ["json"] }];

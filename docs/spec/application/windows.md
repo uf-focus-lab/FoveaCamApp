@@ -103,7 +103,8 @@ What it does not name is refused with `not_permitted`, and reported once per cla
 | Settings | Controller: refresh, restore, format, reassign camera, read record | — | — |
 
 All five may read the performance snapshot, and any session passively; apps, debug windows and
-projections may connect pipes. The other classes get no port. Connector and Agent calls do not
+projections may connect pipes. A projection may connect any advertised ring pipe, not only the one it
+was opened for, and only to read it. The other classes get no port. Connector and Agent calls do not
 come through a port and keep their own gate. `test/session-access.test.ts` compares the table with
 the commands each window's source names, so it can be neither short nor generous.
 
