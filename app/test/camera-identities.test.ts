@@ -80,6 +80,17 @@ it("opens the one camera wanted, and asks again one that is not what was remembe
   expect(await serials()).toEqual(["Z", "B"]);
 });
 
+it("reads the hexadecimal serial FLIR lists as the decimal one its cameras report, and nobody else's", async () => {
+  rig.devices = { "FLIR-1E100150CA19-0150CA19": "22071833", "FLIR-1E10016EE1F4-016EE1F4": "24044021", "Other-1E100170954B-0170954B": "24155467" };
+  rig.listed = Object.fromEntries(Object.keys(rig.devices).map((id) => [id, id.split("-")[2]!]));
+  rig.held.add("FLIR-1E100150CA19-0150CA19");
+  await serials();
+  expect(lib.unidentifiedCameras()).toEqual(["Camera 22071833 did not open: in use by another program"]);
+  rig.held.clear();
+  await serials();
+  expect(lib.serialCheck).toEqual({ opened: 3, differed: 2 });
+});
+
 it("counts the cameras that report another serial than the bus lists", async () => {
   rig.listed["id-2"] = "0000000B";
   await serials();

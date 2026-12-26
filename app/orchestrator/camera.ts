@@ -39,6 +39,11 @@ const aravis = () => (library ??= import("core/Aravis"));
 let identities: CameraIdentities = JSON.parse(process.env.FOVEA_CAMERA_IDENTITIES ?? "{}");
 /** The serial the bus lists for each device. */
 let listedSerials = new Map<string, string>();
+/** The serial as the camera reports it. FLIR alone lists its decimal serial on the bus in
+ *  hexadecimal; the id starts with the maker's name. */
+const reportedSerial = (id: string, listed: string): string =>
+  id.startsWith("FLIR-") && /^[0-9A-F]{8}$/i.test(listed) ? String(parseInt(listed, 16)) : listed;
+
 /** How often a camera reported another serial than the bus lists for it. */
 export const serialCheck = { opened: 0, differed: 0 };
 
@@ -100,7 +105,7 @@ export function notOpened(serial: string, error: unknown): string {
 
 async function listConnected(): Promise<Map<string, CameraInfo>> {
   const { Camera } = await aravis();
-  const devices = await Camera.devices();
+  const devices = (await Camera.devices()).map(({ id, serial }) => ({ id, serial: reportedSerial(id, serial) }));
   listedSerials = new Map(devices.map(({ id, serial }) => [id, serial]));
   const unknown = new Map<string, string>(), { signal } = opening;
   const infos = await Promise.all(devices.map(async ({ id, serial }) => {

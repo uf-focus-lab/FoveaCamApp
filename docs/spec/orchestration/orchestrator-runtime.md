@@ -97,7 +97,8 @@ anything: what a camera is (vendor, model, serial) is read from it once after it
 kept by its device id in MAIN's memory, never stored, which hands it to each new process. A device
 that leaves the bus is forgotten, and one that opens as another camera is asked again.
 `perfSnapshot.cameraSerials` counts the opened cameras and those that report another serial than the
-bus lists. Callers at the same time share one listing. A session sets every camera setting it depends on when it starts; a restore record
+bus lists (FLIR lists its decimal serial in hexadecimal, which is read back; other makers' text is
+compared as it is). Callers at the same time share one listing. A session sets every camera setting it depends on when it starts; a restore record
 is a courtesy, not a requirement. So an open puts back what a killed session recorded, puts
 the camera into free run (`runFree`: timed exposure, no overlap, no trigger), read back, and
 applies its stored config. **A camera that cannot be put in the state an app needs is named
