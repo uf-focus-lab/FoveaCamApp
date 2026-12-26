@@ -12,10 +12,10 @@ const ctl = vi.hoisted(() => ({
   applyStoredConfig: undefined as unknown as (c: FakeCamera) => Promise<void>,
 }));
 
-vi.mock("core/Aravis", () => ({ Camera: { open: async (id: string) => (ctl.opens.push(id), ctl.bus.find((c) => c.serial === id)) } }));
 vi.mock("@orchestrator/camera", () => ({
   applyStoredConfig: (c: FakeCamera) => ctl.applyStoredConfig(c),
   cameraConfigPath: () => [],
+  openDevice: async (id: string) => (ctl.opens.push(id), ctl.bus.find((c) => c.serial === id)),
   connectedCameras: async () => new Map((ctl.bus = await ctl.list()).map((c) => [c.serial, { serial: c.serial }])),
 }));
 vi.mock("@orchestrator/store-hub", () => ({ read: async (_p: unknown, d: unknown) => d }));

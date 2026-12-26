@@ -14,7 +14,7 @@ import type { GraphTopology } from "@lib/orchestrator/graph-contract";
 import type { WorkloadSnapshot } from "@lib/orchestrator/stats";
 import type { FrameTopicStats } from "@lib/orchestrator/protocol";
 import type { ControlStats } from "@lib/orchestrator/control-meter";
-import { listCameraInfo } from "../camera.js";
+import { listCameraInfo, serialCheck } from "../camera.js";
 import { workloadsSnapshot } from "../metering.js";
 import { graphReport, type Row } from "../graph.js";
 import { nativeProbes } from "../native-probes.js";
@@ -99,6 +99,7 @@ export function systemSession(
             ...(control ? { control: control() } : {}),
             workloads,
             storeHub: writeCounts(),
+            cameraSerials: { ...serialCheck },
             spans: [...spans()],
             // Unified time: clock-calibration health rides the
             // same 1 Hz poll — the profiler shows which clocks are aligned.

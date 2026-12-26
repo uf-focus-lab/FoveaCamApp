@@ -31,8 +31,12 @@ class ClockCalibrator; // owner-thread clock calibration (ClockCalibration.h)
 class Camera : public Object<ArvCamera, Camera> {
 public:
   typedef RefCount::Reference<Camera> Ptr;
-  /** Device IDs on the bus; opens none. */
-  static std::vector<std::string> devices();
+  /** A device as the bus lists it: its serial may differ from the one the camera reports. */
+  struct Listed {
+    std::string id, serial;
+  };
+  /** The devices on the bus; opens none. */
+  static std::vector<Listed> devices();
   static Ptr open(const std::string &id);
   /** Opens every device that will open. */
   static std::vector<Ptr> list();

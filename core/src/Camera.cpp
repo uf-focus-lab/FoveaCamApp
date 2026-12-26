@@ -63,6 +63,19 @@ using namespace Napi;
     JS_EXCEPT(env.Undefined())                                                 \
   }
 
+template <>
+Napi::Value convert(Napi::Env env, const Napi::Value &,
+                    const std::vector<Arv::Camera::Listed> &devices) {
+  auto out = Array::New(env, devices.size());
+  for (uint32_t i = 0; i < devices.size(); i++) {
+    auto device = Napi::Object::New(env);
+    device.Set("id", devices[i].id);
+    device.Set("serial", devices[i].serial);
+    out.Set(i, device);
+  }
+  return out;
+}
+
 class CameraObject : public CoreObject<CameraObject, Arv::Camera::Ptr> {
   CORE_OBJECT_DECL(CameraObject);
 
@@ -165,7 +178,7 @@ public:
 private:
   using Cameras = std::vector<Arv::Camera::Ptr>;
   static FN(devices) {
-    return AsyncTask<std::vector<std::string>>::run(info.Env(), Arv::Camera::devices);
+    return AsyncTask<std::vector<Arv::Camera::Listed>>::run(info.Env(), Arv::Camera::devices);
   }
 
   static FN(open) {

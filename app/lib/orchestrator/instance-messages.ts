@@ -10,6 +10,7 @@
 import type { AgentOperation } from "../agent/types.js";
 import type { AppConnectorMessage } from "../connector/types.js";
 import type { WindowClass } from "../windows.js";
+import type { CameraInfo } from "./contracts.js";
 import type { StoreClientMessage, StoreServerMessage } from "../store-client.js";
 
 /** In the order an instance runs them. */
@@ -62,6 +63,11 @@ export type MainToInstance =
   | AppConnectorMessage
   | StoreServerMessage;
 
+/** What each connected camera said it is, by the device id Aravis lists. */
+export type CameraIdentities = Record<string, CameraInfo>;
+/** Sent whenever a listing changed them; MAIN keeps the last. */
+export type CameraIdentitiesMessage = { type: "camera:identities"; identities: CameraIdentities };
+
 /** How a switch drain ended. `disarmed`: the controller confirmed the mirrors off. */
 export type DrainResult = { ok: true; disarmed: boolean } | { ok: false; reason?: string };
 
@@ -73,6 +79,7 @@ export type InstanceToMain =
   | { type: "teardown"; event: TeardownEvent }
   /** The controller port in use, for the janitor. */
   | { type: "controller:port"; path: string | null }
+  | CameraIdentitiesMessage
   /** Opens the viewer on the finished recording. */
   | { type: "recording:finished"; path: string }
   | ({ type: "window:drain-result"; id: number } & DrainResult)

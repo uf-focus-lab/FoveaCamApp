@@ -13,7 +13,7 @@
 import { MessageChannelMain, utilityProcess, type WebContents } from "electron";
 import { mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { InstanceToMain, MainToInstance, WindowCaller } from "@lib/orchestrator/instance-messages";
+import type { CameraIdentities, CameraIdentitiesMessage, InstanceToMain, MainToInstance, WindowCaller } from "@lib/orchestrator/instance-messages";
 import type { ProbeCamera } from "@lib/orchestrator/probe";
 import { isStoreClientMessage } from "@lib/store-client";
 import type { AgentInstanceRequests } from "./agent-integration";
@@ -98,6 +98,9 @@ export function createInstances(deps: InstanceDeps) {
     }
   }
 
+  /** What the connected cameras said they are, for the next process that lists them. */
+  let cameraIdentities: CameraIdentities = {};
+
   /** Fork and wire one orchestrator instance (the registry's `fork`). */
   function forkInstance(id: string): InstanceProc {
     const entry = path.join(dir, "orchestrator.js");
@@ -115,6 +118,7 @@ export function createInstances(deps: InstanceDeps) {
             FOVEA_CHECKER_SPOOL: spool.path,
             FOVEA_FORK_TS: String(forkTs),
             FOVEA_INSTANCE_ID: id,
+            FOVEA_CAMERA_IDENTITIES: JSON.stringify(cameraIdentities),
           },
         });
       } catch (error) {
@@ -146,6 +150,9 @@ export function createInstances(deps: InstanceDeps) {
           registry.setSerialPath(id, message.path);
           if (message.path === null) hardware.mirrorsConfirmed();
           return hardware.writeWatchdogState();
+        case "camera:identities":
+          cameraIdentities = message.identities;
+          return;
         case "recording:finished":
           return deps.openViewer(message.path);
         case "window:drain-result": {
@@ -200,8 +207,8 @@ export function createInstances(deps: InstanceDeps) {
     }
   }
 
-  // The enumerate-only probe feeds Welcome's camera list. It never opens a camera
-  // and pauses while a hardware instance is alive, so `Camera.list()` never contends
+  // The probe feeds Welcome's camera list. It opens a camera only once after it is
+  // plugged in, and pauses while a hardware instance is alive, so it never contends
   // with an app's exclusive acquisition. Restarted if it dies; killed at quit.
   let probe: Electron.UtilityProcess | null = null;
   let probeQuitting = false;
@@ -210,14 +217,15 @@ export function createInstances(deps: InstanceDeps) {
     if (probe || probeQuitting) return;
     const probeProc = utilityProcess.fork(path.join(dir, "probe.js"), [], {
       stdio: "inherit",
-      env: { ...process.env, FOVEA_DATA_PATH: data },
+      env: { ...process.env, FOVEA_DATA_PATH: data, FOVEA_CAMERA_IDENTITIES: JSON.stringify(cameraIdentities) },
     });
     probe = probeProc;
     const probeStore = storeMain.attachProcess((m) => probeProc.postMessage(m));
     probeProc.on("message", (data: unknown) => {
       if (isStoreClientMessage(data)) return probeStore.handleMessage(data);
-      const msg = data as { type?: string; cameras?: ProbeCamera[] };
-      if (msg?.type === "probe:cameras") broadcast("probe:cameras", probedCameras = msg.cameras ?? []);
+      const msg = data as { type?: "probe:cameras"; cameras?: ProbeCamera[] } | CameraIdentitiesMessage;
+      if (msg?.type === "camera:identities") cameraIdentities = msg.identities;
+      else if (msg?.type === "probe:cameras") broadcast("probe:cameras", probedCameras = msg.cameras ?? []);
     });
     probeProc.on("exit", (code) => {
       probe = null;

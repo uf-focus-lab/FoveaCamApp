@@ -1,13 +1,13 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
-// What the connected cameras are is read from each once, then remembered by device id.
+// What the connected cameras are is read from each once after it is plugged in, and kept in MAIN's memory.
 
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const rig = vi.hoisted(() => ({ devices: {} as Record<string, string>, opens: [] as string[], held: new Set<string>(), store: {} as object }));
+const rig = vi.hoisted(() => ({ devices: {} as Record<string, string>, opens: [] as string[], held: new Set<string>(), listed: {} as Record<string, string>, told: [] as unknown[] }));
 
 vi.mock("core/Aravis", () => ({
   Camera: {
-    devices: async () => Object.keys(rig.devices),
+    devices: async () => Object.entries(rig.devices).map(([id, serial]) => ({ id, serial: rig.listed[id] ?? serial })),
     open: async (id: string) => {
       rig.opens.push(id);
       if (rig.held.has(id)) throw new Error("claimed");
@@ -16,29 +16,48 @@ vi.mock("core/Aravis", () => ({
   },
 }));
 vi.mock("@orchestrator/store-hub", () => ({
-  read: async (path: string[], fallback: unknown) => (path[0] === "camera-identities" ? rig.store : fallback),
-  write: async (_path: string[], value: object) => void (rig.store = value),
+  read: async (_path: string[], fallback: unknown) => fallback,
 }));
 
-import { listCameraInfo } from "@orchestrator/camera";
-import { acquire } from "@orchestrator/registry";
+type Module = typeof import("@orchestrator/camera") & typeof import("@orchestrator/registry");
+let lib: Module;
+/** A new process, given what MAIN remembers. */
+async function start(identities: object = {}): Promise<void> {
+  vi.resetModules();
+  vi.stubEnv("FOVEA_CAMERA_IDENTITIES", JSON.stringify(identities));
+  lib = { ...(await import("@orchestrator/camera")), ...(await import("@orchestrator/registry")) };
+}
+const serials = async () => (await lib.listCameraInfo()).map((c) => c.serial);
+const told = () => (rig.told.at(-1) as { identities: object }).identities;
 
-const serials = async () => (await listCameraInfo()).map((c) => c.serial);
-
-beforeEach(() => {
-  rig.devices = { "id-1": "A", "id-2": "B" };
-  rig.opens = [];
+beforeEach(async () => {
+  Object.assign(rig, { devices: { "id-1": "A", "id-2": "B" }, opens: [], listed: {}, told: [] });
   rig.held.clear();
-  rig.store = {};
+  (process as unknown as { parentPort: object }).parentPort = { postMessage: (message: unknown) => rig.told.push(message) };
+  await start();
+});
+afterEach(() => {
+  delete (process as unknown as { parentPort?: object }).parentPort;
+  vi.unstubAllEnvs();
 });
 
-it("opens a camera to learn what it is, and never again", async () => {
+it("opens a camera to learn what it is, and the next process does not", async () => {
   expect(await Promise.all([serials(), serials()])).toEqual([["A", "B"], ["A", "B"]]);
   expect(rig.opens).toEqual(["id-1", "id-2"]);
+  await start(told());
   expect(await serials()).toEqual(["A", "B"]);
   rig.devices["id-3"] = "C";
   expect(await serials()).toEqual(["A", "B", "C"]);
   expect(rig.opens).toEqual(["id-1", "id-2", "id-3"]);
+});
+
+it("asks a camera again after it was unplugged", async () => {
+  await serials();
+  delete rig.devices["id-1"];
+  expect(await serials()).toEqual(["B"]);
+  expect(told()).toEqual({ "id-2": { serial: "B", vendor: "V", model: "M" } });
+  rig.devices["id-1"] = "Z";
+  expect(await serials()).toEqual(["B", "Z"]);
 });
 
 it("leaves a new camera another process holds out until it opens", async () => {
@@ -51,10 +70,16 @@ it("leaves a new camera another process holds out until it opens", async () => {
 it("opens the one camera wanted, and asks again one that is not what was remembered", async () => {
   await serials();
   rig.opens = [];
-  const lease = await acquire("A");
+  const lease = await lib.acquire("A");
   expect([lease?.camera.serial, rig.opens]).toEqual(["A", ["id-1"]]);
   lease!.release();
   rig.devices["id-1"] = "Z";
-  await vi.waitFor(async () => expect(await acquire("A")).toBeNull());
+  await vi.waitFor(async () => expect(await lib.acquire("A")).toBeNull());
   expect(await serials()).toEqual(["Z", "B"]);
+});
+
+it("counts the cameras that report another serial than the bus lists", async () => {
+  rig.listed["id-2"] = "0000000B";
+  await serials();
+  expect(lib.serialCheck).toEqual({ opened: 2, differed: 1 });
 });

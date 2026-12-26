@@ -64,7 +64,7 @@ function withRigFeatures(camera: Cam, serial: string): Cam {
 }
 const opens: Record<string, number> = {};
 /** Every fake handle is the same device: `serial` tells them apart. */
-Camera.devices = async () => Object.values(SERIAL).map((serial) => `Fake-${serial}`);
+Camera.devices = async () => Object.values(SERIAL).map((serial) => ({ id: `Fake-${serial}`, serial }));
 Camera.open = async (id) => {
   const serial = id.slice("Fake-".length), [camera, ...others] = await openFake();
   if (!camera || others.length || camera.vendor !== "Aravis") throw new Error("The rig is within reach: refused");
@@ -91,8 +91,6 @@ const key = (serial: string) => getCameraKey({ vendor: "Aravis", model: "Fake", 
   probe!.release();
 }
 const put = (path: string[], value: unknown) => authority.patch(path, [{ replace: value }]);
-/** As the Welcome window's probe leaves them. */
-await put(["camera-identities"], Object.fromEntries(Object.values(SERIAL).map((serial) => [`Fake-${serial}`, { vendor: "Aravis", model: "Fake", serial }])));
 const quad = (side: number, x = 256, y = 256) => [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => ({ x: x + (a! * side) / 2, y: y + (b! * side) / 2 }));
 const poses = [-60, -30, 0, 30, 60].flatMap((x) => [-60, -30, 0, 30, 60].map((y) => ({ x, y })));
 for (const [role, serial] of Object.entries(SERIAL)) {
@@ -263,6 +261,8 @@ const snapshots = async () => Object.fromEntries((await agent({ kind: "sessions"
 // ---- the soak -----------------------------------------------------------------------------
 
 process.parentPort = parent as never;
+// As MAIN has them from the Welcome window's probe.
+process.env.FOVEA_CAMERA_IDENTITIES = JSON.stringify(Object.fromEntries(Object.values(SERIAL).map((serial) => [`Fake-${serial}`, { vendor: "Aravis", model: "Fake", serial }])));
 await import(BUNDLE);
 toHost({ type: "hardware-clear" });
 await sleep(300);

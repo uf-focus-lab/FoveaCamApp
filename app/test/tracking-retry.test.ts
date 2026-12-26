@@ -46,17 +46,15 @@ function fakeCamera(serial: string): FakeCamera {
 describe("matchTriple", () => {
   let cameras: FakeCamera[];
   let roleOf: Map<string, Role>;
-  let identities: object;
 
   beforeEach(() => {
     vi.resetModules();
     cameras = [];
     roleOf = new Map();
-    identities = {};
 
     vi.doMock("core/Aravis", () => ({
       Camera: {
-        devices: vi.fn(async () => cameras.map((c) => c.serial)),
+        devices: vi.fn(async () => cameras.map((c) => ({ id: c.serial, serial: c.serial }))),
         open: vi.fn(async (id: string) => ({ ...cameras.find((c) => c.serial === id)! })),
       },
     }));
@@ -70,13 +68,11 @@ describe("matchTriple", () => {
     vi.doMock("@orchestrator/store-hub", () => ({
       read: vi.fn(async (path: string[], fallback: unknown) => {
         const key = path[path.length - 1];
-        if (key === "camera-identities") return identities;
         for (const [serial, role] of roleOf) {
           if (getCameraKey({ vendor: "V", model: "M", serial }) === key) return { role };
         }
         return fallback;
       }),
-      write: vi.fn(async (_path: string[], value: object) => void (identities = value)),
     }));
   });
 

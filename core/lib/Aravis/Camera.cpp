@@ -17,21 +17,23 @@ static RefCount::Map<std::string, Camera> registry;
 // Aravis keeps one device list per process, which an update rebuilds.
 static std::mutex deviceList;
 
-std::vector<std::string> Camera::devices() {
+std::vector<Camera::Listed> Camera::devices() {
   std::scoped_lock lk(deviceList);
   arv_update_device_list();
-  std::vector<std::string> ids;
+  std::vector<Listed> devices;
   for (unsigned int i = 0, count = arv_get_n_devices(); i < count; i++)
-    if (const char *id = arv_get_device_id(i))
-      ids.emplace_back(id);
-  return ids;
+    if (const char *id = arv_get_device_id(i)) {
+      const char *serial = arv_get_device_serial_nbr(i);
+      devices.push_back({id, serial ? serial : ""});
+    }
+  return devices;
 }
 
 Camera::Ptr Camera::open(const std::string &id) { return registry.get(id); }
 
 std::vector<Camera::Ptr> Camera::list() {
   std::vector<Camera::Ptr> cameras;
-  for (const std::string &id : devices())
+  for (const auto &[id, serial] : devices())
     try {
       cameras.push_back(open(id));
     } catch (const Error &e) {

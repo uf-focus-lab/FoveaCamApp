@@ -6,7 +6,7 @@
 //
 // Camera-enumeration probe: a small persistent utilityProcess (its own tiny entry, no
 // session graph) that loads core, lists the devices every ~2s, and posts the list to main
-// for the status-only Welcome window. It opens a camera only the first time it sees one, to
+// for the status-only Welcome window. It opens a camera only once after it is plugged in, to
 // read what it is, so it holds no hardware and gates nothing. Main PAUSES it while a hardware app instance is
 // alive (Aravis is per-process exclusive) and RESUMES it at Welcome.
 // spec: docs/spec/orchestration/orchestrator-runtime.md#probe

@@ -166,6 +166,8 @@ export type PerfSnapshot = {
    *  workers). */
   workloads: Record<string, WorkloadSnapshot>;
   storeHub: { writes: number; updates: number; clears: number };
+  /** Cameras this process opened, and how many reported another serial than the bus lists. */
+  cameraSerials?: { opened: number; differed: number };
   /** Ring-buffer snapshot of recent boot/activation/connect timings. */
   spans: Span[];
   /** The live stream node graph, folded into this 1 Hz poll. Optional so

@@ -21,8 +21,8 @@ declare module "core/Aravis" {
   type AcquisitionMode = "Continuous" | "SingleFrame" | "MultiFrame";
 
   export class Camera extends CoreObject<Camera> {
-    /** Device IDs on the bus; opens none. */
-    static devices(): Promise<string[]>;
+    /** The devices as the bus lists them; opens none. `serial` may differ from the one the camera reports. */
+    static devices(): Promise<{ id: string; serial: string }[]>;
     /** Rejects with the reason when the device will not open. */
     static open(deviceId: string): Promise<Camera>;
     /** Opens every device that will open. */

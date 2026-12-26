@@ -10,8 +10,9 @@
 import type { Camera } from "core/Aravis";
 import { getCameraKey, initCamera } from "@lib/camera-config";
 import type { CameraInfo } from "@lib/orchestrator/contracts";
+import type { CameraIdentities } from "@lib/orchestrator/instance-messages";
 import { rigAllowed } from "./hardware-gate.js";
-import { read, write } from "./store-hub.js";
+import { read } from "./store-hub.js";
 
 /** Store path for a camera's persisted config. Accepts a live `Camera` or
  *  just its identity fields (e.g. a `CameraInfo` from `listCameraInfo()`) —
@@ -28,45 +29,69 @@ export const cameraInfo = (c: Camera): CameraInfo => ({
   vendor: c.vendor,
 });
 
-/** What each camera ever seen says it is, by device id. */
-const IDENTITIES = ["camera-identities"];
-type Identities = Record<string, CameraInfo>;
+/** What each connected camera said it is, by device id. MAIN holds it for its lifetime and
+ *  hands it to every process that lists cameras; it is never stored. */
+let identities: CameraIdentities = JSON.parse(process.env.FOVEA_CAMERA_IDENTITIES ?? "{}");
+/** The serial the bus lists for each device. */
+let listedSerials = new Map<string, string>();
+/** How often a camera reported another serial than the bus lists for it. */
+export const serialCheck = { opened: 0, differed: 0 };
+
+function know(next: CameraIdentities): void {
+  const changed = Object.keys({ ...identities, ...next }).some((id) => identities[id]?.serial !== next[id]?.serial);
+  identities = next;
+  if (changed) process.parentPort?.postMessage({ type: "camera:identities", identities });
+}
+
+/** Opens the device, or rejects with the reason; counts whether the bus named its serial. */
+export async function openDevice(id: string): Promise<Camera> {
+  const { Camera } = await import("core/Aravis");
+  const camera = await Camera.open(id);
+  const listed = listedSerials.get(id);
+  serialCheck.opened++;
+  if (listed !== camera.serial) {
+    serialCheck.differed++;
+    console.warn(`[camera] ${id}: the bus lists serial "${listed}", the camera reports "${camera.serial}"`);
+  }
+  return camera;
+}
 
 async function listConnected(): Promise<Map<string, CameraInfo>> {
   const { Camera } = await import("core/Aravis");
-  const known = await read<Identities>(IDENTITIES, {});
-  const found = new Map<string, CameraInfo>(), learned: Identities = {};
-  for (const id of await Camera.devices()) {
-    if (known[id]) {
-      found.set(id, known[id]);
+  const devices = await Camera.devices();
+  listedSerials = new Map(devices.map(({ id, serial }) => [id, serial]));
+  const found = new Map<string, CameraInfo>();
+  for (const { id } of devices) {
+    if (identities[id]) {
+      found.set(id, identities[id]);
       continue;
     }
     // A camera another process holds is not listed until it can say what it is.
-    const camera = await Camera.open(id).catch(() => null);
+    const camera = await openDevice(id).catch(() => null);
     if (!camera) continue;
     try {
-      found.set(id, (learned[id] = cameraInfo(camera)));
+      found.set(id, cameraInfo(camera));
     } finally {
       camera.release();
     }
   }
-  if (Object.keys(learned).length) await write(IDENTITIES, { ...known, ...learned });
+  know(Object.fromEntries(found));
   return found;
 }
 
 let listing: Promise<Map<string, CameraInfo>> | null = null;
 
-/** The connected cameras by device id. Opens only a camera never seen before, to read what
- *  it is; callers at the same time share one listing. */
+/** The connected cameras by device id. Opens only a device not seen since it was plugged in,
+ *  to read what it is; callers at the same time share one listing. */
 export function connectedCameras(): Promise<Map<string, CameraInfo>> {
   if (!rigAllowed()) return Promise.resolve(new Map());
   return (listing ??= listConnected().finally(() => (listing = null)));
 }
 
-/** The device behind `id` said it is another camera: the next listing asks it again. */
-export async function forgetIdentity(id: string): Promise<void> {
-  const { [id]: _, ...known } = await read<Identities>(IDENTITIES, {});
-  await write(IDENTITIES, known);
+/** The device said it is another camera: the next listing asks it again. */
+export function forgetIdentity(id: string): void {
+  const { [id]: _, ...rest } = identities;
+  know(rest);
 }
 
 export const listCameraInfo = async (): Promise<CameraInfo[]> => [...(await connectedCameras()).values()];
