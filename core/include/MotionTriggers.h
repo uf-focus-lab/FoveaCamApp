@@ -171,6 +171,9 @@ private:
   // started yet.
   bool passOver(const Trigger &trigger);
   void opened(uint32_t id, Trigger trigger);
+  // The controller's next trigger takes `tailId`: whatever held it or a later
+  // ID never fires.
+  void restartIds(uint32_t tailId);
   bool hasOpened(uint64_t key) const;
   // `chunk` in place of the queue from `firstId` on.
   void queueFrom(uint32_t firstId, const std::vector<Trigger> &chunk);

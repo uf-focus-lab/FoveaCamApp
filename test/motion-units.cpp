@@ -381,6 +381,27 @@ static void triggers() {
     EXPECT(b.sent.back().firstId == 5);
   }
   {
+    // IDs a HALT gives back name other triggers from then on: each finds its
+    // own record, and one that never fired is cancelled, not silent.
+    Bench b;
+    TriggerSchedule t(b, 3000);
+    t.expose(pulse(20'000), 1);
+    t.expose(pulse(40'000), 2);
+    t.sync();
+    t.replied(0, b.sent[0].chunk, answer(Failure::None), 2, false);
+    EXPECT(t.fired(0));
+    t.halted(0);
+    EXPECT(b.published.size() == 1 && b.published[0].first == Status::Cancelled);
+    t.expose(pulse(30'000), 3);
+    t.sync();
+    t.replied(0, b.sent.back().chunk, answer(Failure::None), 1, false);
+    const std::optional<Trigger> next = t.fired(0);
+    EXPECT(next && next->requestId == 3);
+    t.retire(b.us += 3'000'000);
+    t.retire(b.us += 3'000'000);
+    EXPECT(b.published.size() == 1);
+  }
+  {
     // A request that replaces another starts behind the last trigger it left.
     Bench b;
     TriggerSchedule t(b, 3000);

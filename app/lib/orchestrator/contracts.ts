@@ -371,6 +371,10 @@ export const controller = defineContract({
       outqHighWater: 0,
       outqSupported: true as boolean,
       txSoftFail: 0,
+      /** Packets that failed their checksum, and state or fault pushes older
+       *  than one already taken, since the connection opened. */
+      rxCorrupted: 0,
+      stalePushes: 0,
       ackRttMs: { p50: 0, p95: 0, max: 0, count: 0, baselineP50: 0 },
     },
     motion: null as MotionStat | null,

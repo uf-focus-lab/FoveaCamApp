@@ -15,7 +15,6 @@ import {
   computed,
   customRef,
   onScopeDispose,
-  nextTick,
   reactive,
   readonly,
   shallowRef,
@@ -662,6 +661,12 @@ type StreamListener = (value: any) => void;
 type OpenStream = { latest: any; listeners: Set<StreamListener>; close(): void };
 const openStreams = new WeakMap<Channel, Map<string, OpenStream>>();
 
+/** Once this window has shown what it has now; one it does not show takes 10 a second. */
+function displayed(then: () => void): void {
+  if (pageShown.value && typeof requestAnimationFrame === "function") requestAnimationFrame(then);
+  else setTimeout(then, typeof document === "undefined" ? 0 : 100);
+}
+
 /** Hold a credited telemetry stream open on `channel` while any view listens. */
 function observeStream(
   channel: Channel, session: string, key: string, codec: CreditedStream, empty: object, listener: StreamListener,
@@ -693,8 +698,7 @@ function observeStream(
         reseed = true;
         reportToTray(session, `${key} decode failed: ${errMessage(error)}`);
       } finally {
-        // Ack after Vue flushes this update's effects.
-        void nextTick(() => channel.emit(topic.streamAck(session, key), { id, ...(reseed && { reseed: true }) }));
+        displayed(() => channel.emit(topic.streamAck(session, key), { id, ...(reseed && { reseed: true }) }));
       }
     });
     const release = channel.declareFrameInterest(t);

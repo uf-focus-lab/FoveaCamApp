@@ -293,5 +293,5 @@ export async function openRig(profile: "lifted" | "baseline", eyeModels?: Record
   }
   // The same calibration under a new ID: the lanes take it as a new one.
   const recalibrate = (id: string) => m.setCalibration({ ...calibration, id } as never);
-  return { m, sim, exposures, faults, run, fly, close, recalibrate, worst: () => worst / D };
+  return { m, device, sim, exposures, faults, run, fly, close, recalibrate, worst: () => worst / D };
 }
