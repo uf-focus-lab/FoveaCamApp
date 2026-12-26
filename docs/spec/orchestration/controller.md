@@ -705,7 +705,9 @@ Source: `app/orchestrator/actuation.ts`
 The drivers are wanted on while the operator allows it, the process is not
 quiescing and at least one lease asked to energize. Every change runs in one
 chain. ENABLE and each DISABLE attempt are bounded by `REPLY_TIMEOUT_MS`; a
-DISABLE is retried once. A failed ENABLE counts as possibly on and is disabled
+DISABLE is retried once. The host sends no ENABLE within 0.5 s of the last one it sent, which
+the controller would refuse; it waits out the rest. A DISABLE never waits: whatever takes the
+drivers off ends that wait. A failed ENABLE counts as possibly on and is disabled
 when the lease ends. An unplug while possibly on leaves quiesce unconfirmed.
 
 While any energized lease asked for `baseline`, ENABLE requests baseline;

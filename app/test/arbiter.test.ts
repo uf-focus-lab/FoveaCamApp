@@ -17,6 +17,7 @@ const mockLink = {
   stalled: false,
   queue: [] as Array<() => void>,
   enables: [] as boolean[],
+  drop: () => {},
   release() {
     this.stalled = false;
     for (const reply of this.queue.splice(0)) reply();
@@ -32,7 +33,9 @@ vi.mock("core/Controller", () => {
     onState() {}
     onFault() {}
     onLog() {}
-    onClosed() {}
+    onClosed(cb: (reason: string) => void) {
+      mockLink.drop = () => { this.connected = false; cb("unplugged"); };
+    }
     close() {}
     private reply<T>(enabled: boolean, value: T): Promise<T> {
       mockLink.enables.push(enabled);
@@ -67,6 +70,21 @@ describe("ActuationArbiter", () => {
     expect(c.disable).toHaveBeenCalledTimes(2);
   });
 
+  it("is not disarmed by a link lost before the DISABLE was acknowledged", async () => {
+    for (const verdict of ["disarmed", "quiesce", "unbind"] as const) {
+      const c = new Controller({ path: "/dev/fake-lost" } as never);
+      await c.ready;
+      const arbiter = new ActuationArbiter({ replyTimeoutMs: 10 });
+      arbiter.bind(c);
+      const lease = arbiter.acquire("visit");
+      await lease.energize();
+      mockLink.drop();
+      void lease.release().catch(() => {});
+      expect(await arbiter[verdict](), verdict).toBe(false);
+      expect(await arbiter.disarmed()).toBe(false);
+    }
+  });
+
   it("is disarmed once the last lease's DISABLE is acknowledged, and not without", async () => {
     const arbiter = new ActuationArbiter({ replyTimeoutMs: 10 });
     expect(await arbiter.disarmed()).toBe(true);
@@ -96,6 +114,60 @@ describe("ActuationArbiter", () => {
     await expect(lease.energize()).rejects.toThrow(/no reply/);
     expect(await arbiter.quiesce()).toBe(true);
     expect(c.disable).toHaveBeenCalledTimes(1);
+  });
+
+  describe("within 0.5 s of the last ENABLE", () => {
+    /** Refuses an ENABLE as the firmware does. */
+    const throttling = () => {
+      const c = makeFakeDevice();
+      let last = -Infinity;
+      c.enable.mockImplementation(async () => {
+        const now = performance.now();
+        if (now - last < 500) throw Object.assign(new Error("ENABLE repeated too soon"), { status: "Throttled" });
+        last = now;
+        c.enabled = true;
+      });
+      const arbiter = new ActuationArbiter();
+      arbiter.bind(c);
+      return { c, arbiter };
+    };
+
+    it("an app opened right after another closed gets its output on, unrefused", async () => {
+      const { c, arbiter } = throttling();
+      const a = arbiter.acquire("app A");
+      await a.energize();
+      await a.release();
+      await arbiter.acquire("app B").energize();
+      expect(arbiter.driving).toBe(true);
+      expect(c.enable).toHaveBeenCalledTimes(2);
+    });
+
+    it("the operator's off and on again takes effect after the wait", async () => {
+      const { c, arbiter } = throttling();
+      await arbiter.acquire("app").energize();
+      await arbiter.operator(false);
+      expect(arbiter.driving).toBe(false);
+      await arbiter.operator(true);
+      expect(arbiter.driving).toBe(true);
+      expect(c.enable).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(["operator", "quiesce", "release", "unbind"] as const)("%s does not wait, and no ENABLE follows", async (how) => {
+      const { c, arbiter } = throttling();
+      const a = arbiter.acquire("app A");
+      await a.energize();
+      await a.release();
+      const b = arbiter.acquire("app B");
+      const energized = b.energize().catch(() => "not on");
+      await new Promise((r) => setTimeout(r, 20));
+      const began = performance.now();
+      if (how === "operator") await arbiter.operator(false);
+      else if (how === "release") await b.release();
+      else expect(await arbiter[how]()).toBe(true);
+      expect(performance.now() - began).toBeLessThan(200);
+      expect(await energized).toBe("not on");
+      expect(c.enable).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("releasing one of two idle leases does not energize", async () => {

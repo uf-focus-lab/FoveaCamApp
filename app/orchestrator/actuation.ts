@@ -9,6 +9,7 @@
 // not quiescing and at least one motion lease has asked to energize.
 // spec: docs/spec/orchestration/controller.md#actuation-arbiter
 
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Profile } from "core/Controller";
 import { report } from "./diagnostics.js";
 
@@ -39,6 +40,8 @@ export interface ActuationOptions {
 
 const DISABLE_ATTEMPTS = 2;
 export const REPLY_TIMEOUT_MS = 750;
+/** The controller refuses an ENABLE sooner after the last one (`Limits.h`). */
+const ENABLE_INTERVAL_MS = 500;
 
 export class ActuationArbiter {
   private device: Actuator | null = null;
@@ -53,6 +56,9 @@ export class ActuationArbiter {
   private on = false;
   /** A device went away while possibly energized. */
   private unconfirmed = false;
+  /** When the last ENABLE was answered or given up, whatever the device. */
+  private lastEnable = -Infinity;
+  private waiting: AbortController | null = null;
   private chain: Promise<unknown> = Promise.resolve();
   private readonly replyTimeoutMs: number;
 
@@ -83,6 +89,7 @@ export class ActuationArbiter {
     this.device = null;
     this.on = false;
     this.energized.clear();
+    this.cutWait();
     if (!c) return Promise.resolve(true);
     return this.serialize(async () => {
       const off = c.connected ? await this.disarm(c) : !c.enabled;
@@ -107,6 +114,7 @@ export class ActuationArbiter {
         if (released) return;
         released = true;
         if (!this.energized.delete(lease)) return;
+        this.cutWait();
         const error = await this.serialize(() => this.reconcile());
         if (error) throw error;
       },
@@ -120,6 +128,7 @@ export class ActuationArbiter {
    *  not take: a disable or a wanted enable was not acknowledged. */
   async operator(on: boolean): Promise<void> {
     this.operatorOn = on;
+    this.cutWait();
     const error = await this.serialize(async () => {
       const c = this.device;
       if (!on && c?.connected && !(await this.disarm(c)))
@@ -133,6 +142,7 @@ export class ActuationArbiter {
    *  an acknowledged disable, or when nothing could be energized. */
   quiesce(): Promise<boolean> {
     this.quiesced = true;
+    this.cutWait();
     return this.serialize(async () => {
       const c = this.device;
       if (!c) return !this.unconfirmed;
@@ -165,11 +175,15 @@ export class ActuationArbiter {
     const c = this.device;
     if (!c) return null;
     let error: unknown = null;
-    const profile = this.wantedProfile();
-    if (this.wanted() && (!this.on || this.onProfile !== (profile ?? null)) && c.connected) {
+    const due = () => this.device === c && this.wanted() && c.connected
+      && (!this.on || this.onProfile !== (this.wantedProfile() ?? null));
+    if (due()) await this.enableAllowed();
+    if (due()) {
+      const profile = this.wantedProfile();
       try {
         this.on = false;
-        await bounded(profile ? c.enable(profile) : c.enable(), this.replyTimeoutMs);
+        await bounded(profile ? c.enable(profile) : c.enable(), this.replyTimeoutMs)
+          .finally(() => { this.lastEnable = performance.now(); });
         this.on = this.device === c;
         this.onProfile = profile ?? null;
       } catch (e) {
@@ -180,6 +194,20 @@ export class ActuationArbiter {
         && !(await this.disarm(c)))
       return new Error("Mirror output did not disable");
     return error;
+  }
+
+  /** Waits out ENABLE_INTERVAL_MS since the last ENABLE; `cutWait` ends the wait. */
+  private async enableAllowed(): Promise<void> {
+    const rest = this.lastEnable + ENABLE_INTERVAL_MS - performance.now();
+    if (rest <= 0) return;
+    this.waiting = new AbortController();
+    await sleep(rest, undefined, { signal: this.waiting.signal }).catch(() => {});
+    this.waiting = null;
+  }
+
+  /** What takes the drivers off waits for no ENABLE. */
+  private cutWait(): void {
+    if (!this.wanted() || !this.device) this.waiting?.abort();
   }
 
   /** DISABLE with one retry, each attempt bounded. */
