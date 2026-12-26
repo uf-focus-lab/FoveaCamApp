@@ -65,6 +65,15 @@ describe("MirrorLink checker decoder", () => {
     }
   });
 
+  it.each([[10, 46], [8, 46], [15, 46], [46, 10]])("reads a lattice of %i px rows and %i px columns", (rowPitch, columnPitch) => {
+    const { image, trajectory, centers } = frame({ rowPitch, columnPitch, angle: 0, warp: false });
+    const read = createCheckerReader().read(image, { contextId: "L/a", trajectory: { ...trajectory, columns: 64, rows: 64 } }, stamp());
+    expect(read.ok).toBe(true);
+    expect(read.cells.length).toBeGreaterThanOrEqual(centers.length * .9);
+    expect(read.pitch?.row).toBeCloseTo(rowPitch, 0);
+    expect(read.pitch?.column).toBeCloseTo(columnPitch, 0);
+  });
+
   it("rejects a densely filled scan-aligned rectangular grid", () => {
     const { image, trajectory } = frame({ fullGrid: true, warp: false });
     const read = createCheckerReader().read(image, { contextId: "L/a", trajectory }, stamp());

@@ -25,7 +25,9 @@ type Step = CheckerPoint & { row: number; column: number };
 
 const MIN_SPOTS = 12;
 const MAX_SPOTS = 16_384;
-const AXIS_SLOPE = 0.33;
+/** Cones searched about the scan and strip axes, as slopes. In a lattice much
+ *  longer one way than the other, the diagonal neighbor lies inside the wide one. */
+const AXIS_SLOPES = [0.33, 0.12];
 const median = (values: number[]) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
 const magnitude = ({ x, y }: CheckerPoint) => Math.hypot(x, y);
 const unit = ({ x, y }: CheckerPoint): CheckerPoint => {
@@ -116,7 +118,7 @@ function findSpots(image: Image, marks: Uint8Array, queue: Int32Array): Spot[] {
 /** The first same-parity neighbors in the commanded strip and scan directions
  *  span TWO logical columns/rows. Searching along these directions before
  *  fitting diagonals rejects the rotated, fully occupied spot-lattice basis. */
-function estimateStep(spots: Spot[], axis: CheckerPoint): CheckerPoint | undefined {
+function estimateStep(spots: Spot[], axis: CheckerPoint, slope: number): CheckerPoint | undefined {
   const xs: number[] = [];
   const ys: number[] = [];
   const skip = Math.max(1, Math.floor(spots.length / 80));
@@ -128,7 +130,7 @@ function estimateStep(spots: Spot[], axis: CheckerPoint): CheckerPoint | undefin
       const x = candidate.x - from.x;
       const y = candidate.y - from.y;
       const along = x * axis.x + y * axis.y;
-      if (along < 3 || Math.abs(x * axis.y - y * axis.x) > AXIS_SLOPE * along) continue;
+      if (along < 3 || Math.abs(x * axis.y - y * axis.x) > slope * along) continue;
       const squared = x * x + y * y;
       if (squared >= distance) continue;
       best = candidate;
@@ -142,13 +144,13 @@ function estimateStep(spots: Spot[], axis: CheckerPoint): CheckerPoint | undefin
   return xs.length >= 4 ? { x: median(xs), y: median(ys) } : undefined;
 }
 
-function findSteps(spots: Spot[], prior?: CheckerTrajectory): { row: CheckerPoint; column: CheckerPoint } | undefined {
+function findSteps(spots: Spot[], slope: number, prior?: CheckerTrajectory): { row: CheckerPoint; column: CheckerPoint } | undefined {
   const scanAxis = unit(prior?.scanAxis ?? { x: 0, y: 1 });
   const stripAxis = unit(prior?.stripAxis ?? { x: scanAxis.y, y: -scanAxis.x });
   if (![scanAxis.x, scanAxis.y, stripAxis.x, stripAxis.y].every(Number.isFinite)) return;
   if (Math.abs(scanAxis.x * stripAxis.y - scanAxis.y * stripAxis.x) < 0.6) return;
-  const row = estimateStep(spots, scanAxis);
-  const column = estimateStep(spots, stripAxis);
+  const row = estimateStep(spots, scanAxis, slope);
+  const column = estimateStep(spots, stripAxis, slope);
   if (!row || !column) return;
   const angleSine = Math.abs(row.x * column.y - row.y * column.x) / (magnitude(row) * magnitude(column));
   if (angleSine < 0.65) return;
@@ -210,7 +212,14 @@ function latticeSteps(row: CheckerPoint, column: CheckerPoint): Step[] {
 }
 
 function fitLattice(spots: Spot[], image: Image, prior?: CheckerTrajectory): Lattice | undefined {
-  const basis = findSteps(spots, prior);
+  for (const slope of AXIS_SLOPES) {
+    const fit = fitBasis(spots, image, slope, prior);
+    if (fit) return fit;
+  }
+}
+
+function fitBasis(spots: Spot[], image: Image, slope: number, prior?: CheckerTrajectory): Lattice | undefined {
+  const basis = findSteps(spots, slope, prior);
   if (!basis) return;
   const { row, column } = basis;
   const scale = Math.min(magnitude(row), magnitude(column));
