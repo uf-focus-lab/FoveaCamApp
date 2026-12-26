@@ -1,11 +1,28 @@
 # A warm rig host
 
-Status: design and soak only. Nothing of the shipped lifecycle has changed.
+Status: **deferred** until opening each camera once is measured on the rig and sessions are made per
+visit ([stream-graph step 7](../spec/orchestration/stream-graph.md)). Two parts that hold without a
+warm host are built: [an open opens each camera once](../spec/orchestration/orchestrator-runtime.md#registry),
+and [a drain ends with a verdict](../spec/application/windows.md#instances).
 
-Today every app gets a new orchestrator process. Cameras are opened again, 3.6 to 4.3 s pass
-before the first picture on the rig, and MAIN holds the next app back until the old process is
+Today every app gets a new orchestrator process. Cameras are opened again, about 4.3 s pass
+before the streams start on the rig (table below), and MAIN holds the next app back until the old process is
 proven disarmed. The proposal: **one host process keeps the cameras and the controller link open,
 and an app switch happens inside it.** Kill and respawn stays, as the way out of any doubt.
+
+
+| Seconds after the fork | Rig, 16 opens on 2026-12-25 |
+|---|---|
+| 0 to 0.40 | process, addon, sessions, window's port |
+| 0.40 to 2.75 | `controller.connect`; beside it two listings, for the controller's roles and for the camera triple, each opening all three cameras |
+| 2.75 to 4.03 | `camera.enumerate`: the third opening, the one that is kept |
+| 4.03 to 4.17 | stored settings, three cameras in turn |
+| 4.21 to 4.26 | calibration and conversions |
+| 4.32 | stream threads start (4.13 to 4.18 in Manage Cameras, which loads no conversions) |
+| not measured | first picture: no span records it; about one frame time later at best |
+
+That the first two listings are the 2.3 s is inferred: no span covers them. Without them and with
+one open the streams should start near 2 s; the rig will say.
 
 ## States
 
@@ -47,7 +64,11 @@ renderer still imports no core.
 - the threads are the idle set, by name and count;
 - descriptors, timers and references held by native callbacks are at their idle count;
 - the controller acknowledged the disarm and no lane has an owner;
-- after a collection, RSS is at most 150 MB above the floor taken after the first full teardown.
+- `malloc` in use is at most 10 MB above, and RSS at most 100 MB above, the floor taken after one lap of
+  all apps (before that, both only show the process warming up).
+
+**What it cannot see**: module variables, what the native tables hold, the cameras' registers, and session
+state such as the 38 fields below. Those need sessions made per visit and a reset, not a check.
 
 It runs in every switch and costs one report. It must hold within 1 s, or the host recycles.
 
@@ -77,10 +98,9 @@ recycles, and a host is retired after 50 switches in any case.
 
 Paths are in `app/orchestrator` unless they say otherwise.
 
-**Motion.** The switch drain releases no lane: after Manual Control and MirrorLink the rail is still
-armed and both lanes stream for the app that left (`index.ts:202`; `motion-node.ts:876` could release
-them by owner, and nothing calls it there). The disarm
-is a one-way step of the process's end: `sessions/controller.ts:123` (`quiescing`), `teardown.ts:65`
+**Motion.** Nothing: every session's idle releases its leases by owner (`resource-session.ts:209`), the
+last one out disables the drivers, and the simulated driver pin was off when every drain returned. The
+disarm of the process's end is one-way: `sessions/controller.ts:123` (`quiescing`), `teardown.ts:65`
 (`cause`), `registry.ts:65` (`closed`).
 
 **The next app's ENABLE.** The firmware takes one per 0.5 s (`firmware/src/Safety.cpp:171`). A new process never
@@ -119,11 +139,14 @@ firmware, and visits every app in rotation in one process.
 | Descriptors | 18, every time |
 | Threads beside the idle set | controller-rx, motion, one exposure-record link; constant from the third visit |
 | Node handles | constant but for 2 to 4 timers |
-| RSS | 117 MB after the first visit, 211 after the 41st, 225 after the last; 237 at most |
+| RSS | 117 MB after the first visit, 187 after one lap, 216 after two, 225 after the last; 237 at most |
+| `malloc` in use | 7.7 MB, 22.7 after one lap, 23.1 after two, 23.5 at visit 493 |
 | JS heap | 10.6 MB, 15.2, 17.0: about 4 kB per visit |
-| Mirrors still armed | 64 (MirrorLink 28, Manual Control 23, Multi Fovea 10, Disparity 3) |
-| Lanes still streaming | 57 |
 | First picture | median 36 ms, 95 % 542, longest 563 (462 visits) |
+
+A first version of this note said the mirrors were still armed after 64 drains and lanes still streaming
+after 57. That was the controller's telemetry read 120 ms after the drain, which refreshes every 500 ms.
+The soak now reads the simulated driver pin and sends no disable of its own.
 
 The process's end after the last visit was clean: disarm acknowledged in 45 ms. With the camera handles
 kept, 130 visits gave the same clean teardowns.
@@ -144,3 +167,13 @@ handle; a foreign program asking for the cameras while the host idles.
 500 switches across all apps on synthetic cameras: no un-acknowledged command, the leak check green
 every time, no `ENABLE` refused; and on the rig the distribution of the time to the first picture
 before and after, with the 95th percentile under 1 s.
+
+## Preconditions {#preconditions}
+
+- **Sessions are constructed per visit** (`open(rig)` of step 7). First: without it the state of one visit
+  reaches the next.
+- **The disarm latch is reversible**: no ENABLE between the disarm and the next app's start. The link renews
+  the firmware lease as long as JS answers (`core/src/ControllerLink.cpp:672`), so a live host without an app
+  could stay armed.
+- **MAIN owns the switch's deadline**: 2 s from the request to the leak check's pass, then the host recycles.
+- **ENABLE is spaced 0.5 s** from the one before, by the host, not by the app's luck.
