@@ -166,6 +166,10 @@ calibrations; `core/test/115-exposure-join.ts` proves both write the same bytes.
   made no frame.
 - An exposure still unmatched after 1 s, or at stop, is written with sequence
   `-1` and its trigger time as log time.
+- Records wait for a slow join in a queue of 1024 beside the motion thread, which never
+  waits. Past that the oldest go, counted as `exposureRecordsDropped` in the motion probe.
+  The recording then has the frames and no `motion/exposures` message for them, and one
+  reported slip where the join re-anchored.
 - Eye streams are the first recorded streams named `left…` and `right…` unless
   the caller names them.
 - Session metadata carries `formatVersion` (`RECORDING_FORMAT_VERSION`, now

@@ -737,6 +737,7 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
   COUNT(trackShifts);
   COUNT(unpaced);
   COUNT(unrecorded);
+  COUNT(exposureRecordsDropped);
   COUNT(offPath);
   COUNT(strobeLate);
   COUNT(underruns);

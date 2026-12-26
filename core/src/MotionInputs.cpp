@@ -286,6 +286,16 @@ void Stream::Planner::setTrack(uint32_t id, TrackInput input, uint64_t update) {
     }
 }
 
+bool Stream::Planner::flies(uint32_t id, uint64_t update, Vec2 direction) const {
+  const auto t = tracks.find(id);
+  if (t == tracks.end() || t->second.update != update || t->second.input.direction.x != direction.x ||
+      t->second.input.direction.y != direction.y || !enabled || haltInFlight || hostStale)
+    return false;
+  return std::any_of(std::begin(lanes), std::end(lanes), [&](const LaneCtl &l) {
+    return l.program.kind != Program::Kind::Idle && l.program.aim.track == id && !l.resync && !l.faulted;
+  });
+}
+
 void Stream::Planner::setVisits(std::vector<VisitRequest> list, bool repeatTour, Jumps tourJumps) {
   for (size_t i = 0; i < list.size(); i++)
     if (list[i].shape.invalid())

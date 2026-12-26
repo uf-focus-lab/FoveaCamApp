@@ -417,6 +417,8 @@ struct Metrics {
            faults = 0, segmentPackets = 0, segments = 0, triggerPackets = 0,
            statePackets = 0, exposures = 0, skipped = 0, unpaced = 0, offPath = 0,
            strobeLate = 0, trackShifts = 0, unrecorded = 0, clamps = 0;
+  // Exposure records and events whose reader fell behind, dropped oldest first.
+  uint64_t exposureRecordsDropped = 0;
   uint32_t triggersQueued = 0;
   uint32_t links = 0, repeats = 0;
   uint64_t windowsMissed = 0, triggerHorizonUs = 0;
@@ -494,6 +496,10 @@ public:
     std::map<uint32_t, TrackInput> tracks;
   };
   Claim claim(uint8_t eyes);
+  // As a request made now that supersedes none: only a later halt or hold
+  // takes its eyes.
+  Claim joining(uint8_t eyes) const;
+  Refusal follow(const Claim &claim, const Aim (&aim)[2]);
   // Known: only looks up what was found before, and answers none, changing
   // nothing, when that takes a search. Search: up to a second; off the
   // threads that must not wait.
@@ -574,7 +580,7 @@ private:
   // A later input of the same nonzero `key`, with no other input between
   // them, supersedes it.
   void post(std::function<void(Planner &)> command, Source source = Source::Call, uint64_t key = 0);
-  uint64_t submitTrack(uint32_t id, const TrackInput &track, Source source);
+  uint64_t submitTrack(uint32_t id, const TrackInput &track, Source source, std::function<void(bool)> answer = {});
   void submitFollow(const Claim &claim, const Aim (&aim)[2], Source source);
   // Keeps the link `connect` makes while the stream is open; drops closed ones.
   LinkPtr adopt(const std::function<LinkPtr()> &connect);
@@ -596,8 +602,6 @@ private:
   std::optional<Refusal> request(const Claim &claim, uint8_t together,
                                  const std::function<std::optional<Refusal>()> &draw,
                                  const std::function<void(uint8_t)> &accept);
-  // The claims so far, as those of a request that supersedes none.
-  std::array<uint64_t, 2> claimed() const;
   // The claim's eyes no newer request took. Holds claimMtx_.
   uint8_t current(const Claim &claim) const;
   std::pair<uint64_t, Profile> configured() const;

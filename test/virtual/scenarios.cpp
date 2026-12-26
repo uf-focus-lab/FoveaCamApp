@@ -265,6 +265,63 @@ void addStalls(std::vector<Scenario> &out) {
                  }});
 }
 
+// ---- A setpoint that meets a halt -------------------------------------------------
+
+// A native source's setpoint takes three steps: it reads the claims, it is judged, it
+// reaches the planner. A halt or hold falls between any two of them.
+void lateSetpoint(Rig &rig, Report &report, bool hold, uint8_t eyes, int step, int64_t gapNs) {
+  constexpr uint8_t BOTH = LEFT | RIGHT;
+  const Vec2 from{0.01, 0}, to{-0.03, 0.02};
+  Motion::Stream &s = rig.stream();
+  const auto stop = [&] { hold ? s.hold(eyes) : s.halt(eyes); };
+  const auto set = [&](const Motion::Stream::Claim &claim) {
+    Aim aim[2];
+    aim[0].target = aim[1].target = Target::angle(to);
+    s.follow(claim, aim);
+  };
+  const auto off = [&](int e) {
+    const auto pose = rig.stream().poseAt(rig.now());
+    return pose && pose->eyes[e].angles ? std::hypot(pose->eyes[e].angles->x - to.x, pose->eyes[e].angles->y - to.y) : NAN;
+  };
+  rig.follow(LEFT, from);
+  rig.follow(RIGHT, from);
+  rig.world.run(200 * MS);
+  if (step == 0)
+    stop(), rig.world.run(gapNs);
+  const Motion::Stream::Claim claim = s.joining(BOTH);
+  if (step == 1)
+    rig.world.run(gapNs), stop(), rig.world.run(gapNs);
+  set(claim);
+  if (step == 2)
+    rig.world.run(gapNs), stop();
+  rig.world.run(100 * MS);
+  if (!hold)
+    rig.post(false), rig.world.run(100 * MS), rig.post(true);
+  rig.world.run(400 * MS);
+  const double left = off(0), right = off(1);
+  report.say("off the setpoint by %.4f and %.4f rad", left, right);
+  for (int e = 0; e < 2; e++) {
+    const double d = e ? right : left;
+    const bool stopped = eyes & (1 << e);
+    // Reached before the stop, it may have moved until then.
+    if (step == 1 && stopped)
+      report.expect(d > 0.04, "the %c eye moved after its halt", "LR"[e]);
+    if (step == 0 || !stopped)
+      report.expect(d < 1e-3, "the %c eye did not take a setpoint of its own time", "LR"[e]);
+    if (step == 2 && stopped && gapNs == 0)
+      report.expect(d > 0.04, "the %c eye went on after its halt", "LR"[e]);
+  }
+}
+
+void addLateSetpoints(std::vector<Scenario> &out) {
+  for (const bool hold : {false, true})
+    for (const auto &[name, eyes] : {std::pair("both", uint8_t(LEFT | RIGHT)), std::pair("left", LEFT)})
+      for (const int step : {0, 1, 2})
+        for (const int64_t gapNs : {int64_t(0), 5 * MS})
+          out.push_back({std::string(hold ? "hold/" : "halt/") + name + "-step" + std::to_string(step) + (gapNs ? "-late" : ""), {},
+                         [=, eyes = eyes](Rig &rig, Report &report) { lateSetpoint(rig, report, hold, eyes, step, gapNs); }});
+}
+
 // ---- 100: the app's tours -------------------------------------------------------
 
 struct Member {
@@ -2038,6 +2095,7 @@ std::vector<Scenario> scenarios() {
   addLaps(out);
   addAnchors(out);
   addSearches(out);
+  addLateSetpoints(out);
   return out;
 }
 

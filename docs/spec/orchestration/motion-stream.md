@@ -38,7 +38,10 @@ closed link. **A search posts only for the eyes no later claim has taken**, so
 none that ends late starts motion again; with no eye left its promise rejects
 as `Superseded`. A visit list flies both eyes or neither. **A halted eye moves
 only on a command issued after the halt**: not on a list still on trial, nor on
-a command that was waiting when the planner halted by itself. An `expose` waits for no search: it is scheduled on what the
+a command that was waiting when the planner halted by itself. The planner keeps,
+per eye, the claim of its last halt or hold and judges every producer by it; a
+native source claims nothing, so its setpoint carries the claims as they were
+when it arrived. An `expose` waits for no search: it is scheduled on what the
 lanes do when it is made. A calibration or profile that changes under a search
 starts it over; a track that moves on under it changes nothing, for a request
 is judged on the tracks as they were when it was made.

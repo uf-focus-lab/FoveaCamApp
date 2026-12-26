@@ -467,6 +467,8 @@ declare module "core/Motion" {
     unpaced: number;
     /** Status "Unrecorded" records. */
     unrecorded: number;
+    /** Exposure records and events whose reader fell behind, dropped oldest first. */
+    exposureRecordsDropped: number;
     /** Status "OffPath" records. */
     offPath: number;
     /** Status "Late" or "Short" records judged by their strobes. */

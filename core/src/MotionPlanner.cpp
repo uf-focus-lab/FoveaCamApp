@@ -440,7 +440,7 @@ void Stream::Planner::hostGate(int64_t host) {
   if (stale && !hostStale) {
     hostStale = true;
     fault("hostStale", -1, "host unresponsive; motion halted");
-    haltedAt = s.claim(LEFT | RIGHT).of;
+    supersede(LEFT | RIGHT, s.claim(LEFT | RIGHT).of);
     halt();
   } else if (!stale && hostStale) {
     hostStale = false;

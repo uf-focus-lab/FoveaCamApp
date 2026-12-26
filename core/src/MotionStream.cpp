@@ -88,7 +88,7 @@ Stream::Stream(Controller::Link::Ptr link, Options options)
   });
   closedSub_ = link_->onClosed([inbox](const std::string &reason) {
     inbox->post([reason](Planner &p) {
-      p.s.claim(LEFT | RIGHT);
+      p.supersede(LEFT | RIGHT, p.s.claim(LEFT | RIGHT).of);
       p.fault("closed", -1, reason);
       for (auto &l : p.lanes)
         l.program = {};
@@ -269,14 +269,19 @@ uint64_t Stream::setTrack(uint32_t id, const TrackInput &track) {
   return submitTrack(id, track, Source::Call);
 }
 
-uint64_t Stream::submitTrack(uint32_t id, const TrackInput &track, Source source) {
+uint64_t Stream::submitTrack(uint32_t id, const TrackInput &track, Source source, std::function<void(bool)> answer) {
   const uint64_t update = nextTrackUpdate_++;
   {
     std::scoped_lock lk(configMtx_);
     tracks_[id] = track;
   }
-  post([id, track, update](Planner &p) { p.setTrack(id, track, update); }, source,
-       uint64_t(id) + 1);
+  post(
+      [id, track, update, answer = std::move(answer)](Planner &p) {
+        p.setTrack(id, track, update);
+        if (answer)
+          answer(p.flies(id, update, track.direction));
+      },
+      source, uint64_t(id) + 1);
   return update;
 }
 
@@ -309,6 +314,13 @@ Refusal Stream::follow(uint8_t eyes, const Aim (&aim)[2]) {
   return {};
 }
 
+Refusal Stream::follow(const Claim &claim, const Aim (&aim)[2]) {
+  if (const auto refused = unreachable(claim.eyes, aim); refused.fault != Fault::None)
+    return refused;
+  submitFollow(claim, aim, Source::Link);
+  return {};
+}
+
 void Stream::submitFollow(const Claim &claim, const Aim (&aim)[2], Source source) {
   std::array<Program, 2> programs;
   for (int e = 0; e < 2; e++) {
@@ -336,8 +348,8 @@ void Stream::cancelExposure(uint64_t requestId) {
 
 void Stream::halt(uint8_t eyes) {
   revokeSetpoints(eyes);
-  claim(eyes);
-  post([eyes](Planner &p) {
+  post([eyes, of = claim(eyes).of](Planner &p) {
+    p.supersede(eyes, of);
     if (eyes == (LEFT | RIGHT))
       p.halt();
     else
@@ -349,8 +361,12 @@ void Stream::halt(uint8_t eyes) {
 
 void Stream::hold(uint8_t eyes) {
   revokeSetpoints(eyes);
-  claim(eyes);
-  post([eyes](Planner &p) { p.hold(eyes); });
+  post([eyes, of = claim(eyes).of](Planner &p) {
+    if (const uint8_t held = p.unhalted(eyes, of)) {
+      p.supersede(held, of);
+      p.hold(held);
+    }
+  });
 }
 
 void Stream::setRepeatLaps(bool on) {
@@ -378,6 +394,9 @@ Metrics Stream::probe() const {
     out.links = uint32_t(std::count_if(links_.begin(), links_.end(),
                                        [](const LinkPtr &l) { return l->stats().open; }));
   }
+  out.exposureRecordsDropped = recordsOut_->dropped();
+  for (const auto &events : exposureOut_)
+    out.exposureRecordsDropped += events->dropped();
   out.loop = meter_->probe(hostNow() / 1'000'000);
   out.clock = clock_.summary();
   return out;

@@ -73,7 +73,7 @@ Stream::LinkPtr Stream::linkTrack(uint32_t id, const PortPipe::OutPort &source) 
         in.distanceMm = t->distanceMm;
         in.atNs = t->atNs;
         in.maxAgeUs = t->maxAgeUs;
-        s.submitTrack(id, in, Source::Link);
+        s.submitTrack(id, in, Source::Link, t->answer);
       });
 }
 
@@ -86,7 +86,7 @@ Stream::LinkPtr Stream::linkSetpoint(uint8_t eyes, const PortPipe::OutPort &sour
   return link<Setpoint::Ptr>(source, SETPOINT_TAG, port,
                              [eyes, last, granted](Stream &s, const Setpoint::Ptr &p) {
                                // Claimed first: a halt in between supersedes it.
-                               const Claim claim{eyes, s.claimed(), {}};
+                               const Claim claim = s.joining(eyes);
                                for (int e = 0; e < 2; e++)
                                  if (eyes & (1 << e) && s.revoked_[e] != granted[e])
                                    return;
@@ -106,9 +106,7 @@ Stream::LinkPtr Stream::linkSetpoint(uint8_t eyes, const PortPipe::OutPort &sour
                                    aim[e].target = Target::direction(p->value[0], p->distanceMm);
                                    break;
                                  }
-                               const Refusal refused = s.unreachable(eyes, aim);
-                               if (refused.fault == Fault::None)
-                                 s.submitFollow(claim, aim, Source::Link);
+                               const Refusal refused = s.follow(claim, aim);
                                if (p->answer)
                                  p->answer(refused.fault, refused.lane);
                              });

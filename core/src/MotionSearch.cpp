@@ -273,9 +273,9 @@ Stream::Claim Stream::claim(uint8_t eyes) {
   return {eyes, claims_, std::move(seen)};
 }
 
-std::array<uint64_t, 2> Stream::claimed() const {
+Stream::Claim Stream::joining(uint8_t eyes) const {
   std::scoped_lock lk(claimMtx_);
-  return claims_;
+  return {eyes, claims_, {}};
 }
 
 uint8_t Stream::current(const Claim &c) const {

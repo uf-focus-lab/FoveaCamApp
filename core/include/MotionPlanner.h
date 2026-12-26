@@ -291,9 +291,14 @@ struct Stream::Planner : TriggerSchedule::Host {
   int64_t unansweredNs = 0;
   std::optional<Packet::State> state;
   bool hostStale = false;
-  // The claims made when the planner last halted the eyes itself, and which of
-  // `eyes` a request that made the claims `of` was made for since.
+  // Per eye, the claims made by its last halt or hold, and which of `eyes` a
+  // request that made the claims `of` was made for since.
   std::array<uint64_t, 2> haltedAt = {0, 0};
+  void supersede(uint8_t eyes, const std::array<uint64_t, 2> &of) {
+    for (int e = 0; e < 2; e++)
+      if (eyes & (1 << e))
+        haltedAt[e] = std::max(haltedAt[e], of[e]);
+  }
   uint8_t unhalted(uint8_t eyes, const std::array<uint64_t, 2> &of) const {
     return eyes & uint8_t((of[0] >= haltedAt[0] ? LEFT : 0) | (of[1] >= haltedAt[1] ? RIGHT : 0));
   }
@@ -447,6 +452,8 @@ struct Stream::Planner : TriggerSchedule::Host {
   // they take neither.
   bool inward(uint32_t id, Track &measured, const Track &before) const;
   void setTrack(uint32_t id, TrackInput input, uint64_t update);
+  // Whether a mirror moves on the track's update as it was given.
+  bool flies(uint32_t id, uint64_t update, Vec2 direction) const;
   // A new program or tour may draw a shape on a track sampled before it: the
   // samples are taken again, their coast cut for the shape.
   void recoast();

@@ -9,6 +9,7 @@
 #include <Motion/Fit.h>
 #include <Stream/Stream.h>
 #include <Threading/Leaky.h>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -31,6 +32,9 @@ struct TrackSample : Shared<TrackSample> {
   double distanceMm = PARALLEL;
   int64_t atNs = 0;
   uint32_t maxAgeUs = 1'000'000;
+  // Told on the stream's thread whether a mirror follows this sample as it is.
+  // Not told for one a newer sample overtakes, nor while no stream reads it.
+  std::function<void(bool)> answer;
 };
 
 // Where a lane should point, per eye [L, R]; `Direction` uses value[0] for
@@ -100,8 +104,9 @@ private:
       Threading::Leaky<typename P::element_type>::create();
 };
 
-// Every pushed item in order: a full queue drops its oldest. Pushing never
-// blocks; items pushed while nothing listens are dropped at the next start.
+// Every pushed item in order: a full queue drops its oldest and counts it.
+// Pushing never blocks; items pushed while nothing listens are dropped at the
+// next start.
 template <class P> class PortQueue : public ::Stream<P> {
 public:
   using Ptr = std::shared_ptr<PortQueue>;
@@ -121,12 +126,15 @@ public:
       std::scoped_lock lk(mtx_);
       if (closed_ || !listening_)
         return;
-      if (items_.size() == DEPTH)
+      if (items_.size() == DEPTH) {
         items_.pop_front();
+        dropped_.fetch_add(1, std::memory_order_relaxed);
+      }
       items_.push_back(std::move(item));
     }
     cv_.notify_one();
   }
+  uint64_t dropped() const { return dropped_.load(std::memory_order_relaxed); }
 
 protected:
   void start() override {
@@ -155,6 +163,7 @@ private:
   std::mutex mtx_;
   std::condition_variable cv_;
   std::deque<P> items_;
+  std::atomic<uint64_t> dropped_ = 0;
   bool closed_ = false, listening_ = false;
 };
 
