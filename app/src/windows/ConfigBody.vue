@@ -716,7 +716,7 @@ onMounted(() => {
       </label>
 
       <label class="row" title="Streamed: the app sends every lap of a settled scan. Repeated: the controller repeats one. Applies live, at the end of a lap.">
-        <span class="label">Settled scans</span>
+        <span class="label">Scan laps</span>
         <span class="field">
           <select v-model="scan_laps">
             <option value="streamed">Streamed</option>

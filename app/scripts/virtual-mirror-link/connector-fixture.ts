@@ -72,7 +72,7 @@ function listen(state: ConnectorState, http = false): ConnectorState {
   };
   const dials = [...state.dials.filter(({ owner }) => owner === "telecanvas").map(({ url }) => dial(url, "telecanvas")), ...config.dial.map(url => dial(url, "settings"))];
   if (!config.enabled || state.error) return { ...state, activity: "disabled", urls: [], peers: [], dials };
-  const hosts = config.scope === "lan" ? ["192.168.1.20", "169.254.41.7"] : ["127.0.0.1"];
+  const hosts = config.scope === "lan" ? ["127.0.0.1", "169.254.41.7", "192.168.100.120"] : ["127.0.0.1"];
   return { ...state, dials, activity: state.peers.length || http ? "active" : "idle", urls: hosts.map(host => `ws://${host}:${config.port}/connect`) };
 }
 

@@ -11,7 +11,7 @@ import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import { useArmed } from "./arm";
 import CopyButton from "./CopyButton.vue";
-import { CODE_TITLE, commandGroups, connectUrls, dialStatus, exposure, formatAge, isRunning, LAN_TITLE, lastOperationOf, operationStatus, reachOf, reachPatch, seenBy, stoppable } from "./model";
+import { bestHost, CODE_TITLE, commandGroups, connectUrls, dialStatus, exposure, formatAge, isRunning, LAN_TITLE, lastOperationOf, operationStatus, reachOf, reachPatch, seenBy, stoppable } from "./model";
 import OperationLog from "./OperationLog.vue";
 import RowScroller from "./RowScroller.vue";
 import StopButton from "./StopButton.vue";
@@ -53,7 +53,10 @@ const exposed = computed(() => exposure(state.value));
 
 const addresses = computed(() => connectUrls(state.value));
 const chosenHost = ref("");
-const address = computed(() => addresses.value.find(({ host }) => host === chosenHost.value) ?? addresses.value[0]);
+const address = computed(() => {
+  const best = bestHost(addresses.value.map(({ host }) => host));
+  return addresses.value.find(({ host }) => host === chosenHost.value) ?? addresses.value.find(({ host }) => host === best)!;
+});
 const listening = computed(() => state.value.urls.length > 0);
 const url = computed(() => state.value.urls[addresses.value.indexOf(address.value)] ?? "");
 
@@ -125,8 +128,7 @@ function run(command: string, moves: boolean) {
 <template>
   <div class="connector-panel">
     <header>
-      <span class="label" title="Where accessories and HTTP clients can connect from">Listen</span>
-      <UiSegmented class="reach" :class="{ lan: exposed.lan }" :model-value="reachOf(config)" label="Listen" :options="reaches"
+      <UiSegmented class="reach" title="Where accessories and HTTP clients can connect from" :class="{ lan: exposed.lan }" :model-value="reachOf(config)" label="Listen" :options="reaches"
         @update:model-value="$event && apply(reachPatch($event))">
         <template #option="{ option }">
           <span v-if="option.value === 'lan'" class="lan-option" :title="LAN_TITLE"><StateGlyph :class="{ hidden: !exposed.lan }" state="warning" :size="12" />LAN</span>
@@ -135,10 +137,10 @@ function run(command: string, moves: boolean) {
       </UiSegmented>
       <div class="url" :class="{ off: !listening }" :title="state.urls.join('\n')">
         <span>ws://</span>
-        <select v-if="addresses.length > 1" v-model="chosenHost" title="Address" aria-label="Address">
-          <option v-for="{ host }, i in addresses" :key="host" :value="i ? host : ''">{{ host }}</option>
+        <select v-if="addresses.length > 1" :value="address.host" @change="chosenHost = ($event.target as HTMLSelectElement).value" title="Address" aria-label="Address">
+          <option v-for="{ host } in addresses" :key="host" :value="host">{{ host }}</option>
         </select>
-        <span v-else>{{ address.host }}</span>
+        <span v-else class="host">{{ address.host }}</span>
         <span>:</span>
         <UiNumberField class="port" :model-value="port" label="Port" :min="0" :max="65535" :step="1" :digits="0"
           :disabled="applying" @update:model-value="setPort" />
@@ -212,11 +214,13 @@ function run(command: string, moves: boolean) {
 <style scoped>
 .connector-panel { display: flex; flex-direction: column; block-size: 100%; font-size: 12px; line-height: 16px; }
 header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 8px; border-block-end: 1px solid var(--ui-divider); }
-.url { flex: 1 1 250px; display: flex; align-items: center; min-inline-size: 0; font-family: var(--ui-mono); font-size: 11px; white-space: nowrap; }
+.url { flex: 1 0 auto; display: flex; align-items: center; font-family: var(--ui-mono); font-size: 11px; white-space: nowrap; }
 .url.off > span, .url.off select { color: var(--text-faint); }
-.url select { min-inline-size: 0; block-size: 22px; padding: 0 2px; border: 1px solid var(--ui-border); border-radius: 3px; background: var(--ui-surface); color: inherit; font: inherit; }
+/* As wide as the longest IPv4 address, so the port and Copy stay in place. */
+.url select, .url .host { flex: none; box-sizing: border-box; inline-size: calc(15ch + 22px); }
+.url .host { padding-inline-start: 7px; }
+.url select { block-size: 22px; padding: 0 2px; border: 1px solid var(--ui-border); border-radius: 3px; background: var(--ui-surface); color: inherit; font: inherit; }
 .port { flex: none; inline-size: 64px; margin-inline: 2px; }
-.label { color: var(--ui-muted); }
 .hidden { visibility: hidden; }
 .lan-option { display: inline-flex; align-items: center; gap: 3px; }
 /* Amber, as the glyphs beside them: the listener lets in more than this Mac's commands. */

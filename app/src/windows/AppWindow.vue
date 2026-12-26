@@ -21,6 +21,9 @@ import SessionStatus from "../components/SessionStatus.vue";
 import ProgressMonitor from "../components/ProgressMonitor.vue";
 import CrashReport from "../components/CrashReport.vue";
 import { CRASH_BAR_HEIGHT, crashShown, sessionDown } from "../components/crash-bar";
+import { guardDeadSession } from "../components/dead-session";
+import "../components/dead-session.css";
+import { overlay } from "../components/Overlay.vue";
 import ErrorTray from "../components/ErrorTray.vue";
 import { reportToTray, useSessionStatus } from "@lib/orchestrator/client";
 import TeleCanvasPusher from "../components/telecanvas/Pusher.vue";
@@ -50,6 +53,9 @@ async function resetSubApp() {
 }
 
 const titleBarHeight = ref(0);
+const page = ref<HTMLElement | null>(null);
+guardDeadSession(page, sessionDown);
+watch(sessionDown, (down) => { if (down) overlay.value = null; });
 const noCapture = computed(() => sessionDown.value ? "Orchestrator stopped" : current_capture.value ? current_capture.value.unavailable : "Capture is not available in this app");
 const captureTooltip = computed(() => noCapture.value || "Capture preview (Cmd/Ctrl-S); save immediately (Cmd/Ctrl-Shift-S)");
 
@@ -175,7 +181,7 @@ onUnmounted(() => {
 
 <template>
   <CrashReport :top="titleBarHeight" />
-  <div class="main" :class="{ stopped: sessionDown }" :inert="sessionDown" :style="{ top: titleBarHeight + (crashShown ? CRASH_BAR_HEIGHT : 0) + 'px' }">
+  <div ref="page" class="main" :class="{ 'dead-session': sessionDown }" :aria-disabled="sessionDown || undefined" :style="{ top: titleBarHeight + (crashShown ? CRASH_BAR_HEIGHT : 0) + 'px' }">
     <div v-if="captureNotice" class="capture-notice" :class="{ failed: captureFailed }"
       role="status" aria-live="polite" @click="captureNotice = ''">
       {{ captureNotice }}
@@ -281,8 +287,6 @@ onUnmounted(() => {
     user-select: none;
   }
 }
-
-.main.stopped > :deep(*:not(.session-error)) { opacity: 0.5; }
 
 .unknown-app {
   color: var(--text-muted);

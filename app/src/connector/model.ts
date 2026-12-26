@@ -40,7 +40,8 @@ export function plugGlyph(state: ConnectorState): PlugGlyph {
 function plugShape({ activity, error, peers, urls }: ConnectorState): Omit<PlugGlyph, "exposed"> {
   if (error) return { plug: activity === "disabled" ? "hollow" : "solid", mark: "fault", title: `Connector · ${error}` };
   if (activity === "disabled") return { plug: "hollow", mark: "none", title: "Connector · off" };
-  const address = urls[0] ?? "";
+  const best = bestHost(urls.map(url => new URL(url).hostname));
+  const address = urls.find(url => new URL(url).hostname === best) ?? "";
   if (activity === "idle") return { plug: "solid", mark: "none", title: `Connector · idle · ${address}` };
   const who = peers.length ? peers.map(peer => peer.name).join(", ") : "agent";
   return { plug: "solid", mark: peers.length ? "count" : "dot", title: `Connector · ${who} · ${address}` };
@@ -65,6 +66,11 @@ export function connectUrls({ urls, config }: Pick<ConnectorState, "urls" | "con
     return { host: hostname, path: (config.port === 0 ? port : "") + pathname };
   });
 }
+
+const REACH = [/^127\./, /^169\.254\./];
+/** The first address other devices can use; a loopback one only while there is no other. */
+export const bestHost = (hosts: readonly string[]): string | undefined =>
+  hosts.find(host => !REACH.some(near => near.test(host))) ?? hosts.find(host => !REACH[0]!.test(host)) ?? hosts[0];
 
 /** An entry with a known `seq` replaces the earlier one; the newest `LOG_CAPACITY` are kept. */
 export function mergeOperations(log: readonly Operation[], batch: readonly Operation[]): Operation[] {

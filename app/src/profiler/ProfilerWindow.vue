@@ -106,6 +106,14 @@ const LANE_TONE: Record<MotionLaneStat["state"], string> = {
   faulted: "fault",
 };
 
+/** Soft fails are ordinary queuing unless they keep coming. */
+const softFail = { count: null as number | null, grew: ref(false) };
+function watchSoftFail(): void {
+  const { connected, serialPressure } = ctrl.telemetry, count = connected ? serialPressure.txSoftFail : null;
+  softFail.grew.value = count !== null && softFail.count !== null && count > softFail.count;
+  softFail.count = count;
+}
+
 /** The controller's link; "—" for what nothing measured. */
 const serialRows = computed(() => {
   const { connected, serialRate, serialPressure: { outqSupported, outqBytes, outqHighWater, txSoftFail, ackRttMs } } = ctrl.telemetry;
@@ -114,7 +122,7 @@ const serialRows = computed(() => {
     { label: "tx", text: rate(serialRate.txBytesPerSec, serialRate.txPacketsPerSec) },
     { label: "rx", text: rate(serialRate.rxBytesPerSec, serialRate.rxPacketsPerSec) },
     { label: "outq", title: "Output queue (high water)", text: connected && outqSupported ? `${outqBytes} B (${outqHighWater} B)` : "—" },
-    { label: "soft-fail", title: "Writes the serial port could not take whole at once, since the connection opened; the rest was queued and sent in order", text: connected ? `${txSoftFail}` : "—", warn: connected && txSoftFail > 0 },
+    { label: "soft-fail", title: "Writes the serial port could not take whole at once, since the connection opened; the rest was queued and sent in order. Amber while the count grows", text: connected ? `${txSoftFail}` : "—", warn: softFail.grew.value },
     { label: "ACK RTT", title: `p50 / p95 / max over ${ackRttMs.count} samples; baseline p50`,
       text: connected && ackRttMs.count ? `${[ackRttMs.p50, ackRttMs.p95, ackRttMs.max].map((ms) => fmt(ms, 2)).join(" / ")} ms (${fmt(ackRttMs.baselineP50, 2)})` : "—" },
   ] as { label: string; title?: string; text: string; warn?: boolean }[];
@@ -202,6 +210,7 @@ async function tick(): Promise<void> {
     stopPolling();
     return;
   }
+  watchSoftFail();
   push(orchLoopLag, sys.telemetry.loopLag.mean);
   push(rendLoopLag, rendererLoopLag.stats.mean);
   if (motion.value) {

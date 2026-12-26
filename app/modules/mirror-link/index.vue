@@ -514,7 +514,7 @@ const scanStatus = computed(() => {
 });
 const failed = computed(() => failedCameras(telemetry.stream_faults));
 const scanGlyph = computed(() => preparing.value || scanStatus.value.tone === "muted" ? "pending" : "warning");
-const scanMarked = computed(() => preparing.value || scanSettling.value || scanStatus.value.tone === "warn");
+const scanMarked = computed(() => preparing.value || scanSettling.value || scanStatus.value.tone === "warn" || shortRows.value.some(Boolean));
 const flightShown = computed(() => !starting.value && telemetry.scan !== null);
 
 // The path asked for in volt space, closed back onto its first point for the

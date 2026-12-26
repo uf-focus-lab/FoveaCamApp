@@ -20,7 +20,9 @@ import { isDecoderInspectorWindow } from "@lib/windows";
 import { debugWindowChrome, type DebugSaveAction } from "../ui/window-chrome";
 import TitleBar from "../components/TitleBar.vue";
 import CrashReport from "../components/CrashReport.vue";
-import { CRASH_BAR_HEIGHT, crashShown } from "../components/crash-bar";
+import { CRASH_BAR_HEIGHT, crashShown, sessionDown } from "../components/crash-bar";
+import { guardDeadSession } from "../components/dead-session";
+import "../components/dead-session.css";
 import { asDebugKind, debugKindTitle, debugLoaderFor } from "./debug-registry";
 
 const props = defineProps<{ session: string; kind?: string }>();
@@ -28,6 +30,10 @@ const titleBarHeight = ref(0);
 const kind = computed(() => asDebugKind(props.kind));
 const inspector = isDecoderInspectorWindow(props.session, kind.value);
 const gallery = kind.value === "gallery" && props.session === "multi-fovea";
+/** The gallery reads files, which outlive the session. */
+const dead = computed(() => sessionDown.value && !gallery);
+const page = ref<HTMLElement | null>(null);
+guardDeadSession(page, dead);
 function backToApp() {
   window.foveaBridge.openAppWindow(props.session);
 }
@@ -60,7 +66,7 @@ watchEffect(async () => {
 <template>
   <!-- Owned sub-window of the app: surface the same orchestrator crash bar. -->
   <CrashReport :top="titleBarHeight" />
-  <div class="main" :class="{ inspector }" :style="{ top: titleBarHeight + (crashShown ? CRASH_BAR_HEIGHT : 0) + 'px' }">
+  <div ref="page" class="main" :class="{ inspector, 'dead-session': dead }" :aria-disabled="dead || undefined" :style="{ top: titleBarHeight + (crashShown ? CRASH_BAR_HEIGHT : 0) + 'px' }">
     <component :is="component" v-if="component" />
     <div v-else class="notice">
       No {{ kind }} registered for "{{ session }}"
