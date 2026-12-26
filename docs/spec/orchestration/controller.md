@@ -781,8 +781,10 @@ follows the output; the mirrors wait for a command**: `halted` goes when the out
 (`outputOff`), and the first steering step after that sends every target again. `follow`
 and `steerable()` apply the rule, `halted(on)` reports it, and a session's
 `LeaseStatus` keeps `halted` over every other status until the output is on. Trigger
-sync stays in free-run until then, so the fovea views keep streaming. The
-marker servos of Drift and Extrinsic go on from the live pose.
+sync stays in free-run until then, so the fovea views keep streaming. **Four calibration
+apps do not wait for a command**: when the output is on again Distortion links its markers to the
+mirrors, Drift and Extrinsic restart their marker servos from the live pose, and Rig goes on with
+the run it was in.
 
 ## PID override {#pid-override}
 
