@@ -246,6 +246,8 @@ export type MotionStat = {
   clock: { residualUs: number; driftPpm: number; samples: number };
   replans: number;
   underruns: number;
+  /** Triggers the controller took whose exposure record never came. */
+  unrecorded: number;
   faults: number;
   planningMaxUs: number;
   leadUs: number;

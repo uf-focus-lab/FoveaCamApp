@@ -551,6 +551,8 @@ watch(activeTab, (t) => {
           <div class="kv">
             <label>underruns</label>
             <span :class="{ warn: motion.underruns > 0 }">{{ motion.underruns }}</span>
+            <label title="Triggers whose exposure record never came">unrecorded</label>
+            <span :class="{ warn: motion.unrecorded > 0 }">{{ motion.unrecorded }}</span>
             <label>planner faults</label>
             <span :class="{ fault: motion.faults > 0 }">{{ motion.faults }}</span>
             <label>replans</label>

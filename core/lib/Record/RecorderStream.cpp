@@ -295,6 +295,8 @@ void RecorderStream::addExposure(const ExposureJoin::Exposure &record) {
   std::scoped_lock lock(joinM_);
   if (!join_)
     return;
+  if (record->unrecorded)
+    unrecorded_++;
   const int64_t now = Arv::steadyNowNs();
   join_->addExposure(record, now);
   if (now - flushedNs_ < FLUSH_NS)
@@ -542,7 +544,9 @@ void RecorderStream::writerMain() {
       try {
         char buf[32];
         std::snprintf(buf, sizeof(buf), "%g", item.durationSec);
-        writer_.addMetadata(cfg_.finalizeMetaName, {{"durationSec", buf}, {"exposureRecordsDropped", std::to_string(exposureRecordsDropped_)}});
+        writer_.addMetadata(cfg_.finalizeMetaName, {{"durationSec", buf},
+                                                    {"exposureRecordsDropped", std::to_string(exposureRecordsDropped_)},
+                                                    {"unrecordedExposures", std::to_string(unrecorded_)}});
         result.stats = writer_.end();
       } catch (const std::exception &e) {
         fail(e.what());

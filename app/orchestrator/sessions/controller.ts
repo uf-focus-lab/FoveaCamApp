@@ -59,6 +59,7 @@ export function motionStat(
     },
     replans: probe.replans,
     underruns: probe.underruns,
+    unrecorded: probe.unrecorded,
     faults: probe.faults,
     planningMaxUs: probe.planning.maxUs,
     leadUs: probe.planning.leadUs,

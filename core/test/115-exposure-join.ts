@@ -82,6 +82,9 @@ await motion.visits([
   { id: 13, eye: "R", target: at(1, -0.7), dwellUs: 2000, pulseUs: 2000 },
 ], { repeat: true });
 await waitUntil(() => records.length >= RECORDS && bench.records() >= RECORDS, 20_000, "records");
+await fake.corruptRecord();
+await waitUntil(() => records.some((r) => r.status === "Unrecorded"), 5000, "an unrecorded trigger");
+assert.equal(motion.probe().unrecorded, 1);
 unlink();
 unlinkRecorder();
 motion.close();
@@ -97,6 +100,9 @@ device.close();
     size: async () => BigInt(file.length),
     read: async (offset, length) => file.subarray(Number(offset), Number(offset + length)),
   } });
+  const counted = [];
+  for await (const { metadata } of reader.readMetadata({ name: "fovea:finalize" })) counted.push(metadata.get("unrecordedExposures"));
+  assert.deepEqual(counted, ["1"], "the recording counts it");
   const topics = new Map([...reader.channelsById].map(([id, { topic }]) => [id, topic]));
   const written: { topic: string; doc: { exposureId: number; targetId: string | null } }[] = [];
   for await (const { channelId, data } of reader.readMessages()) written.push({ topic: topics.get(channelId)!, doc: JSON.parse(Buffer.from(data).toString()) });
