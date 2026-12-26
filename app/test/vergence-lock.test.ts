@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { describe, expect, it } from "vitest";
-import { lockMark, repeatingMark } from "@modules/disparity-scope/vergence-lock";
+import { lockMark, repeatingMark } from "@src/components/vergence-lock";
 
 describe("vergence lock glyph", () => {
   it("gives each verdict its state and its own title", () => {
@@ -11,7 +11,7 @@ describe("vergence lock glyph", () => {
     expect(marks[2]!.icon).not.toBe(marks[1]!.icon);
   });
   it("marks a target that repeats beside any verdict but the one that says so", () => {
-    expect(repeatingMark("locked", true)).toMatchObject({ icon: "two-peaks", title: expect.stringContaining("repeats") });
+    expect(repeatingMark("locked", true)).toMatchObject({ icon: "two-peaks", title: expect.stringContaining("wrong repeat") });
     expect(repeatingMark("ambiguous", true)).toBeNull();
     expect(repeatingMark("locked", false)).toBeNull();
   });

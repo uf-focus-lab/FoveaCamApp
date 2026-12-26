@@ -81,6 +81,8 @@ Pointer drag → the TRACKER's override (see [Chained tracker](#tracker)). Down/
   follow a drag onto unmatched content: the strip recenters on the dragged target, the
   foveas' actual gaze leaves the strip, both scores drop below `minScore`, control
   holds, the foveas never move).
+- **On a target that repeats, the release puts Verge back to the operator's last**, if there is one
+  since a reset, so the loop starts at the depth meant and not at the repeat nearest to infinity.
 - The pointer handler writes the cursor point to the `vergence` node, which sends both eyes
   there at once, so the drag doesn't lag a match tick, and
   refreshes the freeze window NOW (`dragging` reaches the join one
@@ -193,11 +195,14 @@ about the ray to the target, rather than steering four angles that noise lets dr
   [its rivals](../orchestration/vision.md#template-match). Each eye goes by the place nearest to its
   last one, seen from the target; after a drag, any other write or a new tracker run, nearest to
   the target itself. So the loop follows a changing depth and locks. The result says `repeating`
-  (`vergence_repeating`) until 5 matches in a row name no rival; a match that skips them in between
-  is judged by the last spacing.
-- **Ambiguous**: another place is less than twice as far as the nearest. The loop steps nothing.
-  A drag, a write or a target that moves back ends it. An eye that starts more than half a period off
-  settles on the wrong repeat: nothing in the picture tells them apart.
+  (`vergence_repeating`) until 5 matches in a row name no rival. The least spacing seen is remembered
+  until the next new start.
+- **Ambiguous**: another place is less than twice as far as the nearest, or the nearest is more than
+  half the remembered spacing away (the place it followed faded), or a target that repeats matches
+  [too faintly](../orchestration/vision.md#template-match) to name the others. The loop steps nothing.
+  A new start or a target that comes back ends it. An eye that starts more than half a period off
+  settles on the wrong repeat: nothing in the picture tells them apart. A target that never scores
+  enough to name a rival is not seen to repeat.
 - **The pose is the integral.** Each quantity moves by `gain × error × dt`, with `dt` the time
   since the last step in ms × `sensitivity`, at most 10, and stays within its limits.
 

@@ -1,4 +1,5 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+// The glyphs beside a vergence status.
 import type { VergenceLock } from "@lib/vergence/lock";
 import type { Status } from "@src/ui/status";
 
@@ -14,9 +15,10 @@ const MARKS: Record<VergenceLock, LockMark> = {
   "held": { state: "idle", title: "Vergence held by the operator, a drag, a timeout or Autotune" },
 };
 
-/** Beside the lock's glyph while the target repeats; `ambiguous` says it already. */
+/** While the target repeats, beside any verdict but `ambiguous`, which says it already. */
+export const REPEATING = { state: "idle", icon: "two-peaks", title: "The target repeats: this may be the wrong repeat" } as const satisfies LockMark;
 export const repeatingMark = (lock: VergenceLock | null, repeating: boolean): LockMark | null =>
-  repeating && lock && lock !== "ambiguous" ? { state: "idle", icon: "two-peaks", title: "The target repeats: each eye keeps to the nearest place" } : null;
+  repeating && lock && lock !== "ambiguous" ? REPEATING : null;
 
 /** The glyph of `telemetry.vergence_lock`; null while the loop has no verdict. */
 export const lockMark = (lock: VergenceLock | null): LockMark | null => lock && MARKS[lock];

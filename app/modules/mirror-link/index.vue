@@ -46,6 +46,7 @@ import UiToggle from "@src/ui/UiToggle.vue";
 import "@src/ui/native-controls.css";
 import RangeSlider from "@src/ui/RangeSlider.vue";
 import Drawer from "@src/components/Drawer.vue";
+import { REPEATING } from "@src/components/vergence-lock";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import { distanceToVerge, vergeToDistance } from "@lib/stereo";
 import {
@@ -612,6 +613,9 @@ const vergenceHint = computed(() =>
       : "Converge both foveas on the wide view's target",
 );
 
+/** `hold: match ambiguous` says it already. */
+const repeating = computed(() => engaged.value && telemetry.vergence_repeating && telemetry.vergence_status !== "hold: match ambiguous");
+
 const vergenceStatus = computed<{ text: string; tone: string; title: string }>(
   () => {
     const text = telemetry.vergence_status;
@@ -995,6 +999,7 @@ const statusR = computed(() => ringStatus("R"));
           <div class="vergence-status" :class="vergenceStatus.tone" :title="vergenceStatus.title">
             <span class="status-text">Vergence: {{ vergenceStatus.text }}</span>
             <StateGlyph :class="{ hidden: vergenceStatus.tone !== 'warn' }" state="warning" :title="vergenceStatus.title" />
+            <StateGlyph :class="{ hidden: !repeating }" :state="REPEATING.state" :icon="REPEATING.icon" :title="REPEATING.title" />
           </div>
         </div>
         <div class="display-controls ui-controls native-controls" aria-label="Gain and display controls">

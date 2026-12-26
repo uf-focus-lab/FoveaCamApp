@@ -39,7 +39,7 @@ import PosView from "@src/components/PosView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import { sessionDown } from "@src/components/crash-bar";
 import UiIcon from "@src/ui/UiIcon.vue";
-import { lockMark, repeatingMark, type LockMark } from "./vergence-lock";
+import { lockMark, repeatingMark, type LockMark } from "@src/components/vergence-lock";
 import InlineSelect from "@src/components/InlineSelect.vue";
 import Drawer from "@src/components/Drawer.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";

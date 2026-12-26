@@ -169,6 +169,8 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
     }
 
     /** An operator's write: the eyes go there at once, standing still. */
+    /** The Verge the operator wrote last, null after a reset. */
+    let operatorVerge: number | null = null;
     function command(change: { point?: Point2d; dof?: Partial<PidReadout> }): void {
       if (change.dof) dof = clampDof({ ...dof, ...change.dof }, limits());
       write = { n: write.n + 1, point: change.point, dof: change.dof && pick(dof, Object.keys(change.dof) as (keyof PidReadout)[]) };
@@ -922,6 +924,8 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
           } else {
             dragging = false;
             windowStart = now(); // drag end restarts the convergence window
+            // From parallel, a target that repeats would lock on the repeat nearest to infinity.
+            if (repeating && operatorVerge !== null && !override.engaged) command({ dof: { verge: operatorVerge } });
             publishOverridden(false);
             if (tk) {
               // releaseOverride RE-ARMS the tracker at the drag end; the law goes
@@ -946,6 +950,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
         },
         async reset_vergence() {
           cancelAutotune("vergence reset");
+          operatorVerge = null;
           if (!override.engaged) command({ dof: ZERO_DOF });
         },
         async setPid({ dof: key, value }) {
@@ -958,6 +963,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
           latchManualHold();
           status = "held";
           // A pinned override outranks it.
+          if (key === "verge") operatorVerge = value;
           if (!override.engaged) command({ dof: { [key]: value } });
         },
         /** PAUSE = the slider-write takeover without a value change (spec
