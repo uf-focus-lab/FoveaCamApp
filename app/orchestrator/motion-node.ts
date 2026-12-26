@@ -363,6 +363,15 @@ export class MotionNode {
     return this.arbiter.permitted;
   }
 
+  /** The drivers go on once the controller takes an ENABLE again. */
+  get enabling(): boolean {
+    return this.arbiter.enabling;
+  }
+
+  onEnabling(cb: () => void): void {
+    this.arbiter.onEnabling = cb;
+  }
+
   /** The drivers are on by an acknowledged ENABLE. */
   get driving(): boolean {
     return this.arbiter.driving;

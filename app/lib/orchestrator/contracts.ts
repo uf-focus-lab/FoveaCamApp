@@ -354,6 +354,8 @@ export const controller = defineContract({
     /** The drivers may be energized: from the moment ENABLE is sent until a
      *  DISABLE is acknowledged. */
     enabled: false as boolean,
+    /** ENABLE waits up to 0.5 s until the controller takes one again. */
+    enabling: false as boolean,
     /** Reason of the last autonomous disarm. */
     disarm: "none" as ControllerDisarm,
     /** The controller refuses ENABLE until reset (crash or repeated watchdog). */

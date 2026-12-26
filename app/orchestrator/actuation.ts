@@ -18,6 +18,8 @@ import { report } from "./diagnostics.js";
 export interface Actuator {
   readonly connected: boolean;
   readonly enabled: boolean;
+  /** Connecting had to switch the drivers off. */
+  readonly foundOn?: boolean;
   enable(profile?: Profile): Promise<void>;
   disable(): Promise<void>;
 }
@@ -40,7 +42,7 @@ export interface ActuationOptions {
 
 const DISABLE_ATTEMPTS = 2;
 export const REPLY_TIMEOUT_MS = 750;
-/** The controller refuses an ENABLE sooner after the last one (`Limits.h`). */
+/** The controller refuses to power up sooner after it did, or after a disarm finished (`Limits.h`). */
 const ENABLE_INTERVAL_MS = 500;
 
 export class ActuationArbiter {
@@ -56,9 +58,11 @@ export class ActuationArbiter {
   private on = false;
   /** A device went away while possibly energized. */
   private unconfirmed = false;
-  /** When the last ENABLE was answered or given up, whatever the device. */
-  private lastEnable = -Infinity;
+  /** When the last ENABLE or DISABLE was answered or given up, whatever the device. */
+  private lastSwitch = -Infinity;
   private waiting: AbortController | null = null;
+  /** Told when an ENABLE starts and ends waiting for its time. */
+  onEnabling: (() => void) | null = null;
   private chain: Promise<unknown> = Promise.resolve();
   private readonly replyTimeoutMs: number;
 
@@ -75,9 +79,15 @@ export class ActuationArbiter {
     return this.on;
   }
 
+  /** The drivers go on once the controller takes an ENABLE again. */
+  get enabling(): boolean {
+    return !!this.waiting;
+  }
+
   /** A freshly connected device; connecting already disabled it. */
   bind(device: Actuator): void {
     this.device = device;
+    if (device.foundOn) this.lastSwitch = performance.now();
     this.on = false;
     this.unconfirmed = false;
   }
@@ -177,13 +187,14 @@ export class ActuationArbiter {
     let error: unknown = null;
     const due = () => this.device === c && this.wanted() && c.connected
       && (!this.on || this.onProfile !== (this.wantedProfile() ?? null));
-    if (due()) await this.enableAllowed();
+    // One that is on answers an ENABLE at once.
+    if (due() && !this.on) await this.enableAllowed();
     if (due()) {
       const profile = this.wantedProfile();
       try {
         this.on = false;
         await bounded(profile ? c.enable(profile) : c.enable(), this.replyTimeoutMs)
-          .finally(() => { this.lastEnable = performance.now(); });
+          .finally(() => { this.lastSwitch = performance.now(); });
         this.on = this.device === c;
         this.onProfile = profile ?? null;
       } catch (e) {
@@ -196,13 +207,16 @@ export class ActuationArbiter {
     return error;
   }
 
-  /** Waits out ENABLE_INTERVAL_MS since the last ENABLE; `cutWait` ends the wait. */
+  /** Waits out ENABLE_INTERVAL_MS since the last ENABLE or disarm; `cutWait` ends the wait. */
   private async enableAllowed(): Promise<void> {
+    if (this.lastSwitch + ENABLE_INTERVAL_MS <= performance.now()) return;
     const { signal } = this.waiting = new AbortController();
+    this.onEnabling?.();
     // A timer may fire a little early.
-    for (let rest; !signal.aborted && (rest = this.lastEnable + ENABLE_INTERVAL_MS - performance.now()) > 0; )
+    for (let rest; !signal.aborted && (rest = this.lastSwitch + ENABLE_INTERVAL_MS - performance.now()) > 0; )
       await sleep(Math.ceil(rest), undefined, { signal }).catch(() => {});
     this.waiting = null;
+    this.onEnabling?.();
   }
 
   /** What takes the drivers off waits for no ENABLE. */
@@ -220,6 +234,8 @@ export class ActuationArbiter {
         return true;
       } catch (e) {
         last = e;
+      } finally {
+        this.lastSwitch = performance.now();
       }
     }
     report("controller", `Mirror disable failed: ${errorMessage(last)}`);

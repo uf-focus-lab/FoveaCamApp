@@ -74,6 +74,7 @@ export class Controller {
   private _state: ControllerState | null = null;
   private _grant: ProfileGrant = NO_GRANT;
   private _enabled = false;
+  private _foundOn = false;
   private enableGeneration = 0;
   private closed = false;
   private readonly disarmListeners = new Set<(reason: DisarmReason | "unknown") => void>();
@@ -92,7 +93,7 @@ export class Controller {
     this.ready = (async () => {
       this._firmware = await withDeadline(device.verifyVersion());
       this._state = await withDeadline(device.state());
-      this._enabled = this._state.enabled;
+      this._enabled = this._foundOn = this._state.enabled;
       device.onState(state => this.applyState(state));
       device.onFault(fault => this.faultListeners.forEach(cb => cb(fault)));
       device.onLog(text => this.logListeners.forEach(cb => cb(text)));
@@ -111,6 +112,11 @@ export class Controller {
    *  leaves it so. */
   get enabled(): boolean {
     return this._enabled;
+  }
+
+  /** Connecting had to switch the drivers off. */
+  get foundOn(): boolean {
+    return this._foundOn;
   }
 
   get firmware(): FirmwareVersion | null {

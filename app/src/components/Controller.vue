@@ -47,7 +47,7 @@ const tooltip = computed(() => {
   if (pending.value) return "Controller connecting";
   if (!connected.value) return "Controller disconnected";
   const lines = [
-    [telemetry.enabled ? "Controller enabled" : "Controller connected, drivers off",
+    [telemetry.enabled ? "Controller enabled" : telemetry.enabling ? "Controller enabling" : "Controller connected, drivers off",
       telemetry.firmware && `firmware ${telemetry.firmware}`].filter(Boolean).join(" · "),
   ];
   if (telemetry.safeMode) lines.push("Safe mode: enable refused until reset");

@@ -718,8 +718,10 @@ Source: `app/orchestrator/actuation.ts`
 The drivers are wanted on while the operator allows it, the process is not
 quiescing and at least one lease asked to energize. Every change runs in one
 chain. ENABLE and each DISABLE attempt are bounded by `REPLY_TIMEOUT_MS`; a
-DISABLE is retried once. The host sends no ENABLE within 0.5 s of the last one it sent, which
-the controller would refuse; it waits out the rest. A DISABLE never waits: whatever takes the
+DISABLE is retried once. **The host sends no ENABLE within 0.5 s of the last ENABLE it sent or the last
+disarm it saw finish** (answered or given up; also the one a connect does to drivers it finds on): the
+controller would refuse it. It waits out the rest, and the Controller indicator's tooltip reads
+"Controller enabling". Drivers that are on answer an ENABLE at once, so that one does not wait. A DISABLE never waits: whatever takes the
 drivers off ends that wait. A failed ENABLE counts as possibly on and is disabled
 when the lease ends. An unplug while possibly on leaves quiesce unconfirmed.
 

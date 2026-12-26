@@ -116,16 +116,22 @@ describe("ActuationArbiter", () => {
     expect(c.disable).toHaveBeenCalledTimes(1);
   });
 
-  describe("within 0.5 s of the last ENABLE", () => {
-    /** Refuses an ENABLE as the firmware does. */
+  describe("within 0.5 s of the last ENABLE or disarm", () => {
+    /** Refuses an ENABLE as the firmware does (`Safety.cpp`): both a power-up and the end of a
+     *  disarm start the time again, and one that is on takes any. */
     const throttling = () => {
       const c = makeFakeDevice();
       let last = -Infinity;
       c.enable.mockImplementation(async () => {
+        if (c.enabled) return;
         const now = performance.now();
         if (now - last < 500) throw Object.assign(new Error("ENABLE repeated too soon"), { status: "Throttled" });
         last = now;
         c.enabled = true;
+      });
+      c.disable.mockImplementation(async () => {
+        if (c.enabled) last = performance.now();
+        c.enabled = false;
       });
       const arbiter = new ActuationArbiter();
       arbiter.bind(c);
@@ -150,6 +156,39 @@ describe("ActuationArbiter", () => {
       await arbiter.operator(true);
       expect(arbiter.driving).toBe(true);
       expect(c.enable).toHaveBeenCalledTimes(2);
+    });
+
+    it("counts from the disarm, however long the output was on, and says that it waits", async () => {
+      const { c, arbiter } = throttling();
+      const told: boolean[] = [];
+      arbiter.onEnabling = () => told.push(arbiter.enabling);
+      const a = arbiter.acquire("app A");
+      await a.energize();
+      expect(told).toEqual([]);
+      await new Promise((r) => setTimeout(r, 600));
+      await a.release();
+      await arbiter.acquire("app B").energize();
+      expect(arbiter.driving).toBe(true);
+      expect(c.enable).toHaveBeenCalledTimes(2);
+      expect(told).toEqual([true, false]);
+    });
+
+    it("another profile while on is asked for at once", async () => {
+      const { c, arbiter } = throttling();
+      await arbiter.acquire("tour").energize();
+      const began = performance.now();
+      await arbiter.acquire("study", { profile: "baseline" }).energize();
+      expect(performance.now() - began).toBeLessThan(200);
+      expect(c.enable).toHaveBeenLastCalledWith("baseline");
+    });
+
+    it("counts from a connect that found the drivers on", async () => {
+      const { c, arbiter } = throttling();
+      await c.enable();
+      await c.disable();
+      arbiter.bind(Object.assign(c, { foundOn: true }));
+      await arbiter.acquire("app").energize();
+      expect(arbiter.driving).toBe(true);
     });
 
     it.each(["operator", "quiesce", "release", "unbind"] as const)("%s does not wait, and no ENABLE follows", async (how) => {

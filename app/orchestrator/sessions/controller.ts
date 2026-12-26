@@ -244,6 +244,7 @@ export function controllerSession(
       return {
         connected: !!c?.connected,
         enabled: !!c?.enabled,
+        enabling: node().enabling,
         disarm: state?.disarm ?? "none",
         safeMode: !!state?.safeMode,
         firmware: c?.firmware ? `${c.firmware.major}.${c.firmware.minor}.${c.firmware.patch}` : "",
@@ -364,6 +365,7 @@ export function controllerSession(
                 setActiveController(c);
                 announcePort(c.port);
                 node().bindController(c);
+                node().onEnabling(publish);
                 c.onDisarmed(reason => {
                   report("controller", `Mirror output disarmed by the controller (${reason})`);
                   publish();
