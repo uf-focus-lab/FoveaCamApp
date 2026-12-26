@@ -295,6 +295,8 @@ export function controllerSession(
             outqHighWater: cur.outqHighWater,
             outqSupported: cur.outqSupported,
             txSoftFail: cur.txSoftFail,
+            rxCorrupted: cur.rxCorrupted,
+            stalePushes: cur.stalePushes,
             ackRttMs: cur.ackRttMs,
           },
           motion: probe

@@ -515,7 +515,9 @@ exposure window. Fields beyond `target`, `shape`, `phaseAnchorNs`, `eye`,
 - A trigger the controller took whose record never arrives (its packet lost
   on the wire) is reported a second past its strobe deadline with status
   `Unrecorded`, `reason` `"no record from the controller"`, and a warning;
-  probe `unrecorded` counts them. A record arriving before its trigger left
+  probe `unrecorded` counts them. One a disable or HALT took off the
+  controller's queue is `Disabled` or `Cancelled` instead, whether or not its
+  record came. A record arriving before its trigger left
   the queue still settles it once.
 - Records report per eye the sweep tolerance (`sweepToleranceD`), the size
   flown as a part of the size asked (`reach`) and the modelled mirror's largest

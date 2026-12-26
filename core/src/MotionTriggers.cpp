@@ -454,7 +454,7 @@ void TriggerSchedule::queued(uint32_t firstId, const std::vector<Trigger> &chunk
       if (queueBase_ + uint32_t(i) < tailId)
         opened(queueBase_ + uint32_t(i), queue_[i]);
     queue_.clear();
-    queueBase_ = tailId;
+    restartIds(tailId);
     return;
   }
   if (firstId < queueBase_)
@@ -468,6 +468,16 @@ void TriggerSchedule::queued(uint32_t firstId, const std::vector<Trigger> &chunk
 void TriggerSchedule::opened(uint32_t id, Trigger t) {
   t.recorded = recordedEarly_.erase(id) > 0;
   opened_[id] = std::move(t);
+}
+
+void TriggerSchedule::restartIds(uint32_t tailId) {
+  const auto unfired = opened_.lower_bound(tailId);
+  for (auto it = unfired; it != opened_.end(); ++it)
+    if (!it->second.recorded)
+      fail(it->second, Status::Cancelled);
+  opened_.erase(unfired, opened_.end());
+  recordedEarly_.erase(recordedEarly_.lower_bound(tailId), recordedEarly_.end());
+  queueBase_ = tailId;
 }
 
 bool TriggerSchedule::hasOpened(uint64_t key) const {
@@ -528,7 +538,7 @@ void TriggerSchedule::halted(uint32_t tailId) {
     opened(queueBase_ + uint32_t(i), queue_[i]);
   plan_.clear();
   queue_.clear();
-  queueBase_ = tailId;
+  restartIds(tailId);
 }
 
 std::optional<Trigger> TriggerSchedule::fired(uint32_t id) {

@@ -551,8 +551,12 @@ watch(activeTab, (t) => {
           <div class="kv">
             <label>underruns</label>
             <span :class="{ warn: motion.underruns > 0 }">{{ motion.underruns }}</span>
-            <label title="Triggers whose exposure record never came">unrecorded</label>
+            <label title="Triggers that fired whose exposure record never came; cancelled ones are not counted">unrecorded</label>
             <span :class="{ warn: motion.unrecorded > 0 }">{{ motion.unrecorded }}</span>
+            <label title="Packets from the controller that failed their checksum, since the connection opened">corrupted</label>
+            <span :class="{ warn: ctrl.telemetry.serialPressure.rxCorrupted > 0 }">{{ ctrl.telemetry.serialPressure.rxCorrupted }}</span>
+            <label title="Controller state and fault messages dropped as older than one already taken, since the connection opened">stale pushes</label>
+            <span :class="{ warn: ctrl.telemetry.serialPressure.stalePushes > 0 }">{{ ctrl.telemetry.serialPressure.stalePushes }}</span>
             <label>planner faults</label>
             <span :class="{ fault: motion.faults > 0 }">{{ motion.faults }}</span>
             <label>replans</label>
