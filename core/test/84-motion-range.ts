@@ -96,8 +96,9 @@ for (const profile of ["baseline", "lifted"] as const) {
     assert.equal(quick.periodUs, 10_000, "a period quicker than the caps allow is kept");
     assert(authored.reach === 1 && (quick.reach < 1 || quick.residualD > authored.residualD),
       `with what it lacks reported: ${json([quick.reach, quick.residualD, authored.residualD])}`);
+    const before = motion.probe().lanes.map((l) => l.program.revision);
     await motion.scan("both", { shape: { kind: "ring", periodUs: 50_000, ampRad: RING_V } });
-    await sleep(200);
+    await waitUntil(() => motion.probe().lanes.every((l, e) => l.program.revision > before[e]), 2000, "the ring replaces the snake");
     assert.deepEqual(
       calls.map((e) => [e.code, e.lane, e.index]),
       [
