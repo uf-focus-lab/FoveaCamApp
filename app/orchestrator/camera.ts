@@ -102,7 +102,7 @@ async function listConnected(): Promise<Map<string, CameraInfo>> {
   const { Camera } = await aravis();
   const devices = await Camera.devices();
   listedSerials = new Map(devices.map(({ id, serial }) => [id, serial]));
-  const unknown = new Map<string, string>();
+  const unknown = new Map<string, string>(), { signal } = opening;
   const infos = await Promise.all(devices.map(async ({ id, serial }) => {
     if (identities[id]) return identities[id];
     try {
@@ -114,7 +114,7 @@ async function listConnected(): Promise<Map<string, CameraInfo>> {
         camera.release();
       }
     } catch (error) {
-      if (!opening.signal.aborted) unknown.set(id, notOpened(serial, error));
+      if (!signal.aborted) unknown.set(id, notOpened(serial, error));
       return null;
     }
   }));

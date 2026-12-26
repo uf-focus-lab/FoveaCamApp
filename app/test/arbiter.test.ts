@@ -182,6 +182,21 @@ describe("ActuationArbiter", () => {
       expect(arbiter.driving).toBe(true);
     });
 
+    it("off and on again during the wait sends no early ENABLE and fails nobody", async () => {
+      const { c, arbiter } = throttling();
+      const a = arbiter.acquire("app A");
+      await a.energize();
+      await a.release();
+      const refused = vi.fn();
+      const energized = arbiter.acquire("app B").energize().catch(refused);
+      await new Promise((r) => setTimeout(r, 20));
+      const off = arbiter.operator(false).catch(refused), on = arbiter.operator(true).catch(refused);
+      await Promise.all([energized, off, on]);
+      expect(refused).not.toHaveBeenCalled();
+      expect(arbiter.driving).toBe(true);
+      expect(c.enable).toHaveBeenCalledTimes(2);
+    });
+
     it.each(["operator", "quiesce", "release", "unbind"] as const)("%s does not wait, and no ENABLE follows", async (how) => {
       const { c, arbiter } = throttling();
       const a = arbiter.acquire("app A");

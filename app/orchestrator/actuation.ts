@@ -122,7 +122,9 @@ export class ActuationArbiter {
         if (released) throw new Error(`The ${owner} actuation lease was released`);
         if (!this.permitted) throw new Error("Mirror output is disabled");
         this.energized.add(lease);
-        const error = await this.serialize(() => this.reconcile());
+        let error = await this.serialize(() => this.reconcile());
+        // Off and on again during the wait: the passes that queued switch on.
+        if (!error && !this.on && !released && this.permitted) error = await this.serialize(() => this.reconcile());
         if (error) throw error;
         if (released || !this.on) throw new Error("Mirror output is not enabled");
       },
@@ -201,8 +203,7 @@ export class ActuationArbiter {
     if (!c) return null;
     let error: unknown = null;
     const due = () => this.device === c && this.wanted() && c.connected && !this.on;
-    if (due()) await this.enableAllowed();
-    if (due()) {
+    if (due() && (await this.enableAllowed()) && due()) {
       const profile = this.wantedProfile();
       try {
         await bounded(c.enable(profile), this.replyTimeoutMs)
@@ -219,9 +220,10 @@ export class ActuationArbiter {
     return error;
   }
 
-  /** Waits out ENABLE_INTERVAL_MS since the last ENABLE or disarm; `cutWait` ends the wait. */
-  private async enableAllowed(): Promise<void> {
-    if (this.lastSwitch + ENABLE_INTERVAL_MS <= performance.now()) return;
+  /** Waits out ENABLE_INTERVAL_MS since the last ENABLE or disarm; false when `cutWait` ended
+   *  the wait: whoever cut it has queued a pass that goes on from there. */
+  private async enableAllowed(): Promise<boolean> {
+    if (this.lastSwitch + ENABLE_INTERVAL_MS <= performance.now()) return true;
     const { signal } = this.waiting = new AbortController();
     this.onEnabling?.();
     // A timer may fire a little early.
@@ -229,6 +231,7 @@ export class ActuationArbiter {
       await sleep(Math.ceil(rest), undefined, { signal }).catch(() => {});
     this.waiting = null;
     this.onEnabling?.();
+    return !signal.aborted;
   }
 
   /** What takes the drivers off waits for no ENABLE. */
