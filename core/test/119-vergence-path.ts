@@ -102,15 +102,20 @@ try {
   await waitUntil(() => last.verdict === "stepped", 1000, "following again");
   await waitUntil(() => onto(START), 4000, "verged after it");
 
-  // ---- a target that repeats: the best place takes turns, the eyes stay ----
+  // ---- a target that repeats: the best place takes turns, the eyes stay and lock ----
   await waitUntil(() => last.settled, 6000, "settled");
   const stood = last.dof;
-  patch("L", matches.L!, { period: 80 });
+  patch("L", matches.L!, { period: 30 });
+  await pairsOn(90);
+  assert(last.settled && last.repeating && last.verdict === "stepped" && Math.abs(last.dof.verge - stood.verge) < 0.01, JSON.stringify([stood, last]));
+  // Half a period further at once: either side is as near.
+  patch("L", matches.L!, { target: { x: PARTS.L.x + 15 / FOCAL, y: PARTS.L.y } });
   await waitUntil(() => last.verdict === "ambiguous", 1000, "ambiguous");
+  const between = last.dof;
   await pairsOn(30);
-  assert(last.verdict === "ambiguous" && !last.settled && Math.abs(last.dof.verge - stood.verge) < 0.01, JSON.stringify([stood, last]));
-  patch("L", matches.L!, { period: 0 });
-  await waitUntil(() => last.verdict === "stepped", 1000, "one place again");
+  assert(last.verdict === "ambiguous" && !last.settled && last.dof.verge === between.verge, JSON.stringify([between, last]));
+  patch("L", matches.L!, { period: 0, target: PARTS.L });
+  await waitUntil(() => last.verdict === "stepped" && !last.repeating, 1000, "one place again");
   await waitUntil(() => onto(START), 4000, "verged after it");
 
   // ---- a match nobody can trust ----

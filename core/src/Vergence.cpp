@@ -81,7 +81,7 @@ public:
 
   Status status() override {
     switch (verdict_) {
-    case Vergence::Verdict::Ambiguous: return {"running", "match ambiguous: two places fit alike"};
+    case Vergence::Verdict::Ambiguous: return {"running", "match ambiguous: two places fit alike, one about as near as the other"};
     case Vergence::Verdict::Stale: return {"running", "match stale: its frame or its partner is too old to step on"};
     case Vergence::Verdict::NotFollowing: return {"running", "mirrors not following: nothing is integrated"};
     default: return {"running", {}};
@@ -108,6 +108,7 @@ public:
     bool send = false;
     if (follow != follow_) {
       follow_ = follow;
+      law_.seed();
       send = std::exchange(tracking_, false);
       lost_ = false;
       misses_ = 0;
@@ -115,6 +116,7 @@ public:
     if (n != set_) {
       set_ = n;
       send = true;
+      law_.seed();
       if (point)
         law_.aim(*point, Arv::steadyNowNs());
       if (const auto &dof = set["dof"]; dof.present()) {
@@ -145,13 +147,15 @@ private:
       return Vec2{r.origin.x + (corner.x + r.rect.width / 2.0) / scale_,
                   r.origin.y + (corner.y + r.rect.height / 2.0) / scale_};
     };
-    const auto rival = r.rival ? std::optional(centerAt(*r.rival)) : std::nullopt;
+    std::vector<Vec2> rivals;
+    for (const auto &at : r.rivals)
+      rivals.push_back(centerAt(at));
     const auto pairs = law_.pairs();
     const int64_t now = Arv::steadyNowNs();
     const bool on = following_->on(now);
     if (!on)
       law_.set(following_->pose());
-    const auto verdict = law_.match(eye, {centerAt(r.rect.tl()), r.score, r.seq, r.stampNs, rival}, now, on);
+    const auto verdict = law_.match(eye, {centerAt(r.rect.tl()), r.score, r.seq, r.stampNs, std::move(rivals)}, now, on);
     if (!verdict)
       return;
     verdict_ = *verdict;
@@ -220,6 +224,7 @@ private:
                       {"target", valueOf(at.x, at.y)},
                       {"verdict", nameOf(verdict_)},
                       {"settled", law_.settled()},
+                      {"repeating", law_.repeating()},
                       {"pairs", double(law_.pairs())},
                       {"scores", Value::Object{{EYES[0], l}, {EYES[1], r}}},
                       {"track", Value::Object{{"follow", double(follow_)},

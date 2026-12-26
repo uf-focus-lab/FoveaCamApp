@@ -94,9 +94,10 @@ private:
       r->rect = cv::Rect(cvRound(at.x) - 10, cvRound(at.y) - 10, 20, 20);
       r->score = found_ ? 0.9 : 0.1;
       if (period_) {
-        r->rival = r->rect.tl() + cv::Point(int(period_), 0);
-        if (seq % 2)
-          std::swap(r->rect.x, r->rival->x);
+        for (int k = -2; k <= 2; ++k)
+          r->rivals.push_back(r->rect.tl() + cv::Point(int(k * period_), 0));
+        r->rect.x = r->rivals[seq % 5].x;
+        r->rivals.erase(r->rivals.begin() + int(seq % 5));
       }
       r->seq = seq + 1;
       r->stampNs = stamp;
@@ -114,7 +115,7 @@ private:
   std::condition_variable wake_;
   std::thread thread_;
   double hz_ = 50, pxPerRad_ = 1000;
-  double period_ = 0; // px between the two places a match finds in turn, 0 for one place
+  double period_ = 0; // px between the five places a match finds in turn, 0 for one place
   int64_t latencyNs_ = 0;
   Vec2 target_, goal_;
   bool found_ = true, ended_ = false;
