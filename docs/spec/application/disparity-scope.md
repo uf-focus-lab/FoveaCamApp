@@ -97,7 +97,9 @@ Pointer drag → the TRACKER's override (see [Chained tracker](#tracker)). Down/
 before the first lock and the hybrid's re-detect recovery) OR found results flow, the
 convergence timeout does NOT apply. The timeout exists for
 unattended pointer-set targets, not an active tracker. Otherwise `now() - windowStart >
-timeout` (timeout 0 = never, the slider-MAX sentinel).
+timeout` (timeout 0 = never, the slider-MAX sentinel). `windowStart` moves on with every step
+whose error is at least 5 % less than the least since the last write, so the timeout ends a loop
+that stopped getting nearer, never one that converges; a locked one becomes `held`.
 
 **Auto-vergence DISABLED** (disabled/held freeze the CORRECTIONS, never the tracker;
 `autoVergenceDisabled()`):
@@ -187,9 +189,15 @@ about the ray to the target, rather than steering four angles that noise lets dr
   pair until it is taken. So a halt, a refusal, a scan, or a lost link or controller integrates nothing,
   and the eyes go on from where they stood.
 - **Low score**: either match below `minScore` (or no number) steps nothing.
-- **Ambiguous**: a target that repeats fits in more than one place. A match names its
-  [rival](../orchestration/vision.md#template-match); the node then goes by whichever of the two is nearer to
-  the eye's last match, and steps nothing until 5 pairs in a row came without one.
+- **A target that repeats** fits in more than one place, and a match names
+  [its rivals](../orchestration/vision.md#template-match). Each eye goes by the place nearest to its
+  last one, seen from the target; after a drag, any other write or a new tracker run, nearest to
+  the target itself. So the loop follows a changing depth and locks. The result says `repeating`
+  (`vergence_repeating`) until 5 matches in a row name no rival; a match that skips them in between
+  is judged by the last spacing.
+- **Ambiguous**: another place is less than twice as far as the nearest. The loop steps nothing.
+  A drag, a write or a target that moves back ends it. An eye that starts more than half a period off
+  settles on the wrong repeat: nothing in the picture tells them apart.
 - **The pose is the integral.** Each quantity moves by `gain × error × dt`, with `dt` the time
   since the last step in ms × `sensitivity`, at most 10, and stays within its limits.
 

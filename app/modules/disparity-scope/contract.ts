@@ -101,6 +101,8 @@ export const disparity = defineContract({
     status: "initializing" as string,
     /** Null while the loop has nothing to say: no calibration, no pair yet. */
     vergence_lock: null as VergenceLock | null,
+    /** The target looks the same in more than one place: the loop follows the nearest. */
+    vergence_repeating: false as boolean,
     /** Wide (center) frame size (renderer clamps overlays to it). */
     size: { width: 0, height: 0 },
     /** The planner's modelled mirror volts per eye. */

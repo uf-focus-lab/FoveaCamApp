@@ -65,6 +65,9 @@ function cloneTuning(t: Tuning): Tuning {
   return { ...t };
 }
 
+/** An error counts as less only by this much, so that noise is no progress. */
+const CONVERGING = 0.95;
+
 export default function disparityScopeSession(): ServerSession<typeof disparity> {
   return defineResourceSession("disparity-scope", disparity, (s) => {
     let triple: CalibratedTriple | null = null;
@@ -94,7 +97,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
 
     let windowStart = now();
     let status = "initializing";
-    let lock: VergenceLock | null = null, lastPairAt = 0;
+    let lock: VergenceLock | null = null, repeating = false, lastPairAt = 0;
     /** False until the first activation aims the scope; re-opening keeps the aim. */
     let aimedOnce = false;
 
@@ -561,6 +564,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       const paired = r.pairs !== shown.pairs;
       if (paired) lastPairAt = now();
       if (triple?.undistort && (paired || r.verdict === "stale" || r.verdict === "skewed")) showLock(lockOf(r));
+      if (r.repeating !== repeating) s.telemetry({ vergence_repeating: repeating = r.repeating });
       if (paired && !motion?.halted) onPair(r);
       shown = { pairs: r.pairs, results: track.results };
       syncVergence();
@@ -571,11 +575,24 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
     }
 
     function onPair(r: VergenceResult): void {
-      if (dragging) windowStart = now(); // a drag is activity
+      if (dragging) windowStart = now(), leastError = Infinity; // a drag is activity
+      else if (r.verdict === "stepped" && nearer(r) && windowStart !== -Infinity) windowStart = now();
       if (autotuneRun && !dragging) autotuneStep(r);
       else status = pairStatus(r);
       if (aimed && !following) follow();
     }
+
+    let leastError = Infinity;
+    /** The loop still converges: the error is less than ever since the last write. */
+    function nearer({ set, error }: VergenceResult): boolean {
+      if (!error) return false;
+      if (set !== leastOf) leastOf = set, leastError = Infinity;
+      const now = Math.hypot(error.panX, error.panY, error.verge, error.v_shift);
+      if (!(now < CONVERGING * leastError)) return false;
+      leastError = now;
+      return true;
+    }
+    let leastOf = 0;
 
     function pairStatus({ verdict, settled }: VergenceResult): string {
       if (!triple?.undistort) return "no calibration";
@@ -855,6 +872,8 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       publishOverride();
       status = "initializing";
       lock = null;
+      repeating = false;
+      leastError = Infinity;
       wide = { width: 0, height: 0 };
       fovea = { width: 0, height: 0 };
       // The transition latches must reset with the telemetry, or an identical
@@ -867,6 +886,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
         "calibrated",
         "status",
         "vergence_lock",
+        "vergence_repeating",
         "tracker_bbox",
         "match_magnification",
         "zoom_override",

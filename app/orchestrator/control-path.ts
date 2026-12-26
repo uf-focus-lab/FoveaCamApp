@@ -28,28 +28,30 @@ export function jsControlEdges(rows: readonly Row[]): string[] {
 }
 
 /** How JavaScript gets at samples: a graph tap, a worker that is given frames, a
- *  stream it iterates. */
-export type JsReader = "tap" | "worker" | "iterate";
+ *  stream it iterates, or a window that sends what it saw in an `observe…` command. */
+export type JsReader = "tap" | "worker" | "iterate" | "observe";
 /** What for; `control`: a mirror or a recording depends on it, which takes an entry
  *  in {@link CONTROL_DEBT}. */
 export type ReaderUse = TapUse | "file";
 
-/** Every file whose JavaScript reads samples or results. */
+/** Every file whose JavaScript reads samples or results, with one use per call that reads. */
 export const JS_READERS: Record<string, Partial<Record<JsReader, readonly ReaderUse[]>>> = {
   "modules/calibrate-distortion/session.ts": { tap: ["telemetry"] },
   "modules/calibrate-drift/tile-matcher.ts": { worker: ["solver"] },
-  "modules/calibrate-dynamics/frame-workers.ts": { worker: ["solver"] },
-  "modules/calibrate-dynamics/recording.ts": { iterate: ["file"] },
+  "modules/calibrate-dynamics/frame-workers.ts": { worker: ["solver", "solver"] },
+  "modules/calibrate-dynamics/recording.ts": { iterate: ["file", "file"] },
   "modules/calibrate-dynamics/source.ts": { worker: ["file"] },
   "modules/calibrate-intrinsic/session.ts": { worker: ["solver"] },
   "modules/calibrate-rig/detector-feed.ts": { iterate: ["solver"] },
   "modules/calibrate-rig/rig-solver.ts": { worker: ["solver"] },
   "modules/disparity-scope/session.ts": { tap: ["control", "display"] },
   "modules/mirror-link/decoders.ts": { worker: ["display"] },
-  "modules/mirror-link/session.ts": { tap: ["display"], worker: ["control"] },
+  "modules/mirror-link/session.ts": { tap: ["control", "display"], worker: ["control"] },
   "modules/multi-fovea/auto-detection.ts": { worker: ["control"] },
+  "modules/multi-fovea/RollingPanel.vue": { observe: ["control", "control"] },
   "modules/multi-fovea/session.ts": { iterate: ["control"] },
-  "modules/multi-fovea/stereo-adjust.ts": { worker: ["control"] },
+  "modules/multi-fovea/stereo-adjust.ts": { worker: ["control"], observe: ["control", "control", "control"] },
+  "modules/multi-fovea/target-frames.ts": { observe: ["control"] },
   "modules/split-tracking/session.ts": { tap: ["display"] },
   "orchestrator/capture-node.ts": { worker: ["file"] },
   "orchestrator/marker-servo.ts": { tap: ["telemetry"] },
@@ -63,6 +65,11 @@ export const CONTROL_DEBT: readonly { app: string; edge: string; file: string; c
     app: "disparity-scope", edge: "vergence -> Autotune -> vergence",
     file: "modules/disparity-scope/session.ts", call: "autotuneStep(",
     stays: "for good: a calibration experiment the operator starts, on trial gains and scripted steps",
+  },
+  {
+    app: "mirror-link", edge: "vergence -> the operator's pose -> centre of the next scan",
+    file: "modules/mirror-link/session.ts", call: "writeBackDof(); //",
+    stays: "for good: a scan starts where the operator sees the eyes, once per start",
   },
   {
     app: "mirror-link", edge: "snake-phase worker -> optical lock -> scan",

@@ -69,8 +69,10 @@ poll; after an owner ends it equals what it was before.
 
 `app/orchestrator/graph.ts` is the only caller. `ownGraph(scope, owner)` ends the owner
 when the activation drains; `releaseNodes()` ends the nodes of every owner before the
-camera registry closes all cameras. In vitest a graph in memory, planned by the native engine (`Graph.check`),
-stands in, so a session's test asserts what it declared and needs no brick fakes.
+camera registry closes all cameras. In vitest a graph in memory stands in, planned by
+the native engine (`Graph.check`), so a session's test asserts what it declared, needs no brick
+fakes, and fails on what the engine would refuse. `app/test/every-app-opens.test.ts` opens every
+app on the real one, with synthetic cameras.
 
 ### Node kinds {#kinds}
 
@@ -160,12 +162,12 @@ none. JavaScript may read results for a display, for telemetry and in a calibrat
 some, and the node never waits.
 
 The graph shows only what is declared in it, so the test also reads the sources. Every file of
-`app/modules` and `app/orchestrator` that taps a node, gives frames to a worker or iterates a
-result stream is on `JS_READERS` with what for; a reader that is not listed fails the test. One
+`app/modules` and `app/orchestrator` that taps a node, gives frames to a worker, iterates a
+result stream or sends an `observe…` command from a window is on `JS_READERS`, with what for of
+each such call; one more or one less fails the test. One
 on whose result a mirror depends is `control` and has an entry in **`CONTROL_DEBT`**: app, edge, where it
 happens, and until when it stays. The entry fails once its call is gone. What the test cannot
-see is a reader that names a wrong use, or a window's command that carries a measurement: those
-in Multi Tracking are listed by hand.
+see is a reader that names a wrong use, or a measurement in a window's command of another name.
 
 A **control node** (`core/include/ControlNode.h`) turns results into results on the thread that
 brings them. Each input is one in-process link that keeps only the latest result; a replaced
@@ -182,7 +184,7 @@ source is linked before the old one is let go. A node being read cannot be repla
 
 **`mirror-out` passes on nothing older than `maxAgeMs` (200)**, counted from the frame's own
 stamp: the eye holds and the node's fault says `stale` until a fresh sample comes. When nothing
-at all arrived for that long its state is `starved`.
+at all arrived for that long, and for twice the time between the last two aims, its state is `starved`.
 
 **SHM pipes** are the frame backbone: a C++ publisher thread owns the
 seqlock/memcpy off the JS loop; `PipeSpec` declares format/dtype/dims/

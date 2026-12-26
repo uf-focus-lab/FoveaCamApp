@@ -351,6 +351,8 @@ export const mirrorLink = defineContract({
     /** The vergence loop's status: `off` / `tracking` / `paused: scanning` /
      *  `hold: match low score` / `hold: match stale` / `no calibration`. */
     vergence_status: "off" as string,
+    /** The target looks the same in more than one place: the loop follows the nearest. */
+    vergence_repeating: false as boolean,
     /** Why the last `startVergence` was refused; null while engaged or never
      *  refused — the `scan_blocked` shape (spec §targeting). */
     vergence_blocked: null as StatusView | null,

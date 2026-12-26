@@ -78,6 +78,7 @@ const root = join(__dirname, "..");
 const READS: Record<JsReader, RegExp> = {
   tap: /\.tap(?:<[^(]*>)?\([^;]*?"(display|telemetry|solver|control)"/g,
   worker: /\b(?:createVisionWorker|new Worker|openHelper)\(/g,
+  observe: /\.call\("observe/g,
   iterate: /\bfor await\b|\[Symbol\.asyncIterator\]\(/g,
 };
 /** Hands workers to their callers, which are on the list. */
@@ -93,8 +94,8 @@ it("only the listed files read samples or results in JavaScript", () => {
       for (const [reader, pattern] of Object.entries(READS) as [JsReader, RegExp][]) {
         const hits = [...text.matchAll(pattern)];
         // Only a tap says at the call what it is for.
-        if (hits.length) (found[file] ??= {})[reader] = reader === "tap" ? [...new Set(hits.map(([, use]) => use!))].sort()
-          : [...JS_READERS[file]?.[reader] ?? ["unlisted"]];
+        if (hits.length) (found[file] ??= {})[reader] = reader === "tap" ? hits.map(([, use]) => use!).sort()
+          : hits.map((_, i) => JS_READERS[file]?.[reader]?.[i] ?? "unlisted");
       }
     }
   expect(found).toEqual(JS_READERS);
