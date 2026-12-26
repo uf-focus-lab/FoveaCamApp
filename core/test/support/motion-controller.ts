@@ -176,6 +176,11 @@ export class MotionController {
     return this.call<boolean>("set", values);
   }
 
+  /** Once both lanes ran dry in silence, sends their underruns just ahead of the next STATE reply. */
+  lateUnderruns() {
+    return this.call<boolean>("lateUnderruns");
+  }
+
   /** Executes the next request of `prop` (a wire property code) and drops its reply. */
   dropReply(prop: number) {
     return this.call<boolean>("dropReply", { prop });

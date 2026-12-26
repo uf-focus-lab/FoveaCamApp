@@ -28,6 +28,7 @@ if (process.platform === "win32") {
 }
 
 const LATE = 6;
+const D_PER_VOLT = 65535 / 400;
 /** A replacement goes out 3 ms ahead: a host 2 ms late already changes what the fake sees. */
 const host = watchHost(2);
 let part = "", from = 0, excused = 0;
@@ -257,27 +258,40 @@ try {
   }
 
   section("a stop the controller does not report", COUNTED_MS);
-  for (const speed of [1, 0.001]) {
+  // The mirror should have moved by a DAC step, 6.1 mV, since its queue ended. 1e-3 V/s takes 6 s for that.
+  for (const { speed, late = false } of [{ speed: 20 }, { speed: 1 }, { speed: 1, late: true }, { speed: 0.001 }]) {
+    const at = `${speed} V/s${late ? ", told late by the controller too" : ""}`;
     motion.setTrack(1, { direction: { x: 0, y: 0 }, velocity: { x: speed, y: -speed / 2 }, atNs: steadyNowNs(), maxAgeUs: 60e6 });
     await sleep(500);
     const before = await fake.query();
     const faultsBefore = faults.length;
-    const restarts = motion.probe().restarts;
+    const { restarts, underruns } = motion.probe();
+    if (late) await fake.lateUnderruns();
     motion.__stall(400);
     await sleep(1050);
     const after = await fake.query();
     const reported = faults.slice(faultsBefore).filter((f) => f.kind === "underrun");
     const dry = await Promise.all([0, 1].map((lane) => dryMs(lane, before.nowUs)));
-    assert.deepEqual(reported.map((f) => f.lane).sort(), ["L", "R"], `one underrun per lane at ${speed} V/s: dry for ${JSON.stringify(dry)} ms`);
-    assert(motion.probe().restarts > restarts, `restarted at ${speed} V/s`);
-    // So slow, the end tangent rounds to zero: the controller holds in silence.
-    if (speed < 0.01)
-      for (const lane of [0, 1]) assert.equal(after.lanes[lane].underruns, before.lanes[lane].underruns, `lane ${lane} silent`);
+    assert(dry.every((ms) => ms.length > 0), `both ran dry at ${at}`);
+    const crept = speed * (Math.max(...dry.flat()) / 1e3) * D_PER_VOLT;
+    const lanes = crept < 1 ? [] : ["L", "R"];
+    if (speed < 0.01) assert(crept < 1, `it creeps less than a step: ${crept.toFixed(2)} d`);
+    report.push(`${at}: ${crept.toFixed(2)} d missed`);
+    assert.deepEqual(reported.map((f) => f.lane).sort(), lanes, `underruns at ${at}: dry for ${JSON.stringify(dry)} ms`);
+    const now = motion.probe();
+    assert.equal(now.underruns - underruns, lanes.length, `counted once per lane at ${at}`);
+    if (lanes.length) assert(now.restarts > restarts, `restarted at ${at}`);
+    else assert.equal(now.restarts, restarts, `no restart at ${at}`);
+    if (late) {
+      assert.equal(now.restarts - restarts, 2, "restarted once per lane");
+      const sent = after.log.faults.slice(before.log.faults.length).filter((f) => f.kind === 1);
+      assert.deepEqual(sent.map((f) => f.lane).sort(), [0, 1], "the controller told of each as well");
+    }
     for (const f of reported) {
       const lane = f.lane === "L" ? 0 : 1, pose = motion.poseAt(f.atNs + 5_000_000n)!;
       const [truth] = await fake.eval(lane, [pose.controllerUs]);
       const { d } = lane ? pose.right! : pose.left!;
-      assert(Math.hypot(d.x - truth.x, d.y - truth.y) < 1.5, `poseAt through the stop at ${speed} V/s: ${JSON.stringify([d, truth])}`);
+      assert(Math.hypot(d.x - truth.x, d.y - truth.y) < 1.5, `poseAt through the stop at ${at}: ${JSON.stringify([d, truth])}`);
     }
   }
   withheld();

@@ -17,8 +17,6 @@ namespace {
 
 constexpr int64_t STATE_PERIOD_NS = 50'000'000;
 constexpr int64_t STATE_RETRY_NS = 2'000'000;
-// A plan's rate at its end is taken over the shortest segment; below 0.001 d/s it stands.
-constexpr double RATE_SPAN_US = 125, STANDING_RATE = 1e-9;
 constexpr int64_t CLOCK_WAIT_NS = 500'000'000;
 
 } // namespace
@@ -350,8 +348,8 @@ void Stream::Planner::onFault(const Packet::Fault &f, int64_t received) {
   const bool told = K(f.kind) == K::Underrun && rec.lane >= 0 && lanes[rec.lane].resync &&
                     lanes[rec.lane].resyncWhy == "underrun";
   if (told) {
-    markResync(rec.lane, "underrun");
-    lanes[rec.lane].brake = LaneCtl::Brake{f.at, false, received};
+    if (auto &brake = lanes[rec.lane].brake)
+      brake->t0 = f.at;
     return;
   }
   publish(rec);
@@ -386,13 +384,13 @@ void Stream::Planner::onFault(const Packet::Fault &f, int64_t received) {
 
 void Stream::Planner::reportSilentStops(double n) {
   for (int e = 0; e < 2; e++) {
-    const LaneCtl &l = lanes[e];
-    const Tail &tail = l.lane->tail();
+    LaneCtl &l = lanes[e];
+    const Tail tail = l.lane->tail();
     if (!l.live || l.resync || l.faulted || l.queue.inFlight() || tail.join.moving() ||
         double(tail.t_us) >= n)
       continue;
-    const Vec2 rate = l.lane->rate(double(tail.t_us), -RATE_SPAN_US);
-    if (std::hypot(rate.x, rate.y) < STANDING_RATE)
+    const Vec2 missed = l.lane->at(n) - l.lane->at(double(tail.t_us));
+    if (std::max(std::fabs(missed.x), std::fabs(missed.y)) < 1)
       continue;
     Packet::Fault f{};
     f.kind = uint8_t(Packet::FaultKind::Underrun);

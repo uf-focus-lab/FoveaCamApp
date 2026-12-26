@@ -347,6 +347,8 @@ function reply(bytes: Buffer) {
 }
 // Replies to drop, per property: the request is executed, its reply lost.
 const dropReplies = new Map<number, number>();
+/** With the next STATE asked for once both lanes ran dry in silence, their underruns go out ahead of its reply. */
+let lateUnderruns = false;
 const dropped = (p: Packet) => {
   const n = dropReplies.get(p.prop) ?? 0;
   if (!n) return false;
@@ -684,6 +686,13 @@ function handle(p: Packet) {
       return ack(p, Buffer.from([4, 5, 0]));
     case Prop.STATE:
       log.states++;
+      if (lateUnderruns && lanes.every((l) => !l.queue.length && l.played.length)) {
+        lateUnderruns = false;
+        lanes.forEach((l, i) => {
+          const s = l.played.at(-1)!, v = velocityAt(s);
+          if (v.x === 0 && v.y === 0) pushFault(1, i, s.seq, 0, s.start + s.dur);
+        });
+      }
       return ack(p, snapshot(now));
     case Prop.ENABLE: {
       enabled = p.payload[0] !== 0;
@@ -775,6 +784,7 @@ function query(cmd: string, args: Record<string, unknown>) {
     corruptRecords.push({ whileHeld: !!args.whileHeld });
     return true;
   }
+  if (cmd === "lateUnderruns") return (lateUnderruns = true);
   if (cmd === "holdReply") {
     const h = holdReplies.get(args.prop as number);
     holdReplies.set(args.prop as number, { count: (h?.count ?? 0) + 1, us: args.us as number });
