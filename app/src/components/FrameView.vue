@@ -334,7 +334,7 @@ function mouseEdge(point: FramePointer | null) {
     @mousedown.right.prevent="overlayToggle = !overlayToggle"
   >
     <div class="title" v-if="title !== null || !!$slots.title">
-      <span>{{ title }}</span>
+      <span class="title-text" :title="title ?? undefined">{{ title }}</span>
       <div class="title-slot">
         <slot name="title"></slot>
       </div>
@@ -438,6 +438,13 @@ function mouseEdge(point: FramePointer | null) {
     user-select: none;
     display: flex;
     align-items: center;
+    white-space: nowrap;
+
+    .title-text {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
 
     .title-slot {
       flex: 1;

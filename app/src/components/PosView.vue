@@ -46,7 +46,7 @@ const hover = ref(false);
 const active = computed(() => hover.value || drag.value);
 const color = computed(() => (active.value ? props.color || "white" : "gray"));
 const lim = computed(() => props.lim || 200);
-const fontSize = computed(() => props.fontSize || lim.value * 0.05);
+const fontSize = computed(() => props.fontSize || lim.value * 0.07);
 const T = computed(() => props.thickness || fontSize.value * 0.1);
 const unit = computed(() => props.unit || "V");
 // Radius of the entire SVG canvas

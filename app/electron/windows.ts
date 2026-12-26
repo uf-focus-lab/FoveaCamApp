@@ -13,6 +13,7 @@ import path from "node:path";
 import { createSaveRun } from "@lib/save-run";
 import { resolveDefaultSavePath } from "@lib/util/fs";
 import { appById, isDecoderInspectorWindow, PROFILER_INSTANCE_PARAM, PROFILER_SESSION_PARAM, WINDOWS, type PreloadKind, type WindowParams } from "@lib/windows";
+import { createConnectorPopup } from "./connector-popup";
 import { attachDecoderInspector, registerDecoderInspectorIpc } from "./decoder-inspector";
 import { handleFrom, on, onFrom, pushTo, registerCaller } from "./ipc";
 import { KILL_GRACE_MS, QUIESCE_MS, type OrchestratorInstances } from "./orchestrator-instances";
@@ -59,8 +60,10 @@ export function createWindows(deps: WindowDeps) {
     const spec = WINDOWS[desc.class];
     const { width, height, minWidth, minHeight } = spec.bounds;
     return {
-      titleBarStyle: "hidden",
-      titleBarOverlay: { color: "#2f3241", symbolColor: "#74b1be", height: 40 },
+      ...(spec.popup ? { frame: false, fullscreenable: false, maximizable: false, minimizable: false } : {
+        titleBarStyle: "hidden" as const,
+        titleBarOverlay: { color: "#2f3241", symbolColor: "#74b1be", height: 40 },
+      }),
       backgroundColor: "black",
       icon: getIcon("icon.ico"),
       title: desc.class === "app" ? `FoveaCam Duo — ${appById(desc.appId!)?.title ?? desc.appId}` : spec.title,
@@ -86,6 +89,7 @@ export function createWindows(deps: WindowDeps) {
       ...(desc.fullscreen ? { fullscreen: true } : {}),
     });
     if (inspector) attachDecoderInspector(win);
+    if (desc.class === "connector") popup.attach(win);
     if (desc.maximized && !desc.fullscreen) win.maximize();
     else if (desc.class === "app" && !desc.bounds && !desc.fullscreen) win.maximize();
 
@@ -184,6 +188,9 @@ export function createWindows(deps: WindowDeps) {
     },
   });
 
+  const popup = createConnectorPopup({ storeMain, show: (bounds) => void manager.open("connector", {}, { bounds }) });
+  const openConnector = () => void popup.open(BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null);
+
   function saveRunFor(sender: WebContents) {
     const windowId = windowIdBySender.get(sender.id);
     const run = windowId && saveRuns.get(windowId);
@@ -199,7 +206,7 @@ export function createWindows(deps: WindowDeps) {
   });
   on("window:open-config", () => manager.open("config"));
   on("window:open-telecanvas", () => manager.open("telecanvas"));
-  on("window:open-connector", () => manager.open("connector"));
+  onFrom("window:open-connector", (event, at) => void popup.open(BrowserWindow.fromWebContents(event.sender), at));
   on("window:open-app", (appId) => {
     if (typeof appId === "string" && appById(appId)) void manager.openApp(appId);
   });
@@ -284,5 +291,5 @@ export function createWindows(deps: WindowDeps) {
     await waitUntil(() => BrowserWindow.getAllWindows().every((w) => w.isDestroyed()), 3000);
   };
 
-  return { manager, closeAll };
+  return { manager, closeAll, openConnector };
 }

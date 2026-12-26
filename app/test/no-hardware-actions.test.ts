@@ -21,7 +21,7 @@ vi.mock("@lib/orchestrator/client", async () => {
     useFrames: (_: unknown, names: string[]) => Object.fromEntries(names.map(name => [name, { payload: ref(null) }])),
     usePipeView: () => ref(null), usePipeHeld: () => {}, usePidOverride: () => ({ value: ref(null), overridden: ref(false), begin() {}, end() {} }),
     useSessionStatus: () => ({ error: null, progress: null }),
-    payloadToMat: () => null, reportToTray() {}, bindField: () => ref(null), errorTray: [],
+    payloadToMat: () => null, reportToTray() {}, bindField: () => ref(null), errorTray: [], orchestratorDown: ref(null),
   };
 });
 vi.mock("@lib/store", async () => {

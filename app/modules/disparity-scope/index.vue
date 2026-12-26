@@ -37,6 +37,9 @@ import Capture from "@src/capture";
 import StreamView from "@src/components/StreamView.vue";
 import PosView from "@src/components/PosView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
+import { sessionDown } from "@src/components/crash-bar";
+import UiIcon from "@src/ui/UiIcon.vue";
+import { lockMark, type LockMark } from "./vergence-lock";
 import InlineSelect from "@src/components/InlineSelect.vue";
 import Drawer from "@src/components/Drawer.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
@@ -392,7 +395,10 @@ function onCursor(c: (Point2d & Size & { buttons: number }) | null): void {
   wasDown = down;
 }
 
-const faultTitle = computed(() => telemetry.fault?.title);
+/** The status slot: a fault first, else the vergence lock (values in `vergence-lock.ts`). */
+const mark = computed(() => telemetry.fault ?? (sessionDown.value ? null : lockMark(telemetry.vergence_lock)));
+const markIcon = computed(() => telemetry.fault || !mark.value ? undefined : (mark.value as LockMark).icon);
+const depthText = computed(() => telemetry.realized_distance === Infinity ? "\u221E" : telemetry.realized_distance.toFixed(2));
 const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry.fault.text : telemetry.fault ? `${telemetry.status} — ${telemetry.fault.text}` : telemetry.status);
 </script>
 
@@ -451,22 +457,17 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
         />
       </StreamView>
       <div class="report">
-        Vergence
-        <span class="value">{{ degrees(telemetry.vergence).toFixed(2) }}</span>&deg; | Depth
-        <span class="value">{{
-          telemetry.realized_distance === Infinity ? "&#x221E;" : telemetry.realized_distance.toFixed(4)
-        }}</span>m
-        |
-        <StateGlyph class="fault-glyph" :class="{ hidden: !telemetry.fault }" :state="telemetry.fault?.state ?? 'warning'" :title="faultTitle" />
-        <span class="value" :title="faultTitle">{{ statusText }}</span>
+        <span>Vergence</span>
+        <span class="value">{{ degrees(telemetry.vergence).toFixed(2) }}&deg;</span>
+        <span>Depth</span>
+        <span class="value depth">{{ depthText }} m</span>
+        <StateGlyph :class="{ hidden: !mark }" :state="mark?.state ?? 'warning'" :icon="markIcon" :title="mark?.title" />
+        <span class="status" :title="[statusText, mark?.title].filter(Boolean).join('\n')">{{ statusText }}</span>
         <!-- Drags ride the tracker override (spec §drag); this badge mirrors
              the propagated flag, NOT the programmatic-only PID slot. -->
-        <span
-          v-if="telemetry.overridden"
-          class="value override"
+        <span class="override" :class="{ hidden: !telemetry.overridden }"
           title="Target pinned by pointer drag (tracker override; both eyes follow the cursor ray in parallel, vergence at infinity)"
-          >override</span
-        >
+          ><UiIcon name="pin" :size="14" /></span>
       </div>
       <!-- The Debugger sub-window toggle lives in the title bar (AppMeta.debugWindow). -->
     </div>
@@ -678,8 +679,8 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
           <legend>Loop</legend>
           <div>
             <span>Status</span>
-            <span :title="faultTitle"><StateGlyph class="fault-glyph" :class="{ hidden: !telemetry.fault }" :state="telemetry.fault?.state ?? 'warning'"
-              :title="faultTitle" />{{ statusText }}</span>
+            <span :title="mark?.title"><StateGlyph class="fault-glyph" :class="{ hidden: !mark }" :state="mark?.state ?? 'warning'" :icon="markIcon"
+              :title="mark?.title" />{{ statusText }}</span>
           </div>
           <div>
             <span>Pan&nbsp;X&nbsp;/&nbsp;Y</span>
@@ -791,24 +792,30 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
 .report {
   user-select: none;
   font-family: var(--font-mono);
-  font-size: 1.4em;
+  // One line of fixed cells, as wide as the streams above it.
+  font-size: clamp(var(--fs-xs), 1vw, 1.4em);
   font-weight: 500;
+  box-sizing: border-box;
+  width: 30vw;
   padding: 1em 0;
+  display: grid;
+  grid-template-columns: auto 6.5ch auto 8ch 14px minmax(0, 1fr) 14px;
+  column-gap: 0.8ch;
+  align-items: center;
+  white-space: nowrap;
   .value {
-    display: inline-block;
     text-align: right;
     font-weight: 600;
-    min-width: 6ch;
+    font-variant-numeric: tabular-nums;
+  }
+  .status {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-weight: 600;
   }
   .override {
-    min-width: 0;
-    padding: 0 0.5ch;
-    border-radius: 4px;
-    background: #fd05;
-    color: var(--text);
-    font-size: 0.8em;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
+    display: grid;
+    color: var(--warn);
   }
 }
 

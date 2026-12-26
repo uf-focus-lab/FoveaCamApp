@@ -60,7 +60,7 @@ export const WINDOW_METHODS: Record<WindowClass, readonly Method[]> = {
     ...TITLE_BAR,
     "applyConnectorSettings", "invokeConnectorCommand", "cancelConnectorOperation", "redialConnectorPeer",
     "watchConnectorLog", "onConnectorOperations", "exportConnectorLog",
-    "getAgentStatus", "onAgentStatus", "enableAgent", "disableAgent", "copyAgentConnection",
+    "getAgentStatus", "onAgentStatus", "enableAgent", "disableAgent", "copyAgentConnection", "setWindowPinned",
   ],
 };
 

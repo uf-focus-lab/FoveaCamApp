@@ -222,6 +222,8 @@ export interface WindowSpec {
   /** Static entry HTML (relative to the renderer root). App windows derive a
    *  per-id entry instead — see `entryFor`. */
   entry?: string;
+  /** Frameless, placed under what opened it, closed when it loses the focus unless pinned. */
+  popup?: true;
   preload: PreloadKind;
   sandbox: boolean;
   /** Base window title; app windows append the app's own title. */
@@ -343,7 +345,8 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     preload: "sandboxed",
     sandbox: true,
     title: "FoveaCam Duo — TeleCanvas",
-    bounds: { width: 720, height: 640, minWidth: 480, minHeight: 360 },
+    // As high as its 16:9 preview and one line need.
+    bounds: { width: 720, height: 510, minWidth: 480, minHeight: 360 },
   },
   connector: {
     singleton: true,
@@ -354,7 +357,8 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     preload: "sandboxed",
     sandbox: true,
     title: "FoveaCam Duo — Connector",
-    bounds: { width: 1060, height: 650, minWidth: 620, minHeight: 400 },
+    popup: true,
+    bounds: { width: 620, height: 520, minWidth: 560, minHeight: 360 },
   },
 };
 

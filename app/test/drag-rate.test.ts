@@ -63,7 +63,7 @@ const surfaces: { name: string; load: () => Promise<{ default: Component }>; pro
   { name: "UiPosView", load: () => import("@src/ui/UiPosView.vue"), props: { pos: { x: 0, y: 0 }, lim: 100, interactive: true },
     press: "onPointerdown", move: "pointermove", up: "pointerup", value: "onMove", end: "onEnd", final: 20 },
   { name: "PosView", load: () => import("@src/components/PosView.vue"), props: { pos: { x: 0, y: 0 }, lim: 100 },
-    press: "onMousedown", move: "mousemove", up: "mouseup", value: "onSelect", final: 22.1 },
+    press: "onMousedown", move: "mousemove", up: "mouseup", value: "onSelect", final: 22.94 },
   { name: "RangeSlider", load: () => import("@src/ui/RangeSlider.vue"), props: { modelValue: 0 },
     press: "onPointerdown", move: "pointermove", up: "pointerup", value: "onUpdate:modelValue", final: 60 },
 ];

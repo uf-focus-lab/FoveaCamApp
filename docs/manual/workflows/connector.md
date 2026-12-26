@@ -4,7 +4,7 @@ The connector lets an accessory, such as the LED strip or the pan-tilt platform,
 
 ## Connect an accessory
 
-1. Click the plug in any window's title bar and switch the connector on.
+1. Click the plug in any window's title bar and set **Listen** to **This Mac** or **LAN**. The window closes when you use another one; pin it to keep it open.
 2. Choose **This Mac** when the accessory's page runs on this computer, or **LAN** when it runs on another device.
 3. Copy the address and paste it into the accessory's page.
 4. The accessory appears in the window, and the plug shows how many are connected.

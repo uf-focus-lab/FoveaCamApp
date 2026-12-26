@@ -24,6 +24,7 @@ import type { InstanceExits } from "@lib/orchestrator/instance-exits";
 import { wireDecode, wireEncode } from "@lib/store-codec";
 import { AgentInstanceRequests, AgentMainExecution, agentCliStartup } from "./agent-integration";
 import { AGENT_NAME, USER_NAME } from "./connector-hub";
+import { holdOpen } from "./connector-popup";
 import { broadcast, handle, handleFrom, pushTo } from "./ipc";
 import type { OrchestratorInstances } from "./orchestrator-instances";
 import type { StoreMain } from "./store-main";
@@ -85,6 +86,7 @@ export function createServices(deps: ServiceDeps) {
   agentServer.onStatus(status => {
     if (!status.enabled) { agentRequests.disable(); removeAgentDescriptor(); }
     broadcast("agent:status", status);
+    utilityServer.connector.setCode(status.enabled);
   });
 
   async function enableAgentNow(options: AgentEnableOptions): Promise<ReturnType<typeof agentServer.status>> {
@@ -225,7 +227,7 @@ export function createServices(deps: ServiceDeps) {
   handleFrom("connector:export-log", async event => {
     const options = { defaultPath: "foveacam-connector-log.jsonl", filters: [{ name: "JSON Lines", extensions: ["jsonl"] }] };
     const owner = BrowserWindow.fromWebContents(event.sender);
-    const result = owner ? await dialog.showSaveDialog(owner, options) : await dialog.showSaveDialog(options);
+    const result = owner ? await holdOpen(owner, () => dialog.showSaveDialog(owner, options)) : await dialog.showSaveDialog(options);
     if (result.canceled || !result.filePath) return false;
     await writeFile(result.filePath, connector.log.toJsonl(), "utf8");
     return true;

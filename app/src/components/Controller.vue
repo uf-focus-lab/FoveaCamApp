@@ -10,6 +10,7 @@ You may find the full license in project root directory.
 <script setup lang="ts">
 import { computed, onMounted, useTemplateRef } from "vue";
 import ElementSize from "@lib/element-size";
+import { orchestratorDown } from "@lib/orchestrator/client";
 import { controllerSession, useControllerGrant } from "./controller-session";
 import { DISARM_REASON, grantTitle } from "./controller-status";
 import ProfileMark from "./ProfileMark.vue";
@@ -17,8 +18,10 @@ import StateGlyph from "./StateGlyph.vue";
 
 const session = controllerSession();
 const telemetry = session.telemetry;
-const connected = computed(() => telemetry.connected);
-const pending = computed(() => telemetry.pending);
+/** The last telemetry outlives the orchestrator: with that gone, nothing is known. */
+const unknown = computed(() => orchestratorDown.value !== null);
+const connected = computed(() => telemetry.connected && !unknown.value);
+const pending = computed(() => telemetry.pending && !unknown.value);
 const vendorId = computed({
   get: () => session.state.vendorId,
   set: (v: string) => (session.state.vendorId = v),
@@ -31,7 +34,7 @@ const connect = () => session.call("connect", undefined);
 const disconnect = () => session.call("disconnect", undefined);
 
 const icon_style = computed(() => {
-  if (pending.value) return { "--color": "var(--text-faint)" };
+  if (unknown.value || pending.value) return { "--color": "var(--text-faint)" };
   if (!connected.value) return { "--color": "var(--danger-text)" };
   if (telemetry.safeMode) return { "--color": "var(--warn)" };
   if (!telemetry.enabled) return { "--color": "var(--ok)" };
@@ -40,6 +43,7 @@ const icon_style = computed(() => {
 const grant = useControllerGrant();
 
 const tooltip = computed(() => {
+  if (unknown.value) return "Controller state unknown · orchestrator stopped";
   if (pending.value) return "Controller connecting";
   if (!connected.value) return "Controller disconnected";
   const lines = [
@@ -53,7 +57,7 @@ const tooltip = computed(() => {
 });
 
 const idTitle = computed(() =>
-  pending.value ? "Connecting" : connected.value ? "Connected — disconnect to edit" : undefined);
+  unknown.value ? tooltip.value : pending.value ? "Connecting" : connected.value ? "Connected — disconnect to edit" : undefined);
 
 const indicator = useTemplateRef<HTMLDivElement>("indicator");
 const size = new ElementSize(indicator);
@@ -63,6 +67,7 @@ onMounted(connect);
 
 <template>
     <div class="indicator" ref="indicator" :style="icon_style" :title="tooltip">
+        <span v-if="unknown" class="unknown" aria-hidden="true">?</span>
         <ProfileMark v-if="connected" class="profile" :grant="grant" />
         <StateGlyph v-if="connected && telemetry.safeMode" class="safe" state="warning" :size="8" />
         <svg viewBox="0 0 24 24" class="icon">
@@ -107,7 +112,7 @@ onMounted(connect);
                     <span>Vendor ID:</span
                     ><input
                         v-model="vendorId"
-                        :disabled="connected || pending"
+                        :disabled="connected || pending || unknown"
                         :title="idTitle"
                     />
                 </div>
@@ -115,11 +120,11 @@ onMounted(connect);
                     <span>Product ID:</span
                     ><input
                         v-model="productId"
-                        :disabled="connected || pending"
+                        :disabled="connected || pending || unknown"
                         :title="idTitle"
                     />
                 </div>
-                <button v-if="!connected" title="Connect to the controller" @click="connect" :disabled="pending">
+                <button v-if="!connected" :title="unknown ? tooltip : 'Connect to the controller'" @click="connect" :disabled="pending || unknown">
                     Connect
                 </button>
                 <button v-else title="Disconnect from the controller" @click="disconnect" :disabled="pending">
@@ -154,6 +159,17 @@ div.indicator {
         top: 0.05em;
         right: 0.05em;
         --profile-mark-size: 0.4em;
+        pointer-events: none;
+    }
+
+    .unknown {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        color: var(--text-dim);
+        font-size: 0.75em;
+        font-weight: 700;
         pointer-events: none;
     }
 

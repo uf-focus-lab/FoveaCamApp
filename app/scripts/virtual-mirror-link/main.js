@@ -181,7 +181,7 @@ function scanState(side) {
     scan: {
       mode: plan.mode, hz: plan.hz, amp_deg: profile.scan_amp, period_us: drawn.periodUs,
       windows: drawn.windows.map(m => ({ t_offset_us: m.tOffsetUs, pulse_us: m.pulseUs })),
-      valid_fraction: drawn.validFraction, fastest: false,
+      valid_fraction: Number(params.get("valid")) || drawn.validFraction, fastest: false,
       residual: flownResidual,
       exposure_mode: "TriggerWidth", exposure_us: { L: 0, R: 0 },
       frame_rate: { L: plan.hz, R: plan.hz }, mismatch: false, mismatch_reason: null,

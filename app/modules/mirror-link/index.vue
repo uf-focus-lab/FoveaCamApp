@@ -67,7 +67,7 @@ import RingHistogram from "./RingHistogram.vue";
 import ScanPatternPane from "./ScanPatternPane.vue";
 import CameraFault from "@src/components/CameraFault.vue";
 import { residualTitle } from "./residual";
-import { failedCameras, flightTitle, scanRows } from "./scan-status";
+import { failedCameras, flightTitle, scanRows, shortWindows } from "./scan-status";
 import { scanMaxHz } from "./scan-controls";
 import { eyeScanPlan, nominalScan } from "./scan-program";
 import { mirrorDragInteraction } from "./interaction";
@@ -456,6 +456,7 @@ const eyeExposure = (t: ScanTelemetry, side: "L" | "R") =>
 const scanModeLabel = (t: ScanTelemetry) => patternLabel(t.mode);
 
 const flightRows = computed(() => scanRows(telemetry.scan_eyes, scanModeLabel, telemetry.stream_faults));
+const shortRows = computed(() => shortWindows(telemetry.scan_eyes, scanModeLabel, telemetry.stream_faults));
 const scanSettling = computed(() => eyes.some(settling));
 const scanSummary = computed<{ text: string; tone: string; title: string }>(
   () => {
@@ -470,7 +471,7 @@ const scanSummary = computed<{ text: string; tone: string; title: string }>(
       const silent = motion.stalled || (p.ok === 0 && p.late + p.missed + p.other > 0);
       const stall = silent && (p.ok > 0 ? "No exposure for ten periods" : "No exposure this run");
       const exposure = `${t.exposure_mode === "Timed" ? "Timed exposure" : "Exposure"} L ${eyeExposure(t, "L")} · R ${eyeExposure(t, "R")}`;
-      const lines = (...first: (string | false)[]) => [...first, exposure, exposureDetail.value].filter(Boolean).join("\n");
+      const lines = (...first: (string | false)[]) => [...first, ...shortRows.value, exposure, exposureDetail.value].filter(Boolean).join("\n");
       if (t.mismatch)
         return {
           text,
@@ -513,7 +514,7 @@ const scanStatus = computed(() => {
 });
 const failed = computed(() => failedCameras(telemetry.stream_faults));
 const scanGlyph = computed(() => preparing.value || scanStatus.value.tone === "muted" ? "pending" : "warning");
-const scanMarked = computed(() => preparing.value || scanSettling.value || scanStatus.value.tone === "warn");
+const scanMarked = computed(() => preparing.value || scanSettling.value || scanStatus.value.tone === "warn" || shortRows.value.some(Boolean));
 const flightShown = computed(() => !starting.value && telemetry.scan !== null);
 
 // The path asked for in volt space, closed back onto its first point for the
@@ -981,7 +982,11 @@ const statusR = computed(() => ringStatus("R"));
               <span v-for="{ role, title } in failed" :key="role" :title="title"><StateGlyph state="fault" :title="title" />{{ role }}</span>
             </span>
             <span v-if="flightShown" class="flight" :class="{ split: flightRows[0]?.length === 5 }">
-              <template v-for="row in flightRows"><span v-for="(value, i) in row" :key="row[0] + i" :class="{ window: i === row.length - 2, valid: i === row.length - 1 }">{{ value }}</span></template>
+              <template v-for="(row, eye) in flightRows" :key="eye">
+                <span v-for="(value, i) in row.slice(0, -1)" :key="i" :class="{ window: i === row.length - 2 }">{{ value }}</span>
+                <span class="valid" :class="{ short: shortRows[eye] }" :title="shortRows[eye] ?? undefined">{{ row[row.length - 1] }}<StateGlyph
+                  :class="{ hidden: !shortRows[eye] }" state="warning" :size="12" :title="shortRows[eye] ?? undefined" /></span>
+              </template>
             </span>
             <span v-else class="status-text">{{ scanStatus.text }}</span>
             <StateGlyph v-if="scanMarked || !failed.length" :class="{ hidden: !scanMarked }" :state="scanGlyph"
@@ -1397,20 +1402,22 @@ const statusR = computed(() => ringStatus("R"));
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
     &.split { --cells: 5; }
+    .valid { display: inline-flex; align-items: center; gap: 3px; }
+    .short { color: var(--warn); }
   }
   // Whole values leave a narrow status, never parts of one; the hover keeps them.
   .scan-status { container: scan-status / inline-size; }
-  @container scan-status (max-width: 285px) {
+  @container scan-status (max-width: 300px) {
     .flight { --cells: 3; &.split { --cells: 4; } .window { display: none; } }
   }
-  @container scan-status (max-width: 194px) {
+  @container scan-status (max-width: 209px) {
     .flight { --cells: 2; &.split { --cells: 3; } .valid { display: none; } }
   }
   // A failed camera's mark takes 3.5em of the same width.
-  @container scan-status (max-width: 330px) {
+  @container scan-status (max-width: 345px) {
     .failed + .flight { --cells: 4; .window { display: none; } }
   }
-  @container scan-status (max-width: 240px) {
+  @container scan-status (max-width: 255px) {
     .failed { margin-inline-end: 0; }
     .failed + .flight { --cells: 3; .valid { display: none; } }
   }
