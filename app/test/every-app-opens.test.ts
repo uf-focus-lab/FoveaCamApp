@@ -16,7 +16,7 @@ const EXPECTED = /No controller connected$|exposures closer than the \d+ µs sen
 
 async function fly(env: object): Promise<Visit[]> {
   const { stdout } = await promisify(execFile)(process.execPath, [join(__dirname, "warm-switch-soak.mjs")],
-    { cwd: join(__dirname, ".."), env: { ...process.env, ...env, BRIEF: "1" }, maxBuffer: 1 << 26 });
+    { cwd: join(__dirname, ".."), env: { ...process.env, ...env, BRIEF: "1" }, maxBuffer: 1 << 26, timeout: 180_000 });
   return stdout.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line) as Visit).filter(({ at }) => at === "visit");
 }
 

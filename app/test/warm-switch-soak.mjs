@@ -37,7 +37,11 @@ const data = mkdtempSync(join(tmpdir(), "fovea-warm-"));
 const host = spawn(process.execPath, ["--expose-gc", join(dir, "host.js")], {
   env: { ...process.env, BUNDLE: join(dir, "orchestrator.js"), CYCLES: visits, FOVEA_DATA_PATH: data, FOVEA_FORK_TS: "" },
   stdio: ["ignore", "pipe", "pipe"],
+  detached: true, // its own group, with the simulated controller it starts
 });
+// Not asked: a host that hangs answers nothing.
+const stop = () => { try { process.kill(-host.pid, "SIGKILL"); } catch { /* gone */ } };
+for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, stop);
 const rows = file ? createWriteStream(file) : null;
 for (const stream of [host.stdout, host.stderr])
   createInterface({ input: stream }).on("line", (line) => {
@@ -45,6 +49,7 @@ for (const stream of [host.stdout, host.stderr])
     else if (process.env.VERBOSE) console.error(line);
   });
 const code = await new Promise((done) => host.on("exit", (exit, signal) => done(exit ?? signal)));
+stop();
 rmSync(data, { recursive: true, force: true });
 console.log(`host ended with ${code}`);
 process.exit(code === 0 ? 0 : 1);
