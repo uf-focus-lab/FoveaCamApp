@@ -86,6 +86,24 @@ Built on the `session-resources` primitives (DisposerBag/releaseLeases still use
 inside `activate`); this adds the generation/drain machinery around them. Additive:
 `defineResourceSession` sits alongside `defineSession`, so sessions migrate one at a time.
 
+A failed activation shows its reason and drains at once: the cameras and mirrors it held are free
+while its window still stands, and the next activation starts from nothing.
+
+## An app over the triple {#rig-app}
+
+Source: `app/orchestrator/rig-app.ts`
+
+`defineRigApp(name, contract, { open, … })` is one app over the L/C/R cameras. **A visit is
+constructed when the app opens and gone when it closes**: `open(rig)` runs with the triple leased and
+the graph owned, its variables are the visit's, and nothing is reset by hand.
+
+1. A visit holds only what `rig` gave it or what it registered on `rig.scope`.
+2. It closes in reverse: capture and recording finish, the visit's own cleanups, the graph, the cameras.
+3. A command runs only in a visit; otherwise it is refused with "<app> is not open". `settings` are
+   the commands that only write contract state: they are taken with the app closed too, and the
+   visit's `watch` applies them, as it does a state write.
+4. All telemetry returns to its default after the visit but for the keys in `keep`.
+
 ## Camera registry {#registry}
 
 Source: `app/orchestrator/registry.ts`

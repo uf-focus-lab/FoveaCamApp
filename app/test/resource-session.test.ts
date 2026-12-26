@@ -183,6 +183,31 @@ describe("resource-session lifecycle (A-P1)", () => {
     expect(status.error).toBeNull();
   });
 
+  it("a failed activation lets go of what it held, keeps its reason, and the next one opens", async () => {
+    const held = new Set<string>();
+    let fails = true;
+    const session = makeSession(async (scope) => {
+      await scope.use(() => held.add("camera"), () => void held.delete("camera"));
+      if (fails) throw new Error("Camera R is in use");
+    });
+    const [ep, clientEp] = createEndpointPair();
+    const ch = new Channel(ep), status: SessionStatus[] = [];
+    new Channel(clientEp).on(topic.status("res"), (next: SessionStatus) => status.push(next));
+    session.subscribe(ch);
+    await settle();
+    expect(held.size).toBe(0);
+    expect(status.at(-1)!.error).toContain("Camera R is in use");
+
+    // Reopened as MAIN does it: the old window's interest is drained, then the app opens again.
+    session.releaseResources();
+    await session.drained();
+    fails = false;
+    session.subscribe(ch);
+    await settle();
+    expect(held).toEqual(new Set(["camera"]));
+    expect(status.at(-1)!.error).toBeNull();
+  });
+
   it("defer after supersession runs the cleanup immediately (no leak window)", async () => {
     const released: string[] = [];
     let openGate!: () => void;

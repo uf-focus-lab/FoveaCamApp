@@ -187,6 +187,8 @@ export function defineResourceSession<C extends Contract>(
           // on the next activation (subscribe → clearError), preserving
           // retry-on-reactivate. A superseded activation's failure is moot.
           if (!sc.cancelled) s.fail(`activate: ${e instanceof Error ? e.message : String(e)}`);
+          // What it held is let go at once, not when the window closes.
+          await sc.drain();
         }
         // Superseded mid-activate → drain whatever we set up. If idle
         // already drained this scope, `drain()` is a no-op.
