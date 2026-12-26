@@ -203,6 +203,8 @@ declare module "core/Controller" {
     keepAlives: number;
     /** Replies and acknowledgements no request awaited, dropped. */
     staleReplies: number;
+    /** STATE and FAULT pushes no newer than the last of their kind, dropped. */
+    stalePushes: number;
     /** Frames that failed the checksum. */
     rxCorrupted: number;
     /** Requests failed with `lost`. */
