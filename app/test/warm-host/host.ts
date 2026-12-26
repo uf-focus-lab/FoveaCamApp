@@ -23,7 +23,7 @@ import * as fsStore from "@orchestrator/store";
 import { StoreMain } from "../../electron/store-main";
 import { Sim } from "../../../core/test/support/sim";
 
-const { BUNDLE = "", CYCLES = "", KEEP = "", PICTURE_MS = "4000", LEASE = "", BRIEF = "", NO_CONTROLLER = "", FOUND = "" } = process.env;
+const { BUNDLE = "", CYCLES = "", KEEP = "", PICTURE_MS = "4000", LEASE = "", BRIEF = "", NO_CONTROLLER = "", FOUND = "", ONLY = "" } = process.env;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const out = (row: object) => console.log(`@${JSON.stringify(row, (_, v) => (typeof v === "bigint" ? Number(v) : v))}`);
 
@@ -39,7 +39,8 @@ const stranded = new Set<string>();
 /** What Aravis's fake camera lacks: its lines, exposure modes and automatic modes are held
  *  here, and a camera waiting for a line goes on by itself. */
 function withRigFeatures(camera: Cam, serial: string): Cam {
-  const armed = FOUND && serial !== "FAKE-C";
+  const armed = FOUND === "refusing" ? serial === "FAKE-R" : FOUND && serial !== "FAKE-C";
+  const stuck = armed && FOUND !== "armed";
   const held: Record<string, string> = { ExposureMode: "Timed", LineSelector: "Line2", LineMode: "Input", LineSource: "Off", LineInverter: "false", TriggerActivation: "RisingEdge", TriggerOverlap: "Off" };
   const native = { get: camera.getFeature.bind(camera), set: camera.setFeature.bind(camera) };
   if (armed) {
@@ -53,9 +54,9 @@ function withRigFeatures(camera: Cam, serial: string): Cam {
   const own = (value: unknown) => ({ value, writable: true });
   return Object.defineProperties(camera, {
     serial: own(serial), exposure_auto: own("Off"), gain_auto: own("Off"), exposure_mode: own("Timed"), trigger_source_options: own(["Line0", "Line2", "Line3", "Software"]),
-    getExposureMode: own(() => held.ExposureMode), setExposureMode: own((mode: string) => { if (armed && FOUND === "stuck") return false; held.ExposureMode = mode; return true; }),
+    getExposureMode: own(() => held.ExposureMode), setExposureMode: own((mode: string) => { if (stuck) return false; held.ExposureMode = mode; return true; }),
     clearTriggers: own(() => { mayRunFree(); clearTriggers(); stranded.delete(serial); }),
-    getFeature: own((name: string) => held[name] ?? native.get(name)), setFeature: own((name: string, v: string) => { if (name === "TriggerMode" && v === "Off") mayRunFree(); if (name in held) { if (!(name === "ExposureMode" && FOUND === "stuck")) held[name] = v; } else native.set(name, v); }),
+    getFeature: own((name: string) => held[name] ?? native.get(name)), setFeature: own((name: string, v: string) => { if (name === "TriggerMode" && v === "Off") mayRunFree(); if (name in held) { if (!(name === "ExposureMode" && stuck)) held[name] = v; } else native.set(name, v); }),
     getFeatureBool: own((name: string) => held[name] === "true"), setFeatureBool: own((name: string, v: boolean) => { held[name] = String(v); }),
     setTrigger: own(() => {}),
   });
@@ -203,8 +204,11 @@ const USE: Record<string, (w: AppWindow, visit: number) => Promise<unknown>[]> =
       { id: "a", label: "a", enabled: true, eyes: "stereo", distanceMm: null, location: { kind: "fixed", angle: { x: 0.02, y: 0 } }, program: { kind: "object", exposureUs: 2000 } },
       { id: "b", label: "b", enabled: true, eyes: "stereo", distanceMm: null, location: { kind: "fixed", angle: { x: -0.02, y: 0 } }, program: { kind: "object", exposureUs: 2000 } },
     ] });
+    const pair = async () => (await w.command("perfSnapshot", undefined, "system")).clocks?.controller;
+    let clock = await pair();
+    for (const by = performance.now() + 3000; !clock && performance.now() < by; await sleep(100)) clock = await pair();
     await sleep(400);
-    return started;
+    return { ...started, clock: clock && { ageMs: Number(clock.ageNs) / 1e6, errorUs: Number(clock.jitterNs) / 1e3 } };
   })())],
   "calibrate-extrinsic": (w) => [tolerate(w.command("setStep", { step: "PRV" }))],
 };
@@ -215,7 +219,8 @@ const OPEN: Record<string, (w: AppWindow) => void> = {
 };
 /** Calibrate Dynamics opens nothing before its rig checks are done. */
 const APPS = ["liveview", "manage-cameras", "manual-control", "mirror-link", "multi-fovea", "disparity-scope", "split-tracking",
-  "calibrate-intrinsic", "calibrate-drift", ...(BRIEF ? [] : ["calibrate-dynamics"]), "calibrate-distortion", "calibrate-extrinsic", "calibrate-rig"];
+  "calibrate-intrinsic", "calibrate-drift", ...(BRIEF ? [] : ["calibrate-dynamics"]), "calibrate-distortion", "calibrate-extrinsic", "calibrate-rig"]
+  .filter((app) => !ONLY || ONLY.split(",").includes(app));
 
 const VISITS = Number(CYCLES) || APPS.length;
 
@@ -290,7 +295,7 @@ for (let visit = 0; visit < VISITS; visit++) {
   const after = await agent({ kind: "snapshot", session: "controller" });
   const row = resources(!BRIEF && (lap === 0 || visit % 26 === 25 || visit === VISITS - 1));
   out({ at: "visit", visit, app, picture, spun, running, kinds, seen, drained, drain: drain.ok ? "ok" : drain.reason, connected, enabled, used,
-    armed: after.telemetry.enabled, owners: after.telemetry.motion?.lanes.map((l: any) => `${l.state}/${l.owner}`), blocked: w.telemetry.scan_blocked ?? w.telemetry.blocked, errors: [...new Set(w.errors)], status: w.status.error, ...row });
+    armed: after.telemetry.enabled, owners: after.telemetry.motion?.lanes.map((l: any) => `${l.state}/${l.owner}`), listed: w.telemetry.list?.map(({ serial }: { serial: string }) => serial), blocked: w.telemetry.scan_blocked ?? w.telemetry.blocked, errors: [...new Set(w.errors)], status: w.status.error, ...row });
   if (after.telemetry.enabled) await agent({ kind: "command", session: "controller", command: "disable", argument: undefined });
   if (BRIEF) continue;
   if (lap === 0 || visit % 26 === 25) out({ at: "idling", visit, app, ...await idling(500) });

@@ -1,7 +1,8 @@
 // Switches through every app in one process and says what each leaves behind. No hardware.
 //   node test/warm-switch-soak.mjs [visits, else every app once] [out.jsonl]      from app/
 //   BRIEF=1 opens, uses and leaves each app, and measures nothing (every-app-opens.test.ts); NO_CONTROLLER=1 only opens
-//   FOUND=armed  every open finds the foveas as a killed scan left them; FOUND=stuck: and they stay so
+//   FOUND=armed  every open finds the foveas as a killed scan left them; FOUND=stuck: and they stay so;
+//   FOUND=refusing: only the right one, and it stays so;  ONLY=<app>,<app>  those apps
 //   KEEP=1  holds the camera open over the switches
 // spec: docs/proposals/warm-host.md#soak
 
