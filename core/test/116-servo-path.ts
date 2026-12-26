@@ -86,7 +86,7 @@ try {
   const sent = commands.filter((c) => c.ageMs !== undefined).length;
   await sleep(200);
   assert.equal(commands.filter((c) => c.ageMs !== undefined).length, sent, "nothing older than 5 ms is acted on");
-  assert.match(Graph.report().find((r) => r.id === "out")!.error ?? "", /^stale/);
+  await waitUntil(() => !!Graph.report().find((r) => r.id === "out")!.error?.startsWith("stale"), 1000, "named stale");
   patch("out", out, { maxAgeMs: 200 });
   await waitUntil(() => !Graph.report().find((r) => r.id === "out")!.error, 1000, "fresh again");
 
