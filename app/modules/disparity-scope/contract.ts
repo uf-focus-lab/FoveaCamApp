@@ -26,7 +26,6 @@ import {
 import type { VergenceLock } from "@lib/vergence/lock";
 import type { VergenceResult } from "core/Tracker";
 import type { MatchInfo } from "@lib/vergence/match-loop";
-import type { AutotuneProgress } from "./autotune";
 import type { TriggerTelemetry } from "@lib/trigger-sync";
 import type { StatusView } from "@lib/motion-status";
 
@@ -93,10 +92,6 @@ export const disparity = defineContract({
     /** Calibrated triple leased + conversions loaded (see manual-control's own
      *  `ready`). */
     ready: false as boolean,
-    /** The leased triple actually carries an undistort calibration. `ready`
-     *  publishes even on the uncalibrated convert-fallback path (control then
-     *  holds "no calibration") — auto-tune runnability gates on THIS. */
-    calibrated: false as boolean,
     status: "initializing" as string,
     /** Null while the loop has nothing to say: no calibration, no pair yet. */
     vergence_lock: null as VergenceLock | null,
@@ -139,13 +134,9 @@ export const disparity = defineContract({
     /** Live PID integrator values (debug readout). */
     pids: { verge: 0, panX: 0, panY: 0, v_shift: 0 } as PidReadout,
     /** The manual-hold latch is set (status "held") — via a Vergence Angles
-     *  slider write OR the pause button (an auto-tune run holds the same
-     *  latch, so this reads true mid-run). Transition-published; drives the
+     *  slider write OR the pause button. Transition-published; drives the
      *  pause/play toggle (spec §freeze-window). */
     vergence_paused: false as boolean,
-    /** Auto-tune progress/result stream (null = no run yet this activation).
-     *  Spec: docs/spec/application/disparity-scope.md#autotune. */
-    autotune: null as AutotuneProgress | null,
     /** Trigger-sync readout — non-null exactly while ENGAGED (spec
      *  §trigger-sync); published at the volt-telemetry throttle. */
     trigger: null as TriggerTelemetry | null,
@@ -176,11 +167,6 @@ export const disparity = defineContract({
      *  keeps following. `false` = resume (clears the latch; the Timeout
      *  slider's -1 sentinel still governs independently). */
     pauseVergence: cmd<boolean>(),
-    /** Start a gain auto-tune (spec §autotune). Requires
-     *  a calibrated session, tracker disarmed, no drag/override. */
-    autotune: cmd(),
-    /** Abort a running auto-tune — restores the pre-tune tuning + pose. */
-    autotuneAbort: cmd(),
     /** Engage/update/release the vergence PID node's output override. `{value}`
      *  pins the output; `{release:true}` resumes control (seeded continuous).
      *  Programmatic path only — pointer drags ride the tracker override (spec §drag). */

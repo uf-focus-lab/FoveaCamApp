@@ -12,7 +12,7 @@ const MARKS: Record<VergenceLock, LockMark> = {
   "low-score": { state: "warning", title: "No clear match to step on: too weak, or it fits as well right beside" },
   "stale": { state: "warning", title: "The match is too old to step on" },
   "not-following": { state: "warning", title: "The mirrors do not follow: the loop does not step" },
-  "held": { state: "idle", title: "Vergence held by the operator, a drag, a timeout or Autotune" },
+  "held": { state: "idle", title: "Vergence held by the operator, a drag or a timeout" },
 };
 
 /** While the target repeats, beside any verdict but `ambiguous`, which says it already. */

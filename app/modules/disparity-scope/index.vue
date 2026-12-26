@@ -205,16 +205,14 @@ const pidPanY = pidRef("panY");
 const pidVshift = pidRef("v_shift");
 const resetVergence = () => session.call("reset_vergence", undefined);
 // Takeover cue: the four sliders shift to the accent while manual
-// control holds the loop ("held" latch / Timeout hard-left / a live auto-tune
-// run wiggling them), restoring one visual identity per state — color only,
-// no reflow, no transition.
+// control holds the loop ("held" latch / Timeout hard-left), restoring one
+// visual identity per state — color only, no reflow, no transition.
 const vergenceHeld = computed(
   () =>
     // Prefix match: the held/auto-off states carry a " · following" suffix
     // while a live tracker keeps steering the aim (spec §freeze-window).
     telemetry.status.startsWith("held") ||
-    telemetry.status.startsWith("auto off") ||
-    telemetry.status === "autotune",
+    telemetry.status.startsWith("auto off"),
 );
 const vergenceSliderColor = computed(() =>
   vergenceHeld.value ? "var(--accent-bright)" : "currentColor",
@@ -227,8 +225,6 @@ const vergenceSliderColor = computed(() =>
 const pauseTitle = computed(() => {
   if (timeout_disabled.value)
     return "Auto-vergence is disabled by the Timeout slider (hard left) — move it right to re-enable";
-  if (tuneActive.value)
-    return "Resume auto-vergence — aborts the running auto-tune (pre-tune gains restored)";
   return telemetry.vergence_paused
     ? "Resume auto-vergence"
     : "Pause auto-vergence corrections — a following tracker keeps steering the aim";
@@ -246,57 +242,6 @@ const kernel_h = computed<number>({
   get: () => state.kernel.h,
   set: (v) => (state.kernel = { ...state.kernel, h: v }),
 });
-
-// --- auto-tune (spec §autotune) — drawer-gated hardware experiments --------------
-const tuneActive = computed(() => {
-  const p = telemetry.autotune;
-  return p?.phase === "eval";
-});
-// The condition currently blocking a run, mirroring the session's
-// `autotuneRefusal()` order — null means runnable. Feeds both the :disabled
-// gate and the state-dependent titles (Timeout-slider precedent).
-const tuneBlocked = computed<string | null>(() => {
-  if (tuneActive.value) return "a run is in progress";
-  if (!telemetry.ready) return "session is not ready";
-  if (!telemetry.calibrated) return "no calibration on this triple";
-  if (telemetry.overridden) return "release the drag first";
-  // An enabled tracker no longer blocks — starting a tune disengages it
-  // (the slider-write takeover semantics; session autotuneRefusal matches).
-  if (state.pidOverride.engaged) return "release the PID override first";
-  return null;
-});
-const tuneRunnable = computed(() => tuneBlocked.value === null);
-const tuneLine = computed(() => {
-  const p = telemetry.autotune;
-  if (!p) return "idle";
-  const costs =
-    p.bestCost !== null && p.baselineCost !== null
-      ? ` best ${p.bestCost.toFixed(3)} (base ${p.baselineCost.toFixed(3)})`
-      : "";
-  switch (p.phase) {
-    case "eval":
-      return `eval ${p.evals}/${p.budget}${costs}`;
-    case "done":
-      return (
-        `done${costs}${p.message ? ` — ${p.message}` : ""}` +
-        " — gains applied (loop held; drag or tracker to resume)"
-      );
-    case "failed":
-      return `failed — ${p.message ?? ""}`;
-    case "aborted":
-      // Session-built messages carry the gains outcome (kept vs restored).
-      return p.message ? `aborted — ${p.message}` : "aborted (gains restored)";
-  }
-});
-const TUNE_TITLE =
-  "Tunes Pan and Depth on scripted target steps with the mirrors moving, " +
-  "over about six minutes; needs a static, well-matched target";
-// State-dependent titles: name WHY the button is disabled right now.
-const tuneTitle = computed(() =>
-  tuneBlocked.value ? `Disabled: ${tuneBlocked.value}. ${TUNE_TITLE}` : TUNE_TITLE,
-);
-const startTune = () => session.call("autotune", undefined);
-const abortTune = () => session.call("autotuneAbort", undefined);
 
 // --- trigger-sync capture (spec §trigger-sync) ------------------------------
 // `state.trigger_sync` is USER INTENT — a plain state binding (the `view` /
@@ -560,7 +505,7 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
           >{{ captureStatus.text }}</span>
         </div>
       </div>
-      <!-- Column 2: the loop's gains and the tune that finds them -->
+      <!-- Column 2: the loop's gains -->
       <div class="options">
         <h4 title="Share of the measured error taken per step">
           <span>Gains</span>
@@ -580,30 +525,6 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
           <span>{{ g.label }}</span>
           <span>{{ state.tuning[g.key].toFixed(2) }}</span>
         </RangeSlider>
-        <!-- Auto-tune (spec §autotune): drawer-gated hardware experiments, never
-             automatic. Buttons disable while not runnable (title names the
-             blocking condition); abort is ALWAYS rendered — visibility only —
-             so the header slot is truly reserved (no line-height shift). -->
-        <h4>
-          <span>Auto-Tune</span>
-          <button
-            class="reset"
-            :style="{ visibility: tuneActive ? 'visible' : 'hidden' }"
-            title="Abort the running auto-tune — restores the pre-tune gains and pose"
-            @click="abortTune"
-          >abort</button>
-        </h4>
-        <div class="entry tune-actions">
-          <button class="tune" :disabled="!tuneRunnable" :title="tuneTitle" @click="startTune">
-            tune
-          </button>
-        </div>
-        <div class="entry">
-          <span>Status</span>
-          <!-- title mirrors the line: the narrow column ellipsizes long
-               failure/done messages, hover recovers the full text. -->
-          <span class="tune-status" :title="tuneLine">{{ tuneLine }}</span>
-        </div>
       </div>
       <!-- Column 3: Vergence Angles -->
       <div class="options">
@@ -829,8 +750,7 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
     }
   }
 
-  // Shared by the h4 header buttons AND the Auto-Tune action row (one button
-  // identity across the drawer). `text-transform`/`letter-spacing` undo the
+  // `text-transform`/`letter-spacing` undo the
   // h4 header styling; harmless outside it.
   .h4-actions {
     display: flex;
@@ -945,40 +865,6 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
       display: inline-flex;
       align-items: center;
       gap: 0.5ch;
-    }
-
-    &.tune-actions {
-      gap: 1ch;
-
-      // First-class actions, not reset-sized links: the SingleSelect option
-      // identity, sharing the column width.
-      .tune {
-        flex: 1;
-        padding: 0.4em 0.6em;
-        font: inherit;
-        color: inherit;
-        background: var(--tint-1);
-        border: 1px solid var(--tint-3);
-        border-radius: 4px;
-        cursor: pointer;
-
-        &:hover:not(:disabled) {
-          background: var(--tint-2);
-          border-color: var(--accent);
-        }
-
-        &:disabled {
-          opacity: 0.5;
-          cursor: not-allowed;
-        }
-      }
-    }
-
-    .tune-status {
-      text-align: right;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
     }
 
     .auto-hint {

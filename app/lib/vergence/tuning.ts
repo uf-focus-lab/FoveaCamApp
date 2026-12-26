@@ -11,7 +11,7 @@
 // Pure data. spec: docs/spec/application/disparity-scope.md#control-law
 
 /** The law takes no more of the error in one step. */
-export const MOST_SHARE = 0.6;
+const MOST_SHARE = 0.6;
 
 /** The share of its measured error that a step of the loop takes, per quantity. */
 export type Gains = { pan: number; depth: number; v_shift: number };

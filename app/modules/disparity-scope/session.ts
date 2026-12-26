@@ -40,10 +40,6 @@ import { createMatchGeometry } from "@lib/vergence/match-loop";
 import { setMatchScales } from "@orchestrator/match-chain";
 import { chainOf, disparityScopeGraph, MATCH, MIRROR, stripPipe, tilePipe, trackerNode, VERGENCE, widePipe, type CropParams, type VergenceParams } from "./graph";
 import { matchStaleMsFor, pairWindowNs } from "./trigger-sync";
-import {
-  AutotuneRun,
-  type GainSet,
-} from "./autotune";
 import { clampDof, EYES, pick, trackerResultStale, ZERO_DOF } from "./steering";
 import { restTracks, TRACK } from "@orchestrator/vergence-tracks";
 import { distanceToVerge, vergeToDistance, vergenceToDistance } from "@lib/stereo";
@@ -129,20 +125,16 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       v_shift: VSHIFT_LIMIT,
     });
 
-    /** Gains a tune tries out, and whether it wants the law to step. */
-    let trial: { gains: GainSet | null; step: boolean } | null = null;
-
     function vergenceParams(): VergenceParams {
-      const { undistort } = triple!, { min_score } = s.state.tuning;
-      const gains = trial?.gains ?? s.state.tuning;
+      const { undistort } = triple!, { min_score, pan, depth, v_shift } = s.state.tuning;
       return {
         scale: matchLoop.stripScale,
         lens: undistort ? { focal: { ...undistort.focal }, center: { ...undistort.center } } : undefined,
         baselineMm: s.state.baseline,
-        share: { pan: gains.pan, verge: gains.depth, v_shift: gains.v_shift },
+        share: { pan, verge: depth, v_shift },
         limits: limits(),
         minScore: min_score,
-        hold: dragging || override.engaged || (trial ? !trial.step : frozen()),
+        hold: dragging || override.engaged || frozen(),
         follow: followRun(),
         set: write,
         partnerMs: matchStaleMsFor(triggerSync.engaged, triggerSync.minIntervalMs),
@@ -165,10 +157,10 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
 
     /** The Verge the operator wrote last, null after a reset. */
     let operatorVerge: number | null = null;
-    /** The eyes go there at once, standing still; `keep`: and go by the places they had. */
-    function command(change: { point?: Point2d; dof?: Partial<PidReadout>; keep?: boolean }): void {
+    /** The eyes go there at once, standing still. */
+    function command(change: { point?: Point2d; dof?: Partial<PidReadout> }): void {
       if (change.dof) dof = clampDof({ ...dof, ...change.dof }, limits());
-      write = { n: write.n + 1, point: change.point, ...(change.keep && { keep: true }), dof: change.dof && pick(dof, Object.keys(change.dof) as (keyof PidReadout)[]) };
+      write = { n: write.n + 1, point: change.point, dof: change.dof && pick(dof, Object.keys(change.dof) as (keyof PidReadout)[]) };
       syncVergence();
       if (aimed && !following) follow();
     }
@@ -298,22 +290,6 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       syncVergence();
     }
 
-    /** AUTOTUNE-ONLY disengage: drop the auto-follow AND latch the hold by
-     *  expiring the convergence window (`-Infinity` ⇒ `autoVergenceDisabled`,
-     *  covering the `timeout=0` no-timeout mode a plain expiry can't). The tune
-     *  experiments script the TARGET, so a live tracker would fight them —
-     *  `tracker_enabled` flips OFF for real (the toggle must not read "on"
-     *  while results are ignored). Manual DOF writes do NOT come here — they
-     *  latch the hold via `latchManualHold` and keep the tracker following. */
-    function disengageAutoVergence(): void {
-      trackerArmed = false;
-      trackerActive = false;
-      windowStart = -Infinity;
-      s.setState("tracker_enabled", false);
-      s.telemetry({ tracker_bbox: null });
-      syncVergence();
-    }
-
     /** Manual DOF write (`setPid` slider drag) or the PAUSE button freezes
      *  auto-vergence IMMEDIATELY — even mid-track — WITHOUT touching the
      *  tracker: the hold latch stops PID
@@ -351,154 +327,6 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
         "pidOverride",
         { engaged: override.engaged, value: override.value },
       );
-    }
-
-    // --- auto-tune (spec §autotune) ---
-    // Session-driven, drawer-gated; experiments run on hardware. The node holds; the
-    // run lets the law step for a trial.
-    let autotuneRun: AutotuneRun | null = null;
-    /** Bumped on every run start AND the idle silent-discard — stale run
-     *  callbacks (progress/finished after teardown) become no-ops. */
-    let tuneEpoch = 0;
-    let tuneT0 = 0;
-    /** Restore-on-terminal snapshot (abort restores tuning + pose + target). */
-    let preTune: {
-      tuning: Tuning;
-      pose: { panX: number; panY: number; verge: number; v_shift: number };
-      target: Point2d;
-    } | null = null;
-    /** A user tuning write triggered the cancel — keep THEIR tuning, only
-     *  resync the live controllers (see the `tuning` watch). */
-    let tuneKeepTuning = false;
-
-    const tuneNow = (): number => now() - tuneT0;
-
-    function tuningWith(g: GainSet): Tuning {
-      return {
-        ...cloneTuning(s.state.tuning),
-        ...g,
-      };
-    }
-
-    function currentGainSet(): GainSet {
-      const t = s.state.tuning;
-      return { pan: t.pan, depth: t.depth, v_shift: t.v_shift };
-    }
-
-    function autotuneRefusal(): string | null {
-      if (!triple || !triple.undistort) return "no calibration";
-      if (dragging) return "release the drag first";
-      // An armed/enabled tracker is NOT a refusal: startAutotune's
-      // disengageAutoVergence() turns it off honestly (toggle included) —
-      // a tune click takes over the same way a slider write does.
-      if (override.engaged) return "release the PID override first";
-      return null;
-    }
-
-    function publishAutotuneRefusal(message: string): void {
-      s.telemetry({
-        autotune: {
-          phase: "failed",
-          evals: 0,
-          budget: 0,
-          bestCost: null,
-          baselineCost: null,
-          message,
-          gains: null,
-        },
-      });
-    }
-
-    /** Terminal handler (the run's `finished` hook): persist the resulting
-     *  gains (done) or restore the pre-tune tuning (abort/failure), return to
-     *  the HELD state at the pre-tune pose + target — the user resumes control
-     *  explicitly. */
-    function finishAutotune(o: { phase: "done" | "failed" | "aborted"; gains: GainSet | null }): void {
-      autotuneRun = trial = null;
-      if (o.phase === "done" && o.gains) s.setState("tuning", tuningWith(o.gains));
-      else if (preTune && !tuneKeepTuning) s.setState("tuning", preTune.tuning);
-      if (preTune) {
-        s.setState("target", preTune.target);
-        steerCrops();
-        command({ point: preTune.target, dof: preTune.pose });
-      }
-      preTune = null;
-      status = "held"; // the disengage latch persists (windowStart -Infinity)
-      syncVergence();
-    }
-
-    /** Abort a live run (user command, or any interaction that must win —
-     *  drag, slider write, tracker re-enable). The reason carries the gains
-     *  OUTCOME, so the status line never claims a restore that didn't happen
-     *  (a tuning-write cancel keeps the USER's gains, not the pre-tune ones). */
-    function cancelAutotune(reason: string, keepTuning = false): void {
-      if (!autotuneRun) return;
-      tuneKeepTuning = keepTuning;
-      autotuneRun.abort(
-        keepTuning
-          ? `${reason} (your gains kept, pose restored)`
-          : `${reason} (pre-tune gains restored)`,
-      ); // → finished → finishAutotune
-      tuneKeepTuning = false;
-    }
-
-    function startAutotune(): void {
-      // SILENT while a run is live: a double-click's
-      // second command must never overwrite the live progress record with a
-      // "failed" one — that would re-enable the tune buttons and hide abort
-      // while the mirrors are still wiggling.
-      if (autotuneRun) return;
-      const refusal = autotuneRefusal();
-      if (refusal) {
-        publishAutotuneRefusal(refusal);
-        return;
-      }
-      // Enter the manual-hold machinery: the latch keeps normal stepping out
-      // while the run drives, and the IMM feed stays off (spec §freeze-window).
-      disengageAutoVergence();
-      status = "autotune";
-      trial = { gains: null, step: false };
-      preTune = {
-        tuning: cloneTuning(s.state.tuning),
-        pose: dof,
-        target: { ...s.state.target },
-      };
-      tuneT0 = now();
-      const epoch = ++tuneEpoch;
-      const baseTarget = { ...s.state.target };
-      autotuneRun = new AutotuneRun(
-        {
-          pose: () => dof,
-          applyGains: (g) => {
-            if (epoch !== tuneEpoch || !trial) return;
-            trial.gains = g; // live, not persisted
-            syncVergence();
-          },
-          setTargetOffset: (px) => {
-            if (epoch !== tuneEpoch) return;
-            const point = { x: baseTarget.x + px, y: baseTarget.y };
-            s.setState("target", point);
-            steerCrops();
-            command({ point, keep: true });
-          },
-          progress: (p) => {
-            if (epoch === tuneEpoch) s.telemetry({ autotune: p });
-          },
-          finished: (o) => {
-            if (epoch === tuneEpoch) finishAutotune(o);
-          },
-        },
-        { initialGains: currentGainSet(), startT: 0, seed: (Date.now() % 0xffff) | 1 },
-      );
-    }
-
-    /** Feeds a live tune one pair; it says whether the law steps at the trial gains. */
-    function autotuneStep({ error, clear }: VergenceResult): void {
-      status = "autotune";
-      if (!error || !autotuneRun) return;
-      const step = autotuneRun.feed({ t: tuneNow(), errors: error, scoreOk: clear });
-      if (trial) trial.step = step;
-      syncVergence();
     }
 
     // --- what the nodes show (spec §match-join) ----------
@@ -549,8 +377,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
     function onPair(r: VergenceResult): void {
       if (dragging) windowStart = now(), leastError = Infinity; // a drag is activity
       else if (r.verdict === "stepped" && nearer(r) && windowStart !== -Infinity) windowStart = now();
-      if (autotuneRun && !dragging) autotuneStep(r);
-      else status = pairStatus(r);
+      status = pairStatus(r);
       if (aimed && !following) follow();
     }
 
@@ -744,10 +571,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
         aim,
         adjust: (c) => ({ ...c, geometry: { ...c.geometry, baselineMm: s.state.baseline } }),
         halted: (on) => {
-          if (on) {
-            following = false;
-            cancelAutotune("mirror output off");
-          }
+          if (on) following = false;
           syncVergence();
           motionStatus.halted(on);
         },
@@ -778,12 +602,6 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
             markTrackerLost();
             status = "tracker stalled";
           }
-          // Auto-tune starvation watchdog (spec §autotune): the run only
-          // advances on delivered match pairs — a dead feed must FAIL the
-          // tune closed (restore + held) instead of wedging it forever.
-          // A failure, not an abort: "aborted" means user action everywhere.
-          if (autotuneRun && autotuneRun.starved(tuneNow()))
-            autotuneRun.fail("no match samples (match feed stalled; pre-tune gains restored)");
           // Trigger-sync (spec §trigger-sync): the latched intent retries
           // engagement on this tick; once engaged, the achieved-rate readout
           // publishes at the same throttle.
@@ -802,7 +620,6 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       // The camera leases must still be live when trigger-sync returns them to
       // free-run, and nothing re-engages it once it is off (spec §trigger-sync).
       scope.defer(async () => {
-        discardAutotune();
         triggerSync.setActive(false);
         await triggerSync.stop();
       });
@@ -810,23 +627,11 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       // null-able, constant per activation) so the UI names the actual match scale.
       s.telemetry({
         ready: true,
-        // `ready` alone is NOT a calibration signal — an uncalibrated triple
-        // completes setup on the convert fallback (control holds "no
-        // calibration"). Auto-tune gates on THIS instead.
-        calibrated: !!t.undistort,
         match_magnification: matchLoop.measuredZoom(),
         zoom_override: t.zoomOverride ?? null,
       });
       monitor.done("controller");
       monitor.complete(); // spin-up finished — clear the overlay
-    }
-
-    /** The app closes mid-tune (spec §autotune): no restore and no push, but no
-     *  candidate gains in the next activation either. */
-    function discardAutotune(): void {
-      if (!autotuneRun) return;
-      tuneEpoch++; // stale run callbacks become no-ops
-      autotuneRun = preTune = trial = null;
     }
 
     /** After the drain: the next activation starts clean. */
@@ -855,7 +660,6 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       s.resetTelemetry([
         "ready",
         "tracker_fault",
-        "calibrated",
         "status",
         "vergence_lock",
         "vergence_repeating",
@@ -864,7 +668,6 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
         "match_magnification",
         "zoom_override",
         "overridden",
-        "autotune",
         "trigger",
         "trigger_blocked",
         "vergence_paused",
@@ -879,7 +682,6 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
           // override AND directly drive the foveas to the cursor ray.
           if (phase !== "up") {
             if (phase === "down") {
-              cancelAutotune("drag started"); // user interaction wins
               dragging = true;
               trackerActive = false;
               s.telemetry({ tracker_bbox: null });
@@ -915,11 +717,9 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
           }
         },
         async resetTuning() {
-          cancelAutotune("tuning reset", true);
           s.setState("tuning", cloneTuning(DEFAULT_TUNING));
         },
         async reset_vergence() {
-          cancelAutotune("vergence reset");
           operatorVerge = null;
           if (!override.engaged) command({ dof: ZERO_DOF });
         },
@@ -929,7 +729,6 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
           // manual value, then apply + actuate from the new DOF state. The
           // tracker stays armed: the foveas keep following its target
           // through the manual DOF values (controlStep's disabled branch).
-          cancelAutotune("manual DOF write"); // slider takeover wins
           latchManualHold();
           status = "held";
           // A pinned override outranks it.
@@ -942,26 +741,14 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
          *  slider's to clear). */
         async pauseVergence(pause) {
           if (pause) {
-            cancelAutotune("paused"); // manual takeover wins, like setPid
             latchManualHold();
             status = "held";
           } else if (windowStart === -Infinity) {
-            // A live tune also holds this latch — resume is a takeover and
-            // must cancel it (restore) before un-latching, or the run would
-            // suddenly fight the resumed auto-stepping.
-            cancelAutotune("resumed");
             windowStart = now(); // the tracker-toggle re-engage semantics
             motion?.steerable();
             syncVergence();
             publishPaused();
           }
-        },
-        // Spec §autotune: drawer-gated, never automatic; runs on hardware.
-        async autotune() {
-          startAutotune();
-        },
-        async autotuneAbort() {
-          cancelAutotune("stopped by user");
         },
         async pidOverride(request) {
           if (!graph) return;
@@ -979,9 +766,6 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       },
       watch: {
         tuning() {
-          // A client gain write mid-run cancels the tune but KEEPS the user's
-          // tuning (spec §autotune).
-          cancelAutotune("tuning changed", true);
           // Expansion re-shapes the strip crop; scale retunes the scalers.
           steerCrops();
           retuneScalers();
@@ -1005,7 +789,6 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
             s.telemetry({ tracker_bbox: null });
             syncVergence();
           } else if (!dragging) {
-            cancelAutotune("tracker re-enabled"); // restore before re-arming
             // Toggling the tracker back on HANDS CONTROL BACK: clear the
             // manual-hold latch here — onTrack deliberately preserves it
             // so this is the explicit re-engage path.

@@ -118,14 +118,11 @@ timeout 0, which a plain expiry can't) and NOTHING else: the tracker stays armed
 following. The latch therefore survives tracker activity — tracking and losing the object
 refresh the window ONLY when it is not `-Infinity` — and is cleared explicitly by: a
 pointer drag (its ticks restart the window), the `tracker_enabled` off→on
-toggle (the watch sets `windowStart = now()` before re-arming), `pauseVergence(false)` (resume — cancels a live tune first, takeover
-semantics), or a `pidOverride` release. `vergence_paused` telemetry publishes the
+toggle (the watch sets `windowStart = now()` before re-arming), `pauseVergence(false)` (resume), or a `pidOverride` release. `vergence_paused` telemetry publishes the
 latch on TRANSITIONS (direct latch paths + the volt-telemetry tick as catch-all;
 latch-state var resets at idle) and drives the pause/play toggle; the held/auto-off
 status carries a " · following" suffix while `trackerActive` (parked and
-actively-following are visibly different states). `disengageAutoVergence` (tracker OFF for
-real, honest toggle) is the AUTOTUNE-ONLY entry: tune experiments script the target, so
-a live tracker would fight them. `reset_vergence` steers the all-zero DOF state at once
+actively-following are visibly different states). `reset_vergence` steers the all-zero DOF state at once
 (otherwise, under a hold, the zeroed readout would desync from the held mirrors). `windowStart` is refreshed on drag/track activity and
 reset per activation (reset on activate is required: if the clocks initialize only at
 session CREATION, a window re-entering long after boot is already past the timeout —
@@ -242,7 +239,7 @@ is not settled.
 
 `vergence_lock` (`app/lib/vergence/lock.ts`) says it to the view: `locked`, `hunting` (it steps or confirms
 a place, and is not settled), `ambiguous`, `low-score`, `stale` (also with no pair for 500 ms), `not-following`,
-`held` (by the operator, a drag, the timeout or the auto-tune), or null before the first pair and
+`held` (by the operator, a drag or the timeout), or null before the first pair and
 without a calibration. The status text names the same states; `tracking` is not one of them.
 
 ### Capture-epoch target {#capture-epoch-target}
@@ -258,62 +255,10 @@ last aim.
 
 `set` is a numbered write `{n, point?, dof?}`: the node takes it once, puts the eyes there at
 once, standing still, and its results carry `n`, so the session knows which of them came before the
-write. A drag writes `point`, and on pointer-down all quantities as zero; a slider, a reset, a
-pinned override and the auto-tune write `dof`, which names only the quantities it changes: the
-others stay where the law has them. The auto-tune's carry `keep`: the eyes go by the places they
-had, in pictures from when the mirrors stand. Releasing an override goes on from the pinned
+write. A drag writes `point`, and on pointer-down all quantities as zero; a slider, a reset and
+a pinned override write `dof`, which names only the quantities it changes: the
+others stay where the law has them. Releasing an override goes on from the pinned
 values.
-
-## Auto-tune {#autotune}
-
-CMA-ES searches the shares of pan and depth together, session-driven, drawer-gated, NEVER automatic.
-**Hardware-gated**: a run is a physical experiment (real optics in the loop); everything below is
-simulation-tested and must be verified on the rig. Pure core: `cma-es.ts`, `step-cost.ts`,
-`autotune.ts` (the state machine over injected hooks: throws never cross into the session; every
-failure is a callback).
-
-- **Entry** (`autotune` command): requires a
-  calibrated triple (the `calibrated` telemetry flag — `ready` alone also
-  covers the uncalibrated convert-fallback path), no drag, no generic
-  override — refusals surface as a `failed` progress record, never an error.
-  An armed/enabled tracker is NOT a refusal: starting a tune DISENGAGES it via
-  `disengageAutoVergence`
-  (toggle flips off honestly), the same takeover semantics as a Vergence
-  Angles slider write. EXCEPTION: a start while a run is LIVE is ignored SILENTLY — a
-  refusal record must never overwrite a non-terminal progress record (the
-  double-click would flip the UI to "failed", re-enabling the buttons and
-  hiding abort while the mirrors still wiggle). Starting enters the
-  MANUAL-HOLD machinery (`disengageAutoVergence` — the `-Infinity` window
-  latch), so nothing steps and no tracker is followed; status reads "autotune".
-- **Sampling** — the run is a solver in JavaScript that reads each pair's per-DOF errors from
-  the node's results. It writes trial gains and lifts `hold` while a candidate
-  is measured; samples the
-  loop itself would not step on (`clear`) are skipped (a persistent low-score stream FAILS the run closed,
-  and an out-of-loop watchdog on the volt-telemetry timer FAILS a run whose
-  feed died entirely — both are failures, not aborts: "aborted" is reserved
-  for user action).
-- **Search**: CMA-ES over the two shares, each from 0 to the law's limit, starting at the defaults,
-  budget-capped. Each candidate: apply gains live (NOT persisted), then four times: settle → scripted target step
-  (alternating ±`stepPx` from the pre-tune target), each at another sample of the loop's cycle → record the trace.
-  Its cost is the mean of the four:
-  `stepCost(panX)` (ITAE + overshoot² + command total-variation, normalized by
-  the observed peak — the transport-delay lead-in is harmless) + the other
-  DOFs' regulation cost. The PRE-TUNE gains are the first candidate (`baselineCost`); the final gains
-  are the best MEASURED set.
-- **Terminal** (done/failed/aborted): done persists the gains into
-  `state.tuning`; failure/abort restores the pre-tune
-  tuning. Every path restores the pre-tune DOF pose + target, pushes the
-  reconstructed pose, and stays in the HELD state ("held") — the user resumes
-  control explicitly (drag / tracker re-enable), exactly the manual-hold
-  contract above.
-- **Interaction precedence** — any user takeover CANCELS the run (restore +
-  held): pointer-down, a `setPid` slider write, `reset_vergence`, re-enabling
-  the tracker, and a tuning write (which keeps the USER's tuning, only
-  resyncing the live controllers). Idle teardown discards silently: candidate gains never reach the next
-  activation.
-- **Telemetry**: one `autotune` progress record (phase eval/done/
-  failed/aborted, evals/budget, best + baseline cost, message,
-  resulting gains) drives the drawer's Auto-Tune group; reset on idle.
 
 ## Actuation {#actuation}
 
@@ -364,7 +309,7 @@ surface through the resource session's `fail`.
 
 The scope drains in reverse: recorder and capture first, then trigger-sync while the cameras are
 still leased, the motion lease (which halts, unlinks the pose links and the two tracks, and drops
-the tracks), the taps, the graph, and the camera leases last. A live auto-tune is discarded.
+the tracks), the taps, the graph, and the camera leases last.
 
 Kept at the code:
 - `A2P.C` in the pose telemetry guards the UNDISTORT, not just the triple — it throws

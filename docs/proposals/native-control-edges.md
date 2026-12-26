@@ -102,5 +102,4 @@ display, telemetry, calibration solvers.
 `mirror-out` for Split Tracking; (d) `template-match`, `vergence` for
 Disparity Scope, then MirrorLink; (e) `marker` and the marker servo.
 
-Stays by decision: calibration solvers, the autotune experiments (they write `set` and
-gains, not commands), tour composition and strip re-planning (they change a plan, not a sample).
+Stays by decision: calibration solvers, tour composition and strip re-planning (they change a plan, not a sample).

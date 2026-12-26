@@ -62,11 +62,6 @@ export const JS_READERS: Record<string, Partial<Record<JsReader, readonly Reader
  *  reader or the command, `call` is where it happens. Only ever gets shorter. */
 export const CONTROL_DEBT: readonly { app: string; edge: string; file: string; call: string; stays: string }[] = [
   {
-    app: "disparity-scope", edge: "vergence -> Autotune -> vergence",
-    file: "modules/disparity-scope/session.ts", call: "autotuneStep(",
-    stays: "for good: a calibration experiment the operator starts, on trial gains and scripted steps",
-  },
-  {
     app: "mirror-link", edge: "vergence -> the operator's pose -> centre of the next scan",
     file: "modules/mirror-link/session.ts", call: "writeBackDof(); //",
     stays: "for good: a scan starts where the operator sees the eyes, once per start",

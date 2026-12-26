@@ -61,7 +61,7 @@ const buttonsOf = (html: string): Button[] => [...html.matchAll(/<button([^>]*)>
 /** A question confirms inside a popover that its own button opens. */
 const CONFIRMS = /\?$/;
 /** What takes pictures, moves the mirrors or writes a calibration. */
-const USES_RIG = /^(Start|Capture|Save|Apply|Raster|Finalize|Limits|Grid|Solve|Calibrate|Measure|tune|Continue|Resend|Auto Vergence$)/;
+const USES_RIG = /^(Start|Capture|Save|Apply|Raster|Finalize|Limits|Grid|Solve|Calibrate|Measure|Continue|Resend|Auto Vergence$)/;
 
 describe("with nothing connected", () => {
   it.each(Object.entries(appRegistry).filter(([, app]) => !app.dev))("%s offers no action on the rig", async (_id, { loader }) => {
