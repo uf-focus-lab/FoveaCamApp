@@ -194,6 +194,11 @@ bool Stream::Planner::drawsOn(int e, double n) const {
   return !resting(e) || (active(e) && !l.faulted);
 }
 
+bool Stream::Planner::aboutToStand(int e, double n) const {
+  const Tail &tail = lanes[e].lane->tail();
+  return !lanes[e].resync && !tail.join.moving() && double(tail.t_us) >= n && double(tail.t_us) < n + spliceLeadUs;
+}
+
 Target Stream::Planner::targetOf(const Aim &aim) const {
   if (aim.track) {
     const auto it = tracks.find(*aim.track);
@@ -417,12 +422,13 @@ void Stream::Planner::service() {
   // A replan starts on queues holding a stall's reserve, so one that
   // overruns its estimate keeps the previous plan flying.
   else if (asked() != Replan::None && (tight || !resting(0) || !resting(1)) && !(binds() && host < bindAtNs) &&
-           !anyInFlight() && !tourHeadQueued() &&
+           !anyInFlight() && !tourHeadQueued() && !aboutToStand(0, n) && !aboutToStand(1, n) &&
            !lanes[0].repair.lost() && !lanes[1].repair.lost() && (holding(reserveUs()) || !keepFed())) {
     triggers.sync();
     replan();
   }
-  else if (asked() <= Replan::Bind)
+  // An edit that waits for the clock leaves the lanes on their plans.
+  else if (asked() <= Replan::Bind || !tight)
     topUp();
   triggers.pruneOffPath();
   flush();

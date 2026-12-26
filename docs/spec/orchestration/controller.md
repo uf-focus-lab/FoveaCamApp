@@ -341,10 +341,13 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   whose first plan was never drawn) replans from that rest: nothing planned
   after it is kept, so it takes any program it can draw from rest anywhere
   in the range.
-- A live lane whose planned end is already past when the host wakes has run dry: the host reports the
-  underrun itself where the controller, holding at zero velocity, stays silent. It is the same fault,
-  with the same restart and withdrawal of the lane's visits. The controller suspends no trigger: one due
-  before the host wakes still fires, on the held pose.
+- A live lane whose plan was still moving at its end, and whose end is past when the host wakes, has run
+  dry: the host reports the underrun itself. The controller stays silent where that motion rounds to
+  none, a short last segment or a slow target. It is the same fault, told once, with the same restart
+  and withdrawal of the lane's visits. The controller suspends no trigger: one due before the host
+  wakes still fires, on the held pose.
+- A standing mirror that runs dry holds its place: nothing is reported, and the other eye's scan plays on.
+- An edit that waits for the clock pair to tighten leaves the lanes on their plans, topped up.
 
 ### Scan timing {#motion-scan-timing}
 

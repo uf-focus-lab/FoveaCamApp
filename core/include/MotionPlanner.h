@@ -411,6 +411,9 @@ struct Stream::Planner : TriggerSchedule::Host {
   // where only a replan's splice may start it again, nor resting idle or
   // faulted.
   bool drawsOn(int e, double n) const;
+  // Whether lane `e` plays out within the lead: too late to follow its last
+  // segment, too soon to start from where it stands.
+  bool aboutToStand(int e, double n) const;
   Target targetOf(const Aim &aim) const;
   uint64_t updateOf(const Aim &aim) const;
 
@@ -544,8 +547,8 @@ struct Stream::Planner : TriggerSchedule::Host {
   void onTriggers(uint32_t firstId, const std::vector<Trigger> &chunk, bool resent,
                   const Controller::Result<Packet::TriggersAck> &r, int64_t sent, int64_t received);
   void onFault(const Packet::Fault &f, int64_t received);
-  // A live lane whose planned end is already past has run dry. The
-  // controller reports an end in motion; one at zero velocity is reported here.
+  // A live lane whose plan was still moving at its end, and whose end is past,
+  // has run dry. The controller stays silent where that motion rounds to none.
   void reportSilentStops(double n);
 
   // ---- planning ----------------------------------------------------------
