@@ -96,9 +96,11 @@ for (let run = 0; run < 10; run++) {
   try {
     stream.follow("both", { volts: { x: 0, y: 0 } });
     stream.expose({ cameras: ["L"], pulseUs: 2000 });
+    stream.cancelExposure(stream.expose({ cameras: ["R"], pulseUs: 2000 }));
+    await waitUntil(() => ends.length > 0, 400, "the cancelled one ends");
     await waitUntil(() => stream.probe().clock.settling, 5000, "clock settling");
-    await waitUntil(() => ends.length > 0, 1000, "the waiting exposure ends");
-    assert.deepEqual([kinds.filter((k) => k === "clockSettling").length, ends], [1, ["Cancelled"]]);
+    await waitUntil(() => ends.length > 1, 1000, "the waiting exposure ends");
+    assert.deepEqual([kinds.filter((k) => k === "clockSettling").length, ends], [1, ["Cancelled", "Cancelled"]]);
     assert(stream.probe().lanes.every((l) => l.state !== "streaming"), "it moves before the pair is tight");
     await slow.set({ ackDelayUs: 0 });
     await waitUntil(() => stream.probe().lanes.every((l) => l.state === "streaming"), 5000, "streaming");

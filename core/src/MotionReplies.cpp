@@ -76,8 +76,12 @@ void Stream::Planner::expose(const ExposeRequest &request, uint64_t requestId) {
 }
 
 void Stream::Planner::cancelExposure(uint64_t requestId) {
-  if (!std::erase_if(waiting, [&](const auto &w) { return w.first == requestId; }))
-    triggers.cancel(requestId);
+  const auto it = std::ranges::find(waiting, requestId, [](const auto &w) { return w.first; });
+  if (it == waiting.end())
+    return triggers.cancel(requestId);
+  if (!it->second.everyUs)
+    triggers.refuse(it->second, requestId);
+  waiting.erase(it);
 }
 
 void Stream::Planner::giveUpWaiting(bool all) {
