@@ -128,6 +128,8 @@ public:
             INSTANCE_GETTER(CameraObject, black_level_range),          //
             INSTANCE_ACCESSOR(CameraObject, black_level_auto),         //
         });
+    fn.Set("devices", Function::New(env, devices, "devices"));
+    fn.Set("open", Function::New(env, open, "open"));
     fn.Set("list", Function::New(env, list, "list"));
     return fn;
   }
@@ -162,6 +164,19 @@ public:
 
 private:
   using Cameras = std::vector<Arv::Camera::Ptr>;
+  static FN(devices) {
+    return AsyncTask<std::vector<std::string>>::run(info.Env(), Arv::Camera::devices);
+  }
+
+  static FN(open) {
+    auto env = info.Env();
+    try {
+      const auto id = convert<std::string>(info[0]);
+      return AsyncTask<Arv::Camera::Ptr>::run(env, [id] { return Arv::Camera::open(id); });
+    }
+    JS_EXCEPT(env.Undefined())
+  }
+
   static FN(list) {
     return AsyncTask<Cameras>::run(info.Env(), Arv::Camera::list);
   }

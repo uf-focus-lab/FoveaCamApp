@@ -1,5 +1,6 @@
 #include <cmath>
 #include <iostream>
+#include <mutex>
 #include <sstream>
 
 #include <utils/ref-count.h>
@@ -13,19 +14,29 @@ namespace Arv {
 
 static RefCount::Map<std::string, Camera> registry;
 
-std::vector<Camera::Ptr> Camera::list() {
+// Aravis keeps one device list per process, which an update rebuilds.
+static std::mutex deviceList;
+
+std::vector<std::string> Camera::devices() {
+  std::scoped_lock lk(deviceList);
   arv_update_device_list();
-  auto count = arv_get_n_devices();
+  std::vector<std::string> ids;
+  for (unsigned int i = 0, count = arv_get_n_devices(); i < count; i++)
+    if (const char *id = arv_get_device_id(i))
+      ids.emplace_back(id);
+  return ids;
+}
+
+Camera::Ptr Camera::open(const std::string &id) { return registry.get(id); }
+
+std::vector<Camera::Ptr> Camera::list() {
   std::vector<Camera::Ptr> cameras;
-  cameras.reserve(count);
-  for (unsigned int i = 0; i < count; i++) {
-    auto id = arv_get_device_id(i);
+  for (const std::string &id : devices())
     try {
-      cameras.push_back(registry.get(id));
+      cameras.push_back(open(id));
     } catch (const Error &e) {
-      WARN("Could not connect to camera %u (%s): %s", i, id, e.what());
+      WARN("Could not connect to camera %s: %s", id.c_str(), e.what());
     }
-  }
   return cameras;
 }
 

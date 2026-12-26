@@ -12,7 +12,7 @@
 
 import type { Camera } from "core/Aravis";
 import type { Role } from "@lib/camera-config";
-import { applyStoredConfig, cameraConfigPath, listCameraInfo } from "./camera.js";
+import { applyStoredConfig, cameraConfigPath, connectedCameras, forgetIdentity, listCameraInfo } from "./camera.js";
 import { readGeometry } from "./camera-geometry.js";
 import { timeSpan } from "./diagnostics.js";
 import { clear, read, write } from "./store-hub.js";
@@ -58,7 +58,7 @@ const closing = new Set<Promise<void>>();
 // one's acquisition stop and every config write bounces off TLParamsLocked
 // with USB3Vision access-denied.
 const closingBySerial = new Map<string, Promise<void>>();
-// Discovery (hardware gate → pending close → Camera.list → register) runs one
+// Discovery (hardware gate → pending close → list → open → register) runs one
 // pass at a time, so two acquisitions of one serial never both open it.
 let discovery: Promise<unknown> = Promise.resolve();
 // Set by `closeRegistry` at process end: no camera opens after it.
@@ -251,9 +251,17 @@ function openMissing(wanted: Set<string>, meta: Record<string, unknown>): Promis
     // cross-process one, it "succeeds" onto a still-locked device.
     await Promise.all([...wanted].map(awaitPendingClose));
     const { Camera } = await import("core/Aravis");
-    const cameras = await timeSpan("camera.enumerate", () => Camera.list(), meta);
-    for (const camera of cameras) {
-      if (closed || shared.has(camera.serial) || !wanted.has(camera.serial)) {
+    const cameras = await timeSpan("camera.enumerate", connectedCameras, meta);
+    for (const [id, { serial }] of cameras) {
+      if (closed || shared.has(serial) || !wanted.has(serial)) continue;
+      // One another process still holds counts as not connected yet.
+      const camera = await timeSpan("camera.open", () => Camera.open(id), { serial }).catch((error) => {
+        console.warn(`[registry] ${serial} did not open: ${errorLine(error)}`);
+        return null;
+      });
+      if (!camera) continue;
+      if (closed || camera.serial !== serial) {
+        if (camera.serial !== serial) await forgetIdentity(id);
         camera.release();
         continue;
       }

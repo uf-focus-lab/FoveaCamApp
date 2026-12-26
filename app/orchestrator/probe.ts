@@ -5,14 +5,15 @@
 // -------------------------------------------------------
 //
 // Camera-enumeration probe: a small persistent utilityProcess (its own tiny entry, no
-// session graph) that loads core, enumerates devices every ~2s via Camera.list(), and
-// posts the list to main for the status-only Welcome window. It NEVER opens a camera, so
-// it holds no hardware and gates nothing. Main PAUSES it while a hardware app instance is
+// session graph) that loads core, lists the devices every ~2s, and posts the list to main
+// for the status-only Welcome window. It opens a camera only the first time it sees one, to
+// read what it is, so it holds no hardware and gates nothing. Main PAUSES it while a hardware app instance is
 // alive (Aravis is per-process exclusive) and RESUMES it at Welcome.
 // spec: docs/spec/orchestration/orchestrator-runtime.md#probe
 
 import { rigAllowed } from "./hardware-gate.js";
 import { getCameraKey } from "@lib/camera-config";
+import { listCameraInfo } from "./camera.js";
 import { read } from "./store-hub.js";
 import { shouldPostCameras, type ProbeCamera } from "@lib/orchestrator/probe.js";
 
@@ -33,28 +34,10 @@ async function roleOf(info: { vendor: string; model: string; serial: string }): 
   }
 }
 
-/** Enumerate connected cameras as plain info, ALWAYS releasing the native
- *  handles (never a lease / stream). Roles come from saved config. */
+/** The connected cameras as plain info, with their roles from the saved config. */
 async function enumerate(): Promise<ProbeCamera[]> {
   if (!rigAllowed()) return [];
-  const { Camera } = await import("core/Aravis");
-  const cameras = await Camera.list();
-  try {
-    const out: ProbeCamera[] = [];
-    for (const c of cameras) {
-      const info = { vendor: c.vendor, model: c.model, serial: c.serial };
-      out.push({ ...info, role: await roleOf(info) });
-    }
-    return out;
-  } finally {
-    for (const c of cameras) {
-      try {
-        c.release();
-      } catch {
-        /* best-effort — never keep a handle */
-      }
-    }
-  }
+  return Promise.all((await listCameraInfo()).map(async (info) => ({ ...info, role: await roleOf(info) })));
 }
 
 async function tick(): Promise<void> {

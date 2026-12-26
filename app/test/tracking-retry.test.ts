@@ -46,15 +46,18 @@ function fakeCamera(serial: string): FakeCamera {
 describe("matchTriple", () => {
   let cameras: FakeCamera[];
   let roleOf: Map<string, Role>;
+  let identities: object;
 
   beforeEach(() => {
     vi.resetModules();
     cameras = [];
     roleOf = new Map();
+    identities = {};
 
     vi.doMock("core/Aravis", () => ({
       Camera: {
-        list: vi.fn(async () => cameras.map((c) => ({ ...c }))),
+        devices: vi.fn(async () => cameras.map((c) => c.serial)),
+        open: vi.fn(async (id: string) => ({ ...cameras.find((c) => c.serial === id)! })),
       },
     }));
     // `applyStoredConfig` (registry.ts's `registerShared`) reads via the raw
@@ -67,11 +70,13 @@ describe("matchTriple", () => {
     vi.doMock("@orchestrator/store-hub", () => ({
       read: vi.fn(async (path: string[], fallback: unknown) => {
         const key = path[path.length - 1];
+        if (key === "camera-identities") return identities;
         for (const [serial, role] of roleOf) {
           if (getCameraKey({ vendor: "V", model: "M", serial }) === key) return { role };
         }
         return fallback;
       }),
+      write: vi.fn(async (_path: string[], value: object) => void (identities = value)),
     }));
   });
 
@@ -108,7 +113,7 @@ describe("matchTriple", () => {
 
     const { matchTriple } = await import("@orchestrator/registry");
     await expect(matchTriple()).rejects.toThrow(/^Camera R was not set up: read timeout$/);
-    // Once after its role was read, once after it was opened.
+    // Once after it was first seen, once after it was opened.
     for (const camera of cameras) expect(camera.release).toHaveBeenCalledTimes(2);
   });
 

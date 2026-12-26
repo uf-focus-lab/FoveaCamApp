@@ -7,14 +7,16 @@ type FakeCamera = { serial: string; getFeature: (name: string) => string; getFea
 
 const ctl = vi.hoisted(() => ({
   list: undefined as unknown as () => Promise<FakeCamera[]>,
+  bus: [] as FakeCamera[],
+  opens: [] as string[],
   applyStoredConfig: undefined as unknown as (c: FakeCamera) => Promise<void>,
 }));
 
-vi.mock("core/Aravis", () => ({ Camera: { list: () => ctl.list() } }));
+vi.mock("core/Aravis", () => ({ Camera: { open: async (id: string) => (ctl.opens.push(id), ctl.bus.find((c) => c.serial === id)) } }));
 vi.mock("@orchestrator/camera", () => ({
   applyStoredConfig: (c: FakeCamera) => ctl.applyStoredConfig(c),
   cameraConfigPath: () => [],
-  listCameraInfo: async () => [],
+  connectedCameras: async () => new Map((ctl.bus = await ctl.list()).map((c) => [c.serial, { serial: c.serial }])),
 }));
 vi.mock("@orchestrator/store-hub", () => ({ read: async (_p: unknown, d: unknown) => d }));
 
@@ -22,27 +24,26 @@ const camera = (serial: string): FakeCamera => ({ serial, getFeature: (name) => 
 
 beforeEach(() => {
   vi.resetModules();
+  ctl.opens = [];
   ctl.applyStoredConfig = async () => {};
 });
 afterEach(() => vi.useRealTimers());
 
 describe("registry acquire", () => {
   it("opens a serial once when two acquisitions race", async () => {
-    const opened: FakeCamera[] = [];
+    const only = camera("A");
     ctl.list = async () => {
-      const c = camera("A");
-      opened.push(c);
       await new Promise((r) => setTimeout(r, 5));
-      return [c];
+      return [only, camera("other")];
     };
     const { acquire } = await import("@orchestrator/registry");
     const [a, b] = await Promise.all([acquire("A"), acquire("A")]);
-    expect(opened).toHaveLength(1);
+    expect(ctl.opens).toEqual(["A"]);
     expect(a!.camera).toBe(b!.camera);
     a!.release();
-    expect(opened[0].release).not.toHaveBeenCalled();
+    expect(only.release).not.toHaveBeenCalled();
     b!.release();
-    expect(opened[0].release).toHaveBeenCalledTimes(1);
+    expect(only.release).toHaveBeenCalledTimes(1);
   });
 
   it("names a camera that cannot be set up, closes it and opens the others", async () => {
@@ -90,7 +91,7 @@ describe("registry acquire", () => {
     finishList();
     await all;
     await lease;
-    expect(cam.release).toHaveBeenCalled();
+    expect(cam.release).toHaveBeenCalledTimes(ctl.opens.length);
   });
 
   it("closeRegistry closes open cameras before a slow discovery settles", async () => {

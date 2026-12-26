@@ -10,6 +10,7 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <optional>
 
 #include <type_name.h>
 #include <utils/debug.h>
@@ -30,7 +31,7 @@ template <typename R> class AsyncTask : public Napi::AsyncWorker {
   napi_deferred deferred;
   napi_value promise;
   bool deferredConsumed = false;
-  R result;
+  std::optional<R> result;
   std::string stacktrace;
   std::string workError;
   AsyncTask(Napi::Env env, Task task, std::string action = "")
@@ -131,7 +132,7 @@ template <typename R> class AsyncTask : public Napi::AsyncWorker {
     try {
       if (!action.empty())
         VERBOSE("%s Dispatched: %s", NAME.c_str(), action.c_str());
-      result = task();
+      result.emplace(task());
       if (!action.empty())
         VERBOSE("%s  Completed: %s", NAME.c_str(), action.c_str());
     } catch (const JS::ErrorBase &e) {
@@ -164,7 +165,7 @@ public:
         return;
       }
       auto target = container.IsEmpty() ? env.Undefined() : container.Value();
-      auto value = convert(env, target, result);
+      auto value = convert(env, target, *result);
       if (!canComplete())
         return;
       settle(value, true);

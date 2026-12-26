@@ -91,8 +91,11 @@ inside `activate`); this adds the generation/drain machinery around them. Additi
 Source: `app/orchestrator/registry.ts`
 
 One discovery queue serializes camera opens. `acquire` and `acquireMany` re-check the
-shared set, then the hardware gate, pending closes and `Camera.list`, register the wanted
-cameras. A session sets every camera setting it depends on when it starts; a restore record
+shared set, then the hardware gate and pending closes, list the devices and open the wanted
+ones. **Opening an app opens each camera once.** `connectedCameras()` lists the bus without opening
+anything: what a camera is (vendor, model, serial) is read from it the first time it is seen and kept
+under its device id in the store `camera-identities`; a camera that then says it is another one is
+forgotten and asked again. Callers at the same time share one listing. A session sets every camera setting it depends on when it starts; a restore record
 is a courtesy, not a requirement. So an open puts back what a killed session recorded, puts
 the camera into free run (`runFree`: timed exposure, no overlap, no trigger), read back, and
 applies its stored config. **A camera that cannot be put in the state an app needs is named
@@ -144,8 +147,8 @@ Source: `app/orchestrator/probe.ts`
 
 A small persistent utilityProcess main forks ONCE at startup — separate from any app instance
 — whose ONLY job is to load `core`, enumerate connected devices on an interval (~2s), and post
-the plain list to main, which forwards it to the status-only Welcome window. It NEVER opens a
-camera (only `Camera.list()`, which constructs + immediately releases handles), so it holds no
+the plain list to main, which forwards it to the status-only Welcome window. It opens a
+camera only the first time it sees one, to read what it is, so it holds no
 hardware, gates nothing, outlives every app instance, and is restarted by main if it dies. It
 is its OWN tiny entry (not the orchestrator binary in a flag-mode) so it pulls in none of the
 session graph. Main PAUSES it while a hardware app instance is alive (Aravis is per-process

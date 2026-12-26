@@ -6,7 +6,7 @@ import { listCameraInfo } from "@orchestrator/camera";
 import { controllerSession } from "@orchestrator/sessions/controller";
 
 const native = vi.hoisted(() => ({ lists: 0, matches: 0 }));
-vi.mock("core/Aravis", () => ({ Camera: { list: async () => (native.lists++, []) } }));
+vi.mock("core/Aravis", () => ({ Camera: { devices: async () => (native.lists++, []) } }));
 vi.mock("@orchestrator/controller", () => ({ Controller: { match: async () => (native.matches++, null) } }));
 
 const DEV = { VITE_DEV_SERVER_URL: "http://localhost:5173", FOVEA_DATA_PATH: "/tmp/profile" };
