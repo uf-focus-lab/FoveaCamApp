@@ -402,13 +402,13 @@ export class MotionNode {
     return this.motion?.poseAt(hostNs) ?? null;
   }
 
-  /** Every exposure record of every session goes to the IN port `sink`, across
-   *  controller connections. */
   /** Since the motion stream opened: records whose reader fell behind. */
   get exposureRecordsDropped(): number {
     return this.motion?.probe().exposureRecordsDropped ?? 0;
   }
 
+  /** Every exposure record of every session goes to the IN port `sink`, across
+   *  controller connections. */
   linkRecords(sink: InPort<ExposureRecord>): () => void {
     this.recordSinks.set(sink, this.motion?.linkRecords(sink) ?? null);
     return () => {
