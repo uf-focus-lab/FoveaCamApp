@@ -198,10 +198,10 @@ export class ActuationArbiter {
 
   /** Waits out ENABLE_INTERVAL_MS since the last ENABLE; `cutWait` ends the wait. */
   private async enableAllowed(): Promise<void> {
-    const rest = this.lastEnable + ENABLE_INTERVAL_MS - performance.now();
-    if (rest <= 0) return;
-    this.waiting = new AbortController();
-    await sleep(rest, undefined, { signal: this.waiting.signal }).catch(() => {});
+    const { signal } = this.waiting = new AbortController();
+    // A timer may fire a little early.
+    for (let rest; !signal.aborted && (rest = this.lastEnable + ENABLE_INTERVAL_MS - performance.now()) > 0; )
+      await sleep(Math.ceil(rest), undefined, { signal }).catch(() => {});
     this.waiting = null;
   }
 
