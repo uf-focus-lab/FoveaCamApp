@@ -374,6 +374,8 @@ export const controller = defineContract({
       outqHighWater: 0,
       outqSupported: true as boolean,
       txSoftFail: 0,
+      /** Written, and waiting for the port to take it. */
+      txQueuedBytes: 0,
       /** Packets that failed their checksum, and state or fault pushes older
        *  than one already taken, since the connection opened. */
       rxCorrupted: 0,
