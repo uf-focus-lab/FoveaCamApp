@@ -71,7 +71,8 @@ Camera.list = async () => {
   }
   return cameras;
 };
-const pty = NO_CONTROLLER ? null : await new Sim(["--loop-us", "250"]).pty();
+const sim = NO_CONTROLLER ? null : new Sim(["--loop-us", "250"]);
+const pty = (await sim?.pty()) ?? null;
 const { SerialPort } = createRequire(import.meta.url)("serialport") as typeof import("serialport");
 SerialPort.list = async () => (pty ? [{ path: pty, vendorId: "16c0", productId: "0483" }] : []) as never;
 
@@ -233,6 +234,7 @@ function malloc() {
   return mb(text.split("\n").find((line) => /^DefaultMallocZone_\S+/.test(line))?.replace(/^DefaultMallocZone_\S+/, "").trim().split(/\s+/)[5]);
 }
 function resources(deep: boolean) {
+  if (sim) sim.lines.length = 0; // it keeps every line the firmware prints
   (globalThis as { gc?: () => void }).gc?.();
   const { rss, heapUsed, external, arrayBuffers } = process.memoryUsage();
   return {
