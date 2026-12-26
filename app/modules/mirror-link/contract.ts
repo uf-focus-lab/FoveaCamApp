@@ -22,6 +22,7 @@ import type { RingReadout } from "@lib/ring-code";
 import { createDecoderEyeMerger, createDecoderEyePacker } from "@lib/decoder-transport";
 import { DEFAULT_AUTO_VERGENCE_TIMEOUT_S } from "./vergence-timeout";
 import type { PreviewCapture } from "@lib/capture-preview";
+import type { ScanLimit } from "@lib/scan-limit";
 import type { ScanResidual } from "./residual";
 import type { ScanScope } from "./scan-program";
 import type { CheckerReadout } from "@lib/checker-decoder";
@@ -68,6 +69,8 @@ export type ScanTelemetry = {
   /** The planner's minimum-time turns drew the sweeps. */
   fastest: boolean;
   residual: ScanResidual;
+  /** The mirror limit that shortens, loosens or shrinks the scan; null while none does. */
+  limited_by: ScanLimit | null;
   exposure_mode: "TriggerWidth" | "Timed";
   exposure_us: { L: number; R: number };
   frame_rate: { L: number; R: number };

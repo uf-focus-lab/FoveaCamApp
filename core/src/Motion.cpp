@@ -649,6 +649,11 @@ Object encodeTiming(Napi::Env env, const ScanTiming &t) {
   o.Set("toleranceD", Number::New(env, t.residual.tolerance_d));
   o.Set("residualD", Number::New(env, t.residual.error_d));
   o.Set("residualRad", Number::New(env, t.residual.error_rad));
+  auto use = Object::New(env);
+  use.Set("acceleration", Number::New(env, t.residual.use.accel));
+  use.Set("slew", Number::New(env, t.residual.use.slew));
+  use.Set("voltage", Number::New(env, t.residual.use.range));
+  o.Set("limitUse", use);
   return o;
 }
 

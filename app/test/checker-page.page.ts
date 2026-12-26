@@ -4,6 +4,7 @@ import { createApp, h, nextTick, watch } from "vue";
 import { useSession } from "@lib/orchestrator/client";
 import { mirrorLink } from "@modules/mirror-link/contract";
 import CheckerSpots from "@modules/mirror-link/CheckerSpots.vue";
+import { validText } from "@modules/mirror-link/scan-status";
 
 const SECONDS = 6;
 const frame = () => new Promise<number>(resolve => requestAnimationFrame(resolve));
@@ -25,8 +26,9 @@ export async function run(workerUrl: string, mark: () => void) {
     setup() {
       ({ telemetry } = useSession(mirrorLink, "mirror-link", { passive: true }));
       watch(() => telemetry.checker, () => { updates++; }, { flush: "sync" });
-      return () => (["L", "R"] as const).map(eye => h("svg", { viewBox: `0 0 ${rig.width} ${rig.height}`, width: 480, height: 360 },
-        telemetry.checker[eye]?.ok ? [h(CheckerSpots, { readout: telemetry.checker[eye]!, hovered: null })] : []));
+      const share = () => h("b", telemetry.scan_eyes.L ? validText(telemetry.scan_eyes.L.valid_fraction) : "—");
+      return () => [share(), ...(["L", "R"] as const).map(eye => h("svg", { viewBox: `0 0 ${rig.width} ${rig.height}`, width: 480, height: 360 },
+        telemetry.checker[eye]?.ok ? [h(CheckerSpots, { readout: telemetry.checker[eye]!, hovered: null })] : []))];
     },
   }).mount(document.body.appendChild(document.createElement("div")));
 
@@ -34,7 +36,7 @@ export async function run(workerUrl: string, mark: () => void) {
   while (!telemetry.checker.L || !telemetry.checker.R) await sleep(5);
   await nextTick();
   mark();
-  let frames = 0, most = 0, longest = 0;
+  let frames = 0, most = 0, longest = 0, shares = 0, shareLateMs = 0, shown = "";
   const before = updates, start = performance.now();
   for (let last = start, seen = updates; performance.now() - start < SECONDS * 1000; frames++) {
     await frame();
@@ -42,6 +44,12 @@ export async function run(workerUrl: string, mark: () => void) {
     longest = Math.max(longest, now - last);
     most = Math.max(most, updates - seen);
     last = now;
+    const text = document.querySelector("b")!.textContent!;
+    if (text !== shown) {
+      shares++;
+      if (telemetry.scan_eyes.L) shareLateMs = Math.max(shareLateMs, performance.timeOrigin + now - telemetry.scan_eyes.L.hz);
+    }
+    shown = text;
     seen = updates;
   }
   mark();
@@ -52,6 +60,6 @@ export async function run(workerUrl: string, mark: () => void) {
   let framesToClear = 0;
   while (telemetry.checker.L && performance.now() - stopped < 30_000) { await frame(); framesToClear++; }
   return { cells: rig.cells, results, fps: frames / seconds, resultsPerSecond: results / seconds, mostPerFrame: most,
-    longestFrameMs: longest, elements, clearedMs: performance.now() - stopped, framesToClear };
+    longestFrameMs: longest, elements, clearedMs: performance.now() - stopped, framesToClear, shares, shareLateMs };
 }
 Object.assign(window, { checkerPage: { run } });

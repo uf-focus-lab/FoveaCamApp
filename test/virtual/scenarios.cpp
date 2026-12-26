@@ -642,7 +642,29 @@ void mirrorLink(Rig &rig, Report &report, const ScanCase &c) {
   }
 }
 
+// What the command uses of the mirror's limits as a 50 Hz sawtooth grows
+// (app/lib/scan-limit.ts names the one it uses most of).
+void scanLimits(Rig &rig, Report &report) {
+  const struct {
+    double ampDeg;
+    // Per eye: none, acceleration or slew.
+    char limit[2];
+  } sizes[] = {{1, {0, 0}}, {1.5, {'a', 's'}}, {1.8, {'s', 's'}}};
+  for (const auto &[ampDeg, limit] : sizes)
+    for (int e = 0; e < 2; e++) {
+      const ScanTiming t = rig.scan(e, sawtooth(directionOf(720, 560), 20'000, ampDeg));
+      const Lane::Residual::Use &u = t.residual.use;
+      report.say("%c %.1f deg: %.1f %%, %.2f mrad, accel %.2f slew %.2f range %.2f", "LR"[e], ampDeg,
+                 t.validFraction * 100, t.residual.error_rad * 1e3, u.accel, u.slew, u.range);
+      report.expect(u.accel <= 1 && u.slew <= 1 && u.range <= 1 && std::max(u.accel, u.slew) > 0.7, "%c %.1f deg use", "LR"[e], ampDeg);
+      report.expect((t.validFraction >= 0.5 && t.residual.error_d <= 3) == !limit[e], "%c %.1f deg clean", "LR"[e], ampDeg);
+      if (limit[e])
+        report.expect((u.slew > u.accel ? 's' : 'a') == limit[e], "%c %.1f deg limit", "LR"[e], ampDeg);
+    }
+}
+
 void addScans(std::vector<Scenario> &out) {
+  out.push_back({"scan-limits", {.eyes = MIRROR_LINK_EYES}, scanLimits});
   const struct {
     const char *name;
     ScanCase c;

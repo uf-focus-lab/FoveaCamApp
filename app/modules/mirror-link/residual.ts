@@ -4,6 +4,8 @@
 // it out.
 // spec: docs/spec/application/mirror-link.md#scan-patterns
 
+import { SCAN_TOLERANCE_D } from "@lib/scan-limit";
+
 export type ScanResidual = {
   /** Size flown as a part of the size asked for. */
   reach: number;
@@ -19,8 +21,6 @@ export type ScanResidual = {
   clean: boolean;
 };
 
-/** The planner's scan tolerance, d (kernel `Tolerance::scan_d`): about half a fovea pixel. */
-export const SCAN_TOLERANCE_D = 3;
 /** Ringing past this many fovea pixels is emphasized. */
 const STRONG_PX = 5;
 

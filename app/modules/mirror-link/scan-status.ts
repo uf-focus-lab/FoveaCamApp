@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { streamFaultLines, type StreamFaults } from "@lib/orchestrator/stream-faults";
 import type { ScanTelemetry } from "./contract";
+import { VALID_TARGET, windowShort } from "@lib/scan-limit";
 import { SCAN_HZ_DIGITS } from "./scan";
 
 type Eyes = Record<"L" | "R", ScanTelemetry | null>;
@@ -24,13 +25,12 @@ export function scanRows(eyes: Eyes, label: Label, faults: StreamFaults = {}): s
 /** Whole percent: the status and the drawer read the same. */
 export const validText = (fraction: number) => `${Math.round(fraction * 100)}%`;
 
-/** The least share of the period to expose at 1°, in percent. */
-export const VALID_TARGET = 50;
-/** Judged on the percent shown, so the number and its mark agree. */
-const windowShort = (fraction: number) => Math.round(fraction * 100) < VALID_TARGET;
+/** ` · limited by …` and the path error that goes with it, or nothing. */
+export const limitText = ({ limited_by, residual }: ScanTelemetry) => !limited_by ? ""
+  : ` · limited by ${limited_by}${residual.errorRad === null ? "" : `, residual ${(residual.errorRad * 1000).toFixed(2)} mrad`}`;
 
-const shortWindowText = ({ windows, valid_fraction }: ScanTelemetry) =>
-  `window ${windows.map(windowText).join(" + ")} ms, ${validText(valid_fraction)} of the period · target ${VALID_TARGET}% at 1°`;
+const shortWindowText = (scan: ScanTelemetry) =>
+  `window ${scan.windows.map(windowText).join(" + ")} ms, ${validText(scan.valid_fraction)} of the period · target ${VALID_TARGET}% at 1°${limitText(scan)}`;
 /** Why this eye's window is too short, or null. */
 export const shortWindow = (scan: ScanTelemetry): string | null =>
   windowShort(scan.valid_fraction) ? `Exposure ${shortWindowText(scan)}` : null;
@@ -45,7 +45,7 @@ export function shortWindows(eyes: Eyes, label: Label, faults: StreamFaults = {}
 /** Each eye's period, windows and valid share in full, for the hover. */
 export const flightTitle = (eyes: Eyes, label: Label) => flying(eyes).map(({ side, scan }) =>
   `${side} ${label(scan)} ${scan.hz.toFixed(SCAN_HZ_DIGITS)} Hz, ${ms(scan.period_us)} ms, ` +
-  `exposed ${scan.windows.map(windowText).join(" + ")} ms, ${(scan.valid_fraction * 100).toFixed(1)}% valid`).join("; ");
+  `exposed ${scan.windows.map(windowText).join(" + ")} ms, ${(scan.valid_fraction * 100).toFixed(1)}% valid${limitText(scan)}`).join("; ");
 
 /** The cameras whose streams failed, each with its device error. */
 export const failedCameras = (faults: StreamFaults) => (["L", "C", "R"] as const).flatMap(role =>
