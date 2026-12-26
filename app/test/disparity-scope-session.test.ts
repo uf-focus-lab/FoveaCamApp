@@ -343,15 +343,18 @@ it("the timeout runs from the last step that brought the target nearer", async (
   const clock = vi.spyOn(performance, "now").mockImplementation(() => start + passed);
   onTestFinished(() => clock.mockRestore());
   show({ error: error(0.02), repeating: true });
+  await settle();
   expect(telemetry.vergence_repeating).toBe(true);
   for (let i = 1; i <= 12; i++) {
     passed += 250;
     show({ error: error(0.02 * 0.8 ** i) });
+    await settle();
     expect(telemetry.status).not.toBe("frozen");
   }
   expect(params().hold ?? false).toBe(false);
   passed += 350;
   show({ error: error(0.02) });
+  await settle();
   expect(telemetry.status).toBe("frozen");
   expect(params().hold).toBe(true);
 });
