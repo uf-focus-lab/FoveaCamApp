@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <random>
 #include <vector>
 
 #include "EyeServo.h"
@@ -431,6 +432,31 @@ static void triggers() {
   }
 }
 
+// However slow the replies, the pair is never further off than its bound; and
+// among replies of up to 40 ms one is soon fast enough for a bound of 4 ms.
+static void clockPair() {
+  std::mt19937 rng(5);
+  std::uniform_real_distribution<double> upTo(0, 1);
+  const auto controller = [](double hostUs) { return 7e6 + hostUs * (1 + 100e-6); };
+  int broken = 0, late = 0;
+  EXPECT(std::isinf(ClockModel().errorUs(0)));
+  for (int run = 0; run < 300; run++) {
+    ClockModel clock;
+    double t = 1e6, tight = 0; // host, us
+    while (t < 3e6) {
+      const double out = upTo(rng) * 20'000, back = upTo(rng) * 20'000;
+      clock.add(int64_t(t * 1e3), int64_t((t + out + back) * 1e3), uint64_t(controller(t + out)));
+      t += out + back;
+      const double bound = clock.errorUs(int64_t(t * 1e3));
+      broken += std::fabs(clock.toController(int64_t(t * 1e3)) - controller(t)) > bound + 2;
+      if (!tight && bound < 4000)
+        tight = t - 1e6;
+    }
+    late += !tight || tight > 1.5e6;
+  }
+  EXPECT(broken == 0 && late < 5);
+}
+
 static void records() {
   Journal j;
   j.record(0, packet(1, 10'000, true, 1, 1, 5));
@@ -624,7 +650,8 @@ static void vergence() {
   for (int i = 0; i < V::CLEAR_AFTER; i++)
     one(0.12);
   EXPECT(!v.repeating());
-  // The place it follows fades, with one other in sight or two: it holds until a new start.
+  // The place it follows fades: with others in sight it changes after TAKE_AFTER matches, with a
+  // single one already when the target no longer counts as repeating.
   const auto faded = [&](int others, int n) {
     int held = 0;
     for (int i = 0; i < n; i++) {
@@ -641,34 +668,29 @@ static void vergence() {
     }
     return held;
   };
-  for (const int others : {1, 2}) {
+  for (const auto &[others, until] : {std::pair{1, V::CLEAR_AFTER - 1}, {2, V::TAKE_AFTER - 1}}) {
     start();
     v.aim(px(0.12, 0.05), rig.now);
     see(120, [](int) { return 0.02; });
     const auto pose = v.dof();
-    EXPECT(faded(others, 30) == 30 && v.repeating() && !v.settled());
+    EXPECT(faded(others, until) == until && v.repeating() && v.settled() == (until <= V::CLEAR_AFTER));
     EXPECT(v.dof().verge == pose.verge && v.dof().pan.x == pose.pan.x);
-    v.seed();
-    EXPECT(faded(1, 1) == 0);
+    EXPECT(faded(others, 10) == 0);
   }
-  // Too faint to name the other places: held while the target counts as one that repeats.
-  start();
-  auto low = v.params();
-  low.minScore = 0.1;
-  v.setParams(low);
-  see(30, [](int) { return 0.02; });
-  const auto faint = [&] {
-    rig.now += 33 * MS;
-    ++rig.seq;
-    std::optional<V::Verdict> verdict;
-    for (int eye = 0; eye < 2; eye++)
-      verdict = v.match(eye, {px(0, 0), 0.3, rig.seq, rig.now, {}, true}, rig.now);
-    return verdict;
+  // The nearest wins, however well the others fit; two about as near do not. Further than half
+  // their spacing it has to stay the nearest for a while, and a stray one does not.
+  const auto first = [&](double nearest, double other, bool stray = false) {
+    v = law();
+    v.aim(px(0, 0), 0);
+    int64_t t = 0;
+    int stepped = 0;
+    for (uint64_t n = 1; n <= 12; n++, t += 33 * MS)
+      for (int eye = 0; eye < 2; eye++)
+        stepped += v.match(eye, {px(stray && n % 4 == 0 ? -0.2 : nearest, 0), 0.9, n, t, {px(other, 0)}}, t) == V::Verdict::Stepped;
+    return stepped;
   };
-  for (int i = 0; i < 3 * V::CLEAR_AFTER; i++)
-    EXPECT(faint() == V::Verdict::Ambiguous && v.repeating());
-  v.seed();
-  EXPECT(faint() == V::Verdict::Stepped);
+  EXPECT(first(0.01, 0.05) == 12 && first(0.03, 0.05) == 3 && first(0.03, -0.06) == 12);
+  EXPECT(!first(0.03, 0.033) && !first(0.03, -0.031) && !first(0.1, 0.16, true));
 
   // A score without a sharp peak is no place.
   v = law();
@@ -970,6 +992,7 @@ int main() {
   brakes();
   triggers();
   records();
+  clockPair();
   printf("motion-units: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
 }

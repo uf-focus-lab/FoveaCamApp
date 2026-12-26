@@ -284,6 +284,10 @@ struct Stream::Planner : TriggerSchedule::Host {
   // within RESTART_CLEAN_NS of the one before.
   int starvedTours = 0, restartsInRow = 0;
   int64_t starvedNs = 0;
+  // The opening halt was answered, and when; it starts once the clock pair is tight.
+  int64_t answeredNs = 0;
+  bool clockTold = false;
+  std::vector<std::function<void()>> waiting; // for the start
   bool started = false, haltInFlight = false, enabled = false;
   bool stateInFlight = false, stateWanted = false;
   int64_t lastStateNs = 0, lastStateSentNs = 0, lastProbeNs = 0;
@@ -520,6 +524,14 @@ struct Stream::Planner : TriggerSchedule::Host {
   void takeBack(int e, uint64_t fromUs);
   // Asks for a STATE now and then, or soon while one is wanted.
   void pollState(int64_t host);
+  void answered(int64_t at) { answeredNs = answeredNs ? answeredNs : at; }
+  bool clockSettled(int64_t host);
+  void onceStarted(std::function<void()> work) {
+    if (started)
+      work();
+    else
+      waiting.push_back(std::move(work));
+  }
   void onStateReply(const std::optional<Packet::State> &st, int64_t asked, int64_t received);
   void onSegments(int e, const SegmentPacket &out, const Controller::Result<Packet::SegmentsAck> &r,
                   int64_t sent, int64_t received);

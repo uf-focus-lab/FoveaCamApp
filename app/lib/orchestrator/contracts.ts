@@ -245,8 +245,8 @@ export type MotionLaneStat = {
  *  controller is connected. */
 export type MotionStat = {
   lanes: [MotionLaneStat, MotionLaneStat];
-  /** Controller clock model: residual (µs) and drift (ppm). */
-  clock: { residualUs: number; driftPpm: number; samples: number };
+  /** Controller clock model: scatter of its samples and the most it can be off (µs), and drift (ppm). */
+  clock: { residualUs: number; errorUs: number; driftPpm: number; samples: number };
   replans: number;
   underruns: number;
   /** Triggers the controller took whose exposure record never came. */

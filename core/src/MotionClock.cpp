@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace Motion {
@@ -102,6 +103,20 @@ int64_t ClockModel::toHost(double controllerUs) const {
   return refHostNs_ + int64_t(std::llround((controllerUs - refControllerUs_) / rate_ * 1e3));
 }
 
+double ClockModel::errorUs(int64_t hostNs) const {
+  std::scoped_lock lk(mtx_);
+  return errorAt(hostNs);
+}
+
+double ClockModel::errorAt(int64_t hostNs) const {
+  double least = std::numeric_limits<double>::infinity();
+  for (const Sample &s : bins_) {
+    const double missed = std::fabs(refControllerUs_ + (s.midNs - refHostNs_) / 1e3 * rate_ - s.controllerUs);
+    least = std::min(least, missed + s.rttNs / 2e3 + 2 * MAX_DRIFT * std::abs(hostNs - s.midNs) / 1e3);
+  }
+  return least;
+}
+
 ClockModel::Summary ClockModel::summary() const {
   std::scoped_lock lk(mtx_);
   Summary s;
@@ -109,6 +124,7 @@ ClockModel::Summary ClockModel::summary() const {
   s.bins = bins_.size();
   s.driftPpm = (rate_ - 1) * 1e6;
   s.residualUs = residualUs_;
+  s.errorUs = bins_.empty() ? 0 : errorAt(refHostNs_);
   s.refHostNs = refHostNs_;
   s.refControllerUs = refControllerUs_;
   int64_t best = 0;

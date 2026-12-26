@@ -13,7 +13,7 @@ import { TickMaximaFold, motionStat } from "@orchestrator/sessions/controller";
 const lane = { state: "streaming", depthUs: 40_000, minDepthUs: 30_000, playingSeq: 1, tailSeq: 2, free: 3, inFlight: 1, lagUs: { x: 0, y: 0 }, program: { kind: "scan", laps: "repeated" } };
 const probe = {
   lanes: [lane, { ...lane, state: "idle", minDepthUs: null, program: { kind: "idle", laps: "streamed" } }],
-  clock: { residualUs: 12, driftPpm: 3, samples: 40 },
+  clock: { residualUs: 12, errorUs: 140, driftPpm: 3, samples: 40 },
   replans: 5, lateRetries: 2, underruns: 1, unrecorded: 3, faults: 4,
   planning: { maxUs: 800, leadUs: 3000 },
   controller: { maxLoopGapUs: 90, tickJitterUs: 4, maxLateWriteUs: 7, envelopePeak: [850, 120] },

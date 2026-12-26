@@ -13,6 +13,7 @@ times it works on (the triggers ask their host for them), so a test sets them.
 | Unit | Rule |
 | --- | --- |
 | <a id="clock"></a>Clock — `HostClock.h` | Every time the stream and the serial link read, every sleep and every job they hand to another thread goes through the link's one `HostClock`: the monotonic clock in production, a world stepped with the firmware in tests. A thread waiting on its own inbox or port waits outside it; a stepped world runs that thread's work itself. |
+| <a id="settling"></a>Clock pair — `MotionClock.h` | **Nothing is planned, so no trigger is scheduled, until the pair is off by less than the lead and the trigger freeze, 4 ms**: a trigger that is later than that reaches the controller after it fired. `errorUs` bounds it by some sample: how far the fitted line misses it, half its round trip, and the drift since. Until then the stream asks for STATE without a pause; after 500 ms it reports `clockSettling` once and waits on. |
 | <a id="planner"></a>Planner — `MotionPlanner`, `MotionInputs` | Turns the accepted programs into segments from a splice on, and keeps what flies when it cannot. |
 | <a id="feeder"></a>Feeder — `MotionFeeder`, `MotionQueues` | Keeps each lane planned past the lead by its reserve, and sends its packets in order as far as the controller has room, a replacement's head alone and its continuations without waiting for the reply. |
 | <a id="delivery"></a>Delivery — `MotionDelivery` | Sends what it is given and posts what became of it to the inbox; it reads nothing of the planner. |

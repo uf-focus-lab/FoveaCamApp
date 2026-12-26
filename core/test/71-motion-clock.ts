@@ -7,13 +7,14 @@
 // The motion thread's controller clock model against a fake controller whose
 // clock runs 50 ppm fast and whose replies are delayed by up to 1.5 ms of
 // random jitter: the model's error stays under 100 µs, from ACK timestamps
-// alone.
+// alone. Under replies of up to 40 ms nothing is planned before the pair is
+// tight, so the first trigger is timed within the lead and the freeze.
 import assert from "node:assert/strict";
 import { steadyNowNs } from "core";
 import { Device } from "core/Controller";
 import { open } from "core/Motion";
 import { MotionController } from "./support/motion-controller.ts";
-import { sleep } from "./support/sim.ts";
+import { sleep, waitUntil } from "./support/sim.ts";
 
 if (process.platform === "win32") {
   console.log("71-motion-clock: skipped (requires openpty)");
@@ -55,5 +56,30 @@ try {
   motion.close();
   device.close();
   await fake.stop();
+}
+
+const LATE_US = 3000 + 1000;
+for (let run = 0; run < 10; run++) {
+  const slow = await MotionController.start({ skewPpm: SKEW_PPM, ackJitterUs: 40_000 });
+  const link = new Device(slow.path);
+  await link.verifyVersion();
+  await link.enable();
+  const stream = open(link);
+  const seen: number[] = [], bounds: number[] = [], faults: string[] = [];
+  stream.onFault((f) => faults.push(f.kind));
+  try {
+    stream.follow("both", { volts: { x: 0, y: 0 } });
+    stream.expose({ cameras: ["L"], pulseUs: 2000, everyUs: 20_000 });
+    await waitUntil(() => stream.probe().lanes.some((l) => l.state === "streaming"), 5000, "streaming");
+    const host = steadyNowNs(), pose = stream.poseAt(host);
+    bounds.push(stream.probe().clock.errorUs);
+    if (pose) seen.push(Math.abs(pose.controllerUs - slow.controllerUs(host)));
+    assert(bounds[0]! < LATE_US && seen.every((us) => us < LATE_US), `it started ${seen} µs off, bound ${bounds} µs`);
+    assert(!faults.includes("triggers"), faults.join());
+  } finally {
+    stream.close();
+    link.close();
+    await slow.stop();
+  }
 }
 console.log("71-motion-clock: drift and jitter tracked within 100 µs OK.");

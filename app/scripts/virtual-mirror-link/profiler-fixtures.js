@@ -31,7 +31,7 @@ export function installProfilerFixtures(channel) {
     if (name === 'controller') channel.emit(topic.telemetry(name), { ...controller.telemetry, dv: 200, connected: true, disarm: 'lease',
       motion: {
         lanes: ['L', 'R'].map(() => ({ state: 'streaming', depthUs: 48_000, minDepthUs: 31_000, laps: null, owner: 'sample' })),
-        clock: { residualUs: 12, driftPpm: 3.1, samples: 120 }, replans: 4, underruns: 0, faults: 0, planningMaxUs: 820, leadUs: 20_000,
+        clock: { residualUs: 12, errorUs: 140, driftPpm: 3.1, samples: 120 }, replans: 4, underruns: 0, faults: 0, planningMaxUs: 820, leadUs: 20_000,
         calibrationId: 'sample', lateRetries: 0, plannerFaults: 0, lastPlannerFault: null,
         controller: { maxLoopGapUs: 211, tickJitterUs: 0, maxLateWriteUs: 24, envelopePeak: [0, 0], maxTickBusyUs: null, maxTickPlaybackUs: null },
       },

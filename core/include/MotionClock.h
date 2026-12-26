@@ -30,6 +30,7 @@ public:
     size_t bins = 0;
     double driftPpm = 0;
     double residualUs = 0;
+    double errorUs = 0;
     double rttMinUs = 0;
     int64_t refHostNs = 0;
     double refControllerUs = 0;
@@ -39,6 +40,9 @@ public:
   bool valid() const;
   double toController(int64_t hostNs) const;
   int64_t toHost(double controllerUs) const;
+  /** The most toController(hostNs) can be off, without a sample infinity: by some sample, how far
+   *  the line misses it, half its round trip, and the drift since. */
+  double errorUs(int64_t hostNs) const;
   Summary summary() const;
 
 private:
@@ -49,6 +53,7 @@ private:
   };
 
   void fit();
+  double errorAt(int64_t hostNs) const;
 
   mutable std::mutex mtx_;
   std::deque<Sample> bins_;

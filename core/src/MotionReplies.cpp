@@ -17,6 +17,7 @@ namespace {
 
 constexpr int64_t STATE_PERIOD_NS = 50'000'000;
 constexpr int64_t STATE_RETRY_NS = 2'000'000;
+constexpr int64_t CLOCK_WAIT_NS = 500'000'000;
 
 } // namespace
 
@@ -36,6 +37,26 @@ void Stream::Planner::pollState(int64_t host) {
   stateWanted = false;
   lastStateSentNs = host;
   delivery.state(host);
+}
+
+// Everything is planned in the controller's time: nothing is until the pair is
+// tight, so that no trigger reaches the controller past its freeze.
+bool Stream::Planner::clockSettled(int64_t host) {
+  if (!answeredNs)
+    return false;
+  if (s.clock_.errorUs(host) < s.options_.leadUs + TRIGGER_FREEZE_US) {
+    started = true;
+    for (const auto &work : std::exchange(waiting, {}))
+      work();
+    return true;
+  }
+  stateWanted = true;
+  pollState(host);
+  if (!clockTold && host - answeredNs > CLOCK_WAIT_NS) {
+    clockTold = true;
+    fault("clockSettling", -1, "the controller answers too slowly to time a trigger; waiting");
+  }
+  return false;
 }
 
 void Stream::Planner::onStateReply(const std::optional<Packet::State> &st, int64_t asked, int64_t received) {
@@ -121,12 +142,11 @@ void Stream::Planner::onHalt(const Controller::Result<Packet::HaltAck> &r, int64
   haltInFlight = false;
   if (!r.ok()) {
     fault("halt", -1, refusal(r.response));
-    if (!started)
-      started = true;
+    answered(received);
     return;
   }
   s.clock_.add(sent, received, r.ack.now);
-  started = true;
+  answered(received);
   triggers.halted(r.ack.tail_id);
   for (int e = 0; e < 2; e++) {
     LaneCtl &l = lanes[e];

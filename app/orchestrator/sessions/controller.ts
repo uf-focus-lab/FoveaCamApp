@@ -56,6 +56,7 @@ export function motionStat(
     lanes: [lane(0, "L"), lane(1, "R")],
     clock: {
       residualUs: probe.clock.residualUs,
+      errorUs: probe.clock.errorUs,
       driftPpm: probe.clock.driftPpm,
       samples: probe.clock.samples,
     },

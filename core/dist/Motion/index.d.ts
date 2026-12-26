@@ -366,7 +366,7 @@ declare module "core/Motion" {
   export interface MotionFault {
     source: "controller" | "planner";
     /** Controller kinds: underrun, lateSplice, guardClamped, lateTick, storeRecord, txDropped.
-     *  Planner kinds: plan, refused, halt, triggers, disarm, closed, hostStale, plannerSilent, windowsMissed, lead.
+     *  Planner kinds: plan, refused, halt, triggers, disarm, closed, hostStale, plannerSilent, windowsMissed, lead, clockSettling.
      *  "plannerSilent" is told by the link when the mirrors brake 150 ms or more after the planner last served them; `value` is that silence, µs.
      *  A "lead" fault stops a tour that cannot be planned in time; `value` is the plan cost or service gap, µs.
      *  A plan fault carries the PlannerFault name in `detail`. A "triggers" fault of value Late stands for
@@ -425,6 +425,8 @@ declare module "core/Motion" {
       bins: number;
       driftPpm: number;
       residualUs: number;
+      /** The most the pair can be off. No plan is made before it is below the lead and the trigger freeze. */
+      errorUs: number;
       rttMinUs: number;
       refHostNs: bigint;
       refControllerUs: number;

@@ -338,21 +338,22 @@ void Stream::submitFollow(const Claim &claim, const Aim (&aim)[2], Source source
 
 uint64_t Stream::expose(const ExposeRequest &request) {
   const uint64_t id = nextRequest_++;
-  post([request, id](Planner &p) { p.triggers.expose(request, id); });
+  post([request, id](Planner &p) { p.onceStarted([&p, request, id] { p.triggers.expose(request, id); }); });
   return id;
 }
 
 void Stream::cancelExposure(uint64_t requestId) {
-  post([requestId](Planner &p) { p.triggers.cancel(requestId); });
+  post([requestId](Planner &p) { p.onceStarted([&p, requestId] { p.triggers.cancel(requestId); }); });
 }
 
 void Stream::halt(uint8_t eyes) {
   revokeSetpoints(eyes);
   post([eyes, of = claim(eyes).of](Planner &p) {
     p.supersede(eyes, of);
-    if (eyes == (LEFT | RIGHT))
+    if (eyes == (LEFT | RIGHT)) {
+      p.waiting.clear();
       p.halt();
-    else
+    } else
       for (int e = 0; e < 2; e++)
         if (eyes & (1 << e))
           p.haltLane(e);

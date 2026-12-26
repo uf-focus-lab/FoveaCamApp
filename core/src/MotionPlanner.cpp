@@ -382,7 +382,7 @@ void Stream::Planner::hold(uint8_t eyes) {
 
 void Stream::Planner::service() {
   const int64_t host = hostNow();
-  if (!started)
+  if (!started && !clockSettled(host))
     return;
   hostGate(host);
   pollState(host);
