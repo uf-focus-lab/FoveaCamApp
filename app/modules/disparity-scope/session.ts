@@ -168,9 +168,9 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       steerCrops();
     }
 
-    /** An operator's write: the eyes go there at once, standing still. */
     /** The Verge the operator wrote last, null after a reset. */
     let operatorVerge: number | null = null;
+    /** An operator's write: the eyes go there at once, standing still. */
     function command(change: { point?: Point2d; dof?: Partial<PidReadout> }): void {
       if (change.dof) dof = clampDof({ ...dof, ...change.dof }, limits());
       write = { n: write.n + 1, point: change.point, dof: change.dof && pick(dof, Object.keys(change.dof) as (keyof PidReadout)[]) };
@@ -516,12 +516,12 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
 
     /** Feeds a live tune one pair and does what it says: hold, take the DOF its relay
      *  wrote, or let the law step at the trial gains. */
-    function autotuneStep({ error, scores }: VergenceResult): void {
+    function autotuneStep({ error, scores, verdict }: VergenceResult): void {
       status = "autotune";
       if (!error || !autotuneRun) return;
       const minScore = s.state.tuning.min_score;
       const { mode } = autotuneRun.feed({
-        t: tuneNow(), errors: error, scoreOk: scores.L >= minScore && scores.R >= minScore,
+        t: tuneNow(), errors: error, scoreOk: verdict !== "low score" && scores.L >= minScore && scores.R >= minScore,
       });
       if (trial) trial.step = mode === "step";
       syncVergence();
@@ -532,12 +532,8 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
     function onMatch(side: Eye, v: MatchResult): void {
       // The correlation heatmap → this side's session frame channel.
       if (v.heatmap) s.frame(side === "L" ? "match_left" : "match_right", v.heatmap);
-      const { rect: rectFull } = matchLoop.lift(v);
-      s.telemetry(
-        side === "L"
-          ? { match_left: { rect: rectFull, score: v.score } }
-          : { match_right: { rect: rectFull, score: v.score } },
-      );
+      const told = matchLoop.told(v);
+      s.telemetry(side === "L" ? { match_left: told } : { match_right: told });
       // The tile the guide overlay draws, in this strip frame's pixels.
       if (side === "L") s.telemetry({ match_center: { rect: matchLoop.tileRect(VEC.sub(s.state.target, v.origin)) } });
     }

@@ -93,10 +93,11 @@ private:
       auto r = MatchResult::create();
       r->rect = cv::Rect(cvRound(at.x) - 10, cvRound(at.y) - 10, 20, 20);
       r->score = found_ ? 0.9 : 0.1;
+      r->sharp = true;
       if (period_) {
         for (int k = -2; k <= 2; ++k)
-          r->rivals.push_back(r->rect.tl() + cv::Point(int(k * period_), 0));
-        r->rect.x = r->rivals[seq % 5].x;
+          r->rivals.push_back({r->rect.tl() + cv::Point2d(int(k * period_), 0), r->score});
+        r->rect.x = r->rivals[seq % 5].corner.x;
         r->rivals.erase(r->rivals.begin() + int(seq % 5));
       }
       r->seq = seq + 1;

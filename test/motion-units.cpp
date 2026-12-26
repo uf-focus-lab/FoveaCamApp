@@ -635,6 +635,11 @@ static void vergence() {
   v.seed();
   EXPECT(faint() == V::Verdict::Stepped);
 
+  // A score without a sharp peak is no place.
+  v = law();
+  v.match(0, {px(0, 0), 0.9, 1, 0, {}, false, false}, 0);
+  EXPECT(v.match(1, {px(0, 0), 0.9, 1, 0}, 0) == V::Verdict::LowScore && v.dof().pan.x == 0);
+
   // Settled after a second of standing on the target, and not while it hunts.
   const auto run = [&](auto &&off) {
     v = law();

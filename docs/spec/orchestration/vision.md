@@ -35,8 +35,14 @@ One `needle` picture found in one `haystack` picture, on the node's own thread.
 - Both inputs arrive at one scale from the scale nodes in front; the node resizes nothing.
 - Every haystack frame is one match against the newest needle. A needle larger than the haystack
   comes only while the scales change: that frame is skipped.
-- The match is the peak of the normalized correlation after a 9 px Gaussian (sigma 10), so one noisy
-  pixel does not win over a broader lobe.
+- The pictures are compared by their upright edges: grey, a 3 px Gaussian (sigma 0.8), then the
+  derivative along the rows. Brightness that both have, such as an overexposed bar or a glare,
+  correlates at 0.9 anywhere along itself and tells nothing of left and right.
+- The match is the peak of the normalized correlation after a 3 px Gaussian (sigma 1), refined
+  below a pixel by the parabola through its neighbours. The haystack's outermost places are never a
+  peak: nobody can tell whether the scores go on rising there. The rig's needle, 160 px wide, scores
+  about 0.05 in noise, 0.25 to 0.4 on the middle of the overexposed strip and 0.5 on its end.
+- **`sharp`**: the scores fall below 85 % of the peak within a quarter of the needle to every side.
 - A needle without texture (standard deviation below one source unit in every channel) scores 0
   everywhere (`Vision::matchNormalized`); the hybrid tracker refuses to arm on such a region.
 - A result is the needle's `rect` in haystack pixels, the `score`, and the haystack's crop `origin`,
@@ -44,8 +50,8 @@ One `needle` picture found in one `haystack` picture, on the node's own thread.
 - With the param `heatmap` its tap also shows the scores, 8 bit and as large as the haystack: pixel
   (x, y) is the score of the needle centred there, so it lines up with the strip above it.
 
-**`rivals`** are the other places that score at least 92 % of the best, and 0.35 at least, each on
-a lobe of its own: the scores fall below 85 % of the best all around it. Below 0.35 a second peak is
+**`rivals`** are the other places that score at least 92 % of the best, and 0.15 at least, each on
+a lobe of its own: the scores fall below 85 % of the best all around it. Below 0.15 a second peak is
 as likely noise, and a vergence loop on a target that repeats holds.
 
 ## IMM motion predictor {#imm-predictor}

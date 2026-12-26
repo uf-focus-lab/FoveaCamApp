@@ -2222,9 +2222,9 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
 
     function onMatch(side: Eye, v: MatchResult): void {
       if (!vergenceEngaged || superseded()) return;
-      const { rect } = matchLoop.lift(v);
+      const told = matchLoop.told(v), { rect } = told;
       // ABSOLUTE wide px, not strip-local: the wide view draws these directly.
-      const abs = { rect: { ...rect, x: v.origin.x + rect.x, y: v.origin.y + rect.y }, score: v.score };
+      const abs = { ...told, rect: { ...rect, x: v.origin.x + rect.x, y: v.origin.y + rect.y } };
       s.telemetry(side === "L" ? { match_left: abs } : { match_right: abs });
     }
 

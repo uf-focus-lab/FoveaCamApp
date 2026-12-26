@@ -5,7 +5,6 @@
 
 #include "ControlNode.h"
 #include "MatchResult.h"
-#include "Vision.h"
 
 #include <Aravis/Brick.h>
 #include <Aravis/Chain.h>
@@ -13,8 +12,6 @@
 
 #include <atomic>
 #include <thread>
-
-#include <opencv2/imgproc.hpp>
 
 namespace {
 
@@ -48,8 +45,6 @@ protected:
   std::shared_ptr<PortPipe::InPort> reader(size_t, const PortPipe::OutPort &) override { return nullptr; }
 
 private:
-  static constexpr double RIVAL = 0.92, VALLEY = 0.85;
-
   static Arv::FrameSource framesOf(const Ptr &node) {
     const auto brick = std::dynamic_pointer_cast<Arv::Brick>(node);
     return brick ? brick->frames() : nullptr;
@@ -77,7 +72,7 @@ private:
         const auto now = Arv::steadyNowMs();
         if (const auto needle = needle_.poll(/*wait=*/false)) {
           meter_.ingest(inputs[0].port, now);
-          gray(needle->mat, tile_);
+          matcher_.needle(needle->mat);
         }
         meter_.ingest(inputs[1].port, now);
         if (const auto gap = haystack_.seqGap(hay))
@@ -95,28 +90,15 @@ private:
     haystack_.close();
   }
 
-  static void gray(const Arv::Pixels &in, cv::Mat &out) {
-    if (in.channels() == 1)
-      in.copyTo(out);
-    else
-      cv::cvtColor(in, out, in.channels() == 4 ? cv::COLOR_RGBA2GRAY : cv::COLOR_RGB2GRAY);
-  }
-
   void match(const Arv::OwnedFrame &hay) {
-    gray(hay.mat, strip_);
-    // A needle larger than the haystack comes only while the scales change.
-    if (tile_.empty() || tile_.cols > strip_.cols || tile_.rows > strip_.rows)
+    const auto place = matcher_.find(hay.mat);
+    if (!place)
       return;
-    Vision::matchNormalized(strip_, tile_, map_);
-    // One noisy pixel must not win over a broader lobe.
-    cv::GaussianBlur(map_, smooth_, {9, 9}, 10);
-    cv::Point peak;
-    double score = 0;
-    cv::minMaxLoc(smooth_, nullptr, &score, nullptr, &peak);
     auto r = MatchResult::create();
-    r->rect = {peak, tile_.size()};
-    r->score = score;
-    r->rivals = rivals(peak, score);
+    r->rect = {place->corner, cv::Size2d(matcher_.size())};
+    r->score = place->score;
+    r->sharp = place->sharp;
+    r->rivals = place->rivals;
     r->origin = {int(hay.originX), int(hay.originY)};
     r->seq = hay.seq;
     r->stampNs = int64_t(hay.deviceTimestamp);
@@ -124,12 +106,13 @@ private:
     show([&]() -> Value {
       Value::Object o{{"rect", Value::Object{{"x", r->rect.x}, {"y", r->rect.y}, {"width", r->rect.width}, {"height", r->rect.height}}},
                       {"score", r->score},
+                      {"sharp", r->sharp},
                       {"origin", valueOf(r->origin.x, r->origin.y)},
                       {"seq", double(r->seq)},
                       {"deviceTimestamp", double(r->stampNs)}};
       Value::Array rivals;
       for (const auto &at : r->rivals)
-        rivals.push_back(valueOf(at.x, at.y));
+        rivals.push_back(Value::Object{{"x", at.corner.x}, {"y", at.corner.y}, {"score", at.score}});
       o["rivals"] = std::move(rivals);
       if (heatmap_)
         o["heatmap"] = heatmap();
@@ -137,34 +120,16 @@ private:
     });
   }
 
-  /** The other places that score at least RIVAL of the peak, and RIVAL_SCORE, each on a
-   *  lobe of its own: the scores fall below VALLEY of the peak all around it. */
-  std::vector<cv::Point> rivals(cv::Point peak, double score) {
-    std::vector<cv::Point> found;
-    const double enough = std::max(RIVAL * score, RIVAL_SCORE);
-    if (score < enough)
-      return found;
-    cv::compare(smooth_, VALLEY * score, high_, cv::CMP_GT);
-    const int count = cv::connectedComponents(high_, lobes_);
-    std::vector<std::pair<float, cv::Point>> best(size_t(count), {0, {}});
-    for (int y = 0; y < lobes_.rows; ++y)
-      for (int x = 0; x < lobes_.cols; ++x)
-        if (auto &top = best[size_t(lobes_.at<int>(y, x))]; smooth_.at<float>(y, x) > top.first)
-          top = {smooth_.at<float>(y, x), {x, y}};
-    for (int lobe = 1; lobe < count; ++lobe)
-      if (lobe != lobes_.at<int>(peak) && best[size_t(lobe)].first >= enough)
-        found.push_back(best[size_t(lobe)].second);
-    return found;
-  }
-
   /** The scores where each pixel is the needle's middle, as large as the haystack. */
   Tensor heatmap() const {
     Tensor t;
-    t.shape = {strip_.rows, strip_.cols};
-    t.bytes.assign(strip_.total(), 0);
-    cv::Mat all(strip_.size(), CV_8U, t.bytes.data());
-    cv::Mat scores = all(cv::Rect({tile_.cols / 2, tile_.rows / 2}, smooth_.size()));
-    smooth_.convertTo(scores, CV_8U, 255);
+    const auto &scores = matcher_.scores();
+    const auto needle = matcher_.size();
+    const cv::Size all(scores.cols + needle.width - 1, scores.rows + needle.height - 1);
+    t.shape = {all.height, all.width};
+    t.bytes.assign(size_t(all.area()), 0);
+    cv::Mat shown = cv::Mat(all, CV_8U, t.bytes.data())(cv::Rect({needle.width / 2, needle.height / 2}, scores.size()));
+    scores.convertTo(shown, CV_8U, 255);
     return t;
   }
 
@@ -172,7 +137,7 @@ private:
   std::atomic<bool> heatmap_{false};
   std::string fault_;
   // The node's thread only.
-  cv::Mat tile_, strip_, map_, smooth_, high_, lobes_;
+  EdgeMatcher matcher_;
   std::thread thread_;
 };
 

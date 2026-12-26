@@ -15,6 +15,7 @@ import type { StreamFaults } from "@lib/orchestrator/stream-faults";
 import { captureCommands, captureTelemetry } from "@lib/orchestrator/contracts";
 import type { Point2d, Rect } from "core/Geometry";
 import { DEFAULT_VERGENCE_TUNING } from "@lib/vergence/tuning";
+import type { MatchInfo } from "@lib/vergence/match-loop";
 import type { Pos } from "@lib/eyes";
 import type { LinearDecoderAlgorithm } from "@lib/chip-grid";
 import type { RingReadout } from "@lib/ring-code";
@@ -164,11 +165,6 @@ export type MotionTelemetry = {
   /** No OK exposure for ten periods while scanning, outside an edit. */
   stalled: boolean;
 };
-
-/** Matched fovea footprint + confidence, lifted into wide-frame pixels — the
- *  disparity-scope `MatchInfo` shape (the loop is the same loop).
- *  A type alias, NOT an interface (telemetry values must be `Serializable`). */
-export type MatchInfo = { rect: Rect; score: number };
 
 export const mirrorLink = defineContract({
   hardware: true,

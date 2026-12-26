@@ -32,7 +32,7 @@ export type VergenceTuning = Gains & {
   sensitivity: number;
   /** Fovea-tile match scale in [0, 1] (0 = coarse/fast, 1 = full detail). */
   scale: number;
-  /** Min CCOEFF score in [-1, 1] required to trust a correction. */
+  /** Min score in [-1, 1] required to trust a correction; the needle of the rig scores 0.05 in noise. */
   min_score: number;
   /** Guide-strip expansion around the target tile. */
   expand_x: number;
@@ -45,7 +45,7 @@ export const DEFAULT_VERGENCE_TUNING: VergenceTuning = {
   v_shift: 0.02,
   sensitivity: 0.1,
   scale: 0,
-  min_score: 0.1,
+  min_score: 0.15,
   expand_x: 3.0,
   expand_y: 2.0,
 };

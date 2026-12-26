@@ -58,7 +58,7 @@ target_link_libraries(firmware_bench PUBLIC firmware_host)
 # firmware; serial-service needs only its headers; the rest link the shared
 # libraries.
 file(GLOB TEST_SRCS CONFIGURE_DEPENDS ${PROJECT_HOME}/*.cpp)
-list(FILTER TEST_SRCS EXCLUDE REGEX "/(conversions|led-strip-tracker|target-detector|stream-graph|stream-lifetime|motion-virtual|motion-units)[.]cpp$")
+list(FILTER TEST_SRCS EXCLUDE REGEX "/(conversions|led-strip-tracker|vergence-pictures|target-detector|stream-graph|stream-lifetime|motion-virtual|motion-units)[.]cpp$")
 foreach(SRC ${TEST_SRCS})
   get_filename_component(TEST_NAME ${SRC} NAME_WE)
   add_executable(${TEST_NAME} ${SRC})
@@ -150,6 +150,10 @@ if(OpenCV_FOUND)
   target_link_libraries(led-strip-tracker PRIVATE ${OpenCV_LIBS})
   add_test(NAME led-strip-tracker COMMAND led-strip-tracker)
   target_compile_options(led-strip-tracker PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O3>)
+  add_executable(vergence-pictures vergence-pictures.cpp)
+  target_link_libraries(vergence-pictures PRIVATE ${OpenCV_LIBS})
+  target_compile_options(vergence-pictures PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O3>)
+  add_test(NAME vergence-pictures COMMAND vergence-pictures)
 endif()
 
 # target-detector: against its numpy reference, which renders the frames.

@@ -35,8 +35,10 @@ declare module "core/Tracker" {
     rect: Rect;
     /** -1 to 1; 0 for a needle without texture. */
     score: number;
+    /** The scores fall off all around the place. */
+    sharp: boolean;
     /** The corners of other places that fit about as well. */
-    rivals: Point2d[];
+    rivals: (Point2d & { score: number })[];
     /** The haystack's corner in its source frame. */
     origin: Point2d;
     /** Of the haystack frame. */

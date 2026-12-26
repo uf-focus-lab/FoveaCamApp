@@ -143,19 +143,19 @@ protected:
 
 private:
   void take(int eye, const MatchResult &r) {
-    const auto centerAt = [&](const cv::Point &corner) {
+    const auto centerAt = [&](const cv::Point2d &corner) {
       return Vec2{r.origin.x + (corner.x + r.rect.width / 2.0) / scale_,
                   r.origin.y + (corner.y + r.rect.height / 2.0) / scale_};
     };
     std::vector<Vec2> rivals;
     for (const auto &at : r.rivals)
-      rivals.push_back(centerAt(at));
+      rivals.push_back(centerAt(at.corner));
     const auto pairs = law_.pairs();
     const int64_t now = Arv::steadyNowNs();
     const bool on = following_->on(now);
     if (!on)
       law_.set(following_->pose());
-    const auto verdict = law_.match(eye, {centerAt(r.rect.tl()), r.score, r.seq, r.stampNs, std::move(rivals), r.score < RIVAL_SCORE}, now, on);
+    const auto verdict = law_.match(eye, {centerAt(r.rect.tl()), r.score, r.seq, r.stampNs, std::move(rivals), r.score < RIVAL_SCORE, r.sharp}, now, on);
     if (!verdict)
       return;
     verdict_ = *verdict;

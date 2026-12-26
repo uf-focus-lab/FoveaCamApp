@@ -1,12 +1,12 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 //
-// `template-match` finds the needle where the pixel operations of core/Vision say it
-// is, shows its scores on request, gives a needle without texture no score, and goes
+// `template-match` finds the needle where it was cut, says how sure the place is, shows its
+// scores on request, gives a needle without texture no score, and goes
 // on with a replaced haystack.
 import assert from "node:assert/strict";
 import * as Graph from "core/Graph";
 import type { MatchResult } from "core/Tracker";
-import { convertType, cvtColor, gaussian, matchTemplate, minMaxLoc, slice, type Mat } from "core/Vision";
+import { minMaxLoc, type Mat } from "core/Vision";
 import { waitUntil } from "./support/sim.ts";
 
 const picture = (width: number, height: number, at: (x: number, y: number) => number): Mat<Uint8Array> =>
@@ -24,12 +24,7 @@ const apply = (haystack: Mat, tile: Mat, params: object) => Graph.apply("test", 
   needle: source(tile), haystack: source(haystack),
   match: { kind: "template-match", inputs: ["needle", "haystack"], params },
 } } as unknown as Graph.Description);
-/** The smoothed scores by core/Vision, and their peak. */
-const expected = async (haystack: Mat) => {
-  const map = gaussian(await matchTemplate(cvtColor(haystack, "RGBA2GRAY"), cvtColor(needle, "RGBA2GRAY"), "CCOEFF_NORMED"), 9, 10);
-  const { max } = minMaxLoc(map);
-  return { map, rect: { x: max.x, y: max.y, ...SIZE }, score: max.value };
-};
+const at = (r: MatchResult, x: number, y: number) => Math.hypot(r.rect.x - x, r.rect.y - y) < 0.3;
 const epoch = () => Graph.report().find(({ id }) => id === "match")!.epoch;
 
 try {
@@ -43,15 +38,13 @@ try {
   };
 
   const found = await next("a match");
-  const { map, rect, score } = await expected(view(0));
-  assert.deepEqual(found.rect, rect);
-  assert(Math.hypot(rect.x - AT.x, rect.y - AT.y) < 5, "near where the needle was cut");
-  assert(Math.abs(found.score - score) < 1e-6, `${found.score} is not ${score}`);
+  assert(at(found, AT.x, AT.y) && found.sharp && found.score > 0.5, JSON.stringify({ ...found, heatmap: null }));
+  assert.deepEqual([found.rect.width, found.rect.height], [SIZE.width, SIZE.height]);
   assert.deepEqual(found.origin, { x: 0, y: 0 });
   assert(found.seq > 0 && found.deviceTimestamp > 0);
-  const centred = convertType(slice(map, { x: -SIZE.width / 2, y: -SIZE.height / 2, width: 120, height: 80 }), "8U", 255, 0);
   assert.deepEqual([found.heatmap!.shape, found.heatmap!.channels], [[80, 120], 1]);
-  assert.deepEqual(new Uint8Array(found.heatmap!), new Uint8Array(centred as Uint8Array));
+  const { max } = minMaxLoc(found.heatmap!);
+  assert.deepEqual([max.x, max.y], [AT.x + SIZE.width / 2, AT.y + SIZE.height / 2]);
 
   assert(Graph.patch("test", "match", { heatmap: false }));
   await next("a result without scores", (r) => r.heatmap === undefined);
@@ -61,22 +54,26 @@ try {
   const blobs = (period: number) => (x: number, y: number) => blob[Math.floor(y / 8) * 30 + Math.floor((x % period) / 8)]!;
   const cut = (period: number) => picture(SIZE.width, SIZE.height, (x, y) => blobs(period)(x + 45, y + AT.y));
   apply(picture(120, 80, blobs(120)), cut(120), { heatmap: false });
-  await next("one place", (r) => !r.rivals.length && Math.abs(r.rect.x - 45) < 5);
+  await next("one place", (r) => !r.rivals.length && Math.abs(r.rect.x - 45) < 1);
   // So faint that chance scores about as well elsewhere: a second place says nothing.
-  const noise = Array.from({ length: SIZE.width * SIZE.height }, (_, i) => ((i * 6151 + 7) ** 2 % 9949) % 200);
-  const faint = (x: number, y: number) => 0.25 * blobs(40)(x + 45, y + AT.y) + 0.75 * noise[y * SIZE.width + x]!;
-  apply(picture(120, 80, blobs(40)), picture(SIZE.width, SIZE.height, faint), { heatmap: false });
-  const weak = await next("a faint match", (r) => r.score > 0.05 && r.score < 0.35);
+  const WIDE = { width: 100, height: 70 };
+  const noise = Array.from({ length: WIDE.width * WIDE.height }, (_, i) => ((i * 6151 + 7) ** 2 % 9949) % 200);
+  const faint = (x: number, y: number) => 0.1 * blobs(40)(x + 45, y + AT.y) + 0.9 * noise[y * WIDE.width + x]!;
+  apply(picture(240, 110, blobs(40)), picture(WIDE.width, WIDE.height, faint), { heatmap: false });
+  const weak = await next("a faint match", (r) => r.rect.width === WIDE.width && r.score > 0 && r.score < 0.15);
   assert.deepEqual(weak.rivals, [], JSON.stringify(weak));
   apply(picture(120, 80, blobs(40)), cut(40), { heatmap: false });
   const twice = await next("a picture that repeats", (r) => r.rivals.length > 0);
-  for (const at of twice.rivals) assert(Math.abs((at.x - twice.rect.x + 400) % 40) <= 1 && Math.abs(at.y - twice.rect.y) <= 1, JSON.stringify(twice));
+  for (const at of twice.rivals) assert(Math.abs((at.x - twice.rect.x + 400) % 40) <= 1 && Math.abs(at.y - twice.rect.y) <= 1 && at.score > 0.8 * twice.score, JSON.stringify(twice));
+  // A bar without an end or a detail fits everywhere along itself.
+  const bar = (x: number, y: number) => 30 + 180 * Math.exp(-(((y - 40) / 5) ** 2)) + ((x * 31 + y * 17) % 3);
+  apply(picture(120, 80, bar), picture(SIZE.width, SIZE.height, (x, y) => bar(x + 7, y + AT.y) + ((x * 5 + y * 3) % 2)), { heatmap: false });
+  await next("a bar is no place", (r) => !r.sharp || r.score < 0.15);
   apply(view(0), needle, { heatmap: false });
 
-  const before = epoch(), { rect: moved } = await expected(view(11));
-  assert.notDeepEqual(moved, rect);
+  const before = epoch();
   apply(view(11), needle, { heatmap: false });
-  await next("the replaced haystack", (r) => r.rect.x === moved.x && r.rect.y === moved.y);
+  await next("the replaced haystack", (r) => at(r, AT.x - 11, AT.y));
   apply(view(11), picture(SIZE.width, SIZE.height, () => 90), { heatmap: false });
   await next("no score without texture", (r) => r.score === 0);
   assert.equal(epoch(), before);

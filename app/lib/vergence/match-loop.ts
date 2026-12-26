@@ -13,8 +13,14 @@ import { foveaTileSize, matchMagnification } from "./vergence";
 export type MatchValues = {
   rect: Rect;
   score: number;
+  sharp: boolean;
+  rivals: (Point2d & { score: number })[];
   origin: Point2d;
 };
+
+/** Where a fovea's picture was found in the wide frame, and how far from there (wide px)
+ *  the other places are that fit about as well. */
+export type MatchInfo = { rect: Rect; score: number; sharp: boolean; rivals: { x: number; y: number; score: number }[] };
 
 export type MatchTuning = {
   /** 0 matches at wide resolution, 1 at fovea resolution. */
@@ -90,7 +96,15 @@ export function createMatchGeometry(opts: { geometry(): MatchGeometry; tuning():
     return { rect, center: { x: v.origin.x + c.x, y: v.origin.y + c.y } };
   }
 
+  /** The match as the telemetry tells it, `rect` strip-local. */
+  function told(v: MatchValues): MatchInfo {
+    const { rect } = lift(v), scale = rect.width / v.rect.width;
+    const rivals = v.rivals.map(({ x, y, score }) => ({ x: (x - v.rect.x) * scale, y: (y - v.rect.y) * scale, score }));
+    return { rect, score: v.score, sharp: v.sharp, rivals };
+  }
+
   return {
+    told,
     matchZoom,
     tileSize,
     stripSize,

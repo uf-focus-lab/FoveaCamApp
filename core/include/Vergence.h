@@ -57,6 +57,7 @@ public:
     int64_t stampNs = 0;
     std::vector<Vec2> rivals = {}; // other places that fit about as well
     bool faint = false;            // too weak a match to name any
+    bool sharp = true;             // it fits here and not beside it
   };
   enum class Verdict { Held, Stepped, LowScore, Ambiguous, Stale, Skewed, NotFollowing };
 
@@ -97,7 +98,7 @@ public:
     if (latest_[eye] && m.seq < latest_[eye]->seq)
       restart();
     latest_[eye] = Arrived{m, now};
-    latest_[eye]->center = seen_[eye].choose(m, targetAt(m.stampNs), m.score >= params_.minScore);
+    latest_[eye]->center = seen_[eye].choose(m, targetAt(m.stampNs), clear(m));
     const auto &other = latest_[1 - eye];
     if (!other || m.seq < other->seq)
       return std::nullopt;
@@ -201,6 +202,8 @@ private:
     }
   }
 
+  /** The law steps on nothing else. */
+  bool clear(const Match &m) const { return m.score >= params_.minScore && m.sharp; }
   double score(int eye) const { return latest_[eye] ? latest_[eye]->score : 0; }
 
   /** Where the target was when the frame was exposed; the newest when that is unknown. */
@@ -229,7 +232,7 @@ private:
       return Verdict::Held;
     if (!follow)
       return Verdict::NotFollowing;
-    if (!(score(0) >= params_.minScore) || !(score(1) >= params_.minScore))
+    if (!clear(*latest_[0]) || !clear(*latest_[1]))
       return Verdict::LowScore;
     if (seen_[0].between || seen_[1].between)
       return Verdict::Ambiguous;

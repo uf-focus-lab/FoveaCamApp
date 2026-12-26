@@ -190,13 +190,18 @@ about the ray to the target, rather than steering four angles that noise lets dr
   goes back to the last pose both took, says `not following`, and sends that pose with each
   pair until it is taken. So a halt, a refusal, a scan, or a lost link or controller integrates nothing,
   and the eyes go on from where they stood.
-- **Low score**: either match below `minScore` (or no number) steps nothing.
+- **Low score**: the loop steps only on a match that is both above the score floor (`minScore`, 0.15
+  by default) and sharp (its peak clearly above what is right beside it); otherwise it holds, named
+  `low-score`. A lit bar without detail, stray light and a dark scene stop here, so the loop never
+  integrates to its limit on them (`test/vergence-pictures.cpp`).
 - **A target that repeats** fits in more than one place, and a match names
   [its rivals](../orchestration/vision.md#template-match). Each eye goes by the place nearest to its
   last one, seen from the target; after a drag, any other write or a new tracker run, nearest to
   the target itself. So the loop follows a changing depth and locks. The result says `repeating`
   (`vergence_repeating`) until 5 matches in a row name no rival. The least spacing seen is remembered
   until the next new start.
+- The telemetry `match_left` and `match_right` carry `sharp` and the `rivals`: how far each other
+  place is from the match (wide px) and its score, to judge the thresholds on the rig.
 - **Ambiguous**: another place is less than twice as far as the nearest, or the nearest is more than
   half the remembered spacing away (the place it followed faded), or a target that repeats matches
   [too faintly](../orchestration/vision.md#template-match) to name the others. The loop steps nothing.
@@ -474,9 +479,13 @@ so their lease trigger reconfigures never interleave — a fast OFF→ON toggle 
 raced enables against in-flight disables (a disable landing last leaves a camera
 untriggered while the session reports engaged), and the idle-path awaited disengage
 also drains any engage queued ahead of it; preconditions are re-checked after the
-chain is acquired. Backstop for the crash case (no idle ran):
-`registry.ts registerShared` best-effort `clearTriggers()` on every fresh camera open,
-so the next session never inherits trigger mode.
+chain is acquired. Crash case (no idle ran): a session sets every camera setting it depends on when it
+starts; a restore record is a courtesy, not a requirement. Every fresh open puts the
+camera into free run (`camera-trigger.ts runFree`): ExposureMode Timed first, because
+TriggerMode does not go off under TriggerWidth, TriggerOverlap Off while a trigger is
+still armed, then TriggerMode Off. The camera is read back, and one that stays otherwise fails the
+start with its serial and the setting ("Camera 24044020 does not run free: …"). A session that
+wants triggers writes lines, source, exposure mode and overlap when it arms.
 
 **Trigger mode and the running feed.** A camera's trigger mode changes only while
 its acquisition is stopped: the native camera stops a running acquisition, writes the
@@ -500,7 +509,7 @@ format records the camera's own values first (`camera-settings.ts
 recordCameraSettings`; a value recorded twice keeps the first) and drops them
 once it has written them back. The record is kept in the store per serial, and
 `registerShared` writes any record a dead session left back on the next open,
-after the trigger and the strobe lines. Mirror Link, Multi Tracking (and
+before `runFree`. Mirror Link, Multi Tracking (and
 Calibrate Dynamics' fovea previews, which share its camera snapshot) and the
 LED alignment of Calibrate Dynamics record.
 

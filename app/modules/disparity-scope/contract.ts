@@ -24,6 +24,7 @@ import {
   type VergenceTuning,
 } from "@lib/vergence/tuning";
 import type { VergenceLock } from "@lib/vergence/lock";
+import type { MatchInfo } from "@lib/vergence/match-loop";
 import type { AutotuneProgress, AutotuneStage } from "./autotune";
 import type { TriggerTelemetry } from "@lib/trigger-sync";
 import type { StatusView } from "@lib/motion-status";
@@ -31,9 +32,6 @@ import type { StatusView } from "@lib/motion-status";
 export type TrackerType = "hybrid" | "kcf";
 
 const ZERO: Point2d = { x: 0, y: 0 };
-
-/** Matched fovea footprint + confidence, lifted into wide-frame pixels. */
-export type MatchInfo = { rect: Rect; score: number };
 
 /** All control tuning. The gains
  *  + match knobs are the SHARED vergence surface (@lib/vergence/tuning
