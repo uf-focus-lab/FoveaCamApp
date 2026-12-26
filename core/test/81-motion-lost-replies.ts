@@ -126,6 +126,8 @@ try {
   {
     const from = exposures.length, fault = faults.length;
     const { lostReplies: lost, staleReplies: stale } = device.stats;
+    // The deadline follows the round trips of a loaded host.
+    await waitUntil(() => device.stats.motionDeadlineMs < 80, 20_000, "a motion deadline the hold outlasts");
     await fake.holdReply(Prop.TRIGGERS, 120_000);
     await sleep(600);
     const records = exposures.slice(from).filter((r) => r.requestId === ring);
