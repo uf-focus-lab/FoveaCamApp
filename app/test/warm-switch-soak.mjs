@@ -1,6 +1,6 @@
 // Switches through every app in one process and says what each leaves behind. No hardware.
 //   node test/warm-switch-soak.mjs [visits, else every app once] [out.jsonl]      from app/
-//   BRIEF=1 only opens and leaves each app: no controller, nothing measured (every-app-opens.test.ts)
+//   BRIEF=1 opens, uses and leaves each app, and measures nothing (every-app-opens.test.ts); NO_CONTROLLER=1 only opens
 //   KEEP=1  holds the camera open over the switches
 // spec: docs/proposals/warm-host.md#soak
 

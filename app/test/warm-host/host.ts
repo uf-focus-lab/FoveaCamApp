@@ -23,7 +23,7 @@ import * as fsStore from "@orchestrator/store";
 import { StoreMain } from "../../electron/store-main";
 import { Sim } from "../../../core/test/support/sim";
 
-const { BUNDLE = "", CYCLES = "", KEEP = "", PICTURE_MS = "4000", LEASE = "", BRIEF = "" } = process.env;
+const { BUNDLE = "", CYCLES = "", KEEP = "", PICTURE_MS = "4000", LEASE = "", BRIEF = "", NO_CONTROLLER = "" } = process.env;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const out = (row: object) => console.log(`@${JSON.stringify(row, (_, v) => (typeof v === "bigint" ? Number(v) : v))}`);
 
@@ -34,19 +34,31 @@ const { Camera } = Aravis;
 type Cam = InstanceType<typeof Camera>;
 const SERIAL = { L: "FAKE-L", C: "FAKE-C", R: "FAKE-R" } as const;
 const openFake = Camera.list.bind(Camera);
+/** What Aravis's fake camera lacks: its lines, exposure modes and automatic modes are held
+ *  here, and a camera waiting for a line goes on by itself. */
+function withRigFeatures(camera: Cam, serial: string): Cam {
+  const held: Record<string, string> = { ExposureMode: "Timed", LineSelector: "Line2", LineMode: "Input", LineSource: "Off", LineInverter: "false", TriggerActivation: "RisingEdge", TriggerOverlap: "Off" };
+  const native = { get: camera.getFeature.bind(camera), set: camera.setFeature.bind(camera) };
+  const own = (value: unknown) => ({ value, writable: true });
+  return Object.defineProperties(camera, {
+    serial: own(serial), exposure_auto: own("Off"), gain_auto: own("Off"), exposure_mode: own("Timed"), trigger_source_options: own(["Line0", "Line2", "Line3", "Software"]),
+    getExposureMode: own(() => held.ExposureMode), setExposureMode: own((mode: string) => { held.ExposureMode = mode; return true; }),
+    getFeature: own((name: string) => held[name] ?? native.get(name)), setFeature: own((name: string, v: string) => { if (name in held) held[name] = v; else native.set(name, v); }),
+    getFeatureBool: own((name: string) => held[name] === "true"), setFeatureBool: own((name: string, v: boolean) => { held[name] = String(v); }),
+    setTrigger: own(() => {}),
+  });
+}
 /** Every fake handle a sweep hands out is the same device: `serial` tells them apart. */
 Camera.list = async () => {
   const cameras: Cam[] = [];
   for (const serial of Object.values(SERIAL)) {
     const [camera, ...others] = await openFake();
     if (!camera || others.length || camera.vendor !== "Aravis") throw new Error("The rig is within reach: refused");
-    // Features the fake lacks; reading them would make every open wait out the stored-config retry.
-    cameras.push(Object.defineProperties(camera, { serial: { value: serial }, exposure_auto: { value: "Off", writable: true }, gain_auto: { value: "Off", writable: true }, exposure_mode: { value: "Timed", writable: true }, setExposureMode: { value: () => true } }));
+    cameras.push(withRigFeatures(camera, serial));
   }
   return cameras;
 };
-const sim = BRIEF ? null : new Sim(["--loop-us", "250"]);
-const pty = await sim?.pty();
+const pty = NO_CONTROLLER ? null : await new Sim(["--loop-us", "250"]).pty();
 const { SerialPort } = createRequire(import.meta.url)("serialport") as typeof import("serialport");
 SerialPort.list = async () => (pty ? [{ path: pty, vendorId: "16c0", productId: "0483" }] : []) as never;
 
@@ -162,7 +174,7 @@ const USE: Record<string, (w: AppWindow, visit: number) => Promise<unknown>[]> =
       return { started, stopped: await w.command("stopRecording") };
     })())]),
   ],
-  "mirror-link": (w) => [tolerate((async () => ({ verge: await w.command("startVergence"), scan: (await sleep(300), await w.command("startScan")), flown: await sleep(300) }))())],
+  "mirror-link": (w) => [tolerate((async () => ({ verge: await w.command("startVergence"), scan: (await sleep(300), await w.command("startScan")), why: JSON.stringify(w.telemetry.scan_blocked), flown: await sleep(300) }))())],
   "disparity-scope": (w) => [tolerate((async () => {
     for (const phase of ["down", "move", "up"]) await w.command("pointer", { p: { x: 250, y: 250 }, buttons: phase === "up" ? 0 : 1, phase });
   })())],
@@ -189,7 +201,7 @@ const OPEN: Record<string, (w: AppWindow) => void> = {
   liveview: (w) => w.set("serial", SERIAL.C),
   "calibrate-intrinsic": (w) => void tolerate(w.command("select", { serial: SERIAL.C })),
 };
-/** Calibrate Dynamics opens nothing before it has a controller. */
+/** Calibrate Dynamics opens nothing before its rig checks are done. */
 const APPS = ["liveview", "manage-cameras", "manual-control", "mirror-link", "multi-fovea", "disparity-scope", "split-tracking",
   "calibrate-intrinsic", "calibrate-drift", ...(BRIEF ? [] : ["calibrate-dynamics"]), "calibrate-distortion", "calibrate-extrinsic", "calibrate-rig"];
 
@@ -250,8 +262,9 @@ for (let visit = 0; visit < VISITS; visit++) {
   };
   const picture = app === "calibrate-dynamics" || (await until(look, Number(PICTURE_MS))) === null ? null : since();
   const spun = (await until(() => !w.status.progress, 6000)) === null ? `stuck at ${w.status.progress?.find((p: any) => p.state === "active")?.label}` : since();
-  const used = await Promise.all((!BRIEF && USE[app]?.(w, lap)) || []);
+  const used = await Promise.all((!NO_CONTROLLER && USE[app]?.(w, lap)) || []);
   await sleep(BRIEF ? 0 : 250);
+  const kinds = [...new Set(Graph.report().map((row) => row.kind))].sort();
   const running = Graph.report().filter((row) => row.epoch).length, seen = Object.keys(w.pipes()).length;
 
   const from = performance.now();
@@ -262,7 +275,7 @@ for (let visit = 0; visit < VISITS; visit++) {
   await sleep(120);
   const after = await agent({ kind: "snapshot", session: "controller" });
   const row = resources(!BRIEF && (lap === 0 || visit % 26 === 25 || visit === VISITS - 1));
-  out({ at: "visit", visit, app, picture, spun, running, seen, drained, drain: drain.ok ? "ok" : drain.reason, connected, enabled, used,
+  out({ at: "visit", visit, app, picture, spun, running, kinds, seen, drained, drain: drain.ok ? "ok" : drain.reason, connected, enabled, used,
     armed: after.telemetry.enabled, owners: after.telemetry.motion?.lanes.map((l: any) => `${l.state}/${l.owner}`), blocked: w.telemetry.scan_blocked ?? w.telemetry.blocked, errors: [...new Set(w.errors)], status: w.status.error, ...row });
   if (after.telemetry.enabled) await agent({ kind: "command", session: "controller", command: "disable", argument: undefined });
   if (BRIEF) continue;
