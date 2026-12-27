@@ -69,8 +69,7 @@ function wire(tracker: Tracker.MultiKcfTracker, ids: string[]) {
       tracker.arm(id, ROIS[id]);
     }
     const unlinks = feeds.map(({ imm }, k) => motion.linkTrack(10 + k, imm));
-    // No lane follows them: the fake camera stamps no host time, and a track that
-    // moves is extrapolated from its stamp to now.
+    motion.follow("both", { track: 10 });
     assert.equal(motion.probe().links, IDS.length);
 
     await waitUntil(() => feeds.every((f) => f.measured() > 5), 5000, "every IMM measured");

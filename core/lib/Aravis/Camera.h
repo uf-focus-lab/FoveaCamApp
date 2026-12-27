@@ -325,6 +325,10 @@ public:
   inline void set_clock_offset_ns(int64_t offsetNs) const {
     clock_offset_ns_.store(offsetNs, std::memory_order_release);
   }
+  /* The dt a camera opens with, until its clock is calibrated: 0, except that
+   * the fake cameras of tests, whose frames carry wall-clock time, open with
+   * the way from there to the host clock. */
+  static inline std::atomic<int64_t> uncalibrated_offset_ns{0};
   /* Per-DEVICE calibration guard (two-tier locking, ClockCalibration.h):
    * serializes this camera's owner-thread drift passes against a manual
    * `calibrateClock` nudge. The GLOBAL mutex (initial passes only) lives in
@@ -350,7 +354,7 @@ private:
 
   mutable Acquisition acquisition_;
   mutable std::atomic<uint32_t> frame_exposure_us_{0};
-  mutable std::atomic<int64_t> clock_offset_ns_{0};
+  mutable std::atomic<int64_t> clock_offset_ns_{uncalibrated_offset_ns.load()};
   mutable std::mutex clock_cal_mutex_;
   // Declared LAST: constructed after the device is fully open, destroyed
   // FIRST (stop+join before anything the thread touches goes away).

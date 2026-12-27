@@ -20,7 +20,7 @@
 //      via the Dispatcher; disarm-then-fire = no dispatch again.
 //   4. LATCH-UNSUPPORTED lifecycle (fake camera): the owner thread's init
 //      pass fails once and exits — camera stays uncalibrated (null getter,
-//      absent from clockStabilityAll, frames keep raw timestamps = dt 0);
+//      absent from clockStabilityAll, frames keep the dt it opened with);
 //      the manual calibrateClock() retry throws. Release/exit joins the calibrator thread
 //      (natural exit 0 IS the no-leak proof).
 // enableFakeCamera() disables every other interface, so Camera.list() sees only
@@ -93,21 +93,20 @@ console.log("24-clock-calibration: min-filter estimator self-test OK.");
   assert.throws(() => camera.calibrateClock(2), /TimestampLatch/, "manual retry throws on latch-unsupported");
   assert.equal(camera.clockCalibration, null, "failed retry stores nothing");
 
-  // dt = 0 (uncalibrated): frames carry the RAW device counter — grab two and
-  // check they advance plausibly (an owner-applied garbage offset would throw
-  // the timestamps wildly; equality-of-domain is all we can assert without a
-  // latch-capable camera).
+  // The fake's wall-clock stamps reach JS on the host clock.
   const f0 = await camera.grab(2_000_000);
   const t0 = f0.deviceTimestamp as bigint;
   f0.release?.();
   const f1 = await camera.grab(2_000_000);
   const t1 = f1.deviceTimestamp as bigint;
   f1.release?.();
-  assert(t1 > t0, "raw device timestamps advance");
-  assert(t1 - t0 < 10_000_000_000n, `frame gap plausible (${t1 - t0}ns) — no phantom offset applied`);
+  assert(t1 > t0, "device timestamps advance");
+  const ageNs = steadyNowNs() - t1;
+  assert(ageNs > -100_000_000n && ageNs < 2_000_000_000n, `stamped on the host clock (${ageNs} ns old)`);
+  assert(t1 - t0 < 10_000_000_000n, `frame gap plausible (${t1 - t0}ns)`);
 
   camera.release(); // joins the (already-exited) calibrator thread
-  console.log("24-clock-calibration: latch-unsupported lifecycle OK (uncalibrated, dt=0, clean release).");
+  console.log("24-clock-calibration: latch-unsupported lifecycle OK (uncalibrated, clean release).");
 }
 
 // Natural exit 0 (no cleanup/process.exit) proves every calibrator thread —

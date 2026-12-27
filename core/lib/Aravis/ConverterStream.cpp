@@ -34,7 +34,8 @@ const Graph::Kind::Add convertKind{{
 
 } // namespace
 
-// Test-only: restrict discovery and acquisition to Aravis's built-in fake.
+// Test-only: restrict discovery and acquisition to Aravis's built-in fake,
+// whose frames then carry host time as a calibrated camera's do.
 FN(enableFakeCamera) {
   for (unsigned int i = 0; i < arv_get_n_interfaces(); ++i) {
     const char *id = arv_get_interface_id(i);
@@ -42,6 +43,7 @@ FN(enableFakeCamera) {
       arv_disable_interface(id);
   }
   arv_enable_interface("Fake");
+  Camera::uncalibrated_offset_ns = steadyNowNs() - g_get_real_time() * 1000;
   return info.Env().Undefined();
 }
 
