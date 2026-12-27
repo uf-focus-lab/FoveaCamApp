@@ -334,7 +334,7 @@ it("ends every run while the output is off, and the next drag or arm steers agai
   expect(drives("R")).toHaveLength(2);
 });
 
-it("opens again as if for the first time", async () => {
+it("opens again without tracking, each eye where the last visit left it", async () => {
   const { call, report, telemetry, leave, visit, params } = await setup();
   await call("steerEye", { eye: "R", volt: { x: 7, y: 0 } });
   await call("armCenter", { eye: "L" });
@@ -344,7 +344,19 @@ it("opens again as if for the first time", async () => {
   await visit();
   expect(telemetry).toMatchObject({ ready: true, tracking: { L: false, R: false }, tracked: { L: null, R: null } });
   expect([params("L").run ?? 0, params("R").run ?? 0]).toEqual([0, 0]);
-  expect(motion.follow).toHaveBeenLastCalledWith("R", { volts: { x: 0, y: 0 } });
+  expect(motion.follow.mock.calls.slice(-2)).toEqual([["L", { angles: { x: 0.004, y: 0 } }], ["R", { volts: { x: 7, y: 0 } }]]);
+  await call("armCenter", { eye: "L" });
+  expect(params("L")).toMatchObject({ from: { x: 0.004, y: 0 } });
+});
+
+it("takes a patched target as a steer of that eye alone", async () => {
+  const { call, patch, params, session } = await setup();
+  for (const eye of ["L", "R"]) await call("armCenter", { eye });
+  motion.follow.mockClear();
+  await patch({ "targets.L": { volts: { x: 3, y: 4 } } });
+  expect(motion.follow.mock.calls).toEqual([["L", { volts: { x: 3, y: 4 } }]]);
+  expect([params("L").run, params("R").run]).toEqual([0, 1]);
+  expect(session.state.targets).toEqual({ L: { volts: { x: 3, y: 4 } }, R: null });
 });
 
 it("answers a patch with the value in force: no negative gain, no tile under 16 px", async () => {

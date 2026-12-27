@@ -47,6 +47,9 @@ export function emptyServoStats(): ServoTelemetry {
 export type { PidGains, TileSize } from "./tracking";
 export type { Eye } from "@lib/eyes";
 
+/** Where an eye stands: at the volts of its pad, or at the angle its servo left it; null: at the centre. */
+export type EyeTarget = { volts: Pos } | { angles: Pos } | null;
+
 export const splitTracking = defineContract({
   hardware: true,
   state: {
@@ -65,6 +68,8 @@ export const splitTracking = defineContract({
     /** Shared per-eye visual-servo PID gains (drawer-tunable). Applied live to
      *  both eyes' servos. Default from the pure module so the two never drift. */
     gains: { ...DEFAULT_GAINS } as PidGains,
+    /** Where each eye stands while no servo moves it; it outlives a reload (spec §tracking). */
+    targets: { L: null, R: null } as Record<Eye, EyeTarget>,
   },
   normalise: (next) => ({
     ...next,

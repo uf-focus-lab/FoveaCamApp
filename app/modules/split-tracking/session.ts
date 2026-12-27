@@ -29,11 +29,10 @@ import { nodeId } from "@lib/orchestrator/graph-contract";
 import type { Point2d, Rect, Size } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
 import type { ServoResult } from "core/Graph";
-import type { Target } from "core/Motion";
 // Direct core import in a session — accepted precedent (disparity-scope): the
 // PURE logic lives in tracking.ts/graph.ts so vitest never loads the addon.
 import { tracker as trackerOf, type KcfTracker } from "core/Tracker";
-import { emptyServoStats, splitTracking, type Eye, type ServoTelemetry } from "./contract";
+import { emptyServoStats, splitTracking, type Eye, type EyeTarget, type ServoTelemetry } from "./contract";
 import { tileRect, type PidGains } from "./tracking";
 import { frameCenter, mirrorNode, radPerPx, servoNode, splitTrackingGraph, trackerNode, type ServoParams } from "./graph";
 
@@ -70,11 +69,10 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   const lastCenter: Record<Eye, Point2d> = { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } };
   /** Per-eye frame size (fovea image px). */
   const size = perEye((eye): Size => sizeOf(triple.leases[eye].camera));
-  /** Each eye's target when no servo moves it: where its servo left it, or
-   *  volts after a manual steer. */
-  const target: Record<Eye, Target> = { L: { volts: ORIGIN_POS }, R: { volts: ORIGIN_POS } };
-  /** Where each eye's next run starts. */
-  const angle: Record<Eye, Pos> = { L: { ...ORIGIN_POS }, R: { ...ORIGIN_POS } };
+  const angleOf = (eye: Eye, at: EyeTarget): Pos =>
+    !at ? { ...ORIGIN_POS } : "angles" in at ? { ...at.angles } : triple.conv.V2A[eye](at.volts);
+  /** Where each eye's servo last aimed, or its next run starts. */
+  const angle = perEye((eye) => angleOf(eye, s.state.targets[eye]));
   /** Modelled mirror volts per eye, refreshed by the telemetry tick. */
   const volt: Record<Eye, Pos> = { L: { ...ORIGIN_POS }, R: { ...ORIGIN_POS } };
 
@@ -104,7 +102,22 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   // calibration sends both targets again.
 
   function aim(eye: Eye): void {
-    if (motion?.aimable) motion.follow(eye, target[eye]);
+    if (motion?.aimable) motion.follow(eye, armed[eye] ? { angles: { ...angle[eye] } } : s.state.targets[eye] ?? { volts: ORIGIN_POS });
+  }
+
+  let standing = s.state.targets;
+  function stand(eye: Eye, at: EyeTarget): void {
+    s.setState("targets", standing = { ...standing, [eye]: at });
+  }
+
+  /** The operator's steer: the servo stops, and a later arm goes on from here. */
+  function steer(eye: Eye, at: EyeTarget): void {
+    release(eye);
+    clearOutput();
+    stand(eye, at);
+    angle[eye] = angleOf(eye, at);
+    aim(eye);
+    clearEyeBlock(eye);
   }
 
   const servoStats: Record<Eye, ServoTelemetry> = { L: emptyServoStats(), R: emptyServoStats() };
@@ -136,7 +149,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
 
   /** Stops servoing this eye; its mirror holds. */
   function release(eye: Eye): void {
-    if (armed[eye]) target[eye] = { angles: { ...angle[eye] } };
+    if (armed[eye]) stand(eye, { angles: { ...angle[eye] } });
     armed[eye] = false;
     motion?.drive(eye, null);
     setServo(eye, { run: 0 });
@@ -150,10 +163,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     stats.latencyMs = r.latencyMs;
     stats.used = r.used;
     stats.skipped = r.skipped;
-    if (r.stepped) {
-      angle[eye] = r.aim;
-      target[eye] = { angles: r.aim };
-    }
+    if (r.stepped) angle[eye] = r.aim;
     if (r.lost) {
       release(eye);
       publishBlocked({ kind: "lost", eye });
@@ -273,6 +283,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   });
   linkPoses();
   scope.defer(() => {
+    for (const eye of EYES) release(eye);
     for (const end of [...unread, ...unlinkPoses]) end();
     motion = null;
   });
@@ -293,14 +304,8 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
 
   return {
     commands: {
-      /** The eye follows the volts and its servo stops; a later arm goes on from the matching angle. */
       async steerEye({ eye, volt: v }: { eye: Eye; volt: Pos }) {
-        release(eye);
-        clearOutput();
-        target[eye] = { volts: { x: v.x, y: v.y } };
-        angle[eye] = triple.conv.V2A[eye](v);
-        aim(eye);
-        clearEyeBlock(eye);
+        steer(eye, { volts: { x: v.x, y: v.y } });
       },
       async armCenter({ eye }: { eye: Eye }) {
         clearOutput();
@@ -308,6 +313,10 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
       },
     },
     watch: {
+      targets(next: Record<Eye, EyeTarget>) {
+        const before = standing;
+        for (const eye of EYES) if (next[eye] !== before[eye]) steer(eye, next[eye]);
+      },
       tile() {
         for (const eye of EYES) if (armed[eye]) armEye(eye);
       },
