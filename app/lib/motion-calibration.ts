@@ -45,6 +45,21 @@ export function eyeModelOf(fit: SteeringFit, drift?: PointingDrift | null): Cubi
   };
 }
 
+/** Between one eye's own angle, rad, and its volts. */
+export type PlannedMap = { volts(angle: Pos): Pos; angle(volts: Pos): Pos };
+
+/** The planner's own map of `eyeModelOf(fit, drift)`: with the pointing drift, without the roll. */
+export function plannedMap(fit: SteeringFit, drift?: PointingDrift | null): PlannedMap {
+  const d = pointingOf(drift ?? NO_DRIFT);
+  return {
+    volts: ({ x, y }) => fit.A2V.predict({ x: x - d.x, y: y - d.y }),
+    angle(volts) {
+      const { x, y } = fit.V2A.predict(volts);
+      return { x: x + d.x, y: y + d.y };
+    },
+  };
+}
+
 /** Each homography element's quadratic in the mirror angle, for the native
  *  pose link; undefined for a fit of another expansion. */
 export function homographyMapOf(map: RecordedRegression): number[][] | undefined {

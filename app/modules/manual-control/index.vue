@@ -13,7 +13,7 @@ You may find the full license in project root directory.
 import { useMirrorVoltRange } from "@src/components/controller-session";
 import { computed, ref, shallowRef, watch } from "vue";
 import type { Point2d, Rect } from "core/Geometry";
-import type { Pos } from "@lib/eyes";
+import type { Eye, Pos } from "@lib/eyes";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
@@ -25,6 +25,7 @@ import Capture from "@src/capture";
 import Recording from "@src/record";
 import { manualControl } from "./contract";
 import { sliceRect } from "./slice";
+import { shortText } from "./split";
 import { useSetpointVolts } from "./setpoint-volts";
 import StreamView from "@src/components/StreamView.vue";
 import "@src/ui/controls.css";
@@ -181,6 +182,13 @@ const capturePending = computed(
   () => state.trigger_sync && telemetry.trigger === null,
 );
 const halted = computed(() => (telemetry.motion_status?.kind === "halted" ? telemetry.motion_status : null));
+const short = computed(() => {
+  const of = (eye: Eye) => {
+    const text = shortText(telemetry.short[eye]);
+    return text && { text, title: `Target beyond the mirror range · ${text} short` };
+  };
+  return { L: of("L"), R: of("R") };
+});
 const captureStatus = computed<{ text: string; tone: string; title?: string }>(
   () => {
     if (!state.trigger_sync) return { text: "free-run", tone: "muted" };
@@ -315,6 +323,7 @@ window.addEventListener("keydown", (e) => {
         </PosView>
       </div>
       <div v-if="halted" class="split-tag on halted" :title="halted.title"><StateGlyph :state="halted.state" :title="halted.title" /> {{ halted.text }}</div>
+      <div v-else-if="short.L" class="split-tag on short" :title="short.L.title"><StateGlyph state="warning" :title="short.L.title" /> {{ short.L.text }}</div>
       <div v-else class="split-tag" :class="{ on: telemetry.split.l }" :style="{ '--color': THEME.L }">
         independent
       </div>
@@ -411,6 +420,7 @@ window.addEventListener("keydown", (e) => {
         </PosView>
       </div>
       <div v-if="halted" class="split-tag on halted" :title="halted.title"><StateGlyph :state="halted.state" :title="halted.title" /> {{ halted.text }}</div>
+      <div v-else-if="short.R" class="split-tag on short" :title="short.R.title"><StateGlyph state="warning" :title="short.R.title" /> {{ short.R.text }}</div>
       <div v-else class="split-tag" :class="{ on: telemetry.split.r }" :style="{ '--color': THEME.R }">
         independent
       </div>
@@ -622,15 +632,22 @@ window.addEventListener("keydown", (e) => {
   &.on {
     opacity: 1;
   }
-  &:not(.halted)::before {
+  &:not(.halted, .short)::before {
     content: "⟂ ";
   }
-  &.halted {
+  &.halted,
+  &.short {
     display: flex;
     align-items: center;
     gap: 0.4em;
-    color: var(--danger-text);
     pointer-events: auto;
+  }
+  &.halted {
+    color: var(--danger-text);
+  }
+  &.short {
+    color: var(--warn);
+    font-variant-numeric: tabular-nums;
   }
 }
 

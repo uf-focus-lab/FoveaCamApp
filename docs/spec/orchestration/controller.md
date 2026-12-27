@@ -675,9 +675,11 @@ Commands: `follow`, `scan`, `visits`, `expose`, `setTrack`, `dropTrack`,
   refusals arrive as planner faults. `limits()` gives each lane's
   `{rangeVolts, slewVoltsPerMs}` in the active profile.
 - Callers report a refusal through their session's refusal state, once per
-  run of refusals, and keep the last accepted target. Volts dragged or
-  servoed past the range stop at `rangeVolts` (manual-control split pads,
-  the volts marker servo); angle targets past it are refused.
+  run of refusals, and keep the last accepted target. `rangeVolts` itself is
+  accepted.
+- Past the range: Manual Control takes a target past an eye's range to that
+  eye's edge ([rule](../application/manual-control.md#range)), and the volts marker
+  servo stops at `rangeVolts`. An angle target past it is refused in every other app.
 - `onExposure` delivers records that touch the lease's eyes or carry one of its
   request IDs. `onFault` delivers faults on its lanes, lane-free faults and
   actuation faults.

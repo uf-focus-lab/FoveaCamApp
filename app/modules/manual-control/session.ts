@@ -24,7 +24,7 @@ import { nodeId } from "@lib/orchestrator/graph-contract";
 import type { CaptureShot } from "@orchestrator/capture-node";
 import { type Aim, manualControl, type SplitVolts } from "./contract";
 import { centerPipe, manualControlGraph } from "./graph";
-import { unifiedSplit, eyeTargets, splitFlags } from "./split";
+import { unifiedSplit, eyeTargets, splitFlags, withinReach } from "./split";
 import { matToArray } from "@lib/mat";
 import { createQMatrix, deriveFoveaIntrinsics, inverseTriangulate, vergeToDistance } from "@lib/stereo";
 import { RECT } from "@lib/util/geometry";
@@ -45,7 +45,7 @@ export default function manualControlSession(): ServerSession<typeof manualContr
 }
 
 function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<typeof manualControl>): Visit<typeof manualControl, FileCommand> {
-  const { undistort, conv, leases: { L, R, C } } = triple;
+  const { undistort, conv, planned, leases: { L, R, C } } = triple;
   const baseline = resolveBaseline(triple.baselineMm);
   const wide = sizeOf(C.camera);
 
@@ -88,10 +88,25 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
 
   let motion: MotionSession | null = null;
 
-  /** `only`: the other eye was told nothing new, and stays at rest after a halt. */
-  function follow(only?: Eye): void {
+  const ranges = () => {
+    const limits = motion?.lease.limits();
+    return { L: limits?.L.rangeVolts, R: limits?.R.rangeVolts };
+  };
+  let judged = ranges();
+
+  /** Each eye goes to its target or its nearest edge. An eye not in `told` stays at rest after a halt. */
+  function follow(told: readonly Eye[] = EYES): void {
     if (!motion?.aimable) return;
-    for (const { eye, target } of eyeTargets(solve(s.state.aim), s.state.pins)) motion.follow(eye, target, !only || eye === only);
+    const angles = solve(s.state.aim);
+    const { held, short } = withinReach(angles, s.state.pins, planned, judged = ranges());
+    s.telemetry({ short });
+    for (const { eye, target } of eyeTargets(angles, held)) motion.follow(eye, target, eye === "both" ? told.length > 0 : told.includes(eye));
+  }
+
+  /** The range is that of the profile in use, which the controller may grant after the targets went out. */
+  function judgeAgain(): void {
+    const now = ranges();
+    if (now.L !== judged.L || now.R !== judged.R) follow([]);
   }
 
   /** Any new aim reunifies the eyes (spec §targeting). */
@@ -210,7 +225,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   step("controller");
   motion = useMotionLease(scope, {
     owner: "manual-control",
-    triple, aim: follow, refused: (refused) => s.telemetry({ refused }),
+    triple, aim: () => follow(), refused: (refused) => s.telemetry({ refused }),
     poseLinks: { L: nodeId.undistort(L.camera.serial), R: nodeId.undistort(R.camera.serial) },
     outputOff: motionStatus.halted,
   });
@@ -226,6 +241,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   });
   every(VOLT_TELEMETRY_INTERVAL_MS, () => {
     publishPose();
+    judgeAgain();
     triggerSync.tick();
   });
 
@@ -255,12 +271,12 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
         // Pin one eye to the dragged volt, held until any `steer` reunifies
         // (spec §split; the release keeps the pin).
         pin({ ...s.state.pins, [side]: { ...volt } });
-        follow(side === "l" ? "L" : "R");
+        follow([side === "l" ? "L" : "R"]);
       },
       async previewVolts(queries) {
         return queries.map(({ value, distance_mm, shift_deg }) => {
           const A = solve({ angle: value, distance_mm: distance_mm ?? null, shift_deg: shift_deg ?? null });
-          return { l: conv.A2V.L(A.l), r: conv.A2V.R(A.r) };
+          return { l: planned.L.volts(A.l), r: planned.R.volts(A.r) };
         });
       },
     },

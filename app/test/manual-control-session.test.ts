@@ -22,6 +22,11 @@ const h = vi.hoisted(() => ({
   ends: [] as string[],
 }));
 
+/** 100 V per rad. */
+const PLANNED = {
+  volts: (a: { x: number; y: number }) => ({ x: a.x * 100, y: a.y * 100 }),
+  angle: (v: { x: number; y: number }) => ({ x: v.x / 100, y: v.y / 100 }),
+};
 const CALIBRATION = { id: "steered", eyeModels: ["identity", "identity"] };
 
 vi.mock("@orchestrator/calibration", () => ({
@@ -77,6 +82,7 @@ function setup(undistort: object | null = null) {
   h.triple = {
     leases: { L: lease("L"), C: lease("C"), R: lease("R") },
     conv: { A2V: identity, V2A: identity, A2H: identity, A2P: identity },
+    planned: { L: PLANNED, R: PLANNED },
     undistort,
     baselineMm: 60,
     configPath: [],
@@ -182,28 +188,65 @@ describe("manual-control actuation", () => {
     ]);
   });
 
+  /** The node reads the lanes' limits at most every 0.2 s. */
+  const range = async (L: number, R = L) => {
+    motion().probe.mockReturnValue({ loop: {}, lanes: [L, R].map((rangeVolts) => ({ limits: { rangeVolts, slewVoltsPerMs: 8 } })) } as never);
+    await new Promise((r) => setTimeout(r, 250));
+  };
+
   it("stops a dragged split eye at the lane's range", async () => {
     const { call } = setup();
     await ready();
-    const lane = { limits: { rangeVolts: 5, slewVoltsPerMs: 8 } };
-    motion().probe.mockReturnValue({ loop: {}, lanes: [lane, lane] } as never);
-    await call("steer", { mode: "angle", value: { x: 0.1, y: 0 } });
+    await range(5);
+    await call("steer", { mode: "angle", value: { x: 0.01, y: 0 } });
     motion().follow.mockClear();
     await call("splitEye", { side: "l", volt: { x: 9, y: -6 } });
     expect(motion().follow.mock.calls[0]).toEqual(["L", { volts: { x: 5, y: -5 } }]);
   });
 
+  it("takes an eye past its range to its edge, says how far short, and moves the other one on", async () => {
+    const { call, telemetry } = setup();
+    await ready();
+    await range(10, 40);
+    motion().follow.mockClear();
+    await call("steer", { mode: "angle", value: { x: 0.3, y: 0.05 } });
+    expect(motion().follow.mock.calls).toEqual([
+      ["L", { volts: { x: 10, y: 5 } }],
+      ["R", { angles: { x: -0.3, y: 0.05 } }],
+    ]);
+    await flush();
+    expect(telemetry.short).toEqual({ L: expect.closeTo(0.2, 9), R: null });
+    await call("steer", { mode: "angle", value: { x: 0.1, y: 0 } });
+    expect(motion().follow).toHaveBeenLastCalledWith("both", { angles: [{ x: 0.1, y: 0 }, { x: -0.1, y: 0 }] });
+    await flush();
+    expect(telemetry.short).toEqual({ L: null, R: null });
+  });
+
+  it("judges the targets again when the profile in use has another range", async () => {
+    const { call, telemetry } = setup();
+    await ready();
+    await range(40);
+    await call("steer", { mode: "angle", value: { x: 0.3, y: 0 } });
+    await call("splitEye", { side: "r", volt: { x: 20, y: 0 } });
+    motion().follow.mockClear();
+    await range(10);
+    await vi.waitFor(() => expect(motion().follow.mock.calls).toEqual([["L", { volts: { x: 10, y: 0 } }], ["R", { volts: { x: 10, y: 0 } }]]));
+    await flush();
+    expect(telemetry.short).toEqual({ L: expect.closeTo(0.2, 9), R: expect.closeTo(0.1, 9) });
+    await range(40);
+    await vi.waitFor(() => expect(motion().follow.mock.calls.slice(2)).toEqual([["L", { angles: { x: 0.3, y: 0 } }], ["R", { volts: { x: 20, y: 0 } }]]));
+  });
+
   it("takes a patch of the pins or the aim as the command it stands for", async () => {
     const { session, call } = setup();
     await ready();
-    const lane = { limits: { rangeVolts: 5, slewVoltsPerMs: 8 } };
-    motion().probe.mockReturnValue({ loop: {}, lanes: [lane, lane] } as never);
-    await call("steer", { mode: "angle", value: { x: 0.1, y: 0 } });
+    await range(5);
+    await call("steer", { mode: "angle", value: { x: 0.01, y: 0 } });
     motion().follow.mockClear();
     expect(session.agentPatchState({ "pins.l": { x: 9, y: -6 } })).toMatchObject({ set: { "pins.l": { x: 5, y: -5 } } });
     expect(motion().follow.mock.calls[0]).toEqual(["L", { volts: { x: 5, y: -5 } }]);
-    session.agentPatchState({ "aim.angle.x": 0.2 });
-    expect(motion().follow).toHaveBeenLastCalledWith("both", { angles: [{ x: 0.2, y: 0 }, { x: -0.2, y: 0 }] });
+    session.agentPatchState({ "aim.angle.x": 0.02 });
+    expect(motion().follow).toHaveBeenLastCalledWith("both", { angles: [{ x: 0.02, y: 0 }, { x: -0.02, y: 0 }] });
     expect(session.state.pins).toEqual({ l: null, r: null });
   });
 

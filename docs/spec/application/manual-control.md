@@ -26,6 +26,18 @@ unpins, `pins` pins, within the lane's range. All telemetry starts anew with eac
 unified; a null eye keeps its angle). Unified eyes follow one `{ angles: [L, R] }` pair; a
 split sends one follow per eye.
 
+### Past the range {#range}
+
+A target past an eye's range takes that eye to its edge; the other eye goes on; what is missing is
+shown. One rule for the wide view, the sliders, the set-points and the pads (`withinReach`): the
+target's volts are cut on each axis at the lane's `rangeVolts`, and the eye is sent there in volts.
+Its tag then reads the angle it stops short (`short`), amber with a warning glyph.
+
+The volts are the planner's own: `triple.planned` is the steering fit with the pointing drift and
+[without the roll](./calibration.md#drift), as `eyeModelOf` gives it to the planner.
+`test/planned-steering.test.ts` holds the two together. The range belongs to the profile in use and is read
+at most every 0.2 s; when it changes, the targets are judged again, which wakes no eye at rest.
+
 ## Split fovea {#split}
 
 Normally both eyes share one

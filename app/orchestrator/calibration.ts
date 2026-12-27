@@ -45,7 +45,7 @@ import {
 import { Protocol, type FirmwareVersion } from "core/Controller";
 import type { Calibration } from "core/Motion";
 import type { Controller } from "./controller.js";
-import { motionCalibration, type FittedMap } from "@lib/motion-calibration";
+import { motionCalibration, plannedMap, type FittedMap, type PlannedMap, type SteeringFit } from "@lib/motion-calibration";
 import { resolveBaseline } from "@lib/calibration-data";
 import { pointingOf, type PointingDrift } from "@lib/pointing-drift";
 import { cameraConfigPath } from "./camera.js";
@@ -292,6 +292,8 @@ export type CalibratedTriple = {
   leases: Record<Role, CameraLease>;
   inputs: Awaited<ReturnType<typeof loadConversions>>;
   conv: CoordinateConversions;
+  /** Each eye's angles and volts as the planner maps them (`plannedMap`). */
+  planned: { L: PlannedMap; R: PlannedMap };
   undistort: Undistort | null;
   /** Calibration-MEASURED fovea↔wide magnification per eye (the marker-quad
    *  ratio from the extrinsic fit — `fitMagnification`), or null
@@ -343,11 +345,16 @@ export async function leaseCalibratedTriple(signal?: AbortSignal): Promise<Calib
   }
 }
 
+// The loaded fits are core Regressions, which carry their expansion.
+const steeringOf = ({ A2V, V2A }: CalibratedTriple["inputs"]["LE"]): SteeringFit =>
+  ({ A2V: A2V as unknown as FittedMap, V2A: V2A as unknown as FittedMap });
+
 function calibrationOf(inputs: CalibratedTriple["inputs"]) {
   const { baseline_mm, zoom_override, settle_time_us } = inputs.config;
   return {
     inputs,
     conv: useCoordinateConversions(inputs),
+    planned: { L: plannedMap(steeringOf(inputs.LE), inputs.config.drift_l), R: plannedMap(steeringOf(inputs.RE), inputs.config.drift_r) },
     undistort: inputs.CI.undistort,
     magnification: { L: inputs.LE.magnification ?? null, R: inputs.RE.magnification ?? null },
     zoomOverride: posFinite(zoom_override),
@@ -492,14 +499,9 @@ export async function loadMotionCalibration(
     ? { decision: mirrorBaseline("Mirror records come from the controller"), dispose() {} }
     : await watchMirrorDynamics(triple, controller, mirrorSettings(controller), onInvalidated);
   const { LE, RE, config } = triple.inputs;
-  // The loaded fits are core Regressions, which carry their expansion.
-  const steering = (fit: typeof LE) => ({
-    A2V: fit.A2V as unknown as FittedMap,
-    V2A: fit.V2A as unknown as FittedMap,
-  });
   const calibration = motionCalibration({
     id: await mirrorStaticHash(triple),
-    steering: { L: steering(LE), R: steering(RE) },
+    steering: { L: steeringOf(LE), R: steeringOf(RE) },
     drift: { L: config.drift_l, R: config.drift_r },
     baselineMm: resolveBaseline(triple.baselineMm),
     mirror: watch.decision.mode === "qualified" ? watch.decision.profile : null,

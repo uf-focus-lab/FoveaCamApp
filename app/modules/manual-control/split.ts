@@ -10,6 +10,8 @@
 
 import type { Eye, Target } from "core/Motion";
 import type { Pos } from "@lib/eyes";
+import { withinRange } from "@lib/mirror-refusal";
+import type { PlannedMap } from "@lib/motion-calibration";
 import type { SplitVolts } from "./contract";
 
 /** Fresh unified state — both eyes on the shared solution. */
@@ -33,4 +35,34 @@ export function eyeTargets(
 /** Booleans the UI reads to mark which eyes are steered independently. */
 export function splitFlags(split: SplitVolts): { l: boolean; r: boolean } {
   return { l: split.l !== null, r: split.r !== null };
+}
+
+/** What of its target an eye at the edge of its range misses, rad; null: it reaches it. */
+export type Shortfall = { L: number | null; R: number | null };
+
+/** Holds each eye whose target lies past its range at the nearest edge, in volts as its pad does,
+ *  and says how far short of the target that is. */
+export function withinReach(
+  angles: { l: Pos; r: Pos },
+  split: SplitVolts,
+  planned: { L: PlannedMap; R: PlannedMap },
+  rangeVolts: { L?: number; R?: number },
+): { held: SplitVolts; short: Shortfall } {
+  const held = { ...split }, short: Shortfall = { L: null, R: null };
+  for (const [side, eye] of [["l", "L"], ["r", "R"]] as const) {
+    const volts = split[side] ?? planned[eye].volts(angles[side]);
+    const edge = withinRange(volts, rangeVolts[eye]);
+    if (edge.x === volts.x && edge.y === volts.y) continue;
+    const asked = split[side] ? planned[eye].angle(volts) : angles[side], at = planned[eye].angle(edge);
+    held[side] = edge;
+    short[eye] = Math.hypot(asked.x - at.x, asked.y - at.y);
+  }
+  return { held, short };
+}
+
+/** The shortfall in degrees; undefined for none. */
+export function shortText(rad: number | null): string | undefined {
+  if (rad === null) return undefined;
+  const degrees = rad * 180 / Math.PI;
+  return degrees < 0.01 ? "<0.01°" : `${degrees.toFixed(degrees < 1 ? 2 : 1)}°`;
 }
