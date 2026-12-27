@@ -340,7 +340,9 @@ function send(bytes: Buffer) {
     try {
       at += writeSync(fd, bytes, at);
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EAGAIN") throw e;
+      const { code } = e as NodeJS.ErrnoException;
+      if (code === "EIO") return; // the host closed the port
+      if (code !== "EAGAIN") throw e;
       Atomics.wait(nap, 0, 0, 0.1);
     }
   }
