@@ -531,6 +531,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     let scanAllowed = false;
     /** `stopScan` commands whose stop op has not run yet. */
     let stopsPending = 0;
+    /** Halts so far: what was asked before one does not move the mirrors after it. */
+    let halts = 0;
     /** Ends the wait for the planner's turns. */
     let stopWaiting: (() => void) | null = null;
 
@@ -923,7 +925,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       if (refused) throw new MotionStatusError({ ...refused, eye: side });
     }
 
-    async function startScanNow(signal?: AbortSignal): Promise<boolean> {
+    async function startScanNow(asked: number, signal?: AbortSignal): Promise<boolean> {
       if (scanActive) return true;
       const t = triple;
       if (!scanAllowed || !t || !motion) {
@@ -940,7 +942,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         return false;
       }
       const plans = { L: planFor("L"), R: planFor("R") };
-      const cancelled = () => !scanAllowed || triple !== t || !!motion?.halted || stopsPending > 0 || !!signal?.aborted;
+      const cancelled = () => !scanAllowed || triple !== t || halts !== asked || stopsPending > 0 || !!signal?.aborted;
       // A Stop or a cancel sent during the synchronous register writes is
       // received only once the event loop turns.
       const leaveIfCancelled = async () => {
@@ -1045,7 +1047,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     async function updateScanNow(editing = true): Promise<void> {
       const t = triple;
       if (!scanActive || !run || !t || !motion || motion.halted) return;
-      const current = run;
+      const current = run, asked = halts;
       const next = EYES.map((side) => {
         const plan = planFor(side);
         const center = eyeCenter(side);
@@ -1054,7 +1056,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         return { side, eye, plan, center, samePath };
       });
       await findTurns(next.filter(n => !n.samePath && !isRefused(n.eye, n.plan, n.center, editing)), { keepTurns: editing });
-      if (run !== current || stopsPending > 0 || motion.halted) return;
+      if (run !== current || stopsPending > 0 || halts !== asked) return;
       let changed = false;
       for (const { side, eye, plan: searched, center, samePath } of next) {
         // The rest of a newer edit flies with the path in hand; its own path
@@ -2659,7 +2661,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           if (scanActive) scheduleReplace();
         },
         halted: (on) => {
-          if (on) tracked = false;
+          if (on) tracked = false, halts++;
           syncVergence();
         },
         outputOff: (off) => {
@@ -3094,15 +3096,15 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           targetingEpoch++;
           clearAutomaticVergenceDeadline();
           if (scanActive) return true;
-          const signal = ctx?.signal;
+          const signal = ctx?.signal, asked = halts;
           startsPending++;
           syncVergence();
           let ok = false;
           try {
             await queueScanOp(async () => {
-              if (signal?.aborted) return;
+              if (signal?.aborted || halts !== asked) return;
               if (vergenceOwner === "automatic") stopVergenceNow();
-              ok = await startScanNow(signal);
+              ok = await startScanNow(asked, signal);
             });
           } finally {
             startsPending--;

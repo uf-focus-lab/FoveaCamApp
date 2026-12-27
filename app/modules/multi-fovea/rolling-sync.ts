@@ -5,7 +5,7 @@ import { deepEqual } from "@lib/store-patch";
 import { flushOnClose } from "@src/composables/liveInput";
 import { steady } from "@src/composables/steady";
 import { STEERING_TIMEOUT_MS, type SteeringInput, type MultiFoveaContract } from "./contract";
-import { TOUR_HALTED } from "./planner/refusal";
+import { awaitsStart } from "./planner/refusal";
 import type { TargetDefinition } from "./planner/targets";
 
 /** Spacing of tour edits while a drag keeps changing the roster. */
@@ -52,7 +52,7 @@ export function useRollingSync(
     if (closed || !ready.value || sending.value || timer !== undefined || !queued) return;
     const before = telemetry.rolling;
     if (before.phase !== "running" && (before.phase !== "idle" || awaiting.value || held.value ||
-      before.fault === TOUR_HALTED && !pressed)) return;
+      awaitsStart(before.fault) && !pressed)) return;
     if (before.phase === "running") {
       // Space continuous edits, without delaying the first change.
       timer = setTimeout(() => {

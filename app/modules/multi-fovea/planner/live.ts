@@ -29,7 +29,7 @@ import { predictedAngle, predictedStripAxis, TargetPredictor, type Estimate } fr
 import { armVisitCameras, holdTriggeredCameras } from "@orchestrator/camera-settings";
 import { TargetRoster, type Target, type TargetDefinition } from "./targets";
 import { OUTPUT_OFF } from "@lib/motion-status";
-import { refusedKeys, STARVED, TOUR_HALTED, TOUR_STOPPED, type TargetRefusal } from "./refusal";
+import { refusedKeys, STARVED, TOUR_HALTED, TOUR_STOPPED, TOUR_WAITING, type TargetRefusal } from "./refusal";
 import { checkTrack, RollingTracks, type TrackFeedParams, type WideSource } from "./tracking";
 import { RollingVergence, type ExposureContext, type StereoProjection } from "./vergence";
 import { wideVergenceCrop } from "./vergence-crop";
@@ -42,6 +42,8 @@ const EYES = ["L", "R"] as const;
 const RECENT_EXPOSURES = 24;
 const TRACK_TELEMETRY_MS = 33;
 const HEALTH_MS = 1_000;
+/** How soon an ended tour shows that the output is on again. */
+const STAND_MS = 200;
 /** Deadline skips in a row that mark a target starved: its landing phase
  *  keeps missing the code boundary. */
 const STARVED_ROUNDS = 5;
@@ -315,7 +317,7 @@ export class RollingSession {
     const busy = this.deps.busy();
     if (busy) return failure(busy, "warning");
     if (this.deps.outputOff?.()) {
-      this.publish({ fault: TOUR_HALTED, faultDetail: null });
+      this.stand();
       return failure(OUTPUT_OFF, "warning");
     }
     let roster: TargetRoster;
@@ -326,6 +328,8 @@ export class RollingSession {
       roster = liveRoster(targets, this.deps.wide, this.deps.gains);
     } catch (error) { return failure(error, "warning"); }
     this.rejectedEdit = undefined;
+    clearInterval(this.standing);
+    this.standing = undefined;
     this.abort = new AbortController();
     this.publish({ ...idleRolling(), available: true, phase: "starting", targets, ...rosterRevisions(roster) });
     const started = Promise.withResolvers<MultiFoveaResult>();
@@ -534,6 +538,7 @@ export class RollingSession {
   async dispose() {
     this.closing = true;
     await this.stop();
+    clearInterval(this.standing);
   }
 
   // ---- tour ---------------------------------------------------------------------
@@ -784,7 +789,7 @@ export class RollingSession {
       this.accepted = this.pending[flown];
       this.pending = this.pending.slice(flown + 1);
       faults = this.refusalFaults();
-      if (fault !== TOUR_HALTED) fault = null;
+      if (!this.standing) fault = null;
     }
     const target = plan.roster.get(binding.id);
     const eyes = record.cameras.filter((c): c is Eye => c === "L" || c === "R");
@@ -864,8 +869,20 @@ export class RollingSession {
 
   /** The mirrors stand until the next Start, so nothing is left to send them a tour. */
   private halted() {
-    this.publish({ fault: TOUR_HALTED, faultDetail: null });
+    this.stand();
     this.abort?.abort();
+  }
+
+  private standing?: ReturnType<typeof setInterval>;
+  /** Shows why no tour flies, until the next Start. */
+  private stand() {
+    const show = () => {
+      const fault = this.deps.outputOff?.() ? TOUR_HALTED : TOUR_WAITING;
+      if (fault !== this.state.fault) this.publish({ fault, faultDetail: null });
+    };
+    clearInterval(this.standing);
+    this.standing = setInterval(show, STAND_MS);
+    show();
   }
 
   private faulted(fault: LeaseFault) {

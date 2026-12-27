@@ -533,10 +533,13 @@ describe("multi-fovea tour on the motion lease", () => {
     session.retune();
     await new Promise(resolve => realTimeout(resolve, 700));
     expect(lease.attempts).toBe(sent);
+    expect(last().fault).toBe("waiting");
 
     expect(await session.start(rigTargets())).toEqual({ ok: true });
     expect(last().fault).toBeNull();
     expect(lease.attempts).toBe(sent + 1);
+    await new Promise(resolve => realTimeout(resolve, 300));
+    expect(last().fault).toBeNull();
     await session.stop();
   });
 

@@ -318,9 +318,11 @@ describe("Mirror Dynamics live session", () => {
     try {
       await vi.waitFor(() => expect(rig.faultListeners.size).toBe(1));
       await vi.waitFor(() => expect(harness.state.phase).toBe("running"));
+      const follows = rig.follows.length;
       for (const cb of rig.faultListeners) cb({ source: "actuation", kind: "halted", detail: "Mirror output was switched off" });
       await vi.waitFor(() => expect(harness.state.phase).toBe("idle"));
       expect(harness.state).toMatchObject({ cut: "host", message: "Mirror output is off" });
+      expect(rig.follows).toHaveLength(follows);
       expect(rig.calls).toContain("release motion");
     } finally {
       await harness.dispose();

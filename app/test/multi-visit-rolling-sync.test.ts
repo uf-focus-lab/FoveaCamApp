@@ -292,10 +292,10 @@ it("sends the last edit as the window closes, once, and never starts a tour by c
   expect(settled.requests).toHaveLength(0);
 });
 
-it("starts nothing by an edit after the output went off, until Start is pressed", async () => {
+it.each(["halted", "waiting"])("starts nothing by an edit while the tour is %s, until Start is pressed", async (fault) => {
   const { telemetry, targets, requests, play } = setup();
   await nextTick();
-  telemetry.rolling = { ...status(rigTargets(), 1, "idle"), fault: "halted" };
+  telemetry.rolling = { ...status(rigTargets(), 1, "idle"), fault };
   await nextTick();
   targets.value[0].label = "Moved";
   await nextTick();

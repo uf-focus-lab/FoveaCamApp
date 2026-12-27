@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { motionFaultTitle, refusedTitle } from "@lib/motion-status";
-import { STARVED, TOUR_HALTED, TOUR_STOPPED, type TargetRefusal } from "./planner/refusal";
+import { STARVED, TOUR_HALTED, TOUR_STOPPED, TOUR_WAITING, type TargetRefusal } from "./planner/refusal";
 
 /** Tooltip of a target's fault: a planner refusal, or a scan that keeps
  *  missing its code boundary. */
@@ -14,5 +14,6 @@ export function targetFaultTitle(fault: TargetRefusal): string {
 export function tourFaultTitle(fault: string, detail?: string | null): string {
   if (fault === TOUR_STOPPED) return "Tour stopped · planning can't keep up · Stop, then Start";
   if (fault === TOUR_HALTED) return "The mirror output went off · switch it on, then Start tour";
+  if (fault === TOUR_WAITING) return "Waiting since the output went off · Start tour";
   return [motionFaultTitle(fault), detail].filter(Boolean).join(" · ");
 }

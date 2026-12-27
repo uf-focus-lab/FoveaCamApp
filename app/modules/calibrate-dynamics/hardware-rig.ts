@@ -127,7 +127,8 @@ export async function openHardwareRig(settings: LiveSettings,
     cleanups.push(() => lease.release());
     cleanups.push(async () => {
       lease.halt();
-      await steer(lease, NEUTRAL, AbortSignal.timeout(2_000)).catch(() => {});
+      // A cut leaves the mirrors at rest, and nothing may move them until a command.
+      if (!cut) await steer(lease, NEUTRAL, AbortSignal.timeout(2_000)).catch(() => {});
     });
     let lastFault: LeaseFault | null = null;
     // Each plan flies under fresh visit ids, so a late exposure of the last plan never takes a role in this one.

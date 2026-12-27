@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { describe, expect, it } from "vitest";
 import { idleRolling, type RollingTelemetry } from "@modules/multi-fovea/contract";
-import { TOUR_HALTED, TOUR_STOPPED } from "@modules/multi-fovea/planner/refusal";
+import { TOUR_HALTED, TOUR_STOPPED, TOUR_WAITING } from "@modules/multi-fovea/planner/refusal";
 import { tourState, type TourInputs } from "@modules/multi-fovea/tour-state";
 
 const state = (rolling: Partial<RollingTelemetry>, inputs: Partial<TourInputs> = {}) => tourState({
@@ -32,10 +32,12 @@ describe("tour button", () => {
   });
 
   it("says that the output ended the tour, whoever stopped it", () => {
-    for (const inputs of [{}, { held: true }, { refused: "The mirror output is switched off." }])
+    for (const inputs of [{}, { held: true }, { refused: "The mirror output is switched off." }]) {
       expect(state({ phase: "idle", fault: TOUR_HALTED }, inputs)).toEqual({
         button: { icon: "play", title: "Start tour", action: "play" },
-        mark: { state: "warning", title: "The mirror output went off · switch it on, then Start tour" } });
+        mark: { state: "fault", title: "The mirror output went off · switch it on, then Start tour" } });
+      expect(state({ phase: "idle", fault: TOUR_WAITING }, inputs).mark).toEqual({ state: "decide", title: "Waiting since the output went off · Start tour" });
+    }
   });
 
   it("keeps an old error quiet once the operator stopped the tour", () => {
