@@ -77,7 +77,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake pkg-config libaravis-dev
+          sudo apt-get install -y build-essential cmake pkg-config libaravis-dev libusb-1.0-0-dev
       - name: Build host C++ tests and the firmware simulator
         run: |
           cmake -S test -B test/build
