@@ -122,7 +122,7 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>, F 
       },
       commands: Object.fromEntries(Object.keys(contract.commands).map((command) => [command, handler(command)])) as Commands<C>,
       watch: Object.fromEntries(Object.keys(contract.state).map((key) =>
-        [key, (value: unknown) => visit?.watch?.[key]?.(value, key)])) as SessionDefinition<C>["watch"],
+        [key, (value: unknown) => visit?.watch?.[key]?.(value, key)])) as unknown as SessionDefinition<C>["watch"],
       busy: () => files?.busy() ?? visit?.busy?.() ?? null,
       expose: app.expose,
       moves: app.moves,

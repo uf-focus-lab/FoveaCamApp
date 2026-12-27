@@ -114,6 +114,12 @@ async function setup() {
   await settle();
   return {
     telemetry,
+    leave: () => close!(),
+    async visit() {
+      session.subscribe(server);
+      for (let i = 0; i < 10; i++) await flush();
+      await settle();
+    },
     call: (cmd: string, arg?: unknown) => client.request(topic.command("split-tracking", cmd), arg),
     params: servo,
     /** What the eye's servo reports of one result. */
@@ -323,4 +329,17 @@ it("ends every run while the output is off, and the next drag or arm steers agai
   expect(telemetry.blocked).toBeNull();
   await call("armCenter", { eye: "R" });
   expect(drives("R")).toHaveLength(2);
+});
+
+it("opens again as if for the first time", async () => {
+  const { call, report, telemetry, leave, visit, params } = await setup();
+  await call("steerEye", { eye: "R", volt: { x: 7, y: 0 } });
+  await call("armCenter", { eye: "L" });
+  report("L");
+  await leave();
+  await expect(call("armCenter", { eye: "L" })).rejects.toThrow("split-tracking is not open");
+  await visit();
+  expect(telemetry).toMatchObject({ ready: true, tracking: { L: false, R: false }, tracked: { L: null, R: null } });
+  expect([params("L").run ?? 0, params("R").run ?? 0]).toEqual([0, 0]);
+  expect(motion.follow).toHaveBeenLastCalledWith("R", { volts: { x: 0, y: 0 } });
 });

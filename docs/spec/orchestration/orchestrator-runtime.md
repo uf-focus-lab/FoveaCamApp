@@ -99,7 +99,8 @@ the graph owned, its variables are the visit's, and nothing is reset by hand.
 
 1. A visit holds only what `rig` gave it or what it registered on `rig.scope`.
 2. It closes in reverse: capture and recording finish, the visit's own cleanups, the graph, the cameras.
-3. A command runs only in a visit; otherwise it is refused with "<app> is not open". `settings` are
+3. A visit's command is refused with "<app> is not open" while there is no visit; capture and
+   recording keep their own refusals. `settings` are
    the commands that only write contract state: they are taken with the app closed too, and the
    visit's `watch` applies them, as it does a state write.
 4. All telemetry returns to its default after the visit but for the keys in `keep`.

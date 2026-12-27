@@ -26,14 +26,17 @@ const contract = defineContract({
 });
 
 let fail = false;
+/** Set: `open` waits for it. */
+let slow: Promise<void> | null = null;
 const open = vi.fn(({ scope }: Rig, s: { telemetry(patch: object): void }) => {
   let count = 0;
   scope.defer(() => void log.push("visit closed"));
   if (fail) throw new Error("no lens");
-  return {
+  const visit = {
     commands: { count: async () => (s.telemetry({ count: ++count, last: count }), count) },
     watch: { size: (value: number) => s.telemetry({ shown: value }) },
   };
+  return slow ? slow.then(() => visit) : visit;
 });
 
 function start() {
@@ -64,6 +67,7 @@ function start() {
 beforeEach(() => {
   log.length = 0;
   fail = false;
+  slow = null;
   setGraph(memoryGraph());
 });
 
@@ -105,4 +109,18 @@ it("lets everything go when opening fails, and says why", async () => {
   await app.leave();
   await app.visit();
   expect(await app.call("count")).toBe(1);
+});
+
+it("an app closed while it opens never becomes ready, and lets everything go", async () => {
+  let done = () => {};
+  slow = new Promise((resolve) => (done = resolve));
+  const app = start();
+  await app.visit();
+  await expect(app.call("count")).rejects.toThrow("kit is not open");
+  const left = app.leave();
+  done();
+  await left;
+  expect(app.telemetry.ready ?? false).toBe(false);
+  await expect(app.call("count")).rejects.toThrow("kit is not open");
+  expect(log).toEqual(["visit closed", "release L", "release C", "release R"]);
 });
