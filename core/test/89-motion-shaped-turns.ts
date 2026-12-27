@@ -120,7 +120,7 @@ try {
   const saw = await scan("sawtooth 3 V 40 Hz", { kind: "raster", rows: 1, rowUs: 17_500, blankUs: 0, flybackUs: 7_500, ampXRad: 3, ampYRad: 0 }, 25_000);
   assert(saw.validFraction >= 0.7, `sawtooth 3 V 40 Hz declares ${saw.validFraction}`);
   await scan("raster 4 rows 1 V 25 Hz", { kind: "raster", rows: 4, rowUs: 8_000, blankUs: 1_500, flybackUs: 2_000, ampXRad: 1, ampYRad: 0.5 }, 40_000);
-  const counted = faults.filter((f) => f.source === "planner" && f.kind !== "halt");
+  const counted = faults.filter((f) => (f.source === "planner" || f.kind === "refused") && f.kind !== "halt");
   assert.equal(counted.length, 0, `planner faults: ${JSON.stringify(counted, (_, v) => (typeof v === "bigint" ? Number(v) : v))}`);
 } finally {
   motion.close();

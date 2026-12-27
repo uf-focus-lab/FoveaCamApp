@@ -140,7 +140,7 @@ try {
     assert.equal(off.length, 0, json(off.map((r) => [r.id, r.status, r.reason, Number(r.plannedOpenUs)])));
     const opens = records.map((r) => r.occurrence).sort((a, b) => a - b);
     assert.equal(opens.slice(1).filter((o, i) => o - opens[i]! !== 1).length, 0, "no slot missed");
-    assert.equal(faults.slice(fault).filter((f) => f.source === "planner").length, 0, json(faults.slice(fault)));
+    assert.equal(faults.slice(fault).filter((f) => f.source === "planner" || f.kind === "refused").length, 0, json(faults.slice(fault)));
     report.push(`late triggers reply: ${records.length} exposures, ${records.filter((r) => r.status !== "Ok").length} off by the controller's loop, rest Ok`);
   }
 

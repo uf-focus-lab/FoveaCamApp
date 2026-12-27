@@ -311,7 +311,7 @@ try {
     again.release();
   }
 
-  const counted = faults.filter((f) => f.source === "planner" && f.kind !== "plan");
+  const counted = faults.filter((f) => (f.source === "planner" || f.kind === "refused") && f.kind !== "plan");
   assert.equal(counted.length, 0, `planner faults: ${JSON.stringify(counted, (_, v) => (typeof v === "bigint" ? Number(v) : v))}`);
 } finally {
   motion.close();

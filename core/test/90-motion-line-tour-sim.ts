@@ -160,7 +160,7 @@ try {
     }
     assert(lines.ok.length >= 0.9 * lines.records.length, `line: ${JSON.stringify(lines.statuses)}`);
     assert(lines.rate >= 0.8 * rings.rate, `line tour ${lines.rate} vs ring tour ${rings.rate} visits/s`);
-    const planner = faults.filter((f) => f.source === "planner" || f.kind === "underrun");
+    const planner = faults.filter((f) => f.source === "planner" || f.kind === "refused" || f.kind === "underrun");
     assert.deepEqual(planner.map((f) => [f.source, f.kind, f.detail]), []);
   } finally {
     m.close();

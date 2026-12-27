@@ -639,6 +639,16 @@ describe("multi-fovea tour on the motion lease", () => {
     await session.stop();
   });
 
+  it("names a refusal of the controller by its reason", async () => {
+    const lease = fakeLease();
+    const { deps, last } = rig(lease);
+    const session = new RollingSession(deps);
+    await session.start(rigTargets());
+    lease.fault({ source: "controller", kind: "refused", detail: "Slew: check" } as LeaseFault);
+    expect(last().fault).toBe("Slew: check");
+    await session.stop();
+  });
+
   it("holds a drag that reaches a refused place where the drag had got to", async () => {
     const lease = fakeLease();
     const session = new RollingSession(rig(lease).deps);

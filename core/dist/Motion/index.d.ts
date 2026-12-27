@@ -365,10 +365,11 @@ declare module "core/Motion" {
 
   export interface MotionFault {
     source: "controller" | "planner";
-    /** Controller kinds: underrun, lateSplice, guardClamped, lateTick, storeRecord, txDropped.
-     *  Planner kinds: plan, refused, halt, triggers, disarm, closed, hostStale, plannerSilent, windowsMissed, lead, clockSettling.
+    /** Controller kinds: underrun, lateSplice, guardClamped, lateTick, storeRecord, txDropped, refused.
+     *  Planner kinds: plan, halt, triggers, disarm, closed, hostStale, plannerSilent, windowsMissed, lead, clockSettling.
      *  "plannerSilent" is told by the link when the mirrors brake 150 ms or more after the planner last served them; `value` is that silence, µs.
      *  A "lead" fault stops a tour that cannot be planned in time; `value` is the plan cost or service gap, µs.
+     *  A "refused" fault is a segment packet the controller did not take; `value` is its status.
      *  A plan fault carries the PlannerFault name in `detail`. A "triggers" fault of value Late stands for
      *  the trigger chunks one replacement found already fired, reported once: `count` chunks, the first from trigger `seq`. */
     kind: string;

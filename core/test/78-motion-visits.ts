@@ -43,7 +43,7 @@ try {
   report.push(await perCameraPulse(env));
   report.push(await readout(env));
   report.push(await resumeAfterRefusal(env));
-  const counted = faults.filter((f) => f.source === "planner" && f.kind !== "plan");
+  const counted = faults.filter((f) => (f.source === "planner" || f.kind === "refused") && f.kind !== "plan");
   assert.equal(counted.length, 0, `planner faults: ${JSON.stringify(counted)}`);
 } finally {
   motion.close();

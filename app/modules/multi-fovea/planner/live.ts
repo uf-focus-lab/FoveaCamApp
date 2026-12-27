@@ -892,8 +892,7 @@ export class RollingSession {
 
   private faulted(fault: LeaseFault) {
     if (fault.source === "actuation" && fault.kind !== "refused") return this.halted();
-    const name = fault.source === "actuation" ? fault.detail
-      : fault.source === "controller" ? fault.kind : fault.detail || fault.kind;
+    const name = fault.source === "planner" || fault.kind === "refused" ? fault.detail || fault.kind : fault.kind;
     const pending = this.pending.at(-1);
     if (fault.source === "planner" && fault.kind === "plan" && pending) {
       // The planner dropped the new list and keeps the running one; send it

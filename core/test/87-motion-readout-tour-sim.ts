@@ -167,7 +167,7 @@ try {
     assert(Math.abs(Math.max(peak.x, peak.y) - 1) < 0.05, `uncompensated command peak ${JSON.stringify(peak)}`);
     report.push(`command peak ${peak.x.toFixed(3)} × ${peak.y.toFixed(3)} V`);
 
-    const planner = faults.filter((f) => f.source === "planner");
+    const planner = faults.filter((f) => f.source === "planner" || f.kind === "refused");
     assert.deepEqual(planner, [], JSON.stringify(planner));
   } finally {
     n.close();

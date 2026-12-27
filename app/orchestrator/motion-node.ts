@@ -269,7 +269,7 @@ export class MotionNode {
     this.motion = motion;
     motion.onExposure(record => this.exposureListeners.forEach(cb => cb(record)));
     motion.onFault(fault => {
-      if (fault.source === "planner" && fault.kind !== "clockSettling") this.lastPlannerFault = fault.detail || fault.kind;
+      if (fault.kind === "refused" || (fault.source === "planner" && fault.kind !== "clockSettling")) this.lastPlannerFault = fault.detail || fault.kind;
       this.faultListeners.forEach(cb => cb(fault));
     });
     motion.setProfile(profileOf(c.grant));

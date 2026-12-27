@@ -52,8 +52,7 @@ describe.each(["baseline", "lifted"] as const)("in the %s profile", (profile) =>
   });
 
   it("says where the planner puts the mirror", async () => {
-    // Under 20 V: the lifted plan of a longer step from rest fails its own slew check.
-    const angle = { x: 0.01, y: -0.005 };
+    const angle = { x: 0.03, y: -0.02 };
     motion.follow("both", { angles: [angle, angle] });
     const want = { left: planned.L.volts(angle), right: planned.R.volts(angle) };
     await expect.poll(() => {

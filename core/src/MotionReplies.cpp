@@ -154,8 +154,16 @@ void Stream::Planner::onSegments(int e, const SegmentPacket &out, const Controll
   if (l.repair.hopeless())
     l.program = {};
   if (res.status != Status::Late && res.status != Status::Busy &&
-      res.status != Status::Disabled && res.status != Status::Gap)
-    fault("refused", e, refusal(res), int32_t(res.status), out.firstSeq);
+      res.status != Status::Disabled && res.status != Status::Gap) {
+    FaultRecord rec;
+    rec.source = FaultRecord::Source::Controller;
+    rec.kind = "refused";
+    rec.lane = e;
+    rec.detail = refusal(res);
+    rec.value = int32_t(res.status);
+    rec.seq = out.firstSeq;
+    report(std::move(rec));
+  }
   std::string why = refusal(res);
   if (res.status == Status::Late) {
     char timing[160];

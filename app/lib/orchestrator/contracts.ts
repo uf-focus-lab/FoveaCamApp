@@ -259,8 +259,9 @@ export type MotionStat = {
   calibrationId: string;
   /** Late splices the stream retried with a raised lead. */
   lateRetries: number;
-  /** Faults the planner reported, and the last one's name (a PlannerFault
-   *  for a plan fault, else the fault kind). */
+  /** Faults the stream reported, and the name of the last one the planner
+   *  reported or the controller refused a plan with (a PlannerFault for a plan
+   *  fault, a refusal's reason, else the fault kind). */
   plannerFaults: number;
   lastPlannerFault: string | null;
   /** Controller loop maxima since the previous sample. `envelopePeak` is the

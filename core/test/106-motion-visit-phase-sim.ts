@@ -84,7 +84,7 @@ try {
       if (fail.length) failures.push(`${name}: ${fail.join("; ")}`);
       console.log(`${fail.length ? "FAIL" : "pass"} ${name}: ${rows.join(" | ")}`);
     }
-    const planner = rig.faults.slice(faulted).filter((f) => f.source === "planner" || f.kind === "underrun");
+    const planner = rig.faults.slice(faulted).filter((f) => f.source === "planner" || f.kind === "refused" || f.kind === "underrun");
     if (planner.length) failures.push(`${targets.length} targets: ${planner.map((f) => `${f.kind} ${f.detail}`)}`);
   }
 } finally {

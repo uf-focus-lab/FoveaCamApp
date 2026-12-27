@@ -58,7 +58,7 @@ try {
     for (const eye of EYES) { m.cancelExposure(requests.get(eye)!); m.follow(eye, { angles: { x: 0, y: 0 } }); }
     await sleep(300);
   }
-  assert.deepEqual(rig.faults.filter(f => f.source === "planner" || f.kind === "underrun"), []);
+  assert.deepEqual(rig.faults.filter(f => f.source === "planner" || f.kind === "refused" || f.kind === "underrun"), []);
 } finally {
   await rig.close();
 }
