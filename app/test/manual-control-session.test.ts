@@ -220,8 +220,8 @@ describe("manual-control actuation", () => {
     ]);
     await flush();
     expect(telemetry.short).toEqual({ L: expect.closeTo(0.3 - edge(10) / 100, 9), R: null });
-    await call("steer", { mode: "angle", value: { x: 0.1, y: 0 } });
-    expect(motion().follow).toHaveBeenLastCalledWith("both", { angles: [{ x: 0.1, y: 0 }, { x: -0.1, y: 0 }] });
+    await call("steer", { mode: "angle", value: { x: 0.05, y: 0 } });
+    expect(motion().follow).toHaveBeenLastCalledWith("both", { angles: [{ x: 0.05, y: 0 }, { x: -0.05, y: 0 }] });
     await flush();
     expect(telemetry.short).toEqual({ L: null, R: null });
   });
