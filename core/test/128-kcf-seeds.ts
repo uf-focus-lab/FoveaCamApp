@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 //
-// KCF finds a noisy textured object from the first frame after its seed, whatever the
+// KCF finds a faint, noisy object from the first frame after its seed, whatever its
 // texture. spec: docs/spec/orchestration/core-trackers.md#kcf-gray
 import assert from "node:assert/strict";
 import { Testing } from "core";
@@ -8,7 +8,7 @@ import type { TrackResult } from "core/Tracker";
 import { createSource, drop, stop, track } from "./support/bricks.ts";
 import { waitUntil } from "./support/sim.ts";
 
-const width = 320, height = 240, SEEDS = 16, SIZES = [48, 64, 96], NOISE = 12;
+const width = 320, height = 240, SEEDS = 16, SIZES = [48, 64, 96], CONTRAST = 10, NOISE = 6;
 
 function random(seed: number): () => number {
   let a = seed;
@@ -20,9 +20,9 @@ function random(seed: number): () => number {
   };
 }
 
-/** Blocks of random grey on an even ground, with fresh sensor noise in each picture. */
+/** Blocks of grey close to each other on an even ground, with fresh sensor noise in each picture. */
 function pictures(size: number, seed: number): () => Uint8Array {
-  const next = random(seed), blocks = Float32Array.from({ length: 256 }, () => 40 + 170 * next());
+  const next = random(seed), blocks = Float32Array.from({ length: 256 }, () => 128 + CONTRAST * (next() - 0.5) * 2);
   const x0 = (width - size) / 2, y0 = (height - size) / 2, block = size / 8;
   return () => {
     const out = new Uint8Array(width * height * 4);
