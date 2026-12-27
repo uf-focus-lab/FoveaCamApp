@@ -1630,14 +1630,23 @@ describe("gain profiles, persistence and drag release", () => {
     });
   });
 
-  it("restores the preview gain override and the leases when activation fails after it", async () => {
+  it("restores the preview gain override and the leases as soon as activation fails after it", async () => {
     ctl.preferences = { display_profiles: savedDisplay({ preview_gain: 7 }) };
-    const h = await harness({ graphError: new Error("ring allocation failed") });
-    expect(h.triple.leases.L.camera.gain).toBe(7);
-    h.session.unsubscribe(h.server);
-    await h.session.drained();
+    const gains: number[] = [];
+    const h = await harness({
+      graphError: new Error("ring allocation failed"),
+      configureCameras: ({ L }) => {
+        let gain = L.gain;
+        Object.defineProperty(L, "gain", { get: () => gain, set: (next: number) => gains.push(gain = next) });
+      },
+    });
+    await settle(30);
+    expect(gains).toContain(7);
     expect(h.triple.leases.L.camera.gain).toBe(3);
     expect(h.triple.leases.R.camera.gain).toBe(3);
+    expect(h.triple.leases.L.release).toHaveBeenCalledOnce();
+    h.session.unsubscribe(h.server);
+    await h.session.drained();
     expect(h.triple.leases.L.release).toHaveBeenCalledOnce();
     expect(ctl.motion.released).toBe(ctl.motion.acquired);
   });
