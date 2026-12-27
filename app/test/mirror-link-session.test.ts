@@ -118,13 +118,15 @@ const ctl = vi.hoisted(() => ({
   decoderSpawnFailure: null as "L"|"R"|null,
   hostNs: 1_000_000_000n,
   permitted: true,
+  /** The modelled mirror pose. */
+  pose: null as null | Record<"left" | "right", { volts: { x: number; y: number } }>,
   /** The triple `acquireTriple` hands out — built per test (fake cameras). */
   triple: null as unknown,
   /** `pushHomography` calls (the rectify pipes' nominal H). */
   hPushes: [] as Array<{ id: string; hostNs: bigint; h: number[] }>,
 }));
 
-vi.mock("@orchestrator/motion-node", () => {
+vi.mock("@orchestrator/motion-node", async (original) => {
   const m = ctl.motion;
   // The planner keeps the phase of a new period at the instant of the edit.
   const carried = ({ phaseAnchorNs, carryPhase }: ScanPhase) => {
@@ -135,6 +137,7 @@ vi.mock("@orchestrator/motion-node", () => {
   };
   const lease = {
     energize: () => {},
+    poseAt: () => ctl.pose,
     setCalibration: () => void m.calibrations++,
     follow: (eye: string, target: Record<string, any>) => {
       const taken = m.follows.at(-1)?.target;
@@ -188,6 +191,7 @@ vi.mock("@orchestrator/motion-node", () => {
     },
   };
   return {
+    ...await original<typeof import("@orchestrator/motion-node")>(),
     motionNode: () => ({
       get bound() { return ctl.controller; },
       actuationPermitted: ctl.permitted,
@@ -755,6 +759,21 @@ describe("streamed scans", () => {
     close(pair.target.angles[1], { x: 0, y: 0 });
     await h.call("steer", { x: 0, y: 0 });
     expect(ctl.motion.follows.at(-1)!.target).toEqual({ angles: { x: 0, y: 0 } });
+  });
+
+  it("the pads show where the mirrors are, not what they were told", async () => {
+    const h = await harness();
+    ctl.pose = { left: { volts: { x: 0, y: 0 } }, right: { volts: { x: 3, y: 0 } } };
+    try {
+      await h.call("steerEye", { side: "L", pos: { x: 40, y: 0 } });
+      await h.tick();
+      expect(h.tele.volt).toEqual({ L: { x: 0, y: 0 }, R: { x: 3, y: 0 } });
+      await h.call("startScan");
+      await h.tick();
+      expect(h.tele.volt.L.x).toBeCloseTo(40);
+    } finally {
+      ctl.pose = null;
+    }
   });
 
   it("streams one ring program per eye against one phase reference, exposing one orbit of each two", async () => {

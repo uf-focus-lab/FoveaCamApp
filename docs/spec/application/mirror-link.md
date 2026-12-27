@@ -919,9 +919,9 @@ carries that calibration id.
 **Idle.** `aim()` calls `lease.follow("both", {angles: A0 + pan, distanceMm})`, with
 vergence as distance. It sends an explicit angle pair instead when per-eye pads or
 `v_shift` are set. Aiming re-runs on every steer, vergence or pad change and when the
-bound controller changes. Nothing is paced from JS. The PosPads show `A2V` of the
-commanded angles for display only, over the controller's `differentialVolts` range
-(`useMirrorVoltRange`).
+bound controller changes. Nothing is paced from JS. The PosPads and the eye boxes show the
+modelled mirror pose, so a mirror at rest reads rest; while scanning they show the scan's centre. The pads span
+the controller's `differentialVolts` range (`useMirrorVoltRange`).
 
 **Scanning.** Each eye runs `lease.scan(eye, {shape, center: {angles}}, {phaseAnchorNs})`.
 The center is that eye's own angles for the aimed ray. The kernel plans the path, its

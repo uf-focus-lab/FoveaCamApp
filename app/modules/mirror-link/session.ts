@@ -33,7 +33,7 @@ import { declaredOutput, ownGraph, type OwnedGraph } from "@orchestrator/graph";
 import { geometryOf } from "@orchestrator/camera-geometry";
 import { sizeOf } from "@orchestrator/graph-nodes";
 import { chainOf, foveaPipe, MATCH, MIRROR, mirrorLinkGraph, stripPipe, VERGENCE, widePipe, type EyeReader, type ScanNode, type VergenceParams } from "./graph";
-import { motionNode, type LeaseFault } from "@orchestrator/motion-node";
+import { modelledVolts, motionNode, type LeaseFault } from "@orchestrator/motion-node";
 import { endsPrograms, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { MotionStatusError, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
 import {
@@ -2712,10 +2712,13 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         tickScan();
         const A = centerAngles();
         const V = voltsFor(A);
+        // The scan's centre while it runs, else where the mirrors are.
+        const pose = scanActive ? null : motion?.lease.poseAt(hostNowNs());
+        const volt = { L: modelledVolts(pose, "L") ?? V.l, R: modelledVolts(pose, "R") ?? V.r };
         s.telemetry({
-          volt: { L: V.l, R: V.r },
-          L_PX: projectPx("L", A.l),
-          R_PX: projectPx("R", A.r),
+          volt,
+          L_PX: projectPx("L", t.conv.V2A.L(volt.L)),
+          R_PX: projectPx("R", t.conv.V2A.R(volt.R)),
           perf: { motion: motionPerf() },
         });
       }, VOLT_TELEMETRY_INTERVAL_MS);
