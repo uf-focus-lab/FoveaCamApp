@@ -418,6 +418,11 @@ struct Stream::Planner : TriggerSchedule::Host {
   // it stands. A Stop does not wait for that.
   bool aboutToStand(double n) const;
   Target targetOf(const Aim &aim) const;
+  // Whether `p` follows a track that has no sample yet: its lane holds until
+  // the first one.
+  bool waits(const Program &p) const {
+    return p.kind == Program::Kind::Follow && p.aim.track && !tracks.count(*p.aim.track);
+  }
   uint64_t updateOf(const Aim &aim) const;
 
   Track track(uint32_t id, const TrackEntry &entry) const {

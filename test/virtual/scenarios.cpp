@@ -2235,11 +2235,50 @@ void stampedAhead(Rig &rig, Report &report) {
   report.expect(rig.faults.size() == 2, "the next episode tells nothing");
 }
 
+// Both eyes, away from the centre, follow a track whose every sample is stamped
+// a day ahead of the host clock, so none is taken; then one on time.
+void followsNothing(Rig &rig, Report &report) {
+  constexpr uint32_t TRACK = 1;
+  const auto sample = [&](int64_t aheadNs) {
+    TrackInput t;
+    t.direction = directionOf(900, WIDE_ROW_PX);
+    t.velocity = {0.05, 0};
+    t.atNs = rig.now() + aheadNs;
+    t.maxAgeUs = 150'000;
+    rig.stream().setTrack(TRACK, t);
+  };
+  const auto volts = [&](int e) { return rig.stream().poseAt(rig.now())->eyes[e].d / Protocol::Limits::D_PER_VOLT; };
+  rig.home();
+  rig.world.run(500 * MS);
+  const Vec2 home[2] = {volts(0), volts(1)};
+  report.expect(peak(home[0]) > 1 && peak(home[1]) > 1, "an eye starts at 0 V, where holding shows nothing");
+  Aim aims[2];
+  aims[0].track = aims[1].track = TRACK;
+  report.expect(rig.stream().follow(LEFT | RIGHT, aims).fault == Fault::None, "the follow is refused");
+  double moved = 0;
+  for (int i = 0; i < 60; i++) {
+    sample(24 * 3600 * SEC);
+    for (int k = 0; k < 16; k++) {
+      rig.world.run(MS);
+      for (int e = 0; e < 2; e++)
+        moved = std::max(moved, peak(volts(e) - home[e]));
+    }
+  }
+  report.say("no sample taken: moved %.4f V from %.2f and %.2f V", moved, home[0].x, home[1].x);
+  report.expect(moved < 0.01, "an eye moved %.2f V", moved);
+
+  sample(0);
+  rig.world.run(300 * MS);
+  report.say("first sample: at %.2f and %.2f V", volts(0).x, volts(1).x);
+  report.expect(peak(volts(0) - home[0]) > 1 && peak(volts(1) - home[1]) > 1, "the first sample does not fly");
+}
+
 } // namespace
 
 std::vector<Scenario> scenarios() {
   std::vector<Scenario> out;
   out.push_back({"track/stamped-ahead", {}, stampedAhead});
+  out.push_back({"track/no-sample", {}, followsNothing});
   addStalls(out);
   addRangeEdge(out);
   addAppTours(out);

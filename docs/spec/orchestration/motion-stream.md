@@ -63,6 +63,10 @@ ahead is refused with a named fault and the eye holds.** Ahead means by more tha
 linked anew. A setpoint stamped ahead, which says nothing of a path, is taken but
 holds back none after it.
 
+**A follow of a track with no sample taken holds the eye where it is until the
+first one.** This does not cover a scan about such a track, which is drawn about
+the centre of the range until then.
+
 ## Laps of a settled scan {#laps}
 
 A scan on a still target draws the same lap every period. **Once the lane has
@@ -165,6 +169,9 @@ controller repeat settled scans in every scenario.
   never before it.
 - **`trackSeries` and `Track::at` extrapolate back from the stamp without a
   bound.**
+- **A lane whose path is refused while it is drawn brakes along that path, to
+  its value there within the range** (`Lane::pin`, `Lane::stopBlend`), not to
+  where the eye was.
 - **A lost trigger chunk is assumed queued, a lost segment packet unknown.**
   A trigger chunk replaces by ID, so sending it again is harmless and it goes
   once more, blind; a segment packet that the lane already plays would be

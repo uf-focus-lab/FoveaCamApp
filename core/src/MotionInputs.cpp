@@ -281,7 +281,8 @@ void Stream::Planner::setTrack(uint32_t id, TrackInput input, uint64_t update) {
   for (auto &l : lanes)
     if (l.program.kind != Program::Kind::Idle && l.program.aim.track == id) {
       retrack(l, measured);
-      // A program applied before its track existed aims at its fallback.
+      // A follow applied before its track existed holds; a scan is drawn about
+      // its aim's own target.
       l.ask(first ? Replan::Apply : Replan::Splice);
     }
 }

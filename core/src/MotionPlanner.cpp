@@ -631,9 +631,14 @@ bool Stream::Planner::apply(int e, uint64_t at) {
   Reference ref = l.prepared ? *l.prepared : referenceOf(l.program);
   l.prepared.reset();
   l.preparedFault = Fault::None;
-  if (f == Fault::None)
-    f = l.program.kind == Program::Kind::Idle ? (l.lane->hold(at), Fault::None)
-                                              : l.lane->follow(ref, at);
+  if (waits(l.program)) {
+    l.lane->hold(at);
+    ref.target = Target::code(l.lane->at(double(l.lane->landing(double(at)))));
+  } else if (l.program.kind == Program::Kind::Idle) {
+    l.lane->hold(at);
+  } else if (f == Fault::None) {
+    f = l.lane->follow(ref, at);
+  }
   // The head a requested program is sent with must draw too, and so must
   // its landing and a period from where it is spliced now, as its call
   // checked from where it was then.
