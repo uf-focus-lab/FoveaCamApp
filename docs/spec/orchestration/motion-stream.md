@@ -56,6 +56,13 @@ thread reports `plannerSilent` with the length of that silence. The controller d
 the eye holds.** This does not cover a scan's centre, a tour, or a later sample
 of a track being followed, which reach the lane another way.
 
+**A track is taken only if its stamp is not ahead of the host clock; one stamped
+ahead is refused with a named fault and the eye holds.** Ahead means by more than
+`POSE_MATCH_NS`, 2 ms, which a frame's stamp may be off by anywhere else too.
+`trackAhead` is reported once until a sample is taken, or the track is dropped or
+linked anew. A setpoint stamped ahead, which says nothing of a path, is taken but
+holds back none after it.
+
 ## Laps of a settled scan {#laps}
 
 A scan on a still target draws the same lap every period. **Once the lane has
@@ -154,6 +161,10 @@ controller repeat settled scans in every scenario.
 
 ## Rules worth a second look {#open-rules}
 
+- **`Lane::leavesRange` and `Lane::coast` judge a track from its stamp on,**
+  never before it.
+- **`trackSeries` and `Track::at` extrapolate back from the stamp without a
+  bound.**
 - **A lost trigger chunk is assumed queued, a lost segment packet unknown.**
   A trigger chunk replaces by ID, so sending it again is harmless and it goes
   once more, blind; a segment packet that the lane already plays would be

@@ -15,11 +15,8 @@ constexpr const char *NODE_ID = "controller";
 
 namespace {
 
-// The exposure windows kept per eye, and how far from a window a frame's
-// stamp may fall and still be that window's frame (the exposure-matched
-// bricks' rule).
+// The exposure windows kept per eye.
 constexpr size_t POSE_WINDOWS = 64;
-constexpr int64_t POSE_MATCH_NS = 2'000'000;
 
 } // namespace
 
@@ -64,6 +61,10 @@ Stream::LinkPtr Stream::link(const PortPipe::OutPort &source, const char *tag,
 }
 
 Stream::LinkPtr Stream::linkTrack(uint32_t id, const PortPipe::OutPort &source) {
+  {
+    std::scoped_lock lk(configMtx_);
+    aheadTracks_.erase(id);
+  }
   return link<TrackSample::Ptr>(
       source, TRACK_TAG, "track/" + std::to_string(id),
       [id](Stream &s, const TrackSample::Ptr &t) {
@@ -92,7 +93,9 @@ Stream::LinkPtr Stream::linkSetpoint(uint8_t eyes, const PortPipe::OutPort &sour
                                    return;
                                if (p->atNs < *last)
                                  return;
-                               *last = p->atNs;
+                               // A stamp ahead of now would hold back every good one after it.
+                               if (p->atNs - s.hostNow() <= POSE_MATCH_NS)
+                                 *last = p->atNs;
                                Aim aim[2];
                                for (int e = 0; e < 2; e++)
                                  switch (p->kind) {

@@ -366,8 +366,10 @@ declare module "core/Motion" {
   export interface MotionFault {
     source: "controller" | "planner";
     /** Controller kinds: underrun, lateSplice, guardClamped, lateTick, storeRecord, txDropped, refused.
-     *  Planner kinds: plan, halt, triggers, disarm, closed, hostStale, plannerSilent, windowsMissed, lead, clockSettling.
+     *  Planner kinds: plan, halt, triggers, disarm, closed, hostStale, plannerSilent, windowsMissed, lead, clockSettling, trackAhead.
      *  "plannerSilent" is told by the link when the mirrors brake 150 ms or more after the planner last served them; `value` is that silence, µs.
+     *  A "trackAhead" fault is a track whose sample was stamped ahead of the host clock and refused, reported once
+     *  until one is taken: `value` is how far ahead, ms, `seq` the track's ID.
      *  A "lead" fault stops a tour that cannot be planned in time; `value` is the plan cost or service gap, µs.
      *  A "refused" fault is a segment packet the controller did not take; `value` is its status.
      *  A plan fault carries the PlannerFault name in `detail`. A "triggers" fault of value Late stands for
@@ -683,10 +685,13 @@ declare module "core/Motion" {
     distanceMm?: number;
     maxAgeUs?: number;
     name?: string;
+    /** The first `aheadFirst` samples are stamped `aheadMs` ahead of the host clock. */
+    aheadMs?: number;
+    aheadFirst?: number;
   }): TestSource & { readonly motion_out: OutPort<TrackSample> };
   /** Test brick: a native thread emitting volts, own angles or a direction at `rateHz`, moving at `velocity` units/s. */
   export function __testSetpointSource(
-    options: { rateHz: number; velocity?: Vec2; distanceMm?: number; name?: string } & (
+    options: { rateHz: number; velocity?: Vec2; distanceMm?: number; name?: string; aheadMs?: number; aheadFirst?: number } & (
       | { volts: Vec2 | [Vec2, Vec2] }
       | { angles: Vec2 | [Vec2, Vec2] }
       | { direction: Vec2 }

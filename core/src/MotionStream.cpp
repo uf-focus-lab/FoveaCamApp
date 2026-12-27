@@ -5,6 +5,7 @@
 // -------------------------------------------------------
 #include "MotionPlanner.h"
 
+#include <algorithm>
 #include <cmath>
 #include <future>
 #include <thread>
@@ -272,9 +273,26 @@ uint64_t Stream::setTrack(uint32_t id, const TrackInput &track) {
 
 uint64_t Stream::submitTrack(uint32_t id, const TrackInput &track, Source source, std::function<void(bool)> answer) {
   const uint64_t update = nextTrackUpdate_++;
+  const int64_t aheadNs = track.atNs - hostNow();
+  const bool ahead = aheadNs > POSE_MATCH_NS;
+  bool told = false;
   {
     std::scoped_lock lk(configMtx_);
-    tracks_[id] = track;
+    if (ahead)
+      told = !aheadTracks_.insert(id).second;
+    else {
+      aheadTracks_.erase(id);
+      tracks_[id] = track;
+    }
+  }
+  if (ahead) {
+    if (!told) {
+      const auto ms = int32_t(std::min<int64_t>(aheadNs / 1'000'000, INT32_MAX));
+      post([id, ms](Planner &p) { p.fault("trackAhead", -1, "", ms, id); }, source);
+    }
+    if (answer)
+      answer(false);
+    return update;
   }
   post(
       [id, track, update, answer = std::move(answer)](Planner &p) {
@@ -290,6 +308,7 @@ void Stream::dropTrack(uint32_t id) {
   {
     std::scoped_lock lk(configMtx_);
     tracks_.erase(id);
+    aheadTracks_.erase(id);
   }
   post([id](Planner &p) { p.tracks.erase(id); });
 }

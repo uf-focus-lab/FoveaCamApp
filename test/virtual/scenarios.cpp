@@ -2189,10 +2189,57 @@ void addSearches(std::vector<Scenario> &out) {
   });
 }
 
+// Both eyes follow a still track; its next samples move and are stamped a day
+// ahead of the host clock, then as they should be.
+void stampedAhead(Rig &rig, Report &report) {
+  constexpr uint32_t TRACK = 1;
+  const auto sample = [&](int64_t aheadNs, double xPx = 900, double velocity = 0.05) {
+    TrackInput t;
+    t.direction = directionOf(xPx, WIDE_ROW_PX);
+    t.velocity = {velocity, 0};
+    t.atNs = rig.now() + aheadNs;
+    t.maxAgeUs = 150'000;
+    rig.stream().setTrack(TRACK, t);
+  };
+  const auto leftVolts = [&] { return rig.stream().poseAt(rig.now())->eyes[0].d.x / Protocol::Limits::D_PER_VOLT; };
+  const auto feed = [&](int64_t aheadNs, double &least, double &most) {
+    for (int i = 0; i < 60; i++) {
+      sample(aheadNs);
+      rig.world.run(16 * MS);
+      least = std::min(least, leftVolts()), most = std::max(most, leftVolts());
+    }
+  };
+  sample(0, 765, 0);
+  Aim aims[2];
+  aims[0].track = aims[1].track = TRACK;
+  report.expect(rig.stream().follow(LEFT | RIGHT, aims).fault == Fault::None, "the follow is refused");
+  rig.world.run(500 * MS);
+  const double home = leftVolts();
+  double least = home, most = home;
+  feed(24 * 3600 * SEC, least, most);
+  report.say("ahead: %.3f to %.3f V from %.3f V", least, most, home);
+  report.expect(most - least < 0.01, "the eye moved %.2f V", most - least);
+  std::map<std::string, int> faults;
+  for (const FaultRecord &f : rig.faults)
+    faults[f.kind + "/" + f.detail]++;
+  report.say("faults %s", listed(faults).c_str());
+  report.expect(rig.faults.size() == 1 && rig.faults[0].kind == "trackAhead" && rig.faults[0].seq == TRACK,
+                "not one trackAhead fault");
+
+  feed(0, least, most);
+  report.say("on time: at %.3f V", leftVolts());
+  report.expect(std::fabs(leftVolts() - home) > 1, "the track on time does not fly");
+  report.expect(rig.faults.size() == 1, "a fault on time");
+  sample(24 * 3600 * SEC);
+  rig.world.run(16 * MS);
+  report.expect(rig.faults.size() == 2, "the next episode tells nothing");
+}
+
 } // namespace
 
 std::vector<Scenario> scenarios() {
   std::vector<Scenario> out;
+  out.push_back({"track/stamped-ahead", {}, stampedAhead});
   addStalls(out);
   addRangeEdge(out);
   addAppTours(out);

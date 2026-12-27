@@ -1549,6 +1549,14 @@ double rateOf(const Object &o) {
   return hz;
 }
 
+// Stamps the first `aheadFirst` samples `aheadMs` ahead of the time given.
+std::function<int64_t(int64_t)> stamperOf(const Object &o) {
+  const auto aheadNs = int64_t(numberOr(o, "aheadMs", 0) * 1e6);
+  return [aheadNs, left = int64_t(numberOr(o, "aheadFirst", 0))](int64_t now) mutable {
+    return left-- > 0 ? now + aheadNs : now;
+  };
+}
+
 std::string nodeOf(const Object &o, const char *fallback) {
   const auto v = o.Get("name");
   return v.IsString() ? v.As<String>().Utf8Value() : fallback;
@@ -1573,12 +1581,12 @@ static FN(__testTrackSource) {
     const uint32_t maxAge = micros(o, "maxAgeUs", 1'000'000);
     const int64_t t0 = Arv::steadyNowNs();
     auto source = std::make_shared<TrackSynth>(
-        nodeOf(o, "test-track"), rateOf(o), [=](int64_t now) {
+        nodeOf(o, "test-track"), rateOf(o), [=, stamp = stamperOf(o)](int64_t now) mutable {
           auto t = TrackSample::create();
           t->direction = from + velocity * (double(now - t0) / 1e9);
           t->velocity = velocity;
           t->distanceMm = distance;
-          t->atNs = now;
+          t->atNs = stamp(now);
           t->maxAgeUs = maxAge;
           return t;
         });
@@ -1606,7 +1614,7 @@ static FN(__testSetpointSource) {
     const int64_t t0 = Arv::steadyNowNs();
     const auto refused = std::make_shared<SetpointSynth::Refused>();
     auto source = std::make_shared<SetpointSynth>(
-        nodeOf(o, "test-setpoint"), rateOf(o), [=](int64_t now) {
+        nodeOf(o, "test-setpoint"), rateOf(o), [=, stamp = stamperOf(o)](int64_t now) mutable {
           auto p = Setpoint::create(shape);
           p->answer = [refused](Fault f, int) {
             if (f == Fault::None)
@@ -1616,7 +1624,7 @@ static FN(__testSetpointSource) {
           };
           for (auto &value : p->value)
             value = value + velocity * (double(now - t0) / 1e9);
-          p->atNs = now;
+          p->atNs = stamp(now);
           return p;
         });
     source->refused = refused;

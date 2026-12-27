@@ -17,6 +17,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -189,6 +190,11 @@ struct ExposeRequest {
   // The caller's labels, carried by its exposure records and events.
   uint32_t slot = ExposureEvent::UNLABELLED, program = ExposureEvent::UNLABELLED;
 };
+
+// How far a frame's stamp may be off: that far from an exposure window it is
+// still that window's frame (the exposure-matched bricks' rule), and that far
+// ahead of the host clock it is still taken.
+constexpr int64_t POSE_MATCH_NS = 2'000'000;
 
 struct TrackInput {
   Vec2 direction, velocity;
@@ -660,6 +666,7 @@ private:
   CalibrationInput calibration_;
   Profile profile_ = Profile::Baseline;
   std::map<uint32_t, TrackInput> tracks_;
+  std::set<uint32_t> aheadTracks_; // whose last sample was refused for its stamp
 
   const std::unique_ptr<Journal> journal_;
 

@@ -161,6 +161,36 @@ for (const profile of ["baseline", "lifted"] as const) {
     motion.follow("L", { volts: { x: 2, y: 0 } });
     await waitUntil(() => Math.abs(motion.poseAt(steadyNowNs())!.left!.volts.x - 2) < 0.01, 2000, "a finite follow flies");
 
+    // ---- samples stamped a day ahead, then on time ----
+    {
+      const ahead = { rateHz: 100, velocity: { x: 0.5, y: 0 }, aheadMs: 86_400_000 };
+      const x = () => motion.poseAt(steadyNowNs())!.left!.volts.x;
+      const told = faults.length;
+      const track = __testTrackSource({ ...ahead, direction: { x: 3, y: 0 }, maxAgeUs: 100_000, aheadFirst: 40 });
+      motion.setTrack(12, { direction: { x: 2, y: 0 }, atNs: steadyNowNs() });
+      motion.follow("L", { track: 12 });
+      await sleep(100);
+      const untrack = motion.linkTrack(12, track);
+      while (track.emitted() < 35) {
+        assert(Math.abs(x() - 2) < 0.01, `${profile}: the eye holds: ${x()} V`);
+        await sleep(5);
+      }
+      const names = () => faults.slice(told).map((f) => [f.source, f.kind, f.seq]);
+      assert.deepEqual(names(), [["planner", "trackAhead", 12]]);
+      await waitUntil(() => x() > 3.4, 3000, "the track on time flies");
+      assert.equal(names().length, 1, json(names()));
+      untrack();
+      track.release();
+
+      const setpoints = __testSetpointSource({ ...ahead, volts: { x: 0, y: 0 }, aheadFirst: 10 });
+      const drop = motion.linkSetpoint("L", setpoints);
+      await waitUntil(() => x() > 0.3 && x() < 1, 3000, "setpoints on time fly after those ahead");
+      drop();
+      setpoints.release();
+      motion.dropTrack(12);
+      assert.equal(names().length, 1, json(names()));
+    }
+
     // ---- tracks: refused where measured out of range, braked inside it when the coast leaves it ----
     const fault = faults.length;
     motion.setTrack(1, { direction: { x: 0, y: 0 }, velocity: { x: 20, y: 0 }, atNs: steadyNowNs(), maxAgeUs: 10e6 });
