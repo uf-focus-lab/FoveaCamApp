@@ -23,6 +23,7 @@ import {
   EXPOSURE_TOPIC,
   SESSION_METADATA_NAME,
   ACCESSORIES_TOPIC,
+  SETTINGS_TOPIC,
   TARGETS_TOPIC,
   WIDE_CAMERA_METADATA_NAME,
 } from "../../../docs/schema/fovea.js";
@@ -44,7 +45,7 @@ export type { FoveaChannel };
 
 /** Channels a reader consumes whole at open; playback never replays them. */
 export const RECORD_TOPICS: ReadonlySet<string> = new Set([
-  EXPOSURE_TOPIC, CALIBRATION_TOPIC, TARGETS_TOPIC, ACCESSORIES_TOPIC, ...LEGACY_RECORD_TOPICS,
+  EXPOSURE_TOPIC, CALIBRATION_TOPIC, TARGETS_TOPIC, ACCESSORIES_TOPIC, SETTINGS_TOPIC, ...LEGACY_RECORD_TOPICS,
 ]);
 
 type ChannelTimeline = Pick<import("./protocol.js").ViewerChannelInfo, "intervals" | "frameTimesNs">;

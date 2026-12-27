@@ -79,6 +79,7 @@ export default function multiFoveaSession(finished: (foveaPath: string) => void 
     function recorder() {
       return createMultiFoveaRecording({
         connectors: () => s.connectors,
+        settings: (fn) => s.followState(fn),
         cameras: () => triple && { L: triple.leases.L.camera, C: triple.leases.C.camera, R: triple.leases.R.camera },
         wideCamera: wideCameraMeta,
         compressStreams: () => ({ ...s.state.record_compress }),

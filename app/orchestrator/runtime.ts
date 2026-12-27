@@ -336,8 +336,9 @@ export class ServerSession<C extends Contract> {
     const rev = ++this.revision;
     if (this.acting) for (const path of this.changed(String(key), value, this.state)) this.setBy.set(path, { rev, by: this.acting });
     this.state[key] = value;
+    const by = this.acting?.name;
     const tell = () => {
-      this.agentEmit({ kind: "state", revision: rev, key, value });
+      this.agentEmit({ kind: "state", revision: rev, by, key, value });
       for (const ch of this.subscribers) this.emitState(ch, String(key), value);
     };
     if (this.untold) this.untold.push(tell);
@@ -446,7 +447,7 @@ export class ServerSession<C extends Contract> {
     for (const path of paths) this.setBy.set(path, { rev, by });
     for (const key of keys) {
       const value = this.state[key];
-      this.agentEmit({ kind: "state", revision: rev, key, value });
+      this.agentEmit({ kind: "state", revision: rev, by: by.name, key, value });
       for (const ch of this.subscribers)
         if (ch !== shown?.ch || key !== shown.key || value !== shown.value) this.emitState(ch, key, value);
     }
@@ -632,6 +633,15 @@ export class ServerSession<C extends Contract> {
 
   observeAgent(fn: (event: unknown) => void): () => void {
     this.agentObservers.add(fn); return () => this.agentObservers.delete(fn);
+  }
+
+  /** Tells the whole state now and every change after it, until the returned function runs. */
+  followState(fn: (change: { rev: number; by?: string; set: Record<string, unknown> }) => void): () => void {
+    fn({ rev: this.revision, set: { ...this.state } });
+    return this.observeAgent((event) => {
+      const { kind, revision: rev, by, key, value } = event as { kind: string; revision: number; by?: string; key: string; value: unknown };
+      if (kind === "state") fn({ rev, by, set: { [key]: value } });
+    });
   }
 
   private agentEmit(event: unknown): void {

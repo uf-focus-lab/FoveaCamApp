@@ -17,6 +17,7 @@ import { createRecordingService } from "@orchestrator/recording-service";
 import type { RecordedRoster } from "../../../docs/schema/fovea";
 import { applyGraph } from "@orchestrator/graph";
 import { recordedNodes } from "@orchestrator/graph-nodes";
+import type { ServerSession } from "@orchestrator/runtime";
 import type { RawGeometrySource } from "@orchestrator/pipe-spec";
 import {
   readRecordCompression,
@@ -31,6 +32,8 @@ export type CompressConfig = Record<RecordedStream, boolean>;
 
 export interface MultiFoveaRecordingDeps {
   connectors(): SessionConnectors;
+  /** The session's `followState`. */
+  settings: ServerSession<any>["followState"];
   /** The leased L/C/R cameras, or null when the session isn't active. */
   cameras(): Record<"L" | "C" | "R", RawGeometrySource> | null;
   /** Wide camera singleton metadata — intrinsics/distortion from the
@@ -76,6 +79,7 @@ export function createMultiFoveaRecording(
 
   const service = createRecordingService({
     connectors: deps.connectors,
+    settings: deps.settings,
     id: "recorder/multi-fovea",
     createNode(options) {
       const container = recordingFilePath(options.path);

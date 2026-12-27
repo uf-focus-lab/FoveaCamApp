@@ -88,7 +88,7 @@ it("runs Manual Control's graph, a zlib recording and a shot over one camera", a
   const dir = mkdtempSync(join(tmpdir(), "fovea-graph-"));
   let stats: Record<string, { frames: number }> = {};
   const recording = createRawRecording({
-    id: "recorder/soak", connectors: () => fakeConnectors().connectors, streams: () => ({ center: camera }),
+    id: "recorder/soak", settings: () => () => {}, connectors: () => fakeConnectors().connectors, streams: () => ({ center: camera }),
     finished: () => {}, readMethod: async () => "zlib",
     telemetry: ({ recordingStreams }) => void (recordingStreams && Object.keys(recordingStreams).length && (stats = recordingStreams)),
   });

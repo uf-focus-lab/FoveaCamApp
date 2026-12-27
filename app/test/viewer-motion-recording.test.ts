@@ -17,6 +17,7 @@ import {
   CALIBRATION_TOPIC,
   EXPOSURE_TOPIC,
   SESSION_METADATA_NAME,
+  SETTINGS_TOPIC,
   TARGETS_TOPIC,
   type RecordedCalibration,
   type RecordedEyeCalibration,
@@ -93,7 +94,7 @@ const ROSTERS: [bigint, RecordedRoster][] = [
   [60n * MS, { targets: [] }],
 ];
 
-async function writeRecording(): Promise<string> {
+async function writeRecording(settings: boolean): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "foveacam-format4-"));
   roots.push(dir);
   const path = join(dir, "recording.fcap");
@@ -122,6 +123,7 @@ async function writeRecording(): Promise<string> {
     calibrations: await channel(CALIBRATION_TOPIC, "json"),
     targets: await channel(TARGETS_TOPIC, "json"),
   };
+  const settingsId = settings ? await channel(SETTINGS_TOPIC, "json") : null;
   const messages: { channelId: number; sequence: number; logTime: bigint; data: Uint8Array }[] = [];
   const json = (channelId: number, logTime: bigint, text: string) =>
     messages.push({ channelId, sequence: 0, logTime, data: encoder.encode(text) });
@@ -132,6 +134,11 @@ async function writeRecording(): Promise<string> {
   json(ids.calibrations, 2n * MS, JSON.stringify(CALIBRATION));
   for (const [at, roster] of ROSTERS) json(ids.targets, at, JSON.stringify(roster));
   for (const record of RECORDS) json(ids.exposures, record.logTime, encodeExposureRecord(record));
+  // The first is logged after the first frame, though it says when it was in force.
+  if (settingsId !== null) for (const [at, change] of [
+    [2n, { rev: 4, atSteadyNs: "0", set: { gains: { kp: 0.5 }, bbox: { x: 0, y: 0, width: 1, height: 1 } } }],
+    [35n, { rev: 5, by: "operator", atSteadyNs: String(35n * MS), set: { gains: { kp: 1 } } }],
+  ] as const) json(settingsId, at * MS, JSON.stringify(change));
   messages.sort((a, b) => a.logTime < b.logTime ? -1 : a.logTime > b.logTime ? 1 : 0);
   for (const message of messages) await writer.addMessage({ ...message, publishTime: message.logTime });
   await writer.addMetadata({
@@ -143,8 +150,8 @@ async function writeRecording(): Promise<string> {
   return path;
 }
 
-describe("format-4 recording", async () => {
-  const path = await writeRecording();
+describe.each([["without", false], ["with", true]])("format-4 recording %s settings", async (_, settings) => {
+  const path = await writeRecording(settings);
 
   it("places successful exposures on target tracks and pairs stereo frames", async () => {
     const source = await openFovea(path, { groupVisits: true });
@@ -174,6 +181,12 @@ describe("format-4 recording", async () => {
       ["right", -1, "Ok", false, "lifted"],
     ]);
     expect(source.exposures![0]!.segments[0]!.startNs).toBe(9n * MS);
+    await source.close();
+  });
+
+  it("starts and ends with its frames", async () => {
+    const source = await openFovea(path, { groupVisits: true });
+    expect([source.startNs, source.endNs]).toEqual([1n * MS, 80n * MS]);
     await source.close();
   });
 

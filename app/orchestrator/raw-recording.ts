@@ -19,6 +19,7 @@ import {
 import type { RecorderStreamStats } from "@orchestrator/recorder-node";
 import { applyGraph } from "@orchestrator/graph";
 import { recordedNodes } from "@orchestrator/graph-nodes";
+import type { ServerSession } from "@orchestrator/runtime";
 import type { SessionConnectors } from "@lib/connector/types";
 import type { RawGeometrySource } from "@orchestrator/pipe-spec";
 import {
@@ -45,6 +46,8 @@ export interface RawRecordingDeps {
   readMethod?: () => Promise<RecordCompression>;
   /** The accessories asked to describe themselves when a recording starts. */
   connectors(): SessionConnectors;
+  /** The session's `followState`. */
+  settings: ServerSession<any>["followState"];
   /** Test seam: recorder node factory (default: the real one). */
   createNode?: RecordingServiceConfigCreateNode;
 }
@@ -69,6 +72,7 @@ export function createRawRecording(deps: RawRecordingDeps): RecordingService {
     telemetry: deps.telemetry,
     finished: deps.finished,
     connectors: deps.connectors,
+    settings: deps.settings,
     async prepare() {
       method = await readMethod();
     },

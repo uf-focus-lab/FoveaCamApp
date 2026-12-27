@@ -59,7 +59,7 @@ function makeDeps(overrides: Partial<RawRecordingDeps> = {}) {
   const { createNode, nodes } = fakeNodeFactory();
   const telemetry: unknown[] = [];
   const deps: RawRecordingDeps = {
-    connectors: () => fakeConnectors().connectors, id: "recorder/test-app",
+    settings: () => () => {}, connectors: () => fakeConnectors().connectors, id: "recorder/test-app",
     streams: () => ({ left: camera("SL"), center: camera("SC"), right: camera("SR") }),
     finished: () => {},
     telemetry: (patch) => void telemetry.push(patch),

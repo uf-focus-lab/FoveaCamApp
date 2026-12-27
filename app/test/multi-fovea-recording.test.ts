@@ -75,7 +75,7 @@ function makeDeps(overrides: Partial<MultiFoveaRecordingDeps> = {}) {
   const finished: string[] = [];
   const telemetry: unknown[] = [];
   const deps: MultiFoveaRecordingDeps = {
-    connectors: () => fakeConnectors().connectors,
+    settings: () => () => {}, connectors: () => fakeConnectors().connectors,
     cameras: () => ({ L: camera("SL"), C: camera("SC"), R: camera("SR") }),
     wideCamera: () => ({ sensor_size: { width: 640, height: 480 } }),
     compressStreams: () => ({ left: false, center: false, right: false }),

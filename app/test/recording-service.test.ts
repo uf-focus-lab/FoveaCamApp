@@ -76,7 +76,7 @@ function makeConfig(overrides: Partial<RecordingServiceConfig> = {}) {
   const telemetry: unknown[] = [];
   const finished: string[] = [];
   const config: RecordingServiceConfig = {
-    connectors: () => fakeConnectors().connectors, id: "recorder/test",
+    settings: () => () => {}, connectors: () => fakeConnectors().connectors, id: "recorder/test",
     ready: () => true,
     telemetry: (patch) => void telemetry.push(patch),
     finished: (p) => void finished.push(p),

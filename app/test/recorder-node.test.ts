@@ -787,6 +787,38 @@ describe("createRecorderNode exposure records", () => {
     expect(posted().filter(d => d.topic === TARGETS_TOPIC).map(d => d.doc.targets.length)).toEqual([1, 2]);
   });
 
+  it("writes the settings in order once the first frame is in, or at the end without one", async () => {
+    vi.useFakeTimers();
+    try {
+      const change = (rev: number) => ({ rev, by: "operator", atSteadyNs: String(rev), set: { zoom: rev } });
+      for (const frames of [true, false]) {
+        const { native, state } = fakeNative({ stats: { left: { ingested: 0, dropped: 0, droppedQueue: 0, droppedRing: 0, droppedUpstream: 0, written: 0, bytes: 0 } } });
+        const node = createRecorderNode({ id: "recorder/settings", path: "/tmp/rec-settings", streams: {}, timestamp: "t", native, pollMs: 50 });
+        const written = () => state.of("postData").filter(({ args }) => args[1] === "settings").map(({ args }) => JSON.parse(args[2] as string).rev);
+        node.postSettings(change(1));
+        node.postSettings(change(2));
+        vi.advanceTimersByTime(50);
+        expect(written()).toEqual([]);
+        if (frames) {
+          state.stats.left!.ingested = 1;
+          vi.advanceTimersByTime(50);
+          expect(written()).toEqual([1, 2]);
+          node.postSettings(change(3));
+          expect(written()).toEqual([1, 2, 3]);
+        }
+        const stopping = node.stop();
+        node.postSettings(change(4));
+        await vi.advanceTimersByTimeAsync(0);
+        state.finalize({ messageCount: 1n, chunkCount: 1, bytes: 50 });
+        await stopping;
+        expect(written()).toEqual(frames ? [1, 2, 3] : [1, 2]);
+        expect(state.of("addDataStream").filter(({ args }) => args[1] === "settings")).toHaveLength(1);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("writes accessories' answers and notes to one channel until the container finalizes", async () => {
     const { node, state, posted } = recorder();
     node.postAccessories({ kind: "peers", requestedAt: 1, requestedAtSteadyNs: "2", peers: { strip: { answer: { seed: 7 } } } });

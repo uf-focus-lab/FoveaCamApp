@@ -269,6 +269,26 @@ describe("a path the caller did not name", () => {
   });
 });
 
+it("followState tells the whole state, then every change with who made it, and no refused one", async () => {
+  const told: unknown[] = [];
+  const { state } = session, end = session.followState((change) => told.push(change));
+  const from = now();
+  await patch({ "gains.kp": 1 });
+  await agentPatch({ "gains.ki": 2 });
+  session.setState("serials", { L: "1" });
+  session.onState((key) => { if (key === "tile") throw new Error("no"); });
+  await patch({ "tile.w": 99 }).catch(() => {});
+  end();
+  await patch({ "gains.kd": 3 });
+  expect(told).toEqual([
+    { rev: from, set: expect.objectContaining({ gains: { kp: 0.5, ki: 0, kd: 0 }, tile: { w: 512, h: 512 } }) },
+    { rev: from + 1, by: "operator", set: { gains: { kp: 1, ki: 0, kd: 0 } } },
+    { rev: from + 2, by: "Agent", set: { gains: { kp: 1, ki: 2, kd: 0 } } },
+    { rev: from + 3, by: undefined, set: { serials: { L: "1" } } },
+  ]);
+  expect(state.tile.w).toBe(512);
+});
+
 it("paths end at single values: arrays, nulls and empty objects are one", () => {
   const defaults = { a: { b: 1, c: [1, 2] }, d: null, e: {} };
   expect(["a.b", "a.c", "d", "e"].every((path) => namesOneValue(defaults, path))).toBe(true);

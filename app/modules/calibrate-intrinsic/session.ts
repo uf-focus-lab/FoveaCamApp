@@ -152,6 +152,7 @@ export default function calibrateIntrinsicSession(): ServerSession<typeof calibr
     // Recording — the degenerate single-stream case (spec §capture).
     const recording = createRawRecording({
       connectors: () => s.connectors,
+      settings: (fn) => s.followState(fn),
       id: "recorder/calibrate-intrinsic",
       streams: () => (activeLease ? { camera: activeLease.camera } : null),
       finished: (foveaPath) =>

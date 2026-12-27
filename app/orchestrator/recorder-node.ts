@@ -55,7 +55,9 @@ import {
   CALIBRATION_TOPIC,
   TARGETS_TOPIC,
   ACCESSORIES_TOPIC,
+  SETTINGS_TOPIC,
   type RecordedAccessories,
+  type RecordedSettings,
   type RecordedRoster,
 } from "./recorder/schema.js";
 import { IDENTITY_CALIBRATION_ID, recordedCalibration } from "@lib/motion-calibration";
@@ -404,6 +406,8 @@ export interface RecorderNodeHandle {
    *  once the container is finalizing. */
   postRoster(roster: RecordedRoster): void;
   postAccessories(event: RecordedAccessories): void;
+  /** Written once the first frame is in, so that no recording begins before its frames. */
+  postSettings(change: RecordedSettings): void;
   /** Names the target of a visit's exposures, before the visit is sent. */
   nameVisit(visitId: number, target: string): void;
   /** Finalize the container (drain: detach every tap, drain the queue
@@ -579,6 +583,15 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
 
   let rosterChannel = false;
   let accessoriesChannel = false;
+  /** Settings that wait for the first frame; null once it is in. */
+  let waiting: RecordedSettings[] | null = [];
+  const writeSettings = (change: RecordedSettings): void => native.postData(handle, SETTINGS_TOPIC, JSON.stringify(change));
+  function startSettings(): void {
+    if (!waiting) return;
+    if (waiting.length) native.addDataStream(handle, SETTINGS_TOPIC);
+    waiting.forEach(writeSettings);
+    waiting = null;
+  }
   native.addDataStream(handle, EXPOSURE_TOPIC);
   options.exposures?.visits?.forEach((target, visitId) => native.nameVisit(handle, visitId, target));
   native.setCalibration(handle, IDENTITY_CALIBRATION_ID, "");
@@ -602,7 +615,9 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
   // --- the low-rate poll: stats fold + frame-notice dispatch ----------------
   const pollOnce = (): void => {
     checkFailure();
-    uiStats = foldStreamStats(meter, folds, native.stats(handle));
+    const counters = native.stats(handle);
+    uiStats = foldStreamStats(meter, folds, counters);
+    if (Object.values(counters).some(({ ingested }) => ingested > 0)) startSettings();
     if (options.onWritten) for (const notice of native.takeNotices(handle)) options.onWritten(notice);
     for (const note of native.takeExposureNotes(handle)) report(id, note, "warning");
   };
@@ -672,6 +687,11 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       }
       native.postData(handle, ACCESSORIES_TOPIC, JSON.stringify(event));
     },
+    postSettings(change: RecordedSettings): void {
+      if (finalizing || stopped) return;
+      if (waiting) waiting.push(change);
+      else writeSettings(change);
+    },
     nameVisit: (visitId, target) => native.nameVisit(handle, visitId, target),
     async stop(): Promise<FinalizeStats> {
       if (stopped) return { messageCount: "0", chunkCount: 0, bytes: 0 };
@@ -699,6 +719,7 @@ export function createRecorderNode(options: RecorderNodeOptions): RecorderNodeHa
       } catch {
         /* stats/notices are best-effort on the way down */
       }
+      startSettings();
       stopCalibrations();
       unlinkRecords();
       native.finishExposures(handle);

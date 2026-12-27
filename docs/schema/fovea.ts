@@ -32,6 +32,20 @@ export const TARGETS_TOPIC = "motion/targets";
  *  {@link RecordedAccessories} JSON message per event. */
 export const ACCESSORIES_TOPIC = "accessories";
 
+/** Data channel of the app's settings: one {@link RecordedSettings} JSON message with the whole
+ *  contract state, then one per changed field. */
+export const SETTINGS_TOPIC = "settings";
+
+/** `set` replaces these fields of the state. Messages of one `rev` belong to one change. */
+export type RecordedSettings = {
+  rev: number;
+  /** Who set it; absent in the first message and for what the app sets itself. */
+  by?: string;
+  /** When, on the axis of the frame timestamps; the message may be logged later. */
+  atSteadyNs: string;
+  set: Record<string, unknown>;
+};
+
 export type RecordedAccessories =
   /** The accessories' own descriptions, asked at recording start; a peer that failed has `fault`. */
   | {

@@ -67,18 +67,22 @@ describe("accessories' own descriptions", () => {
     dirs.push(dir);
     const events: string[] = [];
     const postAccessories = vi.fn((_event: unknown) => void events.push("accessories"));
+    const postSettings = vi.fn();
     const service = createRecordingService({
       connectors: () => fakeConnectors(peers()).connectors,
+      settings: (fn) => { fn({ rev: 3, set: { zoom: 2 } }); return () => void events.push("unfollowed"); },
       id: "recorder/test", ready: () => true, telemetry: () => {}, finished: () => {},
       acquire: () => ({ nodeOptions: { streams: {} }, release: () => {} }),
       createNode: () => ({
-        filePath: "x", stats: () => ({}), postAccessories,
+        filePath: "x", stats: () => ({}), postAccessories, postSettings,
         stop: async () => { events.push("stop"); return { messageCount: "0", chunkCount: 0, bytes: 0 }; },
       }) as unknown as RecorderNodeHandle,
     });
     await service.start(join(dir, "0001"));
     await service.stop();
-    expect(events).toEqual(["accessories", "stop"]);
+    expect(events).toEqual(expect.arrayContaining(["accessories", "stop", "unfollowed"]));
+    expect(events.at(-1)).toBe("stop");
+    expect(postSettings.mock.calls).toEqual([[{ rev: 3, set: { zoom: 2 }, atSteadyNs: expect.stringMatching(/^\d+$/) }]]);
     expect(postAccessories.mock.calls[0]![0]).toMatchObject({ kind: "peers", peers: { strip: { answer: pattern }, slow: { fault: { code: "timeout" } } } });
   });
 });

@@ -103,6 +103,7 @@ export function captureAndRecord<C extends Contract>(
 
   const recording = createRawRecording({
     connectors: () => s.connectors,
+    settings: (fn) => s.followState(fn),
     id: `recorder/${app}`,
     streams: () =>
       triple

@@ -309,6 +309,24 @@ The answer describes the accessory when it was asked, not when a frame was expos
 
 Older captures may hold `external-telemetry.json` or an `externalTelemetry` field instead.
 
+## The app's settings {#settings}
+
+Source: `ServerSession.followState`, `RecordedSettings` in `docs/schema/fovea.ts`
+
+**A recording holds the session's contract state on the `settings` channel: all of it at the start,
+then every change.** A message is `{ rev, by?, atSteadyNs, set }`: `set` replaces fields of the
+state, `rev` is the state's [revision](orchestrator-protocol.md#patch), and `by` names the operator,
+the Agent or a peer; it is absent for what the app sets itself. The state at a time is every `set`
+up to it, in order. A refused patch is not in it.
+
+- `atSteadyNs`, on the axis of the frame timestamps, is when the change was made. The message is
+  logged later when it waited for the first frame: a recording begins with its frames, or the
+  viewer's timeline would start empty.
+- A change is not yet in the picture when it is made: a mirror still has to move. An exposure's own
+  record in `motion/exposures` says what it flew.
+- It is an additional channel: the format version stays 4, and a reader that does not know it, an
+  older viewer or `pyfcap`, reads everything else as before.
+
 ## Recording service (composable facility) {#recording-service}
 
 Source: `app/orchestrator/recording-service.ts`

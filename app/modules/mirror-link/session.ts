@@ -2405,6 +2405,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
 
     const recording = createRawRecording({
       connectors: () => s.connectors,
+      settings: (fn) => s.followState(fn),
       id: "recorder/mirror-link",
       streams: () =>
         triple

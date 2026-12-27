@@ -80,7 +80,7 @@ per-frame footprints. The rest of the viewer sees only that shape.
 | other | none: raw channels only |
 
 Readers consume their channels whole at open (`RECORD_TOPICS`: `telemetry`,
-`motion/exposures`, `motion/calibrations`, `motion/targets`, `accessories`); playback
+`motion/exposures`, `motion/calibrations`, `motion/targets`, `accessories`, `settings`); playback
 never replays them. Indexed sources route frames onto target tracks; a crash-truncated
 source keeps raw channels and still carries footprints. General callers of
 `openFovea` receive the raw channels and no record unless they opt into grouping.
