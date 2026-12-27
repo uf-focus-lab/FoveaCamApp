@@ -170,6 +170,8 @@ process, so the Welcome launcher never wedges.
   acknowledgment never acks, so the janitor sweeps. An instance that ends before it answers is judged
   by its ack. One already ending is not asked, though it still finishes a recording: the new app
   opens and waits for it. A refusal is a dialog; a caller without a window (`launch`) gets `busy` with the reason.
+  A `launch` that succeeds means the window is open, not that the app holds the rig: that can take up to
+  about 50 s more while the previous app ends, so a caller polls `ready`.
 - **Down reports** reach the instance's owned and attached windows and every unbound
   (projection/debug) window whose channel was brokered to it.
 - **Reopen** — CrashReport's "Reopen app" calls `foveaBridge.restartApp()`. Main
