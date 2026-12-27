@@ -28,7 +28,6 @@ const char *nameOf(Vergence::Verdict v) {
   case Vergence::Verdict::Confirming: return "confirming";
   case Vergence::Verdict::Ambiguous: return "ambiguous";
   case Vergence::Verdict::Stale: return "stale";
-  case Vergence::Verdict::Skewed: return "skewed";
   case Vergence::Verdict::NotFollowing: return "not following";
   }
   return "";
@@ -60,7 +59,6 @@ Vergence::Params paramsIn(const Value &p) {
   next.hold = p.flag("hold").value_or(false);
   next.maxAgeMs = p.number("maxAgeMs").value_or(next.maxAgeMs);
   next.partnerMs = p.number("partnerMs").value_or(next.partnerMs);
-  next.skewMs = p.number("skewMs");
   return next;
 }
 
@@ -101,10 +99,11 @@ public:
     if (next.lens)
       predictor_->lens(next.lens->focal, next.lens->center);
     scale_ = scale;
-    if (std::ranges::any_of(std::array{0, 1}, [&](size_t e) { return turn[e].x != turn_[e].x || turn[e].y != turn_[e].y; }))
+    const bool turned = std::ranges::any_of(std::array{0, 1}, [&](size_t e) { return turn[e].x != turn_[e].x || turn[e].y != turn_[e].y; });
+    if (turned)
       law_.moved(Arv::steadyNowNs());
     law_.trim(turn_ = turn);
-    bool send = false;
+    bool send = turned && !tracking_;
     if (follow != follow_) {
       follow_ = follow;
       law_.seed(Arv::steadyNowNs());
@@ -287,8 +286,7 @@ const Kind::Add vergence{{
                {"set", "{ n: number; point?: Point2d; dof?: { panX?: number; panY?: number; verge?: number; v_shift?: number }; keep?: boolean }", true},
                {"turn", "{ L: Point2d; R: Point2d }", true},
                {"maxAgeMs", "number", true},
-               {"partnerMs", "number", true},
-               {"skewMs", "number", true}},
+               {"partnerMs", "number", true}},
     .live = true,
     .output = false,
     .follows = true,

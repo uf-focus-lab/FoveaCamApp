@@ -14,7 +14,6 @@ export function lockOf({ verdict, settled }: Pick<VergenceResult, "verdict" | "s
     case "stepped": case "confirming": return settled ? "locked" : "hunting";
     case "low score": return "low-score";
     case "not following": return "not-following";
-    case "skewed": return "stale";
     default: return verdict;
   }
 }

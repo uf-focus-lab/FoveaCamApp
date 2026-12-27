@@ -179,9 +179,10 @@ try {
 
   // ---- an eye's own trim ----
   const turn = { x: 0.004, y: -0.003 };
-  set({ turn: { L: turn, R: { x: 0, y: 0 } }, set: { n: 4 } });
+  set({ turn: { L: turn, R: { x: 0, y: 0 } } });
   await waitUntil(() => off(at().L, { x: drag.x + turn.x, y: drag.y + turn.y }) < 1e-4 && off(at().R, drag) < 1e-4, 1000, "the trim");
-  set({ turn: undefined, set: { n: 5 } });
+  set({ turn: undefined });
+  await waitUntil(() => off(at().L, drag) < 1e-4, 1000, "no trim");
 
   // ---- it goes while the node runs ----
   apply(false);

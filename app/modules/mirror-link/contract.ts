@@ -15,8 +15,7 @@ import type { StreamFaults } from "@lib/orchestrator/stream-faults";
 import { captureCommands, captureTelemetry } from "@lib/orchestrator/contracts";
 import type { Point2d, Rect } from "core/Geometry";
 import { DEFAULT_VERGENCE_TUNING } from "@lib/vergence/tuning";
-import type { MatchInfo } from "@lib/vergence/match-loop";
-import type { Pos } from "@lib/eyes";
+import type { Eye, Pos } from "@lib/eyes";
 import type { LinearDecoderAlgorithm } from "@lib/chip-grid";
 import type { RingReadout } from "@lib/ring-code";
 import { createDecoderEyeMerger, createDecoderEyePacker } from "@lib/decoder-transport";
@@ -93,6 +92,8 @@ export type ScanMode = "ellipse" | "sawtooth" | "zigzag";
 export type RingViewMode = "off" | "polar" | "binary" | "segments";
 export type DecoderKind = "pixels" | "checker";
 export type DecoderEyeOptions = { enabled: boolean; kind?: DecoderKind; algorithm?: LinearDecoderAlgorithm; view: RingViewMode };
+/** Where an eye has the target, in px of the wide picture, and how well it matches there. */
+export type VergencePlace = { x: number; y: number; score: number };
 export type ScanGains = Record<ScanMode, number | null>;
 export type EyeDisplayProfile = {
   preview_gain: number | null;
@@ -359,11 +360,9 @@ export const mirrorLink = defineContract({
     /** Why the last `startVergence` was refused; null while engaged or never
      *  refused — the `scan_blocked` shape (spec §targeting). */
     vergence_blocked: null as StatusView | null,
-    /** Per-eye match footprint + confidence in ABSOLUTE wide px (spec
-     *  §targeting) — the wide view draws their centers while engaged, so a
-     *  `hold: match low score` shows WHAT was matched. */
-    match_left: null as MatchInfo | null,
-    match_right: null as MatchInfo | null,
+    /** The place each eye goes by in the newest pair, which the wide view draws while engaged;
+     *  null where none counts (spec disparity-scope §control-law). */
+    vergence_places: { L: null, R: null } as Record<Eye, VergencePlace | null>,
     perf: {
       motion: {
         running: false,

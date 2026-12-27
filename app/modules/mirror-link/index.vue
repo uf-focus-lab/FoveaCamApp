@@ -626,7 +626,7 @@ const vergenceStatus = computed<{ text: string; tone: string; title: string }>(
         : { text: "off", tone: "muted", title: vergenceHint.value };
     const score = (m: { score: number } | null): string =>
       m ? m.score.toFixed(2) : "—";
-    const scores = `L ${score(telemetry.match_left)} · R ${score(telemetry.match_right)}`;
+    const scores = `L ${score(telemetry.vergence_places.L)} · R ${score(telemetry.vergence_places.R)}`;
     const min = `(min ${state.tuning.min_score.toFixed(2)})`;
     if (text === "tracking")
       return { text, tone: "ok", title: `Match confidence ${scores} ${min}.` };
@@ -668,22 +668,12 @@ const minScore = computed<number>({
   get: () => state.tuning.min_score,
   set: (v) => setTuning("min_score", v),
 });
-/** The matched fovea centres in ABSOLUTE wide px, one marker per side that
- *  reported a match this activation. */
+/** The places the two eyes go by, in px of the wide picture. */
 const matchMarkers = computed(() =>
-  (
-    [
-      { side: "L" as const, m: telemetry.match_left, color: THEME.L },
-      { side: "R" as const, m: telemetry.match_right, color: THEME.R },
-    ] as const
-  )
-    .filter((e) => e.m !== null)
-    .map((e) => ({
-      side: e.side,
-      color: e.color,
-      x: e.m!.rect.x + e.m!.rect.width / 2,
-      y: e.m!.rect.y + e.m!.rect.height / 2,
-    })),
+  (["L", "R"] as const).flatMap((side) => {
+    const place = telemetry.vergence_places[side];
+    return place ? [{ side, color: THEME[side], x: place.x, y: place.y }] : [];
+  }),
 );
 
 /** The verge slider's near end IS the controller's saturation limit. */

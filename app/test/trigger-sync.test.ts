@@ -14,15 +14,7 @@ import { describe, expect, it } from "vitest";
 import {
   MATCH_STALE_MS,
   matchStaleMsFor,
-  pairWindowNs,
 } from "@modules/disparity-scope/trigger-sync";
-
-describe("pairWindowNs", () => {
-  it("is half the trigger interval, in ns", () => {
-    expect(pairWindowNs(20)).toBe(10e6);
-    expect(pairWindowNs(2.5)).toBe(1.25e6);
-  });
-});
 
 describe("matchStaleMsFor", () => {
   it("free-run keeps the default horizon exactly", () => {

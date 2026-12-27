@@ -582,10 +582,16 @@ static void vergence() {
   pair(v, 19, px(0.098, 0.05), px(0.098, 0.05), 1560 * MS);
   EXPECT(pair(v, 20, px(0.098, 0.05), px(0.098, 0.05), 1580 * MS) == V::Verdict::Held);
   EXPECT(near(v.error()->pan.x, 0.002) && v.dof().pan.x == held);
-  p.skewMs = 10;
-  v.setParams(p);
-  v.match(0, {px(0, 0), 0.9, 21, 1550 * MS}, 1583 * MS);
-  EXPECT(v.match(1, {px(0, 0), 0.9, 21, 1565 * MS}, 1583 * MS) == V::Verdict::Skewed);
+
+  // Eyes that keep missing each other's pictures bring no pair: that is stale too.
+  v = law();
+  pair(v, 1, px(0, 0), px(0, 0), 1000 * MS);
+  for (uint64_t n = 2; n <= 30; n++) {
+    const int64_t at = (1000 + 33 * int64_t(n - 1)) * MS;
+    const auto verdict = v.match(int(n % 2), {px(0, 0), 0.9, n, at}, at);
+    EXPECT(verdict == (at - 1033 * MS > 300 * MS ? std::optional(V::Verdict::Stale) : std::nullopt));
+  }
+  EXPECT(pair(v, 31, px(0, 0), px(0, 0), 2000 * MS) != V::Verdict::Stale);
 
   // While no mirror follows, the error is told and nothing is integrated.
   v = law();

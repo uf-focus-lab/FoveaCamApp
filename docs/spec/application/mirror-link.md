@@ -113,9 +113,9 @@ reproduces the engaged pose bit-for-bit and the mirrors hold.
 **Telemetry.** `vergence_status` (`off` / `hunting` / `tracking`, once [settled](./disparity-scope.md#lock) / `paused: scanning` / `hold: …` /
 `no calibration`), `vergence_blocked` (the refusal reason, the `scan_blocked` shape — the
 status reads `off — <status text>`, e.g. `off — no cameras`, with its title in the hover, not only a tray toast), and
-`match_left`/`match_right` as `{rect, score}` in ABSOLUTE wide px, which the wide view draws
-as hollow per-eye markers while engaged: a `hold: match low score` then SHOWS what was
-matched instead of leaving it inferred. The per-side correlation HEATMAPS are not emitted —
+`vergence_places`, for each eye the place it goes by in the newest pair and its score, in ABSOLUTE wide px,
+which the wide view draws as hollow per-eye markers while engaged. An eye without a place that
+counts has no marker and no score. The per-side correlation HEATMAPS are not emitted —
 this app has no debugger window, so computing them would be wasted work — and no frame size
 is published: the wide pipe payload already carries it.
 

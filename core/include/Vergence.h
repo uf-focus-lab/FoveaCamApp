@@ -47,8 +47,7 @@ public:
     double minScore = 0;
     bool hold = false;
     double maxAgeMs = 200;     // of a match
-    double partnerMs = 300;    // between the two arrivals of a pair
-    std::optional<double> skewMs; // between the two exposures of a pair
+    double partnerMs = 300;    // between the two arrivals of a pair, and of matches without any pair
   };
 
   /** Where a fovea's picture fits in the wide one. */
@@ -68,7 +67,7 @@ public:
     double width = std::numeric_limits<double>::infinity(); // of the fovea's view, wide px
     std::optional<int64_t> viewNs = {}; // of the fovea's picture, if not the wide one's
   };
-  enum class Verdict { Held, Stepped, LowScore, Confirming, Ambiguous, Stale, Skewed, NotFollowing };
+  enum class Verdict { Held, Stepped, LowScore, Confirming, Ambiguous, Stale, NotFollowing };
 
   /** Settled: for LOCK_NS the steps moved no angle by more than LOCK_SPREAD, and the mean
    *  error is below LOCK_ERROR (rad). */
@@ -137,13 +136,15 @@ public:
     const auto &others = recent_[1 - eye];
     const auto partner = std::ranges::find(others.rbegin(), others.rend(), m.seq, &Arrived::seq);
     if (partner == others.rend()) {
-      if (others.empty() || m.seq <= others.back().seq + PARTNER_FRAMES)
+      const bool stalled = !others.empty() && m.seq > others.back().seq + PARTNER_FRAMES;
+      if (!alone_)
+        alone_ = now;
+      if (!stalled && double(now - *alone_) <= params_.partnerMs * 1e6)
         return std::nullopt;
       settled_ = false;
       return Verdict::Stale;
     }
-    if (params_.skewMs && std::abs(double(m.stampNs - partner->stampNs)) > *params_.skewMs * 1e6)
-      return Verdict::Skewed;
+    alone_.reset();
     if (double(now - partner->at) > params_.partnerMs * 1e6 || double(now - m.stampNs) > params_.maxAgeMs * 1e6) {
       settled_ = false;
       return Verdict::Stale;
@@ -393,6 +394,7 @@ private:
 
   void restart(int64_t now) {
     recent_ = {};
+    alone_.reset();
     found_ = {};
     told_ = {};
     stepped_ = 0;
@@ -464,6 +466,7 @@ private:
   Dof dof_;
   std::array<Vec2, 2> trim_;
   std::array<std::deque<Arrived>, 2> recent_; // of each eye, the newest last
+  std::optional<int64_t> alone_; // since when matches come without a partner
   /** What the newest pair says of an eye. */
   struct Found {
     std::optional<Place> place;

@@ -187,10 +187,6 @@ Flipping the selector before the controller connects — or a controller detach
 mid-session — needs no re-toggle; the mode engages (or re-engages) by itself
 once it can. Flip back to **Free-run** to clear the notice.
 
-While engaged, a transient **pair skew** status word means an L/R pair
-straddled two trigger slots and was discarded; persistent skew shows up as
-rejects and timeouts in the Status hover.
-
 **Hardware trigger fault.** If, right after engaging, every exposure fails
 with one repeated reason (for example a strobe timeout) and no frame arrives (the signature
 of a trigger pulse that never reaches the cameras — a wiring fault), the app

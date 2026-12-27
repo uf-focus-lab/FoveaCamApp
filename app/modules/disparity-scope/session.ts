@@ -39,7 +39,7 @@ import { LOCK_STALE_MS, lockOf, type VergenceLock } from "@lib/vergence/lock";
 import { createMatchGeometry } from "@lib/vergence/match-loop";
 import { setMatchScales } from "@orchestrator/match-chain";
 import { chainOf, disparityScopeGraph, MATCH, MIRROR, stripPipe, tilePipe, trackerNode, VERGENCE, widePipe, type CropParams, type VergenceParams } from "./graph";
-import { matchStaleMsFor, pairWindowNs } from "./trigger-sync";
+import { matchStaleMsFor } from "./trigger-sync";
 import { clampDof, EYES, pick, trackerResultStale, ZERO_DOF } from "./steering";
 import { restTracks, TRACK } from "@orchestrator/vergence-tracks";
 import { distanceToVerge, vergeToDistance, vergenceToDistance } from "@lib/stereo";
@@ -138,8 +138,6 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
         follow: followRun(),
         set: write,
         partnerMs: matchStaleMsFor(triggerSync.engaged, triggerSync.minIntervalMs),
-        skewMs: triggerSync.engaged && triggerSync.minIntervalMs !== null
-          ? pairWindowNs(triggerSync.minIntervalMs) / 1e6 : undefined,
       };
     }
 
@@ -359,11 +357,10 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
           publishOverridden(false);
         }
       }
-      if (r.verdict === "skewed") status = "pair skew";
       if (r.verdict === "stale") status = "match stale";
       const paired = r.pairs !== shown.pairs;
       if (paired) lastPairAt = now(), s.telemetry({ vergence_eyes: r.eyes });
-      if (triple?.undistort && (paired || r.verdict === "stale" || r.verdict === "skewed")) showLock(lockOf(r));
+      if (triple?.undistort && (paired || r.verdict === "stale")) showLock(lockOf(r));
       if (r.repeating !== repeating) s.telemetry({ vergence_repeating: repeating = r.repeating });
       if (paired && !motion?.halted) onPair(r);
       shown = { pairs: r.pairs, results: track.results };

@@ -161,9 +161,8 @@ the node lifts it to a point of the undistorted wide picture.
   eye's latest) decides it, and a pair steps once. So the law runs at the slower eye's rate.
 - **A partner that stalls holds the eyes**: a pair is `stale` when the other eye's match
   arrived more than 300 ms ago (`partnerMs`) or is more than 12 frames older, and a match older
-  than 200 ms is `stale` as well. The status reads "match stale".
-- **Triggered pairs** also compare exposures: further apart than `skewMs` is "pair skew"
-  ([trigger-sync](#trigger-sync)).
+  than 200 ms is `stale` as well. So are eyes that match different wide pictures: 300 ms without a pair.
+  The status reads "match stale".
 
 ## Vergence control law & spaces {#control-law}
 
@@ -215,6 +214,12 @@ about the ray to the target, rather than steering four angles that noise lets dr
   4. The target repeats while 3 of the last 10 pictures of the eye name another place; the spacing is
      the median of how far off it is.
 
+  What the rules read from the matches:
+  - An eye's last pictures are those of its pairs: a match without a partner says nothing of its places.
+  - The other named places must be sharp to count, but each is judged against its own peak, not the best's: a
+    place beside a stronger one may count, and one on a shallow repeat may go unnamed.
+  - `lagMs` cannot read below about 30 ms, since no picture counts before the mirrors stand.
+
   What rule 0 cannot tell:
   - An object at another depth that both eyes see: its two places are each other's partners wherever it stands.
     If it outscores the target, both eyes settle on it, as on any wrong place that stays put, and the state
@@ -227,6 +232,17 @@ about the ray to the target, rather than steering four angles that noise lets dr
   - The two places finally chosen need not be each other's partners. Holding on such a pair would lose
     good locks where the calibration is nearly the slack off.
   - A target that repeats from parallel fits at many depths: the operator's Verge picks one.
+
+  The 0.29° and the floor of 0.152 are settled for the present rig and its calibration, not for others. There, on
+  still scenes with the lamp on, true pairs miss the sum by up to 8 px and the heights by up to 7 px of the 16,
+  which leaves about 8 px to spare. The spare is one-sided, because the calibration itself is up to 8 px off. True
+  places score 0.22 or more, but a sharp place without a partner scores up to 0.31: the partner refuses those, not
+  the floor.
+
+  ::: details Why the end of the LED strip needed rule 0
+  Where the eyes stand, the right eye's true place scores 0.31 against 0.32 for the best with the room lamp on, and
+  passes the 92 % cut of rule 0 as the nearest. With the lamp off it is 0.19 against 0.29: without partners, the cut dropped it.
+  :::
 
   An eye without a place holds both: `ambiguous` by rule 3, else `confirming`, which reads `hunting`.
   A wrong place that stays put for 8 pictures is taken. A write that moves neither the target nor the
@@ -483,16 +499,9 @@ before `runFree`. Mirror Link, Multi Tracking (and
 Calibrate Dynamics' fovea previews, which share its camera snapshot) and the
 LED alignment of Calibrate Dynamics record.
 
-**Pair window + staleness while engaged** (free-run pairing is byte-identical — every
-check gates on the engaged flag): before the once-per-pair seq gate, the join rejects
-epoch-skewed pairs (`pairEpochSkewed`, status "pair skew"): both sides of a triggered
-pair expose simultaneously, so their trusted-time `deviceTimestamp`s differ only by
-trigger jitter, and HALF the trigger interval (`windowNs = minIntervalMs × 1e6 / 2`)
-separates adjacent trigger slots unambiguously. Exactly-window pairs (inclusive bound);
-latest-wins recovers a one-sided frame drop on the next arrival. The partner-staleness
-AGE bound scales to the trigger cadence — `max(MATCH_STALE_MS, 4 × minIntervalMs)` —
-since triggered pairs arrive at the exposure interval, not the free-run frame rate;
-the seq-gap bound is unchanged.
+**Staleness while engaged.** Both eyes' matches are of the same wide picture, so a pair needs no
+window of its own. Its partner may be older than in free run, `max(MATCH_STALE_MS, 4 × minIntervalMs)`,
+since triggered pairs arrive at the exposure interval; the bound of 12 frames is unchanged.
 
 ## Capture & recording {#capture}
 

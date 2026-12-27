@@ -117,7 +117,7 @@ import {
   VERGE_MIN_DISTANCE_MM,
   VSHIFT_LIMIT_DEG,
 } from "@lib/vergence/tuning";
-import type { MatchResult, VergenceResult } from "core/Tracker";
+import type { VergenceResult } from "core/Tracker";
 import { hostNowNs } from "@orchestrator/time-align";
 import { deg } from "@lib/util/math";
 import { errorLine } from "@lib/util/errors";
@@ -130,6 +130,7 @@ import {
   type ScanMode,
   type EyeDisplayProfile,
   type EyeDisplayPatch,
+  type VergencePlace,
   type DecoderKind,
   type MotionTelemetry,
   type ScanProfile,
@@ -2252,15 +2253,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
 
     // --- what the nodes show --------------------------------------------------
 
-    function onMatch(side: Eye, v: MatchResult): void {
-      if (!vergenceEngaged || superseded()) return;
-      const told = matchLoop.told(v), { rect } = told;
-      // ABSOLUTE wide px, not strip-local: the wide view draws these directly.
-      const abs = { ...told, rect: { ...rect, x: v.origin.x + rect.x, y: v.origin.y + rect.y } };
-      s.telemetry(side === "L" ? { match_left: abs } : { match_right: abs });
-    }
-
-    let vergenceRepeating = false;
+    let vergenceRepeating = false, shownPairs = 0;
     function onVergence(r: VergenceResult): void {
       if (!vergenceEngaged || superseded()) return;
       if (r.verdict === "not following") notFollowingAt = now();
@@ -2275,6 +2268,14 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       if (r.set === write.n && !scanActive && !centring) {
         dof = { pan: { x: r.dof.panX, y: r.dof.panY }, verge: r.dof.verge, v_shift: r.dof.v_shift };
         writeBackDof(); // republishes the geometry
+      }
+      if (r.pairs !== shownPairs) {
+        shownPairs = r.pairs;
+        const chosen = (eye: Eye): VergencePlace | null => {
+          const { place } = r.eyes[eye];
+          return place && { x: r.target.x + place.x, y: r.target.y + place.y, score: r.scores[eye] };
+        };
+        s.telemetry({ vergence_places: { L: chosen("L"), R: chosen("R") } });
       }
       if (r.repeating !== vergenceRepeating) s.telemetry({ vergence_repeating: vergenceRepeating = r.repeating });
       publishVergenceStatus();
@@ -2344,7 +2345,6 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
 
         matching = true;
         declare();
-        for (const side of EYES) taps.push(graph!.tap<MatchResult>(MATCH[side], "display", (r) => onMatch(side, r)));
         taps.push(graph!.tap<VergenceResult>(VERGENCE, "control", onVergence));
         linkTracks();
       } catch (e) {
@@ -2395,7 +2395,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       s.setState("auto_vergence", false);
       publishVergenceBlocked(null);
       publishVergenceStatus();
-      s.telemetry({ match_left: null, match_right: null });
+      s.telemetry({ vergence_places: { L: null, R: null } });
       publishScanGeometry();
     }
 
@@ -2747,8 +2747,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           "vergence_status",
           "vergence_repeating",
           "vergence_blocked",
-          "match_left",
-          "match_right",
+          "vergence_places",
           "ring",
           "eye_gain_ranges",
           "scan",

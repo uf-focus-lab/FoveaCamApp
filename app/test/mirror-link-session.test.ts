@@ -2662,10 +2662,12 @@ describe("accessory commands", () => {
   /** The params the `vergence` node last got. */
   const loop = () => ctl.params["win/mirror-link/vergence"] as VergenceParams;
   let pairs = 0;
+  /** What a pair says of the places: the left eye's is the chosen one, the right eye has none that counts. */
+  const places = { target: { x: 30, y: 20 }, eyes: { L: { place: { x: 4, y: -1 } }, R: { place: null } }, scores: { L: 0.7, R: 0 } };
   /** The node shows a pair and the pose it is on now. */
   function pair(dof: object = {}, verdict = "stepped") {
     const { set } = loop();
-    ctl.emit!("win/mirror-link/vergence", { set: set!.n, dof: { ...set!.dof, ...dof }, verdict, settled: true, pairs: ++pairs });
+    ctl.emit!("win/mirror-link/vergence", { set: set!.n, dof: { ...set!.dof, ...dof }, verdict, settled: true, pairs: ++pairs, ...places });
   }
 
   it("the idle lanes follow the tracks the loop feeds, from the pose they hold", async () => {
@@ -2684,7 +2686,9 @@ describe("accessory commands", () => {
     await h.tick();
     expect(h.tele.vergence_status).toBe("tracking");
     expect(h.session.state.verge).toBe(0.4);
+    expect(h.tele.vergence_places).toEqual({ L: { x: 34, y: 19, score: 0.7 }, R: null });
     await h.call("stopVergence");
+    expect(h.tele.vergence_places).toEqual({ L: null, R: null });
     expect(ctl.motion.follows.at(-1)).toMatchObject({ eye: "both", target: { distanceMm: expect.closeTo(BASELINE / 0.16, 6) } });
     expect(ctl.motion.tracks).toEqual({});
   });
@@ -2792,7 +2796,7 @@ describe("accessory commands", () => {
     await h.tick();
     expect(loop()).toMatchObject({ hold: true, set: { dof: { panX: 0.01, verge: 0.2 } } });
     const before = loop().set!;
-    ctl.emit!("win/mirror-link/vergence", { set: before.n, dof: { ...before.dof, panX: 0.08, verge: 0.9 }, verdict: "stepped", pairs: ++pairs });
+    ctl.emit!("win/mirror-link/vergence", { set: before.n, dof: { ...before.dof, panX: 0.08, verge: 0.9 }, verdict: "stepped", pairs: ++pairs, ...places });
     found();
     ctl.motion.searching = null;
     expect(await started).toBe(true);
