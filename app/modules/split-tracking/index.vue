@@ -28,12 +28,13 @@ import Capture from "@src/capture";
 import Recording from "@src/record";
 import StreamView from "@src/components/StreamView.vue";
 import "@src/ui/controls.css";
+import { usePatched } from "@src/composables/liveInput";
 import { refusalTitle } from "@src/components/controller-status";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import PosView, { type Pos } from "@src/components/PosView.vue";
 import Drawer from "@src/components/Drawer.vue";
 import SingleSelect, { type SingleSelectOption } from "@src/inputs/single-select.vue";
-import { splitTracking, type Eye, type PidGains } from "./contract";
+import { splitTracking, type Eye } from "./contract";
 import { MIN_TILE, MAX_TILE } from "./tracking";
 
 const session = useSession(splitTracking, "split-tracking");
@@ -148,24 +149,14 @@ const trackerType = computed<"hybrid" | "kcf">({
 });
 
 // Square tile: one field driving both w and h, clamped to the tracker limits.
-const tileSize = computed<number>({
-  get: () => state.tile.w,
-  set: (v) => {
-    const n = Math.min(MAX_TILE, Math.max(MIN_TILE, Math.round(v || 0)));
-    void session.call("setTile", { w: n, h: n });
-  },
+const tileSize = usePatched(() => state.tile.w, (v) => {
+  const n = Math.min(MAX_TILE, Math.max(MIN_TILE, Math.round(v || 0)));
+  return session.patch({ "tile.w": n, "tile.h": n });
 });
 
-// PID gains — each field pushes the WHOLE gains object (setGains replaces all).
-function gainProxy(k: keyof PidGains) {
-  return computed<number>({
-    get: () => state.gains[k],
-    set: (v) => void session.call("setGains", { ...state.gains, [k]: v || 0 }),
-  });
-}
-const kp = gainProxy("kp");
-const ki = gainProxy("ki");
-const kd = gainProxy("kd");
+const kp = usePatched(() => state.gains.kp, (v) => session.patch({ "gains.kp": v || 0 }));
+const ki = usePatched(() => state.gains.ki, (v) => session.patch({ "gains.ki": v || 0 }));
+const kd = usePatched(() => state.gains.kd, (v) => session.patch({ "gains.kd": v || 0 }));
 
 // One-shot camera capture (title-bar record button handles recording).
 const capturing = ref(false);

@@ -219,3 +219,15 @@ it.each([
   expect(open.mock.calls.length).toBe(before + 1);
   await app.leave();
 });
+
+it("takes a setting of a visit that opens at its start", async () => {
+  let done = () => {};
+  slow = new Promise((resolve) => (done = resolve));
+  const app = start();
+  await app.visit();
+  await app.call("setSize", 5);
+  expect(app.telemetry.shown).toBe(0);
+  done();
+  await app.settled();
+  expect(app.telemetry.shown).toBe(5);
+});

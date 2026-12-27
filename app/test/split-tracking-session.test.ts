@@ -120,6 +120,8 @@ async function setup() {
       for (let i = 0; i < 10; i++) await flush();
       await settle();
     },
+    session,
+    patch: (set: Record<string, unknown>) => client.request(topic.patch("split-tracking"), { set }),
     call: (cmd: string, arg?: unknown) => client.request(topic.command("split-tracking", cmd), arg),
     params: servo,
     /** What the eye's servo reports of one result. */
@@ -206,15 +208,15 @@ it("a manual steer takes the eye from its servo first, and the next run starts t
 });
 
 it("goes on from its own aim when the tile changes, and from the mirror after a lane fault", async () => {
-  const { call, params } = await setup();
+  const { call, patch, params } = await setup();
   await call("armCenter", { eye: "L" });
-  await call("setTile", { w: 256, h: 256 });
+  await patch({ "tile.w": 256, "tile.h": 256 });
   expect(params("L").from).toBeUndefined();
   expect(params("L").run).toBeGreaterThan(1);
   motion.emitFault(plannerFault({ kind: "slip", lane: "L" }));
   expect(params("L").resume).toBe(1);
-  await call("setGains", { kp: 0.2, ki: 0, kd: 0 });
-  expect(params("L")).toMatchObject({ resume: 1, gains: { kp: 0.2 } });
+  await patch({ "gains.kp": 0.2 });
+  expect(params("L")).toMatchObject({ resume: 1, gains: { kp: 0.2, ki: 0, kd: 0 } });
 });
 
 it("shows an aim the planner refused until the next one is taken", async () => {
@@ -304,7 +306,7 @@ it("links each fovea to its eye's mirror pose and unlinks it before the graph go
 });
 
 it("ends every run while the output is off, and the next drag or arm steers again", async () => {
-  const { call, params, telemetry } = await setup();
+  const { call, patch, params, telemetry } = await setup();
   await call("armCenter", { eye: "R" });
   await node.operator(false);
   expect(ends("R")[0]).toHaveBeenCalledOnce();
@@ -319,7 +321,7 @@ it("ends every run while the output is off, and the next drag or arm steers agai
   expect(telemetry.tracking).toEqual({ L: false, R: false });
 
   await node.operator(true);
-  for (const [name, arg] of [["setTile", { width: 200, height: 200 }], ["setGains", { kp: 0.2, ki: 0, kd: 0 }]]) await call(name, arg);
+  await patch({ "tile.w": 200, "tile.h": 200, "gains.kp": 0.2 });
   await flush();
   expect(motion.follow).not.toHaveBeenCalled();
   expect(drives("R")).toHaveLength(1);
@@ -343,4 +345,32 @@ it("opens again as if for the first time", async () => {
   expect(telemetry).toMatchObject({ ready: true, tracking: { L: false, R: false }, tracked: { L: null, R: null } });
   expect([params("L").run ?? 0, params("R").run ?? 0]).toEqual([0, 0]);
   expect(motion.follow).toHaveBeenLastCalledWith("R", { volts: { x: 0, y: 0 } });
+});
+
+it("answers a patch with the value in force: no negative gain, no tile under 16 px", async () => {
+  const { patch, params, session } = await setup();
+  expect(await patch({ "gains.kp": -1, "tile.w": 3 })).toMatchObject({ set: { "gains.kp": 0, "tile.w": 16 } });
+  expect(await patch({ "gains.ki": 1e6 })).toMatchObject({ set: { "gains.ki": 1e6 } });
+  expect(params("L").gains).toEqual({ kp: 0, ki: 1e6, kd: 0 });
+  await expect(patch({ "gains.kd": NaN })).rejects.toMatchObject({ code: "invalid" });
+  expect(session.state).toMatchObject({ gains: { kp: 0, ki: 1e6, kd: 0 }, tile: { w: 16, h: 512 } });
+});
+
+it("takes a patch of the gains without a tracker, and starts the next one with it", async () => {
+  refused.add("hybrid").add("kcf");
+  const { patch, call, params } = await setup();
+  await patch({ "gains.kp": 0.3 });
+  refused.clear();
+  await call("setTrackerType", { type: "kcf" });
+  expect(params("L").gains.kp).toBe(0.3);
+});
+
+it("re-arms for a new tile only, not for new gains", async () => {
+  const { patch, call, params } = await setup();
+  await call("armCenter", { eye: "L" });
+  const { run } = params("L");
+  await patch({ "gains.kp": 0.2 });
+  expect(params("L").run).toBe(run);
+  await patch({ "tile.w": 256, "tile.h": 256 });
+  expect(params("L").run).toBe(run! + 1);
 });

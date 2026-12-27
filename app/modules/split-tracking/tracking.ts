@@ -32,6 +32,8 @@ export type PidGains = {
 
 /** Default square tile edge (px) — the 512² template annotated in the view. */
 export const DEFAULT_TILE = 512;
+/** The smallest tile edge the session takes (px). */
+export const SMALLEST_TILE = 16;
 /** Drawer clamp: smallest usable tile edge (px). */
 export const MIN_TILE = 64;
 /** Drawer clamp: largest usable tile edge (px). */

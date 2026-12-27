@@ -48,8 +48,6 @@ export default function splitTrackingSession(): ServerSession<typeof splitTracki
     ],
     files: { note: "split-tracking: raw stacks, no per-shot mirror pose (no wrap)" },
     settings: {
-      setTile: (tile) => ({ tile }),
-      setGains: (gains) => ({ gains }),
       setTrackerType: ({ type }) => ({ tracker_type: type }),
     },
     open: openVisit,
@@ -98,7 +96,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
 
   function setServo(eye: Eye, change: Partial<ServoParams>): void {
     servo[eye] = { ...servo[eye], ...change };
-    graph.setParams<"servo">(servoNode(eye), servo[eye]);
+    if (runningTrackerType) graph.setParams<"servo">(servoNode(eye), servo[eye]);
   }
 
   // --- actuation --------------------------------------------------------

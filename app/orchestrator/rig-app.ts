@@ -10,11 +10,12 @@
 
 import { ConnectorError } from "@lib/connector/types";
 import type { Contract } from "@lib/orchestrator/protocol";
+import { pathsOf } from "@lib/orchestrator/state-patch";
 import type { CalibratedTriple } from "./calibration.js";
 import { report } from "./diagnostics.js";
 import { ownGraph, type OwnedGraph } from "./graph.js";
 import { defineResourceSession, type ResourceScope } from "./resource-session.js";
-import type { ServerSession, SessionDefinition } from "./runtime.js";
+import { OPERATOR, type CommandContext, type ServerSession, type SessionDefinition } from "./runtime.js";
 import { captureAndRecord, openTriple, type captureRecordCommands, type Snapshot } from "./triple-app.js";
 
 type Commands<C extends Contract> = SessionDefinition<C>["commands"];
@@ -44,9 +45,11 @@ export interface Visit<C extends Contract, Elsewhere extends PropertyKey> {
   watch?: SessionDefinition<C>["watch"];
   /** Why the app must not be drained now, or null; asked until its last cleanup has run. */
   busy?(): string | null;
-  /** What a capture keeps besides its pictures, such as the mirror poses; null refuses it. Raw stacks without it. */
-  shot?: Snapshot;
+  /** What a capture keeps besides its pictures, such as the mirror poses; null refuses it. Raw stacks without it.
+   *  Only where the kit serves the file commands. */
+  shot?: FileCommand extends Elsewhere ? Snapshot : never;
 }
+type VisitOf<C extends Contract, S, F> = Visit<C, NoInfer<keyof S | (F extends null ? never : FileCommand)>>;
 
 /** Commands that only write contract state. They work with the app closed too; in a visit its
  *  `watch` applies what they wrote. */
@@ -63,8 +66,7 @@ export interface RigApp<C extends Contract, S extends Settings<C>, F extends Rig
   /** Telemetry that outlives a visit; all other returns to its default. */
   keep?: readonly string[];
   /** After every await, look at `rig.scope.cancelled`: the cameras are let go while it still runs. */
-  open(rig: Rig<Optional>, s: ServerSession<C>): Visit<C, NoInfer<keyof S | (F extends null ? never : FileCommand)>>
-    | Promise<Visit<C, NoInfer<keyof S | (F extends null ? never : FileCommand)>>>;
+  open(rig: Rig<Optional>, s: ServerSession<C>): VisitOf<C, S, F> | Promise<VisitOf<C, S, F>>;
   expose?: SessionDefinition<C>["expose"];
   moves?: SessionDefinition<C>["moves"];
 }
@@ -108,15 +110,12 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>, F 
       if (visit) visit.watch?.[key]?.(value, key);
       else unseen.add(key);
     };
-    const write = (patch: StatePatch<C>): void => {
-      for (const [key, value] of Object.entries(patch)) {
-        s.setState(key as never, value as never);
-        written(value, key);
-      }
-    };
     const handler = (command: string): Handler => {
       const setting = settings?.[command];
-      if (setting) return async (arg) => write(setting(arg, s.state));
+      if (setting) return async (arg, ctx) => {
+        const by = (ctx as CommandContext | undefined)?.channel ? OPERATOR : "peer";
+        s.accept(by, Object.fromEntries(pathsOf(contract.state, setting(arg, s.state))));
+      };
       const file = fileCommands?.[command];
       if (file) return file;
       return async (arg, ctx) => {

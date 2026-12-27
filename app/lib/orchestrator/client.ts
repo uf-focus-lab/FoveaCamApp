@@ -11,6 +11,7 @@
 // arg) (Promise). The renderer holds only echoes, so windows stay consistent for free.
 // spec: docs/spec/orchestration/orchestrator-protocol.md#client
 
+import type { PatchAnswer, PatchSet } from "./state-patch";
 import {
   computed,
   customRef,
@@ -395,6 +396,8 @@ export type Session<C extends Contract> = {
     arg: CommandsOf<C>[K]["arg"],
     options?: CallOptions,
   ): Promise<CommandsOf<C>[K]["ret"]>;
+  /** Sets single values by path, `{ "gains.kp": 0.2 }`, and answers with what is in force. */
+  patch(set: PatchSet<StateOf<C>>): Promise<PatchAnswer>;
 };
 
 export type CallOptions = {
@@ -962,30 +965,32 @@ export function useSession<C extends Contract>(
     return feed;
   }
 
+  /** One request of the session; its rejection reaches the tray unless `expected`. */
+  function ask(what: string, wire: string, arg: unknown, expected: readonly string[] = []): Promise<any> {
+    const p = ready.then((ch) => ch.request(wire, arg));
+    // Default rejection surface: bare `session.call()` sites would otherwise
+    // drop command rejections — the "clicked and nothing happened" class.
+    // Route EVERY rejection to the error tray at this ONE chokepoint.
+    // DOUBLE-SURFACE semantics: the tray entry lands (unless `expected`), on a DETACHED
+    // `.catch` branch, so `p` itself still rejects — a caller that adds its
+    // own `.catch(...)` runs additionally (for local UI / control flow) and
+    // does NOT suppress the tray. The detached branch also means
+    // `void session.call(...)` never becomes an unhandled rejection.
+    // `bindField`/`usePidOverride` (`void session.call`) inherit this for free.
+    p.catch((err) => {
+      if (!expected.includes(err?.code)) reportToTray(name, `${what}: ${errMessage(err)}`);
+    });
+    return p;
+  }
+
   return {
     state,
     telemetry,
     status,
     frame,
     view,
-    call(cname, arg, { expected = [] } = {}) {
-      const p = ready.then((ch) =>
-        ch.request(topic.command(name, String(cname)), arg),
-      );
-      // Default rejection surface: bare `session.call()` sites would otherwise
-      // drop command rejections — the "clicked and nothing happened" class.
-      // Route EVERY rejection to the error tray at this ONE chokepoint.
-      // DOUBLE-SURFACE semantics: the tray entry lands (unless `expected`), on a DETACHED
-      // `.catch` branch, so `p` itself still rejects — a caller that adds its
-      // own `.catch(...)` runs additionally (for local UI / control flow) and
-      // does NOT suppress the tray. The detached branch also means
-      // `void session.call(...)` never becomes an unhandled rejection.
-      // `bindField`/`usePidOverride` (`void session.call`) inherit this for free.
-      p.catch((err) => {
-        if (!expected.includes(err?.code)) reportToTray(name, `${String(cname)}: ${errMessage(err)}`);
-      });
-      return p;
-    },
+    call: (cname, arg, { expected } = {}) => ask(String(cname), topic.command(name, String(cname)), arg, expected),
+    patch: (set) => ask(Object.keys(set).join(", "), topic.patch(name), { set }),
   };
 }
 

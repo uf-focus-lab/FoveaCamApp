@@ -2,6 +2,7 @@
 // answered only by the session's own state, stamped with the newest edit it had seen,
 // and credited streams go to the views that hold them open.
 import { topic } from '@lib/orchestrator/protocol';
+import { withValue } from '@lib/orchestrator/state-patch';
 import { CreditedDelivery, changedFields } from '@orchestrator/credited-stream';
 
 /** `?latency=150` holds each write back, as a busy session would. */
@@ -31,11 +32,21 @@ export function sessionChannel(ch, name, { state, contract, onWrite = () => {} }
     if (latencyMs) setTimeout(apply, latencyMs);
     else apply();
   });
+  function setState(key, value) {
+    state[key] = value;
+    ch.emit(topic.state(name), { key, value, edit: edits.get(key) });
+  }
+  ch.handle(topic.patch(name), async ({ set }) => {
+    if (latencyMs) await new Promise(resolve => setTimeout(resolve, latencyMs));
+    for (const [path, value] of Object.entries(set)) {
+      const key = path.split('.', 1)[0];
+      setState(key, withValue(state, path, value)[key]);
+      onWrite(key, state[key]);
+    }
+    return { rev: 0, set };
+  });
   return {
-    setState(key, value) {
-      state[key] = value;
-      ch.emit(topic.state(name), { key, value, edit: edits.get(key) });
-    },
+    setState,
     telemetry(values) {
       const plain = { ...values };
       for (const stream of streams) {

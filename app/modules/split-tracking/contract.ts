@@ -26,7 +26,7 @@ import {
 // Single source of truth for the shared eye/tile/gain shapes + the safe gain
 // default — the pure tracking module (never redefine them here; the session
 // and the renderer both import from the same place).
-import { DEFAULT_GAINS, type PidGains, type TileSize } from "./tracking";
+import { DEFAULT_GAINS, SMALLEST_TILE, type PidGains, type TileSize } from "./tracking";
 import type { Eye } from "@lib/eyes";
 import type { EyeRefusals } from "@lib/mirror-refusal";
 
@@ -66,6 +66,11 @@ export const splitTracking = defineContract({
      *  both eyes' servos. Default from the pure module so the two never drift. */
     gains: { ...DEFAULT_GAINS } as PidGains,
   },
+  normalise: (next) => ({
+    ...next,
+    tile: { w: Math.max(next.tile.w, SMALLEST_TILE), h: Math.max(next.tile.h, SMALLEST_TILE) },
+    gains: { kp: Math.max(next.gains.kp, 0), ki: Math.max(next.gains.ki, 0), kd: Math.max(next.gains.kd, 0) },
+  }),
   telemetry: {
     /** Refused mirror target per eye, until the next accepted follow. */
     refused: { L: null, R: null } as EyeRefusals,
@@ -110,10 +115,6 @@ export const splitTracking = defineContract({
     armCenter: cmd<{ eye: Eye }, void>(),
     /** Hot-swap BOTH eyes' tracker engine (disparity-scope idiom). */
     setTrackerType: cmd<{ type: "hybrid" | "kcf" }, void>(),
-    /** Resize the tracker template + view annotation; re-arms both armed sides. */
-    setTile: cmd<TileSize, void>(),
-    /** Retune both eyes' servo PID gains live. */
-    setGains: cmd<PidGains, void>(),
     ...captureCommands(),
     ...recordingCommands(),
   },

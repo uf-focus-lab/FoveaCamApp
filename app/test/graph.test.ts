@@ -87,6 +87,12 @@ describe("the declared graph", () => {
     expect(() => graph.apply({ nodes: base })).toThrow(/has gone/);
   });
 
+  it("names the node when params are for one it does not declare", () => {
+    const graph = ownGraph({ defer: () => {} }, "app");
+    graph.apply({ nodes: base });
+    expect(() => graph.setParams<"scale">("s", { ratio: 0.5 })).toThrow("app declares no node s");
+  });
+
   it("patches what one owner declares and applies what two share", () => {
     const memory = memoryGraph(), apply = vi.fn(memory.apply), onChange = vi.fn();
     setGraph({ ...memory, apply }, onChange);

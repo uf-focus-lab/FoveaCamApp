@@ -36,13 +36,17 @@ running type back, so the UI never shows an engine that isn't live.
 (manual steering); the next run starts at `conv.V2A[eye](volt)`. Releasing (drag END) →
 `armCenter{eye}`: the tracker `arm`s at `tileRect(frameCenter, tile, size)` —
 the FIXED center tile — and a new run of the servo begins. Dragging one side never touches
-the other. (`armEye` is the single arm helper; the swap re-arm and `setTile`
+the other. (`armEye` is the single arm helper; the swap re-arm and a new tile
 also arm at the center.)
 
-The **tile** (`state.tile`, default 512×512, drawer-configurable
-`MIN_TILE`..`MAX_TILE` = 64..1024) is the tracker template ROI, always centered
-in the frame; `setTile` re-arms both armed sides live. It is drawn + labeled at
-the frame center.
+The **tile** (`state.tile`, default 512×512) is the tracker template ROI, always centered
+in the frame, drawn and labeled there. It is [patched](../orchestration/orchestrator-protocol.md#patch)
+(`tile.w`, `tile.h`), which re-arms both armed sides live. The drawer offers 64..1024 px; the session
+takes any tile from 16 px. `tileRect` cuts one larger than the frame when it arms, so the state can
+hold a tile larger than the one in force.
+
+The **gains** (`gains.kp`, `gains.ki`, `gains.kd`) are patched one by one and reach both servos
+live: at least 0, without an upper limit.
 
 ## Actuation {#actuation}
 

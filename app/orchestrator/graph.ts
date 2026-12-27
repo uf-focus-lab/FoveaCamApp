@@ -115,7 +115,7 @@ export function ownGraph(scope: Pick<ResourceScope, "defer">, owner: string): Ow
     apply,
     setParams(id, params) {
       const node = current.nodes?.[id];
-      if (!node) return;
+      if (!node) throw new Error(`graph: ${owner} declares no node ${id}`);
       const next = { ...current, nodes: { ...current.nodes, [id]: { ...node, params } as Node } };
       if (engine.patch(owner, id, params ?? {})) current = next;
       else apply(next);

@@ -158,11 +158,16 @@ export type Contract = {
   /** Opens cameras while active: idled by force before an app switch, a camera
    *  handoff and process end. */
   hardware?: true;
+  /** What a caller asked for, made admissible: takes and returns the whole state, and is pure.
+   *  What only the hardware can refuse is refused by the session's `watch`. */
+  normalise?(next: any, previous: any): any;
   /** Telemetry keys delivered as credited streams, read only by views that open them. */
   streams?: Record<string, CreditedStream>;
 };
 
-export function defineContract<C extends Contract>(contract: C): C {
+export function defineContract<C extends Contract>(
+  contract: C & { normalise?(next: C["state"], previous: C["state"]): C["state"] },
+): C {
   return contract;
 }
 
@@ -531,6 +536,8 @@ export type StateWrite = { key: string; value: any; edit?: number };
 /** A state value for one window; `edit` is the newest of its writes to `key` the session had seen. */
 export type StatePatch = StateWrite;
 
+export type PatchRequest = { set: Record<string, unknown>; base?: number };
+
 /** Everything a new subscriber starts from, except credited streams. */
 export type SessionSeed = {
   state: StatePatch[];
@@ -553,7 +560,10 @@ export const topic = {
   status: (session: string) => `sts:${session}`,
   frame: (session: string, name: string) => `fr:${session}:${name}`,
   command: (session: string, name: string) => `cmd:${session}:${name}`,
+  /** A renderer's whole-field write, without an answer. */
   setState: (session: string) => `set:${session}`,
+  /** A request: `{ set, base? }`, answered with a `PatchAnswer`. */
+  patch: (session: string) => `patch:${session}`,
   // Per-session interest. Payload is either the legacy session name or
   // `{ name, passive?: boolean, scope?: number }`; passive observers receive state/telemetry
   // without counting toward session activation.

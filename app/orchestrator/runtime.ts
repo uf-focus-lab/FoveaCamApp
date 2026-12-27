@@ -20,6 +20,7 @@ import {
   type FramePayload,
   type FrameOf,
   type FrameTopicStats,
+  type PatchRequest,
   type SessionSeed,
   type SessionStatus,
   type SessionSubscriptionPayload,
@@ -28,6 +29,7 @@ import {
   type StateWrite,
   type TelemetryOf,
 } from "../lib/orchestrator/protocol.js";
+import { namesOneValue, pathsOf, sameValue, valueAt, withValue, type PatchAnswer } from "../lib/orchestrator/state-patch.js";
 import {
   pendingList,
   withStepState,
@@ -47,6 +49,7 @@ import type { WindowCaller } from "../lib/orchestrator/instance-messages.js";
 import { permitFor, permitted, type Permit } from "./session-access.js";
 import { AgentError, type AgentContractMetadata } from "../lib/agent/types.js";
 import { validateSchema } from "../lib/agent/schema.js";
+import { errorLine } from "@lib/util/errors";
 import { pendingCall } from "../lib/connector/endpoint.js";
 import { ConnectorError, type CallContext, type ConnectorCommand, type SessionConnectors } from "../lib/connector/types.js";
 import { CreditedDelivery, changedFields } from "./credited-stream.js";
@@ -54,6 +57,11 @@ import { CreditedDelivery, changedFields } from "./credited-stream.js";
 /** `channel` is set for a renderer's call, `signal` and `progress` for a connector call. */
 export type CommandContext = { channel?: Channel } & Partial<CallContext>;
 type CommandHandler = (arg: any, ctx?: CommandContext) => any;
+
+/** Every window acts for the one operator. */
+export const OPERATOR = "operator";
+interface StateChange<C extends Contract> { rev: number; paths: string[]; keys: string[]; previous: StateOf<C> }
+const keysOf = (paths: string[]) => [...new Set(paths.map(path => path.split(".", 1)[0]!))];
 
 /** Before main attaches the connector, no accessory exists. */
 const NO_CONNECTORS: SessionConnectors = {
@@ -107,6 +115,8 @@ export class ServerSession<C extends Contract> {
   private readonly streams = new Map<string, CreditedDelivery<Channel>>();
   get metadata(): AgentContractMetadata | null { return agentContracts()[this.name] ?? null; }
   private revision = 0;
+  /** Who last set each path, and at which revision. */
+  private readonly setBy = new Map<string, { rev: number; by: string }>();
   private readonly agentObservers = new Set<(event: unknown) => void>();
   private readonly originalCommands = new Map<string, CommandHandler>();
   private readonly patchRevisions = new Map<string, number>();
@@ -163,7 +173,7 @@ export class ServerSession<C extends Contract> {
 
   constructor(
     readonly name: string,
-    contract: C,
+    private readonly contract: C,
   ) {
     this.hardware = contract.hardware === true;
     this.state = { ...contract.state } as StateOf<C>;
@@ -274,6 +284,75 @@ export class ServerSession<C extends Contract> {
     this.revision++;
     this.agentEmit({ kind: "state", revision: this.revision, key, value });
     for (const ch of this.subscribers) this.emitState(ch, String(key), value);
+  }
+
+  /** The one way in for what a caller sets. A peer's patch based on `base` is refused whole
+   *  when one of its paths was set after that; the operator's never is.
+   *  spec: docs/spec/orchestration/orchestrator-protocol.md#patch */
+  accept(by: string, set: Record<string, unknown>, base?: number): PatchAnswer {
+    if (!set || typeof set !== "object" || Array.isArray(set)) throw new AgentError("invalid", "A patch is an object of values by path");
+    const paths = Object.keys(set);
+    let next = this.state;
+    for (const path of paths) {
+      if (!namesOneValue(this.contract.state, path)) throw new AgentError("invalid", `${path} names no single value of ${this.name}`);
+      next = withValue(next, path, set[path]);
+    }
+    for (const key of keysOf(paths)) {
+      const field = this.metadata?.state[key];
+      if (!field?.writable) {
+        if (by === OPERATOR) continue;
+        throw new AgentError("invalid", `${key} has no supported writable schema`);
+      }
+      const error = validateSchema(field.schema, next[key], key);
+      if (error) throw new AgentError("invalid", error);
+    }
+    if (by !== OPERATOR && base !== undefined) this.refuseStale(paths, base);
+
+    const change = this.take(next, paths);
+    try {
+      for (const key of change.keys) this.watched(key);
+    } catch (error) {
+      // What the watchers did before the failure goes back the way it came.
+      for (const key of change.keys) (this.state as any)[key] = change.previous[key];
+      for (const key of change.keys) reportThrow(`${this.name}.${key}`, () => this.watched(key));
+      throw new AgentError("refused", `${paths.join(", ")}: ${errorLine(error)}`, 422);
+    }
+    this.publish(by, change);
+    return { rev: change.rev, set: Object.fromEntries(change.paths.map(path => [path, valueAt(this.state, path)])) };
+  }
+
+  private refuseStale(paths: string[], base: number): void {
+    if (base > this.revision) throw new AgentError("stale", `Revision ${base} is not of this session, which is at ${this.revision}`, 409);
+    for (const path of paths) {
+      const last = this.setBy.get(path);
+      if (last && last.rev > base) throw new AgentError("stale", `${path} was set by the ${last.by} at revision ${last.rev}, after ${base}`, 409);
+    }
+  }
+
+  /** Makes `next` the state, normalised and numbered. */
+  private take(next: StateOf<C>, named: string[]): StateChange<C> {
+    const previous = { ...this.state };
+    const state: StateOf<C> = this.contract.normalise?.(next, previous) ?? next;
+    const changed = Object.keys(state).filter(key => state[key] !== previous[key]).flatMap(key =>
+      pathsOf(this.contract.state[key], state[key], key).filter(([path, value]) => !sameValue(value, valueAt(previous, path))));
+    const paths = [...new Set([...named, ...changed.map(([path]) => path)])];
+    const keys = keysOf(paths);
+    for (const key of keys) (this.state as any)[key] = state[key];
+    return { rev: ++this.revision, paths, keys, previous };
+  }
+
+  private watched(key: string): void {
+    for (const fn of this.stateWatchers) fn(key, this.state[key]);
+  }
+
+  private publish(by: string, { rev, paths, keys }: StateChange<C>, shown?: { ch: Channel; key: string; value: unknown }): void {
+    for (const path of paths) this.setBy.set(path, { rev, by });
+    for (const key of keys) {
+      const value = this.state[key];
+      this.agentEmit({ kind: "state", revision: rev, key, value });
+      for (const ch of this.subscribers)
+        if (ch !== shown?.ch || key !== shown.key || value !== shown.value) this.emitState(ch, key, value);
+    }
   }
 
   private statePatch(ch: Channel, key: string, value: unknown): StatePatch {
@@ -462,21 +541,12 @@ export class ServerSession<C extends Contract> {
     for (const fn of this.agentObservers) { try { fn(event); } catch { /* observer cannot break producer */ } }
   }
 
-  agentPatchState(patch: Record<string, unknown>, expected?: number): unknown {
-    if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new AgentError("invalid_state", "patch must be an object");
-    if (expected !== undefined && expected !== this.revision) throw new AgentError("revision_conflict", `Expected revision ${expected}; current ${this.revision}`, 409);
-    for (const [key, value] of Object.entries(patch)) {
-      const field = this.metadata?.state[key];
-      if (!field?.writable || !Object.hasOwn(this.state, key)) throw new AgentError("readonly_state", `State field ${key} has no supported writable schema`);
-      const error = validateSchema(field.schema, value); if (error) throw new AgentError("invalid_state", `${key}: ${error}`);
-    }
-    // Validation is atomic. Watcher side effects cannot be rolled back.
-    for (const [key, value] of Object.entries(patch)) {
-      this.setState(key, cloneDefault(value) as StateOf<C>[string]);
-      try { for (const fn of this.stateWatchers) fn(key, value); }
-      catch (error) { throw new AgentError("state_handler_failed", `${String(error)}; state revision is ${this.revision}`, 422); }
-    }
-    return this.agentSnapshot();
+  /** The snapshot after the patch; its `revision` is the base of the caller's next one.
+   *  An object given whole stands for each of its values. */
+  agentPatchState(set: Record<string, unknown>, base?: number): unknown {
+    const single = Object.entries(set ?? {}).flatMap(([path, value]) => pathsOf(valueAt(this.contract.state, path), value, path));
+    const answer = this.accept("Agent", Object.fromEntries(single), base);
+    return { ...this.agentSnapshot() as object, set: answer.set };
   }
 
   /** A trusted Agent call; reaches every command, offered or not. */
@@ -548,18 +618,15 @@ export class ServerSession<C extends Contract> {
         if (!seen) this.edits.set(ch, seen = new Map());
         seen.set(key, edit);
       }
-      (this.state as any)[key] = value;
-      this.revision++;
-      this.agentEmit({ kind: "state", revision: this.revision, key, value });
-      for (const fn of this.stateWatchers) reportThrow(`${this.name}.${key}`, () => fn(key, value));
-      // Echo to every *other* interested window so multi-window views stay
-      // consistent. Skip the originating channel: it already applied the
-      // value optimistically, so its own echo is pure round-trip — and on a
-      // rapid sequence of writes (e.g. a slider drag), that echo can arrive
-      // after a newer local write and transiently clobber it back to the
-      // stale value.
-      for (const peer of this.subscribers)
-        if (peer !== ch) this.emitState(peer, key, value);
+      const change = this.take({ ...this.state, [key]: value }, [key]);
+      for (const changed of change.keys)
+        for (const fn of this.stateWatchers) reportThrow(`${this.name}.${changed}`, () => fn(changed, this.state[changed]));
+      // The writer already shows its value, and an echo of it could arrive after its next edit.
+      this.publish(OPERATOR, change, { ch, key, value });
+    });
+    ch.handle(topic.patch(this.name), ({ set, base }: PatchRequest) => {
+      permit?.(this.name, { write: Object.keys(set ?? {}).join(", ") });
+      return this.accept(OPERATOR, set, base);
     });
   }
 

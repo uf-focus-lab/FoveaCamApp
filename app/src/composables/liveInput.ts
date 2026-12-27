@@ -52,6 +52,25 @@ export function frameLatest<T>(send: (value: T) => void) {
   return { push, flush };
 }
 
+/** Sends one value at a time; of those that come meanwhile only the newest follows. */
+export function newestInTurn<T>(send: (value: T) => Promise<unknown>): (value: T) => Promise<unknown> {
+  let waiting: (() => void) | undefined;
+  let inFlight = false;
+  function start(value: T) {
+    waiting = undefined;
+    inFlight = true;
+    return send(value).finally(() => {
+      inFlight = false;
+      waiting?.();
+    });
+  }
+  // The window's last edit is not lost with the answer it waits for.
+  flushOnClose(() => waiting?.());
+  return (value) => inFlight ? new Promise((resolve, reject) => {
+    waiting = () => void start(value).then(resolve, reject);
+  }) : start(value);
+}
+
 type XY = { x: number; y: number };
 export const withinPixel = (a: XY, b: XY) => Math.hypot(a.x - b.x, a.y - b.y) < 1;
 
@@ -99,3 +118,9 @@ export function useLocalEcho<T>(
     },
   });
 }
+
+/** A control on values the session takes as a patch: shows its own newest edit until the
+ *  session has answered it, then what is in force.
+ *  spec: docs/spec/orchestration/orchestrator-protocol.md#patch */
+export const usePatched = <T>(live: () => T, patch: (value: T) => Promise<unknown>): WritableComputedRef<T> =>
+  useLocalEcho(live, newestInTurn(patch));

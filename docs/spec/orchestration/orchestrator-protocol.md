@@ -86,6 +86,44 @@ grows with every edit in the window; the session stamps every state value it sen
 with the newest `edit` it had seen for that key, and the client drops a value stamped older
 than its own last edit. A correction of the last edit carries that edit's number and shows.
 
+## State patches {#patch}
+
+Source: `app/lib/orchestrator/state-patch.ts`, `ServerSession.accept`
+
+**A patch names single values, and a peer's patch is dropped whole, and named, if one of its paths
+was set after the revision it was based on.** `session.patch({ "gains.kp": 0.2 })` in a window, the
+Agent's [state route](agent-api.md#routes) and a rig app's `settings` all go through `accept`.
+
+1. A path ends at a value without fields of its own: a number, a text, a list, null. Two callers on
+   different fields of one object both keep theirs.
+2. The operator's patch is never `stale`; all windows are one operator, and the last write wins.
+3. A peer is `stale` only by its own paths. State a session writes itself, such as a loop's result,
+   raises the revision and makes nobody stale. Every answer carries the revision (`rev`) the peer
+   bases its next patch on; a second patch from the older one is stale too, by the peer's own first.
+4. The contract's `normalise(next, previous)` makes the whole state admissible, without hardware.
+   The answer's `set` holds what is in force: the paths asked for and those changed with them.
+5. Then the session's watchers run. If one throws, the state goes back, no window hears of it, and
+   the answer is `refused`. **This is the one place a watcher runs twice**: once more with the old
+   values, to undo what it had already done. One that throws on those too is reported, not run again.
+
+| Answer | |
+|---|---|
+| `{ rev, set }` | In force. Windows have been told before |
+| `invalid` | A path that names no single value, or a value not of its type (NaN too) |
+| `stale` | Names the path, who set it and when |
+| `refused` | A watcher's reason |
+
+A control on patched values uses `usePatched` ([continuous input](../application/shared-ui.md#continuous-input)).
+
+Named limits:
+
+- What a command sets with `setState` is no patch: it makes nobody stale until it is converted.
+- A patch taken while a rig app opens is answered before the visit's `watch` ran.
+- A whole-field write (`state.key = value`) is still taken, from windows only: it is normalised and
+  numbered as the operator's, but has no answer, and a watcher that throws is only reported.
+  Still on it: Disparity Scope, Manual Control, MirrorLink, Single Capture, Calibrate Drift,
+  Extrinsic and Intrinsic, and the controller panel.
+
 ## Spin-up progress model {#progress}
 
 Source: `app/lib/orchestrator/progress.ts`
