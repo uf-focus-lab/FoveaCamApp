@@ -63,5 +63,5 @@ for (const size of SIZES) for (let seed = 1; seed <= SEEDS; seed++) {
 stop(tracker.probe().name);
 drop(source);
 assert.deepEqual(lost, [], `lost ${lost.length} of ${SEEDS * SIZES.length}`);
-console.log(`127-kcf-seeds: ${SEEDS * SIZES.length} seeds found from the first frame.`);
+console.log(`128-kcf-seeds: ${SEEDS * SIZES.length} seeds found from the first frame.`);
 process.exit(0);
