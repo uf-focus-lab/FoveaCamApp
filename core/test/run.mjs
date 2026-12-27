@@ -20,7 +20,8 @@
 //   node test/run.mjs all        same as no argument.
 //
 // A test that needs the physical rig declares it in its header with a
-// `// rig: <what it needs>` line; the default sweep skips those. A test that
+// `// rig: <what it needs>` line. It opens real devices, so it runs only with
+// --rig: without it a sweep skips it, and naming it is refused. A test that
 // runs longer than the default timeout declares `// timeout-s: <seconds>`.
 //
 // With CI_FAST=1 the sweep also skips the tests that scripts/ci-skip.json
@@ -99,7 +100,9 @@ function ciSkips() {
   return skips;
 }
 
-const arg = process.argv[2];
+const args = process.argv.slice(2);
+const onRig = args.includes("--rig");
+const arg = args.find((a) => a !== "--rig");
 
 if (arg && arg !== "all") {
   const targets = matchesFor(arg);
@@ -108,17 +111,23 @@ if (arg && arg !== "all") {
     for (const f of all) console.error(`  ${stem(f)}`);
     process.exit(2);
   }
+  const refused = onRig ? [] : targets.filter(rigNeed);
+  if (refused.length) {
+    for (const f of refused) console.error(`${f} opens real devices (${rigNeed(f)}).`);
+    console.error("Nothing was run. Pass --rig to run it on the rig.");
+    process.exit(2);
+  }
   let failed = false;
   for (const f of targets) if (!run(f)) failed = true;
   process.exit(failed ? 1 : 0);
 }
 
-const rig = all.filter((f) => rigNeed(f));
+const rig = onRig ? [] : all.filter((f) => rigNeed(f));
 const skips = process.env.CI_FAST === "1" ? ciSkips() : new Map();
-const free = all.filter((f) => !rigNeed(f) && !skips.has(f));
+const free = all.filter((f) => !rig.includes(f) && !skips.has(f));
 for (const [f, reason] of skips) console.log(`- ${f} skipped (CI_FAST): ${reason}`);
 console.log(
-  `Running ${free.length} hardware-free tests (skipping ${rig.length} rig tests). Build core first if you haven't.`,
+  `Running ${free.length} tests (${onRig ? "the rig's included" : `skipping ${rig.length} rig tests`}). Build core first if you haven't.`,
 );
 const failed = free.filter((f) => !run(f));
 if (failed.length) {
@@ -126,4 +135,4 @@ if (failed.length) {
   for (const f of failed) console.error(`  ${f}`);
   process.exit(1);
 }
-console.log(`\n\x1b[32mAll ${free.length} hardware-free tests passed.\x1b[0m`);
+console.log(`\n\x1b[32mAll ${free.length} tests passed.\x1b[0m`);

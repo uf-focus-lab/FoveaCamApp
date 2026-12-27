@@ -42,6 +42,7 @@ freshly built addon.
    node test/run.mjs 01-frame  # pass more of the name to narrow
    node test/run.mjs           # run EVERY hardware-free test, report all failures
    node test/run.mjs all       # same as no argument
+   node test/run.mjs --rig 01-frame  # a rig test: opens the real devices
    ```
 
    The runner never builds core and never runs the rig tests in its `all`
@@ -59,7 +60,9 @@ license block:
 // rig: live camera
 ```
 
-The runner reads that line; there is no central list to keep in sync.
+The runner reads that line; there is no central list to keep in sync. Such a test
+opens real devices, so the runner refuses it by name and skips it in a sweep
+unless it is given `--rig`.
 
 ### Rig-gated — need the physical bench
 
