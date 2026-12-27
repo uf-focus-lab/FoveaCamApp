@@ -5,6 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { Motion } from "core/Motion";
+import { EDGE_SHARE } from "@lib/mirror-refusal";
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import { MotionNode, setMotionNodeForTest } from "@orchestrator/motion-node";
 import { setActiveController } from "@orchestrator/controller";
@@ -194,6 +195,9 @@ describe("manual-control actuation", () => {
     await new Promise((r) => setTimeout(r, 250));
   };
 
+  /** Where an eye of `range` volts is held; an angle is a hundredth of its volts here. */
+  const edge = (range: number) => EDGE_SHARE * range;
+
   it("stops a dragged split eye at the lane's range", async () => {
     const { call } = setup();
     await ready();
@@ -201,7 +205,7 @@ describe("manual-control actuation", () => {
     await call("steer", { mode: "angle", value: { x: 0.01, y: 0 } });
     motion().follow.mockClear();
     await call("splitEye", { side: "l", volt: { x: 9, y: -6 } });
-    expect(motion().follow.mock.calls[0]).toEqual(["L", { volts: { x: 5, y: -5 } }]);
+    expect(motion().follow.mock.calls[0]).toEqual(["L", { volts: { x: edge(5), y: -edge(5) } }]);
   });
 
   it("takes an eye past its range to its edge, says how far short, and moves the other one on", async () => {
@@ -211,11 +215,11 @@ describe("manual-control actuation", () => {
     motion().follow.mockClear();
     await call("steer", { mode: "angle", value: { x: 0.3, y: 0.05 } });
     expect(motion().follow.mock.calls).toEqual([
-      ["L", { volts: { x: 10, y: 5 } }],
+      ["L", { volts: { x: edge(10), y: 5 } }],
       ["R", { angles: { x: -0.3, y: 0.05 } }],
     ]);
     await flush();
-    expect(telemetry.short).toEqual({ L: expect.closeTo(0.2, 9), R: null });
+    expect(telemetry.short).toEqual({ L: expect.closeTo(0.3 - edge(10) / 100, 9), R: null });
     await call("steer", { mode: "angle", value: { x: 0.1, y: 0 } });
     expect(motion().follow).toHaveBeenLastCalledWith("both", { angles: [{ x: 0.1, y: 0 }, { x: -0.1, y: 0 }] });
     await flush();
@@ -228,7 +232,7 @@ describe("manual-control actuation", () => {
     await range(10);
     await call("steer", { mode: "angle", value: { x: 0.3, y: 0 } });
     await flush();
-    expect(telemetry.short).toEqual({ L: expect.closeTo(0.2, 9), R: expect.closeTo(0.2, 9) });
+    expect(telemetry.short).toEqual({ L: expect.closeTo(0.3 - edge(10) / 100, 9), R: expect.closeTo(0.3 - edge(10) / 100, 9) });
     await node.operator(false);
     await flush();
     expect(telemetry.short).toEqual({ L: null, R: null });
@@ -241,7 +245,7 @@ describe("manual-control actuation", () => {
     expect(telemetry.short).toEqual({ L: null, R: null });
     await call("steer", { mode: "angle", value: { x: 0.3, y: 0 } });
     await flush();
-    expect(telemetry.short).toEqual({ L: expect.closeTo(0.18, 9), R: expect.closeTo(0.18, 9) });
+    expect(telemetry.short).toEqual({ L: expect.closeTo(0.3 - edge(12) / 100, 9), R: expect.closeTo(0.3 - edge(12) / 100, 9) });
   });
 
   it("judges the targets again when the profile in use has another range", async () => {
@@ -252,9 +256,9 @@ describe("manual-control actuation", () => {
     await call("splitEye", { side: "r", volt: { x: 20, y: 0 } });
     motion().follow.mockClear();
     await range(10);
-    await vi.waitFor(() => expect(motion().follow.mock.calls).toEqual([["L", { volts: { x: 10, y: 0 } }], ["R", { volts: { x: 10, y: 0 } }]]));
+    await vi.waitFor(() => expect(motion().follow.mock.calls).toEqual([["L", { volts: { x: edge(10), y: 0 } }], ["R", { volts: { x: edge(10), y: 0 } }]]));
     await flush();
-    expect(telemetry.short).toEqual({ L: expect.closeTo(0.2, 9), R: expect.closeTo(0.1, 9) });
+    expect(telemetry.short).toEqual({ L: expect.closeTo(0.3 - edge(10) / 100, 9), R: expect.closeTo(0.2 - edge(10) / 100, 9) });
     await range(40);
     await vi.waitFor(() => expect(motion().follow.mock.calls.slice(2)).toEqual([["L", { angles: { x: 0.3, y: 0 } }], ["R", { volts: { x: 20, y: 0 } }]]));
   });
@@ -266,8 +270,8 @@ describe("manual-control actuation", () => {
     await call("steer", { mode: "angle", value: { x: 0.01, y: 0 } });
     motion().follow.mockClear();
     const revision = () => (session.agentSnapshot() as { revision: number }).revision;
-    expect(session.agentPatchState({ "pins.l": { x: 9, y: -6 } }, revision())).toMatchObject({ set: { "pins.l": { x: 5, y: -5 } } });
-    expect(motion().follow.mock.calls[0]).toEqual(["L", { volts: { x: 5, y: -5 } }]);
+    expect(session.agentPatchState({ "pins.l": { x: 9, y: -6 } }, revision())).toMatchObject({ set: { "pins.l": { x: edge(5), y: -edge(5) } } });
+    expect(motion().follow.mock.calls[0]).toEqual(["L", { volts: { x: edge(5), y: -edge(5) } }]);
     session.agentPatchState({ "aim.angle.x": 0.02 }, revision());
     expect(motion().follow).toHaveBeenLastCalledWith("both", { angles: [{ x: 0.02, y: 0 }, { x: -0.02, y: 0 }] });
     expect(session.state.pins).toEqual({ l: null, r: null });
@@ -289,7 +293,7 @@ describe("manual-control actuation", () => {
       return motion().follow.mock.calls;
     };
     const aim = (x: number) => ({ "aim.angle.x": x }), pin = { "pins.l": { x: 50, y: 0 } };
-    const pinned = ["L", { volts: { x: 10, y: 0 } }];
+    const pinned = ["L", { volts: { x: edge(10), y: 0 } }];
     expect(await reopen(pin)).toEqual([pinned, ["R", { volts: { x: 3, y: 0 } }]]);
     expect(await reopen(aim(0.05), pin)).toEqual([pinned, ["R", { angles: { x: -0.05, y: 0 } }]]);
     expect(await reopen()).toEqual([pinned, ["R", { angles: { x: -0.05, y: 0 } }]]);

@@ -11,6 +11,7 @@ import Regression from "core/Regression";
 import type { Point2d } from "core/Geometry";
 import { motionCalibration, plannedMap, type SteeringFit } from "@lib/motion-calibration";
 import { withoutDrift, type PointingDrift } from "@lib/pointing-drift";
+import { EDGE_SHARE } from "@lib/mirror-refusal";
 import { withinReach } from "@modules/manual-control/split";
 import { MotionController } from "../../core/test/support/motion-controller";
 
@@ -77,7 +78,7 @@ describe.each(["baseline", "lifted"] as const)("in the %s profile", (profile) =>
         // On the range's border, a square in volts, and just beside it.
         const c = Math.cos((i * Math.PI) / 180), s = Math.sin((i * Math.PI) / 180), k = (part * range[of]!) / Math.max(Math.abs(c), Math.abs(s));
         const angle = planned[lane].angle({ x: k * c, y: k * s });
-        const over = (v: Point2d) => Math.max(Math.abs(v.x), Math.abs(v.y)) - range[of]!;
+        const most = (v: Point2d) => Math.max(Math.abs(v.x), Math.abs(v.y)), over = (v: Point2d) => most(v) - range[of]!;
         const by = over(planned[lane].volts(angle));
         if (Math.abs(by) < D) continue;
         past += +(by > 0);
@@ -85,11 +86,22 @@ describe.each(["baseline", "lifted"] as const)("in the %s profile", (profile) =>
         rolledDiffers += +(over(steering[lane].A2V.predict(withoutDrift(angle, DRIFT[lane]))) > 0 !== by > 0);
         const { held } = withinReach({ l: angle, r: angle }, { l: null, r: null }, planned, { L: range[0], R: range[1] });
         const edge = held[lane === "L" ? "l" : "r"];
-        expect(!!edge).toBe(by > 0);
+        expect(!!edge).toBe(most(planned[lane].volts(angle)) > EDGE_SHARE * range[of]!);
         if (edge) expect(refused(lane, { volts: edge }), `${lane} ${i} deg at the edge`).toBeNull();
       }
     expect(past).toBeGreaterThan(100);
     expect(rolledDiffers, "the map with the roll would be wrong here").toBeGreaterThan(0);
+  });
+
+  it("moves an eye to the edge of its range as fast as anywhere", async () => {
+    const at = () => motion.poseAt(steadyNowNs())!.left!.volts.x;
+    motion.follow("L", { volts: { x: 0, y: 0 } });
+    await expect.poll(() => Math.abs(at()), { timeout: 5000 }).toBeLessThan(2 * D);
+    const past = { x: planned.L.angle({ x: 2 * range[0]!, y: 0 }).x, y: 0 };
+    const edge = withinReach({ l: past, r: { x: 0, y: 0 } }, { l: null, r: null }, planned, { L: range[0], R: range[1] }).held.l!;
+    motion.follow("L", { volts: edge });
+    // The planner's longest move takes 2 s.
+    await expect.poll(() => Math.abs(at() - edge.x), { timeout: 1000, interval: 10 }).toBeLessThan(2 * D);
   });
 
   afterAll(async () => {

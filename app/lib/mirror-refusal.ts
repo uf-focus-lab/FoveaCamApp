@@ -17,10 +17,15 @@ export function mirrorRefusal(error: unknown): MirrorRefusal {
   return { fault: "Refused", detail: error instanceof Error ? error.message : String(error) };
 }
 
-/** A volts target stopped at the lane's range (`rangeVolts`; unchanged when unknown). */
+/** The part of a lane's range a target may use. The planner keeps room to turn back within the range
+ *  at every point of a move: right at the edge there is none, and it falls back to its longest move, 2 s. */
+export const EDGE_SHARE = 0.999;
+
+/** A volts target stopped at the edge of the lane's range (`rangeVolts`; unchanged when unknown). */
 export function withinRange<P extends { x: number; y: number }>(p: P, rangeVolts: number | null | undefined): P {
   if (!rangeVolts) return p;
-  const clamp = (v: number) => Math.max(-rangeVolts, Math.min(rangeVolts, v));
+  const edge = EDGE_SHARE * rangeVolts;
+  const clamp = (v: number) => Math.max(-edge, Math.min(edge, v));
   return { ...p, x: clamp(p.x), y: clamp(p.y) };
 }
 
