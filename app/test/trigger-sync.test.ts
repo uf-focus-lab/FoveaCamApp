@@ -5,7 +5,7 @@
 // -------------------------------------------------------
 //
 // Trigger-sync MATCH-JOIN-coupled PURE decisions (spec disparity-scope
-// §trigger-sync): the budget-derived pair window and the engaged-only gating —
+// §trigger-sync): the budget-derived match horizon and the engaged-only gating —
 // free-run (disengaged) behavior must be untouched by construction. The
 // generic core (preconditions, rate window, failure line, op chain) is shared
 // with manual-control and exercised in trigger-sync-core.test.ts.
