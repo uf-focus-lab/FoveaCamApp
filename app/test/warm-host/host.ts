@@ -299,6 +299,8 @@ for (let visit = 0; visit < VISITS; visit++) {
   // A switch today: MAIN drains the old app, then its window goes.
   const drain = await ask<DrainResult>((id) => ({ type: "window:drain", id }));
   const drained = performance.now() - from;
+  // Cameras closing block this loop: a pin line the firmware wrote before its answer may wait unread.
+  for (let turn = 0; turn < 2; turn++) await new Promise((resolve) => setImmediate(resolve));
   const left = powered;
   w.close();
   // The controller session publishes twice a second.
