@@ -49,9 +49,6 @@
     "Draws with WebGL2 on a graphics processor, and the runner has none.": [
       "app/test/surface-gl.test.ts"
     ],
-    "OPEN DEFECT: KCF finds nothing with the pinned OpenCV, on Linux and macOS. An exact zero in its split denominator turns the whole response into NaN.": [
-      "core/test/12-kcf-tracker.ts"
-    ],
     "OPEN DEFECT: the planner reports Slew faults while tracked points are armed again. Perhaps the fake controller's slew cap, perhaps timing: not settled.": [
       "core/test/80-multi-track-links.ts"
     ]

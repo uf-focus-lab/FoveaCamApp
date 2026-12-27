@@ -45,7 +45,7 @@ test/build/led-strip-tracker
 
 ## kcf-gray {#kcf-gray}
 
-`cv::TrackerKCF::Params` — BOTH knobs are required:
+`cv::TrackerKCF::Params` — all three settings are required:
 
 1. **GRAY features, not the default CN (Color Names).** Every camera here is
    monochrome, so KCF only ever sees gray-replicated pixels. CN maps those into a
@@ -61,6 +61,8 @@ test/build/led-strip-tracker
    second `update()` (same empty-response bug family as CN-on-1ch). Listing GRAY on
    BOTH descriptor slots with `compressed_size=1` is the config that survives;
    verified 29/29 sustained on 1ch AND 3ch input.
+3. **`split_coeff = false`.** The split response is divided by `alphaf_den²` without a guard, so with
+   our features it can turn to NaN at the seed, and the tracker then finds nothing until it is armed again.
 
 ## Learning the seed
 

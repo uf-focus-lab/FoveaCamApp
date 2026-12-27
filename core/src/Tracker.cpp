@@ -40,12 +40,14 @@ using namespace cv;
 // KCF feature-set: GRAY on BOTH desc slots with compressed_size=1 — the ONLY
 // config that survives OpenCV 4.13.0 (default CN goes degenerate on our mono
 // low-texture scenes; single-slot GRAY throws on the 2nd update()). Do not
-// "simplify". spec: docs/spec/orchestration/core-trackers.md#kcf-gray
+// "simplify". The split response divides by a term that can be zero at the seed.
+// spec: docs/spec/orchestration/core-trackers.md#kcf-gray
 static cv::Ptr<cv::TrackerKCF> makeKcf() {
   cv::TrackerKCF::Params p;
   p.desc_pca = cv::TrackerKCF::GRAY;
   p.desc_npca = cv::TrackerKCF::GRAY;
   p.compressed_size = 1;
+  p.split_coeff = false;
   return cv::TrackerKCF::create(p);
 }
 
