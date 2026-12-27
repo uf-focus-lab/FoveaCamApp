@@ -101,6 +101,9 @@ public:
   // The controller goes on alone: the host's threads are not scheduled.
   void stallHost(int64_t ns);
 
+  // The controller tells now of an underrun `agoUs` ago, as of a repeat it held back.
+  void tellUnderrun(uint8_t lane, uint64_t agoUs);
+
   // The controller's lanes hold a pose with nothing queued.
   bool atRest() const;
   // The driver rail, and when it last dropped.

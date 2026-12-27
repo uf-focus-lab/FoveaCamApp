@@ -187,6 +187,14 @@ try {
   // ---- it goes while the node runs ----
   apply(false);
   assert.equal(row().epoch, epoch);
+  // A trim in the same command as a new run is sent at once, not with the next pair.
+  for (const eye of ["L", "R"] as const) patch(eye, matches[eye]!, { hz: 0.5 });
+  await sleep(100);
+  set({ turn: { L: turn, R: { x: 0, y: 0 } }, follow: 3 });
+  await waitUntil(() => off(at().L, { x: drag.x + turn.x, y: drag.y + turn.y }) < 1e-4, 200, "the trim beside a new run");
+  set({ turn: undefined, follow: 0 });
+  await waitUntil(() => off(at().L, drag) < 1e-4, 200, "no trim beside the end of a run");
+  for (const eye of ["L", "R"] as const) patch(eye, matches[eye]!, { hz: 60 });
   set({ hold: false });
   await waitUntil(() => onto(drag), 4000, "verged again");
 

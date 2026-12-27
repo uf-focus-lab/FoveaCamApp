@@ -1625,11 +1625,27 @@ void addLaps(std::vector<Scenario> &out) {
     report.expect(now.underruns == from.metrics.underruns + 1, "%d underruns", int(now.underruns - from.metrics.underruns));
     report.expect(before > 100, "at 0/0 before the output went off");
     report.expect(after == 0, "off, and not at 0/0");
-    // The planner heard of the underrun once off: no brake of it is left to end when on again.
+  });
+  // An underrun told of only after the output went off leaves no brake to end when it is on again.
+  add("underrun-told-off", [](Rig &rig, Report &report) {
+    startDying(rig);
+    rig.world.run(500 * MS);
+    rig.post(false);
+    rig.world.runUntil([&] { return !rig.stream().probe().enabled; }, SEC);
+    const int64_t moment = rig.now() - 5 * MS;
+    const auto shown = [&] {
+      const auto pose = rig.stream().poseAt(moment);
+      return pose && pose->eyes[0].valid ? pose->eyes[0].d : Vec2{NAN, NAN};
+    };
+    const Vec2 before = shown();
+    rig.world.tellUnderrun(0, 30'000);
+    rig.world.run(600 * MS); // on again sooner is refused
     rig.post(true);
     rig.world.run(200 * MS);
-    const double still = shown(off - 50 * MS);
-    report.expect(std::fabs(still - before) < 1, "%.0f d shown for the same moment once on again", still);
+    const Vec2 after = shown();
+    report.say("(%.0f, %.0f) d shown 5 ms before it went off, (%.0f, %.0f) once on again", before.x, before.y, after.x, after.y);
+    report.expect(rig.stream().probe().enabled, "not on again");
+    report.expect(std::hypot(after.x - before.x, after.y - before.y) < 20, "another past once on again");
   });
   // Raw volts, as the apps that run before a mirror record steer: once off, the shown mirror comes to
   // rest wherever in its ringing the output went.
@@ -1639,13 +1655,13 @@ void addLaps(std::vector<Scenario> &out) {
     rig.stream().setCalibration(raw);
     double worst = 0, aimed = INFINITY;
     for (int k = 0; k < 8; k++) {
-      if (k) {
+      if (k)
         rig.post(true);
-        rig.world.run(100 * MS);
-      }
       Aim aim[2];
       aim[0].target = aim[1].target = Target::volts({30, -20});
-      rig.stream().follow(LEFT | RIGHT, aim);
+      const Refusal said = rig.stream().follow(LEFT | RIGHT, aim);
+      report.expect(said.fault == Fault::None, "refused: fault %d", int(said.fault));
+      rig.world.runUntil([&] { return rig.stream().probe().lanes[0].state == "streaming"; }, SEC);
       rig.world.run(300 * MS + k * 130 * US);
       const auto farthest = [&] {
         const auto pose = rig.stream().poseAt(rig.now());
@@ -1656,7 +1672,7 @@ void addLaps(std::vector<Scenario> &out) {
       };
       aimed = std::min(aimed, farthest());
       rig.post(false);
-      rig.world.run(300 * MS);
+      rig.world.run(600 * MS); // on again sooner is refused
       worst = std::max(worst, farthest());
       report.expect(farthest() < 0.1, "%.2f V shown once off", farthest());
     }
