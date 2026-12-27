@@ -20,8 +20,9 @@ may stay streaming/locked after the process that armed them is gone. Its pieces
   (capped at 1 s). Each disable attempt is bounded at about 1 s; a lapse counts as a
   failed attempt, the port is released and retried, 3 attempts per port.
 - **Cameras.** Cameras are listed alongside the MEMS step; their acquisition stops once
-  that step settles or after 2 s, since each stop is a synchronous native call. Then each is set to run free
-  again, so another program gets pictures from it; one that refuses is only logged.
+  that step settles or after 2 s, since each stop is a synchronous native call. Once all were told to
+  stop, each that did is set to run free again, so another program gets pictures from it; one that
+  refuses is only logged, and one that did not stop keeps its trigger.
 - **Reason.** A sweep that could not confirm posts `{ type: "janitor:failed", failure }`
   to main first: which controller port or camera, and the last error.
 - **Exit.** 0 only when every port was disarmed; 1 on any failure or on the 8 s global

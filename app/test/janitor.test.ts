@@ -53,9 +53,11 @@ function fakeMems(opts: {
 }
 
 describe("janitor cameras", () => {
-  function camera(serial: string, refuses = false) {
+  const order: string[] = [];
+  function camera(serial: string, refuses: "free" | "stop" | null = null) {
     const features: Record<string, string> = { TriggerSelector: "FrameStart", ExposureMode: "TriggerWidth", TriggerMode: "On", TriggerOverlap: "ReadOut" };
     const events: string[] = [];
+    const say = (what: string) => { events.push(what); order.push(`${serial} ${what}`); };
     return {
       serial, features, events,
       isFeatureAvailable: (name: string) => name in features,
@@ -63,21 +65,34 @@ describe("janitor cameras", () => {
       setFeature: (name: string, value: string) => { features[name] = value; },
       setExposureMode: (mode: string) => { features.ExposureMode = mode; return true; },
       clearTriggers: () => {
-        if (refuses) throw new Error("refused");
-        events.push("free");
+        if (refuses === "free") throw new Error("refused");
+        say("free");
         features.TriggerMode = "Off";
       },
-      stopAcquisition: () => events.push("stop"),
-      release: () => events.push("release"),
+      stopAcquisition: () => {
+        if (refuses === "stop") throw new Error("busy");
+        say("stop");
+      },
+      release: () => say("release"),
     };
   }
 
-  it("stops every camera, then turns its trigger off; one that keeps it is still stopped", async () => {
-    const [a, b] = [camera("A"), camera("B", true)];
+  it("stops every camera, then turns the triggers off; one that keeps its own is still stopped", async () => {
+    order.length = 0;
+    const [a, b] = [camera("A"), camera("B", "free")];
     expect(await quiesceCameras(Promise.resolve(), async () => [a, b] as never)).toBeNull();
+    expect(order.slice(0, 3)).toEqual(["A stop", "B stop", "A free"]);
     expect(a.events).toEqual(["stop", "free", "release"]);
     expect(a.features).toMatchObject({ TriggerMode: "Off", ExposureMode: "Timed" });
     expect(b.events).toEqual(["stop", "release"]);
+  });
+
+  it("leaves the trigger of a camera that did not stop", async () => {
+    const [a, b] = [camera("A", "stop"), camera("B")];
+    expect(await quiesceCameras(Promise.resolve(), async () => [a, b] as never)).toBe("camera A: busy");
+    expect(a.events).toEqual(["release"]);
+    expect(a.features.TriggerMode).toBe("On");
+    expect(b.events).toEqual(["stop", "free", "release"]);
   });
 });
 

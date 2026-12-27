@@ -52,7 +52,7 @@ const faults: MotionFault[] = [];
 // How far ahead of the controller's clock each trigger failed Late here opens, and the longest this
 // process was kept from running shortly before.
 const late: { aheadUs: number; hostDelayMs: number }[] = [];
-const LATE_AFTER_NS = 200_000_000n, HOST_DELAY_MS = 20, BEAT_MS = 2;
+const LATE_AFTER_NS = 200_000_000n, HOST_DELAY_MS = 20, BEAT_MS = 2, MOST_EXCUSED = 4;
 let gaps: { at: bigint; ms: number }[] = [], beatAt = steadyNowNs();
 const hostDelayMs = () => {
   const now = steadyNowNs();
@@ -66,7 +66,7 @@ const beat = setInterval(() => {
 }, BEAT_MS);
 m.onExposure((r) => {
   records.push(r);
-  if (r.status === "Late" && !Number(r.triggerUs)) 
+  if (r.status === "Late" && !Number(r.triggerUs))
     late.push({ aheadUs: Number(r.plannedOpenUs) - fake.controllerUs(steadyNowNs()), hostDelayMs: hostDelayMs() });
 });
 m.onFault((f) => faults.push(f));
@@ -121,7 +121,8 @@ try {
   const refused = log.triggers.filter((t) => t.status === OVERLAP || t.status === MALFORMED);
   const firedRefused = log.triggers.filter((t) => t.status === LATE).length;
   const far = late.filter((l) => l.aheadUs > LATE_AHEAD_US);
-  // Only a host that measurably stood still excuses one.
+  // Only a host that measurably stood still excuses one, and only a few: a planner that
+  // holds this thread up would measure the same.
   const farLate = far.filter((l) => l.hostDelayMs < HOST_DELAY_MS).length;
   if (far.length)
     console.log(`Late over ${LATE_AHEAD_US / 1000} ms ahead: ${far.map((l) => `${(l.aheadUs / 1000).toFixed(1)} ms ahead, host held up ${l.hostDelayMs.toFixed(1)} ms`).join("; ")}`);
@@ -131,6 +132,7 @@ try {
   assert.ok((counts.Ok ?? 0) > LISTS, summary);
   assert.ok(firedRefused > 0, summary);
   assert.equal(farLate, 0, summary);
+  assert.ok(far.length <= MOST_EXCUSED, `${far.length} triggers failed Late far ahead (${summary})`);
   for (const eye of ["left", "right"] as const) {
     const fired = records
       .filter((r) => (r.status === "Ok" || r.status === "Short") && r[eye])
