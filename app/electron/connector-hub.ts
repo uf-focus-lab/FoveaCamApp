@@ -32,7 +32,7 @@ const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 const MAX_UNSENT_BYTES = 16 * 1024 * 1024;
 export const HUB_NAME = "foveacam";
 /** Whatever their case. The operator and the Agent go by the last two in what people read. */
-const RESERVED = [HUB_NAME, TARGET_PROVIDER, USER_NAME, AGENT_NAME, "operator"];
+const RESERVED = [HUB_NAME, TARGET_PROVIDER, USER_NAME, AGENT_NAME, "operator", "session"];
 
 interface WsSocket extends DialSocket {
   readyState: number;

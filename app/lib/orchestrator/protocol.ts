@@ -163,12 +163,14 @@ export type Contract = {
   normalise?(next: any, previous: any): any;
   /** State a peer may claim: every widget that edits it stands in a `ClaimBadge`. */
   claimable?: readonly string[];
+  /** State the session's own loops write what they find to. A recording holds only what is set. */
+  found?: readonly string[];
   /** Telemetry keys delivered as credited streams, read only by views that open them. */
   streams?: Record<string, CreditedStream>;
 };
 
 export function defineContract<C extends Contract>(
-  contract: C & { normalise?(next: C["state"], previous: C["state"]): C["state"]; claimable?: readonly (keyof C["state"])[] },
+  contract: C & { normalise?(next: C["state"], previous: C["state"]): C["state"]; claimable?: readonly (keyof C["state"])[]; found?: readonly (keyof C["state"])[] },
 ): C {
   return contract;
 }

@@ -80,8 +80,7 @@ describe("accessories' own descriptions", () => {
     });
     await service.start(join(dir, "0001"));
     await service.stop();
-    expect(events).toEqual(expect.arrayContaining(["accessories", "stop", "unfollowed"]));
-    expect(events.at(-1)).toBe("stop");
+    expect(events).toEqual(["accessories", "unfollowed", "stop"]);
     expect(postSettings.mock.calls).toEqual([[{ rev: 3, set: { zoom: 2 }, atSteadyNs: expect.stringMatching(/^\d+$/) }]]);
     expect(postAccessories.mock.calls[0]![0]).toMatchObject({ kind: "peers", peers: { strip: { answer: pattern }, slow: { fault: { code: "timeout" } } } });
   });

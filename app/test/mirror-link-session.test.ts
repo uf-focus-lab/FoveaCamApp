@@ -1950,8 +1950,13 @@ describe("automatic vergence timeout", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     expect(h.session.state.auto_vergence).toBe(true);
     expect(matches()).toHaveLength(2);
+    const told: unknown[] = [];
+    ctl.settings!(change => { if ("set" in change) told.push([change.by, change.set]); });
+    told.length = 0;
     await h.call("stopVergence");
     expect(matches()).toHaveLength(0);
+    const { verge, shift } = h.session.state;
+    expect(told).toEqual([{ auto_vergence: false }, { verge }, { shift }].map(set => ["session", set]));
   });
 
   it("manual start supersedes an expiry already queued behind a camera operation", async () => {
@@ -2557,8 +2562,10 @@ describe("accessory commands", () => {
       expect(h.session.stateRevision).toBeGreaterThan(before);
       for (let i = 0; i < 20; i++) await h.tick();
       expect(told).toHaveLength(6);
-      end();
       await invoke(h, "stopScan");
+      expect(told.slice(6).map(r => [r.eye, r.inForce])).toEqual([["L", null], ["R", null]]);
+      expect([at("L", ctl.hostNs), at("R", ctl.hostNs)]).toEqual([null, null]);
+      end();
       expect(follow().told).toEqual([]);
     });
 
@@ -2584,6 +2591,32 @@ describe("accessory commands", () => {
       for (let i = 0; i < 20; i++) await h.tick();
       expect(flies()[0]).toBeGreaterThan(refused);
       expect(flies()[1]).toBe(flies()[0]);
+    });
+
+    it("as an edit under way while a newer one waits behind a refused one's settle", async () => {
+      const h = await harness({ state: { scan_mode: "sawtooth", alternating: true } });
+      await invoke(h, "startScan");
+      await h.tick();
+      const { told } = follow();
+      ctl.motion.refuse = () => "Range";
+      const search = gate();
+      await h.setState("scan_amp", 0.8);
+      await h.tick(200);
+      ctl.motion.searching = search.p;
+      await h.tick(200); // the settle of the refused edit searches
+      ctl.motion.refuse = null;
+      await h.setState("scan_amp", 0.7);
+      const newest = h.session.stateRevision;
+      const before = told.length;
+      ctl.motion.refuse = () => "Range";
+      ctl.motion.searching = null;
+      search.open();
+      await settle(40);
+      expect(h.tele.scan_refused.L).not.toBeNull();
+      expect(told.slice(before)).toEqual([]);
+      ctl.motion.refuse = null;
+      for (let i = 0; i < 20; i++) await h.tick();
+      expect(told.slice(before).every(r => r.inForce === null || r.inForce >= newest)).toBe(true);
     });
 
     it("as the settings last flown when the planner refuses an edit late", async () => {

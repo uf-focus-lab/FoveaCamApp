@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { effectScope, nextTick, shallowRef } from "vue";
 import { Channel, defineContract, topic, type Contract } from "@lib/orchestrator/protocol";
 import { namesOneValue, pathsOf, withValue } from "@lib/orchestrator/state-patch";
+import { disparity } from "@modules/disparity-scope/contract";
 import { splitTracking } from "@modules/split-tracking/contract";
 import type { Caller } from "../lib/connector/types";
 import { Hub, OPERATOR, ServerSession, undoing } from "@orchestrator/runtime";
@@ -269,7 +270,7 @@ describe("a path the caller did not name", () => {
   });
 });
 
-it("followState tells the whole state, then every change a caller makes, and no refused one", async () => {
+it("followState tells the whole state, then every change with who made it, and no refused one", async () => {
   const told: unknown[] = [];
   const { state } = session, end = session.followState((change) => told.push(change));
   const from = now();
@@ -284,8 +285,23 @@ it("followState tells the whole state, then every change a caller makes, and no 
     { rev: from, set: expect.objectContaining({ gains: { kp: 0.5, ki: 0, kd: 0 }, tile: { w: 512, h: 512 } }) },
     { rev: from + 1, by: "operator", set: { gains: { kp: 1, ki: 0, kd: 0 } } },
     { rev: from + 2, by: "Agent", set: { gains: { kp: 1, ki: 2, kd: 0 } } },
+    { rev: from + 3, by: "session", set: { serials: { L: "1" } } },
   ]);
   expect(state.tile.w).toBe(512);
+});
+
+it("followState leaves out what a loop finds, until the loop is over", async () => {
+  const scope = new Hub().add(new ServerSession("disparity-scope", disparity));
+  const told: unknown[] = [];
+  scope.followState(({ by, set }) => told.push([by, set]));
+  told.length = 0;
+  scope.command("pointer", async ({ p }) => scope.setState("target", p));
+  scope.setState("target", { x: 1, y: 1 });
+  await scope.invokeCommand("pointer", { p: { x: 2, y: 2 } });
+  scope.setState("target", { x: 3, y: 3 });
+  expect(told).toEqual([["Agent", { target: { x: 2, y: 2 } }]]);
+  scope.keepFound();
+  expect(told[1]).toEqual(["session", { target: { x: 3, y: 3 } }]);
 });
 
 it("paths end at single values: arrays, nulls and empty objects are one", () => {

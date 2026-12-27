@@ -94,7 +94,7 @@ describe("accessories", () => {
 
   it("refuses reserved names, malformed messages and calls before hello", async () => {
     const { hub, port } = await launch();
-    for (const name of ["mirror-link", "operator", "Operator", "agent", "Agent", "USER"])
+    for (const name of ["mirror-link", "operator", "Operator", "agent", "Agent", "USER", "Session"])
       expect((await accessory(port, name)).seen).toMatchObject([{ type: "error", id: null, code: "bad_name" }]);
     const strip = await accessory(port, "strip");
     strip.send({ type: "invoke", command: "x.y" });

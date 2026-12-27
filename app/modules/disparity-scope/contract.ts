@@ -105,6 +105,7 @@ export const disparity = defineContract({
     pidOverride: pidOverrideState<PidReadout>(),
   },
   claimable: ["tuning"],
+  found: ["target"],
   // The session alone aims: `pointer` is the command.
   normalise: (next, { target }) => ({ ...next, target, tuning: inForce(next.tuning) }),
   telemetry: {

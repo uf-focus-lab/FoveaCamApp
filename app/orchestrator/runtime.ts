@@ -73,6 +73,9 @@ function needBase(base: unknown): asserts base is number {
 let undoes = false;
 /** True while watchers put back what a refused patch had changed: nothing in it is a command. */
 export const undoing = () => undoes;
+/** Who set what no caller did. */
+const BY_SESSION = "session";
+
 /** What every session with claimable state offers peers beside its own commands. */
 const STATE_COMMANDS: readonly ConnectorCommand[] = [
   {
@@ -638,13 +641,21 @@ export class ServerSession<C extends Contract> {
 
   get stateRevision(): number { return this.revision; }
 
-  /** Tells the whole state now, then every change a caller makes, until the returned function runs. */
+  /** Tells the whole state now, then every change, except what the session's loops find, until
+   *  the returned function runs. */
   followState(fn: (change: Omit<RecordedChange, "atSteadyNs">) => void): () => void {
     fn({ rev: this.revision, set: { ...this.state } });
     return this.observeAgent((event) => {
       const { kind, revision: rev, by, key, value } = event as { kind: string; revision: number; by?: string; key: string; value: unknown };
-      if (kind === "state" && by) fn({ rev, by, set: { [key]: value } });
+      if (kind !== "state" || !by && this.contract.found?.includes(key)) return;
+      fn({ rev, by: by ?? BY_SESSION, set: { [key]: value } });
     });
+  }
+
+  /** The loop is over: what it found is set from now on. */
+  keepFound(): void {
+    for (const key of this.contract.found ?? [])
+      this.agentEmit({ kind: "state", revision: ++this.revision, by: BY_SESSION, key, value: this.state[key] });
   }
 
   private agentEmit(event: unknown): void {

@@ -271,6 +271,7 @@ export const mirrorLink = defineContract({
       R: string | null;
     },
   },
+  found: ["verge", "shift"],
   telemetry: {
     ready: false as boolean, // calibrated triple leased + conversions loaded
     target: { x: 0, y: 0 } as Point2d, // the aimed (steer) point, wide px — the scan center unless a vergence pan holds (`scan_center_px`)

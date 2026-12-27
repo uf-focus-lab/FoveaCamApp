@@ -33,13 +33,13 @@ export const TARGETS_TOPIC = "motion/targets";
 export const ACCESSORIES_TOPIC = "accessories";
 
 /** Data channel of the app's settings: one {@link RecordedSettings} JSON message with the whole
- *  contract state, then one per field that a caller sets. */
+ *  contract state, then one per field that is set; what a loop finds is not. */
 export const SETTINGS_TOPIC = "settings";
 
 /** `set` replaces these fields of the state. Messages of one `rev` belong to one change. */
 export type RecordedChange = {
   rev: number;
-  /** Who set it: the operator, the Agent or a peer; absent in the first message. */
+  /** Who set it: `operator`, `Agent`, a peer by name, or `session` for the app itself; absent in the first message. */
   by?: string;
   /** When, on the axis of the frame timestamps; the message may be logged later. */
   atSteadyNs: string;
@@ -47,7 +47,8 @@ export type RecordedChange = {
 };
 
 /** From `atSteadyNs` the eye's exposures fly the scan settings of revision `inForce`, or, with null,
- *  an edit under way. At any time the last message with `atSteadyNs` up to it holds. */
+ *  an edit under way or no scan. At any time the last message in file order with `atSteadyNs` up to it
+ *  holds (`atSteadyNs` can go back); its settings are every `set` with `rev` up to `inForce`. */
 export type RecordedInForce = { inForce: number | null; eye: "L" | "R"; atSteadyNs: string };
 
 export type RecordedSettings = RecordedChange | RecordedInForce;

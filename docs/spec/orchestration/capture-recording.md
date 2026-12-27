@@ -314,27 +314,29 @@ Older captures may hold `external-telemetry.json` or an `externalTelemetry` fiel
 Source: `ServerSession.followState`, `RecordedSettings` in `docs/schema/fovea.ts`
 
 **A recording holds the session's contract state on the `settings` channel: all of it at the start,
-then what someone sets.** A message is `{ rev, by?, atSteadyNs, set }`: `set` replaces fields of the
-state, `rev` is the state's [revision](orchestrator-protocol.md#patch), and `by` names the operator,
-the Agent or a peer; the first message has none. The settings at a time are every `set` up to it, in
-order. A refused patch is not in it.
+then every change that is set, not found.** A message is `{ rev, by?, atSteadyNs, set }`: `set`
+replaces fields of the state, `rev` is the state's [revision](orchestrator-protocol.md#patch), and
+`by` is `operator`, `Agent`, a peer's name, or `session` for what the app sets itself. The first
+message has no `by`. The settings of a revision are every `set` up to it, in file order. A refused
+patch is not in it.
 
-- What a session finds and writes to its state itself, as Disparity Scope's tracked `target` or
-  MirrorLink's `verge` and `shift` under Auto vergence, is not in it: found values are telemetry.
-  No loop's write counts as a caller's.
-- What a command sets after its first `await` has no caller either and is missing: MirrorLink's
-  `auto_vergence`, which its start and stop commands set once the scan's queue reaches them.
-
+- The contract names in `found` the state that a loop writes: Disparity Scope's `target`,
+  MirrorLink's `verge` and `shift`. Such a write is not in the recording; one by a caller is, and so
+  are the values MirrorLink keeps when Auto vergence stops.
 - `atSteadyNs`, on the axis of the frame timestamps, is when the change was made. The message is
   logged later when it waited for the first frame: a recording begins with its frames, or the
-  viewer's timeline would start empty.
+  viewer's timeline would start empty. Without any frame, the settings are written at the stop.
 - A change is not yet in the picture when it is made: a mirror still has to move. MirrorLink says
   when it is: `{ inForce, eye, atSteadyNs }` means that from then on the eye's exposures fly the
-  scan settings of revision `inForce`, and `null` that an edit is under way. At any time the last
-  message whose `atSteadyNs` is not later holds. When the planner refuses the edit, the
-  revision last flown is in force again. While Auto vergence edits the scan, no revision is in
-  force. In the other apps, an exposure's own record in
-  `motion/exposures` says what it flew.
+  scan settings of revision `inForce`; `null` means an edit under way, or no scan. At any time the
+  last message in file order whose `atSteadyNs` is not later holds; `atSteadyNs` can go back from one
+  message to the next. In the other apps, an exposure's own record in `motion/exposures` says what
+  it flew.
+- When the planner refuses an edit, the revision last flown is in force again. A recording started
+  after that begins with the refused values and does not hold those flown; `inForce` is then lower
+  than its first `rev`.
+- While Auto vergence edits the scan, no revision is in force.
+- Camera serials and the names of peers go into the file with the state, file paths do not.
 - It is an additional channel: the format version stays 4, and a reader that does not know it, an
   older viewer or `pyfcap`, reads everything else as before.
 

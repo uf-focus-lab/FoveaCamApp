@@ -1405,7 +1405,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           finally {
             settlesPending--;
             settledNs = hostNowNs();
-            for (const side of EYES) restoreInForce(side);
+            if (settlesPending === 0) for (const side of EYES) restoreInForce(side);
             endSettling();
           }
         });
@@ -1428,7 +1428,10 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       if (settleTimer) settlesPending--;
       replaceTimer = settleTimer = null;
       replaceQueued = false;
-      inForce.L = inForce.R = null;
+      for (const side of EYES) {
+        if (inForce[side]) setInForce(side, null, hostNowNs());
+        inForce[side] = null;
+      }
       setSettling(false);
     }
 
@@ -2430,6 +2433,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       node?.dispose();
       vergenceStatus = "off";
       s.setState("auto_vergence", false);
+      s.keepFound();
       publishVergenceBlocked(null);
       publishVergenceStatus();
       s.telemetry({ vergence_places: { L: null, R: null } });
