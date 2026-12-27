@@ -1554,6 +1554,12 @@ std::string nodeOf(const Object &o, const char *fallback) {
   return v.IsString() ? v.As<String>().Utf8Value() : fallback;
 }
 
+// A test brick's value, passed on as given, NaN too.
+Vec2 rawVec2(const Napi::Value &v, const char *what) {
+  const auto o = object(v, what);
+  return {o.Get("x").ToNumber().DoubleValue(), o.Get("y").ToNumber().DoubleValue()};
+}
+
 } // namespace
 
 // A track moving at `velocity` rad/s from `direction`, sampled at `rateHz`.
@@ -1561,7 +1567,7 @@ static FN(__testTrackSource) {
   auto env = info.Env();
   try {
     const auto o = object(info[0], "options");
-    const Vec2 from = vec2(o.Get("direction"), "direction");
+    const Vec2 from = rawVec2(o.Get("direction"), "direction");
     const Vec2 velocity = o.Has("velocity") ? vec2(o.Get("velocity"), "velocity") : Vec2{};
     const double distance = numberOr(o, "distanceMm", PARALLEL);
     const uint32_t maxAge = micros(o, "maxAgeUs", 1'000'000);
@@ -1594,7 +1600,7 @@ static FN(__testSetpointSource) {
                                    : Setpoint::Kind::Direction;
     const auto v = o.Get(key);
     for (uint32_t e = 0; e < 2; e++)
-      shape.value[e] = vec2(isPair(v) ? v.As<Array>().Get(e) : v, key);
+      shape.value[e] = rawVec2(isPair(v) ? v.As<Array>().Get(e) : v, key);
     shape.distanceMm = numberOr(o, "distanceMm", PARALLEL);
     const Vec2 velocity = o.Has("velocity") ? vec2(o.Get("velocity"), "velocity") : Vec2{};
     const int64_t t0 = Arv::steadyNowNs();

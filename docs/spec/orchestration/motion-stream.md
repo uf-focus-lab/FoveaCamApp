@@ -52,6 +52,10 @@ busy with. A planner that is stuck, or in one long cycle, cannot say so: when th
 brake on empty queues 150 ms or more after it last served them, the link's
 thread reports `plannerSilent` with the length of that silence. The controller drops the drivers after a 3 s lease on its own.
 
+**A follow takes only finite targets; a non-finite one is refused as Range and
+the eye holds.** This does not cover a scan's centre, a tour, or a later sample
+of a track being followed, which reach the lane another way.
+
 ## Laps of a settled scan {#laps}
 
 A scan on a still target draws the same lap every period. **Once the lane has

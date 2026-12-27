@@ -5,6 +5,7 @@
 // -------------------------------------------------------
 #include "MotionPlanner.h"
 
+#include <cmath>
 #include <future>
 #include <thread>
 
@@ -293,11 +294,27 @@ void Stream::dropTrack(uint32_t id) {
   post([id](Planner &p) { p.tracks.erase(id); });
 }
 
+namespace {
+
+bool finite(Vec2 v) { return std::isfinite(v.x) && std::isfinite(v.y); }
+
+// An infinite distance is parallel eyes.
+bool finite(const Target &target) {
+  const Target framed = target.framed();
+  return finite(framed.value) && !std::isnan(framed.distance_mm) && finite(target.track.velocity);
+}
+
+} // namespace
+
 Refusal Stream::unreachable(uint8_t eyes, const Aim (&aim)[2]) const {
   for (int e = 0; e < 2; e++)
-    if (eyes & (1 << e))
-      if (const Fault f = reach(e, resolve(aim[e], tracks())); f != Fault::None)
+    if (eyes & (1 << e)) {
+      const Target target = resolve(aim[e], tracks());
+      if (!finite(target))
+        return {Fault::Range, e};
+      if (const Fault f = reach(e, target); f != Fault::None)
         return {f, e};
+    }
   return {};
 }
 

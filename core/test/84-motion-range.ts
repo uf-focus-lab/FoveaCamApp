@@ -8,13 +8,13 @@
 // capped at 5 V: the records' limit is the lane's range in each profile, a follow to that very voltage is taken; an
 // out-of-range follow (volts or angles) or visit throws with its lane and
 // index, a raster too fast for its turns with its shortest period; a linked setpoint out of range is refused to
-// its source and a track measured out of range through onFault; a track coasting past the range brakes inside
+// its source, as is a target without a number on one axis, and a track measured out of range through onFault; a track coasting past the range brakes inside
 // it. The running ring keeps playing through every refusal, the command
 // never leaves the range and no lane underruns.
 import assert from "node:assert/strict";
 import { steadyNowNs } from "core";
 import { Device } from "core/Controller";
-import { __testSetpointSource, type MirrorRecord, type MotionFault, open } from "core/Motion";
+import { __testSetpointSource, __testTrackSource, type MirrorRecord, type MotionFault, open } from "core/Motion";
 import { MotionController } from "./support/motion-controller.ts";
 import { sleep, waitUntil } from "./support/sim.ts";
 
@@ -125,6 +125,28 @@ for (const profile of ["baseline", "lifted"] as const) {
     source.release();
     assert.deepEqual(Object.keys(refused), ["Range"], `${profile}: linked setpoints refused: ${json(refused)} of ${emitted}`);
     assert(refused.Range! >= 3 && refused.Range! >= emitted - 1, `${profile}: every one: ${json(refused)} of ${emitted}`);
+
+    // ---- a target without a number on one axis, through a link and through the call ----
+    for (const bad of [{ x: NaN, y: 0 }, { x: 0, y: NaN }]) {
+      const setpoints = __testSetpointSource({ rateHz: 100, volts: bad });
+      const drop = motion.linkSetpoint("L", setpoints);
+      await waitUntil(() => setpoints.emitted() > 5, 2000, "setpoints emitted");
+      drop();
+      const answers = setpoints.refused();
+      setpoints.release();
+      assert.deepEqual(Object.keys(answers), ["Range"], `${profile}: ${bad.x}/${bad.y} linked: ${json(answers)}`);
+
+      const track = __testTrackSource({ rateHz: 100, direction: bad });
+      const untrack = motion.linkTrack(9, track);
+      await waitUntil(() => track.emitted() > 5, 2000, "tracks emitted");
+      untrack();
+      track.release();
+      await sleep(50);
+      const call = await thrown(() => motion.follow("L", { track: 9 }));
+      assert.deepEqual([call.code, call.lane], ["Range", "L"], `${profile}: ${bad.x}/${bad.y} called: ${call.message}`);
+      motion.dropTrack(9);
+      assert.throws(() => motion.follow("L", { volts: bad }), /must be finite/);
+    }
     assert.deepEqual(faults.slice(from), []);
 
     await sleep(100);
@@ -136,6 +158,8 @@ for (const profile of ["baseline", "lifted"] as const) {
       return Math.hypot(v.x, v.y);
     });
     assert(radius.every((r) => Math.abs(r - RING_V) < 0.05), `${profile}: ring goes on: ${json(radius)}`);
+    motion.follow("L", { volts: { x: 2, y: 0 } });
+    await waitUntil(() => Math.abs(motion.poseAt(steadyNowNs())!.left!.volts.x - 2) < 0.01, 2000, "a finite follow flies");
 
     // ---- tracks: refused where measured out of range, braked inside it when the coast leaves it ----
     const fault = faults.length;
