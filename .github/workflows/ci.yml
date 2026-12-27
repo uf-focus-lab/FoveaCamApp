@@ -50,30 +50,41 @@ jobs:
           path: .dist/native-prefix
           key: ${{ steps.native-cache.outputs.cache-primary-key }}
       - run: npm ci --ignore-scripts
-      - name: Build core
+      - id: core
+        name: Build core
         run: node scripts/packaging/build-native.mjs
+      # Each gate runs even after another failed: one run names every red gate.
       - name: Process boundaries
+        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
         run: node scripts/check-boundaries.mjs
       - name: Type check (renderer, orchestrator, electron, vite config)
+        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
         working-directory: app
         run: node ../node_modules/vue-tsc/bin/vue-tsc.js --noEmit
       - name: Unit tests
+        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
         working-directory: app
         run: node ../node_modules/vitest/vitest.mjs run
       - name: Generate Agent contracts
+        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
         run: node app/scripts/generate-agent-contracts.mjs
       - name: Firmware simulator
+        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
         run: |
           cmake -S test -B test/build
           cmake --build test/build -j --target fovea-fw-sim
       - name: Core tests (hardware-free)
+        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
         run: node core/test/run.mjs
       - name: Firmware-in-the-loop soaks
+        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
         working-directory: app
         run: node ../node_modules/vitest/vitest.mjs run -c vitest.soak.config.ts
       - name: Packaging entries
+        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
         run: node scripts/packaging/verify.mjs --required
       - name: Packaging scripts
+        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
         run: node --test scripts/packaging/packaging-test.mjs
 
   host-tests:
