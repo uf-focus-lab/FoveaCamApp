@@ -24,14 +24,18 @@ const config = workerData as {
   spliceLeadUs: number;
   strobeRiseUs: number;
   grantLifted: boolean;
+  limits: typeof import("core/Controller").Protocol.Limits;
 };
-const { fd, port } = config;
+const { fd, port, limits } = config;
 
-const D_MAX = 27852;
-const SLEW = 1310;
-const ACCEL = 1310;
-const JOIN = 65;
-const CAPACITY = 4096;
+const { D_MAX, LANE_SEGMENTS: CAPACITY } = limits;
+interface Caps {
+  slew: number;
+  accel: number;
+  join: number;
+}
+const BASELINE: Caps = { slew: limits.SLEW_D_PER_MS, accel: limits.ACCELERATION_D_PER_MS2, join: limits.JOIN_STEP_D_PER_MS };
+const LIFTED: Caps = { slew: limits.LIFTED_SLEW_D_PER_MS, accel: limits.LIFTED_ACCELERATION_D_PER_MS2, join: limits.LIFTED_JOIN_STEP_D_PER_MS };
 const TRIGGER_QUEUE = 256;
 // The firmware allows 100 µs; a JS loop sharing the host with the stream
 // thread cannot promise that, and lateness is not what these tests measure.
@@ -189,17 +193,17 @@ function evalSeg(s: Seg, t: number) {
   };
 }
 
+// The baseline profile's brake, in either profile: the firmware's lifted one is
+// shaped by the stored records, which this controller has none of.
 function brakeAxis(p: number, v: number, T: number, dt: number) {
-  const slew = SLEW / 1e3;
-  const decel = ACCEL / 1e6;
-  void slew;
+  const decel = BASELINE.accel / 1e6;
   if (dt >= T) return p + v * T * 0.5;
   const s = v < 0 ? -1 : 1;
   return p + v * dt - s * decel * dt * dt * 0.5;
 }
 function startBrake(l: Lane, t0: number, x: number, y: number, vx: number, vy: number) {
-  const slew = SLEW / 1e3;
-  const decel = ACCEL / 1e6;
+  const slew = BASELINE.slew / 1e3;
+  const decel = BASELINE.accel / 1e6;
   vx = Math.max(-slew, Math.min(slew, vx));
   vy = Math.max(-slew, Math.min(slew, vy));
   l.brake = { t0, x, vx, tx: Math.abs(vx) / decel, y, vy, ty: Math.abs(vy) / decel };
@@ -300,6 +304,7 @@ function tailPose(l: Lane) {
 }
 
 function check(p0x: number, p0y: number, join: { dx: number; dy: number; dur: number }, segs: Seg[]) {
+  const caps = profile ? LIFTED : BASELINE;
   for (const s of segs) {
     const T = s.dur;
     if (T === 0) return Status.Malformed;
@@ -307,13 +312,13 @@ function check(p0x: number, p0y: number, join: { dx: number; dy: number; dur: nu
     const ys = [p0y, s.p1y, s.p2y, s.p3y];
     for (let i = 1; i < 4; i++) if (Math.abs(xs[i]) > D_MAX || Math.abs(ys[i]) > D_MAX) return Status.Range;
     for (let i = 1; i < 4; i++)
-      for (const a of [xs, ys]) if (3 * Math.abs(a[i] - a[i - 1]) * 1000 > SLEW * T) return Status.Slew;
+      for (const a of [xs, ys]) if (3 * Math.abs(a[i] - a[i - 1]) * 1000 > caps.slew * T) return Status.Slew;
     for (let i = 2; i < 4; i++)
       for (const a of [xs, ys])
-        if (6 * Math.abs(a[i - 2] - 2 * a[i - 1] + a[i]) * 1e6 > ACCEL * T * T) return Status.Acceleration;
+        if (6 * Math.abs(a[i - 2] - 2 * a[i - 1] + a[i]) * 1e6 > caps.accel * T * T) return Status.Acceleration;
     const Tp = join.dur || 1;
-    if (3 * Math.abs((xs[1] - xs[0]) * Tp - join.dx * T) * 1000 > JOIN * T * Tp) return Status.Join;
-    if (3 * Math.abs((ys[1] - ys[0]) * Tp - join.dy * T) * 1000 > JOIN * T * Tp) return Status.Join;
+    if (3 * Math.abs((xs[1] - xs[0]) * Tp - join.dx * T) * 1000 > caps.join * T * Tp) return Status.Join;
+    if (3 * Math.abs((ys[1] - ys[0]) * Tp - join.dy * T) * 1000 > caps.join * T * Tp) return Status.Join;
     p0x = s.p3x;
     p0y = s.p3y;
     join = { dx: s.p3x - s.p2x, dy: s.p3y - s.p2y, dur: T };

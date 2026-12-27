@@ -12,7 +12,7 @@ import { closeSync } from "node:fs";
 import { once } from "node:events";
 import { MessageChannel, Worker } from "node:worker_threads";
 import { steadyNowNs } from "core";
-import { __serialTestPty } from "core/Controller";
+import { Protocol, __serialTestPty } from "core/Controller";
 
 export interface MotionControllerOptions {
   skewPpm?: number;
@@ -142,6 +142,7 @@ export class MotionController {
         spliceLeadUs: options.spliceLeadUs ?? 200,
         strobeRiseUs: options.strobeRiseUs ?? 20,
         grantLifted: options.grantLifted ?? true,
+        limits: { ...Protocol.Limits },
       },
       transferList: [channel.port2],
     });
