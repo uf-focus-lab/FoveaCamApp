@@ -156,6 +156,7 @@ export const calibrateRig = defineContract({
     serials: {} as Partial<Record<"L" | "C" | "R", string>>,
   },
   telemetry: {
+    /** Open, with its cameras; `blocked` says whether a run can start. */
     ready: false as boolean,
     /** `halted` while the mirror output is off, then `waiting` until Continue or a new run. */
     motion_status: null as StatusView | null,

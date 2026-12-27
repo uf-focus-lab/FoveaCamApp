@@ -661,10 +661,6 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
       if (!moved) throw new ConnectorError("not_ready", "The run does not wait for the operator.");
       moved();
     },
-    reset(): void {
-      state = NO_RUN;
-      solution = null;
-    },
   };
 }
 

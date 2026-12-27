@@ -100,14 +100,16 @@ the graph owned, its variables are the visit's, and nothing is reset by hand.
 1. A visit holds only what `rig` gave it or what it registered on `rig.scope`.
 2. It closes in reverse: capture and recording finish, the visit's own cleanups, the graph, the cameras.
    **Closing waits for neither an `open` still running nor a command in flight**: look at
-   `rig.scope.cancelled` after every await.
+   `rig.scope.cancelled` after every await. What must not be cut short, a calibration write, the
+   visit registers on `rig.scope`: closing waits for it.
 3. A visit's command is refused with `not_ready`, "<app> is not open", while there is no visit, and is
    listed so. Capture and recording keep their own refusals. `settings` are the commands that only
    write contract state: they are taken with the app closed too, and the visit's `watch` applies
    them, as it does a state write; what was written while the visit opened is applied at its start.
 4. All telemetry returns to its default after the visit but for the keys in `keep`.
-5. `ready` means that the app is open with its cameras. With `camerasOptional` it opens without them
-   too, `triple` is null, and the app says what is missing.
+5. `ready` means, for every app, that it is open with its cameras. It never says whether a command
+   would run: that is the command's own reason, such as "The mirror controller is not connected."
+   With `camerasOptional` an app opens without the cameras too, `triple` is null, and it says what is missing.
 
 It is for the apps that hold the triple while they are open. Extrinsic creates the calibration the
 triple needs, Mirror Dynamics leases per run, Manage Cameras and the viewer hold no triple: they stay

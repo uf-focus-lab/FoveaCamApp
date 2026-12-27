@@ -127,6 +127,8 @@ async function open({ found = true, connected = true } = {}) {
   const listed = () => Object.fromEntries((session as unknown as { commandList(): { name: string; unavailable: string | null; moves?: boolean }[] }).commandList().map(c => [c.name, c]));
   return {
     cameras, sent, tele, listed, call: (cmd: string, arg?: unknown) => client.request(topic.command("calibrate-rig", cmd), arg),
+    async leave() { session.unsubscribe(server); await session.drained(); await flush(); },
+    async visit() { session.subscribe(server); for (let i = 0; i < 10; i++) await flush(); },
     display(on: boolean) { there = on; listeners.forEach(tell => tell()); }, run: () => tele.run as RigRun,
     /** Resolves as the run comes to that visit. */
     visiting: (index: number) => new Promise<void>(resolve => { told = () => { if ((tele.run as RigRun | undefined)?.visit.index === index) resolve(); }; }),
@@ -136,7 +138,7 @@ async function open({ found = true, connected = true } = {}) {
 describe("the calibrate-rig session", () => {
   it("runs, steers in volts, gives the cameras back and keeps the evidence", async () => {
     const h = await open();
-    await vi.waitFor(() => expect(h.tele.ready).toBe(true));
+    await vi.waitFor(() => expect(h.tele).toMatchObject({ ready: true, blocked: null }));
     expect(h.listed()).toMatchObject({ start: { unavailable: null, moves: true }, stop: { unavailable: null }, nextPlacement: { unavailable: expect.any(String), moves: true }, status: { unavailable: null } });
     const result = await h.call("start", { placements: 1 });
     expect(result).toMatchObject({ poses: 1, visits: 10, ended: null, faults: expect.arrayContaining(["no_platform", "single_depth"]), holdout: { poses: 0, visits: 2 } });
@@ -155,7 +157,7 @@ describe("the calibrate-rig session", () => {
 
   it("waits for Continue when the output went off, though it is on again", async () => {
     const h = await open();
-    await vi.waitFor(() => expect(h.tele.ready).toBe(true));
+    await vi.waitFor(() => expect(h.tele).toMatchObject({ ready: true, blocked: null }));
     const second = h.visiting(2), run = h.call("start", { placements: 1 });
     await second;
     await node.operator(false);
@@ -174,7 +176,7 @@ describe("the calibrate-rig session", () => {
 
   it("waits for Continue when the controller was lost and is back", async () => {
     const h = await open();
-    await vi.waitFor(() => expect(h.tele.ready).toBe(true));
+    await vi.waitFor(() => expect(h.tele).toMatchObject({ ready: true, blocked: null }));
     const second = h.visiting(2), run = h.call("start", { placements: 1 });
     await second;
     const lost = motion;
@@ -198,7 +200,7 @@ describe("the calibrate-rig session", () => {
 
   it("never writes a calibration beside a run, nor runs beside a write", async () => {
     const h = await open();
-    await vi.waitFor(() => expect(h.tele.ready).toBe(true));
+    await vi.waitFor(() => expect(h.tele).toMatchObject({ ready: true, blocked: null }));
     const run = h.call("start", { placements: 1 });
     await vi.waitFor(() => expect(h.run().phase).not.toBe("idle"));
     await expect(h.call("apply")).rejects.toThrow("in progress");
@@ -219,18 +221,52 @@ describe("the calibrate-rig session", () => {
     await expect(h.call("revert")).rejects.toThrow("no earlier calibration");
   });
 
+  it("closing the app waits for a calibration write, and so does the next visit", async () => {
+    const h = await open();
+    await vi.waitFor(() => expect(h.tele).toMatchObject({ ready: true, blocked: null }));
+    await h.call("start", { placements: 1 });
+    await vi.waitFor(() => expect(h.tele.apply).not.toBeNull());
+    let written!: () => void;
+    ctl.write = () => new Promise<void>(resolve => { written = resolve; });
+    const write = h.call("apply");
+    await vi.waitFor(() => expect(h.tele.blocked).toMatchObject({ code: "busy" }));
+    let closed = false;
+    const left = h.leave().then(() => { closed = true; }), next = h.visit();
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(closed).toBe(false);
+    await expect(h.call("start", { placements: 1 })).rejects.toMatchObject({ code: "not_ready" });
+    written();
+    await Promise.all([write, left, next]);
+    await vi.waitFor(() => expect(h.tele).toMatchObject({ ready: true, blocked: null, apply: null }));
+  });
+
+  it("a run that closing the app ended leaves nothing for the next visit", async () => {
+    const h = await open();
+    await vi.waitFor(() => expect(h.tele).toMatchObject({ ready: true, blocked: null }));
+    const second = h.visiting(2), run = h.call("start", { placements: 1 }).catch(() => {});
+    await second;
+    await h.leave();
+    await run;
+    await expect(h.call("status")).rejects.toMatchObject({ code: "not_ready" });
+    await h.visit();
+    expect(await h.call("status")).toMatchObject({ phase: "idle", visit: { index: 0 }, result: null });
+    expect(h.tele).toMatchObject({ run: { phase: "idle" }, apply: null });
+  });
+
   it("names the part of the rig that is missing", async () => {
     const bare = await open({ found: false });
     await vi.waitFor(() => expect(bare.tele).toMatchObject({ blocked: { code: "no_cameras" } }));
     expect(bare.listed().start!.unavailable).not.toBeNull();
     await expect(bare.call("start", {})).rejects.toThrow("not all connected");
+    expect(await bare.call("status")).toMatchObject({ phase: "idle" });
+    await bare.call("stop");
     const still = await open({ connected: false });
     await vi.waitFor(() => expect(still.tele).toMatchObject({ blocked: { code: "no_controller" } }));
   });
 
   it("refuses to start without a display, and says so in its list", async () => {
     const h = await open();
-    await vi.waitFor(() => expect(h.tele.ready).toBe(true));
+    await vi.waitFor(() => expect(h.tele).toMatchObject({ ready: true, blocked: null }));
     h.display(false);
     await vi.waitFor(() => expect(h.tele.blocked).toMatchObject({ code: "no_display" }));
     expect(h.listed().start!.unavailable).toBe("No TeleCanvas display is connected.");
