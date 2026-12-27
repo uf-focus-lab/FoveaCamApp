@@ -1,11 +1,11 @@
 // Compile the real contract types; cmd() phantom values carry no runtime schema.
-// Entries are keyed by the session name passed to defineSession/defineResourceSession.
+// Entries are keyed by the session name passed to its factory.
 import ts from 'typescript';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SESSION_FACTORIES = new Set(['defineSession', 'defineResourceSession']);
+const SESSION_FACTORIES = new Set(['defineSession', 'defineResourceSession', 'defineRigApp']);
 
 export function generateAgentContracts() {
   const config = ts.readConfigFile(path.join(root, 'tsconfig.json'), ts.sys.readFile);

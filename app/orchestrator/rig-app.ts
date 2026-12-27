@@ -8,6 +8,7 @@
 // everything the visit knows lives in it: closing the app ends the visit and its variables.
 // spec: docs/spec/orchestration/orchestrator-runtime.md#rig-app
 
+import { ConnectorError } from "@lib/connector/types";
 import type { Contract } from "@lib/orchestrator/protocol";
 import type { CalibratedTriple } from "./calibration.js";
 import { ownGraph, type OwnedGraph } from "./graph.js";
@@ -17,12 +18,19 @@ import { captureAndRecord, openTriple, type captureRecordCommands } from "./trip
 
 type Commands<C extends Contract> = SessionDefinition<C>["commands"];
 type StatePatch<C extends Contract> = Partial<ServerSession<C>["state"]>;
+type RigTriple<Optional extends boolean> = Optional extends true ? CalibratedTriple | null : CalibratedTriple;
 type FileCommand = keyof ReturnType<typeof captureRecordCommands>;
 
-export interface Rig {
+/** Raw stacks and recordings: the stacks' note, and the center picture a stack keeps (default: the converted one). */
+export interface RigFiles {
+  note: string;
+  center?(triple: Pick<CalibratedTriple, "leases" | "undistort">): string;
+}
+
+export interface Rig<Optional extends boolean = false> {
   /** Ends with the visit; its cleanups run in reverse, before the graph and the cameras go. */
   readonly scope: ResourceScope;
-  readonly triple: CalibratedTriple;
+  readonly triple: RigTriple<Optional>;
   readonly graph: OwnedGraph;
   /** Shows `label` as the step of the opening now under way. */
   step(id: string): void;
@@ -39,48 +47,60 @@ export interface Visit<C extends Contract, Elsewhere extends PropertyKey> {
 
 /** Commands that only write contract state. They work with the app closed too; in a visit its
  *  `watch` applies what they wrote. */
-type Settings<C extends Contract> = { [K in keyof Commands<C>]?: (arg: Parameters<Commands<C>[K]>[0]) => StatePatch<C> };
+type Settings<C extends Contract> = { [K in keyof Commands<C>]?: (arg: Parameters<Commands<C>[K]>[0], state: ServerSession<C>["state"]) => StatePatch<C> };
 
-export interface RigApp<C extends Contract, S extends Settings<C>, F extends string | null> {
+export interface RigApp<C extends Contract, S extends Settings<C>, F extends RigFiles | null, Optional extends boolean> {
+  /** True: it opens without the cameras too, to say what is missing; `ready` stays false then. */
+  camerasOptional?: Optional;
   /** The app's own opening steps, after the cameras' and before `ready`. */
   steps?: readonly { id: string; label: string }[];
   settings?: S;
-  /** The note of its raw stacks: the kit then serves the capture and recording commands. */
+  /** Not null: the kit serves the capture and recording commands. */
   files: F;
   /** Telemetry that outlives a visit; all other returns to its default. */
   keep?: readonly string[];
-  open(rig: Rig, s: ServerSession<C>): Visit<C, NoInfer<keyof S | (F extends string ? FileCommand : never)>>
-    | Promise<Visit<C, NoInfer<keyof S | (F extends string ? FileCommand : never)>>>;
+  /** After every await, look at `rig.scope.cancelled`: the cameras are let go while it still runs. */
+  open(rig: Rig<Optional>, s: ServerSession<C>): Visit<C, NoInfer<keyof S | (F extends null ? never : FileCommand)>>
+    | Promise<Visit<C, NoInfer<keyof S | (F extends null ? never : FileCommand)>>>;
   expose?: SessionDefinition<C>["expose"];
   moves?: SessionDefinition<C>["moves"];
 }
 
-export function defineRigApp<C extends Contract, const S extends Settings<C>, F extends string | null>(
+export function defineRigApp<C extends Contract, const S extends Settings<C>, F extends RigFiles | null, Optional extends boolean = false>(
   name: string,
   contract: C,
-  app: RigApp<C, S, F>,
+  app: RigApp<C, S, F, Optional>,
 ): ServerSession<C> {
   type Handler = (arg: unknown, ctx?: unknown) => unknown;
   type AnyVisit = { commands: Record<string, Handler>; watch?: Record<string, (value: unknown, key: string) => void>; busy?(): string | null };
 
   return defineResourceSession(name, contract, (s) => {
     let visit: AnyVisit | null = null;
-    const files = app.files === null ? null : captureAndRecord(name, s, app.files);
+    /** State written while the visit opens. */
+    const unseen = new Set<string>();
+    const files = app.files && captureAndRecord(name, s, app.files.note, app.files.center);
+    const closed = `${name} is not open`;
+    const settings = app.settings as Record<string, (arg: unknown, state: unknown) => StatePatch<C>> | undefined;
+    const fileCommands = files?.commands as Record<string, Handler> | undefined;
 
+    const written = (value: unknown, key: string): void => {
+      if (visit) visit.watch?.[key]?.(value, key);
+      else unseen.add(key);
+    };
     const write = (patch: StatePatch<C>): void => {
       for (const [key, value] of Object.entries(patch)) {
         s.setState(key as never, value as never);
-        visit?.watch?.[key]?.(value, key);
+        written(value, key);
       }
     };
     const handler = (command: string): Handler => {
-      const setting = (app.settings as Record<string, (arg: unknown) => StatePatch<C>> | undefined)?.[command];
-      if (setting) return async (arg) => write(setting(arg));
-      const file = (files?.commands as Record<string, Handler> | undefined)?.[command];
+      const setting = settings?.[command];
+      if (setting) return async (arg) => write(setting(arg, s.state));
+      const file = fileCommands?.[command];
       if (file) return file;
       return async (arg, ctx) => {
         const run = visit?.commands[command];
-        if (!run) throw new Error(`${name} is not open`);
+        if (!run) throw new ConnectorError("not_ready", closed);
         return run(arg, ctx);
       };
     };
@@ -91,10 +111,11 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>, F 
         let current = "cameras";
         monitor.start(current);
         const triple = await openTriple(scope, s);
-        if (!triple) return; // stays at "Leasing cameras"; acquireTriple says why
+        if (scope.cancelled || !triple && !app.camerasOptional) return; // stays at "Leasing cameras"; acquireTriple says why
+        unseen.clear();
         const opened = await app.open({
           scope,
-          triple,
+          triple: triple as RigTriple<Optional>,
           graph: ownGraph(scope, name),
           step(id) {
             monitor.done(current);
@@ -108,11 +129,12 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>, F 
         if (scope.cancelled) return;
         visit = opened as unknown as AnyVisit;
         // No call reaches a visit that is ending; its files finish first.
-        files?.attach(scope, triple);
+        if (triple) files?.attach(scope, triple);
         scope.defer(() => {
           visit = null;
         });
-        s.telemetry({ ready: true } as never);
+        for (const key of unseen) written((s.state as Record<string, unknown>)[key], key);
+        s.telemetry({ ready: !!triple } as never);
         monitor.done(current);
         monitor.complete();
       },
@@ -122,9 +144,14 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>, F 
       },
       commands: Object.fromEntries(Object.keys(contract.commands).map((command) => [command, handler(command)])) as Commands<C>,
       watch: Object.fromEntries(Object.keys(contract.state).map((key) =>
-        [key, (value: unknown) => visit?.watch?.[key]?.(value, key)])) as unknown as SessionDefinition<C>["watch"],
+        [key, (value: unknown) => written(value, key)])) as unknown as SessionDefinition<C>["watch"],
       busy: () => files?.busy() ?? visit?.busy?.() ?? null,
-      expose: app.expose,
+      expose: app.expose && ((state, telemetry) => {
+        const list = app.expose!(state, telemetry);
+        if (visit) return list;
+        return Object.fromEntries(Object.entries(list).map(([command, unavailable]) =>
+          [command, settings?.[command] || fileCommands?.[command] ? unavailable : unavailable === null ? `${closed}.` : unavailable])) as typeof list;
+      }),
       moves: app.moves,
     };
   });

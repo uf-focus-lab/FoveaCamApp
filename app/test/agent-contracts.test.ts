@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { agentContracts } from "@lib/agent/contracts";
 
@@ -8,6 +10,15 @@ describe("agent contract generation", () => {
     for (const [name, contract] of bySession) expect(contract.session).toBe(name);
     for (const name of ["system", "controller", "multi-fovea", "calibrate-dynamics", "manual-control", "liveview"])
       expect(bySession.has(name)).toBe(true);
+  });
+
+  it("has an entry for every session, whatever defines it", () => {
+    const root = join(__dirname, "..");
+    const defined = ["modules", "orchestrator"].flatMap((dir) =>
+      readdirSync(join(root, dir), { recursive: true, encoding: "utf8" }).filter((name) => name.endsWith(".ts")).flatMap((name) =>
+        [...readFileSync(join(root, dir, name), "utf8").matchAll(/\bdefine\w+\(\s*"([\w-]+)",\s*\w+/g)].map(([, session]) => session!)));
+    expect(defined).toContain("split-tracking");
+    expect([...bySession.keys()].sort()).toEqual(defined.sort());
   });
 
   it("types bare cmd() as a null argument", () => {

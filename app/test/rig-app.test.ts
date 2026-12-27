@@ -6,9 +6,10 @@ import { Channel, cmd, defineContract, topic } from "@lib/orchestrator/protocol"
 import { createEndpointPair, flush } from "./fake-endpoint";
 
 const log = vi.hoisted(() => [] as string[]);
+const rig = vi.hoisted(() => ({ missing: false }));
 
 vi.mock("@orchestrator/calibration", () => ({
-  acquireTriple: async () => ({
+  acquireTriple: async () => rig.missing ? null : ({
     leases: Object.fromEntries(["L", "C", "R"].map((serial) => [serial, { camera: { serial }, release: () => log.push(`release ${serial}`) }])),
   }),
 }));
@@ -39,9 +40,9 @@ const open = vi.fn(({ scope }: Rig, s: { telemetry(patch: object): void }) => {
   return slow ? slow.then(() => visit) : visit;
 });
 
-function start() {
+function start(camerasOptional = false) {
   const session = defineRigApp("kit", contract, {
-    files: null, keep: ["last"], settings: { setSize: (size) => ({ size }) }, open: open as never,
+    files: null, camerasOptional, keep: ["last"], settings: { setSize: (size) => ({ size }) }, expose: () => ({ count: null, setSize: null }), open: open as never,
   });
   const [a, b] = createEndpointPair();
   const server = new Channel(a), client = new Channel(b);
@@ -68,6 +69,7 @@ beforeEach(() => {
   log.length = 0;
   fail = false;
   slow = null;
+  rig.missing = false;
   setGraph(memoryGraph());
 });
 
@@ -90,7 +92,7 @@ it("closes in reverse: the visit before the cameras", async () => {
 
 it("refuses a call while the app is closed, but takes a setting", async () => {
   const app = start();
-  await expect(app.call("count")).rejects.toThrow("kit is not open");
+  await expect(app.call("count")).rejects.toMatchObject({ code: "not_ready", message: "kit is not open" });
   await app.call("setSize", 3);
   expect(app.session.state.size).toBe(3);
   await app.visit();
@@ -123,4 +125,27 @@ it("an app closed while it opens never becomes ready, and lets everything go", a
   expect(app.telemetry.ready ?? false).toBe(false);
   await expect(app.call("count")).rejects.toThrow("kit is not open");
   expect(log).toEqual(["visit closed", "release L", "release C", "release R"]);
+});
+
+it("applies at its start what was written while it opened", async () => {
+  let done = () => {};
+  slow = new Promise((resolve) => (done = resolve));
+  const app = start();
+  await app.visit();
+  await app.call("setSize", 5);
+  expect(app.telemetry.shown).toBeUndefined();
+  done();
+  await flush();
+  await flush();
+  expect(app.telemetry).toMatchObject({ ready: true, shown: 5 });
+});
+
+it.each([false, true])("without cameras opens only an app that asks for it (%s)", async (optional) => {
+  rig.missing = true;
+  const app = start(optional);
+  await app.visit();
+  expect(app.telemetry.ready ?? false).toBe(false);
+  if (optional) expect(await app.call("count")).toBe(1);
+  else await expect(app.call("count")).rejects.toThrow("kit is not open");
+  await app.leave();
 });

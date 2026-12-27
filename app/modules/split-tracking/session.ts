@@ -46,7 +46,7 @@ export default function splitTrackingSession(): ServerSession<typeof splitTracki
       { id: "trackers", label: "Starting trackers" },
       { id: "controller", label: "Wiring controller" },
     ],
-    files: "split-tracking: raw stacks, no per-shot mirror pose (no wrap)",
+    files: { note: "split-tracking: raw stacks, no per-shot mirror pose (no wrap)" },
     settings: {
       setTile: (tile) => ({ tile }),
       setGains: (gains) => ({ gains }),

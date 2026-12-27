@@ -189,6 +189,7 @@ export function defineResourceSession<C extends Contract>(
           if (!sc.cancelled) s.fail(`activate: ${e instanceof Error ? e.message : String(e)}`);
           // What it held is let go at once, not when the window closes.
           await sc.drain();
+          if (gen === generation) await releaseMotionLeases(name);
         }
         // Superseded mid-activate → drain whatever we set up. If idle
         // already drained this scope, `drain()` is a no-op.
