@@ -216,6 +216,9 @@ about the ray to the target, rather than steering four angles that noise lets dr
      the median of how far off it is.
 
   What rule 0 cannot tell:
+  - An object at another depth that both eyes see: its two places are each other's partners wherever it stands.
+    If it outscores the target, both eyes settle on it, as on any wrong place that stays put, and the state
+    reads `locked`.
   - The 0.29° hold all that is off: the calibration, the match, and twice what the aim trails a moving target
     by. An aim 30 ms late uses them up at 4.8°/s; faster than that the vergence stands, and goes on
     once the target slows down.
