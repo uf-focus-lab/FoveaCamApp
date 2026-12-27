@@ -914,6 +914,12 @@ static void servo() {
   EXPECT(near(s.aim().x, 2));
   s.restartAt({5, 6});
   EXPECT(near(s.aim().y, 6));
+  // It forgets what a step without a value left in it.
+  s.start(Vec2{0, 0});
+  s.step({}, {1, 1}, 1 * TICK);
+  EXPECT(std::isnan(s.step({}, {std::nan(""), 1}, 2 * TICK).x));
+  s.restartAt({5, 6});
+  EXPECT(near(s.step({5, 6}, {10, 10}, 3 * TICK).x, 7));
 
   // The picture's error, in the eye's own angle; nothing without a scale.
   s.params.goal = {100, 50};

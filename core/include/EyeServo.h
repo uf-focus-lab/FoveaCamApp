@@ -34,16 +34,18 @@ public:
 
   /** Starts over, from `angle` when given, else from the last aim. */
   void start(std::optional<Vec2> angle) {
-    x_ = y_ = {};
+    forget();
     misses_ = 0;
-    lastNs_ = 0;
     running_ = true;
     if (angle)
       aim_ = *angle;
   }
   void stop() { running_ = false; }
   /** Continues from where the mirror is: an aim it could not take must not wind up. */
-  void restartAt(Vec2 angle) { aim_ = angle; }
+  void restartAt(Vec2 angle) {
+    forget();
+    aim_ = angle;
+  }
 
   bool running() const { return running_; }
   Vec2 aim() const { return aim_; }
@@ -94,6 +96,12 @@ private:
       return clamped(wanted);
     }
   };
+
+  /** The next step is proportional only. */
+  void forget() {
+    x_ = y_ = {};
+    lastNs_ = 0;
+  }
 
   Axis x_, y_;
   Vec2 aim_;

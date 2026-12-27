@@ -75,7 +75,7 @@ pose, published every telemetry tick.
   before the clock is known, or stamped ahead of now. It counts as `skipped`.
 - **Ten misses in a row end the run** (`lost`); the mirror holds its last aim.
 - An aim the stream refuses, or a fault of the eye's lane, restarts the next step from the
-  modelled mirror, so nothing winds up against the range.
+  modelled mirror, proportional only, so nothing winds up against the range.
 - `radPerPx` is 1 / (wide focal × the fovea's magnification, or the triple's zoom override).
   Without a wide intrinsic it is absent and the servo holds (`uncalibrated`).
 
