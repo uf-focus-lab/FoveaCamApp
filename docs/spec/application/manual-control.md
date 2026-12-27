@@ -29,14 +29,19 @@ split sends one follow per eye.
 ### Past the range {#range}
 
 A target past an eye's range takes that eye to its edge; the other eye goes on; what is missing is
-shown. One rule for the wide view, the sliders, the set-points and the pads (`withinReach`): the
+shown. One rule for the wide view, the sliders and the set-points (`withinReach`): the
 target's volts are cut on each axis at the lane's `rangeVolts`, and the eye is sent there in volts.
-Its tag then reads the angle it stops short (`short`), amber with a warning glyph.
+Its tag then reads the angle it stops short (`short`), amber with a warning glyph. An eye that was not
+sent, or stands since a halt, shows none. A pad's drag stops at the edge, and that is its target: it
+shows no shortfall, a wider range does not move it, and only a range that shrinks later leaves it short.
 
 The volts are the planner's own: `triple.planned` is the steering fit with the pointing drift and
 [without the roll](./calibration.md#drift), as `eyeModelOf` gives it to the planner.
 `test/planned-steering.test.ts` holds the two together. The range belongs to the profile in use and is read
 at most every 0.2 s; when it changes, the targets are judged again, which wakes no eye at rest.
+
+So a target is never refused for its range, with one brief exception: in the up to 0.2 s after the range
+shrank, a target past the new one can be refused once, with a warning, until the next judgement cuts it.
 
 ## Split fovea {#split}
 

@@ -60,9 +60,9 @@ export function withinReach(
   return { held, short };
 }
 
-/** The shortfall in degrees; undefined for none. */
+/** The shortfall in degrees; undefined for none, or less than it can show. */
 export function shortText(rad: number | null): string | undefined {
   if (rad === null) return undefined;
   const degrees = rad * 180 / Math.PI;
-  return degrees < 0.01 ? "<0.01°" : `${degrees.toFixed(degrees < 1 ? 2 : 1)}°`;
+  return degrees < 0.01 ? undefined : `${degrees.toFixed(degrees < 1 ? 2 : 1)}°`;
 }

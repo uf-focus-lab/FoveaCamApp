@@ -3,10 +3,10 @@
 // `plannedMap` against the native planner, on eyes with a pointing drift and a
 // roll: it says which angles the planner refuses, and where it puts the mirror.
 
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { steadyNowNs } from "core";
 import { Device } from "core/Controller";
-import { open, type Motion } from "core/Motion";
+import { open, type MirrorRecord, type Motion } from "core/Motion";
 import Regression from "core/Regression";
 import type { Point2d } from "core/Geometry";
 import { motionCalibration, plannedMap, type SteeringFit } from "@lib/motion-calibration";
@@ -34,63 +34,69 @@ function fitted(gain: number): SteeringFit {
 const steering = { L: fitted(1.1e-3), R: fitted(1.05e-3) };
 const planned = { L: plannedMap(steering.L, DRIFT.L), R: plannedMap(steering.R, DRIFT.R) };
 let fake: MotionController, device: Device, motion: Motion, range: number[];
+/** The controller grants the lifted profile only with mirror records. */
+const axis = { resonanceHz: 317, q: 13, gainRadPerVolt: 1 / 1100, delayUs: 25, tiltLimitRad: 0.2 };
+const record: MirrorRecord = { x: axis, y: axis, filter: { model: "bessel5", measuredHz: 120, profileHz: [120, 1000], cornerPerSetting: 0.6 }, voltageLimit: 150, slewVoltsPerMs: 8 };
 
-beforeAll(async () => {
-  fake = await MotionController.start();
-  device = new Device(fake.path);
-  await device.verifyVersion();
-  const { profile } = await device.enable({ profile: "baseline" });
-  motion = open(device);
-  motion.setProfile(profile);
-  motion.setCalibration(motionCalibration({ id: "rolled", steering, drift: DRIFT, baselineMm: 120 }));
-  await vi.waitFor(() => expect(motion.probe().lanes.every((lane) => lane.limits.rangeVolts > 0)).toBe(true));
-  range = motion.probe().lanes.map((lane) => lane.limits.rangeVolts);
-});
+describe.each(["baseline", "lifted"] as const)("in the %s profile", (profile) => {
+  beforeAll(async () => {
+    fake = await MotionController.start({ grantLifted: true });
+    device = new Device(fake.path);
+    await device.verifyVersion();
+    expect((await device.enable({ profile })).profile).toBe(profile);
+    motion = open(device);
+    motion.setProfile(profile);
+    motion.setCalibration(motionCalibration({ id: "rolled", steering, drift: DRIFT, baselineMm: 120, mirrorRecords: [record, record] }));
+    await vi.waitFor(() => expect(motion.probe().lanes.every((lane) => Math.abs(lane.limits.rangeVolts - 150) < 0.01)).toBe(true));
+    range = motion.probe().lanes.map((lane) => lane.limits.rangeVolts);
+  });
 
-const refused = (lane: "L" | "R", target: Parameters<Motion["follow"]>[1]) => {
-  try {
-    motion.follow(lane, target);
-    return null;
-  } catch (error) {
-    return (error as { code: string }).code;
-  }
-};
+  it("says where the planner puts the mirror", async () => {
+    // Under 20 V: the lifted plan of a longer step from rest fails its own slew check.
+    const angle = { x: 0.01, y: -0.005 };
+    motion.follow("both", { angles: [angle, angle] });
+    const want = { left: planned.L.volts(angle), right: planned.R.volts(angle) };
+    await expect.poll(() => {
+      const pose = motion.poseAt(steadyNowNs());
+      return Math.max(...(["left", "right"] as const).map((side) => Math.hypot(pose![side]!.volts.x - want[side].x, pose![side]!.volts.y - want[side].y)));
+    }, { timeout: 5000 }).toBeLessThan(2 * D);
+  });
 
-it.each([["L", 0], ["R", 1]] as const)("says which angles of eye %s the planner refuses", (lane, of) => {
-  let past = 0, rolledDiffers = 0;
-  for (let i = 0; i < 360; i += 3)
-    for (const part of [0.9, 0.9995, 1.0005, 1.1]) {
-      // On the range's border, a square in volts, and just beside it.
-      const c = Math.cos((i * Math.PI) / 180), s = Math.sin((i * Math.PI) / 180), k = (part * range[of]!) / Math.max(Math.abs(c), Math.abs(s));
-      const angle = planned[lane].angle({ x: k * c, y: k * s });
-      const over = (v: Point2d) => Math.max(Math.abs(v.x), Math.abs(v.y)) - range[of]!;
-      const by = over(planned[lane].volts(angle));
-      if (Math.abs(by) < D) continue;
-      past += +(by > 0);
-      expect(refused(lane, { angles: angle }), `${lane} ${i} deg by ${by} V`).toBe(by > 0 ? "Range" : null);
-      rolledDiffers += +(over(steering[lane].A2V.predict(withoutDrift(angle, DRIFT[lane]))) > 0 !== by > 0);
-      const { held } = withinReach({ l: angle, r: angle }, { l: null, r: null }, planned, { L: range[0], R: range[1] });
-      const edge = held[lane === "L" ? "l" : "r"];
-      expect(!!edge).toBe(by > 0);
-      if (edge) expect(refused(lane, { volts: edge }), `${lane} ${i} deg at the edge`).toBeNull();
+  const refused = (lane: "L" | "R", target: Parameters<Motion["follow"]>[1]) => {
+    try {
+      motion.follow(lane, target);
+      return null;
+    } catch (error) {
+      return (error as { code: string }).code;
     }
-  expect(past).toBeGreaterThan(100);
-  expect(rolledDiffers, "the map with the roll would be wrong here").toBeGreaterThan(0);
-});
+  };
 
-it("says where the planner puts the mirror", async () => {
-  const angle = { x: 0.03, y: -0.02 };
-  motion.follow("both", { angles: [angle, angle] });
-  const want = { left: planned.L.volts(angle), right: planned.R.volts(angle) };
-  await expect.poll(() => {
-    const pose = motion.poseAt(steadyNowNs());
-    return Math.max(...(["left", "right"] as const).map((side) => Math.hypot(pose![side]!.volts.x - want[side].x, pose![side]!.volts.y - want[side].y)));
-  }, { timeout: 5000 }).toBeLessThan(2 * D);
-});
+  it.each([["L", 0], ["R", 1]] as const)("says which angles of eye %s the planner refuses", (lane, of) => {
+    let past = 0, rolledDiffers = 0;
+    for (let i = 0; i < 360; i += 3)
+      for (const part of [0.9, 0.9995, 1.0005, 1.1]) {
+        // On the range's border, a square in volts, and just beside it.
+        const c = Math.cos((i * Math.PI) / 180), s = Math.sin((i * Math.PI) / 180), k = (part * range[of]!) / Math.max(Math.abs(c), Math.abs(s));
+        const angle = planned[lane].angle({ x: k * c, y: k * s });
+        const over = (v: Point2d) => Math.max(Math.abs(v.x), Math.abs(v.y)) - range[of]!;
+        const by = over(planned[lane].volts(angle));
+        if (Math.abs(by) < D) continue;
+        past += +(by > 0);
+        expect(refused(lane, { angles: angle }), `${lane} ${i} deg by ${by} V`).toBe(by > 0 ? "Range" : null);
+        rolledDiffers += +(over(steering[lane].A2V.predict(withoutDrift(angle, DRIFT[lane]))) > 0 !== by > 0);
+        const { held } = withinReach({ l: angle, r: angle }, { l: null, r: null }, planned, { L: range[0], R: range[1] });
+        const edge = held[lane === "L" ? "l" : "r"];
+        expect(!!edge).toBe(by > 0);
+        if (edge) expect(refused(lane, { volts: edge }), `${lane} ${i} deg at the edge`).toBeNull();
+      }
+    expect(past).toBeGreaterThan(100);
+    expect(rolledDiffers, "the map with the roll would be wrong here").toBeGreaterThan(0);
+  });
 
-afterAll(async () => {
-  motion?.close();
-  await device?.disable();
-  device?.close();
-  await fake?.stop();
+  afterAll(async () => {
+    motion?.close();
+    await device?.disable();
+    device?.close();
+    await fake?.stop();
+  });
 });

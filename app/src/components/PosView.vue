@@ -81,7 +81,7 @@ function crossHair() {
   // Horizontal line: left segment
   if (x - r > -l) lines.push({ x1: x - r, y1: y, x2: -l, y2: y, ...attrs });
   // Horizontal line: right segment
-  lines.push({ x1: x + r, y1: y, x2: +l, y2: y, ...attrs });
+  if (x + r < l) lines.push({ x1: x + r, y1: y, x2: +l, y2: y, ...attrs });
   return lines;
 }
 
@@ -198,7 +198,7 @@ onBeforeUnmount(abandon);
     <g style="pointer-events: all">
       <text
         :x="head.x"
-        :y="-lim - fontSize"
+        :y="-lim - 1.4 * fontSize"
         :font-size="fontSize"
         text-anchor="middle"
         dominant-baseline="central"
@@ -208,7 +208,7 @@ onBeforeUnmount(abandon);
       </text>
       <text
         :x="head.x"
-        :y="+lim + fontSize"
+        :y="+lim + 1.4 * fontSize"
         :font-size="fontSize"
         text-anchor="middle"
         dominant-baseline="central"
@@ -218,7 +218,7 @@ onBeforeUnmount(abandon);
       </text>
       <text
         :x="-head.y"
-        :y="-lim - fontSize"
+        :y="-lim - 1.4 * fontSize"
         :font-size="fontSize"
         text-anchor="middle"
         dominant-baseline="central"
@@ -229,7 +229,7 @@ onBeforeUnmount(abandon);
       </text>
       <text
         :x="+head.y"
-        :y="-lim - fontSize"
+        :y="-lim - 1.4 * fontSize"
         :font-size="fontSize"
         text-anchor="middle"
         dominant-baseline="central"

@@ -222,6 +222,28 @@ describe("manual-control actuation", () => {
     expect(telemetry.short).toEqual({ L: null, R: null });
   });
 
+  it("shows no shortfall for an eye that stands since a halt, until it is sent again", async () => {
+    const { call, telemetry } = setup();
+    await ready();
+    await range(10);
+    await call("steer", { mode: "angle", value: { x: 0.3, y: 0 } });
+    await flush();
+    expect(telemetry.short).toEqual({ L: expect.closeTo(0.2, 9), R: expect.closeTo(0.2, 9) });
+    await node.operator(false);
+    await flush();
+    expect(telemetry.short).toEqual({ L: null, R: null });
+    await node.operator(true);
+    await range(12); // judged again: no eye is woken
+    await flush();
+    expect(telemetry.short).toEqual({ L: null, R: null });
+    await call("splitEye", { side: "l", volt: { x: 1, y: 0 } });
+    await flush();
+    expect(telemetry.short).toEqual({ L: null, R: null });
+    await call("steer", { mode: "angle", value: { x: 0.3, y: 0 } });
+    await flush();
+    expect(telemetry.short).toEqual({ L: expect.closeTo(0.18, 9), R: expect.closeTo(0.18, 9) });
+  });
+
   it("judges the targets again when the profile in use has another range", async () => {
     const { call, telemetry } = setup();
     await ready();

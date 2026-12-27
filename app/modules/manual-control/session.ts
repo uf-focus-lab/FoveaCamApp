@@ -99,8 +99,9 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     if (!motion?.aimable) return;
     const angles = solve(s.state.aim);
     const { held, short } = withinReach(angles, s.state.pins, planned, judged = ranges());
+    for (const { eye, target } of eyeTargets(angles, held))
+      if (!motion.follow(eye, target, eye === "both" ? told.length > 0 : told.includes(eye)) && eye !== "both") short[eye] = null;
     s.telemetry({ short });
-    for (const { eye, target } of eyeTargets(angles, held)) motion.follow(eye, target, eye === "both" ? told.length > 0 : told.includes(eye));
   }
 
   /** The range is that of the profile in use, which the controller may grant after the targets went out. */
@@ -228,6 +229,9 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     triple, aim: () => follow(), refused: (refused) => s.telemetry({ refused }),
     poseLinks: { L: nodeId.undistort(L.camera.serial), R: nodeId.undistort(R.camera.serial) },
     outputOff: motionStatus.halted,
+    halted: (on) => {
+      if (on) s.telemetry({ short: { L: null, R: null } });
+    },
   });
   scope.defer(() => {
     motion = null;

@@ -323,7 +323,7 @@ window.addEventListener("keydown", (e) => {
         </PosView>
       </div>
       <div v-if="halted" class="split-tag on halted" :title="halted.title"><StateGlyph :state="halted.state" :title="halted.title" /> {{ halted.text }}</div>
-      <div v-else-if="short.L" class="split-tag on short" :title="short.L.title"><StateGlyph state="warning" :title="short.L.title" /> {{ short.L.text }}</div>
+      <div v-else-if="short.L" class="split-tag on short" :title="short.L.title"><StateGlyph state="warning" :title="short.L.title" /> short {{ short.L.text }}</div>
       <div v-else class="split-tag" :class="{ on: telemetry.split.l }" :style="{ '--color': THEME.L }">
         independent
       </div>
@@ -420,7 +420,7 @@ window.addEventListener("keydown", (e) => {
         </PosView>
       </div>
       <div v-if="halted" class="split-tag on halted" :title="halted.title"><StateGlyph :state="halted.state" :title="halted.title" /> {{ halted.text }}</div>
-      <div v-else-if="short.R" class="split-tag on short" :title="short.R.title"><StateGlyph state="warning" :title="short.R.title" /> {{ short.R.text }}</div>
+      <div v-else-if="short.R" class="split-tag on short" :title="short.R.title"><StateGlyph state="warning" :title="short.R.title" /> short {{ short.R.text }}</div>
       <div v-else class="split-tag" :class="{ on: telemetry.split.r }" :style="{ '--color': THEME.R }">
         independent
       </div>
