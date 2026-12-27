@@ -7,12 +7,13 @@
 // A 50 Hz scan and its exposures on the simulated rig, the drivers switched
 // off soon after each start and the scan started again at once, so the
 // controller's trigger IDs go back while the last run's are still in view.
-// Every trigger it reports is told once: none is `Unrecorded`.
+// Every trigger it reports is told once: none is `Unrecorded`. And mirrors that
+// are switched off away from rest are shown at 0/0, where the controller parks them.
 import assert from "node:assert/strict";
 import { steadyNowNs } from "core";
 import type { ScanProgram } from "core/Motion";
 import { dirOf, openRig } from "./support/rig-tracked-tour.ts";
-import { sleep } from "./support/sim.ts";
+import { sleep, waitUntil } from "./support/sim.ts";
 
 const DEG = Math.PI / 180, PERIOD_US = 20_000, PULSE_US = 7000, ROUNDS = 8;
 const program: ScanProgram = {
@@ -35,6 +36,25 @@ try {
     await sleep(600);
     await device.enable({ profile: "lifted" });
   }
+  const at = () => {
+    const { left, right } = m.poseAt(steadyNowNs())!;
+    return [left!, right!].map(({ d }) => Math.hypot(d.x, d.y));
+  };
+  const away = { angles: dirOf({ x: 900, y: 500 }) };
+  m.follow("L", away);
+  m.follow("R", away);
+  await waitUntil(() => at().every((d) => d > 1000), 2000, "away from rest");
+  await device.disable();
+  await sleep(200);
+  assert.deepEqual(at(), [0, 0], "off, and shown at the last command");
+  m.halt();
+  await sleep(600);
+  await device.enable({ profile: "lifted" });
+  await sleep(200);
+  assert.deepEqual(at(), [0, 0]);
+  m.follow("L", away);
+  m.follow("R", away);
+  await waitUntil(() => at().every((d) => d > 1000), 2000, "away again");
   await sleep(2500);
   const counts: Record<string, number> = {};
   for (const r of rig.exposures) counts[r.status] = (counts[r.status] ?? 0) + 1;

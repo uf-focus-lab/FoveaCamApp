@@ -295,21 +295,24 @@ void lateSetpoint(Rig &rig, Report &report, bool hold, uint8_t eyes, int step, i
   if (step == 2)
     rig.world.run(gapNs), stop();
   rig.world.run(100 * MS);
+  const double stood[] = {off(0), off(1)};
   if (!hold)
-    rig.post(false), rig.world.run(100 * MS), rig.post(true);
+    rig.post(false), rig.world.run(600 * MS), rig.post(true); // sooner is refused
   rig.world.run(400 * MS);
   const double left = off(0), right = off(1);
   report.say("off the setpoint by %.4f and %.4f rad", left, right);
   for (int e = 0; e < 2; e++) {
     const double d = e ? right : left;
     const bool stopped = eyes & (1 << e);
+    // Where it stopped, and still not there once the drivers were off and on again.
+    const bool stays = stood[e] > 0.04 && d > (hold ? 0.04 : 0.01);
     // Reached before the stop, it may have moved until then.
     if (step == 1 && stopped)
-      report.expect(d > 0.04, "the %c eye moved after its halt", "LR"[e]);
+      report.expect(stays, "the %c eye moved after its halt", "LR"[e]);
     if (step == 0 || !stopped)
       report.expect(d < 1e-3, "the %c eye did not take a setpoint of its own time", "LR"[e]);
     if (step == 2 && stopped && gapNs == 0)
-      report.expect(d > 0.04, "the %c eye went on after its halt", "LR"[e]);
+      report.expect(stays, "the %c eye went on after its halt", "LR"[e]);
   }
 }
 

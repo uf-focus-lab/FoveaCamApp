@@ -234,6 +234,7 @@ void Stream::Planner::endWithBrake(int e, uint64_t t0, Point16 rest, bool hold) 
 void Stream::Planner::onState(const Packet::State &st, int64_t asked, int64_t received, bool pushed) {
   state = st;
   lastStateNs = received;
+  const bool wentOff = enabled && !st.enabled;
   enabled = st.enabled != 0;
   if (enabled && st.profile <= uint8_t(Profile::Lifted) && asked >= grantedNs)
     setProfile(Profile(st.profile));
@@ -247,6 +248,10 @@ void Stream::Planner::onState(const Packet::State &st, int64_t asked, int64_t re
       l.rest = Point16{status.x, status.y};
     if (l.brake && l.rest && !l.braking && asked > l.brake->reportedNs) {
       endWithBrake(e, l.brake->t0, *l.rest, l.brake->hold);
+      l.brake.reset();
+    }
+    if (wentOff) {
+      endWithBrake(e, st.now, Point16{0, 0}, false);
       l.brake.reset();
     }
     if (!enabled && !l.resync)
