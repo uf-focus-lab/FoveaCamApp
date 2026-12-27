@@ -34,7 +34,7 @@ jobs:
           # Here, not in the job's env: setup-python replaces PKG_CONFIG_PATH.
           echo "PKG_CONFIG_PATH=$FOVEA_NATIVE_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
       - id: native-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: .dist/native-prefix
           key: native-prefix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/packaging/build-deps.py', 'scripts/packaging/native-deps.py') }}
@@ -43,6 +43,12 @@ jobs:
         run: |
           python -m pip install meson==1.7.2
           python scripts/packaging/build-deps.py "$FOVEA_NATIVE_PREFIX"
+      # Before the gates, so a red gate does not throw the build away.
+      - uses: actions/cache/save@v4
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        with:
+          path: .dist/native-prefix
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
       - run: npm ci --ignore-scripts
       - name: Build core
         run: node scripts/packaging/build-native.mjs
