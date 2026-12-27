@@ -125,7 +125,7 @@ void Stream::Planner::sampleDepth(double n) {
     m.commandPeakVolts = l.commandPeak / double(Protocol::Limits::D_PER_VOLT);
     m.timing = touring ? std::nullopt : l.timing;
     const Limits &limits = calibration.limits[size_t(profile)][e];
-    m.rangeVolts = limits.range_d / double(Protocol::Limits::D_PER_VOLT);
+    m.rangeVolts = reachVolts(limits);
     m.slewVoltsPerMs = limits.slew_d_per_ms / double(Protocol::Limits::D_PER_VOLT);
   }
   if (s.planningProbed_.exchange(false))

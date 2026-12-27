@@ -5,7 +5,7 @@
 // -------------------------------------------------------
 //
 // Range against the fake controller, in both profiles with Mirror records
-// capped at 5 V: the records' limit is the lane's range in each profile; an
+// capped at 5 V: the records' limit is the lane's range in each profile, a follow to that very voltage is taken; an
 // out-of-range follow (volts or angles) or visit throws with its lane and
 // index, a raster too fast for its turns with its shortest period; a linked setpoint out of range is refused to
 // its source and a track measured out of range through onFault; a track coasting past the range brakes inside
@@ -76,6 +76,10 @@ for (const profile of ["baseline", "lifted"] as const) {
     await sleep(300);
     const limits = motion.probe().lanes.map((l) => l.limits.rangeVolts);
     assert(limits.every((v) => Math.abs(v - LIMIT_V) < 0.01), `${profile}: record limit is the range: ${json(limits)}`);
+    for (const [e, eye] of (["L", "R"] as const).entries()) motion.follow(eye, { volts: { x: limits[e]!, y: -limits[e]! } });
+    await motion.scan("both", { shape: { kind: "ring", periodUs: 50_000, ampRad: RING_V } });
+    await waitUntil(() => motion.probe().lanes.every((l) => l.program.kind === "scan" && l.state === "streaming"), 2000, "the ring again");
+    await sleep(300);
     const underruns = (await fake.query()).lanes.map((l) => l.underruns);
 
     const calls = [
