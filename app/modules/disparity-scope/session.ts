@@ -162,7 +162,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     if (change.dof) dof = clampDof({ ...dof, ...change.dof }, limits());
     write = { n: write.n + 1, point: change.point, dof: change.dof && pick(dof, Object.keys(change.dof) as (keyof PidReadout)[]) };
     syncVergence();
-    if (aimed && !following) follow();
+    if (sentToTracks && !following) follow();
   }
 
   /** Auto-vergence is OFF (`timeout` at the slider-min `-1` sentinel, or a
@@ -364,7 +364,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     if (dragging) windowStart = now(), leastError = Infinity; // a drag is activity
     else if (r.verdict === "stepped" && nearer(r) && windowStart !== -Infinity) windowStart = now();
     status = pairStatus(r);
-    if (aimed && !following) follow();
+    if (sentToTracks && !following) follow();
   }
 
   let leastError = Infinity;
@@ -401,7 +401,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   }
 
   /** The lanes were told to follow their tracks, and whether they took it. */
-  let aimed = false;
+  let sentToTracks = false;
   let following = false;
 
   function follow(): boolean {
@@ -422,7 +422,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
         verge: dof.verge, v_shift: dof.v_shift, baselineMm: s.state.baseline,
       }));
     command({});
-    aimed = true;
+    sentToTracks = true;
     if (follow() || !l) return;
     void l.energize().then(() => { if (motion?.lease === l && !motion.halted && !following) follow(); }, () => {});
   }
@@ -531,7 +531,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   });
   scope.defer(() => {
     motion = null;
-    aimed = following = false;
+    sentToTracks = following = false;
   });
   const lease = motion.lease;
   scope.defer(lease.onFault(f => motionStatus.fault(f)));

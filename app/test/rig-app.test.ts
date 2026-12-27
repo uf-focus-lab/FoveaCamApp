@@ -15,6 +15,7 @@ vi.mock("@orchestrator/calibration", () => ({
 }));
 
 import { defineRigApp, type Rig } from "@orchestrator/rig-app";
+import { onReport } from "@orchestrator/diagnostics";
 import { setGraph } from "@orchestrator/graph";
 import { memoryGraph } from "./helpers/memory-graph";
 
@@ -182,8 +183,12 @@ it("drops what a visit says once it has ended", async () => {
   await app.visit();
   old.telemetry({ last: 9 });
   old.setState("size", 9);
+  const reports: string[] = [];
+  onReport((scope, message) => { reports.push(`${scope}: ${message}`); });
   old.fail("an old story");
+  onReport(() => {});
   await flush();
+  expect(reports).toEqual(["kit: an old story"]);
   expect(app.telemetry.last ?? 0).toBe(0);
   expect(app.session.state.size).toBe(1);
   expect(app.status.error ?? null).toBeNull();

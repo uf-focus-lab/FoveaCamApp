@@ -95,9 +95,9 @@ while its window still stands, and the next activation starts from nothing.
 
 Source: `app/orchestrator/rig-app.ts`
 
-`defineRigApp(name, contract, { open, … })` is one app over the L/C/R cameras. **A visit is
-constructed when the app opens and gone when it closes**: `open(rig)` runs with the triple leased and
-the graph owned, its variables are the visit's, and nothing is reset by hand.
+`defineRigApp(name, contract, { open, … })` is one app over the L/C/R cameras. **An app opens as one
+visit, given the cameras and a graph.** What it knows dies with it; only contract state stays. Closing
+refuses calls, finishes files, then undoes the visit in reverse, cameras last.
 
 1. A visit holds only what `rig` gave it or what it registered on `rig.scope`.
 2. It closes in reverse: capture and recording finish, the visit's own cleanups, the graph, the cameras.
@@ -105,7 +105,8 @@ the graph owned, its variables are the visit's, and nothing is reset by hand.
    `rig.scope.cancelled` after every await. What must not be cut short, a calibration write, the
    visit registers on `rig.scope`: closing waits for it, and `busy` is asked until the last cleanup
    has run, so an exiting process gives it the time of a recording.
-   What a visit says after that, `telemetry`, `setState` or `fail`, is dropped.
+   What a visit says after that, `telemetry`, `setState` or `fail`, is dropped; the reason of a
+   `fail` still goes to the log and the error tray.
 3. A visit's command is refused with `not_ready`, "<app> is not open", while there is no visit, and is
    listed so. Capture and recording keep their own refusals. `settings` are the commands that only
    write contract state: they are taken with the app closed too, and the visit's `watch` applies
@@ -114,6 +115,9 @@ the graph owned, its variables are the visit's, and nothing is reset by hand.
 5. `ready` means, for every app, that it is open with its cameras. It never says whether a command
    would run: that is the command's own reason, such as "The mirror controller is not connected."
    With `camerasOptional` an app opens without the cameras too, `triple` is null, and it says what is missing.
+6. **Opening an app is a command** ([the halt rule](controller.md#motion-session)): its motion lease is new. With the
+   output off a new visit waits as any does; with it on, the eyes move to the visit's aim, though the
+   visit before was still `waiting` for a command.
 
 It is for the apps that hold the triple while they are open. Extrinsic creates the calibration the
 triple needs, Mirror Dynamics leases per run, Manage Cameras and the viewer hold no triple: they stay

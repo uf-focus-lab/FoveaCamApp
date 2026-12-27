@@ -11,6 +11,7 @@
 import { ConnectorError } from "@lib/connector/types";
 import type { Contract } from "@lib/orchestrator/protocol";
 import type { CalibratedTriple } from "./calibration.js";
+import { report } from "./diagnostics.js";
 import { ownGraph, type OwnedGraph } from "./graph.js";
 import { defineResourceSession, type ResourceScope } from "./resource-session.js";
 import type { ServerSession, SessionDefinition } from "./runtime.js";
@@ -66,14 +67,17 @@ export interface RigApp<C extends Contract, S extends Settings<C>, F extends Rig
   moves?: SessionDefinition<C>["moves"];
 }
 
-/** The session as one visit sees it: what the visit still says once `ended` is dropped. */
+/** The session as one visit sees it: once `ended`, what the visit still says is dropped, but a failure is reported. */
 function visitSession<C extends Contract>(s: ServerSession<C>, ended: () => boolean): ServerSession<C> {
-  const says = new Set<string | symbol>(["telemetry", "setState", "fail"]);
+  const late = new Map<string | symbol, (reason: string) => void>([
+    ["telemetry", () => {}], ["setState", () => {}], ["fail", (reason) => report(s.name, reason)],
+  ]);
   return new Proxy(s, {
     get(target, key) {
       const value: unknown = Reflect.get(target, key, target);
       if (typeof value !== "function") return value;
-      return says.has(key) ? (...args: unknown[]) => { if (!ended()) value.apply(target, args); } : value.bind(target);
+      const instead = late.get(key);
+      return instead ? (...args: [string]) => ended() ? instead(...args) : value.apply(target, args) : value.bind(target);
     },
     set: (target, key, value) => Reflect.set(target, key, value, target),
   });
