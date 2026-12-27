@@ -246,7 +246,8 @@ void Stream::Planner::onState(const Packet::State &st, int64_t asked, int64_t re
     l.queue.reported(status.playing_seq, settled ? status.tail_seq : l.queue.tail(), status.free);
     if (settled)
       l.rest = Point16{status.x, status.y};
-    if (l.brake && l.rest && !l.braking && asked > l.brake->reportedNs) {
+    // The outputs of a controller that is off say nothing of where a brake came to rest.
+    if (enabled && l.brake && l.rest && !l.braking && asked > l.brake->reportedNs) {
       endWithBrake(e, l.brake->t0, *l.rest, l.brake->hold);
       l.brake.reset();
     }

@@ -73,7 +73,7 @@ command and whether the drivers may be on.
 - `acquire(owner, {eyes, from, type})` returns a [motion lease](#motion-lease)
   for `L`, `R` or both. Each eye has one owner; a second claim throws
   `The L mirror is held by <owner>`.
-- `poseAt(hostNs)` is the commanded and modelled mirror pose at a host time,
+- `poseAt(hostNs)` is the commanded and modelled mirror pose at a host time (while a lost link is taken down, the last command; null once the stream is closed),
   in d, volts and own angles; `angles` are the current eye model's inverse of
   the volts, drift included, and null for an identity eye.
 - `onExposure` / `onFault` fan out every record and fault of the stream.

@@ -1604,6 +1604,29 @@ void addLaps(std::vector<Scenario> &out) {
     report.expect(now.underruns == from.metrics.underruns + 1, "%d underruns", int(now.underruns - from.metrics.underruns));
     report.expect(after.size() == 1 && after.count("Ok") && now.lanes[0].laps == "repeated", "after it: %s", listed(after).c_str());
   });
+  // The scan brakes past its grant, and the output goes off before the planner hears of either:
+  // the mirror is not shown at the controller's 0/0 before that.
+  add("stalled-off", [](Rig &rig, Report &report) {
+    startDying(rig);
+    const Mark from = mark(rig);
+    const int64_t begin = rig.now();
+    rig.stream().stall(1500);
+    rig.world.run(1000 * MS);
+    rig.post(false);
+    const int64_t off = rig.now();
+    rig.world.run(400 * MS);
+    const auto shown = [&](int64_t at) {
+      const auto pose = rig.stream().poseAt(at);
+      return pose && pose->eyes[0].valid ? std::hypot(pose->eyes[0].d.x, pose->eyes[0].d.y) : NAN;
+    };
+    const double before = shown(off - 50 * MS), after = shown(rig.now());
+    const Metrics now = rig.stream().probe();
+    report.say("%d underruns, %.0f d shown %.0f ms after the stall began, %.0f d once off",
+               int(now.underruns - from.metrics.underruns), before, double(off - 50 * MS - begin) / 1e6, after);
+    report.expect(now.underruns == from.metrics.underruns + 1, "%d underruns", int(now.underruns - from.metrics.underruns));
+    report.expect(before > 100, "at 0/0 before the output went off");
+    report.expect(after == 0, "off, and not at 0/0");
+  });
   // A drag sends each lap it flies, not the laps the next edit drops.
   add("drag-cost", [](Rig &rig, Report &report) {
     const int64_t anchor = rig.now() + 30 * MS;
