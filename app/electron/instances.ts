@@ -181,10 +181,10 @@ export function createInstances(deps: InstanceDeps) {
       // `notifyDown` runs inside onExit and reads the ring: drop it only after.
       registry.onExit(id, code ?? null);
       instanceLogs.delete(id);
-      // A dead instance has nothing left to drain.
+      // A dead instance has nothing left to drain; its ack said what became of the mirrors.
       const map = instanceDrains.get(id);
       if (map) {
-        for (const resolve of map.values()) resolve({ status: "ok", disarmed: false });
+        for (const resolve of map.values()) resolve({ status: "ok", disarmed: !!registry.get(id)?.quiesced });
         instanceDrains.delete(id);
       }
     });
@@ -298,10 +298,11 @@ export function createInstances(deps: InstanceDeps) {
   /** The switch drain: only a refusal keeps the current app. A timed-out drain
    *  may have disposed its sessions, so it is torn down like a success. The new
    *  instance waits for this one to be dead, and swept by the janitor unless its
-   *  teardown acknowledges the mirrors off. */
+   *  teardown acknowledges the mirrors off. One that is already ending (its window was
+   *  closed) is not asked: it may still be finishing its files, and the new one waits for it. */
   async function drainSessions(): Promise<{ ok: boolean; reason?: string }> {
     const cur = registry.currentHardware();
-    if (!cur) return { ok: true };
+    if (!cur || cur.phase === "draining") return { ok: true };
     const result = await drainInstance(cur);
     if (result.status === "refused") return { ok: false, reason: result.reason };
     if (result.status === "ok" && !result.disarmed) console.error(`[main] ${cur.id} drained without its mirrors confirmed off`);

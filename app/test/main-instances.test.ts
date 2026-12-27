@@ -83,6 +83,23 @@ it("says when a drained app's mirrors were not confirmed off, and ends the insta
   said.mockRestore();
 });
 
+it("asks nothing of an app that is already ending, and takes its ack for the mirrors", async () => {
+  const said = vi.spyOn(console, "error").mockImplementation(() => {});
+  const ending = open();
+  ending.instances.registry.teardown(ending.inst.id);
+  expect(await ending.instances.drainSessions()).toEqual({ ok: true }); // though it still records
+  expect(ending.proc.sent.some(({ type }) => type === "window:drain")).toBe(false);
+
+  // Its window closes while it is asked, and it ends before it answers.
+  const asked = open(), drained = asked.instances.drainSessions();
+  asked.instances.registry.teardown(asked.inst.id);
+  asked.post({ type: "quiesced" });
+  asked.proc.emit("exit", 0);
+  expect(await drained).toEqual({ ok: true });
+  expect(said.mock.calls.flat().filter((line) => /without its mirrors/.test(String(line)))).toEqual([]);
+  said.mockRestore();
+});
+
 it("records a teardown's steps, its ack and its exit", () => {
   const h = open();
   h.instances.registry.teardown(h.inst.id);

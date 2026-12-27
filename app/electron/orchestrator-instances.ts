@@ -46,6 +46,8 @@ export interface InstanceView {
   readonly sessionName: string;
   /** Has main sent "hardware-clear" (acquisition allowed)? */
   readonly hardwareCleared: boolean;
+  /** It acknowledged a clean end: mirrors disarmed and cameras closed. */
+  readonly quiesced: boolean;
 }
 
 type TimerToken = ReturnType<typeof setTimeout>;
@@ -145,6 +147,7 @@ function view(rec: InstanceRec): InstanceView {
     phase: rec.phase,
     sessionName: rec.sessionName,
     hardwareCleared: rec.hardwareCleared,
+    quiesced: rec.quiesced,
   };
 }
 
