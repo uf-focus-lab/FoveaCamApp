@@ -7,7 +7,8 @@ independent program with its own `main`; there is no test framework and no
 shared runner state. They are numbered in rough historical/dependency order,
 not by suite.
 
-These are **not** run by CI or `npm test`. They are the bench/rig tool: you run
+The fast CI gate runs them with `CI_FAST=1`, less those that `scripts/ci-skip.json`
+lists; the full CI run flies all that need no rig. They are also the bench/rig tool: you run
 the one you're working on (or the whole hardware-free sweep) by hand against a
 freshly built addon.
 
