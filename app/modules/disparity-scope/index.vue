@@ -20,7 +20,7 @@ import { nodeId } from "@lib/orchestrator/graph-contract";
 import { degrees, clamp } from "@lib/util";
 import { logScale } from "@lib/conversion";
 import { distanceToVerge } from "@lib/stereo";
-import { GAINS } from "@lib/vergence/tuning";
+import { GAINS, type Gains } from "@lib/vergence/tuning";
 import {
   disparity,
   DEFAULT_TUNING,
@@ -44,7 +44,7 @@ import InlineSelect from "@src/components/InlineSelect.vue";
 import Drawer from "@src/components/Drawer.vue";
 import RangeSlider from "@src/ui/RangeSlider.vue";
 import { useCenterView } from "@src/composables/center-view";
-import { useLocalEcho, withinPixel } from "@src/composables/liveInput";
+import { useLocalEcho, usePatched, withinPixel } from "@src/composables/liveInput";
 import SingleSelect, {
   type SingleSelectOption,
 } from "@src/inputs/single-select.vue";
@@ -113,26 +113,21 @@ const foveaFootprint = computed(() =>
   foveaFootprintOnWide(telemetry.size, match_zoom.value),
 );
 
-// Every tuning write replaces the whole `state.tuning` object — it's a single
-// customRef, so a nested `state.tuning.x = v` reaches neither server nor render.
-function setTuning<K extends keyof Tuning>(key: K, value: Tuning[K]): void {
-  state.tuning = { ...state.tuning, [key]: value };
-}
+const tuned = (key: keyof Tuning) => usePatched(() => state.tuning[key], (value) => session.patch({ [`tuning.${key}`]: value }));
+const gains = Object.fromEntries(GAINS.map(({ key }) => [key, tuned(key)])) as Record<keyof Gains, ReturnType<typeof tuned>>;
+const timeout = tuned("timeout");
 
 const timeoutScale = logScale(100, 10000, { infinityAt: 0, round: true });
 // Ratio 0 (hard left) is the -1 "auto-vergence disabled" sentinel — the log
 // scale proper starts one step in. Ratio 1 stays the 0 = ∞ sentinel (forever).
 const timeout_ratio = computed<number>({
   get: () =>
-    state.tuning.timeout < 0 ? 0 : Math.max(timeoutScale.toRatio(state.tuning.timeout), 0.001),
-  set: (r) => setTuning("timeout", r <= 0 ? -1 : timeoutScale.fromRatio(r)),
+    timeout.value < 0 ? 0 : Math.max(timeoutScale.toRatio(timeout.value), 0.001),
+  set: (r) => (timeout.value = r <= 0 ? -1 : timeoutScale.fromRatio(r)),
 });
-const timeout_disabled = computed(() => state.tuning.timeout < 0);
-const timeout_ms = computed(() => (state.tuning.timeout > 0 ? state.tuning.timeout : Infinity));
-const scale_ratio = computed<number>({
-  get: () => state.tuning.scale,
-  set: (v) => setTuning("scale", v),
-});
+const timeout_disabled = computed(() => timeout.value < 0);
+const timeout_ms = computed(() => (timeout.value > 0 ? timeout.value : Infinity));
+const scale_ratio = tuned("scale");
 // The per-triple zoom override (>0), or null — the middle resolution tier.
 const triple_override = computed(() =>
   telemetry.zoom_override != null && telemetry.zoom_override > 0
@@ -153,33 +148,13 @@ const auto_hint = computed(() => {
   if (triple_override.value !== null) return `${z} (triple override)`;
   return telemetry.match_magnification !== null ? z : `${z} (no cal)`;
 });
-const min_score = computed<number>({
-  get: () => state.tuning.min_score,
-  set: (v) => setTuning("min_score", v),
-});
-const expand_x = computed<number>({
-  get: () => state.tuning.expand_x,
-  set: (v) => setTuning("expand_x", v),
-});
-const expand_y = computed<number>({
-  get: () => state.tuning.expand_y,
-  set: (v) => setTuning("expand_y", v),
-});
-function resetAllParams(): void {
-  state.tuning = {
-    ...state.tuning,
-    scale: DEFAULT_TUNING.scale,
-    min_score: DEFAULT_TUNING.min_score,
-    expand_x: DEFAULT_TUNING.expand_x,
-    expand_y: DEFAULT_TUNING.expand_y,
-    timeout: DEFAULT_TUNING.timeout,
-  };
-}
-
-function resetGains(): void {
-  const { pan, depth, v_shift } = DEFAULT_TUNING;
-  state.tuning = { ...state.tuning, pan, depth, v_shift };
-}
+const min_score = tuned("min_score");
+const expand_x = tuned("expand_x");
+const expand_y = tuned("expand_y");
+const resetTuned = (keys: readonly (keyof Tuning)[]) =>
+  session.patch(Object.fromEntries(keys.map((key) => [`tuning.${key}`, DEFAULT_TUNING[key]])));
+const resetAllParams = () => resetTuned(["scale", "min_score", "expand_x", "expand_y", "timeout"]);
+const resetGains = () => resetTuned(["pan", "depth", "v_shift"]);
 
 // --- vergence PID debug/manual-nudge sliders --------------------------------
 type Dof = "verge" | "panX" | "panY" | "v_shift";
@@ -232,7 +207,7 @@ const pauseTitle = computed(() => {
 const togglePause = () =>
   session.call("pauseVergence", !telemetry.vergence_paused);
 
-// Whole-object replace (like `tuning`) — a nested `state.kernel.w = v` reaches
+// Whole-object replace — a nested `state.kernel.w = v` reaches
 // neither server nor render.
 const kernel_w = computed<number>({
   get: () => state.kernel.w,
@@ -514,8 +489,8 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
         <RangeSlider
           v-for="g in GAINS"
           :key="g.key"
-          :model-value="state.tuning[g.key]"
-          @update:model-value="setTuning(g.key, $event)"
+          :model-value="gains[g.key].value"
+          @update:model-value="gains[g.key].value = $event"
           :title="g.title"
           :min="g.range[0]"
           :max="g.range[1]"
@@ -523,7 +498,7 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
           :step="g.step"
         >
           <span>{{ g.label }}</span>
-          <span>{{ state.tuning[g.key].toFixed(2) }}</span>
+          <span>{{ gains[g.key].value.toFixed(2) }}</span>
         </RangeSlider>
       </div>
       <!-- Column 3: Vergence Angles -->

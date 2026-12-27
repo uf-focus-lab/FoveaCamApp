@@ -93,6 +93,13 @@ Pointer drag → the TRACKER's override (see [Chained tracker](#tracker)). Down/
 - A drag is `hold` and `follow: 0` on the node. So is the generic `pidOverride` command,
   except that a tracked object is still followed.
 
+## Tuning {#tuning}
+
+A control, a reset button and `resetTuning` send [patches](../orchestration/orchestrator-protocol.md#patch)
+of the values they change, so two windows or an Agent can tune at once. The answer holds what is in
+force (`normalise`): shares within their sliders' range, `scale` in [0, 1], `min_score` in [-1, 1],
+`expand_x` and `expand_y` at least 1, and any negative `timeout` as -1.
+
 ## Freeze / convergence window {#freeze-window}
 
 `frozen()`: while the auto-follow gate is armed (including the armed-but-hunting window
@@ -281,8 +288,10 @@ The error is to where the target was **when the matched frame was exposed**: a s
 four frames old, and against today's target a moving one would look like an error the loop had
 not had time to act on. The node keeps its last 256 targets with the time each began to hold;
 a frame older than all of them is compared with the newest. The eyes themselves go to the
-target of now. The scope opens aimed at the centre of the wide frame; a reloaded
-window keeps the last aim, a closed app forgets it with its process.
+target of now. The scope opens aimed at the centre of the wide frame. A reloaded
+window goes on from the last aim and from where the loop stood (`stood`): its pan, vergence and
+vertical shift, the operator's Verge, a manual hold, and how much of the convergence timeout was
+used. A closed app forgets them with its process.
 
 ### Operator writes {#seed-space}
 

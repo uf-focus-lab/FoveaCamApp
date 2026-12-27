@@ -86,14 +86,15 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   /** The generic override's value while a client pins the DOFs. */
   const override = createOverrideSlot<PidReadout>();
   /** What the `vergence` node holds, as far as this side knows. */
-  let dof: PidReadout = ZERO_DOF;
+  const { stood } = s.state;
+  let dof: PidReadout = stood.dof;
   /** The operator's last write, which the node takes once per `n`. */
   let write: NonNullable<VergenceParams["set"]> = { n: 0 };
   /** The vergence params last sent. */
   let sent = "", steered = 0;
   const motionStatus = createLeaseStatus("disparity-scope", fault => s.telemetry({ fault }));
 
-  let windowStart = now();
+  let windowStart = stood.idleMs === null ? -Infinity : now() - stood.idleMs;
   let status = "initializing";
   let lock: VergenceLock | null = null, repeating = false, lastPairAt = 0;
 
@@ -156,7 +157,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   }
 
   /** The Verge the operator wrote last, null after a reset. */
-  let operatorVerge: number | null = null;
+  let operatorVerge: number | null = stood.verge;
   /** The eyes go there at once, standing still. */
   function command(change: { point?: Point2d; dof?: Partial<PidReadout> }): void {
     if (change.dof) dof = clampDof({ ...dof, ...change.dof }, limits());
@@ -490,7 +491,10 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   s.setState("aimed", true);
   write = { n: 1, point: s.state.target, dof };
   triggerSync.setActive(true);
-  scope.defer(() => s.setState("pidOverride", { engaged: false, value: null }));
+  scope.defer(() => {
+    s.setState("pidOverride", { engaged: false, value: null });
+    s.setState("stood", { dof, verge: operatorVerge, idleMs: windowStart === -Infinity ? null : now() - windowStart });
+  });
 
   step("pipeline");
   graph.apply(describe(null));

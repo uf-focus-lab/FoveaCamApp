@@ -11,6 +11,7 @@ import { makeFakeDevice, makeFakeMotion, plannerFault, settle, type FakeMotion }
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import { createEndpointPair, flush } from "./fake-endpoint";
 import type { Point2d } from "core/Geometry";
+import { fixation, vergeToDistance } from "@lib/stereo";
 import { ZERO_DOF } from "@modules/disparity-scope/steering";
 import { disparity } from "@modules/disparity-scope/contract";
 
@@ -270,6 +271,44 @@ it("a tracker that goes silent counts as lost", async () => {
   seen({ x: 1100, y: 500 });
   await vi.waitFor(() => expect(telemetry.tracker_lost).toBe(true), 2000);
   expect(params().follow).toBe(0);
+});
+
+it("reopens where the loop stood, a hold still on, with the operator's verge", async () => {
+  const { call, state, telemetry, reopen } = await setup();
+  await call("setPid", { dof: "verge", value: 0.2 });
+  show({ dof: { ...ZERO_DOF, verge: 0.2, panX: 0.01 } });
+  applied.mockClear();
+  motion.setTrack.mockClear();
+  await reopen();
+  const opened = applied.mock.calls.find(([, d]) => d.nodes?.[VERGENCE])![1].nodes![VERGENCE]!.params as VergenceParams;
+  expect(opened).toMatchObject({ hold: true, set: { point: state.target, dof: { ...ZERO_DOF, verge: 0.2, panX: 0.01 } } });
+  await vi.waitFor(() => expect(telemetry.vergence_paused).toBe(true));
+  // Both eyes are sent to that pan and that distance, not to the aim at infinity.
+  for (const [, track] of motion.setTrack.mock.calls)
+    expect(track).toMatchObject({ direction: { x: 0.01, y: 0 }, ...fixation(vergeToDistance(0.2, 200)) });
+  await call("pointer", { p: CENTER, buttons: 1, phase: "down" });
+  await call("pointer", { p: CENTER, buttons: 0, phase: "up" });
+  expect(params().set!.dof).toMatchObject({ verge: 0.2 });
+});
+
+it("reopens at rest when the loop had timed out", async () => {
+  const { set, reopen } = await setup();
+  set("tuning", { ...disparity.state.tuning, timeout: 150 });
+  await vi.waitFor(() => expect(params().hold).toBe(true));
+  applied.mockClear();
+  await reopen();
+  expect((applied.mock.calls.find(([, d]) => d.nodes?.[VERGENCE])![1].nodes![VERGENCE]!.params as VergenceParams).hold).toBe(true);
+});
+
+it("answers a tuning patch with the values in force, and changes no other", async () => {
+  const { patch, call, session } = await setup();
+  expect(await patch({ "tuning.pan": 5, "tuning.expand_x": 0 })).toMatchObject({ set: { "tuning.pan": 0.6, "tuning.expand_x": 1 } });
+  await patch({ "tuning.timeout": -7 });
+  expect(session.state.tuning).toEqual({ ...disparity.state.tuning, pan: 0.6, expand_x: 1, timeout: -1 });
+  await settle();
+  expect(params().share).toMatchObject({ pan: 0.6 });
+  await call("resetTuning");
+  expect(session.state.tuning).toEqual(disparity.state.tuning);
 });
 
 it("opens aimed at the centre of the wide frame", async () => {

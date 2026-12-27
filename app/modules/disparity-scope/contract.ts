@@ -18,6 +18,8 @@ import {
 } from "@lib/orchestrator/pid-override-contract";
 import {
   DEFAULT_VERGENCE_TUNING,
+  GAINS,
+  type Gains,
   SHIFT_LIMIT_DEG,
   VERGE_MIN_DISTANCE_MM,
   VSHIFT_LIMIT_DEG,
@@ -49,6 +51,29 @@ export const DEFAULT_TUNING: Tuning = {
   timeout: 2000,
 };
 
+/** The tuning in force for what was asked: shares as the law takes them, a strip that holds its tile. */
+function inForce(t: Tuning): Tuning {
+  const shares = Object.fromEntries(GAINS.map(({ key, range }) => [key, within(t[key], ...range)])) as Gains;
+  return {
+    ...t, ...shares,
+    scale: within(t.scale, 0, 1),
+    min_score: within(t.min_score, -1, 1),
+    expand_x: Math.max(t.expand_x, 1),
+    expand_y: Math.max(t.expand_y, 1),
+    timeout: t.timeout < 0 ? -1 : t.timeout,
+  };
+}
+const within = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+
+/** Where the loop stood when the last window went. */
+export type Stood = {
+  dof: PidReadout;
+  /** The Verge the operator wrote last, null after a reset. */
+  verge: number | null;
+  /** Since the loop last got nearer (spec §freeze-window); null: corrections were on hold. */
+  idleMs: number | null;
+};
+
 /** Current value of each constrained DOF — readout +
  *  the payload shape for `setPid`'s manual nudge. */
 export type PidReadout = { verge: number; panX: number; panY: number; v_shift: number };
@@ -64,6 +89,8 @@ export const disparity = defineContract({
     target: ZERO,
     /** This process has aimed the scope: a reloaded window keeps the target. */
     aimed: false as boolean,
+    /** A reloaded window goes on from there; written when a window goes. */
+    stood: { dof: { verge: 0, panX: 0, panY: 0, v_shift: 0 }, verge: null, idleMs: 0 } as Stood,
     /** Physical stereo baseline (mm), resolved SERVER-SIDE at activate (spec
      *  §magnification). 200 here is only the pre-activate placeholder
      *  the verge-limit slider reads back; not live. */
@@ -90,6 +117,7 @@ export const disparity = defineContract({
      *  override instead; spec §drag). Kept for the `usePidOverride` proxy. */
     pidOverride: pidOverrideState<PidReadout>(),
   },
+  normalise: (next) => ({ ...next, tuning: inForce(next.tuning) }),
   telemetry: {
     /** Calibrated triple leased + conversions loaded (see manual-control's own
      *  `ready`). */
