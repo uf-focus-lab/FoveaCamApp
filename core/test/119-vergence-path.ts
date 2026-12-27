@@ -11,7 +11,7 @@ import * as Graph from "core/Graph";
 import { open } from "core/Motion";
 import type { VergenceResult } from "core/Tracker";
 import { MotionController } from "./support/motion-controller.ts";
-import { sleep, waitUntil } from "./support/sim.ts";
+import { block, sleep, waitUntil } from "./support/sim.ts";
 
 if (process.platform === "win32") {
   console.log("119-vergence-path: skipped (requires openpty)");
@@ -60,7 +60,6 @@ const at = () => {
 };
 const off = (a: P, b: P) => Math.hypot(a.x - b.x, a.y - b.y);
 const onto = (t: P, by = 1.5e-3) => (["L", "R"] as const).every((eye) => off(at()[eye], { x: t.x + PARTS[eye].x, y: t.y + PARTS[eye].y }) < by);
-const block = (ms: number) => { for (const until = performance.now() + ms; performance.now() < until;); };
 
 try {
   apply(false);

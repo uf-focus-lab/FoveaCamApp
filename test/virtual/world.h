@@ -11,6 +11,7 @@
 // spec: docs/spec/orchestration/motion-stream.md#clock
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -18,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <COBS/RX.h>
@@ -35,7 +37,8 @@ constexpr int64_t US = 1000, MS = 1'000'000, SEC = 1'000'000'000;
 constexpr int64_t BOOT_NS = 1'000 * SEC;
 
 // What becomes of one frame on the wire.
-enum class Fate { Pass, Drop, Corrupt, Late };
+// Refuse: the controller never sees the request, and the host gets a REJ for it.
+enum class Fate { Pass, Drop, Corrupt, Late, Refuse };
 
 struct Frame {
   bool toController;
@@ -92,7 +95,8 @@ public:
   int hostEnd() const { return linkEnd_; }
   // An input was posted to the stream from outside: its thread wakes.
   void wake();
-  // Whatever threads the host has besides, run at each pass.
+  // The host's other threads: run at each pass until they all wait, before any
+  // time passes. They may read the clock, and never move it.
   std::function<void()> others;
 
   Controller::Link &link() { return *link_; }
@@ -117,6 +121,17 @@ public:
   void fallBehind(int64_t ns) { behindNs_ = ns; }
   // The controller goes on alone: the host's threads are not scheduled.
   void stallHost(int64_t ns);
+  // The controller's main loop stands still; its interrupts play and trigger on.
+  void stallLoop(int64_t ns) { loopFrom_ = now_ + ns; }
+  // The controller's processor stands still, its interrupts too, while its clock
+  // runs on: what fell due meanwhile runs late.
+  void stick(int64_t ns) { stuckUntil_ = now_ + ns; }
+  // From now on the controller's clock runs this much faster than the host's.
+  void skew(double ppm);
+  // The controller's clock at a host time near now, µs.
+  double controllerUs(int64_t hostNs) const;
+  // Lets one pass go by, of the planning too; not while one goes by.
+  bool pass();
 
   // The controller tells now of an underrun `agoUs` ago, as of a repeat it held back.
   void tellUnderrun(uint8_t lane, uint64_t agoUs);
@@ -133,13 +148,22 @@ public:
   struct Strobe {
     bool armed = false;
     uint32_t riseUs = 0, fallUs = 0, jitterUs = 0, readoutUs = 0;
+    // Falls `riseUs` after the trigger does, not `fallUs` after it rose.
+    bool whileTriggered = false;
     uint64_t busyUntilUs = 0;
   };
   Strobe strobes[3];
 
   std::function<Fate(const Frame &)> relay;
-  // How long the wire holds a Late request, and with it those behind it.
+  // How long the wire holds a Late frame, and with it the replies (or pushes) behind it.
   int64_t lateNs = 0;
+  // What a Refuse answers.
+  Protocol::Status refusal = Protocol::Status::Slew;
+  std::string refusalReason;
+  // Whether the wire holds a frame for the host.
+  bool holding() const { return std::any_of(toHost_.begin(), toHost_.end(), [&](const Write &w) { return w.atNs > now_; }); }
+  // Told of each frame as it enters the wire.
+  std::function<void(bool toController, const std::vector<uint8_t> &frame, Fate fate)> told;
   // Runs once at the next clock read off the stream thread: in the middle of
   // the search that makes it.
   std::function<void()> meanwhile;
@@ -153,6 +177,8 @@ private:
   struct Write {
     int64_t atNs;
     std::vector<uint8_t> bytes;
+    // Sent by the controller of its own accord: no held reply holds it up.
+    bool push = false;
   };
   struct Job {
     int64_t startNs, endNs;
@@ -166,8 +192,12 @@ private:
   void collectFromController();
   void receive();
   void log(char direction, const std::vector<uint8_t> &frame);
+  void refuse(const std::vector<uint8_t> &request);
   Fate judge(bool toController, const std::vector<uint8_t> &frame);
+  Fate relayed(bool toController, const std::vector<uint8_t> &frame);
   void onTrigger(unsigned camera);
+  void onRelease(unsigned camera);
+  bool due() const { return std::any_of(toHost_.begin(), toHost_.end(), [&](const Write &w) { return w.atNs <= now_; }); }
 
   const Costs costs_;
   int64_t behindNs_ = 0, lagNs_ = 0;
@@ -181,10 +211,15 @@ private:
   int controller_ = -1, host_ = -1, linkEnd_ = -1;
   std::deque<Write> toController_;
   std::vector<uint8_t> partial_;
-  std::vector<std::vector<uint8_t>> toHost_;
+  std::deque<Write> toHost_;
   std::vector<Job> jobs_;
   std::multimap<int64_t, std::function<void()>> tasks_;
-  uint64_t bootUs_ = 0;
+  int64_t loopFrom_ = 0, stuckUntil_ = 0;
+  // The controller's clock read `clockUs_` at `clockNs_`.
+  uint64_t clockUs_ = 0;
+  int64_t clockNs_ = BOOT_NS;
+  double skewPpm_ = 0;
+  const std::thread::id owner_ = std::this_thread::get_id();
   uint32_t jitterSeed_ = 42;
   bool rail_ = false;
   int64_t railDroppedNs_ = 0;

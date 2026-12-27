@@ -1,7 +1,8 @@
-# The core addon over the stepped world: every core source again, its clock,
-# serial port and threads virtual, with the firmware in the same process.
+# core_virtual: every core source again, its clock, serial port and threads
+# virtual, with the firmware in the same process.
+# spec: docs/spec/orchestration/virtual-core.md
 cmake_minimum_required(VERSION 3.24)
-project(virtual_node)
+project(virtual_core)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_BUILD_TYPE Debug)
@@ -25,15 +26,19 @@ target_include_directories(firmware PRIVATE ${ROOT}/test/fw-sim/shim ${ROOT}/fir
 target_compile_definitions(firmware PRIVATE FOVEA_HOST_SIM)
 
 add_library(world OBJECT ${ROOT}/test/virtual/world.cpp)
-target_include_directories(world PRIVATE ${HERE}/shadow ${CORE_INCLUDES} ${ROOT}/test/fw-sim/shim ${ROOT}/firmware/include)
-target_compile_definitions(world PRIVATE FOVEA_HOST_SIM FOVEA_VIRTUAL_NODE ${CORE_DEFINITIONS})
+target_include_directories(world PRIVATE ${HERE} ${CORE_INCLUDES} ${ROOT}/test/fw-sim/shim ${ROOT}/firmware/include)
+target_compile_definitions(world PRIVATE FOVEA_HOST_SIM FOVEA_VIRTUAL_CORE ${CORE_DEFINITIONS})
 target_compile_options(world PRIVATE -include ${HERE}/stepped.h)
 
 add_library(core_virtual SHARED ${CORE_SOURCES} addon.cpp stepped.cpp
   $<TARGET_OBJECTS:firmware> $<TARGET_OBJECTS:world>)
 set_target_properties(core_virtual PROPERTIES PREFIX "" SUFFIX ".node")
-target_include_directories(core_virtual PRIVATE ${HERE}/shadow ${CORE_INCLUDES})
+target_include_directories(core_virtual PRIVATE ${HERE} ${CORE_INCLUDES})
 target_compile_definitions(core_virtual PRIVATE ${CORE_DEFINITIONS})
 target_compile_options(core_virtual PRIVATE -include ${HERE}/stepped.h)
 target_link_directories(core_virtual PRIVATE ${CORE_LINK_DIRS})
 target_link_libraries(core_virtual PRIVATE ${CORE_LINKS})
+
+add_custom_command(TARGET core_virtual POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -DFILE=$<TARGET_FILE:core_virtual> -P ${ROOT}/core/scripts/undefined-guard.cmake
+  VERBATIM)

@@ -4,7 +4,9 @@ const { resolve } = require("path");
 const { execFileSync } = require("child_process");
 const { nativeEnv, getElectronVersion } = require("./env.cjs");
 
-const cmd = process.argv[2];
+// `virtual` builds the core that runs in virtual time (test/virtual-core), for Node alone.
+const isVirtual = process.argv[2] === "virtual";
+const cmd = isVirtual ? "build" : process.argv[2];
 const arch = process.arch;
 
 const bin = resolve("dist", ".bin");
@@ -20,9 +22,10 @@ function dropForeignTree(out) {
 }
 
 async function make(runtime, version, arch, options = {}) {
-    const prefix = [runtime, version, arch].join("-");
+    const prefix = [...(isVirtual ? ["virtual"] : []), runtime, version, arch].join("-");
     dropForeignTree(resolve("build", prefix));
     const buildSystem = new BuildSystem({
+        ...(isVirtual ? { directory: resolve("../test/virtual-core"), target: "core_virtual" } : {}),
         out: resolve("build", prefix),
         runtime: runtime,
         runtimeVersion: version,
@@ -42,14 +45,14 @@ async function make(runtime, version, arch, options = {}) {
         throw new Error(`Unknown command: ${cmd}`);
     console.log(`[${cmd.toUpperCase()}] ${prefix}`);
     await buildSystem[cmd]();
-    const src = resolve("build", prefix, "Release", "core.node");
+    const src = resolve("build", prefix, "Release", isVirtual ? "core_virtual.node" : "core.node");
     const dst = resolve(bin, `${prefix}.node`);
     const readerSrc = resolve("build", prefix, "Release", "fovea_shm_reader.node");
     const readerDst = resolve(bin, `${prefix}-shm-reader.node`);
     if (["build", "rebuild", "install"].includes(cmd)) {
         // A fresh file, not an overwrite: macOS kills a process that loads a
         // signed binary rewritten in place.
-        for (const [from, to] of [[src, dst], [readerSrc, readerDst]]) {
+        for (const [from, to] of isVirtual ? [[src, dst]] : [[src, dst], [readerSrc, readerDst]]) {
             rmSync(to, { force: true });
             copyFileSync(from, to);
         }
@@ -65,6 +68,7 @@ async function main() {
         const runtime = "node";
         const version = process.versions.node;
         await make(runtime, version, arch);
+        if (isVirtual) return;
     }
     // An installed Electron runtime is required for app releases. Build failures
     // must fail the command, rather than silently preserving an old addon.

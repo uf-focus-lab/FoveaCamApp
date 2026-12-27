@@ -11,7 +11,7 @@ import { Device } from "core/Controller";
 import * as Graph from "core/Graph";
 import { open } from "core/Motion";
 import { MotionController } from "./support/motion-controller.ts";
-import { sleep, waitUntil } from "./support/sim.ts";
+import { block, sleep, waitUntil } from "./support/sim.ts";
 
 if (process.platform === "win32") {
   console.log("116-servo-path: skipped (requires openpty)");
@@ -43,10 +43,6 @@ Graph.apply("test", describe());
 const patch = (id: string, held: Params, change: Params) => assert(Graph.patch("test", id, Object.assign(held, change)));
 const angleAt = (at = steadyNowNs()) => motion.poseAt(at)!.left!.angles!;
 const off = () => Math.hypot(angleAt().x - (seen.target as { x: number }).x, angleAt().y - (seen.target as { y: number }).y);
-/** Blocks this thread: only native threads can move the mirror meanwhile. */
-const block = (ms: number) => {
-  for (const until = performance.now() + ms; performance.now() < until;);
-};
 const quantiles = (ages: number[]) => {
   const sorted = [...ages].sort((a, b) => a - b);
   return `median ${sorted[sorted.length >> 1]!.toFixed(2)} ms, p99 ${sorted[Math.floor(sorted.length * 0.99)]!.toFixed(2)} ms (${sorted.length})`;

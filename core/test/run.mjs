@@ -23,7 +23,9 @@
 // A test that needs the physical rig declares it in its header with a
 // `// rig: <what it needs>` line. It opens real devices, so it runs only with
 // --rig: without it a sweep skips it, and naming it is refused. A test that
-// runs longer than the default timeout declares `// timeout-s: <seconds>`.
+// runs longer than the default timeout declares `// timeout-s: <seconds>`. One
+// that runs in virtual time declares `// virtual` and needs `node scripts/make.cjs
+// virtual` besides (docs/spec/orchestration/virtual-core.md).
 //
 // With CI_FAST=1 the sweep also skips the tests that scripts/ci-skip.json
 // lists, and prints each with its reason. Nothing else reads that list to skip.
@@ -62,6 +64,9 @@ const timeoutOf = (f) => {
   return seconds ? Number(seconds) * 1000 : PER_TEST_TIMEOUT_MS;
 };
 
+const VIRTUAL = join(DIR, "../../test/virtual-core/js/run.mjs");
+const isVirtual = (f) => headerOf(f).includes("// virtual");
+
 /** The exit code of a real-time test that failed while the host withheld the processor (support/host-stall.ts). */
 const HOST_BUSY = 75, FLIGHTS = 6;
 
@@ -70,7 +75,7 @@ function run(file) {
   let r;
   for (let flight = 1; flight <= FLIGHTS && (!r || r.status === HOST_BUSY); flight++) {
     if (flight > 1) process.stdout.write(`\x1b[33m↻ ${file}: flight ${flight} of ${FLIGHTS}\x1b[0m\n`);
-    r = spawnSync(process.execPath, [join(DIR, file), ...(rigNeed(file) ? ["--rig"] : [])], {
+    r = spawnSync(process.execPath, [...(isVirtual(file) ? [VIRTUAL] : []), join(DIR, file), ...(rigNeed(file) ? ["--rig"] : [])], {
       stdio: "inherit",
       timeout: timeoutOf(file),
     });

@@ -16,6 +16,11 @@ import { fileURLToPath } from "node:url";
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Holds JavaScript's thread for `ms`. */
+export const block = (ms: number) => {
+  for (const until = performance.now() + ms; performance.now() < until;);
+};
+
 export function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: NodeJS.Timeout;
   return Promise.race([

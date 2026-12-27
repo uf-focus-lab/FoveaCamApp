@@ -11,7 +11,7 @@ import { attachBrick, detachBrick, createSource, releaseSource, advertise, drop 
 import assert from "node:assert/strict";
 import { Graph, Pipe, Testing, steadyNowNs } from "core";
 import { type Calibration, type ExposureRecord, type EyeModel, type Vec2, __steeringHomography, open } from "core/Motion";
-import { sleep, waitUntil } from "./sim.ts";
+import { block, sleep, waitUntil } from "./sim.ts";
 
 type Motion = ReturnType<typeof open>;
 type Applied = NonNullable<ReturnType<typeof Testing.undistortTrace>>[number];
@@ -167,11 +167,6 @@ const CAL = {
   dist_coeffs: flat([0, 0, 0, 0, 0], [1, 5]),
 };
 
-const busy = (ms: number) => {
-  const until = Date.now() + ms;
-  while (Date.now() < until);
-};
-
 /** The firmware window that holds `r`'s left frame, as the stream reads it. */
 function windowOf(r: ExposureRecord): [bigint, bigint] {
   const eye = r.left;
@@ -242,7 +237,7 @@ export async function poseLinkScenario(motion: Motion, label: string, report: st
     const pushes = motion.probe().loop.inputs.input?.count ?? 0;
     await sleep(400);
     const stallFrom = steadyNowNs();
-    busy(200);
+    block(200);
     const stallTo = steadyNowNs();
     await sleep(400);
     assert.equal(motion.probe().loop.inputs.input?.count ?? 0, pushes, "no JS input to the motion stream");

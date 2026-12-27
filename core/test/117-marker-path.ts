@@ -10,7 +10,7 @@ import { Device } from "core/Controller";
 import * as Graph from "core/Graph";
 import { open } from "core/Motion";
 import { MotionController } from "./support/motion-controller.ts";
-import { sleep, waitUntil } from "./support/sim.ts";
+import { block, sleep, waitUntil } from "./support/sim.ts";
 
 if (process.platform === "win32") {
   console.log("117-marker-path: skipped (requires openpty)");
@@ -47,9 +47,6 @@ const apply = (more: Record<string, object> = {}) => Graph.apply("test", { nodes
 const patch = (id: string, held: Params, change: Params) => assert(Graph.patch("test", id, Object.assign(held, change)));
 const pose = (side: "left" | "right" = "left") => motion.poseAt(steadyNowNs())![side]!;
 const off = (want: P, at: P) => Math.hypot(want.x - at.x, want.y - at.y);
-const block = (ms: number) => {
-  for (const until = performance.now() + ms; performance.now() < until;);
-};
 const target = () => eye.target as P;
 
 try {

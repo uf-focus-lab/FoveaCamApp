@@ -32,7 +32,7 @@ std::ptrdiff_t SerialWrite(SerialDescriptor, const void *data, size_t bytes) {
 bool SerialDrain(SerialDescriptor, int) { return true; }
 void SerialClose(SerialDescriptor fd) { ::close(fd); }
 
-#ifndef FOVEA_VIRTUAL_NODE
+#ifndef FOVEA_VIRTUAL_CORE
 namespace PortPipe {
 void registerLink(Link *) {}
 void unregisterLink(Link *) {}
@@ -93,15 +93,16 @@ World::World(Costs costs) : costs_(asked(costs)) {
         world->railDroppedNs_ = world->now_;
     }
     for (unsigned c = 0; c < Board::CAMERA_COUNT; c++)
-      if (level == HIGH && pin == Board::camera[c].trigger.number)
-        world->onTrigger(c);
+      if (pin == Board::camera[c].trigger.number)
+        level == HIGH ? world->onTrigger(c) : world->onRelease(c);
   };
   setup();
   for (unsigned c = 0; c < Board::CAMERA_COUNT; c++)
     Sim::scheduleEdge(Sim::nowUs(), Board::camera[c].strobe.number, !Board::STROBE_ACTIVE_LEVEL);
-  bootUs_ = Sim::nowUs();
+  clockUs_ = Sim::nowUs();
+  skewPpm_ = costs_.driftPpm;
   controllerPollAt_ = hostPollAt_ = idleAt_ = now_;
-#ifndef FOVEA_VIRTUAL_NODE
+#ifndef FOVEA_VIRTUAL_CORE
   link_ = Controller::Link::create(linkEnd_, *this);
 #endif
 }
@@ -137,6 +138,8 @@ Motion::Stream &World::stream() {
 // ---- time -------------------------------------------------------------------
 
 int64_t World::nowNs() {
+  if (std::this_thread::get_id() != owner_)
+    return now_;
   if (job_)
     return std::exchange(jobRead_, true) ? job_->endNs : job_->startNs;
   if (inCycle_ && !advancing_)
@@ -153,6 +156,13 @@ void World::sleep(int64_t ns) {
 
 void World::background(std::function<void()> job) {
   jobs_.push_back({now_, now_ + costs_.jobNs, std::move(job)});
+}
+
+bool World::pass() {
+  if (advancing_)
+    return false;
+  inCycle_ ? advance(now_ + costs_.passNs) : run(costs_.passNs);
+  return true;
 }
 
 void World::run(int64_t ns) { runUntil(now_ + ns); }
@@ -193,6 +203,8 @@ void World::stallHost(int64_t ns) {
 void World::advance(int64_t untilNs) {
   const bool within = std::exchange(advancing_, true);
   while (now_ < untilNs) {
+    if (others && !frozen_)
+      others();
     const int64_t step = std::min(untilNs - now_, costs_.passNs);
     controllerPass(step);
     now_ += step;
@@ -202,9 +214,7 @@ void World::advance(int64_t untilNs) {
     }
     if (frozen_)
       continue;
-    if (others)
-      others();
-    if ((!toHost_.empty() || now_ >= idleAt_) && now_ >= readerAt_)
+    if ((due() || now_ >= idleAt_) && now_ >= readerAt_)
       receive();
     while (!tasks_.empty() && tasks_.begin()->first <= now_) {
       const auto task = std::move(tasks_.begin()->second);
@@ -230,6 +240,12 @@ void World::advance(int64_t untilNs) {
 // ---- the controller ---------------------------------------------------------
 
 void World::controllerPass(int64_t ns) {
+  if (stuckUntil_) {
+    if (now_ < stuckUntil_)
+      return;
+    stuckUntil_ = 0;
+    Sim::setClock(uint64_t(controllerUs(now_)));
+  }
   if (lagNs_ < behindNs_) {
     lagNs_ += ns;
     return;
@@ -249,12 +265,24 @@ void World::loopOnce(int64_t ns) {
     deliverToController();
   }
   Sim::serialRxOpen = now_ < rxOpenUntil_;
-  {
+  if (now_ < loopFrom_) {
+    rxOpenUntil_ = now_ + MS;
+  } else {
     Sim::Firmware firmware;
     loop();
   }
-  const int64_t since = now_ + ns - lagNs_ - BOOT_NS;
-  Sim::advanceTo(bootUs_ + uint64_t(since + int64_t(double(since) * costs_.driftPpm / 1e6)) / 1000);
+  const int64_t since = now_ + ns - lagNs_ - clockNs_;
+  Sim::advanceTo(clockUs_ + uint64_t(since + int64_t(double(since) * skewPpm_ / 1e6)) / 1000);
+}
+
+void World::skew(double ppm) {
+  clockUs_ = Sim::nowUs();
+  clockNs_ = now_ - lagNs_;
+  skewPpm_ = ppm;
+}
+
+double World::controllerUs(int64_t hostNs) const {
+  return double(clockUs_) + double(hostNs - clockNs_) * (1 + skewPpm_ / 1e6) / 1000;
 }
 
 void World::deliverToController() {
@@ -281,10 +309,23 @@ void World::onTrigger(unsigned camera) {
     return int64_t((jitterSeed_ >> 8) % (2 * s.jitterUs + 1)) - s.jitterUs;
   };
   const uint64_t rise = now + uint64_t(std::max<int64_t>(0, s.riseUs + jitter()));
-  const uint64_t fall = std::max<uint64_t>(rise + 1, now + uint64_t(s.fallUs + jitter()));
   const unsigned pin = Board::camera[camera].strobe.number;
   Sim::scheduleEdge(rise, pin, Board::STROBE_ACTIVE_LEVEL);
+  if (s.whileTriggered) {
+    s.busyUntilUs = UINT64_MAX;
+    return;
+  }
+  const uint64_t fall = std::max<uint64_t>(rise + 1, now + uint64_t(s.fallUs + jitter()));
   Sim::scheduleEdge(fall, pin, !Board::STROBE_ACTIVE_LEVEL);
+  s.busyUntilUs = fall + s.readoutUs;
+}
+
+void World::onRelease(unsigned camera) {
+  Strobe &s = strobes[camera];
+  if (s.busyUntilUs != UINT64_MAX)
+    return;
+  const uint64_t fall = Sim::nowUs() + std::max(1u, s.riseUs);
+  Sim::scheduleEdge(fall, Board::camera[camera].strobe.number, !Board::STROBE_ACTIVE_LEVEL);
   s.busyUntilUs = fall + s.readoutUs;
 }
 
@@ -299,9 +340,33 @@ void World::transmit(const uint8_t *data, size_t size) {
   case Fate::Drop: return;
   case Fate::Corrupt: corrupt(frame); break;
   case Fate::Late: at += lateNs; break;
+  case Fate::Refuse: refuse(frame); return;
   case Fate::Pass: break;
   }
   toController_.push_back({at, std::move(frame)});
+}
+
+void World::refuse(const std::vector<uint8_t> &request) {
+  COBS::RX rx;
+  for (uint8_t b : request)
+    if (rx.recv(b)) {
+      const auto asked = Protocol::RawPacket(rx.data(), rx.len()).header();
+      Protocol::RawPacket reply(Protocol::REJ, Protocol::property(asked.header), asked.sequence);
+      const std::string text = char(refusal) + refusalReason;
+      reply.setData(text.data(), text.size());
+      reply.finalize();
+      COBS::TX tx;
+      require(tx.encode(reply.bytes(), reply.size()), "a refusal too long");
+      toHost_.push_back({now_, {tx.data(), tx.data() + tx.size()}, false});
+    }
+}
+
+static bool isPush(const std::vector<uint8_t> &frame) {
+  COBS::RX rx;
+  for (uint8_t b : frame)
+    if (rx.recv(b))
+      return Protocol::method(Protocol::RawPacket(rx.data(), rx.len()).header().header) == Protocol::SYN;
+  return false;
 }
 
 void World::collectFromController() {
@@ -313,13 +378,15 @@ void World::collectFromController() {
       if (bytes[i])
         continue;
       std::vector<uint8_t> frame = std::exchange(partial_, {});
+      const bool push = isPush(frame);
       switch (judge(false, frame)) {
       case Fate::Drop: continue;
       case Fate::Corrupt: corrupt(frame); break;
-      case Fate::Late:
+      case Fate::Late: toHost_.push_back({now_ + lateNs, std::move(frame), push}); continue;
+      case Fate::Refuse:
       case Fate::Pass: break;
       }
-      toHost_.push_back(std::move(frame));
+      toHost_.push_back({now_, std::move(frame), push});
     }
 }
 
@@ -327,13 +394,17 @@ void World::collectFromController() {
 void World::receive() {
   idleAt_ = now_ + MS;
   readerAt_ = now_ + readerNs_;
-  for (const auto &frame : toHost_) {
-    log('<', frame);
-    frames[0]++;
-    put(host_, frame);
-  }
-  const bool came = !toHost_.empty();
-  toHost_.clear();
+  bool came = false, held[2] = {false, false};
+  for (auto it = toHost_.begin(); it != toHost_.end();)
+    if (held[it->push] |= it->atNs > now_)
+      ++it;
+    else {
+      log('<', it->bytes);
+      frames[0]++;
+      put(host_, it->bytes);
+      it = toHost_.erase(it);
+      came = true;
+    }
   if (reader_)
     reader_->receive(0);
   if (came)
@@ -359,8 +430,13 @@ void World::log(char direction, const std::vector<uint8_t> &frame) {
 }
 
 Fate World::judge(bool toController, const std::vector<uint8_t> &frame) {
-  if (!relay)
-    return Fate::Pass;
+  const Fate fate = relay ? relayed(toController, frame) : Fate::Pass;
+  if (told)
+    told(toController, frame, fate);
+  return fate;
+}
+
+Fate World::relayed(bool toController, const std::vector<uint8_t> &frame) {
   COBS::RX rx;
   for (uint8_t b : frame)
     if (rx.recv(b)) {

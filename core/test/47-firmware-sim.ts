@@ -5,7 +5,7 @@
 // and lost by a stalled one.
 import assert from "node:assert/strict";
 import { type ControllerState, Device, Protocol } from "core/Controller";
-import { Sim, sleep, waitUntil } from "./support/sim.ts";
+import { Sim, block, sleep, waitUntil } from "./support/sim.ts";
 
 const sim = new Sim();
 const device = new Device(await sim.pty());
@@ -34,8 +34,7 @@ try {
   assert.equal((await device.state()).enabled, true, "the idle host keeps the lease");
   assert(device.stats.keepAlives > 0);
 
-  const stall = new Int32Array(new SharedArrayBuffer(4));
-  Atomics.wait(stall, 0, 0, Protocol.Limits.LEASE_US / 1000 + 2000);
+  block(Protocol.Limits.LEASE_US / 1000 + 2000);
   await waitUntil(() => states.length > 0, 2000, "lease disarm push");
   assert.equal(states[0].enabled, false);
   assert.equal(states[0].disarm, "lease");
