@@ -68,6 +68,8 @@ void rangeEdge(Rig &rig, Report &report, const TourCase &c) {
     report.expect(r.okLate[e] >= 4, "eye %d starved", e);
   report.expect(!r.planFaults && !r.faultedProbes, "%d plan faults", r.planFaults);
   report.expect(!r.underruns, "%d underruns", int(r.underruns));
+  for (const auto &[name, n] : r.faults)
+    report.expect(name.rfind("guardClamped/", 0) && name.rfind("refused/", 0), "guarded: %s %d", name.c_str(), n);
   report.expect(r.peakVolts <= CAP_V, "peak %.2f V", r.peakVolts);
   report.expect(median(r.ageMs) <= AGE_MED_MS && quantile(r.ageMs, 0.95) <= AGE_P95_MS, "samples too old");
   if (c.shape != TourCase::Shape::LineX)
@@ -115,7 +117,7 @@ void addRangeEdge(std::vector<Scenario> &out) {
                        rangeEdge(rig, report, {c.shape, imm, c.motion});
                      }});
   // On samples older than some 38 ms the filter's velocity, not the planner,
-  // misses the sine by more than 5 px.
+  // misses the sine by more than 5 px: 6.1 px here.
   out.push_back({"98/imm-sine-linex-slow-host", {.costs = {.readNs = 60 * US}},
                  [](Rig &rig, Report &report) {
                    rangeEdge(rig, report, {Shape::LineX, true, {Kind::Sine, 2.2}});
