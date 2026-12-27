@@ -120,9 +120,31 @@ refuses calls, finishes files, then undoes the visit in reverse, cameras last.
    output off a new visit waits as any does; with it on, the eyes move to the visit's aim, though the
    visit before was still `waiting` for a command.
 
-It is for the apps that hold the triple while they are open. Extrinsic creates the calibration the
-triple needs, Mirror Dynamics leases per run, Manage Cameras and the viewer hold no triple: they stay
-on `defineResourceSession` or `defineSession`.
+| The app gives | |
+|---|---|
+| `open` | Runs the visit: takes `rig`, returns the visit below |
+| `files` | Serves the capture and recording commands: the raw stacks' `note`, the `center` picture; null for none |
+| `settings` | The commands that only write contract state |
+| `steps` | Its own opening steps, after the cameras' |
+| `camerasOptional` | It opens without the cameras too |
+| `keep` | Telemetry that outlives a visit |
+| `expose`, `moves` | What it offers peers, and which of that moves the mirrors |
+
+| The visit gives | |
+|---|---|
+| `commands` | Every command that is no setting and no file command |
+| `watch` | Applies a state write |
+| `busy` | Why the app must not be drained now |
+| `shot` | What a capture keeps; raw stacks without it |
+
+**An app moves onto the kit only if the kit's close order suits it and it needs no new member.** On it: Whole
+Rig, Disparity Scope, Split Tracking, Manual Control. These stay on `defineResourceSession` or `defineSession`:
+
+- MirrorLink: its scan stops before its files finish, and its captures carry more than a `shot`.
+- Extrinsic creates the calibration the triple needs.
+- Mirror Dynamics leases per run; Manage Cameras and the viewer hold no triple.
+
+Distortion, Drift and Multi Tracking are not on it yet.
 
 ## Camera registry {#registry}
 

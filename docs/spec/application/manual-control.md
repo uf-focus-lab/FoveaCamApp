@@ -12,10 +12,13 @@ locally-held set-point's angle (radians the renderer computes from a selected se
 pure client-side data, no camera access). Angle mode carries optional per-point
 distance/shift overrides. Any `steer` (wide-view drag OR programmatic set) REUNIFIES the
 split (one rule, no special cases — both eyes return to the shared solution). The verge and
-shift sliders move the mirrors at once, a pinned eye excepted.
+shift sliders move the mirrors at once; a pinned eye stays on its pin, and a set-point's own
+distance or shift still overrides its slider. A slider is a command to both eyes: after a
+[halt](../orchestration/controller.md#motion-session) it also wakes a pinned eye, back to its pin.
 
 The app is a [rig app](../orchestration/orchestrator-runtime.md#rig-app). Its last steer is the state
-`aim`: a reloaded window goes on from it, a closed app forgets it with its process.
+`aim`: a reloaded window goes on from it, a closed app forgets it with its process. All telemetry
+starts anew with each visit.
 
 `aim` solves the per-eye angles from the single steered angle via `inverseTriangulate`
 (baseline, distance, shift), then applies the per-eye split override (`eyeTargets`: override >
