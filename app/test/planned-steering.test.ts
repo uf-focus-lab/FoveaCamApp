@@ -62,6 +62,17 @@ describe.each(["baseline", "lifted"] as const)("in the %s profile", (profile) =>
     }, { timeout: 5000 }).toBeLessThan(2 * D);
   });
 
+  it("moves an eye to the edge of its range as fast as anywhere", async () => {
+    const at = () => motion.poseAt(steadyNowNs())!.left!.volts.x;
+    motion.follow("L", { volts: { x: 0, y: 0 } });
+    await expect.poll(() => Math.abs(at()), { timeout: 5000 }).toBeLessThan(2 * D);
+    const past = { x: planned.L.angle({ x: 2 * range[0]!, y: 0 }).x, y: 0 };
+    const edge = withinReach({ l: past, r: { x: 0, y: 0 } }, { l: null, r: null }, planned, { L: range[0], R: range[1] }).held.l!;
+    motion.follow("L", { volts: edge });
+    // The planner's longest move takes 2 s.
+    await expect.poll(() => Math.abs(at() - edge.x), { timeout: 1000, interval: 10 }).toBeLessThan(2 * D);
+  });
+
   const refused = (lane: "L" | "R", target: Parameters<Motion["follow"]>[1]) => {
     try {
       motion.follow(lane, target);
@@ -91,17 +102,6 @@ describe.each(["baseline", "lifted"] as const)("in the %s profile", (profile) =>
       }
     expect(past).toBeGreaterThan(100);
     expect(rolledDiffers, "the map with the roll would be wrong here").toBeGreaterThan(0);
-  });
-
-  it("moves an eye to the edge of its range as fast as anywhere", async () => {
-    const at = () => motion.poseAt(steadyNowNs())!.left!.volts.x;
-    motion.follow("L", { volts: { x: 0, y: 0 } });
-    await expect.poll(() => Math.abs(at()), { timeout: 5000 }).toBeLessThan(2 * D);
-    const past = { x: planned.L.angle({ x: 2 * range[0]!, y: 0 }).x, y: 0 };
-    const edge = withinReach({ l: past, r: { x: 0, y: 0 } }, { l: null, r: null }, planned, { L: range[0], R: range[1] }).held.l!;
-    motion.follow("L", { volts: edge });
-    // The planner's longest move takes 2 s.
-    await expect.poll(() => Math.abs(at() - edge.x), { timeout: 1000, interval: 10 }).toBeLessThan(2 * D);
   });
 
   afterAll(async () => {
