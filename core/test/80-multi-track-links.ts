@@ -69,14 +69,15 @@ function wire(tracker: Tracker.MultiKcfTracker, ids: string[]) {
       tracker.arm(id, ROIS[id]);
     }
     const unlinks = feeds.map(({ imm }, k) => motion.linkTrack(10 + k, imm));
-    motion.follow("both", { track: 10 });
+    // No lane follows them: the fake camera stamps no host time, and a track that
+    // moves is extrapolated from its stamp to now.
     assert.equal(motion.probe().links, IDS.length);
 
     await waitUntil(() => feeds.every((f) => f.measured() > 5), 5000, "every IMM measured");
     const inputs = () => motion.probe().loop.inputs;
     const before = { call: inputs().input?.count ?? 0, link: inputs().link?.count ?? 0 };
     const measured = feeds.map((f) => f.measured());
-    // A re-arm seeds a found result: the fake ramp rarely keeps KCF locked.
+    // Armed again in flow, each target goes on in its own rows.
     for (let k = 0; k < 10; k++) {
       for (const id of IDS) tracker.arm(id, ROIS[id]);
       await sleep(100);

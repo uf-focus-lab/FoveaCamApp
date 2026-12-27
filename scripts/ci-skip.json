@@ -48,9 +48,6 @@
     ],
     "Draws with WebGL2 on a graphics processor, and the runner has none.": [
       "app/test/surface-gl.test.ts"
-    ],
-    "OPEN DEFECT: the planner reports Slew faults while tracked points are armed again. Perhaps the fake controller's slew cap, perhaps timing: not settled.": [
-      "core/test/80-multi-track-links.ts"
     ]
   }
 }
