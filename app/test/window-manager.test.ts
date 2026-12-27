@@ -38,7 +38,12 @@ class FakeWindow implements ManagedWindow {
   focus() {
     this.focused++;
   }
+  closing = false;
+  isClosing() {
+    return this.closing;
+  }
   close() {
+    this.closing = true;
     // Mirrors BrowserWindow: close destroys, then fires "closed".
     const gone = () => { this.destroyed = true; this.onClosed?.(); };
     if (this.unloadMs) setTimeout(gone, this.unloadMs);
@@ -238,6 +243,20 @@ describe("WindowManager", () => {
     expect(a.destroyed).toBe(false); // A stays
     expect(manager.appWindow()?.appId).toBe("manual-control");
     expect(spawned.length).toBe(1); // B never spawned
+  });
+
+  it.each(["manual-control", "disparity-scope"])("an open while the app's window is closing waits for it, then opens %s", async (next) => {
+    const { manager, spawned, drain, refusals } = harness(async () =>
+      spawned[0].destroyed ? { ok: true } : { ok: false, reason: "recording in progress" });
+    await manager.openApp("manual-control");
+    const [old] = spawned;
+    old.unloadMs = 20;
+    old.close();
+    await manager.openApp(next);
+    expect(old.destroyed).toBe(true);
+    expect(old.focused).toBe(0);
+    expect([drain.mock.calls.length, refusals]).toEqual([1, []]);
+    expect(manager.windows().map(({ class: cls, appId }) => [cls, appId])).toEqual([["app", next]]);
   });
 
   it("tells a caller without a window why, and shows it no dialog", async () => {

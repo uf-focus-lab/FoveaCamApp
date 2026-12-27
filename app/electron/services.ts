@@ -79,7 +79,7 @@ export function createServices(deps: ServiceDeps) {
       if (!meta || (meta.dev && !deps.isDev)) throw new AgentError("unknown_app", "Unknown app", 404);
       await deps.manager().openApp(id, { throwRefusal: true })
         .catch((error) => { throw error instanceof SwitchRefused ? new AgentError("busy", error.message, 409) : error; });
-      return { appId: id, instances: instances() };
+      return { appId: id, instances: instances().filter(({ phase }) => phase === "live") };
     },
     execute: code => agentMainExecution.execute(code),
   });

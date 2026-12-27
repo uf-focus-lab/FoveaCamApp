@@ -119,7 +119,11 @@ export function createWindows(deps: WindowDeps) {
     // The welcome rule respawns after "closed", when the window can no longer answer.
     const displayState = () => ({ bounds: win.getBounds(), fullscreen: win.isFullScreen(), maximized: win.isMaximized() });
     let lastDisplayState = displayState();
-    win.on("close", () => void (lastDisplayState = displayState()));
+    let closing = false;
+    win.on("close", () => {
+      closing = true;
+      lastDisplayState = displayState();
+    });
 
     const managed: ManagedWindow = {
       class: desc.class,
@@ -133,6 +137,7 @@ export function createWindows(deps: WindowDeps) {
       },
       close: () => win.close(),
       isDestroyed: () => win.isDestroyed(),
+      isClosing: () => closing,
       getURL: () => win.webContents.getURL(),
       getBounds: () => (win.isDestroyed() ? lastDisplayState.bounds : win.getBounds()),
       isFullScreen: () => (win.isDestroyed() ? lastDisplayState.fullscreen : win.isFullScreen()),

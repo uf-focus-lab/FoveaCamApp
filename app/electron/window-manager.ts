@@ -71,6 +71,8 @@ export interface ManagedWindow {
   focus(): void;
   close(): void;
   isDestroyed(): boolean;
+  /** Its close is under way: a BrowserWindow first unloads its page. */
+  isClosing?(): boolean;
   getURL(): string;
   getBounds(): WindowBounds;
   /** Display state for switch inheritance. Optional (pre-existing fakes);
@@ -211,14 +213,14 @@ export class WindowManager {
     if (this.appWindow() === null) this.open("welcome", {}, displayStateOf(win));
   }
 
-  /** Closes `win` and waits until it is gone: a BrowserWindow first unloads its page. */
+  /** Closes `win`, unless that is under way, and waits until it is gone. */
   private async close(win: ManagedWindow): Promise<void> {
     if (win.isDestroyed()) return;
     const gone = Promise.withResolvers<void>();
     const late = setTimeout(() => gone.reject(new Error("The previous sub-app did not close in time.")), CLOSE_MS);
     this.closing.set(win, gone.resolve);
     try {
-      win.close();
+      if (!win.isClosing?.()) win.close();
       await gone.promise;
     } finally {
       clearTimeout(late);
@@ -374,7 +376,7 @@ export class WindowManager {
     opts: { bounds?: WindowBounds; url?: string; throwRefusal?: boolean },
   ): Promise<void> {
     const current = this.appWindow();
-    if (current?.appId === appId) {
+    if (current?.appId === appId && !current.isClosing?.()) {
       current.focus();
       return;
     }
@@ -387,6 +389,8 @@ export class WindowManager {
       // restore) still win.
       const from = holders.find((w) => !w.isDestroyed());
       const inherit = from ? displayStateOf(from) : undefined;
+      // A closing window takes its app along: that app is waited for, not asked.
+      for (const w of holders) if (w.isClosing?.()) await this.close(w);
       if (holders.length > 0) {
         // Drain first — the busy check must be able to refuse while the old
         // app is still intact ("closed" = drained, not window-destroyed).
