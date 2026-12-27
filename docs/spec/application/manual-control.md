@@ -19,7 +19,9 @@ distance or shift still overrides its slider. A slider is a command to both eyes
 The app is a [rig app](../orchestration/orchestrator-runtime.md#rig-app). Its last steer is the state
 `aim` and its pins the state `pins`: a reloaded window goes on from both; a closed app
 forgets them with its process. A patch of either is the command it stands for: `aim` steers and
-unpins, `pins` pins, within the lane's range. All telemetry starts anew with each visit.
+unpins, `pins` pins, within the lane's range. A patch while the app is closed only takes effect
+when it opens, within the range too, and `aim` then leaves the pins: a pinned eye ignores the new
+aim. All telemetry starts anew with each visit.
 
 `aim` solves the per-eye angles from the single steered angle via `inverseTriangulate`
 (baseline, distance, shift), then applies the per-eye split override (`eyeTargets`: override >

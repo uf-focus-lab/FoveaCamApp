@@ -321,6 +321,7 @@ it("reopens where the scope was aimed, not where a window wrote the target since
   await call("pointer", { p: { x: 50, y: 60 }, buttons: 0, phase: "up" });
   set("target", { x: 1, y: 2 });
   await flush();
+  expect(state.target).toEqual({ x: 50, y: 60 });
   applied.mockClear();
   await reopen();
   expect((applied.mock.calls.find(([, d]) => d.nodes?.[VERGENCE])![1].nodes![VERGENCE]!.params as VergenceParams).set).toMatchObject({ point: { x: 50, y: 60 } });

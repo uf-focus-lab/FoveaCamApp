@@ -347,7 +347,7 @@ plans the motion. No JS runs per tick.
 ## Teardown ordering {#teardown}
 
 Disparity-scope is a `defineRigApp` ([an app over the triple](../orchestration/orchestrator-runtime.md#rig-app)):
-one visit holds everything but the contract state and what it leaves for the next (above). The state `target` only shows the aim.
+one visit holds everything but the contract state and what it leaves for the next (above). The state `target` only shows the aim: a write of it gets the true value back.
 
 The scope drains in reverse: recorder and capture first, then trigger-sync while the cameras are
 still leased, the motion lease (which halts, unlinks the pose links and the two tracks, and drops

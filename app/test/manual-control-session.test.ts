@@ -272,6 +272,22 @@ describe("manual-control actuation", () => {
     expect(session.state.pins).toEqual({ l: null, r: null });
   });
 
+  it("opens at the edge for a pin written out of range while it was closed", async () => {
+    const { session, server } = setup();
+    await ready();
+    await range(10);
+    session.unsubscribe(server);
+    await session.drained();
+    const revision = () => (session.agentSnapshot() as { revision: number }).revision;
+    session.agentPatchState({ "pins.l": { x: 50, y: 0 } }, revision());
+    session.agentPatchState({ "aim.angle.x": 0.05 }, revision());
+    motion().follow.mockClear();
+    session.subscribe(server);
+    await ready();
+    const last = (eye: string) => motion().follow.mock.calls.findLast(([name]) => name === eye)?.[1];
+    await vi.waitFor(() => expect([last("L"), last("R")]).toEqual([{ volts: { x: 10, y: 0 } }, { angles: { x: -0.05, y: 0 } }]));
+  });
+
   it("marks refused mirror targets until the next accepted follow", async () => {
     const { call, telemetry } = setup();
     await ready();
