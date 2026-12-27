@@ -1,20 +1,27 @@
 name: CI
-# Hardware-free gates on every branch push and pull request. No camera, serial port,
-# MEMS or flashing.
+# The fast gate on every branch push and pull request: hardware-free, less the tests in
+# scripts/ci-skip.json and motion-virtual. full.yml runs the same jobs with nothing left
+# out. No camera, serial port, MEMS or flashing.
 on:
   push:
     branches: ['**'] # not tags: release.yml builds those
   pull_request:
+  workflow_call:
+    inputs:
+      full:
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   app:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: ${{ inputs.full && 180 || 45 }}
     env:
+      CI_FAST: ${{ inputs.full && '0' || '1' }}
       FOVEA_NATIVE_PREFIX: ${{ github.workspace }}/.dist/native-prefix
       OpenCV_DIR: ${{ github.workspace }}/.dist/native-prefix/lib/cmake/opencv4
       LD_LIBRARY_PATH: ${{ github.workspace }}/.dist/native-prefix/lib
@@ -83,19 +90,23 @@ jobs:
         if: ${{ !cancelled() && steps.core.outcome == 'success' }}
         run: node core/test/run.mjs
       - name: Firmware-in-the-loop soaks
-        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
+        if: ${{ inputs.full && !cancelled() && steps.core.outcome == 'success' }}
         working-directory: app
         run: node ../node_modules/vitest/vitest.mjs run -c vitest.soak.config.ts
       - name: Packaging entries
-        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
+        if: ${{ inputs.full && !cancelled() && steps.core.outcome == 'success' }}
         run: node scripts/packaging/verify.mjs --required
       - name: Packaging scripts
-        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
+        if: ${{ inputs.full && !cancelled() && steps.core.outcome == 'success' }}
         run: node --test scripts/packaging/packaging-test.mjs
 
   host-tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.full && 120 || 45 }}
+    env:
+      FOVEA_NATIVE_PREFIX: ${{ github.workspace }}/.dist/native-prefix
+      OpenCV_DIR: ${{ github.workspace }}/.dist/native-prefix/lib/cmake/opencv4
+      LD_LIBRARY_PATH: ${{ github.workspace }}/.dist/native-prefix/lib
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -104,14 +115,34 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake pkg-config libaravis-dev libusb-1.0-0-dev libopencv-dev
-          python -m pip install numpy==2.2.6 opencv-contrib-python-headless==4.12.0.88 # target-detect.py
-      - name: Build host C++ tests and the firmware simulator
+          sudo apt-get install -y build-essential cmake ninja-build pkg-config libglib2.0-dev libusb-1.0-0-dev zlib1g-dev libxml2-dev
+          python -m pip install meson==1.7.2 numpy==2.2.6 opencv-contrib-python-headless==4.12.0.88 # the last two: target-detect.py
+          echo "PKG_CONFIG_PATH=$FOVEA_NATIVE_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
+      - id: native-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: .dist/native-prefix
+          key: native-prefix-tests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/packaging/build-deps.py', 'scripts/packaging/native-deps.py') }}
+      # The app's versions, with two modules that only the tests use.
+      - name: Build pinned Aravis and OpenCV
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        run: python scripts/packaging/build-deps.py "$FOVEA_NATIVE_PREFIX" imgcodecs video
+      - uses: actions/cache/save@v4
+        if: steps.native-cache.outputs.cache-hit != 'true'
+        with:
+          path: .dist/native-prefix
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
+      - id: build
+        name: Build host C++ tests and the firmware simulator
         run: |
           cmake -S test -B test/build
-          cmake --build test/build -j
+          cmake --build test/build -j "$(nproc)"
+      # motion-virtual flies 179 scenarios for half an hour: the full run's own step.
       - name: Run host C++ tests
-        run: ctest --test-dir test/build --output-on-failure -j "$(nproc)"
+        run: ctest --test-dir test/build --output-on-failure -j "$(nproc)" -E '^motion-virtual$'
+      - name: motion-virtual
+        if: ${{ inputs.full && !cancelled() && steps.build.outcome == 'success' }}
+        run: test/build/motion-virtual
 
   firmware:
     runs-on: ubuntu-24.04
