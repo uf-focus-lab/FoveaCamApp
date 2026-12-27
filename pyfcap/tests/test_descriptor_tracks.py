@@ -12,7 +12,7 @@ from fcap import FoveaReader
 from fcap.cli import main
 
 
-def write_multi_fovea(path: Path) -> None:
+def write_multi_fovea(path: Path, settings: bool = False) -> None:
     with path.open("wb") as f:
         w = Writer(f)
         w.start(profile="fovea", library="test")
@@ -22,6 +22,10 @@ def write_multi_fovea(path: Path) -> None:
             "dtype": "U8", "shape": "[2, 3]", "channels": "1", "pixelFormat": "Mono8/zlib",
             "significantBits": "8", "stride": "4"})
         target = w.register_channel(topic="fovea/a", message_encoding="json", schema_id=js, metadata={})
+        if settings:
+            channel = w.register_channel(topic="settings", message_encoding="json", schema_id=js, metadata={})
+            w.add_message(channel_id=channel, log_time=5, publish_time=5,
+                          data=json.dumps({"rev": 1, "atSteadyNs": "0", "set": {"zoom": 2}}).encode())
         for seq in range(3):
             padded = bytes([seq, 1, 2, 99, 3, 4, 5, 99])
             w.add_message(channel_id=frames, log_time=seq * 1000, publish_time=seq * 1000, sequence=seq,
@@ -40,6 +44,17 @@ def test_descriptor_tracks_are_not_frame_streams(tmp_path: Path):
         assert [f.stream.name for f in frames] == ["left"] * 3
         assert np.array_equal(frames[2].raw, np.array([[2, 1, 2], [3, 4, 5]], dtype=np.uint8))
         assert [f.seq for f in reader.iter_frames_streaming()] == [0, 1, 2]
+
+
+def test_settings_change_no_frame(tmp_path: Path):
+    read = []
+    for settings in (False, True):
+        path = tmp_path / f"{settings}.fcap"
+        write_multi_fovea(path, settings)
+        with FoveaReader(path) as reader:
+            assert list(reader.streams) == ["left"]
+            read.append([(f.stream.name, f.seq, f.raw.tolist(), f.extra) for f in reader.frames()])
+    assert read[0] == read[1]
 
 
 def test_cli_exports_and_inspects_multi_fovea_files(tmp_path: Path, capsys):
