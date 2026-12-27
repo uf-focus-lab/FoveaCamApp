@@ -164,7 +164,7 @@ onBeforeUnmount(abandon);
   >
     <!-- Canvas Area -->
     <rect
-      class="pad"
+      class="surface"
       :x="-lim"
       :y="-lim"
       :width="lim * 2"
@@ -278,13 +278,13 @@ svg {
     pointer-events: all;
   }
 }
-.pad { cursor: default; pointer-events: all; }
+.surface { cursor: default; pointer-events: all; }
 .headless { opacity: 0.4; }
 .interactive {
-  .pad { cursor: grab; }
-  .pad:hover { fill: color-mix(in srgb, var(--color) 5%, black); }
+  .surface { cursor: grab; }
+  .surface:hover { fill: color-mix(in srgb, var(--color) 5%, black); }
   .position-handle { fill: none; stroke: var(--color); }
-  &.dragging .pad {
+  &.dragging .surface {
     cursor: grabbing;
     fill: color-mix(in srgb, var(--color) 9%, black);
   }
