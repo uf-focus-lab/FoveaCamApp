@@ -28,6 +28,9 @@ export type SteerTarget =
       shift_deg?: number;
     };
 
+/** Where the mirrors look, in radians; null leaves the distance or the shift to its slider. */
+export type Aim = { angle: Point2d; distance_mm: number | null; shift_deg: number | null };
+
 /** A batch of angle-mode targets to resolve to volts without steering (the
  *  set-points list preview trace) — same shape as `SteerTarget`'s angle
  *  variant minus the tag. */
@@ -49,6 +52,8 @@ export const manualControl = defineContract({
      *  null when unadvertised (no calibration); renderer falls back to the raw
      *  `camera:<serial>` pipe. */
     undistortPipe: null as string | null,
+    /** The last steer, which a reloaded window goes on from (spec §targeting). */
+    aim: { angle: { x: 0, y: 0 }, distance_mm: null, shift_deg: null } as Aim,
     // Actuation parameters (renderer resolves and pushes concrete values).
     verge: 0, // verge slider (0 → ∞ distance)
     shift: 0, // vertical shift (deg)
@@ -75,7 +80,7 @@ export const manualControl = defineContract({
     refused: { L: null, R: null } as EyeRefusals,
     /** `halted` while the output is off, else a refused trigger-sync exposure, until one is accepted. */
     motion_status: null as StatusView | null,
-    ready: false as boolean, // calibrated triple leased + conversions loaded
+    ready: false as boolean, // open with its cameras
     /** The rig's stereo baseline (mm), resolved from the triple at activation. */
     baseline: DEFAULT_BASELINE_MM,
     size: { width: 0, height: 0 } as Size, // center frame size (renderer clamps)
@@ -116,10 +121,6 @@ export const manualControl = defineContract({
     splitEye: cmd<{ side: "l" | "r"; volt: Pos }>(),
     /** Resolve set-point angles to volts for the trace overlay — no state change. */
     previewVolts: cmd<VoltPreviewQuery[], VoltPair[]>(),
-    /** Run ONE capture shot (spec §capture): snapshot metadata, stack the raw
-     *  foveae + slice the center. AWAITABLE. `tag` present ⇒ a raster shot that
-     *  accumulates an indexed resource; `tag === 0`/absent starts fresh. */
-    capture: cmd<{ tag?: number }>(),
     // Shared capture mixin: `captureShot`/`getCapturePreview`/`saveCapture`/`discardCapture`.
     ...captureCommands(),
     /** Start writing raw L/C/R streams to disk at `path`. */

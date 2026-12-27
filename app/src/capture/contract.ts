@@ -27,8 +27,7 @@ export const captureContract = defineContract({
 export type CaptureContract = typeof captureContract;
 
 /** The structural shape the generic `Capture` facade requires — any app
- *  contract that spread `captureTelemetry()`/`captureCommands()` satisfies it
- *  (manual-control also has its own `capture`, a superset). */
+ *  contract that spread `captureTelemetry()`/`captureCommands()` satisfies it. */
 export type CapturableContract = Contract & {
   telemetry: {
     /** Its cameras stream. */

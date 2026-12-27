@@ -140,7 +140,7 @@ watch(setpoint_item, (item) => {
 
 // Volt preview of every set-point (the `Line2D` trace), resolved server-side (needs calibration).
 const setpoint_volts = useSetpointVolts(
-  () => (Array.isArray(points.output) ? points.output : null),
+  () => (telemetry.ready && Array.isArray(points.output) ? points.output : null),
   () => [state.verge, state.shift, telemetry.baseline],
   (queries) => session.call("previewVolts", queries),
 );
@@ -228,7 +228,7 @@ const capture = new Capture(session, "manual-control");
 const recording = new Recording(session, "manual-control");
 
 // --- capture driving (spec §capture) ----------
-// The renderer sequences the raster via per-shot `capture({ tag })`; the capture
+// The renderer sequences the raster via per-shot `captureShot({ tag })`; the capture
 // node holds the resources, the preview window pulls them via `getCapturePreview`.
 const capturing = ref(false);
 let abort = false;

@@ -17,6 +17,9 @@ const h = vi.hoisted(() => ({
   pending: null as null | (() => void),
   expose: null as null | ((request: unknown) => () => void),
   poseReady: null as null | (() => boolean),
+  snapshot: null as null | ((reset: boolean, indexed: boolean) => Record<string, any> | null),
+  center: null as null | string,
+  ends: [] as string[],
 }));
 
 const CALIBRATION = { id: "steered", eyeModels: ["identity", "identity"] };
@@ -34,20 +37,25 @@ vi.mock("@orchestrator/trigger-sync", () => ({
   createTriggerSync: (opts: { poseReady: () => boolean; expose: (request: unknown) => () => void }) => {
     h.expose = opts.expose;
     h.poseReady = opts.poseReady;
-    return { tick: () => {}, setActive: () => {}, stop: async () => {} };
+    return { tick: () => {}, setActive: () => {}, stop: async () => void h.ends.push("trigger") };
   },
 }));
 vi.mock("@orchestrator/store-hub", () => ({ read: async (_p: unknown, fallback: unknown) => fallback }));
 vi.mock("@orchestrator/capture-helper", () => ({
-  createCaptureHelper: () => ({ build: () => {}, stop: async () => {}, activeCapture: Promise.resolve() }),
+  createCaptureHelper: (deps: { snapshot: typeof h.snapshot; graphInputs: { center: string } }) => {
+    h.snapshot = deps.snapshot;
+    h.center = deps.graphInputs.center;
+    return { build: () => {}, stop: async () => void h.ends.push("capture"), activeCapture: Promise.resolve() };
+  },
+  rawTripleShot: () => ({ raw: true }),
 }));
 vi.mock("@orchestrator/raw-recording", () => ({
-  createRawRecording: () => ({ active: false, start: async () => true, stop: async () => true }),
+  createRawRecording: () => ({ active: false, start: async () => true, stop: async () => void h.ends.push("recording") }),
 }));
 vi.mock("@lib/stereo", () => ({
   inverseTriangulate: (a: { x: number; y: number }) => ({ l: { x: a.x, y: a.y }, r: { x: -a.x, y: a.y } }),
   vergeToDistance: () => Infinity,
-  createQMatrix: () => [],
+  createQMatrix: () => Object.assign([], { shape: [0] }),
   deriveFoveaIntrinsics: () => ({}),
 }));
 
@@ -114,6 +122,7 @@ beforeEach(() => {
   setActiveController(device as never);
   h.loads = 0;
   h.pending = null;
+  h.ends = [];
 });
 
 afterEach(async () => {
@@ -292,6 +301,69 @@ describe("manual-control actuation", () => {
     expect(node.owners()).toEqual({ L: null, R: null });
     expect(motion().halt).toHaveBeenCalled();
     expect(node.calibrationId).toBe("identity");
+  });
+});
+
+describe("manual-control visits", () => {
+  const lens = { calibration: { sensor_size: { width: 16, height: 16 } }, sensor_size: { width: 16, height: 16 }, focal: 9,
+    position: ([{ x, y }]: { x: number; y: number }[]) => [{ x: x * 10, y: y * 10 }], angular: () => [{ x: 0.4, y: 0 }] };
+  const leave = async (session: { unsubscribe(server: never): void; drained(): Promise<void> }, server: unknown) => {
+    session.unsubscribe(server as never);
+    await session.drained();
+  };
+
+  it("a capture keeps both mirrors' poses, and is refused without the center calibration", async () => {
+    const { call, set } = setup(lens);
+    await ready();
+    expect(h.center).toBe("camera/C/undistort");
+    set("cap_stack", 3);
+    await call("splitEye", { side: "l", volt: { x: 4, y: 0 } });
+    motion().poseAt.mockReturnValue({ left: { volts: { x: 4, y: 0 } }, right: { volts: { x: -2, y: 1 } } } as never);
+    const shot = h.snapshot!(true, false)!;
+    expect(shot).toMatchObject({ reset: true, indexed: false, stackCount: 3 });
+    expect([shot.meta.left.volt, shot.meta.right.volt]).toEqual([{ x: 4, y: 0 }, { x: -2, y: 1 }]);
+    await open.pop()!();
+
+    setup();
+    await ready();
+    expect(h.snapshot!(true, false)).toBeNull();
+  });
+
+  it("a reloaded window goes on from the last aim with both eyes together", async () => {
+    const { session, server, call, telemetry } = setup(lens);
+    await ready();
+    await call("steer", { mode: "angle", value: { x: 0.2, y: 0.1 } });
+    await call("splitEye", { side: "l", volt: { x: 4, y: 0 } });
+    await leave(session, server);
+    await expect(call("steer", { mode: "angle", value: { x: 0.3, y: 0 } })).rejects.toThrow("manual-control is not open");
+    session.subscribe(server);
+    await ready();
+    expect(motion().follow).toHaveBeenLastCalledWith("both", { angles: [{ x: 0.2, y: 0.1 }, { x: -0.2, y: 0.1 }] });
+    expect(telemetry).toMatchObject({ ready: true, target: { x: 2, y: 1 }, target_angle: { x: 0.2, y: 0.1 }, split: { l: false, r: false } });
+  });
+
+  it("a slider moves the mirrors at once, also after the output was off", async () => {
+    const { call, set } = setup(lens);
+    await ready();
+    await call("steer", { mode: "angle", value: { x: 0.2, y: 0 } });
+    motion().follow.mockClear();
+    set("verge", 0.5);
+    await flush();
+    expect(motion().follow).toHaveBeenCalledWith("both", expect.anything());
+    await node.operator(false);
+    await node.operator(true);
+    motion().follow.mockClear();
+    set("shift", 1);
+    await flush();
+    expect(motion().follow).toHaveBeenLastCalledWith("both", expect.anything());
+  });
+
+  it("finishes its files before the trigger and the mirrors go", async () => {
+    const { session, server } = setup();
+    await ready();
+    motion().halt.mockImplementation(() => void h.ends.push("mirrors"));
+    await leave(session, server);
+    expect(h.ends.slice(0, 4)).toEqual(["capture", "recording", "trigger", "mirrors"]);
   });
 });
 

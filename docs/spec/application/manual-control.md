@@ -11,7 +11,11 @@ either a mouse-drag pixel (converted server-side via `undistort.angular`) or a
 locally-held set-point's angle (radians the renderer computes from a selected set-point;
 pure client-side data, no camera access). Angle mode carries optional per-point
 distance/shift overrides. Any `steer` (wide-view drag OR programmatic set) REUNIFIES the
-split (one rule, no special cases — both eyes return to the shared solution).
+split (one rule, no special cases — both eyes return to the shared solution). The verge and
+shift sliders move the mirrors at once, a pinned eye excepted.
+
+The app is a [rig app](../orchestration/orchestrator-runtime.md#rig-app). Its last steer is the state
+`aim`: a reloaded window goes on from it, a closed app forgets it with its process.
 
 `aim` solves the per-eye angles from the single steered angle via `inverseTriangulate`
 (baseline, distance, shift), then applies the per-eye split override (`eyeTargets`: override >
@@ -20,7 +24,7 @@ split sends one follow per eye.
 
 ## Split fovea {#split}
 
-Session-local, NOT persisted (re-entry starts unified). Normally both eyes share one
+Known to one visit (re-entry starts unified). Normally both eyes share one
 target. A drag on the L (or R) voltage `PosView` pins THAT eye to a directly-chosen
 volt-space position; the other eye keeps following the unified solution ("holds its
 current command" since nothing else moves it). Volt-space, so it works uncalibrated.
@@ -106,19 +110,19 @@ the leased triple (`resolveBaseline`, triple > legacy app > 200 mm) and publishe
 
 capture-recorder-everywhere. Capture is the shared `@orchestrator/capture-helper` (the
 createCaptureNode wiring + the raw L/R nodes declared per shot + telemetry + the
-recording-vs-capture exclusivity guard all live in the helper); manual-control is a CONSUMER
-supplying its calibrated-triple snapshot (`captureSnapshot`: the calibration-derived transforms
+recording-vs-capture exclusivity guard all live in the helper), served by the rig app's `files`;
+manual-control supplies the visit's `shot` (the calibration-derived transforms, the mirror poses
 + per-resource metadata for the whole shot). Full fovea snapshot requires undistort — null
 degrades the command to "Capture not ready".
 
 The renderer drives the raster: it owns the set-points + steer, so it issues a per-shot
-`capture({tag})` for each shot. `tag` present ⇒ a raster shot that ACCUMULATES
+`captureShot({tag})` for each shot. `tag` present ⇒ a raster shot that ACCUMULATES
 an indexed resource; `tag === 0`/absent starts a fresh accumulation. Resources are held by the
 capture node; images are PULLED per resource via `getCapturePreview`.
 
 Recording flows entirely through the RECORDER NODE (`@orchestrator/recorder-node`) — one worker
 fed by the full-bit-depth `camera/<serial>/raw` nodes (built on the shared
-`@orchestrator/raw-recording`, never compressed here). Main only declares the raw
+`@orchestrator/raw-recording`, compressed as Settings say). Main only declares the raw
 nodes. The node writes the motion exposure records of the L/R
 fovea streams (`motion/exposures`); free-run frames carry no mirror pose. On finalize, main is notified (`recording:finished`) so the viewer
 auto-opens the finished `.fovea`.
@@ -130,15 +134,8 @@ guard. `busy()` refuses a mid-recording/mid-capture drain.
 
 ## Teardown ordering {#teardown}
 
-Every await that does not take a resource (config reads) happens before
-the camera lease, followed by a `scope.cancelled` check, so no await remains after the first
-resource.
-
-The trickiest teardown in the fleet: a capture/recording pass may still be reading a stream (or
-awaiting a one-shot center-pipe read) when the last subscriber leaves — it MUST fully drain BEFORE
-the worker terminates + the pipes disconnect + the leases release. Resource-scope defers are
-registered in REVERSE of the drain (LIFO): stop the pose tick FIRST → disengage trigger-sync →
-await the async capture/recording drain (their streams end) → release the motion lease, which
-unlinks the mirror poses → terminate the worker → end the stream graph → release the camera
-lease LAST. The graph orders its own nodes. The worker holds its own Undistort independent of main's
-`triple`, so it keeps posting for a capture waiting on the next processed-center tick.
+The [rig app](../orchestration/orchestrator-runtime.md#rig-app) closes in order: a capture and a
+recording finish while the paired exposures still run, then the pose tick stops, trigger-sync goes
+back to free run, the motion lease ends (which unlinks the mirror poses), the stream graph, the
+cameras last. The capture worker holds its own Undistort, so it keeps posting for a capture that
+waits on the next processed center picture.
