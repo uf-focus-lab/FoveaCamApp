@@ -87,13 +87,19 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
 }
 
 /** One visit of the app: everything it knows, from the cameras leased to the app closed. */
-function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<typeof disparity>, stood: Stood, leave: (at: Stood) => void): Visit<typeof disparity, "resetTuning" | FileCommand> {
+function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<typeof disparity>, left: Stood, leave: (at: Stood) => void): Visit<typeof disparity, "resetTuning" | FileCommand> {
   let motion: MotionSession | null = null;
   const calibrated = () => motion?.calibrated ?? false;
   /** A window shows the match scores. */
   let heatmap = false;
   /** Wide (C) frame dims — the crop/scale geometry base. */
   const wide: Size = sizeOf(triple.leases.C.camera);
+  const inFrame = ({ x, y }: Point2d): Point2d =>
+    ({ x: Math.max(0, Math.min(wide.width, x)), y: Math.max(0, Math.min(wide.height, y)) });
+  const pointed = () => inFrame(s.state.target ?? { x: wide.width / 2, y: wide.height / 2 });
+  /** A target set while the app was closed counts as a click at the opening. */
+  const stood: Stood = left.aim && s.state.target !== left.target
+    ? { aim: null, target: null, dof: { ...ZERO_DOF, verge: left.verge ?? 0 }, verge: left.verge, idleMs: 0 } : left;
   /** Fovea (L/R) source frame dims — the NEEDLE scale base when the measured
    *  magnification wins (see `needleGeometry` + spec §needle-geometry). */
   const fovea: Size = sizeOf(triple.leases.L.camera); // R has the same
@@ -101,9 +107,8 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   const override = createOverrideSlot<PidReadout>();
   /** What the `vergence` node holds, as far as this side knows. */
   let dof: PidReadout = stood.dof;
-  const pointed = () => s.state.target ?? { x: wide.width / 2, y: wide.height / 2 };
   /** Where the scope is aimed: at the state `target`, or at what the tracker follows. */
-  let aimed = pointed();
+  let aimed = stood.aim ?? pointed();
   function aimAt(at: Point2d): void {
     s.telemetry({ aim: aimed = at });
   }
@@ -505,8 +510,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   // Resolved here only: a Settings edit applies on the next start.
   s.setState("baseline", resolveBaseline(triple.baselineMm));
   s.telemetry({ size: { ...wide }, match_magnification: matchLoop.measuredZoom(), zoom_override: triple.zoomOverride ?? null });
-  // A reloaded window keeps the aim, unless someone pointed elsewhere since.
-  aimAt(stood.aim && s.state.target === stood.target ? stood.aim : pointed());
+  aimAt(aimed);
   dof = clampDof(dof, limits()); // the baseline may have changed
   write = { n: 1, point: aimed, dof };
   triggerSync.setActive(true);
@@ -597,7 +601,8 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     await triggerSync.stop();
   });
 
-  function point(p: Point2d, phase: "down" | "move" | "up"): void {
+  function point(at: Point2d, phase: "down" | "move" | "up"): void {
+    const p = inFrame(at);
     // Drag = parallel follow (spec §drag): down/move engage the tracker
     // override AND directly drive the foveas to the cursor ray.
     if (phase !== "up") {

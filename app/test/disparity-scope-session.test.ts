@@ -318,7 +318,7 @@ it("reopens on the operator's verge when the window went during a drag", async (
 
 it("reopens on the object it followed, or where someone pointed since", async () => {
   const { call, set, state, telemetry, reopen, session } = await setup();
-  const opened = () => (applied.mock.calls.findLast(([, d]) => d.nodes?.[VERGENCE] && d.nodes[VERGENCE].params)![1].nodes![VERGENCE]!.params as VergenceParams).set!.point;
+  const opened = () => (applied.mock.calls.findLast(([, d]) => d.nodes?.[VERGENCE] && d.nodes[VERGENCE].params)![1].nodes![VERGENCE]!.params as VergenceParams);
   await call("pointer", { p: { x: 50, y: 60 }, buttons: 1, phase: "down" });
   await call("pointer", { p: { x: 50, y: 60 }, buttons: 0, phase: "up" });
   set("tracker_enabled", true);
@@ -329,10 +329,24 @@ it("reopens on the object it followed, or where someone pointed since", async ()
   set("tracker_enabled", false);
   await settle();
   await reopen();
-  expect(opened()).toEqual({ x: 1100, y: 500 });
+  expect(opened().set!.point).toEqual({ x: 1100, y: 500 });
   expect(telemetry.aim).toEqual({ x: 1100, y: 500 });
+  await call("setPid", { dof: "verge", value: 0.2 });
+  show({ dof: { ...ZERO_DOF, verge: 0.3, panX: 0.01 } });
   await reopen(() => void session.agentPatchState({ target: { x: 700, y: 300 } }, (session.agentSnapshot() as { revision: number }).revision));
-  expect(opened()).toEqual({ x: 700, y: 300 });
+  expect(opened()).toMatchObject({ hold: false, set: { point: { x: 700, y: 300 }, dof: { ...ZERO_DOF, verge: 0.2 } } });
+  await reopen(() => void session.agentPatchState({ target: { x: -9, y: 1e6 } }, (session.agentSnapshot() as { revision: number }).revision));
+  expect(opened().set!.point).toEqual({ x: 0, y: 2 * CENTER.y });
+});
+
+it("points no further than the edge of the wide frame", async () => {
+  const { call, patch, state, telemetry } = await setup();
+  const edge = { x: 2 * CENTER.x, y: 0 };
+  expect(await patch({ target: { x: 1e6, y: -5 } })).toMatchObject({ set: { target: edge } });
+  expect(telemetry.aim).toEqual(edge);
+  await call("pointer", { p: { x: -3, y: 1e6 }, buttons: 1, phase: "down" });
+  expect(params().set!.point).toEqual({ x: 0, y: 2 * CENTER.y });
+  expect(state.target).toEqual({ x: 0, y: 2 * CENTER.y });
 });
 
 it("takes a patch of the target as a click there, and as one more point of a drag", async () => {

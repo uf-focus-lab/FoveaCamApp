@@ -289,7 +289,7 @@ four frames old, and against today's target a moving one would look like an erro
 not had time to act on. The node keeps its last 256 targets with the time each began to hold;
 a frame older than all of them is compared with the newest. The eyes themselves go to the
 target of now. The scope opens aimed at the centre of the wide frame. A reloaded
-window goes on from the last aim, or from a `target` patched while the app was closed, and from where the loop stood: its pan, vergence and vertical
+window goes on from the last aim and from where the loop stood: its pan, vergence and vertical
 shift, within the limits of the baseline now in use; the operator's Verge, also when the window
 went during a drag; a manual hold; and how much of the convergence timeout was used. Only the
 session holds these, so nothing else can set a pose for the next opening. The timeout also runs
@@ -350,7 +350,8 @@ Disparity-scope is a `defineRigApp` ([an app over the triple](../orchestration/o
 one visit holds everything but the contract state and what it leaves for the next (above). The state
 `target` is where someone last pointed (null: the centre), the telemetry `aim` where the scope is
 aimed: there, or at the object the tracker follows. A patch of `target` is a click there, or one
-more point of a drag under way.
+more point of a drag under way; one while the app is closed is a click at the opening. Both stay
+within the wide frame.
 
 The scope drains in reverse: recorder and capture first, then trigger-sync while the cameras are
 still leased, the motion lease (which halts, unlinks the pose links and the two tracks, and drops

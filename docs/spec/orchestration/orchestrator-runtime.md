@@ -121,10 +121,9 @@ refuses calls, finishes files, then undoes the visit in reverse, cameras last.
    visit before was still `waiting` for a command.
 
 7. **A window reload gives the mirrors no new target.** The visit ends, so the drivers go off and the
-   eyes relax; the next visit sends them back to where they were aimed. **What a visit leaves for the
-   next is the session's own; it is never state a window or a peer can write.** Only Manual Control's
-   `aim` and `pins` are state, since a patch of them is a command; its visit takes both through
-   `follow`, which holds them within the range, when it opens. Whole Rig sends nothing until a run starts.
+   eyes relax; the next visit sends them back to where they were aimed. **What someone set is state,
+   checked where it is used; what a loop found or a visit left is the session's own. A set made while
+   closed counts as made at the opening.** Whole Rig sends nothing until a run starts.
 
 | The app gives | |
 |---|---|

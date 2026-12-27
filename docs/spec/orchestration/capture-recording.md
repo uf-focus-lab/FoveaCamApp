@@ -321,7 +321,9 @@ message has no `by`. The settings of a revision are every `set` up to it, in fil
 patch is not in it.
 
 - The contract names in `found` the state that a loop writes: MirrorLink's `verge` and `shift`. Such a write is not in the recording; one by a caller is, and so
-  are the values MirrorLink keeps when Auto vergence stops.
+  are the values MirrorLink keeps when Auto vergence stops. Named limit: should its loop fall quiet
+  for longer than an edit takes to settle, `inForce` can name a revision whose found `verge` and
+  `shift` are not in the file.
 - `atSteadyNs`, on the axis of the frame timestamps, is when the change was made. The message is
   logged later when it waited for the first frame: a recording begins with its frames, or the
   viewer's timeline would start empty. Without any frame, the settings are written at the stop.

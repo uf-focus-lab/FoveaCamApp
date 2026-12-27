@@ -324,38 +324,40 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
         </template>
       </StreamView>
       <StreamView class="stream" :title="ROLE.C" :feed="frameC" :theme="THEME.C" @mouse="onCursor">
-        <!-- Target center. -->
-        <circle :cx="target.x" :cy="target.y" :r="stroke * 3" :fill="THEME.C" />
-        <!-- Per-eye projected pose (fovea footprint = wide size / zoom). -->
-        <rect
-          :x="telemetry.L_PX.x - foveaFootprint.width / 2"
-          :y="telemetry.L_PX.y - foveaFootprint.height / 2"
-          :width="foveaFootprint.width"
-          :height="foveaFootprint.height"
-          :stroke="THEME.L"
-          fill="none"
-          :stroke-width="stroke"
-        />
-        <rect
-          :x="telemetry.R_PX.x - foveaFootprint.width / 2"
-          :y="telemetry.R_PX.y - foveaFootprint.height / 2"
-          :width="foveaFootprint.width"
-          :height="foveaFootprint.height"
-          :stroke="THEME.R"
-          fill="none"
-          :stroke-width="stroke"
-        />
-        <!-- Tracker bounding box. -->
-        <rect
-          v-if="telemetry.tracker_bbox"
-          :x="telemetry.tracker_bbox.x"
-          :y="telemetry.tracker_bbox.y"
-          :width="telemetry.tracker_bbox.width"
-          :height="telemetry.tracker_bbox.height"
-          stroke="#0f0"
-          :stroke-width="stroke"
-          fill="none"
-        />
+        <template v-if="telemetry.ready">
+          <!-- Target center. -->
+          <circle :cx="target.x" :cy="target.y" :r="stroke * 3" :fill="THEME.C" />
+          <!-- Per-eye projected pose (fovea footprint = wide size / zoom). -->
+          <rect
+            :x="telemetry.L_PX.x - foveaFootprint.width / 2"
+            :y="telemetry.L_PX.y - foveaFootprint.height / 2"
+            :width="foveaFootprint.width"
+            :height="foveaFootprint.height"
+            :stroke="THEME.L"
+            fill="none"
+            :stroke-width="stroke"
+          />
+          <rect
+            :x="telemetry.R_PX.x - foveaFootprint.width / 2"
+            :y="telemetry.R_PX.y - foveaFootprint.height / 2"
+            :width="foveaFootprint.width"
+            :height="foveaFootprint.height"
+            :stroke="THEME.R"
+            fill="none"
+            :stroke-width="stroke"
+          />
+          <!-- Tracker bounding box. -->
+          <rect
+            v-if="telemetry.tracker_bbox"
+            :x="telemetry.tracker_bbox.x"
+            :y="telemetry.tracker_bbox.y"
+            :width="telemetry.tracker_bbox.width"
+            :height="telemetry.tracker_bbox.height"
+            stroke="#0f0"
+            :stroke-width="stroke"
+            fill="none"
+          />
+        </template>
       </StreamView>
       <div class="report">
         <span>Vergence</span>
