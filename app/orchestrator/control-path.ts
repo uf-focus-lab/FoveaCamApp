@@ -46,7 +46,7 @@ export const JS_READERS: Record<string, Partial<Record<JsReader, readonly Reader
   "modules/calibrate-rig/rig-solver.ts": { worker: ["solver"] },
   "modules/disparity-scope/session.ts": { tap: ["control", "display"] },
   "modules/mirror-link/decoders.ts": { worker: ["display"] },
-  "modules/mirror-link/session.ts": { tap: ["control", "display"], worker: ["control"] },
+  "modules/mirror-link/session.ts": { tap: ["control"], worker: ["control"] },
   "modules/multi-fovea/auto-detection.ts": { worker: ["control"] },
   "modules/multi-fovea/RollingPanel.vue": { observe: ["control", "control"] },
   "modules/multi-fovea/session.ts": { iterate: ["control"] },
