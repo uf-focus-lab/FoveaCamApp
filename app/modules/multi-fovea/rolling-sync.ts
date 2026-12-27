@@ -5,6 +5,7 @@ import { deepEqual } from "@lib/store-patch";
 import { flushOnClose } from "@src/composables/liveInput";
 import { steady } from "@src/composables/steady";
 import { STEERING_TIMEOUT_MS, type SteeringInput, type MultiFoveaContract } from "./contract";
+import { TOUR_HALTED } from "./planner/refusal";
 import type { TargetDefinition } from "./planner/targets";
 
 /** Spacing of tour edits while a drag keeps changing the roster. */
@@ -20,6 +21,8 @@ export function useRollingSync(
   const ready = computed(() => telemetry.ready && telemetry.rolling.available);
   const error = ref("");
   const held = ref(false);
+  /** Start was pressed and not sent yet. */
+  let pressed = false;
   let latest = snapshot(targets.value);
   const sending = shallowRef<TargetDefinition[]>();
   const awaiting = shallowRef<{ sent: TargetDefinition[]; previous: TargetDefinition[] }>();
@@ -44,10 +47,12 @@ export function useRollingSync(
 
   // Keep one immutable request in flight and only the newest edit behind it.
   // A start can resolve before the running status reaches the renderer.
+  // After a halt an edit starts nothing: only Start does.
   async function flush() {
     if (closed || !ready.value || sending.value || timer !== undefined || !queued) return;
     const before = telemetry.rolling;
-    if (before.phase !== "running" && (before.phase !== "idle" || awaiting.value || held.value)) return;
+    if (before.phase !== "running" && (before.phase !== "idle" || awaiting.value || held.value ||
+      before.fault === TOUR_HALTED && !pressed)) return;
     if (before.phase === "running") {
       // Space continuous edits, without delaying the first change.
       timer = setTimeout(() => {
@@ -58,7 +63,7 @@ export function useRollingSync(
     const sent = latest;
     const previous = awaiting.value?.sent ?? before.targets;
     sending.value = sent;
-    queued = false;
+    queued = pressed = false;
     try {
       const result = await session.call(before.phase === "idle" ? "startRolling" : "updateRolling", { targets: sent });
       if (!result.ok) throw new Error(result.reason || "Not applied");
@@ -105,12 +110,13 @@ export function useRollingSync(
 
   function play() {
     held.value = false;
+    pressed = true;
     submit();
   }
 
   async function stop() {
     held.value = true;
-    queued = false;
+    queued = pressed = false;
     const result = await session.call("stopRolling", undefined);
     if (!result.ok) error.value = result.reason;
   }

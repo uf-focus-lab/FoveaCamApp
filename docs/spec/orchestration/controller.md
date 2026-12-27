@@ -788,7 +788,8 @@ Distortion, Drift and Extrinsic follow their markers by themselves, and opening 
 that starts it. After a halt their status goes from `halted` to `waiting` (`haltStatus`) until the
 command `follow`, which accessories and the Agent can call too. A pad press, a self-calibration, a
 platform sequence and a step of the wizard are commands as well; a marker ID or a gain is not. An app opened
-with the output off waits too. Whole Rig [waits for Continue](../application/calibrate-rig.md#rules).
+with the output off waits too. Multi Tracking's tour and a Mirror Dynamics run end at a halt, and only their Start
+flies again: an edit of a target does not. Whole Rig [waits for Continue](../application/calibrate-rig.md#rules).
 
 ## PID override {#pid-override}
 

@@ -137,7 +137,7 @@ describe("the calibrate-rig session", () => {
   it("runs, steers in volts, gives the cameras back and keeps the evidence", async () => {
     const h = await open();
     await vi.waitFor(() => expect(h.tele.ready).toBe(true));
-    expect(h.listed()).toMatchObject({ start: { unavailable: null, moves: true }, stop: { unavailable: null }, nextPlacement: { unavailable: expect.any(String) }, status: { unavailable: null } });
+    expect(h.listed()).toMatchObject({ start: { unavailable: null, moves: true }, stop: { unavailable: null }, nextPlacement: { unavailable: expect.any(String), moves: true }, status: { unavailable: null } });
     const result = await h.call("start", { placements: 1 });
     expect(result).toMatchObject({ poses: 1, visits: 10, ended: null, faults: expect.arrayContaining(["no_platform", "single_depth"]), holdout: { poses: 0, visits: 2 } });
     expect(h.sent.length).toBeGreaterThanOrEqual(6);

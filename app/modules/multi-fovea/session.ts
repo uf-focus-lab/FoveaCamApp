@@ -239,6 +239,7 @@ export default function multiFoveaSession(finished: (foveaPath: string) => void 
             }
             return motion;
           },
+          outputOff: () => !motionNode().actuationPermitted,
           probe: () => motionNode().probeFor("multi-fovea"),
           gains,
           stereoProjection: stereoProjection(t),

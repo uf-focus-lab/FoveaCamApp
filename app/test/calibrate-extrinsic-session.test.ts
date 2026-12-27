@@ -211,7 +211,7 @@ describe("calibrate-extrinsic actuation", () => {
       A2V: { predict: (p: P) => ({ x: p.x * 10, y: p.y * 10 }) },
       V2A: { predict: (p: P) => ({ x: p.x / 10, y: p.y / 10 }) },
     };
-    const { call } = await setup();
+    const { call, telemetry } = await setup();
     motion.setPose({ controllerUs: 0, left: eye({ x: 0, y: 0 }, { x: 0, y: 0 }), right: eye({ x: 0, y: 0 }, { x: 0, y: 0 }) });
     for (let i = 0; i < 10; i++) await call("capture");
     await call("finalize");
@@ -221,6 +221,14 @@ describe("calibrate-extrinsic actuation", () => {
     await call("setStep", { step: "PRV" });
     await call("setPreviewTarget", { p: { x: 0.1, y: -0.2 } });
     expect(motion.follow).toHaveBeenLastCalledWith("both", { volts: [{ x: 1, y: -2 }, { x: 1, y: -2 }] });
+
+    await node.operator(false);
+    motion.follow.mockClear();
+    await node.operator(true);
+    await vi.waitFor(() => expect(telemetry.motion_status).toMatchObject({ kind: "waiting" }));
+    expect(motion.follow).not.toHaveBeenCalled();
+    await call("setPreviewTarget", { p: { x: 0.2, y: 0 } });
+    expect(motion.follow).toHaveBeenLastCalledWith("both", { volts: [{ x: 2, y: 0 }, { x: 2, y: 0 }] });
 
     await close!();
     close = null;

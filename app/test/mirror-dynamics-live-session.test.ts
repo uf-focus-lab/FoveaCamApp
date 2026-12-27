@@ -34,6 +34,7 @@ const rig = vi.hoisted(() => {
     /** The motion node's operator latch, and the controller's disarm listeners and last reason. */
     permitted: true,
     disarmListeners: new Set<(reason: string) => void>(),
+    faultListeners: new Set<(fault: unknown) => void>(),
     lastDisarm: "none",
   });
 });
@@ -68,7 +69,7 @@ vi.mock("@orchestrator/motion-node", async original => ({
         limits: () => null,
         halt() { rig.calls.push("halt"); },
         onExposure: () => () => {},
-        onFault: () => () => {},
+        onFault: (cb: (fault: unknown) => void) => { rig.faultListeners.add(cb); return () => rig.faultListeners.delete(cb); },
         async release() { rig.calls.push("release motion"); },
       };
     },
@@ -81,6 +82,7 @@ vi.mock("@orchestrator/controller", () => {
     firmware: { major: 4, minor: 3, patch: 0 },
     get grant() { return { profile: rig.profile, grant: "refused" }; },
     get state() { return { disarm: rig.lastDisarm }; },
+    enabled: true,
     onDisarmed(cb: (reason: string) => void) { rig.disarmListeners.add(cb); return () => rig.disarmListeners.delete(cb); },
   };
   return { activeController: () => controller };
@@ -171,6 +173,7 @@ afterEach(() => {
   rig.permitted = true;
   rig.lastDisarm = "none";
   rig.disarmListeners.clear();
+  rig.faultListeners.clear();
   rig.leases.R.camera.gain_range = { min: 0, max: 30 };
   for (const lease of Object.values(rig.leases)) Object.assign(lease.camera, { exposure: 30_000, gain: 5 });
 });
@@ -308,6 +311,20 @@ describe("Mirror Dynamics live session", () => {
     expect(rig.calls).not.toContain("acquire calibrate-dynamics");
     expect(rig.leases.L.camera.gain).toBe(5);
     await harness.dispose();
+  });
+
+  it("ends the run when the operator switches the output off, so nothing moves once it is on again", async () => {
+    const harness = startHarness();
+    try {
+      await vi.waitFor(() => expect(rig.faultListeners.size).toBe(1));
+      await vi.waitFor(() => expect(harness.state.phase).toBe("running"));
+      for (const cb of rig.faultListeners) cb({ source: "actuation", kind: "halted", detail: "Mirror output was switched off" });
+      await vi.waitFor(() => expect(harness.state.phase).toBe("idle"));
+      expect(harness.state).toMatchObject({ cut: "host", message: "Mirror output is off" });
+      expect(rig.calls).toContain("release motion");
+    } finally {
+      await harness.dispose();
+    }
   });
 
   it("restores the rig on Stop", async () => {

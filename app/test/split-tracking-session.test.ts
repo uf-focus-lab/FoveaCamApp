@@ -313,8 +313,10 @@ it("ends every run while the output is off, and the next drag or arm steers agai
   expect(telemetry.tracking).toEqual({ L: false, R: false });
 
   await node.operator(true);
+  for (const [name, arg] of [["setTile", { width: 200, height: 200 }], ["setGains", { kp: 0.2, ki: 0, kd: 0 }]]) await call(name, arg);
   await flush();
   expect(motion.follow).not.toHaveBeenCalled();
+  expect(drives("R")).toHaveLength(1);
   await call("steerEye", { eye: "L", volt: { x: 6, y: 0 } });
   await flush();
   expect(motion.follow).toHaveBeenCalledWith("L", { volts: { x: 6, y: 0 } });

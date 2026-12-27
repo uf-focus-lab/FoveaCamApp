@@ -131,7 +131,9 @@ The tour button is Start or Stop and nothing else; what is wrong is a mark
 in a fixed slot beside it. A tour the planner stops because it cannot plan
 within its lead shows a red error icon there, **Tour stopped** in its tooltip; nothing
 flies it again (not an edit, steering, reseed, recalibration or profile
-change) until Stop, then Start. A global fault the tour flies on through
+change) until Stop, then Start. When the mirror output goes off, the tour ends and the cameras
+return to their previews; a Start while it is off is refused. The amber icon says so until the next
+Start, and no edit starts a tour before it. A global fault the tour flies on through
 (a plan fault with no list waiting, a controller fault) shows an amber
 warning icon in the same slot until the next Ok exposure, and adds one to
 its count in the health tooltip. The same icon shows while the tour runs and

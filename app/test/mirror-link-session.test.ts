@@ -2659,6 +2659,30 @@ describe("accessory commands", () => {
     expect(h.tele.scan_blocked).toBeNull();
   });
 
+  it.each(["start", "edit"])("drops the %s whose search outlasts a halt, though the output is back", async (what) => {
+    const h = await harness();
+    if (what === "edit") await invoke(h, "startScan");
+    const search = gate();
+    ctl.motion.searching = search.p;
+    const scans = ctl.motion.scans.length;
+    if (what === "edit") await h.setState("scan_amp", 0.7);
+    else void h.call("startScan").catch(() => {});
+    await settle(30);
+    await vi.advanceTimersByTimeAsync(200);
+    await settle(30);
+    expect(h.tele.scan_preparing).toBe(true);
+    h.fault({ source: "actuation", kind: "halted", detail: "Mirror output was switched off" });
+    const followed = ctl.motion.follows.length;
+    ctl.motion.searching = null;
+    search.open();
+    await settle(30);
+    await vi.advanceTimersByTimeAsync(200);
+    await settle(60);
+    expect(h.tele.scan ?? null).toBeNull();
+    expect(ctl.motion.scans).toHaveLength(scans);
+    expect(ctl.motion.follows).toHaveLength(followed);
+  });
+
   /** The params the `vergence` node last got. */
   const loop = () => ctl.params["win/mirror-link/vergence"] as VergenceParams;
   let pairs = 0;

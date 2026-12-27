@@ -503,6 +503,43 @@ describe("multi-fovea tour on the motion lease", () => {
   });
 
 
+  it("ends the tour when the output goes off, and only a Start with it on flies again", async () => {
+    const lease = fakeLease();
+    const { deps, last } = rig(lease);
+    let off = false;
+    deps.outputOff = () => off;
+    let aim = () => {};
+    deps.acquireMotion = async recalibrated => {
+      aim = recalibrated;
+      return { lease: lease as never, release: () => lease.release() };
+    };
+    const session = new RollingSession(deps);
+    await session.start(rigTargets());
+    expect(session.steer({ id: "A", revision: last().revisions.A, angle: { x: 0.01, y: 0 } }).ok).toBe(true);
+    await toured();
+    const sent = lease.attempts;
+    off = true;
+    lease.fault({ source: "actuation", kind: "halted", detail: "Mirror output was switched off" });
+    await vi.waitFor(() => expect(last().phase).toBe("idle"));
+    expect(lease.released).toBe(true);
+    expect(last()).toMatchObject({ available: true, error: null, fault: "halted" });
+    expect(await session.start(rigTargets())).toMatchObject({ ok: false, reason: expect.stringContaining("switched off") });
+    expect(last()).toMatchObject({ phase: "idle", fault: "halted" });
+
+    off = false;
+    aim();
+    expect(session.update(rigTargets()).ok).toBe(false);
+    expect(session.steer({ id: "A", revision: last().revisions.A, angle: { x: 0.02, y: 0 } }).ok).toBe(false);
+    session.retune();
+    await new Promise(resolve => realTimeout(resolve, 700));
+    expect(lease.attempts).toBe(sent);
+
+    expect(await session.start(rigTargets())).toEqual({ ok: true });
+    expect(last().fault).toBeNull();
+    expect(lease.attempts).toBe(sent + 1);
+    await session.stop();
+  });
+
   it("names a stream fault by its kind, not as a refusal", () => {
     const lease = fakeLease();
     const { deps, last } = rig(lease);

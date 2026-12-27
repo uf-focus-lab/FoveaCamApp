@@ -289,7 +289,7 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
         }),
         resend: () => changeCalibration(() => resend(triple!)),
       },
-      moves: ["start"],
+      moves: ["start", "nextPlacement"],
       expose(_state, telemetry) {
         // `apply`, `revert` and `resend` change how every app steers, so only the app itself offers them.
         return {

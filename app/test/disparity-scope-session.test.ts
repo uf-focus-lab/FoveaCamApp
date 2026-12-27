@@ -397,6 +397,20 @@ it("follows once the drivers are on when the resting profile refuses the follow"
   expect(telemetry.fault).toMatchObject({ kind: "refused", text: "Range" });
 });
 
+it("does not follow once the drivers are on when the output went off and on meanwhile", async () => {
+  motion.follow.mockImplementationOnce(() => {
+    void node.operator(false);
+    void node.operator(true);
+    throw rangeRefusal();
+  });
+  const { call } = await setup();
+  await vi.waitFor(() => expect(node.driving).toBe(true), { timeout: 2_000 });
+  await flush();
+  expect(motion.follow).toHaveBeenCalledOnce();
+  await call("pointer", { p: { x: 1100, y: 600 }, buttons: 1, phase: "down" });
+  expect(motion.follow).toHaveBeenLastCalledWith("R", { track: 2 });
+});
+
 it("a refused follow stays visible and every drag tries it again", async () => {
   motion.follow.mockImplementation(() => { throw rangeRefusal(); });
   const { call, telemetry } = await setup();

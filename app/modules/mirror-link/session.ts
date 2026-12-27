@@ -940,7 +940,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         return false;
       }
       const plans = { L: planFor("L"), R: planFor("R") };
-      const cancelled = () => !scanAllowed || triple !== t || stopsPending > 0 || !!signal?.aborted;
+      const cancelled = () => !scanAllowed || triple !== t || !!motion?.halted || stopsPending > 0 || !!signal?.aborted;
       // A Stop or a cancel sent during the synchronous register writes is
       // received only once the event loop turns.
       const leaveIfCancelled = async () => {
@@ -1044,7 +1044,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
      *  before; once it settles they take their own. */
     async function updateScanNow(editing = true): Promise<void> {
       const t = triple;
-      if (!scanActive || !run || !t || !motion) return;
+      if (!scanActive || !run || !t || !motion || motion.halted) return;
       const current = run;
       const next = EYES.map((side) => {
         const plan = planFor(side);
@@ -1054,7 +1054,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         return { side, eye, plan, center, samePath };
       });
       await findTurns(next.filter(n => !n.samePath && !isRefused(n.eye, n.plan, n.center, editing)), { keepTurns: editing });
-      if (run !== current || stopsPending > 0) return;
+      if (run !== current || stopsPending > 0 || motion.halted) return;
       let changed = false;
       for (const { side, eye, plan: searched, center, samePath } of next) {
         // The rest of a newer edit flies with the path in hand; its own path

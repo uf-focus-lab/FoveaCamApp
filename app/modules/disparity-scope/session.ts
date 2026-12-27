@@ -435,7 +435,7 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       command({});
       aimed = true;
       if (follow() || !l) return;
-      void l.energize().then(() => { if (motion?.lease === l && !following) follow(); }, () => {});
+      void l.energize().then(() => { if (motion?.lease === l && !motion.halted && !following) follow(); }, () => {});
     }
 
     /** Pose telemetry from the planner's modelled mirror. */

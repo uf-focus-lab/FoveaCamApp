@@ -379,7 +379,7 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
         const ticker = setInterval(() => {
           calibrate();
           motionStatus.set(!motionNode().actuationPermitted ? { kind: "halted" }
-            : waits && s.state.step === "CAL" ? { kind: "waiting" } : null);
+            : waits && s.state.step !== "FIN" ? { kind: "waiting" } : null);
           const mirror = motion && motionNode().connected ? mirrorPose(motion.poseAt(hostNowNs())) : null;
           const key = mirror
             ? `${mirror.left.x},${mirror.left.y},${mirror.right.x},${mirror.right.y}`

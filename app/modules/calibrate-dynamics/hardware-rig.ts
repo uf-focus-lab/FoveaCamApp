@@ -118,10 +118,11 @@ export async function openHardwareRig(settings: LiveSettings,
     if (!motionNode().actuationPermitted) throw mirrorCut(controller.state?.disarm ?? "unknown");
     let cut: ControllerDisarm | null = null;
     const cutAbort = new AbortController();
-    cleanups.push(controller.onDisarmed(reason => {
-      cut = reason;
-      cutAbort.abort(mirrorCut(reason));
-    }));
+    const cutBy = (reason: ControllerDisarm) => {
+      cut ??= reason;
+      cutAbort.abort(mirrorCut(cut));
+    };
+    cleanups.push(controller.onDisarmed(cutBy));
     const lease = motionNode().acquire("calibrate-dynamics", { profile: "baseline" });
     cleanups.push(() => lease.release());
     cleanups.push(async () => {
@@ -131,7 +132,11 @@ export async function openHardwareRig(settings: LiveSettings,
     let lastFault: LeaseFault | null = null;
     // Each plan flies under fresh visit ids, so a late exposure of the last plan never takes a role in this one.
     let visitIdBase = 0;
-    cleanups.push(lease.onFault(f => { lastFault = f; }));
+    cleanups.push(lease.onFault(f => {
+      lastFault = f;
+      // The operator's switch ends the run too: on again, its next step would move the mirrors.
+      if (f.source === "actuation" && f.kind === "halted") cutBy(controller.enabled ? "host" : controller.state?.disarm ?? "unknown");
+    }));
     const identityCalibration = rawVolts();
     lease.setCalibration(identityCalibration);
     await lease.energize();

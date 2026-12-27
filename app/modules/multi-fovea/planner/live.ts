@@ -28,7 +28,8 @@ import { assignMonoEyes } from "./mono";
 import { predictedAngle, predictedStripAxis, TargetPredictor, type Estimate } from "./prediction";
 import { armVisitCameras, holdTriggeredCameras } from "@orchestrator/camera-settings";
 import { TargetRoster, type Target, type TargetDefinition } from "./targets";
-import { refusedKeys, STARVED, TOUR_STOPPED, type TargetRefusal } from "./refusal";
+import { OUTPUT_OFF } from "@lib/motion-status";
+import { refusedKeys, STARVED, TOUR_HALTED, TOUR_STOPPED, type TargetRefusal } from "./refusal";
 import { checkTrack, RollingTracks, type TrackFeedParams, type WideSource } from "./tracking";
 import { RollingVergence, type ExposureContext, type StereoProjection } from "./vergence";
 import { wideVergenceCrop } from "./vergence-crop";
@@ -66,6 +67,8 @@ export interface LiveRig {
   autoReorder?(): boolean;
   /** The tour's jump and quality, as sent with its visits. */
   tourJumps?(): Jumps;
+  /** The mirror output is switched off. */
+  outputOff?(): boolean;
   probe?(): MotionProbe | null;
   busy(): string | null;
   acquirePreviews(): Promise<void>;
@@ -311,6 +314,10 @@ export class RollingSession {
     if (this.closing || this.phase !== "idle") return failure("Rolling session unavailable", "warning");
     const busy = this.deps.busy();
     if (busy) return failure(busy, "warning");
+    if (this.deps.outputOff?.()) {
+      this.publish({ fault: TOUR_HALTED, faultDetail: null });
+      return failure(OUTPUT_OFF, "warning");
+    }
     let roster: TargetRoster;
     let assignment: ReturnType<RollingSession["assignEyes"]>;
     try {
@@ -684,7 +691,7 @@ export class RollingSession {
         break;
       } catch (error) {
         const name = refusalName(error);
-        if (name === "Superseded") return;
+        if (name === "Superseded" || this.abort?.signal.aborted) return;
         const at = (error as { index?: unknown } | null)?.index;
         const entry = typeof at === "number" ? entries[at] : undefined;
         if (!entry) {
@@ -777,7 +784,7 @@ export class RollingSession {
       this.accepted = this.pending[flown];
       this.pending = this.pending.slice(flown + 1);
       faults = this.refusalFaults();
-      fault = null;
+      if (fault !== TOUR_HALTED) fault = null;
     }
     const target = plan.roster.get(binding.id);
     const eyes = record.cameras.filter((c): c is Eye => c === "L" || c === "R");
@@ -855,7 +862,14 @@ export class RollingSession {
     }, projection, wide.field);
   }
 
+  /** The mirrors stand until the next Start, so nothing is left to send them a tour. */
+  private halted() {
+    this.publish({ fault: TOUR_HALTED, faultDetail: null });
+    this.abort?.abort();
+  }
+
   private faulted(fault: LeaseFault) {
+    if (fault.source === "actuation" && fault.kind === "halted") return this.halted();
     const name = fault.source === "actuation" ? fault.detail
       : fault.source === "controller" ? fault.kind : fault.detail || fault.kind;
     const pending = this.pending.at(-1);
@@ -937,6 +951,8 @@ export class RollingSession {
       this.plan = plan;
       const unsubscribe = [lease.onExposure(record => this.exposed(record)), lease.onFault(f => this.faulted(f))];
       motion.push(() => unsubscribe.forEach(off => off()));
+      if (deps.outputOff?.()) this.halted();
+      signal.throwIfAborted();
       if (plan.tracks) {
         const tracks = plan.tracks;
         motion.push(() => tracks.dispose());

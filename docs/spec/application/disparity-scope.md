@@ -161,7 +161,7 @@ the node lifts it to a point of the undistorted wide picture.
   eye's latest) decides it, and a pair steps once. So the law runs at the slower eye's rate.
 - **A partner that stalls holds the eyes**: a pair is `stale` when the other eye's match
   arrived more than 300 ms ago (`partnerMs`) or is more than 12 frames older, and a match older
-  than 200 ms is `stale` as well. So are eyes that match different wide pictures: 300 ms without a pair.
+  than 200 ms is `stale` as well. So are eyes whose matches make no pair for 300 ms.
   The status reads "match stale".
 
 ## Vergence control law & spaces {#control-law}

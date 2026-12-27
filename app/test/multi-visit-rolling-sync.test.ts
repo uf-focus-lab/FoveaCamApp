@@ -291,3 +291,21 @@ it("sends the last edit as the window closes, once, and never starts a tour by c
   settled.unmount();
   expect(settled.requests).toHaveLength(0);
 });
+
+it("starts nothing by an edit after the output went off, until Start is pressed", async () => {
+  const { telemetry, targets, requests, play } = setup();
+  await nextTick();
+  telemetry.rolling = { ...status(rigTargets(), 1, "idle"), fault: "halted" };
+  await nextTick();
+  targets.value[0].label = "Moved";
+  await nextTick();
+  expect(requests).toHaveLength(0);
+  play();
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toMatchObject({ name: "startRolling", targets: [{ label: "Moved" }, {}, {}] });
+  requests[0].resolve({ ok: false, reason: "The mirror output is switched off." });
+  await nextTick();
+  targets.value[0].label = "Again";
+  await nextTick();
+  expect(requests).toHaveLength(1);
+});
