@@ -371,7 +371,9 @@ void Stream::Planner::onFault(const Packet::Fault &f, int64_t received) {
            "LR"[rec.lane], (double(l.lane->tail().t_us) - double(f.at)) / 1e3, l.repair.lost(),
            l.queue.inFlight(), reserve.stallUs() / 1e3, reserve.replyUs(received) / 1e3, reserveUs() / 1e3);
       markResync(rec.lane, "underrun");
-      lanes[rec.lane].brake = LaneCtl::Brake{f.at, false, received};
+      // An output that is off rests at 0/0 already.
+      if (enabled)
+        lanes[rec.lane].brake = LaneCtl::Brake{f.at, false, received};
     }
     starvedTour(received);
     break;

@@ -17,7 +17,7 @@
 // object and a ring per eye, sent again each time just before the controller's
 // loop stalls 15-30 ms: the replacement chunk arrives after its first trigger
 // fired and is refused, and its triggers still ahead go with the next chunk
-// (none fails Late more than 40 ms ahead), never inside one the controller
+// (none fails Late more than 40 ms ahead unless the host was measurably held up), never inside one the controller
 // fires or holds open.
 import assert from "node:assert/strict";
 import { steadyNowNs } from "core";
@@ -49,11 +49,25 @@ await device.enable();
 const m = open(device);
 const records: ExposureRecord[] = [];
 const faults: MotionFault[] = [];
-// How far ahead of the controller's clock each trigger failed Late here opens.
-const lateAhead: number[] = [];
+// How far ahead of the controller's clock each trigger failed Late here opens, and the longest this
+// process was kept from running shortly before.
+const late: { aheadUs: number; hostDelayMs: number }[] = [];
+const LATE_AFTER_NS = 200_000_000n, HOST_DELAY_MS = 20, BEAT_MS = 2;
+let gaps: { at: bigint; ms: number }[] = [], beatAt = steadyNowNs();
+const hostDelayMs = () => {
+  const now = steadyNowNs();
+  gaps = gaps.filter((g) => now - g.at < LATE_AFTER_NS);
+  return Math.max(0, Number(now - beatAt) / 1e6 - BEAT_MS, ...gaps.map((g) => g.ms));
+};
+const beat = setInterval(() => {
+  const now = steadyNowNs(), ms = Number(now - beatAt) / 1e6 - BEAT_MS;
+  beatAt = now;
+  if (ms > 1) gaps.push({ at: now, ms });
+}, BEAT_MS);
 m.onExposure((r) => {
   records.push(r);
-  if (r.status === "Late" && !Number(r.triggerUs)) lateAhead.push(Number(r.plannedOpenUs) - fake.controllerUs(steadyNowNs()));
+  if (r.status === "Late" && !Number(r.triggerUs)) 
+    late.push({ aheadUs: Number(r.plannedOpenUs) - fake.controllerUs(steadyNowNs()), hostDelayMs: hostDelayMs() });
 });
 m.onFault((f) => faults.push(f));
 let summary = "";
@@ -106,8 +120,12 @@ try {
   const log = (await fake.query()).log;
   const refused = log.triggers.filter((t) => t.status === OVERLAP || t.status === MALFORMED);
   const firedRefused = log.triggers.filter((t) => t.status === LATE).length;
-  const farLate = lateAhead.filter((us) => us > LATE_AHEAD_US).length;
-  summary = `${LISTS} + ${CODED_LISTS} + ${stalled} lists, ${JSON.stringify(counts)}, ${firedRefused} chunks refused as already fired, ${farLate} triggers failed Late over ${LATE_AHEAD_US / 1000} ms ahead`;
+  const far = late.filter((l) => l.aheadUs > LATE_AHEAD_US);
+  // Only a host that measurably stood still excuses one.
+  const farLate = far.filter((l) => l.hostDelayMs < HOST_DELAY_MS).length;
+  if (far.length)
+    console.log(`Late over ${LATE_AHEAD_US / 1000} ms ahead: ${far.map((l) => `${(l.aheadUs / 1000).toFixed(1)} ms ahead, host held up ${l.hostDelayMs.toFixed(1)} ms`).join("; ")}`);
+  summary = `${LISTS} + ${CODED_LISTS} + ${stalled} lists, ${JSON.stringify(counts)}, ${firedRefused} chunks refused as already fired, ${farLate} triggers failed Late over ${LATE_AHEAD_US / 1000} ms ahead with the host on time`;
   assert.equal(refused.length, 0, `trigger chunks refused: ${JSON.stringify(refused)} (${summary})`);
   assert.equal((counts.Overlap ?? 0) + (counts.Malformed ?? 0), 0, summary);
   assert.ok((counts.Ok ?? 0) > LISTS, summary);
@@ -125,6 +143,7 @@ try {
   const triggerFaults = faults.filter((f) => f.kind === "triggers" && f.value !== 6);
   assert.deepEqual(triggerFaults.map((f) => f.detail), []);
 } finally {
+  clearInterval(beat);
   m.close();
   device.close();
   await fake.stop();

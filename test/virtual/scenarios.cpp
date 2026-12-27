@@ -1625,6 +1625,11 @@ void addLaps(std::vector<Scenario> &out) {
     report.expect(now.underruns == from.metrics.underruns + 1, "%d underruns", int(now.underruns - from.metrics.underruns));
     report.expect(before > 100, "at 0/0 before the output went off");
     report.expect(after == 0, "off, and not at 0/0");
+    // The planner heard of the underrun once off: no brake of it is left to end when on again.
+    rig.post(true);
+    rig.world.run(200 * MS);
+    const double still = shown(off - 50 * MS);
+    report.expect(std::fabs(still - before) < 1, "%.0f d shown for the same moment once on again", still);
   });
   // A drag sends each lap it flies, not the laps the next edit drops.
   add("drag-cost", [](Rig &rig, Report &report) {
