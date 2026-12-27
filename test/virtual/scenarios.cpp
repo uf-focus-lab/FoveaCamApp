@@ -208,6 +208,32 @@ void stalledPlanner(Rig &rig, Report &report, TourCase::Shape shape, uint32_t st
   report.expect(quantile(r.ageMs, 0.95) <= bound, "samples older than %.0f ms", bound);
 }
 
+// Every service of the planner outlasts the deepest reserve, through every
+// restart: the tour stops with one named fault instead of looping.
+void starvedPlanner(Rig &rig, Report &report, uint32_t stallMs) {
+  rig.strobes(12'300);
+  rig.stream().setReadout({0, 8640, 8640});
+  TourCase c;
+  c.shape = TourCase::Shape::LineY;
+  c.motion = {SegmentMotion::Kind::Sine, 1.6};
+  c.seconds = 30;
+  const int64_t from = rig.now() + 1040 * MS;
+  rig.world.at(from, [&] { rig.world.stream().stall(stallMs, 0, 1'000'000); });
+  const size_t first = rig.faults.size();
+  const TourResult r = fly(rig, c);
+  int named = 0;
+  double endedS = 0;
+  for (size_t i = first; i < rig.faults.size(); i++)
+    if (const FaultRecord &f = rig.faults[i]; f.kind == "lead" || f.kind == "restart") {
+      named++;
+      endedS = double(f.atNs - from) / SEC;
+    }
+  report.say("faults %s | %d underruns, %d restarts | ended after %.1f s", listed(r.faults).c_str(), int(r.underruns),
+             int(r.restarts), endedS);
+  report.expect(named == 1, "%d faults ended it", named);
+  report.expect(r.restarts <= 4, "%d restarts", int(r.restarts));
+}
+
 // A machine that withholds the processor for some seconds of a tracked tour,
 // from `begin` to `end`: what the wall-clock sims fail on when it happens to
 // them. `ends`: the tour stops, by name.
@@ -258,6 +284,12 @@ void addStalls(std::vector<Scenario> &out) {
                      [c, ms](Rig &rig, Report &report) {
                        stalledPlanner(rig, report, c.shape, ms, c.recalibrate);
                      }});
+  // With 300 ms stalls a restart takes so long that each underrun comes over
+  // 2 s after the last, which clears their count: the tour restarts without end.
+  for (const auto &[ms, open] : {std::pair(200u, false), std::pair(300u, true)})
+    out.push_back({"97/liney-starved" + std::to_string(ms), {}, [ms = ms](Rig &rig, Report &report) {
+                     starvedPlanner(rig, report, ms);
+                   }, open});
   for (const auto &[ms, ends] : {std::pair(30, false), std::pair(130, true)})
     out.push_back({"starved/controller-" + std::to_string(ms), {}, [ms = ms, ends = ends](Rig &rig, Report &report) {
                      starved(rig, report, 200, [ms](World &w) { w.fallBehind(ms * MS); }, [](World &w) { w.fallBehind(0); }, 0, ends);
