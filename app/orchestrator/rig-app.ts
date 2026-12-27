@@ -15,7 +15,7 @@ import type { CalibratedTriple } from "./calibration.js";
 import { report } from "./diagnostics.js";
 import { ownGraph, type OwnedGraph } from "./graph.js";
 import { defineResourceSession, type ResourceScope } from "./resource-session.js";
-import { OPERATOR, type CommandContext, type ServerSession, type SessionDefinition } from "./runtime.js";
+import { callerOf, type CommandContext, type ServerSession, type SessionDefinition } from "./runtime.js";
 import { captureAndRecord, openTriple, type captureRecordCommands, type Snapshot } from "./triple-app.js";
 
 type Commands<C extends Contract> = SessionDefinition<C>["commands"];
@@ -113,8 +113,7 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>, F 
     const handler = (command: string): Handler => {
       const setting = settings?.[command];
       if (setting) return async (arg, ctx) => {
-        const by = (ctx as CommandContext | undefined)?.channel ? OPERATOR : "peer";
-        s.accept(by, Object.fromEntries(pathsOf(contract.state, setting(arg, s.state))));
+        s.accept(callerOf(ctx as CommandContext | undefined), Object.fromEntries(pathsOf(contract.state, setting(arg, s.state))));
       };
       const file = fileCommands?.[command];
       if (file) return file;

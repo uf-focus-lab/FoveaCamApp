@@ -17,8 +17,9 @@ distance or shift still overrides its slider. A slider is a command to both eyes
 [halt](../orchestration/controller.md#motion-session) it also wakes a pinned eye, back to its pin.
 
 The app is a [rig app](../orchestration/orchestrator-runtime.md#rig-app). Its last steer is the state
-`aim` and its pins the state `pins`: a reloaded window goes on from both, so no mirror moves; a
-closed app forgets them with its process. All telemetry starts anew with each visit.
+`aim` and its pins the state `pins`: a reloaded window goes on from both; a closed app
+forgets them with its process. A patch of either is the command it stands for: `aim` steers and
+unpins, `pins` pins, within the lane's range. All telemetry starts anew with each visit.
 
 `aim` solves the per-eye angles from the single steered angle via `inverseTriangulate`
 (baseline, distance, shift), then applies the per-eye split override (`eyeTargets`: override >

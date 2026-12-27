@@ -4,10 +4,10 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { effectScope, nextTick, shallowRef } from "vue";
-import { Channel, defineContract, topic } from "@lib/orchestrator/protocol";
+import { Channel, defineContract, topic, type Contract } from "@lib/orchestrator/protocol";
 import { namesOneValue, pathsOf, withValue } from "@lib/orchestrator/state-patch";
 import { splitTracking } from "@modules/split-tracking/contract";
-import { Hub, OPERATOR, ServerSession } from "@orchestrator/runtime";
+import { Hub, OPERATOR, ServerSession, undoing } from "@orchestrator/runtime";
 import { AgentRuntime } from "@orchestrator/agent-runtime";
 import { newestInTurn, usePatched } from "@src/composables/liveInput";
 import { createEndpointPair, flush } from "./fake-endpoint";
@@ -64,6 +64,43 @@ describe("a patch", () => {
     await expect(agentPatch({ "gains.ki": 0 }, revision)).rejects.toMatchObject({ code: "stale" });
   });
 
+  it("is stale after a command set its value, by the command's caller, but not after what the session set later", async () => {
+    let late = () => {};
+    session.command("setTrackerType", async ({ type }) => {
+      session.setState("gains", { ...session.state.gains, kp: 0.9 });
+      await new Promise<void>((resolve) => (late = resolve));
+      session.setState("tracker_type", type);
+    });
+    const [a, b] = createEndpointPair(), server = new Channel(a), client = new Channel(b);
+    session.attach(server);
+    const { revision } = await agentPatch({ "gains.kp": 0.1 });
+    const done = client.request(topic.command("split-tracking", "setTrackerType"), { type: "kcf" });
+    await flush();
+    await expect(agentPatch({ "gains.kp": 0.2 }, revision)).rejects.toMatchObject({ code: "stale", message: expect.stringContaining("the operator") });
+    late();
+    await done;
+    await agentPatch({ "gains.ki": 1, tracker_type: "hybrid" }, revision);
+  });
+
+  it("is stale after a watcher of the operator's write set its value", async () => {
+    session.onState((key) => key === "tracker_type" && session.setState("gains", { ...session.state.gains, kp: 0.9 }));
+    const { revision } = await agentPatch({ "gains.kp": 0.1 });
+    window.emit(topic.setState("split-tracking"), { key: "tracker_type", value: "kcf" });
+    await flush();
+    await expect(agentPatch({ "gains.kp": 0.2 }, revision)).rejects.toMatchObject({ code: "stale" });
+  });
+
+  it("is told before what its watchers set", async () => {
+    const events: any[] = [];
+    session.observeAgent((event) => events.push(event));
+    session.onState((key) => key === "tracker_type" && session.setState("serials", { L: "1" }));
+    await patch({ tracker_type: "kcf" });
+    window.emit(topic.setState("split-tracking"), { key: "tracker_type", value: "hybrid" });
+    await flush();
+    expect(events.map(({ key }) => key)).toEqual(["tracker_type", "serials", "tracker_type", "serials"]);
+    expect(events.map(({ revision }) => revision)).toEqual([1, 2, 3, 4]);
+  });
+
   it("that a watcher refuses leaves the state and its watchers as they were", async () => {
     const kp = vi.fn();
     session.onState((key) => key === "gains" && kp(session.state.gains.kp));
@@ -81,6 +118,7 @@ describe("a patch", () => {
     const { revision } = await agentPatch({ "gains.kp": 0.1 });
     expect(await agentPatch({ gains: { ki: 1 } }, revision)).toMatchObject({ set: { "gains.ki": 1 } });
     await expect(agentPatch({ gains: { kp: 0.5, ki: 0, kd: 0 } }, revision)).rejects.toMatchObject({ code: "stale" });
+    await expect(agentPatch({ gains: { ki: 1 } })).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("needs the revision") });
     await expect(patch({ gains: { kp: 1 } })).rejects.toMatchObject({ code: "invalid" });
   });
 
@@ -90,11 +128,16 @@ describe("a patch", () => {
     await expect(agentPatch(set as never)).rejects.toMatchObject({ code: "invalid" });
   });
 
-  it("runs a watcher that throws on the old value too just once more", async () => {
-    const broken = vi.fn(() => { throw new Error("no servo"); });
-    session.onState(broken);
+  it("runs again only what had run: not the watcher that threw, nor those after it", async () => {
+    const values: unknown[] = [];
+    const before = vi.fn((key: string, { kp }: any) => { values.push([key, kp, undoing()]); if (kp === 0.5) throw new Error("not back either"); });
+    const broken = vi.fn(() => { throw new Error("no servo"); }), after = vi.fn();
+    session.onState(before).onState(broken).onState(after);
     await expect(patch({ "gains.kp": 1 })).rejects.toMatchObject({ code: "refused", message: "gains.kp: no servo" });
-    expect(broken.mock.calls).toEqual([["gains", { kp: 1, ki: 0, kd: 0 }], ["gains", { kp: 0.5, ki: 0, kd: 0 }]]);
+    expect(values).toEqual([["gains", 1, false], ["gains", 0.5, true]]);
+    expect(broken).toHaveBeenCalledOnce();
+    expect(after).not.toHaveBeenCalled();
+    expect(undoing()).toBe(false);
     expect(session.state.gains.kp).toBe(0.5);
   });
 
@@ -185,4 +228,17 @@ describe("the control of a patched value", () => {
     await nextTick();
     expect(shown.value).toBe(1.5);
   });
+});
+
+const freeze = <T>(value: T): T => (value && typeof value === "object" && Object.values(value).forEach(freeze), Object.freeze(value));
+const contracts = Object.values(import.meta.glob<Record<string, unknown>>("../modules/*/contract.ts", { eager: true }))
+  .flatMap((module) => Object.values(module)).filter((it): it is Contract => !!(it as Contract | null)?.normalise);
+
+it("normalise changes nothing it was given, and its own answer no further", () => {
+  expect(contracts).not.toEqual([]);
+  for (const { normalise, state } of contracts) {
+    const next = freeze(structuredClone(state)), once = normalise!(next, next);
+    expect(normalise!(next, next)).toEqual(once);
+    expect(normalise!(freeze(once), next)).toEqual(once);
+  }
 });

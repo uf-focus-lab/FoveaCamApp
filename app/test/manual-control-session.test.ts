@@ -193,6 +193,20 @@ describe("manual-control actuation", () => {
     expect(motion().follow.mock.calls[0]).toEqual(["L", { volts: { x: 5, y: -5 } }]);
   });
 
+  it("takes a patch of the pins or the aim as the command it stands for", async () => {
+    const { session, call } = setup();
+    await ready();
+    const lane = { limits: { rangeVolts: 5, slewVoltsPerMs: 8 } };
+    motion().probe.mockReturnValue({ loop: {}, lanes: [lane, lane] } as never);
+    await call("steer", { mode: "angle", value: { x: 0.1, y: 0 } });
+    motion().follow.mockClear();
+    expect(session.agentPatchState({ "pins.l": { x: 9, y: -6 } })).toMatchObject({ set: { "pins.l": { x: 5, y: -5 } } });
+    expect(motion().follow.mock.calls[0]).toEqual(["L", { volts: { x: 5, y: -5 } }]);
+    session.agentPatchState({ "aim.angle.x": 0.2 });
+    expect(motion().follow).toHaveBeenLastCalledWith("both", { angles: [{ x: 0.2, y: 0 }, { x: -0.2, y: 0 }] });
+    expect(session.state.pins).toEqual({ l: null, r: null });
+  });
+
   it("marks refused mirror targets until the next accepted follow", async () => {
     const { call, telemetry } = setup();
     await ready();

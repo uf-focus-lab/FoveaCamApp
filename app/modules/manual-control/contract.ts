@@ -57,7 +57,7 @@ export const manualControl = defineContract({
     undistortPipe: null as string | null,
     /** The last steer, which a reloaded window goes on from (spec §targeting). */
     aim: { angle: { x: 0, y: 0 }, distance_mm: null, shift_deg: null } as Aim,
-    /** The volts an eye's pad pinned it to, until the next steer; a reloaded window keeps them (spec §split). */
+    /** The volts an eye's pad pinned it to, until the next steer; they outlive a reload (spec §split). */
     pins: { l: null, r: null } as SplitVolts,
     // Actuation parameters (renderer resolves and pushes concrete values).
     verge: 0, // verge slider (0 → ∞ distance)

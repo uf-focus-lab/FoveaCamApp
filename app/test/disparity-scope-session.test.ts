@@ -149,6 +149,8 @@ async function setup() {
   for (let i = 0; i < 10; i++) await flush();
   await settle();
   return {
+    session,
+    patch: (set: object) => client.request(topic.patch("disparity-scope"), { set }),
     telemetry,
     state,
     reopen: async () => {
@@ -489,6 +491,25 @@ it("shows halted while the output is off and the next drag follows the tracks ag
   expect(motion.follow).toHaveBeenCalledWith("L", { track: 1 });
   expect(motion.follow).toHaveBeenCalledWith("R", { track: 2 });
   expect(telemetry.fault).toBeNull();
+});
+
+it("a refused patch ends no halt, though undoing it turns the tracker on again", async () => {
+  const { session, set, patch, telemetry } = await setup();
+  set("tracker_enabled", true);
+  await flush();
+  await node.operator(false);
+  await node.operator(true);
+  await flush();
+  session.onState((key, value) => { if (key === "tracker_enabled" && !value) throw new Error("no"); });
+  h.tracker.arm.mockClear();
+  motion.follow.mockClear();
+  await expect(patch({ tracker_enabled: false })).rejects.toMatchObject({ code: "refused" });
+  await flush();
+  expect(h.tracker.arm).toHaveBeenCalled();
+  expect(motion.follow).not.toHaveBeenCalled();
+  await patch({ tracker_enabled: true });
+  expect(motion.follow).toHaveBeenCalledWith("L", { track: 1 });
+  expect(telemetry.fault ?? null).toBeNull();
 });
 
 const MATCH_L = nodeId.win("disparity-scope", "match", "L");

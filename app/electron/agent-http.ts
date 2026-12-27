@@ -329,7 +329,7 @@ export const agentOpenApi = {
     ["/agent/v1/operations/{operation}", "delete", "Cancel that call and return how it ended"],
     ["/agent/v1/instances/{instanceId}/sessions", "get", "Passive session snapshots"],
     ["/agent/v1/instances/{instanceId}/sessions/{session}", "get", "Passive authoritative snapshot"],
-    ["/agent/v1/instances/{instanceId}/sessions/{session}/state", "patch", "Set state by path: { patch: { \"gains.kp\": 0.2 }, revision? }; an object given whole stands for each of its values. Every answer carries the `revision` your next patch is based on, and `set`, the values in force. 409 `stale`: one of its paths was set after your `revision`, by the operator or by an earlier patch of yours"],
+    ["/agent/v1/instances/{instanceId}/sessions/{session}/state", "patch", "Set state by path: { patch: { \"gains.kp\": 0.2 }, revision? }; an object given whole stands for each of its values and needs `revision`. Every answer carries the `revision` your next patch is based on, and `set`, the values in force. 409 `stale`: one of its paths was set after your `revision`, by the operator or by an earlier patch of yours"],
     ["/agent/v1/instances/{instanceId}/sessions/{session}/commands/{command}", "post", "Invoke command with { argument, ackMs?, doneMs? }, also with ?wait=ack; one the session does not list needs the bearer token and is never acknowledged"],
     ["/agent/v1/instances/{instanceId}/events", "get", "Passive bounded SSE stream"],
     ["/agent/v1/instances/{instanceId}/request", "post", "Orchestrator operations including trusted JS, named command and event-hook patches"],

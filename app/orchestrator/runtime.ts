@@ -60,6 +60,11 @@ type CommandHandler = (arg: any, ctx?: CommandContext) => any;
 
 /** Every window acts for the one operator. */
 export const OPERATOR = "operator";
+/** Who called a command: a window, a connector peer, or the Agent, which has no context. */
+export const callerOf = (ctx?: CommandContext) => ctx?.channel ? OPERATOR : ctx ? "peer" : "Agent";
+let undoes = false;
+/** True while watchers put back what a refused patch had changed: nothing in it is a command. */
+export const undoing = () => undoes;
 interface StateChange<C extends Contract> { rev: number; paths: string[]; keys: string[]; previous: StateOf<C> }
 const keysOf = (paths: string[]) => [...new Set(paths.map(path => path.split(".", 1)[0]!))];
 
@@ -117,6 +122,10 @@ export class ServerSession<C extends Contract> {
   private revision = 0;
   /** Who last set each path, and at which revision. */
   private readonly setBy = new Map<string, { rev: number; by: string }>();
+  /** Whose call runs now, up to its first await; null: the session's own doing. */
+  private acting: string | null = null;
+  /** What watchers set is told after the change they answer to. */
+  private untold: (() => void)[] | null = null;
   private readonly agentObservers = new Set<(event: unknown) => void>();
   private readonly originalCommands = new Map<string, CommandHandler>();
   private readonly patchRevisions = new Map<string, number>();
@@ -280,10 +289,42 @@ export class ServerSession<C extends Contract> {
   }
 
   setState<K extends keyof StateOf<C>>(key: K, value: StateOf<C>[K]): void {
+    const rev = ++this.revision;
+    if (this.acting) for (const path of this.changed(String(key), value, this.state)) this.setBy.set(path, { rev, by: this.acting });
     this.state[key] = value;
-    this.revision++;
-    this.agentEmit({ kind: "state", revision: this.revision, key, value });
-    for (const ch of this.subscribers) this.emitState(ch, String(key), value);
+    const tell = () => {
+      this.agentEmit({ kind: "state", revision: rev, key, value });
+      for (const ch of this.subscribers) this.emitState(ch, String(key), value);
+    };
+    if (this.untold) this.untold.push(tell);
+    else tell();
+  }
+
+  /** The paths of `key` at which `value` differs from what `previous` holds. */
+  private changed(key: string, value: unknown, previous: StateOf<C>): string[] {
+    return pathsOf(this.contract.state[key], value, key).flatMap(([path, now]) => sameValue(now, valueAt(previous, path)) ? [] : [path]);
+  }
+
+  /** Runs `fn` as `by`: state it sets counts as set by the caller. */
+  private as<T>(by: string, fn: () => T): T {
+    const outer = this.acting;
+    this.acting = by;
+    try {
+      return fn();
+    } finally {
+      this.acting = outer;
+    }
+  }
+
+  /** Runs `fn` as `by` and holds back what it sets until the returned call. */
+  private heard(by: string, fn: () => void): () => void {
+    const untold: (() => void)[] = this.untold = [];
+    try {
+      this.as(by, fn);
+    } finally {
+      this.untold = null;
+    }
+    return () => untold.forEach(tell => tell());
   }
 
   /** The one way in for what a caller sets. A peer's patch based on `base` is refused whole
@@ -309,16 +350,32 @@ export class ServerSession<C extends Contract> {
     if (by !== OPERATOR && base !== undefined) this.refuseStale(paths, base);
 
     const change = this.take(next, paths);
-    try {
-      for (const key of change.keys) this.watched(key);
-    } catch (error) {
-      // What the watchers did before the failure goes back the way it came.
-      for (const key of change.keys) (this.state as any)[key] = change.previous[key];
-      for (const key of change.keys) reportThrow(`${this.name}.${key}`, () => this.watched(key));
-      throw new AgentError("refused", `${paths.join(", ")}: ${errorLine(error)}`, 422);
-    }
-    this.publish(by, change);
+    const ran: [key: string, fn: (key: string, value: any) => void][] = [];
+    let refusal: { error: unknown } | null = null;
+    const tell = this.heard(by, () => {
+      try {
+        for (const key of change.keys)
+          for (const fn of this.stateWatchers) {
+            fn(key, this.state[key]);
+            ran.push([key, fn]);
+          }
+      } catch (error) {
+        refusal = { error };
+        this.undo(change, ran);
+      }
+    });
+    if (!refusal) this.publish(by, change);
+    tell();
+    if (refusal) throw new AgentError("refused", `${paths.join(", ")}: ${errorLine((refusal as { error: unknown }).error)}`, 422);
     return { rev: change.rev, set: Object.fromEntries(change.paths.map(path => [path, valueAt(this.state, path)])) };
+  }
+
+  /** Puts the state back, and what the watchers that had run made of it. */
+  private undo({ keys, previous }: StateChange<C>, ran: [key: string, fn: (key: string, value: any) => void][]): void {
+    for (const key of keys) (this.state as any)[key] = previous[key];
+    undoes = true;
+    for (const [key, fn] of ran) reportThrow(`${this.name}.${key}`, () => fn(key, this.state[key]));
+    undoes = false;
   }
 
   private refuseStale(paths: string[], base: number): void {
@@ -333,16 +390,11 @@ export class ServerSession<C extends Contract> {
   private take(next: StateOf<C>, named: string[]): StateChange<C> {
     const previous = { ...this.state };
     const state: StateOf<C> = this.contract.normalise?.(next, previous) ?? next;
-    const changed = Object.keys(state).filter(key => state[key] !== previous[key]).flatMap(key =>
-      pathsOf(this.contract.state[key], state[key], key).filter(([path, value]) => !sameValue(value, valueAt(previous, path))));
-    const paths = [...new Set([...named, ...changed.map(([path]) => path)])];
+    const changed = Object.keys(state).filter(key => state[key] !== previous[key]).flatMap(key => this.changed(key, state[key], previous));
+    const paths = [...new Set([...named, ...changed])];
     const keys = keysOf(paths);
     for (const key of keys) (this.state as any)[key] = state[key];
     return { rev: ++this.revision, paths, keys, previous };
-  }
-
-  private watched(key: string): void {
-    for (const fn of this.stateWatchers) fn(key, this.state[key]);
   }
 
   private publish(by: string, { rev, paths, keys }: StateChange<C>, shown?: { ch: Channel; key: string; value: unknown }): void {
@@ -542,8 +594,11 @@ export class ServerSession<C extends Contract> {
   }
 
   /** The snapshot after the patch; its `revision` is the base of the caller's next one.
-   *  An object given whole stands for each of its values. */
+   *  An object given whole stands for each of its values, so it needs the revision it was read at. */
   agentPatchState(set: Record<string, unknown>, base?: number): unknown {
+    const whole = base === undefined && Object.keys(set ?? {}).find(path =>
+      pathsOf(valueAt(this.contract.state, path), set[path], path).some(([single]) => single !== path));
+    if (whole) throw new AgentError("invalid", `${whole} given whole needs the revision it was read at`);
     const single = Object.entries(set ?? {}).flatMap(([path, value]) => pathsOf(valueAt(this.contract.state, path), value, path));
     const answer = this.accept("Agent", Object.fromEntries(single), base);
     return { ...this.agentSnapshot() as object, set: answer.set };
@@ -561,7 +616,7 @@ export class ServerSession<C extends Contract> {
   invokeCommand(name: string, argument: unknown, context?: CommandContext): unknown {
     const handler = this.commands.get(name);
     if (!handler) throw new AgentError("unknown_command", `Unknown command ${name}`, 404);
-    return handler(argument, context);
+    return this.as(callerOf(context), () => handler(argument, context));
   }
 
   agentPatchCommand(name: string, handler: CommandHandler | null, expected?: number): unknown {
@@ -619,10 +674,13 @@ export class ServerSession<C extends Contract> {
         seen.set(key, edit);
       }
       const change = this.take({ ...this.state, [key]: value }, [key]);
-      for (const changed of change.keys)
-        for (const fn of this.stateWatchers) reportThrow(`${this.name}.${changed}`, () => fn(changed, this.state[changed]));
+      const tell = this.heard(OPERATOR, () => {
+        for (const changed of change.keys)
+          for (const fn of this.stateWatchers) reportThrow(`${this.name}.${changed}`, () => fn(changed, this.state[changed]));
+      });
       // The writer already shows its value, and an echo of it could arrive after its next edit.
       this.publish(OPERATOR, change, { ch, key, value });
+      tell();
     });
     ch.handle(topic.patch(this.name), ({ set, base }: PatchRequest) => {
       permit?.(this.name, { write: Object.keys(set ?? {}).join(", ") });

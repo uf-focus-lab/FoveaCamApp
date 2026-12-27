@@ -66,7 +66,9 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   }
 
   // An eye without a pin follows the unified solution (spec §split).
-  function pin(pins: SplitVolts): void {
+  function pin(volts: SplitVolts): void {
+    const limits = motion?.lease.limits();
+    const pins = { l: volts.l && withinRange(volts.l, limits?.L.rangeVolts), r: volts.r && withinRange(volts.r, limits?.R.rangeVolts) };
     s.setState("pins", pins);
     s.telemetry({ split: splitFlags(pins) });
   }
@@ -230,6 +232,11 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   return {
     shot,
     watch: {
+      aim: (aim) => steer(aim, positionOf(aim.angle)),
+      pins(pins) {
+        pin(pins);
+        follow();
+      },
       verge: () => follow(),
       shift: () => follow(),
       // On → engage now if it can, else `trigger_blocked` and the tick tries again.
@@ -247,9 +254,8 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
       async splitEye({ side, volt }) {
         // Pin one eye to the dragged volt, held until any `steer` reunifies
         // (spec §split; the release keeps the pin).
-        const eye = side === "l" ? "L" : "R";
-        pin({ ...s.state.pins, [side]: withinRange({ ...volt }, motion?.lease.limits()?.[eye].rangeVolts) });
-        follow(eye);
+        pin({ ...s.state.pins, [side]: { ...volt } });
+        follow(side === "l" ? "L" : "R");
       },
       async previewVolts(queries) {
         return queries.map(({ value, distance_mm, shift_deg }) => {

@@ -16,6 +16,7 @@ import { motionNode, type AcquireOptions, type LeaseFault, type MotionLease } fr
 import { LINK_LOST, linkLost, OUTPUT_OFF, WAITING_LINK, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
 import { eyeRefusals, type EyeRefusals } from "@lib/mirror-refusal";
 import { report } from "./diagnostics.js";
+import { undoing } from "./runtime.js";
 import type { Eye } from "@lib/eyes";
 
 export interface LeaseCalibration {
@@ -152,7 +153,8 @@ export interface MotionSession {
   readonly halted: boolean;
   /** Asked before every steering step: false while the output is off or the controller gone; the
    *  first one after it returns ends the halt and sends the targets again. Without `eye` it is a
-   *  command to both; an eye no command named since the halt stays at rest. */
+   *  command to both; an eye no command named since the halt stays at rest. Undoing a refused
+   *  patch is no command. */
   steerable(eye?: EyeOrBoth): boolean;
   /** Follows when aimable and steerable; false when not, or refused. `commanded` false: the
    *  target goes only to the eyes a command named since the last halt. */
@@ -270,10 +272,10 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
     get halted() {
       return halted;
     },
-    steerable: (eye = "both") => resending ? !halted : command(eyesOf(eye), true),
+    steerable: (eye = "both") => resending || undoing() ? !halted : command(eyesOf(eye), true),
     follow(eye, target, commanded = true) {
       const eyes = eyesOf(eye);
-      if (!aimable() || !(resending || !commanded ? !halted : command(eyes, false))) return false;
+      if (!aimable() || !(resending || !commanded || undoing() ? !halted : command(eyes, false))) return false;
       const moving = eyes.filter(e => !resting.has(e) && (!resending || resending.includes(e)));
       if (moving.length === eyes.length) return follower.follow(lease, eye, target);
       if (!moving.length) return false;
