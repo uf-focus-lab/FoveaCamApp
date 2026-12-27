@@ -22,9 +22,9 @@ import { createTriggerSync, type PairExposureRequest } from "@orchestrator/trigg
 import { sizeOf } from "@orchestrator/graph-nodes";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import type { CaptureShot } from "@orchestrator/capture-node";
-import { type Aim, manualControl } from "./contract";
+import { type Aim, manualControl, type SplitVolts } from "./contract";
 import { centerPipe, manualControlGraph } from "./graph";
-import { type SplitVolts, unifiedSplit, eyeTargets, splitFlags } from "./split";
+import { unifiedSplit, eyeTargets, splitFlags } from "./split";
 import { matToArray } from "@lib/mat";
 import { createQMatrix, deriveFoveaIntrinsics, inverseTriangulate, vergeToDistance } from "@lib/stereo";
 import { RECT } from "@lib/util/geometry";
@@ -65,10 +65,11 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     return moved;
   }
 
-  // Per-eye "split" volt overrides (spec §split): null = follows the unified
-  // solution; a PosView drag pins it (override > unified). Any steer reunifies.
-  const splitVolts: SplitVolts = unifiedSplit();
-  const publishSplit = () => s.telemetry({ split: splitFlags(splitVolts) });
+  // An eye without a pin follows the unified solution (spec §split).
+  function pin(pins: SplitVolts): void {
+    s.setState("pins", pins);
+    s.telemetry({ split: splitFlags(pins) });
+  }
 
   // --- targeting ---------------------------------------------------------
 
@@ -88,13 +89,12 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   /** `only`: the other eye was told nothing new, and stays at rest after a halt. */
   function follow(only?: Eye): void {
     if (!motion?.aimable) return;
-    for (const { eye, target } of eyeTargets(solve(s.state.aim), splitVolts)) motion.follow(eye, target, !only || eye === only);
+    for (const { eye, target } of eyeTargets(solve(s.state.aim), s.state.pins)) motion.follow(eye, target, !only || eye === only);
   }
 
   /** Any new aim reunifies the eyes (spec §targeting). */
   function steer(aim: Aim, target: Point2d): void {
-    splitVolts.l = splitVolts.r = null;
-    publishSplit();
+    pin(unifiedSplit());
     s.setState("aim", aim);
     s.telemetry({ target, target_angle: aim.angle });
     follow();
@@ -196,7 +196,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   // --- opening ----------------------------------------------------------------
 
   const { angle } = s.state.aim;
-  s.telemetry({ baseline, size: wide, target: positionOf(angle), target_angle: angle });
+  s.telemetry({ baseline, size: wide, target: positionOf(angle), target_angle: angle, split: splitFlags(s.state.pins) });
 
   step("pipes");
   graph.apply(manualControlGraph(triple));
@@ -248,8 +248,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
         // Pin one eye to the dragged volt, held until any `steer` reunifies
         // (spec §split; the release keeps the pin).
         const eye = side === "l" ? "L" : "R";
-        splitVolts[side] = withinRange({ ...volt }, motion?.lease.limits()?.[eye].rangeVolts);
-        publishSplit();
+        pin({ ...s.state.pins, [side]: withinRange({ ...volt }, motion?.lease.limits()?.[eye].rangeVolts) });
         follow(eye);
       },
       async previewVolts(queries) {

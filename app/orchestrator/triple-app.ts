@@ -2,6 +2,7 @@
 // plus recording over its raw streams. Teardown order lives here once.
 // spec: docs/spec/orchestration/orchestrator-runtime.md#resource-session
 
+import { ConnectorError } from "@lib/connector/types";
 import { postToMain } from "./main-link.js";
 import type { ServerSession } from "@orchestrator/runtime";
 import type { ResourceScope } from "@orchestrator/resource-session";
@@ -45,7 +46,7 @@ type Recorder = {
 export function captureRecordCommands(helper: () => CaptureHelper | null, recording: Recorder) {
   function ready(): CaptureHelper {
     const capture = helper();
-    if (!capture) throw new Error("Capture not ready");
+    if (!capture) throw new ConnectorError("not_ready", "Capture not ready");
     return capture;
   }
   return {

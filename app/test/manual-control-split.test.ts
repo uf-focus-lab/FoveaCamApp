@@ -4,7 +4,8 @@
 // moves as one, and the UI flags.
 
 import { describe, expect, it } from "vitest";
-import { eyeTargets, splitFlags, unifiedSplit, type SplitVolts } from "@modules/manual-control/split";
+import { eyeTargets, splitFlags, unifiedSplit } from "@modules/manual-control/split";
+import type { SplitVolts } from "@modules/manual-control/contract";
 
 const pos = (x: number, y: number) => ({ x, y });
 const angles = { l: pos(0.1, 0.2), r: pos(0.3, 0.4) };

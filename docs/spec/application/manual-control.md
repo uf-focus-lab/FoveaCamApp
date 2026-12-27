@@ -17,8 +17,8 @@ distance or shift still overrides its slider. A slider is a command to both eyes
 [halt](../orchestration/controller.md#motion-session) it also wakes a pinned eye, back to its pin.
 
 The app is a [rig app](../orchestration/orchestrator-runtime.md#rig-app). Its last steer is the state
-`aim`: a reloaded window goes on from it, a closed app forgets it with its process. All telemetry
-starts anew with each visit.
+`aim` and its pins the state `pins`: a reloaded window goes on from both, so no mirror moves; a
+closed app forgets them with its process. All telemetry starts anew with each visit.
 
 `aim` solves the per-eye angles from the single steered angle via `inverseTriangulate`
 (baseline, distance, shift), then applies the per-eye split override (`eyeTargets`: override >
@@ -27,12 +27,12 @@ split sends one follow per eye.
 
 ## Split fovea {#split}
 
-Known to one visit (re-entry starts unified). Normally both eyes share one
+Normally both eyes share one
 target. A drag on the L (or R) voltage `PosView` pins THAT eye to a directly-chosen
 volt-space position; the other eye keeps following the unified solution ("holds its
 current command" since nothing else moves it). Volt-space, so it works uncalibrated.
-Release KEEPS the pin — the eye stays where dragged; only a wide-view drag or a set-point
-reunifies (the renderer emits no clear on release). `split.ts` holds only the precedence
+Release KEEPS the pin — the eye stays where dragged, so the sliders move only the other eye; only a
+wide-view drag or a set-point reunifies (the renderer emits no clear on release). `split.ts` holds only the precedence
 rule (`eyeTargets`, `splitFlags`) so it is unit-testable without a session.
 
 The per-eye wide-view footprint boxes are drawn from the per-eye L_PX/R_PX projections of

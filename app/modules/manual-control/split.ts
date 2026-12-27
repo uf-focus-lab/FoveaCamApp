@@ -4,15 +4,13 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Manual-control "split fovea" state — pure, session-local, NOT persisted: the
+// Manual-control "split fovea" rule — pure: the
 // tiny per-eye override precedence rule (override > unified), unit-testable
 // without a live session. Behavior spec: docs/spec/application/manual-control.md §split.
 
 import type { Eye, Target } from "core/Motion";
 import type { Pos } from "@lib/eyes";
-
-/** Per-eye volt override. `null` = that eye follows the unified target. */
-export type SplitVolts = { l: Pos | null; r: Pos | null };
+import type { SplitVolts } from "./contract";
 
 /** Fresh unified state — both eyes on the shared solution. */
 export function unifiedSplit(): SplitVolts {

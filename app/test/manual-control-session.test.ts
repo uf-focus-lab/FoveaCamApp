@@ -329,17 +329,29 @@ describe("manual-control visits", () => {
     expect(h.snapshot!(true, false)).toBeNull();
   });
 
-  it("a reloaded window goes on from the last aim with both eyes together", async () => {
+  it("a capture while the app opens is refused as not ready", async () => {
+    const { call } = setup(lens);
+    await expect(call("captureShot", {})).rejects.toMatchObject({ code: "not_ready", message: "Capture not ready" });
+    await ready();
+  });
+
+  it("a reloaded window goes on from the last aim, a pinned eye on its pin, until the next steer", async () => {
     const { session, server, call, telemetry } = setup(lens);
     await ready();
     await call("steer", { mode: "angle", value: { x: 0.2, y: 0.1 } });
     await call("splitEye", { side: "l", volt: { x: 4, y: 0 } });
     await leave(session, server);
+    motion().follow.mockClear();
     await expect(call("steer", { mode: "angle", value: { x: 0.3, y: 0 } })).rejects.toThrow("manual-control is not open");
     session.subscribe(server);
     await ready();
+    expect(motion().follow.mock.calls.slice(-2)).toEqual([
+      ["L", { volts: { x: 4, y: 0 } }], ["R", { angles: { x: -0.2, y: 0.1 } }]]);
+    expect(telemetry).toMatchObject({ ready: true, target: { x: 2, y: 1 }, target_angle: { x: 0.2, y: 0.1 }, split: { l: true, r: false } });
+    await call("steer", { mode: "angle", value: { x: 0.2, y: 0.1 } });
     expect(motion().follow).toHaveBeenLastCalledWith("both", { angles: [{ x: 0.2, y: 0.1 }, { x: -0.2, y: 0.1 }] });
-    expect(telemetry).toMatchObject({ ready: true, target: { x: 2, y: 1 }, target_angle: { x: 0.2, y: 0.1 }, split: { l: false, r: false } });
+    await flush();
+    expect(telemetry.split).toEqual({ l: false, r: false });
   });
 
   it("a slider moves the mirrors at once, also after the output was off", async () => {
