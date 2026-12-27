@@ -16,7 +16,6 @@ jobs:
     timeout-minutes: 120
     env:
       FOVEA_NATIVE_PREFIX: ${{ github.workspace }}/.dist/native-prefix
-      PKG_CONFIG_PATH: ${{ github.workspace }}/.dist/native-prefix/lib/pkgconfig
       OpenCV_DIR: ${{ github.workspace }}/.dist/native-prefix/lib/cmake/opencv4
       LD_LIBRARY_PATH: ${{ github.workspace }}/.dist/native-prefix/lib
     steps:
@@ -32,6 +31,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential cmake ninja-build pkg-config libglib2.0-dev libusb-1.0-0-dev zlib1g-dev libxml2-dev
+          # Here, not in the job's env: setup-python replaces PKG_CONFIG_PATH.
+          echo "PKG_CONFIG_PATH=$FOVEA_NATIVE_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
       - id: native-cache
         uses: actions/cache@v4
         with:
