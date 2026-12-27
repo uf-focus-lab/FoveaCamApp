@@ -15,7 +15,7 @@ struct MatchResult : Shared<MatchResult> {
   cv::Rect2d rect;    // in the haystack's own pixels
   double score = 0; // -1 to 1; 0 for a needle without texture
   bool sharp = false, tall = false; // as EdgeMatcher::Place
-  std::vector<EdgeMatcher::Rival> rivals; // other places that fit about as well
+  std::vector<EdgeMatcher::Place> rivals; // the other places it names
   cv::Point origin; // the haystack's corner in its source frame
   uint64_t seq = 0; // of the haystack
   int64_t stampNs = 0, needleNs = 0; // of the haystack, of the needle

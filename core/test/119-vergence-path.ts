@@ -33,7 +33,7 @@ const FOCAL = 2000, CENTER = { x: 1000, y: 600 };
 const pxOf = (a: P) => ({ x: CENTER.x + FOCAL * Math.tan(a.x), y: CENTER.y + FOCAL * Math.tan(a.y) });
 // A fovea shows up in the wide picture where its mirror points, less what the two
 // cameras disagree by.
-const PARTS = { L: { x: 0.02, y: 0.004 }, R: { x: -0.02, y: -0.004 } };
+const PARTS = { L: { x: 0.02, y: 0.002 }, R: { x: -0.02, y: -0.002 } };
 const match = (eye: "L" | "R"): Params => ({ hz: 60, latencyMs: 15, goal: CENTER, pxPerRad: -FOCAL, target: PARTS[eye] });
 const track: Params = { hz: 60, latencyMs: 10, goal: CENTER, pxPerRad: FOCAL, target: { x: -0.005, y: 0.01 } };
 const START = { x: 0.01, y: -0.01 };
@@ -76,7 +76,7 @@ try {
   // ---- held: both eyes on the raw ray, parallel, and the error is told ----
   await waitUntil(() => off(at().L, START) < 1e-4 && off(at().R, START) < 1e-4, 2000, "on the ray");
   await waitUntil(() => last?.verdict === "held" && last.pairs > 3, 2000, "held pairs");
-  await waitUntil(() => last.error!.verge > 0.03, 2000, "the eyes should turn towards each other");
+  await waitUntil(() => (last.error?.verge ?? 0) > 0.03, 2000, "the eyes should turn towards each other");
   assert.deepEqual(last.dof, { panX: 0, panY: 0, verge: 0, v_shift: 0 });
 
   // ---- the law, with JavaScript blocked ----
@@ -86,18 +86,18 @@ try {
   assert(onto(START), `verged: ${JSON.stringify(seen)}`);
   await sleep(50);
   assert.equal(last.verdict, "stepped");
-  assert(last.dof.verge > 0.1 && Math.abs(last.dof.v_shift - 0.004) < 1e-3);
+  assert(last.dof.verge > 0.1 && Math.abs(last.dof.v_shift - 0.002) < 5e-4);
   assert.deepEqual(row().inputs.slice(0, 2).map(({ transport }) => transport), ["native", "native"]);
 
   // ---- a mirror that goes elsewhere: the loop asks on, integrates nothing, and picks up there ----
   const pairsOn = async (n: number) => { const from = last.pairs; await waitUntil(() => last.pairs >= from + n, 5000, `${n} pairs`); };
   const taken = last.dof;
   motion.follow("L", { angles: START });
-  patch("L", matches.L!, { target: { x: 0.05, y: 0.02 } });
+  for (const [eye, x] of [["L", 0.05], ["R", -0.05]] as const) patch(eye, matches[eye]!, { target: { x, y: 0 } });
   await pairsOn(40);
   assert.equal(last.verdict, "not following");
-  assert(last.error!.panX !== 0 && Math.abs(last.dof.verge - taken.verge) < 0.02, `wound up: ${JSON.stringify([taken, last.dof])}`);
-  patch("L", matches.L!, { target: PARTS.L });
+  assert(Math.abs(last.dof.verge - taken.verge) < 0.02, `wound up: ${JSON.stringify([taken, last.dof])}`);
+  for (const eye of ["L", "R"] as const) patch(eye, matches[eye]!, { target: PARTS[eye] });
   motion.follow("L", { track: 1 });
   await waitUntil(() => last.verdict === "stepped", 1000, "following again");
   await waitUntil(() => onto(START), 4000, "verged after it");
@@ -105,18 +105,30 @@ try {
   // ---- a target that repeats: the best place takes turns, the eyes stay and lock ----
   await waitUntil(() => last.settled, 6000, "settled");
   const stood = last.dof;
-  patch("L", matches.L!, { period: 30 });
+  for (const eye of ["L", "R"] as const) patch(eye, matches[eye]!, { period: 30 });
   await pairsOn(40);
   assert(last.settled && last.repeating && last.verdict === "stepped" && Math.abs(last.dof.verge - stood.verge) < 0.01, JSON.stringify([stood, last]));
-  // Half a period further at once: either side is as near.
+  // Half a period further at once, for each eye: either side is as near.
   patch("L", matches.L!, { target: { x: PARTS.L.x + 15 / FOCAL, y: PARTS.L.y } });
+  patch("R", matches.R!, { target: { x: PARTS.R.x - 15 / FOCAL, y: PARTS.R.y } });
   await waitUntil(() => last.verdict === "ambiguous", 1000, "ambiguous");
   const between = last.dof;
   await pairsOn(30);
   assert(last.verdict === "ambiguous" && !last.settled && last.dof.verge === between.verge, JSON.stringify([between, last]));
-  patch("L", matches.L!, { period: 0, target: PARTS.L });
+  for (const eye of ["L", "R"] as const) patch(eye, matches[eye]!, { period: 0, target: PARTS[eye] });
   await waitUntil(() => last.verdict === "stepped" && !last.repeating, 1000, "one place again");
   await waitUntil(() => onto(START), 4000, "verged after it");
+
+  // ---- a place that only one eye has: no depth puts both there, and nothing is stepped on ----
+  patch("L", matches.L!, { target: { x: PARTS.L.x + 0.02, y: PARTS.L.y } });
+  await waitUntil(() => last.verdict === "low score", 1000, "no partner");
+  assert.deepEqual([last.eyes.L.named, last.eyes.L.counted, last.eyes.L.place, last.clear], [1, 0, null, false]);
+  assert.match(row().error ?? "", /no partner in the other eye/);
+  const alone = last.dof;
+  await sleep(200);
+  assert.deepEqual(last.dof, alone);
+  patch("L", matches.L!, { target: PARTS.L });
+  await waitUntil(() => last.verdict === "stepped" && onto(START), 4000, "both have it again");
 
   // ---- a match nobody can trust ----
   patch("L", matches.L!, { found: false });
@@ -192,7 +204,7 @@ try {
   await waitUntil(() => last.verdict === "stepped" && onto(START), 4000, "verged before the cut");
   const cut = last.dof;
   device.close();
-  patch("L", matches.L!, { target: { x: 0.05, y: 0.02 } });
+  for (const [eye, x] of [["L", 0.05], ["R", -0.05]] as const) patch(eye, matches[eye]!, { target: { x, y: 0 } });
   await pairsOn(40);
   assert.equal(last.verdict, "not following");
   assert(Math.abs(last.dof.verge - cut.verge) < 0.02 && Math.abs(last.dof.panX - cut.panX) < 2e-3, `wound up: ${JSON.stringify([cut, last.dof])}`);

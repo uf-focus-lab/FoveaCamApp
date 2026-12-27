@@ -55,7 +55,7 @@ try {
   const blobs = (period: number) => (x: number, y: number) => blob[Math.floor(y / 8) * 30 + Math.floor((x % period) / 8)]!;
   const cut = (period: number) => picture(SIZE.width, SIZE.height, (x, y) => blobs(period)(x + 45, y + AT.y));
   apply(picture(240, 160, blobs(240)), cut(240), { heatmap: false });
-  await next("one place", (r) => !r.rivals.length && Math.abs(r.rect.x - 45) < 1);
+  await next("one place", (r) => r.sharp && r.rivals.every(({ score }) => score < 0.92 * r.score) && Math.abs(r.rect.x - 45) < 1);
   // So faint that chance scores about as well elsewhere: a second place says nothing.
   const WIDE = { width: 100, height: 70 };
   const noise = Array.from({ length: WIDE.width * WIDE.height }, (_, i) => ((i * 6151 + 7) ** 2 % 9949) % 200);
@@ -65,7 +65,7 @@ try {
   assert.deepEqual(weak.rivals, [], JSON.stringify(weak));
   apply(picture(240, 160, blobs(40)), cut(40), { heatmap: false });
   const twice = await next("a picture that repeats", (r) => r.rivals.length > 0);
-  for (const at of twice.rivals) assert(Math.abs(at.x - twice.rect.x - 40 * Math.round((at.x - twice.rect.x) / 40)) <= 1 && Math.abs(at.y - twice.rect.y) <= 1 && at.score > 0.8 * twice.score, JSON.stringify(twice));
+  for (const at of twice.rivals.filter(({ score }) => score > 0.92 * twice.score)) assert(Math.abs(at.x - twice.rect.x - 40 * Math.round((at.x - twice.rect.x) / 40)) <= 1 && Math.abs(at.y - twice.rect.y) <= 1, JSON.stringify(twice));
   // A bar without an end or a detail fits everywhere along itself.
   const bar = (x: number, y: number) => 30 + 180 * Math.exp(-(((y - 80) / 5) ** 2)) + ((x * 31 + y * 17) % 3);
   apply(picture(240, 160, bar), picture(SIZE.width, SIZE.height, (x, y) => bar(x + 7, y + AT.y) + ((x * 5 + y * 3) % 2)), { heatmap: false });

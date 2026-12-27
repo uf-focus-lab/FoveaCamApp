@@ -60,9 +60,9 @@ One `needle` picture found in one `haystack` picture, on the node's own thread.
 - With the param `heatmap` its tap also shows the scores, 8 bit and as large as the haystack: pixel
   (x, y) is the score of the needle centred there, so it lines up with the strip above it.
 
-**`rivals`** are the other places that score at least 92 % of the best, and count, each on
-a lobe of its own: the scores fall below 85 % of the best all around it. Below that a second peak is
-as likely noise.
+**`rivals`** are the other places it names. A match names every place that is a peak of its own (the
+scores fall below 85 % of it before the next better one) and scores above the floor, each with its own
+`sharp` and `tall`. Which of them count is for the loop that reads them.
 
 ## IMM motion predictor {#imm-predictor}
 

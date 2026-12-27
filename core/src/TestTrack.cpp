@@ -96,7 +96,7 @@ private:
       r->sharp = true;
       if (period_) {
         for (int k = -2; k <= 2; ++k)
-          r->rivals.push_back({r->rect.tl() + cv::Point2d(int(k * period_), 0), r->score});
+          r->rivals.push_back({r->rect.tl() + cv::Point2d(int(k * period_), 0), r->score, true});
         r->rect.x = r->rivals[seq % 5].corner.x;
         r->rivals.erase(r->rivals.begin() + int(seq % 5));
       }

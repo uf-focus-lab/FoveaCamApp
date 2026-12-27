@@ -39,8 +39,8 @@ declare module "core/Tracker" {
     sharp: boolean;
     /** It fits as well above or below: only its x means anything. */
     tall: boolean;
-    /** The corners of other places that fit about as well. */
-    rivals: (Point2d & { score: number })[];
+    /** The corners of the other places it names, the best first. */
+    rivals: (Point2d & { score: number; sharp: boolean; tall: boolean })[];
     /** The haystack's corner in its source frame. */
     origin: Point2d;
     /** Of the haystack frame. */
@@ -60,8 +60,11 @@ declare module "core/Tracker" {
   }
 
   export type VergenceEye = {
-    /** Where the eye's newest match has it, from the target (wide px). */
-    place: Point2d;
+    /** The place the eye goes by in the newest pair, from the target (wide px); null where none counts. */
+    place: Point2d | null;
+    /** So many places the loop could step on its match named, and so many have a partner in the other eye. */
+    named: number;
+    counted: number;
     /** Its commanded turn away from the target's ray, vergence included (rad). */
     turn: Point2d;
     /** From the newest step of 2 px or more to the first match that showed half of it (ms). */

@@ -92,7 +92,7 @@ private:
   }
 
   void match(const Arv::OwnedFrame &hay) {
-    const auto place = matcher_.find(hay.mat);
+    auto place = matcher_.find(hay.mat);
     if (!place)
       return;
     auto r = MatchResult::create();
@@ -100,7 +100,7 @@ private:
     r->score = place->score;
     r->sharp = place->sharp;
     r->tall = place->tall;
-    r->rivals = place->rivals;
+    r->rivals = std::move(place->others);
     r->origin = {int(hay.originX), int(hay.originY)};
     r->seq = hay.seq;
     r->stampNs = int64_t(hay.deviceTimestamp);
@@ -116,7 +116,7 @@ private:
                       {"deviceTimestamp", double(r->stampNs)}};
       Value::Array rivals;
       for (const auto &at : r->rivals)
-        rivals.push_back(Value::Object{{"x", at.corner.x}, {"y", at.corner.y}, {"score", at.score}});
+        rivals.push_back(Value::Object{{"x", at.corner.x}, {"y", at.corner.y}, {"score", at.score}, {"sharp", at.sharp}, {"tall", at.tall}});
       o["rivals"] = std::move(rivals);
       if (heatmap_)
         o["heatmap"] = heatmap();

@@ -2,7 +2,8 @@
 //
 // The vergence loop on pictures: each fovea's needle is cut where its mirror looks, matched
 // in the wide strip, and the law steps on it. A lit bar without detail, a dark noisy scene
-// and stray light hold the eyes; a strip that repeats keeps and finds the nearest place.
+// and stray light hold the eyes; a strip that repeats keeps and finds the nearest place; a place
+// that only one eye has, of a thing at another depth, does not count.
 
 #include "../core/include/EdgeMatcher.h"
 #include "../core/include/Vergence.h"
@@ -31,7 +32,10 @@ struct Scene {
   double noise = 2;                 // of either camera
   std::array<cv::Mat, 2> glare;     // stray light of each fovea, as large as TILE
   double smooth = 0;                // px: sigma of what a scaled picture spreads it over
-  double left = 0, right = 0;       // each fovea's own offset at the right pose (rad)
+  std::array<Vec2, 2> off{};        // where each fovea looks beside its command (px)
+  cv::Mat front = {};               // things at another depth, 0 where there are none
+  double frontTurned = 0;           // the turn that is right for them (rad)
+  int covered = -1;                 // this eye sees nothing
 };
 
 struct Run {
@@ -76,23 +80,37 @@ void run(Run &r, const Scene &s, double turned, double seconds) {
   for (int i = 0; i < int(seconds * 30); ++i) {
     ++r.seq;
     const int64_t now = int64_t(r.seq) * 33 * MS;
-    const auto haystack = seen(s.wide(strip), s.noise, s.smooth, r.rng);
+    const auto over = [&](cv::Mat back, const cv::Mat &front) {
+      if (!front.empty())
+        front.copyTo(back, front > 0);
+      return back;
+    };
+    const auto haystack = seen(over(s.wide(strip).clone(), s.front.empty() ? s.front : s.front(strip)), s.noise, s.smooth, r.rng);
     std::optional<V::Verdict> verdict;
     for (int eye = 0; eye < 2; ++eye) {
       const auto o = r.law.offset(eye);
       const double side = eye ? 1 : -1;
-      // Where this fovea looks in the wide picture.
-      const Vec2 at{TARGET.x + FOCAL * (o.x + side * (turned - r.turned()) / 2), TARGET.y + FOCAL * o.y};
-      cv::Mat view;
-      cv::getRectSubPix(s.wide, TILE, {float(at.x - 0.5), float(at.y - 0.5)}, view);
+      const auto offBy = s.off[size_t(eye)];
+      // Where this fovea looks in the wide picture, at things the eyes meet on when turned by `depth`.
+      const auto at = [&](double depth) {
+        return cv::Point2f(float(TARGET.x + offBy.x + FOCAL * (o.x + side * (depth - r.turned()) / 2) - 0.5), float(TARGET.y + offBy.y + FOCAL * o.y - 0.5));
+      };
+      cv::Mat view, front;
+      cv::getRectSubPix(s.wide, TILE, at(turned), view);
+      if (!s.front.empty()) {
+        cv::getRectSubPix(s.front, TILE, at(s.frontTurned), front);
+        view = over(view, front);
+      }
+      if (eye == s.covered)
+        view.setTo(12);
       if (!s.glare[size_t(eye)].empty())
         view = view + s.glare[size_t(eye)];
       eyes[size_t(eye)].needle(seen(view, s.noise, s.smooth, r.rng));
       const auto place = eyes[size_t(eye)].find(haystack);
       const auto centerAt = [&](cv::Point2d c) { return Vec2{strip.x + c.x + TILE.width / 2., strip.y + c.y + TILE.height / 2.}; };
       V::Match m{centerAt(place->corner), place->score, r.seq, now};
-      for (const auto &rival : place->rivals)
-        m.rivals.push_back(centerAt(rival.corner));
+      for (const auto &other : place->others)
+        m.others.push_back({centerAt(other.corner), other.score, other.sharp, other.tall});
       m.sharp = place->sharp;
       m.tall = place->tall;
       m.width = TILE.width;
@@ -188,7 +206,7 @@ Run lagged(const Rig &rig) {
   p.share = {{rig.share, rig.share}, rig.share, rig.share};
   r.law.setParams(p);
   r.settledAt = 0;
-  const double pan = rig.from > 0 ? 0 : 14 / FOCAL;
+  const double pan = rig.from > 0 ? 0 : 0.8 * V::SLACK / 2;
   cv::RNG rng{9};
   std::vector<std::pair<int64_t, Dof>> sent{{std::numeric_limits<int64_t>::min(), r.law.dof()}};
   std::array<double, 2> x{};
@@ -213,9 +231,9 @@ Run lagged(const Rig &rig) {
       const double at = x[size_t(eye)];
       V::Match m{{at + rng.gaussian(rig.noise), TARGET.y}, eye ? 0.25 : 0.4, uint64_t(i + 1), shown};
       if (eye && rng.uniform(0., 1.) < rig.named)
-        m.rivals.push_back({at + 16, TARGET.y - rng.uniform(0, 12)});
+        m.others.push_back({{at + 16, TARGET.y - rng.uniform(0, 12)}, m.score});
       if (eye && rig.named > 0 && rng.uniform(0., 1.) < 0.14)
-        m.rivals.push_back({at - 33, TARGET.y - 10});
+        m.others.push_back({{at - 33, TARGET.y - 10}, m.score});
       m.width = TILE.width;
       m.viewNs = view;
       const auto verdict = r.law.match(eye, m, now, follow);
@@ -326,6 +344,62 @@ int main() try {
     check(std::abs(deg(r.turned() - 0.032)) < 0.1 && r.settledAt > 0 && r.settledAt < 2.2, "the strip in a room is not found");
   }
 
+  // The strip ends before a wall, and a dark cabinet stands at another depth: its edge outscores the
+  // strip's end in one eye. And a box in front, brighter than what it stands before.
+  for (const double depth : {0.032 + 32 / FOCAL, 0.032 - 32 / FOCAL, 0.032 + 44 / FOCAL, 0.032 - 44 / FOCAL}) {
+    Scene two{with(ledBar(5.2, 0, 690) + 40, 4)};
+    two.front = cv::Mat::zeros(H, W, CV_32F);
+    for (const int y : {-280, 14})
+      two.front(cv::Rect(int(TARGET.x) + 90, int(TARGET.y) + y, 300, 266)).setTo(6);
+    two.frontTurned = depth;
+    auto r = start(0);
+    run(r, two, 0.032, 6);
+    told(("strip end beside a cabinet at " + std::to_string(deg(depth)) + " deg").c_str(), r);
+    // The far cabinet hides so much of the end that it scores about the floor: found, but late.
+    check(std::abs(deg(r.turned() - 0.032)) < 0.1 && (depth > 0.05 || (r.settledAt > 0 && r.settledAt < 2.6)), "a thing at another depth draws the eyes off the strip's end");
+
+    Scene desk{with(dark(40), 14)};
+    desk.front = cv::Mat::zeros(H, W, CV_32F);
+    desk.front(cv::Rect(int(TARGET.x) - 130, int(TARGET.y) - 70, 50, 110)).setTo(200);
+    desk.frontTurned = depth;
+    r = start(0);
+    run(r, desk, 0.032, 6);
+    told(("a desk before a box at " + std::to_string(deg(depth)) + " deg").c_str(), r);
+    check(std::abs(deg(r.turned() - 0.032)) < 0.1 && r.settledAt > 0 && r.settledAt < 2.6, "a box at another depth draws the eyes off the desk");
+  }
+
+  // A calibration that is off within the slack is made up for; beyond it nothing counts.
+  for (const double off : {0.4, -0.4, 0.8, -0.8, 1.3, -1.3, 2.5, -2.5})
+    for (const bool up : {false, true}) {
+      Scene room{with(dark(40), 30)};
+      const double by = off * V::SLACK * FOCAL / 2;
+      room.off = up ? std::array{Vec2{0, by}, Vec2{0, -by}} : std::array{Vec2{by, 0}, Vec2{by, 0}};
+      auto r = start(0);
+      run(r, room, 0.032, 6);
+      told(((up ? "heights off by " : "sum off by ") + std::to_string(off) + " of the slack").c_str(), r);
+      if (std::abs(off) < 1)
+        check(std::abs(deg(r.turned() - 0.032)) < 0.1 && r.settledAt > 0 && r.settledAt < 2.6, "an offset within the slack is not made up for");
+      else
+        check(!r.stepped && r.law.read(0).named && !r.law.read(0).counted, "a place without a partner is stepped on");
+    }
+
+  // One eye covered: the other one's place alone moves nothing. At infinity they stay parallel.
+  {
+    Scene room{with(ledBar(5.2, RIPPLE, 690), 30)};
+    for (const int eye : {0, 1}) {
+      room.covered = eye;
+      auto r = start(0);
+      run(r, room, 0.032, 4);
+      told("one eye covered", r);
+      check(!r.stepped && r.law.read(1 - eye).named && !r.law.read(1 - eye).place, "one eye alone moves both");
+    }
+    room.covered = -1;
+    auto r = start(0);
+    run(r, room, 0, 4);
+    told("strip end at infinity", r);
+    check(deg(r.most) < 0.05 && r.settledAt > 0 && r.settledAt < 2.6, "not parallel at infinity");
+  }
+
   // An edge as tall as the view fixes the vergence, though it fits everywhere along itself.
   for (const auto &[slant, period] : {std::pair{0., 0.}, {0.05, 0.}, {-0.05, 0.}, {0., 20.8}}) {
     Scene edge{pole(slant, period)};
@@ -371,6 +445,36 @@ int main() try {
       check(r.repeating > 250 && r.law.repeating(), "it does not say that the target repeats");
       check(r.law.settled(), "not settled");
     }
+  // Written beside another period: they stay on that one. Only the operator can tell.
+  for (const int k : {-2, -1, 1, 2}) {
+    const double alias = 0.032 + 2 * k * 14.4 / FOCAL;
+    auto r = start(alias + 4 / FOCAL);
+    run(r, Scene{ledBar(14.4, RIPPLE)}, 0.032, 6);
+    told(("mid strip, written " + std::to_string(k) + " periods off").c_str(), r);
+    check(std::abs(r.turned() - alias) * FOCAL < 1.5 && r.law.settled(), "not on the period it was written beside");
+  }
+
+  // A target on the move, which the aim trails: both eyes look behind it by the same, which the slack has
+  // to hold twice. Faster than that the vergence stands, and goes on once the target slows down.
+  for (const double speed : {2., 4., 6., 12.}) { // deg/s, aimed 30 ms late
+    auto r = start(0.03);
+    const double right = 0.034, behind = speed * 0.03 * M_PI / 180;
+    for (int i = 1; i <= 300; ++i) {
+      const int64_t now = i * 33 * MS;
+      const double lag = i <= 150 ? behind : 0;
+      const auto d = r.law.dof();
+      for (int eye = 0; eye < 2; ++eye) {
+        V::Match m{{TARGET.x + FOCAL * (d.pan.x - lag + (eye ? 1 : -1) * (right - d.verge * d.verge) / 2) + r.rng.gaussian(.3), TARGET.y}, 0.4, uint64_t(i), now};
+        m.width = TILE.width;
+        r.low += r.law.match(eye, m, now) == V::Verdict::LowScore;
+      }
+      if (i == 150)
+        r.most = r.turned();
+    }
+    std::cout << "moving at " << speed << " deg/s: held " << r.low << " of 150 pairs, " << deg(r.most) << " deg while it moves, ends " << deg(r.turned()) << "\n";
+    check(speed * 0.03 * M_PI / 90 < V::SLACK * 0.9 ? r.low < 5 && std::abs(deg(r.most - right)) < 0.1 : r.low > 140 && r.most == 0.03, "a moving target");
+    check(std::abs(deg(r.turned() - right)) < 0.1 && r.law.settled(), "not back on the target that stopped");
+  }
   std::cout << "vergence-pictures: ok\n";
   return 0;
 } catch (const std::exception &e) {

@@ -103,8 +103,8 @@ Starting a scan ends drag-release alignment. A manually started loop pauses whil
 scanned fovea frame is a smear along the scan path, not the patch the match needs. It picks up again the moment
 you stop the scan, from the values it had. So the usual order is converge first, then scan.
 
-Other things the status line can say: `hold: match ambiguous` — the target repeats, so more than one place fits; `hold: match low score` — neither view is confident
-enough to steer on; `hold: match stale` — one fovea's frames stopped arriving.
+Other things the status line can say: `hold: match ambiguous` — the target repeats, so more than one place fits; `hold: match low score` — no place fits
+both views well enough to steer on; `hold: match stale` — one fovea's frames stopped arriving.
 
 Moving **Verge Distance** or **Vertical Shift** yourself while the loop runs is allowed:
 the loop takes your value as its new starting point and carries on from there. Steering

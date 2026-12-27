@@ -187,10 +187,10 @@ about the ray to the target, rather than steering four angles that noise lets dr
   goes back to the last pose both took, says `not following`, and sends that pose with each
   pair until it is taken. So a halt, a refusal, a scan, or a lost link or controller integrates nothing,
   and the eyes go on from where they stood.
-- **Low score**: the loop steps only on a match that is both above the score floor (`minScore`, 0.15
-  by default) and [sharp](../orchestration/vision.md#template-match) (better than noise can score, its
-  peak clearly above what is right beside it); otherwise it holds, named
-  `low-score`. A lit bar without detail, stray light and a dark scene stop here, so the loop never
+- **Low score**: the loop steps only on places that count: [sharp](../orchestration/vision.md#template-match)
+  (better than noise can score, 0.152 for the 160 × 120 px needle, and clearly above what is right
+  beside it), above `minScore` where the operator sets that higher, and with a partner in the other eye
+  (rule 0). A pair without such places holds, named `low-score`. A lit bar without detail, stray light and a dark scene stop here, so the loop never
   integrates to its limit on them (`test/vergence-pictures.cpp`).
 - **An upright edge** as tall as the view (`tall`, of either eye) steps pan along the rows and verge;
   the vertical pan and shift stay.
@@ -198,6 +198,11 @@ about the ray to the target, rather than steering four angles that noise lets dr
   running mean of the vergence error over 10 pairs exceeds 0.1°.
 - **Which place an eye goes by**, where its view fits in several and the match names
   [the others](../orchestration/vision.md#template-match). Places are seen from the target.
+  0. A place counts only when the other eye, in the same wide picture, names its partner: a place where
+     one depth would put it. Their sum is what the two turns, each eye's own trim included, and the
+     calibration give, within 0.29° (16 px of the match at scale 1); so are their heights, unless one is
+     `tall`, whose heights are not compared; and they do not lie beyond infinity by more than that. Of the
+     places that count, those that score at least 92 % of the best are looked at.
   1. By the matches it may step on, in pictures exposed once the mirrors stand (30 ms after a write
      or the loop's own step), an eye goes by the place nearest to its last one; after an operator's
      write, a new tracker run or pictures that start over, by the one nearest to the target.
@@ -210,6 +215,16 @@ about the ray to the target, rather than steering four angles that noise lets dr
   4. The target repeats while 3 of the last 10 pictures of the eye name another place; the spacing is
      the median of how far off it is.
 
+  What rule 0 cannot tell:
+  - The 0.29° hold all that is off: the calibration, the match, and twice what the aim trails a moving target
+    by. An aim 30 ms late uses them up at 4.8°/s; faster than that the vergence stands, and goes on
+    once the target slows down.
+  - A calibration that is off by more drops the true place, and can let a wrong one count. On a repeating
+    target the eyes can then step onto two different repeats.
+  - The two places finally chosen need not be each other's partners. Holding on such a pair would lose
+    good locks where the calibration is nearly the slack off.
+  - A target that repeats from parallel fits at many depths: the operator's Verge picks one.
+
   An eye without a place holds both: `ambiguous` by rule 3, else `confirming`, which reads `hunting`.
   A wrong place that stays put for 8 pictures is taken. A write that moves neither the target nor the
   pose keeps the places; of a picture's matches the first clear one counts; the 30 ms are an
@@ -217,9 +232,10 @@ about the ray to the target, rather than steering four angles that noise lets dr
   lock. `lagMs` tells.
   How well the others score decides nothing. The result says `repeating` (`vergence_repeating`) by rule 4. An eye that starts more than half a period off
   settles on the wrong repeat if nothing else in view tells them apart; the operator's Verge is for that.
-- The telemetry `match_left` and `match_right` carry `sharp` and the `rivals`: how far each other
+- The telemetry `match_left` and `match_right` carry `sharp` and the `rivals`: how far each other named
   place is from the match (wide px) and its score, to judge the thresholds on the rig.
-- `vergence_eyes` has, per eye and pair: `place`, where its newest match is from the target (wide px),
+- `vergence_eyes` has, per eye and pair: `place`, where the place it goes by is from the target (wide px;
+  null where none counts), how many places the loop could step on were `named` and how many `counted`,
   `turn`, its commanded turn away from the target's ray (rad), `lagMs`, from its newest step of 2 px
   or more to the first match that showed half of it, `spread`, the standard deviation of `place` over
   the last second (px, the match's noise while the loop is held), and how many `pictures` and `matches`

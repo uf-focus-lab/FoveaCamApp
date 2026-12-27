@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -13,17 +14,17 @@
 
 class EdgeMatcher {
 public:
-  struct Rival {
-    cv::Point2d corner;
-    double score = 0;
-  };
+  /** A peak of its own: the scores fall below VALLEY of it before the next one. */
   struct Place {
     cv::Point2d corner;
-    double score = 0;          // -1 to 1; 0 for a needle without texture
-    bool faint = true;         // no better than noise can score
-    bool sharp = false;        // not faint, and the scores fall off to its left and right
-    bool tall = false;         // it fits as well above or below: only its x means anything
-    std::vector<Rival> rivals; // other places that fit about as well
+    double score = 0;   // -1 to 1; 0 for a needle without texture
+    bool sharp = false; // it counts, and the scores fall off to its left and right
+    bool tall = false;  // it fits as well above or below: only its x means anything
+  };
+  /** The best place, and the others that score more than noise can. */
+  struct Found : Place {
+    bool faint = true; // noise may score as well: it is no place
+    std::vector<Place> others;
   };
 
   void needle(cv::InputArray in) { edges(in, needle_); }
@@ -34,7 +35,7 @@ public:
   const cv::Mat &scores() const { return scores_; }
 
   /** Nothing for a needle larger than the haystack. */
-  std::optional<Place> find(cv::InputArray haystack) {
+  std::optional<Found> find(cv::InputArray haystack) {
     edges(haystack, haystack_);
     if (needle_.empty() || needle_.cols > haystack_.cols || needle_.rows > haystack_.rows)
       return std::nullopt;
@@ -43,23 +44,28 @@ public:
     cv::GaussianBlur(raw_, scores_, {3, 3}, 1);
     // At the haystack's edge nobody can tell whether the scores go on rising.
     const cv::Point edge(scores_.cols > 2, scores_.rows > 2);
-    const cv::Rect inner(edge, cv::Size(scores_.cols - 2 * edge.x, scores_.rows - 2 * edge.y));
-    cv::Point peak;
-    Place p;
-    cv::minMaxLoc(scores_(inner), nullptr, &p.score, nullptr, &peak);
-    peak += edge;
-    p.faint = p.score < floor();
-    if (p.score > 0)
-      peak = weigh(p, peak, inner);
-    const auto top = finely(peak, p.tall);
-    p.corner = top.corner;
-    p.score = top.score;
-    return p;
+    inner_ = {edge, cv::Size(scores_.cols - 2 * edge.x, scores_.rows - 2 * edge.y)};
+    peaks();
+    Found f;
+    for (size_t i = 0; i < peaks_.size(); ++i)
+      if (const auto place = judge(int(i)))
+        f.others.push_back(*place);
+    if (f.others.empty()) {
+      cv::Point top;
+      cv::minMaxLoc(scores_(inner_), nullptr, nullptr, nullptr, &top);
+      static_cast<Place &>(f) = finely(top + edge, false);
+      return f;
+    }
+    const auto best = std::ranges::max_element(f.others, {}, &Place::score);
+    static_cast<Place &>(f) = *best;
+    f.faint = false;
+    f.others.erase(best);
+    return f;
   }
 
 private:
-  static constexpr double FLOOR = 21, RIVAL = 0.92, VALLEY = 0.85;
-  /** A sharp peak ends within this share of the needle. */
+  static constexpr double FLOOR = 21, VALLEY = 0.85;
+  /** Of the needle: a sharp peak ends within one part in so many. */
   static constexpr int SHARP = 4;
   /** Around an edge, the px that say how strong edges are there; and the slope, 8 per grey level and
    *  px, below which a picture is noise. */
@@ -84,62 +90,102 @@ private:
     cv::divide(out, strength_, out);
   }
 
-  /** Where the scores stand above VALLEY of the peak are lobes. The peak is sharp when it is the top
-   *  of its own and that ends close by; a rival is the top of another, at least RIVAL of the
-   *  peak. An upright edge longer than the needle is one long lobe, or several above each
-   *  other: it is judged on the middle row alone, the same for both eyes. Returns the peak it judged. */
-  cv::Point weigh(Place &p, cv::Point peak, const cv::Rect &inner) {
-    lobesOf(scores_, p.score);
-    p.tall = !ends(peak.y, needle_.rows, cv::CC_STAT_TOP, cv::CC_STAT_HEIGHT, own(peak)) || stacked(own(peak));
-    int row = 0;
-    if (p.tall) {
-      row = scores_.rows / 2;
-      const cv::Mat middle = scores_.row(row);
-      cv::minMaxLoc(middle.colRange(inner.x, inner.x + inner.width), nullptr, &p.score, nullptr, &peak);
-      peak = {peak.x + inner.x, 0};
-      p.faint = p.score < floor();
-      if (p.score <= 0)
-        return {peak.x, row};
-      lobesOf(middle, p.score);
-    }
-    const int mine = own(peak);
-    p.sharp = !p.faint && tops_[size_t(mine)].score <= p.score && ends(peak.x, needle_.cols, cv::CC_STAT_LEFT, cv::CC_STAT_WIDTH, mine);
-    peak.y += row;
-    for (int lobe = 1; lobe < int(tops_.size()) && !p.faint; ++lobe) {
-      const cv::Point at{tops_[size_t(lobe)].at.x, tops_[size_t(lobe)].at.y + row};
-      if (lobe != mine && inner.contains(at))
-        if (const auto rival = finely(at, p.tall); rival.score >= std::max(RIVAL * finely(peak, p.tall).score, floor()))
-          p.rivals.push_back(rival);
-    }
-    return peak;
+  /** Every top of the scores that counts, the best first. */
+  void peaks() {
+    cv::dilate(scores_(inner_), around_, {}, {-1, -1}, 1, cv::BORDER_CONSTANT | cv::BORDER_ISOLATED);
+    peaks_.clear();
+    for (int y = inner_.y; y < inner_.y + inner_.height; ++y)
+      for (int x = inner_.x; x < inner_.x + inner_.width; ++x)
+        if (const float s = scores_.at<float>(y, x); s >= floor() && s == around_.at<float>(y - inner_.y, x - inner_.x))
+          peaks_.push_back({x, y});
+    std::ranges::stable_sort(peaks_, std::greater{}, [&](cv::Point p) { return scores_.at<float>(p); });
+    lobes_.create(scores_.size(), CV_32S);
+    lobes_.setTo(-1);
+    own_.assign(peaks_.size(), false);
+    tall_.clear();
   }
 
-  void lobesOf(const cv::Mat &scores, double peak) {
-    cv::compare(scores, VALLEY * peak, high_, cv::CMP_GT);
-    tops_.assign(size_t(cv::connectedComponentsWithStats(high_, lobes_, boxes_, centers_)), Top{});
-    for (int y = 0; y < lobes_.rows; ++y)
-      for (int x = 0; x < lobes_.cols; ++x)
-        if (auto &top = tops_[size_t(lobes_.at<int>(y, x))]; scores.at<float>(y, x) > top.score)
-          top = {{x, y}, scores.at<float>(y, x)};
+  /** Where the scores stand above VALLEY of peak `i` is its lobe; nothing where that reaches a
+   *  better one. An upright edge longer than the needle is one long lobe, or several above each other:
+   *  it is judged on the middle row alone, the same for both eyes. */
+  std::optional<Place> judge(int i) {
+    const cv::Point peak = peaks_[size_t(i)];
+    bool rises = false; // on to the haystack's edge
+    const auto lobe = lobeOf(i, rises);
+    if (!lobe)
+      return std::nullopt;
+    own_[size_t(i)] = true;
+    if (within(peak.y, lobe->y, lobe->height, needle_.rows) && !stacked(i, *lobe)) {
+      auto p = finely(peak, false);
+      p.sharp = !rises && within(peak.x, lobe->x, lobe->width, needle_.cols);
+      return p;
+    }
+    const int row = scores_.rows / 2, left = inner_.x, right = inner_.x + inner_.width - 1;
+    const auto at = [&](int x) { return scores_.at<float>(row, x); };
+    int x = std::clamp(lobe->x, left, right);
+    for (int c = x; c <= std::min(right, lobe->x + lobe->width - 1); ++c)
+      x = at(c) > at(x) ? c : x;
+    while (x > left && at(x - 1) > at(x))
+      --x;
+    while (x < right && at(x + 1) > at(x))
+      ++x;
+    const int of = lobes_.at<int>(row, x);
+    if (at(x) < floor() || std::ranges::find(tall_, x) != tall_.end() || (of >= 0 && of != i && own_[size_t(of)]))
+      return std::nullopt; // named already
+    tall_.push_back(x);
+    rises = false;
+    int from = x, to = x;
+    while (from > 0 && at(from - 1) > VALLEY * at(x))
+      rises |= at(--from) > at(x);
+    while (to < scores_.cols - 1 && at(to + 1) > VALLEY * at(x))
+      rises |= at(++to) > at(x);
+    auto p = finely({x, row}, true);
+    p.sharp = !rises && within(x, from, to - from + 1, needle_.cols);
+    return p;
   }
-  int own(cv::Point peak) const { return lobes_.at<int>(peak); }
-  bool ends(int at, int needle, int first, int size, int lobe) const {
-    const int from = boxes_.at<int>(lobe, first), to = from + boxes_.at<int>(lobe, size) - 1;
-    return std::max(at - from, to - at) * SHARP <= needle;
+
+  std::optional<cv::Rect> lobeOf(int i, bool &rises) {
+    const cv::Point peak = peaks_[size_t(i)];
+    const float top = scores_.at<float>(peak);
+    cv::Point low = peak, high = peak;
+    lobes_.at<int>(peak) = i;
+    open_.assign(1, peak);
+    while (!open_.empty()) {
+      const cv::Point p = open_.back();
+      open_.pop_back();
+      low = {std::min(low.x, p.x), std::min(low.y, p.y)};
+      high = {std::max(high.x, p.x), std::max(high.y, p.y)};
+      for (int y = std::max(0, p.y - 1); y <= std::min(scores_.rows - 1, p.y + 1); ++y)
+        for (int x = std::max(0, p.x - 1); x <= std::min(scores_.cols - 1, p.x + 1); ++x) {
+          int &of = lobes_.at<int>(y, x);
+          const float s = scores_.at<float>(y, x);
+          if (of == i || !(s > VALLEY * top))
+            continue;
+          const bool inside = inner_.contains(cv::Point(x, y));
+          if ((s > top && inside) || (of >= 0 && own_[size_t(of)]))
+            return std::nullopt;
+          rises |= s > top;
+          of = i;
+          open_.push_back({x, y});
+        }
+    }
+    return cv::Rect(low, high + cv::Point(1, 1));
   }
-  /** Whether another lobe stands over or under this one. */
-  bool stacked(int lobe) const {
-    const int from = boxes_.at<int>(lobe, cv::CC_STAT_LEFT), to = from + boxes_.at<int>(lobe, cv::CC_STAT_WIDTH);
-    for (int i = 1; i < int(tops_.size()); ++i)
-      if (i != lobe && tops_[size_t(i)].at.x >= from && tops_[size_t(i)].at.x < to)
-        return true;
-    return false;
+  /** A lobe ends within this share of the needle around its peak. */
+  static bool within(int at, int from, int size, int needle) { return std::max(at - from, from + size - 1 - at) * SHARP <= needle; }
+  /** Whether another one that is about as good stands over or under peak `i`. */
+  bool stacked(int i, const cv::Rect &lobe) const {
+    const float mine = scores_.at<float>(peaks_[size_t(i)]);
+    return std::ranges::any_of(peaks_, [&](cv::Point p) {
+      const float other = scores_.at<float>(p);
+      return p.x >= lobe.x && p.x < lobe.x + lobe.width && lobes_.at<int>(p) != i && std::min(mine, other) > VALLEY * std::max(mine, other);
+    });
   }
 
   /** The top of the parabola through a peak and its neighbours: a repeat may be only 5 px long. */
-  Rival finely(cv::Point p, bool tall) const {
+  Place finely(cv::Point p, bool tall) const {
     const auto s = [&](int dx, int dy) { return double(scores_.at<float>(p.y + dy, p.x + dx)); };
-    Rival r{p, s(0, 0)};
+    Place r{.corner = p, .score = s(0, 0), .tall = tall};
     const auto climb = [&](double &at, double before, double after) {
       const double bend = before - 2 * s(0, 0) + after;
       if (bend >= 0)
@@ -155,10 +201,9 @@ private:
     return r;
   }
 
-  struct Top {
-    cv::Point at;
-    double score = 0;
-  };
-  std::vector<Top> tops_;
-  cv::Mat needle_, haystack_, gray_, calm_, down_, strength_, raw_, scores_, high_, lobes_, boxes_, centers_;
+  cv::Rect inner_;
+  std::vector<cv::Point> peaks_, open_;
+  std::vector<bool> own_;  // of each peak: its lobe is no better one's
+  std::vector<int> tall_;  // the columns already named for an upright edge
+  cv::Mat needle_, haystack_, gray_, calm_, down_, strength_, raw_, scores_, around_, lobes_;
 };

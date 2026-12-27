@@ -79,6 +79,7 @@ public:
     switch (verdict_) {
     case Vergence::Verdict::Ambiguous: return {"running", "match ambiguous: two places fit alike, one about as near as the other"};
     case Vergence::Verdict::Stale: return {"running", "match stale: its frame or its partner is too old to step on, or shows the pose before a write"};
+    case Vergence::Verdict::LowScore: return {"running", alone_ ? "no place counts: no partner in the other eye" : "no place counts: the match is too weak, or fits as well right beside"};
     case Vergence::Verdict::NotFollowing: return {"running", "mirrors not following: nothing is integrated"};
     default: return {"running", {}};
     }
@@ -100,7 +101,9 @@ public:
     if (next.lens)
       predictor_->lens(next.lens->focal, next.lens->center);
     scale_ = scale;
-    turn_ = turn;
+    if (std::ranges::any_of(std::array{0, 1}, [&](size_t e) { return turn[e].x != turn_[e].x || turn[e].y != turn_[e].y; }))
+      law_.moved(Arv::steadyNowNs());
+    law_.trim(turn_ = turn);
     bool send = false;
     if (follow != follow_) {
       follow_ = follow;
@@ -150,19 +153,20 @@ private:
       return Vec2{r.origin.x + (corner.x + r.rect.width / 2.0) / scale_,
                   r.origin.y + (corner.y + r.rect.height / 2.0) / scale_};
     };
-    std::vector<Vec2> rivals;
+    std::vector<Vergence::Place> others;
     for (const auto &at : r.rivals)
-      rivals.push_back(centerAt(at.corner));
+      others.push_back({centerAt(at.corner), at.score, at.sharp, at.tall});
     const auto pairs = law_.pairs();
     const int64_t now = Arv::steadyNowNs();
     const bool on = following_->on(now);
     if (!on)
       law_.set(following_->pose());
-    const auto verdict = law_.match(eye, {centerAt(r.rect.tl()), r.score, r.seq, r.stampNs, std::move(rivals), r.sharp, r.tall,
+    const auto verdict = law_.match(eye, {centerAt(r.rect.tl()), r.score, r.seq, r.stampNs, std::move(others), r.sharp, r.tall,
                                          r.rect.width / scale_, r.needleNs}, now, on);
     if (!verdict)
       return;
     verdict_ = *verdict;
+    alone_ = law_.read(0).named + law_.read(1).named > 0;
     if (*verdict == Vergence::Verdict::Stale)
       meter_.drop();
     // The next tracked frame carries the new pose itself.
@@ -207,7 +211,7 @@ private:
     auto s = SteerResult::create();
     auto answers = Motion::Following::sent(following_, law_.dof(), Arv::steadyNowNs());
     for (int e = 0; e < 2; ++e) {
-      const Vec2 turn{law_.offset(e).x + turn_[e].x, law_.offset(e).y + turn_[e].y};
+      const Vec2 turn = law_.offset(e);
       s->eye[e] = Motion::TrackSample::create();
       s->eye[e]->direction = {ray.direction.x + turn.x, ray.direction.y + turn.y};
       s->eye[e]->velocity = ray.velocity;
@@ -226,7 +230,8 @@ private:
       const auto eye = [&](int e) {
         const auto read = law_.read(e);
         const auto turn = law_.turned(e);
-        return Value(Value::Object{{"place", valueOf(read.place.x, read.place.y)}, {"turn", valueOf(turn.x, turn.y)},
+        return Value(Value::Object{{"place", read.place ? valueOf(read.place->x, read.place->y) : Value()},
+                                   {"named", double(read.named)}, {"counted", double(read.counted)}, {"turn", valueOf(turn.x, turn.y)},
                                    {"lagMs", read.lagNs ? Value(double(*read.lagNs) / 1e6) : Value()}, {"spread", valueOf(read.spread.x, read.spread.y)}, {"pictures", double(read.pictures)}, {"matches", double(read.matches)}});
       };
       Value::Object o{{"set", double(set_)},
@@ -265,6 +270,7 @@ private:
   uint64_t tracked_ = 0;
   cv::Rect box_;
   std::atomic<Vergence::Verdict> verdict_ = Vergence::Verdict::Held;
+  std::atomic<bool> alone_ = false; // the newest pair names places
 };
 
 const Kind::Add vergence{{
