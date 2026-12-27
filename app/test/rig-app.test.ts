@@ -54,7 +54,7 @@ function start(camerasOptional = false) {
   });
   const [a, b] = createEndpointPair();
   const server = new Channel(a), client = new Channel(b);
-  const telemetry: Record<string, unknown> = {}, status: { error?: string | null } = {};
+  const telemetry: Record<string, unknown> = {}, status: { error?: string | null; reopen?: boolean } = {};
   client.on(topic.telemetry("kit"), (patch: object) => Object.assign(telemetry, patch));
   client.on(topic.status("kit"), (next: object) => Object.assign(status, next));
   session.attach(server);
@@ -64,6 +64,9 @@ function start(camerasOptional = false) {
     async visit() {
       session.subscribe(server);
       for (let i = 0; i < 10; i++) await flush();
+    },
+    async settled() {
+      for (let i = 0; i < 30; i++) await flush();
     },
     async leave() {
       session.unsubscribe(server);
@@ -192,4 +195,27 @@ it("drops what a visit says once it has ended", async () => {
   expect(app.telemetry.last ?? 0).toBe(0);
   expect(app.session.state.size).toBe(1);
   expect(app.status.error ?? null).toBeNull();
+});
+
+it.each([
+  ["throws", () => { fail = true; }, () => { fail = false; }],
+  ["finds no cameras", () => { rig.missing = true; }, () => { rig.missing = false; }],
+])("runs an opening that %s again when asked, and only then", async (_how, breaks, mends) => {
+  const app = start();
+  breaks();
+  await app.visit();
+  await flush();
+  expect(app.status).toMatchObject({ reopen: true });
+  mends();
+  const before = open.mock.calls.length;
+  app.session.reopen();
+  app.session.reopen();
+  await app.settled();
+  expect(open.mock.calls.length).toBe(before + 1);
+  expect(app.status).toMatchObject({ error: null, reopen: false });
+  expect(await app.call("count")).toBe(1);
+  app.session.reopen();
+  await app.settled();
+  expect(open.mock.calls.length).toBe(before + 1);
+  await app.leave();
 });

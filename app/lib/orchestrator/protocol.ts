@@ -518,10 +518,12 @@ export class Channel {
  *  (e.g. a failed activation / camera contention), or null when healthy.
  *  `progress` is the session's in-flight activation step list, or null when no
  *  activation is in flight — additive, so seeded to new subscribers exactly
- *  like `error` (see `ServerSession.progressMonitor`). */
+ *  like `error` (see `ServerSession.progressMonitor`).
+ *  `reopen`: its opening failed and can be run again (`topic.reopen`). */
 export type SessionStatus = {
   error: string | null;
   progress: ProgressItem[] | null;
+  reopen?: boolean;
 };
 
 /** A renderer's state write. `edit` grows with every local edit in the window. */
@@ -557,6 +559,8 @@ export const topic = {
   // without counting toward session activation.
   subscribe: "__sub__",
   unsubscribe: "__unsub__",
+  /** Runs a failed opening again, in the same process. Payload is the session name. */
+  reopen: "__reopen__",
   // Process-wide diagnostic broadcast (not per-session — some failures, like a
   // camera-registry sink throw, have no single owning session). Payload is
   // `{ scope: string, message: string }`.

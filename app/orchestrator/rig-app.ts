@@ -124,43 +124,54 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>, F 
       };
     };
 
+    /** False without cameras. */
+    async function opening(scope: ResourceScope): Promise<boolean> {
+      const monitor = s.progressMonitor([{ id: "cameras", label: "Leasing cameras" }, ...(app.steps ?? [])]);
+      let current = "cameras", ended = false;
+      monitor.start(current);
+      // Taken first, so it runs last.
+      scope.defer(() => {
+        ended = true;
+        unfinished = null;
+      });
+      const triple = await openTriple(scope, s);
+      if (scope.cancelled || !triple && !app.camerasOptional) return false; // stays at "Leasing cameras"; acquireTriple says why
+      unseen.clear();
+      const opened = await app.open({
+        scope,
+        triple: triple as RigTriple<Optional>,
+        graph: ownGraph(scope, name),
+        step(id) {
+          monitor.done(current);
+          monitor.start(current = id);
+        },
+        every(ms, fn) {
+          const timer = setInterval(fn, ms);
+          scope.defer(() => clearInterval(timer));
+        },
+      }, visitSession(s, () => ended));
+      if (scope.cancelled) return false;
+      visit = unfinished = opened as unknown as AnyVisit;
+      // No call reaches a visit that is ending; its files finish first.
+      if (triple) files?.attach(scope, triple);
+      scope.defer(() => {
+        visit = null;
+      });
+      for (const key of unseen) written((s.state as Record<string, unknown>)[key], key);
+      s.telemetry({ ready: !!triple } as never);
+      monitor.done(current);
+      monitor.complete();
+      return !!triple;
+    }
+
     return {
       async activate(scope) {
-        const monitor = s.progressMonitor([{ id: "cameras", label: "Leasing cameras" }, ...(app.steps ?? [])]);
-        let current = "cameras", ended = false;
-        monitor.start(current);
-        // Taken first, so it runs last.
-        scope.defer(() => {
-          ended = true;
-          unfinished = null;
-        });
-        const triple = await openTriple(scope, s);
-        if (scope.cancelled || !triple && !app.camerasOptional) return; // stays at "Leasing cameras"; acquireTriple says why
-        unseen.clear();
-        const opened = await app.open({
-          scope,
-          triple: triple as RigTriple<Optional>,
-          graph: ownGraph(scope, name),
-          step(id) {
-            monitor.done(current);
-            monitor.start(current = id);
-          },
-          every(ms, fn) {
-            const timer = setInterval(fn, ms);
-            scope.defer(() => clearInterval(timer));
-          },
-        }, visitSession(s, () => ended));
-        if (scope.cancelled) return;
-        visit = unfinished = opened as unknown as AnyVisit;
-        // No call reaches a visit that is ending; its files finish first.
-        if (triple) files?.attach(scope, triple);
-        scope.defer(() => {
-          visit = null;
-        });
-        for (const key of unseen) written((s.state as Record<string, unknown>)[key], key);
-        s.telemetry({ ready: !!triple } as never);
-        monitor.done(current);
-        monitor.complete();
+        let complete = false;
+        try {
+          complete = await opening(scope);
+        } finally {
+          if (!complete && !scope.cancelled) s.offerReopen();
+        }
       },
       idle() {
         const keep = new Set<string>(app.keep);

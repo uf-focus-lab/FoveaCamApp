@@ -1010,6 +1010,11 @@ export function useSessionStatus(name: string): Readonly<SessionStatus> {
   return readonly(statusState) as Readonly<SessionStatus>;
 }
 
+/** Runs the session's failed opening again; nothing while `status.reopen` is not set. */
+export function reopenSession(name: string): void {
+  void connect().then(ch => ch.emit(topic.reopen, name));
+}
+
 /** The reactive PID-override proxy `usePidOverride` returns:
  *  property access, not `.value.value`. Assigning `.value` engages/updates the
  *  server slot; `.release()` (or `.value = null`) releases; `.engaged`/reading

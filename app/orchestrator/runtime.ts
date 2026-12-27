@@ -122,7 +122,7 @@ export class ServerSession<C extends Contract> {
   // Current user-visible failure (e.g. a failed activation), seeded to
   // new subscribers like the telemetry snapshot so a failure that happened
   // before a window opened is still shown, not lost to stderr.
-  private readonly statusSnapshot: SessionStatus = { error: null, progress: null };
+  private readonly statusSnapshot: SessionStatus = { error: null, progress: null, reopen: false };
   // Ownership token for the CURRENT progressMonitor — stale handles are inert.
   private activeMonitor: symbol | null = null;
   private readonly channels = new Set<Channel>(); // attached (command-capable)
@@ -261,6 +261,7 @@ export class ServerSession<C extends Contract> {
     // subscriber — clear it (and orphan any outstanding monitor handle) before
     // the module's own idle hook runs.
     this.activeMonitor = null;
+    this.statusSnapshot.reopen = false;
     if (this.statusSnapshot.progress !== null) this.setProgress(null);
     const r = this.idleFn?.();
     // Swallow (but log) idle failures — a rejected drain must not wedge
@@ -587,14 +588,29 @@ export class ServerSession<C extends Contract> {
     if (options.passive || this.activeSubscribers.has(ch)) return;
     const wasIdle = this.activeSubscribers.size === 0;
     this.activeSubscribers.add(ch);
-    if (wasIdle) {
-      this.activatedAt = performance.now();
-      // Fresh activation attempt clears any stale failure; a failing
-      // `activate()` re-sets it via `fail()`. Gives retry-on-reactivate.
-      this.clearError();
-      this.agentEmit({ kind: "active" });
-      this.activateFn?.();
-    }
+    if (wasIdle) this.open();
+  }
+
+  private open(): void {
+    this.activatedAt = performance.now();
+    // Fresh activation attempt clears any stale failure; a failing
+    // `activate()` re-sets it via `fail()`. Gives retry-on-reactivate.
+    this.clearError();
+    this.agentEmit({ kind: "active" });
+    this.activateFn?.();
+  }
+
+  /** The opening failed: a window may ask for it again. */
+  offerReopen(): void {
+    this.statusSnapshot.reopen = true;
+    this.broadcastStatus();
+  }
+
+  /** Runs a failed opening again; the windows keep their subscriptions. */
+  reopen(): void {
+    if (!this.statusSnapshot.reopen || !this.activeSubscribers.size) return;
+    this.runIdle();
+    this.open();
   }
 
   subscribeScope(ch: Channel, passive: boolean, scope?: number): void {
@@ -822,6 +838,9 @@ export class Hub {
     ch.on(topic.unsubscribe, (payload: SessionSubscriptionPayload) => {
       const { name, passive, scope } = parseSubscriptionPayload(payload);
       this.byName.get(name)?.unsubscribeScope(ch, passive, scope);
+    });
+    ch.on(topic.reopen, (name: string) => {
+      if (permitted(permit, name, "activate")) this.byName.get(name)?.reopen();
     });
     port.on("close", () => {
       // Reconcile per-channel native state (pipe connect refcounts) BEFORE the
