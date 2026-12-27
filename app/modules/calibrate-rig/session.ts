@@ -97,7 +97,6 @@ function openVisit({ scope, triple, graph, every }: Rig<true>, s: ServerSession<
     startBlock({ rig: missing(), display: display(), platform: platform(), motion_status: motionStatus.current(), running });
   let last = "";
   const judge = () => {
-    if (scope.cancelled) return;
     const now = { blocked: blocked(), platform: platform(), saved: saved?.view ?? null }, key = JSON.stringify(now);
     if (key === last) return;
     last = key;
@@ -116,14 +115,14 @@ function openVisit({ scope, triple, graph, every }: Rig<true>, s: ServerSession<
     const { solution } = sequence;
     if (!result || !solution || !scale || !triple || !baseline) return;
     const next = await applicationOf(solution, scale, triple, baseline, reverted);
-    if (compared !== result || scope.cancelled) return;
+    if (compared !== result) return;
     application = next;
     s.telemetry({ apply: next.view });
   }
   async function lookUpSaved(): Promise<void> {
     mark = controllerMark();
     const nth = ++lookUp, found = triple && await savedRunOf(triple);
-    if (nth !== lookUp || scope.cancelled) return;
+    if (nth !== lookUp) return;
     saved = found;
     judge();
   }
@@ -139,7 +138,7 @@ function openVisit({ scope, triple, graph, every }: Rig<true>, s: ServerSession<
     } finally {
       writing = false;
       await lookUpSaved();
-      if (!scope.cancelled) s.telemetry({ apply: application?.view ?? null });
+      s.telemetry({ apply: application?.view ?? null });
     }
   }
   let lastWrite: Promise<void> = Promise.resolve();
@@ -152,13 +151,11 @@ function openVisit({ scope, triple, graph, every }: Rig<true>, s: ServerSession<
     solver: createRigSolver,
     evidence: async () => createEvidenceLog(await newSaveFolder("calibrate-rig")),
     publish(run) {
-      if (scope.cancelled) return;
       s.telemetry({ run });
       judge();
       compare(run).catch(error => s.fail(`The result cannot be compared with the saved calibration: ${connectorError(error).message}`));
     },
     seen(camera, dots) {
-      if (scope.cancelled) return;
       seen = { ...seen, [camera]: dots.flatMap(({ x, y }) => [Math.round(x), Math.round(y)]) };
       s.telemetry({ seen });
     },

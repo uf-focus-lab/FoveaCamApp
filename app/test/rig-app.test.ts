@@ -29,13 +29,20 @@ const contract = defineContract({
 let fail = false;
 /** Set: `open` waits for it. */
 let slow: Promise<void> | null = null;
-const open = vi.fn(({ scope }: Rig, s: { telemetry(patch: object): void }) => {
+/** What the last visit was given, and what it answers. */
+let handle: { telemetry(patch: object): void; fail(reason: string): void; setState(key: string, value: unknown): void };
+let working: string | null = null;
+let finishing: Promise<void> | null = null;
+const open = vi.fn(({ scope }: Rig, s: typeof handle) => {
   let count = 0;
+  handle = s;
+  if (finishing) scope.defer(() => finishing!);
   scope.defer(() => void log.push("visit closed"));
   if (fail) throw new Error("no lens");
   const visit = {
     commands: { count: async () => (s.telemetry({ count: ++count, last: count }), count) },
     watch: { size: (value: number) => s.telemetry({ shown: value }) },
+    busy: () => working,
   };
   return slow ? slow.then(() => visit) : visit;
 });
@@ -68,7 +75,7 @@ function start(camerasOptional = false) {
 beforeEach(() => {
   log.length = 0;
   fail = false;
-  slow = null;
+  slow = finishing = working = null;
   rig.missing = false;
   setGraph(memoryGraph());
 });
@@ -148,4 +155,36 @@ it.each([false, true])("without cameras opens only an app that asks for it (%s)"
   if (optional) expect(await app.call("count")).toBe(1);
   else await expect(app.call("count")).rejects.toThrow("kit is not open");
   await app.leave();
+});
+
+it("stays busy until its last cleanup has run, though it takes no call", async () => {
+  let done = () => {};
+  finishing = new Promise((resolve) => (done = resolve));
+  const app = start();
+  await app.visit();
+  working = "writing";
+  const left = app.leave();
+  await flush();
+  await expect(app.call("count")).rejects.toThrow("kit is not open");
+  expect(app.session.busyReason()).toBe("writing");
+  handle.telemetry({ last: 7 });
+  done();
+  await left;
+  expect(app.session.busyReason()).toBeNull();
+  expect((app.session.agentSnapshot() as { telemetry: object }).telemetry).toMatchObject({ last: 7 });
+});
+
+it("drops what a visit says once it has ended", async () => {
+  const app = start();
+  await app.visit();
+  const old = handle;
+  await app.leave();
+  await app.visit();
+  old.telemetry({ last: 9 });
+  old.setState("size", 9);
+  old.fail("an old story");
+  await flush();
+  expect(app.telemetry.last ?? 0).toBe(0);
+  expect(app.session.state.size).toBe(1);
+  expect(app.status.error ?? null).toBeNull();
 });

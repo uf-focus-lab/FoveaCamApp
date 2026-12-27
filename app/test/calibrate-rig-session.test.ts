@@ -58,6 +58,8 @@ vi.mock("@modules/calibrate-rig/detector-feed", () => ({
 
 import { setGraph } from "@orchestrator/graph";
 import { memoryGraph } from "./helpers/memory-graph";
+import { createTeardown, DRAIN_MS } from "@orchestrator/teardown";
+import type { InstanceToMain } from "@lib/orchestrator/instance-messages";
 import calibrateRigSession from "@modules/calibrate-rig/session";
 
 let motion: FakeMotion, node: MotionNode;
@@ -126,7 +128,7 @@ async function open({ found = true, connected = true } = {}) {
   }) as never);
   const listed = () => Object.fromEntries((session as unknown as { commandList(): { name: string; unavailable: string | null; moves?: boolean }[] }).commandList().map(c => [c.name, c]));
   return {
-    cameras, sent, tele, listed, call: (cmd: string, arg?: unknown) => client.request(topic.command("calibrate-rig", cmd), arg),
+    session, cameras, sent, tele, listed, call: (cmd: string, arg?: unknown) => client.request(topic.command("calibrate-rig", cmd), arg),
     async leave() { session.unsubscribe(server); await session.drained(); await flush(); },
     async visit() { session.subscribe(server); for (let i = 0; i < 10; i++) await flush(); },
     display(on: boolean) { there = on; listeners.forEach(tell => tell()); }, run: () => tele.run as RigRun,
@@ -238,6 +240,28 @@ describe("the calibrate-rig session", () => {
     written();
     await Promise.all([write, left, next]);
     await vi.waitFor(() => expect(h.tele).toMatchObject({ ready: true, blocked: null, apply: null }));
+  });
+
+  it("a process that ends gives a calibration write the time a recording has", async () => {
+    const h = await open();
+    await vi.waitFor(() => expect(h.tele).toMatchObject({ ready: true, blocked: null }));
+    await h.call("start", { placements: 1 });
+    await vi.waitFor(() => expect(h.tele.apply).not.toBeNull());
+    let written!: () => void;
+    ctl.write = () => new Promise<void>(resolve => { written = resolve; });
+    const write = h.call("apply");
+    await vi.waitFor(() => expect(h.tele.blocked).toMatchObject({ code: "busy" }));
+    const left = h.leave(); // its window goes first
+    const steps: InstanceToMain[] = [];
+    const ended = createTeardown({
+      disarm: async () => true, sessions: () => [h.session], afterDrain() {}, stopOpening() {}, camerasGranted: () => false,
+      closeCameras: async () => {}, post: message => steps.push(message), die() {}, log: { log() {}, error() {} },
+    }).run("requested");
+    await new Promise(resolve => setTimeout(resolve, DRAIN_MS + 200));
+    written();
+    await Promise.all([write, left, ended]);
+    expect(steps).toContainEqual({ type: "teardown", event: expect.objectContaining({ at: "done", step: "sessions", outcome: "drained" }) });
+    expect(steps.at(-1)).toEqual({ type: "quiesced" });
   });
 
   it("a run that closing the app ended leaves nothing for the next visit", async () => {

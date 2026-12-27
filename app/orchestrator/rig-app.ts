@@ -19,7 +19,7 @@ import { captureAndRecord, openTriple, type captureRecordCommands } from "./trip
 type Commands<C extends Contract> = SessionDefinition<C>["commands"];
 type StatePatch<C extends Contract> = Partial<ServerSession<C>["state"]>;
 type RigTriple<Optional extends boolean> = Optional extends true ? CalibratedTriple | null : CalibratedTriple;
-type FileCommand = keyof ReturnType<typeof captureRecordCommands>;
+export type FileCommand = keyof ReturnType<typeof captureRecordCommands>;
 
 /** Raw stacks and recordings: the stacks' note, and the center picture a stack keeps (default: the converted one). */
 export interface RigFiles {
@@ -41,7 +41,7 @@ export interface Rig<Optional extends boolean = false> {
 export interface Visit<C extends Contract, Elsewhere extends PropertyKey> {
   commands: Omit<Commands<C>, Elsewhere>;
   watch?: SessionDefinition<C>["watch"];
-  /** Why the app must not be drained now, or null. */
+  /** Why the app must not be drained now, or null; asked until its last cleanup has run. */
   busy?(): string | null;
 }
 
@@ -66,6 +66,19 @@ export interface RigApp<C extends Contract, S extends Settings<C>, F extends Rig
   moves?: SessionDefinition<C>["moves"];
 }
 
+/** The session as one visit sees it: what the visit still says once `ended` is dropped. */
+function visitSession<C extends Contract>(s: ServerSession<C>, ended: () => boolean): ServerSession<C> {
+  const says = new Set<string | symbol>(["telemetry", "setState", "fail"]);
+  return new Proxy(s, {
+    get(target, key) {
+      const value: unknown = Reflect.get(target, key, target);
+      if (typeof value !== "function") return value;
+      return says.has(key) ? (...args: unknown[]) => { if (!ended()) value.apply(target, args); } : value.bind(target);
+    },
+    set: (target, key, value) => Reflect.set(target, key, value, target),
+  });
+}
+
 export function defineRigApp<C extends Contract, const S extends Settings<C>, F extends RigFiles | null, Optional extends boolean = false>(
   name: string,
   contract: C,
@@ -76,6 +89,8 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>, F 
 
   return defineResourceSession(name, contract, (s) => {
     let visit: AnyVisit | null = null;
+    /** The visit until its last cleanup has run: it takes no call any more, but may still be busy. */
+    let unfinished: AnyVisit | null = null;
     /** State written while the visit opens. */
     const unseen = new Set<string>();
     const files = app.files && captureAndRecord(name, s, app.files.note, app.files.center);
@@ -108,8 +123,13 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>, F 
     return {
       async activate(scope) {
         const monitor = s.progressMonitor([{ id: "cameras", label: "Leasing cameras" }, ...(app.steps ?? [])]);
-        let current = "cameras";
+        let current = "cameras", ended = false;
         monitor.start(current);
+        // Taken first, so it runs last.
+        scope.defer(() => {
+          ended = true;
+          unfinished = null;
+        });
         const triple = await openTriple(scope, s);
         if (scope.cancelled || !triple && !app.camerasOptional) return; // stays at "Leasing cameras"; acquireTriple says why
         unseen.clear();
@@ -125,9 +145,9 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>, F 
             const timer = setInterval(fn, ms);
             scope.defer(() => clearInterval(timer));
           },
-        }, s);
+        }, visitSession(s, () => ended));
         if (scope.cancelled) return;
-        visit = opened as unknown as AnyVisit;
+        visit = unfinished = opened as unknown as AnyVisit;
         // No call reaches a visit that is ending; its files finish first.
         if (triple) files?.attach(scope, triple);
         scope.defer(() => {
@@ -145,7 +165,7 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>, F 
       commands: Object.fromEntries(Object.keys(contract.commands).map((command) => [command, handler(command)])) as Commands<C>,
       watch: Object.fromEntries(Object.keys(contract.state).map((key) =>
         [key, (value: unknown) => written(value, key)])) as unknown as SessionDefinition<C>["watch"],
-      busy: () => files?.busy() ?? visit?.busy?.() ?? null,
+      busy: () => files?.busy() ?? unfinished?.busy?.() ?? null,
       expose: app.expose && ((state, telemetry) => {
         const list = app.expose!(state, telemetry);
         if (visit) return list;

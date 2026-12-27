@@ -101,7 +101,9 @@ the graph owned, its variables are the visit's, and nothing is reset by hand.
 2. It closes in reverse: capture and recording finish, the visit's own cleanups, the graph, the cameras.
    **Closing waits for neither an `open` still running nor a command in flight**: look at
    `rig.scope.cancelled` after every await. What must not be cut short, a calibration write, the
-   visit registers on `rig.scope`: closing waits for it.
+   visit registers on `rig.scope`: closing waits for it, and `busy` is asked until the last cleanup
+   has run, so an exiting process gives it the time of a recording.
+   What a visit says after that, `telemetry`, `setState` or `fail`, is dropped.
 3. A visit's command is refused with `not_ready`, "<app> is not open", while there is no visit, and is
    listed so. Capture and recording keep their own refusals. `settings` are the commands that only
    write contract state: they are taken with the app closed too, and the visit's `watch` applies
