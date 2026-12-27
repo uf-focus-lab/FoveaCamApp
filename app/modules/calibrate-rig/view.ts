@@ -190,7 +190,7 @@ function next(known: Known, canvas: CanvasStatus): Doing {
   const { run, blocked, apply, saved, motion_status } = known, display = displayFault(canvas);
   if (run.phase !== "idle") {
     if (run.phase === "solving") return { state: "pending", label: "Solving", code: "", title: "Solving everything at once" };
-    if (motion_status?.kind === "halted") return { state: "fault", label: BLOCKS.halted!, code: "halted", title: `${motion_status.title}; then Continue takes the same step again` };
+    if (motion_status?.kind === "halted") return { state: "fault", label: BLOCKS.halted!, code: "halted", title: "Switch the mirror output on, then Continue takes the same step again" };
     if (display) return fault(DISPLAY_FAULTS[display.code]!, display);
     if (run.phase === "waiting" && run.repeat) return fault("Repeat placement", run.lastFault ?? { code: "no_poses", message: "" }, "warning");
     if (run.phase === "waiting" && run.next === "resume_output") return { state: "decide", label: "Continue", code: "", title: "The mirror output went off and is on again: Continue takes the same step again" };

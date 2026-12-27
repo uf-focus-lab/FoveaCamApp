@@ -186,6 +186,7 @@ describe("calibrate-extrinsic actuation", () => {
     await node.operator(true);
     await vi.waitFor(() => expect(telemetry.motion_status).toMatchObject({ kind: "waiting" }));
     expect(h.servo).toBeNull();
+    await expect(call("capture")).rejects.toThrow("wait for a command");
     await call("follow");
     expect(h.servo).not.toBeNull();
   });

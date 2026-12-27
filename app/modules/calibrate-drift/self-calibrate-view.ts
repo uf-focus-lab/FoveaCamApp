@@ -117,7 +117,7 @@ export function applyBlock({ phase, estimate, applyFault, applied }: SelfCalibra
 export function measureBlock({ ready, mirror, field, motion_status }: { ready: boolean; mirror: unknown; field: number | null; motion_status: StatusView | null }): string | null {
   if (!ready || !mirror) return "Not ready";
   if (!field) return "The wide camera has no intrinsic calibration";
-  return motion_status?.title ?? null;
+  return motion_status?.kind === "halted" ? motion_status.title : null;
 }
 
 type Fault = { code: string; message: string };

@@ -65,7 +65,7 @@ const marker_zoom = ref(1.0);
 const baseline = useTripleBaseline(() => state.configPath);
 
 function formatPos(pos?: Point2d): string {
-  if (!pos) return "X ---, Y ---";
+  if (!pos) return "X ---.--V, Y ---.--V";
   const options: FormatNumberOptions = { unit: "V", plusSign: true, decimals: 2, digitsBeforePoint: 3 };
   return `X ${formatNumber(pos.x, options)}, Y ${formatNumber(pos.y, options)}`;
 }
@@ -90,7 +90,6 @@ function toMat(H: number[]) {
       >
         <template #title>
           <FollowTag :status="telemetry.motion_status" @follow="session.call('follow', undefined)" />
-          <span class="volts" :class="{ off: telemetry.motion_status?.kind === 'halted' }">{{ formatPos(telemetry.mirror?.left) }}</span>
           <StateGlyph v-if="telemetry.refused.L" state="warning" :title="refusalTitle(telemetry.refused.L)" />
         </template>
         <circle
@@ -103,6 +102,7 @@ function toMat(H: number[]) {
         />
       </StreamView>
       <MarkerTargetInputs :session="session" role="L" :detected="!!telemetry.detection.L" />
+      <span class="volts">{{ formatPos(telemetry.mirror?.left) }}</span>
       <StreamView class="stream" title="Homography Projection" :feed="frameProjL" :theme="THEME.L">
         <circle
           v-for="(p, i) in telemetry.projection.L?.points ?? []"
@@ -146,7 +146,6 @@ function toMat(H: number[]) {
       >
         <template #title>
           <FollowTag :status="telemetry.motion_status" @follow="session.call('follow', undefined)" />
-          <span class="volts" :class="{ off: telemetry.motion_status?.kind === 'halted' }">{{ formatPos(telemetry.mirror?.right) }}</span>
           <StateGlyph v-if="telemetry.refused.R" state="warning" :title="refusalTitle(telemetry.refused.R)" />
         </template>
         <circle
@@ -159,6 +158,7 @@ function toMat(H: number[]) {
         />
       </StreamView>
       <MarkerTargetInputs :session="session" role="R" :detected="!!telemetry.detection.R" />
+      <span class="volts">{{ formatPos(telemetry.mirror?.right) }}</span>
       <StreamView class="stream" title="Homography Projection" :feed="frameProjR" :theme="THEME.R">
         <circle
           v-for="(p, i) in telemetry.projection.R?.points ?? []"
@@ -181,8 +181,7 @@ function toMat(H: number[]) {
 
 <style scoped lang="scss">
 .marker-field { inline-size: 14ch; }
-.volts { font-variant-numeric: tabular-nums; }
-.volts.off { visibility: hidden; }
+.volts { align-self: flex-start; font-variant-numeric: tabular-nums; white-space: pre; }
 .cameras {
   position: relative;
   display: flex;

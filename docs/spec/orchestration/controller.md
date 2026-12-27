@@ -786,7 +786,7 @@ sync stays in free-run until then, so the fovea views keep streaming.
 
 Distortion, Drift and Extrinsic follow their markers by themselves, and opening them is the command
 that starts it. After a halt their status goes from `halted` to `waiting` (`haltStatus`) until the
-command `follow`, which accessories and the Agent can call too. A pad drag, a self-calibration, a
+command `follow`, which accessories and the Agent can call too. A pad press, a self-calibration, a
 platform sequence and a step of the wizard are commands as well; a marker ID or a gain is not. An app opened
 with the output off waits too. Whole Rig [waits for Continue](../application/calibrate-rig.md#rules).
 

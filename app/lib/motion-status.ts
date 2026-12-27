@@ -22,9 +22,12 @@ export type MotionStatus = {
 
 /** Why a command that moves the mirrors is refused while their output is off. */
 export const OUTPUT_OFF = "The mirror output is switched off.";
+/** The output is on again, and no command came yet. */
+export const WAITING = "The mirrors wait for a command since the output went off";
 
 export type StatusView = {
-  state: "warning" | "fault";
+  /** `decide`: it waits for the operator, and nothing failed. */
+  state: "decide" | "warning" | "fault";
   kind: MotionStatusKind;
   eye: Eye | null;
   text: string;
@@ -121,7 +124,7 @@ const TITLE: Record<MotionStatusKind, string> = {
   refused: "Refused",
   output: "Mirror output refused",
   halted: "Mirror output is off",
-  waiting: "The mirrors wait for a command since the output went off",
+  waiting: WAITING,
   stream: "Motion fault",
   stopped: "Stopped",
   failed: "Failed",
@@ -136,7 +139,7 @@ export function statusView(status: MotionStatus): StatusView {
     : kind === "stream" && fault ? motionFaultTitle(fault)
     : TITLE[kind];
   return {
-    state: kind === "output" || kind === "halted" || kind === "failed" ? "fault" : "warning",
+    state: kind === "output" || kind === "halted" || kind === "failed" ? "fault" : kind === "waiting" ? "decide" : "warning",
     kind,
     eye: eye ?? null,
     text: eye ? `${eye} ${named}` : named,

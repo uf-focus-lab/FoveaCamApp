@@ -33,6 +33,7 @@ describe("the self-calibration strip", () => {
 
   it("says at a glance that nothing can be measured while the mirrors are off", () => {
     expect(stripStatus(NO_SELF_CALIBRATION, null, statusView({ kind: "halted" }))).toMatchObject({ state: "fault", code: "halted" });
+    expect(stripStatus(NO_SELF_CALIBRATION, null, statusView({ kind: "waiting" }))).toMatchObject({ state: "decide", code: "waiting" });
     expect(stripStatus(STATES.Measured!, null, true).state).toBe("ok");
   });
 
@@ -44,7 +45,7 @@ describe("the self-calibration strip", () => {
 
   it("names what keeps Measure from running", () => {
     const ready = { ready: true, mirror: {}, field: 0.2, motion_status: null };
-    expect(measureBlock(ready)).toBeNull();
+    for (const motion_status of [null, statusView({ kind: "waiting" })]) expect(measureBlock({ ...ready, motion_status })).toBeNull();
     for (const over of [{ ready: false }, { mirror: null }, { field: null }, { motion_status: statusView({ kind: "halted" }) }]) expect(measureBlock({ ...ready, ...over })).toBeTruthy();
   });
 

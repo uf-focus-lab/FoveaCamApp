@@ -49,7 +49,7 @@ import type { Point2d } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
 import { calibrateExtrinsic, type ExtrinsicRecord } from "./contract";
 import { ConnectorError } from "@lib/connector/types";
-import { OUTPUT_OFF } from "@lib/motion-status";
+import { OUTPUT_OFF, WAITING } from "@lib/motion-status";
 import { until } from "@orchestrator/until";
 import { createPlatformSequence } from "./platform-sequence";
 import { sequenceBlocks } from "./sequence-plan";
@@ -130,7 +130,7 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
 
     /** Why the markers are not a sample now: every one seen at or after `sinceNs`, both eyes centred. */
     function sampleFault(sinceNs = 0n): ConnectorError | null {
-      if (trackers && !servo && waits) return new ConnectorError("halted", OUTPUT_OFF);
+      if (trackers && !servo && waits) return new ConnectorError("halted", motionNode().actuationPermitted ? `${WAITING}.` : OUTPUT_OFF);
       if (!trackers || !servo) return new ConnectorError("not_ready", "The marker servo runs only in the Calibrate step.");
       const { L, C, R } = trackers;
       const fresh = detectionFresh();
