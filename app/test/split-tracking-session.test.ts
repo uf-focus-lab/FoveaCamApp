@@ -349,16 +349,6 @@ it("opens again without tracking, each eye where the last visit left it", async 
   expect(params("L")).toMatchObject({ from: { x: 0.004, y: 0 } });
 });
 
-it("takes a patched target as a steer of that eye alone", async () => {
-  const { call, patch, params, session } = await setup();
-  for (const eye of ["L", "R"]) await call("armCenter", { eye });
-  motion.follow.mockClear();
-  await patch({ "targets.L": { volts: { x: 3, y: 4 } } });
-  expect(motion.follow.mock.calls).toEqual([["L", { volts: { x: 3, y: 4 } }]]);
-  expect([params("L").run, params("R").run]).toEqual([0, 1]);
-  expect(session.state.targets).toEqual({ L: { volts: { x: 3, y: 4 } }, R: null });
-});
-
 it("answers a patch with the value in force: no negative gain, no tile under 16 px", async () => {
   const { patch, params, session } = await setup();
   expect(await patch({ "gains.kp": -1, "tile.w": 3 })).toMatchObject({ set: { "gains.kp": 0, "tile.w": 16 } });

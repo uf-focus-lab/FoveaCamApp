@@ -32,13 +32,20 @@ import type { ServoResult } from "core/Graph";
 // Direct core import in a session — accepted precedent (disparity-scope): the
 // PURE logic lives in tracking.ts/graph.ts so vitest never loads the addon.
 import { tracker as trackerOf, type KcfTracker } from "core/Tracker";
-import { emptyServoStats, splitTracking, type Eye, type EyeTarget, type ServoTelemetry } from "./contract";
+import { emptyServoStats, splitTracking, type Eye, type ServoTelemetry } from "./contract";
 import { tileRect, type PidGains } from "./tracking";
 import { frameCenter, mirrorNode, radPerPx, servoNode, splitTrackingGraph, trackerNode, type ServoParams } from "./graph";
 
 const EYES = ["L", "R"] as const;
 
+/** Where an eye stands while no servo moves it: at the volts of its pad, or at the angle its servo
+ *  left it; null: at rest. */
+type EyeTarget = { volts: Pos } | { angles: Pos } | null;
+type Standing = Record<Eye, EyeTarget>;
+
 export default function splitTrackingSession(): ServerSession<typeof splitTracking> {
+  /** A reloaded window goes on from there (spec §tracking). */
+  const standing: Standing = { L: null, R: null };
   return defineRigApp("split-tracking", splitTracking, {
     steps: [
       { id: "pipes", label: "Building the stream graph" },
@@ -49,12 +56,12 @@ export default function splitTrackingSession(): ServerSession<typeof splitTracki
     settings: {
       setTrackerType: ({ type }) => ({ tracker_type: type }),
     },
-    open: openVisit,
+    open: (rig, s) => openVisit(rig, s, standing),
   });
 }
 
 /** One visit of the app: everything it knows, from the cameras leased to the app closed. */
-function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<typeof splitTracking>) {
+function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<typeof splitTracking>, standing: Standing) {
   // --- per-eye tracker + servo state (fully independent per side) ----------
   let motion: MotionSession | null = null;
   const tk: Record<Eye, KcfTracker | null> = { L: null, R: null };
@@ -72,7 +79,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   const angleOf = (eye: Eye, at: EyeTarget): Pos =>
     !at ? { ...ORIGIN_POS } : "angles" in at ? { ...at.angles } : triple.conv.V2A[eye](at.volts);
   /** Where each eye's servo last aimed, or its next run starts. */
-  const angle = perEye((eye) => angleOf(eye, s.state.targets[eye]));
+  const angle = perEye((eye) => angleOf(eye, standing[eye]));
   /** Modelled mirror volts per eye, refreshed by the telemetry tick. */
   const volt: Record<Eye, Pos> = { L: { ...ORIGIN_POS }, R: { ...ORIGIN_POS } };
 
@@ -102,19 +109,15 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   // calibration sends both targets again.
 
   function aim(eye: Eye): void {
-    if (motion?.aimable) motion.follow(eye, armed[eye] ? { angles: { ...angle[eye] } } : s.state.targets[eye] ?? { volts: ORIGIN_POS });
-  }
-
-  let standing = s.state.targets;
-  function stand(eye: Eye, at: EyeTarget): void {
-    s.setState("targets", standing = { ...standing, [eye]: at });
+    if (motion?.aimable) motion.follow(eye, armed[eye] ? { angles: { ...angle[eye] } } : standing[eye] ?? { volts: ORIGIN_POS });
   }
 
   /** The operator's steer: the servo stops, and a later arm goes on from here. */
-  function steer(eye: Eye, at: EyeTarget): void {
+  function steer(eye: Eye, volts: Pos): void {
+    const at = { volts };
     release(eye);
     clearOutput();
-    stand(eye, at);
+    standing[eye] = at;
     angle[eye] = angleOf(eye, at);
     aim(eye);
     clearEyeBlock(eye);
@@ -149,7 +152,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
 
   /** Stops servoing this eye; its mirror holds. */
   function release(eye: Eye): void {
-    if (armed[eye]) stand(eye, { angles: { ...angle[eye] } });
+    if (armed[eye]) standing[eye] = { angles: { ...angle[eye] } };
     armed[eye] = false;
     motion?.drive(eye, null);
     setServo(eye, { run: 0 });
@@ -305,7 +308,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   return {
     commands: {
       async steerEye({ eye, volt: v }: { eye: Eye; volt: Pos }) {
-        steer(eye, { volts: { x: v.x, y: v.y } });
+        steer(eye, { x: v.x, y: v.y });
       },
       async armCenter({ eye }: { eye: Eye }) {
         clearOutput();
@@ -313,10 +316,6 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
       },
     },
     watch: {
-      targets(next: Record<Eye, EyeTarget>) {
-        const before = standing;
-        for (const eye of EYES) if (next[eye] !== before[eye]) steer(eye, next[eye]);
-      },
       tile() {
         for (const eye of EYES) if (armed[eye]) armEye(eye);
       },

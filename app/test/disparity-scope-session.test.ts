@@ -315,6 +315,18 @@ it("reopens on the operator's verge when the window went during a drag", async (
   expect((applied.mock.calls.find(([, d]) => d.nodes?.[VERGENCE])![1].nodes![VERGENCE]!.params as VergenceParams).set!.dof).toMatchObject({ verge: 0.2 });
 });
 
+it("reopens where the scope was aimed, not where a window wrote the target since", async () => {
+  const { call, set, state, reopen } = await setup();
+  await call("pointer", { p: { x: 50, y: 60 }, buttons: 1, phase: "down" });
+  await call("pointer", { p: { x: 50, y: 60 }, buttons: 0, phase: "up" });
+  set("target", { x: 1, y: 2 });
+  await flush();
+  applied.mockClear();
+  await reopen();
+  expect((applied.mock.calls.find(([, d]) => d.nodes?.[VERGENCE])![1].nodes![VERGENCE]!.params as VergenceParams).set).toMatchObject({ point: { x: 50, y: 60 } });
+  expect(state.target).toEqual({ x: 50, y: 60 });
+});
+
 it("reopens at rest when the loop had timed out", async () => {
   const { set, reopen } = await setup();
   set("tuning", { ...disparity.state.tuning, timeout: 150 });

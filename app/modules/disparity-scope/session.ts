@@ -61,6 +61,8 @@ const CONVERGING = 0.95;
 
 /** Where the loop stood when the last window went: a reloaded one goes on from there. */
 interface Stood {
+  /** In the wide frame; null before the first visit. */
+  target: Point2d | null;
   dof: PidReadout;
   /** The Verge the operator wrote last, null after a reset. */
   verge: number | null;
@@ -69,7 +71,7 @@ interface Stood {
 }
 
 export default function disparityScopeSession(): ServerSession<typeof disparity> {
-  let stood: Stood = { dof: ZERO_DOF, verge: null, idleMs: 0 };
+  let stood: Stood = { target: null, dof: ZERO_DOF, verge: null, idleMs: 0 };
   return defineRigApp("disparity-scope", disparity, {
     steps: [
       { id: "pipeline", label: "Building vision pipeline" },
@@ -97,6 +99,11 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   const override = createOverrideSlot<PidReadout>();
   /** What the `vergence` node holds, as far as this side knows. */
   let dof: PidReadout = stood.dof;
+  /** Where the scope is aimed; the state `target` only shows it. */
+  let target = s.state.target;
+  function pointAt(at: Point2d): void {
+    s.setState("target", target = at);
+  }
   /** The operator's last write, which the node takes once per `n`. */
   let write: NonNullable<VergenceParams["set"]> = { n: 0 };
   /** The vergence params last sent. */
@@ -201,8 +208,8 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   const cropAt = (rect: Rect, size: Size): CropParams =>
     ({ rect, track: followRun() ? { follow: followRun(), ...size } : undefined });
   const crops = () => ({
-    strip: cropAt(matchLoop.stripRect(s.state.target), matchLoop.stripSize()),
-    tile: cropAt(matchLoop.tileRect(s.state.target), matchLoop.tileSize()),
+    strip: cropAt(matchLoop.stripRect(target), matchLoop.stripSize()),
+    tile: cropAt(matchLoop.tileRect(target), matchLoop.tileSize()),
   });
 
   /** Re-steer both crops to the current target/zoom/expansion. */
@@ -225,7 +232,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
       ...crops(),
       scales,
       heatmap,
-      vergence: { ...vergenceParams(), set: { n: write.n, point: s.state.target, dof } }, // a new node takes it whole
+      vergence: { ...vergenceParams(), set: { n: write.n, point: target, dof } }, // a new node takes it whole
     }, tracker);
   };
 
@@ -285,7 +292,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     graph.apply(describe(null));
     startTracker(before ? [type, before] : [type]);
     if (runningTrackerType && runningTrackerType !== type) s.setState("tracker_type", runningTrackerType);
-    if (wasArmed) armTracker(s.state.target);
+    if (wasArmed) armTracker(target);
   }
 
   /** The object is lost (ten misses in the node), or its tracker brings nothing
@@ -334,7 +341,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     const told = matchLoop.told(v);
     s.telemetry(side === "L" ? { match_left: told } : { match_right: told });
     // The tile the guide overlay draws, in this strip frame's pixels.
-    if (side === "L") s.telemetry({ match_center: { rect: matchLoop.tileRect(VEC.sub(s.state.target, v.origin)) } });
+    if (side === "L") s.telemetry({ match_center: { rect: matchLoop.tileRect(VEC.sub(target, v.origin)) } });
   }
 
   let shown = { pairs: 0, results: 0 };
@@ -351,7 +358,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
         trackerActive = true;
         // Tracking is activity, but it never ends a manual hold.
         if (windowStart !== -Infinity) windowStart = now();
-        if (current) s.setState("target", r.target);
+        if (current) pointAt(r.target);
         s.telemetry({ tracker_bbox: track.bbox });
         publishOverridden(false);
       }
@@ -428,7 +435,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     const l = motion?.lease;
     if (triple.undistort)
       runMotion("Aim", (lease) => restTracks(lease, {
-        ray: triple.conv.P2A.C(s.state.target, false), pan: { x: dof.panX, y: dof.panY },
+        ray: triple.conv.P2A.C(target, false), pan: { x: dof.panX, y: dof.panY },
         verge: dof.verge, v_shift: dof.v_shift, baselineMm: s.state.baseline,
       }));
     command({});
@@ -496,16 +503,15 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   s.setState("baseline", resolveBaseline(triple.baselineMm));
   s.telemetry({ size: { ...wide }, match_magnification: matchLoop.measuredZoom(), zoom_override: triple.zoomOverride ?? null });
   // The first visit aims at the centre of the wide frame; a reloaded window keeps the aim.
-  if (!s.state.aimed) s.setState("target", { x: wide.width / 2, y: wide.height / 2 });
-  s.setState("aimed", true);
+  pointAt(stood.target ?? { x: wide.width / 2, y: wide.height / 2 });
   dof = clampDof(dof, limits()); // the baseline may have changed
-  write = { n: 1, point: s.state.target, dof };
+  write = { n: 1, point: target, dof };
   triggerSync.setActive(true);
   scope.defer(() => {
     s.setState("pidOverride", { engaged: false, value: null });
     // A drag holds the eyes parallel, and its release would have brought the Verge back.
     const verge = dragging ? operatorVerge ?? dof.verge : dof.verge;
-    leave({ dof: { ...dof, verge }, verge: operatorVerge, idleMs: windowStart === -Infinity ? null : now() - windowStart });
+    leave({ target, dof: { ...dof, verge }, verge: operatorVerge, idleMs: windowStart === -Infinity ? null : now() - windowStart });
   });
 
   step("pipeline");
@@ -579,7 +585,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     publishPose();
   });
   // Auto-follow was left on: arm the fresh tracker at the current target.
-  if (s.state.tracker_enabled) armTracker(s.state.target);
+  if (s.state.tracker_enabled) armTracker(target);
 
   // The camera leases must still be live when trigger-sync returns them to
   // free-run, and nothing re-engages it once it is off (spec §trigger-sync).
@@ -600,7 +606,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
             s.telemetry({ tracker_bbox: null });
           }
           tk?.override(p);
-          s.setState("target", p);
+          pointAt(p);
           steerCrops();
           publishOverridden(true);
           status = "manual";
@@ -689,7 +695,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
       kernel() {
         // Re-arm live at the current target so the template size takes effect
         // immediately (a drag's release re-arms anyway).
-        if (trackerArmed && !dragging) armTracker(s.state.target);
+        if (trackerArmed && !dragging) armTracker(target);
       },
       tracker_enabled(on) {
         if (!on) {
@@ -702,7 +708,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
           // so this is the explicit re-engage path.
           windowStart = now();
           motion?.steerable();
-          armTracker(s.state.target);
+          armTracker(target);
         }
         // While dragging, the pointer-up releaseOverride re-arms.
       },
