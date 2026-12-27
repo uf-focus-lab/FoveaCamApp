@@ -320,8 +320,7 @@ replaces fields of the state, `rev` is the state's [revision](orchestrator-proto
 message has no `by`. The settings of a revision are every `set` up to it, in file order. A refused
 patch is not in it.
 
-- The contract names in `found` the state that a loop writes: Disparity Scope's `target`,
-  MirrorLink's `verge` and `shift`. Such a write is not in the recording; one by a caller is, and so
+- The contract names in `found` the state that a loop writes: MirrorLink's `verge` and `shift`. Such a write is not in the recording; one by a caller is, and so
   are the values MirrorLink keeps when Auto vergence stops.
 - `atSteadyNs`, on the axis of the frame timestamps, is when the change was made. The message is
   logged later when it waited for the first frame: a recording begins with its frames, or the

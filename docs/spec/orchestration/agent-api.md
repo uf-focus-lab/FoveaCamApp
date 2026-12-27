@@ -56,6 +56,10 @@ While enabled, `<userData>/agent-connection.json` contains `{ "url": "http://127
 
 Main-process execution receives `api.app`, `api.manager` ([the window manager](../application/windows.md); its `openApp(id)` shows a refusal or a failure to the operator as a dialog and resolves, so code that must know passes `{ throwRefusal: true }`, which rejects with the reason and shows nothing), `api.instances()`, `api.instanceExits()` ([how app instances ended](../application/windows.md#exit-history)), `api.request(instanceId, operation)`, `api.invoke(command, argument)`, and `api.registerCleanup(name, fn)` (unique names, maximum 64). For example, `return api.instances()` returns immediately without activating hardware. Dynamic JavaScript imports and other host capabilities are unrestricted. Cleanup callbacks are compensating actions supplied by trusted code, not a security boundary.
 
+## Disparity Scope's aim
+
+The telemetry `aim` is where the scope is aimed now, in wide-frame px, also while the tracker moves it. The state `target` is where someone last pointed, null for the centre; patching it points the scope there, as a click does.
+
 ## MirrorLink direction controls
 
 Edit a scan's direction through state: read `scan_profiles`, change

@@ -280,7 +280,7 @@ const captureStatus = computed<{ text: string; tone: string; title?: string }>(
 let wasDown = false;
 let lastP: Point2d = { x: 0, y: 0 };
 const target = useLocalEcho<Point2d>(
-  () => state.target,
+  () => telemetry.aim,
   (p) => session.call("pointer", { p, buttons: 1, phase: wasDown ? "move" : "down" }),
   { same: withinPixel, settleMs: 100 },
 );

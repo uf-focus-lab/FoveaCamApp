@@ -155,8 +155,9 @@ async function setup() {
     patch: (set: object) => client.request(topic.patch("disparity-scope"), { set }),
     telemetry,
     state,
-    reopen: async () => {
+    reopen: async (between = () => {}) => {
       await close!();
+      between();
       session.subscribe(server);
       for (let i = 0; i < 10; i++) await flush();
       await settle();
@@ -213,7 +214,7 @@ it("gives the law the operator's tuning, the lens and the limits", async () => {
 });
 
 it("asks the node to follow only while the tracker is armed", async () => {
-  const { call, set, state } = await setup();
+  const { call, set, telemetry } = await setup();
   expect(params().follow).toBe(0);
   set("tracker_enabled", true);
   await settle();
@@ -221,7 +222,7 @@ it("asks the node to follow only while the tracker is armed", async () => {
   expect(run).toBeGreaterThan(0);
   expect(h.tracker.arm).toHaveBeenCalledOnce();
   seen({ x: 1100, y: 500 });
-  await vi.waitFor(() => expect(state.target).toEqual({ x: 1100, y: 500 }));
+  await vi.waitFor(() => expect(telemetry.aim).toEqual({ x: 1100, y: 500 }));
 
   await call("pointer", { p: { x: 900, y: 400 }, buttons: 1, phase: "down" });
   expect(params()).toMatchObject({ follow: 0, hold: true });
@@ -233,7 +234,7 @@ it("asks the node to follow only while the tracker is armed", async () => {
 });
 
 it("the crops follow the tracked object in their nodes, and stay on the last target after it", async () => {
-  const { set, state, telemetry } = await setup();
+  const { set, telemetry } = await setup();
   const crops = () => ["scope-tile", "scope-strip"].map((crop) =>
     patched.mock.calls.filter(([, id]) => id === nodeId.slice("C", crop)).map(([,, p]) => p as CropParams));
   set("tracker_enabled", true);
@@ -242,7 +243,7 @@ it("the crops follow the tracked object in their nodes, and stay on the last tar
   for (const steps of armed) expect(steps.at(-1)!.track).toMatchObject({ follow: params().follow });
   expect(armed[1]!.at(-1)!.track!.width).toBeGreaterThan(armed[0]!.at(-1)!.track!.width);
   for (const x of [1100, 1120, 1140]) seen({ x, y: 500 });
-  await vi.waitFor(() => expect(state.target).toEqual({ x: 1140, y: 500 }));
+  await vi.waitFor(() => expect(telemetry.aim).toEqual({ x: 1140, y: 500 }));
   expect(crops().map((steps) => steps.length)).toEqual(armed.map((steps) => steps.length));
   show({ target: { x: 1140, y: 500 }, track: { lost: true } });
   await vi.waitFor(() => expect(telemetry.tracker_lost).toBe(true));
@@ -254,7 +255,7 @@ it("the crops follow the tracked object in their nodes, and stay on the last tar
 });
 
 it("a lost object leaves the eyes on the last target until armed again", async () => {
-  const { set, state, telemetry } = await setup();
+  const { set, telemetry } = await setup();
   set("tracker_enabled", true);
   await settle();
   seen({ x: 1100, y: 500 });
@@ -262,7 +263,7 @@ it("a lost object leaves the eyes on the last target until armed again", async (
   show({ target: { x: 1100, y: 500 }, track: { lost: true } });
   await vi.waitFor(() => expect(telemetry).toMatchObject({ tracker_bbox: null, tracker_lost: true }));
   expect(params().follow).toBe(0);
-  expect(state.target).toEqual({ x: 1100, y: 500 });
+  expect(telemetry.aim).toEqual({ x: 1100, y: 500 });
 });
 
 it("a tracker that goes silent counts as lost", async () => {
@@ -275,14 +276,14 @@ it("a tracker that goes silent counts as lost", async () => {
 });
 
 it("reopens where the loop stood, a hold still on, with the operator's verge", async () => {
-  const { call, state, telemetry, reopen } = await setup();
+  const { call, telemetry, reopen } = await setup();
   await call("setPid", { dof: "verge", value: 0.2 });
   show({ dof: { ...ZERO_DOF, verge: 0.2, panX: 0.01 } });
   applied.mockClear();
   motion.setTrack.mockClear();
   await reopen();
   const opened = applied.mock.calls.find(([, d]) => d.nodes?.[VERGENCE])![1].nodes![VERGENCE]!.params as VergenceParams;
-  expect(opened).toMatchObject({ hold: true, set: { point: state.target, dof: { ...ZERO_DOF, verge: 0.2, panX: 0.01 } } });
+  expect(opened).toMatchObject({ hold: true, set: { point: telemetry.aim, dof: { ...ZERO_DOF, verge: 0.2, panX: 0.01 } } });
   await vi.waitFor(() => expect(telemetry.vergence_paused).toBe(true));
   // Both eyes are sent to that pan and that distance, not to the aim at infinity.
   expect(new Set(motion.setTrack.mock.calls.map(([id]) => id))).toEqual(new Set([1, 2]));
@@ -315,17 +316,42 @@ it("reopens on the operator's verge when the window went during a drag", async (
   expect((applied.mock.calls.find(([, d]) => d.nodes?.[VERGENCE])![1].nodes![VERGENCE]!.params as VergenceParams).set!.dof).toMatchObject({ verge: 0.2 });
 });
 
-it("reopens where the scope was aimed, not where a window wrote the target since", async () => {
-  const { call, set, state, reopen } = await setup();
+it("reopens on the object it followed, or where someone pointed since", async () => {
+  const { call, set, state, telemetry, reopen, session } = await setup();
+  const opened = () => (applied.mock.calls.findLast(([, d]) => d.nodes?.[VERGENCE] && d.nodes[VERGENCE].params)![1].nodes![VERGENCE]!.params as VergenceParams).set!.point;
   await call("pointer", { p: { x: 50, y: 60 }, buttons: 1, phase: "down" });
   await call("pointer", { p: { x: 50, y: 60 }, buttons: 0, phase: "up" });
-  set("target", { x: 1, y: 2 });
-  await flush();
+  set("tracker_enabled", true);
+  await settle();
+  seen({ x: 1100, y: 500 });
+  await vi.waitFor(() => expect(telemetry.aim).toEqual({ x: 1100, y: 500 }));
   expect(state.target).toEqual({ x: 50, y: 60 });
-  applied.mockClear();
+  set("tracker_enabled", false);
+  await settle();
   await reopen();
-  expect((applied.mock.calls.find(([, d]) => d.nodes?.[VERGENCE])![1].nodes![VERGENCE]!.params as VergenceParams).set).toMatchObject({ point: { x: 50, y: 60 } });
-  expect(state.target).toEqual({ x: 50, y: 60 });
+  expect(opened()).toEqual({ x: 1100, y: 500 });
+  expect(telemetry.aim).toEqual({ x: 1100, y: 500 });
+  await reopen(() => void session.agentPatchState({ target: { x: 700, y: 300 } }, (session.agentSnapshot() as { revision: number }).revision));
+  expect(opened()).toEqual({ x: 700, y: 300 });
+});
+
+it("takes a patch of the target as a click there, and as one more point of a drag", async () => {
+  const { call, patch, set, telemetry } = await setup();
+  set("tracker_enabled", true);
+  await settle();
+  const run = params().follow!, p = { x: 700, y: 300 };
+  await patch({ target: p });
+  expect(telemetry.aim).toEqual(p);
+  expect(params()).toMatchObject({ hold: false, set: { point: p } });
+  expect(params().follow).toBeGreaterThan(run);
+  expect(h.tracker.override).toHaveBeenLastCalledWith(p);
+  await patch({ target: null });
+  expect(telemetry.aim).toEqual(CENTER);
+  h.tracker.releaseOverride.mockClear();
+  await call("pointer", { p, buttons: 1, phase: "down" });
+  await patch({ target: { x: 710, y: 300 } });
+  expect(params()).toMatchObject({ follow: 0, hold: true });
+  expect(h.tracker.releaseOverride).not.toHaveBeenCalled();
 });
 
 it("reopens at rest when the loop had timed out", async () => {
@@ -349,20 +375,20 @@ it("answers a tuning patch with the values in force, and changes no other", asyn
 });
 
 it("opens aimed at the centre of the wide frame", async () => {
-  const { state } = await setup();
-  expect(state.target).toEqual(CENTER);
+  const { telemetry } = await setup();
+  expect(telemetry.aim).toEqual(CENTER);
   const opened = applied.mock.calls.find(([, d]) => d.nodes?.[VERGENCE])![1].nodes![VERGENCE]!.params as VergenceParams;
   expect(opened.set).toMatchObject({ point: CENTER, dof: ZERO_DOF });
 });
 
 it("reopens on the last aim", async () => {
-  const { call, state, reopen } = await setup();
+  const { call, reopen, telemetry } = await setup();
   const p = { x: 1100, y: 600 };
   await call("pointer", { p, buttons: 1, phase: "down" });
   await call("pointer", { p, buttons: 0, phase: "up" });
   applied.mockClear();
   await reopen();
-  expect(state.target).toEqual(p);
+  expect(telemetry.aim).toEqual(p);
   const opened = applied.mock.calls.find(([, d]) => d.nodes?.[VERGENCE])![1].nodes![VERGENCE]!.params as VergenceParams;
   expect(opened.set).toMatchObject({ point: p });
 });
@@ -626,12 +652,12 @@ it("swaps the tracker and follows on, re-armed", async () => {
 
 it("opens on the pointer alone when no tracker starts, says so, and takes the next one armed", async () => {
   refused.add("hybrid");
-  const { call, set, state, telemetry } = await setup();
+  const { call, set, telemetry } = await setup();
   expect(telemetry).toMatchObject({ ready: true, tracker_fault: "no such tracker" });
   const p = { x: 1100, y: 600 };
   await call("pointer", { p, buttons: 1, phase: "down" });
   await call("pointer", { p, buttons: 0, phase: "up" });
-  expect(state.target).toEqual(p);
+  expect(telemetry.aim).toEqual(p);
   set("tracker_enabled", true);
   set("tracker_type", "kcf");
   await settle();

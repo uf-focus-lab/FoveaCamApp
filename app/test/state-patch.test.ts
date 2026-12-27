@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { effectScope, nextTick, shallowRef } from "vue";
 import { Channel, defineContract, topic, type Contract } from "@lib/orchestrator/protocol";
 import { namesOneValue, pathsOf, withValue } from "@lib/orchestrator/state-patch";
-import { disparity } from "@modules/disparity-scope/contract";
+import { mirrorLink } from "@modules/mirror-link/contract";
 import { splitTracking } from "@modules/split-tracking/contract";
 import type { Caller } from "../lib/connector/types";
 import { Hub, OPERATOR, ServerSession, undoing } from "@orchestrator/runtime";
@@ -291,17 +291,17 @@ it("followState tells the whole state, then every change with who made it, and n
 });
 
 it("followState leaves out what a loop finds, until the loop is over", async () => {
-  const scope = new Hub().add(new ServerSession("disparity-scope", disparity));
+  const link = new Hub().add(new ServerSession("mirror-link", mirrorLink));
   const told: unknown[] = [];
-  scope.followState(({ by, set }) => told.push([by, set]));
+  link.followState(({ by, set }) => told.push([by, set]));
   told.length = 0;
-  scope.command("pointer", async ({ p }) => scope.setState("target", p));
-  scope.setState("target", { x: 1, y: 1 });
-  await scope.invokeCommand("pointer", { p: { x: 2, y: 2 } });
-  scope.setState("target", { x: 3, y: 3 });
-  expect(told).toEqual([["Agent", { target: { x: 2, y: 2 } }]]);
-  scope.keepFound();
-  expect(told[1]).toEqual(["session", { target: { x: 3, y: 3 } }]);
+  link.command("steer", async () => link.setState("verge", 0.2));
+  link.setState("verge", 0.1);
+  await link.invokeCommand("steer", null);
+  link.setState("verge", 0.3);
+  expect(told).toEqual([["Agent", { verge: 0.2 }]]);
+  link.keepFound();
+  expect(told.slice(1)).toEqual([["session", { verge: 0.3 }], ["session", { shift: 0 }]]);
 });
 
 it("paths end at single values: arrays, nulls and empty objects are one", () => {

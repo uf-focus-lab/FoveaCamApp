@@ -75,9 +75,8 @@ export const disparity = defineContract({
     /** Leased camera serials per role — raw center preview binds to the
      *  `camera:<serial>` pipe via `usePipeView`. Set on acquire. */
     serials: {} as Partial<Record<"L" | "C" | "R", string>>,
-    /** Target center within the wide frame (pixels). The first open aims it at
-     *  the centre of the frame; zero until the frame size is known. */
-    target: ZERO,
+    /** Where someone last pointed the scope, in the wide frame (px); null: at its centre. */
+    target: null as Point2d | null,
     /** Physical stereo baseline (mm), resolved SERVER-SIDE at activate (spec
      *  §magnification). 200 here is only the pre-activate placeholder
      *  the verge-limit slider reads back; not live. */
@@ -105,14 +104,14 @@ export const disparity = defineContract({
     pidOverride: pidOverrideState<PidReadout>(),
   },
   claimable: ["tuning"],
-  found: ["target"],
-  // The session alone aims: `pointer` is the command.
-  normalise: (next, { target }) => ({ ...next, target, tuning: inForce(next.tuning) }),
+  normalise: (next) => ({ ...next, tuning: inForce(next.tuning) }),
   telemetry: {
     /** Calibrated triple leased + conversions loaded (see manual-control's own
      *  `ready`). */
     ready: false as boolean,
     status: "initializing" as string,
+    /** Where the scope is aimed, in the wide frame (px): the last target, or the tracked object. */
+    aim: ZERO,
     /** Null while the loop has nothing to say: no calibration, no pair yet. */
     vergence_lock: null as VergenceLock | null,
     /** The target looks the same in more than one place: the loop follows the nearest. */
