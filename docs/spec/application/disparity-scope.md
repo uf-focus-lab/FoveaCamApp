@@ -120,13 +120,11 @@ refresh the window ONLY when it is not `-Infinity` — and is cleared explicitly
 pointer drag (its ticks restart the window), the `tracker_enabled` off→on
 toggle (the watch sets `windowStart = now()` before re-arming), `pauseVergence(false)` (resume), or a `pidOverride` release. `vergence_paused` telemetry publishes the
 latch on TRANSITIONS (direct latch paths + the volt-telemetry tick as catch-all;
-latch-state var resets at idle) and drives the pause/play toggle; the held/auto-off
+each visit starts without it) and drives the pause/play toggle; the held/auto-off
 status carries a " · following" suffix while `trackerActive` (parked and
 actively-following are visibly different states). `reset_vergence` steers the all-zero DOF state at once
 (otherwise, under a hold, the zeroed readout would desync from the held mirrors). `windowStart` is refreshed on drag/track activity and
-reset per activation (reset on activate is required: if the clocks initialize only at
-session CREATION, a window re-entering long after boot is already past the timeout —
-frozen before the first projection).
+starts with each visit.
 
 ## Chained tracker {#tracker}
 
@@ -336,11 +334,8 @@ plans the motion. No JS runs per tick.
 
 ## Teardown ordering {#teardown}
 
-Disparity-scope is a `defineResourceSession`. Its config reads run in one
-`Promise.all` before the lease; `scope.cancelled` is checked after them and after the lease
-(which is released if cancelled). `idleSession` is the first defer, so it drains last, and a
-throw inside it is reported by the scope while the rest still drains. Activation errors
-surface through the resource session's `fail`.
+Disparity-scope is a `defineRigApp` ([an app over the triple](../orchestration/orchestrator-runtime.md#rig-app)):
+one visit holds everything but the contract state, of which `aimed` says that the scope has its aim.
 
 The scope drains in reverse: recorder and capture first, then trigger-sync while the cameras are
 still leased, the motion lease (which halts, unlinks the pose links and the two tracks, and drops
@@ -429,7 +424,7 @@ the disengage suppresses its own warning (`warn=false`) so the reason is not
 triple-surfaced. NO-FLAP: the intent stays latched but a FAULT latch
 (`triggerFaultLatched`) blocks the retry tick from re-engaging — a faulted engage must
 not thrash the leases. The latch CLEARS on intent off→on (the user re-arms after
-fixing the wiring) and on re-activation (`activateSession`); it is not cleared by a
+fixing the wiring) and on re-activation; it is not cleared by a
 bare disengage.
 
 The ACTIVE counterpart lives in **manage-cameras** (`testTrigger`, no separate spec
@@ -455,7 +450,7 @@ trigger INPUT chain only (MCU→Line3→exposure→frame); the strobe RETURN lin
 exposure records).
 
 **Teardown invariant.** `disableHardwareTrigger` rides `lease.reconfigure()`, so the
-idle-path disengage is AWAITED at the top of `idleSession`, strictly BEFORE
+disengage of a closing app is AWAITED once its files are finished, strictly BEFORE
 `releaseLeases` — a released lease has no live handle to reconfigure, and a camera left
 in trigger mode has a frozen free-run feed. The engage gate (`triggerEngageAllowed`)
 closes at idle start and reopens on activate: the retry timer keeps ticking through the

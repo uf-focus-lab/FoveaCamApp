@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
   triple: {} as unknown,
   expose: null as ((request: unknown) => () => void) | null,
   poseReady: null as null | (() => boolean),
+  ends: [] as string[],
 }));
 
 vi.mock("core/Tracker", () => ({ tracker: () => h.tracker }));
@@ -40,15 +41,15 @@ vi.mock("@orchestrator/trigger-sync", () => ({
       tick: () => {},
       setActive: () => {},
       setIntent: async () => {},
-      stop: async () => {},
+      stop: async () => { h.ends.push("triggers"); },
     };
   },
 }));
 vi.mock("@orchestrator/raw-recording", () => ({
-  createRawRecording: () => ({ active: false, stop: async () => {} }),
+  createRawRecording: () => ({ active: false, stop: async () => { h.ends.push("recording"); } }),
 }));
 vi.mock("@orchestrator/capture-helper", () => ({
-  createCaptureHelper: () => ({ build: () => {}, stop: async () => {} }),
+  createCaptureHelper: () => ({ build: () => {}, stop: async () => { h.ends.push("capture"); } }),
   rawTripleShot: () => null,
 }));
 
@@ -286,6 +287,18 @@ it("reopens on the last aim", async () => {
   expect(state.target).toEqual(p);
   const opened = applied.mock.calls.find(([, d]) => d.nodes?.[VERGENCE])![1].nodes![VERGENCE]!.params as VergenceParams;
   expect(opened.set).toMatchObject({ point: p });
+});
+
+it("finishes its files while the triggers still run, and takes no call once closed", async () => {
+  const { call, state, reopen } = await setup();
+  await call("pidOverride", { value: { ...ZERO_DOF, verge: 0.1 } });
+  expect(state.pidOverride).toMatchObject({ engaged: true });
+  h.ends = [];
+  await close!();
+  expect(h.ends).toEqual(["capture", "recording", "triggers"]);
+  await expect(call("reset_vergence")).rejects.toThrow("disparity-scope is not open");
+  await reopen();
+  expect(state.pidOverride).toEqual({ engaged: false, value: null });
 });
 
 it("a drag puts both eyes on the raw cursor ray, parallel, and later moves keep that pose", async () => {
