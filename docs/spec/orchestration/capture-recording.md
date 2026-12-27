@@ -322,8 +322,12 @@ up to it, in order. A refused patch is not in it.
 - `atSteadyNs`, on the axis of the frame timestamps, is when the change was made. The message is
   logged later when it waited for the first frame: a recording begins with its frames, or the
   viewer's timeline would start empty.
-- A change is not yet in the picture when it is made: a mirror still has to move. An exposure's own
-  record in `motion/exposures` says what it flew.
+- A change is not yet in the picture when it is made: a mirror still has to move. MirrorLink says
+  when it is: `{ inForce, eye, atSteadyNs }` means that from then on the eye's exposures fly the
+  scan settings of revision `inForce`, and `null` that an edit is under way. At any time the last
+  message whose `atSteadyNs` is not later holds. It stays `null` while the planner refuses the edit,
+  and while Auto vergence moves the scan. In the other apps, an exposure's own record in
+  `motion/exposures` says what it flew.
 - It is an additional channel: the format version stays 4, and a reader that does not know it, an
   older viewer or `pyfcap`, reads everything else as before.
 

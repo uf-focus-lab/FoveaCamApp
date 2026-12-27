@@ -19,7 +19,7 @@ import {
 import type { RecorderStreamStats } from "@orchestrator/recorder-node";
 import { applyGraph } from "@orchestrator/graph";
 import { recordedNodes } from "@orchestrator/graph-nodes";
-import type { ServerSession } from "@orchestrator/runtime";
+import type { SettingsSource } from "@orchestrator/recording-service";
 import type { SessionConnectors } from "@lib/connector/types";
 import type { RawGeometrySource } from "@orchestrator/pipe-spec";
 import {
@@ -46,8 +46,7 @@ export interface RawRecordingDeps {
   readMethod?: () => Promise<RecordCompression>;
   /** The accessories asked to describe themselves when a recording starts. */
   connectors(): SessionConnectors;
-  /** The session's `followState`. */
-  settings: ServerSession<any>["followState"];
+  settings: SettingsSource;
   /** Test seam: recorder node factory (default: the real one). */
   createNode?: RecordingServiceConfigCreateNode;
 }

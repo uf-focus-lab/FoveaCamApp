@@ -23,8 +23,8 @@ import {
 import { report } from "./diagnostics.js";
 import type { SessionConnectors } from "../lib/connector/types.js";
 import { askAccessories } from "./accessories.js";
-import type { ServerSession } from "./runtime.js";
 import { hostNowNs } from "./time-align.js";
+import type { RecordedChange, RecordedInForce } from "../../docs/schema/fovea.js";
 
 /** The telemetry patch a recording session publishes (the exact shape both
  *  existing controllers already emit — the drop split rides
@@ -47,6 +47,9 @@ export interface RecordingAcquisition {
   release(): void;
 }
 
+/** Tells the whole state at once, then every change, until the returned function runs. */
+export type SettingsSource = (tell: (change: Omit<RecordedChange, "atSteadyNs"> | RecordedInForce) => void) => () => void;
+
 export interface RecordingServiceConfig {
   /** Graph node id — `recorder/<session>`. */
   id: string;
@@ -62,8 +65,7 @@ export interface RecordingServiceConfig {
   prepare?(): Promise<void>;
   /** The accessories asked to describe themselves when a recording starts. */
   connectors(): SessionConnectors;
-  /** The session's `followState`. */
-  settings: ServerSession<any>["followState"];
+  settings: SettingsSource;
   /** Acquire the recordable resources + assemble the node options. Runs only
    *  after `ready()` passed and the container's parent directory exists. MAY throw for an internal
    *  acquire fault — it must unwind its OWN partial state then (the facility's
@@ -170,7 +172,7 @@ export function createRecordingService(config: RecordingServiceConfig): Recordin
     pollTimer = setInterval(publishStreams, pollMs);
     config.onStarted?.(node);
     const started = node;
-    unfollow = config.settings((change) => started.postSettings({ ...change, atSteadyNs: hostNowNs().toString() }));
+    unfollow = config.settings((change) => started.postSettings({ atSteadyNs: hostNowNs().toString(), ...change }));
     described = askAccessories(config.connectors()).then(answers => {
       if (answers) started.postAccessories({ kind: "peers", ...answers });
     });

@@ -9,6 +9,7 @@
 // state / telemetry / frames to every attached client channel. The `Hub`
 // multiplexes all sessions onto each renderer connection.
 
+import type { RecordedChange } from "../../docs/schema/fovea.js";
 import type { MessagePortMain } from "electron";
 import {
   Channel,
@@ -635,8 +636,10 @@ export class ServerSession<C extends Contract> {
     this.agentObservers.add(fn); return () => this.agentObservers.delete(fn);
   }
 
+  get stateRevision(): number { return this.revision; }
+
   /** Tells the whole state now and every change after it, until the returned function runs. */
-  followState(fn: (change: { rev: number; by?: string; set: Record<string, unknown> }) => void): () => void {
+  followState(fn: (change: Omit<RecordedChange, "atSteadyNs">) => void): () => void {
     fn({ rev: this.revision, set: { ...this.state } });
     return this.observeAgent((event) => {
       const { kind, revision: rev, by, key, value } = event as { kind: string; revision: number; by?: string; key: string; value: unknown };

@@ -37,7 +37,7 @@ export const ACCESSORIES_TOPIC = "accessories";
 export const SETTINGS_TOPIC = "settings";
 
 /** `set` replaces these fields of the state. Messages of one `rev` belong to one change. */
-export type RecordedSettings = {
+export type RecordedChange = {
   rev: number;
   /** Who set it; absent in the first message and for what the app sets itself. */
   by?: string;
@@ -45,6 +45,12 @@ export type RecordedSettings = {
   atSteadyNs: string;
   set: Record<string, unknown>;
 };
+
+/** From `atSteadyNs` the eye's exposures fly the scan settings of revision `inForce`, or, with null,
+ *  an edit under way. At any time the last message with `atSteadyNs` up to it holds. */
+export type RecordedInForce = { inForce: number | null; eye: "L" | "R"; atSteadyNs: string };
+
+export type RecordedSettings = RecordedChange | RecordedInForce;
 
 export type RecordedAccessories =
   /** The accessories' own descriptions, asked at recording start; a peer that failed has `fault`. */

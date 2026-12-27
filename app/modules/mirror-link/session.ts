@@ -10,6 +10,7 @@
 // are timed triggers at fixed offsets from the eye's phase anchor. Behavior
 // spec: docs/spec/application/mirror-link.md.
 
+import type { RecordedInForce } from "../../../docs/schema/fovea.js";
 import { postToMain } from "@orchestrator/main-link";
 import { zigzagMetadata } from "./raster-timing";
 import type { PhaseFrames, PhaseResult, PictureFault } from "./optical-detector";
@@ -882,6 +883,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         setRefusal(side, refusalFor(fault.detail, plan.profile, previous.plan.profile));
         Object.assign(eye, previous, { revision: ++revisions, refused: { edit: editOf(plan, center), keptTurns } });
         exposeEye(side, eye);
+        setInForce(side, null, BigInt(inForce[side]?.atSteadyNs ?? hostNowNs()));
         setSettling(true);
         syncScanPipes();
         publishReadouts();
@@ -908,6 +910,11 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       eye.settledAtNs = opens.reduce((a, b) => (b < a ? b : a));
       eye.replacing = replaced.length > 0;
       eye.lastOkTriggerNs = 0n;
+    }
+
+    /** When a whole pass has been exposed since the last settle, the eye's requests and `sinceNs`. */
+    function firstPassNs(eye: EyeRun, sinceNs = 0n): bigint {
+      return [eye.settledAtNs, sinceNs, settledNs].reduce((a, b) => (b > a ? b : a)) + usToNs(eye.applied.periodUs + Math.max(...eye.applied.windows.map(w => w.pulseUs)));
     }
 
     function cancelEye(eye: EyeRun): void {
@@ -1002,6 +1009,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         publishScanGeometry();
         pushRingEnabled();
         publishPerf();
+        for (const side of EYES) setInForce(side, s.stateRevision, run.eyes[side].settledAtNs);
         // An edit made while the start was preparing.
         scheduleReplace();
         return true;
@@ -1276,7 +1284,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           const current = () => phaseWorkers[side] === handle && run?.eyes[side] === eye;
           let stepping = false;
           /** The first frame whose whole pass was exposed at the offset flown and since the last edit. */
-          const freshNs = () => [eye.settledAtNs, editedNs, settledNs].reduce((a, b) => (b > a ? b : a)) + usToNs(eye.applied.periodUs + Math.max(...eye.applied.windows.map(w => w.pulseUs)));
+          const freshNs = () => firstPassNs(eye, editedNs);
           const worker = createVisionWorker({ pipes: [input], params, meterName: id }, result => {
             if (!current()) return;
             const { misaligned, fault = null, deviceTimestamp, ...frames } = result.values as PhaseResult;
@@ -1358,9 +1366,20 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     };
     const edited = () => EYES.some(eyeEdited);
 
+    /** What each eye flies, as a recording holds it. */
+    const inForce: Record<Eye, RecordedInForce | null> = { L: null, R: null };
+    let tellInForce: (record: RecordedInForce) => void = () => {};
+    function setInForce(eye: Eye, revision: number | null, fromNs: bigint): void {
+      if (inForce[eye]?.inForce === revision) return;
+      tellInForce(inForce[eye] = { inForce: revision, eye, atSteadyNs: fromNs.toString() });
+    }
+
     function scheduleReplace(): void {
       if (!scanActive) return;
-      for (const side of EYES) if (eyeEdited(side)) phaseWorkers[side]?.edited();
+      for (const side of EYES) if (eyeEdited(side)) {
+        phaseWorkers[side]?.edited();
+        setInForce(side, null, hostNowNs());
+      }
       // Reverting a refused edit asks for what already flies: the settle clears the refusal.
       if (edited() || EYES.some(side => refusals[side])) setSettling(true);
       if (settleTimer) clearTimeout(settleTimer);
@@ -1372,6 +1391,9 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           finally {
             settlesPending--;
             settledNs = hostNowNs();
+            for (const side of EYES) {
+              if (run && inForce[side]?.inForce === null && !eyeEdited(side)) setInForce(side, s.stateRevision, firstPassNs(run.eyes[side]));
+            }
             endSettling();
           }
         });
@@ -1394,6 +1416,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       if (settleTimer) settlesPending--;
       replaceTimer = settleTimer = null;
       replaceQueued = false;
+      inForce.L = inForce.R = null;
       setSettling(false);
     }
 
@@ -2405,7 +2428,12 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
 
     const recording = createRawRecording({
       connectors: () => s.connectors,
-      settings: (fn) => s.followState(fn),
+      settings: (tell) => {
+        const unfollow = s.followState(tell);
+        for (const side of EYES) if (inForce[side]) tell(inForce[side]);
+        tellInForce = tell;
+        return () => { unfollow(); tellInForce = () => {}; };
+      },
       id: "recorder/mirror-link",
       streams: () =>
         triple

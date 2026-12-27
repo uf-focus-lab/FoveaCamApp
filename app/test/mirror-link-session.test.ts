@@ -60,6 +60,7 @@ function fakeTiming(program: Program) {
 
 const ctl = vi.hoisted(() => ({
   preferences: {} as Record<string, unknown>,
+  settings: null as null | import("@orchestrator/recording-service").SettingsSource,
   saves: 0,
   intrinsicFov: {} as Record<string, number>,
   controller: null as null | { connected: boolean; serialNumber?: string },
@@ -276,11 +277,10 @@ vi.mock("@orchestrator/vision-worker-host", () => ({
 }));
 
 vi.mock("@orchestrator/raw-recording", () => ({
-  createRawRecording: () => ({
-    active: false,
-    start: async () => true,
-    stop: async () => true,
-  }),
+  createRawRecording: ({ settings }: { settings: typeof ctl.settings }) => {
+    ctl.settings = settings;
+    return { active: false, start: async () => true, stop: async () => true };
+  },
 }));
 
 vi.mock("@orchestrator/capture-helper", () => ({
@@ -2523,6 +2523,61 @@ describe("accessory commands", () => {
     for (let i = 0; i < 50 && !done(); i++) await h.tick();
     expect(done()).toBe(true);
   };
+
+  describe("tells a recording what each eye flies", () => {
+    type InForce = { inForce: number | null; eye: string; atSteadyNs: string };
+    const follow = () => {
+      const told: InForce[] = [];
+      const end = ctl.settings!(change => { if ("inForce" in change) told.push(change as InForce); });
+      /** The revision an exposure of the eye flies at this time. */
+      const at = (eye: string, ns: bigint) => told.findLast(r => r.eye === eye && BigInt(r.atSteadyNs) <= ns)?.inForce;
+      return { told, end, at };
+    };
+
+    it("through an edit", async () => {
+      const h = await harness();
+      expect(follow().told).toEqual([]);
+      await invoke(h, "startScan");
+      await h.tick();
+      const { told, end, at } = follow();
+      const first = told[0]!.inForce!;
+      expect(told.map(r => [r.eye, r.inForce])).toEqual([["L", first], ["R", first]]);
+      const editNs = ctl.hostNs;
+      await h.setState("scan_amp", h.state.scan_amp / 2);
+      const revision = h.session.stateRevision;
+      await during(h, () => told.length === 6);
+      for (const eye of ["L", "R"]) {
+        const inForceNs = BigInt(told.findLast(r => r.eye === eye)!.atSteadyNs);
+        expect([at(eye, editNs - 1n), at(eye, editNs), at(eye, inForceNs - 1n)]).toEqual([first, null, null]);
+        expect(at(eye, inForceNs)).toBeGreaterThanOrEqual(revision);
+        expect(inForceNs).toBeGreaterThan(ctl.motion.exposes.findLast(e => e.cameras[0] === eye)!.atNs);
+      }
+      const before = h.session.stateRevision;
+      await h.setState("auto_vergence_timeout_s", 7);
+      expect(h.session.stateRevision).toBeGreaterThan(before);
+      for (let i = 0; i < 20; i++) await h.tick();
+      expect(told).toHaveLength(6);
+      end();
+      await invoke(h, "stopScan");
+      expect(follow().told).toEqual([]);
+    });
+
+    it("as an edit under way while the planner refuses it", async () => {
+      const h = await harness();
+      await invoke(h, "startScan");
+      await h.tick();
+      const { at } = follow();
+      const amplitude = (await invoke(h, "getConfig")).L.scan_amp;
+      ctl.motion.refuse = () => "Range";
+      await h.setState("scan_amp", amplitude / 2);
+      for (let i = 0; i < 20; i++) await h.tick();
+      expect([at("L", ctl.hostNs), at("R", ctl.hostNs)]).toEqual([null, null]);
+      ctl.motion.refuse = null;
+      await h.setState("scan_amp", amplitude);
+      for (let i = 0; i < 20; i++) await h.tick();
+      expect([at("L", ctl.hostNs), at("R", ctl.hostNs)]).toEqual([expect.any(Number), expect.any(Number)]);
+    });
+  });
 
   it("takes a refused setting back: resending what flies is not refused", async () => {
     const h = await harness();
