@@ -1631,6 +1631,38 @@ void addLaps(std::vector<Scenario> &out) {
     const double still = shown(off - 50 * MS);
     report.expect(std::fabs(still - before) < 1, "%.0f d shown for the same moment once on again", still);
   });
+  // Raw volts, as the apps that run before a mirror record steer: once off, the shown mirror comes to
+  // rest wherever in its ringing the output went.
+  add("raw-off", [](Rig &rig, Report &report) {
+    CalibrationInput raw;
+    raw.id = "raw";
+    rig.stream().setCalibration(raw);
+    double worst = 0, aimed = INFINITY;
+    for (int k = 0; k < 8; k++) {
+      if (k) {
+        rig.post(true);
+        rig.world.run(100 * MS);
+      }
+      Aim aim[2];
+      aim[0].target = aim[1].target = Target::volts({30, -20});
+      rig.stream().follow(LEFT | RIGHT, aim);
+      rig.world.run(300 * MS + k * 130 * US);
+      const auto farthest = [&] {
+        const auto pose = rig.stream().poseAt(rig.now());
+        if (!pose || !pose->eyes[0].mirrorValid || !pose->eyes[1].mirrorValid)
+          return double(NAN);
+        const Vec2 l = pose->eyes[0].mirror, r = pose->eyes[1].mirror;
+        return std::max(std::hypot(l.x, l.y), std::hypot(r.x, r.y)) / double(Protocol::Limits::D_PER_VOLT);
+      };
+      aimed = std::min(aimed, farthest());
+      rig.post(false);
+      rig.world.run(300 * MS);
+      worst = std::max(worst, farthest());
+      report.expect(farthest() < 0.1, "%.2f V shown once off", farthest());
+    }
+    report.say("%.1f V while on, at most %.2f V shown once off", aimed, worst);
+    report.expect(aimed > 30, "%.1f V shown while on", aimed);
+  });
   // A drag sends each lap it flies, not the laps the next edit drops.
   add("drag-cost", [](Rig &rig, Report &report) {
     const int64_t anchor = rig.now() + 30 * MS;

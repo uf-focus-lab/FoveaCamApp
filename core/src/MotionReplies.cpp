@@ -218,9 +218,11 @@ void Stream::Planner::endWithBrake(int e, uint64_t t0, Point16 rest, bool hold) 
   const bool judged = forwarded(e);
   const uint64_t changes = judged ? t0 : t0 + uint64_t(std::max(0.0, std::min(lag.x, lag.y)));
   double tail = std::max(0.0, std::max(lag.x, lag.y)) * (judged ? 4 : 1);
-  if (lanes[e].lane->modelled())
-    for (const Mirror::Plant &a : config(e).plant)
+  const LaneConfig c = config(e);
+  if (judged)
+    for (const Mirror::Plant &a : lanes[e].lane->modelled() ? c.plant : c.nominal)
       tail = std::max(tail, Mirror::settleUs(a));
+  // The last sample is held from then on: the mirror shown has come to rest by it.
   const uint64_t settled = braked->restUs + uint64_t(tail);
   const std::vector<MirrorSample> mirror =
       judged ? reportedMirror(e, changes, settled + MIRROR_STEP_US, t0,
