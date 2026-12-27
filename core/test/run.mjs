@@ -23,6 +23,9 @@
 // `// rig: <what it needs>` line; the default sweep skips those. A test that
 // runs longer than the default timeout declares `// timeout-s: <seconds>`.
 //
+// With CI_FAST=1 the sweep also skips the tests that scripts/ci-skip.json
+// lists, and prints each with its reason. Nothing else reads that list to skip.
+//
 // It NEVER builds core — build first with `cd core && make build`.
 
 import { readFileSync, readdirSync } from "node:fs";
@@ -86,6 +89,16 @@ function matchesFor(arg) {
   return all.filter((f) => f.includes(arg));
 }
 
+/** This folder's tests that the fast CI gate leaves to the full run, each with its reason. */
+function ciSkips() {
+  const { skip } = JSON.parse(readFileSync(join(DIR, "../../scripts/ci-skip.json"), "utf8"));
+  const skips = new Map(Object.entries(skip).flatMap(([reason, files]) =>
+    files.filter((f) => f.startsWith("core/test/")).map((f) => [f.slice("core/test/".length), reason])));
+  const gone = [...skips.keys()].filter((f) => !all.includes(f));
+  if (gone.length) throw new Error(`scripts/ci-skip.json lists tests that do not exist: ${gone.join(", ")}`);
+  return skips;
+}
+
 const arg = process.argv[2];
 
 if (arg && arg !== "all") {
@@ -101,7 +114,9 @@ if (arg && arg !== "all") {
 }
 
 const rig = all.filter((f) => rigNeed(f));
-const free = all.filter((f) => !rigNeed(f));
+const skips = process.env.CI_FAST === "1" ? ciSkips() : new Map();
+const free = all.filter((f) => !rigNeed(f) && !skips.has(f));
+for (const [f, reason] of skips) console.log(`- ${f} skipped (CI_FAST): ${reason}`);
 console.log(
   `Running ${free.length} hardware-free tests (skipping ${rig.length} rig tests). Build core first if you haven't.`,
 );

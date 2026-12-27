@@ -11,12 +11,23 @@
 // `vi.mock`ed registry/controller/store modules. Mirrors `vite.config.ts`'s
 // path aliases so test files import the same way application code does.
 
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 import vue from "@vitejs/plugin-vue";
 
 const PROJECT_ROOT = resolve(fileURLToPath(import.meta.url), "..");
+
+/** The tests that the fast CI gate leaves to the full run: none unless CI_FAST=1. */
+function ciSkips(): string[] {
+  if (process.env.CI_FAST !== "1") return [];
+  const { skip }: { skip: Record<string, string[]> } = JSON.parse(readFileSync(resolve(PROJECT_ROOT, "../scripts/ci-skip.json"), "utf8"));
+  return Object.entries(skip).flatMap(([reason, files]) => files.filter((f) => f.startsWith("app/")).map((f) => {
+    console.log(`- ${f} skipped (CI_FAST): ${reason}`);
+    return f.slice("app/".length);
+  }));
+}
 
 export default defineConfig({
   plugins: [vue()],
@@ -32,6 +43,7 @@ export default defineConfig({
   },
   test: {
     include: ["test/**/*.test.ts"],
+    exclude: [...configDefaults.exclude, ...ciSkips()],
     environment: "node",
     // They end a test that hangs. No verdict is a matter of how fast the machine is.
     testTimeout: 60_000,

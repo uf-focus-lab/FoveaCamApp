@@ -19,7 +19,6 @@ jobs:
     env:
       FOVEA_NATIVE_PREFIX: ${{ github.workspace }}/.dist/native-prefix
       FOVEA_NATIVE_NOTICE_DIRS: ${{ github.workspace }}/.dist/native-prefix/share/licenses
-      PKG_CONFIG_PATH: ${{ github.workspace }}/.dist/native-prefix/lib/pkgconfig
       OpenCV_DIR: ${{ github.workspace }}/.dist/native-prefix/lib/cmake/opencv4
       HOMEBREW_NO_AUTO_UPDATE: '1'
     steps:
@@ -36,7 +35,8 @@ jobs:
           brew install cmake ninja pkgconf glib libusb gettext libxml2 ffmpeg@8
           brew list --versions > native-system-packages.txt
           echo "FOVEA_FFMPEG_PATH=$(brew --prefix ffmpeg@8)/bin/ffmpeg" >> "$GITHUB_ENV"
-          echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH:$(brew --prefix libxml2)/lib/pkgconfig:$(brew --prefix gettext)/lib/pkgconfig" >> "$GITHUB_ENV"
+          # Here, not in the job's env: setup-python replaces PKG_CONFIG_PATH.
+          echo "PKG_CONFIG_PATH=$FOVEA_NATIVE_PREFIX/lib/pkgconfig:$PKG_CONFIG_PATH:$(brew --prefix libxml2)/lib/pkgconfig:$(brew --prefix gettext)/lib/pkgconfig" >> "$GITHUB_ENV"
       - run: python -m pip install meson==1.7.2
       - name: Build pinned Aravis and lean OpenCV
         run: python scripts/packaging/build-deps.py "$FOVEA_NATIVE_PREFIX"

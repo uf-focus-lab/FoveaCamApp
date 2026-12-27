@@ -47,6 +47,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fcntl.h>
 #include <random>
 #include <string>
@@ -155,7 +156,11 @@ struct {
   uint64_t worst = 0, sum = 0, n = 0, withheld = 0;
 } behind;
 
-uint64_t cpuUs() { return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) / 1000; }
+uint64_t cpuUs() {
+  timespec t;
+  clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+  return uint64_t(t.tv_sec) * 1000000 + uint64_t(t.tv_nsec) / 1000;
+}
 
 std::string controlBuf;
 

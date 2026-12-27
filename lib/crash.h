@@ -6,7 +6,7 @@
 #pragma once
 
 #if defined(__EXCEPTIONS) || defined(__cpp_exceptions)
-#include <exception> // IWYU pragma: keep
+#include <stdexcept> // IWYU pragma: keep
 #define CRASH(type, ERR) throw std::type(ERR)
 #else
 // Without exceptions the embedder defines crash(): it must not return and

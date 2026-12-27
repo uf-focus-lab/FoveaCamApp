@@ -1,0 +1,14 @@
+name: Full CI
+# Every hardware-free test, nightly and on demand: CI's jobs with nothing left out. Not
+# all of it passes on a shared runner yet; scripts/ci-skip.json says what does not, and why.
+on:
+  schedule:
+    - cron: '0 8 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  full:
+    uses: ./.github/workflows/ci.yml
+    with:
+      full: true

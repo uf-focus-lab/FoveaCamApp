@@ -7,6 +7,7 @@
 // the controller checks them.
 #include <Motion/Tour.h>
 #include <cstdio>
+#include <cstring>
 
 using namespace Motion;
 

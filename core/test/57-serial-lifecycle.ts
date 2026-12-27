@@ -398,6 +398,15 @@ try {
   assert.equal(device.stats.rxPackets, 0);
   let pushes = 0;
   device.onState(() => pushes++);
+  // Linux echoed what was written before the device made the line raw.
+  for (const echo = Buffer.alloc(4096); ; ) {
+    try {
+      if (!readSync(peer.fd, echo)) break;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EAGAIN") throw e;
+      break;
+    }
+  }
   const next = requests(peer.fd);
   const t0 = performance.now();
   const version = device.verifyVersion();
