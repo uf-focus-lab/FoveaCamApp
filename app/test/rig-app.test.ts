@@ -133,7 +133,7 @@ it("applies at its start what was written while it opened", async () => {
   const app = start();
   await app.visit();
   await app.call("setSize", 5);
-  expect(app.telemetry.shown).toBeUndefined();
+  expect(app.telemetry.shown).toBe(0);
   done();
   await flush();
   await flush();
