@@ -16,7 +16,7 @@ Run automated rig tests with `python3 scripts/rig-artifacts.py run COMMAND [ARGS
 
 # Native builds
 
-Build the core addons with `node core/scripts/make.cjs build` from `core/`. The addons link with undefined symbols allowed (macOS `dynamic_lookup`), so a source file missing from a build links cleanly and crashes at its first call. Two guards stop that:
+Run `npm run native:deps` once per machine and per change of `scripts/packaging/build-deps.py`: it builds the pinned Aravis and OpenCV that developer, test and release cores link. Then build the core addons with `node scripts/make.cjs build` from `core/`. The addons link with undefined symbols allowed (macOS `dynamic_lookup`), so a source file missing from a build links cleanly and crashes at its first call. Two guards stop that:
 
 - Every CMake glob of sources is `CONFIGURE_DEPENDS`, so a new `.cpp` under `lib/` or `core/src/` re-runs the configure step on the next incremental build.
 - `core/scripts/undefined-guard.cmake` runs after each addon links and fails the build, deleting the addon, when `nm -u` lists an unresolved `Motion::` or `convert<` symbol. Extend its pattern when another shared library joins the addon.

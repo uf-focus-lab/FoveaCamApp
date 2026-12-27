@@ -2,7 +2,7 @@
 """Pinned lean Aravis/OpenCV source builds for macOS and Linux (manylinux) runners.
 System GLib/libusb/zlib/toolchains are provider packages; record exact versions
 and preserve their corresponding sources before distributing a public release.
-usage: build-deps.py PREFIX [MODULE...]: OpenCV modules beyond the shipped ones, for tests.
+usage: build-deps.py PREFIX. Developers run it through npm run native:deps.
 """
 import hashlib
 import json
@@ -46,10 +46,10 @@ run('meson', 'install', '-C', work / 'aravis-build')
 run('cmake', '-S', work / 'opencv-4.13.0', '-B', work / 'opencv-build', '-G', 'Ninja',
     '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_INSTALL_PREFIX=' + str(prefix), '-DCMAKE_INSTALL_LIBDIR=lib',
     '-DOPENCV_EXTRA_MODULES_PATH=' + str(work / 'opencv_contrib-4.13.0/modules'),
-    '-DBUILD_LIST=' + ','.join(['core', 'imgproc', 'aruco', 'tracking', 'ximgproc', *sys.argv[2:]]), '-DBUILD_SHARED_LIBS=ON',
+    '-DBUILD_LIST=core,imgproc,aruco,tracking,ximgproc', '-DBUILD_SHARED_LIBS=ON',
     '-DBUILD_TESTS=OFF', '-DBUILD_PERF_TESTS=OFF', '-DBUILD_EXAMPLES=OFF', '-DBUILD_opencv_apps=OFF',
     '-DBUILD_opencv_python3=OFF', '-DBUILD_JAVA=OFF', '-DWITH_FFMPEG=OFF', '-DWITH_GSTREAMER=OFF',
-    '-DWITH_QT=OFF', '-DWITH_GTK=OFF', '-DWITH_VTK=OFF', '-DWITH_OPENEXR=OFF', '-DWITH_OPENCL=OFF',
+    '-DWITH_QT=OFF', '-DWITH_GTK=OFF', '-DWITH_VTK=OFF', '-DWITH_OPENEXR=OFF', '-DWITH_AVIF=OFF', '-DWITH_OPENCL=OFF',
     '-DWITH_IPP=OFF', '-DWITH_ITT=OFF', '-DOPENCV_DOWNLOAD_PATH=' + str(work / 'downloads'))
 run('cmake', '--build', work / 'opencv-build', '--parallel', str(min(os.cpu_count() or 2, 4)))
 run('cmake', '--install', work / 'opencv-build')

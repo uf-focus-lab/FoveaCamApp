@@ -3,6 +3,8 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import { resolve, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+const { nativeEnv } = createRequire(import.meta.url)('../../core/scripts/env.cjs');
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const app = resolve(root, 'app');
 const stage = resolve(app, '.dist/package');
@@ -45,6 +47,6 @@ run(process.execPath, [resolve(root, 'scripts/packaging/fetch-ffmpeg.mjs'), stag
 if (process.platform === 'darwin')
     for (const name of ['LICENSE', 'LICENSES.chromium.html'])
         cpSync(resolve(root, 'node_modules/electron/dist', name), resolve(stage, 'native-resources/licenses/electron', name));
-run(process.platform === 'win32' ? 'python' : 'python3', [resolve(root, 'scripts/packaging/native-deps.py'), stage]);
+run(process.platform === 'win32' ? 'python' : 'python3', [resolve(root, 'scripts/packaging/native-deps.py'), stage], root, nativeEnv());
 run(process.execPath, [resolve(root, 'node_modules/electron-builder/cli.js'), '--config', 'electron-builder.yml', '--publish', 'never', ...(process.argv.includes('--dir') ? ['--dir'] : [])], app, { CSC_IDENTITY_AUTO_DISCOVERY: 'false' });
 run(process.execPath, [resolve(root, 'scripts/packaging/verify.mjs')]);

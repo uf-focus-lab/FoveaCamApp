@@ -1,8 +1,8 @@
 const { BuildSystem } = require("cmake-js");
-const { existsSync, rmSync, mkdirSync, copyFileSync } = require("fs");
+const { existsSync, rmSync, mkdirSync, copyFileSync, readFileSync } = require("fs");
 const { resolve } = require("path");
 const { execFileSync } = require("child_process");
-const { findOpenCVOptions, getElectronVersion } = require("./env.cjs");
+const { nativeEnv, getElectronVersion } = require("./env.cjs");
 
 const cmd = process.argv[2];
 const arch = process.arch;
@@ -11,8 +11,17 @@ const bin = resolve("dist", ".bin");
 if (["build", "rebuild", "install"].includes(cmd))
     mkdirSync(bin, { recursive: true });
 
+/** CMake keeps every library it once found: a build tree of other libraries starts over. */
+function dropForeignTree(out) {
+    const cache = resolve(out, "CMakeCache.txt");
+    if (!process.env.OpenCV_DIR || !existsSync(cache)) return;
+    const found = /^OpenCV_DIR:[A-Z]+=(.*)$/m.exec(readFileSync(cache, "utf8"))?.[1];
+    if (found !== process.env.OpenCV_DIR) rmSync(out, { recursive: true, force: true });
+}
+
 async function make(runtime, version, arch, options = {}) {
     const prefix = [runtime, version, arch].join("-");
+    dropForeignTree(resolve("build", prefix));
     const buildSystem = new BuildSystem({
         out: resolve("build", prefix),
         runtime: runtime,
@@ -20,7 +29,7 @@ async function make(runtime, version, arch, options = {}) {
         arch: arch,
         cMakeOptions: {
             CMAKE_COLOR_DIAGNOSTICS: process.stdout.isTTY ? "ON" : "OFF",
-            ...findOpenCVOptions(),
+            ...(process.env.OpenCV_DIR ? { OpenCV_DIR: process.env.OpenCV_DIR } : {}),
             ...(process.env.PKG_CONFIG ? { PKG_CONFIG_EXECUTABLE: process.env.PKG_CONFIG } : {}),
             ...(process.env.CMAKE_TOOLCHAIN_FILE ? { CMAKE_TOOLCHAIN_FILE: process.env.CMAKE_TOOLCHAIN_FILE } : {}),
             ...(process.env.VCPKG_TARGET_TRIPLET ? { VCPKG_TARGET_TRIPLET: process.env.VCPKG_TARGET_TRIPLET } : {}),
@@ -50,6 +59,7 @@ async function make(runtime, version, arch, options = {}) {
 }
 
 async function main() {
+    if (cmd !== "clean") Object.assign(process.env, nativeEnv());
     // Create Node.js command
     {
         const runtime = "node";

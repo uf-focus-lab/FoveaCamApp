@@ -58,18 +58,19 @@ dependencies requires updating that runtime manifest/lockfile as well.
 On macOS install Xcode tools, CMake, Ninja, pkgconf, GLib, libusb, gettext and
 FFmpeg with Homebrew. On Linux install the corresponding compiler/development
 packages plus patchelf. The workflow lists exact package names.
-`scripts/packaging/build-deps.py PREFIX` builds checksummed Aravis 0.8.35 and
-OpenCV/contrib 4.13.0 into a writable prefix. It disables Aravis viewer,
-GStreamer, introspection and tests, and limits OpenCV to the required modules
-with optional GUI/video plugins disabled. It preserves source archives and
-notices under the prefix. Set:
+`npm run native:deps` builds checksummed Aravis 0.8.35 and OpenCV/contrib 4.13.0
+with `scripts/packaging/build-deps.py`: about four minutes, once per recipe and machine.
+The developer build, the tests and the package all link that one build. It lives in
+`~/.cache/foveacam/native/<recipe>/prefix`, outside every checkout; `FOVEA_NATIVE_PREFIX`
+names another place, as CI does. `core/scripts/env.cjs` is the only code that looks for it,
+and a native build without it stops and names the command: Homebrew's OpenCV is never used.
+The recipe disables Aravis viewer, GStreamer, introspection and tests, and OpenCV's GUI and
+video plugins. It asks for five OpenCV modules; those need seven more, `calib3d`, `flann`,
+`features2d`, `imgcodecs`, `objdetect`, `plot` and `video`. Source archives and notices stay
+under the prefix.
 
 ```sh
-export FOVEA_NATIVE_PREFIX="$PWD/.dist/native-prefix"
-export PKG_CONFIG_PATH="$FOVEA_NATIVE_PREFIX/lib/pkgconfig"
-export OpenCV_DIR="$FOVEA_NATIVE_PREFIX/lib/cmake/opencv4"
-export FOVEA_NATIVE_NOTICE_DIRS="$FOVEA_NATIVE_PREFIX/share/licenses"
-python3 scripts/packaging/build-deps.py "$FOVEA_NATIVE_PREFIX"
+npm run native:deps
 npm ci --ignore-scripts
 node node_modules/electron/install.js
 npm run icons:generate --workspace app
@@ -155,12 +156,6 @@ These artifacts are unsigned local/CI review builds. Before a public release:
   [Sources](./releasing.md#sources).
 - Configure signing/notarization credentials and confirm `appId` before a signed
   release: [Releasing](./releasing.md#signing).
-
-The local macOS build may use an existing broad Homebrew OpenCV installation;
-its closure can be much larger than the pinned lean CI build. Optional GUI/video
-plugin trees are not inferred from dynamic linker edges. The configured lean
-build avoids those plugins; any alternative provider build needs an asset/plugin
-review before distribution.
 
 ## Local validation (2026-11-09)
 

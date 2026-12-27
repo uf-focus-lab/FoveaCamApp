@@ -4,7 +4,7 @@
 # License: MIT
 # Author: Yuxuan Zhang (zhangyuxuan@ufl.edu)
 # =============================================================================
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.19)
 project(tests)
 set(PROJECT_HOME ${CMAKE_CURRENT_SOURCE_DIR})
 
@@ -16,6 +16,19 @@ set(CMAKE_CXX_FLAGS_DEBUG "-g -DDEBUG")
 set(CMAKE_CXX_FLAGS_RELEASE "-O3")
 
 enable_testing()
+
+# The pinned Aravis and OpenCV that the core links (core/scripts/env.cjs).
+if(NOT WIN32)
+  find_program(NODE NAMES node REQUIRED)
+  execute_process(COMMAND ${NODE} ${PROJECT_HOME}/../core/scripts/env.cjs
+    OUTPUT_VARIABLE NATIVE_ENV OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+  string(REPLACE "\n" ";" NATIVE_ENV "${NATIVE_ENV}")
+  foreach(ENTRY ${NATIVE_ENV})
+    string(REGEX MATCH "^([^=]+)=(.*)$" ENTRY "${ENTRY}")
+    set(ENV{${CMAKE_MATCH_1}} "${CMAKE_MATCH_2}")
+  endforeach()
+  set(OpenCV_DIR $ENV{OpenCV_DIR} CACHE PATH "The pinned OpenCV" FORCE)
+endif()
 
 include_directories(${PROJECT_HOME}/../lib/)
 file(GLOB SHARED_LIB_SRCS CONFIGURE_DEPENDS ${PROJECT_HOME}/../lib/**/*.cpp)
@@ -145,8 +158,7 @@ endforeach()
 # Its threads race for the processor: a second alone, minutes beside other tests.
 set_tests_properties(stream-lifetime PROPERTIES RUN_SERIAL TRUE)
 
-find_package(OpenCV QUIET COMPONENTS core imgproc imgcodecs video tracking
-  PATHS /opt/homebrew/opt/opencv /usr/local/opt/opencv)
+find_package(OpenCV QUIET COMPONENTS core imgproc imgcodecs video tracking)
 if(OpenCV_FOUND)
   add_executable(led-strip-tracker led-strip-tracker.cpp)
   target_link_libraries(led-strip-tracker PRIVATE ${OpenCV_LIBS})
@@ -159,8 +171,7 @@ if(OpenCV_FOUND)
 endif()
 
 # target-detector: against its numpy reference, which renders the frames.
-find_package(OpenCV QUIET COMPONENTS core imgproc imgcodecs aruco
-  PATHS /opt/homebrew/opt/opencv /usr/local/opt/opencv)
+find_package(OpenCV QUIET COMPONENTS core imgproc imgcodecs aruco)
 find_program(PYTHON NAMES python3)
 execute_process(COMMAND ${PYTHON} -c "import cv2, numpy" RESULT_VARIABLE NO_CV2 OUTPUT_QUIET ERROR_QUIET)
 if(OpenCV_FOUND AND NO_CV2 EQUAL 0)

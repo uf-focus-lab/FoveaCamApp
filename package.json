@@ -16,6 +16,7 @@
     "docs:build": "npm --prefix docs run build",
     "docs:preview": "npm --prefix docs run preview",
     "postinstall": "node scripts/packaging/build-native.mjs",
+    "native:deps": "node scripts/packaging/native-prefix.mjs",
     "build:native": "node scripts/packaging/build-native.mjs",
     "package": "npm run package --workspace app",
     "package:dir": "npm run package:dir --workspace app",

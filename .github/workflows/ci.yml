@@ -122,11 +122,10 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .dist/native-prefix
-          key: native-prefix-tests-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/packaging/build-deps.py', 'scripts/packaging/native-deps.py') }}
-      # The app's versions, with two modules that only the tests use.
-      - name: Build pinned Aravis and OpenCV
+          key: native-prefix-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/packaging/build-deps.py', 'scripts/packaging/native-deps.py') }}
+      - name: Build pinned Aravis and lean OpenCV
         if: steps.native-cache.outputs.cache-hit != 'true'
-        run: python scripts/packaging/build-deps.py "$FOVEA_NATIVE_PREFIX" imgcodecs video
+        run: python scripts/packaging/build-deps.py "$FOVEA_NATIVE_PREFIX"
       - uses: actions/cache/save@v4
         if: steps.native-cache.outputs.cache-hit != 'true'
         with:

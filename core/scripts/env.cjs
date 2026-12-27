@@ -1,49 +1,32 @@
-const { execFileSync, execSync } = require("child_process");
-const { existsSync } = require("fs");
-const { resolve } = require("path");
+const { createHash } = require("crypto");
+const { existsSync, readFileSync } = require("fs");
+const { homedir } = require("os");
+const { join, resolve } = require("path");
 
-function findOpenCVOptions() {
-    if (process.env.OpenCV_DIR) return { OpenCV_DIR: process.env.OpenCV_DIR };
+const RECIPE = resolve(__dirname, "../../scripts/packaging/build-deps.py");
 
-    // Explicit cmake config directories (checked directly for OpenCVConfig.cmake).
-    const cmakeDirs = [];
-    // Install prefixes under which lib/cmake/opencv4 is probed.
-    const prefixes = [];
-    try {
-        prefixes.push(
-            execSync("brew --prefix opencv", { stdio: ["ignore", "pipe", "ignore"] })
-                .toString()
-                .trim(),
-        );
-    } catch (_) {
-        // Homebrew is optional; fall back to common install locations below.
-    }
-    // macOS (Homebrew) prefixes.
-    prefixes.push("/opt/homebrew/opt/opencv", "/usr/local/opt/opencv");
-    // Linux: ask pkg-config for the install prefix, then add common locations.
-    try {
-        const prefix = execSync("pkg-config --variable=prefix opencv4", {
-            stdio: ["ignore", "pipe", "ignore"],
-        })
-            .toString()
-            .trim();
-        if (prefix) prefixes.push(prefix);
-    } catch (_) {
-        // pkg-config or opencv4.pc may be absent; keep probing known paths.
-    }
-    prefixes.push("/usr", "/usr/local");
-    // Debian/Ubuntu multiarch cmake location doesn't sit under lib/cmake/opencv4.
-    cmakeDirs.push("/usr/lib/x86_64-linux-gnu/cmake/opencv4");
+/** Where the pinned Aravis and OpenCV are installed: one folder per recipe, shared by every checkout. */
+function nativePrefix() {
+    if (process.env.FOVEA_NATIVE_PREFIX) return resolve(process.env.FOVEA_NATIVE_PREFIX);
+    const recipe = createHash("sha256").update(readFileSync(RECIPE)).digest("hex").slice(0, 12);
+    return join(homedir(), ".cache/foveacam/native", `${recipe}-${process.platform}-${process.arch}`, "prefix");
+}
 
-    for (const prefix of prefixes) {
-        if (prefix) cmakeDirs.push(resolve(prefix, "lib", "cmake", "opencv4"));
-    }
+/** build-deps.py writes its provenance last, so an interrupted build does not count. */
+const nativePrefixReady = () => existsSync(join(nativePrefix(), "sources/provenance.json"));
 
-    for (const dir of cmakeDirs) {
-        if (existsSync(resolve(dir, "OpenCVConfig.cmake"))) return { OpenCV_DIR: dir };
-    }
-
-    return {};
+/** What a build needs in its environment to link the pinned libraries. Windows names its own through vcpkg. */
+function nativeEnv() {
+    if (process.platform === "win32") return {};
+    if (!nativePrefixReady())
+        throw new Error(`The pinned Aravis and OpenCV are not built (${nativePrefix()}). Run: npm run native:deps`);
+    const prefix = nativePrefix();
+    return {
+        FOVEA_NATIVE_PREFIX: prefix,
+        FOVEA_NATIVE_NOTICE_DIRS: process.env.FOVEA_NATIVE_NOTICE_DIRS || join(prefix, "share/licenses"),
+        OpenCV_DIR: join(prefix, "lib/cmake/opencv4"),
+        PKG_CONFIG_PATH: [join(prefix, "lib/pkgconfig"), process.env.PKG_CONFIG_PATH].filter(Boolean).join(":"),
+    };
 }
 
 function getElectronVersion() {
@@ -53,6 +36,12 @@ function getElectronVersion() {
 }
 
 module.exports = {
-    findOpenCVOptions,
+    nativePrefix,
+    nativePrefixReady,
+    nativeEnv,
     getElectronVersion,
 };
+
+// As a program: the same, one NAME=VALUE a line, for a build that is not JavaScript's.
+if (require.main === module)
+    for (const [name, value] of Object.entries(nativeEnv())) console.log(`${name}=${value}`);
