@@ -240,6 +240,14 @@ describe("WindowManager", () => {
     expect(spawned.length).toBe(1); // B never spawned
   });
 
+  it("tells a caller without a window why, and shows it no dialog", async () => {
+    const { manager, refusals, spawned } = harness({ ok: false, reason: "manual-control: recording in progress" });
+    await manager.openApp("manual-control");
+    await expect(manager.openApp("disparity-scope", { throwRefusal: true })).rejects.toThrow("recording in progress");
+    expect(refusals).toEqual([]);
+    expect(spawned.length).toBe(1);
+  });
+
   it("welcome respawns when the last app window closes", async () => {
     const { manager, spawned } = harness();
     await manager.openApp("manage-cameras");

@@ -29,7 +29,7 @@ import { broadcast, handle, handleFrom, pushTo } from "./ipc";
 import type { OrchestratorInstances } from "./orchestrator-instances";
 import type { StoreMain } from "./store-main";
 import { UtilityHttpServer } from "./utility-http";
-import type { WindowManager } from "./window-manager";
+import { SwitchRefused, type WindowManager } from "./window-manager";
 
 export interface ServiceDeps {
   data: string;
@@ -77,7 +77,8 @@ export function createServices(deps: ServiceDeps) {
     launch: async id => {
       const meta = appById(id);
       if (!meta || (meta.dev && !deps.isDev)) throw new AgentError("unknown_app", "Unknown app", 404);
-      await deps.manager().openApp(id);
+      await deps.manager().openApp(id, { throwRefusal: true })
+        .catch((error) => { throw error instanceof SwitchRefused ? new AgentError("busy", error.message, 409) : error; });
       return { appId: id, instances: instances() };
     },
     execute: code => agentMainExecution.execute(code),

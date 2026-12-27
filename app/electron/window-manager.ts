@@ -149,6 +149,9 @@ export interface WindowManagerDeps {
 /** How long a closing window may take to unload its page. */
 const CLOSE_MS = 3000;
 
+/** The app that runs is busy and stays. */
+export class SwitchRefused extends Error {}
+
 export class WindowManager {
   private readonly tracked = new Set<ManagedWindow>();
   // Serializes switches: a second openApp while one is mid-drain queues
@@ -307,9 +310,10 @@ export class WindowManager {
 
   /**
    * Open (or switch to) an app window — the exclusivity + drain path.
-   * Resolves once the switch completed (or was refused/skipped).
+   * Resolves once the switch completed (or was refused/skipped). `throwRefusal`: a refusal
+   * rejects with its reason instead of being shown, for a caller without a window.
    */
-  openApp(appId: string, opts: { bounds?: WindowBounds; url?: string } = {}): Promise<void> {
+  openApp(appId: string, opts: { bounds?: WindowBounds; url?: string; throwRefusal?: boolean } = {}): Promise<void> {
     const run = this.switching.then(() => this.openAppInner(appId, opts));
     // Keep the chain alive past failures so one bad switch doesn't wedge all
     // future ones.
@@ -367,7 +371,7 @@ export class WindowManager {
 
   private async openAppInner(
     appId: string,
-    opts: { bounds?: WindowBounds; url?: string },
+    opts: { bounds?: WindowBounds; url?: string; throwRefusal?: boolean },
   ): Promise<void> {
     const current = this.appWindow();
     if (current?.appId === appId) {
@@ -388,7 +392,9 @@ export class WindowManager {
         // app is still intact ("closed" = drained, not window-destroyed).
         const drained = await this.deps.drainSessions();
         if (!drained.ok) {
-          this.deps.notifyRefusal(drained.reason ?? "session busy");
+          const reason = drained.reason ?? "session busy";
+          if (opts.throwRefusal) throw new SwitchRefused(reason);
+          this.deps.notifyRefusal(reason);
           current?.focus();
           return;
         }

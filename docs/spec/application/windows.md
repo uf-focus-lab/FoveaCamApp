@@ -167,7 +167,9 @@ process, so the Welcome launcher never wedges.
   `drained()`, then `releaseAll()`. **A drain ends with a verdict**: `disarmed` is true when
   the controller acknowledged a DISABLE since the last ENABLE, or nothing could be energized.
   Without it MAIN logs the instance; its teardown disables once more, and without that
-  acknowledgment never acks, so the janitor sweeps.
+  acknowledgment never acks, so the janitor sweeps. An instance that ends before it answers is judged
+  by its ack. One already ending is not asked, though it still finishes a recording: the new app
+  opens and waits for it. A refusal is a dialog; a caller without a window (`launch`) gets `busy` with the reason.
 - **Down reports** reach the instance's owned and attached windows and every unbound
   (projection/debug) window whose channel was brokered to it.
 - **Reopen** — CrashReport's "Reopen app" calls `foveaBridge.restartApp()`. Main
