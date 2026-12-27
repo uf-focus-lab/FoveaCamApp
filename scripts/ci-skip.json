@@ -1,50 +1,53 @@
 {
-  "Flies the firmware simulator, which is paced to the wall clock: a shared runner withholds the processor longer than a motion stream survives.": [
-    "core/test/47-firmware-sim.ts",
-    "core/test/72-motion-sim.ts",
-    "core/test/75-motion-links-sim.ts",
-    "core/test/77-motion-programs-sim.ts",
-    "core/test/79-motion-visits-sim.ts",
-    "core/test/83-pose-link-sim.ts",
-    "core/test/85-motion-resonant-sim.ts",
-    "core/test/86-motion-shaped-visits-sim.ts",
-    "core/test/87-motion-readout-tour-sim.ts",
-    "core/test/88-motion-baseline-records-sim.ts",
-    "core/test/90-motion-line-tour-sim.ts",
-    "core/test/91-motion-range-edge-sim.ts",
-    "core/test/92-motion-tracked-line-sim.ts",
-    "core/test/93-motion-pattern-sweeps-sim.ts",
-    "core/test/94-motion-rig-tracked-tour-sim.ts",
-    "core/test/95-motion-range-excursion-sim.ts",
-    "core/test/97-motion-stalls-sim.ts",
-    "core/test/98-motion-range-edge-tracks-sim.ts",
-    "core/test/99-motion-baseline-tracked-point-sim.ts",
-    "core/test/100-motion-app-tours-sim.ts",
-    "core/test/103-mirror-link-scans-sim.ts",
-    "core/test/104-motion-tour-jumps-sim.ts",
-    "core/test/105-guard-clamp-sim.ts",
-    "core/test/106-motion-visit-phase-sim.ts",
-    "core/test/107-scan-drag-sim.ts",
-    "core/test/108-tour-edit-sim.ts",
-    "core/test/109-scan-settle-sim.ts",
-    "core/test/110-tracked-strip-sim.ts",
-    "core/test/124-disable-restart-sim.ts"
-  ],
-  "Holds a motion stream to real-time bounds against the fake controller.": [
-    "core/test/70-motion-stream.ts",
-    "core/test/71-motion-clock.ts",
-    "core/test/84-motion-range.ts"
-  ],
-  "Asserts 55 frames per second of stereo matching.": [
-    "core/test/43-stereo-throughput.ts"
-  ],
-  "Its full-rate producers starve the event loop on four shared cores, which its watchdog reads as a deadlock.": [
-    "core/test/36-stream-close-deadlock.ts"
-  ],
-  "Wants the compressor to fall behind, or a camera thread to be made to wait: neither is certain on a shared runner.": [
-    "core/test/113-record-taps.ts"
-  ],
-  "Draws with WebGL2 on a graphics processor, and the runner has none.": [
-    "app/test/surface-gl.test.ts"
-  ]
+  "rule": "A test paced to the wall clock never runs in the fast gate: that is a class, not an excuse per test. Any other entry says what the runner lacks, or names an open defect.",
+  "skip": {
+    "Flies the firmware simulator, which is paced to the wall clock: a shared runner withholds the processor longer than a motion stream survives.": [
+      "core/test/47-firmware-sim.ts",
+      "core/test/72-motion-sim.ts",
+      "core/test/75-motion-links-sim.ts",
+      "core/test/77-motion-programs-sim.ts",
+      "core/test/79-motion-visits-sim.ts",
+      "core/test/83-pose-link-sim.ts",
+      "core/test/85-motion-resonant-sim.ts",
+      "core/test/86-motion-shaped-visits-sim.ts",
+      "core/test/87-motion-readout-tour-sim.ts",
+      "core/test/88-motion-baseline-records-sim.ts",
+      "core/test/90-motion-line-tour-sim.ts",
+      "core/test/91-motion-range-edge-sim.ts",
+      "core/test/92-motion-tracked-line-sim.ts",
+      "core/test/93-motion-pattern-sweeps-sim.ts",
+      "core/test/94-motion-rig-tracked-tour-sim.ts",
+      "core/test/95-motion-range-excursion-sim.ts",
+      "core/test/97-motion-stalls-sim.ts",
+      "core/test/98-motion-range-edge-tracks-sim.ts",
+      "core/test/99-motion-baseline-tracked-point-sim.ts",
+      "core/test/100-motion-app-tours-sim.ts",
+      "core/test/103-mirror-link-scans-sim.ts",
+      "core/test/104-motion-tour-jumps-sim.ts",
+      "core/test/105-guard-clamp-sim.ts",
+      "core/test/106-motion-visit-phase-sim.ts",
+      "core/test/107-scan-drag-sim.ts",
+      "core/test/108-tour-edit-sim.ts",
+      "core/test/109-scan-settle-sim.ts",
+      "core/test/110-tracked-strip-sim.ts",
+      "core/test/124-disable-restart-sim.ts"
+    ],
+    "Holds a motion stream to real-time bounds against the fake controller.": [
+      "core/test/70-motion-stream.ts",
+      "core/test/71-motion-clock.ts",
+      "core/test/84-motion-range.ts"
+    ],
+    "Asserts 55 frames per second of stereo matching.": [
+      "core/test/43-stereo-throughput.ts"
+    ],
+    "Its full-rate producers starve the event loop on four shared cores, which its watchdog reads as a deadlock.": [
+      "core/test/36-stream-close-deadlock.ts"
+    ],
+    "Wants the compressor to fall behind, or a camera thread to be made to wait: neither is certain on a shared runner.": [
+      "core/test/113-record-taps.ts"
+    ],
+    "Draws with WebGL2 on a graphics processor, and the runner has none.": [
+      "app/test/surface-gl.test.ts"
+    ]
+  }
 }

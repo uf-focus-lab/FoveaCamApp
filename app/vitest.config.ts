@@ -22,8 +22,8 @@ const PROJECT_ROOT = resolve(fileURLToPath(import.meta.url), "..");
 /** The tests that the fast CI gate leaves to the full run: none unless CI_FAST=1. */
 function ciSkips(): string[] {
   if (process.env.CI_FAST !== "1") return [];
-  const list: Record<string, string[]> = JSON.parse(readFileSync(resolve(PROJECT_ROOT, "../scripts/ci-skip.json"), "utf8"));
-  return Object.entries(list).flatMap(([reason, files]) => files.filter((f) => f.startsWith("app/")).map((f) => {
+  const { skip }: { skip: Record<string, string[]> } = JSON.parse(readFileSync(resolve(PROJECT_ROOT, "../scripts/ci-skip.json"), "utf8"));
+  return Object.entries(skip).flatMap(([reason, files]) => files.filter((f) => f.startsWith("app/")).map((f) => {
     console.log(`- ${f} skipped (CI_FAST): ${reason}`);
     return f.slice("app/".length);
   }));

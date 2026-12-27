@@ -91,8 +91,8 @@ function matchesFor(arg) {
 
 /** This folder's tests that the fast CI gate leaves to the full run, each with its reason. */
 function ciSkips() {
-  const list = JSON.parse(readFileSync(join(DIR, "../../scripts/ci-skip.json"), "utf8"));
-  const skips = new Map(Object.entries(list).flatMap(([reason, files]) =>
+  const { skip } = JSON.parse(readFileSync(join(DIR, "../../scripts/ci-skip.json"), "utf8"));
+  const skips = new Map(Object.entries(skip).flatMap(([reason, files]) =>
     files.filter((f) => f.startsWith("core/test/")).map((f) => [f.slice("core/test/".length), reason])));
   const gone = [...skips.keys()].filter((f) => !all.includes(f));
   if (gone.length) throw new Error(`scripts/ci-skip.json lists tests that do not exist: ${gone.join(", ")}`);
