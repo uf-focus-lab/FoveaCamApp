@@ -142,6 +142,8 @@ foreach(TEST_NAME stream-graph stream-lifetime)
   add_test(NAME ${TEST_NAME} COMMAND ${TEST_NAME})
   set_tests_properties(${TEST_NAME} PROPERTIES TIMEOUT 120)
 endforeach()
+# Its threads race for the processor: a second alone, minutes beside other tests.
+set_tests_properties(stream-lifetime PROPERTIES RUN_SERIAL TRUE)
 
 find_package(OpenCV QUIET COMPONENTS core imgproc imgcodecs video tracking
   PATHS /opt/homebrew/opt/opencv /usr/local/opt/opencv)
