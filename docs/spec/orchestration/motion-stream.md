@@ -77,7 +77,9 @@ laps, and the next ones begin a period after its landing: a drag streams, and
 a settled scan costs a few packets a second.
 
 - **`laps` is "streamed" unless asked**: every lap is then sent as it is drawn.
-  The app asks for "repeated" unless its Settings (`scan_laps`) say otherwise:
+  The app asks for "repeated" unless its Settings (`scan_laps`) say otherwise.
+  Only MirrorLink's scan takes it: it is the one app that calls `scan`; Multi
+  Fovea and Mirror Dynamics draw their shapes in tours, which are streamed. For it
   on the rig both flew without an underrun and within 5 µs of the period, at
   2.4 % against 4.3 % motion CPU and 36 against 119 packets/s, and a 0.5 s stall
   left a 0.4 s gap streamed, none repeated
