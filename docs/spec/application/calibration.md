@@ -156,6 +156,21 @@ homography at `a`, over the wide focal length times the fovea magnification. The
 turns the field the mirror sweeps, the second the image; a rigid turn makes them one number.
 `withDrift` and `withoutDrift` are the pointing part and its inverse, `rollHomography` the image part.
 
+The planner is given the pointing only. A saved roll is not flown: an angle target on a rolled eye
+is off by about `roll` × angle.
+
+::: details Flying the roll
+Not built: it waits for a drift calibration that saves a roll.
+
+- Aiming needs the host only, in `eyeModelOf`. To first order the roll is a small linear mix of x and
+  y, under which a cubic stays a cubic. With 10 mrad of roll the rest is calculated at 3 µrad at
+  0.1 rad and 27 µrad at 0.2 rad.
+- The native homography lacks the roll too. Its image part would need that quadratic fitted again.
+- The controller record must never hold the folded cubics, or the host would apply the roll twice. To
+  store a roll it needs a new Steering schema, and so new firmware. Until then the roll is in the
+  local config only.
+:::
+
 A feature the wide camera sees at `w`, at depth `Z`, is seen by the left eye at `w.x + B/2Z` and by
 the right at `w.x − B/2Z`, with `B` the baseline. Depth drops out of three combinations:
 
