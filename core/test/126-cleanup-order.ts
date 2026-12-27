@@ -41,7 +41,7 @@ else if (!isMainThread) {
   parentPort!.postMessage(results - before);
 } else {
   Testing.enableFakeCamera();
-  const ours = () => Testing.threadNames().filter((name) => !/^(node|libuv|V8|Delayed|Signal|WorkerThread)/.test(name));
+  const ours = () => Testing.threadNames().filter((name) => !/^(node|MainThread|libuv|V8|Delayed|Signal|WorkerThread)/.test(name));
   for (const how of ["cleanup", "exit"] as const) {
     const fake = await MotionController.start();
     try {
