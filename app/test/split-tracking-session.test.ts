@@ -326,6 +326,7 @@ it("ends every run while the output is off, and the next drag or arm steers agai
   await call("steerEye", { eye: "L", volt: { x: 6, y: 0 } });
   await flush();
   expect(motion.follow).toHaveBeenCalledWith("L", { volts: { x: 6, y: 0 } });
+  expect(motion.follow.mock.calls.filter(([eye]) => eye !== "L")).toEqual([]);
   expect(telemetry.blocked).toBeNull();
   await call("armCenter", { eye: "R" });
   expect(drives("R")).toHaveLength(2);

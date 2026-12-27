@@ -183,7 +183,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
    *  current tile size and start its servo. A re-arm goes on from the
    *  servo's own aim. */
   function armEye(eye: Eye): void {
-    if (!tk[eye] || motion && !motion.steerable()) return;
+    if (!tk[eye] || motion && !motion.steerable(eye)) return;
     const center = frameCenter(triple, eye);
     lastCenter[eye] = center; // sane if it is lost before the first result
     tk[eye]!.arm(tileRect(center, s.state.tile, size[eye]));

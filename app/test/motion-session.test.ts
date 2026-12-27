@@ -183,6 +183,55 @@ describe("openMotionLease with the output off", () => {
     await session.release();
   });
 
+  it("after a halt an eye no command named stays at rest, also when the calibration is sent again", async () => {
+    const { lease, aim, session, halt } = await opened();
+    aim.mockImplementation(() => { for (const eye of ["L", "R"] as const) session.follow(eye, target); });
+    halt();
+    h.permitted = true;
+    lease.follow.mockClear();
+    const eyes = () => new Set(lease.follow.mock.calls.map(([eye]) => eye));
+    expect(session.follow("L", target)).toBe(true);
+    expect(eyes()).toEqual(new Set(["L"]));
+    const loads = h.loads.length;
+    h.loads.at(-1)!.invalidate();
+    await vi.waitFor(() => expect(h.loads.length).toBe(loads + 1));
+    await vi.waitFor(() => expect(session.aimable).toBe(true));
+    expect(eyes()).toEqual(new Set(["L"]));
+    expect(session.follow("R", target)).toBe(true);
+    expect(eyes()).toEqual(new Set(["L", "R"]));
+    await session.release();
+  });
+
+  it("a pair's target reaches only the eye a command named, until one names the other", async () => {
+    const { lease, aim, session, halt } = await opened();
+    const [l, r] = [{ x: 1, y: 0 }, { x: 2, y: 0 }];
+    const pair = () => session.follow("both", { volts: [l, r] }, false);
+    aim.mockImplementation(pair);
+    halt();
+    h.permitted = true;
+    lease.follow.mockClear();
+    expect(session.steerable("L")).toBe(true);
+    pair();
+    expect(lease.follow.mock.calls).toEqual([["L", { volts: l }], ["L", { volts: l }]]);
+    lease.follow.mockClear();
+    session.steerable();
+    pair();
+    expect(lease.follow.mock.calls).toEqual([["R", { volts: r }], ["both", { volts: [l, r] }]]);
+
+    // A direction is for both eyes: nothing of it goes to one alone.
+    const direction = { angles: { x: 0.1, y: 0 }, distanceMm: 900 };
+    aim.mockImplementation(() => session.follow("both", direction, false));
+    h.permitted = false;
+    expect(session.steerable()).toBe(false);
+    h.permitted = true;
+    lease.follow.mockClear();
+    session.steerable("L");
+    expect(lease.follow).not.toHaveBeenCalled();
+    session.steerable("R");
+    expect(lease.follow.mock.calls).toEqual([["both", direction]]);
+    await session.release();
+  });
+
   it.each(["halted", "closed"])("an app that follows by itself waits for a command after the drivers went off (%s)", async (kind) => {
     const status = createLeaseStatus("test", () => {});
     let session: MotionSession | null = null, fault: (f: unknown) => void = () => {};

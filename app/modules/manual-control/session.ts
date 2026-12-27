@@ -36,6 +36,7 @@ import { manualControl } from "./contract";
 import { createRawRecording } from "@orchestrator/raw-recording";
 import { centerPipe, manualControlGraph } from "./graph";
 import { type SplitVolts, unifiedSplit, eyeTargets, splitFlags } from "./split";
+import type { Eye } from "@lib/eyes";
 import { matToArray } from "@lib/mat";
 import {
   createQMatrix,
@@ -111,10 +112,11 @@ export default function manualControlSession(): ServerSession<typeof manualContr
 
     let motion: MotionSession | null = null;
 
-    function aim(): void {
+    /** `only`: the other eye was told nothing new, and stays at rest after a halt. */
+    function aim(only?: Eye): void {
       if (!triple || !motion?.aimable) return;
       const A = inverseTriangulate(targetAngle, baseline, distance(), radians(shiftDeg()));
-      for (const { eye, target } of eyeTargets(A, splitVolts)) motion.follow(eye, target);
+      for (const { eye, target } of eyeTargets(A, splitVolts)) motion.follow(eye, target, !only || eye === only);
     }
 
     function setTargetFromPixel(px: Point2d): void {
@@ -372,9 +374,10 @@ export default function manualControlSession(): ServerSession<typeof manualContr
         async splitEye({ side, volt }) {
           // Pin one eye to the dragged volt, held until any `steer` reunifies
           // (spec §split; the release keeps the pin).
-          splitVolts[side] = withinRange({ ...volt }, motion?.lease.limits()?.[side === "l" ? "L" : "R"].rangeVolts);
+          const eye = side === "l" ? "L" : "R";
+          splitVolts[side] = withinRange({ ...volt }, motion?.lease.limits()?.[eye].rangeVolts);
           publishSplit();
-          aim();
+          aim(eye);
         },
         async previewVolts(queries) {
           if (!triple) return queries.map(() => ({ l: ORIGIN_POS, r: ORIGIN_POS }));

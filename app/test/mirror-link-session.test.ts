@@ -2668,6 +2668,23 @@ describe("accessory commands", () => {
     expect(h.tele.scan_blocked).toBeNull();
   });
 
+  it("a trim after the output was off moves its own eye; the next steer moves both", async () => {
+    const h = await harness();
+    ctl.permitted = false;
+    try {
+      h.fault({ source: "actuation", kind: "halted", detail: "Mirror output was switched off" });
+      await h.tick();
+    } finally {
+      ctl.permitted = true;
+    }
+    ctl.motion.follows.length = 0;
+    await invoke(h, "steerEye", { side: "L", pos: { x: 5, y: 0 } });
+    expect(new Set(ctl.motion.follows.map(({ eye }) => eye))).toEqual(new Set(["L"]));
+    await invoke(h, "steer", { x: 10, y: 10 });
+    expect(ctl.motion.follows.at(-1)!.eye).not.toBe("L");
+    await h.tick();
+  });
+
   it.each(["start", "edit"])("drops the %s whose search outlasts a halt, though the output is back", async (what) => {
     const h = await harness();
     if (what === "edit") await invoke(h, "startScan");

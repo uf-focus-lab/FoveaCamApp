@@ -258,6 +258,21 @@ describe("manual-control actuation", () => {
     expect(motion().follow).toHaveBeenLastCalledWith("both", { angles: [{ x: 0.2, y: 0 }, { x: -0.2, y: 0 }] });
   });
 
+  it("one eye steered after the output was off leaves the other at rest", async () => {
+    const { call } = setup();
+    await ready();
+    for (const side of ["l", "r"]) await call("splitEye", { side, volt: { x: 4, y: 0 } });
+    await node.operator(false);
+    await node.operator(true);
+    motion().follow.mockClear();
+    await call("splitEye", { side: "l", volt: { x: 5, y: 0 } });
+    await flush();
+    expect(motion().follow).toHaveBeenLastCalledWith("L", { volts: { x: 5, y: 0 } });
+    expect(motion().follow.mock.calls.filter(([eye]) => eye !== "L")).toEqual([]);
+    await call("steer", { mode: "angle", value: { x: 0.2, y: 0 } });
+    expect(motion().follow).toHaveBeenLastCalledWith("both", expect.anything());
+  });
+
   it("exposes trigger-sync pairs as one native repeating request", async () => {
     setup();
     await ready();

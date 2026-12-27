@@ -346,7 +346,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
 
     /** A drag past the range reports once; the mirrors stay on the last
      *  accepted pose until a target is accepted again. Only a steering action
-     *  ends a halt, so nothing is sent during one. */
+     *  ends a halt, so nothing is sent during one, nor to an eye none has named since. */
     function aim(): void {
       if (!motion || !triple || scanActive || motion.halted) return;
       if (matching) {
@@ -356,10 +356,10 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       const h = heldDof();
       const trimmed = EYES.some(side => eyeTrim[side].x !== 0 || eyeTrim[side].y !== 0);
       if (!trimmed && Math.abs(h.v_shift) < DOF_EPS)
-        motion.follow("both", { angles: scanCenterAngle(), ...fixation(vergeToDistance(h.verge, s.state.baseline)) });
+        motion.follow("both", { angles: scanCenterAngle(), ...fixation(vergeToDistance(h.verge, s.state.baseline)) }, false);
       else {
         const A = centerAngles();
-        motion.follow("both", { angles: [A.l, A.r] });
+        motion.follow("both", { angles: [A.l, A.r] }, false);
       }
     }
 
@@ -368,7 +368,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     function followLoop(m: MotionSession): void {
       if (!m.aimable) return;
       restTracks(m.lease, { ray: targetAngle, ...heldDof(), baselineMm: s.state.baseline, turn: eyeTrim });
-      const taken = EYES.map(eye => m.follow(eye, { track: TRACK[eye] }));
+      const taken = EYES.map(eye => m.follow(eye, { track: TRACK[eye] }, false));
       tracked = taken.every(Boolean);
     }
 
@@ -3039,7 +3039,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
             y: eyeTrim[side].y + desired.y - current.y,
           };
           publishScanGeometry();
-          motion?.steerable();
+          motion?.steerable(side);
         },
         async steer(px) {
           targetingEpoch++;

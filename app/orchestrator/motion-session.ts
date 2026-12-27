@@ -151,10 +151,12 @@ export interface MotionSession {
   /** The drivers went off (switched off, disarmed, or the controller gone) and nothing steered since. */
   readonly halted: boolean;
   /** Asked before every steering step: false while the output is off or the controller gone; the
-   *  first one after it returns ends the halt and sends every target again. */
-  steerable(): boolean;
-  /** Follows when aimable and steerable; false when not, or refused. */
-  follow(eye: EyeOrBoth, target: Target): boolean;
+   *  first one after it returns ends the halt and sends the targets again. Without `eye` it is a
+   *  command to both; an eye no command named since the halt stays at rest. */
+  steerable(eye?: EyeOrBoth): boolean;
+  /** Follows when aimable and steerable; false when not, or refused. `commanded` false: the
+   *  target goes only to the eyes a command named since the last halt. */
+  follow(eye: EyeOrBoth, target: Target, commanded?: boolean): boolean;
   /** Lets the native node `source` aim the eye while it is aimable and not
    *  halted; null ends it. The lease's own follows and it may interleave. */
   drive(eye: Eye, source: string | null): void;
@@ -165,6 +167,16 @@ export interface MotionSession {
   release(): Promise<void>;
 }
 
+const EYES: readonly Eye[] = ["L", "R"];
+
+/** One eye's part of a pair [left, right]; null for a direction, which only both eyes can take. */
+function forEye(target: Target, eye: Eye): Target | null {
+  const of = EYES.indexOf(eye);
+  if ("volts" in target && Array.isArray(target.volts)) return { volts: target.volts[of]! };
+  if ("angles" in target && Array.isArray(target.angles)) return { angles: target.angles[of]! };
+  return null;
+}
+
 /** Acquires both mirrors for `owner` and keeps them calibrated until `release`. */
 export function openMotionLease(opts: MotionSessionOptions): MotionSession {
   const lease = motionNode().acquire(opts.owner, { from: opts.from });
@@ -173,8 +185,21 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
     return pipe ? [lease.linkPose(eye, pipe)] : [];
   });
   let halted = false, lost = false;
-  // The first steering step after a halt sends every target anyway.
-  const calibration = keepLeaseCalibrated({ ...opts, lease, aim: () => { if (!halted) opts.aim(); } });
+  /** The eyes no command named since the last halt. */
+  const resting = new Set<Eye>();
+  const eyesOf = (eye: EyeOrBoth): readonly Eye[] => eye === "both" ? EYES : [eye];
+  /** While the session's targets are sent again: the eyes they may go to. */
+  let resending: readonly Eye[] | null = null;
+  const resend = (eyes = EYES) => {
+    resending = eyes;
+    try {
+      opts.aim();
+    } finally {
+      resending = null;
+    }
+  };
+  // The first steering step after a halt sends the targets anyway.
+  const calibration = keepLeaseCalibrated({ ...opts, lease, aim: () => { if (!halted) resend(); } });
   const timer = setInterval(() => {
     calibration.refresh();
     grant();
@@ -210,6 +235,7 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
   const setHalted = (on: boolean) => {
     if (on === halted) return;
     halted = on;
+    if (on) for (const eye of EYES) resting.add(eye);
     grant();
     showOutput();
     opts.halted?.(on);
@@ -220,11 +246,15 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
     setHalted(true);
   });
   setHalted(!motionNode().actuationPermitted);
-  const steerable = () => {
+  /** A command to `eyes`: false while they cannot move. `send`: an eye it wakes gets its target now. */
+  const command = (eyes: readonly Eye[], send: boolean) => {
     if (!motionNode().actuationPermitted) setHalted(true);
-    else if (halted && motionNode().bound?.connected) {
-      setHalted(false);
-      opts.aim();
+    else if (!halted || motionNode().bound?.connected) {
+      const woken = eyes.filter(eye => resting.delete(eye));
+      if (halted) {
+        setHalted(false);
+        resend();
+      } else if (send && woken.length) resend(woken);
     }
     return !halted;
   };
@@ -240,9 +270,15 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
     get halted() {
       return halted;
     },
-    steerable,
-    follow(eye, target) {
-      return aimable() && steerable() && follower.follow(lease, eye, target);
+    steerable: (eye = "both") => resending ? !halted : command(eyesOf(eye), true),
+    follow(eye, target, commanded = true) {
+      const eyes = eyesOf(eye);
+      if (!aimable() || !(resending || !commanded ? !halted : command(eyes, false))) return false;
+      const moving = eyes.filter(e => !resting.has(e) && (!resending || resending.includes(e)));
+      if (moving.length === eyes.length) return follower.follow(lease, eye, target);
+      if (!moving.length) return false;
+      const part = forEye(target, moving[0]!);
+      return part ? follower.follow(lease, moving[0]!, part) : !resting.size && follower.follow(lease, eye, target);
     },
     drive(eye, source) {
       driven.get(eye)?.end?.();
