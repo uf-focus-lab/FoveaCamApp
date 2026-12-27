@@ -289,9 +289,12 @@ four frames old, and against today's target a moving one would look like an erro
 not had time to act on. The node keeps its last 256 targets with the time each began to hold;
 a frame older than all of them is compared with the newest. The eyes themselves go to the
 target of now. The scope opens aimed at the centre of the wide frame. A reloaded
-window goes on from the last aim and from where the loop stood (`stood`): its pan, vergence and
-vertical shift, the operator's Verge, a manual hold, and how much of the convergence timeout was
-used. A closed app forgets them with its process.
+window goes on from the last aim and from where the loop stood: its pan, vergence and vertical
+shift, within the limits of the baseline now in use; the operator's Verge, also when the window
+went during a drag; a manual hold; and how much of the convergence timeout was used. Only the
+session holds these, so nothing else can set a pose for the next opening. The timeout also runs
+while the files finish and while the app opens: a loop with little of it left opens at rest. A
+closed app forgets all of this with its process.
 
 ### Operator writes {#seed-space}
 

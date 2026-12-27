@@ -65,15 +65,6 @@ function inForce(t: Tuning): Tuning {
 }
 const within = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
-/** Where the loop stood when the last window went. */
-export type Stood = {
-  dof: PidReadout;
-  /** The Verge the operator wrote last, null after a reset. */
-  verge: number | null;
-  /** Since the loop last got nearer (spec §freeze-window); null: corrections were on hold. */
-  idleMs: number | null;
-};
-
 /** Current value of each constrained DOF — readout +
  *  the payload shape for `setPid`'s manual nudge. */
 export type PidReadout = { verge: number; panX: number; panY: number; v_shift: number };
@@ -89,8 +80,6 @@ export const disparity = defineContract({
     target: ZERO,
     /** This process has aimed the scope: a reloaded window keeps the target. */
     aimed: false as boolean,
-    /** A reloaded window goes on from there; written when a window goes. */
-    stood: { dof: { verge: 0, panX: 0, panY: 0, v_shift: 0 }, verge: null, idleMs: 0 } as Stood,
     /** Physical stereo baseline (mm), resolved SERVER-SIDE at activate (spec
      *  §magnification). 200 here is only the pre-activate placeholder
      *  the verge-limit slider reads back; not live. */

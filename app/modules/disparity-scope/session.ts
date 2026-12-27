@@ -59,7 +59,17 @@ function cloneTuning(t: Tuning): Tuning {
 /** An error counts as less only by this much, so that noise is no progress. */
 const CONVERGING = 0.95;
 
+/** Where the loop stood when the last window went: a reloaded one goes on from there. */
+interface Stood {
+  dof: PidReadout;
+  /** The Verge the operator wrote last, null after a reset. */
+  verge: number | null;
+  /** Since the loop last got nearer (spec §freeze-window); null: corrections were on hold. */
+  idleMs: number | null;
+}
+
 export default function disparityScopeSession(): ServerSession<typeof disparity> {
+  let stood: Stood = { dof: ZERO_DOF, verge: null, idleMs: 0 };
   return defineRigApp("disparity-scope", disparity, {
     steps: [
       { id: "pipeline", label: "Building vision pipeline" },
@@ -68,12 +78,12 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
     ],
     files: { note: "disparity-scope: raw stacks, no per-shot mirror pose (no wrap)", center: widePipe },
     settings: { resetTuning: () => ({ tuning: cloneTuning(DEFAULT_TUNING) }) },
-    open: openVisit,
+    open: (rig, s) => openVisit(rig, s, stood, (at) => (stood = at)),
   });
 }
 
 /** One visit of the app: everything it knows, from the cameras leased to the app closed. */
-function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<typeof disparity>): Visit<typeof disparity, "resetTuning" | FileCommand> {
+function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<typeof disparity>, stood: Stood, leave: (at: Stood) => void): Visit<typeof disparity, "resetTuning" | FileCommand> {
   let motion: MotionSession | null = null;
   const calibrated = () => motion?.calibrated ?? false;
   /** A window shows the match scores. */
@@ -86,7 +96,6 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   /** The generic override's value while a client pins the DOFs. */
   const override = createOverrideSlot<PidReadout>();
   /** What the `vergence` node holds, as far as this side knows. */
-  const { stood } = s.state;
   let dof: PidReadout = stood.dof;
   /** The operator's last write, which the node takes once per `n`. */
   let write: NonNullable<VergenceParams["set"]> = { n: 0 };
@@ -489,11 +498,14 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   // The first visit aims at the centre of the wide frame; a reloaded window keeps the aim.
   if (!s.state.aimed) s.setState("target", { x: wide.width / 2, y: wide.height / 2 });
   s.setState("aimed", true);
+  dof = clampDof(dof, limits()); // the baseline may have changed
   write = { n: 1, point: s.state.target, dof };
   triggerSync.setActive(true);
   scope.defer(() => {
     s.setState("pidOverride", { engaged: false, value: null });
-    s.setState("stood", { dof, verge: operatorVerge, idleMs: windowStart === -Infinity ? null : now() - windowStart });
+    // A drag holds the eyes parallel, and its release would have brought the Verge back.
+    const verge = dragging ? operatorVerge ?? dof.verge : dof.verge;
+    leave({ dof: { ...dof, verge }, verge: operatorVerge, idleMs: windowStart === -Infinity ? null : now() - windowStart });
   });
 
   step("pipeline");

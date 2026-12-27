@@ -122,8 +122,8 @@ refuses calls, finishes files, then undoes the visit in reverse, cameras last.
 
 7. **A window reload gives the mirrors no new target.** The visit ends, so the drivers go off and the
    eyes relax; the next visit sends them back to where they were aimed, which the app keeps in contract
-   state: Manual Control `aim` and `pins`, Split Tracking `targets`, Disparity Scope `target` and `stood`.
-   Whole Rig sends nothing until a run starts.
+   state: Manual Control `aim` and `pins`, Split Tracking `targets`, Disparity Scope `target`. Where
+   Disparity Scope's loop stood, only its session knows. Whole Rig sends nothing until a run starts.
 
 | The app gives | |
 |---|---|

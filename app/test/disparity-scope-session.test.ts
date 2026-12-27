@@ -11,7 +11,8 @@ import { makeFakeDevice, makeFakeMotion, plannerFault, settle, type FakeMotion }
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import { createEndpointPair, flush } from "./fake-endpoint";
 import type { Point2d } from "core/Geometry";
-import { fixation, vergeToDistance } from "@lib/stereo";
+import { distanceToVerge, fixation, vergeToDistance } from "@lib/stereo";
+import { VERGE_MIN_DISTANCE_MM } from "@lib/vergence/tuning";
 import { ZERO_DOF } from "@modules/disparity-scope/steering";
 import { disparity } from "@modules/disparity-scope/contract";
 
@@ -284,11 +285,34 @@ it("reopens where the loop stood, a hold still on, with the operator's verge", a
   expect(opened).toMatchObject({ hold: true, set: { point: state.target, dof: { ...ZERO_DOF, verge: 0.2, panX: 0.01 } } });
   await vi.waitFor(() => expect(telemetry.vergence_paused).toBe(true));
   // Both eyes are sent to that pan and that distance, not to the aim at infinity.
+  expect(new Set(motion.setTrack.mock.calls.map(([id]) => id))).toEqual(new Set([1, 2]));
   for (const [, track] of motion.setTrack.mock.calls)
     expect(track).toMatchObject({ direction: { x: 0.01, y: 0 }, ...fixation(vergeToDistance(0.2, 200)) });
   await call("pointer", { p: CENTER, buttons: 1, phase: "down" });
   await call("pointer", { p: CENTER, buttons: 0, phase: "up" });
   expect(params().set!.dof).toMatchObject({ verge: 0.2 });
+});
+
+it("reopens within the limits of a baseline that changed, a hold still on", async () => {
+  const { call, reopen } = await setup();
+  await call("setPid", { dof: "verge", value: 0.9 });
+  (h.triple as { baselineMm: number }).baselineMm = 40;
+  applied.mockClear();
+  await reopen();
+  const opened = applied.mock.calls.find(([, d]) => d.nodes?.[VERGENCE])![1].nodes![VERGENCE]!.params as VergenceParams;
+  const nearest = distanceToVerge(VERGE_MIN_DISTANCE_MM, 40);
+  expect(nearest).toBeLessThan(0.9);
+  expect(opened).toMatchObject({ hold: true, set: { dof: { verge: nearest } } });
+});
+
+it("reopens on the operator's verge when the window went during a drag", async () => {
+  const { call, reopen } = await setup();
+  await call("setPid", { dof: "verge", value: 0.2 });
+  await call("pointer", { p: CENTER, buttons: 1, phase: "down" });
+  expect(params().set!.dof).toEqual(ZERO_DOF);
+  applied.mockClear();
+  await reopen();
+  expect((applied.mock.calls.find(([, d]) => d.nodes?.[VERGENCE])![1].nodes![VERGENCE]!.params as VergenceParams).set!.dof).toMatchObject({ verge: 0.2 });
 });
 
 it("reopens at rest when the loop had timed out", async () => {
