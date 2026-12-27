@@ -1,30 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createRenderer, h, markRaw, nextTick, ref, type Component } from "vue";
-
-type Node = { tag: string; children: Node[]; parent: Node | null; props: Record<string, any>; listeners: Record<string, (event: any) => void>; [key: string]: any };
-
-function node(tag: string): Node {
-  const self: Node = {
-    tag, children: [], parent: null, props: {}, listeners: {}, value: "",
-    addEventListener: (type: string, fn: (event: any) => void) => { self.listeners[type] = fn; },
-    removeEventListener() {}, matches: () => false, getRootNode: () => ({}),
-  };
-  Object.defineProperty(self, "parentElement", { get: () => self.parent });
-  return markRaw(self);
-}
-const { createApp } = createRenderer<Node, Node>({
-  createElement: node, createText: () => node("#text"), createComment: () => node("#comment"),
-  setText() {}, setElementText() {},
-  parentNode: n => n.parent,
-  nextSibling: n => n.parent?.children[n.parent.children.indexOf(n) + 1] ?? null,
-  insert(child, parent, anchor) {
-    child.parent = parent;
-    parent.children.splice(anchor ? parent.children.indexOf(anchor) : parent.children.length, 0, child);
-  },
-  remove(child) { child.parent?.children.splice(child.parent.children.indexOf(child), 1); },
-  patchProp(el, key, _, value) { el.props[key] = value; },
-});
+import { nextTick, ref } from "vue";
+import { mount } from "./helpers/render-tree";
 
 beforeEach(() => {
   vi.stubGlobal("window", { addEventListener() {}, removeEventListener() {} });
@@ -34,14 +11,6 @@ beforeEach(() => {
   vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
 });
 afterEach(() => vi.unstubAllGlobals());
-
-const all = (n: Node): Node[] => [n, ...n.children.flatMap(all)];
-async function mount(component: Component, props: () => Record<string, unknown>) {
-  const root = node("root");
-  createApp({ render: () => h(component, props()) }).mount(root);
-  await nextTick();
-  return all(root);
-}
 
 async function field(props: Record<string, unknown>, start: number) {
   const { default: UiNumberField } = await import("@src/ui/UiNumberField.vue");

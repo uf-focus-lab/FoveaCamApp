@@ -23,7 +23,7 @@ type Fields = Record<string, unknown>;
 const hasFields = (value: unknown): value is Fields =>
   !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length > 0;
 
-/** A field the defaults lack, inside an object they have, is left to the state's type. */
+/** Whether the state has a single value there: the defaults must name it. */
 export function namesOneValue(defaults: unknown, path: string): boolean {
   const keys = path.split("."), last = keys.pop()!;
   let at = defaults;
@@ -31,7 +31,7 @@ export function namesOneValue(defaults: unknown, path: string): boolean {
     if (!hasFields(at) || !Object.hasOwn(at, key)) return false;
     at = at[key];
   }
-  return hasFields(at) && (Object.hasOwn(at, last) ? !hasFields(at[last]) : keys.length > 0);
+  return hasFields(at) && Object.hasOwn(at, last) && !hasFields(at[last]);
 }
 
 /** `value`, found at `path`, as a patch: each single value by its path. */

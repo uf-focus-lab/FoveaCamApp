@@ -49,7 +49,7 @@ export function frameLatest<T>(send: (value: T) => void) {
     flush();
   }
   if (getCurrentScope()) flushOnClose(flush);
-  return { push, flush };
+  return { push, flush, drop: () => { pending = undefined; } };
 }
 
 /** Sends one value at a time; of those that come meanwhile only the newest follows. */

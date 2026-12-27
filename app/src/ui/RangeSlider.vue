@@ -254,6 +254,7 @@ function blur(e: FocusEvent) {
 
 watch(() => props.disabled, (disabled) => {
   if (!disabled) return;
+  slide.drop();
   draft.value = null;
   pointerFocused.value = false;
   keyboardActive.value = false;

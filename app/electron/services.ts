@@ -23,7 +23,7 @@ import { APPS, appById } from "@lib/windows";
 import type { InstanceExits } from "@lib/orchestrator/instance-exits";
 import { wireDecode, wireEncode } from "@lib/store-codec";
 import { AgentInstanceRequests, AgentMainExecution, agentCliStartup } from "./agent-integration";
-import { AGENT_NAME, USER_NAME } from "./connector-hub";
+import { AGENT_NAME, USER_NAME } from "@lib/connector/types";
 import { holdOpen } from "./connector-popup";
 import { broadcast, handle, handleFrom, pushTo } from "./ipc";
 import type { OrchestratorInstances } from "./orchestrator-instances";
@@ -62,7 +62,7 @@ export function createServices(deps: ServiceDeps) {
   const agentMainExecution = new AgentMainExecution(() => ({
     app, manager: deps.manager(), instances, instanceExits: deps.instanceExits,
     request: (id: string, operation: Parameters<typeof agentRequests.request>[1]) => agentRequests.request(id, operation),
-    invoke: (command: string, args?: unknown) => utilityServer.connector.dispatcher.invoke(AGENT_NAME, command, args),
+    invoke: (command: string, args?: unknown) => utilityServer.connector.dispatcher.invoke(AGENT_NAME, command, args, { as: "agent" }),
   }));
 
   const agentDescriptorPath = path.join(data, "agent-connection.json");
@@ -207,9 +207,9 @@ export function createServices(deps: ServiceDeps) {
     if (closing) throw new Error("FoveaCam is closing.");
     return queueChange(async () => { await applyConnector(patch); return connector.state(); });
   });
-  handle("connector:invoke", (command) => connector.dispatcher.invoke(USER_NAME, command, undefined, { doneMs: 0 }));
+  handle("connector:invoke", (command) => connector.dispatcher.invoke(USER_NAME, command, undefined, { as: "operator", doneMs: 0 }));
   handle("telecanvas:show-target", async (show) => {
-    await connector.dispatcher.invoke(USER_NAME, show ? TARGET_SHOW : TARGET_CLEAR, undefined, { doneMs: 0 });
+    await connector.dispatcher.invoke(USER_NAME, show ? TARGET_SHOW : TARGET_CLEAR, undefined, { as: "operator", doneMs: 0 });
   });
 
   handle("connector:redial", (url) => connector.redial(url));

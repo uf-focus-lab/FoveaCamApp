@@ -17,6 +17,8 @@ import {
 
 export const PROVIDER_NAME = /^[A-Za-z0-9][\w-]{0,63}$/;
 const MAX_WAIT_MS = 24 * 60 * 60_000;
+/** Of one caller, over all `open` commands. */
+export const MAX_OPEN_CALLS = 8;
 
 /** Where a provider's calls go. A name belongs to one route at a time. */
 export interface ProviderRoute {
@@ -36,13 +38,16 @@ interface Call {
   /** Its number in the log; null = not logged. */
   seq: number | null;
   who: string;
+  open: boolean;
   provider: string;
   stop: AbortController;
 }
 
 export class ConnectorDispatcher {
   private readonly providers = new Map<string, Provider>();
+  /** By command; an `open` command's calls have a key of their own each. */
   private readonly calls = new Map<string, Call>();
+  private opened = 0;
 
   constructor(
     private readonly log: OperationLog,
@@ -79,6 +84,11 @@ export class ConnectorDispatcher {
   /** Whether this `<provider>.<command>` is listed, callable now or not. */
   offers(command: string): boolean {
     return [...this.providers].some(([peer, p]) => p.commands.some(c => `${peer}.${c.name}` === command));
+  }
+
+  /** Whether its calls stand for something held (`open`). */
+  opens(command: string): boolean {
+    return [...this.providers].some(([peer, p]) => p.commands.some(c => `${peer}.${c.name}` === command && c.open));
   }
 
   lists(except?: ProviderRoute): CommandList[] {
@@ -121,20 +131,24 @@ export class ConnectorDispatcher {
   }
 
   private async run(seq: number | null, who: string, command: string, args: unknown, options: InvokeOptions): Promise<unknown> {
-    const { ackMs = DEFAULT_ACK_MS, doneMs = DEFAULT_DONE_MS, signal, onAck, onProgress } = options;
     const dot = command.indexOf(".");
     const provider = command.slice(0, Math.max(0, dot)), local = command.slice(dot + 1);
     const target = this.providers.get(provider);
     const entry = target?.commands.find(c => c.name === local);
     if (!target || !entry) throw new ConnectorError("unknown_command", `No command ${command}.`);
+    const { ackMs = DEFAULT_ACK_MS, doneMs = entry.open ? 0 : DEFAULT_DONE_MS, as: kind = "peer", signal, onAck, onProgress } = options;
     if (entry.unavailable !== null) throw new ConnectorError("unavailable", entry.unavailable);
     const mismatch = validateSchema(entry.args ?? true, args);
     if (mismatch) throw new ConnectorError("invalid_args", mismatch);
     if (!(Number.isFinite(ackMs) && ackMs > 0 && ackMs <= MAX_WAIT_MS)) throw new ConnectorError("invalid_args", "ackMs must be above 0 and at most 24 h.");
     if (!(Number.isFinite(doneMs) && doneMs >= 0 && doneMs <= MAX_WAIT_MS)) throw new ConnectorError("invalid_args", "doneMs must be 0 for no limit, or at most 24 h.");
-    const running = this.calls.get(command);
+    const slot = entry.open ? `${command} ${++this.opened}` : command;
+    const running = this.calls.get(slot);
     if (running) throw new ConnectorError("busy", running.stop.signal.aborted
       ? `${command} was stopped but has not returned yet.` : `${command} is already running.`);
+
+    if (entry.open && [...this.calls.values()].filter(call => call.open && call.who === who).length >= MAX_OPEN_CALLS)
+      throw new ConnectorError("busy", `${who} already has ${MAX_OPEN_CALLS} open calls running.`);
 
     const stop = new AbortController();
     const stopped = new Promise<never>((_resolve, reject) =>
@@ -145,9 +159,10 @@ export class ConnectorDispatcher {
     const stopAfter = (ms: number, code: "no_ack" | "timeout", missing: string) =>
       setTimeout(() => stop.abort(new ConnectorError(code, `${missing} within ${ms} ms.`)), ms);
     let timer: ReturnType<typeof setTimeout> | undefined = stopAfter(ackMs, "no_ack", "No acknowledgement");
-    const call: Call = { seq, who, provider, stop };
-    this.calls.set(command, call);
+    const call: Call = { seq, who, open: !!entry.open, provider, stop };
+    this.calls.set(slot, call);
     const answer = target.route.call(local, args, {
+      by: { kind, name: who },
       signal: stop.signal,
       onAck: () => {
         if (stop.signal.aborted) return;
@@ -156,7 +171,7 @@ export class ConnectorDispatcher {
         onAck?.();
       },
       onProgress: (value) => { if (!stop.signal.aborted) onProgress?.(value); },
-    }).finally(() => { this.calls.delete(command); this.onReturned(); });
+    }).finally(() => { this.calls.delete(slot); this.onReturned(); });
     try {
       return await Promise.race([stopped, answer]);
     } finally {

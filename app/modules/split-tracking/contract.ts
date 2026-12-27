@@ -66,6 +66,7 @@ export const splitTracking = defineContract({
      *  both eyes' servos. Default from the pure module so the two never drift. */
     gains: { ...DEFAULT_GAINS } as PidGains,
   },
+  claimable: ["tile", "gains"],
   normalise: (next) => ({
     ...next,
     tile: { w: Math.max(next.tile.w, SMALLEST_TILE), h: Math.max(next.tile.h, SMALLEST_TILE) },

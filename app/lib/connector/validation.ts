@@ -71,17 +71,18 @@ function schemaFault(schema: unknown, path: string, depth = 0): string | null {
 function commandFrom(value: unknown): ConnectorCommand {
   if (!isObject(value) || typeof value.name !== "string" || !PROVIDER_NAME.test(value.name))
     throw new ConnectorError("bad_name", "A command name is 1-64 letters, digits, _ or -.");
-  const { name, description, args, result, unavailable = null, moves } = value;
+  const { name, description, args, result, unavailable = null, moves, open } = value;
   if (unavailable !== null && typeof unavailable !== "string") throw bad(`${name}: unavailable must be null or a reason.`);
   if (description !== undefined && typeof description !== "string") throw bad(`${name}: description must be a string.`);
   if ((unavailable?.length ?? 0) > MAX_TEXT_CHARS || (description?.length ?? 0) > MAX_TEXT_CHARS)
     throw bad(`${name}: description and unavailable are at most ${MAX_TEXT_CHARS} characters.`);
   if (moves !== undefined && typeof moves !== "boolean") throw bad(`${name}: moves must be true or false.`);
+  if (open !== undefined && typeof open !== "boolean") throw bad(`${name}: open must be true or false.`);
   for (const [field, schema] of Object.entries({ args, result })) {
     const fault = schema === undefined ? null : schema === false ? `${field}: false accepts nothing` : schemaFault(schema, field);
     if (fault) throw bad(`${name}: ${fault}.`);
   }
-  return { name, description, args, result, unavailable, moves } as ConnectorCommand;
+  return { name, description, args, result, unavailable, moves, open } as ConnectorCommand;
 }
 
 export function parseConnectorMessage(text: string): ConnectorMessage {

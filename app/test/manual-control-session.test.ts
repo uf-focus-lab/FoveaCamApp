@@ -265,9 +265,10 @@ describe("manual-control actuation", () => {
     await range(5);
     await call("steer", { mode: "angle", value: { x: 0.01, y: 0 } });
     motion().follow.mockClear();
-    expect(session.agentPatchState({ "pins.l": { x: 9, y: -6 } })).toMatchObject({ set: { "pins.l": { x: 5, y: -5 } } });
+    const revision = () => (session.agentSnapshot() as { revision: number }).revision;
+    expect(session.agentPatchState({ "pins.l": { x: 9, y: -6 } }, revision())).toMatchObject({ set: { "pins.l": { x: 5, y: -5 } } });
     expect(motion().follow.mock.calls[0]).toEqual(["L", { volts: { x: 5, y: -5 } }]);
-    session.agentPatchState({ "aim.angle.x": 0.02 });
+    session.agentPatchState({ "aim.angle.x": 0.02 }, revision());
     expect(motion().follow).toHaveBeenLastCalledWith("both", { angles: [{ x: 0.02, y: 0 }, { x: -0.02, y: 0 }] });
     expect(session.state.pins).toEqual({ l: null, r: null });
   });

@@ -14,7 +14,7 @@ import type { Point2d } from "core/Geometry";
 import { distanceToVerge, fixation, vergeToDistance } from "@lib/stereo";
 import { VERGE_MIN_DISTANCE_MM } from "@lib/vergence/tuning";
 import { ZERO_DOF } from "@modules/disparity-scope/steering";
-import { disparity } from "@modules/disparity-scope/contract";
+import { DEFAULT_TUNING, disparity } from "@modules/disparity-scope/contract";
 
 const h = vi.hoisted(() => ({
   tracker: { arm: vi.fn(), override: vi.fn(), releaseOverride: vi.fn() },
@@ -653,4 +653,16 @@ it("goes back to the running tracker when the other does not start, and to none 
   await settle();
   expect(row(nodeId.undistortKcf("C"))).toBeUndefined();
   await vi.waitFor(() => expect(telemetry.tracker_fault).toBe("no such tracker"));
+});
+
+it("resets no tuning a peer controls one value of, and still runs its commands", async () => {
+  const { session, call } = await setup();
+  const stop = new AbortController(), paths = Object.keys(DEFAULT_TUNING).map((key) => `tuning.${key}`);
+  const claim = (session.invokeCommand("claim", { paths }, { by: { kind: "peer", name: "strip" }, signal: stop.signal, progress() {} }) as Promise<unknown>).catch(() => {});
+  await expect(call("resetTuning")).rejects.toMatchObject({ code: "refused", message: expect.stringMatching(/^tuning\.\w+ is controlled by strip$/) });
+  await call("setPid", { dof: "verge", value: 0.1 });
+  expect(params()).toMatchObject({ hold: true, set: { dof: { verge: 0.1 } } });
+  stop.abort();
+  await claim;
+  await call("resetTuning");
 });

@@ -51,7 +51,8 @@ import { AgentError, type AgentContractMetadata } from "../lib/agent/types.js";
 import { validateSchema } from "../lib/agent/schema.js";
 import { errorLine } from "@lib/util/errors";
 import { pendingCall } from "../lib/connector/endpoint.js";
-import { ConnectorError, type CallContext, type ConnectorCommand, type SessionConnectors } from "../lib/connector/types.js";
+import { ConnectorError, type CallContext, type Caller, type ConnectorCommand, type SessionConnectors } from "../lib/connector/types.js";
+import { Claims } from "./claims.js";
 import { CreditedDelivery, changedFields } from "./credited-stream.js";
 
 /** `channel` is set for a renderer's call, `signal` and `progress` for a connector call. */
@@ -59,12 +60,32 @@ export type CommandContext = { channel?: Channel } & Partial<CallContext>;
 type CommandHandler = (arg: any, ctx?: CommandContext) => any;
 
 /** Every window acts for the one operator. */
-export const OPERATOR = "operator";
+export const OPERATOR: Caller = { kind: "operator", name: "operator" };
+const AGENT: Caller = { kind: "agent", name: "Agent" };
 /** Who called a command: a window, a connector peer, or the Agent, which has no context. */
-export const callerOf = (ctx?: CommandContext) => ctx?.channel ? OPERATOR : ctx ? "peer" : "Agent";
+export const callerOf = (ctx?: CommandContext): Caller =>
+  ctx?.channel || ctx?.by?.kind === "operator" ? OPERATOR : !ctx || ctx.by?.kind === "agent" ? AGENT : ctx.by ?? { kind: "peer", name: "a peer" };
+function needBase(base: unknown): asserts base is number {
+  if (!Number.isInteger(base) || base as number < 0)
+    throw new AgentError("invalid", "The patch of a peer or the Agent needs the revision it is based on, a whole number");
+}
 let undoes = false;
 /** True while watchers put back what a refused patch had changed: nothing in it is a command. */
 export const undoing = () => undoes;
+/** What every session with claimable state offers peers beside its own commands. */
+const STATE_COMMANDS: readonly ConnectorCommand[] = [
+  {
+    name: "patch", unavailable: null, description: "Set state by path; `base` is the revision you read it at",
+    args: { type: "object", required: ["set", "base"], additionalProperties: false,
+      properties: { set: { type: "object", additionalProperties: true }, base: { type: "number" } } },
+  },
+  {
+    name: "claim", unavailable: null, open: true, description: "Alone set these state paths while this call runs",
+    args: { type: "object", required: ["paths"], additionalProperties: false,
+      properties: { paths: { type: "array", items: { type: "string" } } } },
+  },
+];
+const MAX_CLAIMED_PATHS = 64;
 interface StateChange<C extends Contract> { rev: number; paths: string[]; keys: string[]; previous: StateOf<C> }
 const keysOf = (paths: string[]) => [...new Set(paths.map(path => path.split(".", 1)[0]!))];
 
@@ -121,11 +142,15 @@ export class ServerSession<C extends Contract> {
   get metadata(): AgentContractMetadata | null { return agentContracts()[this.name] ?? null; }
   private revision = 0;
   /** Who last set each path, and at which revision. */
-  private readonly setBy = new Map<string, { rev: number; by: string }>();
+  private readonly setBy = new Map<string, { rev: number; by: Caller }>();
   /** Whose call runs now, up to its first await; null: the session's own doing. */
-  private acting: string | null = null;
+  private acting: Caller | null = null;
   /** What watchers set is told after the change they answer to. */
   private untold: (() => void)[] | null = null;
+  private readonly claims = new Claims((claims) => {
+    this.statusSnapshot.claims = claims;
+    this.broadcastStatus();
+  });
   private readonly agentObservers = new Set<(event: unknown) => void>();
   private readonly originalCommands = new Map<string, CommandHandler>();
   private readonly patchRevisions = new Map<string, number>();
@@ -192,6 +217,24 @@ export class ServerSession<C extends Contract> {
       this.streams.set(key, new CreditedDelivery<Channel>(codec,
         (ch, id, wire) => ch.emit(topic.stream(name, key), { id, wire }),
         (message) => report(name, `${key}: ${message}`)));
+    if (!contract.claimable) return;
+    this.commands.set("patch", ({ set, base }: PatchRequest, ctx) => {
+      const by = callerOf(ctx);
+      if (by !== OPERATOR) needBase(base);
+      return this.accept(by, set, base);
+    });
+    this.commands.set("claim", ({ paths }: { paths: string[] }, ctx) => this.claim(callerOf(ctx), paths, ctx));
+  }
+
+  /** Its first news is `{ rev, set }`: held, and what is in force to go on from.
+   *  spec: docs/spec/orchestration/orchestrator-protocol.md#claims */
+  private claim(by: Caller, paths: string[], { signal, progress }: CommandContext = {}): Promise<unknown> {
+    if (by === OPERATOR || !signal || !progress) throw new AgentError("invalid", "Only a connected peer or the Agent claims");
+    if (!paths.length || paths.length > MAX_CLAIMED_PATHS) throw new AgentError("invalid", `A claim names 1 to ${MAX_CLAIMED_PATHS} paths`);
+    const wrong = paths.find(path => !this.contract.claimable!.includes(keysOf([path])[0]!) || !namesOneValue(this.contract.state, path));
+    if (wrong !== undefined) throw new AgentError("invalid", `${wrong} is no single value a peer can claim`);
+    return this.claims.hold(by, paths, { signal, progress },
+      { rev: this.revision, set: Object.fromEntries(paths.map(path => [path, valueAt(this.state, path)])) });
   }
 
   /** Register a command handler (called when a client invokes it). The
@@ -265,12 +308,13 @@ export class ServerSession<C extends Contract> {
     const schemas = this.metadata?.commands ?? {};
     const exposed: Record<string, string | null | undefined> =
       this.exposeFn?.(this.state, this.telemetrySnapshot as TelemetryOf<C>) ?? {};
-    return Object.entries(exposed).flatMap(([name, unavailable]) => {
+    const listed = Object.entries(exposed).flatMap(([name, unavailable]) => {
       const schema = schemas[name];
       if (!schema || unavailable === undefined) return [];
       return [{ name, description: schema.description, args: schema.argument, result: schema.result, unavailable,
         ...(this.movingCommands?.some(moving => moving === name) ? { moves: true } : {}) }];
     });
+    return this.contract.claimable ? [...listed, ...STATE_COMMANDS] : listed;
   }
 
   private runIdle(): void {
@@ -306,7 +350,7 @@ export class ServerSession<C extends Contract> {
   }
 
   /** Runs `fn` as `by`: state it sets counts as set by the caller. */
-  private as<T>(by: string, fn: () => T): T {
+  private as<T>(by: Caller, fn: () => T): T {
     const outer = this.acting;
     this.acting = by;
     try {
@@ -317,7 +361,7 @@ export class ServerSession<C extends Contract> {
   }
 
   /** Runs `fn` as `by` and holds back what it sets until the returned call. */
-  private heard(by: string, fn: () => void): () => void {
+  private heard(by: Caller, fn: () => void): () => void {
     const untold: (() => void)[] = this.untold = [];
     try {
       this.as(by, fn);
@@ -330,7 +374,7 @@ export class ServerSession<C extends Contract> {
   /** The one way in for what a caller sets. A peer's patch based on `base` is refused whole
    *  when one of its paths was set after that; the operator's never is.
    *  spec: docs/spec/orchestration/orchestrator-protocol.md#patch */
-  accept(by: string, set: Record<string, unknown>, base?: number): PatchAnswer {
+  accept(by: Caller, set: Record<string, unknown>, base?: number): PatchAnswer {
     if (!set || typeof set !== "object" || Array.isArray(set)) throw new AgentError("invalid", "A patch is an object of values by path");
     const paths = Object.keys(set);
     let next = this.state;
@@ -349,7 +393,7 @@ export class ServerSession<C extends Contract> {
     }
     if (by !== OPERATOR && base !== undefined) this.refuseStale(paths, base);
 
-    const change = this.take(next, paths);
+    const change = this.take(by, next, paths);
     const ran: [key: string, fn: (key: string, value: any) => void][] = [];
     let refusal: { error: unknown } | null = null;
     const tell = this.heard(by, () => {
@@ -382,22 +426,23 @@ export class ServerSession<C extends Contract> {
     if (base > this.revision) throw new AgentError("stale", `Revision ${base} is not of this session, which is at ${this.revision}`, 409);
     for (const path of paths) {
       const last = this.setBy.get(path);
-      if (last && last.rev > base) throw new AgentError("stale", `${path} was set by the ${last.by} at revision ${last.rev}, after ${base}`, 409);
+      if (last && last.rev > base) throw new AgentError("stale", `${path} was set by ${last.by.kind === "peer" ? last.by.name : `the ${last.by.name}`} at revision ${last.rev}, after ${base}`, 409);
     }
   }
 
-  /** Makes `next` the state, normalised and numbered. */
-  private take(next: StateOf<C>, named: string[]): StateChange<C> {
+  /** Makes `next` the state, normalised and numbered; refused whole when it touches a path another caller claimed. */
+  private take(by: Caller, next: StateOf<C>, named: string[]): StateChange<C> {
     const previous = { ...this.state };
     const state: StateOf<C> = this.contract.normalise?.(next, previous) ?? next;
     const changed = Object.keys(state).filter(key => state[key] !== previous[key]).flatMap(key => this.changed(key, state[key], previous));
     const paths = [...new Set([...named, ...changed])];
+    this.claims.check(by, paths);
     const keys = keysOf(paths);
     for (const key of keys) (this.state as any)[key] = state[key];
     return { rev: ++this.revision, paths, keys, previous };
   }
 
-  private publish(by: string, { rev, paths, keys }: StateChange<C>, shown?: { ch: Channel; key: string; value: unknown }): void {
+  private publish(by: Caller, { rev, paths, keys }: StateChange<C>, shown?: { ch: Channel; key: string; value: unknown }): void {
     for (const path of paths) this.setBy.set(path, { rev, by });
     for (const key of keys) {
       const value = this.state[key];
@@ -594,13 +639,11 @@ export class ServerSession<C extends Contract> {
   }
 
   /** The snapshot after the patch; its `revision` is the base of the caller's next one.
-   *  An object given whole stands for each of its values, so it needs the revision it was read at. */
-  agentPatchState(set: Record<string, unknown>, base?: number): unknown {
-    const whole = base === undefined && Object.keys(set ?? {}).find(path =>
-      pathsOf(valueAt(this.contract.state, path), set[path], path).some(([single]) => single !== path));
-    if (whole) throw new AgentError("invalid", `${whole} given whole needs the revision it was read at`);
+   *  An object given whole stands for each of its values. */
+  agentPatchState(set: Record<string, unknown>, base?: unknown): unknown {
+    needBase(base);
     const single = Object.entries(set ?? {}).flatMap(([path, value]) => pathsOf(valueAt(this.contract.state, path), value, path));
-    const answer = this.accept("Agent", Object.fromEntries(single), base);
+    const answer = this.accept(AGENT, Object.fromEntries(single), base);
     return { ...this.agentSnapshot() as object, set: answer.set };
   }
 
@@ -673,7 +716,13 @@ export class ServerSession<C extends Contract> {
         if (!seen) this.edits.set(ch, seen = new Map());
         seen.set(key, edit);
       }
-      const change = this.take({ ...this.state, [key]: value }, [key]);
+      let change: StateChange<C>;
+      try {
+        change = this.take(OPERATOR, { ...this.state, [key]: value }, [key]);
+      } catch (error) {
+        report(this.name, errorLine(error));
+        return this.emitState(ch, key, this.state[key]);
+      }
       const tell = this.heard(OPERATOR, () => {
         for (const changed of change.keys)
           for (const fn of this.stateWatchers) reportThrow(`${this.name}.${changed}`, () => fn(changed, this.state[changed]));
@@ -685,6 +734,14 @@ export class ServerSession<C extends Contract> {
     ch.handle(topic.patch(this.name), ({ set, base }: PatchRequest) => {
       permit?.(this.name, { write: Object.keys(set ?? {}).join(", ") });
       return this.accept(OPERATOR, set, base);
+    });
+    ch.handle(topic.takeOver(this.name), ({ paths }: { paths: string[] }) => {
+      permit?.(this.name, { write: paths.join(", ") });
+      const taken = this.claims.held(paths);
+      if (!taken.length) return;
+      const rev = ++this.revision;
+      for (const path of taken) this.setBy.set(path, { rev, by: OPERATOR }); // a patch under way is stale
+      this.claims.takeOver(taken);
     });
   }
 

@@ -3,8 +3,8 @@ import { agentContracts } from "@lib/agent/contracts";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { AgentError, type AgentAdapter, type AgentConnection, type AgentEnableOptions, type AgentOperation, type AgentStatus } from "../lib/agent/types";
 import { connectorJson as json } from "../lib/connector/log";
-import { ConnectorError, connectorError, type ConnectorFault, type PendingCall } from "../lib/connector/types";
-import { AGENT_NAME, type ConnectorHub } from "./connector-hub";
+import { AGENT_NAME, ConnectorError, connectorError, type ConnectorFault, type PendingCall } from "../lib/connector/types";
+import type { ConnectorHub } from "./connector-hub";
 import { exactHttpOrigin, type UtilityBinding, utilityHostAllowed, utilityPeerIsLoopback } from "./utility-http-access";
 
 const MAX_BODY = 128 * 1024, MAX_RESULT = 2 * 1024 * 1024, MAX_EVENTS = 8;
@@ -137,8 +137,16 @@ export class AgentHttpServer {
     const needsToken = this.holdsToken(req);
     const body: { argument?: unknown; ackMs?: number; doneMs?: number } | null = await this.body(req);
     req.socket.setTimeout(0);
-    const call = this.connector.dispatcher.request(AGENT_NAME, command, body?.argument, { ackMs: body?.ackMs, doneMs: body?.doneMs });
+    const { dispatcher } = this.connector, holds = dispatcher.opens(command);
+    if (holds && waitsForAck) throw new AgentError("invalid_wait", `${command} lasts as long as its request; it cannot outlive it with wait=ack`);
+    const call = dispatcher.request(AGENT_NAME, command, body?.argument, { as: "agent", ackMs: body?.ackMs, doneMs: body?.doneMs });
     res.once("close", call.cancel);
+    if (res.destroyed) call.cancel();
+    if (holds) {
+      this.pending--;
+      try { return this.reply(res, 200, await call.done); }
+      finally { this.pending++; }
+    }
     if (!waitsForAck) return this.reply(res, 200, await call.done);
     await call.acked;
     res.off("close", call.cancel);
@@ -329,7 +337,7 @@ export const agentOpenApi = {
     ["/agent/v1/operations/{operation}", "delete", "Cancel that call and return how it ended"],
     ["/agent/v1/instances/{instanceId}/sessions", "get", "Passive session snapshots"],
     ["/agent/v1/instances/{instanceId}/sessions/{session}", "get", "Passive authoritative snapshot"],
-    ["/agent/v1/instances/{instanceId}/sessions/{session}/state", "patch", "Set state by path: { patch: { \"gains.kp\": 0.2 }, revision? }; an object given whole stands for each of its values and needs `revision`. Every answer carries the `revision` your next patch is based on, and `set`, the values in force. 409 `stale`: one of its paths was set after your `revision`, by the operator or by an earlier patch of yours"],
+    ["/agent/v1/instances/{instanceId}/sessions/{session}/state", "patch", "Set state by path: { patch: { \"gains.kp\": 0.2 }, revision }; an object given whole stands for each of its values. Every answer carries the `revision` your next patch is based on, and `set`, the values in force. 409 `stale`: one of its paths was set after your `revision`, by the operator or by an earlier patch of yours. 409 `refused`: a peer claimed one of its paths"],
     ["/agent/v1/instances/{instanceId}/sessions/{session}/commands/{command}", "post", "Invoke command with { argument, ackMs?, doneMs? }, also with ?wait=ack; one the session does not list needs the bearer token and is never acknowledged"],
     ["/agent/v1/instances/{instanceId}/events", "get", "Passive bounded SSE stream"],
     ["/agent/v1/instances/{instanceId}/request", "post", "Orchestrator operations including trusted JS, named command and event-hook patches"],

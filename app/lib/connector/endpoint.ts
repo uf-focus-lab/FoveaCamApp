@@ -53,7 +53,7 @@ export class ConnectorEndpoint {
 
   /** Settles at completion or refusal, also after an abort: `signal` only asks it to stop. */
   invoke(command: string, args?: unknown, options: InvokeOptions = {}): Promise<unknown> {
-    const { ackMs, doneMs, signal, onAck, onProgress } = options;
+    const { ackMs, doneMs, signal, onAck, onProgress, by } = options;
     if (this.closed) return Promise.reject(this.closed);
     if (signal?.aborted) return Promise.reject(abortFault(signal));
     return new Promise((resolve, reject) => {
@@ -62,7 +62,7 @@ export class ConnectorEndpoint {
       signal?.addEventListener("abort", abort, { once: true });
       this.outgoing.set(id, { acked: false, onAck, resolve, reject, onProgress, settle: () => signal?.removeEventListener("abort", abort) });
       try {
-        this.post({ type: "invoke", id, command, args, ...(ackMs !== undefined && { ackMs }), ...(doneMs !== undefined && { doneMs }) });
+        this.post({ type: "invoke", id, command, args, ...(ackMs !== undefined && { ackMs }), ...(doneMs !== undefined && { doneMs }), ...(by !== undefined && { by }) });
       } catch (error) {
         this.settle(id)?.reject(error);
       }

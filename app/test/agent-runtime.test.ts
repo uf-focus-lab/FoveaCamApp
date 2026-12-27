@@ -13,8 +13,8 @@ describe("authoritative passive agent runtime",()=>{
     await runtime.request({kind:"sessions"});expect(await runtime.request({kind:"snapshot",session:s.name})).not.toHaveProperty("metadata");expect(activations).toBe(0);
     const result=await runtime.request({kind:"patch-state",session:s.name,patch:{zoom:12},revision:0}) as any;
     expect(result.state.zoom).toBe(12);expect(result.revision).toBe(1);
-    await expect(runtime.request({kind:"patch-state",session:s.name,patch:{zoom:"wrong"}})).rejects.toMatchObject({code:"invalid"});
-    await expect(runtime.request({kind:"patch-state",session:s.name,patch:{bogus:1}})).rejects.toMatchObject({code:"invalid"});
+    await expect(runtime.request({kind:"patch-state",session:s.name,patch:{zoom:"wrong"},revision:1})).rejects.toMatchObject({code:"invalid"});
+    await expect(runtime.request({kind:"patch-state",session:s.name,patch:{bogus:1},revision:1})).rejects.toMatchObject({code:"invalid"});
     await expect(runtime.request({kind:"patch-state",session:s.name,patch:{zoom:13},revision:0})).rejects.toMatchObject({code:"stale"});
     expect(activations).toBe(0);runtime.dispose();
   });

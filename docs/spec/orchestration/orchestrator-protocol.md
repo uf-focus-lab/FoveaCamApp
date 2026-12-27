@@ -92,7 +92,8 @@ Source: `app/lib/orchestrator/state-patch.ts`, `ServerSession.accept`
 
 **A patch names single values, and a peer's patch is dropped whole, and named, if one of its paths
 was set after the revision it was based on.** `session.patch({ "gains.kp": 0.2 })` in a window, the
-Agent's [state route](agent-api.md#routes) and a rig app's `settings` all go through `accept`.
+Agent's [state route](agent-api.md#routes), a peer's `patch` command and a rig app's `settings` all
+go through `accept`. A peer's or the Agent's patch without a revision, a whole number, is `invalid`.
 
 1. A path ends at a value without fields of its own: a number, a text, a list, null. Two callers on
    different fields of one object both keep theirs.
@@ -112,9 +113,9 @@ Agent's [state route](agent-api.md#routes) and a rig app's `settings` all go thr
 | Answer | |
 |---|---|
 | `{ rev, set }` | In force. Windows have been told before |
-| `invalid` | A path that names no single value, or a value not of its type (NaN too) |
+| `invalid` | A path that names no single value of the state, or a value not of its type (NaN too) |
 | `stale` | Names the path, who set it and when |
-| `refused` | A watcher's reason |
+| `refused` | A watcher's reason, or who [claimed](#claims) the path |
 
 A control on patched values uses `usePatched` ([continuous input](../application/shared-ui.md#continuous-input)).
 
@@ -132,6 +133,50 @@ Named limits:
   numbered as the operator's, but has no answer, and a watcher that throws is only reported.
   Still on it: Disparity Scope, Manual Control, MirrorLink, Single Capture, Calibrate Drift,
   Extrinsic and Intrinsic, and the controller panel.
+
+## Claims {#claims}
+
+Source: `app/orchestrator/claims.ts`, `app/src/components/ClaimBadge.vue`
+
+**A peer or the Agent that claims state paths is the only one who can set them, until it lets go or the
+operator takes them over.** A contract names the state that can be claimed (`claimable`): Split
+Tracking `tile` and `gains`, Disparity Scope `tuning`. Its session then offers peers two commands
+beside its own:
+
+| Command | |
+|---|---|
+| `patch { set, base }` | A [state patch](#patch); `base` is the revision it is based on |
+| `claim { paths }` | Holds the paths **while the call runs**; several run at a time, with no time limit |
+
+1. A claim takes all its paths, 64 at most, or none, and only single values. It is `refused` when somebody, the
+   caller's own other claim included, holds one of them. The operator cannot claim.
+2. The first `progress` is `{ rev, set }`: the paths are held, and these values are in force.
+3. Whoever else would change a claimed path is `refused`, "gains.kp is controlled by strip-1": the
+   operator, other peers, the Agent, a reset such as `resetTuning`. The check comes after `normalise`,
+   so it also covers a value that changes with the one asked for. Nothing of the patch stays.
+4. A window's whole-field write that changes a claimed path is reported, and the window is sent
+   the value in force.
+5. The operator takes over by path, from an app window. The holder gets `progress { lost, by }` and
+   keeps its other paths; with none left the call is `done { reason: "taken over" }`. The paths
+   count as set by the operator then, so a patch of the holder still under way is `stale`. A peer may
+   claim them again; the operator takes over again.
+6. Cancelling the call, the holder's leaving and the session's closing free every path. Over HTTP the
+   claim lasts as long as its request, `wait=ack` is refused, and `claims` in the session's snapshot
+   shows that it holds. A failed opening of the app and its retry keep the claim.
+
+Windows see the holders in the session's status (`claims`: path to name). `ClaimBadge` goes around
+each control of a claimable path: while claimed the control is disabled and still shows the live
+value, and a badge names the holder: on a slider before the value, on a field above its corner. Hovered or
+focused, the badge grows into **Take over**. The freed control ignores the pointer for 300 ms, so a
+double click changes nothing, and gets the focus when the keyboard took over. A reset is disabled while one of its values is claimed.
+
+Named limits:
+
+- Commands cannot be claimed, and state a command sets for itself is not checked. No state a
+  session's own loop or commands write may be `claimable`.
+- A peer is known by its name; the operator and the Agent are known by their kind, which the hub
+  sets, and their names are reserved. The Agent has no identity between calls: its claim is shared by all
+  HTTP clients.
 
 ## Spin-up progress model {#progress}
 

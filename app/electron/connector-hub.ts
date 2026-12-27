@@ -18,7 +18,7 @@ import { ConnectorDialer, REPLACED, type DialedSession, type DialSocket } from "
 import { ConnectorEndpoint } from "../lib/connector/endpoint";
 import { connectorJson, OperationLog } from "../lib/connector/log";
 import {
-  CONNECTOR_PATH, ConnectorError, connectorError, DEFAULT_CONNECTOR_CONFIG, TARGET_PROVIDER,
+  AGENT_NAME, CONNECTOR_PATH, ConnectorError, connectorError, DEFAULT_CONNECTOR_CONFIG, TARGET_PROVIDER, USER_NAME,
   type AppConnectorMessage, type CommandList, type ConnectorCommand, type ConnectorConfig, type ConnectorMessage,
   type ConnectorState, type InvokeOptions,
 } from "../lib/connector/types";
@@ -31,11 +31,8 @@ const STATE_PUSH_MS = 100;
 const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 const MAX_UNSENT_BYTES = 16 * 1024 * 1024;
 export const HUB_NAME = "foveacam";
-/** The log name of every HTTP client. */
-export const AGENT_NAME = "agent";
-/** The log name of a command run from the popup. */
-export const USER_NAME = "user";
-const RESERVED = [HUB_NAME, AGENT_NAME, USER_NAME, TARGET_PROVIDER];
+/** Whatever their case. The operator and the Agent go by the last two in what people read. */
+const RESERVED = [HUB_NAME, TARGET_PROVIDER, USER_NAME, AGENT_NAME, "operator"];
 
 interface WsSocket extends DialSocket {
   readyState: number;
@@ -73,8 +70,8 @@ class Participant implements ProviderRoute {
       dispatcher.invoke(name, command, args, { ackMs, doneMs, signal, onAck: ack, onProgress: progress }));
   }
 
-  call(command: string, args: unknown, options: InvokeOptions): Promise<unknown> {
-    return this.endpoint.invoke(command, args, options);
+  call(command: string, args: unknown, { by, ...options }: InvokeOptions): Promise<unknown> {
+    return this.endpoint.invoke(command, args, this.goneCode === "app_closed" ? { ...options, by } : options);
   }
 }
 
@@ -261,7 +258,7 @@ export class ConnectorHub {
   }
 
   private join(ws: WsSocket, name: string, kind: string, address: string, dialed: DialedSession | null): Peer {
-    if (RESERVED.includes(name) || Object.hasOwn(agentContracts(), name))
+    if (RESERVED.includes(name.toLowerCase()) || Object.hasOwn(agentContracts(), name))
       throw new ConnectorError("bad_name", `${name} is reserved for FoveaCam.`);
     const old = this.peers.get(name);
     if (old) {

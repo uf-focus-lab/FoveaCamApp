@@ -161,12 +161,14 @@ export type Contract = {
   /** What a caller asked for, made admissible: takes and returns the whole state, and is pure.
    *  What only the hardware can refuse is refused by the session's `watch`. */
   normalise?(next: any, previous: any): any;
+  /** State a peer may claim: every widget that edits it stands in a `ClaimBadge`. */
+  claimable?: readonly string[];
   /** Telemetry keys delivered as credited streams, read only by views that open them. */
   streams?: Record<string, CreditedStream>;
 };
 
 export function defineContract<C extends Contract>(
-  contract: C & { normalise?(next: C["state"], previous: C["state"]): C["state"] },
+  contract: C & { normalise?(next: C["state"], previous: C["state"]): C["state"]; claimable?: readonly (keyof C["state"])[] },
 ): C {
   return contract;
 }
@@ -529,6 +531,8 @@ export type SessionStatus = {
   error: string | null;
   progress: ProgressItem[] | null;
   reopen?: boolean;
+  /** Who alone may change a path now, by path. */
+  claims?: Record<string, string>;
 };
 
 /** A renderer's state write. `edit` grows with every local edit in the window. */
@@ -564,6 +568,8 @@ export const topic = {
   setState: (session: string) => `set:${session}`,
   /** A request: `{ set, base? }`, answered with a `PatchAnswer`. */
   patch: (session: string) => `patch:${session}`,
+  /** A request: `{ paths }`. The operator ends the claims on them. */
+  takeOver: (session: string) => `takeover:${session}`,
   // Per-session interest. Payload is either the legacy session name or
   // `{ name, passive?: boolean, scope?: number }`; passive observers receive state/telemetry
   // without counting toward session activation.

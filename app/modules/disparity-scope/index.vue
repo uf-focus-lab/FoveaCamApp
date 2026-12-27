@@ -42,6 +42,8 @@ import UiIcon from "@src/ui/UiIcon.vue";
 import { lockMark, repeatingMark, type LockMark } from "@src/components/vergence-lock";
 import InlineSelect from "@src/components/InlineSelect.vue";
 import Drawer from "@src/components/Drawer.vue";
+import ClaimBadge from "@src/components/ClaimBadge.vue";
+import { claimsOn } from "@src/composables/claims";
 import RangeSlider from "@src/ui/RangeSlider.vue";
 import { useCenterView } from "@src/composables/center-view";
 import { useLocalEcho, usePatched, withinPixel } from "@src/composables/liveInput";
@@ -153,8 +155,11 @@ const expand_x = tuned("expand_x");
 const expand_y = tuned("expand_y");
 const resetTuned = (keys: readonly (keyof Tuning)[]) =>
   session.patch(Object.fromEntries(keys.map((key) => [`tuning.${key}`, DEFAULT_TUNING[key]])));
-const resetAllParams = () => resetTuned(["scale", "min_score", "expand_x", "expand_y", "timeout"]);
-const resetGains = () => resetTuned(["pan", "depth", "v_shift"]);
+const PARAMS = ["scale", "min_score", "expand_x", "expand_y", "timeout"] as const;
+/** Why a reset of all `keys` is off. */
+const claimOn = (keys: readonly (keyof Tuning)[]) => claimsOn(session, keys.map((key) => `tuning.${key}`))?.title;
+const paramsClaim = computed(() => claimOn(PARAMS));
+const gainsClaim = computed(() => claimOn(GAINS.map(({ key }) => key)));
 
 // --- vergence PID debug/manual-nudge sliders --------------------------------
 type Dof = "verge" | "panX" | "panY" | "v_shift";
@@ -382,49 +387,59 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
       <div class="options">
         <h4>
           <span>Parameters</span>
-          <button class="reset" title="Reset to defaults" @click="resetAllParams"><Icon :icon="faArrowRotateLeft" /></button>
+          <button class="reset" :title="paramsClaim ?? 'Reset to defaults'" :disabled="!!paramsClaim" @click="resetTuned(PARAMS)"><Icon :icon="faArrowRotateLeft" /></button>
         </h4>
-        <RangeSlider
-          v-model="scale_ratio"
-          :min="0"
-          :max="1"
-          :neutral="DEFAULT_TUNING.scale"
-          :step="0.01"
-        >
-          <span>Template Scale</span>
-          <span>{{ (1 + (match_zoom - 1) * clamp(scale_ratio, [0, 1])).toFixed(2) }}</span>
-        </RangeSlider>
-        <RangeSlider v-model="min_score" :min="0" :max="1" :neutral="DEFAULT_TUNING.min_score" :step="0.01">
-          <span>Min Match Score</span>
-          <span>{{ min_score.toFixed(2) }}</span>
-        </RangeSlider>
-        <RangeSlider
-          v-model="timeout_ratio"
-          :min="0"
-          :max="1"
-          :neutral="timeoutScale.toRatio(DEFAULT_TUNING.timeout)"
-          :step="0.01"
-          title="Convergence window after the last activity. Hard left disables auto-vergence corrections — a running tracker keeps the foveas following its target; hard right never times out."
-        >
-          <span>Timeout</span>
-          <span>
-            <!-- Tinted: the hard-left knob sits ~0 px from the
-                 ~100 ms position, so the label is the disambiguator. -->
-            <template v-if="timeout_disabled"
-              ><span :style="{ color: 'var(--warn)' }">disabled</span></template
-            >
-            <template v-else-if="timeout_ms !== Infinity">{{ timeout_ms }} ms</template>
-            <template v-else> &#x221E; </template>
-          </span>
-        </RangeSlider>
-        <RangeSlider v-model="expand_x" :min="1.0" :max="4.0" :neutral="DEFAULT_TUNING.expand_x" :step="0.1">
-          <span>X Expansion</span>
-          <span>{{ (expand_x * 100).toFixed(1) }}%</span>
-        </RangeSlider>
-        <RangeSlider v-model="expand_y" :min="1.0" :max="4.0" :neutral="DEFAULT_TUNING.expand_y" :step="0.1">
-          <span>Y Expansion</span>
-          <span>{{ (expand_y * 100).toFixed(1) }}%</span>
-        </RangeSlider>
+        <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.scale']">
+          <RangeSlider
+            v-model="scale_ratio" :disabled="claimed"
+            :min="0"
+            :max="1"
+            :neutral="DEFAULT_TUNING.scale"
+            :step="0.01"
+          >
+            <span>Template Scale</span>
+            <span>{{ (1 + (match_zoom - 1) * clamp(scale_ratio, [0, 1])).toFixed(2) }}</span>
+          </RangeSlider>
+        </ClaimBadge>
+        <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.min_score']">
+          <RangeSlider v-model="min_score" :disabled="claimed" :min="0" :max="1" :neutral="DEFAULT_TUNING.min_score" :step="0.01">
+            <span>Min Match Score</span>
+            <span>{{ min_score.toFixed(2) }}</span>
+          </RangeSlider>
+        </ClaimBadge>
+        <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.timeout']">
+          <RangeSlider
+            v-model="timeout_ratio" :disabled="claimed"
+            :min="0"
+            :max="1"
+            :neutral="timeoutScale.toRatio(DEFAULT_TUNING.timeout)"
+            :step="0.01"
+            title="Convergence window after the last activity. Hard left disables auto-vergence corrections — a running tracker keeps the foveas following its target; hard right never times out."
+          >
+            <span>Timeout</span>
+            <span>
+              <!-- Tinted: the hard-left knob sits ~0 px from the
+                   ~100 ms position, so the label is the disambiguator. -->
+              <template v-if="timeout_disabled"
+                ><span :style="{ color: 'var(--warn)' }">disabled</span></template
+              >
+              <template v-else-if="timeout_ms !== Infinity">{{ timeout_ms }} ms</template>
+              <template v-else> &#x221E; </template>
+            </span>
+          </RangeSlider>
+        </ClaimBadge>
+        <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.expand_x']">
+          <RangeSlider v-model="expand_x" :disabled="claimed" :min="1.0" :max="4.0" :neutral="DEFAULT_TUNING.expand_x" :step="0.1">
+            <span>X Expansion</span>
+            <span>{{ (expand_x * 100).toFixed(1) }}%</span>
+          </RangeSlider>
+        </ClaimBadge>
+        <ClaimBadge slider v-slot="{ claimed }" :session :paths="['tuning.expand_y']">
+          <RangeSlider v-model="expand_y" :disabled="claimed" :min="1.0" :max="4.0" :neutral="DEFAULT_TUNING.expand_y" :step="0.1">
+            <span>Y Expansion</span>
+            <span>{{ (expand_y * 100).toFixed(1) }}%</span>
+          </RangeSlider>
+        </ClaimBadge>
         <h4><span>Display</span></h4>
         <label
           class="entry"
@@ -484,22 +499,23 @@ const statusText = computed(() => telemetry.fault?.kind === "halted" ? telemetry
       <div class="options">
         <h4 title="Share of the measured error taken per step">
           <span>Gains</span>
-          <button class="reset" title="Reset to defaults" @click="resetGains"><Icon :icon="faArrowRotateLeft" /></button>
+          <button class="reset" :title="gainsClaim ?? 'Reset to defaults'" :disabled="!!gainsClaim" @click="resetTuned(GAINS.map(({ key }) => key))"><Icon :icon="faArrowRotateLeft" /></button>
         </h4>
-        <RangeSlider
-          v-for="g in GAINS"
-          :key="g.key"
-          :model-value="gains[g.key].value"
-          @update:model-value="gains[g.key].value = $event"
-          :title="g.title"
-          :min="g.range[0]"
-          :max="g.range[1]"
-          :neutral="DEFAULT_TUNING[g.key]"
-          :step="g.step"
-        >
-          <span>{{ g.label }}</span>
-          <span>{{ gains[g.key].value.toFixed(2) }}</span>
-        </RangeSlider>
+        <ClaimBadge slider v-for="g in GAINS" :key="g.key" v-slot="{ claimed }" :session :paths="[`tuning.${g.key}`]">
+          <RangeSlider
+            :disabled="claimed"
+            :model-value="gains[g.key].value"
+            @update:model-value="gains[g.key].value = $event"
+            :title="g.title"
+            :min="g.range[0]"
+            :max="g.range[1]"
+            :neutral="DEFAULT_TUNING[g.key]"
+            :step="g.step"
+          >
+            <span>{{ g.label }}</span>
+            <span>{{ gains[g.key].value.toFixed(2) }}</span>
+          </RangeSlider>
+        </ClaimBadge>
       </div>
       <!-- Column 3: Vergence Angles -->
       <div class="options">

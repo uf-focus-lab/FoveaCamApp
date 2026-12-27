@@ -26,9 +26,9 @@ export function attachConnector(hub: Hub, post: (message: AppConnectorMessage) =
     const { name } = session;
     const endpoint = new ConnectorEndpoint(
       message => post({ type: "connector", session: name, message }),
-      ({ command, args }, { ack, signal, progress }) => {
+      ({ command, args, by }, { ack, signal, progress }) => {
         ack();
-        return session.invokeCommand(command, args, { signal, progress });
+        return session.invokeCommand(command, args, { signal, progress, by });
       },
     );
     endpoints.set(name, endpoint);

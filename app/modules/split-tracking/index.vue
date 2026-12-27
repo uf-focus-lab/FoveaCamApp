@@ -18,6 +18,7 @@ You may find the full license in project root directory.
 <script setup lang="ts">
 import UiNumberField from "@src/ui/UiNumberField.vue";
 import "@src/ui/native-controls.css";
+import ClaimBadge from "@src/components/ClaimBadge.vue";
 import { useMirrorVoltRange } from "@src/components/controller-session";
 import { computed, reactive, ref } from "vue";
 import { ROLE, THEME } from "@lib/camera-config";
@@ -277,17 +278,17 @@ const drawer_height = ref(0);
 
       <div class="field">
         <span class="label">Tile Size</span>
-        <label class="num">
-          <UiNumberField v-model="tileSize" label="Tile size" :title="`${MIN_TILE}–${MAX_TILE} px`" unit="px" bounded :min="MIN_TILE" :max="MAX_TILE" :step="16" :digits="0" />
-        </label>
+        <ClaimBadge v-slot="{ claimed }" :session :paths="['tile.w', 'tile.h']" class="tile"><label class="num">
+          <UiNumberField v-model="tileSize" :disabled="claimed" label="Tile size" :title="`${MIN_TILE}–${MAX_TILE} px`" unit="px" bounded :min="MIN_TILE" :max="MAX_TILE" :step="16" :digits="0" />
+        </label></ClaimBadge>
       </div>
 
       <div class="field">
         <span class="label">PID Gains</span>
         <div class="gains">
-          <label><span>Kp</span><UiNumberField v-model="kp" label="Kp" :min="0" :max="100" :step="0.05" :digits="3" /></label>
-          <label><span>Ki</span><UiNumberField v-model="ki" label="Ki" :min="0" :max="100" :step="0.01" :digits="3" /></label>
-          <label><span>Kd</span><UiNumberField v-model="kd" label="Kd" :min="0" :max="100" :step="0.01" :digits="3" /></label>
+          <ClaimBadge v-slot="{ claimed }" :session :paths="['gains.kp']"><label><span>Kp</span><UiNumberField v-model="kp" :disabled="claimed" label="Kp" :min="0" :max="100" :step="0.05" :digits="3" /></label></ClaimBadge>
+          <ClaimBadge v-slot="{ claimed }" :session :paths="['gains.ki']"><label><span>Ki</span><UiNumberField v-model="ki" :disabled="claimed" label="Ki" :min="0" :max="100" :step="0.01" :digits="3" /></label></ClaimBadge>
+          <ClaimBadge v-slot="{ claimed }" :session :paths="['gains.kd']"><label><span>Kd</span><UiNumberField v-model="kd" :disabled="claimed" label="Kd" :min="0" :max="100" :step="0.01" :digits="3" /></label></ClaimBadge>
         </div>
       </div>
 
@@ -413,6 +414,8 @@ const drawer_height = ref(0);
     align-items: center;
     gap: 1ch;
   }
+
+  .tile { inline-size: fit-content; }
 
   .gains {
     display: flex;

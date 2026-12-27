@@ -398,6 +398,8 @@ export type Session<C extends Contract> = {
   ): Promise<CommandsOf<C>[K]["ret"]>;
   /** Sets single values by path, `{ "gains.kp": 0.2 }`, and answers with what is in force. */
   patch(set: PatchSet<StateOf<C>>): Promise<PatchAnswer>;
+  /** Ends every claim on these paths (`status.claims`). */
+  takeOver(paths: readonly string[]): Promise<void>;
 };
 
 export type CallOptions = {
@@ -991,6 +993,7 @@ export function useSession<C extends Contract>(
     view,
     call: (cname, arg, { expected } = {}) => ask(String(cname), topic.command(name, String(cname)), arg, expected),
     patch: (set) => ask(Object.keys(set).join(", "), topic.patch(name), { set }),
+    takeOver: (paths) => ask("Take over", topic.takeOver(name), { paths }),
   };
 }
 

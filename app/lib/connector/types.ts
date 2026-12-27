@@ -12,6 +12,10 @@ import type { JsonSchema } from "../agent/types.js";
 export const CONNECTOR_PATH = "/connect";
 /** The app's own provider for the calibration target on the TeleCanvas display. */
 export const TARGET_PROVIDER = "target";
+/** The log name of every HTTP client. */
+export const AGENT_NAME = "agent";
+/** The log name of a command run from the app's own windows. */
+export const USER_NAME = "user";
 export const DEFAULT_ACK_MS = 2_000;
 export const DEFAULT_DONE_MS = 60_000;
 
@@ -27,6 +31,8 @@ export interface ConnectorCommand {
   unavailable: string | null;
   /** It moves hardware, so a UI asks before it runs one. Default false. */
   moves?: boolean;
+  /** Its call stays open as long as its caller wants, and several run at a time. Default false. */
+  open?: boolean;
 }
 
 /** A provider's whole list; empty once the provider leaves. */
@@ -68,7 +74,8 @@ export type ConnectorMessage =
   | ({ type: "error"; id: null } & ConnectorFault);
 
 export type CallMessage =
-  | { type: "invoke"; id: number; command: string; args?: unknown; ackMs?: number; doneMs?: number }
+  /** `by`, the caller, reaches app sessions only; what an accessory writes there is ignored. */
+  | { type: "invoke"; id: number; command: string; args?: unknown; ackMs?: number; doneMs?: number; by?: Caller }
   /** The provider has the call and its handler has started. */
   | { type: "ack"; id: number }
   | { type: "cancel"; id: number }
@@ -83,6 +90,9 @@ export interface AppConnectorMessage {
   message: ConnectorMessage;
 }
 
+/** Who calls. Only its kind makes a caller the operator or the Agent, never its name. */
+export interface Caller { readonly kind: "operator" | "agent" | "peer"; readonly name: string }
+
 export interface InvokeOptions {
   /** Request to acknowledgement; default 2 s. */
   ackMs?: number;
@@ -91,6 +101,10 @@ export interface InvokeOptions {
   signal?: AbortSignal;
   onAck?(): void;
   onProgress?(value: unknown): void;
+  /** Set by the app where it calls for its operator or the Agent; any other caller is a peer. */
+  as?: "operator" | "agent";
+  /** Set by the dispatcher for an app session. */
+  by?: Caller;
 }
 
 /** A call whose two answers are awaited apart; both reject with the same `ConnectorError`. */
@@ -103,6 +117,7 @@ export interface PendingCall<R = unknown> {
 
 /** What a command handler receives beside its arguments. */
 export interface CallContext {
+  by?: Caller;
   /** Aborted when the caller cancels or leaves, or when the call ran out of time. */
   signal: AbortSignal;
   progress(value: unknown): void;

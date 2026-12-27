@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+// Mounts a component on plain objects, for tests of what it does without a DOM.
+import { createRenderer, h, markRaw, nextTick, type Component } from "vue";
+
+export type Node = { tag: string; children: Node[]; parent: Node | null; props: Record<string, any>; listeners: Record<string, (event: any) => void>; [key: string]: any };
+
+function node(tag: string): Node {
+  const self: Node = {
+    tag, children: [], parent: null, props: {}, listeners: {}, value: "",
+    addEventListener: (type: string, fn: (event: any) => void) => { self.listeners[type] = fn; },
+    removeEventListener() {}, matches: () => false, getRootNode: () => ({}),
+  };
+  Object.defineProperty(self, "parentElement", { get: () => self.parent });
+  return markRaw(self);
+}
+const { createApp } = createRenderer<Node, Node>({
+  createElement: node, createText: () => node("#text"), createComment: () => node("#comment"),
+  setText() {}, setElementText() {},
+  parentNode: n => n.parent,
+  nextSibling: n => n.parent?.children[n.parent.children.indexOf(n) + 1] ?? null,
+  insert(child, parent, anchor) {
+    child.parent = parent;
+    parent.children.splice(anchor ? parent.children.indexOf(anchor) : parent.children.length, 0, child);
+  },
+  remove(child) { child.parent?.children.splice(child.parent.children.indexOf(child), 1); },
+  patchProp(el, key, _, value) { el.props[key] = value; },
+});
+
+export const all = (n: Node): Node[] => [n, ...n.children.flatMap(all)];
+export async function mount(component: Component, props: () => Record<string, unknown>, slots?: object) {
+  const root = node("root");
+  createApp({ render: () => h(component, props(), slots) }).mount(root);
+  await nextTick();
+  return all(root);
+}

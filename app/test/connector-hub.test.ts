@@ -7,8 +7,9 @@ import { UtilityHttpServer } from "../electron/utility-http";
 import { ConnectorEndpoint, type InvokeHandler } from "../lib/connector/endpoint";
 import { LOG_CAPACITY, OperationLog, watchLog } from "../lib/connector/log";
 import { ConnectorError, type CommandList, type ConnectorCommand, type ConnectorMessage } from "../lib/connector/types";
-import { Channel } from "../lib/orchestrator/protocol";
+import { Channel, type Contract } from "../lib/orchestrator/protocol";
 import { manualControl } from "../modules/manual-control/contract";
+import { splitTracking } from "../modules/split-tracking/contract";
 import { attachConnector } from "../orchestrator/connector-link";
 import { AgentRuntime } from "../orchestrator/agent-runtime";
 import { Hub, ServerSession } from "../orchestrator/runtime";
@@ -61,12 +62,15 @@ const listed = (hub: ConnectorHub, provider: string, count = 1) =>
   vi.waitFor(() => expect(hub.dispatcher.lists().find(l => l.peer === provider)?.list).toHaveLength(count));
 
 /** One app process: a real session behind the message channel main uses. */
-function app(hub: ConnectorHub) {
-  const sessions = new Hub();
-  const session = sessions.add(new ServerSession("manual-control", manualControl));
+function manual() {
+  const session = new ServerSession("manual-control", manualControl);
   session.command("steer", async () => {});
   session.command("previewVolts", async () => []);
-  session.onExpose(() => ({ steer: null }));
+  return session.onExpose(() => ({ steer: null }));
+}
+function app<C extends Contract = typeof manualControl>(hub: ConnectorHub, session = manual() as unknown as ServerSession<C>) {
+  const sessions = new Hub();
+  sessions.add(session);
   const agent = new AgentRuntime(sessions);
   const link = hub.attachApp(message => queueMicrotask(() => receive(structuredClone(message))));
   const receive = attachConnector(sessions, message => { link.receive(structuredClone(message)); });
@@ -90,8 +94,8 @@ describe("accessories", () => {
 
   it("refuses reserved names, malformed messages and calls before hello", async () => {
     const { hub, port } = await launch();
-    const { seen } = await accessory(port, "mirror-link");
-    expect(seen).toMatchObject([{ type: "error", id: null, code: "bad_name" }]);
+    for (const name of ["mirror-link", "operator", "Operator", "agent", "Agent", "USER"])
+      expect((await accessory(port, name)).seen).toMatchObject([{ type: "error", id: null, code: "bad_name" }]);
     const strip = await accessory(port, "strip");
     strip.send({ type: "invoke", command: "x.y" });
     strip.send({ type: "commands", list: [show, show] });
@@ -426,6 +430,79 @@ describe("app sessions", () => {
     strip.ws.close();
     await vi.waitFor(() => expect(session.connectors.peers()).toEqual([]));
     expect(changed).toHaveBeenLastCalledWith([]);
+  });
+});
+
+describe("claims", () => {
+  const holders = (session: ServerSession<any>) => (session.agentSnapshot() as { status: { claims?: Record<string, string> } }).status.claims;
+  const splitApp = (hub: ConnectorHub) => app(hub, new ServerSession("split-tracking", splitTracking));
+
+  it("runs one per peer at a time each, under the caller's own name, until the peer leaves", async () => {
+    const { hub, port } = await launch();
+    const { session, open } = splitApp(hub);
+    open();
+    await listed(hub, "split-tracking", 2);
+    const [strip, table] = [await accessory(port, "strip"), await accessory(port, "table")];
+    const onProgress = vi.fn();
+    const mine = strip.invoke("split-tracking.claim", { paths: ["gains.kp"] }, { onProgress });
+    mine.catch(() => {});
+    await vi.waitFor(() => expect(onProgress).toHaveBeenCalledWith({ rev: 0, set: { "gains.kp": 0.5 } }));
+    // The name is the connection's, whatever the message says.
+    table.send({ type: "invoke", id: 99, command: "split-tracking.patch", args: { set: { "gains.kp": 1 }, base: 0 }, by: "strip" });
+    await vi.waitFor(() => expect(table.seen.at(-1)).toMatchObject({ type: "error", id: 99, code: "refused", message: "gains.kp is controlled by strip" }));
+    table.invoke("split-tracking.claim", { paths: ["gains.ki"] }).catch(() => {});
+    await vi.waitFor(() => expect(holders(session)).toEqual({ "gains.kp": "strip", "gains.ki": "table" }));
+    await expect(strip.invoke("split-tracking.patch", { set: { "gains.kp": 1 }, base: 0 })).resolves.toMatchObject({ set: { "gains.kp": 1 } });
+    await expect(strip.invoke("split-tracking.patch", { set: { "gains.kp": 1 } })).rejects.toMatchObject({ code: "invalid_args" });
+    strip.ws.close();
+    await vi.waitFor(() => expect(holders(session)).toEqual({ "gains.ki": "table" }));
+  });
+
+  it("over HTTP lasts as long as its request, and one caller holds eight at most", async () => {
+    const { hub, port } = await launch();
+    const { session, open } = splitApp(hub);
+    open();
+    await accessory(port, "arm", [{ name: "hold", unavailable: null, open: true }], (_message, { signal }) => onceAborted(signal));
+    await listed(hub, "split-tracking", 2);
+    await listed(hub, "arm");
+    const claim = (query: string, signal?: AbortSignal) => fetch(`http://127.0.0.1:${port}/agent/v1/commands/split-tracking.claim${query}`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ argument: { paths: ["gains.kp"] } }), signal });
+    const refused = await claim("?wait=ack");
+    expect([refused.status, await refused.json()]).toMatchObject([400, { error: { code: "invalid_wait" } }]);
+    const client = new AbortController();
+    claim("", client.signal).catch(() => {});
+    await vi.waitFor(() => expect(holders(session)).toEqual({ "gains.kp": "Agent" }));
+    client.abort();
+    await vi.waitFor(() => expect(holders(session)).toEqual({}));
+
+    const strip = await accessory(port, "strip");
+    const holds = Array.from({ length: 8 }, () => strip.request("arm.hold"));
+    await Promise.all(holds.map(({ acked }) => acked));
+    await expect(strip.invoke("split-tracking.claim", { paths: ["gains.kp"] })).rejects.toMatchObject({ code: "busy" });
+    holds[0]!.cancel();
+    await expect(holds[0]!.done).rejects.toMatchObject({ code: "cancelled" });
+    await vi.waitFor(async () => {
+      const mine = strip.request("split-tracking.claim", { paths: ["gains.kp"] });
+      mine.done.catch(() => {});
+      await mine.acked;
+    });
+    for (const { done } of holds) done.catch(() => {});
+  });
+
+  it("ends when the app's window goes, and has no time limit", async () => {
+    const { hub, port } = await launch();
+    const { session, open, close } = splitApp(hub);
+    open();
+    await listed(hub, "split-tracking", 2);
+    const strip = await accessory(port, "strip");
+    const mine = strip.request("split-tracking.claim", { paths: ["gains.kp"] });
+    await mine.acked;
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try { await vi.advanceTimersByTimeAsync(3_600_000); } finally { vi.useRealTimers(); }
+    expect(holders(session)).toEqual({ "gains.kp": "strip" });
+    close();
+    await expect(mine.done).rejects.toMatchObject({ code: "app_closed" });
+    await vi.waitFor(() => expect(holders(session)).toEqual({}));
   });
 });
 

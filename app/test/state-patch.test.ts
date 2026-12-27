@@ -7,6 +7,7 @@ import { effectScope, nextTick, shallowRef } from "vue";
 import { Channel, defineContract, topic, type Contract } from "@lib/orchestrator/protocol";
 import { namesOneValue, pathsOf, withValue } from "@lib/orchestrator/state-patch";
 import { splitTracking } from "@modules/split-tracking/contract";
+import type { Caller } from "../lib/connector/types";
 import { Hub, OPERATOR, ServerSession, undoing } from "@orchestrator/runtime";
 import { AgentRuntime } from "@orchestrator/agent-runtime";
 import { newestInTurn, usePatched } from "@src/composables/liveInput";
@@ -17,7 +18,8 @@ let agent: AgentRuntime;
 let window: Channel;
 const seen: { key: string; value: unknown }[] = [];
 const patch = (set: object, base?: number) => window.request(topic.patch("split-tracking"), { set, base });
-const agentPatch = (set: Record<string, unknown>, revision?: number) =>
+const now = () => (session.agentSnapshot() as { revision: number }).revision;
+const agentPatch = (set: Record<string, unknown>, revision = now()) =>
   agent.request({ kind: "patch-state", session: "split-tracking", patch: set, revision }) as Promise<any>;
 
 beforeEach(() => {
@@ -101,6 +103,13 @@ describe("a patch", () => {
     expect(events.map(({ revision }) => revision)).toEqual([1, 2, 3, 4]);
   });
 
+  it.each([undefined, null, "0", "abc", NaN, -1, 0.5, Infinity])("of a peer or the Agent needs a revision, not %s", async (base) => {
+    const refusal = { code: "invalid", message: expect.stringContaining("needs the revision") };
+    await expect(agent.request({ kind: "patch-state", session: "split-tracking", patch: { "gains.ki": 1 }, revision: base as number })).rejects.toMatchObject(refusal);
+    await expect((async () => session.invokeCommand("patch", { set: { "gains.ki": 1 }, base }, { by: peer("strip") }))()).rejects.toMatchObject(refusal);
+    expect(session.state.gains.ki).toBe(0);
+  });
+
   it("that a watcher refuses leaves the state and its watchers as they were", async () => {
     const kp = vi.fn();
     session.onState((key) => key === "gains" && kp(session.state.gains.kp));
@@ -118,7 +127,6 @@ describe("a patch", () => {
     const { revision } = await agentPatch({ "gains.kp": 0.1 });
     expect(await agentPatch({ gains: { ki: 1 } }, revision)).toMatchObject({ set: { "gains.ki": 1 } });
     await expect(agentPatch({ gains: { kp: 0.5, ki: 0, kd: 0 } }, revision)).rejects.toMatchObject({ code: "stale" });
-    await expect(agentPatch({ gains: { ki: 1 } })).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("needs the revision") });
     await expect(patch({ gains: { kp: 1 } })).rejects.toMatchObject({ code: "invalid" });
   });
 
@@ -149,6 +157,86 @@ describe("a patch", () => {
   });
 });
 
+const peer = (name: string): Caller => ({ kind: "peer", name });
+
+describe("a claim", () => {
+  const taken = (path: string, by: string) => ({ code: "refused", message: `${path} is controlled by ${by}` });
+  function claim(by: Caller, paths: string[]) {
+    const stop = new AbortController(), progress = vi.fn();
+    const done = Promise.resolve().then(() => session.invokeCommand("claim", { paths }, { by, signal: stop.signal, progress }));
+    done.catch(() => {});
+    return { done, progress, cancel: () => stop.abort(new Error("left")) };
+  }
+  const peerPatch = (by: string, set: object, base = now()) => session.invokeCommand("patch", { set, base }, { by: peer(by) }) as Promise<unknown>;
+  const holders = () => (session.agentSnapshot() as { status: { claims?: Record<string, string> } }).status.claims ?? {};
+
+  it("knows the operator and the Agent by their kind, not by a name", async () => {
+    const mine = claim({ kind: "agent", name: "agent" }, ["gains.kp"]);
+    await flush();
+    for (const name of ["operator", "Agent", "agent", "user"]) {
+      expect(() => session.invokeCommand("patch", { set: { "gains.kd": 1 } }, { by: peer(name) })).toThrow("needs the revision");
+      expect(() => peerPatch(name, { "gains.kp": 1 })).toThrow("gains.kp is controlled by Agent");
+    }
+    await agentPatch({ "gains.kp": 1 });
+    mine.cancel();
+  });
+
+  it("lets only its caller change its paths, and tells it where to go on from", async () => {
+    const strip = claim(peer("strip"), ["gains.kp"]);
+    await flush();
+    expect(strip.progress.mock.calls).toEqual([[{ rev: now(), set: { "gains.kp": 0.5 } }]]);
+    expect(holders()).toEqual({ "gains.kp": "strip" });
+    await expect(patch({ "gains.kp": 1, "gains.ki": 1 })).rejects.toMatchObject(taken("gains.kp", "strip"));
+    await expect(agentPatch({ gains: { kp: 1 } })).rejects.toMatchObject(taken("gains.kp", "strip"));
+    expect(() => peerPatch("other", { "gains.kp": 1 })).toThrow("gains.kp is controlled by strip");
+    expect(session.state.gains).toEqual({ kp: 0.5, ki: 0, kd: 0 });
+    await patch({ "gains.ki": 1 });
+    expect(peerPatch("strip", { "gains.kp": 2 })).toMatchObject({ set: { "gains.kp": 2 } });
+  });
+
+  it("puts a window's whole-field write back when it changes a claimed value, and takes one that does not", async () => {
+    claim(peer("strip"), ["gains.kp"]);
+    await flush();
+    const write = (value: object) => window.emit(topic.setState("split-tracking"), { key: "gains", value, edit: 7 });
+    write({ kp: 9, ki: 3, kd: 0 });
+    await flush();
+    expect(session.state.gains).toEqual({ kp: 0.5, ki: 0, kd: 0 });
+    expect(seen).toEqual([{ key: "gains", value: { kp: 0.5, ki: 0, kd: 0 }, edit: 7 }]);
+    write({ kp: 0.5, ki: 3, kd: 0 });
+    await flush();
+    expect(session.state.gains.ki).toBe(3);
+  });
+
+  it("is all or nothing, one per path, of single values that can be claimed, and never the operator's", async () => {
+    const strip = claim(peer("strip"), ["gains.kp"]);
+    await flush();
+    await expect(claim(peer("other"), ["gains.ki", "gains.kp"]).done).rejects.toMatchObject(taken("gains.kp", "strip"));
+    await expect(claim(peer("strip"), ["gains.kp"]).done).rejects.toMatchObject(taken("gains.kp", "strip"));
+    expect(holders()).toEqual({ "gains.kp": "strip" });
+    for (const paths of [["gains"], ["gains.x1"], ["undistort.L"], ["tracker_type"], [], Array(65).fill("gains.kd")])
+      await expect(claim(peer("other"), paths).done).rejects.toMatchObject({ code: "invalid" });
+    await expect(claim(OPERATOR, ["gains.kd"]).done).rejects.toMatchObject({ code: "invalid" });
+    strip.cancel();
+    await expect(strip.done).rejects.toThrow("left");
+    expect(holders()).toEqual({});
+    await patch({ "gains.kp": 1 });
+  });
+
+  it("loses what the operator takes over, and ends when nothing is left", async () => {
+    const strip = claim(peer("strip"), ["gains.kp", "gains.ki", "tile.w"]);
+    await flush();
+    await window.request(topic.takeOver("split-tracking"), { paths: ["gains.kp", "gains.kd"] });
+    expect(strip.progress).toHaveBeenLastCalledWith({ lost: ["gains.kp"], by: "operator" });
+    expect(holders()).toEqual({ "gains.ki": "strip", "tile.w": "strip" });
+    await patch({ "gains.kp": 1 });
+    const before = now();
+    await window.request(topic.takeOver("split-tracking"), { paths: ["gains.ki", "tile.w"] });
+    expect(() => peerPatch("strip", { "gains.ki": 1 }, before)).toThrow("gains.ki was set by the operator");
+    await expect(strip.done).resolves.toEqual({ reason: "taken over" });
+    expect(holders()).toEqual({});
+  });
+});
+
 describe("a path the caller did not name", () => {
   const contract = defineContract({
     state: { low: 0, high: 10 }, telemetry: {}, frames: [] as const, commands: {},
@@ -160,6 +248,14 @@ describe("a path the caller did not name", () => {
     expect(pair.accept(OPERATOR, { low: 12 })).toEqual({ rev: 1, set: { low: 12, high: 12 } });
     expect(watched.mock.calls).toEqual([["low", 12], ["high", 12]]);
     expect(pair.accept(OPERATOR, { low: 3 })).toEqual({ rev: 2, set: { low: 3 } });
+  });
+  it("refuses the patch whole when another caller claimed it", async () => {
+    const pair = new ServerSession("pair", { ...contract, claimable: ["high"] }), stop = new AbortController();
+    void (pair.invokeCommand("claim", { paths: ["high"] }, { by: peer("strip"), signal: stop.signal, progress() {} }) as Promise<unknown>).catch(() => {});
+    expect(() => pair.accept(OPERATOR, { low: 12 })).toThrow("high is controlled by strip");
+    expect(pair.state).toMatchObject({ low: 0, high: 10 });
+    stop.abort();
+    pair.accept(OPERATOR, { low: 12 });
   });
   it("is corrected in the window that wrote it", async () => {
     const pair = new ServerSession("pair", contract), [a, b] = createEndpointPair(), got: unknown[] = [];
@@ -175,8 +271,8 @@ describe("a path the caller did not name", () => {
 
 it("paths end at single values: arrays, nulls and empty objects are one", () => {
   const defaults = { a: { b: 1, c: [1, 2] }, d: null, e: {} };
-  expect(["a.b", "a.c", "d", "e", "a.optional"].every((path) => namesOneValue(defaults, path))).toBe(true);
-  expect(["a", "a.c.0", "d.x", "x", "toString", "__proto__.x"].some((path) => namesOneValue(defaults, path))).toBe(false);
+  expect(["a.b", "a.c", "d", "e"].every((path) => namesOneValue(defaults, path))).toBe(true);
+  expect(["a", "a.missing", "a.c.0", "d.x", "x", "toString", "__proto__.x"].some((path) => namesOneValue(defaults, path))).toBe(false);
   expect(pathsOf(defaults, { a: { b: 2, c: [3] }, d: { x: 1 } })).toEqual([["a.b", 2], ["a.c", [3]], ["d", { x: 1 }]]);
   const next = withValue(defaults, "a.b", 5);
   expect(next).toEqual({ ...defaults, a: { b: 5, c: [1, 2] } });

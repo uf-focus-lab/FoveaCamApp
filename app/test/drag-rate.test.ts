@@ -136,6 +136,22 @@ it.each(surfaces)("$name lets go when the window loses focus mid-drag", async ({
   app.unmount();
 });
 
+it("RangeSlider disabled mid-drag lets go and drops what it had not sent", async () => {
+  const { default: Surface } = await import("@src/ui/RangeSlider.vue");
+  const sent: number[] = [], bound = reactive({ modelValue: 0, disabled: false });
+  const { app, find } = await mount(Surface, () => ({ ...bound, "onUpdate:modelValue": (v: number) => { sent.push(v); } }));
+  find("onPointerdown").props.onPointerdown(pointer(0));
+  fire("pointermove", pointer(5000));
+  const before = [...sent];
+  bound.disabled = true;
+  await nextTick();
+  fire("pointermove", pointer(2000));
+  runFrame();
+  expect(sent).toEqual(before);
+  app.unmount();
+  expect(sent).toEqual(before);
+});
+
 it("UiPosView adds up fine arrow steps while the mirror's reading is unchanged", async () => {
   const { default: Pad } = await import("@src/ui/UiPosView.vue");
   const xs: number[] = [];

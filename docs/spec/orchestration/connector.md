@@ -57,9 +57,9 @@ Source: `app/electron/connector-dialer.ts`
 | `error { id, code, message }` | both | Before `ack` the call was refused, after it the command failed. `id: null` means the hub refused a message that starts no call: not a valid message, or an `invoke` whose `id` is still running. An `invoke` refused for another reason is answered under its own `id`. |
 | `cancel { id }` | both | Stop the call. The provider still answers it with `done` or `error`, and that answer ends it. |
 
-The sender of `invoke` chooses the `id`, so both sides may start at 1. Names are 1-64 letters, digits, `_` or `-`. Session names, `agent`, `user`, `target` and `foveacam` are reserved. `kind` is at most 64 characters, `description` and `unavailable` 1024 each. A message is at most 4 MiB; a larger one ends the connection.
+The sender of `invoke` chooses the `id`, so both sides may start at 1. Names are 1-64 letters, digits, `_` or `-`. Session names, `agent`, `user`, `operator`, `target` and `foveacam` are reserved, in any case. `kind` is at most 64 characters, `description` and `unavailable` 1024 each. A message is at most 4 MiB; a larger one ends the connection.
 
-A list entry is `{ name, description?, args?, result?, unavailable, moves? }`. `moves: true` says the command moves hardware; the Connector window asks before it runs one, and the hub does not restrict it. `unavailable` is `null` when the command can be called now, otherwise the reason it cannot. `args` is a JSON schema checked before the call is delivered; it may use `type` (one of `object`, `array`, `string`, `number`, `boolean`, `null`), `properties`, `required`, `additionalProperties`, `items`, `prefixItems`, `enum`, `const` and `anyOf`. An object rejects properties the schema does not name. Without `args`, or with `true`, anything is accepted. `result` is documentation in the same form.
+A list entry is `{ name, description?, args?, result?, unavailable, moves?, open? }`. `open: true` is a command whose call stands for something held, such as a [claim](./orchestrator-protocol.md#claims): several calls of it run at a time, and it has no completion limit unless the caller gives one. `moves: true` says the command moves hardware; the Connector window asks before it runs one, and the hub does not restrict it. `unavailable` is `null` when the command can be called now, otherwise the reason it cannot. `args` is a JSON schema checked before the call is delivered; it may use `type` (one of `object`, `array`, `string`, `number`, `boolean`, `null`), `properties`, `required`, `additionalProperties`, `items`, `prefixItems`, `enum`, `const` and `anyOf`. An object rejects properties the schema does not name. Without `args`, or with `true`, anything is accepted. `result` is documentation in the same form.
 
 **A command whose schema the hub cannot read is refused at registration with `bad_message`**, together with the rest of its list; the previous list stays. The message names the field. Refused are, among others:
 
@@ -94,7 +94,8 @@ An accessory page that uses `ConnectorEndpoint` or the browser client sends `ack
 
 - A command exists while its provider does: a session's while its window has it open, an accessory's while it is connected.
 - A session name belongs to one app process: the one that sent its list last. Calls to the other process end with `app_closed`, and its closing changes nothing.
-- One call per command runs at a time.
+- One call per command runs at a time, except for `open` commands; one caller has at most 8 `open` calls.
+- A session is told who calls: the operator, the Agent or a peer by its connection's name, whatever the message says.
 - When a call runs out of time, its caller cancels or leaves, or the operator cancels it in the Connector window, the caller is answered at once and the provider receives `cancel`.
 - A command is busy from the `invoke` the hub delivers until its handler has returned. Until then a new call gets `busy`, also after `no_ack` or `timeout`, so work that ignores `cancel` never runs twice. An accessory that never answers a cancelled call keeps that command busy until it disconnects.
 - When a provider leaves, its commands vanish, calls to it fail and calls it made are cancelled.
