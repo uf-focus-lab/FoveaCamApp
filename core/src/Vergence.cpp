@@ -107,7 +107,7 @@ public:
     if (follow != follow_) {
       follow_ = follow;
       law_.seed(Arv::steadyNowNs());
-      send = std::exchange(tracking_, false);
+      send |= std::exchange(tracking_, false);
       lost_ = false;
       misses_ = 0;
     }

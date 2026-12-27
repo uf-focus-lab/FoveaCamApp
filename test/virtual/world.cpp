@@ -18,6 +18,7 @@
 #include "../../firmware/include/Board.h"
 #include "../../firmware/include/Firmware.h"
 #include "../../firmware/include/Motion.h"
+#include "../../firmware/include/Safety.h"
 #include "../fw-sim/sim.h"
 #include "PortPipe.h"
 #include "Serial.h"
@@ -254,6 +255,11 @@ void World::deliverToController() {
     put(controller_, toController_.front().bytes);
     rxOpenUntil_ = now_ + MS / 2;
   }
+}
+
+void World::tellUnderrun(uint8_t lane, uint64_t agoUs) {
+  Sim::Firmware firmware;
+  Safety::fault(Packet::FaultKind::Underrun, lane, 0, 0, Sim::nowUs() - agoUs);
 }
 
 void World::onTrigger(unsigned camera) {

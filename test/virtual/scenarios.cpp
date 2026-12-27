@@ -1626,6 +1626,59 @@ void addLaps(std::vector<Scenario> &out) {
     report.expect(before > 100, "at 0/0 before the output went off");
     report.expect(after == 0, "off, and not at 0/0");
   });
+  // An underrun told of only after the output went off leaves no brake to end when it is on again.
+  add("underrun-told-off", [](Rig &rig, Report &report) {
+    startDying(rig);
+    rig.world.run(500 * MS);
+    rig.post(false);
+    rig.world.runUntil([&] { return !rig.stream().probe().enabled; }, SEC);
+    const int64_t moment = rig.now() - 5 * MS;
+    const auto shown = [&] {
+      const auto pose = rig.stream().poseAt(moment);
+      return pose && pose->eyes[0].valid ? pose->eyes[0].d : Vec2{NAN, NAN};
+    };
+    const Vec2 before = shown();
+    rig.world.tellUnderrun(0, 30'000);
+    rig.world.run(600 * MS); // on again sooner is refused
+    rig.post(true);
+    rig.world.run(200 * MS);
+    const Vec2 after = shown();
+    report.say("(%.0f, %.0f) d shown 5 ms before it went off, (%.0f, %.0f) once on again", before.x, before.y, after.x, after.y);
+    report.expect(rig.stream().probe().enabled, "not on again");
+    report.expect(std::hypot(after.x - before.x, after.y - before.y) < 20, "another past once on again");
+  });
+  // Raw volts, as the apps that run before a mirror record steer: once off, the shown mirror comes to
+  // rest wherever in its ringing the output went.
+  add("raw-off", [](Rig &rig, Report &report) {
+    CalibrationInput raw;
+    raw.id = "raw";
+    rig.stream().setCalibration(raw);
+    double worst = 0, aimed = INFINITY;
+    for (int k = 0; k < 8; k++) {
+      if (k)
+        rig.post(true);
+      Aim aim[2];
+      aim[0].target = aim[1].target = Target::volts({30, -20});
+      const Refusal said = rig.stream().follow(LEFT | RIGHT, aim);
+      report.expect(said.fault == Fault::None, "refused: fault %d", int(said.fault));
+      rig.world.runUntil([&] { return rig.stream().probe().lanes[0].state == "streaming"; }, SEC);
+      rig.world.run(300 * MS + k * 130 * US);
+      const auto farthest = [&] {
+        const auto pose = rig.stream().poseAt(rig.now());
+        if (!pose || !pose->eyes[0].mirrorValid || !pose->eyes[1].mirrorValid)
+          return double(NAN);
+        const Vec2 l = pose->eyes[0].mirror, r = pose->eyes[1].mirror;
+        return std::max(std::hypot(l.x, l.y), std::hypot(r.x, r.y)) / double(Protocol::Limits::D_PER_VOLT);
+      };
+      aimed = std::min(aimed, farthest());
+      rig.post(false);
+      rig.world.run(600 * MS); // on again sooner is refused
+      worst = std::max(worst, farthest());
+      report.expect(farthest() < 0.1, "%.2f V shown once off", farthest());
+    }
+    report.say("%.1f V while on, at most %.2f V shown once off", aimed, worst);
+    report.expect(aimed > 30, "%.1f V shown while on", aimed);
+  });
   // A drag sends each lap it flies, not the laps the next edit drops.
   add("drag-cost", [](Rig &rig, Report &report) {
     const int64_t anchor = rig.now() + 30 * MS;

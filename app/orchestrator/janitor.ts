@@ -16,6 +16,8 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { SweepFailure } from "@lib/hardware-alarm";
 import { controller } from "@lib/orchestrator/contracts";
+import type { Camera } from "core/Aravis";
+import { runFree } from "./camera-trigger.js";
 import { rigAllowed } from "./hardware-gate.js";
 
 export const JANITOR_DEADLINE_MS = 8000;
@@ -125,37 +127,52 @@ async function nativeMemsDeps(): Promise<MemsDeps> {
   };
 }
 
-async function quiesceCameras(after: Promise<void>): Promise<string | null> {
-  const { Camera } = await import("core/Aravis");
-  const cameras = await Camera.list();
+type StoppableCamera = Pick<Camera, "serial" | "stopAcquisition" | "release"> & Parameters<typeof runFree>[0];
+
+function serialOf(camera: StoppableCamera): string {
+  try {
+    return camera.serial;
+  } catch {
+    return "<unknown>";
+  }
+}
+
+export async function quiesceCameras(after: Promise<void>, list?: () => Promise<StoppableCamera[]>): Promise<string | null> {
+  const cameras: StoppableCamera[] = await (list ? list() : (await import("core/Aravis")).Camera.list());
   if (cameras.length === 0) {
     log("no cameras found — nothing to stop");
     return null;
   }
   await after;
   const failed: string[] = [];
+  const stopped: StoppableCamera[] = [];
   for (const camera of cameras) {
-    const serial = (() => {
-      try {
-        return camera.serial;
-      } catch {
-        return "<unknown>";
-      }
-    })();
     try {
       // AcquisitionStop + TLParamsLocked=0 (Aravis order). Also clears the
       // lock a crashed owner left behind, which otherwise rejects the next
       // boot's config restore with USB3Vision access-denied.
       camera.stopAcquisition();
-      log(`camera ${serial}: acquisition stopped`);
+      stopped.push(camera);
+      log(`camera ${serialOf(camera)}: acquisition stopped`);
     } catch (e) {
-      failed.push(`camera ${serial}: ${messageOf(e)}`);
-      warn(`camera ${serial}: stopAcquisition failed`, e);
+      failed.push(`camera ${serialOf(camera)}: ${messageOf(e)}`);
+      warn(`camera ${serialOf(camera)}: stopAcquisition failed`, e);
     }
+  }
+  // So that another program gets pictures from them. One that still runs keeps its
+  // trigger: without it the camera could stream.
+  for (const camera of stopped) {
+    try {
+      runFree(camera);
+    } catch (e) {
+      warn(`camera ${serialOf(camera)}: trigger left on`, e);
+    }
+  }
+  for (const camera of cameras) {
     try {
       camera.release();
     } catch (e) {
-      warn(`camera ${serial}: release failed`, e);
+      warn(`camera ${serialOf(camera)}: release failed`, e);
     }
   }
   return failed.join(", ") || null;
