@@ -269,7 +269,7 @@ describe("a path the caller did not name", () => {
   });
 });
 
-it("followState tells the whole state, then every change with who made it, and no refused one", async () => {
+it("followState tells the whole state, then every change a caller makes, and no refused one", async () => {
   const told: unknown[] = [];
   const { state } = session, end = session.followState((change) => told.push(change));
   const from = now();
@@ -284,7 +284,6 @@ it("followState tells the whole state, then every change with who made it, and n
     { rev: from, set: expect.objectContaining({ gains: { kp: 0.5, ki: 0, kd: 0 }, tile: { w: 512, h: 512 } }) },
     { rev: from + 1, by: "operator", set: { gains: { kp: 1, ki: 0, kd: 0 } } },
     { rev: from + 2, by: "Agent", set: { gains: { kp: 1, ki: 2, kd: 0 } } },
-    { rev: from + 3, by: undefined, set: { serials: { L: "1" } } },
   ]);
   expect(state.tile.w).toBe(512);
 });

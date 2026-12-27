@@ -772,6 +772,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       /** Flown on the turns of an earlier path, until the edit settles. */
       keptTurns: boolean;
       timing: TriggeredTiming;
+      /** The state's revision whose settings the plan is of. */
+      stateRevision: number;
       /** The eye's repeating exposure requests, one per window. */
       requests: number[];
       /** First open of the current requests. */
@@ -781,7 +783,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       /** Trigger time of the current requests' last good exposure. */
       lastOkTriggerNs: bigint;
       /** The accepted scan before the last replan, restored when the planner refuses the replan. */
-      previous: Pick<EyeRun, "plan" | "applied" | "center" | "referenceNs" | "anchorNs" | "keptTurns"> | null;
+      previous: Pick<EyeRun, "plan" | "applied" | "center" | "referenceNs" | "anchorNs" | "keptTurns" | "stateRevision"> | null;
       /** The edit the planner refused last, not sent again until it changes;
        *  one refused on kept turns still gets its own when it settles. */
       refused: { edit: string; keptTurns: boolean } | null;
@@ -884,6 +886,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         Object.assign(eye, previous, { revision: ++revisions, refused: { edit: editOf(plan, center), keptTurns } });
         exposeEye(side, eye);
         setInForce(side, null, BigInt(inForce[side]?.atSteadyNs ?? hostNowNs()));
+        if (settlesPending === 0) restoreInForce(side);
         setSettling(true);
         syncScanPipes();
         publishReadouts();
@@ -949,6 +952,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         return false;
       }
       const plans = { L: planFor("L"), R: planFor("R") };
+      const { stateRevision } = s;
       const cancelled = () => !scanAllowed || triple !== t || halts !== asked || stopsPending > 0 || !!signal?.aborted;
       // A Stop or a cancel sent during the synchronous register writes is
       // received only once the event loop turns.
@@ -992,7 +996,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         for (const side of EYES) {
           eyes[side] = {
             plan: plans[side], ...drawn[side], referenceNs, keptTurns: false, timing: timings[side], previous: null,
-            requests: [], settledAtNs: 0n, replacing: false, lastOkTriggerNs: 0n, refused: null, revision: ++revisions, startedAtNs: referenceNs,
+            requests: [], settledAtNs: 0n, replacing: false, lastOkTriggerNs: 0n, refused: null, revision: ++revisions, startedAtNs: referenceNs, stateRevision,
           };
           exposeEye(side, eyes[side]);
         }
@@ -1009,7 +1013,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         publishScanGeometry();
         pushRingEnabled();
         publishPerf();
-        for (const side of EYES) setInForce(side, s.stateRevision, run.eyes[side].settledAtNs);
+        for (const side of EYES) setInForce(side, stateRevision, run.eyes[side].settledAtNs);
         // An edit made while the start was preparing.
         scheduleReplace();
         return true;
@@ -1055,7 +1059,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     async function updateScanNow(editing = true): Promise<void> {
       const t = triple;
       if (!scanActive || !run || !t || !motion || motion.halted) return;
-      const current = run, asked = halts;
+      const current = run, asked = halts, askedRevision = s.stateRevision;
       const next = EYES.map((side) => {
         const plan = planFor(side);
         const center = eyeCenter(side);
@@ -1067,6 +1071,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       if (run !== current || stopsPending > 0 || halts !== asked) return;
       let changed = false;
       for (const { side, eye, plan: searched, center, samePath } of next) {
+        const newestRevision = s.stateRevision;
         // The rest of a newer edit flies with the path in hand; its own path
         // is the next replan's.
         const newest = planFor(side);
@@ -1098,7 +1103,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           referenceNs = anchorNs - offsetNs;
           eye.previous = {
             plan: eye.plan, applied: eye.applied, center: eye.center,
-            referenceNs: eye.referenceNs, anchorNs: eye.anchorNs, keptTurns: eye.keptTurns,
+            referenceNs: eye.referenceNs, anchorNs: eye.anchorNs, keptTurns: eye.keptTurns, stateRevision: eye.stateRevision,
           };
         }
         applied = editing && sameTiming(plan, eye.plan) ? { ...applied, windows: eye.applied.windows } : keepWindows(eye.applied, applied);
@@ -1121,6 +1126,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         }
         Object.assign(eye, {
           plan, applied, center, referenceNs, anchorNs, timing, revision: ++revisions,
+          stateRevision: plan === newest ? newestRevision : askedRevision,
           keptTurns: sameProgram ? eye.keptTurns : editing && !!plan.fastest,
         });
         if (rewindowed) exposeEye(side, eye);
@@ -1374,6 +1380,14 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       tellInForce(inForce[eye] = { inForce: revision, eye, atSteadyNs: fromNs.toString() });
     }
 
+    /** After an edit: the settings asked for, or those last flown when the planner refused them. */
+    function restoreInForce(side: Eye): void {
+      if (!run || inForce[side]?.inForce !== null) return;
+      const eye = run.eyes[side], edited = eyeEdited(side);
+      if (edited && !refusals[side]) return;
+      setInForce(side, edited ? eye.stateRevision : s.stateRevision, firstPassNs(eye));
+    }
+
     function scheduleReplace(): void {
       if (!scanActive) return;
       for (const side of EYES) if (eyeEdited(side)) {
@@ -1391,9 +1405,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           finally {
             settlesPending--;
             settledNs = hostNowNs();
-            for (const side of EYES) {
-              if (run && inForce[side]?.inForce === null && !eyeEdited(side)) setInForce(side, s.stateRevision, firstPassNs(run.eyes[side]));
-            }
+            for (const side of EYES) restoreInForce(side);
             endSettling();
           }
         });

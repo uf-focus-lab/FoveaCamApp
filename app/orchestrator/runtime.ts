@@ -638,12 +638,12 @@ export class ServerSession<C extends Contract> {
 
   get stateRevision(): number { return this.revision; }
 
-  /** Tells the whole state now and every change after it, until the returned function runs. */
+  /** Tells the whole state now, then every change a caller makes, until the returned function runs. */
   followState(fn: (change: Omit<RecordedChange, "atSteadyNs">) => void): () => void {
     fn({ rev: this.revision, set: { ...this.state } });
     return this.observeAgent((event) => {
       const { kind, revision: rev, by, key, value } = event as { kind: string; revision: number; by?: string; key: string; value: unknown };
-      if (kind === "state") fn({ rev, by, set: { [key]: value } });
+      if (kind === "state" && by) fn({ rev, by, set: { [key]: value } });
     });
   }
 

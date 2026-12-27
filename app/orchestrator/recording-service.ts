@@ -47,7 +47,7 @@ export interface RecordingAcquisition {
   release(): void;
 }
 
-/** Tells the whole state at once, then every change, until the returned function runs. */
+/** Tells the whole state at once, then every change a caller makes, until the returned function runs. */
 export type SettingsSource = (tell: (change: Omit<RecordedChange, "atSteadyNs"> | RecordedInForce) => void) => () => void;
 
 export interface RecordingServiceConfig {

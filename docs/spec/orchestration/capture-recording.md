@@ -314,10 +314,16 @@ Older captures may hold `external-telemetry.json` or an `externalTelemetry` fiel
 Source: `ServerSession.followState`, `RecordedSettings` in `docs/schema/fovea.ts`
 
 **A recording holds the session's contract state on the `settings` channel: all of it at the start,
-then every change.** A message is `{ rev, by?, atSteadyNs, set }`: `set` replaces fields of the
+then what someone sets.** A message is `{ rev, by?, atSteadyNs, set }`: `set` replaces fields of the
 state, `rev` is the state's [revision](orchestrator-protocol.md#patch), and `by` names the operator,
-the Agent or a peer; it is absent for what the app sets itself. The state at a time is every `set`
-up to it, in order. A refused patch is not in it.
+the Agent or a peer; the first message has none. The settings at a time are every `set` up to it, in
+order. A refused patch is not in it.
+
+- What a session finds and writes to its state itself, as Disparity Scope's tracked `target` or
+  MirrorLink's `verge` and `shift` under Auto vergence, is not in it: found values are telemetry.
+  No loop's write counts as a caller's.
+- What a command sets after its first `await` has no caller either and is missing: MirrorLink's
+  `auto_vergence`, which its start and stop commands set once the scan's queue reaches them.
 
 - `atSteadyNs`, on the axis of the frame timestamps, is when the change was made. The message is
   logged later when it waited for the first frame: a recording begins with its frames, or the
@@ -325,8 +331,9 @@ up to it, in order. A refused patch is not in it.
 - A change is not yet in the picture when it is made: a mirror still has to move. MirrorLink says
   when it is: `{ inForce, eye, atSteadyNs }` means that from then on the eye's exposures fly the
   scan settings of revision `inForce`, and `null` that an edit is under way. At any time the last
-  message whose `atSteadyNs` is not later holds. It stays `null` while the planner refuses the edit,
-  and while Auto vergence moves the scan. In the other apps, an exposure's own record in
+  message whose `atSteadyNs` is not later holds. When the planner refuses the edit, the
+  revision last flown is in force again. While Auto vergence edits the scan, no revision is in
+  force. In the other apps, an exposure's own record in
   `motion/exposures` says what it flew.
 - It is an additional channel: the format version stays 4, and a reader that does not know it, an
   older viewer or `pyfcap`, reads everything else as before.

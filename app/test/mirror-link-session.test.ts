@@ -2562,20 +2562,46 @@ describe("accessory commands", () => {
       expect(follow().told).toEqual([]);
     });
 
-    it("as an edit under way while the planner refuses it", async () => {
+    it("as the settings last flown once the planner refused an edit", async () => {
       const h = await harness();
       await invoke(h, "startScan");
       await h.tick();
-      const { at } = follow();
-      const amplitude = (await invoke(h, "getConfig")).L.scan_amp;
+      const { told, at } = follow();
+      const first = told[0]!.inForce, amplitude = (await invoke(h, "getConfig")).L.scan_amp;
+      const flies = () => [at("L", ctl.hostNs), at("R", ctl.hostNs)];
+      await h.setState("scan_amp", amplitude * 0.8);
+      const flown = h.session.stateRevision;
+      await h.tick(); // the replan of the drag, before it settles
       ctl.motion.refuse = () => "Range";
       await h.setState("scan_amp", amplitude / 2);
+      expect(flies()).toEqual([null, null]);
+      const refused = h.session.stateRevision;
       for (let i = 0; i < 20; i++) await h.tick();
-      expect([at("L", ctl.hostNs), at("R", ctl.hostNs)]).toEqual([null, null]);
+      expect(flies()).toEqual([flown, flown]);
+      expect(flown).toBeGreaterThan(first!);
       ctl.motion.refuse = null;
       await h.setState("scan_amp", amplitude);
       for (let i = 0; i < 20; i++) await h.tick();
-      expect([at("L", ctl.hostNs), at("R", ctl.hostNs)]).toEqual([expect.any(Number), expect.any(Number)]);
+      expect(flies()[0]).toBeGreaterThan(refused);
+      expect(flies()[1]).toBe(flies()[0]);
+    });
+
+    it("as the settings last flown when the planner refuses an edit late", async () => {
+      const h = await harness();
+      await invoke(h, "startScan");
+      await h.tick();
+      const { told, at } = follow();
+      const first = told[0]!.inForce;
+      await h.setState("scan_hz", 20);
+      for (let i = 0; i < 20; i++) await h.tick();
+      expect(at("L", ctl.hostNs)).toBeGreaterThan(first!);
+      const editedNs = BigInt(told.findLast(r => r.eye === "L")!.atSteadyNs);
+      h.fault({ source: "planner", kind: "plan", lane: "L", detail: "Range", index: null });
+      await settle(30);
+      expect(at("L", editedNs)).toBeNull();
+      for (let i = 0; i < 20; i++) await h.tick();
+      expect(at("L", ctl.hostNs)).toBe(first);
+      expect(at("R", ctl.hostNs)).toBeGreaterThan(first!);
     });
   });
 

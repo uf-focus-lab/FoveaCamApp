@@ -33,13 +33,13 @@ export const TARGETS_TOPIC = "motion/targets";
 export const ACCESSORIES_TOPIC = "accessories";
 
 /** Data channel of the app's settings: one {@link RecordedSettings} JSON message with the whole
- *  contract state, then one per changed field. */
+ *  contract state, then one per field that a caller sets. */
 export const SETTINGS_TOPIC = "settings";
 
 /** `set` replaces these fields of the state. Messages of one `rev` belong to one change. */
 export type RecordedChange = {
   rev: number;
-  /** Who set it; absent in the first message and for what the app sets itself. */
+  /** Who set it: the operator, the Agent or a peer; absent in the first message. */
   by?: string;
   /** When, on the axis of the frame timestamps; the message may be logged later. */
   atSteadyNs: string;
