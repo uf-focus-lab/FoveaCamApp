@@ -273,20 +273,28 @@ describe("manual-control actuation", () => {
     expect(session.state.pins).toEqual({ l: null, r: null });
   });
 
-  it("opens at the edge for a pin written out of range while it was closed", async () => {
-    const { session, server } = setup();
+  it("opens with what was set while it was closed, in the order it was set, within the range", async () => {
+    const { session, server, call } = setup();
     await ready();
     await range(10);
-    session.unsubscribe(server);
-    await session.drained();
-    const revision = () => (session.agentSnapshot() as { revision: number }).revision;
-    session.agentPatchState({ "pins.l": { x: 50, y: 0 } }, revision());
-    session.agentPatchState({ "aim.angle.x": 0.05 }, revision());
-    motion().follow.mockClear();
-    session.subscribe(server);
-    await ready();
-    const last = (eye: string) => motion().follow.mock.calls.findLast(([name]) => name === eye)?.[1];
-    await vi.waitFor(() => expect([last("L"), last("R")]).toEqual([{ volts: { x: 10, y: 0 } }, { angles: { x: -0.05, y: 0 } }]));
+    await call("splitEye", { side: "r", volt: { x: 3, y: 0 } });
+    const reopen = async (...patches: Record<string, unknown>[]) => {
+      session.unsubscribe(server);
+      await session.drained();
+      for (const patch of patches) session.agentPatchState(patch, (session.agentSnapshot() as { revision: number }).revision);
+      motion().follow.mockClear();
+      session.subscribe(server);
+      await ready();
+      await vi.waitFor(() => expect(motion().follow).toHaveBeenCalled());
+      return motion().follow.mock.calls;
+    };
+    const aim = (x: number) => ({ "aim.angle.x": x }), pin = { "pins.l": { x: 50, y: 0 } };
+    const pinned = ["L", { volts: { x: 10, y: 0 } }];
+    expect(await reopen(pin)).toEqual([pinned, ["R", { volts: { x: 3, y: 0 } }]]);
+    expect(await reopen(aim(0.05), pin)).toEqual([pinned, ["R", { angles: { x: -0.05, y: 0 } }]]);
+    expect(await reopen()).toEqual([pinned, ["R", { angles: { x: -0.05, y: 0 } }]]);
+    expect(await reopen(pin, aim(0.06))).toEqual([["both", { angles: [{ x: 0.06, y: 0 }, { x: -0.06, y: 0 }] }]]);
+    expect(session.state.pins).toEqual({ l: null, r: null });
   });
 
   it("marks refused mirror targets until the next accepted follow", async () => {

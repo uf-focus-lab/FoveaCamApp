@@ -213,6 +213,9 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
 
   // --- opening ----------------------------------------------------------------
 
+  // An aim set while the app was closed unpins too, but no eye pinned after it.
+  const { l, r } = s.state.pins, aimedAt = s.lastSet("aim");
+  if (l || r) pin({ l: s.lastSet("pins.l") > aimedAt ? l : null, r: s.lastSet("pins.r") > aimedAt ? r : null });
   const { angle } = s.state.aim;
   s.telemetry({ baseline, size: wide, target: positionOf(angle), target_angle: angle, split: splitFlags(s.state.pins) });
 

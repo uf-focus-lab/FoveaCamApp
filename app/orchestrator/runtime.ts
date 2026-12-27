@@ -641,6 +641,11 @@ export class ServerSession<C extends Contract> {
 
   get stateRevision(): number { return this.revision; }
 
+  /** The revision at which a caller last set a value at or under `path`; 0: never. */
+  lastSet(path: string): number {
+    return Math.max(0, ...[...this.setBy].flatMap(([at, { rev }]) => at === path || at.startsWith(`${path}.`) ? [rev] : []));
+  }
+
   /** Tells the whole state now, then every change, except what the session's loops find, until
    *  the returned function runs. */
   followState(fn: (change: Omit<RecordedChange, "atSteadyNs">) => void): () => void {
