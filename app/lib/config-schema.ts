@@ -50,10 +50,10 @@ export const DEFAULT_UPDATE_CHECK = true;
  *  repeats the first one. */
 export type ScanLaps = "streamed" | "repeated";
 
-export const DEFAULT_SCAN_LAPS: ScanLaps = "streamed";
+export const DEFAULT_SCAN_LAPS: ScanLaps = "repeated";
 
 export function coerceScanLaps(value: unknown): ScanLaps {
-  return value === "repeated" ? "repeated" : DEFAULT_SCAN_LAPS;
+  return value === "streamed" || value === "repeated" ? value : DEFAULT_SCAN_LAPS;
 }
 
 // --- profiler hover-card mode (GLOBAL; renderer-only, profiler graph panel) ---

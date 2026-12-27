@@ -77,9 +77,14 @@ laps, and the next ones begin a period after its landing: a drag streams, and
 a settled scan costs a few packets a second.
 
 - **`laps` is "streamed" unless asked**: every lap is then sent as it is drawn.
-  The app's Settings choose it (`scan_laps`), and `setLaps` changes it live: a
-  repeating lane goes on from the end of a lap, a streaming one begins with the
-  next whole lap, and the queue never runs dry in between. Probe
+  The app asks for "repeated" unless its Settings (`scan_laps`) say otherwise:
+  on the rig both flew without an underrun and within 5 µs of the period, at
+  2.4 % against 4.3 % motion CPU and 36 against 119 packets/s, and a 0.5 s stall
+  left a 0.4 s gap streamed, none repeated
+  (`.worker-logs/2026-12-25-arch/rig-13/results.md`, §6).
+  `setLaps` changes it live: a repeating lane goes on from the end of a lap, a
+  streaming one begins with the next whole lap, and the queue never runs dry in
+  between. Probe
   `program.laps` tells what a lane does; the profiler shows it, and MirrorLink's
   captures and recordings keep it with the setting (`scan_provenance.laps`).
 - **The controller plays only the laps it was granted.** Only the planner's

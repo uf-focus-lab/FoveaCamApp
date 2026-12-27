@@ -83,14 +83,14 @@ describe("MotionNode binding", () => {
     expect(motion().setCalibration).toHaveBeenCalledWith(expect.objectContaining({ id: "identity" }));
   });
 
-  it("streams every lap until asked, and changes a live stream and the next", () => {
-    expect(opened.at(-1)).toMatchObject({ laps: "streamed" });
-    node.setLaps("streamed");
-    expect(motion().setLaps).not.toHaveBeenCalled();
-    node.setLaps("repeated");
-    expect(motion().setLaps).toHaveBeenLastCalledWith("repeated");
-    node.bindController(makeFakeDevice() as never);
+  it("repeats laps until asked, and changes a live stream and the next", () => {
     expect(opened.at(-1)).toMatchObject({ laps: "repeated" });
+    node.setLaps("repeated");
+    expect(motion().setLaps).not.toHaveBeenCalled();
+    node.setLaps("streamed");
+    expect(motion().setLaps).toHaveBeenLastCalledWith("streamed");
+    node.bindController(makeFakeDevice() as never);
+    expect(opened.at(-1)).toMatchObject({ laps: "streamed" });
   });
 
   it("follows every later grant", () => {
