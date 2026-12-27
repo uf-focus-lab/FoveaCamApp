@@ -257,7 +257,8 @@ An object opens when settled, and a host stall brakes and holds.
 The wide header exposes the camera's available frame rate, gain and exposure
 ranges. Manual adjustments temporarily enable frame-rate control or disable
 automatic gain or exposure as needed. On session teardown the app restores
-the original values and modes. Recording checkpoints include the camera
+the original values and modes. Closing the cameras holds up the orchestrator's loop, about 0.3 s with
+synthetic cameras; the mirrors are off before. Recording checkpoints include the camera
 readback.
 For moving strips, the session caps the initial exposure at 8 ms, so a
 moving strip's dots stay sharp and the frame rate has room for 60 Hz, and
