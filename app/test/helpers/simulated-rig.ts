@@ -101,7 +101,8 @@ export interface SimulatedRig {
   coverStuck: boolean;
   /** Someone else draws the target with another revision. */
   redraw(): void;
-  output: boolean;
+  /** The mirror output went off, and nobody continued since. */
+  halted: boolean;
   /** Joint minus command from now on, rad of pan: a lost step stays lost. */
   lost: number;
   platformFault: ConnectorError | null;
@@ -226,7 +227,7 @@ export function simulateRig({ x, inForce = {}, platform, seed = 1, painter = pai
   const sim: SimulatedRig = {
     accessory: accessory ?? null, settling: null, rollFlipped: false,
     rehome(by) { off = off.map((v, i) => v + by[i]!); datum = { count: datum.count + 2, at: datum.at + 60_000 }; },
-    fake, output: true, lost: 0, platformFault: null, placement: 0, pictures: 0, moves: [], closed: 0, coverStuck: false,
+    fake, halted: false, lost: 0, platformFault: null, placement: 0, pictures: 0, moves: [], closed: 0, coverStuck: false,
     viewer: { id: "v1", px: { w: 3840, h: 2160 }, css: { w: 1920, h: 1080 }, mm: { w: 2 * HALF[0], h: 2 * HALF[1] }, dpr: 2, pxPerMm: 1 / (2 * DEFAULT_DISPLAY.pitchMm),
       calibrated: true, method: "ruler", visible: true, fullscreen: true },
     changeViewer(more) { sim.viewer = { ...sim.viewer, ...more }; },
@@ -249,9 +250,9 @@ export function simulateRig({ x, inForce = {}, platform, seed = 1, painter = pai
         return { ...found, seq: index[camera], deviceTimestamp: mid + ns, exposureMidpoint: mid } satisfies TargetDetectorResult;
       },
       async expose(camera, us, gainDb) { sim.exposures[camera] = { us, gainDb }; },
-      steerable: () => sim.output,
+      halted: () => sim.halted,
       async point(to) {
-        if (!sim.output) throw new ConnectorError("halted", "The mirror output is switched off.");
+        if (sim.halted) throw new ConnectorError("halted", "The mirror output is switched off.");
         volts = to;
         shake = { L: VISIT_SIGMA.map(s => normal() * s), R: VISIT_SIGMA.map(s => normal() * s) };
         clock += 150_000_000n;

@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { createCaptureSequence, type EvidenceLog, type RigSolver } from "@modules/calibrate-rig/capture-sequence";
 import type { RigReading, RigRun } from "@modules/calibrate-rig/contract";
+import { midway } from "@modules/calibrate-rig/view";
 import { createSolverWork, type RigTerms } from "@modules/calibrate-rig/rig-solver-work";
 import { parameterNames, targetAt } from "@lib/rig-model";
 import { namedQuantities } from "@lib/rig-solve";
@@ -37,7 +38,7 @@ export function captureHarness({ placements, log, solver, ...options }: HarnessO
       };
     }),
     publish(run) {
-      const asks = run.phase === "waiting" && run.next !== "release_platform" && runs.at(-1)?.phase !== "waiting";
+      const asks = run.phase === "waiting" && !midway(run.next) && runs.at(-1)?.phase !== "waiting";
       runs.push(run);
       // The operator moves the display at once, and gives up on one that is not seen.
       if (asks && ++moves > placements.length) void sequence.stop();

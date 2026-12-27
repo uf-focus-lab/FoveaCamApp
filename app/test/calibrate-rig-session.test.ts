@@ -113,7 +113,8 @@ async function open({ found = true, connected = true } = {}) {
   session.attach(server);
   session.subscribe(server);
   const tele: Record<string, unknown> = {};
-  client.on(topic.telemetry("calibrate-rig"), (p: Record<string, unknown>) => Object.assign(tele, p));
+  let told = () => {};
+  client.on(topic.telemetry("calibrate-rig"), (p: Record<string, unknown>) => { Object.assign(tele, p); told(); });
   for (let i = 0; i < 10; i++) await flush();
   motion.probe.mockReturnValue({ lanes: [{ limits: { rangeVolts: 155 } }, { limits: { rangeVolts: 155 } }] });
   const sent: P[][] = [];
@@ -127,6 +128,8 @@ async function open({ found = true, connected = true } = {}) {
   return {
     cameras, sent, tele, listed, call: (cmd: string, arg?: unknown) => client.request(topic.command("calibrate-rig", cmd), arg),
     display(on: boolean) { there = on; listeners.forEach(tell => tell()); }, run: () => tele.run as RigRun,
+    /** Resolves as the run comes to that visit. */
+    visiting: (index: number) => new Promise<void>(resolve => { told = () => { if ((tele.run as RigRun | undefined)?.visit.index === index) resolve(); }; }),
   };
 }
 
@@ -148,6 +151,25 @@ describe("the calibrate-rig session", () => {
     const lines = gunzipSync(readFileSync(evidence!.path)).toString().trim().split("\n").map(line => JSON.parse(line));
     expect(evidence!.bytes).toBe(readFileSync(evidence!.path).length);
     expect([lines[0].kind, lines.at(-1).kind, lines.filter(l => l.kind === "picture").length]).toEqual(["run", "result", 1 + 10 + 3 + 1]);
+  });
+
+  it("waits for Continue when the output went off, though it is on again", async () => {
+    const h = await open();
+    await vi.waitFor(() => expect(h.tele.ready).toBe(true));
+    const second = h.visiting(2), run = h.call("start", { placements: 1 });
+    await second;
+    await node.operator(false);
+    await vi.waitFor(() => expect(h.run()).toMatchObject({ phase: "waiting", next: "resume_output" }));
+    await vi.waitFor(() => expect(h.listed().nextPlacement!.unavailable).toBe("The mirror output is switched off."));
+    await expect(h.call("nextPlacement")).rejects.toThrow("switched off");
+    const [sent, before] = [h.sent.length, h.run()];
+    await node.operator(true);
+    await vi.waitFor(() => expect(h.listed().nextPlacement!.unavailable).toBeNull());
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(h.sent.length).toBe(sent);
+    expect(h.run()).toMatchObject({ phase: "waiting", pose: before.pose, visit: before.visit });
+    await h.call("nextPlacement");
+    expect(await run).toMatchObject({ poses: 1, visits: 10, skipped: {}, ended: null });
   });
 
   it("never writes a calibration beside a run, nor runs beside a write", async () => {

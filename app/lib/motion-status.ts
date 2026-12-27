@@ -9,7 +9,7 @@ import type { Eye } from "./eyes.js";
 
 export type MotionStatusKind =
   | "noCameras" | "noController" | "uncalibrated" | "cameraRate" | "readout" | "exposure"
-  | "noFrame" | "cancelled" | "lost" | "refused" | "output" | "halted" | "stream" | "stopped" | "failed";
+  | "noFrame" | "cancelled" | "lost" | "refused" | "output" | "halted" | "waiting" | "stream" | "stopped" | "failed";
 
 /** `fault` is the planner's fault name of a refusal or the kind of a stream
  *  fault; `detail` is the producer's own message, shown in the tooltip. */
@@ -19,6 +19,9 @@ export type MotionStatus = {
   fault?: string;
   detail?: string | null;
 };
+
+/** Why a command that moves the mirrors is refused while their output is off. */
+export const OUTPUT_OFF = "The mirror output is switched off.";
 
 export type StatusView = {
   state: "warning" | "fault";
@@ -99,6 +102,7 @@ const TEXT: Record<MotionStatusKind, string> = {
   refused: "refused",
   output: "output refused",
   halted: "halted",
+  waiting: "waiting",
   stream: "motion fault",
   stopped: "stopped",
   failed: "failed",
@@ -117,6 +121,7 @@ const TITLE: Record<MotionStatusKind, string> = {
   refused: "Refused",
   output: "Mirror output refused",
   halted: "Mirror output is off",
+  waiting: "The mirrors wait for a command since the output went off",
   stream: "Motion fault",
   stopped: "Stopped",
   failed: "Failed",

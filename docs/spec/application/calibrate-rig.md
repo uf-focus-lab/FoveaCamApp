@@ -16,7 +16,7 @@ idle ─ start ─> showing ──> capturing ──> waiting ─ nextPlacement 
 | Command | Does |
 | --- | --- |
 | `start { placements? }` | One whole run; resolves with its result when it is solved. 3 placements with a platform, 6 without, at most 12 |
-| `nextPlacement` | The display stands where the run may go on |
+| `nextPlacement` | Continue: the display stands in its new place, or what interrupted the run is over |
 | `stop` | Ends the capture and solves what it has; while solving, ends the solve |
 | `status` | The run as `telemetry.run` has it |
 | `apply` | Saves the result as one set; not offered to accessories |
@@ -35,7 +35,7 @@ idle ─ start ─> showing ──> capturing ──> waiting ─ nextPlacement 
 - **Display.** Each picture ends with `target.describe`; a covered or changed display, or a wide frame of another revision, voids the picture, the target is drawn again and the picture is taken again once; a second fault ends the placement.
 - **Detector.** Any other fault, and any fault of a fovea frame, leaves out that eye's visit, or the pose when the wide camera has it.
 - **Platform.** Any fault of a platform move ends the capture with that fault's code; [the rest](#platform) is about what it says of itself.
-- **Output off.** Nothing is sent, to the mirrors or the platform, until the output is back; a visit it interrupted is done again.
+- **Output off.** The run waits (`run.next` is `resume_output`) and sends nothing, to the mirrors or the platform, until `nextPlacement` after the output is back. Only the step it interrupted is done again: a visit, or a move of the platform; everything captured before stays. `nextPlacement` is refused with `halted` while the output is off.
 - **End.** However the capture ends, what it has is solved; `result.ended` names why it ended early, `stopped` for the operator and for a caller that leaves. A pose cut short keeps its pictures.
 - **Again.** A placement that ended before its first pose does not count, and `nextPlacement` tries it again; `run.repeat` says so.
 - **Warnings** of the display (`display_scaled` and the others) are passed on and stop nothing.

@@ -138,21 +138,34 @@ it("publishes each eye's latest fit to its projection pipe and rejects fits fini
   expect(graphReport().filter(({ epoch }) => epoch)).toEqual([]);
 });
 
-it("shows halted while the mirror output is off", async () => {
+it("points no mirror after a halt until it is told to follow", async () => {
   setupTriple();
   const session = calibrateDistortionSession();
   const [a, b] = createEndpointPair();
   const tele: Record<string, any> = {};
-  new Channel(b).on(topic.telemetry("calibrate-distortion"), patch => Object.assign(tele, patch));
+  const client = new Channel(b);
+  client.on(topic.telemetry("calibrate-distortion"), patch => Object.assign(tele, patch));
   const ch = new Channel(a);
   session.attach(ch);
   session.subscribe(ch);
   await settle();
+  const follow = () => client.request(topic.command("calibrate-distortion", "follow"), undefined);
+  const offered = () => session.commandList().find(({ name }) => name === "follow");
   h.fit.mockReturnValue(new Float64Array(9));
+  await vi.waitFor(() => expect(motion.linkSetpoint).toHaveBeenCalledTimes(2));
   await node.operator(false);
-  await settle();
-  expect(tele.motion_status).toMatchObject({ kind: "halted", text: "halted" });
+  await vi.waitFor(() => expect(tele.motion_status).toMatchObject({ kind: "halted", text: "halted" }));
+  expect(offered()).toMatchObject({ unavailable: "The mirror output is switched off.", moves: true });
+  await expect(follow()).rejects.toThrow("switched off");
   await node.operator(true);
+  await vi.waitFor(() => expect(tele.motion_status).toMatchObject({ kind: "waiting" }));
+  await client.request(topic.command("calibrate-distortion", "setTargetId"), { role: "C", id: 3 });
+  h.detect.C();
+  await new Promise(resolve => setTimeout(resolve, 300));
+  expect(motion.linkSetpoint).toHaveBeenCalledTimes(2);
+  expect(offered()).toMatchObject({ unavailable: null });
+  await follow();
+  expect(motion.linkSetpoint).toHaveBeenCalledTimes(4);
   await vi.waitFor(() => expect(tele.motion_status).toBeNull());
   session.unsubscribe(ch);
   await session.drained();

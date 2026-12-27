@@ -8,6 +8,7 @@
 // spec: docs/spec/application/calibrate-extrinsic.md#sequence-strip
 
 import type { ConnectorState } from "@lib/connector/types";
+import { OUTPUT_OFF } from "@lib/motion-status";
 import type { PlatformAngles, PlatformBox, PlatformSequence, SequenceFault, SequenceGrid } from "./contract";
 import { serpentine } from "./sequence-plan";
 
@@ -34,15 +35,17 @@ export interface Blocks {
   samples: string | null;
 }
 
-export function blocks({ platform, sequence, notReady, untracked }: {
+export function blocks({ platform, sequence, notReady, halted, untracked }: {
   platform: Platform;
   sequence: Pick<PlatformSequence, "phase" | "box">;
   notReady: string | null;
+  /** The mirror output is off. */
+  halted: boolean;
   /** Cameras without a fresh marker. */
   untracked: readonly string[];
 }): Blocks {
   const running = sequence.phase === "idle" ? null : "A sequence is running";
-  const start = running ?? notReady ?? (platform.state === "present" ? null : platform.title);
+  const start = running ?? notReady ?? (platform.state !== "present" ? platform.title : halted ? OUTPUT_OFF : null);
   return {
     limits: start,
     grid: start ?? (sequence.box ? null : "Find the limits first"),

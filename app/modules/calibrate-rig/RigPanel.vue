@@ -25,7 +25,7 @@ import { STATUS_TONE } from "@src/ui/status";
 import "@src/ui/native-controls.css";
 import CoverageMap from "./CoverageMap.vue";
 import { MAX_PLACEMENTS, type RigApply, type RigFault, type RigPlatform, type RigRun, type RigSaved, type RigSeen } from "./contract";
-import { changeRows, checkOf, chips, countOf, displayFault, doing, dotPath, fitOf, PINNED_AT, pinnedOf, platformOf, quantityRows, saveMark, saveOf, scaleOf, startBlock, steps, undoOf } from "./view";
+import { changeRows, checkOf, chips, countOf, displayFault, doing, dotPath, fitOf, midway, PINNED_AT, pinnedOf, platformOf, quantityRows, saveMark, saveOf, scaleOf, startBlock, steps, undoOf } from "./view";
 
 const props = defineProps<{
   telemetry: { blocked: RigFault | null; motion_status: StatusView | null; platform: RigPlatform; run: RigRun; seen: RigSeen; apply: RigApply | null; saved: RigSaved | null };
@@ -69,7 +69,7 @@ const save = computed(() => saveOf(props.telemetry));
 const undo = computed(() => undoOf(props.telemetry));
 const mark = computed(() => saveMark(props.telemetry));
 /** The display can be seen and the mirrors can move. */
-const clear = computed(() => run.value.phase === "waiting" && !run.value.halted && !displayFault(props.display.canvas));
+const clear = computed(() => run.value.phase === "waiting" && props.telemetry.motion_status?.kind !== "halted" && !displayFault(props.display.canvas));
 const owed = computed(() => save.value.action === "resend" || props.telemetry.saved?.controller === "pending");
 
 /** What loses something takes a second press. */
@@ -116,7 +116,7 @@ function fit(role: string) {
         :disabled="!running && !!blocked" :pending="pending === 'start' && !running || pending === 'stop'"
         :title="startTitle" @click="startOrStop">{{ running ? "Stop" : armed === "start" ? "Discard?" : "Start" }}</UiButton>
       <UiButton class="run" icon="check" :variant="clear ? 'primary' : 'default'" :disabled="!clear" :pending="pending === 'next'"
-        :title="run.phase === 'waiting' && (!clear || run.next === 'release_platform') ? now.title : 'The display stands still in its new place'" @click="emit('next')">{{ run.phase === "waiting" && run.repeat ? "Repeat" : "Continue" }}</UiButton>
+        :title="run.phase === 'waiting' && (!clear || midway(run.next)) ? now.title : 'The display stands still in its new place'" @click="emit('next')">{{ run.phase === "waiting" && run.repeat ? "Repeat" : "Continue" }}</UiButton>
       <span class="places" title="Places the display is put at"><UiIcon name="monitor" />×</span>
       <UiNumberField v-model="placements" class="placements" label="Placements" title="Places the display is put at" :min="1" :max="MAX_PLACEMENTS" :step="1" :digits="0"
         :empty-value="0" :placeholder="defaultPlacements" :disabled="running" />

@@ -13,7 +13,7 @@ import { loadMotionCalibration, type CalibratedTriple } from "./calibration.js";
 import type { Calibration, Eye as EyeOrBoth, Target } from "core/Motion";
 import { activeController, type Controller } from "./controller.js";
 import { motionNode, type AcquireOptions, type LeaseFault, type MotionLease } from "./motion-node.js";
-import { statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
+import { OUTPUT_OFF, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
 import { eyeRefusals, type EyeRefusals } from "@lib/mirror-refusal";
 import { report } from "./diagnostics.js";
 import type { Eye } from "@lib/eyes";
@@ -170,7 +170,9 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
     const pipe = opts.poseLinks?.[eye];
     return pipe ? [lease.linkPose(eye, pipe)] : [];
   });
-  const calibration = keepLeaseCalibrated({ ...opts, lease });
+  let halted = false;
+  // The first steering step after a halt sends every target anyway.
+  const calibration = keepLeaseCalibrated({ ...opts, lease, aim: () => { if (!halted) opts.aim(); } });
   const timer = setInterval(() => {
     calibration.refresh();
     grant();
@@ -179,7 +181,6 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
   calibration.refresh();
   const follower = followWithRefusals(opts.owner, opts.refused);
   const aimable = () => calibration.ready && !!motionNode().bound?.connected;
-  let halted = false;
   const driven = new Map<Eye, { source: string; end: (() => void) | null }>();
   /** Holds a link for each driven eye exactly while it may move: a halt has
    *  already ended the link in the stream. */
@@ -285,6 +286,20 @@ export interface LeaseStatus {
   current(): StatusView | null;
 }
 
+/** What an app shows whose mirrors follow by themselves: `halted` while the output is off, then
+ *  `waiting` until a command. */
+export function haltStatus(status: LeaseStatus, session: () => MotionSession | null): Pick<MotionSessionOptions, "outputOff" | "halted"> {
+  return {
+    outputOff: off => status.set(off ? { kind: "halted" } : session()?.halted ? { kind: "waiting" } : null),
+    halted: on => { if (!on) status.set(null); },
+  };
+}
+
+/** Why `follow` cannot run, from what the app publishes; null = it can. */
+export function followBlock({ ready, motion_status }: { ready: boolean; motion_status: StatusView | null }): string | null {
+  return !ready ? "The app is not ready." : motion_status?.kind === "halted" ? OUTPUT_OFF : null;
+}
+
 /** The fault cleared every program: nothing plays until a lease asks again. */
 export function endsPrograms({ source, kind }: LeaseFault): boolean {
   return source === "actuation" ? kind !== "refused" : source === "planner" && (kind === "closed" || kind === "hostStale");
@@ -303,7 +318,7 @@ export function createLeaseStatus(owner: string, publish: (view: StatusView | nu
   let since = 0;
   const reported = new Set<string>();
   const set = (status: MotionStatus | null) => {
-    if (view?.kind === "halted" && status && status.kind !== "halted") return;
+    if (view?.kind === "halted" && status && status.kind !== "halted" && status.kind !== "waiting") return;
     const next = status && statusView(status);
     since = now();
     if (next?.text === view?.text && next?.title === view?.title) return;

@@ -14,6 +14,8 @@ The CAL screen shows all three camera previews side by side (**L**, **C**, **R**
 
 While CAL is active, a continuous visual servo keeps both mirrors pointed at their tracked markers, so the previews stay locked on as you move the target. Under each of the Left and Right previews is a position pad (**PosView**) showing that mirror's current voltage, with a trail of the voltages you have already recorded.
 
+If the mirror output goes off, the mirrors stay at rest when it comes back. Press **▶** beside the eye's name to let both follow their markers again; dragging a pad or starting a platform sequence does it too. A sequence that was running ends with `halted` and keeps its samples.
+
 1. Confirm each camera has locked its marker — the input shows **✓** and dots sit on the marker.
 2. If you need to nudge a mirror off the servo's choice, drag on that eye's position pad to pin the mirror at the dragged pose; release to hand control back to the servo.
 3. When all three cameras are locked on a good pose, click **Capture**. It stays disabled (**Capture**) until the controller is connected and all three cameras report a detection. A marker that is not centred in the Left or Right view is refused, because the fit pairs the mirror voltage with the marker at the image centre. The reason stands in red below the button.

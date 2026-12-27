@@ -27,7 +27,7 @@ vi.mock("@orchestrator/calibration", () => ({
   },
 }));
 
-import { createLeaseStatus, followWithRefusals, keepLeaseCalibrated, openMotionLease } from "@orchestrator/motion-session";
+import { createLeaseStatus, followWithRefusals, haltStatus, keepLeaseCalibrated, openMotionLease, type MotionSession } from "@orchestrator/motion-session";
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
@@ -180,6 +180,29 @@ describe("openMotionLease with the output off", () => {
     expect(session.follow("L", target)).toBe(true);
     expect(aim).toHaveBeenCalledOnce();
     expect(lease.follow).toHaveBeenCalledOnce();
+    await session.release();
+  });
+
+  it("an app that follows by itself waits for a command once the output is back", async () => {
+    const status = createLeaseStatus("test", () => {});
+    let session: MotionSession | null = null, fault: (f: unknown) => void = () => {};
+    const end = vi.fn(), aim = vi.fn(), drive = vi.fn(() => end);
+    h.lease = { setCalibration: vi.fn(), follow: vi.fn(), drive, release: async () => {}, onFault: (cb: typeof fault) => { fault = cb; return () => {}; } };
+    session = openMotionLease({ owner: "test", triple: {} as never, aim, ...haltStatus(status, () => session) });
+    await settle();
+    session.drive("L", "servo");
+    expect(drive).toHaveBeenCalledOnce();
+    aim.mockClear();
+    h.permitted = false;
+    fault({ source: "actuation", kind: "halted", detail: "off" });
+    await vi.waitFor(() => expect(status.current()?.kind).toBe("halted"));
+    h.permitted = true;
+    await vi.waitFor(() => expect(status.current()?.kind).toBe("waiting"));
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect([drive.mock.calls.length, end.mock.calls.length, aim.mock.calls.length]).toEqual([1, 1, 0]);
+    expect(session.steerable()).toBe(true);
+    expect(status.current()).toBeNull();
+    expect([drive.mock.calls.length, aim.mock.calls.length]).toEqual([2, 1]);
     await session.release();
   });
 

@@ -7,7 +7,7 @@
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import type { CalibratedTriple } from "@orchestrator/calibration";
-import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import { createLeaseStatus, followBlock, haltStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { slotOf } from "@lib/calibration-codec";
 import { rawSteering } from "@lib/motion-calibration";
 import { driftBetween, type EyeDrifts, type PointingDrift } from "@lib/pointing-drift";
@@ -31,7 +31,7 @@ import {
 } from "@orchestrator/marker-calibration";
 import type { Point2d } from "core/Geometry";
 import type { Eye, Pos } from "@lib/eyes";
-import type { StatusView } from "@lib/motion-status";
+import { OUTPUT_OFF, type StatusView } from "@lib/motion-status";
 import { ownGraph } from "@orchestrator/graph";
 import { markerNodes, sizeOf, tripleNodes } from "@orchestrator/graph-nodes";
 import { captureAndRecord, openTriple } from "@orchestrator/triple-app";
@@ -98,13 +98,12 @@ const SETTLED_MS = 120;
 const SETTLE_TIMEOUT_MS = 3_000;
 /** Part of the mirror's voltage range a self-calibration uses. */
 const RANGE_MARGIN = 0.98;
-const HALTED = "The mirror output is switched off.";
 
 /** Why a self-calibration cannot start, from what the app publishes; null = it can. */
 function startBlock(t: { ready: boolean; motion_status: StatusView | null; mirror: unknown; field: unknown; selfCalibration: { phase: string } }) {
   if (!t.ready || !t.mirror) return { code: "not_ready", message: "The app is not ready." };
   if (!t.field) return { code: "not_ready", message: "The wide camera has no intrinsic calibration." };
-  if (t.motion_status?.kind === "halted") return { code: "halted", message: HALTED };
+  if (t.motion_status?.kind === "halted") return { code: "halted", message: OUTPUT_OFF };
   if (t.selfCalibration.phase !== "idle") return { code: "busy", message: "A self-calibration is running." };
   return null;
 }
@@ -223,10 +222,11 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
       const zooms = { L: zoom[0]!, R: zoom[1]! };
       const matcher = createTileMatcher(t, zooms);
       stopDriftServo();
+      held.steerable(); // `selfCalibrate` is a command
       const size = (eye: Eye) => sizeOf(t.leases[eye].camera);
       const ended = () =>
         !motionNode().connected ? new ConnectorError("not_ready", "The controller disconnected.")
-        : held.halted ? new ConnectorError("halted", HALTED)
+        : held.halted ? new ConnectorError("halted", OUTPUT_OFF)
         : null;
       return {
         baselineMm: resolveBaseline(t.baselineMm),
@@ -250,6 +250,8 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
           return !limit || Math.max(Math.abs(v.x), Math.abs(v.y)) <= RANGE_MARGIN * limit;
         },
         async move(to, signal) {
+          const before = ended();
+          if (before) throw before;
           if (!held.follow("both", { angles: [to.L, to.R] }))
             throw ended() ?? new ConnectorError("refused", "The mirrors refused this direction.");
           let since: number | null = null;
@@ -326,10 +328,10 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
 
       monitor.start("servo");
       // The servo starts once the raw steering is on the lease, and goes on from the
-      // live pose with every newly bound controller and after a halt.
+      // live pose with every newly bound controller and with the first command after a halt.
       session = useMotionLease(scope, {
         owner: "calibrate-drift", triple: t, aim: startDriftServo, adjust: rawSteering,
-        outputOff: motionStatus.halted,
+        ...haltStatus(motionStatus, () => session),
       });
       motion = session.lease;
       scope.defer(() => {
@@ -343,7 +345,6 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
 
       // Publish the mirror pose and the live derived drift at a modest rate.
       const timer = setInterval(() => {
-        session?.steerable(); // the servo steers on its own: a halt ends here, restarting it
         const c = mirrorPos();
         s.telemetry({
           mirror: c,
@@ -367,16 +368,22 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
         motionStatus.set(null);
       },
       commands: {
+        async follow() {
+          if (selfCalibration.active) throw new ConnectorError("busy", "A self-calibration is running.");
+          if (!session?.steerable()) throw new ConnectorError(session ? "halted" : "not_ready", session ? OUTPUT_OFF : "The app is not ready.");
+        },
         async setTargetId({ role, id }) {
           s.setState("targetId", { ...s.state.targetId, [role]: id });
           retarget(trackers, role, id);
           servo?.refresh();
         },
         async pidOverrideL(command) {
+          if ("value" in command && !selfCalibration.active) session?.steerable();
           if (!servo) return;
           s.setState("pidOverrideL", applyPidOverride(servo.override.L, command));
         },
         async pidOverrideR(command) {
+          if ("value" in command && !selfCalibration.active) session?.steerable();
           if (!servo) return;
           s.setState("pidOverrideR", applyPidOverride(servo.override.R, command));
         },
@@ -425,10 +432,11 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
           servo?.refresh();
         },
       },
-      moves: ["selfCalibrate"],
+      moves: ["follow", "selfCalibrate"],
       expose(_state, telemetry) {
         // `applyDrift` changes how every app steers, so only the app itself offers it.
         return {
+          follow: followBlock(telemetry) ?? (telemetry.selfCalibration.phase === "idle" ? null : "A self-calibration is running."),
           selfCalibrate: startBlock(telemetry)?.message ?? null,
           stopSequence: null,
           getDrift: telemetry.ready ? null : "The app is not ready.",

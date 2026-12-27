@@ -26,6 +26,7 @@ describe("the calibration run's window", () => {
     ["Waiting, turn the display", ["decide", "Turn display upside down", ""]],
     ["Waiting, placement failed", ["warning", "Repeat placement", "no_corner_marker"]],
     ["Halted", ["fault", "Switch mirror output on", "halted"]],
+    ["Halted, output on again", ["decide", "Continue", ""]],
     ["Display covered", ["fault", "Uncover the display", "display_covered"]],
     ["Ended early, platform fault", ["fault", "Ended: fix the platform", "motor_stalled"]],
     ["Waiting, platform taken", ["warning", "Let the platform go", "superseded"]],

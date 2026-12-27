@@ -24,7 +24,8 @@ handlers that change `step` also call it directly):
   regressions being fitted.
 
 `telemetry.mirror` is the modelled mirror pose (`poseAt(now)`), published every 100 ms
-when it changed. `telemetry.motion_status` reads `halted` while the mirror output is off.
+when it changed. `telemetry.motion_status` reads `halted` while the mirror output is off, then `waiting` in CAL until
+[a command](../orchestration/controller.md#motion-session): `follow`, a pad drag, a sequence or `setStep`.
 
 This tool deliberately does NOT use `leaseCalibratedTriple()` — that requires EXISTING
 extrinsic data, which is exactly what this tool produces. It uses role-matched cameras
@@ -98,14 +99,14 @@ platform with other signs works but its box reads mirrored.
   eyes find the markers again. It answers `{ captured, skipped: [{ index, pan, tilt, fault }] }`.
 - **`stopSequence`** ends the running sequence and stops the platform.
 
-A sequence ends with `stopped`, `cancelled` when its caller leaves, or `peer_gone` when
-the platform disconnects. **Any fault of a platform move ends the sequence with that fault's
+A sequence ends with `stopped`, `cancelled` when its caller leaves, `halted` when the mirror output
+goes off, or `peer_gone` when the platform disconnects. **Any fault of a platform move ends the sequence with that fault's
 code; only a point's own settle or capture fault skips the point.** That covers `cancelled`
 when the operator stops the move in the Connector window, `no_ack` after 1 s, `timeout` 60 s
 later and the platform's own codes. The one exception is `limit` while `findLimits` steps
 out: it ends the arm. Samples taken so far stay, and a platform that
 offers `stop` is asked to stop. It does not start with `invalid_args`,
-`no_platform`, `ambiguous_platform`, `unavailable` with the platform's own reason, `busy`, `not_ready`, or `no_box` for a grid before
+`no_platform`, `ambiguous_platform`, `unavailable` with the platform's own reason, `busy`, `not_ready`, `halted`, or `no_box` for a grid before
 `findLimits`; `sequenceBlocks` in `sequence-plan.ts` is the one place that says when each
 command can run. Leaving CAL ends it. The fit stays with the operator.
 

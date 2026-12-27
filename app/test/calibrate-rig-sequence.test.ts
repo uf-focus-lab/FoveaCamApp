@@ -2,7 +2,7 @@
 // and one whole platform-less run with rendered frames through the real detector.
 // The full plan with rendered frames: rig-capture-soak.ts.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ConnectorError } from "@lib/connector/types";
 import { capturePlan, poseGrid } from "@modules/calibrate-rig/capture-plan";
 import { nextExposure } from "@modules/calibrate-rig/looks";
@@ -112,18 +112,23 @@ describe("a run with a platform", () => {
     expect(result.slipped.length).toBeGreaterThan(0);
   });
 
-  it("sends nothing while the output is off and goes on once it is back", async () => {
-    let sent = 0;
-    const { sequence, sim, runs } = harness({ before: ({ camera, index }, sim) => {
-      if (camera !== "R" || index !== 50) return;
-      sim.output = false;
-      sent = sim.moves.length;
-      setTimeout(() => { expect(sim.moves.length).toBe(sent); sim.output = true; }, 50);
-    } });
-    const result = await sequence.start({ placements: 1, side: 2 });
-    expect(runs.some(r => r.halted)).toBe(true);
-    expect(sim.moves.length).toBeGreaterThan(sent);
-    expect(result).toMatchObject({ poses: 5, skipped: {}, ended: null });
+  it.each([["in a mirror visit", "R", 50], ["in the exposure at a new placement", "C", 1]] as const)("waits when the output goes off %s, and takes the same step again on Continue", async (_, role, at) => {
+    const before: HarnessOptions["before"] = ({ camera, index }, sim) => { if (camera === role && index === at) sim.halted = true; };
+    const { sequence, sim, runs, lines } = harness({ before });
+    const run = sequence.start({ placements: 1, side: 2 });
+    await vi.waitFor(() => expect(runs.at(-1)).toMatchObject({ phase: "waiting", next: "resume_output" }), { timeout: 20_000 });
+    const [{ pose, visit, placement }, sent, taken] = [runs.at(-1)!, sim.moves.length, lines.length];
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect([sim.moves.length, lines.length]).toEqual([sent, taken]);
+    sequence.nextPlacement();
+    await vi.waitFor(() => expect(runs.filter(r => r.phase !== "waiting").length).toBeGreaterThan(0));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(runs.at(-1)).toMatchObject({ phase: "waiting", next: "resume_output" });
+    sim.halted = false;
+    sequence.nextPlacement();
+    expect(await run).toMatchObject({ poses: 5, skipped: {}, ended: null });
+    expect(runs.find((r, i) => runs[i - 1]?.phase === "waiting" && r.phase !== "waiting")).toMatchObject({ next: null, pose, visit, placement });
+    expect(lines.filter(l => l.kind === "pose").map(l => l.used)).toEqual([true, true, true, true, true]);
   });
 
   it("solves what it has when stopped, and gives the cameras back", async () => {

@@ -24,6 +24,7 @@ import { calibrateExtrinsic, type SequenceFault } from "./contract";
 import { connectorError } from "@lib/connector/types";
 import { useConnectorState } from "@src/connector/use-connector";
 import MotionStatusTag from "@src/components/MotionStatusTag.vue";
+import FollowTag from "@src/components/FollowTag.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import Recording from "@src/record";
 import Capture from "@src/capture";
@@ -115,6 +116,7 @@ const blocked = computed(() => blocks({
   platform: platform.value,
   sequence: telemetry.sequence,
   notReady: !telemetry.ready ? "The app is not ready" : ctrl.telemetry.connected ? null : "The controller is not connected",
+  halted: telemetry.motion_status?.kind === "halted",
   // A frozen tracker after camera loss must not stay capturable.
   untracked: (["L", "C", "R"] as const).filter((role) => !telemetry.detection[role] || !telemetry.detectionFresh[role]),
 }));
@@ -185,7 +187,7 @@ function bbox(points: Point2d[]): string {
     >
       <div class="view">
         <StreamView class="stream" :title="ROLE.L" :feed="frameL" :theme="THEME.L">
-          <template #title><MotionStatusTag :status="telemetry.motion_status" /></template>
+          <template #title><FollowTag :status="telemetry.motion_status" @follow="session.call('follow', undefined)" /></template>
           <MarkerDetection
             v-if="telemetry.detection.L"
             :points="telemetry.detection.L.points"
@@ -261,7 +263,7 @@ function bbox(points: Point2d[]): string {
       </div>
       <div class="view">
         <StreamView class="stream" :title="ROLE.R" :feed="frameR" :theme="THEME.R">
-          <template #title><MotionStatusTag :status="telemetry.motion_status" /></template>
+          <template #title><FollowTag :status="telemetry.motion_status" @follow="session.call('follow', undefined)" /></template>
           <MarkerDetection
             v-if="telemetry.detection.R"
             :points="telemetry.detection.R.points"

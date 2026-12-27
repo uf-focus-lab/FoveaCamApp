@@ -35,6 +35,8 @@ So if a button is greyed out, either that eye is not locked (fix the tracking) o
 
 The saved correction is written to the camera set's configuration and is picked up automatically by the pointing and multi-fovea apps.
 
+If the mirror output goes off, the mirrors stay at rest when it comes back. Press **▶** beside the eye's name to let both eyes follow the markers again. Dragging a pad or **Measure** does it too.
+
 ## Measure without markers
 
 **Measure**, below the saved values, finds the drift of both eyes from the scene itself. The mirrors look at a 5 × 5 grid of directions, the app finds each fovea image in the wide view, and one correction is solved for all of them. It also finds the **roll**: a small turn of a camera and its mirror about the view axis, which markers cannot show.

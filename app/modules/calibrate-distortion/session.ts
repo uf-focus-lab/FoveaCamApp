@@ -9,10 +9,12 @@
 // (`marker-aim`). Per-fovea projection: main
 // computes a homography per detection and feeds the native projection pipes.
 
+import { ConnectorError } from "@lib/connector/types";
+import { OUTPUT_OFF } from "@lib/motion-status";
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import type { CalibratedTriple } from "@orchestrator/calibration";
-import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import { createLeaseStatus, followBlock, haltStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { ownGraph } from "@orchestrator/graph";
 import { markerAimNodes } from "@orchestrator/marker-servo";
 import { markerNodes, tripleNodes, undistortNode } from "@orchestrator/graph-nodes";
@@ -176,7 +178,7 @@ export default function calibrateDistortionSession(): ServerSession<typeof calib
 
       motion = useMotionLease(scope, {
         owner: "calibrate-distortion", triple: t, aim: () => {},
-        refused: (refused) => s.telemetry({ refused }), outputOff: motionStatus.halted,
+        refused: (refused) => s.telemetry({ refused }), ...haltStatus(motionStatus, () => motion),
       });
       const held = motion;
       scope.defer(() => {
@@ -187,9 +189,6 @@ export default function calibrateDistortionSession(): ServerSession<typeof calib
           for (const eye of ["L", "R"] as const) held.answered(eye, refused ?? null);
         }));
         for (const eye of ["L", "R"] as const) held.drive(eye, aimed.mirror);
-        // A halt ends the links; the output coming back grants them again.
-        const timer = setInterval(() => held.steerable(), 200);
-        scope.defer(() => clearInterval(timer));
       }
 
       monitor.done("controller");
@@ -205,6 +204,9 @@ export default function calibrateDistortionSession(): ServerSession<typeof calib
         motionStatus.set(null);
       },
       commands: {
+        async follow() {
+          if (!motion?.steerable()) throw new ConnectorError(motion ? "halted" : "not_ready", motion ? OUTPUT_OFF : "The app is not ready.");
+        },
         async setTargetId({ role, id }) {
           s.setState("targetId", { ...s.state.targetId, [role]: id });
           retarget(trackers, role, id);
@@ -212,6 +214,8 @@ export default function calibrateDistortionSession(): ServerSession<typeof calib
         },
         ...files.commands,
       },
+      moves: ["follow"],
+      expose: (_state, telemetry) => ({ follow: followBlock(telemetry) }),
       busy() {
         return files.busy();
       },

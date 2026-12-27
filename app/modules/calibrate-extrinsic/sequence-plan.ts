@@ -7,6 +7,7 @@
 // When a platform sequence can run and the way it walks, as plain functions.
 // spec: docs/spec/application/calibrate-extrinsic.md#platform-sequences
 
+import { OUTPUT_OFF } from "@lib/motion-status";
 import type { PlatformAngles, PlatformBox, PlatformSequence } from "./contract";
 
 export const DEFAULT_STEP_DEG = 1;
@@ -15,13 +16,15 @@ export const MIN_STEP_DEG = 0.1;
 const ROUNDING = 1e-9;
 
 export interface Block {
-  code: "not_ready" | "busy" | "no_box";
+  code: "not_ready" | "halted" | "busy" | "no_box";
   message: string;
 }
 
 /** What keeps each command from running now; null = it can. */
-export function sequenceBlocks({ ready, step, sequence }: {
+export function sequenceBlocks({ ready, halted, step, sequence }: {
   ready: boolean;
+  /** The mirror output is off. */
+  halted: boolean;
   step: "CAL" | "FIN" | "PRV";
   sequence: Pick<PlatformSequence, "phase" | "box">;
 }): Record<"capture" | "findLimits" | "runZigzag", Block | null> {
@@ -30,10 +33,11 @@ export function sequenceBlocks({ ready, step, sequence }: {
     : !ready ? { code: "not_ready", message: "The app is not ready." }
     : sequence.phase !== "idle" ? { code: "busy", message: "A calibration sequence is running." }
     : null;
+  const move: Block | null = start ?? (halted ? { code: "halted", message: OUTPUT_OFF } : null);
   return {
     capture: start,
-    findLimits: start,
-    runZigzag: start ?? (sequence.box ? null : { code: "no_box", message: "Run findLimits first." }),
+    findLimits: move,
+    runZigzag: move ?? (sequence.box ? null : { code: "no_box", message: "Run findLimits first." }),
   };
 }
 

@@ -780,11 +780,15 @@ While the mirror output is off a session sends no target and shows `halted`. **W
 follows the output; the mirrors wait for a command**: `halted` goes when the output is on again
 (`outputOff`), and the first steering step after that sends every target again. `follow`
 and `steerable()` apply the rule, `halted(on)` reports it, and a session's
-`LeaseStatus` keeps `halted` over every other status until the output is on. Trigger
-sync stays in free-run until then, so the fovea views keep streaming. **Four calibration
-apps do not wait for a command**: when the output is on again Distortion links its markers to the
-mirrors, Drift and Extrinsic restart their marker servos from the live pose, and Rig goes on with
-the run it was in.
+`LeaseStatus` keeps `halted` over every other status until the output is on. A calibration that
+loads or a controller that binds during the wait sends nothing. Trigger
+sync stays in free-run until then, so the fovea views keep streaming.
+
+Distortion, Drift and Extrinsic follow their markers by themselves, and opening them is the command
+that starts it. After a halt their status goes from `halted` to `waiting` (`haltStatus`) until the
+command `follow`, which accessories and the Agent can call too. A pad drag, a self-calibration, a
+platform sequence and a step of the wizard are commands as well; a marker ID or a gain is not. An app opened
+with the output off waits too. Whole Rig [waits for Continue](../application/calibrate-rig.md#rules).
 
 ## PID override {#pid-override}
 

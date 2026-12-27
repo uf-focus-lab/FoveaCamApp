@@ -190,9 +190,10 @@ function next(known: Known, canvas: CanvasStatus): Doing {
   const { run, blocked, apply, saved, motion_status } = known, display = displayFault(canvas);
   if (run.phase !== "idle") {
     if (run.phase === "solving") return { state: "pending", label: "Solving", code: "", title: "Solving everything at once" };
-    if (run.halted) return { state: "fault", label: BLOCKS.halted!, code: "halted", title: motion_status?.title ?? "The mirror output is off; the run goes on once it is back" };
+    if (motion_status?.kind === "halted") return { state: "fault", label: BLOCKS.halted!, code: "halted", title: `${motion_status.title}; then Continue takes the same step again` };
     if (display) return fault(DISPLAY_FAULTS[display.code]!, display);
     if (run.phase === "waiting" && run.repeat) return fault("Repeat placement", run.lastFault ?? { code: "no_poses", message: "" }, "warning");
+    if (run.phase === "waiting" && run.next === "resume_output") return { state: "decide", label: "Continue", code: "", title: "The mirror output went off and is on again: Continue takes the same step again" };
     if (run.phase === "waiting" && run.next === "release_platform") return fault("Let the platform go", { code: "superseded", message: "Someone else drives the platform; once they are done, Continue takes the same pose again" }, "warning");
     if (run.phase === "waiting" && run.next) { const [label, title] = move(run); return { state: "decide", label, code: "", title }; }
     return { state: "pending", label: run.phase === "showing" ? "Drawing target" : "Keep still", code: "", title: "Nothing may move but the rig's own platform and mirrors" };
@@ -227,13 +228,16 @@ function writtenAs({ action, controller, refusal, held }: RigSaved): Doing {
   return { state: "ok", label: done, code: "", title: `${done} on this computer and on the controller` };
 }
 
+/** The run waits within a placement, not between two. */
+export const midway = (next: RigRun["next"]) => next === "release_platform" || next === "resume_output";
+
 export interface Step { fill: number; state: "done" | "now" | "wait" | "failed" | "todo" }
 /** One segment for each placement, filled by its visits. */
 export function steps({ phase, next, placement, pose, visit, repeat, result }: RigRun): Step[] {
   const part = pose.of ? Math.min(1, (Math.max(0, pose.index - 1) + (visit.of ? visit.index / visit.of : 0)) / pose.of) : 0;
   return Array.from({ length: placement.of }, (_, i): Step => {
     const n = i + 1;
-    if (phase === "waiting" && next !== "release_platform") {
+    if (phase === "waiting" && !midway(next)) {
       if (n === placement.index && repeat) return { fill: 0, state: "failed" };
       return n <= placement.index ? { fill: 1, state: "done" } : { fill: 0, state: n === placement.index + 1 && !repeat ? "wait" : "todo" };
     }

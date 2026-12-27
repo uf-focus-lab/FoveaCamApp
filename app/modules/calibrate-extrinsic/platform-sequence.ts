@@ -185,8 +185,8 @@ export function createPlatformSequence(deps: PlatformSequenceDeps) {
     },
 
     /** Ends the running sequence and waits for it; samples stay. */
-    async stop(reason = "The sequence was stopped."): Promise<void> {
-      running?.stop.abort(new ConnectorError("stopped", reason));
+    async stop(reason = "The sequence was stopped.", code = "stopped"): Promise<void> {
+      running?.stop.abort(new ConnectorError(code, reason));
       await running?.done;
     },
 

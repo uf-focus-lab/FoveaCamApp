@@ -86,8 +86,8 @@ Each detection moves the setpoint by `kp` times the marker's error.
 - **A missed marker holds the eye; five misses in a row count as gone.**
 - **The setpoint goes on from the last one the mirror took.** Volts stop at the lane's range; a
   refused setpoint is dropped. So nothing winds up.
-- A new `run` starts from the pose the mirrors were last told: at the start, after a halt, and
-  with a new controller. A halt ends the link, so the session asks for it (`restart`).
+- A new `run` starts from the pose the mirrors were last told: at the start, with the first command
+  after a halt, and with a new controller. A halt ends the link, so the session asks for it (`restart`).
 - `hold` pins the setpoint while the operator drags; the servo goes on from the pin.
 - New gains, marker ids or a saved drift are parameters of the running servo.
 - An eye at its range or refused counts as `atLimit`. Refusals go to `onRefusal`
@@ -274,7 +274,7 @@ kernel time per answered frame (count, mean, max over the run), from its
 The session composes undistorted wide → slice → scale and raw fovea → scale into one tile-match
 worker per eye, for the time of the run, and reads one batched answer per frame.
 
-The connector lists `selfCalibrate` (moves the mirrors), `stopSequence` and `getDrift`.
+The connector lists `follow` and `selfCalibrate` (both move the mirrors), `stopSequence` and `getDrift`.
 A caller gives `selfCalibrate` a longer `doneMs` than the default minute.
 `applyDrift` is not listed: it writes the configuration every app steers with, so the operator presses
 Apply. It moves nothing: the open lease steers without drift.
@@ -361,8 +361,8 @@ time that calibration reaches a bound controller.
 - `telemetry.mirror` is that raw own angle per eye, `telemetry.field` half the wide camera's
   angular field (the largest own angle of its frame corners), the pads' extent.
 - Pad drags pin the servo output in own angles; the renderer shows degrees.
-- `telemetry.motion_status` reads `halted` while the mirror output is off, in Drift and in
-  Distortion ([shared rule](../orchestration/controller.md#motion-session)); both fovea views show it.
+- `telemetry.motion_status` reads `halted` while the mirror output is off, then `waiting` until
+  `follow` or another command, in Drift and in Distortion ([shared rule](../orchestration/controller.md#motion-session)); both fovea views show it.
 
 With the mirrors on the markers, Update re-derives the stored drift.
 

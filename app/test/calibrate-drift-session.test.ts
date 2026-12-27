@@ -55,7 +55,8 @@ vi.mock("@orchestrator/controller-calibration", () => ({ saveToController: ctl.s
 vi.mock("@orchestrator/marker-servo", () => ({
   startMarkerServo: (o: NonNullable<typeof ctl.servo>) => {
     ctl.servo = o;
-    return { refresh: () => {}, restart: () => void ctl.restarts++, stop: () => {} };
+    const slot = { engaged: false, value: null, engage: () => {}, release: () => {} };
+    return { refresh: () => {}, restart: () => { if (ctl.servo === o) ctl.restarts++; }, stop: () => {}, override: { L: slot, R: slot } };
   },
 }));
 vi.mock("@orchestrator/marker-calibration", () => ({
@@ -258,15 +259,22 @@ describe("calibrate-drift with a stored drift", () => {
     expect(ctl.servo!.params("R")).toMatchObject({ zoom: 1, drift: STORED.drift_r });
   });
 
-  it("shows halted while the mirror output is off and restarts the servo once it returns", async () => {
-    const { tele } = setup();
+  it.each([["follow", undefined], ["pidOverrideR", { value: { x: 0, y: 0 } }]])("after a halt the servo starts again only on %s", async (command, arg) => {
+    const { tele, call } = setup();
     await settle();
+    ctl.restarts = 0;
     await node.operator(false);
     await vi.waitFor(() => expect(tele.motion_status).toMatchObject({ kind: "halted", text: "halted" }));
-    ctl.restarts = 0;
+    await expect(call("follow")).rejects.toThrow("switched off");
     await node.operator(true);
+    await vi.waitFor(() => expect(tele.motion_status).toMatchObject({ kind: "waiting" }));
+    await call("setTargetId", { role: "L", id: 5 });
+    await call("pidOverrideR", { release: true });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(ctl.restarts).toBe(0);
+    await call(command, arg);
+    expect(ctl.restarts).toBe(1);
     await vi.waitFor(() => expect(tele.motion_status).toBeNull());
-    expect(ctl.restarts).toBeGreaterThan(0);
   });
 
   it("the servo steers the session's lease in own angles on drift-free steering", async () => {

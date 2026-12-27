@@ -17,7 +17,7 @@ import { makeFakeDevice, makeFakeMotion, settle, type FakeMotion } from "./helpe
 type P = { x: number; y: number };
 
 const h = vi.hoisted(() => ({
-  servo: null as null | { motion: unknown; stopped: boolean },
+  servo: null as null | { motion: unknown; stopped: boolean; restarts: number },
   writes: [] as Array<{ path: string; value: unknown }>,
   frameTs: { L: 5_000n, R: null } as Record<"L" | "R", bigint | null | undefined>,
   fit: null as unknown,
@@ -42,11 +42,13 @@ const beyondReach = () => Math.max(0, Math.max(Math.abs(h.world.pan), Math.abs(h
 
 vi.mock("@orchestrator/marker-servo", () => ({
   startMarkerServo: (o: { lease: unknown }) => {
-    const servo = { motion: o.lease, stopped: false };
+    const servo = { motion: o.lease, stopped: false, restarts: 0 };
+    const slot = { engaged: false, value: null, engage: () => {}, release: () => {} };
     h.servo = servo;
     return {
       refresh: () => {},
-      restart: () => {},
+      restart: () => void servo.restarts++,
+      override: { L: slot, R: slot },
       atLimit: () => beyondReach() > 0,
       stop: () => {
         servo.stopped = true;
@@ -160,12 +162,32 @@ describe("calibrate-extrinsic actuation", () => {
     expect((h.servo!.motion as MotionLease).owner).toBe("calibrate-extrinsic");
   });
 
-  it("shows halted while the mirror output is off", async () => {
-    const { telemetry } = await setup();
+  it.each([["follow", undefined], ["pidOverrideL", { value: { x: 0, y: 0 } }], ["setStep", { step: "CAL" }]])("after a halt the servo goes on only with %s", async (command, arg) => {
+    const { telemetry, call } = await setup();
+    const servo = h.servo!;
+    const starts = () => servo.restarts + (h.servo === servo ? 0 : 1);
     await node.operator(false);
     await vi.waitFor(() => expect(telemetry.motion_status).toMatchObject({ kind: "halted", text: "halted" }));
+    await expect(call("follow")).rejects.toThrow("switched off");
     await node.operator(true);
+    await vi.waitFor(() => expect(telemetry.motion_status).toMatchObject({ kind: "waiting" }));
+    await call("setTargetId", { role: "L", id: 5 });
+    await new Promise(resolve => setTimeout(resolve, 250));
+    expect(starts()).toBe(0);
+    await call(command, arg);
+    expect(starts()).toBe(1);
     await vi.waitFor(() => expect(telemetry.motion_status).toBeNull());
+  });
+
+  it("opened with the output off, starts no servo until it is told to follow", async () => {
+    h.servo = null;
+    await node.operator(false);
+    const { telemetry, call } = await setup();
+    await node.operator(true);
+    await vi.waitFor(() => expect(telemetry.motion_status).toMatchObject({ kind: "waiting" }));
+    expect(h.servo).toBeNull();
+    await call("follow");
+    expect(h.servo).not.toBeNull();
   });
 
   it("pairs each eye's frame with the modelled pose at the middle of its exposure", async () => {
@@ -334,6 +356,22 @@ describe("platform sequences", () => {
     await stopping;
     expect(stop).toHaveBeenCalledOnce();
     expect(samples()).toBeLessThan(6);
+  });
+
+  it("ends when the mirror output goes off, keeps its samples and starts again on command", async () => {
+    const { run, samples, stop } = await rig({ reach: 1 });
+    await run("findLimits", {});
+    const zigzag = run("runZigzag", { cols: 4, rows: 4 });
+    while (samples() < 3) await vi.advanceTimersByTimeAsync(20);
+    await node.operator(false);
+    expect(await zigzag).toEqual({ code: "halted" });
+    expect(stop).toHaveBeenCalledOnce();
+    const kept = samples();
+    expect(kept).toBeGreaterThanOrEqual(3);
+    expect(await run("runZigzag", { cols: 2, rows: 2 })).toEqual({ code: "halted" });
+    await node.operator(true);
+    expect(await run("runZigzag", { cols: 2, rows: 2 })).toMatchObject({ value: { captured: 4 } });
+    expect(samples()).toBe(kept + 4);
   });
 
   it("ends when the platform stops answering instead of skipping every point left", async () => {

@@ -180,7 +180,7 @@ describe("self-calibration in the drift app", () => {
     expect(ctl.closed).toBe(1);
     expect(ctl.updates).toEqual([]);
     // An accessory may measure and read, but only the operator changes how the apps steer.
-    expect(Object.keys(h.listed()).sort()).toEqual(["getDrift", "selfCalibrate", "stopSequence"]);
+    expect(Object.keys(h.listed()).sort()).toEqual(["follow", "getDrift", "selfCalibrate", "stopSequence"]);
 
     const applied = await h.call("applyDrift") as Record<Eye, P & { roll: number }>;
     expect((applied.L.x + applied.R.x) / 2).toBeCloseTo(1.5e-3, 5);
@@ -194,6 +194,24 @@ describe("self-calibration in the drift app", () => {
     await h.call("clearDrift", { role: "ALL" });
     expect(ctl.updates.at(-1)!.patch).toEqual({ drift_l: null, drift_r: null });
     await vi.waitFor(() => expect(h.cal().applied).toBe(false));
+  });
+
+  it("ends when the output goes off, and moves nothing once it is back", async () => {
+    const h = await open();
+    let release!: () => void;
+    ctl.gate = new Promise(resolve => (release = resolve));
+    const run = expect(h.call("selfCalibrate", FAST)).rejects.toThrow("switched off");
+    await vi.waitFor(() => expect(h.cal()?.phase).toBe("running"));
+    await expect(h.call("follow")).rejects.toThrow("self-calibration");
+    await node.operator(false);
+    await node.operator(true);
+    const [follows, links] = [motion.follow.mock.calls.length, motion.linkSetpoint.mock.calls.length];
+    release();
+    await run;
+    await vi.waitFor(() => expect(h.tele.motion_status).toMatchObject({ kind: "waiting" }));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect([motion.follow.mock.calls.length, motion.linkSetpoint.mock.calls.length]).toEqual([follows, links]);
+    expect(await h.call("selfCalibrate", FAST)).toMatchObject({ sampled: 9 });
   });
 
   it("saves pan and tilt and leaves a saved roll alone when field and images turn differently", async () => {

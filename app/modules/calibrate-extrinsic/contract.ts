@@ -94,7 +94,7 @@ export const calibrateExtrinsic = defineContract({
   telemetry: {
     /** Refused mirror target per eye, until the next accepted follow. */
     refused: { L: null, R: null } as EyeRefusals,
-    /** `halted` while the mirror output is off. */
+    /** `halted` while the mirror output is off, then `waiting` until `follow` or another command that moves the mirrors. */
     motion_status: null as StatusView | null,
     ready: false as boolean,
     detection: { L: null, C: null, R: null } as Record<"L" | "C" | "R", DetectionView>,
@@ -137,6 +137,8 @@ export const calibrateExtrinsic = defineContract({
   // via `usePipeView`; detections/overlays ride telemetry.
   frames: [] as const,
   commands: {
+    /** Follow the markers again after the mirror output went off. Opening the app starts it. */
+    follow: cmd(),
     setTargetId: cmd<{ role: "L" | "C" | "R"; id: number }>(),
     /** Per-eye override slot drivers (reusable `pidOverride` fragment): `{ value }`
      *  pins that eye's output (engage/update), `{ release: true }` resumes control

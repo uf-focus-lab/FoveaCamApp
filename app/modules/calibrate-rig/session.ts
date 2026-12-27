@@ -13,7 +13,7 @@ import { ConnectorError, connectorError, TARGET_PROVIDER } from "@lib/connector/
 import { resolveBaseline } from "@lib/calibration-data";
 import { EXTRINSIC_STORE, INTRINSIC_STORE } from "@lib/calibration-records";
 import { EYES, type Eye } from "@lib/eyes";
-import type { StatusView } from "@lib/motion-status";
+import { OUTPUT_OFF, type StatusView } from "@lib/motion-status";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import { holdExposure, type ExposureHold } from "@orchestrator/camera-settings";
 import { modelledVolts, motionNode } from "@orchestrator/motion-node";
@@ -39,7 +39,6 @@ import { createRigSolver } from "./rig-solver";
 const SETTLED_V = 0.05, SETTLED_MS = 120, SETTLE_TIMEOUT_MS = 3_000;
 /** Part of the mirror's voltage range a run uses. */
 const RANGE_MARGIN = 0.98;
-const HALTED = "The mirror output is switched off.";
 
 /** The rig as `start` needs it, and why it cannot be used. */
 function rigBlock(t: { cameras: boolean | null; controller: boolean; lens: boolean; aimable: boolean }): RigFault | null {
@@ -54,7 +53,7 @@ function startBlock(t: { rig: RigFault | null; display: boolean; platform: RigPl
   if (t.running) return { code: "busy", message: "A run is in progress." };
   if (t.rig) return t.rig;
   if (!t.display) return { code: "no_display", message: "No TeleCanvas display is connected." };
-  if (t.motion_status?.kind === "halted") return { code: "halted", message: HALTED };
+  if (t.motion_status?.kind === "halted") return { code: "halted", message: OUTPUT_OFF };
   if (t.platform.state === "unavailable") return { code: "unavailable", message: `${t.platform.name}: ${t.platform.reason}` };
   if (t.platform.state === "ambiguous") return { code: "ambiguous_platform", message: t.platform.reason };
   return null;
@@ -155,6 +154,7 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
     });
     async function openRig(): Promise<CaptureRig> {
       baseline = await baselineOf(triple!);
+      session!.steerable(); // `start` is the operator's command
       const t = triple!, held = session!, undistort = t.undistort!, { leases } = t, limits = held.lease.limits();
       if (!limits) throw new ConnectorError("not_ready", "The mirrors' voltage range is unknown.");
       const feeds = {} as Record<Role, DetectorFeed>, holds: Partial<Record<Role, ExposureHold>> = {}, exposureUs: Record<Role, number> = { C: 0, L: 0, R: 0 };
@@ -203,10 +203,12 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
           await holds[role]!.set(us, gainDb);
           exposureUs[role] = leases[role].camera.exposure;
         },
-        steerable: () => held.steerable(),
+        halted: () => held.halted,
         async point(volts, signal) {
+          const stopped = () => !motionNode().connected ? new ConnectorError("not_ready", "The controller disconnected.") : held.halted ? new ConnectorError("halted", OUTPUT_OFF) : null;
+          const before = stopped();
+          if (before) throw before;
           aimed = volts;
-          const stopped = () => !motionNode().connected ? new ConnectorError("not_ready", "The controller disconnected.") : held.halted ? new ConnectorError("halted", HALTED) : null;
           if (!held.follow("both", { volts: [volts.L, volts.R] })) throw stopped() ?? new ConnectorError("refused", "The mirrors refused this direction.");
           let since: number | null = null;
           await until(() => {
@@ -243,9 +245,7 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
       });
       scope.defer(() => { session = null; aimed = null; });
       scope.defer(s.connectors.onPeers(judge));
-      // Readiness follows the controller; a halt ends at the first look after the output is back.
       const timer = setInterval(() => {
-        if (!sequence.active) session?.steerable();
         judge();
         if (mark !== controllerMark()) storedAnew();
       }, 200);
@@ -271,7 +271,10 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
       commands: {
         start: (options, ctx) => sequence.start(options ?? {}, ctx),
         stop: () => sequence.stop(),
-        async nextPlacement() { sequence.nextPlacement(); },
+        async nextPlacement() {
+          if (sequence.state.phase === "waiting" && !session?.steerable()) throw new ConnectorError("halted", OUTPUT_OFF);
+          sequence.nextPlacement();
+        },
         async status() { return sequence.state; },
         apply: () => changeCalibration(async () => {
           if (!application) throw new ConnectorError("nothing_solved", "There is no result to save.");
@@ -292,7 +295,8 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
         return {
           start: telemetry.ready ? telemetry.blocked?.message ?? null : "The app is not ready.",
           stop: null,
-          nextPlacement: telemetry.run.phase === "waiting" ? null : "The run does not wait for the display.",
+          nextPlacement: telemetry.run.phase !== "waiting" ? "The run does not wait for the operator."
+            : telemetry.motion_status?.kind === "halted" ? OUTPUT_OFF : null,
           status: null,
         };
       },

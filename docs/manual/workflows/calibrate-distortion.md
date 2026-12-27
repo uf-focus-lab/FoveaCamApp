@@ -11,6 +11,8 @@ The screen is three columns, one per camera. While the app runs, a continuous lo
 - **Left** and **Right** columns each show two stacked previews: the raw fovea camera view (with green marker-detection dots and a **✓ / ✗ Marker** input), and below it a **Homography Projection** view — that same fovea image warped into the wide frame. Under the warped view is the live 3×3 projection **Matrix**. The mirror's voltage at the last center detection is shown in the raw preview's title.
 - **Center** column shows the raw wide preview with its own marker input, plus **Marker Size** and **Marker Zoom** number fields that size the markers the app projects onto the rig display.
 
+If the mirror output goes off, press **▶** beside the eye's name once it is back: both mirrors follow the center marker again.
+
 ### To validate alignment
 
 1. Confirm each column has locked its marker (**✓** on the input, dots on the marker).

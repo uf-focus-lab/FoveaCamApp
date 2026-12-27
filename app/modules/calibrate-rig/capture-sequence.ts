@@ -39,7 +39,6 @@ const FAR_MM = 3000, NEAR_MM = 1500;
 const LOWEST_LEVEL = 0.1;
 const EXPOSURE_TRIES = 6;
 const SHOW_LIMITS = { ackMs: 2_000, doneMs: 15_000 };
-const HALT_POLL_MS = 100;
 const HOME: PlatformAngles = { pan: 0, tilt: 0 };
 const NO_ERROR: Point2d = { x: 0, y: 0 };
 const ROLES = ["C", "L", "R"] as const;
@@ -57,8 +56,8 @@ export interface CaptureRig {
   /** The first result of a frame exposed wholly after `after`; rejects with `no_frames`. */
   next(camera: Role, after: bigint, signal: AbortSignal): Promise<TargetDetectorResult>;
   expose(camera: Role, exposureUs: number, gainDb: number): Promise<void>;
-  /** Asked before every step that moves something: false while the mirror output is off. */
-  steerable(): boolean;
+  /** The mirror output went off, and the operator has not continued since. */
+  halted(): boolean;
   /** Points both mirrors and waits until they stand there; rejects with `halted`, `refused`, `timeout`, `not_ready`. */
   point(volts: Record<Eye, Point2d>, signal: AbortSignal): Promise<void>;
   /** Where the mirrors stood; null when unknown. */
@@ -157,7 +156,7 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
     const signal = ctx?.signal ? AbortSignal.any([ctx.signal, stop.signal]) : stop.signal;
     const work = run(options, platform, signal, here).finally(() => {
       running = null;
-      report({ phase: "idle", halted: false, next: null, repeat: false });
+      report({ phase: "idle", next: null, repeat: false });
     });
     here.done = work.catch(() => {});
     return work;
@@ -205,7 +204,7 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
     try {
       const { solver } = here;
       if (!solver) throw new ConnectorError(ended?.code ?? "no_dots", ended?.message ?? "Nothing was captured.");
-      report({ phase: "solving", halted: false, next: null, repeat: false });
+      report({ phase: "solving", next: null, repeat: false });
       await previews;
       const started = performance.now(), solved = await solver.solve();
       solution = solved.solution;
@@ -361,11 +360,13 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
 
     // ---- moving --------------------------------------------------------------
 
-    /** Nothing is sent while the output is off; a step it interrupts is done again. */
+    /** After a halt nothing is sent until the operator continues; a step it interrupts is done again. */
     async function whileOn<T>(step: () => Promise<T>): Promise<T> {
-      for (;;) {
-        for (; !rig.steerable(); await deps.sleep(HALT_POLL_MS, signal)) if (!state.halted) report({ halted: true });
-        if (state.halted) report({ halted: false });
+      for (const { phase } = state; ;) {
+        while (rig.halted()) {
+          await operator("resume_output", false, signal);
+          report({ phase, next: null });
+        }
         try {
           return await step();
         } catch (error) {
@@ -418,7 +419,7 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
         for (const eye of eyes) deps.seen?.(eye, []);
         await rig.point(volts = to, signal);
         await pictures(rig.now());
-        if (!rig.steerable()) throw new ConnectorError("halted", "The mirror output was switched off.");
+        if (rig.halted()) throw new ConnectorError("halted", "The mirror output was switched off.");
       });
     }
 
@@ -457,7 +458,7 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
           bloomPx[camera] = Math.max(bloomPx[camera] ?? 0, round(shiftBetween(full[camera]!.dots, half.dots), 4));
           record(camera, half, "half", at);
         }
-        if (rig.steerable()) report({ bloomPx });
+        if (!rig.halted()) report({ bloomPx });
       } finally {
         await Promise.all(cameras.map(c => applyExposure(c)));
       }
@@ -657,7 +658,7 @@ export function createCaptureSequence(deps: CaptureSequenceDeps) {
       await here.done;
     },
     nextPlacement(): void {
-      if (!moved) throw new ConnectorError("not_ready", "The run does not wait for the display.");
+      if (!moved) throw new ConnectorError("not_ready", "The run does not wait for the operator.");
       moved();
     },
     reset(): void {

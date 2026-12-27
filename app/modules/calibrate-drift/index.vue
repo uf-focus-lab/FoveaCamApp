@@ -15,7 +15,7 @@ import Capture from "@src/capture";
 import TripleStage from "@src/components/TripleStage.vue";
 import PosView, { type Pos } from "@src/components/PosView.vue";
 import MarkerTargetInputs from "@src/components/MarkerTargetInputs.vue";
-import MotionStatusTag from "@src/components/MotionStatusTag.vue";
+import FollowTag from "@src/components/FollowTag.vue";
 import Drift from "./Drift.vue";
 import SelfCalibrateStrip from "./SelfCalibrateStrip.vue";
 import ResidualArrows from "./ResidualArrows.vue";
@@ -76,7 +76,7 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
 
 <template>
   <TripleStage class="ui-controls native-controls" :streams="streams" :points="points" dock-key="calibrate-drift">
-    <template #caption="{ role }"><MotionStatusTag v-if="role !== 'C'" :status="telemetry.motion_status" /></template>
+    <template #caption="{ role }"><FollowTag v-if="role !== 'C'" :status="telemetry.motion_status" @follow="session.call('follow', undefined)" /></template>
     <template #overlay="{ role }">
       <ResidualArrows v-if="role === 'C'" :residuals="telemetry.selfCalibration.residuals" />
     </template>

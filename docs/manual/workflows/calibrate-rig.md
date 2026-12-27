@@ -28,6 +28,8 @@ Measures the wide lens, both mirror eyes and the baseline in one run, from a dot
 
 Without a platform the axes and the lever stay unknown; the rest can still be pinned.
 
+`halted` means that the mirror output went off. The run waits. Switch the output on, then press **Continue**: it takes the same picture again, and everything before it stays.
+
 `superseded` means that someone else drives the platform. The run waits and moves nothing. Let them finish, then press **Continue**: it goes on with the same pose.
 
 A code beside the platform:

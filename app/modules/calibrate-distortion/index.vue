@@ -26,7 +26,7 @@ import Capture from "@src/capture";
 import StreamView from "@src/components/StreamView.vue";
 import "@src/ui/controls.css";
 import { refusalTitle } from "@src/components/controller-status";
-import MotionStatusTag from "@src/components/MotionStatusTag.vue";
+import FollowTag from "@src/components/FollowTag.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import ConfigEntry from "@src/components/ConfigEntry.vue";
 import MarkerTargetInputs from "@src/components/MarkerTargetInputs.vue";
@@ -84,12 +84,13 @@ function toMat(H: number[]) {
       <StreamView
         class="stream"
         :class="{ 'ui-refused': telemetry.refused.L }"
-        :title="telemetry.motion_status ? ROLE.L : [ROLE.L, formatPos(telemetry.mirror?.left)].join(' | ')"
+        :title="ROLE.L"
         :feed="frameL"
         :theme="THEME.L"
       >
         <template #title>
-          <MotionStatusTag :status="telemetry.motion_status" />
+          <FollowTag :status="telemetry.motion_status" @follow="session.call('follow', undefined)" />
+          <span class="volts" :class="{ off: telemetry.motion_status?.kind === 'halted' }">{{ formatPos(telemetry.mirror?.left) }}</span>
           <StateGlyph v-if="telemetry.refused.L" state="warning" :title="refusalTitle(telemetry.refused.L)" />
         </template>
         <circle
@@ -139,12 +140,13 @@ function toMat(H: number[]) {
       <StreamView
         class="stream"
         :class="{ 'ui-refused': telemetry.refused.R }"
-        :title="telemetry.motion_status ? ROLE.R : [ROLE.R, formatPos(telemetry.mirror?.right)].join(' | ')"
+        :title="ROLE.R"
         :feed="frameR"
         :theme="THEME.R"
       >
         <template #title>
-          <MotionStatusTag :status="telemetry.motion_status" />
+          <FollowTag :status="telemetry.motion_status" @follow="session.call('follow', undefined)" />
+          <span class="volts" :class="{ off: telemetry.motion_status?.kind === 'halted' }">{{ formatPos(telemetry.mirror?.right) }}</span>
           <StateGlyph v-if="telemetry.refused.R" state="warning" :title="refusalTitle(telemetry.refused.R)" />
         </template>
         <circle
@@ -179,6 +181,8 @@ function toMat(H: number[]) {
 
 <style scoped lang="scss">
 .marker-field { inline-size: 14ch; }
+.volts { font-variant-numeric: tabular-nums; }
+.volts.off { visibility: hidden; }
 .cameras {
   position: relative;
   display: flex;

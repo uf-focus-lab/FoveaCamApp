@@ -132,8 +132,9 @@ window ────── bridge ────┘       (main)     └─ WebSock
 
 | Session | Offers | `moves` |
 | --- | --- | --- |
-| `calibrate-drift` | `selfCalibrate`, `stopSequence`, `getDrift` | `selfCalibrate` |
-| `calibrate-extrinsic` | `capture`, `findLimits`, `runZigzag`, `stopSequence` | `findLimits`, `runZigzag` |
+| `calibrate-distortion` | `follow` | `follow` |
+| `calibrate-drift` | `follow`, `selfCalibrate`, `stopSequence`, `getDrift` | `follow`, `selfCalibrate` |
+| `calibrate-extrinsic` | `follow`, `capture`, `findLimits`, `runZigzag`, `stopSequence` | `follow`, `findLimits`, `runZigzag` |
 | `calibrate-rig` | `start`, `stop`, `nextPlacement`, `status` | `start` |
 | `controller` | `enable`, `disable` | `enable` |
 | `manual-control` | `steer` | `steer` |

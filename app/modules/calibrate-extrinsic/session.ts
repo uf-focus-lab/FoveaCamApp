@@ -18,7 +18,7 @@ import {
 } from "@orchestrator/calibration";
 import { identityCalibration } from "@lib/motion-calibration";
 import { modelledVolts, motionNode, type MotionLease } from "@orchestrator/motion-node";
-import { createLeaseStatus, followWithRefusals } from "@orchestrator/motion-session";
+import { createLeaseStatus, followBlock, followWithRefusals } from "@orchestrator/motion-session";
 import { hostNowNs } from "@orchestrator/time-align";
 import { report } from "@orchestrator/diagnostics";
 import type { MarkerTracker } from "@orchestrator/marker-tracker";
@@ -49,6 +49,7 @@ import type { Point2d } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
 import { calibrateExtrinsic, type ExtrinsicRecord } from "./contract";
 import { ConnectorError } from "@lib/connector/types";
+import { OUTPUT_OFF } from "@lib/motion-status";
 import { until } from "@orchestrator/until";
 import { createPlatformSequence } from "./platform-sequence";
 import { sequenceBlocks } from "./sequence-plan";
@@ -129,6 +130,7 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
 
     /** Why the markers are not a sample now: every one seen at or after `sinceNs`, both eyes centred. */
     function sampleFault(sinceNs = 0n): ConnectorError | null {
+      if (trackers && !servo && waits) return new ConnectorError("halted", OUTPUT_OFF);
       if (!trackers || !servo) return new ConnectorError("not_ready", "The marker servo runs only in the Calibrate step.");
       const { L, C, R } = trackers;
       const fresh = detectionFresh();
@@ -168,7 +170,7 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
 
     const sequence = createPlatformSequence({
       connectors: () => s.connectors,
-      blocked: (command, sequence) => sequenceBlocks({ ready: !!trackers && !!servo, step: s.state.step, sequence })[command],
+      blocked: (command, sequence) => sequenceBlocks({ ready: !!trackers && !!motion, halted: !motionNode().actuationPermitted, step: s.state.step, sequence })[command],
       settle,
       capture: async () => void (await captureSample()),
       publish: (sequence) => s.telemetry({ sequence }),
@@ -181,8 +183,22 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
       if (!motion || !leases || !controller || calibratedFor === controller) return;
       calibratedFor = controller;
       motion.setCalibration(identityCalibration());
+      if (waits) return;
       servo?.restart();
       if (s.state.step === "PRV") follow(previewVolt);
+    }
+
+    /** The mirror output went off, and no command came since it is back. */
+    let waits = false;
+    /** Every command that moves the mirrors ends the wait; false while the output is off. */
+    function resume(): boolean {
+      if (!motionNode().actuationPermitted) return false;
+      if (waits) {
+        waits = false;
+        if (servo) servo.restart();
+        else enterStep(s.state.step);
+      }
+      return true;
     }
 
     const refusals = followWithRefusals("calibrate-extrinsic", (refused) => s.telemetry({ refused }));
@@ -205,7 +221,9 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
       stopServo();
       if (step !== "CAL") void sequence.stop("The app left the Calibrate step.");
       if (!trackers || !motion) return;
+      waits = !motionNode().actuationPermitted;
       if (step === "CAL") {
+        if (waits) return;
         const { L, C, R } = leases!;
         servo = startMarkerServo({
           owner: "calibrate-extrinsic", lease: motion, cameras: { L: L.camera, C: C.camera, R: R.camera },
@@ -217,7 +235,7 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
         s.setState("pidOverrideL", { engaged: false, value: null });
         s.setState("pidOverrideR", { engaged: false, value: null });
       } else if (step === "PRV") {
-        follow(previewVolt); // the drag-computed preview pose (spec §wizard)
+        if (!waits) follow(previewVolt); // the drag-computed preview pose (spec §wizard)
       } else {
         motion.halt();
       }
@@ -338,6 +356,11 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
 
       monitor.start("actuation");
       motion = motionNode().acquire("calibrate-extrinsic");
+      scope.push(motion.onFault(({ source, kind }) => {
+        if (source !== "actuation" || kind !== "halted") return;
+        waits = true;
+        void sequence.stop(OUTPUT_OFF, "halted");
+      }));
       scope.defer(async () => {
         const held = motion;
         motion = null;
@@ -355,9 +378,8 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
         let lastSent = "";
         const ticker = setInterval(() => {
           calibrate();
-          const permitted = motionNode().actuationPermitted;
-          if (permitted && motionStatus.current()?.kind === "halted") servo?.restart();
-          motionStatus.halted(!permitted);
+          motionStatus.set(!motionNode().actuationPermitted ? { kind: "halted" }
+            : waits && s.state.step === "CAL" ? { kind: "waiting" } : null);
           const mirror = motion && motionNode().connected ? mirrorPose(motion.poseAt(hostNowNs())) : null;
           const key = mirror
             ? `${mirror.left.x},${mirror.left.y},${mirror.right.x},${mirror.right.y}`
@@ -430,16 +452,22 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
         ]);
       },
       commands: {
+        async follow() {
+          if (!motion) throw new ConnectorError("not_ready", "The app is not ready.");
+          if (!resume()) throw new ConnectorError("halted", OUTPUT_OFF);
+        },
         async setTargetId({ role, id }) {
           s.setState("targetId", { ...s.state.targetId, [role]: id });
           retarget(trackers, role, id);
           servo?.refresh();
         },
         async pidOverrideL(command) {
+          if ("value" in command) resume();
           if (!servo) return;
           s.setState("pidOverrideL", applyPidOverride(servo.override.L, command));
         },
         async pidOverrideR(command) {
+          if ("value" in command) resume();
           if (!servo) return;
           s.setState("pidOverrideR", applyPidOverride(servo.override.R, command));
         },
@@ -447,10 +475,14 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
           return captureSample();
         },
         async findLimits(options, ctx) {
-          return sequence.findLimits(options, ctx);
+          const run = sequence.findLimits(options, ctx);
+          resume();
+          return run;
         },
         async runZigzag(options, ctx) {
-          return sequence.runZigzag(options, ctx);
+          const run = sequence.runZigzag(options, ctx);
+          resume();
+          return run;
         },
         async stopSequence() {
           await sequence.stop();
@@ -506,7 +538,7 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
           const l = fit.L.A2V.predict(angle);
           const r = fit.R.A2V.predict(angle);
           previewVolt = { l, r };
-          if (s.state.step === "PRV") follow(previewVolt);
+          if (s.state.step === "PRV" && resume()) follow(previewVolt);
           // Round-trip each volt back through V2A → angle → pixel for the overlay.
           const cursor_l = undistort.position([fit.L.V2A.predict(l)], true)[0];
           const cursor_r = undistort.position([fit.R.V2A.predict(r)], true)[0];
@@ -554,10 +586,11 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
           servo?.refresh();
         },
       },
-      moves: ["findLimits", "runZigzag"],
+      moves: ["follow", "findLimits", "runZigzag"],
       expose(state, telemetry) {
-        const blocks = sequenceBlocks({ ready: telemetry.ready, step: state.step, sequence: telemetry.sequence });
+        const blocks = sequenceBlocks({ ready: telemetry.ready, halted: telemetry.motion_status?.kind === "halted", step: state.step, sequence: telemetry.sequence });
         return {
+          follow: followBlock(telemetry),
           capture: blocks.capture?.message ?? null,
           findLimits: blocks.findLimits?.message ?? null,
           runZigzag: blocks.runZigzag?.message ?? null,
