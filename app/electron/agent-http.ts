@@ -7,6 +7,7 @@ import { AGENT_NAME, ConnectorError, connectorError, type ConnectorFault, type P
 import type { ConnectorHub } from "./connector-hub";
 import { exactHttpOrigin, type UtilityBinding, utilityHostAllowed, utilityPeerIsLoopback } from "./utility-http-access";
 
+const HELD_CALL_PROBE_MS = 10_000;
 const MAX_BODY = 128 * 1024, MAX_RESULT = 2 * 1024 * 1024, MAX_EVENTS = 8;
 /** HTTP status per connector fault; a handler's own code is 422. */
 const FAULT_STATUS: Record<string, number> = {
@@ -143,6 +144,7 @@ export class AgentHttpServer {
     res.once("close", call.cancel);
     if (res.destroyed) call.cancel();
     if (holds) {
+      req.socket.setKeepAlive(true, HELD_CALL_PROBE_MS); // a client that vanished ends it too
       this.pending--;
       try { return this.reply(res, 200, await call.done); }
       finally { this.pending++; }

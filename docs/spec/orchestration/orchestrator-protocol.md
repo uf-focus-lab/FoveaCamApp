@@ -161,22 +161,24 @@ beside its own:
    count as set by the operator then, so a patch of the holder still under way is `stale`. A peer may
    claim them again; the operator takes over again.
 6. Cancelling the call, the holder's leaving and the session's closing free every path. Over HTTP the
-   claim lasts as long as its request, `wait=ack` is refused, and `claims` in the session's snapshot
-   shows that it holds. A failed opening of the app and its retry keep the claim.
+   claim lasts as long as its request, whose connection is probed after 10 s of silence; `wait=ack`
+   is refused, and `claims` in the session's snapshot shows that it holds. A failed opening of the
+   app and its retry keep the claim.
 
 Windows see the holders in the session's status (`claims`: path to name). `ClaimBadge` goes around
 each control of a claimable path: while claimed the control is disabled and still shows the live
-value, and a badge names the holder: on a slider before the value, on a field above its corner. Hovered or
-focused, the badge grows into **Take over**. The freed control ignores the pointer for 300 ms, so a
-double click changes nothing, and gets the focus when the keyboard took over. A reset is disabled while one of its values is claimed.
+value, and a badge names the holder: on a slider before the value, on a field above its corner.
+Hovered or focused, the badge grows into **Take over**. The freed control ignores the pointer for
+300 ms, so a double click changes nothing, and gets the focus when the keyboard took over. A reset
+is disabled while one of its values is claimed.
 
 Named limits:
 
 - Commands cannot be claimed, and state a command sets for itself is not checked. No state a
   session's own loop or commands write may be `claimable`.
 - A peer is known by its name; the operator and the Agent are known by their kind, which the hub
-  sets, and their names are reserved. The Agent has no identity between calls: its claim is shared by all
-  HTTP clients.
+  sets, and their names are reserved. The Agent has no identity between calls: all HTTP clients
+  share its claims and the 8 open calls of one caller.
 
 ## Spin-up progress model {#progress}
 

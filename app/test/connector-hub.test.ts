@@ -489,6 +489,25 @@ describe("claims", () => {
     for (const { done } of holds) done.catch(() => {});
   });
 
+  it("held over HTTP counts against none of the 16 pending requests", async () => {
+    const { hub, port } = await launch();
+    const slow = Array.from({ length: 9 }, (_, n) => ({ name: `slow${n}`, unavailable: null }));
+    const running: string[] = [];
+    await accessory(port, "arm", [{ name: "hold", unavailable: null, open: true }, ...slow], ({ command }, { signal }) => {
+      running.push(command);
+      return onceAborted(signal);
+    });
+    await listed(hub, "arm", 10);
+    const clients = new AbortController();
+    const post = (command: string) => void fetch(`http://127.0.0.1:${port}/agent/v1/commands/arm.${command}`,
+      { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", signal: clients.signal }).catch(() => {});
+    for (let n = 0; n < 8; n++) post("hold");
+    await vi.waitFor(() => expect(running).toHaveLength(8));
+    for (const { name } of slow) post(name);
+    await vi.waitFor(() => expect(running).toHaveLength(17));
+    clients.abort();
+  });
+
   it("ends when the app's window goes, and has no time limit", async () => {
     const { hub, port } = await launch();
     const { session, open, close } = splitApp(hub);

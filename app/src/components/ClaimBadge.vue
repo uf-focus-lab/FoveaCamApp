@@ -51,7 +51,7 @@ onBeforeUnmount(() => clearTimeout(timer));
   position: absolute;
   z-index: 2;
   inset-block-start: -16px;
-  inset-inline-end: -8px;
+  inset-inline-start: calc(100% - 12px);
   box-sizing: border-box;
   display: flex;
   align-items: center;
@@ -75,7 +75,7 @@ onBeforeUnmount(() => clearTimeout(timer));
 .slider > .badge {
   position-anchor: --claimed-value;
   inset-block-start: calc(50% - 8px);
-  inset-inline-end: calc(anchor(left) + 1ch);
+  inset-inline: auto calc(anchor(left) + 1ch);
 }
 .badge .action { display: none; }
 .badge:is(:hover, :focus-visible) { padding-inline: 6px 8px; color: var(--text); }
