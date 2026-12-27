@@ -1,6 +1,6 @@
 // manual-control drives the mirrors through the motion node: each target
 // change is one follow once the triple's motion calibration has landed, a
-// split eye follows its pinned volts, a reconnect re-sends the target, and
+// split eye follows its pinned volts, a reconnect waits for the next steer, and
 // idle releases the mirrors.
 
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -199,16 +199,43 @@ describe("manual-control actuation", () => {
     expect(telemetry.refused).toEqual({ L: null, R: null });
   });
 
-  it("re-sends the target to a reconnected controller", async () => {
-    const { call } = setup();
-    await ready();
-    await call("steer", { mode: "angle", value: { x: 0.2, y: 0.1 } });
+  /** Several of the lease's looks for a new controller or calibration. */
+  const looks = () => new Promise((r) => setTimeout(r, 150));
+  function connect() {
     const device = makeFakeDevice();
     node.bindController(device as never);
     setActiveController(device as never);
-    await new Promise((r) => setTimeout(r, 80));
+    return device;
+  }
+
+  it.each([["at once", 0], ["after the controller's own lease ran out", 400]])("stands after a lost link, reconnected %s, until the next steer", async (_when, gapMs) => {
+    const { call, telemetry } = setup();
+    await ready();
+    await call("steer", { mode: "angle", value: { x: 0.2, y: 0.1 } });
+    await node.unbindController();
+    setActiveController(null);
+    await new Promise((r) => setTimeout(r, gapMs));
+    const device = connect();
+    await looks();
     expect(h.loads).toBe(2);
     expect(motion().setCalibration).toHaveBeenLastCalledWith(CALIBRATION);
+    expect(motion().follow).not.toHaveBeenCalled();
+    expect(device.enable).not.toHaveBeenCalled();
+    expect(telemetry.motion_status ?? null).toBeNull();
+
+    await call("steer", { mode: "angle", value: { x: 0.3, y: 0.1 } });
+    expect(motion().follow).toHaveBeenLastCalledWith("both", { angles: [{ x: 0.3, y: 0.1 }, { x: -0.3, y: 0.1 }] });
+    await vi.waitFor(() => expect(device.enable).toHaveBeenCalledOnce());
+  });
+
+  it("aims at the first controller that connects while it is open", async () => {
+    await node.unbindController();
+    setActiveController(null);
+    const { call } = setup();
+    await ready();
+    await call("steer", { mode: "angle", value: { x: 0.2, y: 0.1 } });
+    connect();
+    await looks();
     expect(motion().follow).toHaveBeenLastCalledWith("both", { angles: [{ x: 0.2, y: 0.1 }, { x: -0.2, y: 0.1 }] });
   });
 

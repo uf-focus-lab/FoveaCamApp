@@ -22,8 +22,13 @@ export type MotionStatus = {
 
 /** Why a command that moves the mirrors is refused while their output is off. */
 export const OUTPUT_OFF = "The mirror output is switched off.";
+/** Why the output is off while its switch is on. */
+export const LINK_LOST = "The controller disconnected";
+export const linkLost = (status: StatusView) => status.title.includes(LINK_LOST);
 /** The output is on again, and no command came yet. */
-export const WAITING = "The mirrors wait for a command since the output went off";
+export const WAITING = "Waiting since the output went off";
+/** The controller is back, and no command came yet. */
+export const WAITING_LINK = "Waiting since the controller disconnected";
 
 export type StatusView = {
   /** `decide`: it waits for the operator, and nothing failed. */
@@ -137,6 +142,7 @@ export function statusView(status: MotionStatus): StatusView {
     : TEXT[kind];
   const head = kind === "refused" && fault ? refusedTitle(fault)
     : kind === "stream" && fault ? motionFaultTitle(fault)
+    : kind === "waiting" && detail ? detail
     : TITLE[kind];
   return {
     state: kind === "output" || kind === "halted" || kind === "failed" ? "fault" : kind === "waiting" ? "decide" : "warning",

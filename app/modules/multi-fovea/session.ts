@@ -10,7 +10,7 @@ import { defineResourceSession, type ResourceScope } from "@orchestrator/resourc
 import { loadIntrinsic, type CalibratedTriple } from "@orchestrator/calibration";
 import { activeController } from "@orchestrator/controller";
 import { motionNode } from "@orchestrator/motion-node";
-import { openMotionLease } from "@orchestrator/motion-session";
+import { haltBlock, openMotionLease } from "@orchestrator/motion-session";
 import { openTriple } from "@orchestrator/triple-app";
 import { watchStreamFaults } from "@orchestrator/stream-faults";
 import { registerNativeProbe } from "@orchestrator/native-probes";
@@ -239,7 +239,7 @@ export default function multiFoveaSession(finished: (foveaPath: string) => void 
             }
             return motion;
           },
-          outputOff: () => !motionNode().actuationPermitted,
+          haltBlock,
           probe: () => motionNode().probeFor("multi-fovea"),
           gains,
           stereoProjection: stereoProjection(t),

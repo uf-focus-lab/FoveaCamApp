@@ -313,15 +313,18 @@ describe("Mirror Dynamics live session", () => {
     await harness.dispose();
   });
 
-  it("ends the run when the operator switches the output off, so nothing moves once it is on again", async () => {
+  it.each([
+    ["halted", { cut: "host", message: "Mirror output is off" }],
+    ["closed", { cut: null, message: "The controller disconnected" }],
+  ])("ends the run when the drivers go off (%s), so nothing moves once they can go on again", async (kind, shown) => {
     const harness = startHarness();
     try {
       await vi.waitFor(() => expect(rig.faultListeners.size).toBe(1));
       await vi.waitFor(() => expect(harness.state.phase).toBe("running"));
       const follows = rig.follows.length;
-      for (const cb of rig.faultListeners) cb({ source: "actuation", kind: "halted", detail: "Mirror output was switched off" });
+      for (const cb of rig.faultListeners) cb({ source: "actuation", kind, detail: "off" });
       await vi.waitFor(() => expect(harness.state.phase).toBe("idle"));
-      expect(harness.state).toMatchObject({ cut: "host", message: "Mirror output is off" });
+      expect(harness.state).toMatchObject(shown);
       expect(rig.follows).toHaveLength(follows);
       expect(rig.calls).toContain("release motion");
     } finally {

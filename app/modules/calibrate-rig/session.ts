@@ -13,11 +13,11 @@ import { ConnectorError, connectorError, TARGET_PROVIDER } from "@lib/connector/
 import { resolveBaseline } from "@lib/calibration-data";
 import { EXTRINSIC_STORE, INTRINSIC_STORE } from "@lib/calibration-records";
 import { EYES, type Eye } from "@lib/eyes";
-import { OUTPUT_OFF, type StatusView } from "@lib/motion-status";
+import type { StatusView } from "@lib/motion-status";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import { holdExposure, type ExposureHold } from "@orchestrator/camera-settings";
 import { modelledVolts, motionNode } from "@orchestrator/motion-node";
-import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import { createLeaseStatus, haltBlock, haltReason, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { ownGraph, type OwnedGraph } from "@orchestrator/graph";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import type { ServerSession } from "@orchestrator/runtime";
@@ -53,7 +53,7 @@ function startBlock(t: { rig: RigFault | null; display: boolean; platform: RigPl
   if (t.running) return { code: "busy", message: "A run is in progress." };
   if (t.rig) return t.rig;
   if (!t.display) return { code: "no_display", message: "No TeleCanvas display is connected." };
-  if (t.motion_status?.kind === "halted") return { code: "halted", message: OUTPUT_OFF };
+  if (t.motion_status?.kind === "halted") return { code: "halted", message: haltReason(t.motion_status) };
   if (t.platform.state === "unavailable") return { code: "unavailable", message: `${t.platform.name}: ${t.platform.reason}` };
   if (t.platform.state === "ambiguous") return { code: "ambiguous_platform", message: t.platform.reason };
   return null;
@@ -205,7 +205,7 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
         },
         halted: () => held.halted,
         async point(volts, signal) {
-          const stopped = () => !motionNode().connected ? new ConnectorError("not_ready", "The controller disconnected.") : held.halted ? new ConnectorError("halted", OUTPUT_OFF) : null;
+          const stopped = () => held.halted ? new ConnectorError("halted", haltBlock() ?? "The run waits for Continue.") : null;
           const before = stopped();
           if (before) throw before;
           aimed = volts;
@@ -240,7 +240,7 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
       graph.apply(rigGraph(t, null));
       scope.defer(() => { graph = null; });
       session = useMotionLease(scope, {
-        owner: "calibrate-rig", triple: t, outputOff: motionStatus.halted,
+        owner: "calibrate-rig", triple: t, stands: motionStatus.set,
         aim() { if (aimed) session?.follow("both", { volts: [aimed.L, aimed.R] }); },
       });
       scope.defer(() => { session = null; aimed = null; });
@@ -272,7 +272,7 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
         start: (options, ctx) => sequence.start(options ?? {}, ctx),
         stop: () => sequence.stop(),
         async nextPlacement() {
-          if (sequence.state.phase === "waiting" && !session?.steerable()) throw new ConnectorError("halted", OUTPUT_OFF);
+          if (sequence.state.phase === "waiting" && !session?.steerable()) throw new ConnectorError("halted", haltBlock()!);
           sequence.nextPlacement();
         },
         async status() { return sequence.state; },
@@ -296,7 +296,7 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
           start: telemetry.ready ? telemetry.blocked?.message ?? null : "The app is not ready.",
           stop: null,
           nextPlacement: telemetry.run.phase !== "waiting" ? "The run does not wait for the operator."
-            : telemetry.motion_status?.kind === "halted" ? OUTPUT_OFF : null,
+            : telemetry.motion_status?.kind === "halted" ? haltReason(telemetry.motion_status) : null,
           status: null,
         };
       },

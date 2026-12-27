@@ -10,11 +10,10 @@
 // computes a homography per detection and feeds the native projection pipes.
 
 import { ConnectorError } from "@lib/connector/types";
-import { OUTPUT_OFF } from "@lib/motion-status";
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import type { CalibratedTriple } from "@orchestrator/calibration";
-import { createLeaseStatus, followBlock, haltStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import { createLeaseStatus, followBlock, haltBlock, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { ownGraph } from "@orchestrator/graph";
 import { markerAimNodes } from "@orchestrator/marker-servo";
 import { markerNodes, tripleNodes, undistortNode } from "@orchestrator/graph-nodes";
@@ -178,7 +177,7 @@ export default function calibrateDistortionSession(): ServerSession<typeof calib
 
       motion = useMotionLease(scope, {
         owner: "calibrate-distortion", triple: t, aim: () => {},
-        refused: (refused) => s.telemetry({ refused }), ...haltStatus(motionStatus, () => motion),
+        refused: (refused) => s.telemetry({ refused }), stands: motionStatus.set,
       });
       const held = motion;
       scope.defer(() => {
@@ -205,7 +204,7 @@ export default function calibrateDistortionSession(): ServerSession<typeof calib
       },
       commands: {
         async follow() {
-          if (!motion?.steerable()) throw new ConnectorError(motion ? "halted" : "not_ready", motion ? OUTPUT_OFF : "The app is not ready.");
+          if (!motion?.steerable()) throw new ConnectorError(motion ? "halted" : "not_ready", motion ? haltBlock()! : "The app is not ready.");
         },
         async setTargetId({ role, id }) {
           s.setState("targetId", { ...s.state.targetId, [role]: id });

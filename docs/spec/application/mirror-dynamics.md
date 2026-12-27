@@ -26,7 +26,7 @@ drive volts. Cleanup halts, steers to neutral, restores the cameras and
 releases the lease on every path: Stop, a failed step, closing the window and
 Save (the run holds at Verify until then).
 
-An output the operator switches off ends the run the same way (**Mirror output is off**).
+An output the operator switches off ends the run the same way (**Mirror output is off**), and so does a lost link (**The controller disconnected**).
 When the controller cuts the mirrors on its own (a lease timeout because the
 host stalled, its watchdog, a restart or a driver fault) its output stays off
 until an operator switches it back on. The step fails naming the cause

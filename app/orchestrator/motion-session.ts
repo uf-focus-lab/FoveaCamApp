@@ -13,7 +13,7 @@ import { loadMotionCalibration, type CalibratedTriple } from "./calibration.js";
 import type { Calibration, Eye as EyeOrBoth, Target } from "core/Motion";
 import { activeController, type Controller } from "./controller.js";
 import { motionNode, type AcquireOptions, type LeaseFault, type MotionLease } from "./motion-node.js";
-import { OUTPUT_OFF, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
+import { LINK_LOST, linkLost, OUTPUT_OFF, WAITING_LINK, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
 import { eyeRefusals, type EyeRefusals } from "@lib/mirror-refusal";
 import { report } from "./diagnostics.js";
 import type { Eye } from "@lib/eyes";
@@ -138,6 +138,8 @@ export interface MotionSessionOptions extends Omit<LeaseCalibrationOptions, "lea
   /** Whether the output is off, for what the app shows: it ends when the output comes on again,
    *  while the mirrors still stand until the next steering step. */
   outputOff?: (off: boolean) => void;
+  /** Why the mirrors stand after a halt, for an app whose mirrors follow by themselves; null once they move. */
+  stands?: (status: MotionStatus | null) => void;
 }
 
 export interface MotionSession {
@@ -146,9 +148,9 @@ export interface MotionSession {
   readonly calibrated: boolean;
   /** Calibrated with a connected controller bound: a follow can be planned. */
   readonly aimable: boolean;
-  /** The output was switched off and nothing steered since it returned. */
+  /** The drivers went off (switched off, disarmed, or the controller gone) and nothing steered since. */
   readonly halted: boolean;
-  /** Asked before every steering step: false while the output is off; the
+  /** Asked before every steering step: false while the output is off or the controller gone; the
    *  first one after it returns ends the halt and sends every target again. */
   steerable(): boolean;
   /** Follows when aimable and steerable; false when not, or refused. */
@@ -170,7 +172,7 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
     const pipe = opts.poseLinks?.[eye];
     return pipe ? [lease.linkPose(eye, pipe)] : [];
   });
-  let halted = false;
+  let halted = false, lost = false;
   // The first steering step after a halt sends every target anyway.
   const calibration = keepLeaseCalibrated({ ...opts, lease, aim: () => { if (!halted) opts.aim(); } });
   const timer = setInterval(() => {
@@ -191,12 +193,19 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
         it.end = null;
       } else it.end ??= lease.drive(eye, it.source);
   };
-  let off = false;
+  let off = false, standing = "null";
   const showOutput = () => {
     const node = motionNode(), next = !node.actuationPermitted || off && node.enabling;
-    if (next === off) return;
-    off = next;
-    opts.outputOff?.(off);
+    if (next !== off) {
+      off = next;
+      opts.outputOff?.(off);
+    }
+    const status: MotionStatus | null = off ? { kind: "halted" } : !halted ? null
+      : !node.bound?.connected ? { kind: "halted", detail: LINK_LOST } : { kind: "waiting", detail: lost ? WAITING_LINK : null };
+    const key = JSON.stringify(status);
+    if (key === standing) return;
+    standing = key;
+    opts.stands?.(status);
   };
   const setHalted = (on: boolean) => {
     if (on === halted) return;
@@ -206,12 +215,14 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
     opts.halted?.(on);
   };
   const unsubscribeHalt = lease.onFault(f => {
-    if (f.source === "actuation" && f.kind === "halted") setHalted(true);
+    if (f.source !== "actuation" || f.kind === "refused") return;
+    lost = f.kind === "closed";
+    setHalted(true);
   });
   setHalted(!motionNode().actuationPermitted);
   const steerable = () => {
     if (!motionNode().actuationPermitted) setHalted(true);
-    else if (halted) {
+    else if (halted && motionNode().bound?.connected) {
       setHalted(false);
       opts.aim();
     }
@@ -286,18 +297,18 @@ export interface LeaseStatus {
   current(): StatusView | null;
 }
 
-/** What an app shows whose mirrors follow by themselves: `halted` while the output is off, then
- *  `waiting` until a command. */
-export function haltStatus(status: LeaseStatus, session: () => MotionSession | null): Pick<MotionSessionOptions, "outputOff" | "halted"> {
-  return {
-    outputOff: off => status.set(off ? { kind: "halted" } : session()?.halted ? { kind: "waiting" } : null),
-    halted: on => { if (!on) status.set(null); },
-  };
+/** Why a command cannot move the mirrors after a halt; null = it can. */
+export function haltBlock(): string | null {
+  const node = motionNode();
+  return !node.actuationPermitted ? OUTPUT_OFF : !node.bound?.connected ? `${LINK_LOST}.` : null;
 }
+
+/** The same, from the status an app publishes. */
+export const haltReason = (status: StatusView) => linkLost(status) ? `${LINK_LOST}.` : OUTPUT_OFF;
 
 /** Why `follow` cannot run, from what the app publishes; null = it can. */
 export function followBlock({ ready, motion_status }: { ready: boolean; motion_status: StatusView | null }): string | null {
-  return !ready ? "The app is not ready." : motion_status?.kind === "halted" ? OUTPUT_OFF : null;
+  return !ready ? "The app is not ready." : motion_status?.kind === "halted" ? haltReason(motion_status) : null;
 }
 
 /** The fault cleared every program: nothing plays until a lease asks again. */

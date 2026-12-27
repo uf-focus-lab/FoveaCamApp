@@ -2683,6 +2683,27 @@ describe("accessory commands", () => {
     expect(ctl.motion.follows).toHaveLength(followed);
   });
 
+  it("a scan that a lost link ended stays ended once the controller is back, until Start", async () => {
+    const h = await harness();
+    await invoke(h, "startScan");
+    await h.tick();
+    const scans = ctl.motion.scans.length, was = ctl.controller;
+    h.fault({ source: "actuation", kind: "closed", detail: "The controller disconnected" });
+    ctl.controller = null;
+    await settle(30);
+    await vi.advanceTimersByTimeAsync(200);
+    const followed = ctl.motion.follows.length;
+    ctl.controller = { ...was } as typeof was;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await settle(60);
+    expect(h.tele.scan).toBeNull();
+    expect(ctl.motion.scans).toHaveLength(scans);
+    expect(ctl.motion.follows).toHaveLength(followed);
+    await invoke(h, "startScan");
+    await h.tick();
+    expect(h.tele.scan).not.toBeNull();
+  });
+
   it("drops a start queued before a halt, though the output is back when its turn comes", async () => {
     const h = await harness();
     const search = gate();

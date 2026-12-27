@@ -503,11 +503,14 @@ describe("multi-fovea tour on the motion lease", () => {
   });
 
 
-  it("ends the tour when the output goes off, and only a Start with it on flies again", async () => {
+  it.each([
+    ["halted", "The mirror output is switched off.", "halted", "Waiting since the output went off"],
+    ["closed", "The controller disconnected.", "noController", "Waiting since the controller disconnected"],
+  ])("ends the tour when the drivers go off (%s), and only a Start with them ready flies again", async (kind, block, shown, waiting) => {
     const lease = fakeLease();
     const { deps, last } = rig(lease);
     let off = false;
-    deps.outputOff = () => off;
+    deps.haltBlock = () => off ? block : null;
     let aim = () => {};
     deps.acquireMotion = async recalibrated => {
       aim = recalibrated;
@@ -519,12 +522,12 @@ describe("multi-fovea tour on the motion lease", () => {
     await toured();
     const sent = lease.attempts;
     off = true;
-    lease.fault({ source: "actuation", kind: "halted", detail: "Mirror output was switched off" });
+    lease.fault({ source: "actuation", kind, detail: "off" } as LeaseFault);
     await vi.waitFor(() => expect(last().phase).toBe("idle"));
     expect(lease.released).toBe(true);
-    expect(last()).toMatchObject({ available: true, error: null, fault: "halted" });
-    expect(await session.start(rigTargets())).toMatchObject({ ok: false, reason: expect.stringContaining("switched off") });
-    expect(last()).toMatchObject({ phase: "idle", fault: "halted" });
+    expect(last()).toMatchObject({ available: true, error: null, fault: shown });
+    expect(await session.start(rigTargets())).toMatchObject({ ok: false, reason: block });
+    expect(last()).toMatchObject({ phase: "idle", fault: shown });
 
     off = false;
     aim();
@@ -534,12 +537,25 @@ describe("multi-fovea tour on the motion lease", () => {
     await new Promise(resolve => realTimeout(resolve, 700));
     expect(lease.attempts).toBe(sent);
     expect(last().fault).toBe("waiting");
+    expect(tourFaultTitle(last().fault!, last().faultDetail)).toBe(`${waiting} · Start tour`);
 
     expect(await session.start(rigTargets())).toEqual({ ok: true });
     expect(last().fault).toBeNull();
     expect(lease.attempts).toBe(sent + 1);
     await new Promise(resolve => realTimeout(resolve, 300));
     expect(last().fault).toBeNull();
+    await session.stop();
+  });
+
+  it("refuses a first start without a controller and lets the next one fly", async () => {
+    const { deps, last } = rig(fakeLease());
+    let gone = true;
+    deps.haltBlock = () => gone ? "The controller disconnected." : null;
+    const session = new RollingSession(deps);
+    expect(await session.start(rigTargets())).toMatchObject({ ok: false, reason: "The controller disconnected." });
+    expect(last()).toMatchObject({ phase: "idle", available: true, fault: null });
+    gone = false;
+    expect(await session.start(rigTargets())).toEqual({ ok: true });
     await session.stop();
   });
 

@@ -157,7 +157,7 @@ export const calibrateRig = defineContract({
   },
   telemetry: {
     ready: false as boolean,
-    /** `halted` while the mirror output is off. */
+    /** `halted` while the mirror output is off, then `waiting` until Continue or a new run. */
     motion_status: null as StatusView | null,
     /** Why `start` would be refused; null when it would run. */
     blocked: NOT_READY as RigFault | null,

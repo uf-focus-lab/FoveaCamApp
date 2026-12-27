@@ -28,8 +28,8 @@ import { assignMonoEyes } from "./mono";
 import { predictedAngle, predictedStripAxis, TargetPredictor, type Estimate } from "./prediction";
 import { armVisitCameras, holdTriggeredCameras } from "@orchestrator/camera-settings";
 import { TargetRoster, type Target, type TargetDefinition } from "./targets";
-import { OUTPUT_OFF } from "@lib/motion-status";
-import { refusedKeys, STARVED, TOUR_HALTED, TOUR_STOPPED, TOUR_WAITING, type TargetRefusal } from "./refusal";
+import { OUTPUT_OFF, WAITING, WAITING_LINK } from "@lib/motion-status";
+import { refusedKeys, STARVED, TOUR_HALTED, TOUR_LINK_LOST, TOUR_STOPPED, TOUR_WAITING, type TargetRefusal } from "./refusal";
 import { checkTrack, RollingTracks, type TrackFeedParams, type WideSource } from "./tracking";
 import { RollingVergence, type ExposureContext, type StereoProjection } from "./vergence";
 import { wideVergenceCrop } from "./vergence-crop";
@@ -69,8 +69,8 @@ export interface LiveRig {
   autoReorder?(): boolean;
   /** The tour's jump and quality, as sent with its visits. */
   tourJumps?(): Jumps;
-  /** The mirror output is switched off. */
-  outputOff?(): boolean;
+  /** Why the mirrors cannot move; null = they can. */
+  haltBlock?(): string | null;
   probe?(): MotionProbe | null;
   busy(): string | null;
   acquirePreviews(): Promise<void>;
@@ -316,9 +316,11 @@ export class RollingSession {
     if (this.closing || this.phase !== "idle") return failure("Rolling session unavailable", "warning");
     const busy = this.deps.busy();
     if (busy) return failure(busy, "warning");
-    if (this.deps.outputOff?.()) {
-      this.stand();
-      return failure(OUTPUT_OFF, "warning");
+    const block = this.deps.haltBlock?.();
+    if (block) {
+      // Without a controller from the start nothing went off: an edit may still start the first tour.
+      if (block === OUTPUT_OFF && !this.standing) this.stand();
+      return failure(block, "warning");
     }
     let roster: TargetRoster;
     let assignment: ReturnType<RollingSession["assignEyes"]>;
@@ -876,9 +878,12 @@ export class RollingSession {
   private standing?: ReturnType<typeof setInterval>;
   /** Shows why no tour flies, until the next Start. */
   private stand() {
+    let since = WAITING;
     const show = () => {
-      const fault = this.deps.outputOff?.() ? TOUR_HALTED : TOUR_WAITING;
-      if (fault !== this.state.fault) this.publish({ fault, faultDetail: null });
+      const block = this.deps.haltBlock?.();
+      if (block) since = block === OUTPUT_OFF ? WAITING : WAITING_LINK;
+      const fault = !block ? TOUR_WAITING : block === OUTPUT_OFF ? TOUR_HALTED : TOUR_LINK_LOST;
+      if (fault !== this.state.fault) this.publish({ fault, faultDetail: block ? null : since });
     };
     clearInterval(this.standing);
     this.standing = setInterval(show, STAND_MS);
@@ -886,7 +891,7 @@ export class RollingSession {
   }
 
   private faulted(fault: LeaseFault) {
-    if (fault.source === "actuation" && fault.kind === "halted") return this.halted();
+    if (fault.source === "actuation" && fault.kind !== "refused") return this.halted();
     const name = fault.source === "actuation" ? fault.detail
       : fault.source === "controller" ? fault.kind : fault.detail || fault.kind;
     const pending = this.pending.at(-1);
@@ -968,7 +973,7 @@ export class RollingSession {
       this.plan = plan;
       const unsubscribe = [lease.onExposure(record => this.exposed(record)), lease.onFault(f => this.faulted(f))];
       motion.push(() => unsubscribe.forEach(off => off()));
-      if (deps.outputOff?.()) this.halted();
+      if (deps.haltBlock?.()) this.halted();
       signal.throwIfAborted();
       if (plan.tracks) {
         const tracks = plan.tracks;

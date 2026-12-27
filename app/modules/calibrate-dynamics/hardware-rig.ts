@@ -16,7 +16,6 @@ import { leaseCalibratedTriple } from "@orchestrator/calibration";
 import { identityCalibration as rawVolts } from "@lib/motion-calibration";
 import { storedCalibrationFor } from "@orchestrator/controller-calibration";
 import { report } from "@orchestrator/diagnostics";
-import type { ControllerDisarm } from "@lib/orchestrator/contracts";
 import { armVisitCameras, holdTriggeredCameras } from "@orchestrator/camera-settings";
 import { exposureMismatch } from "@lib/camera-timing";
 import { steer } from "./aim";
@@ -24,6 +23,7 @@ import type { RigBlock, RigIdentity } from "./contract";
 import { alignmentPose, locateWideLed, refineAlignment, WideMiss } from "./live-alignment";
 import { drainPreview, openLiveCamera, type LiveCamera, type LiveFrame } from "./live-camera";
 import type { Pt } from "./procedure";
+import { LINK_LOST } from "@lib/motion-status";
 import { assertCommandWithin, assertPoseWithin, assertWithinEnvelope, mirrorCut, NOT_BASELINE, type EyeTiming, type Exposure, type ExposureSide, type Rig } from "./rig";
 import { aimLimitOf, LIVE_EYES, measurementEyes, NEUTRAL, type LiveEye, type LiveSettings } from "./study";
 import type { DynamicsRaster } from "./types";
@@ -116,27 +116,26 @@ export async function openHardwareRig(settings: LiveSettings,
     for (const until = performance.now() + REARM_SETTLE_MS; !motionNode().actuationPermitted && performance.now() < until;)
       await sleep(50, undefined, { signal });
     if (!motionNode().actuationPermitted) throw mirrorCut(controller.state?.disarm ?? "unknown");
-    let cut: ControllerDisarm | null = null;
+    /** Why the drivers went off: nothing moves the mirrors from then on. */
+    let ended: Error | null = null;
     const cutAbort = new AbortController();
-    const cutBy = (reason: ControllerDisarm) => {
-      cut ??= reason;
-      cutAbort.abort(mirrorCut(cut));
-    };
-    cleanups.push(controller.onDisarmed(cutBy));
+    const end = (why: Error) => cutAbort.abort(ended ??= why);
+    cleanups.push(controller.onDisarmed(reason => end(mirrorCut(reason))));
     const lease = motionNode().acquire("calibrate-dynamics", { profile: "baseline" });
     cleanups.push(() => lease.release());
     cleanups.push(async () => {
       lease.halt();
       // A cut leaves the mirrors at rest, and nothing may move them until a command.
-      if (!cut) await steer(lease, NEUTRAL, AbortSignal.timeout(2_000)).catch(() => {});
+      if (!ended) await steer(lease, NEUTRAL, AbortSignal.timeout(2_000)).catch(() => {});
     });
     let lastFault: LeaseFault | null = null;
     // Each plan flies under fresh visit ids, so a late exposure of the last plan never takes a role in this one.
     let visitIdBase = 0;
     cleanups.push(lease.onFault(f => {
       lastFault = f;
-      // The operator's switch ends the run too: on again, its next step would move the mirrors.
-      if (f.source === "actuation" && f.kind === "halted") cutBy(controller.enabled ? "host" : controller.state?.disarm ?? "unknown");
+      // The operator's switch and a lost link end the run too: its next step would move the mirrors.
+      if (f.source !== "actuation" || f.kind === "refused") return;
+      end(f.kind === "closed" ? new Error(LINK_LOST) : mirrorCut(controller.enabled ? "host" : controller.state?.disarm ?? "unknown"));
     }));
     const identityCalibration = rawVolts();
     lease.setCalibration(identityCalibration);
@@ -208,9 +207,9 @@ export async function openHardwareRig(settings: LiveSettings,
       refineAim: (eye, held, spot) => refineAlignment(triple!, eye, held, spot, envelopeV, 0),
       async hold(pose, holdSignal) {
         assertPoseWithin(pose, envelopeV);
-        if (cut) throw mirrorCut(cut);
+        if (ended) throw ended;
         try { await steer(lease, pose, AbortSignal.any([holdSignal, cutAbort.signal])); }
-        catch (error) { throw cut ? mirrorCut(cut) : error; }
+        catch (error) { throw ended ?? error; }
       },
       cut: cutAbort.signal,
       preview: eye => readers[eye].preview(),
@@ -279,13 +278,13 @@ export async function openHardwareRig(settings: LiveSettings,
             const { code } = error as { code?: string };
             if (code === "Superseded") {
               exposeSignal.throwIfAborted();
-              throw cut ? mirrorCut(cut) : new Error("Exposure plan replaced by a newer mirror command");
+              throw ended ?? new Error("Exposure plan replaced by a newer mirror command");
             }
             throw Object.assign(new Error("Drive refused · " + (code ?? errorMessage(error))), { refused: true });
           }
           const until = performance.now() + limitMs;
           while (!done()) {
-            if (cut) throw mirrorCut(cut);
+            if (ended) throw ended;
             await sleep(20, undefined, { signal: exposeSignal });
             const now = hostNowNs();
             for (const eye of eyes) {

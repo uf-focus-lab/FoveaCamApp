@@ -16,7 +16,7 @@ const emit = defineEmits<{ follow: [] }>();
 
 <template>
   <span class="follow-tag">
-    <button v-if="status?.kind === 'waiting'" type="button" title="Waiting since the output went off · follow the markers with both eyes" aria-label="Follow the markers" @click="emit('follow')">
+    <button v-if="status?.kind === 'waiting'" type="button" :title="`${status.title} · follow the markers with both eyes`" aria-label="Follow the markers" @click="emit('follow')">
       <UiIcon name="play" :size="12" />
     </button>
     <MotionStatusTag v-else :status="status" />

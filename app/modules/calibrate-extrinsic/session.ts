@@ -18,7 +18,7 @@ import {
 } from "@orchestrator/calibration";
 import { identityCalibration } from "@lib/motion-calibration";
 import { modelledVolts, motionNode, type MotionLease } from "@orchestrator/motion-node";
-import { createLeaseStatus, followBlock, followWithRefusals } from "@orchestrator/motion-session";
+import { createLeaseStatus, followBlock, followWithRefusals, haltBlock } from "@orchestrator/motion-session";
 import { hostNowNs } from "@orchestrator/time-align";
 import { report } from "@orchestrator/diagnostics";
 import type { MarkerTracker } from "@orchestrator/marker-tracker";
@@ -49,7 +49,7 @@ import type { Point2d } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
 import { calibrateExtrinsic, type ExtrinsicRecord } from "./contract";
 import { ConnectorError } from "@lib/connector/types";
-import { OUTPUT_OFF, WAITING } from "@lib/motion-status";
+import { LINK_LOST, OUTPUT_OFF, WAITING_LINK } from "@lib/motion-status";
 import { until } from "@orchestrator/until";
 import { createPlatformSequence } from "./platform-sequence";
 import { sequenceBlocks } from "./sequence-plan";
@@ -130,7 +130,7 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
 
     /** Why the markers are not a sample now: every one seen at or after `sinceNs`, both eyes centred. */
     function sampleFault(sinceNs = 0n): ConnectorError | null {
-      if (trackers && !servo && waits) return new ConnectorError("halted", motionNode().actuationPermitted ? `${WAITING}.` : OUTPUT_OFF);
+      if (trackers && !servo && waits) return new ConnectorError("halted", haltBlock() ?? "The mirrors wait for a command.");
       if (!trackers || !servo) return new ConnectorError("not_ready", "The marker servo runs only in the Calibrate step.");
       const { L, C, R } = trackers;
       const fresh = detectionFresh();
@@ -188,12 +188,13 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
       if (s.state.step === "PRV") follow(previewVolt);
     }
 
-    /** The mirror output went off, and no command came since it is back. */
-    let waits = false;
-    /** Every command that moves the mirrors ends the wait; false while the output is off. */
+    /** The drivers went off, and no command came since they can go on again. */
+    let waits = false, linkLost = false;
+    /** Every command that moves the mirrors ends the wait; false while they cannot move. */
     function resume(): boolean {
       if (!motionNode().actuationPermitted) return false;
       if (waits) {
+        if (haltBlock()) return false;
         waits = false;
         if (servo) servo.restart();
         else enterStep(s.state.step);
@@ -357,9 +358,10 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
       monitor.start("actuation");
       motion = motionNode().acquire("calibrate-extrinsic");
       scope.push(motion.onFault(({ source, kind }) => {
-        if (source !== "actuation" || kind !== "halted") return;
+        if (source !== "actuation" || kind === "refused") return;
         waits = true;
-        void sequence.stop(OUTPUT_OFF, "halted");
+        linkLost = kind === "closed";
+        void sequence.stop(linkLost ? `${LINK_LOST}.` : OUTPUT_OFF, "halted");
       }));
       scope.defer(async () => {
         const held = motion;
@@ -379,7 +381,7 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
         const ticker = setInterval(() => {
           calibrate();
           motionStatus.set(!motionNode().actuationPermitted ? { kind: "halted" }
-            : waits && s.state.step !== "FIN" ? { kind: "waiting" } : null);
+            : !waits || s.state.step === "FIN" ? null : haltBlock() ? { kind: "halted", detail: LINK_LOST } : { kind: "waiting", detail: linkLost ? WAITING_LINK : null });
           const mirror = motion && motionNode().connected ? mirrorPose(motion.poseAt(hostNowNs())) : null;
           const key = mirror
             ? `${mirror.left.x},${mirror.left.y},${mirror.right.x},${mirror.right.y}`
@@ -454,7 +456,7 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
       commands: {
         async follow() {
           if (!motion) throw new ConnectorError("not_ready", "The app is not ready.");
-          if (!resume()) throw new ConnectorError("halted", OUTPUT_OFF);
+          if (!resume()) throw new ConnectorError("halted", haltBlock()!);
         },
         async setTargetId({ role, id }) {
           s.setState("targetId", { ...s.state.targetId, [role]: id });

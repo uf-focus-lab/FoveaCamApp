@@ -172,6 +172,30 @@ describe("the calibrate-rig session", () => {
     expect(await run).toMatchObject({ poses: 1, visits: 10, skipped: {}, ended: null });
   });
 
+  it("waits for Continue when the controller was lost and is back", async () => {
+    const h = await open();
+    await vi.waitFor(() => expect(h.tele.ready).toBe(true));
+    const second = h.visiting(2), run = h.call("start", { placements: 1 });
+    await second;
+    const lost = motion;
+    await node.unbindController();
+    setActiveController(null);
+    await vi.waitFor(() => expect(h.run()).toMatchObject({ phase: "waiting", next: "resume_output" }));
+    await vi.waitFor(() => expect(h.listed().nextPlacement!.unavailable).toBe("The controller disconnected."));
+    await expect(h.call("nextPlacement")).rejects.toThrow("disconnected");
+    const [sent, before] = [h.sent.length, h.run()];
+    const device = makeFakeDevice();
+    node.bindController(device as never);
+    setActiveController(device as never);
+    for (const name of ["probe", "follow"] as const) motion[name].mockImplementation(lost[name].getMockImplementation() as never);
+    await vi.waitFor(() => expect(h.tele.motion_status).toMatchObject({ kind: "waiting", title: "Waiting since the controller disconnected" }));
+    await new Promise(resolve => setTimeout(resolve, 300));
+    expect(h.sent.length).toBe(sent);
+    expect(h.run()).toMatchObject({ phase: "waiting", pose: before.pose, visit: before.visit });
+    await h.call("nextPlacement");
+    expect(await run).toMatchObject({ poses: 1, visits: 10, skipped: {}, ended: null });
+  });
+
   it("never writes a calibration beside a run, nor runs beside a write", async () => {
     const h = await open();
     await vi.waitFor(() => expect(h.tele.ready).toBe(true));

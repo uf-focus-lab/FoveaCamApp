@@ -18,9 +18,11 @@ export const STARVED: TargetRefusal = { fault: "Starved", keys: ["scan_phase", "
 export const TOUR_STOPPED = "lead";
 /** The mirror output is off, and no tour flies. */
 export const TOUR_HALTED = "halted";
-/** The output is on again since: only Start flies a tour, an edit does not. */
+/** The controller is gone, and no tour flies. */
+export const TOUR_LINK_LOST = "noController";
+/** The mirrors can move again: only Start flies a tour, an edit does not. */
 export const TOUR_WAITING = "waiting";
-export const awaitsStart = (fault: string | null) => fault === TOUR_HALTED || fault === TOUR_WAITING;
+export const awaitsStart = (fault: string | null) => fault === TOUR_HALTED || fault === TOUR_LINK_LOST || fault === TOUR_WAITING;
 
 const SCAN_KEYS = ["scan_hz", "scan_amp", "scan_ratio", "scan_axis_deg", "scan_phase", "scan_window"] as const;
 

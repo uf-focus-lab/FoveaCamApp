@@ -156,7 +156,7 @@ function fit(role: string) {
           <CoverageMap v-if="c.role === 'C'" :counts="c.counts" :cols="16" :rows="12" :enough="40" :color="THEME.C" title="Dots over the wide sensor" />
           <CoverageMap v-else :counts="c.counts" :cols="8" :rows="8" :enough="4" :color="THEME[c.role]" title="Visits over the mirror's ±155 V" />
           <dl>
-            <div class="name"><dt>{{ c.role }}</dt><dd><MotionStatusTag v-if="c.role !== 'C'" :status="telemetry.motion_status" /></dd></div>
+            <div class="name"><dt>{{ c.role }}</dt><dd><MotionStatusTag v-if="c.role !== 'C'" :status="telemetry.motion_status?.kind === 'halted' ? telemetry.motion_status : null" /></dd></div>
             <div :title="`${SIDE[c.role]}: dots in the last picture${c.of ? ', of the whole target' : ''}`"><dt>dots</dt><dd><StateGlyph v-if="c.few" state="warning" title="Too few dots" :size="12" />{{ c.dots ?? "—" }}<small v-if="c.role === 'C'">/{{ c.of ?? "—" }}</small></dd></div>
             <div title="Exposure"><dt>exp</dt><dd>{{ c.exposure }}</dd></div>
             <div title="How far the dots move at half the exposure"><dt>bloom</dt><dd>{{ c.bloom }}</dd></div>

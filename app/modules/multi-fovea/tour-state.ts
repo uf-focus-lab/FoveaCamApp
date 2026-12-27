@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 import type { RollingTelemetry } from "./contract";
 import { tourFaultTitle } from "./fault-title";
-import { awaitsStart, TOUR_HALTED, TOUR_STOPPED } from "./planner/refusal";
+import { awaitsStart, TOUR_STOPPED, TOUR_WAITING } from "./planner/refusal";
 
 export type TourButton = { icon: "play" | "stop"; running?: boolean; pending?: boolean; title: string; action?: "play" | "stop" };
 export type TourMark = { state: "fault" | "warning" | "decide"; title: string };
@@ -33,7 +33,7 @@ export function tourState({ rolling, ready, refused, held, cameraFaults, stalls 
     return { button: { icon: "stop", pending: true, title: "Stopping" }, mark: mark("fault", ...cameraFaults) };
   if (phase === "idle")
     return { button: { icon: "play", title: "Start tour", action: "play" },
-      mark: mark("fault", ...cameraFaults) ?? (fault && awaitsStart(fault) ? mark(fault === TOUR_HALTED ? "fault" : "decide", tourFaultTitle(fault)) : held ? undefined : mark("warning", reason)) };
+      mark: mark("fault", ...cameraFaults) ?? (fault && awaitsStart(fault) ? mark(fault === TOUR_WAITING ? "decide" : "fault", tourFaultTitle(fault, faultDetail)) : held ? undefined : mark("warning", reason)) };
   return {
     button: { icon: "stop", running: true, title: phase === "starting" ? "Starting · Stop tour" : "Stop tour", action: "stop" },
     mark: mark(cameraFaults.length || fault === TOUR_STOPPED ? "fault" : "warning",

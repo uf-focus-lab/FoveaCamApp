@@ -7,7 +7,7 @@
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import type { CalibratedTriple } from "@orchestrator/calibration";
-import { createLeaseStatus, followBlock, haltStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import { createLeaseStatus, followBlock, haltBlock, haltReason, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { slotOf } from "@lib/calibration-codec";
 import { rawSteering } from "@lib/motion-calibration";
 import { driftBetween, type EyeDrifts, type PointingDrift } from "@lib/pointing-drift";
@@ -103,7 +103,7 @@ const RANGE_MARGIN = 0.98;
 function startBlock(t: { ready: boolean; motion_status: StatusView | null; mirror: unknown; field: unknown; selfCalibration: { phase: string } }) {
   if (!t.ready || !t.mirror) return { code: "not_ready", message: "The app is not ready." };
   if (!t.field) return { code: "not_ready", message: "The wide camera has no intrinsic calibration." };
-  if (t.motion_status?.kind === "halted") return { code: "halted", message: OUTPUT_OFF };
+  if (t.motion_status?.kind === "halted") return { code: "halted", message: haltReason(t.motion_status) };
   if (t.selfCalibration.phase !== "idle") return { code: "busy", message: "A self-calibration is running." };
   return null;
 }
@@ -331,7 +331,7 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
       // live pose with every newly bound controller and with the first command after a halt.
       session = useMotionLease(scope, {
         owner: "calibrate-drift", triple: t, aim: startDriftServo, adjust: rawSteering,
-        ...haltStatus(motionStatus, () => session),
+        stands: motionStatus.set,
       });
       motion = session.lease;
       scope.defer(() => {
@@ -370,7 +370,7 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
       commands: {
         async follow() {
           if (selfCalibration.active) throw new ConnectorError("busy", "A self-calibration is running.");
-          if (!session?.steerable()) throw new ConnectorError(session ? "halted" : "not_ready", session ? OUTPUT_OFF : "The app is not ready.");
+          if (!session?.steerable()) throw new ConnectorError(session ? "halted" : "not_ready", session ? haltBlock()! : "The app is not ready.");
         },
         async setTargetId({ role, id }) {
           s.setState("targetId", { ...s.state.targetId, [role]: id });

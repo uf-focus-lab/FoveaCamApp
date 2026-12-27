@@ -2,6 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import { motionOf, STATES } from "@modules/calibrate-rig/preview/states";
+import { LINK_LOST, statusView, WAITING_LINK, type MotionStatus } from "@lib/motion-status";
 import { NO_RUN } from "@modules/calibrate-rig/contract";
 import { changeRows, checkOf, chips, doing, fitOf, PINNED_AT, pinnedOf, platformOf, quantityRows, saveMark, saveOf, startBlock, steps, undoOf } from "@modules/calibrate-rig/view";
 
@@ -13,6 +14,13 @@ const said = (name: string) => {
 const save = (name: string) => saveOf(known(name)), blocked = (name: string) => startBlock(STATES[name]!.blocked, STATES[name]!.canvas.canvas)?.code ?? null;
 
 describe("the calibration run's window", () => {
+  it("names a lost link, and then what waits since", () => {
+    const at = (status: MotionStatus) => { const s = { ...known("Halted, output on again"), motion_status: statusView(status) }; return doing(s, s.canvas.canvas, s.refused); };
+    expect(at({ kind: "halted", detail: LINK_LOST })).toMatchObject({ label: "Connect the controller", title: "Connect the controller, then Continue takes the same step again" });
+    expect(at({ kind: "waiting", detail: WAITING_LINK })).toMatchObject({ state: "decide", label: "Continue", title: "Waiting since the controller disconnected · Continue takes the same step again" });
+    expect(at({ kind: "waiting" }).title).toBe("The mirror output went off and is on again: Continue takes the same step again");
+  });
+
   it.each([
     ["Idle, no display", ["decide", "Connect a display", "no_display"]],
     ["Idle, no viewer", ["fault", "Open TeleCanvas on the display", "no_viewer"]],

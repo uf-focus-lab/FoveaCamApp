@@ -784,8 +784,15 @@ and `steerable()` apply the rule, `halted(on)` reports it, and a session's
 loads or a controller that binds during the wait sends nothing. Trigger
 sync stays in free-run until then, so the fovea views keep streaming.
 
+**A halt is every time the drivers went off while an app ran, whoever switched them off**: the
+operator's switch, the controller's own disarm, a lost link, a disconnect. The controller is
+disabled as it connects, so every reconnect finds them off. The switch stays on through a lost link: the
+command that ends the wait also puts the drivers on, and nothing else has to be pressed. An app that
+opens before the controller connects has nothing to wait for, and its first connect moves the mirrors;
+so does one that is left and opened again while the link is down, for its lease is new.
+
 Distortion, Drift and Extrinsic follow their markers by themselves, and opening them is the command
-that starts it. After a halt their status goes from `halted` to `waiting` (`haltStatus`) until the
+that starts it. After a halt their status goes from `halted` to `waiting` (`stands`) until the
 command `follow`, which accessories and the Agent can call too. A pad press, a self-calibration, a
 platform sequence and a step of the wizard are commands as well; a marker ID or a gain is not. An app opened
 with the output off waits too. Multi Tracking's tour and a Mirror Dynamics run end at a halt, and only their Start

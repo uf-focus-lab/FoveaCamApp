@@ -171,6 +171,41 @@ it("points no mirror after a halt until it is told to follow", async () => {
   await session.drained();
 });
 
+it("points no mirror after a lost link until it is told to follow", async () => {
+  setupTriple();
+  const session = calibrateDistortionSession();
+  const [a, b] = createEndpointPair();
+  const tele: Record<string, any> = {};
+  const client = new Channel(b);
+  client.on(topic.telemetry("calibrate-distortion"), patch => Object.assign(tele, patch));
+  const ch = new Channel(a);
+  session.attach(ch);
+  session.subscribe(ch);
+  await settle();
+  const follow = () => client.request(topic.command("calibrate-distortion", "follow"), undefined);
+  const offered = () => session.commandList().find(({ name }) => name === "follow");
+  h.fit.mockReturnValue(new Float64Array(9));
+  await vi.waitFor(() => expect(motion.linkSetpoint).toHaveBeenCalledTimes(2));
+  await node.unbindController();
+  await vi.waitFor(() => expect(tele.motion_status).toMatchObject({ kind: "halted", title: "Mirror output is off · The controller disconnected" }));
+  expect(offered()).toMatchObject({ unavailable: "The controller disconnected.", moves: true });
+  await expect(follow()).rejects.toThrow("disconnected");
+  const device = makeFakeDevice();
+  node.bindController(device as never);
+  setActiveController(device as never);
+  await vi.waitFor(() => expect(tele.motion_status).toMatchObject({ kind: "waiting", title: "Waiting since the controller disconnected" }));
+  await client.request(topic.command("calibrate-distortion", "setTargetId"), { role: "C", id: 3 });
+  h.detect.C();
+  await new Promise(resolve => setTimeout(resolve, 300));
+  expect(motion.linkSetpoint).not.toHaveBeenCalled();
+  expect(offered()).toMatchObject({ unavailable: null });
+  await follow();
+  expect(motion.linkSetpoint).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(tele.motion_status).toBeNull());
+  session.unsubscribe(ch);
+  await session.drained();
+});
+
 it("the center's marker drives both mirrors natively once they are calibrated", async () => {
   setupTriple();
   const session = calibrateDistortionSession();
