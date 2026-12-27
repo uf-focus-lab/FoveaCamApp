@@ -41,7 +41,7 @@ watch(
   position: relative;
   z-index: 21;
   margin: 0.5em auto;
-  max-width: 60ch;
+  max-width: calc(60ch + 48px);
   padding: 0.5em calc(24px + 1ch);
   border-radius: 0.5em;
   background: var(--danger-bg);

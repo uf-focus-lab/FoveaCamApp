@@ -259,6 +259,25 @@ describe("WindowManager", () => {
     expect(manager.windows().map(({ class: cls, appId }) => [cls, appId])).toEqual([["app", next]]);
   });
 
+  it("says why an app did not open when the window before it never closes", async () => {
+    vi.useFakeTimers();
+    try {
+      const { manager, spawned, refusals } = harness();
+      await manager.openApp("manual-control");
+      spawned[0].unloadMs = 60_000;
+      spawned[0].close();
+      const shown = manager.openApp("disparity-scope");
+      const thrown = expect(manager.openApp("disparity-scope", { throwRefusal: true })).rejects.toThrow("did not close in time");
+      await vi.advanceTimersByTimeAsync(6_000);
+      await shown;
+      await thrown;
+      expect(refusals).toEqual(["The previous sub-app did not close in time."]);
+      expect(spawned).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("tells a caller without a window why, and shows it no dialog", async () => {
     const { manager, refusals, spawned } = harness({ ok: false, reason: "manual-control: recording in progress" });
     await manager.openApp("manual-control");

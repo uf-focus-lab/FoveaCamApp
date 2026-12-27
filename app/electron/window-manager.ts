@@ -144,8 +144,8 @@ export interface WindowManagerDeps {
    *  releases settle; `{ok: false}` = refused (a session is mid-capture/
    *  recording) and NOTHING was drained. */
   drainSessions(): Promise<DrainResult>;
-  /** Surface a switch refusal to the user (dialog in main.ts). */
-  notifyRefusal(reason: string): void;
+  /** Tells the user why the app did not open: the running one is `busy`, or the opening failed. */
+  notifyRefusal(reason: string, busy?: boolean): void;
 }
 
 /** How long a closing window may take to unload its page. */
@@ -313,14 +313,14 @@ export class WindowManager {
   /**
    * Open (or switch to) an app window — the exclusivity + drain path.
    * Resolves once the switch completed (or was refused/skipped). `throwRefusal`: a refusal
-   * rejects with its reason instead of being shown, for a caller without a window.
+   * or a failure rejects with its reason instead of being shown, for a caller without a window.
    */
   openApp(appId: string, opts: { bounds?: WindowBounds; url?: string; throwRefusal?: boolean } = {}): Promise<void> {
     const run = this.switching.then(() => this.openAppInner(appId, opts));
     // Keep the chain alive past failures so one bad switch doesn't wedge all
     // future ones.
     this.switching = run.catch(() => {});
-    return run;
+    return opts.throwRefusal ? run : run.catch((error: Error) => this.deps.notifyRefusal(error.message, false));
   }
 
   /** Drain and replace the exact requesting app with a fresh window and

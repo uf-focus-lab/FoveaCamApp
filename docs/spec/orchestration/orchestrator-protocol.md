@@ -101,7 +101,8 @@ A failing activation leaves the list frozen and reports through `fail()`. While 
 has an error, the overlay draws the frozen active step as failed (the error as its tooltip)
 and the steps after it as skipped, and the error banner stays above the overlay.
 
-An app over the triple whose opening failed, or that found no cameras, sets `SessionStatus.reopen`.
+A [rig app](./orchestrator-runtime.md#rig-app) whose opening failed, or that found no cameras, sets
+`SessionStatus.reopen`; the other apps do not offer it.
 The banner then shows a retry button, which sends `topic.reopen`: the session goes idle and opens
 again in the same process, and the windows keep their subscriptions. It is ignored unless `reopen` is
 set, and it is cleared as soon as that starts. A process that died is the crash bar's.

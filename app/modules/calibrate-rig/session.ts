@@ -39,7 +39,7 @@ const RANGE_MARGIN = 0.98;
 
 /** The rig as `start` needs it, and why it cannot be used. */
 function rigBlock(t: { cameras: boolean; controller: boolean; lens: boolean; aimable: boolean }): RigFault | null {
-  if (!t.cameras) return { code: "no_cameras", message: "The L, C and R cameras are not all connected, or another app holds them. Connect them, then reopen the app." };
+  if (!t.cameras) return { code: "no_cameras", message: "The L, C and R cameras are not all connected, or another app holds them. Connect them, then Retry." };
   if (!t.controller) return { code: "no_controller", message: "The mirror controller is not connected." };
   if (!t.lens) return { code: "no_lens", message: "The wide camera has no saved lens. Run its Intrinsic calibration once." };
   return t.aimable ? null : NOT_READY;

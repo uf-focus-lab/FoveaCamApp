@@ -184,12 +184,12 @@ export function createWindows(deps: WindowDeps) {
   const manager = new WindowManager({
     spawn: spawnWindow,
     drainSessions: deps.drainSessions,
-    notifyRefusal: (reason) => {
+    notifyRefusal: (reason, busy = true) => {
       void dialog.showMessageBox({
         type: "warning",
         title: "Cannot switch apps",
-        message: "The current app is busy.",
-        detail: `${reason}. Finish or stop it, then try again.`,
+        message: busy ? "The current app is busy." : "The app did not open.",
+        detail: busy ? `${reason}. Finish or stop it, then try again.` : reason,
       });
     },
   });

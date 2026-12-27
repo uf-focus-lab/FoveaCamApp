@@ -850,8 +850,8 @@ const statusR = computed(() => ringStatus("R"));
             stroke-linejoin="round"
             :stroke-dasharray="scanning ? undefined : stroke * 4"
           />
-          <!-- Where each fovea is AIMED (the offset-free center pose, shift
-               included) — hidden uncalibrated. -->
+          <!-- Where each fovea looks (while scanning, the scan's center) —
+               hidden uncalibrated. -->
           <template v-if="state.undistortPipe">
             <circle
               :cx="telemetry.L_PX.x"
