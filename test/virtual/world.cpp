@@ -32,10 +32,12 @@ std::ptrdiff_t SerialWrite(SerialDescriptor, const void *data, size_t bytes) {
 bool SerialDrain(SerialDescriptor, int) { return true; }
 void SerialClose(SerialDescriptor fd) { ::close(fd); }
 
+#ifndef FOVEA_VIRTUAL_NODE
 namespace PortPipe {
 void registerLink(Link *) {}
 void unregisterLink(Link *) {}
 } // namespace PortPipe
+#endif
 
 namespace Virtual {
 
@@ -99,14 +101,17 @@ World::World(Costs costs) : costs_(asked(costs)) {
     Sim::scheduleEdge(Sim::nowUs(), Board::camera[c].strobe.number, !Board::STROBE_ACTIVE_LEVEL);
   bootUs_ = Sim::nowUs();
   controllerPollAt_ = hostPollAt_ = idleAt_ = now_;
+#ifndef FOVEA_VIRTUAL_NODE
   link_ = Controller::Link::create(linkEnd_, *this);
+#endif
 }
 
 World::~World() {
   if (stream_)
     stream_->close();
   stream_.reset();
-  link_->close();
+  if (link_)
+    link_->close();
   ::close(controller_);
   ::close(host_);
   world = nullptr;
@@ -154,7 +159,7 @@ void World::run(int64_t ns) { runUntil(now_ + ns); }
 
 void World::runUntil(int64_t atNs) {
   while (now_ < atNs) {
-    if (!stream_) {
+    if (!cycler_) {
       advance(atNs);
       continue;
     }
@@ -164,7 +169,7 @@ void World::runUntil(int64_t atNs) {
     }
     posted_ = false;
     inCycle_ = true;
-    stream_->cycle();
+    cycler_->cycle();
     inCycle_ = false;
     cycleAt_ = now_ + std::max(streamNs_, posted_ ? 0 : MS);
   }
@@ -197,6 +202,8 @@ void World::advance(int64_t untilNs) {
     }
     if (frozen_)
       continue;
+    if (others)
+      others();
     if ((!toHost_.empty() || now_ >= idleAt_) && now_ >= readerAt_)
       receive();
     while (!tasks_.empty() && tasks_.begin()->first <= now_) {
@@ -327,7 +334,8 @@ void World::receive() {
   }
   const bool came = !toHost_.empty();
   toHost_.clear();
-  link_->receive(0);
+  if (reader_)
+    reader_->receive(0);
   if (came)
     wake();
 }

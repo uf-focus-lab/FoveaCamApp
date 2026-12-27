@@ -54,8 +54,10 @@ Link::Link(SerialDescriptor fd, HostClock &clock)
     closed_ = true;
     return;
   }
-  if (clock_.stepped())
+  if (clock_.stepped()) {
+    clock_.drive(*this, true);
     return;
+  }
   sequence_ = static_cast<uint16_t>(std::random_device{}());
   discardStaleInput();
   rxThread_ = std::thread(&Link::rxLoop, this);
@@ -69,6 +71,7 @@ void Link::close() {
   std::scoped_lock lk(closeMtx_);
   if (closed_.exchange(true))
     return;
+  clock_.drive(*this, false);
   open_ = false;
   if (!lost_) {
     std::scoped_lock wl(writeMtx_);

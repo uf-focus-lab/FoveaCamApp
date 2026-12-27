@@ -97,13 +97,17 @@ Stream::Stream(Controller::Link::Ptr link, Options options)
       p.touring = false;
     });
   });
-  if (host_.stepped())
+  if (host_.stepped()) {
+    host_.drive(*this, true);
     planner_->sendHalt();
-  else
+  } else
     thread_ = std::thread(&Stream::run, this);
 }
 
-Stream::~Stream() { close(); }
+Stream::~Stream() {
+  close();
+  host_.drive(*this, false);
+}
 
 void Stream::post(std::function<void(Planner &)> command, Source source, uint64_t key) {
   inbox_->post(std::move(command), source == Source::Link ? "link" : "input", key);

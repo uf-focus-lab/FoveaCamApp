@@ -26,6 +26,8 @@ if (process.platform === "win32") {
 const D_PER_VOLT = 163.8375;
 const LIMIT_V = 5;
 const RING_V = 1;
+// The controller refuses an ENABLE sooner after the last.
+const ENABLE_AGAIN_MS = 5000;
 const axis = { resonanceHz: 317, q: 13, gainRadPerVolt: 1 / 1100, delayUs: 25, tiltLimitRad: 0.2 };
 const record: MirrorRecord = {
   x: axis,
@@ -35,7 +37,7 @@ const record: MirrorRecord = {
   slewVoltsPerMs: 8,
 };
 
-const fake = await MotionController.start({ grantLifted: true });
+const fake = await MotionController.start({ grantLifted: true, records: [record, record] });
 const device = new Device(fake.path);
 await device.verifyVersion();
 const report: string[] = [];
@@ -226,6 +228,7 @@ for (const profile of ["baseline", "lifted"] as const) {
   assert(played <= LIMIT_V + 0.01, `${profile}: played peak ${played} V`);
   report[report.length - 1] += `, peak ${worst.toFixed(3)} V commanded, ${played.toFixed(3)} V played`;
   await device.disable();
+  await sleep(ENABLE_AGAIN_MS);
 }
 
 device.close();

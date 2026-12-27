@@ -77,6 +77,23 @@ public:
   void sleep(int64_t ns) override;
   void background(std::function<void()> job) override;
   bool stepped() const override { return true; }
+  void drive(Controller::Link &link, bool on) override {
+    if (on || reader_ == &link)
+      reader_ = on ? &link : nullptr;
+  }
+  void drive(Motion::Stream &stream, bool on) override {
+    if (on || cycler_ == &stream)
+      cycler_ = on ? &stream : nullptr, cycleAt_ = now_;
+  }
+
+  // The time, at no cost.
+  int64_t peekNs() const { return now_; }
+  // The host's end of the wire, for a link opened on it.
+  int hostEnd() const { return linkEnd_; }
+  // An input was posted to the stream from outside: its thread wakes.
+  void wake();
+  // Whatever threads the host has besides, run at each pass.
+  std::function<void()> others;
 
   Controller::Link &link() { return *link_; }
   // The stream, about to be given an input: its thread wakes.
@@ -148,7 +165,6 @@ private:
   void deliverToController();
   void collectFromController();
   void receive();
-  void wake();
   void log(char direction, const std::vector<uint8_t> &frame);
   Fate judge(bool toController, const std::vector<uint8_t> &frame);
   void onTrigger(unsigned camera);
@@ -172,6 +188,8 @@ private:
   uint32_t jitterSeed_ = 42;
   bool rail_ = false;
   int64_t railDroppedNs_ = 0;
+  Controller::Link *reader_ = nullptr;
+  Motion::Stream *cycler_ = nullptr;
   Controller::Link::Ptr link_;
   Motion::Stream::Ptr stream_;
 };

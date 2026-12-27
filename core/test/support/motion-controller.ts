@@ -21,6 +21,8 @@ export interface MotionControllerOptions {
   strobeRiseUs?: number;
   base?: number;
   grantLifted?: boolean;
+  /** What a real controller's store holds; this one has none. */
+  records?: unknown;
 }
 
 /** One cubic segment as the controller played it, controller µs and d. */
