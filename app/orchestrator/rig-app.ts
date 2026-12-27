@@ -15,16 +15,16 @@ import { report } from "./diagnostics.js";
 import { ownGraph, type OwnedGraph } from "./graph.js";
 import { defineResourceSession, type ResourceScope } from "./resource-session.js";
 import type { ServerSession, SessionDefinition } from "./runtime.js";
-import { captureAndRecord, openTriple, type captureRecordCommands } from "./triple-app.js";
+import { captureAndRecord, openTriple, type captureRecordCommands, type Snapshot } from "./triple-app.js";
 
 type Commands<C extends Contract> = SessionDefinition<C>["commands"];
 type StatePatch<C extends Contract> = Partial<ServerSession<C>["state"]>;
 type RigTriple<Optional extends boolean> = Optional extends true ? CalibratedTriple | null : CalibratedTriple;
 export type FileCommand = keyof ReturnType<typeof captureRecordCommands>;
 
-/** Raw stacks and recordings: the stacks' note, and the center picture a stack keeps (default: the converted one). */
+/** Captures and recordings: the note of raw stacks, and the center picture a capture keeps (default: the converted one). */
 export interface RigFiles {
-  note: string;
+  note?: string;
   center?(triple: Pick<CalibratedTriple, "leases" | "undistort">): string;
 }
 
@@ -44,6 +44,8 @@ export interface Visit<C extends Contract, Elsewhere extends PropertyKey> {
   watch?: SessionDefinition<C>["watch"];
   /** Why the app must not be drained now, or null; asked until its last cleanup has run. */
   busy?(): string | null;
+  /** What a capture keeps besides its pictures, such as the mirror poses; null refuses it. Raw stacks without it. */
+  shot?: Snapshot;
 }
 
 /** Commands that only write contract state. They work with the app closed too; in a visit its
@@ -89,7 +91,7 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>, F 
   app: RigApp<C, S, F, Optional>,
 ): ServerSession<C> {
   type Handler = (arg: unknown, ctx?: unknown) => unknown;
-  type AnyVisit = { commands: Record<string, Handler>; watch?: Record<string, (value: unknown, key: string) => void>; busy?(): string | null };
+  type AnyVisit = { commands: Record<string, Handler>; watch?: Record<string, (value: unknown, key: string) => void>; busy?(): string | null; shot?: Snapshot };
 
   return defineResourceSession(name, contract, (s) => {
     let visit: AnyVisit | null = null;
@@ -153,7 +155,7 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>, F 
       if (scope.cancelled) return false;
       visit = unfinished = opened as unknown as AnyVisit;
       // No call reaches a visit that is ending; its files finish first.
-      if (triple) files?.attach(scope, triple);
+      if (triple) files?.attach(scope, triple, visit.shot);
       scope.defer(() => {
         visit = null;
       });

@@ -10,6 +10,7 @@ import { drawGraph } from "@orchestrator/graph";
 import { publishSerials, releaseLeases } from "@orchestrator/session-resources";
 import { createRawRecording } from "@orchestrator/raw-recording";
 import { createCaptureHelper, rawTripleShot, type CaptureHelper } from "@orchestrator/capture-helper";
+import type { CaptureShot } from "@orchestrator/capture-node";
 import type { PreviewCapture } from "@lib/capture-preview";
 import type { Contract } from "@lib/orchestrator/protocol";
 import { nodeId } from "@lib/orchestrator/graph-contract";
@@ -82,6 +83,7 @@ export function captureRecordBusy(helper: CaptureHelper | null, recording: Recor
 }
 
 type Leased = Pick<CalibratedTriple, "leases" | "undistort">;
+export type Snapshot = (reset: boolean, indexed: boolean) => CaptureShot | null;
 
 /** Raw-stack capture and raw L/C/R recording for one app. Create it with the
  *  session, spread `commands` into the session's commands, and `attach` it right
@@ -89,7 +91,7 @@ type Leased = Pick<CalibratedTriple, "leases" | "undistort">;
 export function captureAndRecord<C extends Contract>(
   app: string,
   s: ServerSession<C>,
-  note: string,
+  note?: string,
   /** The center picture a capture keeps; the converted one by default. */
   center = ({ leases }: Leased): string => nodeId.convert(leases.C.camera.serial),
 ) {
@@ -110,7 +112,8 @@ export function captureAndRecord<C extends Contract>(
     telemetry,
   });
 
-  function attach(scope: ResourceScope, leased: Leased): void {
+  /** `shot`: what a capture keeps; raw stacks without it, refused while it is null. */
+  function attach(scope: ResourceScope, leased: Leased, shot?: Snapshot): void {
     triple = leased;
     scope.defer(async () => {
       await recording.stop();
@@ -121,7 +124,7 @@ export function captureAndRecord<C extends Contract>(
       id: nodeId.win(app, "capture"),
       graphInputs: { center: center(leased) },
       cameras: () => (triple ? { left: triple.leases.L.camera, right: triple.leases.R.camera } : null),
-      snapshot: (reset, indexed) => (triple ? rawTripleShot({ reset, indexed, stackCount: 5, note }) : null),
+      snapshot: (reset, indexed) => !triple ? null : shot ? shot(reset, indexed) : rawTripleShot({ reset, indexed, stackCount: 5, note }),
       recordingActive: () => recording.active,
       telemetry,
     });

@@ -111,6 +111,7 @@ refuses calls, finishes files, then undoes the visit in reverse, cameras last.
    listed so. Capture and recording keep their own refusals. `settings` are the commands that only
    write contract state: they are taken with the app closed too, and the visit's `watch` applies
    them, as it does a state write; what was written while the visit opened is applied at its start.
+   A capture keeps raw stacks, or what the visit's `shot` gives it, such as the mirror poses.
 4. All telemetry returns to its default after the visit but for the keys in `keep`.
 5. `ready` means, for every app, that it is open with its cameras. It never says whether a command
    would run: that is the command's own reason, such as "The mirror controller is not connected."
