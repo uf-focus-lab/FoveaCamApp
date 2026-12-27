@@ -566,8 +566,8 @@ static FN(minMaxLoc) {
     auto result = Napi::Array::New(env);
     result.Set("min", minPoint);
     result.Set("max", maxPoint);
-    result.Set((size_t)0, minPoint);
-    result.Set((size_t)1, maxPoint);
+    result.Set(uint32_t{0}, minPoint);
+    result.Set(uint32_t{1}, maxPoint);
     return result;
   }
   JS_EXCEPT(env.Undefined())
