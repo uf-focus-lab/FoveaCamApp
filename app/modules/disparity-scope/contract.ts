@@ -62,7 +62,7 @@ export const disparity = defineContract({
     /** Target center within the wide frame (pixels). The first open aims it at
      *  the centre of the frame; zero until the frame size is known. */
     target: ZERO,
-    /** The first open has aimed the scope: re-opening keeps the target. */
+    /** This process has aimed the scope: a reloaded window keeps the target. */
     aimed: false as boolean,
     /** Physical stereo baseline (mm), resolved SERVER-SIDE at activate (spec
      *  §magnification). 200 here is only the pre-activate placeholder

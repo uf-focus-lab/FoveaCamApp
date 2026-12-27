@@ -281,8 +281,8 @@ The error is to where the target was **when the matched frame was exposed**: a s
 four frames old, and against today's target a moving one would look like an error the loop had
 not had time to act on. The node keeps its last 256 targets with the time each began to hold;
 a frame older than all of them is compared with the newest. The eyes themselves go to the
-target of now. The scope opens aimed at the centre of the wide frame; re-opening keeps the
-last aim.
+target of now. The scope opens aimed at the centre of the wide frame; a reloaded
+window keeps the last aim, a closed app forgets it with its process.
 
 ### Operator writes {#seed-space}
 

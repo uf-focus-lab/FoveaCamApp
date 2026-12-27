@@ -485,7 +485,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   // Resolved here only: a Settings edit applies on the next start.
   s.setState("baseline", resolveBaseline(triple.baselineMm));
   s.telemetry({ size: { ...wide }, match_magnification: matchLoop.measuredZoom(), zoom_override: triple.zoomOverride ?? null });
-  // The first open aims at the centre of the wide frame; re-opening keeps the aim.
+  // The first visit aims at the centre of the wide frame; a reloaded window keeps the aim.
   if (!s.state.aimed) s.setState("target", { x: wide.width / 2, y: wide.height / 2 });
   s.setState("aimed", true);
   write = { n: 1, point: s.state.target, dof };
