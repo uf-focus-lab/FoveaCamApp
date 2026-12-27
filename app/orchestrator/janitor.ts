@@ -16,6 +16,8 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { SweepFailure } from "@lib/hardware-alarm";
 import { controller } from "@lib/orchestrator/contracts";
+import type { Camera } from "core/Aravis";
+import { runFree } from "./camera-trigger.js";
 import { rigAllowed } from "./hardware-gate.js";
 
 export const JANITOR_DEADLINE_MS = 8000;
@@ -125,9 +127,10 @@ async function nativeMemsDeps(): Promise<MemsDeps> {
   };
 }
 
-async function quiesceCameras(after: Promise<void>): Promise<string | null> {
-  const { Camera } = await import("core/Aravis");
-  const cameras = await Camera.list();
+type StoppableCamera = Pick<Camera, "serial" | "stopAcquisition" | "release"> & Parameters<typeof runFree>[0];
+
+export async function quiesceCameras(after: Promise<void>, list?: () => Promise<StoppableCamera[]>): Promise<string | null> {
+  const cameras: StoppableCamera[] = await (list ? list() : (await import("core/Aravis")).Camera.list());
   if (cameras.length === 0) {
     log("no cameras found — nothing to stop");
     return null;
@@ -151,6 +154,12 @@ async function quiesceCameras(after: Promise<void>): Promise<string | null> {
     } catch (e) {
       failed.push(`camera ${serial}: ${messageOf(e)}`);
       warn(`camera ${serial}: stopAcquisition failed`, e);
+    }
+    try {
+      // Another program gets pictures from it again. A camera that is stopped is safe without this.
+      runFree(camera);
+    } catch (e) {
+      warn(`camera ${serial}: trigger left on`, e);
     }
     try {
       camera.release();

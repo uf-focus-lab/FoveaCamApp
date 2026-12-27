@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   JANITOR_DEADLINE_MS,
   disableMems,
+  quiesceCameras,
   readState,
   runWatchdog,
   type MemsDevice,
@@ -50,6 +51,35 @@ function fakeMems(opts: {
     },
   };
 }
+
+describe("janitor cameras", () => {
+  function camera(serial: string, refuses = false) {
+    const features: Record<string, string> = { TriggerSelector: "FrameStart", ExposureMode: "TriggerWidth", TriggerMode: "On", TriggerOverlap: "ReadOut" };
+    const events: string[] = [];
+    return {
+      serial, features, events,
+      isFeatureAvailable: (name: string) => name in features,
+      getFeature: (name: string) => features[name]!,
+      setFeature: (name: string, value: string) => { features[name] = value; },
+      setExposureMode: (mode: string) => { features.ExposureMode = mode; return true; },
+      clearTriggers: () => {
+        if (refuses) throw new Error("refused");
+        events.push("free");
+        features.TriggerMode = "Off";
+      },
+      stopAcquisition: () => events.push("stop"),
+      release: () => events.push("release"),
+    };
+  }
+
+  it("stops every camera, then turns its trigger off; one that keeps it is still stopped", async () => {
+    const [a, b] = [camera("A"), camera("B", true)];
+    expect(await quiesceCameras(Promise.resolve(), async () => [a, b] as never)).toBeNull();
+    expect(a.events).toEqual(["stop", "free", "release"]);
+    expect(a.features).toMatchObject({ TriggerMode: "Off", ExposureMode: "Timed" });
+    expect(b.events).toEqual(["stop", "release"]);
+  });
+});
 
 describe("janitor MEMS disable", () => {
   it("disables every matching port, not only the first", async () => {
