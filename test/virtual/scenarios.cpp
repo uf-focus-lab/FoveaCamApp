@@ -1610,11 +1610,10 @@ void addLaps(std::vector<Scenario> &out) {
     startDying(rig);
     const Mark from = mark(rig);
     const int64_t begin = rig.now();
+    const int64_t off = begin + 1200 * MS;
+    rig.world.at(off, [&] { rig.post(false); });
     rig.stream().stall(1500);
-    rig.world.run(1000 * MS);
-    rig.post(false);
-    const int64_t off = rig.now();
-    rig.world.run(400 * MS);
+    rig.world.run(2 * SEC);
     const auto shown = [&](int64_t at) {
       const auto pose = rig.stream().poseAt(at);
       return pose && pose->eyes[0].valid ? std::hypot(pose->eyes[0].d.x, pose->eyes[0].d.y) : NAN;
