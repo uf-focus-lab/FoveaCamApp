@@ -69,7 +69,7 @@ try {
   for (const d of [edited, relisted]) assert(d.records.every(r => r.status === "Ok"));
   assert(edited.longest < still.longest + 0.1, `a gap of ${edited.longest} ms, ${still.longest} ms in the tour left alone`);
   assert(waits.length > 8 && Math.max(...waits) < FLOWN_WITHIN_MS);
-  assert.deepEqual(rig.faults.filter(f => f.source === "planner" || f.kind === "underrun"), []);
+  assert.deepEqual(rig.faults.filter(f => f.source === "planner" || f.kind === "refused" || f.kind === "underrun"), []);
 } finally {
   await rig.close();
 }

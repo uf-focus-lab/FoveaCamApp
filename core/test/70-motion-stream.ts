@@ -525,7 +525,7 @@ try {
     for (const lane of later.lanes) assert(lane.queued === 0 && !lane.braking, "lanes at rest");
   }
   // The 400 ms stalls silence the planner on purpose.
-  const counted = faults.filter((f) => f.source === "planner" && !["plan", "disarm", "plannerSilent"].includes(f.kind));
+  const counted = faults.filter((f) => (f.source === "planner" || f.kind === "refused") && !["plan", "disarm", "plannerSilent"].includes(f.kind));
   assert.equal(counted.length, 0, `planner faults: ${JSON.stringify(counted, (_, v) => (typeof v === "bigint" ? Number(v) : v))}`);
 } catch (error) {
   const withheld = host.worst(from);

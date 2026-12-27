@@ -7,7 +7,8 @@
 // Single steps in the lifted profile against the fake controller, which holds
 // each segment to the profile's caps as the firmware does: from rest to 10 V
 // and up to 140 V and back, then from one side to the other. Every one
-// arrives and the controller refuses no segment.
+// arrives and the controller refuses no segment. A write the controller does
+// refuse is reported as the controller's, and the step arrives after it.
 
 import assert from "node:assert/strict";
 import { steadyNowNs } from "core";
@@ -54,10 +55,17 @@ try {
     }, 5000, `${from} V to ${to} V`);
     from = to;
   }
+  await fake.refuseNext();
+  motion.follow("both", { volts: [{ x: 10, y: 0 }, { x: 10, y: 0 }] });
+  await waitUntil(() => {
+    const pose = motion.poseAt(steadyNowNs());
+    return [pose?.left, pose?.right].every((eye) => !!eye && Math.abs(eye.volts.x - 10) < ARRIVED_V);
+  }, 5000, "10 V after a refusal");
+  assert.deepEqual(faults.filter((f) => f.kind === "refused").map((f) => [f.source, f.detail]), [["controller", "Slew: check"]]);
 } finally {
   motion.close();
   await device.disable();
   device.close();
   await fake.stop();
 }
-console.log(`127-motion-lifted-steps: ${PATH_V.length} steps up to 280 V arrived, none refused.`);
+console.log(`127-motion-lifted-steps: ${PATH_V.length} steps up to 280 V arrived, none refused; a refusal is the controller's.`);

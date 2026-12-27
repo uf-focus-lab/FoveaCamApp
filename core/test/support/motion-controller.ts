@@ -182,6 +182,11 @@ export class MotionController {
     return this.call<boolean>("lateUnderruns");
   }
 
+  /** Refuses the next SEGMENTS write for its slew, whatever it holds. */
+  refuseNext() {
+    return this.call<boolean>("refuseNext");
+  }
+
   /** Executes the next request of `prop` (a wire property code) and drops its reply. */
   dropReply(prop: number) {
     return this.call<boolean>("dropReply", { prop });

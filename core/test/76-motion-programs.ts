@@ -283,7 +283,7 @@ try {
   }
 
   assert.throws(() => motion.linkExposures("L", "test/no-such-pipe"), /no node test\/no-such-pipe/);
-  const counted = faults.filter((f) => f.source === "planner" && f.kind !== "plan");
+  const counted = faults.filter((f) => (f.source === "planner" || f.kind === "refused") && f.kind !== "plan");
   assert.equal(counted.length, 0, `planner faults: ${json(counted)}`);
 } finally {
   motion.close();

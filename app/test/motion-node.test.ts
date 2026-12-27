@@ -499,6 +499,10 @@ describe("MotionNode refusals and records", () => {
     expect(node.lastPlannerFault).toBeNull();
     motion().emitFault(plannerFault({ lane: "R", detail: "Slew" }));
     expect(node.lastPlannerFault).toBe("Slew");
+    motion().emitFault(plannerFault({ source: "controller", lane: "L", kind: "refused", detail: "Join: check" }));
+    expect(node.lastPlannerFault).toBe("Join: check");
+    motion().emitFault(plannerFault({ source: "controller", lane: "L", kind: "underrun" }));
+    expect(node.lastPlannerFault).toBe("Join: check");
     motion().emitFault(plannerFault({ lane: null, kind: "hostStale", detail: "" }));
     expect(node.lastPlannerFault).toBe("hostStale");
     motion().emitFault(plannerFault({ lane: null, kind: "clockSettling", detail: "" }));

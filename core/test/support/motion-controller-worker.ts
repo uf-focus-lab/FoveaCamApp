@@ -67,6 +67,7 @@ let spliceLeadUs = config.spliceLeadUs;
 let grantLifted = config.grantLifted;
 let profile = 0;
 let grant = 1;
+let refuseNext = 0;
 const nowUs = () => config.base + (Number(process.hrtime.bigint() - h0) / 1000) * (1 + skew);
 
 interface Seg {
@@ -508,7 +509,8 @@ function queueSegments(p: Packet, now: number, lane: number, count: number, firs
     x0 = s.p3x;
     y0 = s.p3y;
   }
-  const verdict = check(p0x, p0y, join, segs);
+  const verdict = refuseNext || check(p0x, p0y, join, segs);
+  refuseNext = 0;
   if (verdict) return refuse(verdict, "check");
   l.queue = l.queue.filter((s) => s.seq < first).concat(segs);
   for (const s of segs) l.ring[s.seq % CAPACITY] = s;
@@ -765,6 +767,10 @@ function query(cmd: string, args: Record<string, unknown>) {
   if (cmd === "eval") {
     const l = lanes[args.lane as number];
     return (args.t as number[]).map((t) => evalLane(l, t));
+  }
+  if (cmd === "refuseNext") {
+    refuseNext = Status.Slew;
+    return true;
   }
   if (cmd === "set") {
     if (typeof args.spliceLeadUs === "number") spliceLeadUs = args.spliceLeadUs;

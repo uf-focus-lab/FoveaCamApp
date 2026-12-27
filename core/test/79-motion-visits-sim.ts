@@ -96,7 +96,7 @@ try {
     await sim.ctl("readout L 0");
     await sim.ctl("readout R 0");
   }
-  const counted = faults.filter((f) => f.source === "planner" && f.kind !== "plan");
+  const counted = faults.filter((f) => (f.source === "planner" || f.kind === "refused") && f.kind !== "plan");
   assert.equal(counted.length, 0, `planner faults: ${JSON.stringify(counted)}`);
 } finally {
   motion?.close();

@@ -115,7 +115,7 @@ try {
           await sleep(200);
         }
     }
-    const planner = faults.filter((f) => f.source === "planner");
+    const planner = faults.filter((f) => f.source === "planner" || f.kind === "refused");
     assert.deepEqual(planner, [], JSON.stringify(planner));
   } finally {
     m.close();
