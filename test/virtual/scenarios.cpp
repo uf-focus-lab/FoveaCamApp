@@ -68,6 +68,8 @@ void rangeEdge(Rig &rig, Report &report, const TourCase &c) {
     report.expect(r.okLate[e] >= 4, "eye %d starved", e);
   report.expect(!r.planFaults && !r.faultedProbes, "%d plan faults", r.planFaults);
   report.expect(!r.underruns, "%d underruns", int(r.underruns));
+  for (const auto &[name, n] : r.faults)
+    report.expect(name.rfind("guardClamped/", 0) && name.rfind("refused/", 0), "guarded: %s %d", name.c_str(), n);
   report.expect(r.peakVolts <= CAP_V, "peak %.2f V", r.peakVolts);
   report.expect(median(r.ageMs) <= AGE_MED_MS && quantile(r.ageMs, 0.95) <= AGE_P95_MS, "samples too old");
   if (c.shape != TourCase::Shape::LineX)
@@ -115,7 +117,7 @@ void addRangeEdge(std::vector<Scenario> &out) {
                        rangeEdge(rig, report, {c.shape, imm, c.motion});
                      }});
   // On samples older than some 38 ms the filter's velocity, not the planner,
-  // misses the sine by more than 5 px.
+  // misses the sine by more than 5 px: 6.1 px here.
   out.push_back({"98/imm-sine-linex-slow-host", {.costs = {.readNs = 60 * US}},
                  [](Rig &rig, Report &report) {
                    rangeEdge(rig, report, {Shape::LineX, true, {Kind::Sine, 2.2}});
@@ -206,6 +208,32 @@ void stalledPlanner(Rig &rig, Report &report, TourCase::Shape shape, uint32_t st
   report.expect(quantile(r.ageMs, 0.95) <= bound, "samples older than %.0f ms", bound);
 }
 
+// Every service of the planner outlasts the deepest reserve, through every
+// restart: the tour stops with one named fault instead of looping.
+void starvedPlanner(Rig &rig, Report &report, uint32_t stallMs) {
+  rig.strobes(12'300);
+  rig.stream().setReadout({0, 8640, 8640});
+  TourCase c;
+  c.shape = TourCase::Shape::LineY;
+  c.motion = {SegmentMotion::Kind::Sine, 1.6};
+  c.seconds = 30;
+  const int64_t from = rig.now() + 1040 * MS;
+  rig.world.at(from, [&] { rig.world.stream().stall(stallMs, 0, 1'000'000); });
+  const size_t first = rig.faults.size();
+  const TourResult r = fly(rig, c);
+  int named = 0;
+  double endedS = 0;
+  for (size_t i = first; i < rig.faults.size(); i++)
+    if (const FaultRecord &f = rig.faults[i]; f.kind == "lead" || f.kind == "restart") {
+      named++;
+      endedS = double(f.atNs - from) / SEC;
+    }
+  report.say("faults %s | %d underruns, %d restarts | ended after %.1f s", listed(r.faults).c_str(), int(r.underruns),
+             int(r.restarts), endedS);
+  report.expect(named == 1, "%d faults ended it", named);
+  report.expect(r.restarts <= 4, "%d restarts", int(r.restarts));
+}
+
 // A machine that withholds the processor for some seconds of a tracked tour,
 // from `begin` to `end`: what the wall-clock sims fail on when it happens to
 // them. `ends`: the tour stops, by name.
@@ -256,6 +284,10 @@ void addStalls(std::vector<Scenario> &out) {
                      [c, ms](Rig &rig, Report &report) {
                        stalledPlanner(rig, report, c.shape, ms, c.recalibrate);
                      }});
+  for (const uint32_t ms : {180u, 300u, 400u})
+    out.push_back({"97/liney-starved" + std::to_string(ms), {}, [ms](Rig &rig, Report &report) {
+                     starvedPlanner(rig, report, ms);
+                   }});
   for (const auto &[ms, ends] : {std::pair(30, false), std::pair(130, true)})
     out.push_back({"starved/controller-" + std::to_string(ms), {}, [ms = ms, ends = ends](Rig &rig, Report &report) {
                      starved(rig, report, 200, [ms](World &w) { w.fallBehind(ms * MS); }, [](World &w) { w.fallBehind(0); }, 0, ends);

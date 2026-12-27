@@ -866,7 +866,7 @@ void Stream::Planner::cannotMeetLead(double costUs) {
 void Stream::Planner::starvedTour(int64_t host) {
   if (!touring || !reserve.outlasted() || host - starvedNs < RESTART_FIRST_NS)
     return;
-  starvedTours = host - starvedNs < RESTART_CLEAN_NS ? starvedTours + 1 : 1;
+  starvedTours = host - std::max(starvedNs, restartedNs) < RESTART_CLEAN_NS ? starvedTours + 1 : 1;
   starvedNs = host;
   if (starvedTours >= STARVED_TOURS)
     cannotMeetLead(reserve.stallUs());

@@ -114,9 +114,12 @@ A moving queue holds 1.5 times the longest recent planner stall and reply wait
 together, at most 150 ms, and forgets half of it every 10 s. **One stall
 therefore deepens the queues, and ages the samples drawn on a track by some
 10 ms, for tens of seconds after it**; `planning.reserveUs` and `replyUs` in
-`probe()` tell. A stall past 150 ms underruns; five restarts in a row, or three
-underruns within 2 s of one another on a full reserve, end the tour with a
-`restart` or a `lead` fault, and only the caller starts it again.
+`probe()` tell. A stall past 150 ms underruns, and the tour restarts by itself.
+**A starved host ends in one named fault, never an endless restart loop**: five
+restarts in a row end the tour with a `restart` fault, and three underruns on a
+full reserve, each within 2 s of the one before or of the restart after it, with
+a `lead` fault; only the caller starts it again. By design one or two such
+stalls, or any the reserve covers, end nothing.
 
 ## Windows ahead {#trigger-horizon}
 
