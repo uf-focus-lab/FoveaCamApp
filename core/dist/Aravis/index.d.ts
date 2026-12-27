@@ -136,7 +136,7 @@ declare module "core/Aravis" {
      * headers, native taps, KCF results) is already in the `steadyNowNs`
      * host domain. Throws when the camera lacks the latch features (the
      * on-demand retry for models whose init pass failed — they stay at
-     * offset 0, raw device counter).
+     * offset 0, raw device counter, until a retry of the owner thread succeeds).
      */
     calibrateClock(n?: number): CameraClockCalibration;
 

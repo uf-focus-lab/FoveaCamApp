@@ -819,3 +819,8 @@ the source. The controller clock belongs to the motion thread; the controller
 session publishes its fit from each probe as the `controller` calibration
 (method `stream`). The camera clock-metrics bridge copies native metrics into
 the JS registry for telemetry. No JS code measures or applies a clock offset.
+
+**A camera whose clock is not yet calibrated says so as a named fault and keeps
+trying.** Its node in `Graph.report()` runs on with the error
+`clockUncalibrated`, the log says it once, and the calibration is tried again
+every 3 s. Its frames flow meanwhile and carry raw device time.

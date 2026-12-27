@@ -125,11 +125,10 @@ constexpr auto DRIFT_PERIOD = std::chrono::seconds(30);
 
 /** The camera-owned calibration thread (unified-time structural revision):
  *  spawned by the Camera at device initialization, parked between runs on a
- *  condition variable, joined by the Camera's destructor. Initial attempt
- *  once (global-mutex-serialized); on latch-unsupported it marks the camera
- *  uncalibrated and EXITS (the drift loop only ever runs on a camera whose
- *  initial pass succeeded); transient drift-run failures are logged and
- *  skipped, never fatal. */
+ *  condition variable, joined by the Camera's destructor. The initial attempt
+ *  is global-mutex-serialized; a failed one is logged once and tried again on
+ *  the retry cadence until one succeeds, and the camera's node says so
+ *  meanwhile. Failed drift runs are logged and skipped, never fatal. */
 class ClockCalibrator {
 public:
   explicit ClockCalibrator(const Camera &camera);

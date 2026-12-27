@@ -46,6 +46,13 @@ void Brick::handOver(Graph::Node &next) {
 CameraBrick::CameraBrick(const Graph::Build &a)
     : Brick(a), camera(cameraIn(a.params)), stream(Arv::Stream::get(camera)) {}
 
+Graph::Status CameraBrick::status() {
+  auto s = statusOf(stream->status());
+  if (s.error.empty() && !camera->has_host_clock())
+    s.error = "clockUncalibrated: its frames carry raw device time, calibration is tried again";
+  return s;
+}
+
 FrameSource framesOf(const Graph::Build &a, size_t i) {
   if (const auto brick = std::dynamic_pointer_cast<Brick>(a.inputs.at(i)))
     if (auto frames = brick->frames())

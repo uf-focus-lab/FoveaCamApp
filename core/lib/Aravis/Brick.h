@@ -38,7 +38,7 @@ protected:
 class CameraBrick : public Brick {
 public:
   explicit CameraBrick(const Graph::Build &a);
-  Graph::Status status() override { return statusOf(stream->status()); }
+  Graph::Status status() override;
 
   const Camera::Ptr camera;
   const Arv::Stream::Ptr stream;

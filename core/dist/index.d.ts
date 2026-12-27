@@ -80,7 +80,10 @@ declare module "core" {
     }
 
     export namespace Testing {
-        function enableFakeCamera(): void;
+        /** Only Aravis's fake cameras; their frames carry host time unless `hostTime` is false. */
+        function enableFakeCamera(hostTime?: boolean): void;
+        /** Whether the clock calibration of a fake camera, which has no latch, succeeds. */
+        function __fakeLatch(on: boolean): void;
         /** The name of every live thread of this process, "" for an unnamed one. */
         function threadNames(): string[];
         /** The thread name of node `id` where names hold `limit` characters. */

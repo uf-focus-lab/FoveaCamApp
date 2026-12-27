@@ -18,17 +18,19 @@
 //      SPAWNED NATIVE THREAD — the owner-thread topology, hardware-free):
 //      disarmed = no dispatch; armed = the row arrives on the main thread
 //      via the Dispatcher; disarm-then-fire = no dispatch again.
-//   4. LATCH-UNSUPPORTED lifecycle (fake camera): the owner thread's init
-//      pass fails once and exits — camera stays uncalibrated (null getter,
+//   4. LATCH-UNSUPPORTED lifecycle (fake camera on host time): the owner
+//      thread exits — camera stays uncalibrated (null getter,
 //      absent from clockStabilityAll, frames keep the dt it opened with);
 //      the manual calibrateClock() retry throws. Release/exit joins the calibrator thread
 //      (natural exit 0 IS the no-leak proof).
+//   5. A fake camera without host time: its node names the fault and runs on
+//      until the owner thread's retry calibrates it.
 // enableFakeCamera() disables every other interface, so Camera.list() sees only
 // the fake camera even on a rig; assertions stay per-serial anyway.
 // Run UNSANDBOXED: /opt/homebrew/bin/node core/test/24-clock-calibration.ts
 
 import assert from "node:assert/strict";
-import { Testing, Aravis, steadyNowNs } from "core";
+import { Testing, Aravis, Graph, steadyNowNs } from "core";
 
 const A = Aravis as any;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -86,7 +88,7 @@ console.log("24-clock-calibration: min-filter estimator self-test OK.");
   Testing.enableFakeCamera();
   const camera = (await A.Camera.list())[0];
   const serial = String(camera.serial ?? "0");
-  await sleep(150); // let the owner thread's init pass fail (it exits after)
+  await sleep(150); // the owner thread has nothing to calibrate and exits
 
   assert.equal(camera.clockCalibration, null, "uncalibrated camera reads null");
   assert.equal(A.clockStabilityAll()[serial], undefined, "absent from the bulk stability map");
@@ -107,6 +109,37 @@ console.log("24-clock-calibration: min-filter estimator self-test OK.");
 
   camera.release(); // joins the (already-exited) calibrator thread
   console.log("24-clock-calibration: latch-unsupported lifecycle OK (uncalibrated, clean release).");
+}
+
+// --- 5: a failed first calibration is named, tried again and cleared ----------
+{
+  Testing.enableFakeCamera(false);
+  const camera = (await A.Camera.list())[0];
+  const node = `camera/${camera.serial}`;
+  const nodes = { [node]: { kind: "camera", params: { device: camera } } };
+  Graph.apply("clock-24", { nodes } as unknown as Parameters<typeof Graph.apply>[1]);
+  const error = () => Graph.report().find((row) => row.id === node)?.error ?? "";
+  const ageMs = async () => {
+    const frame = await camera.grab(2_000_000);
+    const age = Number(steadyNowNs() - (frame.deviceTimestamp as bigint)) / 1e6;
+    frame.release?.();
+    return age;
+  };
+  assert.match(error(), /^clockUncalibrated/, "named while uncalibrated");
+  assert(Math.abs(await ageMs()) > 1e9, "raw device time meanwhile");
+  await sleep(3500);
+  assert.match(error(), /^clockUncalibrated/, "named after a failed retry");
+
+  Testing.__fakeLatch(true);
+  const deadline = Date.now() + 5000;
+  while (error() && Date.now() < deadline) await sleep(50);
+  assert.equal(error(), "", "cleared by the retry");
+  assert(camera.clockCalibration, "calibrated");
+  assert(Math.abs(await ageMs()) < 2000, "host time from then on");
+  Testing.__fakeLatch(false);
+  Graph.apply("clock-24", { nodes: {} });
+  camera.release();
+  console.log("24-clock-calibration: a failed first calibration is named, retried and cleared OK.");
 }
 
 // Natural exit 0 (no cleanup/process.exit) proves every calibrator thread —

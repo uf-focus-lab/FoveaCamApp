@@ -31,6 +31,7 @@ Napi::Value clockStabilityAll(const Napi::CallbackInfo &info);
 Napi::Value onClockMetrics(const Napi::CallbackInfo &info);
 Napi::Value __clockCalSelfTest(const Napi::CallbackInfo &info);
 Napi::Value __fireClockMetricsTest(const Napi::CallbackInfo &info);
+Napi::Value __fakeLatch(const Napi::CallbackInfo &info);
 }
 // native-recorder: hand-rolled C++ MCAP writer conformance surface (core/test/
 // 39). Test-only `__mcap*` root exports that drive Record::McapWriter with the
@@ -94,6 +95,7 @@ static Object init(Env env, Object exports) {
     testing.Set("undistortTrace", Function::New<Arv::undistortTrace>(env, "undistortTrace"));
     testing.Set("__paramRingSelfTest", Function::New<Arv::__paramRingSelfTest>(env, "__paramRingSelfTest"));
     testing.Set("__clockCalSelfTest", Function::New<Arv::__clockCalSelfTest>(env, "__clockCalSelfTest"));
+    testing.Set("__fakeLatch", Function::New<Arv::__fakeLatch>(env, "__fakeLatch"));
     testing.Set("__fireClockMetricsTest", Function::New<Arv::__fireClockMetricsTest>(env, "__fireClockMetricsTest"));
     exports.Set("Aravis", Aravis);
     // Controller Module

@@ -322,6 +322,8 @@ public:
   inline int64_t get_clock_offset_ns() const {
     return clock_offset_ns_.load(std::memory_order_acquire);
   }
+  /* Whether frames carry host time: a calibrated offset is never 0. */
+  inline bool has_host_clock() const { return get_clock_offset_ns() != 0; }
   inline void set_clock_offset_ns(int64_t offsetNs) const {
     clock_offset_ns_.store(offsetNs, std::memory_order_release);
   }

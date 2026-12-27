@@ -45,6 +45,9 @@ static std::mutex g_initMutex;
 static std::mutex g_regMutex;
 static std::map<std::string, std::deque<ClockCal>> g_rings;
 
+// Test-only: the fake cameras' wall clock stands in for the latch they lack.
+static std::atomic<bool> g_fakeLatch{false};
+
 // The clock-metrics PUSH channel (CallbackSlot.h — the generalized primitive;
 // this is its first channel). Armed/disarmed via `Aravis.onClockMetrics`.
 static CallbackSlot g_clockMetrics{"clockMetrics"};
@@ -117,6 +120,12 @@ ClockCal calibrateCameraClock(const Camera &camera, int n, bool initial,
   samples.reserve(static_cast<size_t>(n));
   for (int i = 0; i < n; ++i) {
     LatchSample s;
+    if (g_fakeLatch) {
+      s.t0 = s.t1 = steadyNowNs();
+      s.subjectNs = g_get_real_time() * 1000;
+      samples.push_back(s);
+      continue;
+    }
     s.t0 = steadyNowNs();
     camera.execute_feature(LATCH_EXEC); // throws Arv::Error when unsupported
     s.t1 = steadyNowNs();
@@ -164,20 +173,21 @@ ClockCalibrator::~ClockCalibrator() {
 
 void ClockCalibrator::run() {
   set_thread_name("ClockCalibrator");
-  // INITIAL pass (global-mutex-serialized bus-wide). Latch-unsupported (or
-  // init-transient) → mark uncalibrated (no row, dt stays 0) and EXIT — no
-  // retry spin; the manual `calibrateClock` NAPI can retry on demand.
+  // INITIAL pass (global-mutex-serialized bus-wide), tried again below until
+  // one succeeds. A camera that opens on host time has nothing to calibrate.
+  if (camera_.has_host_clock())
+    return;
   auto period = DRIFT_PERIOD;
   try {
     if (calibrateCameraClock(camera_, 20, /*initial=*/true).jitterNs >= STABLE_JITTER_NS)
       period = RETRY_PERIOD;
   } catch (const std::exception &e) {
-    WARN("ClockCalibrator: initial calibration unavailable (%s) — "
-         "uncalibrated (dt=0), drift loop disabled",
-         e.what());
-    return;
+    WARN("ClockCalibrator: camera %s has no calibrated clock (%s): its frames carry "
+         "raw device time, trying again every 3 s",
+         camera_.get_serial().c_str(), e.what());
+    period = RETRY_PERIOD;
   }
-  // INCREMENTAL drift loop: parked on the cv between runs; overlapping with
+  // Retries, then the incremental drift loop: parked on the cv between runs; overlapping with
   // other devices' runs is allowed (per-device guard only).
   std::unique_lock<std::mutex> lock(m_);
   while (!stop_) {
@@ -188,8 +198,9 @@ void ClockCalibrator::run() {
       const auto cal = calibrateCameraClock(camera_, 20, /*initial=*/false, /*keepStable=*/true);
       period = cal.jitterNs < STABLE_JITTER_NS ? DRIFT_PERIOD : RETRY_PERIOD;
     } catch (const std::exception &e) {
-      WARN("ClockCalibrator: drift re-calibration failed (%s) — skipped",
-           e.what());
+      if (camera_.has_host_clock())
+        WARN("ClockCalibrator: drift re-calibration failed (%s) — skipped",
+             e.what());
       period = RETRY_PERIOD;
     }
     lock.lock();
@@ -281,6 +292,12 @@ FN(onClockMetrics) {
     return env.Undefined();
   }
   JS_EXCEPT(env.Undefined())
+}
+
+// Test-only: whether a calibration of a fake camera succeeds.
+FN(__fakeLatch) {
+  g_fakeLatch = info[0].ToBoolean();
+  return info.Env().Undefined();
 }
 
 // Test-only (core/test/24): prove the CallbackSlot gating + cross-thread
