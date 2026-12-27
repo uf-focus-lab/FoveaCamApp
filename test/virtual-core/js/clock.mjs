@@ -5,7 +5,9 @@
 // -------------------------------------------------------
 //
 // The JavaScript side of the virtual clock: timers fire in it, and it moves
-// only once JavaScript has nothing left to do at the present instant.
+// only once JavaScript has nothing left to do at the present instant: no timer
+// due, no file being read or written. A socket or a child process it does not
+// wait for.
 import { createRequire, syncBuiltinESMExports } from "node:module";
 const require = createRequire(import.meta.url);
 export const world = require("core").Testing.World;
@@ -15,14 +17,18 @@ const timers = new Map();
 let nextId = 1, running = false, reads = 0;
 const nowMs = () => Number(require("core").steadyNowNs()) / 1e6;
 
+const isBusy = (resource) => resource.startsWith("FSReq") || resource === "WorkerThreadsRequest";
+
 function round() {
   if (!running) return;
   setImmediate(round);
   reads = 0;
+  world.turn();
+  if (process.getActiveResourcesInfo().some(isBusy)) return;
   let timer;
   for (const t of timers.values()) if (!timer || t.at < timer.at || (t.at === timer.at && t.id < timer.id)) timer = t;
   const left = timer ? timer.at - nowMs() : STEP_MS;
-  if (left > 0) return world.step(Math.min(STEP_MS, Math.max(MIN_STEP_MS, left)));
+  if (left > 0) return world.burn(Math.min(STEP_MS, Math.max(MIN_STEP_MS, left)));
   if (timer.every === undefined) timers.delete(timer.id);
   else timer.at = nowMs() + timer.every;
   timer.run();

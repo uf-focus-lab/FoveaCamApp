@@ -38,7 +38,7 @@ if (!native) throw new Error("this test runs on the virtual core: node core/test
 
 export const world = {
   /** JavaScript holds its thread for `ms`; everything else goes on. */
-  burn: (ms: number): void => native.step(ms),
+  burn: (ms: number): void => native.burn(ms),
   /** A camera's strobe after each trigger (null: none; without `fallUs`, for as long as the trigger lasts),
    *  and the readout in which it ignores the next. */
   camera: (cam: "C" | "L" | "R", how: { strobe?: { riseUs: number; fallUs?: number; jitterUs?: number } | null; readoutUs?: number }): void => native.camera(cam, how),

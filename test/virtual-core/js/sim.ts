@@ -7,11 +7,9 @@
 // support/sim.ts on the virtual core: the same helpers, and the simulator's
 // control lines as verbs of the world.
 import { world } from "../../../core/test/support/world.ts";
-import { start } from "./clock.mjs";
 export { sleep, waitUntil, withTimeout } from "../../../core/test/support/sim.ts";
 export type Cam = "C" | "L" | "R";
 
-start();
 export const block = world.burn;
 export const simulatorPath = () => "virtual";
 

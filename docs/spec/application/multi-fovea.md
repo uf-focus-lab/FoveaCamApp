@@ -174,7 +174,7 @@ the window start. A ring's phase anchors to the same origin; its period is
 the code's. A strip's sweep anchors to its window: with its turns the period
 is longer than the code's, so every visit to a target opens at the same place
 on the sweep and draws the same path, and a fixed list of fixed targets
-repeats at a constant interval (`core/test/106-motion-visit-phase-sim.ts`). The
+repeats at a constant interval (`test/motion-virtual`, `106/*`). The
 deadline is one code period (`CODE_DEADLINE_PERIODS`); past it the planner
 skips the visit that round with a `Skipped` record. Five skips in a row mark
 the target **Starved** (a fault on its row and its phase and code-rate

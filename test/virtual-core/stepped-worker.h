@@ -4,9 +4,12 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// The stepped build's AsyncTask.h: the world runs the work, in virtual time.
+// Force-included after stepped.h: every Napi::AsyncWorker of the core does its
+// work on the world's thread, some virtual time after it was queued.
+// spec: docs/spec/orchestration/virtual-core.md
 #pragma once
 #include <napi.h>
+
 #include "stepped-world.h"
 
 namespace Napi {
@@ -14,8 +17,7 @@ class SteppedWorker : public AsyncWorker {
 public:
   using AsyncWorker::AsyncWorker;
   void Queue() {
-    Stepped::background([this] {
-      Execute();
+    Stepped::background([this] { OnExecute(Env()); }, [this] {
       Napi::HandleScope scope(Env());
       OnWorkComplete(Env(), napi_ok);
     });
@@ -23,5 +25,3 @@ public:
 };
 }
 #define AsyncWorker SteppedWorker
-#include "../../core/include/AsyncTask.h"
-#undef AsyncWorker

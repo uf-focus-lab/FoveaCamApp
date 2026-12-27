@@ -18,8 +18,10 @@ void settleDue(int64_t nowNs);
 
 // The world's time; no thread but its own can move it.
 int64_t nowNs();
-// Lets a little virtual time pass; false where the world is already passing it.
+// Lets a little virtual time pass; false where the world is already passing it:
+// nothing may wait there.
 bool pass();
-// Runs `job` on the world's thread, some virtual time from now.
-void background(std::function<void()> job);
+// Runs `work` on the world's thread, some virtual time from now, and `done`
+// once JavaScript's thread is free.
+void background(std::function<void()> work, std::function<void()> done);
 }

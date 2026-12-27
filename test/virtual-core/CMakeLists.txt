@@ -35,10 +35,13 @@ add_library(core_virtual SHARED ${CORE_SOURCES} addon.cpp stepped.cpp
 set_target_properties(core_virtual PROPERTIES PREFIX "" SUFFIX ".node")
 target_include_directories(core_virtual PRIVATE ${HERE} ${CORE_INCLUDES})
 target_compile_definitions(core_virtual PRIVATE ${CORE_DEFINITIONS})
-target_compile_options(core_virtual PRIVATE -include ${HERE}/stepped.h)
+target_compile_options(core_virtual PRIVATE -include ${HERE}/stepped.h "SHELL:-include ${HERE}/stepped-worker.h")
 target_link_directories(core_virtual PRIVATE ${CORE_LINK_DIRS})
 target_link_libraries(core_virtual PRIVATE ${CORE_LINKS})
 
+add_custom_command(TARGET core_virtual PRE_LINK
+  COMMAND ${CMAKE_COMMAND} -DCORE=${ROOT}/core -DLIB=${ROOT}/lib -P ${HERE}/raw-threads.cmake
+  VERBATIM)
 add_custom_command(TARGET core_virtual POST_BUILD
   COMMAND ${CMAKE_COMMAND} -DFILE=$<TARGET_FILE:core_virtual> -P ${ROOT}/core/scripts/undefined-guard.cmake
   VERBATIM)

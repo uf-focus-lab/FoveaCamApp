@@ -33,7 +33,7 @@ registerHooks({
 });
 
 const wallMs = performance.now.bind(performance), startMs = wallMs();
-const { stop, world } = await import("./clock.mjs");
+const { start, stop, world } = await import("./clock.mjs");
 const { steadyNowNs } = await import("core");
 const startNs = steadyNowNs();
 process.on("exit", () => {
@@ -42,5 +42,6 @@ process.on("exit", () => {
   console.log(`virtual core: ${(Number(steadyNowNs() - startNs) / 1e9).toFixed(3)} s, trace ${createHash("sha256").update(trace).digest("hex").slice(0, 16)}`);
   console.error(`${((wallMs() - startMs) / 1000).toFixed(1)} s of real time`);
 });
+start();
 await import(pathToFileURL(process.argv[2]).href);
 stop();

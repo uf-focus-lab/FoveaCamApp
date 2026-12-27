@@ -17,16 +17,18 @@ puts the same bytes on the wire and the same words on the DACs in every run.
 | --- | --- | --- |
 | Clock and serial port | `HostClock::steady()`, `SerialOpen`, `SerialWrite` (`addon.cpp`) | The [stepped world](./motion-stream.md#virtual-time): firmware, wire, link and planner on JavaScript's thread |
 | Threads | `stepped.h`, included before every core source | `std::thread`, mutexes, condition variables, sleeps, `yield` and `steady_clock` |
-| JavaScript | `js/clock.mjs`, `AsyncTask.h` | Timers, `Date.now`, `performance.now`, `hrtime`; background jobs end in virtual time |
+| JavaScript | `js/clock.mjs`, `stepped-worker.h` | Timers, `Date.now`, `performance.now`, `hrtime`. Every `Napi::AsyncWorker` works on JavaScript's thread between two passes, 5 ms after it was queued |
 
 **One thread runs at a time, JavaScript's included, and time passes only when every core thread
 waits.** A thread passes the turn on when it waits, sleeps, yields or finds a lock taken; threads
 take turns in the order they were woken. Core threads read the clock and never move it. Time moves
-when JavaScript has nothing left to do, waits in a native call, or burns it.
+when JavaScript has nothing left to do, waits in a native call, or burns it. A file it reads or
+writes stops time until it is done; a socket or a child process does not, so a test that waits for
+one is not repeatable.
 
 If a thread keeps the turn for 30 s of real time, or JavaScript waits 60 virtual seconds for
-something that never comes, the process ends and names each thread, what it waits for and who holds
-that lock.
+something that never comes or where no time can pass, the process ends and names each thread, what
+it waits for and who holds that lock.
 
 A test must not poll a clock in a loop, because the clock stands still while JavaScript runs. Use
 `block(ms)` of `support/sim.ts`; a loop that polls gets an error that says so.
@@ -37,7 +39,8 @@ Every timed wait and every `steady_clock` read of the core's own sources is virt
 `stepped.h` replaces the names. That covers the planner's inbox, exposure and port queues, async
 iterators, `FIFO` with a timeout, the recorder's drain, `settled`, clock calibration, the IMM
 predictor, trackers, `test-track`, `test-source`, `test-raw`, the pipe exerciser and the thread
-meters. What stays real:
+meters. The build fails when a core source uses a means that is not taken over
+(`raw-threads.cmake`): `std::async`, a shared mutex, a semaphore, a raw libuv request. What stays real:
 
 | Wait | Why |
 | --- | --- |
@@ -65,7 +68,7 @@ meters. What stays real:
 The virtual core is not the addon we ship:
 
 - The serial link and the planner are not threads. `rxLoop`, `discardStaleInput` and `Stream::run`
-  never run, and background jobs and `AsyncTask` share JavaScript's thread.
+  never run, and the planner's searches and every `AsyncWorker` share JavaScript's thread.
 - No two threads ever run at once, so there are no data races, no lock-order inversions under
   preemption and no lost wakeups between two instructions.
 - `SerialWrite` always takes everything: no short writes, no full tty queue, no unplugging.

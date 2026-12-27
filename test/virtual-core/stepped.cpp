@@ -69,12 +69,12 @@ std::string nameOf(Thread *t) {
   return *name ? name : "a thread not named yet";
 }
 
-[[noreturn]] void stuck() {
-  std::fprintf(stderr, "virtual core: stuck\n");
-  if (running)
+[[noreturn]] void stuck(const char *why) {
+  std::fprintf(stderr, "virtual core: stuck: %s\n", why);
+  if (running && running != world)
     std::fprintf(stderr, "  %s has the turn and does not pass it on\n", nameOf(running).c_str());
   for (Thread *t : alive)
-    if (t != running) {
+    if (t != running || t == world) {
       std::fprintf(stderr, "  %s waits for %s", nameOf(t).c_str(), t->what);
       if (t->lock)
         std::fprintf(stderr, " that %s holds", nameOf(t->lock->by).c_str());
@@ -109,7 +109,7 @@ void awaitTurn(Held &lk) {
   if (self != world)
     self->turn.wait(lk, granted);
   else if (!self->turn.wait_for(lk, STUCK, granted))
-    stuck();
+    stuck("30 s of real time");
   self->granted = false;
   self->what = "its turn";
   self->lock = nullptr;
@@ -170,22 +170,21 @@ bool block(Held &lk, std::vector<Waiter *> *queue, int64_t deadlineNs, const cha
   if (self == world) {
     // The world's own thread waits by letting time pass.
     w.thread = nullptr;
+    self->lock = lock;
     const int64_t untilNs = deadlineNs < 0 ? nowNs() + STUCK_NS : deadlineNs;
     for (settle(lk); !w.woken && nowNs() < untilNs; settle(lk)) {
       lk.unlock();
       const bool passed = pass();
       lk.lock();
+      self->what = what;
       if (!passed)
-        break;
+        stuck("JavaScript's thread waits inside a pass of the world, where no time can go by");
     }
     if (w.woken)
       return true;
-    if (deadlineNs < 0) {
-      running = nullptr;
-      self->what = what;
-      self->lock = lock;
-      stuck();
-    }
+    self->what = what;
+    if (deadlineNs < 0)
+      stuck("JavaScript waited a virtual minute");
     return expired();
   }
   if (deadlineNs >= 0) {

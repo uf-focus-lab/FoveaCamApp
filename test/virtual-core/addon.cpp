@@ -150,11 +150,36 @@ template <size_t N> int indexOf(const char *const (&names)[N], const Napi::Value
   return int(it - names);
 }
 
-Napi::Value step(const CallbackInfo &info) {
+// The core's background tasks. They run between the world's passes, where they
+// can wait: `work` when due, `done` when JavaScript's thread is free.
+struct Task {
+  int64_t atNs;
+  std::function<void()> work, done;
+};
+std::deque<Task> tasks;
+std::vector<std::function<void()>> doneTasks;
+constexpr int64_t TASK_NS = 5 * MS;
+
+// Everything but JavaScript goes on for a while.
+Napi::Value burn(const CallbackInfo &info) {
   auto &w = world();
   w.wake();
-  w.run(int64_t(info[0].As<Napi::Number>().DoubleValue() * MS));
+  const int64_t end = w.peekNs() + int64_t(info[0].As<Napi::Number>().DoubleValue() * MS);
+  while (!tasks.empty() && tasks.front().atNs <= end) {
+    const Task task = std::move(tasks.front());
+    tasks.pop_front();
+    w.run(std::max<int64_t>(0, task.atNs - w.peekNs()));
+    task.work();
+    doneTasks.push_back(task.done);
+  }
+  w.run(std::max<int64_t>(0, end - w.peekNs()));
   w.others();
+  return info.Env().Undefined();
+}
+// JavaScript's thread is free: what ended meanwhile is told.
+Napi::Value turn(const CallbackInfo &info) {
+  for (const auto &done : std::exchange(doneTasks, {}))
+    done();
   return info.Env().Undefined();
 }
 
@@ -345,7 +370,9 @@ SerialDescriptor SerialOpen(const CallbackInfo &) noexcept { return ::dup(world(
 namespace Stepped {
 int64_t nowNs() { return made ? world().peekNs() : Virtual::BOOT_NS; }
 bool pass() { return world().pass(); }
-void background(std::function<void()> job) { world().background(std::move(job)); }
+void background(std::function<void()> work, std::function<void()> done) {
+  tasks.push_back({world().peekNs() + TASK_NS, std::move(work), std::move(done)});
+}
 }
 
 static Napi::Object initVirtual(Napi::Env env, Napi::Object exports) {
@@ -356,7 +383,7 @@ static Napi::Object initVirtual(Napi::Env env, Napi::Object exports) {
   init(env, exports);
   auto o = Napi::Object::New(env);
   constexpr std::pair<const char *, Napi::Value (*)(const CallbackInfo &)> VERBS[] = {
-      {"step", step}, {"camera", camera}, {"wire", wire}, {"wireHits", wireHits}, {"wireEnd", wireEnd},
+      {"burn", burn}, {"turn", turn}, {"camera", camera}, {"wire", wire}, {"wireHits", wireHits}, {"wireEnd", wireEnd},
       {"stall", stall}, {"skew", skew}, {"controller", controller}, {"controllerUs", controllerUs},
       {"log", log}, {"played", playedAt}, {"trace", trace}};
   for (const auto &[name, verb] : VERBS)

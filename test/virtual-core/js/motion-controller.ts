@@ -61,7 +61,7 @@ export class MotionController {
     const replies = (fate: LogEntry["fate"]) => log.filter((f) => f.frame === "reply" && f.fate === fate).map((f) => ({ prop: PROP[f.property]!, seq: f.sequence, at: f.atUs }));
     return { ...told, log: {
       segments: asked("SEGMENTS", "REPEAT"), triggers: asked("TRIGGERS"), halts: asked("HALT").map((f) => f.atUs),
-      exposures: log.filter((f) => f.property === "EXPOSURE"), lateFires: log.filter((f) => f.property === "EXPOSURE" && f.status === Protocol.Status.Late).map((f) => ({ id: f.id!, open: 1e6, queuedAt: 0, firedAt: 2e6 })),
+      exposures: log.filter((f) => f.property === "EXPOSURE"), lateFires: [] /* the firmware fires none late: it reports it Late instead */,
       droppedReplies: replies("drop"),
       heldReplies: this.values.ackJitterUs ? replies("hold").slice(-this.holds) : replies("hold"),
       corrupted: log.filter((f) => f.fate === "corrupt").map((f) => ({ prop: PROP[f.property] ?? 9, seq: f.sequence, id: f.id ?? null, at: f.atUs })),

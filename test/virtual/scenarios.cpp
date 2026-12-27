@@ -4,9 +4,9 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// The scenarios of core/test/9x-*.ts and 1xx-*.ts named by their numbers, and
-// those only a virtual wire can hold still: lost and corrupted replies, a
-// stalled host, the output switched off and on.
+// What the app flies, numbered like the core tests (those from 98 on, but 100,
+// are only here), and what only a virtual wire can hold still: lost and
+// corrupted replies, a stalled host, the output switched off and on.
 #include "scenarios.h"
 
 #include <algorithm>
@@ -172,6 +172,13 @@ void expectQuiet(Rig &rig, Report &report, const Mark &from, bool restarts = tru
     if (f.source == FaultRecord::Source::Planner)
       report.expect(false, "fault %s %s", f.kind.c_str(), f.detail.c_str());
   }
+}
+
+void expectNoFault(Rig &rig, Report &report, const Mark &from) {
+  expectQuiet(rig, report, from);
+  for (size_t i = from.faults; i < rig.faults.size(); i++)
+    if (rig.faults[i].source != FaultRecord::Source::Planner)
+      report.expect(false, "fault %s %s", rig.faults[i].kind.c_str(), rig.faults[i].detail.c_str());
 }
 
 int64_t nextSlot(int64_t firstNs, int64_t periodNs, int64_t fromNs) {
@@ -666,14 +673,16 @@ void mirrorLink(Rig &rig, Report &report, const ScanCase &c) {
   for (const uint64_t id : requests)
     rig.stream().cancelExposure(id);
   world.run(100 * MS);
-  expectQuiet(rig, report, from);
+  expectNoFault(rig, report, from);
+  // A snake shows two whole frames; its windows alternate over two.
+  const size_t frames = c.pattern == Pattern::Snake && !c.alternating ? 2 : 1;
   for (int e = 0; e < 2; e++) {
     auto counts = statuses(since(rig, from.exposures, [&](const ExposureRecord &r) {
       return r.cameras & (e ? CAMERA_R : CAMERA_L);
     }));
     counts.erase("Cancelled");
     report.say("%c %s", "LR"[e], listed(counts).c_str());
-    report.expect(counts["Ok"] >= int(windows[e] / 2) && counts.size() == 1, "eye %d: %s", e, listed(counts).c_str());
+    report.expect(2 * size_t(counts["Ok"]) >= frames * windows[e] && counts.size() == 1, "eye %d: %s", e, listed(counts).c_str());
   }
 }
 
@@ -705,17 +714,24 @@ void addScans(std::vector<Scenario> &out) {
     ScanCase c;
   } cases[] = {
       {"ellipse-50hz-0.4", {Pattern::Ellipse, 50, 0.4}},
+      {"ellipse-50hz-1", {Pattern::Ellipse, 50, 1}},
       {"ellipse-50hz-2", {Pattern::Ellipse, 50, 2}},
+      {"ellipse-20hz-0.4", {Pattern::Ellipse, 20, 0.4}},
       {"ellipse-20hz-1", {Pattern::Ellipse, 20, 1}},
+      {"ellipse-20hz-2", {Pattern::Ellipse, 20, 2}},
       {"sawtooth-50hz-0.4", {Pattern::Sawtooth, 50, 0.4}},
       {"sawtooth-50hz-1", {Pattern::Sawtooth, 50, 1}},
       {"sawtooth-50hz-1.22", {Pattern::Sawtooth, 50, 1.22}},
+      {"sawtooth-50hz-1.5", {Pattern::Sawtooth, 50, 1.5}},
       {"sawtooth-50hz-2", {Pattern::Sawtooth, 50, 2}},
+      {"sawtooth-20hz-0.4", {Pattern::Sawtooth, 20, 0.4}},
+      {"sawtooth-20hz-1", {Pattern::Sawtooth, 20, 1}},
       {"sawtooth-20hz-2", {Pattern::Sawtooth, 20, 2}},
       {"snake-owner", {Pattern::Snake, 0, 1.1, 0.97}},
       {"snake-2x2", {Pattern::Snake, 0, 2, 2}},
       {"ellipse-alternating", {Pattern::Ellipse, 50, 0.4, 0, true}},
       {"sawtooth-alternating", {Pattern::Sawtooth, 50, 0.4, 0, true}},
+      {"snake-alternating", {Pattern::Snake, 0, 1.1, 0.97, true}},
   };
   for (const auto &c : cases)
     out.push_back({std::string("103/") + c.name, {.eyes = MIRROR_LINK_EYES},
@@ -727,6 +743,7 @@ void addScans(std::vector<Scenario> &out) {
 void tourJumps(Rig &rig, Report &report, int points) {
   constexpr uint32_t PULSE_US = 8000;
   rig.strobes(PULSE_US);
+  rig.stream().setReadout({0, 0, 0});
   std::vector<VisitRequest> visits;
   for (int i = 0; i < points; i++) {
     VisitRequest v;
@@ -743,7 +760,7 @@ void tourJumps(Rig &rig, Report &report, int points) {
     rig.world.run(400 * MS);
     const Mark from = mark(rig);
     rig.world.run(SEC);
-    expectQuiet(rig, report, from);
+    expectNoFault(rig, report, from);
     const auto all = since(rig, from.exposures, [](const ExposureRecord &r) { return r.origin == ExposureRecord::Origin::Visit; });
     std::vector<double> opens, loops, worst{0};
     std::vector<std::vector<double>> gaps(visits.size());
@@ -767,7 +784,8 @@ void tourJumps(Rig &rig, Report &report, int points) {
     const double strayNow = quantile(worst, 1);
     report.say("%s %.1f Hz stray %.1f mdeg", name, 1e6 / loop, strayNow / DEG * 1e3);
     report.expect(std::fabs(rule / loop - 1) <= 0.03, "%s loops at %.1f Hz, rule %.1f", name, 1e6 / loop, 1e6 / rule);
-    report.expect(kept == int(all.size()) && !all.empty(), "%s: %d not flown", name, int(all.size()) - kept);
+    report.expect(kept == int(all.size()), "%s: %d not flown", name, int(all.size()) - kept);
+    report.expect(double(all.size()) >= 0.8 * points * 1e6 / rule, "%s: %zu exposures", name, all.size());
     return std::pair(1e6 / loop, strayNow);
   };
   for (const double q : {1.0, 0.5, 0.25, 0.0}) {
@@ -776,7 +794,7 @@ void tourJumps(Rig &rig, Report &report, int points) {
     Jumps jumps;
     jumps.quality = q;
     const auto [hz, now] = flown(name, jumps, q);
-    report.expect(now >= stray * 0.99, "%s strays less than the slower gap", name);
+    report.expect(now > 0 && now >= stray * 0.99, "%s strays less than the slower gap", name);
     stray = now;
     if (q == 0.5)
       halfHz = hz;
@@ -811,8 +829,8 @@ void visitPhase(Rig &rig, Report &report, int targets) {
     visits.push_back(codedStrip(1, STRIP_B, 1.02, origin));
   const Mark from = mark(rig);
   report.expect(rig.stream().visits(visits, true).fault == Fault::None, "refused");
-  rig.world.run(6 * SEC);
-  expectQuiet(rig, report, from);
+  rig.world.run(20 * SEC);
+  expectNoFault(rig, report, from);
   const auto mirrorAt = [](const EyeExposure &eye, uint64_t us) {
     const auto &m = eye.mirror;
     size_t next = 1;
@@ -826,7 +844,7 @@ void visitPhase(Rig &rig, Report &report, int targets) {
     auto own = since(rig, from.exposures, [&](const ExposureRecord &r) {
       return r.origin == ExposureRecord::Origin::Visit && r.visitId == v.id;
     });
-    report.expect(own.size() > 32, "visit %u: %zu windows", v.id, own.size());
+    report.expect(own.size() >= 102, "visit %u: %zu windows", v.id, own.size());
     own.erase(own.begin(), own.begin() + long(std::min<size_t>(2, own.size())));
     const auto counts = statuses(own);
     std::vector<double> intervals;
@@ -989,6 +1007,50 @@ void burstOfEdits(Rig &rig, Report &report) {
   report.say("%s, longest gap %.0f us", listed(counts).c_str(), longestGapUs(own));
   report.expect(counts.size() == 1 && counts.count("Ok"), "%s", listed(counts).c_str());
   report.expect(longestGapUs(own) < 1.5 * SCAN_US, "a gap of %.0f us", longestGapUs(own));
+  expectQuiet(rig, report, from, false);
+}
+
+// The exposures of a running scan are replaced by later ones of the same scan,
+// then the scan by one at 40 Hz that carries on from the phase the mirror is at.
+void replacedExposures(Rig &rig, Report &report) {
+  constexpr uint32_t SLOWER_US = 25'000;
+  rig.strobes(SCAN_PULSE_US);
+  const Mark from = mark(rig);
+  int64_t anchor = rig.now() + 30 * MS;
+  const auto fly = [&](uint32_t periodUs) {
+    Program p = sawtooth(directionOf(745, WIDE_ROW_PX), periodUs, 1);
+    p.phaseAnchorNs = anchor;
+    return rig.scan(0, p).sweeps.at(0).start_us;
+  };
+  const auto expose = [&](int64_t offsetUs, uint32_t everyUs, std::vector<uint64_t> replaces) {
+    ExposeRequest r;
+    r.cameras = CAMERA_L;
+    r.pulseUs = SCAN_PULSE_US;
+    r.everyUs = everyUs;
+    r.atNs = nextSlot(anchor + offsetUs * US, everyUs * US, rig.now() + 1);
+    r.throughTransfers = true;
+    r.replaces = std::move(replaces);
+    return rig.stream().expose(r);
+  };
+  int64_t start = fly(SCAN_US);
+  rig.world.run(300 * MS);
+  uint64_t request = expose(start + 200, SCAN_US, {});
+  for (const uint32_t periodUs : {SCAN_US, SLOWER_US}) {
+    const size_t first = rig.exposures.size();
+    rig.world.run(500 * MS);
+    if (periodUs != SCAN_US) {
+      const int64_t at = rig.now() + 10 * MS;
+      anchor = at - (at - anchor) % (SCAN_US * US) * periodUs / SCAN_US;
+      start = fly(periodUs);
+    }
+    request = expose(start + 1000, periodUs, {request});
+    rig.world.run(500 * MS);
+    const auto own = since(rig, first, [](const ExposureRecord &) { return true; });
+    const auto counts = statuses(own);
+    report.say("%u us: %s, longest gap %.0f us", periodUs, listed(counts).c_str(), longestGapUs(own));
+    report.expect(own.size() > 30 && counts.size() == 1 && counts.count("Ok"), "%s", listed(counts).c_str());
+    report.expect(longestGapUs(own) < 1.5 * periodUs, "a gap of %.0f us", longestGapUs(own));
+  }
   expectQuiet(rig, report, from, false);
 }
 
@@ -2302,6 +2364,7 @@ std::vector<Scenario> scenarios() {
     out.push_back({"exposures/windows-missed-" + std::to_string(requests), {.eyes = MIRROR_LINK_EYES},
                    [requests, horizonUs](Rig &rig, Report &report) { windowsMissed(rig, report, requests, horizonUs); }});
   out.push_back({"107/burst", {.eyes = MIRROR_LINK_EYES}, burstOfEdits});
+  out.push_back({"107/replaced", {.eyes = MIRROR_LINK_EYES}, replacedExposures});
   out.push_back({"108/edits", {}, tourEdits});
   for (const auto &[name, ampDeg] : {std::pair("1", 1.0), std::pair("1.22", 1.22), std::pair("1.5", 1.5)})
     out.push_back({std::string("109/") + name, {.eyes = MIRROR_LINK_EYES},
