@@ -1,7 +1,7 @@
 name: CI
-# The fast gate on every branch push and pull request: hardware-free, less the tests in
-# scripts/ci-skip.json and motion-virtual. full.yml runs the same jobs with nothing left
-# out. No camera, serial port, MEMS or flashing.
+# The gate of scripts/gate.mjs on every branch push and pull request: hardware-free, less the
+# tests in scripts/ci-skip.json and motion-virtual. full.yml runs the same jobs with nothing
+# left out. No camera, serial port, MEMS or flashing.
 on:
   push:
     branches: ['**'] # not tags: release.yml builds those
@@ -63,44 +63,16 @@ jobs:
           node node_modules/electron/install.js
           sudo chown root:root node_modules/electron/dist/chrome-sandbox
           sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
-      - id: core
-        name: Build core
-        run: node scripts/packaging/build-native.mjs
-      # Each gate runs even after another failed: one run names every red gate.
-      - name: Process boundaries
-        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
-        run: node scripts/check-boundaries.mjs
-      - name: Type check (renderer, orchestrator, electron, vite config)
-        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
-        working-directory: app
-        run: node ../node_modules/vue-tsc/bin/vue-tsc.js --noEmit
-      - name: Unit tests
-        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
-        working-directory: app
-        run: xvfb-run -a node ../node_modules/vitest/vitest.mjs run
-      - name: Generate Agent contracts
-        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
-        run: node app/scripts/generate-agent-contracts.mjs
-      - name: Firmware simulator
-        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
-        run: |
-          cmake -S test -B test/build
-          cmake --build test/build -j --target fovea-fw-sim
-      - name: Core tests (hardware-free)
-        if: ${{ !cancelled() && steps.core.outcome == 'success' }}
-        run: node core/test/run.mjs
-      - name: Firmware-in-the-loop soaks
-        if: ${{ inputs.full && !cancelled() && steps.core.outcome == 'success' }}
-        working-directory: app
-        run: node ../node_modules/vitest/vitest.mjs run -c vitest.soak.config.ts
+      - name: Gate
+        run: xvfb-run -a node scripts/gate.mjs ${{ inputs.full && 'nightly --rounds 1' || 'commit native' }} --skip host-build,host-tests,motion-virtual
       - name: Packaging entries
-        if: ${{ inputs.full && !cancelled() && steps.core.outcome == 'success' }}
+        if: ${{ inputs.full && !cancelled() }}
         run: node scripts/packaging/verify.mjs --required
       - name: Packaging scripts
-        if: ${{ inputs.full && !cancelled() && steps.core.outcome == 'success' }}
+        if: ${{ inputs.full && !cancelled() }}
         run: node --test scripts/packaging/packaging-test.mjs
 
-  host-tests:
+  host-tests: # motion-virtual flies its scenarios for half an hour here: the full run's own
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.full && 120 || 45 }}
     env:
@@ -131,17 +103,8 @@ jobs:
         with:
           path: .dist/native-prefix
           key: ${{ steps.native-cache.outputs.cache-primary-key }}
-      - id: build
-        name: Build host C++ tests and the firmware simulator
-        run: |
-          cmake -S test -B test/build
-          cmake --build test/build -j "$(nproc)"
-      # motion-virtual flies 179 scenarios for half an hour: the full run's own step.
-      - name: Run host C++ tests
-        run: ctest --test-dir test/build --output-on-failure -j "$(nproc)" -E '^motion-virtual$'
-      - name: motion-virtual
-        if: ${{ inputs.full && !cancelled() && steps.build.outcome == 'success' }}
-        run: test/build/motion-virtual
+      - name: Gate
+        run: node scripts/gate.mjs native --only host-build,host-tests${{ inputs.full && ',motion-virtual' || '' }}
 
   firmware:
     runs-on: ubuntu-24.04

@@ -22,3 +22,14 @@ Run `npm run native:deps` once per machine and per change of `scripts/packaging/
 - `core/scripts/undefined-guard.cmake` runs after each addon links and fails the build, deleting the addon, when `nm -u` lists an unresolved `Motion::` or `convert<` symbol. Extend its pattern when another shared library joins the addon.
 
 `make.cjs` replaces each addon in `core/dist/.bin` with a fresh file instead of overwriting it in place: macOS kills a process that loads a signed binary rewritten in place.
+
+# Gate
+
+`node scripts/gate.mjs TIER...` is the one definition of the gate; `ci.yml` runs the same script.
+
+- `commit`, before every commit: boundaries, types, unit tests, every app opens. About 4 minutes.
+- `native`, when `core/`, `lib/`, `firmware/` or `test/` changed: core build, `nm`, host tests with motion-virtual, the core tests that keep no wall-clock pace. It skips itself when nothing changed since the merge base; name the base, `--base origin/<branch>`.
+- `nightly`, before an install: both, every hardware-free core test in three rounds, and the soaks.
+
+It holds `/private/tmp/fovea-quiet.lock` throughout and `fovea-build.lock` while it compiles, and does not start when another holds one: wait, never remove another's lock. A result counts with its printed load. Logs are in `.dist/gate/`.
+Slow or timed cases belong in an `app/test/*-soak.ts` file or on `scripts/ci-skip.json`, never in a unit test.
