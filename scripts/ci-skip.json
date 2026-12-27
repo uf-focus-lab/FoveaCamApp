@@ -35,7 +35,8 @@
     "Holds a motion stream to real-time bounds against the fake controller.": [
       "core/test/70-motion-stream.ts",
       "core/test/71-motion-clock.ts",
-      "core/test/84-motion-range.ts"
+      "core/test/84-motion-range.ts",
+      "core/test/89-motion-shaped-turns.ts"
     ],
     "Asserts 55 frames per second of stereo matching.": [
       "core/test/43-stereo-throughput.ts"
