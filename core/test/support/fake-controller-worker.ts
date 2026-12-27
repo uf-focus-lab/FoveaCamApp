@@ -171,7 +171,8 @@ const timer = setInterval(() => {
     try {
       n = readSync(fd, chunk);
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EAGAIN") throw e;
+      // EIO: on Linux, nobody has the port open.
+      if (!["EAGAIN", "EIO"].includes((e as NodeJS.ErrnoException).code!)) throw e;
     }
     if (n <= 0) break;
     const { packets, rest } = split(Buffer.concat([stream, chunk.subarray(0, n)]));
