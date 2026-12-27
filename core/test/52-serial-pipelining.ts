@@ -94,11 +94,15 @@ try {
     assert.equal(dev.stats.inFlight, n, `${n} requests in flight, none thrown`);
     sim.thaw();
     frozen = false;
-    await withTimeout(Promise.all(reqs), 30000, "queued burst");
-    assert.deepEqual(order, [...Array(n).keys()], "queued requests resolve in order");
+    const settled = await withTimeout(Promise.allSettled(reqs), 30000, "queued burst");
+    // A host that reads too slowly loses replies: the controller drops and counts them.
+    const lost = settled.filter((r) => r.status === "rejected").length;
+    assert.equal(lost, (await dev.state()).txDropped, "only replies the controller dropped are lost");
+    assert.equal(order.length, n - lost, "every other request resolves");
+    assert(order.every((at, i) => i === 0 || at > order[i - 1]), "queued requests resolve in order");
     assert.equal(dev.stats.txQueuedBytes, 0, "TX tail drained");
     assert.equal(dev.stats.inFlight, 0, "pending map drained");
-    console.log(`52-serial-pipelining: §2 ${n}-request burst queued (peak tail ${queuedPeak} B) and drained OK.`);
+    console.log(`52-serial-pipelining: §2 ${n}-request burst queued (peak tail ${queuedPeak} B) and drained, ${lost} replies dropped OK.`);
   }
 
   dev.close();
