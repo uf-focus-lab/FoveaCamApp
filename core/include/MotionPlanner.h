@@ -285,7 +285,7 @@ struct Stream::Planner : TriggerSchedule::Host {
   PerCamera readout{};
   int64_t restartedNs = 0, restartAtNs = 0, restartBackoffNs = 0;
   // Underruns of a tour whose services lag past the deepest reserve, each
-  // within RESTART_CLEAN_NS of the one before.
+  // within RESTART_CLEAN_NS of the one before or of the restart after it.
   int starvedTours = 0, restartsInRow = 0;
   int64_t starvedNs = 0;
   // The opening halt was answered; it starts once the clock pair is tight.

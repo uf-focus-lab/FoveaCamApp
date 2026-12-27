@@ -284,12 +284,10 @@ void addStalls(std::vector<Scenario> &out) {
                      [c, ms](Rig &rig, Report &report) {
                        stalledPlanner(rig, report, c.shape, ms, c.recalibrate);
                      }});
-  // With 300 ms stalls a restart takes so long that each underrun comes over
-  // 2 s after the last, which clears their count: the tour restarts without end.
-  for (const auto &[ms, open] : {std::pair(200u, false), std::pair(300u, true)})
-    out.push_back({"97/liney-starved" + std::to_string(ms), {}, [ms = ms](Rig &rig, Report &report) {
+  for (const uint32_t ms : {180u, 300u, 400u})
+    out.push_back({"97/liney-starved" + std::to_string(ms), {}, [ms](Rig &rig, Report &report) {
                      starvedPlanner(rig, report, ms);
-                   }, open});
+                   }});
   for (const auto &[ms, ends] : {std::pair(30, false), std::pair(130, true)})
     out.push_back({"starved/controller-" + std::to_string(ms), {}, [ms = ms, ends = ends](Rig &rig, Report &report) {
                      starved(rig, report, 200, [ms](World &w) { w.fallBehind(ms * MS); }, [](World &w) { w.fallBehind(0); }, 0, ends);
