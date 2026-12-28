@@ -3,7 +3,7 @@
 // repository with locks of its own; its one real stage there is a stub.
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, normalize, resolve } from "node:path";
 import { afterAll, beforeEach, expect, it } from "vitest";
@@ -79,6 +79,20 @@ it("sees a native change, committed or not, and tells a commit gate of it", () =
   for (const change of [() => write("core/new.cpp", "2"), () => { git("add", "."); git("commit", "-qm", "native"); }]) {
     change();
     expect(gate(...BOUNDARIES, "--base", "parent").last).toMatch(/native tier, not asked for though its code changed/);
+  }
+});
+
+it("flies every scenario of motion-virtual when the motion code changed, and says why not otherwise", () => {
+  const NATIVE_STAGES = ["core-build", "simulator", "host-build", "firmware-build", "symbols", "host-tests", "core-tests"];
+  const native = () => gate("native", "--base", "parent", "--skip", NATIVE_STAGES.join());
+  write("test/build/motion-virtual", '#!/bin/sh\n[ "$*" = --once ]');
+  chmodSync(join(repo, "test/build/motion-virtual"), 0o755);
+  write("core/src/Camera.cpp", "2");
+  expect(native()).toMatchObject({ status: 3, last: expect.stringMatching(/motion-virtual \(no motion change since parent\)/) });
+  for (const path of ["lib/Motion/Lane.cpp", "core/src/MotionPlanner.cpp", "core/include/MotionStream.h"]) {
+    write(path, "2");
+    expect(native()).toMatchObject({ status: 0, last: expect.stringMatching(/^passed\. Run: motion-virtual\./) });
+    rmSync(join(repo, path));
   }
 });
 

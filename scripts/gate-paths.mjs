@@ -5,3 +5,8 @@ export const NATIVE = [
   "app/lib/target-pattern.ts", "app/lib/exposure-record.ts", "app/lib/util/time.ts", "docs/schema",
   "package.json", "package-lock.json",
 ];
+/** Of those, what every scenario of motion-virtual is flown for. */
+export const MOTION = [
+  "lib/Motion", "core/src/Motion*", "core/include/Motion*", "core/src/ControllerLink*", "core/include/ControllerLink*",
+  "test/virtual", "test/motion-virtual.cpp",
+];

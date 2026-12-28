@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 // The gate, for a developer's machine and for CI: node scripts/gate.mjs TIER... [options]
 //   commit   boundaries, types, unit tests
-//   native   the core and host builds and their tests; only when the native code changed
+//   native   the core and host builds and their tests; only when the native code changed,
+//            and every scenario of motion-virtual when the motion code did
 //   nightly  both, with the tests of the scripts and every core test, wall-clock ones too, in three rounds
 //   --base REF      what "changed" is measured against: the parent branch (origin/master)
 //   --only A,B  --skip A,B     by stage name;  --rounds N  of the nightly core tests
@@ -14,7 +15,7 @@ import { existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmdirSync, 
 import { loadavg } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { NATIVE } from "./gate-paths.mjs";
+import { MOTION, NATIVE } from "./gate-paths.mjs";
 
 const ROOT = resolve(import.meta.dirname, ".."), APP = join(ROOT, "app"), CORE = join(ROOT, "core");
 const HOST = join(ROOT, "test/build"), SIMULATOR = join(HOST, "fovea-fw-sim");
@@ -50,6 +51,7 @@ const STAGES = [
   { name: "pyfcap", tier: "commit", cwd: join(ROOT, "pyfcap"), run: ["python3", "-m", "pytest"], needs: python("pytest", "mcap", "numpy") },
   { name: "scripts", tier: "nightly", run: ["python3", "-m", "unittest", "discover", "-s", "scripts"], env: { NODE: process.execPath }, needs: python("cv2", "numpy") },
   { name: "host-tests", tier: "native", run: ["ctest", "--test-dir", HOST, "--no-tests=error", "--output-on-failure", "-j", "4", "-E", "^motion-virtual$"] },
+  { name: "motion-virtual", tier: "native", run: [join(HOST, "motion-virtual"), "--once"], needs: motionUnchanged },
   ...(nightly ? [] : [{ name: "core-tests", tier: "native", ...coreTests(true) }]),
   ...Array.from({ length: rounds }, (_, i) => ({ name: `core-tests-${i + 1}`, tier: "nightly", ...coreTests(false) })),
 ];
@@ -76,11 +78,20 @@ function unresolved() {
 
 /** Why the native tier has nothing to test, or null. An unknown base counts as a change; CI starts with nothing built. */
 function nativeUnchanged() {
-  if (process.env.CI) return null;
+  return process.env.CI ? null : unchangedSince(NATIVE);
+}
+
+/** Why the full motion-virtual stays out, or null. */
+function motionUnchanged() {
+  if (process.env.CI) return "minutes of every core, left to a developer's machine";
+  return nightly || only || !unchangedSince(MOTION) ? null : `no motion change since ${options.base}`;
+}
+
+function unchangedSince(paths) {
   const git = (...args) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   try {
     const base = git("merge-base", "HEAD", options.base);
-    if (git("diff", "--name-only", base, "--", ...NATIVE) || git("ls-files", "--others", "--exclude-standard", "--", ...NATIVE)) return null;
+    if (git("diff", "--name-only", base, "--", ...paths) || git("ls-files", "--others", "--exclude-standard", "--", ...paths)) return null;
     return base === git("rev-parse", "HEAD") ? `${options.base} already holds this commit: name the parent branch with --base`
       : `no native change since ${options.base}`;
   } catch {
