@@ -84,7 +84,7 @@ describe("an instance teardown", () => {
     expect(h.die).not.toHaveBeenCalled();
     expect(h.lines.at(-1)).toMatch(/^\[teardown\] acked after \d+ ms$/);
     expect(h.end()).toMatchObject({ acked: 1, unacked: 0, outcomes: { acked: 1 }, recent: [{ outcome: "acked", app: "test" }] });
-    expect(h.lines.at(-1)).toMatch(/hw-1 \(test\): acked after \d+ ms, code 0; mirrors disarmed/);
+    expect(h.lines.at(-1)).toMatch(/hw-1 \(test\): acked after \d+ ms, code 0; request 0 ms, mirrors disarmed/);
   });
 
   it("runs once, whatever asks again", async () => {
@@ -103,7 +103,7 @@ describe("an instance teardown", () => {
     await run;
     expect(h.lines).toContain(`[teardown] sessions timed-out (after ${DRAIN_MS} ms, waiting for slow) ${DRAIN_MS} ms`);
     expect(h.lines.at(-1)).toContain("acked after");
-    expect(h.end().recent[0]).toMatchObject({ outcome: "acked", steps: [{}, { outcome: "timed-out", detail: expect.stringContaining("slow") }, {}] });
+    expect(h.end().recent[0]).toMatchObject({ outcome: "acked", steps: [{ step: "request" }, {}, { outcome: "timed-out", detail: expect.stringContaining("slow") }, {}] });
   });
 
   it("gives a finalizing recording the longer drain, once the mirrors are safe", async () => {
@@ -157,6 +157,26 @@ describe("an instance teardown", () => {
     h.teardown.reaped();
     expect(h.lines).toEqual(["[teardown] not acked: terminated during mirrors"]);
     expect(h.end({ reaped: true }).recent[0]).toMatchObject({ outcome: "reap-deadline", during: "mirrors" });
+  });
+
+  it("times the way out after the ack, and says nothing of it without one", async () => {
+    const dispose = vi.fn(() => void vi.setSystemTime(Date.now() + 30));
+    const h = harness();
+    await h.teardown.run("requested");
+    vi.setSystemTime(Date.now() + 20);
+    h.teardown.reaped(dispose);
+    expect(h.posted.slice(-3)).toEqual([
+      { type: "teardown", event: { at: "done", step: "reap", outcome: "over", ms: 20 } },
+      { type: "teardown", event: { at: "done", step: "dispose", outcome: "over", ms: 30 } },
+      { type: "teardown", event: { at: "exiting", epochMs: Date.now() } },
+    ]);
+
+    const cut = harness({ disarm: never });
+    void cut.teardown.run("requested");
+    const told = cut.posted.length;
+    cut.teardown.reaped(dispose);
+    expect(cut.posted).toHaveLength(told);
+    expect(dispose).toHaveBeenCalledTimes(2);
   });
 
   it.each(["requested", "uncaught", "terminated"] as const)("ends whatever throws (%s)", async (cause) => {
@@ -242,6 +262,27 @@ describe("MAIN's exit history", () => {
       ["acked", 0, ""],
       ["mirrors-not-disarmed", 1, "mirrors not-disarmed, cameras unfinished"],
       ["died-in-teardown", 1, "cameras unfinished"],
+    ]);
+  });
+
+  it("counts an exit from the request, and forgets a request the app refused", () => {
+    let now = 1000;
+    const history = new InstanceExitHistory(path.join(dir, "exits.json"), () => now, quiet);
+    const at = (ms: number, run: () => void) => { now = ms; run(); };
+    at(1000, () => history.requested("a"));
+    at(1100, () => history.report("a", step({ at: "begin", cause: "requested" })));
+    at(1101, () => history.requested("a"));
+    at(1300, () => history.report("a", step({ at: "exiting", epochMs: 1290 })));
+    at(1500, () => history.ended("a", "app", { acked: true, reaped: false, code: 0 }));
+    at(2000, () => history.requested("b"));
+    history.refused("b");
+    at(9000, () => history.requested("b"));
+    at(9005, () => history.report("b", step({ at: "begin", cause: "requested" })));
+    at(9010, () => history.ended("b", "app", { acked: true, reaped: false, code: 0 }));
+    const over = (name: string, ms: number) => ({ step: name, outcome: "over", ms });
+    expect(history.snapshot().recent.map(({ ms, steps }) => ({ ms, steps }))).toEqual([
+      { ms: 500, steps: [over("request", 100), over("exit", 210)] },
+      { ms: 10, steps: [over("request", 5)] },
     ]);
   });
 

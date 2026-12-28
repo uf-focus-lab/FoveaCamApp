@@ -283,10 +283,14 @@ export function createInstances(deps: InstanceDeps) {
         clearTimeout(timer);
         resolve(reason);
       });
+      exits.requested(cur.id);
       cur.proc.postMessage({ type: "shutdown", unlessBusy: true });
     });
     asked.delete(cur.id);
-    if (busy !== null) return { ok: false, reason: busy };
+    if (busy !== null) {
+      exits.refused(cur.id);
+      return { ok: false, reason: busy };
+    }
     registry.teardown(cur.id);
     return { ok: true };
   }

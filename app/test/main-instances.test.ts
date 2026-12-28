@@ -116,7 +116,7 @@ it("records a teardown's steps, its ack and its exit", () => {
   h.post({ type: "quiesced" });
   h.proc.emit("exit", 0);
   expect(h.instances.exits()).toMatchObject({
-    acked: 1, recent: [{ app: "manual-control", outcome: "acked", steps: [{ step: "mirrors", ms: 4 }] }],
+    acked: 1, recent: [{ app: "manual-control", outcome: "acked", steps: [{ step: "request" }, { step: "mirrors", ms: 4 }] }],
   });
   expect(h.deps.hardware.ensureJanitor).not.toHaveBeenCalled();
 });

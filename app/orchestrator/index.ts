@@ -232,8 +232,7 @@ process.on("SIGTERM", () => {
   // disarms first; main's janitor still backstops a wedge. Either way the
   // ack-based decision main already made stands (code is ignored there).
   if (teardown.running) {
-    teardown.reaped();
-    shutdown();
+    teardown.reaped(shutdown);
     process.exit(0);
   } else {
     void teardown.run("terminated");
