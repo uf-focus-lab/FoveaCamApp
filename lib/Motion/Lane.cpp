@@ -970,7 +970,8 @@ Vec2 Lane::commanded(const Target &target, double t_us) const {
 }
 
 bool Lane::reachable(const Target &target, double t_us, double margin_d) const {
-  return peak(commanded(target, t_us)) <= config_.limits.range_d - margin_d;
+  const Vec2 command = commanded(target, t_us);
+  return finite(command) && peak(command) <= config_.limits.range_d - margin_d;
 }
 
 Vec2 Lane::reach(const Track &track, const Shape &shape, double t_us) const {

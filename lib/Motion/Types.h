@@ -20,6 +20,8 @@ inline Vec2 operator*(Vec2 a, double k) { return {a.x * k, a.y * k}; }
 inline Vec2 operator*(double k, Vec2 a) { return {a.x * k, a.y * k}; }
 inline Vec2 operator/(Vec2 a, double k) { return {a.x / k, a.y / k}; }
 
+inline bool finite(Vec2 v) { return std::isfinite(v.x) && std::isfinite(v.y); }
+
 // Per-axis magnitude: each axis is an independent electrode pair.
 inline double peak(Vec2 v) {
   const double x = std::fabs(v.x), y = std::fabs(v.y);

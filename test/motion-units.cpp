@@ -265,6 +265,19 @@ static void tracksAtTheEdge() {
   EXPECT(place(again, Fault::Range, false, [] { return true; }, [&] { return before; },
                [](Track &) { return false; }) == Placed::Held);
   EXPECT(again.direction.x == 0.135);
+
+  // Nor does a lane reach what is not a number, on either axis, though a raw
+  // eye keeps the other one.
+  LaneConfig c = Rig::rigConfig(0, true);
+  c.model = {};
+  const Lane raw(c);
+  Track good = sample({1, 2}, {1, 1});
+  EXPECT(raw.coast(good) == Fault::None);
+  for (const auto &[at, velocity] : {std::pair{Vec2{NAN, 2}, Vec2{}}, {Vec2{1, NAN}, Vec2{}},
+                                     {Vec2{1, 2}, Vec2{NAN, 0}}, {Vec2{1, 2}, Vec2{0, NAN}}}) {
+    Track bad = sample(at, velocity);
+    EXPECT(raw.coast(bad) == Fault::Range);
+  }
 }
 
 static void frameHomography() {

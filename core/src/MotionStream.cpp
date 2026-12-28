@@ -311,8 +311,6 @@ void Stream::dropTrack(uint32_t id) {
 
 namespace {
 
-bool finite(Vec2 v) { return std::isfinite(v.x) && std::isfinite(v.y); }
-
 // An infinite distance is parallel eyes.
 bool finite(const Target &target) {
   const Target framed = target.framed();
