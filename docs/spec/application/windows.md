@@ -28,6 +28,18 @@ Adopted defaults:
    app→welcome direction reads a last-known snapshot because the BrowserWindow is
    destroyed by the time the welcome rule fires.
 
+### Focus {#focus}
+
+Source: `app/electron/foreground.ts`
+
+**A window opened while FoveaCam is not the active app shows without taking focus**, and a window
+that is already open is not focused then either. So what the Agent or a peer opens never takes the
+keyboard from another app. macOS says which app is active; elsewhere FoveaCam counts as active.
+
+- The Dock, a recording opened from the Finder and a second launch are the operator's own acts: they bring FoveaCam forward.
+- A launch comes forward too, unless `FOVEA_BACKGROUND=1`, which the acceptance scripts set.
+- A full-screen window is the exception: macOS moves to its space.
+
 ### Page policy {#page-policy}
 
 Source: `app/lib/content-security.ts`, `app/electron/window-isolation.ts`
@@ -188,7 +200,7 @@ Source: `app/electron/open-app.ts`
 
 **`open(app, by)` answers the instance the app runs in and a promise of how its opening ends, or a refusal
 by name. It never throws.** The operator is also shown a refusal in a dialog; the Agent is only answered.
-An app that is open is focused and answered as it stands.
+An app that is open is focused ([when FoveaCam is active](#focus)) and answered as it stands.
 
 | Refusal | Meaning |
 | --- | --- |

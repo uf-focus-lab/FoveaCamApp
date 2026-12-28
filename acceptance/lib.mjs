@@ -60,7 +60,7 @@ export async function start(out, { rig = true } = {}) {
     const log = openSync(join(out, rig ? "app.log" : "app-no-rig.log"), "w");
     child = spawn("npm", ["run", "dev", "--", "--port", "5290", "--strictPort"], {
       cwd: join(ROOT, "app"), detached: true, stdio: ["ignore", log, log],
-      env: { ...process.env, FOVEA_DATA_PATH: profile, FOVEA_DATA_PATH_RIG: rig ? "1" : "", ELECTRON_OVERRIDE_DIST_PATH: join(profile, "electron") },
+      env: { ...process.env, FOVEA_DATA_PATH: profile, FOVEA_DATA_PATH_RIG: rig ? "1" : "", FOVEA_BACKGROUND: "1", ELECTRON_OVERRIDE_DIST_PATH: join(profile, "electron") },
     });
     const file = join(profile, "agent-connection.json");
     for (let k = 0; !existsSync(file); k++) { if (k > 240) throw new Error("No agent connection in 60 s: see the app's log"); await sleep(250); }

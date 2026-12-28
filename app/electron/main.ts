@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { validateWritablePath } from "@lib/util/fs";
 import { withoutAgentCliOptions } from "./agent-integration";
 import { installAppMenu } from "./app-menu";
+import { trackForeground } from "./foreground";
 import { createHardwareSafety } from "./hardware-safety";
 import { createInstances, type KnownWindow } from "./instances";
 import { handle, handleFrom, pushTo } from "./ipc";
@@ -39,6 +40,7 @@ const DATA = app.getPath("userData");
 // MAIN's own store authority and every child read both from the environment.
 process.env.FOVEA_DATA_PATH = DATA;
 process.env.FOVEA_NO_RIG = profile.rig ? "" : "1";
+const foreground = trackForeground(app, process.env.FOVEA_BACKGROUND === "1");
 
 // .dist/electron holds main, orchestrator and preloads; .dist/renderer the window entries.
 const DIST = path.join(DIR, "..");
@@ -204,6 +206,7 @@ const windows: ReturnType<typeof createWindows> = createWindows({
   endCurrent: instances.endCurrent,
   attachViewer: viewers.attachWindow,
   devRestart: () => void shutdown("relaunch"),
+  foreground,
   windowBySender,
   webContentsByWindowId,
 });
@@ -268,6 +271,7 @@ const pendingOpenFiles: string[] = [];
 let windowsReady = false;
 function openExternal(p: string): void {
   if (!isRecordingPath(p)) return;
+  foreground.enter();
   if (windowsReady) openViewer(p);
   else pendingOpenFiles.push(p);
 }
@@ -326,12 +330,14 @@ app.on("window-all-closed", () => {
 });
 
 function focusOrWelcome(): void {
+  foreground.enter();
   const open = manager.windows();
   if (open.length > 0) open[0].focus();
   else if (!manager.isSwitchingApp()) manager.open("welcome");
 }
 
 app.on("second-instance", (_e, commandLine = []) => {
+  foreground.enter();
   const files = commandLine.filter(isRecordingPath);
   if (files.length > 0) files.forEach(openViewer);
   else focusOrWelcome();
