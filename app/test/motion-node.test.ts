@@ -565,6 +565,16 @@ describe("MotionNode refusals and records", () => {
     expect(device.enabled).toBe(false);
   });
 
+  it("keeps how far short of its target each eye is flown", () => {
+    const lease = node.acquire("app"), none = { x: 0, y: 0 };
+    motion().follow.mockReturnValueOnce({ L: { x: 30, y: 0 }, R: none });
+    lease.follow("both", { volts: { x: 200, y: 0 } });
+    expect(lease.shortfall).toEqual({ L: { x: 30, y: 0 }, R: none });
+    motion().follow.mockReturnValueOnce({ R: { x: 0, y: -5 } });
+    lease.follow("R", { volts: { x: 0, y: -175 } });
+    expect(lease.shortfall).toEqual({ L: { x: 30, y: 0 }, R: { x: 0, y: -5 } });
+  });
+
   it("reports each lane's limits from the probe", () => {
     const lease = node.acquire("app");
     const limits = (rangeVolts: number) => ({ limits: { rangeVolts, slewVoltsPerMs: 8 } });

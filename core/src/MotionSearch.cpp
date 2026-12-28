@@ -199,7 +199,7 @@ std::optional<Fault> Stream::timed(Find find, int e, const Reference &ref, const
   return Fault::None;
 }
 
-Fault Stream::reach(int e, const Target &target) const {
+Fault Stream::reach(int e, Target target, Vec2 *shortVolts) const {
   CalibrationInput calibration;
   Profile profile;
   {
@@ -207,8 +207,10 @@ Fault Stream::reach(int e, const Target &target) const {
     calibration = calibration_;
     profile = profile_;
   }
-  return Lane(laneConfig(calibration, profile, e)).leavesRange({target}) ? Fault::Range
-                                                                         : Fault::None;
+  const Lane lane(laneConfig(calibration, profile, e));
+  if (shortVolts)
+    *shortVolts = dToVolts(lane.toEdge(target));
+  return lane.leavesRange({target}) ? Fault::Range : Fault::None;
 }
 
 std::optional<Refusal> Stream::draw(Find find, const Claim &claim, Program (&programs)[2]) const {

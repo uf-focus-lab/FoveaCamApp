@@ -219,8 +219,10 @@ uint64_t Stream::Planner::updateOf(const Aim &aim) const {
   return it == tracks.end() ? 0 : it->second.update;
 }
 
-Reference Stream::Planner::referenceOf(const Program &p) const {
+Reference Stream::Planner::referenceOf(const Program &p, const Lane &lane) const {
   Reference r{targetOf(p.aim)};
+  if (p.kind == Program::Kind::Follow)
+    lane.toEdge(r.target);
   if (p.kind == Program::Kind::Scan) {
     r.shape = p.shape;
     r.phase_anchor_us = scanAnchorUs(p.phaseAnchorNs);
@@ -554,7 +556,7 @@ Reference Stream::Planner::prepare(int e, Fault &f) const {
 }
 
 Reference Stream::Planner::preparedOf(const Program &program, const Lane &lane, Fault &f) const {
-  Reference ref = referenceOf(program);
+  Reference ref = referenceOf(program, lane);
   f = Fault::None;
   if (ref.shape.kind == Shape::Kind::None)
     return ref;
@@ -611,7 +613,7 @@ bool Stream::Planner::apply(int e, uint64_t at) {
       at = w.close_us;
   at = std::max(at, triggers.visitsCloseUs(camerasOf(uint8_t(1 << e))));
   Fault f = l.preparedFault;
-  Reference ref = l.prepared ? *l.prepared : referenceOf(l.program);
+  Reference ref = l.prepared ? *l.prepared : referenceOf(l.program, *l.lane);
   l.prepared.reset();
   l.preparedFault = Fault::None;
   if (awaitsTrack(l.program, tracks)) {

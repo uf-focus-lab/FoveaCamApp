@@ -82,7 +82,7 @@ void Stream::Planner::setCalibration(CalibrationInput c) {
   for (int e = 0; e < 2; e++) {
     job->lanes[e] = laneConfig(c, profile, e, jumps.quality, !touring);
     job->programs[e] = lanes[e].program;
-    job->refs[e] = referenceOf(lanes[e].program);
+    job->refs[e] = referenceOf(lanes[e].program, *lanes[e].lane);
   }
   job->calibration = std::move(c);
   recalibration = job;

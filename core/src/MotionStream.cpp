@@ -319,13 +319,13 @@ bool finite(const Target &target) {
 
 } // namespace
 
-Refusal Stream::unreachable(uint8_t eyes, const Aim (&aim)[2]) const {
+Refusal Stream::unreachable(uint8_t eyes, const Aim (&aim)[2], Vec2 *shortVolts) const {
   for (int e = 0; e < 2; e++)
     if (eyes & (1 << e)) {
       const Target target = resolve(aim[e], tracks());
       if (!finite(target))
         return {Fault::Range, e};
-      if (const Fault f = reach(e, target); f != Fault::None)
+      if (const Fault f = reach(e, target, shortVolts ? shortVolts + e : nullptr); f != Fault::None)
         return {f, e};
     }
   return {};
@@ -337,11 +337,12 @@ void Stream::revokeSetpoints(uint8_t eyes) {
       ++revoked_[e];
 }
 
-Refusal Stream::follow(uint8_t eyes, const Aim (&aim)[2]) {
-  if (const auto refused = unreachable(eyes, aim); refused.fault != Fault::None)
-    return refused;
-  submitFollow(claim(eyes), aim, Source::Call);
-  return {};
+Followed Stream::follow(uint8_t eyes, const Aim (&aim)[2]) {
+  Followed out;
+  static_cast<Refusal &>(out) = unreachable(eyes, aim, out.shortVolts);
+  if (out.fault == Fault::None)
+    submitFollow(claim(eyes), aim, Source::Call);
+  return out;
 }
 
 Refusal Stream::follow(const Claim &claim, const Aim (&aim)[2]) {

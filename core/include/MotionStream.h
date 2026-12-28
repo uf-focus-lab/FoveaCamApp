@@ -65,6 +65,12 @@ struct Refusal {
   bool superseded = false;
 };
 
+// What became of a follow: refused, or flown this far short of its target,
+// command volts asked less flown per eye and axis.
+struct Followed : Refusal {
+  Vec2 shortVolts[2];
+};
+
 struct Aim {
   Target target = Target::code({});
   std::optional<uint32_t> track;
@@ -489,9 +495,9 @@ public:
   // R). Tour triggers wait for it; a request inside it is an Overlap.
   void setReadout(const PerCamera &readoutUs);
   // `eyes` is LEFT, RIGHT or both; aim[e] is used for each eye in `eyes`.
-  // A target or shape the planner refuses returns its fault and changes
-  // nothing.
-  Refusal follow(uint8_t eyes, const Aim (&aim)[2]);
+  // A still target past an eye's edge is flown at the edge, and `shortVolts`
+  // says how far short; one the planner refuses changes nothing.
+  Followed follow(uint8_t eyes, const Aim (&aim)[2]);
 
   // A request's place among those of its eyes. The newest scan, visit list,
   // follow, hold or halt of an eye wins, and closing beats all: an older one
@@ -623,10 +629,11 @@ private:
                 std::optional<Program::Prepared> &prepared, double quality, bool scanTurns,
                 bool keepTurns = false) const;
   Target resolve(const Aim &aim, const std::map<uint32_t, TrackInput> &tracks) const;
-  // The lane's refusal of a target outside its range.
-  Fault reach(int e, const Target &target) const;
+  // The lane's refusal of a target outside its range; given `shortVolts`, a
+  // still one is taken to the edge (Lane::toEdge) and never outside.
+  Fault reach(int e, Target target, Vec2 *shortVolts) const;
   // The first of `eyes` that cannot reach its aim; no fault when all can.
-  Refusal unreachable(uint8_t eyes, const Aim (&aim)[2]) const;
+  Refusal unreachable(uint8_t eyes, const Aim (&aim)[2], Vec2 *shortVolts = nullptr) const;
   void revokeSetpoints(uint8_t eyes);
 
   const Controller::Link::Ptr link_;

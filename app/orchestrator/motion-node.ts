@@ -137,9 +137,13 @@ export interface MotionLease {
    *  reconnects until the last lease is released. */
   setReadout(readoutUs: Partial<Record<CameraName, number>>): void;
   /** Sends the target to the eyes that do not stand, and returns them; a direction goes to both or to none.
-   *  Throws with a PlannerFault `code` and `lane` for a target out of range;
-   *  a refused request leaves the running program and the drivers as they were. */
+   *  A still target past an eye's edge is flown at the edge (`shortfall`).
+   *  Throws with a PlannerFault `code` and `lane` for a target that is not finite
+   *  or a track out of range; a refused request leaves the running program and
+   *  the drivers as they were. */
   follow(eye: Eye, target: Target): readonly Lane[];
+  /** How far short of its target the last follow sent to each eye is flown, command volts asked less flown per axis; zero inside the edge. */
+  readonly shortfall: Readonly<Record<Lane, Vec2>>;
   /** Rejects with a PlannerFault `code` when refused from rest, or "Superseded" when a newer command of its eyes, a halt (**also when an eye stands**) or a release
    *  came while it was searched for; returns the planned timing of each requested eye. */
   scan(eye: Eye, program: ScanProgram, options?: ScanPhase): Promise<ScanResult>;
@@ -608,6 +612,7 @@ export class MotionNode {
 }
 
 class MotionLeaseImpl implements MotionLease {
+  readonly shortfall: Record<Lane, Vec2> = { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } };
   private released = false;
   private energizing: Promise<void> | null = null;
   private energized = false;
@@ -710,7 +715,7 @@ class MotionLeaseImpl implements MotionLease {
     const moving = this.moving(eye), only = moving.length < eyes.length ? moving[0] : undefined;
     const sent = !moving.length ? null : only ? partOf(target, only) : target;
     if (!sent) return [];
-    motion.follow(only ?? eye, sent);
+    Object.assign(this.shortfall, motion.follow(only ?? eye, sent));
     this.engage();
     return moving;
   }

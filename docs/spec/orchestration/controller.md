@@ -107,12 +107,19 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   turns are the ones that ring least at that size.
   `ScanTiming` and the exposure records carry what is left: `reach`, the size
   drawn as a part of the size asked, and the mirror's predicted path error.
-- What still stops a program is physical or malformed. Every target is
-  checked against the lane's range before it is accepted, never clamped:
+- **A still target past the edge is flown at the edge; the result says how far
+  short.** The edge is `edgeVolts`, on each axis of each eye. `follow` returns
+  the shortfall and the lease keeps it as `shortfall`: command volts asked less
+  flown, per eye and axis, zero inside. The program keeps the target asked for,
+  so another profile or calibration takes the eye to its own edge.
+- What still stops a program is physical or malformed. A scan, a visit, a track
+  and a linked setpoint are checked against the lane's range before they are
+  accepted, never clamped, and no target may be other than finite:
   `follow`, `scan` and `visits` throw with a `PlannerFault` `code` (Range, or
   Shape for a malformed one), the `lane` and, for visits, the offending
   `index`. A lane without a mirror record also refuses (Slew) a ring it could
-  never catch up with. Linked setpoints are refused like a follow (below).
+  never catch up with. Linked setpoints past the range
+  are refused (below), which keeps the servo behind them from winding up.
 - Tracks: a track's coast (`maxAgeUs`, then the brake) is shortened, on
   every lane, so the command, and the controller's brake from it moving,
   stays a stop's room (2 %) plus the exposed tolerance inside the range
@@ -675,14 +682,14 @@ Commands: `follow`, `scan`, `visits`, `expose`, `setTrack`, `dropTrack`,
   refusals arrive as planner faults. `limits()` gives each lane's
   `{rangeVolts, slewVoltsPerMs, edgeVolts}` in the active profile. `edgeVolts`
   is the farthest a lane moves to as fast as anywhere: command volts per axis,
-  inside the range by the room to turn back and the fitting tolerance. Past it,
-  up to the range, a move takes 2 s.
+  inside the range by the room to turn back and the fitting tolerance. A still
+  target past it is flown there.
 - Callers report a refusal through their session's refusal state, once per
-  run of refusals, and keep the last accepted target. A target at
-  the range is inside it: a follow to `rangeVolts` itself is accepted.
+  run of refusals, and keep the last accepted target.
 - Past the range: Manual Control takes a target past an eye's range to that
   eye's edge ([rule](../application/manual-control.md#range)), and the volts marker
-  servo stops at `rangeVolts`. An angle target past it is refused in every other app.
+  servo stops at `rangeVolts`. Every other app's still target is taken to the
+  edge by the planner, and shown short by none yet.
 - `onExposure` delivers records that touch the lease's eyes or carry one of its
   request IDs. `onFault` delivers faults on its lanes, lane-free faults and
   actuation faults.

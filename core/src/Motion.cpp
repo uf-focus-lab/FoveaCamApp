@@ -1030,8 +1030,13 @@ private:
       const uint8_t eyes = eyesOf(info[0]);
       Aim aim[2];
       aimsOf(eyes, info[1], aim);
-      refuse("follow", stream().follow(eyes, aim));
-      return env.Undefined();
+      const Followed followed = stream().follow(eyes, aim);
+      refuse("follow", followed);
+      auto shortfall = Object::New(env);
+      for (int e = 0; e < 2; e++)
+        if (eyes & (1 << e))
+          shortfall.Set(e ? "R" : "L", point(env, followed.shortVolts[e].x, followed.shortVolts[e].y));
+      return shortfall;
     }
     REFUSED(env.Undefined())
     JS_EXCEPT(env.Undefined())

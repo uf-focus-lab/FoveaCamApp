@@ -59,6 +59,14 @@ thread reports `plannerSilent` with the length of that silence. The controller d
 the eye holds.** This does not cover a scan's centre, a tour, or a later sample
 of a track being followed, which reach the lane another way.
 
+**A still target past the edge is flown at the edge; the result says how far
+short.** The edge is one number (`LaneConfig::edge`), applied in one place
+(`Lane::toEdge`) both to answer the call (`Followed::shortVolts`: command volts
+asked less flown, per eye and axis) and to draw the program, which keeps the
+target asked for. This does not cover a scan's centre, a visit, a track or a
+linked setpoint past the range: those are refused, or for a track's later samples
+moved inward.
+
 **A track is taken only if its stamp is not ahead of the host clock; one stamped
 ahead is refused with a named fault and the eye holds.** Ahead means by more than
 `POSE_MATCH_NS`, 2 ms, which a frame's stamp may be off by anywhere else too.

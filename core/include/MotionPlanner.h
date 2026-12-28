@@ -459,7 +459,9 @@ struct Stream::Planner : TriggerSchedule::Host {
   // it says and by no drift of the clocks since.
   uint64_t scanAnchorUs(int64_t hostNs) const;
 
-  Reference referenceOf(const Program &p) const;
+  // What `lane` draws of a program: the program keeps the target asked for, so
+  // a lane given another range takes it to that one's edge.
+  Reference referenceOf(const Program &p, const Lane &lane) const;
 
   // ---- inputs ------------------------------------------------------------
   void endTour(uint8_t keep);
