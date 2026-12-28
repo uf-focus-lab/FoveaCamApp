@@ -12,6 +12,11 @@ beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
 const TIMEOUT_MS = 2000;
+/** An angle is a hundredth of its volts. */
+const PLANNED = {
+  volts: ({ x, y }: { x: number; y: number }) => ({ x: x * 100, y: y * 100 }),
+  angle: ({ x, y }: { x: number; y: number }) => ({ x: x / 100, y: y / 100 }),
+};
 
 /** Every call the loop makes, in order; `set` is what the node was last written. */
 function make({ camera = true } = {}) {
@@ -22,11 +27,13 @@ function make({ camera = true } = {}) {
   const undistort = { focal: { x: 1000, y: 1000 }, center: { x: 500, y: 500 } };
   const triple = camera ? {
     undistort, magnification: { L: 2, R: 2 }, zoomOverride: null,
+    planned: { L: PLANNED, R: PLANNED },
     conv: { A2P: { C: ({ x, y }: { x: number; y: number }) => ({ x: x * 1000, y: y * 1000 }) } },
   } as any : null;
   const is = { held: false, yields: false };
+  const short = { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } };
   const motion = {
-    lease: { setTrack() {} }, halted: false, aimable: true,
+    lease: { setTrack() {}, shortfall: short }, halted: false, aimable: true,
     follow: (eye: string, target: object) => { calls.push(`${eye} follows ${"track" in target ? "its track" : "the pose"}`); return true; },
   } as unknown as MotionSession;
   const s = {
@@ -52,7 +59,7 @@ function make({ camera = true } = {}) {
   } satisfies VergenceRunDeps);
   run.sees({ wide: { width: 1000, height: 1000 }, fovea: { width: 500, height: 500 } });
   return {
-    calls, state, telemetry, pose, run, is,
+    calls, state, telemetry, pose, run, is, short,
     node: () => set,
     /** The node's answer after write `n`, its last unless named, moved to `dof`. */
     answers: (dof: { panX?: number; verge?: number }, n = set.n) => answer({
@@ -151,4 +158,19 @@ describe("a Verge while the loop runs", () => {
     run.holdDof(false);
     expect(node().n).toBe(n);
   });
+});
+
+it("states the verge and shift of where the eyes stand: at an edge not the sliders', whose values stay what a scan starts from", () => {
+  const { run, pose, state, short } = make();
+  Object.assign(state, { verge: 0.4, shift: 0.5 });
+  pose.eyeTrim.L = { x: 0.01, y: 0 };
+  expect(run.standing()).toEqual({ verge: 0.4, shift: 0.5 });
+  short.L.y = 1e-9;
+  expect(run.standing()).toEqual({ verge: expect.closeTo(0.4, 6), shift: expect.closeTo(0.5, 6) });
+  // One eye stops 2 degrees low: half of it is shared as shift.
+  short.L.y = 100 * 2 * Math.PI / 180;
+  expect(run.standing().shift).toBeCloseTo(0.5 - 1, 6);
+  short.L = { x: 5, y: 0 };
+  expect(run.standing().verge).toBeLessThan(0.4);
+  expect(run.flown()).toEqual({ verge: 0.4, shift: 0.5 });
 });

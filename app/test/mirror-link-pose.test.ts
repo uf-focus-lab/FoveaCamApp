@@ -17,9 +17,9 @@ beforeEach(() => void (calls.length = 0));
 /** An angle is a hundredth of its volts. */
 const PLANNED = { volts: ({ x, y }: Point2d) => ({ x: x * 100, y: y * 100 }), angle: ({ x, y }: Point2d) => ({ x: x / 100, y: y / 100 }) };
 
-function make({ refuses, halted = false, aimable = true, ...is }: { refuses?: string; halted?: boolean; aimable?: boolean; looping?: boolean; engaged?: boolean; scanning?: boolean } = {}) {
+function make({ refuses, short, halted = false, aimable = true, ...is }: { refuses?: string; short?: Record<"L" | "R", Point2d>; halted?: boolean; aimable?: boolean; looping?: boolean; engaged?: boolean; scanning?: boolean } = {}) {
   const motion = {
-    lease: {}, halted, aimable,
+    lease: { shortfall: short }, halted, aimable,
     follow: (eye: string, target: { angles?: unknown }) => { calls.push(["follow", eye, Array.isArray(target.angles) ? "each" : target.angles ? "one" : "track"]); return eye !== refuses; },
   } as unknown as MotionSession;
   return createPose({
@@ -55,6 +55,16 @@ describe("the idle aim", () => {
     make({ looping: true, aimable: false }).aim();
     expect(calls).toEqual([]);
   });
+});
+
+it("stands an idle eye that falls short at its edge, the other one on its aim", () => {
+  const short = { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } }, pose = make({ short });
+  pose.targetAngle = { x: .3, y: .1 };
+  expect(pose.isShort()).toBe(false);
+  expect(pose.standingAngles()).toEqual(pose.centerAngles());
+  short.L.x = 5;
+  expect(pose.isShort()).toBe(true);
+  expect(pose.standingAngles()).toEqual({ l: { x: expect.closeTo(.25, 9), y: expect.closeTo(.1, 9) }, r: pose.centerAngles().r });
 });
 
 it("says in degrees how far short an eye stops of its own aim", () => {

@@ -90,7 +90,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     let motion: MotionSession | null = null;
     const wiring = createWiring({
       s, declare,
-      centerAngles: () => pose.centerAngles(),
+      standingAngles: () => pose.standingAngles(),
       inputOf: (id, moved) => graph!.inputsOf(id, () => queueMicrotask(moved))[0]!,
       linkExposures: (side, pipeId) => motion!.lease.linkExposures(side, pipeId),
       triple: () => triple,
@@ -255,7 +255,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     let captureHelper: CaptureHelper | null = null;
     const { checkerCollectionSource, freezeInspection, captureSnapshot } = createRecordContext({
       s, pose, decoders, settings, gainFor: gains.gainFor,
-      vergenceFlown: vergence.flown,
+      vergenceStanding: vergence.standing,
       triple: () => triple,
       run: () => scan.run,
       scanActive: () => scan.active,
@@ -457,7 +457,10 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           vergence.sync();
         },
         outputOff: scan.outputOff,
-        shortfall: volts => s.telemetry({ short: pose.shortOf(volts) }),
+        shortfall: volts => {
+          s.telemetry({ short: pose.shortOf(volts) });
+          pushNominalH();
+        },
       });
       scope.defer(() => {
         motion = null;

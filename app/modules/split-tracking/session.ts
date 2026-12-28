@@ -22,7 +22,7 @@ import { createLeaseStatus, type MotionSession } from "@orchestrator/motion-sess
 import { activeController } from "@orchestrator/controller";
 import { modelledVolts } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
-import { eyesShortBy, flownAt, type Asked } from "@lib/mirror-refusal";
+import { eyesShortBy, flownAt, isShort, type Asked } from "@lib/mirror-refusal";
 import { errorLine } from "@lib/util/errors";
 import { report } from "@orchestrator/diagnostics";
 import { ORIGIN_POS, VOLT_TELEMETRY_INTERVAL_MS } from "@orchestrator/fovea-pipeline";
@@ -116,7 +116,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof s
   /** Where an eye stands that no servo moves: at its edge when its pad asks for more. */
   function standsAt(eye: Eye): Pos {
     const short = motion?.lease.shortfall[eye];
-    return short && (short.x || short.y) ? flownAt(short, standing[eye], triple.planned[eye]) : angle[eye];
+    return short && isShort(short) ? flownAt(short, standing[eye], triple.planned[eye]) : angle[eye];
   }
 
   /** The operator's steer: the servo stops, and a later arm goes on from here. */

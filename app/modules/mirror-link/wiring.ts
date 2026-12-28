@@ -25,7 +25,8 @@ type ScanPipe = { pipeId: string; node: ScanNode; pattern: string; unlink: () =>
 export interface WiringDeps {
   s: Pick<ServerSession<typeof mirrorLink>, "state" | "setState">;
   triple(): CalibratedTriple | null;
-  centerAngles(): { l: Point2d; r: Point2d };
+  /** The center pose the eyes stand at. */
+  standingAngles(): { l: Point2d; r: Point2d };
   /** Applies the graph with the pipes, rectified eyes and readers held here; answers its nodes. */
   declare(): Record<string, { epoch: number } | undefined>;
   /** The reader's input in the graph; `moved` runs once its pipe was replaced. */
@@ -57,7 +58,7 @@ export function wantedScanPipe({ plan: { profile }, applied: { periodUs, windows
   };
 }
 
-export function createWiring({ s, triple, centerAngles, declare, inputOf, linkExposures, flown, decoders, lock, attaching }: WiringDeps) {
+export function createWiring({ s, triple, standingAngles, declare, inputOf, linkExposures, flown, decoders, lock, attaching }: WiringDeps) {
   const rectified = new Set<Eye>();
   const readers = new Map<string, EyeReader>();
 
@@ -227,7 +228,7 @@ export function createWiring({ s, triple, centerAngles, declare, inputOf, linkEx
   function pushNominalH(): void {
     const t = triple();
     if (!t || !rectified.size) return;
-    const a = centerAngles();
+    const a = standingAngles();
     const at = hostNowNs();
     for (const side of EYES) {
       if (!rectified.has(side)) continue;

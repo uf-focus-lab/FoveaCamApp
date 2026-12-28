@@ -6,7 +6,7 @@
 import type { Point2d } from "core/Geometry";
 import { EYES, type Eye, type Pos } from "@lib/eyes";
 import { fixation, vergeToDistance } from "@lib/stereo";
-import { eyesShortBy, NO_SHORT, type Asked, type EyeShort } from "@lib/mirror-refusal";
+import { eyesShortBy, flownAt, isShort, NO_SHORT, type Asked, type EyeShort } from "@lib/mirror-refusal";
 import type { VergenceSeed } from "@lib/vergence/vergence";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import { radians } from "@orchestrator/fovea-pipeline";
@@ -42,7 +42,7 @@ export function createPose({ s, triple, motion, engaged, looping, scanning }: Po
     eyeTrim: { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } } as Record<Eye, Point2d>,
     /** The lanes follow the tracks the `vergence` node feeds. */
     tracked: false,
-    heldDof, anglesAt, voltsFor, centerAngles, centerVolts, eyeCenter, scanCenterAngle, projectPx, aim, shortOf,
+    heldDof, anglesAt, voltsFor, centerAngles, eyeCenter, isShort: () => standsShort() !== null, standingAngles, scanCenterAngle, projectPx, aim, shortOf,
   };
   const { eyeTrim } = pose;
 
@@ -87,9 +87,6 @@ export function createPose({ s, triple, motion, engaged, looping, scanning }: Po
   function centerAngles(): { l: Point2d; r: Point2d } {
     return anglesAt({ x: 0, y: 0 });
   }
-  function centerVolts(): { l: Pos; r: Pos } {
-    return voltsFor(centerAngles());
-  }
   function eyeCenter(side: Eye): Point2d {
     return centerAngles()[side === "L" ? "l" : "r"];
   }
@@ -104,6 +101,19 @@ export function createPose({ s, triple, motion, engaged, looping, scanning }: Po
     const { l, r } = centerAngles();
     return { L: { angles: l }, R: { angles: r } };
   };
+
+  /** What the idle eyes stop short of their aim by, null while both reach it. */
+  function standsShort(): Record<Eye, Pos> | null {
+    const short = motion()?.lease.shortfall;
+    return short && EYES.some(eye => isShort(short[eye])) ? short : null;
+  }
+
+  /** The angles the eyes stand at for the center: an idle eye past its range is at its edge. */
+  function standingAngles(): { l: Point2d; r: Point2d } {
+    const t = triple(), short = standsShort(), { l, r } = centerAngles();
+    if (!t || !short) return { l, r };
+    return { l: flownAt(short.L, { angles: l }, t.planned.L), r: flownAt(short.R, { angles: r }, t.planned.R) };
+  }
 
   /** The idle aim's `shortfall` in degrees. */
   function shortOf(shortfall: Record<Eye, Pos>): EyeShort {

@@ -149,6 +149,15 @@ export function createVergenceRun({ s, pose, optics, nodes, tracks, hold, yields
   const reached = () => ({ verge: pose.dof.verge, shift: deg(pose.dof.v_shift) });
   const flown = () => flownVergence({ engaged, set: { verge: s.state.verge, shift: s.state.shift }, reached: reached() });
 
+  /** The verge and shift of the pose the eyes stand at: at an edge, not `flown`'s. The trims are each eye's own. */
+  function standing(): { verge: number; shift: number } {
+    if (!pose.isShort()) return flown();
+    const { l, r } = pose.standingAngles(), { L, R } = pose.eyeTrim;
+    const { verge, v_shift } = seedVergence({ x: l.x - L.x, y: l.y - L.y }, { x: r.x - R.x, y: r.y - R.y },
+      pose.targetAngle, s.state.baseline, SEED_PARALLEL_EPS);
+    return { verge, shift: deg(v_shift) };
+  }
+
   function showDof(): void {
     dofShownAt = now();
     s.telemetry({ vergence_dof: reached() });
@@ -362,7 +371,7 @@ export function createVergenceRun({ s, pose, optics, nodes, tracks, hold, yields
     /** Each eye's `mirror-out` feeds its track, also on a lease that came later. */
     linkTracks() { if (looping) tracks.link(); },
     clearDeadline() { deadline.clear(); },
-    declared, sync, start, startAutomatic, byHand, stop, stopAutomatic, stay, set, holdDof, retarget, retune, flown,
+    declared, sync, start, startAutomatic, byHand, stop, stopAutomatic, stay, set, holdDof, retarget, retune, flown, standing,
   };
 }
 

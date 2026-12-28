@@ -748,14 +748,14 @@ nodeId.convert(serial)` (the renderer reads the state, never builds a pipe):
   (`t.undistort`) AND `rectify` is on, the graph declares one homography undistort
   node per eye (`camera/<serial>/undistort`, reading that eye's convert) and publishes
   `state.rectifyPipes = { L, R }` (null otherwise). The warp is the mirror's NOMINAL
-  pointing direction — the scan CENTER pose, no scan offset: `H_side =
-  conv.A2H[side](centerAngles()[side])`, exactly `center_pose.H_L/H_R` of §capture. A frame
+  pointing direction — the scan CENTER pose, no scan offset, an idle eye past its range at the
+  edge where it stands: `H_side = conv.A2H[side](standingAngles()[side])`, exactly `center_pose.H_L/H_R` of §capture. A frame
   that integrates a scan window has no single instantaneous pose, so the instantaneous one
   is never used. ONE sample per side is pushed (`pushHomography(pipeId, hostNowNs(), H)`):
   no feeder, no mirror history — the brick's ParamRing holds the newest sample for every
   later frame. `pushNominalH()` rides `publishScanGeometry()`, so every input that moves
   the center pose (steer, direction edits, verge, shift, baseline, a vergence step,
-  disengage) re-pushes; an H equal to the last one pushed is skipped (a pattern-shape edit
+  disengage, an eye stopping at its edge) re-pushes; an H equal to the last one pushed is skipped (a pattern-shape edit
   pushes nothing). The `rectify` watch builds / retires live on the scan op chain
   (idempotent, a no-op without a triple; activation builds from the state). A toggle takes
   the fovea consumers off first (ring reader, scan pipes), swaps the pipes, then re-attaches

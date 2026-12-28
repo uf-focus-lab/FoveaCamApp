@@ -47,15 +47,16 @@ export interface RecordContextDeps {
   /** The homography the eye's view was last warped with. */
   warp(side: Eye): Float64Array | undefined;
   gainFor(mode: ScanMode, side: Eye): number | null;
-  vergenceFlown(): { verge: number; shift: number };
+  /** The verge and shift the eyes stand on, not what they were asked for. */
+  vergenceStanding(): { verge: number; shift: number };
 }
 
 export function createRecordContext(deps: RecordContextDeps) {
   const {
     s, pose, decoders, triple, run, scanActive, scanAllowed, readouts, lock, lastRecord,
-    intrinsic, isRectified, warp, gainFor, vergenceFlown,
+    intrinsic, isRectified, warp, gainFor, vergenceStanding,
   } = deps;
-  const { centerAngles, centerVolts, heldDof, eyeTrim } = pose;
+  const { centerAngles, standingAngles, voltsFor, heldDof, eyeTrim } = pose;
   const { scanMode, patternParams } = deps.settings;
   const { decoderNodes, checker, checkerContext, ring, checkerActive, checkerSignature, linearDecoderAxes } = decoders;
 
@@ -180,10 +181,10 @@ export function createRecordContext(deps: RecordContextDeps) {
   function mirrorLinkMeta(): Serializable {
     const lapsOf = (eye: 0 | 1) => motionNode().probe()?.lanes[eye].program.laps ?? null;
     const t = triple();
-    const A = t ? centerAngles() : null;
-    const V = t ? centerVolts() : null;
+    const A = t ? standingAngles() : null;
+    const V = A && voltsFor(A);
     const g = patternParams();
-    const { verge, shift } = vergenceFlown();
+    const { verge, shift } = vergenceStanding();
     return {
       scan: readouts().scan,
       scan_synced: s.state.scan_synced,

@@ -28,16 +28,19 @@ export function withinRange<P extends { x: number; y: number }>(p: P, edgeVolts:
 /** A still target asked of one eye. */
 export type Asked = { volts: Pos } | { angles: Pos };
 
+/** Whether a `shortfall` leaves the eye off its target. */
+export const isShort = ({ x, y }: Pos) => x !== 0 || y !== 0;
+
 /** The angle, degrees, by which an eye stops short of the target `asked` of it, from its `shortfall` in volts; null when it reaches it. */
 export function shortBy(shortfall: Pos, asked: Asked, planned: PlannedMap): number | null {
-  if (!shortfall.x && !shortfall.y) return null;
+  if (!isShort(shortfall)) return null;
   const to = "volts" in asked ? planned.angle(asked.volts) : asked.angles, at = flownAt(shortfall, asked, planned);
   return Math.hypot(to.x - at.x, to.y - at.y) * 180 / Math.PI;
 }
 
 /** The angle an eye asked for `asked` is flown at, from its `shortfall` in volts. */
 export function flownAt(shortfall: Pos, asked: Asked, planned: PlannedMap): Pos {
-  if ("angles" in asked && !shortfall.x && !shortfall.y) return asked.angles;
+  if ("angles" in asked && !isShort(shortfall)) return asked.angles;
   const volts = "volts" in asked ? asked.volts : planned.volts(asked.angles);
   return planned.angle({ x: volts.x - shortfall.x, y: volts.y - shortfall.y });
 }

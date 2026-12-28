@@ -27,7 +27,7 @@ function make({ decoding = true } = {}) {
       undistort: {}, leases: { L: { camera: { serial: "l" } }, R: { camera: { serial: "r" } } },
       conv: { A2H: { L: () => [1], R: () => [1] } },
     }) as any,
-    centerAngles: () => ({ l: { x: 0, y: 0 }, r: { x: 0, y: 0 } }),
+    standingAngles: () => ({ l: { x: 0, y: 0 }, r: { x: 0, y: 0 } }),
     declare() {
       if (refuse) throw new Error("no such node");
       calls.push(`graph ${[...Object.values(wiring.scanPipes).map(p => p!.pipeId), ...wiring.rectified, ...wiring.readers.keys()].join(" ")}`.trim());
