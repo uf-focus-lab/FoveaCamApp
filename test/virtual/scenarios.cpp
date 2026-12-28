@@ -2378,7 +2378,7 @@ std::vector<Scenario> scenarios() {
                    [ampDeg = ampDeg](Rig &rig, Report &report) { settledEdit(rig, report, ampDeg); }});
   out.push_back({"edge/170", {.rangeVolts = 170}, toTheEdge});
   out.push_back({"edge/past", {.rangeVolts = 170}, pastTheEdge});
-  out.push_back({"edge/past-baseline", {.rangeVolts = 170, .profile = Profile::Baseline}, pastTheEdge});
+  out.push_back({"edge/past-baseline", {.profile = Profile::Baseline, .rangeVolts = 170}, pastTheEdge});
   out.push_back({"110/noisy-strip", {.eyes = RAW_EYES, .rangeVolts = 120}, noisyStrip});
   addDisturbances(out);
   addDyingHosts(out);
