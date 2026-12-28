@@ -24,7 +24,7 @@ import { commitDocs, finishCommit, type CommitDoc } from "@lib/store-commit";
 import type { ScaleSource } from "@lib/target-pattern";
 import { configInForce, fitExtrinsicRegression, loadConversions, mirrorSteeringHash, reloadCalibration, type CalibratedTriple } from "@orchestrator/calibration";
 import { boundRecordsFor, controllerRecord, PENDING_STORE, storeHubHostCopy } from "@orchestrator/controller-calibration";
-import { activeControllerStore, recordFromText, recordToText, withWaiting } from "@orchestrator/controller-store";
+import { activeControllerStore, type ControllerStore, recordFromText, recordToText, withWaiting } from "@orchestrator/controller-store";
 import { report } from "@orchestrator/diagnostics";
 import { activeRecord } from "@orchestrator/record-store";
 import { read, write } from "@orchestrator/store-hub";
@@ -186,8 +186,10 @@ async function changedSince(triple: CalibratedTriple, run: SavedRun): Promise<st
   return changed;
 }
 
-function controllerCopy(run: SavedRun): Pick<RigSaved, "controller" | "refusal"> {
-  const store = activeControllerStore(), local = (code: string, message: string) => ({ controller: "local" as const, refusal: { code, message } });
+type ControllerView = { key: string; controller: { connected: boolean; enabled: boolean } } & Pick<ControllerStore, "waiting" | "lastRefusal">;
+/** Where the records that `run` sent are, and why the controller has not taken them. */
+export function controllerCopy(run: Pick<SavedRun, "controller" | "sent">, store: ControllerView | null): Pick<RigSaved, "controller" | "refusal"> {
+  const local = (code: string, message: string) => ({ controller: "local" as const, refusal: { code, message } });
   if (!run.controller) return local("no_controller", "No controller was connected.");
   if (!store?.controller.connected || store.key !== run.controller) return local("no_controller", "The controller is not connected.");
   const waits = run.sent.some(text => { const { kind, subject } = recordFromText(text)!; return store.waiting(slotOf(kind, subject)); });
@@ -218,7 +220,7 @@ export async function savedRunOf(triple: CalibratedTriple): Promise<{ readonly v
   }
   const held = await heldBy();
   return {
-    get view() { return { action, at, ...controllerCopy(run), mirrorDynamics, held }; },
+    get view() { return { action, at, ...controllerCopy(run, activeControllerStore()), mirrorDynamics, held }; },
     async revert() {
       const fault = await heldBy();
       if (fault) throw new ConnectorError(fault.code, fault.message);
@@ -312,6 +314,15 @@ async function calibrationOf(x: Float64Array, baselineMm: number) {
   return { inner, fitted, config, undistort, conv: useCoordinateConversions({ ...fitted, config }) };
 }
 
+/** Why a solve may not replace the calibration in force: what makes it no result comes first, then what is not known of it. */
+export function refusalOf({ faults, held, unjudged, worse }: { faults: RigSolution["faults"]; held: string[]; unjudged: boolean; worse: boolean }): RigFault | null {
+  return faults.includes("solve_diverged") ? { code: "solve_diverged", message: "The solve did not converge." }
+    : faults.includes("solves_disagree") ? { code: "solves_disagree", message: "Without the pictures kept to judge it, the solve finds another rig." }
+    : held.length ? { code: "not_pinned", message: `Not known well enough: ${held.join(", ")}.` }
+    : unjudged ? { code: "not_judged", message: `No picture near ${WORKING_MM / 1000} m was left to compare the calibrations by.` }
+    : worse ? { code: "worse_than_saved", message: "The calibration in force points better at what the solve did not see." } : null;
+}
+
 /** Compares a solve with the calibration `triple` holds. */
 export async function applicationOf(solution: Pick<RigSolution, "x" | "verdicts" | "derived" | "faults" | "holdout">, scale: ScaleSource, triple: CalibratedTriple,
                                     baseline: RunBaseline, reverted = false): Promise<RigApplication> {
@@ -342,11 +353,7 @@ export async function applicationOf(solution: Pick<RigSolution, "x" | "verdicts"
       change(`${eye}.pointing`, misses[eye].from, misses[eye].to),
     ]),
   ];
-  let fault: RigFault | null = solution.faults.includes("solve_diverged") ? { code: "solve_diverged", message: "The solve did not converge." }
-    : solution.faults.includes("solves_disagree") ? { code: "solves_disagree", message: "Without the pictures kept to judge it, the solve finds another rig." }
-    : held.length ? { code: "not_pinned", message: `Not known well enough: ${held.join(", ")}.` }
-    : unjudged ? { code: "not_judged", message: `No picture near ${WORKING_MM / 1000} m was left to compare the calibrations by.` }
-    : worse ? { code: "worse_than_saved", message: "The calibration in force points better at what the solve did not see." } : null;
+  let fault = refusalOf({ faults: solution.faults, held, unjudged, worse });
   const mirrorDynamics = await mirrorDynamicsOf(triple);
   /** Set from the first write on, whatever fails afterwards: what it replaces is read once. */
   let sent: Prepared | null = null, written = false;
