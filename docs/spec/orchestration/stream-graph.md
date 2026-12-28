@@ -71,7 +71,7 @@ poll; after an owner ends it equals what it was before.
 when the activation drains; `releaseNodes()` ends the nodes of every owner before the
 camera registry closes all cameras. In vitest a graph in memory stands in, planned by
 the native engine (`Graph.check`), so a session's test asserts what it declared, needs no brick
-fakes, and fails on what the engine would refuse. `app/test/warm-switch-soak.mjs` opens every
+fakes, and fails on what the engine would refuse. `acceptance/apps/every-app-opens.mjs` opens every
 app on the real one, with synthetic cameras.
 
 ### Node kinds {#kinds}

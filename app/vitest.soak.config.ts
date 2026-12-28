@@ -24,7 +24,7 @@ export default defineConfig({
     },
   },
   test: {
-    include: ["test/**/*-soak.ts", "test/every-app-opens.test.ts"],
+    include: ["test/**/*-soak.ts"],
     environment: "node",
     // One at a time, each in a process of its own.
     pool: "forks",

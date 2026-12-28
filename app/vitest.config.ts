@@ -43,8 +43,7 @@ export default defineConfig({
   },
   test: {
     include: ["test/**/*.test.ts"],
-    // Opens whole apps: vitest.soak.config.ts.
-    exclude: [...configDefaults.exclude, "test/every-app-opens.test.ts", ...ciSkips()],
+    exclude: [...configDefaults.exclude, ...ciSkips()],
     environment: "node",
     // They end a test that hangs. No verdict is a matter of how fast the machine is.
     testTimeout: 60_000,
