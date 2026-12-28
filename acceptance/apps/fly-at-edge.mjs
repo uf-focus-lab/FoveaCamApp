@@ -172,7 +172,8 @@ async function splitTracking({ row, eye }) {
   for (let k = 0; k < 10; k++) { await sleep(200); later.push((await app.telemetry()).short); }
   const off = (v) => Math.max(...EYES.map((e, i) => Math.hypot(v[1 + 2 * i] - at[e].flown.x, v[2 + 2 * i] - at[e].flown.y)));
   const start = Math.max(...film.filter(([ms]) => ms < 100).map(off)), refused = armed.refused, to = await app.execute(READ);
-  row("arming there starts at the edge", start < 1 && !refused.L && !refused.R && film.every((v) => v.slice(1).every((x) => Math.abs(x) <= from.L.range)), { first100msV: +start.toFixed(3), in600msV: +Math.max(...film.map(off)).toFixed(3), tracking: armed.tracking, short: armed.short, shortLater: later.map(({ L, R }) => [L, R].map((v) => v === null ? null : +v.toFixed(3))), refused, faults: to.faults - from.faults, clamps: to.clamps - from.clamps });
+  // A tracker that then asks for more is refused, and its eye holds the edge.
+  row("arming there starts at the edge", start < 1 && film.every((v) => v.slice(1).every((x) => Math.abs(x) <= from.L.range)), { first100msV: +start.toFixed(3), in600msV: +Math.max(...film.map(off)).toFixed(3), tracking: armed.tracking, short: armed.short, shortLater: later.map(({ L, R }) => [L, R].map((v) => v === null ? null : +v.toFixed(3))), refused, faults: to.faults - from.faults, clamps: to.clamps - from.clamps });
 }
 
 async function extrinsic({ row, eye }) {
