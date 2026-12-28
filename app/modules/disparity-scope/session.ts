@@ -370,9 +370,12 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof d
   const tracks = createTrackFollow({
     halted: () => motion?.halted ?? true,
     steerable: () => !!motion?.steerable(),
-    follow: () => runMotion("Follow", (l) => {
-      for (const eye of EYES) l.follow(eye, { track: TRACK[eye] });
-    }),
+    follow: () => {
+      let taken = false;
+      return runMotion("Follow", (l) => {
+        taken = EYES.map((eye) => l.follow(eye, { track: TRACK[eye] }).length).every(Boolean);
+      }) && taken;
+    },
     energized: () => {
       const l = motion?.lease;
       return l ? l.energize().then(() => motion?.lease === l && !motion.halted) : null;
