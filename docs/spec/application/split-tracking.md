@@ -6,7 +6,7 @@ group).
 ## What it does
 
 Two INDEPENDENT single-eye visual servos. Per eye, the user STEERS THE MIRROR
-with a PosView voltage pad (manual-control's `splitEye` idiom) to bring the
+with a PosPad voltage pad (manual-control's `splitEye` idiom) to bring the
 desired target into the CENTER of the fovea view; on release, a switchable
 tracker (KCF / hybrid, disparity-scope's engines) initializes on the FIXED
 512×512 center tile and the mirror servos to keep whatever is now centered at
@@ -31,7 +31,7 @@ The engine is drawer-switchable (`state.tracker_type`): the session applies the 
 without the old nodes, then with the new ones, re-arms an eye that was armed and writes the
 running type back, so the UI never shows an engine that isn't live.
 
-**Per-side lifecycle (independent).** Dragging a side's PosView (voltage pad)
+**Per-side lifecycle (independent).** Dragging a side's PosPad (voltage pad)
 → `steerEye{eye,volt}`: that eye un-arms and its mirror follows the volts
 (manual steering); the next run starts at `conv.V2A[eye](volt)`. Releasing (drag END) →
 `armCenter{eye}`: the tracker `arm`s at `tileRect(frameCenter, tile, size)` —
@@ -98,7 +98,7 @@ The shared mixins (`captureCommands/Telemetry`, `recordingCommands/Telemetry`)
 ## Renderer {#renderer}
 
 `app/modules/split-tracking/index.vue`. L/R fovea `StreamView`s (theme L/R) +
-a C context view, bound via `usePipeView`. Each fovea has a `PosView` VOLTAGE
+a C context view, bound via `usePipeView`. Each fovea has a `PosPad` VOLTAGE
 pad (`:pos` = `telemetry.volt[eye]`, `:lim` = ±170 V, `@select` →
 volt); a non-null steer fires `steerEye{eye,volt}`, the `null` release fires
 `armCenter{eye}`. Overlays (fixed at frame center): the labeled 512² tile box,

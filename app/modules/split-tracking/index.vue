@@ -5,7 +5,7 @@ You may find the full license in project root directory.
 --------------------------------------------------- -->
 <!--
   Split Tracking — a thin client over the `split-tracking` session. Two
-  INDEPENDENT single-eye visual servos. Each eye's PosView is a per-eye VOLTAGE
+  INDEPENDENT single-eye visual servos. Each eye's PosPad is a per-eye VOLTAGE
   pad (the manual-control `splitEye` idiom): dragging it MANUALLY STEERS that
   mirror (volts drive the mirror directly, stopping its servo); the user brings
   the target into the CENTER of the fovea view. On drag-END the tracker (re)inits
@@ -32,7 +32,7 @@ import "@src/ui/controls.css";
 import { usePatched } from "@src/composables/liveInput";
 import MirrorPad from "@src/components/MirrorPad.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
-import PosView, { type Pos } from "@src/components/PosView.vue";
+import PosPad, { type Pos } from "@src/components/PosPad.vue";
 import Drawer from "@src/components/Drawer.vue";
 import SingleSelect, { type SingleSelectOption } from "@src/inputs/single-select.vue";
 import { splitTracking, type Eye } from "./contract";
@@ -62,7 +62,7 @@ const frameC = usePipeView(() =>
 );
 
 // --- per-eye VOLTAGE steering pad + drag lifecycle --------------------------
-// Each PosView is a per-eye voltage pad (`:pos` = the modelled mirror volts), exactly manual-control's `splitEye` idiom — NOT an image-pixel
+// Each PosPad is a per-eye voltage pad (`:pos` = the modelled mirror volts), exactly manual-control's `splitEye` idiom — NOT an image-pixel
 // target picker. Dragging MANUALLY STEERS that mirror (volts drive it directly,
 // stopping its servo); releasing arms the tracker on the FIXED center tile and
 // engages the servo. `dragging[eye]` is non-null exactly while that side is
@@ -206,12 +206,12 @@ const drawer_height = ref(0);
         </template>
       </StreamView>
       <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L">
-        <PosView
+        <PosPad
           :pos="telemetry.volt.L"
           :lim="mirrorRange"
           :color="THEME.L"
           unit="V"
-          style="width: 100%"
+          aria-label="Left mirror position"
           @select="(p) => onSteer('L', p)"
         />
       </MirrorPad>
@@ -250,12 +250,12 @@ const drawer_height = ref(0);
         </template>
       </StreamView>
       <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R">
-        <PosView
+        <PosPad
           :pos="telemetry.volt.R"
           :lim="mirrorRange"
           :color="THEME.R"
           unit="V"
-          style="width: 100%"
+          aria-label="Right mirror position"
           @select="(p) => onSteer('R', p)"
         />
       </MirrorPad>
