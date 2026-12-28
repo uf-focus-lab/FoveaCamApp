@@ -69,7 +69,16 @@ are refused, or for a track's later samples moved inward.
 
 **Named limit: the shortfall is that of the last follow accepted at its call.**
 One the planner then refuses from the lane's motion (a "plan" fault) still counts,
-though the eye goes on with the program before it, until the next command.
+though the eye goes on with the program before it, until the next command. A stop
+of the planner's own (`hostStale`, `closed`, a program dropped after repeated
+refusals) ends it like a halt, before its fault is told, and no setpoint
+claimed before a stop brings it back.
+
+**A follow is judged by the profile last asked for, a scan by the one the planner
+has taken.** The planner takes a follow after the profile asked for before it, so
+that one's edge is the edge it is flown at. The controller's own word on its profile
+overtakes both. A scan is searched for a lane as it is
+and drawn again if the profile changes meanwhile (`Stream::request`).
 
 **A track is taken only if its stamp is not ahead of the host clock; one stamped
 ahead is refused with a named fault and the eye holds.** Ahead means by more than
@@ -77,6 +86,11 @@ ahead is refused with a named fault and the eye holds.** Ahead means by more tha
 `trackAhead` is reported once until a sample is taken, or the track is dropped or
 linked anew. A setpoint stamped ahead, which says nothing of a path, is taken but
 holds back none after it.
+
+**A track's sample that is not finite is refused with a named fault and the eye
+holds.** `trackNotFinite` covers the direction, the velocity and the distance (an
+infinite distance is parallel eyes) of every source, and is reported as
+`trackAhead` is.
 
 **A follow of a track with no sample taken holds the eye where it is until the
 first one.** This does not cover a scan about such a track, which is drawn about

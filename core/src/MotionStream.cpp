@@ -90,7 +90,7 @@ Stream::Stream(Controller::Link::Ptr link, Options options)
   });
   closedSub_ = link_->onClosed([inbox](const std::string &reason) {
     inbox->post([reason](Planner &p) {
-      p.halts.halt(LEFT | RIGHT, p.s.claim(LEFT | RIGHT).of);
+      p.stopBoth();
       p.fault("closed", -1, reason);
       for (auto &l : p.lanes)
         l.program = {};
@@ -275,20 +275,35 @@ uint64_t Stream::setTrack(uint32_t id, const TrackInput &track) {
   return submitTrack(id, track, Source::Call);
 }
 
+namespace {
+
+// An infinite distance is parallel eyes.
+bool finite(const Target &target) {
+  const Target framed = target.framed();
+  return finite(framed.value) && !std::isnan(framed.distance_mm) && finite(target.track.velocity);
+}
+
+bool finite(const TrackInput &t) {
+  return finite(t.direction) && finite(t.velocity) && !std::isnan(t.distanceMm);
+}
+
+} // namespace
+
 uint64_t Stream::submitTrack(uint32_t id, const TrackInput &track, Source source, std::function<void(bool)> answer) {
   const uint64_t update = nextTrackUpdate_++;
   const int64_t aheadNs = track.atNs - hostNow();
+  const bool whole = finite(track);
   StampGate::Verdict verdict;
   {
     std::scoped_lock lk(configMtx_);
-    verdict = trackStamps_.sample(id, aheadNs);
+    verdict = whole ? trackStamps_.sample(id, aheadNs) : trackStamps_.refuse(id);
     if (verdict == StampGate::Verdict::Taken)
       tracks_[id] = track;
   }
   if (verdict != StampGate::Verdict::Taken) {
     if (verdict == StampGate::Verdict::Tell) {
-      const auto ms = int32_t(std::min<int64_t>(aheadNs / 1'000'000, INT32_MAX));
-      post([id, ms](Planner &p) { p.fault("trackAhead", -1, "", ms, id); }, source);
+      const auto ms = whole ? int32_t(std::min<int64_t>(aheadNs / 1'000'000, INT32_MAX)) : 0;
+      post([id, ms, kind = whole ? "trackAhead" : "trackNotFinite"](Planner &p) { p.fault(kind, -1, "", ms, id); }, source);
     }
     if (answer)
       answer(false);
@@ -312,16 +327,6 @@ void Stream::dropTrack(uint32_t id) {
   }
   post([id](Planner &p) { p.tracks.erase(id); });
 }
-
-namespace {
-
-// An infinite distance is parallel eyes.
-bool finite(const Target &target) {
-  const Target framed = target.framed();
-  return finite(framed.value) && !std::isnan(framed.distance_mm) && finite(target.track.velocity);
-}
-
-} // namespace
 
 Refusal Stream::unreachable(uint8_t eyes, const Aim (&aim)[2], Vec2 *shortVolts) const {
   for (int e = 0; e < 2; e++)
@@ -356,18 +361,37 @@ Refusal Stream::follow(const Claim &claim, const Aim (&aim)[2]) {
   return {};
 }
 
-void Stream::stand(uint8_t eyes, const Aim *aim) {
+void Stream::stand(uint8_t eyes, const ClaimCounts &of, const std::array<Program, 2> *programs) {
+  std::scoped_lock lk(configMtx_);
+  const uint8_t taken = stopped_.movable(eyes, of);
+  for (int e = 0; e < 2; e++)
+    if (taken & (1 << e)) {
+      standing_[e].reset();
+      if (programs)
+        standing_[e] = Standing{(*programs)[e].aim, (*programs)[e].follow};
+    }
+}
+
+void Stream::stop(uint8_t eyes, const ClaimCounts &of) {
   std::scoped_lock lk(configMtx_);
   for (int e = 0; e < 2; e++)
-    if (eyes & (1 << e))
-      standing_[e] = aim ? std::optional<Aim>(aim[e]) : std::nullopt;
+    if (stopped_.movable(eyes, of) & (1 << e))
+      standing_[e].reset();
+  stopped_.halt(eyes, of);
+}
+
+void Stream::dropped(int e, const Program &program) {
+  std::scoped_lock lk(configMtx_);
+  if (standing_[e] && standing_[e]->follow == program.follow)
+    standing_[e].reset();
 }
 
 Vec2 Stream::shortfall(int e) const {
   std::optional<Aim> aim;
   {
     std::scoped_lock lk(configMtx_);
-    aim = standing_[e];
+    if (standing_[e])
+      aim = standing_[e]->aim;
   }
   if (!aim || aim->track)
     return {};
@@ -375,12 +399,14 @@ Vec2 Stream::shortfall(int e) const {
 }
 
 void Stream::submitFollow(const Claim &claim, const Aim (&aim)[2], Source source) {
-  stand(claim.eyes, aim);
   std::array<Program, 2> programs;
+  const uint64_t follow = nextFollow_++;
   for (int e = 0; e < 2; e++) {
     programs[e].kind = Program::Kind::Follow;
     programs[e].aim = aim[e];
+    programs[e].follow = follow;
   }
+  stand(claim.eyes, claim.of, &programs);
   post(
       [eyes = claim.eyes, of = claim.of, programs](Planner &p) {
         const Program both[2] = {programs[0], programs[1]};
@@ -402,8 +428,9 @@ void Stream::cancelExposure(uint64_t requestId) {
 
 void Stream::halt(uint8_t eyes) {
   revokeSetpoints(eyes);
-  stand(eyes);
-  post([eyes, of = claim(eyes).of](Planner &p) {
+  const ClaimCounts of = claim(eyes).of;
+  stop(eyes, of);
+  post([eyes, of](Planner &p) {
     p.halts.halt(eyes, of);
     if (eyes == (LEFT | RIGHT)) {
       p.giveUpWaiting(true);
@@ -417,8 +444,9 @@ void Stream::halt(uint8_t eyes) {
 
 void Stream::hold(uint8_t eyes) {
   revokeSetpoints(eyes);
-  stand(eyes);
-  post([eyes, of = claim(eyes).of](Planner &p) {
+  const ClaimCounts of = claim(eyes).of;
+  stop(eyes, of);
+  post([eyes, of](Planner &p) {
     if (const uint8_t held = p.halts.movable(eyes, of)) {
       p.halts.halt(held, of);
       p.hold(held);

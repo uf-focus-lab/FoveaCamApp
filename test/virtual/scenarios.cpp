@@ -2305,6 +2305,90 @@ void pastTheEdge(Rig &rig, Report &report) {
   report.expect(rig.faults.empty(), "%zu faults", rig.faults.size());
 }
 
+// The shortfall of a setpoint between the edge and the range, which a source's
+// link takes: it ends with every stop, the planner's own too, and a setpoint
+// claimed before the stop does not bring it back.
+void linkedPastTheEdge(Rig &rig, Report &report) {
+  constexpr uint8_t BOTH = LEFT | RIGHT;
+  Motion::Stream &s = rig.stream();
+  const double edge = s.probe().lanes[0].edgeVolts, past = 0.02;
+  Aim aims[2];
+  aims[0].target = aims[1].target = Target::volts({edge + past, 0});
+  const auto shortOf = [&](const char *when, double left, double right) {
+    const Vec2 l = s.shortfall(0), r = s.shortfall(1);
+    report.expect(peak(l - Vec2{left, 0}) < 1e-3 && peak(r - Vec2{right, 0}) < 1e-3, "%s: short by %.3f and %.3f V", when, l.x, r.x);
+  };
+  const auto linked = [&] { report.expect(s.follow(s.joining(BOTH), aims).fault == Fault::None, "the setpoint is refused"); };
+  for (const bool hold : {false, true})
+    for (const uint8_t eyes : {LEFT, BOTH}) {
+      linked();
+      shortOf("linked", past, past);
+      const Motion::Stream::Claim before = s.joining(BOTH);
+      hold ? s.hold(eyes) : s.halt(eyes);
+      const double right = eyes & RIGHT ? 0 : past;
+      shortOf("stopped", 0, right);
+      s.follow(before, aims);
+      shortOf("a setpoint from before the stop", 0, right);
+      rig.world.run(200 * MS);
+      rig.home();
+      rig.world.run(200 * MS);
+    }
+  linked();
+  rig.world.run(200 * MS);
+  shortOf("before the host goes stale", past, past);
+  report.expect(rig.faults.empty(), "a fault");
+  rig.responsive = false;
+  rig.world.runUntil([&] { return !rig.faults.empty(); }, 3 * SEC);
+  report.expect(!rig.faults.empty() && rig.faults[0].kind == "hostStale", "no hostStale fault");
+  shortOf("the host stale", 0, 0);
+}
+
+// A follow is judged by the profile last asked for, before the planner took it.
+void judgedByTheProfileAskedFor(Rig &rig, Report &report) {
+  Motion::Stream &s = rig.stream();
+  const double lifted = s.probe().lanes[0].edgeVolts;
+  Aim aims[2];
+  aims[0].target = aims[1].target = Target::volts({lifted + 10, 0});
+  s.setProfile(Profile::Baseline);
+  report.expect(s.probe().lanes[0].edgeVolts == lifted, "the planner took the profile at the call");
+  const double flown = lifted + 10 - s.follow(LEFT | RIGHT, aims).shortVolts[0].x;
+  // The controller, still lifted, says so.
+  rig.world.run(500 * MS);
+  const double after = lifted + 10 - s.shortfall(0).x;
+  report.say("edge at %.3f V lifted, %.3f V asked baseline, %.3f V once the controller says lifted", lifted, flown, after);
+  report.expect(flown < lifted - 0.005 && flown > lifted - 0.05, "not judged by the baseline");
+  report.expect(std::abs(after - lifted) < 1e-3, "not judged by the profile the controller has");
+}
+
+// A track's sample that is not finite is refused at the door, named once.
+void brokenTrack(Rig &rig, Report &report) {
+  const auto sample = [&](double x, double velocity, double distanceMm) {
+    TrackInput t;
+    t.direction = {x, 0};
+    t.velocity = {velocity, 0};
+    t.distanceMm = distanceMm;
+    t.atNs = rig.now();
+    t.maxAgeUs = 150'000;
+    rig.stream().setTrack(1, t);
+    rig.world.run(10 * MS);
+  };
+  Aim aims[2];
+  aims[0].track = aims[1].track = 1;
+  sample(0.01, 0, PARALLEL);
+  report.expect(rig.stream().follow(LEFT | RIGHT, aims).fault == Fault::None, "the follow is refused");
+  rig.world.run(100 * MS);
+  report.expect(rig.faults.empty(), "a fault");
+  sample(NAN, 0, 1000);
+  sample(0.01, NAN, 1000);
+  sample(0.01, 0, NAN);
+  report.expect(rig.faults.size() == 1 && rig.faults[0].kind == "trackNotFinite" && rig.faults[0].seq == 1, "not named once");
+  sample(0.01, 0, PARALLEL);
+  sample(0.01, 0, NAN);
+  report.expect(rig.faults.size() == 2, "not named anew after a good one");
+  for (const auto &lane : rig.stream().probe().lanes)
+    report.expect(lane.program == "follow", "it flies %s", lane.program.c_str());
+}
+
 // Both eyes, away from the centre, follow a track whose every sample is stamped
 // a day ahead of the host clock, so none is taken; then one on time.
 void followsNothing(Rig &rig, Report &report) {
@@ -2379,6 +2463,9 @@ std::vector<Scenario> scenarios() {
   out.push_back({"edge/170", {.rangeVolts = 170}, toTheEdge});
   out.push_back({"edge/past", {.rangeVolts = 170}, pastTheEdge});
   out.push_back({"edge/past-baseline", {.profile = Profile::Baseline, .rangeVolts = 170}, pastTheEdge});
+  out.push_back({"edge/linked", {.rangeVolts = 170}, linkedPastTheEdge});
+  out.push_back({"edge/asked-profile", {}, judgedByTheProfileAskedFor});
+  out.push_back({"track/not-finite", {}, brokenTrack});
   out.push_back({"110/noisy-strip", {.eyes = RAW_EYES, .rangeVolts = 120}, noisyStrip});
   addDisturbances(out);
   addDyingHosts(out);

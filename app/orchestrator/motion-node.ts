@@ -146,7 +146,7 @@ export interface MotionLease {
   /** How far short of its still target each eye is flown now, command volts asked less flown per axis: **another profile
    *  or calibration changes it without a command.** Zero inside the edge, without such a target, and for an eye that stands. */
   readonly shortfall: Shortfall;
-  /** Gets `shortfall` at each command, halt, profile or calibration that changes it, from zero on; zero at the release. */
+  /** Gets `shortfall` at each command, stop, profile or calibration that changes it, from zero on; zero at the release. */
   onShortfall(cb: (volts: Shortfall) => void): () => void;
   /** For whoever hears that a stream took a driving node's setpoint: only the stream sees one, so nothing else tells `onShortfall`. */
   judge(): void;
@@ -297,6 +297,7 @@ export class MotionNode {
     motion.onExposure(record => this.exposureListeners.forEach(cb => cb(record)));
     motion.onFault(fault => {
       if (fault.kind === "refused" || (fault.source === "planner" && fault.kind !== "clockSettling")) this.lastPlannerFault = fault.detail || fault.kind;
+      this.judge(); // the planner may have stopped an eye by itself
       this.faultListeners.forEach(cb => cb(fault));
     });
     motion.setProfile(profileOf(c.grant));
