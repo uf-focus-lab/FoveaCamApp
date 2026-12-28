@@ -71,7 +71,7 @@ describe("ActuationArbiter", () => {
   });
 
   it("is not disarmed by a link lost before the DISABLE was acknowledged", async () => {
-    for (const verdict of ["disarmed", "quiesce", "unbind"] as const) {
+    for (const verdict of ["quiesce", "unbind"] as const) {
       const c = new Controller({ path: "/dev/fake-lost" } as never);
       await c.ready;
       const arbiter = new ActuationArbiter({ replyTimeoutMs: 10 });
@@ -81,25 +81,20 @@ describe("ActuationArbiter", () => {
       mockLink.drop();
       void lease.release().catch(() => {});
       expect(await arbiter[verdict](), verdict).toBe(false);
-      expect(await arbiter.disarmed()).toBe(false);
+      expect(await arbiter.quiesce()).toBe(false);
     }
   });
 
-  it("is disarmed once the last lease's DISABLE is acknowledged, and not without", async () => {
-    const arbiter = new ActuationArbiter({ replyTimeoutMs: 10 });
-    expect(await arbiter.disarmed()).toBe(true);
-    const c = makeFakeDevice();
-    arbiter.bind(c);
-    const lease = arbiter.acquire("visit");
-    await lease.energize();
-    expect(await arbiter.disarmed()).toBe(false);
-    void lease.release();
-    expect(await arbiter.disarmed()).toBe(true);
-    const next = arbiter.acquire("visit");
-    await next.energize();
-    c.disable.mockImplementation(() => new Promise<void>(() => {}));
-    void next.release().catch(() => {});
-    expect(await arbiter.disarmed()).toBe(false);
+  it("is quiet once the last lease's DISABLE is acknowledged, and not without", async () => {
+    for (const answers of [true, false]) {
+      const arbiter = new ActuationArbiter({ replyTimeoutMs: 10 }), c = makeFakeDevice();
+      arbiter.bind(c);
+      const lease = arbiter.acquire("visit");
+      await lease.energize();
+      if (!answers) c.disable.mockImplementation(() => new Promise<void>(() => {}));
+      void lease.release().catch(() => {});
+      expect(await arbiter.quiesce()).toBe(answers);
+    }
   });
 
   it("bounds an unanswered ENABLE so a quiesce is not stuck behind it", async () => {

@@ -5,7 +5,7 @@
 // -------------------------------------------------------
 //
 // Orchestrator instances as MAIN wires them: fork, stdio ring and crash diagnostics,
-// the instance registry, the switch drain, the renderer↔instance port broker, and the
+// the instance registry, ending the app for a switch, the renderer↔instance port broker, and the
 // enumerate-only camera probe. The registry itself (orchestrator-instances.ts) is
 // Electron-free and unit-tested.
 // spec: docs/spec/application/windows.md#instances
@@ -28,8 +28,6 @@ import type { OrchestratorDownReport } from "./orchestrator-exit";
 import { OrchestratorInstances, type InstanceProc, type InstanceView } from "./orchestrator-instances";
 import type { StoreMain } from "./store-main";
 
-type DrainOutcome = { status: "ok"; disarmed: boolean } | { status: "refused"; reason?: string } | { status: "timeout" };
-
 /** A window as main made it, by the id of its page. */
 export type KnownWindow = { windowId: string; caller: WindowCaller };
 
@@ -47,12 +45,13 @@ export interface InstanceDeps {
   openViewer(file: string): void;
 }
 
+/** How long an app asked to end may take to answer. */
+const ANSWER_MS = 10_000;
+
 export function createInstances(deps: InstanceDeps) {
   const { dir, data, storeMain, hardware, agentRequests } = deps;
-  let drainSeq = 0;
-  // Keyed by instance then request, so a dying instance's pending drains settle
-  // without touching another instance's.
-  const instanceDrains = new Map<string, Map<number, (r: DrainOutcome) => void>>();
+  /** Per instance asked to end for a switch: takes why it does not, or null once it is ending. */
+  const asked = new Map<string, (busy: string | null) => void>();
   // A profiler that connects after its bound instance died still gets the frozen banner.
   const lastDownReports = new Map<string, OrchestratorDownReport>();
   // The orchestrator's stdout/stderr tail and fork time, for crash diagnostics.
@@ -147,7 +146,10 @@ export function createInstances(deps: InstanceDeps) {
           return registry.onOpening(id, message);
         case "finalizing":
           return registry.onFinalizing(id);
+        case "busy":
+          return asked.get(id)?.(message.reason);
         case "teardown":
+          if (message.event.at === "begin") asked.get(id)?.(null);
           return exits.report(id, message.event);
         case "controller:port":
           registry.setSerialPath(id, message.path);
@@ -158,12 +160,6 @@ export function createInstances(deps: InstanceDeps) {
           return;
         case "recording:finished":
           return deps.openViewer(message.path);
-        case "window:drain-result": {
-          const map = instanceDrains.get(id);
-          map?.get(message.id)?.(message.ok ? { status: "ok", disarmed: message.disarmed } : { status: "refused", reason: message.reason });
-          map?.delete(message.id);
-          return;
-        }
         case "agent:result":
           return agentRequests.receive(id, message);
         case "connector":
@@ -184,12 +180,7 @@ export function createInstances(deps: InstanceDeps) {
       // `notifyDown` runs inside onExit and reads the ring: drop it only after.
       registry.onExit(id, code ?? null);
       instanceLogs.delete(id);
-      // A dead instance has nothing left to drain; its ack said what became of the mirrors.
-      const map = instanceDrains.get(id);
-      if (map) {
-        for (const resolve of map.values()) resolve({ status: "ok", disarmed: !!registry.get(id)?.quiesced });
-        instanceDrains.delete(id);
-      }
+      asked.get(id)?.(null);
     });
     instanceProcs.set(id, proc);
     return {
@@ -279,36 +270,23 @@ export function createInstances(deps: InstanceDeps) {
     onLivePidsChange: () => hardware.writeWatchdogState(),
   });
 
-  /** `refused` = a session is mid-capture and nothing was drained; `timeout` =
-   *  the sessions may already be disposed. */
-  function drainInstance(inst: InstanceView): Promise<DrainOutcome> {
-    const seq = ++drainSeq;
-    let map = instanceDrains.get(inst.id);
-    if (!map) instanceDrains.set(inst.id, (map = new Map()));
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        map!.delete(seq);
-        resolve({ status: "timeout" });
-      }, 10_000);
-      map!.set(seq, (result) => {
-        clearTimeout(timer);
-        resolve(result);
-      });
-      inst.proc.postMessage({ type: "window:drain", id: seq });
-    });
-  }
-
-  /** The switch drain: only a refusal keeps the current app. A timed-out drain
-   *  may have disposed its sessions, so it is torn down like a success. The new
-   *  instance waits for this one to be dead, and swept by the janitor unless its
-   *  teardown acknowledges the mirrors off. One that is already ending (its window was
-   *  closed) is not asked: it may still be finishing its files, and the new one waits for it. */
-  async function drainSessions(): Promise<{ ok: boolean; reason?: string }> {
+  /** Ends the running app for the next one, unless it is busy: only that keeps it. One that does not
+   *  answer is ended like one that agreed. The new instance waits for this one to be dead, and swept
+   *  by the janitor unless its teardown acknowledges the mirrors off. One that is already ending (its
+   *  window was closed) is not asked: it may still be finishing its files. */
+  async function endCurrent(): Promise<{ ok: boolean; reason?: string }> {
     const cur = registry.currentHardware();
     if (!cur || cur.phase === "draining") return { ok: true };
-    const result = await drainInstance(cur);
-    if (result.status === "refused") return { ok: false, reason: result.reason };
-    if (result.status === "ok" && !result.disarmed) console.error(`[main] ${cur.id} drained without its mirrors confirmed off`);
+    const busy = await new Promise<string | null>((resolve) => {
+      const timer = setTimeout(() => resolve(null), ANSWER_MS);
+      asked.set(cur.id, (reason) => {
+        clearTimeout(timer);
+        resolve(reason);
+      });
+      cur.proc.postMessage({ type: "shutdown", unlessBusy: true });
+    });
+    asked.delete(cur.id);
+    if (busy !== null) return { ok: false, reason: busy };
     registry.teardown(cur.id);
     return { ok: true };
   }
@@ -338,5 +316,5 @@ export function createInstances(deps: InstanceDeps) {
     event.sender.postMessage("orchestrator:port", null, [port2, rings.port2]);
   });
 
-  return { registry, exits: () => exits.snapshot(), drainSessions, spawnProbe, killProbe, probedCameras: () => probedCameras };
+  return { registry, exits: () => exits.snapshot(), endCurrent, spawnProbe, killProbe, probedCameras: () => probedCameras };
 }

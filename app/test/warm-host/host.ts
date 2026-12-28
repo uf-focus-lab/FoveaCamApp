@@ -13,7 +13,7 @@ import { Aravis, Graph, Pipe, Testing } from "core";
 import { getCameraKey } from "@lib/camera-config";
 import { makeMat } from "@lib/mat";
 import type { AgentOperation } from "@lib/agent/types";
-import type { DrainResult, InstanceToMain, MainToInstance } from "@lib/orchestrator/instance-messages";
+import type { InstanceToMain, MainToInstance } from "@lib/orchestrator/instance-messages";
 import type { PipeAdvert } from "@lib/orchestrator/pipe-contract";
 import { Channel, topic, type SessionSeed, type StatePatch } from "@lib/orchestrator/protocol";
 import { createStoreAuthority } from "@lib/store-authority";
@@ -118,12 +118,14 @@ const parent = Object.assign(new EventEmitter(), { postMessage: (message: Instan
 const toHost = (message: MainToInstance, ports: unknown[] = []) => setImmediate(() => parent.emit("message", { data: structuredClone(message), ports }));
 const served = store.attachProcess((message) => toHost(message));
 const asked = new Map<number, (message: any) => void>();
-let ids = 0, quiesced = false;
+let ids = 0, quiesced = false, ending = false, busy: string | null = null;
 const events: string[] = [];
 function fromHost(message: InstanceToMain): void {
   if (isStoreClientMessage(message)) return served.handleMessage(message);
-  if (message.type === "agent:result" || message.type === "window:drain-result") return void asked.get(message.id)?.(message);
+  if (message.type === "agent:result") return void asked.get(message.id)?.(message);
   if (message.type === "quiesced") quiesced = true;
+  if (message.type === "busy") busy = message.reason;
+  if (message.type === "teardown" && message.event.at === "begin") ending = true;
   if (message.type === "teardown" && message.event.at === "done") events.push(`${message.event.step} ${message.event.outcome} ${message.event.ms} ms`);
 }
 const ask = <T>(build: (id: number) => MainToInstance) => new Promise<T>((resolve) => {
@@ -303,20 +305,24 @@ out({ at: "boot", app, sessions: Object.keys(first), idling: atBoot, ...resource
   };
 
   const from = performance.now();
-  // A switch today: MAIN drains the old app, then its window goes.
-  const drain = await ask<DrainResult>((id) => ({ type: "window:drain", id }));
+  // A switch: the app ends unless it is busy, and its window goes once it is ending.
+  const said = [...w.errors]; // what a session says of the mirrors going off reaches no window
+  toHost({ type: "shutdown", unlessBusy: true });
+  await until(() => ending || busy !== null, 12_000);
+  w.close();
+  await until(() => quiesced || busy !== null, 12_000);
+  const disarmed = events.some((step) => step.startsWith("mirrors disarmed"));
   const drained = performance.now() - from;
   // Cameras closing block this loop: a pin line the firmware wrote before its answer may wait unread. A pin
   // that falls late but within that block passes here; test/fw-safety.cpp asserts that it falls before the answer.
   for (let turn = 0; turn < 2; turn++) await new Promise((resolve) => setImmediate(resolve));
   const left = powered;
-  w.close();
   // The controller session publishes twice a second.
   await sleep(BRIEF ? 120 : 620);
   const after = await agent({ kind: "snapshot", session: "controller" });
   const row = resources(!BRIEF);
-  out({ at: "visit", app, reload, picture, spun, running, kinds, seen, drained, opens: { ...opens }, drain: drain.ok ? "ok" : drain.reason, disarmed: drain.ok && drain.disarmed, powered: left, poweredAfter: powered, connected, enabled, used,
-    owners: after.telemetry.motion?.lanes.map((l: any) => `${l.state}/${l.owner}`), listed: w.telemetry.list?.map(({ serial }: { serial: string }) => serial), blocked: w.telemetry.scan_blocked ?? w.telemetry.blocked, errors: [...new Set(w.errors)], status: w.status.error, ...row });
+  out({ at: "visit", app, reload, picture, spun, running, kinds, seen, drained, opens: { ...opens }, drain: quiesced && events.some((step) => step.startsWith("sessions drained")) ? "ok" : busy ?? events, disarmed, powered: left, poweredAfter: powered, connected, enabled, used,
+    owners: after.telemetry.motion?.lanes.map((l: any) => `${l.state}/${l.owner}`), listed: w.telemetry.list?.map(({ serial }: { serial: string }) => serial), blocked: w.telemetry.scan_blocked ?? w.telemetry.blocked, errors: [...new Set(said)], status: w.status.error, ...row });
   if (!BRIEF) out({ at: "idling", app, ...await idling(500) });
 }
 
@@ -326,8 +332,6 @@ for (const part of ["state", "telemetry", "status"] as const)
   for (const [name, value] of Object.entries((last[app] as any)[part]))
     if (JSON.stringify(value) !== JSON.stringify((first[app] as any)[part][name])) residue[`${part}.${name}`] = JSON.stringify(value)?.slice(0, 160);
 out({ at: "residue", app, residue });
-toHost({ type: "shutdown" });
-await until(() => quiesced, 8000);
 await sleep(200);
 out({ at: "end", app, quiesced, teardown: events, ...resources(true) });
 process.emit("SIGTERM");

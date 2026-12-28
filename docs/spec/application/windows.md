@@ -9,8 +9,8 @@ hosts under `app/src/windows/**`. Source files carry `// spec:` pointers here.
 
 `window-manager.ts` — main-process window state machine, deliberately
 Electron-free: every platform effect goes through injected deps (`spawn` creates
-the real BrowserWindow in main.ts; `drainSessions` asks the orchestrator to idle
-every camera-owning session and waits for settlement; `notifyRefusal` surfaces a
+the real BrowserWindow in main.ts; `endCurrent` ends the running app's process unless it is
+busy; `notifyRefusal` surfaces a
 busy refusal). Unit-tested with fakes (`test/window-manager.test.ts`).
 
 Adopted defaults:
@@ -19,14 +19,10 @@ Adopted defaults:
    window closes. Only an APP window closing respawns it (closing welcome itself
    must not), and never mid-switch (the gap between "A closed" and "B spawned" is
    not "no app open") or during quit.
-2. **App exclusivity + switch** — opening app B while A is open is a SWITCH: drain
-   A's session FIRST, then spawn B. "Closed" means session-idle-drained, not
-   window-destroyed. Refuse (keep A) only if A is mid-capture/recording. The drain
-   happens BEFORE the old windows close so the busy check can refuse while A is
-   intact; a drained session has nothing left to let go of when its window closes.
-   Welcome is camera-holding (live previews), so welcome→app rides the same path as
-   app→app. Switches serialize (`switching` promise) so a second openApp queues
-   behind one mid-drain.
+2. **App exclusivity + switch** — opening app B while A is open is a SWITCH: **A is asked first, and
+   stays, untouched, if it is busy** (mid-capture, recording or saving). Otherwise its process ends as at
+   any close, its windows close, and B spawns, which waits for A's hardware. welcome→app rides the same path.
+   Switches serialize (`switching` promise) so a second openApp queues behind the one under way.
 3. **Switch inheritance** — the new window lands on the same bounds +
    fullscreen/maximized state as the window it replaces (both directions). The
    app→welcome direction reads a last-known snapshot because the BrowserWindow is
@@ -127,7 +123,7 @@ Window classes and their singleton/exclusive/welcome-counting behavior live in
 `@lib/windows` (`WINDOWS` table); openers: `ensureWelcome`, `openConfig`,
 `openTeleCanvas` (singletons), `openProfiler` (per-instance keyed — see
 [profiler binding](#profiler-binding)), `openViewer` (one per file),
-`openProjection` (0..N, survives source close), `openApp` (exclusive + drain).
+`openProjection` (0..N, survives source close), `openApp` (exclusive).
 
 ## Manifest & dev restart {#manifest}
 
@@ -160,16 +156,11 @@ process, so the Welcome launcher never wedges.
   SIGTERM, then SIGKILL after a 1 s grace if the process is still there. A
   `{ type: "finalizing" }` message from a draining, un-acked instance re-arms the reap
   once at 32 s (the recorder allows 30 s) and extends the release deadline.
-- **Switch drain** — `drainInstance` returns `ok | refused | timeout`. Only `refused`
-  (a busy session) keeps the current app; on `timeout` the instance is torn down and
-  the switch continues. The child idles each camera-owning session with
-  `releaseResources()` (observers stay subscribed), awaits every
-  `drained()`, then `releaseAll()`. **A drain ends with a verdict**: `disarmed` is true when
-  the controller acknowledged a DISABLE since the last ENABLE, or nothing could be energized.
-  Without it MAIN logs the instance; its teardown disables once more, and without that
-  acknowledgment never acks, so the janitor sweeps. An instance that ends before it answers is judged
-  by its ack. One already ending is not asked, though it still finishes a recording: the new app
-  opens and waits for it.
+- **Switch** — `endCurrent` sends `{ type: "shutdown", unlessBusy: true }`. A busy session answers
+  `busy` with its reason before anything is touched, and only that keeps the current app. Otherwise the
+  [teardown](#quiescence) begins, which is the answer; one that does not answer within 10 s is torn down
+  too. One already ending is not asked, though it still finishes a recording: the new app opens and
+  waits for it.
   An open that arrives while the app's window is closing waits until it is gone, then opens anew. **A page that hangs
   while closing blocks every later open**, each for 3 s; then the open fails and says so.
 - **Down reports** reach the instance's owned and attached windows and every unbound

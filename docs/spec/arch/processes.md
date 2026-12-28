@@ -41,9 +41,8 @@ checks:
   the other end to the renderer. `Hub.attach(port, { windowId, caller })` tags the
   channel — `hub.windowIdOf(ch)` is the per-window key used by composition
   validation (`stream-graph.md`).
-- **Window drain:** main sends `{ type: "window:drain", id }` before an app
-  switch; the orchestrator idles every camera-owning session and answers
-  `window:drain-result` (`{ok:false}` = refused: mid-capture/recording — V1).
+- **Switch:** main sends `{ type: "shutdown", unlessBusy: true }`; a session that is busy answers
+  `{ type: "busy", reason }` and nothing is touched, else the process ends (V1).
 - **Window closed:** main sends `{ type: "window:closed", windowId }` when a
   BrowserWindow is DESTROYED (not on reload — a reload closes the port but
   the windowId lives on). `hub.onWindowClosed(fn)` hooks run per-window

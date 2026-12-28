@@ -29,10 +29,8 @@ BrowserWindows):
 
 - **One spawn chokepoint** — every open path routes through the private
   `spawn()` (identity minting, §3).
-- **Drain-aware switching** — `openApp` serializes switches; existing
-  app/welcome holders are DRAINED (orchestrator sessions idle, V1) before
-  their windows close; a busy session refuses the switch and the user is
-  notified. "Closed" = session-idle-drained.
+- **Switching** — `openApp` serializes switches; the running app's process ends as at any close
+  (V1) and its windows go; a busy session refuses the switch and the user is notified.
 - **Toggle primitive** — keyed open-or-close (the debug drawer);
   `openViewer` per-file dedupe is the same idea with focus-on-existing.
 

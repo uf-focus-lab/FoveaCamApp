@@ -98,11 +98,7 @@ function closeShared(s: Shared): Promise<void> {
 /**
  * Force-release every camera the registry holds, awaiting the native handles to
  * close — including ones already mid-close from an earlier, unrelated release
- * (e.g. a lease dropped by a session's idle handler moments ago). Used to hand
- * devices back to a renderer module that still opens cameras directly
- * (non-migrated calibrate-* / manual-control): cameras are exclusive per OS
- * process, so the orchestrator must fully let go before the renderer can claim
- * them, not just have *started* letting go. Open cameras close before a
+ * (e.g. a lease dropped by a session's idle handler moments ago). Open cameras close before a
  * pending discovery pass settles; whatever that pass opened closes after it.
  */
 export async function releaseAll(): Promise<void> {

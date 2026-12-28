@@ -201,7 +201,7 @@ const windows: ReturnType<typeof createWindows> = createWindows({
   preload,
   storeMain,
   registry: () => registry,
-  drainSessions: instances.drainSessions,
+  endCurrent: instances.endCurrent,
   attachViewer: viewers.attachWindow,
   devRestart: () => void shutdown("relaunch"),
   windowBySender,

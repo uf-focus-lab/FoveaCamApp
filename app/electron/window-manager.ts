@@ -6,7 +6,7 @@
 //
 // Main-process window state machine, deliberately Electron-free (injected deps,
 // unit-tested with fakes): open-window registry by class, the welcome rule, app
-// exclusivity with drain-aware switching, switch inheritance, and manifest
+// exclusivity with switching, switch inheritance, and manifest
 // collection for dev restart.
 // spec: docs/spec/application/windows.md#window-manager
 
@@ -95,7 +95,7 @@ function displayStateOf(w: ManagedWindow): {
   };
 }
 
-export interface DrainResult {
+export interface EndResult {
   ok: boolean;
   reason?: string;
 }
@@ -140,10 +140,9 @@ export function windowIdOf(urlOrSearch: string | undefined): string | undefined 
 
 export interface WindowManagerDeps {
   spawn(desc: WindowDescriptor): ManagedWindow;
-  /** Idle every camera-owning session orchestrator-side and resolve once the
-   *  releases settle; `{ok: false}` = refused (a session is mid-capture/
-   *  recording) and NOTHING was drained. */
-  drainSessions(): Promise<DrainResult>;
+  /** End the running app's process; `ok: false`: it is busy, nothing was touched and it stays.
+   *  Settles once it is ending. The next app waits for its hardware. */
+  endCurrent(): Promise<EndResult>;
   /** Tells the user why the app did not open: the running one is `busy`, or the opening failed. */
   notifyRefusal(reason: string, busy?: boolean): void;
 }
@@ -164,8 +163,8 @@ class NotClosed extends Error {}
 
 export class WindowManager {
   private readonly tracked = new Set<ManagedWindow>();
-  // Serializes switches: a second openApp while one is mid-drain queues
-  // behind it instead of racing the drain/spawn sequence.
+  // Serializes switches: a second openApp while one is under way queues
+  // behind it instead of racing its end and spawn.
   private switching: Promise<void> = Promise.resolve();
   private inSwitch = false;
   private readonly closing = new Map<ManagedWindow, () => void>();
@@ -318,7 +317,7 @@ export class WindowManager {
     return null;
   }
 
-  /** Open (or switch to) an app window: the exclusivity and drain path. Settles once the switch
+  /** Open (or switch to) an app window: the exclusivity path. Settles once the switch
    *  is complete or refused, and never rejects. */
   openApp(appId: string, opts: { by?: Opener; bounds?: WindowBounds; url?: string } = {}): Promise<{ window: ManagedWindow } | { refused: OpenRefusal }> {
     const run = this.switching.then(() => this.openAppInner(appId, opts)).catch((error: Error) =>
@@ -349,8 +348,8 @@ export class WindowManager {
       const display = displayStateOf(owner);
       let resetLocal = false;
       try {
-        const drained = await this.deps.drainSessions();
-        if (!drained.ok) throw new Error(drained.reason ?? "The sub-app is busy.");
+        const ended = await this.deps.endCurrent();
+        if (!ended.ok) throw new Error(ended.reason ?? "The sub-app is busy.");
         if (this.quitting) return;
         const writers = [
           owner,
@@ -401,12 +400,11 @@ export class WindowManager {
       // A closing window takes its app along: that app is waited for, not asked.
       for (const w of holders) if (w.isClosing?.()) await this.close(w);
       if (holders.length > 0) {
-        // Drain first — the busy check must be able to refuse while the old
-        // app is still intact ("closed" = drained, not window-destroyed).
-        const drained = await this.deps.drainSessions();
-        if (!drained.ok) {
+        // Asked before its window closes: a busy app must be able to stay.
+        const ended = await this.deps.endCurrent();
+        if (!ended.ok) {
           current?.focus();
-          return { refused: { code: "busy", reason: drained.reason ?? "session busy" } };
+          return { refused: { code: "busy", reason: ended.reason ?? "session busy" } };
         }
         if (this.quitting) return { refused: ENDING };
         for (const w of holders) if (!w.isDestroyed()) w.close();

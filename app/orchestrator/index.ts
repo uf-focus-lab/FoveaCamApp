@@ -27,8 +27,7 @@ import {
   hardwareCleared,
   signalHardwareClear,
 } from "./hardware-gate.js";
-import { allowOpens, cancelOpens } from "./camera.js";
-import { closeRegistry, releaseAll, stopOpening } from "./registry.js";
+import { closeRegistry, stopOpening } from "./registry.js";
 import { pipeSession, asBroker } from "./pipe-session.js";
 import { setGraph } from "./graph.js";
 import { topologyFold } from "./graph-topology.js";
@@ -38,7 +37,7 @@ import { controllerSession, quiesceController } from "./sessions/controller.js";
 import { motionNode } from "./motion-node.js";
 import { createTeardown } from "./teardown.js";
 import { postToMain } from "./main-link.js";
-import type { DrainResult, MainToInstance } from "../lib/orchestrator/instance-messages.js";
+import type { MainToInstance } from "../lib/orchestrator/instance-messages.js";
 import { followScanLaps } from "./scan-laps.js";
 
 // Boot phase timing. `FOVEA_FORK_TS`
@@ -134,34 +133,10 @@ function startVisit(): void {
 
 if (Number.isFinite(forkTs)) span("boot.sessionsRegistered", Date.now() - forkTs);
 
-// --- multi-window drain ----------------------------------------------------
-// Main asks us to idle every camera-owning session before spawning the next
-// app window ("closed" = session-idle-drained, not window-destroyed). Refuse
-// — draining NOTHING — if any session reports busy (mid-capture/recording);
-// otherwise release every session's resources, await their async idles, and let
-// `releaseAll()` backstop any handle outside session control.
-// `disarmed` is the controller's word: every lease is gone and it acknowledged the disable.
-async function drainForWindowSwitch(): Promise<DrainResult> {
-  const sessions = hub.hardwareSessions();
-  for (const s of sessions) {
-    const reason = s.busyReason();
-    if (reason) return { ok: false, reason: `${s.name}: ${reason}` };
-  }
-  for (const s of sessions) s.releaseResources();
-  cancelOpens();
-  try {
-    await Promise.all(sessions.map((s) => s.drained()));
-    await releaseAll();
-  } finally {
-    allowOpens();
-  }
-  return { ok: true, disarmed: await motionNode().confirmedOff() };
-}
-
 // --- hardware quiescence (safety invariant) --------------------------------
 // The MEMS controller must never stay energized and no camera may stay
 // streaming past this process's life, no matter how it ends. This is the
-// GRACEFUL half, run on main's `shutdown` message (app quit) and on uncaught
+// GRACEFUL half, run on main's `shutdown` message (a switch, a close, quit) and on uncaught
 // errors. The crash half (SIGABRT/SIGSEGV, where nothing here runs) is main's
 // janitor process — it fires whenever we exit without posting `quiesced`.
 
@@ -213,13 +188,9 @@ process.parentPort.on("message", (e) => {
         operation => agentRuntime.request(operation), postToMain, message.id, message.operation,
       );
     case "shutdown":
-      return void teardown.run("requested");
+      return message.unlessBusy ? teardown.runUnlessBusy() : void teardown.run("requested");
     case "hardware-clear":
       return startVisit();
-    case "window:drain":
-      return void drainForWindowSwitch()
-        .catch((err): DrainResult => ({ ok: false, reason: String(err) }))
-        .then((result) => postToMain({ type: "window:drain-result", id: message.id, ...result }));
     // The authoritative teardown signal for per-window state
     // (`win/<windowId>/...` composition).
     case "window:closed":

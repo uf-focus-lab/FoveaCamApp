@@ -66,7 +66,7 @@ Sessions with hardware own their lifecycle through a **ResourceScope**:
   mid-acquire) can never mutate the next one's state.
 - `idle()` returns a drain promise; `drained()` awaits every in-flight
   release, including ordered async teardown (stop capture → flush recording →
-  release leases). This is what the window-switch drain (`processes.md` §3)
+  release leases). This is what the teardown ([windows](../application/windows.md#quiescence))
   and V1 rest on: **"closed" means session-idle-drained, not
   window-destroyed.**
 

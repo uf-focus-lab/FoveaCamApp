@@ -169,12 +169,6 @@ export class ActuationArbiter {
     });
   }
 
-  /** Once every change asked for so far is done: true when a DISABLE was
-   *  acknowledged since the last ENABLE, or nothing could be energized. */
-  disarmed(): Promise<boolean> {
-    return this.serialize(async () => !this.device?.enabled && !this.unconfirmed);
-  }
-
   private wanted(): boolean {
     return this.permitted && this.energized.size > 0;
   }

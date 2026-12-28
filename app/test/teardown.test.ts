@@ -61,6 +61,20 @@ const outcomes = (posted: InstanceToMain[]) => posted.flatMap((m) =>
   m.type === "teardown" && m.event.at === "done" ? [`${m.event.step} ${m.event.outcome}`] : []);
 
 describe("an instance teardown", () => {
+  it("for a switch is refused by a busy session before anything is touched", () => {
+    const first = session("a"), h = harness({ sessions: () => [first, session("b", { busy: "recording in progress" })] });
+    h.teardown.runUnlessBusy();
+    expect(h.posted).toEqual([{ type: "busy", reason: "b: recording in progress" }]);
+    expect([h.order, h.teardown.running, first.releaseResources.mock.calls]).toEqual([[], false, []]);
+  });
+
+  it("for a switch runs as any other when nothing is busy", async () => {
+    const h = harness();
+    h.teardown.runUnlessBusy();
+    expect(h.posted[0]).toEqual({ type: "teardown", event: { at: "begin", cause: "requested" } });
+    await vi.waitFor(() => expect(h.posted.at(-1)).toEqual({ type: "quiesced" }));
+  });
+
   it("disarms, drains, releases, then acks", async () => {
     const h = harness();
     await h.teardown.run("requested");

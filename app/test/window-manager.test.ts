@@ -1,14 +1,14 @@
 // Main-process window state machine
 // exercised with fakes: a fake `spawn` (no BrowserWindow) and a fake
-// session-drain hook. Covers the welcome rule, app exclusivity with
-// drain-aware switching, busy refusal, the profiler singleton, and manifest
+// end-the-running-app hook. Covers the welcome rule, app exclusivity with
+// switching, busy refusal, the profiler singleton, and manifest
 // collection.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WINDOWS } from "@lib/windows";
 import {
   WindowManager,
-  type DrainResult,
+  type EndResult,
   type ManagedWindow,
   type WindowDescriptor,
 } from "../electron/window-manager";
@@ -71,11 +71,11 @@ class FakeWindow implements ManagedWindow {
   }
 }
 
-function harness(drainResult: DrainResult | (() => Promise<DrainResult>) = { ok: true }) {
+function harness(endResult: EndResult | (() => Promise<EndResult>) = { ok: true }) {
   const spawned: FakeWindow[] = [];
   const refusals: string[] = [];
-  const drain = vi.fn(async () =>
-    typeof drainResult === "function" ? drainResult() : drainResult,
+  const endCurrent = vi.fn(async () =>
+    typeof endResult === "function" ? endResult() : endResult,
   );
   const manager = new WindowManager({
     spawn(desc) {
@@ -85,20 +85,20 @@ function harness(drainResult: DrainResult | (() => Promise<DrainResult>) = { ok:
       spawned.push(w);
       return w;
     },
-    drainSessions: drain,
+    endCurrent,
     notifyRefusal: (reason) => refusals.push(reason),
   });
-  return { manager, spawned, drain, refusals };
+  return { manager, spawned, endCurrent, refusals };
 }
 
 describe("WindowManager", () => {
   it("keeps one connector window when the active app switches and closes", async () => {
-    const { manager, spawned, drain } = harness();
+    const { manager, spawned, endCurrent } = harness();
     manager.open("welcome");
     const connector = manager.open("connector") as FakeWindow;
     expect(manager.open("connector")).toBe(connector);
     expect(connector.focused).toBe(1);
-    expect(drain).not.toHaveBeenCalled();
+    expect(endCurrent).not.toHaveBeenCalled();
     expect(WINDOWS.connector.sandbox).toBe(true);
 
     await manager.openApp("mirror-link");
@@ -132,8 +132,8 @@ describe("WindowManager", () => {
     expect(right.isDestroyed()).toBe(true);
   });
 
-  it("focuses the live tour and its gallery without draining the rig or duplicating windows", async () => {
-    const { manager, drain } = harness();
+  it("focuses the live tour and its gallery without ending the app or duplicating windows", async () => {
+    const { manager, endCurrent } = harness();
     await manager.openApp("multi-fovea");
     const owner = manager.appWindow() as FakeWindow;
     const gallery = manager.open("debug", { session: "multi-fovea", kind: "gallery" }, { owner: owner }) as FakeWindow;
@@ -142,20 +142,20 @@ describe("WindowManager", () => {
     expect(gallery.focused).toBe(1);
     await manager.openApp("multi-fovea");
     expect(owner.focused).toBe(1);
-    expect(drain).not.toHaveBeenCalled();
+    expect(endCurrent).not.toHaveBeenCalled();
     owner.close();
     expect(gallery.isDestroyed()).toBe(true);
   });
 
-  it("drains, closes app-owned writers, then clears before starting a clean renderer", async () => {
-    const { manager, spawned, drain } = harness();
+  it("ends the app, closes app-owned writers, then clears before starting a clean renderer", async () => {
+    const { manager, spawned, endCurrent } = harness();
     await manager.openApp("manual-control");
     const old = spawned[0];
     old.maximized = true;
     const debug = manager.open("debug", { session: "manual-control", kind: "capture" }, { owner: old });
     const viewer = manager.open("viewer", { path: "/saved.fcap" });
     await manager.replaceApp(old, async (writers) => {
-      expect(drain).toHaveBeenCalledOnce();
+      expect(endCurrent).toHaveBeenCalledOnce();
       expect(writers).toEqual([old, debug]);
       expect(writers.every((writer) => writer.isDestroyed())).toBe(true);
       expect(manager.appWindow()).toBeNull();
@@ -191,31 +191,31 @@ describe("WindowManager", () => {
     expect((second as FakeWindow).focused).toBe(1);
   });
 
-  it("opening an app from welcome drains, closes welcome, then spawns the app", async () => {
-    const { manager, spawned, drain } = harness();
+  it("opening an app from welcome ends what runs, closes welcome, then spawns the app", async () => {
+    const { manager, spawned, endCurrent } = harness();
     const welcome = manager.open("welcome") as FakeWindow;
     await manager.openApp("manage-cameras");
-    expect(drain).toHaveBeenCalledTimes(1); // welcome holds cameras (live previews)
+    expect(endCurrent).toHaveBeenCalledTimes(1);
     expect(welcome.destroyed).toBe(true); // adopted default 1: welcome closes on app open
     const app = manager.appWindow();
     expect(app?.appId).toBe("manage-cameras");
     expect(spawned.length).toBe(2);
   });
 
-  it("opening the already-open app focuses it without draining", async () => {
-    const { manager, drain, spawned } = harness();
+  it("opening the already-open app focuses it and ends nothing", async () => {
+    const { manager, endCurrent, spawned } = harness();
     await manager.openApp("manage-cameras"); // no holders yet — spawns directly
-    expect(drain).not.toHaveBeenCalled();
+    expect(endCurrent).not.toHaveBeenCalled();
     await manager.openApp("manage-cameras");
-    expect(drain).not.toHaveBeenCalled();
+    expect(endCurrent).not.toHaveBeenCalled();
     expect(spawned.length).toBe(1);
     expect(spawned[0].focused).toBe(1);
   });
 
-  it("switching apps drains A before B spawns (closed = drained, not destroyed)", async () => {
+  it("switching apps ends A before its window closes and B spawns", async () => {
     const order: string[] = [];
     const { manager, spawned } = harness(async () => {
-      order.push("drain");
+      order.push("end-A");
       return { ok: true };
     });
     await manager.openApp("manage-cameras");
@@ -227,11 +227,11 @@ describe("WindowManager", () => {
     };
     await manager.openApp("disparity-scope");
     order.push(`spawned:${manager.appWindow()?.appId}`);
-    expect(order).toEqual(["drain", "close-A", "spawned:disparity-scope"]);
+    expect(order).toEqual(["end-A", "close-A", "spawned:disparity-scope"]);
     expect(a.destroyed).toBe(true);
   });
 
-  it("refuses the switch (keeping A) when the drain reports busy", async () => {
+  it("refuses the switch (keeping A) when it is busy", async () => {
     const { manager, spawned, refusals } = harness({
       ok: false,
       reason: "manual-control: recording in progress",
@@ -246,7 +246,7 @@ describe("WindowManager", () => {
   });
 
   it.each(["manual-control", "disparity-scope"])("an open while the app's window is closing waits for it, then opens %s", async (next) => {
-    const { manager, spawned, drain, refusals } = harness(async () =>
+    const { manager, spawned, endCurrent, refusals } = harness(async () =>
       spawned[0].destroyed ? { ok: true } : { ok: false, reason: "recording in progress" });
     await manager.openApp("manual-control");
     const [old] = spawned;
@@ -255,7 +255,7 @@ describe("WindowManager", () => {
     await manager.openApp(next);
     expect(old.destroyed).toBe(true);
     expect(old.focused).toBe(0);
-    expect([drain.mock.calls.length, refusals]).toEqual([1, []]);
+    expect([endCurrent.mock.calls.length, refusals]).toEqual([1, []]);
     expect(manager.windows().map(({ class: cls, appId }) => [cls, appId])).toEqual([["app", next]]);
   });
 
@@ -337,7 +337,7 @@ describe("WindowManager", () => {
   });
 
   it("profiler pins per instance and does not count toward the welcome rule", async () => {
-    const { manager, spawned, drain } = harness();
+    const { manager, spawned, endCurrent } = harness();
     // Same instance → re-focuses the existing profiler (one per instance).
     const first = manager.open("profiler", { instance: "hw-1", session: "manual-control" });
     const again = manager.open("profiler", { instance: "hw-1", session: "manual-control" });
@@ -350,10 +350,10 @@ describe("WindowManager", () => {
     // The binding + session ride the URL query (title bar + connect broker).
     expect(first.getURL()).toContain("instance=hw-1");
     expect(first.getURL()).toContain("session=manual-control");
-    // Opening an app with only profilers open needs no drain (passive) — there
+    // Opening an app with only profilers open ends nothing — there
     // are no camera-holding windows.
     await manager.openApp("manage-cameras");
-    expect(drain).not.toHaveBeenCalled();
+    expect(endCurrent).not.toHaveBeenCalled();
     // Closing the app respawns welcome even though the profilers stay open.
     manager.appWindow()!.close();
     expect(manager.windows().map((w) => w.class).sort()).toEqual([
@@ -438,13 +438,13 @@ describe("WindowManager", () => {
     expect(spawned.length).toBe(before);
   });
 
-  it("app switching neither drains nor closes projections", async () => {
-    const { manager, spawned, drain } = harness();
+  it("app switching closes no projection", async () => {
+    const { manager, spawned, endCurrent } = harness();
     await manager.openApp("manual-control");
     const projection = manager.open("projection", { session: "tracking", frame: "C" }) as FakeWindow;
-    drain.mockClear();
+    endCurrent.mockClear();
     await manager.openApp("disparity-scope");
-    expect(drain).toHaveBeenCalledTimes(1); // the app drained…
+    expect(endCurrent).toHaveBeenCalledTimes(1); // the app ended…
     expect(projection.destroyed).toBe(false); // …the projection untouched
     expect(manager.appWindow()?.appId).toBe("disparity-scope");
   });
@@ -500,11 +500,11 @@ describe("WindowManager", () => {
   });
 
   it("viewers don't count for the welcome rule and survive app switching", async () => {
-    const { manager, spawned, drain } = harness();
+    const { manager, spawned, endCurrent } = harness();
     await manager.openApp("manual-control");
     const v = manager.open("viewer", { path: "/tmp/a.fovea" }) as FakeWindow;
-    await manager.openApp("disparity-scope"); // drain + switch
-    expect(drain).toHaveBeenCalledTimes(1);
+    await manager.openApp("disparity-scope");
+    expect(endCurrent).toHaveBeenCalledTimes(1);
     expect(v.destroyed).toBe(false); // untouched by exclusivity
     manager.appWindow()!.close();
     expect(manager.windows().map((w) => w.class).sort()).toEqual(["viewer", "welcome"]);
@@ -664,7 +664,7 @@ describe("WindowManager", () => {
     await manager.openApp("manual-control");
     const app = manager.appWindow()! as FakeWindow;
     const dbg = manager.toggle("debug", { session: "tracking", kind: "debugger" }, { owner: app }) as FakeWindow;
-    await manager.openApp("disparity-scope"); // drains + closes the open app
+    await manager.openApp("disparity-scope");
     expect(dbg.destroyed).toBe(true);
     expect(manager.appWindow()?.appId).toBe("disparity-scope");
   });
@@ -746,9 +746,9 @@ describe("stable window identity", () => {
 });
 
 describe("WindowManager — quit and restart", () => {
-  it("a switch whose drain settles during quit spawns nothing", async () => {
-    let release!: (r: DrainResult) => void;
-    const { manager, spawned } = harness(() => new Promise<DrainResult>((r) => (release = r)));
+  it("a switch answered during quit spawns nothing", async () => {
+    let release!: (r: EndResult) => void;
+    const { manager, spawned } = harness(() => new Promise<EndResult>((r) => (release = r)));
     await manager.openApp("manual-control");
     const switching = manager.openApp("mirror-link");
     await Promise.resolve();
@@ -768,7 +768,7 @@ describe("WindowManager — quit and restart", () => {
   });
 
   it("restarts a crashed app in place without clearing preferences", async () => {
-    const { manager, spawned, drain } = harness();
+    const { manager, spawned, endCurrent } = harness();
     await manager.openApp("mirror-link");
     const old = spawned[0] as FakeWindow;
     old.maximized = true;
@@ -779,7 +779,7 @@ describe("WindowManager — quit and restart", () => {
     expect(old.isDestroyed()).toBe(true);
     expect(fresh.desc).toMatchObject({ appId: "mirror-link", maximized: true });
     expect(fresh.desc.resetLocalPreferences).toBeUndefined();
-    expect(drain).toHaveBeenCalledOnce();
+    expect(endCurrent).toHaveBeenCalledOnce();
     expect(spawned.map((w) => w.class)).not.toContain("welcome");
   });
 });

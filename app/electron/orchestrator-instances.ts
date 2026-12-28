@@ -294,8 +294,8 @@ export class OrchestratorInstances {
 
   /**
    * Fork a FRESH instance for an app activation. The previous hardware instance
-   * (if any) must ALREADY be draining/dead — callers arrange the switch drain
-   * first (main's `drainSessions`), then open the new one. A hardware instance
+   * (if any) must ALREADY be draining/dead — callers end it
+   * first (main's `endCurrent`), then open the new one. A hardware instance
    * forks with acquisition DEFERRED; `tryGrantHardware` grants it once every
    * other hardware instance has fully released.
    */

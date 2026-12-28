@@ -1,7 +1,5 @@
-// Session drain support for the multi-window switch path: async `idle`
-// settlement via `drained()` and the
-// `busy()` refusal probe — what the orchestrator's `window:drain` handler
-// composes into "closed = session-idle-drained, refused when mid-capture".
+// What a teardown asks of a session: `busy()` before a switch, and `drained()` once
+// its async `idle` has settled.
 
 import { describe, expect, it } from "vitest";
 import { defineSession } from "@orchestrator/runtime";

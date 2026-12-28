@@ -31,7 +31,7 @@ export interface WindowDeps {
   preload: Record<PreloadKind, string>;
   storeMain: StoreMain;
   registry(): OrchestratorInstances;
-  drainSessions(): Promise<{ ok: boolean; reason?: string }>;
+  endCurrent(): Promise<{ ok: boolean; reason?: string }>;
   attachViewer(win: BrowserWindow, file: string): void;
   devRestart(): void;
   windowBySender: Map<number, KnownWindow>;
@@ -184,7 +184,7 @@ export function createWindows(deps: WindowDeps) {
 
   const manager = new WindowManager({
     spawn: spawnWindow,
-    drainSessions: deps.drainSessions,
+    endCurrent: deps.endCurrent,
     notifyRefusal: (reason, busy = true) => {
       void dialog.showMessageBox({
         type: "warning",

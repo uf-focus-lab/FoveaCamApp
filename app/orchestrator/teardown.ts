@@ -142,6 +142,20 @@ export function createTeardown(deps: TeardownDeps) {
     }
   }
 
+  /** A switch asks before it ends the app: while a session is busy it is told so, and nothing is touched. */
+  function runUnlessBusy(): void {
+    for (const session of cause ? [] : deps.sessions()) {
+      let reason: string | null;
+      try {
+        reason = session.busyReason();
+      } catch (error) {
+        reason = String(error);
+      }
+      if (reason !== null) return tell({ type: "busy", reason: `${session.name}: ${reason}` });
+    }
+    void run("requested");
+  }
+
   async function conduct(why: TeardownCause): Promise<void> {
     const started = now();
     tell({ type: "teardown", event: { at: "begin", cause: why } });
@@ -172,6 +186,7 @@ export function createTeardown(deps: TeardownDeps) {
 
   return {
     run,
+    runUnlessBusy,
     get running(): boolean {
       return cause !== null;
     },

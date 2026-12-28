@@ -62,42 +62,42 @@ it("routes every message to the part of MAIN that owns it", async () => {
   h.post({ type: "store:subscribe" } as InstanceToMain);
   expect(h.store.handleMessage).toHaveBeenCalledTimes(2);
 
-  const drained = h.instances.drainSessions();
-  const { id } = h.proc.sent.find(({ type }) => type === "window:drain")!;
-  h.post({ type: "window:drain-result", id: id!, ok: false, reason: "recording" });
-  expect(await drained).toEqual({ ok: false, reason: "recording" });
 });
 
-it("says when a drained app's mirrors were not confirmed off, and ends the instance either way", async () => {
-  const said = vi.spyOn(console, "error").mockImplementation(() => {});
-  for (const disarmed of [true, false]) {
-    said.mockClear();
-    const h = open();
-    const drained = h.instances.drainSessions();
-    const { id } = h.proc.sent.find(({ type }) => type === "window:drain")!;
-    h.post({ type: "window:drain-result", id: id!, ok: true, disarmed });
-    expect(await drained).toEqual({ ok: true });
-    expect(h.proc.sent.at(-1)).toEqual({ type: "shutdown" });
-    expect(said.mock.calls.flat().filter((line) => /not|without its mirrors/.test(String(line)))).toHaveLength(disarmed ? 0 : 1);
+const ASKED = { type: "shutdown", unlessBusy: true };
+const BEGIN: InstanceToMain = { type: "teardown", event: { at: "begin", cause: "requested" } };
+
+it("keeps an app that is busy, and says why", async () => {
+  const h = open(), ended = h.instances.endCurrent();
+  expect(h.proc.sent.at(-1)).toEqual(ASKED);
+  h.post({ type: "busy", reason: "manual-control: recording" });
+  expect(await ended).toEqual({ ok: false, reason: "manual-control: recording" });
+  expect([h.proc.sent.length, h.instances.registry.get(h.inst.id)?.phase]).toEqual([2, "live"]);
+});
+
+it("goes on once the app is ending, or dies, or does not answer for 10 s", async () => {
+  vi.useFakeTimers();
+  try {
+    for (const answer of [
+      (h: ReturnType<typeof open>) => h.post(BEGIN),
+      (h: ReturnType<typeof open>) => void h.proc.emit("exit", 6),
+      () => void vi.advanceTimersByTime(10_000),
+    ]) {
+      const h = open(), ended = h.instances.endCurrent();
+      answer(h);
+      expect(await ended).toEqual({ ok: true });
+      expect(h.instances.registry.get(h.inst.id)?.phase).not.toBe("live");
+    }
+  } finally {
+    vi.useRealTimers();
   }
-  said.mockRestore();
 });
 
-it("asks nothing of an app that is already ending, and takes its ack for the mirrors", async () => {
-  const said = vi.spyOn(console, "error").mockImplementation(() => {});
-  const ending = open();
-  ending.instances.registry.teardown(ending.inst.id);
-  expect(await ending.instances.drainSessions()).toEqual({ ok: true }); // though it still records
-  expect(ending.proc.sent.some(({ type }) => type === "window:drain")).toBe(false);
-
-  // Its window closes while it is asked, and it ends before it answers.
-  const asked = open(), drained = asked.instances.drainSessions();
-  asked.instances.registry.teardown(asked.inst.id);
-  asked.post({ type: "quiesced" });
-  asked.proc.emit("exit", 0);
-  expect(await drained).toEqual({ ok: true });
-  expect(said.mock.calls.flat().filter((line) => /without its mirrors/.test(String(line)))).toEqual([]);
-  said.mockRestore();
+it("asks nothing of an app that is already ending", async () => {
+  const h = open();
+  h.instances.registry.teardown(h.inst.id);
+  expect(await h.instances.endCurrent()).toEqual({ ok: true }); // though it still records
+  expect(h.proc.sent).not.toContainEqual(ASKED);
 });
 
 it("passes on how the opening ended", async () => {

@@ -50,12 +50,11 @@ export type AgentResultMessage =
 export type WindowCaller = { class: WindowClass; app?: string };
 
 export type MainToInstance =
-  /** Disarm, drain, release, then ack with `quiesced`. */
-  | { type: "shutdown" }
+  /** Disarm, drain, release, then ack with `quiesced`. `unlessBusy`: answer `busy` instead, and
+   *  touch nothing, while a session is in the middle of something. */
+  | { type: "shutdown"; unlessBusy?: true }
   /** The previous instance released the devices. */
   | { type: "hardware-clear" }
-  /** Idle every camera-owning session before an app switch. */
-  | { type: "window:drain"; id: number }
   | { type: "window:closed"; windowId: string }
   /** Carries one MessagePort: a window's channel. */
   | { type: "channel:connect"; windowId: string | null; caller: WindowCaller | null }
@@ -68,9 +67,6 @@ export type CameraIdentities = Record<string, CameraInfo>;
 /** Sent whenever a listing changed them; MAIN keeps the last. */
 export type CameraIdentitiesMessage = { type: "camera:identities"; identities: CameraIdentities };
 
-/** How a switch drain ended. `disarmed`: the controller confirmed the mirrors off. */
-export type DrainResult = { ok: true; disarmed: boolean } | { ok: false; reason?: string };
-
 /** How the opening of the app ended; one that failed may be tried again and tell anew. */
 export type Opening = { ready: true } | { ready: false; reason: string };
 
@@ -78,6 +74,8 @@ export type InstanceToMain =
   | ({ type: "opening" } & Opening)
   /** The clean-exit ack: mirrors disarmed and cameras closed. */
   | { type: "quiesced" }
+  /** It does not end: why. */
+  | { type: "busy"; reason: string }
   /** Mirrors disarmed, a recording still finalizing. */
   | { type: "finalizing" }
   | { type: "teardown"; event: TeardownEvent }
@@ -86,7 +84,6 @@ export type InstanceToMain =
   | CameraIdentitiesMessage
   /** Opens the viewer on the finished recording. */
   | { type: "recording:finished"; path: string }
-  | ({ type: "window:drain-result"; id: number } & DrainResult)
   | AgentResultMessage
   | AppConnectorMessage
   | StoreClientMessage;

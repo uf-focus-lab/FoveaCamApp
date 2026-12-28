@@ -355,11 +355,6 @@ export class MotionNode {
     return disarmed;
   }
 
-  /** Whether the controller confirmed the drivers off, after every release so far. */
-  confirmedOff(): Promise<boolean> {
-    return this.arbiter.disarmed();
-  }
-
   get actuationPermitted(): boolean {
     return this.arbiter.permitted;
   }
