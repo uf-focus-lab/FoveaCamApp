@@ -269,7 +269,6 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof c
   rig.graph().apply({
     labels, nodes: { ...nodes, ...markerNodes({ L: triple.leases.L.camera, C: triple.leases.C.camera, R: triple.leases.R.camera }) },
   });
-  rig.files({ note: "calibrate-drift: raw stacks, no per-shot mirror pose (no wrap)" });
   s.telemetry({ field: halfField(triple) });
   step("config");
   s.telemetry({ saved });
@@ -313,6 +312,8 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof c
   });
 
   scope.defer(() => selfCalibration.stop("The app closed."));
+
+  rig.files({ note: "calibrate-drift: raw stacks, no per-shot mirror pose (no wrap)" });
 
   return {
     commands: {

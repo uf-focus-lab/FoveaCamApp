@@ -345,7 +345,6 @@ async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>):
   rig.graph().apply({
     labels, nodes: { ...nodes, ...markerNodes({ L: matched.L.camera, C: matched.C.camera, R: matched.R.camera }) },
   });
-  files.attach(scope, { leases: matched, undistort: null });
   rig.step("records");
   records = await read<ExtrinsicRecord[]>(SCRATCH_PATH, []);
   if (scope.cancelled) return null; // frozen at "Loading records" (scope cancel)
@@ -421,6 +420,7 @@ async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>):
   scope.defer(() => stopServo());
   scope.defer(() => sequence.stop("The app closed."));
 
+  files.attach(scope, { leases: matched, undistort: null });
   enterStep(s.state.step);
 
   return {

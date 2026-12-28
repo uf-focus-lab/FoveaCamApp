@@ -93,7 +93,6 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof c
   Object.assign(nodes, aimed?.nodes);
   const graph = rig.graph();
   graph.apply({ nodes, labels });
-  rig.files({ note: "calibrate-distortion: raw stacks, no per-shot mirror pose (no wrap)" });
   step("trackers");
   trackers = createTrackerTriple(
     { L: triple.leases.L.camera, C: triple.leases.C.camera, R: triple.leases.R.camera },
@@ -177,6 +176,8 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof c
     }));
     for (const eye of ["L", "R"] as const) held.drive(eye, aimed.mirror);
   }
+
+  rig.files({ note: "calibrate-distortion: raw stacks, no per-shot mirror pose (no wrap)" });
 
   return {
     commands: {
