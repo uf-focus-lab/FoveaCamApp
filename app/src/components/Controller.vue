@@ -103,21 +103,11 @@ onMounted(connect);
                 <div class="title">Controller Unit</div>
                 <div class="config">
                     <span>Vendor ID:</span
-                    ><input
-                        readonly
-                        :value="session.state.vendorId"
-                        :disabled="connected || pending || unknown"
-                        :title="idTitle"
-                    />
+                    ><span class="id" :title="idTitle">{{ session.state.vendorId }}</span>
                 </div>
                 <div class="config">
                     <span>Product ID:</span
-                    ><input
-                        readonly
-                        :value="session.state.productId"
-                        :disabled="connected || pending || unknown"
-                        :title="idTitle"
-                    />
+                    ><span class="id" :title="idTitle">{{ session.state.productId }}</span>
                 </div>
                 <button v-if="!connected" :title="unknown ? tooltip : 'Connect to the controller'" @click="connect" :disabled="pending || unknown">
                     Connect
@@ -229,15 +219,12 @@ div.indicator {
             margin: 0.4em 0;
         }
 
-        input {
+        .id {
             width: 6ch;
-            text-align: center;
-            background: none;
+            padding: 1px 2px;
             border: 2px solid transparent;
+            text-align: center;
             color: var(--text-dim);
-            outline: none !important;
-            font-size: inherit;
-            font-family: inherit;
         }
 
         button {
