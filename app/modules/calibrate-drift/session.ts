@@ -15,7 +15,7 @@ import { report } from "@orchestrator/diagnostics";
 import { modelledAngles, motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
 import type { MarkerTracker } from "@orchestrator/marker-tracker";
-import { startMarkerServo, type MarkerServo } from "@orchestrator/marker-servo";
+import { startMarkerServo, type MarkerServo, type MarkerServoParams } from "@orchestrator/marker-servo";
 import { applyPidOverride } from "@orchestrator/pid-override";
 import {
   bindDetections,
@@ -66,6 +66,23 @@ export function startBlock(t: { ready: boolean; motion_status: StatusView | null
   if (t.motion_status?.kind === "halted") return { code: "halted", message: haltReason(t.motion_status) };
   if (t.selfCalibration.phase !== "idle") return { code: "busy", message: "A self-calibration is running." };
   return null;
+}
+
+/** What the marker servo of one eye works with. Without the wide intrinsic it has no target. */
+export function servoParams(eye: Eye, { triple, saved, targetId, kp }: {
+  triple: Pick<CalibratedTriple, "undistort" | "zoomOverride" | "magnification">;
+  saved: EyeDrifts; targetId: Record<Eye | "C", number>; kp: number;
+}): MarkerServoParams {
+  const { undistort, zoomOverride, magnification } = triple;
+  return {
+    id: targetId[eye],
+    kp,
+    space: "angles",
+    focal: undistort?.focal,
+    zoom: zoomOverride ?? magnification[eye] ?? 1,
+    wide: undistort ? { cal: undistort.calibration, id: targetId.C } : undefined,
+    drift: saved[eye] ?? undefined,
+  };
 }
 
 /** Half the wide camera's angular field (rad): the largest own angle of its
@@ -124,19 +141,11 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
     function startDriftServo(): void {
       if (!trackers || !motion || !session || !triple || selfCalibration.active) return;
       if (servo) return servo.restart();
-      const { leases: { L, C, R }, undistort } = triple;
+      const t = triple, { L, C, R } = t.leases;
       const { drive } = session;
       servo = startMarkerServo({
         owner: "calibrate-drift", lease: motion, drive, cameras: { L: L.camera, C: C.camera, R: R.camera },
-        params: (eye) => ({
-          id: s.state.targetId[eye],
-          kp: s.state.servoGain,
-          space: "angles",
-          focal: undistort?.focal,
-          zoom: triple?.zoomOverride ?? triple?.magnification[eye] ?? 1,
-          wide: undistort ? { cal: undistort.calibration, id: s.state.targetId.C } : undefined,
-          drift: saved[eye] ?? undefined,
-        }),
+        params: (eye) => servoParams(eye, { triple: t, saved, targetId: s.state.targetId, kp: s.state.servoGain }),
       });
       s.setState("pidOverrideL", { engaged: false, value: null });
       s.setState("pidOverrideR", { engaged: false, value: null });
