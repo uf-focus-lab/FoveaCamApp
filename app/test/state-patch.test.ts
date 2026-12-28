@@ -314,6 +314,10 @@ it("paths end at single values: arrays, nulls and empty objects are one", () => 
   expect(next.a.c).toBe(defaults.a.c);
 });
 
+it("each eye's decoder can be patched, also before anyone chose one", () => {
+  for (const field of ["enabled", "kind", "algorithm", "view"]) expect(namesOneValue(mirrorLink.state, `decoder_eyes.R.${field}`)).toBe(true);
+});
+
 describe("the control of a patched value", () => {
   const open: { value: number; done(): void; fail(): void }[] = [];
   const send = (value: number) => new Promise<unknown>((resolve, reject) =>

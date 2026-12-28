@@ -210,8 +210,8 @@ export const mirrorLink = defineContract({
       R: { ...DEFAULT_CHECKER_CAPTURE },
     },
     decoder_eyes: {
-      L: { enabled: false, view: "off" },
-      R: { enabled: false, view: "off" },
+      L: { enabled: false, kind: "pixels", algorithm: "adaptive", view: "off" },
+      R: { enabled: false, kind: "pixels", algorithm: "adaptive", view: "off" },
     } as { L: DecoderEyeOptions; R: DecoderEyeOptions },
     /** Which histogram stage the drawer shows (spec §ring-views). "off" stops
      *  the worker building strips at all. */
