@@ -6,8 +6,7 @@ You may find the full license in project root directory.
 <!--
   One projection pane. A slim VSCode-tab-like header (title + grip + close) is the DRAG
   SURFACE; the body renders the bound feed on the EXISTING payload paths:
-    - {kind:"frame"} → a PASSIVE `useSession().frame()` ref (never activates the
-      source session; frame refs are already rAF-coalesced),
+    - {kind:"frame"} → a `useSession().frame()` ref (frame refs are already rAF-coalesced),
     - {kind:"pipe"}  → `usePipeView(id)` over the pipes session (epoch-aware).
   No new frame plumbing — the pane is a thin host over those two refs.
 

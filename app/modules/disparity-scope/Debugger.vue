@@ -7,8 +7,8 @@ You may find the full license in project root directory.
   Disparity-scope DEBUGGER: a pixel-COLUMN cross-reference stack — guide strip
   (row 1) over the two per-side correlation heatmaps (rows 2/3). The match kernel
   pads its heatmap back to the strip's dims, so rendering all three at the same
-  CSS width aligns columns exactly. PASSIVE subscriber: only observes the
-  app-owned session (never activates/drains); views are `:projectable="false"`.
+  CSS width aligns columns exactly. It only observes the
+  app's session; views are `:projectable="false"`.
 -->
 <script setup lang="ts">
 import { computed } from "vue";
@@ -18,7 +18,7 @@ import { nodeId } from "@lib/orchestrator/graph-contract";
 import { disparity } from "./contract";
 import StreamView from "@src/components/StreamView.vue";
 
-// Passive: observe the app-owned session's state/telemetry without activating it.
+// Observes the app's session.
 const session = useSession(disparity, "disparity-scope");
 const { state, telemetry } = session;
 

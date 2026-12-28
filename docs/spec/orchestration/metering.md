@@ -66,8 +66,8 @@ telemetry.
 
 ## 5. The profiler
 
-A singleton sandboxed window (`windows.md`), read-only over telemetry —
-passive subscriptions so opening it never starts motion or camera taps
+A singleton sandboxed window (`windows.md`), read-only over telemetry:
+it observes, so opening it never starts motion or camera taps
 (V12). One 1 Hz `perfSnapshot` call feeds everything:
 
 - **Workload table** — sorted by utilization descending; anything ≥ 0.9 gets

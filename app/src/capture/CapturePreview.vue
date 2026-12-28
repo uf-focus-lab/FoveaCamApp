@@ -9,9 +9,8 @@ You may find the full license in project root directory.
   window (`kind: "capture"`) the camera icon toggles, mounted full-window by
   DebugWindow.
 
-  The window is a PASSIVE viewer over ANY capturable app's session (the debugger
-  pattern): the opener app window keeps the session active/leased; this window
-  only reads the server-held capture resources (via the minimal `captureContract`
+  The window is a viewer over ANY capturable app's session (the debugger
+  pattern): it only reads the server-held capture resources (via the minimal `captureContract`
   — the WS telemetry stream carries every field regardless) and forwards save.
   `current_capture` is a per-window global, so constructing a `Capture` facade
   here does not collide with the app window's.
@@ -34,8 +33,8 @@ import HorizontalDivision from "@src/layouts/HorizontalDivision.vue";
 
 const props = defineProps<{ session: string }>();
 
-// Passive subscription over the minimal capture contract — the opener app owns
-// the active session; this window only pulls held resources + forwards save.
+// Observes the app's session through the minimal capture contract: this window
+// only pulls held resources + forwards save.
 const session = useSession(captureContract, props.session);
 
 // The renderer-side save-path/save facade (SavePath UI + current_capture

@@ -39,7 +39,10 @@ const open = vi.fn(({ scope }: Rig, s: typeof handle) => {
   handle = s;
   if (finishing) scope.defer(() => finishing!);
   scope.defer(() => void log.push("visit closed"));
-  if (fail) throw new Error("no lens");
+  if (fail) {
+    s.telemetry({ count: 3 });
+    throw new Error("no lens");
+  }
   const visit = {
     commands: { count: async () => (s.telemetry({ count: ++count, last: count }), count) },
     watch: { size: (value: number) => s.telemetry({ shown: value }) },
@@ -161,6 +164,17 @@ it("stays busy until its last cleanup has run, though it takes no call", async (
   done();
   await left;
   expect(app.session.busyReason()).toBeNull();
+});
+
+it("another try starts from nothing", async () => {
+  const app = start();
+  fail = true;
+  await app.visit();
+  expect(app.telemetry.count).toBe(3);
+  fail = false;
+  app.session.reopen();
+  await app.settled();
+  expect(app.telemetry).toMatchObject({ ready: true, count: 0 });
 });
 
 it("drops what an opening says once it is given up", async () => {

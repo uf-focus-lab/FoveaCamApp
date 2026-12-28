@@ -163,7 +163,7 @@ const saturated = computed(() => workloads.value.filter((w) => stateOf(w) === "s
 // exact byte rates from bytesTotal deltas, consumer sinks, session wirings);
 // the Stage-1 renderer-side derivation (`deriveTopology`, pure + unit-tested,
 // same 1 Hz workload rows + advertised pipes) remains the FALLBACK for an
-// older orchestrator / graph builder not injected. Passive subscription:
+// older orchestrator / graph builder not injected. It observes
 // discovery state only, no pipe connects (fallback input).
 const pipesSession = useSession(pipes, "pipes");
 const graphSeq = ref(0);
