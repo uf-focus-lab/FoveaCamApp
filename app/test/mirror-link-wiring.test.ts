@@ -160,6 +160,16 @@ describe("the hold on the scanned cameras", () => {
     expect(wiring.acquiring).toBe(true);
   });
 
+  it("is let go after the cameras are restored, also when leaving the scan throws", async () => {
+    const { wiring } = make();
+    wiring.holdCameras();
+    calls.length = 0;
+    const leave = () => { calls.push("aim"); throw new Error("Range"); };
+    await expect(wiring.releaseCameras(restore, leave)).rejects.toThrow("Range");
+    expect(calls).toEqual(["aim", "restore", "graph"]);
+    expect(wiring.acquiring).toBe(false);
+  });
+
   it("is let go after a restore that failed", async () => {
     const { wiring } = make();
     wiring.holdCameras();

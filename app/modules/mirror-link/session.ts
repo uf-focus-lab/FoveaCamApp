@@ -351,14 +351,15 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       return timing;
     }
 
-    async function disarmCameras(): Promise<void> {
-      const held = cameras;
-      cameras = null;
+    /** Restores the cameras after `leave`, even when that throws. */
+    async function disarmCameras(leave?: () => void): Promise<void> {
       await wiring.releaseCameras(async () => {
+        const held = cameras;
+        cameras = null;
         const failures = await held?.restore() ?? [];
         if (failures.length)
           report("mirror-link", `camera timing restore incomplete: ${failures.join("; ")}`, "warning");
-      });
+      }, leave);
     }
 
     // -- the run -------------------------------------------------------------
@@ -684,12 +685,12 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       scanActive = false;
       vergence.sync();
       cancelReplace();
-      const t = triple;
       try {
-        for (const side of EYES) if (current) cancelEye(current.eyes[side]);
-        aim();
-        retireScanPipes();
-        if (t) await disarmCameras();
+        await disarmCameras(() => {
+          for (const side of EYES) if (current) cancelEye(current.eyes[side]);
+          aim();
+          retireScanPipes();
+        });
       } finally {
         activeScan = null;
         lockOffsetNs.L = lockOffsetNs.R = 0;
