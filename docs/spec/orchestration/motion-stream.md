@@ -164,7 +164,8 @@ same times in every run: each runs again in a new process and the two digests
 `cmp`. A scenario marked `open` is a known defect, counted apart: the run fails
 once it passes. The suite flies only the scenarios of the ctest target
 `motion-joint`; on a developer's machine the native tier of the gate flies them all,
-once each, when the motion code changed (`MOTION` in `scripts/gate-paths.mjs`).
+once each, when the motion code changed (`MOTION` in `scripts/gate-paths.mjs`):
+about 2.5 minutes. CI skips that stage and says so.
 
 Every scenario ends with the stream closed and the host dead: the mirrors must
 be at rest within 100 ms and the driver rail off within the lease.

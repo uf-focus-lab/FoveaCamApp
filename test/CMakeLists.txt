@@ -97,7 +97,7 @@ set_tests_properties(fw-sim-check PROPERTIES
 
 # motion-virtual: the core's motion stream and serial link with the firmware on
 # one virtual clock (virtual/world.h). virtual/napi.h stands in for the N-API
-# names their headers mention. A local tool, but for motion-joint.
+# names their headers mention. No ctest target: the gate runs it.
 set(CORE_DIR ${PROJECT_HOME}/../core)
 file(GLOB VIRTUAL_SRCS CONFIGURE_DEPENDS ${PROJECT_HOME}/virtual/*.cpp)
 file(GLOB CORE_MOTION_SRCS CONFIGURE_DEPENDS ${CORE_DIR}/src/Motion?*.cpp)
