@@ -693,7 +693,7 @@ Commands: `follow`, `scan`, `visits`, `expose`, `setTrack`, `dropTrack`,
 - `drive(eye, node)` lets a `mirror-out` node aim the eye, each sample as `follow` would,
   without JavaScript. **A halt or a hold of the eye ends the link in the stream itself**, so no
   sample moves a halted mirror; the session drives again to go on. `MotionSession.drive` holds
-  that link exactly while the eye is calibrated, connected and not halted.
+  that link exactly while the eye is calibrated, connected and does not stand.
 - `linkPose(eye, sink)` links a homography undistort brick's `pose` port the
   same way. It needs no eye ownership. Sessions unlink before the brick
   detaches.
@@ -769,7 +769,7 @@ Source: `app/orchestrator/motion-session.ts`
 both mirrors for a session and keeps the triple's motion calibration on the
 lease: every 33 ms it loads the calibration for a newly active controller or
 after an invalidation, and once it is on the lease calls `aim` for every newly
-bound connected controller. A new calibration re-sends the targets; nothing is
+bound connected controller; `aim(eyes)` sends the targets of at least `eyes`. A new calibration re-sends them; nothing is
 aimed while a load is in flight. A failed load is not retried until the
 controller changes. `adjust` rewrites each loaded calibration before it reaches
 the lease. `poseLinks` names the per-eye pipes the lease's pose follows.
@@ -778,14 +778,27 @@ unavailable"; `release()` stops the watch, unlinks the poses and releases the
 lease. `useMotionLease(scope, …)` registers that release on an activation
 scope. Every triple-steering app uses it.
 
-While the mirror output is off a session sends no target and shows `halted`. **What it shows
+### An eye stands from a halt until a command names it {#halt-rule}
+
+`MotionNode` keeps that one fact per eye, and every lease passes it: `follow` and `drive` reach only the
+eyes that do not stand. From it follows:
+
+| | |
+|---|---|
+| Output off, a disarm, a lost link | both eyes stand |
+| Opening (`acquire`) | a command to its eyes, if the output is permitted |
+| `steerable(eye)` | **the command**: with the output on and the controller there it wakes the eye, which gets its target again |
+| `follow`, a re-send after a calibration or a reconnect | only send, and wake nobody. What `aim` reaches reads `halted`, never `steerable` |
+| A refused write | no command |
+
+Steering L moves L alone (Split Tracking, Manual Control, a trim in MirrorLink); a direction, which only both
+eyes can take, waits for both. `scan` and `visits` are not checked: only a Start sends them, and it names both eyes.
+
+While the mirror output is off a session shows `halted`. **What it shows
 follows the output; the mirrors wait for a command**: `halted` goes when the output is on again
-(`outputOff`), and the first steering step after that sends the targets again, but **an eye no
-command named since the halt stays at rest**: steering L moves L alone (Split Tracking, Manual Control, a trim in MirrorLink).
-The status clears with the first eye that wakes: nothing on screen says that the other still rests. `follow`
-and `steerable()` apply the rule, `halted(on)` reports it, and a session's
-`LeaseStatus` keeps `halted` over every other status until the output is on. A calibration that
-loads or a controller that binds during the wait sends nothing. Trigger
+(`outputOff`). The status clears with the first eye that wakes: nothing on screen says that the other still rests.
+`halted(on)` reports when both stand, and a session's
+`LeaseStatus` keeps `halted` over every other status until the output is on. Trigger
 sync stays in free-run until then, so the fovea views keep streaming.
 
 **A halt is every time the drivers went off while an app ran, whoever switched them off**: the

@@ -160,11 +160,16 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof d
   /** The Verge the operator wrote last, null after a reset. */
   let operatorVerge: number | null = null;
   /** The eyes go there at once, standing still. */
-  function command(change: { point?: Point2d; dof?: Partial<PidReadout> }): void {
+  /** Tells the loop what the operator set. */
+  function tell(change: { point?: Point2d; dof?: Partial<PidReadout> }): void {
     if (change.dof) dof = clampDof({ ...dof, ...change.dof }, limits());
     write = { n: write.n + 1, point: change.point, dof: change.dof && pick(dof, Object.keys(change.dof) as (keyof PidReadout)[]) };
     syncVergence();
-    tracks.again();
+  }
+
+  function command(change: Parameters<typeof tell>[0]): void {
+    tell(change);
+    tracks.command();
   }
 
   const loopWindow = () => ({ timeout: s.state.tuning.timeout, windowStart });
@@ -363,6 +368,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof d
   }
 
   const tracks = createTrackFollow({
+    halted: () => motion?.halted ?? true,
     steerable: () => !!motion?.steerable(),
     follow: () => runMotion("Follow", (l) => {
       for (const eye of EYES) l.follow(eye, { track: TRACK[eye] });
@@ -380,7 +386,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof d
         ray: triple.conv.P2A.C(aimed, false), pan: { x: dof.panX, y: dof.panY },
         verge: dof.verge, v_shift: dof.v_shift, baselineMm: s.state.baseline,
       }));
-    command({});
+    tell({});
     tracks.start();
   }
 

@@ -125,6 +125,54 @@ describe("MotionNode binding", () => {
   });
 });
 
+describe("an eye stands from a halt until a command names it", () => {
+  const PAIR = { volts: [{ x: 1, y: 0 }, { x: 2, y: 0 }] as [typeof VOLTS, typeof VOLTS] };
+  const halt = async () => { await node.operator(false); await node.operator(true); };
+
+  it("a send goes to the eyes that do not stand, and says which; a direction goes to both or to none", async () => {
+    const lease = node.acquire("app");
+    await halt();
+    expect([lease.halted, lease.follow("both", PAIR)]).toEqual([true, []]);
+    expect(lease.wake("L")).toEqual(["L"]);
+    expect(lease.wake("L")).toEqual([]);
+    expect([lease.halted, lease.moving("both")]).toEqual([false, ["L"]]);
+    expect(lease.follow("R", { volts: VOLTS })).toEqual([]);
+    expect(lease.follow("both", { angles: VOLTS, distanceMm: 900 })).toEqual([]);
+    expect(motion().follow).not.toHaveBeenCalled();
+    expect(lease.follow("both", PAIR)).toEqual(["L"]);
+    expect(motion().follow.mock.calls).toEqual([["L", { volts: PAIR.volts[0] }]]);
+    lease.wake("both");
+    expect(lease.follow("both", PAIR)).toEqual(["L", "R"]);
+    expect(motion().follow).toHaveBeenLastCalledWith("both", PAIR);
+  });
+
+  it("no command wakes it while the output is off, not even opening; opening with it on does", async () => {
+    const lease = node.acquire("app");
+    await node.operator(false);
+    expect(lease.wake("both")).toEqual([]);
+    await lease.release();
+    const second = node.acquire("next");
+    expect(second.halted).toBe(true);
+    await node.operator(true);
+    expect(second.halted).toBe(true);
+    await second.release();
+    expect(node.acquire("last").halted).toBe(false);
+  });
+
+  it("a native source is not linked to it, nor linked again by a reconnect", async () => {
+    const lease = node.acquire("app");
+    const servo = lease.drive("L", "servo/L");
+    await node.unbindController();
+    node.bindController(makeFakeDevice() as never);
+    lease.drive("R", "servo/R");
+    expect(motion().linkSetpoint).not.toHaveBeenCalled();
+    lease.wake("both");
+    servo();
+    lease.drive("L", "servo/L");
+    expect(motion().linkSetpoint.mock.calls).toEqual([["L", "servo/L"]]);
+  });
+});
+
 describe("MotionNode ownership", () => {
   it("gives each eye one owner", async () => {
     const left = node.acquire("a", { eyes: "L" });
@@ -332,7 +380,7 @@ describe("MotionNode actuation", () => {
     expect(motion().halt).toHaveBeenCalled();
     expect(faults).toEqual([{ source: "actuation", kind: "halted", detail: expect.any(String) }]);
     expect(device.enabled).toBe(false);
-    lease.follow("L", { volts: VOLTS });
+    lease.expose({ cameras: ["L"], pulseUs: 100 });
     await settle();
     expect(device.enable).toHaveBeenCalledOnce();
     expect(faults).toContainEqual(expect.objectContaining({ source: "actuation", kind: "refused" }));

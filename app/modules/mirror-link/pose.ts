@@ -121,10 +121,10 @@ export function createPose({ s, triple, motion, engaged, looping, scanning }: Po
     const h = heldDof();
     const trimmed = EYES.some(side => eyeTrim[side].x !== 0 || eyeTrim[side].y !== 0);
     if (!trimmed && Math.abs(h.v_shift) < DOF_EPS)
-      m.follow("both", { angles: scanCenterAngle(), ...fixation(vergeToDistance(h.verge, s.state.baseline)) }, false);
+      m.follow("both", { angles: scanCenterAngle(), ...fixation(vergeToDistance(h.verge, s.state.baseline)) });
     else {
       const A = centerAngles();
-      m.follow("both", { angles: [A.l, A.r] }, false);
+      m.follow("both", { angles: [A.l, A.r] });
     }
   }
 
@@ -133,7 +133,7 @@ export function createPose({ s, triple, motion, engaged, looping, scanning }: Po
   function followLoop(m: MotionSession): void {
     if (!m.aimable) return;
     restTracks(m.lease, { ray: pose.targetAngle, ...heldDof(), baselineMm: s.state.baseline, turn: eyeTrim });
-    const taken = EYES.map(eye => m.follow(eye, { track: TRACK[eye] }, false));
+    const taken = EYES.map(eye => m.follow(eye, { track: TRACK[eye] }));
     pose.tracked = taken.every(Boolean);
   }
 

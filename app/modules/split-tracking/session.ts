@@ -118,6 +118,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof s
     clearOutput();
     standing[eye] = { volts };
     angle[eye] = triple.conv.V2A[eye](volts);
+    if (motion?.aimable) motion.steerable(eye);
     aim(eye);
     clearEyeBlock(eye);
   }
@@ -272,9 +273,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof s
   step("controller");
   motion = rig.mirrors({
     poseLinks: undistortEye,
-    aim: () => {
-      for (const eye of EYES) aim(eye);
-    },
+    aim: (eyes) => eyes.forEach(aim),
     refused: (refused) => s.telemetry({ refused }),
     halted: (on) => {
       if (on) for (const eye of EYES) release(eye);

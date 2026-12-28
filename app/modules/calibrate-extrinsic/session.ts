@@ -160,7 +160,7 @@ async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>):
       return { seen: !!target && fresh[role], detectedAtNs, offset: centerRelative };
     };
     return sampleFaultOf({
-      waiting: trackers && !servo && waits ? haltBlock() ?? "The mirrors wait for a command." : null,
+      waiting: trackers && !servo && motion?.halted ? haltBlock() ?? "The mirrors wait for a command." : null,
       servo, sinceNs,
       markers: trackers && { L: seen("L"), C: seen("C"), R: seen("R") },
     });
@@ -201,19 +201,18 @@ async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>):
     if (!motion || !leases || !controller || calibratedFor === controller) return;
     calibratedFor = controller;
     motion.setCalibration(identityCalibration());
-    if (waits) return;
+    if (motion.halted) return;
     servo?.restart();
     if (s.state.step === "PRV") follow(previewVolt);
   }
 
-  /** The drivers went off, and no command came since they can go on again. */
-  let waits = false, linkLost = false;
+  let linkLost = false;
   /** Every command that moves the mirrors ends the wait; false while they cannot move. */
   function resume(): boolean {
     if (!motionNode().actuationPermitted) return false;
-    if (waits) {
+    if (motion?.halted) {
       if (haltBlock()) return false;
-      waits = false;
+      motion.wake("both");
       if (servo) servo.restart();
       else enterStep(s.state.step);
     }
@@ -240,9 +239,9 @@ async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>):
     stopServo();
     if (step !== "CAL") void sequence.stop("The app left the Calibrate step.");
     if (!trackers || !motion) return;
-    waits = !motionNode().actuationPermitted;
+    motion.wake("both");
     if (step === "CAL") {
-      if (waits) return;
+      if (motion.halted) return;
       const { L, C, R } = leases!;
       servo = startMarkerServo({
         owner: "calibrate-extrinsic", lease: motion, cameras: { L: L.camera, C: C.camera, R: R.camera },
@@ -254,7 +253,7 @@ async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>):
       s.setState("pidOverrideL", { engaged: false, value: null });
       s.setState("pidOverrideR", { engaged: false, value: null });
     } else if (step === "PRV") {
-      if (!waits) follow(previewVolt); // the drag-computed preview pose (spec §wizard)
+      if (!motion.halted) follow(previewVolt); // the drag-computed preview pose (spec §wizard)
     } else {
       motion.halt();
     }
@@ -354,7 +353,6 @@ async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>):
   motion = motionNode().acquire("calibrate-extrinsic");
   scope.push(motion.onFault(({ source, kind }) => {
     if (source !== "actuation" || kind === "refused") return;
-    waits = true;
     linkLost = kind === "closed";
     void sequence.stop(linkLost ? `${LINK_LOST}.` : OUTPUT_OFF, "halted");
   }));
@@ -375,7 +373,7 @@ async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>):
     const ticker = setInterval(() => {
       calibrate();
       motionStatus.set(!motionNode().actuationPermitted ? { kind: "halted" }
-        : !waits || s.state.step === "FIN" ? null : haltBlock() ? { kind: "halted", detail: LINK_LOST } : { kind: "waiting", detail: linkLost ? WAITING_LINK : null });
+        : !motion?.halted || s.state.step === "FIN" ? null : haltBlock() ? { kind: "halted", detail: LINK_LOST } : { kind: "waiting", detail: linkLost ? WAITING_LINK : null });
       const mirror = motion && motionNode().connected ? mirrorPose(motion.poseAt(hostNowNs())) : null;
       const key = mirror
         ? `${mirror.left.x},${mirror.left.y},${mirror.right.x},${mirror.right.y}`

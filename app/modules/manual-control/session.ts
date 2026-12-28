@@ -99,20 +99,26 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof m
   };
   let judged = ranges();
 
-  /** Each eye goes to its target or its nearest edge. An eye not in `told` stays at rest after a halt. */
-  function follow(told: readonly Eye[] = EYES): void {
+  /** Each eye goes to its target or its nearest edge. */
+  function follow(): void {
     if (!motion?.aimable) return;
     const angles = solve(s.state.aim);
     const { held, short } = withinReach(angles, s.state.pins, planned, judged = ranges());
     for (const { eye, target } of eyeTargets(angles, held))
-      if (!motion.follow(eye, target, eye === "both" ? told.length > 0 : told.includes(eye)) && eye !== "both") short[eye] = null;
+      if (!motion.follow(eye, target) && eye !== "both") short[eye] = null;
     s.telemetry({ short });
+  }
+
+  /** A command to `eye`: an eye that none named since a halt stays at rest. */
+  function command(eye: Eye | "both" = "both"): void {
+    if (motion?.aimable) motion.steerable(eye);
+    follow();
   }
 
   /** The range is that of the profile in use, which the controller may grant after the targets went out. */
   function judgeAgain(): void {
     const now = ranges();
-    if (now.L !== judged.L || now.R !== judged.R) follow([]);
+    if (now.L !== judged.L || now.R !== judged.R) follow();
   }
 
   /** Any new aim reunifies the eyes (spec §targeting). */
@@ -120,7 +126,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof m
     pin(unifiedSplit(), by);
     s.setState("aim", aim, by);
     s.telemetry({ target, target_angle: aim.angle });
-    follow();
+    command();
   }
 
   // --- capture ----------------------------------------------------------------
@@ -233,7 +239,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof m
 
   step("controller");
   motion = rig.mirrors({
-    aim: () => follow(), refused: (refused) => s.telemetry({ refused }),
+    aim: follow, refused: (refused) => s.telemetry({ refused }),
     poseLinks: { L: nodeId.undistort(L.camera.serial), R: nodeId.undistort(R.camera.serial) },
     outputOff: motionStatus.halted,
     halted: (on) => {
@@ -263,10 +269,10 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof m
       aim: (aim, _key, by) => steer(aim, positionOf(aim.angle), by),
       pins(pins, _key, by) {
         pin(pins, by);
-        follow();
+        command();
       },
-      verge: () => follow(),
-      shift: () => follow(),
+      verge: () => command(),
+      shift: () => command(),
       // On → engage now if it can, else `trigger_blocked` and the tick tries again.
       trigger_sync(on) {
         void triggerSync.setIntent(on);
@@ -284,7 +290,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof m
         // Pin one eye to the dragged volt, held until any `steer` reunifies
         // (spec §split; the release keeps the pin).
         pin({ ...s.state.pins, [side]: { ...volt } }, callerOf(ctx));
-        follow([side === "l" ? "L" : "R"]);
+        command(side === "l" ? "L" : "R");
       },
       async previewVolts(queries) {
         return queries.map(({ value, distance_mm, shift_deg }) => {
