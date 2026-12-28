@@ -17,6 +17,7 @@
 //                                that matches several files (01, 10, 11) runs
 //                                all of them; pass more of the name to narrow
 //                                (e.g. `01-frame`).
+//   node test/run.mjs 07 12      every test that any of the names matches.
 //   node test/run.mjs all        same as no argument.
 //
 // A test that needs the physical rig declares it in its header with a
@@ -69,7 +70,7 @@ function run(file) {
   let r;
   for (let flight = 1; flight <= FLIGHTS && (!r || r.status === HOST_BUSY); flight++) {
     if (flight > 1) process.stdout.write(`\x1b[33m↻ ${file}: flight ${flight} of ${FLIGHTS}\x1b[0m\n`);
-    r = spawnSync(process.execPath, [join(DIR, file)], {
+    r = spawnSync(process.execPath, [join(DIR, file), ...(rigNeed(file) ? ["--rig"] : [])], {
       stdio: "inherit",
       timeout: timeoutOf(file),
     });
@@ -102,15 +103,16 @@ function ciSkips() {
 
 const args = process.argv.slice(2);
 const onRig = args.includes("--rig");
-const arg = args.find((a) => a !== "--rig");
+const names = args.filter((a) => a !== "--rig");
 
-if (arg && arg !== "all") {
-  const targets = matchesFor(arg);
-  if (!targets.length) {
-    console.error(`No test matches "${arg}". Available:`);
+if (names.length && !names.includes("all")) {
+  const unmatched = names.filter((name) => !matchesFor(name).length);
+  if (unmatched.length) {
+    console.error(`No test matches ${unmatched.map((name) => `"${name}"`).join(", ")}. Available:`);
     for (const f of all) console.error(`  ${stem(f)}`);
     process.exit(2);
   }
+  const targets = all.filter((f) => names.some((name) => matchesFor(name).includes(f)));
   const refused = onRig ? [] : targets.filter(rigNeed);
   if (refused.length) {
     for (const f of refused) console.error(`${f} opens real devices (${rigNeed(f)}).`);

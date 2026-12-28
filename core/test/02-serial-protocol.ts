@@ -7,6 +7,8 @@
 //
 // Handshake and power cycle against the real controller. Moves nothing.
 
+import "./support/rig.ts";
+
 import { SerialPort } from "serialport";
 import { Device, Protocol } from "core/Controller";
 

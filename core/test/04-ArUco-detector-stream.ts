@@ -6,6 +6,8 @@
 // -------------------------------------------------------
 // rig: live camera
 
+import "./support/rig.ts";
+
 let flag_term = false;
 const handler = () => {
     console.log("\nTerminating...");

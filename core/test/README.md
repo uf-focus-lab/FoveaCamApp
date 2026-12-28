@@ -62,7 +62,8 @@ license block:
 
 The runner reads that line; there is no central list to keep in sync. Such a test
 opens real devices, so the runner refuses it by name and skips it in a sweep
-unless it is given `--rig`.
+unless it is given `--rig`. Its first import is `./support/rig.ts`, which refuses
+the same way when the file is started without the runner.
 
 ### Rig-gated — need the physical bench
 
