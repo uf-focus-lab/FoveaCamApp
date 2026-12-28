@@ -14,6 +14,7 @@ import {
   eyeModelOf,
   identityCalibration,
   mirrorRecordOf,
+  steeredAngle,
   motionCalibration,
   rawSteering,
   recordedCalibration,
@@ -145,4 +146,15 @@ describe("motion calibration", () => {
   it("drives raw volts before a steering fit exists", () => {
     expect(identityCalibration()).toEqual({ id: "identity", eyeModels: ["identity", "identity"] });
   });
+});
+
+it("steers to exactly the volts asked, where the way back through the angles misses them", () => {
+  // Volts of an angle are a hundred times it; the fit the other way bends off with the angle.
+  const map = {
+    volts: ({ x, y }: { x: number; y: number }) => ({ x: x * 100, y: y * 100 }),
+    angle: ({ x, y }: { x: number; y: number }) => ({ x: x * 0.0101 + 0.001, y: y * 0.0098 + x * 1e-4 }),
+  };
+  const volts = { x: 60, y: -40 }, back = map.volts(map.angle(volts)), at = map.volts(steeredAngle(map, volts));
+  expect(Math.hypot(back.x - volts.x, back.y - volts.y)).toBeGreaterThan(0.5);
+  expect(at).toEqual({ x: expect.closeTo(volts.x, 5), y: expect.closeTo(volts.y, 5) });
 });

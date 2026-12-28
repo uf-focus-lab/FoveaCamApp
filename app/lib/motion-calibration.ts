@@ -60,6 +60,18 @@ export function plannedMap(fit: SteeringFit, drift?: PointingDrift | null): Plan
   };
 }
 
+/** The angle the planner takes to exactly `volts`: `angle` is a fit of its own, which `volts` does not lead back from. */
+export function steeredAngle({ volts: toVolts, angle: toAngle }: PlannedMap, volts: Pos): Pos {
+  const to = toAngle(volts);
+  let { x, y } = to;
+  for (let i = 0; i < 4; i++) {
+    const back = toAngle(toVolts({ x, y }));
+    x += to.x - back.x;
+    y += to.y - back.y;
+  }
+  return { x, y };
+}
+
 /** Each homography element's quadratic in the mirror angle, for the native
  *  pose link; undefined for a fit of another expansion. */
 export function homographyMapOf(map: RecordedRegression): number[][] | undefined {

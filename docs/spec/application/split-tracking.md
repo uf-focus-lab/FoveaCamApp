@@ -76,7 +76,8 @@ pose, published every telemetry tick.
 - An aim the stream refuses, or a fault of the eye's lane, restarts the next step from the
   modelled mirror, proportional only, so nothing winds up against the range.
 - An arm after a pad drag starts where the eye stands: at its edge when the pad asked for more (`short`), since
-  the stream refuses a servo the aim past it.
+  the stream refuses a servo the aim past it. Such an aim is a linked setpoint, not a still target: the eye holds and
+  its pad says refused, never also how far short.
 - `radPerPx` is 1 / (wide focal × the fovea's magnification, or the triple's zoom override).
   Without a wide intrinsic it is absent and the servo holds (`uncalibrated`).
 
