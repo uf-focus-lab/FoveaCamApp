@@ -3,7 +3,7 @@
 import { join } from "node:path";
 import { apart, open, recording, request, sleep } from "../lib.mjs";
 
-const SHOWN_LATE = 1e-3, STILL_V = 0.1, HANDOVER_V = 0.5, STRIP = { x: 840, y: 575 }, AWAY = { x: 600, y: 480 };
+const STILL_V = 0.1, HANDOVER_V = 0.5, STRIP = { x: 840, y: 575 }, AWAY = { x: 600, y: 480 };
 const shown = (volts) => volts.map((v) => +v.toFixed(2)).join(", ");
 
 export default async function ({ row, profile }) {
@@ -90,7 +90,7 @@ export default async function ({ row, profile }) {
     await app.command("stopScan");
     const { kept: settings } = await recording(file, (message) => message.set && "verge" in message.set);
     const stated = settings.at(-1)?.set;
-    row("a scan's recording states the Verge it flies", scans === true && settings.length >= 2 && flown !== null && Math.abs(stated.verge - flown.verge) < SHOWN_LATE, { loop: flown, stated: stated?.verge, messages: settings.length });
+    row("a scan's recording states the Verge it flies", scans === true && settings.length >= 2 && flown !== null && Math.abs(stated.verge - flown.verge) < 1e-9, { loop: flown, stated: stated?.verge, messages: settings.length });
   }
   await app.command("stopVergence");
   await app.patch({ verge: own.verge, shift: own.shift });

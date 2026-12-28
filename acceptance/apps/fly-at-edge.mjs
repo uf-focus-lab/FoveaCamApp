@@ -2,9 +2,9 @@
 // A still target past an eye's range is flown at the edge, and each app says how far short that is. Stores nothing.
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { liveObjects, open, sleep } from "../lib.mjs";
+import { liveObjects, open, page, sleep } from "../lib.mjs";
 
-const NEAR_V = 0.05, NEAR_DEG = 0.1, STATED_V = 2, SETTLE_MS = 500, MOST_V = 170, EYES = ["L", "R"], AXES = ["x", "y"], ORIGIN = { x: 0, y: 0 };
+const NEAR_V = 0.05, NEAR_DEG = 0.1, SETTLE_MS = 500, MOST_V = 170, EYES = ["L", "R"], AXES = ["x", "y"], ORIGIN = { x: 0, y: 0 };
 const DEG = 180 / Math.PI, WIDE_EDGE = { x: 30, y: 575 }, WIDE_CENTRE = { x: 840, y: 575 };
 
 /** The live objects of the app that have `own` as a field of theirs. */
@@ -137,7 +137,7 @@ async function mirrorLink({ row, eye, profile }) {
   const at = await app.execute(READ), { short, volt } = await app.telemetry();
   row("MirrorLink idle past the range: at the edge, and said", EYES.every((e) => at[e].short.x > 1 && short[e] !== null && !misplaced(at[e], volt[e]).length), Object.fromEntries(EYES.map((e) => [e, { flown: shown(at[e].flown), short: shown(at[e].short), deg: short[e] }])));
   const pose = await stated("edge-shot");
-  row("a capture there states the pose flown", !!pose && EYES.every((e) => AXES.every((axis) => Math.abs(pose.volt[e][axis] - at[e].flown[axis]) < STATED_V)), pose ? { stated: EYES.map((e) => shown(pose.volt[e])), flown: EYES.map((e) => shown(at[e].flown)), angleDeg: EYES.map((e) => +(Math.hypot(pose.angle[e].x - at[e].angles.x, pose.angle[e].y - at[e].angles.y) * DEG).toFixed(4)), inside: EYES.map((e) => `${shown(inner.volt[e])} for ${shown(from[e].flown)}`) } : "no center_pose in the capture's metadata");
+  row("a capture there states the pose flown", !!pose && EYES.every((e) => AXES.every((axis) => Math.abs(pose.volt[e][axis] - at[e].flown[axis]) < NEAR_V)), pose ? { stated: EYES.map((e) => shown(pose.volt[e])), flown: EYES.map((e) => shown(at[e].flown)), angleDeg: EYES.map((e) => +(Math.hypot(pose.angle[e].x - at[e].angles.x, pose.angle[e].y - at[e].angles.y) * DEG).toFixed(4)), inside: EYES.map((e) => `${shown(inner.volt[e])} for ${shown(from[e].flown)}`) } : "no center_pose in the capture's metadata");
   const refusal = async () => { const started = await app.command("startScan").catch(({ status }) => status === 422 ? false : status), { scan_blocked, scan_refused, perf } = await app.telemetry(); if (started) await app.command("stopScan"); return { started, running: perf.motion.running, blocked: scan_blocked, refused: scan_refused }; };
   const past = await refusal();
   for (const side of EYES) await app.command("steerEye", { side, pos: { x: from[side].edge * 0.98, y: 0 } });
@@ -164,16 +164,38 @@ async function splitTracking({ row, eye }) {
   await eye("split-tracking", "split-tracking-short");
   const at = await app.execute(READ), { short, volt } = await app.telemetry();
   row("Split Tracking past the range: at the edge, 20 V short, and said", EYES.every((e) => Math.abs(at[e].short.x - (edge + 20 - at[e].edge)) < NEAR_V && short[e] !== null && !misplaced(at[e], volt[e]).length), Object.fromEntries(EYES.map((e) => [e, { flown: shown(at[e].flown), short: shown(at[e].short), deg: short[e] }])));
-  const film = await app.execute(`const t0 = performance.now(), film = [], split = api.session("split-tracking");
-    for (const eye of ["L", "R"]) await split.agentCommand("armCenter", { eye });
-    while (performance.now() - t0 < 600) { const { left, right } = globalThis.stream.poseAt(process.hrtime.bigint()); film.push([performance.now() - t0, left.volts.x, left.volts.y, right.volts.x, right.volts.y]); await new Promise((next) => setTimeout(next, 2)); }
-    return film;`);
-  const armed = await app.telemetry(), later = [];
-  for (let k = 0; k < 10; k++) { await sleep(200); later.push((await app.telemetry()).short); }
-  const off = (v) => Math.max(...EYES.map((e, i) => Math.hypot(v[1 + 2 * i] - at[e].flown.x, v[2 + 2 * i] - at[e].flown.y)));
-  const start = Math.max(...film.filter(([ms]) => ms < 100).map(off)), refused = armed.refused, to = await app.execute(READ);
-  // A tracker that then asks for more is refused, and its eye holds the edge.
-  row("arming there starts at the edge", start < 1 && film.every((v) => v.slice(1).every((x) => Math.abs(x) <= from.L.range)), { first100msV: +start.toFixed(3), in600msV: +Math.max(...film.map(off)).toFixed(3), tracking: armed.tracking, short: armed.short, shortLater: later.map(({ L, R }) => [L, R].map((v) => v === null ? null : +v.toFixed(3))), refused, faults: to.faults - from.faults, clamps: to.clamps - from.clamps });
+  const pads = () => page("split-tracking", `return await w.webContents.executeJavaScript('[...document.querySelectorAll(".pad-frame")].map((pad) => [pad.classList.contains("ui-refused"), pad.querySelector(".short")?.textContent ?? null])', true)`);
+  const watch = async () => {
+    const seen = [];
+    for (let k = 0; k < 10; k++) { await sleep(150); const { refused, short, tracking } = await app.telemetry(), shown = await pads(); EYES.forEach((e, i) => seen.push({ eye: e, refused: refused[e] !== null, short: short[e], tracking: tracking[e], pad: shown[i] })); }
+    return seen;
+  };
+  const range = from.L.range, runs = [];
+  for (const volt of [{ x: edge + 20, y: 12 }, { x: 12, y: edge + 20 }, { x: -edge - 20, y: 12 }, { x: edge + 20, y: 12 }]) {
+    await both(volt);
+    const stood = await app.execute(READ);
+    // From the arm itself: the servo's own first step comes with a later picture.
+    const film = await app.execute(`const film = [], split = api.session("split-tracking"), t0 = performance.now();
+      for (const eye of ["L", "R"]) void split.agentCommand("armCenter", { eye });
+      while (performance.now() - t0 < 600) { const { left, right } = globalThis.stream.poseAt(process.hrtime.bigint()); film.push([performance.now() - t0, left.volts.x, left.volts.y, right.volts.x, right.volts.y]); await new Promise((next) => setTimeout(next, 1)); }
+      return film;`);
+    const off = (v) => Math.max(...EYES.map((e, i) => Math.hypot(v[1 + 2 * i] - stood[e].flown.x, v[2 + 2 * i] - stood[e].flown.y)));
+    const seen = await watch();
+    runs.push({ volt, first5msV: +Math.max(...film.filter(([ms]) => ms < 5).map(off)).toFixed(3), in600msV: +Math.max(...film.map(off)).toFixed(3), inRange: film.every((v) => v.slice(1).every((x) => Math.abs(x) <= range)), refused: seen.filter((one) => one.refused).length, told: seen.filter((one) => one.short !== null).length, both: seen.filter(({ pad }) => pad[0] && pad[1] !== null).length, short: seen.filter(({ pad }) => pad[1] !== null).length });
+  }
+  row("arming there starts at the edge", runs.every((run) => run.first5msV < NEAR_V && run.inRange), runs.map(({ volt, first5msV, in600msV }) => ({ volt: shown(volt), first5msV, in600msV })));
+  row("armed at the edge, no pad shows a shortfall", runs.every(({ short }) => short === 0), runs.map(({ refused, told, short }) => ({ refused, told, padShort: short, of: 20 })));
+  const unforced = await app.execute(READ);
+  // The trackers hold 150 V, and the range shrinks to 130 V: both servos now ask past it.
+  await both({ x: 150, y: 12 });
+  for (const e of EYES) await app.command("armCenter", { eye: e });
+  await sleep(1000);
+  await app.execute(RANGE(130));
+  const outside = await watch(), outsideAt = await app.volts();
+  await app.execute(RANGE(0));
+  row("a tracker that asks past the range: its pad says refused and no shortfall", outside.some(({ pad }) => pad[0]) && outside.every(({ refused, pad }) => pad[1] === null && pad[0] === refused), { refused: outside.filter(({ pad }) => pad[0]).length, short: outside.filter(({ pad }) => pad[1] !== null).length, told: outside.filter((one) => one.short !== null).length, tracking: outside.filter((one) => one.tracking).length, of: 20, volts: outsideAt.map((v) => +v.toFixed(2)) });
+  const to = await app.execute(READ);
+  row("Split Tracking: no fault, nothing clamped", to.faults === from.faults && to.clamps === from.clamps, { faults: to.faults - from.faults, beforeTheCut: unforced.faults - from.faults, clamps: to.clamps - from.clamps, status: (await app.telemetry()).motion_status });
 }
 
 async function extrinsic({ row, eye }) {
