@@ -24,6 +24,7 @@ import { join } from "node:path";
 import { MessageChannel } from "node:worker_threads";
 import { inflateSync } from "node:zlib";
 import type { CheckerCapture, CheckerReadout } from "@lib/checker-decoder";
+import type { Caller } from "@lib/connector/types";
 import type { DecoderInspection, DecoderInspectionRequest } from "@lib/decoder-inspection";
 import { snapshotPreviewFrame, type PreviewCaptureFrame } from "@lib/capture-preview";
 import { pipeReadFrameFields } from "@lib/orchestrator/shm-messages";
@@ -2429,8 +2430,8 @@ describe("accessory commands", () => {
     };
     return saved;
   }
-  const invoke = (h: Awaited<ReturnType<typeof harness>>, command: string, args?: unknown, signal = new AbortController().signal) =>
-    h.session.invokeCommand(command, args, { signal, progress: () => {} }) as Promise<any>;
+  const invoke = (h: Awaited<ReturnType<typeof harness>>, command: string, args?: unknown, signal = new AbortController().signal, by: Caller = { kind: "peer", name: "strip" }) =>
+    h.session.invokeCommand(command, args, { by, signal, progress: () => {} }) as Promise<any>;
   const listed = (h: Awaited<ReturnType<typeof harness>>) =>
     Object.fromEntries(h.session.commandList().map(c => [c.name, c.unavailable]));
 
@@ -3055,7 +3056,10 @@ describe("accessory commands", () => {
     expect(await invoke(h, "setConfig", { L: { scan_hz: 20 } })).toMatchObject({ flying: false, L: { scan_hz: 20 } });
     expect((await invoke(h, "getConfig")).R.scan_hz).toBe(20);
     await expect(invoke(h, "setConfig", { R: { scan_hz: 30 } })).rejects.toMatchObject({ code: "eyes_linked" });
-    expect(await invoke(h, "setConfig", { linked: false, R: { scan_hz: 30 } })).toMatchObject({ flying: false });
+    await expect(invoke(h, "setConfig", { linked: false, R: { scan_hz: 30 } })).rejects.toMatchObject({ code: "refused" });
+    expect(h.state.scan_synced).toBe(true);
+    const agent = { kind: "agent", name: "Agent" } as const;
+    expect(await invoke(h, "setConfig", { linked: false, R: { scan_hz: 30 } }, undefined, agent)).toMatchObject({ flying: false });
     expect(await invoke(h, "getConfig")).toMatchObject({ linked: false, L: { scan_hz: 20 }, R: { scan_hz: 30 } });
   });
 });

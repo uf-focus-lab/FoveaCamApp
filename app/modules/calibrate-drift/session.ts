@@ -4,7 +4,7 @@
 // both eyes from what the three cameras see of the scene.
 // spec: docs/spec/application/calibration.md#drift
 
-import { type ServerSession } from "@orchestrator/runtime";
+import { callerOf, type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import { createLeaseStatus, followBlock, haltBlock, haltReason, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
@@ -330,20 +330,20 @@ export default function calibrateDriftSession(): ServerSession<typeof calibrateD
           if (selfCalibration.active) throw new ConnectorError("busy", "A self-calibration is running.");
           if (!session?.steerable()) throw new ConnectorError(session ? "halted" : "not_ready", session ? haltBlock()! : "The app is not ready.");
         },
-        async setTargetId({ role, id }) {
-          s.setState("targetId", { ...s.state.targetId, [role]: id });
+        async setTargetId({ role, id }, ctx) {
+          s.setState("targetId", { ...s.state.targetId, [role]: id }, callerOf(ctx));
           retarget(trackers, role, id);
           servo?.refresh();
         },
-        async pidOverrideL(command) {
+        async pidOverrideL(command, ctx) {
           if ("value" in command && !selfCalibration.active) session?.steerable();
           if (!servo) return;
-          s.setState("pidOverrideL", applyPidOverride(servo.override.L, command));
+          s.setState("pidOverrideL", applyPidOverride(servo.override.L, command), callerOf(ctx));
         },
-        async pidOverrideR(command) {
+        async pidOverrideR(command, ctx) {
           if ("value" in command && !selfCalibration.active) session?.steerable();
           if (!servo) return;
-          s.setState("pidOverrideR", applyPidOverride(servo.override.R, command));
+          s.setState("pidOverrideR", applyPidOverride(servo.override.R, command), callerOf(ctx));
         },
         async updateDrift({ role }) {
           if (!triple) return;

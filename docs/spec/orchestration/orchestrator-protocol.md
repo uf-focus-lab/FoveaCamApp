@@ -99,8 +99,9 @@ go through `accept`. A peer's or the Agent's patch without a revision, a whole n
    different fields of one object both keep theirs.
 2. The operator's patch is never `stale`; all windows are one operator, and the last write wins.
 3. A peer is `stale` only by its own paths. State a session writes itself, such as a loop's result,
-   raises the revision and makes nobody stale; state set within a window's write, a patch or a
-   command counts as set by its caller. Every answer carries the revision (`rev`) the peer
+   raises the revision and makes nobody stale. **Whoever sets state says for whom**: `setState(key, value,
+   author)` is the session's own unless a command passes `callerOf(ctx)`, or a watcher the `by` it was
+   given. Every answer carries the revision (`rev`) the peer
    bases its next patch on; a second patch from the older one is stale too, by the peer's own first.
 4. The contract's `normalise(next, previous)` makes the whole state admissible, without hardware.
    The answer's `set` holds what is in force: the paths asked for and those changed with them.
@@ -121,7 +122,6 @@ A control on patched values uses `usePatched` ([continuous input](../application
 
 Named limits:
 
-- A command's caller is known up to its first await: what it sets later makes nobody stale.
 - A rollback puts back the patched state only. What a watcher set by itself with `setState` stays, and
   windows are told of it. What the watcher that threw had done before it threw stays too, as does a halt
   ended by a watcher that ran. What a watcher leaves to run later never answers `refused`.

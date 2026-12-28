@@ -9,7 +9,7 @@
 // Behavior spec (topology, drag, freeze window, tracker, join, actuation,
 // teardown): docs/spec/application/disparity-scope.md.
 
-import { type ServerSession } from "@orchestrator/runtime";
+import { callerOf, type Author, type ServerSession } from "@orchestrator/runtime";
 import { defineRigApp, type FileCommand, type Rig, type Visit } from "@orchestrator/rig-app";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
@@ -523,7 +523,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     await triggerSync.stop();
   });
 
-  function point(at: Point2d, phase: "down" | "move" | "up"): void {
+  function point(at: Point2d, phase: "down" | "move" | "up", by: Author): void {
     const p = inFrame(at, wide);
     // Drag = parallel follow (spec §drag): down/move engage the tracker
     // override AND directly drive the foveas to the cursor ray.
@@ -534,7 +534,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
         s.telemetry({ tracker_bbox: null });
       }
       tk?.override(p);
-      s.setState("target", p);
+      s.setState("target", p, by);
       aimAt(p);
       steerCrops();
       publishOverridden(true);
@@ -567,7 +567,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
 
   return {
     commands: {
-      async pointer({ p, phase }) { point(p, phase); },
+      async pointer({ p, phase }, ctx) { point(p, phase, callerOf(ctx)); },
       async reset_vergence() {
         operatorVerge = null;
         if (!override.engaged) command({ dof: ZERO_DOF });
@@ -599,24 +599,24 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
           publishPaused();
         }
       },
-      async pidOverride(request) {
-          const state = applyPidOverride(override, request);
+      async pidOverride(request, ctx) {
+        const state = applyPidOverride(override, request);
         if (state.engaged && state.value) {
           status = "manual";
           command({ dof: state.value });
         } else if (!state.engaged) {
           windowStart = now(); // released → restart freeze window
         }
-        s.setState("pidOverride", state);
+        s.setState("pidOverride", state, callerOf(ctx));
         syncVergence();
       },
     },
     watch: {
       // A patch of the target is a click there, or one more point of a drag under way.
-      target() {
+      target(_target, _key, by) {
         const p = pointed(), released = !dragging;
-        point(p, released ? "down" : "move");
-        if (released) point(p, "up");
+        point(p, released ? "down" : "move", by);
+        if (released) point(p, "up", by);
       },
       tuning() {
         // Expansion re-shapes the strip crop; scale retunes the scalers.

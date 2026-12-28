@@ -11,7 +11,7 @@ import { ConnectorError } from "@lib/connector/types";
 import { EYES, type Eye } from "@lib/eyes";
 import type { CapturedFrame } from "@orchestrator/capture-worker";
 import type { SaveShotOptions, SavedShot } from "@orchestrator/capture-helper";
-import type { CommandContext } from "@orchestrator/runtime";
+import { callerOf, type Author, type CommandContext } from "@orchestrator/runtime";
 import { hostNowNs } from "@orchestrator/time-align";
 import { until } from "@orchestrator/until";
 import type { ConnectorCapture, FlownConfig, ScanConfig, ScanConfigPatch } from "./contract";
@@ -21,7 +21,7 @@ const FLYING_TIMEOUT_MS = 15_000;
 export interface ConnectorCommandDeps {
   config(): ScanConfig;
   /** Apply an edit the way the drawer does. */
-  apply(config: ScanConfig): void;
+  apply(config: ScanConfig, by: Author): void;
   scanning(): boolean;
   settling(): boolean;
   /** Why an eye does not fly its settings, or null. */
@@ -47,11 +47,13 @@ export function createConnectorCommands(deps: ConnectorCommandDeps) {
      *  exposure after the edit settled; a stopped one takes them up at its start. */
     async setConfig(patch: ScanConfigPatch, ctx?: CommandContext): Promise<FlownConfig> {
       const current = deps.config();
-      const linked = patch.linked ?? current.linked;
+      const linked = patch.linked ?? current.linked, by = callerOf(ctx);
+      if (by.kind === "peer" && linked !== current.linked)
+        throw new ConnectorError("refused", "Only the operator links the eyes, or unlinks them.");
       if (linked && patch.R)
-        throw new ConnectorError("eyes_linked", "Both eyes fly the L settings: send L only, or linked: false.");
+        throw new ConnectorError("eyes_linked", "The eyes are linked and fly the L settings: send L only.");
       const L = { ...current.L, ...patch.L };
-      deps.apply({ linked, L, R: linked ? L : { ...current.R, ...patch.R } });
+      deps.apply({ linked, L, R: linked ? L : { ...current.R, ...patch.R } }, by);
       let settledNs: bigint | null = null;
       await until(() => {
         if (!deps.scanning()) return true;

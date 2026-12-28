@@ -9,7 +9,7 @@
 // the slew. Behavior spec:
 // docs/spec/application/manual-control.md.
 
-import type { ServerSession } from "@orchestrator/runtime";
+import { callerOf, type Author, type ServerSession } from "@orchestrator/runtime";
 import { defineRigApp, type FileCommand, type Rig, type Visit } from "@orchestrator/rig-app";
 import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
 import { modelledVolts } from "@orchestrator/motion-node";
@@ -66,10 +66,10 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   }
 
   // An eye without a pin follows the unified solution (spec §split).
-  function pin(volts: SplitVolts): void {
+  function pin(volts: SplitVolts, by?: Author): void {
     const limits = motion?.lease.limits();
     const pins = { l: volts.l && withinRange(volts.l, limits?.L.rangeVolts), r: volts.r && withinRange(volts.r, limits?.R.rangeVolts) };
-    s.setState("pins", pins);
+    s.setState("pins", pins, by);
     s.telemetry({ split: splitFlags(pins) });
   }
 
@@ -111,9 +111,9 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   }
 
   /** Any new aim reunifies the eyes (spec §targeting). */
-  function steer(aim: Aim, target: Point2d): void {
-    pin(unifiedSplit());
-    s.setState("aim", aim);
+  function steer(aim: Aim, target: Point2d, by: Author): void {
+    pin(unifiedSplit(), by);
+    s.setState("aim", aim, by);
     s.telemetry({ target, target_angle: aim.angle });
     follow();
   }
@@ -255,9 +255,9 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   return {
     shot,
     watch: {
-      aim: (aim) => steer(aim, positionOf(aim.angle)),
-      pins(pins) {
-        pin(pins);
+      aim: (aim, _key, by) => steer(aim, positionOf(aim.angle), by),
+      pins(pins, _key, by) {
+        pin(pins, by);
         follow();
       },
       verge: () => follow(),
@@ -268,16 +268,17 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
       },
     },
     commands: {
-      async steer(t) {
+      async steer(t, ctx) {
+        const by = callerOf(ctx);
         if (t.mode === "angle")
-          return steer({ angle: t.value, distance_mm: t.distance_mm ?? null, shift_deg: t.shift_deg ?? null }, positionOf(t.value));
+          return steer({ angle: t.value, distance_mm: t.distance_mm ?? null, shift_deg: t.shift_deg ?? null }, positionOf(t.value), by);
         const angle = undistort ? undistort.angular([t.value], false)[0]! : { x: 0, y: 0 };
-        steer({ angle, distance_mm: null, shift_deg: null }, t.value);
+        steer({ angle, distance_mm: null, shift_deg: null }, t.value, by);
       },
-      async splitEye({ side, volt }) {
+      async splitEye({ side, volt }, ctx) {
         // Pin one eye to the dragged volt, held until any `steer` reunifies
         // (spec §split; the release keeps the pin).
-        pin({ ...s.state.pins, [side]: { ...volt } });
+        pin({ ...s.state.pins, [side]: { ...volt } }, callerOf(ctx));
         follow([side === "l" ? "L" : "R"]);
       },
       async previewVolts(queries) {

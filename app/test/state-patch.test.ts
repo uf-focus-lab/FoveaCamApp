@@ -9,7 +9,7 @@ import { namesOneValue, pathsOf, withValue } from "@lib/orchestrator/state-patch
 import { mirrorLink } from "@modules/mirror-link/contract";
 import { splitTracking } from "@modules/split-tracking/contract";
 import type { Caller } from "../lib/connector/types";
-import { Hub, OPERATOR, ServerSession, undoing } from "@orchestrator/runtime";
+import { callerOf, Hub, OPERATOR, ServerSession, undoing } from "@orchestrator/runtime";
 import { AgentRuntime } from "@orchestrator/agent-runtime";
 import { newestInTurn, usePatched } from "@src/composables/liveInput";
 import { createEndpointPair, flush } from "./fake-endpoint";
@@ -69,8 +69,8 @@ describe("a patch", () => {
 
   it("is stale after a command set its value, by the command's caller, but not after what the session set later", async () => {
     let late = () => {};
-    session.command("setTrackerType", async ({ type }) => {
-      session.setState("gains", { ...session.state.gains, kp: 0.9 });
+    session.command("setTrackerType", async ({ type }, ctx) => {
+      session.setState("gains", { ...session.state.gains, kp: 0.9 }, callerOf(ctx));
       await new Promise<void>((resolve) => (late = resolve));
       session.setState("tracker_type", type);
     });
@@ -86,7 +86,7 @@ describe("a patch", () => {
   });
 
   it("is stale after a watcher of the operator's write set its value", async () => {
-    session.onState((key) => key === "tracker_type" && session.setState("gains", { ...session.state.gains, kp: 0.9 }));
+    session.onState((key, _value, by) => key === "tracker_type" && session.setState("gains", { ...session.state.gains, kp: 0.9 }, by));
     const { revision } = await agentPatch({ "gains.kp": 0.1 });
     window.emit(topic.setState("split-tracking"), { key: "tracker_type", value: "kcf" });
     await flush();
@@ -159,6 +159,27 @@ describe("a patch", () => {
 });
 
 const peer = (name: string): Caller => ({ kind: "peer", name });
+
+it("a command's caller is the window that called, or whom its context names; without either it is an error", async () => {
+  const [a] = createEndpointPair(), channel = new Channel(a);
+  expect(callerOf({ channel, by: peer("strip") })).toBe(OPERATOR);
+  expect(callerOf({ by: peer("strip") })).toEqual(peer("strip"));
+  expect(() => callerOf({})).toThrow("needs to know its caller");
+  const called = vi.fn();
+  session.command("setTrackerType", async (_type, ctx) => called(callerOf(ctx)));
+  await agent.request({ kind: "command", session: "split-tracking", command: "setTrackerType", argument: { type: "kcf" } });
+  expect(called).toHaveBeenCalledWith({ kind: "agent", name: "Agent" });
+});
+
+it("what the session sets is its own unless it names whom it sets it for", () => {
+  const told: unknown[] = [];
+  session.followState(({ by, set }) => told.push([by, Object.keys(set)]));
+  told.length = 0;
+  session.setState("serials", { L: "1" });
+  session.setState("gains", { kp: 1, ki: 0, kd: 0 }, peer("strip"));
+  expect(told).toEqual([["session", ["serials"]], ["strip", ["gains"]]]);
+  expect([session.lastSet("serials"), session.lastSet("gains.kp") > 0, session.lastSet("gains.ki")]).toEqual([0, true, 0]);
+});
 
 describe("a claim", () => {
   const taken = (path: string, by: string) => ({ code: "refused", message: `${path} is controlled by ${by}` });
@@ -247,7 +268,7 @@ describe("a path the caller did not name", () => {
     const pair = new ServerSession("pair", contract), watched = vi.fn();
     pair.onState(watched);
     expect(pair.accept(OPERATOR, { low: 12 })).toEqual({ rev: 1, set: { low: 12, high: 12 } });
-    expect(watched.mock.calls).toEqual([["low", 12], ["high", 12]]);
+    expect(watched.mock.calls).toEqual([["low", 12, OPERATOR], ["high", 12, OPERATOR]]);
     expect(pair.accept(OPERATOR, { low: 3 })).toEqual({ rev: 2, set: { low: 3 } });
   });
   it("refuses the patch whole when another caller claimed it", async () => {
@@ -295,9 +316,9 @@ it("followState leaves out what a loop finds, until the loop is over", async () 
   const told: unknown[] = [];
   link.followState(({ by, set }) => told.push([by, set]));
   told.length = 0;
-  link.command("steer", async () => link.setState("verge", 0.2));
+  link.command("steer", async (_at, ctx) => link.setState("verge", 0.2, callerOf(ctx)));
   link.setState("verge", 0.1);
-  await link.invokeCommand("steer", null);
+  await link.invokeCommand("steer", null, { by: { kind: "agent", name: "Agent" } });
   link.setState("verge", 0.3);
   expect(told).toEqual([["Agent", { verge: 0.2 }]]);
   link.keepFound();

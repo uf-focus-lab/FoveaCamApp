@@ -24,7 +24,7 @@ import { samePsfSelection } from "@lib/decoder-psf";
 import { writeFramePng } from "@orchestrator/frame-png";
 import { createCheckerCollections, type CheckerCollectionSource } from "./checker-collections";
 import { createDecoders } from "./decoders";
-import { type ServerSession } from "@orchestrator/runtime";
+import { callerOf, type Author, type ServerSession } from "@orchestrator/runtime";
 import {
   defineResourceSession,
   type ResourceScope,
@@ -1427,11 +1427,11 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     let profileAmplitudes = { L: s.state.scan_profiles.L.scan_amp, R: s.state.scan_profiles.R.scan_amp };
 
     /** Sets a state key, telling its writer only when the value is not the one written. */
-    function tell<K extends keyof typeof s.state>(key: K, value: (typeof s.state)[K]): void {
-      if (!same(value, s.state[key])) s.setState(key, value);
+    function tell<K extends keyof typeof s.state>(key: K, value: (typeof s.state)[K], by?: Author): void {
+      if (!same(value, s.state[key])) s.setState(key, value, by);
     }
 
-    function acceptScanProfiles(requested: Record<Eye, ScanProfile>): boolean {
+    function acceptScanProfiles(requested: Record<Eye, ScanProfile>, by?: Author): boolean {
       const rates = scanMaxRates;
       const limit = (side: Eye) => rates
         ? clampScanProfileHz(requested[side], scanMaxHz(rates, s.state.scan_synced, side))
@@ -1441,13 +1441,13 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       const previous = s.state.scan_profiles;
       profileZigzagAmplitudes = readZigzagAmplitudes(profiles);
       previousZigzagTiming = readZigzagTiming(profiles);
-      tell("scan_profiles", profiles);
-      for (const key of SCAN_PROFILE_KEYS) tell(key, L[key] as never);
+      tell("scan_profiles", profiles, by);
+      for (const key of SCAN_PROFILE_KEYS) tell(key, L[key] as never, by);
       return !same(profiles, previous);
     }
 
     /** The operator's or an accessory's settings for both eyes. */
-    function editScanProfiles(profiles: Record<Eye, ScanProfile>): void {
+    function editScanProfiles(profiles: Record<Eye, ScanProfile>, by: Author): void {
       for (const side of EYES) {
         for (const key of ZIGZAG_AMPLITUDE_KEYS) {
           if (validGain(profiles?.[side]?.[key]) && profiles[side][key] !== profileZigzagAmplitudes[side][key])
@@ -1464,7 +1464,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       for (const side of EYES)
         if (!isScanMode(normalized[side].scan_mode)) normalized[side].scan_mode = "ellipse";
       if (s.state.scan_synced) normalized.R = scanProfileFromState(normalized.L);
-      acceptScanProfiles(normalized);
+      acceptScanProfiles(normalized, by);
       saveScan();
       publishScanGeometry();
     }
@@ -1476,20 +1476,20 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       return acceptScanProfiles(s.state.scan_synced ? splitScanProfiles(left) : { ...profiles, L: left });
     }
 
-    function syncScanProfiles(linked: boolean, source: Eye): void {
+    function syncScanProfiles(linked: boolean, source: Eye, by: Author): void {
       if (linked) {
         zigzagAmplitudeManual = { L: { ...zigzagAmplitudeManual[source] }, R: { ...zigzagAmplitudeManual[source] } };
         const profile = normalizeScanProfile(s.state.scan_profiles[source], scanProfileFromState(s.state));
-        acceptScanProfiles(withZigzagDefaults(splitScanProfiles(profile), true));
-      } else acceptScanProfiles(withZigzagDefaults(s.state.scan_profiles, false));
+        acceptScanProfiles(withZigzagDefaults(splitScanProfiles(profile), true), by);
+      } else acceptScanProfiles(withZigzagDefaults(s.state.scan_profiles, false), by);
       saveScan();
       publishScanGeometry();
     }
 
-    function setScanLinked(linked: boolean, source: Eye): void {
+    function setScanLinked(linked: boolean, source: Eye, by: Author): void {
       if (linked === s.state.scan_synced) return;
-      s.setState("scan_synced", linked);
-      syncScanProfiles(linked, source);
+      s.setState("scan_synced", linked, by);
+      syncScanProfiles(linked, source, by);
     }
 
     const preferences = persistKeys(
@@ -1551,8 +1551,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       return context === "preview" ? profile.preview_gain : profile.scan_gains[context];
     };
 
-    function setDisplayProfiles(profiles: Record<Eye, EyeDisplayProfile>): void {
-      tell("display_profiles", profiles);
+    function setDisplayProfiles(profiles: Record<Eye, EyeDisplayProfile>, by?: Author): void {
+      tell("display_profiles", profiles, by);
       const left = profiles.L;
       tell("preview_gain", left.preview_gain);
       tell("scan_gains", left.scan_gains);
@@ -1560,11 +1560,11 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       tell("rectify", left.rectify);
     }
 
-    function patchDisplay(side: Eye, patch: EyeDisplayPatch, linked = s.state.display_synced): void {
+    function patchDisplay(side: Eye, patch: EyeDisplayPatch, by: Author, linked = s.state.display_synced): void {
       const before = s.state.display_profiles;
       const profile = normalizeDisplayProfile(patch, before[side]);
       const profiles = linked ? { L: profile, R: structuredClone(profile) } : { ...before, [side]: profile };
-      setDisplayProfiles(profiles);
+      setDisplayProfiles(profiles, by);
       saveDisplay();
       const rectifyChanged = EYES.some(eye => before[eye].rectify !== profiles[eye].rectify);
       const gainsChanged = EYES.some(eye => before[eye].preview_gain !== profiles[eye].preview_gain ||
@@ -2402,9 +2402,9 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     const nextConnectorCapture = connectorSaveDirectory("mirror-link");
     const connectorCommands = createConnectorCommands({
       config: () => structuredClone({ linked: s.state.scan_synced, L: s.state.scan_profiles.L, R: s.state.scan_profiles.R }),
-      apply({ linked, L, R }) {
-        setScanLinked(linked, "L");
-        editScanProfiles({ L, R });
+      apply({ linked, L, R }, by) {
+        setScanLinked(linked, "L", by);
+        editScanProfiles({ L, R }, by);
       },
       scanning: () => scanActive && !!run,
       settling: () => settling,
@@ -2801,8 +2801,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
             syncPhaseWorkers();
           });
         },
-        scan_synced(synced) {
-          syncScanProfiles(synced, "L");
+        scan_synced(synced, _key, by) {
+          syncScanProfiles(synced, "L", by);
         },
         alternating() { publishScanGeometry(); saveScan(); },
         zigzag_period_us(value) {
@@ -2819,8 +2819,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         zigzag_amp_y() { editSharedZigzagAmplitude("zigzag_amp_y"); },
         zigzag_row_phase() { publishScanGeometry(); saveScan(); },
         zigzag_phase() { publishScanGeometry(); saveScan(); },
-        scan_profiles(profiles) {
-          editScanProfiles(profiles);
+        scan_profiles(profiles, _key, by) {
+          editScanProfiles(profiles, by);
         },
         scan_hz(v) {
           const hz = scanProfileFromState(s.state).scan_hz;
@@ -2835,19 +2835,19 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         },
         // Gain rides the SAME FIFO chain as the exposure ops (spec §gain) — a
         // drag must never interleave with an apply/restore on the same lease.
-        gain(dB) {
+        gain(dB, _key, by) {
           if (!validGain(dB)) return;
           const mode = gainContext();
           patchDisplay("L", mode === "preview"
             ? { preview_gain: dB }
-            : { scan_gains: { ...s.state.display_profiles.L.scan_gains, [mode]: dB } });
+            : { scan_gains: { ...s.state.display_profiles.L.scan_gains, [mode]: dB } }, by);
         },
-        preview_gain(dB) { patchDisplay("L", { preview_gain: dB }); },
-        scan_gains(gains) { patchDisplay("L", { scan_gains: gains }); },
-        output_invert(value) { patchDisplay("L", { output_invert: value }); },
+        preview_gain(dB, _key, by) { patchDisplay("L", { preview_gain: dB }, by); },
+        scan_gains(gains, _key, by) { patchDisplay("L", { scan_gains: gains }, by); },
+        output_invert(value, _key, by) { patchDisplay("L", { output_invert: value }, by); },
         // Strips are built only while a histogram stage is on screen.
-        ring_view(view) {
-          s.setState("decoder_eyes", {L:{...s.state.decoder_eyes.L,view},R:{...s.state.decoder_eyes.R,view}});
+        ring_view(view, _key, by) {
+          s.setState("decoder_eyes", {L:{...s.state.decoder_eyes.L,view},R:{...s.state.decoder_eyes.R,view}}, by);
           pushRingEnabled();
         },
         decoder_eyes() {
@@ -2857,7 +2857,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         // Rectification (spec §views): on the scan ops' chain, since it moves
         // the scan pipes. Both directions idempotent, no-ops without a triple
         // (activation builds it from the state).
-        rectify(value) { patchDisplay("L", { rectify: value }); },
+        rectify(value, _key, by) { patchDisplay("L", { rectify: value }, by); },
       },
       commands: {
         async inspectDecoder({ requests }) {
@@ -2931,7 +2931,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           const node = decoderNodes[side];
           if (decoders.psfVisible && node?.kind === "checker") node.worker.sendParams({ psfFocus: { ...psfFocus } });
         },
-        async setCheckerCapture({ side, armed, count }) {
+        async setCheckerCapture({ side, armed, count }, ctx) {
           if (!EYES.includes(side)) throw new Error("Unknown checker eye");
           const current = s.state.checker_capture[side];
           if (count !== undefined && (!Number.isInteger(count) || count < 1 || count > MAX_CHECKER_SAMPLES))
@@ -2940,26 +2940,27 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           s.setState("checker_capture", {
             ...s.state.checker_capture,
             [side]: { armed: armed ?? current.armed, count: count ?? current.count },
-          });
+          }, callerOf(ctx));
           preferences.save("checker_capture");
         },
-        async patchDisplayProfile({ side, patch }) {
+        async patchDisplayProfile({ side, patch }, ctx) {
           if (side !== "L" && side !== "R") throw new Error("Unknown display eye");
-          patchDisplay(side, patch);
+          patchDisplay(side, patch, callerOf(ctx));
         },
-        async setDisplayLinked({ linked, source }) {
+        async setDisplayLinked({ linked, source }, ctx) {
           if (source !== "L" && source !== "R") throw new Error("Unknown display eye");
           if (linked === s.state.display_synced) return;
-          s.setState("display_synced", linked);
-          if (linked) patchDisplay(source, s.state.display_profiles[source], true);
+          const by = callerOf(ctx);
+          s.setState("display_synced", linked, by);
+          if (linked) patchDisplay(source, s.state.display_profiles[source], by, true);
           saveDisplay();
           void queueScanOp(() => applyProfileGainNow());
         },
-        async setScanLinked({ linked, source }) {
+        async setScanLinked({ linked, source }, ctx) {
           if (source !== "L" && source !== "R") throw new Error("Unknown scan eye");
-          setScanLinked(linked, source);
+          setScanLinked(linked, source, callerOf(ctx));
         },
-        async resetZigzagAmplitude({ side, axis }) {
+        async resetZigzagAmplitude({ side, axis }, ctx) {
           if (!EYES.includes(side)) throw new Error("Unknown scan eye");
           if (axis !== 0 && axis !== 1) throw new Error("Unknown Zigzag axis");
           const key = ZIGZAG_AMPLITUDE_KEYS[axis];
@@ -2967,7 +2968,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
             zigzagAmplitudeManual.L[key] = false;
             zigzagAmplitudeManual.R[key] = false;
           } else zigzagAmplitudeManual[side][key] = false;
-          acceptScanProfiles(withZigzagDefaults(s.state.scan_profiles, s.state.scan_synced));
+          acceptScanProfiles(withZigzagDefaults(s.state.scan_profiles, s.state.scan_synced), callerOf(ctx));
           saveScan();
           publishScanGeometry();
         },

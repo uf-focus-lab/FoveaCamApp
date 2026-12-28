@@ -1140,6 +1140,7 @@ Source: `app/modules/mirror-link/connector-commands.ts`. MirrorLink offers these
   comes at the first exposure of each eye that is triggered after the edit settled, with
   `flying: true`. A scan that stops meanwhile answers `flying: false`. `refused` names the planner's reason; the previous scan keeps
   flying, and sending its settings again takes the refusal back. While the eyes are linked both fly `L`, and an `R` patch is `eyes_linked`.
+  Only the operator and the Agent change `linked`: a peer that does is `refused`, since it decides which eyes a drag edits.
   `timeout` comes after 15 s.
 - **`startScan`** cancelled before the mirrors move, also during the planner's search, does
   nothing; cancelled after, it stops the scan it started. The start listens between its

@@ -60,13 +60,17 @@ import { CreditedDelivery, changedFields } from "./credited-stream.js";
 /** `channel` is set for a renderer's call, `signal` and `progress` for a connector call. */
 export type CommandContext = { channel?: Channel } & Partial<CallContext>;
 type CommandHandler = (arg: any, ctx?: CommandContext) => any;
+type StateWatcher = (key: string, value: any, by: Caller) => void;
 
 /** Every window acts for the one operator. */
 export const OPERATOR: Caller = { kind: "operator", name: "operator" };
 const AGENT: Caller = { kind: "agent", name: "Agent" };
-/** Who called a command: a window, a connector peer, or the Agent, which has no context. */
-export const callerOf = (ctx?: CommandContext): Caller =>
-  ctx?.channel || ctx?.by?.kind === "operator" ? OPERATOR : !ctx || ctx.by?.kind === "agent" ? AGENT : ctx.by ?? { kind: "peer", name: "a peer" };
+/** Who called a command: a window, or whom its context names. */
+export function callerOf(ctx?: CommandContext): Caller {
+  if (ctx?.channel) return OPERATOR;
+  if (!ctx?.by) throw new AgentError("invalid", "A command that sets state needs to know its caller");
+  return ctx.by.kind === "operator" ? OPERATOR : ctx.by.kind === "agent" ? AGENT : ctx.by;
+}
 function needBase(base: unknown): asserts base is number {
   if (!Number.isInteger(base) || base as number < 0)
     throw new AgentError("invalid", "The patch of a peer or the Agent needs the revision it is based on, a whole number");
@@ -75,7 +79,8 @@ let undoes = false;
 /** True while watchers put back what a refused patch had changed: nothing in it is a command. */
 export const undoing = () => undoes;
 /** Who set what no caller did. */
-const BY_SESSION = "session";
+export const SESSION = "session";
+export type Author = Caller | typeof SESSION;
 
 /** What every session with claimable state offers peers beside its own commands. */
 const STATE_COMMANDS: readonly ConnectorCommand[] = [
@@ -148,8 +153,6 @@ export class ServerSession<C extends Contract> {
   private revision = 0;
   /** Who last set each path, and at which revision. */
   private readonly setBy = new Map<string, { rev: number; by: Caller }>();
-  /** Whose call runs now, up to its first await; null: the session's own doing. */
-  private acting: Caller | null = null;
   /** What watchers set is told after the change they answer to. */
   private untold: (() => void)[] | null = null;
   private readonly claims = new Claims((claims) => {
@@ -198,7 +201,7 @@ export class ServerSession<C extends Contract> {
   connectors: SessionConnectors = NO_CONNECTORS;
   private exposeFn?: SessionDefinition<C>["expose"];
   private movingCommands: SessionDefinition<C>["moves"] = [];
-  private readonly stateWatchers = new Set<(key: string, value: any) => void>();
+  private readonly stateWatchers = new Set<StateWatcher>();
   private frameTransport: FrameTransport | null = null;
   private activateFn?: () => void | Promise<void>;
   private openedFn?: (error: string | null) => void;
@@ -260,8 +263,8 @@ export class ServerSession<C extends Contract> {
     return this;
   }
 
-  /** React to a renderer changing an authoritative state field. */
-  onState(fn: (key: string, value: any) => void): this {
+  /** React to a caller changing an authoritative state field. */
+  onState(fn: StateWatcher): this {
     this.stateWatchers.add(fn);
     return this;
   }
@@ -344,11 +347,12 @@ export class ServerSession<C extends Contract> {
     if (r) this.lastIdle = Promise.resolve(r).catch((e) => report(this.name, `idle: ${e}`));
   }
 
-  setState<K extends keyof StateOf<C>>(key: K, value: StateOf<C>[K]): void {
+  /** From inside the session; runs no watcher. `author`: the caller it is set for. */
+  setState<K extends keyof StateOf<C>>(key: K, value: StateOf<C>[K], author: Author = SESSION): void {
     const rev = ++this.revision;
-    if (this.acting) for (const path of this.changed(String(key), value, this.state)) this.setBy.set(path, { rev, by: this.acting });
+    if (author !== SESSION) for (const path of this.changed(String(key), value, this.state)) this.setBy.set(path, { rev, by: author });
     this.state[key] = value;
-    const by = this.acting?.name;
+    const by = author === SESSION ? undefined : author.name;
     const tell = () => {
       this.agentEmit({ kind: "state", revision: rev, by, key, value });
       for (const ch of this.subscribers.keys()) this.emitState(ch, String(key), value);
@@ -362,22 +366,11 @@ export class ServerSession<C extends Contract> {
     return pathsOf(this.contract.state[key], value, key).flatMap(([path, now]) => sameValue(now, valueAt(previous, path)) ? [] : [path]);
   }
 
-  /** Runs `fn` as `by`: state it sets counts as set by the caller. */
-  private as<T>(by: Caller, fn: () => T): T {
-    const outer = this.acting;
-    this.acting = by;
-    try {
-      return fn();
-    } finally {
-      this.acting = outer;
-    }
-  }
-
-  /** Runs `fn` as `by` and holds back what it sets until the returned call. */
-  private heard(by: Caller, fn: () => void): () => void {
+  /** Runs `fn` and holds back what it sets until the returned call. */
+  private heldBack(fn: () => void): () => void {
     const untold: (() => void)[] = this.untold = [];
     try {
-      this.as(by, fn);
+      fn();
     } finally {
       this.untold = null;
     }
@@ -407,18 +400,18 @@ export class ServerSession<C extends Contract> {
     if (by !== OPERATOR && base !== undefined) this.refuseStale(paths, base);
 
     const change = this.take(by, next, paths);
-    const ran: [key: string, fn: (key: string, value: any) => void][] = [];
+    const ran: [key: string, fn: StateWatcher][] = [];
     let refusal: { error: unknown } | null = null;
-    const tell = this.heard(by, () => {
+    const tell = this.heldBack(() => {
       try {
         for (const key of change.keys)
           for (const fn of this.stateWatchers) {
-            fn(key, this.state[key]);
+            fn(key, this.state[key], by);
             ran.push([key, fn]);
           }
       } catch (error) {
         refusal = { error };
-        this.undo(change, ran);
+        this.undo(by, change, ran);
       }
     });
     if (!refusal) this.publish(by, change);
@@ -428,10 +421,10 @@ export class ServerSession<C extends Contract> {
   }
 
   /** Puts the state back, and what the watchers that had run made of it. */
-  private undo({ keys, previous }: StateChange<C>, ran: [key: string, fn: (key: string, value: any) => void][]): void {
+  private undo(by: Caller, { keys, previous }: StateChange<C>, ran: [key: string, fn: StateWatcher][]): void {
     for (const key of keys) (this.state as any)[key] = previous[key];
     undoes = true;
-    for (const [key, fn] of ran) reportThrow(`${this.name}.${key}`, () => fn(key, this.state[key]));
+    for (const [key, fn] of ran) reportThrow(`${this.name}.${key}`, () => fn(key, this.state[key], by));
     undoes = false;
   }
 
@@ -661,14 +654,14 @@ export class ServerSession<C extends Contract> {
     return this.observeAgent((event) => {
       const { kind, revision: rev, by, key, value } = event as { kind: string; revision: number; by?: string; key: string; value: unknown };
       if (kind !== "state" || !by && this.contract.found?.includes(key)) return;
-      fn({ rev, by: by ?? BY_SESSION, set: { [key]: value } });
+      fn({ rev, by: by ?? SESSION, set: { [key]: value } });
     });
   }
 
   /** The loop is over: what it found is set from now on. */
   keepFound(): void {
     for (const key of this.contract.found ?? [])
-      this.agentEmit({ kind: "state", revision: ++this.revision, by: BY_SESSION, key, value: this.state[key] });
+      this.agentEmit({ kind: "state", revision: ++this.revision, by: SESSION, key, value: this.state[key] });
   }
 
   private agentEmit(event: unknown): void {
@@ -690,13 +683,13 @@ export class ServerSession<C extends Contract> {
     if (!command) throw new AgentError("unknown_command", `Unknown command ${name}`, 404);
     const mismatch = validateSchema(command.argument, argument);
     if (mismatch) throw new AgentError("invalid_argument", mismatch);
-    return this.invokeCommand(name, argument);
+    return this.invokeCommand(name, argument, { by: AGENT });
   }
 
-  invokeCommand(name: string, argument: unknown, context?: CommandContext): unknown {
+  invokeCommand(name: string, argument: unknown, context: CommandContext): unknown {
     const handler = this.commands.get(name);
     if (!handler) throw new AgentError("unknown_command", `Unknown command ${name}`, 404);
-    return this.as(callerOf(context), () => handler(argument, context));
+    return handler(argument, context);
   }
 
   agentPatchCommand(name: string, handler: CommandHandler | null, expected?: number): unknown {
@@ -760,9 +753,9 @@ export class ServerSession<C extends Contract> {
         report(this.name, errorLine(error));
         return this.emitState(ch, key, this.state[key]);
       }
-      const tell = this.heard(OPERATOR, () => {
+      const tell = this.heldBack(() => {
         for (const changed of change.keys)
-          for (const fn of this.stateWatchers) reportThrow(`${this.name}.${changed}`, () => fn(changed, this.state[changed]));
+          for (const fn of this.stateWatchers) reportThrow(`${this.name}.${changed}`, () => fn(changed, this.state[changed], OPERATOR));
       });
       // The writer already shows its value, and an echo of it could arrive after its next edit.
       this.publish(OPERATOR, change, { ch, key, value });
@@ -913,9 +906,9 @@ export interface SessionDefinition<C extends Contract> {
   ): Partial<Record<keyof CommandsOf<C> & string, string | null>>;
   /** Commands that move hardware; a connector UI asks before it runs one. */
   moves?: readonly (keyof CommandsOf<C> & string)[];
-  /** Per-key reaction to a renderer changing authoritative state. */
+  /** Per-key reaction to a caller changing authoritative state. */
   watch?: {
-    [K in keyof StateOf<C>]?: (value: StateOf<C>[K], key: K) => void;
+    [K in keyof StateOf<C>]?: (value: StateOf<C>[K], key: K, by: Caller) => void;
   };
 }
 
@@ -930,7 +923,7 @@ export function defineSession<C extends Contract>(
     session.command(key, def.commands[key]);
   if (def.watch) {
     const watch = def.watch;
-    session.onState((key, value) => (watch as any)[key]?.(value, key));
+    session.onState((key, value, by) => (watch as any)[key]?.(value, key, by));
   }
   if (def.activate) session.onActivate(def.activate);
   if (def.idle) session.onIdle(def.idle);

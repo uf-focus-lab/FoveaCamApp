@@ -10,7 +10,7 @@
 // computes a homography per detection and feeds the native projection pipes.
 
 import { ConnectorError } from "@lib/connector/types";
-import { type ServerSession } from "@orchestrator/runtime";
+import { callerOf, type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import { createLeaseStatus, followBlock, haltBlock, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
@@ -206,8 +206,8 @@ export default function calibrateDistortionSession(): ServerSession<typeof calib
         async follow() {
           if (!motion?.steerable()) throw new ConnectorError(motion ? "halted" : "not_ready", motion ? haltBlock()! : "The app is not ready.");
         },
-        async setTargetId({ role, id }) {
-          s.setState("targetId", { ...s.state.targetId, [role]: id });
+        async setTargetId({ role, id }, ctx) {
+          s.setState("targetId", { ...s.state.targetId, [role]: id }, callerOf(ctx));
           retarget(trackers, role, id);
           retargetAim();
         },

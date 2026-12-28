@@ -8,7 +8,7 @@
 // review/regression-fit → PRV interactive test) building the per-fovea extrinsic
 // dataset. Behavior spec: docs/spec/application/calibrate-extrinsic.md.
 
-import { type ServerSession } from "@orchestrator/runtime";
+import { callerOf, type ServerSession } from "@orchestrator/runtime";
 import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
 import { matchTriple, retryUntil, type CameraLease } from "@orchestrator/registry";
 import {
@@ -445,20 +445,20 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
           if (!motion) throw new ConnectorError("not_ready", "The app is not ready.");
           if (!resume()) throw new ConnectorError("halted", haltBlock()!);
         },
-        async setTargetId({ role, id }) {
-          s.setState("targetId", { ...s.state.targetId, [role]: id });
+        async setTargetId({ role, id }, ctx) {
+          s.setState("targetId", { ...s.state.targetId, [role]: id }, callerOf(ctx));
           retarget(trackers, role, id);
           servo?.refresh();
         },
-        async pidOverrideL(command) {
+        async pidOverrideL(command, ctx) {
           if ("value" in command) resume();
           if (!servo) return;
-          s.setState("pidOverrideL", applyPidOverride(servo.override.L, command));
+          s.setState("pidOverrideL", applyPidOverride(servo.override.L, command), callerOf(ctx));
         },
-        async pidOverrideR(command) {
+        async pidOverrideR(command, ctx) {
           if ("value" in command) resume();
           if (!servo) return;
-          s.setState("pidOverrideR", applyPidOverride(servo.override.R, command));
+          s.setState("pidOverrideR", applyPidOverride(servo.override.R, command), callerOf(ctx));
         },
         async capture() {
           return captureSample();
@@ -484,8 +484,8 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
           records = [];
           await persistRecords();
         },
-        async finalize() {
-          s.setState("step", "FIN");
+        async finalize(_arg, ctx) {
+          s.setState("step", "FIN", callerOf(ctx));
           fit = null;
           s.telemetry({ finalized: false, fin: null });
           enterStep("FIN");
@@ -511,13 +511,13 @@ export default function calibrateExtrinsicSession(): ServerSession<typeof calibr
             fin: computeFinStats(fitted, { L: l ? l.A2V : null, R: r ? r.A2V : null }),
           });
         },
-        async setStep({ step }) {
+        async setStep({ step }, ctx) {
           if (step === "PRV" && !fit) return;
           // FIN is a review of CAPTURED records — a `?step=FIN` URL seed with
           // nothing captured lands on an empty review with a live Confirm
           // button; bounce back to CAL instead.
           if (step === "FIN" && records.length === 0) return;
-          s.setState("step", step);
+          s.setState("step", step, callerOf(ctx));
           enterStep(step);
         },
         async setPreviewTarget({ p }) {

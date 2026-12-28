@@ -8,7 +8,7 @@
 // everything the visit knows lives in it. A failed opening may be run again.
 // spec: docs/spec/orchestration/orchestrator-runtime.md#rig-app
 
-import { ConnectorError } from "@lib/connector/types";
+import { ConnectorError, type Caller } from "@lib/connector/types";
 import type { Contract } from "@lib/orchestrator/protocol";
 import { pathsOf } from "@lib/orchestrator/state-patch";
 import type { CalibratedTriple } from "./calibration.js";
@@ -91,22 +91,22 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>, F 
   app: RigApp<C, S, F, Optional>,
 ): ServerSession<C> {
   type Handler = (arg: unknown, ctx?: unknown) => unknown;
-  type AnyVisit = { commands: Record<string, Handler>; watch?: Record<string, (value: unknown, key: string) => void>; busy?(): string | null; shot?: Snapshot };
+  type AnyVisit = { commands: Record<string, Handler>; watch?: Record<string, (value: unknown, key: string, by: Caller) => void>; busy?(): string | null; shot?: Snapshot };
 
   return defineResourceSession(name, contract, (s) => {
     let visit: AnyVisit | null = null;
     /** The visit until its last cleanup has run: it takes no call any more, but may still be busy. */
     let unfinished: AnyVisit | null = null;
     /** State written since the cameras were leased, which an opening past its first reads would miss. */
-    const early = new Set<string>();
+    const early = new Map<string, Caller>();
     const files = app.files && captureAndRecord(name, s, app.files.note, app.files.center);
     const closed = `${name} is not open`;
     const settings = app.settings as Record<string, (arg: unknown, state: unknown) => StatePatch<C>> | undefined;
     const fileCommands = files?.commands as Record<string, Handler> | undefined;
 
-    const written = (value: unknown, key: string): void => {
-      if (visit) visit.watch?.[key]?.(value, key);
-      else early.add(key);
+    const written = (value: unknown, key: string, by: Caller): void => {
+      if (visit) visit.watch?.[key]?.(value, key, by);
+      else early.set(key, by);
     };
     const handler = (command: string): Handler => {
       const setting = settings?.[command];
@@ -155,7 +155,7 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>, F 
       scope.defer(() => {
         visit = null;
       });
-      for (const key of early) written((s.state as Record<string, unknown>)[key], key);
+      for (const [key, by] of early) written((s.state as Record<string, unknown>)[key], key, by);
       s.telemetry({ ready: !!triple } as never);
       monitor.done(current);
       monitor.complete();
@@ -176,7 +176,7 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>, F 
       },
       commands: Object.fromEntries(Object.keys(contract.commands).map((command) => [command, handler(command)])) as Commands<C>,
       watch: Object.fromEntries(Object.keys(contract.state).map((key) =>
-        [key, (value: unknown) => written(value, key)])) as unknown as SessionDefinition<C>["watch"],
+        [key, (value: unknown, _key: string, by: Caller) => written(value, key, by)])) as unknown as SessionDefinition<C>["watch"],
       busy: () => files?.busy() ?? unfinished?.busy?.() ?? null,
       expose: app.expose && ((state, telemetry) => {
         const list = app.expose!(state, telemetry);
