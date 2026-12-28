@@ -76,14 +76,14 @@ try {
   const movedFrom = steadyNowNs();
   let kept = found;
   for (let k = 1; k <= 15; k++) {
-    kept = await start(745 + 4 * k, 1 - 0.2 * k / 15, true);
+    kept = await start(745 + k, 1 - 0.2 * k / 15, true);
     await sleep(33);
   }
   const movedTo = steadyNowNs();
   await sleep(400);
   const second = expose(4, 1000, [first]);
   await sleep(400);
-  const own = await start(805, 0.8, false);
+  const own = await start(760, 0.8, false);
   console.log(`sweeps: found ${JSON.stringify(found)}, kept ${JSON.stringify(kept)}, own ${JSON.stringify(own)}`);
   // The clean part of a sweep grows by a sample or two as the scan shrinks; turns of its own free far more of it.
   assert(own.lengthUs - kept.lengthUs > 3 * Math.abs(kept.lengthUs - found.lengthUs), "keepTurns flies the turns it has");
@@ -99,6 +99,7 @@ try {
   const still = median(records.map(residual));
   console.log(`residual: moving ${moving}, still ${still} µrad`);
   assert(moving > 5 * still, `the edit shows in the residual: ${moving} against ${still} µrad`);
+  assert(moving < 1000, `an edit blends in step though a tour flew before: ${moving} µrad off the scan`);
 } finally {
   await rig.close();
 }
