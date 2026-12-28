@@ -137,3 +137,5 @@ export function createDrawing(deps: {
 
   return { refusals, setRefusal, drawSoon, cancelDraw, drawScanGeometry };
 }
+
+export type Drawing = ReturnType<typeof createDrawing>;

@@ -140,3 +140,5 @@ export function createGainRun({ s, settings, cameras, flown, writing }: GainRunD
 
   return { open, close, applyEye, apply, restore, context, gainFor };
 }
+
+export type GainRun = ReturnType<typeof createGainRun>;

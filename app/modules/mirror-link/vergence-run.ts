@@ -365,3 +365,5 @@ export function createVergenceRun({ s, pose, optics, nodes, tracks, hold, yields
     declared, sync, start, startAutomatic, byHand, stop, stopAutomatic, stay, set, holdDof, retarget, retune, flown,
   };
 }
+
+export type VergenceRun = ReturnType<typeof createVergenceRun>;

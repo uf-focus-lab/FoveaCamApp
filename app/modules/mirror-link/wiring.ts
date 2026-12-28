@@ -314,3 +314,5 @@ export function createWiring({ s, triple, centerAngles, declare, inputOf, linkEx
     },
   };
 }
+
+export type Wiring = ReturnType<typeof createWiring>;

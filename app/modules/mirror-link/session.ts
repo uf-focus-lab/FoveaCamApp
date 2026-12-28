@@ -10,14 +10,9 @@
 // are timed triggers at fixed offsets from the eye's phase anchor. Behavior
 // spec: docs/spec/application/mirror-link.md.
 
-import type { RecordedInForce } from "../../../docs/schema/fovea.js";
 import { postToMain } from "@orchestrator/main-link";
-import { zigzagMetadata } from "./raster-timing";
-import type { PhaseFrames, PhaseResult, PictureFault } from "./optical-detector";
-import { OpticalLock, phaseSamplingPlan, unknownDrift, type ClockDrift, type LockStatus } from "./optical-lock";
 import { captureJsonReplacer } from "@lib/capture-preview";
 import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
-import { setImmediate as yieldTurn } from "node:timers/promises";
 import { dirname, extname, isAbsolute, join } from "node:path";
 import { samePsfSelection } from "@lib/decoder-psf";
 import { writeFramePng } from "@orchestrator/frame-png";
@@ -32,9 +27,9 @@ import { loadIntrinsic, type CalibratedTriple } from "@orchestrator/calibration"
 import { ownGraph, type OwnedGraph } from "@orchestrator/graph";
 import { sizeOf } from "@orchestrator/graph-nodes";
 import { chainOf, MIRROR, mirrorLinkGraph, stripPipe, VERGENCE, widePipe } from "./graph";
-import { modelledVolts, motionNode, type LeaseFault } from "@orchestrator/motion-node";
-import { endsPrograms, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
-import { MotionStatusError, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
+import { modelledVolts } from "@orchestrator/motion-node";
+import { useMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import { statusOf } from "@lib/motion-status";
 import {
   radians,
   VOLT_TELEMETRY_INTERVAL_MS,
@@ -45,8 +40,9 @@ import type { StreamFaults } from "@lib/orchestrator/stream-faults";
 import { same } from "@orchestrator/persist-keys";
 import { validGain, ZIGZAG_AMPLITUDE_KEYS } from "./preferences";
 import { verticalScanFov } from "./amplitude";
-import { scanLimit } from "@lib/scan-limit";
 import { clampAutoVergenceTimeout } from "./vergence-timeout";
+import { createScanLock } from "./scan-lock";
+import { createScanRun } from "./scan-run";
 import { createVergenceRun } from "./vergence-run";
 import { createPose } from "./pose";
 import { createDrawing } from "./drawing";
@@ -54,21 +50,6 @@ import { createScanSettings } from "./scan-settings";
 import { createGainRun } from "./gain-run";
 import { createWiring } from "./wiring";
 import { createRecordContext } from "./record-context";
-import { startRefusal, validateTiming } from "./scan-checks";
-import {
-  appliedScan,
-  keepWindows,
-  sameTiming,
-  nextSlotNs,
-  exposedSpan,
-  refusalFor,
-  scanProgram,
-  type AppliedScan,
-  type EyeScanPlan,
-} from "./scan-program";
-import { EXPOSE_LEAD_NS, firstPassNs, fliesOther, flownOf, isRefused, isSilent, NO_OK_PERIODS, pathOf, phaseOf, stepBack, revisionInForce, type EyeRun } from "./eye-run";
-import { scanResidual } from "./residual";
-import type { ExposureRecord, ScanPhase } from "core/Motion";
 import { createRawRecording } from "@orchestrator/raw-recording";
 import { captureAccessories } from "@orchestrator/accessories";
 import { connectorSaveDirectory } from "@orchestrator/save-directory";
@@ -79,7 +60,6 @@ import {
   type CaptureHelper,
 } from "@orchestrator/capture-helper";
 import { captureRecordBusy, captureRecordCommands, openTriple } from "@orchestrator/triple-app";
-import { createVisionWorker } from "@orchestrator/vision-worker-host";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { createTriggerOpChain } from "@lib/trigger-sync";
 import { deriveFoveaIntrinsics } from "@lib/stereo";
@@ -88,37 +68,9 @@ import { setMatchScales } from "@orchestrator/match-chain";
 import type { VergenceResult } from "core/Tracker";
 import { hostNowNs } from "@orchestrator/time-align";
 import { errorLine } from "@lib/util/errors";
-import { usToNs } from "@lib/util/time";
 import type { Point2d } from "core/Geometry";
 import { EYES, type Eye } from "@lib/eyes";
-import {
-  MAX_CHECKER_SAMPLES,
-  mirrorLink,
-  type EyeDisplayPatch,
-  type MotionTelemetry,
-  type ScanProfile,
-  type ScanRefusal,
-  type ScanTelemetry,
-} from "./contract";
-import {
-  exposureFeasibility,
-  readoutSpacingUs,
-  UNKNOWN_LIMITS,
-  type TimingLimits,
-  type TriggeredTiming,
-} from "@lib/camera-timing";
-import { holdTriggeredCameras, type TriggeredHold } from "@orchestrator/camera-settings";
-
-/** Live replan throttle: at most one replan per this, latest geometry wins. */
-const REPLACE_INTERVAL_MS = 33;
-/** An edit is over this long after its last change: the scan then takes its own turns and windows. */
-const SETTLE_MS = 300;
-/** A search for a scan's turns shorter than this is not shown. */
-const PREPARING_AFTER_MS = 150;
-
-/** Phase reference lead: the first program must reach the controller before
- *  its phase zero. */
-const START_LEAD_NS = 30_000_000n;
+import { MAX_CHECKER_SAMPLES, mirrorLink, type EyeDisplayPatch } from "./contract";
 
 export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & { closeCheckerCollections(): Promise<void> } {
   let closeCheckerCollections!: () => Promise<void>;
@@ -135,8 +87,6 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       }));
     };
 
-    const now = () => performance.now();
-
     let motion: MotionSession | null = null;
     const wiring = createWiring({
       s, declare,
@@ -144,12 +94,12 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       inputOf: (id, moved) => graph!.inputsOf(id, () => queueMicrotask(moved))[0]!,
       linkExposures: (side, pipeId) => motion!.lease.linkExposures(side, pipeId),
       triple: () => triple,
-      flown: () => run?.eyes ?? null,
+      flown: () => scan.run?.eyes ?? null,
       decoders: () => decoders,
-      lock: { stop: stopPhase, sync: syncPhaseWorkers },
-      attaching: () => scanAllowed,
+      lock: { stop: side => lock.stop(side), sync: () => lock.sync() },
+      attaching: () => scan.allowed,
     });
-    const { scanPipes, openReader, closeReader, syncScanPipes, retireScanPipes, syncRectify, pushNominalH } = wiring;
+    const { scanPipes, openReader, closeReader, syncRectify, pushNominalH } = wiring;
 
     const pose = createPose({
       s,
@@ -157,10 +107,9 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       motion: () => motion,
       engaged: () => vergence.engaged,
       looping: () => vergence.looping,
-      scanning: () => scanActive,
+      scanning: () => scan.active,
     });
-    const { eyeTrim, voltsFor, centerAngles, eyeCenter, projectPx, aim } = pose;
-    const calibrated = () => motion?.calibrated ?? false;
+    const { eyeTrim, voltsFor, centerAngles, projectPx, aim } = pose;
 
     const vergence = createVergenceRun({
       s, pose,
@@ -177,15 +126,15 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         drop() { for (const side of EYES) motion?.lease.dropTrack(TRACK[side]); },
       },
       // A scan's needle is a ring, not the dot it is matched against.
-      hold: () => scanActive || centring,
-      yields: () => startsPending > 0,
+      hold: () => scan.active || scan.centring,
+      yields: () => scan.starting,
       halted: () => !!motion?.halted,
       queue: op => void queueScanOp(op),
       moved: publishScanGeometry,
     });
 
     const settings = createScanSettings({ s, publishScanGeometry });
-    const { tell, preferences, planFor, saveDisplay } = settings;
+    const { preferences, planFor, saveDisplay } = settings;
 
     /** Focal length of each fovea at neutral aim, in its frame's pixels. */
     const foveaFocalPx: Record<Eye, number | null> = { L: null, R: null };
@@ -193,9 +142,9 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     const drawing = createDrawing({
       s, pose, planFor, pushNominalH,
       triple: () => triple,
-      eyes: () => run?.eyes ?? null,
+      eyes: () => scan.run?.eyes ?? null,
     });
-    const { refusals, setRefusal, drawSoon, drawScanGeometry } = drawing;
+    const { refusals, drawSoon } = drawing;
 
     /** Republishes the drawn geometry on every input that moves or reshapes
      *  the pattern; while scanning, the same inputs schedule the throttled
@@ -205,7 +154,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       drawSoon();
       if (!triple) return;
       aim();
-      scheduleReplace();
+      scan.scheduleReplace();
     }
 
     function setTargetFromPixel(px: Point2d): void {
@@ -220,25 +169,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       publishScanGeometry();
     }
 
-    // --- scan lifecycle (spec §lifecycle) ----------------------------------
-    // Session-local intent: never persisted, never auto-resumed on re-entry.
-    // Each eye streams its own program against one phase reference; its
-    // exposures are queued at fixed offsets from the eye's phase anchor.
-
-    let scanActive = false;
-    /** A scan is being started about the pose the loop was on. */
-    let centring = false;
     /** Invalidates a queued drag-release engagement when intent changes. */
     let targetingEpoch = 0;
-    let startsPending = 0;
-    /** False from teardown until the next activate. */
-    let scanAllowed = false;
-    /** `stopScan` commands whose stop op has not run yet. */
-    let stopsPending = 0;
-    /** Halts so far: what was asked before one does not move the mirrors after it. */
-    let halts = 0;
-    /** Ends the wait for the planner's turns. */
-    let stopWaiting: (() => void) | null = null;
 
     /** FIFO over camera timing and the scan: a fast toggle must not
      *  interleave an apply with an in-flight restore. */
@@ -246,744 +178,47 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       if (statusOf(e).kind !== "cancelled") console.error("[mirror-link] scan op failed:", e);
     });
 
-    let scanBlocked: StatusView | null = null;
-    function publishScanBlocked(status: MotionStatus | null): void {
-      scanBlocked = status && statusView(status);
-      s.telemetry({ scan_blocked: scanBlocked });
-    }
-
-    /** Local mirror of the published `scan` readout (capture metadata reads it). */
-    let activeScan: ScanTelemetry | null = null;
-
-    // -- exposure records -----------------------------------------------------
-    const exposures = { ok: 0, late: 0, missed: 0, other: 0 };
-    let latenessUs = 0;
-    let stalled = false;
-    let warnedNoOk = false;
-    /** When the last edit was applied in full. */
-    let settledNs = 0n;
     let readStreamFaults = (): StreamFaults => ({});
-    let warnedMismatch = false;
-    const lastOkNs: Partial<Record<Eye, bigint>> = {};
-    /** The run's first record per eye: an exposure was due by then. */
-    const firstRecordNs: Partial<Record<Eye, bigint>> = {};
-    const lastRecord: Partial<Record<Eye, object>> = {};
 
-    function resetRunStats(): void {
-      exposures.ok = exposures.late = exposures.missed = exposures.other = 0;
-      latenessUs = 0;
-      stalled = false;
-      warnedNoOk = warnedMismatch = false;
-      delete lastOkNs.L; delete lastOkNs.R;
-      delete firstRecordNs.L; delete firstRecordNs.R;
-      delete lastRecord.L; delete lastRecord.R;
-    }
+    const lock = createScanLock({
+      s,
+      triple: () => triple,
+      eyes: () => scan.run?.eyes ?? null,
+      settling: () => scan.editing,
+      settledNs: () => scan.settledNs,
+      scanPipe: side => scanPipes[side]?.pipeId,
+      readers: wiring,
+      anchorFor: (...of) => scan.anchorFor(...of),
+      playEye: (...of) => scan.playEye(...of),
+      exposeEye: (...of) => scan.exposeEye(...of),
+    });
 
-    function motionPerf(): MotionTelemetry {
-      return {
-        running: scanActive && run !== null,
-        exposures: { ...exposures },
-        lateness_us: latenessUs,
-        stalled: scanActive && stalled,
-      };
-    }
-
-    function publishPerf(): void {
-      s.telemetry({ perf: { motion: motionPerf() } });
-    }
-
-    function onExposure(record: ExposureRecord): void {
-      const side = record.cameras.find((c): c is Eye => c === "L" || c === "R");
-      if (!run || !side || record.origin !== "request") return;
-      lastRecord[side] = {
-        id: record.id, request_id: record.requestId, occurrence: record.occurrence, status: record.status,
-        trigger_ns: record.triggerNs?.toString() ?? null, planned_open_us: record.plannedOpenUs.toString(),
-        pulse_us: record.pulseUs, calibration_id: record.calibrationId, profile: record.profile,
-      };
-      if (record.status === "Cancelled") return;
-      firstRecordNs[side] ??= hostNowNs();
-      const eye = run.eyes[side];
-      const current = record.requestId !== null && eye.requests.includes(record.requestId);
-      if (current && eye.replacing) {
-        eye.replacing = false;
-        endSettling();
-      }
-      if (record.status === "Ok") {
-        exposures.ok++;
-        lastOkNs[side] = hostNowNs();
-        if (current) eye.lastOkTriggerNs = record.triggerNs ?? 0n;
-        latenessUs = Number(record.triggerUs - record.plannedOpenUs);
-        if (stalled) { stalled = false; publishPerf(); }
-      } else if (record.status === "Late") exposures.late++;
-      else if (record.status === "Timeout") exposures.missed++;
-      else exposures.other++;
-    }
-
-    /** An eye that is silent → `stalled` and one warning per run. */
-    function watchNoOk(): void {
-      if (!scanActive || !run || settlesPending > 0) return;
-      const host = hostNowNs();
-      const missing = EYES.filter(side => {
-        const eye = run!.eyes[side];
-        return isSilent(lastOkNs[side] ?? firstRecordNs[side], settledNs, host, eye.applied.periodUs);
-      });
-      stalled = missing.length > 0;
-      if (stalled && !warnedNoOk) {
-        warnedNoOk = true;
-        const faults = readStreamFaults();
-        const silent = missing.filter(side => !faults[side]);
-        if (silent.length)
-          report("mirror-link", `no fovea exposure confirmed for ${NO_OK_PERIODS} periods on ${silent.join(" and ")} — check trigger/strobe cabling`, "warning");
-      }
-    }
-
-    // -- camera programming (spec §exposure-windows) -------------------------
-    /** The fovea cameras in trigger mode while a scan runs. */
-    let cameras: TriggeredHold | null = null;
-    const limitsOf = (side: Eye): TimingLimits => cameras?.limits(side) ?? UNKNOWN_LIMITS;
-
-    /** Arms `side` for `pulseUs`; the armed camera's rate limit is the scan's. */
-    async function armEye(side: Eye, t: CalibratedTriple, pulseUs: number): Promise<TriggeredTiming> {
-      cameras ??= holdTriggeredCameras(t.leases);
-      const timing = await cameras.arm(side, pulseUs);
-      const max = limitsOf(side).frame_rate_max;
-      settings.limitRate(side, Number.isFinite(max) ? max : null);
-      return timing;
-    }
-
-    /** Restores the cameras after `leave`, even when that throws. */
-    async function disarmCameras(leave?: () => void): Promise<void> {
-      await wiring.releaseCameras(async () => {
-        const held = cameras;
-        cameras = null;
-        const failures = await held?.restore() ?? [];
-        if (failures.length)
-          report("mirror-link", `camera timing restore incomplete: ${failures.join("; ")}`, "warning");
-      }, leave);
-    }
-
-    // -- the run -------------------------------------------------------------
-    let run: { id: number; eyes: Record<Eye, EyeRun> } | null = null;
-    let runIds = 0;
-    let revisions = 0;
-    /** Labels each phase anchor's exposures for the scan pipes. */
-    let exposurePrograms = 0;
-    /** Optical-lock offset of each eye's phase anchor (ns). */
-    const lockOffsetNs: Record<Eye, number> = { L: 0, R: 0 };
-    /** Learned by the lock, kept while a scan runs: an edit may replace the lock, not the clocks. */
-    const clockDrift: Record<Eye, ClockDrift> = { L: unknownDrift(), R: unknownDrift() };
-
-    function anchorFor(side: Eye, plan: EyeScanPlan, referenceNs: bigint): bigint {
-      return referenceNs + BigInt(Math.round(plan.phaseUs * 1000 + lockOffsetNs[side]));
-    }
-
-    /** The readout each camera needs from a close to its next open, as the
-     *  motion stream holds the eye's exposures to it. */
-    function readoutUs(side: Eye): number {
-      return readoutSpacingUs(limitsOf(side));
-    }
-
-    /** Stream `plan` on `side`: the planner's drawing of it, or the refusal
-     *  of a path leaving the mirror's range, which leaves the running program
-     *  untouched. */
-    async function playEye(side: Eye, plan: EyeScanPlan, center: Point2d, phase: ScanPhase, accepted: ScanProfile | null, keepTurns = false):
-        Promise<{ applied: AppliedScan; anchorNs: bigint; refusal: null } | { applied: null; refusal: ScanRefusal }> {
-      motion!.lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
-      try {
-        const drawn = await motion!.lease.scan(side, scanProgram(plan, center, keepTurns), phase);
-        const timing = side === "L" ? drawn.left : drawn.right;
-        if (!timing) throw new Error(`the planner drew no ${side} scan`);
-        return { applied: appliedScan(plan, timing, readoutUs(side)), anchorNs: drawn.phaseAnchorNs, refusal: null };
-      } catch (e) {
-        const error = e as { code?: unknown; message?: unknown };
-        if (typeof error.code !== "string") throw e;
-        if (error.code === "Superseded") throw new MotionStatusError({ kind: "cancelled" });
-        return { applied: null, refusal: { ...refusalFor(error.code, plan.profile, accepted), detail: String(error.message ?? "") } };
-      }
-    }
-
-    /** Finds the turns of these eyes' scans off this thread, both at once,
-     *  until a stop or `signal`: `playEye` then answers at once. */
-    async function findTurns(
-      eyes: { side: Eye; plan: EyeScanPlan; center: Point2d }[],
-      { keepTurns = false, signal }: { keepTurns?: boolean; signal?: AbortSignal } = {},
-    ): Promise<void> {
-      if (!eyes.length) return;
-      const stopped = new Promise<void>(resolve => {
-        stopWaiting = resolve;
-        signal?.addEventListener("abort", () => resolve(), { once: true });
-      });
-      const slow = setTimeout(() => s.telemetry({ scan_preparing: true }), PREPARING_AFTER_MS);
-      try {
-        await Promise.race([stopped,
-          Promise.all(eyes.map(({ side, plan, center }) => motion!.lease.prepareScan(side, scanProgram(plan, center, keepTurns))))]);
-      } finally {
-        stopWaiting = null;
-        clearTimeout(slow);
-        s.telemetry({ scan_preparing: false });
-      }
-    }
-
-    /** A stream without programs ends the run. A replan refused after its
-     *  shape was accepted leaves the lane on the previous scan, so its
-     *  exposures and pipes go back to it. */
-    function onFault(fault: LeaseFault): void {
-      if (endsPrograms(fault)) {
-        stopWaiting?.();
-        const kind = fault.source === "actuation" && fault.kind === "halted" ? "halted" : "stopped";
-        void queueScanOp(() => abortScanNow(fault.detail, kind));
-        return;
-      }
-      if (fault.source !== "planner" || fault.kind !== "plan") return;
-      if (pose.tracked) return; // the `vergence` node takes the step back itself
-      if (!run) return;
-      const side = fault.lane;
-      if (side !== "L" && side !== "R") return;
-      const eye = run.eyes[side];
-      const previous = eye.previous;
-      if (!previous) return;
-      eye.previous = null;
-      const { plan, center, keptTurns } = eye;
-      void queueScanOp(async () => {
-        if (!run || run.eyes[side] !== eye) return;
-        const back = stepBack(eye, { plan, center, keptTurns }, previous);
-        if (!back.refused) return void Object.assign(eye, back);
-        setRefusal(side, refusalFor(fault.detail, plan.profile, previous.plan.profile));
-        Object.assign(eye, back, { revision: ++revisions });
-        exposeEye(side, eye);
-        setInForce(side, null, BigInt(inForce[side]?.atSteadyNs ?? hostNowNs()));
-        if (settlesPending === 0) restoreInForce(side);
-        setSettling(true);
-        syncScanPipes();
-        publishReadouts();
-        publishScanGeometry();
-      });
-    }
-
-    /** Replace the eye's exposures: one repeating trigger per window at its
-     *  offset from the phase anchor, from the next slot that can still be met,
-     *  labelled with its window (`slot`) and this anchor (`program`). They
-     *  start once the eye is on the scan path, then fire through every later
-     *  edit; new ones take over from the ones they replace. */
-    function exposeEye(side: Eye, eye: EyeRun): void {
-      const replaced = eye.requests;
-      const fromNs = hostNowNs() + (replaced.length ? 0n : EXPOSE_LEAD_NS);
-      const { windows, periodUs } = eye.applied;
-      const periodNs = usToNs(periodUs);
-      const program = ++exposurePrograms;
-      const opens = windows.map(w => nextSlotNs(eye.anchorNs + usToNs(w.tOffsetUs), periodNs, fromNs));
-      eye.requests = windows.map((w, slot) =>
-        motion!.lease.expose({
-        cameras: [side], pulseUs: w.pulseUs, atNs: opens[slot]!, everyUs: periodUs, throughTransfers: true, replaces: replaced, slot, program,
-      }));
-      eye.settledAtNs = opens.reduce((a, b) => (b < a ? b : a));
-      eye.replacing = replaced.length > 0;
-      eye.lastOkTriggerNs = 0n;
-    }
-
-    function cancelEye(eye: EyeRun): void {
-      for (const id of eye.requests) motion?.lease.cancelExposure(id);
-      eye.requests = [];
-    }
-
-    async function startScanNow(asked: number, signal?: AbortSignal): Promise<boolean> {
-      if (scanActive) return true;
-      const t = triple;
-      const refusal = startRefusal({
-        cameras: () => scanAllowed && !!t && !!motion,
-        controller: () => !!motionNode().bound?.connected,
-        steerable: () => motion!.steerable(),
-        calibrated,
-      });
-      if (refusal?.status) publishScanBlocked(refusal.status);
-      if (refusal || !t || !motion) return false;
-      const plans = { L: planFor("L"), R: planFor("R") };
-      const { verge, shift } = vergence.flown();
-      tell("verge", verge);
-      tell("shift", shift);
-      const { stateRevision } = s;
-      const cancelled = () => !scanAllowed || triple !== t || halts !== asked || stopsPending > 0 || !!signal?.aborted;
-      // A Stop or a cancel sent during the synchronous register writes is
-      // received only once the event loop turns.
-      const leaveIfCancelled = async () => {
-        await yieldTurn();
-        if (cancelled()) throw new MotionStatusError({ kind: "cancelled" });
-      };
-      resetRunStats();
-      let streamed = false;
-      centring = true;
-      vergence.stay();
-      try {
-        await findTurns(EYES.map(side => ({ side, plan: plans[side], center: eyeCenter(side) })), { signal });
-        await leaveIfCancelled();
-        const referenceNs = hostNowNs() + START_LEAD_NS;
-        const drawn = {} as Record<Eye, { applied: AppliedScan; center: Point2d; anchorNs: bigint }>;
-        for (const side of EYES) {
-          const plan = plans[side];
-          const center = eyeCenter(side);
-          const anchorNs = anchorFor(side, plan, referenceNs);
-          const played = await playEye(side, plan, center, { phaseAnchorNs: anchorNs }, null);
-          setRefusal(side, played.refusal);
-          if (played.refusal) throw new MotionStatusError({ kind: "refused", eye: side, fault: played.refusal.fault, detail: played.refusal.detail });
-          streamed = true;
-          drawn[side] = { applied: played.applied, center, anchorNs };
-        }
-        wiring.holdCameras();
-        const timings = {} as Record<Eye, TriggeredTiming>;
-        for (const side of EYES) {
-          timings[side] = await armEye(side, t, drawn[side].applied.windows[0]!.pulseUs).catch(e => {
-            throw new MotionStatusError({ kind: "exposure", eye: side, detail: errorLine(e) });
-          });
-          await leaveIfCancelled();
-        }
-        // The armed cameras' readouts space the windows.
-        motion.lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
-        for (const side of EYES) {
-          drawn[side].applied = appliedScan(plans[side], drawn[side].applied.timing, readoutUs(side));
-          validateTiming(side, drawn[side].applied, timings[side], limitsOf(side));
-        }
-        const eyes = {} as Record<Eye, EyeRun>;
-        for (const side of EYES) {
-          eyes[side] = {
-            plan: plans[side], ...drawn[side], referenceNs, keptTurns: false, timing: timings[side], previous: null,
-            requests: [], settledAtNs: 0n, replacing: false, lastOkTriggerNs: 0n, refused: null, revision: ++revisions, startedAtNs: referenceNs, stateRevision,
-          };
-          exposeEye(side, eyes[side]);
-        }
-        run = { id: ++runIds, eyes };
-        scanActive = true;
-        pose.tracked = centring = false;
-        syncScanPipes();
-        for (const side of EYES) {
-          await gains.applyEye(side, plans[side].mode);
-          await leaveIfCancelled();
-        }
-        publishScanBlocked(null);
-        publishReadouts();
-        publishScanGeometry();
-        pushRingEnabled();
-        publishPerf();
-        for (const side of EYES) setInForce(side, stateRevision, run.eyes[side].settledAtNs);
-        // An edit made while the start was preparing.
-        scheduleReplace();
-        return true;
-      } catch (e) {
-        const current = run;
-        run = null;
-        scanActive = centring = false;
-        vergence.sync();
-        cancelReplace();
-        try {
-          if (current) for (const side of EYES) cancelEye(current.eyes[side]);
-          if (streamed) {
-            pose.tracked = false; // an eye's scan took its lane from the loop
-            aim();
-          }
-          retireScanPipes();
-        } finally {
-          await disarmCameras();
-          activeScan = null;
-          s.telemetry({ scan: null, scan_eyes: { L: null, R: null } });
-          await gains.apply("preview");
-          if (!cancelled()) publishScanBlocked(statusOf(e));
-        }
-        return false;
-      }
-    }
-
-    /** Replan the eyes whose program changed, re-expose the eyes whose
-     *  windows changed by more than a controller tick; the scan never stops.
-     *  While an edit goes on the eyes fly the turns last found, exposed as
-     *  before; once it settles they take their own. */
-    async function updateScanNow(editing = true): Promise<void> {
-      const t = triple;
-      if (!scanActive || !run || !t || !motion || motion.halted) return;
-      const current = run, asked = halts, askedRevision = s.stateRevision;
-      const next = EYES.map((side) => {
-        const plan = planFor(side);
-        const center = eyeCenter(side);
-        const eye = current.eyes[side];
-        const samePath = pathOf(plan, center) === pathOf(eye.plan, eye.center) && (editing || !eye.keptTurns);
-        return { side, eye, plan, center, samePath };
-      });
-      await findTurns(next.filter(n => !n.samePath && !isRefused(n.eye, n.plan, n.center, editing)), { keepTurns: editing });
-      if (run !== current || stopsPending > 0 || halts !== asked) return;
-      let changed = false;
-      for (const { side, eye, plan: searched, center, samePath } of next) {
-        const newestRevision = s.stateRevision;
-        // The rest of a newer edit flies with the path in hand; its own path
-        // is the next replan's.
-        const newest = planFor(side);
-        const plan = pathOf(newest, eyeCenter(side)) === pathOf(searched, center) ? newest : searched;
-        if (isRefused(eye, plan, center, editing)) continue;
-        eye.refused = null;
-        let { referenceNs, carryPhase } = phaseOf(plan, eye, current.eyes[side === "L" ? "R" : "L"]);
-        let anchorNs = anchorFor(side, plan, referenceNs);
-        const sameProgram = samePath && !carryPhase && anchorNs === eye.anchorNs;
-        let applied = eye.applied;
-        if (sameProgram) {
-          if (refusals[side]) {
-            setRefusal(side, null);
-            drawScanGeometry();
-          }
-          if (same(plan.profile, eye.plan.profile)) continue;
-          applied = appliedScan(plan, eye.applied.timing, readoutUs(side));
-        } else {
-          // The lock may take a refused step back while this plays: the next replan's.
-          const offsetNs = anchorFor(side, plan, 0n);
-          const played = await playEye(side, plan, center, { phaseAnchorNs: anchorNs, carryPhase }, eye.plan.profile, editing);
-          setRefusal(side, played.refusal);
-          if (played.refusal) {
-            drawScanGeometry();
-            continue;
-          }
-          applied = played.applied;
-          anchorNs = played.anchorNs;
-          referenceNs = anchorNs - offsetNs;
-          eye.previous = flownOf(eye);
-        }
-        applied = editing && sameTiming(plan, eye.plan) ? { ...applied, windows: eye.applied.windows } : keepWindows(eye.applied, applied);
-        const rewindowed = applied.windows !== eye.applied.windows || anchorNs !== eye.anchorNs;
-        let timing = eye.timing;
-        const { pulseUs } = applied.windows[0]!;
-        if (pulseUs !== eye.applied.windows[0]!.pulseUs) {
-          try {
-            // A TriggerWidth camera exposes for the pulse: only a Timed one is armed for it.
-            if (timing.exposure_mode === "Timed") {
-              timing = await armEye(side, t, pulseUs);
-              motion!.lease.setReadout({ L: readoutUs("L"), R: readoutUs("R") });
-              applied = appliedScan(plan, applied.timing, readoutUs(side));
-            }
-            validateTiming(side, applied, timing, limitsOf(side));
-          } catch (e) {
-            return abortScanNow(`${side} scan update failed: ${errorLine(e)}`);
-          }
-          if (run !== current || halts !== asked) return;
-        }
-        Object.assign(eye, {
-          plan, applied, center, referenceNs, anchorNs, timing, revision: ++revisions,
-          stateRevision: plan === newest ? newestRevision : askedRevision,
-          keptTurns: sameProgram ? eye.keptTurns : editing && !!plan.fastest,
-        });
-        if (rewindowed) exposeEye(side, eye);
-        changed = true;
-      }
-      if (!changed) return;
-      try {
-        syncScanPipes();
-      } catch (e) {
-        return abortScanNow(`scan pipe rebuild failed: ${errorLine(e)}`);
-      }
-      await gains.apply();
-      publishReadouts();
-      drawSoon();
-    }
-
-    async function stopScanNow(): Promise<void> {
-      const current = run;
-      run = null;
-      scanActive = false;
-      vergence.sync();
-      cancelReplace();
-      try {
-        await disarmCameras(() => {
-          for (const side of EYES) if (current) cancelEye(current.eyes[side]);
-          aim();
-          retireScanPipes();
-        });
-      } finally {
-        activeScan = null;
-        lockOffsetNs.L = lockOffsetNs.R = 0;
-        for (const side of EYES) clockDrift[side] = unknownDrift();
-        splitReadouts = { L: null, R: null };
-        s.telemetry({ scan: null, scan_eyes: splitReadouts });
-        for (const [what, fn] of [["ring enable", pushRingEnabled], ["ring readout reset", resetRingTelemetry]] as const)
-          try { fn(); } catch (e) { report("mirror-link", `scan stop: ${what} failed: ${errorLine(e)}`, "warning"); }
-        try {
-          await gains.apply("preview");
-        } finally {
-          publishPerf();
-          publishScanGeometry();
-        }
-      }
-    }
-
-    async function abortScanNow(reason: string, kind: "stopped" | "halted" = "stopped"): Promise<void> {
-      if (!scanActive) return;
-      await stopScanNow();
-      publishScanBlocked({ kind, detail: reason });
-      report("mirror-link", reason, "warning");
-    }
-
-    /** Watch for missing exposures. */
-    function tickScan(): void {
-      if (!run) return;
-      watchNoOk();
-    }
-
-    let splitReadouts: { L: ScanTelemetry | null; R: ScanTelemetry | null } = { L: null, R: null };
-
-    function publishReadouts(): void {
-      if (!run) return;
-      const current = run;
-      const readout = (side: Eye): ScanTelemetry => {
-        const { plan, applied, timing } = current.eyes[side];
-        const p = plan.profile;
-        const reasons = exposureFeasibility(applied.windows, applied.periodUs, timing, limitsOf(side))
-          .map(r => r.detail);
-        return {
-          mode: plan.mode, hz: plan.hz,
-          amp_deg: p.scan_mode === "zigzag" ? p.zigzag_amp_x : p.scan_amp,
-          period_us: applied.periodUs,
-          ...(p.scan_mode === "zigzag" ? { zigzag: zigzagMetadata(p) } : {}),
-          windows: applied.windows.map(w => ({ t_offset_us: w.tOffsetUs, pulse_us: w.pulseUs })),
-          batches: applied.batches,
-          drawn: { row_us: applied.timing.rowUs, pitch_us: applied.timing.rowUs + applied.timing.turnUs, limit_use: applied.timing.limitUse },
-          valid_fraction: applied.validFraction,
-          fastest: applied.timing.fastest,
-          residual: scanResidual({
-            reach: applied.timing.reach, span: exposedSpan(applied), focalPx: foveaFocalPx[side],
-            // The planner gives no spread for a repeating scan.
-            departures: [{ rad: applied.timing.residualRad, d: applied.timing.residualD }],
-          }),
-          limited_by: scanLimit(applied.timing),
-          exposure_mode: timing.exposure_mode,
-          exposure_us: { L: side === "L" ? timing.exposure_us : 0, R: side === "R" ? timing.exposure_us : 0 },
-          frame_rate: { L: side === "L" ? timing.frame_rate : 0, R: side === "R" ? timing.frame_rate : 0 },
-          mismatch: reasons.length > 0, mismatch_reason: reasons.length ? reasons.join("; ") : null,
-        };
-      };
-      splitReadouts = { L: readout("L"), R: readout("R") };
-      activeScan = {
-        ...splitReadouts.L!,
-        exposure_us: { L: splitReadouts.L!.exposure_us.L, R: splitReadouts.R!.exposure_us.R },
-        frame_rate: { L: splitReadouts.L!.frame_rate.L, R: splitReadouts.R!.frame_rate.R },
-        mismatch: !!(splitReadouts.L?.mismatch || splitReadouts.R?.mismatch),
-        mismatch_reason: [splitReadouts.L?.mismatch_reason, splitReadouts.R?.mismatch_reason].filter((x, i, a) => x && a.indexOf(x) === i).join("; ") || null,
-      };
-      s.telemetry({ scan: activeScan, scan_eyes: splitReadouts });
-      pushRingEnabled();
-      if (activeScan.mismatch && !warnedMismatch) {
-        warnedMismatch = true;
-        report("mirror-link", `the cameras cannot take the exposure windows as asked: ${activeScan.mismatch_reason}`, "warning");
-      }
-      if (!activeScan.mismatch) warnedMismatch = false;
-    }
-
-    // -- snake optical lock (spec §optical-lock) -------------------------------
-    // The lock moves only the eye's phase anchor: the mirror path and its
-    // exposures shift together. A sample counts once every exposure taken at
-    // the previous offset has drained.
-
-    const phaseWorkers: Partial<Record<Eye, { dispose(): void; edited(): void }>> = {};
-    const phaseFeedback: typeof mirrorLink.telemetry.snake_feedback = { L: null, R: null };
-
-    function stopPhase(side: Eye): void {
-      const worker = phaseWorkers[side];
-      delete phaseWorkers[side];
-      worker?.dispose();
-      if (phaseFeedback[side]) {
-        phaseFeedback[side] = null;
-        s.telemetry({ snake_feedback: { ...phaseFeedback } });
-      }
-    }
-
-    function syncPhaseWorkers(): void {
-      for (const side of EYES) {
-        const eye = run?.eyes[side];
-        if (!triple || !eye || !s.state.snake_lock[side] || eye.plan.mode !== "zigzag") {
-          stopPhase(side);
-          continue;
-        }
-        if (phaseWorkers[side]) continue;
-        const params = phaseSamplingPlan(eye.applied);
-        const loop = new OpticalLock(eye.plan.profile.zigzag_row_duration_us + eye.plan.profile.zigzag_row_blank_us, clockDrift[side]);
-        let { revision } = eye, editedNs = 0n;
-        let seen: PhaseFrames = { frames: 0, lit: 0, spacingMs: null, matched: null, dropped: 0, restarts: 0 };
-        const publish = (status: LockStatus, misaligned: number | null = null, fault: PictureFault | null = null) => {
-          phaseFeedback[side] = { status, misaligned, fault, ...seen, offsetUs: lockOffsetNs[side] / 1000 };
-          s.telemetry({ snake_feedback: { ...phaseFeedback } });
-        };
-        if (!params) { publish("Check timing"); continue; }
-        const source = params.stacked ? scanPipes[side]?.pipeId : nodeId.convert(triple.leases[side].camera.serial);
-        if (!source) { publish("Unavailable"); continue; }
-        const id = `snake-phase/${side}`;
-        try {
-          const { input } = openReader(id, { kind: "snake-phase", eye: side, pipe: source }, () => {
-            stopPhase(side);
-            syncPhaseWorkers();
-          });
-          const handle = {
-            dispose() {
-              try { worker.terminate(); } finally { closeReader(id); }
-            },
-            edited() {
-              editedNs = hostNowNs();
-              loop.restart();
-              publish(loop.state);
-            },
-          };
-          const current = () => phaseWorkers[side] === handle && run?.eyes[side] === eye;
-          let stepping = false;
-          /** The first frame whose whole pass was exposed at the offset flown and since the last edit. */
-          const freshNs = () => firstPassNs(eye, editedNs, settledNs);
-          const worker = createVisionWorker({ pipes: [input], params, meterName: id }, result => {
-            if (!current()) return;
-            const { misaligned, fault = null, deviceTimestamp, ...frames } = result.values as PhaseResult;
-            seen = frames;
-            // A step replays the program flown: an edit on its way would be undone.
-            const due = misaligned !== undefined && !stepping && settlesPending === 0 && BigInt(Math.round(deviceTimestamp)) >= freshNs();
-            if (!due) {
-              const last = phaseFeedback[side];
-              publish(last?.status ?? loop.state, last?.misaligned, last?.fault);
-              return;
-            }
-            if (revision !== eye.revision) {
-              loop.restart();
-              revision = eye.revision;
-            }
-            const delta = loop.observe(misaligned);
-            if (delta) {
-              lockOffsetNs[side] += delta;
-              const anchorNs = anchorFor(side, eye.plan, eye.referenceNs);
-              stepping = true;
-              void playEye(side, eye.plan, eye.center, { phaseAnchorNs: anchorNs }, eye.plan.profile).then((played) => {
-                if (!current()) return;
-                if (played.refusal) {
-                  lockOffsetNs[side] -= delta;
-                  stopPhase(side);
-                  publish("Refused");
-                  return;
-                }
-                eye.anchorNs = anchorNs;
-                exposeEye(side, eye);
-                stepping = false;
-                publish(loop.state, misaligned, fault);
-              }, (e) => {
-                lockOffsetNs[side] -= delta;
-                stopPhase(side);
-                publish("Refused");
-                if (statusOf(e).kind !== "cancelled") report("mirror-link", side + " phase replan: " + errorLine(e), "warning");
-              });
-              return;
-            }
-            publish(loop.state, misaligned, fault);
-          });
-          phaseWorkers[side] = handle;
-          publish("Searching");
-        } catch (e) {
-          if (phaseWorkers[side]) stopPhase(side);
-          else closeReader(id);
-          publish("Unavailable");
-          report("mirror-link", side + " phase detector: " + errorLine(e), "warning");
-        }
-      }
-    }
-
-    // Coalesce live geometry changes at 30 Hz; latest wins.
-    let replaceTimer: ReturnType<typeof setTimeout> | null = null;
-    let replaceQueued = false;
-    let lastReplaceAt = -Infinity;
-    let settleTimer: ReturnType<typeof setTimeout> | null = null;
-    let settling = false;
-    /** Settles waiting for their timer or their turn on the chain. */
-    let settlesPending = 0;
-
-    function setSettling(value: boolean): void {
-      if (settling === value) return;
-      settling = value;
-      s.telemetry({ scan_settling: value });
-    }
-
-    /** Settled once no settle is pending and no replaced exposure can still arrive. */
-    function endSettling(): void {
-      if (settlesPending === 0 && !EYES.some(side => run?.eyes[side].replacing)) setSettling(false);
-    }
-
-    /** Whether an eye flies something other than its profile and center ask for. */
-    const eyeEdited = (side: Eye) => {
-      if (!run) return false;
-      return fliesOther(run.eyes[side], planFor(side), eyeCenter(side));
-    };
-    const edited = () => EYES.some(eyeEdited);
-
-    /** What each eye flies, as a recording holds it. */
-    const inForce: Record<Eye, RecordedInForce | null> = { L: null, R: null };
-    let tellInForce: (record: RecordedInForce) => void = () => {};
-    function setInForce(eye: Eye, revision: number | null, fromNs: bigint): void {
-      if (inForce[eye]?.inForce === revision) return;
-      tellInForce(inForce[eye] = { inForce: revision, eye, atSteadyNs: fromNs.toString() });
-    }
-
-    /** After an edit: the settings asked for, or those last flown when the planner refused them. */
-    function restoreInForce(side: Eye): void {
-      if (!run || inForce[side]?.inForce !== null) return;
-      const eye = run.eyes[side];
-      const revision = revisionInForce({ edited: eyeEdited(side), refused: refusals[side] !== null, flown: eye.stateRevision, asked: s.stateRevision });
-      if (revision !== null) setInForce(side, revision, firstPassNs(eye, settledNs));
-    }
-
-    function scheduleReplace(): void {
-      if (!scanActive) return;
-      for (const side of EYES) if (eyeEdited(side)) {
-        phaseWorkers[side]?.edited();
-        setInForce(side, null, hostNowNs());
-      }
-      // Reverting a refused edit asks for what already flies: the settle clears the refusal.
-      if (edited() || EYES.some(side => refusals[side])) setSettling(true);
-      if (settleTimer) clearTimeout(settleTimer);
-      else settlesPending++;
-      settleTimer = setTimeout(() => {
-        settleTimer = null;
-        void queueScanOp(async () => {
-          try { await updateScanNow(false); }
-          finally {
-            settlesPending--;
-            settledNs = hostNowNs();
-            if (settlesPending === 0) for (const side of EYES) restoreInForce(side);
-            endSettling();
-          }
-        });
-      }, SETTLE_MS);
-      if (replaceTimer || replaceQueued) return;
-      const wait = Math.max(0, lastReplaceAt + REPLACE_INTERVAL_MS - now());
-      replaceTimer = setTimeout(() => {
-        replaceTimer = null;
-        replaceQueued = true;
-        lastReplaceAt = now();
-        void queueScanOp(async () => {
-          replaceQueued = false;
-          await updateScanNow();
-        });
-      }, wait);
-    }
-
-    function cancelReplace(): void {
-      for (const timer of [replaceTimer, settleTimer]) if (timer) clearTimeout(timer);
-      if (settleTimer) settlesPending--;
-      replaceTimer = settleTimer = null;
-      replaceQueued = false;
-      for (const side of EYES) {
-        if (inForce[side]) setInForce(side, null, hostNowNs());
-        inForce[side] = null;
-      }
-      setSettling(false);
-    }
+    const scan = createScanRun({
+      s, pose, settings, drawing, vergence, wiring, lock,
+      gains: () => gains,
+      readers: { sync: () => pushRingEnabled(), reset: () => resetRingTelemetry() },
+      triple: () => triple,
+      motion: () => motion,
+      streamFaults: () => readStreamFaults(),
+      focalPx: side => foveaFocalPx[side],
+      queue: queueScanOp,
+      publishScanGeometry,
+    });
 
     const cameraIntrinsics: Record<Eye, unknown> = { L: null, R: null };
 
     const gains = createGainRun({
       s, settings,
       cameras: () => triple?.leases ?? null,
-      flown: () => scanActive && run ? { L: run.eyes.L.plan.mode, R: run.eyes.R.plan.mode } : null,
-      writing: side => phaseWorkers[side]?.edited(),
+      flown: () => scan.active && scan.run ? { L: scan.run.eyes.L.plan.mode, R: scan.run.eyes.R.plan.mode } : null,
+      writing: side => lock.edited(side),
     });
 
     function patchDisplay(side: Eye, patch: EyeDisplayPatch, by: Author, linked?: boolean): void {
       const { rectifyChanged, gainsChanged } = settings.editDisplay(side, patch, by, linked);
       if (rectifyChanged) void queueScanOp(async () => {
         const failure = syncRectify();
-        if (failure !== null) await abortScanNow(`scan pipe rebuild failed: ${errorLine(failure)}`);
+        if (failure !== null) await scan.abort(`scan pipe rebuild failed: ${errorLine(failure)}`);
       });
       if (!gainsChanged || gainQueued) return;
       gainQueued = true;
@@ -1004,9 +239,9 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     const decoders = createDecoders({
       s, checkerCollections, openReader, closeReader,
       triple: () => triple,
-      run: () => run,
-      scanActive: () => scanActive,
-      scanReadout: side => splitReadouts[side],
+      run: () => scan.run,
+      scanActive: () => scan.active,
+      scanReadout: side => scan.readouts.eyes[side],
       alternating: side => scanPipes[side]?.node.kind === "alternating",
       isRectified: side => wiring.rectified.has(side),
       source: wiring.decoderSource,
@@ -1022,12 +257,12 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       s, pose, decoders, settings, gainFor: gains.gainFor,
       vergenceFlown: vergence.flown,
       triple: () => triple,
-      run: () => run,
-      scanActive: () => scanActive,
-      scanAllowed: () => scanAllowed,
-      readouts: () => ({ scan: activeScan, eyes: splitReadouts }),
-      lock: side => ({ offsetNs: lockOffsetNs[side], feedback: phaseFeedback[side] }),
-      lastRecord: side => lastRecord[side],
+      run: () => scan.run,
+      scanActive: () => scan.active,
+      scanAllowed: () => scan.allowed,
+      readouts: () => scan.readouts,
+      lock: side => ({ offsetNs: lock.offsetNs[side], feedback: lock.feedback[side] }),
+      lastRecord: scan.lastRecord,
       intrinsic: side => cameraIntrinsics[side],
       isRectified: side => wiring.rectified.has(side),
       warp: side => wiring.pushedH[side],
@@ -1038,10 +273,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     const recording = createRawRecording({
       connectors: () => s.connectors,
       settings: (tell) => {
-        const unfollow = s.followState(tell);
-        for (const side of EYES) if (inForce[side]) tell(inForce[side]);
-        tellInForce = tell;
-        return () => { unfollow(); tellInForce = () => {}; };
+        const ends = [s.followState(tell), scan.followInForce(tell)];
+        return () => { for (const end of ends) end(); };
       },
       id: "recorder/mirror-link",
       streams: () =>
@@ -1064,12 +297,12 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         settings.setScanLinked(linked, "L", by);
         settings.editScanProfiles({ L, R }, by);
       },
-      scanning: () => scanActive && !!run,
-      settling: () => settling,
+      scanning: () => scan.active && !!scan.run,
+      settling: () => scan.settling,
       refusal: () => EYES.flatMap(side => refusals[side] ? [`${side}: ${refusals[side].detail ?? refusals[side].fault}`] : []).join("; ") || null,
-      revision: () => EYES.map(side => run?.eyes[side].revision).join("/"),
-      exposedAtNs: side => run?.eyes[side].lastOkTriggerNs ?? 0n,
-      timing: () => splitReadouts,
+      revision: () => EYES.map(side => scan.run?.eyes[side].revision).join("/"),
+      exposedAtNs: side => scan.run?.eyes[side].lastOkTriggerNs ?? 0n,
+      timing: () => scan.readouts.eyes,
       async shoot(options) {
         if (!captureHelper) throw new Error("Capture not ready");
         return captureHelper.saveShot(await nextConnectorCapture(), options);
@@ -1217,28 +450,24 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         aim: () => {
           pose.tracked = false;
           aim();
-          if (scanActive) scheduleReplace();
+          scan.scheduleReplace();
         },
         halted: (on) => {
-          if (on) pose.tracked = false, halts++;
+          if (on) pose.tracked = false, scan.halted();
           vergence.sync();
         },
-        outputOff: (off) => {
-          if (off && !scanActive) publishScanBlocked({ kind: "halted" });
-          else if (!off && scanBlocked?.kind === "halted") publishScanBlocked(null);
-        },
+        outputOff: scan.outputOff,
       });
       scope.defer(() => {
         motion = null;
         pose.tracked = false;
       });
       vergence.linkTracks();
-      scope.defer(motion.lease.onExposure(onExposure));
-      scope.defer(motion.lease.onFault(onFault));
+      scope.defer(motion.lease.onExposure(scan.onExposure));
+      scope.defer(motion.lease.onFault(scan.onFault));
       // Runs first: the scan stops while the lease and the cameras are live (spec §teardown).
       scope.defer(async () => {
-        scanAllowed = false;
-        stopWaiting?.();
+        scan.close();
         decoders.psfVisible = false;
         for (const side of EYES) {
           psfFocus[side] = null;
@@ -1256,7 +485,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
             report("mirror-link", `vergence stop failed on teardown: ${errorLine(e)}`, "warning");
           }
           try {
-            await stopScanNow();
+            await scan.stopNow();
           } catch (e) {
             report("mirror-link", `scan stop failed on teardown: ${errorLine(e)}`, "warning");
           } finally {
@@ -1265,20 +494,20 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         });
       });
 
-      scanAllowed = true;
+      scan.open();
       // Telemetry tick: watches for missing exposures.
       const ticker = setInterval(() => {
-        tickScan();
+        scan.tick();
         const A = centerAngles();
         const V = voltsFor(A);
         // The scan's centre while it runs, else where the mirrors are.
-        const pose = scanActive ? null : motion?.lease.poseAt(hostNowNs());
+        const pose = scan.active ? null : motion?.lease.poseAt(hostNowNs());
         const volt = { L: modelledVolts(pose, "L") ?? V.l, R: modelledVolts(pose, "R") ?? V.r };
         s.telemetry({
           volt,
           L_PX: projectPx(t.conv.V2A.L(volt.L)),
           R_PX: projectPx(t.conv.V2A.R(volt.R)),
-          perf: { motion: motionPerf() },
+          perf: { motion: scan.motionPerf() },
         });
       }, VOLT_TELEMETRY_INTERVAL_MS);
       scope.defer(() => clearInterval(ticker));
@@ -1335,8 +564,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         ...settings.watch,
         snake_lock() {
           void queueScanOp(async () => {
-            for (const side of EYES) if (!s.state.snake_lock[side]) stopPhase(side);
-            syncPhaseWorkers();
+            for (const side of EYES) if (!s.state.snake_lock[side]) lock.stop(side);
+            lock.sync();
           });
         },
         // Gain rides the SAME FIFO chain as the exposure ops (spec §gain) — a
@@ -1367,7 +596,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       },
       commands: {
         async inspectDecoder({ requests }) {
-          if (!scanAllowed) return {};
+          if (!scan.allowed) return {};
           const frozen = EYES.flatMap(side => {
             const request = requests[side];
             return request ? [[side, freezeInspection(side, request)] as const] : [];
@@ -1491,7 +720,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           motion?.steerable();
         },
         async finishSteer() {
-          if (!scanAllowed || scanActive || startsPending || !triple)
+          if (!scan.allowed || scan.active || scan.starting || !triple)
             return false;
           const epoch = targetingEpoch;
           const t = triple;
@@ -1499,9 +728,9 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           await queueScanOp(async () => {
             if (
               epoch !== targetingEpoch ||
-              !scanAllowed ||
-              scanActive ||
-              startsPending ||
+              !scan.allowed ||
+              scan.active ||
+              scan.starting ||
               triple !== t
             )
               return;
@@ -1538,39 +767,14 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         async startScan(_arg, ctx) {
           targetingEpoch++;
           vergence.clearDeadline();
-          if (scanActive) return true;
-          const signal = ctx?.signal, asked = halts;
-          startsPending++;
-          vergence.sync();
-          let ok = false;
-          try {
-            await queueScanOp(async () => {
-              if (signal?.aborted || halts !== asked) return;
-              vergence.stopAutomatic();
-              ok = await startScanNow(asked, signal);
-            });
-          } finally {
-            startsPending--;
-            vergence.sync();
-          }
+          const signal = ctx?.signal, ok = await scan.start(signal);
           if (!ok && signal) {
             signal.throwIfAborted();
-            throw new ConnectorError("refused", scanBlocked?.title ?? "The scan did not start.");
+            throw new ConnectorError("refused", scan.blocked?.title ?? "The scan did not start.");
           }
           return ok;
         },
-        async stopScan() {
-          // The request is visible to a start/restart ALREADY in flight (it
-          // must not send its START); it clears when this stop op runs, so a
-          // start commanded after it proceeds normally.
-          stopsPending++;
-          stopWaiting?.();
-          await queueScanOp(async () => {
-            stopsPending--;
-            await stopScanNow();
-          });
-          publishScanBlocked(null);
-        },
+        stopScan: scan.stop,
         getConfig: connectorCommands.getConfig,
         setConfig: connectorCommands.setConfig,
         capture: connectorCommands.capture,

@@ -46,7 +46,8 @@ export const JS_READERS: Record<string, Partial<Record<JsReader, readonly Reader
   "modules/calibrate-rig/rig-solver.ts": { worker: ["solver"] },
   "modules/disparity-scope/session.ts": { tap: ["control", "display"] },
   "modules/mirror-link/decoders.ts": { worker: ["display"] },
-  "modules/mirror-link/session.ts": { tap: ["control"], worker: ["control"] },
+  "modules/mirror-link/scan-lock.ts": { worker: ["control"] },
+  "modules/mirror-link/session.ts": { tap: ["control"] },
   "modules/multi-fovea/auto-detection.ts": { worker: ["control"] },
   "modules/multi-fovea/RollingPanel.vue": { observe: ["control", "control"] },
   "modules/multi-fovea/session.ts": { iterate: ["control"] },
@@ -68,12 +69,12 @@ export const CONTROL_DEBT: readonly { app: string; edge: string; file: string; c
   },
   {
     app: "mirror-link", edge: "vergence -> the operator's pose -> centre of the next scan",
-    file: "modules/mirror-link/vergence-run.ts", call: "dof = { pan: { x: r.dof.panX",
+    file: "modules/mirror-link/session.ts", call: "tap<VergenceResult>(VERGENCE, \"control\", read)",
     stays: "for good: a scan starts where the operator sees the eyes, once per start",
   },
   {
     app: "mirror-link", edge: "snake-phase worker -> optical lock -> scan",
-    file: "modules/mirror-link/session.ts", call: "loop.observe(",
+    file: "modules/mirror-link/scan-lock.ts", call: "loop.observe(",
     stays: "until the phase detector is a node; it replays the scan at most once per settled period",
   },
   {

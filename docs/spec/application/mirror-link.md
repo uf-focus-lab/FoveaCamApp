@@ -20,6 +20,9 @@ gain, rectification and vergence share. What it uses, in `app/modules/mirror-lin
 - **`scan-settings.ts`**: Both eyes' settings are linked, limited, given defaults and saved in one place.
 - **`drawing.ts`**: The views draw the scan asked for, and what flies where that differs, at most 30 times a second.
 - **`record-context.ts`**: A capture or a frozen frame states the scan, pose and cameras it was taken with.
+- **`scan-run.ts`**: A scan starts, changes and ends as one ordered list of lease and camera calls. The hold on
+  the cameras comes before the first is armed, and goes after they are restored.
+- **`scan-lock.ts`**: The optical lock moves only a Snake's phase anchor, never while an edit waits for its settle.
 - **`gain-run.ts`**: Each eye has the gain of what it is doing, and gets its own back at the end.
 - **`wiring.ts`**: Views and readers hang on the pipe that exists; consumers leave before it does.
   On a pattern change only the eye's decoder leaves first: the old pipe goes before the optical lock and
@@ -27,7 +30,7 @@ gain, rectification and vergence share. What it uses, in `app/modules/mirror-lin
 - **`vergence-run.ts`**: One owner, by hand or automatic, runs the loop until it stops or its deadline passes.
 - **`vergence-deadline.ts`**: A new target gets a fresh budget; the same target again keeps its deadline.
 
-After the scan run is a part of its own:
+Still to do:
 
 - `record-context.ts` takes the scan run and the wiring instead of single getters, and
   `checkerCollectionSource` moves beside `checker-collections.ts`.
