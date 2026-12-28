@@ -147,13 +147,11 @@ visit, which takes what it needs from `rig` in its own order.** What it knows di
 | `busy` | Why the app must not be drained now |
 
 **An app moves onto the kit only if it needs no new member.** On it: Whole
-Rig, Disparity Scope, Split Tracking, Manual Control, Multi Fovea, Drift. These stay on `defineResourceSession` or `defineSession`:
+Rig, Disparity Scope, Split Tracking, Manual Control, Multi Fovea, Drift, Distortion. These stay on `defineResourceSession` or `defineSession`:
 
 - MirrorLink: its captures carry more than a `shot`.
 - Extrinsic creates the calibration the triple needs.
 - Mirror Dynamics leases per run; Manage Cameras and the viewer hold no triple.
-
-Distortion is not on it yet.
 
 ## Camera registry {#registry}
 
