@@ -29,7 +29,7 @@ import { useSetpointVolts } from "./setpoint-volts";
 import StreamView from "@src/components/StreamView.vue";
 import "@src/ui/controls.css";
 import MirrorPad from "@src/components/MirrorPad.vue";
-import PosView from "@src/components/PosView.vue";
+import PosPad from "@src/components/PosPad.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import FrameCursor from "@src/components/FrameCursor.vue";
 import ConfigEntry from "@src/components/ConfigEntry.vue";
@@ -207,7 +207,7 @@ const stroke = computed(
 );
 
 // --- split fovea (per-eye independent steering; spec §split) ----------------
-// A PosView drag pins THAT eye to the dragged volt; release keeps the pin.
+// A PosPad drag pins THAT eye to the dragged volt; release keeps the pin.
 function dragEye(side: "l" | "r", p: Pos | null): void {
   if (!p) return; // release: hold the pinned pose (no reunify)
   // Do NOT clear a selected set-point here — that fires the `setpoint_item`
@@ -298,11 +298,11 @@ window.addEventListener("keydown", (e) => {
         :theme="THEME.L"
       />
       <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L">
-        <PosView
+        <PosPad
           :pos="telemetry.volt.L"
           :lim="mirrorRange"
           :color="THEME.L"
-          style="width: 100%"
+          aria-label="Left mirror position"
           @select="(p) => dragEye('l', p)"
         >
           <Line2D
@@ -311,7 +311,7 @@ window.addEventListener("keydown", (e) => {
             :focus-color="THEME.L"
             :focus="setpoint_select"
           />
-        </PosView>
+        </PosPad>
       </MirrorPad>
       <div v-if="halted" class="split-tag on halted" :title="halted.title"><StateGlyph :state="halted.state" :title="halted.title" /> {{ halted.text }}</div>
       <div v-else class="split-tag" :class="{ on: telemetry.split.l }" :style="{ '--color': THEME.L }">
@@ -393,11 +393,11 @@ window.addEventListener("keydown", (e) => {
         :theme="THEME.R"
       />
       <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R">
-        <PosView
+        <PosPad
           :pos="telemetry.volt.R"
           :lim="mirrorRange"
           :color="THEME.R"
-          style="width: 100%"
+          aria-label="Right mirror position"
           @select="(p) => dragEye('r', p)"
         >
           <Line2D
@@ -406,7 +406,7 @@ window.addEventListener("keydown", (e) => {
             :focus-color="THEME.R"
             :focus="setpoint_select"
           />
-        </PosView>
+        </PosPad>
       </MirrorPad>
       <div v-if="halted" class="split-tag on halted" :title="halted.title"><StateGlyph :state="halted.state" :title="halted.title" /> {{ halted.text }}</div>
       <div v-else class="split-tag" :class="{ on: telemetry.split.r }" :style="{ '--color': THEME.R }">
@@ -603,7 +603,7 @@ window.addEventListener("keydown", (e) => {
   }
 }
 
-// Per-eye "independent" badge under the L/R PosViews. Always occupies its row
+// Per-eye "independent" badge under the L/R PosPads. Always occupies its row
 // (layout-stable: no shift when it appears) — visible only while that eye is
 // split, in the eye's THEME color.
 .split-tag {

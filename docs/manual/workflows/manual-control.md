@@ -54,7 +54,7 @@ immediate: there is no match gate or tracker to lose, so the foveas never
 You can aim the left and right foveas at *different* points instead of one
 shared target:
 
-1. Press and drag on a **voltage bar** (the L or R `PosView` beneath a fovea).
+1. Press and drag on a **voltage bar** (the L or R `PosPad` beneath a fovea).
    The pointer is a crosshair — that bar is directly draggable.
 2. That eye's mirror follows the drag in volt space. The other eye keeps its
    current command (it does not move). An **⟂ independent** badge lights under

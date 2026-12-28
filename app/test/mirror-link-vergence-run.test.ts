@@ -128,6 +128,17 @@ describe("start and stop", () => {
   });
 });
 
+it("shows the pose it is held on, also when a later result than the last one shown reached it", () => {
+  const { run, telemetry, answers } = make();
+  run.start();
+  answers({ verge: .5 });
+  answers({ verge: .52 });
+  expect(telemetry.vergence_dof.verge).toBe(.5);
+  run.stay();
+  expect(telemetry.vergence_dof).toEqual(run.flown());
+  expect(telemetry.vergence_dof.verge).toBe(.52);
+});
+
 describe("a Verge while the loop runs", () => {
   it("restarts it there, and what it had found before the write is not taken", () => {
     const { run, pose, node, telemetry, answers } = make();

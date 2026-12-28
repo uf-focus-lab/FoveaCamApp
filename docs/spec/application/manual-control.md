@@ -42,7 +42,7 @@ The degrees come from the planner's own map: `triple.planned` is the steering fi
 ## Split fovea {#split}
 
 Normally both eyes share one
-target. A drag on the L (or R) voltage `PosView` pins THAT eye to a directly-chosen
+target. A drag on the L (or R) voltage `PosPad` pins THAT eye to a directly-chosen
 volt-space position; the other eye keeps following the unified solution ("holds its
 current command" since nothing else moves it). Volt-space, so it works uncalibrated.
 Release KEEPS the pin — the eye stays where dragged, so the sliders move only the other eye; only a

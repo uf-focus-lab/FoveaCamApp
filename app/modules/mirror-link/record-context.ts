@@ -56,7 +56,7 @@ export function createRecordContext(deps: RecordContextDeps) {
     s, pose, decoders, triple, run, scanActive, scanAllowed, readouts, lock, lastRecord,
     intrinsic, isRectified, warp, gainFor, vergenceStanding,
   } = deps;
-  const { centerAngles, standingAngles, voltsFor, heldDof, eyeTrim } = pose;
+  const { centerAngles, standingAngles, standingVolts, heldDof, eyeTrim } = pose;
   const { scanMode, patternParams } = deps.settings;
   const { decoderNodes, checker, checkerContext, ring, checkerActive, checkerSignature, linearDecoderAxes } = decoders;
 
@@ -182,7 +182,7 @@ export function createRecordContext(deps: RecordContextDeps) {
     const lapsOf = (eye: 0 | 1) => motionNode().probe()?.lanes[eye].program.laps ?? null;
     const t = triple();
     const A = t ? standingAngles() : null;
-    const V = A && voltsFor(A);
+    const V = t ? standingVolts() : null;
     const g = patternParams();
     const { verge, shift } = vergenceStanding();
     return {
