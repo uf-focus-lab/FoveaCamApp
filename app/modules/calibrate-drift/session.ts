@@ -265,7 +265,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof c
     };
   }
 
-  const { nodes, labels } = tripleNodes(triple);
+  const { nodes, labels } = tripleNodes({ leases: triple.leases });
   rig.graph().apply({
     labels, nodes: { ...nodes, ...markerNodes({ L: triple.leases.L.camera, C: triple.leases.C.camera, R: triple.leases.R.camera }) },
   });
