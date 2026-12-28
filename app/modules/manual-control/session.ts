@@ -111,7 +111,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof m
 
   /** A command to `eye`: an eye that none named since a halt stays at rest. */
   function command(eye: Eye | "both" = "both"): void {
-    if (motion?.aimable) motion.steerable(eye);
+    motion?.steerable(eye);
     follow();
   }
 
