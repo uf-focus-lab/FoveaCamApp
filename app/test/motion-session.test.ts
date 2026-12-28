@@ -151,6 +151,23 @@ describe("followWithRefusals", () => {
   });
 });
 
+it("a lease whose first callback throws lets go of all it took", async () => {
+  vi.useFakeTimers();
+  const undone: string[] = [];
+  h.permitted = false;
+  h.lease = {
+    setCalibration() {}, follow() {}, linkPose: (eye: string) => () => undone.push(`pose ${eye}`),
+    onFault: () => () => undone.push("fault"), release: async () => void undone.push("lease"),
+  };
+  expect(() => openMotionLease({ owner: "test", triple: {} as never, aim() {}, poseLinks: { L: "l", R: "r" },
+    halted() { throw new Error("no window"); } })).toThrow("no window");
+  expect(vi.getTimerCount()).toBe(0);
+  expect(undone).toEqual(["fault", "pose R", "pose L", "lease"]);
+  vi.useRealTimers();
+  await settle();
+  expect(h.loads.every(({ dispose }) => dispose.mock.calls.length === 1)).toBe(true);
+});
+
 describe("openMotionLease with the output off", () => {
   async function opened(status = createLeaseStatus("test", () => {})) {
     let fault: (f: unknown) => void = () => {};

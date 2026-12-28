@@ -180,10 +180,28 @@ function forEye(target: Target, eye: Eye): Target | null {
 /** Acquires both mirrors for `owner` and keeps them calibrated until `release`. */
 export function openMotionLease(opts: MotionSessionOptions): MotionSession {
   const lease = motionNode().acquire(opts.owner, { from: opts.from });
-  const unlinks = (["L", "R"] as const).flatMap(eye => {
+  const undo: (() => void)[] = [];
+  let released: Promise<void> | null = null;
+  const release = () => released ??= (async () => {
+    for (const end of undo.splice(0).reverse()) end();
+    await lease.release();
+  })();
+  try {
+    return motionSession(opts, lease, undo, release);
+  } catch (error) {
+    release().catch(late => report(opts.owner, `mirrors: ${(late as Error)?.message ?? late}`));
+    throw error;
+  }
+}
+
+/** Puts what `release` must undo on `undo` as it takes it. */
+function motionSession(opts: MotionSessionOptions, lease: MotionLease, undo: (() => void)[], release: () => Promise<void>): MotionSession {
+  const follower = followWithRefusals(opts.owner, opts.refused);
+  undo.push(() => follower.reset());
+  for (const eye of EYES) {
     const pipe = opts.poseLinks?.[eye];
-    return pipe ? [lease.linkPose(eye, pipe)] : [];
-  });
+    if (pipe) undo.push(lease.linkPose(eye, pipe));
+  }
   let halted = false, lost = false;
   /** The eyes no command named since the last halt. */
   const resting = new Set<Eye>();
@@ -200,15 +218,20 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
   };
   // The first steering step after a halt sends the targets anyway.
   const calibration = keepLeaseCalibrated({ ...opts, lease, aim: () => { if (!halted) resend(); } });
+  undo.push(() => calibration.dispose());
   const timer = setInterval(() => {
     calibration.refresh();
     grant();
     showOutput();
   }, REFRESH_MS);
+  undo.push(() => clearInterval(timer));
   calibration.refresh();
-  const follower = followWithRefusals(opts.owner, opts.refused);
   const aimable = () => calibration.ready && !!motionNode().bound?.connected;
   const driven = new Map<Eye, { source: string; end: (() => void) | null }>();
+  undo.push(() => {
+    for (const { end } of driven.values()) end?.();
+    driven.clear();
+  });
   /** Holds a link for each driven eye exactly while it may move: a halt has
    *  already ended the link in the stream. */
   const grant = () => {
@@ -240,11 +263,11 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
     showOutput();
     opts.halted?.(on);
   };
-  const unsubscribeHalt = lease.onFault(f => {
+  undo.push(lease.onFault(f => {
     if (f.source !== "actuation" || f.kind === "refused") return;
     lost = f.kind === "closed";
     setHalted(true);
-  });
+  }));
   setHalted(!motionNode().actuationPermitted);
   /** A command to `eyes`: false while they cannot move. `send`: an eye it wakes gets its target now. */
   const command = (eyes: readonly Eye[], send: boolean) => {
@@ -258,7 +281,6 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
     }
     return !halted;
   };
-  let released: Promise<void> | null = null;
   return {
     lease,
     get calibrated() {
@@ -296,18 +318,7 @@ export function openMotionLease(opts: MotionSessionOptions): MotionSession {
         await new Promise(resolve => setTimeout(resolve, REFRESH_MS));
       if (!calibration.ready) throw new Error("Mirror calibration unavailable");
     },
-    release() {
-      return released ??= (async () => {
-        clearInterval(timer);
-        unsubscribeHalt();
-        calibration.dispose();
-        for (const { end } of driven.values()) end?.();
-        driven.clear();
-        for (const unlink of unlinks) unlink();
-        follower.reset();
-        await lease.release();
-      })();
-    },
+    release,
   };
 }
 
