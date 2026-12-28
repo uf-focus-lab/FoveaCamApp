@@ -10,6 +10,7 @@
 
 import { ConnectorError, type Caller } from "@lib/connector/types";
 import type { Contract } from "@lib/orchestrator/protocol";
+import type { ProgressMonitor } from "@lib/orchestrator/progress";
 import { pathsOf } from "@lib/orchestrator/state-patch";
 import type { CalibratedTriple } from "./calibration.js";
 import { report } from "./diagnostics.js";
@@ -140,6 +141,7 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>>(
       const rig: Rig = {
         scope, step,
         async cameras() {
+          step("cameras");
           triple = await openTriple(scope, s);
           early.clear();
           return scope.cancelled ? null : triple;
@@ -160,9 +162,10 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>>(
 
     /** `complete`: with the cameras it asked for. */
     async function opening(scope: ResourceScope): Promise<{ opened: boolean; complete: boolean }> {
-      const monitor = s.progressMonitor([{ id: "cameras", label: "Leasing cameras" }, ...(app.steps ?? [])]);
-      let current = "cameras", ended = false;
-      monitor.start(current);
+      const steps = [{ id: "cameras", label: "Leasing cameras" }, ...(app.steps ?? [])];
+      /** Shown from the first step: an app that opens at once shows none. */
+      let monitor: ProgressMonitor | null = null;
+      let current = "", ended = false;
       // Taken first, so it runs last.
       scope.defer(() => {
         ended = true;
@@ -170,8 +173,8 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>>(
       });
       early.clear();
       const { rig, missing } = rigOf(scope, (id) => {
-        monitor.done(current);
-        monitor.start(current = id);
+        if (current) monitor?.done(current);
+        (monitor ??= s.progressMonitor(steps)).start(current = id);
       });
       const opened = await app.open(rig, visitSession(s, () => ended));
       if (scope.cancelled || !opened) return { opened: false, complete: false }; // stays at its step
@@ -182,9 +185,8 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>>(
       });
       for (const [key, by] of early) written((s.state as Record<string, unknown>)[key], key, by);
       const complete = !missing();
-      s.telemetry({ ready: complete } as never);
-      monitor.done(current);
-      monitor.complete();
+      if ("ready" in contract.telemetry) s.telemetry({ ready: complete } as never);
+      (monitor as ProgressMonitor | null)?.complete();
       return { opened: true, complete };
     }
 

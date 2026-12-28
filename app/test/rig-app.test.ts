@@ -76,6 +76,7 @@ function start(as: typeof contract = contract) {
   session.attach(server);
   return {
     session, telemetry, status,
+    watchStatus: (seen: (next: { progress?: unknown }) => void) => client.on(topic.status("kit"), seen),
     call: (name: string, arg?: unknown) => client.request(topic.command("kit", name), arg),
     async visit() {
       session.subscribe(server);
@@ -132,8 +133,10 @@ it("closing undoes the calls on the rig in reverse, whatever their order", async
 
 it("an app that never asks for cameras opens none, and is ready", async () => {
   takesCameras = false;
-  const app = start();
+  const app = start(), steps: unknown[] = [];
+  app.watchStatus(({ progress }) => { if (progress) steps.push(progress); });
   await app.visit();
+  expect(steps).toEqual([]);
   expect(app.telemetry.ready).toBe(true);
   expect(app.status.reopen ?? false).toBe(false);
   await app.leave();

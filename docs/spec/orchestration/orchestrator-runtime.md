@@ -119,7 +119,8 @@ visit, which takes what it needs from `rig` in its own order.** What it knows di
 5. `ready` means, for every app, that it is open with its cameras. It never says whether a command
    would run: that is the command's own reason, such as "The mirror controller is not connected."
    Where `rig.cameras()` gives null, an app returns null, or opens without them to say what is missing
-   (Whole Rig): `ready` stays false and Try again is offered. An app that never asks for cameras opens none.
+   (Whole Rig): `ready` stays false and Try again is offered. An app that never asks for cameras opens none:
+   Mirror Dynamics opens a rig of its own per run, and closing waits for that run.
 6. **Opening an app is a command** ([the halt rule](controller.md#motion-session)): with the
    output off the visit waits as any does; with it on, the eyes move to the visit's aim.
 7. **A window reload gives the mirrors no new target**: the visit goes on. Whole Rig sends nothing until
@@ -129,7 +130,7 @@ visit, which takes what it needs from `rig` in its own order.** What it knows di
 |---|---|
 | `open` | Runs the visit: takes `rig`, returns the visit below, or null |
 | `settings` | The commands that only write contract state |
-| `steps` | Its own opening steps, after the cameras' |
+| `steps` | Its own opening steps, after the cameras'; an app that opens at once shows none |
 | `expose`, `moves` | What it offers peers, and which of that moves the mirrors |
 
 | `rig` gives | |
@@ -147,11 +148,12 @@ visit, which takes what it needs from `rig` in its own order.** What it knows di
 | `busy` | Why the app must not be drained now |
 
 **An app moves onto the kit only if it needs no new member.** On it: Whole
-Rig, Disparity Scope, Split Tracking, Manual Control, Multi Fovea, Drift, Distortion. These stay on `defineResourceSession` or `defineSession`:
+Rig, Disparity Scope, Split Tracking, Manual Control, Multi Fovea, Drift, Distortion,
+Mirror Dynamics. These stay on `defineResourceSession` or `defineSession`:
 
 - MirrorLink: its captures carry more than a `shot`.
 - Extrinsic creates the calibration the triple needs.
-- Mirror Dynamics leases per run; Manage Cameras and the viewer hold no triple.
+- Manage Cameras and the viewer hold no triple.
 
 ## Camera registry {#registry}
 
