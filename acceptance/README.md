@@ -50,6 +50,7 @@ A rig run works on a copy of the owner's calibration in a throwaway profile, del
 | MirrorLink | rig | `halt`: foveas made to answer as Timed ones; output off while a pulse edit arms the left one; on; trim L | R stands and plays no scan; `KNOWN`, not a failure, on heads before `step6/halt-once` | the motion stream's `poseAt`, `probe` |
 | MirrorLink | rig | output off, the controller's link closed and opened, on, trim L; a halt, Start | R stands while the calibration loads again; the scan starts | `volt`, `perf.motion` |
 | Manual Control | rig | `planner-edge`: each eye from 0 V to its edge on X, Y and the corners, in both profiles | there within 120 ms, within 0.05 V, no fault, no clamp; skipped where the core has no `edgeVolts` | the motion stream's `poseAt`, `probe` |
+| Manual Control, MirrorLink, Split Tracking, Extrinsic, Drift | rig | `fly-at-edge`: a still target past the range, on each axis, one eye and both; another range meanwhile; output off, on; capture, scan and arm there | at the edge within 0.05 V, the shortfall told and gone when it ends; the scan and Drift's move are refused | `short`, `volt`, the lease's `shortfall`, the capture |
 | Manage Cameras | rig | `moved-apps`: close it in a trigger test of the foveas | every camera runs free | frame counts |
 | Multi-Fovea | rig | close it while it tours and records | disarmed and released, the file reads back | `instanceExits`, the file |
 | Mirror Dynamics | rig, eye | close it as far on as the light lets it: Scan needs one LED in a dim room | disarmed and released, every camera runs free; the row names the step | `step`, frame counts |
@@ -74,7 +75,7 @@ A rig run works on a copy of the owner's calibration in a throwaway profile, del
 |---|---|
 | Any session or node | `every-app-opens`, that app |
 | State, commands, claims | `write-path`, `measure-writes` |
-| Halt, steering, planner limits | `halt`, `planner-edge`, `write-path` |
+| Halt, steering, planner limits | `halt`, `planner-edge`, `fly-at-edge`, `write-path` |
 | How an app opens and closes | `moved-apps`, `visit-rig`, `kills` |
 | MirrorLink's scan or vergence | `mirror-link`, `mirror-link-edges`, `write-path` |
 | Process, window or switch | `visits`, `opens`, `visit-rig`, `kills` |
@@ -109,7 +110,7 @@ The scripts do all but the simulated rig through trusted code, `/execute/main` o
 | A simulated rig for a development launch | the no-rig row; the rig rows without the rig | `FOVEA_DATA_PATH_RIG=sim`: the fake cameras and `fovea-fw-sim` of `app/test/visit-leaks/host.ts` |
 | Reload a window, or crash its page | `visit-rig` | none: a fault put in on purpose |
 | How a process ended | `visit-rig`, `kills` | `GET /exits`: the main process's record |
-| The motion stream's limits, poses and clamps | `planner-edge`, `halt` | `limits` per lane in the controller's `motion` telemetry |
+| The motion stream's limits, poses and clamps | `planner-edge`, `fly-at-edge`, `halt` | `limits` per lane in the controller's `motion` telemetry |
 | Move a control on the page | `measure-writes` | none: a patch by the Agent skips the window's own channel |
 | When each message came | `measure-writes` | the worst gap per topic in `perfSnapshot`'s control meter |
 | Reopen after a crash | `kills` | none new: launch the same app again, if it may replace a dead instance |
