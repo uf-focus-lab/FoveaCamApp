@@ -31,9 +31,8 @@ split sends one follow per eye.
 
 A target past an eye's range takes that eye to its edge; the other eye goes on; what is missing is
 shown. One rule for the wide view, the sliders and the set-points (`withinReach`): the
-target's volts are cut on each axis at 99.9 % of the lane's `rangeVolts` (`EDGE_SHARE`), and the eye is
-sent there in volts. The planner takes the last 0.1 % too, but keeps room to turn back within the range
-at every point of a move: at the very edge there is none, and the move takes its longest time, 2 s.
+target's volts are cut on each axis at the lane's `edgeVolts`, and the eye is sent there in volts. The planner takes the
+rest of the range too, but has no room to turn back there, and the move takes its longest time, 2 s.
 Its tag then reads the angle it stops short (`short`), amber with a warning glyph. An eye that was not
 sent, or stands since a halt, shows none. A pad's drag stops at the edge, and that is its target: it
 shows no shortfall, a wider range does not move it, and only a range that shrinks later leaves it short.

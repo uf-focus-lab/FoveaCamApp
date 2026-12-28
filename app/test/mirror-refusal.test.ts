@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { EDGE_SHARE, eyeRefusals, mirrorRefusal, withinRange } from "@lib/mirror-refusal";
+import { eyeRefusals, mirrorRefusal, withinRange } from "@lib/mirror-refusal";
 
 const range = Object.assign(new Error("x"), { code: "Range" });
 
@@ -26,11 +26,9 @@ it("publishes changes, reports only the first refusal, clears on accept", () => 
   expect(first).toHaveBeenCalledTimes(2);
 });
 
-it("stops a volts target just inside the range, unchanged when the range is unknown", () => {
-  const edge = EDGE_SHARE * 5;
-  expect(edge).toBeLessThan(5);
-  expect(withinRange({ x: 9, y: -0.5 }, 5)).toEqual({ x: edge, y: -0.5 });
-  expect(withinRange({ x: -9, y: 7 }, 5)).toEqual({ x: -edge, y: edge });
-  expect(withinRange({ x: 5, y: -edge }, 5)).toEqual({ x: edge, y: -edge });
+it("stops a volts target at the edge, unchanged when the edge is unknown", () => {
+  expect(withinRange({ x: 9, y: -0.5 }, 5)).toEqual({ x: 5, y: -0.5 });
+  expect(withinRange({ x: -9, y: 7 }, 5)).toEqual({ x: -5, y: 5 });
+  expect(withinRange({ x: 4.9, y: -5 }, 5)).toEqual({ x: 4.9, y: -5 });
   expect(withinRange({ x: 9, y: 9 }, null)).toEqual({ x: 9, y: 9 });
 });
