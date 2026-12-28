@@ -81,6 +81,7 @@ import {
   type AppliedScan,
   type EyeScanPlan,
 } from "./scan-program";
+import { EXPOSE_LEAD_NS, firstPassNs, fliesOther, flownOf, isRefused, isSilent, NO_OK_PERIODS, pathOf, phaseOf, stepBack, revisionInForce, type EyeRun } from "./eye-run";
 import { scanResidual } from "./residual";
 import { pushHomography } from "core/Aravis";
 import type { ExposureRecord, ScanPhase } from "core/Motion";
@@ -192,15 +193,9 @@ const PREPARING_AFTER_MS = 150;
  *  its phase zero. */
 const START_LEAD_NS = 30_000_000n;
 
-/** Earliest a new repeating exposure opens after it is requested. */
-const EXPOSE_LEAD_NS = 10_000_000n;
 /** Allowance for the spread of frame timestamps around the exposure end. */
 const FRAME_STAMP_MARGIN_NS = 500_000n;
 
-/** This many periods in a row without an OK exposure, none of them during an
- *  edit, warn once per run: at 50 Hz, longer than the 150 ms the motion stream
- *  rides out on its own, so only a missing trigger or strobe lasts. */
-const NO_OK_PERIODS = 10;
 const gainSettings = ({ gain, gain_auto }: { gain: number; gain_auto?: "Off" | "Once" | "Continuous" }) => ({ gain, gain_auto });
 
 
@@ -614,16 +609,13 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       else exposures.other++;
     }
 
-    /** No OK exposure for {@link NO_OK_PERIODS} periods since the eye's last
-     *  one, its first record or the last edit → `stalled` and one warning per run. */
+    /** An eye that is silent → `stalled` and one warning per run. */
     function watchNoOk(): void {
       if (!scanActive || !run || settlesPending > 0) return;
       const host = hostNowNs();
       const missing = EYES.filter(side => {
         const eye = run!.eyes[side];
-        const seen = lastOkNs[side] ?? firstRecordNs[side];
-        const since = seen !== undefined && seen < settledNs ? settledNs : seen;
-        return since !== undefined && host - since > usToNs(NO_OK_PERIODS * eye.applied.periodUs) + EXPOSE_LEAD_NS;
+        return isSilent(lastOkNs[side] ?? firstRecordNs[side], settledNs, host, eye.applied.periodUs);
       });
       stalled = missing.length > 0;
       if (stalled && !warnedNoOk) {
@@ -761,35 +753,6 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     }
 
     // -- the run -------------------------------------------------------------
-    type EyeRun = {
-      plan: EyeScanPlan;
-      /** The scan as the planner drew it: frame period, sweeps, windows. */
-      applied: AppliedScan;
-      center: Point2d;
-      /** The phase reference, before the plan's phase and the optical lock. */
-      referenceNs: bigint;
-      anchorNs: bigint;
-      /** Flown on the turns of an earlier path, until the edit settles. */
-      keptTurns: boolean;
-      timing: TriggeredTiming;
-      /** The state's revision whose settings the plan is of. */
-      stateRevision: number;
-      /** The eye's repeating exposure requests, one per window. */
-      requests: number[];
-      /** First open of the current requests. */
-      settledAtNs: bigint;
-      /** The requests replaced others, whose exposures may arrive until theirs do. */
-      replacing: boolean;
-      /** Trigger time of the current requests' last good exposure. */
-      lastOkTriggerNs: bigint;
-      /** The accepted scan before the last replan, restored when the planner refuses the replan. */
-      previous: Pick<EyeRun, "plan" | "applied" | "center" | "referenceNs" | "anchorNs" | "keptTurns" | "stateRevision"> | null;
-      /** The edit the planner refused last, not sent again until it changes;
-       *  one refused on kept turns still gets its own when it settles. */
-      refused: { edit: string; keptTurns: boolean } | null;
-      revision: number;
-      startedAtNs: bigint;
-    };
     let run: { id: number; eyes: Record<Eye, EyeRun> } | null = null;
     let runIds = 0;
     let revisions = 0;
@@ -851,10 +814,6 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       }
     }
 
-    const editOf = (plan: EyeScanPlan, center: Point2d) => JSON.stringify([plan.profile, center]);
-    const isRefused = ({ refused }: EyeRun, plan: EyeScanPlan, center: Point2d, editing: boolean) =>
-      refused !== null && refused.edit === editOf(plan, center) && (editing || !refused.keptTurns);
-
     /** A stream without programs ends the run. A replan refused after its
      *  shape was accepted leaves the lane on the previous scan, so its
      *  exposures and pipes go back to it. */
@@ -877,13 +836,10 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       const { plan, center, keptTurns } = eye;
       void queueScanOp(async () => {
         if (!run || run.eyes[side] !== eye) return;
-        if (eye.plan !== plan) {
-          // A newer replan flies already; refused too, it falls back to the same scan.
-          if (eye.previous) eye.previous = previous;
-          return;
-        }
+        const back = stepBack(eye, { plan, center, keptTurns }, previous);
+        if (!back.refused) return void Object.assign(eye, back);
         setRefusal(side, refusalFor(fault.detail, plan.profile, previous.plan.profile));
-        Object.assign(eye, previous, { revision: ++revisions, refused: { edit: editOf(plan, center), keptTurns } });
+        Object.assign(eye, back, { revision: ++revisions });
         exposeEye(side, eye);
         setInForce(side, null, BigInt(inForce[side]?.atSteadyNs ?? hostNowNs()));
         if (settlesPending === 0) restoreInForce(side);
@@ -913,11 +869,6 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       eye.settledAtNs = opens.reduce((a, b) => (b < a ? b : a));
       eye.replacing = replaced.length > 0;
       eye.lastOkTriggerNs = 0n;
-    }
-
-    /** When a whole pass has been exposed since the last settle, the eye's requests and `sinceNs`. */
-    function firstPassNs(eye: EyeRun, sinceNs = 0n): bigint {
-      return [eye.settledAtNs, sinceNs, settledNs].reduce((a, b) => (b > a ? b : a)) + usToNs(eye.applied.periodUs + Math.max(...eye.applied.windows.map(w => w.pulseUs)));
     }
 
     function cancelEye(eye: EyeRun): void {
@@ -1041,17 +992,6 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       }
     }
 
-    /** A new period carries on from the phase the scan is at, or joins the
-     *  other eye's when that already runs at it. */
-    function phaseOf(side: Eye, plan: EyeScanPlan, eyes: Record<Eye, EyeRun>): { referenceNs: bigint; carryPhase?: ScanPhase["carryPhase"] } {
-      const eye = eyes[side], other = eyes[side === "L" ? "R" : "L"];
-      if (plan.periodUs === eye.plan.periodUs) return { referenceNs: eye.referenceNs };
-      if (plan.periodUs === other.plan.periodUs) return { referenceNs: other.referenceNs };
-      return { referenceNs: eye.referenceNs, carryPhase: { fromUs: eye.plan.periodUs, toUs: plan.periodUs } };
-    }
-
-    const pathOf = (plan: EyeScanPlan, center: Point2d) => JSON.stringify([plan.shape, plan.fastest, center]);
-
     /** Replan the eyes whose program changed, re-expose the eyes whose
      *  windows changed by more than a controller tick; the scan never stops.
      *  While an edit goes on the eyes fly the turns last found, exposed as
@@ -1078,7 +1018,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         const plan = pathOf(newest, eyeCenter(side)) === pathOf(searched, center) ? newest : searched;
         if (isRefused(eye, plan, center, editing)) continue;
         eye.refused = null;
-        let { referenceNs, carryPhase } = phaseOf(side, plan, current.eyes);
+        let { referenceNs, carryPhase } = phaseOf(plan, eye, current.eyes[side === "L" ? "R" : "L"]);
         let anchorNs = anchorFor(side, plan, referenceNs);
         const sameProgram = samePath && !carryPhase && anchorNs === eye.anchorNs;
         let applied = eye.applied;
@@ -1101,10 +1041,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           applied = played.applied;
           anchorNs = played.anchorNs;
           referenceNs = anchorNs - offsetNs;
-          eye.previous = {
-            plan: eye.plan, applied: eye.applied, center: eye.center,
-            referenceNs: eye.referenceNs, anchorNs: eye.anchorNs, keptTurns: eye.keptTurns, stateRevision: eye.stateRevision,
-          };
+          eye.previous = flownOf(eye);
         }
         applied = editing && sameTiming(plan, eye.plan) ? { ...applied, windows: eye.applied.windows } : keepWindows(eye.applied, applied);
         const rewindowed = applied.windows !== eye.applied.windows || anchorNs !== eye.anchorNs;
@@ -1290,7 +1227,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           const current = () => phaseWorkers[side] === handle && run?.eyes[side] === eye;
           let stepping = false;
           /** The first frame whose whole pass was exposed at the offset flown and since the last edit. */
-          const freshNs = () => firstPassNs(eye, editedNs);
+          const freshNs = () => firstPassNs(eye, editedNs, settledNs);
           const worker = createVisionWorker({ pipes: [input], params, meterName: id }, result => {
             if (!current()) return;
             const { misaligned, fault = null, deviceTimestamp, ...frames } = result.values as PhaseResult;
@@ -1367,8 +1304,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     /** Whether an eye flies something other than its profile and center ask for. */
     const eyeEdited = (side: Eye) => {
       if (!run) return false;
-      const eye = run.eyes[side], plan = planFor(side);
-      return !same(plan.profile, eye.plan.profile) || pathOf(plan, eyeCenter(side)) !== pathOf(eye.plan, eye.center);
+      return fliesOther(run.eyes[side], planFor(side), eyeCenter(side));
     };
     const edited = () => EYES.some(eyeEdited);
 
@@ -1383,9 +1319,9 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     /** After an edit: the settings asked for, or those last flown when the planner refused them. */
     function restoreInForce(side: Eye): void {
       if (!run || inForce[side]?.inForce !== null) return;
-      const eye = run.eyes[side], edited = eyeEdited(side);
-      if (edited && !refusals[side]) return;
-      setInForce(side, edited ? eye.stateRevision : s.stateRevision, firstPassNs(eye));
+      const eye = run.eyes[side];
+      const revision = revisionInForce({ edited: eyeEdited(side), refused: refusals[side] !== null, flown: eye.stateRevision, asked: s.stateRevision });
+      if (revision !== null) setInForce(side, revision, firstPassNs(eye, settledNs));
     }
 
     function scheduleReplace(): void {
