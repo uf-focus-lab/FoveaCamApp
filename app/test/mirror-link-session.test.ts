@@ -13,6 +13,8 @@
 //   - planner refusals keep the previous program,
 //   - scan pipes, the ring reader re-binding, decoders and capture,
 //   - telemetry shapes + the once-per-run warnings.
+// Named exception to "small units": it stays until MirrorLink is split. Units to come then: startScanNow (refusal order, cancelling, unwinding),
+// updateScanNow (eyes, plan, replay, windows, re-arming, revision), validateTiming, exposeEye, and the vergence deadline as a timer object.
 // The session runs over a real Channel pair (fake-endpoint); every native /
 // hardware seam is mocked (the calibrate-intrinsic-session pattern).
 

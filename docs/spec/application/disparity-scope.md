@@ -111,7 +111,7 @@ whose error is at least 5 % less than the least since the last write, so the tim
 that stopped getting nearer, never one that converges; a locked one becomes `held`.
 
 **Auto-vergence DISABLED** (disabled/held freeze the CORRECTIONS, never the tracker;
-`autoVergenceDisabled()`):
+`vergenceDisabled()`):
 `timeout = -1` (the slider-MIN sentinel, label "disabled") stops the control law from
 stepping — status "auto off" — but a live tracker KEEPS its target, and while
 `trackerActive` the foveas keep FOLLOWING it through the frozen/manual DOF values (no

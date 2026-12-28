@@ -36,6 +36,7 @@ What belongs in the suite:
 - A suite test calls one small unit, a function or a class or one native brick, through its own interface.
 - App-level behaviour is no suite test: check it on the running app through the Agent API, from `acceptance/`.
 - A new behaviour gets a unit test of the function that decides it; when a session's closure decides, move the decision out first.
+- Exception until MirrorLink is split: `app/test/mirror-link-session.test.ts` runs the whole session. Its units then: `startScanNow` (refusal order, cancelling, unwinding), `updateScanNow` (which eyes turn, which plan flies, replay, kept windows, re-arming, revision), `validateTiming` (reasons per mode), `exposeEye` (open slots, replacing), the vergence deadline as a timer object. Add no case to it.
 
 Read the last line: it names every stage as run or skipped, with the reason. Exit 0 is a pass, 1 a failure, 2 not started, 3 nothing run, which proves nothing. A result counts with its printed load. Logs: `.dist/gate/`.
 It holds `/private/tmp/fovea-quiet.lock` throughout and `fovea-build.lock` while it compiles, and does not start beside another holder: wait, never remove another's lock.
