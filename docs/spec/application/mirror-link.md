@@ -22,8 +22,17 @@ gain, rectification and vergence share. What it uses, in `app/modules/mirror-lin
 - **`record-context.ts`**: A capture or a frozen frame states the scan, pose and cameras it was taken with.
 - **`gain-run.ts`**: Each eye has the gain of what it is doing, and gets its own back at the end.
 - **`wiring.ts`**: Views and readers hang on the pipe that exists; consumers leave before it does.
+  On a pattern change only the eye's decoder leaves first: the old pipe goes before the optical lock and
+  the views move, which is harmless, since the graph keeps a node that is still held.
 - **`vergence-run.ts`**: One owner, by hand or automatic, runs the loop until it stops or its deadline passes.
 - **`vergence-deadline.ts`**: A new target gets a fresh budget; the same target again keeps its deadline.
+
+After the scan run is a part of its own:
+
+- `record-context.ts` takes the scan run and the wiring instead of single getters, and
+  `checkerCollectionSource` moves beside `checker-collections.ts`.
+- The choice of pipe and the register of readers (`openReader`, `decoderSource`) go below the decoders,
+  and the order of a swap above both.
 
 ## Targeting {#targeting}
 
