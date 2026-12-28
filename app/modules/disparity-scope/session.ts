@@ -38,7 +38,7 @@ import { createMatchGeometry } from "@lib/vergence/match-loop";
 import { setMatchScales } from "@orchestrator/match-chain";
 import { chainOf, disparityScopeGraph, MATCH, MIRROR, stripPipe, tilePipe, trackerNode, VERGENCE, widePipe, type CropParams, type VergenceParams } from "./graph";
 import { matchStaleMsFor } from "./trigger-sync";
-import { clampDof, EYES, pick, trackerResultStale, ZERO_DOF } from "./steering";
+import { afterActivity, clampDof, createConvergence, EYES, frozen, HELD, pairStatus, pick, trackerResultStale, ZERO_DOF } from "./steering";
 import { restTracks, TRACK } from "@orchestrator/vergence-tracks";
 import { distanceToVerge, vergeToDistance, vergenceToDistance } from "@lib/stereo";
 import { RECT, VEC } from "@lib/util/geometry";
@@ -55,9 +55,6 @@ const VSHIFT_LIMIT = radians(VSHIFT_LIMIT_DEG);
 function cloneTuning(t: Tuning): Tuning {
   return { ...t };
 }
-
-/** An error counts as less only by this much, so that noise is no progress. */
-const CONVERGING = 0.95;
 
 /** Where the loop stood when the last window went: a reloaded one goes on from there. */
 interface Stood {
@@ -118,7 +115,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   let sent = "", steered = 0;
   const motionStatus = createLeaseStatus("disparity-scope", fault => s.telemetry({ fault }));
 
-  let windowStart = stood.idleMs === null ? -Infinity : now() - stood.idleMs;
+  let windowStart = stood.idleMs === null ? HELD : now() - stood.idleMs;
   let status = "initializing";
   let lock: VergenceLock | null = null, repeating = false, lastPairAt = 0;
 
@@ -134,7 +131,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   let trackerArmed = false;
   /** Counts the arms: the node looks for the object anew with each. */
   let armRun = 0;
-  /** Found results currently flowing (drives `frozen()` + the bbox overlay). */
+  /** Found results currently flowing (drives `isFrozen()` + the bbox overlay). */
   let trackerActive = false;
   /** A pointer drag is in flight (down..up) — the tracker override is engaged. */
   let dragging = false;
@@ -162,7 +159,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
       share: { pan, verge: depth, v_shift },
       limits: limits(),
       minScore: min_score,
-      hold: dragging || override.engaged || frozen(),
+      hold: dragging || override.engaged || isFrozen(),
       follow: followRun(),
       set: write,
       partnerMs: matchStaleMsFor(triggerSync.engaged, triggerSync.minIntervalMs),
@@ -190,24 +187,8 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     if (sentToTracks && !following) follow();
   }
 
-  /** Auto-vergence is OFF (`timeout` at the slider-min `-1` sentinel, or a
-   *  manual DOF write latched the hold — see `latchManualHold`): the
-   *  control law never steps. Pointer drags and the manual sliders still
-   *  steer — and a live tracker keeps FOLLOWING through the frozen/manual
-   *  DOF values; only the CORRECTIONS stop. */
-  function autoVergenceDisabled(): boolean {
-    return s.state.tuning.timeout < 0 || windowStart === -Infinity;
-  }
-
-  function frozen(): boolean {
-    if (autoVergenceDisabled()) return true;
-    // Active tracker (armed OR found results flowing) suspends the convergence
-    // timeout, always — spec §freeze-window.
-    if (trackerArmed || trackerActive) return false;
-    const t = s.state.tuning.timeout;
-    const timeoutMs = t > 0 ? t : Infinity;
-    return timeoutMs !== Infinity && now() - windowStart > timeoutMs;
-  }
+  const loopWindow = () => ({ timeout: s.state.tuning.timeout, windowStart });
+  const isFrozen = () => frozen({ ...loopWindow(), tracking: trackerArmed || trackerActive, now: now() });
 
   // --- crop/scale geometry (spec §topology) ------------------------------
 
@@ -308,7 +289,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   function markTrackerLost(): void {
     trackerArmed = trackerActive = false;
     // A latched manual hold outlives the tracker.
-    if (windowStart !== -Infinity) windowStart = now();
+    windowStart = afterActivity(windowStart, now());
     s.telemetry({ tracker_bbox: null, tracker_lost: true });
     syncVergence();
   }
@@ -322,7 +303,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
    *  ticks restart the window), toggling the tracker off→on, the pause
    *  button's resume, or a `pidOverride` release. */
   function latchManualHold(): void {
-    windowStart = -Infinity;
+    windowStart = HELD;
     syncVergence();
     publishPaused();
   }
@@ -333,7 +314,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
    *  paths call it for immediacy. */
   let lastPausedTele = false;
   function publishPaused(): void {
-    const paused = windowStart === -Infinity;
+    const paused = windowStart === HELD;
     if (paused === lastPausedTele) return;
     lastPausedTele = paused;
     s.telemetry({ vergence_paused: paused });
@@ -365,7 +346,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
       else if (track.tracking && track.results !== shown.results) {
         trackerActive = true;
         // Tracking is activity, but it never ends a manual hold.
-        if (windowStart !== -Infinity) windowStart = now();
+        windowStart = afterActivity(windowStart, now());
         if (current) aimAt(r.target);
         s.telemetry({ tracker_bbox: track.bbox });
         publishOverridden(false);
@@ -386,35 +367,15 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   }
 
   function onPair(r: VergenceResult): void {
-    if (dragging) windowStart = now(), leastError = Infinity; // a drag is activity
-    else if (r.verdict === "stepped" && nearer(r) && windowStart !== -Infinity) windowStart = now();
-    status = pairStatus(r);
+    if (dragging) windowStart = now(), convergence.restart(); // a drag is activity
+    else if (r.verdict === "stepped" && convergence.nearer(r)) windowStart = afterActivity(windowStart, now());
+    status = pairStatus(r, {
+      calibrated: !!triple.undistort, manual: dragging || override.engaged, ...loopWindow(), trackerActive, frozen: isFrozen(),
+    });
     if (sentToTracks && !following) follow();
   }
 
-  let leastError = Infinity;
-  /** The loop still converges: the error is less than ever since the last write. */
-  function nearer({ set, error }: VergenceResult): boolean {
-    if (!error) return false;
-    if (set !== leastOf) leastOf = set, leastError = Infinity;
-    const now = Math.hypot(error.panX, error.panY, error.verge, error.v_shift);
-    if (!(now < CONVERGING * leastError)) return false;
-    leastError = now;
-    return true;
-  }
-  let leastOf = 0;
-
-  function pairStatus({ verdict, settled }: VergenceResult): string {
-    if (!triple.undistort) return "no calibration";
-    if (dragging || override.engaged) return "manual";
-    if (autoVergenceDisabled()) {
-      const base = s.state.tuning.timeout < 0 ? "auto off" : "held";
-      return trackerActive ? `${base} · following` : base;
-    }
-    if (frozen()) return "frozen";
-    if (verdict === "not following") return "mirrors not following";
-    return verdict === "low score" || verdict === "ambiguous" ? verdict : settled ? "locked" : "hunting";
-  }
+  const convergence = createConvergence();
 
   // --- actuation (spec §actuation) -------------------------------------------
   // Each lane follows its eye's track, which the `vergence` node feeds through that
@@ -518,7 +479,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     s.setState("pidOverride", { engaged: false, value: null });
     // A drag holds the eyes parallel, and its release would have brought the Verge back.
     const verge = dragging ? operatorVerge ?? dof.verge : dof.verge;
-    leave({ aim: aimed, target: s.state.target, dof: { ...dof, verge }, verge: operatorVerge, idleMs: windowStart === -Infinity ? null : now() - windowStart });
+    leave({ aim: aimed, target: s.state.target, dof: { ...dof, verge }, verge: operatorVerge, idleMs: windowStart === HELD ? null : now() - windowStart });
   });
 
   step("pipeline");
@@ -670,7 +631,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
         if (pause) {
           latchManualHold();
           status = "held";
-        } else if (windowStart === -Infinity) {
+        } else if (windowStart === HELD) {
           windowStart = now(); // the tracker-toggle re-engage semantics
           motion?.steerable();
           syncVergence();

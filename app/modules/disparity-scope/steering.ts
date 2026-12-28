@@ -1,9 +1,11 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 //
-// The vergence quantities as the session writes them: their limits, and when a silent tracker counts as stalled.
+// The vergence quantities as the session writes them: their limits, when a silent tracker
+// counts as stalled, and when the loop stops and what it says.
 // spec: docs/spec/application/disparity-scope.md#actuation
 
 import { clamp } from "@lib/util/math";
+import type { VergenceResult } from "core/Tracker";
 import type { PidReadout } from "./contract";
 
 export { EYES } from "@lib/eyes";
@@ -30,3 +32,55 @@ export const TRACKER_STALL_DEADLINE_MS = 150;
 /** An age from a broken clock counts as stalled. */
 export const trackerResultStale = (ageMs: number, deadlineMs = TRACKER_STALL_DEADLINE_MS): boolean =>
   !(ageMs >= 0 && ageMs <= deadlineMs);
+
+/** The start of the freeze window of a loop on hold (spec §freeze-window). */
+export const HELD = -Infinity;
+
+/** Activity starts the window again; a manual hold outlives it. */
+export const afterActivity = (windowStart: number, now: number): number => windowStart === HELD ? HELD : now;
+
+/** Vergence corrects nothing: switched off (`timeout` below 0), or on a manual hold.
+ *  Drags and sliders still steer, and a live tracker is still followed. */
+export const vergenceDisabled = ({ timeout, windowStart }: { timeout: number; windowStart: number }): boolean =>
+  timeout < 0 || windowStart === HELD;
+
+/** No correction is due any more. A tracker, armed or finding, suspends the timeout; 0 = none. */
+export function frozen(t: { timeout: number; windowStart: number; tracking: boolean; now: number }): boolean {
+  if (vergenceDisabled(t)) return true;
+  if (t.tracking || t.timeout === 0) return false;
+  return t.now - t.windowStart > t.timeout;
+}
+
+/** An error counts as less only by this much, so that noise is no progress. */
+const CONVERGING = 0.95;
+
+/** Whether the loop still converges: the error is less than ever since the last write or restart. */
+export function createConvergence() {
+  let least = Infinity, leastOf = 0;
+  return {
+    restart(): void { least = Infinity; },
+    nearer({ set, error }: Pick<VergenceResult, "set" | "error">): boolean {
+      if (!error) return false;
+      if (set !== leastOf) leastOf = set, least = Infinity;
+      const now = Math.hypot(error.panX, error.panY, error.verge, error.v_shift);
+      if (!(now < CONVERGING * least)) return false;
+      least = now;
+      return true;
+    },
+  };
+}
+
+/** What the loop says of the last pair. */
+export function pairStatus({ verdict, settled }: Pick<VergenceResult, "verdict" | "settled">, t: {
+  calibrated: boolean; manual: boolean; timeout: number; windowStart: number; trackerActive: boolean; frozen: boolean;
+}): string {
+  if (!t.calibrated) return "no calibration";
+  if (t.manual) return "manual";
+  if (vergenceDisabled(t)) {
+    const base = t.timeout < 0 ? "auto off" : "held";
+    return t.trackerActive ? `${base} · following` : base;
+  }
+  if (t.frozen) return "frozen";
+  if (verdict === "not following") return "mirrors not following";
+  return verdict === "low score" || verdict === "ambiguous" ? verdict : settled ? "locked" : "hunting";
+}
