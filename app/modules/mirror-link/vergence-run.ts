@@ -204,9 +204,11 @@ export function createVergenceRun({ s, pose, optics, nodes, tracks, hold, yields
     steerStrip();
   }
 
-  /** Holds the loop on the pose it has now. */
+  /** Holds the loop on the pose it has now, and shows that one: a scan start records it. */
   function stay(): void {
-    if (engaged) writeDof(pose.dof);
+    if (!engaged) return;
+    writeDof(pose.dof);
+    if (!dofHeld) showDof();
   }
 
   let shownRepeating = false, shownPairs = 0;

@@ -137,7 +137,7 @@ the current commanded ANGLES (never a volts round-trip —
 [§seed-space](./disparity-scope.md#seed-space)); with `pan = 0` and the sliders as the only
 authority, that reconstruction reproduces the held pose exactly. While engaged the
 node's `verge`/`v_shift` are published as `telemetry.vergence_dof` at ~10 Hz, which the sliders
-show; `state.verge`/`state.shift` keep what was last set, and a scan start writes what the loop reached. A slider write moves the loop in
+show; `state.verge`/`state.shift` keep what was last set, and a scan start writes what the loop reached and shows it at once, so that both are one number. A slider write moves the loop in
 that one quantity; a `steer` re-references the loop by resetting `pan` to 0 (the new ray
 is the new intent) and re-steering the strip. On DISENGAGE the session writes both to the state once, `vergence_dof` is null, and `pan`
 — which has no slider — folds into `target`/`target_angle`, so the disengaged chain
@@ -1073,6 +1073,9 @@ capture-recorder-everywhere: the title-bar record button writes the raw L/C/R st
 through the shared `@orchestrator/raw-recording` facility (`recorder/mirror-link`; no
 per-frame fovea binding — a scanned frame has no single pose). `busy()` refuses a
 mid-recording drain.
+
+**Named limit: an idle recording made with the pose past the edge states the asked pose in its settings;** the
+[capture](#capture) and the rectification state the flown one.
 
 ## Capture {#capture}
 
