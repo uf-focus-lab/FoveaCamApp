@@ -25,6 +25,10 @@ A rig run works on a copy of the owner's calibration in a throwaway profile, del
 | Multi-Fovea | rig | `multi-fovea`: tour two objects, add a ring, move one | visits go on, every exposure Ok | `rolling` |
 | Multi-Fovea | rig | output off, Start | refused | the command's reply |
 | Disparity Scope | rig | `disparity-scope`: point away, back, three times | locked within 4 s, verge within 0.15 deg for 20 s | `vergence_lock`, `vergence` |
+| Disparity Scope | rig | `disparity-scope`: Verge by hand, a drag, a pinned pose, output off, KCF for Hybrid, triggered pairs | the pose stays as asked, the drag's eyes are parallel, halted while off, the new tracker finds, pairs above 5 Hz | `pids`, `fault`, `tracker_bbox`, `trigger` |
+| Disparity Scope | rig | triggered pairs on, record, close the app while it records | it closes, the file reads back, every camera runs free in Manage Cameras | the file |
+| Disparity Scope | eye | arm on a moving dot, drag for 5 s, let it follow, cover the dot | the tile never blanks and stays on the dot; covered: lost, the eyes stay there | `tracker_lost`, `aim` |
+| Drift | rig | `calibrate-drift`: output off, on, another marker chosen, Follow | the servo waits until Follow; `saved` is the stored drift | `motion_status`, `saved` |
 | Split Tracking | rig | `split-tracking`: arm KCF at four places | both eyes track for 3 s | `servo`, `tracking` |
 | Manual Control | rig | `manual-control`: steer, capture, save PNG and TIFF | the mirrors move, files are written | `volt`, the files |
 | Recording, in the four apps above but Multi-Fovea | rig | record 5 or 10 s | nothing dropped, the file reads back | `recordingStreams` |
@@ -32,6 +36,8 @@ A rig run works on a copy of the owner's calibration in a throwaway profile, del
 | Mirror Dynamics | eye | one LED lit, dim room; Start, Next up to Fit; no Save | a fit for each axis | the page |
 | Intrinsic, Extrinsic, Distortion, Whole Rig | eye | hold the target or marker in view | it is detected | `detection` |
 | Split Tracking, Hybrid | eye | arm on a moving dot, 30 s | no hop, not lost | `tracking`, `tracked` |
+| Whole Rig | rig, eye | note a camera's exposure, gain and rate in Manage Cameras; strip in view; Start, Stop after the second mirror visit, close; no Apply | the same exposure, gain and rate as before | `views` of `manage-cameras` |
+| Manage Cameras | rig | `testTrigger`, close the app within 1 s, open it again | it closes, every camera runs free, a picture from each | `status.error`, `system.perfSnapshot` |
 | Viewer | eye | open a recording | three pictures mid-file | the window |
 | Any app | eye | kill its orchestrator, Reopen | mirrors off, a picture again | `app.log` |
 

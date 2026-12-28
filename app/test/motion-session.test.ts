@@ -27,6 +27,8 @@ vi.mock("@orchestrator/calibration", () => ({
   },
 }));
 
+import { defineContract } from "@lib/orchestrator/protocol";
+import { OPERATOR, ServerSession } from "@orchestrator/runtime";
 import { createLeaseStatus, followWithRefusals, keepLeaseCalibrated, openMotionLease, type MotionSession } from "@orchestrator/motion-session";
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -257,6 +259,20 @@ describe("openMotionLease with the output off", () => {
     expect(session.steerable()).toBe(true);
     expect(status.current()).toBeNull();
     expect([drive.mock.calls.length, aim.mock.calls.length]).toEqual([2, 1]);
+    await session.release();
+  });
+
+  it("a watcher that puts back a refused patch is no command: it ends no halt", async () => {
+    const { session, halt, lease } = await opened(), app = new ServerSession("app", defineContract({ state: { on: true, note: 0 }, telemetry: {}, frames: [] as const, commands: {} }));
+    halt();
+    h.permitted = true;
+    lease.follow.mockClear();
+    app.onState((key, value) => { if (key === "on" && value) session.steerable(); });
+    app.onState((key, value) => { if (key === "on" && !value) throw new Error("no"); });
+    expect(() => app.accept(OPERATOR, { on: false })).toThrow();
+    expect(session.halted).toBe(true);
+    session.steerable();
+    expect(session.halted).toBe(false);
     await session.release();
   });
 
