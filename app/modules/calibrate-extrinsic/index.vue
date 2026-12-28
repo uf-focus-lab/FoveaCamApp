@@ -70,7 +70,7 @@ new Capture(session, "calibrate-extrinsic");
 {
   const seed = readUrlParam("step");
   if (seed === "CAL" || seed === "FIN" || seed === "PRV")
-    void session.call("setStep", { step: seed }).catch(() => {}); // the app may not be open yet
+    void session.call("setStep", { step: seed }, { expected: ["not_ready"] }); // the app may not be open yet
 }
 watchEffect(() => writeUrlState({ step: state.step }));
 

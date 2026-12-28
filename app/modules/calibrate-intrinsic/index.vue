@@ -72,7 +72,7 @@ const activeView = computed(() =>
 
 watch(() => telemetry.ready, (ready) => { if (ready) void session.call("refresh", undefined); }, { immediate: true });
 onUnmounted(() => {
-  if (state.activeSerial) void session.call("deselect", undefined).catch(() => {}); // closing the app does it too
+  if (state.activeSerial) void session.call("deselect", undefined, { expected: ["not_ready"] }); // closing the app does it too
 });
 
 function degrees(rad: number): string {
