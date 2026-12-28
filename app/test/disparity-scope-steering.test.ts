@@ -3,7 +3,7 @@
 
 import { describe, expect, it, vi } from "vitest";
 import {
-  afterActivity, clampDof, createConvergence, createTrackFollow, frozen, HELD, inFrame, lawOf, leaving, pairStatus, reopening, startFirst, trackerNews, trackerResultStale, ZERO_DOF,
+  afterActivity, clampDof, createConvergence, createTrackFollow, frozen, HELD, inFrame, lawOf, leaving, pairStatus, reopening, startFirst, trackerNews, trackerResultStale, windowSince, ZERO_DOF,
 } from "@modules/disparity-scope/steering";
 import { disparity } from "@modules/disparity-scope/contract";
 
@@ -32,7 +32,8 @@ describe("reopening", () => {
   });
 
   it("keeps a hold", () => {
-    expect(leaving({ ...at, windowStart: HELD }).idleMs).toBeNull();
+    expect(windowSince(leaving({ ...at, windowStart: HELD }).idleMs, 9_000)).toBe(HELD);
+    expect(windowSince(leaving(at).idleMs, 9_000)).toBe(8_600);
   });
 
   it("after a drag has the operator's Verge again, or the parallel eyes without one", () => {

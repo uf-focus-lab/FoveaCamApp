@@ -47,6 +47,9 @@ export function leaving(
   return { ...at, dof: { ...at.dof, verge }, idleMs: windowStart === HELD ? null : now - windowStart };
 }
 
+/** The start of the freeze window of a loop that stood like this. */
+export const windowSince = (idleMs: Stood["idleMs"], now: number): number => idleMs === null ? HELD : now - idleMs;
+
 /** A target set while the app was closed counts as a click at the opening. */
 export const reopening = (left: Stood, target: Point2d | null): Stood => left.aim && target !== left.target
   ? { aim: null, target: null, dof: { ...ZERO_DOF, verge: left.verge ?? 0 }, verge: left.verge, idleMs: 0 } : left;

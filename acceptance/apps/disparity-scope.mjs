@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 // Disparity Scope locks on what it is pointed at, stays there, and does what the operator asks of it. Wide-frame pixels of the lit strip's shelf.
 import { join } from "node:path";
-import { open, recorded, seconds, sleep } from "../lib.mjs";
+import { main, open, recorded, seconds, sleep } from "../lib.mjs";
 
 const AWAY = { x: 420, y: 300 }, SHELF = { x: 840, y: 575 };
 
@@ -41,26 +41,40 @@ export default async function ({ row, profile, eye }) {
   await sleep(200);
   const released = await app.telemetry();
   row("its release takes up the Verge again", near(released.pids, byHand) && !released.overridden, released.pids);
+  await app.command("reset_vergence");
+  await pointer(SHELF, "down");
+  await pointer(SHELF, "up");
+  await sleep(200);
+  const reset = (await app.telemetry()).pids;
+  row("a reset forgets the Verge by hand, also after the next drag", near(reset, { ...byHand, verge: 0 }), reset);
   const pinned = { verge: 0.02, panX: 0.005, panY: 0, v_shift: 0.002 };
   await app.command("pidOverride", { value: pinned });
   await sleep(500);
   const pins = (await app.telemetry()).pids;
   row("a pinned pose is taken", near(pins, pinned), pins);
-  await app.command("pidOverride", { release: true });
+  await app.patch({ "tuning.timeout": 2000 });
+  await app.command("pauseVergence", true);
+  await main('const { BrowserWindow } = await import("electron"); BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes("disparity-scope.html")).webContents.reload();');
+  const reopened = await app.until("telemetry.ready", (ready) => !ready) !== null && await app.until("telemetry.ready", Boolean, 10_000) !== null;
+  await sleep(1000);
+  const after = await app.snapshot();
+  row("a reloaded window drops the pin and stays on hold", reopened && !after.state.pidOverride.engaged && after.telemetry.vergence_paused && near(after.telemetry.pids, pinned), { reopened, pin: after.state.pidOverride, status: after.telemetry.status, pids: after.telemetry.pids });
   await app.output(false);
   row("says halted while the output is off", (await app.until("telemetry.fault", (fault) => fault?.kind === "halted")) !== null);
   await app.output(true);
-  await app.patch({ "tuning.timeout": 2000, tracker_enabled: true });
-  const found = async (type) => {
-    await app.patch({ tracker_type: type });
-    await pointer(SHELF, "down"); // clears what the tracker before it showed
-    await pointer(SHELF, "up");
-    const ms = await app.until("telemetry.tracker_bbox", Boolean), { state, telemetry } = await app.snapshot();
-    row(`${type} finds the shelf`, ms !== null && state.tracker_type === type && telemetry.tracker_fault === null, `${ms} ms`);
+  await app.patch({ "tuning.timeout": -1 });
+  await pointer(SHELF, "down");
+  await pointer(SHELF, "up");
+  await app.patch({ tracker_type: "hybrid", tracker_enabled: true });
+  const found = async (what, type) => {
+    await sleep(500); // the status follows only a found object, and a swap starts it over
+    const ms = await app.until("telemetry.status", (status) => status === "auto off · following"), { state, telemetry } = await app.snapshot();
+    row(what, ms !== null && state.tracker_type === type && telemetry.tracker_fault === null, telemetry.status);
   };
-  await found("hybrid");
-  await found("kcf");
-  await app.patch({ tracker_enabled: false, trigger_sync: true });
+  await found("the tracker finds the shelf", "hybrid");
+  await app.patch({ tracker_type: "kcf" });
+  await found("the next tracker finds it without a click", "kcf");
+  await app.patch({ "tuning.timeout": 2000, tracker_enabled: false, trigger_sync: true });
   const paired = await app.until("telemetry.trigger", (trigger) => trigger?.hz > 5, 8000), { trigger, trigger_blocked } = await app.telemetry();
   row("takes triggered pairs", paired !== null, trigger ?? trigger_blocked);
   await app.patch({ trigger_sync: false });

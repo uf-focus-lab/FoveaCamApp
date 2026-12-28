@@ -22,6 +22,11 @@ it("Update takes the asked eyes that hold their marker, and leaves the others as
   expect(updatedDrifts("ALL", { L: false, R: true }, measured, saved)).toEqual({ L: saved.L, R: measured.R });
 });
 
+it("backlog: Update of a locked eye without a wide marker stores null and erases the saved drift", () => {
+  const unseen = { L: markerDrift(null, { x: 0, y: 0 }, saved.L), R: measured.R };
+  expect(updatedDrifts("L", { L: true, R: true }, unseen, saved)).toEqual({ L: null, R: saved.R });
+});
+
 it("the controller's steering is in force; the host's stands for it only where they agree or one is missing", () => {
   expect(steeringOf({ L: "a", R: "b" }, { L: "a", R: "b" })).toEqual({ ids: { L: "a", R: "b" }, hosts: true });
   expect(steeringOf({ L: undefined, R: undefined }, { L: "a", R: "b" })).toEqual({ ids: { L: "a", R: "b" }, hosts: true });

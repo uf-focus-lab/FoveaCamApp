@@ -38,7 +38,7 @@ import { createMatchGeometry } from "@lib/vergence/match-loop";
 import { setMatchScales } from "@orchestrator/match-chain";
 import { chainOf, disparityScopeGraph, MATCH, MIRROR, stripPipe, tilePipe, trackerNode, VERGENCE, widePipe, type CropParams, type VergenceParams } from "./graph";
 import { matchStaleMsFor } from "./trigger-sync";
-import { afterActivity, clampDof, createConvergence, createTrackFollow, EYES, frozen, HELD, inFrame, lawOf, leaving, pairStatus, pick, reopening, startFirst, trackerNews, trackerResultStale, ZERO_DOF, type Stood } from "./steering";
+import { afterActivity, clampDof, createConvergence, createTrackFollow, EYES, frozen, HELD, inFrame, lawOf, leaving, pairStatus, pick, reopening, startFirst, trackerNews, trackerResultStale, windowSince, ZERO_DOF, type Stood } from "./steering";
 import { restTracks, TRACK } from "@orchestrator/vergence-tracks";
 import { distanceToVerge, vergeToDistance, vergenceToDistance } from "@lib/stereo";
 import { RECT, VEC } from "@lib/util/geometry";
@@ -98,7 +98,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   let sent = "", steered = 0;
   const motionStatus = createLeaseStatus("disparity-scope", fault => s.telemetry({ fault }));
 
-  let windowStart = stood.idleMs === null ? HELD : now() - stood.idleMs;
+  let windowStart = windowSince(stood.idleMs, now());
   let status = "initializing";
   let lock: VergenceLock | null = null, repeating = false, lastPairAt = 0;
 
