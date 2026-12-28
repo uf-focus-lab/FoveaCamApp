@@ -10,6 +10,12 @@ const FIND = `${liveObjects("Motion.Motion")}
   globalThis.edgeOf = found.find((motion) => { try { return motion.poseAt(process.hrtime.bigint()); } catch { return false; } });
   if (!globalThis.edgeOf) throw new Error("no motion stream");`;
 const READ = `const { lanes, faults, clamps } = globalThis.edgeOf.probe(); return { faults, clamps, limits: lanes.map(({ limits }) => limits) };`;
+/** Has the app ask the controller for `profile` when the drivers go on: the grant decides, in the planner too. */
+const ASK = (profile) => `${liveObjects("Motion.Motion").replace(/globalThis\.sought = createRequire[^\n]*/, "globalThis.sought = Object.prototype;").replace("Array.from(this)", "Array.from(this).filter((o) => { try { return Object.hasOwn(o, \\'exposureListeners\\') && !!o.bound; } catch { return false; } })")}
+  const { bound } = found[0] ?? {};
+  if (!bound) throw new Error("no controller");
+  const { enable } = Object.getPrototypeOf(bound);
+  bound.enable = () => enable.call(bound, "${profile}");`;
 /** Sends one eye to \`volt\` and says when its command, and its modelled mirror, came within NEAR_V for good. */
 const go = (side, volt) => `const motion = globalThis.edgeOf, volt = ${JSON.stringify(volt)}, t0 = performance.now(), came = {};
   const off = (at) => Math.max(Math.abs(at.x - volt.x), Math.abs(at.y - volt.y));
@@ -36,8 +42,17 @@ export default async function ({ row, skip }) {
     const profiles = granted === "lifted" ? ["lifted", "baseline"] : ["baseline"];
     if (profiles.length === 1) skip("the lifted profile's edge", "the controller granted baseline only");
     for (const profile of profiles) {
-      await app.execute(`globalThis.edgeOf.setProfile("${profile}")`); // the planner alone: baseline asks less of the drivers than what they were granted
-      await sleep(700);
+      if (profile !== granted) {
+        await app.output(false);
+        await app.execute(ASK(profile));
+        await sleep(700);
+        await app.output(true);
+        await app.execute(go("l", { x: 1, y: 0 })); // the drivers go on with a command
+        await sleep(700);
+        const { grant } = await app.telemetry("controller");
+        row(`${profile}: the controller grants it`, grant.profile === profile, grant);
+        if (grant.profile !== profile) continue;
+      }
       const from = await app.execute(READ), { limits } = from;
       const fits = limits.every(({ edgeVolts, rangeVolts }) => edgeVolts > 0 && edgeVolts < rangeVolts && edgeVolts <= MOST_V);
       row(`${profile}: the edge is inside the range`, fits, limits);
@@ -59,7 +74,6 @@ export default async function ({ row, skip }) {
       row(`${profile}: no fault, nothing clamped`, to.faults === from.faults && to.clamps === from.clamps, { faults: to.faults - from.faults, clamps: to.clamps - from.clamps, last: motion.lastPlannerFault });
     }
   } finally {
-    await app.execute(`globalThis.edgeOf?.setProfile?.("${granted}"); delete globalThis.edgeOf;`).catch(() => {});
-    await app.output(false);
+    await app.output(false); // the next app asks for its own profile
   }
 }
