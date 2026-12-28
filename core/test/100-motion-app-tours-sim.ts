@@ -1,3 +1,4 @@
+// virtual
 // timeout-s: 900
 // The Multi Tracking app's own tours on the simulated rig of run 26
 // (support/rig-tracked-tour.ts), sent as app/modules/multi-fovea sends them:

@@ -4,7 +4,6 @@
     "Flies the firmware simulator, which is paced to the wall clock: a shared runner withholds the processor longer than a motion stream survives.": [
       "core/test/72-motion-sim.ts",
       "core/test/97-motion-stalls-sim.ts",
-      "core/test/100-motion-app-tours-sim.ts",
       "core/test/103-scan-search-cost-sim.ts"
     ],
     "Holds a motion stream to real-time bounds against the fake controller.": [
