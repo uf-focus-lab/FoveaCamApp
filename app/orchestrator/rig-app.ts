@@ -52,8 +52,8 @@ export interface Rig {
 }
 
 export interface Visit<C extends Contract, Elsewhere extends PropertyKey = never> {
-  /** All but the settings and the file commands, which the kit serves. */
-  commands: Omit<Commands<C>, Elsewhere | FileCommand>;
+  /** All but the settings and, of an app with captures, the file commands: the kit serves those. */
+  commands: Omit<Commands<C>, Elsewhere | ("captureShot" extends keyof Commands<C> ? FileCommand : never)>;
   watch?: SessionDefinition<C>["watch"];
   /** Why the app must not be drained now, or null; asked until its last cleanup has run. */
   busy?(): string | null;
