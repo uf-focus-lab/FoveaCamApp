@@ -24,7 +24,9 @@ waits.** A thread passes the turn on when it waits, sleeps, yields or finds a lo
 take turns in the order they were woken. Core threads read the clock and never move it. Time moves
 when JavaScript has nothing left to do, waits in a native call, or burns it. A file it reads or
 writes stops time until it is done; a socket or a child process does not, so a test that waits for
-one is not repeatable.
+one is not repeatable. Nor does a core thread that blocks in the system: `40-recorder-brick` fills a
+FIFO until a write blocks, so it stays on the shipped addon. A test in which no virtual time goes by
+fails.
 
 If a thread keeps the turn for 30 s of real time, or JavaScript waits 60 virtual seconds for
 something that never comes or where no time can pass, the process ends and names each thread, what

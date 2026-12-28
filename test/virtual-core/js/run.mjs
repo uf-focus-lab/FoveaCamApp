@@ -36,7 +36,11 @@ const wallMs = performance.now.bind(performance), startMs = wallMs();
 const { start, stop, world } = await import("./clock.mjs");
 const { steadyNowNs } = await import("core");
 const startNs = steadyNowNs();
-process.on("exit", () => {
+process.on("exit", (code) => {
+  if (!code && steadyNowNs() === startNs) {
+    console.error("No virtual time went by: the test did its work in another process, or none.");
+    process.exitCode = 1;
+  }
   const trace = world.trace();
   if (process.env.TRACE) writeFileSync(process.env.TRACE, trace);
   console.log(`virtual core: ${(Number(steadyNowNs() - startNs) / 1e9).toFixed(3)} s, trace ${createHash("sha256").update(trace).digest("hex").slice(0, 16)}`);

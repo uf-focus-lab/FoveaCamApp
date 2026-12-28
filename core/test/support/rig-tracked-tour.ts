@@ -288,6 +288,7 @@ export async function openRig(profile: "lifted" | "baseline", eyeModels?: Record
     console.log(`${flownAgain} flights flown again`);
     await host.close();
     m.close();
+    await device.disable();
     device.close();
     await sim.quit();
   }

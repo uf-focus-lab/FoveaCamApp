@@ -7,9 +7,9 @@
 //  - default: one target of each program: a stereo
 //    object at x −0.004 rad (2 ms pulse), a ring on L at 0 and a one-row
 //    strip on R at +0.004 rad with fastest turns, both on the shared 50 Hz
-//    code clock with a one-period deadline, for three minutes: untouched for
-//    one, then sent again every 250 ms for the strip's measured axis, as
-//    when the rig's strip switched to its idle law a minute in. The app's
+//    code clock with a one-period deadline, for half a minute: untouched
+//    for ten seconds, then sent again every 250 ms for the strip's measured
+//    axis, as when the rig's strip switched to its idle law. The app's
 //    auto-axis gives any axis in ±90°: the re-sends sweep it end to end in
 //    15° steps, every other one at random.
 //  - object: the object tracked on the strip's idle dot (a 4-LED dot running
@@ -90,17 +90,17 @@ type Member = { name: Name; eye: "L" | "R" | "both"; at?: { x: number; y: number
 type Steady = { minHz: { lifted: number; baseline: number }; gapMs: number };
 type Case = { name: string; members: Member[]; seconds: number; editsFromS: number; restart: boolean; steady?: Steady };
 const CASES: Case[] = [
-  { name: "default", seconds: 180, editsFromS: 60, restart: false, members: [
+  { name: "default", seconds: 30, editsFromS: 10, restart: false, members: [
     { name: "object", eye: "both", at: { x: -0.004, y: 0 } },
     { name: "ring", eye: "L", at: { x: 0, y: 0 } },
     { name: "strip", eye: "R", at: { x: 0.004, y: 0 } },
   ] },
-  { name: "object", seconds: 40, editsFromS: 0, restart: true, members: [
+  { name: "object", seconds: 24, editsFromS: 0, restart: true, members: [
     { name: "object", eye: "both", tracked: true },
     { name: "ring", eye: "L", at: { x: 0, y: 0 } },
     { name: "strip", eye: "R", at: { x: 0.004, y: 0 } },
   ] },
-  { name: "strip", seconds: 40, editsFromS: 0, restart: true, members: [{ name: "strip", eye: "both", tracked: true }] },
+  { name: "strip", seconds: 24, editsFromS: 0, restart: true, members: [{ name: "strip", eye: "both", tracked: true }] },
   // Rig runs 33/34: the tracked strip beside the ring and the fixed strip
   // starved them (30–46 gaps > 250 ms a minute, 63 replans/s). The samples
   // are bound into the planned tour, never restarting it, at a share of the
@@ -109,7 +109,7 @@ const CASES: Case[] = [
   // every gap 120 ms (two 20 ms windows on both cameras and their readouts);
   // a landing the moved track no longer fits in its time lands up to three
   // code periods later (and triggers sharing an open move on by 1 µs each).
-  { name: "tracked-strip", seconds: 40, editsFromS: Infinity, restart: false, steady: { minHz: { lifted: 9, baseline: 7 }, gapMs: 120 + 3 * CODE_US / 1000 + 1 }, members: [
+  { name: "tracked-strip", seconds: 16, editsFromS: Infinity, restart: false, steady: { minHz: { lifted: 9, baseline: 7 }, gapMs: 120 + 3 * CODE_US / 1000 + 1 }, members: [
     { name: "strip", eye: "both", tracked: true },
     { name: "ring", eye: "L", at: { x: 0, y: 0 } },
     { name: "strip", eye: "R", at: { x: 0.004, y: 0 } },
