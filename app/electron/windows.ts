@@ -144,7 +144,7 @@ export function createWindows(deps: WindowDeps) {
       isMaximized: () => (win.isDestroyed() ? lastDisplayState.maximized : win.isMaximized()),
     };
     // An app window forks a fresh hardware instance and owns it: its close disposes it.
-    if (desc.class === "app" && desc.windowId) {
+    if (desc.class === "app" && desc.appId && desc.windowId) {
       const inst = registry().open(desc.appId);
       registry().claimWindow(inst.id, desc.windowId);
     }

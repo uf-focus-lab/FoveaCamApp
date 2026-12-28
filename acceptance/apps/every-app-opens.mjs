@@ -15,8 +15,8 @@ const EXPECTED = /No controller connected$|exposures closer than the \d+ µs sen
 // 4 ms late, for which a busy host may starve it long enough. Flown again.
 const LATE = "multi-fovea: Motion fault: Late: Trigger already fired";
 
-async function fly(env) {
-  const { stdout } = await promisify(execFile)(process.execPath, [join(ROOT, "app/test/warm-switch-soak.mjs")],
+async function fly(env, ...apps) {
+  const { stdout } = await promisify(execFile)(process.execPath, [join(ROOT, "app/test/warm-switch-soak.mjs"), ...apps.length ? [apps.join()] : []],
     { cwd: join(ROOT, "app"), env: { ...process.env, ...env, BRIEF: "1" }, maxBuffer: 1 << 26, timeout: 180_000 });
   return stdout.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line)).filter(({ at }) => at === "visit");
 }
@@ -33,11 +33,12 @@ export default async function ({ row }) {
   everyApp(row, "no controller", await fly({ NO_CONTROLLER: "1" }));
   everyApp(row, "a killed app left the foveas in trigger mode", await fly({ NO_CONTROLLER: "1", FOUND: "armed" }));
 
-  const [refusing, manual] = await fly({ NO_CONTROLLER: "1", FOUND: "refusing", ONLY: "manage-cameras,manual-control" });
+  const refused = await fly({ NO_CONTROLLER: "1", FOUND: "refusing" }, "manage-cameras", "manual-control");
+  const [refusing, manual] = ["manage-cameras", "manual-control"].map((app) => refused.find((visit) => visit.app === app));
   const stuck = /^(activate: )?Camera FAKE-R does not run free: ExposureMode is not Timed/;
   row("a fovea that refuses free run is named", refusing.listed.join() === "FAKE-L,FAKE-C" && [refusing, manual].every(({ status }) => stuck.test(status)), manual.status);
 
-  const held = await fly({ NO_CONTROLLER: "1", FOUND: "held", ONLY: "manage-cameras,liveview,manual-control" });
+  const held = await fly({ NO_CONTROLLER: "1", FOUND: "held" }, "manage-cameras", "single-capture", "manual-control");
   const of = (app) => held.find((visit) => visit.app === app), busy = /^(activate: )?Camera FAKE-R did not open: in use by another program$/;
   row("a fovea another program holds is named, the others show", of("manage-cameras").listed.join() === "FAKE-L,FAKE-C" && of("manage-cameras").picture !== null
     && of("liveview").picture !== null && ["manage-cameras", "manual-control"].every((app) => busy.test(of(app).status)), of("manual-control").status);

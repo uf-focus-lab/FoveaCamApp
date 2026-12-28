@@ -24,7 +24,8 @@ import * as fsStore from "@orchestrator/store";
 import { StoreMain } from "../../electron/store-main";
 import { Sim } from "../../../core/test/support/sim";
 
-const { BUNDLE = "", CYCLES = "", KEEP = "", PICTURE_MS = "4000", LEASE = "", BRIEF = "", NO_CONTROLLER = "", FOUND = "", ONLY = "" } = process.env;
+const { BUNDLE = "", FOVEA_APP = "", PICTURE_MS = "4000", BRIEF = "", NO_CONTROLLER = "", FOUND = "" } = process.env;
+const app = APP_REGISTRY[FOVEA_APP as AppId].session!;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const out = (row: object) => console.log(`@${JSON.stringify(row, (_, v) => (typeof v === "bigint" ? Number(v) : v))}`);
 
@@ -154,7 +155,7 @@ const portPair = () => { const a = new Port(), b = new Port(); a.peer = b; b.pee
 let windows = 0;
 function openWindow(session: string) {
   const windowId = `soak-${++windows}`, [mine, theirs] = portPair(), [rings] = portPair();
-  toHost({ type: "channel:connect", windowId, caller: { class: "app", app: (Object.keys(APP_REGISTRY) as AppId[]).find((id) => APP_REGISTRY[id].session === session) } }, [theirs, rings]);
+  toHost({ type: "channel:connect", windowId, caller: { class: "app", app: FOVEA_APP } }, [theirs, rings]);
   const channel = new Channel({ post: (d) => mine.postMessage(d), onMessage: (cb) => mine.on("message", (e) => cb(e.data)), close: () => mine.close() });
   const state: Record<string, any> = {}, telemetry: Record<string, any> = {};
   const status: Record<string, any> = {}, errors: string[] = [];
@@ -186,14 +187,14 @@ const until = async (done: () => boolean, ms: number) => {
 const tolerate = (work: Promise<unknown>) => work.then((v) => (v === undefined ? "ok" : JSON.stringify(v)?.slice(0, 120)), (e) => `refused: ${String(e?.message ?? e).split("\n")[0]!.slice(0, 120)}`);
 
 /** What an operator does in the app, beyond opening it. */
-const USE: Record<string, (w: AppWindow, visit: number) => Promise<unknown>[]> = {
-  "manual-control": (w, visit) => [
+const USE: Record<string, (w: AppWindow) => Promise<unknown>[]> = {
+  "manual-control": (w) => [
     tolerate(w.command("steer", { mode: "angle", value: { x: 0.01, y: 0.01 } })),
-    ...(visit % 3 ? [] : [tolerate((async () => {
-      const started = await w.command("startRecording", { path: join(process.env.FOVEA_DATA_PATH!, `clip-${visit}`) });
+    tolerate((async () => {
+      const started = await w.command("startRecording", { path: join(process.env.FOVEA_DATA_PATH!, "clip") });
       await sleep(300);
       return { started, stopped: await w.command("stopRecording") };
-    })())]),
+    })()),
   ],
   "mirror-link": (w) => [tolerate((async () => ({ verge: await w.command("startVergence"), scan: (await sleep(300), await w.command("startScan")), why: JSON.stringify(w.telemetry.scan_blocked), flown: await sleep(300) }))())],
   "disparity-scope": (w) => [tolerate((async () => {
@@ -222,13 +223,6 @@ const OPEN: Record<string, (w: AppWindow) => void> = {
   liveview: (w) => w.set("serial", SERIAL.C),
   "calibrate-intrinsic": (w) => void tolerate(w.command("select", { serial: SERIAL.C })),
 };
-/** Calibrate Dynamics opens nothing before its rig checks are done. */
-const APPS = ["liveview", "manage-cameras", "manual-control", "mirror-link", "multi-fovea", "disparity-scope", "split-tracking",
-  "calibrate-intrinsic", "calibrate-drift", ...(BRIEF ? [] : ["calibrate-dynamics"]), "calibrate-distortion", "calibrate-extrinsic", "calibrate-rig"]
-  .filter((app) => !ONLY || ONLY.split(",").includes(app));
-
-const VISITS = Number(CYCLES) || APPS.length;
-
 // ---- what is left behind ----------------------------------------------------------------
 
 const tally = (names: string[]) => names.reduce<Record<string, number>>((all, name) => ({ ...all, [name || "(unnamed)"]: (all[name || "(unnamed)"] ?? 0) + 1 }), {});
@@ -269,14 +263,11 @@ await import(BUNDLE);
 toHost({ type: "hardware-clear" });
 await sleep(300);
 const atBoot = await idling(500);
-const kept = KEEP ? await openFake() : [];
 const first = await snapshots();
-out({ at: "boot", keep: !!KEEP, idling: atBoot, ...resources(true) });
+out({ at: "boot", app, sessions: Object.keys(first), idling: atBoot, ...resources(true) });
 
-for (let visit = 0; visit < VISITS; visit++) {
-  const app = APPS[visit % APPS.length]!, lap = Math.floor(visit / APPS.length);
+{
   const opened = performance.now(), since = () => performance.now() - opened;
-  for (const serial in opens) delete opens[serial];
   const w = openWindow(app);
   const connected = await tolerate(w.command("connect", undefined, "controller")), enabled = await tolerate(w.command("enable", undefined, "controller"));
   OPEN[app]?.(w);
@@ -290,7 +281,7 @@ for (let visit = 0; visit < VISITS; visit++) {
   };
   const picture = app === "calibrate-dynamics" || (await until(look, Number(PICTURE_MS))) === null ? null : since();
   const spun = (await until(() => !w.status.progress, 6000)) === null ? `stuck at ${w.status.progress?.find((p: any) => p.state === "active")?.label}` : since();
-  const used = await Promise.all((!NO_CONTROLLER && USE[app]?.(w, lap)) || []);
+  const used = await Promise.all((!NO_CONTROLLER && USE[app]?.(w)) || []);
   await sleep(BRIEF ? 0 : 250);
   const kinds = [...new Set(Graph.report().map((row) => row.kind))].sort();
   const running = Graph.report().filter((row) => row.epoch).length, seen = Object.keys(w.pipes()).length;
@@ -307,26 +298,22 @@ for (let visit = 0; visit < VISITS; visit++) {
   // The controller session publishes twice a second.
   await sleep(BRIEF ? 120 : 620);
   const after = await agent({ kind: "snapshot", session: "controller" });
-  const row = resources(!BRIEF && (lap === 0 || visit % 26 === 25 || visit === VISITS - 1));
-  out({ at: "visit", visit, app, picture, spun, running, kinds, seen, drained, opens: { ...opens }, drain: drain.ok ? "ok" : drain.reason, disarmed: drain.ok && drain.disarmed, powered: left, poweredAfter: powered, connected, enabled, used,
+  const row = resources(!BRIEF);
+  out({ at: "visit", app, picture, spun, running, kinds, seen, drained, opens: { ...opens }, drain: drain.ok ? "ok" : drain.reason, disarmed: drain.ok && drain.disarmed, powered: left, poweredAfter: powered, connected, enabled, used,
     owners: after.telemetry.motion?.lanes.map((l: any) => `${l.state}/${l.owner}`), listed: w.telemetry.list?.map(({ serial }: { serial: string }) => serial), blocked: w.telemetry.scan_blocked ?? w.telemetry.blocked, errors: [...new Set(w.errors)], status: w.status.error, ...row });
-  if (BRIEF) continue;
-  if (lap === 0 || visit % 26 === 25) out({ at: "idling", visit, app, ...await idling(500) });
-  await sleep(Math.max(0, 520 - since())); // the controller takes one enable per 0.5 s
+  if (!BRIEF) out({ at: "idling", app, ...await idling(500) });
 }
 
 const last = await snapshots();
-const residue: Record<string, Record<string, unknown>> = {};
-for (const app of APPS) for (const part of ["state", "telemetry", "status"] as const)
+const residue: Record<string, unknown> = {};
+for (const part of ["state", "telemetry", "status"] as const)
   for (const [name, value] of Object.entries((last[app] as any)[part]))
-    if (JSON.stringify(value) !== JSON.stringify((first[app] as any)[part][name])) (residue[app] ??= {})[`${part}.${name}`] = JSON.stringify(value)?.slice(0, 160);
-out({ at: "residue", residue });
-if (LEASE) await sleep(Number(LEASE));
+    if (JSON.stringify(value) !== JSON.stringify((first[app] as any)[part][name])) residue[`${part}.${name}`] = JSON.stringify(value)?.slice(0, 160);
+out({ at: "residue", app, residue });
 toHost({ type: "shutdown" });
 await until(() => quiesced, 8000);
-for (const camera of kept) camera.release();
 await sleep(200);
-out({ at: "end", quiesced, teardown: events, ...resources(true) });
+out({ at: "end", app, quiesced, teardown: events, ...resources(true) });
 process.emit("SIGTERM");
 await sleep(300);
 process.exit(quiesced ? 0 : 1);

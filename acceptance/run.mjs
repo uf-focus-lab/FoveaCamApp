@@ -6,11 +6,11 @@ import { loadavg } from "node:os";
 import { join } from "node:path";
 import { close, hold, ownerStore, picture, start } from "./lib.mjs";
 
-const HERE = import.meta.dirname, NO_RIG = "every-app-opens";
+const HERE = import.meta.dirname, NO_RIG = ["every-app-opens", "visits"];
 const all = readdirSync(join(HERE, "apps")).map((file) => file.replace(".mjs", "")), chosen = process.argv.slice(2);
 const unknown = chosen.filter((name) => !all.includes(name));
 if (unknown.length) { console.error(`No such script: ${unknown}. There are ${all.join(", ")}`); process.exit(2); }
-const names = (chosen.length ? chosen : all).sort((a, b) => (b === NO_RIG) - (a === NO_RIG)); // before the rig's app runs
+const names = (chosen.length ? chosen : all).sort((a, b) => NO_RIG.includes(b) - NO_RIG.includes(a)); // before the rig's app runs
 const out = join(process.env.FOVEA_ACCEPTANCE_OUT ?? join(HERE, "../.worker-logs/acceptance"), new Date().toISOString().replace(/[:.]/g, "-"));
 let release;
 try { release = hold(); } catch (error) { console.error(`Not started: ${error.message}`); process.exit(2); }
@@ -20,17 +20,17 @@ const lines = [];
 const say = (line) => { console.log(line); lines.push(line); };
 let failed = 0, rig;
 const end = async () => { await rig?.end(); release?.(); release = null; };
-const owner = names.some((name) => name !== NO_RIG) ? ownerStore() : null;
+const owner = names.some((name) => !NO_RIG.includes(name)) ? ownerStore() : null;
 const from = Date.now();
 say(`load ${loadavg()[0].toFixed(1)}`);
 for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, async () => { await end(); process.exit(1); });
 try {
   for (const name of names) {
-    if (name !== NO_RIG) rig ??= await start(out);
+    if (!NO_RIG.includes(name)) rig ??= await start(out);
     const t0 = Date.now(), before = failed;
     const row = (what, ok, detail = "") => { if (!ok) failed++; say(`${ok ? "PASS" : "FAIL"}  ${name}: ${what}  ${typeof detail === "string" ? detail : JSON.stringify(detail)}`); };
     try {
-      await (await import(`./apps/${name}.mjs`)).default({ row, profile: rig?.profile, eye: (app, label = app) => picture(app, join(out, `${label}.jpg`)) });
+      await (await import(`./apps/${name}.mjs`)).default({ row, out, profile: rig?.profile, eye: (app, label = app) => picture(app, join(out, `${label}.jpg`)) });
     } catch (error) { row("ran to its end", false, String(error.message ?? error).slice(0, 300)); }
     if (rig) await close().catch((error) => row("closed", false, error.message));
     say(`----  ${name}: ${failed === before ? "PASS" : "FAIL"}, ${((Date.now() - t0) / 1000).toFixed(0)} s`);

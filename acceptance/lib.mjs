@@ -31,9 +31,10 @@ export function hold() {
   writeFileSync(TOKEN, "");
   return () => { unlinkSync(TOKEN); rmdirSync(LOCK); };
 }
-/** Starts the build on a copy of the owner's calibration, with the rig. */
-export async function start(out) {
-  const others = execFileSync("/bin/ps", ["-axo", "command"], { encoding: "utf8" }).split("\n").filter((line) => /^\S*(FoveaCam\.app|electron\/dist\/Electron\.app)\/Contents\/MacOS/.test(line));
+/** Starts the build on a throwaway profile: a copy of the owner's calibration and the rig, or, without
+ *  the rig, an empty one that may not touch any device. */
+export async function start(out, { rig = true } = {}) {
+  const others = !rig ? [] : execFileSync("/bin/ps", ["-axo", "command"], { encoding: "utf8" }).split("\n").filter((line) => /^\S*(FoveaCam\.app|electron\/dist\/Electron\.app)\/Contents\/MacOS/.test(line));
   if (others.length) throw new Error(`Another FoveaCam may hold the cameras: ${others[0]}`);
   const profile = mkdtempSync("/private/tmp/fovea-acceptance-");
   let child;
@@ -46,7 +47,8 @@ export async function start(out) {
     rmSync(profile, { recursive: true, force: true });
   };
   try {
-    cpSync(OWNER, join(profile, "store"), { recursive: true });
+    if (rig) cpSync(OWNER, join(profile, "store"), { recursive: true });
+    else mkdirSync(join(profile, "store"));
     const config = join(profile, "store/config.json");
     writeFileSync(config, JSON.stringify({ ...attempt(() => JSON.parse(readFileSync(config, "utf8"))), default_save_dir: profile }));
     // `npm run dev` passes Electron no flags: a wrapper in its place adds --agent-api.
@@ -55,13 +57,13 @@ export async function start(out) {
     mkdirSync(dirname(wrapper), { recursive: true });
     writeFileSync(wrapper, `#!/bin/sh\nexec '${electron}' "$@" --agent-api\n`);
     chmodSync(wrapper, 0o755);
-    const log = openSync(join(out, "app.log"), "w");
+    const log = openSync(join(out, rig ? "app.log" : "app-no-rig.log"), "w");
     child = spawn("npm", ["run", "dev", "--", "--port", "5290", "--strictPort"], {
       cwd: join(ROOT, "app"), detached: true, stdio: ["ignore", log, log],
-      env: { ...process.env, FOVEA_DATA_PATH: profile, FOVEA_DATA_PATH_RIG: "1", ELECTRON_OVERRIDE_DIST_PATH: join(profile, "electron") },
+      env: { ...process.env, FOVEA_DATA_PATH: profile, FOVEA_DATA_PATH_RIG: rig ? "1" : "", ELECTRON_OVERRIDE_DIST_PATH: join(profile, "electron") },
     });
     const file = join(profile, "agent-connection.json");
-    for (let k = 0; !existsSync(file); k++) { if (k > 240) throw new Error("No agent connection in 60 s: see app.log"); await sleep(250); }
+    for (let k = 0; !existsSync(file); k++) { if (k > 240) throw new Error("No agent connection in 60 s: see the app's log"); await sleep(250); }
     connect(file);
     await sleep(4000); // the Welcome window's camera probe
     return { profile, end };
@@ -76,7 +78,7 @@ export async function request(method, path, body) {
   if (!reply.ok) throw Object.assign(new Error(`${method} ${path}: ${reply.status} ${text.slice(0, 300)}`), { status: reply.status });
   return value;
 }
-const live = async () => (await request("GET", "/instances")).filter(({ phase }) => phase === "live");
+export const live = async () => (await request("GET", "/instances")).filter(({ phase }) => phase === "live");
 /** Code in the main process: only for what the API has no route for (README, "Missing"). */
 export const main = (code) => request("POST", "/execute/main", { code });
 

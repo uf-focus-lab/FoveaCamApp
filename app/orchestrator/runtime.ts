@@ -46,6 +46,7 @@ import type {
 } from "./frame-transport.js";
 
 import { agentContracts } from "@lib/agent/contracts";
+import { APPS } from "@lib/windows";
 import type { WindowCaller } from "../lib/orchestrator/instance-messages.js";
 import { permitFor, permitted, type Permit } from "./session-access.js";
 import { AgentError, type AgentContractMetadata } from "../lib/agent/types.js";
@@ -981,11 +982,16 @@ export class Hub {
     return session;
   }
 
-  /** Exact-name lookup for agent requests; never creates or activates sessions. */
+  /** `app`: the one app this process serves. */
+  constructor(private readonly app = "") {}
+
+  /** Exact-name lookup for agent requests. */
   agentSession(name: string): ServerSession<any> {
     const session = this.byName.get(name);
-    if (!session) throw new AgentError("unknown_session", `Unknown session ${name}`, 404);
-    return session;
+    if (session) return session;
+    if (APPS.some((app) => app.session === name))
+      throw new AgentError("not_this_app", `${name} is not open: this process serves ${this.app || "no app"}`, 409);
+    throw new AgentError("unknown_session", `Unknown session ${name}`, 404);
   }
 
   /** The sessions to force idle before the cameras can be released, in registration order. */

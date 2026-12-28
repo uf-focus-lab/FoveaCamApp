@@ -16,8 +16,8 @@ Every feature is an **orchestrator session** speaking a typed **contract**:
   (request/response). Contracts are renderer- and orchestrator-safe,
   Vue-free — they ARE the wire schema; the HMR boundary treats them as
   protocol (`processes.md` §5).
-- **ServerSession** (orchestrator): owns the implementation. Sessions
-  register with the **Hub**, which attaches every incoming client channel to
+- **ServerSession** (orchestrator): owns the implementation. The app's session and the
+  shared `pipes`, `system` and `controller` register with the **Hub**, which attaches every incoming client channel to
   every session and routes per-session subscribe/unsubscribe.
 - **Renderer client** (`useSession(contract, name)` in
   `lib/orchestrator/client.ts`): reactive state/telemetry mirrors, `call()`
@@ -43,6 +43,12 @@ Notable channel semantics:
   without activating the session (V12 — opening the profiler must not start
   actuation loops or camera taps). Activation is subscriber-refcounted:
   first active subscriber acquires resources, last one leaving drains.
+
+### The visit {#visit}
+
+**A process serves one app: MAIN forks it with the app's id (`FOVEA_APP`), and it builds that app's
+session alone.** Asking it for another app's session answers `not_this_app`. The session is imported and
+built without an await, so nothing MAIN sent since the fork can be missed.
 
 ## 2. Resource scopes (`defineResourceSession`)
 

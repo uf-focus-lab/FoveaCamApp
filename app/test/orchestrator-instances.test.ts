@@ -89,7 +89,7 @@ function harness(quiesceMs = 4000, more: Partial<InstanceRegistryDeps> = {}): Ha
 describe("OrchestratorInstances — the exit record", () => {
   it("starts the sweep before it tells anyone, and records its result", async () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.events.length = 0;
     h.reg.onExit(a.id, 6);
     expect(h.events).toEqual([
@@ -104,7 +104,7 @@ describe("OrchestratorInstances — the exit record", () => {
   it("tells an ack from a reap", () => {
     const h = harness();
     const facts = (end: (id: string) => void) => {
-      const { id } = h.reg.open();
+      const { id } = h.reg.open("manual-control");
       h.reg.teardown(id);
       end(id);
       h.reg.onExit(id, null);
@@ -119,7 +119,7 @@ describe("OrchestratorInstances — sweeps after a failed one", () => {
   it("a new app waits for a retry at the rig, not for its result", async () => {
     let sweeping = true;
     const h = harness(4000, { sweeping: () => sweeping });
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     expect(h.reg.get(a.id)!.hardwareCleared).toBe(false);
     sweeping = false;
     h.reg.tryGrantHardware();
@@ -128,7 +128,7 @@ describe("OrchestratorInstances — sweeps after a failed one", () => {
 
   it("a retry that confirms releases the instance that owed it", async () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.reg.onExit(a.id, 9);
     h.janitorResolvers[0]!(false);
     await new Promise((resolve) => setImmediate(resolve));
@@ -141,7 +141,7 @@ describe("OrchestratorInstances — sweeps after a failed one", () => {
 describe("OrchestratorInstances — fork + hardware-clear", () => {
   it("forks and clears the first hardware instance immediately (no prior holder)", () => {
     const h = harness();
-    const inst = h.reg.open();
+    const inst = h.reg.open("manual-control");
     expect(inst.hardwareCleared).toBe(true);
     expect(h.events).toEqual(["fork:hw-1", "clear:hw-1", "alive:true"]);
   });
@@ -150,13 +150,13 @@ describe("OrchestratorInstances — fork + hardware-clear", () => {
 describe("OrchestratorInstances — ≤1-hardware gate + hardware-clear ordering", () => {
   it("withholds hardware-clear from the new instance until the old one is DEAD + swept", () => {
     const h = harness();
-    const a = h.reg.open(); // hw-1 cleared immediately
+    const a = h.reg.open("manual-control"); // hw-1 cleared immediately
     h.reg.claimWindow(a.id, "app-1");
     h.events.length = 0;
 
     // Switch: outgoing drains, new instance forks (deferred).
     h.reg.teardown(a.id);
-    const b = h.reg.open();
+    const b = h.reg.open("manual-control");
     h.reg.claimWindow(b.id, "app-2");
     // b forked but NOT cleared — hw-1 still draining (holds hardware).
     expect(h.events).toEqual(["shutdown:hw-1", "fork:hw-2"]);
@@ -177,10 +177,10 @@ describe("OrchestratorInstances — ≤1-hardware gate + hardware-clear ordering
 
   it("defers hardware-clear across a janitor sweep on an unclean death", () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.reg.claimWindow(a.id, "app-1");
     h.reg.teardown(a.id);
-    const b = h.reg.open();
+    const b = h.reg.open("manual-control");
     h.events.length = 0;
 
     // hw-1 dies WITHOUT an ack (timeout kill) → janitor runs → b still deferred.
@@ -203,7 +203,7 @@ describe("OrchestratorInstances — ≤1-hardware gate + hardware-clear ordering
 describe("OrchestratorInstances — teardown transitions", () => {
   it("acks before the deadline: swaps the deadline for the SIGKILL grace, kills, classifies clean", () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.reg.teardown(a.id);
     expect(h.timers.pendingCount()).toBe(1);
     h.reg.onAck(a.id);
@@ -215,7 +215,7 @@ describe("OrchestratorInstances — teardown transitions", () => {
 
   it("times out with no ack: kills + janitors + classifies killed", () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.reg.teardown(a.id);
     h.timers.fire(1);
     expect(h.events).toContain("kill:hw-1");
@@ -226,7 +226,7 @@ describe("OrchestratorInstances — teardown transitions", () => {
 
   it("an unexpected exit (no teardown) classifies crash + janitors", () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.events.length = 0;
     h.reg.onExit(a.id, 6); // native fault, never asked to stop
     expect(h.events).toContain("down:hw-1:crash");
@@ -236,7 +236,7 @@ describe("OrchestratorInstances — teardown transitions", () => {
 
   it("teardown is idempotent and inert on a dead instance", () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.reg.teardown(a.id);
     h.reg.onExit(a.id, 0);
     h.events.length = 0;
@@ -248,7 +248,7 @@ describe("OrchestratorInstances — teardown transitions", () => {
 describe("OrchestratorInstances — window ownership", () => {
   it("disposes an instance when its last owned window closes", () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.reg.claimWindow(a.id, "app-1");
     h.events.length = 0;
     h.reg.onWindowClosed("app-1");
@@ -257,7 +257,7 @@ describe("OrchestratorInstances — window ownership", () => {
 
   it("does NOT tear down a just-forked instance that has no window yet", () => {
     const h = harness();
-    h.reg.open(); // no claimWindow
+    h.reg.open("manual-control"); // no claimWindow
     h.events.length = 0;
     h.reg.onWindowClosed("app-1"); // unrelated / stale
     expect(h.events).toEqual([]);
@@ -265,7 +265,7 @@ describe("OrchestratorInstances — window ownership", () => {
 
   it("maps windows to instances for brokering + crash scoping", () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.reg.claimWindow(a.id, "app-1");
     expect(h.reg.instanceForWindow("app-1")?.id).toBe("hw-1");
     expect(h.reg.instanceForWindow("nope")).toBeNull();
@@ -277,7 +277,6 @@ describe("OrchestratorInstances — profiler per-instance binding", () => {
     const h = harness();
     const a = h.reg.open("manual-control");
     expect(a.sessionName).toBe("manual-control");
-    expect(h.reg.open().sessionName).toBe("hw-2");
   });
 
   it("attaches an observer window and resolves it via boundInstance (even dead)", () => {
@@ -299,7 +298,7 @@ describe("OrchestratorInstances — profiler per-instance binding", () => {
 
   it("resolves an OWNED app window via boundInstance too; unknown → null", () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.reg.claimWindow(a.id, "app-1");
     expect(h.reg.boundInstance("app-1")?.id).toBe("hw-1");
     expect(h.reg.boundInstance("nope")).toBeNull();
@@ -307,7 +306,7 @@ describe("OrchestratorInstances — profiler per-instance binding", () => {
 
   it("an attached profiler NEVER gates teardown (it may outlive the instance)", () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.reg.claimWindow(a.id, "app-1");
     h.reg.attachWindow(a.id, "profiler-1");
     h.events.length = 0;
@@ -324,7 +323,7 @@ describe("OrchestratorInstances — profiler per-instance binding", () => {
 describe("OrchestratorInstances — liveness signals", () => {
   it("reports live pids and hardware-alive for the watchdog + probe", () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     expect(h.reg.hardwareAlive()).toBe(true);
     expect(h.reg.livePids().length).toBe(1);
     h.reg.teardown(a.id);
@@ -336,9 +335,9 @@ describe("OrchestratorInstances — liveness signals", () => {
 
   it("connectTarget / currentHardware follow the newest live instance", () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.reg.teardown(a.id);
-    const b = h.reg.open();
+    const b = h.reg.open("manual-control");
     expect(h.reg.currentHardware()?.id).toBe(b.id);
     expect(h.reg.connectTarget()).toBe(b.proc);
   });
@@ -349,7 +348,7 @@ describe("OrchestratorInstances — release guarantees", () => {
 
   it("escalates to SIGKILL when the deadline kill does not end the process", () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.reg.teardown(a.id);
     h.timers.fire(lastTimer(h));
     expect(h.events).toContain("kill:hw-1");
@@ -360,7 +359,7 @@ describe("OrchestratorInstances — release guarantees", () => {
 
   it("escalates to SIGKILL when the process hangs after its ack", () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.reg.teardown(a.id);
     h.reg.onAck(a.id);
     expect(h.events).toContain("kill:hw-1");
@@ -370,7 +369,7 @@ describe("OrchestratorInstances — release guarantees", () => {
 
   it("does not SIGKILL a process that exited within the grace", () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.reg.teardown(a.id);
     h.reg.onAck(a.id);
     h.reg.onExit(a.id, 0);
@@ -380,7 +379,7 @@ describe("OrchestratorInstances — release guarantees", () => {
 
   it("allReleased waits for the janitor's success, not just death", () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.reg.teardown(a.id);
     h.timers.fire(lastTimer(h));
     h.reg.onExit(a.id, null);
@@ -394,9 +393,9 @@ describe("OrchestratorInstances — release guarantees", () => {
 
   it("a failed janitor never counts as released, but no longer blocks the next app", async () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.reg.onExit(a.id, 6);
-    const b = h.reg.open();
+    const b = h.reg.open("manual-control");
     expect(h.events).not.toContain(`clear:${b.id}`);
     h.janitorResolvers[0]!(false);
     await Promise.resolve();
@@ -409,7 +408,7 @@ describe("OrchestratorInstances — release guarantees", () => {
 
   it("a clean ack releases without a janitor", () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.reg.teardown(a.id);
     h.reg.onAck(a.id);
     h.reg.onExit(a.id, 0);
@@ -419,7 +418,7 @@ describe("OrchestratorInstances — release guarantees", () => {
   it("the release deadline covers quiesce, SIGKILL grace and the janitor", () => {
     const h = harness(4000);
     h.clock.now = 1000;
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.reg.teardown(a.id);
     const deadline = h.reg.releaseDeadline();
     expect(deadline).toBeGreaterThan(1000 + 4000 + 1000 + 10_000 - 1);
@@ -428,13 +427,13 @@ describe("OrchestratorInstances — release guarantees", () => {
   it("refuses to open once closed", () => {
     const h = harness();
     h.reg.close();
-    expect(() => h.reg.open()).toThrow();
+    expect(() => h.reg.open("manual-control")).toThrow();
     expect(h.events.filter((e) => e.startsWith("fork"))).toEqual([]);
   });
 
   it("finalizing extends only the reap deadline of a draining instance", () => {
     const h = harness(4000);
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.reg.onFinalizing(a.id);
     expect(h.timers.pendingCount()).toBe(0);
     h.reg.teardown(a.id);
@@ -450,7 +449,7 @@ describe("OrchestratorInstances — release guarantees", () => {
 
   it("finalizing after the ack changes nothing", () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.reg.teardown(a.id);
     h.reg.onAck(a.id);
     const before = h.reg.releaseDeadline();
@@ -460,7 +459,7 @@ describe("OrchestratorInstances — release guarantees", () => {
 
   it("reports a death to every window brokered to the instance", () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.reg.claimWindow(a.id, "app-1");
     expect(h.reg.connectTarget("projection-2")).toBe(a.proc);
     expect(h.reg.boundInstance("projection-2")).toBeNull();
@@ -471,7 +470,7 @@ describe("OrchestratorInstances — release guarantees", () => {
 
   it("tracks the controller port of instances not yet released", () => {
     const h = harness();
-    const a = h.reg.open();
+    const a = h.reg.open("manual-control");
     h.reg.setSerialPath(a.id, "/dev/tty.mems");
     expect(h.reg.serialPaths()).toEqual(["/dev/tty.mems"]);
     h.reg.teardown(a.id);
@@ -509,7 +508,7 @@ describe("OrchestratorInstances — releaseAll on the real clock", () => {
 
   it("resolves true once every instance acked", async () => {
     const { reg, events } = realRegistry(async () => true);
-    const a = reg.open();
+    const a = reg.open("manual-control");
     const done = reg.releaseAll();
     expect(events).toEqual([`shutdown:${a.id}`]);
     reg.onAck(a.id);
@@ -519,7 +518,7 @@ describe("OrchestratorInstances — releaseAll on the real clock", () => {
 
   it("gives up at once after a failed janitor", async () => {
     const { reg } = realRegistry(async () => false);
-    const a = reg.open();
+    const a = reg.open("manual-control");
     reg.onExit(a.id, 6);
     await vi.advanceTimersByTimeAsync(0);
     expect(await settle(reg.releaseAll(), 0)).toBe(false);
@@ -527,7 +526,7 @@ describe("OrchestratorInstances — releaseAll on the real clock", () => {
 
   it("gives up after the deadline when the janitor never settles", async () => {
     const { reg } = realRegistry(() => new Promise<boolean>(() => {}));
-    const a = reg.open();
+    const a = reg.open("manual-control");
     reg.onExit(a.id, 6);
     const done = reg.releaseAll();
     expect(await settle(done, JANITOR_TIMEOUT_MS - 100)).toBeUndefined();

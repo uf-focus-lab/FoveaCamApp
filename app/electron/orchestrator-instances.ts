@@ -40,9 +40,8 @@ export interface InstanceView {
   readonly id: string;
   readonly proc: InstanceProc;
   readonly phase: InstancePhase;
-  /** Human session name (the activating app id, e.g. `manual-control`) — carried
-   *  so a bound observer window (the profiler) can title itself with the session
-   *  it pins to. Defaults to the instance id when no app id is supplied. */
+  /** The app id, e.g. `manual-control`: a bound observer window (the profiler)
+   *  titles itself with it. */
   readonly sessionName: string;
   /** Has main sent "hardware-clear" (acquisition allowed)? */
   readonly hardwareCleared: boolean;
@@ -53,8 +52,8 @@ export interface InstanceView {
 type TimerToken = ReturnType<typeof setTimeout>;
 
 export interface InstanceRegistryDeps {
-  /** Fork a fresh orchestrator process for this instance id. */
-  fork(id: string): InstanceProc;
+  /** Fork the orchestrator process of `app` for this instance id. */
+  fork(id: string, app: string): InstanceProc;
   /** Grant hardware acquisition to a live instance (main → orchestrator
    *  "hardware-clear"): the orchestrator's acquisition gate opens. Emitted
    *  EXACTLY ONCE per instance, only when the ≤1-holder gate is satisfied. */
@@ -296,15 +295,15 @@ export class OrchestratorInstances {
    * forks with acquisition DEFERRED; `tryGrantHardware` grants it once every
    * other hardware instance has fully released.
    */
-  open(sessionName?: string): InstanceView {
+  open(app: string): InstanceView {
     if (this.closed) throw new Error("FoveaCam is closing.");
     const id = `hw-${++this.idCounter}`;
-    const proc = this.deps.fork(id);
+    const proc = this.deps.fork(id, app);
     const rec: InstanceRec = {
       id,
       proc,
       phase: "live",
-      sessionName: sessionName ?? id,
+      sessionName: app,
       hardwareCleared: false,
       quiesced: false,
       expected: false,

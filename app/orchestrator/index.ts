@@ -6,8 +6,8 @@
 //
 // Orchestrator process entry. Runs in an Electron `utilityProcess` (event loop not
 // bound to any UI render loop), so `core` runs here with full async throughput; main
-// hands us one `MessagePortMain` per renderer connection. This file is the session
-// registration list plus the two cross-cutting sessions (`system`, `controller`).
+// hands us one `MessagePortMain` per renderer connection. It hosts one app's session
+// (`FOVEA_APP`) beside `pipes`, `system` and `controller`.
 
 import { Shm, Pipe, Graph, steadyNowNs, cleanup, installCrashHandler } from "core";
 import { onClockMetrics } from "core/Aravis";
@@ -17,6 +17,7 @@ import {
   createShmFrameTransport,
   type ShmApi,
 } from "./frame-transport.js";
+import { buildAppSession } from "./app-sessions.js";
 import { Hub, setFrameTransportFactory, type ServerSession } from "./runtime.js";
 import { AgentRuntime } from "./agent-runtime.js";
 import { respondAgentRequest } from "./agent-transport.js";
@@ -40,19 +41,6 @@ import { createTeardown } from "./teardown.js";
 import { postToMain } from "./main-link.js";
 import type { DrainResult, MainToInstance } from "../lib/orchestrator/instance-messages.js";
 import { followScanLaps } from "./scan-laps.js";
-import liveViewSession from "@modules/single-capture/session";
-import manageCamerasSession from "@modules/manage-cameras/session";
-import manualControlSession from "@modules/manual-control/session";
-import mirrorLinkSession from "@modules/mirror-link/session";
-import multiFoveaSession from "@modules/multi-fovea/session";
-import disparityScopeSession from "@modules/disparity-scope/session";
-import splitTrackingSession from "@modules/split-tracking/session";
-import calibrateIntrinsicSession from "@modules/calibrate-intrinsic/session";
-import calibrateDynamicsSession from "@modules/calibrate-dynamics/session";
-import calibrateDriftSession from "@modules/calibrate-drift/session";
-import calibrateRigSession from "@modules/calibrate-rig/session";
-import calibrateDistortionSession from "@modules/calibrate-distortion/session";
-import calibrateExtrinsicSession from "@modules/calibrate-extrinsic/session";
 
 // Boot phase timing. `FOVEA_FORK_TS`
 // is stamped by `main.ts` right before `utilityProcess.fork()`; by the time
@@ -79,7 +67,7 @@ if (Number.isFinite(forkTs)) span("boot.forkToLoad", Date.now() - forkTs);
 // arrive after the first `channel:connect` message below).
 armHardwareGate();
 
-const hub = new Hub();
+const hub = new Hub(process.env.FOVEA_APP);
 setFrameTransportFactory(() => createShmFrameTransport(Shm as ShmApi));
 
 // Unified time: the NATIVE steady clock is the single time
@@ -107,12 +95,6 @@ hub.add(pipeBroker.session);
 
 setGraph(Graph, pipeBroker.sync);
 
-// --- live camera view: frame-path validation slice -----------------------
-hub.add(liveViewSession());
-
-// --- manage-cameras: per-camera config + preview -------------------------
-hub.add(manageCamerasSession());
-
 // --- controller: serial MEMS mirror device (dormant until `connect`) ------
 // Create the long-lived motion node up front: it registers the `controller`
 // graph node before any session's PID edges, so the declared node wins over a
@@ -121,40 +103,8 @@ motionNode();
 followScanLaps(laps => motionNode().setLaps(laps));
 hub.add(controllerSession());
 
-// --- manual-control: manual steering + capture + recording ----------------
-hub.add(manualControlSession());
-
-// --- mirror-link: streamed fovea scan patterns -----------------------------
-const mirrorLink = mirrorLinkSession();
-hub.add(mirrorLink);
-
-hub.add(
-  multiFoveaSession((foveaPath) => postToMain({ type: "recording:finished", path: foveaPath })),
-);
-
-hub.add(disparityScopeSession());
-
-// --- split-tracking: two INDEPENDENT single-eye visual servos (calibrate-
-// extrinsic scaffold + per-eye disparity-scope tracker/Jacobian).
-hub.add(splitTrackingSession());
-
-// --- calibrate-intrinsic: per-camera checkerboard/marker calibration -------
-hub.add(calibrateIntrinsicSession());
-
-// --- calibrate-drift: per-fovea drift measurement -------------------------
-hub.add(calibrateDriftSession());
-
-// --- calibrate-dynamics: live pulsed-LED mirror calibration --------------
-hub.add(calibrateDynamicsSession());
-
-// --- calibrate-distortion: projector-alignment/homography check -----------
-hub.add(calibrateDistortionSession());
-
-// --- calibrate-extrinsic: extrinsic calibration wizard --------------------
-hub.add(calibrateExtrinsicSession());
-
-// --- calibrate-rig: the whole rig from one target on a display ------------
-hub.add(calibrateRigSession());
+const appSession = buildAppSession(process.env.FOVEA_APP);
+if (appSession) hub.add(appSession.session);
 
 // Container playback lives entirely inside the viewer window (src/viewer/
 // worker.ts via preload-viewer) and never touches this process — playback
@@ -228,7 +178,7 @@ async function drainForWindowSwitch(): Promise<DrainResult> {
 const teardown = createTeardown({
   disarm: () => quiesceController(),
   sessions: () => hub.hardwareSessions(),
-  afterDrain: () => mirrorLink.closeCheckerCollections(),
+  afterDrain: () => appSession?.afterDrain?.(),
   stopOpening,
   camerasGranted: hardwareCleared,
   closeCameras: closeRegistry,

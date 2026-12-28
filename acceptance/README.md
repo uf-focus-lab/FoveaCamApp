@@ -18,6 +18,7 @@ A rig run works on a copy of the owner's calibration in a throwaway profile, del
 | App | Mark | Launch, act | Expected | Read |
 |---|---|---|---|---|
 | Every app that opens cameras | no rig | `every-app-opens`: open, use, close; again with foveas left armed, refused, held | a picture each, nothing left, the camera at fault named | printed visits |
+| Every app | no rig | `visits`: launch each on the development build, which may touch no device | a process of its own with its session alone; another app's is refused by name | `instances`, `sessions` |
 | Every app | rig | `opens`: launch, choose a camera where the app asks | a picture from each camera, no error, closes | `system.perfSnapshot`, `status.error` |
 | MirrorLink | rig | `mirror-link`: scan 10 s | every exposure Ok, no underrun or fault | `perf.motion.exposures`, `controller.motion` |
 | MirrorLink | rig | drag amplitude 6 s; 50, 40, 50 Hz | no underrun or fault, exposures go on | the same |
@@ -46,6 +47,7 @@ A rig run works on a copy of the owner's calibration in a throwaway profile, del
 | Change | Run |
 |---|---|
 | Any session or node | `every-app-opens`, that app |
+| Process, window or switch | `visits`, `opens` |
 | Motion, firmware, controller | `mirror-link`, `multi-fovea`, `manual-control`, Mirror Dynamics |
 | Camera, Aravis, frame path | `every-app-opens`, `opens`, `mirror-link`, `split-tracking` |
 | Tracker, matcher, OpenCV | `split-tracking`, `disparity-scope`, Hybrid, target detection |

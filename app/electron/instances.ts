@@ -102,7 +102,7 @@ export function createInstances(deps: InstanceDeps) {
   let cameraIdentities: CameraIdentities = {};
 
   /** Fork and wire one orchestrator instance (the registry's `fork`). */
-  function forkInstance(id: string): InstanceProc {
+  function forkInstance(id: string, app: string): InstanceProc {
     const entry = path.join(dir, "orchestrator.js");
     const forkTs = Date.now();
     const spool = createInstanceCaptureSpool(error =>
@@ -118,6 +118,7 @@ export function createInstances(deps: InstanceDeps) {
             FOVEA_CHECKER_SPOOL: spool.path,
             FOVEA_FORK_TS: String(forkTs),
             FOVEA_INSTANCE_ID: id,
+            FOVEA_APP: app,
             FOVEA_CAMERA_IDENTITIES: JSON.stringify(cameraIdentities),
           },
         });
