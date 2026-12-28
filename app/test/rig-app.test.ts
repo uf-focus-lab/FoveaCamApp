@@ -21,7 +21,7 @@ vi.mock("@orchestrator/triple-app", async (original) => ({
   ...await original<object>(),
   captureAndRecord: () => ({
     attach: (scope: { defer(run: () => void): void }) => scope.defer(() => log.push("files")),
-    commands: {}, busy: () => null,
+    commands: { captureShot: async () => "kit" }, busy: () => null,
   }),
 }));
 
@@ -41,6 +41,7 @@ const contract = defineContract({
 let fail = false;
 /** Set: `open` waits for it. */
 let slow: Promise<void> | null = null;
+let own: object = {};
 let takesCameras = true, camerasOptional = false;
 /** What the last visit was given, and what it answers. */
 let handle: { telemetry(patch: object): void; fail(reason: string): void; setState(key: string, value: unknown): void };
@@ -57,7 +58,7 @@ const open = vi.fn(async ({ cameras, scope }: Rig, s: typeof handle) => {
     throw new Error("no lens");
   }
   const visit = {
-    commands: { count: async () => (s.telemetry({ count: ++count, last: count }), count) },
+    commands: { count: async () => (s.telemetry({ count: ++count, last: count }), count), ...own },
     watch: { size: (value: number) => s.telemetry({ shown: value }) },
     busy: () => working,
   };
@@ -96,6 +97,7 @@ function start(as: typeof contract = contract) {
 
 beforeEach(() => {
   log.length = 0;
+  own = {};
   fail = false;
   slow = finishing = working = null;
   rig.missing = false;
@@ -142,6 +144,17 @@ it("an app that never asks for cameras opens none, and is ready", async () => {
   await app.leave();
   expect(rig.asked).toBe(0);
   expect(log).toEqual(["visit closed"]);
+});
+
+it("an app's own capture command goes before the kit's", async () => {
+  const captures = { ...contract, commands: { ...contract.commands, captureShot: cmd<void, string>() } };
+  const app = start(captures as never);
+  expect(await app.call("captureShot")).toBe("kit");
+  own = { captureShot: async () => "own" };
+  await app.visit();
+  expect(await app.call("captureShot")).toBe("own");
+  await app.leave();
+  expect(await app.call("captureShot")).toBe("kit");
 });
 
 it("lets everything go when open returns nothing, and offers another try", async () => {

@@ -189,9 +189,5 @@ export function createPlatformSequence(deps: PlatformSequenceDeps) {
       running?.stop.abort(new ConnectorError(code, reason));
       await running?.done;
     },
-
-    reset(): void {
-      status = { ...status, phase: "idle", index: 0, grid: null, lastFault: null, box: null };
-    },
   };
 }

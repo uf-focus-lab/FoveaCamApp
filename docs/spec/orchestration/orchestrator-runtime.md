@@ -115,6 +115,8 @@ visit, which takes what it needs from `rig` in its own order.** What it knows di
    write contract state: they are taken while the app opens too, and the visit's `watch` applies
    them, as it does any [patch](orchestrator-protocol.md#patch); what was written while the app opened holds once it is ready.
    A capture keeps raw stacks, or what the `shot` of `rig.files` gives it, such as the mirror poses.
+   `rig.files` is for captures of the triple `rig.cameras()` gave. An app that captures other cameras
+   serves its own file commands, and these go before the kit's: Extrinsic, whose cameras have no calibration yet.
 4. All telemetry returns to its default when the visit ends, and before another try.
 5. `ready` means, for every app, that it is open with its cameras. It never says whether a command
    would run: that is the command's own reason, such as "The mirror controller is not connected."
@@ -143,16 +145,15 @@ visit, which takes what it needs from `rig` in its own order.** What it knows di
 
 | The visit gives | |
 |---|---|
-| `commands` | Every command that is no setting and no file command |
+| `commands` | Every command that is no setting; a file command only to serve it itself |
 | `watch` | Applies a state write |
 | `busy` | Why the app must not be drained now |
 
 **An app moves onto the kit only if it needs no new member.** On it: Whole
 Rig, Disparity Scope, Split Tracking, Manual Control, Multi Fovea, Drift, Distortion,
-Mirror Dynamics, Single Capture, Manage Cameras. These stay on `defineResourceSession` or `defineSession`:
+Mirror Dynamics, Single Capture, Manage Cameras, Extrinsic. These stay on `defineResourceSession` or `defineSession`:
 
 - MirrorLink: its captures carry more than a `shot`.
-- Extrinsic creates the calibration the triple needs, so its captures take cameras it matched itself.
 - Intrinsic captures the one camera picked, and its `ready` says that one is.
 - The viewer holds no triple.
 

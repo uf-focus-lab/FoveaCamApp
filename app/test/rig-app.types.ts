@@ -19,6 +19,13 @@ export const silent = defineRigApp("silent", contract, { open: () => ({ commands
 // @ts-expect-error - the cameras may be missing
 export const blind = defineRigApp("blind", contract, { open: async (rig) => ((await rig.cameras()).leases, visit) });
 
+const captures = defineContract({
+  state: {}, telemetry: {}, frames: [] as const,
+  commands: { count: cmd<void, number>(), captureShot: cmd<{ tag?: number }>() },
+});
+export const kits = defineRigApp("kits", captures, { open: () => visit });
+export const own = defineRigApp("own", captures, { open: () => ({ commands: { ...visit.commands, captureShot: async () => {} } }) });
+
 type Patch = PatchSet<typeof contract.state>;
 export const single: Patch = { size: 2, "gains.kp": 2, "gains.last": null, list: [] };
 // @ts-expect-error - an object with fields is patched by them

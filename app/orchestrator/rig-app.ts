@@ -23,6 +23,7 @@ import { captureAndRecord, openTriple, type captureRecordCommands, type Snapshot
 type Commands<C extends Contract> = SessionDefinition<C>["commands"];
 type StatePatch<C extends Contract> = Partial<ServerSession<C>["state"]>;
 export type FileCommand = keyof ReturnType<typeof captureRecordCommands>;
+type KitFiles<C extends Contract> = "captureShot" extends keyof Commands<C> ? FileCommand & keyof Commands<C> : never;
 
 /** Captures and recordings. */
 export interface RigFiles {
@@ -53,8 +54,8 @@ export interface Rig {
 }
 
 export interface Visit<C extends Contract, Elsewhere extends PropertyKey = never> {
-  /** All but the settings and, of an app with captures, the file commands: the kit serves those. */
-  commands: Omit<Commands<C>, Elsewhere | ("captureShot" extends keyof Commands<C> ? FileCommand : never)>;
+  /** All but the settings and, of an app with captures, the file commands: the kit serves those the visit does not. */
+  commands: Omit<Commands<C>, Elsewhere | KitFiles<C>> & Partial<Pick<Commands<C>, KitFiles<C>>>;
   watch?: SessionDefinition<C>["watch"];
   /** Why the app must not be drained now, or null; asked until its last cleanup has run. */
   busy?(): string | null;
@@ -121,10 +122,8 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>>(
       if (setting) return async (arg, ctx) => {
         s.write(callerOf(ctx as CommandContext | undefined), Object.fromEntries(pathsOf(contract.state, setting(arg, s.state))));
       };
-      const file = fileCommands?.[command];
-      if (file) return file;
       return async (arg, ctx) => {
-        const run = visit?.commands[command];
+        const run = visit?.commands[command] ?? fileCommands?.[command];
         if (!run) throw new ConnectorError("not_ready", closed);
         return run(arg, ctx);
       };
