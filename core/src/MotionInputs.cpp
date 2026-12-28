@@ -369,7 +369,7 @@ void Stream::Planner::acceptVisits(std::vector<VisitRequest> list, bool repeatTo
   for (auto &l : lanes)
     if (l.lane) {
       l.lane->setQuality(jumps.quality);
-      l.lane->setScanTurns(false);
+      l.lane->setScanTurns(visitTable.empty());
     }
   resumable = false;
   visitGen++;
