@@ -1938,7 +1938,7 @@ describe("automatic vergence timeout", () => {
     await h.call("stopVergence");
     expect(matches()).toHaveLength(0);
     const { verge, shift } = h.session.state;
-    expect(told).toEqual([{ auto_vergence: false }, { verge }, { shift }].map(set => ["session", set]));
+    expect(told).toEqual([{ verge }, { shift }, { auto_vergence: false }].map(set => ["session", set]));
   });
 
   it("manual start supersedes an expiry already queued behind a camera operation", async () => {
@@ -2885,10 +2885,12 @@ describe("accessory commands", () => {
     pair({ verge: 0.4 });
     await h.tick();
     expect(h.tele.vergence_status).toBe("tracking");
-    expect(h.session.state.verge).toBe(0.4);
+    expect(h.tele.vergence_dof).toEqual({ verge: 0.4, shift: 0 });
+    expect(h.session.state.verge).toBe(0.3);
     expect(h.tele.vergence_places).toEqual({ L: { x: 34, y: 19, score: 0.7 }, R: null });
     await h.call("stopVergence");
     expect(h.tele.vergence_places).toEqual({ L: null, R: null });
+    expect([h.tele.vergence_dof, h.session.state.verge]).toEqual([null, 0.4]);
     expect(ctl.motion.follows.at(-1)).toMatchObject({ eye: "both", target: { distanceMm: expect.closeTo(BASELINE / 0.16, 6) } });
     expect(ctl.motion.tracks).toEqual({});
   });
@@ -2901,6 +2903,23 @@ describe("accessory commands", () => {
     expect(loop().set!.dof).toEqual({ verge: 0.5 });
     await h.call("steer", { x: 12, y: 8 });
     expect(loop().set).toMatchObject({ point: { x: 12, y: 8 }, dof: { panX: 0, panY: 0 } });
+  });
+
+  it("a held slider shows what it set, and only that goes to the loop again on release", async () => {
+    const h = await harness();
+    await h.call("startVergence");
+    pair({ verge: 0.2, v_shift: 0.01 });
+    await h.tick(120);
+    await h.call("holdDof", true);
+    await h.setState("verge", 0.5);
+    pair({ verge: 0.4, v_shift: 0.02 });
+    await h.tick(120);
+    expect(h.tele.vergence_dof).toMatchObject({ verge: 0.5 });
+    const { n } = loop().set!;
+    await h.call("holdDof", false);
+    expect(loop().set).toMatchObject({ n: n + 1, dof: { verge: 0.5 } });
+    expect(loop().set!.dof).not.toHaveProperty("v_shift");
+    expect(h.tele.vergence_dof!.shift).toBeCloseTo(0.02 * 180 / Math.PI, 6);
   });
 
   it("the loop holds the scan's centre, and the lanes go back to their tracks after it", async () => {
@@ -2954,7 +2973,7 @@ describe("accessory commands", () => {
       pair({ verge: 0.2 }, "not following");
       await h.tick();
       expect(h.tele.vergence_status).toBe("hold: mirrors not following");
-      expect(h.session.state.verge).toBe(0.2);
+      expect(h.tele.vergence_dof).toMatchObject({ verge: 0.2 });
       ctl.permitted = true;
       await h.call("stopVergence");
       await h.tick();
@@ -2978,7 +2997,7 @@ describe("accessory commands", () => {
       await h.tick(33);
       expect(h.tele.vergence_status).toBe("hold: mirrors not following");
     }
-    expect(h.session.state.verge).toBe(0.3);
+    expect(h.tele.vergence_dof).toMatchObject({ verge: 0.3 });
     expect(loop().set!.n).toBe(written); // the node takes the step back, no message does
     await h.tick(120);
     pair();
@@ -3002,7 +3021,7 @@ describe("accessory commands", () => {
     expect(await started).toBe(true);
     const centre = ctl.motion.scans.at(-1)!;
     await h.call("stopScan");
-    expect(h.session.state.verge).toBe(0.2);
+    expect(h.tele.vergence_dof).toMatchObject({ verge: 0.2 });
     expect(JSON.stringify(centre, (_, v) => typeof v === "bigint" ? String(v) : v)).not.toContain("0.08");
     expect(loop()).toMatchObject({ hold: false, set: { dof: { panX: 0.01, verge: 0.2 } } });
   });

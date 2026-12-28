@@ -29,7 +29,7 @@ import { ROLE, THEME } from "@lib/camera-config";
 import { useFrames, useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { useStalled } from "@src/composables/useStalled";
-import { useLocalEcho, withinPixel } from "@src/composables/liveInput";
+import { useLocalEcho, usePatched, withinPixel } from "@src/composables/liveInput";
 import { steadyFields } from "@src/composables/steady";
 import { useMirrorVoltRange } from "@src/components/controller-session";
 import Capture from "@src/capture";
@@ -384,7 +384,10 @@ const profiles = { L: profileL, R: profileR };
 const settling = (side: Eye) => !!telemetry.scan_eyes[side] && telemetry.scan_settling;
 function toggleScanSync() { void session.call("setScanLinked", { linked: !state.scan_synced, source: lastScanEye }); }
 
-const distance = computed(() => vergeToDistance(state.verge, state.baseline));
+/** The sliders show what the loop has reached while it runs. */
+const verge = usePatched(() => telemetry.vergence_dof?.verge ?? state.verge, (value) => session.patch({ verge: value }));
+const shift = usePatched(() => telemetry.vergence_dof?.shift ?? state.shift, (value) => session.patch({ shift: value }));
+const distance = computed(() => vergeToDistance(verge.value, state.baseline));
 const plusSign = (v: string) => (v.startsWith("-") ? v : "+" + v);
 const ms = (us: number) => (us / 1000).toFixed(1);
 
@@ -1157,7 +1160,7 @@ const statusR = computed(() => ringStatus("R"));
         <h3>Alignment</h3>
         <div @pointerdown="holdDof">
           <RangeSlider
-            v-model="state.verge" tick-marks="both" aria-label="Verge Distance"
+            v-model="verge" tick-marks="both" aria-label="Verge Distance"
             :title="`Convergence depth · far end is ∞ · ${DOF_SLIDER_TITLE}`"
             :min="vergeLimit"
             :max="0"
@@ -1174,7 +1177,7 @@ const statusR = computed(() => ringStatus("R"));
             </span>
           </RangeSlider>
           <RangeSlider
-            v-model="state.shift" tick-marks="both" aria-label="Vertical Shift"
+            v-model="shift" tick-marks="both" aria-label="Vertical Shift"
             :title="`Raises the left eye, lowers the right · ${DOF_SLIDER_TITLE}`"
             :min="SHIFT_RANGE_DEG.min"
             :max="SHIFT_RANGE_DEG.max"
@@ -1183,7 +1186,7 @@ const statusR = computed(() => ringStatus("R"));
             :color="dofSliderColor"
           >
             <span>Vertical Shift</span>
-            <span>{{ plusSign(state.shift.toFixed(2)) }}&deg;</span>
+            <span>{{ plusSign(shift.toFixed(2)) }}&deg;</span>
           </RangeSlider>
         </div>
         <h3 class="subsection">Auto Vergence</h3>

@@ -1896,6 +1896,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       const A = t ? centerAngles() : null;
       const V = t ? centerVolts() : null;
       const g = patternParams();
+      const { verge, shift } = vergenceEngaged ? reachedDof() : s.state;
       return {
         scan: activeScan,
         scan_synced: s.state.scan_synced,
@@ -1918,9 +1919,9 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         ring: { L: ring.L, R: ring.R },
         requested_aiming_context: { target_angle: { ...targetAngle }, held_dof: structuredClone(heldDof()),
           baseline_mm: s.state.baseline, eye_trim_rad: structuredClone(eyeTrim) },
-        shift: s.state.shift,
+        shift,
         "shift.unit": "degree",
-        verge: s.state.verge,
+        verge,
         baseline: s.state.baseline,
         "baseline.unit": "millimeter",
         target_angle: { x: targetAngle.x, y: targetAngle.y },
@@ -2133,10 +2134,11 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
      *  per activation (spec disparity-scope §needle-geometry). */
     let wide: Size = { width: 0, height: 0 };
     let foveaDims: Size = { width: 0, height: 0 };
-    let lastDofWrite = 0;
-    /** A Verge/Shift slider is under the pointer — the write-back would yank a
-     *  fully-controlled knob mid-drag (spec §targeting). */
+    let dofShownAt = -Infinity;
+    /** A Verge/Shift slider is under the pointer: what the loop finds is not shown meanwhile. */
     let dofHeld = false;
+    /** What that pointer set, given to the loop again when it lets go. */
+    let dragged: Partial<VergenceSeed> = {};
     function vergeLimit(): number {
       return distanceToVerge(VERGE_MIN_DISTANCE_MM, s.state.baseline);
     }
@@ -2194,27 +2196,29 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       s.telemetry({ vergence_status: vergenceStatus });
     }
 
-    /** The sliders' values, taken once the pointer lets go of them. */
-    function seedDofFromState(): void {
-      if (!vergenceEngaged) return;
-      writeDof({ verge: s.state.verge, v_shift: radians(s.state.shift) });
-      lastDofWrite = now(); // resume the mirror from THIS value, not the old one
+    /** Once a pointer lets go of the sliders the loop goes on from where it put them. */
+    function holdDof(held: boolean): void {
+      dofHeld = held;
+      if (!held && vergenceEngaged) {
+        if (Object.keys(dragged).length) writeDof(dragged);
+        showDof();
+      }
+      dragged = {};
     }
 
-    /** Mirror the loop into the drawer sliders (spec §targeting): while
-     *  engaged the loop OWNS `verge`/`shift`, so the sliders show the result and
-     *  HOLD it on disengage. Throttled — a per-step `setState` would flood the
-     *  channel; the writes re-publish the drawn ring through their watches. */
-    const DOF_WRITE_INTERVAL_MS = 100;
-    function writeBackDof(force = false): void {
-      if (!vergenceEngaged) return;
-      if (dofHeld && !force) return; // a pointer owns the slider
-      const t = now();
-      if (!force && t - lastDofWrite < DOF_WRITE_INTERVAL_MS) return;
-      lastDofWrite = t;
-      s.setState("verge", dof.verge);
-      s.setState("shift", deg(dof.v_shift));
-      publishScanGeometry(); // `pan` moves the pattern without touching state
+    /** A Verge or Shift from a caller, for the running loop. */
+    function handDof(change: Partial<VergenceSeed>): void {
+      if (dofHeld) dragged = { ...dragged, ...change };
+      writeDof(change);
+      showDof();
+    }
+
+    const reachedDof = () => ({ verge: dof.verge, shift: deg(dof.v_shift) });
+
+    const DOF_SHOWN_INTERVAL_MS = 100;
+    function showDof(): void {
+      dofShownAt = now();
+      s.telemetry({ vergence_dof: reachedDof() });
     }
 
     function steerStrip(): void {
@@ -2233,7 +2237,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       if (!vergenceEngaged || superseded()) return;
       if (r.verdict === "not following") notFollowingAt = now();
       vergenceStatus = scanActive || centring ? "paused: scanning"
-        : motion?.halted || now() - notFollowingAt < DOF_WRITE_INTERVAL_MS ? NOT_FOLLOWING
+        : motion?.halted || now() - notFollowingAt < DOF_SHOWN_INTERVAL_MS ? NOT_FOLLOWING
         : r.verdict === "stale" ? "hold: match stale"
         : r.verdict === "low score" ? "hold: match low score"
         : r.verdict === "ambiguous" ? "hold: match ambiguous"
@@ -2242,7 +2246,10 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       // Shown before the last write, the pose is not the node's any more.
       if (r.set === write.n && !scanActive && !centring) {
         dof = { pan: { x: r.dof.panX, y: r.dof.panY }, verge: r.dof.verge, v_shift: r.dof.v_shift };
-        writeBackDof(); // republishes the geometry
+        if (!dofHeld && now() - dofShownAt >= DOF_SHOWN_INTERVAL_MS) {
+          showDof();
+          publishScanGeometry();
+        }
       }
       if (r.pairs !== shownPairs) {
         shownPairs = r.pairs;
@@ -2328,6 +2335,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         throw e;
       }
       vergenceEngaged = true;
+      showDof();
+      dofShownAt = -Infinity; // the first pair shows at once
       vergenceOwner = owner;
       notFollowingAt = -Infinity;
       vergenceStatus = scanActive ? "paused: scanning" : "hunting";
@@ -2352,7 +2361,9 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       // no slider — it folds into the target ray, which IS where the foveas are
       // now aimed (the same collective apply the old servo did).
       if (vergenceEngaged && triple?.undistort) {
-        writeBackDof(true);
+        const { verge, shift } = reachedDof();
+        s.setState("verge", verge);
+        s.setState("shift", shift);
         targetAngle = {
           x: targetAngle.x + dof.pan.x,
           y: targetAngle.y + dof.pan.y,
@@ -2368,10 +2379,9 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       node?.dispose();
       vergenceStatus = "off";
       s.setState("auto_vergence", false);
-      s.keepFound();
       publishVergenceBlocked(null);
       publishVergenceStatus();
-      s.telemetry({ vergence_places: { L: null, R: null } });
+      s.telemetry({ vergence_dof: null, vergence_places: { L: null, R: null } });
       publishScanGeometry();
     }
 
@@ -2721,17 +2731,16 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         // Everything that moves or reshapes the commanded pattern republishes
         // the drawn geometry (never per tick — spec §views), which while
         // scanning also replans the changed eyes (spec §actuation). Verge and Shift
-        // ARE the loop's DOF: while engaged a MANUAL write re-seeds that
-        // controller (the write-back's own values compare equal and no-op).
+        // ARE the loop's DOF: while it runs a write moves the loop.
         verge() {
           const byHand = !vergenceEngaged || Math.abs(s.state.verge - dof.verge) > DOF_EPS;
-          if (vergenceEngaged && byHand) writeDof({ verge: s.state.verge });
+          if (vergenceEngaged) handDof({ verge: s.state.verge });
           publishScanGeometry();
           if (byHand) motion?.steerable();
         },
         shift() {
           const byHand = !vergenceEngaged || Math.abs(radians(s.state.shift) - dof.v_shift) > DOF_EPS;
-          if (vergenceEngaged && byHand) writeDof({ v_shift: radians(s.state.shift) });
+          if (vergenceEngaged) handDof({ v_shift: radians(s.state.shift) });
           publishScanGeometry();
           if (byHand) motion?.steerable();
         },
@@ -3034,8 +3043,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           await queueScanOp(async () => stopVergenceNow());
         },
         async holdDof(held) {
-          dofHeld = held;
-          if (!held) seedDofFromState();
+          holdDof(held);
         },
         async startScan(_arg, ctx) {
           targetingEpoch++;

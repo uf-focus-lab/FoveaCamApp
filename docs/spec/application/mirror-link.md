@@ -103,10 +103,10 @@ loop from the start's first search on, so the scan is centred on the pose the lo
 the current commanded ANGLES (never a volts round-trip —
 [§seed-space](./disparity-scope.md#seed-space)); with `pan = 0` and the sliders as the only
 authority, that reconstruction reproduces the held pose exactly. While engaged the
-node's `verge`/`v_shift` are mirrored into `state.verge`/`state.shift` at ~10 Hz so the
-sliders show the result. A MANUAL slider write (one that differs from the mirror) writes
+node's `verge`/`v_shift` are published as `telemetry.vergence_dof` at ~10 Hz, which the sliders
+show; `state.verge`/`state.shift` keep what was last set. A slider write moves the loop in
 that one quantity; a `steer` re-references the loop by resetting `pan` to 0 (the new ray
-is the new intent) and re-steering the strip. On DISENGAGE the mirror is flushed and `pan`
+is the new intent) and re-steering the strip. On DISENGAGE the session writes both to the state once, `vergence_dof` is null, and `pan`
 — which has no slider — folds into `target`/`target_angle`, so the disengaged chain
 reproduces the engaged pose bit-for-bit and the mirrors hold.
 
@@ -715,7 +715,7 @@ nodeId.convert(serial)` (the renderer reads the state, never builds a pipe):
   is never used. ONE sample per side is pushed (`pushHomography(pipeId, hostNowNs(), H)`):
   no feeder, no mirror history — the brick's ParamRing holds the newest sample for every
   later frame. `pushNominalH()` rides `publishScanGeometry()`, so every input that moves
-  the center pose (steer, direction edits, verge, shift, baseline, a vergence write-back,
+  the center pose (steer, direction edits, verge, shift, baseline, a vergence step,
   disengage) re-pushes; an H equal to the last one pushed is skipped (a pattern-shape edit
   pushes nothing). The `rectify` watch builds / retires live on the scan op chain
   (idempotent, a no-op without a triple; activation builds from the state). A toggle takes
@@ -769,7 +769,7 @@ the 30 Hz telemetry throttle reads as random flicker, not motion), and
 `telemetry.scan_path_closed` (the center view's rule), drawn with `Line2D` (faint idle,
 solid while active, faint under `scan_flown` where that is set). It is republished on
 every input that moves or reshapes the path (steer, every pattern key,
-`verge`, `baseline`, `shift`, a vergence step's write-back, activation) and
+`verge`, `baseline`, `shift`, a vergence step, activation) and
 never per tick. The path is empty without a leased triple. Each pad steers its
 own eye with absolute or relative input. Releasing it leaves the independent
 aim in place.
@@ -893,12 +893,12 @@ One STATUS vocabulary across the drawer, scan and vergence alike: `muted` = noth
 running, `ok` = healthy, `warn` = the operator must look, with a `dim` modifier on `ok` for
 a deliberate, expected pause (`paused: scanning`). The Verge/Shift sliders are never
 DISABLED while the loop drives them — they read as loop-owned (`--accent-bright`) and a
-drag hands the loop a new starting point; `holdDof` suspends the write-back for the length
-of the drag so a fully-controlled slider cannot be yanked out from under the pointer, and
-the release re-seeds both controllers from the final values. The release is caught on
+drag hands the loop a new starting point; `holdDof` keeps `vergence_dof` at what the drag set for its
+length, so a slider is not yanked out from under the pointer, and on the release the loop goes on
+from the values dragged to; a slider that was not moved keeps the loop's. The release is caught on
 WINDOW `pointerup`/`pointercancel`, not on the wrapper: RangeSlider tracks its drag through
 a window listener and never captures the pointer, so a release outside the slider would
-otherwise leave the hold latched. The disengage flush forces the write-back past the hold,
+otherwise leave the hold latched. The disengage writes the state whatever the hold,
 so a stuck hold can never make the pose jump.
 Every slider carries a `title`. Both gain controls declares NO `neutral` — a stray
 right-click must never slam a live camera to range-min, and its `title` says so — and it
@@ -1176,7 +1176,7 @@ recording drain is awaited. After that the vergence loop is disposed if engaged 
 workers, pid node, wiring, pipe connections, needle and strip producers), followed by
 the ring node and the rectify pipes. The C undistort producer and the serial taps are
 retired next. The motion lease and the camera leases are released LAST. Disengaging
-the loop first flushes `verge`/`v_shift` into the sliders and folds `pan` into the
+the loop first writes `verge`/`v_shift` to the state and folds `pan` into the
 target ray, so the held pose is unchanged (§auto-vergence).
 
 ## Rig pass {#rig}

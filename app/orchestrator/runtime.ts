@@ -628,15 +628,9 @@ export class ServerSession<C extends Contract> {
     fn({ rev: this.revision, set: { ...this.state } });
     return this.observeAgent((event) => {
       const { kind, revision: rev, by, key, value } = event as { kind: string; revision: number; by?: string; key: string; value: unknown };
-      if (kind !== "state" || !by && this.contract.found?.includes(key)) return;
+      if (kind !== "state") return;
       fn({ rev, by: by ?? SESSION, set: { [key]: value } });
     });
-  }
-
-  /** The loop is over: what it found is set from now on. */
-  keepFound(): void {
-    for (const key of this.contract.found ?? [])
-      this.agentEmit({ kind: "state", revision: ++this.revision, by: SESSION, key, value: this.state[key] });
   }
 
   private agentEmit(event: unknown): void {

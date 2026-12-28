@@ -271,7 +271,6 @@ export const mirrorLink = defineContract({
       R: string | null;
     },
   },
-  found: ["verge", "shift"],
   telemetry: {
     ready: false as boolean, // calibrated triple leased + conversions loaded
     target: { x: 0, y: 0 } as Point2d, // the aimed (steer) point, wide px — the scan center unless a vergence pan holds (`scan_center_px`)
@@ -361,6 +360,9 @@ export const mirrorLink = defineContract({
     /** Why the last `startVergence` was refused; null while engaged or never
      *  refused — the `scan_blocked` shape (spec §targeting). */
     vergence_blocked: null as StatusView | null,
+    /** The verge and shift (degrees) the running loop has reached; null while it is off and
+     *  `state.verge` and `state.shift` hold (spec §targeting). */
+    vergence_dof: null as { verge: number; shift: number } | null,
     /** The place each eye goes by in the newest pair, which the wide view draws while engaged;
      *  null where none counts (spec disparity-scope §control-law). */
     vergence_places: { L: null, R: null } as Record<Eye, VergencePlace | null>,
@@ -415,10 +417,8 @@ export const mirrorLink = defineContract({
     startVergence: cmd<void, boolean>(),
     /** Disengage (the mirrors hold the last integrated verge/shift). */
     stopVergence: cmd(),
-    /** A Verge/Shift slider is under the pointer: suspend the loop's write-back
-     *  so a fully-controlled slider cannot be yanked mid-drag (spec §targeting).
-     *  Released with `false`, which re-seeds both controllers from the final
-     *  slider values. */
+    /** A Verge/Shift slider is under the pointer: the loop's own values are not shown, so it is
+     *  not yanked mid-drag. With `false` the loop goes on from the values dragged to. */
     holdDof: cmd<boolean>(),
     /** Start the scan (stream each eye's program, arm the fovea triggers). Resolves
      *  `false` when refused, with the reason on `telemetry.scan_blocked`. */

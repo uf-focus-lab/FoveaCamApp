@@ -330,20 +330,6 @@ it("followState tells the whole state, then every change with who made it, and n
   expect(state.tile.w).toBe(512);
 });
 
-it("followState leaves out what a loop finds, until the loop is over", async () => {
-  const link = new Hub().add(new ServerSession("mirror-link", mirrorLink));
-  const told: unknown[] = [];
-  link.followState(({ by, set }) => told.push([by, set]));
-  told.length = 0;
-  link.command("steer", async (_at, ctx) => link.setState("verge", 0.2, callerOf(ctx)));
-  link.setState("verge", 0.1);
-  await link.invokeCommand("steer", null, { by: { kind: "agent", name: "Agent" } });
-  link.setState("verge", 0.3);
-  expect(told).toEqual([["Agent", { verge: 0.2 }]]);
-  link.keepFound();
-  expect(told.slice(1)).toEqual([["session", { verge: 0.3 }], ["session", { shift: 0 }]]);
-});
-
 it("paths end at single values: arrays, nulls and empty objects are one", () => {
   const defaults = { a: { b: 1, c: [1, 2] }, d: null, e: {} };
   expect(["a.b", "a.c", "d", "e"].every((path) => namesOneValue(defaults, path))).toBe(true);

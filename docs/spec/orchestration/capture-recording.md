@@ -314,16 +314,14 @@ Older captures may hold `external-telemetry.json` or an `externalTelemetry` fiel
 Source: `ServerSession.followState`, `RecordedSettings` in `docs/schema/fovea.ts`
 
 **A recording holds the session's contract state on the `settings` channel: all of it at the start,
-then every change that is set, not found.** A message is `{ rev, by?, atSteadyNs, set }`: `set`
+then every change.** A message is `{ rev, by?, atSteadyNs, set }`: `set`
 replaces fields of the state, `rev` is the state's [revision](orchestrator-protocol.md#patch), and
 `by` is `operator`, `Agent`, a peer's name, or `session` for what the app sets itself. The first
 message has no `by`. The settings of a revision are every `set` up to it, in file order. A refused
 patch is not in it.
 
-- The contract names in `found` the state that a loop writes: MirrorLink's `verge` and `shift`. Such a write is not in the recording; one by a caller is, and so
-  are the values MirrorLink keeps when Auto vergence stops. Named limit: should its loop fall quiet
-  for longer than an edit takes to settle, `inForce` can name a revision whose found `verge` and
-  `shift` are not in the file.
+- What a loop finds is telemetry and not in the recording's settings: MirrorLink's `verge` and `shift`
+  are written when Auto vergence stops, or a caller sets them.
 - `atSteadyNs`, on the axis of the frame timestamps, is when the change was made. The message is
   logged later when it waited for the first frame: a recording begins with its frames, or the
   viewer's timeline would start empty. Without any frame, the settings are written at the stop.
