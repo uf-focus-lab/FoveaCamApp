@@ -6,11 +6,22 @@ import { Channel, cmd, defineContract, topic } from "@lib/orchestrator/protocol"
 import { createEndpointPair, flush } from "./fake-endpoint";
 
 const log = vi.hoisted(() => [] as string[]);
-const rig = vi.hoisted(() => ({ missing: false }));
+const rig = vi.hoisted(() => ({ missing: false, asked: 0 }));
 
 vi.mock("@orchestrator/calibration", () => ({
-  acquireTriple: async () => rig.missing ? null : ({
+  acquireTriple: async () => (rig.asked++, rig.missing) ? null : ({
     leases: Object.fromEntries(["L", "C", "R"].map((serial) => [serial, { camera: { serial }, release: () => log.push(`release ${serial}`) }])),
+  }),
+}));
+
+vi.mock("@orchestrator/motion-session", () => ({
+  useMotionLease: (scope: { defer(run: () => void): void }) => scope.defer(() => log.push("mirrors")),
+}));
+vi.mock("@orchestrator/triple-app", async (original) => ({
+  ...await original<object>(),
+  captureAndRecord: () => ({
+    attach: (scope: { defer(run: () => void): void }) => scope.defer(() => log.push("files")),
+    commands: {}, busy: () => null,
   }),
 }));
 
@@ -30,12 +41,14 @@ const contract = defineContract({
 let fail = false;
 /** Set: `open` waits for it. */
 let slow: Promise<void> | null = null;
+let takesCameras = true, camerasOptional = false;
 /** What the last visit was given, and what it answers. */
 let handle: { telemetry(patch: object): void; fail(reason: string): void; setState(key: string, value: unknown): void };
 let working: string | null = null;
 let finishing: Promise<void> | null = null;
-const open = vi.fn(({ scope }: Rig, s: typeof handle) => {
+const open = vi.fn(async ({ cameras, scope }: Rig, s: typeof handle) => {
   let count = 0;
+  if (takesCameras && !await cameras() && !camerasOptional) return null;
   handle = s;
   if (finishing) scope.defer(() => finishing!);
   scope.defer(() => void log.push("visit closed"));
@@ -51,9 +64,9 @@ const open = vi.fn(({ scope }: Rig, s: typeof handle) => {
   return slow ? slow.then(() => visit) : visit;
 });
 
-function start(camerasOptional = false) {
-  const session = defineRigApp("kit", contract, {
-    files: null, camerasOptional, settings: { setSize: (size) => ({ size }) }, expose: () => ({ count: null, setSize: null }), open: open as never,
+function start(as: typeof contract = contract) {
+  const session = defineRigApp("kit", as, {
+    settings: { setSize: (size) => ({ size }) }, expose: () => ({ count: null, setSize: null }), open: open as never,
   });
   const [a, b] = createEndpointPair();
   const server = new Channel(a), client = new Channel(b);
@@ -85,6 +98,9 @@ beforeEach(() => {
   fail = false;
   slow = finishing = working = null;
   rig.missing = false;
+  rig.asked = 0;
+  takesCameras = true;
+  camerasOptional = false;
   setGraph(memoryGraph());
 });
 
@@ -93,6 +109,45 @@ it("closes in reverse: the visit before the cameras", async () => {
   await app.visit();
   await app.leave();
   expect(log).toEqual(["visit closed", "release L", "release C", "release R"]);
+});
+
+it("closing undoes the calls on the rig in reverse, whatever their order", async () => {
+  const captures = { ...contract, commands: { ...contract.commands, captureShot: cmd<void>() } };
+  for (const [taken, undone] of [
+    [["mirrors", "files"], ["files", "mirrors"]],
+    [["files", "mirrors"], ["mirrors", "files"]],
+  ]) {
+    log.length = 0;
+    open.mockImplementationOnce(async (rig: Rig) => {
+      await rig.cameras();
+      for (const call of taken) call === "files" ? rig.files() : rig.mirrors({ aim() {} });
+      return { commands: { count: async () => 1 }, watch: { size() {} }, busy: () => null };
+    });
+    const app = start(captures);
+    await app.visit();
+    await app.leave();
+    expect(log).toEqual([...undone, "release L", "release C", "release R"]);
+  }
+});
+
+it("an app that never asks for cameras opens none, and is ready", async () => {
+  takesCameras = false;
+  const app = start();
+  await app.visit();
+  expect(app.telemetry.ready).toBe(true);
+  expect(app.status.reopen ?? false).toBe(false);
+  await app.leave();
+  expect(rig.asked).toBe(0);
+  expect(log).toEqual(["visit closed"]);
+});
+
+it("lets everything go when open returns nothing, and offers another try", async () => {
+  open.mockImplementationOnce(async (rig: Rig) => (await rig.cameras(), null));
+  const app = start();
+  await app.visit();
+  expect(log).toEqual(["release L", "release C", "release R"]);
+  expect(app.status.reopen).toBe(true);
+  await expect(app.call("count")).rejects.toThrow("kit is not open");
 });
 
 it("refuses a call before the app opens, but takes a setting", async () => {
@@ -112,6 +167,7 @@ it("lets everything go when opening fails, and says why", async () => {
   await app.visit();
   expect(log).toEqual(["visit closed", "release L", "release C", "release R"]);
   expect(app.status.error).toContain("no lens");
+  expect(app.status.reopen).toBe(true);
 });
 
 it("an app closed while it opens never becomes ready, and lets everything go", async () => {
@@ -141,9 +197,10 @@ it("applies at its start what was written while it opened", async () => {
   expect(app.telemetry).toMatchObject({ ready: true, shown: 5 });
 });
 
-it.each([false, true])("without cameras opens only an app that asks for it (%s)", async (optional) => {
+it.each([false, true])("without cameras opens only an app that goes on without them (%s)", async (optional) => {
   rig.missing = true;
-  const app = start(optional);
+  camerasOptional = optional;
+  const app = start();
   await app.visit();
   expect(app.telemetry.ready ?? false).toBe(false);
   if (optional) expect(await app.call("count")).toBe(1);

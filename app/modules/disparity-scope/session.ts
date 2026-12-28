@@ -10,9 +10,9 @@
 // teardown): docs/spec/application/disparity-scope.md.
 
 import { callerOf, type Author, type ServerSession } from "@orchestrator/runtime";
-import { defineRigApp, type FileCommand, type Rig, type Visit } from "@orchestrator/rig-app";
+import { defineRigApp, type Rig, type Visit } from "@orchestrator/rig-app";
 import type { CalibratedTriple } from "@orchestrator/calibration";
-import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import { createLeaseStatus, type MotionSession } from "@orchestrator/motion-session";
 import { activeController } from "@orchestrator/controller";
 import { modelledVolts, type MotionLease } from "@orchestrator/motion-node";
 import { errorLine } from "@lib/util/errors";
@@ -63,14 +63,18 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
       { id: "tracker", label: "Starting tracker" },
       { id: "controller", label: "Wiring controllers" },
     ],
-    files: { note: "disparity-scope: raw stacks, no per-shot mirror pose (no wrap)", center: widePipe },
     settings: { resetTuning: () => ({ tuning: cloneTuning(DEFAULT_TUNING) }) },
-    open: openVisit,
+    async open(rig, s) {
+      const triple = await rig.cameras();
+      return triple && openVisit(rig, triple, s);
+    },
   });
 }
 
 /** One visit of the app: everything it knows, from the cameras leased to the app closed. */
-function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<typeof disparity>): Visit<typeof disparity, "resetTuning" | FileCommand> {
+function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof disparity>): Visit<typeof disparity, "resetTuning"> {
+  const { scope, step, every } = rig;
+  const graph = rig.graph();
   let motion: MotionSession | null = null;
   const calibrated = () => motion?.calibrated ?? false;
   /** A window shows the match scores. */
@@ -465,9 +469,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
 
   // The motion lease (spec §actuation): each eye's `mirror-out` feeds its track; the
   // lanes follow the tracks once the triple's steering calibration has landed.
-  motion = useMotionLease(scope, {
-    owner: "disparity-scope",
-    triple,
+  motion = rig.mirrors({
     poseLinks: { L: nodeId.undistort(triple.leases.L.camera.serial), R: nodeId.undistort(triple.leases.R.camera.serial) },
     aim,
     adjust: (c) => ({ ...c, geometry: { ...c.geometry, baselineMm: s.state.baseline } }),
@@ -522,6 +524,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     triggerSync.setActive(false);
     await triggerSync.stop();
   });
+  rig.files({ note: "disparity-scope: raw stacks, no per-shot mirror pose (no wrap)", center: widePipe });
 
   function point(at: Point2d, phase: "down" | "move" | "up", by: Author): void {
     const p = inFrame(at, wide);

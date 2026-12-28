@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
-// Compiled by the type gate, never run: what an app without files may not give, and what a patch may name.
+// Compiled by the type gate, never run: what a visit must and may not serve, and what a patch may name.
 
 import { cmd, defineContract } from "@lib/orchestrator/protocol";
 import type { PatchSet } from "@lib/orchestrator/state-patch";
@@ -12,12 +12,12 @@ const contract = defineContract({
 });
 const visit = { commands: { count: async () => 1 } };
 
-export const bare = defineRigApp("bare", contract, { files: null, open: () => visit });
-export const noted = defineRigApp("noted", contract, {
-  files: null,
-  // @ts-expect-error - no capture command would take the shot
-  open: () => ({ ...visit, shot: () => null }),
-});
+export const bare = defineRigApp("bare", contract, { open: () => visit });
+export const closed = defineRigApp("closed", contract, { open: () => null });
+// @ts-expect-error - a command nobody serves
+export const silent = defineRigApp("silent", contract, { open: () => ({ commands: {} }) });
+// @ts-expect-error - the cameras may be missing
+export const blind = defineRigApp("blind", contract, { open: async (rig) => ((await rig.cameras()).leases, visit) });
 
 type Patch = PatchSet<typeof contract.state>;
 export const single: Patch = { size: 2, "gains.kp": 2, "gains.last": null, list: [] };

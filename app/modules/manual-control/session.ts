@@ -10,8 +10,9 @@
 // docs/spec/application/manual-control.md.
 
 import { callerOf, type Author, type ServerSession } from "@orchestrator/runtime";
-import { defineRigApp, type FileCommand, type Rig, type Visit } from "@orchestrator/rig-app";
-import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import { defineRigApp, type Rig, type Visit } from "@orchestrator/rig-app";
+import type { CalibratedTriple } from "@orchestrator/calibration";
+import { createLeaseStatus, type MotionSession } from "@orchestrator/motion-session";
 import { modelledVolts } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
 import { ORIGIN_POS, radians, VOLT_TELEMETRY_INTERVAL_MS } from "@orchestrator/fovea-pipeline";
@@ -37,14 +38,18 @@ export default function manualControlSession(): ServerSession<typeof manualContr
       { id: "pipes", label: "Building the stream graph" },
       { id: "controller", label: "Wiring controller" },
     ],
-    files: { center: centerPipe },
-    open: openVisit,
+    async open(rig, s) {
+      const triple = await rig.cameras();
+      return triple && openVisit(rig, triple, s);
+    },
     moves: ["steer"],
     expose: () => ({ steer: null }),
   });
 }
 
-function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<typeof manualControl>): Visit<typeof manualControl, FileCommand> {
+function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof manualControl>): Visit<typeof manualControl> {
+  const { scope, step, every } = rig;
+  const graph = rig.graph();
   const { undistort, conv, planned, leases: { L, R, C } } = triple;
   const baseline = resolveBaseline(triple.baselineMm);
   const wide = sizeOf(C.camera);
@@ -227,9 +232,8 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   }
 
   step("controller");
-  motion = useMotionLease(scope, {
-    owner: "manual-control",
-    triple, aim: () => follow(), refused: (refused) => s.telemetry({ refused }),
+  motion = rig.mirrors({
+    aim: () => follow(), refused: (refused) => s.telemetry({ refused }),
     poseLinks: { L: nodeId.undistort(L.camera.serial), R: nodeId.undistort(R.camera.serial) },
     outputOff: motionStatus.halted,
     halted: (on) => {
@@ -252,8 +256,9 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     triggerSync.tick();
   });
 
+  rig.files({ center: centerPipe, shot });
+
   return {
-    shot,
     watch: {
       aim: (aim, _key, by) => steer(aim, positionOf(aim.angle), by),
       pins(pins, _key, by) {

@@ -17,7 +17,8 @@
 
 import { type ServerSession } from "@orchestrator/runtime";
 import { defineRigApp, type Rig } from "@orchestrator/rig-app";
-import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import type { CalibratedTriple } from "@orchestrator/calibration";
+import { createLeaseStatus, type MotionSession } from "@orchestrator/motion-session";
 import { activeController } from "@orchestrator/controller";
 import { modelledVolts } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
@@ -47,16 +48,20 @@ export default function splitTrackingSession(): ServerSession<typeof splitTracki
       { id: "trackers", label: "Starting trackers" },
       { id: "controller", label: "Wiring controller" },
     ],
-    files: { note: "split-tracking: raw stacks, no per-shot mirror pose (no wrap)" },
     settings: {
       setTrackerType: ({ type }) => ({ tracker_type: type }),
     },
-    open: openVisit,
+    async open(rig, s) {
+      const triple = await rig.cameras();
+      return triple && openVisit(rig, triple, s);
+    },
   });
 }
 
 /** One visit of the app: everything it knows, from the cameras leased to the app closed. */
-function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<typeof splitTracking>) {
+function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof splitTracking>) {
+  const { scope, step, every } = rig;
+  const graph = rig.graph();
   // --- per-eye tracker + servo state (fully independent per side) ----------
   let motion: MotionSession | null = null;
   const tk: Record<Eye, KcfTracker | null> = { L: null, R: null };
@@ -265,9 +270,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   startTrackers([s.state.tracker_type as TrackerType]);
 
   step("controller");
-  motion = useMotionLease(scope, {
-    owner: "split-tracking",
-    triple,
+  motion = rig.mirrors({
     poseLinks: undistortEye,
     aim: () => {
       for (const eye of EYES) aim(eye);
@@ -298,6 +301,8 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     s.telemetry({ volt: { L: { ...volt.L }, R: { ...volt.R } },
       servo: { L: { ...servoStats.L }, R: { ...servoStats.R } } });
   });
+
+  rig.files({ note: "split-tracking: raw stacks, no per-shot mirror pose (no wrap)" });
 
   return {
     commands: {
