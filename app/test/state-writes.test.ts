@@ -21,17 +21,17 @@ describe("what an assignment sends", () => {
 });
 
 describe("the writer", () => {
-  function writer(oneInFlight?: boolean) {
+  function writer() {
     const sent: { set: Record<string, unknown>; answer(): Promise<void>; refuse(): Promise<void> }[] = [], answered = vi.fn();
     const w = stateWriter((set) => new Promise((resolve, reject) => {
       const then = (end: () => void) => async () => { end(); await new Promise((next) => setTimeout(next)); };
       sent.push({ set, answer: then(() => resolve({})), refuse: then(() => reject(new Error("no"))) });
-    }), answered, oneInFlight);
+    }), answered);
     return { ...w, answered, sent, sets: () => sent.map(({ set }) => set) };
   }
 
   it("has one patch in flight; the edits made meanwhile merge by path and follow its answer", async () => {
-    const w = writer(true);
+    const w = writer();
     w.write({ verge: 1 });
     w.write({ verge: 2, "tuning.pan": 5 });
     w.write({ verge: 3 });
@@ -40,15 +40,8 @@ describe("the writer", () => {
     expect(w.sets()).toEqual([{ verge: 1 }, { verge: 3, "tuning.pan": 5 }]);
   });
 
-  it("or sends each edit at once", () => {
-    const w = writer(false);
-    w.write({ verge: 1 });
-    w.write({ verge: 2 });
-    expect(w.sets()).toEqual([{ verge: 1 }, { verge: 2 }]);
-  });
-
-  it.each([true, false])("shows the newest edit until its own answer (one in flight: %s)", async (oneInFlight) => {
-    const w = writer(oneInFlight);
+  it("shows the newest edit until its own answer", async () => {
+    const w = writer();
     w.write({ "tuning.pan": 1 });
     w.write({ "tuning.pan": 2 });
     await w.sent[0]!.answer();
@@ -59,7 +52,7 @@ describe("the writer", () => {
   });
 
   it("shows the session's value again after a refusal, and sends what waited", async () => {
-    const w = writer(true);
+    const w = writer();
     w.write({ zoom: "" });
     w.write({ verge: 1 });
     await w.sent[0]!.refuse();
@@ -68,7 +61,7 @@ describe("the writer", () => {
   });
 
   it("sends what waits when asked, and everything at once when the window goes", async () => {
-    const w = writer(true);
+    const w = writer();
     w.write({ verge: 1 });
     w.write({ verge: 2 });
     w.flush();

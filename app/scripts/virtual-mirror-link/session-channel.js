@@ -1,6 +1,5 @@
-// The session side of a fixture's channel, with the runtime's contract: a write is
-// answered only by the session's own state, stamped with the newest edit it had seen,
-// and credited streams go to the views that hold them open.
+// The session side of a fixture's channel, with the runtime's contract: a patch
+// is told as state, then answered, and credited streams go to the views that hold them open.
 import { topic } from '@lib/orchestrator/protocol';
 import { withValue } from '@lib/orchestrator/state-patch';
 import { CreditedDelivery, changedFields } from '@orchestrator/credited-stream';
@@ -9,7 +8,6 @@ import { CreditedDelivery, changedFields } from '@orchestrator/credited-stream';
 const latencyMs = Number(new URLSearchParams(location.search).get('latency')) || 0;
 
 export function sessionChannel(ch, name, { state, contract, onWrite = () => {} }) {
-  const edits = new Map();
   const streams = Object.entries(contract.streams ?? {}).map(([key, codec]) => {
     const delivery = new CreditedDelivery(codec, (peer, id, wire) => peer.emit(topic.stream(name, key), { id, wire }), console.error);
     ch.on(topic.streamAck(name, key), ({ id, reseed }) => delivery.acknowledge(ch, id, !!reseed));
@@ -22,19 +20,9 @@ export function sessionChannel(ch, name, { state, contract, onWrite = () => {} }
       else if (!wanted) delivery.unsubscribe(ch);
     }
   });
-  ch.on(topic.setState(name), ({ key, value, edit }) => {
-    if (!Object.hasOwn(state, key)) return;
-    const apply = () => {
-      edits.set(key, edit);
-      state[key] = value;
-      onWrite(key, value);
-    };
-    if (latencyMs) setTimeout(apply, latencyMs);
-    else apply();
-  });
   function setState(key, value) {
     state[key] = value;
-    ch.emit(topic.state(name), { key, value, edit: edits.get(key) });
+    ch.emit(topic.state(name), { key, value });
   }
   ch.handle(topic.patch(name), async ({ set }) => {
     if (latencyMs) await new Promise(resolve => setTimeout(resolve, latencyMs));

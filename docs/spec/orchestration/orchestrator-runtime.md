@@ -78,9 +78,8 @@ that failed is tried again, with a new scope. The scope enforces the two lifecyc
 
 `ServerSession.open()` starts the [visit](./sessions.md#visit); `releaseResources()` ends it and clears
 the frame cache, and whoever observes the session stays subscribed. `dispose()` is the
-process-end form: it also reverts Agent patches and drops subscribers. A `setState` of a
-key absent from the contract state is ignored and reported, and each watcher runs
-guarded, so the peer echo always happens. Each channel-closed hook and session detach on
+process-end form: it also reverts Agent patches and drops subscribers. A [patch](./orchestrator-protocol.md#patch)
+is told to every window before its watchers run, each of them guarded. Each channel-closed hook and session detach on
 a port close runs guarded, so one throw does not stop the rest; a request after
 `Channel.close()` rejects at once.
 

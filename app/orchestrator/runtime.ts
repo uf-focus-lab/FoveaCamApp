@@ -27,7 +27,6 @@ import {
   type SessionSubscription,
   type StateOf,
   type StatePatch,
-  type StateWrite,
   type TelemetryOf,
 } from "../lib/orchestrator/protocol.js";
 import { namesOneValue, pathsOf, sameValue, valueAt, withValue, type PatchAnswer } from "../lib/orchestrator/state-patch.js";
@@ -178,8 +177,6 @@ export class ServerSession<C extends Contract> {
   /** Between the start of the visit and its end; a process has one. */
   private isOpen = false;
   private ended = false;
-  /** Newest `edit` of each state key a channel has written. */
-  private readonly edits = new WeakMap<Channel, Map<string, number>>();
   // Last payload per frame topic, so a one-shot resource (e.g. a capture
   // preview, published exactly once) still reaches a channel that only opens
   // its `frame(name)` ref *after* the publish — otherwise it's silently
@@ -413,9 +410,9 @@ export class ServerSession<C extends Contract> {
     }
   }
 
-  /** Makes `next` the state, admitted and numbered, and tells everyone but the window that `shown` it
-   *  already; refused whole when it touches a path another caller claimed. */
-  private take(by: Caller, next: StateOf<C>, named: string[], shown?: { ch: Channel; key: string; value: unknown }): StateChange {
+  /** Makes `next` the state, admitted and numbered, and tells everyone; refused whole when it
+   *  touches a path another caller claimed. */
+  private take(by: Caller, next: StateOf<C>, named: string[]): StateChange {
     const previous = { ...this.state }, state = this.admit(next, previous, named);
     const changed = Object.keys(state).filter(key => state[key] !== previous[key]).flatMap(key => this.changed(key, state[key], previous));
     const paths = [...new Set([...named, ...changed])], keys = keysOf(paths);
@@ -426,28 +423,20 @@ export class ServerSession<C extends Contract> {
     for (const key of keys) {
       const value = this.state[key];
       this.agentEmit({ kind: "state", revision: rev, by: by.name, key, value });
-      for (const ch of this.subscribers.keys())
-        if (ch !== shown?.ch || key !== shown.key || value !== shown.value) this.emitState(ch, key, value);
+      for (const ch of this.subscribers.keys()) this.emitState(ch, key, value);
     }
     return { rev, paths, keys };
   }
 
-  private statePatch(ch: Channel, key: string, value: unknown): StatePatch {
-    const patch: StatePatch = { key, value };
-    const edit = this.edits.get(ch)?.get(key);
-    if (edit !== undefined) patch.edit = edit;
-    return patch;
-  }
-
   private emitState(ch: Channel, key: string, value: unknown): void {
-    ch.emit(topic.state(this.name), this.statePatch(ch, key, value));
+    ch.emit(topic.state(this.name), { key, value } satisfies StatePatch);
   }
 
-  private seedFor(ch: Channel): SessionSeed {
+  private seed(): SessionSeed {
     const telemetry = { ...this.telemetrySnapshot };
     for (const key of this.streams.keys()) delete telemetry[key];
     return {
-      state: Object.entries(this.state).map(([key, value]) => this.statePatch(ch, key, value)),
+      state: Object.entries(this.state).map(([key, value]) => ({ key, value })),
       telemetry,
       status: { ...this.statusSnapshot },
     };
@@ -701,30 +690,6 @@ export class ServerSession<C extends Contract> {
       if (this.streams.size) this.syncStreams(ch);
       this.notifyFrameInterestChange(); // demand-gated producers re-derive
     });
-    // setState is a fire-and-forget event from the client (the value echoes
-    // back via the `state` topic), so listen with `on`, not `handle`.
-    ch.on(topic.setState(this.name), ({ key, value, edit }: StateWrite) => {
-      if (!Object.hasOwn(this.state, key)) {
-        report(this.name, `setState: unknown key ${String(key)}`);
-        return;
-      }
-      if (!permitted(permit, this.name, { write: String(key) })) return;
-      if (edit !== undefined) {
-        let seen = this.edits.get(ch);
-        if (!seen) this.edits.set(ch, seen = new Map());
-        seen.set(key, edit);
-      }
-      let change: StateChange;
-      try {
-        // The writer already shows its value, and an echo of it could arrive after its next edit.
-        change = this.take(OPERATOR, { ...this.state, [key]: value }, [key], { ch, key, value });
-      } catch (error) {
-        report(this.name, errorLine(error));
-        return this.emitState(ch, key, this.state[key]);
-      }
-      for (const changed of change.keys)
-        for (const fn of this.stateWatchers) reportThrow(`${this.name}.${changed}`, () => fn(changed, this.state[changed], OPERATOR));
-    });
     ch.handle(topic.patch(this.name), ({ set, base }: PatchRequest) => {
       permit?.(this.name, { write: Object.keys(set ?? {}).join(", ") });
       return this.write(OPERATOR, set, base);
@@ -753,9 +718,9 @@ export class ServerSession<C extends Contract> {
     if (!scopes) this.subscribers.set(ch, scopes = new Set());
     scopes.add(scope);
     if (scope) {
-      ch.emit(topic.seed(this.name, scope), this.seedFor(ch));
+      ch.emit(topic.seed(this.name, scope), this.seed());
     } else if (added) {
-      const { state, telemetry, status } = this.seedFor(ch);
+      const { state, telemetry, status } = this.seed();
       for (const patch of state) ch.emit(topic.state(this.name), patch);
       ch.emit(topic.telemetry(this.name), telemetry);
       ch.emit(topic.status(this.name), status);

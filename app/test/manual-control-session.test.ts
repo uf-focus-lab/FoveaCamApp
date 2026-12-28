@@ -66,6 +66,7 @@ vi.mock("@lib/stereo", () => ({
 
 import { graphReport, setGraph } from "@orchestrator/graph";
 import { memoryGraph } from "./helpers/memory-graph";
+import { setField } from "./helpers/set-field";
 import manualControlSession from "@modules/manual-control/session";
 
 let node: MotionNode;
@@ -101,7 +102,7 @@ function setup(undistort: object | null = null, opened = true) {
     await session.drained();
   });
   const call = (cmd: string, arg?: unknown) => client.request(topic.command("manual-control", cmd), arg);
-  const set = (key: string, value: unknown) => client.emit(topic.setState("manual-control"), { key, value });
+  const set = (key: string, value: unknown) => void setField(client, "manual-control", session.contract.state, key, value);
   return { session, server, call, telemetry, set };
 }
 

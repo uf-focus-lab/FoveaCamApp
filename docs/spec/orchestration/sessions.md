@@ -36,8 +36,8 @@ Notable channel semantics:
 - **Frame topics** gate on declared interest and coalesce under backpressure
   (latest-wins); a cached last payload replays to a late subscriber (V4) so
   one-shot topics (capture results) are not lost by open-after-publish.
-- **State writes** echo to every *other* window, never the originator —
-  a rapid local write sequence must not be clobbered by its own stale echo.
+- **State writes** are told to every window, the writer's too, which shows its own newest edit
+  [until the answer](./orchestrator-protocol.md#client).
 - **A subscription only observes** (V12): no window starts or stops a session by looking at it.
 
 ### The visit {#visit}

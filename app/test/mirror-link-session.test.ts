@@ -364,6 +364,7 @@ const savedDisplay = (patch: Partial<EyeDisplayProfile>) =>
 import { graphReport, setGraph } from "@orchestrator/graph";
 import { hostNowNs } from "@orchestrator/time-align";
 import { memoryGraph } from "./helpers/memory-graph";
+import { setField } from "./helpers/set-field";
 import mirrorLinkSession from "@modules/mirror-link/session";
 import {
   scanAngles,
@@ -619,8 +620,9 @@ async function harness(
   await drawn();
   const call = <T = unknown>(cmd: string, arg?: unknown) =>
     client.request<T>(topic.command("mirror-link", cmd), arg);
+  const write = (key: string, value: unknown) => { void setField(client, "mirror-link", session.contract.state, key, value); };
   const setState = async (key: string, value: unknown) => {
-    client.emit(topic.setState("mirror-link"), { key, value });
+    write(key, value);
     await settle();
     await drawn();
   };
@@ -648,6 +650,7 @@ async function harness(
   const fault = (f: Record<string, unknown>) => { for (const cb of ctl.motion.faultCbs) cb(f); };
   const lastScan = (eye: "L" | "R") => [...ctl.motion.scans].reverse().find(c => c.eye === eye);
   return {
+    write,
     session,
     server,
     client,
@@ -857,19 +860,16 @@ describe("streamed scans", () => {
     expect(h.state.scanPipes).toBe(pipes);
   });
 
-  it("writes the newest of a gain drag, saves it once, and echoes nothing the writer sent", async () => {
+  it("writes the newest of a gain drag and saves it once", async () => {
     const h = await harness();
-    const echoes: string[] = [];
-    h.client.on(topic.state("mirror-link"), ({ key }: { key: string }) => { echoes.push(key); });
     const saves = ctl.saves;
     const { camera } = h.triple.leases.L;
     let gain = camera.gain, writes = 0;
     Object.defineProperty(camera, "gain", { get: () => gain, set: (v: number) => { gain = v; writes++; } });
-    for (let dB = 4; dB <= 13; dB++) h.client.emit(topic.setState("mirror-link"), { key: "preview_gain", value: dB });
+    for (let dB = 4; dB <= 13; dB++) h.write("preview_gain", dB);
     await settle(30);
     expect(gain).toBe(13);
     expect(writes).toBeLessThan(5);
-    expect(echoes).not.toContain("preview_gain");
     await h.saved();
     expect(ctl.saves).toBe(saves + 1);
   });
@@ -891,7 +891,7 @@ describe("streamed scans", () => {
     const start = ctl.hostNs;
     await h.call("startScan");
     const scans = ctl.motion.scans.length;
-    for (const hz of [11, 12, 13]) h.client.emit(topic.setState("mirror-link"), { key: "scan_hz", value: hz });
+    for (const hz of [11, 12, 13]) h.write("scan_hz", hz);
     await vi.advanceTimersByTimeAsync(200);
     await settle(30);
     const replans = ctl.motion.scans.slice(scans);
@@ -1136,7 +1136,7 @@ describe("streamed scans", () => {
     const before = h.lastScan("L")!;
     let play!: () => void;
     ctl.motion.playing = new Promise(resolve => { play = resolve; });
-    h.client.emit(topic.setState("mirror-link"), { key: "zigzag_phase", value: 1 });
+    h.write("zigzag_phase", 1);
     await vi.advanceTimersByTimeAsync(200);
     await settle(30);
     const edited = h.lastScan("L")!;
@@ -1159,7 +1159,7 @@ describe("streamed scans", () => {
   });
 
   it.each([
-    ["the fine phase", (h: Awaited<ReturnType<typeof harness>>) => h.client.emit(topic.setState("mirror-link"), { key: "zigzag_phase", value: 1 })],
+    ["the fine phase", (h: Awaited<ReturnType<typeof harness>>) => h.write("zigzag_phase", 1)],
     ["the scan's shape", (h: Awaited<ReturnType<typeof harness>>) => h.setState("zigzag_amp_x", 1)],
     ["the scan gain, a slow write,", (h: Awaited<ReturnType<typeof harness>>) => {
       const { camera } = h.triple.leases.L;
@@ -1918,8 +1918,8 @@ describe("automatic vergence timeout", () => {
     expect(h.session.state.auto_vergence).toBe(false);
     await h.setState("auto_vergence_timeout_s", 0);
     expect(h.session.state.auto_vergence_timeout_s).toBe(0.1);
-    await h.setState("auto_vergence_timeout_s", Infinity);
-    expect(h.session.state.auto_vergence_timeout_s).toBe(2);
+    await h.setState("auto_vergence_timeout_s", 99);
+    expect(h.session.state.auto_vergence_timeout_s).toBe(30);
   });
 
   it("a new target gets a new automatic deadline; duplicate release does not extend it", async () => {

@@ -59,10 +59,9 @@ describe("a patch", () => {
     expect((await agentPatch({ "gains.kp": 0.2 }, revision)).state.gains.kp).toBe(0.2);
   });
 
-  it("is stale after a window's whole-field write that changed its value, not after another's", async () => {
+  it("is stale after a window's patch that changed its value, not after another's", async () => {
     const { revision } = await agentPatch({ "gains.kp": 0.1 });
-    window.emit(topic.setState("split-tracking"), { key: "gains", value: { kp: 0.1, ki: 2, kd: 0 } });
-    await flush();
+    await patch({ "gains.ki": 2 });
     await agentPatch({ "gains.kp": 0.2 }, revision);
     await expect(agentPatch({ "gains.ki": 0 }, revision)).rejects.toMatchObject({ code: "stale" });
   });
@@ -88,8 +87,7 @@ describe("a patch", () => {
   it("is stale after a watcher of the operator's write set its value", async () => {
     session.onState((key, _value, by) => key === "tracker_type" && session.setState("gains", { ...session.state.gains, kp: 0.9 }, by));
     const { revision } = await agentPatch({ "gains.kp": 0.1 });
-    window.emit(topic.setState("split-tracking"), { key: "tracker_type", value: "kcf" });
-    await flush();
+    await patch({ tracker_type: "kcf" });
     await expect(agentPatch({ "gains.kp": 0.2 }, revision)).rejects.toMatchObject({ code: "stale" });
   });
 
@@ -98,8 +96,7 @@ describe("a patch", () => {
     session.observeAgent((event) => events.push(event));
     session.onState((key) => key === "tracker_type" && session.setState("serials", { L: "1" }));
     await patch({ tracker_type: "kcf" });
-    window.emit(topic.setState("split-tracking"), { key: "tracker_type", value: "hybrid" });
-    await flush();
+    await patch({ tracker_type: "hybrid" });
     expect(events.map(({ key }) => key)).toEqual(["tracker_type", "serials", "tracker_type", "serials"]);
     expect(events.map(({ revision }) => revision)).toEqual([1, 2, 3, 4]);
   });
@@ -154,12 +151,10 @@ describe("a patch", () => {
     strip.abort();
   });
 
-  it("goes in force as the session admits it, also from a whole-field write", async () => {
+  it("goes in force, and is shown, as the session admits it", async () => {
     session.onAdmit((next) => next.gains.kp > 1 ? { ...next, gains: { ...next.gains, kp: 1 } } : next);
     expect(await patch({ "gains.kp": 5 })).toMatchObject({ set: { "gains.kp": 1 } });
-    window.emit(topic.setState("split-tracking"), { key: "gains", value: { kp: 7, ki: 2, kd: 0 }, edit: 3 });
-    await flush();
-    expect(seen.at(-1)).toEqual({ key: "gains", value: { kp: 1, ki: 2, kd: 0 }, edit: 3 });
+    expect(seen.at(-1)).toEqual({ key: "gains", value: { kp: 1, ki: 0, kd: 0 } });
   });
 
   it("answers a revision its caller can go on from, though a watcher set the value again", async () => {
@@ -236,19 +231,6 @@ describe("a claim", () => {
     expect(peerPatch("strip", { "gains.kp": 2 })).toMatchObject({ set: { "gains.kp": 2 } });
   });
 
-  it("puts a window's whole-field write back when it changes a claimed value, and takes one that does not", async () => {
-    claim(peer("strip"), ["gains.kp"]);
-    await flush();
-    const write = (value: object) => window.emit(topic.setState("split-tracking"), { key: "gains", value, edit: 7 });
-    write({ kp: 9, ki: 3, kd: 0 });
-    await flush();
-    expect(session.state.gains).toEqual({ kp: 0.5, ki: 0, kd: 0 });
-    expect(seen).toEqual([{ key: "gains", value: { kp: 0.5, ki: 0, kd: 0 }, edit: 7 }]);
-    write({ kp: 0.5, ki: 3, kd: 0 });
-    await flush();
-    expect(session.state.gains.ki).toBe(3);
-  });
-
   it("is all or nothing, one per path, of single values that can be claimed, and never the operator's", async () => {
     const strip = claim(peer("strip"), ["gains.kp"]);
     await flush();
@@ -305,9 +287,8 @@ describe("a path the caller did not name", () => {
     client.on(topic.state("pair"), (value) => got.push(value));
     pair.attach(server);
     pair.subscribe(server, 1);
-    client.emit(topic.setState("pair"), { key: "low", value: 20, edit: 1 });
-    await flush();
-    expect(got).toEqual([{ key: "high", value: 20 }]);
+    await client.request(topic.patch("pair"), { set: { low: 20 } });
+    expect(got).toEqual([{ key: "low", value: 20 }, { key: "high", value: 20 }]);
   });
 });
 

@@ -86,7 +86,7 @@ describe("ServerSession drain", () => {
   });
 });
 
-describe("renderer setState", () => {
+describe("a window's patch", () => {
   function wired() {
     const watched: number[] = [];
     const session = defineSession("w", contract, () => ({
@@ -112,10 +112,9 @@ describe("renderer setState", () => {
     return { session, writer, watched, echoes };
   }
 
-  it("ignores keys the contract does not declare", async () => {
+  it("refuses keys the contract does not declare", async () => {
     const { session, writer, watched } = wired();
-    writer.emit(topic.setState("w"), { key: "bogus", value: 1 });
-    await flush();
+    await expect(writer.request(topic.patch("w"), { set: { bogus: 1 } })).rejects.toMatchObject({ code: "invalid" });
     expect(Object.hasOwn(session.state, "bogus")).toBe(false);
     expect(watched).toEqual([]);
   });
@@ -124,9 +123,7 @@ describe("renderer setState", () => {
     const { session, writer, echoes } = wired();
     await flush();
     echoes.length = 0;
-    writer.emit(topic.setState("w"), { key: "gain", value: 13 });
-    await flush();
-    await flush();
+    await expect(writer.request(topic.patch("w"), { set: { gain: 13 } })).rejects.toMatchObject({ code: "failed" });
     expect(session.state.gain).toBe(13);
     expect(echoes).toContainEqual({ key: "gain", value: 13 });
   });
@@ -189,8 +186,7 @@ describe("a window's channel", () => {
     const seeds: unknown[] = [];
     channel.on(topic.seed("mirror-link", 2), (seed) => seeds.push(seed));
     channel.emit(topic.subscribe, { name: "mirror-link", scope: 2 });
-    channel.emit(topic.setState("mirror-link"), { key: "gain", value: 5 });
-    await flush();
+    expect(await channel.request(topic.patch("mirror-link"), { set: { gain: 5 } }).then(() => "ok", ({ code }) => code)).toBe(own ? "ok" : "not_permitted");
     expect([seeds.length, app.state.gain, activated]).toEqual([1, own ? 5 : 1, []]);
     hub.open();
     expect(activated).toEqual(["mirror-link", "controller", "pipes", "system"]);

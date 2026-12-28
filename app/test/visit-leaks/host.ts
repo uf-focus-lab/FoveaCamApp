@@ -175,7 +175,7 @@ function openWindow(session: string) {
   return {
     state, telemetry, status, errors, pipes: () => pipes,
     command: (name: string, arg?: unknown, of = session): Promise<any> => channel.request(topic.command(of, name), arg),
-    set: (name: string, value: unknown) => channel.emit(topic.setState(session), { key: name, value }),
+    set: (name: string, value: unknown) => channel.request(topic.patch(session), { set: { [name]: value } }),
     detach: () => mine.close(),
     close: () => { mine.close(); toHost({ type: "window:closed", windowId }); },
   };

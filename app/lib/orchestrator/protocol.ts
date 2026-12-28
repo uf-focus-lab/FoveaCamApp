@@ -533,10 +533,8 @@ export type SessionStatus = {
   claims?: Record<string, string>;
 };
 
-/** A renderer's state write. `edit` grows with every local edit in the window. */
-export type StateWrite = { key: string; value: any; edit?: number };
-/** A state value for one window; `edit` is the newest of its writes to `key` the session had seen. */
-export type StatePatch = StateWrite;
+/** A state value as the session tells it to its windows. */
+export type StatePatch = { key: string; value: any };
 
 export type PatchRequest = { set: Record<string, unknown>; base?: number };
 
@@ -562,8 +560,6 @@ export const topic = {
   status: (session: string) => `sts:${session}`,
   frame: (session: string, name: string) => `fr:${session}:${name}`,
   command: (session: string, name: string) => `cmd:${session}:${name}`,
-  /** A renderer's whole-field write, without an answer. */
-  setState: (session: string) => `set:${session}`,
   /** A request: `{ set, base? }`, answered with a `PatchAnswer`. */
   patch: (session: string) => `patch:${session}`,
   /** A request: `{ paths }`. The operator ends the claims on them. */

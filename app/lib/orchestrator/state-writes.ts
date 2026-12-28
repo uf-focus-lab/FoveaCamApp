@@ -3,10 +3,6 @@
 // spec: docs/spec/orchestration/orchestrator-protocol.md#client
 import { pathsOf, sameValue, valueAt, withValue } from "./state-patch";
 
-/** true: one patch at a time, edits made meanwhile merge by path and follow its answer.
- *  false: every edit leaves at once. */
-const ONE_IN_FLIGHT = true;
-
 /** What an assignment sends: a single value always, of an object the values that differ from those `shown`. */
 export function assignment(defaults: unknown, key: string, shown: unknown, value: unknown): Record<string, unknown> {
   const paths = pathsOf(defaults, value, key), now = { [key]: shown };
@@ -25,15 +21,15 @@ export interface StateWriter {
   shown(key: string, value: unknown): unknown;
 }
 
-/** `answered` names the keys whose edits the session took or refused: from then on its value shows. */
+/** One patch at a time: edits made meanwhile merge by path and follow its answer. `answered` names
+ *  the keys whose edits the session took or refused: from then on its value shows. */
 export function stateWriter(
   send: (set: Record<string, unknown>) => Promise<unknown>,
   answered: (keys: string[]) => void,
-  oneInFlight = ONE_IN_FLIGHT,
 ): StateWriter {
   /** The newest edit of each path without an answer; of these, `waiting` has not been sent. */
   const edits = new Map<string, Edit>();
-  let waiting = new Map<string, Edit>(), inFlight = 0;
+  let waiting = new Map<string, Edit>(), inFlight = 0, closed = false;
 
   function flush(): void {
     if (!waiting.size) return;
@@ -56,11 +52,11 @@ export function stateWriter(
         edits.set(path, edit);
         waiting.set(path, edit);
       }
-      if (!oneInFlight || !inFlight) flush();
+      if (closed || !inFlight) flush();
     },
     flush,
     close() {
-      oneInFlight = false;
+      closed = true;
       flush();
     },
     shown(key, value) {

@@ -85,8 +85,7 @@ contract's default POJOs at `useSession()` time, so every key is live immediatel
 always sends it; an object is sent as the leaves that changed.** So clicking Verge where it stands is a
 command as any other, and ends a halt, while an object equal to the one shown sends nothing.
 
-- One patch is in flight; edits made meanwhile merge by path and follow its answer. `ONE_IN_FLIGHT`
-  there switches to sending every edit at once.
+- One patch is in flight; edits made meanwhile merge by path and follow its answer.
 - A command, `patch` and "take over" first send what waits, so they find every value set before them.
   A window that closes sends it too.
 - The page shows its newest edit of a value until the session has answered it, then what is in force: the
@@ -134,7 +133,6 @@ Named limits:
 - A patch checks the whole field's schema, so one bad stored leaf blocks every edit of that object.
 - A peer whose patch meets another call gets `busy` and retries.
 - A patch taken while a rig app opens is answered before the visit's `watch` ran.
-- The older `set:` message, a whole field without an answer, is still taken from windows. No page sends it.
 
 ## Claims {#claims}
 

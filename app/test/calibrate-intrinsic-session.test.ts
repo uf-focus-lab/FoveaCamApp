@@ -154,6 +154,7 @@ vi.mock("@orchestrator/diagnostics", () => ({
 
 import { graphReport, setGraph } from "@orchestrator/graph";
 import { memoryGraph } from "./helpers/memory-graph";
+import { setField } from "./helpers/set-field";
 import calibrateIntrinsicSession from "@modules/calibrate-intrinsic/session";
 import { MIN_SOLVE_SAMPLES } from "@modules/calibrate-intrinsic/contract";
 import { notReady } from "@src/components/not-ready";
@@ -217,7 +218,7 @@ function harness() {
   const call = async <T = unknown>(cmd: string, arg?: unknown) => (await opened,
     client.request<T>(topic.command("calibrate-intrinsic", cmd), arg));
   const setState = (key: string, value: unknown) =>
-    client.emit(topic.setState("calibrate-intrinsic"), { key, value });
+    void setField(client, "calibrate-intrinsic", session.contract.state, key, value);
 
   /** Push one full-board checker result into the live vision worker. The
    *  kernel reports `size` only when it CHANGES (a size change legitimately
