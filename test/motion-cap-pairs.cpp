@@ -10,6 +10,7 @@
 // fault. A segment the caps admit only between the roundings of its tangent
 // and least-squares controls is fitted.
 #include "motion-rig.h"
+#include "sweep.h"
 #include <Motion/Fit.h>
 #include <Motion/Tour.h>
 #include <cstdio>
@@ -203,6 +204,9 @@ int main() {
   between();
   const Caps pairs[] = {{8, 8}, {16, 8}, {16, 6}, {16, 4}, {12, 6}};
   for (const Caps &caps : pairs) {
+    // Cut: the pairs with a lower slew.
+    if (!fullSweep() && caps.slew_v_per_ms < 16)
+      continue;
     size_t pointWindows = 0, objectWindows = 0;
     uint32_t period = 0;
     const Fault p = points(caps, pointWindows), o = object(caps, objectWindows),
@@ -214,6 +218,9 @@ int main() {
     EXPECT(p == Fault::None && pointWindows > 20);
     EXPECT(o == Fault::None && objectWindows > 20);
     EXPECT(r == Fault::None && period == 64 * (5120 + 2464) + 22571);
+    // Cut: the zigzag at any caps but the rig's, 16 V/ms and 6 V/ms².
+    if (!fullSweep() && !(caps.slew_v_per_ms == 16 && caps.accel_v_per_ms2 == 6))
+      continue;
     for (int eye = 0; eye < 2; eye++)
       for (const double amp : {1.1, 2.0}) {
         uint32_t zigzagPeriod = 0;

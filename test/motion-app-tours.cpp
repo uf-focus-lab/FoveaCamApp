@@ -20,6 +20,7 @@
 // The sweeps the fixes were found with (each fault deterministic):
 //   CASE=default SECONDS=70 AXES=7 PHASES=4
 //   CASE=object SECONDS=40 PHASES=4
+#include "sweep.h"
 #include "motion-rig.h"
 #include <Motion/Tour.h>
 #include <algorithm>
@@ -421,10 +422,9 @@ struct Stream {
 int main() {
   const char *only = std::getenv("CASE");
   const char *profiles = std::getenv("PROFILE");
-  // By default a sweep a Debug build runs in minutes.
   const int axes = std::getenv("AXES") ? std::atoi(std::getenv("AXES")) : 3;
   const int phases = std::getenv("PHASES") ? std::atoi(std::getenv("PHASES")) : 2;
-  const int object_phases = std::getenv("PHASES") ? phases : 1;
+  int object_phases = std::getenv("PHASES") ? phases : 1;
   const int only_phase = std::getenv("PHASE") ? std::atoi(std::getenv("PHASE")) : -1;
   const char *only_axis = std::getenv("AXIS");
   const double seconds = std::getenv("SECONDS") ? std::atof(std::getenv("SECONDS")) : 0;
@@ -443,10 +443,13 @@ int main() {
         const uint32_t phase = uint32_t(CODE_US * p / phases);
         cases.push_back({"default", lifted, fixed, seconds ? seconds : 2.2, -1, axis, phase});
       }
+    // Cut: the moving object on the baseline filter, and its last 1.5 s.
+    if (!lifted && !fullSweep())
+      object_phases = 0;
     std::vector<Member> object = fixed;
     object[0].tracked = true;
     for (int p = 0; p < object_phases; p++)
-      cases.push_back({"object", lifted, object, seconds ? seconds : 6, 0, -90,
+      cases.push_back({"object", lifted, object, seconds ? seconds : fullSweep() ? 6 : 4.5, 0, -90,
                        uint32_t(CODE_US * p / object_phases), true});
     for (const Case &c : cases) {
       if ((only && c.name != only) || (only_phase >= 0 && int(c.phase_us) != only_phase) ||

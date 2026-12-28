@@ -7,6 +7,7 @@
 // window of a tour on a noisy track, the mirror stays on the one path the
 // window opened on, whenever in the visit the samples land. The visits
 // after it take the samples up. SECONDS sets the run per case.
+#include "sweep.h"
 #include "motion-rig.h"
 #include <Motion/Tour.h>
 #include <algorithm>
@@ -172,7 +173,8 @@ struct Run {
 } // namespace
 
 int main() {
-  const double seconds = std::getenv("SECONDS") ? std::atof(std::getenv("SECONDS")) : 4;
+  // Cut: the second half of each run.
+  const double seconds = std::getenv("SECONDS") ? std::atof(std::getenv("SECONDS")) : fullSweep() ? 4 : 2;
   const Case cases[] = {
       {"strip, still track at 60 Hz", true, 20e-6, 0, 16'600},
       {"strip, still track at 100 Hz", true, 20e-6, 0, 10'200},

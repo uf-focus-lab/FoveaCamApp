@@ -80,8 +80,9 @@ foreach(SRC ${TEST_SRCS})
     target_compile_options(${TEST_NAME} PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O2>)
   elseif(TEST_NAME MATCHES "^fw-" AND NOT TEST_NAME STREQUAL "fw-sim-check")
     target_link_libraries(${TEST_NAME} PRIVATE firmware_bench)
-  elseif(TEST_NAME STREQUAL "motion-periods")
-    target_link_libraries(${TEST_NAME} PRIVATE fovea_protocol fovea_motion)
+  elseif(TEST_NAME MATCHES "^motion-")
+    target_link_libraries(${TEST_NAME} PRIVATE fovea_motion fovea_protocol)
+    target_compile_options(${TEST_NAME} PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O2>)
   elseif(TEST_NAME STREQUAL "paired-commit-boundary" OR TEST_NAME STREQUAL "serial-service")
     target_link_libraries(${TEST_NAME} PRIVATE firmware_host)
   elseif(TEST_NAME STREQUAL "fw-sim-check" OR TEST_NAME STREQUAL "cobs" OR TEST_NAME STREQUAL "frame-crc")
@@ -117,7 +118,7 @@ add_test(NAME motion-joint COMMAND motion-virtual
   103/ellipse-50hz-1 103/sawtooth-50hz-1 100/default 98/imm-tri250-liney-0
   107/centre 97/liney-starved300 wire/scan-segments-lost laps/stable-drift
   host/js-dead host/process-dead search/visits-on-trial-then-halt-L
-  track/stamped-ahead)
+  track/stamped-ahead halt/both-step1)
 set_tests_properties(motion-joint PROPERTIES RUN_SERIAL TRUE TIMEOUT 600)
 
 # motion-units: the units of the core's motion stream, each on its own.
