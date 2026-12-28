@@ -148,6 +148,7 @@ vi.mock("@orchestrator/motion-node", async (original) => {
     wake: (eye: string) => ctl.permitted ? (eye === "both" ? ["L", "R"] : [eye]).filter(lane => standing.delete(lane)) : [],
     poseAt: () => ctl.pose,
     setCalibration: () => void m.calibrations++,
+    shortfall: { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } }, onShortfall: () => () => {}, judge() {},
     follow: (to: string, whole: Record<string, any>) => {
       const lanes = moving(to), one = to === "both" && lanes.length === 1;
       if (!lanes.length || one && !Object.values(whole).some(Array.isArray)) return [];
