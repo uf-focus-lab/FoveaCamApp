@@ -104,6 +104,18 @@ export async function exitOf(instance, { swept = false } = {}) {
     await sleep(100);
   }
 }
+/** Code for `execute`: the live objects of a class of the core, which no session shows, as `found`. */
+export const liveObjects = (name) => `const { createRequire } = process.getBuiltinModule("node:module"), { Session } = process.getBuiltinModule("node:inspector");
+  const inspector = new Session(); inspector.connect();
+  const post = (method, params) => new Promise((done, failed) => inspector.post(method, params, (error, reply) => error ? failed(new Error(JSON.stringify(error))) : done(reply)));
+  globalThis.sought = createRequire("${ROOT}/app/package.json")("${ROOT}/core/dist/index.cjs").${name}.prototype;
+  const { result } = await post("Runtime.evaluate", { expression: "globalThis.sought" });
+  const { objects } = await post("Runtime.queryObjects", { prototypeObjectId: result.objectId });
+  await post("Runtime.callFunctionOn", { objectId: objects.objectId, functionDeclaration: "function () { globalThis.sought = Array.from(this); }" });
+  inspector.disconnect();
+  const found = globalThis.sought; delete globalThis.sought;`;
+/** Whether the checkout under test has `commit`. */
+export const has = (commit) => attempt(() => execFileSync("git", ["-C", ROOT, "merge-base", "--is-ancestor", commit, "HEAD"], { stdio: "ignore" }) ?? true) !== null;
 /** The connector hub of the app under test, for a peer. */
 export const hub = () => new URL("/connect", base.replace(/^http/, "ws")).href;
 /** The largest difference between two poses, in volts. */

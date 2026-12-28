@@ -1,20 +1,13 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 // Each eye goes from 0 V to the farthest its lane says it reaches at full speed, on both axes and the corners, in both profiles.
-import { open, ROOT, sleep } from "../lib.mjs";
+import { liveObjects, open, sleep } from "../lib.mjs";
 
 const NEAR_V = 0.05, ARRIVE_MS = 120, MOST_V = 170;
 const PLACES = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
 
-/** Finds the app's motion stream, which no session shows, and keeps it for the rows. */
-const FIND = `const { createRequire } = process.getBuiltinModule("node:module"), { Session } = process.getBuiltinModule("node:inspector");
-  const inspector = new Session(); inspector.connect();
-  const post = (method, params) => new Promise((done, failed) => inspector.post(method, params, (error, reply) => error ? failed(new Error(JSON.stringify(error))) : done(reply)));
-  globalThis.edgeOf = createRequire("${ROOT}/app/package.json")("${ROOT}/core/dist/index.cjs").Motion.Motion.prototype;
-  const { result } = await post("Runtime.evaluate", { expression: "globalThis.edgeOf" });
-  const { objects } = await post("Runtime.queryObjects", { prototypeObjectId: result.objectId });
-  await post("Runtime.callFunctionOn", { objectId: objects.objectId, functionDeclaration: "function () { globalThis.edgeOf = Array.from(this); }" });
-  inspector.disconnect();
-  globalThis.edgeOf = globalThis.edgeOf.find((motion) => { try { return motion.poseAt(process.hrtime.bigint()); } catch { return false; } });
+/** Keeps the app's motion stream for the rows. */
+const FIND = `${liveObjects("Motion.Motion")}
+  globalThis.edgeOf = found.find((motion) => { try { return motion.poseAt(process.hrtime.bigint()); } catch { return false; } });
   if (!globalThis.edgeOf) throw new Error("no motion stream");`;
 const READ = `const { lanes, faults, clamps } = globalThis.edgeOf.probe(); return { faults, clamps, limits: lanes.map(({ limits }) => limits) };`;
 /** Sends one eye to \`volt\` and says when its command, and its modelled mirror, came within NEAR_V for good. */

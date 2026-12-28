@@ -47,6 +47,8 @@ A rig run works on a copy of the owner's calibration in a throwaway profile, del
 | Manual Control, MirrorLink scanning | rig | crash the page while it records | mirrors disarmed, Welcome back, the file reads back | `instanceExits`, the file |
 | Split Tracking, Manual Control | rig | 50 switches, output on before each | ready within 1.3 s; disarmed and released before the next has the controller | the launch, `instanceExits` |
 | Manual Control, Split Tracking, MirrorLink, Disparity Scope | rig | `halt`: output off, on; wait; name one eye, then the other | nothing moves by itself; the other eye within 0.05 V until it is named | `volt` |
+| MirrorLink | rig | `halt`: foveas made to answer as Timed ones; output off while a pulse edit arms the left one; on; trim L | R stands and plays no scan; `KNOWN`, not a failure, on heads before `step6/halt-once` | the motion stream's `poseAt`, `probe` |
+| MirrorLink | rig | output off, the controller's link closed and opened, on, trim L; a halt, Start | R stands while the calibration loads again; the scan starts | `volt`, `perf.motion` |
 | Manual Control | rig | `planner-edge`: each eye from 0 V to its edge on X, Y and the corners, in both profiles | there within 120 ms, within 0.05 V, no fault, no clamp; skipped where the core has no `edgeVolts` | the motion stream's `poseAt`, `probe` |
 | Manage Cameras | rig | `moved-apps`: close it in a trigger test of the foveas | every camera runs free | frame counts |
 | Multi-Fovea | rig | close it while it tours and records | disarmed and released, the file reads back | `instanceExits`, the file |
@@ -85,14 +87,14 @@ A rig run works on a copy of the owner's calibration in a throwaway profile, del
 
 ## A checkpoint of several heads
 
-One checkout is built per head, and this folder runs against each: `FOVEA_CHECKOUT=<checkout> node acceptance/run.mjs <scripts>`. A row that needs more than a head has prints `SKIP` and why. Stop at the first head that fails. The minutes are estimates until a run prints its own.
+One checkout is built per head, and this folder runs against each: `FOVEA_CHECKOUT=<checkout> node acceptance/run.mjs <scripts>`. A row that needs more than a head has prints `SKIP` and why; one that fails for a reason a later head mends prints `KNOWN` and does not count. Stop at the first head that fails. The minutes are estimates until a run prints its own.
 
 | Order | Head | Scripts | Minutes |
 |---|---|---|---|
 | 1 | `step4/write-path` | every script but `planner-edge`, `halt`, `mirror-link-views`, `moved-apps` | 16 |
 | 2 | `step5/app-shape` | `visits opens mirror-link mirror-link-edges mirror-link-views write-path measure-writes moved-apps multi-fovea calibrate-drift` | 16 |
 | 3 | `step6/planner-edge` | `planner-edge manual-control mirror-link` | 4 |
-| 4 | `step6/halt-once` | `halt write-path disparity-scope split-tracking` | 5 |
+| 4 | `step6/halt-once` | `halt write-path disparity-scope split-tracking` | 6 |
 
 Compare the seconds per script, and the figures of `measure-writes` and of `mirror-link`'s drags, between 1 and 2. The merged head then takes every script, about 27 minutes.
 
@@ -107,7 +109,7 @@ The scripts do all but the simulated rig through trusted code, `/execute/main` o
 | A simulated rig for a development launch | the no-rig row; the rig rows without the rig | `FOVEA_DATA_PATH_RIG=sim`: the fake cameras and `fovea-fw-sim` of `app/test/visit-leaks/host.ts` |
 | Reload a window, or crash its page | `visit-rig` | none: a fault put in on purpose |
 | How a process ended | `visit-rig`, `kills` | `GET /exits`: the main process's record |
-| The motion stream's limits, poses and clamps | `planner-edge` | `limits` per lane in the controller's `motion` telemetry |
+| The motion stream's limits, poses and clamps | `planner-edge`, `halt` | `limits` per lane in the controller's `motion` telemetry |
 | Move a control on the page | `measure-writes` | none: a patch by the Agent skips the window's own channel |
 | When each message came | `measure-writes` | the worst gap per topic in `perfSnapshot`'s control meter |
 | Reopen after a crash | `kills` | none new: launch the same app again, if it may replace a dead instance |
