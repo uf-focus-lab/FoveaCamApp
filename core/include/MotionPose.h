@@ -5,12 +5,15 @@
 // -------------------------------------------------------
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <utility>
 
 #include "PortPipe.h"
 #include "SteeringMap.h"
@@ -30,6 +33,44 @@ struct FrameTime {
   // The pose at `midpointNs`, whatever window holds the frame; the command's own
   // where the mirror has no model.
   bool exact = false;
+};
+
+// The recent exposure windows of one camera. A frame was exposed in the window
+// nearest to its stamp, unless that is more than `mostNs` away.
+class ExposureWindows {
+public:
+  static constexpr size_t KEPT = 64;
+  struct Window {
+    int64_t openNs, closeNs;
+  };
+  explicit ExposureWindows(int64_t mostNs) : mostNs_(mostNs) {}
+
+  void add(Window w) {
+    if (windows_.size() == KEPT)
+      windows_.pop_front();
+    windows_.push_back(w);
+  }
+  // The middle of the exposure behind `frame`, and whether a window gave it.
+  std::pair<int64_t, bool> midpoint(const FrameTime &frame) const {
+    if (frame.exact)
+      return {frame.midpointNs, false};
+    const Window *best = nullptr;
+    int64_t bestDistance = mostNs_ + 1;
+    for (const Window &w : windows_) {
+      const int64_t d = std::max<int64_t>({0, w.openNs - frame.stampNs, frame.stampNs - w.closeNs});
+      if (d < bestDistance) {
+        bestDistance = d;
+        best = &w;
+      }
+    }
+    if (!best)
+      return {frame.midpointNs, false};
+    return {best->openNs + (best->closeNs - best->openNs) / 2, true};
+  }
+
+private:
+  const int64_t mostNs_;
+  std::deque<Window> windows_;
 };
 
 // The intended mirror pose of one eye at a trusted host time, and the

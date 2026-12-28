@@ -234,10 +234,7 @@ uint64_t Stream::Planner::scanAnchorUs(int64_t hostNs) const {
   const bool scanning = std::any_of(std::begin(lanes), std::end(lanes),
                                     [](const LaneCtl &l) { return l.program.kind == Program::Kind::Scan; });
   std::scoped_lock lk(s.scanTimesMtx_);
-  if (!s.scanTimes_ || !scanning)
-    s.scanTimes_ = Stream::ScanTimes{hostNs, s.clock_.toController(hostNs)};
-  const auto us = uint64_t(std::max(0.0, s.scanTimes_->toController(hostNs)));
-  return us - std::min<uint64_t>(us, commandLead());
+  return keepTimes(s.scanTimes_, scanning, {hostNs, s.clock_.toController(hostNs)}).anchorUs(hostNs, commandLead());
 }
 
 // ---- planning -----------------------------------------------------------------
@@ -252,7 +249,7 @@ uint64_t Stream::Planner::firstOpenUs(const ExposeRequest &r) {
       if (const Program &p = lanes[e].program; (eyesOf(r.cameras) & (1 << e)) &&
                                                p.kind == Program::Kind::Scan && p.phaseAnchorNs) {
         const double on = double(scanAnchorUs(p.phaseAnchorNs) + commandLead()) + double(*r.atNs - p.phaseAnchorNs) / 1e3;
-        return uint64_t(std::max(0.0, on + std::round((open - on) / r.everyUs) * r.everyUs));
+        return onGrid(on, open, r.everyUs);
       }
     return uint64_t(open);
   }
@@ -506,25 +503,21 @@ void Stream::Planner::restart(int64_t host) {
     if (lanes[e].resync && active(e))
       halted = halted && lanes[e].halted;
   if (!halted) {
-    if (host < restartAtNs)
+    if (!restarts.due(host))
       return;
-    const bool again = host - restartedNs < RESTART_CLEAN_NS;
-    restartBackoffNs = again ? std::clamp(restartBackoffNs * 2, RESTART_FIRST_NS, RESTART_MAX_NS) : 0;
-    restartsInRow = again ? restartsInRow + 1 : 1;
-    restartedNs = host;
-    restartAtNs = host + restartBackoffNs;
+    restarts.restarted(host);
   }
   if (!halted) {
     std::string why;
     for (int e = 0; e < 2; e++)
       if (lanes[e].resync && active(e) && !lanes[e].halted)
         why += std::string(why.empty() ? "" : ", ") + "LR"[e] + " " + lanes[e].resyncWhy;
-    WARN("Motion restart after %s (backoff %.0f ms)", why.c_str(), double(restartBackoffNs) / 1e6);
-    if (touring && restartsInRow >= RESTARTED_TOURS) {
-      fault("restart", -1, "the tour restarted " + std::to_string(restartsInRow) + " times in a row after " + why,
-            restartsInRow);
+    WARN("Motion restart after %s (backoff %.0f ms)", why.c_str(), double(restarts.waitNs()) / 1e6);
+    if (touring && restarts.inRow() >= RESTARTED_TOURS) {
+      fault("restart", -1, "the tour restarted " + std::to_string(restarts.inRow()) + " times in a row after " + why,
+            restarts.inRow());
       endTour(0);
-      restartsInRow = 0;
+      restarts.ended();
     }
   }
   const double n = now();
@@ -858,7 +851,7 @@ void Stream::Planner::cannotMeetLead(double costUs) {
 }
 
 void Stream::Planner::starvedTour(int64_t host) {
-  if (touring && reserve.outlasted() && starved.ends(host, restartedNs))
+  if (touring && reserve.outlasted() && starved.ends(host, restarts.lastNs()))
     cannotMeetLead(reserve.stallUs());
 }
 

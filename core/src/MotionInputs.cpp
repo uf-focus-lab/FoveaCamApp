@@ -11,14 +11,6 @@
 
 namespace Motion {
 
-namespace {
-
-// How close a track sample moved inward comes to where the lanes stop
-// taking it: 0.04 px of the wide camera.
-constexpr double SHIFT_RESOLUTION_RAD = 2e-5;
-
-} // namespace
-
 void Stream::Planner::dropVisits() {
   pendingVisits.reset();
   nextVisits = nullptr;
@@ -209,55 +201,30 @@ bool Stream::Planner::reaches(uint32_t id, const Track &measured) const {
   return true;
 }
 
-bool Stream::Planner::inward(uint32_t id, Track &measured, const Track &before) const {
-  const Vec2 back = before.at(double(measured.t_ref_us)) - measured.direction;
-  for (const Vec2 velocity : {measured.velocity, Vec2{}})
-    for (const Vec2 axes : {Vec2{1, 0}, Vec2{0, 1}, Vec2{1, 1}}) {
-      Track in = measured, out = measured;
-      in.velocity = out.velocity = velocity;
-      in.direction = measured.direction + Vec2{axes.x * back.x, axes.y * back.y};
-      if (takes(id, in).fault != Fault::None)
-        continue;
-      if (takes(id, out).fault == Fault::None)
-        in = out;
-      while (peak(out.direction - in.direction) > SHIFT_RESOLUTION_RAD) {
-        Track mid = out;
-        mid.direction = (in.direction + out.direction) / 2.0;
-        (takes(id, mid).fault == Fault::None ? in : out) = mid;
-      }
-      measured = in;
-      return true;
-    }
-  return false;
-}
-
 void Stream::Planner::setTrack(uint32_t id, TrackInput input, uint64_t update) {
   const bool first = !tracks.count(id);
   Track measured = track(id, {input, update});
-  Trial t = takes(id, measured);
-  // A sample at a position the lanes reach whose path or shape would leave
-  // the range is drawn where they still take it, or else held back (the
-  // previous measurement stays), rather than refused.
-  const bool shifted = t.fault == Fault::Range && !first && reaches(id, measured);
-  if (shifted) {
+  const Trial t = takes(id, measured);
+  const Track original = measured;
+  const Placed placed = place(
+      measured, t.fault, first, [&] { return reaches(id, measured); }, [&] { return track(id, tracks[id]); },
+      [&](Track &at) { return takes(id, at).fault == Fault::None; });
+  if (placed == Placed::Shifted || placed == Placed::Held)
     count(&Metrics::trackShifts);
-    const Track original = measured;
-    if (!inward(id, measured, track(id, tracks[id]))) {
-      std::scoped_lock lk(s.configMtx_);
-      s.tracks_[id] = tracks[id].input;
-      return;
-    }
-    t = {};
+  if (placed == Placed::Held) {
+    std::scoped_lock lk(s.configMtx_);
+    s.tracks_[id] = tracks[id].input;
+    return;
+  }
+  input.maxAgeUs = measured.max_age_us;
+  if (placed == Placed::Shifted) {
     input.direction = measured.direction;
     input.velocity = measured.velocity;
     joiner.shifted(update, original);
-  }
-  input.maxAgeUs = measured.max_age_us;
-  if (shifted) {
     std::scoped_lock lk(s.configMtx_);
     s.tracks_[id] = input;
   }
-  if (t.fault != Fault::None) {
+  if (placed == Placed::Refused) {
     std::scoped_lock lk(s.configMtx_);
     if (first)
       s.tracks_.erase(id);

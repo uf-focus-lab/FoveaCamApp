@@ -71,7 +71,7 @@ target_link_libraries(firmware_bench PUBLIC firmware_host)
 # firmware; serial-service needs only its headers; the rest link the shared
 # libraries.
 file(GLOB TEST_SRCS CONFIGURE_DEPENDS ${PROJECT_HOME}/*.cpp)
-list(FILTER TEST_SRCS EXCLUDE REGEX "/(conversions|led-strip-tracker|vergence-pictures|target-detector|stream-graph|stream-lifetime|motion-virtual|motion-units)[.]cpp$")
+list(FILTER TEST_SRCS EXCLUDE REGEX "/(conversions|led-strip-tracker|vergence-pictures|target-detector|stream-graph|stream-lifetime|motion-virtual|motion-units|exposure-join)[.]cpp$")
 foreach(SRC ${TEST_SRCS})
   get_filename_component(TEST_NAME ${SRC} NAME_WE)
   add_executable(${TEST_NAME} ${SRC})
@@ -116,6 +116,10 @@ target_link_libraries(motion-virtual PRIVATE core_motion firmware_host)
 add_executable(motion-units ${PROJECT_HOME}/motion-units.cpp)
 target_link_libraries(motion-units PRIVATE core_motion)
 add_test(NAME motion-units COMMAND motion-units)
+
+add_executable(exposure-join ${PROJECT_HOME}/exposure-join.cpp ${CORE_DIR}/src/ExposureJoin.cpp)
+target_link_libraries(exposure-join PRIVATE core_motion)
+add_test(NAME exposure-join COMMAND exposure-join ${PROJECT_HOME}/exposure-join.golden)
 
 # fovea-fw-sim: the real firmware on a pty, paced to the wall clock, with a
 # stdin control channel for strobe injection. See fw-sim/main.cpp.

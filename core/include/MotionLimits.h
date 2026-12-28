@@ -87,4 +87,30 @@ private:
   std::set<uint32_t> ahead_;
 };
 
+// A restart sooner than `cleanNs` after the last waits, twice as long each time
+// in a row; one after a clean run goes at once and starts the count over.
+class Restarts {
+public:
+  Restarts(int64_t firstNs, int64_t mostNs, int64_t cleanNs)
+      : firstNs_(firstNs), mostNs_(mostNs), cleanNs_(cleanNs) {}
+
+  bool due(int64_t nowNs) const { return nowNs >= dueNs_; }
+  void restarted(int64_t nowNs) {
+    const bool again = nowNs - lastNs_ < cleanNs_;
+    waitNs_ = again ? std::clamp(waitNs_ * 2, firstNs_, mostNs_) : 0;
+    inRow_ = again ? inRow_ + 1 : 1;
+    lastNs_ = nowNs;
+    dueNs_ = nowNs + waitNs_;
+  }
+  int inRow() const { return inRow_; }
+  int64_t lastNs() const { return lastNs_; }
+  int64_t waitNs() const { return waitNs_; }
+  void ended() { inRow_ = 0; }
+
+private:
+  const int64_t firstNs_, mostNs_, cleanNs_;
+  int64_t lastNs_ = 0, dueNs_ = 0, waitNs_ = 0;
+  int inRow_ = 0;
+};
+
 } // namespace Motion

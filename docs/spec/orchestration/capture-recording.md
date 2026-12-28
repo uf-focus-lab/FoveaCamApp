@@ -142,7 +142,7 @@ links the motion stream's exposure records to its IN port `exposures` for its li
 across controller connections (`MotionNode.linkRecords`). The recorder pairs them with its
 frames where it writes them: the frame's sequence and log time come from the writer thread,
 never through JavaScript. `app/lib/exposure-record.ts` holds the same rules for displays and
-calibrations; `core/test/115-exposure-join.ts` proves both write the same bytes.
+calibrations; `test/exposure-join.golden` holds bytes it wrote, which the recorder must write too.
 
 - Each record becomes one message per fovea eye it names, in the viewer's
   `MotionExposureRecord` shape (`app/src/viewer/motion-record.ts`): exposure ID,

@@ -142,7 +142,7 @@ FN(undistortTrace) {
         o.Set("controllerUs", env.Null());
         o.Set("volts", env.Null());
       }
-      if (a.source != UndistortStream::HSource::None) {
+      if (a.source != HSource::None) {
         auto h = Napi::Array::New(env, a.h.size());
         for (uint32_t k = 0; k < a.h.size(); k++)
           h.Set(k, Number::New(env, a.h[k]));

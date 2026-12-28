@@ -26,7 +26,9 @@
 #include "MotionJournal.h"
 #include "MotionRecords.h"
 #include "MotionRepair.h"
+#include "MotionScanTimes.h"
 #include "MotionStream.h"
+#include "MotionTracks.h"
 #include "MotionTriggers.h"
 
 namespace Motion {
@@ -76,6 +78,26 @@ inline Target unsampled(uint32_t id) {
   Track t;
   t.id = id;
   return Target::tracked(t);
+}
+
+// Whether a packet refused for `status` is a fault to report: one that came late,
+// or to an output that is off or a queue that has moved on, only restarts its lane.
+inline bool blamed(Status status) {
+  return status != Status::Late && status != Status::Busy && status != Status::Disabled && status != Status::Gap;
+}
+
+// The lanes that a fault of the controller stopped, which must restart: that of
+// an underrun or a late splice, both for a late tick, none for any other.
+inline uint8_t stoppedBy(Packet::FaultKind kind, int lane) {
+  switch (kind) {
+  case Packet::FaultKind::Underrun:
+  case Packet::FaultKind::LateSplice:
+    return lane >= 0 ? uint8_t(1 << lane) : 0;
+  case Packet::FaultKind::LateTick:
+    return LEFT | RIGHT;
+  default:
+    return 0;
+  }
 }
 
 // Whether `p` follows a track that has no sample yet.
@@ -300,8 +322,7 @@ struct Stream::Planner : TriggerSchedule::Host {
   ExposureJoiner joiner;
   TriggerSchedule triggers;
   PerCamera readout{};
-  int64_t restartedNs = 0, restartAtNs = 0, restartBackoffNs = 0;
-  int restartsInRow = 0;
+  Restarts restarts{RESTART_FIRST_NS, RESTART_MAX_NS, RESTART_CLEAN_NS};
   // Of a tour whose services lag past the deepest reserve.
   StarvedTour starved{RESTART_FIRST_NS, RESTART_CLEAN_NS};
   // The opening halt was answered; it starts once the clock pair is tight.
@@ -465,11 +486,6 @@ struct Stream::Planner : TriggerSchedule::Host {
   Trial takes(uint32_t id, Track &measured) const;
   // Whether every lane following track `id` reaches the sample's position.
   bool reaches(uint32_t id, const Track &measured) const;
-  // A sample the lanes refuse for its range, moved the least back toward
-  // where the sample before it has taken them that they take: along one axis
-  // where that is enough, at its own velocity, or else held still; false when
-  // they take neither.
-  bool inward(uint32_t id, Track &measured, const Track &before) const;
   void setTrack(uint32_t id, TrackInput input, uint64_t update);
   // Whether a mirror moves on the track's update as it was given.
   bool flies(uint32_t id, uint64_t update, Vec2 direction) const;

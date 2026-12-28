@@ -317,10 +317,7 @@ int64_t Stream::carried(const Program &p, int64_t nowNs) const {
   const double at = clock_.toController(nowNs);
   std::scoped_lock lk(scanTimesMtx_);
   const ScanTimes times = scanTimes_.value_or(ScanTimes{nowNs, at});
-  const double from = p.carry->fromUs;
-  const double since = at - times.toController(p.phaseAnchorNs);
-  const double into = since - std::floor(since / from) * from;
-  return times.toHost(at - into * p.carry->toUs / from);
+  return times.carried(p.phaseAnchorNs, at, p.carry->fromUs, p.carry->toUs);
 }
 
 std::optional<Refusal> Stream::scan(const Claim &claim, Program (&programs)[2], Find find) {

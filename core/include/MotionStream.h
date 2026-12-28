@@ -32,6 +32,7 @@
 #include "MotionLimits.h"
 #include "MotionPorts.h"
 #include "MotionPose.h"
+#include "MotionScanTimes.h"
 #include "ThreadMeter.h"
 
 namespace PortPipe {
@@ -633,14 +634,6 @@ private:
   const std::shared_ptr<Inbox> inbox_;
   ClockModel clock_;
 
-  // The pair of times scans convert host times by, while any eye scans.
-  // See docs/spec/orchestration/motion-stream.md#anchors
-  struct ScanTimes {
-    int64_t hostNs = 0;
-    double us = 0;
-    double toController(int64_t ns) const { return us + double(ns - hostNs) / 1e3; }
-    int64_t toHost(double at) const { return hostNs + std::llround((at - us) * 1e3); }
-  };
   mutable std::mutex scanTimesMtx_;
   std::optional<ScanTimes> scanTimes_;
   // The anchor of `p` from which its new period carries its phase on now.
@@ -671,15 +664,9 @@ private:
 
   const std::unique_ptr<Journal> journal_;
 
-  struct ExposureWindow {
-    int64_t openNs, closeNs;
-  };
-  // Recent exposure windows of each eye's camera, for the pose link.
+  // Of each eye's camera, for the pose link.
   mutable std::mutex windowsMtx_;
-  std::deque<ExposureWindow> windows_[2];
-  void recordWindow(int eye, ExposureWindow w);
-  // The middle of the exposure behind `frame` and whether a window gave it.
-  std::pair<int64_t, bool> exposureMidpoint(int eye, const FrameTime &frame) const;
+  ExposureWindows windows_[2]{ExposureWindows{POSE_MATCH_NS}, ExposureWindows{POSE_MATCH_NS}};
 
   mutable std::mutex metricsMtx_;
   Metrics metrics_;

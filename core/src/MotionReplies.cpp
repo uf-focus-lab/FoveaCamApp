@@ -153,8 +153,7 @@ void Stream::Planner::onSegments(int e, const SegmentPacket &out, const Controll
     return markResync(e, refusal(res));
   if (l.repair.hopeless())
     l.program = {};
-  if (res.status != Status::Late && res.status != Status::Busy &&
-      res.status != Status::Disabled && res.status != Status::Gap) {
+  if (blamed(res.status)) {
     FaultRecord rec;
     rec.source = FaultRecord::Source::Controller;
     rec.kind = "refused";
@@ -369,8 +368,8 @@ void Stream::Planner::onFault(const Packet::Fault &f, int64_t received) {
     return;
   }
   publish(rec);
-  switch (K(f.kind)) {
-  case K::Underrun:
+  const bool underrun = K(f.kind) == K::Underrun;
+  if (underrun) {
     count(&Metrics::underruns);
     if (rec.lane >= 0) {
       // Planned past the fault: the controller lacked what was sent;
@@ -380,24 +379,18 @@ void Stream::Planner::onFault(const Packet::Fault &f, int64_t received) {
            "reply, %u in flight, service gap %.1f ms, reply wait %.1f ms, reserve %.1f ms",
            "LR"[rec.lane], (double(l.lane->tail().t_us) - double(f.at)) / 1e3, l.repair.lost(),
            l.queue.inFlight(), reserve.stallUs() / 1e3, reserve.replyUs(received) / 1e3, reserveUs() / 1e3);
-      markResync(rec.lane, "underrun");
-      // An output that is off rests at 0/0 already.
-      if (enabled)
-        lanes[rec.lane].brake = LaneCtl::Brake{f.at, false, received};
     }
-    starvedTour(received);
-    break;
-  case K::LateSplice:
-    if (rec.lane >= 0)
-      markResync(rec.lane, "late splice");
-    break;
-  case K::LateTick:
-    for (int e = 0; e < 2; e++)
-      markResync(e, rec.kind);
-    break;
-  default:
-    break;
   }
+  const uint8_t stopped = stoppedBy(K(f.kind), rec.lane);
+  for (int e = 0; e < 2; e++)
+    if (stopped & (1 << e))
+      markResync(e, K(f.kind) == K::LateSplice ? "late splice" : rec.kind);
+  if (!underrun)
+    return;
+  // An output that is off rests at 0/0 already.
+  if (rec.lane >= 0 && enabled)
+    lanes[rec.lane].brake = LaneCtl::Brake{f.at, false, received};
+  starvedTour(received);
 }
 
 void Stream::Planner::reportSilentStops(double n) {

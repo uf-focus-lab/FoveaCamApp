@@ -22,6 +22,7 @@
 #include "MarkerServo.h"
 #include "MotionClock.h"
 #include "MotionFeeder.h"
+#include "Aravis/FrameHomography.h"
 #include "MotionClaims.h"
 #include "MotionJournal.h"
 #include "MotionLimits.h"
@@ -158,6 +159,163 @@ static void starvedTour() {
     EXPECT(!t.ends(10'000 * MS, 0) && !t.ends(11'000 * MS, 0) && !t.ends(13'000 * MS, 0));
     EXPECT(!t.ends(14'000 * MS, 0) && t.ends(15'000 * MS, 0));
   }
+}
+
+static void restarts() {
+  Restarts r(50 * MS, 1000 * MS, 2000 * MS);
+  // The first goes at once, and so does one after a clean run.
+  EXPECT(r.due(10'000 * MS));
+  r.restarted(10'000 * MS);
+  EXPECT(r.waitNs() == 0 && r.due(10'000 * MS) && r.inRow() == 1);
+  // In a row, each waits twice as long as the last, a second at most.
+  int64_t now = 10'000 * MS;
+  for (const int64_t wait : {50, 100, 200, 400, 800, 1000, 1000}) {
+    now += 1000 * MS;
+    r.restarted(now);
+    EXPECT(r.waitNs() == wait * MS && !r.due(now + wait * MS - 1) && r.due(now + wait * MS));
+  }
+  EXPECT(r.inRow() == 8);
+  r.ended();
+  EXPECT(r.inRow() == 0 && r.waitNs() == 1000 * MS);
+  now += 2000 * MS;
+  r.restarted(now);
+  EXPECT(r.waitNs() == 0 && r.due(now) && r.inRow() == 1 && r.lastNs() == now);
+}
+
+static void controllerFaults() {
+  // What only came too late, or to an output that is off, is nobody's fault.
+  for (const Status s : {Status::Late, Status::Busy, Status::Disabled, Status::Gap})
+    EXPECT(!blamed(s));
+  for (const Status s : {Status::Malformed, Status::Range, Status::Full, Status::Slew, Status::Acceleration, Status::Join})
+    EXPECT(blamed(s));
+
+  using K = Packet::FaultKind;
+  EXPECT(stoppedBy(K::Underrun, 0) == LEFT && stoppedBy(K::Underrun, 1) == RIGHT && stoppedBy(K::Underrun, -1) == 0);
+  EXPECT(stoppedBy(K::LateSplice, 1) == RIGHT && stoppedBy(K::LateTick, -1) == (LEFT | RIGHT));
+  // A clamped command flies on.
+  for (const K k : {K::Clamp, K::StoreRecord, K::TxDropped, K::LogDropped, K::FrameTimeout, K::UsbCount})
+    EXPECT(stoppedBy(k, 0) == 0);
+}
+
+// The phase of a period anchored at `anchorNs` that `t` us is at.
+static double phaseAt(const ScanTimes &t, int64_t anchorNs, double us, double period) {
+  const double turns = (us - t.toController(anchorNs)) / period;
+  return turns - std::floor(turns);
+}
+
+static void scanTimes() {
+  std::optional<ScanTimes> kept;
+  const ScanTimes first{1000 * MS, 5e6}, drifted{61'000 * MS, 65e6 + 6000};
+  // The first scan's pair, whatever the clocks do meanwhile; a new one once none flies.
+  EXPECT(keepTimes(kept, false, first).us == first.us);
+  EXPECT(keepTimes(kept, true, drifted).us == first.us && keepTimes(kept, true, drifted).hostNs == first.hostNs);
+  EXPECT(keepTimes(kept, false, drifted).us == drifted.us);
+
+  EXPECT(first.anchorUs(1010 * MS, 700) == 5'009'300 && first.anchorUs(-4000 * MS, 700) == 0);
+  // An edit of the anchor moves the phase by what it says.
+  EXPECT(first.anchorUs(1012 * MS, 700) - first.anchorUs(1010 * MS, 700) == 2000);
+
+  // A new period goes on with the phase the old one has at that instant.
+  for (const double to : {5000.0, 20'000.0, 20'001.0, 33'333.0})
+    for (const double at : {5.2e6, 5.2071e6, 6.0e6 - 1, 4.9e6}) {
+      const int64_t anchor = 1003 * MS, carried = first.carried(anchor, at, 20'000, to);
+      EXPECT(std::fabs(std::remainder(phaseAt(first, anchor, at, 20'000) - phaseAt(first, carried, at, to), 1)) < 1e-3);
+    }
+
+  // A grid's instant nearest to when it is asked for, before or behind.
+  EXPECT(onGrid(1000, 21'400, 10'000) == 21'000 && onGrid(1000, 26'400, 10'000) == 31'000);
+  EXPECT(onGrid(91'000, 21'400, 10'000) == 21'000 && onGrid(1000, -90'000, 10'000) == 0);
+}
+
+static void tracksAtTheEdge() {
+  const Lane lane(Rig::rigConfig(0, true));
+  const Shape ring = Shape::ellipse({12'300, 0.017, 1, 0, false});
+  const auto takes = [&](Track &t) { return lane.coast(t, ring) == Fault::None; };
+  const auto sample = [](Vec2 at, Vec2 velocity) {
+    Track t;
+    t.id = 3;
+    t.direction = at;
+    t.velocity = velocity;
+    t.t_ref_us = 7'000'000;
+    t.max_age_us = 400'000;
+    return t;
+  };
+  const Track before = sample({0.1, 0.02}, {});
+  const auto placed = [&](Track &t, bool first = false, bool reached = true) {
+    Track judged = t;
+    const Fault f = lane.coast(judged, ring);
+    return place(t, f, first, [&] { return reached; }, [&] { return before; }, takes);
+  };
+  Track inside = sample({0.09, 0.03}, {0.01, 0});
+  EXPECT(placed(inside) == Placed::AsMeasured && inside.direction.x == 0.09);
+
+  // Past the edge in x: drawn at the edge, where it was measured in y.
+  Track out = sample({0.135, 0.03}, {});
+  EXPECT(placed(out) == Placed::Shifted);
+  EXPECT(out.direction.x > 0.1 && out.direction.x < 0.135 && out.direction.y == 0.03);
+  Track there = out, further = out;
+  further.direction.x += 2 * SHIFT_RESOLUTION_RAD;
+  EXPECT(takes(there) && !takes(further));
+
+  // Refused: with none before it, or where a lane cannot reach at all.
+  Track again = sample({0.135, 0.03}, {});
+  EXPECT(placed(again, true) == Placed::Refused && placed(again, false, false) == Placed::Refused);
+  EXPECT(place(again, Fault::Slew, false, [] { return true; }, [&] { return before; }, takes) == Placed::Refused);
+  // Taken nowhere, the one before stays.
+  EXPECT(place(again, Fault::Range, false, [] { return true; }, [&] { return before; },
+               [](Track &) { return false; }) == Placed::Held);
+  EXPECT(again.direction.x == 0.135);
+}
+
+static void frameHomography() {
+  // A frame belongs to the window nearest to its stamp, and is exposed in its middle.
+  ExposureWindows w(2 * MS);
+  FrameTime frame{103 * MS, 101 * MS};
+  EXPECT(w.midpoint(frame) == std::pair(101 * MS, false));
+  w.add({100 * MS, 103 * MS + 500'000});
+  w.add({110 * MS, 114 * MS});
+  EXPECT(w.midpoint(frame) == std::pair(101 * MS + 750'000, true));
+  EXPECT(w.midpoint({109 * MS, 0}) == std::pair(112 * MS, true));
+  EXPECT(w.midpoint({116 * MS, 7}) == std::pair(112 * MS, true));
+  EXPECT(w.midpoint({116 * MS + 1, 7}) == std::pair(int64_t(7), false));
+  EXPECT(w.midpoint({103 * MS, 7, true}) == std::pair(int64_t(7), false));
+  for (size_t i = 0; i < ExposureWindows::KEPT; i++)
+    w.add({int64_t(200 + i) * MS, int64_t(200 + i) * MS + 1});
+  EXPECT(!w.midpoint(frame).second);
+
+  // Volts to angles, then angles to homography.
+  auto map = std::make_shared<SteeringMap>();
+  map->v2a[0][7] = 0.5; // x
+  map->v2a[0][4] = 0.25; // x²
+  map->v2a[1][8] = 2;   // y
+  map->drift = {1, -1};
+  for (int e = 0; e < 9; e++)
+    map->a2h[e][e % 6] = e + 1; // one term each: x² xy y² x y 1
+  const Vec2 volts{2, 3}, a{3, 5};
+  EXPECT(map->angle(volts).x == a.x && map->angle(volts).y == a.y);
+  const Homography h = map->homography(volts);
+  EXPECT((h == Homography{9, 2 * 15, 3 * 25, 4 * 3, 5 * 5, 6, 7 * 9, 8 * 15, 9 * 25}));
+
+  // Linked, a frame is warped by the pose alone; unlinked, by the pushed sample.
+  Arv::ParamRing ring(4);
+  const Homography pushed{1, 0, 5, 0, 1, 0, 0, 0, 1};
+  ring.push(0, pushed.data());
+  std::optional<PoseSample> pose;
+  int64_t asked = 0;
+  const PoseView view([&](const FrameTime &f) {
+    asked = f.stampNs;
+    return pose;
+  });
+  const auto unlinked = Arv::homographyFor(frame, nullptr, ring);
+  EXPECT(unlinked.source == Arv::HSource::Ring && unlinked.h == pushed);
+  EXPECT(Arv::homographyFor(frame, &view, ring).source == Arv::HSource::None && asked == frame.stampNs);
+  pose = PoseSample{.hostNs = 42, .exposed = true, .volts = volts};
+  EXPECT(Arv::homographyFor(frame, &view, ring).source == Arv::HSource::None);
+  pose->steering = map;
+  const auto linked = Arv::homographyFor(frame, &view, ring);
+  EXPECT(linked.source == Arv::HSource::Pose && linked.h == h && linked.hostNs == 42 && linked.exposed);
+  pose->volts.x = NAN;
+  EXPECT(Arv::homographyFor(frame, &view, ring).source == Arv::HSource::None);
 }
 
 static void trackStamps() {
@@ -588,6 +746,24 @@ static void triggers() {
     t.retire(b.us += 2'000'000);
     EXPECT(b.published.size() == 1 && b.published[0].second == ExposureJoiner::Source::Silent);
   }
+}
+
+// Slots that pass while the planner is held up are missed, told of once with
+// their number, and those that follow stay on the grid.
+static void missedWindows() {
+  Bench b;
+  TriggerSchedule t(b, 3000);
+  t.expose(pulse(0, 10'000), 1);
+  t.scheduleRepeats(b.us);
+  EXPECT(b.faults.empty() && !t.plan().triggers.empty());
+  const uint64_t first = t.plan().triggers.front().openUs, last = t.plan().triggers.back().openUs;
+  b.us = double(last) + 45'000;
+  t.scheduleRepeats(b.us);
+  EXPECT(b.faults.size() == 1 && b.faults[0].kind == "windowsMissed" && b.faults[0].count == 4);
+  const auto plan = t.plan().triggers;
+  EXPECT(plan.back().openUs > last && (plan.back().openUs - first) % 10'000 == 0);
+  t.scheduleRepeats(b.us);
+  EXPECT(b.faults.size() == 1);
 }
 
 // However slow the replies, the pair is never further off than its bound; and
@@ -1240,6 +1416,12 @@ int main() {
   hostGate();
   starvedTour();
   trackStamps();
+  restarts();
+  controllerFaults();
+  scanTimes();
+  missedWindows();
+  tracksAtTheEdge();
+  frameHomography();
   unsampledTrack();
   scanTurns();
   moveToTheEdge();
