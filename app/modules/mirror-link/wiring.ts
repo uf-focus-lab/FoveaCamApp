@@ -91,10 +91,14 @@ export function createWiring({ s, triple, centerAngles, declare, inputOf, linkEx
       throw e;
     }
   }
-  /** Lets them go once `restore` has run, whatever came of it. */
-  async function releaseCameras(restore: () => Promise<void>): Promise<void> {
+  /** Runs `leave`, then `restore`, then lets the cameras go, each whatever came of the one before. */
+  async function releaseCameras(restore: () => Promise<void>, leave: () => void = () => {}): Promise<void> {
     try {
-      await restore();
+      try {
+        leave();
+      } finally {
+        await restore();
+      }
     } finally {
       if (acquiring) {
         acquiring = false;

@@ -140,6 +140,8 @@ export function windowIdOf(urlOrSearch: string | undefined): string | undefined 
 
 export interface WindowManagerDeps {
   spawn(desc: WindowDescriptor): ManagedWindow;
+  /** FoveaCam is the active app: only then may a window that is open take the focus. */
+  isActive(): boolean;
   /** End the running app's process; `ok: false`: it is busy, nothing was touched and it stays.
    *  Settles once it is ending. The next app waits for its hardware. */
   endCurrent(): Promise<EndResult>;
@@ -177,6 +179,10 @@ export class WindowManager {
     for (const w of [...this.tracked])
       if (w.isDestroyed()) this.tracked.delete(w);
     return [...this.tracked];
+  }
+
+  private focus(win: ManagedWindow): void {
+    if (this.deps.isActive()) win.focus();
   }
 
   private byClass(cls: WindowClass): ManagedWindow[] {
@@ -301,7 +307,7 @@ export class WindowManager {
     if (key === null) return null;
     const existing = key === undefined ? undefined : this.windows().find((w) => w.class === cls && w.key === key);
     if (existing) {
-      existing.focus();
+      this.focus(existing);
       return existing;
     }
     const query = new URLSearchParams(params).toString();
@@ -385,7 +391,7 @@ export class WindowManager {
   ): Promise<{ window: ManagedWindow } | { refused: OpenRefusal }> {
     const current = this.appWindow();
     if (current?.appId === appId && !current.isClosing?.()) {
-      current.focus();
+      this.focus(current);
       return { window: current };
     }
     this.inSwitch = true;
@@ -403,7 +409,7 @@ export class WindowManager {
         // Asked before its window closes: a busy app must be able to stay.
         const ended = await this.deps.endCurrent();
         if (!ended.ok) {
-          current?.focus();
+          if (current) this.focus(current);
           return { refused: { code: "busy", reason: ended.reason ?? "session busy" } };
         }
         if (this.quitting) return { refused: ENDING };

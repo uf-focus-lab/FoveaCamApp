@@ -177,6 +177,19 @@ describe("manual-control actuation", () => {
     expect(motion().follow).toHaveBeenCalledWith("both", { angles: [{ x: 0.3, y: 0 }, { x: -0.3, y: 0 }] });
   });
 
+  it("a steer before the calibration wakes eyes that stood from the opening; the calibration sends it", async () => {
+    h.pending = () => {};
+    await node.operator(false);
+    const { call } = setup();
+    await ready();
+    await node.operator(true);
+    await call("steer", { mode: "angle", value: { x: 0.3, y: 0 } });
+    expect(motion().follow).not.toHaveBeenCalled();
+    h.pending!();
+    await settle();
+    expect(motion().follow).toHaveBeenCalledWith("both", { angles: [{ x: 0.3, y: 0 }, { x: -0.3, y: 0 }] });
+  });
+
   it("follows a split eye's pinned volts and the other eye's angle", async () => {
     const { call } = setup();
     await ready();

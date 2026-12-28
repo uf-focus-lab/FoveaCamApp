@@ -10,7 +10,7 @@ import { makeFakeDevice, makeFakeMotion, plannerFault, settle, type FakeMotion }
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import { createEndpointPair, flush } from "./fake-endpoint";
 
-const h = vi.hoisted(() => ({ triple: {} as unknown, arm: vi.fn() }));
+const h = vi.hoisted(() => ({ triple: {} as unknown, arm: vi.fn(), calibrated: Promise.resolve() }));
 
 vi.mock("core/Tracker", () => ({ tracker: (node: string) => ({ arm: (roi: unknown) => h.arm(node, roi) }) }));
 vi.mock("@lib/stereo", () => ({
@@ -18,7 +18,10 @@ vi.mock("@lib/stereo", () => ({
 }));
 vi.mock("@orchestrator/calibration", () => ({
   acquireTriple: async () => h.triple,
-  loadMotionCalibration: async () => ({ calibration: { id: "steered" }, dispose: () => {} }),
+  loadMotionCalibration: async () => {
+    await h.calibrated;
+    return { calibration: { id: "steered" }, dispose: () => {} };
+  },
 }));
 vi.mock("@orchestrator/raw-recording", () => ({
   createRawRecording: () => ({ active: false, stop: async () => {} }),
@@ -47,6 +50,7 @@ let close: (() => Promise<void>) | null = null;
 beforeEach(() => {
   memory = memoryGraph();
   h.arm.mockClear();
+  h.calibrated = Promise.resolve();
   applied.mockClear();
   refused.clear();
   setGraph({
@@ -334,6 +338,19 @@ it("ends every run while the output is off, and the next drag or arm steers agai
   expect(telemetry.blocked).toBeNull();
   await call("armCenter", { eye: "R" });
   expect(drives("R")).toHaveLength(2);
+});
+
+it("a drag before the calibration wakes its eye that stood from the opening; the calibration sends it", async () => {
+  let loaded!: () => void;
+  h.calibrated = new Promise<void>((resolve) => { loaded = resolve; });
+  await node.operator(false);
+  const { call } = await setup();
+  await node.operator(true);
+  await call("steerEye", { eye: "L", volt: { x: 5, y: 0 } });
+  expect(motion.follow).not.toHaveBeenCalled();
+  loaded();
+  await settle();
+  expect(motion.follow.mock.calls).toEqual([["L", { volts: { x: 5, y: 0 } }]]);
 });
 
 it("answers a patch with the value in force: no negative gain, no tile under 16 px", async () => {

@@ -118,7 +118,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof s
     clearOutput();
     standing[eye] = { volts };
     angle[eye] = triple.conv.V2A[eye](volts);
-    if (motion?.aimable) motion.steerable(eye);
+    motion?.steerable(eye);
     aim(eye);
     clearEyeBlock(eye);
   }

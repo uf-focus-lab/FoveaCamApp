@@ -71,7 +71,7 @@ class FakeWindow implements ManagedWindow {
   }
 }
 
-function harness(endResult: EndResult | (() => Promise<EndResult>) = { ok: true }) {
+function harness(endResult: EndResult | (() => Promise<EndResult>) = { ok: true }, active = true) {
   const spawned: FakeWindow[] = [];
   const refusals: string[] = [];
   const endCurrent = vi.fn(async () =>
@@ -85,6 +85,7 @@ function harness(endResult: EndResult | (() => Promise<EndResult>) = { ok: true 
       spawned.push(w);
       return w;
     },
+    isActive: () => active,
     endCurrent,
     notifyRefusal: (reason) => refusals.push(reason),
   });
@@ -200,6 +201,19 @@ describe("WindowManager", () => {
     const app = manager.appWindow();
     expect(app?.appId).toBe("manage-cameras");
     expect(spawned.length).toBe(2);
+  });
+
+  it.each([[true, 1], [false, 0]])("focuses an open window only while FoveaCam is the active app (%s)", async (active, times) => {
+    const { manager, spawned } = harness({ ok: false, reason: "recording" }, active);
+    const settings = manager.open("config") as FakeWindow;
+    manager.open("config");
+    expect(settings.focused).toBe(times);
+    await manager.openApp("manual-control");
+    await manager.openApp("manual-control", { by: "agent" });
+    const app = spawned.at(-1)!;
+    expect(app.focused).toBe(times);
+    expect(await manager.openApp("mirror-link", { by: "agent" })).toMatchObject({ refused: { code: "busy" } });
+    expect(app.focused).toBe(2 * times);
   });
 
   it("opening the already-open app focuses it and ends nothing", async () => {

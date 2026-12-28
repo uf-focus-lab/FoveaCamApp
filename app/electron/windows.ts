@@ -15,6 +15,7 @@ import { resolveDefaultSavePath } from "@lib/util/fs";
 import { appById, APPS, isDecoderInspectorWindow, PROFILER_INSTANCE_PARAM, PROFILER_SESSION_PARAM, WINDOWS, type PreloadKind, type WindowParams } from "@lib/windows";
 import { createConnectorPopup } from "./connector-popup";
 import { attachDecoderInspector, registerDecoderInspectorIpc } from "./decoder-inspector";
+import { showing, type Foreground } from "./foreground";
 import { handleFrom, on, onFrom, pushTo, registerCaller } from "./ipc";
 import { KILL_GRACE_MS, QUIESCE_MS, type OrchestratorInstances } from "./orchestrator-instances";
 import type { KnownWindow } from "./instances";
@@ -35,6 +36,7 @@ export interface WindowDeps {
   endCurrent(): Promise<{ ok: boolean; reason?: string }>;
   attachViewer(win: BrowserWindow, file: string): void;
   devRestart(): void;
+  foreground: Pick<Foreground, "active">;
   windowBySender: Map<number, KnownWindow>;
   webContentsByWindowId: Map<string, WebContents>;
 }
@@ -85,14 +87,17 @@ export function createWindows(deps: WindowDeps) {
   function spawnWindow(desc: WindowDescriptor): ManagedWindow {
     const query = new URLSearchParams(desc.search);
     const inspector = desc.class === "debug" && isDecoderInspectorWindow(query.get("session"), query.get("kind"));
+    const quiet = showing(deps.foreground.active(), desc) === "quiet";
     const win = new BrowserWindow({
       ...windowOptions(desc),
+      show: !quiet,
       ...(desc.bounds ?? {}),
       ...(inspector ? { maximizable: false, fullscreenable: false } : {}),
       ...(desc.fullscreen ? { fullscreen: true } : {}),
     });
     if (inspector) attachDecoderInspector(win);
     if (desc.class === "connector") popup.attach(win);
+    if (quiet) win.showInactive();
     if (desc.maximized && !desc.fullscreen) win.maximize();
     else if (desc.class === "app" && !desc.bounds && !desc.fullscreen) win.maximize();
 
@@ -197,6 +202,7 @@ export function createWindows(deps: WindowDeps) {
 
   const manager = new WindowManager({
     spawn: spawnWindow,
+    isActive: deps.foreground.active,
     endCurrent: deps.endCurrent,
     notifyRefusal: (reason, busy = true) => {
       void dialog.showMessageBox({
