@@ -164,7 +164,9 @@ export function defineResourceSession<C extends Contract>(
       await before; // a failed opening lets go before the next try
       if (sc.cancelled) return;
       // What a failed opening held is let go at once, not when the window closes.
+      // An ended visit's `idle` does it, in its order: the mirrors go after the files.
       const letGo = async () => {
+        if (sc.cancelled) return;
         await sc.drain();
         await releaseMotionLeases(name);
       };

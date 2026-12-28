@@ -9,6 +9,7 @@ import {
   type ResourceScope,
 } from "@orchestrator/resource-session";
 import { Channel, defineContract, topic, type SessionStatus } from "@lib/orchestrator/protocol";
+import { setMotionNodeForTest } from "@orchestrator/motion-node";
 import { createEndpointPair, flush } from "./fake-endpoint";
 
 const contract = defineContract({
@@ -19,7 +20,7 @@ const contract = defineContract({
 });
 
 function makeSession(
-  activate: (scope: ResourceScope) => void | Promise<void>,
+  activate: (scope: ResourceScope) => void | false | Promise<void | false>,
   idle?: () => void,
 ) {
   return defineResourceSession("res", contract, () => ({
@@ -163,6 +164,31 @@ describe("resource-session lifecycle (A-P1)", () => {
     await settle();
     expect(held).toEqual(new Set(["camera"]));
     expect(status.at(-1)!.error).toBeNull();
+  });
+
+  it.each([
+    ["gives up", async () => false as const],
+    ["throws", async () => { throw new Error("late"); }],
+  ])("an opening that %s once the visit ended leaves the mirrors to the close, after the files", async (_how, end) => {
+    const log: string[] = [];
+    setMotionNodeForTest({ releaseOwner: async () => void log.push("mirrors"), dispose() {} } as never);
+    let openGate = () => {}, finish = () => {};
+    const gate = new Promise<void>((r) => (openGate = r)), written = new Promise<void>((r) => (finish = r));
+    const session = makeSession(async (scope) => {
+      scope.defer(async () => { await written; log.push("files"); });
+      await gate;
+      return end();
+    });
+    session.open();
+    await settle();
+    session.releaseResources();
+    openGate();
+    await settle();
+    finish();
+    await session.drained();
+    setMotionNodeForTest(null);
+    expect(log[0]).toBe("files");
+    expect(log).toContain("mirrors");
   });
 
   it("defer after supersession runs the cleanup immediately (no leak window)", async () => {
