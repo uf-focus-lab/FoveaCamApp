@@ -36,7 +36,7 @@ A rig run works on a copy of the owner's calibration in a throwaway profile, del
 | Multi-Fovea | rig | `multi-fovea`: tour two objects, add a ring, move one | visits go on, every exposure Ok | `rolling` |
 | Multi-Fovea | rig | output off, Start | refused | the command's reply |
 | Disparity Scope | rig | `disparity-scope`: point away, back, three times | locked within 4 s, verge within 0.15 deg for 20 s | `vergence_lock`, `vergence` |
-| Disparity Scope | rig | `disparity-scope`: Verge by hand, a drag, a pinned pose, output off, KCF for Hybrid, triggered pairs | the pose stays as asked, the drag's eyes are parallel, halted while off, the new tracker finds, pairs above 5 Hz | `pids`, `fault`, `tracker_bbox`, `trigger` |
+| Disparity Scope | rig | `disparity-scope`: output off right after the opening, Verge by hand, a drag, a pinned pose, reload, close, output off, KCF for Hybrid, triggered pairs | the eyes follow once it is on again, the pose stays as asked, a reload keeps the pin and closing drops it, the drag's eyes are parallel, halted while off, the new tracker finds, pairs above 5 Hz | `pids`, `fault`, `tracker_bbox`, `trigger` |
 | Disparity Scope | rig | triggered pairs on, record, close the app while it records | it closes, the file reads back, every camera runs free in Manage Cameras | the file |
 | Disparity Scope | eye | arm on a moving dot, drag for 5 s, let it follow, cover the dot | the tile never blanks and stays on the dot; covered: lost, the eyes stay there | `tracker_lost`, `aim` |
 | Drift | rig | `calibrate-drift`: output off, on, another marker chosen, Follow | the servo waits until Follow; `saved` is the stored drift | `motion_status`, `saved` |

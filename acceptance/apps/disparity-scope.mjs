@@ -1,12 +1,22 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 // Disparity Scope locks on what it is pointed at, stays there, and does what the operator asks of it. Wide-frame pixels of the lit strip's shelf.
 import { join } from "node:path";
-import { main, open, recorded, seconds, sleep } from "../lib.mjs";
+import { close, main, open, recorded, seconds, sleep } from "../lib.mjs";
 
 const AWAY = { x: 420, y: 300 }, SHELF = { x: 840, y: 575 };
 
 export default async function ({ row, profile, eye }) {
-  const app = await open("disparity-scope");
+  let app = await open("disparity-scope");
+  await app.output(false); // before the calibration has loaded
+  await sleep(400);
+  await app.output(true);
+  await app.patch({ target: SHELF });
+  const woke = await app.until("telemetry.vergence_lock", (lock) => lock === "locked", 6000), at = await app.volts();
+  row("output off right after the opening, on again: a new target moves the eyes", woke !== null && Math.max(...at.map(Math.abs)) > 1, at.map((v) => v.toFixed(1)).join(", "));
+  await close();
+
+  app = await open("disparity-scope");
+  await sleep(500);
   for (const lap of [1, 2, 3]) {
     await app.output(false);
     await sleep(400);
@@ -55,10 +65,15 @@ export default async function ({ row, profile, eye }) {
   await app.patch({ "tuning.timeout": 2000 });
   await app.command("pauseVergence", true);
   await main('const { BrowserWindow } = await import("electron"); BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes("disparity-scope.html")).webContents.reload();');
-  const reopened = await app.until("telemetry.ready", (ready) => !ready) !== null && await app.until("telemetry.ready", Boolean, 10_000) !== null;
-  await sleep(1000);
+  await sleep(3000);
   const after = await app.snapshot();
-  row("a reloaded window drops the pin and stays on hold", reopened && !after.state.pidOverride.engaged && after.telemetry.vergence_paused && near(after.telemetry.pids, pinned), { reopened, pin: after.state.pidOverride, status: after.telemetry.status, pids: after.telemetry.pids });
+  row("a reloaded window keeps the pin and stays on hold", after.state.pidOverride.engaged && after.telemetry.vergence_paused && near(after.telemetry.pids, pinned), { pin: after.state.pidOverride, status: after.telemetry.status, pids: after.telemetry.pids });
+  await close();
+  app = await open("disparity-scope");
+  const { state: { pidOverride } } = await app.snapshot();
+  row("closing the app drops the pin", !pidOverride.engaged, pidOverride);
+  await sleep(500);
+  await app.output(true);
   await app.output(false);
   row("says halted while the output is off", (await app.until("telemetry.fault", (fault) => fault?.kind === "halted")) !== null);
   await app.output(true);

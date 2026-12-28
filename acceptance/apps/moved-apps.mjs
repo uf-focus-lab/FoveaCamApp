@@ -61,19 +61,23 @@ export default async function ({ row, profile }) {
     try { left = await work(row, profile) ?? left; } catch (error) { row(`${what} ran to its end`, false, String(error.message ?? error).slice(0, 300)); await close().catch(() => {}); }
 }
 
+/** The Agent API refuses `set`, whose value has no type. */
+const role = (app, serial, value) => app.execute(`return await api.session("manage-cameras").invokeCommand("set", { serial: ${JSON.stringify(serial)}, key: "role", value: ${JSON.stringify(value)} }, { by: { kind: "agent" } });`);
+
 /** Gives the left camera's serial. */
 async function manageCameras(row) {
   const manage = await cameras(), { C, L } = await roles(manage);
   if (!C || !L) throw new Error("no left or wide camera has its role");
   await manage.output(true);
   try {
-    await manage.command("set", { serial: C, key: "role" }); // the test pulses every camera with a role, and the wide one always runs free
+    await role(manage, C, undefined); // the test pulses every camera with a role, and the wide one always runs free
+    if ((await roles(manage)).C) throw new Error("the wide camera kept its role");
     manage.command("testTrigger").catch(() => {});
     await sleep(400);
     const left = await leave(manage, "manage-cameras"), free = await runFree();
     row("manage-cameras: closed in a trigger test, the cameras run free", left.ok && free.ok, { ...left.detail, frames: free.gained });
   } finally {
-    await (await cameras()).command("set", { serial: C, key: "role", value: "C" });
+    await role(await cameras(), C, "C");
   }
   return L;
 }

@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
-// Two measurements, not limits: what a 10 s drag sends for a patched and for a whole key, and what happens when two peers write at once or one of them dies.
+// Two measurements, not limits: what a drag sends for a patched and for a whole key, and what happens when two peers write at once or one of them dies.
 import { spawn } from "node:child_process";
 import { hub, open, page, sleep } from "../lib.mjs";
 
-const DRAG_S = 10;
+const DRAG_S = 7; // the Agent API answers within 10 s
 
 /** Drags a control of the app's page for DRAG_S with one step a display frame; `begin`, `step(i)` and `finish` are page code. */
 async function drag(app, id, { find, begin = "", step, finish = "" }) {
@@ -26,7 +26,7 @@ async function drag(app, id, { find, begin = "", step, finish = "" }) {
         for (let k = 0; k < 120 && !(el = ${find}); k++) await frame();
         if (!el) throw new Error("the control is not on the page");
         el.scrollIntoView({ block: "center" });
-        await frame();
+        await new Promise((settled) => setTimeout(settled, 600)); // the drawer slides in
         ${begin}
         let i = 0;
         for (const end = performance.now() + ${DRAG_S * 1000}; performance.now() < end; i++) { await frame(); ${step} }
@@ -93,6 +93,12 @@ export async function peers({ row, app }) {
   await app.patch({ gains });
 }
 
+/** Drags the slider `find` to and fro between two shares of its width. */
+function slide(find, low, high) {
+  const pointer = (type, share) => `el.dispatchEvent(new PointerEvent("${type}", { pointerId: 77, pointerType: "mouse", isPrimary: true, button: 0, buttons: ${type === "pointerup" ? 0 : 1}, bubbles: true, cancelable: true, clientX: box.left + box.width * (${share}), clientY: box.top + box.height / 2 }));`;
+  return { find, begin: `const box = el.getBoundingClientRect(); ${pointer("pointerdown", high)}`, step: pointer("pointermove", `${low} + ${high - low} * Math.abs((i % 240) / 120 - 1)`), finish: pointer("pointerup", (low + high) / 2) };
+}
+
 export default async function ({ row }) {
   const split = await open("split-tracking"), { gains } = (await split.snapshot()).state;
   const kp = await drag(split, "split-tracking", {
@@ -108,13 +114,16 @@ export default async function ({ row }) {
   await app.patch({ scan_profiles: Object.fromEntries(["L", "R"].map((side) => [side, { ...scan_profiles[side], scan_mode: "ellipse", scan_hz: 50, scan_amp: 0.8 }])) });
   if (await app.command("startScan") !== true) throw new Error(`the scan did not start: ${JSON.stringify((await app.telemetry()).scan_blocked)}`);
   await sleep(1000);
-  const pointer = (type, share) => `el.dispatchEvent(new PointerEvent("${type}", { pointerId: 77, pointerType: "mouse", isPrimary: true, button: 0, buttons: ${type === "pointerup" ? 0 : 1}, bubbles: true, cancelable: true, clientX: box.left + box.width * (${share}), clientY: box.top + box.height / 2 }));`;
-  const amplitude = await drag(app, "mirror-link", {
-    find: `document.querySelector('[role="slider"][aria-label="Scan amplitude"]')`, begin: `const box = el.getBoundingClientRect(); ${pointer("pointerdown", "0.3")}`,
-    step: pointer("pointermove", "0.15 + 0.3 * Math.abs((i % 240) / 120 - 1)"), finish: pointer("pointerup", "0.3"),
-  });
+  const amplitude = await drag(app, "mirror-link", slide(`document.querySelector('[role="slider"][aria-label="Scan amplitude"]')`, 0.15, 0.45));
   const { faults, underruns } = await app.motion();
   row("a drag of MirrorLink's amplitude, a whole key (measured)", amplitude.messages > 100, { ...amplitude, faults, underruns });
   await app.command("stopScan");
   await app.patch({ scan_profiles });
+
+  const manual = await open("manual-control"), { verge } = (await manual.snapshot()).state;
+  await manual.output(true);
+  await manual.command("steer", { mode: "pixel", value: { x: 840, y: 575 } });
+  const distance = await drag(manual, "manual-control", slide(`[...document.querySelectorAll('[role="slider"]')].find((s) => /^Verge Distance/.test(s.textContent.trim()))`, 0.3, 0.6));
+  row("a drag of Manual Control's Verge, mirrors on (measured)", distance.messages > 100, distance);
+  await manual.patch({ verge });
 }

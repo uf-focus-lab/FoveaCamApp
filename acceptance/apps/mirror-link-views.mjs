@@ -11,7 +11,7 @@ export default async function ({ row, eye }) {
   await app.patch({ snake_lock: { L: true, R: true } });
   /** Frames each camera and each view's node took in. */
   const flowing = async () => Object.fromEntries(Object.entries((await app.command("perfSnapshot", undefined, "system")).workloads)
-    .filter(([node]) => /^camera\/[^/]+\/./.test(node)).map(([node, { inputs }]) => [node, Object.values(inputs ?? {}).reduce((sum, { count }) => sum + (count ?? 0), 0)]));
+    .filter(([node]) => /^camera\/[^/]+\/(?!raw)/.test(node)).map(([node, { inputs }]) => [node, Object.values(inputs ?? {}).reduce((sum, { count }) => sum + (count ?? 0), 0)]));
   const look = async (what, name) => {
     await sleep(2500);
     const from = await flowing(), before = (await app.telemetry()).perf.motion.exposures.ok;

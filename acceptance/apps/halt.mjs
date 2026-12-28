@@ -19,11 +19,13 @@ const TIMED = `const cameras = await (async () => { ${liveObjects("Aravis.Camera
   const undo = [], timed = {};
   globalThis.haltRow = { timed, undo: () => { for (const each of undo) each(); delete globalThis.haltRow; } };
   for (const side of ["L", "R"]) {
-    const camera = cameras.find((each) => { try { return each.serial === serials[side]; } catch { return false; } });
-    if (!camera) throw new Error("no camera " + side);
-    const set = camera.setExposureMode;
-    camera.setExposureMode = (mode) => { if (mode !== "TriggerWidth") return set.call(camera, mode); timed[side]?.(); return false; };
-    undo.push(() => { delete camera.setExposureMode; });
+    const own = cameras.filter((each) => { try { return each.serial === serials[side]; } catch { return false; } });
+    if (!own.length) throw new Error("no camera " + side);
+    for (const camera of own) {
+      const set = camera.setExposureMode;
+      camera.setExposureMode = (mode) => { if (mode !== "TriggerWidth") return set.call(camera, mode); timed[side]?.(); return false; };
+      undo.push(() => { delete camera.setExposureMode; });
+    }
   }
   globalThis.haltRow.stream = streams.find((motion) => { try { return motion.poseAt(process.hrtime.bigint()); } catch { return false; } });
   if (!globalThis.haltRow.stream) throw new Error("no motion stream");`;
@@ -130,9 +132,9 @@ async function scans({ row, skip, known, halt }) {
 
     await app.command("steer", STRIP);
     await halt(app);
-    const from = (await app.telemetry()).perf.motion.exposures.ok, started = await start();
+    const started = await start(); // its counts begin at 0
     await sleep(2500);
-    const { perf, scan_blocked } = await app.telemetry(), exposures = perf.motion.exposures.ok - from;
+    const { perf, scan_blocked } = await app.telemetry(), exposures = perf.motion.exposures.ok;
     row("mirror-link: Start after a halt starts the scan", started && perf.motion.running && exposures > 100, { exposures, scan_blocked });
   } finally {
     await app.command("stopScan");
