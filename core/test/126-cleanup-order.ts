@@ -11,10 +11,9 @@ import { Device } from "core/Controller";
 import * as Graph from "core/Graph";
 import { open } from "core/Motion";
 import { advertise, attachBrick, brickStats } from "./support/bricks.ts";
-import { MotionController } from "./support/motion-controller.ts";
+import { ScriptedController } from "./support/scripted-controller.ts";
 import { sleep, waitUntil } from "./support/sim.ts";
-
-const LEASE_MS = 3000;
+import { Method, Prop } from "./support/wire.ts";
 
 if (process.platform === "win32") console.log("126-cleanup-order: skipped (requires openpty)");
 else if (!isMainThread) {
@@ -32,8 +31,7 @@ else if (!isMainThread) {
   await device.verifyVersion();
   await device.enable();
   const motion = open(device);
-  motion.follow("both", { volts: { x: 5, y: 5 } });
-  await waitUntil(() => results > 3 && brickStats(pipe)!.outputs.converted!.count > 3 && motion.probe().lanes.every((l) => l.state === "streaming"), 5000, "frames and motion");
+  await waitUntil(() => results > 3 && brickStats(pipe)!.outputs.converted!.count > 3 && motion.probe().statePackets > 0, 5000, "frames and motion");
   if (how === "exit") process.exit(0);
   cleanup();
   const before = results;
@@ -43,23 +41,24 @@ else if (!isMainThread) {
   Testing.enableFakeCamera();
   const ours = () => Testing.threadNames().filter((name) => !/^(node|MainThread|libuv|V8|Delayed|Signal|WorkerThread)/.test(name));
   for (const how of ["cleanup", "exit"] as const) {
-    const fake = await MotionController.start();
+    const controller = new ScriptedController();
     try {
-      const worker = new Worker(fileURLToPath(import.meta.url), { workerData: { path: fake.path, how } });
+      const worker = new Worker(fileURLToPath(import.meta.url), { workerData: { path: controller.path, how } });
       const late: number[] = [];
       worker.on("message", (n: number) => late.push(n));
       const code = await new Promise((ended, failed) => worker.on("exit", ended).on("error", failed));
-      const from = performance.now(), { enabled, log, lanes } = await fake.query();
-      assert(performance.now() - from < LEASE_MS / 2, "too late to tell a disarm from a lease that ran out");
+      controller.poll();
+      const sent = controller.inbox.filter((p) => p.method === Method.SET);
       assert.equal(code, 0, how);
-      assert.equal(enabled, false, `${how}: the mirrors are still armed`);
-      assert(log.halts.length >= 2, `${how}: only the opening halt came`);
-      assert(lanes.every((l) => !l.queued), `${how}: a path is still queued`);
+      assert.equal(sent.filter((p) => p.prop === Prop.HALT).length, 2, `${how}: the opening halt and the last`);
+      const [halt, disarm] = sent.slice(-2);
+      assert.equal(halt!.prop, Prop.HALT, `${how}: halted last`);
+      assert.deepEqual([disarm!.prop, disarm!.payload[0]], [Prop.ENABLE, 0], `${how}: then disarmed`);
       if (how === "cleanup") assert.deepEqual(late, [0], "a tap still answered");
       await waitUntil(() => !ours().length, 2000, "threads").catch(() => {});
       assert.deepEqual(ours(), [], `${how}: threads are left`);
     } finally {
-      await fake.stop();
+      controller.close();
     }
   }
   console.log("126-cleanup-order: halted, disarmed and joined, by cleanup and by an ending worker OK.");

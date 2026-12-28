@@ -61,8 +61,10 @@ void Stream::Planner::publishEvents(const ExposureRecord &rec) {
     e->occurrence = rec.occurrence;
     e->slot = rec.slot;
     e->program = rec.program;
-    if (eye >= 0)
-      s.recordWindow(eye, {e->openNs, e->closeNs});
+    if (eye >= 0) {
+      std::scoped_lock lk(s.windowsMtx_);
+      s.windows_[eye].add({e->openNs, e->closeNs});
+    }
     s.exposureOut_[c]->push(std::move(e));
   }
 }

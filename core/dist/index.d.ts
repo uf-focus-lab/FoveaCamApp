@@ -115,7 +115,6 @@ declare module "core" {
             volts: { x: number; y: number } | null;
             h: number[] | null;
         }[] | null;
-        function __paramRingSelfTest(): boolean;
         function __clockCalSelfTest(): unknown;
         function __fireClockMetricsTest(serial: string): unknown;
     }

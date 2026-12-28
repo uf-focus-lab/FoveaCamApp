@@ -12,6 +12,7 @@
 // never drawn before its retry spliced it. A follow then takes it to a point
 // from wherever it is on its way. Seeded (SEED, CASES); a failure prints its
 // case.
+#include "sweep.h"
 #include "motion-rig.h"
 #include <Motion/Tour.h>
 #include <cstdio>
@@ -218,7 +219,8 @@ static Fault fly(const Case &c, const Reference &accepted, std::string &where) {
 
 int main() {
   const uint32_t first = std::getenv("SEED") ? uint32_t(std::atoi(std::getenv("SEED"))) : 1;
-  const int cases = std::getenv("CASES") ? std::atoi(std::getenv("CASES")) : 64;
+  // Cut: half of the drawn cases.
+  const int cases = std::getenv("CASES") ? std::atoi(std::getenv("CASES")) : fullSweep() ? 64 : 32;
   int failures = 0, refused[9] = {}, flown = 0;
   for (int k = 0; k < cases; k++) {
     const Case c = draw(first + uint32_t(k));

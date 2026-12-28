@@ -16,7 +16,6 @@ constexpr const char *NODE_ID = "controller";
 namespace {
 
 // The exposure windows kept per eye.
-constexpr size_t POSE_WINDOWS = 64;
 
 } // namespace
 
@@ -63,7 +62,7 @@ Stream::LinkPtr Stream::link(const PortPipe::OutPort &source, const char *tag,
 Stream::LinkPtr Stream::linkTrack(uint32_t id, const PortPipe::OutPort &source) {
   {
     std::scoped_lock lk(configMtx_);
-    aheadTracks_.erase(id);
+    trackStamps_.forget(id);
   }
   return link<TrackSample::Ptr>(
       source, TRACK_TAG, "track/" + std::to_string(id),
@@ -183,32 +182,6 @@ private:
 
 } // namespace
 
-void Stream::recordWindow(int eye, ExposureWindow w) {
-  std::scoped_lock lk(windowsMtx_);
-  auto &windows = windows_[eye];
-  if (windows.size() == POSE_WINDOWS)
-    windows.pop_front();
-  windows.push_back(w);
-}
-
-std::pair<int64_t, bool> Stream::exposureMidpoint(int eye, const FrameTime &frame) const {
-  std::scoped_lock lk(windowsMtx_);
-  const ExposureWindow *best = nullptr;
-  int64_t bestDistance = POSE_MATCH_NS + 1;
-  for (const auto &w : windows_[eye]) {
-    const int64_t d = frame.stampNs < w.openNs    ? w.openNs - frame.stampNs
-                      : frame.stampNs > w.closeNs ? frame.stampNs - w.closeNs
-                                                  : 0;
-    if (d < bestDistance) {
-      bestDistance = d;
-      best = &w;
-    }
-  }
-  if (best)
-    return {best->openNs + (best->closeNs - best->openNs) / 2, true};
-  return {frame.midpointNs, false};
-}
-
 Stream::LinkPtr Stream::linkPose(uint8_t eye, const PortPipe::InPort &sink) {
   if (eye != LEFT && eye != RIGHT)
     throw std::invalid_argument("motion pose: one eye, L or R");
@@ -225,8 +198,10 @@ Stream::LinkPtr Stream::linkPose(uint8_t eye, const PortPipe::InPort &sink) {
     const Stream *s = inlet->stream;
     if (!s)
       return std::nullopt;
-    const auto [hostNs, exposed] =
-        frame.exact ? std::pair{frame.midpointNs, false} : s->exposureMidpoint(e, frame);
+    const auto [hostNs, exposed] = [&] {
+      std::scoped_lock lk(s->windowsMtx_);
+      return s->windows_[e].midpoint(frame);
+    }();
     const auto pose = s->poseAt(hostNs);
     if (!pose || !pose->eyes[e].valid || !(frame.exact || pose->eyes[e].mirrorValid))
       return std::nullopt;

@@ -38,7 +38,7 @@ double cubicPeak(double a, double b, double c, double d) {
 } // namespace
 
 bool Stream::Planner::keepFed() {
-  if (!started || haltInFlight || hostStale)
+  if (!started || haltInFlight || hostProbes.stale())
     return false;
   scheduleRepeats(now());
   triggers.sync();

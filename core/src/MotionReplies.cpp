@@ -27,7 +27,7 @@ void Stream::Planner::sendHalt() {
 }
 
 void Stream::Planner::pollState(int64_t host) {
-  if (stateInFlight || hostStale)
+  if (stateInFlight || hostProbes.stale())
     return;
   const bool due = host - lastStateSentNs >= STATE_PERIOD_NS ||
                    (stateWanted && host - lastStateSentNs >= STATE_RETRY_NS);
@@ -116,7 +116,7 @@ void Stream::Planner::onSegments(int e, const SegmentPacket &out, const Controll
   l.queue.answered(out);
   reserve.replied(sent, received);
   const LaneRepair::Reply reply = l.repair.reply(
-      out, res, sent, received, l.resync, l.snapshot && spliceLeadUs < MAX_LEAD_US, l.queue.sends());
+      out, res, sent, received, l.resync, l.snapshot && !headLead.longest(), l.queue.sends());
   if (r.ok())
     s.clock_.add(sent, received, r.ack.now);
   switch (reply.verdict) {
@@ -132,7 +132,7 @@ void Stream::Planner::onSegments(int e, const SegmentPacket &out, const Controll
     l.queue.reported(r.ack.playing_seq, r.ack.tail_seq, r.ack.free);
     if (out.head) {
       l.snapshot.reset();
-      spliceLeadUs = s.options_.leadUs;
+      headLead.held();
     }
     return;
   case LaneRepair::Verdict::Unknown:
@@ -153,8 +153,7 @@ void Stream::Planner::onSegments(int e, const SegmentPacket &out, const Controll
     return markResync(e, refusal(res));
   if (l.repair.hopeless())
     l.program = {};
-  if (res.status != Status::Late && res.status != Status::Busy &&
-      res.status != Status::Disabled && res.status != Status::Gap) {
+  if (blamed(res.status)) {
     FaultRecord rec;
     rec.source = FaultRecord::Source::Controller;
     rec.kind = "refused";
@@ -173,7 +172,7 @@ void Stream::Planner::onSegments(int e, const SegmentPacket &out, const Controll
     why += timing;
   }
   markResync(e, why);
-  if (touring && out.head && res.status == Status::Late && spliceLeadUs >= MAX_LEAD_US)
+  if (touring && out.head && res.status == Status::Late && headLead.longest())
     cannotMeetLead(planning.lastUs);
 }
 
@@ -289,12 +288,12 @@ void Stream::Planner::reconcile(int e, const Packet::LaneStatus &st) {
   reserve.replied(l.repair.lostSentNs(), hostNow());
   LaneRepair::Found found = l.repair.reconcile(
       st.tail_seq, {st.x, st.y},
-      [&](bool headHeld) { return now() + (headHeld ? s.options_.leadUs : spliceLeadUs); }, bool(l.snapshot));
+      [&](bool headHeld) { return now() + (headHeld ? s.options_.leadUs : headLead.us()); }, bool(l.snapshot));
   for (const SegmentPacket &packet : found.held)
     s.journal_->record(e, packet);
   if (!found.held.empty() && found.held.front().head) {
     l.snapshot.reset();
-    spliceLeadUs = s.options_.leadUs;
+    headLead.held();
   }
   if (!found.again.empty())
     l.queue.again(std::move(found.again));
@@ -369,8 +368,8 @@ void Stream::Planner::onFault(const Packet::Fault &f, int64_t received) {
     return;
   }
   publish(rec);
-  switch (K(f.kind)) {
-  case K::Underrun:
+  const bool underrun = K(f.kind) == K::Underrun;
+  if (underrun) {
     count(&Metrics::underruns);
     if (rec.lane >= 0) {
       // Planned past the fault: the controller lacked what was sent;
@@ -380,24 +379,18 @@ void Stream::Planner::onFault(const Packet::Fault &f, int64_t received) {
            "reply, %u in flight, service gap %.1f ms, reply wait %.1f ms, reserve %.1f ms",
            "LR"[rec.lane], (double(l.lane->tail().t_us) - double(f.at)) / 1e3, l.repair.lost(),
            l.queue.inFlight(), reserve.stallUs() / 1e3, reserve.replyUs(received) / 1e3, reserveUs() / 1e3);
-      markResync(rec.lane, "underrun");
-      // An output that is off rests at 0/0 already.
-      if (enabled)
-        lanes[rec.lane].brake = LaneCtl::Brake{f.at, false, received};
     }
-    starvedTour(received);
-    break;
-  case K::LateSplice:
-    if (rec.lane >= 0)
-      markResync(rec.lane, "late splice");
-    break;
-  case K::LateTick:
-    for (int e = 0; e < 2; e++)
-      markResync(e, rec.kind);
-    break;
-  default:
-    break;
   }
+  const uint8_t stopped = stoppedBy(K(f.kind), rec.lane);
+  for (int e = 0; e < 2; e++)
+    if (stopped & (1 << e))
+      markResync(e, K(f.kind) == K::LateSplice ? "late splice" : rec.kind);
+  if (!underrun)
+    return;
+  // An output that is off rests at 0/0 already.
+  if (rec.lane >= 0 && enabled)
+    lanes[rec.lane].brake = LaneCtl::Brake{f.at, false, received};
+  starvedTour(received);
 }
 
 void Stream::Planner::reportSilentStops(double n) {

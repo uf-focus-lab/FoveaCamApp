@@ -12,7 +12,7 @@
 // mirrors at rest and their rail off. A known defect is `open`: it is counted
 // apart, and fails the run once it is gone.
 //
-//   motion-virtual [name prefix]...            runs and checks
+//   motion-virtual [name or prefix]...         runs and checks
 //   motion-virtual --record <dir> [prefix]...  also keeps each wire transcript
 //   motion-virtual --once ...                  runs each scenario once
 //   JOBS=<processes at once>, SEED=<of the tracks' noise>, READ_US=<host time
@@ -159,11 +159,20 @@ int main(int argc, char **argv) {
   char logs[] = "/tmp/motion-virtual-XXXXXX";
   if (!::mkdtemp(logs))
     return 1;
+  // A scenario's whole name asks for it alone.
+  const auto asksFor = [&](const std::string &p, const Scenario &s) {
+    const bool named = std::any_of(all.begin(), all.end(), [&](const Scenario &o) { return o.name == p; });
+    return named ? s.name == p : s.name.compare(0, p.size(), p) == 0;
+  };
+  for (const std::string &p : prefixes)
+    if (std::none_of(all.begin(), all.end(), [&](const Scenario &s) { return asksFor(p, s); })) {
+      std::printf("No scenario is named %s\n", p.c_str());
+      return 1;
+    }
   std::vector<Run> runs;
   for (const Scenario &s : all)
-    if (prefixes.empty() || std::any_of(prefixes.begin(), prefixes.end(), [&](const std::string &p) {
-          return s.name.compare(0, p.size(), p) == 0;
-        }))
+    if (prefixes.empty() ||
+        std::any_of(prefixes.begin(), prefixes.end(), [&](const std::string &p) { return asksFor(p, s); }))
       for (int k = 0; k < (once ? 1 : 2); k++)
         runs.push_back({&s, std::string(logs) + "/" + std::to_string(runs.size())});
   const char *jobs = std::getenv("JOBS");

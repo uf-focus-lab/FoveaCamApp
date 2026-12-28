@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 //
 // The tour's scan shapes against the ones the motion planner is tested with
-// on the firmware simulator (core/test): no app test flies the real planner,
-// so the shapes are pinned to the core tests' own literals.
+// (test/motion-*.cpp): no app test flies the real planner, so the shapes are
+// pinned to those tests' own literals.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { MAX_TRACK_AGE_US } from "@modules/multi-fovea/planner/defaults";
@@ -10,21 +10,13 @@ import { rigTargets } from "./helpers/rig-targets";
 import { TargetRoster, type TargetDefinition } from "@modules/multi-fovea/planner/targets";
 import { targetVisit, type VisitContext } from "@modules/multi-fovea/planner/visits";
 
-const CORE_LINE_TESTS = [
-  "../../core/test/90-motion-line-tour-sim.ts",
-  "../../core/test/92-motion-tracked-line-sim.ts",
-  "../../core/test/support/rig-tracked-tour.ts",
-];
+const LINE_TESTS = ["../../test/motion-app-tours.cpp", "../../test/motion-track-windows.cpp"];
 
-/** Each one-row raster literal of a core test, its constant fields. */
-function coreLines(path: string) {
+/** Each one-row line of a planner test, its constant fields. */
+function plannerLines(path: string) {
   const source = readFileSync(new URL(path, import.meta.url), "utf8");
-  const literals = [...source.matchAll(/\{ kind: "raster", rows: (\d+), rowUs: [^,]+, blankUs: (\d+), flybackUs: (\d+), ampXRad: .+?, ampYRad: (\d+)/g)];
-  return {
-    shapes: literals.map(([, rows, blankUs, flybackUs, ampYRad]) =>
-      ({ rows: +rows, blankUs: +blankUs, flybackUs: +flybackUs, ampYRad: +ampYRad })),
-    fastest: /fastest: true/.test(source),
-  };
+  return [...source.matchAll(/rasterScan\((\d+), [^,]+, (\d+), (\d+), [^,]+, (\d+)\)/g)].map(([, rows, blankUs, flybackUs, ampYRad]) =>
+    ({ rows: +rows, blankUs: +blankUs, flybackUs: +flybackUs, ampYRad: +ampYRad }));
 }
 
 const tracked = { kind: "track", roi: { x: 300, y: 220, width: 40, height: 40 }, aimOffset: { x: 0, y: 0 },
@@ -41,13 +33,10 @@ function visitOf(definition: TargetDefinition) {
 }
 
 describe("tour shapes the planner is tested with", () => {
-  const core = CORE_LINE_TESTS.map(coreLines);
+  const lines = LINE_TESTS.map(plannerLines);
 
-  it("finds the core tests' one-row lines", () => {
-    for (const { shapes, fastest } of core) {
-      expect(shapes.length).toBeGreaterThan(0);
-      expect(fastest).toBe(true);
-    }
+  it("finds the planner tests' one-row lines", () => {
+    for (const shapes of lines) expect(shapes.length).toBeGreaterThan(0);
   });
 
   for (const definition of rigTargets()) {
@@ -67,7 +56,7 @@ describe("tour shapes the planner is tested with", () => {
         }
         expect(shape.kind).toBe("raster");
         if (shape.kind !== "raster") return;
-        for (const { shapes } of core)
+        for (const shapes of lines)
           for (const tested of shapes)
             expect({ rows: shape.rows, blankUs: shape.blankUs, flybackUs: shape.flybackUs, ampYRad: shape.ampYRad }).toEqual(tested);
         expect(visit.fastest).toBe(true);

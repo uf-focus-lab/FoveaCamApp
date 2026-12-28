@@ -163,9 +163,9 @@ deadline.
 - **Strip.** One sweep across the strip axis (the measured one when the
   tracker supplies it): a one-row raster over the scan period with
   `fastest`, so the planner chooses minimum-time turns and the row stays the
-  intended mirror path. The shape is the one the planner is tested with on
-  the firmware simulator (`test/multi-fovea-planner-shapes.test.ts` pins it
-  to core/test). A strip re-plans when its axis moves 2° or more, at most
+  intended mirror path. The shape is the one the planner is tested with
+  (`app/test/multi-fovea-planner-shapes.test.ts` pins it to
+  `test/motion-app-tours.cpp`). A strip re-plans when its axis moves 2° or more, at most
   every 250 ms.
 
 Ring and strip windows open on a code boundary: `codePeriodUs` is the scan
@@ -174,7 +174,7 @@ the window start. A ring's phase anchors to the same origin; its period is
 the code's. A strip's sweep anchors to its window: with its turns the period
 is longer than the code's, so every visit to a target opens at the same place
 on the sweep and draws the same path, and a fixed list of fixed targets
-repeats at a constant interval (`core/test/106-motion-visit-phase-sim.ts`). The
+repeats at a constant interval. The
 deadline is one code period (`CODE_DEADLINE_PERIODS`); past it the planner
 skips the visit that round with a `Skipped` record. Five skips in a row mark
 the target **Starved** (a fault on its row and its phase and code-rate

@@ -705,6 +705,7 @@ void addScans(std::vector<Scenario> &out) {
     ScanCase c;
   } cases[] = {
       {"ellipse-50hz-0.4", {Pattern::Ellipse, 50, 0.4}},
+      {"ellipse-50hz-1", {Pattern::Ellipse, 50, 1}},
       {"ellipse-50hz-2", {Pattern::Ellipse, 50, 2}},
       {"ellipse-20hz-1", {Pattern::Ellipse, 20, 1}},
       {"sawtooth-50hz-0.4", {Pattern::Sawtooth, 50, 0.4}},

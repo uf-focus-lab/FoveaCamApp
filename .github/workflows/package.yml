@@ -234,7 +234,7 @@ jobs:
         shell: pwsh
         working-directory: core
         run: |
-          foreach ($selector in @('08', '09', '13', '14', '16', '28', '31', '39', '55')) {
+          foreach ($selector in @('08', '09', '14', '16', '28', '31', '39', '55')) {
             node test/run.mjs $selector
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }

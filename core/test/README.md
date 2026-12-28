@@ -47,9 +47,7 @@ freshly built addon.
 
    The runner never builds core and never runs the rig tests in its `all`
    sweep. It runs `<this node> <file>.ts` per test with a 3-minute timeout,
-   keeps going past a failure, and lists every failure at the end. A real-time test that fails while
-   the host withholds the processor, within the section that failed, exits with 75 and is flown
-   again, 6 times at most; every flight is printed, and it never passes for that.
+   keeps going past a failure, and lists every failure at the end.
 
 ## The split: hardware-free vs rig-gated
 
@@ -96,12 +94,10 @@ Everything else. Four families, all self-contained:
   `48`).
 - **PTY-serial controller tests** — open a pseudo-terminal `Device` against a
   scripted serial peer, **not** real hardware: reply handling, stale-reply
-  floods, the open-time drain, close, hang-up and overflow (`57`), and a worker-thread fake controller speaking protocol
-  4.5.0 for decoding, the native link, the lease keep-alive and close (`58`).
-  Tests `47`, `49`, `50` and `52` drive the firmware simulator
-  (`test/build/fovea-fw-sim`, built with `cd test && make build`) for the
-  handshake and lease, DAC quiescence, strobe idle levels and request
-  pipelining.
+  floods, the open-time drain, close, hang-up, overflow and pipelining (`57`), decoding, the native link, the
+  keep-alive and close (`58`), and the halt and disarm of an environment that
+  ends (`126`).
+  The peer says only what the test has it say; no test here models the firmware.
 - **Worker environment lifetime tests** — reader/writer constructors survive
   other workers exiting (`14`, `16`), and pending native async Vision work
   survives forced worker termination (`56`). Test `56` uses a child process

@@ -267,24 +267,15 @@ std::optional<Refusal> Stream::draw(Find find, const Claim &claim, std::vector<V
 Stream::Claim Stream::claim(uint8_t eyes) {
   auto seen = tracks();
   std::scoped_lock lk(claimMtx_);
-  for (int e = 0; e < 2; e++)
-    if (eyes & (1 << e))
-      claims_[e]++;
-  return {eyes, claims_, std::move(seen)};
+  return {eyes, claims_.claim(eyes), std::move(seen)};
 }
 
 Stream::Claim Stream::joining(uint8_t eyes) const {
   std::scoped_lock lk(claimMtx_);
-  return {eyes, claims_, {}};
+  return {eyes, claims_.made(), {}};
 }
 
-uint8_t Stream::current(const Claim &c) const {
-  uint8_t eyes = 0;
-  for (int e = 0; e < 2; e++)
-    if ((c.eyes & (1 << e)) && claims_[e] == c.of[e])
-      eyes |= uint8_t(1 << e);
-  return eyes;
-}
+uint8_t Stream::current(const Claim &c) const { return claims_.newest(c.eyes, c.of); }
 
 std::pair<uint64_t, Profile> Stream::configured() const {
   std::scoped_lock lk(configMtx_);
@@ -326,10 +317,7 @@ int64_t Stream::carried(const Program &p, int64_t nowNs) const {
   const double at = clock_.toController(nowNs);
   std::scoped_lock lk(scanTimesMtx_);
   const ScanTimes times = scanTimes_.value_or(ScanTimes{nowNs, at});
-  const double from = p.carry->fromUs;
-  const double since = at - times.toController(p.phaseAnchorNs);
-  const double into = since - std::floor(since / from) * from;
-  return times.toHost(at - into * p.carry->toUs / from);
+  return times.carried(p.phaseAnchorNs, at, p.carry->fromUs, p.carry->toUs);
 }
 
 std::optional<Refusal> Stream::scan(const Claim &claim, Program (&programs)[2], Find find) {
@@ -344,7 +332,7 @@ std::optional<Refusal> Stream::scan(const Claim &claim, Program (&programs)[2], 
           }
         post([eyes, of = claim.of, copy = std::array<Program, 2>{programs[0], programs[1]}](Planner &p) {
           const Program both[2] = {copy[0], copy[1]};
-          if (const uint8_t moving = p.unhalted(eyes, of))
+          if (const uint8_t moving = p.halts.movable(eyes, of))
             p.setPrograms(moving, both);
         });
       });
@@ -357,7 +345,7 @@ std::optional<Refusal> Stream::visits(const Claim &claim, std::vector<VisitReque
       claim, claim.eyes, [&] { return draw(find, claim, list, jumps.quality); },
       [&](uint8_t) {
         post([list, repeat, jumps, of = claim.of](Planner &p) mutable {
-          if (p.unhalted(LEFT | RIGHT, of) == (LEFT | RIGHT))
+          if (p.halts.movable(LEFT | RIGHT, of) == (LEFT | RIGHT))
             p.setVisits(std::move(list), repeat, jumps);
         });
       });

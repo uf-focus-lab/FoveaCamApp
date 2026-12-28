@@ -8,6 +8,7 @@
 // filter and mirror, and the mirror is compared with the intended path
 // inside the windows. Profiles: baseline (120 Hz setting), lifted (5 kHz
 // setting) and filter-free, datasheet mirror 317 Hz, Q 13.
+#include "sweep.h"
 #include <Motion/Response.h>
 #include <Motion/Tour.h>
 #include <complex>
@@ -351,6 +352,9 @@ static void sweeps() {
     const Vec2 lag = Lane(config(p)).lag();
     for (const double amp : {0.1, 0.5})
       for (const double hz : {20.0, 50.0, 100.0}) {
+        // Cut: the smaller sweep, and the filter-free lane, which the rig has not.
+        if (!fullSweep() && (amp == 0.1 || !p.corner_hz))
+          continue;
         const SweepRun s = sweep(p, amp, hz, nominal(p));
         if (s.fault != Fault::None) {
           printf("    %-11s %4.1f  %4.0f | refused (fault %d)\n", p.name, amp, hz, int(s.fault));
@@ -809,6 +813,9 @@ static void sawWindows() {
   for (const Rig &rig : RIGS)
     for (const double amp : {1.0, 3.0})
       for (const double hz : {10.0, 40.0, 80.0, 160.0}) {
+        // Cut: 160 Hz, and 80 Hz behind the baseline filter.
+        if (!fullSweep() && (hz == 160 || (hz == 80 && rig.corner_hz < 100)))
+          continue;
         if (const char *only = getenv("SAWONLY")) {
           char key[64];
           snprintf(key, sizeof key, "%s/%g/%g", rig.name, amp, hz);
@@ -901,6 +908,9 @@ static void robustFlybacks() {
   for (const Case &k : cases) {
     printf("    %g  %3g |", k.amp, k.hz);
     for (const Corner &corner : corners) {
+      // Cut: the plant at the record's exact values and at a delay off it.
+      if (!fullSweep() && corner.hz == 1)
+        continue;
       const SawRun s = saw(rig, rigConfig(rig), k.amp, k.hz, varied(rig, corner.hz, corner.q, corner.delay), SCAN_D);
       const double P = 1e6 / k.hz;
       if (s.fault != Fault::None) {
@@ -941,6 +951,9 @@ static void eyeRecords() {
   for (const Eye &eye : eyes)
     for (int along = 0; along < 2; along++)
       for (const Case &k : cases) {
+        // Cut: 3 V and 6 V at 40 Hz, between 1 V and 10 V.
+        if (!fullSweep() && k.hz == 40 && (k.amp == 3 || k.amp == 6))
+          continue;
         LaneConfig c;
         const double f[2] = {eye.fx, eye.fy}, q[2] = {eye.qx, eye.qy};
         for (int a = 0; a < 2; a++) {
@@ -1730,9 +1743,12 @@ int main(int argc, char **argv) {
   rings();
   sweeps();
   jumps();
-  robustness(0);
-  robustness(4);
-  tours();
+  // Cut: the tables that check nothing, the plant off the model and tour rates.
+  if (fullSweep()) {
+    robustness(0);
+    robustness(4);
+    tours();
+  }
   heldTours();
   reported();
   sawWindows();

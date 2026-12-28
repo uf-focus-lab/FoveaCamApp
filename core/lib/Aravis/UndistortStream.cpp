@@ -142,7 +142,7 @@ FN(undistortTrace) {
         o.Set("controllerUs", env.Null());
         o.Set("volts", env.Null());
       }
-      if (a.source != UndistortStream::HSource::None) {
+      if (a.source != HSource::None) {
         auto h = Napi::Array::New(env, a.h.size());
         for (uint32_t k = 0; k < a.h.size(); k++)
           h.Set(k, Number::New(env, a.h[k]));
@@ -153,48 +153,6 @@ FN(undistortTrace) {
       out.Set(i, o);
     }
     return out;
-  }
-  JS_EXCEPT(env.Undefined())
-}
-
-FN(__paramRingSelfTest) {
-  auto env = info.Env();
-  try {
-    auto expect = [](bool cond, const char *what) {
-      if (!cond)
-        throw std::runtime_error(std::string("ParamRing self-test: ") + what);
-    };
-    ParamRing ring(4);
-    ParamRing::Params out{};
-    expect(!ring.lookup(0, out), "empty ring must miss");
-    auto entry = [](double v) {
-      ParamRing::Params p{};
-      for (size_t i = 0; i < ParamRing::VALUES; ++i)
-        p[i] = v + static_cast<double>(i);
-      return p;
-    };
-    const auto e10 = entry(10), e20 = entry(20);
-    ring.push(1000, e10.data());
-    ring.push(2000, e20.data());
-    expect(ring.lookup(1000, out) && out == e10, "exact hit at oldest");
-    expect(ring.lookup(2000, out) && out == e20, "exact hit at newest");
-    expect(ring.lookup(500, out) && out == e10, "before-oldest clamps");
-    expect(ring.lookup(9000, out) && out == e20, "after-newest clamps");
-    expect(ring.lookup(1500, out), "midpoint hits");
-    for (size_t i = 0; i < ParamRing::VALUES; ++i)
-      expect(out[i] == (e10[i] + e20[i]) / 2, "midpoint interpolates");
-    expect(ring.lookup(1250, out) && out[0] == 12.5, "quarter interpolates");
-    // Capacity wrap: 4-slot ring keeps the NEWEST four samples.
-    const auto e30 = entry(30), e40 = entry(40), e50 = entry(50);
-    ring.push(3000, e30.data());
-    ring.push(4000, e40.data());
-    ring.push(5000, e50.data());
-    expect(ring.size() == 4, "capacity bounds the ring");
-    expect(ring.lookup(1000, out) && out == e20,
-           "evicted oldest clamps to the surviving oldest");
-    expect(ring.lookup(5000, out) && out == e50, "newest after wrap");
-    expect(ring.lookup(4500, out) && out[0] == 45.0, "interp after wrap");
-    return Boolean::New(env, true);
   }
   JS_EXCEPT(env.Undefined())
 }

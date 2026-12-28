@@ -25,7 +25,6 @@ Napi::Value pushHomography(const Napi::CallbackInfo &info);
 Napi::Value undistortStall(const Napi::CallbackInfo &info);
 Napi::Value traceUndistort(const Napi::CallbackInfo &info);
 Napi::Value undistortTrace(const Napi::CallbackInfo &info);
-Napi::Value __paramRingSelfTest(const Napi::CallbackInfo &info);
 Napi::Value steadyNowNsJs(const Napi::CallbackInfo &info);
 Napi::Value clockStabilityAll(const Napi::CallbackInfo &info);
 Napi::Value onClockMetrics(const Napi::CallbackInfo &info);
@@ -93,7 +92,6 @@ static Object init(Env env, Object exports) {
     testing.Set("undistortStall", Function::New<Arv::undistortStall>(env, "undistortStall"));
     testing.Set("traceUndistort", Function::New<Arv::traceUndistort>(env, "traceUndistort"));
     testing.Set("undistortTrace", Function::New<Arv::undistortTrace>(env, "undistortTrace"));
-    testing.Set("__paramRingSelfTest", Function::New<Arv::__paramRingSelfTest>(env, "__paramRingSelfTest"));
     testing.Set("__clockCalSelfTest", Function::New<Arv::__clockCalSelfTest>(env, "__clockCalSelfTest"));
     testing.Set("__fakeLatch", Function::New<Arv::__fakeLatch>(env, "__fakeLatch"));
     testing.Set("__fireClockMetricsTest", Function::New<Arv::__fireClockMetricsTest>(env, "__fireClockMetricsTest"));

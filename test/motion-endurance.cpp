@@ -7,6 +7,7 @@
 // stream thread does it (small irregular top-ups, splices at arbitrary
 // boundaries, amplitude, frequency and phase changes mid-stream) over long
 // horizons, every segment checked against the caps as the controller does.
+#include "sweep.h"
 #include <Motion/Lane.h>
 #include <cmath>
 #include <cstdio>
@@ -178,8 +179,10 @@ static void rig() {
   struct Case {
     double a1, f1, a2, f2;
   } cases[] = {{4, 100, 4, 100}, {3, 100, 4, 100}, {4, 50, 4, 100}, {2, 100, 6, 100}};
+  // Cut: two of the three seeds.
+  const unsigned seeds = fullSweep() ? 3 : 1;
   for (const Case &c : cases)
-    for (unsigned seed = 1; seed <= 3; seed++) {
+    for (unsigned seed = 1; seed <= seeds; seed++) {
       int k = 0;
       const Run r = stream(ideal, 60, seed, [&](std::mt19937 &rng, uint64_t now) {
         const bool second = k++ % 2;
@@ -190,7 +193,7 @@ static void rig() {
         printf("    %.0f V %.0f Hz -> %.0f V %.0f Hz seed %u: fault %d\n", c.a1, c.f1, c.a2,
                c.f2, seed, int(r.fault));
     }
-  printf("  rig sequences: 4 cases x 3 seeds x 60 s\n");
+  printf("  rig sequences: 4 cases x %u seeds x 60 s\n", seeds);
 }
 
 // Random rings, centres, phases and request patterns: whatever the lane
