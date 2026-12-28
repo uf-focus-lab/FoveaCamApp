@@ -31,7 +31,6 @@ import { pipeReadFrameFields } from "@lib/orchestrator/shm-messages";
 import type { CaptureAttachment } from "@orchestrator/capture-helper";
 import { fakeConnectors } from "./helpers/fake-connectors";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { nodeId } from "@lib/orchestrator/graph-contract";
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import type { Point2d } from "core/Geometry";
 import { createEndpointPair, flush } from "./fake-endpoint";
@@ -101,8 +100,6 @@ const ctl = vi.hoisted(() => ({
   captureSnapshot: null as null | ((reset: boolean, indexed: boolean) => any),
   /** Ordered teardown-relevant events. */
   events: [] as string[],
-  /** Cameras held without a view, armed and restored, in order. */
-  cameras: [] as string[],
   triggerOn: [] as string[],
   triggerOff: [] as string[],
   reports: [] as string[],
@@ -247,7 +244,6 @@ vi.mock("core/Aravis", () => ({
 vi.mock("@orchestrator/camera-trigger", () => ({
   enableHardwareTrigger: async (lease: { camera: FakeCam }) => {
     ctl.triggerOn.push(lease.camera.serial);
-    ctl.cameras.push(`arm ${lease.camera.serial}`);
     // arv_camera_set_trigger resets the activation (camera-trigger.ts).
     lease.camera.features.TriggerMode = "On";
     lease.camera.features.TriggerActivation = "RisingEdge";
@@ -257,7 +253,6 @@ vi.mock("@orchestrator/camera-trigger", () => ({
     if (lease.camera.features.ExposureMode === "TriggerWidth")
       throw new Error("Blackfly S refuses TriggerMode=Off while in TriggerWidth");
     ctl.triggerOff.push(lease.camera.serial);
-    ctl.cameras.push(`restore ${lease.camera.serial}`);
     lease.camera.features.TriggerMode = "Off";
   },
 }));
@@ -521,16 +516,12 @@ function watchedGraph() {
   const graph = memoryGraph();
   ctl.emit = graph.emit;
   const nodes = () => graph.report().filter(({ epoch }) => epoch).map(({ id }) => id);
-  let held: string[] = [];
   setGraph({
     ...graph,
     apply(owner, description) {
       if (ctl.graphError && description.nodes) throw ctl.graphError;
       if (ctl.refusedNode && description.nodes?.[ctl.refusedNode]) throw new Error("no such node");
       const before = nodes(), applied = graph.apply(owner, description), after = nodes();
-      const holding = (description.holds ?? []).filter(({ maxHz }) => !maxHz).map(({ pipe }) => pipe);
-      ctl.cameras.push(...holding.filter(id => !held.includes(id)).map(id => `hold ${id}`), ...held.filter(id => !holding.includes(id)).map(id => `release ${id}`));
-      held = holding;
       const gone = before.filter(id => !after.includes(id));
       for (const [id, { params }] of Object.entries(description.nodes ?? {})) ctl.params[id] = params;
       if (gone.length) ctl.ending?.(gone);
@@ -571,7 +562,6 @@ async function harness(
   });
   ctl.captureSnapshot = null;
   ctl.events.length = 0;
-  ctl.cameras.length = 0;
   ctl.triggerOn.length = 0;
   ctl.triggerOff.length = 0;
   ctl.reports.length = 0;
@@ -1297,47 +1287,6 @@ describe("streamed scans", () => {
     expect(ctl.motion.cancelled).toHaveLength(2);
     expect(h.triple.leases.L.camera.features.TriggerMode).toBe("Off");
     expect(ctl.events).toEqual(["lease-release"]);
-  });
-});
-
-describe("a running scan keeps its cameras acquiring", () => {
-  const steps = (h: Harness) => {
-    const [l, r] = (["L", "R"] as const).map(eye => h.triple.leases[eye].camera.serial);
-    const both = (what: string, at = (serial: string) => serial) => [`${what} ${at(l!)}`, `${what} ${at(r!)}`];
-    return { hold: both("hold", nodeId.convert), arm: both("arm"), restore: both("restore"), release: both("release", nodeId.convert) };
-  };
-
-  it("held before a camera is armed, through a new pattern, and until the cameras are restored", async () => {
-    const h = await harness(), { hold, arm, restore, release } = steps(h);
-    expect(await h.call("startScan"), h.tele.scan_blocked).toBe(true);
-    await h.setState("scan_mode", "zigzag");
-    await vi.advanceTimersByTimeAsync(200);
-    await settle(30);
-    expect(h.lastScan("L")!.program.shape.kind).toBe("snake");
-    expect(ctl.cameras.slice(0, 4)).toEqual([...hold, ...arm]);
-    expect(ctl.cameras.filter(step => /^(hold|release)/.test(step))).toEqual(hold);
-    ctl.cameras.length = 0;
-    await h.call("stopScan");
-    expect(ctl.cameras.slice(0, 2).sort()).toEqual(restore.sort());
-    expect(ctl.cameras.slice(2)).toEqual(release);
-  });
-
-  it("let go after a start that failed with the cameras armed", async () => {
-    const h = await harness({ modes: ["Timed"] }), { hold, release } = steps(h);
-    Object.defineProperty(h.triple.leases.R.camera, "exposure_range", { value: { min: 20, max: 90_000 } });
-    expect(await h.call("startScan")).toBe(false);
-    expect(ctl.cameras.slice(0, 2)).toEqual(hold);
-    expect(ctl.cameras.slice(-2)).toEqual(release);
-  });
-
-  it("let go after the cameras are restored when the visit closes", async () => {
-    const h = await harness(), { restore, release } = steps(h);
-    await h.call("startScan");
-    ctl.cameras.length = 0;
-    h.session.releaseResources();
-    await h.session.drained();
-    expect(ctl.cameras.slice(0, 2).sort()).toEqual(restore.sort());
-    expect(ctl.cameras.slice(2)).toEqual(release);
   });
 });
 

@@ -91,13 +91,19 @@ export function createWiring({ s, triple, centerAngles, declare, inputOf, linkEx
       throw e;
     }
   }
-  function releaseCameras(): void {
-    if (!acquiring) return;
-    acquiring = false;
+  /** Lets them go once `restore` has run, whatever came of it. */
+  async function releaseCameras(restore: () => Promise<void>): Promise<void> {
     try {
-      declare();
-    } catch (e) {
-      report("mirror-link", `camera hold release failed: ${errorLine(e)}`, "warning");
+      await restore();
+    } finally {
+      if (acquiring) {
+        acquiring = false;
+        try {
+          declare();
+        } catch (e) {
+          report("mirror-link", `camera hold release failed: ${errorLine(e)}`, "warning");
+        }
+      }
     }
   }
 

@@ -354,13 +354,11 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     async function disarmCameras(): Promise<void> {
       const held = cameras;
       cameras = null;
-      try {
+      await wiring.releaseCameras(async () => {
         const failures = await held?.restore() ?? [];
         if (failures.length)
           report("mirror-link", `camera timing restore incomplete: ${failures.join("; ")}`, "warning");
-      } finally {
-        wiring.releaseCameras();
-      }
+      });
     }
 
     // -- the run -------------------------------------------------------------

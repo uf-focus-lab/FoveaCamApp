@@ -134,17 +134,36 @@ describe("a reader", () => {
 });
 
 describe("the hold on the scanned cameras", () => {
-  it("is taken once, let go once, and stays through a pattern change", () => {
-    const { wiring, fly, took } = make({ decoding: false });
-    expect(took(wiring.releaseCameras)).toEqual([]);
-    expect(took(() => { wiring.holdCameras(); wiring.holdCameras(); })).toEqual(["graph"]);
+  const restore = async () => void calls.push("restore");
+
+  it("is taken once, before a camera is armed, and let go once they are restored", async () => {
+    const { wiring } = make({ decoding: false });
+    await wiring.releaseCameras(restore);
+    expect(calls).toEqual(["restore"]);
+    calls.length = 0;
+    wiring.holdCameras();
+    calls.push("arm");
+    wiring.holdCameras();
+    await wiring.releaseCameras(restore);
+    expect(calls).toEqual(["graph", "arm", "restore", "graph"]);
+    expect(wiring.acquiring).toBe(false);
+  });
+
+  it("stays through a pattern change and the end of the scan's pipes", () => {
+    const { wiring, fly } = make({ decoding: false });
+    wiring.holdCameras();
     fly(eye("sawtooth"));
     wiring.syncScanPipes();
     fly(eye("ellipse"));
     wiring.syncScanPipes();
     wiring.retireScanPipes();
     expect(wiring.acquiring).toBe(true);
-    expect(took(() => { wiring.releaseCameras(); wiring.releaseCameras(); })).toEqual(["graph"]);
+  });
+
+  it("is let go after a restore that failed", async () => {
+    const { wiring } = make();
+    wiring.holdCameras();
+    await expect(wiring.releaseCameras(() => Promise.reject(new Error("lost")))).rejects.toThrow("lost");
     expect(wiring.acquiring).toBe(false);
   });
 
