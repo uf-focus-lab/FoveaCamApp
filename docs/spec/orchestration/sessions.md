@@ -18,7 +18,7 @@ Every feature is an **orchestrator session** speaking a typed **contract**:
   protocol (`processes.md` §5).
 - **ServerSession** (orchestrator): owns the implementation. The app's session and the
   shared `pipes`, `system` and `controller` register with the **Hub**, which attaches every incoming client channel to
-  every session and routes per-session subscribe/unsubscribe.
+  every session and routes which views observe which session.
 - **Renderer client** (`useSession(contract, name)` in
   `lib/orchestrator/client.ts`): reactive state/telemetry mirrors, `call()`
   for commands, `frame()` refs for frame topics.
@@ -31,24 +31,29 @@ Notable channel semantics:
   views see no repeat. A local edit newer than the seed stands, and credited
   streams follow with their own first value. A subscriber without a scope is
   seeded on the live topics when its channel first subscribes.
-- **`hardware: true`** in a contract marks a session that opens cameras while
-  active. The hub idles exactly these before an app switch, a camera handoff
-  and process end.
+- **`hardware: true`** in a contract marks a session that opens cameras.
+  The hub ends exactly these before an app switch and at process end.
 - **Frame topics** gate on declared interest and coalesce under backpressure
   (latest-wins); a cached last payload replays to a late subscriber (V4) so
   one-shot topics (capture results) are not lost by open-after-publish.
 - **State writes** echo to every *other* window, never the originator —
   a rapid local write sequence must not be clobbered by its own stale echo.
-- **Passive subscription** (`{ passive: true }`): observe telemetry/state
-  without activating the session (V12 — opening the profiler must not start
-  actuation loops or camera taps). Activation is subscriber-refcounted:
-  first active subscriber acquires resources, last one leaving drains.
+- **A subscription only observes** (V12): no window starts or stops a session by looking at it.
 
 ### The visit {#visit}
 
 **A process serves one app: MAIN forks it with the app's id (`FOVEA_APP`), and it builds that app's
 session alone.** Asking it for another app's session answers `not_this_app`. The session is imported and
 built without an await, so nothing MAIN sent since the fork can be missed.
+
+**The visit starts when MAIN says the hardware is clear, and ends only when MAIN ends it**: Home, a
+switch, the window's close, the kill button, quit, or the process dying. It is never a count. Windows,
+peers and the Agent attach and detach in between. A reload is the same window detaching and attaching:
+the cameras, the graph and the mirrors go on, and a window that crashed leaves them so until MAIN acts.
+
+An edit or a command may come before the opening is done. An edit holds once the app is ready. A claim
+ends with its peer's connection or with the process. What was reported before the app's window attached is
+sent to it when it does.
 
 ## 2. Resource scopes (`defineResourceSession`)
 
@@ -57,8 +62,8 @@ Sessions with hardware own their lifecycle through a **ResourceScope**:
 - `scope.use(acquire, release)` — acquire a resource; releases run LAST,
   after every deferred cleanup (leases outlive the loops using them).
 - `scope.defer(cleanup)` — LIFO cleanup drain, async-aware.
-- `scope.cancelled` + generation tokens — a stale activation (user switched
-  away mid-acquire) can never mutate the next one's state.
+- `scope.cancelled` + generation tokens — a stale opening (the operator left
+  mid-acquire) can never mutate the next one's state.
 - `idle()` returns a drain promise; `drained()` awaits every in-flight
   release, including ordered async teardown (stop capture → flush recording →
   release leases). This is what the window-switch drain (`processes.md` §3)

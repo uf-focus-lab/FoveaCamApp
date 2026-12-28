@@ -203,6 +203,7 @@ function harness() {
   const client = new Channel(clientEp);
   session.attach(server);
   session.subscribe(server);
+  session.open();
 
   const tele: Record<string, unknown> = {};
   client.on(topic.telemetry("calibrate-intrinsic"), (patch: Record<string, unknown>) =>

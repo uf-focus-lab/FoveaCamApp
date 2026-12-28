@@ -59,7 +59,7 @@ Code comments cite these ids; the defining discussion is in the linked doc.
 | V11 | Preloads: one build per entry — sandboxed preloads cannot require sibling chunks | `processes.md` |
 | V11b | Preloads emit CJS named `.cjs` (unsandboxed preloads load `.mjs` as real ESM) | `processes.md` |
 | V11c | No `createRequire(import.meta.url)` in preloads (vite CJS shim resolves to the dev-server URL) | `processes.md` |
-| V12 | Opening the profiler must not activate control sessions — passive subscription | `sessions.md` |
+| V12 | Opening the profiler must not start control sessions — a subscription only observes | `sessions.md` |
 | FW5 | The native motion stream is the only writer of SEGMENTS, TRIGGERS and HALT; sessions command it through a motion lease | `controller.md` |
 
 ## Other load-bearing facts

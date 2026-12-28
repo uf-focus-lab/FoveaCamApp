@@ -67,11 +67,12 @@ describe("activation cancelled at each await", () => {
     async (_step, pending) => {
       const h = harness();
       h.session.subscribe(h.server);
+      h.session.open();
       for (let i = 0; i < pending; i++) h.gates[i]!.open();
       await settle();
       expect(h.held.size).toBe(pending);
 
-      h.session.unsubscribe(h.server);
+      h.session.releaseResources();
       await h.session.drained();
 
       expect(h.held.size).toBe(0);
@@ -86,11 +87,12 @@ describe("activation cancelled at each await", () => {
   it("close after a completed activation drains all and still aborts the signal", async () => {
     const h = harness();
     h.session.subscribe(h.server);
+    h.session.open();
     for (const g of h.gates) g.open();
     await settle();
     expect(h.held.size).toBe(STEPS.length);
 
-    h.session.unsubscribe(h.server);
+    h.session.releaseResources();
     await h.session.drained();
     expect(h.held.size).toBe(0);
     expect(h.log.aborted).toBe(true);
@@ -113,8 +115,9 @@ describe("activation cancelled at each await", () => {
     }));
     const ch = new Channel(createEndpointPair()[0]);
     session.subscribe(ch);
+    session.open();
     await settle();
-    session.unsubscribe(ch);
+    session.releaseResources();
     const drained = session.drained();
     gates[0]!.open();
     await drained;
@@ -135,8 +138,9 @@ describe("activation cancelled at each await", () => {
     }));
     const ch = new Channel(createEndpointPair()[0]);
     session.subscribe(ch);
+    session.open();
     await settle();
-    session.unsubscribe(ch);
+    session.releaseResources();
     await session.drained();
     expect(order).toEqual(["lease"]);
     expect(errors).toHaveBeenCalledWith("[throwing]", expect.stringContaining("recorder stuck"));

@@ -37,7 +37,7 @@ describe("session drain (multi-window)", () => {
         idleDone = true;
       },
     }));
-    session.subscribe(fakeChannel());
+    session.open();
     session.dispose(); // starts the async idle
 
     let settled = false;
@@ -63,7 +63,7 @@ describe("session drain (multi-window)", () => {
         throw new Error("release failed");
       },
     }));
-    session.subscribe(fakeChannel());
+    session.open();
     session.dispose();
     await session.drained(); // swallowed (reported), not propagated
   });

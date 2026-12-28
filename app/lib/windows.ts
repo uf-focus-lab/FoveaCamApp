@@ -305,7 +305,7 @@ export const WINDOWS: Record<WindowClass, WindowSpec> = {
     // `Debugger.vue` full-window; disparity-scope is its first real user — a
     // vertical stack of the match strip + per-side correlation heatmaps).
     // Owner-bound — closes with its opener app. Projection-style: renderer
-    // preload (shm reader), passive subscriber (never drains/switches the app,
+    // preload (shm reader), observer (never drains/switches the app,
     // never counts for welcome).
     singleton: false,
     exclusive: false,

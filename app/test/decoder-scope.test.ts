@@ -25,11 +25,8 @@ describe("MirrorLink decoder observation scopes", () => {
     const { useSession, useSessionStatus } = await import("@lib/orchestrator/client");
     const hub = new Hub();
     const session = hub.add(new ServerSession(name, contract));
-    const activate = vi.fn(), idle = vi.fn();
-    session.onActivate(activate).onIdle(idle);
     const statusScope = effectScope(), disposedBeforeConnect = effectScope();
-    const partialScope = effectScope(), liveScope = effectScope(), passiveScope = effectScope();
-    const oldScope = effectScope(), newScope = effectScope();
+    const partialScope = effectScope(), liveScope = effectScope(), otherScope = effectScope(), lateScope = effectScope();
 
     const status = statusScope.run(() => useSessionStatus(name))!;
     const disposed = disposedBeforeConnect.run(() => useSession(contract, name))!;
@@ -56,50 +53,34 @@ describe("MirrorLink decoder observation scopes", () => {
     };
     try {
       await turn();
-      expect(activate).not.toHaveBeenCalled();
       publish(1);
       await turn();
-      const preview = partialScope.run(() => useSession(partial, name, { passive: true }))!;
+      const preview = partialScope.run(() => useSession(partial, name))!;
       const live = liveScope.run(() => useSession(contract, name))!;
-      const passive = passiveScope.run(() => useSession(contract, name, { passive: true }))!;
+      const other = otherScope.run(() => useSession(contract, name))!;
       await turn();
-      expect(activate).toHaveBeenCalledTimes(1);
       expect(live.telemetry.ring.L?.source?.seq).toBe(1);
       liveScope.stop();
       statusScope.stop();
       expect(disposed.telemetry.ring.L).toBeNull();
       await turn();
-      expect(idle).toHaveBeenCalledTimes(1);
       publish(2);
       await turn();
       expect(preview.telemetry.ready).toBe(true);
-      await vi.waitFor(() => expect(passive.telemetry.ring.L?.source?.seq).toBe(2));
+      await vi.waitFor(() => expect(other.telemetry.ring.L?.source?.seq).toBe(2));
       expect(status.error).toBeNull();
       partialScope.stop();
       publish(3);
       await turn();
-      await vi.waitFor(() => expect(passive.telemetry.ring.L?.source?.seq).toBe(3));
+      await vi.waitFor(() => expect(other.telemetry.ring.L?.source?.seq).toBe(3));
 
-      oldScope.run(() => useSession(contract, name));
-      await turn();
-      expect(activate).toHaveBeenCalledTimes(2);
       session.dispose();
       session.telemetry({ ready: false, ring: empty });
+      const late = lateScope.run(() => useSession(contract, name))!;
       await turn();
-      expect(passive.telemetry.ring.L).toBeNull();
-      expect(idle).toHaveBeenCalledTimes(2);
-      const reopened = newScope.run(() => useSession(contract, name))!;
-      await turn();
-      expect(reopened.telemetry.ring.L).toBeNull();
-      expect(activate).toHaveBeenCalledTimes(3);
-      oldScope.stop();
-      await turn();
-      expect(idle).toHaveBeenCalledTimes(2);
-      newScope.stop();
-      await turn();
-      expect(idle).toHaveBeenCalledTimes(3);
+      expect(late.telemetry.ring.L).toBeNull();
     } finally {
-      for (const scope of [statusScope, partialScope, liveScope, passiveScope, oldScope, newScope]) scope.stop();
+      for (const scope of [statusScope, partialScope, liveScope, otherScope, lateScope]) scope.stop();
       route.get("close")?.({ data: undefined });
       vi.unstubAllGlobals();
     }

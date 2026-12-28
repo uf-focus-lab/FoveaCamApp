@@ -63,13 +63,14 @@ function start(camerasOptional = false) {
     call: (name: string, arg?: unknown) => client.request(topic.command("kit", name), arg),
     async visit() {
       session.subscribe(server);
+      session.open();
       for (let i = 0; i < 10; i++) await flush();
     },
     async settled() {
       for (let i = 0; i < 30; i++) await flush();
     },
     async leave() {
-      session.unsubscribe(server);
+      session.releaseResources();
       await session.drained();
       await flush();
     },

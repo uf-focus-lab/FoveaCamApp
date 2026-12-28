@@ -27,7 +27,7 @@ function app(hub: ConnectorHub) {
   const link = hub.attachApp(message => queueMicrotask(() => receive(structuredClone(message))));
   const receive = attachConnector(sessions, message => { link.receive(structuredClone(message)); });
   const channel = new Channel(createEndpointPair()[1]);
-  return { session, steer, link, open: () => session.subscribe(channel), close: () => session.unsubscribe(channel) };
+  return { session, steer, link, open: () => (session.subscribe(channel), session.open()), close: () => session.releaseResources() };
 }
 const listed = (hub: ConnectorHub) => hub.dispatcher.lists().find(({ peer }) => peer === "manual-control")?.list;
 const steer = (hub: ConnectorHub) => hub.dispatcher.request("strip", "manual-control.steer", target);

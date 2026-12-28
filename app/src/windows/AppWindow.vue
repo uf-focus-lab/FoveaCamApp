@@ -60,8 +60,7 @@ const noCapture = computed(() => sessionDown.value ? "Orchestrator stopped" : cu
 const captureTooltip = computed(() => noCapture.value || "Capture preview (Cmd/Ctrl-S); save immediately (Cmd/Ctrl-Shift-S)");
 
 // Spin-up progress overlay: observe the hosted session's
-// status generically (passive — the app's own module drives the active
-// subscription that triggers activation). While the session reports an in-flight
+// status generically. While the session reports an in-flight
 // progress list AND the user hasn't dismissed it, cover the blank app area with
 // the reusable ProgressMonitor. The dismiss RESETS whenever a NEW spin-up begins
 // (progress transitions null → non-null), so dismissing a stale run never

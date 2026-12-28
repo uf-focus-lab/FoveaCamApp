@@ -184,21 +184,21 @@ Named limits:
 
 Source: `app/lib/orchestrator/progress.ts`
 
-A session declares an UPFRONT list of steps at the start of its activation and transitions
+A session declares an UPFRONT list of steps at the start of its opening and transitions
 each one (pending → active → done) as it works; the list rides the per-session STATUS
 channel (`SessionStatus.progress`) so every subscribed window renders a progress overlay
 generically — no typed contract per app. Renderer-safe and Vue-free on purpose, and a LEAF
 (no import of runtime.ts / protocol.ts) so `SessionStatus` in protocol.ts can reference
 `ProgressItem` without an import cycle.
 
-A failing activation leaves the list frozen and reports through `fail()`. While the session
+A failing opening leaves the list frozen and reports through `fail()`. While the session
 has an error, the overlay draws the frozen active step as failed (the error as its tooltip)
 and the steps after it as skipped, and the error banner stays above the overlay.
 
 A [rig app](./orchestrator-runtime.md#rig-app) whose opening failed, or that found no cameras, sets
 `SessionStatus.reopen`; the other apps do not offer it.
-The banner then shows a retry button, which sends `topic.reopen`: the session goes idle and opens
-again in the same process, and the windows keep their subscriptions. It is ignored unless `reopen` is
+The banner then shows a retry button, which sends `topic.reopen`: the session lets go of what it held
+and opens again in the same process and visit. It is ignored unless `reopen` is
 set, and it is cleared as soon as that starts. A process that died is the crash bar's.
 
 ## PID-override contract fragment {#pid-override-contract}

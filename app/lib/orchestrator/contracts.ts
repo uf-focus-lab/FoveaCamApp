@@ -197,13 +197,6 @@ export const system = defineContract({
   frames: [] as const,
   commands: {
     listCameras: cmd<void, CameraInfo[]>(),
-    /**
-     * Force-release every camera the orchestrator holds and resolve once the
-     * native handles are closed. Non-migrated renderer modules call this before
-     * opening cameras directly, so the orchestrator hands back the per-process
-     * exclusive device claim (see camera registry).
-     */
-    releaseCameras: cmd<void, void>(),
     /** One-shot aggregated perf document — see `PerfSnapshot`. */
     perfSnapshot: cmd<void, PerfSnapshot>(),
   },

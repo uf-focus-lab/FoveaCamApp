@@ -106,8 +106,9 @@ async function setup() {
   client.on(topic.telemetry("split-tracking"), (patch: Record<string, unknown>) => Object.assign(telemetry, patch));
   session.attach(server);
   session.subscribe(server);
+  session.open();
   close = async () => {
-    session.unsubscribe(server);
+    session.releaseResources();
     await session.drained();
   };
   for (let i = 0; i < 10; i++) await flush();
@@ -117,6 +118,7 @@ async function setup() {
     leave: () => close!(),
     async visit() {
       session.subscribe(server);
+      session.open();
       for (let i = 0; i < 10; i++) await flush();
       await settle();
     },

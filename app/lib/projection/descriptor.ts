@@ -23,7 +23,7 @@ function acceptsCodecVersion(v: unknown): boolean {
   return typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= PANE_CODEC_VERSION;
 }
 
-/** A Channel frame source — the classic projection path (passive `useSession`). */
+/** A Channel frame source — the classic projection path (`useSession`). */
 export type FramePaneSource = { kind: "frame"; session: string; frame: string };
 /** An advertised SHM pipe source — `usePipeView` over the pipes session. */
 export type PipePaneSource = { kind: "pipe"; id: string };

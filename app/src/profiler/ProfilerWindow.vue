@@ -4,9 +4,8 @@
  * You may find the full license in project root directory.
  --------------------------------------------------------- -->
 
-<!-- The profiler window — read-only over existing telemetry. `system` is the
-     always-on session; controller and pipes are passive observers so
-     opening the profiler never starts actuation loops or camera taps.
+<!-- The profiler window — read-only over existing telemetry: it
+     observes the sessions, so opening it never starts actuation loops or camera taps.
      spec: docs/spec/orchestration/profiler-graph.md (per-instance binding: #binding) -->
 
 <script setup lang="ts">
@@ -83,7 +82,7 @@ const endState = computed(() =>
 );
 
 const sys = useSession(system, "system");
-const ctrl = useSession(controller, "controller", { passive: true });
+const ctrl = useSession(controller, "controller");
 const motion = computed(() => ctrl.telemetry.motion);
 
 const controllerState = computed(() => {
@@ -166,7 +165,7 @@ const saturated = computed(() => workloads.value.filter((w) => stateOf(w) === "s
 // same 1 Hz workload rows + advertised pipes) remains the FALLBACK for an
 // older orchestrator / graph builder not injected. Passive subscription:
 // discovery state only, no pipe connects (fallback input).
-const pipesSession = useSession(pipes, "pipes", { passive: true });
+const pipesSession = useSession(pipes, "pipes");
 const graphSeq = ref(0);
 const graphTopology = ref<GraphTopology | null>(null);
 

@@ -44,6 +44,7 @@ function setup() {
   };
   session.attach(chServer);
   session.subscribe(chServer);
+  session.open();
   return { session, chClient, chServer, transports, sent };
 }
 
@@ -105,7 +106,7 @@ describe("V4: one-shot frame replay on late interest", () => {
   it("clears the cache when the session goes idle, so a later interest gets nothing replayed", async () => {
     const { session, chClient, chServer } = setup();
     await chClient.request(topic.command("v4", "publish"), 1);
-    session.unsubscribe(chServer); // the only subscriber leaves -> idle -> cache cleared
+    session.releaseResources(); // the only subscriber leaves -> idle -> cache cleared
 
     const received: number[] = [];
     chClient.onFrame(topic.frame("v4", "r"), (p) => received.push(p.shape[0]));

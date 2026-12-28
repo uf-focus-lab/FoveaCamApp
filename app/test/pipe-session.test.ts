@@ -71,6 +71,7 @@ function harness(specs: PipeSpec[]) {
   const client = new Channel(clientEp);
   session.attach(server);
   session.subscribe(server);
+  session.open();
 
   let pipesState: Record<string, { spec: PipeSpec; epoch: number }> = {};
   client.on(topic.state("pipes"), (patch: { key: string; value: never }) => {
@@ -170,6 +171,7 @@ describe("pipe session connect-ledger reconciliation", () => {
     const client = new Channel(clientEp);
     session.attach(server);
     session.subscribe(server);
+    session.open();
     const call = <T = unknown>(cmd: string, arg?: unknown) =>
       client.request<T>(topic.command("pipes", cmd), arg);
     const [peerServerEp, peerClientEp] = createEndpointPair();

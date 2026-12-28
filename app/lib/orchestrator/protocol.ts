@@ -202,11 +202,9 @@ type Wire = Req | Res | Evt | Frame | Fack | FrameInterest;
 
 export type SessionSubscription = {
   name: string;
-  passive?: boolean;
-  scope?: number;
+  /** The view, unique in its window. */
+  scope: number;
 };
-
-export type SessionSubscriptionPayload = string | SessionSubscription;
 
 /** Minimal duplex an `Endpoint` must provide; adapters wrap DOM and Electron
  *  ports onto this shape (see client.ts / orchestrator/runtime.ts). */
@@ -572,9 +570,7 @@ export const topic = {
   patch: (session: string) => `patch:${session}`,
   /** A request: `{ paths }`. The operator ends the claims on them. */
   takeOver: (session: string) => `takeover:${session}`,
-  // Per-session interest. Payload is either the legacy session name or
-  // `{ name, passive?: boolean, scope?: number }`; passive observers receive state/telemetry
-  // without counting toward session activation.
+  // A view observes a session: `SessionSubscription`. It changes nothing in it.
   subscribe: "__sub__",
   unsubscribe: "__unsub__",
   /** Runs a failed opening again, in the same process. Payload is the session name. */

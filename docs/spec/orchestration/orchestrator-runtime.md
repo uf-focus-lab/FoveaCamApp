@@ -76,8 +76,8 @@ Each activation gets a `ResourceScope` that owns the cleanups registered during
 4. Hardware release: after the drain, every [motion lease](./controller.md#motion-lease)
    held under the session's name is released by owner, whatever the cleanups did.
 
-`ServerSession.releaseResources()` forces the session idle and clears its active
-interest and frame cache; Agent and passive observers stay subscribed. `dispose()` is the
+`ServerSession.open()` starts the [visit](./sessions.md#visit); `releaseResources()` ends it and clears
+the frame cache, and whoever observes the session stays subscribed. `dispose()` is the
 process-end form: it also reverts Agent patches and drops subscribers. A `setState` of a
 key absent from the contract state is ignored and reported, and each watcher runs
 guarded, so the peer echo always happens. Each channel-closed hook and session detach on
@@ -120,8 +120,7 @@ refuses calls, finishes files, then undoes the visit in reverse, cameras last.
    output off a new visit waits as any does; with it on, the eyes move to the visit's aim, though the
    visit before was still `waiting` for a command.
 
-7. **A window reload gives the mirrors no new target.** The visit ends, so the drivers go off and the
-   eyes relax; the next visit sends them back to where they were aimed. **What someone set is state,
+7. **A window reload gives the mirrors no new target**: the visit goes on. **What someone set is state,
    checked where it is used; what a loop found or a visit left is the session's own. A set made while
    closed counts as made at the opening.** Whole Rig sends nothing until a run starts.
 
@@ -194,7 +193,7 @@ Window taxonomy:
 - `app` — ≤ 1 at a time (apps are mutually exclusive over camera leases + the controller).
 - `profiler` — 0..N utility; one per orchestrator instance, each pins to the app instance
   alive when it was opened and outlives it frozen; does not count toward the welcome rule.
-- `projection` — 0..N single-stream viewers (passive subscribers, never exclusive, never
+- `projection` — 0..N single-stream viewers (never exclusive, never
   counted for the welcome rule, survive their source app's close).
 - `viewer` — 0..N recorder playback windows, ONE PER `.fcap`/`.fovea` file (non-exclusive,
   never counted for the welcome rule, STANDALONE: never touches the orchestrator).
@@ -209,8 +208,8 @@ confirmed dead + swept — main signals this with a "hardware-clear" message. Ar
 per-process exclusive, so acquisition serializes even while spin-up overlaps the old
 instance's teardown. Every hardware chokepoint (`registry.acquire`/`acquireMany`,
 `controller.connect`) awaits `awaitHardwareClear()` before opening a device, so the deferral
-is ONE gate, not scattered per-session. While something waits, the gate reports a "waiting"
-state so the orchestrator surfaces a named progress step. The gate is DISARMED by default so
+is ONE gate, not scattered per-session. With it the [visit](./sessions.md#visit) starts; until then
+`system` shows the named step the window waits for. The gate is DISARMED by default so
 unit tests never block; the orchestrator process `arm()`s it at boot, then
 `signalHardwareClear()` opens it exactly once. Vue-free.
 

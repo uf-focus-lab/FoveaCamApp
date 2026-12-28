@@ -62,7 +62,7 @@ describe("Channel close", () => {
 });
 
 describe("ServerSession drain", () => {
-  it("releaseResources idles but keeps agent and passive observers", async () => {
+  it("releaseResources idles but keeps its observers", async () => {
     const idle = vi.fn();
     const session = defineSession("s", contract, () => ({ commands: { ping: () => 1 }, idle }));
     const events: unknown[] = [];
@@ -73,6 +73,7 @@ describe("ServerSession drain", () => {
     const telemetry: unknown[] = [];
     client.on(topic.telemetry("s"), (d) => telemetry.push(d));
     session.subscribe(server);
+    session.open();
     session.releaseResources();
     expect(idle).toHaveBeenCalledTimes(1);
     session.telemetry({ ready: true });
@@ -80,6 +81,7 @@ describe("ServerSession drain", () => {
     expect(events).toContainEqual({ kind: "telemetry", patch: { ready: true } });
     expect(telemetry).toContainEqual({ ready: true });
     session.subscribe(server);
+    session.open();
     session.releaseResources();
     expect(idle).toHaveBeenCalledTimes(2);
   });
@@ -105,6 +107,7 @@ describe("renderer setState", () => {
     const peerServer = new Channel(ep4);
     session.attach(peerServer);
     session.subscribe(peerServer);
+    session.open();
     const echoes: unknown[] = [];
     peer.on(topic.state("w"), (d) => echoes.push(d));
     return { session, writer, watched, echoes };
@@ -156,7 +159,7 @@ describe("a window's channel", () => {
     const channel = new Channel(client);
     const call = (command: string) => channel.request(topic.command(...command.split(".") as [string, string]))
       .then(() => "ok", (error: { code?: string }) => error.code);
-    return { app, ran, activated, channel, call };
+    return { hub, app, ran, activated, channel, call };
   }
 
   it.each<[WindowCaller | null, string[], string[]]>([
@@ -176,28 +179,38 @@ describe("a window's channel", () => {
     expect(ran).toEqual(allowed);
   });
 
-  it.each([
-    [{ class: "projection" }, 1, []],
-    [{ class: "debug", app: "mirror-link" }, 1, []],
-    [{ class: "profiler" }, 1, ["system"]],
-    [{ class: "config" }, 1, []],
-    [{ class: "app", app: "mirror-link" }, 5, ["mirror-link", "controller"]],
-  ] as [WindowCaller, number, string[]][])("%j writes and activates only what is its own", async (caller, gain, active) => {
-    const { app, channel, activated } = windowOf(caller);
-    channel.emit(topic.setState("mirror-link"), { key: "gain", value: 5 });
-    for (const name of ["mirror-link", "controller", "system"]) channel.emit(topic.subscribe, { name, scope: 1 });
-    await flush();
-    expect(app.state.gain).toBe(gain);
-    expect(activated).toEqual(active);
-  });
-
-  it("observes any session passively", async () => {
-    const { channel, activated } = windowOf({ class: "projection" });
+  it.each<[WindowCaller, boolean]>([
+    [{ class: "projection" }, false],
+    [{ class: "debug", app: "mirror-link" }, false],
+    [{ class: "profiler" }, false],
+    [{ class: "config" }, false],
+    [{ class: "app", app: "mirror-link" }, true],
+  ])("%j observes, and writes and reopens only its own app", async (caller, own) => {
+    const { hub, app, channel, activated } = windowOf(caller);
     const seeds: unknown[] = [];
     channel.on(topic.seed("mirror-link", 2), (seed) => seeds.push(seed));
-    channel.emit(topic.subscribe, { name: "mirror-link", scope: 2, passive: true });
+    channel.emit(topic.subscribe, { name: "mirror-link", scope: 2 });
+    channel.emit(topic.setState("mirror-link"), { key: "gain", value: 5 });
     await flush();
-    expect(seeds).toHaveLength(1);
-    expect(activated).toEqual([]);
+    expect([seeds.length, app.state.gain, activated]).toEqual([1, own ? 5 : 1, []]);
+    hub.open();
+    expect(activated).toEqual(["mirror-link", "controller", "pipes", "system"]);
+    app.offerReopen();
+    channel.emit(topic.reopen, "mirror-link");
+    await flush();
+    expect(activated.length).toBe(own ? 5 : 4);
+  });
+
+  it("the app's window is told what was reported before it attached", async () => {
+    const hub = new Hub();
+    hub.reportError("camera", "R is missing");
+    const told = (caller: WindowCaller) => {
+      const posted: { t?: string; d?: unknown }[] = [];
+      hub.attach({ start() {}, close() {}, on() {}, postMessage: (data: object) => posted.push(data) } as never, { caller });
+      return posted.filter(({ t }) => t === topic.error).length;
+    };
+    expect(told({ class: "profiler" })).toBe(0);
+    expect(told({ class: "app", app: "mirror-link" })).toBe(1);
+    expect(told({ class: "app", app: "mirror-link" })).toBe(0);
   });
 });

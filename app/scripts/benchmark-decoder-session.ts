@@ -56,7 +56,7 @@ export function attachReplayRenderer(window: ReplayWindow) {
   channel.on(summaryTopic, value => summary.resolve(value as RendererSummary));
   worker.on("error", error => summary.reject(error));
   session.attach(channel);
-  session.subscribe(channel, { passive: true });
+  session.subscribe(channel);
   let ring: DecoderEyes = { L: null, R: null };
   return {
     publish(role: keyof DecoderEyes, readout: RingReadout) {

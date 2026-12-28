@@ -47,19 +47,17 @@ describe("the session table is what each window's UI calls", () => {
     }
   });
 
-  it("only the app and the profiler activate a session", () => {
-    for (const kind of ["debug", "projection", "config"] as const)
+  it("only the app opens a session again", () => {
+    for (const kind of ["debug", "projection", "config", "profiler"] as const)
       for (const session of ["mirror-link", "controller", "pipes", "system"])
-        expect(mayAct({ class: kind, app: "mirror-link" }, session, "activate"), `${kind} ${session}`).toBe(false);
-    expect(mayAct({ class: "profiler" }, "system", "activate")).toBe(true);
-    expect(mayAct({ class: "profiler" }, "controller", "activate")).toBe(false);
+        expect(mayAct({ class: kind, app: "mirror-link" }, session, "reopen"), `${kind} ${session}`).toBe(false);
   });
 
   it("an app reaches its own session and no other app's", () => {
     for (const [app, { session }] of Object.entries(APP_REGISTRY)) {
       if (!session) continue;
       const caller = { class: "app", app } as const;
-      expect(mayAct(caller, session, "activate"), app).toBe(true);
+      expect(mayAct(caller, session, "reopen"), app).toBe(true);
       expect(mayAct(caller, session, { write: "any" }), app).toBe(true);
       const other = session === "mirror-link" ? "manual-control" : "mirror-link";
       expect(mayAct(caller, other, { command: "startScan" }), app).toBe(false);

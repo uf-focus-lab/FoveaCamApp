@@ -161,7 +161,7 @@ describe("decoder transport boundaries", () => {
       decoderPatches.push(patch);
       client.emit(topic.streamAck(session.name, "ring"), { id: patch.id });
     });
-    session.subscribe(server, { passive: true });
+    session.subscribe(server);
     await flush();
     expect(decoderPatches[0].wire).toEqual({ $decoderEyes: 1, L: null, R: null });
     const eyes = { L: readout(), R: readout("R") };
@@ -189,7 +189,7 @@ describe("decoder transport boundaries", () => {
     client.on(topic.stream(session.name, "ring"), message => delivered.push(message));
     client.on(topic.telemetry(session.name), patch => telemetry.push(patch));
     client.on(topic.status(session.name), patch => status.push(patch));
-    session.subscribe(server, { passive: true }); await flush();
+    session.subscribe(server); await flush();
     const seed = delivered[0];
     let current: DecoderEyes = { L: null, R: null };
     for (let revision = 1; revision <= 80; revision++) {
@@ -213,7 +213,7 @@ describe("decoder transport boundaries", () => {
       late.push(message);
       lateClient.emit(topic.streamAck(session.name, "ring"), { id: message.id });
     });
-    session.subscribe(lateServer, { passive: true }); await flush();
+    session.subscribe(lateServer); await flush();
     expect(createDecoderEyeMerger()({ L: null, R: null }, late[0].wire)).toEqual(current);
     client.emit(topic.streamAck(session.name, "ring"), { id: seed.id });
     for (let i = 0; i < 3; i++) await flush();
@@ -230,8 +230,8 @@ describe("decoder transport boundaries", () => {
     for (let i = 0; i < 3; i++) await flush();
     expect(delivered).toHaveLength(2);
     expect(late.at(-1).wire.R.readout.source.profileRevision).toBe(81);
-    session.unsubscribe(server, { passive: true });
-    session.subscribe(server, { passive: true }); await flush();
+    session.unsubscribe(server);
+    session.subscribe(server); await flush();
     expect(delivered).toHaveLength(3);
     expect(createDecoderEyeMerger()({ L: null, R: null }, delivered[2].wire)).toEqual(current);
     current = { L: null, R: current.R };

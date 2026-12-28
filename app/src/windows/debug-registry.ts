@@ -6,7 +6,7 @@
 // (kind, session) → module-owned component registry.
 // The `debug` window class is a generic host that mounts a MODULE-OWNED
 // component full-window; a module opts in purely by registering a loader here
-// (no window-framework changes). The component owns its own passive
+// (no window-framework changes). The component owns its own
 // contract/pipe subscriptions — the window shell is contract-agnostic.
 //
 // `kind` lets ONE session own more than one such window at a time:

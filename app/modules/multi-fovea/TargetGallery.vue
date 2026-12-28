@@ -14,7 +14,7 @@ watch(() => view.value.selected, id => {
   if (id === null) enlarged.value = false;
 });
 const focus = computed(() => enlarged.value ? view.value.selected : null);
-const session = useSession(multiFovea, "multi-fovea", { passive: true });
+const session = useSession(multiFovea, "multi-fovea");
 const frames = useTargetFrames(session, () => focus.value, () => view.value.rows.find(row => row.steering)?.id);
 const tiles = computed(() => view.value.rows
   .filter(row => !focus.value || row.id === focus.value)

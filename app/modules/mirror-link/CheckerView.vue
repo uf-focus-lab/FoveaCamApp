@@ -20,7 +20,7 @@ import { normalizeScanPhase, SCAN_HZ_DIGITS } from "./scan";
 import { scanFrequency } from "./scan-controls";
 
 const props = defineProps<{ eye: "L" | "R" }>();
-const session = useSession(mirrorLink, "mirror-link", { passive: true });
+const session = useSession(mirrorLink, "mirror-link");
 const chrome = inject(debugWindowChrome, undefined);
 const inspection = shallowRef<DecoderInspection | null>(null);
 const selected = ref<DecoderCellId | null>(null);

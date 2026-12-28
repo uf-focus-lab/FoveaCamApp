@@ -167,13 +167,14 @@ function openWindow(session: string) {
     channel.on(topic.state(name), patch);
     if (own) channel.on(topic.telemetry(name), (t: object) => void Object.assign(telemetry, t));
     if (own) channel.on(topic.status(name), (t: object) => void Object.assign(status, t));
-    channel.emit(topic.subscribe, { name, scope: 1, passive: name === "system" || name === "pipes" });
+    channel.emit(topic.subscribe, { name, scope: 1 });
   }
   channel.on(topic.error, ({ scope, message }: { scope: string; message: string }) => void errors.push(`${scope}: ${message}`));
   return {
     state, telemetry, status, errors, pipes: () => pipes,
     command: (name: string, arg?: unknown, of = session): Promise<any> => channel.request(topic.command(of, name), arg),
     set: (name: string, value: unknown) => channel.emit(topic.setState(session), { key: name, value }),
+    detach: () => mine.close(),
     close: () => { mine.close(); toHost({ type: "window:closed", windowId }); },
   };
 }
@@ -268,7 +269,7 @@ out({ at: "boot", app, sessions: Object.keys(first), idling: atBoot, ...resource
 
 {
   const opened = performance.now(), since = () => performance.now() - opened;
-  const w = openWindow(app);
+  let w = openWindow(app);
   const connected = await tolerate(w.command("connect", undefined, "controller")), enabled = await tolerate(w.command("enable", undefined, "controller"));
   OPEN[app]?.(w);
   const held = new Set<string>();
@@ -286,6 +287,21 @@ out({ at: "boot", app, sessions: Object.keys(first), idling: atBoot, ...resource
   const kinds = [...new Set(Graph.report().map((row) => row.kind))].sort();
   const running = Graph.report().filter((row) => row.epoch).length, seen = Object.keys(w.pipes()).length;
 
+  // A reload is the same window detaching and attaching: the visit goes on.
+  const epochs = () => new Map(Graph.report().filter((row) => row.epoch).map(({ id, epoch }) => [id, epoch]));
+  const before = epochs(), opensBefore = JSON.stringify(opens), poweredBefore = powered;
+  w.detach();
+  await sleep(100);
+  const during = epochs(), dark = powered;
+  w = openWindow(app);
+  await sleep(100);
+  const now = epochs();
+  const reload = {
+    restarted: [...before].filter(([id, epoch]) => now.has(id) && now.get(id) !== epoch).map(([id]) => id),
+    gone: [...before.keys()].filter((id) => !during.has(id)), opens: JSON.stringify(opens) === opensBefore, lostPower: poweredBefore && !(dark && powered),
+    seen: Object.keys(w.pipes()).length === seen,
+  };
+
   const from = performance.now();
   // A switch today: MAIN drains the old app, then its window goes.
   const drain = await ask<DrainResult>((id) => ({ type: "window:drain", id }));
@@ -299,7 +315,7 @@ out({ at: "boot", app, sessions: Object.keys(first), idling: atBoot, ...resource
   await sleep(BRIEF ? 120 : 620);
   const after = await agent({ kind: "snapshot", session: "controller" });
   const row = resources(!BRIEF);
-  out({ at: "visit", app, picture, spun, running, kinds, seen, drained, opens: { ...opens }, drain: drain.ok ? "ok" : drain.reason, disarmed: drain.ok && drain.disarmed, powered: left, poweredAfter: powered, connected, enabled, used,
+  out({ at: "visit", app, reload, picture, spun, running, kinds, seen, drained, opens: { ...opens }, drain: drain.ok ? "ok" : drain.reason, disarmed: drain.ok && drain.disarmed, powered: left, poweredAfter: powered, connected, enabled, used,
     owners: after.telemetry.motion?.lanes.map((l: any) => `${l.state}/${l.owner}`), listed: w.telemetry.list?.map(({ serial }: { serial: string }) => serial), blocked: w.telemetry.scan_blocked ?? w.telemetry.blocked, errors: [...new Set(w.errors)], status: w.status.error, ...row });
   if (!BRIEF) out({ at: "idling", app, ...await idling(500) });
 }

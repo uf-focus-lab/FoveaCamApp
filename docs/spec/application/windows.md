@@ -23,7 +23,7 @@ Adopted defaults:
    A's session FIRST, then spawn B. "Closed" means session-idle-drained, not
    window-destroyed. Refuse (keep A) only if A is mid-capture/recording. The drain
    happens BEFORE the old windows close so the busy check can refuse while A is
-   intact; a drained session makes the subsequent close's unsubscribe a no-op.
+   intact; a drained session has nothing left to let go of when its window closes.
    Welcome is camera-holding (live previews), so welcome→app rides the same path as
    app→app. Switches serialize (`switching` promise) so a second openApp queues
    behind one mid-drain.
@@ -91,18 +91,18 @@ Source: `app/orchestrator/session-access.ts`, enforced by `Hub.attach` in `runti
 
 The bridge ends where a window's port begins, so the same rule holds behind it. Main stamps each
 port with the window's class and app from its own table (`windowBySender`); nothing the page sends
-is read. `SESSION_ACCESS` names, per class, the commands, state writes and activation it may use.
+is read. `SESSION_ACCESS` names, per class, the commands and state writes it may use.
 What it does not name is refused with `not_permitted`, and reported once per class and command.
 
-| Window | Commands | Writes state | Activates |
-| --- | --- | --- | --- |
-| App | Its own session: all. Controller: connect, disconnect, enable | Its own session | Its own session, controller |
-| Debug | On its app's session: capture shot, preview, save, discard; decoder inspection get, save | — | — |
-| Projection | — | — | — |
-| Profiler | — | — | System |
-| Settings | Controller: refresh, restore, format, reassign camera, read record | — | — |
+| Window | Commands | Writes state, opens again after a failure |
+| --- | --- | --- |
+| App | Its own session: all. Controller: connect, disconnect, enable | Its own session |
+| Debug | On its app's session: capture shot, preview, save, discard; decoder inspection get, save | — |
+| Projection | — | — |
+| Profiler | — | — |
+| Settings | Controller: refresh, restore, format, reassign camera, read record | — |
 
-All five may read the performance snapshot, and any session passively; apps, debug windows and
+All five may read the performance snapshot, and observe any session; apps, debug windows and
 projections may connect pipes. A projection may connect any advertised ring pipe, not only the one it
 was opened for, and only to read it. The other classes get no port. Connector and Agent calls do not
 come through a port and keep their own gate. `test/session-access.test.ts` compares the table with
@@ -163,7 +163,7 @@ process, so the Welcome launcher never wedges.
 - **Switch drain** — `drainInstance` returns `ok | refused | timeout`. Only `refused`
   (a busy session) keeps the current app; on `timeout` the instance is torn down and
   the switch continues. The child idles each camera-owning session with
-  `releaseResources()` (Agent and passive observers stay subscribed), awaits every
+  `releaseResources()` (observers stay subscribed), awaits every
   `drained()`, then `releaseAll()`. **A drain ends with a verdict**: `disarmed` is true when
   the controller acknowledged a DISABLE since the last ENABLE, or nothing could be energized.
   Without it MAIN logs the instance; its teardown disables once more, and without that

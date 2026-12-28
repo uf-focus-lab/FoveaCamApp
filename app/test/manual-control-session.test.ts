@@ -96,8 +96,9 @@ function setup(undistort: object | null = null) {
   client.on(topic.telemetry("manual-control"), (patch: Record<string, unknown>) => Object.assign(telemetry, patch));
   session.attach(server);
   session.subscribe(server);
+  session.open();
   open.push(async () => {
-    session.unsubscribe(server);
+    session.releaseResources();
     await session.drained();
   });
   const call = (cmd: string, arg?: unknown) => client.request(topic.command("manual-control", cmd), arg);
@@ -283,11 +284,12 @@ describe("manual-control actuation", () => {
     await range(10);
     await call("splitEye", { side: "r", volt: { x: 3, y: 0 } });
     const reopen = async (...patches: Record<string, unknown>[]) => {
-      session.unsubscribe(server);
+      session.releaseResources();
       await session.drained();
       for (const patch of patches) session.agentPatchState(patch, (session.agentSnapshot() as { revision: number }).revision);
       motion().follow.mockClear();
       session.subscribe(server);
+      session.open();
       await ready();
       await vi.waitFor(() => expect(motion().follow).toHaveBeenCalled());
       return motion().follow.mock.calls;
@@ -404,7 +406,7 @@ describe("manual-control actuation", () => {
   it("releases the mirrors when the session idles", async () => {
     const { session, server } = setup();
     await ready();
-    session.unsubscribe(server);
+    session.releaseResources();
     await session.drained();
     expect(node.owners()).toEqual({ L: null, R: null });
     expect(motion().halt).toHaveBeenCalled();
@@ -416,7 +418,7 @@ describe("manual-control visits", () => {
   const lens = { calibration: { sensor_size: { width: 16, height: 16 } }, sensor_size: { width: 16, height: 16 }, focal: 9,
     position: ([{ x, y }]: { x: number; y: number }[]) => [{ x: x * 10, y: y * 10 }], angular: () => [{ x: 0.4, y: 0 }] };
   const leave = async (session: { unsubscribe(server: never): void; drained(): Promise<void> }, server: unknown) => {
-    session.unsubscribe(server as never);
+    session.releaseResources();
     await session.drained();
   };
 
@@ -452,6 +454,7 @@ describe("manual-control visits", () => {
     motion().follow.mockClear();
     await expect(call("steer", { mode: "angle", value: { x: 0.3, y: 0 } })).rejects.toThrow("manual-control is not open");
     session.subscribe(server);
+    session.open();
     await ready();
     expect(motion().follow.mock.calls.slice(-2)).toEqual([
       ["L", { volts: { x: 4, y: 0 } }], ["R", { angles: { x: -0.2, y: 0.1 } }]]);

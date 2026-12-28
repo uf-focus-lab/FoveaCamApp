@@ -18,7 +18,7 @@ import {
   type ShmApi,
 } from "./frame-transport.js";
 import { buildAppSession } from "./app-sessions.js";
-import { Hub, setFrameTransportFactory, type ServerSession } from "./runtime.js";
+import { Hub, setFrameTransportFactory } from "./runtime.js";
 import { AgentRuntime } from "./agent-runtime.js";
 import { respondAgentRequest } from "./agent-transport.js";
 import { attachConnector } from "./connector-link.js";
@@ -26,7 +26,6 @@ import {
   armHardwareGate,
   hardwareCleared,
   signalHardwareClear,
-  onHardwareWaitChange,
 } from "./hardware-gate.js";
 import { allowOpens, cancelOpens } from "./camera.js";
 import { closeRegistry, releaseAll, stopOpening } from "./registry.js";
@@ -63,8 +62,6 @@ if (Number.isFinite(forkTs)) span("boot.forkToLoad", Date.now() - forkTs);
 // Disposable-orchestrator gate: close the hardware-acquisition gate
 // at boot so no session opens a camera / the MEMS serial until main sends
 // `hardware-clear` (the previous hardware instance confirmed dead + swept).
-// Armed BEFORE any port attaches (subscriptions — hence activation — can only
-// arrive after the first `channel:connect` message below).
 armHardwareGate();
 
 const hub = new Hub(process.env.FOVEA_APP);
@@ -113,36 +110,27 @@ else tellOpened(null);
 // worker.ts via preload-viewer) and never touches this process — playback
 // survives orchestrator restarts by construction.
 
-// --- system: process-wide concerns + camera handoff for non-migrated modules
+// --- system: process-wide concerns
 const foldTopology = topologyFold();
 const system = hub.add(
   systemSession(
-    () => hub.hardwareSessions(),
     () => hub.frameStatsSnapshot(),
     foldTopology,
     () => hub.controlMeter.snapshot(),
   ),
 );
 
-// Disposable-orchestrator: surface the hardware-clear WAIT as a named
-// spin-up step on the `system` session so a subscribed app window shows WHY
-// spin-up pauses (AppWindow observes system status alongside its own). The step
-// appears only while an acquisition is actually blocked on the gate and clears
-// the moment main grants hardware-clear.
-const HW_WAIT_STEP = {
-  id: "hardware-clear",
-  label: "Waiting for previous session to release hardware…",
-} as const;
-let hwWaitMonitor: ReturnType<ServerSession<any>["progressMonitor"]> | null = null;
-onHardwareWaitChange((waiting) => {
-  if (waiting && !hwWaitMonitor) {
-    hwWaitMonitor = system.progressMonitor([HW_WAIT_STEP]);
-    hwWaitMonitor.start(HW_WAIT_STEP.id);
-  } else if (!waiting && hwWaitMonitor) {
-    hwWaitMonitor.complete();
-    hwWaitMonitor = null;
-  }
-});
+// The visit starts once MAIN says the instance before this one let the hardware go; until then
+// the window shows what it waits for.
+const waitForHardware = system.progressMonitor([
+  { id: "hardware-clear", label: "Waiting for previous session to release hardware…" },
+]);
+waitForHardware.start("hardware-clear");
+function startVisit(): void {
+  signalHardwareClear();
+  waitForHardware.complete();
+  if (!teardown.running) hub.open();
+}
 
 if (Number.isFinite(forkTs)) span("boot.sessionsRegistered", Date.now() - forkTs);
 
@@ -151,8 +139,7 @@ if (Number.isFinite(forkTs)) span("boot.sessionsRegistered", Date.now() - forkTs
 // app window ("closed" = session-idle-drained, not window-destroyed). Refuse
 // — draining NOTHING — if any session reports busy (mid-capture/recording);
 // otherwise release every session's resources, await their async idles, and let
-// `releaseAll()` backstop any handle outside session control (same order as
-// `system.releaseCameras`).
+// `releaseAll()` backstop any handle outside session control.
 // `disarmed` is the controller's word: every lease is gone and it acknowledged the disable.
 async function drainForWindowSwitch(): Promise<DrainResult> {
   const sessions = hub.hardwareSessions();
@@ -227,10 +214,8 @@ process.parentPort.on("message", (e) => {
       );
     case "shutdown":
       return void teardown.run("requested");
-    // The previous hardware instance released the devices: deferred camera
-    // activations and controller.connect proceed.
     case "hardware-clear":
-      return signalHardwareClear();
+      return startVisit();
     case "window:drain":
       return void drainForWindowSwitch()
         .catch((err): DrainResult => ({ ok: false, reason: String(err) }))

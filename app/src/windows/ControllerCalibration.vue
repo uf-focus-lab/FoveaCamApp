@@ -20,7 +20,7 @@ import UiIcon from "../ui/UiIcon.vue";
 import ConfirmPopover from "../ui/ConfirmPopover.vue";
 import { bindStatus, calibrationStatus, recordStatus } from "../components/controller-status";
 
-const session = useSession(controller, "controller", { passive: true });
+const session = useSession(controller, "controller");
 const t = session.telemetry;
 
 const validity = computed(() => calibrationStatus(t));

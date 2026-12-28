@@ -62,12 +62,12 @@ const isPipe = computed(() => props.pane.source.kind === "pipe");
 const isViewer = computed(() => props.pane.source.kind === "viewer");
 const frameSession =
   props.pane.source.kind === "frame"
-    ? useSession(frameContract, props.pane.source.session, { passive: true })
+    ? useSession(frameContract, props.pane.source.session)
     : null;
 const source = props.pane.source;
 const feedOf = (source: PaneSource | undefined): Readonly<Ref<FrameFeed | null>> =>
   source?.kind === "pipe" ? usePipeView(source.id)
-  : source?.kind === "frame" ? useSession(frameContract, source.session, { passive: true }).view(source.frame)
+  : source?.kind === "frame" ? useSession(frameContract, source.session).view(source.frame)
   : shallowRef(null);
 const live = feedOf(source);
 const other = feedOf(props.pane.other);

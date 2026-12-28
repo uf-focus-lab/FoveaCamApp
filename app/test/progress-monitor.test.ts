@@ -57,6 +57,7 @@ describe("orchestrator spin-up progress monitor", () => {
     const p = pair();
     const seen = watchProgress(p.client);
     s.subscribe(p.server);
+    s.open();
     await flush(); // seed: progress null
 
     const mon = s.progressMonitor(STEPS);
@@ -89,7 +90,7 @@ describe("orchestrator spin-up progress monitor", () => {
   it("seeds the in-flight progress list to a window that joins mid-spin-up", async () => {
     const s = makeSession({ activate: () => {} });
     const active = pair();
-    s.subscribe(active.server); // activates the session
+    s.open(); // activates the session
     await flush();
     const mon = s.progressMonitor(STEPS);
     mon.start("a");
@@ -99,7 +100,7 @@ describe("orchestrator spin-up progress monitor", () => {
     // current list, not a blank screen (the whole point of the seed-on-subscribe).
     const late = pair();
     const seen = watchProgress(late.client);
-    s.subscribe(late.server, { passive: true });
+    s.subscribe(late.server);
     await flush();
 
     expect(seen).toEqual([
@@ -118,14 +119,14 @@ describe("orchestrator spin-up progress monitor", () => {
     // Passive observer stays subscribed across the active window's teardown, so
     // it can witness the idle reset broadcast (the active channel is dropped
     // from `subscribers` before `runIdle`, so it never sees its own reset).
-    s.subscribe(observer.server, { passive: true });
-    s.subscribe(active.server);
+    s.subscribe(observer.server);
+    s.open();
     await flush();
     s.progressMonitor(STEPS);
     await flush();
     seen.length = 0;
 
-    s.unsubscribe(active.server); // last active → runIdle resets progress
+    s.releaseResources(); // last active → runIdle resets progress
     await flush();
     expect(seen).toEqual([null]);
   });
@@ -135,17 +136,17 @@ describe("orchestrator spin-up progress monitor", () => {
     const active = pair();
     const observer = pair();
     const seen = watchProgress(observer.client);
-    s.subscribe(observer.server, { passive: true });
-    s.subscribe(active.server);
+    s.subscribe(observer.server);
+    s.open();
     await flush();
 
     // First activation declares, then is superseded (idle clears)…
     const stale = s.progressMonitor(STEPS);
-    s.unsubscribe(active.server); // runIdle → progress null, handle orphaned
+    s.releaseResources(); // runIdle → progress null, handle orphaned
     await flush();
 
     // …a NEW activation declares its own list…
-    s.subscribe(active.server);
+    s.open();
     await flush();
     s.progressMonitor([{ id: "x", label: "Step X" }]);
     await flush();
@@ -164,6 +165,7 @@ describe("orchestrator spin-up progress monitor", () => {
     const seen: SessionStatus[] = [];
     p.client.on(topic.status("cam"), (st: SessionStatus) => seen.push(st));
     s.subscribe(p.server);
+    s.open();
     await flush();
     const mon = s.progressMonitor(STEPS);
     mon.start("a");

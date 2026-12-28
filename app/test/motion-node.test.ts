@@ -619,10 +619,11 @@ describe("lease release under a throwing teardown", () => {
       const [ep] = createEndpointPair();
       const ch = new Channel(ep);
       session.subscribe(ch);
+      session.open();
       await settle();
       expect(device.enabled).toBe(true);
       expect(node.owners()).toEqual({ L: "scoped-app", R: "scoped-app" });
-      session.unsubscribe(ch);
+      session.releaseResources();
       await session.drained();
       expect(node.owners()).toEqual({ L: null, R: null });
       expect(device.disable).toHaveBeenCalled();

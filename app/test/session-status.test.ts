@@ -46,6 +46,7 @@ describe("session status channel (A-P13)", () => {
     const p = pair();
     const seen = watch(p.client);
     s.subscribe(p.server);
+    s.open();
     await flush();
     s.fail("Camera 42 is in use");
     await flush();
@@ -55,7 +56,8 @@ describe("session status channel (A-P13)", () => {
   it("seeds the current error to a window that joins an already-failed active session", async () => {
     const s = makeSession();
     const first = pair();
-    s.subscribe(first.server); // activates the session (a later re-activation clears)
+    s.subscribe(first.server);
+    s.open(); // activates the session (a later re-activation clears)
     await flush();
     s.fail("boom");
     await flush();
@@ -64,6 +66,7 @@ describe("session status channel (A-P13)", () => {
     const second = pair();
     const seen = watch(second.client);
     s.subscribe(second.server);
+    s.open();
     await flush();
     expect(seen).toEqual(["boom"]);
   });
@@ -73,6 +76,7 @@ describe("session status channel (A-P13)", () => {
     const p = pair();
     const seen = watch(p.client);
     s.subscribe(p.server);
+    s.open();
     await flush();
     s.fail("x");
     await flush();
@@ -91,13 +95,15 @@ describe("session status channel (A-P13)", () => {
     const p = pair();
     const seen = watch(p.client);
     s.subscribe(p.server);
+    s.open();
     await flush();
     s.fail("stale");
     await flush();
-    s.unsubscribe(p.server); // idle — snapshot keeps the error
+    s.releaseResources(); // idle — snapshot keeps the error
     await flush();
     seen.length = 0;
-    s.subscribe(p.server); // re-seed (stale) then activation clears → null
+    s.subscribe(p.server);
+    s.open(); // re-seed (stale) then activation clears → null
     await flush();
     expect(seen).toContain(null);
     expect(seen[seen.length - 1]).toBe(null);

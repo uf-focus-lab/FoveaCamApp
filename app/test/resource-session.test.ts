@@ -47,10 +47,10 @@ describe("resource-session lifecycle (A-P1)", () => {
       scope.defer(() => cleaned.push("b"));
     });
     const ch = fakeChannel();
-    session.subscribe(ch);
+    session.open();
     await settle();
     expect(cleaned).toEqual([]); // nothing torn down while active
-    session.unsubscribe(ch);
+    session.releaseResources();
     await session.drained();
     expect(cleaned).toEqual(["b", "a"]); // LIFO
   });
@@ -62,9 +62,9 @@ describe("resource-session lifecycle (A-P1)", () => {
       await scope.use(() => Promise.resolve(2), (r) => void released.push(r));
     });
     const ch = fakeChannel();
-    session.subscribe(ch);
+    session.open();
     await settle();
-    session.unsubscribe(ch);
+    session.releaseResources();
     await session.drained();
     expect(released).toEqual([2, 1]);
   });
@@ -85,9 +85,9 @@ describe("resource-session lifecycle (A-P1)", () => {
       scope.defer(() => released.push("tracker"));
     });
     const ch = fakeChannel();
-    session.subscribe(ch);
+    session.open();
     await settle(); // activate starts, blocks on gate
-    session.unsubscribe(ch); // idle BEFORE the lease resolves
+    session.releaseResources(); // idle BEFORE the lease resolves
     const drained = session.drained(); // covers the in-flight activation
     openGate(); // the slow acquire now completes
     await drained;
@@ -108,11 +108,11 @@ describe("resource-session lifecycle (A-P1)", () => {
       });
     });
     const ch = fakeChannel();
-    session.subscribe(ch);
+    session.open();
     await settle(); // activate #1
-    session.unsubscribe(ch); // idle → drain starts, blocks on drainGate
+    session.releaseResources(); // idle → drain starts, blocks on drainGate
     await settle();
-    session.subscribe(ch); // re-activate #2 — must serialize behind the drain
+    session.open(); // re-activate #2 — must serialize behind the drain
     await settle();
     expect(events).toEqual(["activate", "drain-start"]); // #2 not yet activated
     openDrain();
@@ -132,9 +132,9 @@ describe("resource-session lifecycle (A-P1)", () => {
       () => order.push("idle-hook"),
     );
     const ch = fakeChannel();
-    session.subscribe(ch);
+    session.open();
     await settle();
-    session.unsubscribe(ch);
+    session.releaseResources();
     await session.drained();
     expect(order).toEqual(["cleanup", "idle-hook"]);
   });
@@ -146,9 +146,9 @@ describe("resource-session lifecycle (A-P1)", () => {
       throw new Error("boom");
     });
     const ch = fakeChannel();
-    session.subscribe(ch);
+    session.open();
     await settle();
-    session.unsubscribe(ch);
+    session.releaseResources();
     await session.drained();
     expect(cleaned).toEqual(["before-throw"]); // registered cleanup still drained
   });
@@ -171,14 +171,16 @@ describe("resource-session lifecycle (A-P1)", () => {
     client.on(topic.status("res"), (s: SessionStatus) => (status = s));
 
     session.subscribe(server);
+    session.open();
     await settle();
     expect(status.error).toMatch(/no camera/);
 
     // Re-subscribe (the retry): clearError fires before the next activate.
-    session.unsubscribe(server);
+    session.releaseResources();
     await session.drained();
     shouldFail = false;
     session.subscribe(server);
+    session.open();
     await settle();
     expect(status.error).toBeNull();
   });
@@ -194,15 +196,15 @@ describe("resource-session lifecycle (A-P1)", () => {
     const ch = new Channel(ep), status: SessionStatus[] = [];
     new Channel(clientEp).on(topic.status("res"), (next: SessionStatus) => status.push(next));
     session.subscribe(ch);
+    session.open();
     await settle();
     expect(held.size).toBe(0);
     expect(status.at(-1)!.error).toContain("Camera R is in use");
 
-    // Reopened as MAIN does it: the old window's interest is drained, then the app opens again.
     session.releaseResources();
     await session.drained();
     fails = false;
-    session.subscribe(ch);
+    session.open();
     await settle();
     expect(held).toEqual(new Set(["camera"]));
     expect(status.at(-1)!.error).toBeNull();
@@ -218,9 +220,9 @@ describe("resource-session lifecycle (A-P1)", () => {
       scope.defer(() => released.push("late"));
     });
     const ch = fakeChannel();
-    session.subscribe(ch);
+    session.open();
     await settle();
-    session.unsubscribe(ch);
+    session.releaseResources();
     const drained = session.drained();
     openGate();
     await drained;

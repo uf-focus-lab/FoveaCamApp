@@ -75,7 +75,7 @@ function app<C extends Contract = typeof manualControl>(hub: ConnectorHub, sessi
   const receive = attachConnector(sessions, message => { link.receive(structuredClone(message)); });
   const [, far] = createEndpointPair();
   const channel = new Channel(far);
-  return { session, agent, link, open: () => session.subscribe(channel), close: () => session.unsubscribe(channel) };
+  return { session, agent, link, open: () => (session.subscribe(channel), session.open()), close: () => session.releaseResources() };
 }
 const target = { mode: "pixel", value: { x: 1, y: 2 } };
 const operations = (hub: ConnectorHub) => hub.log.all().map(({ who, command, status, error }) => ({ who, command, status, code: error?.code }));

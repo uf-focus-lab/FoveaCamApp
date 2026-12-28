@@ -43,6 +43,7 @@ import {
   type FrameTimingStats,
   type SessionSeed,
   type SessionStatus,
+  type SessionSubscription,
   type StateOf,
   type StatePatch,
   type StateWrite,
@@ -500,7 +501,7 @@ function bindPipe<T>(
   follow: PipeFollower<T>,
   rate?: Readonly<Ref<number | undefined>>,
 ): Readonly<Ref<T | null>> {
-  const session = useSession(pipes, "pipes", { passive: true });
+  const session = useSession(pipes, "pipes");
   const value = shallowRef<T | null>(null);
   type Held = { handle: PipeHandle; maxHz?: number };
   /** `opened` is the epoch of the ring being read. */
@@ -658,10 +659,6 @@ export function bindField<
   });
 }
 
-export type UseSessionOptions = {
-  passive?: boolean;
-};
-
 type StreamListener = (value: any) => void;
 type OpenStream = { latest: any; listeners: Set<StreamListener>; close(): void };
 const openStreams = new WeakMap<Channel, Map<string, OpenStream>>();
@@ -727,10 +724,10 @@ function observeStream(
 let nextSessionScope = 0;
 let lastEdit = 0;
 /** `onSeed` gets the values current when the session took this subscription. */
-function useSessionConnection(name: string, passive: boolean | undefined, onSeed: (seed: SessionSeed) => void) {
+function useSessionConnection(name: string, onSeed: (seed: SessionSeed) => void) {
   const ready = connect();
   const scope = ++nextSessionScope;
-  const subscription = { name, passive, scope };
+  const subscription: SessionSubscription = { name, scope };
   const disposers: (() => void)[] = [];
   let disposed = false;
   const track = (attach: (ch: Channel) => () => void) => {
@@ -756,19 +753,16 @@ function useSessionConnection(name: string, passive: boolean | undefined, onSeed
 /**
  * Bind a typed session — `state`/`telemetry` mirror the same shape the server
  * `ServerSession` exposes, so a module reads `session.state.verge`
- * directly instead of `session.state("verge").value`. Active subscriptions are
- * torn down with the current effect scope, decrementing the orchestrator's
- * activation interest; passive subscriptions observe state/telemetry without
- * starting session-owned resources.
+ * directly instead of `session.state("verge").value`. It observes: the session opens and
+ * closes with the visit, not with its views. Ends with the current effect scope.
  */
 export function useSession<C extends Contract>(
   contract: C,
   name: string,
-  options: UseSessionOptions = {},
 ): Session<C> {
   const frameRefs = new Map<string, FrameRef>();
   const applyState = new Map<string, (patch: StatePatch) => void>();
-  const { ready, track, disposers } = useSessionConnection(name, options.passive, (seed) => {
+  const { ready, track, disposers } = useSessionConnection(name, (seed) => {
     for (const patch of seed.state) applyState.get(patch.key)?.(patch);
     applyTelemetry(seed.telemetry);
     applyStatus(seed.status);
@@ -997,23 +991,20 @@ export function useSession<C extends Contract>(
   };
 }
 
-export function useController(options: UseSessionOptions = {}): Session<typeof controller> {
-  return useSession(controller, "controller", options);
+export function useController(): Session<typeof controller> {
+  return useSession(controller, "controller");
 }
 
 /**
  * Observe a session's STATUS (`error` + spin-up `progress`) generically — no
- * typed contract, no state/telemetry plumbing. A PASSIVE subscriber (never
- * counts toward activation), so a host shell (e.g. `AppWindow`) can render the
- * progress overlay for WHATEVER app it hosts while the app's own `useSession`
- * drives the active subscription that triggers activation. Subscription is torn
- * down with the current effect scope. Reactive + readonly, same shape as
+ * typed contract, no state/telemetry plumbing — so a host shell (e.g. `AppWindow`)
+ * can render the progress overlay for whatever app it hosts. Ends with the current effect scope. Reactive + readonly, same shape as
  * `useSession(...).status`.
  */
 export function useSessionStatus(name: string): Readonly<SessionStatus> {
   const statusState = reactive<SessionStatus>({ error: null, progress: null });
   const apply = (s: SessionStatus): void => void Object.assign(statusState, s);
-  const { track } = useSessionConnection(name, true, (seed) => apply(seed.status));
+  const { track } = useSessionConnection(name, (seed) => apply(seed.status));
   track(ch => ch.on(topic.status(name), apply));
   return readonly(statusState) as Readonly<SessionStatus>;
 }

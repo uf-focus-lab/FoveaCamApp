@@ -1,8 +1,4 @@
-// Session lifecycle: subscribe -> activate, last-unsubscribe -> idle,
-// dispose().
-// Exercises `ServerSession`/`defineSession` directly — no `Hub` needed,
-// since interest counting lives entirely on `ServerSession` itself; `Hub`
-// only routes the wire-level subscribe/unsubscribe topics to it.
+// What starts and ends a session's visit, and what windows that come and go do to it.
 
 import { describe, expect, it, vi } from "vitest";
 import { defineSession } from "@orchestrator/runtime";
@@ -41,94 +37,50 @@ function testSession(hooks: { activate?: () => void; idle?: () => void }) {
 }
 
 describe("session lifecycle", () => {
-  it("activate() fires on the first subscribe, not on later ones", () => {
+  it("opens once, when the visit starts, and not for a view", () => {
     const activate = vi.fn();
     const session = testSession({ activate });
     session.subscribe(fakeChannel());
-    expect(activate).toHaveBeenCalledTimes(1);
-    session.subscribe(fakeChannel());
-    expect(activate).toHaveBeenCalledTimes(1);
-  });
-
-  it("idle() fires only once the last subscriber unsubscribes", () => {
-    const idle = vi.fn();
-    const session = testSession({ idle });
-    const ch1 = fakeChannel();
-    const ch2 = fakeChannel();
-    session.subscribe(ch1);
-    session.subscribe(ch2);
-    session.unsubscribe(ch1);
-    expect(idle).not.toHaveBeenCalled();
-    session.unsubscribe(ch2);
-    expect(idle).toHaveBeenCalledTimes(1);
-  });
-
-  it("going idle then re-subscribing fires activate() again", () => {
-    const activate = vi.fn();
-    const session = testSession({ activate });
-    const ch = fakeChannel();
-    session.subscribe(ch);
-    session.unsubscribe(ch);
-    session.subscribe(ch);
-    expect(activate).toHaveBeenCalledTimes(2);
-  });
-
-  it("unsubscribe() of a never-subscribed channel is a no-op", () => {
-    const idle = vi.fn();
-    const session = testSession({ idle });
-    session.unsubscribe(fakeChannel());
-    expect(idle).not.toHaveBeenCalled();
-  });
-
-  it("dispose() force-idles regardless of subscriber count", () => {
-    const idle = vi.fn();
-    const session = testSession({ idle });
-    session.subscribe(fakeChannel());
-    session.subscribe(fakeChannel());
-    session.dispose();
-    expect(idle).toHaveBeenCalledTimes(1);
-  });
-
-  it("dispose() clears the subscriber count, so a later genuine subscribe re-activates", () => {
-    const activate = vi.fn();
-    const session = testSession({ activate });
-    session.subscribe(fakeChannel());
-    session.subscribe(fakeChannel());
-    expect(activate).toHaveBeenCalledTimes(1);
-    session.dispose();
-    session.subscribe(fakeChannel());
-    expect(activate).toHaveBeenCalledTimes(2);
-  });
-
-  it("passive subscribe seeds observation but does not activate", () => {
-    const activate = vi.fn();
-    const idle = vi.fn();
-    const session = testSession({ activate, idle });
-    const ch = fakeChannel();
-    session.subscribe(ch, { passive: true });
-    session.unsubscribe(ch, { passive: true });
     expect(activate).not.toHaveBeenCalled();
+    session.open();
+    session.open();
+    expect(activate).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes on when every window left, and ends when it is told to", () => {
+    const activate = vi.fn(), idle = vi.fn();
+    const session = testSession({ activate, idle });
+    const window = fakeChannel(), reloaded = fakeChannel();
+    session.attach(window);
+    session.subscribe(window, 1);
+    session.open();
+    session.unsubscribe(window, 1);
+    session.detach(window);
+    session.attach(reloaded);
+    session.subscribe(reloaded, 1);
+    expect([activate.mock.calls.length, idle.mock.calls.length]).toEqual([1, 0]);
+    session.releaseResources();
+    session.dispose();
+    expect(idle).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends nothing that did not start", () => {
+    const idle = vi.fn();
+    testSession({ idle }).releaseResources();
     expect(idle).not.toHaveBeenCalled();
   });
 
-  it("active sessions broadcast telemetry to passive observers", async () => {
-    const activate = vi.fn();
-    const session = testSession({ activate });
-    const passive = channelPair();
-    const active = fakeChannel();
-    const seen: boolean[] = [];
-
-    passive.client.on(topic.telemetry("test"), (patch: { ready: boolean }) => {
-      seen.push(patch.ready);
-    });
-    session.subscribe(passive.server, { passive: true });
-    session.subscribe(active);
+  it("sends to a window while one of its views is left", async () => {
+    const session = testSession({}), { client, server } = channelPair(), seen: boolean[] = [];
+    client.on(topic.telemetry("test"), (patch: { ready: boolean }) => seen.push(patch.ready));
+    session.subscribe(server, 1);
+    session.subscribe(server, 2);
+    session.unsubscribe(server, 1);
     session.telemetry({ ready: true });
+    session.unsubscribe(server, 2);
+    session.telemetry({ ready: false });
     await flush();
-    await flush();
-
-    expect(activate).toHaveBeenCalledTimes(1);
-    expect(seen).toContain(true);
+    expect(seen).toEqual([true]);
   });
 
   it("tells how an opening ended, and nothing of one given up", async () => {
@@ -138,14 +90,14 @@ describe("session lifecycle", () => {
       commands: { async ping() { return "pong"; } },
       async activate() { if (fails) s.fail("No cameras"); else await gate.promise; },
     })).onOpened(opened);
-    session.subscribe(fakeChannel());
+    session.open();
     await flush();
     expect(opened.mock.calls).toEqual([["No cameras"]]);
     session.releaseResources();
     fails = false;
-    session.subscribe(fakeChannel());
+    session.open();
     session.releaseResources();
-    session.subscribe(fakeChannel());
+    session.open();
     gate.resolve();
     await flush();
     expect(opened.mock.calls).toEqual([["No cameras"], [null]]);
@@ -167,34 +119,5 @@ describe("session lifecycle", () => {
     await flush();
 
     expect(seen).toEqual([testContract.telemetry.ready, true, testContract.telemetry.ready]);
-  });
-
-  it("last active unsubscribe idles even with passive observers attached", () => {
-    const idle = vi.fn();
-    const session = testSession({ activate: vi.fn(), idle });
-    const passive = fakeChannel();
-    const active = fakeChannel();
-
-    session.subscribe(passive, { passive: true });
-    session.subscribe(active);
-    session.unsubscribe(active);
-    expect(idle).toHaveBeenCalledTimes(1);
-
-    session.unsubscribe(passive, { passive: true });
-    expect(idle).toHaveBeenCalledTimes(1);
-  });
-
-  it("passive observer can upgrade to active on the same channel", () => {
-    const activate = vi.fn();
-    const idle = vi.fn();
-    const session = testSession({ activate, idle });
-    const ch = fakeChannel();
-
-    session.subscribe(ch, { passive: true });
-    expect(activate).not.toHaveBeenCalled();
-    session.subscribe(ch);
-    expect(activate).toHaveBeenCalledTimes(1);
-    session.unsubscribe(ch);
-    expect(idle).toHaveBeenCalledTimes(1);
   });
 });

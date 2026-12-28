@@ -144,6 +144,7 @@ async function open({ intrinsic = true } = {}) {
   const server = new Channel(a), client = new Channel(b);
   session.attach(server);
   session.subscribe(server);
+  session.open();
   const tele: Record<string, unknown> = {};
   client.on(topic.telemetry("calibrate-drift"), (p: Record<string, unknown>) => Object.assign(tele, p));
   for (let i = 0; i < 10; i++) await flush();

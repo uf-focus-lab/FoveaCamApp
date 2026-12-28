@@ -40,8 +40,8 @@ beforeAll(async () => {
   };
   const server = new Channel(endpoint);
   session.attach(server);
-  server.on(topic.subscribe, ({ passive, scope }: SessionSubscription) => session.subscribeScope(server, passive ?? false, scope));
-  server.on(topic.unsubscribe, ({ passive, scope }: SessionSubscription) => session.unsubscribeScope(server, passive ?? false, scope));
+  server.on(topic.subscribe, ({ scope }: SessionSubscription) => session.subscribe(server, scope));
+  server.on(topic.unsubscribe, ({ scope }: SessionSubscription) => session.unsubscribe(server, scope));
   client = await import("@lib/orchestrator/client");
 });
 afterAll(() => { port1.close(); port2.close(); vi.unstubAllGlobals(); });

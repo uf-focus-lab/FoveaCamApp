@@ -100,6 +100,7 @@ describe("ServerSession: activate -> first frame span", () => {
     const chClient = new Channel(epClient);
     session.attach(chServer);
     session.subscribe(chServer);
+    session.open();
 
     await chClient.request(topic.command("v5", "publish"), 1);
     await chClient.request(topic.command("v5", "publish"), 2);
@@ -128,9 +129,12 @@ describe("ServerSession: activate -> first frame span", () => {
     session.attach(chServer);
 
     session.subscribe(chServer);
+
+    session.open();
     await chClient.request(topic.command("v5b", "publish"), 1);
-    session.unsubscribe(chServer);
+    session.releaseResources();
     session.subscribe(chServer);
+    session.open();
     await chClient.request(topic.command("v5b", "publish"), 2);
 
     expect(recorded.filter((n) => n === "session.v5b.timeToFirstFrame")).toHaveLength(2);

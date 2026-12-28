@@ -20,17 +20,8 @@ let cleared = false;
 let resolveClear: (() => void) | null = null;
 let clearPromise: Promise<void> = Promise.resolve();
 
-let waiters = 0;
-const waitListeners = new Set<(waiting: boolean) => void>();
-
-function notifyWaiting(): void {
-  const waiting = isWaitingForHardware();
-  for (const fn of waitListeners) fn(waiting);
-}
-
 /** Close the gate at orchestrator boot: acquisition now BLOCKS until main sends
- *  "hardware-clear". Called once by the orchestrator entry, before any session
- *  can activate. No-op if already armed. */
+ *  "hardware-clear". Called once by the orchestrator entry. No-op if already armed. */
 export function armHardwareGate(): void {
   if (armed) return;
   armed = true;
@@ -45,7 +36,6 @@ export function signalHardwareClear(): void {
   if (cleared) return;
   cleared = true;
   resolveClear?.();
-  notifyWaiting();
 }
 
 /** True once acquisition is allowed (never armed, or main granted the clear). */
@@ -56,26 +46,6 @@ export function hardwareCleared(): boolean {
 /** Await the hardware-clear grant. Every device-opening path calls this before
  *  touching a camera / the MEMS serial. Resolves immediately while disarmed or
  *  already cleared. */
-export async function awaitHardwareClear(): Promise<void> {
-  if (hardwareCleared()) return;
-  waiters++;
-  notifyWaiting();
-  try {
-    await clearPromise;
-  } finally {
-    waiters--;
-    notifyWaiting();
-  }
-}
-
-/** Is at least one acquisition currently blocked on the gate? Drives the
- *  "waiting for previous session to release hardware" progress step. */
-export function isWaitingForHardware(): boolean {
-  return armed && !cleared && waiters > 0;
-}
-
-/** Observe the waiting state (progress-overlay driver). Returns a disposer. */
-export function onHardwareWaitChange(fn: (waiting: boolean) => void): () => void {
-  waitListeners.add(fn);
-  return () => waitListeners.delete(fn);
+export function awaitHardwareClear(): Promise<void> {
+  return clearPromise;
 }

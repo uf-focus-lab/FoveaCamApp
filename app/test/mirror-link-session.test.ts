@@ -592,6 +592,7 @@ async function harness(
   for (const [k, v] of Object.entries({scan_hz:10,...opts.state}))
     (session.state as Record<string, unknown>)[k] = v;
   session.subscribe(server);
+  session.open();
   await settle(30);
   /** The drawing an edit asked for, published by its interval. */
   const drawn = async () => {
@@ -1263,7 +1264,7 @@ describe("streamed scans", () => {
   it("teardown stops the scan and restores the cameras before releasing the lease", async () => {
     const h = await harness();
     await h.call("startScan");
-    h.session.unsubscribe(h.server);
+    h.session.releaseResources();
     await h.session.drained();
     expect(ctl.motion.released).toBe(1);
     expect(ctl.motion.cancelled).toHaveLength(2);
@@ -1459,7 +1460,7 @@ describe("lifecycle: round-2 interleavings", () => {
     await h.setState("scan_amp", 0.9); // the restart parks the op chain on its open
     await vi.advanceTimersByTimeAsync(0);
     await settle();
-    h.session.unsubscribe(h.server); // teardown queues its stop + gain restore
+    h.session.releaseResources(); // teardown queues its stop + gain restore
     await settle();
     await h.setState("gain", 12); // queued AFTER the teardown op
     g.open();
@@ -1601,7 +1602,7 @@ describe("rectification", () => {
   it("teardown ends the graph after its readers and leaves no node", async () => {
     const h = await harness({ state: { decoder_eyes: { L: { enabled: true, view: "off" }, R: { enabled: true, view: "off" } } } });
     ctl.ending = () => void expect(ctl.workers).toEqual([]);
-    h.session.unsubscribe(h.server);
+    h.session.releaseResources();
     await settle(30);
     expect(ctl.ended).toEqual(expect.arrayContaining([RECT.L, RECT.R, "camera/SC/undistort", "camera/SL"]));
     expect(graphReport()).toEqual([]);
@@ -1641,7 +1642,7 @@ describe("gain profiles, persistence and drag release", () => {
     await h.call("stopScan");
     expect(cam.gain).toBe(7);
     expect(h.session.state.gain).toBe(7);
-    h.session.unsubscribe(h.server);
+    h.session.releaseResources();
     await h.session.drained();
     expect(cam.gain).toBe(3);
     await h.saved();
@@ -1666,7 +1667,7 @@ describe("gain profiles, persistence and drag release", () => {
     expect(h.triple.leases.L.camera.gain).toBe(3);
     expect(h.triple.leases.R.camera.gain).toBe(3);
     expect(h.triple.leases.L.release).toHaveBeenCalledOnce();
-    h.session.unsubscribe(h.server);
+    h.session.releaseResources();
     await h.session.drained();
     expect(h.triple.leases.L.release).toHaveBeenCalledOnce();
     expect(ctl.motion.released).toBe(ctl.motion.acquired);
@@ -1741,7 +1742,7 @@ describe("gain profiles, persistence and drag release", () => {
     await Promise.all([gain, release, stop]);
     expect(await release).toBe(false);
     expect(h.session.state.auto_vergence).toBe(false);
-    h.session.unsubscribe(h.server);
+    h.session.releaseResources();
     await h.session.drained();
     expect(await h.call("finishSteer")).toBe(false);
   });
@@ -1764,7 +1765,7 @@ describe("FoV-derived amplitude", () => {
       L: { zigzag_amp_x: false, zigzag_amp_y: false },
       R: { zigzag_amp_x: true, zigzag_amp_y: false },
     });
-    h.session.unsubscribe(h.server);
+    h.session.releaseResources();
     await h.session.drained();
 
     const next = await harness({ optical: { focalY: 240, L: 2, R: 3 } });
@@ -1775,7 +1776,7 @@ describe("FoV-derived amplitude", () => {
     expect(next.state.scan_profiles.R.zigzag_amp_x).toBeCloseTo(halfSpan(64, 720));
     await h.saved();
     expect(ctl.preferences.zigzag_amp_manual.R.zigzag_amp_x).toBe(false);
-    next.session.unsubscribe(next.server);
+    next.session.releaseResources();
     await next.session.drained();
 
     const reset = await harness({ optical: { focalY: 120, L: 2, R: 3 } });
@@ -1798,7 +1799,7 @@ describe("FoV-derived amplitude", () => {
   it("uses an explicit optical override but never assumes unmeasured unit zoom", async () => {
     const h=await harness({optical:{focalY:120,L:null,R:null,override:2}});
     expect(h.tele.scan_amp_max).toBe(23);
-    h.session.unsubscribe(h.server);await h.session.drained();
+    h.session.releaseResources();await h.session.drained();
     ctl.preferences={};
     const unknown=await harness({optical:{focalY:120,L:null,R:null}});
     expect(unknown.tele.scan_amp_max).toBe(2);expect(unknown.tele.scan_amp_default).toBe(.5);
@@ -1816,13 +1817,13 @@ describe("FoV-derived amplitude", () => {
     await h.setState("scan_profiles",{...h.state.scan_profiles,R:{...h.state.scan_profiles.R,scan_hz:70}});
     await h.saved();
     expect(ctl.preferences.scan_amp_manual).toBe(false);
-    h.session.unsubscribe(h.server);await h.session.drained();
+    h.session.releaseResources();await h.session.drained();
     const next=await harness({optical:{focalY:240,L:2,R:3}});
     expect(next.state.scan_profiles.L.scan_amp).toBe(1.5);expect(next.state.scan_profiles.R.scan_amp).toBe(1.5);
     await next.setState("scan_profiles",{...next.state.scan_profiles,R:{...next.state.scan_profiles.R,scan_amp:4}});
     await h.saved();
     expect(ctl.preferences.scan_amp_manual).toBe(true);
-    next.session.unsubscribe(next.server);await next.session.drained();
+    next.session.releaseResources();await next.session.drained();
     const restored=await harness({optical:{focalY:120,L:2,R:3}});
     expect(restored.state.scan_profiles.L.scan_amp).toBe(1.5);expect(restored.state.scan_profiles.R.scan_amp).toBe(4);
   });
@@ -1863,19 +1864,21 @@ describe("FoV-derived amplitude", () => {
     ctl.intrinsicFov = { SL: (11 * Math.PI) / 180, SR: (13 * Math.PI) / 180 };
     const h = await harness();
     expect(h.session.state.scan_amp).toBe(4.5);
-    h.session.unsubscribe(h.server);
+    h.session.releaseResources();
     await h.session.drained();
     ctl.intrinsicFov = { SL: (6 * Math.PI) / 180, SR: (8 * Math.PI) / 180 };
     h.session.subscribe(h.server);
+    h.session.open();
     await settle(45);
     expect(h.session.state.scan_amp).toBe(2.5);
     await h.saved();
     expect(ctl.preferences.scan_amp_manual).toBe(false);
     await h.setState("scan_amp", 1.4);
-    h.session.unsubscribe(h.server);
+    h.session.releaseResources();
     await h.session.drained();
     ctl.intrinsicFov = { SL: (11 * Math.PI) / 180, SR: (13 * Math.PI) / 180 };
     h.session.subscribe(h.server);
+    h.session.open();
     await settle(45);
     expect(h.session.state.scan_amp).toBe(1.4);
     expect(h.tele.scan_amp_default).toBe(4.5);
@@ -2002,10 +2005,11 @@ describe("automatic vergence timeout", () => {
     expect(matches()).toHaveLength(0);
     await h.call("stopScan");
     await h.call("finishSteer");
-    h.session.unsubscribe(h.server);
+    h.session.releaseResources();
     await h.session.drained();
     expect(matches()).toHaveLength(0);
     h.session.subscribe(h.server);
+    h.session.open();
     await settle(45);
     await h.call("startVergence");
     await vi.advanceTimersByTimeAsync(2000);
@@ -2109,7 +2113,7 @@ describe("independent per-eye chip decoders",()=>{
     await h.saved();
     expect(ctl.preferences.linear_algorithms).toEqual({ L: "adaptive", R: "adaptive" });
     expect(ctl.preferences).not.toHaveProperty("decoder_eyes");
-    h.session.unsubscribe(h.server);
+    h.session.releaseResources();
     await h.session.drained();
   });
 
@@ -2134,7 +2138,7 @@ describe("independent per-eye chip decoders",()=>{
     publish();
     await settle();
     expect(h.tele.ring.L).toBeNull();
-    h.session.unsubscribe(h.server);
+    h.session.releaseResources();
     await h.session.drained();
   });
   it("owns singleton role/pipe graph rows and disabling/re-enabling one eye preserves its peer worker and revision",async()=>{
@@ -2151,7 +2155,7 @@ describe("independent per-eye chip decoders",()=>{
     await h.setState("decoder_eyes",{L:{enabled:true,view:"off"},R:{enabled:true,view:"off"}});
     expect(decoders()).toHaveLength(2);
     expect(decoders().find(w=>w.init.pipes[0].role==="R")).toBe(peer);
-    h.session.unsubscribe(h.server);await h.session.drained();
+    h.session.releaseResources();await h.session.drained();
     expect(decoders()).toHaveLength(0);
     expect(readerRows()).toHaveLength(0);
   });
@@ -2160,7 +2164,7 @@ describe("independent per-eye chip decoders",()=>{
     await settle(40);
     expect(decoders()).toHaveLength(0);
     expect(readerRows()).toHaveLength(0);
-    h.session.unsubscribe(h.server);await h.session.drained();
+    h.session.releaseResources();await h.session.drained();
     expect(decoders()).toHaveLength(0);
   });
   it("routes raw alternating exposures to adaptive Pixels and preview differences to Original", async () => {
@@ -2198,7 +2202,7 @@ describe("independent per-eye chip decoders",()=>{
     expect(ctl.ended).toEqual(expect.arrayContaining([L, R]));
     expect(decoders().find(worker => worker.init.pipes[0].role === "L")?.init.pipes[0].shmName)
       .toBe("/fv.camera/SL/convert");
-    h.session.unsubscribe(h.server);
+    h.session.releaseResources();
     await h.session.drained();
   });
   it("routes results only from their owning worker and revises just the changed eye",async()=>{
@@ -2360,7 +2364,7 @@ describe("checker capture session", () => {
       expect(describe).toHaveBeenCalledTimes(2);
       expect(h.tele.checker_collecting).toEqual({ L: null, R: null });
     } finally {
-      h.session.unsubscribe(h.server);
+      h.session.releaseResources();
       await h.session.drained();
       await rm(path, { recursive: true, force: true });
     }

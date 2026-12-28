@@ -33,7 +33,7 @@ beforeEach(() => {
   window = new Channel(b);
   window.on(topic.state("split-tracking"), (value) => seen.push(value));
   session.attach(server);
-  session.subscribe(server, { passive: true, scope: 1 });
+  session.subscribe(server, 1);
 });
 
 describe("a patch", () => {
@@ -263,7 +263,7 @@ describe("a path the caller did not name", () => {
     const server = new Channel(a), client = new Channel(b);
     client.on(topic.state("pair"), (value) => got.push(value));
     pair.attach(server);
-    pair.subscribe(server, { passive: true, scope: 1 });
+    pair.subscribe(server, 1);
     client.emit(topic.setState("pair"), { key: "low", value: 20, edit: 1 });
     await flush();
     expect(got).toEqual([{ key: "high", value: 20 }]);

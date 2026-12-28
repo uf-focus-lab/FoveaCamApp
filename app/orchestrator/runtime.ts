@@ -24,7 +24,7 @@ import {
   type PatchRequest,
   type SessionSeed,
   type SessionStatus,
-  type SessionSubscriptionPayload,
+  type SessionSubscription,
   type StateOf,
   type StatePatch,
   type StateWrite,
@@ -175,9 +175,10 @@ export class ServerSession<C extends Contract> {
   // Ownership token for the CURRENT progressMonitor — stale handles are inert.
   private activeMonitor: symbol | null = null;
   private readonly channels = new Set<Channel>(); // attached (command-capable)
-  private readonly subscribers = new Set<Channel>(); // observers (state/telemetry/frames)
-  private readonly activeSubscribers = new Set<Channel>(); // activation interest
-  private readonly wireScopes = new Map<Channel, Map<number, boolean>>();
+  /** Who observes state, telemetry and frames, with the scopes of the views that do. */
+  private readonly subscribers = new Map<Channel, Set<number>>();
+  /** Between the start of the visit and its end. */
+  private isOpen = false;
   /** Newest `edit` of each state key a channel has written. */
   private readonly edits = new WeakMap<Channel, Map<string, number>>();
   // Last payload per frame topic, so a one-shot resource (e.g. a capture
@@ -187,8 +188,7 @@ export class ServerSession<C extends Contract> {
   // attempt the send). Bounded by clearing on idle/dispose, not by topic
   // count — dynamic per-capture channel names would otherwise accumulate forever.
   private readonly frameCache = new Map<string, FramePayload>();
-  // Timestamp of the most recent
-  // activation (subscribers 0 -> 1), cleared once the first frame after it
+  // When the newest opening began, cleared once the first frame after it
   // publishes — measures "activate -> first frame" ("time to live stream")
   // generically for every session, without per-module instrumentation.
   private activatedAt: number | null = null;
@@ -265,7 +265,7 @@ export class ServerSession<C extends Contract> {
     return this;
   }
 
-  /** Called when the first renderer subscribes (resume/start resources). */
+  /** Called when the visit starts, and again when a failed opening is tried again. */
   onActivate(fn: () => void | Promise<void>): this {
     this.activateFn = fn;
     return this;
@@ -277,7 +277,7 @@ export class ServerSession<C extends Contract> {
     return this;
   }
 
-  /** Called when the last renderer unsubscribes (release session resources).
+  /** Called when the visit ends, and before a failed opening is tried again.
    *  May return a promise — `drained()` awaits the latest one. */
   onIdle(fn: () => void | Promise<void>): this {
     this.idleFn = fn;
@@ -314,10 +314,10 @@ export class ServerSession<C extends Contract> {
     return this;
   }
 
-  /** What connector callers can invoke now; empty while the session is idle.
+  /** What connector callers can invoke now; empty outside the visit.
    *  spec: docs/spec/orchestration/connector.md#app-commands */
   commandList(): ConnectorCommand[] {
-    if (!this.activeSubscribers.size) return [];
+    if (!this.isOpen) return [];
     const schemas = this.metadata?.commands ?? {};
     const exposed: Record<string, string | null | undefined> =
       this.exposeFn?.(this.state, this.telemetrySnapshot as TelemetryOf<C>) ?? {};
@@ -332,10 +332,7 @@ export class ServerSession<C extends Contract> {
 
   private runIdle(): void {
     this.agentEmit({ kind: "idle" });
-    // A teardown (last window closed, or a forced
-    // drain / dispose) must never leave a stale progress overlay for the next
-    // subscriber — clear it (and orphan any outstanding monitor handle) before
-    // the module's own idle hook runs.
+    // No stale progress for whoever attaches next.
     this.activeMonitor = null;
     this.statusSnapshot.reopen = false;
     if (this.statusSnapshot.progress !== null) this.setProgress(null);
@@ -353,7 +350,7 @@ export class ServerSession<C extends Contract> {
     const by = this.acting?.name;
     const tell = () => {
       this.agentEmit({ kind: "state", revision: rev, by, key, value });
-      for (const ch of this.subscribers) this.emitState(ch, String(key), value);
+      for (const ch of this.subscribers.keys()) this.emitState(ch, String(key), value);
     };
     if (this.untold) this.untold.push(tell);
     else tell();
@@ -462,7 +459,7 @@ export class ServerSession<C extends Contract> {
     for (const key of keys) {
       const value = this.state[key];
       this.agentEmit({ kind: "state", revision: rev, by: by.name, key, value });
-      for (const ch of this.subscribers)
+      for (const ch of this.subscribers.keys())
         if (ch !== shown?.ch || key !== shown.key || value !== shown.value) this.emitState(ch, key, value);
     }
   }
@@ -498,7 +495,7 @@ export class ServerSession<C extends Contract> {
     Object.assign(this.telemetrySnapshot, patch);
     this.agentEmit({ kind: "telemetry", patch });
     if (!Object.keys(plain).length) return;
-    for (const ch of this.subscribers) ch.emit(topic.telemetry(this.name), plain);
+    for (const ch of this.subscribers.keys()) ch.emit(topic.telemetry(this.name), plain);
   }
 
   /** Deliver each credited stream to a subscriber that holds it open. */
@@ -547,7 +544,7 @@ export class ServerSession<C extends Contract> {
   // a later `fail`/`clearError` can't retro-alter an already-queued message.
   private broadcastStatus(): void {
     this.agentEmit({ kind: "status", status: cloneDefault(this.statusSnapshot) });
-    for (const ch of this.subscribers)
+    for (const ch of this.subscribers.keys())
       ch.emit(topic.status(this.name), { ...this.statusSnapshot });
   }
 
@@ -608,7 +605,7 @@ export class ServerSession<C extends Contract> {
       span(`session.${this.name}.timeToFirstFrame`, performance.now() - this.activatedAt);
       this.activatedAt = null;
     }
-    for (const ch of this.subscribers) if (ch.hasFrameInterest(t)) ch.sendFrame(t, payload);
+    for (const ch of this.subscribers.keys()) if (ch.hasFrameInterest(t)) ch.sendFrame(t, payload);
   }
 
   // Sessions gating an EXPENSIVE producer (the template-match diagnostic
@@ -622,7 +619,7 @@ export class ServerSession<C extends Contract> {
   /** Whether ANY current subscriber declared interest in the named frame. */
   frameInterested(name: FrameOf<C> | (string & {})): boolean {
     const t = topic.frame(this.name, String(name));
-    for (const ch of this.subscribers) if (ch.hasFrameInterest(t)) return true;
+    for (const ch of this.subscribers.keys()) if (ch.hasFrameInterest(t)) return true;
     return false;
   }
 
@@ -641,7 +638,7 @@ export class ServerSession<C extends Contract> {
   agentSnapshot(): unknown {
     return cloneDefault({ name: this.name, revision: this.revision, state: this.state,
       telemetry: this.telemetrySnapshot, status: this.statusSnapshot,
-      active: this.activeSubscribers.size > 0,
+      active: this.isOpen,
       commands: [...this.commands.keys()], frames: [...this.frameCache.keys()] });
   }
 
@@ -786,18 +783,18 @@ export class ServerSession<C extends Contract> {
 
   detach(ch: Channel): void {
     this.channels.delete(ch);
-    this.wireScopes.delete(ch);
-    this.unsubscribe(ch);
+    this.forget(ch);
   }
 
-  /** A renderer began observing this session: seed it and optionally activate.
-   *  A subscriber with a `scope` is seeded there, so the channel's other views see
-   *  no repeat; one without is seeded on the live topics when its channel is new. */
-  subscribe(ch: Channel, options: { passive?: boolean; scope?: number } = {}): void {
-    const { scope } = options;
-    const added = !this.subscribers.has(ch);
-    this.subscribers.add(ch);
-    if (scope !== undefined) {
+  /** A view began observing this session, which changes nothing in it. One with a `scope` is seeded
+   *  there, so the channel's other views see no repeat; one without is seeded on the live topics when
+   *  its channel is new. */
+  subscribe(ch: Channel, scope = 0): void {
+    let scopes = this.subscribers.get(ch);
+    const added = !scopes;
+    if (!scopes) this.subscribers.set(ch, scopes = new Set());
+    scopes.add(scope);
+    if (scope) {
       ch.emit(topic.seed(this.name, scope), this.seedFor(ch));
     } else if (added) {
       const { state, telemetry, status } = this.seedFor(ch);
@@ -806,16 +803,30 @@ export class ServerSession<C extends Contract> {
       ch.emit(topic.status(this.name), status);
     }
     if (added) this.syncStreams(ch);
-    if (options.passive || this.activeSubscribers.has(ch)) return;
-    const wasIdle = this.activeSubscribers.size === 0;
-    this.activeSubscribers.add(ch);
-    if (wasIdle) this.open();
   }
 
-  private open(): void {
+  /** The channel's last view gone, nothing more is sent to it. */
+  unsubscribe(ch: Channel, scope = 0): void {
+    const scopes = this.subscribers.get(ch);
+    if (!scopes?.delete(scope) || scopes.size) return;
+    this.forget(ch);
+  }
+
+  private forget(ch: Channel): void {
+    if (!this.subscribers.delete(ch)) return;
+    this.syncStreams(ch);
+    this.notifyFrameInterestChange(); // interest may have shrunk
+  }
+
+  /** The visit starts: MAIN gave this process the hardware. Windows come and go in it. */
+  open(): void {
+    if (this.isOpen) return;
+    this.isOpen = true;
+    this.start();
+  }
+
+  private start(): void {
     this.activatedAt = performance.now();
-    // Fresh activation attempt clears any stale failure; a failing
-    // `activate()` re-sets it via `fail()`. Gives retry-on-reactivate.
     this.clearError();
     this.agentEmit({ kind: "active" });
     const opening = this.opening = Symbol("opening");
@@ -832,40 +843,9 @@ export class ServerSession<C extends Contract> {
 
   /** Runs a failed opening again; the windows keep their subscriptions. */
   reopen(): void {
-    if (!this.statusSnapshot.reopen || !this.activeSubscribers.size) return;
+    if (!this.statusSnapshot.reopen || !this.isOpen) return;
     this.runIdle();
-    this.open();
-  }
-
-  subscribeScope(ch: Channel, passive: boolean, scope?: number): void {
-    let scopes = this.wireScopes.get(ch);
-    if (!scopes) this.wireScopes.set(ch, scopes = new Map());
-    scopes.set(scope ?? (passive ? -1 : -2), passive);
-    this.subscribe(ch, { passive, scope });
-  }
-
-  unsubscribeScope(ch: Channel, passive: boolean, scope?: number): void {
-    const scopes = this.wireScopes.get(ch);
-    if (!scopes || !scopes.delete(scope ?? (passive ? -1 : -2))) return;
-    if (!scopes.size) {
-      this.wireScopes.delete(ch);
-      this.unsubscribe(ch, { passive });
-    } else if (!passive && [...scopes.values()].every(p => p)) {
-      this.unsubscribe(ch, { keepPassive: true });
-    }
-  }
-
-  /** A renderer stopped observing; release resources when active interest ends. */
-  unsubscribe(ch: Channel, options: { passive?: boolean; keepPassive?: boolean } = {}): void {
-    if (options.passive && this.activeSubscribers.has(ch)) return;
-    const wasActive = this.activeSubscribers.delete(ch);
-    const wasSubscriber = !options.keepPassive && this.subscribers.delete(ch);
-    if (wasSubscriber) this.syncStreams(ch);
-    if (wasSubscriber) this.notifyFrameInterestChange(); // interest may have shrunk
-    if (wasActive && this.activeSubscribers.size === 0) {
-      this.runIdle();
-      this.clearFrameCache(); // bound memory — stale previews from this activation are gone anyway
-    }
+    this.start();
   }
 
   private clearFrameCache(): void {
@@ -878,15 +858,12 @@ export class ServerSession<C extends Contract> {
     return (this.frameTransport ??= frameTransportFactory());
   }
 
-  /**
-   * Force-idle regardless of the active count (window drain, camera handoff).
-   * Active interest is cleared so a later subscribe re-fires `activateFn`;
-   * passive observers and agent observers stay attached.
-   */
+  /** The visit ends: only MAIN asks for it. Whoever observes the session stays attached. */
   releaseResources(): void {
-    const wasActive = this.activeSubscribers.size > 0;
-    this.activeSubscribers.clear();
-    if (wasActive) this.runIdle();
+    if (this.isOpen) {
+      this.isOpen = false;
+      this.runIdle();
+    }
     this.clearFrameCache();
   }
 
@@ -896,17 +873,7 @@ export class ServerSession<C extends Contract> {
     this.releaseResources();
     this.subscribers.clear();
     for (const channel of this.channels) this.syncStreams(channel);
-    this.wireScopes.clear();
   }
-}
-
-function parseSubscriptionPayload(
-  payload: SessionSubscriptionPayload,
-): { name: string; passive: boolean; scope?: number } {
-  if (typeof payload === "string") return { name: payload, passive: false };
-  const scope = typeof payload.scope === "number" && Number.isSafeInteger(payload.scope) && payload.scope > 0
-    ? payload.scope : undefined;
-  return { name: payload.name, passive: payload.passive === true, scope };
 }
 
 /**
@@ -919,9 +886,9 @@ function parseSubscriptionPayload(
  * `s.fail` — the same object `defineSession` returns.
  */
 export interface SessionDefinition<C extends Contract> {
-  /** First renderer subscribed — (re)start session-owned resources. A promise ends with the opening. */
+  /** The visit starts: open the session's resources. A promise ends with the opening. */
   activate?(): void | Promise<void>;
-  /** Last renderer unsubscribed — release session-owned resources. Return a
+  /** The visit ends: release the session's resources. Return a
    *  promise when the release is async (capture/recording drain) so the
    *  multi-window drain path can await settlement via `drained()`. */
   idle?(): void | Promise<void>;
@@ -980,6 +947,8 @@ export class Hub {
   // Channel → stable windowId (from the main-process connect handshake).
   // The composition validation keys `win/<windowId>/...` requests on it.
   private readonly channelWindows = new Map<Channel, string>();
+  /** What was reported before the app's window attached, for it to show; null from then on. */
+  private unheard: { scope: string; message: string; level: ReportLevel }[] | null = [];
   private readonly windowClosedHooks = new Set<(windowId: string) => void>();
   // Per-CHANNEL teardown hooks. Unlike `windowClosed` (DESTROY only), these
   // fire on every port close — reload, renderer crash, and window close alike —
@@ -1008,6 +977,9 @@ export class Hub {
 
   /** The sessions to force idle before the cameras can be released, in registration order. */
   hardwareSessions(): ServerSession<any>[] { return this.sessions.filter(s => s.hardware); }
+
+  /** The visit starts, in every session. */
+  open(): void { for (const s of this.sessions) reportThrow(s.name, () => s.open()); }
 
   eachSession(fn: (session: ServerSession<any>) => void): void { this.sessions.forEach(fn); }
 
@@ -1060,17 +1032,15 @@ export class Hub {
     // Config-store RPC no longer rides the orchestrator channel — renderer
     // `Store` clients talk to MAIN directly (config-store-main-authority.md).
     // Per-session interest: route subscribe/unsubscribe to the named session.
-    ch.on(topic.subscribe, (payload: SessionSubscriptionPayload) => {
-      const { name, passive, scope } = parseSubscriptionPayload(payload);
-      if (passive || permitted(permit, name, "activate")) this.byName.get(name)?.subscribeScope(ch, passive, scope);
-    });
-    ch.on(topic.unsubscribe, (payload: SessionSubscriptionPayload) => {
-      const { name, passive, scope } = parseSubscriptionPayload(payload);
-      this.byName.get(name)?.unsubscribeScope(ch, passive, scope);
-    });
+    ch.on(topic.subscribe, ({ name, scope }: SessionSubscription) => this.byName.get(name)?.subscribe(ch, scope));
+    ch.on(topic.unsubscribe, ({ name, scope }: SessionSubscription) => this.byName.get(name)?.unsubscribe(ch, scope));
     ch.on(topic.reopen, (name: string) => {
-      if (permitted(permit, name, "activate")) this.byName.get(name)?.reopen();
+      if (permitted(permit, name, "reopen")) this.byName.get(name)?.reopen();
     });
+    if (meta?.caller?.class === "app") {
+      for (const error of this.unheard?.splice(0) ?? []) ch.emit(topic.error, error);
+      this.unheard = null;
+    }
     port.on("close", () => {
       // Reconcile per-channel native state (pipe connect refcounts) BEFORE the
       // sessions detach — the hooks still need to look the channel up.
@@ -1092,6 +1062,7 @@ export class Hub {
    *  session subscription — for failures with no single owning session (e.g.
    *  the shared camera registry). */
   reportError(scope: string, message: string, level: ReportLevel = "error"): void {
+    this.unheard?.push({ scope, message, level });
     for (const ch of this.channels) ch.emit(topic.error, { scope, message, level });
   }
 

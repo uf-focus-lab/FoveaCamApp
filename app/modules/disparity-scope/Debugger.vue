@@ -19,7 +19,7 @@ import { disparity } from "./contract";
 import StreamView from "@src/components/StreamView.vue";
 
 // Passive: observe the app-owned session's state/telemetry without activating it.
-const session = useSession(disparity, "disparity-scope", { passive: true });
+const session = useSession(disparity, "disparity-scope");
 const { state, telemetry } = session;
 
 // Kept free while a strip is empty: the center tile's shape, widened as the strip is.

@@ -36,11 +36,11 @@ const props = defineProps<{ session: string }>();
 
 // Passive subscription over the minimal capture contract — the opener app owns
 // the active session; this window only pulls held resources + forwards save.
-const session = useSession(captureContract, props.session, { passive: true });
+const session = useSession(captureContract, props.session);
 
 // The renderer-side save-path/save facade (SavePath UI + current_capture
 // registration). Capture DRIVING lives in the app window — this window is a
-// passive VIEWER that pulls the node's held resources.
+// VIEWER that pulls the node's held resources.
 const cap = new Capture(session, props.session);
 
 // ── DATA-SOURCE SEAM ───────────────────────────────────────────────────────

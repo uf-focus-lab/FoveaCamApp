@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 // Every app that opens cameras, on the production bundle and the native graph with
-// synthetic cameras: its descriptions are taken, a picture comes, and it leaves nothing. No rig.
+// synthetic cameras: its descriptions are taken, a picture comes, a reload
+// of its window restarts nothing, and it leaves nothing. No rig.
 
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -21,11 +22,12 @@ async function fly(env, ...apps) {
   return stdout.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line)).filter(({ at }) => at === "visit");
 }
 const unexpected = ({ errors }) => errors.filter((error) => !EXPECTED.test(error));
-const clean = (visit) => !unexpected(visit).length && !visit.graph.length && visit.drain === "ok" && visit.disarmed && !visit.powered && !visit.poweredAfter
+const reloaded = ({ reload }) => !reload.restarted.length && !reload.gone.length && reload.opens && reload.seen && !reload.lostPower;
+const clean = (visit) => reloaded(visit) && !unexpected(visit).length && !visit.graph.length && visit.drain === "ok" && visit.disarmed && !visit.powered && !visit.poweredAfter
   && visit.picture !== null && typeof visit.spun === "number" && visit.running > 0
   && Object.keys(visit.opens).length > 0 && Object.values(visit.opens).every((times) => times === 1);
 function everyApp(row, what, visits) {
-  const bad = visits.filter((visit) => !clean(visit)).map(({ app, errors, graph, drain, picture, spun, opens }) => ({ app, errors, graph, drain, picture, spun, opens }));
+  const bad = visits.filter((visit) => !clean(visit)).map(({ app, errors, graph, drain, picture, spun, opens, reload }) => ({ app, errors, graph, drain, picture, spun, opens, reload }));
   row(what, visits.length === 12 && !bad.length, bad.length ? bad : `${visits.length} apps, pictures within ${Math.round(Math.max(...visits.map(({ picture }) => picture)))} ms`);
 }
 
