@@ -100,6 +100,12 @@ it("asks nothing of an app that is already ending, and takes its ack for the mir
   said.mockRestore();
 });
 
+it("passes on how the opening ended", async () => {
+  const h = open(), opened = h.instances.registry.opened(h.inst.id);
+  h.post({ type: "opening", ready: true });
+  expect(await opened).toMatchObject({ ready: true });
+});
+
 it("records a teardown's steps, its ack and its exit", () => {
   const h = open();
   h.instances.registry.teardown(h.inst.id);

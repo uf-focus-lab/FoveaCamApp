@@ -71,7 +71,11 @@ export type CameraIdentitiesMessage = { type: "camera:identities"; identities: C
 /** How a switch drain ended. `disarmed`: the controller confirmed the mirrors off. */
 export type DrainResult = { ok: true; disarmed: boolean } | { ok: false; reason?: string };
 
+/** How the opening of the app ended; one that failed may be tried again and tell anew. */
+export type Opening = { ready: true } | { ready: false; reason: string };
+
 export type InstanceToMain =
+  | ({ type: "opening" } & Opening)
   /** The clean-exit ack: mirrors disarmed and cameras closed. */
   | { type: "quiesced" }
   /** Mirrors disarmed, a recording still finalizing. */

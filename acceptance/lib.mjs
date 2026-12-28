@@ -86,12 +86,10 @@ export const main = (code) => request("POST", "/execute/main", { code });
 export async function open(id, { session = id, chooses = false } = {}) {
   await close();
   const from = performance.now();
-  await request("POST", `/apps/${id}/launch`, {});
-  let instance;
-  while (!(instance = (await live())[0])) { if (performance.now() - from > 15_000) throw new Error(`${id} is not live after 15 s`); await sleep(25); }
-  const at = (name) => `/instances/${instance.id}/sessions/${name}`;
+  const { instance } = await request("POST", `/apps/${id}/launch`, {});
+  const at = (name) => `/instances/${instance}/sessions/${name}`;
   const app = {
-    liveMs: performance.now() - from,
+    openMs: performance.now() - from,
     since: () => performance.now() - from,
     snapshot: (name = session) => request("GET", at(name)),
     telemetry: async (name = session) => (await app.snapshot(name)).telemetry,

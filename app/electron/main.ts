@@ -170,6 +170,7 @@ const services = createServices({
   storeMain,
   registry: () => instances.registry,
   manager: () => windows.manager,
+  openApp: (app, by) => windows.openApp(app, by),
   instanceExits: () => instances.exits(),
   webContentsByWindowId,
 });
@@ -291,7 +292,7 @@ app
   .then(hardware.raisePreviousUnreleased)
   .then(() => installAppMenu({
     isDev: IS_DEV,
-    openApp: (id) => void manager.openApp(id),
+    openApp: (id) => void windows.openApp(id, "operator"),
     openSettings: () => void manager.open("config"),
     openConnector: windows.openConnector,
     openRecording: () => void openRecordingDialog(),

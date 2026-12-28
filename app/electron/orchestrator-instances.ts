@@ -19,7 +19,7 @@ import {
   type OrchestratorDownReport,
 } from "./orchestrator-exit.js";
 import type { ExitFacts } from "./instance-exits.js";
-import type { MainToInstance } from "@lib/orchestrator/instance-messages";
+import type { MainToInstance, Opening } from "@lib/orchestrator/instance-messages";
 
 /** Lifecycle phase. `live` = running (a hardware instance may still be waiting
  *  on hardware-clear); `draining` = shutdown requested, bounded wait for the
@@ -104,6 +104,8 @@ export const JANITOR_TIMEOUT_MS = 10_000;
  *  recording still finalizing (the recorder allows 30 s). */
 export const FINALIZE_MS = 32_000;
 
+const ENDED = "The app ended.";
+
 interface InstanceRec {
   id: string;
   proc: InstanceProc;
@@ -135,6 +137,8 @@ interface InstanceRec {
    *  outlive its instance), but they DO receive the down report and
    *  route their connect to this instance (never any other). */
   attachments: Set<string>;
+  /** Settles with the first opening; a later one replaces it. */
+  opening: PromiseWithResolvers<Opening>;
   drainTimer: TimerToken | null;
   killTimer: TimerToken | null;
 }
@@ -316,6 +320,7 @@ export class OrchestratorInstances {
       windows: new Set(),
       attachments: new Set(),
       brokered: new Set(),
+      opening: Promise.withResolvers(),
       drainTimer: null,
       killTimer: null,
     };
@@ -324,6 +329,20 @@ export class OrchestratorInstances {
     this.emitAlive();
     this.emitPids();
     return view(rec);
+  }
+
+  /** The instance told how its app's opening ended. */
+  onOpening(id: string, opening: Opening): void {
+    const rec = this.byId(id);
+    if (!rec) return;
+    rec.opening.resolve(opening);
+    rec.opening = Promise.withResolvers();
+    rec.opening.resolve(opening);
+  }
+
+  /** How the newest opening of the app ended, once it has; an app that ends first did not open. */
+  opened(id: string): Promise<Opening> {
+    return this.byId(id)?.opening.promise ?? Promise.resolve({ ready: false, reason: ENDED });
   }
 
   /** Associate an owned window (windowId) with an instance. */
@@ -465,6 +484,7 @@ export class OrchestratorInstances {
     for (const timer of [rec.drainTimer, rec.killTimer]) if (timer !== null) this.cancel(timer);
     rec.drainTimer = rec.killTimer = null;
     rec.phase = "dead";
+    this.onOpening(id, { ready: false, reason: ENDED });
     const report = classifyOrchestratorExit({
       acked: rec.quiesced,
       expected: rec.expected,

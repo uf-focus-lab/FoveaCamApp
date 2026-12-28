@@ -12,13 +12,14 @@ import { BrowserWindow, dialog, type WebContents } from "electron";
 import path from "node:path";
 import { createSaveRun } from "@lib/save-run";
 import { resolveDefaultSavePath } from "@lib/util/fs";
-import { appById, isDecoderInspectorWindow, PROFILER_INSTANCE_PARAM, PROFILER_SESSION_PARAM, WINDOWS, type PreloadKind, type WindowParams } from "@lib/windows";
+import { appById, APPS, isDecoderInspectorWindow, PROFILER_INSTANCE_PARAM, PROFILER_SESSION_PARAM, WINDOWS, type PreloadKind, type WindowParams } from "@lib/windows";
 import { createConnectorPopup } from "./connector-popup";
 import { attachDecoderInspector, registerDecoderInspectorIpc } from "./decoder-inspector";
 import { handleFrom, on, onFrom, pushTo, registerCaller } from "./ipc";
 import { KILL_GRACE_MS, QUIESCE_MS, type OrchestratorInstances } from "./orchestrator-instances";
 import type { KnownWindow } from "./instances";
 import type { StoreMain } from "./store-main";
+import { createOpenApp } from "./open-app";
 import { getIcon } from "./util";
 import { confine, isEntryURL, isolationOf } from "./window-isolation";
 import { WindowManager, type ManagedWindow, type WindowDescriptor } from "./window-manager";
@@ -194,6 +195,8 @@ export function createWindows(deps: WindowDeps) {
     },
   });
 
+  const openApp = createOpenApp({ apps: APPS.filter((app) => !app.dev || isDev), manager, registry });
+
   const popup = createConnectorPopup({ storeMain, show: (bounds) => void manager.open("connector", {}, { bounds }) });
   const openConnector = () => void popup.open(BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null);
 
@@ -214,7 +217,7 @@ export function createWindows(deps: WindowDeps) {
   on("window:open-telecanvas", () => manager.open("telecanvas"));
   onFrom("window:open-connector", (event, at) => void popup.open(BrowserWindow.fromWebContents(event.sender), at));
   on("window:open-app", (appId) => {
-    if (typeof appId === "string" && appById(appId)) void manager.openApp(appId);
+    if (typeof appId === "string") void openApp(appId, "operator");
   });
   // Pinned to the current app instance as an observer: closing it never disposes
   // the instance, and the instance's death never closes it.
@@ -297,5 +300,5 @@ export function createWindows(deps: WindowDeps) {
     await waitUntil(() => BrowserWindow.getAllWindows().every((w) => w.isDestroyed()), 3000);
   };
 
-  return { manager, closeAll, openConnector };
+  return { manager, openApp, closeAll, openConnector };
 }

@@ -267,10 +267,10 @@ describe("WindowManager", () => {
       spawned[0].unloadMs = 60_000;
       spawned[0].close();
       const shown = manager.openApp("disparity-scope");
-      const thrown = expect(manager.openApp("disparity-scope", { throwRefusal: true })).rejects.toThrow("did not close in time");
+      const answered = manager.openApp("disparity-scope", { by: "agent" });
       await vi.advanceTimersByTimeAsync(6_000);
       await shown;
-      await thrown;
+      expect(await answered).toEqual({ refused: { code: "not_closed", reason: "The previous sub-app did not close in time." } });
       expect(refusals).toEqual(["The previous sub-app did not close in time."]);
       expect(spawned).toHaveLength(1);
     } finally {
@@ -281,7 +281,7 @@ describe("WindowManager", () => {
   it("tells a caller without a window why, and shows it no dialog", async () => {
     const { manager, refusals, spawned } = harness({ ok: false, reason: "manual-control: recording in progress" });
     await manager.openApp("manual-control");
-    await expect(manager.openApp("disparity-scope", { throwRefusal: true })).rejects.toThrow("recording in progress");
+    expect(await manager.openApp("disparity-scope", { by: "agent" })).toEqual({ refused: { code: "busy", reason: "manual-control: recording in progress" } });
     expect(refusals).toEqual([]);
     expect(spawned.length).toBe(1);
   });

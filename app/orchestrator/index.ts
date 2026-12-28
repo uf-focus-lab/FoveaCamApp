@@ -104,7 +104,10 @@ followScanLaps(laps => motionNode().setLaps(laps));
 hub.add(controllerSession());
 
 const appSession = buildAppSession(process.env.FOVEA_APP);
-if (appSession) hub.add(appSession.session);
+const tellOpened = (error: string | null) =>
+  postToMain({ type: "opening", ...(error === null ? { ready: true } : { ready: false, reason: error }) });
+if (appSession) hub.add(appSession.session).onOpened(tellOpened);
+else tellOpened(null);
 
 // Container playback lives entirely inside the viewer window (src/viewer/
 // worker.ts via preload-viewer) and never touches this process — playback

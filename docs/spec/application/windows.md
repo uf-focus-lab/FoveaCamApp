@@ -169,12 +169,9 @@ process, so the Welcome launcher never wedges.
   Without it MAIN logs the instance; its teardown disables once more, and without that
   acknowledgment never acks, so the janitor sweeps. An instance that ends before it answers is judged
   by its ack. One already ending is not asked, though it still finishes a recording: the new app
-  opens and waits for it. A refusal is a dialog; a caller without a window (`launch`) gets `busy` with the reason.
+  opens and waits for it.
   An open that arrives while the app's window is closing waits until it is gone, then opens anew. **A page that hangs
   while closing blocks every later open**, each for 3 s; then the open fails and says so.
-  A `launch` that succeeds means the window is open, not that the app holds the rig: that can take up to
-  about 50 s more while the previous app ends, so a caller polls `ready`. Its list holds live instances only and can be empty
-  (a crashed app still on screen, or the program quitting).
 - **Down reports** reach the instance's owned and attached windows and every unbound
   (projection/debug) window whose channel was brokered to it.
 - **Reopen** — CrashReport's "Reopen app" calls `foveaBridge.restartApp()`. Main
@@ -191,6 +188,27 @@ process, so the Welcome launcher never wedges.
   to THAT instance only; if its instance is dead, fail CLOSED (replay the typed down
   report, broker no port — a profiler must never connect to another session). An
   UNBOUND window (projection/debug) routes to the CURRENT live instance.
+
+### Opening an app {#open}
+
+Source: `app/electron/open-app.ts`
+
+**`open(app, by)` answers the instance the app runs in and a promise of how its opening ends, or a refusal
+by name. It never throws.** The operator is also shown a refusal in a dialog; the Agent is only answered.
+An app that is open is focused and answered as it stands.
+
+| Refusal | Meaning |
+| --- | --- |
+| `busy` | The app that runs is recording, capturing or saving, and stays |
+| `not_closed` | The window before did not close within 3 s |
+| `ended` | The app's window is there but its process has ended: its Reopen button starts a new one |
+| `ending` | FoveaCam is closing |
+| `unknown_app` | There is no such app |
+| `failed` | Anything else, with its message |
+
+The opening ends `ready`, or not with the error the app shows. The instance tells MAIN of each opening
+(`{ type: "opening" }`), a retried one too. It can take up to about 50 s while the previous app ends;
+`launch` waits 8 s of it and then answers `ready: false`, "It is still opening."
 
 ## Profiler per-instance binding {#profiler-binding}
 

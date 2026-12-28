@@ -131,6 +131,26 @@ describe("session lifecycle", () => {
     expect(seen).toContain(true);
   });
 
+  it("tells how an opening ended, and nothing of one given up", async () => {
+    const opened = vi.fn(), gate = Promise.withResolvers<void>();
+    let fails = true;
+    const session = defineSession("test", testContract, (s) => ({
+      commands: { async ping() { return "pong"; } },
+      async activate() { if (fails) s.fail("No cameras"); else await gate.promise; },
+    })).onOpened(opened);
+    session.subscribe(fakeChannel());
+    await flush();
+    expect(opened.mock.calls).toEqual([["No cameras"]]);
+    session.releaseResources();
+    fails = false;
+    session.subscribe(fakeChannel());
+    session.releaseResources();
+    session.subscribe(fakeChannel());
+    gate.resolve();
+    await flush();
+    expect(opened.mock.calls).toEqual([["No cameras"], [null]]);
+  });
+
   it("resetTelemetry() republishes the contract defaults", async () => {
     const session = testSession({});
     const p = channelPair();

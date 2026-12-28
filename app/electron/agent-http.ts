@@ -332,7 +332,7 @@ export const agentOpenApi = {
     ["/agent/v1", "get", "Discovery"], ["/agent/v1/openapi.json", "get", "OpenAPI document"],
     ["/agent/v1/contracts", "get", "Session schemas keyed by name"],
     ["/agent/v1/apps", "get", "App catalog (passive)"], ["/agent/v1/instances", "get", "Live immutable instance ids"],
-    ["/agent/v1/apps/{appId}/launch", "post", "Explicitly launch app through WindowManager"],
+    ["/agent/v1/apps/{appId}/launch", "post", "Open an app: { appId, instance, ready, reason? } once its opening ended, or a refusal by name"],
     ["/agent/v1/commands", "get", "Every callable command of the open app and connected accessories"],
     ["/agent/v1/commands/{command}", "post", "Invoke <provider>.<command> with { argument, ackMs?, doneMs? }; ?wait=ack answers 202 { operation } once it runs; sent with the bearer token, reading or cancelling that operation needs the token too"],
     ["/agent/v1/operations/{operation}", "get", "A call started with ?wait=ack: { status: running | done | error, value? | too_large? | error? }"],

@@ -199,13 +199,15 @@ export class ServerSession<C extends Contract> {
   private movingCommands: SessionDefinition<C>["moves"] = [];
   private readonly stateWatchers = new Set<(key: string, value: any) => void>();
   private frameTransport: FrameTransport | null = null;
-  private activateFn?: () => void;
+  private activateFn?: () => void | Promise<void>;
+  private openedFn?: (error: string | null) => void;
   private idleFn?: () => void | Promise<void>;
   private busyFn?: () => string | null;
   // Latest idle settlement (multi-window drain): an async `idle` (e.g. manual-control's
   // capture/recording drain) returns a promise; `drained()` awaits it so
   // "closed" can mean session-idle-drained, not merely window-destroyed.
   private lastIdle: Promise<void> = Promise.resolve();
+  private opening: symbol | null = null;
 
   /** `Contract.hardware`. */
   readonly hardware: boolean;
@@ -264,8 +266,14 @@ export class ServerSession<C extends Contract> {
   }
 
   /** Called when the first renderer subscribes (resume/start resources). */
-  onActivate(fn: () => void): this {
+  onActivate(fn: () => void | Promise<void>): this {
     this.activateFn = fn;
+    return this;
+  }
+
+  /** Told how each opening ended: null, or why it failed. One given up says nothing. */
+  onOpened(fn: (error: string | null) => void): this {
+    this.openedFn = fn;
     return this;
   }
 
@@ -331,6 +339,7 @@ export class ServerSession<C extends Contract> {
     this.activeMonitor = null;
     this.statusSnapshot.reopen = false;
     if (this.statusSnapshot.progress !== null) this.setProgress(null);
+    this.opening = null;
     const r = this.idleFn?.();
     // Swallow (but log) idle failures — a rejected drain must not wedge
     // `drained()` awaiters or the switch path.
@@ -809,7 +818,10 @@ export class ServerSession<C extends Contract> {
     // `activate()` re-sets it via `fail()`. Gives retry-on-reactivate.
     this.clearError();
     this.agentEmit({ kind: "active" });
-    this.activateFn?.();
+    const opening = this.opening = Symbol("opening");
+    void Promise.resolve(this.activateFn?.()).then(() => {
+      if (this.opening === opening) this.openedFn?.(this.statusSnapshot.error);
+    });
   }
 
   /** The opening failed: a window may ask for it again. */
@@ -907,8 +919,8 @@ function parseSubscriptionPayload(
  * `s.fail` — the same object `defineSession` returns.
  */
 export interface SessionDefinition<C extends Contract> {
-  /** First renderer subscribed — (re)start session-owned resources. */
-  activate?(): void;
+  /** First renderer subscribed — (re)start session-owned resources. A promise ends with the opening. */
+  activate?(): void | Promise<void>;
   /** Last renderer unsubscribed — release session-owned resources. Return a
    *  promise when the release is async (capture/recording drain) so the
    *  multi-window drain path can await settlement via `drained()`. */

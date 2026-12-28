@@ -151,8 +151,16 @@ export interface WindowManagerDeps {
 /** How long a closing window may take to unload its page. */
 const CLOSE_MS = 3000;
 
-/** The app that runs is busy and stays. */
-export class SwitchRefused extends Error {}
+/** Who opens an app: the operator is shown a refusal, the Agent is answered it. */
+export type Opener = "operator" | "agent";
+export type OpenRefusal = {
+  /** `busy`: the app that runs is in the middle of something and stays. `ending`: FoveaCam is closing.
+   *  `not_closed`: the window before did not go. `ended`: its window is there, its process is not. */
+  code: "unknown_app" | "busy" | "ending" | "not_closed" | "ended" | "failed";
+  reason: string;
+};
+const ENDING: OpenRefusal = { code: "ending", reason: "FoveaCam is closing." };
+class NotClosed extends Error {}
 
 export class WindowManager {
   private readonly tracked = new Set<ManagedWindow>();
@@ -217,7 +225,7 @@ export class WindowManager {
   private async close(win: ManagedWindow): Promise<void> {
     if (win.isDestroyed()) return;
     const gone = Promise.withResolvers<void>();
-    const late = setTimeout(() => gone.reject(new Error("The previous sub-app did not close in time.")), CLOSE_MS);
+    const late = setTimeout(() => gone.reject(new NotClosed("The previous sub-app did not close in time.")), CLOSE_MS);
     this.closing.set(win, gone.resolve);
     try {
       if (!win.isClosing?.()) win.close();
@@ -310,17 +318,18 @@ export class WindowManager {
     return null;
   }
 
-  /**
-   * Open (or switch to) an app window — the exclusivity + drain path.
-   * Resolves once the switch completed (or was refused/skipped). `throwRefusal`: a refusal
-   * or a failure rejects with its reason instead of being shown, for a caller without a window.
-   */
-  openApp(appId: string, opts: { bounds?: WindowBounds; url?: string; throwRefusal?: boolean } = {}): Promise<void> {
-    const run = this.switching.then(() => this.openAppInner(appId, opts));
-    // Keep the chain alive past failures so one bad switch doesn't wedge all
-    // future ones.
-    this.switching = run.catch(() => {});
-    return opts.throwRefusal ? run : run.catch((error: Error) => this.deps.notifyRefusal(error.message, false));
+  /** Open (or switch to) an app window: the exclusivity and drain path. Settles once the switch
+   *  is complete or refused, and never rejects. */
+  openApp(appId: string, opts: { by?: Opener; bounds?: WindowBounds; url?: string } = {}): Promise<{ window: ManagedWindow } | { refused: OpenRefusal }> {
+    const run = this.switching.then(() => this.openAppInner(appId, opts)).catch((error: Error) =>
+      ({ refused: { code: error instanceof NotClosed ? "not_closed" as const : "failed" as const, reason: error.message } }))
+      .then((answer) => {
+        if ("refused" in answer && answer.refused !== ENDING && opts.by !== "agent")
+          this.deps.notifyRefusal(answer.refused.reason, answer.refused.code === "busy");
+        return answer;
+      });
+    this.switching = run.then(() => {});
+    return run;
   }
 
   /** Drain and replace the exact requesting app with a fresh window and
@@ -373,12 +382,12 @@ export class WindowManager {
 
   private async openAppInner(
     appId: string,
-    opts: { bounds?: WindowBounds; url?: string; throwRefusal?: boolean },
-  ): Promise<void> {
+    opts: { bounds?: WindowBounds; url?: string },
+  ): Promise<{ window: ManagedWindow } | { refused: OpenRefusal }> {
     const current = this.appWindow();
     if (current?.appId === appId && !current.isClosing?.()) {
       current.focus();
-      return;
+      return { window: current };
     }
     this.inSwitch = true;
     try {
@@ -396,16 +405,13 @@ export class WindowManager {
         // app is still intact ("closed" = drained, not window-destroyed).
         const drained = await this.deps.drainSessions();
         if (!drained.ok) {
-          const reason = drained.reason ?? "session busy";
-          if (opts.throwRefusal) throw new SwitchRefused(reason);
-          this.deps.notifyRefusal(reason);
           current?.focus();
-          return;
+          return { refused: { code: "busy", reason: drained.reason ?? "session busy" } };
         }
-        if (this.quitting) return;
+        if (this.quitting) return { refused: ENDING };
         for (const w of holders) if (!w.isDestroyed()) w.close();
       }
-      this.spawn({
+      const window = this.spawn({
         class: "app",
         appId,
         entry: entryFor("app", appId),
@@ -414,6 +420,7 @@ export class WindowManager {
         maximized: inherit?.maximized,
         url: opts.url,
       });
+      return window ? { window } : { refused: ENDING };
     } finally {
       this.inSwitch = false;
     }

@@ -533,3 +533,24 @@ describe("OrchestratorInstances — releaseAll on the real clock", () => {
     expect(await settle(done, 200)).toBe(false);
   });
 });
+
+describe("OrchestratorInstances — how an opening ended", () => {
+  it("answers whoever asks before and after, with the newest", async () => {
+    const h = harness();
+    const { id } = h.reg.open("manual-control");
+    const early = h.reg.opened(id);
+    h.reg.onOpening(id, { ready: false, reason: "No cameras" });
+    expect(await early).toEqual({ ready: false, reason: "No cameras" });
+    h.reg.onOpening(id, { ready: true });
+    expect(await h.reg.opened(id)).toEqual({ ready: true });
+  });
+
+  it("an app that ends has not opened", async () => {
+    const h = harness();
+    const { id } = h.reg.open("manual-control");
+    const early = h.reg.opened(id);
+    h.reg.onExit(id, 6);
+    expect(await early).toEqual({ ready: false, reason: "The app ended." });
+    expect(await h.reg.opened("hw-99")).toMatchObject({ ready: false });
+  });
+});

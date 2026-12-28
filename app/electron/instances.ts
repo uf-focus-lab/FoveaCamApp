@@ -143,6 +143,8 @@ export function createInstances(deps: InstanceDeps) {
       switch (message.type) {
         case "quiesced":
           return registry.onAck(id);
+        case "opening":
+          return registry.onOpening(id, message);
         case "finalizing":
           return registry.onFinalizing(id);
         case "teardown":

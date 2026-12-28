@@ -26,6 +26,6 @@ export default async function ({ row, eye }) {
     await eye(id);
     const t0 = performance.now();
     await close();
-    row(id, running.length === cameras && !status?.error, `live ${Math.round(app.liveMs)} ms, ${running.length} cameras in ${pictureMs} ms, closed in ${Math.round(performance.now() - t0)} ms ${status?.error ?? ""}`);
+    row(id, running.length === cameras && !status?.error, `open ${Math.round(app.openMs)} ms, ${running.length} cameras in ${pictureMs} ms, closed in ${Math.round(performance.now() - t0)} ms ${status?.error ?? ""}`);
   }
 }

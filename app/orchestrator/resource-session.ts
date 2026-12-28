@@ -169,7 +169,7 @@ export function defineResourceSession<C extends Contract>(
     // an in-flight activation is still acquiring.
     let running: Promise<void> = Promise.resolve();
 
-    function activate(): void {
+    function activate(): Promise<void> {
       const gen = ++generation;
       const prev = lastDrain;
       running = (async () => {
@@ -196,6 +196,7 @@ export function defineResourceSession<C extends Contract>(
         if (sc.cancelled) await sc.drain();
         await sc.settled();
       })();
+      return running;
     }
 
     function idle(): Promise<void> {

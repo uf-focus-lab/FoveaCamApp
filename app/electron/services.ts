@@ -13,13 +13,15 @@
 import { app, BrowserWindow, clipboard, dialog, type WebContents } from "electron";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import path from "node:path";
 import { watchLog } from "../lib/connector/log";
 import { DEFAULT_CONNECTOR_CONFIG, type ConnectorConfig } from "../lib/connector/types";
 import { validateConnectorConfig } from "../lib/connector/validation";
 import { AgentError, type AgentEnableOptions } from "../lib/agent/types";
 import { TARGET_CLEAR, TARGET_SHOW } from "@lib/target-display";
-import { APPS, appById } from "@lib/windows";
+import { APPS } from "@lib/windows";
+import type { Opening } from "@lib/orchestrator/instance-messages";
 import type { InstanceExits } from "@lib/orchestrator/instance-exits";
 import { wireDecode, wireEncode } from "@lib/store-codec";
 import { AgentInstanceRequests, AgentMainExecution, agentCliStartup } from "./agent-integration";
@@ -29,7 +31,12 @@ import { broadcast, handle, handleFrom, pushTo } from "./ipc";
 import type { OrchestratorInstances } from "./orchestrator-instances";
 import type { StoreMain } from "./store-main";
 import { UtilityHttpServer } from "./utility-http";
-import { SwitchRefused, type WindowManager } from "./window-manager";
+import type { OpenApp } from "./open-app";
+import type { OpenRefusal, WindowManager } from "./window-manager";
+
+/** How long a launch waits for the app to be ready. */
+const READY_WAIT_MS = 8_000;
+const REFUSED: Partial<Record<OpenRefusal["code"], number>> = { unknown_app: 404, ending: 503, failed: 500 };
 
 export interface ServiceDeps {
   data: string;
@@ -37,6 +44,7 @@ export interface ServiceDeps {
   storeMain: StoreMain;
   registry(): OrchestratorInstances;
   manager(): WindowManager;
+  openApp: OpenApp;
   instanceExits(): InstanceExits;
   webContentsByWindowId: ReadonlyMap<string, WebContents>;
 }
@@ -74,12 +82,11 @@ export function createServices(deps: ServiceDeps) {
     apps: () => APPS.filter(a => !a.dev || deps.isDev),
     instances,
     request: (id, operation) => agentRequests.request(id, operation),
-    launch: async id => {
-      const meta = appById(id);
-      if (!meta || (meta.dev && !deps.isDev)) throw new AgentError("unknown_app", "Unknown app", 404);
-      await deps.manager().openApp(id, { throwRefusal: true })
-        .catch((error) => { throw error instanceof SwitchRefused ? new AgentError("busy", error.message, 409) : error; });
-      return { appId: id, instances: instances().filter(({ phase }) => phase === "live") };
+    launch: async appId => {
+      const answer = await deps.openApp(appId, "agent");
+      if ("refused" in answer) throw new AgentError(answer.refused.code, answer.refused.reason, REFUSED[answer.refused.code] ?? 409);
+      const opening = await Promise.race([answer.ready, sleep(READY_WAIT_MS).then((): Opening => ({ ready: false, reason: "It is still opening." }))]);
+      return { appId, instance: answer.instance, ...opening };
     },
     execute: code => agentMainExecution.execute(code),
   });
