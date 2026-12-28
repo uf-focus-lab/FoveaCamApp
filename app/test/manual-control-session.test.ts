@@ -74,7 +74,7 @@ let motions: FakeMotion[];
 const open: Array<() => Promise<void>> = [];
 const motion = () => motions.at(-1)!;
 
-function setup(undistort: object | null = null) {
+function setup(undistort: object | null = null, opened = true) {
   const lease = (serial: string) => ({
     camera: { serial, getFeatureInt: () => 16 },
     release: () => {},
@@ -96,7 +96,7 @@ function setup(undistort: object | null = null) {
   client.on(topic.telemetry("manual-control"), (patch: Record<string, unknown>) => Object.assign(telemetry, patch));
   session.attach(server);
   session.subscribe(server);
-  session.open();
+  if (opened) session.open();
   open.push(async () => {
     session.releaseResources();
     await session.drained();
@@ -278,29 +278,19 @@ describe("manual-control actuation", () => {
     expect(session.state.pins).toEqual({ l: null, r: null });
   });
 
-  it("opens with what was set while it was closed, in the order it was set, within the range", async () => {
-    const { session, server, call } = setup();
+  it.each<[string, Record<string, unknown>[], unknown[], unknown]>([
+    ["an aim after a pin unpins", [{ "pins.l": { x: 5, y: 0 } }, { "aim.angle.x": 0.06 }],
+      [["both", { angles: [{ x: 0.06, y: 0 }, { x: -0.06, y: 0 }] }]], { l: null, r: null }],
+    ["a pin after an aim holds", [{ "aim.angle.x": 0.05 }, { "pins.l": { x: 5, y: 0 } }],
+      [["L", { volts: { x: 5, y: 0 } }], ["R", { angles: { x: -0.05, y: 0 } }]], { l: { x: 5, y: 0 }, r: null }],
+  ])("opens with what was set before the cameras were leased: %s", async (_what, patches, follows, pins) => {
+    const { session } = setup(null, false);
+    for (const patch of patches) session.agentPatchState(patch, (session.agentSnapshot() as { revision: number }).revision);
+    session.open();
     await ready();
-    await range(10);
-    await call("splitEye", { side: "r", volt: { x: 3, y: 0 } });
-    const reopen = async (...patches: Record<string, unknown>[]) => {
-      session.releaseResources();
-      await session.drained();
-      for (const patch of patches) session.agentPatchState(patch, (session.agentSnapshot() as { revision: number }).revision);
-      motion().follow.mockClear();
-      session.subscribe(server);
-      session.open();
-      await ready();
-      await vi.waitFor(() => expect(motion().follow).toHaveBeenCalled());
-      return motion().follow.mock.calls;
-    };
-    const aim = (x: number) => ({ "aim.angle.x": x }), pin = { "pins.l": { x: 50, y: 0 } };
-    const pinned = ["L", { volts: { x: edge(10), y: 0 } }];
-    expect(await reopen(pin)).toEqual([pinned, ["R", { volts: { x: 3, y: 0 } }]]);
-    expect(await reopen(aim(0.05), pin)).toEqual([pinned, ["R", { angles: { x: -0.05, y: 0 } }]]);
-    expect(await reopen()).toEqual([pinned, ["R", { angles: { x: -0.05, y: 0 } }]]);
-    expect(await reopen(pin, aim(0.06))).toEqual([["both", { angles: [{ x: 0.06, y: 0 }, { x: -0.06, y: 0 }] }]]);
-    expect(session.state.pins).toEqual({ l: null, r: null });
+    await vi.waitFor(() => expect(motion().follow).toHaveBeenCalled());
+    expect(motion().follow.mock.calls.slice(-follows.length)).toEqual(follows);
+    expect(session.state.pins).toEqual(pins);
   });
 
   it("marks refused mirror targets until the next accepted follow", async () => {
@@ -417,11 +407,6 @@ describe("manual-control actuation", () => {
 describe("manual-control visits", () => {
   const lens = { calibration: { sensor_size: { width: 16, height: 16 } }, sensor_size: { width: 16, height: 16 }, focal: 9,
     position: ([{ x, y }]: { x: number; y: number }[]) => [{ x: x * 10, y: y * 10 }], angular: () => [{ x: 0.4, y: 0 }] };
-  const leave = async (session: { unsubscribe(server: never): void; drained(): Promise<void> }, server: unknown) => {
-    session.releaseResources();
-    await session.drained();
-  };
-
   it("a capture keeps both mirrors' poses, and is refused without the center calibration", async () => {
     const { call, set } = setup(lens);
     await ready();
@@ -445,26 +430,6 @@ describe("manual-control visits", () => {
     await ready();
   });
 
-  it("a reloaded window goes on from the last aim, a pinned eye on its pin, until the next steer", async () => {
-    const { session, server, call, telemetry } = setup(lens);
-    await ready();
-    await call("steer", { mode: "angle", value: { x: 0.2, y: 0.1 } });
-    await call("splitEye", { side: "l", volt: { x: 4, y: 0 } });
-    await leave(session, server);
-    motion().follow.mockClear();
-    await expect(call("steer", { mode: "angle", value: { x: 0.3, y: 0 } })).rejects.toThrow("manual-control is not open");
-    session.subscribe(server);
-    session.open();
-    await ready();
-    expect(motion().follow.mock.calls.slice(-2)).toEqual([
-      ["L", { volts: { x: 4, y: 0 } }], ["R", { angles: { x: -0.2, y: 0.1 } }]]);
-    expect(telemetry).toMatchObject({ ready: true, target: { x: 2, y: 1 }, target_angle: { x: 0.2, y: 0.1 }, split: { l: true, r: false } });
-    await call("steer", { mode: "angle", value: { x: 0.2, y: 0.1 } });
-    expect(motion().follow).toHaveBeenLastCalledWith("both", { angles: [{ x: 0.2, y: 0.1 }, { x: -0.2, y: 0.1 }] });
-    await flush();
-    expect(telemetry.split).toEqual({ l: false, r: false });
-  });
-
   it("a slider moves the mirrors at once, also after the output was off", async () => {
     const { call, set } = setup(lens);
     await ready();
@@ -482,10 +447,11 @@ describe("manual-control visits", () => {
   });
 
   it("finishes its files before the trigger and the mirrors go", async () => {
-    const { session, server } = setup();
+    const { session } = setup();
     await ready();
     motion().halt.mockImplementation(() => void h.ends.push("mirrors"));
-    await leave(session, server);
+    session.releaseResources();
+    await session.drained();
     expect(h.ends.slice(0, 4)).toEqual(["capture", "recording", "trigger", "mirrors"]);
   });
 });

@@ -50,7 +50,7 @@ const open = vi.fn(({ scope }: Rig, s: typeof handle) => {
 
 function start(camerasOptional = false) {
   const session = defineRigApp("kit", contract, {
-    files: null, camerasOptional, keep: ["last"], settings: { setSize: (size) => ({ size }) }, expose: () => ({ count: null, setSize: null }), open: open as never,
+    files: null, camerasOptional, settings: { setSize: (size) => ({ size }) }, expose: () => ({ count: null, setSize: null }), open: open as never,
   });
   const [a, b] = createEndpointPair();
   const server = new Channel(a), client = new Channel(b);
@@ -85,16 +85,6 @@ beforeEach(() => {
   setGraph(memoryGraph());
 });
 
-it("starts every visit from nothing, and keeps only the telemetry it names", async () => {
-  const app = start();
-  await app.visit();
-  expect([await app.call("count"), await app.call("count")]).toEqual([1, 2]);
-  await app.leave();
-  expect((app.session.agentSnapshot() as { telemetry: object }).telemetry).toMatchObject({ ready: false, count: 0, last: 2 });
-  await app.visit();
-  expect(await app.call("count")).toBe(1);
-});
-
 it("closes in reverse: the visit before the cameras", async () => {
   const app = start();
   await app.visit();
@@ -102,7 +92,7 @@ it("closes in reverse: the visit before the cameras", async () => {
   expect(log).toEqual(["visit closed", "release L", "release C", "release R"]);
 });
 
-it("refuses a call while the app is closed, but takes a setting", async () => {
+it("refuses a call before the app opens, but takes a setting", async () => {
   const app = start();
   await expect(app.call("count")).rejects.toMatchObject({ code: "not_ready", message: "kit is not open" });
   await app.call("setSize", 3);
@@ -119,10 +109,6 @@ it("lets everything go when opening fails, and says why", async () => {
   await app.visit();
   expect(log).toEqual(["visit closed", "release L", "release C", "release R"]);
   expect(app.status.error).toContain("no lens");
-  fail = false;
-  await app.leave();
-  await app.visit();
-  expect(await app.call("count")).toBe(1);
 });
 
 it("an app closed while it opens never becomes ready, and lets everything go", async () => {
@@ -172,19 +158,19 @@ it("stays busy until its last cleanup has run, though it takes no call", async (
   await flush();
   await expect(app.call("count")).rejects.toThrow("kit is not open");
   expect(app.session.busyReason()).toBe("writing");
-  handle.telemetry({ last: 7 });
   done();
   await left;
   expect(app.session.busyReason()).toBeNull();
-  expect((app.session.agentSnapshot() as { telemetry: object }).telemetry).toMatchObject({ last: 7 });
 });
 
-it("drops what a visit says once it has ended", async () => {
+it("drops what an opening says once it is given up", async () => {
   const app = start();
+  fail = true;
   await app.visit();
   const old = handle;
-  await app.leave();
-  await app.visit();
+  fail = false;
+  app.session.reopen();
+  await app.settled();
   old.telemetry({ last: 9 });
   old.setState("size", 9);
   const reports: string[] = [];

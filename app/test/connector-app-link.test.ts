@@ -66,17 +66,15 @@ it("a call is acknowledged as its handler is entered, and knows its caller", asy
   await expect(call.done).resolves.toBeNull();
 });
 
-it("a call ends with app_closed when the session closes, or its process", async () => {
+it.each(["session", "process"])("a call ends with app_closed when its %s closes", async (what) => {
   const hub = new ConnectorHub(), { steer: handler, link, open, close } = app(hub);
   handler.mockImplementation(untilStopped);
-  for (const end of [close, link.dispose]) {
-    open();
-    await vi.waitFor(() => expect(listed(hub)).toBeDefined());
-    const call = steer(hub);
-    await call.acked;
-    end();
-    await expect(call.done).rejects.toMatchObject({ code: "app_closed" });
-  }
+  open();
+  await vi.waitFor(() => expect(listed(hub)).toBeDefined());
+  const call = steer(hub);
+  await call.acked;
+  (what === "session" ? close : link.dispose)();
+  await expect(call.done).rejects.toMatchObject({ code: "app_closed" });
 });
 
 it("a name belongs to the process that listed it last; the goodbye of the one before changes nothing", async () => {

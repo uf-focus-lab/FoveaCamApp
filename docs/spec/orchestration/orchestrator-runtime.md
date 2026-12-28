@@ -55,22 +55,22 @@ including a detached one.
 
 Source: `app/orchestrator/resource-session.ts`
 
-Each activation gets a `ResourceScope` that owns the cleanups registered during
-`activate` and drains them LIFO on idle. The scope enforces the two lifecycle invariants:
+Each opening gets a `ResourceScope` that owns the cleanups registered during
+`activate` and drains them LIFO at the visit's end. A process opens its app once; only an opening
+that failed is tried again, with a new scope. The scope enforces the two lifecycle invariants:
 
 1. Ordered async drain: `idle()` returns a promise that resolves only after
    every registered cleanup — including camera-lease releases and async drains — has run,
-   LIFO. The runtime's `drained()` awaits it, so a window switch waits for the real
-   teardown.
-2. Stale-async-completion safety: if the session idles (or re-activates) while a
-   slow `activate` is still running, that activation is abandoned — every resource it
-   acquires from then on is released immediately instead of leaking, and a re-activation
-   serializes behind the prior drain so two activations never hold the leases at once.
+   LIFO. The runtime's `drained()` awaits it, so the teardown covers it.
+2. Stale-async-completion safety: if the visit ends while a
+   slow `activate` is still running, that opening is abandoned — every resource it
+   acquires from then on is released immediately instead of leaking, and another try
+   waits until the one before it let go, so two never hold the leases at once.
 
-3. Cancellation: `scope.signal` aborts on idle. Activations pass it to waits that can
+3. Cancellation: `scope.signal` aborts at the end. An opening passes it to waits that can
    outlast a close (`acquireTriple(s, scope.signal)`, `retryUntil`), and a cancelled
-   activation's failure is not surfaced. `drained()` also awaits the in-flight
-   activation, so everything it acquired is released before it resolves. A cleanup that
+   opening's failure is not surfaced. `drained()` also awaits the one under
+   way, so everything it acquired is released before it resolves. A cleanup that
    throws is reported under the session name and the rest still run; a cleanup deferred
    after cancellation is awaited before `drained()` resolves.
 4. Hardware release: after the drain, every [motion lease](./controller.md#motion-lease)
@@ -85,18 +85,18 @@ a port close runs guarded, so one throw does not stop the rest; a request after
 `Channel.close()` rejects at once.
 
 Built on the `session-resources` primitives (DisposerBag/releaseLeases still used
-inside `activate`); this adds the generation/drain machinery around them. Additive:
+inside `activate`); this adds the drain machinery around them. Additive:
 `defineResourceSession` sits alongside `defineSession`, so sessions migrate one at a time.
 
-A failed activation shows its reason and drains at once: the cameras and mirrors it held are free
-while its window still stands, and the next activation starts from nothing.
+A failed opening shows its reason and drains at once: the cameras and mirrors it held are free
+while its window still stands, and the next try starts from nothing.
 
 ## An app over the triple {#rig-app}
 
 Source: `app/orchestrator/rig-app.ts`
 
 `defineRigApp(name, contract, { open, … })` is one app over the L/C/R cameras. **An app opens as one
-visit, given the cameras and a graph.** What it knows dies with it; only contract state stays. Closing
+visit, given the cameras and a graph.** What it knows dies with it. Closing
 refuses calls, finishes files, then undoes the visit in reverse, cameras last.
 
 1. A visit holds only what `rig` gave it or what it registered on `rig.scope`.
@@ -109,20 +109,17 @@ refuses calls, finishes files, then undoes the visit in reverse, cameras last.
    `fail` still goes to the log and the error tray.
 3. A visit's command is refused with `not_ready`, "<app> is not open", while there is no visit, and is
    listed so. Capture and recording keep their own refusals. `settings` are the commands that only
-   write contract state: they are taken with the app closed too, and the visit's `watch` applies
-   them, as it does any [patch](orchestrator-protocol.md#patch); what was written while the visit opened is applied at its start.
+   write contract state: they are taken while the app opens too, and the visit's `watch` applies
+   them, as it does any [patch](orchestrator-protocol.md#patch); what was written while the app opened holds once it is ready.
    A capture keeps raw stacks, or what the visit's `shot` gives it, such as the mirror poses.
-4. All telemetry returns to its default after the visit but for the keys in `keep`.
+4. All telemetry returns to its default when the visit ends, and before another try.
 5. `ready` means, for every app, that it is open with its cameras. It never says whether a command
    would run: that is the command's own reason, such as "The mirror controller is not connected."
    With `camerasOptional` an app opens without the cameras too, `triple` is null, and it says what is missing.
-6. **Opening an app is a command** ([the halt rule](controller.md#motion-session)): its motion lease is new. With the
-   output off a new visit waits as any does; with it on, the eyes move to the visit's aim, though the
-   visit before was still `waiting` for a command.
-
-7. **A window reload gives the mirrors no new target**: the visit goes on. **What someone set is state,
-   checked where it is used; what a loop found or a visit left is the session's own. A set made while
-   closed counts as made at the opening.** Whole Rig sends nothing until a run starts.
+6. **Opening an app is a command** ([the halt rule](controller.md#motion-session)): with the
+   output off the visit waits as any does; with it on, the eyes move to the visit's aim.
+7. **A window reload gives the mirrors no new target**: the visit goes on. Whole Rig sends nothing until
+   a run starts.
 
 | The app gives | |
 |---|---|
@@ -131,7 +128,6 @@ refuses calls, finishes files, then undoes the visit in reverse, cameras last.
 | `settings` | The commands that only write contract state |
 | `steps` | Its own opening steps, after the cameras' |
 | `camerasOptional` | It opens without the cameras too |
-| `keep` | Telemetry that outlives a visit |
 | `expose`, `moves` | What it offers peers, and which of that moves the mirrors |
 
 | The visit gives | |

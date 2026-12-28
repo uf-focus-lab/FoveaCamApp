@@ -177,8 +177,9 @@ export class ServerSession<C extends Contract> {
   private readonly channels = new Set<Channel>(); // attached (command-capable)
   /** Who observes state, telemetry and frames, with the scopes of the views that do. */
   private readonly subscribers = new Map<Channel, Set<number>>();
-  /** Between the start of the visit and its end. */
+  /** Between the start of the visit and its end; a process has one. */
   private isOpen = false;
+  private ended = false;
   /** Newest `edit` of each state key a channel has written. */
   private readonly edits = new WeakMap<Channel, Map<string, number>>();
   // Last payload per frame topic, so a one-shot resource (e.g. a capture
@@ -565,10 +566,10 @@ export class ServerSession<C extends Contract> {
    * clears it (progress → null). A FAILURE path calls neither `done` nor
    * `complete`: the frozen list shows WHERE spin-up died (the error surfaces
    * separately via `fail()`). Idle teardown (`runIdle`) also clears progress —
-   * a cancelled/superseded spin-up never leaves a stale overlay behind.
+   * a cancelled spin-up never leaves a stale overlay behind.
    */
   progressMonitor(steps: readonly ProgressStep[]): ProgressMonitor {
-    // A superseded activation can hold its monitor past an await and fire a
+    // A cancelled opening can hold its monitor past an await and fire a
     // late `start`/`done` AFTER idle teardown cleared the snapshot — or after
     // the replacing activation declared its own list. A stale handle must be
     // INERT (not merely detached), or it resurrects/clobbers the overlay:
@@ -820,7 +821,7 @@ export class ServerSession<C extends Contract> {
 
   /** The visit starts: MAIN gave this process the hardware. Windows come and go in it. */
   open(): void {
-    if (this.isOpen) return;
+    if (this.isOpen || this.ended) return;
     this.isOpen = true;
     this.start();
   }
@@ -860,6 +861,7 @@ export class ServerSession<C extends Contract> {
 
   /** The visit ends: only MAIN asks for it. Whoever observes the session stays attached. */
   releaseResources(): void {
+    this.ended = true;
     if (this.isOpen) {
       this.isOpen = false;
       this.runIdle();

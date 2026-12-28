@@ -62,8 +62,8 @@ Sessions with hardware own their lifecycle through a **ResourceScope**:
 - `scope.use(acquire, release)` — acquire a resource; releases run LAST,
   after every deferred cleanup (leases outlive the loops using them).
 - `scope.defer(cleanup)` — LIFO cleanup drain, async-aware.
-- `scope.cancelled` + generation tokens — a stale opening (the operator left
-  mid-acquire) can never mutate the next one's state.
+- `scope.cancelled` — an opening the operator left mid-acquire lets go of what it
+  still gets.
 - `idle()` returns a drain promise; `drained()` awaits every in-flight
   release, including ordered async teardown (stop capture → flush recording →
   release leases). This is what the teardown ([windows](../application/windows.md#quiescence))

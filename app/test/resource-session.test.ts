@@ -1,6 +1,6 @@
-// Resource-scoped session lifecycle (A-P1): the generation/drain machinery
+// Resource-scoped session lifecycle (A-P1): the drain machinery
 // under `defineResourceSession`. Focus is the two bug classes it exists to
-// kill — ordered async drain, and stale-async-completion (idle/re-activate
+// kill — ordered async drain, and stale-async-completion (idle
 // while a slow `activate` is still in flight must not leak leases).
 
 import { describe, expect, it } from "vitest";
@@ -17,11 +17,6 @@ const contract = defineContract({
   frames: [] as const,
   commands: {},
 });
-
-function fakeChannel(): Channel {
-  const [ep] = createEndpointPair();
-  return new Channel(ep);
-}
 
 function makeSession(
   activate: (scope: ResourceScope) => void | Promise<void>,
@@ -46,7 +41,6 @@ describe("resource-session lifecycle (A-P1)", () => {
       scope.defer(() => cleaned.push("a"));
       scope.defer(() => cleaned.push("b"));
     });
-    const ch = fakeChannel();
     session.open();
     await settle();
     expect(cleaned).toEqual([]); // nothing torn down while active
@@ -61,7 +55,6 @@ describe("resource-session lifecycle (A-P1)", () => {
       await scope.use(() => Promise.resolve(1), (r) => void released.push(r));
       await scope.use(() => Promise.resolve(2), (r) => void released.push(r));
     });
-    const ch = fakeChannel();
     session.open();
     await settle();
     session.releaseResources();
@@ -69,7 +62,7 @@ describe("resource-session lifecycle (A-P1)", () => {
     expect(released).toEqual([2, 1]);
   });
 
-  it("releases a resource a SUPERSEDED (slow) activate acquires — no leak (V5/V10)", async () => {
+  it("releases a resource a cancelled (slow) activate acquires — no leak (V5/V10)", async () => {
     const released: string[] = [];
     let openGate!: () => void;
     const gate = new Promise<void>((r) => (openGate = r));
@@ -81,10 +74,9 @@ describe("resource-session lifecycle (A-P1)", () => {
         },
         (r) => void released.push(r),
       );
-      if (!lease) return; // superseded during acquire → bail, register nothing
+      if (!lease) return; // cancelled during acquire → bail, register nothing
       scope.defer(() => released.push("tracker"));
     });
-    const ch = fakeChannel();
     session.open();
     await settle(); // activate starts, blocks on gate
     session.releaseResources(); // idle BEFORE the lease resolves
@@ -95,7 +87,7 @@ describe("resource-session lifecycle (A-P1)", () => {
     expect(released).not.toContain("tracker"); // bailed after the null lease
   });
 
-  it("a re-activation waits for the previous idle's drain before proceeding", async () => {
+  it("another try waits until the opening before it let go", async () => {
     const events: string[] = [];
     let openDrain!: () => void;
     const drainGate = new Promise<void>((r) => (openDrain = r));
@@ -107,12 +99,10 @@ describe("resource-session lifecycle (A-P1)", () => {
         events.push("drain-end");
       });
     });
-    const ch = fakeChannel();
     session.open();
     await settle(); // activate #1
-    session.releaseResources(); // idle → drain starts, blocks on drainGate
-    await settle();
-    session.open(); // re-activate #2 — must serialize behind the drain
+    session.offerReopen();
+    session.reopen(); // must serialize behind the drain
     await settle();
     expect(events).toEqual(["activate", "drain-start"]); // #2 not yet activated
     openDrain();
@@ -131,7 +121,6 @@ describe("resource-session lifecycle (A-P1)", () => {
       (scope) => scope.defer(() => order.push("cleanup")),
       () => order.push("idle-hook"),
     );
-    const ch = fakeChannel();
     session.open();
     await settle();
     session.releaseResources();
@@ -145,44 +134,11 @@ describe("resource-session lifecycle (A-P1)", () => {
       scope.defer(() => cleaned.push("before-throw"));
       throw new Error("boom");
     });
-    const ch = fakeChannel();
     session.open();
     await settle();
     session.releaseResources();
     await session.drained();
     expect(cleaned).toEqual(["before-throw"]); // registered cleanup still drained
-  });
-
-  it("routes an activate() throw to the status banner, cleared on re-subscribe (value-sweep)", async () => {
-    // A failing `activate()` must set the session's user-visible status error
-    // (the banner) and clear it on the next activation (retry-on-reactivate).
-    let shouldFail = true;
-    const session = defineResourceSession("res", contract, () => ({
-      activate: () => {
-        if (shouldFail) throw new Error("no camera");
-      },
-      commands: {},
-    }));
-    const [serverEp, clientEp] = createEndpointPair();
-    const server = new Channel(serverEp);
-    const client = new Channel(clientEp);
-    session.attach(server);
-    let status: SessionStatus = { error: null, progress: null };
-    client.on(topic.status("res"), (s: SessionStatus) => (status = s));
-
-    session.subscribe(server);
-    session.open();
-    await settle();
-    expect(status.error).toMatch(/no camera/);
-
-    // Re-subscribe (the retry): clearError fires before the next activate.
-    session.releaseResources();
-    await session.drained();
-    shouldFail = false;
-    session.subscribe(server);
-    session.open();
-    await settle();
-    expect(status.error).toBeNull();
   });
 
   it("a failed activation lets go of what it held, keeps its reason, and the next one opens", async () => {
@@ -201,10 +157,9 @@ describe("resource-session lifecycle (A-P1)", () => {
     expect(held.size).toBe(0);
     expect(status.at(-1)!.error).toContain("Camera R is in use");
 
-    session.releaseResources();
-    await session.drained();
     fails = false;
-    session.open();
+    session.offerReopen();
+    session.reopen();
     await settle();
     expect(held).toEqual(new Set(["camera"]));
     expect(status.at(-1)!.error).toBeNull();
@@ -219,7 +174,6 @@ describe("resource-session lifecycle (A-P1)", () => {
       // Registered AFTER supersession → must run immediately, not linger.
       scope.defer(() => released.push("late"));
     });
-    const ch = fakeChannel();
     session.open();
     await settle();
     session.releaseResources();

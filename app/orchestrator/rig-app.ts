@@ -4,8 +4,8 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// An app over the L/C/R triple. `open` runs once per visit with the cameras leased, and
-// everything the visit knows lives in it: closing the app ends the visit and its variables.
+// An app over the L/C/R triple. `open` runs once the cameras are leased, and
+// everything the visit knows lives in it. A failed opening may be run again.
 // spec: docs/spec/orchestration/orchestrator-runtime.md#rig-app
 
 import { ConnectorError } from "@lib/connector/types";
@@ -51,7 +51,7 @@ export interface Visit<C extends Contract, Elsewhere extends PropertyKey> {
 }
 type VisitOf<C extends Contract, S, F> = Visit<C, NoInfer<keyof S | (F extends null ? never : FileCommand)>>;
 
-/** Commands that only write contract state. They work with the app closed too; in a visit its
+/** Commands that only write contract state. They work while the app opens too; the visit's
  *  `watch` applies what they wrote. */
 type Settings<C extends Contract> = { [K in keyof Commands<C>]?: (arg: Parameters<Commands<C>[K]>[0], state: ServerSession<C>["state"]) => StatePatch<C> };
 
@@ -63,8 +63,6 @@ export interface RigApp<C extends Contract, S extends Settings<C>, F extends Rig
   settings?: S;
   /** Not null: the kit serves the capture and recording commands. */
   files: F;
-  /** Telemetry that outlives a visit; all other returns to its default. */
-  keep?: readonly string[];
   /** After every await, look at `rig.scope.cancelled`: the cameras are let go while it still runs. */
   open(rig: Rig<Optional>, s: ServerSession<C>): VisitOf<C, S, F> | Promise<VisitOf<C, S, F>>;
   expose?: SessionDefinition<C>["expose"];
@@ -99,8 +97,8 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>, F 
     let visit: AnyVisit | null = null;
     /** The visit until its last cleanup has run: it takes no call any more, but may still be busy. */
     let unfinished: AnyVisit | null = null;
-    /** State written while the visit opens. */
-    const unseen = new Set<string>();
+    /** State written since the cameras were leased, which an opening past its first reads would miss. */
+    const early = new Set<string>();
     const files = app.files && captureAndRecord(name, s, app.files.note, app.files.center);
     const closed = `${name} is not open`;
     const settings = app.settings as Record<string, (arg: unknown, state: unknown) => StatePatch<C>> | undefined;
@@ -108,7 +106,7 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>, F 
 
     const written = (value: unknown, key: string): void => {
       if (visit) visit.watch?.[key]?.(value, key);
-      else unseen.add(key);
+      else early.add(key);
     };
     const handler = (command: string): Handler => {
       const setting = settings?.[command];
@@ -136,7 +134,7 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>, F 
       });
       const triple = await openTriple(scope, s);
       if (scope.cancelled || !triple && !app.camerasOptional) return false; // stays at "Leasing cameras"; acquireTriple says why
-      unseen.clear();
+      early.clear();
       const opened = await app.open({
         scope,
         triple: triple as RigTriple<Optional>,
@@ -157,7 +155,7 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>, F 
       scope.defer(() => {
         visit = null;
       });
-      for (const key of unseen) written((s.state as Record<string, unknown>)[key], key);
+      for (const key of early) written((s.state as Record<string, unknown>)[key], key);
       s.telemetry({ ready: !!triple } as never);
       monitor.done(current);
       monitor.complete();
@@ -174,8 +172,7 @@ export function defineRigApp<C extends Contract, const S extends Settings<C>, F 
         }
       },
       idle() {
-        const keep = new Set<string>(app.keep);
-        s.resetTelemetry((Object.keys(contract.telemetry) as never[]).filter((key) => !keep.has(key)));
+        s.resetTelemetry();
       },
       commands: Object.fromEntries(Object.keys(contract.commands).map((command) => [command, handler(command)])) as Commands<C>,
       watch: Object.fromEntries(Object.keys(contract.state).map((key) =>

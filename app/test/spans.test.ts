@@ -108,7 +108,7 @@ describe("ServerSession: activate -> first frame span", () => {
     expect(recorded.filter((n) => n === "session.v5.timeToFirstFrame")).toHaveLength(1);
   });
 
-  it("records a fresh span on re-activation after going idle", async () => {
+  it("records a fresh span when a failed opening is tried again", async () => {
     const { onSpan } = await import("@orchestrator/diagnostics");
     const { installFakeFrameTransport } = await import("./fake-frame-transport");
     installFakeFrameTransport();
@@ -132,9 +132,8 @@ describe("ServerSession: activate -> first frame span", () => {
 
     session.open();
     await chClient.request(topic.command("v5b", "publish"), 1);
-    session.releaseResources();
-    session.subscribe(chServer);
-    session.open();
+    session.offerReopen();
+    session.reopen();
     await chClient.request(topic.command("v5b", "publish"), 2);
 
     expect(recorded.filter((n) => n === "session.v5b.timeToFirstFrame")).toHaveLength(2);

@@ -4,11 +4,11 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// Resource-scoped session lifecycle: each activation gets a `ResourceScope` owning
+// Resource-scoped session lifecycle: each opening gets a `ResourceScope` owning
 // the cleanups registered during `activate`, drained LIFO on idle. Enforces ordered
 // async drain (idle() resolves only after every cleanup ran) and stale-async safety
-// (a superseded activation releases everything it acquires; a re-activation
-// serializes behind the prior drain). Built on the session-resources primitives.
+// (a cancelled opening releases everything it acquires; another try of a failed
+// one waits for its drain). Built on the session-resources primitives.
 // spec: docs/spec/orchestration/orchestrator-runtime.md#resource-session
 
 import { defineSession, type ServerSession, type SessionDefinition } from "./runtime.js";
@@ -17,14 +17,13 @@ import type { Disposer } from "./session-resources.js";
 import { report } from "./diagnostics.js";
 import { releaseMotionLeases } from "./motion-node.js";
 
-/** One activation's resource scope — see the module header. Passed to
+/** One opening's resource scope — see the module header. Passed to
  *  `activate`; the session registers every cleanup on it. */
 export interface ResourceScope {
-  /** True once this activation has been superseded (the session idled or
-   *  re-activated since it began). `activate` MUST bail after any `await` where
-   *  this is true — the resources it would create are no longer wanted. */
+  /** True once the visit ended or this opening was given up. `activate` MUST bail after
+   *  any `await` where this is true — the resources it would create are no longer wanted. */
   readonly cancelled: boolean;
-  /** Aborted when the activation is superseded; pass it to bounded waits
+  /** Aborted when the scope is cancelled; pass it to bounded waits
    *  (`retryUntil`, `acquireTriple`) so they stop early. */
   readonly signal: AbortSignal;
   /** Register a cleanup (sync or async); runs LIFO on drain. If the scope is
@@ -36,7 +35,7 @@ export interface ResourceScope {
   add(disposer: Disposer): Disposer;
   push(...disposers: Disposer[]): void;
   /** Acquire a resource and auto-register its release. Returns null (and
-   *  releases immediately) if the activation was superseded during
+   *  releases immediately) if the scope was cancelled during
    *  acquisition, so the caller can bail without leaking the resource. */
   use<T>(
     acquire: () => T | Promise<T>,
@@ -46,7 +45,7 @@ export interface ResourceScope {
 
 /** A scope a session opens itself, for resources that live shorter than its activation. */
 export function openScope(name: string): OwnedScope {
-  return new Scope(name, () => false);
+  return new Scope(name);
 }
 
 export interface OwnedScope extends ResourceScope {
@@ -62,13 +61,10 @@ class Scope implements OwnedScope {
   private readonly controller = new AbortController();
   private draining = false;
 
-  constructor(
-    private readonly name: string,
-    private readonly superseded: () => boolean,
-  ) {}
+  constructor(private readonly name: string) {}
 
   get cancelled(): boolean {
-    return this.draining || this.controller.signal.aborted || this.superseded();
+    return this.draining || this.controller.signal.aborted;
   }
 
   get signal(): AbortSignal {
@@ -110,7 +106,7 @@ class Scope implements OwnedScope {
   }
 
   /** Run every registered cleanup, LIFO, awaiting async ones. Idempotent — a
-   *  second call (e.g. the trailing self-drain of a superseded activate after
+   *  second call (e.g. the trailing self-drain of a cancelled activate after
    *  idle already drained) is a no-op. Once draining, further `defer`s run
    *  immediately (see `cancelled`), so the cleanup list can't grow here. */
   async drain(): Promise<void> {
@@ -158,63 +154,41 @@ export function defineResourceSession<C extends Contract>(
 ): ServerSession<C> {
   return defineSession(name, contract, (s) => {
     const def = build(s);
-    // Monotonic activation counter — bumped on every activate AND idle, so a
-    // captured `gen` stops matching the instant its activation is superseded.
-    let generation = 0;
     let scope: Scope | null = null;
-    // The previous idle's drain; the next activate serializes behind it so two
-    // activations never overlap on the shared leases.
-    let lastDrain: Promise<void> = Promise.resolve();
-    // The running activation, awaited by idle so `drained()` covers resources
-    // an in-flight activation is still acquiring.
+    /** The opening under way, which the drain waits for: it may still be acquiring. */
     let running: Promise<void> = Promise.resolve();
 
-    function activate(): Promise<void> {
-      const gen = ++generation;
-      const prev = lastDrain;
-      running = (async () => {
-        await prev; // wait out the previous idle's drain
-        if (gen !== generation) return; // superseded before we even started
-        const sc = new Scope(name, () => gen !== generation);
-        scope = sc;
-        try {
-          await def.activate(sc, s);
-        } catch (e) {
-          // Route the failure to `s.fail()` (which also logs via `report`).
-          // `fail()` sets the session's user-visible status error and
-          // broadcasts it, so an activation failure shows the banner (+ the
-          // tray) rather than a dead black view. The runtime clears the error
-          // on the next activation (subscribe → clearError), preserving
-          // retry-on-reactivate. A superseded activation's failure is moot.
-          if (!sc.cancelled) s.fail(`activate: ${e instanceof Error ? e.message : String(e)}`);
-          // What it held is let go at once, not when the window closes.
-          await sc.drain();
-          if (gen === generation) await releaseMotionLeases(name);
-        }
-        // Superseded mid-activate → drain whatever we set up. If idle
-        // already drained this scope, `drain()` is a no-op.
-        if (sc.cancelled) await sc.drain();
-        await sc.settled();
-      })();
-      return running;
+    async function open(sc: Scope, before: Promise<void>): Promise<void> {
+      await before; // a failed opening lets go before the next try
+      if (sc.cancelled) return;
+      try {
+        await def.activate(sc, s);
+      } catch (e) {
+        // A cancelled opening's failure is moot.
+        if (!sc.cancelled) s.fail(`activate: ${e instanceof Error ? e.message : String(e)}`);
+        // What it held is let go at once, not when the window closes.
+        await sc.drain();
+        await releaseMotionLeases(name);
+      }
+      if (sc.cancelled) await sc.drain();
+      await sc.settled();
     }
 
-    function idle(): Promise<void> {
-      const sc = scope;
-      const activation = running;
+    function activate(): Promise<void> {
+      return running = open(scope = new Scope(name), s.drained());
+    }
+
+    async function idle(): Promise<void> {
+      const sc = scope, opening = running;
       scope = null;
-      generation++; // supersede any in-flight activation
       sc?.cancel();
-      lastDrain = (async () => {
-        try {
-          if (sc) await sc.drain();
-          await activation;
-        } finally {
-          await releaseMotionLeases(name);
-        }
-        await def.idle?.(s);
-      })();
-      return lastDrain;
+      try {
+        await sc?.drain();
+        await opening;
+      } finally {
+        await releaseMotionLeases(name);
+      }
+      await def.idle?.(s);
     }
 
     return {

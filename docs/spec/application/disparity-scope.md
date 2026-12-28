@@ -288,13 +288,8 @@ The error is to where the target was **when the matched frame was exposed**: a s
 four frames old, and against today's target a moving one would look like an error the loop had
 not had time to act on. The node keeps its last 256 targets with the time each began to hold;
 a frame older than all of them is compared with the newest. The eyes themselves go to the
-target of now. The scope opens aimed at the centre of the wide frame. A reloaded
-window goes on from the last aim and from where the loop stood: its pan, vergence and vertical
-shift, within the limits of the baseline now in use; the operator's Verge, also when the window
-went during a drag; a manual hold; and how much of the convergence timeout was used. Only the
-session holds these, so nothing else can set a pose for the next opening. The timeout also runs
-while the files finish and while the app opens: a loop with little of it left opens at rest. A
-closed app forgets all of this with its process.
+target of now. The scope opens aimed at the centre of the wide frame. A reload changes
+nothing of it; a closed app forgets it with its process.
 
 ### Operator writes {#seed-space}
 
@@ -347,10 +342,10 @@ plans the motion. No JS runs per tick.
 ## Teardown ordering {#teardown}
 
 Disparity-scope is a `defineRigApp` ([an app over the triple](../orchestration/orchestrator-runtime.md#rig-app)):
-one visit holds everything but the contract state and what it leaves for the next (above). The state
+one visit holds everything but the contract state. The state
 `target` is where someone last pointed (null: the centre), the telemetry `aim` where the scope is
 aimed: there, or at the object the tracker follows. A patch of `target` is a click there, or one
-more point of a drag under way; one while the app is closed is a click at the opening. Both stay
+more point of a drag under way; one while the app opens is where it opens aimed. Both stay
 within the wide frame.
 
 The scope drains in reverse: recorder and capture first, then trigger-sync while the cameras are
@@ -377,8 +372,8 @@ window/staleness); camera config in
 **Intent vs engagement.** `state.trigger_sync` is USER INTENT — persisted,
 renderer-writable, latched. The session ENGAGES only when preconditions permit and
 re-tries from the volt-telemetry tick (the preconditions are lazy/async), so a flip
-before the controller connects, a controller detach mid-session, or a re-activation all
-converge without user action. While intent is on but disengaged, telemetry
+before the controller connects, or a controller detach mid-session,
+converges without user action. While intent is on but disengaged, telemetry
 `trigger_blocked` carries the specific reason (`triggerBlockReason`, most-fundamental
 first): no camera triple leased → no controller connected → mirror output disabled →
 the motion calibration is not loaded yet. Two more reasons come from outside
@@ -396,9 +391,8 @@ warn-tinted mode selector + a compact "free-run — waiting" status, the tray ca
 detail. Tray warnings coalesce BY SCOPE (one "trigger-sync" row tracking the latest
 reason) — a flapping precondition or a varying engage-failure message must never flood
 the 50-row ring, which is exactly the failing-rig case the tray exists for; errors keep
-exact-match event coalescing and sort above warnings. The transition latch resets at
-idle alongside the telemetry, so an identical reason after re-activation re-publishes
-(and re-reports) instead of being suppressed.
+exact-match event coalescing and sort above warnings. The transition latch resets when
+the session ends.
 
 **Engage sequence** (each step gates the next; a disengage/idle racing an in-flight
 engage reverts it via an epoch counter):
@@ -440,7 +434,7 @@ the disengage suppresses its own warning (`warn=false`) so the reason is not
 triple-surfaced. NO-FLAP: the intent stays latched but a FAULT latch
 (`triggerFaultLatched`) blocks the retry tick from re-engaging — a faulted engage must
 not thrash the leases. The latch CLEARS on intent off→on (the user re-arms after
-fixing the wiring) and on re-activation; it is not cleared by a
+fixing the wiring); it is not cleared by a
 bare disengage.
 
 The ACTIVE counterpart lives in **manage-cameras** (`testTrigger`, no separate spec
@@ -469,7 +463,7 @@ exposure records).
 disengage of a closing app is AWAITED once its files are finished, strictly BEFORE
 `releaseLeases` — a released lease has no live handle to reconfigure, and a camera left
 in trigger mode has a frozen free-run feed. The engage gate (`triggerEngageAllowed`)
-closes at idle start and reopens on activate: the retry timer keeps ticking through the
+opens on activate and closes at idle start: the retry timer keeps ticking through the
 teardown awaits, and a re-engage there would re-arm the triggers past the disengage.
 ORDERING: engage and disengage both ride one FIFO op chain (`createTriggerOpChain`),
 so their lease trigger reconfigures never interleave — a fast OFF→ON toggle otherwise

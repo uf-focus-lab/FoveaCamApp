@@ -80,10 +80,9 @@ describe("ServerSession drain", () => {
     await flush();
     expect(events).toContainEqual({ kind: "telemetry", patch: { ready: true } });
     expect(telemetry).toContainEqual({ ready: true });
-    session.subscribe(server);
-    session.open();
+    session.open(); // a process has one visit
     session.releaseResources();
-    expect(idle).toHaveBeenCalledTimes(2);
+    expect(idle).toHaveBeenCalledTimes(1);
   });
 });
 

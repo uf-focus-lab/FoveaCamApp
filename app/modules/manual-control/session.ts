@@ -213,7 +213,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
 
   // --- opening ----------------------------------------------------------------
 
-  // An aim set while the app was closed unpins too, but no eye pinned after it.
+  // An aim set before the cameras were leased unpins too, but no eye pinned after it.
   const { l, r } = s.state.pins, aimedAt = s.lastSet("aim");
   if (l || r) pin({ l: s.lastSet("pins.l") > aimedAt ? l : null, r: s.lastSet("pins.r") > aimedAt ? r : null });
   const { angle } = s.state.aim;

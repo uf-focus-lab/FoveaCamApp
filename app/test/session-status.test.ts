@@ -57,12 +57,12 @@ describe("session status channel (A-P13)", () => {
     const s = makeSession();
     const first = pair();
     s.subscribe(first.server);
-    s.open(); // activates the session (a later re-activation clears)
+    s.open();
     await flush();
     s.fail("boom");
     await flush();
-    // A second window subscribes while the session stays active — no
-    // re-activation, so the standing failure is seeded to it, not lost.
+    // A second window subscribes while the session stays open: the
+    // standing failure is seeded to it, not lost.
     const second = pair();
     const seen = watch(second.client);
     s.subscribe(second.server);
@@ -90,7 +90,7 @@ describe("session status channel (A-P13)", () => {
     expect(seen).toEqual([]);
   });
 
-  it("a fresh activation clears a stale error (retry-on-reactivate)", async () => {
+  it("trying a failed opening again clears its error", async () => {
     const s = makeSession({ activate: () => {} });
     const p = pair();
     const seen = watch(p.client);
@@ -99,11 +99,9 @@ describe("session status channel (A-P13)", () => {
     await flush();
     s.fail("stale");
     await flush();
-    s.releaseResources(); // idle — snapshot keeps the error
-    await flush();
     seen.length = 0;
-    s.subscribe(p.server);
-    s.open(); // re-seed (stale) then activation clears → null
+    s.offerReopen();
+    s.reopen();
     await flush();
     expect(seen).toContain(null);
     expect(seen[seen.length - 1]).toBe(null);

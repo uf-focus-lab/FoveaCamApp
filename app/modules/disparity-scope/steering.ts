@@ -26,34 +26,6 @@ export function clampDof(d: PidReadout, limit: { pan: number; verge: number; v_s
 /** The nearest point of a frame. */
 export const inFrame = ({ x, y }: Point2d, { width, height }: Size): Point2d => ({ x: clamp(x, [0, width]), y: clamp(y, [0, height]) });
 
-/** Where the loop stood when the last window went: a reloaded one goes on from there. */
-export interface Stood {
-  /** In the wide frame; null before the first visit. */
-  aim: Point2d | null;
-  /** The state `target` then. */
-  target: Point2d | null;
-  dof: PidReadout;
-  /** The Verge the operator wrote last, null after a reset. */
-  verge: number | null;
-  /** Since the loop last got nearer (spec §freeze-window); null: corrections were on hold. */
-  idleMs: number | null;
-}
-
-/** A drag holds the eyes parallel, and its release would have brought the Verge back. */
-export function leaving(
-  { dragging, windowStart, now, ...at }: Omit<Stood, "idleMs"> & { dragging: boolean; windowStart: number; now: number },
-): Stood {
-  const verge = dragging ? at.verge ?? at.dof.verge : at.dof.verge;
-  return { ...at, dof: { ...at.dof, verge }, idleMs: windowStart === HELD ? null : now - windowStart };
-}
-
-/** The start of the freeze window of a loop that stood like this. */
-export const windowSince = (idleMs: Stood["idleMs"], now: number): number => idleMs === null ? HELD : now - idleMs;
-
-/** A target set while the app was closed counts as a click at the opening. */
-export const reopening = (left: Stood, target: Point2d | null): Stood => left.aim && target !== left.target
-  ? { aim: null, target: null, dof: { ...ZERO_DOF, verge: left.verge ?? 0 }, verge: left.verge, idleMs: 0 } : left;
-
 /** The first of `types` that starts, and why the ones before it did not. */
 export function startFirst<T>(types: readonly T[], start: (type: T) => void): { running: T | null; faults: { type: T; error: unknown }[] } {
   const faults: { type: T; error: unknown }[] = [];

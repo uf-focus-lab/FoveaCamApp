@@ -36,8 +36,7 @@ running type back, so the UI never shows an engine that isn't live.
 (manual steering); the next run starts at `conv.V2A[eye](volt)`. Releasing (drag END) →
 `armCenter{eye}`: the tracker `arm`s at `tileRect(frameCenter, tile, size)` —
 the FIXED center tile — and a new run of the servo begins. Dragging one side never touches
-the other. The session keeps where an eye stands without its servo, so a reloaded window
-goes on from there, but tracks again only after a new arm. (`armEye` is the single arm helper; the swap re-arm and a new tile
+the other. An eye without its servo stands where its pad or its last run left it. (`armEye` is the single arm helper; the swap re-arm and a new tile
 also arm at the center.)
 
 The **tile** (`state.tile`, default 512×512) is the tracker template ROI, always centered

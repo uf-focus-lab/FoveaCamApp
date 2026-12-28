@@ -93,11 +93,11 @@ describe("session lifecycle", () => {
     session.open();
     await flush();
     expect(opened.mock.calls).toEqual([["No cameras"]]);
-    session.releaseResources();
     fails = false;
-    session.open();
-    session.releaseResources();
-    session.open();
+    for (let again = 0; again < 2; again++) {
+      session.offerReopen();
+      session.reopen();
+    }
     gate.resolve();
     await flush();
     expect(opened.mock.calls).toEqual([["No cameras"], [null]]);

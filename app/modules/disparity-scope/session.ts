@@ -38,7 +38,7 @@ import { createMatchGeometry } from "@lib/vergence/match-loop";
 import { setMatchScales } from "@orchestrator/match-chain";
 import { chainOf, disparityScopeGraph, MATCH, MIRROR, stripPipe, tilePipe, trackerNode, VERGENCE, widePipe, type CropParams, type VergenceParams } from "./graph";
 import { matchStaleMsFor } from "./trigger-sync";
-import { afterActivity, clampDof, createConvergence, createTrackFollow, EYES, frozen, HELD, inFrame, lawOf, leaving, pairStatus, pick, reopening, startFirst, trackerNews, trackerResultStale, windowSince, ZERO_DOF, type Stood } from "./steering";
+import { afterActivity, clampDof, createConvergence, createTrackFollow, EYES, frozen, HELD, inFrame, lawOf, pairStatus, pick, startFirst, trackerNews, trackerResultStale, ZERO_DOF } from "./steering";
 import { restTracks, TRACK } from "@orchestrator/vergence-tracks";
 import { distanceToVerge, vergeToDistance, vergenceToDistance } from "@lib/stereo";
 import { RECT, VEC } from "@lib/util/geometry";
@@ -57,7 +57,6 @@ function cloneTuning(t: Tuning): Tuning {
 }
 
 export default function disparityScopeSession(): ServerSession<typeof disparity> {
-  let stood: Stood = { aim: null, target: null, dof: ZERO_DOF, verge: null, idleMs: 0 };
   return defineRigApp("disparity-scope", disparity, {
     steps: [
       { id: "pipeline", label: "Building vision pipeline" },
@@ -66,12 +65,12 @@ export default function disparityScopeSession(): ServerSession<typeof disparity>
     ],
     files: { note: "disparity-scope: raw stacks, no per-shot mirror pose (no wrap)", center: widePipe },
     settings: { resetTuning: () => ({ tuning: cloneTuning(DEFAULT_TUNING) }) },
-    open: (rig, s) => openVisit(rig, s, stood, (at) => (stood = at)),
+    open: openVisit,
   });
 }
 
 /** One visit of the app: everything it knows, from the cameras leased to the app closed. */
-function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<typeof disparity>, left: Stood, leave: (at: Stood) => void): Visit<typeof disparity, "resetTuning" | FileCommand> {
+function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<typeof disparity>): Visit<typeof disparity, "resetTuning" | FileCommand> {
   let motion: MotionSession | null = null;
   const calibrated = () => motion?.calibrated ?? false;
   /** A window shows the match scores. */
@@ -79,16 +78,15 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   /** Wide (C) frame dims — the crop/scale geometry base. */
   const wide: Size = sizeOf(triple.leases.C.camera);
   const pointed = () => inFrame(s.state.target ?? { x: wide.width / 2, y: wide.height / 2 }, wide);
-  const stood = reopening(left, s.state.target);
   /** Fovea (L/R) source frame dims — the NEEDLE scale base when the measured
    *  magnification wins (see `needleGeometry` + spec §needle-geometry). */
   const fovea: Size = sizeOf(triple.leases.L.camera); // R has the same
   /** The generic override's value while a client pins the DOFs. */
   const override = createOverrideSlot<PidReadout>();
   /** What the `vergence` node holds, as far as this side knows. */
-  let dof: PidReadout = stood.dof;
+  let dof: PidReadout = ZERO_DOF;
   /** Where the scope is aimed: at the state `target`, or at what the tracker follows. */
-  let aimed = stood.aim ?? pointed();
+  let aimed = pointed();
   function aimAt(at: Point2d): void {
     s.telemetry({ aim: aimed = at });
   }
@@ -98,7 +96,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   let sent = "", steered = 0;
   const motionStatus = createLeaseStatus("disparity-scope", fault => s.telemetry({ fault }));
 
-  let windowStart = windowSince(stood.idleMs, now());
+  let windowStart = now();
   let status = "initializing";
   let lock: VergenceLock | null = null, repeating = false, lastPairAt = 0;
 
@@ -156,7 +154,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   }
 
   /** The Verge the operator wrote last, null after a reset. */
-  let operatorVerge: number | null = stood.verge;
+  let operatorVerge: number | null = null;
   /** The eyes go there at once, standing still. */
   function command(change: { point?: Point2d; dof?: Partial<PidReadout> }): void {
     if (change.dof) dof = clampDof({ ...dof, ...change.dof }, limits());
@@ -441,13 +439,9 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   s.setState("baseline", resolveBaseline(triple.baselineMm));
   s.telemetry({ size: { ...wide }, match_magnification: matchLoop.measuredZoom(), zoom_override: triple.zoomOverride ?? null });
   aimAt(aimed);
-  dof = clampDof(dof, limits()); // the baseline may have changed
   write = { n: 1, point: aimed, dof };
   triggerSync.setActive(true);
-  scope.defer(() => {
-    s.setState("pidOverride", { engaged: false, value: null });
-    leave(leaving({ aim: aimed, target: s.state.target, dof, verge: operatorVerge, dragging, windowStart, now: now() }));
-  });
+  scope.defer(() => s.setState("pidOverride", { engaged: false, value: null }));
 
   step("pipeline");
   graph.apply(describe(null));

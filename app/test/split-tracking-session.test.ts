@@ -336,21 +336,6 @@ it("ends every run while the output is off, and the next drag or arm steers agai
   expect(drives("R")).toHaveLength(2);
 });
 
-it("opens again without tracking, each eye where the last visit left it", async () => {
-  const { call, report, telemetry, leave, visit, params } = await setup();
-  await call("steerEye", { eye: "R", volt: { x: 7, y: 0 } });
-  await call("armCenter", { eye: "L" });
-  report("L");
-  await leave();
-  await expect(call("armCenter", { eye: "L" })).rejects.toThrow("split-tracking is not open");
-  await visit();
-  expect(telemetry).toMatchObject({ ready: true, tracking: { L: false, R: false }, tracked: { L: null, R: null } });
-  expect([params("L").run ?? 0, params("R").run ?? 0]).toEqual([0, 0]);
-  expect(motion.follow.mock.calls.slice(-2)).toEqual([["L", { angles: { x: 0.004, y: 0 } }], ["R", { volts: { x: 7, y: 0 } }]]);
-  await call("armCenter", { eye: "L" });
-  expect(params("L")).toMatchObject({ from: { x: 0.004, y: 0 } });
-});
-
 it("answers a patch with the value in force: no negative gain, no tile under 16 px", async () => {
   const { patch, params, session } = await setup();
   expect(await patch({ "gains.kp": -1, "tile.w": 3 })).toMatchObject({ set: { "gains.kp": 0, "tile.w": 16 } });
