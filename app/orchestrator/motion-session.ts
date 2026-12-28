@@ -14,9 +14,9 @@ import type { Calibration, Eye as EyeOrBoth, Shortfall, Target } from "core/Moti
 import { activeController, type Controller } from "./controller.js";
 import { motionNode, type AcquireOptions, type LeaseFault, type MotionLease } from "./motion-node.js";
 import { LINK_LOST, linkLost, OUTPUT_OFF, WAITING_LINK, statusOf, statusView, type MotionStatus, type StatusView } from "@lib/motion-status";
-import { eyeRefusals, type EyeRefusals } from "@lib/mirror-refusal";
+import { eyeRefusals, isShort, type EyeRefusals } from "@lib/mirror-refusal";
 import { report } from "./diagnostics.js";
-import type { Eye } from "@lib/eyes";
+import { EYES, type Eye } from "@lib/eyes";
 
 export interface LeaseCalibration {
   /** A calibration of this triple is on the lease. */
@@ -98,8 +98,6 @@ export function keepLeaseCalibrated(opts: LeaseCalibrationOptions): LeaseCalibra
   };
 }
 
-const EYES: readonly Eye[] = ["L", "R"];
-
 export type RefusalFollower = ReturnType<typeof eyeRefusals> & {
   /** Follows on `lease`; false when refused, or when every eye it names stands. */
   follow(lease: MotionLease, eye: EyeOrBoth, target: Target): boolean;
@@ -169,6 +167,10 @@ export interface MotionSession {
   ready(waitMs: number): Promise<void>;
   release(): Promise<void>;
 }
+
+/** Sends both eyes to a target a measurement needs them on; false when it was not sent, or an eye stops short of it. */
+export const followsFully = (held: Pick<MotionSession, "follow" | "lease">, target: Target): boolean =>
+  held.follow("both", target) && !EYES.some(eye => isShort(held.lease.shortfall[eye]));
 
 /** Acquires both mirrors for `owner` and keeps them calibrated until `release`. */
 export function openMotionLease(opts: MotionSessionOptions): MotionSession {

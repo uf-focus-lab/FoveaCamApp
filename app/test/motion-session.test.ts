@@ -32,7 +32,7 @@ vi.mock("@orchestrator/calibration", () => ({
 
 import { defineContract } from "@lib/orchestrator/protocol";
 import { OPERATOR, ServerSession } from "@orchestrator/runtime";
-import { createLeaseStatus, followWithRefusals, keepLeaseCalibrated, openMotionLease, type MotionSession, type MotionSessionOptions } from "@orchestrator/motion-session";
+import { createLeaseStatus, followsFully, followWithRefusals, keepLeaseCalibrated, openMotionLease, type MotionSession, type MotionSessionOptions } from "@orchestrator/motion-session";
 
 import { MotionNode } from "@orchestrator/motion-node";
 import { createTrackFollow } from "@modules/disparity-scope/steering";
@@ -57,6 +57,18 @@ beforeEach(() => {
   const c = { connected: true };
   h.bound = c;
   h.active = c;
+});
+
+it("a target a measurement needs is reached by both eyes or not at all", () => {
+  const shortfall = { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } }, target = { volts: { x: 1, y: 2 } };
+  const follow = vi.fn(() => true), held = { follow, lease: { shortfall } } as unknown as MotionSession;
+  expect(followsFully(held, target)).toBe(true);
+  expect(follow.mock.calls).toEqual([["both", target]]);
+  shortfall.R.y = -0.5;
+  expect(followsFully(held, target)).toBe(false);
+  shortfall.R.y = 0;
+  follow.mockReturnValue(false);
+  expect(followsFully(held, target)).toBe(false);
 });
 
 describe("keepLeaseCalibrated", () => {

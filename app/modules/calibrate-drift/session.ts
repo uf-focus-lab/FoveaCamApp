@@ -7,7 +7,7 @@
 import { callerOf, type ServerSession } from "@orchestrator/runtime";
 import { defineRigApp, type Rig, type Visit } from "@orchestrator/rig-app";
 import type { CalibratedTriple } from "@orchestrator/calibration";
-import { createLeaseStatus, followBlock, haltBlock, haltReason, type MotionSession } from "@orchestrator/motion-session";
+import { createLeaseStatus, followBlock, followsFully, haltBlock, haltReason, type MotionSession } from "@orchestrator/motion-session";
 import { rawSteering } from "@lib/motion-calibration";
 import type { EyeDrifts } from "@lib/pointing-drift";
 import { useCoordinateConversions } from "@lib/coordinate-conversions";
@@ -235,7 +235,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof c
       async move(to, signal) {
         const before = ended();
         if (before) throw before;
-        if (!held.follow("both", { angles: [to.L, to.R] }))
+        if (!followsFully(held, { angles: [to.L, to.R] }))
           throw ended() ?? new ConnectorError("refused", "The mirrors refused this direction.");
         let since: number | null = null;
         let pose = mirrorPos();

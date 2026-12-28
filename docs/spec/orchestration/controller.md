@@ -693,7 +693,8 @@ Commands: `follow`, `scan`, `visits`, `expose`, `setTrack`, `dropTrack`,
   run of refusals, and keep the last accepted target.
 - Past the range the volts marker servo stops at `rangeVolts`; a still target is taken to
   the edge by the planner. The app shows on that eye's pad how far short it stops: one look
-  (`MirrorPad`) in every app that steers by hand.
+  (`MirrorPad`) in every app that steers by hand. A calibration measures only at the pose asked
+  for, so Drift and Whole Rig fail a move that stops short at once (`followsFully`) with `refused`.
 - `onExposure` delivers records that touch the lease's eyes or carry one of its
   request IDs. `onFault` delivers faults on its lanes, lane-free faults and
   actuation faults.

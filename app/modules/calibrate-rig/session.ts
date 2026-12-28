@@ -16,7 +16,7 @@ import { EYES, type Eye } from "@lib/eyes";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import { holdExposure, type ExposureHold } from "@orchestrator/camera-settings";
 import { modelledVolts, motionNode } from "@orchestrator/motion-node";
-import { createLeaseStatus, haltBlock, haltReason, type MotionSession } from "@orchestrator/motion-session";
+import { createLeaseStatus, followsFully, haltBlock, haltReason, type MotionSession } from "@orchestrator/motion-session";
 import { defineRigApp, type Rig, type Visit } from "@orchestrator/rig-app";
 import type { ServerSession } from "@orchestrator/runtime";
 import { findPlatform } from "@orchestrator/platform-link";
@@ -202,7 +202,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple | null, s: ServerSession<t
         const before = stopped();
         if (before) throw before;
         aimed = volts;
-        if (!held.follow("both", { volts: [volts.L, volts.R] })) throw stopped() ?? new ConnectorError("refused", "The mirrors refused this direction.");
+        if (!followsFully(held, { volts: [volts.L, volts.R] })) throw stopped() ?? new ConnectorError("refused", "The mirrors refused this direction.");
         let since: number | null = null;
         await until(() => {
           const end = stopped();
