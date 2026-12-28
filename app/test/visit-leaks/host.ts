@@ -289,8 +289,6 @@ out({ at: "boot", app, sessions: Object.keys(first), idling: atBoot, ...resource
   const kinds = [...new Set(Graph.report().map((row) => row.kind))].sort();
   const running = Graph.report().filter((row) => row.epoch).length, seen = Object.keys(w.pipes()).length;
 
-  const listed = w.telemetry.list?.map(({ serial }: { serial: string }) => serial); // gone with the visit
-
   // A reload is the same window detaching and attaching: the visit goes on.
   const epochs = () => new Map(Graph.report().filter((row) => row.epoch).map(({ id, epoch }) => [id, epoch]));
   const before = epochs(), opensBefore = JSON.stringify(opens), poweredBefore = powered;
@@ -306,6 +304,7 @@ out({ at: "boot", app, sessions: Object.keys(first), idling: atBoot, ...resource
     seen: Object.keys(w.pipes()).length === seen,
   };
 
+  const listed = w.telemetry.list?.map(({ serial }: { serial: string }) => serial); // gone with the visit
   const from = performance.now();
   // A switch: the app ends unless it is busy, and its window goes once it is ending.
   const said = [...w.errors]; // what a session says of the mirrors going off reaches no window
