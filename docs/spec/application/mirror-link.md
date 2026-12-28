@@ -16,6 +16,10 @@ carries tight one-line pointers to these anchors.
 gain, rectification and vergence share. What it uses, in `app/modules/mirror-link/`:
 
 - **`scan-checks.ts`**: A scan starts only with every part it needs, and on cameras that can take it.
+- **`pose.ts`**: Both eyes aim from one target, what the eyes share, and each eye's trim; idle mirrors follow it.
+- **`scan-settings.ts`**: Both eyes' settings are linked, limited, given defaults and saved in one place.
+- **`drawing.ts`**: The views draw the scan asked for, and what flies where that differs, at most 30 times a second.
+- **`record-context.ts`**: A capture or a frozen frame states the scan, pose and cameras it was taken with.
 - **`vergence-deadline.ts`**: A new target gets a fresh budget; the same target again keeps its deadline.
 
 ## Targeting {#targeting}

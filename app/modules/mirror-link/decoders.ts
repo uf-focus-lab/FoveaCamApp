@@ -352,3 +352,5 @@ export function createDecoders(deps: DecoderDeps) {
     syncDecoderNode, resetRingTelemetry, disposeDecoderEye, buildRingNode, disposeRingNode,
   };
 }
+
+export type Decoders = ReturnType<typeof createDecoders>;

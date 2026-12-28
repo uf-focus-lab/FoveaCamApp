@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+// Who aims the idle mirrors, and with what.
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { MotionSession } from "@orchestrator/motion-session";
+
+const calls: unknown[][] = [];
+vi.mock("@orchestrator/vergence-tracks", () => ({
+  TRACK: { L: 1, R: 2 },
+  restTracks: (_lease: unknown, rest: { ray: unknown }) => void calls.push(["restTracks", rest.ray]),
+}));
+import { createPose, type PoseDeps } from "@modules/mirror-link/pose";
+
+beforeEach(() => void (calls.length = 0));
+
+function make({ refuses, halted = false, aimable = true, ...is }: { refuses?: string; halted?: boolean; aimable?: boolean; looping?: boolean; engaged?: boolean; scanning?: boolean } = {}) {
+  const motion = {
+    lease: {}, halted, aimable,
+    follow: (eye: string, target: { angles?: unknown }) => { calls.push(["follow", eye, Array.isArray(target.angles) ? "each" : target.angles ? "one" : "track"]); return eye !== refuses; },
+  } as unknown as MotionSession;
+  return createPose({
+    s: { state: { verge: 0, shift: 0, baseline: 200 } } as unknown as PoseDeps["s"],
+    triple: () => ({}) as ReturnType<PoseDeps["triple"]>,
+    motion: () => motion,
+    engaged: () => !!is.engaged, looping: () => !!is.looping, scanning: () => !!is.scanning,
+  });
+}
+
+describe("the idle aim", () => {
+  it("is one direction for both eyes, and each eye's own angles once an eye is trimmed", () => {
+    const pose = make();
+    pose.aim();
+    pose.eyeTrim.R = { x: .01, y: 0 };
+    pose.aim();
+    expect(calls).toEqual([["follow", "both", "one"], ["follow", "both", "each"]]);
+  });
+
+  it("goes to the loop's tracks once, and again only if an eye refused its track", () => {
+    const pose = make({ looping: true });
+    pose.aim();
+    pose.aim();
+    expect(calls).toEqual([["restTracks", { x: 0, y: 0 }], ["follow", "L", "track"], ["follow", "R", "track"]]);
+    const refused = make({ looping: true, refuses: "R" });
+    refused.aim();
+    expect(refused.tracked).toBe(false);
+  });
+
+  it("sends nothing while a scan flies or after a halt, nor a track before it can be aimed", () => {
+    make({ scanning: true }).aim();
+    make({ halted: true }).aim();
+    make({ looping: true, aimable: false }).aim();
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("the scan center", () => {
+  it("adds the loop's pan while it is engaged, and an eye's trim to that eye only", () => {
+    const pose = make({ engaged: true });
+    pose.targetAngle = { x: .1, y: .2 };
+    pose.dof = { pan: { x: .01, y: 0 }, verge: 0, v_shift: 0 };
+    expect(pose.scanCenterAngle()).toEqual({ x: .11, y: .2 });
+    const { l, r } = pose.centerAngles();
+    pose.eyeTrim.L = { x: .05, y: 0 };
+    expect(pose.eyeCenter("L").x).toBeCloseTo(l.x + .05, 12);
+    expect(pose.eyeCenter("R")).toEqual(r);
+  });
+});
