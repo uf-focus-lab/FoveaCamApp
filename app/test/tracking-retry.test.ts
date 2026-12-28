@@ -1,146 +1,67 @@
-// `retryUntil` (pure) + `matchTriple` (against a stubbed `core/Aravis` +
-// store).
-// This closes the renderer<->orchestrator camera handoff race:
-// a camera still mid-release by the other process is simply absent from
-// enumeration for a beat, and `retryUntil` is what turns that transient gap
-// into a bounded retry instead of a sticky `ready: false`.
+// Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+// Taking the L, C and R cameras: tried again for a while, and none kept unless all are there.
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { getCameraKey, type Role } from "@lib/camera-config";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Role } from "@lib/camera-config";
+import { retryUntil, tripleOf } from "@orchestrator/registry";
 
 describe("retryUntil", () => {
-  it("returns immediately if the first attempt succeeds", async () => {
-    const { retryUntil } = await import("@orchestrator/registry");
-    const attempt = vi.fn(async () => "ok");
-    const result = await retryUntil(attempt, { timeoutMs: 1000, intervalMs: 10 });
-    expect(result).toBe("ok");
-    expect(attempt).toHaveBeenCalledTimes(1);
-  });
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
 
-  it("retries on a null result and returns once an attempt succeeds", async () => {
-    const { retryUntil } = await import("@orchestrator/registry");
+  it("tries again until an attempt succeeds", async () => {
     let calls = 0;
-    const attempt = vi.fn(async () => (++calls < 3 ? null : "ok"));
-    const result = await retryUntil(attempt, { timeoutMs: 1000, intervalMs: 1 });
-    expect(result).toBe("ok");
-    expect(calls).toBe(3);
+    const found = retryUntil(async () => (++calls < 3 ? null : "ok"), { timeoutMs: 1000, intervalMs: 100 });
+    await vi.advanceTimersByTimeAsync(199);
+    expect(calls).toBe(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect([await found, calls]).toEqual(["ok", 3]);
+    expect(await retryUntil(async () => "at once")).toBe("at once");
   });
 
-  it("gives up and returns null once the timeout elapses", async () => {
-    const { retryUntil } = await import("@orchestrator/registry");
-    const attempt = vi.fn(async () => null);
-    const result = await retryUntil(attempt, { timeoutMs: 20, intervalMs: 5 });
-    expect(result).toBeNull();
-    expect(attempt.mock.calls.length).toBeGreaterThan(1);
+  it("gives up once the time is over", async () => {
+    const attempt = vi.fn(async () => null), found = retryUntil(attempt, { timeoutMs: 200, intervalMs: 50 });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await found).toBeNull();
+    expect(attempt).toHaveBeenCalledTimes(5);
+  });
+
+  it("ends at once when aborted, and an attempt that throws ends it", async () => {
+    const stop = new AbortController(), attempt = vi.fn(async () => null);
+    const found = retryUntil(attempt, { signal: stop.signal });
+    await vi.advanceTimersByTimeAsync(0);
+    stop.abort();
+    expect(await found).toBeNull();
+    expect(await retryUntil(attempt, { signal: stop.signal })).toBeNull();
+    expect(attempt).toHaveBeenCalledOnce();
+    await expect(retryUntil(async () => { throw new Error("refused"); })).rejects.toThrow("refused");
   });
 });
 
-// --- matchTriple: role-matching against a fake `core/Aravis` -------------
+describe("the triple", () => {
+  const lease = (serial: string) => ({ serial, release: vi.fn() });
+  function match(roles: Record<string, Role>, absent: string[] = [], refusals: Record<string, string> = {}, unidentified: string[] = []) {
+    const roleOf = new Map(Object.entries(roles)), leased = new Map(Object.keys(roles).filter(s => !absent.includes(s)).map(s => [s, lease(s)]));
+    const triple = () => tripleOf(roleOf, leased, serial => refusals[serial] ?? [], () => unidentified);
+    return { triple, released: () => [...leased.values()].filter(l => l.release.mock.calls.length === 1).map(l => l.serial) };
+  }
 
-type FakeCamera = { serial: string; model: string; vendor: string; getFeatureInt: () => number; release: () => void };
-
-function fakeCamera(serial: string): FakeCamera {
-  return { serial, model: "M", vendor: "V", getFeature: (name: string): string => { throw new Error(`[${name}] Not found`); }, getFeatureInt: () => 16, release: vi.fn() };
-}
-
-describe("matchTriple", () => {
-  let cameras: FakeCamera[];
-  let roleOf: Map<string, Role>;
-
-  beforeEach(() => {
-    vi.resetModules();
-    cameras = [];
-    roleOf = new Map();
-
-    vi.doMock("core/Aravis", () => ({
-      Camera: {
-        devices: vi.fn(async () => cameras.map((c) => ({ id: c.serial, serial: c.serial }))),
-        open: vi.fn(async (id: string) => ({ ...cameras.find((c) => c.serial === id)! })),
-      },
-    }));
-    // `applyStoredConfig` (registry.ts's `registerShared`) reads via the raw
-    // `store.ts`; `matchTriple` itself reads role via `store-hub.ts`. Both
-    // just need to answer "no stored config" / "this camera's role" —
-    // keyed the same way `cameraConfigPath`/`getCameraKey` would derive it.
-    vi.doMock("@orchestrator/store", () => ({
-      read: vi.fn(async (_path: string[], fallback: unknown) => fallback),
-    }));
-    vi.doMock("@orchestrator/store-hub", () => ({
-      read: vi.fn(async (path: string[], fallback: unknown) => {
-        const key = path[path.length - 1];
-        for (const [serial, role] of roleOf) {
-          if (getCameraKey({ vendor: "V", model: "M", serial }) === key) return { role };
-        }
-        return fallback;
-      }),
-    }));
+  it("is one camera for each role; a second one with the same role is given back", () => {
+    const { triple, released } = match({ A: "L", B: "L", C: "C", D: "R" });
+    const { L, C, R } = triple()!;
+    expect([L.serial, C.serial, R.serial]).toEqual(["A", "C", "D"]);
+    expect(released()).toEqual(["B"]);
   });
 
-  it("returns the leased triple when all three roles are present", async () => {
-    cameras = [fakeCamera("L"), fakeCamera("C"), fakeCamera("R")];
-    roleOf.set("L", "L");
-    roleOf.set("C", "C");
-    roleOf.set("R", "R");
-
-    const { matchTriple } = await import("@orchestrator/registry");
-    const result = await matchTriple();
-    expect(result).not.toBeNull();
-    expect(result!.L.camera.serial).toBe("L");
-    expect(result!.C.camera.serial).toBe("C");
-    expect(result!.R.camera.serial).toBe("R");
+  it("is none while a camera is missing, and nothing is kept", () => {
+    const { triple, released } = match({ A: "L", C: "C", D: "R" }, ["D"]);
+    expect(triple()).toBeNull();
+    expect(released()).toEqual(["A", "C"]);
   });
 
-  it("returns null and releases the partial match when a role is missing", async () => {
-    // Only L and C are present — matching the RT1 symptom: R is transiently
-    // absent from enumeration (still mid-release by the other process).
-    cameras = [fakeCamera("L"), fakeCamera("C")];
-    roleOf.set("L", "L");
-    roleOf.set("C", "C");
-
-    const { matchTriple } = await import("@orchestrator/registry");
-    const result = await matchTriple();
-    expect(result).toBeNull();
-  });
-
-  it("throws the reason of the role whose camera could not be set up, and keeps nothing", async () => {
-    cameras = [fakeCamera("L"), fakeCamera("C"), fakeCamera("R")];
-    cameras[2]!.getFeatureInt = () => { throw new Error("read timeout"); };
-    for (const role of ["L", "C", "R"] as const) roleOf.set(role, role);
-
-    const { matchTriple } = await import("@orchestrator/registry");
-    await expect(matchTriple()).rejects.toThrow(/^Camera R was not set up: read timeout$/);
-    // Once after it was first seen, once after it was opened.
-    for (const camera of cameras) expect(camera.release).toHaveBeenCalledTimes(2);
-  });
-
-  it("keeps only the first camera when two share the same stored role", async () => {
-    cameras = [fakeCamera("L1"), fakeCamera("L2"), fakeCamera("C"), fakeCamera("R")];
-    roleOf.set("L1", "L");
-    roleOf.set("L2", "L"); // duplicate role — should be released, not kept
-    roleOf.set("C", "C");
-    roleOf.set("R", "R");
-
-    const { matchTriple } = await import("@orchestrator/registry");
-    const result = await matchTriple();
-    expect(result).not.toBeNull();
-    expect(result!.L.camera.serial).toBe("L1");
-  });
-
-  it("retryUntil(matchTriple) succeeds once a transiently-missing camera reappears", async () => {
-    // First matchTriple() call: R is missing (simulating the RT1 race).
-    // Second call: R has shown up (the other process finished releasing it).
-    cameras = [fakeCamera("L"), fakeCamera("C")];
-    roleOf.set("L", "L");
-    roleOf.set("C", "C");
-
-    const { matchTriple, retryUntil } = await import("@orchestrator/registry");
-    setTimeout(() => {
-      cameras = [fakeCamera("L"), fakeCamera("C"), fakeCamera("R")];
-      roleOf.set("R", "R");
-    }, 10);
-
-    const result = await retryUntil(matchTriple, { timeoutMs: 500, intervalMs: 5 });
-    expect(result).not.toBeNull();
-    expect(Object.keys(result!)).toEqual(expect.arrayContaining(["L", "C", "R"]));
+  it("names why a missing camera was refused, and every camera nobody could identify", () => {
+    const { triple, released } = match({ A: "L", C: "C", D: "R" }, ["D"], { A: "not this one", D: "Camera D was not set up" }, ["An unknown camera"]);
+    expect(triple).toThrow(/^Camera D was not set up · An unknown camera$/);
+    expect(released()).toEqual(["A", "C"]);
   });
 });

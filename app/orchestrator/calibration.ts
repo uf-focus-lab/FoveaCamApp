@@ -131,12 +131,8 @@ export class ExtrinsicFitError extends Error {
   override readonly name = "ExtrinsicFitError";
 }
 
-// Exported for calibrate-extrinsic's session — its FIN wizard
-// step fits a live preview regression from the *in-progress* (not yet
-// persisted) dataset, same math as loading a saved one.
-export async function fitExtrinsicRegression(
-  ds: ExtrinsicDataset,
-) {
+/** Throws unless `ds` has the poses the cubic fit needs. */
+export function requirePoses(ds: readonly unknown[]): void {
   if (!Array.isArray(ds) || ds.length === 0)
     throw new Error("No extrinsic data for regression");
   if (ds.length < MIN_EXTRINSIC_SAMPLES)
@@ -144,6 +140,15 @@ export async function fitExtrinsicRegression(
       `extrinsic dataset has ${ds.length} pose${ds.length === 1 ? "" : "s"}; ` +
         `>= ${MIN_EXTRINSIC_SAMPLES} required for the cubic fit`,
     );
+}
+
+// Exported for calibrate-extrinsic's session — its FIN wizard
+// step fits a live preview regression from the *in-progress* (not yet
+// persisted) dataset, same math as loading a saved one.
+export async function fitExtrinsicRegression(
+  ds: ExtrinsicDataset,
+) {
+  requirePoses(ds);
   const keys: (keyof Point2d)[] = ["x", "y"];
   const A: Point2d[] = [];
   const V: Point2d[] = [];
@@ -330,15 +335,21 @@ export type CalibratedTriple = {
 export async function leaseCalibratedTriple(signal?: AbortSignal): Promise<CalibratedTriple | null> {
   const leases = await timeSpan("calibration.matchTriple", () => retryUntil(matchTriple, { signal }));
   if (!leases) return null;
-  // Release-on-throw: anything after the acquire can throw — and a
-  // fresh/uncalibrated rig ALWAYS throws in `loadConversions` (no extrinsic
-  // data). Without the unwind all three leases leak until force-release/
-  // restart, wedging every camera-owning module. The throw still propagates
-  // (the caller's `s.fail` keeps its error surface).
-  try {
+  return releasedOnThrow(leases, async () => {
     const inputs = await loadConversions(leases.L.camera, leases.C.camera, leases.R.camera);
     const configPath = await tripleConfigPath(leases.L.camera, leases.C.camera, leases.R.camera);
     return { leases, configPath, ...calibrationOf(inputs) };
+  });
+}
+
+/** Release-on-throw: anything after the acquire can throw — and a
+ *  fresh/uncalibrated rig ALWAYS throws in `loadConversions` (no extrinsic
+ *  data). Without the unwind all three leases leak until force-release/
+ *  restart, wedging every camera-owning module. The throw still propagates
+ *  (the caller's `s.fail` keeps its error surface). */
+export async function releasedOnThrow<T>(leases: Record<Role, { release(): void }>, load: () => Promise<T>): Promise<T> {
+  try {
+    return await load();
   } catch (e) {
     for (const lease of Object.values(leases)) lease.release();
     throw e;
@@ -418,12 +429,24 @@ export function mirrorSettings(controller: Pick<Controller, "firmware" | "bias">
   };
 }
 
+type ProfileStore = {
+  read: typeof read;
+  subscribe: typeof subscribe;
+  subscribeDirectory: typeof subscribeDirectory;
+  /** Of the calibration in force now, which may be newer than the triple's. */
+  steeringHash(triple: CalibratedTriple): Promise<string>;
+};
+async function steeringHashInForce({ leases: { L, C, R } }: CalibratedTriple): Promise<string> {
+  return mirrorSteeringHash({ inputs: await loadConversions(L.camera, C.camera, R.camera) });
+}
+
 /** Pin one mirror model for the run. A replacement can qualify only on a fresh lookup. */
 export async function watchMirrorDynamics(
   triple: CalibratedTriple,
   controller: Pick<Controller, "serialNumber">,
   settings: MirrorSettings,
   onInvalidated: () => void,
+  store: ProfileStore = { read, subscribe, subscribeDirectory, steeringHash: steeringHashInForce },
 ): Promise<{ decision: MirrorDynamicsDecision; dispose(): void }> {
   const { firmware, bias, dv, lpf } = settings;
   const rig = {
@@ -458,20 +481,18 @@ export async function watchMirrorDynamics(
 
   try {
     const activePath = [MIRROR_DYNAMICS_STORE, "active", triple.configPath[1]];
-    listeners.push(subscribe(activePath, invalidate));
-    const binding = await read<MirrorDynamicsBinding | null>(activePath, null);
+    listeners.push(store.subscribe(activePath, invalidate));
+    const binding = await store.read<MirrorDynamicsBinding | null>(activePath, null);
     if (binding && typeof binding.revision === "string" && isRecordId(binding.revision)) {
       const profilePath = [MIRROR_DYNAMICS_STORE, "profiles", binding.revision];
-      listeners.push(subscribe(profilePath, invalidate));
-      listeners.push(subscribeDirectory(EXTRINSIC_STORE, invalidate));
-      const profile = await read<MirrorDynamicsProfile | null>(profilePath, null);
+      listeners.push(store.subscribe(profilePath, invalidate));
+      listeners.push(store.subscribeDirectory(EXTRINSIC_STORE, invalidate));
+      const profile = await store.read<MirrorDynamicsProfile | null>(profilePath, null);
       rig.staticHash = await mirrorSteeringHash(triple);
       let result = await resolveMirrorDynamics(rig, binding, profile, Date.now());
       if (result.mode === "qualified" && !invalidated) {
         // The window leases its static mapping once, even across successive runs.
-        const { L, C, R } = triple.leases;
-        const inputs = await loadConversions(L.camera, C.camera, R.camera);
-        if (await mirrorSteeringHash({ inputs }) !== rig.staticHash) result = mirrorBaseline("Steering changed since acquisition");
+        if (await store.steeringHash(triple) !== rig.staticHash) result = mirrorBaseline("Steering changed since acquisition");
         else expireAt(result.expiresAtMs);
       }
       decision = invalidated ? mirrorBaseline("Mirror calibration changed during lookup") : result;

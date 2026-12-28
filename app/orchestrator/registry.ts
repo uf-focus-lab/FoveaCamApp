@@ -357,18 +357,29 @@ export async function connectedRoles(): Promise<Map<string, Role>> {
 export async function matchTriple(): Promise<Record<Role, CameraLease> | null> {
   const roleOf = await connectedRoles();
   const leased = await acquireMany([...roleOf.keys()]);
-  const matched: Partial<Record<Role, CameraLease>> = {};
+  return tripleOf(roleOf, leased, serial => refusals.get(serial) ?? [], unidentifiedCameras);
+}
+
+/** One lease for each role, the first of two cameras with the same one; the others are
+ *  released. Without all three, releases every lease and throws the reasons known. */
+export function tripleOf<T extends { release(): void }>(
+  roleOf: ReadonlyMap<string, Role>,
+  leased: ReadonlyMap<string, T>,
+  refusal: (serial: string) => string | string[],
+  unidentified: () => string[],
+): Record<Role, T> | null {
+  const matched: Partial<Record<Role, T>> = {};
   for (const [serial, role] of roleOf) {
     const lease = leased.get(serial);
     if (!lease) continue;
     if (!matched[role]) matched[role] = lease;
-    else lease.release(); // two cameras stored with the same role
+    else lease.release();
   }
   if (matched.L && matched.C && matched.R)
-    return matched as Record<Role, CameraLease>;
+    return matched as Record<Role, T>;
   for (const l of Object.values(matched)) l?.release();
-  const refused = [...roleOf].flatMap(([serial, role]) => (matched[role] ? [] : refusals.get(serial) ?? []));
-  if (!matched.L || !matched.C || !matched.R) refused.push(...unidentifiedCameras());
+  const refused = [...roleOf].flatMap(([serial, role]) => (matched[role] ? [] : refusal(serial)));
+  refused.push(...unidentified());
   if (refused.length) throw new Error(refused.join(" · "));
   return null;
 }
