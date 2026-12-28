@@ -62,8 +62,7 @@ The telemetry `aim` is where the scope is aimed now, in wide-frame px, also whil
 
 ## MirrorLink direction controls
 
-Edit a scan's direction through state: read `scan_profiles`, change
-`scan_profiles.L.scan_axis_deg` or `scan_profiles.R.scan_axis_deg` (degrees,
-normalized to (−180, 180]) and write the complete object with `setState`. Set
+Edit a scan's direction by [patch](orchestrator-protocol.md#patch): set `scan_profiles.L.scan_axis_deg`
+or `scan_profiles.R.scan_axis_deg` (degrees, normalized to (−180, 180]). Set
 `scan_synced: false` for independent directions; while synced the Left profile
 applies to both eyes. `steer` aims both eyes from the wide view, `steerEye` one.
