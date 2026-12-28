@@ -673,9 +673,10 @@ Commands: `follow`, `scan`, `visits`, `expose`, `setTrack`, `dropTrack`,
   actuation faults `halted` and `closed`, the planner faults `closed` and `hostStale`.
 - Planner refusals from rest throw with the planner's `code` and `lane`; later
   refusals arrive as planner faults. `limits()` gives each lane's
-  `{rangeVolts, slewVoltsPerMs, edgeVolts}` in the active profile. A lane moves
-  to a target as far as `edgeVolts` as fast as to any other; past it, up to the
-  range, there is no room to turn back and the move takes 2 s.
+  `{rangeVolts, slewVoltsPerMs, edgeVolts}` in the active profile. `edgeVolts`
+  is the farthest a lane moves to as fast as anywhere: command volts per axis,
+  inside the range by the room to turn back and the fitting tolerance. Past it,
+  up to the range, a move takes 2 s.
 - Callers report a refusal through their session's refusal state, once per
   run of refusals, and keep the last accepted target. A target at
   the range is inside it: a follow to `rangeVolts` itself is accepted.
