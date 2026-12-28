@@ -49,7 +49,11 @@ built without an await, so nothing MAIN sent since the fork can be missed.
 **The visit starts when MAIN says the hardware is clear, and ends only when MAIN ends it**: Home, a
 switch, the window's close, the kill button, quit, or the process dying. It is never a count. Windows,
 peers and the Agent attach and detach in between. A reload is the same window detaching and attaching:
-the cameras, the graph and the mirrors go on, and a window that crashed leaves them so until MAIN acts.
+the cameras, the graph and the mirrors go on.
+
+**A visit whose app window has no live page ends**: when that page's process is gone, or its main frame
+did not load, MAIN closes the window (`lost-page.ts`), and Welcome comes back as after any close. A load
+cut short by the next one, a reload among them, is no loss; nor is a debug or projection window's page.
 
 An edit or a command may come before the opening is done. An edit holds once the app is ready. A claim
 ends with its peer's connection or with the process. What was reported before the app's window attached is

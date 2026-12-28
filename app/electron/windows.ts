@@ -19,6 +19,7 @@ import { handleFrom, on, onFrom, pushTo, registerCaller } from "./ipc";
 import { KILL_GRACE_MS, QUIESCE_MS, type OrchestratorInstances } from "./orchestrator-instances";
 import type { KnownWindow } from "./instances";
 import type { StoreMain } from "./store-main";
+import { endsVisit } from "./lost-page";
 import { createOpenApp } from "./open-app";
 import { getIcon } from "./util";
 import { confine, isEntryURL, isolationOf } from "./window-isolation";
@@ -124,6 +125,18 @@ export function createWindows(deps: WindowDeps) {
     win.on("close", () => {
       closing = true;
       lastDisplayState = displayState();
+    });
+
+    const lost = (why: string) => {
+      if (closing || win.isDestroyed()) return;
+      console.error(`[main] ${desc.windowId} lost its page (${why}): closing it`);
+      win.close();
+    };
+    win.webContents.on("render-process-gone", (_event, { reason }) => {
+      if (endsVisit(desc.class, "render-process-gone")) lost(reason);
+    });
+    win.webContents.on("did-fail-load", (_event, code, description, _url, isMainFrame) => {
+      if (endsVisit(desc.class, "did-fail-load", isMainFrame, code)) lost(description || String(code));
     });
 
     const managed: ManagedWindow = {
