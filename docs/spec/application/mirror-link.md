@@ -20,6 +20,7 @@ gain, rectification and vergence share. What it uses, in `app/modules/mirror-lin
 - **`scan-settings.ts`**: Both eyes' settings are linked, limited, given defaults and saved in one place.
 - **`drawing.ts`**: The views draw the scan asked for, and what flies where that differs, at most 30 times a second.
 - **`record-context.ts`**: A capture or a frozen frame states the scan, pose and cameras it was taken with.
+- **`gain-run.ts`**: Each eye has the gain of what it is doing, and gets its own back at the end.
 - **`vergence-deadline.ts`**: A new target gets a fresh budget; the same target again keeps its deadline.
 
 ## Targeting {#targeting}
@@ -400,7 +401,8 @@ configuration documents.
 
 ## Gain override {#gain}
 
-Source: `gain.ts` (pure over a `Camera`-shaped seam, unit-tested with a fake).
+Sources: `gain-run.ts` (what each eye's gain is, and when it is written) and `gain.ts` (pure over a
+`Camera`-shaped seam), unit-tested with a fake.
 
 Gain values remain shared **per pattern**, rather than per eye. `preview_gain` drives both
 foveas while idle/targeting; `scan_gains` holds per-pattern values. Each

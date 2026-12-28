@@ -43,7 +43,7 @@ import { report } from "@orchestrator/diagnostics";
 import { watchStreamFaults } from "@orchestrator/stream-faults";
 import type { StreamFaults } from "@lib/orchestrator/stream-faults";
 import { same } from "@orchestrator/persist-keys";
-import { normalizeDisplayProfile, validGain, ZIGZAG_AMPLITUDE_KEYS } from "./preferences";
+import { validGain, ZIGZAG_AMPLITUDE_KEYS } from "./preferences";
 import { verticalScanFov } from "./amplitude";
 import { scanLimit } from "@lib/scan-limit";
 import { clampAutoVergenceTimeout } from "./vergence-timeout";
@@ -51,6 +51,7 @@ import { VergenceDeadline } from "./vergence-deadline";
 import { createPose, DOF_EPS } from "./pose";
 import { createDrawing } from "./drawing";
 import { createScanSettings } from "./scan-settings";
+import { createGainRun } from "./gain-run";
 import { createRecordContext } from "./record-context";
 import { startRefusal, validateTiming } from "./scan-checks";
 import {
@@ -101,7 +102,6 @@ import { EYES, type Eye } from "@lib/eyes";
 import {
   MAX_CHECKER_SAMPLES,
   mirrorLink,
-  type ScanMode,
   type EyeDisplayPatch,
   type VergencePlace,
   type DecoderKind,
@@ -110,7 +110,6 @@ import {
   type ScanRefusal,
   type ScanTelemetry,
 } from "./contract";
-import { SCAN_MODES } from "./scan";
 import {
   exposureFeasibility,
   readoutSpacingUs,
@@ -118,15 +117,7 @@ import {
   type TimingLimits,
   type TriggeredTiming,
 } from "@lib/camera-timing";
-import {
-  applyGain,
-  intersectRanges,
-  restoreGain,
-  safeGain,
-  snapshotGain,
-  type GainSnapshot,
-} from "./gain";
-import { cameraSettingsRestored, holdTriggeredCameras, recordCameraSettings, type TriggeredHold } from "@orchestrator/camera-settings";
+import { holdTriggeredCameras, type TriggeredHold } from "@orchestrator/camera-settings";
 
 /** Live replan throttle: at most one replan per this, latest geometry wins. */
 const REPLACE_INTERVAL_MS = 33;
@@ -138,9 +129,6 @@ const PREPARING_AFTER_MS = 150;
 /** Phase reference lead: the first program must reach the controller before
  *  its phase zero. */
 const START_LEAD_NS = 30_000_000n;
-
-const gainSettings = ({ gain, gain_auto }: { gain: number; gain_auto?: "Off" | "Once" | "Continuous" }) => ({ gain, gain_auto });
-
 
 /** Physical saturation limits for the vergence DOF, in radians. */
 const SHIFT_LIMIT = radians(SHIFT_LIMIT_DEG);
@@ -198,7 +186,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     const calibrated = () => motion?.calibrated ?? false;
 
     const settings = createScanSettings({ s, publishScanGeometry });
-    const { tell, preferences, planFor, setDisplayProfiles, saveDisplay } = settings;
+    const { tell, preferences, planFor, saveDisplay } = settings;
 
     /** Focal length of each fovea at neutral aim, in its frame's pixels. */
     const foveaFocalPx: Record<Eye, number | null> = { L: null, R: null };
@@ -666,7 +654,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         pose.tracked = centring = false;
         syncScanPipes();
         for (const side of EYES) {
-          await applyEyeGain(side, plans[side].mode);
+          await gains.applyEye(side, plans[side].mode);
           await leaveIfCancelled();
         }
         publishScanBlocked(null);
@@ -695,7 +683,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           await disarmCameras();
           activeScan = null;
           s.telemetry({ scan: null, scan_eyes: { L: null, R: null } });
-          await applyProfileGainNow("preview");
+          await gains.apply("preview");
           if (!cancelled()) publishScanBlocked(statusOf(e));
         }
         return false;
@@ -785,7 +773,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       } catch (e) {
         return abortScanNow(`scan pipe rebuild failed: ${errorLine(e)}`);
       }
-      await applyProfileGainNow();
+      await gains.apply();
       publishReadouts();
       drawSoon();
     }
@@ -811,7 +799,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         for (const [what, fn] of [["ring enable", pushRingEnabled], ["ring readout reset", resetRingTelemetry]] as const)
           try { fn(); } catch (e) { report("mirror-link", `scan stop: ${what} failed: ${errorLine(e)}`, "warning"); }
         try {
-          await applyProfileGainNow("preview");
+          await gains.apply("preview");
         } finally {
           publishPerf();
           publishScanGeometry();
@@ -1081,18 +1069,14 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       setSettling(false);
     }
 
-    // --- gain profiles -----------------------------------------------------
-    let gainAllowed = false;
-    const gainSnapshots: Partial<Record<Eye, GainSnapshot>> = {};
-    let gainRange = { min: 0, max: 0 };
-    const eyeGainRanges = { L: { min: 0, max: 0 }, R: { min: 0, max: 0 } };
     const cameraIntrinsics: Record<Eye, unknown> = { L: null, R: null };
-    type GainContext = "preview" | ScanMode;
-    const gainContext = (): GainContext => scanActive ? run?.eyes.L.plan.mode ?? "preview" : "preview";
-    const gainFor = (context: GainContext, side: Eye): number | null => {
-      const profile = s.state.display_profiles[side];
-      return context === "preview" ? profile.preview_gain : profile.scan_gains[context];
-    };
+
+    const gains = createGainRun({
+      s, settings,
+      cameras: () => triple?.leases ?? null,
+      flown: () => scanActive && run ? { L: run.eyes.L.plan.mode, R: run.eyes.R.plan.mode } : null,
+      writing: side => phaseWorkers[side]?.edited(),
+    });
 
     function patchDisplay(side: Eye, patch: EyeDisplayPatch, by: Author, linked?: boolean): void {
       const { rectifyChanged, gainsChanged } = settings.editDisplay(side, patch, by, linked);
@@ -1104,72 +1088,12 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       gainQueued = true;
       void queueScanOp(async () => {
         gainQueued = false;
-        await applyProfileGainNow();
+        await gains.apply();
       });
     }
 
     /** A queued gain write takes the newest gain when its turn comes. */
     let gainQueued = false;
-    const writtenGains: Partial<Record<Eye, number>> = {};
-
-    async function applyEyeGain(side: Eye, context: GainContext): Promise<void> {
-      const lease = triple?.leases[side];
-      const range = s.state.display_synced ? gainRange : eyeGainRanges[side];
-      const value = gainFor(context, side);
-      if (!lease || !gainAllowed || !validGain(value) || range.min === range.max) return;
-      const want = Math.min(Math.max(value, range.min), range.max);
-      if (want !== value) {
-        const before = s.state.display_profiles;
-        const bounded = normalizeDisplayProfile(context === "preview" ? { preview_gain: want }
-          : { scan_gains: { [context]: want } }, before[side]);
-        setDisplayProfiles(s.state.display_synced ? { L: bounded, R: structuredClone(bounded) } : { ...before, [side]: bounded });
-        saveDisplay();
-      }
-      if (writtenGains[side] !== want) await lease.reconfigure(() => {
-        phaseWorkers[side]?.edited();
-        if (!gainSnapshots[side]) gainSnapshots[side] = snapshotGain(lease.camera);
-        recordCameraSettings(lease.camera.serial, gainSettings(gainSnapshots[side]!));
-        try { applyGain(lease.camera, want); }
-        // A picture exposed during the write may show either gain.
-        finally { phaseWorkers[side]?.edited(); }
-        writtenGains[side] = want;
-      });
-      if (side === "L") tell("gain", want);
-    }
-
-    /** Runs on the timing queue so gain changes cannot interleave with
-     * camera arming or with restoring the preview profile. */
-    async function applyProfileGainNow(context: GainContext = gainContext()): Promise<void> {
-      for (const side of EYES) {
-        const applied = context === "preview" ? context : run?.eyes[side].plan.mode ?? context;
-        try {
-          await applyEyeGain(side, applied);
-        } catch (e) {
-          report("mirror-link", `${side} gain override failed: ${errorLine(e)}`, "warning");
-        }
-      }
-    }
-
-    /** Restore both eyes' pre-session gain, best-effort (the lease may be
-     *  releasing). Runs AFTER the exposure restore. */
-    async function restoreGainNow(): Promise<void> {
-      const t = triple;
-      for (const side of EYES) {
-        const snap = gainSnapshots[side];
-        delete writtenGains[side];
-        if (!snap) continue;
-        if (t)
-          try {
-            await t.leases[side].reconfigure(() => {
-              restoreGain(t.leases[side].camera, snap);
-              cameraSettingsRestored(t.leases[side].camera.serial, ["gain", "gain_auto"]);
-            });
-          } catch {
-            // best-effort — the lease may already be releasing
-          }
-        delete gainSnapshots[side];
-      }
-    }
 
     // --- chip decoders (spec §reader) ----------------------------------------
 
@@ -1300,7 +1224,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
 
     let captureHelper: CaptureHelper | null = null;
     const { checkerCollectionSource, freezeInspection, captureSnapshot } = createRecordContext({
-      s, pose, decoders, settings, gainFor,
+      s, pose, decoders, settings, gainFor: gains.gainFor,
       vergenceFlown: () => vergenceFlown(),
       triple: () => triple,
       run: () => run,
@@ -1698,46 +1622,15 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         };
       });
       settings.takeDefaults(fov);
-      gainAllowed = true;
       rectifyAllowed = true;
       scope.defer(() => {
-        gainAllowed = false;
+        gains.close();
         rectifyAllowed = false;
       });
       monitor.done("lease");
 
-      // Gain override (spec §gain): snapshot both eyes, publish the shared
-      // range, then SEED `state.gain` from the live camera on a first entry
-      // (no write) or re-apply a carried-over value.
-      const ZERO_RANGE = { min: 0, max: 0 };
-      // A camera with no gain surface records NO snapshot — restore then skips
-      // it rather than writing a value we never read.
-      for (const side of EYES) {
-        const snap = safeGain(() => snapshotGain(t.leases[side].camera), null);
-        if (snap) gainSnapshots[side] = snap;
-      }
-      scope.defer(() => queueScanOp(restoreGainNow));
-      for (const side of EYES)
-        eyeGainRanges[side] = safeGain(() => t.leases[side].camera.gain_range, ZERO_RANGE);
-      gainRange = intersectRanges(eyeGainRanges.L, eyeGainRanges.R);
-      s.telemetry({ gain_range: gainRange, eye_gain_ranges: { ...eyeGainRanges } });
-      const seeds = {
-        L: safeGain(() => t.leases.L.camera.gain, undefined),
-        R: safeGain(() => t.leases.R.camera.gain, undefined),
-      };
-      const profiles = structuredClone(s.state.display_profiles);
-      for (const side of EYES) {
-        const seed = seeds[s.state.display_synced ? "L" : side];
-        if (!validGain(seed)) continue;
-        profiles[side].preview_gain ??= seed;
-        for (const mode of SCAN_MODES)
-          profiles[side].scan_gains[mode] ??= seed;
-      }
-      setDisplayProfiles(profiles);
-      s.setState("gain", profiles.L.preview_gain);
-      // A fresh profile using the current gain need not disable auto gain.
-      if (EYES.some(side => validGain(profiles[side].preview_gain) && profiles[side].preview_gain !== seeds[side]))
-        await queueScanOp(() => applyProfileGainNow("preview"));
+      scope.defer(() => queueScanOp(gains.restore));
+      if (gains.open()) await queueScanOp(() => gains.apply("preview"));
       if (scope.cancelled) return;
       settings.reconcileScanProfiles();
       preferences.save();
@@ -1849,7 +1742,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         }
         s.telemetry({ decoder_inspection: { ...inspectionIds } });
         vergenceDeadline.clear();
-        gainAllowed = false;
+        gains.close();
         rectifyAllowed = false;
         await queueScanOp(async () => {
           try {
@@ -1862,7 +1755,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           } catch (e) {
             report("mirror-link", `scan stop failed on teardown: ${errorLine(e)}`, "warning");
           } finally {
-            await restoreGainNow();
+            await gains.restore();
           }
         });
       });
@@ -1947,7 +1840,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         // drag must never interleave with an apply/restore on the same lease.
         gain(dB, _key, by) {
           if (!validGain(dB)) return;
-          const mode = gainContext();
+          const mode = gains.context();
           patchDisplay("L", mode === "preview"
             ? { preview_gain: dB }
             : { scan_gains: { ...s.state.display_profiles.L.scan_gains, [mode]: dB } }, by);
@@ -2064,7 +1957,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           s.setState("display_synced", linked, by);
           if (linked) patchDisplay(source, s.state.display_profiles[source], by, true);
           saveDisplay();
-          void queueScanOp(() => applyProfileGainNow());
+          void queueScanOp(() => gains.apply());
         },
         async setScanLinked({ linked, source }, ctx) {
           if (source !== "L" && source !== "R") throw new Error("Unknown scan eye");
