@@ -151,9 +151,12 @@ void Stream::Planner::onSegments(int e, const SegmentPacket &out, const Controll
     return markResync(e, "continuation of a refused head");
   if (res.failure != Failure::Rejected)
     return markResync(e, refusal(res));
-  if (l.repair.hopeless())
+  const bool drops = l.repair.hopeless() && l.program.kind != Program::Kind::Idle;
+  if (drops) {
+    s.dropped(e, l.program);
     l.program = {};
-  if (blamed(res.status)) {
+  }
+  if (blamed(res.status) || drops) {
     FaultRecord rec;
     rec.source = FaultRecord::Source::Controller;
     rec.kind = "refused";

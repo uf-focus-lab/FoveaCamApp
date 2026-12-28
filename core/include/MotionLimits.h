@@ -66,8 +66,8 @@ private:
   int times_ = 0;
 };
 
-// A track's sample stamped more than `mostNs` ahead of the clock is not taken,
-// and is told of once until one is.
+// A track's sample stamped more than `mostNs` ahead of the clock, or refused
+// for another reason, is not taken, and is told of once until one is.
 class StampGate {
 public:
   enum class Verdict : uint8_t { Taken, Tell, Told };
@@ -75,16 +75,17 @@ public:
 
   Verdict sample(uint32_t track, int64_t aheadNs) {
     if (aheadNs <= mostNs_) {
-      ahead_.erase(track);
+      refused_.erase(track);
       return Verdict::Taken;
     }
-    return ahead_.insert(track).second ? Verdict::Tell : Verdict::Told;
+    return refuse(track);
   }
-  void forget(uint32_t track) { ahead_.erase(track); }
+  Verdict refuse(uint32_t track) { return refused_.insert(track).second ? Verdict::Tell : Verdict::Told; }
+  void forget(uint32_t track) { refused_.erase(track); }
 
 private:
   const int64_t mostNs_;
-  std::set<uint32_t> ahead_;
+  std::set<uint32_t> refused_;
 };
 
 // A head refused as late is planned again under twice the lead, `mostUs` at

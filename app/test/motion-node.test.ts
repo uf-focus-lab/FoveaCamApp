@@ -576,7 +576,7 @@ describe("MotionNode refusals and records", () => {
     expect(lease.shortfall).toEqual({ L: none, R: none });
   });
 
-  it("tells the shortfall when a command, a grant, a calibration, a halt or the release changes it", async () => {
+  it("tells the shortfall when a command, a grant, a calibration, a halt, a stop of the planner's own or the release changes it", async () => {
     const lease = node.acquire("app"), told: number[] = [];
     let native = 0;
     motion().shortfall.mockImplementation(() => ({ L: { x: native, y: 0 }, R: { x: 0, y: 0 } }));
@@ -588,7 +588,9 @@ describe("MotionNode refusals and records", () => {
     at(5, () => lease.setCalibration(STEERED));
     at(0, () => lease.halt("L"));
     at(6, () => lease.judge());
-    expect(told).toEqual([3, 4, 5, 0, 6]);
+    at(0, () => motion().emitFault(plannerFault({ lane: null, kind: "hostStale" })));
+    expect(told).toEqual([3, 4, 5, 0, 6, 0]);
+    at(6, () => lease.judge());
     await node.operator(false);
     expect(told.at(-1)).toBe(0);
     lease.wake("both");

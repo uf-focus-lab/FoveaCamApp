@@ -148,7 +148,7 @@ void Stream::Planner::setProfile(Profile p) {
   profile = p;
   {
     std::scoped_lock lk(s.configMtx_);
-    s.profile_ = p;
+    s.profile_ = s.askedProfile_ = p;
   }
   {
     std::scoped_lock lk(s.metricsMtx_);

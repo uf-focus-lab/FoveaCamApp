@@ -458,12 +458,24 @@ void Stream::Planner::hostGate(int64_t nowNs) {
   if (hostProbes.probes(nowNs, s.hostAliveNs_.load()))
     probe();
   if (hostProbes.lost(nowNs, s.hostAliveNs_.load())) {
-    fault("hostStale", -1, "host unresponsive; motion halted");
-    halts.halt(LEFT | RIGHT, s.claim(LEFT | RIGHT).of);
+    stopBoth("hostStale", "host unresponsive; motion halted");
     halt();
   }
   std::scoped_lock lk(s.metricsMtx_);
   s.metrics_.hostAlive = !hostProbes.stale();
+}
+
+void Stream::Planner::stopBoth(const char *kind, const std::string &why) {
+  const auto stop = [&] {
+    const ClaimCounts of = s.claim(LEFT | RIGHT).of;
+    halts.halt(LEFT | RIGHT, of);
+    s.stop(LEFT | RIGHT, of);
+  };
+  // Before the fault, for whoever hears it asks for the shortfall; after it,
+  // for what was asked by one who had not heard.
+  stop();
+  fault(kind, -1, why);
+  stop();
 }
 
 void Stream::Planner::timeDue() {

@@ -68,6 +68,7 @@ export const STREAM_FAULT: Record<string, { text: string; reason: string }> = {
   hostStale: { text: "host stale", reason: "the app stopped answering the planner" },
   clockSettling: { text: "clock settling", reason: "the controller answers too slowly to time a trigger" },
   trackAhead: { text: "camera clock", reason: "a camera stamps its frames ahead of the host clock, so the mirror holds; reopen the app" },
+  trackNotFinite: { text: "broken track", reason: "a tracker gave a target that is no number, so the mirror holds" },
   windowsMissed: { text: "windows missed", reason: "exposures opened before the planner queued them" },
   plannerSilent: { text: "planner silent", reason: "the mirrors braked with no service from the planner" },
   lead: { text: "lead", reason: "planning outlasts the lead and reserve" },

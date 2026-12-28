@@ -343,6 +343,8 @@ static void trackStamps() {
   EXPECT(g.sample(1, 0) == V::Taken && g.sample(1, DAY) == V::Tell);
   g.forget(1);
   EXPECT(g.sample(1, DAY) == V::Tell);
+  // One refused for another reason is told of alike.
+  EXPECT(g.refuse(3) == V::Tell && g.refuse(3) == V::Told && g.sample(3, 0) == V::Taken && g.refuse(3) == V::Tell);
 }
 
 static void unsampledTrack() {
