@@ -5,20 +5,28 @@
 
 export interface Foreground {
   active(): boolean;
-  /** The operator asked for FoveaCam from outside: the Dock, a file, a second launch. */
-  enter(): void;
+  /** `work` is the operator's own act from outside (the launch, the Dock, a file): its windows ask for the front. */
+  ask<T>(work: () => T | Promise<T>): Promise<T>;
 }
 
-/** macOS tells; elsewhere FoveaCam counts as active. A launch is the operator's act,
- *  unless it says that it stays in the `background`. */
+/** **FoveaCam is active only on the system's word**, so a launch that never came forward stays quiet.
+ *  Only macOS gives it (`tells`); elsewhere FoveaCam counts as active. */
 export function trackForeground(
   app: { on(event: "did-become-active" | "did-resign-active", listener: () => void): unknown },
-  background: boolean,
+  tells: boolean,
 ): Foreground {
-  let active = !background;
-  app.on("did-become-active", () => { active = true; });
-  app.on("did-resign-active", () => { active = false; });
-  return { active: () => active, enter: () => { active = true; } };
+  let active = !tells, asking = 0;
+  if (tells) {
+    app.on("did-become-active", () => { active = true; });
+    app.on("did-resign-active", () => { active = false; });
+  }
+  return {
+    active: () => active || asking > 0,
+    async ask(work) {
+      asking++;
+      try { return await work(); } finally { asking--; }
+    },
+  };
 }
 
 /** **A window opened while FoveaCam is not the active app shows without taking focus**, except a

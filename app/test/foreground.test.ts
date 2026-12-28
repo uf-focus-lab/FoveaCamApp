@@ -13,20 +13,24 @@ it.each([
   expect(showing(active, { fullscreen })).toBe(how);
 });
 
-it("is active from an operator's launch, and in the background only as macOS or the launch says", () => {
-  const app = new EventEmitter(), foreground = trackForeground(app, false);
-  expect(foreground.active()).toBe(true);
-  app.emit("did-resign-active");
+it("is active only on the system's word", () => {
+  const app = new EventEmitter(), foreground = trackForeground(app, true);
   expect(foreground.active()).toBe(false);
   app.emit("did-become-active");
   expect(foreground.active()).toBe(true);
-  expect(trackForeground(new EventEmitter(), true).active()).toBe(false);
+  app.emit("did-resign-active");
+  expect(foreground.active()).toBe(false);
+  expect(trackForeground(new EventEmitter(), false).active()).toBe(true);
 });
 
-it("comes forward when the operator asks from outside", () => {
-  const app = new EventEmitter(), foreground = trackForeground(app, true);
-  foreground.enter();
+it("asks for the front only during the operator's own act, also one that fails", async () => {
+  const foreground = trackForeground(new EventEmitter(), true);
+  let after!: () => void;
+  const launch = foreground.ask(() => new Promise<void>((done) => { after = done; }));
   expect(foreground.active()).toBe(true);
-  app.emit("did-resign-active");
+  after();
+  await launch;
+  expect(foreground.active()).toBe(false);
+  await expect(foreground.ask(() => { throw new Error("no window"); })).rejects.toThrow("no window");
   expect(foreground.active()).toBe(false);
 });

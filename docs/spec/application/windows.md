@@ -34,10 +34,10 @@ Source: `app/electron/foreground.ts`
 
 **A window opened while FoveaCam is not the active app shows without taking focus**, and a window
 that is already open is not focused then either. So what the Agent or a peer opens never takes the
-keyboard from another app. macOS says which app is active; elsewhere FoveaCam counts as active.
+keyboard from another app. FoveaCam is active only on the word of macOS; elsewhere it always counts as active.
 
-- The Dock, a recording opened from the Finder and a second launch are the operator's own acts: they bring FoveaCam forward.
-- A launch comes forward too, unless `FOVEA_BACKGROUND=1`, which the acceptance scripts set.
+- The Dock, a recording opened from the Finder and a second launch are the operator's own acts: their windows ask for the front.
+- So do a launch's first windows, unless `FOVEA_BACKGROUND=1`, which the acceptance scripts set. A launch that macOS keeps in the background is quiet from then on.
 - A full-screen window is the exception: macOS moves to its space.
 
 ### Page policy {#page-policy}

@@ -40,7 +40,7 @@ const DATA = app.getPath("userData");
 // MAIN's own store authority and every child read both from the environment.
 process.env.FOVEA_DATA_PATH = DATA;
 process.env.FOVEA_NO_RIG = profile.rig ? "" : "1";
-const foreground = trackForeground(app, process.env.FOVEA_BACKGROUND === "1");
+const foreground = trackForeground(app, process.platform === "darwin");
 
 // .dist/electron holds main, orchestrator and preloads; .dist/renderer the window entries.
 const DIST = path.join(DIR, "..");
@@ -271,8 +271,7 @@ const pendingOpenFiles: string[] = [];
 let windowsReady = false;
 function openExternal(p: string): void {
   if (!isRecordingPath(p)) return;
-  foreground.enter();
-  if (windowsReady) openViewer(p);
+  if (windowsReady) void foreground.ask(() => openViewer(p));
   else pendingOpenFiles.push(p);
 }
 app.on("open-file", (event, filePath) => {
@@ -311,7 +310,8 @@ app
   .then(telecanvas.start)
   .then(services.start)
   .then(async (options) => {
-    await createInitialWindows();
+    if (process.env.FOVEA_BACKGROUND === "1") await createInitialWindows();
+    else await foreground.ask(createInitialWindows);
     if (options) await services.enableAgent(options);
     await updates.start();
   })
@@ -330,16 +330,14 @@ app.on("window-all-closed", () => {
 });
 
 function focusOrWelcome(): void {
-  foreground.enter();
   const open = manager.windows();
   if (open.length > 0) open[0].focus();
-  else if (!manager.isSwitchingApp()) manager.open("welcome");
+  else if (!manager.isSwitchingApp()) void foreground.ask(() => manager.open("welcome"));
 }
 
 app.on("second-instance", (_e, commandLine = []) => {
-  foreground.enter();
   const files = commandLine.filter(isRecordingPath);
-  if (files.length > 0) files.forEach(openViewer);
+  if (files.length > 0) void foreground.ask(() => files.forEach(openViewer));
   else focusOrWelcome();
 });
 app.on("activate", focusOrWelcome);
