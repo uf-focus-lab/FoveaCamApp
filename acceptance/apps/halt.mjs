@@ -23,7 +23,7 @@ const TIMED = `const cameras = await (async () => { ${liveObjects("Aravis.Camera
     if (!own.length) throw new Error("no camera " + side);
     for (const camera of own) {
       const set = camera.setExposureMode;
-      camera.setExposureMode = (mode) => { if (mode !== "TriggerWidth") return set.call(camera, mode); timed[side]?.(); return false; };
+      Object.defineProperty(camera, "setExposureMode", { configurable: true, value: (mode) => { if (mode !== "TriggerWidth") return set.call(camera, mode); timed[side]?.(); return false; } });
       undo.push(() => { delete camera.setExposureMode; });
     }
   }
@@ -32,7 +32,8 @@ const TIMED = `const cameras = await (async () => { ${liveObjects("Aravis.Camera
 /** The farthest the right eye's command was from where it stood, over 2.5 s, and what its lane plays. */
 const RIGHT = `const { stream } = globalThis.haltRow, at = () => stream.poseAt(process.hrtime.bigint())?.right?.volts, from = at(); let most = 0;
   for (const t0 = performance.now(); performance.now() - t0 < 2500; await new Promise((next) => setTimeout(next, 2))) { const now = at(); if (from && now) most = Math.max(most, Math.abs(now.x - from.x), Math.abs(now.y - from.y)); }
-  return { from, movedV: most, plays: stream.probe().lanes[1].program.kind };`;
+  const { state, program } = stream.probe().lanes[1]; // an idle lane still names its last program
+  return { from, movedV: most, plays: state === "idle" ? "nothing" : program.kind };`;
 
 export default async function ({ row, skip, known }) {
   const halt = async (app) => { await app.output(false); await sleep(500); await app.output(true); await sleep(500); return app.volts(); };
