@@ -46,7 +46,6 @@ import { applyGraph, graphReport } from "@orchestrator/graph";
 import { readGeometry } from "@orchestrator/camera-geometry";
 import { cameraNodes, type Nodes } from "@orchestrator/graph-nodes";
 import { nodeId } from "@lib/orchestrator/graph-contract";
-import { firstErrorLine } from "@lib/trigger-sync";
 import { errorLine } from "@lib/util/errors";
 import {
   CAMERA_CONTROLS,
@@ -65,6 +64,7 @@ import {
   type TriggerTestResult,
   type TriggerTestVerdict,
 } from "./contract";
+import { pairBlockReason, testTriggerLegs, triggerFailures } from "./trigger-test";
 import type { CameraInfo } from "@lib/orchestrator/contracts";
 import type { Camera } from "core/Aravis";
 
@@ -134,20 +134,6 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
       return found;
     }
 
-    /** Why the pair link is BLOCKED despite fovea roles being claimed — the
-     *  duplicate-role case must be actionable in the UI, not a silent
-     *  panel-vanish. Null = linked or simply unclaimed. */
-    function pairBlockReason(): string | null {
-      const byRole: Record<"L" | "R", number> = { L: 0, R: 0 };
-      for (const e of entries.values())
-        if (e.role === "L" || e.role === "R") byRole[e.role]++;
-      if (byRole.L > 1)
-        return "Two cameras claim Fovea Left — resolve Roles to link the pair.";
-      if (byRole.R > 1)
-        return "Two cameras claim Fovea Right — resolve Roles to link the pair.";
-      return null;
-    }
-
     function pairView(): FoveaPairView | null {
       const pair = pairEntries();
       if (!pair) return null;
@@ -184,7 +170,7 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
         }
       }
       views = next;
-      s.telemetry({ views, pair: gatedPair(false), pair_blocked: pairBlockReason() });
+      s.telemetry({ views, pair: gatedPair(false), pair_blocked: pairBlockReason([...entries.values()].map(e => e.role)) });
     }
 
     /** Last divergence list actually published. `setPair` writes land on the
@@ -366,70 +352,6 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
       return Object.values(row.stats.outputs).reduce((total, { count }) => total + count, 0);
     }
 
-    const FRAME_POLL_MS = 50;
-    const BASELINE_STABLE_MS = 200;
-    const BASELINE_WAIT_MS = 500;
-
-    /** Post-flip baseline: frames exposed BEFORE the trigger flip can still be
-     *  in readout/transfer/convert and land after it — crediting a dead trigger
-     *  line with "ok". Wait for the counter to hold still ~200 ms (bounded
-     *  ~500 ms total) before trusting it. */
-    async function settledBaseline(serial: string): Promise<number | null> {
-      const deadline = Date.now() + BASELINE_WAIT_MS;
-      let last = producedFrames(serial);
-      if (last === null) return null;
-      let heldSince = Date.now();
-      while (Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, FRAME_POLL_MS));
-        const cur = producedFrames(serial);
-        if (cur === null) return null;
-        if (cur !== last) {
-          last = cur;
-          heldSince = Date.now();
-        } else if (Date.now() - heldSince >= BASELINE_STABLE_MS) break;
-      }
-      return last;
-    }
-
-    /** Settle the baseline, fire, then wait for one NEW producer frame —
-     *  ≥1 s, scaled so a long exposure (≥~900 ms) can still deliver in time. */
-    async function awaitTriggeredFrame(
-      serial: string,
-      exposureUs: number,
-      fire: () => unknown,
-    ): Promise<"ok" | "fail" | "unavailable"> {
-      const baseline = await settledBaseline(serial);
-      if (baseline === null) return "unavailable";
-      await fire();
-      const deadline = Date.now() + Math.max(1000, (exposureUs / 1000) * 2 + 500);
-      while (Date.now() < deadline) {
-        const cur = producedFrames(serial);
-        if (cur !== null && cur > baseline) return "ok";
-        await new Promise((r) => setTimeout(r, FRAME_POLL_MS));
-      }
-      return "fail";
-    }
-
-    /** A camera stuck in trigger mode is the frozen-preview failure class:
-     *  retry the disable once, then report at ERROR naming the consequence. */
-    async function restoreFreeRun(e: Entry): Promise<void> {
-      let lastErr: unknown;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          await disableHardwareTrigger(e.lease);
-          return;
-        } catch (err) {
-          lastErr = err;
-        }
-      }
-      report(
-        "trigger-test",
-        `${e.serial} may be stuck in trigger mode — preview frozen; ` +
-          `reset the camera or power-cycle (${firstErrorLine(lastErr, 120)})`,
-        "error",
-      );
-    }
-
     /** Both mirrors for the hardware legs, holding where they are (at rest
      *  before any command); null without a controller or while another app
      *  holds a mirror. */
@@ -451,71 +373,19 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
       }
     }
 
-    /** Self-test one camera — software leg always, hardware leg iff the
-     *  mirrors are held for it. Restores free-run COMPLETELY after each leg, even on throw. */
-    async function testTriggerCamera(e: Entry, motion: MotionLease | null): Promise<TriggerTestVerdict> {
+    /** The legs on one camera; the hardware leg only with the mirrors leased and a role on it. */
+    function testTriggerCamera(e: Entry, motion: MotionLease | null): Promise<TriggerTestVerdict> {
       const { camera } = e.lease;
-      const verdict: TriggerTestVerdict = { sw: "skipped", hw: "no-controller" };
-      const exposureUs = safe(() => camera.exposure, 0);
-      // SOFTWARE leg: camera → convert-pipe path, no wiring involved.
-      try {
-        await enableSoftwareTrigger(e.lease);
-        verdict.sw = await awaitTriggeredFrame(e.serial, exposureUs, () =>
-          camera.softwareTrigger(),
-        );
-      } catch (err) {
-        report(
-          "trigger-test",
-          `${e.serial} software leg: ${err instanceof Error ? err.message : err}`,
-          "warning",
-        );
-        verdict.sw = "fail";
-      } finally {
-        await restoreFreeRun(e);
-      }
-      // HARDWARE leg: one real MCU pulse on camera Line3 while both mirrors
-      // hold, only with the mirrors leased and a controller role on this camera.
-      // A dead probe means neither leg can observe frames — same verdict.
       const role = e.role === "C" || e.role === "L" || e.role === "R" ? e.role : null;
-      if (verdict.sw === "unavailable") verdict.hw = "unavailable";
-      else if (motion && role) {
-        try {
-          await enableHardwareTrigger(e.lease); // Line3 in / Line2 ExposureActive
-          // Cover the exposure with a 5 ms floor for a clean rising edge.
-          const pulseUs = Math.round(Math.max(exposureUs, 5000));
-          verdict.hw = await awaitTriggeredFrame(e.serial, exposureUs, () =>
-            motion.expose({ cameras: [role], pulseUs }),
-          );
-        } catch (err) {
-          report(
-            "trigger-test",
-            `${e.serial} hardware leg: ${err instanceof Error ? err.message : err}`,
-            "warning",
-          );
-          verdict.hw = "fail";
-        } finally {
-          await restoreFreeRun(e);
-        }
-      }
-      return verdict;
-    }
-
-    /** Warn (with the interpretation) on any failing side. */
-    function reportTriggerTestFailures(r: TriggerTestResult): void {
-      const interpret = (v: TriggerTestVerdict): string | null =>
-        v.sw === "fail"
-          ? "camera/stream path (software trigger produced no frame)"
-          : v.hw === "fail"
-            ? "trigger wiring (software ok, hardware pulse produced no frame)"
-            : null;
-      const parts: string[] = [];
-      for (const side of ["L", "R", "C"] as const) {
-        const v = r[side];
-        const msg = v ? interpret(v) : null;
-        if (msg) parts.push(`${side}: ${msg}`);
-      }
-      if (parts.length)
-        report("trigger-test", `Trigger self-test — ${parts.join("; ")}.`, "warning");
+      return testTriggerLegs({
+        serial: e.serial,
+        exposureUs: safe(() => camera.exposure, 0),
+        frames: () => producedFrames(e.serial),
+        software: { enable: () => enableSoftwareTrigger(e.lease), fire: () => camera.softwareTrigger() },
+        hardware: motion && role ? { enable: () => enableHardwareTrigger(e.lease), fire: (pulseUs) => motion.expose({ cameras: [role], pulseUs }) } : null,
+        freeRun: () => disableHardwareTrigger(e.lease),
+        report: (text, level) => report("trigger-test", text, level),
+      });
     }
 
     return {
@@ -628,7 +498,8 @@ export default function manageCamerasSession(): ServerSession<typeof manageCamer
                 at: Date.now(), L, R, ...(C && { C }), ...("skipped" in held && { hwSkipped: held.skipped }),
               };
               s.telemetry({ trigger_test: result });
-              reportTriggerTestFailures(result);
+              const failures = triggerFailures(result);
+              if (failures) report("trigger-test", failures, "warning");
             } finally {
               await motion?.release();
               testing = [];

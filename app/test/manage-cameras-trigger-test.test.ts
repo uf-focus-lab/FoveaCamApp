@@ -1,0 +1,87 @@
+// Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+// The trigger self-test of one camera: what counts as a frame, and that free run always comes back.
+
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { pairBlockReason, testTriggerLegs, triggerFailures, type TriggerLegs } from "@modules/manage-cameras/trigger-test";
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
+
+/** A camera whose triggers work unless told otherwise. */
+async function test(change: Partial<TriggerLegs> = {}, { sw = true, hw = true } = {}) {
+  let count = 10;
+  const log: string[] = [];
+  const legs: TriggerLegs = {
+    serial: "A", exposureUs: 8_000, frames: () => count,
+    software: { enable: async () => void log.push("software"), fire: () => { count += sw ? 1 : 0; } },
+    hardware: { enable: async () => void log.push("hardware"), fire: us => { log.push(`pulse ${us}`); count += hw ? 1 : 0; } },
+    freeRun: async () => void log.push("free run"),
+    report: (text, level) => void log.push(`${level}: ${text}`),
+    ...change,
+  };
+  const verdict = testTriggerLegs(legs);
+  await vi.runAllTimersAsync();
+  return { verdict: await verdict, log };
+}
+
+it("fires each leg once and runs free after each", async () => {
+  expect(await test()).toEqual({ verdict: { sw: "ok", hw: "ok" }, log: ["software", "free run", "hardware", "pulse 8000", "free run"] });
+  expect((await test({ exposureUs: 20 })).log).toContain("pulse 5000");
+});
+
+it("tells a dead software path from a dead line", async () => {
+  expect((await test({}, { sw: false })).verdict).toEqual({ sw: "fail", hw: "ok" });
+  expect((await test({}, { hw: false })).verdict).toEqual({ sw: "ok", hw: "fail" });
+});
+
+it("has no hardware verdict without the mirrors, and none at all while no frame can be counted", async () => {
+  expect((await test({ hardware: null })).verdict).toEqual({ sw: "ok", hw: "no-controller" });
+  const blind = await test({ frames: () => null });
+  expect(blind.verdict).toEqual({ sw: "unavailable", hw: "unavailable" });
+  expect(blind.log).toEqual(["software", "free run"]);
+});
+
+it("does not take a frame exposed before the trigger for the triggered one", async () => {
+  const from = Date.now();
+  const frames = () => Date.now() - from < 150 ? 10 : 11; // one still in readout
+  expect((await test({ frames, hardware: null })).verdict.sw).toBe("fail");
+});
+
+it("waits for the frame of a long exposure", async () => {
+  let due = Infinity;
+  const late = (afterMs: number) => test({
+    exposureUs: 900_000, frames: () => Date.now() >= due ? 1 : 0, hardware: null,
+    software: { enable: async () => { due = Infinity; }, fire: () => { due = Date.now() + afterMs; } },
+  });
+  expect((await late(2_200)).verdict.sw).toBe("ok");
+  expect((await late(2_400)).verdict.sw).toBe("fail");
+});
+
+it("a leg that throws fails, is reported and still runs free", async () => {
+  const { verdict, log } = await test({ hardware: { enable: async () => { throw new Error("no Line3"); }, fire: () => {} } });
+  expect(verdict).toEqual({ sw: "ok", hw: "fail" });
+  expect(log.slice(-2)).toEqual(["warning: A hardware leg: no Line3", "free run"]);
+});
+
+it("tries free run twice before it says that the preview is frozen", async () => {
+  let refusals = 1;
+  const freeRun = vi.fn(async () => { if (refusals-- > 0) throw new Error("busy"); });
+  expect((await test({ freeRun, hardware: null })).log).toEqual(["software"]);
+  expect(freeRun).toHaveBeenCalledTimes(2);
+  refusals = Infinity;
+  expect((await test({ freeRun, hardware: null })).log.at(-1)).toMatch(/^error: A may be stuck in trigger mode .*busy/);
+  expect(freeRun).toHaveBeenCalledTimes(4);
+});
+
+it("says what a failure means, the software path first", () => {
+  const ok = { sw: "ok", hw: "ok" } as const, sw = { sw: "fail", hw: "fail" } as const, hw = { sw: "ok", hw: "fail" } as const;
+  expect(triggerFailures({ L: ok, R: { sw: "ok", hw: "no-controller" } })).toBeNull();
+  expect(triggerFailures({ L: sw, R: hw, C: hw })).toBe(
+    "Trigger self-test — L: camera/stream path (software trigger produced no frame); R: trigger wiring (software ok, hardware pulse produced no frame); C: trigger wiring (software ok, hardware pulse produced no frame).");
+});
+
+it("names the fovea role that two cameras claim, Left first", () => {
+  expect(pairBlockReason(["L", "R", "C", "C", undefined])).toBeNull();
+  expect(pairBlockReason(["L", "R", "R"])).toContain("Fovea Right");
+  expect(pairBlockReason(["R", "R", "L", "L"])).toContain("Fovea Left");
+});

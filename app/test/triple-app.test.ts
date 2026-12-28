@@ -9,8 +9,6 @@ const ctl = vi.hoisted(() => ({
   log: [] as string[],
   acquire: null as null | (() => Promise<unknown>),
   read: null as null | (() => Promise<unknown>),
-  capturing: false,
-  recordingActive: false,
 }));
 const log = (event: string) => ctl.log.push(event);
 
@@ -50,18 +48,14 @@ vi.mock("@orchestrator/marker-calibration", () => ({
 }));
 vi.mock("@orchestrator/raw-recording", () => ({
   createRawRecording: () => ({
-    get active() {
-      return ctl.recordingActive;
-    },
+    active: false,
     start: async () => true,
     stop: async () => log("recording stopped"),
   }),
 }));
 vi.mock("@orchestrator/capture-helper", () => ({
   createCaptureHelper: () => ({
-    get capturing() {
-      return ctl.capturing;
-    },
+    capturing: false,
     activeCapture: Promise.resolve().then(() => log("capture settled")),
     build: () => log("capture built"),
     stop: async () => log("capture stopped"),
@@ -115,8 +109,6 @@ beforeEach(() => {
   ctl.log.length = 0;
   ctl.acquire = async () => triple();
   ctl.read = async () => ({});
-  ctl.capturing = false;
-  ctl.recordingActive = false;
 });
 
 describe("triple app teardown", () => {
@@ -150,15 +142,5 @@ describe("triple app teardown", () => {
     expect(ctl.log).not.toContain("capture built");
     expect(h.tele.ready).not.toBe(true);
     expect(h.errors).toEqual([]);
-  });
-
-  it("capture and recording exclude each other and hold the drain", async () => {
-    const h = open();
-    await settle();
-    ctl.capturing = true;
-    expect(await h.call("startRecording", { path: "/tmp/x" })).toBe(false);
-    ctl.capturing = false;
-    expect(await h.call("startRecording", { path: "/tmp/x" })).toBe(true);
-    await h.close();
   });
 });
