@@ -6,6 +6,7 @@
 import type { Point2d } from "core/Geometry";
 import { EYES, type Eye, type Pos } from "@lib/eyes";
 import { fixation, vergeToDistance } from "@lib/stereo";
+import { eyesShortBy, NO_SHORT, type Asked, type EyeShort } from "@lib/mirror-refusal";
 import type { VergenceSeed } from "@lib/vergence/vergence";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import { radians } from "@orchestrator/fovea-pipeline";
@@ -20,7 +21,7 @@ export const DOF_EPS = 1e-9;
 
 export interface PoseDeps {
   s: Pick<ServerSession<typeof mirrorLink>, "state">;
-  triple(): Pick<CalibratedTriple, "conv" | "undistort"> | null;
+  triple(): Pick<CalibratedTriple, "conv" | "undistort" | "planned"> | null;
   /** The motion lease on both eyes, from activation to teardown. */
   motion(): MotionSession | null;
   /** The vergence loop holds what the eyes share. */
@@ -41,7 +42,7 @@ export function createPose({ s, triple, motion, engaged, looping, scanning }: Po
     eyeTrim: { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } } as Record<Eye, Point2d>,
     /** The lanes follow the tracks the `vergence` node feeds. */
     tracked: false,
-    heldDof, anglesAt, voltsFor, centerAngles, centerVolts, eyeCenter, scanCenterAngle, projectPx, aim,
+    heldDof, anglesAt, voltsFor, centerAngles, centerVolts, eyeCenter, scanCenterAngle, projectPx, aim, shortOf,
   };
   const { eyeTrim } = pose;
 
@@ -99,6 +100,17 @@ export function createPose({ s, triple, motion, engaged, looping, scanning }: Po
     return { x: pose.targetAngle.x + p.x, y: pose.targetAngle.y + p.y };
   }
 
+  const askedOf = (): Record<Eye, Asked> => {
+    const { l, r } = centerAngles();
+    return { L: { angles: l }, R: { angles: r } };
+  };
+
+  /** The idle aim's `shortfall` in degrees. */
+  function shortOf(shortfall: Record<Eye, Pos>): EyeShort {
+    const t = triple();
+    return t ? eyesShortBy(shortfall, askedOf(), t.planned) : NO_SHORT;
+  }
+
   /** Wide-px projection of an eye's angle; {0,0} uncalibrated. */
   function projectPx(angle: Point2d): Point2d {
     const t = triple();
@@ -108,8 +120,7 @@ export function createPose({ s, triple, motion, engaged, looping, scanning }: Po
   /** Aims the idle mirrors (spec §actuation); a scan aims its own. Angles need the triple's
    *  steering calibration in the motion thread, so nothing is sent before
    *  it lands, and the pose is re-sent when the bound controller changes.
-   *  A drag past the range reports once; the mirrors stay on the last
-   *  accepted pose until a target is accepted again. Only a steering action
+   *  An eye aimed past its range stands at its edge. Only a steering action
    *  ends a halt, so nothing is sent during one, nor to an eye none has named since. */
   function aim(): void {
     const m = motion();

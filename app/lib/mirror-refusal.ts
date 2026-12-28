@@ -31,10 +31,15 @@ export type Asked = { volts: Pos } | { angles: Pos };
 /** The angle, degrees, by which an eye stops short of the target `asked` of it, from its `shortfall` in volts; null when it reaches it. */
 export function shortBy(shortfall: Pos, asked: Asked, planned: PlannedMap): number | null {
   if (!shortfall.x && !shortfall.y) return null;
-  const volts = "volts" in asked ? asked.volts : planned.volts(asked.angles);
-  const to = "volts" in asked ? planned.angle(volts) : asked.angles;
-  const at = planned.angle({ x: volts.x - shortfall.x, y: volts.y - shortfall.y });
+  const to = "volts" in asked ? planned.angle(asked.volts) : asked.angles, at = flownAt(shortfall, asked, planned);
   return Math.hypot(to.x - at.x, to.y - at.y) * 180 / Math.PI;
+}
+
+/** The angle an eye asked for `asked` is flown at, from its `shortfall` in volts. */
+export function flownAt(shortfall: Pos, asked: Asked, planned: PlannedMap): Pos {
+  if ("angles" in asked && !shortfall.x && !shortfall.y) return asked.angles;
+  const volts = "volts" in asked ? asked.volts : planned.volts(asked.angles);
+  return planned.angle({ x: volts.x - shortfall.x, y: volts.y - shortfall.y });
 }
 
 /** How far each eye stops short of its still target, degrees; null: it reaches it, or has none. */

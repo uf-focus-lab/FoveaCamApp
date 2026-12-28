@@ -28,7 +28,7 @@ import {
 // and the renderer both import from the same place).
 import { DEFAULT_GAINS, SMALLEST_TILE, type PidGains, type TileSize } from "./tracking";
 import type { Eye } from "@lib/eyes";
-import type { EyeRefusals } from "@lib/mirror-refusal";
+import { NO_SHORT, type EyeRefusals } from "@lib/mirror-refusal";
 
 export type ServoTelemetry = {
   used: number;
@@ -75,6 +75,8 @@ export const splitTracking = defineContract({
   telemetry: {
     /** Refused mirror target per eye, until the next accepted follow. */
     refused: { L: null, R: null } as EyeRefusals,
+    /** How far each eye stops short of what its pad asks for, degrees; null: it reaches it, or its servo has it. */
+    short: { ...NO_SHORT },
     /** Triple leased + trackers/servos wired. */
     ready: false as boolean,
     /** Per-eye tracked frame size (px) — the renderer clamps overlays + reads

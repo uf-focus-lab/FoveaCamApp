@@ -44,6 +44,11 @@ const applied = vi.fn<(owner: string, description: Description) => void>();
 /** Node kinds that do not start. */
 const refused = new Set<string>();
 let motion: FakeMotion;
+/** An angle is a hundredth of its volts. */
+const PLANNED = {
+  volts: ({ x, y }: { x: number; y: number }) => ({ x: x * 100, y: y * 100 }),
+  angle: ({ x, y }: { x: number; y: number }) => ({ x: x / 100, y: y / 100 }),
+};
 let memory: ReturnType<typeof memoryGraph>;
 let close: (() => Promise<void>) | null = null;
 
@@ -87,6 +92,7 @@ beforeEach(() => {
     magnification: { L: null, R: null },
     zoomOverride: null,
     conv: { V2A: { L: (v: { x: number; y: number }) => ({ x: v.x / 100, y: v.y / 100 }), R: (v: { x: number; y: number }) => v } },
+    planned: { L: PLANNED, R: PLANNED },
   };
 });
 
@@ -211,6 +217,17 @@ it("a manual steer takes the eye from its servo first, and the next run starts t
   expect(params("L").run).toBe(0);
   await call("armCenter", { eye: "L" });
   expect(params("L")).toMatchObject({ run: 2, from: { x: 0.2, y: -0.1 } });
+});
+
+it("shows how far short a pad drag stops, and arms the eye from the edge where it stands", async () => {
+  const { call, params, telemetry } = await setup();
+  motion.shortfall.mockReturnValue({ L: { x: 20, y: 0 }, R: { x: 0, y: 0 } });
+  await call("steerEye", { eye: "L", volt: { x: 80, y: 0 } });
+  await flush();
+  expect(motion.follow).toHaveBeenLastCalledWith("L", { volts: { x: 80, y: 0 } });
+  expect(telemetry.short).toEqual({ L: expect.closeTo(0.2 * 180 / Math.PI, 9), R: null });
+  await call("armCenter", { eye: "L" });
+  expect(params("L").from).toEqual({ x: expect.closeTo(0.6, 9), y: 0 });
 });
 
 it("goes on from its own aim when the tile changes, and from the mirror after a lane fault", async () => {

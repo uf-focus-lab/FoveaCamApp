@@ -957,7 +957,8 @@ carries that calibration id.
 vergence as distance. It sends an explicit angle pair instead when per-eye pads or
 `v_shift` are set. Aiming re-runs on every steer, vergence or pad change and when the
 bound controller changes. Nothing is paced from JS. The PosPads and the eye boxes show the
-modelled mirror pose, so a mirror at rest reads rest; while scanning they show the scan's centre. The pads span
+modelled mirror pose, so a mirror at rest reads rest, and a pad says how far short an eye stops at its edge
+(`short`); while scanning they show the scan's centre. The pads span
 the controller's `differentialVolts` range (`useMirrorVoltRange`).
 
 **Scanning.** Each eye runs `lease.scan(eye, {shape, center: {angles}}, {phaseAnchorNs})`.

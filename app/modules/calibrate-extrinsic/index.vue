@@ -30,7 +30,7 @@ import Recording from "@src/record";
 import Capture from "@src/capture";
 import StreamView from "@src/components/StreamView.vue";
 import "@src/ui/native-controls.css";
-import { refusalTitle } from "@src/components/controller-status";
+import MirrorPad from "@src/components/MirrorPad.vue";
 import CalibrationMarks from "@src/components/CalibrationMarks.vue";
 import Store from "@lib/store";
 import { EXTRINSIC_STORE, type CalibrationRecord } from "@lib/calibration-records";
@@ -197,8 +197,7 @@ function bbox(points: Point2d[]): string {
           <CalibrationMarks v-if="overlayFor('L')" :dataset="overlayFor('L')!" :computed="!!overlayRecord?.inner.computed" />
         </StreamView>
         <MarkerTargetInputs :session="session" role="L" :detected="!!telemetry.detection.L" />
-        <div class="pad-frame" :class="{ 'ui-refused': telemetry.refused.L }" :title="refusalTitle(telemetry.refused.L)"
-          :aria-invalid="telemetry.refused.L ? true : undefined">
+        <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L">
           <PosView
             :pos="livePos.left"
             :lim="mirrorRange"
@@ -213,7 +212,7 @@ function bbox(points: Point2d[]): string {
               :focus-color="THEME.L"
             />
           </PosView>
-        </div>
+        </MirrorPad>
       </div>
       <div class="view">
         <StreamView class="stream" :title="ROLE.C" :feed="frameC" :theme="THEME.C">
@@ -273,8 +272,7 @@ function bbox(points: Point2d[]): string {
           <CalibrationMarks v-if="overlayFor('R')" :dataset="overlayFor('R')!" :computed="!!overlayRecord?.inner.computed" />
         </StreamView>
         <MarkerTargetInputs :session="session" role="R" :detected="!!telemetry.detection.R" />
-        <div class="pad-frame" :class="{ 'ui-refused': telemetry.refused.R }" :title="refusalTitle(telemetry.refused.R)"
-          :aria-invalid="telemetry.refused.R ? true : undefined">
+        <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R">
           <PosView
             :pos="livePos.right"
             :lim="mirrorRange"
@@ -289,7 +287,7 @@ function bbox(points: Point2d[]): string {
               :focus-color="THEME.R"
             />
           </PosView>
-        </div>
+        </MirrorPad>
       </div>
     </div>
     <Drawer v-model="drawer_height">
@@ -409,7 +407,9 @@ function bbox(points: Point2d[]): string {
       <StreamView class="stream" :title="ROLE.L" :feed="frameL" :theme="THEME.L">
         <template #title><MotionStatusTag :status="telemetry.motion_status" /></template>
       </StreamView>
-      <PosView :pos="telemetry.preview.pos.L" :lim="mirrorRange" :color="THEME.L" style="width: 100%" />
+      <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L">
+        <PosView :pos="telemetry.preview.pos.L" :lim="mirrorRange" :color="THEME.L" style="width: 100%" />
+      </MirrorPad>
     </div>
     <div class="view">
       <StreamView class="stream" :title="ROLE.C" :feed="frameC" :theme="THEME.C" @mouse="onPrvCursor">
@@ -433,7 +433,9 @@ function bbox(points: Point2d[]): string {
       <StreamView class="stream" :title="ROLE.R" :feed="frameR" :theme="THEME.R">
         <template #title><MotionStatusTag :status="telemetry.motion_status" /></template>
       </StreamView>
-      <PosView :pos="telemetry.preview.pos.R" :lim="mirrorRange" :color="THEME.R" style="width: 100%" />
+      <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R">
+        <PosView :pos="telemetry.preview.pos.R" :lim="mirrorRange" :color="THEME.R" style="width: 100%" />
+      </MirrorPad>
     </div>
     <NavBack @back="session.call('setStep', { step: 'FIN' })">
       <span>Back to Summarize</span>

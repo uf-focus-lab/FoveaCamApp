@@ -37,6 +37,7 @@ import Recording from "@src/record";
 import { captureFeeds } from "@lib/surface/capture";
 import { surface } from "@lib/surface/client";
 import StreamView from "@src/components/StreamView.vue";
+import MirrorPad from "@src/components/MirrorPad.vue";
 import PosPad from "@src/components/PosPad.vue";
 import Line2D from "@src/components/Line2D.vue";
 import FrameCursor from "@src/components/FrameCursor.vue";
@@ -930,29 +931,31 @@ const statusR = computed(() => ringStatus("R"));
     </div>
     <div class="workspace-controls">
       <section class="pad-group left-pad" aria-label="Left mirror steering">
-        <PosPad
-          :pos="telemetry.volt.L"
-          @select="steerEye('L', $event)"
-          :lim="voltRange"
-          :color="THEME.L"
-          aria-label="Left mirror position"
-          class="position-pad"
-        >
-          <!-- The scan path asked for in volt space, faint under the flown one
-               where they differ; the crosshair marks its CENTER (spec §views). -->
-          <ScanZone v-if="geometry.scan_zone.L" :corners="geometry.scan_zone.L"
-            :color="THEME.L" :stroke="voltRange * 0.012" :active="scanning" :faint="!!geometry.scan_flown.L" />
-          <Line2D
-            v-else
-            :data="scanPath.L"
+        <MirrorPad :short="telemetry.short.L">
+          <PosPad
+            :pos="telemetry.volt.L"
+            @select="steerEye('L', $event)"
+            :lim="voltRange"
             :color="THEME.L"
-            :marker="null"
-            :line-width="voltRange * 0.012"
-            :style="{ opacity: geometry.scan_flown.L ? 0.35 : scanning ? 1 : 0.7 }"
-          />
-          <Line2D v-if="geometry.scan_flown.L" :data="geometry.scan_flown.L" :color="THEME.L" :marker="null"
-            :line-width="voltRange * 0.012" />
-        </PosPad>
+            aria-label="Left mirror position"
+            class="position-pad"
+          >
+            <!-- The scan path asked for in volt space, faint under the flown one
+                 where they differ; the crosshair marks its CENTER (spec §views). -->
+            <ScanZone v-if="geometry.scan_zone.L" :corners="geometry.scan_zone.L"
+              :color="THEME.L" :stroke="voltRange * 0.012" :active="scanning" :faint="!!geometry.scan_flown.L" />
+            <Line2D
+              v-else
+              :data="scanPath.L"
+              :color="THEME.L"
+              :marker="null"
+              :line-width="voltRange * 0.012"
+              :style="{ opacity: geometry.scan_flown.L ? 0.35 : scanning ? 1 : 0.7 }"
+            />
+            <Line2D v-if="geometry.scan_flown.L" :data="geometry.scan_flown.L" :color="THEME.L" :marker="null"
+              :line-width="voltRange * 0.012" />
+          </PosPad>
+        </MirrorPad>
       </section>
       <div class="workspace-actions">
         <!-- A plain row, NOT a ConfigEntry: that renders a <label>, which would
@@ -1025,29 +1028,31 @@ const statusR = computed(() => ringStatus("R"));
         </div>
       </div>
       <section class="pad-group right-pad" aria-label="Right mirror steering">
-        <PosPad
-          :pos="telemetry.volt.R"
-          @select="steerEye('R', $event)"
-          :lim="voltRange"
-          :color="THEME.R"
-          aria-label="Right mirror position"
-          class="position-pad"
-        >
-          <!-- The scan path asked for in volt space, faint under the flown one
-               where they differ; the crosshair marks its CENTER (spec §views). -->
-          <ScanZone v-if="geometry.scan_zone.R" :corners="geometry.scan_zone.R"
-            :color="THEME.R" :stroke="voltRange * 0.012" :active="scanning" :faint="!!geometry.scan_flown.R" />
-          <Line2D
-            v-else
-            :data="scanPath.R"
+        <MirrorPad :short="telemetry.short.R">
+          <PosPad
+            :pos="telemetry.volt.R"
+            @select="steerEye('R', $event)"
+            :lim="voltRange"
             :color="THEME.R"
-            :marker="null"
-            :line-width="voltRange * 0.012"
-            :style="{ opacity: geometry.scan_flown.R ? 0.35 : scanning ? 1 : 0.7 }"
-          />
-          <Line2D v-if="geometry.scan_flown.R" :data="geometry.scan_flown.R" :color="THEME.R" :marker="null"
-            :line-width="voltRange * 0.012" />
-        </PosPad>
+            aria-label="Right mirror position"
+            class="position-pad"
+          >
+            <!-- The scan path asked for in volt space, faint under the flown one
+                 where they differ; the crosshair marks its CENTER (spec §views). -->
+            <ScanZone v-if="geometry.scan_zone.R" :corners="geometry.scan_zone.R"
+              :color="THEME.R" :stroke="voltRange * 0.012" :active="scanning" :faint="!!geometry.scan_flown.R" />
+            <Line2D
+              v-else
+              :data="scanPath.R"
+              :color="THEME.R"
+              :marker="null"
+              :line-width="voltRange * 0.012"
+              :style="{ opacity: geometry.scan_flown.R ? 0.35 : scanning ? 1 : 0.7 }"
+            />
+            <Line2D v-if="geometry.scan_flown.R" :data="geometry.scan_flown.R" :color="THEME.R" :marker="null"
+              :line-width="voltRange * 0.012" />
+          </PosPad>
+        </MirrorPad>
       </section>
     </div>
   </div>

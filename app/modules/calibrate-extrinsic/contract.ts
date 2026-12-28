@@ -17,7 +17,7 @@ import type { Point2d, Point3d, Size } from "core/Geometry";
 import type { Pos } from "@lib/eyes";
 import type { StatusView } from "@lib/motion-status";
 import { captureCommands, captureTelemetry, recordingCommands, recordingTelemetry } from "@lib/orchestrator/contracts";
-import type { EyeRefusals } from "@lib/mirror-refusal";
+import { NO_SHORT, type EyeRefusals } from "@lib/mirror-refusal";
 import type { PlatformAngles, PlatformBox } from "@lib/platform";
 
 export type TrackerRecord = { img_pts: Point2d[]; obj_pts: Point3d[] };
@@ -94,6 +94,8 @@ export const calibrateExtrinsic = defineContract({
   telemetry: {
     /** Refused mirror target per eye, until the next accepted follow. */
     refused: { L: null, R: null } as EyeRefusals,
+    /** How far each eye stops short of the Preview step's target, degrees; null: it reaches it, or the step is another. */
+    short: { ...NO_SHORT },
     /** `halted` while the mirror output is off, then `waiting` until `follow` or another command that moves the mirrors. */
     motion_status: null as StatusView | null,
     ready: false as boolean,

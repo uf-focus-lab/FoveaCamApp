@@ -12,6 +12,7 @@
 import type { StatusView } from "@lib/motion-status";
 import { cmd, defineContract } from "@lib/orchestrator/protocol";
 import type { StreamFaults } from "@lib/orchestrator/stream-faults";
+import { NO_SHORT } from "@lib/mirror-refusal";
 import { captureCommands, captureTelemetry } from "@lib/orchestrator/contracts";
 import type { Point2d, Rect } from "core/Geometry";
 import { DEFAULT_VERGENCE_TUNING } from "@lib/vergence/tuning";
@@ -338,6 +339,8 @@ export const mirrorLink = defineContract({
     /** Applied scan timing — non-null exactly while ACTIVE (spec §lifecycle). */
     scan: null as ScanTelemetry | null,
     scan_eyes: { L: null, R: null } as { L: ScanTelemetry | null; R: ScanTelemetry | null },
+    /** How far each idle eye stops short of its aim at the edge of its range, degrees; null: it reaches it. */
+    short: { ...NO_SHORT },
     /** The last program each eye's planner refused; cleared by the next accepted one. */
     scan_refused: { L: null, R: null } as Record<"L" | "R", ScanRefusal | null>,
     /** Snake optical lock: the phase-anchor offset it holds, its drift estimate, and what its detector sees. */

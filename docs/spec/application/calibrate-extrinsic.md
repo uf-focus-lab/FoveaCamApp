@@ -20,7 +20,8 @@ handlers that change `step` also call it directly):
 - **FIN** (review/regression-fit): the lease halts (static review). `finalize` fits both
   eyes' regressions (`fitExtrinsicRegression` over `createDataSet`).
 - **PRV** (interactive test): each `setPreviewTarget` is one follow of the drag-computed
-  `previewVolt` — testing the just-fitted regressions. `setStep("PRV")` is gated on both
+  `previewVolt` — testing the just-fitted regressions. An eye taken past its range stands at its edge: the pads and
+  the overlay show it there, and the pad how far short that is (`short`). `setStep("PRV")` is gated on both
   regressions being fitted.
 
 `telemetry.mirror` is the modelled mirror pose (`poseAt(now)`), published every 100 ms
@@ -53,7 +54,7 @@ where the wide camera couldn't see the side marker) degrades to "no measured
 magnification" for that record.
 
 The PRV preview maps angle → volt via `A2V.predict` (NOT the reverse), then round-trips
-each predicted volt back through V2A → angle → pixel for the wide-view overlay.
+each volt flown back through V2A → angle → pixel for the wide-view overlay.
 
 A sample is recorded only when all three cameras see their marker and both eyes hold it
 centred (within 1 % of the image). `capture` otherwise fails and records nothing:

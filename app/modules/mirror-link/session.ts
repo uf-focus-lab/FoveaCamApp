@@ -457,6 +457,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           vergence.sync();
         },
         outputOff: scan.outputOff,
+        shortfall: volts => s.telemetry({ short: pose.shortOf(volts) }),
       });
       scope.defer(() => {
         motion = null;

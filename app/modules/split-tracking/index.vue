@@ -30,7 +30,7 @@ import Recording from "@src/record";
 import StreamView from "@src/components/StreamView.vue";
 import "@src/ui/controls.css";
 import { usePatched } from "@src/composables/liveInput";
-import { refusalTitle } from "@src/components/controller-status";
+import MirrorPad from "@src/components/MirrorPad.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import PosView, { type Pos } from "@src/components/PosView.vue";
 import Drawer from "@src/components/Drawer.vue";
@@ -205,8 +205,7 @@ const drawer_height = ref(0);
             :r="L.stroke * 3" :fill="THEME.L" />
         </template>
       </StreamView>
-      <div class="pad-frame" :class="{ 'ui-refused': telemetry.refused.L }" :title="refusalTitle(telemetry.refused.L)"
-        :aria-invalid="telemetry.refused.L ? true : undefined">
+      <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L">
         <PosView
           :pos="telemetry.volt.L"
           :lim="mirrorRange"
@@ -215,7 +214,7 @@ const drawer_height = ref(0);
           style="width: 100%"
           @select="(p) => onSteer('L', p)"
         />
-      </div>
+      </MirrorPad>
       <div class="status" :class="L.status.tone" :title="servoTitle('L')">
         <span class="dot"></span><span class="text">{{ ROLE.L }} — {{ L.status.text }}</span>
         <StateGlyph class="blocked" :class="{ hidden: !blockedFor('L') }" :state="blockedFor('L')?.state ?? 'warning'" :title="blockedFor('L')?.title" />
@@ -250,8 +249,7 @@ const drawer_height = ref(0);
             :r="R.stroke * 3" :fill="THEME.R" />
         </template>
       </StreamView>
-      <div class="pad-frame" :class="{ 'ui-refused': telemetry.refused.R }" :title="refusalTitle(telemetry.refused.R)"
-        :aria-invalid="telemetry.refused.R ? true : undefined">
+      <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R">
         <PosView
           :pos="telemetry.volt.R"
           :lim="mirrorRange"
@@ -260,7 +258,7 @@ const drawer_height = ref(0);
           style="width: 100%"
           @select="(p) => onSteer('R', p)"
         />
-      </div>
+      </MirrorPad>
       <div class="status" :class="R.status.tone" :title="servoTitle('R')">
         <span class="dot"></span><span class="text">{{ ROLE.R }} — {{ R.status.text }}</span>
         <StateGlyph class="blocked" :class="{ hidden: !blockedFor('R') }" :state="blockedFor('R')?.state ?? 'warning'" :title="blockedFor('R')?.title" />

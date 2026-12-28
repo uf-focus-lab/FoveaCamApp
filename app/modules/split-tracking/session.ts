@@ -22,6 +22,7 @@ import { createLeaseStatus, type MotionSession } from "@orchestrator/motion-sess
 import { activeController } from "@orchestrator/controller";
 import { modelledVolts } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
+import { eyesShortBy, flownAt, type Asked } from "@lib/mirror-refusal";
 import { errorLine } from "@lib/util/errors";
 import { report } from "@orchestrator/diagnostics";
 import { ORIGIN_POS, VOLT_TELEMETRY_INTERVAL_MS } from "@orchestrator/fovea-pipeline";
@@ -38,8 +39,6 @@ import { tileRect, type PidGains } from "./tracking";
 import { frameCenter, mirrorNode, radPerPx, servoNode, splitTrackingGraph, trackerNode, type ServoParams } from "./graph";
 
 const EYES = ["L", "R"] as const;
-
-type EyeTarget = { volts: Pos } | { angles: Pos };
 
 export default function splitTrackingSession(): ServerSession<typeof splitTracking> {
   return defineRigApp("split-tracking", splitTracking, {
@@ -79,7 +78,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof s
   /** Where each eye's servo last aimed, or its next run starts. */
   const angle = perEye((): Pos => ({ ...ORIGIN_POS }));
   /** Where each eye stands while no servo moves it: at the volts of its pad, or at the angle its servo left it. */
-  const standing = perEye((): EyeTarget => ({ volts: ORIGIN_POS }));
+  const standing = perEye((): Asked => ({ volts: ORIGIN_POS }));
   /** Modelled mirror volts per eye, refreshed by the telemetry tick. */
   const volt: Record<Eye, Pos> = { L: { ...ORIGIN_POS }, R: { ...ORIGIN_POS } };
 
@@ -108,8 +107,16 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof s
   // Angles wait for the triple's motion calibration; a reconnect or a new
   // calibration sends both targets again.
 
+  const askedOf = (eye: Eye): Asked => (armed[eye] ? { angles: { ...angle[eye] } } : standing[eye]);
+
   function aim(eye: Eye): void {
-    if (motion?.aimable) motion.follow(eye, armed[eye] ? { angles: { ...angle[eye] } } : standing[eye]);
+    if (motion?.aimable) motion.follow(eye, askedOf(eye));
+  }
+
+  /** Where an eye stands that no servo moves: at its edge when its pad asks for more. */
+  function standsAt(eye: Eye): Pos {
+    const short = motion?.lease.shortfall[eye];
+    return short && (short.x || short.y) ? flownAt(short, standing[eye], triple.planned[eye]) : angle[eye];
   }
 
   /** The operator's steer: the servo stops, and a later arm goes on from here. */
@@ -198,6 +205,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof s
     const center = frameCenter(triple, eye);
     lastCenter[eye] = center; // sane if it is lost before the first result
     tk[eye]!.arm(tileRect(center, s.state.tile, size[eye]));
+    if (!armed[eye]) angle[eye] = standsAt(eye);
     setServo(eye, { run: ++arms[eye], from: armed[eye] ? undefined : { ...angle[eye] } });
     armed[eye] = true;
     motion?.drive(eye, mirrorNode(eye));
@@ -275,6 +283,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof s
     poseLinks: undistortEye,
     aim: (eyes) => eyes.forEach(aim),
     refused: (refused) => s.telemetry({ refused }),
+    shortfall: (volts) => s.telemetry({ short: eyesShortBy(volts, perEye(askedOf), triple.planned) }),
     halted: (on) => {
       if (on) for (const eye of EYES) release(eye);
     },

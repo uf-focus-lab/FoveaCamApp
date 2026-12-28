@@ -2,6 +2,7 @@
 // Who aims the idle mirrors, and with what.
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Point2d } from "core/Geometry";
 import type { MotionSession } from "@orchestrator/motion-session";
 
 const calls: unknown[][] = [];
@@ -13,6 +14,9 @@ import { createPose, type PoseDeps } from "@modules/mirror-link/pose";
 
 beforeEach(() => void (calls.length = 0));
 
+/** An angle is a hundredth of its volts. */
+const PLANNED = { volts: ({ x, y }: Point2d) => ({ x: x * 100, y: y * 100 }), angle: ({ x, y }: Point2d) => ({ x: x / 100, y: y / 100 }) };
+
 function make({ refuses, halted = false, aimable = true, ...is }: { refuses?: string; halted?: boolean; aimable?: boolean; looping?: boolean; engaged?: boolean; scanning?: boolean } = {}) {
   const motion = {
     lease: {}, halted, aimable,
@@ -20,7 +24,7 @@ function make({ refuses, halted = false, aimable = true, ...is }: { refuses?: st
   } as unknown as MotionSession;
   return createPose({
     s: { state: { verge: 0, shift: 0, baseline: 200 } } as unknown as PoseDeps["s"],
-    triple: () => ({}) as ReturnType<PoseDeps["triple"]>,
+    triple: () => ({ planned: { L: PLANNED, R: PLANNED } }) as ReturnType<PoseDeps["triple"]>,
     motion: () => motion,
     engaged: () => !!is.engaged, looping: () => !!is.looping, scanning: () => !!is.scanning,
   });
@@ -51,6 +55,12 @@ describe("the idle aim", () => {
     make({ looping: true, aimable: false }).aim();
     expect(calls).toEqual([]);
   });
+});
+
+it("says in degrees how far short an eye stops of its own aim", () => {
+  const pose = make();
+  pose.targetAngle = { x: .3, y: 0 };
+  expect(pose.shortOf({ L: { x: 5, y: 0 }, R: { x: 0, y: 0 } })).toEqual({ L: expect.closeTo(.05 * 180 / Math.PI, 9), R: null });
 });
 
 describe("the scan center", () => {

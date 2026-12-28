@@ -45,14 +45,16 @@ import { extrinsicInner } from "@lib/calibration-records";
 import { type Undistort } from "core/Vision";
 import type { Pose } from "core/Motion";
 import type { Point2d } from "core/Geometry";
-import type { Pos } from "@lib/eyes";
+import type { Eye, Pos } from "@lib/eyes";
 import { calibrateExtrinsic, type ExtrinsicRecord } from "./contract";
 import { ConnectorError } from "@lib/connector/types";
+import { NO_SHORT } from "@lib/mirror-refusal";
 import { LINK_LOST, OUTPUT_OFF, WAITING_LINK } from "@lib/motion-status";
 import { until } from "@orchestrator/until";
 import { createPlatformSequence } from "./platform-sequence";
 import { sampleFaultOf, sampleVolts, type MarkerSeen } from "./sample";
 import { sequenceBlocks } from "./sequence-plan";
+import { previewOf } from "./preview";
 import { computeFinStats, createDataSet, MIN_FIT_SAMPLES } from "./dataset";
 
 type Role = "L" | "C" | "R";
@@ -109,7 +111,8 @@ async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>):
   let servo: MarkerServo | null = null;
   let motion: MotionLease | null = null;
   let calibratedFor: Controller | null = null;
-  let previewVolt: { l: Pos; r: Pos } = { l: ORIGIN, r: ORIGIN };
+  /** What the last drag of the Preview step asked for; null before the first. */
+  let previewVolt: Record<Eye, Pos> | null = null;
   let records: ExtrinsicRecord[] = [];
   /** Both eyes fitted from exactly `records`; cleared when the records change. */
   let fit: { records: ExtrinsicRecord[]; L: Fit; R: Fit } | null = null;
@@ -203,7 +206,7 @@ async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>):
     motion.setCalibration(identityCalibration());
     if (motion.halted) return;
     servo?.restart();
-    if (s.state.step === "PRV") follow(previewVolt);
+    if (s.state.step === "PRV") followPreview();
   }
 
   let linkLost = false;
@@ -222,8 +225,16 @@ async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>):
   const refusals = followWithRefusals("calibrate-extrinsic", (refused) => s.telemetry({ refused }));
   const motionStatus = createLeaseStatus("calibrate-extrinsic", (motion_status) => s.telemetry({ motion_status }));
 
-  function follow(target: { l: Pos; r: Pos }): void {
-    if (motion && motionNode().connected) refusals.follow(motion, "both", { volts: [target.l, target.r] });
+  function followPreview(): void {
+    const { L, R } = previewVolt ?? { L: ORIGIN, R: ORIGIN };
+    if (motion && motionNode().connected) refusals.follow(motion, "both", { volts: [L, R] });
+  }
+
+  /** The other steps' servos ask for no still target: they show no shortfall. */
+  function showPreview(): void {
+    if (s.state.step !== "PRV" || !motion || !fit || !undistort || !previewVolt) return s.telemetry({ short: NO_SHORT });
+    const lens = undistort;
+    s.telemetry(previewOf(previewVolt, motion.shortfall, fit, angle => lens.position([angle], true)[0]!));
   }
 
   function mirrorPose(pose: Pose | null): { left: Pos; right: Pos } | null {
@@ -253,10 +264,11 @@ async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>):
       s.setState("pidOverrideL", { engaged: false, value: null });
       s.setState("pidOverrideR", { engaged: false, value: null });
     } else if (step === "PRV") {
-      if (!motion.halted) follow(previewVolt); // the drag-computed preview pose (spec §wizard)
+      if (!motion.halted) followPreview(); // the drag-computed preview pose (spec §wizard)
     } else {
       motion.halt();
     }
+    showPreview();
   }
 
   async function persistRecords(): Promise<void> {
@@ -351,6 +363,7 @@ async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>):
 
   rig.step("actuation");
   motion = motionNode().acquire("calibrate-extrinsic");
+  scope.push(motion.onShortfall(showPreview));
   scope.push(motion.onFault(({ source, kind }) => {
     if (source !== "actuation" || kind === "refused") return;
     linkLost = kind === "closed";
@@ -501,14 +514,9 @@ async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>):
         if (!undistort || !fit) return;
         const [angle] = undistort.angular([p], true);
         // angle → volt (A2V), NOT the reverse (spec §capture-measurements).
-        const l = fit.L.A2V.predict(angle);
-        const r = fit.R.A2V.predict(angle);
-        previewVolt = { l, r };
-        if (s.state.step === "PRV" && resume()) follow(previewVolt);
-        // Round-trip each volt back through V2A → angle → pixel for the overlay.
-        const cursor_l = undistort.position([fit.L.V2A.predict(l)], true)[0];
-        const cursor_r = undistort.position([fit.R.V2A.predict(r)], true)[0];
-        s.telemetry({ preview: { pos: { L: l, R: r }, cursor_l, cursor_r } });
+        previewVolt = { L: fit.L.A2V.predict(angle), R: fit.R.A2V.predict(angle) };
+        if (s.state.step === "PRV" && resume()) followPreview();
+        showPreview();
       },
       async confirm() {
         // Never persist an unfitted / empty dataset — an empty latest record
