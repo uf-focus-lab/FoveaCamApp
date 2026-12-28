@@ -1469,7 +1469,7 @@ const statusR = computed(() => ringStatus("R"));
 }
 .dof-value {
   display: inline-block;
-  min-width: 9ch;
+  min-width: 11ch;
   text-align: end;
   font-variant-numeric: tabular-nums;
 }
