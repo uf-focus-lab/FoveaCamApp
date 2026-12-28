@@ -5,8 +5,9 @@
 // spec: docs/spec/application/disparity-scope.md#actuation
 
 import { clamp } from "@lib/util/math";
+import type { Point2d, Size } from "core/Geometry";
 import type { VergenceResult } from "core/Tracker";
-import type { PidReadout } from "./contract";
+import type { PidReadout, Tuning } from "./contract";
 
 export { EYES } from "@lib/eyes";
 
@@ -22,9 +23,61 @@ export function clampDof(d: PidReadout, limit: { pan: number; verge: number; v_s
   };
 }
 
+/** The nearest point of a frame. */
+export const inFrame = ({ x, y }: Point2d, { width, height }: Size): Point2d => ({ x: clamp(x, [0, width]), y: clamp(y, [0, height]) });
+
+/** Where the loop stood when the last window went: a reloaded one goes on from there. */
+export interface Stood {
+  /** In the wide frame; null before the first visit. */
+  aim: Point2d | null;
+  /** The state `target` then. */
+  target: Point2d | null;
+  dof: PidReadout;
+  /** The Verge the operator wrote last, null after a reset. */
+  verge: number | null;
+  /** Since the loop last got nearer (spec §freeze-window); null: corrections were on hold. */
+  idleMs: number | null;
+}
+
+/** A drag holds the eyes parallel, and its release would have brought the Verge back. */
+export function leaving(
+  { dragging, windowStart, now, ...at }: Omit<Stood, "idleMs"> & { dragging: boolean; windowStart: number; now: number },
+): Stood {
+  const verge = dragging ? at.verge ?? at.dof.verge : at.dof.verge;
+  return { ...at, dof: { ...at.dof, verge }, idleMs: windowStart === HELD ? null : now - windowStart };
+}
+
+/** A target set while the app was closed counts as a click at the opening. */
+export const reopening = (left: Stood, target: Point2d | null): Stood => left.aim && target !== left.target
+  ? { aim: null, target: null, dof: { ...ZERO_DOF, verge: left.verge ?? 0 }, verge: left.verge, idleMs: 0 } : left;
+
+/** The first of `types` that starts, and why the ones before it did not. */
+export function startFirst<T>(types: readonly T[], start: (type: T) => void): { running: T | null; faults: { type: T; error: unknown }[] } {
+  const faults: { type: T; error: unknown }[] = [];
+  for (const type of types) {
+    try {
+      start(type);
+      return { running: type, faults };
+    } catch (error) {
+      faults.push({ type, error });
+    }
+  }
+  return { running: null, faults };
+}
+
 /** The quantities `keys` of `d`: a write names only what it changes. */
 export const pick = (d: PidReadout, keys: readonly (keyof PidReadout)[]): Partial<PidReadout> =>
   Object.fromEntries(keys.map(key => [key, d[key]]));
+
+/** What the control law keeps to: the operator's tuning, the wide lens and the limits. */
+export function lawOf<L>({ undistort, tuning: { min_score, pan, depth, v_shift }, baselineMm, limits }: {
+  undistort: { focal: Point2d; center: Point2d } | null; tuning: Tuning; baselineMm: number; limits: L;
+}) {
+  return {
+    lens: undistort ? { focal: { ...undistort.focal }, center: { ...undistort.center } } : undefined,
+    baselineMm, share: { pan, verge: depth, v_shift }, limits, minScore: min_score,
+  };
+}
 
 /** About five tracker periods: ten misses cover only a tracker that still answers. */
 export const TRACKER_STALL_DEADLINE_MS = 150;

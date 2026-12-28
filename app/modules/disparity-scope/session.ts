@@ -38,7 +38,7 @@ import { createMatchGeometry } from "@lib/vergence/match-loop";
 import { setMatchScales } from "@orchestrator/match-chain";
 import { chainOf, disparityScopeGraph, MATCH, MIRROR, stripPipe, tilePipe, trackerNode, VERGENCE, widePipe, type CropParams, type VergenceParams } from "./graph";
 import { matchStaleMsFor } from "./trigger-sync";
-import { afterActivity, clampDof, createConvergence, createTrackFollow, EYES, frozen, HELD, pairStatus, pick, trackerNews, trackerResultStale, ZERO_DOF } from "./steering";
+import { afterActivity, clampDof, createConvergence, createTrackFollow, EYES, frozen, HELD, inFrame, lawOf, leaving, pairStatus, pick, reopening, startFirst, trackerNews, trackerResultStale, ZERO_DOF, type Stood } from "./steering";
 import { restTracks, TRACK } from "@orchestrator/vergence-tracks";
 import { distanceToVerge, vergeToDistance, vergenceToDistance } from "@lib/stereo";
 import { RECT, VEC } from "@lib/util/geometry";
@@ -54,19 +54,6 @@ const VSHIFT_LIMIT = radians(VSHIFT_LIMIT_DEG);
 
 function cloneTuning(t: Tuning): Tuning {
   return { ...t };
-}
-
-/** Where the loop stood when the last window went: a reloaded one goes on from there. */
-interface Stood {
-  /** In the wide frame; null before the first visit. */
-  aim: Point2d | null;
-  /** The state `target` then. */
-  target: Point2d | null;
-  dof: PidReadout;
-  /** The Verge the operator wrote last, null after a reset. */
-  verge: number | null;
-  /** Since the loop last got nearer (spec §freeze-window); null: corrections were on hold. */
-  idleMs: number | null;
 }
 
 export default function disparityScopeSession(): ServerSession<typeof disparity> {
@@ -91,12 +78,8 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   let heatmap = false;
   /** Wide (C) frame dims — the crop/scale geometry base. */
   const wide: Size = sizeOf(triple.leases.C.camera);
-  const inFrame = ({ x, y }: Point2d): Point2d =>
-    ({ x: Math.max(0, Math.min(wide.width, x)), y: Math.max(0, Math.min(wide.height, y)) });
-  const pointed = () => inFrame(s.state.target ?? { x: wide.width / 2, y: wide.height / 2 });
-  /** A target set while the app was closed counts as a click at the opening. */
-  const stood: Stood = left.aim && s.state.target !== left.target
-    ? { aim: null, target: null, dof: { ...ZERO_DOF, verge: left.verge ?? 0 }, verge: left.verge, idleMs: 0 } : left;
+  const pointed = () => inFrame(s.state.target ?? { x: wide.width / 2, y: wide.height / 2 }, wide);
+  const stood = reopening(left, s.state.target);
   /** Fovea (L/R) source frame dims — the NEEDLE scale base when the measured
    *  magnification wins (see `needleGeometry` + spec §needle-geometry). */
   const fovea: Size = sizeOf(triple.leases.L.camera); // R has the same
@@ -151,14 +134,9 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   });
 
   function vergenceParams(): VergenceParams {
-    const { undistort } = triple, { min_score, pan, depth, v_shift } = s.state.tuning;
     return {
       scale: matchLoop.stripScale,
-      lens: undistort ? { focal: { ...undistort.focal }, center: { ...undistort.center } } : undefined,
-      baselineMm: s.state.baseline,
-      share: { pan, verge: depth, v_shift },
-      limits: limits(),
-      minScore: min_score,
+      ...lawOf({ undistort: triple.undistort, tuning: s.state.tuning, baselineMm: s.state.baseline, limits: limits() }),
       hold: dragging || override.engaged || isFrozen(),
       follow: followRun(),
       set: write,
@@ -254,21 +232,18 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
    *  the target follows the pointer only. */
   function startTracker(types: readonly TrackerType[]): void {
     tk = runningTrackerType = null;
-    let fault: string | null = null;
-    for (const type of types) {
+    const { running, faults } = startFirst(types, (type) => {
       try {
         graph.apply(describe(type));
         tk = trackerOf(trackerNode(triple));
-        runningTrackerType = type;
-        break;
       } catch (error) {
-        fault ??= errorLine(error);
         report("disparity-scope", `tracker ${type} did not start: ${errorLine(error)}`, "warning");
-        tk = null;
         graph.apply(describe(null));
+        throw error;
       }
-    }
-    s.telemetry({ tracker_fault: runningTrackerType ? null : fault });
+    });
+    runningTrackerType = running;
+    s.telemetry({ tracker_fault: running ? null : errorLine(faults[0]!.error) });
   }
 
   /** HOT-SWAP the object-tracker engine mid-session (spec §tracker): re-arms iff
@@ -471,9 +446,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   triggerSync.setActive(true);
   scope.defer(() => {
     s.setState("pidOverride", { engaged: false, value: null });
-    // A drag holds the eyes parallel, and its release would have brought the Verge back.
-    const verge = dragging ? operatorVerge ?? dof.verge : dof.verge;
-    leave({ aim: aimed, target: s.state.target, dof: { ...dof, verge }, verge: operatorVerge, idleMs: windowStart === HELD ? null : now() - windowStart });
+    leave(leaving({ aim: aimed, target: s.state.target, dof, verge: operatorVerge, dragging, windowStart, now: now() }));
   });
 
   step("pipeline");
@@ -557,7 +530,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   });
 
   function point(at: Point2d, phase: "down" | "move" | "up"): void {
-    const p = inFrame(at);
+    const p = inFrame(at, wide);
     // Drag = parallel follow (spec §drag): down/move engage the tracker
     // override AND directly drive the foveas to the cursor ray.
     if (phase !== "up") {
