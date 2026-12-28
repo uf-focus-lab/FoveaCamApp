@@ -134,8 +134,8 @@ the leased triple (`resolveBaseline`, triple > legacy app > 200 mm) and publishe
 
 capture-recorder-everywhere. Capture is the shared `@orchestrator/capture-helper` (the
 createCaptureNode wiring + the raw L/R nodes declared per shot + telemetry + the
-recording-vs-capture exclusivity guard all live in the helper), served by the rig app's `files`;
-manual-control supplies the visit's `shot` (the calibration-derived transforms, the mirror poses
+recording-vs-capture exclusivity guard all live in the helper), served by the kit's `rig.files`;
+manual-control supplies its `shot` (the calibration-derived transforms, the mirror poses
 + per-resource metadata for the whole shot). Full fovea snapshot requires undistort — null
 degrades the command to "Capture not ready".
 

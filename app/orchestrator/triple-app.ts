@@ -115,7 +115,7 @@ export function captureAndRecord<C extends Contract>(
   });
 
   /** `shot`: what a capture keeps; raw stacks without it, refused while it is null. */
-  function attach(scope: ResourceScope, leased: Leased, shot?: Snapshot): void {
+  function attach(scope: ResourceScope, leased: Leased, shot?: Snapshot, kept: { note?: string; center?: typeof center } = {}): void {
     triple = leased;
     scope.defer(async () => {
       await recording.stop();
@@ -124,9 +124,9 @@ export function captureAndRecord<C extends Contract>(
     const helper = createCaptureHelper({
       connectors: () => s.connectors,
       id: nodeId.win(app, "capture"),
-      graphInputs: { center: center(leased) },
+      graphInputs: { center: (kept.center ?? center)(leased) },
       cameras: () => (triple ? { left: triple.leases.L.camera, right: triple.leases.R.camera } : null),
-      snapshot: (reset, indexed) => !triple ? null : shot ? shot(reset, indexed) : rawTripleShot({ reset, indexed, stackCount: 5, note }),
+      snapshot: (reset, indexed) => !triple ? null : shot ? shot(reset, indexed) : rawTripleShot({ reset, indexed, stackCount: 5, note: kept.note ?? note }),
       recordingActive: () => recording.active,
       telemetry,
     });

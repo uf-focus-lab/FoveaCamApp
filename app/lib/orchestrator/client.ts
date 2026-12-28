@@ -11,7 +11,8 @@
 // arg) (Promise). The renderer holds only echoes, so windows stay consistent for free.
 // spec: docs/spec/orchestration/orchestrator-protocol.md#client
 
-import type { PatchAnswer, PatchSet } from "./state-patch";
+import { sameValue, type PatchAnswer, type PatchSet } from "./state-patch";
+import { assignment, stateWriter } from "./state-writes";
 import {
   computed,
   customRef,
@@ -46,7 +47,6 @@ import {
   type SessionSubscription,
   type StateOf,
   type StatePatch,
-  type StateWrite,
   type TelemetryOf,
 } from "./protocol.js";
 import { surface, type FrameFeed, type HeldFrames } from "@lib/surface/client.js";
@@ -722,7 +722,6 @@ function observeStream(
 }
 
 let nextSessionScope = 0;
-let lastEdit = 0;
 /** `onSeed` gets the values current when the session took this subscription. */
 function useSessionConnection(name: string, onSeed: (seed: SessionSeed) => void) {
   const ready = connect();
@@ -774,29 +773,43 @@ export function useSession<C extends Contract>(
   // `.value` needed). Contract state is a small, fixed POJO, so every key is
   // wired eagerly here rather than lazily per-access.
   const stateRefs: Record<string, Ref<any>> = {};
+  const answered = new Map<string, () => void>();
+  const writer = stateWriter(
+    (set) => ask(Object.keys(set).join(", "), topic.patch(name), { set }),
+    (keys) => { for (const key of keys) answered.get(key)?.(); },
+  );
+  const leave = () => writer.close();
+  window.addEventListener("pagehide", leave);
+  onScopeDispose(() => {
+    window.removeEventListener("pagehide", leave);
+    leave();
+  });
   for (const k of Object.keys(contract.state)) {
-    let value = (contract.state as any)[k];
+    /** The session's own value, and what the page shows: that with the edits not answered yet. */
+    let live = (contract.state as any)[k], value = live;
     let trigger = () => {};
-    let edited = 0;
-    const r = customRef((tr, tg) => {
+    const show = () => {
+      const next = writer.shown(k, live);
+      if (next === value || sameValue(next, value)) return;
+      value = next;
+      trigger();
+    };
+    stateRefs[k] = customRef((tr, tg) => {
       trigger = tg;
       return {
         get: () => (tr(), value),
         set: (v) => {
+          const set = assignment(contract.state[k], k, value, v);
           value = v;
           tg();
-          const write: StateWrite = { key: k, value: v, edit: edited = ++lastEdit };
-          ready.then((ch) => ch.emit(topic.setState(name), write));
+          writer.write(set);
         },
       };
     });
-    stateRefs[k] = r;
+    answered.set(k, show);
     applyState.set(k, (patch) => {
-      // A value from before the newest local edit is stale.
-      if (patch.value !== value && (patch.edit ?? 0) >= edited) {
-        value = patch.value;
-        trigger();
-      }
+      live = patch.value;
+      show();
     });
   }
   track(ch => ch.on(topic.state(name), (patch: StatePatch) => applyState.get(patch.key)?.(patch)));
@@ -985,9 +998,18 @@ export function useSession<C extends Contract>(
     status,
     frame,
     view,
-    call: (cname, arg, { expected } = {}) => ask(String(cname), topic.command(name, String(cname)), arg, expected),
-    patch: (set) => ask(Object.keys(set).join(", "), topic.patch(name), { set }),
-    takeOver: (paths) => ask("Take over", topic.takeOver(name), { paths }),
+    call: (cname, arg, { expected } = {}) => {
+      writer.flush();
+      return ask(String(cname), topic.command(name, String(cname)), arg, expected);
+    },
+    patch: (set) => {
+      writer.flush();
+      return ask(Object.keys(set).join(", "), topic.patch(name), { set });
+    },
+    takeOver: (paths) => {
+      writer.flush();
+      return ask("Take over", topic.takeOver(name), { paths });
+    },
   };
 }
 

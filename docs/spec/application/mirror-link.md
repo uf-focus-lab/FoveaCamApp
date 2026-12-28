@@ -10,6 +10,30 @@ along it IS the decoded signal. Manual-control's steering bench minus set-points
 capture, split fovea, and the center-tile views. Distinct from the user manual. Code
 carries tight one-line pointers to these anchors.
 
+## Parts {#parts}
+
+`session.ts` opens, orders and publishes. It holds the one queue (`queueScanOp`) that scan,
+gain, rectification and vergence share. What it uses, in `app/modules/mirror-link/`:
+
+- **`scan-checks.ts`**: A scan starts only with every part it needs, and on cameras that can take it.
+- **`pose.ts`**: Both eyes aim from one target, what the eyes share, and each eye's trim; idle mirrors follow it.
+- **`scan-settings.ts`**: Both eyes' settings are linked, limited, given defaults and saved in one place.
+- **`drawing.ts`**: The views draw the scan asked for, and what flies where that differs, at most 30 times a second.
+- **`record-context.ts`**: A capture or a frozen frame states the scan, pose and cameras it was taken with.
+- **`gain-run.ts`**: Each eye has the gain of what it is doing, and gets its own back at the end.
+- **`wiring.ts`**: Views and readers hang on the pipe that exists; consumers leave before it does.
+  On a pattern change only the eye's decoder leaves first: the old pipe goes before the optical lock and
+  the views move, which is harmless, since the graph keeps a node that is still held.
+- **`vergence-run.ts`**: One owner, by hand or automatic, runs the loop until it stops or its deadline passes.
+- **`vergence-deadline.ts`**: A new target gets a fresh budget; the same target again keeps its deadline.
+
+After the scan run is a part of its own:
+
+- `record-context.ts` takes the scan run and the wiring instead of single getters, and
+  `checkerCollectionSource` moves beside `checker-collections.ts`.
+- The choice of pipe and the register of readers (`openReader`, `decoderSource`) go below the decoders,
+  and the order of a swap above both.
+
 ## Targeting {#targeting}
 
 A completed center target drag calls `finishSteer`, which engages vergence only while idle.
@@ -388,7 +412,8 @@ configuration documents.
 
 ## Gain override {#gain}
 
-Source: `gain.ts` (pure over a `Camera`-shaped seam, unit-tested with a fake).
+Sources: `gain-run.ts` (what each eye's gain is, and when it is written) and `gain.ts` (pure over a
+`Camera`-shaped seam), unit-tested with a fake.
 
 Gain values remain shared **per pattern**, rather than per eye. `preview_gain` drives both
 foveas while idle/targeting; `scan_gains` holds per-pattern values. Each

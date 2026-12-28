@@ -16,7 +16,7 @@ export type { CameraInfo };
 export const liveview = defineContract({
   hardware: true,
   state: { serial: "" },
-  telemetry: { cameras: [] as CameraInfo[] },
+  telemetry: { ready: false as boolean, cameras: [] as CameraInfo[] },
   // No session frames: the live view binds `camera:<serial>` via usePipeView.
   frames: [] as const,
   commands: {

@@ -10,8 +10,9 @@
 // docs/spec/application/manual-control.md.
 
 import { callerOf, type Author, type ServerSession } from "@orchestrator/runtime";
-import { defineRigApp, type FileCommand, type Rig, type Visit } from "@orchestrator/rig-app";
-import { createLeaseStatus, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import { defineRigApp, type Rig, type Visit } from "@orchestrator/rig-app";
+import type { CalibratedTriple } from "@orchestrator/calibration";
+import { createLeaseStatus, type MotionSession } from "@orchestrator/motion-session";
 import { modelledVolts } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
 import { ORIGIN_POS, radians, VOLT_TELEMETRY_INTERVAL_MS } from "@orchestrator/fovea-pipeline";
@@ -37,14 +38,18 @@ export default function manualControlSession(): ServerSession<typeof manualContr
       { id: "pipes", label: "Building the stream graph" },
       { id: "controller", label: "Wiring controller" },
     ],
-    files: { center: centerPipe },
-    open: openVisit,
+    async open(rig, s) {
+      const triple = await rig.cameras();
+      return triple && openVisit(rig, triple, s);
+    },
     moves: ["steer"],
     expose: () => ({ steer: null }),
   });
 }
 
-function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<typeof manualControl>): Visit<typeof manualControl, FileCommand> {
+function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof manualControl>): Visit<typeof manualControl> {
+  const { scope, step, every } = rig;
+  const graph = rig.graph();
   const { undistort, conv, planned, leases: { L, R, C } } = triple;
   const baseline = resolveBaseline(triple.baselineMm);
   const wide = sizeOf(C.camera);
@@ -94,20 +99,26 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   };
   let judged = ranges();
 
-  /** Each eye goes to its target or its nearest edge. An eye not in `told` stays at rest after a halt. */
-  function follow(told: readonly Eye[] = EYES): void {
+  /** Each eye goes to its target or its nearest edge. */
+  function follow(): void {
     if (!motion?.aimable) return;
     const angles = solve(s.state.aim);
     const { held, short } = withinReach(angles, s.state.pins, planned, judged = ranges());
     for (const { eye, target } of eyeTargets(angles, held))
-      if (!motion.follow(eye, target, eye === "both" ? told.length > 0 : told.includes(eye)) && eye !== "both") short[eye] = null;
+      if (!motion.follow(eye, target) && eye !== "both") short[eye] = null;
     s.telemetry({ short });
+  }
+
+  /** A command to `eye`: an eye that none named since a halt stays at rest. */
+  function command(eye: Eye | "both" = "both"): void {
+    if (motion?.aimable) motion.steerable(eye);
+    follow();
   }
 
   /** The range is that of the profile in use, which the controller may grant after the targets went out. */
   function judgeAgain(): void {
     const now = ranges();
-    if (now.L !== judged.L || now.R !== judged.R) follow([]);
+    if (now.L !== judged.L || now.R !== judged.R) follow();
   }
 
   /** Any new aim reunifies the eyes (spec §targeting). */
@@ -115,7 +126,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     pin(unifiedSplit(), by);
     s.setState("aim", aim, by);
     s.telemetry({ target, target_angle: aim.angle });
-    follow();
+    command();
   }
 
   // --- capture ----------------------------------------------------------------
@@ -227,9 +238,8 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
   }
 
   step("controller");
-  motion = useMotionLease(scope, {
-    owner: "manual-control",
-    triple, aim: () => follow(), refused: (refused) => s.telemetry({ refused }),
+  motion = rig.mirrors({
+    aim: follow, refused: (refused) => s.telemetry({ refused }),
     poseLinks: { L: nodeId.undistort(L.camera.serial), R: nodeId.undistort(R.camera.serial) },
     outputOff: motionStatus.halted,
     halted: (on) => {
@@ -252,16 +262,17 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
     triggerSync.tick();
   });
 
+  rig.files({ center: centerPipe, shot });
+
   return {
-    shot,
     watch: {
       aim: (aim, _key, by) => steer(aim, positionOf(aim.angle), by),
       pins(pins, _key, by) {
         pin(pins, by);
-        follow();
+        command();
       },
-      verge: () => follow(),
-      shift: () => follow(),
+      verge: () => command(),
+      shift: () => command(),
       // On → engage now if it can, else `trigger_blocked` and the tick tries again.
       trigger_sync(on) {
         void triggerSync.setIntent(on);
@@ -279,7 +290,7 @@ function openVisit({ scope, triple, graph, step, every }: Rig, s: ServerSession<
         // Pin one eye to the dragged volt, held until any `steer` reunifies
         // (spec §split; the release keeps the pin).
         pin({ ...s.state.pins, [side]: { ...volt } }, callerOf(ctx));
-        follow([side === "l" ? "L" : "R"]);
+        command(side === "l" ? "L" : "R");
       },
       async previewVolts(queries) {
         return queries.map(({ value, distance_mm, shift_deg }) => {

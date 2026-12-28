@@ -24,7 +24,8 @@
 // every-camera snapshot (`publishViews`) stays on the 1 Hz poll + structural
 // events (refresh, setPixelFormat, reset, role change).
 
-import { defineSession, type ServerSession } from "@orchestrator/runtime";
+import type { ServerSession } from "@orchestrator/runtime";
+import { defineRigApp, type Rig, type Visit } from "@orchestrator/rig-app";
 import { cameraConfigPath, cameraInfo, listCameraInfo, unidentifiedCameras } from "@orchestrator/camera";
 import {
   acquire,
@@ -42,7 +43,7 @@ import {
 } from "@orchestrator/camera-trigger";
 import { motionNode, type MotionLease } from "@orchestrator/motion-node";
 import { hostNowNs } from "@orchestrator/time-align";
-import { applyGraph, graphReport } from "@orchestrator/graph";
+import { graphReport } from "@orchestrator/graph";
 import { readGeometry } from "@orchestrator/camera-geometry";
 import { cameraNodes, type Nodes } from "@orchestrator/graph-nodes";
 import { nodeId } from "@lib/orchestrator/graph-contract";
@@ -86,473 +87,464 @@ type Entry = {
 };
 
 export default function manageCamerasSession(): ServerSession<typeof manageCameras> {
-  return defineSession("manage-cameras", manageCameras, (s) => {
-    const entries = new Map<string, Entry>();
-    let poll: ReturnType<typeof setInterval> | null = null;
-    let views: Record<string, CameraView> = {};
-    /** In-flight trigger self-test — `testTrigger` re-entrancy latch. */
-    let triggerTestRun: Promise<void> | null = null;
-    let testing: Entry[] = [];
-    /** Bumped by idle: a refresh that began before it releases what it opened. */
-    let generation = 0;
-    let idleAbort = new AbortController();
+  return defineRigApp("manage-cameras", manageCameras, { open: openVisit });
+}
 
-    function readView(e: Entry): CameraView {
-      const c = e.lease.camera;
-      return {
-        // MUST guard every native-handle read: a camera can be force-released
-        // mid-poll, and an unguarded read on a released CoreObject throws
-        // uncaught inside `setInterval` → orchestrator crash.
-        description: safe(() => describeCamera(c), "Camera Not Connected"),
-        role: e.role as CameraView["role"],
-        pixel_format: safe(() => c.pixel_format, ""),
-        pixel_format_options: safe(() => c.pixel_format_options, []),
-        ...readControlFields(c as unknown as Record<string, any>, safe),
-      };
-    }
+/** One visit of the app; `refresh` leases every camera it finds. */
+function openVisit(rig: Rig, s: ServerSession<typeof manageCameras>): Visit<typeof manageCameras> {
+  const { scope } = rig;
+  const graph = rig.graph();
+  const entries = new Map<string, Entry>();
+  let poll: ReturnType<typeof setInterval> | null = null;
+  let views: Record<string, CameraView> = {};
+  /** In-flight trigger self-test — `testTrigger` re-entrancy latch. */
+  let triggerTestRun: Promise<void> | null = null;
+  let testing: Entry[] = [];
 
-    // The L/R fovea-pair link: exactly one camera per role, both views
-    // present. Duplicate role claims break the link (which serial would the
-    // pair edit?) until the user resolves the roles.
-    function pairEntries(): { left: Entry; right: Entry } | null {
-      const byRole: Record<"L" | "R", Entry[]> = { L: [], R: [] };
-      for (const e of entries.values())
-        if (e.role === "L" || e.role === "R") byRole[e.role].push(e);
-      if (byRole.L.length !== 1 || byRole.R.length !== 1) return null;
-      return { left: byRole.L[0], right: byRole.R[0] };
-    }
+  function readView(e: Entry): CameraView {
+    const c = e.lease.camera;
+    return {
+      // MUST guard every native-handle read: a camera can be force-released
+      // mid-poll, and an unguarded read on a released CoreObject throws
+      // uncaught inside `setInterval` → orchestrator crash.
+      description: safe(() => describeCamera(c), "Camera Not Connected"),
+      role: e.role as CameraView["role"],
+      pixel_format: safe(() => c.pixel_format, ""),
+      pixel_format_options: safe(() => c.pixel_format_options, []),
+      ...readControlFields(c as unknown as Record<string, any>, safe),
+    };
+  }
 
-    /** The one camera holding the Wide Angle (C) role, or null when none or
-     *  several do — the trigger self-test's optional center leg. */
-    function centerEntry(): Entry | null {
-      let found: Entry | null = null;
-      for (const e of entries.values())
-        if (e.role === "C") {
-          if (found) return null;
-          found = e;
-        }
-      return found;
-    }
+  // The L/R fovea-pair link: exactly one camera per role, both views
+  // present. Duplicate role claims break the link (which serial would the
+  // pair edit?) until the user resolves the roles.
+  function pairEntries(): { left: Entry; right: Entry } | null {
+    const byRole: Record<"L" | "R", Entry[]> = { L: [], R: [] };
+    for (const e of entries.values())
+      if (e.role === "L" || e.role === "R") byRole[e.role].push(e);
+    if (byRole.L.length !== 1 || byRole.R.length !== 1) return null;
+    return { left: byRole.L[0], right: byRole.R[0] };
+  }
 
-    function pairView(): FoveaPairView | null {
-      const pair = pairEntries();
-      if (!pair) return null;
-      const l = views[pair.left.serial];
-      const r = views[pair.right.serial];
-      if (!l || !r) return null;
-      // Budget without settle (per-triple, added by the tracking apps).
-      const budget = pairTriggerBudget({
-        exposureUsL: l.exposure,
-        exposureUsR: r.exposure,
-        maxRateHzL: l.frame_rate_range.max,
-        maxRateHzR: r.frame_rate_range.max,
-      });
-      return {
-        left: pair.left.serial,
-        right: pair.right.serial,
-        divergent: pairDivergence(l, r),
-        budget: { ...budget, exposureUsL: l.exposure, exposureUsR: r.exposure },
-      };
-    }
-
-    function publishViews(): void {
-      const next: Record<string, CameraView> = {};
-      for (const [serial, e] of entries) {
-        // Defense in depth: one bad entry drops from this tick instead of
-        // killing the poll for every other camera.
-        try {
-          next[serial] = readView(e);
-        } catch (err) {
-          report(
-            "manage-cameras",
-            `readView ${serial}: ${err instanceof Error ? err.message : err}`,
-          );
-        }
+  /** The one camera holding the Wide Angle (C) role, or null when none or
+   *  several do — the trigger self-test's optional center leg. */
+  function centerEntry(): Entry | null {
+    let found: Entry | null = null;
+    for (const e of entries.values())
+      if (e.role === "C") {
+        if (found) return null;
+        found = e;
       }
-      views = next;
-      s.telemetry({ views, pair: gatedPair(false), pair_blocked: pairBlockReason([...entries.values()].map(e => e.role)) });
-    }
+    return found;
+  }
 
-    /** Last divergence list actually published. `setPair` writes land on the
-     *  two cameras in separate microtasks, so a patch-path recompute between
-     *  the two read-backs sees a HALF-APPLIED pair — publishing that flashes
-     *  the unify prompt mid-drag and unmounts the slider being dragged. New
-     *  divergence therefore surfaces only via the 1 Hz poll /
-     *  structural publishes; the patch path may only CLEAR or carry it. */
-    let publishedDivergent: string[] = [];
-    function gatedPair(patch: boolean): FoveaPairView | null {
-      const p = pairView();
-      if (!p) {
-        publishedDivergent = [];
-        return p;
+  function pairView(): FoveaPairView | null {
+    const pair = pairEntries();
+    if (!pair) return null;
+    const l = views[pair.left.serial];
+    const r = views[pair.right.serial];
+    if (!l || !r) return null;
+    // Budget without settle (per-triple, added by the tracking apps).
+    const budget = pairTriggerBudget({
+      exposureUsL: l.exposure,
+      exposureUsR: r.exposure,
+      maxRateHzL: l.frame_rate_range.max,
+      maxRateHzR: r.frame_rate_range.max,
+    });
+    return {
+      left: pair.left.serial,
+      right: pair.right.serial,
+      divergent: pairDivergence(l, r),
+      budget: { ...budget, exposureUsL: l.exposure, exposureUsR: r.exposure },
+    };
+  }
+
+  function publishViews(): void {
+    const next: Record<string, CameraView> = {};
+    for (const [serial, e] of entries) {
+      // Defense in depth: one bad entry drops from this tick instead of
+      // killing the poll for every other camera.
+      try {
+        next[serial] = readView(e);
+      } catch (err) {
+        report(
+          "manage-cameras",
+          `readView ${serial}: ${err instanceof Error ? err.message : err}`,
+        );
       }
-      if (patch && publishedDivergent.length === 0 && p.divergent.length > 0)
-        return { ...p, divergent: [] };
-      publishedDivergent = p.divergent;
+    }
+    views = next;
+    s.telemetry({ views, pair: gatedPair(false), pair_blocked: pairBlockReason([...entries.values()].map(e => e.role)) });
+  }
+
+  /** Last divergence list actually published. `setPair` writes land on the
+   *  two cameras in separate microtasks, so a patch-path recompute between
+   *  the two read-backs sees a HALF-APPLIED pair — publishing that flashes
+   *  the unify prompt mid-drag and unmounts the slider being dragged. New
+   *  divergence therefore surfaces only via the 1 Hz poll /
+   *  structural publishes; the patch path may only CLEAR or carry it. */
+  let publishedDivergent: string[] = [];
+  function gatedPair(patch: boolean): FoveaPairView | null {
+    const p = pairView();
+    if (!p) {
+      publishedDivergent = [];
       return p;
     }
+    if (patch && publishedDivergent.length === 0 && p.divergent.length > 0)
+      return { ...p, divergent: [] };
+    publishedDivergent = p.divergent;
+    return p;
+  }
 
-    // Targeted read-back after one control write: re-read only that control's
-    // field family on that camera and patch it into the last snapshot — never
-    // a full every-camera poll per slider tick.
-    function patchView(serial: string, camera: Camera, key: string): void {
-      const patch = readControlPatch(camera as unknown as Record<string, any>, key, safe);
-      const view = views[serial];
-      if (!patch || !view) return publishViews();
-      views[serial] = { ...view, ...patch };
-      // Pair rides along: divergence (gated) + the exposure-derived budget
-      // both move with single-control edits.
-      s.telemetry({ views, pair: gatedPair(true) });
+  // Targeted read-back after one control write: re-read only that control's
+  // field family on that camera and patch it into the last snapshot — never
+  // a full every-camera poll per slider tick.
+  function patchView(serial: string, camera: Camera, key: string): void {
+    const patch = readControlPatch(camera as unknown as Record<string, any>, key, safe);
+    const view = views[serial];
+    if (!patch || !view) return publishViews();
+    views[serial] = { ...view, ...patch };
+    // Pair rides along: divergence (gated) + the exposure-derived budget
+    // both move with single-control edits.
+    s.telemetry({ views, pair: gatedPair(true) });
+  }
+
+  async function registerEntry(serial: string, lease: CameraLease): Promise<void> {
+    const camera = lease.camera;
+    const configPath = cameraConfigPath(camera);
+    const config = await read<{ role?: string }>(configPath, {});
+    if (scope.cancelled) {
+      lease.release();
+      return;
     }
-
-    async function registerEntry(serial: string, lease: CameraLease, gen: number): Promise<void> {
-      const camera = lease.camera;
-      const configPath = cameraConfigPath(camera);
-      const config = await read<{ role?: string }>(configPath, {});
-      if (gen !== generation) {
-        lease.release();
-        return;
-      }
-      let nodes: Nodes;
-      try {
-        nodes = cameraNodes(camera);
-      } catch (error) {
-        lease.release();
-        throw error;
-      }
-      const writer = new CoalescedWriter({
-        write: (key, value) => {
-          // Inputs send correctly-typed values — assign straight through; a
-          // throw means the camera refused it (never persisted).
-          (camera as any)[key] = value;
-        },
-        onResult: (key, _value, error) => {
-          if (error) console.error(`[manage-cameras] set ${key}:`, error);
-          // Publish the read-back truth either way — on rejection this also
-          // replaces the renderer's optimistic echo with the camera's value.
-          patchView(serial, camera, key);
-        },
-        // configPath captured above: persistence must not touch the native
-        // handle (flushes can outlive the lease).
-        persist: (key, value) => update(configPath, { [key]: value }),
-        onPersistError: (key, _value, err) =>
-          report(
-            "manage-cameras",
-            `persist ${key}: ${err instanceof Error ? err.message : err}`,
-          ),
-      });
-      entries.set(serial, { lease, nodes, serial, role: config.role, writer });
-      declare();
+    let nodes: Nodes;
+    try {
+      nodes = cameraNodes(camera);
+    } catch (error) {
+      lease.release();
+      throw error;
     }
+    const writer = new CoalescedWriter({
+      write: (key, value) => {
+        // Inputs send correctly-typed values — assign straight through; a
+        // throw means the camera refused it (never persisted).
+        (camera as any)[key] = value;
+      },
+      onResult: (key, _value, error) => {
+        if (error) console.error(`[manage-cameras] set ${key}:`, error);
+        // Publish the read-back truth either way — on rejection this also
+        // replaces the renderer's optimistic echo with the camera's value.
+        patchView(serial, camera, key);
+      },
+      // configPath captured above: persistence must not touch the native
+      // handle (flushes can outlive the lease).
+      persist: (key, value) => update(configPath, { [key]: value }),
+      onPersistError: (key, _value, err) =>
+        report(
+          "manage-cameras",
+          `persist ${key}: ${err instanceof Error ? err.message : err}`,
+        ),
+    });
+    entries.set(serial, { lease, nodes, serial, role: config.role, writer });
+    declare();
+  }
 
-    /** Why the camera, listed a moment ago, stays out; null once it is an entry. */
-    async function openCamera(serial: string, held: CameraLease | undefined, gen: number): Promise<string | null> {
-      try {
-        const refusal = held ? undefined : openRefusal(serial);
-        if (refusal) return refusal;
-        // Retry with backoff: a handoff from another process may still be settling.
-        const lease = held ?? await retryUntil(() => acquire(serial), { signal: idleAbort.signal });
-        if (!lease) return `Camera ${serial} is in use by another process.`;
-        await registerEntry(serial, lease, gen);
-        return null;
-      } catch (error) {
-        const why = errorLine(error);
-        return why.includes(serial) ? why : `Camera ${serial}: ${why}`;
-      }
+  /** Why the camera, listed a moment ago, stays out; null once it is an entry. */
+  async function openCamera(serial: string, held: CameraLease | undefined): Promise<string | null> {
+    try {
+      const refusal = held ? undefined : openRefusal(serial);
+      if (refusal) return refusal;
+      // Retry with backoff: a handoff from another process may still be settling.
+      const lease = held ?? await retryUntil(() => acquire(serial), { signal: scope.signal });
+      if (!lease) return `Camera ${serial} is in use by another process.`;
+      await registerEntry(serial, lease);
+      return null;
+    } catch (error) {
+      const why = errorLine(error);
+      return why.includes(serial) ? why : `Camera ${serial}: ${why}`;
     }
+  }
 
-    /** The leased cameras with their roles; a trigger test keeps the converters it watches running. */
-    function declare(): void {
-      const cameras = [...entries.values()];
-      applyGraph("manage-cameras", {
-        nodes: Object.assign({}, ...cameras.map((e) => e.nodes)) as Nodes,
-        labels: Object.fromEntries(cameras.flatMap((e) => (e.role ? [[nodeId.camera(e.serial), e.role]] : []))),
-        holds: testing.filter((e) => entries.has(e.serial)).map((e) => ({ pipe: nodeId.convert(e.serial) })),
-      });
-    }
+  /** The leased cameras with their roles; a trigger test keeps the converters it watches running. */
+  function declare(): void {
+    const cameras = [...entries.values()];
+    graph.apply({
+      nodes: Object.assign({}, ...cameras.map((e) => e.nodes)) as Nodes,
+      labels: Object.fromEntries(cameras.flatMap((e) => (e.role ? [[nodeId.camera(e.serial), e.role]] : []))),
+      holds: testing.filter((e) => entries.has(e.serial)).map((e) => ({ pipe: nodeId.convert(e.serial) })),
+    });
+  }
 
-    function closeEntry(serial: string): void {
-      const e = entries.get(serial);
-      if (!e) return;
-      // Drop queued writes, flush the debounced persists (store-only — safe
-      // after release thanks to the captured config path).
-      void e.writer.dispose();
-      entries.delete(serial);
-      declare();
-      e.lease.release();
-    }
+  function closeEntry(serial: string): void {
+    const e = entries.get(serial);
+    if (!e) return;
+    // Drop queued writes, flush the debounced persists (store-only — safe
+    // after release thanks to the captured config path).
+    void e.writer.dispose();
+    entries.delete(serial);
+    declare();
+    e.lease.release();
+  }
 
-    const persist = (camera: Camera, patch: Record<string, unknown>) =>
-      update(cameraConfigPath(camera), patch);
+  const persist = (camera: Camera, patch: Record<string, unknown>) =>
+    update(cameraConfigPath(camera), patch);
 
-    async function applyPixelFormat(e: Entry, format: string): Promise<void> {
-      const c = e.lease.camera;
-      if (format === safe(() => c.pixel_format, format)) return;
-      // `reconfigure` stops the shared loop before the mutate and restarts it
-      // after (fresh buffer for the new payload size); retry the set to
-      // absorb the cross-thread acquisition stop.
-      await e.lease.reconfigure(async () => {
-        let lastErr: unknown = null;
-        for (let i = 0; i < 30; i++) {
-          try {
-            c.pixel_format = format as typeof c.pixel_format;
-            lastErr = null;
-            break;
-          } catch (err) {
-            lastErr = err;
-            await new Promise((r) => setTimeout(r, 100));
-          }
-        }
-        if (lastErr) return console.error("[manage-cameras] set pixel format:", lastErr);
-        readGeometry(c);
-        await persist(c, { pixel_format: format });
-      });
-    }
-
-    async function refresh(): Promise<CameraInfo[]> {
-      await s.drained();
-      const gen = generation;
-      // Clear any prior contention error; a still-contended camera re-raises it.
-      s.clearError();
-      const found = await listCameraInfo();
-      if (gen !== generation) return [];
-      const present = new Set(found.map((c) => c.serial));
-      const toOpen = found.map((c) => c.serial).filter((s) => !entries.has(s));
-      const faults = unidentifiedCameras();
-      if (toOpen.length > 0) {
-        // One bulk discovery pass for the new cameras; per-serial retry only for
-        // whichever ones a handoff race dropped.
-        const leased = await acquireMany(toOpen);
-        for (const serial of [...leased.keys(), ...toOpen.filter((serial) => !leased.has(serial))]) {
-          const held = leased.get(serial);
-          if (!held && gen !== generation) break;
-          const fault = await openCamera(serial, held, gen);
-          if (fault) faults.push(fault);
+  async function applyPixelFormat(e: Entry, format: string): Promise<void> {
+    const c = e.lease.camera;
+    if (format === safe(() => c.pixel_format, format)) return;
+    // `reconfigure` stops the shared loop before the mutate and restarts it
+    // after (fresh buffer for the new payload size); retry the set to
+    // absorb the cross-thread acquisition stop.
+    await e.lease.reconfigure(async () => {
+      let lastErr: unknown = null;
+      for (let i = 0; i < 30; i++) {
+        try {
+          c.pixel_format = format as typeof c.pixel_format;
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          await new Promise((r) => setTimeout(r, 100));
         }
       }
-      if (faults.length && gen === generation) s.fail(faults.join(" · "));
-      if (gen !== generation) return [];
-      for (const serial of [...entries.keys()])
-        if (!present.has(serial)) closeEntry(serial);
-      const list = [...entries.values()].map((e) => cameraInfo(e.lease.camera));
-      s.telemetry({ list });
-      publishViews();
-      poll ??= setInterval(publishViews, 1000);
-      return list;
-    }
+      if (lastErr) return console.error("[manage-cameras] set pixel format:", lastErr);
+      readGeometry(c);
+      await persist(c, { pixel_format: format });
+    });
+  }
 
-    // --- Trigger self-test (§Trigger test) ------------------------------------
-    // Frame-arrival probe: the converter's output count only grows, so a
-    // before/after difference isolates a single triggered frame.
-    /** Null when the converter is not running: the test cannot observe frames and
-     *  must verdict "unavailable", never "fail". */
-    function producedFrames(serial: string): number | null {
-      const row = graphReport().find(({ id }) => id === nodeId.convert(serial));
-      if (row?.state !== "running" || !row.stats) return null;
-      return Object.values(row.stats.outputs).reduce((total, { count }) => total + count, 0);
-    }
-
-    /** Both mirrors for the hardware legs, holding where they are (at rest
-     *  before any command); null without a controller or while another app
-     *  holds a mirror. */
-    /** The mirrors held still for the hardware legs, or why the legs are skipped. */
-    function holdMirrors(): { motion: MotionLease } | { skipped: string } {
-      if (!motionNode().connected) return { skipped: "controller disconnected" };
-      let motion: MotionLease | null = null;
-      try {
-        motion = motionNode().acquire("trigger-test");
-        const pose = motion.poseAt(hostNowNs());
-        const rest = { x: 0, y: 0 };
-        motion.follow("both", { volts: [pose?.left?.volts ?? rest, pose?.right?.volts ?? rest] });
-        return { motion };
-      } catch (err) {
-        report("trigger-test", `Hardware legs skipped: ${err instanceof Error ? err.message : err}`, "warning");
-        void motion?.release();
-        const holders = [...new Set(Object.values(motionNode().owners()).filter(Boolean))];
-        return { skipped: holders.length ? `mirrors held by ${holders.join(", ")}` : "mirrors unavailable" };
+  async function refresh(): Promise<CameraInfo[]> {
+    // Clear any prior contention error; a still-contended camera re-raises it.
+    s.clearError();
+    const found = await listCameraInfo();
+    if (scope.cancelled) return [];
+    const present = new Set(found.map((c) => c.serial));
+    const toOpen = found.map((c) => c.serial).filter((s) => !entries.has(s));
+    const faults = unidentifiedCameras();
+    if (toOpen.length > 0) {
+      // One bulk discovery pass for the new cameras; per-serial retry only for
+      // whichever ones a handoff race dropped.
+      const leased = await acquireMany(toOpen);
+      for (const serial of [...leased.keys(), ...toOpen.filter((serial) => !leased.has(serial))]) {
+        const held = leased.get(serial);
+        if (!held && scope.cancelled) break;
+        const fault = await openCamera(serial, held);
+        if (fault) faults.push(fault);
       }
     }
+    if (faults.length && !scope.cancelled) s.fail(faults.join(" · "));
+    if (scope.cancelled) return [];
+    for (const serial of [...entries.keys()])
+      if (!present.has(serial)) closeEntry(serial);
+    const list = [...entries.values()].map((e) => cameraInfo(e.lease.camera));
+    s.telemetry({ list });
+    publishViews();
+    poll ??= setInterval(publishViews, 1000);
+    return list;
+  }
 
-    /** The legs on one camera; the hardware leg only with the mirrors leased and a role on it. */
-    function testTriggerCamera(e: Entry, motion: MotionLease | null): Promise<TriggerTestVerdict> {
-      const { camera } = e.lease;
-      const role = e.role === "C" || e.role === "L" || e.role === "R" ? e.role : null;
-      return testTriggerLegs({
-        serial: e.serial,
-        exposureUs: safe(() => camera.exposure, 0),
-        frames: () => producedFrames(e.serial),
-        software: { enable: () => enableSoftwareTrigger(e.lease), fire: () => camera.softwareTrigger() },
-        hardware: motion && role ? { enable: () => enableHardwareTrigger(e.lease), fire: (pulseUs) => motion.expose({ cameras: [role], pulseUs }) } : null,
-        freeRun: () => disableHardwareTrigger(e.lease),
-        report: (text, level) => report("trigger-test", text, level),
-      });
+  // --- Trigger self-test (§Trigger test) ------------------------------------
+  // Frame-arrival probe: the converter's output count only grows, so a
+  // before/after difference isolates a single triggered frame.
+  /** Null when the converter is not running: the test cannot observe frames and
+   *  must verdict "unavailable", never "fail". */
+  function producedFrames(serial: string): number | null {
+    const row = graphReport().find(({ id }) => id === nodeId.convert(serial));
+    if (row?.state !== "running" || !row.stats) return null;
+    return Object.values(row.stats.outputs).reduce((total, { count }) => total + count, 0);
+  }
+
+  /** Both mirrors for the hardware legs, holding where they are (at rest
+   *  before any command); null without a controller or while another app
+   *  holds a mirror. */
+  /** The mirrors held still for the hardware legs, or why the legs are skipped. */
+  function holdMirrors(): { motion: MotionLease } | { skipped: string } {
+    if (!motionNode().connected) return { skipped: "controller disconnected" };
+    let motion: MotionLease | null = null;
+    try {
+      motion = motionNode().acquire("trigger-test");
+      const pose = motion.poseAt(hostNowNs());
+      const rest = { x: 0, y: 0 };
+      motion.follow("both", { volts: [pose?.left?.volts ?? rest, pose?.right?.volts ?? rest] });
+      return { motion };
+    } catch (err) {
+      report("trigger-test", `Hardware legs skipped: ${err instanceof Error ? err.message : err}`, "warning");
+      void motion?.release();
+      const holders = [...new Set(Object.values(motionNode().owners()).filter(Boolean))];
+      return { skipped: holders.length ? `mirrors held by ${holders.join(", ")}` : "mirrors unavailable" };
     }
+  }
 
-    return {
-      commands: {
-        refresh,
-        async set({ serial, key, value }) {
-          const e = entries.get(serial);
-          if (!e) return;
-          if (key === "role") {
-            e.role = value as string | undefined;
-            declare();
-            await persist(e.lease.camera, { role: value });
-            publishViews();
-            return;
-          }
-          // Fire-and-forget into the per-camera coalescer: per-mousemove
-          // writes must not each block on a native write + store persist +
-          // full snapshot re-read.
-          e.writer.submit(key, value);
-        },
-        async setPixelFormat({ serial, format }) {
-          const e = entries.get(serial);
-          if (!e) return;
-          await applyPixelFormat(e, format);
-          publishViews();
-        },
-        // --- Fovea Pair — one panel, both cameras, atomically ----------
-        async setPair({ key, value }) {
-          const pair = pairEntries();
-          if (!pair) return;
-          // Never converge-by-overwrite: a divergent pair edits only through
-          // the explicit unify choice. Keyed off the PUBLISHED divergence (the
-          // one the UI shows) — a raw recompute here races the two read-backs
-          // of the PREVIOUS setPair and would refuse legit mid-drag writes.
-          if (publishedDivergent.length) return;
-          pair.left.writer.submit(key, value);
-          pair.right.writer.submit(key, value);
-        },
-        async setPairPixelFormat({ format }) {
-          const pair = pairEntries();
-          if (!pair) return;
-          // Sequential on purpose: each reconfigure stops/restarts that
-          // camera's shared acquisition loop — never overlap the two.
-          await applyPixelFormat(pair.left, format);
-          await applyPixelFormat(pair.right, format);
-          publishViews();
-        },
-        async unifyPair({ source }) {
-          const pair = pairEntries();
-          if (!pair) return;
-          const from =
-            source === pair.left.serial
-              ? pair.left
-              : source === pair.right.serial
-                ? pair.right
-                : null;
-          if (!from) return;
-          const to = from === pair.left ? pair.right : pair.left;
-          const src = from.lease.camera as unknown as Record<string, any>;
-          const dst = to.lease.camera as unknown as Record<string, any>;
-          // A queued drag value (or its debounced persist) on the target must
-          // not land on top of the unify.
-          to.writer.clear();
-          const patch: Record<string, unknown> = {};
-          for (const ctrl of PAIR_LINKED_CONTROLS) {
-            // Per-control guard: one refused write skips that control, the
-            // rest of the unify still lands.
-            try {
-              if (!src[ctrl.availableKey] || !dst[ctrl.availableKey]) continue;
-              if (ctrl.autoKey && (!ctrl.autoAvailableKey || dst[ctrl.autoAvailableKey])) {
-                dst[ctrl.autoKey] = src[ctrl.autoKey];
-                patch[ctrl.autoKey] = src[ctrl.autoKey];
-              }
-              if (!ctrl.autoKey || src[ctrl.autoKey] === "Off") {
-                dst[ctrl.key] = src[ctrl.key];
-                // Persist the read-back truth — the camera may clamp/quantize.
-                patch[ctrl.key] = dst[ctrl.key];
-              }
-            } catch (err) {
-              report(
-                "manage-cameras",
-                `unifyPair ${ctrl.key}: ${err instanceof Error ? err.message : err}`,
-              );
-            }
-          }
-          await persist(to.lease.camera, patch);
-          const format = safe(() => from.lease.camera.pixel_format, "");
-          if (format) await applyPixelFormat(to, format);
-          publishViews();
-        },
-        async testTrigger() {
-          // Server-side in-flight latch (the renderer's `testing` ref is
-          // per-window): a second call rides the running test.
-          triggerTestRun ??= (async () => {
-            let motion: MotionLease | null = null;
-            try {
-              const pair = pairEntries();
-              if (!pair) return;
-              const center = centerEntry();
-              testing = [pair.left, pair.right, ...(center ? [center] : [])];
-              declare();
-              const held = holdMirrors();
-              motion = "motion" in held ? held.motion : null;
-              // Sequential (never overlap two reconfigure flows / triggers).
-              const L = await testTriggerCamera(pair.left, motion);
-              const R = await testTriggerCamera(pair.right, motion);
-              // Center leg iff a Wide Angle camera is assigned (V0.1 cables it).
-              const C = center ? await testTriggerCamera(center, motion) : undefined;
-              const result: TriggerTestResult = {
-                at: Date.now(), L, R, ...(C && { C }), ...("skipped" in held && { hwSkipped: held.skipped }),
-              };
-              s.telemetry({ trigger_test: result });
-              const failures = triggerFailures(result);
-              if (failures) report("trigger-test", failures, "warning");
-            } finally {
-              await motion?.release();
-              testing = [];
-              declare();
-              triggerTestRun = null;
-            }
-          })();
-          return triggerTestRun;
-        },
-        async reset({ serial }) {
-          const e = entries.get(serial);
-          if (!e) return;
-          const c = e.lease.camera;
-          const cam = c as unknown as Record<string, any>;
-          // A queued drag value (or its debounced persist) must not land on
-          // top of the reset.
-          e.writer.clear();
-          try {
-            // Schema-driven reset: frame rate to auto (enable off), each auto
-            // control to a one-shot "Once", black level only when available.
-            for (const ctrl of CAMERA_CONTROLS) {
-              if (ctrl.enableKey) cam[ctrl.enableKey] = false;
-              if (ctrl.autoKey) {
-                if (ctrl.autoAvailableKey && !cam[ctrl.autoAvailableKey]) continue;
-                cam[ctrl.autoKey] = "Once";
-              }
-            }
-          } catch (err) {
-            console.error("[manage-cameras] reset:", err);
-          }
-          e.role = undefined;
-          declare();
-          await write(cameraConfigPath(c), {});
-          publishViews();
-        },
-      },
-      // Idle: stop the poll, let a running trigger test restore free-run on
-      // its live lease, then release every camera; a later `refresh` re-opens.
-      async idle() {
-        generation++;
-        idleAbort.abort();
-        idleAbort = new AbortController();
-        if (poll) {
-          clearInterval(poll);
-          poll = null;
-        }
-        await triggerTestRun?.catch(() => {});
-        for (const serial of [...entries.keys()]) closeEntry(serial);
-        s.telemetry({ trigger_test: null }); // stale verdicts don't outlive the session
-      },
-      busy() {
-        return triggerTestRun ? "trigger test in progress" : null;
-      },
-    };
+  /** The legs on one camera; the hardware leg only with the mirrors leased and a role on it. */
+  function testTriggerCamera(e: Entry, motion: MotionLease | null): Promise<TriggerTestVerdict> {
+    const { camera } = e.lease;
+    const role = e.role === "C" || e.role === "L" || e.role === "R" ? e.role : null;
+    return testTriggerLegs({
+      serial: e.serial,
+      exposureUs: safe(() => camera.exposure, 0),
+      frames: () => producedFrames(e.serial),
+      software: { enable: () => enableSoftwareTrigger(e.lease), fire: () => camera.softwareTrigger() },
+      hardware: motion && role ? { enable: () => enableHardwareTrigger(e.lease), fire: (pulseUs) => motion.expose({ cameras: [role], pulseUs }) } : null,
+      freeRun: () => disableHardwareTrigger(e.lease),
+      report: (text, level) => report("trigger-test", text, level),
+    });
+  }
+
+  // A running trigger test restores free run on its live lease before any camera goes.
+  scope.defer(async () => {
+    if (poll) clearInterval(poll);
+    await triggerTestRun?.catch(() => {});
+    for (const serial of [...entries.keys()]) closeEntry(serial);
   });
+
+  return {
+    commands: {
+      refresh,
+      async set({ serial, key, value }) {
+        const e = entries.get(serial);
+        if (!e) return;
+        if (key === "role") {
+          e.role = value as string | undefined;
+          declare();
+          await persist(e.lease.camera, { role: value });
+          publishViews();
+          return;
+        }
+        // Fire-and-forget into the per-camera coalescer: per-mousemove
+        // writes must not each block on a native write + store persist +
+        // full snapshot re-read.
+        e.writer.submit(key, value);
+      },
+      async setPixelFormat({ serial, format }) {
+        const e = entries.get(serial);
+        if (!e) return;
+        await applyPixelFormat(e, format);
+        publishViews();
+      },
+      // --- Fovea Pair — one panel, both cameras, atomically ----------
+      async setPair({ key, value }) {
+        const pair = pairEntries();
+        if (!pair) return;
+        // Never converge-by-overwrite: a divergent pair edits only through
+        // the explicit unify choice. Keyed off the PUBLISHED divergence (the
+        // one the UI shows) — a raw recompute here races the two read-backs
+        // of the PREVIOUS setPair and would refuse legit mid-drag writes.
+        if (publishedDivergent.length) return;
+        pair.left.writer.submit(key, value);
+        pair.right.writer.submit(key, value);
+      },
+      async setPairPixelFormat({ format }) {
+        const pair = pairEntries();
+        if (!pair) return;
+        // Sequential on purpose: each reconfigure stops/restarts that
+        // camera's shared acquisition loop — never overlap the two.
+        await applyPixelFormat(pair.left, format);
+        await applyPixelFormat(pair.right, format);
+        publishViews();
+      },
+      async unifyPair({ source }) {
+        const pair = pairEntries();
+        if (!pair) return;
+        const from =
+          source === pair.left.serial
+            ? pair.left
+            : source === pair.right.serial
+              ? pair.right
+              : null;
+        if (!from) return;
+        const to = from === pair.left ? pair.right : pair.left;
+        const src = from.lease.camera as unknown as Record<string, any>;
+        const dst = to.lease.camera as unknown as Record<string, any>;
+        // A queued drag value (or its debounced persist) on the target must
+        // not land on top of the unify.
+        to.writer.clear();
+        const patch: Record<string, unknown> = {};
+        for (const ctrl of PAIR_LINKED_CONTROLS) {
+          // Per-control guard: one refused write skips that control, the
+          // rest of the unify still lands.
+          try {
+            if (!src[ctrl.availableKey] || !dst[ctrl.availableKey]) continue;
+            if (ctrl.autoKey && (!ctrl.autoAvailableKey || dst[ctrl.autoAvailableKey])) {
+              dst[ctrl.autoKey] = src[ctrl.autoKey];
+              patch[ctrl.autoKey] = src[ctrl.autoKey];
+            }
+            if (!ctrl.autoKey || src[ctrl.autoKey] === "Off") {
+              dst[ctrl.key] = src[ctrl.key];
+              // Persist the read-back truth — the camera may clamp/quantize.
+              patch[ctrl.key] = dst[ctrl.key];
+            }
+          } catch (err) {
+            report(
+              "manage-cameras",
+              `unifyPair ${ctrl.key}: ${err instanceof Error ? err.message : err}`,
+            );
+          }
+        }
+        await persist(to.lease.camera, patch);
+        const format = safe(() => from.lease.camera.pixel_format, "");
+        if (format) await applyPixelFormat(to, format);
+        publishViews();
+      },
+      async testTrigger() {
+        // Server-side in-flight latch (the renderer's `testing` ref is
+        // per-window): a second call rides the running test.
+        triggerTestRun ??= (async () => {
+          let motion: MotionLease | null = null;
+          try {
+            const pair = pairEntries();
+            if (!pair) return;
+            const center = centerEntry();
+            testing = [pair.left, pair.right, ...(center ? [center] : [])];
+            declare();
+            const held = holdMirrors();
+            motion = "motion" in held ? held.motion : null;
+            // Sequential (never overlap two reconfigure flows / triggers).
+            const L = await testTriggerCamera(pair.left, motion);
+            const R = await testTriggerCamera(pair.right, motion);
+            // Center leg iff a Wide Angle camera is assigned (V0.1 cables it).
+            const C = center ? await testTriggerCamera(center, motion) : undefined;
+            const result: TriggerTestResult = {
+              at: Date.now(), L, R, ...(C && { C }), ...("skipped" in held && { hwSkipped: held.skipped }),
+            };
+            s.telemetry({ trigger_test: result });
+            const failures = triggerFailures(result);
+            if (failures) report("trigger-test", failures, "warning");
+          } finally {
+            await motion?.release();
+            testing = [];
+            declare();
+            triggerTestRun = null;
+          }
+        })();
+        return triggerTestRun;
+      },
+      async reset({ serial }) {
+        const e = entries.get(serial);
+        if (!e) return;
+        const c = e.lease.camera;
+        const cam = c as unknown as Record<string, any>;
+        // A queued drag value (or its debounced persist) must not land on
+        // top of the reset.
+        e.writer.clear();
+        try {
+          // Schema-driven reset: frame rate to auto (enable off), each auto
+          // control to a one-shot "Once", black level only when available.
+          for (const ctrl of CAMERA_CONTROLS) {
+            if (ctrl.enableKey) cam[ctrl.enableKey] = false;
+            if (ctrl.autoKey) {
+              if (ctrl.autoAvailableKey && !cam[ctrl.autoAvailableKey]) continue;
+              cam[ctrl.autoKey] = "Once";
+            }
+          }
+        } catch (err) {
+          console.error("[manage-cameras] reset:", err);
+        }
+        e.role = undefined;
+        declare();
+        await write(cameraConfigPath(c), {});
+        publishViews();
+      },
+    },
+    busy: () => triggerTestRun ? "trigger test in progress" : null,
+  };
 }

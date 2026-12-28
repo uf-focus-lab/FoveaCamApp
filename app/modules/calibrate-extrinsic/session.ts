@@ -9,7 +9,7 @@
 // dataset. Behavior spec: docs/spec/application/calibrate-extrinsic.md.
 
 import { callerOf, type ServerSession } from "@orchestrator/runtime";
-import { defineResourceSession, type ResourceScope } from "@orchestrator/resource-session";
+import { defineRigApp, type Rig, type Visit } from "@orchestrator/rig-app";
 import { matchTriple, retryUntil, type CameraLease } from "@orchestrator/registry";
 import {
   fitExtrinsicRegression,
@@ -37,7 +37,6 @@ import { saveRecord } from "@orchestrator/record-store";
 import { activeController, type Controller } from "@orchestrator/controller";
 import { saveToController } from "@orchestrator/controller-calibration";
 import type { RigInputs } from "@lib/controller-calibration";
-import { ownGraph } from "@orchestrator/graph";
 import { markerNodes, tripleNodes } from "@orchestrator/graph-nodes";
 import { captureAndRecord } from "@orchestrator/triple-app";
 import { nodeId } from "@lib/orchestrator/graph-contract";
@@ -73,523 +72,493 @@ const CONFIG_PATH = ["config"];
 type MarkerConfig = { cal_marker_size_mm?: number; cal_marker_ratio?: number };
 
 export default function calibrateExtrinsicSession(): ServerSession<typeof calibrateExtrinsic> {
-  return defineResourceSession("calibrate-extrinsic", calibrateExtrinsic, (s) => {
-    let leases: Record<Role, CameraLease> | null = null;
-    let undistort: Undistort | null = null;
-
-    const files = captureAndRecord("calibrate-extrinsic", s,
-      "calibrate-extrinsic: no undistort (pre-calibration) — raw stacks, no wrap"); // spec §capture
-    let trackers: Record<Role, MarkerTracker> | null = null;
-    let servo: MarkerServo | null = null;
-    let motion: MotionLease | null = null;
-    let calibratedFor: Controller | null = null;
-    let previewVolt: { l: Pos; r: Pos } = { l: ORIGIN, r: ORIGIN };
-    let records: ExtrinsicRecord[] = [];
-    /** Both eyes fitted from exactly `records`; cleared when the records change. */
-    let fit: { records: ExtrinsicRecord[]; L: Fit; R: Fit } | null = null;
-
-    // Per-role wall-clock stamp of the last PUBLISHED detection: a frozen
-    // tracker (camera loss) stops stamping, the
-    // freshness ticker flips its telemetry false, and capture re-checks the
-    // raw age — frozen detections are no longer capturable.
-    const DETECTION_STALE_MS = 500;
-    const lastDetectionAt: Record<Role, number> = { L: 0, C: 0, R: 0 };
-    let lastFresh = { L: false, C: false, R: false };
-
-    function detectionFresh(): Record<Role, boolean> {
-      const t = Date.now();
+  return defineRigApp("calibrate-extrinsic", calibrateExtrinsic, {
+    steps: [
+      { id: "intrinsic", label: "Loading center intrinsics" },
+      { id: "records", label: "Loading records" },
+      { id: "actuation", label: "Leasing mirrors" },
+      { id: "trackers", label: "Starting trackers" },
+    ],
+    settings: {
+      setTargetId: ({ role, id }, { targetId }) => ({ targetId: { ...targetId, [role]: id } }),
+    },
+    open: (rig, s) => openVisit(rig, s),
+    moves: ["follow", "findLimits", "runZigzag"],
+    expose(state, telemetry) {
+      const blocks = sequenceBlocks({ ready: telemetry.ready, halted: telemetry.motion_status?.kind === "halted", step: state.step, sequence: telemetry.sequence });
       return {
-        L: t - lastDetectionAt.L <= DETECTION_STALE_MS,
-        C: t - lastDetectionAt.C <= DETECTION_STALE_MS,
-        R: t - lastDetectionAt.R <= DETECTION_STALE_MS,
+        follow: followBlock(telemetry),
+        capture: blocks.capture?.message ?? null,
+        findLimits: blocks.findLimits?.message ?? null,
+        runZigzag: blocks.runZigzag?.message ?? null,
+        stopSequence: null,
       };
-    }
-
-    function publishDetections(): void {
-      if (!trackers) return;
-      const views = detectionViews(trackers);
-      const t = Date.now();
-      for (const role of ["L", "C", "R"] as const)
-        if (views[role]) lastDetectionAt[role] = t;
-      // Center crosshair feed: the tracked centroid (+ frame
-      // size) and its undistort-mapped wide-camera angle for the deg readout.
-      const centerAbs = trackers.C.centerAbsolute;
-      s.telemetry({
-        detection: views,
-        center_cursor: centerAbs,
-        center_angle:
-          centerAbs && undistort ? undistort.angular([centerAbs], true)[0] : null,
-      });
-    }
-
-    function stopServo(): void {
-      servo?.stop();
-      servo = null;
-    }
-
-    const sampleFault = (sinceNs = 0n): ConnectorError | null => {
-      const fresh = detectionFresh();
-      const seen = (role: Role): MarkerSeen => {
-        const { target, detectedAtNs, centerRelative } = trackers![role];
-        return { seen: !!target && fresh[role], detectedAtNs, offset: centerRelative };
-      };
-      return sampleFaultOf({
-        waiting: trackers && !servo && waits ? haltBlock() ?? "The mirrors wait for a command." : null,
-        servo, sinceNs,
-        markers: trackers && { L: seen("L"), C: seen("C"), R: seen("R") },
-      });
-    };
-
-    /** Resolves once the markers, seen after this call, stayed centred; else rejects with why not. */
-    async function settle(signal: AbortSignal): Promise<void> {
-      const sinceNs = hostNowNs();
-      let centredAt: number | null = null;
-      let fault: ConnectorError | null = null;
-      try {
-        await until(() => {
-          const now = sampleFault(sinceNs);
-          if (now) {
-            fault = now;
-            centredAt = null;
-            return false;
-          }
-          return Date.now() - (centredAt ??= Date.now()) >= CENTRED_MS;
-        }, { timeoutMs: SETTLE_TIMEOUT_MS, waitingFor: "centred markers", signal });
-      } catch (error) {
-        throw signal.aborted ? error : fault ?? error;
-      }
-    }
-
-    const sequence = createPlatformSequence({
-      connectors: () => s.connectors,
-      blocked: (command, sequence) => sequenceBlocks({ ready: !!trackers && !!motion, halted: !motionNode().actuationPermitted, step: s.state.step, sequence })[command],
-      settle,
-      capture: async () => void (await captureSample()),
-      publish: (sequence) => s.telemetry({ sequence }),
-    });
-
-    /** Raw volts: the fit does not exist yet. The rig's lag comes with the
-     *  controller, so a newly active controller re-applies it. */
-    function calibrate(): void {
-      const controller = activeController();
-      if (!motion || !leases || !controller || calibratedFor === controller) return;
-      calibratedFor = controller;
-      motion.setCalibration(identityCalibration());
-      if (waits) return;
-      servo?.restart();
-      if (s.state.step === "PRV") follow(previewVolt);
-    }
-
-    /** The drivers went off, and no command came since they can go on again. */
-    let waits = false, linkLost = false;
-    /** Every command that moves the mirrors ends the wait; false while they cannot move. */
-    function resume(): boolean {
-      if (!motionNode().actuationPermitted) return false;
-      if (waits) {
-        if (haltBlock()) return false;
-        waits = false;
-        if (servo) servo.restart();
-        else enterStep(s.state.step);
-      }
-      return true;
-    }
-
-    const refusals = followWithRefusals("calibrate-extrinsic", (refused) => s.telemetry({ refused }));
-    const motionStatus = createLeaseStatus("calibrate-extrinsic", (motion_status) => s.telemetry({ motion_status }));
-
-    function follow(target: { l: Pos; r: Pos }): void {
-      if (motion && motionNode().connected) refusals.follow(motion, "both", { volts: [target.l, target.r] });
-    }
-
-    function mirrorPose(pose: Pose | null): { left: Pos; right: Pos } | null {
-      const left = modelledVolts(pose, "L");
-      const right = modelledVolts(pose, "R");
-      return left && right ? { left, right } : null;
-    }
-
-    /** Switch actuation to match the wizard step (spec §wizard). Called at
-     *  activation and on every `step` change — command handlers that change
-     *  `step` call it directly since `s.setState` doesn't fire `watch` server-side. */
-    function enterStep(step: "CAL" | "FIN" | "PRV"): void {
-      stopServo();
-      if (step !== "CAL") void sequence.stop("The app left the Calibrate step.");
-      if (!trackers || !motion) return;
-      waits = !motionNode().actuationPermitted;
-      if (step === "CAL") {
-        if (waits) return;
-        const { L, C, R } = leases!;
-        servo = startMarkerServo({
-          owner: "calibrate-extrinsic", lease: motion, cameras: { L: L.camera, C: C.camera, R: R.camera },
-          params: (eye) => ({ id: s.state.targetId[eye], kp: s.state.servoGain }),
-          onRefusal: (eye, fault) => (fault === null ? refusals.accept(eye) : refusals.refuse(eye, { code: fault })),
-        });
-        // Mirror the fresh servo's released override slots into state so a stale
-        // engaged echo can't survive a step round-trip (spec §wizard).
-        s.setState("pidOverrideL", { engaged: false, value: null });
-        s.setState("pidOverrideR", { engaged: false, value: null });
-      } else if (step === "PRV") {
-        if (!waits) follow(previewVolt); // the drag-computed preview pose (spec §wizard)
-      } else {
-        motion.halt();
-      }
-    }
-
-    async function persistRecords(): Promise<void> {
-      if (fit) s.telemetry({ finalized: false });
-      fit = null;
-      await write(SCRATCH_PATH, records);
-      s.telemetry({ records, saved: false });
-    }
-
-    async function captureSample(): Promise<{ samples: number }> {
-      const fault = sampleFault();
-      if (fault) throw fault;
-      const { L, C, R } = trackers!;
-      // TOCTOU: SNAPSHOT every tracker-derived value BEFORE any await —
-      // the store read below yields, and the trackers keep ticking, so a
-      // mid-await retarget/loss would mix two frames into one record.
-      const targetL = L.target;
-      const targetC = C.target;
-      const targetR = R.target;
-      const centerAbsolute = C.centerAbsolute;
-      const otherTargets = [...C.otherTargets];
-      const targetIds = { ...s.state.targetId };
-      if (!undistort || !targetL || !targetC || !targetR || !centerAbsolute)
-        throw new ConnectorError("no_marker", "The markers were lost.");
-      // Pair the recorded image with the modelled mirror pose at the
-      // middle of the detection frame's exposure, falling back to the
-      // pose now when the motion thread has no pose for it.
-      const live = mirrorPose(motionNode().poseAt(hostNowNs()));
-      if (!live) throw new ConnectorError("no_pose", "The mirrors report no pose.");
-      const volts = sampleVolts({ L: L.detectedAtNs, R: R.detectedAtNs }, ns => mirrorPose(motionNode().poseAt(ns)), live);
-      const angle = undistort.angular([centerAbsolute], true)[0];
-      // The wide camera's view of the side markers (spec §capture-measurements),
-      // matched by per-eye target id; absent → center fallback.
-      const sideQuad = (id: number): Point2d[] | undefined => {
-        const d = otherTargets.find((o) => o.id === id);
-        return d ? d.slice(0, 4).map((p) => ({ x: p.x, y: p.y })) : undefined;
-      };
-      const side_pts = {
-        L: sideQuad(targetIds.L),
-        R: sideQuad(targetIds.R),
-      };
-      // The independently-adjustable marker sizes at capture.
-      const cfg = await read<MarkerConfig>(CONFIG_PATH, {});
-      const side_mm = cfg.cal_marker_size_mm ?? 60.0;
-      const marker = { side_mm, center_mm: side_mm * (cfg.cal_marker_ratio ?? 1.0) };
-      records = [
-        ...records,
-        {
-          L: { img_pts: targetL.img_pts, obj_pts: targetL.obj_pts, voltage: volts.L },
-          C: { img_pts: targetC.img_pts, obj_pts: targetC.obj_pts, angle, side_pts, marker },
-          R: { img_pts: targetR.img_pts, obj_pts: targetR.obj_pts, voltage: volts.R },
-        },
-      ];
-      await persistRecords();
-      return { samples: records.length };
-    }
-
-    // Resource-scoped activation (spec §teardown): two-stage acquire releases
-    // immediately on either failure; the lease is scope-owned only once both
-    // succeed. The progress monitor freezes at the step an early-return died on.
-    async function activateSession(scope: ResourceScope): Promise<void> {
-      const monitor = s.progressMonitor([
-        { id: "lease", label: "Leasing cameras" },
-        { id: "intrinsic", label: "Loading center intrinsics" },
-        { id: "records", label: "Loading records" },
-        { id: "actuation", label: "Leasing mirrors" },
-        { id: "trackers", label: "Starting trackers" },
-      ]);
-      monitor.start("lease");
-      const matched = await retryUntil(matchTriple, { signal: scope.signal });
-      if (scope.cancelled) {
-        if (matched) releaseLeases(matched);
-        return;
-      }
-      if (!matched) {
-        s.telemetry({ ready: false });
-        s.fail("Cameras unavailable — held by another app or not connected");
-        return; // frozen at "Leasing cameras"
-      }
-      monitor.done("lease");
-      monitor.start("intrinsic");
-      const { undistort: u } = await loadIntrinsic(matched.C.camera);
-      if (scope.cancelled || !u) {
-        releaseLeases(matched);
-        if (!u) {
-          s.telemetry({ ready: false });
-          s.fail("Center camera intrinsic calibration unavailable");
-        }
-        return; // frozen at "Loading center intrinsics"
-      }
-      leases = matched;
-      undistort = u;
-      // Runs last, after everything that reads the cameras.
-      scope.defer(() => {
-        releaseLeases(leases);
-        leases = null;
-        undistort = null;
-      });
-      const { nodes, labels } = tripleNodes({ leases: matched });
-      ownGraph(scope, "calibrate-extrinsic").apply({
-        labels, nodes: { ...nodes, ...markerNodes({ L: matched.L.camera, C: matched.C.camera, R: matched.R.camera }) },
-      });
-      files.attach(scope, { leases: matched, undistort: null });
-      monitor.done("intrinsic");
-      monitor.start("records");
-      records = await read<ExtrinsicRecord[]>(SCRATCH_PATH, []);
-      if (scope.cancelled) return; // frozen at "Loading records" (scope cancel)
-      s.telemetry({ records, saved: false });
-      monitor.done("records");
-
-      monitor.start("actuation");
-      motion = motionNode().acquire("calibrate-extrinsic");
-      scope.push(motion.onFault(({ source, kind }) => {
-        if (source !== "actuation" || kind === "refused") return;
-        waits = true;
-        linkLost = kind === "closed";
-        void sequence.stop(linkLost ? `${LINK_LOST}.` : OUTPUT_OFF, "halted");
-      }));
-      scope.defer(async () => {
-        const held = motion;
-        motion = null;
-        calibratedFor = null;
-        await held?.release();
-      });
-      calibrate();
-      monitor.done("actuation");
-
-      // LIVE mirror pose telemetry: the PosView record head tracks the modelled
-      // mirror pose at a fixed throttle; deduped so an idle mirror publishes
-      // nothing. Doubles as the detection-freshness ticker and applies the raw
-      // calibration for a newly active controller.
-      {
-        let lastSent = "";
-        const ticker = setInterval(() => {
-          calibrate();
-          motionStatus.set(!motionNode().actuationPermitted ? { kind: "halted" }
-            : !waits || s.state.step === "FIN" ? null : haltBlock() ? { kind: "halted", detail: LINK_LOST } : { kind: "waiting", detail: linkLost ? WAITING_LINK : null });
-          const mirror = motion && motionNode().connected ? mirrorPose(motion.poseAt(hostNowNs())) : null;
-          const key = mirror
-            ? `${mirror.left.x},${mirror.left.y},${mirror.right.x},${mirror.right.y}`
-            : "";
-          if (key !== lastSent) {
-            lastSent = key;
-            s.telemetry({ mirror });
-          }
-          const fresh = detectionFresh();
-          if (
-            fresh.L !== lastFresh.L ||
-            fresh.C !== lastFresh.C ||
-            fresh.R !== lastFresh.R
-          ) {
-            lastFresh = fresh;
-            s.telemetry({ detectionFresh: fresh });
-          }
-        }, 100);
-        scope.defer(() => clearInterval(ticker));
-      }
-
-      monitor.start("trackers");
-      trackers = createTrackerTriple(
-        { L: leases.L.camera, C: leases.C.camera, R: leases.R.camera },
-        s.state.targetId,
-        { internal: true },
-      );
-      scope.defer(() => {
-        trackers = stopTriple(trackers);
-      });
-      bindDetections(trackers, scope, publishDetections);
-      // Raw L/C/R previews ride the native `camera:<serial>` pipe (usePipeView).
-      publishSerials(leases, scope, s);
-      // Publish the triple's config path so the renderer opens the per-triple doc
-      // for live marker spacing.
-      s.setState(
-        "configPath",
-        await tripleConfigPath(leases.L.camera, leases.C.camera, leases.R.camera),
-      );
-      scope.defer(() => s.setState("configPath", []));
-      // Stops the servo before the trackers and the motion lease go.
-      scope.defer(() => stopServo());
-      scope.defer(() => sequence.stop("The app closed."));
-      monitor.done("trackers");
-
-      enterStep(s.state.step);
-
-      s.telemetry({ ready: true });
-
-      monitor.complete(); // spin-up finished — clear the overlay
-    }
-
-    return {
-      activate: (scope) => activateSession(scope),
-      idle() {
-        fit = null;
-        sequence.reset();
-        refusals.reset();
-        motionStatus.set(null);
-        s.resetTelemetry([
-          "ready",
-          "detection",
-          "detectionFresh",
-          "center_cursor",
-          "center_angle",
-          "mirror",
-          "finalized",
-          "fin",
-          "sequence",
-        ]);
-      },
-      commands: {
-        async follow() {
-          if (!motion) throw new ConnectorError("not_ready", "The app is not ready.");
-          if (!resume()) throw new ConnectorError("halted", haltBlock()!);
-        },
-        async setTargetId({ role, id }, ctx) {
-          s.setState("targetId", { ...s.state.targetId, [role]: id }, callerOf(ctx));
-          retarget(trackers, role, id);
-          servo?.refresh();
-        },
-        async pidOverrideL(command, ctx) {
-          if ("value" in command) resume();
-          if (!servo) return;
-          s.setState("pidOverrideL", applyPidOverride(servo.override.L, command), callerOf(ctx));
-        },
-        async pidOverrideR(command, ctx) {
-          if ("value" in command) resume();
-          if (!servo) return;
-          s.setState("pidOverrideR", applyPidOverride(servo.override.R, command), callerOf(ctx));
-        },
-        async capture() {
-          return captureSample();
-        },
-        async findLimits(options, ctx) {
-          const run = sequence.findLimits(options, ctx);
-          resume();
-          return run;
-        },
-        async runZigzag(options, ctx) {
-          const run = sequence.runZigzag(options, ctx);
-          resume();
-          return run;
-        },
-        async stopSequence() {
-          await sequence.stop();
-        },
-        async removeRecord({ index }) {
-          records = records.filter((_, i) => i !== index);
-          await persistRecords();
-        },
-        async clearRecords() {
-          records = [];
-          await persistRecords();
-        },
-        async finalize(_arg, ctx) {
-          s.setState("step", "FIN", callerOf(ctx));
-          fit = null;
-          s.telemetry({ finalized: false, fin: null });
-          enterStep("FIN");
-          // Below the fit threshold the SVD returns a silently-plausible
-          // minimum-norm solution — hard-gate the fit (the FIN UI shows the
-          // count against the minimum) instead of persisting junk.
-          if (records.length < MIN_FIT_SAMPLES) {
-            s.telemetry({
-              fin: computeFinStats(records, { L: null, R: null }),
-            });
-            return;
-          }
-          const fitted = records;
-          const [l, r] = await Promise.all([
-            fitExtrinsicRegression(createDataSet(fitted, "L")).catch(() => null),
-            fitExtrinsicRegression(createDataSet(fitted, "R")).catch(() => null),
-          ]);
-          if (fitted !== records) return;
-          fit = l && r ? { records: fitted, L: l, R: r } : null;
-          s.telemetry({
-            finalized: !!fit,
-            // Per-record volt-space residuals of the fit that was just produced.
-            fin: computeFinStats(fitted, { L: l ? l.A2V : null, R: r ? r.A2V : null }),
-          });
-        },
-        async setStep({ step }, ctx) {
-          if (step === "PRV" && !fit) return;
-          // FIN is a review of CAPTURED records — a `?step=FIN` URL seed with
-          // nothing captured lands on an empty review with a live Confirm
-          // button; bounce back to CAL instead.
-          if (step === "FIN" && records.length === 0) return;
-          s.setState("step", step, callerOf(ctx));
-          enterStep(step);
-        },
-        async setPreviewTarget({ p }) {
-          if (!undistort || !fit) return;
-          const [angle] = undistort.angular([p], true);
-          // angle → volt (A2V), NOT the reverse (spec §capture-measurements).
-          const l = fit.L.A2V.predict(angle);
-          const r = fit.R.A2V.predict(angle);
-          previewVolt = { l, r };
-          if (s.state.step === "PRV" && resume()) follow(previewVolt);
-          // Round-trip each volt back through V2A → angle → pixel for the overlay.
-          const cursor_l = undistort.position([fit.L.V2A.predict(l)], true)[0];
-          const cursor_r = undistort.position([fit.R.V2A.predict(r)], true)[0];
-          s.telemetry({ preview: { pos: { L: l, R: r }, cursor_l, cursor_r } });
-        },
-        async confirm() {
-          // Never persist an unfitted / empty dataset — an empty latest record
-          // would SHADOW older good ones at resolve time.
-          const saving = fit;
-          const held = leases;
-          if (!held || !saving) return;
-          // Persist each eye's dataset as a content-hashed record (spec §persistence).
-          const configPath = await tripleConfigPath(held.L.camera, held.C.camera, held.R.camera);
-          const tripleHash = configPath[1]!;
-          const ids = {
-            L: await saveRecord(extrinsicInner(createDataSet(saving.records, "L")), { cameraKey: getCameraKey(held.L.camera), tripleHash, role: "L" }),
-            R: await saveRecord(extrinsicInner(createDataSet(saving.records, "R")), { cameraKey: getCameraKey(held.R.camera), tripleHash, role: "R" }),
-          };
-          const config = await read<TripleConfig>(configPath, {});
-          try {
-            await saveToController([
-              ...(["L", "R"] as const).map((role) => ({
-                kind: "steering" as const,
-                role,
-                camera: held[role].camera.serial,
-                id: ids[role],
-                fit: saving[role],
-                drift: role === "L" ? config.drift_l : config.drift_r,
-                magnification: saving[role].magnification,
-              })),
-              { kind: "rig", config },
-            ]);
-          } catch (error) {
-            report("calibrate-extrinsic", `Saved locally; controller copy not written: ${(error as Error)?.message ?? error}`, "warning");
-          }
-          if (fit === saving) s.telemetry({ saved: true });
-        },
-        ...files.commands,
-      },
-      watch: {
-        step(step) {
-          enterStep(step);
-        },
-        servoGain() {
-          servo?.refresh();
-        },
-      },
-      moves: ["follow", "findLimits", "runZigzag"],
-      expose(state, telemetry) {
-        const blocks = sequenceBlocks({ ready: telemetry.ready, halted: telemetry.motion_status?.kind === "halted", step: state.step, sequence: telemetry.sequence });
-        return {
-          follow: followBlock(telemetry),
-          capture: blocks.capture?.message ?? null,
-          findLimits: blocks.findLimits?.message ?? null,
-          runZigzag: blocks.runZigzag?.message ?? null,
-          stopSequence: null,
-        };
-      },
-      busy() {
-        if (sequence.active) return "calibration sequence in progress";
-        return files.busy();
-      },
-    };
+    },
   });
+}
+
+/** One visit of the app; null: it did not open. */
+async function openVisit(rig: Rig, s: ServerSession<typeof calibrateExtrinsic>): Promise<Visit<typeof calibrateExtrinsic, "setTargetId"> | null> {
+  const { scope } = rig;
+  let leases: Record<Role, CameraLease> | null = null;
+  let undistort: Undistort | null = null;
+
+  const files = captureAndRecord("calibrate-extrinsic", s,
+    "calibrate-extrinsic: no undistort (pre-calibration) — raw stacks, no wrap"); // spec §capture
+  let trackers: Record<Role, MarkerTracker> | null = null;
+  let servo: MarkerServo | null = null;
+  let motion: MotionLease | null = null;
+  let calibratedFor: Controller | null = null;
+  let previewVolt: { l: Pos; r: Pos } = { l: ORIGIN, r: ORIGIN };
+  let records: ExtrinsicRecord[] = [];
+  /** Both eyes fitted from exactly `records`; cleared when the records change. */
+  let fit: { records: ExtrinsicRecord[]; L: Fit; R: Fit } | null = null;
+
+  // Per-role wall-clock stamp of the last PUBLISHED detection: a frozen
+  // tracker (camera loss) stops stamping, the
+  // freshness ticker flips its telemetry false, and capture re-checks the
+  // raw age — frozen detections are no longer capturable.
+  const DETECTION_STALE_MS = 500;
+  const lastDetectionAt: Record<Role, number> = { L: 0, C: 0, R: 0 };
+  let lastFresh = { L: false, C: false, R: false };
+
+  function detectionFresh(): Record<Role, boolean> {
+    const t = Date.now();
+    return {
+      L: t - lastDetectionAt.L <= DETECTION_STALE_MS,
+      C: t - lastDetectionAt.C <= DETECTION_STALE_MS,
+      R: t - lastDetectionAt.R <= DETECTION_STALE_MS,
+    };
+  }
+
+  function publishDetections(): void {
+    if (!trackers) return;
+    const views = detectionViews(trackers);
+    const t = Date.now();
+    for (const role of ["L", "C", "R"] as const)
+      if (views[role]) lastDetectionAt[role] = t;
+    // Center crosshair feed: the tracked centroid (+ frame
+    // size) and its undistort-mapped wide-camera angle for the deg readout.
+    const centerAbs = trackers.C.centerAbsolute;
+    s.telemetry({
+      detection: views,
+      center_cursor: centerAbs,
+      center_angle:
+        centerAbs && undistort ? undistort.angular([centerAbs], true)[0] : null,
+    });
+  }
+
+  function stopServo(): void {
+    servo?.stop();
+    servo = null;
+  }
+
+  const sampleFault = (sinceNs = 0n): ConnectorError | null => {
+    const fresh = detectionFresh();
+    const seen = (role: Role): MarkerSeen => {
+      const { target, detectedAtNs, centerRelative } = trackers![role];
+      return { seen: !!target && fresh[role], detectedAtNs, offset: centerRelative };
+    };
+    return sampleFaultOf({
+      waiting: trackers && !servo && motion?.halted ? haltBlock() ?? "The mirrors wait for a command." : null,
+      servo, sinceNs,
+      markers: trackers && { L: seen("L"), C: seen("C"), R: seen("R") },
+    });
+  };
+
+  /** Resolves once the markers, seen after this call, stayed centred; else rejects with why not. */
+  async function settle(signal: AbortSignal): Promise<void> {
+    const sinceNs = hostNowNs();
+    let centredAt: number | null = null;
+    let fault: ConnectorError | null = null;
+    try {
+      await until(() => {
+        const now = sampleFault(sinceNs);
+        if (now) {
+          fault = now;
+          centredAt = null;
+          return false;
+        }
+        return Date.now() - (centredAt ??= Date.now()) >= CENTRED_MS;
+      }, { timeoutMs: SETTLE_TIMEOUT_MS, waitingFor: "centred markers", signal });
+    } catch (error) {
+      throw signal.aborted ? error : fault ?? error;
+    }
+  }
+
+  const sequence = createPlatformSequence({
+    connectors: () => s.connectors,
+    blocked: (command, sequence) => sequenceBlocks({ ready: !!trackers && !!motion, halted: !motionNode().actuationPermitted, step: s.state.step, sequence })[command],
+    settle,
+    capture: async () => void (await captureSample()),
+    publish: (sequence) => s.telemetry({ sequence }),
+  });
+
+  /** Raw volts: the fit does not exist yet. The rig's lag comes with the
+   *  controller, so a newly active controller re-applies it. */
+  function calibrate(): void {
+    const controller = activeController();
+    if (!motion || !leases || !controller || calibratedFor === controller) return;
+    calibratedFor = controller;
+    motion.setCalibration(identityCalibration());
+    if (motion.halted) return;
+    servo?.restart();
+    if (s.state.step === "PRV") follow(previewVolt);
+  }
+
+  let linkLost = false;
+  /** Every command that moves the mirrors ends the wait; false while they cannot move. */
+  function resume(): boolean {
+    if (!motionNode().actuationPermitted) return false;
+    if (motion?.halted) {
+      if (haltBlock()) return false;
+      motion.wake("both");
+      if (servo) servo.restart();
+      else enterStep(s.state.step);
+    }
+    return true;
+  }
+
+  const refusals = followWithRefusals("calibrate-extrinsic", (refused) => s.telemetry({ refused }));
+  const motionStatus = createLeaseStatus("calibrate-extrinsic", (motion_status) => s.telemetry({ motion_status }));
+
+  function follow(target: { l: Pos; r: Pos }): void {
+    if (motion && motionNode().connected) refusals.follow(motion, "both", { volts: [target.l, target.r] });
+  }
+
+  function mirrorPose(pose: Pose | null): { left: Pos; right: Pos } | null {
+    const left = modelledVolts(pose, "L");
+    const right = modelledVolts(pose, "R");
+    return left && right ? { left, right } : null;
+  }
+
+  /** Switch actuation to match the wizard step (spec §wizard). Called at
+   *  activation and on every `step` change — command handlers that change
+   *  `step` call it directly since `s.setState` doesn't fire `watch` server-side. */
+  function enterStep(step: "CAL" | "FIN" | "PRV"): void {
+    stopServo();
+    if (step !== "CAL") void sequence.stop("The app left the Calibrate step.");
+    if (!trackers || !motion) return;
+    motion.wake("both");
+    if (step === "CAL") {
+      if (motion.halted) return;
+      const { L, C, R } = leases!;
+      servo = startMarkerServo({
+        owner: "calibrate-extrinsic", lease: motion, cameras: { L: L.camera, C: C.camera, R: R.camera },
+        params: (eye) => ({ id: s.state.targetId[eye], kp: s.state.servoGain }),
+        onRefusal: (eye, fault) => (fault === null ? refusals.accept(eye) : refusals.refuse(eye, { code: fault })),
+      });
+      // Mirror the fresh servo's released override slots into state so a stale
+      // engaged echo can't survive a step round-trip (spec §wizard).
+      s.setState("pidOverrideL", { engaged: false, value: null });
+      s.setState("pidOverrideR", { engaged: false, value: null });
+    } else if (step === "PRV") {
+      if (!motion.halted) follow(previewVolt); // the drag-computed preview pose (spec §wizard)
+    } else {
+      motion.halt();
+    }
+  }
+
+  async function persistRecords(): Promise<void> {
+    if (fit) s.telemetry({ finalized: false });
+    fit = null;
+    await write(SCRATCH_PATH, records);
+    s.telemetry({ records, saved: false });
+  }
+
+  async function captureSample(): Promise<{ samples: number }> {
+    const fault = sampleFault();
+    if (fault) throw fault;
+    const { L, C, R } = trackers!;
+    // TOCTOU: SNAPSHOT every tracker-derived value BEFORE any await —
+    // the store read below yields, and the trackers keep ticking, so a
+    // mid-await retarget/loss would mix two frames into one record.
+    const targetL = L.target;
+    const targetC = C.target;
+    const targetR = R.target;
+    const centerAbsolute = C.centerAbsolute;
+    const otherTargets = [...C.otherTargets];
+    const targetIds = { ...s.state.targetId };
+    if (!undistort || !targetL || !targetC || !targetR || !centerAbsolute)
+      throw new ConnectorError("no_marker", "The markers were lost.");
+    // Pair the recorded image with the modelled mirror pose at the
+    // middle of the detection frame's exposure, falling back to the
+    // pose now when the motion thread has no pose for it.
+    const live = mirrorPose(motionNode().poseAt(hostNowNs()));
+    if (!live) throw new ConnectorError("no_pose", "The mirrors report no pose.");
+    const volts = sampleVolts({ L: L.detectedAtNs, R: R.detectedAtNs }, ns => mirrorPose(motionNode().poseAt(ns)), live);
+    const angle = undistort.angular([centerAbsolute], true)[0];
+    // The wide camera's view of the side markers (spec §capture-measurements),
+    // matched by per-eye target id; absent → center fallback.
+    const sideQuad = (id: number): Point2d[] | undefined => {
+      const d = otherTargets.find((o) => o.id === id);
+      return d ? d.slice(0, 4).map((p) => ({ x: p.x, y: p.y })) : undefined;
+    };
+    const side_pts = {
+      L: sideQuad(targetIds.L),
+      R: sideQuad(targetIds.R),
+    };
+    // The independently-adjustable marker sizes at capture.
+    const cfg = await read<MarkerConfig>(CONFIG_PATH, {});
+    const side_mm = cfg.cal_marker_size_mm ?? 60.0;
+    const marker = { side_mm, center_mm: side_mm * (cfg.cal_marker_ratio ?? 1.0) };
+    records = [
+      ...records,
+      {
+        L: { img_pts: targetL.img_pts, obj_pts: targetL.obj_pts, voltage: volts.L },
+        C: { img_pts: targetC.img_pts, obj_pts: targetC.obj_pts, angle, side_pts, marker },
+        R: { img_pts: targetR.img_pts, obj_pts: targetR.obj_pts, voltage: volts.R },
+      },
+    ];
+    await persistRecords();
+    return { samples: records.length };
+  }
+
+  // Not `rig.cameras()`: that asks for the calibration this app makes.
+  rig.step("cameras");
+  const matched = await retryUntil(matchTriple, { signal: scope.signal });
+  if (scope.cancelled) {
+    if (matched) releaseLeases(matched);
+    return null;
+  }
+  if (!matched) {
+    s.fail("Cameras unavailable — held by another app or not connected");
+    return null; // frozen at "Leasing cameras"
+  }
+  rig.step("intrinsic");
+  const { undistort: u } = await loadIntrinsic(matched.C.camera);
+  if (scope.cancelled || !u) {
+    releaseLeases(matched);
+    if (!u) s.fail("Center camera intrinsic calibration unavailable");
+    return null; // frozen at "Loading center intrinsics"
+  }
+  leases = matched;
+  undistort = u;
+  // Runs last, after everything that reads the cameras.
+  scope.defer(() => {
+    releaseLeases(leases);
+    leases = null;
+    undistort = null;
+  });
+  const { nodes, labels } = tripleNodes({ leases: matched });
+  rig.graph().apply({
+    labels, nodes: { ...nodes, ...markerNodes({ L: matched.L.camera, C: matched.C.camera, R: matched.R.camera }) },
+  });
+  rig.step("records");
+  records = await read<ExtrinsicRecord[]>(SCRATCH_PATH, []);
+  if (scope.cancelled) return null; // frozen at "Loading records" (scope cancel)
+  s.telemetry({ records, saved: false });
+
+  rig.step("actuation");
+  motion = motionNode().acquire("calibrate-extrinsic");
+  scope.push(motion.onFault(({ source, kind }) => {
+    if (source !== "actuation" || kind === "refused") return;
+    linkLost = kind === "closed";
+    void sequence.stop(linkLost ? `${LINK_LOST}.` : OUTPUT_OFF, "halted");
+  }));
+  scope.defer(async () => {
+    const held = motion;
+    motion = null;
+    calibratedFor = null;
+    await held?.release();
+  });
+  calibrate();
+
+  // LIVE mirror pose telemetry: the PosView record head tracks the modelled
+  // mirror pose at a fixed throttle; deduped so an idle mirror publishes
+  // nothing. Doubles as the detection-freshness ticker and applies the raw
+  // calibration for a newly active controller.
+  {
+    let lastSent = "";
+    const ticker = setInterval(() => {
+      calibrate();
+      motionStatus.set(!motionNode().actuationPermitted ? { kind: "halted" }
+        : !motion?.halted || s.state.step === "FIN" ? null : haltBlock() ? { kind: "halted", detail: LINK_LOST } : { kind: "waiting", detail: linkLost ? WAITING_LINK : null });
+      const mirror = motion && motionNode().connected ? mirrorPose(motion.poseAt(hostNowNs())) : null;
+      const key = mirror
+        ? `${mirror.left.x},${mirror.left.y},${mirror.right.x},${mirror.right.y}`
+        : "";
+      if (key !== lastSent) {
+        lastSent = key;
+        s.telemetry({ mirror });
+      }
+      const fresh = detectionFresh();
+      if (
+        fresh.L !== lastFresh.L ||
+        fresh.C !== lastFresh.C ||
+        fresh.R !== lastFresh.R
+      ) {
+        lastFresh = fresh;
+        s.telemetry({ detectionFresh: fresh });
+      }
+    }, 100);
+    scope.defer(() => clearInterval(ticker));
+  }
+
+  rig.step("trackers");
+  trackers = createTrackerTriple(
+    { L: leases.L.camera, C: leases.C.camera, R: leases.R.camera },
+    s.state.targetId,
+    { internal: true },
+  );
+  scope.defer(() => {
+    trackers = stopTriple(trackers);
+  });
+  bindDetections(trackers, scope, publishDetections);
+  // Raw L/C/R previews ride the native `camera:<serial>` pipe (usePipeView).
+  publishSerials(leases, scope, s);
+  // Publish the triple's config path so the renderer opens the per-triple doc
+  // for live marker spacing.
+  s.setState(
+    "configPath",
+    await tripleConfigPath(leases.L.camera, leases.C.camera, leases.R.camera),
+  );
+  scope.defer(() => s.setState("configPath", []));
+  // Stops the servo before the trackers and the motion lease go.
+  scope.defer(() => stopServo());
+  scope.defer(() => sequence.stop("The app closed."));
+
+  files.attach(scope, { leases: matched, undistort: null });
+  enterStep(s.state.step);
+
+  return {
+    commands: {
+      async follow() {
+        if (!motion) throw new ConnectorError("not_ready", "The app is not ready.");
+        if (!resume()) throw new ConnectorError("halted", haltBlock()!);
+      },
+      async pidOverrideL(command, ctx) {
+        if ("value" in command) resume();
+        if (!servo) return;
+        s.setState("pidOverrideL", applyPidOverride(servo.override.L, command), callerOf(ctx));
+      },
+      async pidOverrideR(command, ctx) {
+        if ("value" in command) resume();
+        if (!servo) return;
+        s.setState("pidOverrideR", applyPidOverride(servo.override.R, command), callerOf(ctx));
+      },
+      async capture() {
+        return captureSample();
+      },
+      async findLimits(options, ctx) {
+        const run = sequence.findLimits(options, ctx);
+        resume();
+        return run;
+      },
+      async runZigzag(options, ctx) {
+        const run = sequence.runZigzag(options, ctx);
+        resume();
+        return run;
+      },
+      async stopSequence() {
+        await sequence.stop();
+      },
+      async removeRecord({ index }) {
+        records = records.filter((_, i) => i !== index);
+        await persistRecords();
+      },
+      async clearRecords() {
+        records = [];
+        await persistRecords();
+      },
+      async finalize(_arg, ctx) {
+        s.setState("step", "FIN", callerOf(ctx));
+        fit = null;
+        s.telemetry({ finalized: false, fin: null });
+        enterStep("FIN");
+        // Below the fit threshold the SVD returns a silently-plausible
+        // minimum-norm solution — hard-gate the fit (the FIN UI shows the
+        // count against the minimum) instead of persisting junk.
+        if (records.length < MIN_FIT_SAMPLES) {
+          s.telemetry({
+            fin: computeFinStats(records, { L: null, R: null }),
+          });
+          return;
+        }
+        const fitted = records;
+        const [l, r] = await Promise.all([
+          fitExtrinsicRegression(createDataSet(fitted, "L")).catch(() => null),
+          fitExtrinsicRegression(createDataSet(fitted, "R")).catch(() => null),
+        ]);
+        if (fitted !== records) return;
+        fit = l && r ? { records: fitted, L: l, R: r } : null;
+        s.telemetry({
+          finalized: !!fit,
+          // Per-record volt-space residuals of the fit that was just produced.
+          fin: computeFinStats(fitted, { L: l ? l.A2V : null, R: r ? r.A2V : null }),
+        });
+      },
+      async setStep({ step }, ctx) {
+        if (step === "PRV" && !fit) return;
+        // FIN is a review of CAPTURED records — a `?step=FIN` URL seed with
+        // nothing captured lands on an empty review with a live Confirm
+        // button; bounce back to CAL instead.
+        if (step === "FIN" && records.length === 0) return;
+        s.setState("step", step, callerOf(ctx));
+        enterStep(step);
+      },
+      async setPreviewTarget({ p }) {
+        if (!undistort || !fit) return;
+        const [angle] = undistort.angular([p], true);
+        // angle → volt (A2V), NOT the reverse (spec §capture-measurements).
+        const l = fit.L.A2V.predict(angle);
+        const r = fit.R.A2V.predict(angle);
+        previewVolt = { l, r };
+        if (s.state.step === "PRV" && resume()) follow(previewVolt);
+        // Round-trip each volt back through V2A → angle → pixel for the overlay.
+        const cursor_l = undistort.position([fit.L.V2A.predict(l)], true)[0];
+        const cursor_r = undistort.position([fit.R.V2A.predict(r)], true)[0];
+        s.telemetry({ preview: { pos: { L: l, R: r }, cursor_l, cursor_r } });
+      },
+      async confirm() {
+        // Never persist an unfitted / empty dataset — an empty latest record
+        // would SHADOW older good ones at resolve time.
+        const saving = fit;
+        const held = leases;
+        if (!held || !saving) return;
+        // Persist each eye's dataset as a content-hashed record (spec §persistence).
+        const configPath = await tripleConfigPath(held.L.camera, held.C.camera, held.R.camera);
+        const tripleHash = configPath[1]!;
+        const ids = {
+          L: await saveRecord(extrinsicInner(createDataSet(saving.records, "L")), { cameraKey: getCameraKey(held.L.camera), tripleHash, role: "L" }),
+          R: await saveRecord(extrinsicInner(createDataSet(saving.records, "R")), { cameraKey: getCameraKey(held.R.camera), tripleHash, role: "R" }),
+        };
+        const config = await read<TripleConfig>(configPath, {});
+        try {
+          await saveToController([
+            ...(["L", "R"] as const).map((role) => ({
+              kind: "steering" as const,
+              role,
+              camera: held[role].camera.serial,
+              id: ids[role],
+              fit: saving[role],
+              drift: role === "L" ? config.drift_l : config.drift_r,
+              magnification: saving[role].magnification,
+            })),
+            { kind: "rig", config },
+          ]);
+        } catch (error) {
+          report("calibrate-extrinsic", `Saved locally; controller copy not written: ${(error as Error)?.message ?? error}`, "warning");
+        }
+        if (fit === saving) s.telemetry({ saved: true });
+      },
+      ...files.commands,
+    },
+    watch: {
+      step(step) {
+        enterStep(step);
+      },
+      targetId(ids) {
+        for (const role of ["L", "C", "R"] as const) retarget(trackers, role, ids[role]);
+        servo?.refresh();
+      },
+      servoGain() {
+        servo?.refresh();
+      },
+    },
+    busy() {
+      if (sequence.active) return "calibration sequence in progress";
+      return files.busy();
+    },
+  };
 }

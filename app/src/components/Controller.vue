@@ -22,14 +22,6 @@ const telemetry = session.telemetry;
 const unknown = computed(() => orchestratorDown.value !== null);
 const connected = computed(() => telemetry.connected && !unknown.value);
 const pending = computed(() => telemetry.pending && !unknown.value);
-const vendorId = computed({
-  get: () => session.state.vendorId,
-  set: (v: string) => (session.state.vendorId = v),
-});
-const productId = computed({
-  get: () => session.state.productId,
-  set: (v: string) => (session.state.productId = v),
-});
 const connect = () => session.call("connect", undefined);
 const disconnect = () => session.call("disconnect", undefined);
 
@@ -58,7 +50,7 @@ const tooltip = computed(() => {
 });
 
 const idTitle = computed(() =>
-  unknown.value ? tooltip.value : pending.value ? "Connecting" : connected.value ? "Connected — disconnect to edit" : undefined);
+  unknown.value ? tooltip.value : pending.value ? "Connecting" : connected.value ? "Connected" : undefined);
 
 const indicator = useTemplateRef<HTMLDivElement>("indicator");
 const size = new ElementSize(indicator);
@@ -111,19 +103,11 @@ onMounted(connect);
                 <div class="title">Controller Unit</div>
                 <div class="config">
                     <span>Vendor ID:</span
-                    ><input
-                        v-model="vendorId"
-                        :disabled="connected || pending || unknown"
-                        :title="idTitle"
-                    />
+                    ><span class="id" :title="idTitle">{{ session.state.vendorId }}</span>
                 </div>
                 <div class="config">
                     <span>Product ID:</span
-                    ><input
-                        v-model="productId"
-                        :disabled="connected || pending || unknown"
-                        :title="idTitle"
-                    />
+                    ><span class="id" :title="idTitle">{{ session.state.productId }}</span>
                 </div>
                 <button v-if="!connected" :title="unknown ? tooltip : 'Connect to the controller'" @click="connect" :disabled="pending || unknown">
                     Connect
@@ -232,22 +216,15 @@ div.indicator {
                 text-wrap: nowrap;
             }
 
-            &:focus-within {
-                border-bottom: 2px solid var(--border-muted);
-            }
-
             margin: 0.4em 0;
         }
 
-        input {
+        .id {
             width: 6ch;
-            text-align: center;
-            background: none;
+            padding: 1px 2px;
             border: 2px solid transparent;
+            text-align: center;
             color: var(--text-dim);
-            outline: none !important;
-            font-size: inherit;
-            font-family: inherit;
         }
 
         button {

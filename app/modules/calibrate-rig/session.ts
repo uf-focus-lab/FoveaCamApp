@@ -13,9 +13,10 @@ import { ConnectorError, connectorError, TARGET_PROVIDER } from "@lib/connector/
 import { resolveBaseline } from "@lib/calibration-data";
 import { EXTRINSIC_STORE, INTRINSIC_STORE } from "@lib/calibration-records";
 import { EYES, type Eye } from "@lib/eyes";
+import type { CalibratedTriple } from "@orchestrator/calibration";
 import { holdExposure, type ExposureHold } from "@orchestrator/camera-settings";
 import { modelledVolts, motionNode } from "@orchestrator/motion-node";
-import { createLeaseStatus, haltBlock, haltReason, useMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import { createLeaseStatus, haltBlock, haltReason, type MotionSession } from "@orchestrator/motion-session";
 import { defineRigApp, type Rig, type Visit } from "@orchestrator/rig-app";
 import type { ServerSession } from "@orchestrator/runtime";
 import { findPlatform } from "@orchestrator/platform-link";
@@ -39,9 +40,10 @@ const RANGE_MARGIN = 0.98;
 
 export default function calibrateRigSession(): ServerSession<typeof calibrateRig> {
   return defineRigApp("calibrate-rig", calibrateRig, {
-    camerasOptional: true,
-    files: null,
-    open: openVisit,
+    async open(rig, s) {
+      const triple = await rig.cameras();
+      return rig.scope.cancelled ? null : openVisit(rig, triple, s);
+    },
     moves: ["start", "nextPlacement"],
     expose(_state, telemetry) {
       // `apply`, `revert` and `resend` change how every app steers, so only the app itself offers them.
@@ -57,7 +59,9 @@ export default function calibrateRigSession(): ServerSession<typeof calibrateRig
 }
 
 /** One visit of the app; without the cameras it only says what is missing. */
-function openVisit({ scope, triple, graph, every }: Rig<true>, s: ServerSession<typeof calibrateRig>): Visit<typeof calibrateRig, never> {
+function openVisit(rig: Rig, triple: CalibratedTriple | null, s: ServerSession<typeof calibrateRig>): Visit<typeof calibrateRig> {
+  const { scope, every } = rig;
+  const graph = rig.graph();
   let session: MotionSession | null = null;
   let aimed: Record<Eye, Point2d> | null = null;
   const motionStatus = createLeaseStatus("calibrate-rig", (motion_status) => { s.telemetry({ motion_status }); judge(); });
@@ -218,8 +222,8 @@ function openVisit({ scope, triple, graph, every }: Rig<true>, s: ServerSession<
 
   if (triple) {
     graph.apply(rigGraph(triple, null));
-    session = useMotionLease(scope, {
-      owner: "calibrate-rig", triple, stands: motionStatus.set,
+    session = rig.mirrors({
+      stands: motionStatus.set,
       aim() { if (aimed) session?.follow("both", { volts: [aimed.L, aimed.R] }); },
     });
     scope.defer(s.connectors.onPeers(judge));

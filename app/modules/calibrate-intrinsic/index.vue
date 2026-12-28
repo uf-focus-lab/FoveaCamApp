@@ -9,7 +9,7 @@ You may find the full license in project root directory.
   Behavior spec: docs/spec/application/calibrate-intrinsic.md.
 -->
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onUnmounted, ref, watch } from "vue";
 import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import { calibrateIntrinsic, MIN_SOLVE_SAMPLES, type RecordThumb } from "./contract";
@@ -70,9 +70,9 @@ const activeView = computed(() =>
   state.activeSerial ? telemetry.views[state.activeSerial] : null,
 );
 
-onMounted(() => session.call("refresh", undefined));
+watch(() => telemetry.ready, (ready) => { if (ready) void session.call("refresh", undefined); }, { immediate: true });
 onUnmounted(() => {
-  if (state.activeSerial) session.call("deselect", undefined);
+  if (state.activeSerial) void session.call("deselect", undefined, { expected: ["not_ready"] }); // closing the app does it too
 });
 
 function degrees(rad: number): string {
@@ -97,7 +97,7 @@ const pendingWrites = usePendingWrites();
 </script>
 
 <template>
-  <NoCameras v-if="!state.activeSerial && !views.length" class="none" @refresh="session.call('refresh', undefined)" />
+  <NoCameras v-if="!state.activeSerial && !views.length" class="none" :disabled="!telemetry.ready" @refresh="session.call('refresh', undefined)" />
   <div v-else-if="!state.activeSerial" class="items">
     <div class="picker-head">
       <h1 style="margin: 0; padding: 0">Select a camera to calibrate</h1>

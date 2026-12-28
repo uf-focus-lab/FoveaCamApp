@@ -2,12 +2,12 @@
 // The session client's optimistic state against a real session over a real port.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { effectScope } from "vue";
-import { Channel, defineContract, topic, type Endpoint } from "@lib/orchestrator/protocol";
+import { Channel, cmd, defineContract, topic, type Endpoint } from "@lib/orchestrator/protocol";
 import { ControlMeter, approximateBytes } from "@lib/orchestrator/control-meter";
 import { ServerSession } from "@orchestrator/runtime";
 
 const contract = defineContract({
-  state: { gain: 0 }, telemetry: { level: 0 }, frames: [] as const, commands: {},
+  state: { gain: 0 }, telemetry: { level: 0 }, frames: [] as const, commands: { hold: cmd<void, number>() },
 });
 const settle = () => new Promise(resolve => setTimeout(resolve, 20));
 const { port1, port2 } = new MessageChannel();
@@ -26,7 +26,7 @@ beforeAll(async () => {
       connectOrchestrator: () => { for (const fn of [...listeners]) fn({ data: "orchestrator:port", ports: [port1] }); },
     },
   });
-  session = new ServerSession("s", contract);
+  session = new ServerSession("s", contract).command("hold", async () => session.state.gain);
   const endpoint: Endpoint = {
     post: data => port2.postMessage(data),
     onMessage: cb => { port2.onmessage = e => cb(e.data); },
@@ -39,8 +39,10 @@ beforeAll(async () => {
 afterAll(() => { port1.close(); port2.close(); vi.unstubAllGlobals(); });
 
 describe("state echoes", () => {
+  let { state, call } = {} as import("@lib/orchestrator/client").Session<typeof contract>;
+  beforeAll(() => { ({ state, call } = effectScope().run(() => client.useSession(contract, "s"))!); });
+
   it("drop a value older than the newest local edit and keep a correction of it", async () => {
-    const { state } = effectScope().run(() => client.useSession(contract, "s"))!;
     await settle();
     session.setState("gain", 1);
     await settle();
@@ -51,7 +53,7 @@ describe("state echoes", () => {
     state.gain = 4;
     session.setState("gain", 2);
     state.gain = 30;
-    await settle();
+    await vi.waitFor(() => expect(state.gain).not.toBe(30));
     expect(session.state.gain).toBe(10);
     expect(state.gain).toBe(10);
 
@@ -61,12 +63,25 @@ describe("state echoes", () => {
     await settle();
     expect(state.gain).toBe(6);
   });
+
+  it("a refused value gives way to the session's", async () => {
+    session.onAdmit((next) => { if (typeof next.gain !== "number") throw new Error("no number"); return next; });
+    state.gain = "" as never;
+    expect(state.gain).toBe("");
+    await vi.waitFor(() => expect(state.gain).toBe(6));
+    expect(session.state.gain).toBe(6);
+  });
+
+  it("a command finds every value set before it", async () => {
+    for (const gain of [7, 8, 9]) state.gain = gain;
+    expect(await call("hold")).toBe(9);
+  });
 });
 
 describe("control meter", () => {
   it("counts what crossed the port per topic and direction", () => {
     const { in: received, out: sent } = meter.snapshot();
-    expect(received["set:s"]!.messages).toBeGreaterThanOrEqual(3);
+    expect(received["patch:s"]!.messages).toBeGreaterThanOrEqual(3);
     expect(sent["st:s"]!.messages).toBeGreaterThan(0);
     expect(sent["st:s"]!.bytes).toBeGreaterThan(0);
   });

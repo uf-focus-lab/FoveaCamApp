@@ -304,6 +304,7 @@ out({ at: "boot", app, sessions: Object.keys(first), idling: atBoot, ...resource
     seen: Object.keys(w.pipes()).length === seen,
   };
 
+  const listed = w.telemetry.list?.map(({ serial }: { serial: string }) => serial); // gone with the visit
   const from = performance.now();
   // A switch: the app ends unless it is busy, and its window goes once it is ending.
   const said = [...w.errors]; // what a session says of the mirrors going off reaches no window
@@ -322,7 +323,7 @@ out({ at: "boot", app, sessions: Object.keys(first), idling: atBoot, ...resource
   const after = await agent({ kind: "snapshot", session: "controller" });
   const row = resources(!BRIEF);
   out({ at: "visit", app, reload, picture, spun, running, kinds, seen, drained, opens: { ...opens }, drain: quiesced && events.some((step) => step.startsWith("sessions drained")) ? "ok" : busy ?? events, disarmed, powered: left, poweredAfter: powered, connected, enabled, used,
-    owners: after.telemetry.motion?.lanes.map((l: any) => `${l.state}/${l.owner}`), listed: w.telemetry.list?.map(({ serial }: { serial: string }) => serial), blocked: w.telemetry.scan_blocked ?? w.telemetry.blocked, errors: [...new Set(said)], status: w.status.error, ...row });
+    owners: after.telemetry.motion?.lanes.map((l: any) => `${l.state}/${l.owner}`), listed, blocked: w.telemetry.scan_blocked ?? w.telemetry.blocked, errors: [...new Set(said)], status: w.status.error, ...row });
   if (!BRIEF) out({ at: "idling", app, ...await idling(500) });
 }
 

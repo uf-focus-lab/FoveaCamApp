@@ -70,6 +70,8 @@ export const calibrateDynamics = defineContract({
   hardware: true,
   state: {},
   telemetry: {
+    /** The app is open. */
+    ready: false as boolean,
     preparedAt: 0 as number,
     phase: "idle" as "idle" | "preparing" | "running" | "restoring" | "fault",
     /** Why a run on the rig cannot start, looked at while none runs; a simulated run does not ask. */

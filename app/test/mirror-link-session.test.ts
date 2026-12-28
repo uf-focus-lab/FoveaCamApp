@@ -139,15 +139,26 @@ vi.mock("@orchestrator/motion-node", async (original) => {
     const into = ((ctl.hostNs - phaseAnchorNs) % from + from) % from;
     return ctl.hostNs - into * BigInt(carryPhase.toUs) / BigInt(carryPhase.fromUs);
   };
+  const standing = new Set<string>();
+  const moving = (eye: string) => (eye === "both" ? ["L", "R"] : [eye]).filter(lane => !standing.has(lane));
   const lease = {
     energize: () => {},
+    get halted() { return !moving("both").length; },
+    moving,
+    wake: (eye: string) => ctl.permitted ? (eye === "both" ? ["L", "R"] : [eye]).filter(lane => standing.delete(lane)) : [],
     poseAt: () => ctl.pose,
     setCalibration: () => void m.calibrations++,
-    follow: (eye: string, target: Record<string, any>) => {
+    follow: (to: string, whole: Record<string, any>) => {
+      const lanes = moving(to), one = to === "both" && lanes.length === 1;
+      if (!lanes.length || one && !Object.values(whole).some(Array.isArray)) return [];
+      const eye = one ? lanes[0]! : to;
+      const target = one ? Object.fromEntries(Object.entries(whole).map(([key, value]) =>
+        [key, Array.isArray(value) ? value[eye === "L" ? 0 : 1] : value])) : whole;
       const taken = m.follows.at(-1)?.target;
       if (m.refuseFollow && JSON.stringify(target) !== JSON.stringify(taken)) throw Object.assign(new Error("Range"), { code: "Range" });
       m.follows.push({ eye, target: structuredClone(target) });
-      for (const lane of eye === "both" ? ["L", "R"] : [eye]) m.lanes[lane] = structuredClone(target);
+      for (const lane of lanes) m.lanes[lane] = structuredClone(target);
+      return lanes;
     },
     prepareScan: async () => { await m.searching; return true; },
     scan: (eye: string, program: Program, opts: ScanPhase) => {
@@ -186,8 +197,12 @@ vi.mock("@orchestrator/motion-node", async (original) => {
       return () => void (m.exposureCbs = m.exposureCbs.filter(x => x !== cb));
     },
     onFault: (cb: (f: any) => void) => {
-      m.faultCbs.push(cb);
-      return () => void (m.faultCbs = m.faultCbs.filter(x => x !== cb));
+      const heard = (f: any) => {
+        if (f.source === "actuation" && f.kind !== "refused") for (const lane of ["L", "R"]) standing.add(lane);
+        cb(f);
+      };
+      m.faultCbs.push(heard);
+      return () => void (m.faultCbs = m.faultCbs.filter(x => x !== heard));
     },
     release: async () => {
       m.released++;
@@ -203,6 +218,7 @@ vi.mock("@orchestrator/motion-node", async (original) => {
       probe: () => null,
       acquire: () => {
         m.acquired++;
+        standing.clear();
         return lease;
       },
     }),

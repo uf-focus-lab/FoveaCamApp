@@ -100,7 +100,7 @@ export type NativeTrackSource = TrackSource;
 type NodeLink =
   | { kind: "exposures"; camera: CameraName; sink: string; unlink: (() => void) | null }
   | { kind: "pose"; eye: Lane; sink: string; unlink: (() => void) | null }
-  | { kind: "setpoint"; eye: Eye; sink: string; unlink: (() => void) | null };
+  | { kind: "setpoint"; eye: Lane; sink: string; unlink: (() => void) | null };
 
 /** How the node opens the native stream (core/Motion `open`), injectable. */
 export type MotionOpener = (controller: Controller, options?: Options) => Motion;
@@ -121,6 +121,12 @@ export interface AcquireOptions {
 export interface MotionLease {
   readonly owner: string;
   readonly eyes: readonly Lane[];
+  /** Every eye of the lease stands: the drivers went off, and no command named one since. */
+  readonly halted: boolean;
+  /** Of `eye`, what a send reaches: the eyes that do not stand. */
+  moving(eye: Eye): readonly Lane[];
+  /** A command names `eye`. Returns the eyes it woke; none while the output is off. */
+  wake(eye: Eye): readonly Lane[];
   /** Resolves once the drivers are on; rejects when they may not be. Commands
    *  ask for it themselves and report a refusal through `onFault`. */
   energize(): Promise<void>;
@@ -130,9 +136,10 @@ export interface MotionLease {
   /** Each camera's shortest time from close to next open, kept across
    *  reconnects until the last lease is released. */
   setReadout(readoutUs: Partial<Record<CameraName, number>>): void;
-  /** Throws with a PlannerFault `code` and `lane` for a target out of range;
+  /** Sends the target to the eyes that do not stand, and returns them; a direction goes to both or to none.
+   *  Throws with a PlannerFault `code` and `lane` for a target out of range;
    *  a refused request leaves the running program and the drivers as they were. */
-  follow(eye: Eye, target: Target): void;
+  follow(eye: Eye, target: Target): readonly Lane[];
   /** Rejects with a PlannerFault `code` when refused from rest, or "Superseded" when a newer command of its eyes, a halt or a release
    *  came while it was searched for; returns the planned timing of each requested eye. */
   scan(eye: Eye, program: ScanProgram, options?: ScanPhase): Promise<ScanResult>;
@@ -159,8 +166,8 @@ export interface MotionLease {
   linkPose(eye: Lane, sink: string): () => void;
   /** Lets the native node `source` (a `mirror-out`) aim the eye, sample by sample
    *  as `follow` would; re-linked on every reconnect. A halt or a hold of the eye
-   *  ends it for good: drive again to go on. */
-  drive(eye: Eye, source: string): () => void;
+   *  ends it for good: drive again to go on. An eye that stands is not linked. */
+  drive(eye: Lane, source: string): () => void;
   /** Lets a native brick feed track `id`; re-linked on every reconnect. */
   attachTrackSource(id: number, source: NativeTrackSource): () => void;
   /** Brakes the lease's eyes (default all of them) to rest; the other owner's eye keeps moving. */
@@ -206,6 +213,14 @@ function eyesOf(eye: Eye): Lane[] {
   return eye === "both" ? [...LANES] : [eye];
 }
 
+/** One eye's part of a pair [left, right]; null for a direction, which only both eyes can take. */
+function partOf(target: Target, eye: Lane): Target | null {
+  const of = LANES.indexOf(eye);
+  if ("volts" in target && Array.isArray(target.volts)) return { volts: target.volts[of]! };
+  if ("angles" in target && Array.isArray(target.angles)) return { angles: target.angles[of]! };
+  return null;
+}
+
 function defaultOpener(): MotionOpener {
   const require = createRequire(import.meta.url);
   return (controller, options) =>
@@ -218,6 +233,8 @@ export class MotionNode {
   private readonly arbiter = new ActuationArbiter();
   private readonly leases = new Set<MotionLeaseImpl>();
   private readonly eyeOwner: Record<Lane, MotionLeaseImpl | null> = { L: null, R: null };
+  /** **An eye stands from a halt until a command names it.** Every time the drivers go off is a halt. */
+  private readonly standing = new Set<Lane>();
   private readonly trackOwner = new Map<number, MotionLeaseImpl>();
   private readonly exposureListeners = new Set<(record: ExposureRecord) => void>();
   private readonly faultListeners = new Set<(fault: LeaseFault) => void>();
@@ -388,13 +405,27 @@ export class MotionNode {
       if (holder) throw new Error(`The ${eye} mirror is held by ${holder.owner}`);
     }
     const lease = new MotionLeaseImpl(this, owner, eyes, this.arbiter.acquire(owner, { profile: opts.profile }));
-    for (const eye of eyes) this.eyeOwner[eye] = lease;
+    for (const eye of eyes) {
+      this.eyeOwner[eye] = lease;
+      this.standing.add(eye);
+    }
+    this.wake(eyes); // opening is a command
     this.leases.add(lease);
     if (opts.from !== undefined) {
       this.inputs.push({ from: opts.from, port: owner, type: opts.type ?? { kind: "analysis", schema: "motion" } });
       this.draw();
     }
     return lease;
+  }
+
+  /** @internal */
+  moving(eyes: readonly Lane[]): Lane[] {
+    return eyes.filter(eye => !this.standing.has(eye));
+  }
+
+  /** @internal */
+  wake(eyes: readonly Lane[]): Lane[] {
+    return this.actuationPermitted ? eyes.filter(eye => this.standing.delete(eye)) : [];
   }
 
   /** Releases every lease `owner` still holds: the safety net behind a
@@ -563,6 +594,7 @@ export class MotionNode {
   }
 
   private refuse(kind: ActuationRefusal["kind"], detail: string): void {
+    for (const eye of LANES) this.standing.add(eye);
     const refusal: ActuationRefusal = { source: "actuation", kind, detail };
     this.faultListeners.forEach(cb => cb(refusal));
   }
@@ -626,6 +658,20 @@ class MotionLeaseImpl implements MotionLease {
       if (!this.eyes.includes(eye)) throw new Error(`${this.owner} does not hold the ${eye} mirror`);
   }
 
+  get halted(): boolean {
+    return !this.node.moving(this.eyes).length;
+  }
+
+  moving(eye: Eye): readonly Lane[] {
+    return this.node.moving(eyesOf(eye));
+  }
+
+  wake(eye: Eye): readonly Lane[] {
+    if (this.released) return [];
+    this.own(eyesOf(eye));
+    return this.node.wake(eyesOf(eye));
+  }
+
   private engage(): void {
     if (this.energizing || (this.energized && this.node.driving)) return;
     const pending = this.energize();
@@ -658,11 +704,15 @@ class MotionLeaseImpl implements MotionLease {
     this.node.applyReadout(readoutUs);
   }
 
-  follow(eye: Eye, target: Target): void {
-    const motion = this.live();
-    this.own(eyesOf(eye));
-    motion.follow(eye, target);
+  follow(eye: Eye, target: Target): readonly Lane[] {
+    const motion = this.live(), eyes = eyesOf(eye);
+    this.own(eyes);
+    const moving = this.moving(eye), only = moving.length < eyes.length ? moving[0] : undefined;
+    const sent = !moving.length ? null : only ? partOf(target, only) : target;
+    if (!sent) return [];
+    motion.follow(only ?? eye, sent);
     this.engage();
+    return moving;
   }
 
   async scan(eye: Eye, program: ScanProgram, options?: ScanPhase): Promise<ScanResult> {
@@ -765,8 +815,9 @@ class MotionLeaseImpl implements MotionLease {
     return this.linkNode({ kind: "pose", eye, sink, unlink: null });
   }
 
-  drive(eye: Eye, source: string): () => void {
-    this.own(eyesOf(eye));
+  drive(eye: Lane, source: string): () => void {
+    this.own([eye]);
+    if (!this.moving(eye).length) return () => {};
     const end = this.linkNode({ kind: "setpoint", eye, sink: source, unlink: null });
     if (this.node.liveMotion) this.engage();
     return end;
@@ -800,7 +851,7 @@ class MotionLeaseImpl implements MotionLease {
       entry.unlink = motion.linkTrack(id, entry.source);
     }
     for (const link of this.nodeLinks) {
-      if (link.unlink) continue;
+      if (link.unlink || link.kind === "setpoint" && !this.moving(link.eye).length) continue;
       try {
         link.unlink = connectNode(motion, link);
       } catch (error) {

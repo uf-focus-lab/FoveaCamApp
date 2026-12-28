@@ -156,6 +156,7 @@ import { graphReport, setGraph } from "@orchestrator/graph";
 import { memoryGraph } from "./helpers/memory-graph";
 import calibrateIntrinsicSession from "@modules/calibrate-intrinsic/session";
 import { MIN_SOLVE_SAMPLES } from "@modules/calibrate-intrinsic/contract";
+import { notReady } from "@src/components/not-ready";
 import { INTRINSIC_STORE } from "@lib/calibration-records";
 
 // --- harness -----------------------------------------------------------------
@@ -212,8 +213,9 @@ function harness() {
   let status: SessionStatus = { error: null, progress: null };
   client.on(topic.status("calibrate-intrinsic"), (s: SessionStatus) => (status = s));
 
-  const call = <T = unknown>(cmd: string, arg?: unknown) =>
-    client.request<T>(topic.command("calibrate-intrinsic", cmd), arg);
+  const opened = vi.waitFor(() => expect(tele.ready).toBe(true));
+  const call = async <T = unknown>(cmd: string, arg?: unknown) => (await opened,
+    client.request<T>(topic.command("calibrate-intrinsic", cmd), arg));
   const setState = (key: string, value: unknown) =>
     client.emit(topic.setState("calibrate-intrinsic"), { key, value });
 
@@ -241,6 +243,19 @@ function harness() {
 // --- tests ---------------------------------------------------------------------
 
 describe("select lifecycle", () => {
+  it("`ready` says the app is open, `picked` that a camera is selected", async () => {
+    const h = harness();
+    await h.call("refresh");
+    const seen = () => [h.tele.ready, h.tele.picked, notReady({ telemetry: h.tele as never, status: {} })];
+    expect(seen()).toEqual([true, false, "No camera is streaming"]);
+    await h.call("select", { serial: "CAM1" });
+    await settle();
+    expect(seen()).toEqual([true, true, null]);
+    await h.call("deselect");
+    await settle();
+    expect(seen()).toEqual([true, false, "No camera is streaming"]);
+  });
+
   it("a second select supersedes the first: the late lease is released", async () => {
     const h = harness();
     await h.call("refresh");

@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { Protocol } from "core/Controller";
 import { errorMessage } from "@lib/util/errors";
 import type { MirrorRecord } from "core/Motion";
-import { defineResourceSession } from "@orchestrator/resource-session";
+import { defineRigApp, type Rig as RigKit, type Visit } from "@orchestrator/rig-app";
 import { makeMat } from "@lib/mat";
 import type { ControllerDisarm } from "@lib/orchestrator/contracts";
 import type { ServerSession } from "@orchestrator/runtime";
@@ -233,298 +233,290 @@ type Run = { abort: AbortController; promise: Promise<void>; intents: Intent[]; 
 export default function calibrateDynamicsSession(openSim: (settings: LiveSettings) => Promise<Rig> = settings =>
                                                    openSimRig(settings, { fault: settings.simFault, paceMs: 2 }),
                                                  frameWork: (views: Record<View, ViewSize>) => FrameAnalyzer = createFrameWorkers) {
-  return defineResourceSession("calibrate-dynamics", calibrateDynamics, s => {
-    let available = false;
-    let fault = false;
-    let run: Run | undefined;
-    let steps = lockedSteps();
-    let step: StepId | null = null;
-    let busy = false;
-    let result: DynamicsResult | null = null;
-    let choices: AxisChoices = {};
-    /** The records the last Verify flew, and whether they passed. */
-    let flown: { records: Partial<Record<LiveEye, Record2>>; passed: boolean } | null = null;
-    /** A new run keeps the stored records in view until the rig reads them again. */
-    const reset = (keepStored = false) => s.resetTelemetry((["preparedAt", "phase", "message", "settings", "rig", "stored", "steps", "step",
-      "busy", "aim", "pattern", "axes", "blocks", "cells", "tones", "result", "verify", "saved", "command", "ringLevels", "resonance",
-      "resonanceThumbs", "cut", "choices", "flown", "threadLoad"] as const).filter(key => !(keepStored && key === "stored")));
+  return defineRigApp("calibrate-dynamics", calibrateDynamics, { open: (rig, s) => openVisit(rig, s, openSim, frameWork) });
+}
 
-    /** Whether the current choices fly exactly the records Verify flew. */
-    const flownStands = () => !!flown && !!result && Object.entries(flown.records).every(([eye, record]) => {
-      const r = result!.records[eye as LiveEye];
-      if (!r?.measured || !r.axes) return false;
-      const now = recordToVerify(r.stored as MirrorRecord | null, r.measured as unknown as MirrorRecord, r.axes, choices[eye as LiveEye]);
-      return JSON.stringify(now) === JSON.stringify(record);
-    });
+/** One visit of the app. It holds no camera: each run opens a rig of its own, and closing waits for that run. */
+function openVisit({ scope, every }: RigKit, s: ServerSession<typeof calibrateDynamics>, openSim: (settings: LiveSettings) => Promise<Rig>,
+                   frameWork: (views: Record<View, ViewSize>) => FrameAnalyzer): Visit<typeof calibrateDynamics> {
+  let fault = false;
+  let run: Run | undefined;
+  let steps = lockedSteps();
+  let step: StepId | null = null;
+  let busy = false;
+  let result: DynamicsResult | null = null;
+  let choices: AxisChoices = {};
+  /** The records the last Verify flew, and whether they passed. */
+  let flown: { records: Partial<Record<LiveEye, Record2>>; passed: boolean } | null = null;
+  /** A new run keeps the stored records in view until the rig reads them again. */
+  const reset = () => s.resetTelemetry(["preparedAt", "phase", "message", "settings", "rig", "steps", "step",
+    "busy", "aim", "pattern", "axes", "blocks", "cells", "tones", "result", "verify", "saved", "command", "ringLevels", "resonance",
+    "resonanceThumbs", "cut", "choices", "flown", "threadLoad"]);
 
-    const mark = (id: StepId, state: typeof steps[StepId]) => {
-      steps = { ...steps, [id]: state };
-      s.telemetry({ steps });
-    };
-    const enter = (id: StepId) => {
-      step = id;
-      busy = true;
-      steps = { ...steps, [id]: "active" };
-      flown = null;
-      s.telemetry({ command: null, flown: null });
-      if (id === "fit") s.telemetry({ choices: choices = {} });
-      for (const later of STEPS.slice(STEPS.indexOf(id) + 1)) steps[later] = "locked";
-      s.telemetry({ step, busy, steps, message: "" });
-    };
-
-    /** The operator's next intent; `signal` (the run's, or a controller cut) ends the wait. */
-    async function nextIntent(task: Run, signal: AbortSignal): Promise<Intent> {
-      while (!task.intents.length) {
-        signal.throwIfAborted();
-        await new Promise<void>((resolve, reject) => {
-          const abort = () => reject(signal.reason);
-          task.wake = () => { signal.removeEventListener("abort", abort); resolve(); };
-          signal.addEventListener("abort", abort, { once: true });
-        });
-        task.wake = null;
-      }
-      return task.intents.shift()!;
-    }
-
-    async function execute(settings: LiveSettings, task: Run) {
-      const { signal } = task.abort;
-      const eyes = measurementEyes(settings.eye);
-      let rig: Rig | null = null;
-      let work: FrameAnalyzer | null = null;
-      let loadTimer: ReturnType<typeof setInterval> | undefined;
-      let message = "";
-      try {
-        rig = settings.source === "sim" ? await openSim(settings) : await openHardwareRig(settings, signal,
-          identity => s.telemetry({ rig: identity }));
-        const opened = rig;
-        s.telemetry({ phase: "running", rig: { ...opened.identity },
-          stored: opened.stored.L && opened.stored.R ? { L: plain(opened.stored.L), R: plain(opened.stored.R) } : null });
-        const images: Record<View, ViewImages> = Object.fromEntries((["L", "R", "C"] as const).map(view =>
-          [view, new FrameEvidence(opened.size[view].width, opened.size[view].height, opened.size[view].max)])) as
-          Record<View, FrameEvidence>;
-        work = frameWork({ L: opened.size.L, R: opened.size.R, C: opened.size.C });
-        const analyzer = work;
-        const mainLoad = threadLoadSampler();
-        analyzer.load?.();
-        loadTimer = setInterval(() => {
-          s.telemetry({ threadLoad: { mainPct: mainLoad(), workersPct: (analyzer.load?.() ?? []).map(u => 100 * u) } });
-        }, THREAD_LOAD_MS);
-        // A controller cut ends the step in hand, or the wait for the operator, at once.
-        const live = AbortSignal.any([signal, opened.cut]);
-        const procedure = new Procedure(opened, settings, eyes, images, work, live, s, () => choices);
-        let lastCommand = 0;
-        opened.watchCommand(peakV => {
-          if (performance.now() - lastCommand < COMMAND_PUBLISH_MS) return;
-          lastCommand = performance.now();
-          s.telemetry({ command: { peakV, limitV: opened.envelopeV, over: Math.max(peakV.L, peakV.R) > opened.envelopeV } });
-        });
-        let pose = await procedure.aim(task, () => {
-          if (task.intents[0]?.kind === "retry") { task.intents.shift(); return "retry"; }
-          if (task.intents[0]?.kind === "advance") { task.intents.shift(); return "advance"; }
-        }, (state, measuring) => {
-          if (busy !== measuring) s.telemetry({ busy: busy = measuring });
-          if (steps.aim !== state) mark("aim", state);
-        });
-        mark("aim", "passed");
-        busy = true;
-        s.telemetry({ busy });
-        const timing = await opened.arm(live);
-        procedure.prepare(pose, timing);
-        let current: StepId = "pattern";
-        let only: { eye: LiveEye; block: number } | undefined;
-        for (;;) {
-          enter(current);
-          let passed = false;
-          try {
-            passed = await procedure.run(current, only);
-          } catch (error) {
-            if (live.aborted) throw live.reason ?? error;
-            s.telemetry({ message: errorMessage(error) });
-          }
-          result = procedure.result;
-          busy = false;
-          if (current === "verify" && procedure.flown) {
-            flown = { records: procedure.flown, passed };
-            s.telemetry({ flown: procedure.flown });
-          }
-          mark(current, passed ? "passed" : "failed");
-          s.telemetry({ busy });
-          const intent = await nextIntent(task, live);
-          only = intent.kind === "rerun" ? { eye: intent.eye, block: intent.block } : undefined;
-          current = intent.kind === "advance" ? STEPS[STEPS.indexOf(current) + 1] : intent.kind === "rerun" ? "scan" : current;
-          pose = procedure.pose;
-        }
-      } catch (caught) {
-        // Whatever a cut interrupted, the cut is the cause.
-        const error = rig?.cut.aborted && !signal.aborted ? rig.cut.reason : caught;
-        if (!signal.aborted || !(error instanceof Error) || error.name !== "AbortError") message = errorMessage(error);
-        const cut = (error as { cut?: ControllerDisarm }).cut;
-        // Aim's last picture stays, muted by the cut it shows beside.
-        if (cut) s.telemetry({ cut });
-        // Aim reads passed while it still steers: a cut fails it like any step in hand. A measured pass stands.
-        if (!signal.aborted && step && (steps[step] === "active" || (step === "aim" && steps[step] === "passed"))) mark(step, "failed");
-      } finally {
-        busy = false;
-        clearInterval(loadTimer);
-        work?.close();
-        if (rig) {
-          s.telemetry({ phase: "restoring", busy });
-          try { await rig.close(); }
-          catch (error) {
-            fault = true;
-            message = errorMessage(error);
-          }
-        }
-        s.telemetry({ phase: fault ? "fault" : "idle", busy, message, result });
-      }
-    }
-
-    async function stop() {
-      const task = run;
-      task?.abort.abort();
-      await task?.promise;
-    }
-
-    function push(intent: Intent) {
-      if (!run) throw new Error("Prepare the rig first");
-      if (busy) throw new Error("Wait for the step to finish");
-      run.intents.push(intent);
-      run.wake?.();
-    }
-
-    let looking = false;
-    async function lookForRig(): Promise<void> {
-      if (run || looking) return;
-      looking = true;
-      try {
-        const blocked = await rigBlock();
-        if (available && !run) s.telemetry({ blocked });
-      } catch (error) {
-        if (available) s.telemetry({ blocked: { code: "not_ready", message: errorMessage(error) } });
-      } finally {
-        looking = false;
-      }
-    }
-
-    function remember(settings: LiveSettings) {
-      const { source: _source, simFault: _fault, ...kept } = settings;
-      s.telemetry({ preferred: { ...kept } });
-      void update(PREFERENCES, kept).catch(error =>
-        report("calibrate-dynamics", "Settings could not be saved: " + errorMessage(error), "warning"));
-    }
-
-    return {
-      activate(scope) {
-        available = true;
-        fault = false;
-        void read(PREFERENCES, null).then(stored => {
-          const preferred = readPreferences(stored);
-          if (preferred) s.telemetry({ preferred });
-        }).catch(() => {});
-        void lookForRig();
-        const timer = setInterval(() => void lookForRig(), RIG_LOOK_MS);
-        scope.defer(async () => {
-          clearInterval(timer);
-          available = false;
-          await stop();
-        });
-      },
-      idle() {
-        reset();
-        s.resetTelemetry(["blocked"]);
-      },
-      busy: () => run ? "mirror calibration in progress" : null,
-      commands: {
-        prepare(settings) {
-          if (!available || run || fault) throw new Error("Mirror calibration is unavailable");
-          validateLiveSettings(settings);
-          remember(settings);
-          reset(true);
-          steps = lockedSteps();
-          step = "aim";
-          result = null;
-          choices = {};
-          flown = null;
-          steps.aim = "active";
-          s.telemetry({ preparedAt: Date.now(), phase: "preparing", settings: { ...settings }, steps, step, busy: true,
-            blocks: studyBlocks(settings) });
-          const task: Run = { abort: new AbortController(), promise: Promise.resolve(), intents: [], wake: null };
-          run = task;
-          task.promise = execute({ ...settings }, task).finally(() => { if (run === task) run = undefined; });
-        },
-        remember(settings) {
-          if (run) return;
-          validateLiveSettings(settings);
-          remember(settings);
-        },
-        advance() {
-          if (!step || steps[step] !== "passed" || step === "verify") throw new Error("The current step has not passed");
-          push({ kind: "advance" });
-        },
-        retry() {
-          if (!step) throw new Error("Prepare the rig first");
-          push({ kind: "retry" });
-        },
-        rerun({ eye, block }) {
-          if (step !== "scan" && step !== "fit") throw new Error("Scan cells rerun during Scan or Fit");
-          push({ kind: "rerun", eye, block });
-        },
-        rearmed() {
-          if (run) throw new Error("A run holds the rig");
-          s.telemetry({ cut: null, message: "" });
-        },
-        choose({ eye, axis, choice }) {
-          if (!run) throw new Error("No run holds the rig: the answers stand as they were");
-          if (busy) throw new Error("Wait for the step to finish");
-          if (result?.records[eye]?.axes?.[axis].verdict !== "conflicts") throw new Error(`${eye} ${axis.toUpperCase()} does not conflict`);
-          choices = { ...choices, [eye]: { ...choices[eye], [axis]: choice } };
-          s.telemetry({ choices });
-          if (!flown?.passed) return;
-          const stands = flownStands();
-          if (steps.verify === "passed" && !stands) {
-            mark("verify", "active");
-            s.telemetry({ message: "" });
-          } else if (steps.verify === "active" && stands) {
-            mark("verify", "passed");
-            s.telemetry({ message: "" });
-          }
-        },
-        stop,
-        async save({ eyes, provisional: anyway }) {
-          const current = result;
-          if (!current) throw new Error("No measurement to save");
-          if (current.settings.source === "sim") throw new Error("A simulated run is not saved");
-          const verified = steps.verify === "passed" && flownStands();
-          if (!verified && !(anyway && steps.fit === "passed")) throw new Error("Verify the records before saving");
-          if (verified) for (const eye of eyes) {
-            if (current.records[eye]?.measured && !flown?.records[eye]) throw new Error(`Verify did not fly ${eye}`);
-          }
-          const picked = eyes.flatMap(eye => {
-            const records = current.records[eye];
-            if (!records?.measured || !records.axes) return [];
-            const open = unresolvedAxes(records.axes, choices?.[eye]);
-            if (open.length) throw new Error(`Choose Keep or Replace for ${eye} ${open.map(a => a.toUpperCase()).join(", ")}`);
-            const record = recordToWrite(records.stored as unknown as MirrorRecord | null, records.measured as unknown as MirrorRecord,
-              records.axes, choices?.[eye]);
-            return record ? [{ kind: "mirror" as const, role: eye, camera: current.rig.cameraSerials[eye], record }] : [];
-          });
-          if (!picked.length) throw new Error("Nothing to write: the stored records stand");
-          // The procedure is done: release the rig so the write is not deferred behind live drivers.
-          await stop();
-          const before = Object.fromEntries(picked.flatMap(p => {
-            const stored = current.records[p.role]?.stored;
-            return stored ? [[p.role, stored]] : [];
-          })) as Partial<Record<LiveEye, Record2>>;
-          const state = await saveToController(picked);
-          // The table shows what the controller holds now, not what was sent.
-          const back = state === "saved" ? await readBackRecords(current.rig.cameraSerials) : null;
-          const stored = back?.mirror ? { L: plain(back.mirror[0]), R: plain(back.mirror[1]) } : null;
-          s.telemetry({ saved: { at: Date.now(), state, provisional: !verified, before, readBack: !!stored },
-            ...(stored ? { stored } : {}) });
-        },
-      },
-    };
+  /** Whether the current choices fly exactly the records Verify flew. */
+  const flownStands = () => !!flown && !!result && Object.entries(flown.records).every(([eye, record]) => {
+    const r = result!.records[eye as LiveEye];
+    if (!r?.measured || !r.axes) return false;
+    const now = recordToVerify(r.stored as MirrorRecord | null, r.measured as unknown as MirrorRecord, r.axes, choices[eye as LiveEye]);
+    return JSON.stringify(now) === JSON.stringify(record);
   });
+
+  const mark = (id: StepId, state: typeof steps[StepId]) => {
+    steps = { ...steps, [id]: state };
+    s.telemetry({ steps });
+  };
+  const enter = (id: StepId) => {
+    step = id;
+    busy = true;
+    steps = { ...steps, [id]: "active" };
+    flown = null;
+    s.telemetry({ command: null, flown: null });
+    if (id === "fit") s.telemetry({ choices: choices = {} });
+    for (const later of STEPS.slice(STEPS.indexOf(id) + 1)) steps[later] = "locked";
+    s.telemetry({ step, busy, steps, message: "" });
+  };
+
+  /** The operator's next intent; `signal` (the run's, or a controller cut) ends the wait. */
+  async function nextIntent(task: Run, signal: AbortSignal): Promise<Intent> {
+    while (!task.intents.length) {
+      signal.throwIfAborted();
+      await new Promise<void>((resolve, reject) => {
+        const abort = () => reject(signal.reason);
+        task.wake = () => { signal.removeEventListener("abort", abort); resolve(); };
+        signal.addEventListener("abort", abort, { once: true });
+      });
+      task.wake = null;
+    }
+    return task.intents.shift()!;
+  }
+
+  async function execute(settings: LiveSettings, task: Run) {
+    const { signal } = task.abort;
+    const eyes = measurementEyes(settings.eye);
+    let rig: Rig | null = null;
+    let work: FrameAnalyzer | null = null;
+    let loadTimer: ReturnType<typeof setInterval> | undefined;
+    let message = "";
+    try {
+      rig = settings.source === "sim" ? await openSim(settings) : await openHardwareRig(settings, signal,
+        identity => s.telemetry({ rig: identity }));
+      const opened = rig;
+      s.telemetry({ phase: "running", rig: { ...opened.identity },
+        stored: opened.stored.L && opened.stored.R ? { L: plain(opened.stored.L), R: plain(opened.stored.R) } : null });
+      const images: Record<View, ViewImages> = Object.fromEntries((["L", "R", "C"] as const).map(view =>
+        [view, new FrameEvidence(opened.size[view].width, opened.size[view].height, opened.size[view].max)])) as
+        Record<View, FrameEvidence>;
+      work = frameWork({ L: opened.size.L, R: opened.size.R, C: opened.size.C });
+      const analyzer = work;
+      const mainLoad = threadLoadSampler();
+      analyzer.load?.();
+      loadTimer = setInterval(() => {
+        s.telemetry({ threadLoad: { mainPct: mainLoad(), workersPct: (analyzer.load?.() ?? []).map(u => 100 * u) } });
+      }, THREAD_LOAD_MS);
+      // A controller cut ends the step in hand, or the wait for the operator, at once.
+      const live = AbortSignal.any([signal, opened.cut]);
+      const procedure = new Procedure(opened, settings, eyes, images, work, live, s, () => choices);
+      let lastCommand = 0;
+      opened.watchCommand(peakV => {
+        if (performance.now() - lastCommand < COMMAND_PUBLISH_MS) return;
+        lastCommand = performance.now();
+        s.telemetry({ command: { peakV, limitV: opened.envelopeV, over: Math.max(peakV.L, peakV.R) > opened.envelopeV } });
+      });
+      let pose = await procedure.aim(task, () => {
+        if (task.intents[0]?.kind === "retry") { task.intents.shift(); return "retry"; }
+        if (task.intents[0]?.kind === "advance") { task.intents.shift(); return "advance"; }
+      }, (state, measuring) => {
+        if (busy !== measuring) s.telemetry({ busy: busy = measuring });
+        if (steps.aim !== state) mark("aim", state);
+      });
+      mark("aim", "passed");
+      busy = true;
+      s.telemetry({ busy });
+      const timing = await opened.arm(live);
+      procedure.prepare(pose, timing);
+      let current: StepId = "pattern";
+      let only: { eye: LiveEye; block: number } | undefined;
+      for (;;) {
+        enter(current);
+        let passed = false;
+        try {
+          passed = await procedure.run(current, only);
+        } catch (error) {
+          if (live.aborted) throw live.reason ?? error;
+          s.telemetry({ message: errorMessage(error) });
+        }
+        result = procedure.result;
+        busy = false;
+        if (current === "verify" && procedure.flown) {
+          flown = { records: procedure.flown, passed };
+          s.telemetry({ flown: procedure.flown });
+        }
+        mark(current, passed ? "passed" : "failed");
+        s.telemetry({ busy });
+        const intent = await nextIntent(task, live);
+        only = intent.kind === "rerun" ? { eye: intent.eye, block: intent.block } : undefined;
+        current = intent.kind === "advance" ? STEPS[STEPS.indexOf(current) + 1] : intent.kind === "rerun" ? "scan" : current;
+        pose = procedure.pose;
+      }
+    } catch (caught) {
+      // Whatever a cut interrupted, the cut is the cause.
+      const error = rig?.cut.aborted && !signal.aborted ? rig.cut.reason : caught;
+      if (!signal.aborted || !(error instanceof Error) || error.name !== "AbortError") message = errorMessage(error);
+      const cut = (error as { cut?: ControllerDisarm }).cut;
+      // Aim's last picture stays, muted by the cut it shows beside.
+      if (cut) s.telemetry({ cut });
+      // Aim reads passed while it still steers: a cut fails it like any step in hand. A measured pass stands.
+      if (!signal.aborted && step && (steps[step] === "active" || (step === "aim" && steps[step] === "passed"))) mark(step, "failed");
+    } finally {
+      busy = false;
+      clearInterval(loadTimer);
+      work?.close();
+      if (rig) {
+        s.telemetry({ phase: "restoring", busy });
+        try { await rig.close(); }
+        catch (error) {
+          fault = true;
+          message = errorMessage(error);
+        }
+      }
+      s.telemetry({ phase: fault ? "fault" : "idle", busy, message, result });
+    }
+  }
+
+  async function stop() {
+    const task = run;
+    task?.abort.abort();
+    await task?.promise;
+  }
+
+  function push(intent: Intent) {
+    if (!run) throw new Error("Prepare the rig first");
+    if (busy) throw new Error("Wait for the step to finish");
+    run.intents.push(intent);
+    run.wake?.();
+  }
+
+  let looking = false;
+  async function lookForRig(): Promise<void> {
+    if (run || looking) return;
+    looking = true;
+    try {
+      const blocked = await rigBlock();
+      if (!scope.cancelled && !run) s.telemetry({ blocked });
+    } catch (error) {
+      if (!scope.cancelled) s.telemetry({ blocked: { code: "not_ready", message: errorMessage(error) } });
+    } finally {
+      looking = false;
+    }
+  }
+
+  function remember(settings: LiveSettings) {
+    const { source: _source, simFault: _fault, ...kept } = settings;
+    s.telemetry({ preferred: { ...kept } });
+    void update(PREFERENCES, kept).catch(error =>
+      report("calibrate-dynamics", "Settings could not be saved: " + errorMessage(error), "warning"));
+  }
+
+  void read(PREFERENCES, null).then(stored => {
+    const preferred = readPreferences(stored);
+    if (preferred) s.telemetry({ preferred });
+  }).catch(() => {});
+  void lookForRig();
+  scope.defer(stop);
+  every(RIG_LOOK_MS, () => void lookForRig());
+
+  return {
+    busy: () => run ? "mirror calibration in progress" : null,
+    commands: {
+      prepare(settings) {
+        if (run || fault) throw new Error("Mirror calibration is unavailable");
+        validateLiveSettings(settings);
+        remember(settings);
+        reset();
+        steps = lockedSteps();
+        step = "aim";
+        result = null;
+        choices = {};
+        flown = null;
+        steps.aim = "active";
+        s.telemetry({ preparedAt: Date.now(), phase: "preparing", settings: { ...settings }, steps, step, busy: true,
+          blocks: studyBlocks(settings) });
+        const task: Run = { abort: new AbortController(), promise: Promise.resolve(), intents: [], wake: null };
+        run = task;
+        task.promise = execute({ ...settings }, task).finally(() => { if (run === task) run = undefined; });
+      },
+      remember(settings) {
+        if (run) return;
+        validateLiveSettings(settings);
+        remember(settings);
+      },
+      advance() {
+        if (!step || steps[step] !== "passed" || step === "verify") throw new Error("The current step has not passed");
+        push({ kind: "advance" });
+      },
+      retry() {
+        if (!step) throw new Error("Prepare the rig first");
+        push({ kind: "retry" });
+      },
+      rerun({ eye, block }) {
+        if (step !== "scan" && step !== "fit") throw new Error("Scan cells rerun during Scan or Fit");
+        push({ kind: "rerun", eye, block });
+      },
+      rearmed() {
+        if (run) throw new Error("A run holds the rig");
+        s.telemetry({ cut: null, message: "" });
+      },
+      choose({ eye, axis, choice }) {
+        if (!run) throw new Error("No run holds the rig: the answers stand as they were");
+        if (busy) throw new Error("Wait for the step to finish");
+        if (result?.records[eye]?.axes?.[axis].verdict !== "conflicts") throw new Error(`${eye} ${axis.toUpperCase()} does not conflict`);
+        choices = { ...choices, [eye]: { ...choices[eye], [axis]: choice } };
+        s.telemetry({ choices });
+        if (!flown?.passed) return;
+        const stands = flownStands();
+        if (steps.verify === "passed" && !stands) {
+          mark("verify", "active");
+          s.telemetry({ message: "" });
+        } else if (steps.verify === "active" && stands) {
+          mark("verify", "passed");
+          s.telemetry({ message: "" });
+        }
+      },
+      stop,
+      async save({ eyes, provisional: anyway }) {
+        const current = result;
+        if (!current) throw new Error("No measurement to save");
+        if (current.settings.source === "sim") throw new Error("A simulated run is not saved");
+        const verified = steps.verify === "passed" && flownStands();
+        if (!verified && !(anyway && steps.fit === "passed")) throw new Error("Verify the records before saving");
+        if (verified) for (const eye of eyes) {
+          if (current.records[eye]?.measured && !flown?.records[eye]) throw new Error(`Verify did not fly ${eye}`);
+        }
+        const picked = eyes.flatMap(eye => {
+          const records = current.records[eye];
+          if (!records?.measured || !records.axes) return [];
+          const open = unresolvedAxes(records.axes, choices?.[eye]);
+          if (open.length) throw new Error(`Choose Keep or Replace for ${eye} ${open.map(a => a.toUpperCase()).join(", ")}`);
+          const record = recordToWrite(records.stored as unknown as MirrorRecord | null, records.measured as unknown as MirrorRecord,
+            records.axes, choices?.[eye]);
+          return record ? [{ kind: "mirror" as const, role: eye, camera: current.rig.cameraSerials[eye], record }] : [];
+        });
+        if (!picked.length) throw new Error("Nothing to write: the stored records stand");
+        // The procedure is done: release the rig so the write is not deferred behind live drivers.
+        await stop();
+        const before = Object.fromEntries(picked.flatMap(p => {
+          const stored = current.records[p.role]?.stored;
+          return stored ? [[p.role, stored]] : [];
+        })) as Partial<Record<LiveEye, Record2>>;
+        const state = await saveToController(picked);
+        // The table shows what the controller holds now, not what was sent.
+        const back = state === "saved" ? await readBackRecords(current.rig.cameraSerials) : null;
+        const stored = back?.mirror ? { L: plain(back.mirror[0]), R: plain(back.mirror[1]) } : null;
+        s.telemetry({ saved: { at: Date.now(), state, provisional: !verified, before, readBack: !!stored },
+          ...(stored ? { stored } : {}) });
+      },
+    },
+  };
 }
 
 type Telemetry = Pick<ServerSession<typeof calibrateDynamics>, "telemetry" | "frame">;

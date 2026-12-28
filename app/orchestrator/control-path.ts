@@ -68,7 +68,7 @@ export const CONTROL_DEBT: readonly { app: string; edge: string; file: string; c
   },
   {
     app: "mirror-link", edge: "vergence -> the operator's pose -> centre of the next scan",
-    file: "modules/mirror-link/session.ts", call: "dof = { pan: { x: r.dof.panX",
+    file: "modules/mirror-link/vergence-run.ts", call: "dof = { pan: { x: r.dof.panX",
     stays: "for good: a scan starts where the operator sees the eyes, once per start",
   },
   {

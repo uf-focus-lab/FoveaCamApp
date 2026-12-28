@@ -126,8 +126,8 @@ it("hears of its tracker only while it follows that run, a loss at once and each
 
 describe("following the tracks", () => {
   function setup(takes: boolean, energized: Promise<boolean> | null = null) {
-    const t = { takes, steerable: true, follow: vi.fn(() => t.takes) };
-    return Object.assign(t, { tracks: createTrackFollow({ steerable: () => t.steerable, follow: t.follow, energized: () => energized }) });
+    const t = { takes, steerable: true, halted: false, follow: vi.fn(() => t.takes) };
+    return Object.assign(t, { tracks: createTrackFollow({ halted: () => t.halted, steerable: () => t.steerable && !(t.halted = false), follow: t.follow, energized: () => energized }) });
   }
   const turn = () => new Promise(resolve => setTimeout(resolve));
 
@@ -145,9 +145,9 @@ describe("following the tracks", () => {
     t.tracks.start();
     await turn();
     expect(t.follow).toHaveBeenCalledTimes(2);
-    t.tracks.again();
+    t.tracks.command();
     t.takes = true;
-    t.tracks.again();
+    t.tracks.command();
     t.tracks.again();
     expect(t.follow).toHaveBeenCalledTimes(4);
   });
@@ -165,7 +165,7 @@ describe("following the tracks", () => {
     const t = setup(false, Promise.resolve(true));
     t.tracks.start();
     t.takes = true;
-    t.tracks.again();
+    t.tracks.command();
     await turn();
     expect(t.follow).toHaveBeenCalledTimes(2);
   });
@@ -174,15 +174,19 @@ describe("following the tracks", () => {
     const t = setup(true);
     t.tracks.start();
     t.tracks.halted();
+    t.halted = true;
     t.steerable = false;
-    t.tracks.again();
-    expect(t.follow).toHaveBeenCalledOnce();
+    t.tracks.command();
     t.steerable = true;
     t.tracks.again();
+    t.tracks.start(); // a new calibration
+    expect(t.follow).toHaveBeenCalledOnce();
+    expect(t.halted).toBe(true);
+    t.tracks.command();
     expect(t.follow).toHaveBeenCalledTimes(2);
     t.tracks.halted();
     t.tracks.end();
-    t.tracks.again();
+    t.tracks.command();
     expect(t.follow).toHaveBeenCalledTimes(2);
   });
 });

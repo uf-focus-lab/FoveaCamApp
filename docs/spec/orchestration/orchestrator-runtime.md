@@ -89,18 +89,21 @@ inside `activate`); this adds the drain machinery around them. Additive:
 `defineResourceSession` sits alongside `defineSession`, so sessions migrate one at a time.
 
 A failed opening shows its reason and drains at once: the cameras and mirrors it held are free
-while its window still stands, and the next try starts from nothing.
+while its window still stands, and the next try starts from nothing. An `activate` that returns false
+did not open, and drains the same way without an error of its own.
 
 ## An app over the triple {#rig-app}
 
 Source: `app/orchestrator/rig-app.ts`
 
 `defineRigApp(name, contract, { open, … })` is one app over the L/C/R cameras. **An app opens as one
-visit, given the cameras and a graph.** What it knows dies with it. Closing
-refuses calls, finishes files, then undoes the visit in reverse, cameras last.
+visit, which takes what it needs from `rig` in its own order.** What it knows dies with it. **Each call on
+`rig` registers its own release: closing refuses calls, then undoes them in reverse.**
 
 1. A visit holds only what `rig` gave it or what it registered on `rig.scope`.
-2. It closes in reverse: capture and recording finish, the visit's own cleanups, the graph, the cameras.
+2. An app that takes the cameras first and the files last closes so: capture and recording finish, the
+   visit's own cleanups, the graph, the cameras. An `open` that throws or returns null lets everything go
+   at once, and Try again is offered.
    **Closing waits for neither an `open` still running nor a command in flight**: look at
    `rig.scope.cancelled` after every await. What must not be cut short, a calibration write, the
    visit registers on `rig.scope`: closing waits for it, and `busy` is asked until the last cleanup
@@ -111,11 +114,17 @@ refuses calls, finishes files, then undoes the visit in reverse, cameras last.
    listed so. Capture and recording keep their own refusals. `settings` are the commands that only
    write contract state: they are taken while the app opens too, and the visit's `watch` applies
    them, as it does any [patch](orchestrator-protocol.md#patch); what was written while the app opened holds once it is ready.
-   A capture keeps raw stacks, or what the visit's `shot` gives it, such as the mirror poses.
+   A capture keeps raw stacks, or what the `shot` of `rig.files` gives it, such as the mirror poses.
+   `rig.files` is for captures of the triple `rig.cameras()` gave. An app that captures other cameras
+   serves its own file commands, and these go before the kit's: Extrinsic, whose
+   cameras have no calibration yet, and Intrinsic, which captures the one camera picked.
 4. All telemetry returns to its default when the visit ends, and before another try.
-5. `ready` means, for every app, that it is open with its cameras. It never says whether a command
+5. `ready` means, for every app, that it is open with its cameras. The kit says it once `open` returns, unless
+   the visit said it first, as Multi Fovea does when its tracker fails. It never says whether a command
    would run: that is the command's own reason, such as "The mirror controller is not connected."
-   With `camerasOptional` an app opens without the cameras too, `triple` is null, and it says what is missing.
+   Where `rig.cameras()` gives null, an app returns null, or opens without them to say what is missing
+   (Whole Rig): `ready` stays false and Try again is offered. An app that never asks for cameras opens none:
+   Mirror Dynamics opens a rig of its own per run, and closing waits for that run.
 6. **Opening an app is a command** ([the halt rule](controller.md#motion-session)): with the
    output off the visit waits as any does; with it on, the eyes move to the visit's aim.
 7. **A window reload gives the mirrors no new target**: the visit goes on. Whole Rig sends nothing until
@@ -123,28 +132,31 @@ refuses calls, finishes files, then undoes the visit in reverse, cameras last.
 
 | The app gives | |
 |---|---|
-| `open` | Runs the visit: takes `rig`, returns the visit below |
-| `files` | Serves the capture and recording commands: the raw stacks' `note`, the `center` picture; null for none |
+| `open` | Runs the visit: takes `rig`, returns the visit below, or null |
 | `settings` | The commands that only write contract state |
-| `steps` | Its own opening steps, after the cameras' |
-| `camerasOptional` | It opens without the cameras too |
+| `steps` | Its own opening steps, after the cameras'; an app that opens at once shows none |
 | `expose`, `moves` | What it offers peers, and which of that moves the mirrors |
+
+| `rig` gives | |
+|---|---|
+| `cameras()` | The calibrated triple; null when it is missing, the reason told |
+| `graph()` | The visit's stream graph |
+| `mirrors(options)` | The motion lease of both mirrors ([motion session](controller.md#motion-session)) |
+| `files(options)` | Lets the capture and recording commands work: the raw stacks' `note`, the `center` picture, the `shot` a capture keeps (raw stacks without it) |
+| `scope`, `step`, `every` | The visit's own cleanups, its opening steps, its timers |
 
 | The visit gives | |
 |---|---|
-| `commands` | Every command that is no setting and no file command |
+| `commands` | Every command that is no setting; a file command only to serve it itself |
 | `watch` | Applies a state write |
 | `busy` | Why the app must not be drained now |
-| `shot` | What a capture keeps; raw stacks without it |
 
-**An app moves onto the kit only if the kit's close order suits it and it needs no new member.** On it: Whole
-Rig, Disparity Scope, Split Tracking, Manual Control. These stay on `defineResourceSession` or `defineSession`:
+**An app moves onto the kit only if it needs no new member.** On it: Whole
+Rig, Disparity Scope, Split Tracking, Manual Control, Multi Fovea, Drift, Distortion,
+Mirror Dynamics, Single Capture, Manage Cameras, Extrinsic, Intrinsic. These stay on `defineResourceSession` or `defineSession`:
 
-- MirrorLink: its scan stops before its files finish, and its captures carry more than a `shot`.
-- Extrinsic creates the calibration the triple needs.
-- Mirror Dynamics leases per run; Manage Cameras and the viewer hold no triple.
-
-Distortion, Drift and Multi Tracking are not on it yet.
+- MirrorLink: its captures carry more than a `shot`.
+- The viewer holds no triple.
 
 ## Camera registry {#registry}
 

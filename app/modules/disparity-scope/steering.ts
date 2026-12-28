@@ -126,7 +126,10 @@ export function trackerNews(
 
 /** Sends the lanes to follow their tracks, and again until they took it: a follow
  *  refused with the drivers off is checked against the resting profile's range. */
-export function createTrackFollow({ steerable, follow, energized }: {
+export function createTrackFollow({ halted, steerable, follow, energized }: {
+  /** Read where nobody commands: after a new calibration, on a pair. */
+  halted(): boolean;
+  /** Asked for a command: it wakes the eyes. */
   steerable(): boolean;
   /** Whether both lanes took it. */
   follow(): boolean;
@@ -134,14 +137,16 @@ export function createTrackFollow({ steerable, follow, energized }: {
   energized(): Promise<boolean> | null;
 }) {
   let sent = false, following = false;
-  const attempt = () => following = steerable() && follow();
+  const attempt = () => following = !halted() && follow();
   return {
     start(): void {
       sent = true;
       if (!attempt()) energized()?.then(same => { if (same && !following) attempt(); }, () => {});
     },
-    /** On a steer and on a pair. */
+    /** On a pair. */
     again(): void { if (sent && !following) attempt(); },
+    /** On a steer. */
+    command(): void { if (sent && !following && steerable() && !following) attempt(); },
     halted(): void { following = false; },
     end(): void { sent = following = false; },
   };

@@ -134,8 +134,9 @@ class Scope implements OwnedScope {
  *  work (the scope drain is automatic). */
 export interface ResourceSessionDefinition<C extends Contract> {
   /** (Re)start session-owned resources. Register every cleanup on `scope`.
-   *  Bail after any `await` where `scope.cancelled` is true. */
-  activate(scope: ResourceScope, s: ServerSession<C>): void | Promise<void>;
+   *  Bail after any `await` where `scope.cancelled` is true. False: it did not
+   *  open, and what it held is let go. */
+  activate(scope: ResourceScope, s: ServerSession<C>): void | false | Promise<void | false>;
   /** Optional work AFTER the scope has fully drained (e.g. `resetTelemetry`).
    *  Leases/loops are already released by the time this runs; any motion lease
    *  the session's name still holds is released by owner before it. */
@@ -162,14 +163,19 @@ export function defineResourceSession<C extends Contract>(
     async function open(sc: Scope, before: Promise<void>): Promise<void> {
       await before; // a failed opening lets go before the next try
       if (sc.cancelled) return;
+      // What a failed opening held is let go at once, not when the window closes.
+      // An ended visit's `idle` does it, in its order: the mirrors go after the files.
+      const letGo = async () => {
+        if (sc.cancelled) return;
+        await sc.drain();
+        await releaseMotionLeases(name);
+      };
       try {
-        await def.activate(sc, s);
+        if (await def.activate(sc, s) === false) await letGo();
       } catch (e) {
         // A cancelled opening's failure is moot.
         if (!sc.cancelled) s.fail(`activate: ${e instanceof Error ? e.message : String(e)}`);
-        // What it held is let go at once, not when the window closes.
-        await sc.drain();
-        await releaseMotionLeases(name);
+        await letGo();
       }
       if (sc.cancelled) await sc.drain();
       await sc.settled();

@@ -8,13 +8,16 @@ const h = vi.hoisted(() => ({
   bound: null as null | { connected: boolean },
   permitted: true,
   lease: null as unknown,
+  /** The real node, in the tests of the halt rule. */
+  node: null as unknown,
   active: null as unknown,
   loads: [] as Array<{ controller: unknown; invalidate: () => void; dispose: ReturnType<typeof vi.fn> }>,
   fail: false,
 }));
 
-vi.mock("@orchestrator/motion-node", () => ({
-  motionNode: () => ({ bound: h.bound, actuationPermitted: h.permitted, acquire: () => h.lease }),
+vi.mock("@orchestrator/motion-node", async (original) => ({
+  ...await original<object>(),
+  motionNode: () => h.node ?? { bound: h.bound, actuationPermitted: h.permitted, acquire: () => h.lease },
 }));
 vi.mock("@orchestrator/controller", () => ({ activeController: () => h.active }));
 vi.mock("@orchestrator/diagnostics", () => ({ report: () => {} }));
@@ -29,7 +32,12 @@ vi.mock("@orchestrator/calibration", () => ({
 
 import { defineContract } from "@lib/orchestrator/protocol";
 import { OPERATOR, ServerSession } from "@orchestrator/runtime";
-import { createLeaseStatus, followWithRefusals, keepLeaseCalibrated, openMotionLease, type MotionSession } from "@orchestrator/motion-session";
+import { createLeaseStatus, followWithRefusals, keepLeaseCalibrated, openMotionLease, type MotionSession, type MotionSessionOptions } from "@orchestrator/motion-session";
+
+import { MotionNode } from "@orchestrator/motion-node";
+import { setGraph } from "@orchestrator/graph";
+import { memoryGraph } from "./helpers/memory-graph";
+import { makeFakeDevice, makeFakeMotion } from "./helpers/fake-device";
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
@@ -44,6 +52,7 @@ beforeEach(() => {
   h.loads.length = 0;
   h.fail = false;
   h.permitted = true;
+  h.node = null;
   const c = { connected: true };
   h.bound = c;
   h.active = c;
@@ -142,7 +151,7 @@ describe("followWithRefusals", () => {
     const published: unknown[] = [];
     const follower = followWithRefusals("test", (refused) => published.push(refused));
     let refuse = true;
-    const lease = { follow: vi.fn(() => { if (refuse) throw Object.assign(new Error("out"), { code: "Range" }); }) };
+    const lease = { moving: () => ["L"], follow: vi.fn(() => { if (refuse) throw Object.assign(new Error("out"), { code: "Range" }); return ["L"]; }) };
     expect(follower.follow(lease as never, "L", { volts: { x: 0, y: 0 } })).toBe(false);
     expect(follower.follow(lease as never, "L", { volts: { x: 0, y: 0 } })).toBe(false);
     refuse = false;
@@ -151,136 +160,178 @@ describe("followWithRefusals", () => {
   });
 });
 
-describe("openMotionLease with the output off", () => {
-  async function opened(status = createLeaseStatus("test", () => {})) {
-    let fault: (f: unknown) => void = () => {};
-    const lease = {
-      setCalibration: vi.fn(), follow: vi.fn(), release: async () => {},
-      onFault: (cb: typeof fault) => { fault = cb; return () => {}; },
-    };
-    h.lease = lease;
-    const aim = vi.fn();
-    const session = openMotionLease({ owner: "test", triple: {} as never, aim, outputOff: status.halted });
-    await settle();
-    return { lease, aim, session, status, halt: () => { h.permitted = false; fault({ source: "actuation", kind: "halted", detail: "off" }); } };
-  }
-  const target = { volts: { x: 1, y: 0 } };
+it("a lease whose first callback throws lets go of all it took", async () => {
+  vi.useFakeTimers();
+  const undone: string[] = [];
+  h.permitted = false;
+  h.lease = {
+    halted: true, moving: () => [], setCalibration() {}, linkPose: (eye: string) => () => undone.push(`pose ${eye}`),
+    onFault: () => () => undone.push("fault"), release: async () => void undone.push("lease"),
+  };
+  expect(() => openMotionLease({ owner: "test", triple: {} as never, aim() {}, poseLinks: { L: "l", R: "r" },
+    halted() { throw new Error("no window"); } })).toThrow("no window");
+  expect(vi.getTimerCount()).toBe(0);
+  expect(undone).toEqual(["fault", "pose R", "pose L", "lease"]);
+  vi.useRealTimers();
+  await settle();
+  expect(h.loads.every(({ dispose }) => dispose.mock.calls.length === 1)).toBe(true);
+});
 
-  it("sends nothing while off; the first follow after it returns re-sends every target", async () => {
-    const { lease, aim, session, status, halt } = await opened();
-    expect(session.follow("L", target)).toBe(true);
-    halt();
-    lease.follow.mockClear();
-    aim.mockClear();
-    expect(session.follow("L", target)).toBe(false);
-    expect(session.halted).toBe(true);
-    expect(status.current()).toMatchObject({ kind: "halted", state: "fault" });
-    h.permitted = true;
-    await vi.waitFor(() => expect(status.current()).toBeNull());
-    expect(session.halted).toBe(true);
-    expect(aim).not.toHaveBeenCalled();
-    expect(session.follow("L", target)).toBe(true);
-    expect(aim).toHaveBeenCalledOnce();
-    expect(lease.follow).toHaveBeenCalledOnce();
-    await session.release();
-  });
+describe("the halt rule of a motion session", () => {
+  const [l, r] = [{ x: 1, y: 0 }, { x: 2, y: 0 }], target = { volts: l }, PAIR = { volts: [l, r] as [typeof l, typeof r] };
+  type Options = Partial<MotionSessionOptions>;
 
-  it("after a halt an eye no command named stays at rest, also when the calibration is sent again", async () => {
-    const { lease, aim, session, halt } = await opened();
-    aim.mockImplementation(() => { for (const eye of ["L", "R"] as const) session.follow(eye, target); });
-    halt();
-    h.permitted = true;
-    lease.follow.mockClear();
-    const eyes = () => new Set(lease.follow.mock.calls.map(([eye]) => eye));
-    expect(session.follow("L", target)).toBe(true);
-    expect(eyes()).toEqual(new Set(["L"]));
-    const loads = h.loads.length;
-    h.loads.at(-1)!.invalidate();
-    await vi.waitFor(() => expect(h.loads.length).toBe(loads + 1));
-    await vi.waitFor(() => expect(session.aimable).toBe(true));
-    expect(eyes()).toEqual(new Set(["L"]));
-    expect(session.follow("R", target)).toBe(true);
-    expect(eyes()).toEqual(new Set(["L", "R"]));
-    await session.release();
-  });
-
-  it("a pair's target reaches only the eye a command named, until one names the other", async () => {
-    const { lease, aim, session, halt } = await opened();
-    const [l, r] = [{ x: 1, y: 0 }, { x: 2, y: 0 }];
-    const pair = () => session.follow("both", { volts: [l, r] }, false);
-    aim.mockImplementation(pair);
-    halt();
-    h.permitted = true;
-    lease.follow.mockClear();
-    expect(session.steerable("L")).toBe(true);
-    pair();
-    expect(lease.follow.mock.calls).toEqual([["L", { volts: l }], ["L", { volts: l }]]);
-    lease.follow.mockClear();
-    session.steerable();
-    pair();
-    expect(lease.follow.mock.calls).toEqual([["R", { volts: r }], ["both", { volts: [l, r] }]]);
-
-    // A direction is for both eyes: nothing of it goes to one alone.
-    const direction = { angles: { x: 0.1, y: 0 }, distanceMm: 900 };
-    aim.mockImplementation(() => session.follow("both", direction, false));
-    h.permitted = false;
-    expect(session.steerable()).toBe(false);
-    h.permitted = true;
-    lease.follow.mockClear();
-    session.steerable("L");
-    expect(lease.follow).not.toHaveBeenCalled();
-    session.steerable("R");
-    expect(lease.follow.mock.calls).toEqual([["both", direction]]);
-    await session.release();
-  });
-
-  it.each(["halted", "closed"])("an app that follows by itself waits for a command after the drivers went off (%s)", async (kind) => {
+  /** A session on the real node; `aim` sends the pair, as an app does. */
+  async function opened(options: Options = {}) {
+    setGraph(memoryGraph());
+    const motions: ReturnType<typeof makeFakeMotion>[] = [];
+    const node = new MotionNode({ open: () => { const m = makeFakeMotion(); motions.push(m); return m as never; } });
+    h.node = node;
+    let device = makeFakeDevice();
+    const connect = () => { device = makeFakeDevice(); node.bindController(device as never); h.active = device; };
+    connect();
     const status = createLeaseStatus("test", () => {});
-    let session: MotionSession | null = null, fault: (f: unknown) => void = () => {};
-    const end = vi.fn(), aim = vi.fn(), drive = vi.fn(() => end);
-    h.lease = { setCalibration: vi.fn(), follow: vi.fn(), drive, release: async () => {}, onFault: (cb: typeof fault) => { fault = cb; return () => {}; } };
-    session = openMotionLease({ owner: "test", triple: {} as never, aim, stands: status.set });
-    await settle();
-    session.drive("L", "servo");
-    expect(drive).toHaveBeenCalledOnce();
-    aim.mockClear();
-    if (kind === "halted") h.permitted = false;
-    else h.bound = h.active = null;
-    fault({ source: "actuation", kind, detail: "off" });
+    let session!: MotionSession;
+    const aim = vi.fn((_eyes: readonly ("L" | "R")[]) => void session?.follow("both", PAIR));
+    const open = async () => {
+      session = openMotionLease({ owner: "test", triple: {} as never, aim, outputOff: status.halted, ...options });
+      await settle();
+    };
+    await open();
+    const eyes = (list: readonly string[]) => list.join("");
+    return {
+      node, status, aim, open,
+      get session() { return session; },
+      stands: () => eyes((["L", "R"] as const).filter((eye) => !session.lease.moving(eye).length)),
+      /** What reached the stream since the last look: "both" or an eye. */
+      sent: () => { const calls = motions.flatMap((m) => m.follow.mock.calls.splice(0) as unknown as [string][]).map(([eye]) => eye); return eyes(calls); },
+      linked: () => eyes(motions.flatMap((m) => m.linkSetpoint.mock.calls.splice(0)).map(([eye]) => eye)),
+      off: () => node.operator(false), on: () => node.operator(true),
+      disarm: () => node.disarmed(device as never),
+      unplug: async () => { h.active = null; await node.unbindController(); },
+      connect,
+      recalibrate: async () => {
+        const loads = h.loads.length;
+        h.loads.at(-1)!.invalidate();
+        await vi.waitFor(() => expect(h.loads.length).toBe(loads + 1));
+        await vi.waitFor(() => expect(session.aimable).toBe(true));
+        await settle();
+      },
+    };
+  }
+  type Opened = Awaited<ReturnType<typeof opened>>;
+
+  const app = (session: MotionSession) => {
+    const s = new ServerSession("app", defineContract({ state: { verge: 0 }, telemetry: {}, frames: [] as const, commands: {} }));
+    s.onAdmit((next) => { if (next.verge > 1) throw new Error("too near"); return next; });
+    s.onState(() => session.steerable());
+    return s;
+  };
+  const events: Record<string, (t: Opened) => unknown> = {
+    "output off": (t) => t.off(),
+    disarm: (t) => t.disarm(),
+    "lost link": (t) => t.unplug(),
+    acquire: async (t) => { await t.session.release(); await t.open(); },
+    "steerable L": (t) => t.session.steerable("L"),
+    "steerable R": (t) => t.session.steerable("R"),
+    "steerable both": (t) => t.session.steerable(),
+    "follow both": (t) => t.session.follow("both", PAIR),
+    "re-send after a calibration": (t) => t.recalibrate(),
+    "a refused write": (t) => expect(() => app(t.session).write(OPERATOR, { verge: 2 })).toThrow("too near"),
+    "a write that is taken": (t) => app(t.session).write(OPERATOR, { verge: 1 }),
+  };
+  const STATES = ["", "L", "R", "LR"] as const;
+  // By who stood: nobody, L, R, both. "who stands after / what is sent".
+  it.each([
+    ["output off",                  "LR/", "LR/",     "LR/",     "LR/"],
+    ["disarm",                      "LR/", "LR/",     "LR/",     "LR/"],
+    ["lost link",                   "LR/", "LR/",     "LR/",     "LR/"],
+    ["acquire",                     "/both", "/both", "/both",   "/both"],
+    ["steerable L",                 "/",   "/both",   "R/",      "R/L"],
+    ["steerable R",                 "/",   "L/",      "/both",   "L/R"],
+    ["steerable both",              "/",   "/both",   "/both",   "/both"],
+    ["follow both",                 "/both", "L/R",   "R/L",     "LR/"],
+    ["re-send after a calibration", "/both", "L/R",   "R/L",     "LR/"],
+    ["a refused write",             "/",   "L/",      "R/",      "LR/"],
+    ["a write that is taken",       "/",   "/both",   "/both",   "/both"],
+  ])("%s", async (event, ...expected) => {
+    for (const [i, state] of STATES.entries()) {
+      const t = await opened();
+      await t.off();
+      await t.on();
+      for (const eye of ["L", "R"] as const) if (!state.includes(eye)) t.session.steerable(eye);
+      expect(t.stands()).toBe(state);
+      t.sent();
+      await events[event]!(t);
+      expect(`${state || "none"}: ${t.stands()}/${t.sent()}`).toBe(`${state || "none"}: ${expected[i]}`);
+      await t.session.release();
+    }
+  }, 20_000);
+
+  it("no command wakes an eye while the output is off or the controller gone, nor does its return", async () => {
+    const t = await opened();
+    await t.off();
+    t.sent();
+    expect([t.session.steerable(), t.session.steerable("L"), t.stands()]).toEqual([false, false, "LR"]);
+    await t.on();
+    await t.unplug();
+    expect([t.session.steerable(), t.stands()]).toEqual([false, "LR"]);
+    t.connect();
+    await vi.waitFor(() => expect(t.session.aimable).toBe(true));
+    expect([t.stands(), t.sent()]).toEqual(["LR", ""]);
+    expect([t.session.steerable(), t.stands(), t.sent()]).toEqual([true, "", "both"]);
+    await t.session.release();
+  });
+
+  it("a native source aims an eye again only once a command named that eye", async () => {
+    const t = await opened();
+    for (const eye of ["L", "R"] as const) t.session.drive(eye, `servo/${eye}`);
+    expect(t.linked()).toBe("LR");
+    await t.off();
+    await t.on();
+    t.session.steerable("L");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(t.linked()).toBe("L");
+    t.session.steerable("R");
+    expect(t.linked()).toBe("R");
+    await t.session.release();
+  });
+
+  it("a woken eye gets its target, and `aim` is told which eyes woke", async () => {
+    const t = await opened();
+    await t.off();
+    await t.on();
+    t.aim.mockClear();
+    t.session.steerable("R");
+    t.session.steerable("R");
+    t.session.steerable("L");
+    expect(t.aim.mock.calls).toEqual([[["R"]], [["L"]]]);
+    await t.session.release();
+  });
+
+  it("the output's status ends when it is on again, while the mirrors still stand", async () => {
+    const t = await opened();
+    await t.off();
+    expect(t.session.follow("L", target)).toBe(false);
+    expect(t.status.current()).toMatchObject({ kind: "halted", state: "fault" });
+    await t.on();
+    await vi.waitFor(() => expect(t.status.current()).toBeNull());
+    expect(t.session.halted).toBe(true);
+    await t.session.release();
+  });
+
+  it.each(["halted", "closed"])("an app that follows by itself says why its mirrors stand until a command (%s)", async (kind) => {
+    const status = createLeaseStatus("test", () => {});
+    const t = await opened({ stands: status.set });
+    await (kind === "halted" ? t.off() : t.unplug());
     await vi.waitFor(() => expect(status.current()?.kind).toBe("halted"));
-    expect(session.steerable()).toBe(false);
     expect(status.current()?.title).toBe(kind === "halted" ? "Mirror output is off" : "Mirror output is off · The controller disconnected");
-    if (kind === "halted") h.permitted = true;
-    else h.bound = { connected: true }, h.active = h.bound;
+    await (kind === "halted" ? t.on() : t.connect());
     await vi.waitFor(() => expect(status.current()?.kind).toBe("waiting"));
     expect(status.current()?.title).toBe(kind === "halted" ? "Waiting since the output went off" : "Waiting since the controller disconnected");
-    await new Promise(resolve => setTimeout(resolve, 100));
-    expect([drive.mock.calls.length, end.mock.calls.length, aim.mock.calls.length]).toEqual([1, 1, 0]);
-    expect(session.steerable()).toBe(true);
+    await vi.waitFor(() => expect(t.session.steerable()).toBe(true));
     expect(status.current()).toBeNull();
-    expect([drive.mock.calls.length, aim.mock.calls.length]).toEqual([2, 1]);
-    await session.release();
-  });
-
-  it("a refused write ends no halt; one that is taken does", async () => {
-    const { session, halt } = await opened(), app = new ServerSession("app", defineContract({ state: { verge: 0 }, telemetry: {}, frames: [] as const, commands: {} }));
-    halt();
-    h.permitted = true;
-    app.onAdmit((next) => { if (next.verge > 1) throw new Error("too near"); return next; });
-    app.onState(() => session.steerable());
-    expect(() => app.write(OPERATOR, { verge: 2 })).toThrow("too near");
-    expect(session.halted).toBe(true);
-    app.write(OPERATOR, { verge: 1 });
-    expect(session.halted).toBe(false);
-    await session.release();
-  });
-
-  it("opens halted when the output is already off", async () => {
-    h.permitted = false;
-    const { session, status } = await opened();
-    expect(session.halted).toBe(true);
-    expect(status.current()?.kind).toBe("halted");
-    await session.release();
+    await t.session.release();
   });
 
   it("keeps halted over accepted calls and other faults", async () => {

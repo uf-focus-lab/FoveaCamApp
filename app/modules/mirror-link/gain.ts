@@ -77,3 +77,8 @@ export function restoreGain(cam: GainCamera, snap: GainSnapshot): void {
   cam.gain = Math.min(Math.max(snap.gain, min), max);
   if (snap.gain_auto !== undefined) cam.gain_auto = snap.gain_auto;
 }
+
+/** What the camera answers, or `fallback` when it has no such node. */
+export function safeGain<T>(readGain: () => T, fallback: T): T {
+  try { return readGain(); } catch { return fallback; }
+}

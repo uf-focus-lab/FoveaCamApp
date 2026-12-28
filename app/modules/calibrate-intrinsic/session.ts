@@ -9,7 +9,8 @@
 // spec: docs/spec/application/calibrate-intrinsic.md.
 
 import { postToMain } from "@orchestrator/main-link";
-import { defineSession, type ServerSession } from "@orchestrator/runtime";
+import type { ServerSession } from "@orchestrator/runtime";
+import { defineRigApp, type Rig, type Visit } from "@orchestrator/rig-app";
 import { cameraConfigPath, listCameraInfo } from "@orchestrator/camera";
 import { acquire, retryUntil, type CameraLease } from "@orchestrator/registry";
 import { loadIntrinsic } from "@orchestrator/calibration";
@@ -127,522 +128,527 @@ function checkerObjPoints(pattern: { width: number; height: number }): Point3d[]
 }
 
 export default function calibrateIntrinsicSession(): ServerSession<typeof calibrateIntrinsic> {
-  return defineSession("calibrate-intrinsic", calibrateIntrinsic, (s) => {
-    const known = new Map<string, CameraInfo>();
-    // `ServerSession.telemetry()` is publish-only (no getter) — keep our own
-    // mirror of the last-published views.
-    let views: Record<string, CalibrationView> = {};
+  return defineRigApp("calibrate-intrinsic", calibrateIntrinsic, { open: openVisit });
+}
 
-    let activeInfo: CameraInfo | null = null;
-    let activeLease: CameraLease | null = null;
-    /** The selected camera's resources; replaced by every select and gone after
-     *  a deselect, so code that awaited compares it with the one it began with. */
-    let selection: OwnedScope | null = null;
-    let graph: OwnedGraph | null = null;
-    /** Bumped by every select and deselect: the newest request wins. */
-    let requests = 0;
-    /** The in-flight select's lease; a drain waits for it. */
-    let acquiring: Promise<unknown> = Promise.resolve();
-    /** Every selection ended so far, until its resources are gone. */
-    let closing: Promise<void> = Promise.resolve();
-    // One solve at a time: re-entry guard + busy() coverage so the drain path
-    // refuses to force-idle mid-solve.
-    let calibrating = false;
+/** One visit of the app. It takes no triple: `select` leases the one camera it calibrates. */
+function openVisit({ scope: visit }: Rig, s: ServerSession<typeof calibrateIntrinsic>): Visit<typeof calibrateIntrinsic> {
+  const known = new Map<string, CameraInfo>();
+  // `ServerSession.telemetry()` is publish-only (no getter) — keep our own
+  // mirror of the last-published views.
+  let views: Record<string, CalibrationView> = {};
 
-    // Recording — the degenerate single-stream case (spec §capture).
-    const recording = createRawRecording({
+  let activeInfo: CameraInfo | null = null;
+  let activeLease: CameraLease | null = null;
+  /** The selected camera's resources; replaced by every select and gone after
+   *  a deselect, so code that awaited compares it with the one it began with. */
+  let selection: OwnedScope | null = null;
+  let graph: OwnedGraph | null = null;
+  /** Bumped by every select and deselect: the newest request wins. */
+  let requests = 0;
+  /** The in-flight select's lease; a drain waits for it. */
+  let acquiring: Promise<unknown> = Promise.resolve();
+  /** Every selection ended so far, until its resources are gone. */
+  let closing: Promise<void> = Promise.resolve();
+  // One solve at a time: re-entry guard + busy() coverage so the drain path
+  // refuses to force-idle mid-solve.
+  let calibrating = false;
+  let solving: Promise<void> = Promise.resolve();
+  visit.defer(() => solving);
+
+  // Recording — the degenerate single-stream case (spec §capture).
+  const recording = createRawRecording({
+    connectors: () => s.connectors,
+    settings: (fn) => s.followState(fn),
+    id: "recorder/calibrate-intrinsic",
+    streams: () => (activeLease ? { camera: activeLease.camera } : null),
+    finished: (foveaPath) =>
+      postToMain({ type: "recording:finished", path: foveaPath }),
+    telemetry: (patch) => s.telemetry(patch),
+  });
+
+  // Capture — the degenerate single-stream case, built per `select`, reusing
+  // the select lease (spec §capture).
+  let captureHelper: CaptureHelper | null = null;
+  let width = 0;
+  let height = 0;
+  let records: Record_[] = [];
+  // Stable per-capture id — survives sibling removal reindexing.
+  let recordSeq = 0;
+
+  // Detector throughput: a ~1 Hz timer converts the tick delta to Hz.
+  let detectCount = 0;
+  let rateTimer: ReturnType<typeof setInterval> | null = null;
+  let rateAnchor = 0;
+
+  function publishRecords(): void {
+    s.telemetry({
+      recordCount: records.length,
+      // Total SAMPLES (marker records carry several) — the renderer gates
+      // Calibrate on `sampleCount >= MIN_SOLVE_SAMPLES`.
+      sampleCount: records.reduce((n, r) => n + r.samples.length, 0),
+      records: records.map((r) => r.thumb),
+    });
+  }
+
+  // CHECKER mode — detection in the `checker` vision worker (spec §detection);
+  // main retains the posted gray for capture-time solve.
+  let checkerWorker: VisionWorkerHandle | null = null;
+  let latestChecker: { gray: Mat<Uint8Array>; img_points: Point2d[] } | null = null;
+
+  // MARKER mode.
+  let markerDetector: MarkerDetector | null = null;
+  let markerTask: ReturnType<typeof abortableNext> | null = null;
+  let unmeter: (() => void) | null = null;
+  let latestMarker: MarkerDetectResults | null = null;
+
+  function clearRecords(): void {
+    records = [];
+    publishRecords();
+  }
+
+  async function buildView(info: CameraInfo, role: string | undefined): Promise<CalibrationView> {
+    const { undistort, date, rms } = await loadIntrinsic(info);
+    return {
+      info,
+      role,
+      calibrated_at: date ? date.toISOString() : null,
+      fov: undistort ? { x: undistort.fov.x, y: undistort.fov.y } : null,
+      rms,
+    };
+  }
+
+  function startRateTimer(): void {
+    detectCount = 0;
+    rateAnchor = performance.now();
+    rateTimer ??= setInterval(() => {
+      const now = performance.now();
+      const dt = (now - rateAnchor) / 1000;
+      s.telemetry({ detectRate: dt > 0 ? detectCount / dt : 0 });
+      detectCount = 0;
+      rateAnchor = now;
+    }, 1000);
+  }
+
+  function stopRateTimer(): void {
+    if (rateTimer) clearInterval(rateTimer);
+    rateTimer = null;
+    detectCount = 0;
+    s.telemetry({ detectRate: 0 });
+  }
+
+  async function refresh(): Promise<void> {
+    const found = await listCameraInfo();
+    known.clear();
+    const next: Record<string, CalibrationView> = {};
+    for (const info of found) {
+      known.set(info.serial, info);
+      const { role } = await read<{ role?: string }>(cameraConfigPath(info), {});
+      next[info.serial] = await buildView(info, role);
+    }
+    views = next;
+    s.telemetry({ views });
+  }
+
+  // --- CHECKER mode (vision worker) -------------------------------------
+
+  function stopCheckerWorker(): void {
+    checkerWorker?.terminate();
+    checkerWorker = null;
+  }
+
+  function startCheckerWorker(): void {
+    checkerWorker = createVisionWorker(
+      {
+        pipes: graph!.inputsOf(CHECKER, (input) => checkerWorker?.setInput(input)),
+        params: {
+          kind: "checker",
+          patternWidth: s.state.pattern_size.width,
+          patternHeight: s.state.pattern_size.height,
+        },
+        meterName: CHECKER,
+      },
+      onCheckerResult,
+    );
+  }
+
+  function onCheckerResult(r: VisionResult): void {
+    detectCount++; // one processed frame (matched or not)
+    const v = r.values as CheckerValues;
+    if (v.size) {
+      width = v.size.width;
+      height = v.size.height;
+      s.telemetry({ size: { width, height } });
+      clearRecords();
+    }
+    if (v.points && v.points.length > 0) {
+      const grayFrame = r.frames.find((f) => f.name === "gray");
+      if (grayFrame) {
+        latestChecker = {
+          gray: makeMat(new Uint8Array(grayFrame.buffer), [grayFrame.height, grayFrame.width], grayFrame.channels),
+          img_points: v.points,
+        };
+        s.telemetry({ detection: { points: v.points } });
+      }
+    } else if (v.points === null) {
+      latestChecker = null;
+      s.telemetry({ detection: null });
+    }
+  }
+
+  // --- MARKER mode ---------------------------------------------------
+
+  function stopMarkerTask(): void {
+    markerTask?.abort();
+    markerTask = null;
+    markerDetector = null;
+    unmeter?.();
+    unmeter = null;
+    // Release the held frame here — the stopped loop never will (spec §frame-lifetime).
+    latestMarker?.frame.release();
+    latestMarker = null;
+  }
+
+  function startMarkerTask(lease: CameraLease): void {
+    const detector = new MarkerDetector(s.state.dictionary as PreDefinedDictionary);
+    markerDetector = detector;
+    const detectId = nodeId.detect(lease.camera.serial);
+    const stream = detector.stream(lease.camera.stream, 1 / Math.max(1, s.state.scale), detectId);
+    unmeter = registerNativeProbe(() => {
+      const meter = stream.probe();
+      return meter ? { [detectId]: meter } : {};
+    });
+    markerTask = abortableNext(async (ctx) => {
+      for (const result of ctx.iter(stream)) {
+        if (!result) {
+          await new Promise((r) => setTimeout(r, 1));
+          continue;
+        }
+        if (result.frame.width !== width || result.frame.height !== height) {
+          width = result.frame.width;
+          height = result.frame.height;
+          s.telemetry({ size: { width, height } });
+          clearRecords();
+        }
+        // Release the previous (no-longer-current) detection's frame; capture()
+        // retains the current one via `.ref()` first (spec §frame-lifetime).
+        if (latestMarker && latestMarker !== result) latestMarker.frame.release();
+        latestMarker = result;
+        detectCount++; // one processed frame
+        const points = result.flatMap((r: Point2d[]) => [...r]);
+        s.telemetry({ detection: points.length > 0 ? { points } : null });
+      }
+    });
+    // AbortedError on every stop is the cooperative-cancellation contract, not
+    // a failure (spec §detection) — swallow it, report anything else.
+    markerTask.catch((e) => {
+      if (e instanceof abortableNext.AbortedError) return;
+      report("calibrate-intrinsic", e instanceof Error ? e.message : String(e));
+    });
+  }
+
+  // --- lifecycle for the active camera ------------------------------
+
+  /** Restart the active detector. `keepRecords` (the scale slider) preserves
+   *  captured records: marker corners are rescaled to FULL-RES in native, so a
+   *  downscale change never invalidates existing samples — only a pattern or
+   *  sensor-size change does. Always drops any stale
+   *  `latestChecker`/`latestMarker` so a detection from the OLD
+   *  pattern/detector can't be captured. */
+  function restartDetection(keepRecords = false): void {
+    if (!activeLease) return;
+    stopCheckerWorker();
+    stopMarkerTask(); // also clears latestMarker (frame released)
+    latestChecker = null; // stale corners from the old worker are not capturable
+    if (!keepRecords) clearRecords();
+    s.telemetry({ detection: null });
+    graph!.apply(intrinsicGraph(activeLease.camera, s.state.method));
+    if (s.state.method === "CHECKER") {
+      startCheckerWorker();
+    } else {
+      startMarkerTask(activeLease);
+    }
+  }
+
+  async function select({ serial }: { serial: string }): Promise<void> {
+    const request = ++requests;
+    await closeSelection();
+    if (request !== requests) return;
+    const scope = selection = openScope("calibrate-intrinsic");
+    // No `activate` hook — a camera is leased per `select`, so the monitor is
+    // declared here.
+    const monitor = s.progressMonitor([
+      { id: "lease", label: "Leasing camera" },
+      { id: "detection", label: "Starting detection" },
+    ]);
+    monitor.start("lease");
+    const opening = scope.use(
+      () => retryUntil(() => acquire(serial), { signal: scope.signal }),
+      (held) => held?.release(),
+    );
+    acquiring = opening.catch(() => {});
+    const lease = await opening;
+    // A newer request won meanwhile and the lease is already released; its
+    // monitor, if it has one, made this one inert.
+    if (scope.cancelled) return monitor.complete();
+    // Failed lease is a USER-VISIBLE failure — not a forever-frozen "Leasing
+    // camera" overlay. The frozen step list shows WHERE it died; fail() adds
+    // the why.
+    if (!lease) {
+      s.fail(CAMERA_UNAVAILABLE);
+      return;
+    }
+    monitor.done("lease");
+    s.clearError(); // a retry after a failed lease succeeded — drop the banner
+    activeLease = lease;
+    activeInfo = known.get(serial) ?? null;
+    scope.defer(() => {
+      activeLease = activeInfo = null;
+      width = height = 0;
+    });
+    graph = ownGraph(scope, "calibrate-intrinsic");
+    // Raw preview rides the `camera:<serial>` native pipe (renderer usePipeView).
+    s.setState("activeSerial", serial);
+    s.telemetry({ picked: true });
+    monitor.start("detection");
+    scope.defer(() => {
+      stopRateTimer();
+      stopCheckerWorker();
+      stopMarkerTask();
+      latestChecker = null;
+      clearRecords();
+    });
+    restartDetection();
+    startRateTimer();
+    // Single-stream capture over this camera's raw sensor pipe (spec §capture).
+    captureHelper = createCaptureHelper({
       connectors: () => s.connectors,
-      settings: (fn) => s.followState(fn),
-      id: "recorder/calibrate-intrinsic",
-      streams: () => (activeLease ? { camera: activeLease.camera } : null),
-      finished: (foveaPath) =>
-        postToMain({ type: "recording:finished", path: foveaPath }),
+      id: nodeId.win("calibrate-intrinsic", "capture"),
+      graphInputs: {},
+      camera: () => activeLease?.camera ?? null,
+      snapshot: (reset, indexed) =>
+        activeLease
+          ? rawSingleShot({
+              reset,
+              indexed,
+              stackCount: 5,
+              resource: "sensor",
+              note: "calibrate-intrinsic: raw sensor stack (single camera)",
+            })
+          : null,
+      recordingActive: () => recording.active,
       telemetry: (patch) => s.telemetry(patch),
     });
+    captureHelper.build();
+    scope.defer(async () => {
+      const capture = captureHelper;
+      captureHelper = null;
+      await capture?.activeCapture;
+      await capture?.stop();
+      s.telemetry({ capture_meta: {} });
+    });
+    // A recording finalizes while the camera is still leased.
+    scope.defer(async () => void (await recording.stop()));
+    monitor.done("detection");
+    monitor.complete(); // spin-up finished — clear the overlay
+  }
 
-    // Capture — the degenerate single-stream case, built per `select`, reusing
-    // the select lease (spec §capture).
-    let captureHelper: CaptureHelper | null = null;
-    let width = 0;
-    let height = 0;
-    let records: Record_[] = [];
-    // Stable per-capture id — survives sibling removal reindexing.
-    let recordSeq = 0;
+  async function deselect(): Promise<void> {
+    requests++;
+    await closeSelection();
+  }
 
-    // Detector throughput: a ~1 Hz timer converts the tick delta to Hz.
-    let detectCount = 0;
-    let rateTimer: ReturnType<typeof setInterval> | null = null;
-    let rateAnchor = 0;
+  /** Ends the selection, waiting for a lease it is still acquiring and for
+   *  every earlier selection: the next one uses the same graph owner. */
+  async function closeSelection(): Promise<void> {
+    const scope = selection;
+    selection = null;
+    scope?.cancel();
+    closing = closing.then(async () => {
+      await acquiring;
+      await scope?.drain();
+    });
+    await closing;
+    s.setState("activeSerial", null);
+    s.telemetry({ picked: false, detection: null, size: { width: 0, height: 0 }, lastRms: null });
+  }
 
-    function publishRecords(): void {
-      s.telemetry({
-        recordCount: records.length,
-        // Total SAMPLES (marker records carry several) — the renderer gates
-        // Calibrate on `sampleCount >= MIN_SOLVE_SAMPLES`.
-        sampleCount: records.reduce((n, r) => n + r.samples.length, 0),
-        records: records.map((r) => r.thumb),
-      });
-    }
+  /** Refine the captured corners on `gray` and commit them with a preview
+   *  thumbnail; the gray frame is not retained. Dropped when the selection
+   *  changed meanwhile. */
+  async function pushRecord(gray: Mat<Uint8Array>, samples: Sample[], at: OwnedScope | null): Promise<void> {
+    const refined = await Promise.all(
+      samples.map(async (sm) => ({ ...sm, img_points: await cornerSubPix(gray, sm.img_points) })),
+    );
+    const thumb = await makeThumb(gray, recordSeq++);
+    if (at !== selection) return;
+    records.push({ samples: refined, thumb });
+    publishRecords();
+  }
 
-    // CHECKER mode — detection in the `checker` vision worker (spec §detection);
-    // main retains the posted gray for capture-time solve.
-    let checkerWorker: VisionWorkerHandle | null = null;
-    let latestChecker: { gray: Mat<Uint8Array>; img_points: Point2d[] } | null = null;
-
-    // MARKER mode.
-    let markerDetector: MarkerDetector | null = null;
-    let markerTask: ReturnType<typeof abortableNext> | null = null;
-    let unmeter: (() => void) | null = null;
-    let latestMarker: MarkerDetectResults | null = null;
-
-    function clearRecords(): void {
-      records = [];
-      publishRecords();
-    }
-
-    async function buildView(info: CameraInfo, role: string | undefined): Promise<CalibrationView> {
-      const { undistort, date, rms } = await loadIntrinsic(info);
-      return {
-        info,
-        role,
-        calibrated_at: date ? date.toISOString() : null,
-        fov: undistort ? { x: undistort.fov.x, y: undistort.fov.y } : null,
-        rms,
-      };
-    }
-
-    function startRateTimer(): void {
-      detectCount = 0;
-      rateAnchor = performance.now();
-      rateTimer ??= setInterval(() => {
-        const now = performance.now();
-        const dt = (now - rateAnchor) / 1000;
-        s.telemetry({ detectRate: dt > 0 ? detectCount / dt : 0 });
-        detectCount = 0;
-        rateAnchor = now;
-      }, 1000);
-    }
-
-    function stopRateTimer(): void {
-      if (rateTimer) clearInterval(rateTimer);
-      rateTimer = null;
-      detectCount = 0;
-      s.telemetry({ detectRate: 0 });
-    }
-
-    async function refresh(): Promise<void> {
-      const found = await listCameraInfo();
-      known.clear();
-      const next: Record<string, CalibrationView> = {};
-      for (const info of found) {
-        known.set(info.serial, info);
-        const { role } = await read<{ role?: string }>(cameraConfigPath(info), {});
-        next[info.serial] = await buildView(info, role);
-      }
-      views = next;
-      s.telemetry({ views });
-    }
-
-    // --- CHECKER mode (vision worker) -------------------------------------
-
-    function stopCheckerWorker(): void {
-      checkerWorker?.terminate();
-      checkerWorker = null;
-    }
-
-    function startCheckerWorker(): void {
-      checkerWorker = createVisionWorker(
-        {
-          pipes: graph!.inputsOf(CHECKER, (input) => checkerWorker?.setInput(input)),
-          params: {
-            kind: "checker",
-            patternWidth: s.state.pattern_size.width,
-            patternHeight: s.state.pattern_size.height,
-          },
-          meterName: CHECKER,
-        },
-        onCheckerResult,
+  async function capture(): Promise<void> {
+    const at = selection;
+    if (s.state.method === "CHECKER") {
+      const d = latestChecker;
+      if (!d) return;
+      latestChecker = null;
+      await pushRecord(
+        d.gray,
+        [{ img_points: d.img_points, obj_points: checkerObjPoints(s.state.pattern_size) }],
+        at,
       );
-    }
-
-    function onCheckerResult(r: VisionResult): void {
-      detectCount++; // one processed frame (matched or not)
-      const v = r.values as CheckerValues;
-      if (v.size) {
-        width = v.size.width;
-        height = v.size.height;
-        s.telemetry({ size: { width, height } });
-        clearRecords();
-      }
-      if (v.points && v.points.length > 0) {
-        const grayFrame = r.frames.find((f) => f.name === "gray");
-        if (grayFrame) {
-          latestChecker = {
-            gray: makeMat(new Uint8Array(grayFrame.buffer), [grayFrame.height, grayFrame.width], grayFrame.channels),
-            img_points: v.points,
-          };
-          s.telemetry({ detection: { points: v.points } });
-        }
-      } else if (v.points === null) {
-        latestChecker = null;
-        s.telemetry({ detection: null });
-      }
-    }
-
-    // --- MARKER mode ---------------------------------------------------
-
-    function stopMarkerTask(): void {
-      markerTask?.abort();
-      markerTask = null;
-      markerDetector = null;
-      unmeter?.();
-      unmeter = null;
-      // Release the held frame here — the stopped loop never will (spec §frame-lifetime).
-      latestMarker?.frame.release();
+    } else {
+      const d = latestMarker;
+      const detector = markerDetector;
+      if (!d || !detector) return;
+      // Capture owns cleanup (spec §frame-lifetime): ref for our hold
+      // across the awaited view(), then release both it + the loop's ref.
       latestMarker = null;
-    }
-
-    function startMarkerTask(lease: CameraLease): void {
-      const detector = new MarkerDetector(s.state.dictionary as PreDefinedDictionary);
-      markerDetector = detector;
-      const detectId = nodeId.detect(lease.camera.serial);
-      const stream = detector.stream(lease.camera.stream, 1 / Math.max(1, s.state.scale), detectId);
-      unmeter = registerNativeProbe(() => {
-        const meter = stream.probe();
-        return meter ? { [detectId]: meter } : {};
-      });
-      markerTask = abortableNext(async (ctx) => {
-        for (const result of ctx.iter(stream)) {
-          if (!result) {
-            await new Promise((r) => setTimeout(r, 1));
-            continue;
-          }
-          if (result.frame.width !== width || result.frame.height !== height) {
-            width = result.frame.width;
-            height = result.frame.height;
-            s.telemetry({ size: { width, height } });
-            clearRecords();
-          }
-          // Release the previous (no-longer-current) detection's frame; capture()
-          // retains the current one via `.ref()` first (spec §frame-lifetime).
-          if (latestMarker && latestMarker !== result) latestMarker.frame.release();
-          latestMarker = result;
-          detectCount++; // one processed frame
-          const points = result.flatMap((r: Point2d[]) => [...r]);
-          s.telemetry({ detection: points.length > 0 ? { points } : null });
-        }
-      });
-      // AbortedError on every stop is the cooperative-cancellation contract, not
-      // a failure (spec §detection) — swallow it, report anything else.
-      markerTask.catch((e) => {
-        if (e instanceof abortableNext.AbortedError) return;
-        report("calibrate-intrinsic", e instanceof Error ? e.message : String(e));
-      });
-    }
-
-    // --- lifecycle for the active camera ------------------------------
-
-    /** Restart the active detector. `keepRecords` (the scale slider) preserves
-     *  captured records: marker corners are rescaled to FULL-RES in native, so a
-     *  downscale change never invalidates existing samples — only a pattern or
-     *  sensor-size change does. Always drops any stale
-     *  `latestChecker`/`latestMarker` so a detection from the OLD
-     *  pattern/detector can't be captured. */
-    function restartDetection(keepRecords = false): void {
-      if (!activeLease) return;
-      stopCheckerWorker();
-      stopMarkerTask(); // also clears latestMarker (frame released)
-      latestChecker = null; // stale corners from the old worker are not capturable
-      if (!keepRecords) clearRecords();
       s.telemetry({ detection: null });
-      graph!.apply(intrinsicGraph(activeLease.camera, s.state.method));
-      if (s.state.method === "CHECKER") {
-        startCheckerWorker();
-      } else {
-        startMarkerTask(activeLease);
+      const frame = d.frame.ref();
+      const gray = await frame.view("Mono8");
+      frame.release(); // our temporary hold
+      d.frame.release(); // the loop's implicit per-yield ref
+      const samples: Sample[] = [];
+      for (const r of d) {
+        const internal = Array.from(getInternalObjectPoints(detector.pattern(r.id)));
+        const obj_points = [...CORNER_OBJ_POINTS, ...internal];
+        const img_points = [...(r as unknown as Point2d[]), ...bilinearInterpolate(r, internal)];
+        samples.push({ img_points, obj_points });
       }
+      // Refuse a ZERO-SAMPLE record: an empty detection set would commit a
+      // thumbnail that contributes nothing and later trips the solve.
+      if (samples.length === 0) return;
+      await pushRecord(gray, samples, at);
     }
+  }
 
-    async function select({ serial }: { serial: string }): Promise<void> {
-      const request = ++requests;
-      await closeSelection();
-      if (request !== requests) return;
-      const scope = selection = openScope("calibrate-intrinsic");
-      // No `activate` hook — a camera is leased per `select`, so the monitor is
-      // declared here.
-      const monitor = s.progressMonitor([
-        { id: "lease", label: "Leasing camera" },
-        { id: "detection", label: "Starting detection" },
-      ]);
-      monitor.start("lease");
-      const opening = scope.use(
-        () => retryUntil(() => acquire(serial), { signal: scope.signal }),
-        (held) => held?.release(),
+  function removeRecord({ id }: { id: number }): void {
+    // By STABLE thumb id, not list index: an index can race a concurrent
+    // removal / auto-clear and delete the wrong record.
+    const i = records.findIndex((r) => r.thumb.id === id);
+    if (i < 0) return;
+    records.splice(i, 1);
+    publishRecords();
+  }
+
+  async function calibrateNow(): Promise<void> {
+    if (!activeInfo || records.length === 0) return;
+    // SNAPSHOT everything the multi-second solve reads BEFORE the first await:
+    // re-reading `activeInfo`/`width`/`height` after an await would let a
+    // mid-solve camera switch persist camera A's intrinsics AS CAMERA B's
+    // record — store corruption. `superseded` detects the switch at each await.
+    const info = activeInfo;
+    const role = views[info.serial]?.role;
+    const size = { width, height };
+    const snapshot = records.slice();
+    const at = selection;
+    const sampleTotal = snapshot.reduce((n, r) => n + r.samples.length, 0);
+    // Minimum-sample gate: 1–2 views solve to plausible garbage.
+    if (sampleTotal < MIN_SOLVE_SAMPLES) {
+      report(
+        "calibrate-intrinsic",
+        `refusing to solve with ${sampleTotal} sample${sampleTotal === 1 ? "" : "s"} — ` +
+          `capture at least ${MIN_SOLVE_SAMPLES} varied board poses first`,
       );
-      acquiring = opening.catch(() => {});
-      const lease = await opening;
-      // A newer request won meanwhile and the lease is already released; its
-      // monitor, if it has one, made this one inert.
-      if (scope.cancelled) return monitor.complete();
-      // Failed lease is a USER-VISIBLE failure — not a forever-frozen "Leasing
-      // camera" overlay. The frozen step list shows WHERE it died; fail() adds
-      // the why.
-      if (!lease) {
-        s.fail(CAMERA_UNAVAILABLE);
-        return;
-      }
-      monitor.done("lease");
-      s.clearError(); // a retry after a failed lease succeeded — drop the banner
-      activeLease = lease;
-      activeInfo = known.get(serial) ?? null;
-      scope.defer(() => {
-        activeLease = activeInfo = null;
-        width = height = 0;
-      });
-      graph = ownGraph(scope, "calibrate-intrinsic");
-      // Raw preview rides the `camera:<serial>` native pipe (renderer usePipeView).
-      s.setState("activeSerial", serial);
-      s.telemetry({ ready: true });
-      monitor.start("detection");
-      scope.defer(() => {
-        stopRateTimer();
-        stopCheckerWorker();
-        stopMarkerTask();
-        latestChecker = null;
-        clearRecords();
-      });
-      restartDetection();
-      startRateTimer();
-      // Single-stream capture over this camera's raw sensor pipe (spec §capture).
-      captureHelper = createCaptureHelper({
-        connectors: () => s.connectors,
-        id: nodeId.win("calibrate-intrinsic", "capture"),
-        graphInputs: {},
-        camera: () => activeLease?.camera ?? null,
-        snapshot: (reset, indexed) =>
-          activeLease
-            ? rawSingleShot({
-                reset,
-                indexed,
-                stackCount: 5,
-                resource: "sensor",
-                note: "calibrate-intrinsic: raw sensor stack (single camera)",
-              })
-            : null,
-        recordingActive: () => recording.active,
-        telemetry: (patch) => s.telemetry(patch),
-      });
-      captureHelper.build();
-      scope.defer(async () => {
-        const capture = captureHelper;
-        captureHelper = null;
-        await capture?.activeCapture;
-        await capture?.stop();
-        s.telemetry({ capture_meta: {} });
-      });
-      // A recording finalizes while the camera is still leased.
-      scope.defer(async () => void (await recording.stop()));
-      monitor.done("detection");
-      monitor.complete(); // spin-up finished — clear the overlay
+      return;
     }
-
-    async function deselect(): Promise<void> {
-      requests++;
-      await closeSelection();
-    }
-
-    /** Ends the selection, waiting for a lease it is still acquiring and for
-     *  every earlier selection: the next one uses the same graph owner. */
-    async function closeSelection(): Promise<void> {
-      const scope = selection;
-      selection = null;
-      scope?.cancel();
-      closing = closing.then(async () => {
-        await acquiring;
-        await scope?.drain();
-      });
-      await closing;
-      s.setState("activeSerial", null);
-      s.telemetry({ ready: false, detection: null, size: { width: 0, height: 0 }, lastRms: null });
-    }
-
-    /** Refine the captured corners on `gray` and commit them with a preview
-     *  thumbnail; the gray frame is not retained. Dropped when the selection
-     *  changed meanwhile. */
-    async function pushRecord(gray: Mat<Uint8Array>, samples: Sample[], at: OwnedScope | null): Promise<void> {
-      const refined = await Promise.all(
-        samples.map(async (sm) => ({ ...sm, img_points: await cornerSubPix(gray, sm.img_points) })),
+    const superseded = (): boolean => at !== selection;
+    const discard = (): void =>
+      report(
+        "calibrate-intrinsic",
+        `camera changed mid-solve — the solve for ${info.serial} was discarded (recapture and calibrate again)`,
       );
-      const thumb = await makeThumb(gray, recordSeq++);
-      if (at !== selection) return;
-      records.push({ samples: refined, thumb });
-      publishRecords();
+    calibrating = true;
+    s.telemetry({ busy: true });
+    try {
+      const flat = snapshot.flatMap((r) => r.samples);
+      const img_points = flat.map((sm) => sm.img_points);
+      const obj_points = flat.map((sm) => sm.obj_points);
+      const result: CameraCalibration = await calibrateCamera(size, img_points, obj_points);
+      if (superseded()) return discard();
+      const key = getCameraKey(info);
+      // Persist as an intrinsic RECORD, idempotent by content-hash id (spec §records).
+      const inner = intrinsicInner({ ...result });
+      const id = await recordId(inner);
+      const existing = await read<CalibrationRecord | null>([INTRINSIC_STORE, id], null);
+      if (superseded()) return discard();
+      const assoc = { cameraKey: key, role };
+      const record =
+        existing && existing.inner
+          ? addAssociation(existing, assoc)
+          : await makeRecord(inner, {
+              created: new Date().toISOString(),
+              associations: [assoc],
+            });
+      await write([INTRINSIC_STORE, id], record);
+      if ((role === "L" || role === "R" || role === "C") && activeControllerStore())
+        void saveToController([{ kind: "camera", role, camera: info.serial, id, calibration: result }]).catch((error) =>
+          report("calibrate-intrinsic", `Saved locally; controller copy not written: ${(error as Error)?.message ?? error}`, "warning"));
+      const view = await buildView(info, role);
+      views = { ...views, [info.serial]: view };
+      s.telemetry({ views, lastRms: typeof result.rms === "number" ? result.rms : null });
+      s.clearError(); // a successful solve clears a previous solve-failure banner
+    } catch (e) {
+      // Map the raw OpenCV assertion to an actionable message — banner (fail)
+      // + tray (report inside fail), instead of an opaque command rejection.
+      s.fail(explainSolveError(e));
+    } finally {
+      calibrating = false;
+      s.telemetry({ busy: false });
     }
+  }
 
-    async function capture(): Promise<void> {
-      const at = selection;
-      if (s.state.method === "CHECKER") {
-        const d = latestChecker;
-        if (!d) return;
-        latestChecker = null;
-        await pushRecord(
-          d.gray,
-          [{ img_points: d.img_points, obj_points: checkerObjPoints(s.state.pattern_size) }],
-          at,
-        );
-      } else {
-        const d = latestMarker;
-        const detector = markerDetector;
-        if (!d || !detector) return;
-        // Capture owns cleanup (spec §frame-lifetime): ref for our hold
-        // across the awaited view(), then release both it + the loop's ref.
-        latestMarker = null;
-        s.telemetry({ detection: null });
-        const frame = d.frame.ref();
-        const gray = await frame.view("Mono8");
-        frame.release(); // our temporary hold
-        d.frame.release(); // the loop's implicit per-yield ref
-        const samples: Sample[] = [];
-        for (const r of d) {
-          const internal = Array.from(getInternalObjectPoints(detector.pattern(r.id)));
-          const obj_points = [...CORNER_OBJ_POINTS, ...internal];
-          const img_points = [...(r as unknown as Point2d[]), ...bilinearInterpolate(r, internal)];
-          samples.push({ img_points, obj_points });
-        }
-        // Refuse a ZERO-SAMPLE record: an empty detection set would commit a
-        // thumbnail that contributes nothing and later trips the solve.
-        if (samples.length === 0) return;
-        await pushRecord(gray, samples, at);
-      }
+  async function resetCalibration({ serial }: { serial: string }): Promise<void> {
+    const info = known.get(serial);
+    if (!info) return;
+    const cameraKey = getCameraKey(info);
+    // Drop THIS camera's association from every intrinsic record; an orphaned
+    // record is hard-cleared (spec §records).
+    const names = (await list(INTRINSIC_STORE)).filter(isRecordId);
+    for (const id of names) {
+      const rec = await read<CalibrationRecord | null>([INTRINSIC_STORE, id], null);
+      if (!rec || rec.inner?.kind !== "intrinsic") continue;
+      if (!rec.outer.associations.some((a) => a.cameraKey === cameraKey)) continue;
+      const { record, orphaned } = removeAssociations(rec, (a) => a.cameraKey === cameraKey);
+      if (orphaned) await clear([INTRINSIC_STORE, id]);
+      else await write([INTRINSIC_STORE, id], record);
     }
+    // Also clear any un-migrated legacy per-camera doc (read-only fallback).
+    await clear(["calibrate-intrinsic", cameraKey]);
+    const view = await buildView(info, views[serial]?.role);
+    views = { ...views, [serial]: view };
+    s.telemetry({ views });
+  }
 
-    function removeRecord({ id }: { id: number }): void {
-      // By STABLE thumb id, not list index: an index can race a concurrent
-      // removal / auto-clear and delete the wrong record.
-      const i = records.findIndex((r) => r.thumb.id === id);
-      if (i < 0) return;
-      records.splice(i, 1);
-      publishRecords();
-    }
+  visit.defer(deselect);
 
-    async function calibrateNow(): Promise<void> {
-      // In-flight guard: a double-click must not start a second concurrent
-      // solve.
-      if (calibrating) return;
-      if (!activeInfo || records.length === 0) return;
-      // SNAPSHOT everything the multi-second solve reads BEFORE the first await:
-      // re-reading `activeInfo`/`width`/`height` after an await would let a
-      // mid-solve camera switch persist camera A's intrinsics AS CAMERA B's
-      // record — store corruption. `superseded` detects the switch at each await.
-      const info = activeInfo;
-      const role = views[info.serial]?.role;
-      const size = { width, height };
-      const snapshot = records.slice();
-      const at = selection;
-      const sampleTotal = snapshot.reduce((n, r) => n + r.samples.length, 0);
-      // Minimum-sample gate: 1–2 views solve to plausible garbage.
-      if (sampleTotal < MIN_SOLVE_SAMPLES) {
-        report(
-          "calibrate-intrinsic",
-          `refusing to solve with ${sampleTotal} sample${sampleTotal === 1 ? "" : "s"} — ` +
-            `capture at least ${MIN_SOLVE_SAMPLES} varied board poses first`,
-        );
-        return;
-      }
-      const superseded = (): boolean => at !== selection;
-      const discard = (): void =>
-        report(
-          "calibrate-intrinsic",
-          `camera changed mid-solve — the solve for ${info.serial} was discarded (recapture and calibrate again)`,
-        );
-      calibrating = true;
-      s.telemetry({ busy: true });
-      try {
-        const flat = snapshot.flatMap((r) => r.samples);
-        const img_points = flat.map((sm) => sm.img_points);
-        const obj_points = flat.map((sm) => sm.obj_points);
-        const result: CameraCalibration = await calibrateCamera(size, img_points, obj_points);
-        if (superseded()) return discard();
-        const key = getCameraKey(info);
-        // Persist as an intrinsic RECORD, idempotent by content-hash id (spec §records).
-        const inner = intrinsicInner({ ...result });
-        const id = await recordId(inner);
-        const existing = await read<CalibrationRecord | null>([INTRINSIC_STORE, id], null);
-        if (superseded()) return discard();
-        const assoc = { cameraKey: key, role };
-        const record =
-          existing && existing.inner
-            ? addAssociation(existing, assoc)
-            : await makeRecord(inner, {
-                created: new Date().toISOString(),
-                associations: [assoc],
-              });
-        await write([INTRINSIC_STORE, id], record);
-        if ((role === "L" || role === "R" || role === "C") && activeControllerStore())
-          void saveToController([{ kind: "camera", role, camera: info.serial, id, calibration: result }]).catch((error) =>
-            report("calibrate-intrinsic", `Saved locally; controller copy not written: ${(error as Error)?.message ?? error}`, "warning"));
-        const view = await buildView(info, role);
-        views = { ...views, [info.serial]: view };
-        s.telemetry({ views, lastRms: typeof result.rms === "number" ? result.rms : null });
-        s.clearError(); // a successful solve clears a previous solve-failure banner
-      } catch (e) {
-        // Map the raw OpenCV assertion to an actionable message — banner (fail)
-        // + tray (report inside fail), instead of an opaque command rejection.
-        s.fail(explainSolveError(e));
-      } finally {
-        calibrating = false;
-        s.telemetry({ busy: false });
-      }
-    }
-
-    async function resetCalibration({ serial }: { serial: string }): Promise<void> {
-      const info = known.get(serial);
-      if (!info) return;
-      const cameraKey = getCameraKey(info);
-      // Drop THIS camera's association from every intrinsic record; an orphaned
-      // record is hard-cleared (spec §records).
-      const names = (await list(INTRINSIC_STORE)).filter(isRecordId);
-      for (const id of names) {
-        const rec = await read<CalibrationRecord | null>([INTRINSIC_STORE, id], null);
-        if (!rec || rec.inner?.kind !== "intrinsic") continue;
-        if (!rec.outer.associations.some((a) => a.cameraKey === cameraKey)) continue;
-        const { record, orphaned } = removeAssociations(rec, (a) => a.cameraKey === cameraKey);
-        if (orphaned) await clear([INTRINSIC_STORE, id]);
-        else await write([INTRINSIC_STORE, id], record);
-      }
-      // Also clear any un-migrated legacy per-camera doc (read-only fallback).
-      await clear(["calibrate-intrinsic", cameraKey]);
-      const view = await buildView(info, views[serial]?.role);
-      views = { ...views, [serial]: view };
-      s.telemetry({ views });
-    }
-
-    return {
-      commands: {
-        refresh,
-        select,
-        deselect,
-        capture,
-        removeRecord,
-        calibrateNow,
-        resetCalibration,
-        ...captureRecordCommands(() => captureHelper, recording),
+  return {
+    commands: {
+      refresh,
+      select,
+      deselect,
+      capture,
+      removeRecord,
+      async calibrateNow() {
+        if (!calibrating) await (solving = calibrateNow());
       },
-      watch: {
-        // Explicit closures — the watch handler's first arg is the VALUE, which
-        // must not leak into `restartDetection(keepRecords)`.
-        method: () => restartDetection(),
-        pattern_size: () => restartDetection(),
-        dictionary: () => restartDetection(),
-        // Scale keeps records: marker corners are rescaled to full-res in
-        // native, so a downscale change never invalidates samples.
-        scale: () => restartDetection(true),
-      },
-      idle: deselect,
-      busy() {
-        if (calibrating) return "calibration solve in progress";
-        return captureRecordBusy(captureHelper, recording);
-      },
-    };
-  });
+      resetCalibration,
+      ...captureRecordCommands(() => captureHelper, recording),
+    },
+    watch: {
+      // Explicit closures — the watch handler's first arg is the VALUE, which
+      // must not leak into `restartDetection(keepRecords)`.
+      method: () => restartDetection(),
+      pattern_size: () => restartDetection(),
+      dictionary: () => restartDetection(),
+      // Scale keeps records: marker corners are rescaled to full-res in
+      // native, so a downscale change never invalidates samples.
+      scale: () => restartDetection(true),
+    },
+    busy() {
+      if (calibrating) return "calibration solve in progress";
+      return captureRecordBusy(captureHelper, recording);
+    },
+  };
 }
