@@ -1,11 +1,14 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 // Split Tracking finds and holds the strip with KCF at four places, and records.
 import { join } from "node:path";
-import { open, recorded, sleep } from "../lib.mjs";
+import { open, recorded, sleep, steeredEarly } from "../lib.mjs";
 
 const EYES = ["L", "R"], PLACES = [[-20, 48], [0, 64], [20, 96], [40, 128]]; // volts across the strip, tile side in px
 
 export default async function ({ row, profile, eye }) {
+  const early = await steeredEarly("split-tracking", "steerEye", { eye: "L", volt: { x: 20, y: 12 } });
+  row("output off and on right after the opening: a steer of L moves L alone", Math.abs(early[0] - 20) < 0.1 && Math.abs(early[2]) < 0.1, early.map((v) => v.toFixed(1)).join(", "));
+
   const app = await open("split-tracking");
   await app.output(true);
   await app.patch({ tracker_type: "kcf" });

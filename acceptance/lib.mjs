@@ -178,6 +178,19 @@ export async function open(id, { session = id, chooses = false, direct = false, 
   app.connectedAt = Date.now();
   return app;
 }
+/** The output off and on right after an opening and a steer at once, all in the app's process, which is faster
+ *  than the calibration loads: the volts a second and a half later. */
+export async function steeredEarly(id, command, argument) {
+  const app = await open(id);
+  await app.execute(`const controller = api.session("controller"), app = api.session("${id}");
+    await controller.agentCommand("disable");
+    await controller.agentCommand("enable");
+    await app.agentCommand("${command}", ${JSON.stringify(argument)});`);
+  await sleep(1500);
+  const at = await app.volts();
+  await close();
+  return at;
+}
 /** Closes the open app, output off first, and waits until it is gone. */
 export async function close() {
   for (const { id, appId } of await live()) {

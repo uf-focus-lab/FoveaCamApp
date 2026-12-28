@@ -40,8 +40,8 @@ A rig run works on a copy of the owner's calibration in a throwaway profile, del
 | Disparity Scope | rig | triggered pairs on, record, close the app while it records | it closes, the file reads back, every camera runs free in Manage Cameras | the file |
 | Disparity Scope | eye | arm on a moving dot, drag for 5 s, let it follow, cover the dot | the tile never blanks and stays on the dot; covered: lost, the eyes stay there | `tracker_lost`, `aim` |
 | Drift | rig | `calibrate-drift`: output off, on, another marker chosen, Follow | the servo waits until Follow; `saved` is the stored drift | `motion_status`, `saved` |
-| Split Tracking | rig | `split-tracking`: arm KCF at four places | both eyes track for 3 s | `servo`, `tracking` |
-| Manual Control | rig | `manual-control`: steer, capture, save PNG and TIFF | the mirrors move, files are written | `volt`, the files |
+| Split Tracking | rig | `split-tracking`: output off and on right after the opening, steer L; arm KCF at four places | L alone moves; both eyes track for 3 s | `volt`, `servo`, `tracking` |
+| Manual Control | rig | `manual-control`: output off and on right after the opening, steer; steer, capture, save PNG and TIFF | the mirrors move, files are written | `volt`, the files |
 | Manual Control | rig | `write-path`: output off, on, three refused writes, `splitEye` L, steer | nothing moves; then L alone; then both | the replies' codes, `volt` |
 | Manual Control, Split Tracking, Disparity Scope, MirrorLink | rig | `visit-rig`: steer, reload the window; MirrorLink again while it scans | the same process, no volt step, the scan goes on | `instances`, `volt`, `perf.motion` |
 | Manual Control, MirrorLink scanning | rig | crash the page while it records | mirrors disarmed, Welcome back, the file reads back | `instanceExits`, the file |
