@@ -35,6 +35,7 @@ import { OPERATOR, ServerSession } from "@orchestrator/runtime";
 import { createLeaseStatus, followWithRefusals, keepLeaseCalibrated, openMotionLease, type MotionSession, type MotionSessionOptions } from "@orchestrator/motion-session";
 
 import { MotionNode } from "@orchestrator/motion-node";
+import { createTrackFollow } from "@modules/disparity-scope/steering";
 import { setGraph } from "@orchestrator/graph";
 import { memoryGraph } from "./helpers/memory-graph";
 import { makeFakeDevice, makeFakeMotion } from "./helpers/fake-device";
@@ -294,6 +295,26 @@ describe("the halt rule of a motion session", () => {
     expect(t.linked()).toBe("L");
     t.session.steerable("R");
     expect(t.linked()).toBe("R");
+    await t.session.release();
+  });
+
+  it.each([
+    ["a command wakes", "command", "/both"],
+    ["a calibration's own aim leaves", "start", "LR/"],
+  ] as const)("%s eyes that stood before the first target was ever sent", async (_, verb, after) => {
+    let tracks: ReturnType<typeof createTrackFollow> | undefined;
+    const t = await opened({ aim: () => tracks?.start() });
+    await t.session.release();
+    await t.off();
+    tracks = createTrackFollow({
+      halted: () => t.session.halted, steerable: () => t.session.steerable(), follow: () => t.session.follow("both", PAIR), energized: () => null,
+    });
+    await t.open();
+    await vi.waitFor(() => expect(t.session.aimable).toBe(true));
+    await t.on();
+    expect(`${t.stands()}/${t.sent()}`).toBe("LR/");
+    tracks[verb]();
+    expect(`${t.stands()}/${t.sent()}`).toBe(after);
     await t.session.release();
   });
 

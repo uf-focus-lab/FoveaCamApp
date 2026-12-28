@@ -371,6 +371,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof d
     halted: () => motion?.halted ?? true,
     steerable: () => !!motion?.steerable(),
     follow: () => {
+      if (!motion?.aimable) return false; // the calibration's own `aim` starts it
       let taken = false;
       return runMotion("Follow", (l) => {
         taken = EYES.map((eye) => l.follow(eye, { track: TRACK[eye] }).length).every(Boolean);

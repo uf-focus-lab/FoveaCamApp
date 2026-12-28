@@ -145,8 +145,8 @@ export function createTrackFollow({ halted, steerable, follow, energized }: {
     },
     /** On a pair. */
     again(): void { if (sent && !following) attempt(); },
-    /** On a steer. */
-    command(): void { if (sent && !following && steerable() && !following) attempt(); },
+    /** On a steer. Waking eyes may itself start or take the follow. */
+    command(): void { if (!following && steerable() && sent && !following) attempt(); },
     halted(): void { following = false; },
     end(): void { sent = following = false; },
   };
