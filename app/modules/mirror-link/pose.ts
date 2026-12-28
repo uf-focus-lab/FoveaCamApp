@@ -125,7 +125,7 @@ export function createPose({ s, triple, motion, engaged, looping, scanning }: Po
     };
   }
 
-  /** The idle aim's `shortfall` in degrees. */
+  /** The idle aim's `shortfall` as its pads show it. */
   function shortOf(shortfall: Record<Eye, Pos>): EyeShort {
     const t = triple();
     return t ? eyesShortBy(shortfall, askedOf(), t.planned) : NO_SHORT;

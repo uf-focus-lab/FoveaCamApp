@@ -83,7 +83,7 @@ export const manualControl = defineContract({
   telemetry: {
     /** Refused mirror target per eye, until the next accepted follow. */
     refused: { L: null, R: null } as EyeRefusals,
-    /** How far each eye stops short of its target at the edge of its range, degrees; null: it reaches it, or was not sent there. */
+    /** How far each eye stops short of its target at the edge of its range, degrees or, pinned, volts; null: it reaches it, or was not sent there. */
     short: { ...NO_SHORT },
     /** `halted` while the output is off, else a refused trigger-sync exposure, until one is accepted. */
     motion_status: null as StatusView | null,

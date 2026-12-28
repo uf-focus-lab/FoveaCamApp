@@ -4,7 +4,7 @@
 // refuses a follow, cleared by the next accepted one.
 
 import { EYES, type Eye, type Pos } from "./eyes.js";
-import type { PlannedMap } from "./motion-calibration.js";
+import { steeredAngle, type PlannedMap } from "./motion-calibration.js";
 
 export type MirrorRefusal = { fault: string; detail: string | null };
 export type EyeRefusals = Record<Eye, MirrorRefusal | null>;
@@ -45,16 +45,21 @@ export function flownAt(shortfall: Pos, asked: Asked, planned: PlannedMap): Pos 
   return planned.angle(flownVolts(shortfall, asked, planned));
 }
 
-/** The angle, degrees, by which an eye stops short of the target `asked` of it, from its `shortfall` in volts; null when it reaches it.
- *  Both ends go from volts to angles: the two fits are not exact inverses, and near the edge they differ by more than a small shortfall. */
-export function shortBy(shortfall: Pos, asked: Asked, planned: PlannedMap): number | null {
+/** Degrees; volts for a target in volts, which past the edge has no measured angle. */
+export type Short = number | { volts: number };
+
+/** By how much an eye stops short of the target `asked` of it, from its `shortfall` in volts; null when it reaches it.
+ *  An asked angle is compared with the one the planner takes to the volts flown, so the difference goes to zero with the shortfall
+ *  and nothing past the edge is converted to an angle. */
+export function shortBy(shortfall: Pos, asked: Asked, planned: PlannedMap): Short | null {
   if (!isShort(shortfall)) return null;
-  const to = planned.angle(askedVolts(asked, planned)), at = planned.angle(flownVolts(shortfall, asked, planned));
+  if ("volts" in asked) return { volts: Math.hypot(shortfall.x, shortfall.y) };
+  const to = asked.angles, at = steeredAngle(planned, flownVolts(shortfall, asked, planned));
   return Math.hypot(to.x - at.x, to.y - at.y) * 180 / Math.PI;
 }
 
-/** How far each eye stops short of its still target, degrees; null: it reaches it, or has none. */
-export type EyeShort = Record<Eye, number | null>;
+/** How far each eye stops short of its still target; null: it reaches it, or has none. */
+export type EyeShort = Record<Eye, Short | null>;
 
 export const NO_SHORT: EyeShort = { L: null, R: null };
 
@@ -64,9 +69,10 @@ export const eyesShortBy = (shortfall: Record<Eye, Pos>, asked: Record<Eye, Aske
 });
 
 /** As it is shown; undefined for none, or less than that can show. */
-export function shortText(degrees: number | null): string | undefined {
-  if (degrees === null || degrees < 0.01) return undefined;
-  return `${degrees.toFixed(degrees < 1 ? 2 : 1)}°`;
+export function shortText(short: Short | null): string | undefined {
+  if (short === null) return undefined;
+  const [by, unit] = typeof short === "number" ? [short, "°"] : [short.volts, " V"];
+  return by < 0.01 ? undefined : `${by.toFixed(by < 1 ? 2 : 1)}${unit}`;
 }
 
 const eyesOf = (eye: Eye | "both"): readonly Eye[] => (eye === "both" ? EYES : [eye]);

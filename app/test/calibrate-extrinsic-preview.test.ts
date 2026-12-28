@@ -13,5 +13,5 @@ it("draws an eye at its edge and says how far short that is; the other one where
   const { preview, short } = previewOf({ L: { x: 30, y: 0 }, R: { x: 10, y: 5 } }, { L: { x: 10, y: 0 }, R: { x: 0, y: 0 } },
     { L: fit, R: fit }, ({ x, y }) => ({ x: x * 1000, y: y * 1000 }));
   expect(preview).toEqual({ pos: { L: { x: 20, y: 0 }, R: { x: 10, y: 5 } }, cursor_l: { x: 200, y: 0 }, cursor_r: { x: 100, y: 50 } });
-  expect(short).toEqual({ L: expect.closeTo(0.1 * 180 / Math.PI, 9), R: null });
+  expect(short).toEqual({ L: { volts: 10 }, R: null });
 });

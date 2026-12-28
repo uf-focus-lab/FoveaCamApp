@@ -115,7 +115,7 @@ return at once; records and faults arrive through `onExposure` / `onFault`.
   flown, per eye and axis; zero inside, without a still target, and for an eye
   that stands. A motion session hands each change to its `shortfall` option as
   it happens (`onShortfall`: a command, a halt, a fault that stopped an eye, a profile, a calibration, the
-  release), and `shortBy` turns it into degrees. Only the stream sees a linked
+  release), and `shortBy` turns it into what a pad shows: degrees for a target in angles, asked less flown, and volts for one in volts, since no angle was measured past the edge. Only the stream sees a linked
   setpoint taken: the session looks again when its `answered` hears of one.
 - What still stops a program is physical or malformed. A scan, a visit, a track
   and a linked setpoint are checked against the lane's range before they are

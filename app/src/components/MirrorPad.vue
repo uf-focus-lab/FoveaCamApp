@@ -3,11 +3,11 @@
 //
 // Around an eye's volts pad: whether its last target was refused, else how far short of it the eye stops.
 import { computed } from "vue";
-import { shortText, type MirrorRefusal } from "@lib/mirror-refusal";
+import { shortText, type MirrorRefusal, type Short } from "@lib/mirror-refusal";
 import { refusalTitle } from "./controller-status";
 import StateGlyph from "./StateGlyph.vue";
 
-const props = defineProps<{ refused?: MirrorRefusal | null; /** Degrees. */ short: number | null }>();
+const props = defineProps<{ refused?: MirrorRefusal | null; short: Short | null }>();
 const short = computed(() => (props.refused ? undefined : shortText(props.short)));
 const title = computed(() => refusalTitle(props.refused ?? null)
   ?? (short.value && `Target beyond the mirror range · ${short.value} short`));

@@ -225,7 +225,7 @@ it("shows how far short a pad drag stops, and arms the eye from the edge where i
   await call("steerEye", { eye: "L", volt: { x: 80, y: 0 } });
   await flush();
   expect(motion.follow).toHaveBeenLastCalledWith("L", { volts: { x: 80, y: 0 } });
-  expect(telemetry.short).toEqual({ L: expect.closeTo(0.2 * 180 / Math.PI, 9), R: null });
+  expect(telemetry.short).toEqual({ L: { volts: 20 }, R: null });
   await call("armCenter", { eye: "L" });
   expect(params("L").from).toEqual({ x: expect.closeTo(0.6, 9), y: 0 });
 });

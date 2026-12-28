@@ -31,7 +31,7 @@ split sends one follow per eye.
 
 The planner [flies an eye at its edge](../orchestration/controller.md) when the target lies past it; the other
 eye goes on. The app sends the target as asked and shows on that eye's pad how far short it stops (`short`,
-degrees), amber with a warning glyph; the row under the pad keeps `independent` and the halt. It is the lease's
+degrees; volts for an eye pinned in volts), amber with a warning glyph; the row under the pad keeps `independent` and the halt. It is the lease's
 own shortfall, so another range changes it, and an eye that stands shows none. A pad's drag is cut at `edgeVolts`
 where the pin is stored: the pad shows its edge, and falls short only when the range shrinks later.
 
