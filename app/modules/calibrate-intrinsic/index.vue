@@ -97,7 +97,7 @@ const pendingWrites = usePendingWrites();
 </script>
 
 <template>
-  <NoCameras v-if="!state.activeSerial && !views.length" class="none" @refresh="session.call('refresh', undefined)" />
+  <NoCameras v-if="!state.activeSerial && !views.length" class="none" :disabled="!telemetry.ready" @refresh="session.call('refresh', undefined)" />
   <div v-else-if="!state.activeSerial" class="items">
     <div class="picker-head">
       <h1 style="margin: 0; padding: 0">Select a camera to calibrate</h1>

@@ -8,7 +8,7 @@ motion planner, checks the result end to end, and writes one
 ## Rig
 
 Of the [rig apps](../orchestration/orchestrator-runtime.md#rig-app) it fits the shape worst: it takes no
-cameras from the kit, publishes no `ready`, and the kit leaves its opening steps out for it.
+cameras from the kit, its `ready` says only that it is open, and the kit leaves its opening steps out for it.
 
 The session leases the three cameras and reads the records already on the
 controller. It records the rig identity: controller serial, camera serials,

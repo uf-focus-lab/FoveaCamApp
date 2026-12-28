@@ -24,7 +24,7 @@ watch(() => telemetry.ready, (ready) => { if (ready) void session.call("refresh"
 </script>
 
 <template>
-  <NoCameras v-if="!telemetry.cameras.length" class="none" @refresh="session.call('refresh', undefined)" />
+  <NoCameras v-if="!telemetry.cameras.length" class="none" :disabled="!telemetry.ready" @refresh="session.call('refresh', undefined)" />
   <div v-else class="content">
     <FrameView class="stream" title="Camera View" :feed="frame" theme="yellow" />
     <div class="controls">

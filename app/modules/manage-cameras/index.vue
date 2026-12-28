@@ -44,7 +44,7 @@ watch(() => session.telemetry.ready, (ready) => { if (ready) void session.call("
       <CameraConfig v-for="cam in cameras" :key="cam.serial" :serial="cam.serial"
         :variant="variantFor(cam.serial)" :session="session" />
     </div>
-    <NoCameras v-else @refresh="session.call('refresh', undefined)" />
+    <NoCameras v-else :disabled="!session.telemetry.ready" @refresh="session.call('refresh', undefined)" />
   </main>
 </template>
 

@@ -91,6 +91,8 @@ const commandTitle = computed(() => "Drive command: the largest |volts| the plan
     + (telemetry.command.over ? " · past the limit" : "")
   : ""));
 const running = computed(() => telemetry.phase !== "idle" && telemetry.phase !== "fault");
+/** The settings take no edit: during a run, and until the app is open, which could not keep it. */
+const locked = computed(() => !telemetry.ready || running.value || !!pending.value);
 const shown = computed(() => running.value || !telemetry.settings ? (telemetry.settings ?? settings) : settings);
 const eyes = computed(() => measurementEyes(shown.value.eye ?? "both"));
 const study = computed(() => shown.value.study ?? "response");
@@ -266,9 +268,9 @@ function exportDraft() {
       <UiButton :pressed="mode === 'live'" @click="mode = 'live'">Live calibration</UiButton>
       <UiButton :pressed="mode === 'offline'" :disabled="running || !!pending" @click="mode = 'offline'">Recording and demo</UiButton>
       <div v-if="mode === 'live'" class="studies" role="group" aria-label="Calibration study">
-        <UiButton :pressed="study === 'response'" :disabled="running || !!pending" title="10–160 Hz in nine steps, then the resonance ladder, 200–345 Hz"
+        <UiButton :pressed="study === 'response'" :disabled="locked" title="10–160 Hz in nine steps, then the resonance ladder, 200–345 Hz"
           @click="settings.study = 'response'">Frequency response</UiButton>
-        <UiButton :pressed="study === 'quick'" :disabled="running || !!pending" title="10, 40 and 80 Hz"
+        <UiButton :pressed="study === 'quick'" :disabled="locked" title="10, 40 and 80 Hz"
           @click="settings.study = 'quick'">Quick</UiButton>
       </div>
       <span v-if="mode === 'live'" class="profile" :title="profileRequirement.title">
@@ -283,24 +285,24 @@ function exportDraft() {
       <section class="controls" aria-label="Live calibration settings">
         <div class="eyes" role="group" aria-label="Foveas to measure">
           <UiButton v-for="choice in eyeChoices" :key="choice.id" :pressed="(shown.eye ?? 'both') === choice.id"
-            :disabled="running || !!pending" :title="running ? LOCKED : undefined" @click="settings.eye = choice.id">{{ choice.label }}</UiButton>
+            :disabled="locked" :title="running ? LOCKED : undefined" @click="settings.eye = choice.id">{{ choice.label }}</UiButton>
         </div>
         <label v-for="field in settingsFields" :key="field.key" class="field" :title="running ? field.title + ' · ' + LOCKED : field.title">
           {{ field.caption }}
           <UiNumberField :model-value="shown[field.key] ?? DEFAULT_LIVE_SETTINGS[field.key]" :label="field.title" :min="field.min" :max="field.max" :step="field.step"
-            :digits="field.digits" :unit="field.unit" live :disabled="running || !!pending" @update:model-value="settings[field.key] = $event" />
+            :digits="field.digits" :unit="field.unit" live :disabled="locked" @update:model-value="settings[field.key] = $event" />
         </label>
         <div class="switches">
         <label class="field" :title="switchTitle.autoGain">Auto gain
-          <UiToggle :model-value="shown.autoGain !== false" label="Auto gain" :title="switchTitle.autoGain" :disabled="running || !!pending"
+          <UiToggle :model-value="shown.autoGain !== false" label="Auto gain" :title="switchTitle.autoGain" :disabled="locked"
             @update:model-value="settings.autoGain = $event" />
         </label>
         <label class="field" :title="switchTitle.autoAlign">Auto-align
-          <UiToggle :model-value="auto" label="Auto-align" :title="switchTitle.autoAlign" :disabled="running || !!pending"
+          <UiToggle :model-value="auto" label="Auto-align" :title="switchTitle.autoAlign" :disabled="locked"
             @update:model-value="settings.autoAlign = $event" />
         </label>
         <label v-if="DEV" class="field" :title="switchTitle.sim">Simulated
-          <UiToggle :model-value="shown.source === 'sim'" label="Simulated rig" :title="switchTitle.sim" :disabled="running || !!pending"
+          <UiToggle :model-value="shown.source === 'sim'" label="Simulated rig" :title="switchTitle.sim" :disabled="locked"
             @update:model-value="settings.source = $event ? 'sim' : 'rig'" />
         </label>
         </div>

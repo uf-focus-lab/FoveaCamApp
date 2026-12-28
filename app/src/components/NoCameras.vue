@@ -3,13 +3,14 @@
 import UiButton from "@src/ui/UiButton.vue";
 import "@src/ui/native-controls.css";
 
+defineProps<{ disabled?: boolean }>();
 defineEmits<{ refresh: [] }>();
 </script>
 
 <template>
   <section class="empty-state native-controls ui-controls" role="status">
     <h2>No cameras connected</h2>
-    <UiButton icon="refresh" title="Look for cameras again" @click="$emit('refresh')">Refresh cameras</UiButton>
+    <UiButton icon="refresh" :disabled="disabled" title="Look for cameras again" @click="$emit('refresh')">Refresh cameras</UiButton>
   </section>
 </template>
 

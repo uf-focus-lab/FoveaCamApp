@@ -134,8 +134,8 @@ async function capture() {
 watch(running, () => { captureFault.value = null; });
 
 // The PosView record head follows the LIVE modelled mirror pose (session
-// `mirror` telemetry, fed at a fixed throttle); headless while none is known.
-const livePos = computed(() => telemetry.mirror ?? { left: null, right: null });
+// `mirror` telemetry, fed at a fixed throttle); headless, and no drag, until the app is open.
+const livePos = computed(() => (telemetry.ready && telemetry.mirror) || { left: null, right: null });
 const pendingWrites = usePendingWrites();
 /** Differential drive range of one mirror axis (V). */
 const mirrorRange = useMirrorVoltRange();

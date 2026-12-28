@@ -85,7 +85,7 @@ const update = (role: "L" | "R" | "ALL") => session.call("updateDrift", { role }
       <template v-if="role !== 'C'">
         <Drift :drift="telemetry.derived[role]">Derived</Drift>
         <Drift :drift="delta(telemetry.derived[role], telemetry.saved[role])">Change</Drift>
-        <PosView class="pad" :pos="telemetry.field ? eyePos(role) : null" :lim="padLim" unit="°" :digits="2"
+        <PosView class="pad" :pos="telemetry.ready && telemetry.field ? eyePos(role) : null" :lim="padLim" unit="°" :digits="2"
           :color="THEME[role]" :font-size="padLim * 0.07" @select="(p) => (override[role].value = radians(p))" />
       </template>
       <template v-else>
