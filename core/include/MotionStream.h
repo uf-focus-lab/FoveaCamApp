@@ -393,8 +393,9 @@ struct LaneMetrics {
   // so far.
   Vec2 commandPeakVolts;
   std::optional<ScanTiming> timing;
-  // The range and slew the planner holds the lane to in the active profile.
-  double rangeVolts = 0, slewVoltsPerMs = 0;
+  // The range and slew the planner holds the lane to in the active profile,
+  // and the farthest it moves to without its longest transfer (Lane::edge).
+  double rangeVolts = 0, slewVoltsPerMs = 0, edgeVolts = 0;
 };
 
 // From stamping "now" to sending the replacement head. Maxima since the

@@ -322,6 +322,10 @@ public:
   // drawn around it; Range when the measured position, its brake alone or
   // the shape where it is sampled leaves it.
   Fault coast(Track &track, const Shape &shape = {}) const;
+  // The farthest command, on either axis, that a blend still comes to rest at:
+  // the range less the room to turn back from it and the fitting tolerance. A
+  // target past it, up to the range, is only reached by the longest transfer.
+  double edge() const { return config_.limits.range_d - turnRoom() - config_.tolerance.exposed_d; }
   // Intended mirror position at mirror time `t_us`.
   Vec2 mirror(double t_us);
   // Command position, rate and acceleration at command time `t_us`.
@@ -521,6 +525,9 @@ private:
   // than `from`.
   Vec2 inRange(Vec2 p, Vec2 from) const;
   double stopRoom() const { return 0.02 * config_.limits.range_d; }
+  // How far a command turning back at the acceleration cap runs on within one
+  // shortest segment, d.
+  double turnRoom() const { return config_.limits.accel() * config_.fit.min_us * config_.fit.min_us / 8; }
   // Where the controller's brake from command `p` moving at `v` rests; `p`
   // where the controller clamps it to the range itself.
   Vec2 brakeRest(Vec2 p, Vec2 v) const;

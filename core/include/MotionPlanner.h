@@ -43,7 +43,7 @@ constexpr uint64_t HEAD_HORIZON_US = 8000, TOUR_HEAD_US = 30'000;
 // The most of a period a program call draws before it is accepted.
 constexpr uint64_t CHECK_SPAN_US = 200'000;
 // The highest voltage a target may have: on the way back to d it does not round past the range.
-inline double reachVolts(const Limits &limits) { return std::nextafter(dToVolts(double(limits.range_d)), 0); }
+inline double reachVolts(double d) { return std::nextafter(dToVolts(d), 0); }
 // The reported mirror starts from rest this long before its first sample,
 // and keeps its states this long behind.
 constexpr uint64_t WARM_US = 250'000, KEEP_US = 300'000;
