@@ -1382,7 +1382,6 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     const eyeGainRanges = { L: { min: 0, max: 0 }, R: { min: 0, max: 0 } };
     const cameraIntrinsics: Record<Eye, unknown> = { L: null, R: null };
     let amplitudeManual = false;
-    let firstActivation = true;
     let zigzagAmplitudeManual: ZigzagAmplitudeManual = {
       L: { zigzag_amp_x: false, zigzag_amp_y: false },
       R: { zigzag_amp_x: false, zigzag_amp_y: false },
@@ -2420,8 +2419,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     });
 
     async function activateSession(scope: ResourceScope): Promise<void> {
-      if (firstActivation && s.state.scan_amp !== mirrorLink.state.scan_amp) amplitudeManual = true;
-      firstActivation = false;
+      if (s.state.scan_amp !== mirrorLink.state.scan_amp) amplitudeManual = true;
       await preferences.load();
       if (scope.cancelled) return;
       const monitor = s.progressMonitor([
@@ -2716,46 +2714,8 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     return {
       activate: (scope) => activateSession(scope),
       idle() {
-        // After the full drain (leases released, timing restored). Scan intent
-        // is session-local — a re-entry starts idle.
         cancelDraw();
         preferences.flush();
-        eyeTrim.L = { x: 0, y: 0 };
-        eyeTrim.R = { x: 0, y: 0 };
-        target = { x: 0, y: 0 };
-        targetAngle = { x: 0, y: 0 };
-        activeScan = null;
-        resetRunStats();
-        gainRange = { min: 0, max: 0 };
-        scanMaxRates = null;
-        ring.L = ring.R = null;
-        s.resetTelemetry([
-          "vergence_status",
-          "vergence_repeating",
-          "vergence_blocked",
-          "vergence_places",
-          "ring",
-          "eye_gain_ranges",
-          "scan",
-          "scan_max_hz",
-          "scan_preparing",
-          "scan_settling",
-          "scan_blocked",
-          "scan_refused",
-          "scan_path",
-          "scan_path_px",
-          "scan_path_closed",
-          "scan_zone",
-          "scan_zone_px",
-          "scan_flown",
-          "scan_flown_px",
-          "scan_window_px",
-          "scan_center_px",
-          "perf",
-          "gain_range",
-          "L_PX",
-          "R_PX",
-        ]);
       },
       watch: {
         // Everything that moves or reshapes the commanded pattern republishes

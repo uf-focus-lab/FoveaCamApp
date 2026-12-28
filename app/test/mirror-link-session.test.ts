@@ -1859,30 +1859,6 @@ describe("FoV-derived amplitude", () => {
     await h.saved();
     expect((ctl.preferences.scan_profiles as any).L.scan_amp).toBe(27);
   });
-
-  it("recomputes an automatic default on another activation without converting it into a manual override", async () => {
-    ctl.intrinsicFov = { SL: (11 * Math.PI) / 180, SR: (13 * Math.PI) / 180 };
-    const h = await harness();
-    expect(h.session.state.scan_amp).toBe(4.5);
-    h.session.releaseResources();
-    await h.session.drained();
-    ctl.intrinsicFov = { SL: (6 * Math.PI) / 180, SR: (8 * Math.PI) / 180 };
-    h.session.subscribe(h.server);
-    h.session.open();
-    await settle(45);
-    expect(h.session.state.scan_amp).toBe(2.5);
-    await h.saved();
-    expect(ctl.preferences.scan_amp_manual).toBe(false);
-    await h.setState("scan_amp", 1.4);
-    h.session.releaseResources();
-    await h.session.drained();
-    ctl.intrinsicFov = { SL: (11 * Math.PI) / 180, SR: (13 * Math.PI) / 180 };
-    h.session.subscribe(h.server);
-    h.session.open();
-    await settle(45);
-    expect(h.session.state.scan_amp).toBe(1.4);
-    expect(h.tele.scan_amp_default).toBe(4.5);
-  });
 });
 
 describe("automatic vergence timeout", () => {
@@ -2008,13 +1984,6 @@ describe("automatic vergence timeout", () => {
     h.session.releaseResources();
     await h.session.drained();
     expect(matches()).toHaveLength(0);
-    h.session.subscribe(h.server);
-    h.session.open();
-    await settle(45);
-    await h.call("startVergence");
-    await vi.advanceTimersByTimeAsync(2000);
-    expect(h.session.state.auto_vergence).toBe(true);
-    await h.call("stopVergence");
   });
 });
 

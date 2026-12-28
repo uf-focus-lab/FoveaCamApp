@@ -408,7 +408,7 @@ the pre-session gain and auto mode after exposure timing.
 **Preferences.** `["mirror-link"]` holds a fixed set of keys (`orchestrator/persist-keys.ts`):
 `scan_synced`, `scan_profiles`, `scan_amp_manual`, `zigzag_amp_manual`, `display_synced`,
 `display_profiles`, `auto_vergence_timeout_s`, `checker_capture` and `linear_algorithms`. The
-first activation reads them, each through its normalizer, unless the key was already edited;
+opening reads them, each through its normalizer, unless the key was already edited;
 every change saves its keys whole. Top-level copies of profile fields in older documents are
 ignored.
 
@@ -686,8 +686,7 @@ pattern.
 `telemetry.ring = { L, R }` carries the per-eye `RingReadout` (null until that eye's first
 result). With Segments selected, a packet failure keeps the CURRENT reason AND the last successful read on `last`
 (`ring-code.md` §error recovery), so a decoded value stays on screen while frames drop.
-STOPPING THE SCAN clears it (as does a run the controller ended, disposing the node, and
-`idle()`): the readout describes a frame exposed along the scan path, and free-running
+STOPPING THE SCAN clears it (as does a run the controller ended, and disposing the node): the readout describes a frame exposed along the scan path, and free-running
 frames are not.
 
 ## Views {#views}
