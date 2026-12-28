@@ -39,4 +39,4 @@ What belongs in the suite:
 
 Read the last line: it names every stage as run or skipped, with the reason. Exit 0 is a pass, 1 a failure, 2 not started, 3 nothing run, which proves nothing. A result counts with its printed load. Logs: `.dist/gate/`.
 It holds `/private/tmp/fovea-quiet.lock` throughout and `fovea-build.lock` while it compiles, and does not start beside another holder: wait, never remove another's lock.
-Timed core tests belong on `scripts/ci-skip.json`. Lab tools outside every tier: `app/test/*-soak.ts` (`vitest run -c vitest.soak.config.ts` from `app/`) and `test/build/motion-virtual`. A core test that opens real devices has a `// rig:` line and runs only with `--rig`; the gate never passes it.
+Timed core tests belong on `scripts/ci-skip.json`. Lab tools outside every tier: `app/test/*-soak.ts` (`vitest run -c vitest.soak.config.ts` from `app/`), `test/build/motion-virtual`, and `scripts/study_*.py`, whole solves for a change of the script they name. A core test that opens real devices has a `// rig:` line and runs only with `--rig`; the gate never passes it.

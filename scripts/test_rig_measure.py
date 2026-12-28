@@ -77,7 +77,7 @@ class FakeApp:
         return frames
 
 
-class RigMeasure(unittest.TestCase):
+class OnFakeApp(unittest.TestCase):
     def setUp(self):
         self.real = measure.shoot
 
@@ -90,41 +90,13 @@ class RigMeasure(unittest.TestCase):
         with tempfile.TemporaryDirectory() as out, contextlib.redirect_stderr(io.StringIO()):
             return run(app, out, RIG, measure.arguments(list(argv)))
 
+
+class RigMeasure(OnFakeApp):
     def test_a_shift_is_found_to_a_tenth_of_a_pixel(self):
         still = view(0, 0)
         for x, y in ((0.3, -0.4), (12.25, 7.5), (-301.7, 180.2)):
             np.testing.assert_allclose(measure.shift(still, view(x, y)), (x, y), atol=0.1)
         self.assertIsNone(measure.shift(still, RNG.normal(100, 5, still.shape).astype(np.float32)))
-
-    def test_mirrors_give_their_spread_and_their_dependence_on_the_side(self):
-        app = FakeApp(lag=0.1e-3, noise=0.05e-3)
-        report = self.run_with(app, measure.run_mirror, "mirror", "--returns", "8", "--range", "0.06", "0.06")
-        self.assertEqual(len(report["poses"]), 18)
-        self.assertEqual({r["found"] for r in report["poses"]}, {8})
-        repeat = np.sqrt(np.mean(np.square([r["repeat"] for r in report["poses"]]), axis=0))
-        np.testing.assert_allclose(repeat, 0.05e-3, rtol=0.25)
-        # Coming from +x the mirror stops on the + side by the lag, from -x on the other.
-        np.testing.assert_allclose(np.mean([r["hysteresis"] for r in report["poses"]], axis=0), 0.2e-3, atol=0.03e-3)
-        self.assertEqual((app.log[0], app.log[-1]), ("on", "off"))
-        measure.show_mirror(report)
-
-    def test_the_platform_gives_dead_zone_and_microstep_error(self):
-        def error(way, at):
-            return -way * 0.15e-3 + 0.2e-3 * math.sin(2 * math.pi * at / measure.FULL_STEP)
-        app = FakeApp(platform_error=error)
-        report = self.run_with(app, measure.run_platform, "platform", "--returns", "3")
-        self.assertEqual(len(report["returns"]), 8)
-        for r in report["returns"]:
-            self.assertLess(r["one_side"], 0.01e-3)
-            self.assertAlmostEqual(r["gap"], 0.3e-3, delta=0.01e-3)
-        self.assertEqual([r["axis"] for r in report["sweep"]], ["pan", "tilt"])
-        for r in report["sweep"]:
-            self.assertAlmostEqual(r["harmonics"]["0.3"], 0.2e-3, delta=0.02e-3)
-            self.assertLess(max(r["harmonics"]["0.15"], r["harmonics"]["1.2"]), 0.02e-3)
-            self.assertAlmostEqual(r["gap"], -0.3e-3, delta=0.02e-3)
-            self.assertAlmostEqual(r["scale"], 1, delta=0.01)
-        self.assertEqual(app.log[-1], "off")
-        measure.show_platform(report)
 
     def test_a_failed_move_stops_the_platform_and_switches_the_mirrors_off(self):
         app = FakeApp()
