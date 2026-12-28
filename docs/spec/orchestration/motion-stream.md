@@ -23,7 +23,7 @@ times it works on (the triggers ask their host for them), so a test sets them.
 | <a id="records"></a>Records — `MotionRecords`, `MotionReports` | An exposure's record is what its trigger was planned on, what the controller reported of it, and what the journal and the aims say of its window. |
 | <a id="journal"></a>Journal — `MotionJournal` | Holds what the controller plays: the acknowledged segments, cut by each replacement and ended by each brake, and the mirror path reported under them, for 5 s. After a brake the mirror path runs until the plant has settled. A disarm ends the plan: up to the first STATE without the drivers on, at most 50 ms after it, the journal holds the plan, then a brake to 0/0, where the lanes stand until the next plan. The real brake is in it only when a HALT went first, as when the operator switches the output off or the app lets go. Of an underrun just before, only the plan is kept. |
 | <a id="searches"></a>Searches — `MotionSearch` | Find what a lane draws of a scan or a visit, once per calibration, profile and request, off the caller's thread. |
-| <a id="limits"></a>Limits — `MotionLimits` | A host whose probes go unanswered is lost once and let back in by one answer; a tour ends at its third underrun with no two seconds clean between; a sample stamped ahead is told of once until a good one comes; restarts in a row wait twice as long each, a second at most. |
+| <a id="limits"></a>Limits — `MotionLimits` | A host whose probes go unanswered is lost once and let back in by one answer; a tour ends at its third underrun with no two seconds clean between; a sample stamped ahead is told of once until a good one comes; restarts in a row wait twice as long each, a second at most; a head refused as late goes again under twice the lead, 50 ms at most, until one is held. |
 | <a id="tracks"></a>Tracks — `MotionTracks` | A sample past what the lanes take is drawn at the edge of it, or held back for the one before, and refused only where a lane cannot reach at all. |
 | <a id="scan-times"></a>Scan times — `MotionScanTimes` | While any eye scans, host times are converted by the pair the first scan took, so a scan keeps its phase through drift and through a new period. |
 | <a id="links"></a>Links — `MotionLinks` | Feed tracks and setpoints in, and exposures and poses out, on the threads of the ports they join. |
@@ -163,7 +163,7 @@ same times in every run: each runs again in a new process and the two digests
 `--record <dir>` keeps the transcript, and two of them are compared with
 `cmp`. A scenario marked `open` is a known defect, counted apart: the run fails
 once it passes. It is a local tool, run by hand (`test/build/motion-virtual`);
-the suite flies only the twelve scenarios of the ctest target `motion-joint`.
+the suite flies only the scenarios of the ctest target `motion-joint`.
 
 Every scenario ends with the stream closed and the host dead: the mirrors must
 be at rest within 100 ms and the driver rail off within the lease.

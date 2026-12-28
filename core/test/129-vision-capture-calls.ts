@@ -47,4 +47,4 @@ const [left, none, right, opaque] = uniform(diff(warped, warped, true) as any, "
 assert.deepEqual([left, none, opaque], [right, 0, 65535]);
 
 cleanup();
-console.log("129-uniform-stack: mean, depth, warp and difference OK");
+console.log("129-vision-capture-calls: mean, depth, warp and difference OK");

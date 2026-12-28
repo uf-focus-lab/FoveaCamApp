@@ -116,7 +116,7 @@ void Stream::Planner::onSegments(int e, const SegmentPacket &out, const Controll
   l.queue.answered(out);
   reserve.replied(sent, received);
   const LaneRepair::Reply reply = l.repair.reply(
-      out, res, sent, received, l.resync, l.snapshot && spliceLeadUs < MAX_LEAD_US, l.queue.sends());
+      out, res, sent, received, l.resync, l.snapshot && !headLead.longest(), l.queue.sends());
   if (r.ok())
     s.clock_.add(sent, received, r.ack.now);
   switch (reply.verdict) {
@@ -132,7 +132,7 @@ void Stream::Planner::onSegments(int e, const SegmentPacket &out, const Controll
     l.queue.reported(r.ack.playing_seq, r.ack.tail_seq, r.ack.free);
     if (out.head) {
       l.snapshot.reset();
-      spliceLeadUs = s.options_.leadUs;
+      headLead.held();
     }
     return;
   case LaneRepair::Verdict::Unknown:
@@ -172,7 +172,7 @@ void Stream::Planner::onSegments(int e, const SegmentPacket &out, const Controll
     why += timing;
   }
   markResync(e, why);
-  if (touring && out.head && res.status == Status::Late && spliceLeadUs >= MAX_LEAD_US)
+  if (touring && out.head && res.status == Status::Late && headLead.longest())
     cannotMeetLead(planning.lastUs);
 }
 
@@ -288,12 +288,12 @@ void Stream::Planner::reconcile(int e, const Packet::LaneStatus &st) {
   reserve.replied(l.repair.lostSentNs(), hostNow());
   LaneRepair::Found found = l.repair.reconcile(
       st.tail_seq, {st.x, st.y},
-      [&](bool headHeld) { return now() + (headHeld ? s.options_.leadUs : spliceLeadUs); }, bool(l.snapshot));
+      [&](bool headHeld) { return now() + (headHeld ? s.options_.leadUs : headLead.us()); }, bool(l.snapshot));
   for (const SegmentPacket &packet : found.held)
     s.journal_->record(e, packet);
   if (!found.held.empty() && found.held.front().head) {
     l.snapshot.reset();
-    spliceLeadUs = s.options_.leadUs;
+    headLead.held();
   }
   if (!found.again.empty())
     l.queue.again(std::move(found.again));

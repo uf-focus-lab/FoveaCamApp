@@ -187,7 +187,7 @@ bool Stream::Planner::resting(int e) const {
 
 bool Stream::Planner::drawsOn(int e, double n) const {
   const LaneCtl &l = lanes[e];
-  if (l.resync || double(l.lane->tail().t_us) < n + spliceLeadUs)
+  if (l.resync || double(l.lane->tail().t_us) < n + headLead.us())
     return false;
   return !resting(e) || (active(e) && !l.faulted);
 }
@@ -198,7 +198,7 @@ bool Stream::Planner::aboutToStand(double n) const {
     const LaneCtl &l = lanes[e];
     const uint64_t end = l.queue.sentEndUs();
     return !l.resync && (touring || l.asked != Replan::None) && !l.lane->tail().join.moving() &&
-           l.lane->tail().t_us == end && double(end) >= n && double(end) < n + spliceLeadUs;
+           l.lane->tail().t_us == end && double(end) >= n && double(end) < n + headLead.us();
   };
   return (ends(0) || ends(1)) && !stops(0) && !stops(1);
 }
@@ -254,10 +254,10 @@ uint64_t Stream::Planner::firstOpenUs(const ExposeRequest &r) {
     return uint64_t(open);
   }
   const double n = now();
-  uint64_t land = uint64_t(n) + spliceLeadUs;
+  uint64_t land = uint64_t(n) + headLead.us();
   for (int e = 0; e < 2; e++)
     if (eyesOf(r.cameras) & (1 << e))
-      land = std::max(land, lanes[e].lane->landing(n + spliceLeadUs) + commandLead());
+      land = std::max(land, lanes[e].lane->landing(n + headLead.us()) + commandLead());
   return land + r.afterSettleUs;
 }
 
@@ -525,7 +525,7 @@ void Stream::Planner::restart(int64_t host) {
     LaneCtl &l = lanes[e];
     if (!l.resync || !active(e))
       continue;
-    const uint64_t t0 = uint64_t(std::ceil(n)) + spliceLeadUs;
+    const uint64_t t0 = uint64_t(std::ceil(n)) + headLead.us();
     joiner.resumes(e, t0);
     l.lane = std::make_unique<Lane>(config(e));
     l.response.reset();
@@ -836,7 +836,7 @@ void Stream::Planner::restartTour(uint64_t at) {
 }
 
 bool Stream::Planner::missedHead(const bool (&affected)[2], const uint64_t (&at)[2]) const {
-  const double arrives = now() + spliceLeadUs;
+  const double arrives = now() + headLead.us();
   for (int e = 0; e < 2; e++)
     if (affected[e] && lanes[e].snapshot && double(at[e]) < arrives)
       return true;
@@ -846,7 +846,7 @@ bool Stream::Planner::missedHead(const bool (&affected)[2], const uint64_t (&at)
 void Stream::Planner::cannotMeetLead(double costUs) {
   fault("lead", -1, "planning outlasts the lead and reserve", int32_t(costUs));
   endTour(0);
-  spliceLeadUs = s.options_.leadUs;
+  headLead.held();
   starved.ended();
 }
 
@@ -874,7 +874,7 @@ void Stream::Planner::replan() {
   const bool recalibrating = lanes[0].recalibrate || lanes[1].recalibrate;
   const bool binding = binds();
   const uint32_t lead =
-      spliceLeadUs + uint32_t(binding ? std::max(bindCostUs, trialCostUs)
+      headLead.us() + uint32_t(binding ? std::max(bindCostUs, trialCostUs)
                                 : std::max({recalibrating ? recalibrateCostUs : planCostUs,
                                             trialCostUs, touring ? tourCostUs : 0.0}));
   // A lane resyncing is planned again by its restart; a calibration it
@@ -899,10 +899,10 @@ void Stream::Planner::replan() {
   bool drawn = false;
   for (int e = 0; e < 2; e++) {
     LaneCtl &l = lanes[e];
-    const uint64_t past = uint64_t(n) + lead + spliceLeadUs + l.lane->config().fit.max_us;
+    const uint64_t past = uint64_t(n) + lead + headLead.us() + l.lane->config().fit.max_us;
     const Tail &tail = l.lane->tail();
     if (affected[e] && !l.resync && tail.t_us < past &&
-        (tail.join.moving() || double(tail.t_us) > n + spliceLeadUs)) {
+        (tail.join.moving() || double(tail.t_us) > n + headLead.us())) {
       l.lane->extend(past);
       enqueue(e, l.lane->take(), false);
       drawn = true;
@@ -910,7 +910,7 @@ void Stream::Planner::replan() {
   }
   if (drawn)
     flush();
-  const uint32_t spliceLead = drawn ? lead + spliceLeadUs : lead;
+  const uint32_t spliceLead = drawn ? lead + headLead.us() : lead;
   for (int e = 0; e < 2; e++) {
     if (!affected[e])
       continue;
@@ -928,7 +928,7 @@ void Stream::Planner::replan() {
   bool recalibrated[2] = {false, false};
   for (int e = 0; e < 2; e++)
     if (affected[e] && lanes[e].recalibrate) {
-      recalibrate(e, at[e], lead + spliceLeadUs + lanes[e].lane->config().fit.max_us);
+      recalibrate(e, at[e], lead + headLead.us() + lanes[e].lane->config().fit.max_us);
       rebuildTour();
       at[e] = lanes[e].lane->tail().t_us;
       recalibrated[e] = true;
@@ -970,7 +970,7 @@ void Stream::Planner::replan() {
   // A tour's head holds past the first plans of its visits, which take
   // longer than a head horizon: what follows it is quick to plan.
   extend(n, std::max(at[0], at[1]) + (touring && !binding ? TOUR_HEAD_US : HEAD_HORIZON_US));
-  if (missedHead(affected, heads) && (touring || spliceLeadUs < MAX_LEAD_US)) {
+  if (missedHead(affected, heads) && (touring || !headLead.longest())) {
     for (int e = 0; e < 2; e++)
       if (affected[e] && lanes[e].snapshot) {
         restore(e);
@@ -981,7 +981,7 @@ void Stream::Planner::replan() {
       tour = std::move(tourBefore);
     else
       rebuildTour();
-    if (spliceLeadUs >= MAX_LEAD_US)
+    if (headLead.longest())
       return cannotMeetLead(elapsedUs(stamped));
     double &costUs = binding         ? bindCostUs
                      : touring       ? tourCostUs
@@ -1024,7 +1024,7 @@ void Stream::Planner::replan() {
   planningSumUs += cost;
   planning.meanUs = planningSumUs / double(planning.count);
   planning.prepareMaxUs = std::max(planning.prepareMaxUs, prepareUs);
-  planning.leadUs = spliceLeadUs + planCostUs;
+  planning.leadUs = headLead.us() + planCostUs;
   count(&Metrics::replans);
   refill(n);
   if (binding)
@@ -1032,7 +1032,7 @@ void Stream::Planner::replan() {
 }
 
 void Stream::Planner::doubleLead() {
-  spliceLeadUs = std::min(spliceLeadUs * 2, MAX_LEAD_US);
+  headLead.late();
   count(&Metrics::lateRetries);
 }
 

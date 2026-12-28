@@ -288,7 +288,7 @@ void Stream::Planner::setVisits(std::vector<VisitRequest> list, bool repeatTour,
   job->visits = visitsOf(list, 0, repeatTour);
   job->repeat = repeatTour;
   job->now = now();
-  job->lead = spliceLeadUs + uint32_t(planCostUs);
+  job->lead = headLead.us() + uint32_t(planCostUs);
   pendingVisits = PendingVisits{std::move(list), repeatTour, tourJumps, job};
   s.host_.background([job, &host = s.host_] {
     const int64_t start = host.nowNs();
@@ -417,7 +417,7 @@ Stream::Planner::Trial Stream::Planner::tryPrograms(uint8_t eyes, const Program 
     Lane lane(*l.lane);
     lane.setScanTurns(true);
     uint64_t at = 0;
-    if (lane.splice(uint64_t(n), spliceLeadUs + uint32_t(planCostUs), at) != Fault::None)
+    if (lane.splice(uint64_t(n), headLead.us() + uint32_t(planCostUs), at) != Fault::None)
       continue;
     Fault f = Fault::None;
     const Reference ref = preparedOf(p, lane, f);

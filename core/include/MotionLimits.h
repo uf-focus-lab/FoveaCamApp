@@ -87,6 +87,22 @@ private:
   std::set<uint32_t> ahead_;
 };
 
+// A head refused as late is planned again under twice the lead, `mostUs` at
+// most, until the controller holds one.
+class HeadLead {
+public:
+  HeadLead(uint32_t firstUs, uint32_t mostUs) : firstUs_(firstUs), mostUs_(mostUs), us_(firstUs) {}
+
+  uint32_t us() const { return us_; }
+  bool longest() const { return us_ >= mostUs_; }
+  void late() { us_ = std::min(us_ * 2, mostUs_); }
+  void held() { us_ = firstUs_; }
+
+private:
+  const uint32_t firstUs_, mostUs_;
+  uint32_t us_;
+};
+
 // A restart sooner than `cleanNs` after the last waits, twice as long each time
 // in a row; one after a clean run goes at once and starts the count over.
 class Restarts {

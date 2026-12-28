@@ -258,7 +258,7 @@ struct Stream::Planner : TriggerSchedule::Host {
   bool resumable = false;
   Profile profile = Profile::Baseline;
   int64_t grantedNs = 0;
-  uint32_t spliceLeadUs;
+  HeadLead headLead;
   double planCostUs = 0;
   // Cost of the trials of requests the next replan applies.
   double trialCostUs = 0;
@@ -340,7 +340,7 @@ struct Stream::Planner : TriggerSchedule::Host {
   Halts halts;
 
   explicit Planner(Stream &stream)
-      : s(stream), spliceLeadUs(stream.options_.leadUs),
+      : s(stream), headLead(stream.options_.leadUs, MAX_LEAD_US),
         delivery{stream.link_, stream.host_, stream.inbox_}, reserve(stream.options_.reserveUs),
         joiner(*stream.journal_, stream.clock_),
         triggers(*this, stream.options_.leadUs) {
@@ -510,7 +510,7 @@ struct Stream::Planner : TriggerSchedule::Host {
   double nowUs() const override { return now(); }
   int64_t hostNs() const override { return hostNow(); }
   bool halting() const override { return haltInFlight; }
-  uint32_t leadUs() const override { return spliceLeadUs; }
+  uint32_t leadUs() const override { return headLead.us(); }
   uint32_t commandLeadUs() const override { return commandLead(); }
   uint64_t plannedUs() const override { return std::max({fillUs(0), fillUs(1)}); }
   uint64_t firstOpenUs(const ExposeRequest &r) override;

@@ -484,6 +484,27 @@ static void repair() {
   }
 }
 
+static void headLead() {
+  HeadLead lead(8000, 50'000);
+  LaneRepair r;
+  const auto refused = [&](uint32_t seq) {
+    return r.reply(packet(seq, 1000 * seq, true, seq, seq), answer(Failure::Rejected, Status::Late), 0, 1, false,
+                   !lead.longest(), seq)
+        .verdict;
+  };
+  // A head too late is planned again under twice the lead; at the longest, the
+  // lane starts again.
+  uint32_t seq = 1;
+  for (const uint32_t next : {16'000u, 32'000u, 50'000u}) {
+    EXPECT(refused(seq++) == LaneRepair::Verdict::Retry);
+    lead.late();
+    EXPECT(lead.us() == next);
+  }
+  EXPECT(lead.longest() && refused(seq) == LaneRepair::Verdict::Restart);
+  lead.held();
+  EXPECT(lead.us() == 8000 && !lead.longest());
+}
+
 static void journal() {
   Journal j;
   j.record(0, packet(1, 1000, true, 1, 1, 5));
@@ -1417,6 +1438,7 @@ int main() {
   starvedTour();
   trackStamps();
   restarts();
+  headLead();
   controllerFaults();
   scanTimes();
   missedWindows();
