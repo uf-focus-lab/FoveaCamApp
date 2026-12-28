@@ -217,7 +217,7 @@ Stream::LinkPtr Stream::linkPose(uint8_t eye, const PortPipe::InPort &sink) {
       out.angles = eye.mirrorValid ? eye.mirrorAngles : eye.angles;
       out.commandAngles = eye.angles;
     }
-    out.rangeVolts = reachVolts(s->calibration_.limits[size_t(s->profile_)][e]);
+    out.rangeVolts = reachVolts(s->calibration_.limits[size_t(s->profile_)][e].range_d);
     out.steering = s->calibration_.steering[e];
     return out;
   });

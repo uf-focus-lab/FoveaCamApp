@@ -40,18 +40,18 @@ export function splitFlags(split: SplitVolts): { l: boolean; r: boolean } {
 /** What of its target an eye at the edge of its range misses, rad; null: it reaches it. */
 export type Shortfall = { L: number | null; R: number | null };
 
-/** Holds each eye whose target lies past its range at the nearest edge, in volts as its pad does,
+/** Holds each eye whose target lies past its edge at the nearest point of it, in volts as its pad does,
  *  and says how far short of the target that is. */
 export function withinReach(
   angles: { l: Pos; r: Pos },
   split: SplitVolts,
   planned: { L: PlannedMap; R: PlannedMap },
-  rangeVolts: { L?: number; R?: number },
+  edgeVolts: { L?: number; R?: number },
 ): { held: SplitVolts; short: Shortfall } {
   const held = { ...split }, short: Shortfall = { L: null, R: null };
   for (const [side, eye] of [["l", "L"], ["r", "R"]] as const) {
     const volts = split[side] ?? planned[eye].volts(angles[side]);
-    const edge = withinRange(volts, rangeVolts[eye]);
+    const edge = withinRange(volts, edgeVolts[eye]);
     if (edge.x === volts.x && edge.y === volts.y) continue;
     const asked = split[side] ? planned[eye].angle(volts) : angles[side], at = planned[eye].angle(edge);
     held[side] = edge;

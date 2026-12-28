@@ -73,7 +73,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof m
   // An eye without a pin follows the unified solution (spec §split).
   function pin(volts: SplitVolts, by?: Author): void {
     const limits = motion?.lease.limits();
-    const pins = { l: volts.l && withinRange(volts.l, limits?.L.rangeVolts), r: volts.r && withinRange(volts.r, limits?.R.rangeVolts) };
+    const pins = { l: volts.l && withinRange(volts.l, limits?.L.edgeVolts), r: volts.r && withinRange(volts.r, limits?.R.edgeVolts) };
     s.setState("pins", pins, by);
     s.telemetry({ split: splitFlags(pins) });
   }
@@ -93,17 +93,17 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof m
 
   let motion: MotionSession | null = null;
 
-  const ranges = () => {
+  const edges = () => {
     const limits = motion?.lease.limits();
-    return { L: limits?.L.rangeVolts, R: limits?.R.rangeVolts };
+    return { L: limits?.L.edgeVolts, R: limits?.R.edgeVolts };
   };
-  let judged = ranges();
+  let judged = edges();
 
   /** Each eye goes to its target or its nearest edge. */
   function follow(): void {
     if (!motion?.aimable) return;
     const angles = solve(s.state.aim);
-    const { held, short } = withinReach(angles, s.state.pins, planned, judged = ranges());
+    const { held, short } = withinReach(angles, s.state.pins, planned, judged = edges());
     for (const { eye, target } of eyeTargets(angles, held))
       if (!motion.follow(eye, target) && eye !== "both") short[eye] = null;
     s.telemetry({ short });
@@ -115,9 +115,9 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof m
     follow();
   }
 
-  /** The range is that of the profile in use, which the controller may grant after the targets went out. */
+  /** The edge is that of the profile in use, which the controller may grant after the targets went out. */
   function judgeAgain(): void {
-    const now = ranges();
+    const now = edges();
     if (now.L !== judged.L || now.R !== judged.R) follow();
   }
 

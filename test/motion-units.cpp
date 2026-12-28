@@ -265,6 +265,19 @@ static void tracksAtTheEdge() {
   EXPECT(place(again, Fault::Range, false, [] { return true; }, [&] { return before; },
                [](Track &) { return false; }) == Placed::Held);
   EXPECT(again.direction.x == 0.135);
+
+  // Nor does a lane reach what is not a number, on either axis, though a raw
+  // eye keeps the other one.
+  LaneConfig c = Rig::rigConfig(0, true);
+  c.model = {};
+  const Lane raw(c);
+  Track good = sample({1, 2}, {1, 1});
+  EXPECT(raw.coast(good) == Fault::None);
+  for (const auto &[at, velocity] : {std::pair{Vec2{NAN, 2}, Vec2{}}, {Vec2{1, NAN}, Vec2{}},
+                                     {Vec2{1, 2}, Vec2{NAN, 0}}, {Vec2{1, 2}, Vec2{0, NAN}}}) {
+    Track bad = sample(at, velocity);
+    EXPECT(raw.coast(bad) == Fault::Range);
+  }
 }
 
 static void frameHomography() {
@@ -371,20 +384,38 @@ static void scanTurns() {
   EXPECT(lane.config().scan_turns && lane.config().quality == 1);
 }
 
-// A move to nearly the edge of the range takes no longer than one across its middle needs.
+// A lane moves to its edge as fast as anywhere, on each axis, eye and profile;
+// past the edge a blend has no room to turn back.
 static void moveToTheEdge() {
-  LaneConfig c = Rig::rigConfig(0, true);
-  c.limits.range_d = int16_t(170 * D_PER_VOLT);
-  const auto takes = [&](double share) {
-    Lane lane(c);
-    lane.reset({0, 0}, 1'000'000, 0);
-    const Reference ref{Target::code({share * c.limits.range_d, 0})};
-    return lane.leavesRange(ref) ? 0u : lane.transferTo(ref, 1'000'000);
-  };
-  const uint32_t half = takes(0.5), near = takes(0.999), edge = takes(1);
-  printf("  from rest: %.1f ms to half the range, %.1f to 0.999 of it, %.1f to its exact edge (a known defect)\n",
-         half / 1e3, near / 1e3, edge / 1e3);
-  EXPECT(half && near && near < 100'000);
+  for (const double volts : {100.0, 170.0})
+    for (const bool lifted : {true, false})
+      for (const int eye : {0, 1}) {
+        LaneConfig c = Rig::rigConfig(eye, lifted);
+        c.limits.range_d = int16_t(volts * D_PER_VOLT);
+        const auto takes = [&](Vec2 to) {
+          Lane lane(c);
+          lane.reset({0, 0}, 1'000'000, 0);
+          return lane.transferTo({Target::code(to)}, 1'000'000);
+        };
+        const double edge = c.edge();
+        EXPECT(edge < c.limits.range_d && edge > c.limits.range_d - 0.1 * D_PER_VOLT);
+        for (const Vec2 to : {Vec2{edge, 0}, Vec2{0, -edge}, Vec2{-edge, edge}}) {
+          const uint32_t us = takes(to);
+          EXPECT(us && us < 100'000 && us <= takes(to * 0.99) + 1000);
+        }
+        EXPECT(takes({edge + 2, 0}) > 1'000'000);
+      }
+}
+
+// Whatever range a profile or a calibration gives a lane, its edge lies just
+// inside that range.
+static void edgeInsideTheRange() {
+  for (const bool lifted : {false, true, false})
+    for (const double volts : {60.0, 170.0}) {
+      LaneConfig c = Rig::rigConfig(0, lifted);
+      c.limits.range_d = int16_t(volts * D_PER_VOLT);
+      EXPECT(c.edge() < c.limits.range_d && c.edge() > c.limits.range_d - 0.1 * D_PER_VOLT);
+    }
 }
 
 static void depth() {
@@ -1447,6 +1478,7 @@ int main() {
   unsampledTrack();
   scanTurns();
   moveToTheEdge();
+  edgeInsideTheRange();
   depth();
   laneQueue();
   laps();

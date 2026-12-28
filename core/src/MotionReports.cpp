@@ -126,9 +126,10 @@ void Stream::Planner::sampleDepth(double n) {
     m.laps = m.lapSegments ? "repeated" : l.lane->lapTooLong() ? "too long" : "streamed";
     m.commandPeakVolts = l.commandPeak / double(Protocol::Limits::D_PER_VOLT);
     m.timing = touring ? std::nullopt : l.timing;
-    const Limits &limits = calibration.limits[size_t(profile)][e];
-    m.rangeVolts = reachVolts(limits);
-    m.slewVoltsPerMs = limits.slew_d_per_ms / double(Protocol::Limits::D_PER_VOLT);
+    const LaneConfig held = config(e);
+    m.rangeVolts = reachVolts(held.limits.range_d);
+    m.edgeVolts = reachVolts(held.edge());
+    m.slewVoltsPerMs = held.limits.slew_d_per_ms / double(Protocol::Limits::D_PER_VOLT);
   }
   if (s.planningProbed_.exchange(false))
     planning.maxUs = planning.prepareMaxUs = planning.trialMaxUs = 0;

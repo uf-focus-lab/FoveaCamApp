@@ -463,8 +463,8 @@ declare module "core/Motion" {
         /** Largest |command| per axis along the segments planned for this revision so far, volts: what the drive is asked for. Without a mirror record it stays within the targets and shapes, transfer overshoot aside; with one, the plant inverse may exceed them. */
         commandPeakVolts: Vec2;
       };
-      /** What the planner holds the lane to in the active profile: the protocol's, capped by the calibration's limits and the Mirror record's voltage limit (both profiles) and slew (lifted). */
-      limits: { rangeVolts: number; slewVoltsPerMs: number };
+      /** What the planner holds the lane to in the active profile: the protocol's, capped by the calibration's limits and the Mirror record's voltage limit (both profiles) and slew (lifted). `edgeVolts`: the farthest target on either axis the lane moves to as fast as to any other; past it, up to the range, a move takes 2 s. */
+      limits: { rangeVolts: number; slewVoltsPerMs: number; edgeVolts: number };
     }[];
     replans: number;
     lateRetries: number;
