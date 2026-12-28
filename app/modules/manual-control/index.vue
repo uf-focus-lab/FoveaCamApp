@@ -13,7 +13,7 @@ You may find the full license in project root directory.
 import { useMirrorVoltRange } from "@src/components/controller-session";
 import { computed, ref, shallowRef, watch } from "vue";
 import type { Point2d, Rect } from "core/Geometry";
-import type { Eye, Pos } from "@lib/eyes";
+import type { Pos } from "@lib/eyes";
 import { ROLE, THEME } from "@lib/camera-config";
 import { useSession, usePipeView } from "@lib/orchestrator/client";
 import { nodeId } from "@lib/orchestrator/graph-contract";
@@ -25,11 +25,10 @@ import Capture from "@src/capture";
 import Recording from "@src/record";
 import { manualControl } from "./contract";
 import { sliceRect } from "./slice";
-import { shortText } from "./split";
 import { useSetpointVolts } from "./setpoint-volts";
 import StreamView from "@src/components/StreamView.vue";
 import "@src/ui/controls.css";
-import { refusalTitle } from "@src/components/controller-status";
+import MirrorPad from "@src/components/MirrorPad.vue";
 import PosView from "@src/components/PosView.vue";
 import StateGlyph from "@src/components/StateGlyph.vue";
 import FrameCursor from "@src/components/FrameCursor.vue";
@@ -182,13 +181,6 @@ const capturePending = computed(
   () => state.trigger_sync && telemetry.trigger === null,
 );
 const halted = computed(() => (telemetry.motion_status?.kind === "halted" ? telemetry.motion_status : null));
-const short = computed(() => {
-  const of = (eye: Eye) => {
-    const text = shortText(telemetry.short[eye]);
-    return text && { text, title: `Target beyond the mirror range · ${text} short` };
-  };
-  return { L: of("L"), R: of("R") };
-});
 const captureStatus = computed<{ text: string; tone: string; title?: string }>(
   () => {
     if (!state.trigger_sync) return { text: "free-run", tone: "muted" };
@@ -305,8 +297,7 @@ window.addEventListener("keydown", (e) => {
         :feed="frameL"
         :theme="THEME.L"
       />
-      <div class="pad-frame" :class="{ 'ui-refused': telemetry.refused.L }" :title="refusalTitle(telemetry.refused.L)"
-        :aria-invalid="telemetry.refused.L ? true : undefined">
+      <MirrorPad :refused="telemetry.refused.L" :short="telemetry.short.L">
         <PosView
           :pos="telemetry.volt.L"
           :lim="mirrorRange"
@@ -321,9 +312,8 @@ window.addEventListener("keydown", (e) => {
             :focus="setpoint_select"
           />
         </PosView>
-      </div>
+      </MirrorPad>
       <div v-if="halted" class="split-tag on halted" :title="halted.title"><StateGlyph :state="halted.state" :title="halted.title" /> {{ halted.text }}</div>
-      <div v-else-if="short.L" class="split-tag on short" :title="short.L.title"><StateGlyph state="warning" :title="short.L.title" /> short {{ short.L.text }}</div>
       <div v-else class="split-tag" :class="{ on: telemetry.split.l }" :style="{ '--color': THEME.L }">
         independent
       </div>
@@ -402,8 +392,7 @@ window.addEventListener("keydown", (e) => {
         :feed="frameR"
         :theme="THEME.R"
       />
-      <div class="pad-frame" :class="{ 'ui-refused': telemetry.refused.R }" :title="refusalTitle(telemetry.refused.R)"
-        :aria-invalid="telemetry.refused.R ? true : undefined">
+      <MirrorPad :refused="telemetry.refused.R" :short="telemetry.short.R">
         <PosView
           :pos="telemetry.volt.R"
           :lim="mirrorRange"
@@ -418,9 +407,8 @@ window.addEventListener("keydown", (e) => {
             :focus="setpoint_select"
           />
         </PosView>
-      </div>
+      </MirrorPad>
       <div v-if="halted" class="split-tag on halted" :title="halted.title"><StateGlyph :state="halted.state" :title="halted.title" /> {{ halted.text }}</div>
-      <div v-else-if="short.R" class="split-tag on short" :title="short.R.title"><StateGlyph state="warning" :title="short.R.title" /> short {{ short.R.text }}</div>
       <div v-else class="split-tag" :class="{ on: telemetry.split.r }" :style="{ '--color': THEME.R }">
         independent
       </div>
@@ -632,22 +620,15 @@ window.addEventListener("keydown", (e) => {
   &.on {
     opacity: 1;
   }
-  &:not(.halted, .short)::before {
+  &:not(.halted)::before {
     content: "⟂ ";
   }
-  &.halted,
-  &.short {
+  &.halted {
     display: flex;
     align-items: center;
     gap: 0.4em;
     pointer-events: auto;
-  }
-  &.halted {
     color: var(--danger-text);
-  }
-  &.short {
-    color: var(--warn);
-    font-variant-numeric: tabular-nums;
   }
 }
 

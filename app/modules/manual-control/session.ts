@@ -18,14 +18,14 @@ import { hostNowNs } from "@orchestrator/time-align";
 import { ORIGIN_POS, radians, VOLT_TELEMETRY_INTERVAL_MS } from "@orchestrator/fovea-pipeline";
 import { activeController } from "@orchestrator/controller";
 import { resolveBaseline } from "@lib/calibration-data";
-import { withinRange } from "@lib/mirror-refusal";
+import { eyesShortBy, withinRange } from "@lib/mirror-refusal";
 import { createTriggerSync, type PairExposureRequest } from "@orchestrator/trigger-sync";
 import { sizeOf } from "@orchestrator/graph-nodes";
 import { nodeId } from "@lib/orchestrator/graph-contract";
 import type { CaptureShot } from "@orchestrator/capture-node";
 import { type Aim, manualControl, type SplitVolts } from "./contract";
 import { centerPipe, manualControlGraph } from "./graph";
-import { unifiedSplit, eyeTargets, splitFlags, withinReach } from "./split";
+import { askedOf, eyeTargets, splitFlags, unifiedSplit } from "./split";
 import { matToArray } from "@lib/mat";
 import { createQMatrix, deriveFoveaIntrinsics, inverseTriangulate, vergeToDistance } from "@lib/stereo";
 import { RECT } from "@lib/util/geometry";
@@ -70,7 +70,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof m
     return moved;
   }
 
-  // An eye without a pin follows the unified solution (spec §split).
+  // An eye without a pin follows the unified solution (spec §split). A pad shows its edge, not what lies past it.
   function pin(volts: SplitVolts, by?: Author): void {
     const limits = motion?.lease.limits();
     const pins = { l: volts.l && withinRange(volts.l, limits?.L.edgeVolts), r: volts.r && withinRange(volts.r, limits?.R.edgeVolts) };
@@ -93,32 +93,15 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof m
 
   let motion: MotionSession | null = null;
 
-  const edges = () => {
-    const limits = motion?.lease.limits();
-    return { L: limits?.L.edgeVolts, R: limits?.R.edgeVolts };
-  };
-  let judged = edges();
-
-  /** Each eye goes to its target or its nearest edge. */
   function follow(): void {
     if (!motion?.aimable) return;
-    const angles = solve(s.state.aim);
-    const { held, short } = withinReach(angles, s.state.pins, planned, judged = edges());
-    for (const { eye, target } of eyeTargets(angles, held))
-      if (!motion.follow(eye, target) && eye !== "both") short[eye] = null;
-    s.telemetry({ short });
+    for (const { eye, target } of eyeTargets(solve(s.state.aim), s.state.pins)) motion.follow(eye, target);
   }
 
   /** A command to `eye`: an eye that none named since a halt stays at rest. */
   function command(eye: Eye | "both" = "both"): void {
     motion?.steerable(eye);
     follow();
-  }
-
-  /** The edge is that of the profile in use, which the controller may grant after the targets went out. */
-  function judgeAgain(): void {
-    const now = edges();
-    if (now.L !== judged.L || now.R !== judged.R) follow();
   }
 
   /** Any new aim reunifies the eyes (spec §targeting). */
@@ -242,9 +225,7 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof m
     aim: follow, refused: (refused) => s.telemetry({ refused }),
     poseLinks: { L: nodeId.undistort(L.camera.serial), R: nodeId.undistort(R.camera.serial) },
     outputOff: motionStatus.halted,
-    halted: (on) => {
-      if (on) s.telemetry({ short: { L: null, R: null } });
-    },
+    shortfall: (volts) => s.telemetry({ short: eyesShortBy(volts, askedOf(solve(s.state.aim), s.state.pins), planned) }),
   });
   scope.defer(() => {
     motion = null;
@@ -258,7 +239,6 @@ function openVisit(rig: Rig, triple: CalibratedTriple, s: ServerSession<typeof m
   });
   every(VOLT_TELEMETRY_INTERVAL_MS, () => {
     publishPose();
-    judgeAgain();
     triggerSync.tick();
   });
 

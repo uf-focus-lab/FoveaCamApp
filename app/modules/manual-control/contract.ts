@@ -14,9 +14,8 @@ import type { Pos } from "@lib/eyes";
 import { captureCommands, captureTelemetry } from "@lib/orchestrator/contracts";
 import type { TriggerTelemetry } from "@lib/trigger-sync";
 import { DEFAULT_BASELINE_MM } from "@lib/calibration-data";
-import type { EyeRefusals } from "@lib/mirror-refusal";
+import { NO_SHORT, type EyeRefusals } from "@lib/mirror-refusal";
 import type { StatusView } from "@lib/motion-status";
-import type { Shortfall } from "./split";
 
 /** Where to steer. Pixel mode needs server-side `undistort`; angle mode is
  *  radians the renderer computes locally, with optional distance/shift overrides. */
@@ -84,8 +83,8 @@ export const manualControl = defineContract({
   telemetry: {
     /** Refused mirror target per eye, until the next accepted follow. */
     refused: { L: null, R: null } as EyeRefusals,
-    /** How far each eye stops short of its target at the edge of its range, rad; null: it reaches it, or was not sent there. */
-    short: { L: null, R: null } as Shortfall,
+    /** How far each eye stops short of its target at the edge of its range, degrees; null: it reaches it, or was not sent there. */
+    short: { ...NO_SHORT },
     /** `halted` while the output is off, else a refused trigger-sync exposure, until one is accepted. */
     motion_status: null as StatusView | null,
     ready: false as boolean, // open with its cameras

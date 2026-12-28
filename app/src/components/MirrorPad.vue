@@ -1,0 +1,32 @@
+<script setup lang="ts">
+// Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
+//
+// Around an eye's volts pad: whether its target was refused, or how far short of it the eye stops.
+import { computed } from "vue";
+import { shortText, type MirrorRefusal } from "@lib/mirror-refusal";
+import { refusalTitle } from "./controller-status";
+import StateGlyph from "./StateGlyph.vue";
+
+const props = defineProps<{ refused?: MirrorRefusal | null; /** Degrees. */ short: number | null }>();
+const short = computed(() => shortText(props.short));
+const title = computed(() => refusalTitle(props.refused ?? null)
+  ?? (short.value && `Target beyond the mirror range · ${short.value} short`));
+</script>
+
+<template>
+  <div class="pad-frame" :class="{ 'ui-refused': refused }" :title="title" :aria-invalid="refused ? true : undefined">
+    <slot />
+    <span v-if="short" class="short" role="img" :aria-label="title"><StateGlyph state="warning" />{{ short }}</span>
+  </div>
+</template>
+
+<style scoped>
+.pad-frame { position: relative; inline-size: 100%; }
+/* An eye that stops short stands at an edge, so the middle is free of its head and readouts. */
+.short {
+  position: absolute; inset: 0; margin: auto; inline-size: fit-content; block-size: fit-content;
+  display: flex; align-items: center; gap: .4em; padding: .2em .5em; border-radius: 3px;
+  color: var(--warn); background: color-mix(in srgb, black 75%, transparent);
+  font: .8em var(--font-mono); font-variant-numeric: tabular-nums; pointer-events: none;
+}
+</style>

@@ -29,21 +29,15 @@ split sends one follow per eye.
 
 ### Past the range {#range}
 
-A target past an eye's range takes that eye to its edge; the other eye goes on; what is missing is
-shown. One rule for the wide view, the sliders and the set-points (`withinReach`): the
-target's volts are cut on each axis at the lane's `edgeVolts`, and the eye is sent there in volts. The planner takes the
-rest of the range too, but has no room to turn back there, and the move takes its longest time, 2 s.
-Its tag then reads the angle it stops short (`short`), amber with a warning glyph. An eye that was not
-sent, or stands since a halt, shows none. A pad's drag stops at the edge, and that is its target: it
-shows no shortfall, a wider range does not move it, and only a range that shrinks later leaves it short.
+The planner [flies an eye at its edge](../orchestration/controller.md) when the target lies past it; the other
+eye goes on. The app sends the target as asked and shows on that eye's pad how far short it stops (`short`,
+degrees), amber with a warning glyph; the row under the pad keeps `independent` and the halt. It is the lease's
+own shortfall, so another range changes it, and an eye that stands shows none. A pad's drag is cut at `edgeVolts`
+where the pin is stored: the pad shows its edge, and falls short only when the range shrinks later.
 
-The volts are the planner's own: `triple.planned` is the steering fit with the pointing drift and
+The degrees come from the planner's own map: `triple.planned` is the steering fit with the pointing drift and
 [without the roll](./calibration.md#drift), as `eyeModelOf` gives it to the planner.
-`test/planned-steering.test.ts` holds the two together. The range belongs to the profile in use and is read
-at most every 0.2 s; when it changes, the targets are judged again, which wakes no eye at rest.
-
-So a target is never refused for its range, with one brief exception: in the up to 0.2 s after the range
-shrank, a target past the new one can be refused once, with a warning, until the next judgement cuts it.
+`test/planned-steering.test.ts` holds the two together.
 
 ## Split fovea {#split}
 

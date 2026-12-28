@@ -691,10 +691,9 @@ Commands: `follow`, `scan`, `visits`, `expose`, `setTrack`, `dropTrack`,
   target past it is flown there.
 - Callers report a refusal through their session's refusal state, once per
   run of refusals, and keep the last accepted target.
-- Past the range: Manual Control takes a target past an eye's range to that
-  eye's edge ([rule](../application/manual-control.md#range)), and the volts marker
-  servo stops at `rangeVolts`. Every other app's still target is taken to the
-  edge by the planner, and shown short by none yet.
+- Past the range the volts marker servo stops at `rangeVolts`; a still target is taken to
+  the edge by the planner. The app shows on that eye's pad how far short it stops: one look
+  (`MirrorPad`) in every app that steers by hand.
 - `onExposure` delivers records that touch the lease's eyes or carry one of its
   request IDs. `onFault` delivers faults on its lanes, lane-free faults and
   actuation faults.

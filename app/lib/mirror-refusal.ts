@@ -25,13 +25,32 @@ export function withinRange<P extends { x: number; y: number }>(p: P, edgeVolts:
   return { ...p, x: clamp(p.x), y: clamp(p.y) };
 }
 
+/** A still target asked of one eye. */
+export type Asked = { volts: Pos } | { angles: Pos };
+
 /** The angle, degrees, by which an eye stops short of the target `asked` of it, from its `shortfall` in volts; null when it reaches it. */
-export function shortBy(shortfall: Pos, asked: { volts: Pos } | { angles: Pos }, planned: PlannedMap): number | null {
+export function shortBy(shortfall: Pos, asked: Asked, planned: PlannedMap): number | null {
   if (!shortfall.x && !shortfall.y) return null;
   const volts = "volts" in asked ? asked.volts : planned.volts(asked.angles);
   const to = "volts" in asked ? planned.angle(volts) : asked.angles;
   const at = planned.angle({ x: volts.x - shortfall.x, y: volts.y - shortfall.y });
   return Math.hypot(to.x - at.x, to.y - at.y) * 180 / Math.PI;
+}
+
+/** How far each eye stops short of its still target, degrees; null: it reaches it, or has none. */
+export type EyeShort = Record<Eye, number | null>;
+
+export const NO_SHORT: EyeShort = { L: null, R: null };
+
+export const eyesShortBy = (shortfall: Record<Eye, Pos>, asked: Record<Eye, Asked>, planned: Record<Eye, PlannedMap>): EyeShort => ({
+  L: shortBy(shortfall.L, asked.L, planned.L),
+  R: shortBy(shortfall.R, asked.R, planned.R),
+});
+
+/** As it is shown; undefined for none, or less than that can show. */
+export function shortText(degrees: number | null): string | undefined {
+  if (degrees === null || degrees < 0.01) return undefined;
+  return `${degrees.toFixed(degrees < 1 ? 2 : 1)}°`;
 }
 
 const eyesOf = (eye: Eye | "both"): readonly Eye[] => (eye === "both" ? EYES : [eye]);

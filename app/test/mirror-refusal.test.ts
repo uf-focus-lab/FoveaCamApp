@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { eyeRefusals, mirrorRefusal, shortBy, withinRange } from "@lib/mirror-refusal";
+import { eyeRefusals, mirrorRefusal, shortBy, shortText, withinRange } from "@lib/mirror-refusal";
 
 const range = Object.assign(new Error("x"), { code: "Range" });
 
@@ -40,4 +40,8 @@ it("says in degrees how far short an eye stops, for a target in volts or in angl
   expect(shortBy({ x: 3, y: -4 }, { volts: { x: 13, y: -14 } }, map)).toEqual(degrees(0.05));
   expect(shortBy({ x: 3, y: 0 }, { angles: { x: 0.23, y: 0 } }, map)).toEqual(degrees(0.03));
   expect(shortBy({ x: 0, y: 0 }, { volts: { x: 5, y: 5 } }, map)).toBeNull();
+});
+
+it("shows a shortfall in degrees, none that would read as zero", () => {
+  expect([null, 0.004, 0.25, 3.14].map(shortText)).toEqual([undefined, undefined, "0.25°", "3.1°"]);
 });

@@ -4,9 +4,7 @@
 // moves as one, and the UI flags.
 
 import { describe, expect, it } from "vitest";
-import type { Point2d } from "core/Geometry";
-import type { PlannedMap } from "@lib/motion-calibration";
-import { eyeTargets, splitFlags, unifiedSplit, withinReach } from "@modules/manual-control/split";
+import { eyeTargets, splitFlags, unifiedSplit } from "@modules/manual-control/split";
 import type { SplitVolts } from "@modules/manual-control/contract";
 
 const pos = (x: number, y: number) => ({ x, y });
@@ -45,20 +43,5 @@ describe("manual-control split fovea", () => {
       { eye: "L", target: { volts: pos(50, 60) } },
       { eye: "R", target: { angles: moved.r } },
     ]);
-  });
-
-  /** A hundredth of a radian per volt, pointing 0.1 rad off at 0 V. */
-  const map = { volts: (a: Point2d) => pos(100 * (a.x - 0.1), 100 * a.y), angle: (v: Point2d) => pos(v.x / 100 + 0.1, v.y / 100) } as PlannedMap;
-  const planned = { L: map, R: map }, edges = { L: 9.93, R: 9.93 };
-
-  it("cuts an eye steered in angles at the edge in the volts of its calibration", () => {
-    const { held, short } = withinReach({ l: pos(0.3, 0), r: pos(0.19, 0) }, unifiedSplit(), planned, edges);
-    expect(held).toEqual({ l: pos(9.93, 0), r: null });
-    expect(short).toEqual({ L: expect.closeTo(0.3 - 0.1993, 9), R: null });
-  });
-
-  it("cuts an eye steered in volts at the edge as it is", () => {
-    const { held } = withinReach({ l: pos(0, 0), r: pos(0, 0) }, { l: pos(12, -9.95), r: pos(-9.93, 3) }, planned, edges);
-    expect(held).toEqual({ l: pos(9.93, -9.93), r: pos(-9.93, 3) });
   });
 });

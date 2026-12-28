@@ -222,59 +222,19 @@ describe("manual-control actuation", () => {
     expect(motion().follow.mock.calls[0]).toEqual(["L", { volts: { x: edge(5), y: -edge(5) } }]);
   });
 
-  it("takes an eye past its range to its edge, says how far short, and moves the other one on", async () => {
+  it("sends the target as asked and says in degrees how far short each eye is flown", async () => {
     const { call, telemetry } = setup();
     await ready();
-    await range(10, 40);
     motion().follow.mockClear();
-    await call("steer", { mode: "angle", value: { x: 0.3, y: 0.05 } });
-    expect(motion().follow.mock.calls).toEqual([
-      ["L", { volts: { x: edge(10), y: 5 } }],
-      ["R", { angles: { x: -0.3, y: 0.05 } }],
-    ]);
-    await flush();
-    expect(telemetry.short).toEqual({ L: expect.closeTo(0.3 - edge(10) / 100, 9), R: null });
-    await call("steer", { mode: "angle", value: { x: 0.05, y: 0 } });
-    expect(motion().follow).toHaveBeenLastCalledWith("both", { angles: [{ x: 0.05, y: 0 }, { x: -0.05, y: 0 }] });
-    await flush();
-    expect(telemetry.short).toEqual({ L: null, R: null });
-  });
-
-  it("shows no shortfall for an eye that stands since a halt, until it is sent again", async () => {
-    const { call, telemetry } = setup();
-    await ready();
-    await range(10);
+    motion().shortfall.mockReturnValue({ L: { x: 20, y: 0 }, R: { x: 0, y: 0 } });
     await call("steer", { mode: "angle", value: { x: 0.3, y: 0 } });
+    expect(motion().follow.mock.calls).toEqual([["both", { angles: [{ x: 0.3, y: 0 }, { x: -0.3, y: 0 }] }]]);
     await flush();
-    expect(telemetry.short).toEqual({ L: expect.closeTo(0.3 - edge(10) / 100, 9), R: expect.closeTo(0.3 - edge(10) / 100, 9) });
+    // An angle is a hundredth of its volts here.
+    expect(telemetry.short).toEqual({ L: expect.closeTo(0.2 * 180 / Math.PI, 9), R: null });
     await node.operator(false);
     await flush();
     expect(telemetry.short).toEqual({ L: null, R: null });
-    await node.operator(true);
-    await range(12); // judged again: no eye is woken
-    await flush();
-    expect(telemetry.short).toEqual({ L: null, R: null });
-    await call("splitEye", { side: "l", volt: { x: 1, y: 0 } });
-    await flush();
-    expect(telemetry.short).toEqual({ L: null, R: null });
-    await call("steer", { mode: "angle", value: { x: 0.3, y: 0 } });
-    await flush();
-    expect(telemetry.short).toEqual({ L: expect.closeTo(0.3 - edge(12) / 100, 9), R: expect.closeTo(0.3 - edge(12) / 100, 9) });
-  });
-
-  it("judges the targets again when the profile in use has another range", async () => {
-    const { call, telemetry } = setup();
-    await ready();
-    await range(40);
-    await call("steer", { mode: "angle", value: { x: 0.3, y: 0 } });
-    await call("splitEye", { side: "r", volt: { x: 20, y: 0 } });
-    motion().follow.mockClear();
-    await range(10);
-    await vi.waitFor(() => expect(motion().follow.mock.calls).toEqual([["L", { volts: { x: edge(10), y: 0 } }], ["R", { volts: { x: edge(10), y: 0 } }]]));
-    await flush();
-    expect(telemetry.short).toEqual({ L: expect.closeTo(0.3 - edge(10) / 100, 9), R: expect.closeTo(0.2 - edge(10) / 100, 9) });
-    await range(40);
-    await vi.waitFor(() => expect(motion().follow.mock.calls.slice(2)).toEqual([["L", { angles: { x: 0.3, y: 0 } }], ["R", { volts: { x: 20, y: 0 } }]]));
   });
 
   it("takes a patch of the pins or the aim as the command it stands for", async () => {
