@@ -17,14 +17,15 @@ beforeEach(() => void (calls.length = 0));
 /** An angle is a hundredth of its volts. */
 const PLANNED = { volts: ({ x, y }: Point2d) => ({ x: x * 100, y: y * 100 }), angle: ({ x, y }: Point2d) => ({ x: x / 100, y: y / 100 }) };
 
-function make({ refuses, short, halted = false, aimable = true, ...is }: { refuses?: string; short?: Record<"L" | "R", Point2d>; halted?: boolean; aimable?: boolean; looping?: boolean; engaged?: boolean; scanning?: boolean } = {}) {
+function make({ refuses, short, angle = PLANNED.angle, halted = false, aimable = true, ...is }: { refuses?: string; short?: Record<"L" | "R", Point2d>; angle?: typeof PLANNED.angle; halted?: boolean; aimable?: boolean; looping?: boolean; engaged?: boolean; scanning?: boolean } = {}) {
   const motion = {
     lease: { shortfall: short }, halted, aimable,
     follow: (eye: string, target: { angles?: unknown }) => { calls.push(["follow", eye, Array.isArray(target.angles) ? "each" : target.angles ? "one" : "track"]); return eye !== refuses; },
   } as unknown as MotionSession;
+  const conv = { A2V: { L: PLANNED.volts, R: PLANNED.volts } };
   return createPose({
     s: { state: { verge: 0, shift: 0, baseline: 200 } } as unknown as PoseDeps["s"],
-    triple: () => ({ planned: { L: PLANNED, R: PLANNED } }) as ReturnType<PoseDeps["triple"]>,
+    triple: () => ({ conv, planned: { L: { ...PLANNED, angle }, R: PLANNED } }) as unknown as ReturnType<PoseDeps["triple"]>,
     motion: () => motion,
     engaged: () => !!is.engaged, looping: () => !!is.looping, scanning: () => !!is.scanning,
   });
@@ -65,6 +66,13 @@ it("stands an idle eye that falls short at its edge, the other one on its aim", 
   short.L.x = 5;
   expect(pose.isShort()).toBe(true);
   expect(pose.standingAngles()).toEqual({ l: { x: expect.closeTo(.25, 9), y: expect.closeTo(.1, 9) }, r: pose.centerAngles().r });
+});
+
+it("states the lane's own volts at the edge, whatever its angle converts back to", () => {
+  const pose = make({ short: { L: { x: 5, y: 0 }, R: { x: 0, y: 0 } }, angle: ({ x, y }) => ({ x: x / 100 + .01, y: y / 100 }) });
+  pose.targetAngle = { x: .3, y: 0 };
+  expect(pose.standingVolts()).toEqual({ l: { x: expect.closeTo(25, 9), y: expect.closeTo(0, 9) }, r: { x: expect.closeTo(30, 9), y: expect.closeTo(0, 9) } });
+  expect(pose.standingAngles().l.x).toBeCloseTo(.26, 9);
 });
 
 it("says in degrees how far short an eye stops of its own aim", () => {

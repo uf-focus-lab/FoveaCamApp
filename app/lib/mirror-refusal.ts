@@ -31,18 +31,26 @@ export type Asked = { volts: Pos } | { angles: Pos };
 /** Whether a `shortfall` leaves the eye off its target. */
 export const isShort = ({ x, y }: Pos) => x !== 0 || y !== 0;
 
-/** The angle, degrees, by which an eye stops short of the target `asked` of it, from its `shortfall` in volts; null when it reaches it. */
-export function shortBy(shortfall: Pos, asked: Asked, planned: PlannedMap): number | null {
-  if (!isShort(shortfall)) return null;
-  const to = "volts" in asked ? planned.angle(asked.volts) : asked.angles, at = flownAt(shortfall, asked, planned);
-  return Math.hypot(to.x - at.x, to.y - at.y) * 180 / Math.PI;
+const askedVolts = (asked: Asked, planned: PlannedMap): Pos => ("volts" in asked ? asked.volts : planned.volts(asked.angles));
+
+/** The volts an eye asked for `asked` is flown at, from its `shortfall`. */
+export function flownVolts(shortfall: Pos, asked: Asked, planned: PlannedMap): Pos {
+  const { x, y } = askedVolts(asked, planned);
+  return { x: x - shortfall.x, y: y - shortfall.y };
 }
 
 /** The angle an eye asked for `asked` is flown at, from its `shortfall` in volts. */
 export function flownAt(shortfall: Pos, asked: Asked, planned: PlannedMap): Pos {
   if ("angles" in asked && !isShort(shortfall)) return asked.angles;
-  const volts = "volts" in asked ? asked.volts : planned.volts(asked.angles);
-  return planned.angle({ x: volts.x - shortfall.x, y: volts.y - shortfall.y });
+  return planned.angle(flownVolts(shortfall, asked, planned));
+}
+
+/** The angle, degrees, by which an eye stops short of the target `asked` of it, from its `shortfall` in volts; null when it reaches it.
+ *  Both ends go from volts to angles: the two fits are not exact inverses, and near the edge they differ by more than a small shortfall. */
+export function shortBy(shortfall: Pos, asked: Asked, planned: PlannedMap): number | null {
+  if (!isShort(shortfall)) return null;
+  const to = planned.angle(askedVolts(asked, planned)), at = planned.angle(flownVolts(shortfall, asked, planned));
+  return Math.hypot(to.x - at.x, to.y - at.y) * 180 / Math.PI;
 }
 
 /** How far each eye stops short of its still target, degrees; null: it reaches it, or has none. */

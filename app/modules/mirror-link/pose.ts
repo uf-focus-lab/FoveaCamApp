@@ -6,7 +6,7 @@
 import type { Point2d } from "core/Geometry";
 import { EYES, type Eye, type Pos } from "@lib/eyes";
 import { fixation, vergeToDistance } from "@lib/stereo";
-import { eyesShortBy, flownAt, isShort, NO_SHORT, type Asked, type EyeShort } from "@lib/mirror-refusal";
+import { eyesShortBy, flownAt, flownVolts, isShort, NO_SHORT, type Asked, type EyeShort } from "@lib/mirror-refusal";
 import type { VergenceSeed } from "@lib/vergence/vergence";
 import type { CalibratedTriple } from "@orchestrator/calibration";
 import { radians } from "@orchestrator/fovea-pipeline";
@@ -42,7 +42,7 @@ export function createPose({ s, triple, motion, engaged, looping, scanning }: Po
     eyeTrim: { L: { x: 0, y: 0 }, R: { x: 0, y: 0 } } as Record<Eye, Point2d>,
     /** The lanes follow the tracks the `vergence` node feeds. */
     tracked: false,
-    heldDof, anglesAt, voltsFor, centerAngles, eyeCenter, isShort: () => standsShort() !== null, standingAngles, scanCenterAngle, projectPx, aim, shortOf,
+    heldDof, anglesAt, voltsFor, centerAngles, eyeCenter, isShort: () => standsShort() !== null, standingAngles, standingVolts, scanCenterAngle, projectPx, aim, shortOf,
   };
   const { eyeTrim } = pose;
 
@@ -113,6 +113,16 @@ export function createPose({ s, triple, motion, engaged, looping, scanning }: Po
     const t = triple(), short = standsShort(), { l, r } = centerAngles();
     if (!t || !short) return { l, r };
     return { l: flownAt(short.L, { angles: l }, t.planned.L), r: flownAt(short.R, { angles: r }, t.planned.R) };
+  }
+
+  /** The volts there; at an edge the lane's own, which no way back from the angles gives exactly. */
+  function standingVolts(): { l: Pos; r: Pos } {
+    const t = triple(), short = standsShort(), { L, R } = askedOf(), volts = voltsFor(centerAngles());
+    if (!t || !short) return volts;
+    return {
+      l: isShort(short.L) ? flownVolts(short.L, L, t.planned.L) : volts.l,
+      r: isShort(short.R) ? flownVolts(short.R, R, t.planned.R) : volts.r,
+    };
   }
 
   /** The idle aim's `shortfall` in degrees. */

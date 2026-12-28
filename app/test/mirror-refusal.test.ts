@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { eyeRefusals, flownAt, mirrorRefusal, shortBy, shortText, withinRange } from "@lib/mirror-refusal";
+import { eyeRefusals, flownAt, flownVolts, mirrorRefusal, shortBy, shortText, withinRange } from "@lib/mirror-refusal";
 
 const range = Object.assign(new Error("x"), { code: "Range" });
 
@@ -42,6 +42,12 @@ it("says in degrees how far short an eye stops, for a target in volts or in angl
   expect(shortBy({ x: 0, y: 0 }, { volts: { x: 5, y: 5 } }, map)).toBeNull();
   expect(flownAt({ x: 3, y: 0 }, { angles: { x: 0.23, y: 0 } }, map)).toEqual({ x: expect.closeTo(0.2, 9), y: 0 });
   expect(flownAt({ x: 0, y: 0 }, { angles: { x: 0.23, y: 0 } }, map)).toEqual({ x: 0.23, y: 0 });
+});
+
+it("says no more than the shortfall where the two fits are no exact inverses", () => {
+  const map = { volts: (a: { x: number; y: number }) => ({ x: a.x * 100, y: a.y * 100 }), angle: (v: { x: number; y: number }) => ({ x: v.x / 100 + 0.001, y: v.y / 100 }) };
+  expect(shortBy({ x: 0.05, y: 0 }, { angles: { x: 1, y: 0 } }, map)).toBeCloseTo(0.0005 * 180 / Math.PI, 9);
+  expect(flownVolts({ x: 5, y: 0 }, { angles: { x: 1, y: 0 } }, map)).toEqual({ x: 95, y: 0 });
 });
 
 it("shows a shortfall in degrees, none that would read as zero", () => {
