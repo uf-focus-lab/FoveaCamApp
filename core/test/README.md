@@ -96,8 +96,9 @@ Everything else. Four families, all self-contained:
   `48`).
 - **PTY-serial controller tests** — open a pseudo-terminal `Device` against a
   scripted serial peer, **not** real hardware: reply handling, stale-reply
-  floods, the open-time drain, close, hang-up and overflow (`57`), and a worker-thread fake controller speaking protocol
-  4.5.0 for decoding, the native link, the lease keep-alive and close (`58`).
+  floods, the open-time drain, close, hang-up, overflow and pipelining (`57`), decoding, the native link, the
+  keep-alive and close (`58`), and the halt and disarm of an environment that
+  ends (`126`).
   Tests `47`, `49`, `50` and `52` drive the firmware simulator
   (`test/build/fovea-fw-sim`, built with `cd test && make build`) for the
   handshake and lease, DAC quiescence, strobe idle levels and request

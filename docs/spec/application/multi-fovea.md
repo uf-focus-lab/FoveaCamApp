@@ -163,9 +163,9 @@ deadline.
 - **Strip.** One sweep across the strip axis (the measured one when the
   tracker supplies it): a one-row raster over the scan period with
   `fastest`, so the planner chooses minimum-time turns and the row stays the
-  intended mirror path. The shape is the one the planner is tested with on
-  the firmware simulator (`test/multi-fovea-planner-shapes.test.ts` pins it
-  to core/test). A strip re-plans when its axis moves 2° or more, at most
+  intended mirror path. The shape is the one the planner is tested with
+  (`app/test/multi-fovea-planner-shapes.test.ts` pins it to
+  `test/motion-app-tours.cpp`). A strip re-plans when its axis moves 2° or more, at most
   every 250 ms.
 
 Ring and strip windows open on a code boundary: `codePeriodUs` is the scan

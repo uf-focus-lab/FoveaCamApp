@@ -159,8 +159,9 @@ nothing sleeps. A scenario therefore puts the same bytes on the wire at the
 same times in every run: each runs again in a new process and the two digests
 (frames, records with their paths and samples, faults, counters) must agree.
 `--record <dir>` keeps the transcript, and two of them are compared with
-`cmp`. A scenario marked `open` is a known defect, counted apart: it fails the
-suite once it passes.
+`cmp`. A scenario marked `open` is a known defect, counted apart: the run fails
+once it passes. It is a local tool, run by hand (`test/build/motion-virtual`);
+no test tier flies it.
 
 Every scenario ends with the stream closed and the host dead: the mirrors must
 be at rest within 100 ms and the driver rail off within the lease.

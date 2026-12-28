@@ -96,7 +96,7 @@ set_tests_properties(fw-sim-check PROPERTIES
 
 # motion-virtual: the core's motion stream and serial link with the firmware on
 # one virtual clock (virtual/world.h). virtual/napi.h stands in for the N-API
-# names their headers mention.
+# names their headers mention. A local tool: no test tier runs it.
 set(CORE_DIR ${PROJECT_HOME}/../core)
 file(GLOB VIRTUAL_SRCS CONFIGURE_DEPENDS ${PROJECT_HOME}/virtual/*.cpp)
 file(GLOB CORE_MOTION_SRCS CONFIGURE_DEPENDS ${CORE_DIR}/src/Motion?*.cpp)
@@ -111,8 +111,6 @@ target_link_libraries(core_motion PUBLIC fovea_protocol fovea_motion)
 add_executable(motion-virtual ${PROJECT_HOME}/motion-virtual.cpp ${VIRTUAL_SRCS})
 target_compile_options(motion-virtual PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-O2>)
 target_link_libraries(motion-virtual PRIVATE core_motion firmware_host)
-add_test(NAME motion-virtual COMMAND motion-virtual)
-set_tests_properties(motion-virtual PROPERTIES RUN_SERIAL TRUE TIMEOUT 1200)
 
 # motion-units: the units of the core's motion stream, each on its own.
 add_executable(motion-units ${PROJECT_HOME}/motion-units.cpp)

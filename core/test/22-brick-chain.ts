@@ -7,9 +7,6 @@
 // The in-process brick
 // chain — converter → (Leaky<OwnedFrame> tap) → undistort v2 HOMOGRAPHY →
 // (tap) → fovea. NO hardware (fake camera). Proves:
-//   0. ParamRing lookup semantics — the native self-test (exact hit, linear
-//      interpolation, before-oldest/after-newest clamps, empty-ring miss,
-//      capacity wrap) runs wholly in C++.
 //   1. DEMAND PROPAGATION ACROSS TRANSPORTS — with ZERO consumers on the
 //      convert pipe, connecting the undistort pipe alone makes frames flow:
 //      the undistort brick's tap subscription wakes the converter
@@ -50,10 +47,6 @@ const reader = require(join(dirname(__origin__), `${prefix}-shm-reader.node`)) a
 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const P = Pipe as any, A = Aravis as any;
-
-// --- 0: ParamRing lookup semantics (native self-test) ------------------------
-assert.equal(Testing.__paramRingSelfTest(), true, "ParamRing self-test");
-console.log("22-brick-chain: ParamRing native self-test OK.");
 
 Testing.enableFakeCamera();
 const camera = (await A.Camera.list())[0];

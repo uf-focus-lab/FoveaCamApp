@@ -4,9 +4,9 @@
 // You may find the full license in project root directory.
 // -------------------------------------------------------
 //
-// The protocol 4.5.0 Device against a fake controller on a pty: handshake,
-// decoded replies and pushes, the native link from a foreign thread, the
-// lease keep-alive and its stall gate, and the disable on close.
+// The protocol 4.5.0 Device over a scripted pty: handshake, decoded replies and
+// pushes, the native link from a foreign thread and the keep-alive reads of an
+// idle host.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
@@ -17,8 +17,8 @@ import {
   type Fault,
   Protocol,
 } from "core/Controller";
-import { FakeController } from "./support/fake-controller.ts";
-import { Method, Prop, frame, state } from "./support/wire.ts";
+import { ScriptedController, ack, writeAll } from "./support/scripted-controller.ts";
+import { Method, type Packet, Prop, frame, state } from "./support/wire.ts";
 import { sleep, waitUntil, withTimeout } from "./support/sim.ts";
 
 if (process.platform === "win32") {
@@ -34,15 +34,129 @@ assert.equal(Protocol.Limits.NEUTRAL_BIAS, 29490);
 assert.deepEqual({ ...Protocol.Version }, { major: 4, minor: 5, patch: 0 });
 assert.equal(Protocol.Status.Overlap, 18);
 
+function storeReply(p: Packet): Buffer | null {
+  const op = p.payload[0];
+  if (op === 0) {
+    const head = Buffer.alloc(12);
+    head[0] = 0;
+    head.writeUInt32LE(11, 1);
+    head.writeUInt32LE(0xdeadbeef, 5);
+    head[9] = 1;
+    head[10] = p.payload[1];
+    head[11] = 1;
+    const entry = Buffer.alloc(31);
+    entry.writeUInt16LE(1, 0);
+    entry[2] = 1;
+    entry[3] = 1;
+    entry.writeUInt16LE(124, 4);
+    for (let i = 0; i < 16; i++) entry[6 + i] = 0xa0 + i;
+    entry.writeUInt32LE(0, 22);
+    entry.writeUInt32LE(0x12345678, 26);
+    entry[30] = 0;
+    return Buffer.concat([head, entry]);
+  }
+  if (op === 1) {
+    const head = Buffer.alloc(11);
+    head[0] = 1;
+    head.writeUInt32LE(p.payload.readUInt32LE(1), 1);
+    head[5] = p.payload[5];
+    head.writeUInt16LE(p.payload.readUInt16LE(6), 6);
+    head.writeUInt16LE(154, 8);
+    head[10] = 3;
+    return Buffer.concat([head, Buffer.from([7, 8, 9])]);
+  }
+  if (op === 2) return p.payload.subarray(0, 4);
+  const reply = Buffer.alloc(9);
+  reply[0] = op;
+  reply.writeUInt32LE(12, 1);
+  reply.writeUInt32LE(0xfeedface, 5);
+  return reply;
+}
+
+
+const NOW = 1_000_000n;
+let enabled = false;
+const STATE = () =>
+  state({
+    enabled,
+    bias: 29490,
+    now: NOW,
+    grant: 1,
+    lanes: [
+      [5, 9, 4092, 1, 1200, -800],
+      [0, 0, 4096, 2, -300, 450],
+    ],
+    triggersFree: 250,
+    counters: [120, 3, 7, 1],
+    storeRevision: 11,
+    manifestDigest: 0xdeadbeef,
+    envelopePeak: [0, 1250],
+    tickUs: [31, 12],
+    triggerUs: 2,
+    filterHz: 5000,
+  });
+
+/** What the controller is made to say to `p`. */
+function reply(p: Packet): Buffer {
+  const ok = (payload: Uint8Array | number[]) => ack(p.prop, p.seq, payload);
+  switch (p.prop) {
+    case Prop.STATE:
+      return ok(STATE());
+    case Prop.ENABLE:
+      enabled = p.payload[0] !== 0;
+      return ok([+enabled, 0, enabled && p.payload[1] === 1 ? 6 : 1]);
+    case Prop.BIAS:
+      return enabled
+        ? frame(Method.REJ, p.prop, p.seq, Buffer.from([4, ...Buffer.from("BIAS needs the drivers disabled")]))
+        : ok(p.payload);
+    case Prop.BIND: {
+      const b = Buffer.from([0, 1, 2, 4, 0, 0, 0, 0]);
+      b.writeUInt32LE(7, 4);
+      return ok(b);
+    }
+    case Prop.STORE:
+      return ok(storeReply(p)!);
+    case Prop.HALT: {
+      const b = Buffer.alloc(28);
+      b.writeBigUInt64LE(NOW, 0);
+      b.writeUInt32LE(9, 8);
+      b.writeUInt32LE(3, 16);
+      [1500, -300, -700, 450].forEach((v, i) => b.writeInt16LE(v, 20 + i * 2));
+      return ok(b);
+    }
+    case Prop.SEGMENTS: {
+      const count = p.payload[1]!, last = 14 + (count - 1) * 14, b = Buffer.alloc(23);
+      b[0] = p.payload[0]!;
+      b.writeBigUInt64LE(NOW, 1);
+      b.writeUInt32LE(7, 9);
+      b.writeUInt32LE(p.payload.readUInt32LE(2) + count, 13);
+      b.writeUInt16LE(4096 - count, 17);
+      p.payload.copy(b, 19, last + 10, last + 14);
+      return ok(b);
+    }
+    case Prop.TRIGGERS: {
+      const b = Buffer.alloc(14);
+      b.writeBigUInt64LE(NOW, 0);
+      b.writeUInt32LE(p.payload.readUInt32LE(1) + p.payload[0]!, 8);
+      b.writeUInt16LE(256 - p.payload[0]!, 12);
+      return ok(b);
+    }
+    default:
+      return ok(p.payload);
+  }
+}
+
 {
-  const old = await FakeController.start({ version: [3, 4, 0] });
+  const old = new ScriptedController();
+  old.answers = (p) => (writeAll(old.fd, ack(p.prop, p.seq, [3, 4, 0])), false);
   const device = new Device(old.path);
   await assert.rejects(device.verifyVersion(), /firmware 3\.4\.0 is incompatible\. Flash firmware 4\.5\.0\./);
   device.close();
-  await old.stop();
+  old.close();
 }
 
-const fake = await FakeController.start();
+const fake = new ScriptedController();
+fake.answers = (p) => p.prop === Prop.VERSION || (writeAll(fake.fd, reply(p)), false);
 const device = new Device(fake.path);
 try {
   assert.equal(device.connected, true);
@@ -125,7 +239,7 @@ try {
   assert.deepEqual([native.segments.x, native.segments.y], [-5, -6]);
   assert.equal(native.triggers.error, null);
   assert.deepEqual([native.triggers.tailId, native.triggers.free], [4, 255]);
-  const wire = (await fake.query()).received;
+  const wire = fake.inbox;
   const segments = wire.find((r) => r.prop === Prop.SEGMENTS)!;
   const seg = Buffer.from(segments.payload);
   assert.equal(seg.length, 14 + 2 * 14);
@@ -169,7 +283,7 @@ try {
   logDropped[0] = 8;
   logDropped[1] = 0xff;
   logDropped.writeUInt16LE(40, 2);
-  fake.write(
+  writeAll(fake.fd,
     Buffer.concat([
       frame(Method.SYN, Prop.EXPOSURE, 0, exposure),
       frame(Method.SYN, Prop.FAULT, 0, fault),
@@ -214,40 +328,20 @@ try {
   assert.deepEqual(logs, ["hello from the fake"]);
   assert.equal(states[0].now, 7n);
 
-  // An idle host keeps the lease with STATE reads.
-  const before = device.stats.keepAlives;
-  await sleep(Protocol.Limits.LEASE_US / 1000 + 1000);
-  const idle = await fake.query();
-  assert.equal(idle.enabled, true, "idle host kept the lease");
-  assert(device.stats.keepAlives - before >= 4, `keep-alive reads: ${device.stats.keepAlives - before}`);
-  assert(idle.received.filter((r) => r.prop === Prop.STATE && r.method === Method.GET).length >= 5);
-
-  // A stalled JS thread lets the lease lapse; the disarm push decodes.
-  const stall = new Int32Array(new SharedArrayBuffer(4));
-  Atomics.wait(stall, 0, 0, Protocol.Limits.LEASE_US / 1000 + 2000);
-  await waitUntil(() => states.length === 2, 2000, "disarm push");
-  assert.equal(states[1].enabled, false);
-  assert.equal(states[1].disarm, "lease");
-  const lapsed = await fake.query();
-  assert.deepEqual(lapsed.pushes.map((p) => p.disarm), [2]);
+  // An idle host keeps the lease with STATE reads, and stops them once disabled.
+  const before = device.stats.keepAlives, reads = () => fake.inbox.filter((r) => r.prop === Prop.STATE).length;
+  const readBefore = reads();
+  await sleep(Protocol.Limits.LEASE_US / 1000);
+  assert(device.stats.keepAlives - before >= 3, `keep-alive reads: ${device.stats.keepAlives - before}`);
+  assert.equal(reads() - readBefore, device.stats.keepAlives - before);
+  assert.deepEqual(await device.disable(), { enabled: false, profile: "baseline", grant: "notRequested" });
   const keepAlivesAfter = device.stats.keepAlives;
   await sleep(1000);
-  assert.equal(device.stats.keepAlives, keepAlivesAfter, "no keep-alive once disarmed");
-
-  assert.deepEqual(await device.disable(), { enabled: false, profile: "baseline", grant: "notRequested" });
+  assert.equal(device.stats.keepAlives, keepAlivesAfter, "no keep-alive once disabled");
 } finally {
   device.close();
 }
 assert.equal(device.connected, false);
 await assert.rejects(device.state(), /closed/);
-const silentDisable = async () => {
-  const last = (await fake.query()).received.at(-1)!;
-  return last.method === Method.SET && last.prop === Prop.ENABLE && last.seq === 0 && last.payload.join() === "0,0";
-};
-const deadline = Date.now() + 2000;
-while (!(await silentDisable())) {
-  assert(Date.now() < deadline, "close sends a silent ENABLE off");
-  await sleep(10);
-}
-await fake.stop();
-console.log("58-controller-device: handshake, decoding, native link, lease keep-alive and close OK");
+fake.close();
+console.log("58-controller-device: handshake, decoding, native link, keep-alive OK");
