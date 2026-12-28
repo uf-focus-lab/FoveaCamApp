@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Yuxuan Zhang. Licensed under the MIT license.
 // The real build without a device: every app gets a process of its own, with its session alone. No rig.
-import { exitOf, live, main, request, sleep, start } from "../lib.mjs";
+import { live, main, request, sleep, start } from "../lib.mjs";
 
 const SHARED = ["controller", "pipes", "system"];
 
@@ -35,7 +35,9 @@ export default async function ({ row, out }) {
 
     await page(`${appId}.html`, "forcefullyCrashRenderer");
     for (let k = 0; k < 80 && !await gone(); k++) await sleep(100);
-    const exit = await exitOf(id);
+    const exitOf = async () => (await main("return api.instanceExits()")).recent.find(({ instance }) => instance === id);
+    let exit;
+    for (let k = 0; k < 80 && !(exit = await exitOf()); k++) await sleep(100);
     const windows = await main("return api.manager.windows().map((w) => w.class)");
     row("a crashed app page ends its visit as a close does", exit?.outcome === "acked" && windows.includes("welcome") && !windows.includes("app"), { exit, windows });
   } finally { await end(); }
