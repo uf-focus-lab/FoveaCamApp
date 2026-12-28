@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import {
-  EXPOSE_LEAD_NS, firstPassNs, fliesOther, flownOf, isRefused, isSilent, NO_OK_PERIODS, phaseOf, revisionInForce, stepBack,
+  EXPOSE_LEAD_NS, firstPassNs, fliesOther, flownOf, flownVergence, isRefused, isSilent, NO_OK_PERIODS, phaseOf, revisionInForce, stepBack,
   type EyeRun, type Flown,
 } from "@modules/mirror-link/eye-run";
 import type { EyeScanPlan } from "@modules/mirror-link/scan-program";
@@ -68,6 +68,12 @@ describe("the settings a frame is labelled with", () => {
     expect(revisionInForce({ ...t, edited: false, refused: true })).toBe(6);
     expect(revisionInForce({ ...t, edited: true, refused: true })).toBe(4);
     expect(revisionInForce({ ...t, edited: true, refused: false })).toBeNull();
+  });
+
+  it("state the vergence flown: what the running loop reached, not what was set before it", () => {
+    const set = { verge: 0.3, shift: 0 }, reached = { verge: 0.4, shift: 0.1 };
+    expect(flownVergence({ engaged: true, set, reached })).toBe(reached);
+    expect(flownVergence({ engaged: false, set, reached })).toBe(set);
   });
 
   it("are others as soon as the profile, the turns or the centre differ", () => {

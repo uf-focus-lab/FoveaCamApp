@@ -41,6 +41,7 @@ import PosPad from "@src/components/PosPad.vue";
 import Line2D from "@src/components/Line2D.vue";
 import FrameCursor from "@src/components/FrameCursor.vue";
 import UiButton from "@src/ui/UiButton.vue";
+import UiIcon from "@src/ui/UiIcon.vue";
 import UiSegmented from "@src/ui/UiSegmented.vue";
 import UiToggle from "@src/ui/UiToggle.vue";
 import "@src/ui/native-controls.css";
@@ -388,7 +389,7 @@ function toggleScanSync() { void session.call("setScanLinked", { linked: !state.
 const verge = usePatched(() => telemetry.vergence_dof?.verge ?? state.verge, (value) => session.patch({ verge: value }));
 const shift = usePatched(() => telemetry.vergence_dof?.shift ?? state.shift, (value) => session.patch({ shift: value }));
 const distance = computed(() => vergeToDistance(verge.value, state.baseline));
-const plusSign = (v: string) => (v.startsWith("-") ? v : "+" + v);
+const plusSign = (v: string) => (Number(v) < 0 ? v : "+" + v.replace("-", ""));
 const ms = (us: number) => (us / 1000).toFixed(1);
 
 // Gain uses the intersection while linked, and each leased camera's range when split.
@@ -579,7 +580,7 @@ async function toggleVergence(): Promise<void> {
     verging.value = false;
   }
 }
-// A Verge/Shift slider is under the pointer: the loop's 10 Hz write-back must
+// A Verge/Shift slider is under the pointer: what the loop reaches must
 // not yank a fully-controlled knob mid-drag (spec §targeting). RangeSlider
 // tracks the drag on a WINDOW listener and never captures the pointer, so the
 // release can land anywhere on screen — listen for it where it will arrive.
@@ -606,7 +607,7 @@ onUnmounted(releaseDof);
 const dofSliderColor = computed(() =>
   engaged.value ? "var(--accent-bright)" : "currentColor",
 );
-const DOF_SLIDER_TITLE = "Auto Vergence continues from a drag";
+const dofTitle = (what: string) => engaged.value ? `${what} · Auto Vergence continues from a drag` : what;
 
 const vergenceHint = computed(() =>
   !telemetry.ready
@@ -1161,7 +1162,7 @@ const statusR = computed(() => ringStatus("R"));
         <div @pointerdown="holdDof">
           <RangeSlider
             v-model="verge" tick-marks="both" aria-label="Verge Distance"
-            :title="`Convergence depth · far end is ∞ · ${DOF_SLIDER_TITLE}`"
+            :title="dofTitle('Convergence depth · far end is ∞')"
             :min="vergeLimit"
             :max="0"
             :neutral="0"
@@ -1170,15 +1171,13 @@ const statusR = computed(() => ringStatus("R"));
           >
             <span>Verge Distance</span>
             <span>
-              <template v-if="distance !== Infinity">
-                {{ (distance / 1000).toFixed(4) }}m
-              </template>
-              <template v-else> &#x221E; </template>
+              <UiIcon class="loop-drives" :class="{ shown: engaged }" name="crosshair" />
+              <span class="dof-value">{{ distance !== Infinity ? `${(distance / 1000).toFixed(4)}m` : "∞" }}</span>
             </span>
           </RangeSlider>
           <RangeSlider
             v-model="shift" tick-marks="both" aria-label="Vertical Shift"
-            :title="`Raises the left eye, lowers the right · ${DOF_SLIDER_TITLE}`"
+            :title="dofTitle('Raises the left eye, lowers the right')"
             :min="SHIFT_RANGE_DEG.min"
             :max="SHIFT_RANGE_DEG.max"
             :neutral="0"
@@ -1186,7 +1185,10 @@ const statusR = computed(() => ringStatus("R"));
             :color="dofSliderColor"
           >
             <span>Vertical Shift</span>
-            <span>{{ plusSign(shift.toFixed(2)) }}&deg;</span>
+            <span>
+              <UiIcon class="loop-drives" :class="{ shown: engaged }" name="crosshair" />
+              <span class="dof-value">{{ plusSign(shift.toFixed(2)) }}&deg;</span>
+            </span>
           </RangeSlider>
         </div>
         <h3 class="subsection">Auto Vergence</h3>
@@ -1458,6 +1460,18 @@ const statusR = computed(() => ringStatus("R"));
   &.warn {
     color: var(--warn);
   }
+}
+
+.loop-drives {
+  visibility: hidden;
+  vertical-align: middle;
+  &.shown { visibility: visible; }
+}
+.dof-value {
+  display: inline-block;
+  min-width: 9ch;
+  text-align: end;
+  font-variant-numeric: tabular-nums;
 }
 
 .options {

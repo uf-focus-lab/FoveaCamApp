@@ -104,7 +104,7 @@ the current commanded ANGLES (never a volts round-trip —
 [§seed-space](./disparity-scope.md#seed-space)); with `pan = 0` and the sliders as the only
 authority, that reconstruction reproduces the held pose exactly. While engaged the
 node's `verge`/`v_shift` are published as `telemetry.vergence_dof` at ~10 Hz, which the sliders
-show; `state.verge`/`state.shift` keep what was last set. A slider write moves the loop in
+show; `state.verge`/`state.shift` keep what was last set, and a scan start writes what the loop reached. A slider write moves the loop in
 that one quantity; a `steer` re-references the loop by resetting `pan` to 0 (the new ray
 is the new intent) and re-steering the strip. On DISENGAGE the session writes both to the state once, `vergence_dof` is null, and `pan`
 — which has no slider — folds into `target`/`target_angle`, so the disengaged chain

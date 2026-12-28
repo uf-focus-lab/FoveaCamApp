@@ -2905,6 +2905,27 @@ describe("accessory commands", () => {
     expect(loop().set).toMatchObject({ point: { x: 12, y: 8 }, dof: { panX: 0, panY: 0 } });
   });
 
+  it("what the loop reaches is no settings change while it runs, until a scan flies it", async () => {
+    const h = await harness();
+    await h.setState("verge", 0.3);
+    await h.call("startVergence");
+    const told: any[] = [], end = ctl.settings!(change => { told.push(change); });
+    told.length = 0;
+    pair({ verge: 0.4 });
+    await h.tick(120);
+    expect(h.tele.vergence_dof).toMatchObject({ verge: 0.4 });
+    expect(told).toEqual([]);
+    await h.call("startScan");
+    expect(told).toContainEqual(expect.objectContaining({ by: "session", set: { verge: 0.4 } }));
+    end();
+    const first: any[] = [];
+    ctl.settings!(change => { first.push(change); })();
+    expect(first[0].set.verge).toBe(0.4);
+    const inForce = first.filter(change => "inForce" in change).map(change => change.inForce);
+    expect(inForce).toHaveLength(2);
+    for (const revision of inForce) expect(revision).toBeGreaterThanOrEqual(told.find(change => change.set?.verge === 0.4).rev);
+  });
+
   it("a held slider shows what it set, and only that goes to the loop again on release", async () => {
     const h = await harness();
     await h.call("startVergence");

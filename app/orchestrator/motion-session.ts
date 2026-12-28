@@ -152,8 +152,7 @@ export interface MotionSession {
   readonly halted: boolean;
   /** Asked before every steering step: false while the output is off or the controller gone; the
    *  first one after it returns ends the halt and sends the targets again. Without `eye` it is a
-   *  command to both; an eye no command named since the halt stays at rest. Undoing a refused
-   *  patch is no command. */
+   *  command to both; an eye no command named since the halt stays at rest. */
   steerable(eye?: EyeOrBoth): boolean;
   /** Follows when aimable and steerable; false when not, or refused. `commanded` false: the
    *  target goes only to the eyes a command named since the last halt. */

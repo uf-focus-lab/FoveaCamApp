@@ -79,6 +79,10 @@ export function firstPassNs(eye: Pick<EyeRun, "settledAtNs" | "applied">, ...sin
 export const fliesOther = (eye: Edit, plan: EyeScanPlan, center: Point2d) =>
   !same(plan.profile, eye.plan.profile) || pathOf(plan, center) !== pathOf(eye.plan, eye.center);
 
+/** The verge and shift the eyes stand on: what the running loop reached, else what is set.
+ *  A scan's settings state it. */
+export const flownVergence = <T>({ engaged, set, reached }: { engaged: boolean; set: T; reached: T }): T => engaged ? reached : set;
+
 /** After an edit: the revision asked for, or the one last flown when the planner
  *  refused it; null while the edit is still to be flown. */
 export function revisionInForce(t: { edited: boolean; refused: boolean; flown: number; asked: number }): number | null {

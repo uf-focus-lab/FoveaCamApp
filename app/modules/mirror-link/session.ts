@@ -81,7 +81,7 @@ import {
   type AppliedScan,
   type EyeScanPlan,
 } from "./scan-program";
-import { EXPOSE_LEAD_NS, firstPassNs, fliesOther, flownOf, isRefused, isSilent, NO_OK_PERIODS, pathOf, phaseOf, stepBack, revisionInForce, type EyeRun } from "./eye-run";
+import { EXPOSE_LEAD_NS, firstPassNs, fliesOther, flownOf, flownVergence, isRefused, isSilent, NO_OK_PERIODS, pathOf, phaseOf, stepBack, revisionInForce, type EyeRun } from "./eye-run";
 import { scanResidual } from "./residual";
 import { pushHomography } from "core/Aravis";
 import type { ExposureRecord, ScanPhase } from "core/Motion";
@@ -255,7 +255,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     let vergenceEngaged = false;
 
     /** The DOF the pose chain reads. Engaged: the node's (the
-     *  sliders mirror it at the write-back throttle). Off: the sliders, with
+     *  sliders show it as `telemetry.vergence_dof`). Off: the sliders, with
      *  no `pan` — a disengage folds the correction into the target ray, so the
      *  two branches agree across the transition. */
     function heldDof(): VergenceSeed {
@@ -903,6 +903,9 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
         return false;
       }
       const plans = { L: planFor("L"), R: planFor("R") };
+      const { verge, shift } = vergenceFlown();
+      tell("verge", verge);
+      tell("shift", shift);
       const { stateRevision } = s;
       const cancelled = () => !scanAllowed || triple !== t || halts !== asked || stopsPending > 0 || !!signal?.aborted;
       // A Stop or a cancel sent during the synchronous register writes is
@@ -1896,7 +1899,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
       const A = t ? centerAngles() : null;
       const V = t ? centerVolts() : null;
       const g = patternParams();
-      const { verge, shift } = vergenceEngaged ? reachedDof() : s.state;
+      const { verge, shift } = vergenceFlown();
       return {
         scan: activeScan,
         scan_synced: s.state.scan_synced,
@@ -2214,6 +2217,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     }
 
     const reachedDof = () => ({ verge: dof.verge, shift: deg(dof.v_shift) });
+    const vergenceFlown = () => flownVergence({ engaged: vergenceEngaged, set: { verge: s.state.verge, shift: s.state.shift }, reached: reachedDof() });
 
     const DOF_SHOWN_INTERVAL_MS = 100;
     function showDof(): void {

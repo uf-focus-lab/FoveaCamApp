@@ -321,7 +321,9 @@ message has no `by`. The settings of a revision are every `set` up to it, in fil
 patch is not in it.
 
 - What a loop finds is telemetry and not in the recording's settings: MirrorLink's `verge` and `shift`
-  are written when Auto vergence stops, or a caller sets them.
+  are written when a scan starts, when Auto vergence stops, or when a caller sets them.
+- **A scan's settings state the vergence it flies**: the loop holds while a scan runs, and what it had
+  reached is written before the scan takes its revision.
 - `atSteadyNs`, on the axis of the frame timestamps, is when the change was made. The message is
   logged later when it waited for the first frame: a recording begins with its frames, or the
   viewer's timeline would start empty. Without any frame, the settings are written at the stop.
