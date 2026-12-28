@@ -576,6 +576,29 @@ describe("MotionNode refusals and records", () => {
     expect(lease.shortfall).toEqual({ L: none, R: none });
   });
 
+  it("tells the shortfall when a command, a grant, a calibration, a halt or the release changes it", async () => {
+    const lease = node.acquire("app"), told: number[] = [];
+    let native = 0;
+    motion().shortfall.mockImplementation(() => ({ L: { x: native, y: 0 }, R: { x: 0, y: 0 } }));
+    lease.onShortfall(({ L }) => told.push(L.x));
+    const at = (x: number, event: () => void) => { native = x; event(); };
+    at(3, () => lease.follow("L", { volts: { x: 200, y: 0 } }));
+    lease.follow("L", { volts: { x: 200, y: 0 } });
+    at(4, () => device.grantProfile({ profile: "lifted", grant: "granted" }));
+    at(5, () => lease.setCalibration(STEERED));
+    at(0, () => lease.halt("L"));
+    at(6, () => lease.judge());
+    expect(told).toEqual([3, 4, 5, 0, 6]);
+    await node.operator(false);
+    expect(told.at(-1)).toBe(0);
+    lease.wake("both");
+    await node.operator(true);
+    lease.wake("both");
+    at(7, () => lease.follow("L", { volts: { x: 200, y: 0 } }));
+    await lease.release();
+    expect(told.slice(-2)).toEqual([7, 0]);
+  });
+
   it("reports each lane's limits from the probe", () => {
     const lease = node.acquire("app");
     const limits = (rangeVolts: number) => ({ limits: { rangeVolts, slewVoltsPerMs: 8 } });

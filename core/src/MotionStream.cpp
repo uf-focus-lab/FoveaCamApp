@@ -261,6 +261,10 @@ void Stream::setCalibration(CalibrationInput calibration) {
 
 void Stream::setProfile(Profile profile) {
   const int64_t at = hostNow();
+  {
+    std::scoped_lock lk(configMtx_);
+    askedProfile_ = profile;
+  }
   post([profile, at](Planner &p) {
     p.grantedNs = at;
     p.setProfile(profile);

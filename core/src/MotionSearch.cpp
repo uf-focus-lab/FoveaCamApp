@@ -205,7 +205,7 @@ Lane Stream::laneNow(int e) const {
   {
     std::scoped_lock lk(configMtx_);
     calibration = calibration_;
-    profile = profile_;
+    profile = askedProfile_;
   }
   return Lane(laneConfig(calibration, profile, e));
 }

@@ -635,7 +635,7 @@ private:
   Target resolve(const Aim &aim, const std::map<uint32_t, TrackInput> &tracks) const;
   // What the eyes stand on now: a follow's aims, or nothing.
   void stand(uint8_t eyes, const Aim *aim = nullptr);
-  // A lane at rest as the calibration and the profile of now make it.
+  // A lane at rest as the calibration and the profile last asked for make it.
   Lane laneNow(int e) const;
   // The lane's refusal of a target outside its range; given `shortVolts`, a
   // still one is taken to the edge (Lane::toEdge) and never outside.
@@ -675,6 +675,8 @@ private:
   mutable std::mutex configMtx_;
   CalibrationInput calibration_;
   Profile profile_ = Profile::Baseline;
+  // The profile last asked for; `profile_` follows once the planner takes it.
+  Profile askedProfile_ = Profile::Baseline;
   std::optional<Aim> standing_[2];
   std::map<uint32_t, TrackInput> tracks_;
   StampGate trackStamps_{POSE_MATCH_NS};
