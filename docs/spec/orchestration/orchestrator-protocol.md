@@ -81,10 +81,17 @@ authoritative state lives in the orchestrator; the renderer holds only echoes, s
 windows stay consistent for free. `state`/`telemetry` keys are enumerated once from the
 contract's default POJOs at `useSession()` time, so every key is live immediately.
 
-An echo never overwrites a newer local edit. Each state write carries an `edit` number that
-grows with every edit in the window; the session stamps every state value it sends a window
-with the newest `edit` it had seen for that key, and the client drops a value stamped older
-than its own last edit. A correction of the last edit carries that edit's number and shows.
+`state.key = value` sends a [patch](#patch) (`app/lib/orchestrator/state-writes.ts`). **Assigning a value
+always sends it; an object is sent as the leaves that changed.** So clicking Verge where it stands is a
+command as any other, and ends a halt, while an object equal to the one shown sends nothing.
+
+- One patch is in flight; edits made meanwhile merge by path and follow its answer. `ONE_IN_FLIGHT`
+  there switches to sending every edit at once.
+- A command, `patch` and "take over" first send what waits, so they find every value set before them.
+  A window that closes sends it too.
+- The page shows its newest edit of a value until the session has answered it, then what is in force: the
+  value, a correction, or after a refusal, which goes to the error tray, the value from before.
+- Named limit: edits that merged are refused together.
 
 ## State patches {#patch}
 
@@ -125,10 +132,7 @@ Named limits:
 
 - What a watcher leaves to run later never answers `failed`.
 - A patch taken while a rig app opens is answered before the visit's `watch` ran.
-- A whole-field write (`state.key = value`) is still taken, from windows only: it is normalised and
-  numbered as the operator's, but has no answer; a watcher that throws is only reported, and the others run.
-  Still on it: Disparity Scope, Manual Control, MirrorLink, Single Capture, Calibrate Drift,
-  Extrinsic and Intrinsic, and the controller panel.
+- The older `set:` message, a whole field without an answer, is still taken from windows. No page sends it.
 
 ## Claims {#claims}
 
