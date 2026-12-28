@@ -397,7 +397,7 @@ static void moveToTheEdge() {
           lane.reset({0, 0}, 1'000'000, 0);
           return lane.transferTo({Target::code(to)}, 1'000'000);
         };
-        const double edge = Lane(c).edge();
+        const double edge = c.edge();
         EXPECT(edge < c.limits.range_d && edge > c.limits.range_d - 0.1 * D_PER_VOLT);
         for (const Vec2 to : {Vec2{edge, 0}, Vec2{0, -edge}, Vec2{-edge, edge}}) {
           const uint32_t us = takes(to);
@@ -405,6 +405,17 @@ static void moveToTheEdge() {
         }
         EXPECT(takes({edge + 2, 0}) > 1'000'000);
       }
+}
+
+// Whatever range a profile or a calibration gives a lane, its edge lies just
+// inside that range.
+static void edgeInsideTheRange() {
+  for (const bool lifted : {false, true, false})
+    for (const double volts : {60.0, 170.0}) {
+      LaneConfig c = Rig::rigConfig(0, lifted);
+      c.limits.range_d = int16_t(volts * D_PER_VOLT);
+      EXPECT(c.edge() < c.limits.range_d && c.edge() > c.limits.range_d - 0.1 * D_PER_VOLT);
+    }
 }
 
 static void depth() {
@@ -1467,6 +1478,7 @@ int main() {
   unsampledTrack();
   scanTurns();
   moveToTheEdge();
+  edgeInsideTheRange();
   depth();
   laneQueue();
   laps();

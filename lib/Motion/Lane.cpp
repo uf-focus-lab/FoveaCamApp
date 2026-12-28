@@ -1464,7 +1464,7 @@ Vec2 Lane::turnRest(Vec2 p, Vec2 v) const {
     if (away == 0)
       return x;
     const double left = std::max(0.0, away - l.join());
-    return x + std::copysign(left * left / (2 * l.accel()) + turnRoom(), u);
+    return x + std::copysign(left * left / (2 * l.accel()) + config_.turnRoom(), u);
   };
   return {axis(p.x, v.x), axis(p.y, v.y)};
 }
