@@ -134,6 +134,14 @@ struct LaneConfig {
     double decel_d_per_us2 = 0;
     double clamp_d = 0;
   } brake;
+
+  // How far a command turning back at the acceleration cap runs on within one
+  // shortest segment, d.
+  double turnRoom() const { return limits.accel() * fit.min_us * fit.min_us / 8; }
+  // The farthest command, on either axis, that a blend still comes to rest at:
+  // the range less the room to turn back from it and the fitting tolerance. A
+  // target past it, up to the range, is only reached by the longest transfer.
+  double edge() const { return limits.range_d - turnRoom() - tolerance.exposed_d; }
 };
 
 struct Emitted {

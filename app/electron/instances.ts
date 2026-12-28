@@ -245,7 +245,10 @@ export function createInstances(deps: InstanceDeps) {
     },
     recordExit: (inst, facts) => exits.ended(inst.id, inst.sessionName, facts),
     recordSweep: (inst, ok) => exits.swept(inst.id, ok),
-    kill: (inst) => instanceProcs.get(inst.id)?.kill(),
+    kill: (inst) => {
+      exits.reaped(inst.id);
+      instanceProcs.get(inst.id)?.kill();
+    },
     forceKill: (inst) => forceKillInstance(inst.id),
     // The deduped janitor disarms all hardware in a fresh process, whichever instance died.
     runJanitor: (inst, reason) => hardware.ensureJanitor(`${inst.id}: ${reason}`),
@@ -283,10 +286,14 @@ export function createInstances(deps: InstanceDeps) {
         clearTimeout(timer);
         resolve(reason);
       });
+      exits.requested(cur.id);
       cur.proc.postMessage({ type: "shutdown", unlessBusy: true });
     });
     asked.delete(cur.id);
-    if (busy !== null) return { ok: false, reason: busy };
+    if (busy !== null) {
+      exits.refused(cur.id);
+      return { ok: false, reason: busy };
+    }
     registry.teardown(cur.id);
     return { ok: true };
   }

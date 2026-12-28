@@ -970,7 +970,8 @@ Vec2 Lane::commanded(const Target &target, double t_us) const {
 }
 
 bool Lane::reachable(const Target &target, double t_us, double margin_d) const {
-  return peak(commanded(target, t_us)) <= config_.limits.range_d - margin_d;
+  const Vec2 command = commanded(target, t_us);
+  return finite(command) && peak(command) <= config_.limits.range_d - margin_d;
 }
 
 Vec2 Lane::reach(const Track &track, const Shape &shape, double t_us) const {
@@ -1458,13 +1459,12 @@ Vec2 Lane::brakeRest(Vec2 p, Vec2 v) const {
 
 Vec2 Lane::turnRest(Vec2 p, Vec2 v) const {
   const Limits &l = config_.limits;
-  const double T = config_.fit.min_us;
   const auto axis = [&](double x, double u) {
     const double away = std::fabs(u);
     if (away == 0)
       return x;
     const double left = std::max(0.0, away - l.join());
-    return x + std::copysign(left * left / (2 * l.accel()) + l.accel() * T * T / 8, u);
+    return x + std::copysign(left * left / (2 * l.accel()) + config_.turnRoom(), u);
   };
   return {axis(p.x, v.x), axis(p.y, v.y)};
 }

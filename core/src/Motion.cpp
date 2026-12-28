@@ -734,6 +734,7 @@ Object encodeMetrics(Napi::Env env, const Metrics &m) {
     auto limits = Object::New(env);
     limits.Set("rangeVolts", Number::New(env, l.rangeVolts));
     limits.Set("slewVoltsPerMs", Number::New(env, l.slewVoltsPerMs));
+    limits.Set("edgeVolts", Number::New(env, l.edgeVolts));
     lo.Set("limits", limits);
     lanes.Set(e, lo);
   }

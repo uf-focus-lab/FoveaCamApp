@@ -2236,6 +2236,29 @@ void stampedAhead(Rig &rig, Report &report) {
   report.expect(rig.faults.size() == 2, "the next episode tells nothing");
 }
 
+// Both eyes, on a range that is the controller's own clamp, go to the edge of it
+// and from corner to corner.
+void toTheEdge(Rig &rig, Report &report) {
+  const auto volts = [&](int e) { return rig.stream().poseAt(rig.now())->eyes[e].d / Protocol::Limits::D_PER_VOLT; };
+  double slowest = 0, off = 0;
+  for (const Vec2 to : {Vec2{0, 0}, Vec2{1, 0}, Vec2{0, 0}, Vec2{0, 1}, Vec2{-1, -1}, Vec2{1, 1}}) {
+    Aim aims[2];
+    Vec2 at[2];
+    for (int e = 0; e < 2; e++)
+      at[e] = to * rig.stream().probe().lanes[e].edgeVolts, aims[e].target = Target::volts(at[e]);
+    report.expect(rig.stream().follow(LEFT | RIGHT, aims).fault == Fault::None, "the follow is refused");
+    const int64_t asked = rig.now();
+    while (rig.now() < asked + 3 * SEC && std::max(peak(volts(0) - at[0]), peak(volts(1) - at[1])) > 0.05)
+      rig.world.run(MS);
+    slowest = std::max(slowest, double(rig.now() - asked) / 1e6);
+    rig.world.run(200 * MS);
+    off = std::max({off, peak(volts(0) - at[0]), peak(volts(1) - at[1])});
+  }
+  report.say("edge at %.3f V: there within %.0f ms, at rest %.3f V off, faults %zu", rig.stream().probe().lanes[0].edgeVolts,
+             slowest, off, rig.faults.size());
+  report.expect(slowest < 120 && off < 0.05 && rig.faults.empty(), "slow, off it, or a fault");
+}
+
 // Both eyes, away from the centre, follow a track whose every sample is stamped
 // a day ahead of the host clock, so none is taken; then one on time.
 void followsNothing(Rig &rig, Report &report) {
@@ -2307,6 +2330,7 @@ std::vector<Scenario> scenarios() {
   for (const auto &[name, ampDeg] : {std::pair("1", 1.0), std::pair("1.22", 1.22), std::pair("1.5", 1.5)})
     out.push_back({std::string("109/") + name, {.eyes = MIRROR_LINK_EYES},
                    [ampDeg = ampDeg](Rig &rig, Report &report) { settledEdit(rig, report, ampDeg); }});
+  out.push_back({"edge/170", {.rangeVolts = 170}, toTheEdge});
   out.push_back({"110/noisy-strip", {.eyes = RAW_EYES, .rangeVolts = 120}, noisyStrip});
   addDisturbances(out);
   addDyingHosts(out);

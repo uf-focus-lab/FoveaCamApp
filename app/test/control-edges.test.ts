@@ -46,7 +46,7 @@ const APPS: Record<string, () => void> = {
     applyGraph("app", Scope.disparityScopeGraph(triple, { strip: { rect }, tile: { rect }, scales, vergence }, "hybrid"));
   },
   "mirror-link": () => {
-    applyGraph("app", Link.mirrorLinkGraph(triple, { rectified: new Set(), scan: {}, vergence: { strip: rect, scales, params: vergence }, readers: new Map() }));
+    applyGraph("app", Link.mirrorLinkGraph(triple, { rectified: new Set(), scan: {}, acquiring: false, vergence: { strip: rect, scales, params: vergence }, readers: new Map() }));
   },
   "marker servo": () => {
     const { cal, ...at } = { cal: {} as never, id: 1, kp: 1 };

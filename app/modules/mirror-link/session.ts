@@ -130,7 +130,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     const declare = () => {
       if (!graph || !triple) return {};
       return graph.apply(mirrorLinkGraph(triple, {
-        rectified: wiring.rectified, readers: wiring.readers, scan: wiring.scanPipes,
+        rectified: wiring.rectified, readers: wiring.readers, scan: wiring.scanPipes, acquiring: wiring.acquiring,
         vergence: vergence.declared(),
       }));
     };
@@ -354,9 +354,11 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
     async function disarmCameras(): Promise<void> {
       const held = cameras;
       cameras = null;
-      const failures = await held?.restore() ?? [];
-      if (failures.length)
-        report("mirror-link", `camera timing restore incomplete: ${failures.join("; ")}`, "warning");
+      await wiring.releaseCameras(async () => {
+        const failures = await held?.restore() ?? [];
+        if (failures.length)
+          report("mirror-link", `camera timing restore incomplete: ${failures.join("; ")}`, "warning");
+      });
     }
 
     // -- the run -------------------------------------------------------------
@@ -525,6 +527,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           streamed = true;
           drawn[side] = { applied: played.applied, center, anchorNs };
         }
+        wiring.holdCameras();
         const timings = {} as Record<Eye, TriggeredTiming>;
         for (const side of EYES) {
           timings[side] = await armEye(side, t, drawn[side].applied.windows[0]!.pulseUs).catch(e => {

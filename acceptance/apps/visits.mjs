@@ -35,7 +35,9 @@ export default async function ({ row, out }) {
 
     await page(`${appId}.html`, "forcefullyCrashRenderer");
     for (let k = 0; k < 80 && !await gone(); k++) await sleep(100);
-    const exit = (await main("return api.instanceExits()")).recent.find(({ instance }) => instance === id);
+    const exitOf = async () => (await main("return api.instanceExits()")).recent.find(({ instance }) => instance === id);
+    let exit;
+    for (let k = 0; k < 80 && !(exit = await exitOf()); k++) await sleep(100);
     const windows = await main("return api.manager.windows().map((w) => w.class)");
     row("a crashed app page ends its visit as a close does", exit?.outcome === "acked" && windows.includes("welcome") && !windows.includes("app"), { exit, windows });
   } finally { await end(); }

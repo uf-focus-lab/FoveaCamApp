@@ -13,8 +13,10 @@ import type { WindowClass } from "../windows.js";
 import type { CameraInfo } from "./contracts.js";
 import type { StoreClientMessage, StoreServerMessage } from "../store-client.js";
 
-/** In the order an instance runs them. */
-export type TeardownStep = "mirrors" | "sessions" | "cameras";
+/** In the order they pass. `request`: from MAIN's `shutdown` to the teardown's start; `reap`:
+ *  from the ack to MAIN's SIGTERM; `exit`: from there to the end of the process. MAIN times
+ *  these three: what an instance sends as it exits is lost. */
+export type TeardownStep = "request" | "mirrors" | "sessions" | "cameras" | "reap" | "exit";
 
 /** `requested`: MAIN asked, and gets an ack if the hardware is safe.
  *  `terminated` (a SIGTERM without that request) and `uncaught` never ack. */
@@ -31,15 +33,19 @@ export type StepOutcome =
   | "released"
   /** cameras: this instance was never granted the hardware. */
   | "never-held"
+  /** request, reap, exit: only how long it took. */
+  | "over"
   | "timed-out"
   | "failed";
 
-export const SAFE_OUTCOMES: ReadonlySet<StepOutcome> = new Set(["disarmed", "drained", "released", "never-held"]);
+export const SAFE_OUTCOMES: ReadonlySet<StepOutcome> = new Set(["disarmed", "drained", "released", "never-held", "over"]);
 
 export type TeardownEvent =
   | { at: "begin"; cause: TeardownCause }
   | { at: "step"; step: TeardownStep }
-  | { at: "done"; step: TeardownStep; outcome: StepOutcome; ms: number; detail?: string };
+  | { at: "done"; step: TeardownStep; outcome: StepOutcome; ms: number; detail?: string }
+  /** The ack follows; the instance's `Date.now()`. */
+  | { at: "acking"; epochMs: number };
 
 export type AgentResultMessage =
   | { type: "agent:result"; id: number; ok: true; value: unknown }

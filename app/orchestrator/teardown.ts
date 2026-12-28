@@ -179,6 +179,7 @@ export function createTeardown(deps: TeardownDeps) {
       return;
     }
     // MAIN reaps this process once it has the ack.
+    tell({ type: "teardown", event: { at: "acking", epochMs: Date.now() } });
     tell({ type: "quiesced" });
     acked = true;
     log.log(`[teardown] acked after ${total}${SAFE.has(sessions.outcome) ? "" : `, ${describe("sessions", sessions)}`}`);
@@ -190,9 +191,12 @@ export function createTeardown(deps: TeardownDeps) {
     get running(): boolean {
       return cause !== null;
     },
-    /** MAIN's reap reached a teardown that is still running. */
-    reaped(): void {
+    /** MAIN's reap reached a teardown; `dispose` is the last work of the process. */
+    reaped(dispose: () => void = () => {}): void {
       if (!acked) log.error(`[teardown] not acked: terminated during ${current ?? "teardown"}`);
+      const from = now();
+      dispose();
+      if (acked) log.log(`[teardown] disposed in ${Math.round(now() - from)} ms`);
     },
   };
 }

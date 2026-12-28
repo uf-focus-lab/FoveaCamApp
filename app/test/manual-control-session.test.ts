@@ -5,7 +5,6 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { Motion } from "core/Motion";
-import { EDGE_SHARE } from "@lib/mirror-refusal";
 import { Channel, topic } from "@lib/orchestrator/protocol";
 import { MotionNode, setMotionNodeForTest } from "@orchestrator/motion-node";
 import { setActiveController } from "@orchestrator/controller";
@@ -192,12 +191,12 @@ describe("manual-control actuation", () => {
 
   /** The node reads the lanes' limits at most every 0.2 s. */
   const range = async (L: number, R = L) => {
-    motion().probe.mockReturnValue({ loop: {}, lanes: [L, R].map((rangeVolts) => ({ limits: { rangeVolts, slewVoltsPerMs: 8 } })) } as never);
+    motion().probe.mockReturnValue({ loop: {}, lanes: [L, R].map((rangeVolts) => ({ limits: { rangeVolts, slewVoltsPerMs: 8, edgeVolts: edge(rangeVolts) } })) } as never);
     await new Promise((r) => setTimeout(r, 250));
   };
 
   /** Where an eye of `range` volts is held; an angle is a hundredth of its volts here. */
-  const edge = (range: number) => EDGE_SHARE * range;
+  const edge = (range: number) => range - 0.07;
 
   it("stops a dragged split eye at the lane's range", async () => {
     const { call } = setup();

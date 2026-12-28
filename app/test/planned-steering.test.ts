@@ -10,7 +10,6 @@ import Regression from "core/Regression";
 import type { Point2d } from "core/Geometry";
 import { motionCalibration, plannedMap, type SteeringFit } from "@lib/motion-calibration";
 import { withoutDrift, type PointingDrift } from "@lib/pointing-drift";
-import { EDGE_SHARE } from "@lib/mirror-refusal";
 import { withinReach } from "@modules/manual-control/split";
 import { ScriptedController } from "../../core/test/support/scripted-controller";
 
@@ -18,6 +17,8 @@ const KEYS = ["x", "y"] as (keyof Point2d)[];
 const DRIFT: Record<"L" | "R", PointingDrift> = { L: { x: 0.004, y: -0.003, roll: 0.02 }, R: { x: -0.002, y: 0.001, roll: -0.02 } };
 /** The mirror record's limit, V. */
 const RANGE = 150;
+/** Where an app stops short of it, V. */
+const EDGE = RANGE - 0.07;
 /** One step of the DAC, V. */
 const D = 1 / 163.8375;
 
@@ -70,9 +71,9 @@ describe.each(["baseline", "lifted"] as const)("in the %s profile", (profile) =>
         past += +(by > 0);
         expect(refused(lane, { angles: angle }), `${lane} ${i} deg by ${by} V`).toBe(by > 0 ? "Range" : null);
         rolledDiffers += +(over(steering[lane].A2V.predict(withoutDrift(angle, DRIFT[lane]))) > 0 !== by > 0);
-        const { held } = withinReach({ l: angle, r: angle }, { l: null, r: null }, planned, { L: RANGE, R: RANGE });
+        const { held } = withinReach({ l: angle, r: angle }, { l: null, r: null }, planned, { L: EDGE, R: EDGE });
         const edge = held[lane === "L" ? "l" : "r"];
-        expect(!!edge).toBe(most(planned[lane].volts(angle)) > EDGE_SHARE * RANGE);
+        expect(!!edge).toBe(most(planned[lane].volts(angle)) > EDGE);
         if (edge) expect(refused(lane, { volts: edge }), `${lane} ${i} deg at the edge`).toBeNull();
       }
     expect(past).toBeGreaterThan(100);
