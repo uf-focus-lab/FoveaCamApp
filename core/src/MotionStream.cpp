@@ -90,8 +90,7 @@ Stream::Stream(Controller::Link::Ptr link, Options options)
   });
   closedSub_ = link_->onClosed([inbox](const std::string &reason) {
     inbox->post([reason](Planner &p) {
-      p.stopBoth();
-      p.fault("closed", -1, reason);
+      p.stopBoth("closed", reason);
       for (auto &l : p.lanes)
         l.program = {};
       p.touring = false;
