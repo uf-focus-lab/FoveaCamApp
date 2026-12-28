@@ -10,6 +10,7 @@
 // readout given, their misses are "Unpaced", not Timeout; with it, none
 // miss. Skips when the simulator is not built.
 // Run UNSANDBOXED: node core/test/79-motion-visits-sim.ts
+// virtual
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";

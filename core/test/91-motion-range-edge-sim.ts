@@ -2,6 +2,7 @@
 // rig emitters): the transition storm that stuck a lane outside the range,
 // a fuzz of replacements at the range edge, and the return of a lane left
 // outside its range.
+// virtual
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";

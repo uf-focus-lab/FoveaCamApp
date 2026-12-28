@@ -6,6 +6,7 @@
 // keeps flying: no restart, no underrun, Clamp faults reported per lane,
 // the envelope peak stays at or below 1, and the exposures the guard
 // clamped inside are OffPath with reason "guard".
+// virtual
 import assert from "node:assert/strict";
 import type { ExposureRecord, Visit } from "core/Motion";
 import { dirOf, openRig } from "./support/rig-tracked-tour.ts";

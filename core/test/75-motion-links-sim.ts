@@ -11,6 +11,7 @@
 // repeating exposure fires exactly 500 strobed exposures 10 ms apart; a
 // cancel mid-run stops it. Skips when the simulator is not built.
 // Run UNSANDBOXED: node core/test/75-motion-links-sim.ts
+// virtual
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";

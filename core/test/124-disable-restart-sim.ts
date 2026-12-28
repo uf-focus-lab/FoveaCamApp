@@ -9,6 +9,7 @@
 // controller's trigger IDs go back while the last run's are still in view.
 // Every trigger it reports is told once: none is `Unrecorded`. And mirrors that
 // are switched off away from rest are shown at 0/0, where the controller parks them.
+// virtual
 import assert from "node:assert/strict";
 import { steadyNowNs } from "core";
 import type { ScanProgram } from "core/Motion";

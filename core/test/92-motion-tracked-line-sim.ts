@@ -3,6 +3,8 @@
 // range is never left, and each Ok record reports the centre it was drawn
 // around and its sample's age; the pointing error against the true target
 // is printed with the lag it amounts to.
+// virtual
+// timeout-s: 600
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { steadyNowNs } from "core";

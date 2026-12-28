@@ -7,6 +7,7 @@ firmware in the same process, in a virtual time that a busy machine cannot distu
 puts the same bytes on the wire and the same words on the DACs in every run.
 
 - Build it in `core/` with `node scripts/make.cjs virtual`; only what changed is compiled again.
+  The gate's `virtual-build` does so in its `native` tier.
 - A test whose header says `// virtual` runs on it through `core/test/run.mjs`.
 - `node test/virtual-core/js/run.mjs <test.ts>` runs any test on it and prints the digest of the
   wire and the DACs. `TRACE=<file>` keeps them, for `cmp`.

@@ -28,7 +28,7 @@ Run `npm run native:deps` when a build asks for it (a new machine, compiler, SDK
 `node scripts/gate.mjs TIER...` is the one definition of the gate; every job of `ci.yml` runs its stages.
 
 - `commit`, before every commit: boundaries, types, unit tests, every app opens, pyfcap where pytest is installed. About 4 minutes.
-- `native`, when the native code changed (`scripts/gate-paths.mjs`): core, host and firmware builds, `nm`, host tests with motion-virtual, the core tests that keep no wall-clock pace. "Changed" is against the merge base with `--base`: name the parent branch (`--base origin/arch/next`), not your own pushed one, which holds the change already.
+- `native`, when the native code changed (`scripts/gate-paths.mjs`): core, virtual core, host and firmware builds, `nm`, host tests with motion-virtual, the core tests that keep no wall-clock pace. "Changed" is against the merge base with `--base`: name the parent branch (`--base origin/arch/next`), not your own pushed one, which holds the change already.
 - `nightly`, before an install: both, every hardware-free core test in three rounds, and the soaks.
 
 Read the last line: it names every stage as run or skipped, with the reason. Exit 0 is a pass, 1 a failure, 2 not started, 3 nothing run, which proves nothing. A result counts with its printed load. Logs: `.dist/gate/`.

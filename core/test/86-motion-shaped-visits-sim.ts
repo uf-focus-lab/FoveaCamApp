@@ -9,6 +9,7 @@
 // target, with and without a code anchor, under the identity calibration and
 // under a mirror model: the intended mirror path inside each strobed window
 // spans the shape's amplitude, and the played command moves with it.
+// virtual
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";

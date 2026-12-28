@@ -8,6 +8,7 @@
 // eye models, uncompensated and under mirror records: the Mirror Dynamics pattern's
 // requests. Held probes and moving visits (one sinusoid across the dot for
 // part of a period, and over whole periods) come back Ok.
+// virtual
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";

@@ -38,6 +38,7 @@ const coreTests = (fast) => ({ cwd: CORE, run: node("test/run.mjs"), env: { CI_F
 /** In order. Those that build come first and end before anything is timed; the rest need what they made. */
 const STAGES = [
   { name: "core-build", tier: "native", builds: true, cwd: CORE, run: node("scripts/make.cjs", "build") },
+  { name: "virtual-build", tier: "native", builds: true, cwd: CORE, run: node("scripts/make.cjs", "virtual") },
   { name: "simulator", tier: "commit", builds: true, run: hostBuild("--target fovea-fw-sim") },
   { name: "host-build", tier: "native", builds: true, run: hostBuild() },
   { name: "firmware-build", tier: "native", builds: true, cwd: join(ROOT, "firmware"), run: ["pio", "run", "-e", "teensy40"] },

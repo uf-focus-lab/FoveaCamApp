@@ -10,6 +10,7 @@
 // linked into a raster stack name each frame's batch through a phase-anchor
 // change and a dropped frame. Skips when the simulator is not built.
 // Run UNSANDBOXED: node core/test/77-motion-programs-sim.ts
+// virtual
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";

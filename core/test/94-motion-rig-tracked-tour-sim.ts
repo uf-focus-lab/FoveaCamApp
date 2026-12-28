@@ -9,6 +9,8 @@
 // moving frame ask more than the baseline driver filter follows.
 // PROFILE=lifted,baseline, FEED=set|imm, ONLY=<case substring> and
 // SECONDS=<per case> choose; DEBUG=1 probes, VERBOSE=1 prints faults.
+// virtual
+// timeout-s: 600
 import assert from "node:assert/strict";
 import { type CaseResult, type Feed, type ShapeName, guardFault, med, openRig, p95 } from "./support/rig-tracked-tour.ts";
 

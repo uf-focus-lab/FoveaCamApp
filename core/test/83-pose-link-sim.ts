@@ -10,6 +10,7 @@
 // through a 200 ms event-loop stall; unlink, five link rounds and both
 // teardown orders. Skips when the simulator is not built.
 // Run UNSANDBOXED: node core/test/83-pose-link-sim.ts
+// virtual
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Device } from "core/Controller";

@@ -10,6 +10,7 @@
 // `throughTransfers` that replace one another by `slot` and carry their
 // `residualRad`. That they fly as they should is test/motion-virtual's 104/*
 // and 107/*: here each option has to reach the planner and each field to come back.
+// virtual
 import assert from "node:assert/strict";
 import { steadyNowNs } from "core";
 import type { ScanProgram, Visit, VisitsOptions } from "core/Motion";

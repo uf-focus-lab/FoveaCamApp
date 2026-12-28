@@ -11,6 +11,7 @@
 // when asked), the mirror inside it is the line, and the tour visits about
 // as often as a ring tour over the same targets. No planner fault and no
 // underrun.
+// virtual
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";

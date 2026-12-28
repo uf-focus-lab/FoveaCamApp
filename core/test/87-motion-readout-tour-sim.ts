@@ -10,6 +10,7 @@
 // at the target it names; a camera slower than declared drops every other
 // trigger. Without records, a shaped visit reports the datasheet mirror's
 // response to its command: a 55 Hz ring reaches |H(55 Hz)| of its amplitude.
+// virtual
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";

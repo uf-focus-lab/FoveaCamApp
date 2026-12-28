@@ -10,6 +10,7 @@
 // or centre steps. A legal stream of programs and measurements plans
 // without a fault and the controller never underruns, at the rig's centres
 // and with tracks coasting toward the range limit.
+// virtual
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";

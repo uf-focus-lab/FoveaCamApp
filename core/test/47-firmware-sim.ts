@@ -3,6 +3,7 @@
 // Protocol 4.5.0 through the native transport and the real firmware simulator:
 // handshake, state, power, typed refusals, and the lease kept by the idle host
 // and lost by a stalled one.
+// virtual
 import assert from "node:assert/strict";
 import { type ControllerState, Device, Protocol } from "core/Controller";
 import { Sim, block, sleep, waitUntil } from "./support/sim.ts";

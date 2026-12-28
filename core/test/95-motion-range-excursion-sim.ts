@@ -10,6 +10,8 @@
 // row. In the baseline profile a line's run-up eases in over about 9.5 ms,
 // long enough for the fitted cubics to follow its command through the
 // 120 Hz filter, about 13 V before the start of the row: RIDE_V.
+// virtual
+// timeout-s: 600
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { steadyNowNs, Tracker } from "core";

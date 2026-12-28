@@ -9,6 +9,7 @@
 // near 29): 1 V rings per eye from 20 to 250 Hz, alternating compensated
 // and raw calibrations as a radius sweep does, keep more than the head
 // horizon queued through every replacement and draw no fault.
+// virtual
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
