@@ -127,6 +127,7 @@ describe("MotionNode binding", () => {
 
 describe("an eye stands from a halt until a command names it", () => {
   const PAIR = { volts: [{ x: 1, y: 0 }, { x: 2, y: 0 }] as [typeof VOLTS, typeof VOLTS] };
+  const RING = { shape: { kind: "ring", periodUs: 10_000, ampRad: 1 } } as const;
   const halt = async () => { await node.operator(false); await node.operator(true); };
 
   it("a send goes to the eyes that do not stand, and says which; a direction goes to both or to none", async () => {
@@ -157,6 +158,47 @@ describe("an eye stands from a halt until a command names it", () => {
     expect(second.halted).toBe(true);
     await second.release();
     expect(node.acquire("last").halted).toBe(false);
+  });
+
+  // By who stood: nobody, L, R, both. "x" is refused, "Superseded"; the stream then never gets it.
+  it.each([
+    ["scan", "L",    "ok", "x",  "ok", "x"],
+    ["scan", "R",    "ok", "ok", "x",  "x"],
+    ["scan", "both", "ok", "x",  "x",  "x"],
+    ["visits", "L",    "ok", "x",  "ok", "x"],
+    ["visits", "R",    "ok", "ok", "x",  "x"],
+    ["visits", "both", "ok", "x",  "x",  "x"],
+  ] as const)("%s of %s", async (verb, eye, ...expected) => {
+    const lease = node.acquire("app"), sent = motion()[verb];
+    for (const [i, stands] of ["", "L", "R", "LR"].entries()) {
+      await halt();
+      for (const lane of ["L", "R"] as const) if (!stands.includes(lane)) lease.wake(lane);
+      sent.mockClear();
+      const answer = await (verb === "scan" ? lease.scan(eye, RING) : lease.visits([{ eye } as never]))
+        .then(() => "ok", (error) => error.code === "Superseded" ? "x" : error);
+      expect([stands, answer, sent.mock.calls.length]).toEqual([stands, expected[i], expected[i] === "ok" ? 1 : 0]);
+      expect(lease.moving("both").join("")).toBe(["LR", "R", "L", ""][i]);
+    }
+  });
+
+  it("a scan's edit that a halt overtook leaves nothing in the stream for the next command to fly", async () => {
+    const lease = node.acquire("app");
+    await lease.scan("L", RING);
+    await lease.scan("R", RING);
+    const armed = Promise.withResolvers<void>();
+    const edit = armed.promise.then(() => lease.scan("R", RING));
+    await node.operator(false);
+    armed.resolve();
+    await expect(edit).rejects.toMatchObject({ code: "Superseded" });
+    await node.operator(true);
+    motion().scan.mockClear();
+    lease.wake("L");
+    expect(lease.follow("L", { volts: VOLTS })).toEqual(["L"]);
+    expect(motion().scan).not.toHaveBeenCalled();
+    expect(motion().follow.mock.calls).toEqual([["L", { volts: VOLTS }]]);
+    lease.wake("both"); // Start
+    await lease.scan("R", RING);
+    expect(motion().scan).toHaveBeenCalledOnce();
   });
 
   it("a native source is not linked to it, nor linked again by a reconnect", async () => {

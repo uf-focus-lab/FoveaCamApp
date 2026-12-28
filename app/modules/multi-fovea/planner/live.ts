@@ -972,7 +972,7 @@ export class RollingSession {
       this.plan = plan;
       const unsubscribe = [lease.onExposure(record => this.exposed(record)), lease.onFault(f => this.faulted(f))];
       motion.push(() => unsubscribe.forEach(off => off()));
-      if (deps.haltBlock?.()) this.halted();
+      if (deps.haltBlock?.() || lease.halted) this.halted();
       signal.throwIfAborted();
       if (plan.tracks) {
         const tracks = plan.tracks;

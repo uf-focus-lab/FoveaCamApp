@@ -242,7 +242,9 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
 
     /** FIFO over camera timing and the scan: a fast toggle must not
      *  interleave an apply with an in-flight restore. */
-    const queueScanOp = createTriggerOpChain((e) => console.error("[mirror-link] scan op failed:", e));
+    const queueScanOp = createTriggerOpChain((e) => {
+      if (statusOf(e).kind !== "cancelled") console.error("[mirror-link] scan op failed:", e);
+    });
 
     let scanBlocked: StatusView | null = null;
     function publishScanBlocked(status: MotionStatus | null): void {
@@ -652,7 +654,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
           } catch (e) {
             return abortScanNow(`${side} scan update failed: ${errorLine(e)}`);
           }
-          if (run !== current) return;
+          if (run !== current || halts !== asked) return;
         }
         Object.assign(eye, {
           plan, applied, center, referenceNs, anchorNs, timing, revision: ++revisions,
@@ -857,7 +859,7 @@ export default function mirrorLinkSession(): ServerSession<typeof mirrorLink> & 
                 lockOffsetNs[side] -= delta;
                 stopPhase(side);
                 publish("Refused");
-                report("mirror-link", side + " phase replan: " + errorLine(e), "warning");
+                if (statusOf(e).kind !== "cancelled") report("mirror-link", side + " phase replan: " + errorLine(e), "warning");
               });
               return;
             }

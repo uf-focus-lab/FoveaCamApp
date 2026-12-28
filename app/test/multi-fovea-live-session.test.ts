@@ -503,6 +503,16 @@ describe("multi-fovea tour on the motion lease", () => {
   });
 
 
+  it("a start whose mirrors were halted before its tour, and the output on again, flies none", async () => {
+    const lease = Object.assign(fakeLease(), { halted: true });
+    const { deps, last } = rig(lease);
+    deps.haltBlock = () => null;
+    const session = new RollingSession(deps);
+    expect((await session.start(rigTargets())).ok).toBe(false);
+    await vi.waitFor(() => expect(last()).toMatchObject({ phase: "idle", error: null, fault: "waiting" }));
+    expect(lease.attempts).toBe(0);
+  });
+
   it.each([
     ["halted", "The mirror output is switched off.", "halted", "Waiting since the output went off"],
     ["closed", "The controller disconnected.", "noController", "Waiting since the controller disconnected"],

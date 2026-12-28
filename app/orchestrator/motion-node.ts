@@ -140,7 +140,7 @@ export interface MotionLease {
    *  Throws with a PlannerFault `code` and `lane` for a target out of range;
    *  a refused request leaves the running program and the drivers as they were. */
   follow(eye: Eye, target: Target): readonly Lane[];
-  /** Rejects with a PlannerFault `code` when refused from rest, or "Superseded" when a newer command of its eyes, a halt or a release
+  /** Rejects with a PlannerFault `code` when refused from rest, or "Superseded" when a newer command of its eyes, a halt (**also when an eye stands**) or a release
    *  came while it was searched for; returns the planned timing of each requested eye. */
   scan(eye: Eye, program: ScanProgram, options?: ScanPhase): Promise<ScanResult>;
   /** Finds what `scan` draws of `program` off this thread, up to seconds for a scan past the caps; `scan` then starts within the call. */
@@ -715,9 +715,16 @@ class MotionLeaseImpl implements MotionLease {
     return moving;
   }
 
+  /** A program is no command: it would lie in the stream of a standing eye until the drivers go on. */
+  private flies(eyes: readonly Lane[]): void {
+    this.own(eyes);
+    if (this.node.moving(eyes).length < eyes.length)
+      throw Object.assign(new Error("The drivers went off, and no command named the eye since"), { code: "Superseded" });
+  }
+
   async scan(eye: Eye, program: ScanProgram, options?: ScanPhase): Promise<ScanResult> {
     const motion = this.live();
-    this.own(eyesOf(eye));
+    this.flies(eyesOf(eye));
     const drawn = await motion.scan(eye, program, options);
     this.engage();
     return drawn;
@@ -729,7 +736,7 @@ class MotionLeaseImpl implements MotionLease {
 
   async visits(list: Visit[], options?: VisitsOptions): Promise<void> {
     const motion = this.live();
-    for (const visit of list) this.own(eyesOf(visit.eye ?? "both"));
+    for (const visit of list) this.flies(eyesOf(visit.eye ?? "both"));
     await motion.visits(list, options);
     this.engage();
   }
